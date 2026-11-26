@@ -1725,7 +1725,6 @@ void MainWindow::updateRemoteTelemetrySummaryLabel()
     appendSummaryStructureTokens(sections.linkStatusItems);
     appendSummaryStructureTokens(sections.deviceItems);
     const QString summaryStructureKey = summaryStructureTokens.join(QChar(0x1f));
-    const QString deviceConfigSummaryStructureKey = summaryStructureKey + (isUiTestMode() ? QStringLiteral("\x1fpreview") : QStringLiteral("\x1flive"));
     constexpr auto kSummaryStructureKeyProperty = "vaporViewTelemetrySummaryStructureKey";
 
     if (state_->data_telemetry_summary_card_)
@@ -1793,6 +1792,15 @@ void MainWindow::updateRemoteTelemetrySummaryLabel()
             }
         }
     }
+    // The device card renders row pairs: telemetry on the left, waveform acquisition on the right.
+    if (deviceConfigRateItems.size() == 6) {
+        if (!isFpgaRelayPath())
+            deviceConfigRateItems.move(1, 4); // Direct mode supplies the feature rate second.
+        deviceConfigRateItems.swapItemsAt(1, 2);
+    }
+    appendSummaryStructureTokens(deviceConfigRateItems);
+    summaryStructureTokens << (isUiTestMode() ? QStringLiteral("preview") : QStringLiteral("live"));
+    const QString deviceConfigSummaryStructureKey = summaryStructureTokens.join(QChar(0x1f));
     QList<RemoteTelemetrySummarySections::Item> deviceConfigDataItems = deviceConfigStatusItems;
     for (const RemoteTelemetrySummarySections::Item& item : deviceConfigDeviceItems)
     {
