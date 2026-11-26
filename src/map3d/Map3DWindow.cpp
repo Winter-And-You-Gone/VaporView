@@ -1,5 +1,6 @@
 #include "MapLanguage.h"
 #include "map3d/Map3DWindow.h"
+#include "shared/diagnostics/UiStallTracer.h"
 
 #include "ground/widgets/CustomTitleBar.h"
 #include "ground/widgets/DeviceEnabledCheckBox.h"
@@ -92,6 +93,17 @@
 
 namespace VaporView::Map3D {
 namespace {
+
+using Diagnostics::MapTraceBucket;
+using Diagnostics::UiStallTracer;
+
+void updateMapTraceBucket(const Map3DWindow& window)
+{
+    if (!UiStallTracer::isEnabled()) return;
+    const auto bucket = !window.isVisible() || window.isMinimized() ? MapTraceBucket::MapClosed
+        : window.isActiveWindow() ? MapTraceBucket::MapActive : MapTraceBucket::MapInactive;
+    UiStallTracer::setMapBucket(bucket);
+}
 
 class MapSessionProgressDialog final : public QProgressDialog
 {
@@ -269,6 +281,7 @@ private:
 
 constexpr qint64 kStatusUpdateIntervalMs = 200;
 constexpr double kAutomaticSentinel2ImageryRangeM = 20000.0;
+constexpr qint64 kSentinel2ProbeCooldownMs = 60000;
 constexpr auto kDefaultStartupEarthRelative = "resources/maps/vaporview_default.earth";
 
 QString heightSafetyNote()
@@ -1351,13 +1364,16 @@ Map3DWindow::Map3DWindow(QWidget* parent)
         const MapDataSelection selection = view_
             ? discoveredSelection
             : selectionForLightweightStartup(discoveredSelection);
-        setMapSelection(selection);
+        setMapSelection(selection, view_ ? MapDataScanMode::Full : MapDataScanMode::LightweightStartup);
+        sentinel2_missing_since_.invalidate();
         if (view_ && selection.hasEarthFile())
         {
+            sentinel2_auto_load_timer_->stop();
             reloadBestLocalMap();
         }
         else
         {
+            updateSentinel2AutoLoadTimer();
             updateStatus(nullptr);
         }
     });
@@ -1481,8 +1497,8 @@ Map3DWindow::Map3DWindow(QWidget* parent)
     }
     else
     {
-        setMapSelection(selectionForLightweightStartup(
-            map_data_manager_.selectBestAvailableMap(MapDataScanMode::LightweightStartup)));
+        const auto startup = map_data_manager_.selectBestAvailableMap(MapDataScanMode::LightweightStartup);
+        setMapSelection(selectionForLightweightStartup(startup), MapDataScanMode::LightweightStartup);
         latest_earth_load_.requestedPath = map_selection_.earthFile;
         latest_earth_load_.failureReason = mapText(QStringLiteral("尚未启动三维渲染。"));
         updateStatus(nullptr);
@@ -1622,6 +1638,8 @@ void Map3DWindow::resizeEvent(QResizeEvent* event)
 
 Map3DWindow::~Map3DWindow()
 {
+    if (UiStallTracer::isEnabled()) UiStallTracer::setMapBucket(MapTraceBucket::MapClosed);
+    local_tiles_validation_ = nullptr;
     invalidateSessionLoadRequest();
     if (session_load_watcher_)
     {
@@ -1946,25 +1964,17 @@ void Map3DWindow::setLayerVisible(Map3DLayer layer, bool visible, bool announce)
 
     if (layer == Map3DLayer::SatelliteImagery)
     {
-        if (!visible && sentinel2_auto_load_timer_)
-        {
-            sentinel2_auto_load_timer_->stop();
-        }
-        else if (visible && view_ && view_->hasEarthMap()
-                 && !view_->layerAvailable(Map3DLayer::SatelliteImagery))
+        if (visible && view_ && view_->hasEarthMap() && !view_->layerAvailable(Map3DLayer::SatelliteImagery))
         {
             applySelectedSatelliteImagery(false);
-            if (sentinel2_auto_load_timer_ && !tianditu_satellite_imagery_loaded_)
-            {
-                sentinel2_auto_load_timer_->start();
-            }
         }
+        updateSentinel2AutoLoadTimer();
     }
     else if (layer == Map3DLayer::Buildings3D
              && visible
              && view_
              && !view_->hasLocal3DTilesPreview()
-             && map_selection_.diagnostics.local3DTilesTilesetValid)
+             && canLoadLocal3DTiles())
     {
         loadConfiguredLocal3DTiles(false);
     }
@@ -2119,7 +2129,7 @@ void Map3DWindow::refreshLayerMenuAvailability()
                     || map_selection_.diagnostics.selectedOsmLayersAvailable;
                 break;
             case Map3DLayer::Buildings3D:
-                available = map_selection_.diagnostics.local3DTilesTilesetValid
+                available = canLoadLocal3DTiles()
                     || map_selection_.mode == MapDataMode::LocalGridOnly;
                 break;
             case Map3DLayer::FlightElements:
@@ -2474,6 +2484,7 @@ void Map3DWindow::startSessionLoad(const QString& sessionDir, quint64 generation
             return;
         }
 
+        VV_UI_STALL_SPAN("Map3D::sessionComplete");
         QSettings settings = map3DSettings();
         VaporView::setPersistentSetting(settings, QStringLiteral("lastSessionDir"), QFileInfo(sessionDir).absoluteFilePath());
 
@@ -2517,11 +2528,9 @@ void Map3DWindow::startSessionLoad(const QString& sessionDir, quint64 generation
         applySelectedSatelliteImagery(false);
         updateReplayUi();
         updateStatus(replay_.currentSample());
-        if (sentinel2_auto_load_timer_
-            && !tianditu_satellite_imagery_loaded_
-            && !isSentinel2ImageryActive())
+        updateSentinel2AutoLoadTimer();
+        if (sentinel2_auto_load_timer_->isActive())
         {
-            sentinel2_auto_load_timer_->start();
             QTimer::singleShot(0, this, [this]() {
                 if (view_)
                 {
@@ -2578,7 +2587,8 @@ void Map3DWindow::loadInitialEarthFile()
         statusBar()->showMessage(mapText(QStringLiteral("[界面测试] 地图网络加载已禁用；仍可显示模拟轨迹。")), 6000);
         return;
     }
-    const MapDataSelection autoSelection = map_data_manager_.selectBestAvailableMap();
+    const MapDataSelection autoSelection =
+        map_data_manager_.selectBestAvailableMap(MapDataScanMode::LightweightStartup);
     const MapDataSelection startupSelection = selectionForLightweightStartup(autoSelection);
     QSettings settings = map3DSettings();
     const QString persistedPath = settings.value(QStringLiteral("lastEarthFile")).toString();
@@ -2593,15 +2603,17 @@ void Map3DWindow::loadInitialEarthFile()
             && (view_->hasEarthMap() || view_->loadOnlineGlobe()))
         {
             latest_earth_load_ = view_->earthLoadDiagnostics();
-            setMapSelection(startupSelection);
-            if (startupSelection.diagnostics.local3DTilesTilesetValid) loadConfiguredLocal3DTiles(false);
+            setMapSelection(startupSelection, MapDataScanMode::LightweightStartup);
+            resetAutomaticSentinel2Imagery();
+            if (canLoadLocal3DTiles()) loadConfiguredLocal3DTiles(false);
             applySelectedSatelliteImagery(false);
+            updateSentinel2AutoLoadTimer();
             return;
         }
         latest_earth_load_ = {};
         latest_earth_load_.requestedPath = initialPath;
         latest_earth_load_.failureReason = mapText(QStringLiteral("所选地图场景文件不存在。"));
-        setMapSelection(startupSelection);
+        setMapSelection(startupSelection, MapDataScanMode::LightweightStartup);
         statusBar()->showMessage(mapText(QStringLiteral("未找到默认 Earth 文件，当前显示本地 NED 网格。")), 8000);
         return;
     }
@@ -2621,24 +2633,20 @@ void Map3DWindow::loadInitialEarthFile()
                     latest_earth_load_ = view_ ? view_->earthLoadDiagnostics() : EarthLoadDiagnostics{};
                     if (!fallbackLoaded)
                     {
-                        setMapSelection(startupSelection);
+                        setMapSelection(startupSelection, MapDataScanMode::LightweightStartup);
                         statusBar()->showMessage(mapText(QStringLiteral("自动加载 Earth 文件失败，已保留当前场景。")), 8000);
                         return;
                     }
-                    setMapSelection(startupSelection);
+                    setMapSelection(startupSelection, MapDataScanMode::LightweightStartup);
                     QSettings settings = map3DSettings();
                     VaporView::setPersistentSetting(settings, QStringLiteral("lastEarthFile"), fallbackPath);
-                    if (startupSelection.diagnostics.local3DTilesTilesetValid)
+                    resetAutomaticSentinel2Imagery();
+                    if (canLoadLocal3DTiles())
                     {
                         loadConfiguredLocal3DTiles(false);
                     }
                     applySelectedSatelliteImagery(false);
-                    if (sentinel2_auto_load_timer_
-                        && !tianditu_satellite_imagery_loaded_
-                        && !isSentinel2ImageryActive())
-                    {
-                        sentinel2_auto_load_timer_->start();
-                    }
+                    updateSentinel2AutoLoadTimer();
                     updateStatus(nullptr);
                     statusBar()->showMessage(mapText(QStringLiteral("已自动加载 Earth 文件: %1")).arg(fallbackPath), 5000);
                 });
@@ -2647,7 +2655,7 @@ void Map3DWindow::loadInitialEarthFile()
         }
         if (!loaded)
         {
-            setMapSelection(startupSelection);
+            setMapSelection(startupSelection, MapDataScanMode::LightweightStartup);
             statusBar()->showMessage(mapText(QStringLiteral("自动加载 Earth 文件失败，已保留当前场景: %1")).arg(initialPath), 8000);
             return;
         }
@@ -2657,21 +2665,16 @@ void Map3DWindow::loadInitialEarthFile()
                                       initialPath,
                                       mapText(QStringLiteral("用户选择的自定义地图场景。")),
                                       mapText(QStringLiteral("使用用户选择的自定义地图场景文件。")));
-        setMapSelection(activeSelection);
+        setMapSelection(activeSelection, MapDataScanMode::LightweightStartup);
         resetAutomaticSentinel2Imagery();
         QSettings settings = map3DSettings();
         VaporView::setPersistentSetting(settings, QStringLiteral("lastEarthFile"), initialPath);
-        if (activeSelection.diagnostics.local3DTilesTilesetValid)
+        if (canLoadLocal3DTiles())
         {
             loadConfiguredLocal3DTiles(false);
         }
         applySelectedSatelliteImagery(false);
-        if (sentinel2_auto_load_timer_
-            && !tianditu_satellite_imagery_loaded_
-            && !isSentinel2ImageryActive())
-        {
-            sentinel2_auto_load_timer_->start();
-        }
+        updateSentinel2AutoLoadTimer();
         updateStatus(nullptr);
         statusBar()->showMessage(mapText(QStringLiteral("已自动加载 Earth 文件: %1")).arg(initialPath), 5000);
     });
@@ -2738,12 +2741,7 @@ void Map3DWindow::openEarthFile()
         setMapSelection(selection);
         resetAutomaticSentinel2Imagery();
         applySelectedSatelliteImagery(false);
-        if (sentinel2_auto_load_timer_
-            && !tianditu_satellite_imagery_loaded_
-            && !isSentinel2ImageryActive())
-        {
-            sentinel2_auto_load_timer_->start();
-        }
+        updateSentinel2AutoLoadTimer();
         const bool focusedTrack = autoFocusTrack(mapText(QStringLiteral("自动轨迹视角")));
         updateStatus(nullptr);
         statusBar()->showMessage(mapText(QStringLiteral("已加载地图场景：%1%2"))
@@ -2773,10 +2771,7 @@ void Map3DWindow::selectSatelliteImagerySource(const QString& source)
         if (view_ && view_->hasEarthMap() && layerVisible(Map3DLayer::SatelliteImagery))
         {
             applyConfiguredTiandituSatelliteImagery(false);
-            if (sentinel2_auto_load_timer_ && !tianditu_satellite_imagery_loaded_ && !isSentinel2ImageryActive())
-            {
-                sentinel2_auto_load_timer_->start();
-            }
+            updateSentinel2AutoLoadTimer();
         }
         QSettings settings = map3DSettings();
         VaporView::setPersistentSetting(settings, QStringLiteral("satelliteImagerySource"), source);
@@ -2906,7 +2901,7 @@ void Map3DWindow::selectBuildingsSource(const QString& source)
     {
         view_->setBuildingsSource(buildings_source_);
         if (source == QStringLiteral("local:osg_tiles") && !view_->hasLocal3DTilesPreview()
-            && map_selection_.diagnostics.local3DTilesTilesetValid)
+            && canLoadLocal3DTiles())
         {
             loadConfiguredLocal3DTiles(false);
         }
@@ -2922,38 +2917,34 @@ void Map3DWindow::selectBuildingsSource(const QString& source)
     statusBar()->showMessage(mapText(QStringLiteral("已切换三维建筑源：%1")).arg(label), 5000);
 }
 
+bool Map3DWindow::canProbeSentinel2Imagery() const
+{
+    return view_ && !VaporView::settingsWritesSuspended() && satellite_imagery_source_.isEmpty()
+        && layerVisible(Map3DLayer::SatelliteImagery) && !automatic_sentinel2_imagery_loaded_
+        && !tianditu_satellite_imagery_loaded_ && !isSentinel2ImageryActive()
+        && (!sentinel2_missing_since_.isValid() || sentinel2_missing_since_.elapsed() >= kSentinel2ProbeCooldownMs);
+}
+
+void Map3DWindow::updateSentinel2AutoLoadTimer()
+{
+    if (!isVisible() || !canProbeSentinel2Imagery() || !view_->hasEarthMap())
+        sentinel2_auto_load_timer_->stop();
+    else if (!sentinel2_auto_load_timer_->isActive())
+        sentinel2_auto_load_timer_->start();
+}
+
 void Map3DWindow::maybeLoadSentinel2ImageryForRange(double rangeM)
 {
-    if (VaporView::settingsWritesSuspended() || !satellite_imagery_source_.isEmpty())
+    if (!canProbeSentinel2Imagery())
     {
-        if (sentinel2_auto_load_timer_) sentinel2_auto_load_timer_->stop();
+        sentinel2_auto_load_timer_->stop();
         return;
     }
-    if (!layerVisible(Map3DLayer::SatelliteImagery))
-    {
-        if (sentinel2_auto_load_timer_)
-        {
-            sentinel2_auto_load_timer_->stop();
-        }
+    if (automatic_sentinel2_imagery_loading_ || !std::isfinite(rangeM) || rangeM > kAutomaticSentinel2ImageryRangeM)
         return;
-    }
-    if (!view_
-        || automatic_sentinel2_imagery_loaded_
-        || automatic_sentinel2_imagery_loading_
-        || tianditu_satellite_imagery_loaded_
-        || !std::isfinite(rangeM)
-        || rangeM > kAutomaticSentinel2ImageryRangeM
-        || isSentinel2ImageryActive())
-    {
-        return;
-    }
 
-    const MapDataSelection bestSelection = map_data_manager_.selectBestAvailableMap();
-    if (bestSelection.diagnostics.localImageryOptions.empty())
-    {
-        return;
-    }
-
+    const MapDataSelection bestSelection =
+        map_data_manager_.selectBestAvailableMap(MapDataScanMode::LightweightStartup);
     const auto optionIt = std::find_if(bestSelection.diagnostics.localImageryOptions.cbegin(),
                                        bestSelection.diagnostics.localImageryOptions.cend(),
                                        [](const LocalImageryOption& option) {
@@ -2961,6 +2952,8 @@ void Map3DWindow::maybeLoadSentinel2ImageryForRange(double rangeM)
     });
     if (optionIt == bestSelection.diagnostics.localImageryOptions.cend())
     {
+        sentinel2_missing_since_.start();
+        sentinel2_auto_load_timer_->stop();
         return;
     }
     const LocalImageryOption option = *optionIt;
@@ -3000,6 +2993,7 @@ void Map3DWindow::maybeLoadSentinel2ImageryForRange(double rangeM)
 
 void Map3DWindow::resetAutomaticSentinel2Imagery()
 {
+    sentinel2_missing_since_.invalidate();
     automatic_sentinel2_imagery_loaded_ = false;
     automatic_sentinel2_imagery_loading_ = false;
 }
@@ -3159,6 +3153,23 @@ bool Map3DWindow::loadConfiguredLocal3DTiles(bool showStatusMessage)
         }
         return false;
     }
+    if (local_tiles_validation_deferred_)
+    {
+        if (local_tiles_validation_) return true;
+        auto* watcher = new QFutureWatcher<MapDataSelection>(this);
+        local_tiles_validation_ = watcher;
+        connect(watcher, &QFutureWatcher<MapDataSelection>::finished, this, [this, watcher, showStatusMessage]() {
+            watcher->deleteLater();
+            if (local_tiles_validation_ != watcher) return;
+            applyResourceDiagnostics(watcher->result());
+            loadConfiguredLocal3DTiles(showStatusMessage);
+        });
+        const QStringList roots = diagnostics.projectRoot.isEmpty() ? QStringList{} : QStringList{diagnostics.projectRoot};
+        watcher->setFuture(QtConcurrent::run([roots]() {
+            return MapDataManager(roots).selectBestAvailableMap(MapDataScanMode::Full);
+        }));
+        return true;
+    }
     if (!diagnostics.local3DTilesTilesetValid)
     {
         latest_local_3d_tiles_load_ = {};
@@ -3173,8 +3184,17 @@ bool Map3DWindow::loadConfiguredLocal3DTiles(bool showStatusMessage)
         return false;
     }
 
-    if (!showStatusMessage && view_->pendingLocal3DTilesPath() == diagnostics.local3DTilesTilesetPath)
-        return true;
+    if (!showStatusMessage)
+    {
+        if (view_->pendingLocal3DTilesPath() == diagnostics.local3DTilesTilesetPath)
+            return true;
+        if (view_->hasLocal3DTilesPreview())
+        {
+            const auto preview = view_->local3DTilesLoadDiagnostics();
+            if (preview.loaded && preview.requestedPath == diagnostics.local3DTilesTilesetPath)
+                return true;
+        }
+    }
     if (showStatusMessage)
     {
         statusBar()->showMessage(mapText(QStringLiteral("正在后台加载本地 3D 建筑...")));
@@ -3210,6 +3230,7 @@ bool Map3DWindow::loadConfiguredLocal3DTiles(bool showStatusMessage)
 
 void Map3DWindow::clearLocal3DTilesPreview()
 {
+    local_tiles_validation_ = nullptr;
     if (view_)
     {
         view_->clearLocal3DTilesPreview();
@@ -3303,10 +3324,13 @@ void Map3DWindow::reloadBestLocalMap()
     }
 
     statusBar()->showMessage(mapText(QStringLiteral("正在后台重载最佳本地地图: %1")).arg(selection.earthFile));
+    // Ignore validation of the old scene while loading its replacement. On failure it can be retried.
+    local_tiles_validation_ = nullptr;
     view_->loadEarthFileAsync(selection.earthFile, [this, selection](bool loaded) {
         latest_earth_load_ = view_ ? view_->earthLoadDiagnostics() : EarthLoadDiagnostics{};
         if (!loaded)
         {
+            updateSentinel2AutoLoadTimer();
             updateStatus(nullptr);
             statusBar()->showMessage(mapText(QStringLiteral("重载最佳本地地图失败，已保留当前地图: %1"))
                                          .arg(selection.earthFile),
@@ -3320,12 +3344,7 @@ void Map3DWindow::reloadBestLocalMap()
             loadConfiguredLocal3DTiles(false);
         }
         applySelectedSatelliteImagery(false);
-        if (sentinel2_auto_load_timer_
-            && !tianditu_satellite_imagery_loaded_
-            && !isSentinel2ImageryActive())
-        {
-            sentinel2_auto_load_timer_->start();
-        }
+        updateSentinel2AutoLoadTimer();
         QSettings settings = map3DSettings();
         VaporView::setPersistentSetting(settings, QStringLiteral("lastEarthFile"), selection.earthFile);
         const bool focusedTrack = autoFocusTrack(mapText(QStringLiteral("自动轨迹视角")));
@@ -3370,6 +3389,12 @@ void Map3DWindow::resetView()
 
 void Map3DWindow::showMapDiagnostics()
 {
+    if (local_tiles_validation_deferred_ && !local_tiles_validation_)
+    {
+        const QString& root = map_selection_.diagnostics.projectRoot;
+        const MapDataManager manager(root.isEmpty() ? QStringList{} : QStringList{root});
+        applyResourceDiagnostics(manager.selectBestAvailableMap(MapDataScanMode::Full));
+    }
     if (!diagnostics_dialog_)
     {
         diagnostics_dialog_ = new QDialog(this);
@@ -3637,6 +3662,7 @@ void Map3DWindow::rebuildReplayAt(int index, bool forceStatus)
 
 void Map3DWindow::closeEvent(QCloseEvent* event)
 {
+    if (UiStallTracer::isEnabled()) UiStallTracer::setMapBucket(MapTraceBucket::MapClosed);
     invalidateSessionLoadRequest();
     loaded_session_directory_.clear();
     session_track_note_.clear();
@@ -3684,6 +3710,7 @@ bool Map3DWindow::eventFilter(QObject* watched, QEvent* event)
 
 void Map3DWindow::refreshLanguage()
 {
+    VV_UI_STALL_SPAN("Map3D::refreshLanguage");
     const bool english = qApp->property("vaporViewEnglish").toBool();
     // Translating a property can synchronously destroy other children (for
     // example Qt style animations). Do not retain raw snapshot pointers.
@@ -3738,6 +3765,10 @@ void Map3DWindow::refreshLanguage()
 void Map3DWindow::changeEvent(QEvent* event)
 {
     QMainWindow::changeEvent(event);
+    if (event && (event->type() == QEvent::ActivationChange || event->type() == QEvent::WindowStateChange))
+    {
+        updateMapTraceBucket(*this);
+    }
     if (event && (event->type() == QEvent::PaletteChange
                   || event->type() == QEvent::ApplicationPaletteChange
                   || event->type() == QEvent::StyleChange))
@@ -3791,6 +3822,7 @@ void Map3DWindow::syncCursorUnderPointer()
 void Map3DWindow::showEvent(QShowEvent* event)
 {
     QMainWindow::showEvent(event);
+    updateMapTraceBucket(*this);
     syncCursorUnderPointer();
     QTimer::singleShot(0, this, &Map3DWindow::syncCursorUnderPointer);
     if (auto* controls = findChild<QWidget*>(QStringLiteral("map3DCornerControls")))
@@ -3807,16 +3839,7 @@ void Map3DWindow::showEvent(QShowEvent* event)
     updateLoadingProgressBubble(true);
     refreshLayerMenuTheme();
     refreshLayerMenuAvailability();
-    if (sentinel2_auto_load_timer_
-        && view_
-        && view_->hasEarthMap()
-        && layerVisible(Map3DLayer::SatelliteImagery)
-        && !tianditu_satellite_imagery_loaded_
-        && !isSentinel2ImageryActive()
-        && !sentinel2_auto_load_timer_->isActive())
-    {
-        sentinel2_auto_load_timer_->start();
-    }
+    updateSentinel2AutoLoadTimer();
     if (replay_.isPlaying() && replay_timer_ && !replay_timer_->isActive())
     {
         replay_tick_clock_.restart();
@@ -3826,6 +3849,7 @@ void Map3DWindow::showEvent(QShowEvent* event)
 
 void Map3DWindow::hideEvent(QHideEvent* event)
 {
+    if (UiStallTracer::isEnabled()) UiStallTracer::setMapBucket(MapTraceBucket::MapClosed);
     if (map_loading_timer_)
     {
         map_loading_timer_->stop();
@@ -4026,8 +4050,44 @@ QString Map3DWindow::replayTimeLabel() const
     return QStringLiteral("t %1/%2 s").arg(elapsedS, 0, 'f', 3).arg(durationS, 0, 'f', 3);
 }
 
-void Map3DWindow::setMapSelection(const MapDataSelection& selection)
+bool Map3DWindow::canLoadLocal3DTiles() const
 {
+    return local_tiles_validation_deferred_ || map_selection_.diagnostics.local3DTilesTilesetValid;
+}
+
+void Map3DWindow::applyResourceDiagnostics(MapDataSelection scanned)
+{
+    // A full scan can recommend another Earth file. Keep the scene actually on screen.
+    const auto& active = map_selection_;
+    if (active.diagnostics.local3DTilesTilesetPath.isEmpty() && !active.earthFile.isEmpty())
+    {
+        scanned = selectionForCustomEarth(scanned, active.earthFile, active.description,
+                                          active.diagnostics.messages.value(active.diagnostics.messages.size() - 1));
+    }
+    scanned.mode = active.mode;
+    scanned.description = active.description;
+    scanned.earthFile = active.earthFile;
+    scanned.earthFilePath = active.earthFilePath;
+    auto& diagnostics = scanned.diagnostics;
+    diagnostics.earthFilePath = active.diagnostics.earthFilePath;
+    diagnostics.selectedBaseMode = active.diagnostics.selectedBaseMode;
+    diagnostics.selectedBaseModeLabel = active.diagnostics.selectedBaseModeLabel;
+    diagnostics.selectedBaseModeKey = active.diagnostics.selectedBaseModeKey;
+    diagnostics.selectedBaseEarthFilePath = active.diagnostics.selectedBaseEarthFilePath;
+    diagnostics.selectedDemLayerAvailable = active.diagnostics.selectedDemLayerAvailable;
+    diagnostics.selectedOsmLayersAvailable = active.diagnostics.selectedOsmLayersAvailable;
+    diagnostics.selectedOsmLayerCount = active.diagnostics.selectedOsmLayerCount;
+    diagnostics.selectedElevationSource = active.diagnostics.selectedElevationSource;
+    diagnostics.selectedFullLocalEarthPath = active.diagnostics.selectedFullLocalEarthPath;
+    diagnostics.localGridFallbackActive = active.diagnostics.localGridFallbackActive;
+    setMapSelection(scanned);
+}
+
+void Map3DWindow::setMapSelection(const MapDataSelection& selection, MapDataScanMode mode)
+{
+    local_tiles_validation_ = nullptr;
+    local_tiles_validation_deferred_ = mode == MapDataScanMode::LightweightStartup
+        && selection.diagnostics.local3DTilesAvailable;
     map_selection_ = selection;
     if (view_ && map_data_manager_.isLocalImageryEarthFile(selection.earthFile))
     {
@@ -4058,7 +4118,7 @@ void Map3DWindow::setMapSelection(const MapDataSelection& selection)
     refreshAllResourceSourceMenus();
     if (local_3d_tiles_action_)
     {
-        const bool enabled = map_selection_.diagnostics.local3DTilesTilesetValid;
+        const bool enabled = canLoadLocal3DTiles();
         local_3d_tiles_action_->setEnabled(enabled);
         local_3d_tiles_action_->setToolTip(
             enabled
@@ -4335,7 +4395,7 @@ void Map3DWindow::refreshBuildingsSourceMenu()
         ->setText(mapText(QStringLiteral("自动（默认）")));
     auto* localOsg = ensureAction(QStringLiteral("map3DBuildingsSource_local_osg"),
                                   QStringLiteral("local:osg_tiles"));
-    const bool localOsgAvailable = map_selection_.diagnostics.local3DTilesTilesetValid;
+    const bool localOsgAvailable = canLoadLocal3DTiles();
     localOsg->setText(mapText(localOsgAvailable ? QStringLiteral("本地 · OSG 三维建筑")
                                                 : QStringLiteral("本地 · OSG 三维建筑（缺少数据）")));
     localOsg->setEnabled(localOsgAvailable);

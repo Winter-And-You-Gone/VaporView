@@ -9,6 +9,7 @@
 #include <QMetaObject>
 #include <QElapsedTimer>
 #include <QPointF>
+#include <QPointer>
 #include <QSet>
 #include <QString>
 #include <QStringList>
@@ -124,6 +125,16 @@ class OsgEarthViewWidget final : public QOpenGLWidget {
     Q_OBJECT
 
 public:
+    struct FramePacingState {
+        int nextDelayMs(bool paused, bool activeWindow, bool hasWork, double costMs);
+
+    private:
+        int tier_ = 0;
+        int over_normal_ = 0;
+        int over_heavy_ = 0;
+        int below_recovery_ = 0;
+    };
+
     explicit OsgEarthViewWidget(QWidget* parent = nullptr, bool deferRendering = false);
     ~OsgEarthViewWidget() override;
 
@@ -192,6 +203,9 @@ public:
     float trackPointSize() const;
     void startRendering();
     bool isRenderingStarted() const;
+    bool isRenderPaused() const;
+    int currentFrameTimerIntervalMs() const;
+    quint64 renderUpdateRequestCount() const { return render_update_request_count_; }
     bool flyToAircraft();
     bool flyToTrack();
     void resetView();
@@ -223,6 +237,9 @@ protected:
     void initializeGL() override;
     void resizeGL(int w, int h) override;
     void paintGL() override;
+    bool event(QEvent* event) override;
+    bool eventFilter(QObject* watched, QEvent* event) override;
+    void changeEvent(QEvent* event) override;
     void showEvent(QShowEvent* event) override;
     void hideEvent(QHideEvent* event) override;
     void mousePressEvent(QMouseEvent* event) override;
@@ -233,6 +250,7 @@ protected:
     void keyReleaseEvent(QKeyEvent* event) override;
 
 private:
+    friend struct Map3DFramePacingTest;
     enum class TrackDataMode {
         LiveNavigation,
         RenderSamples,
@@ -263,7 +281,9 @@ private:
                                 osg::ref_ptr<osg::Node> node);
     void updateFollowCamera(const VaporView::Geo::NavSample& sample);
     void setInitialEarthView();
-    void rebuildDisplayTrack();
+    void clearTrackData();
+    void prepareLiveNavigationAppend();
+    void rebuildDisplayTrack(bool updateLatestAircraft = true);
     void detachSharedSamplesForLiveAppend();
     const VaporView::Geo::NavSample* latestRawSample() const;
     VaporView::Geo::TrajectoryRenderSample toDisplaySample(
@@ -282,11 +302,25 @@ private:
     void updateTrajectoryInfoCardPosition();
     void releaseGlObjectsForContextDestruction();
 
+    bool isHostWindowActive() const;
+    bool hasActiveFrameWork() const;
+    void bindHostWindow();
+    void pauseFrameTimer();
+    void syncFrameVisibility();
+    bool deferInactiveUpdate(const QElapsedTimer& clock);
+    void requestRenderUpdate(bool liveSampleActivity = false);
+    QPointer<QWidget> watched_window_;
+    FramePacingState frame_pacing_;
     QTimer frameTimer_;
     QTimer online_terrain_timer_;
     QElapsedTimer present_clock_;
     QElapsedTimer performance_publish_clock_;
     QElapsedTimer camera_activity_clock_;
+    QElapsedTimer live_sample_activity_clock_;
+    QElapsedTimer last_update_clock_;
+    bool pending_update_on_resume_ = true;
+    bool inactive_update_pending_ = false;
+    quint64 render_update_request_count_ = 0;
     osg::Matrixd last_view_matrix_;
     std::deque<double> frame_intervals_;
     double present_ms_ = 0.0;

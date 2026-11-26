@@ -78,6 +78,7 @@ protected:
     void resizeEvent(QResizeEvent* event) override;
 
 private:
+    friend struct Map3DWindowSmokeTest;
     void refreshLanguage();
     void setSessionMapActive(bool active);
     void updateMapModeUi();
@@ -111,6 +112,8 @@ private:
     void openAircraftModel();
     void resetAircraftModel();
     void reloadBestLocalMap();
+    bool canProbeSentinel2Imagery() const;
+    void updateSentinel2AutoLoadTimer();
     void maybeLoadSentinel2ImageryForRange(double rangeM);
     void resetAutomaticSentinel2Imagery();
     bool isSentinel2ImageryActive() const;
@@ -140,7 +143,9 @@ private:
     int replaySliderValue() const;
     VaporView::Geo::TrajectoryReplay::Duration replaySliderValueToElapsed(int value) const;
     QString replayTimeLabel() const;
-    void setMapSelection(const MapDataSelection& selection);
+    void setMapSelection(const MapDataSelection& selection, MapDataScanMode mode = MapDataScanMode::Full);
+    void applyResourceDiagnostics(MapDataSelection scanned);
+    bool canLoadLocal3DTiles() const;
     QString diagnosticsText() const;
     void refreshDiagnosticsText(bool force = false);
     int currentTrackSampleCount() const;
@@ -234,6 +239,8 @@ private:
     MapResourceDialog* map_resource_dialog_ = nullptr;
     MapDataManager map_data_manager_;
     MapDataSelection map_selection_;
+    bool local_tiles_validation_deferred_ = false;
+    QFutureWatcherBase* local_tiles_validation_ = nullptr;
     QString satellite_imagery_source_;
     QString base_map_source_;
     QString dem_source_;
@@ -256,6 +263,7 @@ private:
     bool has_selected_track_sample_ = false;
     bool automatic_sentinel2_imagery_loaded_ = false;
     bool automatic_sentinel2_imagery_loading_ = false;
+    QElapsedTimer sentinel2_missing_since_;
     bool tianditu_satellite_imagery_loaded_ = false;
     qint64 latest_drop_record_timestamp_us_ = 0;
     qint64 latest_track_record_timestamp_us_ = 0;

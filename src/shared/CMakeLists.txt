@@ -73,6 +73,8 @@ add_library(vaporview_app_theme STATIC
 endif()
 
 add_library(vaporview_app_config STATIC
+    ${CMAKE_SOURCE_DIR}/src/shared/diagnostics/UiStallTracer.cpp
+    ${CMAKE_SOURCE_DIR}/src/shared/diagnostics/UiStallTracer.h
     ${CMAKE_SOURCE_DIR}/src/shared/config/ApplicationConfig.cpp
     ${CMAKE_SOURCE_DIR}/src/shared/config/ApplicationConfig.h
     ${CMAKE_SOURCE_DIR}/src/shared/config/SettingsWriteBarrier.h

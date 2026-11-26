@@ -1,4 +1,5 @@
 #include "ground/session/SessionViewerPages.h"
+#include "shared/diagnostics/UiStallTracer.h"
 
 #include "ground/session/SessionIndex.h"
 #include "ground/session/SessionViewerWidgets.h"
@@ -1383,7 +1384,10 @@ void SessionLoadingDialog::begin(const QString& text, bool english)
     update(text, 0);
     dialog_->show();
     dialog_->raise();
-    QCoreApplication::processEvents(QEventLoop::ExcludeUserInputEvents);
+    {
+        VV_UI_STALL_SPAN("SessionViewer::ExcludeUserInputEvents");
+        QCoreApplication::processEvents(QEventLoop::ExcludeUserInputEvents);
+    }
 }
 
 void SessionLoadingDialog::update(const QString& text, int percent)
@@ -1399,7 +1403,10 @@ void SessionLoadingDialog::update(const QString& text, int percent)
         progress_bar_->setRange(0, 100);
         progress_bar_->setValue(progress_percent_);
     }
-    QCoreApplication::processEvents(QEventLoop::ExcludeUserInputEvents);
+    {
+        VV_UI_STALL_SPAN("SessionViewer::ExcludeUserInputEvents");
+        QCoreApplication::processEvents(QEventLoop::ExcludeUserInputEvents);
+    }
 }
 
 void SessionLoadingDialog::finish(const QString& finalText)
