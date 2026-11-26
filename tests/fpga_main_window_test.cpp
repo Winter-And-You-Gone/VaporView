@@ -2262,7 +2262,20 @@ static void harmonicHomeGraphs()
         require(stack->currentWidget() == wavePage, "waveform navigation opens the page");
         const auto rows = wavePage->findChildren<QWidget *>("waveformPageRow");
         require(rows.size() == 7 && wavePage->findChildren<QGroupBox *>().isEmpty(), "seven waveform rows replace individual plot cards");
+        QApplication::processEvents();
+        require(wavePage->findChild<QWidget *>("vaporViewTopLevelCardShadowLayer", Qt::FindDirectChildrenOnly),
+                "waveform scroll area hosts the card shadows");
+        QFrame *previousCard = nullptr;
         for (auto *row : rows) {
+            const auto cards = row->findChildren<QFrame *>("waveformPageCard", Qt::FindDirectChildrenOnly);
+            require(cards.size() == 2 && cards[0]->property("vaporViewTopLevelCard").toBool() &&
+                    cards[1]->property("vaporViewTopLevelCard").toBool(), "each waveform row has two top-level cards");
+            require(cards[1]->x() - cards[0]->geometry().right() - 1 == 6, "horizontal card gap is six pixels");
+            if (previousCard)
+                require(cards[0]->mapTo(wavePage->widget(), QPoint()).y() -
+                        previousCard->mapTo(wavePage->widget(), QPoint(0, previousCard->height())).y() == 6,
+                        "vertical card gap is six pixels");
+            previousCard = cards[0];
             require(dynamic_cast<VaporView::Ground::Wave::VerticalRowLabel *>(row->findChild<QWidget *>("waveformRowLabel")) &&
                     dynamic_cast<VaporView::Ground::Wave::RowResizeHandle *>(row->findChild<QWidget *>("waveformRowResizeHandle")),
                     "each row has a vertical label and its own resize handle");

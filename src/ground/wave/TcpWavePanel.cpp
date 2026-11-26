@@ -1,6 +1,7 @@
 #include "ground/widgets/CustomTitleBar.h"
 #include "LogService.h"
 #include "shared/theme/AppTheme.h"
+#include "shared/theme/TopLevelCardStyle.h"
 #include "shared/theme/SingleLevelPopupMenu.h"
 #include "TcpWavePanel.h"
 #include "WaterProfileAccumulator.h"
@@ -3019,8 +3020,8 @@ QWidget *TcpWavePanel::createWaveformPage(QWidget *parent)
     auto *body = new QWidget(scroll);
     setSurface(body, QStringLiteral("waveformPageBody"));
     auto *list = new QVBoxLayout(body);
-    list->setContentsMargins(12, 8, 12, 8);
-    list->setSpacing(2);
+    list->setContentsMargins(12, 12, 12, 12);
+    list->setSpacing(0);
     list->setSizeConstraint(QLayout::SetMinAndMaxSize);
     auto *bar = new QWidget(body);
     setSurface(bar, QStringLiteral("waveformPageHeaderBar"));
@@ -3045,7 +3046,7 @@ QWidget *TcpWavePanel::createWaveformPage(QWidget *parent)
     using VaporView::Ground::Wave::VerticalRowLabel;
     using VaporView::Ground::Wave::RowResizeHandle;
     auto *headings = new QHBoxLayout;
-    headings->setSpacing(4);
+    headings->setSpacing(6);
     // Use the same font-dependent width as the seven row labels.
     auto *headingSpacer = new VerticalRowLabel(body);
     auto spacerPolicy = headingSpacer->sizePolicy();
@@ -3058,6 +3059,7 @@ QWidget *TcpWavePanel::createWaveformPage(QWidget *parent)
         headings->addWidget(page.lanes[channel].heading, 1);
     }
     list->addLayout(headings);
+    list->addSpacing(6);
     const QStringList plotNames{"Raw", "H1", "H2", "Normalized"};
     for (int index = 0; index < 7; ++index) {
         auto *row = new QWidget(body);
@@ -3068,7 +3070,7 @@ QWidget *TcpWavePanel::createWaveformPage(QWidget *parent)
         rowLayout->setContentsMargins(0, 0, 0, 0);
         rowLayout->setSpacing(0);
         auto *columns = new QHBoxLayout;
-        columns->setSpacing(4);
+        columns->setSpacing(6);
         rowLayout->addLayout(columns, 1);
         page.labels[index] = new VerticalRowLabel(row);
         page.labels[index]->setObjectName(QStringLiteral("waveformRowLabel"));
@@ -3076,10 +3078,12 @@ QWidget *TcpWavePanel::createWaveformPage(QWidget *parent)
         for (int channel = 0; channel < 2; ++channel) {
             auto &lane = page.lanes[channel];
             auto *cell = new QFrame(row);
-            cell->setFrameShape(QFrame::StyledPanel);
+            cell->setObjectName(QStringLiteral("waveformPageCard"));
+            cell->setFrameShape(QFrame::NoFrame);
+            VaporView::configureTopLevelCard(cell);
             cell->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Expanding);
             auto *layout = new QVBoxLayout(cell);
-            layout->setContentsMargins(3, 1, 3, 1);
+            layout->setContentsMargins(8, 6, 8, 6);
             layout->setSpacing(0);
             columns->addWidget(cell, 1);
             if (index == 5) { lane.water.concentration = cell; continue; }
