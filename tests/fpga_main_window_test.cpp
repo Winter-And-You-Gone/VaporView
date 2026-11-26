@@ -2298,6 +2298,29 @@ static void harmonicHomeGraphs()
             }
         }
 
+        const QSize originalWindowSize = window.size();
+        window.resize(2000, window.height());
+        QApplication::processEvents();
+        QVector<int> initialHeights;
+        for (auto *row : rows) initialHeights.append(row->height());
+        require(initialHeights == QVector<int>({136, 136, 136, 136, 186, 186, 154}),
+                "waveform rows are compact while peak and concentration rows keep their height");
+        for (int channel = 0; channel < 2; ++channel) {
+            for (const QString &kind : {"Raw", "H1", "H2", "Normalized"}) {
+                auto *plot = wavePage->findChild<QWidget *>(QStringLiteral("wavePage%1Channel%2").arg(kind).arg(channel));
+                plot->grab();
+                require(plot->property("xAxisTickCount").toInt() == 13 && plot->property("yTickCount").toInt() == 4,
+                        "wide waveform plots have twelve horizontal intervals and three vertical intervals");
+            }
+            auto *profile = wavePage->findChild<QWidget *>(channel ? "waterProfilePlot1" : "waterProfilePlot");
+            profile->grab();
+            require(profile->property("xAxisTickCount").toInt() == 13 && profile->property("yTickCount").toInt() == 4,
+                    "wide water profile has the same grid density as the waveform plots");
+        }
+
+        window.resize(originalWindowSize);
+        QApplication::processEvents();
+
         // Exercise the drag and paint paths for all three plot widget types.
         for (const auto &plotName : {"wavePageRawChannel0", "wavePageTrendChannel0", "waterProfilePlot"}) {
             auto *plot = wavePage->findChild<QWidget *>(plotName);
@@ -2322,7 +2345,8 @@ static void harmonicHomeGraphs()
             plot->grab();
             require(row->height() == 420 && plot->height() > smallHeight && smallTicks >= 4 &&
                     plot->property("yTickCount").toInt() > smallTicks, "dragging increases plot height and adds vertical scale labels");
-            for (auto *neighbor : rows) if (neighbor != row) require(neighbor->height() == initialHeight, "drag keeps neighboring row heights stable");
+            for (int i = 0; i < rows.size(); ++i)
+                if (rows[i] != row) require(rows[i]->height() == initialHeights[i], "drag keeps neighboring row heights stable");
             row->setFixedHeight(initialHeight);
             QApplication::processEvents();
         }
