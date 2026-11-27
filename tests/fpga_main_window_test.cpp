@@ -1560,13 +1560,17 @@ static void localSimulatorRouting()
     auto *pressureSelected=window.findChild<QCheckBox*>("deviceRemotePressureEnabledCheck");
     pressureSelected->setChecked(true);
     QMetaObject::invokeMethod(&window,"onConnectClicked");
-    check(waitUntil([&]{return connectionSuccesses.contains(0x40)&&pressureAction->isEnabled();},15000),
-        "bulk connect starts the selected PTB210");
+    const auto pressureRunning = [&] {
+        return lastRegisters.value(0x6004) == 1 && pressureAction->isEnabled()
+            && pressureAction->property("connected").toBool() && pressureAction->property("state") == "connected";
+    };
+    check(waitUntil([&]{return connectionSuccesses.contains(0x40) && pressureRunning();},15000),
+        "bulk connect starts the selected PTB210 and exposes its disconnect action");
     check(connectionSuccesses==QSet<quint16>{0x40}&&lastRegisters.value(0x6204)==0
         &&lastRegisters.value(0x6304)==0&&lastRegisters.value(0x6404)==0&&lastRegisters.value(0x4004)==0,
         "bulk connect skips unchecked serial, internal and ADC/DLIA devices");
     pressureSelected->setChecked(false);processFor(100);
-    check(lastRegisters.value(0x6004)==1&&pressureAction->isEnabled()&&pressureAction->property("connected").toBool(),
+    check(!pressureSelected->isChecked() && pressureRunning(),
         "clearing selection leaves the running channel and its disconnect action intact");
     pressureAction->click();
     const bool stopped=waitUntil([&]{return lastRegisters.value(0x6004)==0&&disconnect->isEnabled();});
