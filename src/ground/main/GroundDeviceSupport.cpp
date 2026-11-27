@@ -642,7 +642,8 @@ QString deviceConfigRemoteIconName(VaporView::CommandId command)
 
 QColor deviceConfigRemoteIconColor(VaporView::CommandId command)
 {
-    return toolbarColor(command == VaporView::CommandId::DisconnectDevice ? AppThemeColor::ToolbarRed : AppThemeColor::ToolbarBlue);
+    return toolbarColor(command == VaporView::CommandId::DisconnectDevice ? AppThemeColor::ToolbarRed :
+        command == VaporView::CommandId::ConnectDevice ? AppThemeColor::ToolbarGreen : AppThemeColor::ToolbarBlue);
 }
 
 void applyDeviceConfigRemoteButtonPresentation(QToolButton *button,
