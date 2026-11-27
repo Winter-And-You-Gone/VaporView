@@ -781,8 +781,9 @@ void MainWindow::updateHomeDeviceStatusCapsules()
     updateTelemetryLinkAction();
     const qint64 nowMs = QDateTime::currentMSecsSinceEpoch();
     if (state_->device_config_.restore_defaults_btn) {
-        const bool busy = anySensorDeviceConnectedOrBusy();
-        state_->device_config_.restore_defaults_btn->setEnabled(!busy);
+        state_->device_config_.restore_defaults_btn->setVisible(isFpgaRelayPath());
+        const bool busy = isFpgaRelayPath() && anySensorDeviceConnectedOrBusy();
+        state_->device_config_.restore_defaults_btn->setEnabled(isFpgaRelayPath() && !busy);
         state_->device_config_.restore_defaults_hint_lbl->setVisible(busy);
     }
     auto syncConfigCapsule = [this](VaporView::SkyDeviceId id, const QString &status, bool connected) {

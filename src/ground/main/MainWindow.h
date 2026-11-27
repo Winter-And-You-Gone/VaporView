@@ -516,7 +516,7 @@ private:
     void requestSourceModeSelection(bool remoteSelected);
     void updateSourceModeUi();
     void syncDeviceConfigPageForCurrentTarget();
-    void updateLocalDeviceConfigFromUi(bool restoringDefaults = false) const;
+    void updateLocalDeviceConfigFromUi() const;
     void refreshDeviceConfigUiFromLocalModel();
     void updateRemoteSkyLinkConfigFromUi() const;
     void refreshDeviceConfigUiFromRemoteSkyLinkModel();

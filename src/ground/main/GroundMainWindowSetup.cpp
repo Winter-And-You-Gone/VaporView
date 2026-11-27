@@ -4017,9 +4017,9 @@ void MainWindow::updateSidebarNavIcons()
     }
 }
 
-void MainWindow::updateLocalDeviceConfigFromUi(bool restoringDefaults) const
+void MainWindow::updateLocalDeviceConfigFromUi() const
 {
-    if (isRemoteSkyMode() || (isFpgaRelayPath() && !restoringDefaults))
+    if (isRemoteSkyMode() || isFpgaRelayPath())
     {
         return;
     }
@@ -4836,8 +4836,9 @@ void MainWindow::updateDeviceConfigState()
         updateDeviceConfigRemoteActionButton(device);
     }
     updateRemoteSkyConfigControlsState();
-    const bool busy = anySensorDeviceConnectedOrBusy();
-    state_->device_config_.restore_defaults_btn->setEnabled(!busy);
+    state_->device_config_.restore_defaults_btn->setVisible(fpgaRelay);
+    const bool busy = fpgaRelay && anySensorDeviceConnectedOrBusy();
+    state_->device_config_.restore_defaults_btn->setEnabled(fpgaRelay && !busy);
     state_->device_config_.restore_defaults_hint_lbl->setVisible(busy);
     state_->device_config_.port_header_lbl->setVisible(!fpgaRelay);
     auto showDirectEndpoint = [fpgaRelay](QWidget *editor) {
