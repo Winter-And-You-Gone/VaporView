@@ -2792,13 +2792,21 @@ static void relayConfigurationPresentation()
     if(VaporView::isDarkThemeEnabled()!=originalDark) {
         QMetaObject::invokeMethod(&window,"onToggleTheme");processFor(80);
     }
+    auto *headerItem = grid->itemAtPosition(0, 1);
+    auto *portHeader = headerItem ? headerItem->widget() : nullptr;
+    require(portHeader && portHeader->isHidden(), "relay hides the serial/host column header");
+    for (const auto *name : {"deviceTcpWaveHostEdit", "deviceTcpWavePortSpin",
+                             "deviceInternalPortBMP390", "deviceInternalPortSHT45"}) {
+        auto *endpoint = configPage->findChild<QWidget *>(name);
+        require(endpoint && endpoint->isHidden(), "relay hides direct TCP and internal sensor endpoints");
+    }
     for(int i=0;i<devices.size();++i) {
         const auto name="device"+devices[i]+"PortCombo";
         auto *port=window.findChild<QComboBox*>(name);
         auto *endpoint=window.findChild<QLabel*>(name+"FpgaEndpoint");
         auto *baud=window.findChild<QComboBox*>("device"+devices[i]+"BaudCombo");
-        require(endpoint&&endpoint->isVisible()&&endpoint->text()=="FPGA"&&!port->isVisible()&&!port->isEnabled(),
-            "all six relay serial ports are replaced by a read-only FPGA endpoint");
+        require(port && port->isHidden() && !port->isEnabled() && (!endpoint || endpoint->isHidden()),
+            "relay hides each direct serial port and its FPGA endpoint placeholder");
         auto *readback=window.findChild<QLabel*>(baud->objectName()+"FpgaReadback");
         auto *editor=window.findChild<QComboBox*>(baud->objectName()+"FpgaEditor");
         require(baud&&!baud->isVisible()&&!baud->isEnabled()&&((editor&&editor->isVisible())||(readback&&readback->isVisible())),
@@ -2850,6 +2858,7 @@ static void relayConfigurationPresentation()
     require(window.findChild<QWidget*>("deviceInternalNameBMP390")->isVisible() && window.findChild<QWidget*>("deviceInternalNameSHT45")->isVisible(),
         "BMP390 and SHT45 have independent relay device rows");
     path->setCurrentIndex(path->findData("direct_devices"));processFor(50);
+    require(portHeader->isVisible(), "Direct restores the serial/host column header");
     for(int i=0;i<presetNames.size();++i) {
         auto *check=window.findChild<QCheckBox*>(presetNames[i]);
         require(check->isChecked()==enabledPresets[i],"switching back to Direct restores every original startup preset");
