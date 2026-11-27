@@ -1995,6 +1995,8 @@ struct TcpWavePanel::WaveformPage {
     QPushButton *raw, *harmonic;
     QScrollArea *scroll = nullptr;
     std::array<QWidget *, 7> rows{};
+    std::array<int, 7> preferredRowHeights{};
+    std::array<int, 7> appliedRowHeights{};
     std::array<VaporView::Ground::Wave::RowResizeHandle *, 7> handles{};
     std::array<std::array<QFrame *, 2>, 7> cards{};
     std::array<std::array<QLayout *, 2>, 7> headerLayouts{};
@@ -3157,6 +3159,7 @@ QWidget *TcpWavePanel::createWaveformPage(QWidget *parent)
     bar->setMinimumHeight(kTcpMainTitleBarHeight);
     bar->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
     auto *controls = new QHBoxLayout(bar);
+    controls->setHorizontalSizeConstraint(QLayout::SetMinimumSize);
     controls->setContentsMargins(8, 2, 8, 2);
     controls->setSpacing(6);
     outerLayout->addWidget(bar, 0, Qt::AlignTop);
@@ -3209,7 +3212,10 @@ QWidget *TcpWavePanel::createWaveformPage(QWidget *parent)
         auto *row = new QWidget(content);
         page.rows[index] = row;
         setSurface(row, QStringLiteral("waveformPageRow"));
-        row->setFixedHeight(index < 4 ? 136 : index == 6 ? 154 : 186);
+        const int baseHeight = index < 4 ? 136 : index == 6 ? 154 : 186;
+        row->setProperty("_vv_base_min_height", baseHeight);
+        row->setProperty("_vv_base_max_height", baseHeight);
+        row->setFixedHeight(baseHeight);
         contentLayout->addWidget(row);
         auto *rowLayout = new QVBoxLayout(row);
         rowLayout->setContentsMargins(0, 0, 0, 0);
@@ -3274,9 +3280,15 @@ QWidget *TcpWavePanel::createWaveformPage(QWidget *parent)
                 connect(lane.clear, &QPushButton::clicked, this, [this, channel] { clearFpgaPeakTrend(channel); });
             }
         }
-        auto *handle = new RowResizeHandle(row, 0, 640, {}, row);
+        auto *handle = new RowResizeHandle(row, 0, 640, [this, index](int height) {
+            waveform_page_->preferredRowHeights[index] = height;
+        }, row);
         page.handles[index] = handle;
-        handle->setMinHeightProvider([this, index] { return waveformPageRowMinimumHeight(index); });
+        handle->setMinHeightProvider([this, index, row] {
+            const int minimum = waveformPageRowMinimumHeight(index);
+            row->setProperty("waveformRowMinHeight", minimum);
+            return minimum;
+        });
         handle->setObjectName(QStringLiteral("waveformRowResizeHandle"));
         rowLayout->addWidget(handle);
     }
@@ -3325,7 +3337,13 @@ void TcpWavePanel::updateWaveformPageRowMinimumHeights()
         handle->setHeightBounds(minimum, std::max(minimum, 640));
         auto *row = waveform_page_->rows[index];
         row->setProperty("waveformRowMinHeight", minimum);
-        if (row->height() < minimum || row->maximumHeight() < minimum) row->setFixedHeight(minimum);
+        auto &preferred = waveform_page_->preferredRowHeights[index];
+        auto &applied = waveform_page_->appliedRowHeights[index];
+        // UI scaling can supply a new fixed height between layout passes. Keep
+        // that request separate from temporary minima while the plots settle.
+        if (row->maximumHeight() != applied) preferred = row->maximumHeight();
+        applied = std::max(preferred, minimum);
+        if (row->maximumHeight() != applied) row->setFixedHeight(applied);
     }
 }
 
