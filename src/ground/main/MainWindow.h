@@ -172,6 +172,8 @@ private slots:
     void onClearLogClicked();
     void onRefreshPortsClicked();
     void onAutoDetectPortsClicked();
+    void onRestoreDeviceConfigDefaultsClicked();
+    bool anySensorDeviceConnectedOrBusy() const;
     void onChooseRecordingDirectoryClicked();
     void onSwitchLanguage();
     void onReconfigureEpsilonClicked();
@@ -514,7 +516,7 @@ private:
     void requestSourceModeSelection(bool remoteSelected);
     void updateSourceModeUi();
     void syncDeviceConfigPageForCurrentTarget();
-    void updateLocalDeviceConfigFromUi() const;
+    void updateLocalDeviceConfigFromUi(bool restoringDefaults = false) const;
     void refreshDeviceConfigUiFromLocalModel();
     void updateRemoteSkyLinkConfigFromUi() const;
     void refreshDeviceConfigUiFromRemoteSkyLinkModel();
