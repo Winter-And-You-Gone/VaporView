@@ -1463,6 +1463,10 @@ static void localSimulatorRouting()
         "individual home action starts only the requested device on an idle simulated FPGA");
     QObject::disconnect(commandObserver);
     check(onlyPressureConnected(window),"connecting one simulated device leaves all six other sensors and waveform acquisition disconnected");
+    auto *restoreDefaults = window.findChild<QPushButton *>("deviceConfigRestoreDefaultsButton");
+    auto *restoreHint = window.findChild<QLabel *>("deviceConfigRestoreDefaultsHintLabel");
+    check(restoreDefaults && !restoreDefaults->isEnabled() && restoreHint && !restoreHint->isHidden(),
+          "connected FPGA pressure sensor locks restore defaults and shows the disconnect hint");
     verifyRelayIndicators(window,{"Pressure"});
     check(waitUntil([&]{return onlyPressureDataAvailable(window);}),"local summary reports only actual PTB data and no fabricated telemetry");
     check(!selectiveCommands.isEmpty(),"individual home action performs a real protocol handshake");

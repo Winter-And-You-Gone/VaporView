@@ -3,6 +3,8 @@
 #include "FpgaVirtualTcpTransport.h"
 #include "ground/devices/UiTestDataModel.h"
 #include "BaudRateComboSupport.h"
+#include "Sdfm300Protocol.h"
+#include "ground/devices/DeviceRatePolicy.h"
 #include <QFileDialog>
 #include <QJsonDocument>
 #include <QJsonArray>
@@ -317,72 +319,23 @@ bool MainWindow::homeFpgaDeviceSelected(VaporView::SkyDeviceId device) const
 
 void MainWindow::onRestoreDeviceConfigDefaultsClicked()
 {
-    if (anySensorDeviceConnectedOrBusy()) return;
-    auto &ui = state_->device_config_;
-    const auto setText = [](QComboBox *combo, int value) {
-        const QSignalBlocker blocker(combo);
-        combo->setCurrentText(QString::number(value));
-    };
-    VaporView::setSerialBaudRateComboText(ui.epsilon_baud_combo, QStringLiteral("921600"));
-    VaporView::setSerialBaudRateComboText(ui.ptb_baud_combo, QStringLiteral("9600"));
-    VaporView::setSerialBaudRateComboText(ui.hc2a_baud_combo, QStringLiteral("19200"));
-    VaporView::setSerialBaudRateComboText(ui.lidar_baud_combo, QStringLiteral("460800"));
-    VaporView::setSerialBaudRateComboText(ui.temperature_baud_combo, QStringLiteral("38400"));
-    VaporView::setSerialBaudRateComboText(ui.ai8_temperature_baud_combo, QString::number(VaporView::Ai8TemperatureControllerProtocol::kDefaultBaudRate));
-    setText(ui.ptb_rate_combo, kDefaultPtbSampleRateHz);
-    setText(ui.hc2a_rate_combo, kDefaultHc2aSampleRateHz);
-    setText(ui.lidar_rate_combo, kDefaultLidarSampleRateHz);
-    setText(ui.temperature_rate_combo, kDefaultTemperatureSampleRateHz);
-    setText(ui.ai8_temperature_rate_combo, 5);
-    for (const auto &row : ui.internal_sensor_rows) {
-        VaporView::setSerialBaudRateComboText(qobject_cast<QComboBox *>(row[2]), QStringLiteral("115200"));
-        setText(qobject_cast<QComboBox *>(row[4]), 1);
+    if (!isFpgaRelayPath() || anySensorDeviceConnectedOrBusy()) return;
+
+    // Stage the same editable parameters as the relay card. Hardware readback and
+    // mailbox operations remain under the individual device connection actions.
+    auto &drafts = fpgaSensorDrafts();
+    drafts[0x42]["baud"] = QString::number(VaporView::Ground::DeviceRates::kDefaultEpsilonSerialBaud);
+    drafts[0x40]["baud"] = "9600";
+    drafts[0x41]["baud"] = "19200";
+    drafts[0x45]["baud"] = QString::number(VaporView::Sdfm300::kDefaultBaudRate);
+    for (quint16 source : {0x40, 0x41, 0x43, 0x44}) drafts[source]["poll_ms"] = "1";
+    drafts[0x46]["poll_ms"] = QString::number(1000.0 / FpgaControlConfig::factoryDefaults().ai8.pollIntervalMs);
+
+    using Id = VaporView::SkyDeviceId;
+    for (Id id : {Id::Epsilon, Id::Ptb, Id::Hc2a, Id::Lidar, Id::TemperatureController,
+                  Id::Ai8TemperatureController, Id::Bmp390, Id::Sht45, Id::WaveTcp}) {
+        if (!homeFpgaDeviceSelected(id)) setHomeFpgaDeviceSelected(id, true);
     }
-    {
-        const QSignalBlocker hostBlocker(ui.tcp_wave_host_edit), portBlocker(ui.tcp_wave_port_spin);
-        ui.tcp_wave_host_edit->setText(QStringLiteral("127.0.0.1"));
-        ui.tcp_wave_port_spin->setValue(8888);
-    }
-    applyDeviceConfigTcpWaveEndpoint();
-    setDeviceConfigEpsilonPacketRates(defaultEpsilonPacketRates());
-    if (isFpgaRelayPath()) {
-        const bool remote = isRemoteSkyMode();
-        state_->fpga_home_disabled_sources_[remote ? 1 : 0].clear();
-        auto settings = VaporView::applicationConfigSettings();
-        VaporView::setPersistentSetting(settings, remote ? QStringLiteral("Fpga/remoteDisabledHomeSources") : QStringLiteral("Fpga/localDisabledHomeSources"), QStringList());
-        auto &drafts = fpgaSensorDrafts();
-        drafts[0x42]["baud"] = "921600";
-        drafts[0x40]["baud"] = "9600";
-        drafts[0x41]["baud"] = "19200";
-        drafts[0x45]["baud"] = "460800";
-        for (quint16 source : {0x40, 0x41, 0x46, 0x43, 0x44}) drafts[source]["poll_ms"] = "1";
-        if (remote) {
-            state_->remote_config_session_.desired.fpga.configuration.ai8.pollIntervalMs = 1000;
-            state_->fpga_session_.remoteConfig.ai8.pollIntervalMs = 1000;
-        } else {
-            state_->fpga_config_.ai8.pollIntervalMs = 1000;
-        }
-        if (state_->fpga_page_) {
-            auto desired = state_->fpga_page_->configuration();
-            desired.ai8.pollIntervalMs = 1000;
-            state_->fpga_page_->setConfiguration(desired);
-            if (!remote) VaporView::setPersistentSetting(settings, QStringLiteral("Fpga/desiredConfiguration"), QJsonDocument(desired.toJson()).toJson(QJsonDocument::Compact));
-        }
-    } else {
-        for (auto *check : {ui.epsilon_enabled_check, ui.ptb_enabled_check, ui.hc2a_enabled_check,
-                            ui.lidar_enabled_check, ui.temperature_enabled_check, ui.ai8_temperature_enabled_check, ui.tcp_wave_enabled_check}) {
-            const QSignalBlocker blocker(check);
-            check->setChecked(true);
-        }
-        for (const auto &row : ui.internal_sensor_rows) {
-            auto *check = qobject_cast<QCheckBox *>(row[5]);
-            const QSignalBlocker blocker(check);
-            check->setChecked(false);
-        }
-    }
-    if (!isRemoteSkyMode()) updateLocalDeviceConfigFromUi(true);
-    saveDeviceConfigEpsilonPacketRates(false);
-    if (isRemoteSkyMode()) markRemoteSkyConfigDirty(); else saveRememberedInputState();
     syncFpgaDeviceConfigUi();
     updateHomeDeviceStatusCapsules();
     updateDeviceConfigState();

@@ -1957,19 +1957,7 @@ int main(int argc, char **argv)
     remoteConfig.sensor_transport_path = VaporView::SensorTransportPath::DirectDevices;
     window.testInjectRemoteSkyConfig(remoteConfig.toJson());
     VaporViewTest::processEventsFor(160);
-    require(restore->isEnabled(), "an open sky link alone allows restoring sensor defaults");
-    const auto sendSensorState = [&](VaporView::DeviceState deviceState, quint16 sequence) {
-        VaporView::TelemetryStatus status;
-        status.devices.append(VaporView::DeviceStatusItem{VaporView::SkyDeviceId::Epsilon, deviceState});
-        fakeSkySocket->write(outboundCodec.encodeFrame(VaporView::MsgType::TelemetryStatus,
-            VaporView::TelemetryCodec::serializeTelemetryStatus(status), sequence, 1));
-    };
-    sendSensorState(VaporView::DeviceState::Connected, 301);
-    require(VaporViewTest::processEventsUntil(1500, [&] { return !restore->isEnabled() && restoreHint->isVisible(); }) &&
-                restoreHint->text() == QStringLiteral("恢复默认需要断开所有传感器设备"), "sensor connection locks restore and explains why");
-    sendSensorState(VaporView::DeviceState::Disconnected, 302);
-    require(VaporViewTest::processEventsUntil(1500, [&] { return restore->isEnabled() && restoreHint->isHidden(); }),
-            "disconnecting the last sensor unlocks restore while the link stays open");
+    require(restore->isHidden() && restoreHint->isHidden(), "direct mode keeps the original device header");
     require(getSkyConfigRequests == 1,
             "Remote link-open lifecycle sends one automatic GetSkyConfig request");
     activateLayouts(&window);
@@ -2505,12 +2493,20 @@ int main(int argc, char **argv)
     auto *relayEnabled = restoredDeviceConfigPage->findChild<QCheckBox *>(QStringLiteral("deviceRemoteAi8TemperatureEnabledCheck"));
     require(reset && relayEnabled && reset->isEnabled(), "disconnected relay configuration can be reset");
     relayEnabled->setChecked(false);
-    reset->click();
-    require(relayEnabled->isChecked() && restoredHumidityBaud->currentText() == QStringLiteral("19200"),
-            "restore resets relay channel selection and the direct baud preset");
+    auto *baudEditor = restoredDeviceConfigPage->findChild<QComboBox *>(QStringLiteral("deviceHumidityBaudComboFpgaEditor"));
     auto *pollEditor = restoredDeviceConfigPage->findChild<QComboBox *>(QStringLiteral("deviceAi8TemperatureRateComboFpgaEditor"));
-    require(pollEditor && pollEditor->currentText() == QStringLiteral("1"), "restore resets FPGA polling to one hertz");
+    require(baudEditor && pollEditor, "relay configuration exposes baud and poll editors");
+    baudEditor->setCurrentText(QStringLiteral("38400"));
+    pollEditor->setCurrentText(QStringLiteral("5"));
+    reset->click();
+    require(relayEnabled->isChecked() && baudEditor->currentText() == QStringLiteral("19200") &&
+                pollEditor->currentText() == QStringLiteral("1"), "restore resets relay selection, HC2A baud and AI8 polling");
+    selectComboData(restoredPath, QStringLiteral("direct_devices"), "switch back to direct after reset");
+    require(restoredHumidityBaud->currentText() == QStringLiteral("25600"), "FPGA reset preserves the direct HC2A preset");
     restoredWindow.close();
+    MainWindow reopenedWindow;
+    auto *reopenedBaud = reopenedWindow.findChild<QComboBox *>(QStringLiteral("deviceHumidityBaudCombo"));
+    require(reopenedBaud && reopenedBaud->currentText() == QStringLiteral("25600"), "direct HC2A preset survives reopening after FPGA reset");
 
     std::cout << "device configuration layout test passed\n";
     return 0;
