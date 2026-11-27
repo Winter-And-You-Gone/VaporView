@@ -74,11 +74,12 @@ signals:
 
 protected:
     void changeEvent(QEvent *event) override;
+    bool eventFilter(QObject *watched, QEvent *event) override;
     void resizeEvent(QResizeEvent *event) override;
 
 private:
     void arrangeOverviewCards();
-    void arrangePacketFields(int panelWidth);
+    void arrangePacketFields();
     void applyAppearance();
     void updatePacketLabelWidths();
     void updateLivePacketRateTexts();
