@@ -1390,7 +1390,7 @@ static void localSimulatorRouting()
     auto settings=VaporView::applicationConfigSettings();
     QSettings native("VaporView","MainWindow");
     native.setValue("recording_directory",output.path());
-    FpgaControlConfig oldConfiguration;oldConfiguration.ai8.scan=false;
+    FpgaControlConfig oldConfiguration;
     settings.setValue("Fpga/desiredConfiguration",QJsonDocument(oldConfiguration.toJson()).toJson(QJsonDocument::Compact));
     settings.setValue("Fpga/remoteDesiredConfiguration",QJsonDocument(oldConfiguration.toJson()).toJson(QJsonDocument::Compact));
     settings.remove("Fpga/ai8EightChannelDefaultApplied");
@@ -1841,9 +1841,7 @@ static void localSimulatorRouting()
     QLabel *channel8=nullptr;
     for(auto *label:window.findChildren<QLabel*>("ai8TemperatureOverviewValueLabel"))
         if(label->property("channelIndex").toInt()==7)channel8=label;
-    check(ai8Channel&&ai8Scan&&apply&&channel8&&!ai8Scan->isChecked()&&!ai8Scan->isEnabled(),"current firmware keeps automatic eight-channel scanning disabled");
-    check(!FpgaControlConfig::fromJson(QJsonDocument::fromJson(settings.value("Fpga/remoteDesiredConfiguration").toByteArray()).object()).ai8.scan,
-        "remote FPGA preferences preserve supported single-channel defaults");
+    check(ai8Channel&&!ai8Scan&&apply&&channel8,"legacy FPGA exposes channel selection without a scan toggle");
     check(waitUntil([&]{
         const auto measured=window.findChildren<QLabel*>("ai8TemperatureOverviewValueLabel");
         const auto targets=window.findChildren<QLabel*>("ai8TemperatureOverviewTargetLabel");
@@ -1855,7 +1853,7 @@ static void localSimulatorRouting()
     ai8Action->click();
     check(waitUntil([&]{return ai8Action->isEnabled()&&ai8Channel->isEnabled();}),
         "AI8 disconnect unlocks channel selection");
-    ai8Scan->setChecked(false);ai8Channel->setValue(8);apply->click();
+    ai8Channel->setValue(8);apply->click();
     check(waitUntil([&]{
         for(auto *label:page->findChildren<QLabel*>())
             if(label->text().contains("0x661c = 8"))return apply->isEnabled();
@@ -2342,7 +2340,8 @@ static void harmonicHomeGraphs()
                 require(!button->property("waterCalibrationButton").toBool(), "waveform header has no calibration button");
             QList<QWidget *> headerItems{title, bar->findChild<QPushButton *>("wavePageRawButton"),
                 bar->findChild<QPushButton *>("wavePageHarmonicButton"), bar->findChild<QLabel *>("waterCalibrationLabel"),
-                dynamic_cast<VaporView::SingleLevelPopupComboBox *>(bar->findChild<QComboBox *>("waterCalibrationComboBox"))};
+                dynamic_cast<VaporView::SingleLevelPopupComboBox *>(bar->findChild<QComboBox *>("waterCalibrationComboBox")),
+                bar->findChild<QPushButton *>("wavePageDetailedSettingsButton")};
             QRect previous;
             for (auto *item : headerItems) {
                 require(item && item->isVisibleTo(wavePage), "waveform header item visible");
@@ -2360,6 +2359,12 @@ static void harmonicHomeGraphs()
                 require(actual.contains(headings[0]) && actual.contains(headings[1]), "both views identify both channel wavelengths and roles");
             }
         }
+        auto *fpga = window.findChild<FpgaControlPage *>("fpgaControlPage");
+        auto *tabs = fpga->findChild<QTabWidget *>("fpgaTabs");
+        tabs->setCurrentIndex(1);
+        bar->findChild<QPushButton *>("wavePageDetailedSettingsButton")->click();
+        require(stack->currentWidget() == fpga && tabs->currentIndex() == 0, "detailed settings opens FPGA sampling");
+        nav->click();
         calibration.service->copyFile(file.filename, QStringLiteral("second_cal"));
         calibration.service->synchronize();
         QApplication::processEvents();

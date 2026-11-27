@@ -2549,6 +2549,11 @@ void TcpWavePanel::saveRememberedInputState() const
 
 void TcpWavePanel::setEnglish(bool english)
 {
+    if (waveform_page_) {
+        auto *button = waveform_page_->calibration.detailedSettings;
+        button->setText(english ? QStringLiteral("Detailed Settings") : QStringLiteral("详细设置"));
+        button->setToolTip(english ? QStringLiteral("Open FPGA sampling settings") : QStringLiteral("跳转到 FPGA 采样设置页面"));
+    }
     is_english_ = english;
     for (int channel = 0; channel < 2; ++channel) {
         const QString text = channel == 0
@@ -3174,7 +3179,7 @@ QWidget *TcpWavePanel::createWaveformPage(QWidget *parent)
         connect(button, &QPushButton::clicked, homeButton, &QPushButton::click);
         (raw ? page.raw : page.harmonic) = button;
     }
-    addCalibrationControls(page.calibration, controls);
+    addCalibrationControls(page.calibration, controls, true);
     page.scroll = scroll;
     using VaporView::Ground::Wave::VerticalRowLabel;
     using VaporView::Ground::Wave::RowResizeHandle;
@@ -3324,7 +3329,7 @@ void TcpWavePanel::updateWaveformPageRowMinimumHeights()
     }
 }
 
-void TcpWavePanel::addCalibrationControls(CalibrationControls &controls, QHBoxLayout *row)
+void TcpWavePanel::addCalibrationControls(CalibrationControls &controls, QHBoxLayout *row, bool waveformPage)
 {
     controls.label = new QLabel(row->parentWidget());
     controls.label->setObjectName(QStringLiteral("waterCalibrationLabel"));
@@ -3337,15 +3342,25 @@ void TcpWavePanel::addCalibrationControls(CalibrationControls &controls, QHBoxLa
     combo->setFixedHeight(kTcpButtonHeight);
     combo->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
     combo->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
-    combo->setMinimumContentsLength(12);
-    combo->setMinimumWidth(140);
-    combo->setMaximumWidth(260);
+    combo->setMinimumContentsLength(waveformPage ? 24 : 12);
+    combo->setMinimumWidth(waveformPage ? 280 : 140);
+    combo->setMaximumWidth(waveformPage ? 520 : 260);
     combo->setPopupFitContents(true);
     combo->setSelectionCheckIconProvider([] {
         return createMenuCheckIcon(appThemeColor(AppThemeColor::MenuCheckText, isDarkThemeEnabled()));
     });
     row->addWidget(controls.label, 0, Qt::AlignVCenter);
     row->addWidget(combo, 0, Qt::AlignVCenter);
+    if (waveformPage) {
+        auto *button = controls.detailedSettings = new QPushButton(row->parentWidget());
+        button->setObjectName(QStringLiteral("wavePageDetailedSettingsButton"));
+        button->setProperty("styleSheetManagedHeight", true);
+        button->setFixedHeight(kTcpButtonHeight);
+        button->setFocusPolicy(Qt::TabFocus);
+        button->setCursor(Qt::PointingHandCursor);
+        connect(button, &QPushButton::clicked, this, &TcpWavePanel::fpgaSamplingSettingsRequested);
+        row->addWidget(button, 0, Qt::AlignVCenter);
+    }
     row->addStretch(1);
     connect(combo, &QComboBox::activated, this, [this, combo](int index) {
         if (water_calibration_locked_ || index < 0 || index >= combo->count()) return;
