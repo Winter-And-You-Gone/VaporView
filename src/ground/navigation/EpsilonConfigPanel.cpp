@@ -47,7 +47,6 @@ namespace
 {
 constexpr int kCardGap = VaporView::Ground::MainSupport::kTopLevelCardGap;
 
-constexpr int kTwoColumnMinimumWidth = 980;
 constexpr int kPacketWideGridColumnCount = 5;
 constexpr int kPacketOuterGroupColumns = 2;
 constexpr int kPacketInnerFieldColumns = 2;
@@ -693,7 +692,7 @@ EpsilonConfigPanel::EpsilonConfigPanel(QWidget *parent)
         groupLabel->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
         packet_group_labels_.append(groupLabel);
     }
-    arrangePacketFields(true);
+    arrangePacketFields(width());
     outputCard.body_layout->addWidget(packetGridWidget);
 
     communicationLayout->addWidget(outputCard.card);
@@ -2097,7 +2096,7 @@ void EpsilonConfigPanel::changeEvent(QEvent *event)
     {
         QTimer::singleShot(0, this, [this]() {
             updatePacketLabelWidths();
-            arrangePacketFields(width() >= kTwoColumnMinimumWidth);
+            arrangePacketFields(width());
             arrangeAdvancedFields();
         });
     }
@@ -2111,7 +2110,7 @@ void EpsilonConfigPanel::changeEvent(QEvent *event)
 void EpsilonConfigPanel::resizeEvent(QResizeEvent *event)
 {
     QFrame::resizeEvent(event);
-    arrangePacketFields(event && event->size().width() >= kTwoColumnMinimumWidth);
+    arrangePacketFields(event->size().width());
     arrangeSettingsFields(event && event->size().width() >= 760);
 }
 
@@ -2185,33 +2184,33 @@ void EpsilonConfigPanel::arrangeOverviewCards()
     overview_grid_->activate();
 }
 
-void EpsilonConfigPanel::arrangePacketFields(bool twoColumns)
+void EpsilonConfigPanel::arrangePacketFields(int panelWidth)
 {
     arrangeOverviewCards();
     if (!packet_grid_) return;
-    if (twoColumns)
+    int columns = kPacketVisualColumnCount;
+    for (; columns > 1; --columns)
     {
-        QVector<int> columnWidths(kPacketVisualColumnCount, 0);
-        int groupPositions[kPacketRateGroupCount] = {};
-        for (int index = 0; index < packet_rate_fields_.size(); ++index)
+        const bool paired = columns == kPacketVisualColumnCount;
+        QVector<int> widths(columns, 0);
+        int positions[kPacketRateGroupCount] = {};
+        for (int i = 0; i < packet_rate_labels_.size(); ++i)
         {
-            const int group = packet_rate_group_ids_.at(index);
-            const int column = (group % kPacketOuterGroupColumns) * kPacketInnerFieldColumns +
-                groupPositions[group]++ % kPacketInnerFieldColumns;
-            const int otherWidth = packet_rate_fields_.at(index)->layout()->minimumSize().width() -
-                packet_rate_labels_.at(index)->minimumWidth();
-            const int requiredWidth = packet_rate_labels_.at(index)->fontMetrics().horizontalAdvance(
-                packet_rate_labels_.at(index)->text()) + 4 + otherWidth;
-            columnWidths[column] = std::max(columnWidths[column], requiredWidth);
+            const int group = packet_rate_group_ids_.at(i);
+            const int local = positions[group]++;
+            const int col = paired ? (group % 2) * 2 + local % 2 : local % columns;
+            const auto *label = packet_rate_labels_.at(i);
+            const int fieldWidth = label->fontMetrics().horizontalAdvance(label->text()) + 4 +
+                packet_rate_fields_.at(i)->layout()->spacing() + packet_rate_combos_.at(i)->minimumWidth();
+            widths[col] = std::max(widths[col], fieldWidth);
         }
-        int requiredWidth = 26 + 24 + packet_grid_->horizontalSpacing() * (kPacketWideGridColumnCount - 1);
-        for (int columnWidth : columnWidths) requiredWidth += columnWidth;
-        twoColumns = width() >= requiredWidth;
+        // Card frame and body have 1 and 12 pixels of inset on each side.
+        int required = 26 + (columns - 1) * packet_grid_->horizontalSpacing();
+        if (paired) required += 24 + packet_grid_->horizontalSpacing();
+        for (int w : widths) required += w;
+        if (required <= panelWidth) break;
     }
-    if (packet_layout_initialized_ && twoColumns == two_column_layout_)
-    {
-        return;
-    }
+    if (columns == packet_column_count_) return;
 
     for (QLabel *groupLabel : packet_group_labels_)
     {
@@ -2227,16 +2226,15 @@ void EpsilonConfigPanel::arrangePacketFields(bool twoColumns)
         packet_grid_->setColumnStretch(column, 0);
     }
 
-    two_column_layout_ = twoColumns;
-    packet_layout_initialized_ = true;
-    if (twoColumns)
+    packet_column_count_ = columns;
+    if (columns == kPacketVisualColumnCount)
     {
         packet_grid_->setColumnMinimumWidth(2, 24);
         packet_grid_->setColumnStretch(2, 1);
     }
     else
     {
-        packet_grid_->setColumnStretch(0, 1);
+        for (int col = 0; col < columns; ++col) packet_grid_->setColumnStretch(col, 1);
     }
 
     int groupFieldCounts[kPacketRateGroupCount] = {};
@@ -2267,7 +2265,7 @@ void EpsilonConfigPanel::arrangePacketFields(bool twoColumns)
         packet_grid_->addWidget(field, row, gridColumn, Qt::AlignLeft | Qt::AlignVCenter);
     };
 
-    if (twoColumns)
+    if (columns == kPacketVisualColumnCount)
     {
         int gridRow = 0;
         const int groupColumns = kPacketOuterGroupColumns;
@@ -2324,7 +2322,7 @@ void EpsilonConfigPanel::arrangePacketFields(bool twoColumns)
             {
                 continue;
             }
-            packet_grid_->addWidget(packet_group_labels_.at(groupIndex), gridRow, 0,
+            packet_grid_->addWidget(packet_group_labels_.at(groupIndex), gridRow, 0, 1, columns,
                                     Qt::AlignLeft | Qt::AlignVCenter);
             ++gridRow;
 
@@ -2335,10 +2333,12 @@ void EpsilonConfigPanel::arrangePacketFields(bool twoColumns)
                 {
                     continue;
                 }
-                addField(index, gridRow, 0, 0, localFieldIndex, 0);
+                const int col = localFieldIndex % columns;
+                const int row = localFieldIndex / columns;
+                addField(index, gridRow + row, col, col, row, col);
                 ++localFieldIndex;
-                ++gridRow;
             }
+            gridRow += (localFieldIndex + columns - 1) / columns;
         }
     }
     updatePacketLabelWidths();
@@ -2364,7 +2364,7 @@ void EpsilonConfigPanel::arrangePacketFields(bool twoColumns)
 
 void EpsilonConfigPanel::updatePacketLabelWidths()
 {
-    QVector<int> columnLabelWidths(kPacketVisualColumnCount, 0);
+    QVector<int> columnLabelWidths(std::max(1, packet_column_count_), 0);
     for (QLabel *label : packet_rate_labels_)
     {
         if (!label)
@@ -2372,7 +2372,7 @@ void EpsilonConfigPanel::updatePacketLabelWidths()
             continue;
         }
         int visualColumn = label->property("epsilonPacketGridColumn").toInt();
-        if (visualColumn < 0 || visualColumn >= kPacketVisualColumnCount)
+        if (visualColumn < 0 || visualColumn >= columnLabelWidths.size())
         {
             visualColumn = 0;
         }
@@ -2387,7 +2387,7 @@ void EpsilonConfigPanel::updatePacketLabelWidths()
             continue;
         }
         int visualColumn = label->property("epsilonPacketGridColumn").toInt();
-        if (visualColumn < 0 || visualColumn >= kPacketVisualColumnCount)
+        if (visualColumn < 0 || visualColumn >= columnLabelWidths.size())
         {
             visualColumn = 0;
         }
@@ -2566,7 +2566,7 @@ void EpsilonConfigPanel::updateTexts()
         label->setAccessibleName(label->text());
     }
     updatePacketLabelWidths();
-    arrangePacketFields(width() >= kTwoColumnMinimumWidth);
+    arrangePacketFields(width());
     for (int groupIndex = 0; groupIndex < packet_group_labels_.size(); ++groupIndex)
     {
         QLabel *groupLabel = packet_group_labels_.at(groupIndex);
