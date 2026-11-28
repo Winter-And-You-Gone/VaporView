@@ -1,6 +1,7 @@
 #include "IndependentCalibrationFixture.h"
 #include "ground/session/GroundRecordingService.h"
 #include "FpgaTelemetry.h"
+#include "shared/session/CalibrationRuntime.h"
 #include <QCoreApplication>
 #include <QDir>
 #include <QJsonArray>
@@ -10,6 +11,43 @@ using namespace IndependentCalibrationTest;
 int main(int argc,char **argv)
 {
     QCoreApplication app(argc,argv);
+    for (int wave : {816, 1368}) {
+        Rig rig;
+        const int other = wave == 816 ? 1368 : 816;
+        const auto unit = QStringLiteral("ppmv·m");
+        rig.task(wave, unit, 37.5);
+        auto publish = [&](int lane, int peak, bool invalid=false) {
+            rig.bus.publish(1700000000000000ULL + rig.now * 1000, cycle(lane, peak, rig.cycleId++, invalid));
+            rig.service->synchronize();
+        };
+        for (int i=0; i<2; ++i) {
+            rig.service->addStage(100*(i+1),500);
+            publish(wave,2*(i+1));
+            rig.service->startStage(i);rig.service->synchronize();
+            check(rig.service->view().acquiring,"selected wavelength alone passes preflight");
+            rig.now+=500;publish(other,1,true);publish(wave,2*(i+1));
+            const auto stage=rig.service->view().project.stages[i];
+            check(stage.status=="complete" && stage.samples.value(other).isEmpty(),"other lane cannot pause or enter the stage");
+        }
+        rig.service->fitProject();rig.service->generateFile("single");rig.service->synchronize();
+        const auto view=rig.service->view();
+        check(view.files.size()==1 && view.project.fits.keys()==QList<int>{wave},"only selected fit is required");
+        const auto filename=view.files.first();
+        check(QFileInfo(filename).fileName().startsWith(QString::number(wave)+"nm_"),"file identifies wavelength");
+        rig.service->selectFile(filename);rig.service->synchronize();publish(wave,2);publish(other,2);
+        check(rig.service->view().live.value(wave).valid && !rig.service->view().live.contains(other),"live conversion uses only selected fit");
+        QJsonObject snapshot;QString error;
+        check(rig.service->prepare(snapshot,&error),qPrintable(error));
+        check(Session::validateSessionRuntimeSnapshot(snapshot).isEmpty(),"single-channel recording snapshot is valid");
+        for(int lane:{wave,other}) {
+            const auto stream=cycle(lane,2,120);Session::HarmonicLayout layout;
+            layout.channel=stream.source;layout.originalPoints=3;
+            const auto result=Session::calculateRuntimeConcentration(snapshot["runtime"].toObject(),"test",1000,1,layout,*stream.normalizedFeature);
+            if(lane==wave)check(result["valid"].toBool() && result["initial_concentration"].toDouble()==3750,"recorded concentration has the correct path length");
+            else check(!result["valid"].toBool() && result["initial_concentration"].isNull(),"uncalibrated lane has no concentration");
+        }
+        rig.service->finish();
+    }
     {
         Rig r;r.task();r.service->addStage(100);r.service->synchronize();
         check(r.service->view().project.stages[0].configuredMs==600000,"default stage is ten minutes");

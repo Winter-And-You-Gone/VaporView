@@ -64,6 +64,8 @@ struct CalibrationProject
     QJsonObject hardwareMapping{{"816", 0x31}, {"1368", 0x30}};
     double cellPathM = 0.0;
     bool legacyColumnOnly = false; // Original integrated-column files fitted 1368 nm in ppmv.
+    int wavelengthNm = 0; // Absent in historical dual-wavelength documents.
+    QList<int> wavelengths() const;
     int revision = 1;
     bool reviewComplete = false, fileGenerated = false; // Current draft revision and fits only.
     QVector<ConcentrationStage> stages;

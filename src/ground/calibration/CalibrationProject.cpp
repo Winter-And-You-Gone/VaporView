@@ -154,6 +154,10 @@ CalibrationProject CalibrationProject::create(const QString& n, const QString& u
     CalibrationProject p; p.id=calibrationUuid(); p.name=n; p.unit=u; p.cellPathM = pathM; p.createdUtc=calibrationUtcNow();
     p.softwareVersion=QCoreApplication::applicationVersion(); return p;
 }
+QList<int> CalibrationProject::wavelengths() const
+{
+    return wavelengthNm ? QList<int>{wavelengthNm} : QList<int>{816, 1368};
+}
 bool CalibrationProject::allStagesCollected() const
 {
     bool hasStage = false;
@@ -200,7 +204,7 @@ QMap<int,QString> CalibrationProject::fit()
 {
     fileGenerated = false;
     QMap<int,QString> errors;
-    for(int w:{816,1368}) {
+    for(int w:wavelengths()) {
         QVector<QPair<double,double>> points; StageFit f;
         for(const auto& s:stages) if(s.status=="complete") {
             const auto stats=s.statistics(w); if(!stats.used) continue;
@@ -226,6 +230,7 @@ QString CalibrationProject::validate(bool requireFits) const
 {
     if (unit == WaterCalibrationUnits::integratedColumn && (!std::isfinite(cellPathM) || cellPathM <= 0))
         return QStringLiteral("请输入大于零的气室有效光程（m）");
+    if(wavelengthNm && wavelengthNm!=816 && wavelengthNm!=1368) return QStringLiteral("定标波长无效");
     if(QUuid(id).isNull() || name.trimmed().isEmpty() || !date(createdUtc) || revision<1 ||
        (unit!=WaterCalibrationUnits::integratedColumn && unit!="ppmv" && unit!="mol/mol" && unit!="mg/m3")) return QStringLiteral("任务标识、名称、时间、修订或单位无效");
     if(hardwareMapping!=QJsonObject{{"816",0x31},{"1368",0x30}}) return QStringLiteral("固定光路映射不兼容：816 nm=DLIA1/0x31，1368 nm=DLIA0/0x30");
@@ -239,6 +244,7 @@ QString CalibrationProject::validate(bool requireFits) const
            (s.status!="pending" && !date(s.startedUtc))) return QStringLiteral("阶段状态、时间或浓度无效");
         stageIds.insert(s.id); QSet<QString> local;
         for(int w:{816,1368}) for(const auto& r:s.samples.value(w)) {
+            if(wavelengthNm && w!=wavelengthNm) return QStringLiteral("阶段含有其他波长的样本");
             const auto err=r.feature.sourceError(); if(!err.isEmpty()) return err;
             if(QUuid(r.taskId).isNull() || r.stageId!=s.id || r.feature.channel!=channelForWavelength(w) || recordIds.contains(r.feature.id) || r.deviceIdentity!=deviceIdentity)
                 return QStringLiteral("样本通道、设备身份不匹配或周期重复");
@@ -251,7 +257,9 @@ QString CalibrationProject::validate(bool requireFits) const
             previous=op.revision;
         }
     }
-    for(int w:{816,1368}) {
+    for(auto it=fits.cbegin();it!=fits.cend();++it)
+        if(!wavelengths().contains(it.key())) return QStringLiteral("任务含有其他波长的拟合结果");
+    for(int w:wavelengths()) {
         if(!fits.contains(w)) { if(requireFits) return QStringLiteral("%1 nm 缺少有效拟合结果").arg(w); else continue; }
         const auto& f=fits[w]; const auto& v=f.parameters;
         if(f.revision!=revision || v.model!="linear" || v.modelVersion!=1 || QUuid(v.id).isNull() || !date(v.createdUtc) ||
@@ -274,12 +282,17 @@ QJsonObject CalibrationProject::toJson() const
         project["cell_effective_path_m"] = cellPathM;
         project["channel_units"] = QJsonObject{{"816",outputUnit(816)},{"1368",outputUnit(1368)}};
     }
+    if(wavelengthNm) project["wavelength_nm"]=wavelengthNm;
     return project;
 }
 CalibrationProject CalibrationProject::fromJson(QJsonObject j,QString *error,const CalibrationReadObserver& observer)
 {
     error->clear();
     CalibrationProject p;
+    if(j.contains("wavelength_nm")) {
+        p.wavelengthNm=j["wavelength_nm"].toInt(-1);
+        if(p.wavelengthNm!=816 && p.wavelengthNm!=1368) { *error=QStringLiteral("定标波长无效");return p; }
+    }
     p.id=j["id"].toString();p.name=j["name"].toString();p.unit=j["unit"].toString();p.createdUtc=j["created_utc"].toString();
     p.softwareVersion=j["software_version"].toString();p.origin=j["origin"].toString();p.parentFileId=j["parent_file_id"].toString();
     p.revision=j["revision"].toInt();p.deviceIdentity=j["device_identity"].toObject();p.hardwareMapping=j["hardware_mapping"].toObject();

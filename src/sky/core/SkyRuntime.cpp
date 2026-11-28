@@ -801,7 +801,7 @@ bool SkyRuntime::startRecording(QString *error)
         if(error)*error=QStringLiteral("FPGA 尚未连接并完成握手，不能开始正式 Session");return false;
     }
     if(!session_recorder_.hasCalibrationSnapshot()) {
-        if(error)*error=QStringLiteral("正式 Session 必须先在 VaporView 选择有效双波长 .vcal，并由开始录制命令传入完整运行参数快照。");
+        if(error)*error=QStringLiteral("正式 Session 必须先在 VaporView 选择有效 .vcal，并由开始录制命令传入完整运行参数快照。");
         return false;
     }
     if (epsilon_settings_operation_pending_)

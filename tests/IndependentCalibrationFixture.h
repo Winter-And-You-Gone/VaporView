@@ -41,7 +41,7 @@ struct Rig
         const auto id=cycleId++;const auto host=1700000000000000ULL+now.load()*1000;
         bus.publish(host,cycle(816,a,id,invalid816));bus.publish(host,cycle(1368,b,id));service->synchronize();
     }
-    void task(const QString& unit = QStringLiteral("ppmv"), double pathM = 100) {service->createProject(QStringLiteral("软件测试双波长任务"),unit,pathM);service->synchronize();}
+    void task(int wave=816,const QString& unit=QStringLiteral("ppmv"), double pathM=100) {service->createProject(QStringLiteral("软件测试任务"),unit,wave,pathM);service->synchronize();}
     void stage(double concentration,int a,int b,quint64 duration=2000) {
         service->addStage(concentration,duration);service->synchronize();pair(a,b);
         const int i=int(service->view().project.stages.size())-1;service->startStage(i);service->synchronize();
@@ -49,10 +49,22 @@ struct Rig
         for(quint64 elapsed=0;elapsed<duration;elapsed+=500){now+=500;pair(a,b);}
         check(service->view().project.stages[i].status=="complete","configured effective duration completes stage");
     }
-    CalibrationFile complete(const QString& unit = QStringLiteral("ppmv"), double pathM = 100) {
-        task(unit,pathM);stage(100,2,4);stage(200,4,8);stage(300,6,12);
-        service->fitProject();service->synchronize();check(service->view().project.validate(true).isEmpty(),"both fits valid");
-        service->generateFile(QStringLiteral("中文 软件测试定标"));service->synchronize();
+    CalibrationFile complete(const QString& unit=QStringLiteral("ppmv"), double pathM=100) {
+        // Build a historical two-channel fixture from two independent acquisitions.
+        auto acquire=[&](int wave){
+            task(wave,unit,pathM);stage(100,2,4);stage(200,4,8);stage(300,6,12);
+            return service->view().project;
+        };
+        auto project=acquire(816);const auto other=acquire(1368);
+        project.wavelengthNm=0;
+        for(int i=0;i<project.stages.size();++i){
+            auto& stage=project.stages[i];stage.samples[1368]=other.stages[i].samples.value(1368);
+            for(auto& row:stage.samples[1368]){row.taskId=project.id;row.stageId=stage.id;}
+        }
+        check(project.fit().isEmpty(),"legacy fixture fits both lanes");
+        QString err;CalibrationFile fixture;
+        check(CalibrationFileStore(root.path()).generate(project,QStringLiteral("中文 软件测试定标"),fixture,&err),qPrintable(err));
+        service->refreshFiles();service->synchronize();
         const auto files=service->view().files;check(files.size()==1,"self-contained file generated");
         QString error;auto f=CalibrationFileStore(root.path()).read(files[0],false,&error);check(f.valid,qPrintable(error));return f;
     }
