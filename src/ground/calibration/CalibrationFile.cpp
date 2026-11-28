@@ -168,7 +168,7 @@ bool CalibrationFileStore::generate(const CalibrationProject& p,const QString& n
     *error=p.validate(true);if(!error->isEmpty())return false;
     const auto j=document(p,"vaporview_calibration");
     if(!decode(QJsonDocument(j).toJson(QJsonDocument::Compact),false,error).valid)return false;
-    const auto path=uniqueFilename(name);if(!write(path,j,false,error))return false;
+    const auto path=uniqueFilename(p.wavelengthNm ? QStringLiteral("%1nm_%2").arg(p.wavelengthNm).arg(name) : name);if(!write(path,j,false,error))return false;
     out=read(path,false,error);return out.valid;
 }
 CalibrationFile CalibrationFileStore::decode(QByteArray bytes,bool draft,QString *error,const CalibrationReadObserver& observer)

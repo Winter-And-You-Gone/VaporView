@@ -62,6 +62,8 @@ struct CalibrationProject
     QString origin = QStringLiteral("live_acquisition"), parentFileId;
     QJsonObject deviceIdentity;
     QJsonObject hardwareMapping{{"816", 0x31}, {"1368", 0x30}};
+    int wavelengthNm = 0; // Absent in historical dual-wavelength documents.
+    QList<int> wavelengths() const;
     int revision = 1;
     bool reviewComplete = false, fileGenerated = false; // Current draft revision and fits only.
     QVector<ConcentrationStage> stages;

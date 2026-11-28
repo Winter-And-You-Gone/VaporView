@@ -47,7 +47,13 @@ static void checkDarkSurfaces(WaterCalibrationPage &page, QTabWidget *tabs)
                 for (int dy = 0; dy <= 2 * step && white; dy += step)
                     for (int dx = 0; dx <= 2 * step && white; dx += step)
                         white = image.pixelColor(x + dx, y + dy).lightness() > 225;
-                check(!white, "dark workspace has no bright background blocks");
+                if (white) {
+                    // A grid can land entirely on light glyphs in a dark header.
+                    for (int dy=0; dy<=2*step && white; ++dy)
+                        for (int dx=0; dx<=2*step && white; ++dx)
+                            white=image.pixelColor(x+dx,y+dy).lightness()>225;
+                    check(!white, "dark workspace has no solid bright background blocks");
+                }
             }
         }
         for (auto *table : tabs->currentWidget()->findChildren<QTableWidget *>()) {
@@ -80,9 +86,11 @@ static void checkDarkSurfaces(WaterCalibrationPage &page, QTabWidget *tabs)
 }
 void largeReview()
 {
-    Rig r;auto file=r.complete();auto project=file.project;project.stages.reserve(20);auto& stage=project.stages[0];
+    Rig r;auto file=r.complete();auto project=file.project;project.wavelengthNm=816;
+    for(auto& s:project.stages)s.samples.remove(1368);
+    project.invalidateFits();project.stages.reserve(20);auto& stage=project.stages[0];
     stage.configuredMs=stage.effectiveMs=stage.wallMs=600000;
-    for(int wave:{816,1368}) {
+    for(int wave:project.wavelengths()) {
         const auto original=stage.samples[wave].first();const auto stream=calibrationUuid();auto& rows=stage.samples[wave];rows.clear();rows.reserve(24000);
         for(int i=0;i<24000;++i) {
             auto record=original;auto& f=record.feature;f.streamIdentity=stream;f.waveformSequence=quint64(i+1);f.cycleId=quint32(i+1);
@@ -93,7 +101,7 @@ void largeReview()
     }
     for(int i=3;i<20;++i){auto next=ConcentrationStage::create(100*(i+1));next.note=QStringLiteral("中文长备注：软件模拟阶段，用于滚动和窄窗口验证");project.stages.append(next);}
     project.name=QStringLiteral("中文长任务名称：双波长软件模拟审核与原始记录完整性检查");
-    check(project.fit().isEmpty(),"large UI fixture has two valid fits");
+    check(project.fit().isEmpty(),"large UI fixture has a valid selected fit");
     std::cout<<"Large UI fixture created and fitted."<<std::endl;
     const double originalA=project.fits[816].parameters.a;
     CalibrationReviewPlot plot;plot.resize(1000,450);plot.setStage(stage,816);plot.show();QApplication::processEvents();
@@ -111,12 +119,12 @@ void largeReview()
     check(plot.selection().size()==24000,"rectangle selects all raw records, including points omitted by display thinning");
     const auto id=stage.samples[816][10001].feature.id;QString error;
     check(project.exclude(stage.id,816,{id},true,QStringLiteral("测试剔除抽稀未绘点"),&error),qPrintable(error));
-    check(stage.statistics(816).raw==24000&&stage.statistics(816).used==23999&&stage.statistics(1368).used==24000,"exclusion changes only selected wavelength statistics, never raw count");
+    check(stage.statistics(816).raw==24000&&stage.statistics(816).used==23999&&stage.statistics(1368).used==0,"exclusion changes only selected wavelength statistics, never raw count");
     check(project.exclude(stage.id,816,{id},false,QStringLiteral("测试恢复原始记录"),&error)&&project.fit().isEmpty(),"restore full raw record and refit");
     check(project.fits[816].parameters.a==originalA,"display thinning and restored selection do not change full-data fit");
     std::cout<<"Full selection, exclusion and restored fit verified."<<std::endl;
     CalibrationFileStore store(r.root.path());check(store.saveDraft(project,&error),qPrintable(error));
-    r.service->openProject(store.drafts().first(),true);r.service->synchronize();
+    r.service->openProject(QDir(store.draftsDirectory()).filePath("task_"+project.id+".vcaldraft"),true);r.service->synchronize();
     std::cout<<"Large UI draft saved and reopened."<<std::endl;
     plot.hide();
     WaterCalibrationPage page(nullptr,r.root.path(),r.service);page.resize(1280,1000);page.show();
@@ -153,7 +161,7 @@ void largeReview()
     while(!done){QApplication::processEvents(QEventLoop::AllEvents,10);maximumPumpMs=std::max(maximumPumpMs,pump.restart());QThread::msleep(1);}
     producer.join();r.service->synchronize();
     const auto acquired=r.service->view().project.stages[3];
-    check(acquired.samples[816].size()==500&&acquired.samples[1368].size()==500,"visible large-record review does not lose either acquisition lane");
+    check(acquired.samples[816].size()==500&&acquired.samples[1368].isEmpty(),"visible review retains the selected lane only");
     std::cout<<"Visible UI acquisition: max_event_pump_ms="<<maximumPumpMs<<" diagnostics="<<QJsonDocument(r.service->diagnostics()).toJson(QJsonDocument::Compact).constData()<<std::endl;
     r.bus.setDevice(false,{});r.service->synchronize();QApplication::processEvents();
     check(!r.service->view().acquiring&&r.service->view().project.stages[3].status=="paused","disconnect visibly pauses a running stage without false completion");
@@ -274,6 +282,10 @@ int main(int argc,char **argv)
         node->setAttribute(Qt::WA_UnderMouse, false);
     }
     page.setTheme(false,100);page.resize(1280,1000);QApplication::processEvents();
+    auto *taskWave=control<QComboBox>(page,"calibrationTaskWave");
+    taskWave->setCurrentIndex(taskWave->findData(1368));
+    check(unit->currentData()=="ppmv" && unit->findData(QStringLiteral("ppmv·m"))<0,"1368 offers in-situ units");
+    taskWave->setCurrentIndex(taskWave->findData(816));
     check(unit->currentData() == QStringLiteral("ppmv·m"), "new tasks default to path-integrated column calibration");
     control<QLineEdit>(page,"calibrationTaskName")->setText(QStringLiteral("软件测试独立任务"));
     control<QPushButton>(page,"calibrationCreateTask")->click();r.service->synchronize();QApplication::processEvents();
@@ -320,7 +332,7 @@ int main(int argc,char **argv)
     auto *samples=control<QTableWidget>(page,"calibrationSamples");check(samples->rowCount()==4,"raw independent samples visible");samples->selectRow(0);
     control<QLineEdit>(page,"calibrationExclusionReason")->setText(QStringLiteral("软件测试审核"));control<QPushButton>(page,"calibrationExclude")->click();r.service->synchronize();QApplication::processEvents();
     check(r.service->view().project.stages[0].statistics(816).used==3,"UI exclusion reaches independent model");
-    control<QComboBox>(page,"calibrationReviewWave")->setCurrentIndex(1);QApplication::processEvents();check(samples->rowCount()==4,"other wavelength unaffected");
+    check(!control<QComboBox>(page,"calibrationReviewWave")->isEnabled(),"review stays on the selected wavelength");
     check(!page.findChild<QWidget*>("calibrationSession")&&!page.findChild<QWidget*>("calibrationImport"),"obsolete Session-import page removed");
     checkSteps({true, true, true, false, false, false});
     r.service->addStage(200, 2000);
@@ -366,8 +378,8 @@ int main(int argc,char **argv)
     QApplication::processEvents();
     const auto summary = control<QPlainTextEdit>(page,"calibrationDetails")->toPlainText();
     check(summary.contains(view.project.name) && summary.contains(QStringLiteral("816 nm  C =")) &&
-          summary.contains(QStringLiteral("1368 nm  C =")) && !summary.contains(QStringLiteral("\"project\"")),
-          "file inspection shows a readable dual-wavelength summary without JSON syntax");
+          !summary.contains(QStringLiteral("1368 nm  C =")) && !summary.contains(QStringLiteral("\"project\"")),
+          "file inspection shows a readable selected-wavelength summary without JSON syntax");
     compensationSelector->click();
     const auto receipt = VaporView::Session::harmonicReceptionTimeUs();
     r.service->noteSensor("PTB210", {{"valid", true}, {"pressure_pa",95000.0},
@@ -382,14 +394,14 @@ int main(int argc,char **argv)
     auto *initial1368 = control<QLabel>(page,"calibrationInitial1368");
     check(environment->text().contains(QStringLiteral("950.00 hPa")) &&
           initial816->text() == QStringLiteral("20000 ppmv·m") && compensated816->text() == QStringLiteral("当前单位不适用") &&
-          initial1368->text() == QStringLiteral("200 ppmv") && compensated1368->text() == initial1368->text(),
+          initial1368->text() == QStringLiteral("—") && compensated1368->text() == QStringLiteral("—"),
           "live preview uses fresh FPGA readings, converts Pa and shares the same reference as the example");
     r.service->noteSensor("HC2A", {{"valid", true}, {"temperature_c",30.0},
                                    {"host_received_utc_us",QString::number(receipt - 3000000)}});
     r.now += 500;
     r.pair(4, 8);
     QApplication::processEvents();
-    check(compensated1368->text() == QStringLiteral("—") && initial1368->text().endsWith(QStringLiteral(" ppmv")),
+    check(compensated1368->text() == QStringLiteral("—") && initial816->text() == QStringLiteral("20000 ppmv·m"),
           "stale temperature suppresses preview without discarding the initial concentration");
     waterSelector->click();
     r.service->addStage(300, 2000);
