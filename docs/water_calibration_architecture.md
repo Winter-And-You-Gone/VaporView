@@ -60,7 +60,7 @@ flowchart LR
 
 | 模块 | 职责 |
 | --- | --- |
-| CalibrationProject / ConcentrationStage / PeakRecord | 多阶段、统一单位、原始来源、修订、追加审核日志、双波长统计 |
+| CalibrationProject / ConcentrationStage / PeakRecord | 多阶段、标气和双通道拟合单位、原始来源、修订、追加审核日志、双波长统计 |
 | RealtimePeakBus | 完整周期的共享特征、稳定标识、去重、设备通知、远程序号检查 |
 | CalibrationService | 有界邮箱、独立工作线程、有效/墙上时间、草稿恢复、文件选择、传感器关联、持久化 Session 锁 |
 | CalibrationFileStore | 安装根路径、不可覆盖文件、QSaveFile、双层 SHA、完整读取与重新拟合校验 |

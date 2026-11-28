@@ -1,4 +1,5 @@
 #include "CalibrationService.h"
+#include "shared/WaterCalibrationUnits.h"
 #include "shared/session/CalibrationRuntime.h"
 #include "shared/session/HarmonicWaveform.h"
 #include "shared/session/SessionManifest.h"
@@ -35,7 +36,7 @@ QJsonObject runtimeParameters(const CalibrationFile& f)
     QJsonObject channels;
     for(int w:{816,1368}) {
         const auto& p=f.project.fits[w].parameters;
-        channels[QString::number(w)]=QJsonObject{{"wavelength",w},{"channel",int(channelForWavelength(w))},{"unit",f.project.unit},
+        channels[QString::number(w)]=QJsonObject{{"wavelength",w},{"channel",int(channelForWavelength(w))},{"unit",f.project.outputUnit(w)},
             {"model",p.model},{"model_version",p.modelVersion},{"parameter_id",p.id},{"a",p.a},{"b",p.b},
             {"r_min",p.rMin},{"r_max",p.rMax},{"c_min",p.cMin},{"c_max",p.cMax},
             {"sample_count",p.sampleCount},{"concentration_count",p.concentrationCount},{"r_squared",p.rSquared},{"rmse",p.rmse}};
@@ -91,7 +92,7 @@ HarmonicPeakFeature simulationFeature(int wavelength, double peak, quint64 seque
 }
 CalibrationProject simulationProject(const QJsonObject& identity)
 {
-    auto project = CalibrationProject::create(QStringLiteral("FPGA 模拟双波长定标"), QStringLiteral("ppmv"));
+    auto project = CalibrationProject::create(QStringLiteral("FPGA 模拟双波长定标"), WaterCalibrationUnits::integratedColumn);
     project.origin = QStringLiteral("software_test");
     project.deviceIdentity = identity;
     const auto stamp = calibrationUtcNow();
@@ -161,7 +162,7 @@ LiveWaterSnapshot CalibrationService::liveSnapshot() const
         result.hostTimeUs = live->input.feature.hostTimeUs;
         result.id = live->input.feature.id;
         result.status = live->status;
-        result.unit = snapshot.unit;
+        result.unit = selected.project.outputUnit(wavelength);
         result.origin = live->origin;
         if (live->valid) {
             result.valid = true;

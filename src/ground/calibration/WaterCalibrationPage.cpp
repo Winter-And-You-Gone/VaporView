@@ -1,4 +1,5 @@
 #include "WaterCalibrationPage.h"
+#include "shared/WaterCalibrationUnits.h"
 #include "CalibrationService.h"
 #include "CalibrationReviewPlot.h"
 #include "RecordedConcentrations.h"
@@ -74,10 +75,10 @@ struct StepGuide
 };
 const std::array<StepGuide, 6> StepGuides{{
     {QStringLiteral("创建任务"),
-     QStringLiteral("在任务与采集填写任务名称，为全部阶段选定统一浓度单位，再点创建新任务。\n"
+     QStringLiteral("在任务与采集填写任务名称，选择定标输出单位（816 nm / 1368 nm），再点创建新任务。\n"
                     "继续之前保存的任务时，在草稿列表中选中对应任务，再点恢复草稿。")},
     {QStringLiteral("添加浓度阶段"),
-     QStringLiteral("填写标气的已知浓度、有效采集时长和备注，点添加阶段。按计划逐个添加，再检查浓度和顺序。\n"
+     QStringLiteral("填写标气瓶上的已知浓度（100 m 气室模式使用 ppmv）、有效采集时长和备注，点添加阶段。按计划逐个添加，再检查浓度和顺序。\n"
                     "添加任一阶段后，此点即完成。拟合需要至少两个不同浓度，建议三个或更多；每阶段默认采满 600 秒有效时间。")},
     {QStringLiteral("逐阶段采集"),
      QStringLiteral("正常连接设备，等 816 nm 和 1368 nm 的最近 R 都更新，并确认普通 Session 已停止。\n"
@@ -140,8 +141,8 @@ struct HistoryResult {ConcentrationSnapshot legacy;RecordedConcentrations record
 QString documentSummary(const QJsonObject& document)
 {
     const auto project = document["project"].toObject();
-    QStringList lines{QStringLiteral("任务名称  %1\n创建时间（UTC）  %2\n浓度单位  %3\n浓度阶段  %4")
-                          .arg(project["name"].toString(), document["created_utc"].toString(), project["unit"].toString())
+    QStringList lines{QStringLiteral("任务名称  %1\n创建时间（UTC）  %2\n输出单位（816 / 1368 nm）  %3\n浓度阶段  %4")
+                          .arg(project["name"].toString(), document["created_utc"].toString(), project["unit"].toString() + " / " + WaterCalibrationUnits::forWavelength(project["unit"].toString(),1368))
                           .arg(project["stages"].toArray().size())};
     const auto fits = project["fits"].toObject();
     const auto legacy = project["legacy_fits"].toArray();
@@ -289,11 +290,13 @@ WaterCalibrationPage::WaterCalibrationPage(QWidget *parent,const QString& root,s
     connect(s.tabs,&QTabWidget::currentChanged,this,[pageButtons](int index){if(auto *selector=pageButtons->button(index))selector->setChecked(true);});
     auto *acquisition=new QWidget;auto *a=new QVBoxLayout(acquisition);
     auto *createRow=new QHBoxLayout;s.name=new QLineEdit;s.name->setObjectName("calibrationTaskName");s.name->setPlaceholderText(QStringLiteral("例如：实验室标准定标"));s.name->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Fixed);
-    s.unit=new QComboBox;s.unit->setObjectName("calibrationUnit");s.unit->addItems({"ppmv","mol/mol","mg/m³"});
+    s.unit=new QComboBox;s.unit->setObjectName("calibrationUnit");s.unit->addItem(QStringLiteral("ppmv·m / ppmv（100 m 气室）"),WaterCalibrationUnits::integratedColumn);
+    for (const auto& unit : {QStringLiteral("ppmv"),QStringLiteral("mol/mol"),QStringLiteral("mg/m3")})
+        s.unit->addItem(QStringLiteral("%1（两路同单位）").arg(unit),unit);
     createRow->addWidget(new QLabel(QStringLiteral("任务名称")));createRow->addWidget(s.name,3);
-    createRow->addWidget(new QLabel(QStringLiteral("统一浓度单位")));createRow->addWidget(s.unit,1);
+    createRow->addWidget(new QLabel(QStringLiteral("定标输出单位")));createRow->addWidget(s.unit,1);
     button(QStringLiteral("创建新任务"),"calibrationCreateTask",createRow,[this]{
-        auto& s=*state_;s.service->createProject(s.name->text(),s.unit->currentIndex()==2?QStringLiteral("mg/m3"):s.unit->currentText());});
+        auto& s=*state_;s.service->createProject(s.name->text(),s.unit->currentData().toString());});
     a->addLayout(createRow);
     s.drafts=new QComboBox;s.drafts->setObjectName("calibrationDrafts");auto *draftRow=new QHBoxLayout;draftRow->addWidget(s.drafts,1);
     button(QStringLiteral("恢复草稿"),"calibrationRecoverDraft",draftRow,[this]{state_->service->openProject(state_->drafts->currentData().toString(),true);});a->addLayout(draftRow);
@@ -302,7 +305,7 @@ WaterCalibrationPage::WaterCalibrationPage(QWidget *parent,const QString& root,s
     auto *stageForm=new QHBoxLayout;s.concentration=new QDoubleSpinBox;s.concentration->setObjectName("calibrationStageConcentration");s.concentration->setDecimals(8);s.concentration->setRange(0,1e12);
     s.seconds=new QSpinBox;s.seconds->setObjectName("calibrationStageSeconds");s.seconds->setRange(1,86400);s.seconds->setValue(600);s.seconds->setSuffix(QStringLiteral(" 秒"));
     s.note=new QLineEdit;s.note->setPlaceholderText(QStringLiteral("阶段备注"));s.note->setObjectName("calibrationStageNote");
-    stageForm->addWidget(new QLabel(QStringLiteral("已知浓度")));stageForm->addWidget(s.concentration);stageForm->addWidget(s.seconds);stageForm->addWidget(s.note,1);a->addLayout(stageForm);
+    stageForm->addWidget(new QLabel(QStringLiteral("标气浓度")));stageForm->addWidget(s.concentration);stageForm->addWidget(s.seconds);stageForm->addWidget(s.note,1);a->addLayout(stageForm);
     auto *editRow=new QHBoxLayout;
     button(QStringLiteral("添加阶段"),"calibrationAddStage",editRow,[this]{auto& s=*state_;s.service->addStage(s.concentration->value(),quint64(s.seconds->value())*1000,s.note->text());});
     button(QStringLiteral("修改待采阶段"),"calibrationEditStage",editRow,[this]{auto& s=*state_;s.service->editStage(s.stageIndex,s.concentration->value(),quint64(s.seconds->value())*1000,s.note->text());});
@@ -480,7 +483,8 @@ void WaterCalibrationPage::refresh()
     const auto oldFile = s.view.selected.filename;
     const auto oldDigest = s.view.selected.sha256;
     s.view=s.service->view();const auto& v=s.view;
-    if(oldTask!=v.project.id){++s.historyRequest;s.name->setText(v.project.name);s.unit->setCurrentIndex(v.project.unit=="mg/m3"?2:s.unit->findText(v.project.unit));s.stageIndex=-1;}
+    if(oldTask!=v.project.id){++s.historyRequest;s.name->setText(v.project.name);s.unit->setCurrentIndex(s.unit->findData(v.project.unit));s.stageIndex=-1;}
+    s.concentration->setSuffix(" " + v.project.outputUnit(1368));
     s.status->setText(v.message);s.status->setProperty("calibrationError",v.error);
     if(v.message!=s.lastMessage && !v.message.isEmpty()) {
         s.lastMessage=v.message;
@@ -497,7 +501,7 @@ void WaterCalibrationPage::refresh()
     QStringList peaks;for(int w:{816,1368})peaks.append(QStringLiteral("%1 nm 最近 R=%2").arg(w).arg(v.recentPeaks.contains(w)?QString::number(v.recentPeaks[w],'g',8):QStringLiteral("无数据")));
     s.live->setText(live.join("    ")+QStringLiteral("    初始浓度 · 未温压补偿\n")+peaks.join("    ")+(v.connected?QStringLiteral("    设备在线"):QStringLiteral("    设备未连接")));
     {QSignalBlocker block(s.stages);const int current=s.stageIndex;s.stages->setRowCount(v.project.stages.size());
-        for(int i=0;i<v.project.stages.size();++i){const auto& st=v.project.stages[i];cell(s.stages,i,0,QString::number(i+1));cell(s.stages,i,1,QString::number(st.concentration,'g',10)+" "+v.project.unit);cell(s.stages,i,2,statusText(st.status));cell(s.stages,i,3,duration(st.configuredMs));cell(s.stages,i,4,duration(st.effectiveMs));cell(s.stages,i,5,QStringLiteral("%1 / %2").arg(st.samples.value(816).size()).arg(st.samples.value(1368).size()));cell(s.stages,i,6,st.note);}
+        for(int i=0;i<v.project.stages.size();++i){const auto& st=v.project.stages[i];cell(s.stages,i,0,QString::number(i+1));cell(s.stages,i,1,QString::number(st.concentration,'g',10)+" "+v.project.outputUnit(1368));cell(s.stages,i,2,statusText(st.status));cell(s.stages,i,3,duration(st.configuredMs));cell(s.stages,i,4,duration(st.effectiveMs));cell(s.stages,i,5,QStringLiteral("%1 / %2").arg(st.samples.value(816).size()).arg(st.samples.value(1368).size()));cell(s.stages,i,6,st.note);}
         if(current>=0 && current<s.stages->rowCount())s.stages->selectRow(current);else if(s.stages->rowCount()){s.stageIndex=0;s.stages->selectRow(0);}else s.stageIndex=-1;
     }
     const int active=v.acquiring?v.activeStage:s.stageIndex;
@@ -505,11 +509,11 @@ void WaterCalibrationPage::refresh()
         const auto& st=v.project.stages[active];s.progress->setValue(int(st.effectiveMs*1000/st.configuredMs));
         s.trend816->setStage(st,816);s.trend1368->setStage(st,1368);
         const auto a=st.statistics(816),b=st.statistics(1368);
-        s.progressText->setText(QStringLiteral("%1 %2 · %3；有效 %4 / %5，剩余 %6，墙上耗时 %7\n有效周期 816 / 1368：%8 / %9；质量无效：%10 / %11；设备%12").arg(st.concentration,0,'g',8).arg(v.project.unit,statusText(st.status),duration(st.effectiveMs),duration(st.configuredMs),duration(st.configuredMs-st.effectiveMs),duration(st.wallMs)).arg(a.valid).arg(b.valid).arg(a.invalid).arg(b.invalid).arg(v.connected?QStringLiteral("在线"):QStringLiteral("离线")));
+        s.progressText->setText(QStringLiteral("%1 %2 · %3；有效 %4 / %5，剩余 %6，墙上耗时 %7\n有效周期 816 / 1368：%8 / %9；质量无效：%10 / %11；设备%12").arg(st.concentration,0,'g',8).arg(v.project.outputUnit(1368),statusText(st.status),duration(st.effectiveMs),duration(st.configuredMs),duration(st.configuredMs-st.effectiveMs),duration(st.wallMs)).arg(a.valid).arg(b.valid).arg(a.invalid).arg(b.invalid).arg(v.connected?QStringLiteral("在线"):QStringLiteral("离线")));
     }else{s.progress->setValue(0);s.progressText->setText(QStringLiteral("创建任务并添加浓度阶段；每阶段默认 10 分钟，两波长同步采集。"));}
     const auto fill=[](QComboBox *combo,const QStringList& paths){const auto old=combo->currentData().toString();QSignalBlocker b(combo);combo->clear();for(const auto& path:paths)combo->addItem(QFileInfo(path).fileName(),path);const int i=combo->findData(old);if(i>=0)combo->setCurrentIndex(i);};
     fill(s.files,v.files);fill(s.drafts,v.drafts);
-    {QSignalBlocker block(s.reviewStage);s.reviewStage->clear();for(const auto& stage:v.project.stages)s.reviewStage->addItem(QStringLiteral("%1 %2 · %3").arg(stage.concentration,0,'g',8).arg(v.project.unit,statusText(stage.status)));s.reviewStage->setCurrentIndex(s.stageIndex);}
+    {QSignalBlocker block(s.reviewStage);s.reviewStage->clear();for(const auto& stage:v.project.stages)s.reviewStage->addItem(QStringLiteral("%1 %2 · %3").arg(stage.concentration,0,'g',8).arg(v.project.outputUnit(1368),statusText(stage.status)));s.reviewStage->setCurrentIndex(s.stageIndex);}
     refreshCompensation();
     refreshReview();
 }
@@ -575,7 +579,7 @@ void WaterCalibrationPage::refreshReview()
         if(!p.fits.contains(wave)){summary.append(QStringLiteral("%1 nm：尚无当前修订的拟合").arg(wave));continue;}
         const auto& f=p.fits[wave];QStringList residuals;for(double v:f.parameters.residuals)residuals.append(QString::number(v,'g',6));
         summary.append(QStringLiteral("%1 nm：C=%2×R%3%4；阶段数 %5，浓度水平 %6；R²=%7，RMSE=%8\n范围 R=[%9,%10]，C=[%11,%12] %13；残差：%14\n%15")
-            .arg(wave).arg(f.parameters.a,0,'g',9).arg(f.parameters.b>=0?"+":"").arg(f.parameters.b,0,'g',9).arg(f.parameters.sampleCount).arg(f.parameters.concentrationCount).arg(f.parameters.rSquared,0,'g',7).arg(f.parameters.rmse,0,'g',7).arg(f.parameters.rMin,0,'g',7).arg(f.parameters.rMax,0,'g',7).arg(f.parameters.cMin,0,'g',7).arg(f.parameters.cMax,0,'g',7).arg(p.unit,residuals.join(", "),f.warning));
+            .arg(wave).arg(f.parameters.a,0,'g',9).arg(f.parameters.b>=0?"+":"").arg(f.parameters.b,0,'g',9).arg(f.parameters.sampleCount).arg(f.parameters.concentrationCount).arg(f.parameters.rSquared,0,'g',7).arg(f.parameters.rmse,0,'g',7).arg(f.parameters.rMin,0,'g',7).arg(f.parameters.rMax,0,'g',7).arg(f.parameters.cMin,0,'g',7).arg(f.parameters.cMax,0,'g',7).arg(p.outputUnit(wave),residuals.join(", "),f.warning));
     }
     s.fitSummary->setText(summary.join('\n'));s.fitPlot->project=p;s.fitPlot->wavelength=w;s.fitPlot->update();
 }

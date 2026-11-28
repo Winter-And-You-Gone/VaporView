@@ -274,6 +274,7 @@ int main(int argc,char **argv)
         node->setAttribute(Qt::WA_UnderMouse, false);
     }
     page.setTheme(false,100);page.resize(1280,1000);QApplication::processEvents();
+    check(unit->currentData() == QStringLiteral("ppmv·m"), "new tasks default to path-integrated column calibration");
     control<QLineEdit>(page,"calibrationTaskName")->setText(QStringLiteral("软件测试独立任务"));
     control<QPushButton>(page,"calibrationCreateTask")->click();r.service->synchronize();QApplication::processEvents();
     checkSteps({true, false, false, false, false, false});
@@ -378,15 +379,17 @@ int main(int argc,char **argv)
     QApplication::processEvents();
     auto *environment = control<QLabel>(page,"calibrationCompensationEnvironment");
     auto *initial816 = control<QLabel>(page,"calibrationInitial816");
+    auto *initial1368 = control<QLabel>(page,"calibrationInitial1368");
     check(environment->text().contains(QStringLiteral("950.00 hPa")) &&
-          initial816->text().endsWith(QStringLiteral(" ppmv")) && compensated816->text() == initial816->text(),
+          initial816->text() == QStringLiteral("20000 ppmv·m") && compensated816->text() == QStringLiteral("当前单位不适用") &&
+          initial1368->text() == QStringLiteral("200 ppmv") && compensated1368->text() == initial1368->text(),
           "live preview uses fresh FPGA readings, converts Pa and shares the same reference as the example");
     r.service->noteSensor("HC2A", {{"valid", true}, {"temperature_c",30.0},
                                    {"host_received_utc_us",QString::number(receipt - 3000000)}});
     r.now += 500;
     r.pair(4, 8);
     QApplication::processEvents();
-    check(compensated816->text() == QStringLiteral("—") && initial816->text().endsWith(QStringLiteral(" ppmv")),
+    check(compensated1368->text() == QStringLiteral("—") && initial1368->text().endsWith(QStringLiteral(" ppmv")),
           "stale temperature suppresses preview without discarding the initial concentration");
     waterSelector->click();
     r.service->addStage(300, 2000);

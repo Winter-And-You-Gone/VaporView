@@ -1,4 +1,5 @@
 #include "geo/TrajectoryHeatmap.h"
+#include "shared/WaterCalibrationUnits.h"
 
 #include <algorithm>
 #include <array>
@@ -178,7 +179,8 @@ QString heatMetricUnit(HeatMetric metric, const QString& waterUnitOverride)
         return QStringLiteral("hPa");
     case HeatMetric::ColumnWaterConcentration:
     case HeatMetric::InSituWaterConcentration:
-        return waterUnitOverride.isEmpty() ? QStringLiteral("ppm") : waterUnitOverride;
+        return waterUnitOverride.isEmpty() ? QStringLiteral("ppm") : WaterCalibrationUnits::forWavelength(
+            waterUnitOverride, metric == HeatMetric::InSituWaterConcentration ? 1368 : 816);
     case HeatMetric::LidarDistance:
         return QStringLiteral("m");
     case HeatMetric::Peak:

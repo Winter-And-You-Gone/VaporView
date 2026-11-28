@@ -1,4 +1,5 @@
 #include "CalibrationProject.h"
+#include "shared/WaterCalibrationUnits.h"
 #include <QCoreApplication>
 #include <QCryptographicHash>
 #include <QDateTime>
@@ -182,6 +183,15 @@ bool CalibrationProject::exclude(const QString& sid,int w,const QSet<QString>& i
     }
     *error=QStringLiteral("阶段不存在"); return false;
 }
+QString CalibrationProject::outputUnit(int wavelength) const
+{
+    return WaterCalibrationUnits::forWavelength(unit, wavelength);
+}
+double CalibrationProject::referenceConcentration(int wavelength, const ConcentrationStage& stage) const
+{
+    return wavelength == 816 && unit == WaterCalibrationUnits::integratedColumn
+        ? stage.concentration * WaterCalibrationUnits::effectiveCellPathM : stage.concentration;
+}
 QMap<int,QString> CalibrationProject::fit()
 {
     fileGenerated = false;
@@ -190,7 +200,7 @@ QMap<int,QString> CalibrationProject::fit()
         QVector<QPair<double,double>> points; StageFit f;
         for(const auto& s:stages) if(s.status=="complete") {
             const auto stats=s.statistics(w); if(!stats.used) continue;
-            points.append({stats.mean,s.concentration}); f.stageIds.append(s.id); f.deviations.append(stats.standardDeviation);
+            points.append({stats.mean,referenceConcentration(w,s)}); f.stageIds.append(s.id); f.deviations.append(stats.standardDeviation);
         }
         auto result=fitLinearPoints(points);
         if(!result.success) { fits.remove(w); errors[w]=result.error; continue; }
@@ -204,14 +214,14 @@ QMap<int,QString> CalibrationProject::fit()
 Fit CalibrationProject::calculationFit(int w) const
 {
     auto f=fits.value(w).parameters;
-    f.dataset.id=id; f.dataset.name=name; f.dataset.unit=unit; f.dataset.revision=revision;
+    f.dataset.id=id; f.dataset.name=name; f.dataset.unit=outputUnit(w); f.dataset.revision=revision;
     f.dataset.wavelengthNm=w; f.dataset.channel=channelForWavelength(w);
     return f;
 }
 QString CalibrationProject::validate(bool requireFits) const
 {
     if(QUuid(id).isNull() || name.trimmed().isEmpty() || !date(createdUtc) || revision<1 ||
-       (unit!="ppmv" && unit!="mol/mol" && unit!="mg/m3")) return QStringLiteral("任务标识、名称、时间、修订或单位无效");
+       (unit!=WaterCalibrationUnits::integratedColumn && unit!="ppmv" && unit!="mol/mol" && unit!="mg/m3")) return QStringLiteral("任务标识、名称、时间、修订或单位无效");
     if(hardwareMapping!=QJsonObject{{"816",0x31},{"1368",0x30}}) return QStringLiteral("固定光路映射不兼容：816 nm=DLIA1/0x31，1368 nm=DLIA0/0x30");
     if(origin!="live_acquisition" && origin!="software_test" && origin!="legacy_import") return QStringLiteral("未知任务来源");
     QSet<QString> stageIds, recordIds;
@@ -249,10 +259,16 @@ QJsonObject CalibrationProject::toJson() const
 {
     QJsonArray ss, legacy; for(const auto& s:stages) ss.append(s.toJson()); for(const auto& f:legacyFits) legacy.append(f.toJson());
     QJsonObject ff; for(auto i=fits.begin();i!=fits.end();++i) ff[QString::number(i.key())]=i->toJson();
-    return {{"id",id},{"name",name},{"unit",unit},{"created_utc",createdUtc},{"software_version",softwareVersion},
+    QJsonObject project{{"id",id},{"name",name},{"unit",unit},{"created_utc",createdUtc},{"software_version",softwareVersion},
         {"origin",origin},{"parent_file_id",parentFileId},{"revision",revision},{"device_identity",deviceIdentity},
         {"hardware_mapping",hardwareMapping},{"peak_algorithm","pointwise_h2_over_h1_v1"},{"model","validation_linear_v1"},
         {"compensation","unconfigured"},{"stages",ss},{"fits",ff},{"legacy_fits",legacy}};
+    if (unit == WaterCalibrationUnits::integratedColumn) {
+        project["stage_unit"] = outputUnit(1368);
+        project["cell_effective_path_m"] = WaterCalibrationUnits::effectiveCellPathM;
+        project["channel_units"] = QJsonObject{{"816",outputUnit(816)},{"1368",outputUnit(1368)}};
+    }
+    return project;
 }
 CalibrationProject CalibrationProject::fromJson(QJsonObject j,QString *error,const CalibrationReadObserver& observer)
 {
@@ -264,6 +280,11 @@ CalibrationProject CalibrationProject::fromJson(QJsonObject j,QString *error,con
     if(!j["stages"].isArray() || !j["fits"].isObject() || !j["legacy_fits"].isArray() || !j["device_identity"].isObject() ||
        j["peak_algorithm"]!="pointwise_h2_over_h1_v1" || j["model"]!="validation_linear_v1" || j["compensation"]!="unconfigured") {
         *error=QStringLiteral("任务 schema 或算法版本不兼容"); return p;
+    }
+    if (p.unit == WaterCalibrationUnits::integratedColumn &&
+        (j["stage_unit"] != p.outputUnit(1368) || j["cell_effective_path_m"] != WaterCalibrationUnits::effectiveCellPathM ||
+         j["channel_units"].toObject() != QJsonObject{{"816",p.outputUnit(816)},{"1368",p.outputUnit(1368)}})) {
+        *error=QStringLiteral("柱浓度定标的标气单位、有效光程或输出单位无效"); return p;
     }
     auto stages=j.take("stages").toArray();
     // Detach the small header from removed raw-array storage before consuming

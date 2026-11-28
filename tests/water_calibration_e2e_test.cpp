@@ -50,7 +50,7 @@ int main(int argc,char **argv)
         check(snapshot["identity_warning"].toString() == warning && snapshot["runtime"].toObject()["origin"] == "software_test",
               "hardware recording retains both warnings and the simulator provenance");
     }
-    Rig r;auto f=r.complete();
+    Rig r;auto f=r.complete(WaterCalibrationUnits::integratedColumn);
     Ground::Session::GroundRecordingService recorder;recorder.setCalibrationPolicy(r.service);
     Ground::Session::GroundRecordingOptions options;options.baseDirectory=QDir(r.root.path()).filePath("sessions");
     QString error;check(!r.service->bindSession(options.baseDirectory,&error),"unprepared policy cannot bind a Session");
@@ -100,12 +100,12 @@ int main(int argc,char **argv)
     check(!recorder.stop().writeFailed&&!r.service->view().locked,"stop drains all workers before releasing lock");
     const auto rows=read(QDir(dir).filePath("calibration_concentrations.jsonl"));
     const auto row=QJsonDocument::fromJson(rows.trimmed()).object();
-    check(row["valid"].toBool()&&row["initial_concentration"].toDouble()==200&&row["vcal_sha256"]==f.sha256,"recorded initial concentration traces vcal and parameters");
+    check(row["valid"].toBool()&&row["initial_concentration"].toDouble()==20000&&row["unit"]==WaterCalibrationUnits::integratedColumn&&row["vcal_sha256"]==f.sha256,"recorded initial concentration traces vcal and parameters");
     check(!row["compensated"].toBool()&&row["compensation_status"].toString().contains(QStringLiteral("未进行")),"uncompensated state explicit");
     auto historical=QJsonDocument::fromJson(read(QDir(dir).filePath("calibration_snapshot.json"))).object();
     check(QFile::remove(f.filename),"original file can be removed after Session stop");
     auto original=CalibrationFileStore::decode(QJsonDocument(historical["vcal_document"].toObject()).toJson(QJsonDocument::Compact),false,&error);
-    check(original.valid&&original.project.fits[816].parameters.a==50,"historical Session remains self-contained without original file");
+    check(original.valid&&original.project.fits[816].parameters.a==5000 && original.project.outputUnit(1368)=="ppmv","historical Session remains self-contained without original file");
     const auto history=readRecordedConcentrations(QDir(dir).filePath("calibration_concentrations.jsonl"));
     check(history.success&&history.rows.size()==1,qPrintable(history.error));
     const auto exportFile=QDir(r.root.path()).filePath("historical-export.json");
@@ -123,7 +123,7 @@ int main(int argc,char **argv)
     }
     QTemporaryDir crashRoot;
     {
-        Rig sky;const auto file=sky.complete();sky.service->selectFile(file.filename);sky.service->synchronize();
+        Rig sky;const auto file=sky.complete(WaterCalibrationUnits::integratedColumn);sky.service->selectFile(file.filename);sky.service->synchronize();
         QJsonObject snapshot;check(sky.service->prepare(snapshot,&error),"remote parameter snapshot prepared");snapshot.remove("vcal_document");
         {
             auto invalid=snapshot;auto runtime=invalid["runtime"].toObject();runtime["hardware_mapping"]=QJsonObject{{"816",0x30},{"1368",0x31}};
@@ -147,7 +147,7 @@ int main(int argc,char **argv)
         check(read(QDir(session).filePath("session.json"))==manifestBefore,"pausing recovered Sky state never overwrites historical counters");
         check(restarted.stop(&error)&&!restarted.hasRecoveredCalibrationLock(),"explicit Sky stop terminates recovered Session");
         const auto recorded=readRecordedConcentrations(QDir(session).filePath("calibration_snapshot.json"));
-        check(recorded.success&&recorded.rows.size()==1&&recorded.rows[0].toObject()["initial_concentration"].toDouble()==200,"headless Sky history independently reproduces 1368 nm concentration");
+        check(recorded.success&&recorded.rows.size()==1&&recorded.rows[0].toObject()["unit"]=="ppmv"&&recorded.rows[0].toObject()["initial_concentration"].toDouble()==200,"headless Sky history independently reproduces 1368 nm concentration");
         check(!restarted.hasCalibrationSnapshot(),"a new Sky Session requires fresh parameter selection");
         {
             SkySessionRecorder writer;check(writer.setCalibrationSnapshot(snapshot,&error)&&writer.start(base,"",0,&error),"prepare Sky persisted envelope integrity fixture");
