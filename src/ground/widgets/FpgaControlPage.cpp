@@ -56,9 +56,8 @@
 
 namespace {
 constexpr double WmsQ31Scale = 2147483648.0;
-// Channel 2 retains the high-impedance connector calibration (CON28 pins 3–4).
-constexpr double Wms2OutputFullScaleV = 4.9768690;
-namespace Dac1 = VaporView::FpgaDac1Calibration;
+// High-impedance DAC connector full scale for both channels.
+constexpr double WmsOutputFullScaleV = 4.9768690;
 
 void dispatchSimulationWhenIdle(QPointer<VaporView::Ground::Devices::FpgaDeviceController> controller,
     const std::shared_ptr<std::atomic<quint64>>& generation,quint64 expected,qint64 deadline,
@@ -532,12 +531,6 @@ FpgaControlPage::FpgaControlPage(QWidget *parent, QVBoxLayout *motionLayout, QVB
     auto *wmsActions=new QGridLayout;wmsLayout->addLayout(wmsActions);
     action(wmsActions,0,0,"应用 WMS / DAC 参数","Apply WMS / DAC","fpgaApplyWms",[this] {
         const auto config = configuration();
-        const auto &wave = config.wms[0];
-        if (!Dac1::targetRange(wave.bias, wave.scanAmplitude, wave.sineAmplitude).withinInputRange()) {
-            updateDac1Target(config);
-            setConnectionState(ready_, false, dac1Target_->text());
-            return;
-        }
         emit applyWmsRequested(config);
     });
     restoreWms_ = new QPushButton(wmsPage);
@@ -560,11 +553,8 @@ FpgaControlPage::FpgaControlPage(QWidget *parent, QVBoxLayout *motionLayout, QVB
     auto *dliaActions=new QGridLayout;dliaLayout->addLayout(dliaActions);
     action(dliaActions,0,0,"应用 DLIA 参数","Apply DLIA","fpgaApplyDlia",[this]{emit applyDliaRequested(configuration());});
     auto *voltageHint=new QLabel(wmsPage);voltageHint->setWordWrap(true);
-    label(voltageHint,QStringLiteral("通道 1 填驱动板输入端的目标电压，通道 2 填 DAC 高阻输出端的目标电压。锯齿和正弦均填峰峰值，负号表示反相。应用后需重新开始采集。"),
-        QStringLiteral("Enter target voltages at the driver input for channel 1 and the high-impedance DAC output for channel 2. Enter peak-to-peak amplitudes. A negative sign inverts the component. Restart acquisition after applying."));wmsLayout->addWidget(voltageHint);
-    dac1Target_=new QLabel(wmsPage);dac1Target_->setObjectName("fpgaDac1TargetRange");
-    dac1Target_->setWordWrap(true);wmsLayout->addWidget(dac1Target_);
-    connect(this,&FpgaControlPage::configurationChanged,this,&FpgaControlPage::updateDac1Target);
+    label(voltageHint,QStringLiteral("两个通道均填 DAC 高阻输出端的目标电压。锯齿和正弦均填峰峰值，负号表示反相。应用后需重新开始采集。"),
+        QStringLiteral("Enter target voltages at the high-impedance DAC outputs for both channels. Enter peak-to-peak amplitudes. A negative sign inverts the component. Restart acquisition after applying."));wmsLayout->addWidget(voltageHint);
     auto *dliaHint=new QLabel(dliaPage);dliaHint->setWordWrap(true);label(dliaHint,QStringLiteral("仅提交解调参数，保留 WMS / DAC 设置。应用后需重新开始采集。"),QStringLiteral("Apply demodulation settings only; preserve WMS / DAC. Restart acquisition after applying."));dliaLayout->addWidget(dliaHint);
     auto *wmsChannels = new QHBoxLayout;
     wmsChannels->setObjectName("fpgaWmsChannels");
@@ -604,31 +594,11 @@ FpgaControlPage::FpgaControlPage(QWidget *parent, QVBoxLayout *motionLayout, QVB
         wf("扫描频率 / Hz","Scan / Hz","Scan",0x10,0.001,1000,&FpgaControlConfig::Wms::scanMilliHz,1000);
         wf("调制频率 / Hz","Modulation / Hz","Sine",0x1c,0.001,100000,&FpgaControlConfig::Wms::sineMilliHz,1000);
         wf("请求更新率 / Hz","Requested update / Hz","Update",0x2c,1,1000000,&FpgaControlConfig::Wms::updateRateHz);
-        if (channel == 0) {
-            const auto voltage = [&](const char *zh, const char *en, const char *name, quint32 offset,
-                                     double minimum, double maximum, qint32 FpgaControlConfig::Wms::*member,
-                                     double (*toVolts)(qint32), qint32 (*toCode)(double)) {
-                field(grid,row++,zh,en,QString("fpga0%1").arg(name),w+offset,minimum,maximum,3,
-                    [member,toVolts](const FpgaControlConfig &c){ return toVolts(c.wms[0].*member); },
-                    [member,toVolts,toCode](FpgaControlConfig &c,double value) {
-                        auto &code = c.wms[0].*member;
-                        const double displayed = std::round(toVolts(code)*1000)/1000;
-                        if (std::abs(displayed - value) > 1e-9) code = toCode(value);
-                    })->setSingleStep(0.010);
-            };
-            voltage("锯齿峰峰值 / Vpp","Sawtooth / Vpp","ScanAmplitude",0x14,-Dac1::MaxInputV,Dac1::MaxInputV,
-                    &FpgaControlConfig::Wms::scanAmplitude,Dac1::scanVpp,Dac1::scanCodeFromVpp);
-            voltage("正弦峰峰值 / Vpp","Sine / Vpp","SineAmplitude",0x20,-Dac1::MaxInputV,Dac1::MaxInputV,
-                    &FpgaControlConfig::Wms::sineAmplitude,Dac1::modulationVpp,Dac1::modulationCodeFromVpp);
-            voltage("直流偏置 / V","DC bias / V","Bias",0x18,Dac1::MinInputV,Dac1::MaxInputV,
-                    &FpgaControlConfig::Wms::bias,Dac1::biasVolts,Dac1::biasCode);
-        } else {
-            const double codesPerVolt = WmsQ31Scale / Wms2OutputFullScaleV;
-            const double maxV = std::numeric_limits<qint32>::max() / codesPerVolt;
-            wf("锯齿峰峰值 / Vpp","Sawtooth / Vpp","ScanAmplitude",0x14,-2*Wms2OutputFullScaleV,2*maxV,&FpgaControlConfig::Wms::scanAmplitude,codesPerVolt/2);
-            wf("正弦峰峰值 / Vpp","Sine / Vpp","SineAmplitude",0x20,-2*Wms2OutputFullScaleV,2*maxV,&FpgaControlConfig::Wms::sineAmplitude,codesPerVolt/2);
-            wf("直流偏置 / V","DC bias / V","Bias",0x18,-Wms2OutputFullScaleV,maxV,&FpgaControlConfig::Wms::bias,codesPerVolt);
-        }
+        const double codesPerVolt = WmsQ31Scale / WmsOutputFullScaleV;
+        const double maxV = std::numeric_limits<qint32>::max() / codesPerVolt;
+        wf("锯齿峰峰值 / Vpp","Sawtooth / Vpp","ScanAmplitude",0x14,-2*WmsOutputFullScaleV,2*maxV,&FpgaControlConfig::Wms::scanAmplitude,codesPerVolt/2);
+        wf("正弦峰峰值 / Vpp","Sine / Vpp","SineAmplitude",0x20,-2*WmsOutputFullScaleV,2*maxV,&FpgaControlConfig::Wms::sineAmplitude,codesPerVolt/2);
+        wf("直流偏置 / V","DC bias / V","Bias",0x18,-WmsOutputFullScaleV,maxV,&FpgaControlConfig::Wms::bias,codesPerVolt);
         auto *more = new QPushButton(group);
         more->setObjectName(QString("fpga%1MoreParameters").arg(channel));
         label(more, QStringLiteral("更多参数"), QStringLiteral("More parameters"));
@@ -669,17 +639,13 @@ FpgaControlPage::FpgaControlPage(QWidget *parent, QVBoxLayout *motionLayout, QVB
                 [channel,member](const auto &c){return double(c.dac[channel].*member);},
                 [channel,member](auto &c,double v){c.dac[channel].*member=static_cast<std::remove_reference_t<decltype(c.dac[channel].*member)>>(v);});
         };
-        const auto guardedDac = [&](const char *zh, const char *en, const char *name, quint32 offset,
-                                    double minimum, double maximum, double calibrated, auto member) {
-            dacf(zh,en,name,offset,channel ? minimum : calibrated,channel ? maximum : calibrated,member);
-        };
-        guardedDac("DAC 控制码","DAC control code","Control",0x10,0,1023,Dac1::DeviceControl,&FpgaControlConfig::Dac::deviceCtrl);
-        guardedDac("DAC 清除码","DAC clear code","Clear",0x14,0,1048575,Dac1::ClearCode,&FpgaControlConfig::Dac::clearCode);
-        guardedDac("DAC 下限码","DAC minimum code","Min",0x18,0,1048575,Dac1::MinDacCode,&FpgaControlConfig::Dac::minCode);
-        guardedDac("DAC 上限码","DAC maximum code","Max",0x1c,0,1048575,Dac1::MaxDacCode,&FpgaControlConfig::Dac::maxCode);
+        dacf("DAC 控制码","DAC control code","Control",0x10,0,1023,&FpgaControlConfig::Dac::deviceCtrl);
+        dacf("DAC 清除码","DAC clear code","Clear",0x14,0,1048575,&FpgaControlConfig::Dac::clearCode);
+        dacf("DAC 下限码","DAC minimum code","Min",0x18,0,1048575,&FpgaControlConfig::Dac::minCode);
+        dacf("DAC 上限码","DAC maximum code","Max",0x1c,0,1048575,&FpgaControlConfig::Dac::maxCode);
         dacf("请求 SPI 频率 / Hz","Requested SPI clock / Hz","Spi",0x3c,1,20000000,&FpgaControlConfig::Dac::spiClockHz);
-        guardedDac("DAC 增益 / UQ2.30","DAC gain / UQ2.30","Gain",0x34,0,4294967295.0,Dac1::UnityGain,&FpgaControlConfig::Dac::gain);
-        guardedDac("DAC 偏移码","DAC offset code","Offset",0x38,-2147483648.0,2147483647.0,0,&FpgaControlConfig::Dac::offset);
+        dacf("DAC 增益 / UQ2.30","DAC gain / UQ2.30","Gain",0x34,0,4294967295.0,&FpgaControlConfig::Dac::gain);
+        dacf("DAC 偏移码","DAC offset code","Offset",0x38,-2147483648.0,2147483647.0,&FpgaControlConfig::Dac::offset);
         const quint32 dac=0x3000+channel*0x100;
         readback(grid,row++,1,2,w+8,QStringLiteral("WMS 状态"),QStringLiteral("WMS status"),"WMS");
         readback(grid,row++,1,2,w+12,QStringLiteral("WMS 错误寄存器"),QStringLiteral("WMS error register"));
@@ -1116,21 +1082,6 @@ FpgaControlConfig FpgaControlPage::configuration() const {
     auto c=config_; for(const auto &f:fields_)f.write(c,f.input->value());
     c.backend=backend_->currentData().toString();c.pressureSource=0x40; c.recordSensors=recordSensors_->isChecked();c.recordDlia=true;c.recordRaw=false;return c;
 }
-void FpgaControlPage::updateDac1Target(const FpgaControlConfig &config) {
-    const auto &wave = config.wms[0];
-    const auto range = Dac1::targetRange(wave.bias,wave.scanAmplitude,wave.sineAmplitude);
-    const bool allowed = range.withinInputRange();
-    // A millivolt Vpp step can move an extremum by half a millivolt.
-    const auto format = [allowed](double v) {
-        if (allowed && std::abs(v) < 0.0005) v = 0;
-        return QString::number(v, 'f', allowed ? 3 : 4);
-    };
-    QString message = text("DAC1 目标波形范围 %1 至 %2 V。","DAC1 target waveform range %1 to %2 V.")
-        .arg(format(range.lowV),format(range.highV));
-    if (!allowed)
-        message += text(" 超出驱动板 0–5 V 输入范围，请调整偏置或峰峰值。"," Outside the 0–5 V driver input range. Adjust the bias or amplitudes.");
-    dac1Target_->setText(message);
-}
 void FpgaControlPage::setConfiguration(const FpgaControlConfig &c) {
     config_=c;
     for(int i=0;i<2;++i)if(cutoff_[i]) {const QSignalBlocker block(cutoff_[i]);cutoff_[i]->setCurrentIndex(cutoff_[i]->findData(c.dlia[i].cutoffHz));}
@@ -1144,7 +1095,6 @@ void FpgaControlPage::setConfiguration(const FpgaControlConfig &c) {
     const QSignalBlocker bs(recordSensors_),bd(recordDlia_);
     recordSensors_->setChecked(c.recordSensors);recordDlia_->setChecked(true);
     for(int i=0;i<2;++i){auto *cal=findChild<QCheckBox*>(QString("fpga%1Calibrated").arg(i));const QSignalBlocker b(cal);cal->setChecked(c.frontend[i].calibrated);}
-    updateDac1Target(configuration());
     updateActions();
 }
 void FpgaControlPage::lockOperation(){busy_=true;updateActions();}
@@ -1495,12 +1445,7 @@ void FpgaControlPage::setHardwareValues(const QMap<quint32,quint32> &v){
         if ((base==0x2000||base==0x2100) && (offset==0x14||offset==0x18||offset==0x20)) {
             const qint32 code = qint32(it.value());
             const bool bias = offset == 0x18;
-            double volts = (bias ? 1 : 2) * double(code) * Wms2OutputFullScaleV / WmsQ31Scale;
-            if (base == 0x2000) {
-                if (bias) volts = Dac1::biasVolts(code);
-                else if (offset == 0x14) volts = Dac1::scanVpp(code);
-                else volts = Dac1::modulationVpp(code);
-            }
+            const double volts = (bias ? 1 : 2) * double(code) * WmsOutputFullScaleV / WmsQ31Scale;
             l->setText(text("寄存器估算 %1 %2","Register estimate %1 %2").arg(volts,0,'f',3).arg(bias ? "V" : "Vpp"));
             l->setToolTip(text("按标定公式将 FPGA 的 WMS 参数寄存器码换算为电压。实际模拟电压请在对应输出端用示波器测量。",
                 "Voltage calculated from the FPGA WMS parameter register using the calibration. Measure the analog voltage at the corresponding output with an oscilloscope."));
@@ -1738,7 +1683,6 @@ void FpgaControlPage::setLanguage(bool en){
             widget->update();
         }
     }
-    updateDac1Target(configuration());
     for (const auto &view : motorViews_)
         if (!isAncestorOf(view.card)) retranslate(view.card);
     const bool rendering=rerendering_;rerendering_=true;setHardwareValues(hardwareValues_);rerendering_=rendering;updateMotorProgress();

@@ -382,10 +382,9 @@ int main(int argc,char **argv) {
     auto *amplitude=page.findChild<QDoubleSpinBox*>("fpga0ScanAmplitude");
     auto *amplitude2=page.findChild<QDoubleSpinBox*>("fpga1ScanAmplitude");
     auto *bias=page.findChild<QDoubleSpinBox*>("fpga0Bias");
-    auto *modulation2=page.findChild<QDoubleSpinBox*>("fpga1SineAmplitude");
     require(parameterTabs&&parameterTabs->count()==2&&parameterTabs->widget(0)->isAncestorOf(amplitude)
         &&parameterTabs->widget(1)->isAncestorOf(page.findChild<QDoubleSpinBox*>("fpga0Reference")),"WMS and DLIA fields occupy separate pages");
-    require(amplitude->value()==0.475&&amplitude2->value()==0.498&&bias->value()==4.121,"scan and bias defaults use each channel calibration");
+    require(amplitude->value()==0.498&&amplitude2->value()==0.498&&bias->value()==0,"scan and bias defaults use the shared connector calibration");
     auto precise=page.configuration();
     precise.wms[0].bias=123456789;
     precise.wms[0].scanAmplitude=-13579111;
@@ -396,84 +395,24 @@ int main(int argc,char **argv) {
     require(page.configuration().wms[0].bias==123456789 && page.configuration().wms[1].bias==-123456789
         && page.configuration().wms[0].scanAmplitude==-13579111 && page.configuration().wms[0].sineAmplitude==3456789,
         "loading a preset and returning to the same displayed volts preserves its exact signed codes");
-    page.setHardwareValues({{0x2014,215311728},{0x2114,215746451},{0x2018,245455370},
-        {0x2118,quint32(-536870912)},{0x2120,43149290}});
-    require(page.findChild<QLabel*>("fpga0ScanAmplitudeActual")->text().contains("0.952 Vpp")
-        &&page.findChild<QLabel*>("fpga1ScanAmplitudeActual")->text().contains("1.000 Vpp")
-        &&page.findChild<QLabel*>("fpga0BiasActual")->text().contains("4.121 V")
-        &&page.findChild<QLabel*>("fpga1BiasActual")->text().contains("-1.244 V")
-        &&page.findChild<QLabel*>("fpga1SineAmplitudeActual")->text().contains("0.200 Vpp"),
-        "device readback applies the corresponding channel calibration to all voltage fields");
-    auto *estimate=page.findChild<QLabel*>("fpga0BiasActual");
-    auto *target=page.findChild<QLabel*>("fpgaDac1TargetRange");
-    auto *modulation=page.findChild<QDoubleSpinBox*>("fpga0SineAmplitude");
-    require(estimate->text().contains(QStringLiteral("寄存器估算")) && estimate->toolTip().contains(QStringLiteral("示波器")),
-        "the estimate identifies its register source and how to measure the physical output");
-    require(amplitude->maximum()==5.0&&amplitude2->minimum()==-9.954,"scan inputs use calibrated signed peak-to-peak volts");
-    require(bias->minimum()==0 && bias->maximum()==5 && bias->singleStep()==0.01,"entire rated DC range is editable in small steps");
-    auto *editor=bias->findChild<QLineEdit*>();
-    require(editor,"bias has a keyboard editor");
-    bias->selectAll();
-    for (const auto ch : QStringLiteral("2.000")) {
-        QKeyEvent key(QEvent::KeyPress,ch.unicode(),Qt::NoModifier,QString(ch));
-        QApplication::sendEvent(bias,&key);
+    page.setHardwareValues({{0x2018,quint32(-536870912)},{0x2118,quint32(-536870912)},
+        {0x2014,215746451},{0x2114,215746451},{0x2020,43149290},{0x2120,43149290}});
+    for (int ch=0;ch<2;++ch) {
+        const auto prefix=QString("fpga%1").arg(ch);
+        require(page.findChild<QLabel*>(prefix+"BiasActual")->text().contains("-1.244 V")
+            && page.findChild<QLabel*>(prefix+"ScanAmplitudeActual")->text().contains("1.000 Vpp")
+            && page.findChild<QLabel*>(prefix+"SineAmplitudeActual")->text().contains("0.200 Vpp"),
+            "both channels use the connector calibration for register readback");
+        page.findChild<QDoubleSpinBox*>(prefix+"Bias")->setValue(-1.0);
+        page.findChild<QDoubleSpinBox*>(prefix+"ScanAmplitude")->setValue(1.0);
+        page.findChild<QDoubleSpinBox*>(prefix+"SineAmplitude")->setValue(0.2);
     }
-    QKeyEvent enter(QEvent::KeyPress,Qt::Key_Return,Qt::NoModifier);
-    QApplication::sendEvent(bias,&enter);
-    require(bias->value()==2.0,"typing and committing 2.000 V works");
-    bias->stepUp(); require(bias->value()==2.01,"arrow steps by 10 mV"); bias->stepDown();
-    amplitude->setValue(2.0); modulation->setValue(0.2);
-    const auto mixed=page.configuration();
-    require(mixed.wms[0].scanAmplitude==VaporView::FpgaDac1Calibration::scanCode(1.0)
-        &&mixed.wms[0].sineAmplitude==VaporView::FpgaDac1Calibration::modulationCode(0.1)
-        &&target->text().contains("0.900") && target->text().contains("3.100"),
-        "entered driver volts give the requested mixed waveform");
+    const int accepted=wmsApplied;
     auto *applyWms=page.findChild<QPushButton*>("fpgaApplyWms");
     applyWms->click();
-    require(wmsApplied==1 && requestedWms.wms[0].bias==mixed.wms[0].bias,"the 0.900 to 3.100 V example can be submitted");
-    page.setConnectionState(true,false);
-    page.setHardwareValues({{0x2018,245455370}});
-    require(std::abs(bias->value()-2.0)<1e-9,"register readings never replace the editable target");
-    require(estimate->text().contains("4.121 V"),"refreshed register estimate shows the independently read bias");
-    page.setLanguage(true);
-    require(estimate->text().contains("Register estimate") && target->text().contains("target waveform range"),"English gives equivalent feedback");
-    page.setLanguage(false);
-    for (double rail : {0.0,5.0}) {
-        const int before=wmsApplied;
-        bias->setValue(rail); amplitude->setValue(0.0); modulation->setValue(0.0);
-        applyWms->click();
-        require(wmsApplied==before+1 && requestedWms.wms[0].bias==VaporView::FpgaDac1Calibration::biasCode(rail),
-            "pure DC can be submitted at either rail");
-        page.setConnectionState(true,false);
-        modulation->setValue(-0.001);
-        require(target->text().contains(QStringLiteral("超出驱动板")) && target->text().contains(rail==0?"-0.0005":"5.0005"),
-            "a half-millivolt violation remains visible for either rail and either polarity");
-        applyWms->click();
-        require(wmsApplied==before+1,"rail violation cannot reach the controller");
-    }
-    auto *laserMin = page.findChild<QDoubleSpinBox*>("fpga0DacMin");
-    auto *laserMax = page.findChild<QDoubleSpinBox*>("fpga0DacMax");
-    require(laserMin&&laserMin->minimum()==VaporView::FpgaDac1Calibration::MinDacCode&&laserMin->maximum()==laserMin->minimum()
-        &&laserMax&&laserMax->maximum()==VaporView::FpgaDac1Calibration::MaxDacCode&&laserMax->maximum()==laserMax->minimum(),
-        "the page uses the same fixed 20-bit driver limits as the controller");
-    amplitude2->setValue(amplitude2->minimum());
-    require(page.configuration().wms[1].scanAmplitude==std::numeric_limits<qint32>::min(),
-        "channel 2 rounded voltage endpoint clamps at signed Q1.31 limit");
-    const int accepted=wmsApplied;
-    amplitude->setValue(0.560);
-    bias->setValue(4.050);
-    modulation->setValue(2.000);
-    applyWms->click();
-    require(wmsApplied==accepted,"invalid combined extrema cannot be submitted from the page");
-    modulation->setValue(0);
-    amplitude2->setValue(1.000);
-    modulation2->setValue(0.200);
-    applyWms->click();
-    require(wmsApplied==accepted+1&&dliaApplied==0&&submitted==2,"WMS has independent apply signal");
-    require(requestedWms.wms[0].scanAmplitude==VaporView::FpgaDac1Calibration::scanCode(0.280)
-        &&requestedWms.wms[0].bias==VaporView::FpgaDac1Calibration::biasCode(4.050)&&requestedWms.wms[0].sineAmplitude==0
-        &&requestedWms.wms[1].scanAmplitude==215746451&&requestedWms.wms[1].sineAmplitude==43149290,
-        "applying volts emits the calibrated pure sawtooth for channel 1 and preserves channel 2 scaling");
+    for (const auto &w : requestedWms.wms)
+        require(w.bias==-431492902 && w.scanAmplitude==215746451 && w.sineAmplitude==43149290,
+            "identical voltages emit identical signed waveform codes on both channels");
     page.setConnectionState(true,false);page.findChild<QPushButton*>("fpgaApplyDlia")->click();
     require(wmsApplied==accepted+1&&dliaApplied==1&&submitted==2,"DLIA has independent apply signal");
     page.setConnectionState(true,false);
