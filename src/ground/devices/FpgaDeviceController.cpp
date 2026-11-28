@@ -26,7 +26,6 @@
 namespace VaporView::Ground::Devices
 {
 namespace {
-namespace Dac1 = VaporView::FpgaDac1Calibration;
 // The SPI busy bit toggles during normal waveform writes.
 constexpr quint32 kDacReadyMask = 0x86, kDacReady = 0x02;
 constexpr quint32 kBases[] = {0x2000,0x2100,0x3000,0x3100,0x4000,0x4100,0x5000,0x5100,
@@ -134,7 +133,7 @@ void FpgaDeviceController::installSession(std::unique_ptr<FpgaUsbTransport> tran
     connect(session_, &FpgaDeviceSession::errorOccurred, this, [this](const QString& message) {
         if (!session_->isOpen()) {
             ready_ = false;
-            dac1ProtectionApplied_ = false;
+            wmsApplied_ = false;
             stopTec103();
             emit transportConnectionChanged(false);
         }
@@ -317,7 +316,7 @@ void FpgaDeviceController::disconnectDevice()
     emit transportConnectionChanged(false);
     steps_.clear(); current_.reset(); pendingSequence_ = 0;
     ready_ = busy_ = replaying_ = drainWaveforms_ = backgroundRefresh_ = recoveringConnection_ = connectionRecoveryFailed_ = false;
-    dac1ProtectionApplied_ = false;
+    wmsApplied_ = false;
     registers_.clear();management_={};emit managementUpdated(management_); adapter_.reset(); latestReadings_.clear(); latestWaves_.clear(); lastReadingMs_.clear();
     extensionRequest_={};extensionResult_={};tec103PollExchange_=false;emit capabilitiesUpdated(0);
     dirtyReadings_.clear(); expiredReadings_.clear();
@@ -1014,20 +1013,13 @@ void FpgaDeviceController::applyConfiguration(const FpgaControlConfig& config, c
 
 bool FpgaDeviceController::validateWms(const FpgaControlConfig& config)
 {
-    const auto &wave = config.wms[0];
-    const auto range = Dac1::targetRange(wave.bias, wave.scanAmplitude, wave.sineAmplitude);
-    if (!range.withinInputRange()) {
-        fail(QStringLiteral("DAC1 目标波形 %1 至 %2 V，超出驱动板额定输入 0–5 V。本次参数未下发。")
-            .arg(range.lowV, 0, 'f', 4).arg(range.highV, 0, 'f', 4), true, true);
-        return false;
-    }
     for (int ch = 0; ch < 2; ++ch) {
         const auto& w = config.wms[ch];
         const auto& dac = config.dac[ch];
         if (!w.scanMilliHz || !w.sineMilliHz || !w.updateRateHz || w.phaseMode > 2
             || !dac.spiClockHz || dac.spiClockHz > 20000000
-            || (ch == 1 && (dac.deviceCtrl > 0x3ff || dac.clearCode > 0xfffff
-                || dac.minCode > dac.maxCode || dac.maxCode > 0xfffff))) {
+            || (dac.deviceCtrl > 0x3ff || dac.clearCode > 0xfffff
+                || dac.minCode > dac.maxCode || dac.maxCode > 0xfffff)) {
             fail(QStringLiteral("通道 %1 的波形或 DAC 参数不合法。").arg(ch + 1), true, true);
             return false;
         }
@@ -1037,16 +1029,7 @@ bool FpgaDeviceController::validateWms(const FpgaControlConfig& config)
 
 void FpgaDeviceController::queueWmsConfiguration(FpgaControlConfig config)
 {
-    dac1ProtectionApplied_ = false;
-    {
-        auto &dac = config.dac[0];
-        dac.deviceCtrl = Dac1::DeviceControl;
-        dac.clearCode = Dac1::ClearCode;
-        dac.minCode = Dac1::MinDacCode;
-        dac.maxCode = Dac1::MaxDacCode;
-        dac.gain = Dac1::UnityGain;
-        dac.offset = 0;
-    }
+    wmsApplied_ = false;
     for (int ch=0; ch<2; ++ch) {
         const auto &dac=config.dac[ch]; const quint32 db=0x3000+quint32(ch)*0x100;
         const QMap<quint32,quint32> dacWords{{0x10,dac.deviceCtrl},{0x14,dac.clearCode},
@@ -1059,33 +1042,12 @@ void FpgaDeviceController::queueWmsConfiguration(FpgaControlConfig config)
         write(b+0x40,w.phaseMode); verify(b+0x40,w.phaseMode);
         // WMS COMMIT coordinates the DAC and restores the existing WMS enable.
         commit(quint16(0x10+ch),b); read(b+0x2c,1);
-        if (ch == 0) {
-            waitFor(db+8,kDacReadyMask,kDacReady);
-        }
+        waitFor(db+8,kDacReadyMask,kDacReady);
     }
     callback([this, config] {
         configuration_.wms = config.wms;
         configuration_.dac = config.dac;
-        dac1ProtectionApplied_ = true;
-    });
-}
-
-bool FpgaDeviceController::dac1ProtectionConfirmed() const
-{
-    return dac1ProtectionApplied_ && (registers_.value(0x3008) & kDacReadyMask) == kDacReady
-        && registers_.value(0x3010) == Dac1::DeviceControl && registers_.value(0x3014) == Dac1::ClearCode
-        && registers_.value(0x3018) == Dac1::MinDacCode && registers_.value(0x301c) == Dac1::MaxDacCode
-        && registers_.value(0x3034) == Dac1::UnityGain && registers_.value(0x3038) == 0;
-}
-
-void FpgaDeviceController::checkDac1Protection(bool enablingDac)
-{
-    read(0x3004, 14); // CONTROL through the gain and offset shadows.
-    callback([this, enablingDac] {
-        if (!enablingDac && !(registers_.value(0x3004) & 1)) return;
-        if (dac1ProtectionConfirmed()) return;
-        dac1ProtectionApplied_ = false;
-        fail(QStringLiteral("请先应用 WMS / DAC 参数，确认通道 1 的激光驱动板限幅已生效。"), true, true);
+        wmsApplied_ = true;
     });
 }
 
@@ -1093,13 +1055,10 @@ void FpgaDeviceController::setAcquisition(bool enable, bool enableDacs, std::opt
 {
     if (!ready_ || !begin(enable?QStringLiteral("启动采集"):QStringLiteral("停止并排空采集"))) return;
     if (enable) {
-        read(0x3004, 14);
-        callback([this, enableDacs, desired = config.value_or(configuration_)] {
-            queueAcquisitionStart(enableDacs, desired);
-        });
-        // Check the USB path before sending even the protection read. Upload writes
-        // execute after validation and before the start steps appended by the callback.
+        const auto desired = config.value_or(configuration_);
+        if (enableDacs && !validateWms(desired)) return;
         if (!enableUpload()) return;
+        queueAcquisitionStart(enableDacs, desired);
     } else {
         if (pendingConnections_.contains(0))
             reportConnection(0, QStringLiteral("cancelled"), QStringLiteral("ACQUISITION_STOPPED"),
@@ -1115,18 +1074,17 @@ void FpgaDeviceController::setAcquisition(bool enable, bool enableDacs, std::opt
 
 void FpgaDeviceController::queueAcquisitionStart(bool enableDacs, const FpgaControlConfig& config)
 {
-    const bool needsDac1 = enableDacs || (registers_.value(0x3004) & 1);
-    if (needsDac1 && !validateWms(config)) return;
     trackConnection(0);
     // DLIA stop latches cycle_partial; enable alone cannot clear it. Reset
     // only after both ADC producers and DLIA consumers have drained. ADC0
     // reset also reinitializes the shared PHY, so both lanes must be idle.
     stopAndDrain();
-    if (needsDac1 && !dac1ProtectionConfirmed()) {
+    if (enableDacs && !wmsApplied_) {
         queueWmsConfiguration(config);
         callback([this] { extensionResult_["wms_applied"] = true; });
     }
-    if (enableDacs) waitFor(0x3108, kDacReadyMask, kDacReady);
+    if (enableDacs)
+        for (const quint32 base : {0x3000u, 0x3100u}) waitFor(base+8, kDacReadyMask, kDacReady);
     resetAcquisition();
     // WMS supplies cycle labels even with independent DLIA references.
     write(0x0004,registers_.value(4)|1u);
@@ -1154,7 +1112,6 @@ void FpgaDeviceController::queueAcquisitionStart(bool enableDacs, const FpgaCont
 void FpgaDeviceController::setWaveform(int channel, bool enable)
 {
     if (channel<0 || channel>1 || !ready_ || !begin(QStringLiteral("独立控制 WMS"))) return;
-    if (channel == 0 && enable) checkDac1Protection();
     const quint32 b=0x2000+quint32(channel)*0x100;
     if (enable) write(4,registers_.value(4)|1u);
     write(b+4,enable?1:0); verify(b+4,enable?1:0); read(b+8,2); advance();
@@ -1163,7 +1120,6 @@ void FpgaDeviceController::setWaveform(int channel, bool enable)
 void FpgaDeviceController::setDac(int channel, bool enable)
 {
     if (channel<0 || channel>1 || !ready_ || !begin(QStringLiteral("独立控制 DAC"))) return;
-    if (channel == 0 && enable) checkDac1Protection(true);
     const quint32 b=0x3000+quint32(channel)*0x100;
     if (enable) write(4,registers_.value(4)|1u);
     write(b+4,enable?1:0); verify(b+4,enable?1:0); read(b+8,2); advance();

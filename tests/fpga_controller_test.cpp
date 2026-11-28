@@ -959,107 +959,31 @@ void scopedConfiguration(){
     for(const auto &command:f.transport->writes())
         require(command.address<0x6600 || command.address>=0x6700,"ADC never writes AI8 polling registers");
 }
-void laserDriverProtection(){
-    namespace Dac1 = FpgaDac1Calibration;
-    // Independent mixed-wave holdout: 4.140 V DC, 0.800 Vpp saw, 0.100 Vpp sine.
-    // Reject the old peak-to-peak noise pedestal and DC-based sine gain.
-    require(std::abs(Dac1::biasVolts(254164582)-4.140291)<0.002,
-        "bias conversion agrees with an independent loaded measurement");
-    require(std::abs(Dac1::scanVolts(180876751)-0.400420)<0.001,
-        "saw calibration represents the fitted component rather than noisy extrema");
-    require(std::abs(Dac1::modulationVolts(22762776)-0.049976)<0.0001,
-        "20 kHz modulation uses its independently measured gain");
-    require(Dac1::scanCode(0.010)>0&&Dac1::scanCode(-0.010)<0
-        &&Dac1::scanCode(0)==0&&Dac1::scanVolts(0)==0,
-        "small signed scan amplitudes remain continuous through zero");
-    require(std::abs(Dac1::scanVolts(Dac1::scanCode(-0.010))+0.010)<1e-8,
-        "small scan amplitude roundtrip has no noise-derived dead zone");
+void dacChannelParity(){
     Fixture f;
     f.connect();
-    f.transport->clear();
-    f.controller.setDac(0,true);
-    f.finish();
-    require(f.transport->writes().isEmpty()&&!f.diagnostics.isEmpty(),"channel 1 cannot enable before limits are committed");
-    f.transport->regs[0x3004]=1; // Already enabled outside this session.
-    f.transport->clear();
-    f.controller.setWaveform(0,true);
-    f.finish();
-    require(f.transport->writes().isEmpty(),"WMS checks live DAC enable before starting an unprotected output");
-    f.transport->regs[0x3004]=0;
-    FpgaControlConfig desired;
-    desired.wms[1].scanMilliHz=42000;
-    f.diagnostics.clear();
-    f.controller.setAcquisition(true,true,desired); f.finish();
-    require(f.diagnostics.isEmpty() && f.transport->regs.value(0x2110)==42000
-        && f.transport->regs.value(0x301c)==Dac1::MaxDacCode && f.transport->regs.value(0x4104)==1,
-        "first linked start applies current WMS and verified DAC protection before capture");
-    f.transport->clear(); f.controller.setAcquisition(true,true); f.finish();
-    for (const auto& command : f.transport->commands)
-        require(!(command.message==5 && (command.source==0x10 || command.source==0x11)),
-            "confirmed limits avoid both WMS/DAC reinitialization commits");
-    f.transport->regs[0x301c]=0xfffff;
-    f.transport->clear(); f.controller.setAcquisition(true); f.finish();
-    require(indexOfWrite(f.transport->writes(),0x301c,Dac1::MaxDacCode)>=0,
-        "live DAC1 enable requires repair even without the link checkbox");
-    f.controller.setDac(0,false); f.finish();
-    f.controller.setDac(1,false); f.finish();
-
     FpgaControlConfig config;
-    config.dac[0].gain=0x80000000u;
-    config.dac[0].offset=120;
-    config.dac[1].offset=-42;
-    config.dac[0].minCode=0x81cbf; // A saved preset may contain the former narrow clamp.
-    config.dac[0].maxCode=0x9b76b;
-    const auto wave = [](double dc, double sawVpp, double sineVpp) {
-        return FpgaControlConfig::Wms{100000,20000000,500000,Dac1::scanCodeFromVpp(sawVpp),
-            Dac1::modulationCodeFromVpp(sineVpp),Dac1::biasCode(dc)};
-    };
-    for (const auto invalid : {wave(0,0,-0.001), wave(5,-0.001,0), wave(-0.001,0,0), wave(5.001,0,0),
-            FpgaControlConfig::Wms{100000,20000000,500000,std::numeric_limits<qint32>::min(),0,Dac1::DefaultBias}}) {
-        config.wms[0]=invalid;
-        f.transport->clear(); f.diagnostics.clear();
-        f.controller.applyConfiguration(config,"wms"); f.finish();
-        require(f.transport->writes().isEmpty() && !f.diagnostics.isEmpty() && f.diagnostics.back().contains(QStringLiteral("额定输入")),
-            "a rated input violation rejects the transaction before any write, including a half-millivolt excursion");
+    auto legacy = config;
+    legacy.dac[0].clearCode=0x8ea15;
+    legacy.dac[0].minCode=0x1f5e7;
+    legacy.dac[0].maxCode=0xa65e8;
+    auto saved=legacy.toJson();
+    require(FpgaControlConfig::fromJson(saved).dac[0].minCode==0x1f5e7,"retain newly edited limits");
+    saved.remove("dacConnectorVoltage");
+    require(FpgaControlConfig::fromJson(saved).toJson()==config.toJson(),"remove obsolete forced DAC1 clamp from legacy presets");
+    for (int ch=0; ch<2; ++ch) {
+        f.controller.setDac(ch,true); f.finish();
+        require(f.transport->regs.value(0x3004+ch*0x100)==1,"independent enable works on both DACs");
+        config.wms[ch].bias=-536870912;
+        config.dac[ch].minCode=123;
+        config.dac[ch].offset=-42;
     }
-    f.transport->regs[0x301c]=0xfffff;
-    f.transport->clear(); f.diagnostics.clear();
-    f.controller.setAcquisition(true,true,config); f.finish();
-    require(f.transport->writes().isEmpty() && !f.diagnostics.isEmpty() && f.diagnostics.back().contains(QStringLiteral("额定输入")),
-        "automatic WMS application rejects an unsafe waveform before any enable or configuration write");
-    for (const auto valid : {wave(0,0,0), wave(5,0,0), wave(2.5,-4.8,0.2), wave(2,2,0.2)}) {
-        config.wms[0]=valid;
-        f.transport->clear(); f.diagnostics.clear();
-        f.controller.applyConfiguration(config,"wms"); f.finish();
-        require(f.diagnostics.isEmpty() && indexOfWrite(f.transport->writes(),0x2018,quint32(valid.bias))>=0
-            && f.transport->regs.value(0x2014)==quint32(valid.scanAmplitude) && f.transport->regs.value(0x2020)==quint32(valid.sineAmplitude),
-            "pure DC rails, a rail-to-rail mixed signal and the 2 V offset example reach the WMS registers");
+    f.controller.applyConfiguration(config,"wms"); f.finish();
+    for (int ch=0; ch<2; ++ch) {
+        require(f.transport->regs.value(0x2018+ch*0x100)==quint32(-536870912)
+            && f.transport->regs.value(0x3018+ch*0x100)==123
+            && f.transport->regs.value(0x3038+ch*0x100)==quint32(-42),"both DACs retain requested signed bias and DAC settings");
     }
-    const auto voltsAtDac = [](quint32 code) { return Dac1::BiasAtZero + Dac1::BiasGain * (2.0*code/0xfffff-1.0); };
-    require(voltsAtDac(Dac1::MinDacCode)>=0 && voltsAtDac(Dac1::MinDacCode-1)<0
-        && voltsAtDac(Dac1::MaxDacCode)<=5 && voltsAtDac(Dac1::MaxDacCode+1)>5
-        && Dac1::MinDacCode<=Dac1::ClearCode && Dac1::ClearCode<=Dac1::MaxDacCode,
-        "hardware uses the widest 20-bit code interval inside the modeled 0 to 5 V rails, including clear");
-    const auto &regs=f.transport->regs;
-    require(f.diagnostics.isEmpty()&&regs.value(0x3010)==Dac1::DeviceControl&&regs.value(0x3014)==Dac1::ClearCode
-        &&regs.value(0x3018)==Dac1::MinDacCode&&regs.value(0x301c)==Dac1::MaxDacCode
-        &&regs.value(0x3034)==Dac1::UnityGain&&regs.value(0x3038)==0,"linked commit installs calibrated DAC settings and bounds");
-    require(regs.value(0x3138)==quint32(-42),"channel 2 DAC settings remain selectable");
-    f.transport->clear();
-    f.controller.setDac(0,true);
-    f.finish();
-    require(indexOfWrite(f.transport->writes(),0x3004,1)>=0,"confirmed protection allows channel 1 output");
-    f.transport->clear(); f.controller.setAcquisition(true,true); f.finish();
-    const auto linked = f.transport->writes();
-    const int dac2 = indexOfWrite(linked,0x3104,1);
-    require(indexOfWrite(linked,0x3004,1)<0 && dac2>=0 && indexOfWrite(linked,0x2004,1)>dac2
-        && indexOfWrite(linked,0x4104,1)>dac2,"linked acquisition enables only the missing DAC before starting capture");
-    f.transport->regs[0x301c]=0xfffffu;
-    f.transport->clear();
-    f.diagnostics.clear();
-    f.controller.setWaveform(0,true);
-    f.finish();
-    require(f.transport->writes().isEmpty()&&!f.diagnostics.isEmpty(),"a changed DAC bound invalidates protection");
 }
 void rawAndBusy(){
     Fixture f;f.connect();f.controller.setConfiguration(FpgaControlConfig::fromJson({{"rawWindowSeconds",1}}));f.transport->clear();
@@ -1280,5 +1204,5 @@ int main(int argc,char **argv){
         }
         std::puts("hardware controller connect/idle/reconnect probe passed");return 0;
     }
-    connectionEventTimeFilter();currentFirmwareSafety();motorPresets();motorRejectionOwnership();advancedDataPaths();connectionResultLogs();sensorRates();ai8ScanPresentation();connectionAndVersions();connectionRecovery();backgroundRefresh();commandTimeoutAttribution();independentAndAcquisition();restartClearsDliaState();configurationAndFailure();scopedConfiguration();laserDriverProtection();rawAndBusy();temperature();sensorUploadAndFailure();ai8DisabledConfiguration();ptbHistoricalErrorRecovery();threadCleanup();std::puts("FPGA controller tests passed");return 0;
+    connectionEventTimeFilter();currentFirmwareSafety();motorPresets();motorRejectionOwnership();advancedDataPaths();connectionResultLogs();sensorRates();ai8ScanPresentation();connectionAndVersions();connectionRecovery();backgroundRefresh();commandTimeoutAttribution();independentAndAcquisition();restartClearsDliaState();configurationAndFailure();scopedConfiguration();dacChannelParity();rawAndBusy();temperature();sensorUploadAndFailure();ai8DisabledConfiguration();ptbHistoricalErrorRecovery();threadCleanup();std::puts("FPGA controller tests passed");return 0;
 }

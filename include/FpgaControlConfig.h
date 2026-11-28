@@ -1,7 +1,5 @@
 #pragma once
 
-#include "FpgaDac1Calibration.h"
-
 #include <QJsonArray>
 #include <QJsonObject>
 #include <QMetaType>
@@ -33,11 +31,7 @@ struct FpgaControlConfig
     std::array<quint32,2> adcExpectedPoints{{0,0}};
     QMap<quint16,QJsonObject> sensorParameters;
     QString backend = QStringLiteral("auto");
-    std::array<Wms, 2> wms{{[] {
-        Wms value;
-        value.bias = VaporView::FpgaDac1Calibration::DefaultBias;
-        return value;
-    }(), Wms{}}};
+    std::array<Wms, 2> wms;
     std::array<Dlia, 2> dlia;
     std::array<Frontend, 2> frontend;
     std::array<Dac, 2> dac;
@@ -47,16 +41,7 @@ struct FpgaControlConfig
     bool recordSensors = true, recordDlia = true, recordRaw = false;
 
     static FpgaControlConfig factoryDefaults() {
-        namespace Dac1 = VaporView::FpgaDac1Calibration;
-        FpgaControlConfig config;
-        auto& dac = config.dac[0];
-        dac.deviceCtrl = Dac1::DeviceControl;
-        dac.clearCode = Dac1::ClearCode;
-        dac.minCode = Dac1::MinDacCode;
-        dac.maxCode = Dac1::MaxDacCode;
-        dac.gain = Dac1::UnityGain;
-        dac.offset = 0;
-        return config;
+        return {};
     }
 
     QJsonObject toJson() const {
@@ -74,7 +59,7 @@ struct FpgaControlConfig
                     {"minCode",double(a.minCode)},{"maxCode",double(a.maxCode)},{"spiClockHz",double(a.spiClockHz)},
                     {"gain",double(a.gain)},{"offset",a.offset}}}});
         }
-        return {{"backend", backend}, {"sensorParameters",sensors}, {"adcRateHz", double(adcRateHz)}, {"adcCnvTicks",double(adcCnvTicks)}, {"adcBusyTimeoutTicks",double(adcBusyTimeoutTicks)}, {"pressureSource", 0x0040},
+        return {{"dacConnectorVoltage", true}, {"backend", backend}, {"sensorParameters",sensors}, {"adcRateHz", double(adcRateHz)}, {"adcCnvTicks",double(adcCnvTicks)}, {"adcBusyTimeoutTicks",double(adcBusyTimeoutTicks)}, {"pressureSource", 0x0040},
             {"recordSensors", recordSensors}, {"recordDlia", recordDlia}, {"recordRaw", recordRaw}, {"channels", channels},
             {"ai8",QJsonObject{{"slaveAddress",double(ai8.slaveAddress)},{"channel",double(ai8.channel)},{"pollIntervalMs",double(ai8.pollIntervalMs)},
                 {"timeoutMs",double(ai8.timeoutMs)},{"retryLimit",double(ai8.retryLimit)}}}};
@@ -123,6 +108,15 @@ struct FpgaControlConfig
             const auto dv=v.value("dac").toObject();auto &dac=c.dac[i];
             dac.deviceCtrl=u(dv,"deviceCtrl",dac.deviceCtrl);dac.clearCode=u(dv,"clearCode",dac.clearCode);dac.minCode=u(dv,"minCode",dac.minCode);
             dac.maxCode=u(dv,"maxCode",dac.maxCode);dac.spiClockHz=u(dv,"spiClockHz",dac.spiClockHz);dac.gain=u(dv,"gain",dac.gain);dac.offset=dv.value("offset").toInt(0);
+            // Older versions forced these two DAC1 clamp profiles at every commit.
+            if (i == 0 && !o.value("dacConnectorVoltage").toBool() && dac.clearCode == 0x8ea15
+                && ((dac.minCode == 0x1f5e7 && dac.maxCode == 0xa65e8)
+                    || (dac.minCode == 0x81cbf && dac.maxCode == 0x9b76b))) {
+                const Dac defaults;
+                dac.clearCode = defaults.clearCode;
+                dac.minCode = defaults.minCode;
+                dac.maxCode = defaults.maxCode;
+            }
         }
         return c;
     }

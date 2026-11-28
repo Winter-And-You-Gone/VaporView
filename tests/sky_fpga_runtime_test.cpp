@@ -284,8 +284,8 @@ static void fpgaAutoSaveTest()
         desired.ai8.pollIntervalMs = 999;
         started = apply(runtime, {{"op","acquisition"},{"enabled",true},{"enableDacs",true},{"configuration",desired.toJson()}});
         require(started.wms[1].scanMilliHz == 42000 && started.ai8.pollIntervalMs == 456
-            && started.dac[0].minCode == FpgaDac1Calibration::MinDacCode && started.dac[0].maxCode == FpgaDac1Calibration::MaxDacCode,
-            "remote start persists actual WMS, normalized limits and previous AI8 settings");
+            && started.dac[0].minCode == started.dac[1].minCode && started.dac[0].maxCode == started.dac[1].maxCode,
+            "remote start persists actual WMS, shared DAC defaults and previous AI8 settings");
         runtime.stop();
     }
     SkyRuntime runtime(options);
