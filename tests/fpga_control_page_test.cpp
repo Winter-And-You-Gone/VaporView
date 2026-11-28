@@ -150,7 +150,7 @@ void motorMotionGuard() {
 void motorPresets() {
     const std::array<const char *, 4> names{"fpgaMotorInFrequency", "fpgaMotorInSteps",
                                            "fpgaMotorOutFrequency", "fpgaMotorOutSteps"};
-    const std::array<int, 4> defaults{200, 2000, 200, -2000};
+    const std::array<int, 4> defaults{200, 8000, 200, -8000};
     const std::array<int, 4> edited{1000, 10000, 800, -10000};
     {
         QWidget home;
@@ -165,9 +165,7 @@ void motorPresets() {
         for (size_t i = 0; i < names.size(); ++i) {
             auto *input = page.findChild<QDoubleSpinBox *>(names[i]);
             require(input && input->value() == defaults[i], "both home presets start with their specified defaults");
-            input->setValue(edited[i]);
         }
-        require(requests == 0, "editing a preset does not send an FPGA command");
         page.setConnectionState(true, false);
         const auto expectMove = [&](const char *name, int frequency, int pulses) {
             auto *button = home.findChild<QPushButton *>(name);
@@ -184,9 +182,14 @@ void motorPresets() {
             page.finishMotorOperation(request, true);
             page.setConnectionState(true, false);
         };
+        expectMove("fpgaMotorMoveIn", defaults[0], defaults[1]);
+        expectMove("fpgaMotorMoveOut", defaults[2], defaults[3]);
+        for (size_t i = 0; i < names.size(); ++i)
+            page.findChild<QDoubleSpinBox *>(names[i])->setValue(edited[i]);
+        require(requests == 4, "editing a preset does not send an FPGA command");
         expectMove("fpgaMotorMoveIn", edited[0], edited[1]);
         expectMove("fpgaMotorMoveOut", edited[2], edited[3]);
-        require(requests == 4, "each preset and stop sends exactly one request");
+        require(requests == 8, "each preset and stop sends exactly one request");
     }
     FpgaControlPage reopened;
     for (size_t i = 0; i < names.size(); ++i)

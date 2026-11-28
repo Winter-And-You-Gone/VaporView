@@ -927,11 +927,11 @@ FpgaControlPage::FpgaControlPage(QWidget *parent, QVBoxLayout *motionLayout, QVB
         auto *inFrequency = presetInput(7, "移入频率 / Hz", "Move-in frequency / Hz", "fpgaMotorInFrequency",
                                         MotorMinFrequencyHz, MotorMaxFrequencyHz, 200, QStringLiteral("Fpga/stepperInFrequency"));
         auto *inSteps = presetInput(8, "移入脉冲数", "Move-in pulses", "fpgaMotorInSteps",
-                                    1, MotorMaxPulses, 2000, QStringLiteral("Fpga/stepperInSteps"));
+                                    1, MotorMaxPulses, 8000, QStringLiteral("Fpga/stepperInSteps"));
         auto *outFrequency = presetInput(9, "移出频率 / Hz", "Move-out frequency / Hz", "fpgaMotorOutFrequency",
                                          MotorMinFrequencyHz, MotorMaxFrequencyHz, 200, QStringLiteral("Fpga/stepperOutFrequency"));
         auto *outSteps = presetInput(10, "移出脉冲数", "Move-out pulses", "fpgaMotorOutSteps",
-                                     -MotorMaxPulses, -1, -2000, QStringLiteral("Fpga/stepperOutSteps"));
+                                     -MotorMaxPulses, -1, -8000, QStringLiteral("Fpga/stepperOutSteps"));
 
         if (homeMotionLayout) {
             auto *homeCard = new QFrame(homeMotionLayout->parentWidget());
