@@ -799,7 +799,7 @@ void SkyDeviceManager::acceptFpgaMeasurement(const FpgaSensor::AdaptedMeasuremen
     } else if (r.kind == FpgaSensor::SensorKind::Sdfm300) {
         LidarData data; if (valid && r.distanceMm) { data.distance_m=*r.distanceMm/1000.;data.valid=true;data.timestamp=timestamp; }
         setState(SkyDeviceId::Lidar, valid ? DeviceState::Connected : DeviceState::Error); handleLidarData(data);
-    } else if (r.kind == FpgaSensor::SensorKind::Epsilon) {
+    } else if (r.kind == FpgaSensor::SensorKind::Epsilon || r.kind == FpgaSensor::SensorKind::Bt982) {
         EpsilonData data = m.epsilon.value_or(EpsilonData{});
         fpga_position_valid_=m.epsilonPositionTime.has_value();
         fpga_velocity_valid_=m.epsilonVelocityTime.has_value();
@@ -811,7 +811,7 @@ void SkyDeviceManager::acceptFpgaMeasurement(const FpgaSensor::AdaptedMeasuremen
         };
         fpga_position_time_us_=measurementTimeUs(m.epsilonPositionTime);
         fpga_velocity_time_us_=measurementTimeUs(m.epsilonVelocityTime);
-        data.timestamp=timestamp; data.valid=valid && data.valid;
+        data.timestamp=timestamp; data.valid=data.valid && (valid || r.kind==FpgaSensor::SensorKind::Bt982);
         if (!m.epsilonStatusFresh) data.filter_status_bits &= ~quint16(0xf);
         if (!fpga_position_valid_) data.latitude_deg=data.longitude_deg=data.height_m=std::numeric_limits<double>::quiet_NaN();
         if (!fpga_velocity_valid_) data.vel_n_mps=data.vel_e_mps=data.vel_d_mps=std::numeric_limits<float>::quiet_NaN();

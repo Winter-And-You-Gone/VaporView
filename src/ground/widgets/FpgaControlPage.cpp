@@ -55,6 +55,10 @@
 #include <type_traits>
 
 namespace {
+using VaporView::FpgaRemote::MotorMaxFrequencyHz;
+using VaporView::FpgaRemote::MotorMaxPulses;
+using VaporView::FpgaRemote::MotorMinFrequencyHz;
+
 constexpr double WmsQ31Scale = 2147483648.0;
 // High-impedance DAC connector full scale for both channels.
 constexpr double WmsOutputFullScaleV = 4.9768690;
@@ -671,12 +675,23 @@ FpgaControlPage::FpgaControlPage(QWidget *parent, QVBoxLayout *motionLayout, QVB
     auto *sensors=tab(QStringLiteral("传感器"),QStringLiteral("Sensors")); auto *sensorLayout=new QVBoxLayout(sensors);
     auto *sensorCard=card(sensors,sensorLayout,QStringLiteral("传感器状态"),QStringLiteral("Sensor status"),QStringLiteral("gauge"));
     auto *sensorGrid=new QGridLayout(sensorCard);sensorGrid->setObjectName("fpgaSensorGrid");sensorGrid->setSpacing(12);sensorGrid->setColumnStretch(1,1);
-    const char *names[]={"PTB210","HC2A","EPSILON","BMP390","SHT45","SDFM300","TEC103 × 2"}; const quint16 sources[]={0x40,0x41,0x42,0x43,0x44,0x45,0x4a};
+    const char *names[]={"PTB210","HC2A","EPSILON / BT982-K2","BMP390","SHT45","SDFM300","TEC103 × 2"}; const quint16 sources[]={0x40,0x41,0x42,0x43,0x44,0x45,0x4a};
     for(int i=0;i<7;++i) {
         const auto source=sources[i]; const auto suffix=QString::number(source,16).rightJustified(4,QChar('0'));
         auto *name=new QLabel(QString::fromLatin1(names[i]),sensorCard); name->setObjectName("fpgaSensorName"+suffix);
         auto nameFont=name->font(); nameFont.setBold(true); name->setFont(nameFont); name->setAlignment(Qt::AlignLeft|Qt::AlignVCenter);
-        sensorGrid->addWidget(name,i,0);
+        if(source==0x42) {
+            navigationDevice_=new VaporView::SingleLevelPopupComboBox(sensorCard);
+            navigationDevice_->setObjectName("fpgaNavigationDevice");
+            navigationDevice_->addItems({"EPSILON","BT982-K2"});
+            navigationDevice_->setAccessibleName(QStringLiteral("组合导航设备"));
+            sensorGrid->addWidget(navigationDevice_,i,0);
+            name->hide();
+            connect(navigationDevice_,&QComboBox::currentIndexChanged,this,[this](int index) {
+                config_.sensorParameters[0x42]["navigationDevice"]=index;
+                emit configurationChanged(configuration());
+            });
+        } else sensorGrid->addWidget(name,i,0);
         auto *l=new ConnectionStatusLabel(sensorCard); l->setObjectName("fpgaSensor"+suffix); sensorLabels_[source]=l;
         sensorGrid->addWidget(l,i,1);
         auto* enable=action(sensorGrid,i,2,"启用","Enable","fpgaSensorEnable"+suffix,[this,source]{emit sensorEnableRequested(source,true);});
@@ -868,10 +883,10 @@ FpgaControlPage::FpgaControlPage(QWidget *parent, QVBoxLayout *motionLayout, QVB
         motorGrid->setSpacing(8);
         motorGrid->setColumnStretch(0, 1);
         motorGrid->setColumnStretch(1, 1);
-        auto *frequency = number(motorGrid, 0, "步进频率 / Hz (20..400)", "fpgaMotorFrequency", 20, 400, 100,
-                                 0, "Step frequency / Hz (20..400)");
-        auto *steps = number(motorGrid, 1, "相对运动脉冲数 (±1..5000，正值移入，负值移出)", "fpgaMotorSteps", -5000, 5000, 40,
-                             0, "Relative move (±1..5000 pulses, positive: move in, negative: move out)");
+        auto *frequency = number(motorGrid, 0, "步进频率 / Hz (20..1000)", "fpgaMotorFrequency", MotorMinFrequencyHz, MotorMaxFrequencyHz, 100,
+                                 0, "Step frequency / Hz (20..1000)");
+        auto *steps = number(motorGrid, 1, "相对运动脉冲数 (±1..10000，正值移入，负值移出)", "fpgaMotorSteps", -MotorMaxPulses, MotorMaxPulses, 40,
+                             0, "Relative move (±1..10000 pulses, positive: move in, negative: move out)");
         operation(motorGrid, 2, 0, "应用电机参数并停用", "Configure and disable", "fpgaMotorConfigure",
                   [frequency] { return QJsonObject{{"op","motor_config"},{"frequency",frequency->value()}}; });
         operation(motorGrid, 2, 1, "启用电机", "Enable motor", "fpgaMotorEnable",
@@ -910,13 +925,13 @@ FpgaControlPage::FpgaControlPage(QWidget *parent, QVBoxLayout *motionLayout, QVB
         label(presetTitle, QStringLiteral("首页运动预设"), QStringLiteral("Home motion presets"));
         motorGrid->addWidget(presetTitle, 6, 0, 1, 2);
         auto *inFrequency = presetInput(7, "移入频率 / Hz", "Move-in frequency / Hz", "fpgaMotorInFrequency",
-                                        20, 400, 200, QStringLiteral("Fpga/stepperInFrequency"));
+                                        MotorMinFrequencyHz, MotorMaxFrequencyHz, 200, QStringLiteral("Fpga/stepperInFrequency"));
         auto *inSteps = presetInput(8, "移入脉冲数", "Move-in pulses", "fpgaMotorInSteps",
-                                    1, 5000, 2000, QStringLiteral("Fpga/stepperInSteps"));
+                                    1, MotorMaxPulses, 2000, QStringLiteral("Fpga/stepperInSteps"));
         auto *outFrequency = presetInput(9, "移出频率 / Hz", "Move-out frequency / Hz", "fpgaMotorOutFrequency",
-                                         20, 400, 200, QStringLiteral("Fpga/stepperOutFrequency"));
+                                         MotorMinFrequencyHz, MotorMaxFrequencyHz, 200, QStringLiteral("Fpga/stepperOutFrequency"));
         auto *outSteps = presetInput(10, "移出脉冲数", "Move-out pulses", "fpgaMotorOutSteps",
-                                     -5000, -1, -2000, QStringLiteral("Fpga/stepperOutSteps"));
+                                     -MotorMaxPulses, -1, -2000, QStringLiteral("Fpga/stepperOutSteps"));
 
         if (homeMotionLayout) {
             auto *homeCard = new QFrame(homeMotionLayout->parentWidget());
@@ -1084,6 +1099,8 @@ FpgaControlConfig FpgaControlPage::configuration() const {
 }
 void FpgaControlPage::setConfiguration(const FpgaControlConfig &c) {
     config_=c;
+    const QSignalBlocker navigationBlock(navigationDevice_);
+    navigationDevice_->setCurrentIndex(c.sensorParameters.value(0x42).value("navigationDevice").toInt(hardwareValues_.value(0x6280)));
     for(int i=0;i<2;++i)if(cutoff_[i]) {const QSignalBlocker block(cutoff_[i]);cutoff_[i]->setCurrentIndex(cutoff_[i]->findData(c.dlia[i].cutoffHz));}
     if(auto* channel=findChild<QComboBox*>("fpgaAi8RuntimeChannel")) {const QSignalBlocker block(channel);channel->setCurrentIndex(channel->findData(c.ai8.channel));}
     for(const auto& spec:VaporView::FpgaRemote::sensorParameters())if(auto *input=sensorParameterInputs_.value(spec.address)){const QSignalBlocker block(input);input->setValue(c.sensorParameters.value(spec.source).value(spec.key).toDouble(hardwareValues_.value(spec.address,spec.fallback)));}
@@ -1117,7 +1134,7 @@ bool FpgaControlPage::prepareMotorOperation(const QJsonObject& request) {
         motorHasBaselineId_=hardwareValues_.contains(0x6734);motorBaselineId_=hardwareValues_.value(0x6734);
         motorStartEventTick_=motorLastEventTick_;motorSawBusy_=motorCompletionKnown_=motorCompletionFault_=false;
         const auto actualFrequency=hardwareValues_.value(0x6714,100);
-        const double frequency = request.value("frequency").toDouble(actualFrequency>=20&&actualFrequency<=400?actualFrequency:100);
+        const double frequency = request.value("frequency").toDouble(actualFrequency>=MotorMinFrequencyHz && actualFrequency<=MotorMaxFrequencyHz?actualFrequency:100);
         motorEstimatedMs_=10+qint64(std::ceil(std::abs(request.value("value").toDouble())*1000/qMax(1.0,frequency)));
         motorMoveClock_.start();motorResultZh_.clear();motorResultEn_.clear();updateMotorProgress();
     }
@@ -1193,6 +1210,10 @@ void FpgaControlPage::updateMotorProgress() {
     }
 }
 void FpgaControlPage::updateActions(){
+    const bool legacyBtDraft = hardwareValues_.value(0x6200)==0x00420101
+        && config_.sensorParameters.value(0x42).value("navigationDevice").toInt()==1;
+    navigationDevice_->setEnabled(!busy_ && (!connected_ || ((hardwareValues_.contains(0x6280) || legacyBtDraft)
+        && !(hardwareValues_.value(0x6204)&1))));
     for(const auto& spec:VaporView::FpgaRemote::sensorParameters())if(auto *input=sensorParameterInputs_.value(spec.address))input->setEnabled(!busy_ && (!connected_ || (hardwareValues_.contains(0x6004+(spec.source-0x40)*0x100) && !(hardwareValues_.value(0x6004+(spec.source-0x40)*0x100)&1))));
     const auto backend = backend_->currentData().toString();
     const bool virtualTcp = backend == QLatin1String(VaporView::Ground::Devices::FpgaVirtualTcpBackend);
@@ -1383,6 +1404,10 @@ bool FpgaControlPage::linkDacsOnStart() const
 }
 
 void FpgaControlPage::setHardwareValues(const QMap<quint32,quint32> &v){
+    if(!config_.sensorParameters.value(0x42).contains("navigationDevice") || (v.value(0x6204)&1)) {
+        const QSignalBlocker block(navigationDevice_);
+        navigationDevice_->setCurrentIndex(v.value(0x6280));
+    }
     hardwareValues_=v;
     for(int ch=0;ch<2;++ch) {
         const quint32 d=0x5000+ch*0x100,w=0x2000+ch*0x100;
@@ -1471,6 +1496,11 @@ void FpgaControlPage::updateSensor(const VaporView::FpgaSensor::Reading &r){
     if(r.ai8PvRaw)parts<<"PV "+QString::number(*r.ai8PvRaw*0.1,'f',1)+" °C";if(r.ai8SpRaw)parts<<"SP "+QString::number(*r.ai8SpRaw*0.1,'f',1)+" °C";
     if(r.ai8Alarm)parts<<text("报警 ","Alarm ")+QString::number(*r.ai8Alarm);if(r.ai8Host)parts<<"host "+QString::number(*r.ai8Host);
     if(r.hc2aDeviceError)parts<<text("HC2A 探头报警 ","HC2A probe alarm ")+QString::number(*r.hc2aDeviceError);
+    if(r.kind==VaporView::FpgaSensor::SensorKind::Bt982) {
+        parts<<"BT982-K2";
+        if(r.latitudeDeg && r.longitudeDeg)parts<<QString("%1°, %2°").arg(*r.latitudeDeg,0,'f',7).arg(*r.longitudeDeg,0,'f',7);
+        if(r.trueHeadingDeg)parts<<text("真航向 %1°","True heading %1°").arg(*r.trueHeadingDeg,0,'f',2);
+    }
     if(r.epsilonMessageId)parts<<"FDILink "+QString::number(*r.epsilonMessageId,16);
     if(r.kind==VaporView::FpgaSensor::SensorKind::Epsilon)parts<<text("通信包有效不代表 GNSS 定位或 UTC 有效","Valid communication does not imply valid GNSS position or UTC");
     if(r.kind==VaporView::FpgaSensor::SensorKind::Bmp390&&!r.pressurePa)parts<<text(r.bmpCalibration.isEmpty()?"等待本会话校准，未生成气压值":"需主机补偿原码，未生成气压值",r.bmpCalibration.isEmpty()?"Waiting for session calibration; pressure unavailable":"Raw codes require host compensation; pressure unavailable");

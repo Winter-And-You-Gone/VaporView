@@ -760,7 +760,8 @@ void FpgaDeviceController::checkConnectionResults()
         const auto measurements=latestReadings_.value(i.key());
         const auto& reading=measurements.reading;
         const bool ai8Valid=reading.kind!=FpgaSensor::SensorKind::Ai8 || (measurements.ai8 && measurements.ai8->measurementValid);
-        if(reading.validity.structure && reading.validity.crc && reading.validity.deviceOnline && reading.validity.measurement
+        if(reading.validity.structure && reading.validity.crc && reading.validity.deviceOnline
+            && (reading.validity.measurement || reading.kind==FpgaSensor::SensorKind::Bt982)
             && ai8Valid && now-lastReadingMs_.value(i.key())<=5000) {
             reportConnection(i.key(),QStringLiteral("succeeded"),QStringLiteral("VALID_SAMPLE"),QStringLiteral("已收到设备有效数据。"));
         } else if(now>=i.value()) {
@@ -1493,6 +1494,8 @@ void FpgaDeviceController::startSensorConfiguration(const QJsonObject& request, 
     // Decide from a fresh hardware read, including state-dependent constraints.
     read(base+4,3);
     if(source==0x40)read(0x6010,4);
+    if(source==0x42 && registers_.value(0x6200)==FpgaRemote::NavigationSelectorApi)
+        read(FpgaRemote::NavigationSelector);
     if(source==0x44)read(0x6414,3);
     if(source==0x45)read(0x6510);
     Step prepare;prepare.kind=Kind::PrepareSensorConfig;prepare.source=source;
@@ -1506,6 +1509,11 @@ void FpgaDeviceController::prepareSensorConfiguration(quint16 source, quint32 ba
     const bool enabled=registers_.value(base+4)&1;
     if(source==0x41 && (registers_.value(0x6100)!=0x00410106 || registers_.value(0x614c)!=0x48434432)) {
         fail(QStringLiteral("HC2A 型号/诊断版本不匹配；未写入设备参数。"));return;
+    }
+    const auto device = pendingSensorParameters_.value("navigationDevice");
+    const bool canSelect = registers_.value(0x6200)==FpgaRemote::NavigationSelectorApi;
+    if(source==0x42 && device.toInt()==1 && !canSelect) {
+        fail(QStringLiteral("当前 FPGA 固件不支持 BT982-K2，请更新固件。"));return;
     }
     if(source==0x40 && pollMs && quint32(pendingSensorParameters_.value("mode").toDouble(registers_.value(0x601c)))!=0) {
         fail(QStringLiteral("PTB 连续输出模式不使用轮询间隔；未修改参数。"));return;
@@ -1528,6 +1536,14 @@ void FpgaDeviceController::prepareSensorConfiguration(quint16 source, quint32 ba
         Step s;s.kind=Kind::Write;s.address=address;s.values={value};s.label=QStringLiteral("sensor_parameter");steps_.push_back(s);
         verify(address,value);
     };
+    if(source==0x42 && canSelect && !device.isUndefined()) {
+        const auto selected=quint32(device.toInt());
+        if(registers_.value(FpgaRemote::NavigationSelector)!=selected) {
+            parameter(FpgaRemote::NavigationSelector,selected);
+            verify(0x6210,selected?115200u:921600u);
+            baud=0; // A baud draft from the previous receiver must not override the new default.
+        }
+    }
     if(baud)parameter(base+0x10,baud);
     if(source==0x41)parameter(0x6118,0); // HC2A uses fixed 8N1.
     if(pollMs)parameter(base+(source==0x40?0x18:source==0x41?0x1c:(source==0x46 || source==0x4a)?0x2c:0x14),pollMs);

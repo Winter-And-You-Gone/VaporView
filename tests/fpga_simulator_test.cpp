@@ -307,15 +307,20 @@ void currentFirmwareContract()
         "LC pages identify raw UART modules instead of historical RD105");
     check(value(exchange(FpgaVlp1::buildReadReg(++sequence,0x681c,1)))==11&&action(0x48,11,18)==4,
         "empty LC receive reads and historical RD105 actions are rejected");
+    check(read(0x6200)==0x00420102 && read(0x6280)==0 && read(0x6210)==921600,"navigation starts in EPSILON mode");
+    check(write(0x6280,2)==7 && write(0x6280,1)==0 && read(0x6280)==1 && read(0x6210)==115200,"BT982 selection restores its UART baud");
+    check(write(0x6280,0)==0 && read(0x6210)==921600,"switching back restores EPSILON baud");
     check(read(0x1000)==0x00020200&&read(0x1044)==0&&read(0x1060)==0&&write(0x1078,1)==7,
         "PPS snapshot starts unqualified and cannot guess a UTC anchor");
     check(read(0x6700)==0x00470200&&read(0x6714)==100&&read(0x6718)==500000&&read(0x671c)==1000000&&read(0x6730)==4,
         "DM422 revision and fixed pulse timing match production firmware");
-    for(qint32 pulses:{-5000,5000})check(write(0x6710,quint32(pulses))==0&&qint32(read(0x6710))==pulses,
-        "DM422 target register accepts both signed 5000-pulse bounds");
-    for(qint32 pulses:{0,-5001,5001})check(write(0x6710,quint32(pulses))==7&&read(0x6710)==5000,
+    for(qint32 pulses:{-10000,10000})check(write(0x6710,quint32(pulses))==0&&qint32(read(0x6710))==pulses,
+        "DM422 target register accepts both signed 10000-pulse bounds");
+    for(qint32 pulses:{0,-10001,10001})check(write(0x6710,quint32(pulses))==7&&read(0x6710)==10000,
         "DM422 rejects zero and out-of-range targets without changing the accepted target");
-    check(write(0x6714,401)==7&&write(0x6718,10)==6&&action(0x47,12,1,40)==11,
+    check(write(0x6714,1000)==0&&read(0x6714)==1000&&read(0x6718)==50000,
+        "1000 Hz produces a 50000-tick half-period at 100 MHz");
+    check(write(0x6714,1001)==7&&read(0x6714)==1000&&write(0x6718,10)==6&&action(0x47,12,1,40)==11,
         "DM422 rejects out of range configuration, writes to pulse timing and unarmed movement");
     check(write(4,1)==0&&action(0x47,12,5)==0&&action(0x47,12,4,1)==0&&action(0x47,12,1,40)==0,
         "real heartbeat and enable arm an explicit finite movement");
@@ -324,10 +329,10 @@ void currentFirmwareContract()
     events(1700);check((read(0x673c)&8)&&!(read(0x673c)&1),"two seconds without host heartbeat faults and releases DM422");
     check(action(0x47,12,5)==0&&action(0x47,12,1,40)==11,"a recovered heartbeat cannot replay movement through a latched fault");
     check(action(0x47,12,4,0)==0&&action(0x47,12,4,1)==0&&(read(0x673c)&1),"explicit disable and enable restore DM422 after watchdog fault");
-    for(qint32 pulses:{-5000,5000}) {
+    for(qint32 pulses:{-10000,10000}) {
         check(action(0x47,12,1,quint32(pulses))==0&&qint32(read(0x6710))==pulses&&(read(0x6708)&8),
-            "armed DM422 starts either signed 5000-pulse request");
-        check(action(0x47,12,2)==0&&!(read(0x6708)&8),"STOP can interrupt a 5000-pulse request without waiting for completion");
+            "armed DM422 starts either signed 10000-pulse request");
+        check(action(0x47,12,2)==0&&!(read(0x6708)&8),"STOP can interrupt a 10000-pulse request without waiting for completion");
     }
     transport->close();
     auto historical=makeFpgaUsbSimulator(nullptr,FpgaSimulatorStartup::Idle,FpgaSimulatorFirmware::HistoricalExtensions);
@@ -419,6 +424,17 @@ void selectiveControls()
     wait([&]{return sensors.contains(0x44);},"second source produces measurements");
     check(controller.hardwareValues().value(0x6004)==1&&controller.hardwareValues().value(0x6404)==1,
         "connecting a second simulated device preserves the first");
+    int navMessage=0;
+    QObject::connect(&controller,&FpgaDeviceController::measurementUpdated,&observer,[&](const auto& m){
+        if(m.reading.source==0x42 && m.epsilonPositionTime)navMessage=m.reading.message;
+    });
+    for(int device:{1,0}) {
+        controller.connectSensor({{"op","sensor"},{"source",0x42},{"enabled",true},{"baud",device?921600:115200},
+                                  {"parameters",QJsonObject{{"navigationDevice",device}}}});
+        wait(idle,"navigation device selected and enabled");
+        wait([&]{return navMessage==(device?0x1202:0x1200);},"selected navigation device supplies position");
+        check(controller.hardwareValues().value(0x6280)==quint32(device) && controller.hardwareValues().value(0x6210)==(device?115200u:921600u),"device and baud match readback");
+    }
     controller.setSensorEnabled(0x40,false);wait(idle,"first simulated sensor disconnects independently");
     check(controller.connected()&&controller.hardwareValues().value(0x6404)==1,"individual stop keeps USB and the other sensor running");
     controller.disconnectDevice();

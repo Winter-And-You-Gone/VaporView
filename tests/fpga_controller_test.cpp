@@ -371,7 +371,7 @@ void motorPresets(){
         else require(readback<enable && enable<move && int(f.transport->regs.value(0x6714))==frequency,
                      "preset enables and moves only after its frequency is confirmed");
     };
-    verifyMove(250,2000,false);
+    verifyMove(1000,10000,false);
     verifyMove(125,-2000,false);
     verifyMove(250,2000,true);
 }
@@ -474,15 +474,15 @@ void advancedDataPaths(){
     require(!f.transport->regs.value(0x1038) && !f.transport->regs.value(0x103c),"PPS status does not allow manual GNSS tag writes");
     f.controller.executeOperation({{"op","motor_config"},{"frequency",100}});f.finish();
     require(f.transport->regs.value(0x6704)==0 && f.transport->regs.value(0x6714)==100 && f.transport->regs.value(0x6730)==4,"DM422 frequency configured with fixed polarity and disabled drive");
-    for(qint32 pulses:{-5000,5000}) {
+    for(qint32 pulses:{-10000,10000}) {
         f.transport->clear();f.controller.executeOperation({{"op","motor"},{"action",1},{"value",pulses}});f.finish();
         int moves=0;
         for(const auto& command:f.transport->commands)if(command.message==12&&command.source==0x47&&command.address==1) {
-            ++moves;require(qint32(command.value)==pulses,"DM422 signed 5000-pulse request reaches VLP unchanged");
+            ++moves;require(qint32(command.value)==pulses,"DM422 signed 10000-pulse request reaches VLP unchanged");
         }
         require(moves==1,"a finite DM422 move is transmitted once");
     }
-    for(double pulses:{0.0,-5001.0,5001.0,1.5}) {
+    for(double pulses:{0.0,-10001.0,10001.0,1.5}) {
         f.transport->clear();f.controller.executeOperation({{"op","motor"},{"action",1},{"value",pulses}});
         require(f.transport->commands.isEmpty(),"invalid DM422 pulse counts are rejected before USB transmission");
     }

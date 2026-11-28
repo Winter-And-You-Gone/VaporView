@@ -218,10 +218,10 @@ bool validateControl(const QJsonObject& control, QString *error)
         if(!integer(control.value("action"),1,33) || !integer(control.value("value"),op=="motor"?-2147483648.0:0,op=="motor"?2147483647.0:4294967295.0))return fail();
         const int a=control.value("action").toInt();const double v=control.value("value").toDouble();
         if(op=="time" && !((a==1 || a==3)?v<=1:a==2?v==0:a==4?(v>=1 && v<=3600000):false))return fail();
-        if(op=="motor" && !((a==1 && std::abs(v)>=1 && std::abs(v)<=5000) || ((a==2 || a==3) && v==0) || (a==4 && v>=0 && v<=1)))return fail();
+        if(op=="motor" && !((a==1 && std::abs(v)>=1 && std::abs(v)<=MotorMaxPulses) || ((a==2 || a==3) && v==0) || (a==4 && v>=0 && v<=1)))return fail();
         if(op=="motor" && control.contains("frequency")) {
             keys << "frequency";
-            if(a!=1 || !integer(control.value("frequency"),20,400))return fail();
+            if(a!=1 || !integer(control.value("frequency"),MotorMinFrequencyHz,MotorMaxFrequencyHz))return fail();
         }
         if(op=="sensor_action" || op=="maintenance") {
             keys << "source";if(!integer(control.value("source"),0,65535))return fail();const int src=control.value("source").toInt();
@@ -232,7 +232,7 @@ bool validateControl(const QJsonObject& control, QString *error)
         // Receipt of this message is the live controlling host's lease.
     } else if(op=="motor_config") {
         keys << "frequency";
-        if(!integer(control.value("frequency"),20,400))return fail();
+        if(!integer(control.value("frequency"),MotorMinFrequencyHz,MotorMaxFrequencyHz))return fail();
     } else if(op=="channel_acquisition") {
         keys << "channel" << "enabled";if(!integer(control.value("channel"),0,1) || !control.value("enabled").isBool())return fail();
     } else if(op=="stream_config") {
@@ -362,6 +362,7 @@ QByteArray encodeSensor(const FpgaSensor::Reading& r, quint64 hostTimestampUs)
     PUT(rd105OutputRaw) PUT(rd105OutputEnabled)
     PUT(bmpPressureRaw) PUT(bmpTemperatureRaw) PUT(epsilonMessageId) PUT(epsilonSequence)
 #undef PUT
+    if(r.kind==FpgaSensor::SensorKind::Bt982)values.insert("bt982Sentence",QString::fromLatin1(r.rawPayload));
     if (r.epsilonDeviceTimestampUs) values.insert("epsilonDeviceTimestampUs", QString::number(*r.epsilonDeviceTimestampUs));
     // EPSILON data is a validated FDILink body, not a raw USB frame.
     if (!r.epsilonData.isEmpty()) values.insert("epsilonData", QString::fromLatin1(r.epsilonData.toBase64()));
@@ -416,6 +417,14 @@ bool parseSensor(const QByteArray& payload, FpgaSensor::Reading& reading, quint6
         const auto encoded=values.value("epsilonData").toString().toLatin1();
         r.epsilonData=QByteArray::fromBase64(encoded);
         if(r.epsilonData.toBase64()!=encoded) return false;
+    }
+    if(r.source==0x42 && r.message==0x1202) {
+        const auto sentence=values.value("bt982Sentence");
+        if(!sentence.isString())return false;
+        auto decoded=FpgaSensor::FpgaSensorDecoder::decode(sentence.toString().toLatin1(),r.source,r.message,r.flags,r.timestamp);
+        decoded.validity.deviceOnline=r.validity.deviceOnline;
+        decoded.validity.measurement &= r.validity.measurement && r.validity.deviceOnline;
+        r=std::move(decoded);
     }
     reading=r; if(hostTimestampUs) *hostTimestampUs=host; return true;
 }

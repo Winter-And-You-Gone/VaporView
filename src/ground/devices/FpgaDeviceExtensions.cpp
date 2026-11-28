@@ -1,4 +1,5 @@
 #include "FpgaDeviceController.h"
+#include "FpgaAdvancedParameters.h"
 #include "FpgaExtensions.h"
 #include "FpgaTelemetry.h"
 #include "FpgaDliaSos.h"
@@ -30,6 +31,7 @@ void FpgaDeviceController::readExtensions()
     // Capabilities arrive during the handshake, after readAll was queued.
     auto remaining=std::move(steps_);steps_.clear();
     const auto bits=extensions();emit capabilitiesUpdated(bits);
+    if(registers_.value(0x6200)==FpgaRemote::NavigationSelectorApi)read(FpgaRemote::NavigationSelector);
     if(bits&FpgaExtensions::Ai8Scan) {read(0x6668,2);read(0x6698);read(0x66a0,6);read(0x66fc);}
     if(bits&FpgaExtensions::Ai8Parameters)read(0x6684,5);
     if(bits&FpgaExtensions::Rd105) {read(0x6a00,20);read(0x6a84,4);}
@@ -58,6 +60,9 @@ void FpgaDeviceController::executeExtension(const QJsonObject& request, bool pol
         source==0x4a?FpgaExtensions::Rd105:op=="instrument"?FpgaExtensions::Ai8Parameters:
         request.value("channel").toInt()?FpgaExtensions::Ai8Scan:0;
     if(required && !(extensions()&required)) {reject(QStringLiteral("当前固件未报告此扩展能力；请更新下位机后重新连接。"));return;}
+    if(op=="epsilon_mailbox" && registers_.value(FpgaRemote::NavigationSelector)==1) {
+        reject(QStringLiteral("当前组合导航设备为 BT982-K2。"));return;
+    }
     const int channel=request.value("channel").toInt();
     if((op=="dlia_sos" && registers_.value(0x50f0+channel*0x100)!=FpgaDliaSos::Api)
         || ((op=="wms_trigger" || op=="pps_snapshot") && registers_.value(0x2084+channel*0x100)!=FpgaDliaSos::PpsApi)) {

@@ -104,8 +104,9 @@ void MainWindow::syncFpgaDeviceConfigUi()
         state_->ai8_device_session_->setTransportSupported(!relay || (extensions&VaporView::FpgaExtensions::Ai8Parameters),relay?ai8Unsupported:QString());
     }
     if (state_->epsilon_device_session_) {
-        state_->epsilon_device_session_->setFpgaTransport(call,(extensions&VaporView::FpgaExtensions::EpsilonMailbox) && (values.value(0x6204)&1));
-        state_->epsilon_device_session_->setTransportSupported(!relay || (extensions&VaporView::FpgaExtensions::EpsilonMailbox),relay?epsilonUnsupported:QString());
+        const bool supportsEpsilon=(extensions&VaporView::FpgaExtensions::EpsilonMailbox) && values.value(0x6280)!=1;
+        state_->epsilon_device_session_->setFpgaTransport(call,supportsEpsilon && (values.value(0x6204)&1));
+        state_->epsilon_device_session_->setTransportSupported(!relay || supportsEpsilon,relay?epsilonUnsupported:QString());
     }
     if(state_->rd105_device_session_)state_->rd105_device_session_->setFpgaTransport(call,
         homeFpgaDeviceState(VaporView::SkyDeviceId::TemperatureController)==VaporView::DeviceState::Connected);
@@ -132,7 +133,8 @@ void MainWindow::syncFpgaDeviceConfigUi()
         read->setToolTip(state_->is_english_?QStringLiteral("Read both TEC103 controllers and their parameters")
             :QStringLiteral("分别读取原位与遥测两台 TEC103 的参数"));
     }
-    if(state_->rtk_config_dialog_ && (state_->rtk_config_dialog_->property("fpgaExtensions").toUInt()!=extensions || state_->rtk_config_dialog_->property("fpgaRelay").toBool()!=relay)) {
+    if(state_->rtk_config_dialog_ && (state_->rtk_config_dialog_->property("fpgaExtensions").toUInt()!=extensions || state_->rtk_config_dialog_->property("fpgaRelay").toBool()!=relay || state_->rtk_config_dialog_->property("fpgaNavigationDevice").toUInt()!=values.value(0x6280))) {
+        state_->rtk_config_dialog_->setProperty("fpgaNavigationDevice",values.value(0x6280));
         state_->rtk_config_dialog_->setProperty("fpgaExtensions",extensions);state_->rtk_config_dialog_->setProperty("fpgaRelay",relay);syncRtkConfigPageState();
     }
     const auto enabledSelection = [&](QCheckBox *check, VaporView::SkyDeviceId device, bool supported = true) {
@@ -288,7 +290,7 @@ void MainWindow::syncFpgaDeviceConfigUi()
         (state_->is_english_ ? QStringLiteral("Barometer") : QStringLiteral("气压计")));
 
     if (state_->device_config_.epsilon_packet_rates_btn) {
-        const bool supported=extensions&VaporView::FpgaExtensions::EpsilonMailbox;
+        const bool supported=(extensions&VaporView::FpgaExtensions::EpsilonMailbox) && registers.value(0x6280)!=1;
         state_->device_config_.epsilon_packet_rates_btn->setEnabled(supported && state_->epsilon_device_session_ && state_->epsilon_device_session_->operationsAvailable());
         state_->device_config_.epsilon_packet_rates_btn->setToolTip(supported
             ? (state_->is_english_?QStringLiteral("Configure EPSILON packet rates through the FPGA mailbox, then verify readback."):QStringLiteral("通过 FPGA 邮箱设置 EPSILON 包频率并读回确认。"))
@@ -1545,7 +1547,7 @@ void MainWindow::receiveFpgaMeasurements(const VaporView::FpgaSensor::AdaptedMea
     state_->fpga_sensor_times_[r.source] = now;
     updateInternalEnvironment(r);
     if (isFpgaRelayPath()) applyExternalFpgaReading(r);
-    if (r.kind == VaporView::FpgaSensor::SensorKind::Epsilon)
+    if (r.kind == VaporView::FpgaSensor::SensorKind::Epsilon || r.kind == VaporView::FpgaSensor::SensorKind::Bt982)
     {
         if (m.epsilon)
         {
@@ -1561,7 +1563,7 @@ void MainWindow::receiveFpgaMeasurements(const VaporView::FpgaSensor::AdaptedMea
             state_->fpga_velocity_time_=m.epsilonVelocityTime.value_or(std::chrono::steady_clock::time_point{});
             // Packet-specific attitude/position flags must not invalidate the
             // accumulated device snapshot when status, time or IMU packets arrive.
-            state_->current_epsilon_.valid = valid && m.epsilon->valid;
+            state_->current_epsilon_.valid = m.epsilon->valid && (valid || r.kind==VaporView::FpgaSensor::SensorKind::Bt982);
             if (!m.epsilonStatusFresh) state_->current_epsilon_.filter_status_bits &= ~quint16(0xf);
             if (!state_->fpga_position_valid_) { state_->current_epsilon_.latitude_deg=std::numeric_limits<double>::quiet_NaN(); state_->current_epsilon_.longitude_deg=std::numeric_limits<double>::quiet_NaN(); state_->current_epsilon_.height_m=std::numeric_limits<double>::quiet_NaN(); }
             if (!state_->fpga_velocity_valid_) state_->current_epsilon_.vel_n_mps=state_->current_epsilon_.vel_e_mps=state_->current_epsilon_.vel_d_mps=std::numeric_limits<double>::quiet_NaN();

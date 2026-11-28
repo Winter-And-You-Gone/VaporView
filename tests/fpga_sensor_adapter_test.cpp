@@ -36,6 +36,13 @@ Reading eps(quint8 id, const QByteArray &b, quint64 tick)
 int main()
 {
     FpgaSensorAdapter adapter;
+    const auto navLine=[&](const QByteArray& line,quint64 tick){return adapter.accept(FpgaSensorDecoder::decode(line,0x42,0x1202,4,tick));};
+    auto bt=navLine("$GNRMC,073551.00,A,2243.08050950,N,11401.10579872,E,0.009,230.6,190324,3.2,W,A,C*55\r\n",100);
+    require(bt.navigationValid && bt.utcValid && bt.epsilon->utc_unix_s==1710833751 && !bt.epsilon->heading_valid,"dated GNSS fix and UTC are independent of heading");
+    bt=navLine("$GNTHS,77.25,A*2E\r\n",101);
+    require(bt.epsilonPositionTime && bt.epsilon->heading_valid && !bt.attitudeValid,"dual antenna heading preserves recent position without inventing IMU attitude");
+    bt=navLine("$GNGGA,073355.00,,,,,0,00,9999.0,,,,,,*4F\r\n",102);
+    require(!bt.epsilonPositionTime && !bt.utcValid,"no fix invalidates position and GNSS time");
     QByteArray raw; put16(raw,1); put16(raw,2);
     record(raw,0x101,3,value32(6461000)); record(raw,0x102,3,value32(8499712));
     auto reading=FpgaSensorDecoder::decode(raw,0x43);

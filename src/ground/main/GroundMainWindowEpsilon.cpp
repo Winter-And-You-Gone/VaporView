@@ -651,7 +651,7 @@ void MainWindow::syncRtkConfigPageState()
     });
     const bool fpga = isFpgaRelayPath() || (isRemoteSkyMode() && state_->remote_config_session_.applying &&
         state_->remote_config_session_.desired.sensor_transport_path == VaporView::SensorTransportPath::FpgaRelay);
-    state_->rtk_config_dialog_->setTransportSupported(!fpga || (homeFpgaExtensions()&VaporView::FpgaExtensions::EpsilonMailbox), fpga
+    state_->rtk_config_dialog_->setTransportSupported(!fpga || ((homeFpgaExtensions()&VaporView::FpgaExtensions::EpsilonMailbox) && homeFpgaRegisters().value(0x6280)!=1), fpga
         ? (state_->is_english_ ? QStringLiteral("VLP1 does not support RTCM forwarding or EPSILON configuration. No serial fallback is used.")
                               : QStringLiteral("当前 VLP1 不支持 RTCM 转发或 EPSILON 配置；FPGA 模式不使用旁路串口。")) : QString());
     state_->rtk_config_dialog_->setEpsilonMainAntennaLeverArmApplier([this](
@@ -709,7 +709,7 @@ void MainWindow::syncRtkConfigPageState()
 
 bool MainWindow::enqueueFpgaRtcm(const QByteArray& bytes)
 {
-    if(!isFpgaRelayPath() || !(homeFpgaExtensions()&VaporView::FpgaExtensions::EpsilonMailbox) || !(homeFpgaRegisters().value(0x6204)&1))return false;
+    if(!isFpgaRelayPath() || homeFpgaRegisters().value(0x6280)==1 || !(homeFpgaExtensions()&VaporView::FpgaExtensions::EpsilonMailbox) || !(homeFpgaRegisters().value(0x6204)&1))return false;
     if(bytes.size()+state_->fpga_rtcm_buffer_.size()>65536) {state_->fpga_rtcm_buffer_.clear();return false;}
     auto& buffer=state_->fpga_rtcm_buffer_;buffer.append(bytes);bool accepted=true;
     while(!buffer.isEmpty()) {
@@ -730,7 +730,7 @@ bool MainWindow::enqueueFpgaRtcm(const QByteArray& bytes)
 void MainWindow::drainFpgaRtcm()
 {
     if(state_->fpga_rtcm_busy_ || state_->fpga_rtcm_queue_.isEmpty())return;
-    if(!isFpgaRelayPath() || !(homeFpgaRegisters().value(0x6204)&1)) {state_->fpga_rtcm_queue_.clear();state_->fpga_rtcm_buffer_.clear();return;}
+    if(!isFpgaRelayPath() || homeFpgaRegisters().value(0x6280)==1 || !(homeFpgaRegisters().value(0x6204)&1)) {state_->fpga_rtcm_queue_.clear();state_->fpga_rtcm_buffer_.clear();return;}
     const qint64 now=QDateTime::currentMSecsSinceEpoch();
     while(!state_->fpga_rtcm_queue_.isEmpty() && now-state_->fpga_rtcm_queue_.front().first>3000)state_->fpga_rtcm_queue_.removeFirst();
     if(state_->fpga_rtcm_queue_.isEmpty())return;

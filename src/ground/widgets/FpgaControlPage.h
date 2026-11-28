@@ -151,6 +151,7 @@ private:
     QAbstractButton *homeMotorStop_ = nullptr;
     QVector<QWidget*> onlineControls_;
     QMap<quint32, QLabel*> hardwareLabels_;
+    QComboBox *navigationDevice_ = nullptr;
     QMap<quint32,QDoubleSpinBox*> sensorParameterInputs_;
     QMap<quint32,quint32> hardwareValues_;
     QMap<quint16, QLabel*> sensorLabels_;

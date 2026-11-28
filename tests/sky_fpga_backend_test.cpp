@@ -234,9 +234,9 @@ void motorSafetyDoesNotCompleteAnotherOperation()
     };
     finish({{"op","connect"},{"backend","auto"},{"locator","mock"}});
     finish({{"op","motor"},{"action",4},{"value",1}});
-    for(int pulses:{-5000,5000})finish({{"op","motor"},{"action",1},{"value",pulses}});
-    require(moves==QVector<qint32>{-5000,5000},"SkyCore forwards both signed 5000-pulse bounds unchanged");
-    for(double pulses:{0.0,-5001.0,5001.0,1.5}) {
+    for(int pulses:{-10000,10000})finish({{"op","motor"},{"action",1},{"value",pulses}});
+    require(moves==QVector<qint32>{-10000,10000},"SkyCore forwards both signed 10000-pulse bounds unchanged");
+    for(double pulses:{0.0,-10001.0,10001.0,1.5}) {
         bool rejected=false;
         backend.submit({{"op","motor"},{"action",1},{"value",pulses}},[&](CommandErrorCode code,QString,QJsonObject) {
             rejected=code==CommandErrorCode::InvalidPayload;

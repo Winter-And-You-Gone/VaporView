@@ -17,6 +17,9 @@ int main(int argc, char **argv)
     QCoreApplication app(argc,argv);
     using namespace VaporView;
     using namespace FpgaRemote;
+    const auto bt=FpgaSensor::FpgaSensorDecoder::decode("$GNTHS,77.25,A*2E\r\n",0x42,0x1202,4,123);
+    FpgaSensor::Reading remoteBt;
+    require(parseSensor(encodeSensor(bt,456),remoteBt) && remoteBt.kind==FpgaSensor::SensorKind::Bt982 && remoteBt.trueHeadingDeg==77.25 && remoteBt.timestamp==123,"BT982 sentence survives SkyCore transport");
     QJsonObject parsed;
     require(parseControl(encodeControl({{"op","discover"}}),parsed),"read-only discovery operation round trip");
     require(!validateControl({{"op","discover"},{"address",42}}),"discovery cannot carry a register operation");
@@ -117,13 +120,13 @@ int main(int argc, char **argv)
         {{"op","sensor_config"},{"source",0x41},{"parameters",QJsonObject{{"address",0}}}},
         {{"op","sensor_config"},{"source",0x43},{"parameters",QJsonObject{{"address",118},{"oversampling",45},{"iir",14}}}},
         {{"op","time"},{"action",2},{"value",0}},{{"op","motor"},{"action",1},{"value",-100}},
-        {{"op","motor_config"},{"frequency",100}},{{"op","motor_heartbeat"}},
+        {{"op","motor_config"},{"frequency",1000}},{{"op","motor_heartbeat"}},
         {{"op","channel_acquisition"},{"channel",1},{"enabled",true}},
         {{"op","stream_config"},{"mode",1},{"high_water",4096},{"burst",8}},
         {{"op","watchdog"},{"value",30000}},{{"op","maintenance"},{"source",2},{"action",9},{"value",0}}})
         require(parseControl(encodeControl(operation),parsed),"advanced typed operations roundtrip for Local/SkyCore");
-    for(int pulses:{-5000,-1,1,5000}) {
-        const QJsonObject operation{{"op","motor"},{"action",1},{"value",pulses}};
+    for(int pulses:{-10000,-1,1,10000}) {
+        const QJsonObject operation{{"op","motor"},{"action",1},{"value",pulses},{"frequency",1000}};
         require(parseControl(encodeControl(operation),parsed)&&parsed.value("value").toInt()==pulses,
             "signed DM422 pulse bounds survive Local/SkyCore encoding without clamping");
     }
@@ -138,10 +141,11 @@ int main(int argc, char **argv)
         {{"op","sensor_config"},{"source",0x44},{"parameters",QJsonObject{{"arbitrary",1}}}},
         {{"op","time"},{"action",9},{"value",0}},{{"op","watchdog"},{"value",100}},
         {{"op","motor_config"},{"frequency",196078},{"high_ticks",256},{"dir_ticks",505},{"polarity",0}},
-        {{"op","motor"},{"action",1},{"value",0}},{{"op","motor"},{"action",1},{"value",5001}},
-        {{"op","motor"},{"action",1},{"value",-5001}},{{"op","motor"},{"action",1},{"value",5000.5}},
+        {{"op","motor"},{"action",1},{"value",0}},{{"op","motor"},{"action",1},{"value",10001}},
+        {{"op","motor"},{"action",1},{"value",-10001}},{{"op","motor"},{"action",1},{"value",5000.5}},
         {{"op","motor"},{"action",1},{"value",-5000.5}},{{"op","motor"},{"action",1},{"value",0.5}},
-        {{"op","motor_config"},{"frequency",19}},{{"op","motor_config"},{"frequency",401}},
+        {{"op","motor_config"},{"frequency",19}},{{"op","motor_config"},{"frequency",1001}},
+        {{"op","motor"},{"action",1},{"value",1},{"frequency",1001}},
         {{"op","motor"},{"action",3},{"value",1}}})require(!validateControl(operation),"unsafe or unknown advanced parameters rejected");
     QByteArray event(32,0);event[0]=1;
     require(!decodeManagementEvent(0x11,0x47,0x1300,42,event).isEmpty(),"motor event decoded");
