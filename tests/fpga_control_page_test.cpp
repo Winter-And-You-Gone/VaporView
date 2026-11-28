@@ -82,7 +82,7 @@ void motorQueuedCancellation()
 }
 void motorMotionGuard() {
     FpgaControlPage page;page.setConnectionState(true,false);
-    QMap<quint32,quint32> values{{0x6700,0x00470200},{0x6708,0x63},{0x673c,0x21},{0x6734,10},{0x6714,100},{0x6728,0},{0x670c,0}};
+    QMap<quint32,quint32> values{{0x6700,0x00470200},{0x6708,0x63},{0x673c,0x21},{0x6734,10},{0x6714,1000},{0x6728,0},{0x670c,0}};
     page.setHardwareValues(values);
     auto *run=page.findChild<QPushButton*>("fpgaMotorRun"),*stop=page.findChild<QPushButton*>("fpgaMotorStop"),*disable=page.findChild<QPushButton*>("fpgaMotorDisable");
     auto *steps=page.findChild<QDoubleSpinBox*>("fpgaMotorSteps"),*frequency=page.findChild<QDoubleSpinBox*>("fpgaMotorFrequency");
@@ -94,7 +94,7 @@ void motorMotionGuard() {
     const auto event=[](quint32 id,quint64 tick) {return QJsonObject{{"1300",QJsonObject{{"message",0x1300},{"source",0x47},{"tick",QString::number(tick)},{"words",QJsonArray{double(id),0,0,0,0,0,0}}}}};};
     const auto idle=[&](quint32 id) {values[0x6734]=id;values[0x6708]=0x63;values[0x673c]=0x21;values[0x6728]=0;page.setHardwareValues(values);};
     const auto moving=[&](quint32 id) {values[0x6734]=id;values[0x6708]=0x69;values[0x673c]=0x23;values[0x6728]=50;page.setHardwareValues(values);};
-    page.setManagementState(event(10,100));frequency->setValue(20);steps->setValue(100);
+    page.setManagementState(event(10,100));frequency->setValue(20);steps->setValue(1000);
     page.findChild<QPushButton*>("fpgaMotorEnable")->click();page.setConnectionState(true,false);
     run->click();run->click();const auto first=requests.last();
     require(requests.size()==2&&progress->text().contains("1.0 s"),"MOVE locks immediately and estimates from actual frequency rather than an unapplied edit");
@@ -151,7 +151,7 @@ void motorPresets() {
     const std::array<const char *, 4> names{"fpgaMotorInFrequency", "fpgaMotorInSteps",
                                            "fpgaMotorOutFrequency", "fpgaMotorOutSteps"};
     const std::array<int, 4> defaults{200, 2000, 200, -2000};
-    const std::array<int, 4> edited{250, 1750, 125, -900};
+    const std::array<int, 4> edited{1000, 10000, 800, -10000};
     {
         QWidget home;
         auto *layout = new QVBoxLayout(&home);
@@ -305,6 +305,18 @@ int main(int argc,char **argv) {
     auto *bmpAddress=page.findChild<QDoubleSpinBox*>("fpgaSensorParameter6310");require(bmpAddress,"advanced sensor address editor exists");
     page.setConnectionState(true,false);page.setHardwareValues({{0x6304,1},{0x6310,119}});require(!bmpAddress->isEnabled(),"connected sensor parameters locked");
     page.setHardwareValues({{0x6304,0},{0x6310,119}});require(bmpAddress->isEnabled(),"disconnected sensor parameters editable");bmpAddress->setValue(118);require(page.configuration().sensorParameters.value(0x43).value("address")==118,"advanced edit stages desired settings");
+    auto *navSelect=page.findChild<QComboBox*>("fpgaNavigationDevice");
+    require(navSelect && !navSelect->isEnabled(),"legacy FPGA keeps EPSILON selection");
+    page.setHardwareValues({{0x6280,0},{0x6204,0}});
+    require(navSelect->isEnabled() && navSelect->currentText()=="EPSILON","disabled navigation UART allows selection");
+    navSelect->setCurrentIndex(1);
+    require(page.configuration().sensorParameters.value(0x42).value("navigationDevice").toInt()==1,"BT982 choice is staged");
+    page.setHardwareValues({{0x6200,0x00420101},{0x6204,0}});
+    require(navSelect->isEnabled(),"legacy hardware allows a saved BT selection to be changed to EPSILON");
+    navSelect->setCurrentIndex(0);
+    require(page.configuration().sensorParameters.value(0x42).value("navigationDevice").toInt()==0,"legacy EPSILON selection can be staged");
+    page.setHardwareValues({{0x6280,1},{0x6204,1}});
+    require(!navSelect->isEnabled() && navSelect->currentText()=="BT982-K2","running navigation device is locked");
     page.setHardwareValues({{0x6304,0},{0x6310,119}});require(bmpAddress->value()==118,"readback preserves staged settings");
     QJsonObject advancedRequest;QObject::connect(&page,&FpgaControlPage::operationRequested,&page,[&](const QJsonObject& request){advancedRequest=request;});
     page.findChild<QPushButton*>("fpgaTimeRearm")->click();require(advancedRequest.value("op")=="time" && advancedRequest.value("action")==2,"time control emits typed operation");page.setConnectionState(true,false);
@@ -331,15 +343,15 @@ int main(int argc,char **argv) {
     require(!page.property("tec103Connected").toBool(),
         "matching raw UART bridge IDs alone never confirm a TEC103 instrument connection");
     auto* motorFrequency=page.findChild<QDoubleSpinBox*>("fpgaMotorFrequency");auto* motorSteps=page.findChild<QDoubleSpinBox*>("fpgaMotorSteps");
-    require(motorFrequency->minimum()==20 && motorFrequency->maximum()==400 && motorSteps->minimum()==-5000 && motorSteps->maximum()==5000
+    require(motorFrequency->minimum()==20 && motorFrequency->maximum()==1000 && motorSteps->minimum()==-10000 && motorSteps->maximum()==10000
         && motorSteps->value()==40 && motorSteps->decimals()==0
         && !page.findChild<QDoubleSpinBox*>("fpgaMotorHigh") && !page.findChild<QDoubleSpinBox*>("fpgaMotorPolarity"),"DM422 exposes bounded motion and fixed timing/polarity");
-    for(int pulses:{-5000,5000}) {
+    for(int pulses:{-10000,10000}) {
         const quint32 motionId=pulses<0?0:1;
         page.setHardwareValues({{0x6734,motionId},{0x6714,100},{0x6708,2},{0x673c,0}});
         motorSteps->setValue(pulses);page.findChild<QPushButton*>("fpgaMotorRun")->click();
         require(advancedRequest.value("op")=="motor" && advancedRequest.value("action")==1 && advancedRequest.value("value").toInt()==pulses,
-            "DM422 run submits both signed 5000-pulse bounds without clamping");
+            "DM422 run submits both signed 10000-pulse bounds without clamping");
         page.finishMotorOperation(advancedRequest,true);page.setHardwareValues({{0x6734,motionId+1},{0x6708,2},{0x673c,0}});page.setConnectionState(true,false);
     }
     motorSteps->setValue(40);

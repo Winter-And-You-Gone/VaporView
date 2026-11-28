@@ -147,7 +147,7 @@ bool readable(quint32 a, bool ai8Parameters, bool hcd2Scan, bool rd105)
     if (base == 0x5000 || base == 0x5100) return offset <= 0x5c;
     if (base == 0x6000) return offset <= 0x38;
     if (base == 0x6400) return offset <= 0x3c;
-    if (base == 0x6200) return offset <= 0x7c;
+    if (base == 0x6200) return offset <= 0x7c || (offset==0x80 && (!ai8Parameters || hcd2Scan));
     if (base == 0x6300) return offset <= 0x40;
     if (base == 0x6500) return offset<=0x10 || offset==0x1c || offset==0x20 || (offset>=0x28 && offset<=0x40) || offset==0x48 || offset==0x5c;
     if (base == 0x6600) return offset <= 0x64 ||
@@ -380,6 +380,7 @@ private:
         regs_[0x6100]=0x00410106;regs_[0x6110]=19200;regs_[0x6114]=99;regs_[0x6118]=0;
         regs_[0x611c]=1000;regs_[0x6120]=3;regs_[0x614c]=0x48434432;
         regs_[0x6010] = 9600; regs_[0x6018] = 1000; regs_[0x6500] = 0x00450200;
+        regs_[0x6200] = (ai8Parameters_ && !hcd2Scan_) ? 0x00420101 : FpgaRemote::NavigationSelectorApi;
         regs_[0x6210] = 921600; regs_[0x6510] = 460800;
         regs_[0x6314] = regs_[0x6414] = 1000;
         target_ = 250; measured_ = 235;
@@ -418,6 +419,7 @@ private:
     void setRegister(quint32 address, quint32 value)
     {
         const auto base = address & ~255u;
+        if(address==FpgaRemote::NavigationSelector) {regs_[address]=value;regs_[0x6210]=value?115200:921600;return;}
         if(sosPps_ && (base==0x5000 || base==0x5100)) {
             const auto offset=address-base;
             if(offset==0x60) {sosWords_[(base-0x5000)/0x100]=0;regs_[base+0xf4]=(regs_[base+0xf4]&1)|16;}
@@ -697,8 +699,8 @@ private:
         }
         if(base==0x6700) {
             if(offset==4) {if(value&~3u)return 7;if((value&2) && (enabled || motorBusy_ || (value&1)))return 8;}
-            else if(offset==0x10) {if(motorBusy_)return 8;const auto n=qint64(qint32(value));if(!n || std::abs(n)>5000)return 7;}
-            else if(offset==0x14) {if(motorBusy_)return 8;if(value<20 || value>400)return 7;}
+            else if(offset==0x10) {if(motorBusy_)return 8;const auto n=qint64(qint32(value));if(!n || std::abs(n)>FpgaRemote::MotorMaxPulses)return 7;}
+            else if(offset==0x14) {if(motorBusy_)return 8;if(value<FpgaRemote::MotorMinFrequencyHz || value>FpgaRemote::MotorMaxFrequencyHz)return 7;}
             else if(offset==0x20) {if(value)return 7;}
             else if(offset==0x24) {if(motorBusy_)return 8;}
             else if(offset==0x2c) {if(value<1 || value>3)return 7;if(value!=2 && motorBusy_)return 8;
@@ -751,7 +753,9 @@ private:
             }
         }
         if(pendingParameters_.contains(base) && ((address&255)>=0x80))return 6;
+        if(address==FpgaRemote::NavigationSelector)return enabled?8:value>1?7:0;
         if(base==0x6200 && (address&255)>=0x40) {
+            if(regs_.value(FpgaRemote::NavigationSelector)==1)return 6;
             if(regs_.value(0x624c)&0x10000)return 6;
             if(address==0x6244 && (value<1 || value>1029))return 7;
             if(address==0x6248 && value>1)return 7;
@@ -1033,7 +1037,11 @@ private:
         // T = (ADC - 7340032)/65536 deg C (Bosch coefficient encoding).
         if(enabled(0x43)) {QByteArray p;put16(p,1);put16(p,3);tlv(p,0x100,11,QByteArray::fromHex("00700040000020004000003e490000000000000000"));
             tlv(p,0x101,3,scalar(quint32(std::lround((150000-air.pressurePa)*128))));tlv(p,0x102,3,scalar(quint32(std::lround(7340032+65536*air.temperatureC))));data(0x43,0x1100,p,ticks);}
-        if(enabled(0x42)) navigation(t,ticks);
+        if(enabled(0x42)) {
+            if(regs_.value(FpgaRemote::NavigationSelector)==1)
+                data(0x42,0x1202,QByteArrayLiteral("$GNGGA,073551.00,2243.08050950,N,11401.10579872,E,1,28,0.6,102.6347,M,-3.3668,M,,*6F\r\n"),ticks);
+            else navigation(t,ticks);
+        }
         if(enabled(0x44)) {QByteArray p;put16(p,1);put16(p,3);tlv(p,0x10,7,scalar(quint32(std::lround(1000*air.cabinC))));
             tlv(p,0x11,3,scalar(quint32(std::lround(1000*air.cabinHumidityPct))));tlv(p,1,3,scalar(0));data(0x44,0x1100,p,ticks);}
         if(enabled(0x45)) {QByteArray p;put16(p,1);put16(p,1);tlv(p,0x13,3,scalar(quint32(std::lround(1000*air.heightM))));data(0x45,0x1100,p,ticks);}

@@ -5,6 +5,13 @@
 #include <cmath>
 
 namespace VaporView::FpgaRemote {
+inline constexpr int MotorMinFrequencyHz = 20;
+inline constexpr int MotorMaxFrequencyHz = 1000;
+inline constexpr int MotorMaxPulses = 10000;
+
+inline constexpr quint32 NavigationSelectorApi = 0x00420102;
+inline constexpr quint32 NavigationSelector = 0x6280;
+
 struct SensorParameter { quint16 source; const char *key; quint32 address, minimum, maximum, fallback; const char *label; };
 inline const QVector<SensorParameter>& sensorParameters() {
     static const QVector<SensorParameter> specs{
@@ -31,6 +38,10 @@ inline const QVector<SensorParameter>& sensorParameters() {
 }
 inline bool validSensorParameters(quint16 source,const QJsonObject& values) {
     for(auto it=values.begin();it!=values.end();++it) {
+        if (source==0x42 && it.key()=="navigationDevice") {
+            if (!it.value().isDouble() || (it.value().toDouble()!=0 && it.value().toDouble()!=1)) return false;
+            continue;
+        }
         const SensorParameter *spec=nullptr;
         for(const auto& s:sensorParameters())if(s.source==source && it.key()==QLatin1String(s.key)){spec=&s;break;}
         if(!spec || !it.value().isDouble())return false;

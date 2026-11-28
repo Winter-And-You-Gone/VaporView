@@ -63,6 +63,7 @@ public:
     void resetRate(quint16 source) {
         rates_.remove(source);
         if(source==0x42) {
+            btHeadingTick_.reset();btAltitudeTick_.reset();btUtcTick_.reset();btFixTick_.reset();
             epsilon_={};epsilonStatusTimestamp_.reset();epsilonPosition_={};epsilonVelocity_={};
             for(int id=0;id<256;++id)rates_.remove(quint16(0x4200+id));
         }
@@ -88,6 +89,8 @@ private:
     };
     QMap<quint16, RateWindow> rates_;
     QByteArray bmpCalibration_;
+    SensorKind navigationKind_ = SensorKind::Unknown;
+    std::optional<quint64> btHeadingTick_, btAltitudeTick_, btUtcTick_, btFixTick_;
     EpsilonData epsilon_;
     std::optional<quint64> epsilonStatusTimestamp_;
     NavigationSample epsilonPosition_, epsilonVelocity_;

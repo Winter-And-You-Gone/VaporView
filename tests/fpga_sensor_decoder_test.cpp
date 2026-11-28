@@ -10,6 +10,16 @@ static void put32(QByteArray &b, quint32 v){for(int i=0;i<4;++i)b.append(char(v>
 static QByteArray tlv(quint16 tag, quint8 type, quint32 value){QByteArray b;put16(b,1);put16(b,1);put16(b,tag);b.append(char(type));b.append(char(4));put32(b,value);return b;}
 static void require(bool v){if(!v){std::cerr<<"decoder assertion failed\n";std::exit(1);}}
 int main(){
+    const auto bt=[](const QByteArray& line){return FpgaSensorDecoder::decode(line,0x42,0x1202);};
+    const auto gga=bt("$GNGGA,073551.00,2243.08050950,N,11401.10579872,E,1,28,0.6,102.6347,M,-3.3668,M,,*6F\r\n");
+    require(gga.kind==SensorKind::Bt982 && gga.validity.measurement && gga.latitudeDeg && *gga.latitudeDeg>22.71 && *gga.latitudeDeg<22.72 && gga.altitudeM==102.6347);
+    const auto noFix=bt("$GNGGA,073355.00,,,,,0,00,9999.0,,,,,,*4F\r\n");
+    require(noFix.validity.crc && !noFix.validity.measurement && !noFix.latitudeDeg);
+    require(bt("$GNTHS,77.25,A*2E\r\n").trueHeadingDeg==77.25);
+    require(!bt("$GNTHS,,V*10\r\n").trueHeadingDeg);
+    require(!bt("$GNTHS,77.25,A*2F\r\n").validity.crc);
+    const auto heading=bt("#HEADINGA,COM1,9669,91.0,FINE,2306,200169.000,366302,17,18;SOL_COMPUTED,NARROW_INT,0.7736,77.2515,1.0758,0.0000,0.3178,0.7664,\"999\",46,36,36,29,3,01,0,f3*9e744258\r\n");
+    require(heading.validity.crc && heading.trueHeadingDeg==77.2515);
     const auto hc2aPayload=[](float rh,float temperature){QByteArray b;put16(b,1);put16(b,2);for(auto pair:{qMakePair(quint16(0x100),rh),qMakePair(quint16(0x101),temperature)}) {put16(b,pair.first);b.append(char(9));b.append(char(4));quint32 bits;std::memcpy(&bits,&pair.second,4);put32(b,bits);}return b;};
     auto hc2a=FpgaSensorDecoder::decode(hc2aPayload(45.25f,23.5f),0x41);require(hc2a.kind==SensorKind::Hc2a && hc2a.validity.measurement && *hc2a.temperatureC==23.5 && *hc2a.humidityPct==45.25);
     require(!FpgaSensorDecoder::decode(hc2aPayload(101.0f,23.5f),0x41).validity.measurement);

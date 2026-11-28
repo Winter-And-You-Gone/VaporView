@@ -120,7 +120,7 @@ public:
             } else if(command.message==3){
                 for(int i=0;i<command.count;++i){const auto a=command.address+4*i;const auto value=word(f.payload,8+i*4);regs[a]=(a>=0x6000&&a<=0x660c&&(a&255)==12)?regs.value(a)&~value:value;
                     if((a&255)==4&&a>=0x2000&&a<=0x5104){const auto b=a&~255u;regs[b+8]=(value&1)|2;if(b==0x4000||b==0x4100)regs[b+8]|=0x10;if(value&2){regs[b+0xc]=0;regs[b+4]=value&1;}}
-                    if(a==0x6714&&value>=20&&value<=400){regs[0x6718]=quint32((100000000ull+2ull*value-1)/(2ull*value));regs[a]=100000000u/(2*regs[0x6718]);}
+                    if(a==0x6714&&value>=20&&value<=1000){regs[0x6718]=quint32((100000000ull+2ull*value-1)/(2ull*value));regs[a]=100000000u/(2*regs[0x6718]);}
                 }
             } else if(command.message==5){
                 const quint32 base=command.source>=0x30?0x5000+(command.source-0x30)*0x100:

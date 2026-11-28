@@ -1,7 +1,11 @@
 #include "FpgaSensorDecoder.h"
 
+#include <QList>
+#include <QDateTime>
+#include <QTimeZone>
 #include <QtGlobal>
 
+#include <algorithm>
 #include <cmath>
 #include <cstring>
 
@@ -17,6 +21,79 @@ quint64 u64le(const char *p) { quint64 v=0; for (int i=0;i<8;++i) v |= quint64(q
 bool readU32(const TlvRecord &r, quint32 &v) { if (r.type != 3 || r.value.size()!=4) return false; v=u32(r.value.constData()); return true; }
 bool readI32(const TlvRecord &r, qint32 &v) { if (r.type != 7 || r.value.size()!=4) return false; v=i32(r.value.constData()); return true; }
 const TlvRecord *find(const std::vector<TlvRecord> &rs, quint16 tag) { for (const auto &r:rs) if (r.tag==tag) return &r; return nullptr; }
+
+std::optional<double> coordinate(const QByteArray &value, const QByteArray &side, bool latitude)
+{
+    bool ok=false;
+    const double packed=value.toDouble(&ok);
+    if(!ok || !std::isfinite(packed) || packed<0) return {};
+    const double degrees=std::floor(packed/100), minutes=packed-100*degrees;
+    const double result=degrees+minutes/60;
+    if(minutes>=60 || result>(latitude?90:180)) return {};
+    if(side==(latitude?"N":"E"))return result;
+    if(side==(latitude?"S":"W"))return -result;
+    return {};
+}
+
+void decodeBt982(Reading &out)
+{
+    out.kind=SensorKind::Bt982;
+    out.validity.crc=false;
+    const auto &line=out.rawPayload;
+    const bool unicore=line.startsWith("#HEADINGA,");
+    const auto star=line.indexOf('*');
+    const int digits=unicore?8:2;
+    if((!unicore && !line.startsWith('$')) || star<6 || line.size()!=star+digits+3 || !line.endsWith("\r\n"))return;
+    for(auto c:line.first(star))if(c<' ' || c>'~')return;
+    const QByteArray checksum=line.mid(star+1,digits);
+    for(char c:checksum)if(!((c>='0'&&c<='9')||(c>='a'&&c<='f')||(c>='A'&&c<='F')))return;
+    out.validity.structure=true;
+    quint32 sum=0;
+    for(qsizetype i=1;i<star;++i) {
+        sum^=quint8(line[i]);
+        if(unicore)for(int bit=0;bit<8;++bit)sum=(sum>>1)^((sum&1)?0xedb88320u:0u);
+    }
+    out.validity.crc=(sum==checksum.toUInt(nullptr,16));
+    if(!out.validity.crc || (out.flags&(1u<<4)))return;
+    auto fields=line.left(star).split(',');
+    const auto type=fields.front().right(3);
+    if(type=="GGA" && fields.size()>=11) {
+        const int fix=fields[6].toInt();
+        if(fix<1 || fix>5)return;
+        out.ggaQuality=fix;
+        out.latitudeDeg=coordinate(fields[2],fields[3],true);
+        out.longitudeDeg=coordinate(fields[4],fields[5],false);
+        bool ok=false;const double altitude=fields[9].toDouble(&ok);
+        if(ok && std::isfinite(altitude) && fields[10]=="M")out.altitudeM=altitude;
+    } else if(type=="RMC" && fields.size()>=10 && fields[2]=="A") {
+        out.latitudeDeg=coordinate(fields[3],fields[4],true);
+        out.longitudeDeg=coordinate(fields[5],fields[6],false);
+        // RMC supplies a dated GNSS time, independently of the FPGA PPS clock.
+        const auto time=fields[1].split('.');
+        const auto date=fields[9];
+        if(date.size()==6 && time.size()<=2 && time[0].size()==6 && out.latitudeDeg && out.longitudeDeg) {
+            const int yy=date.right(2).toInt();
+            const QDate day((yy>=80?1900:2000)+yy,date.mid(2,2).toInt(),date.left(2).toInt());
+            const QTime clock=QTime::fromString(QString::fromLatin1(time[0]),QStringLiteral("hhmmss"));
+            const auto fraction=time.value(1);
+            const auto digits=[](const QByteArray& s){return std::all_of(s.begin(),s.end(),[](char c){return c>='0' && c<='9';});};
+            if(day.isValid() && clock.isValid() && digits(date) && digits(fraction))
+                out.gnssUtcMs=QDateTime(day,clock,QTimeZone::UTC).toMSecsSinceEpoch()+fraction.left(3).leftJustified(3,'0').toInt();
+        }
+    } else {
+        QByteArray angle;
+        if(type=="THS" && fields.size()>=3 && fields[2]=="A")angle=fields[1];
+        if(unicore) {
+            const auto separator=line.indexOf(';');
+            if(separator<0 || separator>=star)return;
+            fields=line.mid(separator+1,star-separator-1).split(',');
+            if(fields.size()>=4 && fields[0]=="SOL_COMPUTED" && fields[1]!="NONE" && !fields[1].isEmpty())angle=fields[3];
+        }
+        bool ok=false;const double heading=angle.toDouble(&ok);
+        if(ok && heading>=0 && heading<360)out.trueHeadingDeg=heading;
+    }
+    out.validity.measurement=(out.latitudeDeg && out.longitudeDeg) || out.trueHeadingDeg.has_value();
+}
 
 quint8 crc8(const QByteArray &b, int n) { quint8 c=0; for(int i=0;i<n;++i){ c ^= quint8(b[i]); for(int j=0;j<8;++j) c=(c&1)?quint8((c>>1)^0x8c):quint8(c>>1); } return c; }
 quint16 crc16(const char *p, int n) { quint16 c=0; for(int i=0;i<n;++i){ c ^= quint16(quint8(p[i]))<<8; for(int j=0;j<8;++j) c=(c&0x8000)?quint16((c<<1)^0x1021):quint16(c<<1); } return c; }
@@ -44,6 +121,7 @@ Reading FpgaSensorDecoder::decode(const QByteArray &payload, quint16 source, qui
 {
     Reading out; out.source=source; out.message=message; out.flags=flags; out.timestamp=timestamp; out.rawPayload=payload;
     out.validity.rawFlags=flags; out.validity.continuityLoss=(flags&(1u<<3))!=0;
+    if (source==0x42 && message==0x1202) {decodeBt982(out);return out;}
     if (source==0x0042) {
         out.kind=SensorKind::Epsilon; out.validity.structure=payload.size()>=8;
         if (!out.validity.structure || quint8(payload[0])!=0xfc) { out.validity.crc=false; return out; }

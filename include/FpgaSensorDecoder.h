@@ -9,7 +9,7 @@
 namespace VaporView::FpgaSensor
 {
 
-enum class SensorKind { Unknown, Ptb210, Epsilon, Bmp390, Sht45, Sdfm300, Ai8, Hc2a, Rd105 };
+enum class SensorKind { Unknown, Ptb210, Epsilon, Bmp390, Sht45, Sdfm300, Ai8, Hc2a, Rd105, Bt982 };
 
 struct TlvRecord
 {
@@ -70,6 +70,10 @@ struct Reading
     std::optional<quint32> bmpPressureRaw;
     std::optional<quint32> bmpTemperatureRaw;
 
+    // BT982-K2: fields are present only when their sentence reports a valid solution.
+    std::optional<double> latitudeDeg, longitudeDeg, altitudeM, trueHeadingDeg;
+    std::optional<int> ggaQuality;
+    std::optional<qint64> gnssUtcMs;
     // EPSILON: validated FDILink envelope and the smallest useful metadata.
     std::optional<quint8> epsilonMessageId;
     std::optional<quint8> epsilonSequence;

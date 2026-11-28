@@ -57,6 +57,8 @@ FpgaSensorAdapter::FpgaSensorAdapter(quint64 maxAge, int channel)
 
 void FpgaSensorAdapter::reset()
 {
+    navigationKind_=SensorKind::Unknown;
+    btHeadingTick_.reset();btAltitudeTick_.reset();btUtcTick_.reset();btFixTick_.reset();
     rates_.clear();
     bmpCalibration_.clear();
     epsilon_ = EpsilonData{};
@@ -92,7 +94,59 @@ AdaptedMeasurements FpgaSensorAdapter::accept(const Reading &input)
     AdaptedMeasurements out;
     out.reading = input;
     if (!input.validity.structure || !input.validity.crc) return out;
-    if (input.kind == SensorKind::Bmp390)
+    if (input.source==0x42 && navigationKind_!=input.kind) {
+        resetRate(0x42);
+        navigationKind_=input.kind;
+    }
+    if (input.kind == SensorKind::Bt982) {
+        const auto now=std::chrono::steady_clock::now();
+        const auto type=input.rawPayload.left(6).right(3);
+        const auto fresh=[&](const std::optional<quint64>& tick) {
+            return tick && input.timestamp>=*tick && input.timestamp-*tick<=epsilonStatusMaxAgeTicks_;
+        };
+        if(!input.validity.deviceOnline || (input.flags&16))resetRate(0x42);
+        else if(type=="GGA" || type=="RMC") {
+            if(input.latitudeDeg && input.longitudeDeg && input.validity.measurement) {
+                if(type=="GGA") {
+                    if(input.altitudeM) {epsilon_.height_m=*input.altitudeM;btAltitudeTick_=input.timestamp;}
+                    else btAltitudeTick_.reset();
+                    static constexpr int fixCodes[]={0,3,4,3,6,5};
+                    epsilon_.gnss_fix_code=fixCodes[input.ggaQuality.value_or(0)];
+                    btFixTick_=input.timestamp;
+                } else if(input.gnssUtcMs) {
+                    epsilon_.utc_unix_s=*input.gnssUtcMs/1000;
+                    epsilon_.utc_microseconds=quint32(*input.gnssUtcMs%1000)*1000;
+                    btUtcTick_=input.timestamp;
+                } else btUtcTick_.reset();
+                epsilon_.latitude_deg=*input.latitudeDeg;
+                epsilon_.longitude_deg=*input.longitudeDeg;
+                epsilonPosition_={input.timestamp,now,true,false};
+            } else {
+                epsilonPosition_={};btAltitudeTick_.reset();btUtcTick_.reset();btFixTick_.reset();
+            }
+        } else if(type=="THS" || input.rawPayload.startsWith("#HEADINGA,")) {
+            if(input.trueHeadingDeg && input.validity.measurement) {
+                epsilon_.yaw_deg=*input.trueHeadingDeg;
+                btHeadingTick_=input.timestamp;
+            } else btHeadingTick_.reset();
+        }
+        out.navigationValid=fresh(epsilonPosition_.tick);
+        if(out.navigationValid)out.epsilonPositionTime=epsilonPosition_.received;
+        else epsilon_.latitude_deg=epsilon_.longitude_deg=epsilon_.height_m=std::numeric_limits<double>::quiet_NaN();
+        if(!fresh(btAltitudeTick_))epsilon_.height_m=std::numeric_limits<double>::quiet_NaN();
+        if(!fresh(btFixTick_))epsilon_.gnss_fix_code=out.navigationValid?2:0;
+        out.utcValid=epsilon_.gnss_time_valid=fresh(btUtcTick_);
+        if(!out.utcValid){epsilon_.utc_unix_s=0;epsilon_.utc_microseconds=0;}
+        epsilon_.heading_valid=fresh(btHeadingTick_);
+        if(!epsilon_.heading_valid)epsilon_.yaw_deg=std::numeric_limits<double>::quiet_NaN();
+        epsilon_.roll_deg=epsilon_.pitch_deg=std::numeric_limits<double>::quiet_NaN();
+        epsilon_.hardware_name="BT982-K2";
+        epsilon_.timestamp=now;
+        epsilon_.valid=input.validity.deviceOnline && !(input.flags&16);
+        ++epsilon_.raw_frame_count;
+        out.epsilon=epsilon_;
+    }
+    else if (input.kind == SensorKind::Bmp390)
     {
         if (!input.bmpCalibration.isEmpty())
             bmpCalibration_ = input.bmpCalibration.size() == 21 ? input.bmpCalibration : QByteArray{};
