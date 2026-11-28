@@ -40,7 +40,7 @@ Sample atPeak(Sample sample, double peak)
 void testRecordedConcentrationReplay()
 {
     IndependentCalibrationTest::Rig rig;
-    const auto file = rig.complete();
+    const auto file = rig.complete(QStringLiteral("ppmv·m"));
     rig.service->selectFile(file.filename);
     rig.service->synchronize();
     VaporView::Ground::Session::GroundRecordingService recorder;
@@ -55,9 +55,9 @@ void testRecordedConcentrationReplay()
         check(recorder.recordFpgaHarmonics(base + offset, IndependentCalibrationTest::cycle(wavelength, peak, cycleId)),
               "record software-test cycle for replay");
     };
-    record(300000, 816, 6, 1); // 300 ppmv, written before the older 816 nm cycle
-    record(150000, 1368, 8, 2); // 200 ppmv
-    record(0, 816, 2, 3); // 100 ppmv
+    record(150000, 1368, 8, 2); // The first valid row is in ppmv.
+    record(300000, 816, 6, 1); // 30000 ppmv·m, written before the older 816 nm cycle
+    record(0, 816, 2, 3); // 10000 ppmv·m
     record(175000, 816, 9, 4); // outside the fitted range, leaves the previous valid reading eligible
     record(750000, 1368, 4, 5); // 100 ppmv
     check(!recorder.stop().writeFailed, "seal calibrated replay Session");
@@ -65,9 +65,9 @@ void testRecordedConcentrationReplay()
     const double missing = std::numeric_limits<double>::quiet_NaN();
     struct Expected { quint64 time; double column; double inSitu; };
     const std::vector<Expected> expected{
-        {base - 1, missing, missing}, {base, 100, missing}, {base + 150000, 100, 200},
-        {base + 200000, 100, 200}, {base + 299999, missing, 200}, {base + 300000, 300, 200},
-        {base + 500000, 300, missing}, {base + 500001, missing, missing}, {base + 750000, missing, 100},
+        {base - 1, missing, missing}, {base, 10000, missing}, {base + 150000, 10000, 200},
+        {base + 200000, 10000, 200}, {base + 299999, missing, 200}, {base + 300000, 30000, 200},
+        {base + 500000, 30000, missing}, {base + 500001, missing, missing}, {base + 750000, missing, 100},
         {0, missing, missing}};
     std::vector<quint64> times;
     std::vector<VaporView::Geo::TrajectoryRenderSample> samples(expected.size());
@@ -84,7 +84,7 @@ void testRecordedConcentrationReplay()
     constexpr std::uint32_t epoch = 7;
     check(attachRecordedConcentrationsToSamples(session, times, samples, unit, warning, window, epoch),
           "validated replay has matches");
-    expect(unit == "ppmv" && warning.isEmpty(), "replay returns the recorded unit on a match");
+    expect(unit == QStringLiteral("ppmv·m") && warning.isEmpty(), "replay returns the recorded unit on a match");
     const auto same = [](double actual, double wanted) {
         return std::isnan(wanted) ? std::isnan(actual) : std::abs(actual - wanted) < 1e-9;
     };

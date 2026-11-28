@@ -84,7 +84,6 @@ bool attachRecordedConcentrationsToSamples(
 
     struct Reading { quint64 hostTimeUs; double concentration; };
     std::vector<Reading> column, inSitu;
-    QString unit;
     for (const auto& value : recorded.rows) {
         const auto row = value.toObject();
         if (!row["valid"].toBool()) continue;
@@ -95,7 +94,6 @@ bool attachRecordedConcentrationsToSamples(
             (wavelength != 816 && wavelength != 1368)) continue;
         auto& channel = wavelength == 816 ? column : inSitu;
         channel.push_back({hostTimeUs, concentration.toDouble()});
-        if (unit.isEmpty()) unit = row["unit"].toString();
     }
     if (column.empty() && inSitu.empty()) return false;
     for (auto* channel : {&column, &inSitu}) {
@@ -125,7 +123,7 @@ bool attachRecordedConcentrationsToSamples(
             matched = true;
         }
     }
-    if (matched) waterUnit = unit;
+    if (matched) waterUnit = recorded.snapshot["runtime"].toObject()["channels"].toObject()["816"].toObject()["unit"].toString();
     return matched;
 }
 

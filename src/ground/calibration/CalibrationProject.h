@@ -68,6 +68,8 @@ struct CalibrationProject
     QMap<int, StageFit> fits;
     QVector<Fit> legacyFits;
     static CalibrationProject create(const QString& name, const QString& unit);
+    QString outputUnit(int wavelength) const;
+    double referenceConcentration(int wavelength, const ConcentrationStage& stage) const;
     QString validate(bool requireFits = false) const;
     bool exclude(const QString& stageId, int wavelength, const QSet<QString>& records,
                  bool excluded, const QString& reason, QString *error);

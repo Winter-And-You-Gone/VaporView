@@ -790,6 +790,11 @@ static void testLiveWaterCards()
     homeIntegral->click();
     panel.appendWaterSample(1, "ppmv", time + 4000, 1000, missing);
     require(label(page, 1).contains("100000.00 ppmv·m"), "1000 ppmv in a 100 m cell gives 100000 ppmv·m without lidar");
+    panel.setWaterCalibration("native", "native.vcal", QStringLiteral("ppmv·m"), false, {});
+    panel.appendWaterSample(1, "column", time + 5000, 100000, missing);
+    panel.appendWaterSample(0, "in-situ", time + 5000, 1000, missing);
+    require(pageIntegral->isHidden() && !pageIntegral->isChecked() && label(page, 1).contains("100000.00 ppmv·m") &&
+            label(&panel, 0).contains("1000.00 ppmv"), "native column is shown once, independent of the in-situ unit");
     panel.setWaterCalibration("mass", "mass.vcal", "mg/m3", false, {});
     require(!pageIntegral->isChecked() && !pageIntegral->isEnabled(), "mass concentration cannot use the mole fraction scale");
     panel.setWaterCalibration({}, {}, {}, false, {});

@@ -4,6 +4,7 @@
 #include "shared/theme/TopLevelCardStyle.h"
 #include "shared/theme/SingleLevelPopupMenu.h"
 #include "TcpWavePanel.h"
+#include "shared/WaterCalibrationUnits.h"
 #include "WaterProfileAccumulator.h"
 #include "WavePlotFrame.h"
 #include "WaveformRowWidgets.h"
@@ -3517,6 +3518,7 @@ void TcpWavePanel::syncCalibrationControls()
         integral->setToolTip(is_english_
             ? QStringLiteral("Convert gas concentration from a 100 m effective calibration path to path-integrated concentration. Requires ppmv or mol/mol.")
             : QStringLiteral("适用于以标气浓度（ppmv 或 mol/mol）和 100 m 有效光程定标的文件。将标气等效浓度换算为光程积分浓度。"));
+        integral->setVisible(water_unit_ != VaporView::WaterCalibrationUnits::integratedColumn);
         integral->setEnabled(!water_calibration_key_.isEmpty() && (water_unit_ == "ppmv" || water_unit_ == "mol/mol"));
         integral->setChecked(show_integrated_column_);
         controls.label->setText(fileText);
@@ -3610,9 +3612,9 @@ void TcpWavePanel::refreshWaterPlots(int changedChannel)
     for (int channel = 0; channel < 2; ++channel) {
         if (changedChannel >= 0 && changedChannel != channel) continue;
         const bool integrated = channel == 1 && show_integrated_column_;
-        constexpr double calibrationPathM = 100.0;
-        const double scale = integrated ? calibrationPathM * (water_unit_ == "mol/mol" ? 1e6 : 1.0) : 1.0;
-        const QString displayUnit = integrated ? QStringLiteral("ppmv·m") : water_unit_;
+        const double scale = integrated ? VaporView::WaterCalibrationUnits::effectiveCellPathM * (water_unit_ == "mol/mol" ? 1e6 : 1.0) : 1.0;
+        const QString displayUnit = integrated ? VaporView::WaterCalibrationUnits::integratedColumn
+            : VaporView::WaterCalibrationUnits::forWavelength(water_unit_, channel == 0 ? 1368 : 816);
         const QString unit = displayUnit.isEmpty() ? QString() : QStringLiteral(" (%1)").arg(displayUnit);
         const QString name = channel == 0
             ? (is_english_ ? QStringLiteral("In-situ Water Vapor Concentration") : QStringLiteral("原位水汽浓度"))

@@ -73,10 +73,10 @@ void CalibrationFitPlot::paintEvent(QPaintEvent *)
     p.setPen(QPen(QColor("#d28c37"),2));p.drawLine(map(f.rMin,std::fma(f.a,f.rMin,f.b)),map(f.rMax,std::fma(f.a,f.rMax,f.b)));
     for(const auto& s:project.stages)if(s.status=="complete") {
         const auto st=s.statistics(wavelength);if(!st.used)continue;
-        p.setPen(QPen(QColor("#267fb4"),1));p.drawLine(map(st.mean-st.standardDeviation,s.concentration),map(st.mean+st.standardDeviation,s.concentration));
-        p.setBrush(QColor("#267fb4"));p.drawEllipse(map(st.mean,s.concentration),4,4);
+        p.setPen(QPen(QColor("#267fb4"),1));p.drawLine(map(st.mean-st.standardDeviation,project.referenceConcentration(wavelength,s)),map(st.mean+st.standardDeviation,project.referenceConcentration(wavelength,s)));
+        p.setBrush(QColor("#267fb4"));p.drawEllipse(map(st.mean,project.referenceConcentration(wavelength,s)),4,4);
     }
     p.setPen(palette().text().color());p.drawText(2,45,QString::number(f.cMax,'g',5));p.drawText(2,int(box.bottom()),QString::number(f.cMin,'g',5));
-    p.drawText(QRectF(0,height()-28,width(),25),Qt::AlignCenter,QStringLiteral("R：%1 ～ %2；浓度单位 %3").arg(f.rMin,0,'g',6).arg(f.rMax,0,'g',6).arg(project.unit));
+    p.drawText(QRectF(0,height()-28,width(),25),Qt::AlignCenter,QStringLiteral("R：%1 ～ %2；浓度单位 %3").arg(f.rMin,0,'g',6).arg(f.rMax,0,'g',6).arg(project.outputUnit(wavelength)));
 }
 }

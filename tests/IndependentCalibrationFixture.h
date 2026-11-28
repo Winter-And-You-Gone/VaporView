@@ -41,7 +41,7 @@ struct Rig
         const auto id=cycleId++;const auto host=1700000000000000ULL+now.load()*1000;
         bus.publish(host,cycle(816,a,id,invalid816));bus.publish(host,cycle(1368,b,id));service->synchronize();
     }
-    void task() {service->createProject(QStringLiteral("软件测试双波长任务"),"ppmv");service->synchronize();}
+    void task(const QString& unit = QStringLiteral("ppmv")) {service->createProject(QStringLiteral("软件测试双波长任务"),unit);service->synchronize();}
     void stage(double concentration,int a,int b,quint64 duration=2000) {
         service->addStage(concentration,duration);service->synchronize();pair(a,b);
         const int i=int(service->view().project.stages.size())-1;service->startStage(i);service->synchronize();
@@ -49,8 +49,8 @@ struct Rig
         for(quint64 elapsed=0;elapsed<duration;elapsed+=500){now+=500;pair(a,b);}
         check(service->view().project.stages[i].status=="complete","configured effective duration completes stage");
     }
-    CalibrationFile complete() {
-        task();stage(100,2,4);stage(200,4,8);stage(300,6,12);
+    CalibrationFile complete(const QString& unit = QStringLiteral("ppmv")) {
+        task(unit);stage(100,2,4);stage(200,4,8);stage(300,6,12);
         service->fitProject();service->synchronize();check(service->view().project.validate(true).isEmpty(),"both fits valid");
         service->generateFile(QStringLiteral("中文 软件测试定标"));service->synchronize();
         const auto files=service->view().files;check(files.size()==1,"self-contained file generated");

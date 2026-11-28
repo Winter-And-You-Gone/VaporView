@@ -377,7 +377,7 @@ public:
             measurements = row(english ? QStringLiteral("Column · 816 nm") : QStringLiteral("水汽柱浓度 · 816 nm"),
                                measurement(heat.columnWaterConcentration, waterUnit))
                 + row(english ? QStringLiteral("In-situ · 1368 nm") : QStringLiteral("原位水汽浓度 · 1368 nm"),
-                      measurement(heat.inSituWaterConcentration, waterUnit))
+                      measurement(heat.inSituWaterConcentration, VaporView::Geo::heatMetricUnit(VaporView::Geo::HeatMetric::InSituWaterConcentration, waterUnit)))
                 + row(english ? QStringLiteral("Temp / RH / pressure") : QStringLiteral("温度 / 湿度 / 气压"),
                       QStringLiteral("%1 / %2 / %3").arg(measurement(heat.temperatureC, QStringLiteral("°C")),
                           measurement(heat.humidityRh, QStringLiteral("%RH")), measurement(heat.pressureHpa, QStringLiteral("hPa"))))

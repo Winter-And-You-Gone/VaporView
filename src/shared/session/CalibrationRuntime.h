@@ -1,5 +1,6 @@
 #pragma once
 #include "shared/session/HarmonicWaveform.h"
+#include "shared/WaterCalibrationUnits.h"
 #include <QCryptographicHash>
 #include <QDateTime>
 #include <QJsonDocument>
@@ -23,7 +24,7 @@ inline QString validateRuntimeCalibration(const QJsonObject& document)
        QUuid(j["task_id"].toString()).isNull() || j["task_name"].toString().trimmed().isEmpty() ||
        !QDateTime::fromString(j["created_utc"].toString(),Qt::ISODateWithMs).isValid() || !j["device_identity"].isObject())
         return QStringLiteral("定标任务元数据或硬件映射无效");
-    QString unit;
+    const QString columnUnit = j["channels"].toObject()["816"].toObject()["unit"].toString();
     for(int w:{816,1368}) {
         const auto p=j["channels"].toObject()[QString::number(w)].toObject();
         if(p["wavelength"]!=w || p["channel"]!=(w==816?0x31:0x30) || p["model"]!="linear" || p["model_version"]!=1 ||
@@ -37,8 +38,9 @@ inline QString validateRuntimeCalibration(const QJsonObject& document)
         if(p["rmse"].toDouble()<0 || p["concentration_count"].toDouble()>p["sample_count"].toDouble())return QStringLiteral("拟合统计无效");
         if(p["r_min"].toDouble()>=p["r_max"].toDouble() || p["c_min"].toDouble()<0 || p["c_min"].toDouble()>=p["c_max"].toDouble())
             return QStringLiteral("定标适用范围无效");
-        const auto u=p["unit"].toString();if(u!="ppmv" && u!="mol/mol" && u!="mg/m3")return QStringLiteral("浓度单位不兼容");
-        if(!unit.isEmpty() && unit!=u)return QStringLiteral("两路浓度单位不一致");unit=u;
+        const auto u=p["unit"].toString();
+        if ((u!="ppmv" && u!="mol/mol" && u!="mg/m3" && u!=WaterCalibrationUnits::integratedColumn) ||
+            u != WaterCalibrationUnits::forWavelength(columnUnit,w)) return QStringLiteral("浓度单位与波长不兼容");
     }
     return {};
 }

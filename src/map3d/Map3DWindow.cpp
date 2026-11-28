@@ -1,4 +1,5 @@
 #include "MapLanguage.h"
+#include "shared/WaterCalibrationUnits.h"
 #include "map3d/Map3DWindow.h"
 
 #include "ground/widgets/CustomTitleBar.h"
@@ -238,7 +239,7 @@ public:
                     points_.append(QPointF(layer.meanConcentration, layer.centerHeightM));
             }
         }
-        unit_ = snapshot.unit;
+        unit_ = VaporView::WaterCalibrationUnits::forWavelength(snapshot.unit, index == 0 ? 1368 : 816);
         setAccessibleDescription(QStringLiteral("%1 nm · %2 m · n=%3 · %4")
             .arg(index == 0 ? 1368 : 816).arg(channel.resolutionM).arg(channel.totalSamples).arg(unit_));
         update();
@@ -1117,7 +1118,7 @@ public:
         session_->setText(liveText("当前处于 Session 回放模式（地图显示历史记录）", "Session playback · The map shows historical records"));
         session_->setVisible(session);
         heading_->setText(QStringLiteral("<b>%1</b>").arg(liveText("当前实时读数", "Current live readings")));
-        const auto water = [&](QLabel* label, const QString& title, bool valid, double number,
+        const auto water = [&](QLabel* label, int wavelength, const QString& title, bool valid, double number,
                                qint64 ms, bool stale, const QString& status) {
             QString calibration;
             if (!s.calibrationSelected) calibration = liveText("未选择定标", "No calibration selected");
@@ -1125,12 +1126,12 @@ public:
                 ? liveText("定标无效", "Invalid calibration") : s.calibrationWarning;
             const bool usable = valid && std::isfinite(number) && s.calibrationSelected && s.calibrationValid;
             label->setText(QStringLiteral("%1<br><span style='font-size:16pt;color:%2'><b>%3</b></span><br><span style='color:%4'>%5</span>")
-                .arg(title, usable && !stale ? normal : muted, value(usable, number, s.waterUnit).toHtmlEscaped(),
+                .arg(title, usable && !stale ? normal : muted, value(usable, number, VaporView::WaterCalibrationUnits::forWavelength(s.waterUnit, wavelength)).toHtmlEscaped(),
                      muted, lines({calibration, status, age(ms, stale)}).toHtmlEscaped()));
         };
-        water(column_, liveText("水汽柱浓度（816 nm · 遥测）", "Water vapor column (816 nm · remote)"),
+        water(column_, 816, liveText("水汽柱浓度（816 nm · 遥测）", "Water vapor column (816 nm · remote)"),
               s.hasColumnWater, s.columnWater, s.columnAgeMs, s.columnStale, s.columnStatus);
-        water(inSitu_, liveText("原位水汽浓度（1368 nm）", "In-situ water vapor (1368 nm)"),
+        water(inSitu_, 1368, liveText("原位水汽浓度（1368 nm）", "In-situ water vapor (1368 nm)"),
               s.hasInSituWater, s.inSituWater, s.inSituAgeMs, s.inSituStale, s.inSituStatus);
         const auto reading = [&](QLabel* label, const QString& title, const QString& text, const QString& meta,
                                  bool valid, bool stale) {
