@@ -6,6 +6,7 @@
 #include "../src/map3d/Map3DRuntime.h"
 #include "../src/map3d/OpenFreeMapBuildings.h"
 #include "../src/map3d/OnlineCopernicusLayer.h"
+#include "../src/map3d/OnlineMapResource.h"
 
 #include <osgEarth/ElevationLayer>
 #include <osgEarth/ElevationPool>
@@ -494,16 +495,18 @@ int main(int argc, char** argv)
             QStringLiteral("earth camera keeps near-horizontal views responsive with adaptive distance/detail limits"));
     // No frame is rendered with the test key, so this checks configuration/reuse without network I/O.
     view.hide();
-    require(view.applyTiandituSatelliteImagery(QStringLiteral("test-key-not-sent")),
+    const QString imageryUrl = VaporView::Map3D::Detail::defaultRequestUrl(VaporView::Map3D::Detail::OnlineMapProvider::Tianditu);
+    const QString testKey = QStringLiteral("test-key-not-sent");
+    require(view.applyTiandituSatelliteImagery(imageryUrl, testKey),
             QStringLiteral("satellite layer opens with an explicit tile profile"));
     const auto satelliteDiagnostics = view.earthLoadDiagnostics();
     require(satelliteDiagnostics.layerSummaries.join(QStringLiteral(" | "))
                 .contains(QStringLiteral("天地图源级别：1–")),
             QStringLiteral("satellite requests exclude the level-zero placeholder"));
-    require(view.applyTiandituSatelliteImagery(QStringLiteral("test-key-not-sent"))
+    require(view.applyTiandituSatelliteImagery(imageryUrl, testKey)
                 && view.earthLoadDiagnostics().layerSummaries == satelliteDiagnostics.layerSummaries,
             QStringLiteral("reapplying identical satellite settings reuses the loaded layer"));
-    view.applyTiandituSatelliteImagery(QString());
+    view.applyTiandituSatelliteImagery({}, {});
     view.show();
 
     require(view.layerAvailable(VaporView::Map3D::Map3DLayer::BaseMap),
