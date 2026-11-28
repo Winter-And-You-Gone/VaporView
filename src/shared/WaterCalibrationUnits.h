@@ -3,12 +3,13 @@
 
 namespace VaporView::WaterCalibrationUnits
 {
-inline constexpr double effectiveCellPathM = 100.0;
+inline constexpr double defaultCellPathM = 100.0;
 inline const QString integratedColumn = QStringLiteral("ppmv·m");
 
-// Older calibrations use the column unit for both wavelengths.
-inline QString forWavelength(const QString& columnUnit, int wavelength)
+inline QString opticalChannel(int channel, bool english = false)
 {
-    return wavelength == 1368 && columnUnit == integratedColumn ? QStringLiteral("ppmv") : columnUnit;
+    if (channel == 0) return english ? QStringLiteral("CH0 · 1368 nm in-situ") : QStringLiteral("CH0 · 1368 nm 原位");
+    if (channel == 1) return english ? QStringLiteral("CH1 · 816 nm remote") : QStringLiteral("CH1 · 816 nm 遥测");
+    return {};
 }
 }

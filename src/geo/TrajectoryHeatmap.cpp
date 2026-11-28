@@ -1,5 +1,4 @@
 #include "geo/TrajectoryHeatmap.h"
-#include "shared/WaterCalibrationUnits.h"
 
 #include <algorithm>
 #include <array>
@@ -137,9 +136,9 @@ QString heatMetricName(HeatMetric metric, bool english)
     case HeatMetric::Pressure:
         return english ? QStringLiteral("Pressure") : QStringLiteral("气压");
     case HeatMetric::ColumnWaterConcentration:
-        return english ? QStringLiteral("Column Water Vapor") : QStringLiteral("水汽柱浓度（遥测）");
+        return english ? QStringLiteral("Column Water Vapor (CH1 · 816 nm remote)") : QStringLiteral("水汽柱浓度（CH1 · 816 nm 遥测）");
     case HeatMetric::InSituWaterConcentration:
-        return english ? QStringLiteral("In-situ Water Vapor") : QStringLiteral("原位水汽浓度");
+        return english ? QStringLiteral("Water Vapor (CH0 · 1368 nm in-situ)") : QStringLiteral("水汽浓度（CH0 · 1368 nm 原位）");
     case HeatMetric::LidarDistance:
         return english ? QStringLiteral("Laser ranging height") : QStringLiteral("激光测距高度");
     case HeatMetric::Peak:
@@ -179,8 +178,7 @@ QString heatMetricUnit(HeatMetric metric, const QString& waterUnitOverride)
         return QStringLiteral("hPa");
     case HeatMetric::ColumnWaterConcentration:
     case HeatMetric::InSituWaterConcentration:
-        return waterUnitOverride.isEmpty() ? QStringLiteral("ppm") : WaterCalibrationUnits::forWavelength(
-            waterUnitOverride, metric == HeatMetric::InSituWaterConcentration ? 1368 : 816);
+        return waterUnitOverride.isEmpty() ? QStringLiteral("ppm") : waterUnitOverride;
     case HeatMetric::LidarDistance:
         return QStringLiteral("m");
     case HeatMetric::Peak:

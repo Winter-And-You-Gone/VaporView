@@ -448,7 +448,7 @@ ConcentrationResult calculate(const Sample& sample, int wavelength, const Fit *f
     if (QUuid(fit->id).isNull() || QUuid(fit->dataset.id).isNull() || !dateValid(fit->createdUtc) ||
         !std::isfinite(fit->a) || !std::isfinite(fit->b) || !std::isfinite(fit->rMin) || !std::isfinite(fit->rMax) ||
         fit->rMin >= fit->rMax || (!unitValid(fit->dataset.unit) &&
-        !(fit->dataset.wavelengthNm==816 && fit->dataset.unit==WaterCalibrationUnits::integratedColumn))) return fail(QStringLiteral("定标参数无效"));
+        fit->dataset.unit!=WaterCalibrationUnits::integratedColumn)) return fail(QStringLiteral("定标参数无效"));
     auto model = FitModel::create(fit->model, fit->modelVersion);
     if (!model) return fail(QStringLiteral("不支持的定标模型版本"));
     QString predictionStatus;

@@ -24,6 +24,10 @@ inline QString validateRuntimeCalibration(const QJsonObject& document)
        QUuid(j["task_id"].toString()).isNull() || j["task_name"].toString().trimmed().isEmpty() ||
        !QDateTime::fromString(j["created_utc"].toString(),Qt::ISODateWithMs).isValid() || !j["device_identity"].isObject())
         return QStringLiteral("定标任务元数据或硬件映射无效");
+    if (j.contains("cell_effective_path_m")) {
+        const double path = j["cell_effective_path_m"].toDouble();
+        if (!std::isfinite(path) || path <= 0) return QStringLiteral("气室有效光程无效");
+    }
     const QString columnUnit = j["channels"].toObject()["816"].toObject()["unit"].toString();
     for(int w:{816,1368}) {
         const auto p=j["channels"].toObject()[QString::number(w)].toObject();
@@ -40,7 +44,7 @@ inline QString validateRuntimeCalibration(const QJsonObject& document)
             return QStringLiteral("定标适用范围无效");
         const auto u=p["unit"].toString();
         if ((u!="ppmv" && u!="mol/mol" && u!="mg/m3" && u!=WaterCalibrationUnits::integratedColumn) ||
-            u != WaterCalibrationUnits::forWavelength(columnUnit,w)) return QStringLiteral("浓度单位与波长不兼容");
+            (u != columnUnit && !(w == 1368 && columnUnit == WaterCalibrationUnits::integratedColumn && u == "ppmv"))) return QStringLiteral("浓度单位与波长不兼容");
     }
     return {};
 }

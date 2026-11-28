@@ -62,12 +62,15 @@ struct CalibrationProject
     QString origin = QStringLiteral("live_acquisition"), parentFileId;
     QJsonObject deviceIdentity;
     QJsonObject hardwareMapping{{"816", 0x31}, {"1368", 0x30}};
+    double cellPathM = 0.0;
+    bool legacyColumnOnly = false; // Original integrated-column files fitted 1368 nm in ppmv.
     int revision = 1;
     bool reviewComplete = false, fileGenerated = false; // Current draft revision and fits only.
     QVector<ConcentrationStage> stages;
     QMap<int, StageFit> fits;
     QVector<Fit> legacyFits;
-    static CalibrationProject create(const QString& name, const QString& unit);
+    static CalibrationProject create(const QString& name, const QString& unit, double cellPathM = 0);
+    QString stageUnit() const;
     QString outputUnit(int wavelength) const;
     double referenceConcentration(int wavelength, const ConcentrationStage& stage) const;
     QString validate(bool requireFits = false) const;

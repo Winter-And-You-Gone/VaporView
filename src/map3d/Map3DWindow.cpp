@@ -239,9 +239,9 @@ public:
                     points_.append(QPointF(layer.meanConcentration, layer.centerHeightM));
             }
         }
-        unit_ = VaporView::WaterCalibrationUnits::forWavelength(snapshot.unit, index == 0 ? 1368 : 816);
-        setAccessibleDescription(QStringLiteral("%1 nm · %2 m · n=%3 · %4")
-            .arg(index == 0 ? 1368 : 816).arg(channel.resolutionM).arg(channel.totalSamples).arg(unit_));
+        unit_ = index == 0 && !snapshot.inSituUnit.isEmpty() ? snapshot.inSituUnit : snapshot.unit;
+        setAccessibleDescription(QStringLiteral("%1 · %2 m · n=%3 · %4")
+            .arg(VaporView::WaterCalibrationUnits::opticalChannel(index, qApp->property("vaporViewEnglish").toBool())).arg(channel.resolutionM).arg(channel.totalSamples).arg(unit_));
         update();
     }
 
@@ -1067,7 +1067,7 @@ public:
         auto* choices = new QHBoxLayout;
         channel_ = new SingleLevelPopupComboBox(profileBox);
         channel_->setObjectName(QStringLiteral("map3DProfileChannel"));
-        channel_->addItems({QStringLiteral("1368 nm"), QStringLiteral("816 nm")});
+        channel_->addItems({QString(),QString()});
         choices->addWidget(channel_, 1);
         resolution_ = new SingleLevelPopupComboBox(profileBox);
         resolution_->setObjectName(QStringLiteral("map3DProfileResolution"));
@@ -1126,7 +1126,7 @@ public:
                 ? liveText("定标无效", "Invalid calibration") : s.calibrationWarning;
             const bool usable = valid && std::isfinite(number) && s.calibrationSelected && s.calibrationValid;
             label->setText(QStringLiteral("%1<br><span style='font-size:16pt;color:%2'><b>%3</b></span><br><span style='color:%4'>%5</span>")
-                .arg(title, usable && !stale ? normal : muted, value(usable, number, VaporView::WaterCalibrationUnits::forWavelength(s.waterUnit, wavelength)).toHtmlEscaped(),
+                .arg(title, usable && !stale ? normal : muted, value(usable, number, wavelength == 1368 && !s.inSituUnit.isEmpty() ? s.inSituUnit : s.waterUnit).toHtmlEscaped(),
                      muted, lines({calibration, status, age(ms, stale)}).toHtmlEscaped()));
         };
         water(column_, 816, liveText("水汽柱浓度（816 nm · 遥测）", "Water vapor column (816 nm · remote)"),
@@ -1158,6 +1158,7 @@ public:
         resolution_->setItemText(resolution_->findData(0), liveText("不分层", "Unbinned"));
         resolution_->setAccessibleName(liveText("高度分辨率", "Height resolution"));
         resolution_->setToolTip(resolution_->accessibleName());
+        for (int ch=0;ch<2;++ch) channel_->setItemText(ch,VaporView::WaterCalibrationUnits::opticalChannel(ch,qApp->property("vaporViewEnglish").toBool()));
         channel_->setAccessibleName(liveText("水汽通道", "Water vapor channel"));
     }
 
@@ -2528,7 +2529,7 @@ void Map3DWindow::applyHeatControlsToView()
     }
     view_->setHeatCalibrationEpochFilter(currentHeatEpoch());
     view_->setHeatMetric(heat_metric_);
-    view_->setWaterUnitLabel(currentWaterUnit());
+    view_->setWaterUnitLabel(currentWaterUnit(), currentWaterUnit(true));
     view_->setHeatPalette(heat_palette_);
     if (track_line_visible_action_)
     {
@@ -2563,13 +2564,13 @@ void Map3DWindow::markDisplaySettingsApplied()
 void Map3DWindow::setLiveTelemetrySnapshot(const Map3DLiveTelemetrySnapshot& snapshot)
 {
     const bool changedCalibration = live_snapshot_.calibrationEpoch != snapshot.calibrationEpoch
-        || live_snapshot_.waterUnit != snapshot.waterUnit;
+        || live_snapshot_.waterUnit != snapshot.waterUnit || live_snapshot_.inSituUnit != snapshot.inSituUnit;
     live_snapshot_ = snapshot;
     const bool live = track_data_mode_ == TrackDataMode::Live;
     if (live_panel_->isVisible()) live_panel_->setReadings(snapshot, !live);
     if (live && changedCalibration) {
         if (view_) {
-            view_->setWaterUnitLabel(currentWaterUnit());
+            view_->setWaterUnitLabel(currentWaterUnit(), currentWaterUnit(true));
             view_->setHeatCalibrationEpochFilter(currentHeatEpoch());
         }
         if (Geo::isWaterConcentrationMetric(heat_metric_)) updateHeatLegend();
@@ -2587,8 +2588,10 @@ std::optional<std::uint32_t> Map3DWindow::currentHeatEpoch() const
     return track_data_mode_ == TrackDataMode::Live ? live_snapshot_.calibrationEpoch : 1u;
 }
 
-QString Map3DWindow::currentWaterUnit() const
+QString Map3DWindow::currentWaterUnit(bool inSitu) const
 {
+    const auto& inSituUnit = track_data_mode_ == TrackDataMode::Live ? live_snapshot_.inSituUnit : session_in_situ_unit_;
+    if (inSitu && !inSituUnit.isEmpty()) return inSituUnit;
     return track_data_mode_ == TrackDataMode::Live ? live_snapshot_.waterUnit : session_water_unit_;
 }
 
@@ -2608,7 +2611,7 @@ void Map3DWindow::updateHeatLegend()
     const QString name = heatMetricName(heat_metric_, english);
     const QString text = range.valid
         ? QStringLiteral("%1 · %2 – %3 %4 · n=%5").arg(name, formatHeatValue(range.minimum),
-            formatHeatValue(range.maximum), heatMetricUnit(heat_metric_, currentWaterUnit())).arg(range.validCount)
+            formatHeatValue(range.maximum), heatMetricUnit(heat_metric_, currentWaterUnit(heat_metric_ == Geo::HeatMetric::InSituWaterConcentration))).arg(range.validCount)
         : name + (english ? QStringLiteral(" · No valid heat data (n=0)") : QStringLiteral(" · 暂无有效热力数据 (n=0)"));
     heat_legend_label_->setText(range.valid || english ? text : name + QStringLiteral(" · 无有效数据 (n=0)"));
     if (main_legend_label_) main_legend_label_->setText(text);
@@ -2647,7 +2650,7 @@ void Map3DWindow::setSessionMapActive(bool active)
     if (view_) {
         view_->clearTrack();
         view_->setHeatCalibrationEpochFilter(currentHeatEpoch());
-        view_->setWaterUnitLabel(currentWaterUnit());
+        view_->setWaterUnitLabel(currentWaterUnit(), currentWaterUnit(true));
     }
     headless_sample_count_ = 0;
     headless_samples_.clear();
@@ -2902,6 +2905,7 @@ void Map3DWindow::startSessionLoad(const QString& sessionDir, quint64 generation
         replay_.setRenderSamples(renderSamples);
         replay_render_storage_ = renderSamples;
         session_water_unit_ = result.waterConcentrationUnit;
+        session_in_situ_unit_ = result.inSituUnit;
         loaded_session_directory_ = sessionDir;
         session_track_note_ = trackNote;
         rendered_replay_index_ = -1;
@@ -2969,7 +2973,7 @@ void Map3DWindow::startSessionLoad(const QString& sessionDir, quint64 generation
         if (result.success) {
             QString warning;
             VaporView::Ground::Calibration::attachRecordedConcentrationsToSamples(
-                sessionDir, result.sampleRecordTimestampsUs, result.samples, result.waterConcentrationUnit, warning);
+                sessionDir, result.sampleRecordTimestampsUs, result.samples, result.waterConcentrationUnit, warning, 2'000'000ULL, 1, &result.inSituUnit);
             if (!warning.isEmpty()) {
                 if (!result.warning.isEmpty()) result.warning += QStringLiteral(" · ");
                 result.warning += warning;

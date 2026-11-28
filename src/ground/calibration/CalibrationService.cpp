@@ -48,7 +48,8 @@ QJsonObject runtimeParameters(const CalibrationFile& f)
         {"created_utc",f.createdUtc},{"device_identity",f.project.deviceIdentity},{"hardware_mapping",f.project.hardwareMapping},
         {"software_version",f.project.softwareVersion},{"origin",softwareTest?QStringLiteral("software_test"):f.project.origin},{"source_origin",f.project.origin},{"channels",channels},
         {"peak_algorithm","pointwise_h2_over_h1_v1"},{"model","validation_linear_v1"},{"compensation","unconfigured"}};
-    runtime["sha256"]=QString::fromLatin1(VaporView::Session::runtimeCalibrationDigest(runtime));return runtime;
+    if (f.project.unit == WaterCalibrationUnits::integratedColumn) runtime["cell_effective_path_m"] = f.project.cellPathM;
+    runtime["sha256"]= QString::fromLatin1(VaporView::Session::runtimeCalibrationDigest(runtime));return runtime;
 }
 bool isSimulationIdentity(const QJsonObject& identity)
 {
@@ -92,7 +93,7 @@ HarmonicPeakFeature simulationFeature(int wavelength, double peak, quint64 seque
 }
 CalibrationProject simulationProject(const QJsonObject& identity)
 {
-    auto project = CalibrationProject::create(QStringLiteral("FPGA 模拟双波长定标"), WaterCalibrationUnits::integratedColumn);
+    auto project = CalibrationProject::create(QStringLiteral("FPGA 模拟双波长定标"), WaterCalibrationUnits::integratedColumn, WaterCalibrationUnits::defaultCellPathM);
     project.origin = QStringLiteral("software_test");
     project.deviceIdentity = identity;
     const auto stamp = calibrationUtcNow();
@@ -149,7 +150,10 @@ LiveWaterSnapshot CalibrationService::liveSnapshot() const
     snapshot.calibrationValid = selected.valid;
     snapshot.calibrationSha256 = selected.sha256;
     snapshot.calibrationName = QFileInfo(selected.filename).fileName();
-    if (selected.valid) snapshot.unit = selected.project.unit;
+    if (selected.valid) {
+        snapshot.unit = selected.project.outputUnit(816);
+        snapshot.inSituUnit = selected.project.outputUnit(1368);
+    }
     snapshot.warning = state_.error ? state_.message : state_.identityWarning;
     if (!snapshot.connected || !snapshot.calibrationValid) return snapshot;
 
@@ -366,10 +370,10 @@ bool CalibrationService::editable()
 {
     if(state_.acquiring || state_.locked || externalSessionOpen_) {message(QStringLiteral("采集或 Session 锁定期间不能修改任务"),true);return false;}return true;
 }
-void CalibrationService::createProject(const QString& name,const QString& unit)
+void CalibrationService::createProject(const QString& name,const QString& unit,double cellPathM)
 {
-    submit([this,name,unit]{if(!editable())return;if(dirty_ && !persist())return;
-        auto p=CalibrationProject::create(name,unit);const auto error=p.validate();if(!error.isEmpty()){message(error,true);return;}
+    submit([this,name,unit,cellPathM]{if(!editable())return;if(dirty_ && !persist())return;
+        auto p=CalibrationProject::create(name,unit,cellPathM);const auto error=p.validate();if(!error.isEmpty()){message(error,true);return;}
         state_.project=p;state_.activeStage=-1;recordedIds_.clear();dirty_=true;if(persist())message(QStringLiteral("新任务已创建并保存草稿"));listFiles();});
 }
 void CalibrationService::addStage(double c,quint64 ms,const QString& note)
@@ -427,7 +431,7 @@ void CalibrationService::startStage(int i,bool confirmed)
         s.status="acquiring";state_.acquiring=true;state_.project.invalidateFits();
         cursor_=wallCursor_=clock_();latestValid_[816]=latestValid_[1368]=cursor_;dirty_=true;
         if(!persist())return;
-        message(QStringLiteral("正在同步采集 816 nm / 1368 nm；仅累计两路正常数据覆盖的有效时间"));
+        message(QStringLiteral("正在同步采集 816 nm 遥测 / 1368 nm 原位；仅累计两路正常数据覆盖的有效时间"));
     });
 }
 void CalibrationService::pause(const QString& why,bool stopped,bool automatic)
@@ -559,7 +563,7 @@ void CalibrationService::confirmReview()
 }
 void CalibrationService::fitProject()
 {submit([this]{if(!editable())return;auto project=state_.project;const auto errors=outsideStateLock([&]{return project.fit();});state_.project=project;QStringList result;
-    for(int w:{816,1368})result.append(QString::number(w)+" nm: "+(errors.contains(w)?errors[w]:QStringLiteral("拟合成功 ")+state_.project.fits[w].warning));
+    for(int w:{816,1368})result.append(WaterCalibrationUnits::opticalChannel(w == 816 ? 1 : 0)+" · "+(errors.contains(w)?errors[w]:QStringLiteral("拟合成功 ")+state_.project.fits[w].warning));
     dirty_=true;if(persist())message(result.join('\n'),!errors.isEmpty());});}
 void CalibrationService::listFiles() {const auto paths=outsideStateLock([this]{return qMakePair(store_.files(),store_.drafts());});state_.files=paths.first;state_.drafts=paths.second;}
 void CalibrationService::refreshFiles() {submit([this]{listFiles();});}

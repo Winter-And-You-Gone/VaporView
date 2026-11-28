@@ -180,7 +180,7 @@ public:
     void setMaxVisibleSamples(int maxVisibleSamples);
     void setHeatCalibrationEpochFilter(std::optional<std::uint32_t> epoch);
     std::optional<std::uint32_t> heatCalibrationEpochFilter() const;
-    void setWaterUnitLabel(const QString& unit);
+    void setWaterUnitLabel(const QString& unit, const QString& inSituUnit = {});
     void setHeatMetric(VaporView::Geo::HeatMetric metric);
     VaporView::Geo::HeatMetric heatMetric() const;
     void setHeatPalette(VaporView::Geo::HeatPalette palette);
@@ -318,7 +318,7 @@ private:
     QPointF mouse_press_position_;
     bool mouse_press_tracks_selection_ = false;
     bool mouse_dragged_since_press_ = false;
-    QString water_unit_;
+    QString water_unit_, in_situ_unit_;
     QWidget* trajectory_info_card_ = nullptr;
     std::unique_ptr<osgViewer::Viewer> viewer_;
     std::shared_ptr<Detail::GroundDetailEllipse> ground_detail_ellipse_;

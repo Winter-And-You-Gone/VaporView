@@ -55,19 +55,19 @@ void testRecordedConcentrationReplay()
         check(recorder.recordFpgaHarmonics(base + offset, IndependentCalibrationTest::cycle(wavelength, peak, cycleId)),
               "record software-test cycle for replay");
     };
-    record(150000, 1368, 8, 2); // The first valid row is in ppmv.
+    record(150000, 1368, 8, 2); // The first valid row is in-situ.
     record(300000, 816, 6, 1); // 30000 ppmv·m, written before the older 816 nm cycle
     record(0, 816, 2, 3); // 10000 ppmv·m
     record(175000, 816, 9, 4); // outside the fitted range, leaves the previous valid reading eligible
-    record(750000, 1368, 4, 5); // 100 ppmv
+    record(750000, 1368, 4, 5); // 10000 ppmv·m
     check(!recorder.stop().writeFailed, "seal calibrated replay Session");
 
     const double missing = std::numeric_limits<double>::quiet_NaN();
     struct Expected { quint64 time; double column; double inSitu; };
     const std::vector<Expected> expected{
-        {base - 1, missing, missing}, {base, 10000, missing}, {base + 150000, 10000, 200},
-        {base + 200000, 10000, 200}, {base + 299999, missing, 200}, {base + 300000, 30000, 200},
-        {base + 500000, 30000, missing}, {base + 500001, missing, missing}, {base + 750000, missing, 100},
+        {base - 1, missing, missing}, {base, 10000, missing}, {base + 150000, 10000, 20000},
+        {base + 200000, 10000, 20000}, {base + 299999, missing, 20000}, {base + 300000, 30000, 20000},
+        {base + 500000, 30000, missing}, {base + 500001, missing, missing}, {base + 750000, missing, 10000},
         {0, missing, missing}};
     std::vector<quint64> times;
     std::vector<VaporView::Geo::TrajectoryRenderSample> samples(expected.size());

@@ -149,9 +149,9 @@ QJsonObject StageFit::toJson() const
     QJsonArray ids, sd; for (const auto& id:stageIds) ids.append(id); for(double d:deviations) sd.append(d);
     return {{"parameters",parametersJson(parameters)},{"revision",revision},{"warning",warning},{"stage_ids",ids},{"standard_deviations",sd}};
 }
-CalibrationProject CalibrationProject::create(const QString& n, const QString& u)
+CalibrationProject CalibrationProject::create(const QString& n, const QString& u, double pathM)
 {
-    CalibrationProject p; p.id=calibrationUuid(); p.name=n; p.unit=u; p.createdUtc=calibrationUtcNow();
+    CalibrationProject p; p.id=calibrationUuid(); p.name=n; p.unit=u; p.cellPathM = pathM; p.createdUtc=calibrationUtcNow();
     p.softwareVersion=QCoreApplication::applicationVersion(); return p;
 }
 bool CalibrationProject::allStagesCollected() const
@@ -183,14 +183,18 @@ bool CalibrationProject::exclude(const QString& sid,int w,const QSet<QString>& i
     }
     *error=QStringLiteral("阶段不存在"); return false;
 }
+QString CalibrationProject::stageUnit() const
+{
+    return unit == WaterCalibrationUnits::integratedColumn ? QStringLiteral("ppmv") : unit;
+}
 QString CalibrationProject::outputUnit(int wavelength) const
 {
-    return WaterCalibrationUnits::forWavelength(unit, wavelength);
+    return legacyColumnOnly && wavelength == 1368 ? stageUnit() : unit;
 }
 double CalibrationProject::referenceConcentration(int wavelength, const ConcentrationStage& stage) const
 {
-    return wavelength == 816 && unit == WaterCalibrationUnits::integratedColumn
-        ? stage.concentration * WaterCalibrationUnits::effectiveCellPathM : stage.concentration;
+    return outputUnit(wavelength) == WaterCalibrationUnits::integratedColumn
+        ? stage.concentration * cellPathM : stage.concentration;
 }
 QMap<int,QString> CalibrationProject::fit()
 {
@@ -220,6 +224,8 @@ Fit CalibrationProject::calculationFit(int w) const
 }
 QString CalibrationProject::validate(bool requireFits) const
 {
+    if (unit == WaterCalibrationUnits::integratedColumn && (!std::isfinite(cellPathM) || cellPathM <= 0))
+        return QStringLiteral("请输入大于零的气室有效光程（m）");
     if(QUuid(id).isNull() || name.trimmed().isEmpty() || !date(createdUtc) || revision<1 ||
        (unit!=WaterCalibrationUnits::integratedColumn && unit!="ppmv" && unit!="mol/mol" && unit!="mg/m3")) return QStringLiteral("任务标识、名称、时间、修订或单位无效");
     if(hardwareMapping!=QJsonObject{{"816",0x31},{"1368",0x30}}) return QStringLiteral("固定光路映射不兼容：816 nm=DLIA1/0x31，1368 nm=DLIA0/0x30");
@@ -264,8 +270,8 @@ QJsonObject CalibrationProject::toJson() const
         {"hardware_mapping",hardwareMapping},{"peak_algorithm","pointwise_h2_over_h1_v1"},{"model","validation_linear_v1"},
         {"compensation","unconfigured"},{"stages",ss},{"fits",ff},{"legacy_fits",legacy}};
     if (unit == WaterCalibrationUnits::integratedColumn) {
-        project["stage_unit"] = outputUnit(1368);
-        project["cell_effective_path_m"] = WaterCalibrationUnits::effectiveCellPathM;
+        project["stage_unit"] = stageUnit();
+        project["cell_effective_path_m"] = cellPathM;
         project["channel_units"] = QJsonObject{{"816",outputUnit(816)},{"1368",outputUnit(1368)}};
     }
     return project;
@@ -281,8 +287,12 @@ CalibrationProject CalibrationProject::fromJson(QJsonObject j,QString *error,con
        j["peak_algorithm"]!="pointwise_h2_over_h1_v1" || j["model"]!="validation_linear_v1" || j["compensation"]!="unconfigured") {
         *error=QStringLiteral("任务 schema 或算法版本不兼容"); return p;
     }
+    if (p.unit == WaterCalibrationUnits::integratedColumn) {
+        p.cellPathM = j["cell_effective_path_m"].toDouble();
+        p.legacyColumnOnly = j["channel_units"].toObject()["1368"] == "ppmv";
+    }
     if (p.unit == WaterCalibrationUnits::integratedColumn &&
-        (j["stage_unit"] != p.outputUnit(1368) || j["cell_effective_path_m"] != WaterCalibrationUnits::effectiveCellPathM ||
+        (j["stage_unit"] != p.stageUnit() || !std::isfinite(p.cellPathM) || p.cellPathM <= 0 ||
          j["channel_units"].toObject() != QJsonObject{{"816",p.outputUnit(816)},{"1368",p.outputUnit(1368)}})) {
         *error=QStringLiteral("柱浓度定标的标气单位、有效光程或输出单位无效"); return p;
     }

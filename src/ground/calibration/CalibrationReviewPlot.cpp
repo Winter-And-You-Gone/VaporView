@@ -1,4 +1,5 @@
 #include "CalibrationReviewPlot.h"
+#include "shared/WaterCalibrationUnits.h"
 #include "shared/theme/AppTheme.h"
 #include <QMouseEvent>
 #include <QPainter>
@@ -32,7 +33,7 @@ void CalibrationReviewPlot::paintEvent(QPaintEvent *)
 {
     QPainter p(this);p.setRenderHint(QPainter::Antialiasing);p.fillRect(rect(),palette().base());
     const auto box=plotRect();p.setPen(palette().mid().color());p.drawRect(box);
-    p.setPen(palette().text().color());p.drawText(QRectF(0,0,width(),20),Qt::AlignCenter,QStringLiteral("%1 nm · 归一化峰值 R · 单击查看，拖动框选").arg(wavelength_));
+    p.setPen(palette().text().color());p.drawText(QRectF(0,0,width(),20),Qt::AlignCenter,QStringLiteral("%1 · 归一化峰值 R · 单击查看，拖动框选").arg(WaterCalibrationUnits::opticalChannel(wavelength_ == 816 ? 1 : 0)));
     p.drawText(QRectF(0,height()-30,width(),25),Qt::AlignCenter,QStringLiteral("主机 UTC 时间 / 阶段周期"));
     const auto bounds=bounds_;p.drawText(2,35,QString::number(bounds.second,'g',4));p.drawText(2,int(box.bottom()),QString::number(bounds.first,'g',4));
     const auto& rows=stage_.samples[wavelength_];const int stride=std::max(1,int(rows.size())/8000);
@@ -66,7 +67,7 @@ void CalibrationFitPlot::paintEvent(QPaintEvent *)
 {
     QPainter p(this);p.setRenderHint(QPainter::Antialiasing);p.fillRect(rect(),palette().base());
     const auto box=QRectF(rect()).adjusted(65,30,-20,-40);p.setPen(palette().mid().color());p.drawRect(box);
-    p.setPen(palette().text().color());p.drawText(QRectF(0,0,width(),25),Qt::AlignCenter,QStringLiteral("%1 nm · 阶段均值 ± 标准差 / 已知浓度（等权）").arg(wavelength));
+    p.setPen(palette().text().color());p.drawText(QRectF(0,0,width(),25),Qt::AlignCenter,QStringLiteral("%1 · 阶段均值 ± 标准差 / 已知浓度（等权）").arg(WaterCalibrationUnits::opticalChannel(wavelength == 816 ? 1 : 0)));
     if(!project.fits.contains(wavelength))return;const auto f=project.fits[wavelength].parameters;
     const double rx=f.rMax-f.rMin,cy=f.cMax-f.cMin;if(rx<=0 || cy<=0)return;
     const auto map=[&](double r,double c){return QPointF(box.left()+box.width()*(r-f.rMin)/rx,box.bottom()-box.height()*(c-f.cMin)/cy);};

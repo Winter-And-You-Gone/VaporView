@@ -26,5 +26,5 @@ bool attachRecordedConcentrationsToSamples(
     QString& waterUnit,
     QString& warning,
     quint64 maxDeltaUs = 2'000'000ULL,
-    std::uint32_t calibrationEpoch = 1);
+    std::uint32_t calibrationEpoch = 1, QString *inSituUnit = nullptr);
 }

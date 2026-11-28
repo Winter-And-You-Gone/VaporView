@@ -10,7 +10,7 @@ namespace VaporView::Ground::Calibration
 constexpr int SchemaVersion = 1;
 constexpr int LibrarySchemaVersion = 2;
 constexpr quint64 EnvironmentWindowUs = 2000000;
-// Confirmed optical wiring: UI channel 2 is 816 nm; UI channel 1 is 1368 nm.
+// Confirmed optical wiring: CH1 is 816 nm remote; CH0 is 1368 nm in-situ.
 constexpr quint32 channelForWavelength(int wavelengthNm)
 {
     return wavelengthNm == 816 ? 0x31 : wavelengthNm == 1368 ? 0x30 : 0;

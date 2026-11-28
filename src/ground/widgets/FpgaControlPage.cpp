@@ -1,4 +1,5 @@
 #include "FpgaControlPage.h"
+#include "shared/WaterCalibrationUnits.h"
 #include <QMessageBox>
 #include "FpgaVirtualTcpTransport.h"
 #include "FpgaDeviceController.h"
@@ -517,7 +518,7 @@ FpgaControlPage::FpgaControlPage(QWidget *parent, QVBoxLayout *motionLayout, QVB
     field(sl,0,"请求采样率 / Hz","Requested sampling / Hz","fpgaAdcRate",0x4014,1,1000000,0,[](const auto &c){return c.adcRateHz;},[](auto &c,double v){c.adcRateHz=quint32(v);});
     field(sl,1,"CNV 脉宽 / 10 ns","CNV width / 10 ns","fpgaAdcCnvTicks",0x4030,2,20,0,[](const auto& c){return c.adcCnvTicks;},[](auto& c,double v){c.adcCnvTicks=quint32(v);});
     field(sl,2,"BUSY 超时 / 10 ns","BUSY timeout / 10 ns","fpgaAdcBusyTimeout",0x4034,40,1000000,0,[](const auto& c){return c.adcBusyTimeoutTicks;},[](auto& c,double v){c.adcBusyTimeoutTicks=quint32(v);});
-    for(int ch=0;ch<2;++ch)field(sl,3+ch,ch?"ADC1 周期点数 (0 关闭校验)":"ADC0 周期点数 (0 关闭校验)",ch?"ADC1 points (0 disables check)":"ADC0 points (0 disables check)",QString("fpgaAdcExpected%1").arg(ch),0x401c+ch*0x100,0,4294967295.0,0,[ch](const auto& c){return c.adcExpectedPoints[ch];},[ch](auto& c,double v){c.adcExpectedPoints[ch]=quint32(v);});
+    for(int ch=0;ch<2;++ch)field(sl,3+ch,ch?"ADC1 · 816 nm 遥测周期点数 (0 关闭校验)":"ADC0 · 1368 nm 原位周期点数 (0 关闭校验)",ch?"ADC1 · 816 nm remote points (0 disables check)":"ADC0 · 1368 nm in-situ points (0 disables check)",QString("fpgaAdcExpected%1").arg(ch),0x401c+ch*0x100,0,4294967295.0,0,[ch](const auto& c){return c.adcExpectedPoints[ch];},[ch](auto& c,double v){c.adcExpectedPoints[ch]=quint32(v);});
     auto *timingHint=new QLabel(shared);
     label(timingHint,QStringLiteral("两路 ADC 共用采样率、转换脉宽和超时。周期点数按通道校验。应用后需重新开始采集。"),
           QStringLiteral("Both ADCs share the sampling rate, conversion pulse width and timeout. Points per cycle are checked per channel. Restart acquisition after applying."));
@@ -572,8 +573,8 @@ FpgaControlPage::FpgaControlPage(QWidget *parent, QVBoxLayout *motionLayout, QVB
         layout->addWidget(actual,row,column,1,span);hardwareLabels_[address]=actual;
     };
     for(int channel=0;channel<2;++channel) {
-        auto *group = card(wmsPage, wmsChannels, QStringLiteral("WMS / DAC · 通道 %1").arg(channel+1),
-                           QStringLiteral("WMS / DAC · Channel %1").arg(channel+1), QStringLiteral("audio-waveform"));
+        auto *group = card(wmsPage, wmsChannels, QStringLiteral("WMS%1 / DAC%1 · ").arg(channel) + VaporView::WaterCalibrationUnits::opticalChannel(channel),
+                           QStringLiteral("WMS%1 / DAC%1 · ").arg(channel) + VaporView::WaterCalibrationUnits::opticalChannel(channel,true), QStringLiteral("audio-waveform"));
         wmsChannels->setStretch(channel, 1);
         auto *grid = new QGridLayout(group);
         grid->setAlignment(Qt::AlignTop);
@@ -618,7 +619,7 @@ FpgaControlPage::FpgaControlPage(QWidget *parent, QVBoxLayout *motionLayout, QVB
         row = 0;
         wf("扫描相位 / 整圈码","Scan phase / turn code","Phase",0x24,0,4294967295.0,&FpgaControlConfig::Wms::phase);
         wf("相位模式","Phase mode","PhaseMode",0x40,0,2,&FpgaControlConfig::Wms::phaseMode);
-        auto *dliaGroup=card(dliaPage,dliaChannels,QStringLiteral("DLIA · 通道 %1").arg(channel+1),QStringLiteral("DLIA · Channel %1").arg(channel+1),QStringLiteral("chart-spline"));
+        auto *dliaGroup=card(dliaPage,dliaChannels,QStringLiteral("DLIA%1 · ").arg(channel) + VaporView::WaterCalibrationUnits::opticalChannel(channel),QStringLiteral("DLIA%1 · ").arg(channel) + VaporView::WaterCalibrationUnits::opticalChannel(channel,true),QStringLiteral("chart-spline"));
         auto *dliaGrid=new QGridLayout(dliaGroup);int dliaRow=0;
         auto df=[&,channel](const char *zh,const char *en,const char *name,quint32 offset,double minimum,double maximum,auto member,double scale=1.0) {
             field(dliaGrid,dliaRow++,zh,en,QString("fpga%1%2").arg(channel).arg(name),d+offset,minimum,maximum,scale==1.0?0:3,
@@ -742,7 +743,9 @@ FpgaControlPage::FpgaControlPage(QWidget *parent, QVBoxLayout *motionLayout, QVB
     }
     auto *waveChannels=new QHBoxLayout;waveChannels->setObjectName("fpgaWaveChannels");waveChannels->setSpacing(12);waveLayout->addLayout(waveChannels);
     for(int i=0;i<2;++i) {
-        auto *g=card(waves,waveChannels,QString("ADC %1 / DLIA %1").arg(i),QString("ADC %1 / DLIA %1").arg(i),QStringLiteral("audio-waveform")); auto *l=new QVBoxLayout(g);
+        auto *g = card(waves, waveChannels, VaporView::WaterCalibrationUnits::opticalChannel(i),
+                       VaporView::WaterCalibrationUnits::opticalChannel(i, true), QStringLiteral("audio-waveform"));
+        auto *l = new QVBoxLayout(g);
         auto *frontend=new QGridLayout; l->addLayout(frontend);
         field(frontend,0,"电压系数 / V·code⁻¹","Voltage scale / V per code",QString("fpga%1Scale").arg(i),0,0.000000000001,100,12,[i](const auto &c){return c.frontend[i].voltsPerCode;},[i](auto &c,double v){c.frontend[i].voltsPerCode=v;});
         field(frontend,1,"极性 (+1 / -1)","Polarity (+1 / -1)",QString("fpga%1Polarity").arg(i),0,-1,1,0,[i](const auto &c){return c.frontend[i].polarity;},[i](auto &c,double v){c.frontend[i].polarity=v<0?-1:1;});
@@ -818,8 +821,8 @@ FpgaControlPage::FpgaControlPage(QWidget *parent, QVBoxLayout *motionLayout, QVB
     };
     auto *lanes=card(advanced,advancedLayout,QStringLiteral("分通道采集"),QStringLiteral("Acquisition per channel"),QStringLiteral("audio-lines"));auto *laneGrid=new QGridLayout(lanes);
     for(int channel=0;channel<2;++channel) {
-        auto *featureCard=card(advanced,advancedLayout,QStringLiteral("通道 %1 · SOS 滤波 / PPS 扫描").arg(channel+1),
-            QStringLiteral("Channel %1 · SOS filter / PPS scan").arg(channel+1),QStringLiteral("funnel"));
+        auto *featureCard=card(advanced,advancedLayout,VaporView::WaterCalibrationUnits::opticalChannel(channel) + QStringLiteral(" · SOS 滤波 / PPS 扫描"),
+            VaporView::WaterCalibrationUnits::opticalChannel(channel,true) + QStringLiteral(" · SOS filter / PPS scan"),QStringLiteral("funnel"));
         auto *grid=new QGridLayout(featureCard);
         auto *hint=new QLabel(featureCard);hint->setWordWrap(true);
         label(hint,QStringLiteral("应用前自动停止采集，完成后请手动开始。SOS 按实际 ADC 输入率设计；普通参数提交保留自定义滤波。等待电平为有符号码，不代表电压。"),
@@ -847,7 +850,7 @@ FpgaControlPage::FpgaControlPage(QWidget *parent, QVBoxLayout *motionLayout, QVB
         for(auto *button:{trigger,snapshot}) {button->setProperty("fpgaApiAddress",0x2084+channel*0x100);button->setProperty("fpgaApiValue",VaporView::FpgaDliaSos::PpsApi);}
         auto *pps=new QLabel(featureCard);pps->setObjectName(name("PpsStatus"));pps->setWordWrap(true);grid->addWidget(pps,8,0,1,3);
     }
-    for(int ch=0;ch<2;++ch)for(int enable=0;enable<2;++enable)operation(laneGrid,ch,enable,ch?(enable?"通道 1 开始":"通道 1 停止"):(enable?"通道 0 开始":"通道 0 停止"),enable?"Start channel":"Stop channel",qPrintable(QString("fpgaChannel%1%2").arg(ch).arg(enable)),[ch,enable]{return QJsonObject{{"op","channel_acquisition"},{"channel",ch},{"enabled",bool(enable)}};});
+    for(int ch=0;ch<2;++ch)for(int enable=0;enable<2;++enable)operation(laneGrid,ch,enable,(VaporView::WaterCalibrationUnits::opticalChannel(ch) + (enable ? " 开始" : " 停止")).toUtf8().constData(),(VaporView::WaterCalibrationUnits::opticalChannel(ch,true) + (enable ? " Start" : " Stop")).toUtf8().constData(),qPrintable(QString("fpgaChannel%1%2").arg(ch).arg(enable)),[ch,enable]{return QJsonObject{{"op","channel_acquisition"},{"channel",ch},{"enabled",bool(enable)}};});
     auto *time=card(common,commonLayout,QStringLiteral("时间同步"),QStringLiteral("Time synchronization"),QStringLiteral("clock-arrow-up"));auto *tg=new QGridLayout(time);
     commonLayout->addStretch();
     auto *edge=number(tg,0,"同步沿 (0 上升 / 1 下降)","fpgaTimeEdge",0,1,0);auto *timeout=number(tg,1,"同步超时 / ms","fpgaTimeTimeout",1,3600000,2000);
@@ -1023,7 +1026,10 @@ FpgaControlPage::FpgaControlPage(QWidget *parent, QVBoxLayout *motionLayout, QVB
         {0x6900,"LC1 模块 ID","LC1 module ID"},{0x6908,"LC1 UART 状态","LC1 UART status"},{0x6928,"LC1 完成发送字节数","LC1 transmitted byte count"},{0x692c,"LC1 接收字节数","LC1 received byte count"}});
     auto *maintenance=card(advanced,advancedLayout,QStringLiteral("设备维护与上传"),QStringLiteral("Maintenance and upload"),QStringLiteral("wrench"));auto *maintenanceGrid=new QGridLayout(maintenance);
     auto *module=new VaporView::SingleLevelPopupComboBox(maintenance);module->setObjectName("fpgaMaintenanceModule");maintenanceGrid->addWidget(module,0,0,1,2);
-    for(auto pair:{qMakePair("时间同步",2),qMakePair("WMS0 / DAC0",0x10),qMakePair("WMS1 / DAC1",0x11),qMakePair("ADC0",0x20),qMakePair("ADC1",0x21),qMakePair("DLIA0",0x30),qMakePair("DLIA1",0x31),qMakePair("PTB210",0x40),qMakePair("HC2A",0x41),qMakePair("EPSILON",0x42),qMakePair("BMP390",0x43),qMakePair("SHT45",0x44),qMakePair("SDFM300",0x45),qMakePair("AI8",0x46),qMakePair("步进电机",0x47)})module->addItem(QString::fromUtf8(pair.first),pair.second);
+    for(auto pair:{qMakePair("时间同步",2),qMakePair("WMS0 / DAC0",0x10),qMakePair("WMS1 / DAC1",0x11),qMakePair("ADC0",0x20),qMakePair("ADC1",0x21),qMakePair("DLIA0",0x30),qMakePair("DLIA1",0x31),qMakePair("PTB210",0x40),qMakePair("HC2A",0x41),qMakePair("EPSILON",0x42),qMakePair("BMP390",0x43),qMakePair("SHT45",0x44),qMakePair("SDFM300",0x45),qMakePair("AI8",0x46),qMakePair("步进电机",0x47)}){
+        module->addItem(QString::fromUtf8(pair.first), pair.second);
+        module->setItemData(module->count() - 1, QString::fromUtf8(pair.first), Qt::UserRole + 1);
+    }
     operation(maintenanceGrid,1,0,"复位所选模块","Reset selected module","fpgaModuleReset",[module]{return QJsonObject{{"op","maintenance"},{"source",module->currentData().toInt()},{"action",8},{"value",0}};});operation(maintenanceGrid,1,1,"清除所选模块错误","Clear selected errors","fpgaModuleClearErrors",[module]{return QJsonObject{{"op","maintenance"},{"source",module->currentData().toInt()},{"action",9},{"value",0}};});
     operation(maintenanceGrid,2,0,"清空所选传感器 FIFO","Clear sensor FIFO","fpgaSensorClearFifo",[module]{return QJsonObject{{"op","sensor_action"},{"source",module->currentData().toInt()},{"action",3},{"value",0}};});
     auto *watchdog=number(maintenanceGrid,5,"看门狗超时 / ms (0 关闭，启用至少 30000)","fpgaWatchdogTimeout",0,3600000,0);operation(maintenanceGrid,5,2,"设置看门狗","Set watchdog","fpgaWatchdogSet",[watchdog]{return QJsonObject{{"op","watchdog"},{"value",watchdog->value()}};});
@@ -1279,7 +1285,7 @@ void FpgaControlPage::updateCaptureStatus(){
         const bool operational = (hardwareValues_.value(4) & 1) && (status & 7) == 3;
         return operational ? text("已开启并就绪", "on and ready") : text("已开启，未就绪", "on, not ready");
     };
-    captureStatus_->setText(text("H1/H2：%1 · 原始波形：%2\nDAC1：%3 · DAC2：%4", "H1/H2: %1 · Raw waveform: %2\nDAC1: %3 · DAC2: %4")
+    captureStatus_->setText(text("H1/H2：%1 · 原始波形：%2\nDAC0（1368 nm 原位）：%3 · DAC1（816 nm 遥测）：%4", "H1/H2: %1 · Raw waveform: %2\nDAC0 (1368 nm in-situ): %3 · DAC1 (816 nm remote): %4")
         .arg(acquiring?text("运行中","running"):text("已停止","stopped"))
         .arg(raw?text("上传中","uploading"):text("已停止","stopped")).arg(dacState(0x3000), dacState(0x3100)));
     captureStatus_->setToolTip(captureStatus_->text());
@@ -1646,7 +1652,7 @@ void FpgaControlPage::updateWaveform(const VaporView::FpgaWave::CompletedStream 
         plot->displayOffset = second->displayOffset = 0;
     }
     const bool valid=s.complete&&!s.partial&&!s.overflow&&!s.continuityError;
-    l->setText(QString("%1 · %2 · %3 Hz · %4 %5 · %6%7").arg(adc?QString("ADC %1").arg(channel):QString("DLIA %1").arg(channel))
+    l->setText(QString("%1 · %2 · %3 Hz · %4 %5 · %6%7").arg((adc ? QStringLiteral("ADC%1") : QStringLiteral("DLIA%1")).arg(channel) + " · " + VaporView::WaterCalibrationUnits::opticalChannel(channel,english_))
         .arg(s.totalPoints).arg(s.rate).arg(text("点","points")).arg(volts?"V":text("原码 / 数字幅值","raw / digital amplitude"))
         .arg(text(valid?"完整周期":"异常 / 不完整周期",valid?"Complete cycle":"Invalid / partial cycle"))
         .arg(!adc&&s.format==0&&!s.preview?text(" · 本周期 2f 最大值 "," · Cycle 2f maximum ")+QString::number(maxH2):QString()));
@@ -1706,6 +1712,15 @@ void FpgaControlPage::setLanguage(bool en){
                 label(widget, widget->property("fpgaZh").toString(), widget->property("fpgaEn").toString());
     };
     retranslate(this);
+    if (auto *modules = findChild<QComboBox *>("fpgaMaintenanceModule")) {
+        for (int i = 0; i < modules->count(); ++i) {
+            const int source = modules->itemData(i).toInt();
+            if (source >= 0x10 && source <= 0x31) {
+                modules->setItemText(i, modules->itemData(i, Qt::UserRole + 1).toString() + " · "
+                    + VaporView::WaterCalibrationUnits::opticalChannel(source & 1, en));
+            }
+        }
+    }
     const auto emptyText = text("暂无数据", "No data");
     for (auto *widget : findChildren<QWidget *>()) {
         if (widget->property("fpgaFixedPlot").toBool()) {

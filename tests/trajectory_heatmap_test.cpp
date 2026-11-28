@@ -71,10 +71,10 @@ int main()
     require(heatMetricUnit(HeatMetric::Temperature) == QStringLiteral("°C"), "temperature unit");
     require(heatMetricUnit(HeatMetric::Pressure) == QStringLiteral("hPa"), "pressure unit");
 
-    require(heatMetricName(HeatMetric::ColumnWaterConcentration, false) == QStringLiteral("水汽柱浓度（遥测）")
-                && heatMetricName(HeatMetric::ColumnWaterConcentration, true) == QStringLiteral("Column Water Vapor")
-                && heatMetricName(HeatMetric::InSituWaterConcentration, false) == QStringLiteral("原位水汽浓度")
-                && heatMetricName(HeatMetric::InSituWaterConcentration, true) == QStringLiteral("In-situ Water Vapor")
+    require(heatMetricName(HeatMetric::ColumnWaterConcentration, false) == QStringLiteral("水汽柱浓度（CH1 · 816 nm 遥测）")
+                && heatMetricName(HeatMetric::ColumnWaterConcentration, true) == QStringLiteral("Column Water Vapor (CH1 · 816 nm remote)")
+                && heatMetricName(HeatMetric::InSituWaterConcentration, false) == QStringLiteral("水汽浓度（CH0 · 1368 nm 原位）")
+                && heatMetricName(HeatMetric::InSituWaterConcentration, true) == QStringLiteral("Water Vapor (CH0 · 1368 nm in-situ)")
                 && heatMetricName(HeatMetric::LidarDistance, false) == QStringLiteral("激光测距高度")
                 && heatMetricName(HeatMetric::LidarDistance, true) == QStringLiteral("Laser ranging height"),
             "new heat metric names");

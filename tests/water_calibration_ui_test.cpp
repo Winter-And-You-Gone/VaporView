@@ -234,7 +234,7 @@ int main(int argc,char **argv)
     check(waterSelector->isChecked() && steps[0]->isVisible(), "returning to water calibration restores the step path");
     check(control<QPushButton>(page,"calibrationPageSelectorButton1")->isChecked(),"programmatic tab changes update navigation selection");
     check(navigation->geometry().bottom()<workspaceCard->geometry().top(),"navigation sits above the workspace card");
-    auto *name=control<QLineEdit>(page,"calibrationTaskName");auto *unit=control<QComboBox>(page,"calibrationUnit");
+    auto *name=control<QLineEdit>(page,"calibrationTaskName");auto *unit=control<QLabel>(page,"calibrationUnit");
     auto *create=control<QPushButton>(page,"calibrationCreateTask");auto *viewport=name->parentWidget()->parentWidget();
     for(int scale:{100,130})for(int width:{900,1280}) {
         page.setTheme(false,scale);page.resize(width,1000);QApplication::processEvents();
@@ -274,7 +274,8 @@ int main(int argc,char **argv)
         node->setAttribute(Qt::WA_UnderMouse, false);
     }
     page.setTheme(false,100);page.resize(1280,1000);QApplication::processEvents();
-    check(unit->currentData() == QStringLiteral("ppmv·m"), "new tasks default to path-integrated column calibration");
+    control<QDoubleSpinBox>(page,"calibrationCellPathM")->setValue(25);
+    check(unit->text().contains(QStringLiteral("ppmv·m")), "new tasks default to path-integrated column calibration");
     control<QLineEdit>(page,"calibrationTaskName")->setText(QStringLiteral("软件测试独立任务"));
     control<QPushButton>(page,"calibrationCreateTask")->click();r.service->synchronize();QApplication::processEvents();
     checkSteps({true, false, false, false, false, false});
@@ -365,8 +366,8 @@ int main(int argc,char **argv)
     r.service->synchronize();
     QApplication::processEvents();
     const auto summary = control<QPlainTextEdit>(page,"calibrationDetails")->toPlainText();
-    check(summary.contains(view.project.name) && summary.contains(QStringLiteral("816 nm  C =")) &&
-          summary.contains(QStringLiteral("1368 nm  C =")) && !summary.contains(QStringLiteral("\"project\"")),
+    check(summary.contains(view.project.name) && summary.contains(QStringLiteral("816 nm 遥测  C =")) &&
+          summary.contains(QStringLiteral("1368 nm 原位  C =")) && !summary.contains(QStringLiteral("\"project\"")),
           "file inspection shows a readable dual-wavelength summary without JSON syntax");
     compensationSelector->click();
     const auto receipt = VaporView::Session::harmonicReceptionTimeUs();
@@ -381,15 +382,15 @@ int main(int argc,char **argv)
     auto *initial816 = control<QLabel>(page,"calibrationInitial816");
     auto *initial1368 = control<QLabel>(page,"calibrationInitial1368");
     check(environment->text().contains(QStringLiteral("950.00 hPa")) &&
-          initial816->text() == QStringLiteral("20000 ppmv·m") && compensated816->text() == QStringLiteral("当前单位不适用") &&
-          initial1368->text() == QStringLiteral("200 ppmv") && compensated1368->text() == initial1368->text(),
+          initial816->text() == QStringLiteral("5000 ppmv·m") && compensated816->text() == QStringLiteral("当前单位不适用") &&
+          initial1368->text() == QStringLiteral("5000 ppmv·m") && compensated1368->text() == QStringLiteral("当前单位不适用"),
           "live preview uses fresh FPGA readings, converts Pa and shares the same reference as the example");
     r.service->noteSensor("HC2A", {{"valid", true}, {"temperature_c",30.0},
                                    {"host_received_utc_us",QString::number(receipt - 3000000)}});
     r.now += 500;
     r.pair(4, 8);
     QApplication::processEvents();
-    check(compensated1368->text() == QStringLiteral("—") && initial1368->text().endsWith(QStringLiteral(" ppmv")),
+    check(compensated1368->text() == QStringLiteral("当前单位不适用") && initial1368->text().endsWith(QStringLiteral(" ppmv·m")),
           "stale temperature suppresses preview without discarding the initial concentration");
     waterSelector->click();
     r.service->addStage(300, 2000);

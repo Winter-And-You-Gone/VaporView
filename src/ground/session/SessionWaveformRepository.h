@@ -59,6 +59,7 @@ struct SessionFpgaWaveformChoice
     quint16 source = 0;
     int component = 0; // 0=H2/RAW, 1=H1, 2=I1, 3=Q1, 4=I2, 5=Q2, 6=H2/H1
     QString label;
+    QString displayLabel(bool english) const;
     QVector<quint64> timestampsUs;
     int pointsPerFrame = 0;
     QVector<SessionRawTcpWaveFrame> sampleFrames;

@@ -1521,7 +1521,7 @@ MainWindow::RemoteTelemetrySummarySections MainWindow::remoteTelemetrySummarySec
             item.tooltip = explanations[i];
             if (i < 5) item.tooltip += QStringLiteral(" 以最近 5 秒收到的事件数除以 5 秒统计；超过 5 秒无事件显示 0.0 Hz。");
             if (i >= 2 && i <= 4)
-                item.tooltip += QStringLiteral(" 统计口径：DLIA0 与 DLIA1 两路合计，不是单通道频率。预览未收到或过期时请检查采集和预览上传状态。");
+                item.tooltip += QStringLiteral(" 统计口径：DLIA0（1368 nm 原位）与 DLIA1（816 nm 遥测）两路合计，不是单通道频率。预览未收到或过期时请检查采集和预览上传状态。");
             if (i == 5)
                 item.tooltip += QStringLiteral(" 天空端在预览抽稀前统计实际收到的完整有效 DLIA0/1 周期，以周期数除以实际统计时间窗；双通道合计，不使用目标频率或地面特征接收率。旧天空端未提供该统计时显示 0.0 Hz。");
             rateRows << item;

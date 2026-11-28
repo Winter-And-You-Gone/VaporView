@@ -177,6 +177,7 @@ void MainWindow::readMap3DWater(VaporView::Map3D::Map3DLiveTelemetrySnapshot& s)
     s.calibrationName = water.calibrationName;
     s.calibrationSha256 = water.calibrationSha256;
     s.waterUnit = water.unit;
+    s.inSituUnit = water.inSituUnit;
     s.calibrationWarning = water.warning;
     if (!water.calibrationSelected || !water.calibrationValid) return;
     if (!state_->map3d_calibration_epoch_ || state_->map3d_calibration_sha_ != water.calibrationSha256 ||

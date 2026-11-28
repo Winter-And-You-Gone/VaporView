@@ -1,4 +1,5 @@
 #include "ground/session/SessionWaveformRepository.h"
+#include "shared/WaterCalibrationUnits.h"
 #include "shared/config/SettingsWriteBarrier.h"
 #include "shared/io/SafeWritePath.h"
 
@@ -383,7 +384,7 @@ UnifiedRawCatalogResult loadUnifiedRawCatalog(
                     [&](const auto& c) { return c.source == layout.channel && c.component == component; });
                 if (choice == catalog.fpgaChoices.end()) {
                     catalog.fpgaChoices.push_back({layout.channel, component,
-                        QStringLiteral("DLIA %1 / %2").arg(layout.channel - 0x30).arg(component == 6 ? "H2/H1" : component == 0 ? "H2" : "H1"),
+                        QStringLiteral("DLIA%1 / %2").arg(layout.channel - 0x30).arg(component == 6 ? "H2/H1" : component == 0 ? "H2" : "H1"),
                         {}, int(layout.originalPoints), {}});
                     choice = catalog.fpgaChoices.end() - 1;
                 }
@@ -561,6 +562,12 @@ void loadLegacyCatalog(const VaporView::Ground::SessionMetadata& metadata,
 
 namespace VaporView::Ground
 {
+QString SessionFpgaWaveformChoice::displayLabel(bool english) const
+{
+    if (!source) return label; // Direct TCP data has no FPGA optical channel.
+    return label + QStringLiteral(" · ") + WaterCalibrationUnits::opticalChannel(source & 1, english);
+}
+
 
 bool SessionWaveformCatalog::isEmpty() const
 {
@@ -671,7 +678,7 @@ SessionWaveformCatalogResult SessionWaveformRepository::loadCatalog(
             for(int c : order) {
                 const int key=source*16+c;if(timestamps.value(key).isEmpty())continue;
                 result.catalog.fpgaChoices.push_back({source,c,
-                    source<0x30?QString("ADC %1 / RAW").arg(source-0x20):QString("DLIA %1 / %2").arg(source-0x30).arg(components[c]),
+                    (source<0x30?QString("ADC%1 / RAW").arg(source-0x20):QString("DLIA%1 / %2").arg(source-0x30).arg(components[c])),
                     timestamps.take(key),points.value(key),sampleFrames.take(key)});
             }
         }
