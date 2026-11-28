@@ -61,7 +61,7 @@ public:
     void setExternalSessionOpen(bool open);
     void setEnvironment(const Environment&, const QString& alignment);
     void noteSensor(const QString& source, const QJsonObject& reading);
-    void createProject(const QString& name, const QString& unit, double cellPathM = 0);
+    void createProject(const QString& name, const QString& unit, int wavelengthNm, double cellPathM);
     void addStage(double concentration, quint64 durationMs = 600000, const QString& note = {});
     void editStage(int index, double concentration, quint64 durationMs, const QString& note);
     void moveStage(int index, int delta);

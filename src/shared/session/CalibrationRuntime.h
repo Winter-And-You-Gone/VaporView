@@ -28,8 +28,12 @@ inline QString validateRuntimeCalibration(const QJsonObject& document)
         const double path = j["cell_effective_path_m"].toDouble();
         if (!std::isfinite(path) || path <= 0) return QStringLiteral("气室有效光程无效");
     }
-    const QString columnUnit = j["channels"].toObject()["816"].toObject()["unit"].toString();
+    const int selected=j.contains("wavelength_nm") ? j["wavelength_nm"].toInt(-1) : 0;
+    if(j.contains("wavelength_nm") && selected!=816 && selected!=1368) return QStringLiteral("定标波长无效");
+    if(j["channels"].toObject().size()!=(selected ? 1 : 2)) return QStringLiteral("定标通道数与波长不符");
+    const QString columnUnit = j["channels"].toObject()[selected==1368?"1368":"816"].toObject()["unit"].toString();
     for(int w:{816,1368}) {
+        if(selected && selected!=w) continue;
         const auto p=j["channels"].toObject()[QString::number(w)].toObject();
         if(p["wavelength"]!=w || p["channel"]!=(w==816?0x31:0x30) || p["model"]!="linear" || p["model_version"]!=1 ||
            QUuid(p["parameter_id"].toString()).isNull())return QStringLiteral("双波长参数缺失或固定光路不兼容");
@@ -74,7 +78,8 @@ inline QJsonObject calculateRuntimeConcentration(const QJsonObject& runtime,cons
     const int w=l.channel==0x31?816:1368;const auto p=runtime["channels"].toObject()[QString::number(w)].toObject();
     double initial=std::numeric_limits<double>::quiet_NaN();QString status;
     bool valid=(f.quality&~quint32(InvalidReference))==0 && f.validPoints>0 && f.peakIndex>=0 && quint64(f.peakIndex)<l.originalPoints;
-    if(valid)valid=calculateWaterInitial(p["a"].toDouble(),p["b"].toDouble(),p["r_min"].toDouble(),p["r_max"].toDouble(),f.peak,initial,status);
+    if(p.isEmpty()){valid=false;status=QStringLiteral("该波长未定标");}
+    else if(valid)valid=calculateWaterInitial(p["a"].toDouble(),p["b"].toDouble(),p["r_min"].toDouble(),p["r_max"].toDouble(),f.peak,initial,status);
     else status=QStringLiteral("周期质量不合格（flags=%1）").arg(f.quality);
     const auto id=QString::fromLatin1(QCryptographicHash::hash((session+'|'+QString::number(l.channel)+'|'+QString::number(sequence)).toUtf8(),QCryptographicHash::Sha256).toHex());
     QJsonObject result{{"session_id",session},{"record_id",id},{"wavelength_nm",w},{"fpga_channel",l.channel},

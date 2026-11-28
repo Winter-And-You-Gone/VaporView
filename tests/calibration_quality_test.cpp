@@ -49,9 +49,10 @@ QJsonObject memorySnapshot()
 #endif
     return result;
 }
-CalibrationProject syntheticProject(int stages, int rate)
+CalibrationProject syntheticProject(int stages, int rate, int wave=0)
 {
     auto project = CalibrationProject::create(QStringLiteral("软件模拟容量测试：完整元数据与审核记录"), "ppmv");
+    project.wavelengthNm=wave;
     project.origin = "software_test";
     project.deviceIdentity = {{"backend", "simulator"}, {"serial", "SOFTWARE_CAPACITY_TEST_ONLY"}, {"transport", "local_fpga"}};
     const QString stream = calibrationUuid();
@@ -62,7 +63,7 @@ CalibrationProject syntheticProject(int stages, int rate)
         stage.status = "complete";
         stage.startedUtc = stage.completedUtc = calibrationUtcNow();
         stage.note = QStringLiteral("软件模拟标气阶段，不代表实机精度或吞吐");
-        for (int wavelength : {816, 1368}) {
+        for (int wavelength : project.wavelengths()) {
             auto& rows = stage.samples[wavelength];
             rows.reserve(600 * rate);
             for (int index = 0; index < 600 * rate; ++index) {
@@ -366,8 +367,8 @@ void rates()
         }
         rig.service->synchronize();const auto view=rig.service->view();const auto& stage=view.project.stages.first();
         const auto diagnostics=rig.service->diagnostics();
-        check(stage.status=="complete" && stage.effectiveMs==duration,"paced software input completes only the common valid window");
-        check(stage.samples[816].size()==cycles && stage.samples[1368].size()==cycles,"paced rate retains every raw record on both lanes");
+        check(stage.status=="complete" && stage.effectiveMs==duration,"paced software input completes only the selected valid window");
+        check(stage.samples[816].size()==cycles && stage.samples[1368].isEmpty(),"paced rate retains every selected-lane record");
         check(!counter(diagnostics,"dropped") && !counter(diagnostics,"invalid"),"paced supported software rates lose no records");
         report({{"phase","paced_rate"},{"cycles_per_lane_per_second",rate},{"virtual_duration_ms",QString::number(duration)},
             {"wall_ms",timer.elapsed()},{"maximum_publish_ns",maximumPublishNs},{"service_diagnostics",diagnostics}});
@@ -394,10 +395,10 @@ void interruptions()
     Rig rig;start(rig);rig.now+=500;rig.pair(2,4);
     const auto common=rig.service->view().project.stages.first().effectiveMs;
     for(int i=0;i<5;++i) {
-        rig.now+=500;rig.bus.publish(1700000000000000ULL+rig.now*1000,cycle(816,2,rig.cycleId++));rig.service->synchronize();
+        rig.now+=500;rig.bus.publish(1700000000000000ULL+rig.now*1000,cycle(1368,4,rig.cycleId++));rig.service->synchronize();
     }
     auto view=rig.service->view();
-    check(!view.acquiring && view.project.stages.first().effectiveMs==common,"missing 1368 lane freezes common time and then pauses");
+    check(!view.acquiring && view.project.stages.first().effectiveMs==common,"missing selected lane freezes common time and then pauses");
     rig.pair(2,4);rig.service->startStage(0);rig.service->synchronize();rig.now+=1000;rig.pair(2,4);
     check(rig.service->view().project.stages.first().effectiveMs==common+1000,"short healthy gap resumes the remaining common window");
     rig.now+=3000;rig.pair(2,4);view=rig.service->view();
@@ -432,13 +433,13 @@ void failuresAndShutdown()
         for(int i=0;i<2000;++i)rig.bus.publish(1700000000000000ULL+rig.now*1000,cycle(i%2?1368:816,i%2?4:2,rig.cycleId++));
         rig.service.reset();QString error;CalibrationFileStore store(rig.root.path());const auto saved=store.read(store.drafts().first(),true,&error);
         check(saved.valid,qPrintable(error));const auto& stage=saved.project.stages.first();
-        check(stage.status=="paused" && stage.samples[816].size()+stage.samples[1368].size()==2000,
+        check(stage.status=="paused" && stage.samples[816].size()==1000 && stage.samples[1368].isEmpty(),
             "service destruction drains admitted peaks and checkpoints a paused stage");
     }
 }
 void overloadedCheckpoint()
 {
-    Rig rig;auto project=syntheticProject(2,10);project.deviceIdentity=rig.identity;
+    Rig rig;auto project=syntheticProject(2,10,816);project.deviceIdentity=rig.identity;
     for(auto& stage:project.stages)for(auto& lane:stage.samples)for(auto& row:lane)row.deviceIdentity=rig.identity;
     project.stages.append(ConcentrationStage::create(300));project.invalidateFits();
     CalibrationFileStore store(rig.root.path());QString error;
@@ -496,7 +497,7 @@ QByteArray awaitChildLine(QProcess& child,const QByteArray& prefix)
 void processFaults()
 {
     QTemporaryDir root(QDir::tempPath()+QStringLiteral("/VaporView_软件恢复_XXXXXX"));check(root.isValid(),"Chinese fault installation root");
-    auto project=syntheticProject(1,1);auto& stage=project.stages.first();stage.status="paused";stage.effectiveMs=stage.wallMs=1000;
+    auto project=syntheticProject(1,1,816);auto& stage=project.stages.first();stage.status="paused";stage.effectiveMs=stage.wallMs=1000;
     CalibrationFileStore store(root.path());QString error;check(store.saveDraft(project,&error),qPrintable(error));
     const auto filename=store.drafts().first();
     QProcess child;child.start(QCoreApplication::applicationFilePath(),{"--fault-child",root.path(),"acquire"});

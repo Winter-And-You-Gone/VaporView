@@ -34,7 +34,7 @@ bool atomicJson(const QString& filename,const QJsonObject& j,QString *error)
 QJsonObject runtimeParameters(const CalibrationFile& f)
 {
     QJsonObject channels;
-    for(int w:{816,1368}) {
+    for(int w:f.project.wavelengths()) {
         const auto& p=f.project.fits[w].parameters;
         channels[QString::number(w)]=QJsonObject{{"wavelength",w},{"channel",int(channelForWavelength(w))},{"unit",f.project.outputUnit(w)},
             {"model",p.model},{"model_version",p.modelVersion},{"parameter_id",p.id},{"a",p.a},{"b",p.b},
@@ -49,7 +49,8 @@ QJsonObject runtimeParameters(const CalibrationFile& f)
         {"software_version",f.project.softwareVersion},{"origin",softwareTest?QStringLiteral("software_test"):f.project.origin},{"source_origin",f.project.origin},{"channels",channels},
         {"peak_algorithm","pointwise_h2_over_h1_v1"},{"model","validation_linear_v1"},{"compensation","unconfigured"}};
     if (f.project.unit == WaterCalibrationUnits::integratedColumn) runtime["cell_effective_path_m"] = f.project.cellPathM;
-    runtime["sha256"]= QString::fromLatin1(VaporView::Session::runtimeCalibrationDigest(runtime));return runtime;
+    if(f.project.wavelengthNm) runtime["wavelength_nm"]=f.project.wavelengthNm;
+    runtime["sha256"]=QString::fromLatin1(VaporView::Session::runtimeCalibrationDigest(runtime));return runtime;
 }
 bool isSimulationIdentity(const QJsonObject& identity)
 {
@@ -306,7 +307,7 @@ void CalibrationService::offer(const PeakRecord& r)
     ++inputCount_;
     maximumAdmissionNs_ = std::max(maximumAdmissionNs_, monotonicNs() - offeredNs);
     if(stopping_ || peaks_.size()>=4096) {++droppedCount_;overflowed_=!stopping_;wake_.notify_all();return;}
-    const auto stageId=state_.acquiring?state_.project.stages[state_.activeStage].id:QString();
+    const auto stageId=state_.acquiring && r.feature.channel==channelForWavelength(state_.project.wavelengthNm)?state_.project.stages[state_.activeStage].id:QString();
     peaks_.push_back({r,clock_(),offeredNs,++admittedSerial_,stageId});
     queuePeak_ = std::max(queuePeak_, quint64(peaks_.size()));wake_.notify_all();
 }
@@ -370,10 +371,11 @@ bool CalibrationService::editable()
 {
     if(state_.acquiring || state_.locked || externalSessionOpen_) {message(QStringLiteral("采集或 Session 锁定期间不能修改任务"),true);return false;}return true;
 }
-void CalibrationService::createProject(const QString& name,const QString& unit,double cellPathM)
+void CalibrationService::createProject(const QString& name,const QString& unit,int wavelengthNm,double cellPathM)
 {
-    submit([this,name,unit,cellPathM]{if(!editable())return;if(dirty_ && !persist())return;
-        auto p=CalibrationProject::create(name,unit,cellPathM);const auto error=p.validate();if(!error.isEmpty()){message(error,true);return;}
+    submit([this,name,unit,wavelengthNm,cellPathM]{if(!editable())return;if(dirty_ && !persist())return;
+        if(wavelengthNm!=816 && wavelengthNm!=1368){message(QStringLiteral("请选择定标波长"),true);return;}
+        auto p=CalibrationProject::create(name,unit,cellPathM);p.wavelengthNm=wavelengthNm;const auto error=p.validate();if(!error.isEmpty()){message(error,true);return;}
         state_.project=p;state_.activeStage=-1;recordedIds_.clear();dirty_=true;if(persist())message(QStringLiteral("新任务已创建并保存草稿"));listFiles();});
 }
 void CalibrationService::addStage(double c,quint64 ms,const QString& note)
@@ -409,8 +411,10 @@ QString CalibrationService::preflight(bool confirmed) const
     if(draftBudgetBytes_>=AcquisitionBudgetBytes)return QStringLiteral("任务接近 256 MiB 文件容量上限，不能继续采集；完整草稿已保留，请保留本任务并新建较短任务");
     if(!state_.connected)return QStringLiteral("设备未连接");
     if(device_.isEmpty())return QStringLiteral("设备身份未知，请重新连接");
-    for(int w:{816,1368}) if(!latestValid_.contains(w) || clock_()-latestValid_[w]>StreamGapMs)
-        return QStringLiteral("%1 nm 未产生近期完整有效周期，请启动两个 DLIA 通道并检查 FPGA 数据链路").arg(w);
+    const int w=state_.project.wavelengthNm;
+    if(!w)return QStringLiteral("采集前请创建单波长定标任务");
+    if(!latestValid_.contains(w) || clock_()-latestValid_[w]>StreamGapMs)
+        return QStringLiteral("%1 nm 未产生近期完整有效周期，请启动对应的 DLIA 通道并检查 FPGA 数据链路").arg(w);
     if(!state_.project.deviceIdentity.isEmpty() && state_.project.deviceIdentity!=device_ && !confirmed)
         return QStringLiteral("设备身份与任务不一致；禁止混入不同设备数据，请恢复原设备或新建任务");
     return state_.project.validate();
@@ -429,9 +433,9 @@ void CalibrationService::startStage(int i,bool confirmed)
         if(QString::fromUtf8(QJsonDocument(device_).toJson(QJsonDocument::Compact)).contains("simulator",Qt::CaseInsensitive))state_.project.origin="software_test";
         if(s.startedUtc.isEmpty())s.startedUtc=calibrationUtcNow();
         s.status="acquiring";state_.acquiring=true;state_.project.invalidateFits();
-        cursor_=wallCursor_=clock_();latestValid_[816]=latestValid_[1368]=cursor_;dirty_=true;
+        cursor_=wallCursor_=clock_();latestValid_[state_.project.wavelengthNm]=cursor_;dirty_=true;
         if(!persist())return;
-        message(QStringLiteral("正在同步采集 816 nm 遥测 / 1368 nm 原位；仅累计两路正常数据覆盖的有效时间"));
+        message(QStringLiteral("正在采集 %1，有效时间按该通道累计").arg(WaterCalibrationUnits::opticalChannel(state_.project.wavelengthNm == 816 ? 1 : 0)));
     });
 }
 void CalibrationService::pause(const QString& why,bool stopped,bool automatic)
@@ -460,7 +464,7 @@ void CalibrationService::process(const PendingPeak& p)
     state_.recentPeaks[w]=r.feature.peak;
     const auto previous=latestValid_.value(w);
     if(valid)latestValid_[w]=p.time;else latestValid_.remove(w);
-    if(state_.selected.valid) {
+    if(state_.selected.valid && state_.selected.project.fits.contains(w)) {
         Sample sample;sample.feature=r.feature;sample.environment=r.environment;
         sample.origin=state_.selected.project.origin=="software_test"?"software_test":"unverified";
         auto f=state_.selected.project.calculationFit(w);state_.live[w]=calculate(sample,w,&f);
@@ -498,8 +502,8 @@ void CalibrationService::process(const PendingPeak& p)
     s.samples[w].append(stored);recordedIds_.insert(r.feature.id);++recordedCount_;dirty_=true;
     if(!state_.acquiring)return; // Preserve admitted raw peaks without crediting a paused interval.
     if(!valid){pause(QStringLiteral("收到质量无效周期，原始记录已保留；请检查链路并重新确认稳定"));return;}
-    const auto end=std::min(latestValid_.value(816),latestValid_.value(1368));
-    if(valid && end>cursor_ && p.time-latestValid_.value(816)<=StreamGapMs && p.time-latestValid_.value(1368)<=StreamGapMs) {
+    const auto end=p.time;
+    if(end>cursor_) {
         s.effectiveMs+=std::min(end-cursor_,s.configuredMs-s.effectiveMs);cursor_=end;
     }
     if(s.effectiveMs==s.configuredMs) {
@@ -522,8 +526,8 @@ void CalibrationService::tick()
     if(state_.acquiring) {
         auto& s=state_.project.stages[state_.activeStage];
         if(now!=wallCursor_){s.wallMs+=now-wallCursor_;wallCursor_=now;dirty_=true;}
-        if(!state_.connected || now-latestValid_.value(816)>StreamGapMs || now-latestValid_.value(1368)>StreamGapMs)
-            pause(QStringLiteral("设备或双路数据流异常，采集计时已暂停"));
+        if(!state_.connected || now-latestValid_.value(state_.project.wavelengthNm)>StreamGapMs)
+            pause(QStringLiteral("设备或所选通道数据流异常，采集计时已暂停"));
     }
     if(dirty_ && now-lastSaveAttempt_>=1000) {persist(true);emit changed();}
     if(now-lastNotify_>=500){lastNotify_=now;emit changed();}
@@ -563,13 +567,13 @@ void CalibrationService::confirmReview()
 }
 void CalibrationService::fitProject()
 {submit([this]{if(!editable())return;auto project=state_.project;const auto errors=outsideStateLock([&]{return project.fit();});state_.project=project;QStringList result;
-    for(int w:{816,1368})result.append(WaterCalibrationUnits::opticalChannel(w == 816 ? 1 : 0)+" · "+(errors.contains(w)?errors[w]:QStringLiteral("拟合成功 ")+state_.project.fits[w].warning));
+    for(int w:project.wavelengths())result.append(WaterCalibrationUnits::opticalChannel(w == 816 ? 1 : 0)+" · "+(errors.contains(w)?errors[w]:QStringLiteral("拟合成功 ")+state_.project.fits[w].warning));
     dirty_=true;if(persist())message(result.join('\n'),!errors.isEmpty());});}
 void CalibrationService::listFiles() {const auto paths=outsideStateLock([this]{return qMakePair(store_.files(),store_.drafts());});state_.files=paths.first;state_.drafts=paths.second;}
 void CalibrationService::refreshFiles() {submit([this]{listFiles();});}
 void CalibrationService::inspectFile(const QString& filename)
 {submit([this,filename]{QString error;const auto f=outsideStateLock([&]{return store_.read(filename,false,&error);});
-    if(!f.valid){message(error,true);return;}state_.inspectedDocument=f.summary;++state_.inspection;message(QStringLiteral("文件完整性及双波长参数已校验：%1").arg(filename));});}
+    if(!f.valid){message(error,true);return;}state_.inspectedDocument=f.summary;++state_.inspection;message(QStringLiteral("文件完整性及波长参数已校验：%1").arg(filename));});}
 void CalibrationService::generateFile(const QString& name)
 {
     submit([this, name] {
@@ -753,7 +757,7 @@ bool CalibrationService::prepareImpl(QJsonObject& snapshot,QString *error)
         return false;
     }
     if (!state_.selected.valid) {
-        *error = QStringLiteral("尚未选择有效的双波长 .vcal 定标文件。请在水汽定标页的“定标文件管理”中选择文件后再开始录制。");
+        *error = QStringLiteral("尚未选择有效的 .vcal 定标文件。请在水汽定标页的“定标文件管理”中选择文件后再开始录制。");
         return false;
     }
     const auto selectedFilename=state_.selected.filename;auto f=outsideStateLock([&]{return store_.read(selectedFilename,false,error);});if(!f.valid)return false;
