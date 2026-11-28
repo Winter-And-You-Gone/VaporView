@@ -675,6 +675,7 @@ void MainWindow::setupMenuBar()
             const auto water = state_->calibration_service_->liveSnapshot();
             result.calibrationSelected = water.calibrationSelected && water.calibrationValid;
             result.unit = water.unit;
+            result.inSituUnit = water.inSituUnit;
             result.calibrationName = water.calibrationName;
         }
         const auto *profile = state_->water_profile_.get();
@@ -6387,7 +6388,8 @@ void MainWindow::setupDataPanels()
         panel->setWaterCalibration(view.selected.sha256, QFileInfo(view.selected.filename).fileName(),
                                    view.selected.valid ? view.selected.project.unit : QString(),
                                    view.acquiring || view.locked || (isRemoteSkyMode() && state_->remote_recording_state_ != 0),
-                                   view.error ? view.message : view.identityWarning);
+                                   view.error ? view.message : view.identityWarning,
+                                   view.selected.valid ? view.selected.project.outputUnit(1368) : QString());
         if (!view.connected || state_->session_replay_) {
             panel->clearWaterSamples();
             return;

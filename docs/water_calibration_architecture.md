@@ -39,7 +39,7 @@ flowchart LR
  S --> UI[任务采集 / 审核拟合 / 文件管理]
 ```
 
-固定光路：816 nm=DLIA1/0x31；1368 nm=DLIA0/0x30。质量 bit 与历史格式保持一致；InvalidReference 只表示部分参考点被跳过，其余有效点的全扫描最大值仍可用。不完整、溢出、连续性错误不得进入统计。
+固定光路为 CH0（1368 nm 原位，DAC0 / ADC0 / DLIA0，解调源 `0x30`）和 CH1（816 nm 遥测，DAC1 / ADC1 / DLIA1，解调源 `0x31`）。新任务以阶段标气浓度（ppmv）乘以任务中的 `cell_effective_path_m` 得到参考积分浓度，两路独立拟合，均输出 ppmv·m。旧文件通过 `channel_units` 保留各路的单位。质量 bit 与历史格式保持一致；InvalidReference 只表示部分参考点被跳过，其余有效点的全扫描最大值仍可用。不完整、溢出、连续性错误不得进入统计。
 
 保留 `WaterCalibration` 的线性计算、质量策略、旧库 v1/v2 与 `ConcentrationResults` 的历史快照读取。新任务不以 Dataset 为顶层；只在兼容边界和现有 calculate 参数桥接处接触旧类型。旧页面所有 Session 导入式交互被替换。阶段数据与原始记录永久保留；人工审核作为独立追加日志，数据修订使拟合失效。
 

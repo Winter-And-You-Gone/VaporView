@@ -246,8 +246,8 @@ function resetTrend() {
 function trendChannelLabel(source, channel) {
   if (source !== "fpga-cycle-feature") return `TCP 波形 · 通道 ${channel}`;
   const hex = `0x${channel.toString(16).padStart(2, "0")}`;
-  if (channel === 0x31) return `FPGA · 816 nm（${hex}）`;
-  if (channel === 0x30) return `FPGA · 1368 nm（${hex}）`;
+  if (channel === 0x31) return `CH1 · 816 nm 遥测（${hex}）`;
+  if (channel === 0x30) return `CH0 · 1368 nm 原位（${hex}）`;
   return `FPGA · 通道 ${hex}`;
 }
 

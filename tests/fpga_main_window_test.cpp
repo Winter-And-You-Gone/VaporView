@@ -2379,8 +2379,8 @@ static void harmonicHomeGraphs()
                 previous = bounds;
             }
             const QStringList headings = english
-                ? QStringList{"ADC 0 / DLIA 0 · 1368 nm (In-situ)", "ADC 1 / DLIA 1 · 816 nm (Remote Column)"}
-                : QStringList{"ADC 0 / DLIA 0 · 1368 nm（原位）", "ADC 1 / DLIA 1 · 816 nm（遥测柱浓度）"};
+                ? QStringList{"CH0 · 1368 nm in-situ · DAC0 / ADC0 / DLIA0", "CH1 · 816 nm remote · DAC1 / ADC1 / DLIA1"}
+                : QStringList{"CH0 · 1368 nm 原位 · DAC0 / ADC0 / DLIA0", "CH1 · 816 nm 遥测 · DAC1 / ADC1 / DLIA1"};
             for (QWidget *view : {static_cast<QWidget *>(monitor), static_cast<QWidget *>(wavePage)}) {
                 QStringList actual;
                 for (auto *label : view->findChildren<QLabel *>("sectionTitleLabel")) actual << label->text();

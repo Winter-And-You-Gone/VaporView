@@ -19,6 +19,7 @@
 #include <QApplication>
 #include <QByteArray>
 #include <QCheckBox>
+#include <QDoubleSpinBox>
 #include <QComboBox>
 #include <QDialog>
 #include <QDialogButtonBox>
@@ -2560,9 +2561,8 @@ void TcpWavePanel::setEnglish(bool english)
     }
     is_english_ = english;
     for (int channel = 0; channel < 2; ++channel) {
-        const QString text = channel == 0
-            ? (english ? QStringLiteral("ADC 0 / DLIA 0 · 1368 nm (In-situ)") : QStringLiteral("ADC 0 / DLIA 0 · 1368 nm（原位）"))
-            : (english ? QStringLiteral("ADC 1 / DLIA 1 · 816 nm (Remote Column)") : QStringLiteral("ADC 1 / DLIA 1 · 816 nm（遥测柱浓度）"));
+        const QString text = VaporView::WaterCalibrationUnits::opticalChannel(channel, english)
+            + QStringLiteral(" · DAC%1 / ADC%1 / DLIA%1").arg(channel);
         home_channel_labels_[channel]->setText(text);
         if (waveform_page_) waveform_page_->lanes[channel].heading->setText(text);
     }
@@ -3372,8 +3372,17 @@ void TcpWavePanel::addCalibrationControls(CalibrationControls &controls, QHBoxLa
     row->addWidget(controls.label, 0, Qt::AlignVCenter);
     row->addWidget(combo, 0, Qt::AlignVCenter);
     controls.integratedColumn = new QCheckBox(row->parentWidget());
-    controls.integratedColumn->setObjectName(QStringLiteral("integratedColumn100m"));
+    controls.integratedColumn->setObjectName(QStringLiteral("legacyIntegratedColumn"));
     row->addWidget(controls.integratedColumn, 0, Qt::AlignVCenter);
+    controls.cellPath = new QDoubleSpinBox(row->parentWidget());
+    controls.cellPath->setObjectName("legacyDisplayCellPathM");
+    controls.cellPath->setDecimals(4);controls.cellPath->setRange(0.0001,1e9);controls.cellPath->setSuffix(" m");
+    row->addWidget(controls.cellPath);
+    connect(controls.cellPath,&QDoubleSpinBox::valueChanged,this,[this](double path){
+        legacy_cell_path_m_ = path;
+        syncCalibrationControls();
+        refreshWaterPlots(1);
+    });
     connect(controls.integratedColumn, &QCheckBox::toggled, this, [this](bool checked) {
         show_integrated_column_ = checked;
         syncCalibrationControls();
@@ -3514,13 +3523,16 @@ void TcpWavePanel::syncCalibrationControls()
         if (!combo) return;
         auto *integral = controls.integratedColumn;
         const QSignalBlocker integralBlocker(integral);
-        integral->setText(is_english_ ? QStringLiteral("816 nm · 100 m cell → ppmv·m") : QStringLiteral("816 nm · 100 m 气室 → ppmv·m"));
+        integral->setText(is_english_ ? QStringLiteral("CH1 · 816 nm remote → ppmv·m") : QStringLiteral("CH1 · 816 nm 遥测 → ppmv·m"));
         integral->setToolTip(is_english_
-            ? QStringLiteral("Convert gas concentration from a 100 m effective calibration path to path-integrated concentration. Requires ppmv or mol/mol.")
-            : QStringLiteral("适用于以标气浓度（ppmv 或 mol/mol）和 100 m 有效光程定标的文件。将标气等效浓度换算为光程积分浓度。"));
+            ? QStringLiteral("Convert gas concentration using the effective calibration path entered here to path-integrated concentration. Requires ppmv or mol/mol.")
+            : QStringLiteral("适用于以标气浓度（ppmv 或 mol/mol）定标的旧文件。请填写该文件的实际气室有效光程。"));
         integral->setVisible(water_unit_ != VaporView::WaterCalibrationUnits::integratedColumn);
         integral->setEnabled(!water_calibration_key_.isEmpty() && (water_unit_ == "ppmv" || water_unit_ == "mol/mol"));
         integral->setChecked(show_integrated_column_);
+        const QSignalBlocker pathBlocker(controls.cellPath);
+        controls.cellPath->setValue(legacy_cell_path_m_);
+        controls.cellPath->setVisible(show_integrated_column_);
         controls.label->setText(fileText);
         controls.label->setToolTip(tooltip);
         combo->setAccessibleName(fileText);
@@ -3549,18 +3561,19 @@ void TcpWavePanel::syncCalibrationControls()
 }
 
 void TcpWavePanel::setWaterCalibration(const QString &key, const QString &name, const QString &unit,
-                                       bool locked, const QString &detail)
+                                       bool locked, const QString &detail, const QString &inSituUnit)
 {
     water_calibration_locked_ = locked;
     if (key.isEmpty() && name.isEmpty()) water_calibration_selected_path_.clear();
     if (water_calibration_key_ == key && water_calibration_name_ == name &&
-        water_unit_ == unit && water_calibration_detail_ == detail) {
+        water_unit_ == unit && in_situ_unit_ == inSituUnit && water_calibration_detail_ == detail) {
         syncCalibrationControls();
         return;
     }
     const bool changed = water_calibration_key_ != key || water_calibration_name_ != name;
     if (changed || water_unit_ != unit) show_integrated_column_ = false;
     if (changed) {
+        legacy_cell_path_m_ = VaporView::WaterCalibrationUnits::defaultCellPathM;
         if (!water_calibration_key_.isEmpty()) water_profile_->clearAll();
         last_water_id_ = {};
         excluded_profile_id_ = {};
@@ -3570,6 +3583,7 @@ void TcpWavePanel::setWaterCalibration(const QString &key, const QString &name, 
     }
     water_calibration_name_ = name;
     water_unit_ = unit;
+    in_situ_unit_ = inSituUnit;
     water_calibration_detail_ = detail;
     refreshWaterPlots();
 }
@@ -3612,9 +3626,9 @@ void TcpWavePanel::refreshWaterPlots(int changedChannel)
     for (int channel = 0; channel < 2; ++channel) {
         if (changedChannel >= 0 && changedChannel != channel) continue;
         const bool integrated = channel == 1 && show_integrated_column_;
-        const double scale = integrated ? VaporView::WaterCalibrationUnits::effectiveCellPathM * (water_unit_ == "mol/mol" ? 1e6 : 1.0) : 1.0;
+        const double scale = integrated ? legacy_cell_path_m_ * (water_unit_ == "mol/mol" ? 1e6 : 1.0) : 1.0;
         const QString displayUnit = integrated ? VaporView::WaterCalibrationUnits::integratedColumn
-            : VaporView::WaterCalibrationUnits::forWavelength(water_unit_, channel == 0 ? 1368 : 816);
+            : (channel == 0 && !in_situ_unit_.isEmpty() ? in_situ_unit_ : water_unit_);
         const QString unit = displayUnit.isEmpty() ? QString() : QStringLiteral(" (%1)").arg(displayUnit);
         const QString name = channel == 0
             ? (is_english_ ? QStringLiteral("In-situ Water Vapor Concentration") : QStringLiteral("原位水汽浓度"))
@@ -3622,7 +3636,7 @@ void TcpWavePanel::refreshWaterPlots(int changedChannel)
         const QString profile = channel == 0
             ? (is_english_ ? QStringLiteral("In-situ Water Vapor Profile") : QStringLiteral("原位水汽廓线"))
             : (is_english_ ? QStringLiteral("Column Water Vapor Profile (Remote)") : QStringLiteral("水汽柱浓度廓线（遥测）"));
-        const QString suffix = QStringLiteral(" · CH %1").arg(channel);
+        const QString suffix = QStringLiteral(" · ") + VaporView::WaterCalibrationUnits::opticalChannel(channel,is_english_);
         auto latest = water_profile_->latest(channel);
         const bool unbinned = profile_resolution_m_[channel] == WaterProfileAccumulator::unbinnedResolution;
         auto points = unbinned ? water_profile_->rawPoints(channel) : QVector<WaterProfileAccumulator::RawPoint>{};

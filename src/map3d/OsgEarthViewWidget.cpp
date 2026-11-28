@@ -280,11 +280,12 @@ public:
         on_hover_changed_ = std::move(callback);
     }
 
-    void setSample(int sampleIndex, const VaporView::Geo::TrajectoryRenderSample& renderSample, const QString& waterUnit)
+    void setSample(int sampleIndex, const VaporView::Geo::TrajectoryRenderSample& renderSample, const QString& waterUnit, const QString& inSituUnit)
     {
         sample_index_ = sampleIndex;
         sample_ = renderSample;
         water_unit_ = waterUnit;
+        in_situ_unit_ = inSituUnit;
         const auto& sample = renderSample.navigation;
         const QLocale locale;
         title_label_->setText((qApp->property("vaporViewEnglish").toBool()
@@ -374,10 +375,10 @@ public:
             || std::isfinite(heat.temperatureC) || std::isfinite(heat.humidityRh)
             || std::isfinite(heat.pressureHpa) || std::isfinite(heat.lidarDistanceM))
         {
-            measurements = row(english ? QStringLiteral("Column · 816 nm") : QStringLiteral("水汽柱浓度 · 816 nm"),
+            measurements = row(english ? QStringLiteral("Column · CH1 · 816 nm remote") : QStringLiteral("水汽柱浓度 · CH1 · 816 nm 遥测"),
                                measurement(heat.columnWaterConcentration, waterUnit))
-                + row(english ? QStringLiteral("In-situ · 1368 nm") : QStringLiteral("原位水汽浓度 · 1368 nm"),
-                      measurement(heat.inSituWaterConcentration, VaporView::Geo::heatMetricUnit(VaporView::Geo::HeatMetric::InSituWaterConcentration, waterUnit)))
+                + row(english ? QStringLiteral("In-situ · CH0 · 1368 nm") : QStringLiteral("原位水汽浓度 · CH0 · 1368 nm"),
+                      measurement(heat.inSituWaterConcentration, inSituUnit))
                 + row(english ? QStringLiteral("Temp / RH / pressure") : QStringLiteral("温度 / 湿度 / 气压"),
                       QStringLiteral("%1 / %2 / %3").arg(measurement(heat.temperatureC, QStringLiteral("°C")),
                           measurement(heat.humidityRh, QStringLiteral("%RH")), measurement(heat.pressureHpa, QStringLiteral("hPa"))))
@@ -402,8 +403,8 @@ public:
         update();
     }
 
-    void refreshLanguage() { if (sample_index_ >= 0) setSample(sample_index_, sample_, water_unit_); }
-    void setWaterUnit(const QString& unit) { if (sample_index_ >= 0) setSample(sample_index_, sample_, unit); }
+    void refreshLanguage() { if (sample_index_ >= 0) setSample(sample_index_, sample_, water_unit_, in_situ_unit_); }
+    void setWaterUnit(const QString& unit, const QString& inSituUnit) { if (sample_index_ >= 0) setSample(sample_index_, sample_, unit, inSituUnit); }
 
     void placeAt(const QPointF& anchor, const QSize& viewportSize)
     {
@@ -570,7 +571,7 @@ private:
     int last_viewport_height_ = -1;
     int sample_index_ = -1;
     VaporView::Geo::TrajectoryRenderSample sample_;
-    QString water_unit_;
+    QString water_unit_, in_situ_unit_;
     bool arrow_on_top_ = false;
     bool hovered_ = false;
     qreal arrow_x_ = kTrajectoryInfoCardWidth * 0.5 + kOuterMargin;
@@ -2521,13 +2522,15 @@ std::optional<std::uint32_t> OsgEarthViewWidget::heatCalibrationEpochFilter() co
     return trajectory_layer_ ? trajectory_layer_->heatCalibrationEpochFilter() : std::nullopt;
 }
 
-void OsgEarthViewWidget::setWaterUnitLabel(const QString& unit)
+void OsgEarthViewWidget::setWaterUnitLabel(const QString& unit, const QString& inSituUnit)
 {
-    if (water_unit_ == unit) return;
+    const auto inSitu = Geo::heatMetricUnit(Geo::HeatMetric::InSituWaterConcentration, inSituUnit.isEmpty() ? unit : inSituUnit);
+    if (water_unit_ == unit && in_situ_unit_ == inSitu) return;
+    in_situ_unit_ = inSitu;
     water_unit_ = unit;
     auto* card = static_cast<TrajectorySampleInfoCard*>(trajectory_info_card_);
     if (card) {
-        card->setWaterUnit(Geo::heatMetricUnit(Geo::HeatMetric::ColumnWaterConcentration, unit));
+        card->setWaterUnit(Geo::heatMetricUnit(Geo::HeatMetric::ColumnWaterConcentration, unit), in_situ_unit_);
         updateTrajectoryInfoCardPosition();
     }
 }
@@ -3528,7 +3531,7 @@ void OsgEarthViewWidget::showTrajectoryInfoCard(
     {
         return;
     }
-    card->setSample(sampleIndex, sample, Geo::heatMetricUnit(Geo::HeatMetric::ColumnWaterConcentration, water_unit_));
+    card->setSample(sampleIndex, sample, Geo::heatMetricUnit(Geo::HeatMetric::ColumnWaterConcentration, water_unit_), in_situ_unit_);
     updateTrajectoryInfoCardPosition();
 }
 

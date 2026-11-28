@@ -12,6 +12,7 @@
 #include <QApplication>
 #include <QAction>
 #include <QCheckBox>
+#include <QDoubleSpinBox>
 #include <QComboBox>
 #include <QByteArray>
 #include <QDateTime>
@@ -723,9 +724,9 @@ static void testLiveWaterCards()
     panel.setEnglish(false);
     for (auto *view : views) {
         require(label(view, 0) == QStringLiteral("未选择定标文件") && label(view, 1) == label(view, 0), "no calibration status on both lanes");
-        require(hasTitle(view, QStringLiteral("ADC 1 / DLIA 1 · 816 nm（遥测柱浓度）")) &&
-                hasTitle(view, QStringLiteral("原位水汽浓度 · CH 0")) && hasTitle(view, QStringLiteral("水汽柱浓度（遥测） · CH 1")) &&
-                hasTitle(view, QStringLiteral("原位水汽廓线 · CH 0")) && hasTitle(view, QStringLiteral("水汽柱浓度廓线（遥测） · CH 1")),
+        require(hasTitle(view, QStringLiteral("CH1 · 816 nm 遥测 · DAC1 / ADC1 / DLIA1")) &&
+                hasTitle(view, QStringLiteral("原位水汽浓度 · CH0 · 1368 nm 原位")) && hasTitle(view, QStringLiteral("水汽柱浓度（遥测） · CH1 · 816 nm 遥测")) &&
+                hasTitle(view, QStringLiteral("原位水汽廓线 · CH0 · 1368 nm 原位")) && hasTitle(view, QStringLiteral("水汽柱浓度廓线（遥测） · CH1 · 816 nm 遥测")),
                 "both views distinguish in-situ and column measurements in Chinese");
     }
     panel.setWaterCalibration("small", "small.vcal", "mol/mol", false, {});
@@ -736,10 +737,10 @@ static void testLiveWaterCards()
     panel.appendWaterSample(0, "in-situ", time, 0.00125, missing);
     panel.appendWaterSample(1, "column", time + 1000, 0.000123, missing);
     for (auto *view : views) {
-        require(hasTitle(view, "ADC 0 / DLIA 0 · 1368 nm (In-situ)") && hasTitle(view, "ADC 1 / DLIA 1 · 816 nm (Remote Column)") &&
-                hasTitle(view, "In-situ Water Vapor Concentration (mol/mol) · CH 0") &&
-                hasTitle(view, "Column Water Vapor Concentration (Remote) (mol/mol) · CH 1") &&
-                hasTitle(view, "In-situ Water Vapor Profile · CH 0") && hasTitle(view, "Column Water Vapor Profile (Remote) · CH 1"),
+        require(hasTitle(view, "CH0 · 1368 nm in-situ · DAC0 / ADC0 / DLIA0") && hasTitle(view, "CH1 · 816 nm remote · DAC1 / ADC1 / DLIA1") &&
+                hasTitle(view, "In-situ Water Vapor Concentration (mol/mol) · CH0 · 1368 nm in-situ") &&
+                hasTitle(view, "Column Water Vapor Concentration (Remote) (mol/mol) · CH1 · 816 nm remote") &&
+                hasTitle(view, "In-situ Water Vapor Profile · CH0 · 1368 nm in-situ") && hasTitle(view, "Column Water Vapor Profile (Remote) · CH1 · 816 nm remote"),
                 "both views identify channel assignments and the calibration unit in English");
         for (int ch : {0, 1}) {
             const auto reading = label(view, ch);
@@ -762,8 +763,8 @@ static void testLiveWaterCards()
         require(reading.contains("Invalid sample") && reading.contains("0.000123 mol/mol") && !reading.contains("nan", Qt::CaseInsensitive),
                 "invalid samples identify the last valid value without printing NaN");
     }
-    auto *homeIntegral = panel.findChild<QCheckBox *>("integratedColumn100m");
-    auto *pageIntegral = page->findChild<QCheckBox *>("integratedColumn100m");
+    auto *homeIntegral = panel.findChild<QCheckBox *>("legacyIntegratedColumn");
+    auto *pageIntegral = page->findChild<QCheckBox *>("legacyIntegratedColumn");
     require(homeIntegral && pageIntegral && homeIntegral != pageIntegral && !homeIntegral->isChecked(),
             "the 100 m cell conversion is opt-in for this calibration");
     pageIntegral->click();
@@ -784,17 +785,25 @@ static void testLiveWaterCards()
     require(label(page, 0).contains("Waiting") && label(page, 1).contains("Waiting"), "clear resets both latest readings");
     panel.appendWaterSample(0, "next", time + 3000, 0.5, 40.0);
     panel.setWaterCalibration("other", "other.vcal", "ppmv", false, {});
-    require(label(&panel, 0).contains("Waiting") && hasTitle(page, "In-situ Water Vapor Concentration (ppmv) · CH 0"),
+    require(label(&panel, 0).contains("Waiting") && hasTitle(page, "In-situ Water Vapor Concentration (ppmv) · CH0 · 1368 nm in-situ"),
             "switching files drops the prior concentration and shows the selected file unit");
     require(!homeIntegral->isChecked() && homeIntegral->isEnabled(), "new calibration resets the path assumption");
     homeIntegral->click();
     panel.appendWaterSample(1, "ppmv", time + 4000, 1000, missing);
     require(label(page, 1).contains("100000.00 ppmv·m"), "1000 ppmv in a 100 m cell gives 100000 ppmv·m without lidar");
+    auto *path = page->findChild<QDoubleSpinBox *>("legacyDisplayCellPathM");
+    require(path, "legacy path is editable");
+    path->setValue(37.5);
+    require(label(&panel, 1).contains("37500.00 ppmv·m") &&
+            panel.findChild<QDoubleSpinBox *>("legacyDisplayCellPathM")->value() == 37.5, "both views use the entered effective path");
     panel.setWaterCalibration("native", "native.vcal", QStringLiteral("ppmv·m"), false, {});
     panel.appendWaterSample(1, "column", time + 5000, 100000, missing);
     panel.appendWaterSample(0, "in-situ", time + 5000, 1000, missing);
     require(pageIntegral->isHidden() && !pageIntegral->isChecked() && label(page, 1).contains("100000.00 ppmv·m") &&
-            label(&panel, 0).contains("1000.00 ppmv"), "native column is shown once, independent of the in-situ unit");
+            label(&panel, 0).contains("1000.00 ppmv·m"), "native column is shown once, independent of the in-situ unit");
+    panel.setWaterCalibration("mixed", "mixed.vcal", QStringLiteral("ppmv·m"), false, {}, "ppmv");
+    panel.appendWaterSample(0, "legacy in-situ", time + 6000, 1000, missing);
+    require(label(page, 0).contains("1000.00 ppmv") && !label(page, 0).contains("ppmv·m"), "legacy in-situ retains its recorded unit");
     panel.setWaterCalibration("mass", "mass.vcal", "mg/m3", false, {});
     require(!pageIntegral->isChecked() && !pageIntegral->isEnabled(), "mass concentration cannot use the mole fraction scale");
     panel.setWaterCalibration({}, {}, {}, false, {});

@@ -1,4 +1,5 @@
 #include "FpgaDeviceController.h"
+#include "shared/WaterCalibrationUnits.h"
 #include "FpgaHarmonics.h"
 #include "FpgaUsbSimulator.h"
 #include "FpgaVirtualTcpTransport.h"
@@ -950,7 +951,7 @@ void FpgaDeviceController::applyConfiguration(const FpgaControlConfig& config, c
         const auto& d=config.dlia[ch]; const auto& f=config.frontend[ch];
         if ((dlia && (!d.referenceMilliHz || d.mode>7 || !(d.mode&2) || d.fragmentPoints<1 || d.fragmentPoints>256))
             || (acquisition && (!std::isfinite(f.voltsPerCode) || f.voltsPerCode<=0 || (f.polarity!=1 && f.polarity!=-1)))) {
-            fail(QStringLiteral("通道 %1 的波形、DAC、解调或前端标定参数不合法。").arg(ch)); return;
+            fail(QStringLiteral("%1 的波形、DAC、解调或前端标定参数不合法。").arg(VaporView::WaterCalibrationUnits::opticalChannel(ch))); return;
         }
     }
     if(acquisition && (config.adcCnvTicks<2 || config.adcCnvTicks>20 || config.adcBusyTimeoutTicks<40 || config.adcBusyTimeoutTicks>1000000)) {
@@ -1021,7 +1022,7 @@ bool FpgaDeviceController::validateWms(const FpgaControlConfig& config)
             || !dac.spiClockHz || dac.spiClockHz > 20000000
             || (dac.deviceCtrl > 0x3ff || dac.clearCode > 0xfffff
                 || dac.minCode > dac.maxCode || dac.maxCode > 0xfffff)) {
-            fail(QStringLiteral("通道 %1 的波形或 DAC 参数不合法。").arg(ch + 1), true, true);
+            fail(QStringLiteral("%1 的波形或 DAC 参数不合法。").arg(VaporView::WaterCalibrationUnits::opticalChannel(ch)), true, true);
             return false;
         }
     }

@@ -747,7 +747,7 @@ void checkLiveReadings(VaporView::Map3D::Map3DWindow& window)
     auto* channel = window.findChild<QComboBox*>(QStringLiteral("map3DProfileChannel"));
     require(channel && channel->count() == 2, "both accumulated profile channels are selectable");
     channel->setCurrentIndex(1);
-    require(plot->accessibleDescription().startsWith(QStringLiteral("816 nm")) && snapshots == 1,
+    require(plot->accessibleDescription().startsWith(QStringLiteral("CH1 · 816 nm 遥测")) && snapshots == 1,
             "switching to the empty second channel reuses the cached profile");
     channel->setCurrentIndex(0);
     require(QTest::qWaitFor([&] { return revisionReads >= 2; }, 1500) && snapshots == 1,

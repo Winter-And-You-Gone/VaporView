@@ -23,7 +23,7 @@ struct LiveWaterChannelReading
 struct LiveWaterSnapshot
 {
     bool connected = false, calibrationSelected = false, calibrationValid = false;
-    QString calibrationSha256, calibrationName, unit, warning;
+    QString calibrationSha256, calibrationName, unit, inSituUnit, warning;
     LiveWaterChannelReading inSitu1368; // DLIA 0 (0x30)
     LiveWaterChannelReading column816;  // DLIA 1 (0x31)
 };
@@ -61,7 +61,7 @@ public:
     void setExternalSessionOpen(bool open);
     void setEnvironment(const Environment&, const QString& alignment);
     void noteSensor(const QString& source, const QJsonObject& reading);
-    void createProject(const QString& name, const QString& unit);
+    void createProject(const QString& name, const QString& unit, double cellPathM = 0);
     void addStage(double concentration, quint64 durationMs = 600000, const QString& note = {});
     void editStage(int index, double concentration, quint64 durationMs, const QString& note);
     void moveStage(int index, int delta);

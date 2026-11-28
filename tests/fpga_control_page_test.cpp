@@ -641,14 +641,14 @@ int main(int argc,char **argv) {
         dacPage.setConnectionState(true,false);
         auto *captureStatus = dacPage.findChild<QLabel*>("fpgaCaptureStatus");
         dacPage.setHardwareValues({{4,1},{0x3004,1},{0x3008,0x1b},{0x3104,0},{0x3108,0x12}});
-        require(captureStatus->text().contains("DAC1: on and ready") && captureStatus->text().contains("DAC2: off"),
+        require(captureStatus->text().contains("DAC0 (1368 nm in-situ): on and ready") && captureStatus->text().contains("DAC1 (816 nm remote): off"),
                 "capture status reports each DAC from its hardware readback");
         dacPage.setHardwareValues({{4,0},{0x3004,1},{0x3008,0x13},{0x3104,1},{0x3108,0x93}});
-        require(captureStatus->text().contains("DAC1: on, not ready") && captureStatus->text().contains("DAC2: fault"),
+        require(captureStatus->text().contains("DAC0 (1368 nm in-situ): on, not ready") && captureStatus->text().contains("DAC1 (816 nm remote): fault"),
                 "capture status distinguishes global disable and DAC fault");
         dacPage.setTransportConnected(false);
         dacPage.setConnectionState(true,false);
-        require(captureStatus->text().contains("DAC1: awaiting readback"), "reconnection needs fresh DAC state");
+        require(captureStatus->text().contains("DAC0 (1368 nm in-situ): awaiting readback"), "reconnection needs fresh DAC state");
     }
     auto volts=page.configuration();volts.frontend[0].calibrated=true;volts.frontend[0].voltsPerCode=0.001;page.setConfiguration(volts);
     VaporView::FpgaWave::CompletedStream adc;adc.source=0x20;adc.message=0x1000;adc.bytesPerPoint=4;adc.totalPoints=3;adc.rate=1000000;adc.complete=true;

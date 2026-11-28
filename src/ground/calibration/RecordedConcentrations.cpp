@@ -70,7 +70,7 @@ RecordedConcentrations readRecordedConcentrations(const QString& filename)
 bool attachRecordedConcentrationsToSamples(
     const QString& sessionDir, const std::vector<quint64>& sampleRecordTimestampsUs,
     std::vector<VaporView::Geo::TrajectoryRenderSample>& samples, QString& waterUnit,
-    QString& warning, quint64 maxDeltaUs, std::uint32_t calibrationEpoch)
+    QString& warning, quint64 maxDeltaUs, std::uint32_t calibrationEpoch, QString *inSituUnit)
 {
     const QString path = QDir(sessionDir).filePath(QStringLiteral("calibration_concentrations.jsonl"));
     if (!QFileInfo::exists(path)) return false;
@@ -123,7 +123,11 @@ bool attachRecordedConcentrationsToSamples(
             matched = true;
         }
     }
-    if (matched) waterUnit = recorded.snapshot["runtime"].toObject()["channels"].toObject()["816"].toObject()["unit"].toString();
+    if (matched) {
+        const auto channels = recorded.snapshot["runtime"].toObject()["channels"].toObject();
+        waterUnit = channels["816"].toObject()["unit"].toString();
+        if (inSituUnit) *inSituUnit = channels["1368"].toObject()["unit"].toString();
+    }
     return matched;
 }
 

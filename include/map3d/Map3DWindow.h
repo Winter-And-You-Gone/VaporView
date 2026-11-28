@@ -135,7 +135,7 @@ private:
     void setDisplayRefreshStatus(const QString& status);
     void markDisplaySettingsApplied();
     std::optional<std::uint32_t> currentHeatEpoch() const;
-    QString currentWaterUnit() const;
+    QString currentWaterUnit(bool inSitu = false) const;
     void updateHeatLegend();
     void flyToAircraft();
     void flyToTrack();
@@ -180,7 +180,7 @@ private:
     QToolButton* side_panel_toggle_ = nullptr;
     QLabel* main_legend_label_ = nullptr;
     Map3DLiveTelemetrySnapshot live_snapshot_;
-    QString session_water_unit_;
+    QString session_water_unit_, session_in_situ_unit_;
     QWidget* render_host_ = nullptr;
     QWidget* headless_view_ = nullptr;
     QLabel* render_placeholder_label_ = nullptr;

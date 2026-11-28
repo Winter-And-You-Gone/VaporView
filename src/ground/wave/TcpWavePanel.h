@@ -3,6 +3,7 @@
 
 #include "LogService.h"
 #include "TcpWaveEncoding.h"
+#include "shared/WaterCalibrationUnits.h"
 #include "TelemetryTypes.h"
 
 #include <QByteArray>
@@ -25,6 +26,7 @@ class QPushButton;
 class QGroupBox;
 class QSpinBox;
 class QCheckBox;
+class QDoubleSpinBox;
 class QTcpSocket;
 class QTimer;
 class QToolButton;
@@ -66,7 +68,7 @@ public:
                          const QStringList &components, const QString &detail, quint32 totalPoints, bool preview = false);
     void setFpgaSecondHarmonicPeak(quint16 source, quint32 cycleId, quint64 timestamp, double peak, bool preview);
     void setWaterCalibrationFiles(const QStringList &files, const QString &selectedPath = {});
-    void setWaterCalibration(const QString &key, const QString &name, const QString &unit, bool locked, const QString &detail);
+    void setWaterCalibration(const QString &key, const QString &name, const QString &unit, bool locked, const QString &detail, const QString &inSituUnit = {});
     void clearWaterSamples(); // Concentration time series only.
     void clearWaterProfiles();
     void appendWaterSample(int channel, const QString &id, qint64 timeMs, double value, double heightM);
@@ -283,6 +285,7 @@ private:
         QLabel *label = nullptr;
         VaporView::SingleLevelPopupComboBox *combo = nullptr;
         QCheckBox *integratedColumn = nullptr;
+        QDoubleSpinBox *cellPath = nullptr;
         QPushButton *detailedSettings = nullptr;
     };
     struct WaveformPage;
@@ -298,7 +301,8 @@ private:
     QString water_calibration_selected_path_;
     bool water_calibration_locked_ = false;
     bool show_integrated_column_ = false;
-    QString water_calibration_key_, water_calibration_name_, water_unit_, water_calibration_detail_;
+    double legacy_cell_path_m_ = VaporView::WaterCalibrationUnits::defaultCellPathM;
+    QString water_calibration_key_, water_calibration_name_, water_unit_, in_situ_unit_, water_calibration_detail_;
     struct WaterSample {
         QString id;
         qint64 timeMs;

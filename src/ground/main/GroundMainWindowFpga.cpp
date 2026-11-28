@@ -274,8 +274,8 @@ void MainWindow::syncFpgaDeviceConfigUi()
         auto *label=state_->device_config_.tcp_wave_transport_hint_lbl;
         label->setText((state_->is_english_?QStringLiteral("Sampling: %1 Hz"):QStringLiteral("采样：%1 Hz")).arg(rate(0x4014)));
         label->setToolTip((state_->is_english_
-            ? QStringLiteral("ADC0/1 share this sampling rate. DLIA0: %1 Hz; DLIA1: %2 Hz. Edit sampling and demodulation rates on the FPGA parameter page. RAW upload and received waveform frame rates are separate.")
-            : QStringLiteral("ADC0/1 共用此采样率。DLIA0：%1 Hz；DLIA1：%2 Hz。采样率与解调输出率在 FPGA 参数页修改；RAW 上传和收到的波形帧频另计。")).arg(rate(0x504c),rate(0x514c)));
+            ? QStringLiteral("ADC0/1 share this sampling rate. DLIA0 (1368 nm in-situ): %1 Hz; DLIA1 (816 nm remote): %2 Hz. Edit sampling and demodulation rates on the FPGA parameter page. RAW upload and received waveform frame rates are separate.")
+            : QStringLiteral("ADC0/1 共用此采样率。DLIA0（1368 nm 原位）%1 Hz，DLIA1（816 nm 遥测）%2 Hz。采样率与解调输出率在 FPGA 参数页修改；RAW 上传和收到的波形帧频另计。")).arg(rate(0x504c),rate(0x514c)));
     }
     if (!relay) {
         for (auto *check : {state_->device_config_.epsilon_enabled_check, state_->device_config_.ptb_enabled_check,

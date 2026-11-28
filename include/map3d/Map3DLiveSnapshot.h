@@ -50,7 +50,7 @@ struct Map3DLiveTelemetrySnapshot {
     bool calibrationValid = false;
     QString calibrationName;
     QString calibrationSha256;
-    QString waterUnit;
+    QString waterUnit, inSituUnit;
     std::uint32_t calibrationEpoch = 0;
     QString calibrationWarning;
 
@@ -101,7 +101,7 @@ struct Map3DWaterProfileSnapshot {
     };
 
     bool calibrationSelected = false;
-    QString unit;
+    QString unit, inSituUnit;
     QString calibrationName;
     std::array<Channel, 2> channels; // 0 = 1368 nm in-situ, 1 = 816 nm remote column
 };

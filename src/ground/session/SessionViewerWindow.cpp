@@ -900,6 +900,8 @@ void SessionViewerWindow::updateTexts()
         ppk_panel_->setEnglish(is_english_);
     updatePpkSummary();
     waveform_page_->setEnglish(is_english_);
+    for (int i = 0; i < fpga_wave_choice_->count(); ++i)
+        fpga_wave_choice_->setItemText(i, waveform_catalog_.fpgaChoices.at(i).displayLabel(is_english_));
     device_data_page_->setEnglish(is_english_);
     updateWaveformActionTexts();
 
@@ -1641,7 +1643,7 @@ bool SessionViewerWindow::loadWaveformSegments()
     session_load_warning_ = result.warning;
     waveform_catalog_ = std::move(result.catalog);
     {const QSignalBlocker block(fpga_wave_choice_);fpga_wave_choice_->clear();
-        for(const auto& choice:waveform_catalog_.fpgaChoices)fpga_wave_choice_->addItem(choice.label);
+        for(const auto& choice:waveform_catalog_.fpgaChoices)fpga_wave_choice_->addItem(choice.displayLabel(is_english_));
         fpga_wave_choice_->setVisible(!waveform_catalog_.fpgaChoices.isEmpty());}
     total_waveform_frames_ = waveform_catalog_.frameCount;
     points_per_frame_ = waveform_catalog_.pointsPerFrame;
@@ -1826,7 +1828,7 @@ void SessionViewerWindow::updateSummaryLabels()
 {
     if(waveform_catalog_.fpgaSource) {
         const auto index=fpga_wave_choice_->currentIndex();
-        if(index>=0 && index<waveform_catalog_.fpgaChoices.size())waveform_page_->setTitle(waveform_catalog_.fpgaChoices[index].label);
+        if(index>=0 && index<waveform_catalog_.fpgaChoices.size())waveform_page_->setTitle(fpga_wave_choice_->currentText());
     } else {
         waveform_page_->setTitle(is_english_?QStringLiteral("Normalized Second Harmonic"):QStringLiteral("归一化二次谐波"));
     }

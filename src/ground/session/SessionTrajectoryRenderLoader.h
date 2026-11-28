@@ -22,7 +22,7 @@ struct SessionTrajectoryRenderLoadResult
     std::vector<VaporView::Geo::TrajectoryRenderSample> samples;
     std::vector<qsizetype> sourceCsvRows;
     std::vector<quint64> sampleRecordTimestampsUs;
-    QString waterConcentrationUnit;
+    QString waterConcentrationUnit, inSituUnit;
 };
 
 class SessionTrajectoryRenderLoader final
