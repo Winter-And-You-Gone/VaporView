@@ -707,7 +707,7 @@ FpgaControlPage::FpgaControlPage(QWidget *parent, QVBoxLayout *motionLayout, QVB
     action(ai8buttons,0,0,"启用","Enable","",[this]{emit sensorEnableRequested(0x46,true);});
     action(ai8buttons,0,1,"停用","Disable","",[this]{emit sensorEnableRequested(0x46,false);});
     action(ai8buttons,1,0,"应用 AI8 参数","Apply AI8 settings","fpgaApplyAi8",[this]{emit applyRequested(configuration(),"ai8");});
-    auto *tempGrid=new QGridLayout;ai8controls->addLayout(tempGrid);auto *temperature=new QDoubleSpinBox(ai8config);temperature->setRange(-999.0,2147.4);temperature->setDecimals(1);temperature->setSingleStep(0.1);temperature->setSuffix(" °C");tempGrid->addWidget(temperature,0,0,1,2);
+    auto *tempGrid=new QGridLayout;ai8controls->addLayout(tempGrid);auto *temperature=new QDoubleSpinBox(ai8config);temperature->setObjectName("fpgaAi8Temperature");temperature->setRange(-999.0,2147.4);temperature->setDecimals(1);temperature->setSingleStep(0.1);temperature->setSuffix(" °C");tempGrid->addWidget(temperature,0,0,1,2);
     field(ai8grid,0,"仪表地址","Instrument address","fpgaAi8Address",0x6614,1,80,0,[](const auto &c){return c.ai8.slaveAddress;},[](auto &c,double v){c.ai8.slaveAddress=quint32(v);});
     field(ai8grid,1,"仪表通道","Instrument channel","fpgaAi8Channel",0x661c,1,8,0,[](const auto &c){return c.ai8.channel;},[](auto &c,double v){c.ai8.channel=quint32(v);});
     field(ai8grid,2,"轮询间隔 / ms","Polling interval / ms","fpgaAi8Interval",0x662c,1,3600000,0,[](const auto &c){return c.ai8.pollIntervalMs;},[](auto &c,double v){c.ai8.pollIntervalMs=quint32(v);});
@@ -863,6 +863,68 @@ FpgaControlPage::FpgaControlPage(QWidget *parent, QVBoxLayout *motionLayout, QVB
         {0x103c,"当前 GNSS 标签高位","Actual GNSS tag high"},{0x1040,"串口 GNSS 标签有效（非 UTC 锚点）","Serial GNSS tag valid (not a UTC anchor)"},
         {0x1048,"PPS 实测 tick/s","Measured PPS ticks/s"},{0x104c,"PPS 序号","PPS sequence"},{0x1060,"原子校准状态","Atomic calibration status"},
         {0x1064,"不合格 PPS 间隔累计数","Rejected PPS interval count"}});
+    // Snapshot only named form editors in this page, including collapsed parameter groups.
+    auto addDefaults = [this](QVBoxLayout *layout, const QString &pageName) {
+        auto *page = layout->parentWidget();
+        QList<QPair<QWidget *, QByteArray>> editors;
+        for (auto *widget : page->findChildren<QWidget *>()) {
+            if (!widget->objectName().startsWith("fpga")) continue;
+            if (qobject_cast<QDoubleSpinBox *>(widget)) editors.append({widget, "value"});
+            else if (qobject_cast<QCheckBox *>(widget)) editors.append({widget, "checked"});
+            else if (qobject_cast<QComboBox *>(widget)) editors.append({widget, "currentIndex"});
+        }
+        auto *actions = new QHBoxLayout;
+        auto *save = new QPushButton(page);
+        auto *restore = new QPushButton(page);
+        save->setObjectName("fpgaSaveDefaults" + pageName);
+        restore->setObjectName("fpgaRestoreDefaults" + pageName);
+        label(save, QStringLiteral("保存为默认参数"), QStringLiteral("Save as defaults"));
+        label(restore, QStringLiteral("恢复已存默认参数"), QStringLiteral("Restore saved defaults"));
+        actions->addWidget(save);
+        actions->addWidget(restore);
+        actions->addStretch();
+        layout->insertLayout(0, actions);
+        const QString key = "Fpga/pageDefaults/" + pageName;
+        restore->setEnabled(VaporView::applicationConfigSettings().contains(key));
+        connect(save, &QPushButton::clicked, this, [=] {
+            QVariantMap values;
+            for (const auto &[widget, property] : editors)
+                values.insert(widget->objectName(), widget->property(property));
+            if (pageName == "Wms") {
+                // The three voltage editors display fewer digits than the FPGA codes.
+                const auto config = configuration();
+                for (int i = 0; i < 2; ++i) {
+                    const auto &w = config.wms[i];
+                    values.insert(QString("codes%1").arg(i), QVariantList{w.scanAmplitude, w.sineAmplitude, w.bias});
+                }
+            }
+            auto settings = VaporView::applicationConfigSettings();
+            VaporView::setPersistentSetting(settings, key, values);
+            restore->setEnabled(settings.contains(key));
+        });
+        connect(restore, &QPushButton::clicked, this, [=] {
+            const auto values = VaporView::applicationConfigSettings().value(key).toMap();
+            if (values.isEmpty()) return;
+            // Let editor bindings update the draft, then publish the complete change once.
+            QSignalBlocker block(this);
+            if (pageName == "Wms") {
+                for (int i = 0; i < 2; ++i) {
+                    const auto codes = values.value(QString("codes%1").arg(i)).toList();
+                    if (codes.size() != 3) continue;
+                    auto &w = config_.wms[i];
+                    w.scanAmplitude = codes[0].toInt();
+                    w.sineAmplitude = codes[1].toInt();
+                    w.bias = codes[2].toInt();
+                }
+            }
+            for (const auto &[widget, property] : editors) {
+                const auto it = values.constFind(widget->objectName());
+                if (it != values.cend()) widget->setProperty(property, it.value());
+            }
+            block.unblock();
+            emit configurationChanged(configuration());
+        });
+    };
     auto addMotorCard = [&](QVBoxLayout *layout, bool topLevel) {
         QHBoxLayout *titleRow = nullptr;
         auto *body = card(layout->parentWidget(), layout, QStringLiteral("步进电机"), QStringLiteral("Stepper motor"),
@@ -1018,6 +1080,7 @@ FpgaControlPage::FpgaControlPage(QWidget *parent, QVBoxLayout *motionLayout, QVB
                 {0x6724,"输出脉冲软件位置（非机械位置）","Software pulse position (not mechanical position)"},{0x6728,"剩余脉冲","Remaining pulses"},{0x6730,"固定极性 4（EN 高为禁用）","Fixed polarity 4 (EN high disables)"},
                 {0x6738,"真实心跳累计数","Real heartbeat count"},{0x673c,"DM422 核心状态","DM422 core status"},{0x6744,"失联超时 / ms","Heartbeat timeout / ms"}});
         }
+        if (motionLayout) addDefaults(bodyLayout, "Motion");
     };
     addMotorCard(motionLayout ? motionLayout : advancedLayout, !motionLayout);
     auto *lc=card(advanced,advancedLayout,QStringLiteral("LC 双路 UART 状态"),QStringLiteral("LC UART status"),QStringLiteral("cable"));auto *lcGrid=new QGridLayout(lc);
@@ -1041,7 +1104,7 @@ FpgaControlPage::FpgaControlPage(QWidget *parent, QVBoxLayout *motionLayout, QVB
     auto *recordingTab=tab(QStringLiteral("记录与诊断"),QStringLiteral("Recording & diagnostics")); auto *recordingLayout=new QVBoxLayout(recordingTab);
     auto *recordingCards=new QHBoxLayout;recordingCards->setObjectName("fpgaRecordingCards");recordingCards->setSpacing(12);recordingLayout->addLayout(recordingCards);
     auto *recording=card(recordingTab,recordingCards,QStringLiteral("采集记录"),QStringLiteral("Acquisition recording"),QStringLiteral("pencil")); auto *rl=new QVBoxLayout(recording);
-    recordSensors_=new FpgaCheckBox(recording); label(recordSensors_,QStringLiteral("记录传感器"),QStringLiteral("Record sensors"));
+    recordSensors_=new FpgaCheckBox(recording); recordSensors_->setObjectName("fpgaRecordSensors"); label(recordSensors_,QStringLiteral("记录传感器"),QStringLiteral("Record sensors"));
     recordDlia_=new FpgaCheckBox(recording); recordDlia_->setObjectName("fpgaRecordHarmonics");
     label(recordDlia_,QStringLiteral("保存 H1/H2（必选）"),QStringLiteral("Save H1/H2 (required)"));
     recordDlia_->setChecked(true); recordDlia_->setEnabled(false);
@@ -1063,6 +1126,13 @@ FpgaControlPage::FpgaControlPage(QWidget *parent, QVBoxLayout *motionLayout, QVB
     auto *managementScroll=new QScrollArea(diagnosticCard);managementScroll->setObjectName("fpgaManagementScroll");managementScroll->setWidgetResizable(true);managementScroll->setFrameShape(QFrame::NoFrame);
     managementStatus_=new QLabel(managementScroll);managementStatus_->setObjectName("fpgaManagementState");managementStatus_->setWordWrap(true);managementStatus_->setAlignment(Qt::AlignLeft|Qt::AlignTop);managementScroll->setWidget(managementStatus_);diagnosticLayout->addWidget(managementScroll);
     diagnostics_=new QPlainTextEdit(diagnosticCard); diagnostics_->setObjectName("fpgaDiagnostics"); diagnostics_->setReadOnly(true); diagnostics_->setMaximumBlockCount(2000); diagnostics_->setMinimumHeight(180); diagnosticLayout->addWidget(diagnostics_,1);
+    addDefaults(waveLayout, "Sampling");
+    addDefaults(commonLayout, "Common");
+    addDefaults(wmsLayout, "Wms");
+    addDefaults(dliaLayout, "Dlia");
+    addDefaults(sensorLayout, "Sensors");
+    addDefaults(advancedLayout, "Advanced");
+    addDefaults(recordingLayout, "Recording");
     recordingCards->setStretch(0,1);recordingCards->setStretch(1,1);recordingLayout->addStretch();
     hint->setProperty("fpgaSecondaryText",true); waveHint->setProperty("fpgaSecondaryText",true); ai8hint->setProperty("fpgaSecondaryText",true);
     status_->setProperty("fpgaSecondaryText",true); recordStatus_->setProperty("fpgaSecondaryText",true);
