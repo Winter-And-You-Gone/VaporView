@@ -1622,7 +1622,7 @@ void FpgaControlPage::updateWaveform(const VaporView::FpgaWave::CompletedStream 
         for (int i = 0; i < components.size(); ++i) samples.append(activePlots[i]->samples);
         if (!adc) {
             samples.append(normalizedH2);
-            components.append(QStringLiteral("H2/max(H1)"));
+            components.append(QStringLiteral("H2/mean(H1)"));
         }
         emit waveformDisplayUpdated(s.source, samples, components, l->text(), s.totalPoints, s.preview, plot->sampleStride);
         if (!adc && !rerendering_)
@@ -1651,7 +1651,7 @@ void FpgaControlPage::updateWaveform(const VaporView::FpgaWave::CompletedStream 
         else waveTimes_[s.source] = measurementClock_.elapsed();
     }
     for(auto *p:activePlots)p->samples.clear();const int stride=qMax(1,int(displayPoints)/1000);const int components=adc?1:int(s.bytesPerPoint/4);
-    double referenceH1 = 0;
+    VaporView::FpgaWave::HarmonicReferenceMean referenceH1;
     for(int point=0;point<int(displayPoints);++point){const int offset=point*components*4;if(offset+components*4>s.pointBytes.size())break;
         const double value=adc?double(rawSample(s,point)):double(qFromLittleEndian<qint32>(reinterpret_cast<const uchar*>(s.pointBytes.constData()+offset+component*4)));
         if (!adc) {
@@ -1659,7 +1659,7 @@ void FpgaControlPage::updateWaveform(const VaporView::FpgaWave::CompletedStream 
             const double h1 = s.format == 1 ? std::hypot(read(0), read(1)) : read(component);
             const double h2 = s.format == 1 ? std::hypot(read(2), read(3)) : read(component+1);
             maxH2 = std::isfinite(maxH2) ? qMax(maxH2, h2) : h2;
-            referenceH1 = std::max(referenceH1, h1);
+            referenceH1.add(h1);
             if (point % stride == 0) normalizedH2.append(h2);
         }
         if(point%stride==0) {
@@ -1687,8 +1687,8 @@ void FpgaControlPage::updateWaveform(const VaporView::FpgaWave::CompletedStream 
     bool heldSweep = false;
     if (!adc) {
         for (double &sample : normalizedH2)
-            sample = VaporView::FpgaWave::normalizedSecondHarmonic(referenceH1, sample);
-        maxNormalizedH2 = VaporView::FpgaWave::normalizedSecondHarmonic(referenceH1, maxH2);
+            sample = VaporView::FpgaWave::normalizedSecondHarmonic(referenceH1.value(), sample);
+        maxNormalizedH2 = VaporView::FpgaWave::normalizedSecondHarmonic(referenceH1.value(), maxH2);
     }
     const bool trigger = waveformTrigger_->isChecked() && !adc && s.format != 1 && !s.preview && second->samples.size() > 2;
     if (trigger) {

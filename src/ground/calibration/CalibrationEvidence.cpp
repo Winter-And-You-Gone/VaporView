@@ -167,11 +167,7 @@ void CalibrationService::replayWaves(const QString& directory, int first, int en
                         if (end && !(feature.quality & 28)) {
                             if (quint32(end) > stream.totalPoints)
                                 return QStringLiteral("取峰窗口超出周期点数");
-                            stream.dliaPoints = stream.dliaPoints.mid(first, end - first);
-                            stream.totalPoints = end - first;
-                            feature = FpgaWave::normalizedCycleFeature(stream);
-                            if (feature.peakIndex >= 0)
-                                feature.peakIndex += first;
+                            feature = FpgaWave::normalizedCycleFeature(stream, first, end);
                         }
                         f.peak = feature.peak;
                         f.peakIndex = feature.peakIndex;

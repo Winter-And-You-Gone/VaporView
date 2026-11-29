@@ -227,7 +227,7 @@ QString rawDatFormatDocumentText()
         "  sample_type=1 int32 preserves FPGA H1/H2; sample_type=2 float64 stores hypot magnitudes for IQ-only input.\n"
         "  Invalid cycles store zero pairs plus quality flags; missing samples are not filled with zeros.\n"
         "  FPGA tick is a uint64 100 MHz local counter, not UTC; the outer host timestamp remains epoch microseconds.\n"
-        "  waveform_features.csv records full-cycle pointwise H2/H1 statistics, quality, channel, cycle, segment and waveform sequence.\n"
+        "  waveform_features.csv records full-cycle H2/mean(H1) statistics, quality, channel, cycle, segment and waveform sequence.\n"
         "  Normalized waveforms are calculated on demand, never stored separately. Configuration/segment snapshots use event_log.csv.\n"
         "- Legacy source=8 raw/fpga_vlp1.dat remains readable, but new sessions do not write USB/VLP1 archives.\n\n"
         "- laser_temperature_controller payloads are complete verified Modbus RTU response frames; record_type is the starting register address.\n"

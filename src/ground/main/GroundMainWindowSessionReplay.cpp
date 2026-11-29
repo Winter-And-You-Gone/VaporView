@@ -117,13 +117,14 @@ void showWave(TcpWavePanel& panel, const Sample& s)
         if (!VaporView::Session::parseHarmonicLayout(s.bytes, s.bytes.size(), layout)) return;
         QVector<double> h1, h2;
         if (!VaporView::Session::harmonicSamplePairs(s.bytes, h1, h2) || h1.isEmpty()) return;
-        const double reference = *std::max_element(h1.cbegin(), h1.cend());
+        VaporView::FpgaWave::HarmonicReferenceMean reference;
+        for (double value : h1) reference.add(value);
         QVector<double> normalized;
         normalized.reserve(h2.size());
         for (double sample : h2)
-            normalized.append(VaporView::FpgaWave::normalizedSecondHarmonic(reference, sample));
+            normalized.append(VaporView::FpgaWave::normalizedSecondHarmonic(reference.value(), sample));
         panel.setFpgaMode(true);
-        panel.setFpgaWaveform(layout.channel, {h1, h2, normalized}, {"H1", "H2", "H2/max(H1)"},
+        panel.setFpgaWaveform(layout.channel, {h1, h2, normalized}, {"H1", "H2", "H2/mean(H1)"},
                               "Session", layout.originalPoints, layout.quality & VaporView::Session::IncompleteCycle);
         return;
     }

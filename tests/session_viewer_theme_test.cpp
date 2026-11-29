@@ -1158,7 +1158,7 @@ void testFpgaWaveformSelector()
     require(viewer.openSessionPath(directory),"viewer opens FPGA waveform archive");
     auto *choice=viewer.findChild<QComboBox*>("sessionFpgaWaveformChoice");
     require(choice && processEventsUntil(10000,[&]{return choice->count()==8 && choice->isVisible();}),"both ADC lanes, raw harmonics and normalized H2 of each DLIA lane are visible choices");
-    require(choice->currentText().contains("H2/H1"),"FPGA viewer opens the normalized waveform by default");
+    require(choice->currentText().contains("H2/mean(H1)"),"FPGA viewer opens the normalized waveform by default");
     for(int i=0;i<choice->count();++i){choice->setCurrentIndex(i);processEventsFor(30);require(choice->currentIndex()==i,"FPGA waveform selection completes without losing its catalog");}
     Ground::Session::GroundRecordingService native;
     require(native.start(options),"unified harmonic viewer fixture starts");
@@ -1170,7 +1170,7 @@ void testFpgaWaveformSelector()
         require(native.recordFpgaHarmonics(Ground::Session::GroundRecordingService::currentTimestampUs(),wave),"native H1/H2 fixture records");
     }
     require(!native.stop().writeFailed && viewer.openSessionPath(nativeDirectory),"viewer opens unified harmonic session");
-    require(processEventsUntil(10000,[&]{return choice->count()==6 && choice->currentText().contains("H2/H1");}),"new records expose two lanes with H1 H2 and on-demand normalized choices");
+    require(processEventsUntil(10000,[&]{return choice->count()==6 && choice->currentText().contains("H2/mean(H1)");}),"new records expose two lanes with H1 H2 and on-demand normalized choices");
 
     viewer.close();processEventsFor(100);
 }

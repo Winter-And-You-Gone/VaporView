@@ -1516,7 +1516,7 @@ MainWindow::RemoteTelemetrySummarySections MainWindow::remoteTelemetrySummarySec
         const QStringList explanations = {QStringLiteral("地面端每秒收到的基础遥测消息数，包含导航、环境等设备信息。它不是各传感器的采样频率。"),
             QStringLiteral("地面端每秒收到的天空端状态消息数，用于更新设备连接、记录及系统状态。它不表示波形采集频率。"),
             QStringLiteral("FPGA 输出的 H1/H2 波形预览。为节省远程带宽，预览可抽稀；此处显示地面端每秒收到的完整预览数，不是 ADC 采样率，也不代表传输了全部原始点。"),
-            QStringLiteral("由同周期 H1/H2 计算得到的归一化二次谐波形状，通常为 H2/H1；仅 IQ 格式使用幅值比。显示每秒有效预览更新次数，横轴为周期内采样位置，不是逐周期峰值趋势。"),
+            QStringLiteral("由同周期 H1/H2 计算得到的归一化二次谐波形状，为 H2/mean(H1)；仅 IQ 格式使用幅值比。显示每秒有效预览更新次数，横轴为周期内采样位置，不是逐周期峰值趋势。"),
             QStringLiteral("地面端每秒收到的 FPGA 周期特征消息数。归一化二次谐波峰值应由完整周期计算后传输，用于绘制随时间变化的“峰值波形”；不能从抽稀预览重新求峰值代替。其它特征仅按实际支持内容提供。"),
             QStringLiteral("天空端每秒实际收到的完整有效 FPGA 波形周期数。它不同于预览接收频率、特征消息接收频率和 ADC 点采样率；不能用配置目标频率或地面接收包数代替。")};
         for (int i = 0; i < 6; ++i) {

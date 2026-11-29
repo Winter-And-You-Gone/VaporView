@@ -63,10 +63,10 @@ bool decode(HarmonicPeakFeature& r, QString *error)
         (peakOk && (!maximumOk || !std::isfinite(maximum) || maximum != r.peak))) {
         *error = QStringLiteral("特征峰值或位置字段不一致（第 %1 行）").arg(r.csvLine); return false;
     }
-    if (field("source") != "fpga" || field("component") != "H2/H1" || field("algorithm_version") != "1" ||
+    if (field("source") != "fpga" || !((field("component") == "H2/H1" && field("algorithm_version") == "1") || (field("component") == "H2/mean(H1)" && field("algorithm_version") == "2")) ||
         field("search_start_index") != "0" || field("search_end_index") != "0" ||
         (r.channel != 0x30 && r.channel != 0x31)) {
-        *error = QStringLiteral("只支持 FPGA H2/H1 算法 v1 的全扫描特征（第 %1 行）").arg(r.csvLine); return false;
+        *error = QStringLiteral("只支持 FPGA 谐波归一化算法 v1/v2 的全扫描特征（第 %1 行）").arg(r.csvLine); return false;
     }
     r.id = recordId(r.sessionKey, r.channel, r.waveformSequence);
     return true;
@@ -224,7 +224,7 @@ HarmonicPeakFeaturesResult SessionWaveformFeatures::readFile(const QString& file
             return result;
         }
         const int source = headers.indexOf("source"), component = headers.indexOf("component");
-        if (SessionCsv::csvValueAt(r.fields, source) != "fpga" || SessionCsv::csvValueAt(r.fields, component) != "H2/H1") continue;
+        if (SessionCsv::csvValueAt(r.fields, source) != "fpga" || (SessionCsv::csvValueAt(r.fields, component) != "H2/H1" && SessionCsv::csvValueAt(r.fields, component) != "H2/mean(H1)")) continue;
         if (!decode(r, &result.error)) {
             if (result.error.isEmpty()) result.error = QStringLiteral("特征列数错误（第 %1 行）").arg(line);
             return result;

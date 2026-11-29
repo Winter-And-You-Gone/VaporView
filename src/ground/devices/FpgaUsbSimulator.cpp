@@ -1007,7 +1007,7 @@ private:
                 }
                 else {
                     const qint32 h1 = qint32(intensity * (0.94 + 0.12*u));
-                    const qint32 h2 = qint32(std::lround(h1 * peak * Sounding::secondHarmonic(z) / sampledPeak));
+                    const qint32 h2 = qint32(std::lround(intensity * peak * Sounding::secondHarmonic(z) / sampledPeak));
                     put32(p,quint32(h1)); put32(p,quint32(h2));
                 }
             }
