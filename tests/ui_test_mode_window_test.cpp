@@ -1451,14 +1451,14 @@ int main(int argc, char **argv)
     auto *fpgaPtb = fpgaPage ? fpgaPage->findChild<QLabel *>(QStringLiteral("fpgaSensor0040")) : nullptr;
     auto *fpgaWaveSummary = fpgaPage ? fpgaPage->findChild<QLabel *>(QStringLiteral("fpgaWaveSummary32")) : nullptr;
     auto *fpgaPlot = fpgaPage ? fpgaPage->findChild<QWidget *>(QStringLiteral("fpgaWavePlot32")) : nullptr;
-    auto *fpgaDiagnostics = fpgaPage ? fpgaPage->findChild<QPlainTextEdit *>(QStringLiteral("fpgaDiagnostics")) : nullptr;
-    require(fpgaPage && fpgaStatus && fpgaPtb && fpgaWaveSummary && fpgaPlot && fpgaDiagnostics,
-            "UI test mode exposes the FPGA page status, sensor, waveform, plot and diagnostics widgets");
+    auto *liveStatus = fpgaPage ? fpgaPage->findChild<QLabel *>(QStringLiteral("fpgaManagementState")) : nullptr;
+    require(fpgaPage && fpgaStatus && fpgaPtb && fpgaWaveSummary && fpgaPlot && liveStatus,
+            "UI test mode exposes FPGA connection, measurements and live status");
     require(fpgaPage->uiTestController()&&!fpgaPage->uiTestConnected(),"UI test entry leaves FPGA disconnected");
     const auto fpgaOperation=[&](const QJsonObject& request) {
         fpgaPage->simulateOperation(request);
         const bool completed=VaporViewTest::processEventsUntil(12000,[&]{return !fpgaPage->uiTestBusy()&&(request.value("op")!="connect"||fpgaPage->uiTestReady());});
-        if(!completed)std::cerr<<"FPGA fixture op="<<request.value("op").toString().toStdString()<<" source="<<request.value("source").toInt()<<"\n"<<fpgaDiagnostics->toPlainText().toStdString()<<"\n";
+        if(!completed)std::cerr<<"FPGA fixture op="<<request.value("op").toString().toStdString()<<" source="<<request.value("source").toInt()<<"\n"<<fpgaStatus->text().toStdString()<<"\n";
         require(completed,"FPGA UI fixture awaits protocol completion");
     };
     auto *epsilonSettings=window->findChild<VaporView::Ground::Navigation::EpsilonConfigPanel*>();
@@ -1489,7 +1489,7 @@ int main(int argc, char **argv)
                         fpgaWaveSummary->text().contains(QStringLiteral("Complete cycle")));
             }),
             "UI test mode exposes a complete FPGA ADC waveform and plot samples");
-    require(!fpgaDiagnostics->toPlainText().isEmpty(),"UI test shows diagnostics from the normal FPGA controller");
+    require(!liveStatus->text().isEmpty(),"UI test shows FPGA live status");
     window->findChild<QPushButton *>(QStringLiteral("fpgaAcquisitionStart"))->click();
     require(VaporViewTest::processEventsUntil(12000,[&]{return !fpgaPage->uiTestBusy();}),"FPGA UI acquisition waits for actual readback");
     window->findChild<QPushButton *>(QStringLiteral("fpgaDisconnect"))->click();

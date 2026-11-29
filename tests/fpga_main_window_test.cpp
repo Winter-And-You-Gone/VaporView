@@ -316,7 +316,11 @@ static void verifyCardMargins(MainWindow &window,FpgaControlPage *page,int scale
     require(waitUntil([&]{return page->uiTestReady()&&!page->uiTestBusy();}),"layout fixture reads actual simulated board registers");
     auto *connection=page->findChild<QAbstractButton*>("fpgaDisconnect")->parentWidget()->parentWidget();
     const QRect connectionRect(connection->mapTo(stack,QPoint()),connection->size());
-    require(connectionRect.left()==homeRect.left()&&connectionRect.right()==homeRect.right(),"FPGA connection card matches the actual home card outer margins");
+    auto *liveCard = page->findChild<QScrollArea*>("fpgaManagementScroll")->parentWidget()->parentWidget();
+    const QRect liveRect(liveCard->mapTo(stack,QPoint()),liveCard->size());
+    require(connectionRect.left()==homeRect.left() && liveRect.right()==homeRect.right() &&
+        connectionRect.right()<liveRect.left() && connectionRect.top()==liveRect.top() && connectionRect.width()>liveRect.width(),
+        "connection and live status share the home card margins");
     auto *tabs=page->findChild<QTabWidget*>("fpgaTabs");
     auto *parameterTabs=page->findChild<QTabWidget*>("fpgaParameterTabs");
     const int originalTab=tabs->currentIndex(),originalParameterTab=parameterTabs->currentIndex();
@@ -326,8 +330,8 @@ static void verifyCardMargins(MainWindow &window,FpgaControlPage *page,int scale
         for(int parameterTab=0;parameterTab<(channelSettings?parameterTabs->count():1);++parameterTab) {
             if(channelSettings)parameterTabs->setCurrentIndex(parameterTab);
             processFor(50);
-            QList<QWidget*> channelCards;
-            for(const auto *name : {"fpgaWmsChannels","fpgaDliaChannels","fpgaWaveChannels","fpgaRecordingCards"}) {
+            QList<QWidget*> channelCards{connection, liveCard};
+            for(const auto *name : {"fpgaWmsChannels","fpgaDliaChannels","fpgaWaveChannels"}) {
                 auto *row=page->findChild<QHBoxLayout*>(name);
                 require(row&&row->count()==2,"paired FPGA rows each retain two cards");
                 auto *first=row->itemAt(0)->widget(),*second=row->itemAt(1)->widget();
@@ -338,14 +342,6 @@ static void verifyCardMargins(MainWindow &window,FpgaControlPage *page,int scale
                 require(qAbs(firstRect.width()-secondRect.width())<=1,"paired channel cards divide the available width equally");
                 require(secondRect.left()-firstRect.right()-1==qRound(12*scale/100.0),"paired cards retain the shared scaled card gap");
                 require(firstRect.left()==homeRect.left()&&secondRect.right()==homeRect.right(),"paired channel cards fill the row within the home outer margins");
-            }
-            if(tab==tabs->count()-1) {
-                auto *row=page->findChild<QHBoxLayout*>("fpgaRecordingCards");auto *recording=row->itemAt(0)->widget();
-                for(const auto *name:{"fpgaRecord","fpgaReplay","fpgaExport"}) {
-                    auto *button=page->findChild<QAbstractButton*>(name);const QRect rect(button->mapTo(recording,QPoint()),button->size());
-                    require(recording->rect().contains(rect)&&button->width()<recording->width(),"recording buttons fit inside the half-width card");
-                    require(button->fontMetrics().horizontalAdvance(button->text())<=button->contentsRect().width(),"half-width recording buttons retain their full text at large fonts");
-                }
             }
             if(tab==0) {
                 auto *capture=page->findChild<QLabel*>("fpgaCaptureStatus")->parentWidget();
@@ -412,8 +408,7 @@ static void remotePageRouting()
         auto *disconnect = page->findChild<QAbstractButton*>("fpgaDisconnect");
         auto *summary = page->findChild<QLabel*>("fpgaWaveSummary32");
         auto *plot = page->findChild<QWidget*>("fpgaWavePlot32");
-        auto *diagnostics = page->findChild<QPlainTextEdit*>("fpgaDiagnostics");
-        require(acquisition && disconnect && summary && plot && diagnostics, "remote page controls");
+        require(acquisition && disconnect && summary && plot, "remote page controls");
         require(QMetaObject::invokeMethod(&window, "onDataSourceModeChanged", Q_ARG(int, 0)), "Local slot callable");
         const auto localConfiguration = page->configuration();
         require(QMetaObject::invokeMethod(&window, "onDataSourceModeChanged", Q_ARG(int, 1)), "Remote slot callable");
@@ -590,6 +585,12 @@ static void remotePageRouting()
 static void configurationActionReadback()
 {
     using namespace VaporView;
+    QTemporaryDir logs;
+    LogService logService("FpgaConfigReadbackTest",nullptr,logs.path(),logs.path());
+    int loggedFailures = 0;
+    QObject::connect(&logService,&LogService::recordPublished,&logService,[&](const LogRecord &record) {
+        if(record.category=="fpga.control" && record.level==LogLevel::Error && record.message.contains("fixture configuration rejected")) ++loggedFailures;
+    });
     TcpTelemetryLink server;
     require(server.listen("127.0.0.1",0),"configuration readback fake Sky server");
     auto owner=std::make_unique<MainWindow>();
@@ -734,7 +735,7 @@ static void configurationActionReadback()
     require(waitUntil([&]{return button->isEnabled()&&button->property("connected").toBool();})
         &&page->uiTestHardwareValues().value(0x6004)==1&&confirmed().value(QString::number(0x6004)).toInt()==1,
         "failure preserves the last valid running state");
-    require(page->findChild<QPlainTextEdit*>("fpgaDiagnostics")->toPlainText().contains("fixture configuration rejected"),
+    require(waitUntil([&]{return loggedFailures==1;}),
         "failed configuration is explicitly reported");
     click(false);registers[QString::number(0x6004)]=0;complete();
     require(waitUntil([&]{return button->isEnabled()&&baud->isEnabled()&&!button->property("connected").toBool();}),
@@ -1928,21 +1929,21 @@ static void localSimulatorRouting()
     check(harmonic->text().contains(QStringLiteral("停止")),"local RAW stop preserves DLIA acquisition");
     raw->click();check(waitUntil([&]{return raw->isEnabled()&&raw->text().contains(QStringLiteral("停止"));}),"local RAW restarts without resetting running acquisition");
     calibration.service->selectFile(calibrationFile.filename);calibration.service->synchronize();
-    auto *record = page->findChild<QAbstractButton*>("fpgaRecord");
-    record->click();
+    auto &recording = MainWindowRtcmTestAccess::state(window);
+    recording.start_recording_btn_->trigger();
     auto *confirmation = recordingCalibrationDialog(window);
     check(confirmation, "local recording asks which calibration to use");
     auto *status = confirmation->findChild<QLabel*>(QStringLiteral("recordingCalibrationStatus"));
     check(status && status->isVisible() && status->text().contains(QStringLiteral("设备身份不同")),
           "local confirmation shows the current file's identity warning");
     confirmRecordingCalibration(window);
-    if (!waitUntil([&] { return record->text().contains(QStringLiteral("停止")); })) {
+    if (!waitUntil([&] { return recording.recording_service_->status().active; })) {
         const auto *dialog = recordingCalibrationDialog(window);
         const auto *status = dialog ? dialog->findChild<QLabel*>(QStringLiteral("recordingCalibrationStatus")) : nullptr;
         throw std::runtime_error(QStringLiteral("Local recording failed to start: %1")
                                      .arg(status ? status->text() : calibration.service->view().message).toStdString());
     }
-    processFor(500);record->click();check(waitUntil([&]{return record->text().contains("开始");}),"local record action stops and drains");
+    processFor(500);recording.stop_recording_btn_->trigger();check(waitUntil([&]{return !recording.recording_service_->status().sessionOpen;}),"local record action stops and drains");
     const QDir recordings(output.filePath("simulated_sessions"));
     const auto sessions=recordings.entryList(QDir::Dirs|QDir::NoDotAndDotDot);
     check(sessions.size()==1,"local simulator records one isolated session");
@@ -3312,8 +3313,8 @@ static void harmonicRecordingUi()
     const auto available = calibration->view().files;
     check(available.size() == 2 && available.contains(originalFile), "alternate calibration is installed");
     const auto alternateFile = available[0] == originalFile ? available[1] : available[0];
-    auto *record = page->findChild<QAbstractButton*>("fpgaRecord");
-    record->click();
+    auto &recording = MainWindowRtcmTestAccess::state(window);
+    recording.start_recording_btn_->trigger();
     auto *confirmation = recordingCalibrationDialog(window);
     check(confirmation, "new formal recording shows a calibration confirmation");
     auto *files = confirmation->findChild<QComboBox*>(QStringLiteral("recordingCalibrationFile"));
@@ -3330,18 +3331,18 @@ static void harmonicRecordingUi()
           calibration->view().selected.filename == originalFile &&
           !QDir(output.filePath("simulated_sessions")).exists(),
           "cancel leaves recording stopped, calibration unlocked and the original file selected");
-    record->click();
+    recording.start_recording_btn_->trigger();
     confirmation = recordingCalibrationDialog(window);
     check(confirmation, "the recording confirmation can be reopened after cancel");
     files = confirmation->findChild<QComboBox*>(QStringLiteral("recordingCalibrationFile"));
     check(files && files->findData(alternateFile) >= 0, "reopened confirmation lists alternate calibration");
     files->setCurrentIndex(files->findData(alternateFile));
     confirmRecordingCalibration(window);
-    check(waitUntil([&]{return record->text().contains(QStringLiteral("停止"));}),"UI starts common session recording");
+    check(waitUntil([&]{return recording.recording_service_->status().active;}),"UI starts common session recording");
     check(calibration->view().selected.filename == alternateFile && calibration->view().locked,
           "recording locks the calibration file selected in the dialog");
-    processFor(600);record->click();
-    check(waitUntil([&]{return record->text().contains(QStringLiteral("开始"));}),"UI stops and drains recording");
+    processFor(600);recording.stop_recording_btn_->trigger();
+    check(waitUntil([&]{return !recording.recording_service_->status().sessionOpen;}),"UI stops and drains recording");
     QDir recordings(output.filePath("simulated_sessions"));const auto sessions=recordings.entryList(QDir::Dirs|QDir::NoDotAndDotDot);
     check(sessions.size()==1,"UI writes one isolated session");const auto directory=recordings.filePath(sessions.first());
     check(!QFile::exists(directory+"/raw/fpga_vlp1.dat"),"active RAW previews do not create protocol archives");
@@ -3353,9 +3354,6 @@ static void harmonicRecordingUi()
           "UI-recorded waveform normalizes on demand");
     check(VaporView::Ground::SessionWaveformRepository::loadCachedPeakSeries(catalog.catalog).success,
           "UI-recorded full-cycle normalized peaks persist");
-    auto *recordingStatus=page->findChild<QLabel*>("fpgaRecordingStatus");
-    check(recordingStatus&&recordingStatus->text().contains(
-        QStringLiteral("H1/H2 周期：%1").arg(metadata.metadata.waveformFrames)),"recording UI reports actual harmonic cycle counts");
     auto *homeRecording = static_cast<VaporView::Ground::Main::RecordingStatusView *>(window.findChild<QWidget *>("recordingStatusView"));
     check(homeRecording && homeRecording->statusText().contains(QStringLiteral("归一化峰值记录：%1").arg(metadata.metadata.waveformFrames)) &&
         homeRecording->statusText().contains(QStringLiteral("H1/H2 周期：%1").arg(metadata.metadata.waveformFrames)) &&
@@ -3675,7 +3673,7 @@ static void liveVirtualFpgaAcquisition(quint16 port)
         }
     });
     recordingDialogWatch.start(100);
-    emit page->recordingRequested(true);
+    state.start_recording_btn_->trigger();
     check(waitUntil([&] { return recordingCalibrationDialog(window) != nullptr; }, 5000),
           "open native recording calibration confirmation");
     auto *confirmation = recordingCalibrationDialog(window);
@@ -3694,13 +3692,13 @@ static void liveVirtualFpgaAcquisition(quint16 port)
     const auto directory = status().sessionDirectory;
     std::cout << "XSI recording " << directory.toStdString() << std::endl;
     auto finishRecording = qScopeGuard([&] {
-        if (status().sessionOpen) emit page->recordingRequested(false);
+        if (status().sessionOpen) state.stop_recording_btn_->trigger();
     });
     dliaLanes = 0;
     emit page->rawRequested(true);
     check(waitUntil([&] { return rawLanes == 3 && dliaLanes == 3 && status().waveformFrames >= 2; }, operationTimeoutMs),
           "receive RAW and complete DLIA on both lanes and record harmonic cycles");
-    emit page->recordingRequested(false);
+    state.stop_recording_btn_->trigger();
     check(waitUntil([&] { return !status().sessionOpen; }, operationTimeoutMs), "stop and drain native recording");
     finishRecording.dismiss();
 

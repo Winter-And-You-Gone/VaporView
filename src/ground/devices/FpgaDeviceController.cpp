@@ -180,8 +180,7 @@ void FpgaDeviceController::installSession(std::unique_ptr<FpgaUsbTransport> tran
             const bool wave = msg==0x1000 || msg==0x1001;
             if (!wave || (msg==0x1000 && configuration_.recordRaw) ||
                 (msg==0x1001 && configuration_.recordDlia))
-                if (wave || !FpgaExtensions::sensor(source) || configuration_.recordSensors)
-                    emit rawFrame(nowUs(), bytes);
+                emit rawFrame(nowUs(), bytes);
         });
     connect(session_, &FpgaDeviceSession::usbBytesReceived, this,
         [this](const QByteArray& bytes) { if (!replaying_) emit rawUsbBytes(nowUs(), bytes); });

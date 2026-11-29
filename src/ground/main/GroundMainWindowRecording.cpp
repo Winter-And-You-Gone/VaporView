@@ -774,15 +774,6 @@ void MainWindow::updateRecordingStatusLabel()
         text.replace(start, (end < 0 ? text.size() : end) - start, counts);
         return text;
     };
-    if (!isRemoteSkyMode() && state_->fpga_page_ && state_->recording_service_)
-    {
-        const auto status = state_->recording_service_->status();
-        const QString detail = (status.sessionDirectory.isEmpty() ? QStringLiteral("--") : status.sessionDirectory)
-            + QString(state_->is_english_ ? "\nH1/H2 cycles: %1\nNormalized peak records: %2" : "\nH1/H2 周期：%1\n归一化峰值记录：%2")
-                  .arg(status.fpgaStatistics.value("waveform_frames").toString(),
-                       status.fpgaStatistics.value("normalized_features").toString());
-        if (!isUiTestMode()) state_->fpga_page_->setRecordingState(status.active, detail);
-    }
     if (state_->recording_status_title_lbl_)
     {
         state_->recording_status_title_lbl_->setText(

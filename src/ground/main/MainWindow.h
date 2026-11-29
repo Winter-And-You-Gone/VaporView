@@ -319,6 +319,7 @@ private:
     void refreshLocalSerialPortManualOptionTexts();
     void refreshRemoteSkySerialPortManualOptionTexts();
     void loadModernStyleSheet();
+    void logFpgaDiagnostic(const QString &message, VaporView::LogLevel level = VaporView::LogLevel::Warning);
     void publishGroundLog(VaporView::LogLevel level,
                           const QString& category,
                           const QString& event,
