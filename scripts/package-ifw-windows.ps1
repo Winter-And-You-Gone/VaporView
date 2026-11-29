@@ -241,8 +241,13 @@ foreach ($name in @("gateway.crt", "gateway.key")) {
     Copy-Item -LiteralPath (Join-Path $buildDir "resources\gateway-tls\$name") -Destination $gatewayDir -Force
 }
 $leaf = [System.Security.Cryptography.X509Certificates.X509Certificate2]::new((Join-Path $gatewayDir "gateway.crt"))
+# Compress the public certificate so the IFW PowerShell command fits on Windows.
+$packed = [IO.MemoryStream]::new()
+$gzip = [IO.Compression.GZipStream]::new($packed, [IO.Compression.CompressionMode]::Compress, $true)
+try { $gzip.Write($leaf.RawData, 0, $leaf.RawData.Length) } finally { $gzip.Dispose() }
 $trustScript = [IO.File]::ReadAllText((Join-Path $repoRoot "packaging\ifw\gateway-trust.ps1.in")).Replace(
-    "@GATEWAY_DER@", [Convert]::ToBase64String($leaf.RawData))
+    "@GATEWAY_DER_GZIP@", [Convert]::ToBase64String($packed.ToArray()))
+$packed.Dispose()
 $leaf.Dispose()
 
 $driversSource = Join-Path $repoRoot "packaging\ifw\drivers"
@@ -265,8 +270,9 @@ New-Item -ItemType Directory -Force -Path $packageMeta, $packageData | Out-Null
 $installScript = [IO.File]::ReadAllText((Join-Path $repoRoot "packaging\ifw\packages\com.vaporview.core\meta\installscript.qs"))
 foreach ($action in @("install", "remove")) {
     $command = $trustScript.Replace("@GATEWAY_ACTION@", $action)
-    $installScript = $installScript.Replace("@GATEWAY_TRUST_${action}@",
-        [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($command)))
+    $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($command))
+    if ($encoded.Length -gt 32000) { throw "Gateway trust command exceeds the Windows command-line budget." }
+    $installScript = $installScript.Replace("@GATEWAY_TRUST_${action}@", $encoded)
 }
 [IO.File]::WriteAllText((Join-Path $packageMeta "installscript.qs"), $installScript, $utf8NoBom)
 Copy-Item -LiteralPath (Join-Path $repoRoot "packaging\ifw\packages\com.vaporview.core\meta\shortcutselection.ui") -Destination $packageMeta -Force
