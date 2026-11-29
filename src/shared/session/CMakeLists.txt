@@ -1,4 +1,5 @@
 add_library(vaporview_session_format STATIC
+    CalibrationWaves.cpp CalibrationWaves.h
     ${CMAKE_CURRENT_SOURCE_DIR}/HarmonicWaveform.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/HarmonicWaveform.h
     ${CMAKE_CURRENT_SOURCE_DIR}/FpgaSessionArchive.cpp

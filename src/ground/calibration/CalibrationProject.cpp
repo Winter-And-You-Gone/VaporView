@@ -75,7 +75,7 @@ QByteArray calibrationDigest(const QJsonObject& object)
     CanonicalJsonHash hash;hash.append(object);return hash.result();
 }
 QJsonObject PeakRecord::toJson() const
-{ return {{"task_id",taskId},{"stage_id",stageId},{"feature",feature.toJson()}, {"environment",environment.toJson()}, {"device_identity",deviceIdentity}, {"alignment",alignment},{"sensor_readings",sensorReadings()}}; }
+{ QJsonObject j{{"task_id",taskId},{"stage_id",stageId},{"feature",feature.toJson()}, {"environment",environment.toJson()}, {"device_identity",deviceIdentity}, {"alignment",alignment},{"sensor_readings",sensorReadings()}}; if(!rawWave.isEmpty())j["raw_wave"]=rawWave;return j; }
 QJsonObject PeakRecord::sensorReadings() const
 { return QJsonDocument::fromJson(sensorReadingsJson).object(); }
 void PeakRecord::setSensorReadings(const QJsonObject& readings)
@@ -84,6 +84,7 @@ PeakRecord PeakRecord::fromJson(const QJsonObject& j, QString *error)
 {
     error->clear();
     PeakRecord r;
+    r.rawWave=j["raw_wave"].toObject();
     r.taskId=j["task_id"].toString();r.stageId=j["stage_id"].toString();
     r.feature=HarmonicPeakFeature::fromJson(j["feature"].toObject(),error);
     if (!error->isEmpty()) return r;
@@ -139,10 +140,12 @@ QJsonObject ConcentrationStage::toJson() const
         channels[QString::number(w)]=rows; stats[QString::number(w)]=statistics(w).toJson();
     }
     QJsonArray ops; for (const auto& o:operations) ops.append(o.toJson());
-    return {{"id",id},{"concentration",concentration},{"note",note},{"status",status},
+    QJsonObject j{{"id",id},{"concentration",concentration},{"note",note},{"status",status},
         {"configured_ms",QString::number(configuredMs)},{"effective_ms",QString::number(effectiveMs)},
         {"wall_ms",QString::number(wallMs)},{"started_utc",startedUtc},{"completed_utc",completedUtc},
         {"channels",channels},{"statistics",stats},{"exclusions",ops}};
+    if(!evidenceRuns.isEmpty())j["evidence_runs"]=evidenceRuns;
+    return j;
 }
 QJsonObject StageFit::toJson() const
 {
@@ -282,6 +285,7 @@ QJsonObject CalibrationProject::toJson() const
         project["cell_effective_path_m"] = cellPathM;
         project["channel_units"] = QJsonObject{{"816",outputUnit(816)},{"1368",outputUnit(1368)}};
     }
+    if(replayEnd){project["peak_algorithm"]="windowed_pointwise_h2_over_h1_v1";project["first_point"]=replayFirst;project["end_point"]=replayEnd;}
     if(wavelengthNm) project["wavelength_nm"]=wavelengthNm;
     return project;
 }
@@ -296,8 +300,12 @@ CalibrationProject CalibrationProject::fromJson(QJsonObject j,QString *error,con
     p.id=j["id"].toString();p.name=j["name"].toString();p.unit=j["unit"].toString();p.createdUtc=j["created_utc"].toString();
     p.softwareVersion=j["software_version"].toString();p.origin=j["origin"].toString();p.parentFileId=j["parent_file_id"].toString();
     p.revision=j["revision"].toInt();p.deviceIdentity=j["device_identity"].toObject();p.hardwareMapping=j["hardware_mapping"].toObject();
+    if(j["peak_algorithm"]=="windowed_pointwise_h2_over_h1_v1") {
+        p.replayFirst=j["first_point"].toInt(-1);p.replayEnd=j["end_point"].toInt(-1);
+        if(p.replayFirst<0 || p.replayEnd<=p.replayFirst){*error=QStringLiteral("离线取峰窗口无效");return p;}
+    }
     if(!j["stages"].isArray() || !j["fits"].isObject() || !j["legacy_fits"].isArray() || !j["device_identity"].isObject() ||
-       j["peak_algorithm"]!="pointwise_h2_over_h1_v1" || j["model"]!="validation_linear_v1" || j["compensation"]!="unconfigured") {
+       (!p.replayEnd && j["peak_algorithm"]!="pointwise_h2_over_h1_v1") || j["model"]!="validation_linear_v1" || j["compensation"]!="unconfigured") {
         *error=QStringLiteral("任务 schema 或算法版本不兼容"); return p;
     }
     if (p.unit == WaterCalibrationUnits::integratedColumn) {
@@ -316,6 +324,7 @@ CalibrationProject CalibrationProject::fromJson(QJsonObject j,QString *error,con
     while(!stages.isEmpty()) {
         const auto o=stages.takeAt(0).toObject(); ConcentrationStage s;
         s.id=o["id"].toString();s.note=o["note"].toString();s.status=o["status"].toString();
+        s.evidenceRuns=o["evidence_runs"].toArray();
         s.startedUtc=o["started_utc"].toString();s.completedUtc=o["completed_utc"].toString();s.concentration=o["concentration"].toDouble(-1);
         bool ok=true;
         const auto ms=[&](const char *key) { bool parsed=false;auto n=o[QLatin1String(key)].toString().toULongLong(&parsed);ok&=parsed;return n; };
