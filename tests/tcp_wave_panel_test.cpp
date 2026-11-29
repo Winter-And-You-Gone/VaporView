@@ -1102,7 +1102,27 @@ int main(int argc, char **argv)
     app.setApplicationName(QStringLiteral("tcp_wave_panel_test"));
 
     if (app.arguments().contains(QStringLiteral("--fpga-display-only"))) {
-        testLiveWaterCards();
+        {
+        TcpWavePanel panel;
+        QWidget owner;
+        panel.setFpgaMode(true);
+        auto *plot = panel.createWaveformPage(&owner)->findChild<QWidget *>("wavePageRawChannel0");
+        require(plot, "raw ADC page plot exists");
+        plot->setFixedSize(320, 140);
+        QVector<double> adc(1000, 0.0);
+        adc[0] = 1;
+        panel.setFpgaWaveform(0x20, {adc}, {"ADC"}, "complete", 10000, false, 10);
+        const auto baseline = plot->grab().toImage();
+        require(plot->property("xAxisRightLabel").toString() == "9990", "ADC axis ends on the last displayed sample");
+        // Even adjacent display points must both survive a narrow plot.
+        for (int i : {500, 501}) {
+            adc[i] = 1;
+            panel.setFpgaWaveform(0x20, {adc}, {"ADC"}, "complete", 10000, false, 10);
+            require(plot->grab().toImage() != baseline, "individual ADC spikes survive pixel compression");
+            adc[i] = 0;
+        }
+    }
+    testLiveWaterCards();
         testFpgaWaveDisplaySelection();
         return 0;
     }

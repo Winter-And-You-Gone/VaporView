@@ -1639,7 +1639,7 @@ void FpgaControlPage::updateWaveform(const VaporView::FpgaWave::CompletedStream 
             samples.append(normalizedH2);
             components.append(QStringLiteral("H2/max(H1)"));
         }
-        emit waveformDisplayUpdated(s.source, samples, components, l->text(), s.totalPoints, s.preview);
+        emit waveformDisplayUpdated(s.source, samples, components, l->text(), s.totalPoints, s.preview, plot->sampleStride);
         if (!adc && !rerendering_)
             emit secondHarmonicPeakReady(s.source, s.cycleId, s.timestamp,
                 maxNormalizedH2, s.preview);

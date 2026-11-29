@@ -1261,10 +1261,11 @@ public:
         update();
     }
 
-    void setSampleAxis(bool enabled, quint32 totalPoints = 0)
+    void setSampleAxis(bool enabled, quint32 totalPoints = 0, bool keepDisplaySamples = false)
     {
         sample_axis_ = enabled;
         total_points_ = totalPoints;
+        keep_display_samples_ = keepDisplaySamples;
         updateXAxisLabelProperty();
         update();
     }
@@ -1334,7 +1335,7 @@ protected:
 
         const int columns = std::max(2, static_cast<int>(std::floor(plotRect.width())));
         QPolygonF polyline;
-        const int vertexCount = std::min<int>(columns, samples_.size());
+        const int vertexCount = keep_display_samples_ ? int(samples_.size()) : std::min<int>(columns, samples_.size());
         polyline.reserve(vertexCount);
         const int sampleCount = samples_.size();
         const auto drawSegment = [&] {
@@ -1401,6 +1402,7 @@ private:
     int sample_axis_max_intervals_ = 4;
     bool sample_axis_ = false;
     quint32 total_points_ = 0;
+    bool keep_display_samples_ = false;
     QString empty_text_ = QStringLiteral("No data");
 };
 
@@ -2728,10 +2730,10 @@ void TcpWavePanel::setFpgaAcquisitionState(bool available, bool busy, bool acqui
 }
 
 void TcpWavePanel::setFpgaWaveform(quint16 source, const QVector<QVector<double>> &samples,
-                                  const QStringList &components, const QString &detail, quint32 totalPoints, bool preview)
+                                  const QStringList &components, const QString &detail, quint32 totalPoints, bool preview, quint64 sampleStride)
 {
     if (source != 0x20 && source != 0x21 && source != 0x30 && source != 0x31) return;
-    fpga_waves_[source] = {samples, components, detail, totalPoints, preview};
+    fpga_waves_[source] = {samples, components, detail, totalPoints, sampleStride, preview};
     if (fpga_mode_) refreshFpgaWaveform(source & 1);
 }
 
@@ -2831,7 +2833,10 @@ void TcpWavePanel::refreshFpgaChannel(int channel)
         for (int row = 0; row < 4; ++row) {
             const auto &wave = row == 0 ? raw : dlia;
             present(lane.info[row], wave, traces[row]->isEmpty());
-            lane.waves[row]->setSampleAxis(true, wave.totalPoints);
+            const bool rawAdc = row == 0;
+            const quint32 axisPoints = rawAdc && !adc.isEmpty()
+                ? 1 + (adc.size() - 1) * raw.sampleStride : wave.totalPoints;
+            lane.waves[row]->setSampleAxis(true, axisPoints, rawAdc);
             lane.waves[row]->setSamples(*traces[row]);
         }
         lane.trend->setPeakValues(trend.values, trend.wallMsecs);
