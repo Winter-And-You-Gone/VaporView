@@ -102,6 +102,12 @@ Component.prototype.createOperations = function() {
     component.addOperation("Mkdir", "@TargetDir@/calibrations/drafts");
 
     if (systemInfo.productType === "windows") {
+        // Trust the packaged server leaf for this machine. Only public DER is embedded in the operation.
+        var windowsDir = installer.value("HKEY_LOCAL_MACHINE\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\SystemRoot");
+        var ps = windowsDir + "/System32/WindowsPowerShell/v1.0/powershell.exe";
+        component.addElevatedOperation("Execute", ps, "-NoProfile", "-NonInteractive", "-EncodedCommand", "@GATEWAY_TRUST_install@",
+                                       "UNDOEXECUTE", ps, "-NoProfile", "-NonInteractive", "-EncodedCommand", "@GATEWAY_TRUST_remove@",
+                                       "errormessage=无法配置离线网关服务器证书信任。");
         component.addOperation("Execute",
                               "@TargetDir@/VaporViewPermissionTool.exe",
                               "apply",

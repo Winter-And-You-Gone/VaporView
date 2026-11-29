@@ -1,5 +1,0 @@
-<RCC>
-    <qresource prefix="/gateway-tls">
-        <file alias="issue.ps1">issue_gateway_certificate.ps1</file>
-    </qresource>
-</RCC>

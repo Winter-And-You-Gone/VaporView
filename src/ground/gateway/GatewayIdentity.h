@@ -1,11 +1,12 @@
 #pragma once
 
-#include <QSslCertificate>
-#include <QSslKey>
+#include <QCoreApplication>
+#include <QDir>
 
 namespace VaporView::Ground::Gateway
 {
-QString gatewayCertificateDirectory();
-QString loadGatewayIdentity(const QString& directory, const QString& bindAddress,
-                            QSslCertificate& certificate, QSslKey& key);
+inline QDir gatewayCertificateDirectory()
+{
+    return QDir(QCoreApplication::applicationDirPath() + QStringLiteral("/resources/gateway-tls"));
+}
 } // namespace VaporView::Ground::Gateway

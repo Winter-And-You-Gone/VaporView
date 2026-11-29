@@ -73,6 +73,7 @@ resource_source="$(find "$build_dir" -type f -path '*/resources/modern_style.qss
 [[ -n "$resource_source" ]] || { printf 'Runtime resources were not staged.\n' >&2; exit 1; }
 resource_root="$(dirname "$resource_source")"
 mkdir -p "$stage_dir/resources"
+cp -a "$build_dir/resources/gateway-tls" "$stage_dir/resources/"
 for resource in modern_style.qss combo_arrow_down.xpm combo_arrow_up.xpm sky_startup_logo_ansi.txt; do
     [[ -f "$resource_root/$resource" ]] && cp "$resource_root/$resource" "$stage_dir/resources/"
 done
