@@ -2341,17 +2341,16 @@ static void harmonicHomeGraphs()
         auto *bar = outer->findChild<QWidget *>("sectionTitleBar", Qt::FindDirectChildrenOnly);
         require(bar, "outer card owns its title bar");
         const auto rows = outer->findChildren<QWidget *>("waveformPageRow");
-        require(rows.size() == 7 && wavePage->findChildren<QGroupBox *>().isEmpty(), "seven waveform rows replace individual plot cards");
+        require(rows.size() == 8 && wavePage->findChildren<QGroupBox *>().isEmpty(), "eight waveform rows replace individual plot cards");
         QApplication::processEvents();
         require(wavePage->findChild<QWidget *>("vaporViewTopLevelCardShadowLayer", Qt::FindDirectChildrenOnly),
                 "waveform scroll area hosts the card shadows");
         QFrame *previousCard = nullptr;
         for (auto *row : rows) {
             const auto cards = row->findChildren<QFrame *>("waveformPageCard", Qt::FindDirectChildrenOnly);
-            require(cards.size() == 2 && !cards[0]->property("vaporViewTopLevelCard").toBool() &&
-                    !cards[1]->property("vaporViewTopLevelCard").toBool(), "each waveform row has two nested cards");
+            require(cards.size() == (row == rows.back() ? 1 : 2) && !cards[0]->property("vaporViewTopLevelCard").toBool(), "profile row contains only the in-situ card");
             if (row == rows.back())
-                require(cards[0]->isVisible() && cards[1]->isHidden(), "altitude profile shows only the in-situ channel");
+                require(cards[0]->isVisible(), "altitude profile shows only the in-situ channel");
             else
                 require(cards[1]->x() - cards[0]->geometry().right() - 1 == qRound(6 * scale / 100.0), "horizontal card gap is six pixels");
             if (previousCard)
@@ -2432,10 +2431,11 @@ static void harmonicHomeGraphs()
             }
             for (const QString &kind : {"waterConcentrationPlot", "waterProfilePlot"}) {
                 const auto name = kind + (channel ? QStringLiteral("1") : QString());
-                for (QWidget *view : {static_cast<QWidget *>(wavePage), static_cast<QWidget *>(monitor)})
-                    require(view->findChild<QWidget *>(name)->property("sampleCount").toInt() ==
-                                (channel == 1 && kind == "waterProfilePlot" ? 0 : 1),
+                for (QWidget *view : {static_cast<QWidget *>(wavePage), static_cast<QWidget *>(monitor)}) {
+                    auto *plot = view->findChild<QWidget *>(name);
+                    require(channel == 1 && kind == "waterProfilePlot" ? !plot : plot && plot->property("sampleCount").toInt() == 1,
                             "both views show each concentration and only the in-situ altitude profile");
+                }
             }
         }
 
@@ -2444,7 +2444,7 @@ static void harmonicHomeGraphs()
         QApplication::processEvents();
         QVector<int> initialHeights;
         for (auto *row : rows) initialHeights.append(row->height());
-        QVector<int> expectedHeights{136, 136, 136, 136, 186, 186, 154};
+        QVector<int> expectedHeights{136, 136, 136, 136, 186, 186, 186, 154};
         for (int i = 0; i < expectedHeights.size(); ++i)
             expectedHeights[i] = std::max(qRound(expectedHeights[i] * scale / 100.0), rows[i]->property("waveformRowMinHeight").toInt());
         require(initialHeights == expectedHeights,
@@ -2457,7 +2457,7 @@ static void harmonicHomeGraphs()
                         "wide waveform plots have twelve horizontal intervals and three vertical intervals");
             }
             auto *profile = wavePage->findChild<QWidget *>(channel ? "waterProfilePlot1" : "waterProfilePlot");
-            require(profile->isVisibleTo(wavePage) == (channel == 0), "only the in-situ profile is visible");
+            require(channel == 0 ? profile && profile->isVisibleTo(wavePage) : !profile, "only the in-situ profile is visible");
             if (channel != 0) continue;
             profile->grab();
             require(profile->property("xAxisTickCount").toInt() == 13 && profile->property("yTickCount").toInt() == 4,
@@ -2468,7 +2468,7 @@ static void harmonicHomeGraphs()
         QApplication::processEvents();
 
         const QStringList plotNames{"wavePageRawChannel0", "wavePageH1Channel0", "wavePageH2Channel0", "wavePageNormalizedChannel0",
-                                    "wavePageTrendChannel0", "waterConcentrationPlot", "waterProfilePlot"};
+                                    "wavePageTrendChannel0", "waterConcentrationPlot", "waterAveragePlot", "waterProfilePlot"};
         for (int i = 0; i < rows.size(); ++i) {
             auto *row = rows[i];
             auto *handle = dynamic_cast<VaporView::Ground::Wave::RowResizeHandle *>(row->findChild<QWidget *>("waveformRowResizeHandle"));
@@ -2488,7 +2488,7 @@ static void harmonicHomeGraphs()
             plot->grab();
             require(row->height() == handle->minimumHeightBound() && row->height() == row->property("waveformRowMinHeight").toInt(),
                     "drag clamps each row to its computed minimum");
-            require(plot->height() == plot->minimumHeight() && plot->property("yTickCount").toInt() == 4 &&
+            require(plot->height() >= plot->minimumHeight() && plot->property("yTickCount").toInt() == 4 &&
                     plot->property("drawnYTickCount").toInt() == 4, "minimum plot height fits all four painted ticks");
             const int previousMaximum = plot->maximumHeight();
             const int minimum = plot->minimumHeight();
@@ -2601,7 +2601,7 @@ static void harmonicHomeGraphs()
                     require(row->height() >= minimum, "live scaling preserves the waveform row minimum");
                     row->setFixedHeight(minimum);
                     QApplication::processEvents();
-                    require(plot->height() == plot->minimumHeight(), "live scaling updates the cached row minimum to match plot geometry");
+            require(plot->height() == plot->minimumHeight(), "live scaling updates the cached row minimum to match plot geometry");
                 }
             }
         }

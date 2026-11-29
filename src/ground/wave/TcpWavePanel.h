@@ -68,7 +68,7 @@ public:
     void setWaterCalibration(const QString &key, const QString &name, const QString &unit, bool locked, const QString &detail, const QString &inSituUnit = {});
     void clearWaterSamples(); // Concentration time series only.
     void clearWaterProfiles();
-    void appendWaterSample(int channel, const QString &id, qint64 timeMs, double value, double heightM);
+    void appendWaterSample(int channel, const QString &id, qint64 timeMs, double value, double heightM, double distanceM = qQNaN());
     void setUiTestMode(bool enabled);
     void setUiTestConnected(bool connected);
     void setRemoteWaveTcpState(VaporView::DeviceState state);
@@ -271,11 +271,11 @@ private:
     bool peak_header_wrapped_ = false;
     QWidget *fpga_peak_controls_ = nullptr;
     struct WaterCards {
-        QWidget *concentration, *profile;
-        QLabel *concentrationTitle, *concentrationReading, *profileTitle, *summary;
+        QWidget *concentration, *average, *profile;
+        QLabel *concentrationTitle, *concentrationReading, *averageTitle, *averageReading, *profileTitle, *summary;
         VaporView::SingleLevelPopupComboBox *resolution;
         QPushButton *clear;
-        PeakTrendPlotWidget *series;
+        PeakTrendPlotWidget *series, *averageSeries;
         WaterProfilePlotWidget *layers;
     };
     struct CalibrationControls {
@@ -299,7 +299,7 @@ private:
     struct WaterSample {
         QString id;
         qint64 timeMs;
-        double value;
+        double value, average;
     };
     QMap<int, QVector<WaterSample>> water_samples_;
     std::array<std::optional<WaterSample>, 2> latest_valid_water_;
