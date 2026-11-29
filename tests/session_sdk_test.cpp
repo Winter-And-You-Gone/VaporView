@@ -113,10 +113,11 @@ bool verifyConcentrations(const QDir& source, const QDir& output)
     runtime["sha256"] = sha256(jsonBytes(runtime));
     const QJsonObject snapshot{{"kind", "vaporview_session_calibration"}, {"schema_version", 1},
         {"file_id", fileId}, {"file_sha256", fileSha}, {"runtime", runtime}};
+    // The archived result deliberately differs from the current model prediction (2).
     QJsonObject row{{"session_id", "fixture"}, {"record_id", sha256("fixture|48|9007199254741001")},
         {"wavelength_nm", 1368}, {"fpga_channel", 48}, {"host_time_us", "1770000000000123"},
         {"fpga_tick", "100200300400"}, {"cycle_id", 77}, {"segment_id", "3"},
-        {"waveform_sequence", "9007199254741001"}, {"peak", 0.25}, {"initial_concentration", 2},
+        {"waveform_sequence", "9007199254741001"}, {"peak", 0.25}, {"initial_concentration", 2.125},
         {"valid", true}, {"status", QStringLiteral("有效初始浓度；未进行温压补偿")}, {"quality_flags", 1},
         {"original_points", int(points)}, {"valid_points", int(points - 1)}, {"peak_index", 7}, {"compensated", false},
         {"compensation_status", QStringLiteral("未进行温压补偿")}, {"environment_status", "unavailable"},
@@ -135,7 +136,7 @@ bool verifyConcentrations(const QDir& source, const QDir& output)
     VERIFY(reader.metadata()["software_version"] == "test-version");
     const auto visit = reader.visit(Category::Concentrations, {timeUs, timeUs}, [&](const Record& record) {
         return record.sequence == sequence && record.timestampUs == timeUs && record.fields == row &&
-            record.fields["initial_concentration"] == 2 && record.fields["unit"] == "ppmv" &&
+            record.fields["initial_concentration"] == 2.125 && record.fields["unit"] == "ppmv" &&
             record.fields["quality_flags"] == 1 && !record.fields["compensated"].toBool();
     });
     VERIFY(visit && visit.records == 1);
