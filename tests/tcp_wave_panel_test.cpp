@@ -700,6 +700,46 @@ void testFpgaPeakHeaderStaysStable()
 
 }  // namespace
 
+static void testLiveStabilityHeaders()
+{
+    TcpWavePanel panel;
+    QWidget owner;
+    panel.setFpgaMode(true);
+    QWidget *page = panel.createWaveformPage(&owner);
+    panel.setWaterCalibration("rsd", "rsd.vcal", QStringLiteral("ppmv·m"), false, {});
+    const auto bothShow = [&](const QString &name, const QString &text) {
+        for (QWidget *view : QList<QWidget *>{&panel, page}) {
+            auto *label = view->findChild<QLabel *>(name);
+            if (!label || label->text() != text) return false;
+        }
+        return true;
+    };
+    // The first peak still counts after the plot evicts it at 1,000 points.
+    for (int i = 0; i <= 1000; ++i)
+        panel.setFpgaSecondHarmonicPeak(0x30, i, i, i == 0 ? 2 : 1, false);
+    panel.setFpgaSecondHarmonicPeak(0x31, 1, 1, -1, false);
+    panel.setFpgaSecondHarmonicPeak(0x31, 2, 2, 1, false);
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    const double nan = std::numeric_limits<double>::quiet_NaN();
+    panel.appendWaterSample(0, "expired", now - 31000, 1000, nan);
+    panel.appendWaterSample(0, "older", now - 28700, -9, nan);
+    panel.appendWaterSample(0, "newer", now - 1000, -11, nan);
+    panel.appendWaterSample(0, "invalid", now, nan, nan);
+    panel.appendWaterSample(1, "one", now, 42, nan, 1);
+    panel.appendWaterSample(1, "two", now, 42, nan, 2);
+    panel.setEnglish(true);
+    require(bothShow("waterStability0", "30 s RSD 14.14%"), "water RSD uses finite samples, sample SD and absolute mean");
+    require(bothShow("waterStability1", "30 s RSD 0.00%"), "constant independent channel is stable");
+    require(bothShow("waterAverageStability1", "30 s RSD 47.14%"), "path-average RSD reflects the range for each sample");
+    require(bothShow("peakStability0", "30 s RSD 3.16%"), "RSD window retains peaks beyond the plot limit");
+    require(bothShow("peakStability1", QStringLiteral("30 s RSD —")), "zero mean is undefined");
+    require(waitUntil([&] { return bothShow("waterStability0", QStringLiteral("30 s RSD —")); }, 4000),
+            "old points expire while idle, leaving insufficient samples");
+    panel.setWaterCalibration("new", "new.vcal", "ppmv", false, {});
+    require(waitUntil([&] { return bothShow("waterStability1", QStringLiteral("30 s RSD —")); }),
+            "changing calibration clears concentration stability");
+}
+
 static void testLiveWaterCards()
 {
     TcpWavePanel panel;
@@ -1176,6 +1216,7 @@ int main(int argc, char **argv)
     testPeakPlotModeSwitch();
     testNormalizedWaveformGapsRender();
     testFpgaPeakHeaderStaysStable();
+    testLiveStabilityHeaders();
     testLiveWaterCards();
     testFpgaWaveDisplaySelection();
     {
