@@ -206,6 +206,25 @@ int main(int argc,char **argv) {
 #endif
     VaporView::installButtonFocusStyle();
     VaporView::setAppStyleSheet(VaporView::startupAppThemeStyleSheet(false));
+    {
+        FpgaControlPage page;
+        for (const QString name : {"Sampling", "Common", "Wms", "Dlia", "Sensors", "Advanced"}) {
+            require(page.findChild<QPushButton *>("fpgaSaveDefaults" + name), "page has a save-defaults action");
+            auto *restore = page.findChild<QPushButton *>("fpgaRestoreDefaults" + name);
+            require(restore && !restore->isEnabled(), "empty page preset cannot be restored");
+        }
+        page.findChild<QDoubleSpinBox *>("fpgaAdcRate")->setValue(12345);
+        page.findChild<QPushButton *>("fpgaSaveDefaultsCommon")->click();
+    }
+    {
+        FpgaControlPage page;
+        auto *scan = page.findChild<QDoubleSpinBox *>("fpga0Scan");
+        scan->setValue(7);
+        page.findChild<QDoubleSpinBox *>("fpgaAdcRate")->setValue(54321);
+        page.findChild<QPushButton *>("fpgaRestoreDefaultsCommon")->click();
+        require(page.configuration().adcRateHz == 12345 && scan->value() == 7,
+                "saved defaults survive page recreation and restore only that page");
+    }
     motorQueuedCancellation();
     motorMotionGuard();
     motorPresets();
