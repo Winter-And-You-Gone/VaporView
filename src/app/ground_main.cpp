@@ -39,6 +39,10 @@
 #include "ground/main/MainWindow.h"
 #include "FpgaVirtualTcpTransport.h"
 #ifdef VAPORVIEW_HAS_OSGEARTH
+#ifdef Q_OS_WIN
+#include <QSurfaceFormat>
+#include <qt_windows.h>
+#endif
 #include "ground/map/Map3DController.h"
 #include "map3d/MapTileRetention.h"
 #endif
@@ -670,6 +674,15 @@ void startRemoteDeviceE2e(QApplication& app, MainWindow& window, const QString& 
 
 int runApplication(int argc, char *argv[])
 {
+#if defined(Q_OS_WIN) && defined(VAPORVIEW_HAS_OSGEARTH)
+    if (GetSystemMetrics(SM_REMOTESESSION))
+    {
+        // The map already paces its frames; waiting for vblank adds latency over RDP.
+        auto format = QSurfaceFormat::defaultFormat();
+        format.setSwapInterval(0);
+        QSurfaceFormat::setDefaultFormat(format);
+    }
+#endif
     QApplication app(argc, argv);
     VaporView::installButtonFocusStyle();
     configureSettingsDirectoryFromEnvironment();
