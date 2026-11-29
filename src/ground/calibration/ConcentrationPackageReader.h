@@ -3,7 +3,7 @@
 #include <QFile>
 #include <QJsonArray>
 #include <QJsonObject>
-#include <functional>
+#include <QJsonObject>
 
 namespace VaporView::Ground::Calibration {
 
@@ -12,9 +12,7 @@ namespace VaporView::Ground::Calibration {
 class ConcentrationPackageReader {
 public:
     explicit ConcentrationPackageReader(QFile& file) : file_(file) {}
-    QJsonArray readPreview(qsizetype limit);
-    bool readEnvelope(QJsonObject& envelope);
-    bool readRows(const std::function<bool(const QJsonObject&)>& visitor);
+    bool readPrefix(qsizetype limit, QJsonArray& rows, QString& kind, bool& atEnd, QJsonObject* snapshot);
 
 private:
     bool readKey(QString& key);
@@ -23,11 +21,9 @@ private:
     int nextToken();
     bool take(char c);
     bool value(QByteArray* bytes);
-    qint64 position() const { return file_.pos() - (buffer_.size() - pos_); }
 
     QFile& file_;
     QByteArray buffer_;
     qsizetype pos_ = 0;
-    qint64 arrayOffset_ = -1;
 };
 }

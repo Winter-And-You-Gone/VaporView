@@ -134,25 +134,42 @@ int main(int argc,char **argv)
     const auto prettyPath = QDir(r.root.path()).filePath("pretty.json");
     auto package = QJsonDocument::fromJson(read(exportFile)).object();
     package.remove("sha256");
-    package["note"] = QString(65536, 'x') + QStringLiteral("括号 ]}, 引号 \" 和反斜线 \\");
+    package["note"] = QString(1024 * 1024, 'x') + QStringLiteral("括号 ]}, 引号 \" 和反斜线 \\");
     package["sha256"] = QString::fromLatin1(VaporView::Session::runtimeCalibrationDigest(package));
     write(prettyPath, QByteArray::fromHex("efbbbf") + QJsonDocument(package).toJson());
-    check(readUnverifiedConcentrationPreview(prettyPath, 200) == history.rows &&
-          readUnverifiedConcentrationPreview(QDir(dir).filePath("calibration_snapshot.json"), 200) == history.rows,
-          "prefix preview supports indented packages with BOM and Session snapshot input");
     const auto truncated = r.root.filePath("truncated.json");
     write(truncated, R"({"results":[)" + QJsonDocument(history.rows.first().toObject()).toJson(QJsonDocument::Compact) + ",broken");
-    check(readUnverifiedConcentrationPreview(truncated, 1) == history.rows &&
-          !readRecordedConcentrations(truncated, 1).success, "prefix can be read before the tail exists");
+    check(!readRecordedConcentrations(truncated, 1).success, "quick check rejects truncated packages");
     const auto imported = readRecordedConcentrations(prettyPath, 0);
     check(imported.success && imported.recordCount == 1 && imported.rows.isEmpty(), "streamed pretty package preview");
     check(exportRecordedConcentrations(exportFile, imported, &error) &&
           readRecordedConcentrations(exportFile).rows == history.rows, "re-export reads past package preview");
+    const auto indexed = readRecordedConcentrations(exportFile, 1);
+    check(indexed.success && indexed.countKnown && indexed.recordCount == 1 && indexed.quickSummary.contains("record_count"),
+          "copy carries a size and sample baseline and reports a known count");
+    const auto copiedBytes = read(exportFile);
+    check(copiedBytes == read(prettyPath), "package copy preserves the original bytes and metadata");
+    auto changedBytes = copiedBytes;
+    changedBytes[128 * 1024] = 'y'; // within note, outside the three sampled blocks
+    write(exportFile, changedBytes);
+    check(readRecordedConcentrations(exportFile, 1).success, "off-sample equal-length edit is outside the quick-check guarantee");
+    changedBytes = copiedBytes;
+    changedBytes[changedBytes.size()/2] ^= 1;
+    write(exportFile, changedBytes);
+    check(!readRecordedConcentrations(exportFile, 1).success, "middle sample differs from the manifest");
+    write(exportFile, copiedBytes + " ");
+    check(!readRecordedConcentrations(exportFile, 1).success, "changed length fails even with a valid JSON ending");
+    write(exportFile, copiedBytes);
+    const auto manifest = exportFile + ".quick.json";
+    const auto manifestBytes = read(manifest);
+    write(manifest, "{}");
+    check(!readRecordedConcentrations(exportFile, 1).success, "a damaged manifest is not treated as missing");
+    write(manifest, manifestBytes);
     const auto originalExport = read(exportFile);
     package["sha256"] = QString(64, '0');
     write(prettyPath, QJsonDocument(package).toJson());
-    const auto rejected = readRecordedConcentrations(prettyPath, 1);
-    check(!rejected.success && !rejected.legacySnapshot && rejected.rows.isEmpty(), "bad digest publishes no partial preview");
+    const auto withoutManifest = readRecordedConcentrations(prettyPath, 1);
+    check(withoutManifest.success && withoutManifest.checkDescription.contains(QStringLiteral("无抽查清单")), "legacy package does not replay the full v1 checksum");
     check(!exportRecordedConcentrations(exportFile, imported, &error) && read(exportFile) == originalExport,
           "corrupt source leaves previous export intact");
     package.remove("sha256");
@@ -161,7 +178,7 @@ int main(int argc,char **argv)
     package["results"] = QJsonArray{changedRow};
     package["sha256"] = QString::fromLatin1(VaporView::Session::runtimeCalibrationDigest(package));
     write(prettyPath, QJsonDocument(package).toJson());
-    check(!readRecordedConcentrations(prettyPath, 0).success, "a valid package digest cannot mask a bad row");
+    check(!readRecordedConcentrations(prettyPath, 0).success, "a damaged sampled row fails even without a companion");
     changedRow.remove("sha256");
     changedRow["sha256"] = QString::fromLatin1(VaporView::Session::runtimeCalibrationDigest(changedRow));
     package.remove("sha256");
