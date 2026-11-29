@@ -228,6 +228,8 @@ private:
     QVector<float> decodeFloatPayload(const QByteArray& payload) const;
     float currentWaveformPeakValue(const QVector<float>& samples) const;
     void rebuildPeakHistory();
+    bool acceptsPeak(double value) const;
+    void refreshStability();
 
     QLineEdit *host_edit_;
     QLineEdit *port_edit_;
@@ -272,6 +274,7 @@ private:
     QWidget *fpga_peak_controls_ = nullptr;
     struct WaterCards {
         QWidget *concentration, *average, *profile;
+        QLabel *stability, *averageStability;
         QLabel *concentrationTitle, *concentrationReading, *averageTitle, *averageReading, *profileTitle, *summary;
         VaporView::SingleLevelPopupComboBox *resolution;
         QPushButton *clear;
@@ -296,6 +299,11 @@ private:
     QString water_calibration_selected_path_;
     bool water_calibration_locked_ = false;
     QString water_calibration_key_, water_calibration_name_, water_unit_, in_situ_unit_, water_calibration_detail_;
+    using StabilityWindow = QVector<std::pair<qint64, double>>;
+    std::array<QLabel *, 2> home_peak_stability_{};
+    std::array<StabilityWindow, 2> water_stability_, average_stability_;
+    StabilityWindow direct_peak_stability_;
+    double peak_iqr_lower_ = 0, peak_iqr_upper_ = 0;
     struct WaterSample {
         QString id;
         qint64 timeMs;
@@ -357,6 +365,7 @@ private:
         bool preview = false;
     };
     struct FpgaPeakTrend {
+        StabilityWindow stability;
         QVector<float> values;
         QVector<qint64> wallMsecs;
         quint32 lastCycleId = 0;
