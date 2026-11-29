@@ -147,6 +147,38 @@ bool verifyConcentrations(const QDir& source, const QDir& output)
     const auto digest = exported.take("sha256").toString();
     VERIFY(!digest.isEmpty() && digest == sha256(jsonBytes(exported)));
     VERIFY(exported["snapshot"].toObject() == snapshot && exported["results"].toArray()[0].toObject() == row);
+    file.close();
+    VERIFY(file.remove());
+
+    // A timestamp filter must keep the source ordinal and still validate the unselected tail.
+    auto later = row;
+    later["host_time_us"] = QString::number(timeUs + 1);
+    later["waveform_sequence"] = QString::number(sequence + 1);
+    later["record_id"] = sha256("fixture|48|9007199254741002");
+    later.remove("sha256");
+    later["sha256"] = sha256(jsonBytes(later));
+    const auto path = source.filePath("calibration_concentrations.jsonl");
+    const auto lines = jsonBytes(row) + '\n' + jsonBytes(later) + '\n';
+    VERIFY(write(path, lines));
+    const auto subset = reader.visit(Category::Concentrations, {timeUs + 1, timeUs + 1}, [&](const Record& r) {
+        return r.ordinal == 1 && r.fields == later;
+    });
+    VERIFY(subset && subset.records == 1);
+    const auto cancelled = reader.visit(Category::Concentrations, {}, [](const Record& r) { return r.ordinal == 0; });
+    VERIFY(cancelled.status == Status::Cancelled && cancelled.records == 1);
+    for (const Range range : {Range{}, Range{0, 0}}) {
+        const auto saved = reader.exportTo(Category::Concentrations, range, output.absolutePath());
+        const auto expected = range.lastUs ? QJsonArray{row, later} : QJsonArray{};
+        VERIFY(saved && saved.records == quint64(expected.size()) && file.open(QIODevice::ReadOnly));
+        auto package = QJsonDocument::fromJson(file.readAll()).object();
+        const auto hash = package.take("sha256").toString();
+        VERIFY(hash == sha256(jsonBytes(package)) && package["results"].toArray() == expected);
+        file.close();
+        VERIFY(file.remove());
+    }
+    VERIFY(write(path, lines + jsonBytes(later) + '\n'));
+    VERIFY(reader.exportTo(Category::Concentrations, {timeUs, timeUs}, output.absolutePath()).status == Status::Corrupt);
+    VERIFY(!file.exists());
     return true;
 }
 
