@@ -48,6 +48,8 @@ void RealtimePeakBus::publish(quint64 host,const FpgaWave::CompletedStream& s,co
         v.id=QString::fromLatin1(QCryptographicHash::hash((stream_+'|'+QString::number(v.channel)+'|'+QString::number(v.waveformSequence)).toUtf8(),QCryptographicHash::Sha256).toHex());
         r.deviceIdentity=identity_;++publishedCount_;if(f.quality&16)++continuityCount_;
     }
+    if(!s.dliaPoints.isEmpty())r.incomingWave=std::make_shared<FpgaWave::CompletedStream>(s);
+    r.rawWave=s.calibrationWave;
     emit peakReady(r);
 }
 }

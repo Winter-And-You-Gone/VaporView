@@ -1179,6 +1179,9 @@ void MainWindow::setupFpgaControlPage()
     connect(controller,&Controller::capabilitiesUpdated,this,[this,page](quint32 bits){state_->fpga_extensions_=bits;if(!isRemoteSkyMode()&&!isUiTestMode())page->setExtensions(bits);});
     connect(controller, &Controller::hardwareValuesChanged, this, [this, page](const QMap<quint32, quint32>& values) {
         state_->fpga_registers_=values;
+        QJsonObject registers;
+        for(auto it=values.cbegin();it!=values.cend();++it)registers[QString::number(it.key())]=qint64(it.value());
+        state_->calibration_service_->noteConfiguration(false,{{"registers",registers},{"configuration",state_->fpga_config_.toJson()}});
         if (!isRemoteSkyMode()) {page->setHardwareValues(values);updateHomeDeviceStatusCapsules();syncFpgaDeviceConfigUi();}
     }, Qt::QueuedConnection);
     connect(controller,&Controller::sensorConfigurationApplied,this,[this,page](quint16 source,const QMap<quint32,quint32>& values) {
@@ -1230,16 +1233,29 @@ void MainWindow::setupFpgaControlPage()
         state_->fpga_sensor_rates_[0x4a]=data.valid && previous!=std::chrono::steady_clock::time_point{} && seconds>0?1.0/seconds:0.0;
     },Qt::QueuedConnection);
     auto *calibration=state_->calibration_service_.get();
-    connect(controller,&Controller::measurementUpdated,calibration,[calibration](const auto& m){
-        const auto& r=m.reading;if(r.source!=0x40 && r.source!=0x41)return;
+    const auto calibrationSensor=[calibration](const VaporView::FpgaSensor::Reading& r,bool remote,quint64 sourceHostUs) {
+        const bool detailed=calibration->recordingSensorDetails(remote);
+        if(!detailed && r.source!=0x40 && r.source!=0x41)return;
+        const auto host=VaporView::Session::harmonicReceptionTimeUs();
+        QJsonObject sample{{"source",r.source}};
+        if(detailed){
+            sample=QJsonDocument::fromJson(VaporView::FpgaRemote::encodeSensor(r,remote?sourceHostUs:host)).object();
+            sample["validity"]=sample.take("valid");
+            if(!r.rawPayload.isEmpty())sample["raw_base64"]=QString::fromLatin1(r.rawPayload.toBase64());
+        } else if(remote && sourceHostUs)sample["host_timestamp_us"]=QString::number(sourceHostUs);
+        sample["host_received_utc_us"]=QString::number(host);
+        sample["sensor_sample_utc"]=QJsonValue(QJsonValue::Null);
+        sample["alignment"]="host_receipt_uncertain";
         const bool valid=r.validity.structure && r.validity.crc && r.validity.deviceOnline && r.validity.measurement;
-        QJsonObject sample{{"source",int(r.source)},{"fpga_tick",QString::number(r.timestamp)},
-            {"host_received_utc_us",QString::number(VaporView::Session::harmonicReceptionTimeUs())},
-            {"sensor_sample_utc",QJsonValue(QJsonValue::Null)},{"alignment","host_receipt_uncertain"},{"valid",valid},
-            {"temperature_c",valid && r.temperatureC?QJsonValue(*r.temperatureC):QJsonValue(QJsonValue::Null)},
-            {"pressure_pa",valid && r.pressurePa?QJsonValue(*r.pressurePa):QJsonValue(QJsonValue::Null)}};
-        calibration->noteSensor(r.source==0x40?QStringLiteral("PTB210"):QStringLiteral("HC2A"),sample);
-    },Qt::DirectConnection);
+        sample["valid"]=valid;
+        sample["fpga_tick"]=QString::number(r.timestamp);
+        if(r.pressurePa && valid)sample["pressure_pa"]=*r.pressurePa;
+        if(r.temperatureC && valid)sample["temperature_c"]=*r.temperatureC;
+        if(valid && r.humidityPct)sample["humidity_percent"]=*r.humidityPct;
+        const QString source=r.source==0x40 ? QStringLiteral("PTB210") : r.source==0x41 ? QStringLiteral("HC2A") : QStringLiteral("fpga_%1").arg(r.source);
+        calibration->noteSensor((remote ? QStringLiteral("remote_") : QString())+source,sample);
+    };
+    connect(controller,&Controller::measurementUpdated,calibration,[calibrationSensor](const auto& m){calibrationSensor(m.reading,false,0);},Qt::DirectConnection);
 
     // These APIs enqueue under the recording service's lock, independent of GUI delivery.
     auto *recorder = state_->recording_service_.get();
@@ -1272,20 +1288,14 @@ void MainWindow::setupFpgaControlPage()
 
     using Remote = VaporView::Ground::Devices::RemoteSkyController;
     auto *remote = state_->remote_sky_controller_.get();
+    connect(calibration,&VaporView::Ground::Calibration::CalibrationService::remoteWaveControl,remote,
+        [remote](const QJsonObject& command){remote->sendFpgaControl(command);},Qt::QueuedConnection);
     connect(remote, &Remote::fpgaStatusUpdated, this, &MainWindow::receiveRemoteFpgaStatus);
     connect(remote, &Remote::linkOpenChanged, peakBus, [peakBus](bool open){if(!open)peakBus->setDevice(false,{});});
     connect(remote->telemetryService(),&VaporView::GroundTelemetryService::fpgaCycleFeatureUpdated,peakBus,
         [peakBus](quint64 t,const auto& stream){const QString transport="remote_fpga";peakBus->publish(t,stream,transport);},Qt::DirectConnection);
-    connect(remote->telemetryService(),&VaporView::GroundTelemetryService::fpgaSensorUpdated,calibration,[calibration](const auto& r){
-        if(r.source!=0x40 && r.source!=0x41)return;
-        const bool valid=r.validity.structure && r.validity.crc && r.validity.deviceOnline && r.validity.measurement;
-        calibration->noteSensor(r.source==0x40?QStringLiteral("remote_PTB210"):QStringLiteral("remote_HC2A"),
-            {{"source",int(r.source)},{"fpga_tick",QString::number(r.timestamp)},
-             {"host_received_utc_us",QString::number(VaporView::Session::harmonicReceptionTimeUs())},
-             {"sensor_sample_utc",QJsonValue(QJsonValue::Null)},{"alignment","host_receipt_uncertain"},{"valid",valid},
-             {"temperature_c",valid && r.temperatureC?QJsonValue(*r.temperatureC):QJsonValue(QJsonValue::Null)},
-             {"pressure_pa",valid && r.pressurePa?QJsonValue(*r.pressurePa):QJsonValue(QJsonValue::Null)}});
-    },Qt::DirectConnection);
+    connect(remote->telemetryService(),&VaporView::GroundTelemetryService::fpgaSensorUpdated,calibration,
+        [calibrationSensor](const auto& r,quint64 sourceHostUs){calibrationSensor(r,true,sourceHostUs);},Qt::DirectConnection);
     connect(remote,&Remote::internalEnvironmentUpdated,this,[this](const VaporView::FpgaSensor::Reading& reading) {
         if(isRemoteSkyMode()&&!isFpgaRelayPath()&&state_->remote_sky_controller_->isOpen())updateInternalEnvironment(reading);
     });
@@ -1437,6 +1447,7 @@ void MainWindow::sendRemoteFpgaControl(const QJsonObject& request)
 
 void MainWindow::receiveRemoteFpgaStatus(const QJsonObject& status)
 {
+    state_->calibration_service_->noteConfiguration(true,{{"registers",status["registers"]},{"configuration",status["configuration"]}});
     if(isRemoteSkyMode())state_->calibration_peak_bus_->setDevice(status.value("ready").toBool(),
         {{"transport","remote_fpga"},{"backend",status.value("backend")},{"usb",status.value("usb")},
          {"locator",status.value("locator")},{"simulation",status.value("simulation")}});

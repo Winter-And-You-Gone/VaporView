@@ -3,6 +3,9 @@
 #include "WaterCalibration.h"
 #include <QSet>
 #include <functional>
+#include <memory>
+#include <QJsonArray>
+#include "FpgaWaveformAssembler.h"
 
 namespace VaporView::Ground::Calibration
 {
@@ -10,6 +13,8 @@ using CalibrationReadObserver = std::function<void(const char *phase)>;
 struct PeakRecord
 {
     HarmonicPeakFeature feature;
+    QJsonObject rawWave;
+    std::shared_ptr<const FpgaWave::CompletedStream> incomingWave; // Only while in the acquisition mailbox.
     QString taskId, stageId; // Original acquisition provenance, retained in revisions.
     Environment environment;
     QJsonObject deviceIdentity;
@@ -37,6 +42,7 @@ struct StageStatistics
 };
 struct ConcentrationStage
 {
+    QJsonArray evidenceRuns;
     QString id, note, status = QStringLiteral("pending"), startedUtc, completedUtc;
     double concentration = 0;
     quint64 configuredMs = 600000, effectiveMs = 0, wallMs = 0;
@@ -63,6 +69,7 @@ struct CalibrationProject
     QJsonObject deviceIdentity;
     QJsonObject hardwareMapping{{"816", 0x31}, {"1368", 0x30}};
     double cellPathM = 0.0;
+    int replayFirst = 0, replayEnd = 0; // Half-open point range. End zero means full cycle.
     bool legacyColumnOnly = false; // Original integrated-column files fitted 1368 nm in ppmv.
     int wavelengthNm = 0; // Absent in historical dual-wavelength documents.
     QList<int> wavelengths() const;

@@ -1,5 +1,6 @@
 #pragma once
 #include "CalibrationFile.h"
+#include "shared/session/CalibrationWaves.h"
 #include "RealtimePeakBus.h"
 #include "ground/session/SessionCalibrationPolicy.h"
 #include <condition_variable>
@@ -60,13 +61,17 @@ public:
     void ensureSimulationFile(const QJsonObject& identity);
     void setExternalSessionOpen(bool open);
     void setEnvironment(const Environment&, const QString& alignment);
+    bool recordingSensorDetails(bool remote) const;
     void noteSensor(const QString& source, const QJsonObject& reading);
     void createProject(const QString& name, const QString& unit, int wavelengthNm, double cellPathM);
     void addStage(double concentration, quint64 durationMs = 600000, const QString& note = {});
     void editStage(int index, double concentration, quint64 durationMs, const QString& note);
     void moveStage(int index, int delta);
     void removeStage(int index);
-    void startStage(int index, bool identityConfirmed = false);
+    void beginGasSwitch(int stage, const QString& gas);
+    void noteConfiguration(bool remote, const QJsonObject& configuration);
+    void replayWaves(const QString& directory, int first, int end);
+    void startStage(int index, bool identityConfirmed = false, const QString& gas = {});
     void pauseStage(bool stopped = false);
     void exclude(const QString& stage, int wavelength, const QSet<QString>& ids, bool excluded, const QString& reason);
     void confirmReview();
@@ -97,11 +102,26 @@ public:
         const VaporView::Session::HarmonicLayout&, const FpgaWave::NormalizedFeature&) override;
 signals:
     void changed();
+    void remoteWaveControl(const QJsonObject& command);
 private:
-    struct PendingPeak { PeakRecord record; quint64 time = 0, offeredNs = 0, serial = 0; QString stageId; };
+    struct PendingPeak { PeakRecord record; quint64 time = 0, offeredNs = 0, serial = 0; QString stageId, run; };
     struct Command { std::function<void()> work; quint64 throughPeak = 0; };
     CalibrationFileStore store_;
     Clock clock_;
+    QString evidenceDirectory() const;
+    bool beginEvidence(int stage, const QString& gas);
+    void endEvidence(const QString& event, const QString& reason = {});
+    bool evidenceEvent(QJsonObject event);
+    void waveControl(bool enabled);
+    QString runId_;
+    int evidenceStage_ = -1;
+    bool remoteEvidence_ = false, remoteReady_ = false, journalFailed_ = false;
+    quint64 closeAfter_ = 0;
+    QString closingEvent_, closingReason_;
+    quint64 leaseSent_ = 0, waveQueueBytes_ = 0;
+    QFile journal_;
+    QJsonObject localConfiguration_, remoteConfiguration_;
+    VaporView::Session::CalibrationWaves waves_;
     mutable std::recursive_mutex mutex_;
     std::condition_variable_any wake_;
     std::deque<PendingPeak> peaks_;

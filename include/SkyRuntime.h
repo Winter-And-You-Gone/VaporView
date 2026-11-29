@@ -1,5 +1,6 @@
 #ifndef VaporView_SKY_RUNTIME_H_
 #define VaporView_SKY_RUNTIME_H_
+#include "shared/session/CalibrationWaves.h"
 
 #include "LogRecord.h"
 #include "LogContext.h"
@@ -179,6 +180,10 @@ private:
     bool fpga_status_update_pending_ = false;
     QTimer fpga_feature_timer_;
     std::mutex fpga_feature_mutex_;
+    Session::CalibrationWaves calibration_waves_;
+    QElapsedTimer calibration_lease_;
+    QString calibration_run_;
+    int calibration_channel_ = 0;
     std::deque<QByteArray> fpga_features_;
     QString fpga_feature_stream_;
     quint64 fpga_feature_sequence_ = 0;

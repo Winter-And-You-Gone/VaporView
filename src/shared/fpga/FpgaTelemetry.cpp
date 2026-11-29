@@ -157,7 +157,12 @@ bool validateControl(const QJsonObject& control, QString *error)
         keys << "ticket";
     }
     if (control.contains("version")) { keys.append("version"); if (!integer(control.value("version"), 1, 1)) return fail(); }
-    if (op == "connect") {
+    if (op == "calibration_waves") {
+        keys << "run" << "wavelength" << "enabled";
+        const QString id=control["run"].toString();
+        if(QUuid(id).isNull() || QUuid(id).toString(QUuid::WithoutBraces)!=id || !control["enabled"].isBool() ||
+           (control["wavelength"]!=816 && control["wavelength"]!=1368))return fail();
+    } else if (op == "connect") {
         keys << "locator" << "backend";
         if (control.contains("recover")) {
             keys << "recover";
@@ -462,6 +467,14 @@ bool parseCycleFeature(const QByteArray& bytes,quint64& host,FpgaWave::Completed
        (f.validPoints && (!std::isfinite(f.peak) || f.peakIndex<0 || quint64(f.peakIndex)>=s.totalPoints)) ||
        (!f.validPoints && !(f.quality&2)))return false;
     s.complete=!(f.quality&28);s.partial=bool(f.quality&4);s.overflow=bool(f.quality&8);s.continuityError=bool(f.quality&16);
+    s.calibrationWave=j["raw_wave"].toObject();
+    if(j.contains("raw_wave")) {
+        const auto& ref=s.calibrationWave;
+        const auto id=ref["run"].toString();quint64 offset=0;
+        static const QRegularExpression digest(QStringLiteral("^[a-f0-9]{64}$"));
+        if(QUuid(id).isNull() || QUuid(id).toString(QUuid::WithoutBraces)!=id || !decimal(ref["offset"],offset) ||
+           !integer(ref["size"],5,128*1024*1024) || !digest.match(ref["sha256"].toString()).hasMatch())return false;
+    }
     s.normalizedFeature=f;s.hasFullCyclePeak=true;s.fullCyclePeak=f.peak;return true;
 }
 QByteArray encodeWaveformPreview(const FpgaWave::CompletedStream& s)

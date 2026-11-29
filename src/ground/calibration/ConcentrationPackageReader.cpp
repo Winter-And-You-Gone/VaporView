@@ -68,16 +68,58 @@ bool ConcentrationPackageReader::value(QByteArray* bytes)
     return false;
 }
 
+bool ConcentrationPackageReader::readKey(QString& key)
+{
+    QByteArray bytes;
+    if (nextToken() != '"' || !value(&bytes) || !take(':')) return false;
+    const auto parsed = QJsonValue::fromJson(bytes);
+    if (!parsed.isString()) return false;
+    key = parsed.toString();
+    return true;
+}
+
+bool ConcentrationPackageReader::readRow(QJsonObject& row)
+{
+    QByteArray bytes;
+    if (nextToken() != '{' || !value(&bytes)) return false;
+    const auto parsed = QJsonDocument::fromJson(bytes);
+    if (!parsed.isObject()) return false;
+    row = parsed.object();
+    return true;
+}
+
+QJsonArray ConcentrationPackageReader::readPreview(qsizetype limit)
+{
+    if (file_.peek(3) == QByteArray::fromHex("efbbbf")) file_.read(3);
+    if (!take('{')) return {};
+    do {
+        QString key;
+        if (!readKey(key)) return {};
+        if (key == "results") {
+            if (!take('[') || take(']')) return {};
+            QJsonArray rows;
+            do {
+                QJsonObject row;
+                if (!readRow(row) || !row.contains("record_id")) return {};
+                rows.append(row);
+            } while (rows.size() < limit && take(','));
+            return rows;
+        }
+        if (key == "kind") {
+            QByteArray bytes;
+            if (!value(&bytes) || QJsonValue::fromJson(bytes) != "recorded_water_concentrations") return {};
+        } else if (!value(nullptr)) return {};
+    } while (take(','));
+    return {};
+}
+
 bool ConcentrationPackageReader::readEnvelope(QJsonObject& envelope)
 {
     if (file_.peek(3) == QByteArray::fromHex("efbbbf")) file_.read(3);
     if (!take('{')) return false;
     do {
-        QByteArray keyBytes;
-        if (nextToken() != '"' || !value(&keyBytes) || !take(':')) return false;
-        const auto keyValue = QJsonValue::fromJson(keyBytes);
-        if (!keyValue.isString() || envelope.contains(keyValue.toString())) return false;
-        const auto key = keyValue.toString();
+        QString key;
+        if (!readKey(key) || envelope.contains(key)) return false;
         if (key == "results") {
             if (nextToken() != '[') return false;
             arrayOffset_ = position();
@@ -103,10 +145,8 @@ bool ConcentrationPackageReader::readRows(const std::function<bool(const QJsonOb
     if (!take('[')) return false;
     if (take(']')) return true;
     do {
-        QByteArray bytes;
-        if (nextToken() != '{' || !value(&bytes)) return false;
-        const auto row = QJsonDocument::fromJson(bytes);
-        if (!row.isObject() || !visitor(row.object())) return false;
+        QJsonObject row;
+        if (!readRow(row) || !visitor(row)) return false;
     } while (take(','));
     return take(']') && file_.error() == QFileDevice::NoError;
 }

@@ -11,6 +11,40 @@ using namespace IndependentCalibrationTest;
 int main(int argc,char **argv)
 {
     QCoreApplication app(argc,argv);
+    {
+        Rig rig;rig.task(816,QStringLiteral("ppmv·m"),37.5);
+        rig.service->addStage(100,500);rig.service->synchronize();rig.pair(2,4);
+        rig.service->noteConfiguration(false,{{"registers",QJsonObject{{"version",42}}}});
+        rig.service->beginGasSwitch(0,"bottle-7/cert-9");rig.service->synchronize();rig.pair(99,4);
+        rig.service->noteSensor("probe",{{"temperature_c",21.3}});
+        rig.service->startStage(0);rig.service->synchronize();rig.now+=500;rig.pair(2,4);
+        rig.stage(200,4,8,500);rig.service->fitProject();rig.service->generateFile("original");rig.service->synchronize();
+        auto view=rig.service->view();check(view.files.size()==1,"original file generated");
+        const auto file=view.files.first();const auto original=read(file);const auto fit=view.project.fits[816].parameters;
+        auto stage=view.project.stages[0];check(stage.samples[816].size()==1,"gas switching cycle outside stable fit");
+        const QString dir=rig.root.filePath("calibrations/evidence");
+        const QString run=stage.evidenceRuns.first().toString();const auto timeline=read(QDir(dir).filePath(run+".jsonl"));
+        for(const auto& event:{"bottle-7/cert-9","gas_switch","stabilizing","sensor","stable_start","collecting","complete","37.5","registers"})
+            check(timeline.contains(event),event);
+        rig.bus.setDevice(false,{});rig.service->openProject(file,false);rig.service->synchronize();
+        rig.service->replayWaves(dir,0,0);rig.service->fitProject();rig.service->synchronize();view=rig.service->view();
+        check(!view.error && view.project.fits[816].parameters.a==fit.a && view.project.fits[816].parameters.b==fit.b,"full wave replay reproduces offline fit");
+        rig.service->replayWaves(dir,0,1);rig.service->fitProject();rig.service->generateFile("window");rig.service->synchronize();view=rig.service->view();
+        check(view.files.size()==2 && view.project.replayEnd==1 && view.project.fits[816].parameters.a!=fit.a && read(file)==original,"changed peak window generates independent file offline");
+        const auto window=view.files.first()==file?view.files.last():view.files.first();
+        rig.service->selectFile(window);rig.service->synchronize();check(rig.service->view().error,"windowed file rejected by full-cycle runtime");
+        const auto rawPath=QDir(dir).filePath(run+".waves");auto damaged=read(rawPath);damaged[damaged.size()-1]^=1;write(rawPath,damaged);
+        const auto id=view.project.id;rig.service->replayWaves(dir,0,0);rig.service->synchronize();
+        check(rig.service->view().error && rig.service->view().project.id==id,"damaged wave fails without replacing the current task");
+        for(int format:{1,2}) {
+            auto iq=cycle(816,4,1);iq.format=format;
+            for(auto& point:iq.dliaPoints){point.hasIq=true;point.i1=-3;point.q1=4;point.i2=6;point.q2=-8;}
+            QString error;Session::CalibrationWaves writer;check(writer.open(dir,calibrationUuid(),error),qPrintable(error));
+            const auto ref=writer.append(812,iq,error);writer.close();FpgaWave::CompletedStream decoded;
+            check(Session::CalibrationWaves::read(dir,ref,812,decoded,error),qPrintable(error));const auto& p=decoded.dliaPoints.last();
+            check(decoded.format==format && p.i1==-3 && p.q1==4 && p.i2==6 && p.q2==-8 && (format==1 || p.h2==8),"IQ and harmonics retain signed input values");
+        }
+    }
     for (int wave : {816, 1368}) {
         Rig rig;
         const int other = wave == 816 ? 1368 : 816;
@@ -82,7 +116,7 @@ int main(int argc,char **argv)
     {
         auto audited=f.project;auto& stage=audited.stages[0];
         for(int i=0;i<4;++i)stage.samples[816][i].feature.peak=i+1;
-        const auto rawBefore=stage.toJson()["channels"];
+        const auto rawBefore=stage.toJson().value("channels");
         const QSet<QString> batch{stage.samples[816][0].feature.id,stage.samples[816][1].feature.id};
         check(audited.exclude(stage.id,816,batch,true,QStringLiteral("软件测试批量审核"),&error),"batch exclusion");
         const auto statistics=stage.statistics(816);

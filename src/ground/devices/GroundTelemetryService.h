@@ -66,7 +66,7 @@ signals:
     void temperatureControllerStatusUpdated(const TemperatureControllerData& data);
     void ai8TemperatureControllerStatusUpdated(const Ai8TemperatureControllerProtocol::LiveData& data);
     void fpgaStatusUpdated(const QJsonObject& status);
-    void fpgaSensorUpdated(const VaporView::FpgaSensor::Reading& reading);
+    void fpgaSensorUpdated(const VaporView::FpgaSensor::Reading& reading, quint64 sourceHostUs = 0);
     void internalEnvironmentUpdated(const VaporView::FpgaSensor::Reading& reading);
     void fpgaWaveformUpdated(const VaporView::FpgaWave::CompletedStream& stream);
     void fpgaCycleFeatureUpdated(quint64 hostTimeUs, const VaporView::FpgaWave::CompletedStream& stream);

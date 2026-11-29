@@ -1,7 +1,15 @@
 # Rendered into the Windows installer metadata at package time.
 $ErrorActionPreference = 'Stop'
-$leaf = [System.Security.Cryptography.X509Certificates.X509Certificate2]::new(
-    [Convert]::FromBase64String('@GATEWAY_DER@'))
+$packed = [IO.MemoryStream]::new([Convert]::FromBase64String('@GATEWAY_DER_GZIP@'))
+$gzip = [IO.Compression.GZipStream]::new($packed, [IO.Compression.CompressionMode]::Decompress)
+$der = [IO.MemoryStream]::new()
+try {
+    $gzip.CopyTo($der)
+    $leaf = [System.Security.Cryptography.X509Certificates.X509Certificate2]::new($der.ToArray())
+} finally {
+    $gzip.Dispose()
+    $der.Dispose()
+}
 $store = [System.Security.Cryptography.X509Certificates.X509Store]::new('TrustedPeople', 'LocalMachine')
 $label = 'VaporView offline gateway (installer)'
 try {

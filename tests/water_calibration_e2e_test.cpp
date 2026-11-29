@@ -137,6 +137,13 @@ int main(int argc,char **argv)
     package["note"] = QString(65536, 'x') + QStringLiteral("括号 ]}, 引号 \" 和反斜线 \\");
     package["sha256"] = QString::fromLatin1(VaporView::Session::runtimeCalibrationDigest(package));
     write(prettyPath, QByteArray::fromHex("efbbbf") + QJsonDocument(package).toJson());
+    check(readUnverifiedConcentrationPreview(prettyPath, 200) == history.rows &&
+          readUnverifiedConcentrationPreview(QDir(dir).filePath("calibration_snapshot.json"), 200) == history.rows,
+          "prefix preview supports indented packages with BOM and Session snapshot input");
+    const auto truncated = r.root.filePath("truncated.json");
+    write(truncated, R"({"results":[)" + QJsonDocument(history.rows.first().toObject()).toJson(QJsonDocument::Compact) + ",broken");
+    check(readUnverifiedConcentrationPreview(truncated, 1) == history.rows &&
+          !readRecordedConcentrations(truncated, 1).success, "prefix can be read before the tail exists");
     const auto imported = readRecordedConcentrations(prettyPath, 0);
     check(imported.success && imported.recordCount == 1 && imported.rows.isEmpty(), "streamed pretty package preview");
     check(exportRecordedConcentrations(exportFile, imported, &error) &&
@@ -155,6 +162,16 @@ int main(int argc,char **argv)
     package["sha256"] = QString::fromLatin1(VaporView::Session::runtimeCalibrationDigest(package));
     write(prettyPath, QJsonDocument(package).toJson());
     check(!readRecordedConcentrations(prettyPath, 0).success, "a valid package digest cannot mask a bad row");
+    changedRow.remove("sha256");
+    changedRow["sha256"] = QString::fromLatin1(VaporView::Session::runtimeCalibrationDigest(changedRow));
+    package.remove("sha256");
+    package["results"] = QJsonArray{changedRow};
+    package["sha256"] = QString::fromLatin1(VaporView::Session::runtimeCalibrationDigest(package));
+    write(prettyPath, QJsonDocument(package).toJson());
+    const auto archived = readRecordedConcentrations(prettyPath, 0);
+    check(archived.success && exportRecordedConcentrations(exportFile, archived, &error) &&
+          readRecordedConcentrations(exportFile).rows == QJsonArray{changedRow},
+          "package import and re-export preserve the archived result without replaying the model");
     write(prettyPath, R"({"results":[],"kind":"water_initial_concentrations","schema_version":1})");
     check(readRecordedConcentrations(prettyPath, 0).legacySnapshot, "legacy snapshot still routed to its reader");
     auto damaged=history;auto altered=damaged.rows[0].toObject();altered["initial_concentration"]=999;damaged.rows[0]=altered;
