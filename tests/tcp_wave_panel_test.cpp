@@ -430,6 +430,22 @@ void testWavePlotXAxisLabelsUseClockTime()
                 panel.testPeakPlotBottomMarginExtra() >= 8,
             "waveform plots reserve extra bottom margin for full x-axis labels");
 
+    auto *peakPlot = panel.findChild<QWidget *>("tcpWavePeakTrendPlot");
+    peakPlot->grab();
+    const auto span = peakPlot->property("xAxisTimeMaxMsecs").toLongLong()
+                    - peakPlot->property("xAxisTimeMinMsecs").toLongLong();
+    VaporView::WaveformFeature next{};
+    next.host_time_us = baseTimestampUs + 10'000'000ULL + (span + 1000) * 1000;
+    next.peak = 1.0f;
+    panel.injectRemoteWaveformFeature(next);
+    panel.testFlushLiveDisplay();
+    peakPlot->grab();
+    const auto end = static_cast<qint64>(next.host_time_us / 1000);
+    require(peakPlot->property("xAxisTimeMinMsecs").toLongLong() == end - span &&
+            peakPlot->property("xAxisTimeMaxMsecs").toLongLong() == end &&
+            peakPlot->property("visiblePeakCount").toInt() == 1,
+            "a new peak scrolls both boundaries equally and expires out-of-window history");
+
     panel.setEnglish(true);
     require(isClockTimeLabel(panel.testRawXAxisLabel()) &&
                 isClockTimeLabel(panel.testHarmonicXAxisLabel()) &&
