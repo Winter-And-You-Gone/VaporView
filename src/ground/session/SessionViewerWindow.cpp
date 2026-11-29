@@ -439,9 +439,8 @@ void SessionViewerWindow::setupUi()
             if(!result.success){setStatusText(result.error);return;}
             auto *dialog=new QDialog(this);dialog->setAttribute(Qt::WA_DeleteOnClose);dialog->setWindowTitle(QStringLiteral("Session 原始定标参数 · 初始浓度未温压补偿"));dialog->resize(920,650);
             auto *layout=new QVBoxLayout(dialog);auto *text=new QPlainTextEdit(dialog);text->setReadOnly(true);
-            QJsonArray preview;for(int i=0;i<std::min(200,int(result.rows.size()));++i)preview.append(result.rows[i]);
             auto snapshot=result.snapshot;snapshot.remove("vcal_document");
-            text->setPlainText(QString::fromUtf8(QJsonDocument(QJsonObject{{"snapshot",snapshot},{"record_count",result.rows.size()},{"preview_first_200",preview}}).toJson()));layout->addWidget(text);
+            text->setPlainText(QString::fromUtf8(QJsonDocument(QJsonObject{{"snapshot",snapshot},{"record_count",qint64(result.recordCount)},{"preview_first_200",result.rows}}).toJson()));layout->addWidget(text);
             auto *save=new QPushButton(QStringLiteral("导出全部浓度和原始参数"),dialog);
             styleSessionAction(save, QStringLiteral("file-output"), VaporView::isDarkThemeEnabled());
             layout->addWidget(save);
@@ -452,7 +451,7 @@ void SessionViewerWindow::setupUi()
                 exporter->setFuture(QtConcurrent::run([filename,result]{QString error;exportRecordedConcentrations(filename,result,&error);return error;}));
             });dialog->show();
         });
-        watcher->setFuture(QtConcurrent::run([session]{return readRecordedConcentrations(QDir(session).filePath("calibration_snapshot.json"));}));
+        watcher->setFuture(QtConcurrent::run([session]{return readRecordedConcentrations(QDir(session).filePath("calibration_snapshot.json"), 200);}));
     });
     connect(VaporView::Ppk::SessionNavigationEvents::instance(), &VaporView::Ppk::SessionNavigationEvents::changed,
         this, [this](const QString& session) {
