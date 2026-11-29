@@ -33,13 +33,13 @@ static void testLiveWaterSnapshot()
     rig.now += 170;
     snapshot = service.liveSnapshot();
     check(snapshot.calibrationSelected && snapshot.calibrationValid && snapshot.calibrationSha256 == file.sha256 &&
-          snapshot.calibrationName == QFileInfo(file.filename).fileName() && snapshot.unit == "ppmv" && snapshot.warning.isEmpty(),
+          snapshot.calibrationName == QFileInfo(file.filename).fileName() && snapshot.unit == QStringLiteral("ppmv·m") && snapshot.warning.isEmpty(),
           "snapshot identifies the selected calibration and shared unit");
     const auto& ground = snapshot.inSitu1368;
     const auto& column = snapshot.column816;
-    check(ground.valid && column.valid && std::abs(ground.value - 100) < 1e-8 && std::abs(column.value - 250) < 1e-8 &&
+    check(ground.valid && column.valid && std::abs(ground.value - 10) < 1e-8 && std::abs(column.value - 25000) < 1e-8 &&
           ground.hostTimeUs == host && column.hostTimeUs == host && ground.ageMs == 170 && column.ageMs == 170 &&
-          !ground.id.isEmpty() && !column.id.isEmpty() && ground.id != column.id && ground.unit == "ppmv" && column.unit == "ppmv" &&
+          !ground.id.isEmpty() && !column.id.isEmpty() && ground.id != column.id && ground.unit == snapshot.unit && column.unit == snapshot.unit &&
           !ground.status.isEmpty() && column.origin == "software_test", "both readings carry mapped values, source and reception time");
     rig.bus.publish(host + 170000, IndependentCalibrationTest::cycle(816, 5, rig.cycleId++));
     service.synchronize();

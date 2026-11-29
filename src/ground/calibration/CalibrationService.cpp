@@ -36,15 +36,28 @@ bool atomicJson(const QString& filename,const QJsonObject& j,QString *error)
     const auto b=QJsonDocument(j).toJson(QJsonDocument::Compact);
     if(!file.open(QIODevice::WriteOnly) || file.write(b)!=b.size() || !file.commit()) { *error=QStringLiteral("无法保存定标锁/快照 %1：%2").arg(filename,file.errorString());return false; }return true;
 }
-QJsonObject runtimeParameters(const CalibrationFile& f)
+// Convert the stored model to the optical paths used by this instrument.
+// Historical Session snapshots retain the exact model and unit they recorded.
+double integratedScale(const CalibrationProject& project, int wavelength)
+{
+    const QString unit = project.outputUnit(wavelength);
+    const double path = wavelength == 1368 ? 0.10 : WaterCalibrationUnits::defaultCellPathM;
+    if (unit == WaterCalibrationUnits::integratedColumn)
+        return wavelength == 1368 ? path / project.cellPathM : 1.0;
+    if (unit == "ppmv") return path;
+    if (unit == "mol/mol") return path * 1e6;
+    return qQNaN();
+}
+QJsonObject runtimeParameters(const CalibrationFile& f, bool integrated = true)
 {
     QJsonObject channels;
     for(int w:f.project.wavelengths()) {
         const auto& p=f.project.fits[w].parameters;
-        channels[QString::number(w)]=QJsonObject{{"wavelength",w},{"channel",int(channelForWavelength(w))},{"unit",f.project.outputUnit(w)},
-            {"model",p.model},{"model_version",p.modelVersion},{"parameter_id",p.id},{"a",p.a},{"b",p.b},
-            {"r_min",p.rMin},{"r_max",p.rMax},{"c_min",p.cMin},{"c_max",p.cMax},
-            {"sample_count",p.sampleCount},{"concentration_count",p.concentrationCount},{"r_squared",p.rSquared},{"rmse",p.rmse}};
+        const auto scale = integrated ? integratedScale(f.project,w) : 1.0;
+        channels[QString::number(w)]=QJsonObject{{"wavelength",w},{"channel",int(channelForWavelength(w))},{"unit",integrated ? WaterCalibrationUnits::integratedColumn : f.project.outputUnit(w)},
+            {"model",p.model},{"model_version",p.modelVersion},{"parameter_id",p.id},{"a",p.a*scale},{"b",p.b*scale},
+            {"r_min",p.rMin},{"r_max",p.rMax},{"c_min",p.cMin*scale},{"c_max",p.cMax*scale},
+            {"sample_count",p.sampleCount},{"concentration_count",p.concentrationCount},{"r_squared",p.rSquared},{"rmse",p.rmse*scale}};
     }
     bool softwareTest=f.project.origin=="software_test";
     for(const auto& oldFit:f.project.legacyFits)for(const auto& sample:oldFit.dataset.samples)softwareTest|=sample.origin=="software_test";
@@ -53,9 +66,20 @@ QJsonObject runtimeParameters(const CalibrationFile& f)
         {"created_utc",f.createdUtc},{"device_identity",f.project.deviceIdentity},{"hardware_mapping",f.project.hardwareMapping},
         {"software_version",f.project.softwareVersion},{"origin",softwareTest?QStringLiteral("software_test"):f.project.origin},{"source_origin",f.project.origin},{"channels",channels},
         {"peak_algorithm","pointwise_h2_over_h1_v1"},{"model","validation_linear_v1"},{"compensation","unconfigured"}};
+    if (integrated) runtime["temperature_pressure_factor"] = 1.0;
     if (f.project.unit == WaterCalibrationUnits::integratedColumn) runtime["cell_effective_path_m"] = f.project.cellPathM;
     if(f.project.wavelengthNm) runtime["wavelength_nm"]=f.project.wavelengthNm;
     runtime["sha256"]=QString::fromLatin1(VaporView::Session::runtimeCalibrationDigest(runtime));return runtime;
+}
+QJsonObject selectedRuntime(const CalibrationFile& primary, const CalibrationFile& companion, bool integrated = true)
+{
+    auto runtime = runtimeParameters(primary, integrated);
+    if (companion.valid) {
+        runtime.remove("sha256");
+        runtime["companion"] = runtimeParameters(companion, integrated);
+        runtime["sha256"] = QString::fromLatin1(VaporView::Session::runtimeCalibrationDigest(runtime));
+    }
+    return runtime;
 }
 bool isSimulationIdentity(const QJsonObject& identity)
 {
@@ -75,6 +99,16 @@ QString calibrationIdentityWarning(const CalibrationFile& file, bool connected, 
         warnings << QStringLiteral("定标文件与当前设备身份不同");
     if (isSimulationCalibration(file.project) && !isSimulationIdentity(device))
         warnings << QStringLiteral("当前使用 FPGA 模拟定标文件，测量结果仅作参考");
+    return warnings.join(QStringLiteral("；"));
+}
+QString selectedIdentityWarning(const CalibrationView& view, bool connected, const QJsonObject& device)
+{
+    if (!view.companion.valid) return calibrationIdentityWarning(view.selected,connected,device);
+    QStringList warnings;
+    for (const auto* file : {&view.selected, &view.companion}) {
+        const auto warning = calibrationIdentityWarning(*file,connected,device);
+        if (!warning.isEmpty()) warnings << QFileInfo(file->filename).fileName() + QStringLiteral(" · ") + warning;
+    }
     return warnings.join(QStringLiteral("；"));
 }
 HarmonicPeakFeature simulationFeature(int wavelength, double peak, quint64 sequence)
@@ -146,6 +180,18 @@ qint64 CalibrationService::liveAgeMs(int wavelength, quint64 now) const
     return qint64(now - *received);
 }
 
+QString CalibrationView::selectionNames() const
+{
+    const auto name = QFileInfo(selected.filename).fileName();
+    return companion.valid ? name + QStringLiteral(" + ") + QFileInfo(companion.filename).fileName() : name;
+}
+
+QJsonObject CalibrationService::previewRuntime() const
+{
+    std::lock_guard lock(mutex_);
+    return state_.selected.valid ? selectedRuntime(state_.selected, state_.companion) : QJsonObject{};
+}
+
 LiveWaterSnapshot CalibrationService::liveSnapshot() const
 {
     std::lock_guard lock(mutex_);
@@ -154,11 +200,11 @@ LiveWaterSnapshot CalibrationService::liveSnapshot() const
     snapshot.connected = state_.connected;
     snapshot.calibrationSelected = !selected.filename.isEmpty();
     snapshot.calibrationValid = selected.valid;
-    snapshot.calibrationSha256 = selected.sha256;
-    snapshot.calibrationName = QFileInfo(selected.filename).fileName();
+    snapshot.calibrationSha256 = state_.selectionKey();
+    snapshot.calibrationName = state_.selectionNames();
     if (selected.valid) {
-        snapshot.unit = selected.project.outputUnit(816);
-        snapshot.inSituUnit = selected.project.outputUnit(1368);
+        snapshot.unit = WaterCalibrationUnits::integratedColumn;
+        snapshot.inSituUnit = WaterCalibrationUnits::integratedColumn;
     }
     snapshot.warning = state_.error ? state_.message : state_.identityWarning;
     if (!snapshot.connected || !snapshot.calibrationValid) return snapshot;
@@ -172,7 +218,7 @@ LiveWaterSnapshot CalibrationService::liveSnapshot() const
         result.hostTimeUs = live->input.feature.hostTimeUs;
         result.id = live->input.feature.id;
         result.status = live->status;
-        result.unit = selected.project.outputUnit(wavelength);
+        result.unit = WaterCalibrationUnits::integratedColumn;
         result.origin = live->origin;
         if (live->valid) {
             result.valid = true;
@@ -329,7 +375,7 @@ void CalibrationService::setDevice(bool connected,const QJsonObject& identity)
             latestValid_.clear();liveReceivedMs_.clear();sensorReadings_={};state_.live.clear();state_.recentPeaks.clear();environment_={};alignment_="unavailable";
         }
         state_.connected=connected;device_=identity;
-        state_.identityWarning=calibrationIdentityWarning(state_.selected,connected,identity);
+        state_.identityWarning=selectedIdentityWarning(state_,connected,identity);
     });
 }
 void CalibrationService::ensureSimulationFile(const QJsonObject& identity)
@@ -396,7 +442,7 @@ void CalibrationService::createProject(const QString& name,const QString& unit,i
 {
     submit([this,name,unit,wavelengthNm,cellPathM]{if(!editable())return;if(dirty_ && !persist())return;
         if(wavelengthNm!=816 && wavelengthNm!=1368){message(QStringLiteral("请选择定标波长"),true);return;}
-        auto p=CalibrationProject::create(name,unit,cellPathM);p.wavelengthNm=wavelengthNm;const auto error=p.validate();if(!error.isEmpty()){message(error,true);return;}
+        auto p=CalibrationProject::create(name,unit,wavelengthNm==1368 ? 0.10 : cellPathM);p.wavelengthNm=wavelengthNm;const auto error=p.validate();if(!error.isEmpty()){message(error,true);return;}
         state_.project=p;state_.activeStage=-1;recordedIds_.clear();dirty_=true;if(persist())message(QStringLiteral("新任务已创建并保存草稿"));listFiles();});
 }
 void CalibrationService::addStage(double c,quint64 ms,const QString& note)
@@ -496,11 +542,32 @@ void CalibrationService::process(const PendingPeak& p)
     state_.recentPeaks[w]=r.feature.peak;
     auto previous=latestValid_.value(w);
     if(valid)latestValid_[w]=p.time;else latestValid_.remove(w);
-    if(state_.selected.valid && state_.selected.project.fits.contains(w)) {
+    const auto& file = state_.fileFor(w);
+    if(file.valid && file.project.fits.contains(w)) {
         Sample sample;sample.feature=r.feature;sample.environment=r.environment;
-        sample.origin=state_.selected.project.origin=="software_test"?"software_test":"unverified";
-        auto f=state_.selected.project.calculationFit(w);state_.live[w]=calculate(sample,w,&f);
+        sample.origin=file.project.origin=="software_test"?"software_test":"unverified";
+        if (r.deviceIdentity["transport"] == "remote_fpga") {
+            ConcentrationResult remote;
+            remote.input = sample;
+            remote.wavelengthNm = w;
+            remote.origin = sample.origin;
+            remote.unit = WaterCalibrationUnits::integratedColumn;
+            const bool matches = r.waterFileSha == file.sha256;
+            remote.valid = matches && std::isfinite(r.waterIntegral);
+            remote.value = remote.initial = remote.valid ? r.waterIntegral : qQNaN();
+            remote.status = matches ? r.waterStatus : QStringLiteral("等待机载端应用本通道定标");
+            state_.live[w] = remote;
+        } else {
+            auto fit=file.project.calculationFit(w);
+            const double scale = integratedScale(file.project,w);
+            fit.a *= scale;
+            fit.b *= scale;
+            fit.dataset.unit = WaterCalibrationUnits::integratedColumn;
+            state_.live[w]=calculate(sample,w,&fit);
+        }
         liveReceivedMs_[w] = p.time;
+        const auto& result=state_.live[w];
+        emit waterSample(w,state_.selectionKey(),r.feature.id,r.feature.hostTimeUs,result.valid ? result.value : qQNaN());
     }
     QJsonObject reference;
     if(evidenceStage_>=0 && p.run==runId_ && w==state_.project.wavelengthNm) {
@@ -714,6 +781,7 @@ void CalibrationService::selectFileForRecording(const QString& filename, const Q
 void CalibrationService::setSelectedFile(const CalibrationFile& file)
 {
     state_.selected = file;
+    state_.companion = {};
     state_.identityWarning = calibrationIdentityWarning(file, state_.connected, device_);
     state_.live.clear();
     liveReceivedMs_.clear();
@@ -733,26 +801,50 @@ QString CalibrationService::selectFileImpl(const QString& filename, const QStrin
     if(file.project.replayEnd)return QStringLiteral("此文件使用离线取峰窗口，在线测量采用全周期取峰");
     if (!expectedSha256.isEmpty() && file.sha256 != expectedSha256)
         return QStringLiteral("当前定标文件已变化，请重新选用并核对文件后再开始记录");
+    for (int wavelength : file.project.wavelengths()) {
+        if (!std::isfinite(integratedScale(file.project,wavelength)))
+            return QStringLiteral("此文件缺少换算为 ppmv·m 所需的气体状态，请重新定标");
+    }
     if (forRecording) {
         if (!state_.connected)
             return QStringLiteral("用于水汽测量的 FPGA 未连接。请先连接 FPGA，再开始正式记录。");
         error = VaporView::Session::validateRuntimeCalibration(runtimeParameters(file));
         if (!error.isEmpty()) return error;
     }
-    if (!atomicJson(QDir(store_.directory()).filePath("selection.json"),
-                    {{"filename", file.filename}, {"sha256", file.sha256}}, &error))
-        return error;
-
+    CalibrationFile other;
+    if (file.project.wavelengthNm) {
+        const int opposite = file.project.wavelengthNm == 816 ? 1368 : 816;
+        const auto& candidate = state_.fileFor(opposite);
+        if (candidate.valid && candidate.project.wavelengthNm == opposite) other = candidate;
+    }
+    QJsonObject selection{{"filename",file.filename},{"sha256",file.sha256}};
+    if (other.valid) {
+        selection["companion_filename"] = other.filename;
+        selection["companion_sha256"] = other.sha256;
+    }
+    if (!atomicJson(QDir(store_.directory()).filePath("selection.json"), selection, &error)) return error;
     setSelectedFile(file);
+    state_.companion = other;
+    state_.identityWarning = selectedIdentityWarning(state_,state_.connected,device_);
     message(QStringLiteral("已选择 %1；验证用线性模型，初始浓度未进行温压补偿").arg(QFileInfo(filename).fileName()));
     return {};
 }
 void CalibrationService::copyFile(const QString& filename,const QString& name)
 {submit([this,filename,name]{QString e;CalibrationFile f;if(!outsideStateLock([&]{return store_.copy(filename,name,f,&e);}))message(e,true);else{listFiles();message(QStringLiteral("已另存为：%1").arg(f.filename));}});}
 void CalibrationService::removeFile(const QString& filename,bool archive)
-{submit([this,filename,archive]{QString e;const auto locked=(state_.locked || externalSessionOpen_)?state_.selected.sha256:QString();
+{submit([this,filename,archive]{QString e;const auto locked=(state_.locked || externalSessionOpen_)?(state_.companion.filename==filename?state_.companion.sha256:state_.selected.sha256):QString();
     if(!(archive?store_.archive(filename,locked,&e):store_.remove(filename,locked,&e)))message(e,true);
-    else{if(state_.selected.filename==filename)setSelectedFile({});listFiles();message(archive?QStringLiteral("文件已归档"):QStringLiteral("文件已删除"));}});}
+    else {
+        if (state_.selected.filename==filename || state_.companion.filename==filename) {
+            const CalibrationFile remaining = state_.selected.filename==filename ? state_.companion : state_.selected;
+            setSelectedFile(remaining);
+            if (!atomicJson(QDir(store_.directory()).filePath("selection.json"),
+                    {{"filename",remaining.filename},{"sha256",remaining.sha256}},&e)) { listFiles(); message(e,true); return; }
+        }
+        listFiles(); message(archive?QStringLiteral("文件已归档"):QStringLiteral("文件已删除"));
+    }
+});}
+
 void CalibrationService::importLegacy(const QString& filename,const QString& a,const QString& b)
 {submit([this,filename,a,b]{if(!editable())return;Library library;QString e;if(!Store(filename).load(library,&e)){message(e,true);return;}
     const Fit *fa=nullptr,*fb=nullptr;for(const auto& f:library.fits){if(f.id==a)fa=&f;if(f.id==b)fb=&f;}
@@ -773,9 +865,16 @@ void CalibrationService::restoreLock()
             const auto j=QJsonDocument::fromJson(file.readAll()).object();lockSnapshot_=j["snapshot"].toObject();sessionDirectory_=j["session_directory"].toString();
             QString e;auto f=CalibrationFileStore::decode(QJsonDocument(lockSnapshot_["vcal_document"].toObject()).toJson(QJsonDocument::Compact),false,&e);
             if(f.valid) {
-                f.filename=lockSnapshot_["filename"].toString();f.sha256=lockSnapshot_["file_sha256"].toString();
-                if(VaporView::Session::validateSessionRuntimeSnapshot(lockSnapshot_).isEmpty() &&
-                    !f.project.replayEnd && lockSnapshot_["file_id"]==f.id && lockSnapshot_["runtime"]==runtimeParameters(f))state_.selected=f;
+                f.filename=lockSnapshot_["filename"].toString();
+                f.sha256=lockSnapshot_["file_sha256"].toString();
+                CalibrationFile other;
+                if(lockSnapshot_.contains("companion_document")) {
+                    other=CalibrationFileStore::decode(QJsonDocument(lockSnapshot_["companion_document"].toObject()).toJson(QJsonDocument::Compact),false,&e);
+                    other.sha256=lockSnapshot_["runtime"].toObject()["companion"].toObject()["file_sha256"].toString();
+                    other.filename=lockSnapshot_["companion_filename"].toString();
+                }
+                if(!f.project.replayEnd && !other.project.replayEnd && (!lockSnapshot_.contains("companion_document") || other.valid) && VaporView::Session::validateSessionRuntimeSnapshot(lockSnapshot_).isEmpty() &&
+                    lockSnapshot_["file_id"]==f.id && lockSnapshot_["runtime"]==selectedRuntime(f,other,lockSnapshot_["runtime"].toObject().contains("temperature_pressure_factor"))){state_.selected=f;state_.companion=other;}
             }
         }
         message(state_.selected.valid?QStringLiteral("已恢复异常 Session 的定标锁，暂停/重启不会自动解除"):
@@ -784,7 +883,15 @@ void CalibrationService::restoreLock()
     QFile selection(QDir(store_.directory()).filePath("selection.json"));
     if(selection.open(QIODevice::ReadOnly)) {
         const auto j=QJsonDocument::fromJson(selection.readAll()).object();QString e;auto f=store_.read(j["filename"].toString(),false,&e);
-        if(f.valid && !f.project.replayEnd && f.sha256==j["sha256"].toString())state_.selected=f;
+        if(f.valid && !f.project.replayEnd && f.sha256==j["sha256"].toString()) {
+            state_.selected=f;
+            if(j.contains("companion_filename")) {
+                auto other=store_.read(j["companion_filename"].toString(),false,&e);
+                if(other.valid && !other.project.replayEnd && other.sha256==j["companion_sha256"].toString() && f.project.wavelengthNm &&
+                   other.project.wavelengthNm==(f.project.wavelengthNm==816 ? 1368 : 816)) state_.companion=other;
+                else { state_.selected={}; message(QStringLiteral("配对定标文件缺失或已变化，请重新选择两路文件"),true); }
+            }
+        }
     }
 }
 bool CalibrationService::prepare(QJsonObject& snapshot,QString *error)
@@ -822,11 +929,19 @@ bool CalibrationService::prepareImpl(QJsonObject& snapshot,QString *error)
     }
     const auto selectedFilename=state_.selected.filename;auto f=outsideStateLock([&]{return store_.read(selectedFilename,false,error);});if(!f.valid)return false;
     if(f.sha256!=state_.selected.sha256){*error=QStringLiteral("所选定标文件已变化，请重新选择并核对");return false;}
-    state_.identityWarning = calibrationIdentityWarning(f, state_.connected, device_);
+    state_.identityWarning = selectedIdentityWarning(state_,state_.connected,device_);
     lockSnapshot_={{"kind","vaporview_session_calibration"},{"schema_version",1},{"file_id",f.id},{"file_sha256",f.sha256},
         {"filename",QFileInfo(f.filename).fileName()},{"task_name",f.project.name},{"vcal_document",f.document()},
         {"identity_warning",state_.identityWarning}};
-    const auto runtime=runtimeParameters(f);
+    if (state_.companion.valid) {
+        const auto other = store_.read(state_.companion.filename, false, error);
+        if (!other.valid || other.sha256 != state_.companion.sha256) {
+            *error=QStringLiteral("另一光路定标文件已变化，请重新选用");return false;
+        }
+        lockSnapshot_["companion_document"] = other.document();
+        lockSnapshot_["companion_filename"] = other.filename;
+    }
+    const auto runtime=selectedRuntime(f,state_.companion);
     *error=VaporView::Session::validateRuntimeCalibration(runtime);if(!error->isEmpty())return false;
     lockSnapshot_["runtime"]=runtime;
     sessionDirectory_.clear();if(!saveLock(error))return false;state_.locked=true;snapshot=lockSnapshot_;emit changed();return true;

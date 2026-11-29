@@ -418,6 +418,60 @@ static QJsonObject calibrationSnapshot()
         {"file_id", fileId}, {"file_sha256", fileHash}, {"runtime", runtime}};
 }
 
+static void airborneWaterPreviewTest()
+{
+    QTemporaryDir root;
+    SkyRuntimeOptions options;
+    options.config_path = root.filePath("sky_config.json");
+    SkyRuntime runtime(options);
+    const auto file = [](int wave, double slope, char hashDigit) {
+        auto run = calibrationSnapshot()["runtime"].toObject();
+        const auto key = QString::number(wave);
+        auto lane = run["channels"].toObject()[key].toObject();
+        lane["unit"] = WaterCalibrationUnits::integratedColumn;
+        lane["a"] = slope;
+        run["channels"] = QJsonObject{{key,lane}};
+        run["wavelength_nm"] = wave;
+        run["file_sha256"] = QString(64,QLatin1Char(hashDigit));
+        run["temperature_pressure_factor"] = 1.0;
+        run.remove("sha256");
+        run["sha256"] = QString::fromLatin1(Session::runtimeCalibrationDigest(run));
+        return run;
+    };
+    auto parameters = file(816, 10, 'a');
+    parameters["companion"] = file(1368, 0.25, 'b');
+    parameters.remove("sha256");
+    parameters["sha256"] = QString::fromLatin1(Session::runtimeCalibrationDigest(parameters));
+    CommandMessage command;
+    command.command_id = CommandId::SetWaterCalibration;
+    command.payload = QJsonDocument(parameters).toJson(QJsonDocument::Compact);
+    require(runtime.executeCommand(command).ack.error_code==CommandErrorCode::Ok, "Sky accepts paired preview parameters");
+    auto* manager=runtime.findChild<SkyDeviceManager*>();
+    require(manager, "Sky has a measurement source");
+    QMap<int,double> observed;
+    QObject::connect(&runtime,&SkyRuntime::telemetryFrameReady,[&](MsgType type,const QByteArray& payload){
+        if(type!=MsgType::FpgaCycleFeature) return;
+        FpgaWave::CompletedStream frame;
+        quint64 time=0;
+        require(FpgaRemote::parseCycleFeature(payload,time,frame) && time==1700000000000000ULL,
+                "preview carries the airborne acquisition time before any navigation fix");
+        require(frame.waterFileSha==QString(64,frame.source==0x31 ? 'a' : 'b'),"preview identifies the channel's own file");
+        observed[frame.source]=frame.waterIntegral;
+    });
+    for (int channel : {0x30,0x31}) {
+        FpgaWave::CompletedStream frame;
+        frame.source=channel;
+        frame.totalPoints=3;
+        frame.normalizedFeature.emplace();
+        frame.normalizedFeature->peak=2;
+        frame.normalizedFeature->peakIndex=1;
+        frame.normalizedFeature->validPoints=3;
+        emit manager->fpgaHarmonicCycleReady(1700000000000000ULL,frame);
+    }
+    waitUntil([&]{return observed.size()==2;},"Sky reports both results before recording starts");
+    require(observed[0x30]==0.5 && observed[0x31]==20, "distinct onboard coefficients produce both integrals");
+}
+
 static void sessionLogFailureContextTest()
 {
     QTemporaryDir directory;
@@ -616,6 +670,7 @@ int main(int argc,char **argv)
         return 0;
     }
     if (!app.arguments().contains("--discovery-only")) {
+        airborneWaterPreviewTest();
         bunchedWaveformPreviewsTest();
         fpgaAi8PageTest(FpgaSimulatorFirmware::HistoricalExtensions);
         fpgaAi8PageTest(FpgaSimulatorFirmware::Rd105Integrated);

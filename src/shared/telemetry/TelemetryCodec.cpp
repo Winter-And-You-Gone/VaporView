@@ -183,6 +183,7 @@ QString commandIdName(CommandId id)
     case CommandId::SetSkyConfig: return QStringLiteral("SetSkyConfig");
     case CommandId::SaveSkyConfig: return QStringLiteral("SaveSkyConfig");
     case CommandId::ReloadSkyConfig: return QStringLiteral("ReloadSkyConfig");
+    case CommandId::SetWaterCalibration: return QStringLiteral("SetWaterCalibration");
     case CommandId::SetPeakSearchRange: return QStringLiteral("SetPeakSearchRange");
     case CommandId::AutoDetectSerialPorts: return QStringLiteral("AutoDetectSerialPorts");
     case CommandId::CancelSerialPortDetection: return QStringLiteral("CancelSerialPortDetection");
@@ -545,11 +546,27 @@ QByteArray TelemetryCodec::serializeBasicTelemetry(const TelemetryBasic& data)
         payload.append(data.firmware_name.toLatin1().left(8).leftJustified(8, '\0'));
     }
     if (std::isfinite(data.diff_age_s)) appendFloatLe(payload, data.diff_age_s);
+    if (data.position_sample_us || data.environment_sample_us || data.pressure_sample_us || data.lidar_sample_us) {
+        appendLe<quint64>(payload, data.position_sample_us);
+        appendLe<quint64>(payload, data.environment_sample_us);
+        appendLe<quint64>(payload, data.pressure_sample_us);
+        appendLe<quint64>(payload, data.lidar_sample_us);
+        payload.append("B14N",4);
+    }
     return payload;
 }
 
 bool TelemetryCodec::parseBasicTelemetry(const QByteArray& payload, TelemetryBasic& data)
 {
+    if (payload.size() >= 36 && payload.endsWith("B14N")) {
+        qsizetype tail=payload.size()-36;
+        if (!parseBasicTelemetry(payload.left(tail), data)) return false;
+        readLe(payload, tail, data.position_sample_us);
+        readLe(payload, tail, data.environment_sample_us);
+        readLe(payload, tail, data.pressure_sample_us);
+        readLe(payload, tail, data.lidar_sample_us);
+        return true;
+    }
     data = TelemetryBasic();
     qsizetype offset = 0;
     if (!readLe(payload, offset, data.host_time_us) || !readLe(payload, offset, data.epsilon_time_us))
@@ -1263,11 +1280,23 @@ QByteArray TelemetryCodec::serializeTemperatureControllerStatus(const Temperatur
         appendLe<quint16>(payload, static_cast<quint16>(std::clamp(channel.startup_delay_s, 0, 65535)));
         appendDoubleLe(payload, channel.sensor_resistance_ohm);
     }
+    if (data.channels[0].sample_time_us || data.channels[1].sample_time_us) {
+        appendLe<quint64>(payload, data.channels[0].sample_time_us);
+        appendLe<quint64>(payload, data.channels[1].sample_time_us);
+        payload.append("B14T",4);
+    }
     return payload;
 }
 
 bool TelemetryCodec::parseTemperatureControllerStatus(const QByteArray& payload, TemperatureControllerData& data)
 {
+    if (payload.size() >= 20 && payload.endsWith("B14T")) {
+        qsizetype tail=payload.size()-20;
+        if (!parseTemperatureControllerStatus(payload.left(tail), data)) return false;
+        readLe(payload, tail, data.channels[0].sample_time_us);
+        readLe(payload, tail, data.channels[1].sample_time_us);
+        return true;
+    }
     data = TemperatureControllerData();
     qsizetype offset = 0;
     if (payload.size() < 12)

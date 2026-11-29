@@ -84,7 +84,7 @@ QDialog *showRecordingCalibrationDialog(QWidget *parent,
     const auto shown = service->view();
     current->setText(shown.selected.valid
         ? (english ? QStringLiteral("Current calibration: %1 · %2") : QStringLiteral("当前定标：%1 · %2"))
-              .arg(QFileInfo(shown.selected.filename).fileName(), shown.selected.project.name)
+              .arg(shown.selectionNames(), shown.selected.project.name)
         : (english ? QStringLiteral("No valid calibration file is currently selected.")
                    : QStringLiteral("当前未选用有效定标文件。")));
     QStringList filenames = shown.files;
@@ -163,6 +163,8 @@ bool prepareRemoteCalibration(const std::shared_ptr<VaporView::Ground::Calibrati
     }
     QJsonObject snapshot;
     if(!service->prepare(snapshot,error))return false;
+    snapshot.remove("companion_document");
+    snapshot.remove("companion_filename");
     snapshot.remove("vcal_document"); // The complete numerical snapshot fits a bounded command; raw task data stays in .vcal.
     payload=QJsonDocument(snapshot).toJson(QJsonDocument::Compact);
     return true;
@@ -1306,7 +1308,10 @@ bool MainWindow::startRecordingSession()
     if (state_->combination_navigation_page_)
         state_->combination_navigation_page_->refreshStatus();
     updateRecordingStatusLabel();
-    if (!resuming) state_->tcp_wave_panel_->clearWaterProfiles();
+    if (!resuming) {
+        state_->pending_profile_.clear();
+        state_->tcp_wave_panel_->clearWaterProfiles();
+    }
     const VaporView::ScopedLogContext completedContext({operationId, status.sessionDirectory});
     if (resuming)
     {

@@ -574,6 +574,7 @@ MainWindow::MainWindow(QWidget *parent, std::shared_ptr<VaporView::Ground::Calib
     }
     connect(state_->remote_sky_controller_.get(), &RemoteSkyController::commandTimedOut,
             this, [this](VaporView::CommandId commandId, quint16 commandSeq) {
+        if (commandId == VaporView::CommandId::SetWaterCalibration) state_->sent_preview_calibration_.clear();
         state_->remote_config_session_.timeout(commandId, commandSeq);
         if (commandId == VaporView::CommandId::GetSkyConfig &&
             commandSeq == state_->remote_config_session_.readSequence)

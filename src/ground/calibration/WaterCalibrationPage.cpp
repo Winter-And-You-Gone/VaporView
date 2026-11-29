@@ -191,7 +191,6 @@ QString recordedPreviewText(const QString& heading, const QJsonArray& rows)
                             row["initial_concentration"].toDouble(), row["unit"].toString());
     return lines.join('\n');
 }
-constexpr double CelsiusOffset = 273.15;
 constexpr std::array<int,2> CompensationWavelengths{816,1368};
 }
 struct WaterCalibrationPage::State
@@ -214,7 +213,7 @@ struct WaterCalibrationPage::State
     QPlainTextEdit *details,*sampleDetails;
     QCheckBox *useCompensationExample;
     QWidget *compensationExampleFields;
-    QDoubleSpinBox *referenceTemperature,*referencePressure,*exampleTemperature,*examplePressure;
+    QDoubleSpinBox *exampleTemperature,*examplePressure;
     std::array<QDoubleSpinBox*,2> exampleConcentrations{};
     QLabel *compensationEnvironment;
     std::array<QLabel*,2> initialConcentrations{}, compensatedConcentrations{};
@@ -322,6 +321,13 @@ WaterCalibrationPage::WaterCalibrationPage(QWidget *parent,const QString& root,s
     s.taskWave->setObjectName("calibrationTaskWave");
     s.taskWave->addItem(WaterCalibrationUnits::opticalChannel(1), 816);
     s.taskWave->addItem(WaterCalibrationUnits::opticalChannel(0), 1368);
+    connect(s.taskWave,&QComboBox::currentIndexChanged,this,[this, columnPath=WaterCalibrationUnits::defaultCellPathM]() mutable {
+        auto& state=*state_;
+        const bool inSitu=state.taskWave->currentData().toInt()==1368;
+        if (inSitu) columnPath = state.cellPath->value();
+        state.cellPath->setValue(inSitu ? 0.10 : columnPath);
+        state.cellPath->setReadOnly(inSitu);
+    });
     pathRow->addWidget(new QLabel(QStringLiteral("波长")));pathRow->addWidget(s.taskWave);
     pathRow->addWidget(new QLabel(QStringLiteral("气室有效光程")));pathRow->addWidget(s.cellPath);pathRow->addStretch();
     button(QStringLiteral("创建新任务"),"calibrationCreateTask",createRow,[this]{
@@ -432,8 +438,7 @@ WaterCalibrationPage::WaterCalibrationPage(QWidget *parent,const QString& root,s
     auto *boundary=new QLabel(QStringLiteral("验证用线性模型 C=aR+b；显示初始浓度，未进行温压补偿。文件长期有效，不自动过期。\n文件和草稿固定保存于程序安装目录 calibrations/，写入失败不会改存其他目录。"));boundary->setWordWrap(true);f->addWidget(boundary);workspace(files,QStringLiteral("定标文件管理"));
     auto *compensation = new QWidget;
     auto *compensationLayout = new QVBoxLayout(compensation);
-    auto *formula = new QLabel(QStringLiteral("预览公式  C = C₀ × (T / T参考) × (P参考 / P)\n"
-                                             "温度按开尔文计算，适用于 ppmv 和 mol/mol。补偿结果仅在本页预览。"));
+    auto *formula = new QLabel(QStringLiteral("两路温压补偿系数均为 1，补偿后的积分浓度等于初始积分浓度。"));
     formula->setWordWrap(true);
     compensationLayout->addWidget(formula);
     const auto field = [this](QGridLayout *grid, int row, const QString& label, const char *name,
@@ -451,11 +456,6 @@ WaterCalibrationPage::WaterCalibrationPage(QWidget *parent,const QString& root,s
         connect(editor, &QDoubleSpinBox::valueChanged, this, &WaterCalibrationPage::refreshCompensation);
         return editor;
     };
-    auto *reference = new QGridLayout;
-    reference->setColumnStretch(2, 1);
-    s.referenceTemperature = field(reference,0,QStringLiteral("参考温度"),"calibrationReferenceTemperature",-273.14,1000,25,QStringLiteral(" °C"));
-    s.referencePressure = field(reference,1,QStringLiteral("参考气压"),"calibrationReferencePressure",0.01,20000,1013.25,QStringLiteral(" hPa"));
-    compensationLayout->addLayout(reference);
     s.useCompensationExample = new QCheckBox(QStringLiteral("使用示例数据"));
     s.useCompensationExample->setObjectName("calibrationCompensationExample");
     compensationLayout->addWidget(s.useCompensationExample);
@@ -465,8 +465,8 @@ WaterCalibrationPage::WaterCalibrationPage(QWidget *parent,const QString& root,s
     examples->setColumnStretch(2, 1);
     s.exampleTemperature = field(examples,0,QStringLiteral("示例温度"),"calibrationExampleTemperature",-273.14,1000,30,QStringLiteral(" °C"));
     s.examplePressure = field(examples,1,QStringLiteral("示例气压"),"calibrationExamplePressure",0.01,20000,950,QStringLiteral(" hPa"));
-    s.exampleConcentrations[0] = field(examples,2,QStringLiteral("816 nm 遥测 · 初始浓度"),"calibrationExample816",0,1e6,100,QStringLiteral(" ppmv"),6);
-    s.exampleConcentrations[1] = field(examples,3,QStringLiteral("1368 nm 原位 · 初始浓度"),"calibrationExample1368",0,1e6,120,QStringLiteral(" ppmv"),6);
+    s.exampleConcentrations[0] = field(examples,2,QStringLiteral("816 nm 遥测 · 初始浓度"),"calibrationExample816",0,1e6,100,QStringLiteral(" ppmv·m"),6);
+    s.exampleConcentrations[1] = field(examples,3,QStringLiteral("1368 nm 原位 · 初始浓度"),"calibrationExample1368",0,1e6,120,QStringLiteral(" ppmv·m"),6);
     compensationLayout->addWidget(s.compensationExampleFields);
     connect(s.useCompensationExample, &QCheckBox::toggled, this, &WaterCalibrationPage::refreshCompensation);
     s.compensationEnvironment = new QLabel;
@@ -548,7 +548,7 @@ void WaterCalibrationPage::refresh()
     if(s.inspection!=v.inspection){s.inspection=v.inspection;s.details->setPlainText(documentSummary(v.inspectedDocument));}
     if(!isVisible())return;
     refreshSteps();
-    s.currentFile->setText(v.selected.valid?QStringLiteral("当前定标：%1 · %2 · %3%4").arg(QFileInfo(v.selected.filename).fileName(),(v.selected.project.wavelengthNm ? QStringLiteral("%1 nm · ").arg(v.selected.project.wavelengthNm) : QString())+v.selected.project.name,v.locked?QStringLiteral("Session 已锁定"):QStringLiteral("可切换"),v.identityWarning.isEmpty()?QString():" · "+v.identityWarning):QStringLiteral("尚未选择有效 .vcal；正式录制前必须选择"));
+    s.currentFile->setText(v.selected.valid?QStringLiteral("当前定标：%1 · %2 · %3%4").arg(v.selectionNames(),(v.selected.project.wavelengthNm ? QStringLiteral("%1 nm · ").arg(v.selected.project.wavelengthNm) : QString())+v.selected.project.name,v.locked?QStringLiteral("Session 已锁定"):QStringLiteral("可切换"),v.identityWarning.isEmpty()?QString():" · "+v.identityWarning):QStringLiteral("尚未选择有效 .vcal；正式录制前必须选择"));
     QStringList live;for(int w:{816,1368}){const auto c=v.live.value(w);live.append(QStringLiteral("%1：%2").arg(WaterCalibrationUnits::opticalChannel(w == 816 ? 1 : 0)).arg(c.valid?QString::number(c.initial,'g',8)+" "+c.unit:!c.status.isEmpty()?c.status:v.selected.valid && !v.selected.project.fits.contains(w)?QStringLiteral("当前文件未定标此波长"):QStringLiteral("等待有效周期和定标参数")));}
     QStringList peaks;for(int w:{816,1368})peaks.append(QStringLiteral("%1 最近 R=%2").arg(WaterCalibrationUnits::opticalChannel(w == 816 ? 1 : 0)).arg(v.recentPeaks.contains(w)?QString::number(v.recentPeaks[w],'g',8):QStringLiteral("无数据")));
     s.live->setText(live.join("    ")+QStringLiteral("    初始浓度 · 未温压补偿\n")+peaks.join("    ")+(v.connected?QStringLiteral("    设备在线"):QStringLiteral("    设备未连接")));
@@ -589,23 +589,14 @@ void WaterCalibrationPage::refreshCompensation()
               .arg(example ? QStringLiteral("示例数据") : environment.source)
               .arg(temperature,0,'f',2).arg(pressure,0,'f',2)
         : QStringLiteral("等待有效温度和气压。可勾选「使用示例数据」试算。"));
-    const double factor = (temperature + CelsiusOffset) / (s.referenceTemperature->value() + CelsiusOffset)
-                        * (s.referencePressure->value() / pressure);
     for (size_t i = 0; i < CompensationWavelengths.size(); ++i) {
         const auto live = s.view.live.value(CompensationWavelengths[i]);
         const double initial = example ? s.exampleConcentrations[i]->value() : live.initial;
-        const auto unit = example ? QStringLiteral("ppmv") : live.unit;
+        const auto unit = example ? WaterCalibrationUnits::integratedColumn : live.unit;
         const bool valid = (example || live.valid) && std::isfinite(initial);
         const auto format = [&unit](double value) { return QString::number(value,'g',8) + ' ' + unit; };
         s.initialConcentrations[i]->setText(valid ? format(initial) : QStringLiteral("—"));
-        auto result = QStringLiteral("—");
-        if (valid) {
-            if (unit != QStringLiteral("ppmv") && unit != QStringLiteral("mol/mol"))
-                result = QStringLiteral("当前单位不适用");
-            else if (hasEnvironment && std::isfinite(initial * factor))
-                result = format(initial * factor);
-        }
-        s.compensatedConcentrations[i]->setText(result);
+        s.compensatedConcentrations[i]->setText(s.initialConcentrations[i]->text());
     }
 }
 void WaterCalibrationPage::refreshReview()

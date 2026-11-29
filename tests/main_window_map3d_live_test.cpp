@@ -113,6 +113,7 @@ VaporView::TelemetryBasic makeRemoteTelemetry(double latitudeDeg, quint64 hostTi
 
 namespace VaporView::Ground {
 struct Map3DLivePipelineTest {
+    static void advance(MainWindow& window, quint64 clockUs) { window.flushFlightPositions(clockUs); }
     static void run(MainWindow& window, IndependentCalibrationTest::Rig& rig)
     {
         auto& state = *window.state_;
@@ -141,6 +142,7 @@ struct Map3DLivePipelineTest {
         raw.validity.structure = raw.validity.measurement = true;
         raw.source = 0x41;
         raw.kind = FpgaSensor::SensorKind::Hc2a;
+        raw.hostSampleUs=2900000;
         raw.temperatureC = 20;
         raw.humidityPct = 45;
         emit remote->fpgaSensorUpdated(raw);
@@ -164,10 +166,14 @@ struct Map3DLivePipelineTest {
         aux.distanceMm = 2000;
         emit remote->fpgaSensorUpdated(aux);
         auto navOnly = makeRemoteTelemetry(39.90, 2900000);
+        navOnly.position_sample_us=navOnly.host_time_us;
         emit remote->basicTelemetryUpdated(navOnly);
+        advance(window,navOnly.host_time_us+1000001);
         require(pending().heat.pressureHpa == 900 && pending().heat.lidarDistanceM == 2,
                 "raw relay readings survive Basic packets without auxiliary flags");
+        packet.position_sample_us=packet.pressure_sample_us=packet.lidar_sample_us=packet.host_time_us;
         emit remote->basicTelemetryUpdated(packet);
+        advance(window,packet.host_time_us+1000001);
         auto snapshot = window.map3DLiveTelemetrySnapshot();
         require(snapshot.hasTemperature && snapshot.temperatureC == 20 && snapshot.humidityRh == 45 &&
                 snapshot.temperatureSource.contains("HC2A") && snapshot.pressureHpa == 970 && snapshot.lidarDistanceM == 12,
@@ -183,55 +189,41 @@ struct Map3DLivePipelineTest {
         const auto file = rig.complete();
         rig.service->selectFile(file.filename);
         rig.service->synchronize();
-        rig.pair(5, 4);
+        QCoreApplication::sendPostedEvents(nullptr,QEvent::MetaCall);
+        const quint64 t=1700000000000000ULL+rig.now.load()*1000;
+        packet.position_sample_us=packet.host_time_us=t-250000;
+        packet.height_m=-10;
         emit remote->basicTelemetryUpdated(packet);
-        const auto calibrated = pending();
-        const auto close = [](double a, double b) { return std::abs(a - b) < 1.e-7; };
-        require(calibrated.heat.calibrationEpoch > 0 && close(calibrated.heat.inSituWaterConcentration, 100) &&
-                close(calibrated.heat.columnWaterConcentration, 250), "both wavelengths use the selected calibration");
-        rig.pair(3, 8, true); // Invalid 816 nm result on the replacement point.
-        raw.temperatureC = 22;
-        raw.humidityPct = 46;
+        rig.pair(5,4);
+        QCoreApplication::sendPostedEvents(nullptr,QEvent::MetaCall);
+        require(state.pending_profile_.contains(t),"1368 waits for navigation after its acquisition");
+        packet.position_sample_us=packet.host_time_us=t+750000;
+        packet.pressure_sample_us=packet.lidar_sample_us=t+750000;
+        packet.height_m=30;
+        emit remote->basicTelemetryUpdated(packet);
+        // The raw sensor report arrives after the navigation packet, with an earlier acquisition time.
+        raw.hostSampleUs=t+700000; raw.temperatureC=22; raw.humidityPct=46;
         emit remote->fpgaSensorUpdated(raw);
-        packet.longitude_deg += 0.01;
-        packet.host_time_us += 5000;
-        packet.pressure_hpa = 960;
-        packet.lidar_distance_m = 7;
+        advance(window,packet.host_time_us+1000001);
+        const auto calibrated=pending();
+        const auto close=[](double a,double b){return std::abs(a-b)<1e-7;};
+        require(calibrated.heat.calibrationEpoch>0 && close(calibrated.heat.inSituWaterConcentration,10) &&
+                close(calibrated.heat.columnWaterConcentration,25000) && calibrated.heat.temperatureC==22,
+                "nearest airborne times include late reports and both integrated readings");
+        const auto profile=map.profile_provider_(0,5);
+        require(profile.calibrationSelected && profile.unit==QStringLiteral("ppmv·m") && profile.channels[0].hasLatest &&
+                close(profile.channels[0].latestHeightM,0) && !profile.channels[0].rawPoints.isEmpty() &&
+                !profile.channels[1].hasLatest && profile.channels[1].layers.isEmpty(),
+                "only 1368 is drawn at its interpolated navigation altitude");
+        packet.position_sample_us=packet.host_time_us=t+1700000;
         emit remote->basicTelemetryUpdated(packet);
-        require(pending().navigation.lonDeg == packet.longitude_deg && pending().heat.pressureHpa == 960 &&
-                pending().heat.lidarDistanceM == 7 && pending().heat.temperatureC == 22 && pending().heat.humidityRh == 46 &&
-                close(pending().heat.inSituWaterConcentration, 200) && std::isnan(pending().heat.columnWaterConcentration),
-                "merge replaces the entire point, including the now-invalid column measurement");
-        state.current_hc2a_.timestamp -= std::chrono::milliseconds(3001);
+        advance(window,packet.host_time_us+1000001);
+        require(pending().heat.humidityRh==46 && std::isnan(pending().heat.columnWaterConcentration),
+                "exactly one second is usable and expired water is independent");
+        ++packet.position_sample_us; ++packet.host_time_us;
         emit remote->basicTelemetryUpdated(packet);
-        snapshot = window.map3DLiveTelemetrySnapshot();
-        require(snapshot.humidityStale && snapshot.temperatureStale && !snapshot.pressureStale && !snapshot.lidarStale &&
-                std::isnan(pending().heat.humidityRh) && std::isnan(pending().heat.temperatureC) && pending().heat.pressureHpa == 960 &&
-                close(pending().heat.inSituWaterConcentration, 200), "expired HC2A does not invalidate pressure, distance or water");
-        Calibration::CalibrationFile replacement;
-        QString error;
-        require(Calibration::CalibrationFileStore(rig.root.path()).generate(file.project, "replacement", replacement, &error), qPrintable(error));
-        rig.service->selectFile(replacement.filename);
-        rig.service->synchronize();
-        rig.pair(3, 8);
-        emit remote->basicTelemetryUpdated(packet);
-        require(pending().heat.calibrationEpoch > calibrated.heat.calibrationEpoch && close(pending().heat.columnWaterConcentration, 150),
-                "a replacement calibration gets a new epoch");
-        rig.now += 2001;
-        rig.bus.publish(1700000000000000ULL + rig.now.load() * 1000,
-                        IndependentCalibrationTest::cycle(816, 3, rig.cycleId++));
-        rig.service->synchronize();
-        emit remote->basicTelemetryUpdated(packet);
-        require(std::isnan(pending().heat.inSituWaterConcentration) && close(pending().heat.columnWaterConcentration, 150),
-                "a silent water lane expires without dropping the refreshed lane");
-        state.water_profile_->append(0, "profile-0", 101, 3, 7);
-        state.water_profile_->append(1, "profile-1", 102, 5, 12);
-        const auto profile = map.profile_provider_(0, 5);
-        require(profile.calibrationSelected && profile.unit == "ppmv" && profile.channels[0].hasLatest &&
-                !profile.channels[0].rawPoints.isEmpty() && profile.channels[0].layers.isEmpty() &&
-                !profile.channels[1].layers.isEmpty() && profile.channels[1].rawPoints.isEmpty() &&
-                profile.channels[1].latestHeightM == 12 && profile.channels[1].revision == map.revision_provider_(),
-                "independent profile resolutions expose the accumulator revision, latest point and calibration");
+        advance(window,packet.host_time_us+1000001);
+        require(std::isnan(pending().heat.humidityRh),"one microsecond beyond the limit is unavailable");
         packet.gnss_fix_code = 0;
         emit remote->basicTelemetryUpdated(packet);
         require(std::isnan(pending().heat.columnWaterConcentration) && std::isnan(pending().heat.lidarDistanceM),
@@ -321,6 +313,7 @@ int main(int argc, char** argv)
     window.testMaybeForwardMap3DSampleForMap3D(makeSample(39.900002), 1005000);
     window.testMaybeForwardMap3DSampleForMap3D(makeSample(39.900003), 1010000);
 
+    VaporView::Ground::Map3DLivePipelineTest::advance(window,2010001);
     require(window.testPendingMap3DSampleCount() == 1,
             "3D map live forwarding keeps only the latest pending sample per flush interval");
     require(window.testLatestPendingMap3DRecordTimestampUs() == 1010000,
@@ -368,6 +361,7 @@ int main(int argc, char** argv)
             "3D map diagnostics count invalid GNSS fixes as marker samples");
 
     window.testMaybeForwardMap3DSampleForMap3D(makeSample(39.900005), 1020000);
+    VaporView::Ground::Map3DLivePipelineTest::advance(window,2020001);
     require(window.testPendingMap3DSampleCount() == 1,
             "valid live sample queues after invalid sample reset");
 

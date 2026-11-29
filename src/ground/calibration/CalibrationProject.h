@@ -15,6 +15,9 @@ struct PeakRecord
     HarmonicPeakFeature feature;
     QJsonObject rawWave;
     std::shared_ptr<const FpgaWave::CompletedStream> incomingWave; // Only while in the acquisition mailbox.
+    // Live preview from SkyCore. These transient fields are not calibration-stage inputs.
+    QString waterFileSha, waterStatus;
+    double waterIntegral = std::numeric_limits<double>::quiet_NaN();
     QString taskId, stageId; // Original acquisition provenance, retained in revisions.
     Environment environment;
     QJsonObject deviceIdentity;

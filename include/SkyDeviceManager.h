@@ -132,6 +132,7 @@ public:
                                    QString *errorMessage = nullptr);
 
     EpsilonData latestEpsilon() const;
+    quint64 positionSampleTimeUs() const { return fpga_position_time_us_; }
     PtbData latestPtb() const;
     Hc2aData latestHc2a() const;
     LidarData latestLidar() const;

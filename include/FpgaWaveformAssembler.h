@@ -61,6 +61,8 @@ struct CompletedStream
       QString featureStreamId;
       quint64 featureSequence = 0;
     QJsonObject calibrationWave; // Optional source-side archive reference on remote feature telemetry.
+    QString waterFileSha, waterStatus;
+    double waterIntegral = std::numeric_limits<double>::quiet_NaN();
     quint64 firstHostTimeUs = 0;
     QVector<qint32> signed32Samples;
     QVector<quint32> unsigned32Samples;

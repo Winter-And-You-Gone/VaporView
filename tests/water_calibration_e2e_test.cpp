@@ -211,7 +211,7 @@ int main(int argc,char **argv)
         check(read(QDir(session).filePath("session.json"))==manifestBefore,"pausing recovered Sky state never overwrites historical counters");
         check(restarted.stop(&error)&&!restarted.hasRecoveredCalibrationLock(),"explicit Sky stop terminates recovered Session");
         const auto recorded=readRecordedConcentrations(QDir(session).filePath("calibration_snapshot.json"));
-        check(recorded.success&&recorded.rows.size()==1&&recorded.rows[0].toObject()["unit"]==WaterCalibrationUnits::integratedColumn&&recorded.rows[0].toObject()["initial_concentration"].toDouble()==7500,"headless Sky history independently reproduces 1368 nm concentration");
+        check(recorded.success&&recorded.rows.size()==1&&recorded.rows[0].toObject()["unit"]==WaterCalibrationUnits::integratedColumn&&std::abs(recorded.rows[0].toObject()["initial_concentration"].toDouble()-20.0)<1e-8,"headless Sky history independently reproduces 1368 nm concentration");
         check(!restarted.hasCalibrationSnapshot(),"a new Sky Session requires fresh parameter selection");
         {
             SkySessionRecorder writer;check(writer.setCalibrationSnapshot(snapshot,&error)&&writer.start(base,"",0,&error),"prepare Sky persisted envelope integrity fixture");

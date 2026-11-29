@@ -22,6 +22,12 @@ int main()
         ++seq;
         check(profile.append(0, QString::number(seq), seq, value, height), "accept valid sample");
     };
+    add(-0.25, 1);
+    add(-5.5, 2);
+    const auto belowSeaLevel=profile.layers(0,5);
+    check(belowSeaLevel.size()==2 && belowSeaLevel[0].minHeightM==-10 && belowSeaLevel[1].minHeightM==-5,
+          "negative navigation altitudes use floor-aligned layers");
+    profile.clearAll();
     for (int i = 0; i < 50; ++i) add(183.5, 9);
     auto layers = profile.layers(0);
     check(layers.size() == 1 && layers[0].sampleCount == 50 && layers[0].stdDev == 0, "stable hover");
@@ -65,7 +71,7 @@ int main()
     profile.clearAll();
     const auto before = profile.revision();
     const double nan = std::numeric_limits<double>::quiet_NaN(), inf = std::numeric_limits<double>::infinity();
-    for (double h : {nan, inf, -0.1, 20000.01}) check(!profile.append(0, "pair", 1, 3, h), "reject invalid height");
+    for (double h : {nan, inf, -20000.01, 20000.01}) check(!profile.append(0, "pair", 1, 3, h), "reject invalid height");
     for (double v : {nan, inf, -0.1}) check(!profile.append(0, "pair", 1, v, 0), "reject invalid concentration");
     check(profile.recentIdCount(0) == 0 && !profile.latest(0), "invalid samples reserve no IDs");
     check(profile.revision() == before, "invalid samples leave the revision unchanged");

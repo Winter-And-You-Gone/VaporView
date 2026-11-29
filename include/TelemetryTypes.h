@@ -83,6 +83,7 @@ enum class CommandId : quint16
     SaveSkyConfig = 32,
     ReloadSkyConfig = 33,
     SetPeakSearchRange = 34,
+    SetWaterCalibration = 37,
     AutoDetectSerialPorts = 35,
     CancelSerialPortDetection = 36,
     SetTemperatureTarget = 40,
@@ -206,6 +207,7 @@ enum TelemetryBasicValidityFlag : quint32
 
 struct TelemetryBasic
 {
+    quint64 position_sample_us=0, environment_sample_us=0, pressure_sample_us=0, lidar_sample_us=0;
     bool device_info_valid = false;
     quint32 hardware_version = 0;
     quint32 firmware_version = 0;

@@ -1,4 +1,5 @@
 #pragma once
+#include <array>
 
 #include "geo/GeoTypes.h"
 
@@ -49,6 +50,13 @@ struct TrajectoryHeatValues
     double inSituWaterConcentration = std::numeric_limits<double>::quiet_NaN();
     double lidarDistanceM = std::numeric_limits<double>::quiet_NaN();
     std::uint32_t calibrationEpoch = 0;
+    struct TecStatus {
+        float measuredC=std::numeric_limits<float>::quiet_NaN();
+        float targetC=std::numeric_limits<float>::quiet_NaN();
+        float outputPercent=std::numeric_limits<float>::quiet_NaN();
+        bool enabled=false;
+    };
+    std::array<TecStatus,2> tec{};
 };
 
 struct HeatRange

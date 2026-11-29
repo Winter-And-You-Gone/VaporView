@@ -52,7 +52,9 @@ bool RowValidator::validate(const QJsonObject& row, QString& error)
     if (session.isEmpty()) session = recordedSession;
     const int channel = row["fpga_channel"].toInt();
     const int wavelength = channel == 0x31 ? 816 : 1368;
-    const auto parameters = runtime["channels"].toObject()[QString::number(wavelength)].toObject();
+    const auto companion = runtime["companion"].toObject();
+    const auto& source = companion["wavelength_nm"].toInt() == wavelength ? companion : runtime;
+    const auto parameters = source["channels"].toObject()[QString::number(wavelength)].toObject();
     const auto valid = row["valid"];
     const auto concentration = row["initial_concentration"];
     const auto peak = row["peak"];
@@ -65,10 +67,11 @@ bool RowValidator::validate(const QJsonObject& row, QString& error)
         error = QStringLiteral("Session 浓度记录标识无效或重复");
         return false;
     }
-    if (row["wavelength_nm"] != wavelength || row["vcal_file_id"] != runtime["file_id"] ||
-        row["vcal_sha256"] != runtime["file_sha256"] || row["model_parameters"] != parameters ||
+    if (row["wavelength_nm"] != wavelength || row["vcal_file_id"] != source["file_id"] ||
+        row["vcal_sha256"] != source["file_sha256"] || row["model_parameters"] != parameters ||
         row["unit"].toString() != parameters["unit"].toString() || row["model_version"] != 1 ||
-        row["origin"].toString() != runtime["origin"].toString()) {
+        row["origin"].toString() != source["origin"].toString() ||
+        row["temperature_pressure_factor"] != source["temperature_pressure_factor"]) {
         error = QStringLiteral("Session 浓度记录与定标快照不一致");
         return false;
     }
@@ -297,14 +300,13 @@ bool attachRecordedConcentrationsToSamples(
     struct Reading { quint64 hostTimeUs; double concentration; };
     std::vector<Reading> column, inSitu;
     const auto recorded = visitSessionConcentrations(path, [&](quint64, const QJsonObject& row) {
-        if (!row["valid"].toBool()) return true;
         const auto concentration = row["initial_concentration"];
         const quint64 hostTimeUs = row["host_time_us"].toString().toULongLong();
         const int wavelength = row["wavelength_nm"].toInt();
-        if (!hostTimeUs || !concentration.isDouble() || !std::isfinite(concentration.toDouble()) ||
+        if (!hostTimeUs ||
             (wavelength != 816 && wavelength != 1368)) return true;
         auto& channel = wavelength == 816 ? column : inSitu;
-        channel.push_back({hostTimeUs, concentration.toDouble()});
+        channel.push_back({hostTimeUs, concentration.toDouble(qQNaN())});
         return true;
     });
     if (recorded.status != ConcentrationStatus::Ok) {
@@ -320,13 +322,15 @@ bool attachRecordedConcentrationsToSamples(
         });
     }
     const auto attach = [maxDeltaUs](const std::vector<Reading>& channel, quint64 time, double& target) {
-        const auto after = std::upper_bound(channel.begin(), channel.end(), time,
-            [](quint64 t, const Reading& reading) { return t < reading.hostTimeUs; });
-        if (after == channel.begin()) return false;
-        const auto& latest = *std::prev(after);
-        if (time - latest.hostTimeUs > maxDeltaUs) return false;
-        target = latest.concentration;
-        return true;
+        auto nearest = std::lower_bound(channel.begin(), channel.end(), time,
+            [](const Reading& reading, quint64 t) { return reading.hostTimeUs < t; });
+        if (nearest != channel.begin()) {
+            const auto before = std::prev(nearest);
+            if (nearest == channel.end() || time - before->hostTimeUs <= nearest->hostTimeUs - time) nearest = before;
+        }
+        if (nearest == channel.end() || std::max(time,nearest->hostTimeUs)-std::min(time,nearest->hostTimeUs)>maxDeltaUs) return false;
+        target = nearest->concentration;
+        return std::isfinite(target);
     };
     bool matched = false;
     for (std::size_t i = 0; i < samples.size(); ++i) {
@@ -342,7 +346,10 @@ bool attachRecordedConcentrationsToSamples(
         }
     }
     if (matched) {
-        const auto channels = recorded.snapshot["runtime"].toObject()["channels"].toObject();
+        const auto runtime = recorded.snapshot["runtime"].toObject();
+        auto channels = runtime["channels"].toObject();
+        const auto companion = runtime["companion"].toObject()["channels"].toObject();
+        for (auto it=companion.begin(); it!=companion.end(); ++it) channels.insert(it.key(), it.value());
         waterUnit = channels["816"].toObject()["unit"].toString();
         if (inSituUnit) *inSituUnit = channels["1368"].toObject()["unit"].toString();
     }

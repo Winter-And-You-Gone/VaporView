@@ -253,13 +253,8 @@ int main(int argc,char **argv)
     auto *compensated1368 = control<QLabel>(page,"calibrationCompensated1368");
     check(compensated816->text() == QStringLiteral("—"), "no compensation without live data or explicitly enabled example");
     example->click();
-    check(std::abs(compensated816->text().section(' ',0,0).toDouble() - 108.4465564) < 1e-5 &&
-          std::abs(compensated1368->text().section(' ',0,0).toDouble() - 130.1358677) < 1e-5,
-          "example computes reference-normalized concentration for both wavelengths");
-    control<QDoubleSpinBox>(page,"calibrationReferenceTemperature")->setValue(30);
-    control<QDoubleSpinBox>(page,"calibrationReferencePressure")->setValue(950);
-    check(compensated816->text() == QStringLiteral("100 ppmv") && compensated1368->text() == QStringLiteral("120 ppmv"),
-          "equal reference and measured conditions preserve both initial concentrations");
+    check(compensated816->text() == QStringLiteral("100 ppmv·m") && compensated1368->text() == QStringLiteral("120 ppmv·m"),
+          "both example channels apply the configured unity compensation");
     example->click();
     check(compensated816->text() == QStringLiteral("—"), "disabling example cannot substitute its values into live mode");
     waterSelector->click();
@@ -424,9 +419,9 @@ int main(int argc,char **argv)
     auto *initial816 = control<QLabel>(page,"calibrationInitial816");
     auto *initial1368 = control<QLabel>(page,"calibrationInitial1368");
     check(environment->text().contains(QStringLiteral("950.00 hPa")) &&
-          initial816->text() == QStringLiteral("5000 ppmv·m") && compensated816->text() == QStringLiteral("当前单位不适用") &&
+          initial816->text() == QStringLiteral("5000 ppmv·m") && compensated816->text() == initial816->text() &&
           initial1368->text() == QStringLiteral("—") && compensated1368->text() == QStringLiteral("—"),
-          "live preview uses fresh FPGA readings, converts Pa and shares the same reference as the example");
+          "live preview uses fresh FPGA readings and preserves the calibrated integral");
     r.service->noteSensor("HC2A", {{"valid", true}, {"temperature_c",30.0},
                                    {"host_received_utc_us",QString::number(receipt - 3000000)}});
     r.now += 500;

@@ -737,19 +737,16 @@ void checkLiveReadings(VaporView::Map3D::Map3DWindow& window)
             && shows("map3DLiveLidar", QStringLiteral("激光测距高度"))
             && !panel->findChild<QLabel*>(QStringLiteral("map3DLiveThermal")),
             "sidebar shows position, ambient readings and laser ranging height without thermal controls");
-    require(shows("map3DProfileCaption", QStringLiteral("激光测距高度"))
+    require(shows("map3DProfileCaption", QStringLiteral("导航海拔高度"))
             && metric->itemText(metric->count() - 1) == QStringLiteral("激光测距高度"),
-            "the profile caption and heat metric use the same height label");
+            "profile navigation altitude is distinct from laser range");
     require(revisionReads == 1 && snapshots == 1 && lastResolution == 5
             && plot->accessibleDescription().contains(QStringLiteral("n=1")),
             "the visible profile fetches and displays its data immediately");
     const QImage firstPlot = plot->grab().toImage();
     auto* channel = window.findChild<QComboBox*>(QStringLiteral("map3DProfileChannel"));
-    require(channel && channel->count() == 2, "both accumulated profile channels are selectable");
-    channel->setCurrentIndex(1);
-    require(plot->accessibleDescription().startsWith(QStringLiteral("CH1 · 816 nm 遥测")) && snapshots == 1,
-            "switching to the empty second channel reuses the cached profile");
-    channel->setCurrentIndex(0);
+    require(channel && channel->count() == 1 && plot->accessibleDescription().contains("1368"),
+            "only the in-situ wavelength contributes an altitude profile");
     require(QTest::qWaitFor([&] { return revisionReads >= 2; }, 1500) && snapshots == 1,
             "unchanged revisions do not rebuild profile data");
     ++revision;

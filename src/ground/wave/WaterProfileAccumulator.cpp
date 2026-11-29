@@ -26,7 +26,7 @@ namespace {
 quint64 cellKey(double height, double concentration, double heightStep, double concentrationStep)
 {
     const auto index = [](double value, double step) {
-        return quint32(std::min(std::floor(value / step), double(std::numeric_limits<quint32>::max())));
+        return quint32(qint64(std::min(std::floor(value / step), double(std::numeric_limits<quint32>::max()))));
     };
     return (quint64(index(height, heightStep)) << 32) | index(concentration, concentrationStep);
 }
@@ -60,7 +60,7 @@ quint64 WaterProfileAccumulator::rawSampleCount(int channel) const
 bool WaterProfileAccumulator::append(int channel, const QString &id, qint64 timeMs, double concentration, double heightM)
 {
     if (channel < 0 || channel >= int(channels_.size()) || id.isEmpty() || !std::isfinite(concentration) ||
-        concentration < 0 || !std::isfinite(heightM) || heightM < 0 || heightM > maximumHeightM) return false;
+        concentration < 0 || !std::isfinite(heightM) || std::abs(heightM) > maximumHeightM) return false;
     auto &data = channels_[channel];
     if (data.seen.contains(id)) return false;
     if (data.fifo.size() == recentIdCapacity) {
@@ -93,9 +93,9 @@ QVector<WaterProfileAccumulator::Layer> WaterProfileAccumulator::layers(int chan
     QVector<Layer> result;
     const auto &bins = channels_[channel].bins;
     for (auto it = bins.cbegin(); it != bins.cend();) {
-        const int index = it.key() / resolutionM;
+        const int index = int(std::floor(double(it.key()) / resolutionM));
         Moments group;
-        do { group.merge(it.value()); ++it; } while (it != bins.cend() && it.key() / resolutionM == index);
+        do { group.merge(it.value()); ++it; } while (it != bins.cend() && int(std::floor(double(it.key()) / resolutionM)) == index);
         const int low = index * resolutionM;
         const int high = std::min(low + resolutionM, maximumHeightM);
         // Sample standard deviation. A singleton has no estimate.

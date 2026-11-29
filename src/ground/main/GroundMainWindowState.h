@@ -1,6 +1,7 @@
 #pragma once
 
 #include "LogRecord.h"
+#include "ground/main/FlightMeasurements.h"
 #include "ground/devices/RemoteConfigSession.h"
 #include "ground/devices/FpgaControlSession.h"
 #include "ground/devices/LocalDeviceConnectionController.h"
@@ -652,6 +653,14 @@ struct MainWindowState
     RtkConfigDialog *rtk_config_dialog_;
     bool rtk_service_running_;
     std::shared_ptr<WaterProfileAccumulator> water_profile_;
+    FlightMeasurements flight_measurements_;
+    struct ProfileReading { QString id; double value; };
+    QMultiMap<quint64,ProfileReading> pending_profile_;
+    QString flight_calibration_key_, sent_preview_calibration_;
+#ifdef VAPORVIEW_HAS_OSGEARTH
+    QMap<quint64, VaporView::EpsilonData> pending_positions_;
+#endif
+    quint64 last_flight_position_us_=0;
     bool remote_profile_session_open_ = false;
     QString remote_profile_session_name_;
     TcpWavePanel *tcp_wave_panel_;
