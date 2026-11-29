@@ -12,6 +12,7 @@ struct GroundDetailEllipse
 {
     static constexpr double halfWidthM = 60000.0;
     osg::Vec3d eyeGround, targetGround, up;
+    unsigned orbitMaxLod = 99u;
     double majorAxisM = 0.0;
     double requiredFarPlaneM = 0.0;
 
@@ -19,6 +20,12 @@ struct GroundDetailEllipse
                 double rangeM, double pitchDeg)
     {
         *this = {};
+        // Use eye altitude, since at a shallow pitch the focal point can be far away.
+        constexpr double earthRadiusM = 6378137.0;
+        const double eyeRadiusM = cameraToWorld.getTrans().length();
+        if (eyeRadiusM >= earthRadiusM + 10000000.0) orbitMaxLod = 0u;
+        else if (eyeRadiusM >= earthRadiusM + 5000000.0) orbitMaxLod = 1u;
+        if (orbitMaxLod <= 1u) return;
         if (!(pitchDeg > kEarthLowAngleStartPitchDeg && rangeM > 0.0 &&
               rangeM <= kEarthProjectionLocalRangeLimitM)) return;
         const osg::Vec3d eye = cameraToWorld.getTrans();
@@ -45,7 +52,7 @@ struct GroundDetailEllipse
 
     unsigned maxAllowedLod(const osg::BoundingSphere& tile, unsigned minLod) const
     {
-        if (majorAxisM == 0.0 || !tile.valid()) return 99u;
+        if (majorAxisM == 0.0 || !tile.valid()) return orbitMaxLod;
         const osg::Vec3d center = tile.center();
         const double excessM = horizontalDistance(center - eyeGround)
                              + horizontalDistance(center - targetGround)

@@ -878,6 +878,15 @@ void checkGroundDetailEllipse()
     GroundDetailEllipse ellipse;
     const osg::Vec3d eye = earth.geodeticToGeocentric({116.4, 39.9, 3500});
     const osg::Vec3d nearGround = earth.geodeticToGeocentric({116.4, 39.9, 0});
+    const auto checkOrbitLod = [&](double heightM, double rangeM, unsigned expected) {
+        const auto camera = osg::Matrixd::translate(earth.geodeticToGeocentric({0, 0, heightM}));
+        ellipse.update(earth, camera, rangeM, -90);
+        require(ellipse.maxAllowedLod({nearGround, 0}, 8u) == expected,
+                "globe rotation uses coarse resident tiles until the camera descends");
+    };
+    checkOrbitLod(18000000, 18000000, 0u);
+    checkOrbitLod(7500000, 7500000, 1u);
+    checkOrbitLod(3500, 18000000, 99u);
     for (double longitude : {115.82, 116.98})
     {
         const osg::Vec3d target = earth.geodeticToGeocentric({longitude, 39.9, 0});
