@@ -907,6 +907,14 @@ unsigned tiandituSatelliteInsertIndex(osgEarth::Map* map)
 
     osgEarth::LayerVector layers;
     map->getLayers(layers);
+    // Elevation layers may precede the base image. Place satellite tiles above
+    // the base so areas without online coverage retain the offline imagery.
+    for (unsigned i = layers.size(); i > 0; --i)
+    {
+        const auto& name = layers[i - 1]->getName();
+        if (name == "Globe background" || QString::fromStdString(name).contains(QStringLiteral("natural earth"), Qt::CaseInsensitive))
+            return i;
+    }
     for (unsigned index = 0; index < layers.size(); ++index)
     {
         if (dynamic_cast<osgEarth::ElevationLayer*>(layers[index].get())
@@ -2198,14 +2206,12 @@ void OsgEarthViewWidget::applyLayerVisibility(Map3DLayer layer)
         : eox && eox->isOpen() ? eox
         : openAerialMap && openAerialMap->isOpen() ? openAerialMap : esri;
     const bool onlineSatellite = online && online->isOpen() && layerVisible(Map3DLayer::SatelliteImagery);
-    const bool showBaseForOpenAerialMap = onlineSatellite && online == openAerialMap;
     const auto* selectedLocal = map_node_ && map_node_->getMap()
         ? map_node_->getMap()->getLayerByName(kSelectedLocalSatelliteLayerName) : nullptr;
     const bool localSatellite = selectedLocal && selectedLocal->isOpen()
         && layerVisible(Map3DLayer::SatelliteImagery) && !onlineSatellite;
     const bool visible = layerVisible(layer)
-        || (layer == Map3DLayer::BaseMap && layerVisible(Map3DLayer::SatelliteImagery)
-            && (!onlineSatellite || showBaseForOpenAerialMap));
+        || (layer == Map3DLayer::BaseMap && layerVisible(Map3DLayer::SatelliteImagery));
     if (layer == Map3DLayer::SatelliteImagery) applyLayerVisibility(Map3DLayer::BaseMap);
     if (layer == Map3DLayer::Buildings3D)
     {
@@ -2357,16 +2363,14 @@ void OsgEarthViewWidget::applyLayerVisibility(Map3DLayer layer)
                     const QString layerName = QString::fromStdString(candidate->getName());
                     const bool isGlobeBg = layerName == QStringLiteral("Globe background");
                     const bool isNaturalEarth = layerName.contains(QStringLiteral("natural earth"), Qt::CaseInsensitive);
-                    const bool competingBase = onlineSatellite && candidate.get() != online
-                        && dynamic_cast<osgEarth::ImageLayer*>(candidate.get()) && !showBaseForOpenAerialMap;
                     if (base_map_source_ == QStringLiteral("builtin:globe"))
                     {
-                        visibleLayer->setVisible(visible && !competingBase && isGlobeBg);
+                        visibleLayer->setVisible(visible && isGlobeBg);
                         continue;
                     }
                     if (base_map_source_ == QStringLiteral("local:natural_earth"))
                     {
-                        visibleLayer->setVisible(visible && !competingBase && isNaturalEarth);
+                        visibleLayer->setVisible(visible && isNaturalEarth);
                         continue;
                     }
                     if (isGlobeBg && hasOpenNaturalEarth)
@@ -2377,8 +2381,7 @@ void OsgEarthViewWidget::applyLayerVisibility(Map3DLayer layer)
                 }
                 const bool competingImagery = onlineSatellite && candidate.get() != online
                     && dynamic_cast<osgEarth::ImageLayer*>(candidate.get())
-                    && (layer == Map3DLayer::SatelliteImagery
-                        || (layer == Map3DLayer::BaseMap && !showBaseForOpenAerialMap));
+                    && layer == Map3DLayer::SatelliteImagery;
                 const bool otherLocalImagery = localSatellite && layer == Map3DLayer::SatelliteImagery
                     && candidate.get() != selectedLocal && dynamic_cast<osgEarth::ImageLayer*>(candidate.get());
                 visibleLayer->setVisible(visible && !competingImagery && !otherLocalImagery);
