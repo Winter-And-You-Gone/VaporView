@@ -5,7 +5,6 @@
 #include "BaudRateComboSupport.h"
 #include "Sdfm300Protocol.h"
 #include "ground/devices/DeviceRatePolicy.h"
-#include <QFileDialog>
 #include <QJsonDocument>
 #include <QJsonArray>
 #include <QDateTime>
@@ -18,8 +17,6 @@
 #include "ground/devices/FpgaInstrumentService.h"
 #include "ppk/ObservationStore.h"
 #include "ground/widgets/DeviceEnabledCheckBox.h"
-#include "ground/session/SessionViewerWindow.h"
-#include "shared/session/FpgaSessionArchive.h"
 
 namespace {
 bool tec103BridgesAvailable(const QMap<quint32,quint32>& values)
@@ -60,6 +57,11 @@ VaporView::Ground::Devices::RemoteSkyController *MainWindow::testRemoteSkyContro
     return state_->remote_sky_controller_.get();
 }
 #endif
+
+void MainWindow::logFpgaDiagnostic(const QString &message, VaporView::LogLevel level)
+{
+    publishGroundLog(level, QStringLiteral("fpga.control"), QStringLiteral("fpga_operation"), message);
+}
 
 void MainWindow::scheduleFpgaDeviceConfigUi()
 {
@@ -620,7 +622,7 @@ void MainWindow::requestHomeFpgaWaveAction(bool raw, bool enabled)
     }, [this](const QString &error) {
         state_->fpga_pending_home_actions_.remove(VaporView::SkyDeviceId::WaveTcp);
         state_->fpga_home_raw_start_pending_ = false;
-        state_->fpga_page_->appendDiagnostic(error);
+        logFpgaDiagnostic(error);
         updateHomeDeviceStatusCapsules();
     });
     updateHomeDeviceStatusCapsules();
@@ -739,7 +741,7 @@ void MainWindow::setHomeFpgaDeviceEnabled(VaporView::SkyDeviceId device, bool en
     }, [this, device](const QString &error) {
         state_->fpga_pending_home_actions_.remove(device);
         if (device == VaporView::SkyDeviceId::WaveTcp) state_->fpga_home_raw_start_pending_ = false;
-        state_->fpga_page_->appendDiagnostic(error);
+        logFpgaDiagnostic(error);
         updateHomeDeviceStatusCapsules();
     });
     updateHomeDeviceStatusCapsules();
@@ -894,7 +896,7 @@ void MainWindow::setupFpgaControlPage()
                     owner->cancelFpgaActions();owner->state_->fpga_home_connect_queue_.clear();
                     owner->state_->fpga_home_action_device_=VaporView::SkyDeviceId::All;
                     owner->state_->fpga_home_action_started_=false;
-                    owner->state_->fpga_page_->appendDiagnostic(QStringLiteral("等待 FPGA 空闲已取消或超时；操作未发送。"));
+                    owner->logFpgaDiagnostic(QStringLiteral("等待 FPGA 空闲已取消或超时；操作未发送。"));
                     owner->updateFpgaPageBackend();
                 },Qt::QueuedConnection);
             };
@@ -1076,7 +1078,7 @@ void MainWindow::setupFpgaControlPage()
         request["op"]="sensor";request["source"]=source;request["enabled"]=enabled;
         if(!VaporView::FpgaRemote::validateControl(request)) {
             handleHomeFpgaFailure(true);
-            state_->fpga_page_->appendDiagnostic(state_->is_english_?QStringLiteral("Invalid staged sensor settings; connection was not started.")
+            logFpgaDiagnostic(state_->is_english_?QStringLiteral("Invalid staged sensor settings; connection was not started.")
                 :QStringLiteral("暂存的波特率或频率无效，未启动设备连接。"));
             updateFpgaPageBackend();return;
         }
@@ -1089,53 +1091,6 @@ void MainWindow::setupFpgaControlPage()
     });
     connect(page, &FpgaControlPage::setTemperatureRequested, this, [dispatch, controller](double celsius) {
         dispatch({{"op", "temperature"}, {"celsius", celsius}}, [controller, celsius] { controller->setTemperature(celsius); });
-    });
-    connect(page, &FpgaControlPage::recordingRequested, this, [this](bool enable) {
-        if (isUiTestMode())
-        {
-            state_->fpga_page_->appendDiagnostic(state_->is_english_?QStringLiteral("UI test recording is disabled; use the local protocol simulator to validate recording.")
-                :QStringLiteral("界面测试不写入记录；请使用本地协议模拟器验证实际记录。"));
-            return;
-        }
-        if (enable) onStartRecordingClicked(); else onStopRecordingClicked();
-        updateRecordingStatusLabel();
-    });
-    connect(page, &FpgaControlPage::replayRequested, this, [this](const QString &requested) {
-        if (isUiTestMode())
-        {
-            state_->fpga_page_->appendDiagnostic(state_->is_english_
-                ? QStringLiteral("[UI test] FPGA replay ignored.")
-                : QStringLiteral("[界面测试] FPGA 回放操作已忽略。"));
-            return;
-        }
-        if (state_->fpga_connected_ || state_->fpga_busy_ || state_->fpga_replaying_ || anyLocalDeviceConnected() || isRemoteSkyMode())
-        { state_->fpga_page_->appendDiagnostic(state_->is_english_ ? QStringLiteral("Disconnect live sources before offline replay.") : QStringLiteral("离线回放前请断开所有实时数据源。")); return; }
-        QString directory = requested;
-        if (directory.isEmpty()) directory = QFileDialog::getExistingDirectory(this, state_->is_english_ ? QStringLiteral("Select complete session directory") : QStringLiteral("选择完整会话目录"), state_->recording_directory_);
-        if (directory.isEmpty()) return;
-        onOpenSessionViewerClicked();
-        state_->session_viewer_window_->setCurrentPage(SessionViewerWindow::Page::Data);
-        state_->session_viewer_window_->openSessionPath(directory);
-    });
-    connect(page, &FpgaControlPage::exportRequested, this, [this, controller](const QString &requested) {
-        if (isUiTestMode())
-        {
-            state_->fpga_page_->appendDiagnostic(state_->is_english_
-                ? QStringLiteral("[UI test] FPGA export ignored.")
-                : QStringLiteral("[界面测试] FPGA 导出操作已忽略。"));
-            return;
-        }
-        QString directory = requested;
-        if (directory.isEmpty()) directory = QFileDialog::getExistingDirectory(this, state_->is_english_ ? QStringLiteral("Select complete session directory") : QStringLiteral("选择完整会话目录"), state_->recording_directory_);
-        if (directory.isEmpty()) return;
-        if (!QFileInfo::exists(VaporView::Session::FpgaSessionArchive::rawPath(directory))) {
-            onOpenSessionViewerClicked();
-            state_->session_viewer_window_->openSessionPath(directory);
-            state_->session_viewer_window_->setCurrentPage(SessionViewerWindow::Page::RawData);
-            return;
-        }
-        const QString output = QFileDialog::getSaveFileName(this, state_->is_english_ ? QStringLiteral("Export FPGA session") : QStringLiteral("导出 FPGA 会话"), QDir(directory).filePath(QStringLiteral("fpga_decoded.csv")), QStringLiteral("CSV (*.csv);;JSON (*.json);;BIN (*.bin)"));
-        if (!output.isEmpty()) QMetaObject::invokeMethod(controller, [controller, directory, output] { controller->exportSession(directory,output); }, Qt::QueuedConnection);
     });
     connect(controller,&Controller::observationEpochReceived,this,[this](const QByteArray& bytes) {
         VaporView::Ppk::RawSatelliteEpoch epoch;
@@ -1196,14 +1151,16 @@ void MainWindow::setupFpgaControlPage()
     connect(controller, &Controller::operationFailed, this, [this](bool transportReady) {
         if (!isRemoteSkyMode()) handleHomeFpgaFailure(transportReady);
     }, Qt::QueuedConnection);
-    connect(controller, &Controller::logRecordGenerated, this, [page](const VaporView::LogRecord &record) {
-        page->appendDiagnostic(record.message);
-        VaporView::LogService::withCurrentInstance([&record](VaporView::LogService &service) { service.publish(record); });
-    }, Qt::QueuedConnection);
+    const auto publishFpgaLog = [this](const VaporView::LogRecord &record) {
+        if (!VaporView::LogService::withCurrentInstance([&](auto &service) { service.publish(record); }))
+            enqueueUiLogRecord(record);
+    };
+    connect(controller, &Controller::logRecordGenerated, this, publishFpgaLog, Qt::QueuedConnection);
+    connect(page, &FpgaControlPage::simulationLogRecord, this, publishFpgaLog);
     connect(controller,&Controller::waveformUpdated,this,&MainWindow::receiveFpgaWaveform,Qt::QueuedConnection);
-    connect(controller, &Controller::replayFinished, this, [this](bool, const QString &detail) {
+    connect(controller, &Controller::replayFinished, this, [this](bool ok, const QString &detail) {
         state_->fpga_replaying_ = false;
-        state_->fpga_page_->appendDiagnostic(detail);
+        logFpgaDiagnostic(detail, ok ? VaporView::LogLevel::Info : VaporView::LogLevel::Error);
         state_->fpga_page_->setConnectionState(false,false,state_->is_english_ ? QStringLiteral("Offline replay finished") : QStringLiteral("离线回放完成"));
         updateConnectionStatus(anyLocalDeviceConnected());
     }, Qt::QueuedConnection);
@@ -1357,10 +1314,11 @@ void MainWindow::setupFpgaControlPage()
             if(!statusParsed || response.error_code!=VaporView::CommandErrorCode::Ok) {result["ok"]=false;result["detail"]=response.error_message;}
             reply(result);
         }
-        page->appendDiagnostic(response.error_code == VaporView::CommandErrorCode::Ok
+        logFpgaDiagnostic(response.error_code == VaporView::CommandErrorCode::Ok
             ? (discovery ? (state_->is_english_ ? QStringLiteral("Sky USB discovery completed.") : QStringLiteral("天空端 USB 枚举完成。"))
                 : (state_->is_english_ ? QStringLiteral("Sky FPGA operation confirmed by final readback.") : QStringLiteral("天空端 FPGA 操作已由最终读回确认。")))
-            : (state_->is_english_ ? QStringLiteral("Sky FPGA operation failed: ") : QStringLiteral("天空端 FPGA 操作失败：")) + response.error_message);
+            : (state_->is_english_ ? QStringLiteral("Sky FPGA operation failed: ") : QStringLiteral("天空端 FPGA 操作失败：")) + response.error_message,
+            response.error_code == VaporView::CommandErrorCode::Ok ? VaporView::LogLevel::Info : VaporView::LogLevel::Error);
         updateFpgaPageBackend();
         if (connectDevice != VaporView::SkyDeviceId::All && statusParsed && response.error_code == VaporView::CommandErrorCode::Ok
             && state_->fpga_session_.remoteStatus.value("ready").toBool() && isRemoteSkyMode() && isFpgaRelayPath())
@@ -1378,7 +1336,7 @@ void MainWindow::setupFpgaControlPage()
         state_->fpga_home_connect_device_ = VaporView::SkyDeviceId::All;
         if (state_->fpga_session_.operation == "discover" && isRemoteSkyMode() && page->usbDiscoveryGeneration() == state_->fpga_session_.discoveryGeneration)
             page->setUsbDiscoveryResult({{"devices",QJsonArray{}},{"error",VaporView::commandErrorCodeText(ack.error_code,state_->is_english_)}});
-        page->appendDiagnostic((state_->is_english_ ? QStringLiteral("Sky rejected FPGA command: ") : QStringLiteral("天空端拒绝 FPGA 命令：")) + VaporView::commandErrorCodeText(ack.error_code, state_->is_english_));
+        logFpgaDiagnostic((state_->is_english_ ? QStringLiteral("Sky rejected FPGA command: ") : QStringLiteral("天空端拒绝 FPGA 命令：")) + VaporView::commandErrorCodeText(ack.error_code, state_->is_english_));
         if (state_->fpga_session_.remoteControl.value("op") == "connect") state_->fpga_home_connect_queue_.clear();
         updateFpgaPageBackend();
         connectNextHomeFpgaDevice();
@@ -1394,7 +1352,7 @@ void MainWindow::setupFpgaControlPage()
         state_->fpga_home_connect_queue_.clear();
         if (state_->fpga_session_.operation == "discover" && isRemoteSkyMode() && page->usbDiscoveryGeneration() == state_->fpga_session_.discoveryGeneration)
             page->setUsbDiscoveryResult({{"devices",QJsonArray{}},{"error",QStringLiteral("Sky USB discovery timed out")}});
-        page->appendDiagnostic(state_->fpga_session_.operation == "discover"
+        logFpgaDiagnostic(state_->fpga_session_.operation == "discover"
             ? (state_->is_english_ ? QStringLiteral("Sky USB discovery timed out.") : QStringLiteral("天空端 USB 枚举超时。"))
             : (state_->is_english_ ? QStringLiteral("FPGA command timed out; execution is unknown. Read status before issuing another write; no automatic retry.")
                 : QStringLiteral("FPGA 命令超时，执行结果未知。再次写入前请读取状态；系统不会自动重发。")));
@@ -1429,15 +1387,15 @@ void MainWindow::sendRemoteFpgaControl(const QJsonObject& request)
         *remote, request, state_->fpga_page_->usbDiscoveryGeneration(), &error) : Submission::NotConnected;
     if (result == Submission::NotConnected) {
         if (op == "discover") state_->fpga_page_->setUsbDiscoveryResult({{"devices",QJsonArray{}},{"error",QStringLiteral("Connect to SkyCore first")}});
-        state_->fpga_page_->appendDiagnostic(state_->is_english_ ? QStringLiteral("Connect to SkyCore through the radio TCP link first.")
+        logFpgaDiagnostic(state_->is_english_ ? QStringLiteral("Connect to SkyCore through the radio TCP link first.")
             : QStringLiteral("请先通过数传 TCP 链路连接 SkyCore。"));
     } else if (result == Submission::Busy) {
         if (op == "discover") state_->fpga_page_->setUsbDiscoveryResult({{"devices",QJsonArray{}},{"error",QStringLiteral("Sky FPGA operation in progress; refresh devices when it completes")}});
     } else if (result == Submission::NotReady) {
-        state_->fpga_page_->appendDiagnostic(state_->is_english_ ? QStringLiteral("Fresh Sky FPGA ready status is required before writing.")
+        logFpgaDiagnostic(state_->is_english_ ? QStringLiteral("Fresh Sky FPGA ready status is required before writing.")
             : QStringLiteral("写入前必须收到新鲜且就绪的天空端 FPGA 状态。"));
     } else if (result == Submission::Invalid) {
-        state_->fpga_page_->appendDiagnostic(error);
+        logFpgaDiagnostic(error);
     }
     if(result!=Submission::Accepted)state_->fpga_page_->finishMotorOperation(request,false);
     // Lock parameter drafts as soon as a write is submitted; the periodic
@@ -1611,7 +1569,7 @@ void MainWindow::receiveFpgaMeasurements(const VaporView::FpgaSensor::AdaptedMea
         const std::lock_guard<std::mutex> lock(state_->fpga_snapshot_mutex_);
         auto &snapshot = state_->fpga_recording_snapshot_;
         snapshot = VaporView::Ground::Session::GroundSensorSnapshot{};
-        if (state_->fpga_ready_ && state_->fpga_config_.recordSensors)
+        if (state_->fpga_ready_)
         {
             snapshot.epsilon=state_->current_epsilon_; snapshot.ptb=state_->current_ptb_;
             snapshot.hc2a=state_->current_hc2a_; snapshot.lidar=state_->current_lidar_;
@@ -1698,14 +1656,6 @@ void MainWindow::updateFpgaPageBackend()
         state_->remote_config_session_.applying || state_->fpga_session_.requestId != 0 || (fresh && status.value("busy").toBool()), detail);
     if (auto *pressure = state_->fpga_page_->findChild<QComboBox *>(QStringLiteral("fpgaPressureSource")))
         pressure->setEnabled(link && !state_->remote_config_session_.applying && !state_->fpga_session_.requestId);
-    const auto recordingStatistics = status.value("recording_statistics").toObject();
-    const QString recordingCounts = recordingStatistics.value("format") == "harmonics_v1"
-        ? QString(state_->is_english_ ? "\nH1/H2 cycles: %1\nNormalized peak records: %2" : "\nH1/H2 周期：%1\n归一化峰值记录：%2")
-            .arg(recordingStatistics.value("waveform_frames").toString(), recordingStatistics.value("normalized_features").toString())
-        : (state_->is_english_ ? QStringLiteral("\nSky FPGA archived: ") : QStringLiteral("\n天空端 FPGA 归档：")) + status.value("archived_records").toString();
-    state_->fpga_page_->setRecordingState(fresh && status.value("recording_state").toInt() == 1,
-        fresh ? status.value("session_directory").toString() + recordingCounts
-              : (state_->is_english_ ? QStringLiteral("Sky recording status unavailable") : QStringLiteral("天空端记录状态未知")));
     if (!state_->fpga_session_.requestId) state_->fpga_home_action_device_=VaporView::SkyDeviceId::All;
     updateHomeDeviceStatusCapsules();updateTemperatureTitleButtonsState();
 }

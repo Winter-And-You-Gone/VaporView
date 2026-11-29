@@ -2049,7 +2049,7 @@ void MainWindow::onConnectClicked()
     if (isFpgaRelayPath() &&
         (state_->fpga_connected_ || state_->fpga_busy_ || state_->fpga_replaying_))
     {
-        state_->fpga_page_->appendDiagnostic(state_->is_english_ ? QStringLiteral("Disconnect FPGA before connecting serial sources.") : QStringLiteral("连接串口前请先断开 FPGA。"));
+        logFpgaDiagnostic(state_->is_english_ ? QStringLiteral("Disconnect FPGA before connecting serial sources.") : QStringLiteral("连接串口前请先断开 FPGA。"));
         return;
     }
     if (isFpgaRelayPath() && (!isRemoteSkyMode() || isUiTestMode())) {
@@ -2301,7 +2301,7 @@ void MainWindow::onDisconnectClicked()
         if (!state_->remote_sky_controller_ || !state_->remote_sky_controller_->isOpen()) return;
         if (isFpgaRelayPath())
             queueFpgaAction([this] { sendRemoteFpgaControl({{"op", "disconnect"}}); },
-                [this](const QString& error) { state_->fpga_page_->appendDiagnostic(error); });
+                [this](const QString& error) { logFpgaDiagnostic(error); });
         else
             state_->remote_sky_controller_->sendCommand(VaporView::CommandId::DisconnectAllDevices);
         updateConnectionStatus(true);

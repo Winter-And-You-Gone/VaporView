@@ -33,7 +33,6 @@
 #include <QLabel>
 #include <QPainter>
 #include <QPainterPath>
-#include <QPlainTextEdit>
 #include <QPushButton>
 #include <QScrollArea>
 #include <QScrollBar>
@@ -431,7 +430,7 @@ FpgaControlPage::FpgaControlPage(QWidget *parent, QVBoxLayout *motionLayout, QVB
         if(layout)layout->addWidget(frame); return body;
     };
     auto *connectionContainer=new QWidget(this); connectionContainer->setObjectName("fpgaConnectionContainer");
-    auto *connectionLayout=new QVBoxLayout(connectionContainer); connectionLayout->setContentsMargins(18,0,13,0); connectionLayout->setProperty("fpgaCardOuterMargins",true); root->addWidget(connectionContainer);
+    auto *connectionLayout=new QHBoxLayout(connectionContainer); connectionLayout->setContentsMargins(18,0,13,0); connectionLayout->setProperty("fpgaCardOuterMargins",true); root->addWidget(connectionContainer);
     auto *connection=card(connectionContainer,connectionLayout,QStringLiteral("FPGA 连接"),QStringLiteral("FPGA connection"),QStringLiteral("cpu"));
     auto *connectionHeader=connection->parentWidget()->findChild<QWidget*>(QStringLiteral("sectionTitleBar"),Qt::FindDirectChildrenOnly);
     auto *connectionHeaderLayout=qobject_cast<QHBoxLayout*>(connectionHeader->layout());
@@ -455,8 +454,23 @@ FpgaControlPage::FpgaControlPage(QWidget *parent, QVBoxLayout *motionLayout, QVB
     connect_=connectionAction("fpgaConnect","link","连接","Connect");
     disconnect_=connectionAction("fpgaDisconnect","unlink","断开","Disconnect");
     status_=new ConnectionStatusLabel(connectionHeader); status_->setObjectName("fpgaConnectionStatus");
-    cl->addWidget(locator_,3); cl->addWidget(backend_,1); cl->addWidget(discover_); cl->addWidget(connect_); cl->addWidget(disconnect_);
+    cl->addWidget(locator_,9); cl->addWidget(backend_,4); cl->addWidget(discover_); cl->addWidget(connect_); cl->addWidget(disconnect_);
     connectionHeaderLayout->addSpacing(12); connectionHeaderLayout->addWidget(discoveryStatus_,1); connectionHeaderLayout->addWidget(status_,2);
+    auto *live = card(connectionContainer, connectionLayout, QStringLiteral("FPGA 实时状态"), QStringLiteral("FPGA live status"), QStringLiteral("activity"));
+    auto *liveLayout = new QVBoxLayout(live);
+    auto *scroll = new QScrollArea(live);
+    scroll->setObjectName(QStringLiteral("fpgaManagementScroll"));
+    scroll->setWidgetResizable(true);
+    scroll->setFrameShape(QFrame::NoFrame);
+    managementStatus_ = new QLabel(scroll);
+    managementStatus_->setObjectName(QStringLiteral("fpgaManagementState"));
+    managementStatus_->setTextFormat(Qt::PlainText);
+    managementStatus_->setWordWrap(true);
+    managementStatus_->setAlignment(Qt::AlignLeft | Qt::AlignTop);
+    scroll->setWidget(managementStatus_);
+    liveLayout->addWidget(scroll);
+    connectionLayout->setStretch(0, 3);
+    connectionLayout->setStretch(1, 2);
     setTabOrder(locator_,backend_); setTabOrder(backend_,discover_); setTabOrder(discover_,connect_); setTabOrder(connect_,disconnect_);
     connect(discover_,&QAbstractButton::clicked,this,&FpgaControlPage::requestUsbDiscovery);
     connect(locator_,&QComboBox::currentIndexChanged,this,[this]{updateActions();});
@@ -1038,47 +1052,20 @@ FpgaControlPage::FpgaControlPage(QWidget *parent, QVBoxLayout *motionLayout, QVB
         {0x6144,"HC2A 成功记录数","HC2A valid record count"},{0x6148,"HC2A 格式错误数","HC2A format error count"},{0x614c,"HC2A HCD2 诊断签名","HC2A HCD2 signature"},{0x615c,"HC2A 最近失败原因","HC2A latest failure reason"},{0x7010,"当前仲裁模式","Actual arbitration mode"},
         {0x7018,"当前高水位","Actual high-water mark"},{0x7034,"当前突发上限","Actual burst limit"}});
     advancedLayout->addStretch();
-    auto *recordingTab=tab(QStringLiteral("记录与诊断"),QStringLiteral("Recording & diagnostics")); auto *recordingLayout=new QVBoxLayout(recordingTab);
-    auto *recordingCards=new QHBoxLayout;recordingCards->setObjectName("fpgaRecordingCards");recordingCards->setSpacing(12);recordingLayout->addLayout(recordingCards);
-    auto *recording=card(recordingTab,recordingCards,QStringLiteral("采集记录"),QStringLiteral("Acquisition recording"),QStringLiteral("pencil")); auto *rl=new QVBoxLayout(recording);
-    recordSensors_=new FpgaCheckBox(recording); label(recordSensors_,QStringLiteral("记录传感器"),QStringLiteral("Record sensors"));
-    recordDlia_=new FpgaCheckBox(recording); recordDlia_->setObjectName("fpgaRecordHarmonics");
-    label(recordDlia_,QStringLiteral("保存 H1/H2（必选）"),QStringLiteral("Save H1/H2 (required)"));
-    recordDlia_->setChecked(true); recordDlia_->setEnabled(false);
-    recordDlia_->setToolTip(text("完整 H1/H2 和归一化峰值写入 Session；归一化波形在查看时计算。", "Full H1/H2 and normalized peaks are recorded in the session; normalized waveforms are calculated when viewed."));
-    recordDlia_->setVisible(false);
-    rl->addWidget(recordSensors_);
-    auto *recordingHint=new QLabel(recording); recordingHint->setObjectName(QStringLiteral("fpgaRecordingHint")); recordingHint->setProperty("fpgaSecondaryText",true); recordingHint->setWordWrap(true);
-    label(recordingHint,QStringLiteral("H1/H2 会随 FPGA Session 自动保存。此处只控制 Session 记录。"),QStringLiteral("H1/H2 is saved automatically with the FPGA Session. This section controls the Session only.")); rl->addWidget(recordingHint);
-    for(auto *c : {recordSensors_}) connect(c,&QCheckBox::toggled,this,[this]{emit configurationChanged(configuration());});
-    record_=new QPushButton(recording); record_->setObjectName("fpgaRecord"); rl->addWidget(record_); connect(record_,&QAbstractButton::clicked,this,[this]{emit recordingRequested(!recording_);});
-    recordStatus_=new QLabel(recording); recordStatus_->setObjectName("fpgaRecordingStatus"); recordStatus_->setWordWrap(true); rl->addWidget(recordStatus_);
-    auto *files=new QHBoxLayout; rl->addLayout(files);
-    auto *replay=new QPushButton(recording);replay->setObjectName("fpgaReplay"); label(replay,QStringLiteral("打开离线记录"),QStringLiteral("Open offline recording")); files->addWidget(replay);
-    auto *exportButton=new QPushButton(recording);exportButton->setObjectName("fpgaExport"); label(exportButton,QStringLiteral("导出记录"),QStringLiteral("Export recording")); files->addWidget(exportButton);
-    connect(replay,&QPushButton::clicked,this,[this]{emit replayRequested({});});
-    connect(exportButton,&QPushButton::clicked,this,[this]{emit exportRequested({});});
-    auto *diagnosticCard=card(recordingTab,recordingCards,QStringLiteral("诊断日志"),QStringLiteral("Diagnostics"),QStringLiteral("scroll-text"));
-    auto *diagnosticLayout=new QVBoxLayout(diagnosticCard);
-    auto *managementScroll=new QScrollArea(diagnosticCard);managementScroll->setObjectName("fpgaManagementScroll");managementScroll->setWidgetResizable(true);managementScroll->setFrameShape(QFrame::NoFrame);
-    managementStatus_=new QLabel(managementScroll);managementStatus_->setObjectName("fpgaManagementState");managementStatus_->setWordWrap(true);managementStatus_->setAlignment(Qt::AlignLeft|Qt::AlignTop);managementScroll->setWidget(managementStatus_);diagnosticLayout->addWidget(managementScroll);
-    diagnostics_=new QPlainTextEdit(diagnosticCard); diagnostics_->setObjectName("fpgaDiagnostics"); diagnostics_->setReadOnly(true); diagnostics_->setMaximumBlockCount(2000); diagnostics_->setMinimumHeight(180); diagnosticLayout->addWidget(diagnostics_,1);
-    recordingCards->setStretch(0,1);recordingCards->setStretch(1,1);recordingLayout->addStretch();
     hint->setProperty("fpgaSecondaryText",true); waveHint->setProperty("fpgaSecondaryText",true); ai8hint->setProperty("fpgaSecondaryText",true);
-    status_->setProperty("fpgaSecondaryText",true); recordStatus_->setProperty("fpgaSecondaryText",true);
+    status_->setProperty("fpgaSecondaryText",true);
     for (auto *body : findChildren<QWidget*>(QStringLiteral("fpgaCardBody"))) {
         body->layout()->setContentsMargins(12,10,12,12); body->layout()->setSpacing(8);
     }
-    for (auto *body : {waves,common,parameters,sensors,advanced,recordingTab}) {
+    for (auto *body : {waves,common,parameters,sensors,advanced}) {
         body->layout()->setProperty("fpgaCardOuterMargins",true);
         body->layout()->setContentsMargins(18,12,5,8); body->layout()->setSpacing(12);
     }
     for (auto *button : findChildren<QPushButton*>()) button->setFocusPolicy(Qt::TabFocus);
     for (auto *button : {disconnect_,refresh_}) button->setProperty("fpgaSecondaryAction",true);
-    replay->setProperty("fpgaSecondaryAction",true); exportButton->setProperty("fpgaSecondaryAction",true);
     for (const char *name : {"fpgaAcquisitionStop","fpgaRawStop"}) findChild<QPushButton*>(QString::fromLatin1(name))->setProperty("fpgaSecondaryAction",true);
     connect(module,&QComboBox::currentIndexChanged,this,[this]{updateActions();});
-    setConfiguration(config_);setExtensions(0); setLanguage(false);setTheme(false); setConnectionState(false,false); setRecordingState(false);
+    setConfiguration(config_);setExtensions(0); setLanguage(false);setTheme(false); setConnectionState(false,false);
     auto *freshnessTimer = new QTimer(this);
     freshnessTimer->setInterval(1000);
     connect(freshnessTimer, &QTimer::timeout, this, [this] {
@@ -1101,7 +1088,7 @@ FpgaControlPage::FpgaControlPage(QWidget *parent, QVBoxLayout *motionLayout, QVB
 
 FpgaControlConfig FpgaControlPage::configuration() const {
     auto c=config_; for(const auto &f:fields_)f.write(c,f.input->value());
-    c.backend=backend_->currentData().toString();c.pressureSource=0x40; c.recordSensors=recordSensors_->isChecked();c.recordDlia=true;c.recordRaw=false;return c;
+    c.backend=backend_->currentData().toString();c.pressureSource=0x40; c.recordSensors=true;c.recordDlia=true;c.recordRaw=false;return c;
 }
 void FpgaControlPage::setConfiguration(const FpgaControlConfig &c) {
     config_=c;
@@ -1115,8 +1102,6 @@ void FpgaControlPage::setConfiguration(const FpgaControlConfig &c) {
         const QSignalBlocker block(backend_);
         backend_->setCurrentIndex(backend_->findData(c.backend));
     }
-    const QSignalBlocker bs(recordSensors_),bd(recordDlia_);
-    recordSensors_->setChecked(c.recordSensors);recordDlia_->setChecked(true);
     for(int i=0;i<2;++i){auto *cal=findChild<QCheckBox*>(QString("fpga%1Calibrated").arg(i));const QSignalBlocker b(cal);cal->setChecked(c.frontend[i].calibrated);}
     updateActions();
 }
@@ -1245,7 +1230,7 @@ void FpgaControlPage::updateActions(){
         const bool tec103=!w->property("tec103BridgeControl").toBool()
             || (hardwareValues_.value(0x6800)==0x00480100 && hardwareValues_.value(0x6900)==0x00490100);
         w->setEnabled((safety?connected_&&(ready_||hardwareValues_.value(0x6700)==0x00470200):ready_&&!busy_)&&(!bit || (extensions_&bit))&&tec103&&api);
-    }refresh_->setEnabled(connected_&&!busy_);record_->setEnabled(!property("fpgaUiTestMode").toBool()&&(ready_||recording_));
+    }refresh_->setEnabled(connected_&&!busy_);
     const bool motorBlocked=motorLocked();
     for (const auto &view : motorViews_) {
         for (const char *name : {"fpgaMotorRun", "fpgaMotorEnable", "fpgaMotorConfigure", "fpgaMotorZero",
@@ -1367,6 +1352,7 @@ void FpgaControlPage::setTransportConnected(bool connected){
     const bool lost=connected_&&!connected;connected_=connected;
     if(!connected_)ready_=false;
     if(lost){
+        setManagementState({});
         motorLastEventTick_=0;
         if(motorPhase_!=MotorPhase::Idle || !motorPendingOperation_.isEmpty())
             endMotorEstimate("连接已断开，运动状态未确认。","Disconnected; motion state is unconfirmed.");
@@ -1701,9 +1687,9 @@ void FpgaControlPage::setManagementState(const QJsonObject& state)
             .arg(quint32(w[0].toDouble()),2,16,QChar('0')).arg(quint32(w[2].toDouble()),8,16,QChar('0'))
             .arg(quint32(w[1].toDouble()),8,16,QChar('0'));
     }
-    managementStatus_->setText(lines.join(QChar('\n')));
+    managementStatus_->setProperty("waiting", lines.isEmpty());
+    managementStatus_->setText(lines.isEmpty() ? text("等待状态数据", "Waiting for status") : lines.join(QChar('\n')));
 }
-void FpgaControlPage::appendDiagnostic(const QString &s){diagnostics_->appendPlainText(s);}
 void FpgaControlPage::setLanguage(bool en){
     english_ = en;
     const auto retranslate = [this](QWidget *root) {
@@ -1743,7 +1729,8 @@ void FpgaControlPage::setLanguage(bool en){
         emit waveformDisplayUpdated(it.key(), {}, {}, summary->text(), 0, false);
     }
     refreshMeasurements();
-    if(!usbDiscovering_)rebuildUsbDevices();setConnectionState(ready_,busy_,connectionDetail_);setRecordingState(recording_,recordingDetail_);
+    if (managementStatus_->property("waiting").toBool() || managementStatus_->text().isEmpty()) setManagementState({});
+    if(!usbDiscovering_)rebuildUsbDevices();setConnectionState(ready_,busy_,connectionDetail_);
 }
 void FpgaControlPage::refreshMeasurements(){rerendering_=true;const auto readings=latestReadings_;for(const auto &reading:readings)updateSensor(reading);const auto waves=latestWaves_;for(const auto &wave:waves)updateWaveform(wave,!waveTimes_.contains(wave.source));rerendering_=false;}
 void FpgaControlPage::selectSamplingTab()
@@ -1756,7 +1743,8 @@ void FpgaControlPage::setTheme(bool dark,int fontScalePercent){
     using namespace VaporView;setProperty(kAppDarkThemeProperty,dark);setPalette(appThemePalette(dark,palette()));
     const qreal scale=qBound(60,fontScalePercent,180)/100.0;
     const auto pixels=[scale](int value){return qRound(value*scale);};
-    findChild<QScrollArea*>("fpgaManagementScroll")->setFixedHeight(pixels(120));
+    findChild<QScrollArea*>("fpgaManagementScroll")->setFixedHeight(pixels(40));
+    findChild<QWidget*>("fpgaConnectionContainer")->layout()->setSpacing(pixels(12));
     for(auto *widget:findChildren<QWidget*>())if(widget->property("fpgaFixedPlot").toBool())widget->setFixedHeight(pixels(100));
     // Match the home card inset and reserve the same scrollbar rail above the tabs.
     const int shadowInset=int(std::ceil(kTopLevelCardShadowBlurRadius*scale*0.6))+1;
@@ -1840,7 +1828,6 @@ void FpgaControlPage::setTheme(bool dark,int fontScalePercent){
     }
     updateTopLevelCardShadows(this,scale);update();
 }
-void FpgaControlPage::setRecordingState(bool active,const QString &detail){recording_=active;recordingDetail_=detail;record_->setText(text(active?"停止记录":"开始记录",active?"Stop recording":"Start recording"));recordStatus_->setText(text(active?"正在记录":"未记录",active?"Recording":"Not recording")+(detail.isEmpty()?QString():" · "+detail));updateActions();}
 void FpgaControlPage::setSensorTransportPath(VaporView::SensorTransportPath path)
 {
     sensorTransportPath_ = path;
@@ -2016,13 +2003,13 @@ void FpgaControlPage::setUiTestState(bool enabled, bool dataStalled, bool partia
             emit simulationOperationFailed(ready);
         });
         connect(controller,&VaporView::Ground::Devices::FpgaDeviceController::logRecordGenerated,receiver,[this](const auto& record) {
-            appendDiagnostic(record.message);
+            emit simulationLogRecord(record);
         });
         connect(simulation_.worker.get(),&QThread::finished,controller,&QObject::deleteLater);
         controller->moveToThread(simulation_.worker.get());
         simulation_.worker->setObjectName(QStringLiteral("fpgaUiTestUsbWorker"));simulation_.worker->start();
         setUsbDiscoveryHost(false,true);setUsbDiscoveryResult(discovery);
-        setTransportConnected(false);setConnectionState(false,false);setHardwareValues({});setRecordingState(false);
+        setTransportConnected(false);setConnectionState(false,false);setHardwareValues({});
         for(auto *l:hardwareLabels_)l->setText(QStringLiteral("—"));
     }
     setProperty("fpgaUiTestMode", enabled);
@@ -2035,7 +2022,6 @@ void FpgaControlPage::setUiTestState(bool enabled, bool dataStalled, bool partia
         clearMeasurements();
         setTransportConnected(false);
         setConnectionState(false, false);
-        setRecordingState(false);
         return;
     }
 
@@ -2071,6 +2057,5 @@ void FpgaControlPage::clearMeasurements()
     for(auto *title:secondPlotTitles_)title->setText("H2");
     for (auto *label : hardwareLabels_)
         label->setText(QStringLiteral("—"));
-    if (diagnostics_)
-        diagnostics_->clear();
+    setManagementState({});
 }

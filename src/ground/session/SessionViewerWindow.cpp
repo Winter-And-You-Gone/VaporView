@@ -1,3 +1,4 @@
+#include "shared/session/FpgaSessionArchive.h"
 #include "SessionViewerWindow.h"
 #include "shared/diagnostics/UiStallTracer.h"
 #include "ground/session/SessionMapCoordinator.h"
@@ -396,22 +397,30 @@ void SessionViewerWindow::setupUi()
         const QList<Category> categories{Category::Sensors, Category::Waveforms, Category::CycleFeatures,
             Category::TcpPeaks, Category::NavigationRaw, Category::PressureRaw,
             Category::TemperatureHumidityRaw, Category::DistanceRaw};
-        const QStringList labels = is_english_
+        QStringList labels = is_english_
             ? QStringList{"Sensor and navigation summary", "Waveform samples", "Cycle features and quality",
                 "TCP peak index", "Raw navigation", "Raw pressure", "Raw temperature and humidity", "Raw distance"}
             : QStringList{"设备与导航汇总", "波形采样数据", "周期特征与质量标志", "TCP 峰值索引",
                 "原始导航", "原始气压", "原始温湿度", "原始测距"};
+        using Archive = VaporView::Session::FpgaSessionArchive;
+        const auto source = session_directory_;
+        if (QFileInfo::exists(Archive::rawPath(source)))
+            labels.append(is_english_ ? QStringLiteral("Legacy FPGA protocol archive") : QStringLiteral("旧版 FPGA 协议归档"));
         bool confirmed = false;
         const auto selection = QInputDialog::getItem(this, exportData->text(),
             is_english_ ? QStringLiteral("Data category") : QStringLiteral("数据类别"), labels, 0, false, &confirmed);
         if (!confirmed) return;
-        const auto directory = QFileDialog::getExistingDirectory(this, exportData->text());
+        const int index = labels.indexOf(selection);
+        if (index < 0) return;
+        const bool legacy = index == categories.size();
+        const auto directory = legacy ? QFileDialog::getSaveFileName(this, selection,
+            QDir(source).filePath(QStringLiteral("fpga_decoded.csv")), QStringLiteral("CSV (*.csv);;JSON (*.json);;BIN (*.bin)"))
+            : QFileDialog::getExistingDirectory(this, exportData->text());
         if (directory.isEmpty()) return;
-        const auto category = categories[labels.indexOf(selection)];
-        const auto source = session_directory_;
+
         exportData->setEnabled(false);
         auto *watcher = new QFutureWatcher<Result>(this);
-        connect(watcher, &QFutureWatcher<Result>::finished, this, [this, watcher, exportData] {
+        connect(watcher, &QFutureWatcher<Result>::finished, this, [this, watcher, exportData, legacy] {
             const auto result = watcher->result();
             watcher->deleteLater();
             exportData->setEnabled(true);
@@ -420,11 +429,21 @@ void SessionViewerWindow::setupUi()
                 QMessageBox::warning(this, title, result.message);
                 return;
             }
-            auto message = QString(is_english_ ? "Exported %1 records." : "已导出 %1 条记录。").arg(result.records);
+            auto message = legacy ? (is_english_ ? QStringLiteral("Archive exported.") : QStringLiteral("归档已导出。"))
+                : QString(is_english_ ? "Exported %1 records." : "已导出 %1 条记录。").arg(result.records);
             if (!result.message.isEmpty()) message += '\n' + result.message;
             QMessageBox::information(this, title, message);
         });
-        watcher->setFuture(QtConcurrent::run([source, directory, category] {
+        watcher->setFuture(QtConcurrent::run([source, directory, categories, index, legacy] {
+            if (legacy) {
+                const auto suffix = QFileInfo(directory).suffix().toLower();
+                const auto format = suffix == "bin" ? Archive::ExportFormat::Bin :
+                    suffix == "json" ? Archive::ExportFormat::Json : Archive::ExportFormat::Csv;
+                Result result;
+                if (!Archive::exportTo(source, directory, format, &result.message)) result.status = Status::IoError;
+                return result;
+            }
+            const auto category = categories.at(index);
             Reader reader;
             const auto result = reader.open(source);
             return result ? reader.exportTo(category, {}, directory) : result;

@@ -226,11 +226,10 @@ int main(int argc,char **argv) {
         QObject::disconnect(observer);page.setHardwareValues({});page.setConnectionState(false,false);
     }
     FpgaControlPage page;
-    auto *requiredHarmonics=page.findChild<QCheckBox*>("fpgaRecordHarmonics");
-    require(requiredHarmonics && requiredHarmonics->isChecked() && !requiredHarmonics->isEnabled(),"H1/H2 recording is required");
-    auto legacyRecordingOptions=page.configuration();legacyRecordingOptions.recordRaw=true;legacyRecordingOptions.recordDlia=false;
+    require(!page.findChild<QWidget*>("fpgaRecord") && !page.findChild<QWidget*>("fpgaDiagnostics"), "recording actions and log history belong to the main window");
+    auto legacyRecordingOptions=page.configuration();legacyRecordingOptions.recordRaw=true;legacyRecordingOptions.recordDlia=false;legacyRecordingOptions.recordSensors=false;
     page.setConfiguration(legacyRecordingOptions);
-    require(page.configuration().recordDlia && !page.configuration().recordRaw,"legacy options cannot disable H1/H2 or enable raw archive writes");
+    require(page.configuration().recordSensors && page.configuration().recordDlia && !page.configuration().recordRaw,"legacy options cannot disable H1/H2 or enable raw archive writes");
     auto *devices=page.findChild<QComboBox*>("fpgaLocator");
     auto *scan=page.findChild<QPushButton*>("fpgaDiscover");
     auto *connect=page.findChild<QPushButton*>("fpgaConnect");
@@ -480,9 +479,6 @@ int main(int argc,char **argv) {
     const QList<QPair<int,bool>> expectedCommands{{0,true},{0,false},{1,true},{1,false}};
     require(scanCommands==expectedCommands&&dacCommands==expectedCommands,"merged card actions address each channel separately");
     page.setConnectionState(false,false,"Replay");require(!apply->isEnabled(),"offline replay never enables hardware commands");
-    int replays=0,exports=0;QObject::connect(&page,&FpgaControlPage::replayRequested,&page,[&](const QString &path){++replays;require(path.isEmpty(),"MainWindow chooses complete offline session directory");});
-    QObject::connect(&page,&FpgaControlPage::exportRequested,&page,[&](const QString &path){++exports;require(path.isEmpty(),"MainWindow chooses session and export output");});
-    page.findChild<QPushButton*>("fpgaReplay")->click();page.findChild<QPushButton*>("fpgaExport")->click();require(replays==1&&exports==1,"replay and export remain available offline");
     VaporView::FpgaSensor::Reading epsilon;epsilon.source=0x42;epsilon.kind=VaporView::FpgaSensor::SensorKind::Epsilon;epsilon.validity.measurement=true;page.updateSensor(epsilon);
     require(page.findChild<QLabel*>("fpgaSensor0042")->text().contains("UTC"),"communication validity never claims valid navigation or UTC");
     VaporView::FpgaSensor::Reading bmp;bmp.source=0x43;bmp.kind=VaporView::FpgaSensor::SensorKind::Bmp390;page.updateSensor(bmp);
@@ -739,9 +735,14 @@ int main(int argc,char **argv) {
     require(parameterTabs->height()>collapsedHeight+20,"the parameter tabs follow the taller DLIA page");
     parameterTabs->setCurrentIndex(0);app.processEvents();
     require(parameterTabs->height()==collapsedHeight && channelRail->maximum()==0,"returning to WMS removes the DLIA scroll range");
-    outerTabs->setCurrentIndex(5);app.processEvents();
-    auto *recordingRail=qobject_cast<QScrollArea*>(outerTabs->currentWidget())->verticalScrollBar();
-    require(recordingRail->maximum()==0 && !recordingRail->isVisible(),"recording and diagnostics fits without a vertical rail");
+    require(outerTabs->count()==5, "FPGA has five device-control tabs");
+    auto *management=page.findChild<QScrollArea*>("fpgaManagementScroll");
+    require(management && page.findChild<QWidget*>("fpgaConnectionContainer")->isAncestorOf(management), "live status shares the connection row");
+    QJsonObject state;
+    for(int n=0;n<40;++n)state[QString::number(n)]=QJsonObject{{"message",0x1401},{"words",QJsonArray{0x40+n,0x93,0x44,1,0,0,0}}};
+    page.setManagementState(state);app.processEvents();
+    require(management->verticalScrollBar()->maximum()>0,"large status snapshots scroll within the top card");
+    page.setManagementState({});
     outerTabs->setCurrentIndex(0);
     page.resize(720,540);page.show();app.processEvents();
     auto *sensorChoice=page.findChild<QComboBox*>("fpgaAdvancedSensor");auto *sensorForms=page.findChild<QWidget*>("fpgaAdvancedSensorStack");
@@ -776,7 +777,7 @@ int main(int argc,char **argv) {
                         && restore->width() >= restore->minimumSizeHint().width(),
                         "both WMS actions fit side by side at narrow widths and scaled fonts");
                 }
-                for(const auto *name : {"fpgaDliaChannels","fpgaWaveChannels","fpgaRecordingCards"}) {
+                for(const auto *name : {"fpgaDliaChannels","fpgaWaveChannels"}) {
                     auto *row=page.findChild<QHBoxLayout*>(name);
                     require(row&&row->count()==2,"each paired row contains two cards");
                     auto *first=row->itemAt(0)->widget(),*second=row->itemAt(1)->widget();
@@ -784,28 +785,6 @@ int main(int argc,char **argv) {
                     const QRect firstRect(first->mapTo(&page,QPoint()),first->size()),secondRect(second->mapTo(&page,QPoint()),second->size());
                     require(firstRect.top()==secondRect.top()&&firstRect.bottom()==secondRect.bottom()&&firstRect.right()<secondRect.left(),"paired cards remain side by side with equal heights across themes, languages and font scales");
                     require(qAbs(firstRect.width()-secondRect.width())<=1,"channel cards retain equal widths across themes, languages and font scales");
-                    if(QString::fromLatin1(name)=="fpgaRecordingCards") {
-                        auto *management=page.findChild<QScrollArea*>("fpgaManagementScroll");
-                        auto *diagnostics=page.findChild<QPlainTextEdit*>("fpgaDiagnostics");
-                        require(management&&diagnostics,"diagnostic status and history use scrollable text views");
-                        page.setManagementState({});diagnostics->clear();app.processEvents();
-                        const int initialHeight=second->height();
-                        QJsonObject state;
-                        for(int n=0;n<40;++n)state[QString::number(n)]=QJsonObject{
-                            {"message",0x1401},{"words",QJsonArray{0x40+n,0x93,0x44,1,0,0,0}}};
-                        page.setManagementState(state);
-                        for(int n=0;n<300;++n)page.appendDiagnostic(QString("Diagnostic %1: sensor status and acquisition history").arg(n));
-                        app.processEvents();
-                        require(first->height()==initialHeight&&second->height()==initialHeight,
-                            "module status and log growth cannot stretch either recording card");
-                        require(management->verticalScrollBar()->maximum()>0&&diagnostics->verticalScrollBar()->maximum()>0,
-                            "overflowing diagnostic contents scroll inside the fixed-height card");
-                        management->verticalScrollBar()->setValue(5);
-                        state["extra"]=QJsonObject{{"message",0x1401},{"words",QJsonArray{0x80,0x93,0,1,0,0,0}}};
-                        page.setManagementState(state);app.processEvents();
-                        require(management->verticalScrollBar()->value()==5,"status refresh preserves the reader's scroll position");
-                        page.setManagementState({});diagnostics->clear();app.processEvents();
-                    }
                 }
                 if(i==0)for(int channel=0;channel<2;++channel) {
                     auto *adc=page.findChild<QWidget*>(QString("fpgaWavePlot%1").arg(32+channel));

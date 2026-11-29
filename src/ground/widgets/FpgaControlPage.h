@@ -1,6 +1,7 @@
 #pragma once
 
 #include "FpgaControlConfig.h"
+#include "LogRecord.h"
 #include "FpgaSensorDecoder.h"
 #include "FpgaSensorAdapter.h"
 #include "FpgaWaveformAssembler.h"
@@ -24,7 +25,6 @@ class QComboBox;
 class QDoubleSpinBox;
 class QFrame;
 class QLabel;
-class QPlainTextEdit;
 class QTabWidget;
 class QThread;
 class QVBoxLayout;
@@ -58,11 +58,9 @@ public:
     void finishMotorOperation(const QJsonObject& request, bool success);
     void updateSensor(const VaporView::FpgaSensor::Reading &reading);
     void updateWaveform(const VaporView::FpgaWave::CompletedStream &stream, bool replay = false);
-    void appendDiagnostic(const QString &text);
     void setLanguage(bool english);
     void selectSamplingTab();
     void setTheme(bool dark, int fontScalePercent = 100);
-    void setRecordingState(bool active, const QString &detail = {});
     void setSensorTransportPath(VaporView::SensorTransportPath path);
     void simulateOperation(const QJsonObject &request);
     void cancelPendingUiTestOperations();
@@ -70,6 +68,7 @@ public:
                         bool partialFailure = false, qint64 elapsedMs = 0,
                         VaporView::SensorTransportPath path = VaporView::SensorTransportPath::DirectDevices);
 signals:
+    void simulationLogRecord(const VaporView::LogRecord &record);
     void openDeviceConfigurationRequested();
     void simulationStateChanged(bool ready, bool busy, const QMap<quint32, quint32> &registers, quint16 pressureSource);
     void simulationSensorConfigurationApplied(quint16 source, const QMap<quint32, quint32> &registers);
@@ -93,9 +92,6 @@ signals:
     void sensorEnableRequested(quint16 source, bool enable);
     void rawRequested(bool enable);
     void setTemperatureRequested(double celsius);
-    void replayRequested(const QString &path);
-    void exportRequested(const QString &path);
-    void recordingRequested(bool enable);
     void simulationMeasurementsUpdated(const VaporView::FpgaSensor::AdaptedMeasurements &measurements);
     void simulationTemperatureDataUpdated(const VaporView::TemperatureControllerData& data);
     void simulationOperationFailed(bool transportReady);
@@ -176,8 +172,7 @@ private:
     QAbstractButton *connect_ = nullptr, *disconnect_ = nullptr;
     QAbstractButton *restoreWms_ = nullptr;
     QAbstractButton *refresh_ = nullptr;
-    QAbstractButton *record_ = nullptr;
-    QLabel *status_ = nullptr, *captureStatus_ = nullptr, *recordStatus_ = nullptr, *managementStatus_ = nullptr;
+    QLabel *status_ = nullptr, *captureStatus_ = nullptr, *managementStatus_ = nullptr;
     QLabel *calibrationStatus_ = nullptr, *lcStatus_ = nullptr;
     QTimer motorHeartbeatTimer_;
     bool motorLeaseRequested_ = false;
@@ -190,15 +185,13 @@ private:
     quint64 motorLastEventTick_ = 0, motorStartEventTick_ = 0;
     bool motorHasBaselineId_ = false, motorSawBusy_ = false, motorCompletionKnown_ = false, motorCompletionFault_ = false;
     QString motorResultZh_, motorResultEn_;
-    QPlainTextEdit *diagnostics_ = nullptr;
     QComboBox *backend_ = nullptr;
     std::array<QComboBox*,2> cutoff_{{nullptr,nullptr}};
     QCheckBox *linkDacs_ = nullptr;
     QCheckBox *waveformTrigger_ = nullptr;
-    QCheckBox *recordSensors_ = nullptr, *recordDlia_ = nullptr;
     QTabWidget *tabs_ = nullptr;
-    QString connectionDetail_, recordingDetail_;
+    QString connectionDetail_;
     VaporView::SensorTransportPath sensorTransportPath_ = VaporView::SensorTransportPath::DirectDevices;
-    bool connected_ = false, ready_ = false, busy_ = false, english_ = false, recording_ = false;
+    bool connected_ = false, ready_ = false, busy_ = false, english_ = false;
     quint32 extensions_=0;
 };
