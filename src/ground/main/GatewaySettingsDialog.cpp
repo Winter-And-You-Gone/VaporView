@@ -64,9 +64,11 @@ GatewaySettings loadGatewaySettings()
         persisted.value(QStringLiteral("max_cache_bytes"), config.maxCacheBytes).toLongLong(), 4096 * kMiB);
     config.retentionHours = qBound(1, persisted.value(QStringLiteral("retention_hours"), 24).toInt(), 720);
     auto& listener = config.listener;
-    listener.enabled = persisted.value(QStringLiteral("listener_enabled"), true).toBool();
+    listener.enabled = persisted.value(QStringLiteral("listener_enabled"), false).toBool();
     listener.address = persisted.value(QStringLiteral("listener_address"), listener.address).toString();
     listener.port = quint16(qBound(1, persisted.value(QStringLiteral("listener_port"), listener.port).toInt(), 65535));
+    listener.certificateFile = persisted.value(QStringLiteral("listener_certificate_file")).toString();
+    listener.privateKeyFile = persisted.value(QStringLiteral("listener_private_key_file")).toString();
     result.closeToTray = persisted.value(QStringLiteral("close_to_tray"), false).toBool();
     return result;
 }
@@ -88,8 +90,10 @@ void saveGatewaySettings(const GatewaySettings& value)
     setPersistentSetting(persisted, QStringLiteral("listener_enabled"), listener.enabled);
     setPersistentSetting(persisted, QStringLiteral("listener_address"), listener.address);
     setPersistentSetting(persisted, QStringLiteral("listener_port"), listener.port);
+    setPersistentSetting(persisted, QStringLiteral("listener_certificate_file"), listener.certificateFile);
+    setPersistentSetting(persisted, QStringLiteral("listener_private_key_file"), listener.privateKeyFile);
     // Remove obsolete gateway settings.
-    for (const auto* key : {"token", "listener_certificate_file", "listener_private_key_file", "listener_token",
+    for (const auto* key : {"token", "listener_token",
                             "listener_allow_commands", "listener_allowed_commands"})
         removePersistentSetting(persisted, QString::fromLatin1(key));
 }
@@ -169,7 +173,7 @@ GatewaySettingsDialog::GatewaySettingsDialog(const GatewaySettings& value,
     body->addWidget(commands);
 
     const auto& listenerConfig = value.connection.listener;
-    auto *listener = new QGroupBox(english ? QStringLiteral("Inbound HTTP / WebSocket") : QStringLiteral("入站 HTTP / WebSocket"), content);
+    auto *listener = new QGroupBox(english ? QStringLiteral("Inbound HTTPS / WSS") : QStringLiteral("入站 HTTPS / WSS"), content);
     auto *listenerForm = new QFormLayout(listener);
     listener_enabled_ = new QCheckBox(english ? QStringLiteral("Enable inbound listener") : QStringLiteral("启用入站监听"), listener);
     listener_enabled_->setObjectName(QStringLiteral("gatewayListenerEnabled"));
@@ -183,6 +187,27 @@ GatewaySettingsDialog::GatewaySettingsDialog(const GatewaySettings& value,
     listener_port_->setRange(1, 65535);
     listener_port_->setValue(listenerConfig.port);
     listenerForm->addRow(english ? QStringLiteral("Port") : QStringLiteral("端口"), listener_port_);
+    auto pemInput = [&](const QString& label, const QString& path, const QString& objectName) {
+        auto *row = new QWidget(listener);
+        auto *fields = new QHBoxLayout(row);
+        fields->setContentsMargins(0, 0, 0, 0);
+        auto *input = new QLineEdit(path, row);
+        input->setObjectName(objectName);
+        auto *browse = new QPushButton(english ? QStringLiteral("Browse…") : QStringLiteral("浏览…"), row);
+        fields->addWidget(input, 1);
+        fields->addWidget(browse);
+        listenerForm->addRow(label, row);
+        connect(browse, &QPushButton::clicked, this, [this, input, label] {
+            const auto file = QFileDialog::getOpenFileName(this, label, input->text(),
+                QStringLiteral("PEM (*.pem *.crt *.key);;All files (*)"));
+            if (!file.isEmpty()) input->setText(file);
+        });
+        return input;
+    };
+    listener_certificate_ = pemInput(english ? QStringLiteral("Certificate chain") : QStringLiteral("证书链"),
+        listenerConfig.certificateFile, QStringLiteral("gatewayListenerCertificate"));
+    listener_key_ = pemInput(english ? QStringLiteral("Private key") : QStringLiteral("私钥"),
+        listenerConfig.privateKeyFile, QStringLiteral("gatewayListenerPrivateKey"));
     auto *listenerStatus = new QLabel(service ? service->listenerStatusText() : QString(), listener);
     listenerStatus->setObjectName(QStringLiteral("gatewayListenerStatus"));
     listenerStatus->setWordWrap(true);
@@ -257,6 +282,8 @@ GatewaySettings GatewaySettingsDialog::settings() const
     listener.enabled = listener_enabled_->isChecked();
     listener.address = listener_address_->text().trimmed();
     listener.port = quint16(listener_port_->value());
+    listener.certificateFile = listener_certificate_->text().trimmed();
+    listener.privateKeyFile = listener_key_->text().trimmed();
     result.closeToTray = close_to_tray_->isChecked();
     return result;
 }
@@ -286,7 +313,7 @@ void GatewaySettingsDialog::acceptSettings()
         if (!error.isEmpty() || config.deviceId.isEmpty() || config.deviceId.size() > 128)
         {
             validation_->setText(english_
-                ? QStringLiteral("Enter a valid bind IP and a device ID of 1 to 128 characters.")
+                ? QStringLiteral("Enter a valid bind IP, PEM certificate chain, private key and a device ID of 1 to 128 characters.")
                 : (error.isEmpty() ? QStringLiteral("请输入 1 至 128 个字符的设备标识") : error));
             validation_->show();
             return;

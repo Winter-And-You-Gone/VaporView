@@ -3,6 +3,7 @@
 #include "ground/devices/GroundTelemetryService.h"
 #include "TelemetryCodec.h"
 
+#include "gateway_test_certificate.h"
 #include <QCoreApplication>
 #include <QCryptographicHash>
 #include <QDateTime>
@@ -165,7 +166,7 @@ bool hasResult(const Cloud& cloud, const QString& id, const QString& status)
 QJsonObject getOperations(quint16 port, bool includePayload, int *statusCode)
 {
     QNetworkAccessManager manager;
-    QUrl url(QStringLiteral("http://127.0.0.1:%1/api/v1/operations").arg(port));
+    QUrl url(QStringLiteral("https://127.0.0.1:%1/api/v1/operations").arg(port));
     if (includePayload) url.setQuery(QStringLiteral("payload=1"));
     QNetworkReply *reply = manager.get(QNetworkRequest(url));
     QEventLoop loop;
@@ -229,6 +230,10 @@ int main(int argc, char **argv)
     config.listener.enabled = true;
     config.listener.address = "127.0.0.1";
     config.listener.port = 0;
+    if (Test::gatewayOpenSslExecutable().isEmpty()) return 77;
+    const auto pemError = Test::prepareGatewayTestTls(temporary.path(), config.listener);
+    require(pemError.isEmpty(), qPrintable(pemError));
+    QSslConfiguration::setDefaultConfiguration(Test::gatewayTestTrust(config.listener.certificateFile));
 
     // Data is buffered while the cloud is unavailable, while local display keeps receiving.
     {

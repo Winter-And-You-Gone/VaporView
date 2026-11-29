@@ -12,11 +12,15 @@
 #include <QNetworkProxy>
 #include <QRegularExpression>
 #include <QResource>
-#include <QTcpServer>
-#include <QTcpSocket>
+#include <QSslCertificate>
+#include <QSslConfiguration>
+#include <QSslKey>
+#include <QSslServer>
+#include <QSslSocket>
 #include <QUuid>
 #include <QWebSocket>
 
+#include <algorithm>
 #include <cmath>
 #include <utility>
 
@@ -80,9 +84,9 @@ bool fromSameOrigin(const QHttpServerRequest& request)
         QStringLiteral(R"(\A(?:[A-Za-z0-9.-]+|\[[0-9A-Fa-f:.]+\])(?::[0-9]{1,5})?\z)"));
     if (!authorityPattern.match(QString::fromLatin1(hosts.first())).hasMatch()) return false;
 
-    auto origin = QUrl::fromEncoded("http://" + hosts.first(), QUrl::StrictMode);
+    auto origin = QUrl::fromEncoded("https://" + hosts.first(), QUrl::StrictMode);
     if (!origin.isValid() || origin.host().isEmpty()) return false;
-    if (origin.port() == 80) origin.setPort(-1);
+    if (origin.port() == 443) origin.setPort(-1);
     return origins.first().compare(origin.toEncoded(), Qt::CaseInsensitive) == 0;
 }
 
@@ -133,21 +137,13 @@ QJsonObject sensorFields(const TelemetryBasic& basic)
             {"verticalAccuracyM", reading(BasicHasGnssQuality, basic.vacc_m)}};
 }
 
-// Bound kernel buffering before Qt hands the transport to a WebSocket.
-class GatewayTcpServer final : public QTcpServer
+QByteArray readPem(const QString& path)
 {
-    void incomingConnection(qintptr descriptor) override
-    {
-        auto *socket = new QTcpSocket(this);
-        if (!socket->setSocketDescriptor(descriptor))
-        {
-            delete socket;
-            return;
-        }
-        socket->setSocketOption(QAbstractSocket::SendBufferSizeSocketOption, kQueuedBytes);
-        addPendingConnection(socket);
-    }
-};
+    constexpr auto maxPemBytes = 256 * 1024;
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly) || file.size() > maxPemBytes) return {};
+    return file.read(maxPemBytes);
+}
 }  // namespace
 
 bool isListenerFpgaCommand(int commandId)
@@ -163,12 +159,14 @@ bool isListenerCommand(int commandId)
 
 bool GatewayListenerConfig::operator==(const GatewayListenerConfig& other) const
 {
-    return enabled == other.enabled && address == other.address && port == other.port;
+    return enabled == other.enabled && address == other.address && port == other.port &&
+        certificateFile == other.certificateFile && privateKeyFile == other.privateKeyFile;
 }
 
 QString GatewayListenerConfig::validationError() const
 {
     if (QHostAddress(address).isNull()) return QStringLiteral("请输入有效的监听 IP 地址");
+    if (certificateFile.isEmpty() || privateKeyFile.isEmpty()) return QStringLiteral("请选择 PEM 证书链和私钥");
     return {};
 }
 
@@ -216,7 +214,7 @@ GatewayListener::GatewayListener(const GatewayListenerConfig& config, QString de
 
 GatewayListener::~GatewayListener()
 {
-    for (auto *socket : std::as_const(subscribers_))
+    for (auto *socket : subscribers_.keys())
     {
         disconnect(socket, nullptr, this, nullptr);
         socket->abort();
@@ -229,8 +227,32 @@ QString GatewayListener::start()
     if (!invalid.isEmpty()) return invalid;
     if (deviceId_.isEmpty() || deviceId_.size() > 128)
         return QStringLiteral("请输入 1 至 128 个字符的设备标识");
-    auto listener = std::make_unique<GatewayTcpServer>();
+    if (!QSslSocket::supportsSsl()) return QStringLiteral("Qt TLS 后端不可用");
+    const auto certificates = QSslCertificate::fromData(readPem(config_.certificateFile), QSsl::Pem);
+    if (certificates.isEmpty()) return QStringLiteral("无法读取 TLS 证书链");
+    const auto now = QDateTime::currentDateTimeUtc();
+    if (certificates.first().effectiveDate() > now || certificates.first().expiryDate() <= now)
+        return QStringLiteral("TLS 证书不在有效期内");
+    const auto keyData = readPem(config_.privateKeyFile);
+    auto key = QSslKey(keyData, QSsl::Rsa);
+    if (key.isNull()) key = QSslKey(keyData, QSsl::Ec);
+    if (key.isNull()) return QStringLiteral("无法读取 TLS 私钥，须使用未加密 RSA 或 EC PEM");
+
+    auto tls = QSslConfiguration::defaultConfiguration();
+    tls.setLocalCertificateChain(certificates);
+    tls.setPrivateKey(key);
+    tls.setProtocol(QSsl::TlsV1_2OrLater);
+    tls.setPeerVerifyMode(QSslSocket::VerifyNone);
+    tls.setAllowedNextProtocols({});
+    auto listener = std::make_unique<QSslServer>();
+    listener->setSslConfiguration(tls);
+    listener->setHandshakeTimeout(5000);
     listener->setProxy(QNetworkProxy::NoProxy);
+    connect(listener.get(), &QSslServer::startedEncryptionHandshake, this, [this](QSslSocket *socket) {
+        // The HTTP-to-WebSocket handoff can disconnect signals on the socket.
+        tlsConnections_.removeIf([](const auto& connection) { return connection.isNull(); });
+        tlsConnections_.append(socket);
+    });
 
     initializeGatewayWebResources();
     server_ = std::make_unique<QHttpServer>();
@@ -287,8 +309,8 @@ QString GatewayListener::start()
     });
     connect(server_.get(), &QHttpServer::newWebSocketConnection, this, &GatewayListener::acceptSubscriber);
     if (!listener->listen(QHostAddress(config_.address), config_.port))
-        return QStringLiteral("HTTP 监听失败：") + listener->errorString();
-    if (!server_->bind(listener.get())) return QStringLiteral("无法绑定 HTTP 服务");
+        return QStringLiteral("HTTPS 监听失败：") + listener->errorString();
+    if (!server_->bind(listener.get())) return QStringLiteral("无法绑定 HTTPS 服务");
     port_ = listener.release()->serverPort();
     drain();
     timer_.start();
@@ -358,7 +380,19 @@ void GatewayListener::acceptSubscriber()
     client->setParent(this);
     client->setMaxAllowedIncomingFrameSize(1024);
     client->setMaxAllowedIncomingMessageSize(1024);
-    subscribers_.insert(client);
+    const auto transport = std::find_if(tlsConnections_.cbegin(), tlsConnections_.cend(), [client](const auto& tls) {
+        return tls && tls->peerPort() == client->peerPort() && tls->peerAddress() == client->peerAddress() &&
+            tls->localAddress() == client->localAddress();
+    });
+    if (transport == tlsConnections_.cend())
+    {
+        client->abort();
+        client->deleteLater();
+        return;
+    }
+    // Keep kernel buffering comparable to the application budget when a subscriber stops reading.
+    (*transport)->setSocketOption(QAbstractSocket::SendBufferSizeSocketOption, kQueuedBytes);
+    subscribers_.insert(client, *transport);
     connect(client, &QWebSocket::disconnected, this, [this, client] {
         subscribers_.remove(client);
         client->deleteLater();
@@ -392,12 +426,15 @@ void GatewayListener::publish(QJsonObject& message)
     message.insert("ingressDropped", QString::number(dropped_));
     if (subscribers_.isEmpty()) return;
     const auto encoded = QString::fromUtf8(QJsonDocument(message).toJson(QJsonDocument::Compact));
-    for (auto *socket : subscribers_.values()) send(socket, encoded);
+    for (auto *socket : subscribers_.keys()) send(socket, encoded);
 }
 
 void GatewayListener::send(QWebSocket *socket, const QString& message)
 {
-    if (socket->bytesToWrite() + 4 * message.size() + 32 > kQueuedBytes)
+    const auto transport = subscribers_.value(socket);
+    // QWebSocket::bytesToWrite() counts plaintext only for a TLS socket.
+    if (transport && socket->bytesToWrite() + transport->encryptedBytesToWrite() +
+        4 * message.size() + 32 > kQueuedBytes)
     {
         ++slowSubscribersDisconnected_;
         socket->abort();

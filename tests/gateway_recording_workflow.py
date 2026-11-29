@@ -9,11 +9,11 @@ import sys
 import time
 
 
-def verify(origin, session_root):
+def verify(origin, certificate, session_root):
     client = Path(__file__).resolve().parents[1] / 'tools' / 'gateway_client.py'
 
     def call(*args):
-        proc = subprocess.run([sys.executable, client, origin, *args],
+        proc = subprocess.run([sys.executable, client, origin, "--ca", certificate, *args],
                               capture_output=True, text=True, timeout=45)
         if proc.returncode:
             raise RuntimeError(f'{args}: {proc.stderr} {proc.stdout}')

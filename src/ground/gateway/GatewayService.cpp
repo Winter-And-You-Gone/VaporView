@@ -224,8 +224,8 @@ public:
             else
             {
                 port = listener_->port();
-                text = QStringLiteral("HTTP / WS 正在监听 %1").arg(QUrl(
-                    QStringLiteral("http://") + (config.address.contains(':')
+                text = QStringLiteral("HTTPS / WSS 正在监听 %1").arg(QUrl(
+                    QStringLiteral("https://") + (config.address.contains(':')
                         ? QStringLiteral("[") + config.address + QStringLiteral("]") : config.address) +
                     QStringLiteral(":") + QString::number(port)).toDisplayString());
             }

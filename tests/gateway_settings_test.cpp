@@ -48,7 +48,7 @@ void testPermissionsAndPersistence()
             "Cloud forwarding, cloud commands and tray background mode are opt-in");
     require(defaults.connection.allowedCommands == QSet<quint16>{static_cast<quint16>(VaporView::CommandId::RequestStatus)},
             "default command permission is status only");
-    require(defaults.connection.listener.enabled && defaults.connection.listener.address == QStringLiteral("0.0.0.0") &&
+    require(!defaults.connection.listener.enabled && defaults.connection.listener.address == QStringLiteral("0.0.0.0") &&
             defaults.connection.listener.port == 8443, "ground listener defaults to all IPv4 interfaces on port 8443");
     GatewaySettings saved = defaults;
     saved.connection.deviceId = QUuid::createUuid().toString(QUuid::WithoutBraces);
@@ -104,22 +104,25 @@ void testPermissionsAndPersistence()
 
 void testLanListenerSettings()
 {
-    auto stored = VaporView::applicationConfigSettings();
-    stored.setValue(QStringLiteral("Gateway/listener_certificate_file"), QStringLiteral("missing.pem"));
     auto saved = loadGatewaySettings();
     saved.connection.enabled = false;
     GatewaySettingsDialog dialog(saved, nullptr, true);
     auto *enabled = field<QCheckBox>(dialog, "gatewayListenerEnabled");
-    require(enabled->isChecked(), "LAN listener is selected by default");
+    require(!enabled->isChecked(), "HTTPS listener is opt-in");
+    enabled->setChecked(true);
+    field<QDialogButtonBox>(dialog, "gatewayDialogButtons")->button(QDialogButtonBox::Save)->click();
+    require(dialog.result() != QDialog::Accepted, "listener requires TLS configuration");
+    field<QLineEdit>(dialog, "gatewayListenerCertificate")->setText(QStringLiteral("certificate.pem"));
+    field<QLineEdit>(dialog, "gatewayListenerPrivateKey")->setText(QStringLiteral("private-key.pem"));
     field<QLineEdit>(dialog, "gatewayListenerAddress")->setText(QStringLiteral("192.0.2.10"));
     field<QSpinBox>(dialog, "gatewayListenerPort")->setValue(8844);
     field<QDialogButtonBox>(dialog, "gatewayDialogButtons")->button(QDialogButtonBox::Save)->click();
-    require(dialog.result() == QDialog::Accepted, "LAN listener accepts just address and port");
+    require(dialog.result() == QDialog::Accepted, "HTTPS listener accepts TLS paths and bind endpoint");
     saveGatewaySettings(dialog.settings());
     const auto listener = loadGatewaySettings().connection.listener;
     require(listener.enabled && listener.address == QStringLiteral("192.0.2.10") && listener.port == 8844,
             "LAN listener settings survive reopening");
-    require(!stored.contains(QStringLiteral("Gateway/listener_certificate_file")), "obsolete listener setting removed");
+    require(listener.certificateFile == "certificate.pem" && listener.privateKeyFile == "private-key.pem", "TLS paths persist");
     enabled->setChecked(false);
     saveGatewaySettings(dialog.settings());
     require(!loadGatewaySettings().connection.listener.enabled, "explicitly disabling the listener survives restart");
