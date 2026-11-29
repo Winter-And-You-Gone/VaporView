@@ -26,8 +26,8 @@ Session 同步仅针对已经落到地面端且结束写入的 Session（v1 `ses
    ```
 
 2. 在地面端关闭“界面测试模式”，打开天地链路。关闭开发者选项时，地面端默认进入远程模式，读回天空端配置前按 FPGA 显示。连接后采用 SkyCore 上报的连接方式。本例的 `--fpga-simulate-data` 让 SkyCore 启动时选择 FPGA 中转。若天空端当前为“直连”，在地面端的“开发者 → 开发者选项”显示标题栏模式开关，切换到“FPGA”，点击标题栏的“连接”。在“水汽定标”页确认“当前定标”显示与该模拟 FPGA 匹配的 `.vcal`，同时显示“设备在线”，再从网页启动记录。
-3. 按下节准备证书。在地面端“数据 → Gateway 网关”选择证书链 PEM、对应私钥 PEM，填写地面网卡 IP 和端口，勾选入站监听并保存。新安装默认关闭监听。原明文部署升级后也需要证书才能监听。建议只绑定测试网卡并通过防火墙允许授权的测试机。
-4. 在独立测试机上打开 `https://192.168.1.20:8443/`，将地址和端口替换成实际值。使用 DNS 时按证书中的名称访问。同机使用 `127.0.0.1` 需要证书也包含此 IP。浏览器应直接显示受信任的页面。
+3. 在地面端“数据 → Gateway 网关”填写地面网卡 IP 和端口，勾选“启用入站监听”并保存。证书链和私钥两栏留空时，软件首次启用会为这台地面机自动签发十年期证书。新安装默认关闭监听。建议只绑定测试网卡并通过防火墙允许授权的测试机。
+4. 重新打开网关设置，点击“导出公钥证书…”。在独立测试机上按下节信任该证书后，打开 `https://192.168.1.20:8443/`，将地址和端口换成实际值，确认浏览器正常显示页面且 WSS 已连接。
 5. 首页左上角的“设备连接”显示地面端首页的设备与可用操作。点击对应行的连接或断开，等待地面端确认，再看该行状态。录制期间设备按钮锁定。首页打开后自动订阅。环境测量卡显示 HC2A 温湿度、PTB210 气压、SDFM300 测距和 SHT45/BMP390 机内读数。EPSILON 卡显示经纬高、地心地固坐标、卫星数及水平和垂直精度。缺少有效读数时显示 `—`。下方的“实时波形”按通道画出 FPGA 的 ADC 和 DLIA 预览点；使用 TCP 数据源时可以选择对应通道。没有收到预览帧时显示“等待预览帧”。
 6. 首页第一行依次为设备连接、环境测量与 EPSILON 三维定位，手机窄屏按同一顺序纵向排列。设备名旁用颜色与文字显示状态：绿色已连接、灰紫色未连接、蓝色正在切换连接、橙色数据异常、红色故障、灰色未启用或未知。首页下方的“实时峰值趋势”可选择 **816 nm（0x31）** 或 **1368 nm（0x30）**。最新峰值、采样时间（UTC）和质量位随实收样本更新。横轴为以最新样本为终点的 60 秒，纵轴为原生峰值（`native`）。带质量标记的峰值与无效样本单独标出。需要逐条对账时展开“实时明细”，可查看最近 50 条事件。手动断开 WSS 后点“重新连接 WSS”可恢复订阅。
 7. 点“启动／恢复记录”，等待“SkyCore 已应答”并核对上方“记录中”和 Session 名。采集数条测量后点“停止记录”，确认状态回到“停止”。要验证设备控制，可在停止录制后点“断开 FPGA”，观察设备表变为“未连接”，再点“连接 FPGA”，核对状态恢复且采样时间继续更新。命令 ID、最终回执序号和实际状态可一同填入 B.17。
@@ -36,29 +36,11 @@ Session 同步仅针对已经落到地面端且结束写入的 Session（v1 `ses
 
 ### 现场证书的签发与信任
 
-优先由甲方内部 CA 签发服务器证书。申请时写入实际访问地址的 SAN，例如 `IP:192.168.1.20` 或 `DNS:ground.example.test`，用途为 `serverAuth`。地面端“证书链”选择 PEM 文件，顺序为服务器证书、各级中间证书。私钥字段选择对应的未加密 RSA 或 EC PEM，仅授予地面程序运行账号和管理员读取权限。验收机由甲方按现有策略分发 CA 信任。
+每个地面运行账号首次启用时生成独立的 RSA 3072 位自签名服务器证书。HTTPS 和 WSS 共用这张证书，重启后继续使用。证书包含签发时的本机主机名、`localhost`、回环地址以及地面机当时的网卡 IP。Windows 通过系统自带的 Windows PowerShell 和 .NET 签发，使用当前账号的 DPAPI 保护私钥。Linux 首次签发使用系统的 `openssl` 命令。
 
-离线现场也可自建专用 CA。以下是 PowerShell 和 OpenSSL 3 的示例，所有操作在仓库外进行。先把示例地址换成实际访问地址。
+将地面机导出的 `gateway.crt` 通过可信渠道交给验收机。使用 Windows Edge 的验收机可在当前用户下运行 `certutil -user -addstore Root gateway.crt`，然后重新打开网页。使用独立信任库的客户端，在其 TLS 设置中信任同一张公钥证书。需要核对公钥证书文件时，可在两端运行 `certutil -hashfile gateway.crt SHA256` 比较结果。每台验收机对同一张证书只需配置一次。配套 Python 客户端可直接传 `--ca gateway.crt`。若使用 Qt 6.10.1 Schannel 编写客户端，仅向 `QSslConfiguration` 添加此自签服务器证书仍可能收到 `SelfSignedCertificate`。这类客户端可固定验证这张证书，或使用网关的自定义证书链。
 
-1. 在地面机生成私钥和签名请求，只把 `gateway.csr` 交给签发方。
-
-   ```powershell
-   openssl req -new -newkey rsa:3072 -noenc -keyout gateway-key.pem -out gateway.csr -subj "/CN=ground.example.test" -addext "subjectAltName=IP:192.168.1.20,DNS:ground.example.test"
-   ```
-
-2. 在签发机上首次建 CA 时运行首行，按提示为 CA 私钥设置口令并离线保存。使用已有现场 CA 时直接签发。签发方确认 SAN 后为该地面机签发服务器证书。
-
-   ```powershell
-   openssl req -x509 -newkey rsa:3072 -sha256 -days 1825 -keyout site-ca-key.pem -out site-ca.pem -subj "/CN=VaporView Site CA" -addext "basicConstraints=critical,CA:TRUE,pathlen:0" -addext "keyUsage=critical,keyCertSign,cRLSign"
-   @("basicConstraints=critical,CA:FALSE", "keyUsage=critical,digitalSignature,keyEncipherment", "extendedKeyUsage=serverAuth", "subjectAltName=IP:192.168.1.20,DNS:ground.example.test") | Set-Content -Encoding ascii gateway.ext
-   openssl x509 -req -in gateway.csr -CA site-ca.pem -CAkey site-ca-key.pem -CAcreateserial -out gateway.pem -days 365 -sha256 -extfile gateway.ext
-   openssl verify -CAfile site-ca.pem -purpose sslserver -verify_ip 192.168.1.20 gateway.pem
-   openssl x509 -in site-ca.pem -noout -fingerprint -sha256
-   ```
-
-3. 地面机配置 `gateway.pem` 和本机的 `gateway-key.pem`。独立验收机通过可信渠道核对根证书 SHA-256 指纹，经甲方同意，将 `site-ca.pem` 导入测试账号的“受信任的根证书颁发机构”（例如 `certutil -user -addstore Root site-ca.pem`）。用遵循该信任库的浏览器重新打开网关，确认页面无证书警告、状态可查询、WSS 已连接，并核对一项控制指令的最终回执及设备状态。
-
-证书到期或现场地址变化时，按实际 SAN 重新签发并替换服务器证书。关闭并重新启用入站监听可重新加载同路径的 PEM。若浏览器报告证书错误，核对访问地址、证书链和两端时间。TLS 提供传输加密和服务器身份验证，现有入站控制仍依赖可信局域网的访问范围。
+若现场 IP 变化，可使用证书已包含的主机名访问。需要重新签发时，先停用监听，再将当前用户应用数据目录的 `gateway/tls` 整个目录移至备份位置，重新启用后导出并信任新证书。证书有效期届满时同样处理。若甲方已有服务器证书，可同时填写证书链 PEM 和对应的未加密 RSA 或 EC 私钥 PEM。现有入站控制依赖可信局域网的访问范围。
 
 ## 地面端入站 v1 接口
 
@@ -139,7 +121,7 @@ Session 同步仅针对已经落到地面端且结束写入的 Session（v1 `ses
 
 在测试机上将地址替换成地面机的实际监听地址。HTTPS 查询和命令使用 Python 标准库，WebSocket 订阅需安装 `websocket-client`。`stream --count` 控制接收的消息条数，包含初始状态快照，省略时为 5 条。`result` 的位置参数取命令输出的 ID。[Python 客户端](../tools/gateway_client.py)
 
-客户端默认验证系统信任链。自建 CA 也可在操作名前传入 `--ca site-ca.pem`，例如 `python tools/gateway_client.py $ground --ca site-ca.pem status`。
+客户端默认验证系统信任链。要直接信任地面端导出的证书，运行 `python tools/gateway_client.py $ground --ca gateway.crt status`。
 
 ```powershell
 $ground = "https://192.168.1.20:8443"

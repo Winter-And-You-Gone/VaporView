@@ -1,4 +1,5 @@
 #include "ground/gateway/GatewayListener.h"
+#include "ground/gateway/GatewayIdentity.h"
 #include "FpgaTelemetry.h"
 #include "TelemetryCodec.h"
 
@@ -166,7 +167,7 @@ bool GatewayListenerConfig::operator==(const GatewayListenerConfig& other) const
 QString GatewayListenerConfig::validationError() const
 {
     if (QHostAddress(address).isNull()) return QStringLiteral("请输入有效的监听 IP 地址");
-    if (certificateFile.isEmpty() || privateKeyFile.isEmpty()) return QStringLiteral("请选择 PEM 证书链和私钥");
+    if (certificateFile.isEmpty() != privateKeyFile.isEmpty()) return QStringLiteral("自定义证书需要同时选择证书链和私钥，两项留空可自动签发");
     return {};
 }
 
@@ -228,15 +229,27 @@ QString GatewayListener::start()
     if (deviceId_.isEmpty() || deviceId_.size() > 128)
         return QStringLiteral("请输入 1 至 128 个字符的设备标识");
     if (!QSslSocket::supportsSsl()) return QStringLiteral("Qt TLS 后端不可用");
-    const auto certificates = QSslCertificate::fromData(readPem(config_.certificateFile), QSsl::Pem);
-    if (certificates.isEmpty()) return QStringLiteral("无法读取 TLS 证书链");
+    QList<QSslCertificate> certificates;
+    QSslKey key;
+    if (config_.certificateFile.isEmpty())
+    {
+        QSslCertificate cert;
+        const auto error = loadGatewayIdentity(gatewayCertificateDirectory(), config_.address, cert, key);
+        if (!error.isEmpty()) return error;
+        certificates.append(cert);
+    }
+    else
+    {
+        certificates = QSslCertificate::fromData(readPem(config_.certificateFile), QSsl::Pem);
+        if (certificates.isEmpty()) return QStringLiteral("无法读取 TLS 证书链");
+        const auto keyData = readPem(config_.privateKeyFile);
+        key = QSslKey(keyData, QSsl::Rsa);
+        if (key.isNull()) key = QSslKey(keyData, QSsl::Ec);
+        if (key.isNull()) return QStringLiteral("无法读取 TLS 私钥，须使用未加密 RSA 或 EC PEM");
+    }
     const auto now = QDateTime::currentDateTimeUtc();
     if (certificates.first().effectiveDate() > now || certificates.first().expiryDate() <= now)
         return QStringLiteral("TLS 证书不在有效期内");
-    const auto keyData = readPem(config_.privateKeyFile);
-    auto key = QSslKey(keyData, QSsl::Rsa);
-    if (key.isNull()) key = QSslKey(keyData, QSsl::Ec);
-    if (key.isNull()) return QStringLiteral("无法读取 TLS 私钥，须使用未加密 RSA 或 EC PEM");
 
     auto tls = QSslConfiguration::defaultConfiguration();
     tls.setLocalCertificateChain(certificates);

@@ -45,7 +45,7 @@ Windows 安装包默认安装到 `C:\VaporView`，也支持选择带空格或中
 
 ### VaporViewSkyCore + VaporViewSkyTui
 
-地面 GUI 内置 Gateway 支持两种连接方式。在“数据 → Gateway 网关”配置 PEM 证书链和私钥并启用监听后，浏览器及独立测试机可通过 HTTPS 查询状态和测量、控制录制及设备，通过 WSS 订阅实时数据。访问地址为 `https://<证书中的地面机域名或 IP>:8443/`。数据首页左上角可逐设备连接和断开，同一网页的“网关调试”显示实际出站请求、缓存及 Session 同步进度。出站转发复用现有 SkyCore 数据流，支持有界离线缓存、受限远程命令和地面 Session 同步。[GUI Gateway 操作与协议](docs/gui_gateway.md)
+地面 GUI 内置 Gateway 支持两种连接方式。在“数据 → Gateway 网关”启用监听后，地面端默认自动签发并复用十年期自签证书。验收机信任导出的公钥证书后，浏览器及独立测试机可通过 HTTPS 查询状态和测量、控制录制及设备，通过 WSS 订阅实时数据。访问地址为 `https://<证书中的地面机域名或 IP>:8443/`。数据首页左上角可逐设备连接和断开，同一网页的“网关调试”显示实际出站请求、缓存及 Session 同步进度。出站转发复用现有 SkyCore 数据流，支持有界离线缓存、受限远程命令和地面 Session 同步。[GUI Gateway 操作与协议](docs/gui_gateway.md)
 
 天空端推荐拆成两个进程运行：
 

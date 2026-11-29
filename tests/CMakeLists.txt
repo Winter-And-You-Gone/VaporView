@@ -1785,6 +1785,14 @@ target_link_libraries(gateway_service_test PRIVATE vaporview_ground_gateway Qt6:
 vaporview_add_test(NAME gateway_service_test COMMAND gateway_service_test)
 set_tests_properties(gateway_service_test PROPERTIES LABELS "integration;gateway;tcp" TIMEOUT 90 SKIP_RETURN_CODE 77)
 
+if(Python3_Interpreter_FOUND)
+    add_executable(gateway_identity_test gateway_identity_test.cpp)
+    target_link_libraries(gateway_identity_test PRIVATE vaporview_ground_gateway)
+    vaporview_add_test(NAME gateway_identity_test COMMAND gateway_identity_test
+        "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/gateway_identity_client.py")
+    set_tests_properties(gateway_identity_test PROPERTIES LABELS "integration;gateway;tcp" TIMEOUT 90)
+endif()
+
 add_executable(gateway_listener_test gateway_listener_test.cpp)
 target_link_libraries(gateway_listener_test PRIVATE vaporview_ground_gateway Qt6::WebSockets Qt6::Network)
 vaporview_add_test(NAME gateway_listener_test COMMAND gateway_listener_test)
