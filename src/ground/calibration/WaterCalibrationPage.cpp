@@ -311,8 +311,8 @@ WaterCalibrationPage::WaterCalibrationPage(QWidget *parent,const QString& root,s
     s.taskWave->setObjectName("calibrationTaskWave");
     s.taskWave->addItem(WaterCalibrationUnits::opticalChannel(1), 816);
     s.taskWave->addItem(WaterCalibrationUnits::opticalChannel(0), 1368);
-    pathRow->addWidget(new QLabel(QStringLiteral("新任务波长")));pathRow->addWidget(s.taskWave);
-    pathRow->addWidget(new QLabel(QStringLiteral("新任务气室有效光程（m）")));pathRow->addWidget(s.cellPath);pathRow->addStretch();
+    pathRow->addWidget(new QLabel(QStringLiteral("波长")));pathRow->addWidget(s.taskWave);
+    pathRow->addWidget(new QLabel(QStringLiteral("气室有效光程")));pathRow->addWidget(s.cellPath);pathRow->addStretch();
     button(QStringLiteral("创建新任务"),"calibrationCreateTask",createRow,[this]{
         auto& s=*state_;s.service->createProject(s.name->text(),WaterCalibrationUnits::integratedColumn,s.taskWave->currentData().toInt(),s.cellPath->value());});
     a->addLayout(createRow);a->addLayout(pathRow);
@@ -746,7 +746,7 @@ void WaterCalibrationPage::loadConcentrationResults(const QString& filename)
         }
         state_->details->setPlainText(preview.join('\n'));
         state_->status->setText(QStringLiteral("已读取独立历史快照；当前定标选择不会覆盖历史结果。 ")+result.warning);});
-    watcher->setFuture(QtConcurrent::run([filename]{HistoryResult r;r.recorded=readRecordedConcentrations(filename, 200);r.isRecorded=r.recorded.success || filename.endsWith(".jsonl",Qt::CaseInsensitive) || QFileInfo(filename).fileName()=="calibration_snapshot.json";
+    watcher->setFuture(QtConcurrent::run([filename]{HistoryResult r;r.recorded=readRecordedConcentrations(filename, 200);r.isRecorded=!r.recorded.legacySnapshot;
         if(!r.isRecorded){Library l;QString e;Store().load(l,&e);r.legacy=readResults(filename,l.fits);}return r;}));
 }
 void WaterCalibrationPage::exportConcentrationResults(const QString& filename)

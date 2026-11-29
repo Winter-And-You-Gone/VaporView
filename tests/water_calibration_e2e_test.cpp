@@ -130,6 +130,33 @@ int main(int argc,char **argv)
     check(preview.success && preview.rows.isEmpty() && preview.recordCount == 1, "bounded preview counts undisplayed rows");
     check(exportRecordedConcentrations(exportFile, preview, &error) &&
           readRecordedConcentrations(exportFile).rows == history.rows, "GUI export includes rows outside the preview");
+    // Both compact and indented v1 exports may put the snapshot after the rows.
+    const auto prettyPath = QDir(r.root.path()).filePath("pretty.json");
+    auto package = QJsonDocument::fromJson(read(exportFile)).object();
+    package.remove("sha256");
+    package["note"] = QString(65536, 'x') + QStringLiteral("括号 ]}, 引号 \" 和反斜线 \\");
+    package["sha256"] = QString::fromLatin1(VaporView::Session::runtimeCalibrationDigest(package));
+    write(prettyPath, QByteArray::fromHex("efbbbf") + QJsonDocument(package).toJson());
+    const auto imported = readRecordedConcentrations(prettyPath, 0);
+    check(imported.success && imported.recordCount == 1 && imported.rows.isEmpty(), "streamed pretty package preview");
+    check(exportRecordedConcentrations(exportFile, imported, &error) &&
+          readRecordedConcentrations(exportFile).rows == history.rows, "re-export reads past package preview");
+    const auto originalExport = read(exportFile);
+    package["sha256"] = QString(64, '0');
+    write(prettyPath, QJsonDocument(package).toJson());
+    const auto rejected = readRecordedConcentrations(prettyPath, 1);
+    check(!rejected.success && !rejected.legacySnapshot && rejected.rows.isEmpty(), "bad digest publishes no partial preview");
+    check(!exportRecordedConcentrations(exportFile, imported, &error) && read(exportFile) == originalExport,
+          "corrupt source leaves previous export intact");
+    package.remove("sha256");
+    auto changedRow = package["results"].toArray().first().toObject();
+    changedRow["initial_concentration"] = 999;
+    package["results"] = QJsonArray{changedRow};
+    package["sha256"] = QString::fromLatin1(VaporView::Session::runtimeCalibrationDigest(package));
+    write(prettyPath, QJsonDocument(package).toJson());
+    check(!readRecordedConcentrations(prettyPath, 0).success, "a valid package digest cannot mask a bad row");
+    write(prettyPath, R"({"results":[],"kind":"water_initial_concentrations","schema_version":1})");
+    check(readRecordedConcentrations(prettyPath, 0).legacySnapshot, "legacy snapshot still routed to its reader");
     auto damaged=history;auto altered=damaged.rows[0].toObject();altered["initial_concentration"]=999;damaged.rows[0]=altered;
     check(!exportRecordedConcentrations(exportFile,damaged,&error),"historical concentration tampering rejected");
     r.service->selectFile(QStringLiteral("missing.vcal"));r.service->synchronize();
