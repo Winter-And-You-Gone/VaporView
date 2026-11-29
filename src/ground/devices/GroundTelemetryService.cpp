@@ -1110,7 +1110,8 @@ void GroundTelemetryService::dispatchFrame(const TelemetryFrame& frame)
     case MsgType::FpgaSensor:
     {
         FpgaSensor::Reading reading;
-        if (FpgaRemote::parseSensor(frame.payload, reading)) emit fpgaSensorUpdated(reading);
+        quint64 sourceHostUs = 0;
+        if (FpgaRemote::parseSensor(frame.payload, reading, &sourceHostUs)) emit fpgaSensorUpdated(reading,sourceHostUs);
         break;
     }
     case MsgType::InternalEnvironment:

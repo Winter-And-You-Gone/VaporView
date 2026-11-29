@@ -26,26 +26,73 @@ struct RowValidator {
 bool RowValidator::validate(const QJsonObject& row, QString& error)
 {
     using namespace VaporView::Session;
-    HarmonicLayout l;
-    FpgaWave::NormalizedFeature f;
-    bool parsed=true;
-    const auto decimal=[&](const char *key){bool ok=false;auto v=row[QLatin1String(key)].toString().toULongLong(&ok);parsed&=ok;return v;};
-    const auto host=decimal("host_time_us"),seq=decimal("waveform_sequence");l.fpgaTick=decimal("fpga_tick");l.segment=decimal("segment_id");
-    for(const auto *key:{"fpga_channel","cycle_id","original_points","valid_points","quality_flags","peak_index"}) {
-        const auto v=row[QLatin1String(key)];const double n=v.toDouble(-2);
-        if(!v.isDouble() || !std::isfinite(n) || std::floor(n)!=n || n<(QLatin1String(key)=="peak_index"?-1:0) || n>4294967295.0)parsed=false;
+    bool parsed = true;
+    const auto decimal = [&](const char* key) {
+        bool ok = false;
+        const auto text = row[QLatin1String(key)].toString();
+        const auto value = text.toULongLong(&ok);
+        parsed &= ok && text == QString::number(value);
+        return value;
+    };
+    const auto host = decimal("host_time_us");
+    const auto sequence = decimal("waveform_sequence");
+    decimal("fpga_tick");
+    decimal("segment_id");
+    for (const auto* key : {"fpga_channel", "cycle_id", "original_points", "valid_points", "quality_flags", "peak_index"}) {
+        const auto field = row[QLatin1String(key)];
+        const auto value = field.toInteger(-2);
+        if (value < (QLatin1String(key) == "peak_index" ? -1 : 0) || value > UINT32_MAX) parsed = false;
     }
-    if(!parsed){error=QStringLiteral("Session 浓度整数字段无效");return false;}
-    l.channel=quint32(row["fpga_channel"].toInt());l.cycle=quint32(row["cycle_id"].toDouble());l.originalPoints=quint32(row["original_points"].toDouble());
-    f.validPoints=quint32(row["valid_points"].toDouble());f.quality=quint32(row["quality_flags"].toDouble());f.peakIndex=qint64(row["peak_index"].toDouble());
-    f.peak=row["peak"].isDouble()?row["peak"].toDouble():std::numeric_limits<double>::quiet_NaN();
-    const auto recordedSession=row["session_id"].toString();if(session.isEmpty())session=recordedSession;
-    if(!parsed || !host || !l.originalPoints || (l.channel!=0x30 && l.channel!=0x31) || f.validPoints>l.originalPoints || (f.quality&~quint32(31)) ||
-       recordedSession.isEmpty() || recordedSession!=session || sequences[l.channel == 0x31].contains(seq) ||
-       calculateRuntimeConcentration(runtime,session,host,seq,l,f)!=row) {
-        error=QStringLiteral("Session 浓度记录损坏、重复或与原参数/质量规则不一致");return false;
+    if (!parsed) {
+        error = QStringLiteral("Session 浓度整数字段无效");
+        return false;
     }
-    sequences[l.channel == 0x31].insert(seq);
+
+    const auto recordedSession = row["session_id"].toString();
+    if (session.isEmpty()) session = recordedSession;
+    const int channel = row["fpga_channel"].toInt();
+    const int wavelength = channel == 0x31 ? 816 : 1368;
+    const auto parameters = runtime["channels"].toObject()[QString::number(wavelength)].toObject();
+    const auto valid = row["valid"];
+    const auto concentration = row["initial_concentration"];
+    const auto peak = row["peak"];
+    const auto points = row["original_points"].toInteger();
+    const auto validPoints = row["valid_points"].toInteger();
+    const auto quality = row["quality_flags"].toInteger();
+    const auto peakIndex = row["peak_index"].toInteger();
+    if (recordedSession.isEmpty() || recordedSession != session || !host || (channel != 0x30 && channel != 0x31) ||
+        row["record_id"] != concentrationRecordId(session, channel, sequence) || sequences[channel == 0x31].contains(sequence)) {
+        error = QStringLiteral("Session 浓度记录标识无效或重复");
+        return false;
+    }
+    if (row["wavelength_nm"] != wavelength || row["vcal_file_id"] != runtime["file_id"] ||
+        row["vcal_sha256"] != runtime["file_sha256"] || row["model_parameters"] != parameters ||
+        row["unit"].toString() != parameters["unit"].toString() || row["model_version"] != 1 ||
+        row["origin"].toString() != runtime["origin"].toString()) {
+        error = QStringLiteral("Session 浓度记录与定标快照不一致");
+        return false;
+    }
+    const bool usablePeak = peak.isDouble() && validPoints > 0 && peakIndex >= 0 && peakIndex < points &&
+                            (quality & ~qint64(InvalidReference)) == 0;
+    const bool resultMatchesValidity = valid.toBool()
+        ? !parameters.isEmpty() && usablePeak && concentration.isDouble() && concentration.toDouble() >= 0
+        : concentration.isNull();
+    if (!points || validPoints > points || (quality & ~31) || (!peak.isDouble() && !peak.isNull()) ||
+        !valid.isBool() || !resultMatchesValidity || row["status"].toString().isEmpty() ||
+        row["compensated"] != false || row["compensation_status"].toString().isEmpty() ||
+        row["environment_status"].toString().isEmpty()) {
+        error = QStringLiteral("Session 浓度结果或质量字段无效");
+        return false;
+    }
+
+    // Check the recorded fields against their stored checksum without replaying the model.
+    auto payload = row;
+    const auto digest = payload.take("sha256").toString().toLatin1();
+    if (digest != runtimeCalibrationDigest(payload)) {
+        error = QStringLiteral("Session 浓度记录摘要不匹配");
+        return false;
+    }
+    sequences[channel == 0x31].insert(sequence);
     return true;
 }
 
@@ -194,6 +241,28 @@ ConcentrationScan exportSessionConcentrations(const QString& source, const QStri
     return writePackage(destination, [&](const ConcentrationVisitor& visitor) {
         return visitSessionConcentrations(source, visitor, firstUs, lastUs);
     });
+}
+
+QJsonArray readUnverifiedConcentrationPreview(const QString& filename, qsizetype limit)
+{
+    if (limit <= 0) return {};
+    const QFileInfo input(filename);
+    const bool snapshot = input.fileName() == "calibration_snapshot.json";
+    QFile file(snapshot ? input.absoluteDir().filePath("calibration_concentrations.jsonl") : filename);
+    if (!file.open(QIODevice::ReadOnly)) return {};
+    if (!snapshot && !filename.endsWith(".jsonl", Qt::CaseInsensitive))
+        return ConcentrationPackageReader(file).readPreview(limit);
+
+    QJsonArray rows;
+    while (rows.size() < limit && !file.atEnd()) {
+        const auto line = file.readLine(65537);
+        if (file.error() != QFileDevice::NoError) return {};
+        if (line.trimmed().isEmpty()) continue;
+        const auto row = QJsonDocument::fromJson(line).object();
+        if (!row.contains("record_id")) return {};
+        rows.append(row);
+    }
+    return rows;
 }
 
 RecordedConcentrations readRecordedConcentrations(const QString& filename, qsizetype previewLimit)

@@ -1,6 +1,7 @@
 #include "test_settings_sandbox.h"
 #include "IndependentCalibrationFixture.h"
 #include "SkyConfig.h"
+#include "ground/devices/GroundTelemetryService.h"
 #include "ground/devices/RemoteSkyController.h"
 #include "ground/calibration/RecordedConcentrations.h"
 #include "shared/session/CalibrationRuntime.h"
@@ -63,6 +64,24 @@ void exercise() {
     const auto base=root.filePath("simulated_sessions");const auto lock=QDir(base).filePath(".calibration-session-lock.json");
     launch();connect();
     require(waitFor([&]{return fpgaReady;},sky),"simulated FPGA handshake completes before starting a session");
+    {
+        const auto run=calibrationUuid();QJsonObject ref;quint64 host=0;
+        auto arrival=QObject::connect(controller.telemetryService(),&GroundTelemetryService::fpgaCycleFeatureUpdated,
+            [&](quint64 t,const FpgaWave::CompletedStream& stream){
+                if(stream.calibrationWave.value("run")==run){ref=stream.calibrationWave;host=t;}
+            });
+        QJsonObject capture{{"op","calibration_waves"},{"run",run},{"wavelength",816},{"enabled",true}};
+        require(controller.sendFpgaControl(capture)!=0,"remote source accepts evidence operation");
+        const auto folder=QDir(base).filePath("calibration_evidence");
+        require(waitFor([&]{return QFileInfo::exists(QDir(folder).filePath(run+".waves"));},sky),"Sky creates wave archive at source");
+        // The simulator starts full cycles when acquisition is enabled.
+        controller.sendFpgaControl({{"op","acquisition"},{"enabled",true}});
+        require(waitFor([&]{return !ref.isEmpty();},sky),"remote full-cycle feature links source archive");
+        QObject::disconnect(arrival);
+        FpgaWave::CompletedStream decoded;require(Session::CalibrationWaves::read(folder,ref,host,decoded,error),qPrintable(error));
+        require(decoded.source==0x31 && !decoded.dliaPoints.isEmpty(),"remote archive retains selected lane samples");
+        capture["enabled"]=false;controller.sendFpgaControl(capture);
+    }
     require(command(CommandId::StartRecording)!=CommandErrorCode::Ok,"Sky independently rejects missing calibration while Ground is prepared");
     require(ground.service->view().locked&&!QFile::exists(lock),"one-end preparation remains explicit and never creates a Sky Session");
     const auto startResult = command(CommandId::StartRecording,remote);

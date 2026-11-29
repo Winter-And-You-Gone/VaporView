@@ -23,6 +23,9 @@ struct RecordedConcentrations
     QByteArray packageDigest;
     bool legacySnapshot = false;
 };
+// Prefix for display only. The source and its digest have not been verified.
+QJsonArray readUnverifiedConcentrationPreview(const QString& filename, qsizetype limit);
+
 // Reads only the parameters embedded in the historical Session/export. Never
 // consults the current selection or the source .vcal file.
 RecordedConcentrations readRecordedConcentrations(const QString& filename, qsizetype previewLimit = -1);

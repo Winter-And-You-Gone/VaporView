@@ -1,5 +1,6 @@
 """Generate the offline gateway identity once per checkout and stage it for deployment."""
 from datetime import datetime, timezone
+from ipaddress import IPv4Network
 from pathlib import Path
 import os
 import shutil
@@ -7,6 +8,13 @@ import ssl
 import subprocess
 import sys
 import tempfile
+
+
+LAN_NETWORKS = (
+    "192.168.0.0/24", "192.168.1.0/24", "192.168.2.0/24", "192.168.10.0/24",
+    "192.168.31.0/24", "192.168.50.0/24", "192.168.100.0/24", "192.168.137.0/24",
+    "10.0.0.0/24", "10.10.0.0/24", "172.16.0.0/24", "172.20.0.0/24",
+)
 
 
 def issue(directory):
@@ -22,7 +30,7 @@ def issue(directory):
         end = today.replace(year=today.year + 10)
     except ValueError:  # February 29
         end = today.replace(year=today.year + 10, day=28)
-    config = b"""[req]
+    config = """[req]
 distinguished_name=dn
 x509_extensions=server
 [dn]
@@ -30,14 +38,21 @@ x509_extensions=server
 basicConstraints=critical,CA:FALSE
 keyUsage=critical,digitalSignature,keyEncipherment
 extendedKeyUsage=serverAuth
-subjectAltName=DNS:localhost,DNS:vaporview-ground,IP:127.0.0.1,IP:::1,IP:192.168.1.5,IP:192.168.1.20
+subjectAltName=@names
+[names]
+DNS.1=localhost
+DNS.2=vaporview-ground
+IP.1=127.0.0.1
+IP.2=::1
 """
+    hosts = (ip for network in LAN_NETWORKS for ip in IPv4Network(network).hosts())
+    config += "".join(f"IP.{index}={ip}\n" for index, ip in enumerate(hosts, start=3))
     with tempfile.TemporaryDirectory(prefix=".gateway-tls-", dir=directory.parent) as temp:
         pair = Path(temp) / "pair"
         pair.mkdir()
         subprocess.run([openssl, "req", "-x509", "-newkey", "rsa:3072", "-sha256", "-nodes", "-config", "-",
                         "-subj", "/CN=VaporView Offline Gateway", "-days", str((end - today).days),
-                        "-keyout", "gateway.key", "-out", "gateway.crt"], cwd=pair, input=config, check=True)
+                        "-keyout", "gateway.key", "-out", "gateway.crt"], cwd=pair, input=config.encode("ascii"), check=True)
         try:
             pair.rename(directory)
         except OSError:
@@ -45,7 +60,10 @@ subjectAltName=DNS:localhost,DNS:vaporview-ground,IP:127.0.0.1,IP:::1,IP:192.168
                 raise
 
 
-def stage(source, output):
+def stage(cache, output):
+    cache.mkdir(parents=True, exist_ok=True)
+    # Keep earlier release identities intact when the bundled SAN profile changes.
+    source = cache / "lan-v1"
     if not source.exists():
         issue(source)
     # A partial or mismatched pair is a release error. Keep the existing identity intact.

@@ -178,6 +178,31 @@ int main(int argc,char **argv)
         check(std::abs(app.primaryScreen()->devicePixelRatio()-app.arguments().value(2).toDouble())<0.01,"Qt renders at the requested process DPI scale");
     }
     Rig r;WaterCalibrationPage page(nullptr,r.root.path(),r.service);page.resize(1280,1000);page.show();
+    {
+        const auto path = r.root.filePath("truncated-concentrations.json");
+        const auto target = r.root.filePath("unverified-export.json");
+        const QByteArray row = R"({"record_id":"fixture","wavelength_nm":816,"valid":true,"initial_concentration":42,"unit":"ppmv"},)";
+        write(path, QByteArray(R"({"kind":"recorded_water_concentrations","results":[)") + row.repeated(200) + "broken");
+        auto *details = control<QPlainTextEdit>(page, "calibrationDetails");
+        auto *save = control<QPushButton>(page, "calibrationExportHistory");
+        bool sawPreview = false;
+        const auto connection = QObject::connect(details, &QPlainTextEdit::textChanged, &page, [&] {
+            if (!details->toPlainText().contains(QStringLiteral("正在校验完整文件"))) return;
+            sawPreview = details->toPlainText().count("42 ppmv") == 200 && !save->isEnabled();
+            page.exportConcentrationResults(target);
+        });
+        page.loadConcentrationResults(path);
+        QElapsedTimer timer;
+        timer.start();
+        while (!details->toPlainText().startsWith(QStringLiteral("读取失败")) && timer.elapsed() < 5000) {
+            QApplication::processEvents();
+            QThread::msleep(1);
+        }
+        QObject::disconnect(connection);
+        check(sawPreview && details->toPlainText().startsWith(QStringLiteral("读取失败")) &&
+              !details->toPlainText().contains("42 ppmv") && !save->isEnabled() && !QFileInfo::exists(target),
+              "early preview is marked provisional, cannot be exported and is withdrawn on a bad tail");
+    }
     auto *title=control<QLabel>(page,"sectionTitleLabel");
     check(dynamic_cast<VaporView::VisualTextLabel*>(title)&&
           !title->textInteractionFlags().testFlag(Qt::TextSelectableByMouse)&&
