@@ -1,4 +1,5 @@
 #include "ground/wave/WaterProfileAccumulator.h"
+#include "shared/WaterCalibrationUnits.h"
 #include "ground/widgets/DeviceActionButton.h"
 #include "ground/calibration/CalibrationService.h"
 #include "ground/main/GroundMainWindowImplementation.h"
@@ -680,10 +681,12 @@ void MainWindow::setupMenuBar()
         }
         const auto *profile = state_->water_profile_.get();
         if (!profile) return result;
-        for (int ch = 0; ch < 2; ++ch) {
+        Q_UNUSED(columnResM);
+        {
+            constexpr int ch = 0;
             auto& dest = result.channels[ch];
             dest.revision = profile->revision();
-            dest.resolutionM = ch == 0 ? inSituResM : columnResM;
+            dest.resolutionM = inSituResM;
             dest.totalSamples = profile->rawSampleCount(ch);
             if (const auto latest = profile->latest(ch)) {
                 dest.hasLatest = true;
@@ -6385,36 +6388,42 @@ void MainWindow::setupDataPanels()
         const auto view = state_->calibration_service_->view();
         auto *panel = state_->tcp_wave_panel_;
         panel->setWaterCalibrationFiles(view.files, view.selected.filename);
-        panel->setWaterCalibration(view.selected.sha256, QFileInfo(view.selected.filename).fileName(),
-                                   view.selected.valid ? view.selected.project.unit : QString(),
+        panel->setWaterCalibration(view.selectionKey(), view.selectionNames(),
+                                   view.selected.valid ? VaporView::WaterCalibrationUnits::integratedColumn : QString(),
                                    view.acquiring || view.locked || (isRemoteSkyMode() && state_->remote_recording_state_ != 0),
                                    view.error ? view.message : view.identityWarning,
-                                   view.selected.valid ? view.selected.project.outputUnit(1368) : QString());
+                                   view.selected.valid ? VaporView::WaterCalibrationUnits::integratedColumn : QString());
+        if (isRemoteSkyMode() && view.connected && view.selected.valid && state_->remote_sky_controller_->isOpen() &&
+            state_->sent_preview_calibration_ != view.selectionKey()) {
+            const auto payload = QJsonDocument(state_->calibration_service_->previewRuntime()).toJson(QJsonDocument::Compact);
+            if (state_->remote_sky_controller_->sendCommand(VaporView::CommandId::SetWaterCalibration, payload))
+                state_->sent_preview_calibration_ = view.selectionKey();
+        }
+        if (state_->flight_calibration_key_!=view.selectionKey()) {
+            clearFlightMeasurements();
+            state_->flight_calibration_key_=view.selectionKey();
+        }
         if (!view.connected || state_->session_replay_) {
             panel->clearWaterSamples();
             return;
         }
-        const auto nowSteady = std::chrono::steady_clock::now();
-        const auto &lidar = state_->current_lidar_;
-        constexpr qint64 maxPairAgeMs = 1000;
-        for (auto it = view.live.cbegin(); it != view.live.cend(); ++it) {
-            const auto &reading = it.value();
-            const auto &feature = reading.input.feature;
-            const qint64 timeMs = qint64(feature.hostTimeUs / 1000);
-            double height = std::numeric_limits<double>::quiet_NaN();
-            if (lidar.valid && lidar.timestamp != std::chrono::steady_clock::time_point{} &&
-                std::isfinite(lidar.distance_m) && lidar.distance_m >= 0) {
-                const auto lidarAge = std::chrono::duration_cast<std::chrono::milliseconds>(nowSteady - lidar.timestamp).count();
-                const auto ageIt = view.liveAgeMs.constFind(it.key());
-                const qint64 concentrationAge = ageIt == view.liveAgeMs.cend() ? -1 : ageIt.value();
-                if (lidarAge >= 0 && lidarAge <= maxPairAgeMs && concentrationAge >= 0 &&
-                    concentrationAge <= maxPairAgeMs)
-                    height = lidar.distance_m;
-            }
-            panel->appendWaterSample(int(feature.channel) - 0x30, feature.id, timeMs,
-                reading.valid ? reading.value : std::numeric_limits<double>::quiet_NaN(), height);
-        }
+
     };
+    connect(state_->calibration_service_.get(), &CalibrationService::waterSample, this,
+        [this](int wavelength,const QString& key,const QString& id,quint64 time,double value) {
+            if (state_->session_replay_ || !time || key!=state_->flight_calibration_key_) return;
+            const bool local=wavelength==1368;
+            auto& history=state_->flight_measurements_;
+            history.fields[local ? FlightMeasurements::InSitu : FlightMeasurements::Column].add(time,value);
+            const auto height=local ? history.altitude(time) : qQNaN();
+            state_->tcp_wave_panel_->appendWaterSample(local ? 0 : 1,id,qint64(time/1000),value,height);
+            if(local && std::isfinite(value) && !std::isfinite(height)) {
+                auto& pending=state_->pending_profile_;
+                pending.insert(time,{id,value});
+                while(pending.size()>4096 || pending.lastKey()-pending.firstKey()>15*FlightMeasurements::toleranceUs)
+                    pending.erase(pending.begin());
+            }
+        },Qt::QueuedConnection);
     connect(state_->calibration_service_.get(), &CalibrationService::changed, this, refreshWaterMeasurement, Qt::QueuedConnection);
     refreshWaterMeasurement();
     connect(state_->tcp_wave_panel_, &TcpWavePanel::waterCalibrationFileSelected, this,

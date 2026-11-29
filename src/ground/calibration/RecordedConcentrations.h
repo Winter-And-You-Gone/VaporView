@@ -49,6 +49,6 @@ bool attachRecordedConcentrationsToSamples(
     std::vector<VaporView::Geo::TrajectoryRenderSample>& samples,
     QString& waterUnit,
     QString& warning,
-    quint64 maxDeltaUs = 2'000'000ULL,
+    quint64 maxDeltaUs = 1'000'000ULL,
     std::uint32_t calibrationEpoch = 1, QString *inSituUnit = nullptr);
 }

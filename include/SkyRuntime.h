@@ -184,6 +184,7 @@ private:
     QElapsedTimer calibration_lease_;
     QString calibration_run_;
     int calibration_channel_ = 0;
+    QJsonObject preview_calibration_; // Protected by fpga_feature_mutex_.
     std::deque<QByteArray> fpga_features_;
     QString fpga_feature_stream_;
     quint64 fpga_feature_sequence_ = 0;

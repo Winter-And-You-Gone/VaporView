@@ -371,9 +371,6 @@ public:
         };
         const bool english = qApp->property("vaporViewEnglish").toBool();
         QString measurements;
-        if (std::isfinite(heat.columnWaterConcentration) || std::isfinite(heat.inSituWaterConcentration)
-            || std::isfinite(heat.temperatureC) || std::isfinite(heat.humidityRh)
-            || std::isfinite(heat.pressureHpa) || std::isfinite(heat.lidarDistanceM))
         {
             measurements = row(english ? QStringLiteral("Column · CH1 · 816 nm remote") : QStringLiteral("水汽柱浓度 · CH1 · 816 nm 遥测"),
                                measurement(heat.columnWaterConcentration, waterUnit))
@@ -383,7 +380,17 @@ public:
                       QStringLiteral("%1 / %2 / %3").arg(measurement(heat.temperatureC, QStringLiteral("°C")),
                           measurement(heat.humidityRh, QStringLiteral("%RH")), measurement(heat.pressureHpa, QStringLiteral("hPa"))))
                 + row(Geo::heatMetricName(Geo::HeatMetric::LidarDistance, english),
-                      measurement(heat.lidarDistanceM, QStringLiteral("m")));
+                      measurement(heat.lidarDistanceM, QStringLiteral("m")))
+                + row(english ? QStringLiteral("816 nm round-trip path") : QStringLiteral("816 nm 往返光程"),
+                      measurement(2.0 * heat.lidarDistanceM, QStringLiteral("m")));
+            for (int i=0;i<2;++i) {
+                const auto& tec=heat.tec[size_t(i)];
+                const auto status=std::isfinite(tec.measuredC)
+                    ? QStringLiteral("%1 / %2 · %3 · %4").arg(measurement(tec.measuredC,QStringLiteral("°C")),
+                        measurement(tec.targetC,QStringLiteral("°C")),tec.enabled ? (english ? QStringLiteral("ON") : QStringLiteral("开启")) : (english ? QStringLiteral("OFF") : QStringLiteral("关闭")),measurement(tec.outputPercent,QStringLiteral("%")))
+                    : (english ? QStringLiteral("Unavailable") : QStringLiteral("不可用"));
+                measurements+=row(QStringLiteral("TEC103 · LC%1").arg(i),status);
+            }
         }
         details_label_->setText(
             QStringLiteral("<table cellspacing=\"0\" cellpadding=\"2\">%1</table>")

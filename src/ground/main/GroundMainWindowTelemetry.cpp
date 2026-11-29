@@ -1,9 +1,45 @@
 #include "ground/calibration/CalibrationService.h"
 #include "ground/main/GroundMainWindowImplementation.h"
 #include "LogContext.h"
+#include "ground/wave/WaterProfileAccumulator.h"
 #ifdef VAPORVIEW_HAS_OSGEARTH
 #include "map3d/Map3DWindow.h"
 #endif
+
+void MainWindow::clearFlightMeasurements()
+{
+    state_->flight_measurements_={};
+    state_->pending_profile_.clear();
+    state_->last_flight_position_us_=0;
+#ifdef VAPORVIEW_HAS_OSGEARTH
+    state_->pending_positions_.clear();
+#endif
+}
+
+void MainWindow::noteFlightTec(const VaporView::TemperatureControllerData& data)
+{
+    for (size_t i=0;i<data.channels.size();++i) {
+        const auto& ch=data.channels[i];
+        state_->flight_measurements_.tec[i].add(ch.sample_time_us,
+            {float(ch.measured_temperature_c),float(ch.target_temperature_c),float(ch.output_percent),ch.output_enabled});
+    }
+}
+
+void MainWindow::noteFlightAltitude(quint64 time,double height)
+{
+    if (!time || !std::isfinite(height)) return;
+    auto& history=state_->flight_measurements_;
+    history.fields[FlightMeasurements::Altitude].add(time,height);
+    auto& pending=state_->pending_profile_;
+    for(auto it=pending.begin();it!=pending.end() && it.key()<=time;) {
+        const auto altitude=history.altitude(it.key());
+        if (std::isfinite(altitude)) {
+            state_->tcp_wave_panel_->appendWaterSample(0,it->id,qint64(it.key()/1000),it->value,altitude);
+            it=pending.erase(it);
+        } else if(time-it.key()>15*FlightMeasurements::toleranceUs) it=pending.erase(it);
+        else ++it;
+    }
+}
 
 void MainWindow::onRemoteBasicTelemetryUpdated(const VaporView::TelemetryBasic& telemetry)
 {
@@ -90,12 +126,28 @@ void MainWindow::onRemoteBasicTelemetryUpdated(const VaporView::TelemetryBasic& 
         if (state_->ptb_from_raw_fpga_) publishReceipt(VaporView::SkyDeviceId::Ptb, state_->current_ptb_);
         if (state_->lidar_from_raw_fpga_) publishReceipt(VaporView::SkyDeviceId::Lidar, state_->current_lidar_);
     }
+    auto& fields=state_->flight_measurements_.fields;
+    if (!realRelay) {
+        if (hasFlag(VaporView::BasicHasTemperature)) fields[FlightMeasurements::Temperature].add(telemetry.environment_sample_us,telemetry.temperature_c);
+        if (hasFlag(VaporView::BasicHasHumidity)) fields[FlightMeasurements::Humidity].add(telemetry.environment_sample_us,telemetry.humidity_percent);
+    }
+    if (hasFlag(VaporView::BasicHasPressure)) fields[FlightMeasurements::Pressure].add(telemetry.pressure_sample_us,telemetry.pressure_hpa);
+    if (hasFlag(VaporView::BasicHasLidar)) fields[FlightMeasurements::Distance].add(telemetry.lidar_sample_us,telemetry.lidar_distance_m);
+    if (remoteEpsilon.hasPosition && state_->current_epsilon_.gnss_fix_code>0)
+        noteFlightAltitude(telemetry.position_sample_us,telemetry.height_m);
 #ifdef VAPORVIEW_HAS_OSGEARTH
+    flushFlightPositions(telemetry.host_time_us);
     if (remoteEpsilon.available)
     {
         if (remoteEpsilon.hasPosition)
         {
-            maybeForwardMap3DSample(state_->current_epsilon_, telemetry.host_time_us);
+            if (!telemetry.position_sample_us) {
+                // Legacy senders have a packet timestamp but no acquisition time for this position.
+                state_->map3d_controller_->forwardLiveRenderSample(state_->current_epsilon_,telemetry.host_time_us,{});
+            } else if (telemetry.position_sample_us!=state_->last_flight_position_us_ || !state_->current_epsilon_.gnss_fix_code) {
+                state_->last_flight_position_us_=telemetry.position_sample_us;
+                maybeForwardMap3DSample(state_->current_epsilon_, telemetry.position_sample_us);
+            }
         }
         else
         {
@@ -235,33 +287,53 @@ VaporView::Map3D::Map3DLiveTelemetrySnapshot MainWindow::map3DLiveTelemetrySnaps
     return s;
 }
 
+void MainWindow::flushFlightPositions(quint64 hostTimeUs)
+{
+    auto& pending = state_->pending_positions_;
+    auto* controller = state_->map3d_controller_.get();
+    if (!controller || !controller->window() || !controller->window()->isVisible()) {
+        pending.clear();
+        return;
+    }
+    while (!pending.isEmpty() && hostTimeUs > pending.firstKey() &&
+           hostTimeUs - pending.firstKey() > FlightMeasurements::toleranceUs) {
+        const auto point = pending.cbegin();
+        auto values = state_->flight_measurements_.at(point.key());
+        VaporView::Map3D::Map3DLiveTelemetrySnapshot water;
+        readMap3DWater(water);
+        values.calibrationEpoch = water.calibrationEpoch;
+        controller->forwardLiveRenderSample(point.value(), point.key(), values);
+        pending.erase(point);
+    }
+}
+
 void MainWindow::maybeForwardMap3DSample(const VaporView::EpsilonData& data, quint64 recordTimestampUs, MapSampleSource source)
 {
     auto *controller = state_->map3d_controller_.get();
     if (!controller || !controller->window() || !controller->window()->isVisible()) return;
     VaporView::Geo::TrajectoryHeatValues heat;
     const bool replay = source == MapSampleSource::SessionReplay;
-    const auto positionTime = !replay && !isRemoteSkyMode() && isFpgaRelayPath() && state_->fpga_position_valid_
-        ? state_->fpga_position_time_ : data.timestamp;
-    if (data.valid && data.gnss_fix_code > 0 && fresh(receptionAgeMs(positionTime, SteadyClock::now()), positionTtlMs)) {
+    if (!replay && !state_->session_replay_ && data.valid && data.gnss_fix_code>0) {
+        flushFlightPositions(recordTimestampUs);
+        state_->pending_positions_.insert(recordTimestampUs, data);
+        return;
+    }
+    if (!replay) state_->pending_positions_.clear();
+    if (replay && data.valid && data.gnss_fix_code>0) {
         VaporView::Map3D::Map3DLiveTelemetrySnapshot s;
         readMap3DEnvironment(s);
         if (s.hasTemperature && !s.temperatureStale) heat.temperatureC = s.temperatureC;
         if (s.hasHumidity && !s.humidityStale) heat.humidityRh = s.humidityRh;
         if (s.hasPressure && !s.pressureStale) heat.pressureHpa = s.pressureHpa;
         if (s.hasLidar && !s.lidarStale) heat.lidarDistanceM = s.lidarDistanceM;
-        if (!replay && !state_->session_replay_) {
-            readMap3DWater(s);
-            heat.calibrationEpoch = s.calibrationEpoch;
-            if (s.hasInSituWater && !s.inSituStale) heat.inSituWaterConcentration = s.inSituWater;
-            if (s.hasColumnWater && !s.columnStale) heat.columnWaterConcentration = s.columnWater;
-        }
+
     }
     controller->forwardLiveRenderSample(data, recordTimestampUs, heat);
 }
 
 void MainWindow::noteMap3DSampleDrop(const QString& source, const QString& reason, quint64 recordTimestampUs)
 {
+    state_->pending_positions_.clear();
     if (state_->map3d_controller_)
     {
         state_->map3d_controller_->noteDrop(source, reason, recordTimestampUs);
@@ -383,8 +455,10 @@ void MainWindow::onRemoteTelemetryStatusUpdated(const VaporView::TelemetryStatus
         // close the profile session; its name also detects a new one while offline.
         const bool differentSession = !status.session_name.isEmpty() && !state_->remote_profile_session_name_.isEmpty()
             && status.session_name != state_->remote_profile_session_name_;
-        if (status.recording_state == 1 && (!state_->remote_profile_session_open_ || differentSession))
+        if (status.recording_state == 1 && (!state_->remote_profile_session_open_ || differentSession)) {
+            state_->pending_profile_.clear();
             state_->tcp_wave_panel_->clearWaterProfiles();
+        }
         state_->remote_profile_session_open_ = status.recording_state != 0;
         if (!state_->remote_profile_session_open_ || !status.session_name.isEmpty())
             state_->remote_profile_session_name_ = status.session_name;
@@ -482,6 +556,7 @@ void MainWindow::onRemoteTelemetryStatusUpdated(const VaporView::TelemetryStatus
 
 void MainWindow::onRemoteTemperatureControllerStatusUpdated(const VaporView::TemperatureControllerData& controllerData)
 {
+    noteFlightTec(controllerData);
     state_->recording_service_->recordTemperatureControllerStatus(
         VaporView::Ground::Session::GroundRecordingService::currentTimestampUs(),controllerData);
     state_->current_temperature_controller_ = controllerData;
@@ -550,6 +625,8 @@ void MainWindow::onRemoteAi8TemperatureControllerStatusUpdated(
 void MainWindow::onRemoteCommandAckReceived(const VaporView::CommandAck& ack)
 {
     const bool ok = ack.result == 0;
+    if (!ok && ack.command_id == VaporView::CommandId::SetWaterCalibration &&
+        ack.error_code == VaporView::CommandErrorCode::DeviceOperationBusy) state_->sent_preview_calibration_.clear();
     const QString commandName = VaporView::commandIdName(ack.command_id);
     const QString errorText = VaporView::commandErrorCodeText(ack.error_code, state_->is_english_);
     const bool noError = ack.error_code == VaporView::CommandErrorCode::Ok;

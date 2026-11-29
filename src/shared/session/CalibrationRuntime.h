@@ -24,12 +24,21 @@ inline QString validateRuntimeCalibration(const QJsonObject& document)
        QUuid(j["task_id"].toString()).isNull() || j["task_name"].toString().trimmed().isEmpty() ||
        !QDateTime::fromString(j["created_utc"].toString(),Qt::ISODateWithMs).isValid() || !j["device_identity"].isObject())
         return QStringLiteral("定标任务元数据或硬件映射无效");
+    if (j.contains("temperature_pressure_factor") && j["temperature_pressure_factor"] != 1.0)
+        return QStringLiteral("当前温压补偿系数必须为 1");
     if (j.contains("cell_effective_path_m")) {
         const double path = j["cell_effective_path_m"].toDouble();
         if (!std::isfinite(path) || path <= 0) return QStringLiteral("气室有效光程无效");
     }
     const int selected=j.contains("wavelength_nm") ? j["wavelength_nm"].toInt(-1) : 0;
     if(j.contains("wavelength_nm") && selected!=816 && selected!=1368) return QStringLiteral("定标波长无效");
+    if (j.contains("companion")) {
+        const auto other = j["companion"].toObject();
+        if (!selected || other.contains("companion") || other["wavelength_nm"].toInt() != (selected == 816 ? 1368 : 816))
+            return QStringLiteral("双文件的定标光路不匹配");
+        const auto error = validateRuntimeCalibration(other);
+        if (!error.isEmpty()) return error;
+    }
     if(j["channels"].toObject().size()!=(selected ? 1 : 2)) return QStringLiteral("定标通道数与波长不符");
     const QString columnUnit = j["channels"].toObject()[selected==1368?"1368":"816"].toObject()["unit"].toString();
     for(int w:{816,1368}) {
@@ -80,7 +89,10 @@ inline QString concentrationRecordId(const QString& session, quint32 channel, qu
 inline QJsonObject calculateRuntimeConcentration(const QJsonObject& runtime,const QString& session,
     quint64 host,quint64 sequence,const HarmonicLayout& l,const FpgaWave::NormalizedFeature& f)
 {
-    const int w=l.channel==0x31?816:1368;const auto p=runtime["channels"].toObject()[QString::number(w)].toObject();
+    const int w=l.channel==0x31?816:1368;
+    const auto other=runtime["companion"].toObject();
+    if(other["wavelength_nm"].toInt()==w) return calculateRuntimeConcentration(other,session,host,sequence,l,f);
+    const auto p=runtime["channels"].toObject()[QString::number(w)].toObject();
     double initial=std::numeric_limits<double>::quiet_NaN();QString status;
     bool valid=(f.quality&~quint32(InvalidReference))==0 && f.validPoints>0 && f.peakIndex>=0 && quint64(f.peakIndex)<l.originalPoints;
     if(p.isEmpty()){valid=false;status=QStringLiteral("该波长未定标");}
@@ -96,6 +108,7 @@ inline QJsonObject calculateRuntimeConcentration(const QJsonObject& runtime,cons
         {"compensation_status",QStringLiteral("未进行温压补偿")},{"environment_status","unavailable"},
         {"vcal_file_id",runtime["file_id"]},{"vcal_sha256",runtime["file_sha256"]},
         {"model_parameters",p},{"unit",p["unit"]},{"model_version",1},{"origin",runtime["origin"]}};
+    if (runtime.contains("temperature_pressure_factor")) result["temperature_pressure_factor"]=1.0;
     result["sha256"]=QString::fromLatin1(runtimeCalibrationDigest(result));return result;
 }
 }

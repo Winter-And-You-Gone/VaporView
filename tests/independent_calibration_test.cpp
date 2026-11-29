@@ -45,8 +45,8 @@ int main(int argc,char **argv)
             check(decoded.format==format && p.i1==-3 && p.q1==4 && p.i2==6 && p.q2==-8 && (format==1 || p.h2==8),"IQ and harmonics retain signed input values");
         }
     }
+    Rig rig;
     for (int wave : {816, 1368}) {
-        Rig rig;
         const int other = wave == 816 ? 1368 : 816;
         const auto unit = QStringLiteral("ppmv·m");
         rig.task(wave, unit, 37.5);
@@ -65,11 +65,11 @@ int main(int argc,char **argv)
         }
         rig.service->fitProject();rig.service->generateFile("single");rig.service->synchronize();
         const auto view=rig.service->view();
-        check(view.files.size()==1 && view.project.fits.keys()==QList<int>{wave},"only selected fit is required");
-        const auto filename=view.files.first();
+        check(view.files.size()==(wave==816 ? 1 : 2) && view.project.fits.keys()==QList<int>{wave},"only selected fit is required");
+        const auto filename=*std::find_if(view.files.cbegin(),view.files.cend(),[&](const QString& path){return QFileInfo(path).fileName().startsWith(QString::number(wave)+"nm_");});
         check(QFileInfo(filename).fileName().startsWith(QString::number(wave)+"nm_"),"file identifies wavelength");
         rig.service->selectFile(filename);rig.service->synchronize();publish(wave,2);publish(other,2);
-        check(rig.service->view().live.value(wave).valid && !rig.service->view().live.contains(other),"live conversion uses only selected fit");
+        check(rig.service->view().live.value(wave).valid && (wave==816 ? !rig.service->view().live.contains(other) : rig.service->view().live.value(other).valid),"selecting the second wavelength retains the first live fit");
         QJsonObject snapshot;QString error;
         check(rig.service->prepare(snapshot,&error),qPrintable(error));
         check(Session::validateSessionRuntimeSnapshot(snapshot).isEmpty(),"single-channel recording snapshot is valid");
@@ -77,7 +77,9 @@ int main(int argc,char **argv)
             const auto stream=cycle(lane,2,120);Session::HarmonicLayout layout;
             layout.channel=stream.source;layout.originalPoints=3;
             const auto result=Session::calculateRuntimeConcentration(snapshot["runtime"].toObject(),"test",1000,1,layout,*stream.normalizedFeature);
-            if(lane==wave)check(result["valid"].toBool() && result["initial_concentration"].toDouble()==3750,"recorded concentration has the correct path length");
+            if(lane==wave || wave==1368)check(result["valid"].toBool() && result["unit"]==unit &&
+                result["vcal_sha256"]==rig.service->view().fileFor(lane).sha256 && result["temperature_pressure_factor"]==1.0 &&
+                std::abs(result["initial_concentration"].toDouble()-(lane==1368 ? 10.0 : 3750.0))<1e-8,"recorded concentration has the correct path length");
             else check(!result["valid"].toBool() && result["initial_concentration"].isNull(),"uncalibrated lane has no concentration");
         }
         rig.service->finish();

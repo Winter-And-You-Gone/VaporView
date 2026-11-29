@@ -471,17 +471,10 @@ bool hasButtonText(QWidget *root, const QString& text)
 
 bool endpointEditorsEnabled(QWidget *root, bool expectedEnabled)
 {
-    const QList<QLineEdit *> editors = root ? root->findChildren<QLineEdit *>() : QList<QLineEdit *>();
-    if (editors.size() < 2)
-    {
-        return false;
-    }
-    for (QLineEdit *editor : editors)
-    {
-        if (!editor || editor->isEnabled() != expectedEnabled)
-        {
-            return false;
-        }
+    if (!root) return false;
+    for (const auto* name : {"tcpWaveHostEdit", "tcpWavePortEdit"}) {
+        auto* editor = root->findChild<QLineEdit*>(QString::fromLatin1(name));
+        if (!editor || editor->isEnabled() != expectedEnabled) return false;
     }
     return true;
 }
@@ -758,7 +751,7 @@ static void testLiveWaterCards()
     for (auto *view : views) {
         auto *profile = view->findChild<QWidget *>("waterProfilePlot1");
         auto *summary = profile->parentWidget()->findChild<QLabel *>("waterProfileSummary");
-        require(summary && summary->text().contains("0.000123 mol/mol"), "profile summary retains sub-percent concentration precision");
+        require(summary && profile->parentWidget()->isHidden(), "816 nm has no altitude profile");
         const auto reading = label(view, 1);
         require(reading.contains("Invalid sample") && reading.contains("0.000123 mol/mol") && !reading.contains("nan", Qt::CaseInsensitive),
                 "invalid samples identify the last valid value without printing NaN");
@@ -773,8 +766,8 @@ static void testLiveWaterCards()
         auto *profile = view->findChild<QWidget *>("waterProfilePlot1");
         auto *summary = profile->parentWidget()->findChild<QLabel *>("waterProfileSummary");
         require(reading.contains("Invalid sample") && reading.contains("12300.00 ppmv·m") &&
-                summary->text().contains("12300.00 ppmv·m") && profile->toolTip().contains("ppmv·m") &&
-                label(view, 0).contains("0.00125 mol/mol"), "convert the 816 nm reading and profile together");
+                summary && profile->parentWidget()->isHidden() &&
+                label(view, 0).contains("0.00125 mol/mol"), "convert the legacy column reading while keeping its profile hidden");
     }
     require(homeIntegral->isChecked(), "home follows the waveform page unit");
     homeIntegral->click();
@@ -853,7 +846,7 @@ void testFpgaWaveDisplaySelection()
             }
         }
         for (int index = 0; index < plots.size(); ++index)
-            require(plots[index] && plots[index]->isVisible() == bool(mask & (1 << index)),
+            require(plots[index] && plots[index]->isVisible() == (index != 7 && bool(mask & (1 << index))),
                     "selected waveform subset matches actual plot visibility");
         require(panel.hasVisibleWaveDisplay() == (mask != 0), "empty selection reports no visible plots");
         require(panel.usesExpandedPanelHeight() == (panel.isFpgaMode() ? mask != 0 : bool(mask && (mask & (mask - 1)))),
@@ -870,12 +863,12 @@ void testFpgaWaveDisplaySelection()
         return a->geometry().top() == b->geometry().top() && a->geometry().right() < b->geometry().left() &&
                std::abs(a->width() - b->width()) <= 1;
     };
-    require(equalRow(4, 6) && equalRow(5, 7), "default water plots align in two equal-width rows");
+    require(equalRow(4, 6) && plots[5]->isVisible() && !plots[7]->isVisible(), "default view aligns both concentration cards and shows only the in-situ profile");
     const QString defaultView = QStringLiteral("fpgaWaveDisplayDefaultMenuAction");
     const QString showAll = QStringLiteral("tcpWaveDisplayShowAllMenuAction");
     clickRow(showAll);
     checkPlots(255);
-    require(equalRow(4, 6) && equalRow(5, 7), "both water channels stay aligned in the all-graphs view");
+    require(equalRow(4, 6) && plots[5]->isVisible() && !plots[7]->isVisible(), "all-graphs view aligns both concentration cards and shows only the in-situ profile");
     const int allHeight = panel.preferredPanelHeight();
     int acquisitionRequests = 0;
     QObject::connect(&panel, &TcpWavePanel::fpgaAcquisitionRequested, &panel,
@@ -994,7 +987,7 @@ void testFpgaWaveDisplaySelection()
             "a timely later height completes the profile point without duplicating concentration");
     panel.appendWaterSample(1, "other", now, 4.0, 60.0);
     require(plots[4]->property("sampleCount").toInt() == 2 && plots[5]->property("sampleCount").toInt() == 2 &&
-            plots[6]->property("sampleCount").toInt() == 1 && plots[7]->property("sampleCount").toInt() == 1,
+            plots[6]->property("sampleCount").toInt() == 1 && plots[7]->property("sampleCount").toInt() == 0,
             "both water channels display independent samples");
     auto *profile = plots[5];
     auto *summary = panel.findChild<QLabel *>("waterProfileSummary");

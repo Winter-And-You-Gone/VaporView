@@ -1398,6 +1398,7 @@ void FpgaDeviceController::pollTec103Port(int i)
             owner->tec103Data_.overtemp_output_mode=common(&TemperatureControllerData::overtemp_output_mode);
             owner->tec103Data_.timestamp=std::chrono::steady_clock::now();
             owner->tec103Data_.error_message=errors.join(QStringLiteral("；")).toStdString();
+            channel.sample_time_us = owner->tec103Valid_[size_t(i)] ? nowUs() : 0;
             emit owner->temperatureDataUpdated(owner->tec103Data_);
             owner->publishTec103Ports();
             const quint16 src=0x48+i;
@@ -1738,6 +1739,7 @@ void FpgaDeviceController::acceptReading(const FpgaSensor::Reading& reading)
     const quint16 key=reading.ai8Channel?quint16(0x4600+*reading.ai8Channel)
         :reading.rd105Channel?quint16(0x4a00+*reading.rd105Channel):reading.source;
     auto contextual=reading;
+    contextual.hostSampleUs=nowUs();
     if(contextual.source==0x4a && !contextual.rd105Channel && registers_.contains(0x6a1c))contextual.rd105Channel=registers_.value(0x6a1c);
     auto adapted=adapter_.accept(contextual);
     const bool keepHealthyScan=reading.source==0x46 && reading.schema==3 && !adapted.reading.validity.measurement

@@ -1812,8 +1812,8 @@ private:
         unit_ = unit;
         english_ = english;
         empty_text_ = emptyText;
-        axes_ = english ? QStringLiteral("X: concentration%1. Y: lidar height (m).").arg(unit)
-                        : QStringLiteral("横轴：水汽浓度%1。纵轴：测距雷达高度 (m)。").arg(unit);
+        axes_ = english ? QStringLiteral("X: concentration%1. Y: navigation altitude (m).").arg(unit)
+                        : QStringLiteral("横轴：水汽浓度%1。纵轴：导航海拔 (m)。").arg(unit);
         setToolTip(axes_);
         nodes_.clear();
         node_raw_indices_.clear();
@@ -1860,9 +1860,10 @@ protected:
         const auto theme = plotThemeFor(this);
         painter.fillRect(rect(), theme.background);
         const QFontMetrics metrics = painter.fontMetrics();
-        const auto bounds = [](double low, double high, double minimumSpan) {
+        const auto bounds = [](double low, double high, double minimumSpan, bool altitude = false) {
             const double span = std::max(minimumSpan, (high - low) * 1.12);
-            const double start = std::max(0.0, low + ((high - low) - span) * 0.5);
+            const double lower = low + ((high - low) - span) * 0.5;
+            const double start = altitude && low < 0 ? lower : std::max(0.0, lower);
             return std::pair{start, start + span};
         };
         double lowX = latest_ ? latest_->concentration : 0, highX = lowX;
@@ -1883,7 +1884,7 @@ protected:
         node_raw_indices_.clear();
         setProperty("renderedPointCount", 0);
         const auto [xMin, xMax] = bounds(lowX, highX, std::max(1.0, highX * 0.02));
-        const auto [yMin, yMax] = bounds(lowY, highY, unbinned() ? 2.0 : std::max(5.0, resolution_ * 2.0));
+        const auto [yMin, yMax] = bounds(lowY, highY, unbinned() ? 2.0 : std::max(5.0, resolution_ * 2.0), true);
         nodes_.clear();
         const int rightMargin = 5 + metrics.horizontalAdvance(formatWaveValue(xMax, 2)) / 2;
         const int leftMargin = 8 + std::max({metrics.horizontalAdvance(formatWaveValue(yMin, 2)),
@@ -3085,7 +3086,7 @@ void TcpWavePanel::applyWaveDisplayMode()
     for (auto *heading : home_channel_labels_) heading->setVisible(fpga_mode_ && hasVisibleWaveDisplay());
     for (const auto &cards : home_water_) {
         cards.concentration->setVisible(showWater);
-        cards.profile->setVisible(showWater);
+        cards.profile->setVisible(showWater && &cards==&home_water_[0]);
     }
     layoutPlots();
     const bool wavePlotsFillAvailableHeight = fpga_mode_ || !showPeakTrend;
@@ -3244,6 +3245,7 @@ QWidget *TcpWavePanel::createWaveformPage(QWidget *parent)
             if (index == 6) {
                 lane.water.profile = cell;
                 createWaterPlots(lane.water, content, channel);
+                if(channel==1) cell->hide();
                 continue;
             }
             auto *infoRow = new QHBoxLayout;
@@ -3608,7 +3610,7 @@ void TcpWavePanel::appendWaterSample(int channel, const QString &id, qint64 time
 {
     if (!fpga_mode_ || channel < 0 || channel > 1 || water_calibration_key_.isEmpty() || id.isEmpty() || timeMs <= 0) return;
     last_water_id_[channel] = id;
-    const bool paired = id != excluded_profile_id_[channel] && water_profile_->append(channel, id, timeMs, value, heightM);
+    const bool paired = channel==0 && id != excluded_profile_id_[channel] && water_profile_->append(channel, id, timeMs, value, heightM);
     auto &series = water_samples_[channel];
     if (series.isEmpty() || (series.last().timeMs <= timeMs && series.last().id != id)) {
         series.append({id, timeMs, value});
@@ -3653,9 +3655,9 @@ void TcpWavePanel::refreshWaterPlots(int changedChannel)
         const auto missing = QStringLiteral("—");
         const auto count = unbinned ? points.size() : layers.size();
         const QString summary = (unbinned
-            ? (is_english_ ? QStringLiteral("Y Height: %1   X Concentration: %2   Points: %3") : QStringLiteral("Y 高度：%1   X 浓度：%2   点数：%3"))
-            : is_english_ ? QStringLiteral("Y Height: %1   X Concentration: %2   Layers: %3")
-            : QStringLiteral("Y 高度：%1   X 浓度：%2   层数：%3"))
+            ? (is_english_ ? QStringLiteral("Y Altitude: %1   X Concentration: %2   Points: %3") : QStringLiteral("Y 海拔：%1   X 浓度：%2   点数：%3"))
+            : is_english_ ? QStringLiteral("Y Altitude: %1   X Concentration: %2   Layers: %3")
+            : QStringLiteral("Y 海拔：%1   X 浓度：%2   层数：%3"))
             .arg(latest ? formatWaveValue(latest->heightM, 2) + QStringLiteral(" m") : missing,
                  latest ? formatWaterConcentration(latest->concentration) + QStringLiteral(" ") + displayUnit : missing,
                  count ? QString::number(count) : missing);
@@ -3698,7 +3700,7 @@ void TcpWavePanel::refreshWaterPlots(int changedChannel)
             cards.series->setEmptyText(water_calibration_key_.isEmpty() ? selectText : waiting);
             cards.series->setPeakValues(values, times);
             const QString emptyText = water_calibration_name_.isEmpty() ? selectText
-                : (is_english_ ? QStringLiteral("Waiting for paired lidar and concentration") : QStringLiteral("等待配对的测距与浓度"));
+                : (is_english_ ? QStringLiteral("Waiting for concentration and navigation altitude") : QStringLiteral("等待浓度与导航海拔"));
             if (unbinned) cards.layers->setUnbinnedProfile(points, latest, totalSamples, unit, is_english_, emptyText);
             else cards.layers->setProfile(layers, latest, profile_resolution_m_[channel], unit, is_english_, emptyText);
         };

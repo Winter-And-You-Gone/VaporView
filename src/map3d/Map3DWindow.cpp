@@ -254,20 +254,23 @@ protected:
         p.setPen(appThemeColor(AppThemeColor::TextSecondary, dark));
         if (points_.isEmpty()) {
             p.drawText(rect().adjusted(6, 2, -6, -2), Qt::AlignCenter | Qt::TextWordWrap,
-                       liveText("等待配对的测距与浓度", "Waiting for paired distance and concentration"));
+                       liveText("等待浓度与导航海拔", "Waiting for concentration and navigation altitude"));
             return;
         }
-        double minX = points_.front().x(), maxX = minX, maxY = 1.0;
+        double minX = points_.front().x(), maxX = minX, minY = points_.front().y(), maxY = minY;
         for (const auto& point : points_) {
             minX = (std::min)(minX, point.x());
             maxX = (std::max)(maxX, point.x());
+            minY = (std::min)(minY, point.y());
             maxY = (std::max)(maxY, point.y());
         }
+        if (maxY == minY) { minY -= 0.5; maxY += 0.5; }
+        const QString bottom = VaporView::Geo::formatHeatValue(minY);
         const QString top = VaporView::Geo::formatHeatValue(maxY) + QStringLiteral(" m");
-        const int left = fontMetrics().horizontalAdvance(top) + 8;
+        const int left = std::max(fontMetrics().horizontalAdvance(top), fontMetrics().horizontalAdvance(bottom)) + 8;
         const QRectF plot(left, 12, (std::max)(1, width() - left - 14), height() - 48);
         p.drawText(QRectF(0, 0, left - 4, 24), Qt::AlignRight | Qt::AlignVCenter, top);
-        p.drawText(QRectF(0, plot.bottom() - 10, left - 4, 20), Qt::AlignRight | Qt::AlignVCenter, QStringLiteral("0"));
+        p.drawText(QRectF(0, plot.bottom() - 10, left - 4, 20), Qt::AlignRight | Qt::AlignVCenter, bottom);
         const QString domain = QStringLiteral("%1 – %2 %3").arg(VaporView::Geo::formatHeatValue(minX),
             VaporView::Geo::formatHeatValue(maxX), unit_);
         p.drawText(QRectF(2, plot.bottom() + 4, width() - 4, 28), Qt::AlignCenter, domain);
@@ -281,7 +284,7 @@ protected:
         QPolygonF profile;
         for (const auto& point : points_) {
             const double x = maxX > minX ? (point.x() - minX) / (maxX - minX) : 0.5;
-            profile.append(QPointF(plot.left() + x * plot.width(), plot.bottom() - point.y() / maxY * plot.height()));
+            profile.append(QPointF(plot.left() + x * plot.width(), plot.bottom() - (point.y() - minY) / (maxY - minY) * plot.height()));
         }
         if (!unbinned_) p.drawPolyline(profile);
         for (const auto& point : profile) p.drawEllipse(point, 2, 2);
@@ -1067,7 +1070,7 @@ public:
         auto* choices = new QHBoxLayout;
         channel_ = new SingleLevelPopupComboBox(profileBox);
         channel_->setObjectName(QStringLiteral("map3DProfileChannel"));
-        channel_->addItems({QString(),QString()});
+        channel_->addItem(QString());
         choices->addWidget(channel_, 1);
         resolution_ = new SingleLevelPopupComboBox(profileBox);
         resolution_->setObjectName(QStringLiteral("map3DProfileResolution"));
@@ -1154,11 +1157,11 @@ public:
         reading(lidar_, lidarLabel, value(s.hasLidar, s.lidarDistanceM, QStringLiteral("m")),
                 age(s.lidarAgeMs, s.lidarStale), s.hasLidar, s.lidarStale);
         profile_title_->setText(QStringLiteral("<b>%1</b>").arg(liveText("累计水汽廓线", "Accumulated water profile")));
-        caption_->setText(liveText("本次采集累计 · 激光测距高度", "This acquisition · Laser ranging height"));
+        caption_->setText(liveText("1368 nm · 导航海拔高度", "1368 nm · Navigation altitude"));
         resolution_->setItemText(resolution_->findData(0), liveText("不分层", "Unbinned"));
         resolution_->setAccessibleName(liveText("高度分辨率", "Height resolution"));
         resolution_->setToolTip(resolution_->accessibleName());
-        for (int ch=0;ch<2;++ch) channel_->setItemText(ch,VaporView::WaterCalibrationUnits::opticalChannel(ch,qApp->property("vaporViewEnglish").toBool()));
+        channel_->setItemText(0,VaporView::WaterCalibrationUnits::opticalChannel(0,qApp->property("vaporViewEnglish").toBool()));
         channel_->setAccessibleName(liveText("水汽通道", "Water vapor channel"));
     }
 
@@ -2973,7 +2976,7 @@ void Map3DWindow::startSessionLoad(const QString& sessionDir, quint64 generation
         if (result.success) {
             QString warning;
             VaporView::Ground::Calibration::attachRecordedConcentrationsToSamples(
-                sessionDir, result.sampleRecordTimestampsUs, result.samples, result.waterConcentrationUnit, warning, 2'000'000ULL, 1, &result.inSituUnit);
+                sessionDir, result.sampleRecordTimestampsUs, result.samples, result.waterConcentrationUnit, warning, 1'000'000ULL, 1, &result.inSituUnit);
             if (!warning.isEmpty()) {
                 if (!result.warning.isEmpty()) result.warning += QStringLiteral(" · ");
                 result.warning += warning;

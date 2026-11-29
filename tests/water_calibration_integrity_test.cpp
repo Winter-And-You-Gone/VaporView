@@ -65,9 +65,9 @@ void testRecordedConcentrationReplay()
     const double missing = std::numeric_limits<double>::quiet_NaN();
     struct Expected { quint64 time; double column; double inSitu; };
     const std::vector<Expected> expected{
-        {base - 1, missing, missing}, {base, 10000, missing}, {base + 150000, 10000, 20000},
-        {base + 200000, 10000, 20000}, {base + 299999, missing, 20000}, {base + 300000, 30000, 20000},
-        {base + 500000, 30000, missing}, {base + 500001, missing, missing}, {base + 750000, missing, 10000},
+        {base - 1, 10000, 20}, {base, 10000, 20}, {base + 150000, missing, 20},
+        {base + 200000, missing, 20}, {base + 299999, 30000, 20}, {base + 300000, 30000, 20},
+        {base + 500000, 30000, missing}, {base + 500001, missing, missing}, {base + 750000, missing, 10},
         {0, missing, missing}};
     std::vector<quint64> times;
     std::vector<VaporView::Geo::TrajectoryRenderSample> samples(expected.size());
@@ -90,7 +90,7 @@ void testRecordedConcentrationReplay()
     };
     for (std::size_t i = 0; i < samples.size(); ++i) {
         const auto& heat = samples[i].heat;
-        expect(same(heat.columnWaterConcentration, expected[i].column), "816 nm uses the latest valid preceding reading within the window");
+        expect(same(heat.columnWaterConcentration, expected[i].column), "816 nm uses the nearest reading, including a quality rejection");
         expect(same(heat.inSituWaterConcentration, expected[i].inSitu), "1368 nm has its own host-time series");
         const bool matched = std::isfinite(expected[i].column) || std::isfinite(expected[i].inSitu);
         expect(heat.calibrationEpoch == (matched ? epoch : 0) && heat.peak == 9876,
@@ -103,7 +103,7 @@ void testRecordedConcentrationReplay()
     before[0].heat.columnWaterConcentration = 42;
     before[0].heat.calibrationEpoch = 3;
     unit = "prior unit";
-    expect(!attachRecordedConcentrationsToSamples(session, {base - 1}, before, unit, warning, window, epoch) &&
+    expect(!attachRecordedConcentrationsToSamples(session, {base - window - 1}, before, unit, warning, window, epoch) &&
            warning.isEmpty() && unit == "prior unit", "a verified file with no time match supplies no unit");
     QTemporaryDir legacy;
     check(legacy.isValid(), "empty legacy Session directory");

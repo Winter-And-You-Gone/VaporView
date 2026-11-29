@@ -2349,7 +2349,10 @@ static void harmonicHomeGraphs()
             const auto cards = row->findChildren<QFrame *>("waveformPageCard", Qt::FindDirectChildrenOnly);
             require(cards.size() == 2 && !cards[0]->property("vaporViewTopLevelCard").toBool() &&
                     !cards[1]->property("vaporViewTopLevelCard").toBool(), "each waveform row has two nested cards");
-            require(cards[1]->x() - cards[0]->geometry().right() - 1 == qRound(6 * scale / 100.0), "horizontal card gap is six pixels");
+            if (row == rows.back())
+                require(cards[0]->isVisible() && cards[1]->isHidden(), "altitude profile shows only the in-situ channel");
+            else
+                require(cards[1]->x() - cards[0]->geometry().right() - 1 == qRound(6 * scale / 100.0), "horizontal card gap is six pixels");
             if (previousCard)
                 require(cards[0]->mapTo(wavePage->widget(), QPoint()).y() -
                         previousCard->mapTo(wavePage->widget(), QPoint(0, previousCard->height())).y() == qRound(6 * scale / 100.0),
@@ -2429,8 +2432,9 @@ static void harmonicHomeGraphs()
             for (const QString &kind : {"waterConcentrationPlot", "waterProfilePlot"}) {
                 const auto name = kind + (channel ? QStringLiteral("1") : QString());
                 for (QWidget *view : {static_cast<QWidget *>(wavePage), static_cast<QWidget *>(monitor)})
-                    require(view->findChild<QWidget *>(name)->property("sampleCount").toInt() == 1,
-                            "home and waveforms share each water measurement exactly once");
+                    require(view->findChild<QWidget *>(name)->property("sampleCount").toInt() ==
+                                (channel == 1 && kind == "waterProfilePlot" ? 0 : 1),
+                            "both views show each concentration and only the in-situ altitude profile");
             }
         }
 
@@ -2452,6 +2456,8 @@ static void harmonicHomeGraphs()
                         "wide waveform plots have twelve horizontal intervals and three vertical intervals");
             }
             auto *profile = wavePage->findChild<QWidget *>(channel ? "waterProfilePlot1" : "waterProfilePlot");
+            require(profile->isVisibleTo(wavePage) == (channel == 0), "only the in-situ profile is visible");
+            if (channel != 0) continue;
             profile->grab();
             require(profile->property("xAxisTickCount").toInt() == 13 && profile->property("yTickCount").toInt() == 4,
                     "wide water profile has the same grid density as the waveform plots");
@@ -2523,9 +2529,9 @@ static void harmonicHomeGraphs()
             row->setFixedHeight(initialHeight);
             QApplication::processEvents();
         }
-        auto *profileCard = wavePage->findChild<QWidget *>("waterProfilePlot1")->parentWidget();
-        auto *resolution = dynamic_cast<VaporView::SingleLevelPopupComboBox *>(profileCard->findChild<QComboBox *>("waterProfileResolution1"));
-        auto *homeResolution = dynamic_cast<VaporView::SingleLevelPopupComboBox *>(monitor->findChild<QComboBox *>("waterProfileResolution1"));
+        auto *profileCard = wavePage->findChild<QWidget *>("waterProfilePlot")->parentWidget();
+        auto *resolution = dynamic_cast<VaporView::SingleLevelPopupComboBox *>(profileCard->findChild<QComboBox *>("waterProfileResolution0"));
+        auto *homeResolution = dynamic_cast<VaporView::SingleLevelPopupComboBox *>(monitor->findChild<QComboBox *>("waterProfileResolution0"));
         require(resolution && homeResolution && resolution->currentData().toInt() == 5, "both views use the shared profile resolution combo");
         wavePage->ensureWidgetVisible(resolution);
         resolution->showPopup();
@@ -2540,9 +2546,9 @@ static void harmonicHomeGraphs()
         popup->actions().last()->trigger();
         resolution->hidePopup();
         require(homeResolution->currentData().toInt() == 50, "page resolution updates the corresponding home lane");
-        monitor->appendWaterSample(1, "height-15", 1001, 20, 15);
-        auto *homeProfile = monitor->findChild<QWidget *>("waterProfilePlot1");
-        auto *pageProfile = wavePage->findChild<QWidget *>("waterProfilePlot1");
+        monitor->appendWaterSample(0, "height-15", 1001, 20, 15);
+        auto *homeProfile = monitor->findChild<QWidget *>("waterProfilePlot");
+        auto *pageProfile = wavePage->findChild<QWidget *>("waterProfilePlot");
         require(homeProfile->property("layerCount").toInt() == 1 && pageProfile->property("layerCount").toInt() == 1,
                 "both views combine neighboring heights at fifty meters");
         homeResolution->setCurrentIndex(homeResolution->findData(5));
@@ -2550,8 +2556,8 @@ static void harmonicHomeGraphs()
                 pageProfile->property("layerCount").toInt() == 2, "home resolution immediately rebins both views");
         for (auto *button : profileCard->findChildren<QPushButton *>())
             if (button->text() == QStringLiteral("清空") || button->text() == "Clear") button->click();
-        require(monitor->findChild<QWidget *>("waterProfilePlot1")->property("sampleCount").toInt() == 0 &&
-                monitor->findChild<QWidget *>("waterProfilePlot")->property("sampleCount").toInt() == 1,
+        require(monitor->findChild<QWidget *>("waterProfilePlot")->property("sampleCount").toInt() == 0 &&
+                monitor->findChild<QWidget *>("waterConcentrationPlot1")->property("sampleCount").toInt() == 1,
                 "clearing a lane in waveforms clears only that shared profile");
         stack->setCurrentIndex(0);
         auto *all = monitor->findChild<QAction *>("tcpWaveDisplayShowAllMenuAction");
@@ -2649,19 +2655,25 @@ static void remoteWaterProfileSkewedClock()
     require(waitUntil([&] { return calibration.service->view().connected; }),
             "skewed-clock water profile sees remote FPGA connected");
 
-    auto sendLidar = [&](quint64 skyTimeUs, float distanceM) {
+    auto sendAltitude = [&](quint64 skyTimeUs, double altitudeM) {
         TelemetryBasic basic;
-        basic.host_time_us = skyTimeUs;
-        basic.validity_flags = BasicHasLidar;
-        basic.lidar_distance_m = distanceM;
+        basic.host_time_us = basic.position_sample_us = skyTimeUs;
+        basic.validity_flags = BasicHasPosition | BasicHasGnssQuality;
+        basic.height_m = altitudeM;
+        basic.latitude_deg = 39.9;
+        basic.longitude_deg = 116.4;
+        basic.gnss_fix_code = 6;
         server.writeBytes(codec.encodeFrame(MsgType::TelemetryBasic,
                                             TelemetryCodec::serializeBasicTelemetry(basic), seq++, skyTimeUs));
     };
     auto sendFeature = [&](quint64 skyTimeUs, quint32 cycleId) {
         const auto stream = IndependentCalibrationTest::cycle(1368, 8, cycleId);
-        const auto payload = FpgaRemote::encodeCycleFeature(skyTimeUs, stream);
-        require(!payload.isEmpty(), "encode remote cycle feature");
-        server.writeBytes(codec.encodeFrame(MsgType::FpgaCycleFeature, payload, seq++, skyTimeUs));
+        auto feature = QJsonDocument::fromJson(FpgaRemote::encodeCycleFeature(skyTimeUs, stream)).object();
+        require(!feature.isEmpty(), "encode remote cycle feature");
+        feature["water_integral"] = 8.0;
+        feature["water_file_sha"] = file.sha256;
+        server.writeBytes(codec.encodeFrame(MsgType::FpgaCycleFeature,
+                          QJsonDocument(feature).toJson(QJsonDocument::Compact), seq++, skyTimeUs));
     };
 
     auto *monitor = window.findChild<TcpWavePanel *>();
@@ -2675,7 +2687,7 @@ static void remoteWaterProfileSkewedClock()
     const quint64 skyAheadNextUs = quint64(groundNowMs + 301000) * 1000ULL;
 
     // Sample 1: Sky host clock 5 minutes behind Ground PC wall clock.
-    sendLidar(skyBehindUs, 117.65f);
+    sendAltitude(skyBehindUs, 117.65f);
     sendFeature(skyBehindUs, 100);
     require(waitUntil([&] {
         calibration.service->synchronize();
@@ -2687,10 +2699,10 @@ static void remoteWaterProfileSkewedClock()
     require(waitUntil([&] {
         return concentrationPlot->property("sampleCount").toInt() == 1 &&
                profilePlot->property("sampleCount").toInt() == 1;
-    }), "remote concentration pairs with lidar when Sky clock is 5 minutes behind Ground");
+    }), "remote concentration pairs with navigation altitude when Sky clock is 5 minutes behind Ground");
 
     // Sample 2: Sky host clock 5 minutes ahead of Ground PC wall clock.
-    sendLidar(skyAheadUs, 118.25f);
+    sendAltitude(skyAheadUs, 118.25f);
     sendFeature(skyAheadUs, 101);
     require(waitUntil([&] {
         calibration.service->synchronize();
@@ -2702,10 +2714,10 @@ static void remoteWaterProfileSkewedClock()
     require(waitUntil([&] {
         return concentrationPlot->property("sampleCount").toInt() == 2 &&
                profilePlot->property("sampleCount").toInt() == 2;
-    }), "remote concentration pairs with lidar when Sky clock is 5 minutes ahead of Ground");
+    }), "remote concentration pairs with navigation altitude when Sky clock is 5 minutes ahead of Ground");
 
-    // Sample 3: concentration arrives, then ages beyond 1000 ms on Ground monotonic clock before pairing.
-    sendLidar(skyAheadNextUs, 119.00f);
+    // Sample 3: the next navigation observation is outside the one-second interpolation window.
+    sendAltitude(skyAheadNextUs + 1'000'001, 119.00f);
     sendFeature(skyAheadNextUs, 102);
     require(waitUntil([&] {
         calibration.service->synchronize();
@@ -2719,7 +2731,7 @@ static void remoteWaterProfileSkewedClock()
     }), "stale concentration still appears in concentration trend");
     processFor(100);
     require(profilePlot->property("sampleCount").toInt() == 2,
-            "concentration older than 1000 ms on Ground monotonic clock does not pair with lidar");
+            "navigation outside the airborne time window produces no profile point");
 
     const auto recordingStatus = [&](int state, const QString &session) {
         TelemetryStatus status;

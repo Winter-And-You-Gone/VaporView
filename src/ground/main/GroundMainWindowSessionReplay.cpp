@@ -143,6 +143,7 @@ void showWave(TcpWavePanel& panel, const Sample& s)
 void MainWindow::resetReplayDisplays(bool replay)
 {
     const bool changed = state_->session_replay_ != replay;
+    clearFlightMeasurements();
     state_->session_replay_ = replay;
 #ifdef VAPORVIEW_HAS_OSGEARTH
     if (state_->map3d_controller_ && state_->map3d_controller_->window()) {

@@ -2388,6 +2388,7 @@ void MainWindow::syncExternalSensorRoute()
 {
     const auto route = std::make_pair(isRemoteSkyMode(), currentSensorTransportPath());
     if (state_->external_sensor_route_ && *state_->external_sensor_route_ != route) {
+        clearFlightMeasurements();
         clearExternalSensorReadings();
         state_->current_epsilon_ = {};
         state_->current_remote_epsilon_validity_flags_ = 0;
@@ -2422,10 +2423,11 @@ void MainWindow::onEpsilonDataReady()
                 collectors.epsilon->isRunning(), detail);
         }
     }
+    const auto timeUs = VaporView::Ground::Session::GroundRecordingService::currentTimestampUs();
+    if (state_->current_epsilon_.valid && state_->current_epsilon_.gnss_fix_code > 0)
+        noteFlightAltitude(timeUs, state_->current_epsilon_.height_m);
 #ifdef VAPORVIEW_HAS_OSGEARTH
-    maybeForwardMap3DSample(
-        state_->current_epsilon_,
-        VaporView::Ground::Session::GroundRecordingService::currentTimestampUs());
+    maybeForwardMap3DSample(state_->current_epsilon_, timeUs);
 #endif
 }
 
@@ -2445,6 +2447,8 @@ void MainWindow::onPtbDataReady()
     {
         state_->current_ptb_ = collectors.ptb->getLatestData();
         const auto& p=state_->current_ptb_;
+        state_->flight_measurements_.fields[FlightMeasurements::Pressure].add(
+            VaporView::Session::harmonicReceptionTimeUs(),p.valid ? p.pressure_hpa : qQNaN());
         state_->calibration_service_->noteSensor(QStringLiteral("serial_pressure"),
             {{"host_received_utc_us",QString::number(VaporView::Session::harmonicReceptionTimeUs())},
              {"sensor_sample_utc",QJsonValue(QJsonValue::Null)},{"alignment","host_receipt_uncertain"},{"valid",p.valid},
@@ -2459,6 +2463,9 @@ void MainWindow::onHc2aDataReady()
     {
         state_->current_hc2a_ = collectors.hc2a->getLatestData();
         const auto& h=state_->current_hc2a_;
+        const auto timeUs=VaporView::Session::harmonicReceptionTimeUs();
+        state_->flight_measurements_.fields[FlightMeasurements::Temperature].add(timeUs,h.valid ? h.temperature : qQNaN());
+        state_->flight_measurements_.fields[FlightMeasurements::Humidity].add(timeUs,h.valid ? h.humidity : qQNaN());
         state_->calibration_service_->noteSensor(QStringLiteral("serial_humidity"),
             {{"host_received_utc_us",QString::number(VaporView::Session::harmonicReceptionTimeUs())},
              {"sensor_sample_utc",QJsonValue(QJsonValue::Null)},{"alignment","host_receipt_uncertain"},{"valid",h.valid},
@@ -2473,6 +2480,8 @@ void MainWindow::onLidarDataReady()
     if (collectors.lidar)
     {
         state_->current_lidar_ = collectors.lidar->getLatestData();
+        state_->flight_measurements_.fields[FlightMeasurements::Distance].add(VaporView::Session::harmonicReceptionTimeUs(),
+            state_->current_lidar_.valid ? state_->current_lidar_.distance_m : qQNaN());
     }
 }
 

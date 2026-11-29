@@ -31,7 +31,12 @@ struct LiveWaterSnapshot
 struct CalibrationView
 {
     CalibrationProject project;
-    CalibrationFile selected;
+    CalibrationFile selected, companion;
+    const CalibrationFile& fileFor(int wavelength) const {
+        return companion.valid && companion.project.wavelengthNm == wavelength ? companion : selected;
+    }
+    QString selectionKey() const { return selected.sha256 + companion.sha256; }
+    QString selectionNames() const;
     QStringList files, drafts;
     QMap<int, ConcentrationResult> live;
     QMap<int, qint64> liveAgeMs;
@@ -54,6 +59,7 @@ public:
     ~CalibrationService() override;
     CalibrationView view() const;
     LiveWaterSnapshot liveSnapshot() const;
+    QJsonObject previewRuntime() const;
     QJsonObject diagnostics() const;
     void offer(const PeakRecord&);
     void setDevice(bool connected, const QJsonObject& identity);
@@ -103,6 +109,7 @@ public:
 signals:
     void changed();
     void remoteWaveControl(const QJsonObject& command);
+    void waterSample(int wavelength, QString selectionKey, QString id, quint64 timeUs, double value);
 private:
     struct PendingPeak { PeakRecord record; quint64 time = 0, offeredNs = 0, serial = 0; QString stageId, run; };
     struct Command { std::function<void()> work; quint64 throughPeak = 0; };

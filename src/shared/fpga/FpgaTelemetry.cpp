@@ -431,6 +431,7 @@ bool parseSensor(const QByteArray& payload, FpgaSensor::Reading& reading, quint6
         decoded.validity.measurement &= r.validity.measurement && r.validity.deviceOnline;
         r=std::move(decoded);
     }
+    r.hostSampleUs=host;
     reading=r; if(hostTimestampUs) *hostTimestampUs=host; return true;
 }
 
@@ -458,6 +459,9 @@ bool parseCycleFeature(const QByteArray& bytes,quint64& host,FpgaWave::Completed
     f.peakIndex=qint64(j["peak_index"].toDouble(-2));
     const auto number=[&](const char *key){return j[QLatin1String(key)].isDouble()?j[QLatin1String(key)].toDouble():std::numeric_limits<double>::quiet_NaN();};
     f.peak=number("peak");f.minimum=number("minimum");f.mean=number("mean");f.rms=number("rms");
+    s.waterFileSha = j["water_file_sha"].toString();
+    s.waterStatus = j["water_status"].toString();
+    s.waterIntegral = number("water_integral");
     if(j.contains("stream_id")) {
         if(QUuid(j["stream_id"].toString()).isNull() || !decimal(j["event_sequence"],s.featureSequence) || !s.featureSequence)return false;
         s.featureStreamId=j["stream_id"].toString();

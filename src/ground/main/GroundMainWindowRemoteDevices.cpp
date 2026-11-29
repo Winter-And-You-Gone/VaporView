@@ -1099,6 +1099,12 @@ void MainWindow::clearRemoteSkyDataUi()
 
 void MainWindow::markRemoteSkyLinkClosed()
 {
+#ifdef VAPORVIEW_HAS_OSGEARTH
+    // Finalize the tail with the samples already received before releasing this link's clock.
+    flushFlightPositions(std::numeric_limits<quint64>::max());
+#endif
+    state_->sent_preview_calibration_.clear();
+    clearFlightMeasurements();
     state_->remote_connect_devices_pending_ = false;
     state_->fpga_home_connect_queue_.clear();
     state_->remote_sky_controller_->markLinkClosed();

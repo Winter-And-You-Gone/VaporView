@@ -188,6 +188,18 @@ void testFrameRoundTrip()
             !identityParsed.device_info_valid, "old Sky telemetry does not fabricate identity");
     require(!VaporView::TelemetryCodec::parseBasicTelemetry(identityPayload.chopped(1), identityParsed),
             "reject truncated identity extension");
+    auto timed = identityBasic;
+    timed.position_sample_us=1500000001234567ULL;
+    timed.environment_sample_us=timed.position_sample_us+1;
+    timed.pressure_sample_us=timed.position_sample_us-51;
+    timed.lidar_sample_us=timed.position_sample_us+37;
+    const auto timedPayload=VaporView::TelemetryCodec::serializeBasicTelemetry(timed);
+    require(VaporView::TelemetryCodec::parseBasicTelemetry(timedPayload,identityParsed) &&
+            identityParsed.position_sample_us==timed.position_sample_us && identityParsed.environment_sample_us==timed.environment_sample_us &&
+            identityParsed.pressure_sample_us==timed.pressure_sample_us && identityParsed.lidar_sample_us==timed.lidar_sample_us,
+            "airborne sample timestamps survive transport independently of packet time");
+    require(VaporView::TelemetryCodec::parseBasicTelemetry(identityPayload,identityParsed) && identityParsed.position_sample_us==0,
+            "old telemetry never fabricates a sample timestamp");
     auto invalidIdentity = identityPayload;
     invalidIdentity[payload.size() + 20] = '\1';
     require(!VaporView::TelemetryCodec::parseBasicTelemetry(invalidIdentity, identityParsed),

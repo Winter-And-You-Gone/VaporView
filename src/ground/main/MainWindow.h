@@ -269,6 +269,9 @@ private:
     void invalidateFpgaMeasurements();
     void clearExternalSensorReadings();
     void syncExternalSensorRoute();
+    void clearFlightMeasurements();
+    void noteFlightAltitude(quint64 time, double height);
+    void noteFlightTec(const VaporView::TemperatureControllerData& data);
     void applyExternalFpgaReading(const VaporView::FpgaSensor::Reading& reading);
     void receiveFpgaMeasurements(const VaporView::FpgaSensor::AdaptedMeasurements &measurements);
     void receiveFpgaWaveform(const VaporView::FpgaWave::CompletedStream &stream);
@@ -593,6 +596,7 @@ private:
     VaporView::Map3D::Map3DLiveTelemetrySnapshot map3DLiveTelemetrySnapshot();
     void readMap3DWater(VaporView::Map3D::Map3DLiveTelemetrySnapshot& snapshot);
     void readMap3DEnvironment(VaporView::Map3D::Map3DLiveTelemetrySnapshot& snapshot) const;
+    void flushFlightPositions(quint64 hostTimeUs);
     void maybeForwardMap3DSample(const VaporView::EpsilonData& epsilonData, quint64 recordTimestampUs,
                                  MapSampleSource source = MapSampleSource::Live);
     void noteMap3DSampleDrop(const QString& source, const QString& reason, quint64 recordTimestampUs = 0);

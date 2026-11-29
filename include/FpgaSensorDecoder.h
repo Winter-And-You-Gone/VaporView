@@ -35,6 +35,7 @@ struct Reading
     quint16 message = 0;
     quint16 schema = 0;
     quint64 timestamp = 0;
+    quint64 hostSampleUs = 0;
     quint32 flags = 0;
     QByteArray rawPayload;
     std::vector<TlvRecord> records;

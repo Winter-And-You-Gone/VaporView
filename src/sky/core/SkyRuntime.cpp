@@ -1,4 +1,5 @@
 #include "SkyRuntime.h"
+#include "shared/session/CalibrationRuntime.h"
 #include "FpgaTelemetry.h"
 #include "LogService.h"
 #include "LogContext.h"
@@ -372,6 +373,16 @@ SkyRuntime::SkyRuntime(const SkyRuntimeOptions& options, QObject *parent)
                 else j["raw_wave"]=reference;
             }
             j["stream_id"]=fpga_feature_stream_;j["event_sequence"]=QString::number(++fpga_feature_sequence_);
+            if (!preview_calibration_.isEmpty()) {
+                Session::HarmonicLayout layout;
+                layout.channel = stream.source;
+                layout.originalPoints = stream.totalPoints;
+                const auto row = Session::calculateRuntimeConcentration(preview_calibration_, fpga_feature_stream_,
+                    t, fpga_feature_sequence_, layout, *stream.normalizedFeature);
+                j["water_integral"] = row["initial_concentration"];
+                j["water_status"] = row["status"];
+                j["water_file_sha"] = row["vcal_sha256"];
+            }
             // A sequence gap is observable at the receiver and pauses collection.
             if(fpga_features_.size()>=4096)fpga_features_.pop_front();
             fpga_features_.push_back(QJsonDocument(j).toJson(QJsonDocument::Compact));
@@ -398,7 +409,7 @@ SkyRuntime::SkyRuntime(const SkyRuntimeOptions& options, QObject *parent)
         }
     });
     connect(&device_manager_, &SkyDeviceManager::fpgaSensorUpdated, this, [this](const FpgaSensor::Reading& r) {
-        sendFrame(MsgType::FpgaSensor, FpgaRemote::encodeSensor(r,currentTimestampUs()));
+        sendFrame(MsgType::FpgaSensor, FpgaRemote::encodeSensor(r,r.hostSampleUs ? r.hostSampleUs : currentTimestampUs()));
     });
     connect(&device_manager_,&SkyDeviceManager::internalEnvironmentUpdated,this,[this](const FpgaSensor::Reading& r) {
         sendFrame(MsgType::InternalEnvironment,FpgaRemote::encodeSensor(r,currentTimestampUs()));
@@ -1092,6 +1103,11 @@ void SkyRuntime::sendBasicTelemetry()
     const DeviceStatusItem lidarStatus = device_manager_.status(SkyDeviceId::Lidar);
     const DeviceStatusItem hc2aStatus = device_manager_.status(SkyDeviceId::Hc2a);
     const DeviceStatusItem ptbStatus = device_manager_.status(SkyDeviceId::Ptb);
+    data.position_sample_us = device_manager_.positionSampleTimeUs();
+    if (!data.position_sample_us) data.position_sample_us=epsilonStatus.last_data_time_us;
+    data.environment_sample_us=hc2aStatus.last_data_time_us;
+    data.pressure_sample_us=ptbStatus.last_data_time_us;
+    data.lidar_sample_us=lidarStatus.last_data_time_us;
     const bool hasEpsilon = epsilon.valid && connectedAndFresh(epsilonStatus, nowUs, 2'000'000ULL);
     const bool hasLidar = lidar.valid && connectedAndFresh(lidarStatus, nowUs, 2'000'000ULL);
     const bool hasHc2a = hc2a.valid && connectedAndFresh(hc2aStatus, nowUs, 3'000'000ULL);
@@ -1943,6 +1959,21 @@ SkyCommandResult SkyRuntime::executeCommand(const CommandMessage& command)
                                  ? CommandErrorCode::Ok
                                  : CommandErrorCode::SerialPortDetectionNotRunning);
         break;
+    case CommandId::SetWaterCalibration: {
+        const auto runtime = QJsonDocument::fromJson(command.payload).object();
+        if (!Session::validateRuntimeCalibration(runtime).isEmpty()) {
+            result.ack = makeAck(command, CommandErrorCode::InvalidPayload);
+            break;
+        }
+        std::lock_guard lock(fpga_feature_mutex_);
+        if (session_recorder_.recordingState() && runtime != preview_calibration_) {
+            result.ack = makeAck(command, CommandErrorCode::DeviceOperationBusy);
+            break;
+        }
+        preview_calibration_ = runtime;
+        result.ack = makeAck(command, CommandErrorCode::Ok);
+        break;
+    }
     case CommandId::StartRecording:
         if(!command.payload.isEmpty()) {
             QString calibrationError;
@@ -1955,6 +1986,10 @@ SkyCommandResult SkyRuntime::executeCommand(const CommandMessage& command)
         {
             result.ack = makeAck(command, CommandErrorCode::DeviceOperationBusy);
             break;
+        }
+        if (!command.payload.isEmpty()) {
+            std::lock_guard lock(fpga_feature_mutex_);
+            preview_calibration_ = QJsonDocument::fromJson(command.payload).object()["runtime"].toObject();
         }
         if (session_recorder_.isRecording())
         {

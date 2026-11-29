@@ -274,6 +274,7 @@ struct LidarData
 
 struct TemperatureControllerChannelData
 {
+  uint64_t sample_time_us = 0;
   double target_temperature_c = std::numeric_limits<double>::quiet_NaN();
   double measured_temperature_c = std::numeric_limits<double>::quiet_NaN();
   double output_percent = std::numeric_limits<double>::quiet_NaN();

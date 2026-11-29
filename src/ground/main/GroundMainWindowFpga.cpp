@@ -1225,6 +1225,7 @@ void MainWindow::setupFpgaControlPage()
     },Qt::QueuedConnection);
     connect(controller,&Controller::temperatureDataUpdated,this,[this](const VaporView::TemperatureControllerData& data) {
         if(isRemoteSkyMode() || isUiTestMode())return;
+        noteFlightTec(data);
         const auto previous=state_->current_temperature_controller_.timestamp;
         const double seconds=std::chrono::duration<double>(data.timestamp-previous).count();
         state_->current_temperature_controller_=data;
@@ -1463,8 +1464,10 @@ void MainWindow::receiveRemoteFpgaStatus(const QJsonObject& status)
     const auto previousStatus = state_->fpga_session_.remoteStatus;
     if (isRemoteSkyMode() && isFpgaRelayPath() &&
         ((previousStatus.value("ready").toBool() && !status.value("ready").toBool()) ||
-         previousStatus.value("simulation").toBool() != status.value("simulation").toBool()))
+         previousStatus.value("simulation").toBool() != status.value("simulation").toBool())) {
+        clearFlightMeasurements();
         clearExternalSensorReadings();
+    }
     const auto configuration = status.value("configuration").toObject();
     const bool configurationChanged = configuration != state_->fpga_session_.remoteStatus.value("configuration").toObject();
     state_->fpga_session_.updateRemoteStatus(status);
@@ -1510,6 +1513,13 @@ void MainWindow::applyExternalFpgaReading(const VaporView::FpgaSensor::Reading& 
     using VaporView::FpgaSensor::SensorKind;
     const bool valid = r.validity.structure && r.validity.crc && r.validity.deviceOnline && r.validity.measurement;
     const auto now = std::chrono::steady_clock::now();
+    auto& fields=state_->flight_measurements_.fields;
+    if (r.kind==SensorKind::Ptb210 && r.pressurePa) fields[FlightMeasurements::Pressure].add(r.hostSampleUs,valid ? *r.pressurePa/100. : qQNaN());
+    if (r.kind==SensorKind::Hc2a) {
+        if(r.temperatureC) fields[FlightMeasurements::Temperature].add(r.hostSampleUs,valid ? *r.temperatureC : qQNaN());
+        if(r.humidityPct) fields[FlightMeasurements::Humidity].add(r.hostSampleUs,valid ? *r.humidityPct : qQNaN());
+    }
+    if(r.kind==SensorKind::Sdfm300 && r.distanceMm) fields[FlightMeasurements::Distance].add(r.hostSampleUs,valid ? *r.distanceMm/1000. : qQNaN());
     if (r.source == 0x40 && r.kind == SensorKind::Ptb210) {
         if (valid && r.pressurePa && std::isfinite(*r.pressurePa)) {
             state_->current_ptb_ = {};
@@ -1565,9 +1575,7 @@ void MainWindow::receiveFpgaMeasurements(const VaporView::FpgaSensor::AdaptedMea
             state_->current_epsilon_ = *m.epsilon;
             state_->current_epsilon_.timestamp = now;
             state_->fpga_epsilon_status_fresh_ = m.epsilonStatusFresh;
-#ifdef VAPORVIEW_HAS_OSGEARTH
             const auto previousPositionTime=state_->fpga_position_time_;
-#endif
             state_->fpga_position_valid_=m.epsilonPositionTime.has_value();
             state_->fpga_velocity_valid_=m.epsilonVelocityTime.has_value();
             state_->fpga_position_time_=m.epsilonPositionTime.value_or(std::chrono::steady_clock::time_point{});
@@ -1578,10 +1586,12 @@ void MainWindow::receiveFpgaMeasurements(const VaporView::FpgaSensor::AdaptedMea
             if (!m.epsilonStatusFresh) state_->current_epsilon_.filter_status_bits &= ~quint16(0xf);
             if (!state_->fpga_position_valid_) { state_->current_epsilon_.latitude_deg=std::numeric_limits<double>::quiet_NaN(); state_->current_epsilon_.longitude_deg=std::numeric_limits<double>::quiet_NaN(); state_->current_epsilon_.height_m=std::numeric_limits<double>::quiet_NaN(); }
             if (!state_->fpga_velocity_valid_) state_->current_epsilon_.vel_n_mps=state_->current_epsilon_.vel_e_mps=state_->current_epsilon_.vel_d_mps=std::numeric_limits<double>::quiet_NaN();
+            if (state_->fpga_position_valid_ && state_->fpga_position_time_!=previousPositionTime) {
+                if(state_->current_epsilon_.gnss_fix_code>0) noteFlightAltitude(r.hostSampleUs,state_->current_epsilon_.height_m);
 #ifdef VAPORVIEW_HAS_OSGEARTH
-            if (state_->fpga_position_valid_ && state_->fpga_position_time_!=previousPositionTime)
-                maybeForwardMap3DSample(state_->current_epsilon_, VaporView::Ground::Session::GroundRecordingService::currentTimestampUs());
+                maybeForwardMap3DSample(state_->current_epsilon_, r.hostSampleUs);
 #endif
+            }
         }
         else if (!valid) state_->current_epsilon_ = VaporView::EpsilonData{};
     }

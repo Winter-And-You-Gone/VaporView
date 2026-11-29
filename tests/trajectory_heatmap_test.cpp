@@ -47,7 +47,7 @@ int main()
 
     static_assert(static_cast<int>(HeatMetric::Peak) == 0 && static_cast<int>(HeatMetric::Humidity) == 1
                   && static_cast<int>(HeatMetric::Temperature) == 2 && static_cast<int>(HeatMetric::Pressure) == 3);
-    static_assert(sizeof(TrajectoryHeatValues) <= 64);
+    static_assert(sizeof(TrajectoryHeatValues) <= 96);
     require(heatMetricName(HeatMetric::Peak, true) == QStringLiteral("Peak")
                 && heatMetricName(HeatMetric::Peak, false) == QStringLiteral("峰值"),
             "peak label");
