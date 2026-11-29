@@ -111,20 +111,24 @@ void testLanListenerSettings()
     require(!enabled->isChecked(), "HTTPS listener is opt-in");
     enabled->setChecked(true);
     field<QDialogButtonBox>(dialog, "gatewayDialogButtons")->button(QDialogButtonBox::Save)->click();
-    require(dialog.result() != QDialog::Accepted, "listener requires TLS configuration");
-    field<QLineEdit>(dialog, "gatewayListenerCertificate")->setText(QStringLiteral("certificate.pem"));
-    field<QLineEdit>(dialog, "gatewayListenerPrivateKey")->setText(QStringLiteral("private-key.pem"));
-    field<QLineEdit>(dialog, "gatewayListenerAddress")->setText(QStringLiteral("192.0.2.10"));
-    field<QSpinBox>(dialog, "gatewayListenerPort")->setValue(8844);
-    field<QDialogButtonBox>(dialog, "gatewayDialogButtons")->button(QDialogButtonBox::Save)->click();
-    require(dialog.result() == QDialog::Accepted, "HTTPS listener accepts TLS paths and bind endpoint");
-    saveGatewaySettings(dialog.settings());
+    require(dialog.result() == QDialog::Accepted, "listener defaults to automatic TLS provisioning");
+    GatewaySettingsDialog custom(saved, nullptr, true);
+    field<QCheckBox>(custom, "gatewayListenerEnabled")->setChecked(true);
+    field<QLineEdit>(custom, "gatewayListenerCertificate")->setText(QStringLiteral("certificate.pem"));
+    field<QDialogButtonBox>(custom, "gatewayDialogButtons")->button(QDialogButtonBox::Save)->click();
+    require(custom.result() != QDialog::Accepted, "partial TLS override rejected");
+    field<QLineEdit>(custom, "gatewayListenerPrivateKey")->setText(QStringLiteral("private-key.pem"));
+    field<QLineEdit>(custom, "gatewayListenerAddress")->setText(QStringLiteral("192.0.2.10"));
+    field<QSpinBox>(custom, "gatewayListenerPort")->setValue(8844);
+    field<QDialogButtonBox>(custom, "gatewayDialogButtons")->button(QDialogButtonBox::Save)->click();
+    require(custom.result() == QDialog::Accepted, "HTTPS listener accepts TLS paths and bind endpoint");
+    saveGatewaySettings(custom.settings());
     const auto listener = loadGatewaySettings().connection.listener;
     require(listener.enabled && listener.address == QStringLiteral("192.0.2.10") && listener.port == 8844,
             "LAN listener settings survive reopening");
     require(listener.certificateFile == "certificate.pem" && listener.privateKeyFile == "private-key.pem", "TLS paths persist");
-    enabled->setChecked(false);
-    saveGatewaySettings(dialog.settings());
+    field<QCheckBox>(custom, "gatewayListenerEnabled")->setChecked(false);
+    saveGatewaySettings(custom.settings());
     require(!loadGatewaySettings().connection.listener.enabled, "explicitly disabling the listener survives restart");
 }
 

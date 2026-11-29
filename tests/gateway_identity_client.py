@@ -1,0 +1,45 @@
+"""Probe the generated leaf with normal certificate and hostname checks, without installing trust."""
+import base64
+import hashlib
+import http.client
+import json
+import os
+from pathlib import Path
+import socket
+import ssl
+import sys
+
+certificate = ssl.PEM_cert_to_DER_cert(Path(sys.argv[1]).read_text("ascii"))
+port = int(sys.argv[2])
+trusted = ssl.create_default_context(cafile=sys.argv[1])
+
+for hostname, context in [("127.0.0.1", ssl.create_default_context()), ("wrong.invalid", trusted)]:
+    try:
+        with socket.create_connection(("127.0.0.1", port), timeout=5) as raw:
+            context.wrap_socket(raw, server_hostname=hostname).close()
+    except ssl.SSLCertVerificationError:
+        pass
+    else:
+        raise AssertionError(f"unexpected TLS trust for {hostname}")
+
+for hostname in ("127.0.0.1", "localhost"):
+    conn = http.client.HTTPSConnection(hostname, port, context=trusted, timeout=5)
+    try:
+        conn.connect()
+        assert conn.sock.getpeercert(binary_form=True) == certificate
+        conn.request("GET", "/api/v1/status")
+        response = conn.getresponse()
+        assert response.status == 200 and json.load(response)["linkConnected"] is False
+    finally:
+        conn.close()
+
+conn = http.client.HTTPSConnection("127.0.0.1", port, context=trusted, timeout=5)
+try:
+    key = base64.b64encode(os.urandom(16)).decode("ascii")
+    conn.request("GET", "/api/v1/stream", headers={"Upgrade": "websocket", "Connection": "Upgrade",
+                 "Sec-WebSocket-Version": "13", "Sec-WebSocket-Key": key})
+    response = conn.getresponse()
+    accept = hashlib.sha1((key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").encode("ascii")).digest()
+    assert response.status == 101 and response.getheader("Sec-WebSocket-Accept") == base64.b64encode(accept).decode()
+finally:
+    conn.close()

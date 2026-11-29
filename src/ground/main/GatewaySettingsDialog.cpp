@@ -3,9 +3,15 @@
 #include "shared/config/ApplicationConfig.h"
 #include "shared/config/SettingsWriteBarrier.h"
 
+#include "ground/gateway/GatewayIdentity.h"
+
 #include <QCheckBox>
+#include <QMessageBox>
+#include <QSaveFile>
+#include <QDir>
 #include <QDialogButtonBox>
 #include <QFileDialog>
+#include <QFileInfo>
 #include <QFormLayout>
 #include <QFont>
 #include <QGroupBox>
@@ -208,6 +214,34 @@ GatewaySettingsDialog::GatewaySettingsDialog(const GatewaySettings& value,
         listenerConfig.certificateFile, QStringLiteral("gatewayListenerCertificate"));
     listener_key_ = pemInput(english ? QStringLiteral("Private key") : QStringLiteral("私钥"),
         listenerConfig.privateKeyFile, QStringLiteral("gatewayListenerPrivateKey"));
+    listener_certificate_->setPlaceholderText(english ? tr("Leave both fields empty for a 10-year self-signed certificate")
+                                                      : QStringLiteral("两项留空，自动签发十年期证书"));
+    auto *publicCert = new QPushButton(english ? tr("Export public certificate…") : QStringLiteral("导出公钥证书…"), listener);
+    listenerForm->addRow(publicCert);
+    auto updatePublicCert = [this, publicCert] {
+        publicCert->setEnabled(listener_certificate_->text().trimmed().isEmpty() && listener_key_->text().trimmed().isEmpty() &&
+            QFileInfo::exists(QDir(Gateway::gatewayCertificateDirectory()).filePath("gateway.crt")));
+    };
+    updatePublicCert();
+    connect(listener_certificate_, &QLineEdit::textChanged, this, updatePublicCert);
+    connect(listener_key_, &QLineEdit::textChanged, this, updatePublicCert);
+    if (service) connect(service, &Gateway::GatewayService::listenerStatusChanged, this, updatePublicCert);
+    connect(publicCert, &QPushButton::clicked, this, [this, publicCert] {
+        const auto path = QFileDialog::getSaveFileName(this, publicCert->text(), QStringLiteral("gateway.crt"),
+            QStringLiteral("X.509 (*.crt)"));
+        if (path.isEmpty()) return;
+        const QDir dir(Gateway::gatewayCertificateDirectory());
+        // Export the public certificate only, even if the selected destination already exists.
+        const auto certs = QSslCertificate::fromPath(dir.filePath("gateway.crt"), QSsl::Pem);
+        QSaveFile output(path.endsWith(".crt", Qt::CaseInsensitive) ? path : path + ".crt");
+        if (certs.size() == 1 && output.open(QIODevice::WriteOnly))
+        {
+            const auto pem = certs.first().toPem();
+            if (output.write(pem) == pem.size() && output.commit()) return;
+        }
+        QMessageBox::warning(this, publicCert->text(), english_ ? tr("Could not export the certificate.")
+                                                               : QStringLiteral("无法导出公钥证书。"));
+    });
     auto *listenerStatus = new QLabel(service ? service->listenerStatusText() : QString(), listener);
     listenerStatus->setObjectName(QStringLiteral("gatewayListenerStatus"));
     listenerStatus->setWordWrap(true);
@@ -313,7 +347,7 @@ void GatewaySettingsDialog::acceptSettings()
         if (!error.isEmpty() || config.deviceId.isEmpty() || config.deviceId.size() > 128)
         {
             validation_->setText(english_
-                ? QStringLiteral("Enter a valid bind IP, PEM certificate chain, private key and a device ID of 1 to 128 characters.")
+                ? QStringLiteral("Enter a valid bind IP and a device ID of 1 to 128 characters. Choose both PEM files or leave both empty.")
                 : (error.isEmpty() ? QStringLiteral("请输入 1 至 128 个字符的设备标识") : error));
             validation_->show();
             return;
