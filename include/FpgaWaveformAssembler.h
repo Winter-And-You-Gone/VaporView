@@ -4,6 +4,7 @@
 #include <QVector>
 #include <QMetaType>
 #include <QString>
+#include <QJsonObject>
 
 #include <cstdint>
 #include <map>
@@ -59,6 +60,7 @@ struct CompletedStream
       // Host telemetry sequence; never serialized into the FPGA raw format.
       QString featureStreamId;
       quint64 featureSequence = 0;
+    QJsonObject calibrationWave; // Optional source-side archive reference on remote feature telemetry.
     quint64 firstHostTimeUs = 0;
     QVector<qint32> signed32Samples;
     QVector<quint32> unsigned32Samples;

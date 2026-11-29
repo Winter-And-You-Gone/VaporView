@@ -1,0 +1,206 @@
+#include "CalibrationService.h"
+#include "FpgaHarmonics.h"
+#include <QDir>
+#include <QJsonDocument>
+
+namespace VaporView::Ground::Calibration
+{
+QString CalibrationService::evidenceDirectory() const
+{
+    return QDir(store_.directory()).filePath("evidence");
+}
+
+bool CalibrationService::evidenceEvent(QJsonObject event)
+{
+    event["utc"] = calibrationUtcNow();
+    event["monotonic_ms"] = QString::number(clock_());
+    const auto line = QJsonDocument(event).toJson(QJsonDocument::Compact) + '\n';
+    if (journal_.write(line) != line.size() || !journal_.flush())
+        journalFailed_ = true;
+    return !journalFailed_;
+}
+
+void CalibrationService::waveControl(bool enabled)
+{
+    leaseSent_ = clock_();
+    emit remoteWaveControl({{"op", "calibration_waves"},
+                            {"run", runId_},
+                            {"wavelength", state_.project.wavelengthNm},
+                            {"enabled", enabled}});
+}
+
+bool CalibrationService::beginEvidence(int index, const QString& gas)
+{
+    auto& p = state_.project;
+    auto& stage = p.stages[index];
+    QString error;
+    runId_ = calibrationUuid();
+    remoteEvidence_ = device_.value("transport") == "remote_fpga";
+    remoteReady_ = false;
+    journalFailed_ = false;
+    journal_.setFileName(QDir(evidenceDirectory()).filePath(runId_ + ".jsonl"));
+    if (!QDir().mkpath(evidenceDirectory()) || !journal_.open(QIODevice::WriteOnly | QIODevice::NewOnly))
+        error = journal_.errorString();
+    else if (!remoteEvidence_)
+        waves_.open(evidenceDirectory(), runId_, error);
+    const QJsonObject header{{"event", "begin"},
+                             {"schema", 1},
+                             {"run", runId_},
+                             {"task", p.id},
+                             {"stage", stage.id},
+                             {"wavelength_nm", p.wavelengthNm},
+                             {"gas_reference", gas},
+                             {"stage_note", stage.note},
+                             {"configured_ms", QString::number(stage.configuredMs)},
+                             {"concentration", stage.concentration},
+                             {"unit", p.stageUnit()},
+                             {"cell_effective_path_m", p.cellPathM},
+                             {"device", device_},
+                             {"software_version", p.softwareVersion},
+                             {"configuration", remoteEvidence_ ? remoteConfiguration_ : localConfiguration_},
+                             {"wave_location", remoteEvidence_ ? "sky" : "ground"}};
+    if (error.isEmpty() && !evidenceEvent(header))
+        error = journal_.errorString();
+    if (!error.isEmpty()) {
+        waves_.close();
+        journal_.close();
+        message(QStringLiteral("无法开始定标原始记录 %1").arg(error), true);
+        return false;
+    }
+    evidenceStage_ = index;
+    stage.evidenceRuns.append(runId_);
+    dirty_ = true;
+    if (remoteEvidence_)
+        waveControl(true);
+    return true;
+}
+
+void CalibrationService::endEvidence(const QString& event, const QString& reason)
+{
+    if (evidenceStage_ < 0)
+        return;
+    evidenceEvent({{"event", event}, {"reason", reason}});
+    if (remoteEvidence_)
+        waveControl(false);
+    closeAfter_ = 0;
+    waves_.close();
+    journal_.close();
+    evidenceStage_ = -1;
+    runId_.clear();
+}
+
+void CalibrationService::beginGasSwitch(int index, const QString& gas)
+{
+    submit([this, index, gas] {
+        if (!editable())
+            return;
+        const auto error = preflight(false);
+        if (!error.isEmpty()) {
+            message(error, true);
+            return;
+        }
+        if (index < 0 || index >= state_.project.stages.size()) {
+            message(QStringLiteral("请先选择浓度阶段"), true);
+            return;
+        }
+        const auto& s = state_.project.stages[index];
+        if (s.status == "complete" || s.status == "abandoned") {
+            message(QStringLiteral("请选择待采或暂停的阶段"), true);
+            return;
+        }
+        if (!beginEvidence(index, gas))
+            return;
+        if (!evidenceEvent({{"event", "gas_switch"}})) {
+            pause(QStringLiteral("换气事件写入失败"));
+            return;
+        }
+        if (persist())
+            message(QStringLiteral("已开始记录换气过程，稳定后可开始计时"));
+    });
+}
+
+bool CalibrationService::recordingSensorDetails(bool remote) const
+{
+    std::lock_guard lock(mutex_);
+    return evidenceStage_ >= 0 && remote == remoteEvidence_;
+}
+
+void CalibrationService::noteConfiguration(bool remote, const QJsonObject& configuration)
+{
+    std::lock_guard lock(mutex_);
+    auto& latest = remote ? remoteConfiguration_ : localConfiguration_;
+    if (latest == configuration)
+        return;
+    latest = configuration;
+    if (evidenceStage_ >= 0 && remote == remoteEvidence_)
+        evidenceEvent({{"event", "configuration"}, {"data", latest}});
+}
+
+void CalibrationService::replayWaves(const QString& directory, int first, int end)
+{
+    submit([this, directory, first, end] {
+        if (!editable() || (dirty_ && !persist()))
+            return;
+        if (first < 0 || end < 0 || (end == 0 ? first != 0 : end <= first)) {
+            message(QStringLiteral("取峰窗口无效"), true);
+            return;
+        }
+        auto project = state_.project;
+        const QString root = directory.isEmpty() ? evidenceDirectory() : directory;
+        QString error = outsideStateLock([&]() -> QString {
+            int count = 0;
+            for (auto& stage : project.stages)
+                for (auto& lane : stage.samples)
+                    for (auto& row : lane) {
+                        if (row.rawWave.isEmpty())
+                            return QStringLiteral("此任务含有仅保存峰值的旧周期，无法从波形重算");
+                        auto& f = row.feature;
+                        FpgaWave::CompletedStream stream;
+                        QString detail;
+                        if (!VaporView::Session::CalibrationWaves::read(root, row.rawWave, f.hostTimeUs,
+                                                                        stream, detail))
+                            return detail;
+                        if (stream.source != f.channel || stream.cycleId != f.cycleId ||
+                            stream.timestamp != f.fpgaTick || stream.totalPoints != f.originalPoints)
+                            return QStringLiteral("原始波形的通道或周期标识不匹配");
+                        auto feature = FpgaWave::normalizedCycleFeature(stream);
+                        if (end && !(feature.quality & 28)) {
+                            if (quint32(end) > stream.totalPoints)
+                                return QStringLiteral("取峰窗口超出周期点数");
+                            stream.dliaPoints = stream.dliaPoints.mid(first, end - first);
+                            stream.totalPoints = end - first;
+                            feature = FpgaWave::normalizedCycleFeature(stream);
+                            if (feature.peakIndex >= 0)
+                                feature.peakIndex += first;
+                        }
+                        f.peak = feature.peak;
+                        f.peakIndex = feature.peakIndex;
+                        f.validPoints = feature.validPoints;
+                        f.qualityFlags =
+                            feature.quality | (f.qualityFlags & 16); // Preserve link continuity observations.
+                        ++count;
+                    }
+            return count ? QString() : QStringLiteral("当前任务没有已采集的周期");
+        });
+        if (!error.isEmpty()) {
+            message(error, true);
+            return;
+        }
+        project.id = calibrationUuid();
+        project.createdUtc = calibrationUtcNow();
+        project.replayFirst = first;
+        project.replayEnd = end;
+        project.invalidateFits();
+        if (!outsideStateLock([&] { return store_.saveDraft(project, &error); })) {
+            message(error, true);
+            return;
+        }
+        state_.project = std::move(project);
+        state_.activeStage = -1;
+        draftBudgetBytes_ = store_.draftStorageBytes();
+        dirty_ = false;
+        listFiles();
+        message(QStringLiteral("已从原始波形创建新草稿，可审核、拟合并生成文件"));
+    });
+}
+} // namespace VaporView::Ground::Calibration

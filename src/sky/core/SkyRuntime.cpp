@@ -362,6 +362,15 @@ SkyRuntime::SkyRuntime(const SkyRuntimeOptions& options, QObject *parent)
             auto j=QJsonDocument::fromJson(FpgaRemote::encodeCycleFeature(t,stream)).object();
             if(j.isEmpty())return;
             std::lock_guard lock(fpga_feature_mutex_);
+            if (!calibration_run_.isEmpty() && calibration_lease_.hasExpired(20000)) {
+                calibration_run_.clear(); calibration_waves_.close();
+            }
+            if (!calibration_run_.isEmpty() && stream.source==calibration_channel_) {
+                QString error;
+                const auto reference=calibration_waves_.append(t,stream,error);
+                if(reference.isEmpty()){calibration_run_.clear();calibration_waves_.close();}
+                else j["raw_wave"]=reference;
+            }
             j["stream_id"]=fpga_feature_stream_;j["event_sequence"]=QString::number(++fpga_feature_sequence_);
             // A sequence gap is observable at the receiver and pauses collection.
             if(fpga_features_.size()>=4096)fpga_features_.pop_front();
@@ -1645,7 +1654,28 @@ void SkyRuntime::submitCommand(const CommandMessage& command,
             const auto callbacks=std::move(active_command_callbacks_); active_command_callbacks_.clear();
             for (const auto& callback:callbacks) callback(result);
         };
-        if (fpgaAi8Page) {
+        if (operation["op"]=="calibration_waves") {
+            const QString run=operation["run"].toString();
+            QString error;
+            {
+                std::lock_guard lock(fpga_feature_mutex_);
+                if (!operation["enabled"].toBool()) {
+                    if(run==calibration_run_){calibration_run_.clear();calibration_waves_.close();}
+                } else if(run==calibration_run_) {
+                    calibration_lease_.restart();
+                } else if(!calibration_run_.isEmpty() && !calibration_lease_.hasExpired(20000)) {
+                    error=QStringLiteral("已有定标波形采集");
+                } else {
+                    const QString base=options_.simulate_fpga ? QDir(QFileInfo(options_.config_path).absolutePath()).filePath("simulated_sessions") : defaultRecordingDirectory();
+                    calibration_run_.clear();
+                    if(calibration_waves_.open(QDir(base).filePath("calibration_evidence"),run,error)) {
+                        calibration_channel_=operation["wavelength"]==816 ? 0x31 : 0x30;
+                        calibration_run_=run;calibration_lease_.start();
+                    }
+                }
+            }
+            finish(error.isEmpty()?CommandErrorCode::Ok:CommandErrorCode::ConfigSaveFailed,error,FpgaRemote::encodeStatus(currentFpgaStatus()));
+        } else if (fpgaAi8Page) {
             Ai8TemperatureControllerProtocol::PageData page;
             if (!TelemetryCodec::parseAi8PageData(request.payload, page) ||
                 (request.operation == DeviceOperation::WriteAi8ParameterChanges) != (page.writeFields != 0)) {

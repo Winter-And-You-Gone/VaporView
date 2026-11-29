@@ -13,6 +13,9 @@
 #include <QDateTime>
 #include <QDoubleSpinBox>
 #include <QFileDialog>
+#include <QDir>
+#include <QCoreApplication>
+#include <climits>
 #include <QFileInfo>
 #include <QFrame>
 #include <QFutureWatcher>
@@ -338,10 +341,14 @@ WaterCalibrationPage::WaterCalibrationPage(QWidget *parent,const QString& root,s
     button(QStringLiteral("删除 / 废弃"),"calibrationRemoveStage",editRow,[this]{state_->service->removeStage(state_->stageIndex);});
     button(QStringLiteral("上移"),"calibrationStageUp",editRow,[this]{state_->service->moveStage(state_->stageIndex,-1);});
     button(QStringLiteral("下移"),"calibrationStageDown",editRow,[this]{state_->service->moveStage(state_->stageIndex,1);});editRow->addStretch();a->addLayout(editRow);
+    auto *gasRow=new QHBoxLayout;
+    auto *gas=new QLineEdit;gas->setMaxLength(256);gas->setPlaceholderText(QStringLiteral("标气瓶号 / 证书编号"));gasRow->addWidget(gas,1);
+    button(QStringLiteral("开始换气记录"),"calibrationGasSwitch",gasRow,[this,gas]{state_->service->beginGasSwitch(state_->stageIndex,gas->text());});
+    a->addLayout(gasRow);
     s.stable=new QCheckBox(QStringLiteral("已切换至此阶段标气，并确认气路和测量信号稳定"));s.stable->setObjectName("calibrationStableConfirmed");a->addWidget(s.stable);
     auto *runRow=new QHBoxLayout;
-    auto *startStage=button(QStringLiteral("确认稳定，开始 / 继续采集"),"calibrationStartStage",runRow,[this]{
-        state_->service->startStage(state_->stageIndex);state_->stable->setChecked(false);});
+    auto *startStage=button(QStringLiteral("确认稳定，开始 / 继续采集"),"calibrationStartStage",runRow,[this,gas]{
+        state_->service->startStage(state_->stageIndex,false,gas->text());state_->stable->setChecked(false);});
     startStage->setEnabled(false);
     connect(s.stable,&QCheckBox::toggled,startStage,&QPushButton::setEnabled);
     button(QStringLiteral("暂停"),"calibrationPauseStage",runRow,[this]{state_->service->pauseStage();});
@@ -394,6 +401,17 @@ WaterCalibrationPage::WaterCalibrationPage(QWidget *parent,const QString& root,s
     button(QStringLiteral("导入外部 .vcal"),"calibrationBrowseFile",manage,[this]{const auto path=QFileDialog::getOpenFileName(this,QStringLiteral("导入定标文件"),{},"Calibration (*.vcal)");if(!path.isEmpty())state_->service->copyFile(path,QFileInfo(path).fileName());});
     button(QStringLiteral("创建修订任务"),"calibrationRevise",manage,[this]{state_->service->openProject(state_->files->currentData().toString(),false);});
     button(QStringLiteral("刷新文件"),"calibrationRefreshFiles",manage,[this]{state_->service->refreshFiles();});f->addLayout(manage);
+    auto *replayRow=new QHBoxLayout;
+    button(QStringLiteral("从原始波形重算当前任务"),"calibrationReplay",replayRow,[this]{
+        bool ok=false;
+        const auto folder=QFileDialog::getExistingDirectory(this,QStringLiteral("选择包含 .waves 的原始记录目录"),
+            QDir(QCoreApplication::applicationDirPath()).filePath("calibrations/evidence"));
+        if(folder.isEmpty())return;
+        const int end=QInputDialog::getInt(this,QStringLiteral("重算取峰窗口"),QStringLiteral("结束点（不含），0 表示全周期"),0,0,INT_MAX,1,&ok);
+        if(!ok)return;
+        const int first=end ? QInputDialog::getInt(this,QStringLiteral("重算取峰窗口"),QStringLiteral("起始点（含，从 0 开始）"),0,0,end-1,1,&ok) : 0;
+        if(ok)state_->service->replayWaves(folder,first,end);
+    });replayRow->addStretch();f->addLayout(replayRow);
     auto *fileActions=new QHBoxLayout;
     button(QStringLiteral("复制 / 另存为"),"calibrationCopyFile",fileActions,[this]{state_->service->copyFile(state_->files->currentData().toString(),state_->filename->text());});
     button(QStringLiteral("归档"),"calibrationArchiveFile",fileActions,[this]{state_->service->removeFile(state_->files->currentData().toString(),true);});
