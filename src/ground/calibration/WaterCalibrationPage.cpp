@@ -730,7 +730,7 @@ void WaterCalibrationPage::loadConcentrationResults(const QString& filename)
             const auto& snapshot = loaded.recorded.snapshot;
             const auto& rows = loaded.recorded.rows;
             QStringList preview{QStringLiteral("定标文件  %1\n任务名称  %2\n浓度记录  %3 条（显示前 200 条）\n")
-                                    .arg(snapshot["filename"].toString(), snapshot["task_name"].toString()).arg(rows.size())};
+                                    .arg(snapshot["filename"].toString(), snapshot["task_name"].toString()).arg(loaded.recorded.recordCount)};
             for (int i = 0; i < std::min(200, int(rows.size())); ++i) {
                 const auto& row = rows[i];
                 preview << historyRow(row["wavelength_nm"].toInt(), row["valid"].toBool(),
@@ -746,7 +746,7 @@ void WaterCalibrationPage::loadConcentrationResults(const QString& filename)
         }
         state_->details->setPlainText(preview.join('\n'));
         state_->status->setText(QStringLiteral("已读取独立历史快照；当前定标选择不会覆盖历史结果。 ")+result.warning);});
-    watcher->setFuture(QtConcurrent::run([filename]{HistoryResult r;r.recorded=readRecordedConcentrations(filename);r.isRecorded=r.recorded.success || filename.endsWith(".jsonl",Qt::CaseInsensitive) || QFileInfo(filename).fileName()=="calibration_snapshot.json";
+    watcher->setFuture(QtConcurrent::run([filename]{HistoryResult r;r.recorded=readRecordedConcentrations(filename, 200);r.isRecorded=r.recorded.success || filename.endsWith(".jsonl",Qt::CaseInsensitive) || QFileInfo(filename).fileName()=="calibration_snapshot.json";
         if(!r.isRecorded){Library l;QString e;Store().load(l,&e);r.legacy=readResults(filename,l.fits);}return r;}));
 }
 void WaterCalibrationPage::exportConcentrationResults(const QString& filename)

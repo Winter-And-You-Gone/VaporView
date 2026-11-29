@@ -58,6 +58,18 @@ Result corrupt(const QString& detail) { return {Status::Corrupt, detail}; }
 Result ioError(const QFileDevice& file) { return {Status::IoError, file.errorString()}; }
 Result missing() { return {Status::Missing, QStringLiteral("Session category is absent")}; }
 
+Result concentrationResult(const Calibration::ConcentrationScan& scan)
+{
+    using Calibration::ConcentrationStatus;
+    switch (scan.status) {
+    case ConcentrationStatus::Ok: return {Status::Ok, {}, scan.records};
+    case ConcentrationStatus::Cancelled: return {Status::Cancelled, QStringLiteral("Visitor stopped"), scan.records};
+    case ConcentrationStatus::IoError: return {Status::IoError, scan.error};
+    case ConcentrationStatus::Corrupt: return corrupt(scan.error);
+    }
+    Q_UNREACHABLE();
+}
+
 bool contains(Range range, quint64 timestamp)
 {
     return timestamp >= range.firstUs && timestamp <= range.lastUs;
@@ -445,14 +457,10 @@ Result Reader::visit(Category category, Range range, const Visitor& visitor) con
         return {Status::Ok, state_->waveformStatus.message, selected};
     }
     if (category == Category::Concentrations) {
-        const auto recorded = Calibration::readRecordedConcentrations(path);
-        if (!recorded.success) return corrupt(recorded.error);
-        for (qsizetype i = 0; i < recorded.rows.size(); ++i) {
-            const auto row = recorded.rows[i].toObject();
-            if (!emitRecord({quint64(i), row["host_time_us"].toString().toULongLong(),
-                             row["waveform_sequence"].toString().toULongLong(), row})) return stopped();
-        }
-        return {Status::Ok, {}, selected};
+        return concentrationResult(Calibration::visitSessionConcentrations(path, [&](quint64 ordinal, const QJsonObject& row) {
+            return visitor({ordinal, row["host_time_us"].toString().toULongLong(),
+                            row["waveform_sequence"].toString().toULongLong(), row});
+        }, range.firstUs, range.lastUs));
     }
     if (const auto source = state_->rawSources.value(category); source) {
         QFile file(path);
@@ -493,15 +501,8 @@ Result Reader::exportTo(Category category, Range range, const QString& directory
     if (!contained(target, filename) || QFileInfo::exists(filename))
         return {Status::InvalidArgument, QStringLiteral("Export destination already exists or is unsafe: %1").arg(filename)};
     if (category == Category::Concentrations) {
-        auto recorded = Calibration::readRecordedConcentrations(state_->paths.value(category));
-        if (!recorded.success) return corrupt(recorded.error);
-        QJsonArray selected;
-        for (const auto& value : recorded.rows)
-            if (contains(range, value.toObject()["host_time_us"].toString().toULongLong())) selected.append(value);
-        recorded.rows = std::move(selected);
-        QString error;
-        if (!Calibration::exportRecordedConcentrations(filename, recorded, &error)) return {Status::IoError, error};
-        return {Status::Ok, {}, quint64(recorded.rows.size())};
+        return concentrationResult(Calibration::exportSessionConcentrations(
+            state_->paths.value(category), filename, range.firstUs, range.lastUs));
     }
     QSaveFile file(filename);
     file.setDirectWriteFallback(false);

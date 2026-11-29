@@ -1,7 +1,7 @@
 include(GNUInstallDirs)
 include(CMakePackageConfigHelpers)
 
-set(sdk_version 1.1.0)
+set(sdk_version 1.1.1)
 set(sdk_component VaporViewSessionSdk)
 set(sdk_cmake_dir ${CMAKE_INSTALL_LIBDIR}/cmake/VaporViewSessionSdk)
 

@@ -126,6 +126,10 @@ int main(int argc,char **argv)
     check(history.success&&history.rows.size()==1,qPrintable(history.error));
     const auto exportFile=QDir(r.root.path()).filePath("historical-export.json");
     check(exportRecordedConcentrations(exportFile,history,&error)&&readRecordedConcentrations(exportFile).success,"historical export is self-contained and revalidates original parameters");
+    const auto preview = readRecordedConcentrations(QDir(dir).filePath("calibration_snapshot.json"), 0);
+    check(preview.success && preview.rows.isEmpty() && preview.recordCount == 1, "bounded preview counts undisplayed rows");
+    check(exportRecordedConcentrations(exportFile, preview, &error) &&
+          readRecordedConcentrations(exportFile).rows == history.rows, "GUI export includes rows outside the preview");
     auto damaged=history;auto altered=damaged.rows[0].toObject();altered["initial_concentration"]=999;damaged.rows[0]=altered;
     check(!exportRecordedConcentrations(exportFile,damaged,&error),"historical concentration tampering rejected");
     r.service->selectFile(QStringLiteral("missing.vcal"));r.service->synchronize();
