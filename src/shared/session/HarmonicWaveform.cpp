@@ -41,8 +41,8 @@ QString number(double value)
 
 QJsonObject harmonicProcessingMetadata()
 {
-    return {{"algorithm", "pointwise_h2_over_h1"}, {"algorithm_version", 1},
-        {"invalid_reference", "nonfinite_or_h1_le_zero"}, {"search_start_index", 0},
+    return {{"algorithm", "h2_over_cycle_mean_h1"}, {"algorithm_version", 2},
+        {"invalid_reference", "nonfinite_or_nonpositive_cycle_reference"}, {"search_start_index", 0},
         {"search_end_index", 0}, {"search_end_semantics", "exclusive_zero_means_frame_end"},
         {"normalized_waveform_stored", false}, {"raw_forwarded_packets_stored", false},
         {"iq_only_magnitudes", "hypot_float64"}, {"fpga_tick_hz", "100000000"},
@@ -127,10 +127,13 @@ QVector<float> harmonicSamples(QByteArrayView payload, int component)
         (component != 0 && component != 1 && component != 6)) return {};
     QVector<float> values(l.originalPoints, std::numeric_limits<float>::quiet_NaN());
     const int width = l.sampleType == HarmonicSampleType::Int32 ? 4 : 8;
+    FpgaWave::HarmonicReferenceMean reference;
+    if (component == 6) for (quint32 i = 0; i < l.storedPoints; ++i)
+        reference.add(sample(payload.data() + kHarmonicHeaderSize + qsizetype(i) * width * 2, l.sampleType));
     for (quint32 i = 0; i < l.storedPoints; ++i) {
         const char *p = payload.data() + kHarmonicHeaderSize + qsizetype(i) * width * 2;
         const double h1 = sample(p, l.sampleType), h2 = sample(p + width, l.sampleType);
-        values[i] = float(component == 1 ? h1 : component == 0 ? h2 : FpgaWave::normalizedSecondHarmonic(h1, h2));
+        values[i] = float(component == 1 ? h1 : component == 0 ? h2 : FpgaWave::normalizedSecondHarmonic(reference.value(), h2));
     }
     return values;
 }
@@ -153,7 +156,7 @@ QByteArray harmonicFeatureCsv(quint64 host, quint64 sequence, const HarmonicLayo
     QStringList row{QString::number(host), "0", QString::number(l.originalPoints), "0", "0",
         QString::number(l.channel), number(f.peak), number(f.mean), number(f.rms), QString::number(f.peakIndex),
         f.peakIndex >= 0 ? QString::number(f.peakIndex) : QString(), number(f.minimum), number(f.peak),
-        QString::number(f.quality), "fpga", "H2/H1", "1", QString::number(l.cycle),
+        QString::number(f.quality), "fpga", "H2/mean(H1)", "2", QString::number(l.cycle),
         QString::number(l.segment), QString::number(l.fpgaTick), QString::number(sequence)};
     return (row.join(',') + '\n').toUtf8();
 }

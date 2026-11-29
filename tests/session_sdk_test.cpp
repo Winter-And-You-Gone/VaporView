@@ -104,7 +104,7 @@ bool verifyConcentrations(const QDir& source, const QDir& output)
     other["channel"] = 49;
     other["parameter_id"] = "{33220d3c-ab58-4eeb-b8c1-a46712e0f840}";
     QJsonObject runtime{{"kind", "water_runtime_parameters"}, {"schema_version", 1},
-        {"file_id", fileId}, {"file_sha256", fileSha}, {"peak_algorithm", "pointwise_h2_over_h1_v1"},
+        {"file_id", fileId}, {"file_sha256", fileSha}, {"peak_algorithm", "h2_over_cycle_mean_h1_v2"},
         {"model", "validation_linear_v1"}, {"compensation", "unconfigured"},
         {"hardware_mapping", QJsonObject{{"816", 49}, {"1368", 48}}},
         {"task_id", "{0d2c0ff1-22ca-49b0-90de-e99524f17bc9}"}, {"task_name", "fixture"},

@@ -373,6 +373,10 @@ TaskImportResult importChannels(const QString& directory, const CalibrationTask&
     for (const auto& feature : features.records) {
         const int wave = feature.channel == 0x31 ? 816 : 1368;
         if (!task.datasets.contains(wave)) continue;
+        if (feature.fields.value(feature.headers.indexOf("algorithm_version")) != "2") {
+            result.error = QStringLiteral("此 Session 使用旧谐波归一化。请从原始 H1/H2 重新计算后定标。");
+            result.channels.clear(); return result;
+        }
         auto& imported = result.channels[wave];
         if (existing[wave].contains(feature.id)) {
             if (checkConcentration && existing[wave][feature.id] != concentration) {

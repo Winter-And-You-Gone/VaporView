@@ -19,7 +19,7 @@ inline FpgaWave::CompletedStream cycle(int wave,int peak,quint32 id,bool invalid
 {
     FpgaWave::CompletedStream s;s.source=quint16(channelForWavelength(wave));s.schema=2;s.message=0x1001;s.format=0;
     s.complete=true;s.totalPoints=3;s.rate=10000;s.cycleId=id;s.timestamp=quint64(id)*10000000;
-    for(int i=0;i<3;++i){FpgaWave::CompletedStream::DliaPoint p;p.hasHarmonics=true;p.h1=i?2:100;p.h2=i?peak*2:peak;s.dliaPoints.append(p);}
+    for(int i=0;i<3;++i){FpgaWave::CompletedStream::DliaPoint p;p.hasHarmonics=true;p.h1=i==0?1:i==1?2:3;p.h2=i?peak*2:peak;s.dliaPoints.append(p);}
     if(invalid)s.overflow=true;s.normalizedFeature=FpgaWave::normalizedCycleFeature(s);return s;
 }
 struct Rig
