@@ -33,8 +33,8 @@ inline QString recordSession(const QString& base, int peak, bool faults = false,
         wave.cycleId=quint32(cycle);wave.rate=10000;wave.totalPoints=3;wave.bytesPerPoint=8;
         wave.complete=true;wave.timestamp=0xfedcba9876543210ULL;wave.flags=3;
         for(int i=0;i<3;++i){FpgaWave::CompletedStream::DliaPoint p;p.hasHarmonics=true;
-            p.h1=i==0?100:2;p.h2=i==0?channelPeak:channelPeak*2;wave.dliaPoints.append(p);}
-        if(cycle==1)wave.dliaPoints[0].h1=0; // still a valid maximum; invalid point excluded by existing algorithm.
+            p.h1=i==0?1:i==1?2:3;p.h2=i==0?channelPeak:channelPeak*2;wave.dliaPoints.append(p);}
+        if(cycle==1){wave.dliaPoints[0].h1=0;wave.dliaPoints[2].h1=4;} // Zero contributes to the mean; the cycle mean stays 2.
         if(cycle==2)for(auto& p:wave.dliaPoints)p.h1=0;
         if(cycle==3)wave.overflow=true;
         check(recorder.recordFpgaHarmonics(1700000000000000ULL+quint64(cycle)*1000+channel,wave),"record existing harmonic feature chain");

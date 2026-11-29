@@ -2789,7 +2789,7 @@ void TcpWavePanel::refreshFpgaChannel(int channel)
         h2 = magnitude(QStringLiteral("I2"), QStringLiteral("Q2"));
     }
     QVector<float> normalized;
-    const int normalizedH2 = dlia.components.indexOf(QStringLiteral("H2/max(H1)"));
+    const int normalizedH2 = dlia.components.indexOf(QStringLiteral("H2/mean(H1)"));
     if (normalizedH2 >= 0) normalized = convert(dlia.samples.value(normalizedH2));
     // Use one display origin for all components of the complete sweep.
     bool centered = false;

@@ -516,7 +516,7 @@ int main(int argc,char **argv) {
     auto *secondPlot=page.findChild<QWidget*>("fpgaWaveSecondPlot48");
     require(!page.findChild<QComboBox*>("fpgaWaveComponent48")&&!page.findChild<QComboBox*>("fpgaWaveComponent49")&&secondPlot,"both DLIA channels display their data without component selectors");
     require(plot->property("sampleMaximum").toDouble()==110&&secondPlot->property("sampleMaximum").toDouble()==210,"H1 and H2 are displayed together by default");
-    require(std::abs(cyclePeak-210.0/110)<1e-9&&!peakPreview,"format2 publishes cycle peak ratio");
+    require(std::abs(cyclePeak-210.0/105)<1e-9&&!peakPreview,"format2 publishes cycle peak ratio");
     auto *triggerMode = page.findChild<QCheckBox*>("fpgaWaveformTrigger");
     require(triggerMode && !triggerMode->isChecked(), "physical scan origin is the default");
     require(page.findChild<QLabel*>("fpgaWaveSummary48")->text().contains("FPGA scan origin"),
@@ -606,7 +606,7 @@ int main(int argc,char **argv) {
     auto iq=wave;iq.format=1;iq.bytesPerPoint=16;iq.pointBytes.clear();
     for(qint32 value:{1,2,3,4,11,12,13,14})appendWord(iq.pointBytes,value);
     page.updateWaveform(iq);
-    require(std::abs(cyclePeak-std::hypot(13.0,14.0)/std::hypot(11.0,12.0))<0.0001,"IQ format normalizes cycle peak magnitudes");
+    require(std::abs(cyclePeak-std::hypot(13.0,14.0)/(0.5*(std::hypot(1.0,2.0)+std::hypot(11.0,12.0))))<0.0001,"IQ format normalizes cycle peak magnitudes");
     auto *i2=page.findChild<QWidget*>("fpgaWaveIqPlot48_0"),*q2=page.findChild<QWidget*>("fpgaWaveIqPlot48_1");
     require(plot->property("sampleMaximum").toDouble()==11&&secondPlot->property("sampleMaximum").toDouble()==12&&i2&&q2
         &&i2->property("sampleMaximum").toDouble()==13&&q2->property("sampleMaximum").toDouble()==14&&!i2->parentWidget()->isHidden(),"IQ-only format displays all four components without a selector");
@@ -620,7 +620,7 @@ int main(int argc,char **argv) {
     page.updateWaveform(wave);
     auto preview=wave;preview.preview=true;preview.previewStride=1024;preview.totalPoints=2048;
     page.updateWaveform(preview);
-    require(std::abs(cyclePeak-210.0/110)<1e-9&&peakPreview,"normalized preview maximum is marked as a preview peak");
+    require(std::abs(cyclePeak-210.0/105)<1e-9&&peakPreview,"normalized preview maximum is marked as a preview peak");
     require(plot->property("sampleCount").toInt()==2 && plot->property("previewStride").toInt()==1024,
         "bounded preview displays actual received points while preserving original stride");
     require(!plot->grab().isNull(), "preview plot renders");
@@ -636,10 +636,10 @@ int main(int argc,char **argv) {
     QVector<double> normalizedSamples;
     QObject::connect(&page,&FpgaControlPage::waveformDisplayUpdated,&page,
         [&](quint16 source,const QVector<QVector<double>>& samples,const QStringList& components,const QString&,quint32,bool) {
-            if(source==0x30)normalizedSamples=samples.value(components.indexOf("H2/max(H1)"));
+            if(source==0x30)normalizedSamples=samples.value(components.indexOf("H2/mean(H1)"));
         });
     page.updateWaveform(invalidReference);
-    require(cyclePeak==9999.0/4 && normalizedSamples==QVector<double>({9999.0/4,9999.0/4,0.5}),
+    require(cyclePeak==9999.0/2 && normalizedSamples==QVector<double>({9999.0/2,9999.0/2,1.0}),
         "cycle reference preserves H2 shape even at local H1 minima");
     invalidReference.totalPoints=2;invalidReference.pointBytes.truncate(16);page.updateWaveform(invalidReference);
     require(std::isnan(cyclePeak),"a cycle with no valid H1 has no normalized peak");

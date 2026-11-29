@@ -66,7 +66,7 @@ QJsonObject runtimeParameters(const CalibrationFile& f, bool integrated = true)
         {"task_id",f.project.id},{"task_name",f.project.name},{"filename",QFileInfo(f.filename).fileName()},
         {"created_utc",f.createdUtc},{"device_identity",f.project.deviceIdentity},{"hardware_mapping",f.project.hardwareMapping},
         {"software_version",f.project.softwareVersion},{"origin",softwareTest?QStringLiteral("software_test"):f.project.origin},{"source_origin",f.project.origin},{"channels",channels},
-        {"peak_algorithm","pointwise_h2_over_h1_v1"},{"model","validation_linear_v1"},{"compensation","unconfigured"}};
+        {"peak_algorithm","h2_over_cycle_mean_h1_v2"},{"model","validation_linear_v1"},{"compensation","unconfigured"}};
     if (integrated) runtime["temperature_pressure_factor"] = 1.0;
     if (f.project.unit == WaterCalibrationUnits::integratedColumn) runtime["cell_effective_path_m"] = f.project.cellPathM;
     if(f.project.wavelengthNm) runtime["wavelength_nm"]=f.project.wavelengthNm;

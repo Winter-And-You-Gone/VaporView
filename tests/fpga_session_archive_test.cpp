@@ -101,10 +101,10 @@ void normalizedReferenceGaps()
         const auto catalog=SessionWaveformRepository::loadCatalog(metadata.metadata);
         check(catalog.success&&catalog.catalog.fpgaComponent==6,"replay defaults to normalized H2 for harmonic and IQ formats");
         const auto frame=SessionWaveformRepository::readFrame(catalog.catalog,0);
-        check(frame.success&&frame.samples.size()==3&&std::isnan(frame.samples[0])&&frame.samples[1]==0.5&&std::isnan(frame.samples[2]),
-            "replay normalization preserves invalid references as gaps at the original sample indices");
+        check(frame.success&&frame.samples.size()==3&&frame.samples[0]==74999.25f&&frame.samples[1]==1.5f&&frame.samples[2]==74999.25f,
+            "replay uses the full-cycle mean including zero H1 samples");
         const auto peaks=SessionWaveformRepository::calculatePeakSeries(catalog.catalog,0,-1);
-        check(peaks.success&&peaks.peakValues.size()==2&&peaks.peakValues[0]==0.5&&std::isnan(peaks.peakValues[1]),
+        check(peaks.success&&peaks.peakValues.size()==2&&peaks.peakValues[0]==74999.25f&&std::isnan(peaks.peakValues[1]),
             "replay peaks ignore invalid references and leave all-invalid cycles empty");
     }
 }
@@ -141,7 +141,7 @@ void waveformRecording()
     check(catalog.catalog.fpgaSource==0x30 && catalog.catalog.pointsPerFrame==4,"DLIA channel selected without mixing RAW");
     for(quint64 i=0;i<2;++i) {
         const auto loaded=SessionWaveformRepository::readFrame(catalog.catalog,i);
-        check(loaded.success && loaded.error.isEmpty() && loaded.samples==QVector<float>({10,10,30,20}),"fragmented H2/H1 replay normalizes matching points");
+        check(loaded.success && loaded.error.isEmpty() && loaded.samples==QVector<float>({float(10/1.5),float(20/1.5),20,float(40/1.5)}),"fragmented H2/H1 replay normalizes matching points");
         check(loaded.timestampUs==catalog.catalog.fpgaTimestampsUs.at(i),"wave host timestamp retained");
     }
     auto selection=catalog.catalog;check(selection.fpgaChoices.size()==4,"normalized H2, RAW and both raw harmonic components are selectable");
@@ -153,7 +153,7 @@ void waveformRecording()
         else if(selection.fpgaComponent==0)check(loaded.samples==QVector<float>({10,20,30,40}),"raw H2 remains available without normalization");
     }
     const auto peaks=SessionWaveformRepository::calculatePeakSeries(catalog.catalog,0,-1);
-    check(peaks.success && peaks.peakValues==QVector<float>({30,30}),"FPGA peak series uses normalized H2 rather than raw H2");
+    check(peaks.success && peaks.peakValues==QVector<float>({float(40/1.5),float(40/1.5)}),"FPGA peak series uses normalized H2 rather than raw H2");
     const auto cancel=std::make_shared<std::atomic_bool>(true);
     check(SessionWaveformRepository::calculatePeakSeries(catalog.catalog,0,-1,cancel).cancelled,"FPGA peak calculation cancellation");
 
@@ -165,7 +165,7 @@ void waveformRecording()
             const auto loaded = SessionWaveformRepository::readFrame(selection, index);
             const QVector<float> expected = selection.fpgaSource == 0x20 ? QVector<float>{-5, 12}
                 : selection.fpgaComponent == 1 ? QVector<float>{1, 2, 1, 2}
-                : selection.fpgaComponent == 6 ? QVector<float>{10, 10, 30, 20} : QVector<float>{10, 20, 30, 40};
+                : selection.fpgaComponent == 6 ? QVector<float>{float(10/1.5), float(20/1.5), 20, float(40/1.5)} : QVector<float>{10, 20, 30, 40};
             check(loaded.success && loaded.samples == expected && loaded.sourceFilename == archivePath &&
                       loaded.timestampUs == selection.fpgaTimestampsUs.at(index),
                   "random indexed reads preserve full samples, timestamps and source without replaying the archive");

@@ -18,7 +18,7 @@ inline QString validateRuntimeCalibration(const QJsonObject& document, bool requ
     auto j=document;const auto sha=j.take("sha256").toString();
     if(j["schema_version"]!=1 || j["kind"]!="water_runtime_parameters" || sha.toLatin1()!=runtimeCalibrationDigest(j) ||
        QUuid(j["file_id"].toString()).isNull() || !QRegularExpression("^[a-f0-9]{64}$").match(j["file_sha256"].toString()).hasMatch() ||
-       j["peak_algorithm"]!="pointwise_h2_over_h1_v1" || j["model"]!="validation_linear_v1" || j["compensation"]!="unconfigured")
+       j["peak_algorithm"]!="h2_over_cycle_mean_h1_v2" || j["model"]!="validation_linear_v1" || j["compensation"]!="unconfigured")
         return QStringLiteral("定标运行参数 schema、模型版本或摘要无效");
     if(j["hardware_mapping"].toObject()!=QJsonObject{{"816",0x31},{"1368",0x30}} ||
        QUuid(j["task_id"].toString()).isNull() || j["task_name"].toString().trimmed().isEmpty() ||
