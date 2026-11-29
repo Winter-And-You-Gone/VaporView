@@ -6416,7 +6416,8 @@ void MainWindow::setupDataPanels()
             auto& history=state_->flight_measurements_;
             history.fields[local ? FlightMeasurements::InSitu : FlightMeasurements::Column].add(time,value);
             const auto height=local ? history.altitude(time) : qQNaN();
-            state_->tcp_wave_panel_->appendWaterSample(local ? 0 : 1,id,qint64(time/1000),value,height);
+            const double distance = local ? qQNaN() : history.fields[FlightMeasurements::Distance].nearest(time).value_or(qQNaN());
+            state_->tcp_wave_panel_->appendWaterSample(local ? 0 : 1,id,qint64(time/1000),value,height,distance);
             if(local && std::isfinite(value) && !std::isfinite(height)) {
                 auto& pending=state_->pending_profile_;
                 pending.insert(time,{id,value});

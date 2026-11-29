@@ -732,8 +732,8 @@ static void testLiveWaterCards()
     for (auto *view : views) {
         require(label(view, 0) == QStringLiteral("未选择定标文件") && label(view, 1) == label(view, 0), "no calibration status on both lanes");
         require(hasTitle(view, QStringLiteral("CH1 · 816 nm 遥测 · DAC1 / ADC1 / DLIA1")) &&
-                hasTitle(view, QStringLiteral("原位水汽浓度 · CH0 · 1368 nm 原位")) && hasTitle(view, QStringLiteral("水汽柱浓度（遥测） · CH1 · 816 nm 遥测")) &&
-                hasTitle(view, QStringLiteral("原位水汽廓线 · CH0 · 1368 nm 原位")) && hasTitle(view, QStringLiteral("水汽柱浓度廓线（遥测） · CH1 · 816 nm 遥测")),
+                hasTitle(view, QStringLiteral("积分浓度 · CH0 · 1368 nm 原位")) && hasTitle(view, QStringLiteral("积分浓度 · CH1 · 816 nm 遥测")) &&
+                hasTitle(view, QStringLiteral("原位水汽廓线 · CH0 · 1368 nm 原位")) && hasTitle(view, QStringLiteral("平均浓度 (ppmv) · CH1 · 816 nm 遥测")),
                 "both views distinguish in-situ and column measurements in Chinese");
     }
     panel.setWaterCalibration("small", "small.vcal", "mol/mol", false, {});
@@ -745,9 +745,9 @@ static void testLiveWaterCards()
     panel.appendWaterSample(1, "column", time + 1000, 0.000123, missing);
     for (auto *view : views) {
         require(hasTitle(view, "CH0 · 1368 nm in-situ · DAC0 / ADC0 / DLIA0") && hasTitle(view, "CH1 · 816 nm remote · DAC1 / ADC1 / DLIA1") &&
-                hasTitle(view, "In-situ Water Vapor Concentration (mol/mol) · CH0 · 1368 nm in-situ") &&
-                hasTitle(view, "Column Water Vapor Concentration (Remote) (mol/mol) · CH1 · 816 nm remote") &&
-                hasTitle(view, "In-situ Water Vapor Profile · CH0 · 1368 nm in-situ") && hasTitle(view, "Column Water Vapor Profile (Remote) · CH1 · 816 nm remote"),
+                hasTitle(view, "Integrated Concentration (mol/mol) · CH0 · 1368 nm in-situ") &&
+                hasTitle(view, "Integrated Concentration (mol/mol) · CH1 · 816 nm remote") &&
+                hasTitle(view, "In-situ Water Vapor Profile · CH0 · 1368 nm in-situ") && hasTitle(view, "Path-average Concentration (ppmv) · CH1 · 816 nm remote"),
                 "both views identify channel assignments and the calibration unit in English");
         for (int ch : {0, 1}) {
             const auto reading = label(view, ch);
@@ -756,7 +756,7 @@ static void testLiveWaterCards()
                     "each latest valid value retains precision and its own update time");
             auto *series = view->findChild<QWidget *>(ch ? "waterConcentrationPlot1" : "waterConcentrationPlot");
             auto *profile = view->findChild<QWidget *>(ch ? "waterProfilePlot1" : "waterProfilePlot");
-            require(series && profile && series->property("sampleCount").toInt() == 1 && profile->property("sampleCount").toInt() == 0,
+            require(series && series->property("sampleCount").toInt() == 1 && (ch ? !profile : profile && profile->property("sampleCount").toInt() == 0),
                     "both concentration series update without a lidar height");
         }
     }
@@ -764,8 +764,7 @@ static void testLiveWaterCards()
     panel.appendWaterSample(1, "invalid", time + 2000, missing, 30.0);
     for (auto *view : views) {
         auto *profile = view->findChild<QWidget *>("waterProfilePlot1");
-        auto *summary = profile->parentWidget()->findChild<QLabel *>("waterProfileSummary");
-        require(summary && profile->parentWidget()->isHidden(), "816 nm has no altitude profile");
+        require(!profile, "816 nm has no altitude profile");
         const auto reading = label(view, 1);
         require(reading.contains("Invalid sample") && reading.contains("0.000123 mol/mol") && !reading.contains("nan", Qt::CaseInsensitive),
                 "invalid samples identify the last valid value without printing NaN");
@@ -778,6 +777,13 @@ static void testLiveWaterCards()
     panel.appendWaterSample(0, "in-situ", time + 5000, 1000, missing);
     require(label(page, 1).contains("100000.00 ppmv·m") &&
             label(&panel, 0).contains("1000.00 ppmv·m"), "native column is shown once, independent of the in-situ unit");
+    for (auto *view : views) {
+        require(view->findChild<QLabel *>("waterAverageReading0")->text().contains("10000.00 ppmv"), "1368 uses the fixed 0.10 m path");
+        require(view->findChild<QLabel *>("waterAverageReading1")->text().contains("Waiting for valid range"), "missing range leaves column average unavailable");
+    }
+    panel.appendWaterSample(1, "ranged", time + 5100, 100000, missing, 50);
+    for (auto *view : views)
+        require(view->findChild<QLabel *>("waterAverageReading1")->text().contains("1000.00 ppmv"), "816 uses twice the lidar range in both views");
     panel.setWaterCalibration("mixed", "mixed.vcal", QStringLiteral("ppmv·m"), false, {}, "ppmv");
     panel.appendWaterSample(0, "legacy in-situ", time + 6000, 1000, missing);
     require(label(page, 0).contains("1000.00 ppmv") && !label(page, 0).contains("ppmv·m"), "legacy in-situ retains its recorded unit");
@@ -805,7 +811,7 @@ void testFpgaWaveDisplaySelection()
                                     panel.findChild<QWidget *>("waterConcentrationPlot"),
                                     panel.findChild<QWidget *>("waterProfilePlot"),
                                     panel.findChild<QWidget *>("waterConcentrationPlot1"),
-                                    panel.findChild<QWidget *>("waterProfilePlot1")};
+                                    panel.findChild<QWidget *>("waterAveragePlot1")};
     const auto clickRow = [&](const QString &name) {
         button->click();
         require(waitUntil([&] { return menu->isVisible(); }), "wave display menu opens in either transport mode");
@@ -828,7 +834,7 @@ void testFpgaWaveDisplaySelection()
             }
         }
         for (int index = 0; index < plots.size(); ++index)
-            require(plots[index] && plots[index]->isVisible() == (index != 7 && bool(mask & (1 << index))),
+            require(plots[index] && plots[index]->isVisible() == (bool(mask & (1 << index))),
                     "selected waveform subset matches actual plot visibility");
         require(panel.hasVisibleWaveDisplay() == (mask != 0), "empty selection reports no visible plots");
         require(panel.usesExpandedPanelHeight() == (panel.isFpgaMode() ? mask != 0 : bool(mask && (mask & (mask - 1)))),
@@ -845,12 +851,12 @@ void testFpgaWaveDisplaySelection()
         return a->geometry().top() == b->geometry().top() && a->geometry().right() < b->geometry().left() &&
                std::abs(a->width() - b->width()) <= 1;
     };
-    require(equalRow(4, 6) && plots[5]->isVisible() && !plots[7]->isVisible(), "default view aligns both concentration cards and shows only the in-situ profile");
+    require(equalRow(4, 6) && plots[5]->isVisible() && plots[7]->isVisible() && plots[7]->parentWidget()->y() > plots[6]->parentWidget()->y(), "default view aligns both concentration cards and shows only the in-situ profile");
     const QString defaultView = QStringLiteral("fpgaWaveDisplayDefaultMenuAction");
     const QString showAll = QStringLiteral("tcpWaveDisplayShowAllMenuAction");
     clickRow(showAll);
     checkPlots(255);
-    require(equalRow(4, 6) && plots[5]->isVisible() && !plots[7]->isVisible(), "all-graphs view aligns both concentration cards and shows only the in-situ profile");
+    require(equalRow(4, 6) && plots[5]->isVisible() && plots[7]->isVisible() && plots[7]->parentWidget()->y() > plots[6]->parentWidget()->y(), "all-graphs view aligns both concentration cards and shows only the in-situ profile");
     const int allHeight = panel.preferredPanelHeight();
     int acquisitionRequests = 0;
     QObject::connect(&panel, &TcpWavePanel::fpgaAcquisitionRequested, &panel,
@@ -969,7 +975,7 @@ void testFpgaWaveDisplaySelection()
             "a timely later height completes the profile point without duplicating concentration");
     panel.appendWaterSample(1, "other", now, 4.0, 60.0);
     require(plots[4]->property("sampleCount").toInt() == 2 && plots[5]->property("sampleCount").toInt() == 2 &&
-            plots[6]->property("sampleCount").toInt() == 1 && plots[7]->property("sampleCount").toInt() == 0,
+            plots[6]->property("sampleCount").toInt() == 1 && plots[7]->property("sampleCount").toInt() == 1,
             "both water channels display independent samples");
     auto *profile = plots[5];
     auto *summary = panel.findChild<QLabel *>("waterProfileSummary");
@@ -981,15 +987,7 @@ void testFpgaWaveDisplaySelection()
     for (auto *candidate : profileCard->findChildren<QPushButton *>())
         if (candidate->text() == QStringLiteral("清空")) clearProfile = candidate;
     require(summary && resolutionMenu && clearProfile, "profile controls available");
-    QPushButton *clearOther = nullptr;
-    for (auto *button : plots[7]->parentWidget()->findChildren<QPushButton *>())
-        if (button->text() == QStringLiteral("清空")) clearOther = button;
-    require(clearOther, "second channel has a profile clear button");
-    clearOther->click();
-    panel.appendWaterSample(1, "other", now, 4.0, 60.0);
-    require(plots[6]->property("sampleCount").toInt() == 1 && plots[7]->property("layerCount").toInt() == 0,
-            "manual clear preserves concentration and excludes republished current reading");
-    require(profile->property("layerCount").toInt() == 2, "manual clear is channel-local");
+    require(!panel.findChild<QWidget *>("waterProfileResolution1"), "only the in-situ channel has profile controls");
     const auto chooseResolution = [&](int meters) {
         resolution->showPopup();
         require(waitUntil([&] { return resolutionMenu->isVisible(); }), "resolution popup opens");

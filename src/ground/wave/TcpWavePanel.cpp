@@ -1993,19 +1993,19 @@ struct TcpWavePanel::WaveformPage {
         PeakTrendPlotWidget *trend;
         VaporView::Ground::Widgets::SegmentedSwitchButton *mode;
         QPushButton *clear;
-        WaterCards water;
+        WaterCards water{};
     };
     std::array<Lane, 2> lanes;
-    std::array<VaporView::Ground::Wave::VerticalRowLabel *, 7> labels;
+    std::array<VaporView::Ground::Wave::VerticalRowLabel *, 8> labels;
     QLabel *titleLabel;
     QPushButton *raw, *harmonic;
     QScrollArea *scroll = nullptr;
-    std::array<QWidget *, 7> rows{};
-    std::array<int, 7> preferredRowHeights{};
-    std::array<int, 7> appliedRowHeights{};
-    std::array<VaporView::Ground::Wave::RowResizeHandle *, 7> handles{};
-    std::array<std::array<QFrame *, 2>, 7> cards{};
-    std::array<std::array<QLayout *, 2>, 7> headerLayouts{};
+    std::array<QWidget *, 8> rows{};
+    std::array<int, 8> preferredRowHeights{};
+    std::array<int, 8> appliedRowHeights{};
+    std::array<VaporView::Ground::Wave::RowResizeHandle *, 8> handles{};
+    std::array<std::array<QFrame *, 2>, 8> cards{};
+    std::array<std::array<QLayout *, 2>, 8> headerLayouts{};
     CalibrationControls calibration;
 };
 
@@ -2653,8 +2653,8 @@ void TcpWavePanel::setEnglish(bool english)
     if (waveform_page_) {
         waveform_page_->titleLabel->setText(english ? QStringLiteral("Waveforms") : QStringLiteral("波形"));
         const QStringList labels = english
-            ? QStringList{"Raw", "H1", "H2", "Norm H2", "Peak Trend", "Concentration", "Water Profile"}
-            : QStringList{"原始波形", "一次谐波", "二次谐波", "归一化二次谐波", "峰值趋势", "水汽浓度", "水汽廓线"};
+            ? QStringList{"Raw", "H1", "H2", "Norm H2", "Peak Trend", "Integrated", "Path Average", "Water Profile"}
+            : QStringList{"原始波形", "一次谐波", "二次谐波", "归一化二次谐波", "峰值趋势", "积分浓度", "平均浓度", "水汽廓线"};
         for (int row = 0; row < labels.size(); ++row) waveform_page_->labels[row]->setText(labels[row]);
         for (auto &lane : waveform_page_->lanes) {
             for (auto *wave : lane.waves) wave->setEmptyText(english ? "No data" : "暂无数据");
@@ -3091,7 +3091,8 @@ void TcpWavePanel::applyWaveDisplayMode()
     for (auto *heading : home_channel_labels_) heading->setVisible(fpga_mode_ && hasVisibleWaveDisplay());
     for (const auto &cards : home_water_) {
         cards.concentration->setVisible(showWater);
-        cards.profile->setVisible(showWater && &cards==&home_water_[0]);
+        cards.average->setVisible(showWater);
+        if (cards.profile) cards.profile->setVisible(showWater);
     }
     layoutPlots();
     const bool wavePlotsFillAvailableHeight = fpga_mode_ || !showPeakTrend;
@@ -3202,7 +3203,7 @@ QWidget *TcpWavePanel::createWaveformPage(QWidget *parent)
     outerLayout->addWidget(content, 1);
     auto *headings = new QHBoxLayout;
     headings->setSpacing(6);
-    // Use the same font-dependent width as the seven row labels.
+    // Use the same font-dependent width as the row labels.
     auto *headingSpacer = new VerticalRowLabel(content);
     auto spacerPolicy = headingSpacer->sizePolicy();
     spacerPolicy.setRetainSizeWhenHidden(true);
@@ -3216,11 +3217,11 @@ QWidget *TcpWavePanel::createWaveformPage(QWidget *parent)
     contentLayout->addLayout(headings);
     contentLayout->addSpacing(6);
     const QStringList plotNames{"Raw", "H1", "H2", "Normalized"};
-    for (int index = 0; index < 7; ++index) {
+    for (int index = 0; index < 8; ++index) {
         auto *row = new QWidget(content);
         page.rows[index] = row;
         setSurface(row, QStringLiteral("waveformPageRow"));
-        const int baseHeight = index < 4 ? 136 : index == 6 ? 154 : 186;
+        const int baseHeight = index < 4 ? 136 : index == 7 ? 154 : 186;
         row->setProperty("_vv_base_min_height", baseHeight);
         row->setProperty("_vv_base_max_height", baseHeight);
         row->setFixedHeight(baseHeight);
@@ -3236,6 +3237,7 @@ QWidget *TcpWavePanel::createWaveformPage(QWidget *parent)
         columns->addWidget(page.labels[index]);
         for (int channel = 0; channel < 2; ++channel) {
             auto &lane = page.lanes[channel];
+            if (index == 7 && channel == 1) continue;
             auto *cell = new QFrame(row);
             page.cards[index][channel] = cell;
             cell->setObjectName(QStringLiteral("waveformPageCard"));
@@ -3248,9 +3250,13 @@ QWidget *TcpWavePanel::createWaveformPage(QWidget *parent)
             columns->addWidget(cell, 1);
             if (index == 5) { lane.water.concentration = cell; continue; }
             if (index == 6) {
+                lane.water.average = cell;
+                if (channel == 1) createWaterPlots(lane.water, content, channel);
+                continue;
+            }
+            if (index == 7) {
                 lane.water.profile = cell;
                 createWaterPlots(lane.water, content, channel);
-                if(channel==1) cell->hide();
                 continue;
             }
             auto *infoRow = new QHBoxLayout;
@@ -3320,8 +3326,9 @@ int TcpWavePanel::waveformPageRowMinimumHeight(int index) const
             plot->setMinimumHeight(minimum);
             return minimum;
         };
+        if (!page.cards[index][ch]) continue;
         int height = index < 4 ? applyMinimum(lane.waves[index]) : index == 4 ? applyMinimum(lane.trend)
-                   : index == 5 ? applyMinimum(lane.water.series) : applyMinimum(lane.water.layers);
+                   : index == 5 ? applyMinimum(lane.water.series) : index == 6 ? applyMinimum(lane.water.averageSeries) : applyMinimum(lane.water.layers);
         auto *card = page.cards[index][ch];
         auto *layout = card->layout();
         if (auto *header = page.headerLayouts[index][ch]) {
@@ -3339,7 +3346,7 @@ int TcpWavePanel::waveformPageRowMinimumHeight(int index) const
 void TcpWavePanel::updateWaveformPageRowMinimumHeights()
 {
     if (!waveform_page_) return;
-    for (int index = 0; index < 7; ++index) {
+    for (int index = 0; index < 8; ++index) {
         auto *handle = waveform_page_->handles[index];
         if (!handle) continue;
         const int minimum = waveformPageRowMinimumHeight(index);
@@ -3409,48 +3416,47 @@ static QString profileResolutionText(int resolution, bool english)
 
 void TcpWavePanel::createWaterPlots(WaterCards &cards, QWidget *parent, int channel)
 {
-    const bool listCell = cards.profile != nullptr;
-    QVBoxLayout *concentrationHeader;
-    QHBoxLayout *profileHeader;
-    if (listCell) {
-        const auto addHeader = [&](QWidget *cell, QLabel *&title, int row) {
-            auto *header = new QVBoxLayout;
-            header->setSpacing(0);
-            title = createChannelHeading(cell);
-            title->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
-            header->addWidget(title);
-            static_cast<QVBoxLayout *>(cell->layout())->addLayout(header);
-            waveform_page_->headerLayouts[row][channel] = header;
-            return header;
-        };
-        concentrationHeader = addHeader(cards.concentration, cards.concentrationTitle, 5);
-        auto *profileHeading = addHeader(cards.profile, cards.profileTitle, 6);
-        profileHeader = new QHBoxLayout;
-        profileHeading->addLayout(profileHeader);
-    } else {
-        QGroupBox *group;
-        createWaveCard(parent, group, cards.concentrationTitle);
-        cards.concentration = group;
-        concentrationHeader = static_cast<QVBoxLayout *>(group->layout());
-        createWaveCard(parent, group, cards.profileTitle);
-        cards.profile = group;
-        profileHeader = new QHBoxLayout;
-        profileHeader->setContentsMargins(0, 0, 6, 0);
-        static_cast<QVBoxLayout *>(group->layout())->addLayout(profileHeader);
-    }
-    cards.concentrationReading = new QLabel(cards.concentration);
-    cards.concentrationReading->setObjectName(QStringLiteral("waterConcentrationReading%1").arg(channel));
-    cards.concentrationReading->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
-    cards.concentrationReading->setIndent(listCell ? 0 : 6);
-    concentrationHeader->addWidget(cards.concentrationReading);
-    cards.concentration->setProperty("waterPlotCard", "concentration");
-    cards.series = new PeakTrendPlotWidget(cards.concentration, false);
-    cards.series->setObjectName(channel ? QStringLiteral("waterConcentrationPlot1") : QStringLiteral("waterConcentrationPlot"));
-    if (listCell) cards.series->setProperty("styleSheetManagedHeight", true);
-    else cards.series->setMinimumHeight(kWavePlotMinimumHeight);
-    cards.series->setMaximumHeight(QWIDGETSIZE_MAX);
-    cards.series->setPlotMode(PeakTrendPlotWidget::PlotMode::Polyline);
-    static_cast<QVBoxLayout *>(cards.concentration->layout())->addWidget(cards.series, 1);
+    const bool listCell = cards.concentration != nullptr;
+    const auto makeHeader = [&](QWidget *&cell, QLabel *&title, int row) {
+        if (!listCell) {
+            QGroupBox *group;
+            createWaveCard(parent, group, title);
+            cell = group;
+            return static_cast<QVBoxLayout *>(group->layout());
+        }
+        auto *header = new QVBoxLayout;
+        header->setSpacing(0);
+        title = createChannelHeading(cell);
+        title->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
+        header->addWidget(title);
+        static_cast<QVBoxLayout *>(cell->layout())->addLayout(header);
+        waveform_page_->headerLayouts[row][channel] = header;
+        return header;
+    };
+    const auto addTrend = [&](QWidget *&cell, QLabel *&title, QLabel *&reading, PeakTrendPlotWidget *&plot, bool average) {
+        auto *header = makeHeader(cell, title, average ? 6 : 5);
+        reading = new QLabel(cell);
+        const QString prefix = average ? QStringLiteral("waterAverage") : QStringLiteral("waterConcentration");
+        reading->setObjectName(prefix + "Reading" + QString::number(channel));
+        reading->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
+        reading->setIndent(listCell ? 0 : 6);
+        header->addWidget(reading);
+        cell->setProperty("waterPlotCard", average ? "average" : "concentration");
+        plot = new PeakTrendPlotWidget(cell, false);
+        plot->setObjectName(prefix + "Plot" + (channel ? QStringLiteral("1") : QString()));
+        if (listCell) plot->setProperty("styleSheetManagedHeight", true);
+        else plot->setMinimumHeight(kWavePlotMinimumHeight);
+        plot->setMaximumHeight(QWIDGETSIZE_MAX);
+        plot->setPlotMode(PeakTrendPlotWidget::PlotMode::Polyline);
+        static_cast<QVBoxLayout *>(cell->layout())->addWidget(plot, 1);
+    };
+    addTrend(cards.concentration, cards.concentrationTitle, cards.concentrationReading, cards.series, false);
+    addTrend(cards.average, cards.averageTitle, cards.averageReading, cards.averageSeries, true);
+    if (channel != 0) return;
+    auto *profileHeading = makeHeader(cards.profile, cards.profileTitle, 7);
+    auto *profileHeader = new QHBoxLayout;
+    if (!listCell) profileHeader->setContentsMargins(0, 0, 6, 0);
+    profileHeading->addLayout(profileHeader);
     cards.profile->setProperty("waterPlotCard", "profile");
     cards.layers = new WaterProfilePlotWidget(cards.profile);
     cards.summary = new QLabel(cards.profile);
@@ -3485,7 +3491,7 @@ void TcpWavePanel::createWaterPlots(WaterCards &cards, QWidget *parent, int chan
         water_profile_->clearChannel(channel);
         refreshWaterPlots();
     });
-    cards.layers->setObjectName(channel ? QStringLiteral("waterProfilePlot1") : QStringLiteral("waterProfilePlot"));
+    cards.layers->setObjectName(QStringLiteral("waterProfilePlot"));
     static_cast<QVBoxLayout *>(cards.profile->layout())->addWidget(cards.layers, 1);
 }
 
@@ -3580,14 +3586,18 @@ void TcpWavePanel::clearWaterProfiles()
     refreshWaterPlots();
 }
 
-void TcpWavePanel::appendWaterSample(int channel, const QString &id, qint64 timeMs, double value, double heightM)
+void TcpWavePanel::appendWaterSample(int channel, const QString &id, qint64 timeMs, double value, double heightM, double distanceM)
 {
     if (!fpga_mode_ || channel < 0 || channel > 1 || water_calibration_key_.isEmpty() || id.isEmpty() || timeMs <= 0) return;
     last_water_id_[channel] = id;
     const bool paired = channel==0 && id != excluded_profile_id_[channel] && water_profile_->append(channel, id, timeMs, value, heightM);
     auto &series = water_samples_[channel];
     if (series.isEmpty() || (series.last().timeMs <= timeMs && series.last().id != id)) {
-        series.append({id, timeMs, value});
+        const auto &unit = channel == 0 && !in_situ_unit_.isEmpty() ? in_situ_unit_ : water_unit_;
+        const double pathM = channel == 0 ? 0.10 : 2.0 * distanceM;
+        const double average = unit == VaporView::WaterCalibrationUnits::integratedColumn && std::isfinite(pathM) && pathM > 0
+            ? value / pathM : qQNaN();
+        series.append({id, timeMs, value, average});
         if (std::isfinite(value)) latest_valid_water_[channel] = series.last();
         if (series.size() > kPeakTrendFrameWindow) series.removeFirst();
     } else if (!paired) return;
@@ -3603,12 +3613,9 @@ void TcpWavePanel::refreshWaterPlots(int changedChannel)
         if (changedChannel >= 0 && changedChannel != channel) continue;
         const QString displayUnit = channel == 0 && !in_situ_unit_.isEmpty() ? in_situ_unit_ : water_unit_;
         const QString unit = displayUnit.isEmpty() ? QString() : QStringLiteral(" (%1)").arg(displayUnit);
-        const QString name = channel == 0
-            ? (is_english_ ? QStringLiteral("In-situ Water Vapor Concentration") : QStringLiteral("原位水汽浓度"))
-            : (is_english_ ? QStringLiteral("Column Water Vapor Concentration (Remote)") : QStringLiteral("水汽柱浓度（遥测）"));
-        const QString profile = channel == 0
-            ? (is_english_ ? QStringLiteral("In-situ Water Vapor Profile") : QStringLiteral("原位水汽廓线"))
-            : (is_english_ ? QStringLiteral("Column Water Vapor Profile (Remote)") : QStringLiteral("水汽柱浓度廓线（遥测）"));
+        const QString name = is_english_ ? QStringLiteral("Integrated Concentration") : QStringLiteral("积分浓度");
+        const QString averageName = is_english_ ? QStringLiteral("Path-average Concentration (ppmv)") : QStringLiteral("平均浓度 (ppmv)");
+        const QString profile = is_english_ ? QStringLiteral("In-situ Water Vapor Profile") : QStringLiteral("原位水汽廓线");
         const QString suffix = QStringLiteral(" · ") + VaporView::WaterCalibrationUnits::opticalChannel(channel,is_english_);
         auto latest = water_profile_->latest(channel);
         const bool unbinned = profile_resolution_m_[channel] == WaterProfileAccumulator::unbinnedResolution;
@@ -3639,15 +3646,35 @@ void TcpWavePanel::refreshWaterPlots(int changedChannel)
                 reading.prepend(is_english_ ? QStringLiteral("Invalid sample · ") : QStringLiteral("样本无效 · "));
             }
         }
-        QVector<float> values;
+        QVector<float> values, averages;
         QVector<qint64> times;
         for (const auto &sample : series) {
             values.append(float(sample.value));
+            averages.append(float(sample.average));
             times.append(sample.timeMs);
         }
         const auto update = [&](WaterCards &cards) {
             cards.concentrationReading->setText(reading);
             cards.concentrationReading->setToolTip(reading);
+            cards.concentrationTitle->setText(name + unit + suffix);
+            cards.concentrationTitle->setToolTip(cards.concentrationTitle->text());
+            cards.series->setEmptyText(water_calibration_key_.isEmpty() ? selectText : waiting);
+            cards.series->setPeakValues(values, times);
+            cards.averageTitle->setText(averageName + suffix);
+            cards.averageTitle->setToolTip(cards.averageTitle->text());
+            QString averageReading = water_calibration_key_.isEmpty() ? selectText : waiting;
+            if (!series.isEmpty() && std::isfinite(series.last().average)) {
+                averageReading = QStringLiteral("%1 ppmv · %2").arg(formatWaterConcentration(series.last().average),
+                    QDateTime::fromMSecsSinceEpoch(series.last().timeMs).toString(QStringLiteral("HH:mm:ss")));
+            } else if (channel == 1 && !series.isEmpty() && std::isfinite(series.last().value) && displayUnit == VaporView::WaterCalibrationUnits::integratedColumn) {
+                averageReading = is_english_ ? QStringLiteral("Waiting for valid range") : QStringLiteral("等待有效测距");
+            }
+            cards.averageReading->setText(averageReading);
+            cards.averageSeries->setEmptyText(averageReading);
+            cards.averageSeries->setPeakValues(averages, times);
+            if (!cards.profile) return;
+            cards.profileTitle->setText(profile + suffix);
+            cards.profileTitle->setToolTip(cards.profileTitle->text());
             cards.summary->setText(summary);
             cards.summary->setToolTip(unbinned && totalSamples > quint64(count)
                 ? summary + (is_english_ ? QStringLiteral("\nTotal samples: %1") : QStringLiteral("\n总样本数：%1")).arg(totalSamples) : summary);
@@ -3656,12 +3683,6 @@ void TcpWavePanel::refreshWaterPlots(int changedChannel)
             cards.resolution->setCurrentIndex(cards.resolution->findData(profile_resolution_m_[channel]));
             cards.resolution->setToolTip(is_english_ ? QStringLiteral("Height resolution") : QStringLiteral("高度分辨率"));
             cards.clear->setText(is_english_ ? QStringLiteral("Clear") : QStringLiteral("清空"));
-            cards.concentrationTitle->setText(name + unit + suffix);
-            cards.concentrationTitle->setToolTip(cards.concentrationTitle->text());
-            cards.profileTitle->setText(profile + suffix);
-            cards.profileTitle->setToolTip(cards.profileTitle->text());
-            cards.series->setEmptyText(water_calibration_key_.isEmpty() ? selectText : waiting);
-            cards.series->setPeakValues(values, times);
             const QString emptyText = water_calibration_name_.isEmpty() ? selectText
                 : (is_english_ ? QStringLiteral("Waiting for concentration and navigation altitude") : QStringLiteral("等待浓度与导航海拔"));
             if (unbinned) cards.layers->setUnbinnedProfile(points, latest, totalSamples, unit, is_english_, emptyText);
@@ -3694,7 +3715,8 @@ void TcpWavePanel::layoutPlots()
         for (int index = 0; index < 3; ++index) addRow(home_harmonics_[0].cards[index], home_harmonics_[1].cards[index]);
         addRow(peak_group_, second_peak_card_);
         addRow(home_water_[0].concentration, home_water_[1].concentration);
-        addRow(home_water_[0].profile, home_water_[1].profile);
+        addRow(home_water_[0].average, home_water_[1].average);
+        addRow(home_water_[0].profile);
     } else {
         addRow(wave1_group_, compact_layout_ ? nullptr : wave4_group_);
         if (compact_layout_) addRow(wave4_group_);
