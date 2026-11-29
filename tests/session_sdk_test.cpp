@@ -151,7 +151,12 @@ bool verifyConcentrations(const QDir& source, const QDir& output)
     file.close();
     VERIFY(file.remove());
 
-    // A timestamp filter must keep the source ordinal and still validate the unselected tail.
+    const auto index = file.fileName() + ".quick.json";
+    VERIFY(QFileInfo::exists(index));
+    VERIFY(reader.exportTo(Category::Concentrations, {}, output.absolutePath()).status == Status::InvalidArgument);
+    VERIFY(!file.exists() && QFile::remove(index));
+
+    // A timestamp filter keeps the source ordinal; the quick check samples the tail.
     auto later = row;
     later["host_time_us"] = QString::number(timeUs + 1);
     later["waveform_sequence"] = QString::number(sequence + 1);
@@ -175,8 +180,9 @@ bool verifyConcentrations(const QDir& source, const QDir& output)
         const auto hash = package.take("sha256").toString();
         VERIFY(hash == sha256(jsonBytes(package)) && package["results"].toArray() == expected);
         file.close();
-        VERIFY(file.remove());
+        VERIFY(file.remove() && QFile::remove(index));
     }
+    later["sha256"] = QString(64, '0');
     VERIFY(write(path, lines + jsonBytes(later) + '\n'));
     VERIFY(reader.exportTo(Category::Concentrations, {timeUs, timeUs}, output.absolutePath()).status == Status::Corrupt);
     VERIFY(!file.exists());

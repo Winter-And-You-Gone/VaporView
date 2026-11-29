@@ -1,4 +1,4 @@
-# VaporView Session SDK 1.1.1
+# VaporView Session SDK 1.2.0
 
 外部开发者可以用普通 C、C++ 或 Python 读取已完成的机载和地面 Session。Windows x64 开发包自带 SDK 和 Qt Core 运行库。使用标准 C 接口或 Python 封装时，开发机无需安装 Qt。已使用 Qt 的 C++17 程序可继续调用原有的 `Reader`。操作人员可直接在上位机的 Session 查看器导出数据。
 
@@ -84,7 +84,9 @@ SDK 按实际保存的文件发现类别。机载完整采集通常同时保存�
 
 CSV 字段保留源文本精度，重写 CSV 时统一用 UTF-8、逗号分隔和 LF 换行。JSONL 的时间、序号及长整型 tick/段编号使用十进制字符串，避免 JSON 使用方将其读成精度不足的双精度数。波形块包含 `ordinal`、`component`、从零开始的 `first_point` 和 `samples` 数组。有限值以可往返的 JSON 数字写出，非有限值以 null 表示。
 
-长任务的浓度查询与导出逐条读取 `calibration_concentrations.jsonl`，支持超过 256 MiB 的 Session。查询、导入和导出均使用录制时写入的 `initial_concentration`、单位、有效性及状态，并核对记录摘要和定标来源。时间范围包含起止两个端点。完整导出会校验全部源记录，成功后一次性提交包含定标快照、结果数组及 SHA-256 的 `concentrations.json`。提前结束查询时，仅校验已经读取的记录。上位机先显示前 200 条并标注正在校验。完整校验通过后显示总数并允许导出，校验失败则撤下预览并显示原因。
+浓度查询和按时间范围导出使用录制时的 `initial_concentration`、单位、有效性和状态，范围含起止时间。SDK 抽查 Session 中的首、中、末记录，再流式读取查询或导出所需的数据。生成 `concentrations.json` 时同步生成 `concentrations.json.quick.json`，保存文件大小、头中尾各 64 KiB 的抽样摘要、记录数和首末记录时间。复制或改名时请将两者一并处理。
+
+上位机打开导出包时比对清单，读取最多 200 条预览，随即开放导出。再次导出按块复制原包并比对抽样。单独打开旧包或缺少清单的包时，界面注明缺少抽查基准，检查预览记录和文件结尾。对缺少清单的大包或 Session，界面显示“总数未索引”。抽样范围以外的同长度修改可能漏检。
 
 ## 4.16 现场对账（附录 B.16）
 

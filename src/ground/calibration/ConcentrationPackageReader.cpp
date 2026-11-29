@@ -88,66 +88,36 @@ bool ConcentrationPackageReader::readRow(QJsonObject& row)
     return true;
 }
 
-QJsonArray ConcentrationPackageReader::readPreview(qsizetype limit)
-{
-    if (file_.peek(3) == QByteArray::fromHex("efbbbf")) file_.read(3);
-    if (!take('{')) return {};
-    do {
-        QString key;
-        if (!readKey(key)) return {};
-        if (key == "results") {
-            if (!take('[') || take(']')) return {};
-            QJsonArray rows;
-            do {
-                QJsonObject row;
-                if (!readRow(row) || !row.contains("record_id")) return {};
-                rows.append(row);
-            } while (rows.size() < limit && take(','));
-            return rows;
-        }
-        if (key == "kind") {
-            QByteArray bytes;
-            if (!value(&bytes) || QJsonValue::fromJson(bytes) != "recorded_water_concentrations") return {};
-        } else if (!value(nullptr)) return {};
-    } while (take(','));
-    return {};
-}
-
-bool ConcentrationPackageReader::readEnvelope(QJsonObject& envelope)
+bool ConcentrationPackageReader::readPrefix(qsizetype limit, QJsonArray& rows, QString& kind, bool& atEnd, QJsonObject* snapshot)
 {
     if (file_.peek(3) == QByteArray::fromHex("efbbbf")) file_.read(3);
     if (!take('{')) return false;
+    atEnd = false;
     do {
         QString key;
-        if (!readKey(key) || envelope.contains(key)) return false;
+        if (!readKey(key)) return false;
         if (key == "results") {
-            if (nextToken() != '[') return false;
-            arrayOffset_ = position();
-            if (!value(nullptr)) return false;
-            envelope.insert(key, QJsonArray{});
-        } else {
+            if (atEnd || !take('[')) return false;
+            atEnd = take(']');
+            while (!atEnd && rows.size() < limit) {
+                QJsonObject row;
+                if (!readRow(row)) return false;
+                rows.append(row);
+                atEnd = take(']');
+                if (!atEnd && !take(',')) return false;
+            }
+            if (!atEnd || (!snapshot && !kind.isEmpty())) return true;
+        } else if (key == "kind" || key == "schema_version" || (snapshot && key == "snapshot")) {
             QByteArray bytes;
             if (!value(&bytes)) return false;
-            QJsonParseError error;
-            const auto parsed = QJsonValue::fromJson(bytes, &error);
-            if (error.error != QJsonParseError::NoError) return false;
-            envelope.insert(key, parsed);
-        }
+            const auto field = QJsonValue::fromJson(bytes);
+            if (key == "kind") {
+                kind = field.toString();
+                if (kind != "recorded_water_concentrations" || (!snapshot && atEnd)) return true;
+            } else if (key == "snapshot") *snapshot = field.toObject();
+            else if (field != 1 && !kind.isEmpty()) return false;
+        } else if (!value(nullptr)) return false;
     } while (take(','));
-    return take('}') && nextToken() == -1 && file_.error() == QFileDevice::NoError && arrayOffset_ >= 0;
-}
-
-bool ConcentrationPackageReader::readRows(const std::function<bool(const QJsonObject&)>& visitor)
-{
-    if (!file_.seek(arrayOffset_)) return false;
-    buffer_.clear();
-    pos_ = 0;
-    if (!take('[')) return false;
-    if (take(']')) return true;
-    do {
-        QJsonObject row;
-        if (!readRow(row) || !visitor(row)) return false;
-    } while (take(','));
-    return take(']') && file_.error() == QFileDevice::NoError;
+    return atEnd && take('}') && nextToken() == -1 && file_.error() == QFileDevice::NoError;
 }
 }

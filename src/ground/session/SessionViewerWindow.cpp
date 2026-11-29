@@ -448,8 +448,6 @@ void SessionViewerWindow::setupUi()
         save->setEnabled(false);
         layout->addWidget(save);
         auto *watcher = new QFutureWatcher<RecordedConcentrations>(dialog);
-        connect(watcher, &QFutureWatcher<RecordedConcentrations>::progressTextChanged, dialog,
-                [text](const QString& preview) { if (!preview.isEmpty()) text->setPlainText(preview); });
         connect(watcher, &QFutureWatcher<RecordedConcentrations>::finished, dialog, [this, watcher, session, dialog, text, save] {
             const auto result = watcher->result();
             watcher->deleteLater();
@@ -461,7 +459,9 @@ void SessionViewerWindow::setupUi()
             }
             auto snapshot = result.snapshot;
             snapshot.remove("vcal_document");
-            text->setPlainText(QString::fromUtf8(QJsonDocument(QJsonObject{{"snapshot",snapshot},{"record_count",qint64(result.recordCount)},{"preview_first_200",result.rows}}).toJson()));
+            const QJsonObject preview{{"snapshot", snapshot}, {"preview_first_200", result.rows},
+                {"record_count", result.countKnown ? QJsonValue(qint64(result.recordCount)) : QJsonValue(QJsonValue::Null)}};
+            text->setPlainText(result.checkDescription + '\n' + QString::fromUtf8(QJsonDocument(preview).toJson()));
             save->setEnabled(true);
             connect(save,&QPushButton::clicked,dialog,[dialog,result]{
                 const auto filename=QFileDialog::getSaveFileName(dialog,QStringLiteral("导出历史浓度"),{},"JSON (*.json)");if(filename.isEmpty())return;
@@ -471,15 +471,8 @@ void SessionViewerWindow::setupUi()
             });
         });
         dialog->show();
-        watcher->setFuture(QtConcurrent::run([session](QPromise<RecordedConcentrations>& promise) {
-            const auto path = QDir(session).filePath("calibration_snapshot.json");
-            promise.setProgressRange(0, 1);
-            const auto rows = readUnverifiedConcentrationPreview(path, 200);
-            if (!rows.isEmpty()) {
-                const auto heading = QStringLiteral("前 %1 条预览 · 正在校验完整文件\n").arg(rows.size());
-                promise.setProgressValueAndText(1, heading + QString::fromUtf8(QJsonDocument(rows).toJson()));
-            }
-            promise.addResult(readRecordedConcentrations(path, 200));
+        watcher->setFuture(QtConcurrent::run([session] {
+            return readRecordedConcentrations(QDir(session).filePath("calibration_snapshot.json"), 200);
         }));
     });
     connect(VaporView::Ppk::SessionNavigationEvents::instance(), &VaporView::Ppk::SessionNavigationEvents::changed,

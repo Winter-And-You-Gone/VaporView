@@ -748,9 +748,6 @@ void WaterCalibrationPage::loadConcentrationResults(const QString& filename)
     state_->historicalResults.clear();
     state_->historicalFits.clear();
     state_->details->setPlainText(QStringLiteral("正在读取历史浓度记录…"));
-    connect(watcher, &QFutureWatcher<HistoryResult>::progressTextChanged, this, [this, request](const QString& text) {
-        if (request == state_->historyRequest && !text.isEmpty()) state_->details->setPlainText(text);
-    });
     connect(watcher, &QFutureWatcher<HistoryResult>::finished, this, [this, watcher, request] {
         const auto loaded = watcher->result();
         watcher->deleteLater();
@@ -766,10 +763,17 @@ void WaterCalibrationPage::loadConcentrationResults(const QString& filename)
         if (loaded.isRecorded) {
             state_->historicalRecorded = loaded.recorded;
             const auto& snapshot = loaded.recorded.snapshot;
-            const auto heading = QStringLiteral("校验通过 · 定标文件  %1\n任务名称  %2\n浓度记录  %3 条（显示前 200 条）")
-                .arg(snapshot["filename"].toString(), snapshot["task_name"].toString()).arg(loaded.recorded.recordCount);
+            QStringList labels{loaded.recorded.checkDescription};
+            for (const auto key : {"filename", "task_name"}) {
+                const auto label = snapshot[key].toString();
+                if (!label.isEmpty()) labels << label;
+            }
+            labels << (loaded.recorded.countKnown ? QStringLiteral("共 %1 条").arg(loaded.recorded.recordCount)
+                                                   : QStringLiteral("总数未索引"));
+            labels << QStringLiteral("显示前 %1 条").arg(loaded.recorded.rows.size());
+            const auto heading = labels.join(QStringLiteral(" · "));
             state_->details->setPlainText(recordedPreviewText(heading, loaded.recorded.rows));
-            state_->status->setText(QStringLiteral("已读取 Session 原始参数和浓度记录，原 .vcal 文件无需存在"));
+            state_->status->setText(loaded.recorded.checkDescription);
             return;
         }
         const auto& result = loaded.legacy;
@@ -782,13 +786,7 @@ void WaterCalibrationPage::loadConcentrationResults(const QString& filename)
         }
         state_->details->setPlainText(preview.join('\n'));
         state_->status->setText(QStringLiteral("已读取独立历史快照；当前定标选择不会覆盖历史结果。 ")+result.warning);});
-    watcher->setFuture(QtConcurrent::run([filename](QPromise<HistoryResult>& promise) {
-        promise.setProgressRange(0, 1);
-        const auto rows = readUnverifiedConcentrationPreview(filename, 200);
-        if (!rows.isEmpty()) {
-            const auto heading = QStringLiteral("前 %1 条预览 · 正在校验完整文件").arg(rows.size());
-            promise.setProgressValueAndText(1, recordedPreviewText(heading, rows));
-        }
+    watcher->setFuture(QtConcurrent::run([filename] {
         HistoryResult result;
         result.recorded = readRecordedConcentrations(filename, 200);
         result.isRecorded = !result.recorded.legacySnapshot;
@@ -798,7 +796,7 @@ void WaterCalibrationPage::loadConcentrationResults(const QString& filename)
             Store().load(library, &error);
             result.legacy = readResults(filename, library.fits);
         }
-        promise.addResult(std::move(result));
+        return result;
     }));
 }
 void WaterCalibrationPage::exportConcentrationResults(const QString& filename)

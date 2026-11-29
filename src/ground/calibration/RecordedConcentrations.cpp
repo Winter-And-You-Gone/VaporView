@@ -5,6 +5,7 @@
 #include <QFileInfo>
 #include <QDir>
 #include <QSaveFile>
+#include <QLockFile>
 #include <QSet>
 
 #include <algorithm>
@@ -99,14 +100,65 @@ bool RowValidator::validate(const QJsonObject& row, QString& error)
     return true;
 }
 
-bool validateRows(RecordedConcentrations& result)
+constexpr qint64 blockSize = 64 * 1024;
+
+QByteArray sampleFile(QFile& file, QByteArray* tail = nullptr)
 {
+    const auto size = file.size();
+    if (size < 0) return {};
+    const auto length = std::min(size, blockSize);
+    QCryptographicHash hash(QCryptographicHash::Sha256);
+    hash.addData(QByteArray::number(size));
+    for (qint64 offset : {qint64(0), (size - length) / 2, size - length}) {
+        if (!file.seek(offset)) return {};
+        auto bytes = file.read(length);
+        if (bytes.size() != length) return {};
+        hash.addData(bytes);
+        if (tail && offset == size - length) *tail = bytes;
+    }
+    return hash.result().toHex();
+}
+
+bool sampleSessionRows(QFile& file, const QJsonObject& runtime, QString& error)
+{
+    if (!file.size()) return true;
+    RowValidator validator{runtime};
+    QSet<qint64> sampled;
+    const auto check = [&](qint64 offset, const QByteArray& line) {
+        if (sampled.contains(offset)) return true;
+        sampled.insert(offset);
+        return validator.validate(QJsonDocument::fromJson(line).object(), error);
+    };
+    error = QStringLiteral("Session 浓度抽查读取失败");
+    if (!file.seek(0) || !check(0, file.readLine(blockSize + 1))) return false;
+    if (!file.seek(file.size() / 2)) return false;
+    file.readLine(blockSize + 1); // start at a complete JSONL row
+    if (!file.atEnd()) {
+        const auto offset = file.pos();
+        if (!check(offset, file.readLine(blockSize + 1))) return false;
+    }
+    const auto offset = std::max(qint64(0), file.size() - blockSize);
+    if (!file.seek(offset)) return false;
+    const auto tail = file.read(blockSize);
+    auto end = tail.size();
+    while (end && (tail[end-1] == '\n' || tail[end-1] == '\r')) --end;
+    if (!end) return false;
+    const auto start = tail.lastIndexOf('\n', end-1) + 1;
+    if (!check(offset + start, tail.mid(start, end - start))) return false;
+    error.clear();
+    return file.seek(0);
+}
+
+ConcentrationScan readSnapshot(const QString& directory)
+{
+    ConcentrationScan result;
+    QFile file(QDir(directory).filePath("calibration_snapshot.json"));
+    if (!file.open(QIODevice::ReadOnly)) return {ConcentrationStatus::IoError, file.errorString()};
+    result.snapshot = QJsonDocument::fromJson(file.readAll()).object();
+    if (file.error() != QFileDevice::NoError) return {ConcentrationStatus::IoError, file.errorString()};
     result.error = VaporView::Session::validateSessionRuntimeSnapshot(result.snapshot);
-    if (!result.error.isEmpty()) return false;
-    RowValidator validator{result.snapshot["runtime"].toObject()};
-    for (const auto& row : result.rows)
-        if (!validator.validate(row.toObject(), result.error)) return false;
-    return true;
+    if (!result.error.isEmpty()) result.status = ConcentrationStatus::Corrupt;
+    return result;
 }
 }
 
@@ -115,17 +167,13 @@ ConcentrationScan visitSessionConcentrations(const QString& source, const Concen
 {
     const QFileInfo input(source);
     const auto directory = input.absoluteDir();
-    QFile snapshot(directory.filePath("calibration_snapshot.json"));
-    if (!snapshot.open(QIODevice::ReadOnly)) return {ConcentrationStatus::IoError, snapshot.errorString()};
-    ConcentrationScan result;
-    result.snapshot = QJsonDocument::fromJson(snapshot.readAll()).object();
-    if (snapshot.error() != QFileDevice::NoError) return {ConcentrationStatus::IoError, snapshot.errorString()};
-    const auto error = VaporView::Session::validateSessionRuntimeSnapshot(result.snapshot);
-    if (!error.isEmpty()) return {ConcentrationStatus::Corrupt, error};
+    auto result = readSnapshot(directory.absolutePath());
+    if (result.status != ConcentrationStatus::Ok) return result;
     QFile rows(input.fileName() == "calibration_snapshot.json"
         ? directory.filePath("calibration_concentrations.jsonl") : source);
     if (!rows.open(QIODevice::ReadOnly)) return {ConcentrationStatus::IoError, rows.errorString()};
-    RowValidator validator{result.snapshot["runtime"].toObject()};
+    if (!sampleSessionRows(rows, result.snapshot["runtime"].toObject(), result.error))
+        return {ConcentrationStatus::Corrupt, result.error};
     quint64 ordinal = 0;
     while (!rows.atEnd()) {
         const auto line = rows.readLine(65537);
@@ -134,10 +182,6 @@ ConcentrationScan visitSessionConcentrations(const QString& source, const Concen
         const auto doc = QJsonDocument::fromJson(line);
         if (!doc.isObject()) return {ConcentrationStatus::Corrupt, QStringLiteral("历史 Session 浓度 JSONL 损坏或尾行未写完")};
         const auto row = doc.object();
-        if (!validator.validate(row, result.error)) {
-            result.status = ConcentrationStatus::Corrupt;
-            return result;
-        }
         const auto timestamp = row["host_time_us"].toString().toULongLong();
         const auto index = ordinal++;
         if (timestamp < firstUs || timestamp > lastUs) continue;
@@ -154,6 +198,33 @@ ConcentrationScan visitSessionConcentrations(const QString& source, const Concen
 namespace {
 using ScanRows = std::function<ConcentrationScan(const ConcentrationVisitor&)>;
 
+// v1 stays byte-compatible. The small companion describes the committed package.
+QString commitPackage(QSaveFile& file, QJsonObject summary, const QByteArray& expected = {})
+{
+    const auto indexPath = file.fileName() + ".quick.json";
+    QLockFile lock(indexPath + ".lock");
+    if (!lock.tryLock()) return QStringLiteral("无法锁定浓度包和抽查清单，请重试");
+    if (QFileInfo(indexPath).isSymLink() || QFileInfo(indexPath).isJunction())
+        return QStringLiteral("抽查清单目标不能是链接");
+    QSaveFile index(indexPath);
+    index.setDirectWriteFallback(false);
+    if (!index.open(QIODevice::WriteOnly)) return index.errorString();
+    if (!file.commit()) return file.errorString();
+    QFile saved(file.fileName());
+    if (!saved.open(QIODevice::ReadOnly)) return saved.errorString();
+    const auto samples = sampleFile(saved);
+    if (samples.isEmpty() || (!expected.isEmpty() && expected != samples))
+        return QStringLiteral("已写入的浓度包与源文件抽样不一致");
+    summary["version"] = 1;
+    summary["file_bytes"] = QString::number(saved.size());
+    summary["sample_sha256"] = QString::fromLatin1(samples);
+    summary["checksum"] = QString::fromLatin1(VaporView::Session::runtimeCalibrationDigest(summary));
+    const auto bytes = QJsonDocument(summary).toJson(QJsonDocument::Compact);
+    if (index.write(bytes) != bytes.size() || !index.commit())
+        return QStringLiteral("浓度包已保存，抽查清单写入失败：%1").arg(index.errorString());
+    return {};
+}
+
 ConcentrationScan writePackage(const QString& destination, const ScanRows& scan)
 {
     QSaveFile file(destination);
@@ -168,8 +239,11 @@ ConcentrationScan writePackage(const QString& destination, const ScanRows& scan)
     if (!writeHashed(R"({"kind":"recorded_water_concentrations","results":[)"))
         return {ConcentrationStatus::IoError, file.errorString()};
     bool first = true;
+    QString firstUs, lastUs;
     auto result = scan([&](quint64, const QJsonObject& row) {
         if (!first && !writeHashed(",")) return false;
+        lastUs = row["host_time_us"].toString();
+        if (first) firstUs = lastUs;
         first = false;
         return writeHashed(QJsonDocument(row).toJson(QJsonDocument::Compact));
     });
@@ -180,60 +254,11 @@ ConcentrationScan writePackage(const QString& destination, const ScanRows& scan)
         return {ConcentrationStatus::IoError, file.errorString()};
     hash.addData(QByteArrayView("}"));
     const QByteArray suffix = R"(,"sha256":")" + hash.result().toHex() + "\"}";
-    if (file.write(suffix) != suffix.size() || !file.commit()) return {ConcentrationStatus::IoError, file.errorString()};
-    return result;
-}
-
-// The digest is over Qt's compact, sorted JSON with sha256 omitted. Recreate
-// that byte stream one member and one validated row at a time.
-ConcentrationScan scanPackage(const QString& path, const ConcentrationVisitor& visitor,
-    QByteArray& digest, bool& legacySnapshot)
-{
-    QFile file(path);
-    if (!file.open(QIODevice::ReadOnly)) return {ConcentrationStatus::IoError, file.errorString()};
-    ConcentrationPackageReader reader(file);
-    QJsonObject envelope;
-    const auto corrupt = QStringLiteral("历史浓度导出包损坏或摘要不匹配");
-    if (!reader.readEnvelope(envelope)) return {ConcentrationStatus::Corrupt, corrupt};
-    legacySnapshot = envelope["kind"] == "water_initial_concentrations";
-    if (envelope["kind"] != "recorded_water_concentrations" || envelope["schema_version"] != 1)
-        return {ConcentrationStatus::Corrupt, QStringLiteral("历史浓度导出包类型或版本不支持")};
-    digest = envelope.take("sha256").toString().toLatin1();
-    ConcentrationScan result;
-    result.snapshot = envelope["snapshot"].toObject();
-    result.error = VaporView::Session::validateSessionRuntimeSnapshot(result.snapshot);
-    if (!result.error.isEmpty()) return {ConcentrationStatus::Corrupt, result.error};
-    RowValidator validator{result.snapshot["runtime"].toObject()};
-    QCryptographicHash hash(QCryptographicHash::Sha256);
-    hash.addData(QByteArrayView("{"));
-    for (auto it = envelope.constBegin(); it != envelope.constEnd(); ++it) {
-        if (it != envelope.constBegin()) hash.addData(QByteArrayView(","));
-        hash.addData(QJsonValue(it.key()).toJson(QJsonValue::JsonFormat::Compact));
-        hash.addData(QByteArrayView(":"));
-        if (it.key() != "results") {
-            hash.addData(QJsonValue(it.value()).toJson(QJsonValue::JsonFormat::Compact));
-            continue;
-        }
-        hash.addData(QByteArrayView("["));
-        const bool complete = reader.readRows([&](const QJsonObject& row) {
-            if (!validator.validate(row, result.error)) return false;
-            if (result.records) hash.addData(QByteArrayView(","));
-            hash.addData(QJsonDocument(row).toJson(QJsonDocument::Compact));
-            if (!visitor(result.records, row)) {
-                result.status = ConcentrationStatus::Cancelled;
-                return false;
-            }
-            ++result.records;
-            return true;
-        });
-        if (!complete) {
-            if (result.status == ConcentrationStatus::Cancelled) return result;
-            return {ConcentrationStatus::Corrupt, result.error.isEmpty() ? corrupt : result.error};
-        }
-        hash.addData(QByteArrayView("]"));
-    }
-    hash.addData(QByteArrayView("}"));
-    if (hash.result().toHex() != digest) return {ConcentrationStatus::Corrupt, corrupt};
+    if (file.write(suffix) != suffix.size()) return {ConcentrationStatus::IoError, file.errorString()};
+    const auto error = commitPackage(file, {{"record_count", QString::number(result.records)},
+        {"first_us", firstUs}, {"last_us", lastUs}, {"filename", result.snapshot["filename"]},
+        {"task_name", result.snapshot["task_name"]}});
+    if (!error.isEmpty()) return {ConcentrationStatus::IoError, error};
     return result;
 }
 }
@@ -246,47 +271,80 @@ ConcentrationScan exportSessionConcentrations(const QString& source, const QStri
     });
 }
 
-QJsonArray readUnverifiedConcentrationPreview(const QString& filename, qsizetype limit)
-{
-    if (limit <= 0) return {};
-    const QFileInfo input(filename);
-    const bool snapshot = input.fileName() == "calibration_snapshot.json";
-    QFile file(snapshot ? input.absoluteDir().filePath("calibration_concentrations.jsonl") : filename);
-    if (!file.open(QIODevice::ReadOnly)) return {};
-    if (!snapshot && !filename.endsWith(".jsonl", Qt::CaseInsensitive))
-        return ConcentrationPackageReader(file).readPreview(limit);
-
-    QJsonArray rows;
-    while (rows.size() < limit && !file.atEnd()) {
-        const auto line = file.readLine(65537);
-        if (file.error() != QFileDevice::NoError) return {};
-        if (line.trimmed().isEmpty()) continue;
-        const auto row = QJsonDocument::fromJson(line).object();
-        if (!row.contains("record_id")) return {};
-        rows.append(row);
-    }
-    return rows;
-}
-
 RecordedConcentrations readRecordedConcentrations(const QString& filename, qsizetype previewLimit)
 {
     RecordedConcentrations r;
-    const auto preview = [&](quint64, const QJsonObject& row) {
-        if (previewLimit < 0 || r.rows.size() < previewLimit) r.rows.append(row);
-        return true;
-    };
-    const bool session = filename.endsWith(".jsonl", Qt::CaseInsensitive) || QFileInfo(filename).fileName() == "calibration_snapshot.json";
-    const auto scan = session ? visitSessionConcentrations(filename, preview)
-                              : scanPackage(filename, preview, r.packageDigest, r.legacySnapshot);
-    r.success = scan.status == ConcentrationStatus::Ok;
-    r.error = scan.error;
-    if (!r.success) { r.rows = {}; return r; }
-    r.recordCount = scan.records;
-    r.snapshot = scan.snapshot;
-    if (previewLimit >= 0) {
-        if (session) r.sessionSource = filename;
-        else r.packageSource = filename;
+    const QFileInfo input(filename);
+    const bool snapshot = input.fileName() == "calibration_snapshot.json";
+    const bool session = snapshot || filename.endsWith(".jsonl", Qt::CaseInsensitive);
+    QFile file(snapshot ? input.absoluteDir().filePath("calibration_concentrations.jsonl") : filename);
+    if (!file.open(QIODevice::ReadOnly)) { r.error = file.errorString(); return r; }
+    QByteArray tail;
+    r.sampleDigest = sampleFile(file, &tail);
+    if (r.sampleDigest.isEmpty() || !file.seek(0)) { r.error = QStringLiteral("读取浓度文件抽样失败"); return r; }
+    const auto limit = previewLimit < 0 ? std::numeric_limits<qsizetype>::max() : std::max(qsizetype(1), previewLimit);
+    bool atEnd = false;
+    if (session) {
+        const auto metadata = readSnapshot(input.absolutePath());
+        if (metadata.status != ConcentrationStatus::Ok) { r.error = metadata.error; return r; }
+        r.snapshot = metadata.snapshot;
+        if (!sampleSessionRows(file, r.snapshot["runtime"].toObject(), r.error)) return r;
+        while (r.rows.size() < limit && !file.atEnd()) {
+            const auto line = file.readLine(blockSize + 1);
+            if (file.error() != QFileDevice::NoError) { r.error = file.errorString(); return r; }
+            if (line.trimmed().isEmpty()) continue;
+            const auto row = QJsonDocument::fromJson(line);
+            if (!row.isObject()) { r.error = QStringLiteral("Session 浓度预览记录损坏"); return r; }
+            r.rows.append(row.object());
+        }
+        atEnd = file.atEnd();
+        r.checkDescription = QStringLiteral("Session 浓度记录抽查通过");
+        if (previewLimit >= 0) r.sessionSource = file.fileName();
+    } else {
+        QString kind;
+        ConcentrationPackageReader reader(file);
+        const bool prefix = reader.readPrefix(limit, r.rows, kind, atEnd, previewLimit < 0 ? &r.snapshot : nullptr);
+        r.legacySnapshot = kind == "water_initial_concentrations";
+        if (r.legacySnapshot) return r;
+        if (!prefix || (!kind.isEmpty() && kind != "recorded_water_concentrations") || !tail.trimmed().endsWith('}') ||
+            (kind.isEmpty() && (r.rows.isEmpty() || !r.rows.first().toObject().contains("record_id")))) {
+            r.error = QStringLiteral("浓度包格式无效或文件结尾缺失"); return r;
+        }
+        // Legacy v1 exports carry a stored checksum per row. Check just the displayed endpoints.
+        for (qsizetype i : {qsizetype(0), r.rows.size() - 1}) {
+            if (r.rows.isEmpty()) break;
+            auto row = r.rows.at(i).toObject();
+            const auto digest = row.take("sha256").toString().toLatin1();
+            if (digest != VaporView::Session::runtimeCalibrationDigest(row)) {
+                r.error = QStringLiteral("预览浓度记录抽样摘要不匹配"); return r;
+            }
+        }
+        QFile index(filename + ".quick.json");
+        r.checkDescription = QStringLiteral("无抽查清单，已检查预览和文件结尾");
+        if (index.exists()) {
+            if (!index.open(QIODevice::ReadOnly)) { r.error = index.errorString(); return r; }
+            auto summary = QJsonDocument::fromJson(index.read(64 * 1024)).object();
+            const auto digest = summary.take("checksum").toString().toLatin1();
+            if (!index.atEnd() || digest != VaporView::Session::runtimeCalibrationDigest(summary) || summary["version"] != 1 ||
+                summary["file_bytes"] != QString::number(file.size()) || summary["sample_sha256"].toString().toLatin1() != r.sampleDigest) {
+                r.error = QStringLiteral("浓度包大小或头、中、尾抽样与清单不符"); return r;
+            }
+            for (const auto key : {"version", "file_bytes", "sample_sha256"}) summary.remove(key);
+            r.quickSummary = summary;
+            if (previewLimit >= 0) r.snapshot = {{"filename", summary["filename"]}, {"task_name", summary["task_name"]}};
+            r.checkDescription = QStringLiteral("文件大小及头、中、尾抽查通过");
+        }
+        if (previewLimit >= 0) r.packageSource = filename;
     }
+    bool declared = false;
+    r.recordCount = r.quickSummary["record_count"].toString().toULongLong(&declared);
+    if (declared && (r.recordCount < quint64(r.rows.size()) || (atEnd && r.recordCount != quint64(r.rows.size())))) {
+        r.error = QStringLiteral("预览记录数与浓度清单不符"); return r;
+    }
+    if (!declared) r.recordCount = r.rows.size();
+    r.countKnown = declared || atEnd;
+    if (!previewLimit) r.rows = {};
+    r.success = true;
     return r;
 }
 bool attachRecordedConcentrationsToSamples(
@@ -358,26 +416,52 @@ bool attachRecordedConcentrationsToSamples(
 
 bool exportRecordedConcentrations(const QString& filename,const RecordedConcentrations& source,QString *error)
 {
-    if (!source.sessionSource.isEmpty()) {
-        const auto result = exportSessionConcentrations(source.sessionSource, filename);
-        *error = result.error;
-        return result.status == ConcentrationStatus::Ok;
+    error->clear();
+    if (!source.success) { *error = QStringLiteral("历史浓度数据未成功打开"); return false; }
+    if (!source.sessionSource.isEmpty() || !source.packageSource.isEmpty()) {
+        const auto path = source.sessionSource.isEmpty() ? source.packageSource : source.sessionSource;
+        QFile input(path);
+        if (!input.open(QIODevice::ReadOnly)) { *error = input.errorString(); return false; }
+        if (sampleFile(input) != source.sampleDigest || !input.seek(0)) {
+            *error = QStringLiteral("导入后源文件已更改，请重新打开"); return false;
+        }
+        if (!source.sessionSource.isEmpty()) {
+            const auto result = exportSessionConcentrations(path, filename);
+            *error = result.error;
+            return result.status == ConcentrationStatus::Ok;
+        }
+        QSaveFile output(filename);
+        output.setDirectWriteFallback(false);
+        if (!output.open(QIODevice::WriteOnly)) { *error = output.errorString(); return false; }
+        QByteArray buffer(1024 * 1024, Qt::Uninitialized);
+        for (;;) {
+            const auto n = input.read(buffer.data(), buffer.size());
+            if (n < 0) { *error = input.errorString(); return false; }
+            if (!n) break;
+            if (output.write(buffer.constData(), n) != n) { *error = output.errorString(); return false; }
+        }
+        if (sampleFile(input) != source.sampleDigest) { *error = QStringLiteral("复制期间源文件已更改"); return false; }
+        input.close();
+        auto summary = source.quickSummary;
+        if (source.countKnown) summary["record_count"] = QString::number(source.recordCount);
+        *error = commitPackage(output, summary, source.sampleDigest);
+        return error->isEmpty();
     }
-    if (!source.packageSource.isEmpty()) {
-        const auto result = writePackage(filename, [&](const ConcentrationVisitor& visitor) {
-            QByteArray digest;
-            bool legacy = false;
-            const auto scan = scanPackage(source.packageSource, visitor, digest, legacy);
-            if (scan.status == ConcentrationStatus::Ok && digest != source.packageDigest)
-                return ConcentrationScan{ConcentrationStatus::Corrupt, QStringLiteral("导入后源文件已更改，请重新打开")};
-            return scan;
-        });
-        *error = result.error;
-        return result.status == ConcentrationStatus::Ok;
-    }
-    auto verified=source;if(!validateRows(verified)){*error=verified.error;return false;}
-    QJsonObject j{{"kind","recorded_water_concentrations"},{"schema_version",1},{"snapshot",source.snapshot},{"results",source.rows}};
-    j["sha256"]=QString::fromLatin1(VaporView::Session::runtimeCalibrationDigest(j));const auto bytes=QJsonDocument(j).toJson(QJsonDocument::Compact);
-    QSaveFile file(filename);file.setDirectWriteFallback(false);if(!file.open(QIODevice::WriteOnly) || file.write(bytes)!=bytes.size() || !file.commit()){*error=file.errorString();return false;}return true;
+    const auto result = writePackage(filename, [&](const ConcentrationVisitor& visitor) {
+        ConcentrationScan scan;
+        scan.snapshot = source.snapshot;
+        scan.error = VaporView::Session::validateSessionRuntimeSnapshot(scan.snapshot);
+        if (!scan.error.isEmpty()) return ConcentrationScan{ConcentrationStatus::Corrupt, scan.error};
+        RowValidator validator{scan.snapshot["runtime"].toObject()};
+        for (const auto& value : source.rows) {
+            const auto row = value.toObject();
+            if ((!scan.records || scan.records == quint64(source.rows.size()/2) || scan.records + 1 == quint64(source.rows.size())) &&
+                !validator.validate(row, scan.error)) return ConcentrationScan{ConcentrationStatus::Corrupt, scan.error};
+            if (!visitor(scan.records++, row)) return ConcentrationScan{ConcentrationStatus::Cancelled};
+        }
+        return scan;
+    });
+    *error = result.error;
+    return result.status == ConcentrationStatus::Ok;
 }
 }

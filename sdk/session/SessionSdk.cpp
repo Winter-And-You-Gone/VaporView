@@ -501,6 +501,9 @@ Result Reader::exportTo(Category category, Range range, const QString& directory
     if (!contained(target, filename) || QFileInfo::exists(filename))
         return {Status::InvalidArgument, QStringLiteral("Export destination already exists or is unsafe: %1").arg(filename)};
     if (category == Category::Concentrations) {
+        const auto index = filename + ".quick.json";
+        if (!contained(target, index) || QFileInfo::exists(index))
+            return {Status::InvalidArgument, QStringLiteral("Export destination already exists or is unsafe: %1").arg(index)};
         return concentrationResult(Calibration::exportSessionConcentrations(
             state_->paths.value(category), filename, range.firstUs, range.lastUs));
     }

@@ -185,23 +185,18 @@ int main(int argc,char **argv)
         write(path, QByteArray(R"({"kind":"recorded_water_concentrations","results":[)") + row.repeated(200) + "broken");
         auto *details = control<QPlainTextEdit>(page, "calibrationDetails");
         auto *save = control<QPushButton>(page, "calibrationExportHistory");
-        bool sawPreview = false;
-        const auto connection = QObject::connect(details, &QPlainTextEdit::textChanged, &page, [&] {
-            if (!details->toPlainText().contains(QStringLiteral("正在校验完整文件"))) return;
-            sawPreview = details->toPlainText().count("42 ppmv") == 200 && !save->isEnabled();
-            page.exportConcentrationResults(target);
-        });
         page.loadConcentrationResults(path);
+        check(!save->isEnabled(), "export waits for the quick check");
+        page.exportConcentrationResults(target);
         QElapsedTimer timer;
         timer.start();
         while (!details->toPlainText().startsWith(QStringLiteral("读取失败")) && timer.elapsed() < 5000) {
             QApplication::processEvents();
             QThread::msleep(1);
         }
-        QObject::disconnect(connection);
-        check(sawPreview && details->toPlainText().startsWith(QStringLiteral("读取失败")) &&
+        check(details->toPlainText().startsWith(QStringLiteral("读取失败")) &&
               !details->toPlainText().contains("42 ppmv") && !save->isEnabled() && !QFileInfo::exists(target),
-              "early preview is marked provisional, cannot be exported and is withdrawn on a bad tail");
+              "a truncated file fails the quick check and cannot be exported");
     }
     auto *title=control<QLabel>(page,"sectionTitleLabel");
     check(dynamic_cast<VaporView::VisualTextLabel*>(title)&&
