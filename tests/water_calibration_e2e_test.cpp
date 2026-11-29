@@ -137,6 +137,13 @@ int main(int argc,char **argv)
     package["note"] = QString(65536, 'x') + QStringLiteral("括号 ]}, 引号 \" 和反斜线 \\");
     package["sha256"] = QString::fromLatin1(VaporView::Session::runtimeCalibrationDigest(package));
     write(prettyPath, QByteArray::fromHex("efbbbf") + QJsonDocument(package).toJson());
+    check(readUnverifiedConcentrationPreview(prettyPath, 200) == history.rows &&
+          readUnverifiedConcentrationPreview(QDir(dir).filePath("calibration_snapshot.json"), 200) == history.rows,
+          "prefix preview supports indented packages with BOM and Session snapshot input");
+    const auto truncated = r.root.filePath("truncated.json");
+    write(truncated, R"({"results":[)" + QJsonDocument(history.rows.first().toObject()).toJson(QJsonDocument::Compact) + ",broken");
+    check(readUnverifiedConcentrationPreview(truncated, 1) == history.rows &&
+          !readRecordedConcentrations(truncated, 1).success, "prefix can be read before the tail exists");
     const auto imported = readRecordedConcentrations(prettyPath, 0);
     check(imported.success && imported.recordCount == 1 && imported.rows.isEmpty(), "streamed pretty package preview");
     check(exportRecordedConcentrations(exportFile, imported, &error) &&

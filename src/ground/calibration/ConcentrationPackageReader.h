@@ -12,10 +12,13 @@ namespace VaporView::Ground::Calibration {
 class ConcentrationPackageReader {
 public:
     explicit ConcentrationPackageReader(QFile& file) : file_(file) {}
+    QJsonArray readPreview(qsizetype limit);
     bool readEnvelope(QJsonObject& envelope);
     bool readRows(const std::function<bool(const QJsonObject&)>& visitor);
 
 private:
+    bool readKey(QString& key);
+    bool readRow(QJsonObject& row);
     int peek();
     int nextToken();
     bool take(char c);

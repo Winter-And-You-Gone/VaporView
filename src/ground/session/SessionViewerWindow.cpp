@@ -433,25 +433,54 @@ void SessionViewerWindow::setupUi()
     calibrationHistory->setObjectName(QStringLiteral("sessionCalibrationHistory"));upperLayout->addWidget(calibrationHistory);
     connect(calibrationHistory,&QPushButton::clicked,this,[this]{
         using namespace VaporView::Ground::Calibration;
-        const auto session=session_directory_;auto *watcher=new QFutureWatcher<RecordedConcentrations>(this);
-        connect(watcher,&QFutureWatcher<RecordedConcentrations>::finished,this,[this,watcher,session]{
-            const auto result=watcher->result();watcher->deleteLater();if(session!=session_directory_)return;
-            if(!result.success){setStatusText(result.error);return;}
-            auto *dialog=new QDialog(this);dialog->setAttribute(Qt::WA_DeleteOnClose);dialog->setWindowTitle(QStringLiteral("Session 原始定标参数 · 初始浓度未温压补偿"));dialog->resize(920,650);
-            auto *layout=new QVBoxLayout(dialog);auto *text=new QPlainTextEdit(dialog);text->setReadOnly(true);
-            auto snapshot=result.snapshot;snapshot.remove("vcal_document");
-            text->setPlainText(QString::fromUtf8(QJsonDocument(QJsonObject{{"snapshot",snapshot},{"record_count",qint64(result.recordCount)},{"preview_first_200",result.rows}}).toJson()));layout->addWidget(text);
-            auto *save=new QPushButton(QStringLiteral("导出全部浓度和原始参数"),dialog);
-            styleSessionAction(save, QStringLiteral("file-output"), VaporView::isDarkThemeEnabled());
-            layout->addWidget(save);
+        const auto session = session_directory_;
+        auto *dialog = new QDialog(this);
+        dialog->setAttribute(Qt::WA_DeleteOnClose);
+        dialog->setWindowTitle(QStringLiteral("Session 原始定标参数 · 初始浓度未温压补偿"));
+        dialog->resize(920, 650);
+        auto *layout = new QVBoxLayout(dialog);
+        auto *text = new QPlainTextEdit(dialog);
+        text->setReadOnly(true);
+        text->setPlainText(QStringLiteral("正在读取历史浓度记录…"));
+        layout->addWidget(text);
+        auto *save = new QPushButton(QStringLiteral("导出全部浓度和原始参数"), dialog);
+        styleSessionAction(save, QStringLiteral("file-output"), VaporView::isDarkThemeEnabled());
+        save->setEnabled(false);
+        layout->addWidget(save);
+        auto *watcher = new QFutureWatcher<RecordedConcentrations>(dialog);
+        connect(watcher, &QFutureWatcher<RecordedConcentrations>::progressTextChanged, dialog,
+                [text](const QString& preview) { if (!preview.isEmpty()) text->setPlainText(preview); });
+        connect(watcher, &QFutureWatcher<RecordedConcentrations>::finished, dialog, [this, watcher, session, dialog, text, save] {
+            const auto result = watcher->result();
+            watcher->deleteLater();
+            if (session != session_directory_) { dialog->close(); return; }
+            if (!result.success) {
+                text->setPlainText(QStringLiteral("读取失败：%1").arg(result.error));
+                setStatusText(result.error);
+                return;
+            }
+            auto snapshot = result.snapshot;
+            snapshot.remove("vcal_document");
+            text->setPlainText(QString::fromUtf8(QJsonDocument(QJsonObject{{"snapshot",snapshot},{"record_count",qint64(result.recordCount)},{"preview_first_200",result.rows}}).toJson()));
+            save->setEnabled(true);
             connect(save,&QPushButton::clicked,dialog,[dialog,result]{
                 const auto filename=QFileDialog::getSaveFileName(dialog,QStringLiteral("导出历史浓度"),{},"JSON (*.json)");if(filename.isEmpty())return;
                 auto *exporter=new QFutureWatcher<QString>(dialog);
                 connect(exporter,&QFutureWatcher<QString>::finished,dialog,[dialog,exporter]{const auto error=exporter->result();exporter->deleteLater();if(!error.isEmpty())QMessageBox::warning(dialog,QStringLiteral("导出失败"),error);});
                 exporter->setFuture(QtConcurrent::run([filename,result]{QString error;exportRecordedConcentrations(filename,result,&error);return error;}));
-            });dialog->show();
+            });
         });
-        watcher->setFuture(QtConcurrent::run([session]{return readRecordedConcentrations(QDir(session).filePath("calibration_snapshot.json"), 200);}));
+        dialog->show();
+        watcher->setFuture(QtConcurrent::run([session](QPromise<RecordedConcentrations>& promise) {
+            const auto path = QDir(session).filePath("calibration_snapshot.json");
+            promise.setProgressRange(0, 1);
+            const auto rows = readUnverifiedConcentrationPreview(path, 200);
+            if (!rows.isEmpty()) {
+                const auto heading = QStringLiteral("前 %1 条预览 · 正在校验完整文件\n").arg(rows.size());
+                promise.setProgressValueAndText(1, heading + QString::fromUtf8(QJsonDocument(rows).toJson()));
+            }
+            promise.addResult(readRecordedConcentrations(path, 200));
+        }));
     });
     connect(VaporView::Ppk::SessionNavigationEvents::instance(), &VaporView::Ppk::SessionNavigationEvents::changed,
         this, [this](const QString& session) {

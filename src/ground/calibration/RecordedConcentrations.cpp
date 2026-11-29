@@ -243,6 +243,28 @@ ConcentrationScan exportSessionConcentrations(const QString& source, const QStri
     });
 }
 
+QJsonArray readUnverifiedConcentrationPreview(const QString& filename, qsizetype limit)
+{
+    if (limit <= 0) return {};
+    const QFileInfo input(filename);
+    const bool snapshot = input.fileName() == "calibration_snapshot.json";
+    QFile file(snapshot ? input.absoluteDir().filePath("calibration_concentrations.jsonl") : filename);
+    if (!file.open(QIODevice::ReadOnly)) return {};
+    if (!snapshot && !filename.endsWith(".jsonl", Qt::CaseInsensitive))
+        return ConcentrationPackageReader(file).readPreview(limit);
+
+    QJsonArray rows;
+    while (rows.size() < limit && !file.atEnd()) {
+        const auto line = file.readLine(65537);
+        if (file.error() != QFileDevice::NoError) return {};
+        if (line.trimmed().isEmpty()) continue;
+        const auto row = QJsonDocument::fromJson(line).object();
+        if (!row.contains("record_id")) return {};
+        rows.append(row);
+    }
+    return rows;
+}
+
 RecordedConcentrations readRecordedConcentrations(const QString& filename, qsizetype previewLimit)
 {
     RecordedConcentrations r;
