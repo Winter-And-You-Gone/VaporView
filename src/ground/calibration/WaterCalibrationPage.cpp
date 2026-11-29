@@ -538,6 +538,7 @@ std::shared_ptr<CalibrationService> WaterCalibrationPage::service() const {retur
 void WaterCalibrationPage::refresh()
 {
     auto& s=*state_;const auto oldTask=s.view.project.id;
+    const QString selectedStageId = s.reviewStage->itemData(s.stageIndex).toString();
     const auto oldFile = s.view.selected.filename;
     const auto oldDigest = s.view.selected.sha256;
     s.view=s.service->view();const auto& v=s.view;
@@ -560,6 +561,15 @@ void WaterCalibrationPage::refresh()
         s.details->setPlainText(documentSummary(v.selected.summary));
     if(s.inspection!=v.inspection){s.inspection=v.inspection;s.details->setPlainText(documentSummary(v.inspectedDocument));}
     if(!isVisible())return;
+    // Keep the selected stage when an earlier row is removed or the stages move.
+    if (oldTask == v.project.id && !selectedStageId.isEmpty()) {
+        for (int row = 0; row < v.project.stages.size(); ++row) {
+            if (v.project.stages[row].id == selectedStageId) {
+                s.stageIndex = row;
+                break;
+            }
+        }
+    }
     refreshSteps();
     s.currentFile->setText(v.selected.valid?QStringLiteral("当前定标：%1 · %2 · %3%4").arg(v.selectionNames(),(v.selected.project.wavelengthNm ? QStringLiteral("%1 nm · ").arg(v.selected.project.wavelengthNm) : QString())+v.selected.project.name,v.locked?QStringLiteral("Session 已锁定"):QStringLiteral("可切换"),v.identityWarning.isEmpty()?QString():" · "+v.identityWarning):QStringLiteral("尚未选择有效 .vcal；正式录制前必须选择"));
     QStringList live;for(int w:{816,1368}){const auto c=v.live.value(w);live.append(QStringLiteral("%1：%2").arg(WaterCalibrationUnits::opticalChannel(w == 816 ? 1 : 0)).arg(c.valid?QString::number(c.initial,'g',8)+" "+c.unit:!c.status.isEmpty()?c.status:v.selected.valid && !v.selected.project.fits.contains(w)?QStringLiteral("当前文件未定标此波长"):QStringLiteral("等待有效周期和定标参数")));}
@@ -589,7 +599,25 @@ void WaterCalibrationPage::refresh()
         s.progress->setValue(0);s.progressText->setText(QStringLiteral("创建任务并添加浓度阶段；每阶段默认 10 分钟，每个新任务采集一个波长。"));}
     const auto fill=[](QComboBox *combo,const QStringList& paths){const auto old=combo->currentData().toString();QSignalBlocker b(combo);combo->clear();for(const auto& path:paths)combo->addItem(QFileInfo(path).fileName(),path);const int i=combo->findData(old);if(i>=0)combo->setCurrentIndex(i);};
     fill(s.files,v.files);fill(s.drafts,v.drafts);
-    {QSignalBlocker block(s.reviewStage);s.reviewStage->clear();for(const auto& stage:v.project.stages)s.reviewStage->addItem(QStringLiteral("%1 %2 · %3").arg(stage.concentration,0,'g',8).arg(v.project.stageUnit(),statusText(stage.status)));s.reviewStage->setCurrentIndex(s.stageIndex);}
+    {
+        QSignalBlocker block(s.reviewStage);
+        for (int row = 0; row < v.project.stages.size(); ++row) {
+            const auto& stage = v.project.stages[row];
+            const auto label = QStringLiteral("%1 %2 · %3").arg(stage.concentration, 0, 'g', 8)
+                .arg(v.project.stageUnit(), statusText(stage.status));
+            if (s.reviewStage->itemData(row) != stage.id) {
+                // Insert missing stages in order, removing obsolete rows ahead of existing ones.
+                int existing = s.reviewStage->findData(stage.id);
+                if (existing < row) s.reviewStage->insertItem(row, label, stage.id);
+                else while (existing-- > row) s.reviewStage->removeItem(row);
+            }
+            if (s.reviewStage->itemText(row) != label) s.reviewStage->setItemText(row, label);
+        }
+        while (s.reviewStage->count() > v.project.stages.size())
+            s.reviewStage->removeItem(s.reviewStage->count() - 1);
+        if (s.reviewStage->currentIndex() != s.stageIndex)
+            s.reviewStage->setCurrentIndex(s.stageIndex);
+    }
     refreshCompensation();
     refreshReview();
 }

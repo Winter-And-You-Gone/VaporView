@@ -13,6 +13,7 @@
 #include <QHeaderView>
 #include <QProgressBar>
 #include <QLabel>
+#include <QKeyEvent>
 #include <QLineEdit>
 #include <QPushButton>
 #include <QPlainTextEdit>
@@ -366,6 +367,32 @@ int main(int argc,char **argv)
     r.service->addStage(200, 2000);
     r.service->synchronize();
     checkSteps({true, true, false, false, false, false});
+    auto *reviewStage = control<QComboBox>(page, "calibrationReviewStage");
+    check(reviewStage->isVisible() && reviewStage->count() == 2, "review selector presents both stages");
+    auto *stageList = reviewStage->view();
+    reviewStage->showPopup();
+    QElapsedTimer popupTimer;
+    popupTimer.start();
+    while (!stageList->isVisible() && popupTimer.elapsed() < 1000) {
+        QApplication::processEvents();
+        QThread::msleep(1);
+    }
+    check(stageList->isVisible(), "review stage popup has opened");
+    const QPersistentModelIndex targetStage(stageList->model()->index(1, 0));
+    stageList->setCurrentIndex(targetStage);
+    r.service->refreshFiles();
+    r.service->synchronize();
+    QApplication::processEvents();
+    check(targetStage.isValid(), "a refresh preserves the stage item under the pointer");
+    check(stageList->isVisible(), "stage popup remains open during a refresh");
+    check(stageList->currentIndex() == targetStage, "stage popup preserves its highlighted row");
+    QKeyEvent selectStage(QEvent::KeyPress, Qt::Key_Return, Qt::NoModifier);
+    QApplication::sendEvent(stageList, &selectStage);
+    r.service->refreshFiles();
+    r.service->synchronize();
+    QApplication::processEvents();
+    check(reviewStage->currentIndex() == 1 && stages->currentRow() == 1 && samples->rowCount() == 0,
+          "one activation switches the reviewed samples and persists across refreshes");
     auto *confirmReview = control<QPushButton>(page, "calibrationConfirmReview");
     check(!confirmReview->isEnabled(), "review confirmation is available after collection");
     r.pair(4, 8);
