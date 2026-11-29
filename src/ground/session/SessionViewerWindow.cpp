@@ -1,4 +1,5 @@
 #include "SessionViewerWindow.h"
+#include "shared/diagnostics/UiStallTracer.h"
 #include "ground/session/SessionMapCoordinator.h"
 #include "ground/session/SessionViewerPages.h"
 #include "ground/session/SessionPpkWidget.h"
@@ -1540,7 +1541,10 @@ bool SessionViewerWindow::loadSensorsCsv()
                 }, Qt::QueuedConnection);
             });
     }));
-    waiting.exec(QEventLoop::ExcludeUserInputEvents);
+    {
+        VV_UI_STALL_SPAN("SessionViewer::ExcludeUserInputEvents");
+        waiting.exec(QEventLoop::ExcludeUserInputEvents);
+    }
     VaporView::Ground::SessionSensorLoadResult result = watcher.result();
     if (!result.success)
     {
@@ -1653,7 +1657,10 @@ bool SessionViewerWindow::loadWaveformSegments()
                 }, Qt::QueuedConnection);
             });
     }));
-    waiting.exec(QEventLoop::ExcludeUserInputEvents);
+    {
+        VV_UI_STALL_SPAN("SessionViewer::ExcludeUserInputEvents");
+        waiting.exec(QEventLoop::ExcludeUserInputEvents);
+    }
     VaporView::Ground::SessionWaveformCatalogResult result = watcher.result();
     if (!result.success)
     {

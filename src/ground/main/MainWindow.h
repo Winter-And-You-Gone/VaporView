@@ -120,6 +120,8 @@ public:
     ~MainWindow() override;
 
 #ifdef VAPORVIEW_MAIN_WINDOW_TESTING
+    int testHoverSyncExecutionCount() const;
+    void testResetHoverSyncExecutionCount();
     VaporView::Ground::Devices::RemoteSkyController *testRemoteSkyController();
     VaporView::Ground::Devices::FpgaDeviceController *testFpgaController();
     void testSetLocalTemperatureCommandObserver(std::function<void(VaporView::CommandId)> observer);
@@ -489,6 +491,11 @@ private:
     void showTitleApplicationMenu();
     bool shouldStartWindowMove(QObject *watched) const;
     bool belongsToMainWindow(QWidget *widget) const;
+    void scheduleMainHoverSync();
+    void ensureHoverParticipantCache();
+    void clearMainHoverState();
+    bool isPointInWindowResizeBorder(const QPoint& globalPos) const;
+    bool isHoverParticipantHitAt(const QWidget *widget, const QPoint& globalPos) const;
     void syncMainHoverStateFromCursor();
     int scalePixels(int pixels) const;
     int minimumLogSidePanelWidth() const;

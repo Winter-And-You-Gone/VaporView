@@ -23,6 +23,11 @@ function(vaporview_add_test)
     set_property(TEST ${test_NAME} PROPERTY VAPORVIEW_BUILD_TARGET "${build_target}")
 endfunction()
 
+add_executable(ui_stall_tracer_test ui_stall_tracer_test.cpp)
+target_link_libraries(ui_stall_tracer_test PRIVATE vaporview_app_config Qt6::Core)
+vaporview_add_test(NAME ui_stall_tracer_test COMMAND ui_stall_tracer_test)
+set_tests_properties(ui_stall_tracer_test PROPERTIES LABELS "fast;unit;diagnostics" TIMEOUT 30)
+
 add_executable(sdfm300_protocol_test sdfm300_protocol_test.cpp)
 target_include_directories(sdfm300_protocol_test PRIVATE ${CMAKE_SOURCE_DIR}/src)
 target_link_libraries(sdfm300_protocol_test PRIVATE vaporview_sky_core vaporview_session_format)
@@ -1020,6 +1025,18 @@ vaporview_add_test(NAME combination_navigation_appearance_test
     COMMAND main_window_layout_test --combination-navigation-appearance-only
 )
 
+add_executable(main_window_hover_responsiveness_test main_window_hover_responsiveness_test.cpp)
+target_include_directories(main_window_hover_responsiveness_test PRIVATE ${CMAKE_SOURCE_DIR}/include ${CMAKE_SOURCE_DIR}/src)
+target_compile_definitions(main_window_hover_responsiveness_test PRIVATE VAPORVIEW_MAIN_WINDOW_TESTING=1)
+target_link_libraries(main_window_hover_responsiveness_test PRIVATE vaporview_main_window vaporview_app_config Qt6::Widgets)
+add_dependencies(main_window_hover_responsiveness_test VaporViewRuntimeResources)
+if(VAPORVIEW_ENABLE_OSGEARTH AND WIN32)
+    vaporview_stage_osgearth_runtime(main_window_hover_responsiveness_test)
+endif()
+vaporview_add_test(NAME main_window_hover_responsiveness_test COMMAND main_window_hover_responsiveness_test)
+set_tests_properties(main_window_hover_responsiveness_test PROPERTIES
+    LABELS "fast;ui;main-window" TIMEOUT 60 RUN_SERIAL TRUE)
+
 add_executable(device_config_layout_test
     ${CMAKE_CURRENT_SOURCE_DIR}/device_config_layout_test.cpp
 )
@@ -1368,6 +1385,15 @@ if(VAPORVIEW_ENABLE_OSGEARTH)
     endif()
     vaporview_add_test(NAME map3d_window_smoke_test COMMAND map3d_window_smoke_test)
 
+    add_executable(map3d_frame_pacing_test map3d_frame_pacing_test.cpp)
+    target_include_directories(map3d_frame_pacing_test PRIVATE ${CMAKE_SOURCE_DIR}/include ${CMAKE_SOURCE_DIR}/src)
+    target_link_libraries(map3d_frame_pacing_test PRIVATE vaporview_map3d_osgearth vaporview_ground_map vaporview_app_config Qt6::Widgets)
+    if(WIN32)
+        vaporview_stage_osgearth_runtime(map3d_frame_pacing_test)
+    endif()
+    vaporview_add_test(NAME map3d_frame_pacing_test COMMAND map3d_frame_pacing_test)
+    set_tests_properties(map3d_frame_pacing_test PROPERTIES LABELS "fast;unit;3d" TIMEOUT 60)
+
     add_executable(map3d_real_data_load_test
         ${CMAKE_CURRENT_SOURCE_DIR}/map3d_real_data_load_test.cpp
     )
@@ -1450,6 +1476,27 @@ if(VAPORVIEW_ENABLE_OSGEARTH)
     vaporview_add_test(NAME main_window_map3d_open_test COMMAND main_window_map3d_open_test)
     vaporview_add_test(NAME main_window_map3d_open_performance_test COMMAND main_window_map3d_open_test --performance-matrix)
     set_tests_properties(main_window_map3d_open_performance_test PROPERTIES LABELS "integration;3d;ui;performance" TIMEOUT 150 RUN_SERIAL TRUE)
+
+    add_executable(main_window_map3d_hover_benchmark_test main_window_map3d_hover_benchmark_test.cpp)
+    target_include_directories(main_window_map3d_hover_benchmark_test PRIVATE
+        ${CMAKE_SOURCE_DIR}/include
+        ${CMAKE_SOURCE_DIR}/src
+    )
+    target_compile_definitions(main_window_map3d_hover_benchmark_test PRIVATE
+        VAPORVIEW_MAIN_WINDOW_TESTING=1
+        VAPORVIEW_SOURCE_DIR="${CMAKE_SOURCE_DIR}"
+    )
+    target_link_libraries(main_window_map3d_hover_benchmark_test PRIVATE
+        vaporview_main_window
+        vaporview_map3d_osgearth
+    )
+    add_dependencies(main_window_map3d_hover_benchmark_test VaporViewRuntimeResources)
+    if(WIN32)
+        vaporview_stage_osgearth_runtime(main_window_map3d_hover_benchmark_test)
+    endif()
+    vaporview_add_test(NAME main_window_map3d_hover_benchmark_test COMMAND main_window_map3d_hover_benchmark_test --smoke)
+    set_tests_properties(main_window_map3d_hover_benchmark_test PROPERTIES
+        LABELS "integration;3d;ui;performance" TIMEOUT 120 RUN_SERIAL TRUE)
 
     add_executable(main_window_map3d_real_close_test
         ${CMAKE_CURRENT_SOURCE_DIR}/main_window_map3d_real_close_test.cpp
@@ -1818,7 +1865,8 @@ foreach(test IN LISTS registered_tests)
     endif()
     # Separate desktops and sandboxed settings remove the GUI serialization requirement.
     # Performance measurements also need isolation from other tests' load.
-    if(WIN32 AND NOT "3d" IN_LIST labels AND NOT "capacity" IN_LIST labels AND NOT "performance" IN_LIST labels)
+    if(WIN32 AND NOT "${test}" STREQUAL "main_window_hover_responsiveness_test"
+       AND NOT "3d" IN_LIST labels AND NOT "capacity" IN_LIST labels AND NOT "performance" IN_LIST labels)
         set_property(TEST ${test} PROPERTY RUN_SERIAL FALSE)
     endif()
 endforeach()

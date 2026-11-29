@@ -5,6 +5,7 @@
 #include <QToolTip>
 #include "shared/theme/AppTheme.h"
 #include "shared/config/SettingsWriteBarrier.h"
+#include "shared/diagnostics/UiStallTracer.h"
 #include "geo/GeoTypes.h"
 #include "map3d/Map3DWindow.h"
 #include "map3d/Map3DLoadTracker.h"
@@ -1062,6 +1063,106 @@ static void checkOnlineResourceEditor()
     if (!envToken.isNull()) qputenv("VAPORVIEW_CESIUM_ION_TOKEN", envToken);
 }
 
+namespace VaporView::Map3D {
+
+struct Map3DWindowSmokeTest {
+    static void testSentinel2NegativeProbe()
+    {
+        QTemporaryDir root;
+        require(root.isValid(), "isolated empty map root exists");
+        Map3DWindow window;
+        window.map_data_manager_ = MapDataManager(QStringList{root.path()});
+        window.setMapSelection(window.map_data_manager_.selectBestAvailableMap(MapDataScanMode::LightweightStartup),
+                               MapDataScanMode::LightweightStartup);
+        window.view_ = new OsgEarthViewWidget(&window, true);
+        QTimer* timer = window.sentinel2_auto_load_timer_;
+
+        using Diagnostics::UiStallTracer;
+        const bool wasTracing = UiStallTracer::isEnabled();
+        if (!wasTracing) UiStallTracer::enable(qApp, root.filePath(QStringLiteral("probe.json")));
+        const auto scanCount = [] {
+            const auto buckets = UiStallTracer::flushAndBuildSummary().value("buckets").toObject();
+            qint64 count = 0;
+            for (const auto& bucket : buckets)
+                count += bucket.toObject().value("spans").toObject().value("selectBestAvailableMap")
+                             .toObject().value("count").toInteger();
+            return count;
+        };
+        const qint64 initialCount = scanCount();
+        timer->start();
+        window.maybeLoadSentinel2ImageryForRange(20001.0);
+        require(timer->isActive() && scanCount() == initialCount, "distant camera keeps waiting without scanning");
+        window.maybeLoadSentinel2ImageryForRange(20000.0);
+        require(!timer->isActive() && scanCount() == initialCount + 1,
+                "first near-range probe scans once and stops the timer for missing imagery");
+        QTest::qWait(900);
+        require(!timer->isActive() && scanCount() == initialCount + 1,
+                "three timer intervals after a miss produce no additional map scans");
+        timer->start();
+        window.maybeLoadSentinel2ImageryForRange(1000.0);
+        require(!timer->isActive() && scanCount() == initialCount + 1,
+                "a near-range reentry during cooldown uses the cached miss");
+
+        window.resetAutomaticSentinel2Imagery();
+        window.maybeLoadSentinel2ImageryForRange(1000.0);
+        require(!timer->isActive() && scanCount() == initialCount + 2,
+                "reset allows one fresh Sentinel-2 probe immediately");
+        emit window.map_resource_dialog_->resourcesChanged();
+        const qint64 afterResourceRefresh = scanCount();
+        window.maybeLoadSentinel2ImageryForRange(1000.0);
+        require(!timer->isActive() && scanCount() == afterResourceRefresh + 1,
+                "resource refresh invalidates the cached miss even without an Earth file to reload");
+        window.resetAutomaticSentinel2Imagery();
+        const auto requireTerminalStop = [&] {
+            timer->start();
+            window.maybeLoadSentinel2ImageryForRange(1000.0);
+            require(!timer->isActive() && scanCount() == afterResourceRefresh + 1,
+                    "an active or explicitly selected image source stops polling without a scan");
+        };
+        window.automatic_sentinel2_imagery_loaded_ = true;
+        requireTerminalStop();
+        window.automatic_sentinel2_imagery_loaded_ = false;
+        window.tianditu_satellite_imagery_loaded_ = true;
+        requireTerminalStop();
+        window.tianditu_satellite_imagery_loaded_ = false;
+        window.satellite_imagery_source_ = QStringLiteral("online:esri");
+        requireTerminalStop();
+        window.satellite_imagery_source_.clear();
+        window.map_selection_.earthFilePath = QStringLiteral("vaporview_with_sentinel2_imagery.earth");
+        requireTerminalStop();
+        if (!wasTracing) UiStallTracer::disableAndFlush();
+    }
+
+    static void testDeferredBuildingValidation()
+    {
+        QTemporaryDir root;
+        const QString tilesDir = root.filePath(QStringLiteral("resources/maps/tiles3d/local"));
+        require(root.isValid() && QDir().mkpath(tilesDir), "isolated local building directory exists");
+        QFile tileset(QDir(tilesDir).filePath(QStringLiteral("tileset.json")));
+        require(tileset.open(QIODevice::WriteOnly) && tileset.write("{}") == 2, "invalid test tileset created");
+        tileset.close();
+
+        Map3DWindow window;
+        window.map_data_manager_ = MapDataManager(QStringList{root.path()});
+        window.setMapSelection(window.map_data_manager_.selectBestAvailableMap(MapDataScanMode::LightweightStartup),
+                               MapDataScanMode::LightweightStartup);
+        window.view_ = new OsgEarthViewWidget(&window, true);
+        require(window.canLoadLocal3DTiles() && !window.map_selection_.diagnostics.local3DTilesTilesetValid,
+                "startup discovers a building candidate without marking it valid");
+        require(!window.loadConfiguredLocal3DTiles(false) && !window.local_tiles_validation_,
+                "default hidden building layer skips validation and loading");
+        window.layer_visibility_[static_cast<std::size_t>(Map3DLayer::Buildings3D)] = true;
+        require(window.loadConfiguredLocal3DTiles(false) && window.local_tiles_validation_ != nullptr,
+                "enabled buildings start deferred validation");
+        require(QTest::qWaitFor([&] { return !window.local_tiles_validation_; }, 5000),
+                "deferred building validation completes");
+        require(!window.canLoadLocal3DTiles() && !window.view_->local3DTilesLoadDiagnostics().attempted,
+                "full validation rejects an invalid candidate before loading payloads");
+    }
+};
+
+} // namespace VaporView::Map3D
+
 int main(int argc, char** argv)
 {
     qputenv("VAPORVIEW_MAP3D_HEADLESS_TEST", "1");
@@ -1119,6 +1220,8 @@ int main(int argc, char** argv)
     }
     testLanguageObjectLifetime();
     if (app.arguments().contains(QStringLiteral("--language-lifetime-only"))) return 0;
+    VaporView::Map3D::Map3DWindowSmokeTest::testSentinel2NegativeProbe();
+    VaporView::Map3D::Map3DWindowSmokeTest::testDeferredBuildingValidation();
 
     const QString expectedProjectData = QDir::cleanPath(
         QDir(QCoreApplication::applicationDirPath()).absoluteFilePath(QStringLiteral("../../data")));

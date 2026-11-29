@@ -2,7 +2,11 @@
 #include "ground/main/GroundMainWindowImplementation.h"
 #include "ground/main/UiTestReplayWindow.h"
 #include "LogContext.h"
+#include "shared/diagnostics/UiStallTracer.h"
+#include <QPointer>
 #include <QSystemTrayIcon>
+
+using VaporView::Diagnostics::UiStallTracer;
 
 MainWindow::MainWindow(QWidget *parent, std::shared_ptr<VaporView::Ground::Calibration::CalibrationService> calibration,
                        quint16 virtualFpgaPort)
@@ -20,9 +24,12 @@ MainWindow::MainWindow(QWidget *parent, std::shared_ptr<VaporView::Ground::Calib
                         return;
                     }
                     const bool errorRecord = record.level >= VaporView::LogLevel::Error;
-                    const auto appended = state_->recording_service_->appendLogRecord(
-                        VaporView::logLevelName(record.level).toLower(), record.message,
-                        errorRecord, record.session_id);
+                    const auto appended = [&]() {
+                        VV_UI_STALL_SPAN("Recording::appendLog");
+                        return state_->recording_service_->appendLogRecord(
+                            VaporView::logLevelName(record.level).toLower(), record.message,
+                            errorRecord, record.session_id);
+                    }();
                     if (appended.skipped) return;
                     if (!appended.eventWritten)
                     {
@@ -390,6 +397,14 @@ MainWindow::MainWindow(QWidget *parent, std::shared_ptr<VaporView::Ground::Calib
 
     setupMenuBar();
     setupToolBar();
+    connect(state_->title_menu_btn_, &QToolButton::pressed, this, [this]() {
+        // Return activation before the clicked handler hides the active tool window.
+        const QWidget *active = QApplication::activeWindow();
+        if (active && (active == state_->title_application_panel_ ||
+                       active == state_->title_application_sub_panel_ ||
+                       active == state_->title_application_nested_panel_))
+            activateWindow();
+    });
     state_->remote_sky_controller_ = std::make_unique<VaporView::Ground::Devices::RemoteSkyController>();
     state_->remote_sky_controller_->setObjectName(QStringLiteral("remoteSkyController"));
     setProperty("remoteSkyController",
@@ -760,35 +775,117 @@ bool MainWindow::belongsToMainWindow(QWidget *widget) const
     return false;
 }
 
+namespace
+{
+Qt::Edges resizeEdgesAt(const QRect& rect, const QPoint& pos, int borderWidth)
+{
+    Qt::Edges edges;
+    if (rect.contains(pos))
+    {
+        if (pos.x() < borderWidth) edges |= Qt::LeftEdge;
+        if (pos.x() >= rect.width() - borderWidth) edges |= Qt::RightEdge;
+        if (pos.y() < borderWidth) edges |= Qt::TopEdge;
+        if (pos.y() >= rect.height() - borderWidth) edges |= Qt::BottomEdge;
+    }
+    return edges;
+}
+}
+
+bool MainWindow::isPointInWindowResizeBorder(const QPoint& globalPos) const
+{
+    return !isFullScreen() && !isWindowMaximizedForUi() &&
+           resizeEdgesAt(rect(), mapFromGlobal(globalPos), scalePixels(8)) != Qt::Edges{};
+}
+
+bool MainWindow::isHoverParticipantHitAt(const QWidget *widget, const QPoint& globalPos) const
+{
+    if (state_->app_deactivated_ || QApplication::applicationState() != Qt::ApplicationActive ||
+        !widgetContainsGlobalCursor(widget, globalPos) || isPointInWindowResizeBorder(globalPos) ||
+        QApplication::topLevelAt(globalPos) != this)
+    {
+        return false;
+    }
+    for (const QWidget *panel : {state_->title_application_panel_, state_->title_application_sub_panel_,
+                                 state_->title_application_nested_panel_})
+    {
+        if (panel && panel->isVisible() && panel->rect().contains(panel->mapFromGlobal(globalPos)))
+            return false;
+    }
+    const QWidget *under = QApplication::widgetAt(globalPos);
+    return !under || under == widget || widget->isAncestorOf(under) || under->isAncestorOf(widget);
+}
+
+void MainWindow::scheduleMainHoverSync()
+{
+    if (state_->hover_sync_pending_)
+        return;
+    state_->hover_sync_pending_ = true;
+    QTimer::singleShot(0, this, &MainWindow::syncMainHoverStateFromCursor);
+}
+
+void MainWindow::ensureHoverParticipantCache()
+{
+    auto hasExpiredButton = [](const auto& buttons) {
+        return std::any_of(buttons.cbegin(), buttons.cend(), [](const auto& button) { return button.isNull(); });
+    };
+    if (state_->hover_participants_cached_ && !hasExpiredButton(state_->cached_title_hover_buttons_) &&
+        !hasExpiredButton(state_->cached_sidebar_hover_buttons_))
+        return;
+
+    state_->cached_title_hover_buttons_.clear();
+    state_->cached_sidebar_hover_buttons_.clear();
+    for (auto *button : findChildren<QToolButton *>())
+        if (button->property(kTitleBarHoverParticipantProperty).toBool())
+            state_->cached_title_hover_buttons_.append(button);
+    for (auto *button : findChildren<QPushButton *>(QStringLiteral("appSidebarButton")))
+        if (button->property(kSidebarHoverParticipantProperty).toBool())
+            state_->cached_sidebar_hover_buttons_.append(button);
+    state_->hover_participants_cached_ = true;
+}
+
+void MainWindow::clearMainHoverState()
+{
+    ensureHoverParticipantCache();
+    setCustomLogoHovered(false);
+    for (const auto& button : std::as_const(state_->cached_title_hover_buttons_))
+        setWidgetBooleanProperty(button, kTitleBarHoverProperty, false);
+    for (const auto& button : std::as_const(state_->cached_sidebar_hover_buttons_))
+        setWidgetBooleanProperty(button, kSidebarHoverProperty, false);
+}
+
 void MainWindow::syncMainHoverStateFromCursor()
 {
+    state_->hover_sync_pending_ = false;
+#ifdef VAPORVIEW_MAIN_WINDOW_TESTING
+    ++state_->hover_sync_execution_count_;
+#endif
+    VV_UI_STALL_SPAN("MainWindow::syncHover");
     const QPoint cursorPos = QCursor::pos();
-    setCustomLogoHovered(widgetContainsGlobalCursor(state_->custom_logo_label_, cursorPos));
-
-    const QList<QToolButton*> titleButtons = findChildren<QToolButton *>();
-    for (QToolButton *button : titleButtons)
+    if (state_->app_deactivated_ || QApplication::applicationState() != Qt::ApplicationActive ||
+        QApplication::topLevelAt(cursorPos) != this)
     {
-        if (!button || !button->property(kTitleBarHoverParticipantProperty).toBool())
-        {
-            continue;
-        }
-        setWidgetBooleanProperty(button,
-                                 kTitleBarHoverProperty,
-                                 widgetContainsGlobalCursor(button, cursorPos));
+        clearMainHoverState();
+        return;
     }
-
-    const QList<QPushButton*> sidebarButtons = findChildren<QPushButton *>(QStringLiteral("appSidebarButton"));
-    for (QPushButton *button : sidebarButtons)
-    {
-        if (!button || !button->property(kSidebarHoverParticipantProperty).toBool())
-        {
-            continue;
-        }
-        setWidgetBooleanProperty(button,
-                                 kSidebarHoverProperty,
-                                 widgetContainsGlobalCursor(button, cursorPos));
-    }
+    ensureHoverParticipantCache();
+    setCustomLogoHovered(isHoverParticipantHitAt(state_->custom_logo_label_, cursorPos));
+    for (const auto& button : std::as_const(state_->cached_title_hover_buttons_))
+        setWidgetBooleanProperty(button, kTitleBarHoverProperty, isHoverParticipantHitAt(button, cursorPos));
+    for (const auto& button : std::as_const(state_->cached_sidebar_hover_buttons_))
+        setWidgetBooleanProperty(button, kSidebarHoverProperty, isHoverParticipantHitAt(button, cursorPos));
 }
+
+#ifdef VAPORVIEW_MAIN_WINDOW_TESTING
+int MainWindow::testHoverSyncExecutionCount() const
+{
+    return state_->hover_sync_execution_count_;
+}
+
+void MainWindow::testResetHoverSyncExecutionCount()
+{
+    state_->hover_sync_execution_count_ = 0;
+}
+#endif
 
 void MainWindow::closeEvent(QCloseEvent *event)
 {
@@ -1006,15 +1103,62 @@ bool MainWindow::eventFilter(QObject *watched, QEvent *event)
         }
     }
 
-    if (eventType == QEvent::ApplicationActivate ||
-        eventType == QEvent::WindowActivate ||
-        eventType == QEvent::ActivationChange)
+    if (eventType == QEvent::ApplicationDeactivate && (watched == qApp || watched == this))
     {
-        QTimer::singleShot(0, this, &MainWindow::syncMainHoverStateFromCursor);
+        state_->app_deactivated_ = true;
+        clearMainHoverState();
     }
+    else if (eventType == QEvent::ApplicationActivate && (watched == qApp || watched == this))
+    {
+        state_->app_deactivated_ = false;
+        scheduleMainHoverSync();
+    }
+    else if (watched == this && (eventType == QEvent::WindowActivate ||
+                                 eventType == QEvent::ActivationChange ||
+                                 eventType == QEvent::WindowDeactivate))
+    {
+        if (eventType != QEvent::WindowDeactivate && isActiveWindow())
+            state_->app_deactivated_ = false;
+        scheduleMainHoverSync();
+    }
+
+    const bool titleMenuVisible =
+        (state_->title_application_panel_ && state_->title_application_panel_->isVisible()) ||
+        (state_->title_application_sub_panel_ && state_->title_application_sub_panel_->isVisible()) ||
+        (state_->title_application_nested_panel_ && state_->title_application_nested_panel_->isVisible());
+    auto directHoverAllowed = [this, event, titleMenuVisible](const QWidget *widget) {
+        const QPoint pos = event->isSinglePointEvent()
+            ? static_cast<QSinglePointEvent *>(event)->globalPosition().toPoint() : QCursor::pos();
+        if (titleMenuVisible)
+            return isHoverParticipantHitAt(widget, pos);
+        if (isPointInWindowResizeBorder(pos))
+            return false;
+        const QWidget *topLevel = QApplication::topLevelAt(pos);
+        return !topLevel || topLevel == this;
+    };
 
     if (auto *hoverWidget = qobject_cast<QWidget *>(watched))
     {
+        if (eventType == QEvent::Paint && UiStallTracer::isEnabled())
+        {
+            const auto key = reinterpret_cast<std::uintptr_t>(hoverWidget);
+            if (UiStallTracer::hasPendingHoverPaint(key))
+            {
+                UiStallTracer::recordHoverPaintStart(key);
+                // Several paint events can precede the queued end marker for this widget.
+                static QList<QPointer<QWidget>> queuedPaintEnds;
+                const QPointer<QWidget> guard(hoverWidget);
+                queuedPaintEnds.removeAll(QPointer<QWidget>{});
+                if (!queuedPaintEnds.contains(guard))
+                {
+                    queuedPaintEnds.append(guard);
+                    QMetaObject::invokeMethod(this, [guard, key]() {
+                        queuedPaintEnds.removeAll(guard);
+                        if (guard) UiStallTracer::recordHoverPaintEnd(key);
+                    }, Qt::QueuedConnection);
+                }
+            }
+        }
         const bool titleBarHoverParticipant =
             hoverWidget->property(kTitleBarHoverParticipantProperty).toBool();
         const bool sidebarHoverParticipant =
@@ -1024,13 +1168,16 @@ bool MainWindow::eventFilter(QObject *watched, QEvent *event)
             const char *hoverProperty = titleBarHoverParticipant
                 ? kTitleBarHoverProperty
                 : kSidebarHoverProperty;
-            if (isHoverEnterLikeEvent(eventType))
+            const bool entering = isHoverEnterLikeEvent(eventType);
+            if ((entering && !state_->app_deactivated_) || isHoverLeaveLikeEvent(eventType))
             {
-                setWidgetBooleanProperty(hoverWidget, hoverProperty, true);
-            }
-            else if (isHoverLeaveLikeEvent(eventType))
-            {
-                setWidgetBooleanProperty(hoverWidget, hoverProperty, false);
+                const bool allowed = entering && directHoverAllowed(hoverWidget);
+                if (hoverWidget->property(hoverProperty).toBool() != allowed)
+                {
+                    if (UiStallTracer::isEnabled())
+                        UiStallTracer::recordHoverInput(reinterpret_cast<std::uintptr_t>(hoverWidget));
+                    setWidgetBooleanProperty(hoverWidget, hoverProperty, allowed);
+                }
             }
         }
 
@@ -1041,14 +1188,16 @@ bool MainWindow::eventFilter(QObject *watched, QEvent *event)
             hoverSyncAnchor &&
             belongsToMainWindow(hoverWidget))
         {
-            QTimer::singleShot(0, this, &MainWindow::syncMainHoverStateFromCursor);
+            scheduleMainHoverSync();
+        }
+        // Moving a floating window across a stationary pointer can change the hit without activation.
+        if ((eventType == QEvent::Move || eventType == QEvent::Show || eventType == QEvent::Hide ||
+             eventType == QEvent::ZOrderChange) && hoverWidget != this && hoverWidget->isWindow())
+        {
+            scheduleMainHoverSync();
         }
     }
 
-    const bool titleMenuVisible =
-        (state_->title_application_panel_ && state_->title_application_panel_->isVisible()) ||
-        (state_->title_application_sub_panel_ && state_->title_application_sub_panel_->isVisible()) ||
-        (state_->title_application_nested_panel_ && state_->title_application_nested_panel_->isVisible());
     if (titleMenuVisible)
     {
         auto restoreTitleMenuButtonFocus = [this]() {
@@ -1145,7 +1294,8 @@ bool MainWindow::eventFilter(QObject *watched, QEvent *event)
     {
         if (eventType == QEvent::Enter || eventType == QEvent::HoverEnter)
         {
-            setCustomLogoHovered(true);
+            if (!state_->app_deactivated_)
+                setCustomLogoHovered(directHoverAllowed(state_->custom_logo_label_));
         }
         else if (eventType == QEvent::Leave || eventType == QEvent::HoverLeave)
         {
@@ -1224,10 +1374,6 @@ bool MainWindow::eventFilter(QObject *watched, QEvent *event)
 void MainWindow::changeEvent(QEvent *event)
 {
     QMainWindow::changeEvent(event);
-    if (event->type() == QEvent::ActivationChange)
-    {
-        QTimer::singleShot(0, this, &MainWindow::syncMainHoverStateFromCursor);
-    }
     if (event->type() == QEvent::WindowStateChange)
     {
         if (!isWindowMaximizedForUi())
@@ -1269,13 +1415,11 @@ bool MainWindow::nativeEvent(const QByteArray& eventType, void *message, qintptr
     const int x = GET_X_LPARAM(msg->lParam);
     const int y = GET_Y_LPARAM(msg->lParam);
     const QPoint pos = mapFromGlobal(QPoint(x, y));
-    const int borderWidth = scalePixels(8);
-    const bool inWindowX = pos.x() >= 0 && pos.x() < width();
-    const bool inWindowY = pos.y() >= 0 && pos.y() < height();
-    const bool onLeft = inWindowY && pos.x() >= 0 && pos.x() < borderWidth;
-    const bool onRight = inWindowY && pos.x() < width() && pos.x() >= width() - borderWidth;
-    const bool onTop = inWindowX && pos.y() >= 0 && pos.y() < borderWidth;
-    const bool onBottom = inWindowX && pos.y() < height() && pos.y() >= height() - borderWidth;
+    const Qt::Edges edges = resizeEdgesAt(rect(), pos, scalePixels(8));
+    const bool onLeft = edges.testFlag(Qt::LeftEdge);
+    const bool onRight = edges.testFlag(Qt::RightEdge);
+    const bool onTop = edges.testFlag(Qt::TopEdge);
+    const bool onBottom = edges.testFlag(Qt::BottomEdge);
 
     if (onTop && onLeft)
     {
