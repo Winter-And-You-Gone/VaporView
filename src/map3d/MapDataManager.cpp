@@ -1,6 +1,7 @@
 #include "MapLanguage.h"
 #include "map3d/MapDataManager.h"
 #include "Map3DRuntime.h"
+#include "shared/diagnostics/UiStallTracer.h"
 
 #include <QtCore/QCoreApplication>
 #include <QtCore/QDir>
@@ -846,6 +847,7 @@ bool MapDataSelection::hasEarthFile() const
 
 MapDataSelection MapDataManager::selectBestAvailableMap(MapDataScanMode scanMode) const
 {
+    VV_UI_STALL_SPAN("selectBestAvailableMap");
     MapDataSelection best;
     bool haveSelection = false;
 

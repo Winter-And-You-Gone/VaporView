@@ -1,6 +1,7 @@
 #include "ground/calibration/CalibrationService.h"
 #include "ground/main/GroundMainWindowImplementation.h"
 #include "LogContext.h"
+#include "shared/diagnostics/UiStallTracer.h"
 #include "shared/theme/SingleLevelPopupComboBox.h"
 
 #include <QPointer>
@@ -2220,6 +2221,7 @@ void MainWindow::pauseRecordingSession(bool announce)
 
 void MainWindow::stopRecording(bool announce)
 {
+    VV_UI_STALL_SPAN("Recording::stop");
     const auto beforeStop = state_->recording_service_->status();
     const VaporView::LogContext operationContext{QUuid::createUuid().toString(QUuid::WithoutBraces),
                                                  beforeStop.sessionOpen ? beforeStop.sessionDirectory : QString()};

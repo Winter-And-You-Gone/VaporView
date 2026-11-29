@@ -1,6 +1,7 @@
 #include "MapLanguage.h"
 
 #include "map3d/OsgEarthViewWidget.h"
+#include "shared/diagnostics/UiStallTracer.h"
 
 #include "map3d/Aircraft3DLayer.h"
 #include "map3d/AircraftHeading.h"
@@ -98,6 +99,9 @@
 
 namespace VaporView::Map3D {
 namespace {
+
+constexpr int kInactiveFrameMs = 100;
+constexpr int kInactiveIdleFrameMs = 250;
 
 constexpr double kEarthRadiusM = 6378137.0;
 constexpr double kWgs84FirstEccentricitySquared = 6.6943799901413165e-3;
@@ -995,14 +999,16 @@ OsgEarthViewWidget::OsgEarthViewWidget(QWidget* parent, bool deferRendering)
         initializeMap3DRuntime();
     }
     setMinimumSize(640, 420);
+    // Preserve the previous frame if Qt requests a paint while rendering is paused.
+    setUpdateBehavior(QOpenGLWidget::PartialUpdate);
     setFocusPolicy(Qt::StrongFocus);
     setMouseTracking(true);
     auto* infoCard = new TrajectorySampleInfoCard(this);
     infoCard->setHoverChangedCallback([this](bool hovered) {
-        if (trajectory_layer_)
+        if (trajectory_layer_ && trajectory_layer_->selectedMarkerHovered() != hovered)
         {
             trajectory_layer_->setSelectedMarkerHovered(hovered);
-            update();
+            requestRenderUpdate();
         }
     });
     trajectory_info_card_ = infoCard;
@@ -1048,21 +1054,26 @@ OsgEarthViewWidget::OsgEarthViewWidget(QWidget* parent, bool deferRendering)
             // Reload only the deferred region's elevation so resident tiles outside
             // the newly visited area do not trigger another full-globe rebuild.
             if (auto* engine = map_node_->getTerrainEngine())
+            {
+                VV_UI_STALL_SPAN("invalidateRegion");
                 engine->invalidateRegion(
                     refresh,
                     hasUnboundedMiss ? osgEarth::GeoExtent::INVALID : missedExtent,
                     kTerrainMinLevel,
                     INT_MAX);
+            }
         }
     });
     frameTimer_.setSingleShot(true);
     frameTimer_.setTimerType(Qt::PreciseTimer);
     frameTimer_.setInterval(0);
     connect(this, &QOpenGLWidget::frameSwapped, this, [this]() {
-        if (shutdown_ || !rendering_started_ || !isVisible() || !frame_pending_presentation_)
+        if (isRenderPaused() || !frame_pending_presentation_)
             return;
         frame_pending_presentation_ = false;
         present_ms_ = present_clock_.isValid() ? present_clock_.nsecsElapsed() / 1000000.0 : 0.0;
+        if (Diagnostics::UiStallTracer::isEnabled())
+            Diagnostics::UiStallTracer::recordExternalDurationMs("present_wait", present_ms_);
         if (frame_interval_clock_.isValid())
         {
             const double interval = frame_interval_clock_.nsecsElapsed() / 1000000.0;
@@ -1076,18 +1087,10 @@ OsgEarthViewWidget::OsgEarthViewWidget(QWidget* parent, bool deferRendering)
             }
         }
         frame_interval_clock_.start();
-        auto* jobs = jobs::get_metrics();
-        const bool loading = jobs->total_pending() > 0 || jobs->total_running() > 0
-            || jobs->total_postprocessing() > 0
-            || (viewer_ && viewer_->getDatabasePager()->getRequestsInProgress());
-        const bool active = loading || (viewer_ && viewer_->getRequestContinousUpdate())
-            || !camera_activity_clock_.isValid()
-            || camera_activity_clock_.elapsed() < 1000;
-        // Include drawing/composition time in the frame budget and leave a small
-        // event-loop slice so mouse/wheel/UI events stay responsive under DEM bursts.
-        const int delay = active ? (std::max)(4, 16 - static_cast<int>(last_frame_ms_ + present_ms_)) : 100;
-        idle_rendering_ = !active;
-        frameTimer_.start(delay);
+        last_update_clock_.start();
+        idle_rendering_ = !hasActiveFrameWork();
+        frameTimer_.start(frame_pacing_.nextDelayMs(false, isHostWindowActive(),
+                                                    !idle_rendering_, last_frame_ms_ + present_ms_));
         if (!performance_publish_clock_.isValid() || performance_publish_clock_.elapsed() >= 500)
         {
             performance_publish_clock_.start();
@@ -1101,7 +1104,10 @@ OsgEarthViewWidget::OsgEarthViewWidget(QWidget* parent, bool deferRendering)
                     if (auto* engine = map_node_->getTerrainEngine())
                     {
                         for (const auto& extent : changed)
+                        {
+                            VV_UI_STALL_SPAN("invalidateRegion");
                             engine->invalidateRegion({layer}, extent, 0u, INT_MAX);
+                        }
                     }
                 }
                 if (layer && layerVisible(Map3DLayer::SatelliteImagery) && layer->fallbackPending.exchange(false))
@@ -1111,11 +1117,9 @@ OsgEarthViewWidget::OsgEarthViewWidget(QWidget* parent, bool deferRendering)
         }
     });
     connect(&frameTimer_, &QTimer::timeout, this, [this]() {
-        if (!shutdown_)
-        {
-            update();
-        }
+        requestRenderUpdate();
     });
+    bindHostWindow();
 }
 
 OsgEarthViewWidget::~OsgEarthViewWidget()
@@ -1126,7 +1130,12 @@ OsgEarthViewWidget::~OsgEarthViewWidget()
 void OsgEarthViewWidget::shutdown()
 {
     assertGuiThread(this, Q_FUNC_INFO);
-    frameTimer_.stop();
+    pauseFrameTimer();
+    if (watched_window_)
+    {
+        watched_window_->removeEventFilter(this);
+        watched_window_.clear();
+    }
     if (shutdown_)
     {
         return;
@@ -1232,17 +1241,7 @@ void OsgEarthViewWidget::appendNavigationSample(const VaporView::Geo::NavSample&
     }
     QElapsedTimer timer;
     timer.start();
-    if (shared_samples_)
-    {
-        // Live navigation starts a new mutable track instead of copying a
-        // potentially large immutable Session/Replay trajectory.
-        clearTrack();
-    }
-    else
-    {
-        detachSharedSamplesForLiveAppend();
-    }
-    track_data_mode_ = TrackDataMode::LiveNavigation;
+    prepareLiveNavigationAppend();
     raw_samples_.push_back(renderSampleFromNavSample(sample));
     while (!preserve_full_track_extent_
            && static_cast<int>(raw_samples_.size()) > maxVisibleSamples())
@@ -1254,7 +1253,7 @@ void OsgEarthViewWidget::appendNavigationSample(const VaporView::Geo::NavSample&
     aircraft_layer_->updateSample(displaySample);
     updateFollowCamera(displaySample);
     last_track_update_ms_ = static_cast<double>(timer.nsecsElapsed()) / 1000000.0;
-    update();
+    requestRenderUpdate(true);
 }
 
 void OsgEarthViewWidget::appendRenderSample(const VaporView::Geo::TrajectoryRenderSample& sample)
@@ -1279,31 +1278,54 @@ void OsgEarthViewWidget::appendRenderSample(const VaporView::Geo::TrajectoryRend
     aircraft_layer_->updateSample(displaySample.navigation);
     updateFollowCamera(displaySample.navigation);
     last_track_update_ms_ = static_cast<double>(timer.nsecsElapsed()) / 1000000.0;
-    update();
+    requestRenderUpdate(true);
 }
 
 void OsgEarthViewWidget::appendNavigationSamples(const std::vector<VaporView::Geo::NavSample>& samples)
 {
+    assertGuiThread(this, Q_FUNC_INFO);
+    if (samples.empty() || shutdown_ || !trajectory_layer_ || !aircraft_layer_) return;
+    QElapsedTimer timer;
+    timer.start();
+    prepareLiveNavigationAppend();
+    std::vector<VaporView::Geo::NavSample> displaySamples;
+    displaySamples.reserve(samples.size());
+    const auto limit = static_cast<std::size_t>(maxVisibleSamples());
     for (const auto& sample : samples)
     {
-        appendNavigationSample(sample);
+        raw_samples_.push_back(renderSampleFromNavSample(sample));
+        if (raw_samples_.size() > limit) raw_samples_.pop_front();
+        displaySamples.push_back(toDisplaySample(sample));
     }
+    trajectory_layer_->appendNavigationSamples(displaySamples);
+    aircraft_layer_->updateSample(displaySamples.back());
+    updateFollowCamera(displaySamples.back());
+    last_track_update_ms_ = static_cast<double>(timer.nsecsElapsed()) / 1000000.0;
+    requestRenderUpdate(true);
+}
+
+void OsgEarthViewWidget::prepareLiveNavigationAppend()
+{
+    // A live fix after a render replay starts a fresh track. Shared navigation
+    // history, on the other hand, is retained up to the live display limit.
+    if (shared_samples_)
+        clearTrackData();
+    else
+        detachSharedSamplesForLiveAppend();
+    track_data_mode_ = TrackDataMode::LiveNavigation;
 }
 
 void OsgEarthViewWidget::appendRenderSamples(
     const std::vector<VaporView::Geo::TrajectoryRenderSample>& samples)
 {
     assertGuiThread(this, Q_FUNC_INFO);
-    if (shutdown_ || !trajectory_layer_ || !aircraft_layer_)
+    if (samples.empty() || shutdown_ || !trajectory_layer_ || !aircraft_layer_)
     {
         return;
     }
     QElapsedTimer timer;
     timer.start();
-    if (!samples.empty())
-    {
-        detachSharedSamplesForLiveAppend();
-    }
+    detachSharedSamplesForLiveAppend();
     track_data_mode_ = TrackDataMode::RenderSamples;
     raw_samples_.insert(raw_samples_.end(), samples.cbegin(), samples.cend());
     while (!preserve_full_track_extent_
@@ -1318,13 +1340,10 @@ void OsgEarthViewWidget::appendRenderSamples(
         displaySamples.push_back(toDisplaySample(sample));
     }
     trajectory_layer_->appendRenderSamples(displaySamples);
-    if (!displaySamples.empty())
-    {
-        aircraft_layer_->updateSample(displaySamples.back().navigation);
-        updateFollowCamera(displaySamples.back().navigation);
-    }
+    aircraft_layer_->updateSample(displaySamples.back().navigation);
+    updateFollowCamera(displaySamples.back().navigation);
     last_track_update_ms_ = static_cast<double>(timer.nsecsElapsed()) / 1000000.0;
-    update();
+    requestRenderUpdate(true);
 }
 
 void OsgEarthViewWidget::setSamples(const std::vector<VaporView::Geo::NavSample>& samples)
@@ -1360,7 +1379,7 @@ void OsgEarthViewWidget::setSamples(
     resetWorldOverlayOrigin();
     rebuildDisplayTrack();
     last_track_update_ms_ = static_cast<double>(timer.nsecsElapsed()) / 1000000.0;
-    update();
+    requestRenderUpdate();
 }
 
 void OsgEarthViewWidget::setSamples(
@@ -1385,7 +1404,7 @@ void OsgEarthViewWidget::setSamples(
     resetWorldOverlayOrigin();
     rebuildDisplayTrack();
     last_track_update_ms_ = static_cast<double>(timer.nsecsElapsed()) / 1000000.0;
-    update();
+    requestRenderUpdate();
 }
 
 void OsgEarthViewWidget::appendSampleFromStorage(
@@ -1413,7 +1432,7 @@ void OsgEarthViewWidget::appendSampleFromStorage(
     aircraft_layer_->updateSample(displaySample);
     updateFollowCamera(displaySample);
     last_track_update_ms_ = static_cast<double>(timer.nsecsElapsed()) / 1000000.0;
-    update();
+    requestRenderUpdate(true);
 }
 
 void OsgEarthViewWidget::appendSampleFromStorage(
@@ -1441,12 +1460,18 @@ void OsgEarthViewWidget::appendSampleFromStorage(
     aircraft_layer_->updateSample(displaySample.navigation);
     updateFollowCamera(displaySample.navigation);
     last_track_update_ms_ = static_cast<double>(timer.nsecsElapsed()) / 1000000.0;
-    update();
+    requestRenderUpdate(true);
 }
 
 void OsgEarthViewWidget::clearTrack()
 {
     assertGuiThread(this, Q_FUNC_INFO);
+    clearTrackData();
+    requestRenderUpdate();
+}
+
+void OsgEarthViewWidget::clearTrackData()
+{
     raw_samples_.clear();
     shared_samples_.reset();
     shared_nav_samples_.reset();
@@ -1463,7 +1488,6 @@ void OsgEarthViewWidget::clearTrack()
     aircraft_layer_->clear();
     local_frame_ = VaporView::Geo::LocalTangentPlane();
     resetWorldOverlayOrigin();
-    update();
 }
 
 bool OsgEarthViewWidget::loadEarthFile(const QString& earthPath)
@@ -1529,7 +1553,7 @@ bool OsgEarthViewWidget::applyTiandituSatelliteImagery(const QString& requestUrl
         earth_load_diagnostics_.layerSummaries.push_back(
             mapText(QStringLiteral("未应用天地图卫星影像：未配置密钥。")));
         applyLayerVisibility(Map3DLayer::SatelliteImagery);
-        update();
+        requestRenderUpdate();
         return false;
     }
 
@@ -1568,7 +1592,7 @@ bool OsgEarthViewWidget::applyTiandituSatelliteImagery(const QString& requestUrl
     }
     applyLayerVisibility(Map3DLayer::SatelliteImagery);
     prioritizeSatelliteImagery();
-    update();
+    requestRenderUpdate();
     return true;
 }
 
@@ -1603,7 +1627,10 @@ bool OsgEarthViewWidget::applyOpenAerialMapImagery()
     if (!existing || !existing->isOpen())
     {
         osg::ref_ptr<Detail::OpenAerialMapImageLayer> layer = new Detail::OpenAerialMapImageLayer;
-        if (layer->open().isError()) return false;
+        {
+            VV_UI_STALL_SPAN("layer::open");
+            if (layer->open().isError()) return false;
+        }
         removeLayerByName(map, kOpenAerialMapLayerName);
         map->insertLayer(layer.get(), tiandituSatelliteInsertIndex(map));
     }
@@ -1612,7 +1639,7 @@ bool OsgEarthViewWidget::applyOpenAerialMapImagery()
     removeLayerByName(map, kEoxSentinel2LayerName);
     removeLayerByName(map, kEsriLayerName);
     applyLayerVisibility(Map3DLayer::SatelliteImagery);
-    update();
+    requestRenderUpdate();
     return true;
 }
 
@@ -1657,7 +1684,10 @@ bool OsgEarthViewWidget::applyEsriWorldImagery(const QString& requestUrl, const 
         layer->options().maxLevel() = 23u;
         layer->options().maxDataLevel() = 23u;
         layer->setCachePolicy(osgEarth::CachePolicy::NO_CACHE);
-        if (layer->open().isError()) return false;
+        {
+            VV_UI_STALL_SPAN("layer::open");
+            if (layer->open().isError()) return false;
+        }
         removeLayerByName(map, kEsriLayerName);
         map->insertLayer(layer.get(), tiandituSatelliteInsertIndex(map));
         esri_imagery_key_ = key;
@@ -1668,7 +1698,7 @@ bool OsgEarthViewWidget::applyEsriWorldImagery(const QString& requestUrl, const 
     removeLayerByName(map, kEoxSentinel2LayerName);
     removeLayerByName(map, kOpenAerialMapLayerName);
     applyLayerVisibility(Map3DLayer::SatelliteImagery);
-    update();
+    requestRenderUpdate();
     return true;
 }
 
@@ -1687,7 +1717,10 @@ bool OsgEarthViewWidget::applyLocalSatelliteImagery(const QString& vrtPath)
         osg::ref_ptr<osgEarth::GDALImageLayer> layer = new osgEarth::GDALImageLayer;
         layer->setName(kSelectedLocalSatelliteLayerName);
         layer->setURL(osgEarth::URI(url));
-        if (layer->open().isError()) return false;
+        {
+            VV_UI_STALL_SPAN("layer::open");
+            if (layer->open().isError()) return false;
+        }
         removeLayerByName(map, kSelectedLocalSatelliteLayerName);
         map->insertLayer(layer.get(), tiandituSatelliteInsertIndex(map));
     }
@@ -1697,7 +1730,7 @@ bool OsgEarthViewWidget::applyLocalSatelliteImagery(const QString& vrtPath)
     removeLayerByName(map, kOpenAerialMapLayerName);
     removeLayerByName(map, kEsriLayerName);
     applyLayerVisibility(Map3DLayer::SatelliteImagery);
-    update();
+    requestRenderUpdate();
     return true;
 }
 
@@ -1714,7 +1747,7 @@ void OsgEarthViewWidget::clearSelectedSatelliteImagery()
     removeLayerByName(map, kEsriLayerName);
     removeLayerByName(map, kSelectedLocalSatelliteLayerName);
     applyLayerVisibility(Map3DLayer::SatelliteImagery);
-    update();
+    requestRenderUpdate();
 }
 
 void OsgEarthViewWidget::setBaseMapSource(const QString& source)
@@ -1737,6 +1770,7 @@ void OsgEarthViewWidget::setDemSource(const QString& source)
     if (dem_source_.isEmpty() || dem_source_ == QStringLiteral("online:cesium")
         || map->getLayerByName("Cesium World Terrain"))
     {
+        VV_UI_STALL_SPAN("layer::open");
         earth_load_diagnostics_.cesiumTerrainConfigured = Detail::addCesiumTerrainFallback(map);
     }
     applyLayerVisibility(Map3DLayer::DigitalElevation);
@@ -1753,8 +1787,11 @@ void OsgEarthViewWidget::setDemSource(const QString& source)
     if (auto* pool = map->getElevationPool())
         pool->setMap(map);
     if (auto* engine = map_node_->getTerrainEngine())
+    {
+        VV_UI_STALL_SPAN("invalidateRegion");
         engine->invalidateRegion(refresh, osgEarth::GeoExtent::INVALID, 0u, INT_MAX);
-    update();
+    }
+    requestRenderUpdate();
 }
 
 QString OsgEarthViewWidget::activeElevationSourceLabel() const
@@ -1902,6 +1939,7 @@ QString OsgEarthViewWidget::cesiumTerrainCredit(bool collapsible) const
 
 bool OsgEarthViewWidget::loadOnlineGlobe()
 {
+    VV_UI_STALL_SPAN("layer::open");
     osg::ref_ptr<osgEarth::Map> map = new osgEarth::Map;
     // Give transparent vectors a continuous surface even without any imagery files.
     osg::ref_ptr<osgEarth::Contrib::DecalImageLayer> background = new osgEarth::Contrib::DecalImageLayer;
@@ -1967,7 +2005,7 @@ bool OsgEarthViewWidget::applyEarthLoad(EarthLoadDiagnostics diagnostics,
     {
         flyToTrack();
     }
-    update();
+    requestRenderUpdate();
     return true;
 }
 
@@ -2051,7 +2089,7 @@ bool OsgEarthViewWidget::applyLocal3DTilesLoad(Local3DTilesLoadDiagnostics diagn
     root_->addChild(local_3d_tiles_node_.get());
     if (map_node_) removeLayerByName(map_node_->getMap(), Detail::OpenFreeMapBuildings::layerName);
     applyLayerVisibility(Map3DLayer::Buildings3D);
-    update();
+    requestRenderUpdate();
     return true;
 }
 
@@ -2128,7 +2166,7 @@ void OsgEarthViewWidget::resetAircraftModelToBuiltIn()
     {
         aircraft_layer_->clearCustomModel();
     }
-    update();
+    requestRenderUpdate();
 }
 
 void OsgEarthViewWidget::setLayerVisible(Map3DLayer layer, bool visible)
@@ -2285,7 +2323,7 @@ void OsgEarthViewWidget::applyLayerVisibility(Map3DLayer layer)
             {
                 removeLayerByName(map, name);
                 if (offline) offline->setVisible(visible);
-                update();
+                requestRenderUpdate();
                 return;
             }
             if (offline) offline->setVisible(false);
@@ -2313,7 +2351,7 @@ void OsgEarthViewWidget::applyLayerVisibility(Map3DLayer layer)
                         map->addLayer(overlay.get());
                 }
             }
-            update();
+            requestRenderUpdate();
             return;
         }
         if (layer == Map3DLayer::BaseMap && base_map_source_ == QStringLiteral("builtin:globe")
@@ -2395,7 +2433,7 @@ void OsgEarthViewWidget::applyLayerVisibility(Map3DLayer layer)
             }
         }
     }
-    update();
+    requestRenderUpdate();
 }
 
 void OsgEarthViewWidget::applyAllLayerVisibility()
@@ -2517,7 +2555,7 @@ void OsgEarthViewWidget::setMaxVisibleSamples(int maxVisibleSamples)
     {
         rebuildDisplayTrack();
     }
-    update();
+    requestRenderUpdate();
 }
 
 void OsgEarthViewWidget::setHeatCalibrationEpochFilter(std::optional<std::uint32_t> epoch)
@@ -2552,7 +2590,7 @@ void OsgEarthViewWidget::setHeatMetric(VaporView::Geo::HeatMetric metric)
         return;
     }
     trajectory_layer_->setHeatMetric(metric);
-    update();
+    requestRenderUpdate();
 }
 
 VaporView::Geo::HeatMetric OsgEarthViewWidget::heatMetric() const
@@ -2567,7 +2605,7 @@ void OsgEarthViewWidget::setHeatPalette(VaporView::Geo::HeatPalette palette)
         return;
     }
     trajectory_layer_->setHeatPalette(palette);
-    update();
+    requestRenderUpdate();
 }
 
 VaporView::Geo::HeatPalette OsgEarthViewWidget::heatPalette() const
@@ -2587,7 +2625,7 @@ void OsgEarthViewWidget::setTrackLineVisible(bool visible)
         return;
     }
     trajectory_layer_->setTrackLineVisible(visible);
-    update();
+    requestRenderUpdate();
 }
 
 bool OsgEarthViewWidget::trackLineVisible() const
@@ -2602,7 +2640,7 @@ void OsgEarthViewWidget::setTrackPointsVisible(bool visible)
         return;
     }
     trajectory_layer_->setTrackPointsVisible(visible);
-    update();
+    requestRenderUpdate();
 }
 
 bool OsgEarthViewWidget::trackPointsVisible() const
@@ -2617,7 +2655,7 @@ void OsgEarthViewWidget::setTrackLineWidth(float width)
         return;
     }
     trajectory_layer_->setTrackLineWidth(width);
-    update();
+    requestRenderUpdate();
 }
 
 float OsgEarthViewWidget::trackLineWidth() const
@@ -2632,7 +2670,7 @@ void OsgEarthViewWidget::setTrackPointSize(float size)
         return;
     }
     trajectory_layer_->setTrackPointSize(size);
-    update();
+    requestRenderUpdate();
 }
 
 float OsgEarthViewWidget::trackPointSize() const
@@ -2650,7 +2688,7 @@ void OsgEarthViewWidget::startRendering()
 
     rendering_started_ = true;
     QTimer::singleShot(1000, this, [this]() {
-        if (!shutdown_ && rendering_started_ && isVisible() && !isValid())
+        if (!isRenderPaused() && !isValid())
             failRendering(mapText(QStringLiteral("无法创建 OpenGL 渲染上下文，请检查显卡驱动")));
     });
     // osgEarth creates a temporary native WGL context while it initializes.
@@ -2662,14 +2700,8 @@ void OsgEarthViewWidget::startRendering()
     try { initializeMap3DRuntime(); }
     catch (const std::exception& error) { failRendering(QString::fromUtf8(error.what())); return; }
     catch (...) { failRendering(mapText(QStringLiteral("渲染运行库初始化失败"))); return; }
-    if (isVisible())
-    {
-        frame_interval_clock_.invalidate();
-        frame_intervals_.clear();
-        camera_activity_clock_.invalidate();
-        frameTimer_.start(0);
-    }
-    update();
+    bindHostWindow();
+    syncFrameVisibility();
 }
 
 bool OsgEarthViewWidget::isRenderingStarted() const
@@ -2698,7 +2730,7 @@ bool OsgEarthViewWidget::flyToAircraft()
     {
         setLookAt(samplePosition(toDisplaySample(*latest)), 600.0);
     }
-    update();
+    requestRenderUpdate();
     return true;
 }
 
@@ -2767,7 +2799,7 @@ bool OsgEarthViewWidget::flyToTrack()
 
     setLookAt(bounds.center(),
               trackFocusRangeM(static_cast<double>(bounds.radius()), earth_node_ && map_node_));
-    update();
+    requestRenderUpdate();
     return true;
 }
 
@@ -2779,7 +2811,7 @@ void OsgEarthViewWidget::resetView()
     }
     initializeSceneIfNeeded();
     setInitialEarthView();
-    update();
+    requestRenderUpdate();
 }
 
 int OsgEarthViewWidget::sampleCount() const
@@ -2886,18 +2918,23 @@ catch (...) { failRendering(mapText(QStringLiteral("渲染视口调整失败")))
 
 void OsgEarthViewWidget::paintGL()
 try {
-    if (rendering_failed_) return;
-    if (shutdown_)
+    if (isRenderPaused())
     {
         return;
     }
+    // Qt also calls paintGL for synchronous framebuffer grabs and expose events.
+    VV_UI_STALL_SPAN("paintGL");
+    inactive_update_pending_ = false;
     initializeSceneIfNeeded();
     if (viewer_)
     {
         QElapsedTimer timer;
         timer.start();
         updateCameraProjectionForCurrentView();
-        viewer_->frame();
+        {
+            VV_UI_STALL_SPAN("viewer::frame");
+            viewer_->frame();
+        }
         const auto& viewMatrix = viewer_->getCamera()->getViewMatrix();
         if (!camera_activity_clock_.isValid() || last_view_matrix_ != viewMatrix)
         {
@@ -2910,6 +2947,7 @@ try {
             ? last_frame_ms_
             : (smoothed_frame_ms_ * 0.9 + last_frame_ms_ * 0.1);
         present_clock_.start();
+        last_update_clock_.start();
         frame_pending_presentation_ = true;
     }
 }
@@ -2922,7 +2960,7 @@ void OsgEarthViewWidget::failRendering(const QString& reason)
     if (rendering_failed_) return;
     rendering_failed_ = true;
     rendering_started_ = false;
-    frameTimer_.stop();
+    pauseFrameTimer();
     QTimer::singleShot(0, this, [this, reason]() { emit renderingFailed(reason); });
 }
 
@@ -2946,7 +2984,7 @@ void OsgEarthViewWidget::mousePressEvent(QMouseEvent* event)
             static_cast<float>(event->position().x() * dpr),
             static_cast<float>(event->position().y() * dpr),
             button);
-        update();
+        requestRenderUpdate();
         event->accept();
         return;
     }
@@ -2979,7 +3017,7 @@ void OsgEarthViewWidget::mouseReleaseEvent(QMouseEvent* event)
         }
         mouse_press_tracks_selection_ = false;
         mouse_dragged_since_press_ = false;
-        update();
+        requestRenderUpdate();
         event->accept();
         return;
     }
@@ -3013,7 +3051,7 @@ void OsgEarthViewWidget::mouseMoveEvent(QMouseEvent* event)
             static_cast<float>(event->position().x() * dpr),
             static_cast<float>(event->position().y() * dpr));
         if (!frame_pending_presentation_ || !present_clock_.isValid() || present_clock_.elapsed() >= 50)
-            update();
+            requestRenderUpdate();
         event->accept();
         return;
     }
@@ -3037,7 +3075,7 @@ void OsgEarthViewWidget::wheelEvent(QWheelEvent* event)
                 : osgGA::GUIEventAdapter::SCROLL_DOWN;
         graphics_window_->getEventQueue()->mouseScroll(motion);
         if (!frame_pending_presentation_ || !present_clock_.isValid() || present_clock_.elapsed() >= 50)
-            update();
+            requestRenderUpdate();
         event->accept();
         return;
     }
@@ -3057,7 +3095,7 @@ void OsgEarthViewWidget::keyPressEvent(QKeyEvent* event)
         && trajectory_layer_->selectedSampleIndex() >= 0)
     {
         clearTrajectorySampleSelection();
-        update();
+        requestRenderUpdate();
         event->accept();
         return;
     }
@@ -3065,7 +3103,7 @@ void OsgEarthViewWidget::keyPressEvent(QKeyEvent* event)
     if (graphics_window_ && key != 0)
     {
         graphics_window_->getEventQueue()->keyPress(key);
-        update();
+        requestRenderUpdate();
         event->accept();
         return;
     }
@@ -3084,7 +3122,7 @@ void OsgEarthViewWidget::keyReleaseEvent(QKeyEvent* event)
     if (graphics_window_ && key != 0)
     {
         graphics_window_->getEventQueue()->keyRelease(key);
-        update();
+        requestRenderUpdate();
         event->accept();
         return;
     }
@@ -3204,7 +3242,7 @@ bool OsgEarthViewWidget::applyAircraftModelLoad(AircraftModelDiagnostics diagnos
     }
     aircraft_layer_->setCustomModel(node.get());
     aircraft_model_diagnostics_ = std::move(diagnostics);
-    update();
+    requestRenderUpdate();
     return true;
 }
 
@@ -3342,21 +3380,186 @@ void OsgEarthViewWidget::updateFollowCamera(const VaporView::Geo::NavSample& sam
     }
 }
 
+int OsgEarthViewWidget::FramePacingState::nextDelayMs(bool paused, bool activeWindow,
+                                                     bool hasWork, double costMs)
+{
+    if (paused || !activeWindow || !hasWork)
+    {
+        *this = FramePacingState{};
+        if (paused) return -1;
+        return activeWindow || hasWork ? kInactiveFrameMs : kInactiveIdleFrameMs;
+    }
+
+    over_normal_ = tier_ == 0 && costMs > 16.0 ? over_normal_ + 1 : 0;
+    over_heavy_ = tier_ < 2 && costMs > 32.0 ? over_heavy_ + 1 : 0;
+    const bool recovering = (tier_ == 1 && costMs < 12.0) || (tier_ == 2 && costMs < 24.0);
+    below_recovery_ = recovering ? below_recovery_ + 1 : 0;
+    if (over_heavy_ == 2)
+        tier_ = 2;
+    else if (over_normal_ == 2)
+        tier_ = 1;
+    else if (below_recovery_ == 4)
+    {
+        --tier_;
+        below_recovery_ = 0;
+    }
+    constexpr int delays[] = {16, 33, 50};
+    return delays[tier_];
+}
+
+bool OsgEarthViewWidget::isRenderPaused() const
+{
+    return shutdown_ || rendering_failed_ || !rendering_started_ || !isVisible()
+        || (watched_window_ && (!watched_window_->isVisible() || watched_window_->isMinimized()));
+}
+
+bool OsgEarthViewWidget::isHostWindowActive() const
+{
+    return watched_window_ ? watched_window_->isActiveWindow() : isActiveWindow();
+}
+
+int OsgEarthViewWidget::currentFrameTimerIntervalMs() const
+{
+    return frameTimer_.isActive() ? frameTimer_.interval() : -1;
+}
+
+bool OsgEarthViewWidget::hasActiveFrameWork() const
+{
+    const auto* metrics = jobs::get_metrics();
+    return inactive_update_pending_ || metrics->total_pending() > 0 || metrics->total_running() > 0
+        || metrics->total_postprocessing() > 0
+        || (viewer_ && (viewer_->getDatabasePager()->getRequestsInProgress()
+                        || viewer_->getRequestContinousUpdate()))
+        || (camera_activity_clock_.isValid() && camera_activity_clock_.elapsed() < 1000)
+        || (live_sample_activity_clock_.isValid() && live_sample_activity_clock_.elapsed() < 1000);
+}
+
+bool OsgEarthViewWidget::deferInactiveUpdate(const QElapsedTimer& clock)
+{
+    if (isHostWindowActive() || !clock.isValid()) return false;
+    const qint64 elapsed = clock.elapsed();
+    if (elapsed >= kInactiveFrameMs) return false;
+    const int remaining = kInactiveFrameMs - static_cast<int>(elapsed);
+    if (!frameTimer_.isActive() || frameTimer_.remainingTime() > remaining)
+        frameTimer_.start(remaining);
+    return true;
+}
+
+void OsgEarthViewWidget::requestRenderUpdate(bool liveSampleActivity)
+{
+    ++render_update_request_count_;
+    if (liveSampleActivity)
+        live_sample_activity_clock_.start();
+    if (isRenderPaused())
+    {
+        pending_update_on_resume_ = true;
+        return;
+    }
+    if (deferInactiveUpdate(last_update_clock_))
+    {
+        inactive_update_pending_ = true;
+        return;
+    }
+    last_update_clock_.start();
+    update();
+}
+
+void OsgEarthViewWidget::bindHostWindow()
+{
+    if (shutdown_ || watched_window_ == window()) return;
+    if (watched_window_) watched_window_->removeEventFilter(this);
+    watched_window_ = window();
+    if (watched_window_) watched_window_->installEventFilter(this);
+}
+
+void OsgEarthViewWidget::pauseFrameTimer()
+{
+    frameTimer_.stop();
+    frame_pending_presentation_ = false;
+    pending_update_on_resume_ = true;
+    inactive_update_pending_ = false;
+    frame_pacing_ = FramePacingState{};
+}
+
+void OsgEarthViewWidget::syncFrameVisibility()
+{
+    if (isRenderPaused())
+    {
+        pauseFrameTimer();
+        return;
+    }
+    if (!pending_update_on_resume_) return;
+    pending_update_on_resume_ = false;
+    frame_interval_clock_.invalidate();
+    frame_intervals_.clear();
+    camera_activity_clock_.invalidate();
+    present_clock_.invalidate();
+    last_update_clock_.invalidate();
+    frameTimer_.start(0);
+    requestRenderUpdate();
+}
+
+bool OsgEarthViewWidget::event(QEvent* event)
+{
+    // ParentChange is dispatched through QWidget::event on reparenting.
+    if (event->type() == QEvent::ParentChange)
+    {
+        bindHostWindow();
+        syncFrameVisibility();
+    }
+    return QOpenGLWidget::event(event);
+}
+
+void OsgEarthViewWidget::changeEvent(QEvent* event)
+{
+    QOpenGLWidget::changeEvent(event);
+    if (event->type() == QEvent::WindowStateChange)
+    {
+        bindHostWindow();
+        syncFrameVisibility();
+    }
+}
+
+bool OsgEarthViewWidget::eventFilter(QObject* watched, QEvent* event)
+{
+    if (watched == watched_window_)
+    {
+        switch (event->type())
+        {
+        case QEvent::Hide:
+            pauseFrameTimer();
+            break;
+        case QEvent::Show:
+        case QEvent::WindowStateChange:
+            syncFrameVisibility();
+            break;
+        case QEvent::WindowActivate:
+            if (!isRenderPaused()) frameTimer_.start(0);
+            break;
+        case QEvent::WindowDeactivate:
+            if (!isRenderPaused())
+            {
+                frame_pacing_ = FramePacingState{};
+                frameTimer_.start(hasActiveFrameWork() ? kInactiveFrameMs : kInactiveIdleFrameMs);
+            }
+            break;
+        default:
+            break;
+        }
+    }
+    return QOpenGLWidget::eventFilter(watched, event);
+}
+
 void OsgEarthViewWidget::showEvent(QShowEvent* event)
 {
+    bindHostWindow();
     QOpenGLWidget::showEvent(event);
-    if (!shutdown_ && rendering_started_)
-    {
-        frame_interval_clock_.invalidate();
-        frame_intervals_.clear();
-        camera_activity_clock_.invalidate();
-        frameTimer_.start(0);
-    }
+    syncFrameVisibility();
 }
 
 void OsgEarthViewWidget::hideEvent(QHideEvent* event)
 {
-    frameTimer_.stop();
+    pauseFrameTimer();
     QOpenGLWidget::hideEvent(event);
 }
 
@@ -3503,14 +3706,14 @@ bool OsgEarthViewWidget::selectTrajectorySampleAt(const QPointF& widgetPosition)
     if (!pick)
     {
         clearTrajectorySampleSelection();
-        update();
+        requestRenderUpdate();
         return false;
     }
 
     trajectory_layer_->setSelectedSampleIndex(pick->sampleIndex);
     emit trajectoryRenderSampleSelected(pick->sampleIndex, pick->renderSample);
     emit trajectorySampleSelected(pick->sampleIndex, pick->renderSample.navigation);
-    update();
+    requestRenderUpdate();
     return true;
 }
 
@@ -3612,7 +3815,7 @@ void OsgEarthViewWidget::updateTrajectoryInfoCardPosition()
     card->show();
 }
 
-void OsgEarthViewWidget::rebuildDisplayTrack()
+void OsgEarthViewWidget::rebuildDisplayTrack(bool updateLatestAircraft)
 {
     clearTrajectorySampleSelection();
     trajectory_layer_->clear();
@@ -3662,7 +3865,8 @@ void OsgEarthViewWidget::rebuildDisplayTrack()
         }
         trajectory_layer_->appendRenderSamples(displaySamples);
     }
-    if (const VaporView::Geo::NavSample* latest = latestRawSample())
+    const auto* latest = latestRawSample();
+    if (updateLatestAircraft && latest)
     {
         const VaporView::Geo::NavSample latestDisplaySample = toDisplaySample(*latest);
         aircraft_layer_->updateSample(latestDisplaySample);
@@ -3698,7 +3902,8 @@ void OsgEarthViewWidget::detachSharedSamplesForLiveAppend()
     {
         raw_samples_.pop_front();
     }
-    rebuildDisplayTrack();
+    // The append caller installs the new aircraft pose after adding the batch.
+    rebuildDisplayTrack(false);
 }
 
 const VaporView::Geo::NavSample* OsgEarthViewWidget::latestRawSample() const

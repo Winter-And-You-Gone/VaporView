@@ -1961,7 +1961,7 @@ SkyCommandResult SkyRuntime::executeCommand(const CommandMessage& command)
         break;
     case CommandId::SetWaterCalibration: {
         const auto runtime = QJsonDocument::fromJson(command.payload).object();
-        if (!Session::validateRuntimeCalibration(runtime).isEmpty()) {
+        if (!Session::validateRuntimeCalibration(runtime, true).isEmpty()) {
             result.ack = makeAck(command, CommandErrorCode::InvalidPayload);
             break;
         }

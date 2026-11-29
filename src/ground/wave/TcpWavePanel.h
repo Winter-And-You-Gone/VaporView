@@ -3,7 +3,6 @@
 
 #include "LogService.h"
 #include "TcpWaveEncoding.h"
-#include "shared/WaterCalibrationUnits.h"
 #include "TelemetryTypes.h"
 
 #include <QByteArray>
@@ -25,8 +24,6 @@ class QEvent;
 class QPushButton;
 class QGroupBox;
 class QSpinBox;
-class QCheckBox;
-class QDoubleSpinBox;
 class QTcpSocket;
 class QTimer;
 class QToolButton;
@@ -284,8 +281,6 @@ private:
     struct CalibrationControls {
         QLabel *label = nullptr;
         VaporView::SingleLevelPopupComboBox *combo = nullptr;
-        QCheckBox *integratedColumn = nullptr;
-        QDoubleSpinBox *cellPath = nullptr;
         QPushButton *detailedSettings = nullptr;
     };
     struct WaveformPage;
@@ -300,8 +295,6 @@ private:
     QStringList water_calibration_files_;
     QString water_calibration_selected_path_;
     bool water_calibration_locked_ = false;
-    bool show_integrated_column_ = false;
-    double legacy_cell_path_m_ = VaporView::WaterCalibrationUnits::defaultCellPathM;
     QString water_calibration_key_, water_calibration_name_, water_unit_, in_situ_unit_, water_calibration_detail_;
     struct WaterSample {
         QString id;

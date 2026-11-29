@@ -36,24 +36,25 @@ bool atomicJson(const QString& filename,const QJsonObject& j,QString *error)
     const auto b=QJsonDocument(j).toJson(QJsonDocument::Compact);
     if(!file.open(QIODevice::WriteOnly) || file.write(b)!=b.size() || !file.commit()) { *error=QStringLiteral("无法保存定标锁/快照 %1：%2").arg(filename,file.errorString());return false; }return true;
 }
-// Convert the stored model to the optical paths used by this instrument.
-// Historical Session snapshots retain the exact model and unit they recorded.
-double integratedScale(const CalibrationProject& project, int wavelength)
+QString measurementFileError(const CalibrationFile& file)
 {
-    const QString unit = project.outputUnit(wavelength);
-    const double path = wavelength == 1368 ? 0.10 : WaterCalibrationUnits::defaultCellPathM;
-    if (unit == WaterCalibrationUnits::integratedColumn)
-        return wavelength == 1368 ? path / project.cellPathM : 1.0;
-    if (unit == "ppmv") return path;
-    if (unit == "mol/mol") return path * 1e6;
-    return qQNaN();
+    if (file.project.replayEnd) return QStringLiteral("此文件使用离线取峰窗口，在线测量采用全周期取峰");
+    for (int wavelength : file.project.wavelengths()) {
+        if (file.project.outputUnit(wavelength) != WaterCalibrationUnits::integratedColumn)
+            return QStringLiteral("请选择输出单位为 ppmv·m 的定标文件");
+    }
+    return {};
+}
+double measurementPathScale(const CalibrationProject& project, int wavelength)
+{
+    return wavelength == 1368 ? 0.10 / project.cellPathM : 1.0;
 }
 QJsonObject runtimeParameters(const CalibrationFile& f, bool integrated = true)
 {
     QJsonObject channels;
     for(int w:f.project.wavelengths()) {
         const auto& p=f.project.fits[w].parameters;
-        const auto scale = integrated ? integratedScale(f.project,w) : 1.0;
+        const auto scale = integrated ? measurementPathScale(f.project,w) : 1.0;
         channels[QString::number(w)]=QJsonObject{{"wavelength",w},{"channel",int(channelForWavelength(w))},{"unit",integrated ? WaterCalibrationUnits::integratedColumn : f.project.outputUnit(w)},
             {"model",p.model},{"model_version",p.modelVersion},{"parameter_id",p.id},{"a",p.a*scale},{"b",p.b*scale},
             {"r_min",p.rMin},{"r_max",p.rMax},{"c_min",p.cMin*scale},{"c_max",p.cMax*scale},
@@ -389,7 +390,7 @@ void CalibrationService::ensureSimulationFile(const QJsonObject& identity)
         for (const auto& path : paths) {
             QString readError;
             const auto file=outsideStateLock([&]{return store_.read(path,false,&readError);});
-            if (!file.valid || file.project.replayEnd) continue;
+            if (!file.valid || !measurementFileError(file).isEmpty()) continue;
             if (isSimulationCalibration(file.project) && file.project.deviceIdentity==identity) {
                 QString error;
                 if (!atomicJson(QDir(store_.directory()).filePath("selection.json"),
@@ -559,7 +560,7 @@ void CalibrationService::process(const PendingPeak& p)
             state_.live[w] = remote;
         } else {
             auto fit=file.project.calculationFit(w);
-            const double scale = integratedScale(file.project,w);
+            const double scale = measurementPathScale(file.project,w);
             fit.a *= scale;
             fit.b *= scale;
             fit.dataset.unit = WaterCalibrationUnits::integratedColumn;
@@ -756,7 +757,8 @@ void CalibrationService::previewFileForRecording(const QString& filename,
     if (!submit([this, filename, completion] {
         QString error;
         const auto file = outsideStateLock([&] { return store_.read(filename, false, &error); });
-        if(file.valid && file.project.replayEnd){completion({},QStringLiteral("离线取峰窗口不适用于当前在线测量"));return;}
+        if (file.valid) error = measurementFileError(file);
+        if (!error.isEmpty()) { completion({}, error); return; }
         completion(file.valid ? file.sha256 : QString(),
                    file.valid ? calibrationIdentityWarning(file, state_.connected, device_) : error);
     })) completion({}, QStringLiteral("定标服务当前不可用或操作队列繁忙，请稍后重试"));
@@ -798,13 +800,10 @@ QString CalibrationService::selectFileImpl(const QString& filename, const QStrin
     QString error;
     const auto file = outsideStateLock([&] { return store_.read(filename, false, &error); });
     if (!file.valid) return error.isEmpty() ? QStringLiteral("无法验证定标文件") : error;
-    if(file.project.replayEnd)return QStringLiteral("此文件使用离线取峰窗口，在线测量采用全周期取峰");
+    error = measurementFileError(file);
+    if (!error.isEmpty()) return error;
     if (!expectedSha256.isEmpty() && file.sha256 != expectedSha256)
         return QStringLiteral("当前定标文件已变化，请重新选用并核对文件后再开始记录");
-    for (int wavelength : file.project.wavelengths()) {
-        if (!std::isfinite(integratedScale(file.project,wavelength)))
-            return QStringLiteral("此文件缺少换算为 ppmv·m 所需的气体状态，请重新定标");
-    }
     if (forRecording) {
         if (!state_.connected)
             return QStringLiteral("用于水汽测量的 FPGA 未连接。请先连接 FPGA，再开始正式记录。");
@@ -873,7 +872,7 @@ void CalibrationService::restoreLock()
                     other.sha256=lockSnapshot_["runtime"].toObject()["companion"].toObject()["file_sha256"].toString();
                     other.filename=lockSnapshot_["companion_filename"].toString();
                 }
-                if(!f.project.replayEnd && !other.project.replayEnd && (!lockSnapshot_.contains("companion_document") || other.valid) && VaporView::Session::validateSessionRuntimeSnapshot(lockSnapshot_).isEmpty() &&
+                if(measurementFileError(f).isEmpty() && (!lockSnapshot_.contains("companion_document") || (other.valid && measurementFileError(other).isEmpty())) && VaporView::Session::validateSessionRuntimeSnapshot(lockSnapshot_).isEmpty() &&
                     lockSnapshot_["file_id"]==f.id && lockSnapshot_["runtime"]==selectedRuntime(f,other,lockSnapshot_["runtime"].toObject().contains("temperature_pressure_factor"))){state_.selected=f;state_.companion=other;}
             }
         }
@@ -883,11 +882,11 @@ void CalibrationService::restoreLock()
     QFile selection(QDir(store_.directory()).filePath("selection.json"));
     if(selection.open(QIODevice::ReadOnly)) {
         const auto j=QJsonDocument::fromJson(selection.readAll()).object();QString e;auto f=store_.read(j["filename"].toString(),false,&e);
-        if(f.valid && !f.project.replayEnd && f.sha256==j["sha256"].toString()) {
+        if(f.valid && measurementFileError(f).isEmpty() && f.sha256==j["sha256"].toString()) {
             state_.selected=f;
             if(j.contains("companion_filename")) {
                 auto other=store_.read(j["companion_filename"].toString(),false,&e);
-                if(other.valid && !other.project.replayEnd && other.sha256==j["companion_sha256"].toString() && f.project.wavelengthNm &&
+                if(other.valid && measurementFileError(other).isEmpty() && other.sha256==j["companion_sha256"].toString() && f.project.wavelengthNm &&
                    other.project.wavelengthNm==(f.project.wavelengthNm==816 ? 1368 : 816)) state_.companion=other;
                 else { state_.selected={}; message(QStringLiteral("配对定标文件缺失或已变化，请重新选择两路文件"),true); }
             }

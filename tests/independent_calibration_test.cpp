@@ -104,9 +104,21 @@ int main(int argc,char **argv)
         CalibrationFileStore store(r.root.path());QString e;const auto p=store.read(store.drafts().first(),true,&e);
         check(p.valid&&p.project.stages[0].effectiveMs==1000,"interrupted independent draft survives");
     }
+    for (const auto& unit : {QStringLiteral("ppmv"), QStringLiteral("mol/mol")}) {
+        Rig legacy;
+        const auto file = legacy.complete(unit);
+        legacy.service->selectFile(file.filename);
+        legacy.service->synchronize();
+        check(!legacy.service->view().selected.valid && legacy.service->view().error, "legacy concentration files cannot drive a new measurement");
+        legacy.service->ensureSimulationFile({{"backend", "simulator"}});
+        legacy.service->synchronize();
+        const auto selected = legacy.service->view().selected;
+        check(selected.valid && selected.sha256 != file.sha256 && selected.project.outputUnit(816) == QStringLiteral("ppmv·m"),
+              "a legacy file does not block creation of an integrated simulator calibration");
+    }
     Rig r;const auto f=r.complete();auto p=f.project;
     check(p.origin=="software_test","simulated acquisition explicitly marked");
-    check(std::abs(p.fits[816].parameters.a-50)<1e-10&&std::abs(p.fits[1368].parameters.a-25)<1e-10,"independent channel slopes");
+    check(std::abs(p.fits[816].parameters.a-5000)<1e-10&&std::abs(p.fits[1368].parameters.a-2500)<1e-10,"independent channel slopes");
     check(p.fits[816].parameters.sampleCount==3&&p.fits[816].parameters.rmse==0,"stage means have equal weight");
     check(p.stages[0].samples[816].size()==4&&p.stages[0].samples[1368].size()==4,"same collection window");
     const auto id=p.stages[0].samples[816][0].feature.id;QString error;
