@@ -1234,12 +1234,12 @@ int main(int argc, char** argv)
     checkImageryFallback();
     {
         const auto eoxUrl = VaporView::Map3D::Detail::eoxSentinel2TileRequest(
-            osgEarth::TileKey(12, 3414, 1686, osgEarth::Profile::create(osgEarth::Profile::SPHERICAL_MERCATOR)));
+            osgEarth::TileKey(12, 6829, 1359, osgEarth::Profile::create(osgEarth::Profile::GLOBAL_GEODETIC)));
         require(eoxUrl.url().toString() == QStringLiteral(
-                    "https://tiles.maps.eox.at/wmts/1.0.0/s2cloudless-2024_3857/default/g/12/1686/3414.jpg"),
+                    "https://tiles.maps.eox.at/wmts/1.0.0/s2cloudless-2024/default/WGS84/12/1359/6829.jpg"),
                 "EOX Sentinel-2 uses the WMTS row/column y/x ordering");
         require(VaporView::Map3D::Detail::eoxSentinel2TileRequest(
-                    osgEarth::TileKey(19, 0, 0, osgEarth::Profile::create(osgEarth::Profile::SPHERICAL_MERCATOR)))
+                    osgEarth::TileKey(18, 0, 0, osgEarth::Profile::create(osgEarth::Profile::GLOBAL_GEODETIC)))
                     .url().isEmpty(),
                 "EOX Sentinel-2 rejects levels above the 2024 service coverage");
         require(QString::fromLatin1(VaporView::Map3D::Detail::kEoxSentinel2Attribution)
