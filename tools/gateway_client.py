@@ -1,8 +1,9 @@
-"""Query a VaporView ground gateway from a separate computer (HTTP/WS)."""
+"""Query a VaporView ground gateway from a separate computer (HTTPS/WSS)."""
 
 import argparse
 import json
 import re
+import ssl
 import sys
 import time
 import uuid
@@ -10,7 +11,7 @@ from datetime import datetime, timedelta, timezone
 from urllib.error import HTTPError
 from urllib.parse import urlsplit
 from urllib.request import (
-    HTTPRedirectHandler, ProxyHandler, Request, build_opener,
+    HTTPRedirectHandler, HTTPSHandler, ProxyHandler, Request, build_opener,
 )
 
 
@@ -31,7 +32,8 @@ def display(value):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("gateway", help="HTTP origin, for example http://ground.example:8443")
+    parser.add_argument("gateway", help="HTTPS origin, for example https://ground.example:8443")
+    parser.add_argument("--ca", help="trusted CA certificate in PEM format (default: system trust)")
     actions = parser.add_subparsers(dest="action", required=True)
     actions.add_parser("status")
     actions.add_parser("latest")
@@ -44,11 +46,12 @@ def main():
     result.add_argument("id", type=command_id, help="command ID returned by the gateway")
     args = parser.parse_args()
     origin = urlsplit(args.gateway)
-    if (origin.scheme != "http" or not origin.hostname or origin.username is not None
+    if (origin.scheme != "https" or not origin.hostname or origin.username is not None
             or origin.query or origin.fragment or origin.path not in ("", "/")):
-        parser.error("provide the HTTP origin of the ground gateway")
-    root = f"http://{origin.netloc}/api/v1"
-    opener = build_opener(ProxyHandler({}), NoRedirect())
+        parser.error("provide the HTTPS origin of the ground gateway")
+    root = f"https://{origin.netloc}/api/v1"
+    context = ssl.create_default_context(cafile=args.ca)
+    opener = build_opener(ProxyHandler({}), HTTPSHandler(context=context), NoRedirect())
 
     def request(path, body=None):
         req = Request(root + path)
@@ -66,8 +69,8 @@ def main():
         except ImportError:
             parser.error("install websocket-client for the stream command")
         connection = websocket.create_connection(
-            f"ws://{origin.netloc}/api/v1/stream", timeout=15,
-            http_no_proxy=[origin.hostname], redirect_limit=0,
+            f"wss://{origin.netloc}/api/v1/stream", timeout=15,
+            sslopt={"context": context}, http_no_proxy=[origin.hostname], redirect_limit=0,
         )
         try:
             for _ in range(args.count):

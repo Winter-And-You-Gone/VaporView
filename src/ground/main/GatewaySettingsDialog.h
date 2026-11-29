@@ -47,6 +47,8 @@ private:
     QCheckBox *listener_enabled_;
     QLineEdit *listener_address_;
     QSpinBox *listener_port_;
+    QLineEdit *listener_certificate_;
+    QLineEdit *listener_key_;
     QCheckBox *close_to_tray_;
     QLabel *validation_;
 };

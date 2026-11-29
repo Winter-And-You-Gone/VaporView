@@ -7,7 +7,7 @@
 #include <QJsonObject>
 #include <QList>
 #include <QMutex>
-#include <QSet>
+#include <QPointer>
 #include <QTimer>
 
 #include <optional>
@@ -16,6 +16,7 @@ class QHttpServer;
 class QHttpServerRequest;
 class QHttpServerResponse;
 class QWebSocket;
+class QSslSocket;
 
 namespace VaporView::Ground::Gateway
 {
@@ -61,7 +62,8 @@ private:
     std::shared_ptr<GatewayListenerIngress> ingress_;
     Dispatch dispatch_;
     QTimer timer_;
-    QSet<QWebSocket *> subscribers_;
+    QHash<QWebSocket *, QPointer<QSslSocket>> subscribers_;
+    QList<QPointer<QSslSocket>> tlsConnections_;
     std::unique_ptr<QHttpServer> server_;
     QJsonObject status_;
     QJsonObject measurement_;

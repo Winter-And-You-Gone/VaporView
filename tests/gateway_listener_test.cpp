@@ -10,6 +10,9 @@
 #include <QNetworkAccessManager>
 #include <QNetworkProxy>
 #include <QNetworkReply>
+#include "gateway_test_certificate.h"
+#include <QSslSocket>
+#include <QTemporaryDir>
 #include <QTcpServer>
 #include <QTcpSocket>
 #include <QThread>
@@ -56,7 +59,8 @@ struct Response
 QNetworkRequest request(const QUrl& base, const QString& path)
 {
     QNetworkRequest result(base.resolved(QUrl(path)));
-    result.setTransferTimeout(4000);
+    result.setSslConfiguration(QSslConfiguration::defaultConfiguration());
+    result.setTransferTimeout(6000);
     return result;
 }
 
@@ -71,6 +75,7 @@ Response send(QNetworkAccessManager& network, QNetworkRequest req,
     }
     auto *reply = body ? network.post(req, payload) : network.get(req);
     require(waitUntil([reply] { return reply->isFinished(); }), "HTTP reply arrived");
+    if (reply->error() != QNetworkReply::NoError) qWarning() << req.url().path() << reply->errorString();
     const auto data = reply->readAll();
     Response response{reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt(),
                       QJsonDocument::fromJson(data).object(),
@@ -95,12 +100,25 @@ try
     config.listener.enabled = true;
     config.listener.port = 0;
 
+    QTemporaryDir tlsFiles;
+    require(tlsFiles.isValid(), "temporary TLS directory");
+    if (Test::gatewayOpenSslExecutable().isEmpty()) return 77;
+    const auto pemError = Test::prepareGatewayTestTls(tlsFiles.path(), config.listener);
+    require(pemError.isEmpty(), qPrintable(pemError));
+    config.listener.address = "127.0.0.1";
     GroundTelemetryService telemetry;
     GatewayService gateway;
     gateway.attach(&telemetry);
     gateway.configure(config);
     require(waitUntil([&] { return gateway.listenerPort() > 0; }), "listener starts with outbound disabled");
-    const QUrl base(QStringLiteral("http://127.0.0.1:%1").arg(gateway.listenerPort()));
+    const QUrl base(QStringLiteral("https://127.0.0.1:%1").arg(gateway.listenerPort()));
+    QNetworkAccessManager untrusted;
+    untrusted.setProxy(QNetworkProxy::NoProxy);
+    require(send(untrusted, request(base, "/api/v1/status")).code == 0, "untrusted certificate rejects HTTPS");
+    QUrl plaintext(base);
+    plaintext.setScheme("http");
+    require(send(untrusted, request(plaintext, "/api/v1/status")).code == 0, "listener rejects plaintext HTTP");
+    QSslConfiguration::setDefaultConfiguration(Test::gatewayTestTrust(config.listener.certificateFile));
     QNetworkAccessManager network;
     network.setProxy(QNetworkProxy::NoProxy);
     const auto http = [&](const QString& path, std::optional<QJsonObject> body = std::nullopt) {
@@ -124,7 +142,7 @@ try
         "latest measurement is null before data");
 
     QUrl streamUrl(base);
-    streamUrl.setScheme("ws");
+    streamUrl.setScheme("wss");
     QWebSocket stream(base.toString());
     stream.setProxy(QNetworkProxy::NoProxy);
     QList<QJsonObject> events;
@@ -356,11 +374,11 @@ try
         "missing acknowledgment results in timeout");
 
     // Complete an ordinary WS subscription, then pause reading at the TCP transport.
-    QTcpSocket slow;
+    QSslSocket slow;
     slow.setProxy(QNetworkProxy::NoProxy);
     slow.setReadBufferSize(4096);
-    slow.connectToHost(base.host(), gateway.listenerPort());
-    require(waitUntil([&] { return slow.state() == QAbstractSocket::ConnectedState; }), "slow subscriber connects over TCP");
+    slow.connectToHostEncrypted(base.host(), gateway.listenerPort());
+    require(waitUntil([&] { return slow.isEncrypted(); }), "slow subscriber connects over TCP");
     slow.setSocketOption(QAbstractSocket::ReceiveBufferSizeSocketOption, 4096);
     const auto websocketKey = QUuid::createUuid().toRfc4122().toBase64();
     const auto upgrade = QByteArray("GET /api/v1/stream HTTP/1.1\r\nHost: 127.0.0.1:") +
@@ -481,7 +499,7 @@ try
     gateway.configure(config);
     require(waitUntil([&] { return stream.state() == QAbstractSocket::UnconnectedState; }),
         "disabling the listener disconnects active clients");
-    std::cout << "Gateway HTTP and WS integration passed on loopback and simulated telemetry\n";
+    std::cout << "Gateway HTTPS and WSS integration passed on loopback and simulated telemetry\n";
     return 0;
 }
 catch (const std::exception& error)

@@ -1783,7 +1783,7 @@ set_tests_properties(gateway_offline_queue_test PROPERTIES LABELS "fast;unit;gat
 add_executable(gateway_service_test gateway_service_test.cpp)
 target_link_libraries(gateway_service_test PRIVATE vaporview_ground_gateway Qt6::Network)
 vaporview_add_test(NAME gateway_service_test COMMAND gateway_service_test)
-set_tests_properties(gateway_service_test PROPERTIES LABELS "integration;gateway;tcp" TIMEOUT 90)
+set_tests_properties(gateway_service_test PROPERTIES LABELS "integration;gateway;tcp" TIMEOUT 90 SKIP_RETURN_CODE 77)
 
 add_executable(gateway_listener_test gateway_listener_test.cpp)
 target_link_libraries(gateway_listener_test PRIVATE vaporview_ground_gateway Qt6::WebSockets Qt6::Network)

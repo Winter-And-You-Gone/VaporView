@@ -1,6 +1,6 @@
 # GUI 内置 Gateway
 
-Gateway 复用 `GroundTelemetryService` 已接收并通过帧校验的数据。地面端可以主动向云端转发，也可以通过 HTTP 查询、控制和 WebSocket 订阅向外部测试机提供地面端入口。两个方向分别配置，共用设备 ID、现有 SkyCore 遥测连接和命令回执。网络、缓存和 Session 文件工作在独立线程执行。
+Gateway 复用 `GroundTelemetryService` 已接收并通过帧校验的数据。地面端可以主动向云端转发，也可以通过 HTTPS 查询、控制和 WSS 订阅向外部测试机提供地面端入口。两个方向分别配置，共用设备 ID、现有 SkyCore 遥测连接和命令回执。网络、缓存和 Session 文件工作在独立线程执行。
 
 ## 出站转发配置
 
@@ -12,9 +12,11 @@ Gateway 复用 `GroundTelemetryService` 已接收并通过帧校验的数据。�
 
 Session 同步仅针对已经落到地面端且结束写入的 Session（v1 `session.json`，状态为 `complete` 或 `recovered`）。手动选择目录后分块上传并记录进度，重启或断网后续传；不会自动从 SkyCore 下载历史文件。请在 Session 完整复制或记录结束后提交同步，上传期间保持源文件可用且不再修改。修改连接设置后需先保存并重新打开对话框，才能提交同步到新目的地。
 
-## 4.19 网页直连地面网关
+<a id="419-网页直连地面网关"></a>
 
-本机联调只让 SkyCore 模拟设备输入。地面端运行 `VaporView.exe`，浏览器直接访问它提供的网页。地面端在同一端口提供网页、HTTP 接口和 WebSocket 订阅。
+## 4.17 网页直连地面网关
+
+本机联调只让 SkyCore 模拟设备输入。地面端运行 `VaporView.exe`，浏览器直接访问它提供的网页。地面端在同一端口提供网页、HTTPS 接口和 WSS 订阅。
 
 1. 在地面机开两个终端，从仓库根目录分别运行下面两个命令。`39100` 是本例的机地数传端口。
 
@@ -24,19 +26,45 @@ Session 同步仅针对已经落到地面端且结束写入的 Session（v1 `ses
    ```
 
 2. 在地面端关闭“界面测试模式”，打开天地链路。关闭开发者选项时，地面端默认进入远程模式，读回天空端配置前按 FPGA 显示。连接后采用 SkyCore 上报的连接方式。本例的 `--fpga-simulate-data` 让 SkyCore 启动时选择 FPGA 中转。若天空端当前为“直连”，在地面端的“开发者 → 开发者选项”显示标题栏模式开关，切换到“FPGA”，点击标题栏的“连接”。在“水汽定标”页确认“当前定标”显示与该模拟 FPGA 匹配的 `.vcal`，同时显示“设备在线”，再从网页启动记录。
-3. 地面端启动后默认监听 `0.0.0.0:8443`（所有 IPv4 网卡）。同机测试可直接打开下一步的网页。需要修改监听地址或端口时，打开“数据 → Gateway 网关”修改并保存。手动关闭监听后，地面端会记住该选择。
-4. 同机测试时，在浏览器打开 `http://127.0.0.1:8443/`。局域网测试时，使用**地面机**在测试局域网的网卡 IP。例如，地面机地址为 `192.168.1.20` 时，在测试机打开 `http://192.168.1.20:8443/`。如果修改了端口，浏览器地址也使用新端口。原 8765 演示服务已移除，网页随地面端启动。
+3. 按下节准备证书。在地面端“数据 → Gateway 网关”选择证书链 PEM、对应私钥 PEM，填写地面网卡 IP 和端口，勾选入站监听并保存。新安装默认关闭监听。原明文部署升级后也需要证书才能监听。建议只绑定测试网卡并通过防火墙允许授权的测试机。
+4. 在独立测试机上打开 `https://192.168.1.20:8443/`，将地址和端口替换成实际值。使用 DNS 时按证书中的名称访问。同机使用 `127.0.0.1` 需要证书也包含此 IP。浏览器应直接显示受信任的页面。
 5. 首页左上角的“设备连接”显示地面端首页的设备与可用操作。点击对应行的连接或断开，等待地面端确认，再看该行状态。录制期间设备按钮锁定。首页打开后自动订阅。环境测量卡显示 HC2A 温湿度、PTB210 气压、SDFM300 测距和 SHT45/BMP390 机内读数。EPSILON 卡显示经纬高、地心地固坐标、卫星数及水平和垂直精度。缺少有效读数时显示 `—`。下方的“实时波形”按通道画出 FPGA 的 ADC 和 DLIA 预览点；使用 TCP 数据源时可以选择对应通道。没有收到预览帧时显示“等待预览帧”。
-6. 首页第一行依次为设备连接、环境测量与 EPSILON 三维定位，手机窄屏按同一顺序纵向排列。设备名旁用颜色与文字显示状态：绿色已连接、灰紫色未连接、蓝色正在切换连接、橙色数据异常、红色故障、灰色未启用或未知。首页下方的“实时峰值趋势”可选择 **816 nm（0x31）** 或 **1368 nm（0x30）**。最新峰值、采样时间（UTC）和质量位随实收样本更新。横轴为以最新样本为终点的 60 秒，纵轴为原生峰值（`native`）。带质量标记的峰值与无效样本单独标出。需要逐条对账时展开“实时明细”，可查看最近 50 条事件。手动断开 WS 后点“重新连接 WS”可恢复订阅。
-7. 点“启动／恢复记录”，等待“SkyCore 已应答”并核对上方“记录中”和 Session 名。采集数条测量后点“停止记录”，确认状态回到“停止”。要验证设备控制，可在停止录制后点“断开 FPGA”，观察设备表变为“未连接”，再点“连接 FPGA”，核对状态恢复且采样时间继续更新。命令 ID、最终回执序号和实际状态可一同填入 A.19。
+6. 首页第一行依次为设备连接、环境测量与 EPSILON 三维定位，手机窄屏按同一顺序纵向排列。设备名旁用颜色与文字显示状态：绿色已连接、灰紫色未连接、蓝色正在切换连接、橙色数据异常、红色故障、灰色未启用或未知。首页下方的“实时峰值趋势”可选择 **816 nm（0x31）** 或 **1368 nm（0x30）**。最新峰值、采样时间（UTC）和质量位随实收样本更新。横轴为以最新样本为终点的 60 秒，纵轴为原生峰值（`native`）。带质量标记的峰值与无效样本单独标出。需要逐条对账时展开“实时明细”，可查看最近 50 条事件。手动断开 WSS 后点“重新连接 WSS”可恢复订阅。
+7. 点“启动／恢复记录”，等待“SkyCore 已应答”并核对上方“记录中”和 Session 名。采集数条测量后点“停止记录”，确认状态回到“停止”。要验证设备控制，可在停止录制后点“断开 FPGA”，观察设备表变为“未连接”，再点“连接 FPGA”，核对状态恢复且采样时间继续更新。命令 ID、最终回执序号和实际状态可一同填入 B.17。
 
 若命令提交返回 `403`，按响应中的错误类型检查。`forbidden-origin` 表示浏览器来源不匹配，请从地面网关首页操作。`forbidden` 表示接口不支持该命令编号。若网关可达但机地数传未连接，先检查地面端到 SkyCore 的 TCP 连接。原生峰值的单位为 `native`。需和机载文件逐点对账时，WebSocket 消息中的 `hostTimeUs`、`channel` 和 `cycleId` 对应 Session 的 `sensors/waveform_features.csv` 中的主机时间、通道和周期。
 
+### 现场证书的签发与信任
+
+优先由甲方内部 CA 签发服务器证书。申请时写入实际访问地址的 SAN，例如 `IP:192.168.1.20` 或 `DNS:ground.example.test`，用途为 `serverAuth`。地面端“证书链”选择 PEM 文件，顺序为服务器证书、各级中间证书。私钥字段选择对应的未加密 RSA 或 EC PEM，仅授予地面程序运行账号和管理员读取权限。验收机由甲方按现有策略分发 CA 信任。
+
+离线现场也可自建专用 CA。以下是 PowerShell 和 OpenSSL 3 的示例，所有操作在仓库外进行。先把示例地址换成实际访问地址。
+
+1. 在地面机生成私钥和签名请求，只把 `gateway.csr` 交给签发方。
+
+   ```powershell
+   openssl req -new -newkey rsa:3072 -noenc -keyout gateway-key.pem -out gateway.csr -subj "/CN=ground.example.test" -addext "subjectAltName=IP:192.168.1.20,DNS:ground.example.test"
+   ```
+
+2. 在签发机上首次建 CA 时运行首行，按提示为 CA 私钥设置口令并离线保存。使用已有现场 CA 时直接签发。签发方确认 SAN 后为该地面机签发服务器证书。
+
+   ```powershell
+   openssl req -x509 -newkey rsa:3072 -sha256 -days 1825 -keyout site-ca-key.pem -out site-ca.pem -subj "/CN=VaporView Site CA" -addext "basicConstraints=critical,CA:TRUE,pathlen:0" -addext "keyUsage=critical,keyCertSign,cRLSign"
+   @("basicConstraints=critical,CA:FALSE", "keyUsage=critical,digitalSignature,keyEncipherment", "extendedKeyUsage=serverAuth", "subjectAltName=IP:192.168.1.20,DNS:ground.example.test") | Set-Content -Encoding ascii gateway.ext
+   openssl x509 -req -in gateway.csr -CA site-ca.pem -CAkey site-ca-key.pem -CAcreateserial -out gateway.pem -days 365 -sha256 -extfile gateway.ext
+   openssl verify -CAfile site-ca.pem -purpose sslserver -verify_ip 192.168.1.20 gateway.pem
+   openssl x509 -in site-ca.pem -noout -fingerprint -sha256
+   ```
+
+3. 地面机配置 `gateway.pem` 和本机的 `gateway-key.pem`。独立验收机通过可信渠道核对根证书 SHA-256 指纹，经甲方同意，将 `site-ca.pem` 导入测试账号的“受信任的根证书颁发机构”（例如 `certutil -user -addstore Root site-ca.pem`）。用遵循该信任库的浏览器重新打开网关，确认页面无证书警告、状态可查询、WSS 已连接，并核对一项控制指令的最终回执及设备状态。
+
+证书到期或现场地址变化时，按实际 SAN 重新签发并替换服务器证书。关闭并重新启用入站监听可重新加载同路径的 PEM。若浏览器报告证书错误，核对访问地址、证书链和两端时间。TLS 提供传输加密和服务器身份验证，现有入站控制仍依赖可信局域网的访问范围。
+
 ## 地面端入站 v1 接口
 
-入站使用明文 HTTP 和 WebSocket。仅在同机、可信测试局域网或专用 VPN 内开启监听。监听启用后，能访问该地址的测试机就可以提交本节列出的五种命令。地面机需要 Qt 6.10 或更新版本及匹配的 HttpServer、WebSockets 模块。[Qt HTTP Server 的安全说明](https://doc.qt.io/qt-6.10/qthttpserver-security.html)
+入站只接受 TLS 1.2 及以上版本，提供 HTTPS 和 WSS。仅在同机、可信测试局域网或专用 VPN 内开启监听。监听启用后，能访问该地址的测试机就可以提交本节列出的五种命令。地面机需要 Qt 6.10 或更新版本及匹配的 HttpServer、WebSockets 模块。[Qt HTTP Server 的安全说明](https://doc.qt.io/qt-6.10/qthttpserver-security.html)
 
-网页、查询、命令和订阅使用同一地址及端口。HTTP 接口返回 UTF-8 JSON，每条 WebSocket 文本消息包含一条 JSON 事件。浏览器从地面网关首页调用同源接口。命令提交及 WebSocket 升级若携带 `Origin` 请求头，网关检查它是否与请求的 HTTP 来源匹配。
+网页、查询、命令和订阅使用同一地址及端口。HTTP 接口返回 UTF-8 JSON，每条 WebSocket 文本消息包含一条 JSON 事件。浏览器从地面网关首页调用同源接口。命令提交及 WebSocket 升级若携带 `Origin` 请求头，网关检查它是否与请求的 HTTPS 来源匹配。
 
 | 方法与路径 | 返回内容 |
 | --- | --- |
@@ -46,7 +74,7 @@ Session 同步仅针对已经落到地面端且结束写入的 Session（v1 `ses
 | `GET /api/v1/measurements/latest` | `deviceId`、`linkConnected` 和最近一次 `measurement`。启动或断线后尚无新测量时，`measurement` 为 `null`。 |
 | `POST /api/v1/commands` | 首次受理受支持的命令时，返回 HTTP 202 和 `status: "accepted"`。 |
 | `GET /api/v1/commands/<id>` | HTTP 200 返回命令当前状态或最终结果。未知 ID 返回 HTTP 404 和 `command-not-found`。 |
-| `WS /api/v1/stream` | 连接成功先送状态快照，再推送峰值、采样波形、机内和环境读数及状态更新。升级路径错误返回 404，来源不匹配返回 403，订阅满额返回 503。 |
+| `WSS /api/v1/stream` | 连接成功先送状态快照，再推送峰值、采样波形、机内和环境读数及状态更新。升级路径错误返回 404，来源不匹配返回 403，订阅满额返回 503。 |
 
 ### 入站控制
 
@@ -105,14 +133,16 @@ Session 同步仅针对已经落到地面端且结束写入的 Session（v1 `ses
 
 监听实例最多允许 16 个 WebSocket 客户端，单个客户端的待写预算为 256 KiB，超过预算会断开该客户端。HTTP 状态的 `slowSubscribersDisconnected` 以十进制字符串报告当前监听实例因此断开的客户端数。遥测入口拥有单独的有界队列，持续采集时可用 `ingressDropped` 检测入口丢帧。重连先看状态快照，再按 `streamId` 和 `sequence` 接收后续事件。需补查当前值时使用 HTTP 查询。
 
-本机 `gateway_listener_test` 连接实际监听端口，验证 HTTP 查询、命令和 WebSocket 订阅。合同 A.19 现场记录还需来自约定平台、真实设备以及独立测试机。
+本机 `gateway_listener_test` 连接实际监听端口，验证 HTTPS 查询、命令和 WSS 订阅。附录 B.17 现场记录还需来自约定平台、真实设备以及独立测试机。
 
 ### 用独立客户端核验
 
-在测试机上将地址替换成地面机的实际监听地址。HTTP 查询和命令使用 Python 标准库，WebSocket 订阅需安装 `websocket-client`。`stream --count` 控制接收的消息条数，包含初始状态快照，省略时为 5 条。`result` 的位置参数取命令输出的 ID。[Python 客户端](../tools/gateway_client.py)
+在测试机上将地址替换成地面机的实际监听地址。HTTPS 查询和命令使用 Python 标准库，WebSocket 订阅需安装 `websocket-client`。`stream --count` 控制接收的消息条数，包含初始状态快照，省略时为 5 条。`result` 的位置参数取命令输出的 ID。[Python 客户端](../tools/gateway_client.py)
+
+客户端默认验证系统信任链。自建 CA 也可在操作名前传入 `--ca site-ca.pem`，例如 `python tools/gateway_client.py $ground --ca site-ca.pem status`。
 
 ```powershell
-$ground = "http://192.168.1.20:8443"
+$ground = "https://192.168.1.20:8443"
 python tools/gateway_client.py $ground status
 python tools/gateway_client.py $ground latest
 python tools/gateway_client.py $ground stream --count 20
@@ -127,7 +157,7 @@ python tools/gateway_client.py $ground result $commandId
 
 ### 自动复测浏览器链路
 
-`gateway_browser_workflow_test` 启动独立的 SkyCore 模拟进程，在隔离配置中打开正式地面主窗口和网关，再通过 Playwright 驱动真实 Chromium 浏览器点击同一组按钮。测试用临时主机名模拟浏览器访问普通 HTTP 地址，核对两条波长的峰值、采样时间与质量，以及订阅重连、五种命令的回执和设备状态变化。FPGA 重连后还须收到新的有效峰值。录制期间抽取的 5 条测量逐条与 SkyCore 的 CSV 对账。测试结束后清理本次 Session。
+`gateway_browser_workflow_test` 启动独立的 SkyCore 模拟进程，在隔离配置中打开正式地面主窗口和网关，再通过 Playwright 驱动真实 Chromium 浏览器点击同一组按钮。测试浏览器只为本次临时证书放行其公钥，使用 HTTPS/WSS 访问网关，核对两条波长的峰值、采样时间与质量，以及订阅重连、五种命令的回执和设备状态变化。FPGA 重连后还须收到新的有效峰值。录制期间抽取的 5 条测量逐条与 SkyCore 的 CSV 对账。测试结束后清理本次 Session。
 
 在 MSVC Developer 环境构建 Release 后，将 `VAPORVIEW_TEST_GATEWAY_NODE` 设为能够加载 `playwright` 的 Node 可执行文件。使用本机已安装的 Chrome 或 Edge 时，把 `VAPORVIEW_TEST_CHROMIUM` 设为浏览器可执行文件的完整路径，否则使用 Playwright 安装的 Chromium。可将 `VAPORVIEW_TEST_BROWSER_SCREENSHOT` 设为临时 PNG 路径，留存复测完成时的页面截图。手工使用网页无需这些测试工具。
 

@@ -82,7 +82,7 @@ function show(id, text, tone = "") {
       text === "已连接" ? "数传已连接" : text === "未连接" ? "数传未连接" : "链路" + text, tone);
   } else if (id === "stream-state") {
     updateHeaderChip("header-stream-pill", "header-stream-text",
-      text.includes("WS 已连接") ? "WS 实时订阅" : text.includes("正在连接") ? "WS 连接中" : "WS 已断开", tone);
+      text.includes("WSS 已连接") ? "WSS 实时订阅" : text.includes("正在连接") ? "WSS 连接中" : "WSS 已断开", tone);
   }
   if (currentCommand?.fromHome && (id === "command-feedback" || id === "command-result")) {
     const result = element("command-result").textContent;
@@ -444,7 +444,7 @@ async function refreshLatest() {
     const summary = measurement
       ? `通道 ${label(measurement.channel)} · ${peak(measurement)} · ${utcTime(measurement.hostTimeUs ?? measurement.timeUs)} · 质量位 ${label(measurement.qualityFlags)}`
       : "暂无测量";
-    show("latest-measurement", `HTTP 最新测量 · ${summary}`);
+    show("latest-measurement", `HTTPS 最新测量 · ${summary}`);
     show("api-feedback", "已查询最新测量", "good");
   } catch (error) {
     if (requestId === latestRequest) show("api-feedback", error.message, "error");
@@ -470,22 +470,22 @@ function connectStream() {
   const active = { socket: null, timeout: null, hasMeasurement: false };
   resetTrend();
   stream = active;
-  show("stream-state", "正在连接 WS");
+  show("stream-state", "正在连接 WSS");
   show("stream-event", "—");
   show("stream-dropped", "—");
   placeholder(measurementRows, 7, "等待实时测量");
   syncButtons();
   active.timeout = setTimeout(() => {
-    if (stream === active) disconnectStream("WS 连接超时，可重新连接", "error");
+    if (stream === active) disconnectStream("WSS 连接超时，可重新连接", "error");
   }, 12000);
   try {
     const endpoint = new URL("/api/v1/stream", location.origin);
-    endpoint.protocol = "ws:";
+    endpoint.protocol = "wss:";
     active.socket = new WebSocket(endpoint);
     active.socket.addEventListener("open", () => {
       if (stream !== active) return;
       clearTimeout(active.timeout);
-      show("stream-state", "WS 已连接", "good");
+      show("stream-state", "WSS 已连接", "good");
       show("gateway-state", "可达", "good");
     });
     active.socket.addEventListener("message", (event) => {
@@ -503,7 +503,7 @@ function connectStream() {
             active.hasMeasurement = false;
             resetTrend();
             placeholder(measurementRows, 7, "机地数传已断开");
-            show("latest-measurement", "HTTP 最新测量 · 暂无测量");
+            show("latest-measurement", "HTTPS 最新测量 · 暂无测量");
           }
           renderStatus(message);
           return;
@@ -519,21 +519,21 @@ function connectStream() {
           message.channel, peak(message), utcTime(message.hostTimeUs ?? message.timeUs), message.qualityFlags]);
         if (measurementRows.rows.length > 50) measurementRows.deleteRow(-1);
       } catch {
-        disconnectStream("WS 事件格式无效，可重新连接", "error");
+        disconnectStream("WSS 事件格式无效，可重新连接", "error");
       }
     });
     active.socket.addEventListener("error", () => {
       if (stream !== active) return;
-      disconnectStream("WS 连接失败，可重新连接", "error");
+      disconnectStream("WSS 连接失败，可重新连接", "error");
       void refreshStatus();
     });
     active.socket.addEventListener("close", () => {
       if (stream !== active) return;
-      disconnectStream("WS 已关闭，可重新连接");
+      disconnectStream("WSS 已关闭，可重新连接");
       void refreshStatus();
     });
   } catch {
-    if (stream === active) disconnectStream("无法启动 WS 连接", "error");
+    if (stream === active) disconnectStream("无法启动 WSS 连接", "error");
   }
 }
 

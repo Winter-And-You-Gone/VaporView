@@ -1,3 +1,4 @@
+#include "gateway_test_certificate.h"
 #include "test_settings_sandbox.h"
 #include "shared/config/ApplicationConfig.h"
 #include "ground/main/MainWindow.h"
@@ -292,8 +293,8 @@ static void checkGatewayRecording(MainWindow& window, const QTemporaryDir& direc
     require(waitUntil([&] { return state.calibration_service_->view().selected.valid; }), "simulation calibration selected");
     QProcess client;
     client.setProcessChannelMode(QProcess::MergedChannels);
-    client.start(interpreter, {script, QStringLiteral("http://127.0.0.1:%1").arg(state.gateway_service_->listenerPort()),
-                          directory.filePath("simulated_sessions")});
+    client.start(interpreter, {script, QStringLiteral("https://127.0.0.1:%1").arg(state.gateway_service_->listenerPort()),
+                          directory.filePath("cert.pem"), directory.filePath("simulated_sessions")});
     require(client.waitForStarted(5000), "external gateway client started");
     bool sawRecording = false;
     const bool finished = waitUntil([&] {
@@ -430,7 +431,13 @@ static void simulatedSkyWorkflow(const QString& gatewayInterpreter = {}, const Q
         auto settings = applicationConfigSettings();
         settings.setValue(QStringLiteral("Gateway/device_id"), QStringLiteral("simulated-ground"));
         settings.setValue(QStringLiteral("Gateway/listener_port"), reservation.serverPort());
-        require(!settings.contains(QStringLiteral("Gateway/listener_enabled")), "test starts with default listener setting");
+        VaporView::Ground::Gateway::GatewayListenerConfig listener;
+        const auto pemError = VaporView::Test::prepareGatewayTestTls(directory.path(), listener);
+        require(pemError.isEmpty(), qPrintable(pemError));
+        settings.setValue("Gateway/listener_enabled", true);
+        settings.setValue("Gateway/listener_address", "127.0.0.1");
+        settings.setValue("Gateway/listener_certificate_file", listener.certificateFile);
+        settings.setValue("Gateway/listener_private_key_file", listener.privateKeyFile);
         reservation.close();
     }
     if (measureWave) applicationConfigSettings().setValue("Gateway/listener_enabled", false);
@@ -643,6 +650,8 @@ int main(int argc, char **argv)
         simulatedSkyWorkflow({}, {}, true);
         return 0;
     }
+    if (args.size() >= 2 && (args[1] == "--gateway-browser" || args[1] == "--gateway") &&
+        VaporView::Test::gatewayOpenSslExecutable().isEmpty()) return 77;
     if (args.size() == 3 && args[1] == "--gateway-browser") {
         const auto node = qEnvironmentVariable("VAPORVIEW_TEST_GATEWAY_NODE");
         if (node.isEmpty()) {

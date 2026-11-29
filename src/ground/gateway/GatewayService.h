@@ -21,6 +21,8 @@ struct GatewayListenerConfig
     bool enabled = false;
     QString address = QStringLiteral("0.0.0.0");
     quint16 port = 8443;
+    QString certificateFile;
+    QString privateKeyFile;
 
     bool operator==(const GatewayListenerConfig& other) const;
     QString validationError() const;

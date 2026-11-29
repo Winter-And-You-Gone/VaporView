@@ -1,6 +1,7 @@
 "use strict";
 
 const assert = require("node:assert/strict");
+const { X509Certificate, createHash } = require("node:crypto");
 const { readFile } = require("node:fs/promises");
 const path = require("node:path");
 const { chromium } = require("playwright");
@@ -32,7 +33,7 @@ function observeSockets(page, origin) {
     const address = new URL(socket.url());
     if (address.host !== origin.host || address.pathname !== `${apiRoot}/stream`) return;
     const connection = {
-      plainWebSocket: address.protocol === "ws:" && address.search === "",
+      secureWebSocket: address.protocol === "wss:" && address.search === "",
       events: [],
       closed: false,
     };
@@ -60,9 +61,9 @@ async function waitFor(label, condition) {
 }
 
 async function waitStream(page, connections, index) {
-  await waitText(page, "#stream-state", "WS 已连接");
+  await waitText(page, "#stream-state", "WSS 已连接");
   const connection = await waitFor("WS snapshot", () => connections[index]?.events.length && connections[index]);
-  assert(connection.plainWebSocket, "browser used direct same-origin WS");
+  assert(connection.secureWebSocket, "browser used direct same-origin WS");
   const [snapshot] = connection.events;
   assert.equal(snapshot.kind, "status");
   assert.equal(snapshot.snapshot, true);
@@ -161,17 +162,18 @@ async function verifySession(sessionRoot, sessionName, observed) {
   console.log(`${sessionName} ${observed.length} WS peaks matched SkyCore, ${manifest.counts.waveform_frames} waveform frames`);
 }
 
-async function verify(rawOrigin, sessionRoot) {
+async function verify(rawOrigin, certificate, sessionRoot) {
   const listener = new URL(rawOrigin);
-  assert.equal(listener.protocol, "http:");
+  assert.equal(listener.protocol, "https:");
   assert.equal(listener.hostname, "127.0.0.1");
   const origin = new URL(listener);
-  // Chromium treats loopback names as secure contexts. Resolve an ordinary
-  // test hostname to the same local listener to exercise LAN-style HTTP.
-  origin.hostname = "vaporview-gateway.test";
+  // Trust only this run's ephemeral key in the isolated browser process.
+  const cert = new X509Certificate(await readFile(certificate));
+  const spki = cert.publicKey.export({ type: "spki", format: "der" });
+  const pin = createHash("sha256").update(spki).digest("base64");
   const browser = await chromium.launch({
     executablePath: process.env.VAPORVIEW_TEST_CHROMIUM || undefined,
-    args: ["--no-proxy-server", "--host-resolver-rules=MAP vaporview-gateway.test 127.0.0.1"],
+    args: ["--no-proxy-server", `--ignore-certificate-errors-spki-list=${pin}`],
   });
   try {
     const page = await browser.newPage({ viewport: { width: 1260, height: 980 } });
@@ -182,8 +184,8 @@ async function verify(rawOrigin, sessionRoot) {
     ]);
     assert.equal(response?.status(), 200);
     assert.equal(statusResponse.status(), 200);
-    assert.equal(await page.evaluate(() => window.isSecureContext), false);
-    assert.equal(await page.evaluate(() => typeof crypto.randomUUID), "undefined");
+    assert.equal(await page.evaluate(() => window.isSecureContext), true);
+    assert.equal(await page.evaluate(() => typeof crypto.randomUUID), "function");
     const status = await statusResponse.json();
     assert.equal(status.deviceId, "simulated-ground");
     assert.equal(status.linkConnected, true);
@@ -220,7 +222,12 @@ async function verify(rawOrigin, sessionRoot) {
         const accepted = await clickAndRead(page, selector + " button", "commands", "POST", 202);
         assert.equal(accepted.targetDevice, key);
         assert.equal(accepted.skyCommandId, commandId);
-        await waitText(page, "#device-feedback", "已确认设备状态");
+        try {
+          await waitText(page, "#device-feedback", "已确认设备状态");
+        } catch (error) {
+          const receipt = await page.evaluate(async id => (await fetch(`/api/v1/commands/${id}`)).json(), accepted.id);
+          throw new Error(`${key}/${commandId}: ${JSON.stringify(receipt)}; ${await page.locator("#device-feedback").textContent()}`, { cause: error });
+        }
         if (commandId === 22) await row.getByText(state, {exact: true}).waitFor();
         else await row.locator('[data-state="connected"], [data-state="warning"]').waitFor();
       }
