@@ -129,6 +129,8 @@ void largeReview()
     plot.hide();
     WaterCalibrationPage page(nullptr,r.root.path(),r.service);page.resize(1280,1000);page.show();
     timer.restart();QApplication::processEvents();const auto initialMs=timer.elapsed();
+    check(control<QLabel>(page,"calibrationAcquisitionRsd")->text().endsWith("0.00%"),
+          "outliers earlier than the final 30 seconds do not affect restored stage RSD");
     auto *tabs=control<QTabWidget>(page,"calibrationWorkspaces");tabs->setCurrentIndex(1);
     QApplication::processEvents();
     auto *table=control<QTableWidget>(page,"calibrationSamples");auto *pager=control<QSpinBox>(page,"calibrationSamplePage");
@@ -140,6 +142,9 @@ void largeReview()
         page.setTheme(dark,scale);page.resize(width,1000);QApplication::processEvents();
         check(page.grab().width()>0,"large-record narrow and normal UI renders in both themes and scales");
         auto *reason=control<QLineEdit>(page,"calibrationExclusionReason");
+        check(reason->x() >= table->x() + table->width() && std::abs(reason->width() - table->width()) <= 2,
+              "sample review splits the row evenly between records and exclusion controls");
+        check(tabs->currentWidget()->findChildren<QPlainTextEdit*>().isEmpty(), "sample review has no JSON pane");
         check(std::abs(reason->palette().color(QPalette::PlaceholderText).lightness()-reason->palette().color(QPalette::Base).lightness())>50,"exclusion reason placeholder remains readable in both themes");
     }
     CalibrationFile longFile;const auto longName=QStringLiteral("中文文件名_双波长定标_用于正式录制前核对_").repeated(4);
@@ -350,6 +355,8 @@ int main(int argc,char **argv)
     control<QTabWidget>(page,"calibrationWorkspaces")->setCurrentIndex(2);page.hide();
     for(int i=0;i<4;++i){r.now+=500;r.pair(2,4);}check(r.service->view().project.stages[0].status=="complete","page changes and hiding never stop background acquisition");
     page.show();QApplication::processEvents();control<QTabWidget>(page,"calibrationWorkspaces")->setCurrentIndex(1);QApplication::processEvents();
+    check(control<QLabel>(page,"calibrationAcquisitionRsd")->text().contains(QStringLiteral("816 nm · 30 秒 RSD 0.00%")),
+          "acquisition scatter reports the selected stage and wavelength stability");
     auto *samples=control<QTableWidget>(page,"calibrationSamples");check(samples->rowCount()==4,"raw independent samples visible");samples->selectRow(0);
     control<QLineEdit>(page,"calibrationExclusionReason")->setText(QStringLiteral("软件测试审核"));control<QPushButton>(page,"calibrationExclude")->click();r.service->synchronize();QApplication::processEvents();
     check(r.service->view().project.stages[0].statistics(816).used==3,"UI exclusion reaches independent model");

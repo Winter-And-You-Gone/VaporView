@@ -105,13 +105,14 @@ bool ConcentrationStage::isExcluded(const QString& id) const
     for (auto i=operations.crbegin();i!=operations.crend();++i) if(i->recordId==id) return i->excluded;
     return false;
 }
-StageStatistics ConcentrationStage::statistics(int wave) const
+StageStatistics ConcentrationStage::statistics(int wave, quint64 fromHostTimeUs) const
 {
     StageStatistics s;
     QSet<QString> excludedIds;
     for (const auto& op:operations) { if(op.excluded) excludedIds.insert(op.recordId); else excludedIds.remove(op.recordId); }
     long double mean=0, m2=0;
     for (const auto& row:samples.value(wave)) {
+        if (row.feature.hostTimeUs < fromHostTimeUs) continue;
         ++s.raw;
         if (!row.feature.invalidReason().isEmpty()) { ++s.invalid; continue; }
         ++s.valid;
