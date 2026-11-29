@@ -278,14 +278,14 @@ QJsonObject CalibrationProject::toJson() const
     QJsonObject ff; for(auto i=fits.begin();i!=fits.end();++i) ff[QString::number(i.key())]=i->toJson();
     QJsonObject project{{"id",id},{"name",name},{"unit",unit},{"created_utc",createdUtc},{"software_version",softwareVersion},
         {"origin",origin},{"parent_file_id",parentFileId},{"revision",revision},{"device_identity",deviceIdentity},
-        {"hardware_mapping",hardwareMapping},{"peak_algorithm","pointwise_h2_over_h1_v1"},{"model","validation_linear_v1"},
+        {"hardware_mapping",hardwareMapping},{"peak_algorithm","h2_over_cycle_mean_h1_v2"},{"model","validation_linear_v1"},
         {"compensation","unconfigured"},{"stages",ss},{"fits",ff},{"legacy_fits",legacy}};
     if (unit == WaterCalibrationUnits::integratedColumn) {
         project["stage_unit"] = stageUnit();
         project["cell_effective_path_m"] = cellPathM;
         project["channel_units"] = QJsonObject{{"816",outputUnit(816)},{"1368",outputUnit(1368)}};
     }
-    if(replayEnd){project["peak_algorithm"]="windowed_pointwise_h2_over_h1_v1";project["first_point"]=replayFirst;project["end_point"]=replayEnd;}
+    if(replayEnd){project["peak_algorithm"]="windowed_h2_over_cycle_mean_h1_v2";project["first_point"]=replayFirst;project["end_point"]=replayEnd;}
     if(wavelengthNm) project["wavelength_nm"]=wavelengthNm;
     return project;
 }
@@ -300,12 +300,12 @@ CalibrationProject CalibrationProject::fromJson(QJsonObject j,QString *error,con
     p.id=j["id"].toString();p.name=j["name"].toString();p.unit=j["unit"].toString();p.createdUtc=j["created_utc"].toString();
     p.softwareVersion=j["software_version"].toString();p.origin=j["origin"].toString();p.parentFileId=j["parent_file_id"].toString();
     p.revision=j["revision"].toInt();p.deviceIdentity=j["device_identity"].toObject();p.hardwareMapping=j["hardware_mapping"].toObject();
-    if(j["peak_algorithm"]=="windowed_pointwise_h2_over_h1_v1") {
+    if(j["peak_algorithm"]=="windowed_h2_over_cycle_mean_h1_v2") {
         p.replayFirst=j["first_point"].toInt(-1);p.replayEnd=j["end_point"].toInt(-1);
         if(p.replayFirst<0 || p.replayEnd<=p.replayFirst){*error=QStringLiteral("离线取峰窗口无效");return p;}
     }
     if(!j["stages"].isArray() || !j["fits"].isObject() || !j["legacy_fits"].isArray() || !j["device_identity"].isObject() ||
-       (!p.replayEnd && j["peak_algorithm"]!="pointwise_h2_over_h1_v1") || j["model"]!="validation_linear_v1" || j["compensation"]!="unconfigured") {
+       (!p.replayEnd && j["peak_algorithm"]!="h2_over_cycle_mean_h1_v2") || j["model"]!="validation_linear_v1" || j["compensation"]!="unconfigured") {
         *error=QStringLiteral("任务 schema 或算法版本不兼容"); return p;
     }
     if (p.unit == WaterCalibrationUnits::integratedColumn) {

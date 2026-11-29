@@ -100,9 +100,9 @@ int main(int argc,char **argv)
     check(imported.success&&imported.samples.size()==4&&imported.invalid==2,"map actual CSV, retain bad-quality rows");
     dataset.samples=imported.samples;
     check(dataset.samples.first().feature.channel==0x31,"816 imports the confirmed DLIA1 feature records");
-    check(dataset.samples[0].feature.peak==2&&dataset.samples[0].feature.peakIndex==1,"use max(H2/H1), not max(H2)/max(H1)");
+    check(dataset.samples[0].feature.peak==2&&dataset.samples[0].feature.peakIndex==1,"use max(H2)/mean(H1)");
     check(dataset.samples[0].feature.fpgaTick==0xfedcba9876543210ULL&&dataset.samples[0].feature.waveformSequence==4,"lossless tick and record identity");
-    check(dataset.samples[1].feature.qualityFlags==1&&dataset.samples[1].feature.invalidReason().isEmpty(),"skip invalid point but retain valid-cycle peak");
+    check(dataset.samples[1].feature.qualityFlags==0&&dataset.samples[1].feature.invalidReason().isEmpty(),"skip invalid point but retain valid-cycle peak");
     check(dataset.samples[2].feature.invalidReason().size()>0&&dataset.samples[3].feature.invalidReason().size()>0,"reject no-valid and overflow cycles");
     check(dataset.samples[0].origin=="software_test","detect recorded simulator provenance");
     check(dataset.samples[0].environment.temperatureC==23.5&&dataset.samples[0].environment.pressureHpa==1001.2&&

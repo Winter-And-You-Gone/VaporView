@@ -408,7 +408,7 @@ static QJsonObject calibrationSnapshot()
             {"sample_count", 2}, {"concentration_count", 2}, {"unit", WaterCalibrationUnits::integratedColumn}};
     }
     QJsonObject runtime{{"schema_version", 1}, {"kind", "water_runtime_parameters"},
-        {"file_id", fileId}, {"file_sha256", fileHash}, {"peak_algorithm", "pointwise_h2_over_h1_v1"},
+        {"file_id", fileId}, {"file_sha256", fileHash}, {"peak_algorithm", "h2_over_cycle_mean_h1_v2"},
         {"model", "validation_linear_v1"}, {"compensation", "unconfigured"},
         {"hardware_mapping", QJsonObject{{"816", 0x31}, {"1368", 0x30}}},
         {"task_id", "33333333-3333-4333-8333-333333333333"}, {"task_name", "storage test"},

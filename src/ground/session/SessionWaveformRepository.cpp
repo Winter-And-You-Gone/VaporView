@@ -41,6 +41,9 @@ QVector<float> fpgaSamples(const VaporView::FpgaWave::CompletedStream& wave, int
     samples.reserve(wave.totalPoints);
     for (qint32 value:wave.signed32Samples) samples.push_back(float(value));
     for (quint32 value:wave.unsigned32Samples) samples.push_back(float(value));
+    VaporView::FpgaWave::HarmonicReferenceMean reference;
+    if (component == 6) for (const auto& point : wave.dliaPoints)
+        reference.add(point.hasHarmonics ? double(point.h1) : std::hypot(double(point.i1), double(point.q1)));
     for (const auto& p:wave.dliaPoints) {
         switch(component) {
         case 0:samples.push_back(float(p.hasHarmonics?double(p.h2):std::hypot(double(p.i2),double(p.q2))));break;
@@ -48,7 +51,7 @@ QVector<float> fpgaSamples(const VaporView::FpgaWave::CompletedStream& wave, int
         case 2:samples.push_back(float(p.i1));break;case 3:samples.push_back(float(p.q1));break;
         case 4:samples.push_back(float(p.i2));break;case 5:samples.push_back(float(p.q2));break;
         case 6:samples.push_back(float(VaporView::FpgaWave::normalizedSecondHarmonic(
-            p.hasHarmonics ? double(p.h1) : std::hypot(double(p.i1),double(p.q1)),
+            reference.value(),
             p.hasHarmonics ? double(p.h2) : std::hypot(double(p.i2),double(p.q2)))));break;
         }
     }
@@ -384,7 +387,7 @@ UnifiedRawCatalogResult loadUnifiedRawCatalog(
                     [&](const auto& c) { return c.source == layout.channel && c.component == component; });
                 if (choice == catalog.fpgaChoices.end()) {
                     catalog.fpgaChoices.push_back({layout.channel, component,
-                        QStringLiteral("DLIA%1 / %2").arg(layout.channel - 0x30).arg(component == 6 ? "H2/H1" : component == 0 ? "H2" : "H1"),
+                        QStringLiteral("DLIA%1 / %2").arg(layout.channel - 0x30).arg(component == 6 ? "H2/mean(H1)" : component == 0 ? "H2" : "H1"),
                         {}, int(layout.originalPoints), {}});
                     choice = catalog.fpgaChoices.end() - 1;
                 }
@@ -673,7 +676,7 @@ SessionWaveformCatalogResult SessionWaveformRepository::loadCatalog(
         cacheFile.close();
         // Preserve a separate timeline for every available source/component.
         for (quint16 source:{0x30,0x31,0x20,0x21}) {
-            const QStringList components{"H2","H1","I1","Q1","I2","Q2","H2/H1"};
+            const QStringList components{"H2","H1","I1","Q1","I2","Q2","H2/mean(H1)"};
             const QVector<int> order = source < 0x30 ? QVector<int>{0} : QVector<int>{6,0,1,2,3,4,5};
             for(int c : order) {
                 const int key=source*16+c;if(timestamps.value(key).isEmpty())continue;

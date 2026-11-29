@@ -167,7 +167,7 @@ double scanVariance(FpgaSimulatorDataMode mode)
                               "center peak with negative side lobes");
                         for (int i=0; i<n/2; ++i) {
                             const auto &a=points[i], &b=points[n-1-i];
-                            check(std::abs(double(a.h2)/a.h1-double(b.h2)/b.h1)<0.00002, "symmetric normalized 2f scan");
+                            check(a.h2==b.h2, "symmetric normalized 2f scan");
                         }
                     }
                 } else if (h.source==0x40 || h.source==0x43 || h.source==0x45) {
