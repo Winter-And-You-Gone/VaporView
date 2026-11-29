@@ -1,4 +1,5 @@
 #include "ground/main/GroundMainWindowSupport.h"
+#include "shared/diagnostics/UiStallTracer.h"
 #include "ground/widgets/VisualTextLabel.h"
 #include "ground/widgets/LabelTextSelection.h"
 #include "shared/theme/AppTheme.h"
@@ -1093,11 +1094,14 @@ void setWidgetBooleanProperty(QWidget *widget, const char *propertyName, bool en
 
     if (widget->property(propertyName).toBool() == enabled)
     {
-        widget->update();
         return;
     }
 
     widget->setProperty(propertyName, enabled);
+    if (Diagnostics::UiStallTracer::isEnabled())
+    {
+        Diagnostics::UiStallTracer::recordHoverPropertyChanged(reinterpret_cast<std::uintptr_t>(widget), enabled);
+    }
     if (widget->style())
     {
         widget->style()->unpolish(widget);

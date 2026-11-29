@@ -391,6 +391,14 @@ struct MainWindowState
     bool app_sidebar_drag_width_valid_;
     int last_app_sidebar_visible_width_;
     bool custom_logo_hovered_;
+    bool hover_sync_pending_ = false;
+    bool hover_participants_cached_ = false;
+    bool app_deactivated_ = false;
+    QVector<QPointer<QToolButton>> cached_title_hover_buttons_;
+    QVector<QPointer<QPushButton>> cached_sidebar_hover_buttons_;
+#ifdef VAPORVIEW_MAIN_WINDOW_TESTING
+    int hover_sync_execution_count_ = 0;
+#endif
     QWidget *home_page_;
     QWidget *temperature_page_;
     VaporView::Ground::Navigation::CombinationNavigationPage *combination_navigation_page_;

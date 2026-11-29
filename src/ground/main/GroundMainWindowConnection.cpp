@@ -1,5 +1,6 @@
 #include "ground/widgets/DeviceActionButton.h"
 #include "ground/main/GroundMainWindowImplementation.h"
+#include "shared/diagnostics/UiStallTracer.h"
 #include "ground/calibration/CalibrationService.h"
 #include "shared/session/HarmonicWaveform.h"
 #include "ground/devices/DeviceRatePolicy.h"
@@ -2688,6 +2689,7 @@ void MainWindow::onAi8SessionPageDataAvailable(
 
 void MainWindow::onRefreshTimer()
 {
+    VV_UI_STALL_SPAN("MainWindow::onRefreshTimer");
     refreshInternalEnvironment();
     refreshFpgaTemperaturePanels();
     if (isUiTestMode())

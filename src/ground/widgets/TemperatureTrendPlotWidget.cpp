@@ -1,4 +1,5 @@
 #include "ground/widgets/TemperatureTrendPlotWidget.h"
+#include "shared/diagnostics/UiStallTracer.h"
 
 #include "shared/theme/AppTheme.h"
 
@@ -224,6 +225,7 @@ int TemperatureTrendPlotWidget::yAxisIntervals() const
 
 void TemperatureTrendPlotWidget::paintEvent(QPaintEvent *event)
 {
+    VV_UI_STALL_SPAN("TempPlot::paintEvent");
     QWidget::paintEvent(event);
     setProperty("paintCount", property("paintCount").toInt() + 1);
 

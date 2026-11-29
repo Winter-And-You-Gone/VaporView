@@ -31,6 +31,7 @@
 #include <QTimer>
 #include <QVariant>
 #include "shared/theme/AppTheme.h"
+#include "shared/diagnostics/UiStallTracer.h"
 #include "LogService.h"
 #include "TelemetryCodec.h"
 #include "app/LifecycleBreadcrumb.h"
@@ -684,6 +685,7 @@ int runApplication(int argc, char *argv[])
     }
 #endif
     QApplication app(argc, argv);
+    VaporView::Diagnostics::UiStallTracer::installFromEnvironment(&app);
     VaporView::installButtonFocusStyle();
     configureSettingsDirectoryFromEnvironment();
     VaporView::writeLifecycleBreadcrumb("qapplication_constructed");
