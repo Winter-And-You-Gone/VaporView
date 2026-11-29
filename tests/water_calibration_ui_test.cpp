@@ -251,6 +251,11 @@ int main(int argc,char **argv)
         check(nameRect.center().y()==unitRect.center().y()&&unitRect.center().y()==createRect.center().y(),"task controls share one row");
         check(nameRect.right()<unitRect.left()&&unitRect.right()<createRect.left(),"task controls are ordered without overlap");
         check(viewportRect.contains(nameRect)&&viewportRect.contains(unitRect)&&viewportRect.contains(createRect),"task controls fit the visible workspace");
+        for (QWidget *field : {static_cast<QWidget *>(control<QComboBox>(page,"calibrationTaskWave")),
+                               static_cast<QWidget *>(control<QDoubleSpinBox>(page,"calibrationCellPathM"))}) {
+            check(viewportRect.contains(QRect(field->mapTo(&page,QPoint()),field->size())),
+                  "wavelength and optical path fields fit the visible workspace");
+        }
         const QRect pathRect(stepPath->mapTo(header, QPoint()), stepPath->size());
         const QRect titleRect(title->mapTo(header, QPoint()), title->size());
         check(header->rect().contains(pathRect) && pathRect.left() - titleRect.right() == 11 &&

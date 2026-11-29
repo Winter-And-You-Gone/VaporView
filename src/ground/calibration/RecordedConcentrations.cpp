@@ -1,4 +1,5 @@
 #include "RecordedConcentrations.h"
+#include "ConcentrationPackageReader.h"
 #include "shared/session/CalibrationRuntime.h"
 #include <QFile>
 #include <QFileInfo>
@@ -100,8 +101,10 @@ ConcentrationScan visitSessionConcentrations(const QString& source, const Concen
     return result;
 }
 
-ConcentrationScan exportSessionConcentrations(const QString& source, const QString& destination,
-    quint64 firstUs, quint64 lastUs)
+namespace {
+using ScanRows = std::function<ConcentrationScan(const ConcentrationVisitor&)>;
+
+ConcentrationScan writePackage(const QString& destination, const ScanRows& scan)
 {
     QSaveFile file(destination);
     file.setDirectWriteFallback(false);
@@ -115,11 +118,11 @@ ConcentrationScan exportSessionConcentrations(const QString& source, const QStri
     if (!writeHashed(R"({"kind":"recorded_water_concentrations","results":[)"))
         return {ConcentrationStatus::IoError, file.errorString()};
     bool first = true;
-    auto result = visitSessionConcentrations(source, [&](quint64, const QJsonObject& row) {
+    auto result = scan([&](quint64, const QJsonObject& row) {
         if (!first && !writeHashed(",")) return false;
         first = false;
         return writeHashed(QJsonDocument(row).toJson(QJsonDocument::Compact));
-    }, firstUs, lastUs);
+    });
     if (result.status == ConcentrationStatus::Cancelled) return {ConcentrationStatus::IoError, file.errorString()};
     if (result.status != ConcentrationStatus::Ok) return result;
     if (!writeHashed(R"(],"schema_version":1,"snapshot":)") ||
@@ -131,29 +134,88 @@ ConcentrationScan exportSessionConcentrations(const QString& source, const QStri
     return result;
 }
 
+// The digest is over Qt's compact, sorted JSON with sha256 omitted. Recreate
+// that byte stream one member and one validated row at a time.
+ConcentrationScan scanPackage(const QString& path, const ConcentrationVisitor& visitor,
+    QByteArray& digest, bool& legacySnapshot)
+{
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly)) return {ConcentrationStatus::IoError, file.errorString()};
+    ConcentrationPackageReader reader(file);
+    QJsonObject envelope;
+    const auto corrupt = QStringLiteral("历史浓度导出包损坏或摘要不匹配");
+    if (!reader.readEnvelope(envelope)) return {ConcentrationStatus::Corrupt, corrupt};
+    legacySnapshot = envelope["kind"] == "water_initial_concentrations";
+    if (envelope["kind"] != "recorded_water_concentrations" || envelope["schema_version"] != 1)
+        return {ConcentrationStatus::Corrupt, QStringLiteral("历史浓度导出包类型或版本不支持")};
+    digest = envelope.take("sha256").toString().toLatin1();
+    ConcentrationScan result;
+    result.snapshot = envelope["snapshot"].toObject();
+    result.error = VaporView::Session::validateSessionRuntimeSnapshot(result.snapshot);
+    if (!result.error.isEmpty()) return {ConcentrationStatus::Corrupt, result.error};
+    RowValidator validator{result.snapshot["runtime"].toObject()};
+    QCryptographicHash hash(QCryptographicHash::Sha256);
+    hash.addData(QByteArrayView("{"));
+    for (auto it = envelope.constBegin(); it != envelope.constEnd(); ++it) {
+        if (it != envelope.constBegin()) hash.addData(QByteArrayView(","));
+        hash.addData(QJsonValue(it.key()).toJson(QJsonValue::JsonFormat::Compact));
+        hash.addData(QByteArrayView(":"));
+        if (it.key() != "results") {
+            hash.addData(QJsonValue(it.value()).toJson(QJsonValue::JsonFormat::Compact));
+            continue;
+        }
+        hash.addData(QByteArrayView("["));
+        const bool complete = reader.readRows([&](const QJsonObject& row) {
+            if (!validator.validate(row, result.error)) return false;
+            if (result.records) hash.addData(QByteArrayView(","));
+            hash.addData(QJsonDocument(row).toJson(QJsonDocument::Compact));
+            if (!visitor(result.records, row)) {
+                result.status = ConcentrationStatus::Cancelled;
+                return false;
+            }
+            ++result.records;
+            return true;
+        });
+        if (!complete) {
+            if (result.status == ConcentrationStatus::Cancelled) return result;
+            return {ConcentrationStatus::Corrupt, result.error.isEmpty() ? corrupt : result.error};
+        }
+        hash.addData(QByteArrayView("]"));
+    }
+    hash.addData(QByteArrayView("}"));
+    if (hash.result().toHex() != digest) return {ConcentrationStatus::Corrupt, corrupt};
+    return result;
+}
+}
+
+ConcentrationScan exportSessionConcentrations(const QString& source, const QString& destination,
+    quint64 firstUs, quint64 lastUs)
+{
+    return writePackage(destination, [&](const ConcentrationVisitor& visitor) {
+        return visitSessionConcentrations(source, visitor, firstUs, lastUs);
+    });
+}
+
 RecordedConcentrations readRecordedConcentrations(const QString& filename, qsizetype previewLimit)
 {
     RecordedConcentrations r;
-    if (filename.endsWith(".jsonl", Qt::CaseInsensitive) || QFileInfo(filename).fileName() == "calibration_snapshot.json") {
-        const auto scan = visitSessionConcentrations(filename, [&](quint64, const QJsonObject& row) {
-            if (previewLimit < 0 || r.rows.size() < previewLimit) r.rows.append(row);
-            return true;
-        });
-        r.success = scan.status == ConcentrationStatus::Ok;
-        r.error = scan.error;
-        r.recordCount = scan.records;
-        r.snapshot = scan.snapshot;
-        if (previewLimit >= 0) r.sessionSource = filename;
-        return r;
+    const auto preview = [&](quint64, const QJsonObject& row) {
+        if (previewLimit < 0 || r.rows.size() < previewLimit) r.rows.append(row);
+        return true;
+    };
+    const bool session = filename.endsWith(".jsonl", Qt::CaseInsensitive) || QFileInfo(filename).fileName() == "calibration_snapshot.json";
+    const auto scan = session ? visitSessionConcentrations(filename, preview)
+                              : scanPackage(filename, preview, r.packageDigest, r.legacySnapshot);
+    r.success = scan.status == ConcentrationStatus::Ok;
+    r.error = scan.error;
+    if (!r.success) { r.rows = {}; return r; }
+    r.recordCount = scan.records;
+    r.snapshot = scan.snapshot;
+    if (previewLimit >= 0) {
+        if (session) r.sessionSource = filename;
+        else r.packageSource = filename;
     }
-    QFile file(filename);
-    if (!file.open(QIODevice::ReadOnly)) { r.error = file.errorString(); return r; }
-    auto document=QJsonDocument::fromJson(file.readAll()).object();const auto digest=document.take("sha256").toString();
-    if(document["kind"]!="recorded_water_concentrations" || document["schema_version"]!=1 || digest.toLatin1()!=VaporView::Session::runtimeCalibrationDigest(document) || !document["results"].isArray()){
-        r.error=QStringLiteral("历史浓度导出包摘要或 schema 无效");return r;}
-    r.snapshot=document["snapshot"].toObject();r.rows=document["results"].toArray();
-    r.recordCount = quint64(r.rows.size());
-    r.success=validateRows(r);return r;
+    return r;
 }
 bool attachRecordedConcentrationsToSamples(
     const QString& sessionDir, const std::vector<quint64>& sampleRecordTimestampsUs,
@@ -222,6 +284,18 @@ bool exportRecordedConcentrations(const QString& filename,const RecordedConcentr
 {
     if (!source.sessionSource.isEmpty()) {
         const auto result = exportSessionConcentrations(source.sessionSource, filename);
+        *error = result.error;
+        return result.status == ConcentrationStatus::Ok;
+    }
+    if (!source.packageSource.isEmpty()) {
+        const auto result = writePackage(filename, [&](const ConcentrationVisitor& visitor) {
+            QByteArray digest;
+            bool legacy = false;
+            const auto scan = scanPackage(source.packageSource, visitor, digest, legacy);
+            if (scan.status == ConcentrationStatus::Ok && digest != source.packageDigest)
+                return ConcentrationScan{ConcentrationStatus::Corrupt, QStringLiteral("导入后源文件已更改，请重新打开")};
+            return scan;
+        });
         *error = result.error;
         return result.status == ConcentrationStatus::Ok;
     }
