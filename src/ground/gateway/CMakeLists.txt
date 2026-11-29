@@ -3,17 +3,20 @@ add_library(vaporview_ground_gateway STATIC
     GatewayService.h
     GatewayListener.cpp
     GatewayListener.h
-    GatewayIdentity.cpp
     GatewayIdentity.h
     gateway_web.qrc
     OfflineQueue.cpp
     OfflineQueue.h
 )
 
-if(WIN32)
-    target_sources(vaporview_ground_gateway PRIVATE gateway_tls.qrc)
-    target_link_libraries(vaporview_ground_gateway PRIVATE crypt32)
-endif()
+find_package(Python3 REQUIRED COMPONENTS Interpreter)
+add_custom_target(VaporViewGatewayIdentity
+    COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/scripts/stage_gateway_tls.py"
+        "${CMAKE_SOURCE_DIR}/.gateway-tls" "${CMAKE_BINARY_DIR}/resources/gateway-tls"
+    COMMENT "Staging the offline gateway certificate and key"
+    VERBATIM
+)
+add_dependencies(vaporview_ground_gateway VaporViewGatewayIdentity)
 
 target_include_directories(vaporview_ground_gateway PUBLIC
     ${CMAKE_SOURCE_DIR}/include

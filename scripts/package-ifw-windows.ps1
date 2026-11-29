@@ -235,6 +235,16 @@ if (Test-Path -LiteralPath $globalBaseDemSource -PathType Leaf) {
     Copy-Item -LiteralPath $globalBaseDemSource -Destination $globalBaseDemDestination -Force
 }
 
+$gatewayDir = Join-Path $resourceDestination "gateway-tls"
+New-Item -ItemType Directory -Force -Path $gatewayDir | Out-Null
+foreach ($name in @("gateway.crt", "gateway.key")) {
+    Copy-Item -LiteralPath (Join-Path $buildDir "resources\gateway-tls\$name") -Destination $gatewayDir -Force
+}
+$leaf = [System.Security.Cryptography.X509Certificates.X509Certificate2]::new((Join-Path $gatewayDir "gateway.crt"))
+$trustScript = [IO.File]::ReadAllText((Join-Path $repoRoot "packaging\ifw\gateway-trust.ps1.in")).Replace(
+    "@GATEWAY_DER@", [Convert]::ToBase64String($leaf.RawData))
+$leaf.Dispose()
+
 $driversSource = Join-Path $repoRoot "packaging\ifw\drivers"
 Copy-DirectoryContents $driversSource (Join-Path $stageDir "drivers")
 New-Item -ItemType Directory -Force -Path (Join-Path $stageDir "data") | Out-Null
@@ -252,7 +262,13 @@ $packageRoot = Join-Path $packagesDir "com.vaporview.core"
 $packageMeta = Join-Path $packageRoot "meta"
 $packageData = Join-Path $packageRoot "data"
 New-Item -ItemType Directory -Force -Path $packageMeta, $packageData | Out-Null
-Copy-Item -LiteralPath (Join-Path $repoRoot "packaging\ifw\packages\com.vaporview.core\meta\installscript.qs") -Destination $packageMeta -Force
+$installScript = [IO.File]::ReadAllText((Join-Path $repoRoot "packaging\ifw\packages\com.vaporview.core\meta\installscript.qs"))
+foreach ($action in @("install", "remove")) {
+    $command = $trustScript.Replace("@GATEWAY_ACTION@", $action)
+    $installScript = $installScript.Replace("@GATEWAY_TRUST_${action}@",
+        [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($command)))
+}
+[IO.File]::WriteAllText((Join-Path $packageMeta "installscript.qs"), $installScript, $utf8NoBom)
 Copy-Item -LiteralPath (Join-Path $repoRoot "packaging\ifw\packages\com.vaporview.core\meta\shortcutselection.ui") -Destination $packageMeta -Force
 Copy-Item -LiteralPath (Join-Path $repoRoot "packaging\ifw\license-zh.txt") -Destination (Join-Path $packageMeta "license.txt") -Force
 Copy-Item -LiteralPath (Join-Path $repoRoot "LICENSE") -Destination (Join-Path $packageMeta "license_en.txt") -Force

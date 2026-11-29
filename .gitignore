@@ -122,3 +122,6 @@ MEETING*.md
 *.vvidx
 # User calibration files and drafts are instrument data, never source artifacts.
 /calibrations/
+# Generated once on the release workstation; the offline installer carries both PEM files.
+/.gateway-tls/
+/.gateway-tls-*/

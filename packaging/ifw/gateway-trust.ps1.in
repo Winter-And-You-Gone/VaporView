@@ -1,0 +1,23 @@
+# Rendered into the Windows installer metadata at package time.
+$ErrorActionPreference = 'Stop'
+$leaf = [System.Security.Cryptography.X509Certificates.X509Certificate2]::new(
+    [Convert]::FromBase64String('@GATEWAY_DER@'))
+$store = [System.Security.Cryptography.X509Certificates.X509Store]::new('TrustedPeople', 'LocalMachine')
+$label = 'VaporView offline gateway (installer)'
+try {
+    $store.Open('ReadWrite')
+    $matches = $store.Certificates.Find('FindByThumbprint', $leaf.Thumbprint, $false)
+    if ('@GATEWAY_ACTION@' -eq 'install') {
+        if ($matches.Count -eq 0) {
+            $leaf.FriendlyName = $label
+            $store.Add($leaf)
+        }
+    } else {
+        foreach ($entry in $matches) {
+            if ($entry.FriendlyName -eq $label) { $store.Remove($entry) }
+        }
+    }
+} finally {
+    $store.Close()
+    $leaf.Dispose()
+}

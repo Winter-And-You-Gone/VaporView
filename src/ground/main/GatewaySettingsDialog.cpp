@@ -8,6 +8,7 @@
 #include <QCheckBox>
 #include <QMessageBox>
 #include <QSaveFile>
+#include <QSslCertificate>
 #include <QDir>
 #include <QDialogButtonBox>
 #include <QFileDialog>
@@ -70,7 +71,8 @@ GatewaySettings loadGatewaySettings()
         persisted.value(QStringLiteral("max_cache_bytes"), config.maxCacheBytes).toLongLong(), 4096 * kMiB);
     config.retentionHours = qBound(1, persisted.value(QStringLiteral("retention_hours"), 24).toInt(), 720);
     auto& listener = config.listener;
-    listener.enabled = persisted.value(QStringLiteral("listener_enabled"), false).toBool();
+    listener.enabled = persisted.value(QStringLiteral("listener_enabled"),
+        QFileInfo::exists(QCoreApplication::applicationDirPath() + QStringLiteral("/.vaporview-install-root"))).toBool();
     listener.address = persisted.value(QStringLiteral("listener_address"), listener.address).toString();
     listener.port = quint16(qBound(1, persisted.value(QStringLiteral("listener_port"), listener.port).toInt(), 65535));
     listener.certificateFile = persisted.value(QStringLiteral("listener_certificate_file")).toString();
@@ -214,8 +216,8 @@ GatewaySettingsDialog::GatewaySettingsDialog(const GatewaySettings& value,
         listenerConfig.certificateFile, QStringLiteral("gatewayListenerCertificate"));
     listener_key_ = pemInput(english ? QStringLiteral("Private key") : QStringLiteral("私钥"),
         listenerConfig.privateKeyFile, QStringLiteral("gatewayListenerPrivateKey"));
-    listener_certificate_->setPlaceholderText(english ? tr("Leave both fields empty for a 10-year self-signed certificate")
-                                                      : QStringLiteral("两项留空，自动签发十年期证书"));
+    listener_certificate_->setPlaceholderText(english ? tr("Leave both fields empty to use the bundled certificate")
+                                                      : QStringLiteral("两项留空，使用随包十年期证书"));
     auto *publicCert = new QPushButton(english ? tr("Export public certificate…") : QStringLiteral("导出公钥证书…"), listener);
     listenerForm->addRow(publicCert);
     auto updatePublicCert = [this, publicCert] {

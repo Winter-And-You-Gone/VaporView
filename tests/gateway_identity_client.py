@@ -1,4 +1,4 @@
-"""Probe the generated leaf with normal certificate and hostname checks, without installing trust."""
+"""Probe the bundled leaf with normal certificate and hostname checks, without installing trust."""
 import base64
 import hashlib
 import http.client
@@ -13,7 +13,7 @@ certificate = ssl.PEM_cert_to_DER_cert(Path(sys.argv[1]).read_text("ascii"))
 port = int(sys.argv[2])
 trusted = ssl.create_default_context(cafile=sys.argv[1])
 
-for hostname, context in [("127.0.0.1", ssl.create_default_context()), ("wrong.invalid", trusted)]:
+for hostname, context in [("127.0.0.1", ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)), ("wrong.invalid", trusted)]:
     try:
         with socket.create_connection(("127.0.0.1", port), timeout=5) as raw:
             context.wrap_socket(raw, server_hostname=hostname).close()
@@ -21,6 +21,11 @@ for hostname, context in [("127.0.0.1", ssl.create_default_context()), ("wrong.i
         pass
     else:
         raise AssertionError(f"unexpected TLS trust for {hostname}")
+
+for hostname in ("192.168.1.5", "192.168.1.20", "vaporview-ground"):
+    with socket.create_connection(("127.0.0.1", port), timeout=5) as raw:
+        with trusted.wrap_socket(raw, server_hostname=hostname) as peer:
+            assert peer.getpeercert(binary_form=True) == certificate
 
 for hostname in ("127.0.0.1", "localhost"):
     conn = http.client.HTTPSConnection(hostname, port, context=trusted, timeout=5)
