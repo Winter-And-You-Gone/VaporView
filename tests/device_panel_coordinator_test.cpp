@@ -173,11 +173,11 @@ int main(int argc, char **argv)
     const auto baseTimestamp = std::chrono::steady_clock::now();
     VaporView::PtbData ptbData;
     ptbData.valid = true;
-    ptbData.pressure_hpa = 1001.25;
+    ptbData.pressure_hpa = 1001.25678;
     ptbData.timestamp = baseTimestamp;
     VaporView::Hc2aData hc2aData;
     hc2aData.valid = true;
-    hc2aData.temperature = 21.5;
+    hc2aData.temperature = 21.54321;
     hc2aData.humidity = 48.0;
     hc2aData.timestamp = baseTimestamp;
     VaporView::LidarData lidarData;
@@ -196,9 +196,9 @@ int main(int argc, char **argv)
         }
     }
 
-    require(hasLabelText(ptb, QStringLiteral("highlightedValue"), QStringLiteral("1001.25")),
+    require(hasLabelText(ptb, QStringLiteral("highlightedValue"), QStringLiteral("1001.25678 hPa")),
             "PTB data is presented through the coordinator");
-    require(hasLabelText(hc2a, QStringLiteral("highlightedValue"), QStringLiteral("21.5")),
+    require(hasLabelText(hc2a, QStringLiteral("highlightedValue"), QStringLiteral("21.54321 °C")),
             "HC2A data is presented through the coordinator");
     require(hasLabelText(lidar, QStringLiteral("highlightedValue"), QStringLiteral("120.75")),
             "Lidar data is presented through the coordinator");

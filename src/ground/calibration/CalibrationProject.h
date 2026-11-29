@@ -52,7 +52,7 @@ struct ConcentrationStage
     QMap<int, QVector<PeakRecord>> samples;
     QVector<ExclusionOperation> operations;
     bool isExcluded(const QString& recordId) const;
-    StageStatistics statistics(int wavelength) const;
+    StageStatistics statistics(int wavelength, quint64 fromHostTimeUs = 0) const;
     QJsonObject toJson() const;
     static ConcentrationStage create(double concentration, quint64 durationMs = 600000);
 };

@@ -3132,16 +3132,16 @@ static void directInternalEnvironmentRouting()
         &&homeAction(window,"BMP390")->property("state")=="connected"
         &&homeAction(window,"SHT45")->property("state")=="connected";}),"home internal sensor actions reflect independent remote device IDs");
     const auto environmentBefore=window.findChild<PtbPanel*>()->findChild<QLabel*>("highlightedValue")->text();
-    FpgaSensor::Reading reading;reading.source=0x43;reading.kind=FpgaSensor::SensorKind::Bmp390;reading.pressurePa=100000;reading.validity={true,true,true,true};
+    FpgaSensor::Reading reading;reading.source=0x43;reading.kind=FpgaSensor::SensorKind::Bmp390;reading.pressurePa=100012.345;reading.validity={true,true,true,true};
     send(MsgType::InternalEnvironment,FpgaRemote::encodeSensor(reading,1));
-    reading.source=0x44;reading.kind=FpgaSensor::SensorKind::Sht45;reading.pressurePa.reset();reading.temperatureC=30;reading.humidityPct=70;
+    reading.source=0x44;reading.kind=FpgaSensor::SensorKind::Sht45;reading.pressurePa.reset();reading.temperatureC=30.12345;reading.humidityPct=70.54321;
     send(MsgType::InternalEnvironment,FpgaRemote::encodeSensor(reading,2));
-    require(waitUntil([&]{return internalEnvironmentText(label).contains("1000.00")&&internalEnvironmentText(label).contains("30.00")&&internalEnvironmentText(label).contains("70.00");}),
+    require(waitUntil([&]{return internalEnvironmentText(label).contains("1000.12345")&&internalEnvironmentText(label).contains("30.12345")&&internalEnvironmentText(label).contains("70.54321");}),
         "direct Sky internal telemetry reaches the three home internal metrics");
     require(window.findChild<PtbPanel*>()->findChild<QLabel*>("highlightedValue")->text()==environmentBefore,
         "internal serial telemetry never overwrites the environmental PTB panel");
     status.devices[0].state=DeviceState::Disconnected;send(MsgType::TelemetryStatus,TelemetryCodec::serializeTelemetryStatus(status));
-    require(waitUntil([&]{return internalEnvironmentText(label).contains(QStringLiteral("—"))&&internalEnvironmentText(label).contains("30.00")
+    require(waitUntil([&]{return internalEnvironmentText(label).contains(QStringLiteral("—"))&&internalEnvironmentText(label).contains("30.12345")
         &&homeAction(window,"BMP390")->property("state")=="disconnected"
         &&homeAction(window,"SHT45")->property("state")=="connected";}),
         "individual BMP disconnect invalidates pressure while preserving SHT values");

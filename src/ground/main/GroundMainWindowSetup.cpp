@@ -5922,7 +5922,7 @@ void MainWindow::setupDataPanels()
     internalEnvironmentLayout->setContentsMargins(8, 2, 8, 2);
     internalEnvironmentLayout->setSpacing(4);
     const QStringList internalEnvironmentReservations{
-        QStringLiteral("-9999.99 hPa"), QStringLiteral("-999.99 °C"), QStringLiteral("-999.99 %RH")};
+        QStringLiteral("-9999.99999 hPa"), QStringLiteral("-999.99999 °C"), QStringLiteral("-999.99999 %RH")};
     for (int index = 0; index < 3; ++index)
     {
         auto *pill = new QFrame(state_->internal_environment_row_);

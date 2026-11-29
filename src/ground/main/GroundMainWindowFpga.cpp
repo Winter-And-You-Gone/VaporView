@@ -1,3 +1,4 @@
+#include "ground/widgets/EnvironmentValueFormat.h"
 #include "ground/calibration/CalibrationService.h"
 #include "ground/main/GroundMainWindowImplementation.h"
 #include "FpgaVirtualTcpTransport.h"
@@ -1744,7 +1745,7 @@ void MainWindow::refreshInternalEnvironment()
         if (!enabled(source) || age >= expiry || !reading.validity.structure
             || !reading.validity.crc || !reading.validity.deviceOnline || !reading.validity.measurement
             || !number || !std::isfinite(*number)) return QStringLiteral("—");
-        return QString::number(*number*scale, 'f', 2);
+        return VaporView::Ground::Widgets::environmentValueText(*number * scale, 2);
     };
     const auto pressure = value(0x43,&VaporView::FpgaSensor::Reading::pressurePa,0.01);
     const auto temperature = value(0x44,&VaporView::FpgaSensor::Reading::temperatureC,1);
