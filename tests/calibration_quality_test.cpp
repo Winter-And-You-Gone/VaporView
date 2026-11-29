@@ -49,9 +49,9 @@ QJsonObject memorySnapshot()
 #endif
     return result;
 }
-CalibrationProject syntheticProject(int stages, int rate, int wave=0)
+CalibrationProject syntheticProject(int stages, int rate, int wave=0, const QString& unit=QStringLiteral("ppmv"))
 {
-    auto project = CalibrationProject::create(QStringLiteral("软件模拟容量测试：完整元数据与审核记录"), "ppmv");
+    auto project = CalibrationProject::create(QStringLiteral("软件模拟容量测试：完整元数据与审核记录"), unit, 0.10);
     project.wavelengthNm=wave;
     project.origin = "software_test";
     project.deviceIdentity = {{"backend", "simulator"}, {"serial", "SOFTWARE_CAPACITY_TEST_ONLY"}, {"transport", "local_fpga"}};
@@ -665,7 +665,7 @@ void deploymentFixture(const QString& root,bool verify)
 {
     CalibrationFileStore store(root);const auto manifestPath=QDir(root).filePath("quality-user-data.json");QString error;
     if(!verify) {
-        auto project=syntheticProject(2,1);CalibrationFile first,second;
+        auto project=syntheticProject(2,1,0,QStringLiteral("ppmv·m"));CalibrationFile first,second;
         check(store.generate(project,QStringLiteral("中文用户定标一"),first,&error),qPrintable(error));
         check(store.copy(first.filename,QStringLiteral("中文用户定标二"),second,&error),qPrintable(error));
         auto policy=std::make_shared<CalibrationService>(root);policy->setDevice(true,project.deviceIdentity);policy->selectFile(first.filename);policy->synchronize();

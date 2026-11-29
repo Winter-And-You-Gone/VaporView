@@ -405,7 +405,7 @@ static QJsonObject calibrationSnapshot()
             {"parameter_id", "22222222-2222-4222-8222-222222222222"},
             {"a", 1.0}, {"b", 0.0}, {"r_min", 0.0}, {"r_max", 10.0},
             {"c_min", 0.0}, {"c_max", 10.0}, {"r_squared", 1.0}, {"rmse", 0.0},
-            {"sample_count", 2}, {"concentration_count", 2}, {"unit", "ppmv"}};
+            {"sample_count", 2}, {"concentration_count", 2}, {"unit", WaterCalibrationUnits::integratedColumn}};
     }
     QJsonObject runtime{{"schema_version", 1}, {"kind", "water_runtime_parameters"},
         {"file_id", fileId}, {"file_sha256", fileHash}, {"peak_algorithm", "pointwise_h2_over_h1_v1"},
@@ -444,6 +444,22 @@ static void airborneWaterPreviewTest()
     parameters["sha256"] = QString::fromLatin1(Session::runtimeCalibrationDigest(parameters));
     CommandMessage command;
     command.command_id = CommandId::SetWaterCalibration;
+    auto oldFile = file(816, 1, 'c');
+    auto column = oldFile["channels"].toObject()["816"].toObject();
+    column["unit"] = "ppmv";
+    oldFile["channels"] = QJsonObject{{"816", column}};
+    oldFile.remove("sha256");
+    oldFile["sha256"] = QString::fromLatin1(Session::runtimeCalibrationDigest(oldFile));
+    command.payload = QJsonDocument(oldFile).toJson(QJsonDocument::Compact);
+    require(runtime.executeCommand(command).ack.error_code == CommandErrorCode::InvalidPayload,
+            "Sky rejects a legacy column model for live preview");
+    auto legacySnapshot = calibrationSnapshot();
+    legacySnapshot["file_sha256"] = oldFile["file_sha256"];
+    legacySnapshot["runtime"] = oldFile;
+    require(Session::validateSessionRuntimeSnapshot(legacySnapshot).isEmpty(), "archived ppmv snapshots are readable");
+    QString legacyError;
+    require(!SkyRuntimeStorageFailureTestAccess::recorder(runtime).setCalibrationSnapshot(legacySnapshot, &legacyError),
+            "a legacy column model cannot start a new recording");
     command.payload = QJsonDocument(parameters).toJson(QJsonDocument::Compact);
     require(runtime.executeCommand(command).ack.error_code==CommandErrorCode::Ok, "Sky accepts paired preview parameters");
     auto* manager=runtime.findChild<SkyDeviceManager*>();

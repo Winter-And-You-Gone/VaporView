@@ -49,7 +49,7 @@ struct Rig
         for(quint64 elapsed=0;elapsed<duration;elapsed+=500){now+=500;pair(a,b);}
         check(service->view().project.stages[i].status=="complete","configured effective duration completes stage");
     }
-    CalibrationFile complete(const QString& unit=QStringLiteral("ppmv"), double pathM=100) {
+    CalibrationFile complete(const QString& unit=QStringLiteral("ppmv·m"), double pathM=100) {
         // Build a historical two-channel fixture from two independent acquisitions.
         auto acquire=[&](int wave){
             task(wave,unit,pathM);stage(100,2,4);stage(200,4,8);stage(300,6,12);
