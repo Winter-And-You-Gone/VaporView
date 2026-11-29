@@ -19,6 +19,9 @@ struct RecordedConcentrations
     quint64 recordCount = 0;
     // A bounded Session preview is exported by rescanning its source.
     QString sessionSource;
+    QString packageSource;
+    QByteArray packageDigest;
+    bool legacySnapshot = false;
 };
 // Reads only the parameters embedded in the historical Session/export. Never
 // consults the current selection or the source .vcal file.
