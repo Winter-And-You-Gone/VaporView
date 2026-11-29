@@ -18,8 +18,6 @@
 #include <QAbstractSocket>
 #include <QApplication>
 #include <QByteArray>
-#include <QCheckBox>
-#include <QDoubleSpinBox>
 #include <QComboBox>
 #include <QDialog>
 #include <QDialogButtonBox>
@@ -3373,23 +3371,6 @@ void TcpWavePanel::addCalibrationControls(CalibrationControls &controls, QHBoxLa
     });
     row->addWidget(controls.label, 0, Qt::AlignVCenter);
     row->addWidget(combo, 0, Qt::AlignVCenter);
-    controls.integratedColumn = new QCheckBox(row->parentWidget());
-    controls.integratedColumn->setObjectName(QStringLiteral("legacyIntegratedColumn"));
-    row->addWidget(controls.integratedColumn, 0, Qt::AlignVCenter);
-    controls.cellPath = new QDoubleSpinBox(row->parentWidget());
-    controls.cellPath->setObjectName("legacyDisplayCellPathM");
-    controls.cellPath->setDecimals(4);controls.cellPath->setRange(0.0001,1e9);controls.cellPath->setSuffix(" m");
-    row->addWidget(controls.cellPath);
-    connect(controls.cellPath,&QDoubleSpinBox::valueChanged,this,[this](double path){
-        legacy_cell_path_m_ = path;
-        syncCalibrationControls();
-        refreshWaterPlots(1);
-    });
-    connect(controls.integratedColumn, &QCheckBox::toggled, this, [this](bool checked) {
-        show_integrated_column_ = checked;
-        syncCalibrationControls();
-        refreshWaterPlots(1);
-    });
     if (waveformPage) {
         auto *button = controls.detailedSettings = new QPushButton(row->parentWidget());
         button->setObjectName(QStringLiteral("wavePageDetailedSettingsButton"));
@@ -3523,18 +3504,6 @@ void TcpWavePanel::syncCalibrationControls()
     const auto update = [&](const CalibrationControls &controls) {
         auto *combo = controls.combo;
         if (!combo) return;
-        auto *integral = controls.integratedColumn;
-        const QSignalBlocker integralBlocker(integral);
-        integral->setText(is_english_ ? QStringLiteral("CH1 · 816 nm remote → ppmv·m") : QStringLiteral("CH1 · 816 nm 遥测 → ppmv·m"));
-        integral->setToolTip(is_english_
-            ? QStringLiteral("Convert gas concentration using the effective calibration path entered here to path-integrated concentration. Requires ppmv or mol/mol.")
-            : QStringLiteral("适用于以标气浓度（ppmv 或 mol/mol）定标的旧文件。请填写该文件的实际气室有效光程。"));
-        integral->setVisible(water_unit_ != VaporView::WaterCalibrationUnits::integratedColumn);
-        integral->setEnabled(!water_calibration_key_.isEmpty() && (water_unit_ == "ppmv" || water_unit_ == "mol/mol"));
-        integral->setChecked(show_integrated_column_);
-        const QSignalBlocker pathBlocker(controls.cellPath);
-        controls.cellPath->setValue(legacy_cell_path_m_);
-        controls.cellPath->setVisible(show_integrated_column_);
         controls.label->setText(fileText);
         controls.label->setToolTip(tooltip);
         combo->setAccessibleName(fileText);
@@ -3573,9 +3542,7 @@ void TcpWavePanel::setWaterCalibration(const QString &key, const QString &name, 
         return;
     }
     const bool changed = water_calibration_key_ != key || water_calibration_name_ != name;
-    if (changed || water_unit_ != unit) show_integrated_column_ = false;
     if (changed) {
-        legacy_cell_path_m_ = VaporView::WaterCalibrationUnits::defaultCellPathM;
         if (!water_calibration_key_.isEmpty()) water_profile_->clearAll();
         last_water_id_ = {};
         excluded_profile_id_ = {};
@@ -3627,10 +3594,7 @@ void TcpWavePanel::refreshWaterPlots(int changedChannel)
     if (changedChannel < 0) syncCalibrationControls();
     for (int channel = 0; channel < 2; ++channel) {
         if (changedChannel >= 0 && changedChannel != channel) continue;
-        const bool integrated = channel == 1 && show_integrated_column_;
-        const double scale = integrated ? legacy_cell_path_m_ * (water_unit_ == "mol/mol" ? 1e6 : 1.0) : 1.0;
-        const QString displayUnit = integrated ? VaporView::WaterCalibrationUnits::integratedColumn
-            : (channel == 0 && !in_situ_unit_.isEmpty() ? in_situ_unit_ : water_unit_);
+        const QString displayUnit = channel == 0 && !in_situ_unit_.isEmpty() ? in_situ_unit_ : water_unit_;
         const QString unit = displayUnit.isEmpty() ? QString() : QStringLiteral(" (%1)").arg(displayUnit);
         const QString name = channel == 0
             ? (is_english_ ? QStringLiteral("In-situ Water Vapor Concentration") : QStringLiteral("原位水汽浓度"))
@@ -3644,14 +3608,6 @@ void TcpWavePanel::refreshWaterPlots(int changedChannel)
         auto points = unbinned ? water_profile_->rawPoints(channel) : QVector<WaterProfileAccumulator::RawPoint>{};
         const auto totalSamples = water_profile_->rawSampleCount(channel);
         auto layers = water_profile_->layers(channel, profile_resolution_m_[channel]);
-        if (integrated) {
-            if (latest) latest->concentration *= scale;
-            for (auto &point : points) point.concentration *= scale;
-            for (auto &layer : layers) {
-                layer.meanConcentration *= scale;
-                layer.stdDev *= scale;
-            }
-        }
         const auto missing = QStringLiteral("—");
         const auto count = unbinned ? points.size() : layers.size();
         const QString summary = (unbinned
@@ -3668,7 +3624,7 @@ void TcpWavePanel::refreshWaterPlots(int changedChannel)
             reading = is_english_ ? selectText : QStringLiteral("未选择定标文件");
         } else {
             if (valid) {
-                reading = QStringLiteral("%1 %2 · %3").arg(formatWaterConcentration(valid->value * scale), displayUnit,
+                reading = QStringLiteral("%1 %2 · %3").arg(formatWaterConcentration(valid->value), displayUnit,
                     QDateTime::fromMSecsSinceEpoch(valid->timeMs).toString(QStringLiteral("HH:mm:ss")));
             }
             if (!series.isEmpty() && !std::isfinite(series.last().value)) {
@@ -3679,7 +3635,7 @@ void TcpWavePanel::refreshWaterPlots(int changedChannel)
         QVector<float> values;
         QVector<qint64> times;
         for (const auto &sample : series) {
-            values.append(float(sample.value * scale));
+            values.append(float(sample.value));
             times.append(sample.timeMs);
         }
         const auto update = [&](WaterCards &cards) {

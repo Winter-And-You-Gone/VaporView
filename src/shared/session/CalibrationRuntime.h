@@ -13,7 +13,7 @@ namespace VaporView::Session
 inline double evaluateWaterLinear(double a,double b,double peak) {return std::fma(a,peak,b);}
 inline QByteArray runtimeCalibrationDigest(const QJsonObject& j)
 {return QCryptographicHash::hash(QJsonDocument(j).toJson(QJsonDocument::Compact),QCryptographicHash::Sha256).toHex();}
-inline QString validateRuntimeCalibration(const QJsonObject& document)
+inline QString validateRuntimeCalibration(const QJsonObject& document, bool requireIntegratedUnit = false)
 {
     auto j=document;const auto sha=j.take("sha256").toString();
     if(j["schema_version"]!=1 || j["kind"]!="water_runtime_parameters" || sha.toLatin1()!=runtimeCalibrationDigest(j) ||
@@ -36,7 +36,7 @@ inline QString validateRuntimeCalibration(const QJsonObject& document)
         const auto other = j["companion"].toObject();
         if (!selected || other.contains("companion") || other["wavelength_nm"].toInt() != (selected == 816 ? 1368 : 816))
             return QStringLiteral("双文件的定标光路不匹配");
-        const auto error = validateRuntimeCalibration(other);
+        const auto error = validateRuntimeCalibration(other, requireIntegratedUnit);
         if (!error.isEmpty()) return error;
     }
     if(j["channels"].toObject().size()!=(selected ? 1 : 2)) return QStringLiteral("定标通道数与波长不符");
@@ -56,14 +56,16 @@ inline QString validateRuntimeCalibration(const QJsonObject& document)
         if(p["r_min"].toDouble()>=p["r_max"].toDouble() || p["c_min"].toDouble()<0 || p["c_min"].toDouble()>=p["c_max"].toDouble())
             return QStringLiteral("定标适用范围无效");
         const auto u=p["unit"].toString();
+        if (requireIntegratedUnit && u != WaterCalibrationUnits::integratedColumn)
+            return QStringLiteral("在线测量要求定标单位为 ppmv·m");
         if ((u!="ppmv" && u!="mol/mol" && u!="mg/m3" && u!=WaterCalibrationUnits::integratedColumn) ||
             (u != columnUnit && !(w == 1368 && columnUnit == WaterCalibrationUnits::integratedColumn && u == "ppmv"))) return QStringLiteral("浓度单位与波长不兼容");
     }
     return {};
 }
-inline QString validateSessionRuntimeSnapshot(const QJsonObject& snapshot)
+inline QString validateSessionRuntimeSnapshot(const QJsonObject& snapshot, bool requireIntegratedUnit = false)
 {
-    const auto runtime=snapshot["runtime"].toObject();const auto error=validateRuntimeCalibration(runtime);
+    const auto runtime=snapshot["runtime"].toObject();const auto error=validateRuntimeCalibration(runtime, requireIntegratedUnit);
     if(!error.isEmpty())return error;
     if(snapshot["kind"]!="vaporview_session_calibration" || snapshot["schema_version"]!=1 ||
         snapshot["file_id"]!=runtime["file_id"] || snapshot["file_sha256"]!=runtime["file_sha256"])

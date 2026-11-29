@@ -276,7 +276,7 @@ bool SkySessionRecorder::setCalibrationSnapshot(const QJsonObject& snapshot,QStr
         if(snapshot==calibration_snapshot_)return true;
         if(error)*error=QStringLiteral("Session 已锁定定标参数，暂停期间也不能切换");return false;
     }
-    const auto e=Session::validateSessionRuntimeSnapshot(snapshot);
+    const auto e=Session::validateSessionRuntimeSnapshot(snapshot, true);
     if(!e.isEmpty()){if(error)*error=e;return false;}
     calibration_snapshot_=snapshot;return true;
 }
@@ -294,7 +294,7 @@ void SkySessionRecorder::restoreCalibrationLock(const QString& baseDirectory)
         const auto j=QJsonDocument::fromJson(file.readAll()).object();
         session_directory_=j["session_directory"].toString();session_metadata_filename_=j["metadata_file"].toString();
         const auto snapshot=j["snapshot"].toObject();
-        if(Session::validateSessionRuntimeSnapshot(snapshot).isEmpty())calibration_snapshot_=snapshot;
+        if(Session::validateSessionRuntimeSnapshot(snapshot, true).isEmpty())calibration_snapshot_=snapshot;
     }
 }
 
