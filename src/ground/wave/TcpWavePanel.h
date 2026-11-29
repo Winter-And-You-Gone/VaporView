@@ -62,7 +62,7 @@ public:
     bool isFpgaMode() const { return fpga_mode_; }
     void setFpgaAcquisitionState(bool available, bool busy, bool acquiring, bool rawEnabled);
     void setFpgaWaveform(quint16 source, const QVector<QVector<double>> &samples,
-                         const QStringList &components, const QString &detail, quint32 totalPoints, bool preview = false);
+                         const QStringList &components, const QString &detail, quint32 totalPoints, bool preview = false, quint64 sampleStride = 1);
     void setFpgaSecondHarmonicPeak(quint16 source, quint32 cycleId, quint64 timestamp, double peak, bool preview);
     void setWaterCalibrationFiles(const QStringList &files, const QString &selectedPath = {});
     void setWaterCalibration(const QString &key, const QString &name, const QString &unit, bool locked, const QString &detail, const QString &inSituUnit = {});
@@ -353,6 +353,7 @@ private:
         QStringList components;
         QString detail;
         quint32 totalPoints = 0;
+        quint64 sampleStride = 1;
         bool preview = false;
     };
     struct FpgaPeakTrend {

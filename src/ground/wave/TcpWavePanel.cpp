@@ -1261,10 +1261,11 @@ public:
         update();
     }
 
-    void setSampleAxis(bool enabled, quint32 totalPoints = 0)
+    void setSampleAxis(bool enabled, quint32 totalPoints = 0, bool keepDisplaySamples = false)
     {
         sample_axis_ = enabled;
         total_points_ = totalPoints;
+        keep_display_samples_ = keepDisplaySamples;
         updateXAxisLabelProperty();
         update();
     }
@@ -1334,7 +1335,7 @@ protected:
 
         const int columns = std::max(2, static_cast<int>(std::floor(plotRect.width())));
         QPolygonF polyline;
-        const int vertexCount = std::min<int>(columns, samples_.size());
+        const int vertexCount = keep_display_samples_ ? int(samples_.size()) : std::min<int>(columns, samples_.size());
         polyline.reserve(vertexCount);
         const int sampleCount = samples_.size();
         const auto drawSegment = [&] {
@@ -1401,6 +1402,7 @@ private:
     int sample_axis_max_intervals_ = 4;
     bool sample_axis_ = false;
     quint32 total_points_ = 0;
+    bool keep_display_samples_ = false;
     QString empty_text_ = QStringLiteral("No data");
 };
 
@@ -1419,8 +1421,9 @@ public:
         Polyline
     };
 
-    explicit PeakTrendPlotWidget(QWidget *parent = nullptr)
+    explicit PeakTrendPlotWidget(QWidget *parent = nullptr, bool rollingTimeWindow = true)
         : QWidget(parent)
+        , rolling_time_window_(rollingTimeWindow)
         , plot_mode_(PlotMode::Scatter)
         , view_start_index_(0)
         , view_count_(0)
@@ -1532,6 +1535,7 @@ protected:
 
         if (peak_values_.isEmpty())
         {
+            setProperty("visiblePeakCount", 0);
             setProperty("drawnYTickCount", 0);
             drawGrid();
             drawTimeAxis(painter, plotRect, timeAxis, fm, theme.text);
@@ -1542,22 +1546,25 @@ protected:
 
         const int startIndex = visibleStartIndex();
         const int count = visibleCount();
-        QVector<int> finiteIndices;
-        finiteIndices.reserve(count);
+        const auto visibleValue = [&](int index) {
+            const auto time = peak_wall_msecs_.at(index);
+            if (rolling_time_window_ && (time < timeAxis.min_wall_msecs || time > timeAxis.max_wall_msecs))
+                return std::numeric_limits<float>::quiet_NaN();
+            return peak_values_.at(index);
+        };
+        int finiteCount = 0;
         float minValue = std::numeric_limits<float>::max();
         float maxValue = std::numeric_limits<float>::lowest();
         for (int i = 0; i < count; ++i)
         {
-            const float value = peak_values_.at(startIndex + i);
-            if (!std::isfinite(value))
-            {
-                continue;
-            }
-            finiteIndices.push_back(i);
+            const float value = visibleValue(startIndex + i);
+            if (!std::isfinite(value)) continue;
+            ++finiteCount;
             minValue = std::min(minValue, value);
             maxValue = std::max(maxValue, value);
         }
-        if (finiteIndices.isEmpty())
+        setProperty("visiblePeakCount", finiteCount);
+        if (finiteCount == 0)
         {
             setProperty("drawnYTickCount", 0);
             drawGrid();
@@ -1580,15 +1587,11 @@ protected:
         {
             painter.setPen(QPen(seriesColor, 1.5));
             QPolygonF segment;
-            const int sampledCount = std::max(2, std::min(count, static_cast<int>(std::ceil(plotRect.width())) + 1));
-            segment.reserve(sampledCount);
-            for (int sample = 0; sample < sampledCount; ++sample)
+            // Keep historical vertices stable as new peaks extend the time axis.
+            segment.reserve(finiteCount);
+            for (int i = 0; i < count; ++i)
             {
-                const int i = std::clamp(
-                    static_cast<int>(std::llround(static_cast<double>(sample) * (count - 1) / (sampledCount - 1))),
-                    0,
-                    count - 1);
-                const float value = peak_values_.at(startIndex + i);
+                const float value = visibleValue(startIndex + i);
                 if (!std::isfinite(value))
                 {
                     if (segment.size() >= 2)
@@ -1616,7 +1619,7 @@ protected:
             painter.setBrush(seriesColor);
             for (int i = 0; i < count; ++i)
             {
-                const float value = peak_values_.at(startIndex + i);
+                const float value = visibleValue(startIndex + i);
                 if (!std::isfinite(value))
                 {
                     continue;
@@ -1713,7 +1716,7 @@ private:
             minWallMsecs = minWallMsecs <= 0 ? wallMsecs : std::min(minWallMsecs, wallMsecs);
             maxWallMsecs = std::max(maxWallMsecs, wallMsecs);
         }
-        return makeTimeAxisState(minWallMsecs, maxWallMsecs, plotWidth, metrics);
+        return makeTimeAxisState(rolling_time_window_ ? 0 : minWallMsecs, maxWallMsecs, plotWidth, metrics);
     }
 
     double timeRatio(int index,
@@ -1748,6 +1751,7 @@ private:
 
     QVector<float> peak_values_;
     QVector<qint64> peak_wall_msecs_;
+    const bool rolling_time_window_;
     PlotMode plot_mode_;
     int view_start_index_;
     int view_count_;
@@ -2726,10 +2730,10 @@ void TcpWavePanel::setFpgaAcquisitionState(bool available, bool busy, bool acqui
 }
 
 void TcpWavePanel::setFpgaWaveform(quint16 source, const QVector<QVector<double>> &samples,
-                                  const QStringList &components, const QString &detail, quint32 totalPoints, bool preview)
+                                  const QStringList &components, const QString &detail, quint32 totalPoints, bool preview, quint64 sampleStride)
 {
     if (source != 0x20 && source != 0x21 && source != 0x30 && source != 0x31) return;
-    fpga_waves_[source] = {samples, components, detail, totalPoints, preview};
+    fpga_waves_[source] = {samples, components, detail, totalPoints, sampleStride, preview};
     if (fpga_mode_) refreshFpgaWaveform(source & 1);
 }
 
@@ -2829,7 +2833,10 @@ void TcpWavePanel::refreshFpgaChannel(int channel)
         for (int row = 0; row < 4; ++row) {
             const auto &wave = row == 0 ? raw : dlia;
             present(lane.info[row], wave, traces[row]->isEmpty());
-            lane.waves[row]->setSampleAxis(true, wave.totalPoints);
+            const bool rawAdc = row == 0;
+            const quint32 axisPoints = rawAdc && !adc.isEmpty()
+                ? 1 + (adc.size() - 1) * raw.sampleStride : wave.totalPoints;
+            lane.waves[row]->setSampleAxis(true, axisPoints, rawAdc);
             lane.waves[row]->setSamples(*traces[row]);
         }
         lane.trend->setPeakValues(trend.values, trend.wallMsecs);
@@ -3437,7 +3444,7 @@ void TcpWavePanel::createWaterPlots(WaterCards &cards, QWidget *parent, int chan
     cards.concentrationReading->setIndent(listCell ? 0 : 6);
     concentrationHeader->addWidget(cards.concentrationReading);
     cards.concentration->setProperty("waterPlotCard", "concentration");
-    cards.series = new PeakTrendPlotWidget(cards.concentration);
+    cards.series = new PeakTrendPlotWidget(cards.concentration, false);
     cards.series->setObjectName(channel ? QStringLiteral("waterConcentrationPlot1") : QStringLiteral("waterConcentrationPlot"));
     if (listCell) cards.series->setProperty("styleSheetManagedHeight", true);
     else cards.series->setMinimumHeight(kWavePlotMinimumHeight);
