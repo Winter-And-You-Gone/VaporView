@@ -72,6 +72,11 @@ inline bool calculateWaterInitial(double a,double b,double rMin,double rMax,doub
     if(!std::isfinite(initial) || initial<0) {status=QStringLiteral("初始浓度非有限或小于零");return false;}
     status=QStringLiteral("有效初始浓度；未进行温压补偿");return true;
 }
+inline QString concentrationRecordId(const QString& session, quint32 channel, quint64 sequence)
+{
+    const auto key = session + '|' + QString::number(channel) + '|' + QString::number(sequence);
+    return QString::fromLatin1(QCryptographicHash::hash(key.toUtf8(), QCryptographicHash::Sha256).toHex());
+}
 inline QJsonObject calculateRuntimeConcentration(const QJsonObject& runtime,const QString& session,
     quint64 host,quint64 sequence,const HarmonicLayout& l,const FpgaWave::NormalizedFeature& f)
 {
@@ -81,8 +86,7 @@ inline QJsonObject calculateRuntimeConcentration(const QJsonObject& runtime,cons
     if(p.isEmpty()){valid=false;status=QStringLiteral("该波长未定标");}
     else if(valid)valid=calculateWaterInitial(p["a"].toDouble(),p["b"].toDouble(),p["r_min"].toDouble(),p["r_max"].toDouble(),f.peak,initial,status);
     else status=QStringLiteral("周期质量不合格（flags=%1）").arg(f.quality);
-    const auto id=QString::fromLatin1(QCryptographicHash::hash((session+'|'+QString::number(l.channel)+'|'+QString::number(sequence)).toUtf8(),QCryptographicHash::Sha256).toHex());
-    QJsonObject result{{"session_id",session},{"record_id",id},{"wavelength_nm",w},{"fpga_channel",l.channel},
+    QJsonObject result{{"session_id",session},{"record_id",concentrationRecordId(session,l.channel,sequence)},{"wavelength_nm",w},{"fpga_channel",l.channel},
         {"host_time_us",QString::number(host)},{"fpga_tick",QString::number(l.fpgaTick)},
         {"cycle_id",double(l.cycle)},{"segment_id",QString::number(l.segment)},{"waveform_sequence",QString::number(sequence)},
         {"peak",std::isfinite(f.peak)?QJsonValue(f.peak):QJsonValue(QJsonValue::Null)},
