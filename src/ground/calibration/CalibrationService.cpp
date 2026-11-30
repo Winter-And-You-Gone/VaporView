@@ -541,7 +541,7 @@ void CalibrationService::process(const PendingPeak& p)
     const bool valid=r.feature.invalidReason().isEmpty();
     if(valid)++validCount_;else ++invalidCount_;
     state_.recentPeaks[w]=r.feature.peak;
-    auto previous=latestValid_.value(w);
+    const bool previousCycleValid=latestValid_.contains(w);
     if(valid)latestValid_[w]=p.time;else latestValid_.remove(w);
     const auto& file = state_.fileFor(w);
     if(file.valid && file.project.fits.contains(w)) {
@@ -575,7 +575,7 @@ void CalibrationService::process(const PendingPeak& p)
         QString error;
         if(remoteEvidence_) {
             if(r.rawWave["run"]==runId_){
-                if(!remoteReady_ && state_.acquiring){cursor_=p.time;previous=p.time;}
+                if(!remoteReady_ && state_.acquiring)cursor_=p.time;
                 reference=r.rawWave;remoteReady_=true;
             }
             else if(!remoteReady_)return; // In-flight cycles before SkyCore opened this run.
@@ -593,7 +593,7 @@ void CalibrationService::process(const PendingPeak& p)
     const bool admittedBeforePause=sameStage &&
         (state_.project.stages[state_.activeStage].status=="paused" || state_.project.stages[state_.activeStage].status=="incomplete");
     if(!sameStage || (!state_.acquiring && !admittedBeforePause)){if(!p.stageId.isEmpty())++abandonedCount_;return;}
-    if(state_.acquiring && previous && p.time-previous>StreamGapMs)
+    if(state_.acquiring && p.time-cursor_>StreamGapMs)
         pause(QStringLiteral("实时数据流中断，有效计时已暂停，请重新确认稳定"));
     auto& s=state_.project.stages[state_.activeStage];auto stored=r;stored.taskId=state_.project.id;stored.stageId=s.id;
     if(reference.isEmpty()){++abandonedCount_;return;}
@@ -620,11 +620,11 @@ void CalibrationService::process(const PendingPeak& p)
     draftBudgetBytes_+=recordBytes;
     s.samples[w].append(stored);recordedIds_.insert(r.feature.id);++recordedCount_;dirty_=true;
     if(!state_.acquiring)return; // Preserve admitted raw peaks without crediting a paused interval.
-    if(!valid){pause(QStringLiteral("收到质量无效周期，原始记录已保留；请检查链路并重新确认稳定"));return;}
-    const auto end=p.time;
-    if(end>cursor_) {
-        s.effectiveMs+=std::min(end-cursor_,s.configuredMs-s.effectiveMs);cursor_=end;
-    }
+    // A bad cycle breaks the credited interval but leaves the last good time for the watchdog.
+    if(!valid)return;
+    if(previousCycleValid && p.time>cursor_)
+        s.effectiveMs+=std::min(p.time-cursor_,s.configuredMs-s.effectiveMs);
+    cursor_=p.time;
     if(s.effectiveMs==s.configuredMs) {
         s.wallMs+=p.time-wallCursor_;s.status="complete";s.completedUtc=calibrationUtcNow();state_.acquiring=false;wallCursor_=p.time;
         endEvidence("complete");
@@ -652,8 +652,8 @@ void CalibrationService::tick()
     if(state_.acquiring) {
         auto& s=state_.project.stages[state_.activeStage];
         if(now!=wallCursor_){s.wallMs+=now-wallCursor_;wallCursor_=now;dirty_=true;}
-        if((!remoteEvidence_ || remoteReady_) && (!state_.connected || now-latestValid_.value(state_.project.wavelengthNm)>StreamGapMs))
-            pause(QStringLiteral("设备或所选通道数据流异常，采集计时已暂停"));
+        if((!remoteEvidence_ || remoteReady_) && (!state_.connected || now-cursor_>StreamGapMs))
+            pause(QStringLiteral("所选通道超过 2 秒未收到有效周期，采集已暂停；信号恢复后请重新确认稳定并继续"));
     }
     if(dirty_ && now-lastSaveAttempt_>=1000) {persist(true);emit changed();}
     if(now-lastNotify_>=500){lastNotify_=now;emit changed();}
