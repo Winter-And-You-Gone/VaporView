@@ -204,15 +204,24 @@ double CalibrationProject::referenceConcentration(int wavelength, const Concentr
     return outputUnit(wavelength) == WaterCalibrationUnits::integratedColumn
         ? stage.concentration * cellPathM : stage.concentration;
 }
-QMap<int,QString> CalibrationProject::fit()
+QMap<int,QString> CalibrationProject::fit(const QSet<QString>& stagesToFit, const std::function<void(int, int)>& progress)
 {
     fileGenerated = false;
     QMap<int,QString> errors;
+    int done = 0;
+    const int total = wavelengths().size() * stages.size();
     for(int w:wavelengths()) {
         QVector<QPair<double,double>> points; StageFit f;
-        for(const auto& s:stages) if(s.status=="complete") {
+        for(const auto& s:stages) {
+            if (progress) progress(done++, total);
+            if (s.status != "complete" || (!stagesToFit.isEmpty() && !stagesToFit.contains(s.id))) continue;
             const auto stats=s.statistics(w); if(!stats.used) continue;
             points.append({stats.mean,referenceConcentration(w,s)}); f.stageIds.append(s.id); f.deviations.append(stats.standardDeviation);
+        }
+        if (!stagesToFit.isEmpty() && f.stageIds.size() != stagesToFit.size()) {
+            fits.remove(w);
+            errors[w] = QStringLiteral("所选阶段必须已完成且含有该波长的有效数据");
+            continue;
         }
         auto result=fitLinearPoints(points);
         if(!result.success) { fits.remove(w); errors[w]=result.error; continue; }
@@ -221,6 +230,7 @@ QMap<int,QString> CalibrationProject::fit()
         if(result.fit.concentrationCount<3) f.warning=QStringLiteral("仅两个浓度水平，无法充分评估残差；建议至少三个浓度水平");
         fits[w]=f;
     }
+    if (progress) progress(total, total);
     return errors;
 }
 Fit CalibrationProject::calculationFit(int w) const
@@ -250,8 +260,8 @@ QString CalibrationProject::validate(bool requireFits) const
         for(int w:{816,1368}) for(const auto& r:s.samples.value(w)) {
             if(wavelengthNm && w!=wavelengthNm) return QStringLiteral("阶段含有其他波长的样本");
             const auto err=r.feature.sourceError(); if(!err.isEmpty()) return err;
-            if(QUuid(r.taskId).isNull() || r.stageId!=s.id || r.feature.channel!=channelForWavelength(w) || recordIds.contains(r.feature.id) || r.deviceIdentity!=deviceIdentity)
-                return QStringLiteral("样本通道、设备身份不匹配或周期重复");
+            if(QUuid(r.taskId).isNull() || r.stageId!=s.id || r.feature.channel!=channelForWavelength(w) || recordIds.contains(r.feature.id))
+                return QStringLiteral("样本通道、阶段标识错误或周期重复");
             recordIds.insert(r.feature.id); local.insert(r.feature.id);
         }
         int previous=0;
@@ -337,8 +347,7 @@ CalibrationProject CalibrationProject::fromJson(QJsonObject j,QString *error,con
             s.samples[w].reserve(a.toArray().size());
             for(const auto& row:a.toArray()) {
                 auto r=PeakRecord::fromJson(row.toObject(),error);if(!error->isEmpty()) return p;
-                if(r.deviceIdentity!=p.deviceIdentity) { *error=QStringLiteral("样本设备身份不匹配");return p; }
-                r.deviceIdentity=p.deviceIdentity;
+                if (r.deviceIdentity == p.deviceIdentity) r.deviceIdentity = p.deviceIdentity;
                 s.samples[w].append(r);
             }
         }
@@ -360,11 +369,17 @@ CalibrationProject CalibrationProject::fromJson(QJsonObject j,QString *error,con
     if(p.origin=="legacy_import") {
         if(p.legacyFits.size()!=2 || !p.stages.isEmpty()) { *error=QStringLiteral("旧版导入必须保留两路原始 Fit，不得伪造采集阶段");return p; }
         expected=importLegacy(p.legacyFits[0],p.legacyFits[1],error);if(!error->isEmpty()) return p;
-    } else expected.fit();
-    if(observer)observer("refit");
+    }
+    QSet<QString> previousStages;
     const auto fits=j["fits"].toObject();
     for(auto i=fits.begin();i!=fits.end();++i) {
         bool ok=false;const int w=i.key().toInt(&ok);const auto saved=i.value().toObject();const auto param=saved["parameters"].toObject();
+        if (p.origin != "legacy_import") {
+            QSet<QString> ids;
+            for (const auto& id : saved["stage_ids"].toArray()) ids.insert(id.toString());
+            if (ids.isEmpty()) { *error = QStringLiteral("拟合缺少阶段来源"); return p; }
+            if (ids != previousStages) { expected.fit(ids); previousStages = ids; }
+        }
         if(!ok || !expected.fits.contains(w)) { *error=QStringLiteral("拟合波长或输入数据无效");return p; }
         auto f=expected.fits[w];
         const auto expectedParams=parametersJson(f.parameters);
@@ -378,6 +393,7 @@ CalibrationProject CalibrationProject::fromJson(QJsonObject j,QString *error,con
         }
         p.fits[w]=f;
     }
+    if(observer)observer("refit");
     *error=p.validate(); return p;
 }
 CalibrationProject CalibrationProject::importLegacy(const Fit& a,const Fit& b,QString *error)

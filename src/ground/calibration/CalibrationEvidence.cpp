@@ -94,7 +94,7 @@ void CalibrationService::beginGasSwitch(int index, const QString& gas)
     submit([this, index, gas] {
         if (!editable())
             return;
-        const auto error = preflight(false);
+        const auto error = preflight();
         if (!error.isEmpty()) {
             message(error, true);
             return;

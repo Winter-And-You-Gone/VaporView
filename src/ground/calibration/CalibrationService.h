@@ -42,7 +42,7 @@ struct CalibrationView
     QMap<int, qint64> liveAgeMs;
     Environment compensationEnvironment;
     QMap<int, double> recentPeaks;
-    QString message, identityWarning, recoveredSession;
+    QString message, recoveredSession;
     QJsonObject inspectedDocument;
     quint64 inspection = 0;
     bool connected = false, acquiring = false, locked = false, error = false;
@@ -77,11 +77,11 @@ public:
     void beginGasSwitch(int stage, const QString& gas);
     void noteConfiguration(bool remote, const QJsonObject& configuration);
     void replayWaves(const QString& directory, int first, int end);
-    void startStage(int index, bool identityConfirmed = false, const QString& gas = {});
+    void startStage(int index, const QString& gas = {});
     void pauseStage(bool stopped = false);
     void exclude(const QString& stage, int wavelength, const QSet<QString>& ids, bool excluded, const QString& reason);
     void confirmReview();
-    void fitProject();
+    void fitProject(const QSet<QString>& stages = {});
     void generateFile(const QString& name);
     void openProject(const QString& filename, bool draft);
     // If supplied, completion receives the error (or an empty string) and may run on the worker.
@@ -109,6 +109,7 @@ public:
 signals:
     void changed();
     void remoteWaveControl(const QJsonObject& command);
+    void fitProgress(int done, int total);
     void waterSample(int wavelength, QString selectionKey, QString id, quint64 timeUs, double value, QString invalidReason);
 private:
     struct PendingPeak { PeakRecord record; quint64 time = 0, offeredNs = 0, serial = 0; QString stageId, run; };
@@ -165,7 +166,7 @@ private:
     void pause(const QString&, bool stopped = false, bool automatic = true);
     void message(const QString&, bool error = false);
     bool editable();
-    QString preflight(bool identityConfirmed) const;
+    QString preflight() const;
     bool saveLock(QString *error);
     void restoreLock();
     void listFiles();

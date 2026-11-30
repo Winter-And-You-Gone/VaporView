@@ -90,7 +90,8 @@ struct CalibrationProject
                  bool excluded, const QString& reason, QString *error);
     bool allStagesCollected() const;
     void invalidateFits();
-    QMap<int, QString> fit();
+    QMap<int, QString> fit(const QSet<QString>& stagesToFit = {},
+                           const std::function<void(int, int)>& progress = {});
     Fit calculationFit(int wavelength) const;
     QJsonObject toJson() const;
     static CalibrationProject fromJson(QJsonObject, QString *error, const CalibrationReadObserver& observer = {});

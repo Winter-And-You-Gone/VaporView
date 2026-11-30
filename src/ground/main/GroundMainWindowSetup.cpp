@@ -6391,7 +6391,7 @@ void MainWindow::setupDataPanels()
         panel->setWaterCalibration(view.selectionKey(), view.selectionNames(),
                                    view.selected.valid ? VaporView::WaterCalibrationUnits::integratedColumn : QString(),
                                    view.acquiring || view.locked || (isRemoteSkyMode() && state_->remote_recording_state_ != 0),
-                                   view.error ? view.message : view.identityWarning,
+                                   view.error ? view.message : QString(),
                                    view.selected.valid ? VaporView::WaterCalibrationUnits::integratedColumn : QString());
         if (isRemoteSkyMode() && view.connected && view.selected.valid && state_->remote_sky_controller_->isOpen() &&
             state_->sent_preview_calibration_ != view.selectionKey()) {
