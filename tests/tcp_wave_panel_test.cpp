@@ -824,7 +824,7 @@ static void testLiveWaterCards()
     panel.appendWaterSample(1, "ranged", time + 5100, 100000, missing, 50);
     for (auto *view : views)
         require(view->findChild<QLabel *>("waterAverageReading1")->text().contains("1000.00 ppmv"), "816 uses twice the lidar range in both views");
-    const QString reason = QStringLiteral("峰值超出定标范围；未外推");
+    const QString reason = QStringLiteral("没有有效的完整周期峰值");
     panel.appendWaterSample(0, "gap", time + 10000, missing, missing, missing, reason);
     for (auto *view : views) {
         require(label(view, 0).contains(reason) && label(view, 0).contains("Last valid") &&

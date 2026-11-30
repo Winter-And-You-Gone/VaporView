@@ -438,9 +438,10 @@ TaskImportResult importTaskSession(const QString& directory, const CalibrationTa
     return importChannels(directory, task, concentration, softwareTest, true);
 }
 
-ConcentrationResult calculate(const Sample& sample, int wavelength, const Fit *fit)
+ConcentrationResult calculate(const Sample& sample, int wavelength, const Fit *fit, PredictionPolicy policy)
 {
     ConcentrationResult r; r.input = sample; r.wavelengthNm = wavelength; r.calculatedUtc = now(); r.origin = sample.origin;
+    if (policy == PredictionPolicy::LegacyCalibratedRange) r.algorithm = QStringLiteral("water_initial_linear_v1");
     const auto fail = [&](const QString& reason) { r.status = reason; return r; };
     const auto invalidInput = inputError(sample); if (!invalidInput.isEmpty()) return fail(invalidInput);
     if (!fit) return fail(QStringLiteral("未启用定标参数"));
@@ -455,10 +456,12 @@ ConcentrationResult calculate(const Sample& sample, int wavelength, const Fit *f
         fit->dataset.unit!=WaterCalibrationUnits::integratedColumn)) return fail(QStringLiteral("定标参数无效"));
     auto model = FitModel::create(fit->model, fit->modelVersion);
     if (!model) return fail(QStringLiteral("不支持的定标模型版本"));
+    if (policy == PredictionPolicy::LegacyCalibratedRange && (sample.feature.peak < fit->rMin || sample.feature.peak > fit->rMax))
+        return fail(QStringLiteral("峰值超出定标范围；未外推"));
     QString predictionStatus;
     if(!VaporView::Session::calculateWaterInitial(fit->a,fit->b,fit->rMin,fit->rMax,sample.feature.peak,r.initial,predictionStatus))return fail(predictionStatus);
     const auto compensation = UnconfiguredCompensation().apply(r.initial, sample.environment);
-    r.value = compensation.value; r.compensated = compensation.applied; r.status = compensation.status; r.valid = true;
+    r.value = compensation.value; r.compensated = compensation.applied; r.status = compensation.applied ? compensation.status : predictionStatus; r.valid = true;
     return r;
 }
 QJsonObject ConcentrationResult::toJson() const
