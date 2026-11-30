@@ -242,6 +242,34 @@ int main(int argc,char **argv)
               "same evidence run completes automatically with only consecutive valid intervals");
     }
     {
+        Rig backlog;
+        backlog.task();
+        backlog.service->addStage(100, 3000);
+        backlog.service->synchronize();
+        backlog.pair(2,4);
+        backlog.service->startStage(0);
+        backlog.service->synchronize();
+        // Queue a continuous 100 Hz stream while the worker is in a callback.
+        // At its first batch boundary, processing lags reception by over two seconds.
+        std::atomic_bool queued{false};
+        const auto connection = QObject::connect(backlog.service.get(), &CalibrationService::changed,
+            backlog.service.get(), [&] {
+                if (queued.exchange(true)) return;
+                for (int i = 0; i < 310; ++i) {
+                    backlog.now += 10;
+                    backlog.bus.publish(1700000000000000ULL + backlog.now * 1000,
+                                        cycle(816, 2, backlog.cycleId++, i == 3));
+                }
+            }, Qt::DirectConnection);
+        backlog.service->setExternalSessionOpen(false);
+        backlog.service->synchronize();
+        QObject::disconnect(connection);
+        backlog.service->synchronize();
+        const auto stage = backlog.service->view().project.stages[0];
+        check(stage.status == "complete" && stage.effectiveMs == 3000 && stage.statistics(816).invalid == 1,
+              "queued valid cycles after a quality gap complete without a watchdog pause");
+    }
+    {
         Rig quality;quality.task();quality.service->addStage(100,4000);quality.service->synchronize();quality.pair(2,4);
         quality.service->startStage(0);quality.service->synchronize();
         for(int i=0;i<4;++i){quality.now+=500;quality.pair(2,4,true);}
