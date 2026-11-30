@@ -78,10 +78,11 @@ inline bool calculateWaterInitial(double a,double b,double rMin,double rMax,doub
                                  double& initial,QString& status)
 {
     if(!std::isfinite(peak)) {status=QStringLiteral("没有有效的完整周期峰值");return false;}
-    if(peak<rMin || peak>rMax) {status=QStringLiteral("峰值超出定标范围；未外推");return false;}
     initial=evaluateWaterLinear(a,b,peak);
     if(!std::isfinite(initial) || initial<0) {status=QStringLiteral("初始浓度非有限或小于零");return false;}
-    status=QStringLiteral("有效初始浓度；未进行温压补偿");return true;
+    status = (peak < rMin || peak > rMax) ? QStringLiteral("线性外推浓度；未进行温压补偿")
+                                          : QStringLiteral("有效初始浓度；未进行温压补偿");
+    return true;
 }
 inline QString concentrationRecordId(const QString& session, quint32 channel, quint64 sequence)
 {

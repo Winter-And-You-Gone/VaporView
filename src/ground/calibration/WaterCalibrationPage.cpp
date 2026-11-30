@@ -90,7 +90,7 @@ const std::array<StepGuide, 6> StepGuides{{
      QStringLiteral("在审核与拟合页逐阶段查看所选波长的趋势与样本。有异常点时，选点、填写原因，再点排除选中点。\n"
                     "核对各个阶段后，点确认审核完成。采集或排除记录变更后，重新核对数据。")},
     {QStringLiteral("波长拟合"),
-     QStringLiteral("点波长拟合（阶段均值等权），核对所选波长的公式、残差、R²、RMSE 和适用范围。\n"
+     QStringLiteral("点波长拟合（阶段均值等权），核对所选波长的公式、残差、R²、RMSE 和标气覆盖范围。\n"
                     "至少需要两个不同的已完成浓度水平，并且各阶段要有可用样本。补采或修改审核记录后需要重新拟合。")},
     {QStringLiteral("生成定标文件"),
      QStringLiteral("在定标文件管理填写文件名，点击生成 .vcal。确认页面提示文件已生成。\n"
@@ -177,7 +177,7 @@ QString documentSummary(const QJsonObject& document)
         }
         if (fit.isEmpty()) continue;
         const auto b = fit["b"].toDouble();
-        lines << QStringLiteral("%1  C = %2 × R %3 %4\nR 范围  %5 至 %6    R²  %7    RMSE  %8").arg(WaterCalibrationUnits::opticalChannel(wave == 816 ? 1 : 0)).arg(fit["a"].toDouble(),0,'g',8).arg(b < 0 ? QStringLiteral("−") : QStringLiteral("+"))
+        lines << QStringLiteral("%1  C = %2 × R %3 %4\n标气 R 范围  %5 至 %6    R²  %7    RMSE  %8").arg(WaterCalibrationUnits::opticalChannel(wave == 816 ? 1 : 0)).arg(fit["a"].toDouble(),0,'g',8).arg(b < 0 ? QStringLiteral("−") : QStringLiteral("+"))
                      .arg(std::abs(b),0,'g',8).arg(fit["r_min"].toDouble(),0,'g',8).arg(fit["r_max"].toDouble(),0,'g',8)
                      .arg(fit["r_squared"].isDouble() ? QString::number(fit["r_squared"].toDouble(),'g',6) : QStringLiteral("—"))
                      .arg(fit["rmse"].toDouble(),0,'g',6);
@@ -673,7 +673,7 @@ void WaterCalibrationPage::refreshReview()
     for(int wave:p.wavelengths()) {
         if(!p.fits.contains(wave)){summary.append(QStringLiteral("%1：尚无当前修订的拟合").arg(WaterCalibrationUnits::opticalChannel(wave == 816 ? 1 : 0)));continue;}
         const auto& f=p.fits[wave];QStringList residuals;for(double v:f.parameters.residuals)residuals.append(QString::number(v,'g',6));
-        summary.append(QStringLiteral("%1：C=%2×R%3%4；阶段数 %5，浓度水平 %6；R²=%7，RMSE=%8\n范围 R=[%9,%10]，C=[%11,%12] %13；残差：%14\n%15").arg(WaterCalibrationUnits::opticalChannel(wave == 816 ? 1 : 0)).arg(f.parameters.a,0,'g',9).arg(f.parameters.b>=0?"+":"").arg(f.parameters.b,0,'g',9).arg(f.parameters.sampleCount).arg(f.parameters.concentrationCount).arg(f.parameters.rSquared,0,'g',7).arg(f.parameters.rmse,0,'g',7).arg(f.parameters.rMin,0,'g',7).arg(f.parameters.rMax,0,'g',7).arg(f.parameters.cMin,0,'g',7).arg(f.parameters.cMax,0,'g',7).arg(p.outputUnit(wave),residuals.join(", "),f.warning));
+        summary.append(QStringLiteral("%1：C=%2×R%3%4；阶段数 %5，浓度水平 %6；R²=%7，RMSE=%8\n标气范围 R=[%9,%10]，C=[%11,%12] %13；残差：%14\n%15").arg(WaterCalibrationUnits::opticalChannel(wave == 816 ? 1 : 0)).arg(f.parameters.a,0,'g',9).arg(f.parameters.b>=0?"+":"").arg(f.parameters.b,0,'g',9).arg(f.parameters.sampleCount).arg(f.parameters.concentrationCount).arg(f.parameters.rSquared,0,'g',7).arg(f.parameters.rmse,0,'g',7).arg(f.parameters.rMin,0,'g',7).arg(f.parameters.rMax,0,'g',7).arg(f.parameters.cMin,0,'g',7).arg(f.parameters.cMax,0,'g',7).arg(p.outputUnit(wave),residuals.join(", "),f.warning));
     }
     s.fitSummary->setText(summary.join('\n'));s.fitPlot->project=p;s.fitPlot->wavelength=w;s.fitPlot->update();
 }

@@ -114,11 +114,13 @@ struct ConcentrationResult
     double value = std::numeric_limits<double>::quiet_NaN();
     QString status, calculatedUtc, calibrationId, datasetId, unit, origin;
     int datasetRevision = 0, wavelengthNm = 0;
-    QString algorithm = QStringLiteral("water_initial_linear_v1");
+    QString algorithm = QStringLiteral("water_initial_linear_v2");
     Sample input;
     QJsonObject toJson() const;
 };
-ConcentrationResult calculate(const Sample&, int wavelength, const Fit *fit);
+enum class PredictionPolicy { Extrapolate, LegacyCalibratedRange };
+ConcentrationResult calculate(const Sample&, int wavelength, const Fit *fit,
+                              PredictionPolicy policy = PredictionPolicy::Extrapolate);
 
 struct Library
 {

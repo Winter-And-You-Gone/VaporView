@@ -216,7 +216,7 @@ int main(int argc,char **argv)
         {
             SkySessionRecorder writer;check(writer.setCalibrationSnapshot(snapshot,&error),"Sky validates transmitted independent parameter snapshot");
             check(writer.start(base,"",0,&error),qPrintable(error));session=writer.sessionDirectory();
-            auto s=cycle(1368,8,5);check(writer.recordFpgaHarmonics(quint64(QDateTime::currentMSecsSinceEpoch())*1000,s),"Sky concentration uses shared full-cycle feature");
+            auto s=cycle(1368,16,5);check(writer.recordFpgaHarmonics(quint64(QDateTime::currentMSecsSinceEpoch())*1000,s),"Sky concentration uses shared full-cycle feature");
             writer.pause();check(!writer.setCalibrationSnapshot({},&error),"Sky pause prevents parameter switch");
             // Recorder destruction without stop models loss of the runtime;
             // producers are joined while the persistent lock remains.
@@ -228,7 +228,9 @@ int main(int argc,char **argv)
         check(read(QDir(session).filePath("session.json"))==manifestBefore,"pausing recovered Sky state never overwrites historical counters");
         check(restarted.stop(&error)&&!restarted.hasRecoveredCalibrationLock(),"explicit Sky stop terminates recovered Session");
         const auto recorded=readRecordedConcentrations(QDir(session).filePath("calibration_snapshot.json"));
-        check(recorded.success&&recorded.rows.size()==1&&recorded.rows[0].toObject()["unit"]==WaterCalibrationUnits::integratedColumn&&std::abs(recorded.rows[0].toObject()["initial_concentration"].toDouble()-20.0)<1e-8,"headless Sky history independently reproduces 1368 nm concentration");
+        check(recorded.success&&recorded.rows.size()==1&&recorded.rows[0].toObject()["unit"]==WaterCalibrationUnits::integratedColumn&&
+              recorded.rows[0].toObject()["status"].toString().contains(QStringLiteral("外推")) &&
+              std::abs(recorded.rows[0].toObject()["initial_concentration"].toDouble()-40.0)<1e-8,"headless Sky records extrapolated 1368 nm concentration");
         check(!restarted.hasCalibrationSnapshot(),"a new Sky Session requires fresh parameter selection");
         {
             SkySessionRecorder writer;check(writer.setCalibrationSnapshot(snapshot,&error)&&writer.start(base,"",0,&error),"prepare Sky persisted envelope integrity fixture");
