@@ -109,7 +109,7 @@ public:
 signals:
     void changed();
     void remoteWaveControl(const QJsonObject& command);
-    void waterSample(int wavelength, QString selectionKey, QString id, quint64 timeUs, double value);
+    void waterSample(int wavelength, QString selectionKey, QString id, quint64 timeUs, double value, QString invalidReason);
 private:
     struct PendingPeak { PeakRecord record; quint64 time = 0, offeredNs = 0, serial = 0; QString stageId, run; };
     struct Command { std::function<void()> work; quint64 throughPeak = 0; };

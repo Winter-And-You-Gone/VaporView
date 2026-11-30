@@ -824,6 +824,33 @@ static void testLiveWaterCards()
     panel.appendWaterSample(1, "ranged", time + 5100, 100000, missing, 50);
     for (auto *view : views)
         require(view->findChild<QLabel *>("waterAverageReading1")->text().contains("1000.00 ppmv"), "816 uses twice the lidar range in both views");
+    const QString reason = QStringLiteral("峰值超出定标范围；未外推");
+    panel.appendWaterSample(0, "gap", time + 10000, missing, missing, missing, reason);
+    for (auto *view : views) {
+        require(label(view, 0).contains(reason) && label(view, 0).contains("Last valid") &&
+                view->findChild<QLabel *>("waterAverageReading0")->text() == reason,
+                "both readings explain the rejected cycle");
+    }
+    panel.appendWaterSample(0, "recovered", time + 15000, 1000, missing);
+    for (const auto *name : {"waterConcentrationPlot", "waterAveragePlot"}) {
+        auto *plot = page->findChild<QWidget *>(name);
+        plot->setFixedSize(500, 160);
+        const auto image = plot->grab().toImage();
+        const QColor orange = VaporView::appThemeColor(VaporView::AppThemeColor::PlotSeriesWaveOrange, false);
+        const auto hasMarkerAt = [&](qint64 t) {
+            const auto min = plot->property("xAxisTimeMinMsecs").toLongLong();
+            const auto max = plot->property("xAxisTimeMaxMsecs").toLongLong();
+            const double left = plot->property("plotAreaLeft").toDouble();
+            const double right = plot->property("plotAreaRight").toDouble();
+            const int x = qRound((left + (right - left) * (t - min) / (max - min)) * image.devicePixelRatio());
+            for (int y = 0; y < image.height(); ++y)
+                for (int col = std::max(0, x - 2); col <= std::min(image.width() - 1, x + 2); ++col)
+                    if (image.pixelColor(col, y) == orange) return true;
+            return false;
+        };
+        require(hasMarkerAt(time + 5000) && !hasMarkerAt(time + 10000) && hasMarkerAt(time + 15000),
+                "isolated readings render on both sides of a real gap without interpolating it");
+    }
     panel.setWaterCalibration("mixed", "mixed.vcal", QStringLiteral("ppmv·m"), false, {}, "ppmv");
     panel.appendWaterSample(0, "legacy in-situ", time + 6000, 1000, missing);
     require(label(page, 0).contains("1000.00 ppmv") && !label(page, 0).contains("ppmv·m"), "legacy in-situ retains its recorded unit");

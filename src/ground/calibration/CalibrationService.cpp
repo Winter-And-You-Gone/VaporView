@@ -568,7 +568,8 @@ void CalibrationService::process(const PendingPeak& p)
         }
         liveReceivedMs_[w] = p.time;
         const auto& result=state_.live[w];
-        emit waterSample(w,state_.selectionKey(),r.feature.id,r.feature.hostTimeUs,result.valid ? result.value : qQNaN());
+        emit waterSample(w,state_.selectionKey(),r.feature.id,r.feature.hostTimeUs,result.valid ? result.value : qQNaN(),
+                         result.valid ? QString() : result.status);
     }
     QJsonObject reference;
     if(evidenceStage_>=0 && p.run==runId_ && w==state_.project.wavelengthNm) {
