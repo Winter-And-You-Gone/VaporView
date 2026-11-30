@@ -14,7 +14,8 @@ int main(int argc,char **argv)
     {
         Rig rig;rig.task(816,QStringLiteral("ppmv·m"),37.5);
         rig.service->addStage(100,500);rig.service->synchronize();rig.pair(2,4);
-        rig.service->noteConfiguration(false,{{"registers",QJsonObject{{"version",42}}}});
+        rig.service->noteConfiguration(false,{{"registers",QJsonObject{{"version",42}}},
+                                              {"configuration",QJsonObject{{"backend","simulator"},{"adcRateHz",1000}}}});
         rig.service->beginGasSwitch(0,"bottle-7/cert-9");rig.service->synchronize();rig.pair(99,4);
         rig.service->noteSensor("probe",{{"temperature_c",21.3}});
         rig.service->startStage(0);rig.service->synchronize();rig.now+=500;rig.pair(2,4);
@@ -24,6 +25,8 @@ int main(int argc,char **argv)
         auto stage=view.project.stages[0];check(stage.samples[816].size()==1,"gas switching cycle outside stable fit");
         const QString dir=rig.root.filePath("calibrations/evidence");
         const QString run=stage.evidenceRuns.first().toString();const auto timeline=read(QDir(dir).filePath(run+".jsonl"));
+        check(!timeline.contains("\"device\"") && !timeline.contains("\"backend\"") && timeline.contains("adcRateHz"),
+              "evidence records acquisition settings without device metadata");
         for(const auto& event:{"bottle-7/cert-9","gas_switch","stabilizing","sensor","stable_start","collecting","complete","37.5","registers"})
             check(timeline.contains(event),event);
         rig.bus.setDevice(false,{});rig.service->openProject(file,false);rig.service->synchronize();
@@ -110,14 +113,14 @@ int main(int argc,char **argv)
         legacy.service->selectFile(file.filename);
         legacy.service->synchronize();
         check(!legacy.service->view().selected.valid && legacy.service->view().error, "legacy concentration files cannot drive a new measurement");
-        legacy.service->ensureSimulationFile({{"backend", "simulator"}});
+        legacy.service->ensureSimulationFile();
         legacy.service->synchronize();
         const auto selected = legacy.service->view().selected;
         check(selected.valid && selected.sha256 != file.sha256 && selected.project.outputUnit(816) == QStringLiteral("ppmv·m"),
               "a legacy file does not block creation of an integrated simulator calibration");
     }
     Rig r;const auto f=r.complete();auto p=f.project;
-    check(p.origin=="software_test","simulated acquisition explicitly marked");
+    check(p.origin=="live_acquisition","task acquisition uses the same workflow for every transport");
     check(std::abs(p.fits[816].parameters.a-5000)<1e-10&&std::abs(p.fits[1368].parameters.a-2500)<1e-10,"independent channel slopes");
     check(p.fits[816].parameters.sampleCount==3&&p.fits[816].parameters.rmse==0,"stage means have equal weight");
     check(p.stages[0].samples[816].size()==4&&p.stages[0].samples[1368].size()==4,"same collection window");
@@ -178,7 +181,7 @@ int main(int argc,char **argv)
     VaporView::Session::HarmonicLayout layout;check(VaporView::Session::parseHarmonicLayout(payload,payload.size(),layout),"raw harmonic layout");
     check(VaporView::Session::harmonicFeatureCsv(host,1,payload)==VaporView::Session::harmonicFeatureCsv(host,1,layout,*wav.normalizedFeature),"Session and realtime peak CSV exactly equal");
     {
-        RealtimePeakBus remote;remote.setDevice(true,{{"transport","remote_fpga"}});QVector<PeakRecord> received;
+        RealtimePeakBus remote;remote.setDevice(true,"remote_fpga");QVector<PeakRecord> received;
         QObject::connect(&remote,&RealtimePeakBus::peakReady,&remote,[&](const PeakRecord& row){received.append(row);});
         auto full=cycle(816,2,100);full.featureStreamId=calibrationUuid();full.featureSequence=1;remote.publish(host,full,"remote_fpga");
         full.cycleId=101;full.featureSequence=3;remote.publish(host+1000,full,"remote_fpga");
@@ -201,7 +204,7 @@ int main(int argc,char **argv)
         recovery.service.reset();recovery.now+=50000;
         recovery.service=std::make_shared<CalibrationService>(recovery.root.path(),[&]{return recovery.now.load();});
         QObject::connect(&recovery.bus,&RealtimePeakBus::peakReady,recovery.service.get(),&CalibrationService::offer,Qt::DirectConnection);
-        recovery.service->setDevice(true,recovery.identity);recovery.service->openProject(draft,true);recovery.service->synchronize();
+        recovery.service->setDevice(true,recovery.transport);recovery.service->openProject(draft,true);recovery.service->synchronize();
         check(recovery.service->view().project.stages[0].effectiveMs==1000,"restart never credits offline gap");
         recovery.pair(2,4);recovery.service->startStage(0);recovery.service->synchronize();
         recovery.service->offer(savedRow);recovery.service->synchronize();

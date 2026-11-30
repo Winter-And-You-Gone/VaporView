@@ -75,7 +75,7 @@ QByteArray calibrationDigest(const QJsonObject& object)
     CanonicalJsonHash hash;hash.append(object);return hash.result();
 }
 QJsonObject PeakRecord::toJson() const
-{ QJsonObject j{{"task_id",taskId},{"stage_id",stageId},{"feature",feature.toJson()}, {"environment",environment.toJson()}, {"device_identity",deviceIdentity}, {"alignment",alignment},{"sensor_readings",sensorReadings()}}; if(!rawWave.isEmpty())j["raw_wave"]=rawWave;return j; }
+{ QJsonObject j{{"task_id",taskId},{"stage_id",stageId},{"feature",feature.toJson()}, {"environment",environment.toJson()}, {"alignment",alignment},{"sensor_readings",sensorReadings()}}; if(!rawWave.isEmpty())j["raw_wave"]=rawWave;return j; }
 QJsonObject PeakRecord::sensorReadings() const
 { return QJsonDocument::fromJson(sensorReadingsJson).object(); }
 void PeakRecord::setSensorReadings(const QJsonObject& readings)
@@ -89,11 +89,11 @@ PeakRecord PeakRecord::fromJson(const QJsonObject& j, QString *error)
     r.feature=HarmonicPeakFeature::fromJson(j["feature"].toObject(),error);
     if (!error->isEmpty()) return r;
     r.environment=Environment::fromJson(j["environment"].toObject(),error);
-    r.deviceIdentity=j["device_identity"].toObject(); r.alignment=j["alignment"].toString();
+    r.alignment=j["alignment"].toString();
     r.setSensorReadings(j["sensor_readings"].toObject());
     if(!j["sensor_readings"].isObject()){*error=QStringLiteral("原始传感器来源记录无效");return r;}
-    if (!j["device_identity"].isObject() || (r.alignment!="unavailable" && r.alignment!="host_receipt_uncertain"))
-        *error=QStringLiteral("传感器或设备来源字段无效");
+    if (r.alignment!="unavailable" && r.alignment!="host_receipt_uncertain")
+        *error=QStringLiteral("传感器时间对齐字段无效");
     return r;
 }
 QJsonObject ExclusionOperation::toJson() const
@@ -288,7 +288,7 @@ QJsonObject CalibrationProject::toJson() const
     QJsonArray ss, legacy; for(const auto& s:stages) ss.append(s.toJson()); for(const auto& f:legacyFits) legacy.append(f.toJson());
     QJsonObject ff; for(auto i=fits.begin();i!=fits.end();++i) ff[QString::number(i.key())]=i->toJson();
     QJsonObject project{{"id",id},{"name",name},{"unit",unit},{"created_utc",createdUtc},{"software_version",softwareVersion},
-        {"origin",origin},{"parent_file_id",parentFileId},{"revision",revision},{"device_identity",deviceIdentity},
+        {"origin",origin},{"parent_file_id",parentFileId},{"revision",revision},
         {"hardware_mapping",hardwareMapping},{"peak_algorithm","h2_over_cycle_mean_h1_v2"},{"model","validation_linear_v1"},
         {"compensation","unconfigured"},{"stages",ss},{"fits",ff},{"legacy_fits",legacy}};
     if (unit == WaterCalibrationUnits::integratedColumn) {
@@ -310,12 +310,12 @@ CalibrationProject CalibrationProject::fromJson(QJsonObject j,QString *error,con
     }
     p.id=j["id"].toString();p.name=j["name"].toString();p.unit=j["unit"].toString();p.createdUtc=j["created_utc"].toString();
     p.softwareVersion=j["software_version"].toString();p.origin=j["origin"].toString();p.parentFileId=j["parent_file_id"].toString();
-    p.revision=j["revision"].toInt();p.deviceIdentity=j["device_identity"].toObject();p.hardwareMapping=j["hardware_mapping"].toObject();
+    p.revision=j["revision"].toInt();p.hardwareMapping=j["hardware_mapping"].toObject();
     if(j["peak_algorithm"]=="windowed_h2_over_cycle_mean_h1_v2") {
         p.replayFirst=j["first_point"].toInt(-1);p.replayEnd=j["end_point"].toInt(-1);
         if(p.replayFirst<0 || p.replayEnd<=p.replayFirst){*error=QStringLiteral("离线取峰窗口无效");return p;}
     }
-    if(!j["stages"].isArray() || !j["fits"].isObject() || !j["legacy_fits"].isArray() || !j["device_identity"].isObject() ||
+    if(!j["stages"].isArray() || !j["fits"].isObject() || !j["legacy_fits"].isArray() ||
        (!p.replayEnd && j["peak_algorithm"]!="h2_over_cycle_mean_h1_v2") || j["model"]!="validation_linear_v1" || j["compensation"]!="unconfigured") {
         *error=QStringLiteral("任务 schema 或算法版本不兼容"); return p;
     }
@@ -347,7 +347,6 @@ CalibrationProject CalibrationProject::fromJson(QJsonObject j,QString *error,con
             s.samples[w].reserve(a.toArray().size());
             for(const auto& row:a.toArray()) {
                 auto r=PeakRecord::fromJson(row.toObject(),error);if(!error->isEmpty()) return p;
-                if (r.deviceIdentity == p.deviceIdentity) r.deviceIdentity = p.deviceIdentity;
                 s.samples[w].append(r);
             }
         }

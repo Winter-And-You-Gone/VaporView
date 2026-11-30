@@ -108,7 +108,7 @@ bool verifyConcentrations(const QDir& source, const QDir& output)
         {"model", "validation_linear_v1"}, {"compensation", "unconfigured"},
         {"hardware_mapping", QJsonObject{{"816", 49}, {"1368", 48}}},
         {"task_id", "{0d2c0ff1-22ca-49b0-90de-e99524f17bc9}"}, {"task_name", "fixture"},
-        {"created_utc", "2026-02-02T12:00:00.000Z"}, {"device_identity", QJsonObject()},
+        {"created_utc", "2026-02-02T12:00:00.000Z"},
         {"channels", QJsonObject{{"816", other}, {"1368", p}}}, {"origin", "sky"}};
     runtime["sha256"] = sha256(jsonBytes(runtime));
     const QJsonObject snapshot{{"kind", "vaporview_session_calibration"}, {"schema_version", 1},

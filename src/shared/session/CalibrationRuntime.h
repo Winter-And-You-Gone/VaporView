@@ -22,7 +22,7 @@ inline QString validateRuntimeCalibration(const QJsonObject& document, bool requ
         return QStringLiteral("定标运行参数 schema、模型版本或摘要无效");
     if(j["hardware_mapping"].toObject()!=QJsonObject{{"816",0x31},{"1368",0x30}} ||
        QUuid(j["task_id"].toString()).isNull() || j["task_name"].toString().trimmed().isEmpty() ||
-       !QDateTime::fromString(j["created_utc"].toString(),Qt::ISODateWithMs).isValid() || !j["device_identity"].isObject())
+       !QDateTime::fromString(j["created_utc"].toString(),Qt::ISODateWithMs).isValid())
         return QStringLiteral("定标任务元数据或硬件映射无效");
     if (j.contains("temperature_pressure_factor") && j["temperature_pressure_factor"] != 1.0)
         return QStringLiteral("当前温压补偿系数必须为 1");

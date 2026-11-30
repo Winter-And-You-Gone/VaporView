@@ -62,9 +62,9 @@ public:
     QJsonObject previewRuntime() const;
     QJsonObject diagnostics() const;
     void offer(const PeakRecord&);
-    void setDevice(bool connected, const QJsonObject& identity);
+    void setDevice(bool connected, const QString& transport);
     // Seed a valid double-wavelength file for a fresh local FPGA simulator.
-    void ensureSimulationFile(const QJsonObject& identity);
+    void ensureSimulationFile();
     void setExternalSessionOpen(bool open);
     void setEnvironment(const Environment&, const QString& alignment);
     bool recordingSensorDetails(bool remote) const;
@@ -137,7 +137,7 @@ private:
     std::thread worker_;
     bool stopping_ = false, dirty_ = false, overflowed_ = false, externalSessionOpen_ = false;
     CalibrationView state_;
-    QJsonObject device_;
+    bool remoteTransport_ = false;
     QSet<QString> recordedIds_;
     QMap<int, quint64> latestValid_; // Peak freshness for stage acquisition, including its start baseline.
     QMap<int, quint64> liveReceivedMs_; // Actual monotonic receipt of each selected file's latest result.

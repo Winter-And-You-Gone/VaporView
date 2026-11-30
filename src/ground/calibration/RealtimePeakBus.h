@@ -14,18 +14,18 @@ class RealtimePeakBus final : public QObject
     Q_OBJECT
 public:
     explicit RealtimePeakBus(QObject *parent = nullptr);
-    void setDevice(bool connected, const QJsonObject& identity);
+    void setDevice(bool connected, const QString& transport);
     void boundary();
     void publish(quint64 hostTimeUs, const FpgaWave::CompletedStream&, const QString& transport = {});
     QJsonObject diagnostics() const;
 signals:
     void peakReady(const VaporView::Ground::Calibration::PeakRecord&);
-    void deviceChanged(bool connected, const QJsonObject& identity);
+    void deviceChanged(bool connected, const QString& transport);
 private:
     mutable QMutex mutex_;
     quint64 inputCount_ = 0, publishedCount_ = 0, duplicateCount_ = 0, continuityCount_ = 0;
     bool connected_ = false;
-    QJsonObject identity_;
+    QString transport_;
     QString stream_;
     quint64 segment_ = 1, sequence_ = 0;
     QString remoteStream_;

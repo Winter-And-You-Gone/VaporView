@@ -35,7 +35,7 @@ bool CalibrationService::beginEvidence(int index, const QString& gas)
     auto& stage = p.stages[index];
     QString error;
     runId_ = calibrationUuid();
-    remoteEvidence_ = device_.value("transport") == "remote_fpga";
+    remoteEvidence_ = remoteTransport_;
     remoteReady_ = false;
     journalFailed_ = false;
     journal_.setFileName(QDir(evidenceDirectory()).filePath(runId_ + ".jsonl"));
@@ -55,7 +55,6 @@ bool CalibrationService::beginEvidence(int index, const QString& gas)
                              {"concentration", stage.concentration},
                              {"unit", p.stageUnit()},
                              {"cell_effective_path_m", p.cellPathM},
-                             {"device", device_},
                              {"software_version", p.softwareVersion},
                              {"configuration", remoteEvidence_ ? remoteConfiguration_ : localConfiguration_},
                              {"wave_location", remoteEvidence_ ? "sky" : "ground"}};
@@ -129,9 +128,15 @@ void CalibrationService::noteConfiguration(bool remote, const QJsonObject& confi
 {
     std::lock_guard lock(mutex_);
     auto& latest = remote ? remoteConfiguration_ : localConfiguration_;
-    if (latest == configuration)
+    auto acquisition = configuration;
+    if (acquisition["configuration"].isObject()) {
+        auto settings = acquisition["configuration"].toObject();
+        settings.remove("backend");
+        acquisition["configuration"] = settings;
+    }
+    if (latest == acquisition)
         return;
-    latest = configuration;
+    latest = acquisition;
     if (evidenceStage_ >= 0 && remote == remoteEvidence_)
         evidenceEvent({{"event", "configuration"}, {"data", latest}});
 }
