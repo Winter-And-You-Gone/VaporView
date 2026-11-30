@@ -2752,7 +2752,7 @@ void TcpWavePanel::setFpgaWaveform(quint16 source, const QVector<QVector<double>
     if (fpga_mode_) refreshFpgaWaveform(source & 1);
 }
 
-void TcpWavePanel::setFpgaSecondHarmonicPeak(quint16 source, quint32 cycleId, quint64 timestamp, double peak, bool preview)
+void TcpWavePanel::setFpgaSecondHarmonicPeak(quint16 source, quint32 cycleId, quint64 timestamp, double peak, bool preview, double rawPeak)
 {
     if (!fpga_mode_ || (source != 0x30 && source != 0x31)) return;
     auto &trend = fpga_peaks_[source];
@@ -2761,6 +2761,7 @@ void TcpWavePanel::setFpgaSecondHarmonicPeak(quint16 source, quint32 cycleId, qu
     trend.lastCycleId = cycleId;
     trend.lastTimestamp = timestamp;
     trend.preview = preview;
+    trend.rawPeak = rawPeak;
     trend.values.append(float(peak));
     // FPGA timestamps are device ticks; label the trend with host receipt time.
     trend.wallMsecs.append(QDateTime::currentMSecsSinceEpoch());
@@ -2841,6 +2842,12 @@ void TcpWavePanel::refreshFpgaChannel(int channel)
     const auto trend = fpga_peaks_.value(0x30 + channel);
     const QString peakText = (dlia.samples.isEmpty() && !dlia.detail.isEmpty()) || trend.values.isEmpty() || !std::isfinite(trend.values.last())
         ? QStringLiteral("—") : QString::number(trend.values.last(), 'g', 7);
+    const bool filtered = std::isfinite(trend.rawPeak);
+    const QString trendTip = filtered
+        ? (is_english_ ? QStringLiteral("3-point mean on H1 and H2 before peak extraction. Raw normalized peak: %1")
+                       : QStringLiteral("1f、2f 分别做三点均值滤波后取峰。原始归一化峰值：%1")).arg(trend.rawPeak, 0, 'g', 7)
+        : (is_english_ ? QStringLiteral("Unfiltered normalized peak. Previews cover received points only.")
+                       : QStringLiteral("原始归一化峰值。预览仅覆盖收到的点。"));
     if (waveform_page_) {
         auto &lane = waveform_page_->lanes[channel];
         const auto raw = fpga_mode_ ? fpga_waves_.value(0x20 + channel) : FpgaWaveDisplay{};
@@ -2856,7 +2863,10 @@ void TcpWavePanel::refreshFpgaChannel(int channel)
             lane.waves[row]->setSamples(*traces[row]);
         }
         lane.trend->setPeakValues(trend.values, trend.wallMsecs);
-        lane.info[4]->setText((is_english_ ? QStringLiteral("Latest: ") : QStringLiteral("最新：")) + peakText);
+        const QString latest = filtered ? (is_english_ ? QStringLiteral("Filtered: ") : QStringLiteral("滤波峰值："))
+                                        : (is_english_ ? QStringLiteral("Latest: ") : QStringLiteral("最新："));
+        lane.info[4]->setText(latest + peakText);
+        lane.info[4]->setToolTip(trendTip);
     }
     if (!fpga_mode_) return;
     if (channel == 0) {
@@ -2875,8 +2885,8 @@ void TcpWavePanel::refreshFpgaChannel(int channel)
         home.plots[row]->setSamples(samples);
     }
     if (!dlia.detail.isEmpty()) home.info[2]->setToolTip(dlia.detail + (is_english_
-        ? QStringLiteral("\nH2 divided by the largest H1 magnitude in the received cycle or preview.")
-        : QStringLiteral("\nH2 除以本周期或预览内的 H1 最大幅值。")));
+        ? QStringLiteral("\nH2 divided by the mean H1 magnitude in the received cycle or preview.")
+        : QStringLiteral("\nH2 除以本周期或预览内的 H1 平均幅值。")));
     if (centered) {
         const auto origin = is_english_ ? QStringLiteral("H2 peak centered") : QStringLiteral("H2 主峰居中");
         for (auto *label : home.info) label->setToolTip(label->toolTip() + '\n' + origin);
@@ -2887,11 +2897,10 @@ void TcpWavePanel::refreshFpgaChannel(int channel)
     peakInfo->setText(trend.values.isEmpty() ? waiting
         : QString(is_english_ ? "%1 · Latest:" : "%1 · 最新：")
             .arg(trend.preview ? (is_english_ ? QStringLiteral("Preview peaks") : QStringLiteral("预览峰值"))
+                               : filtered ? (is_english_ ? QStringLiteral("Filtered peaks") : QStringLiteral("滤波峰值"))
                                : (is_english_ ? QStringLiteral("Cycle peaks") : QStringLiteral("周期峰值"))));
     static_cast<DecimalAlignedPeakLabel *>(peakValue)->setPeakText(peakText);
-    peakInfo->setToolTip(is_english_
-        ? QStringLiteral("Maximum H2 divided by maximum H1, before display decimation. Preview peaks cover received points only. Time is host receipt time.")
-        : QStringLiteral("绘图抽稀前计算的 H2 峰值与 H1 峰值之比。预览峰值仅覆盖收到的点，时间为本机接收时间。"));
+    peakInfo->setToolTip(trendTip);
 }
 
 void TcpWavePanel::changeEvent(QEvent *event)

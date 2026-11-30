@@ -506,9 +506,9 @@ int main(int argc,char **argv) {
     require(page.findChild<QLabel*>("fpgaWaveSummary32")->text().contains("FPGA not ready"),"waveform unavailable reason follows language changes");
     require(page.findChild<QLabel*>("fpgaSensor0043")->text().contains("Waiting for session calibration"),"cached sensor metadata rerenders in English");
     VaporView::FpgaWave::CompletedStream wave;wave.source=0x30;wave.message=0x1001;wave.format=2;wave.bytesPerPoint=24;wave.totalPoints=2;wave.rate=10000;wave.complete=true;
-    double cyclePeak=0;bool peakPreview=false;int peakEvents=0;
+    double rawPeak=0,cyclePeak=0;bool peakPreview=false;int peakEvents=0;
     QObject::connect(&page,&FpgaControlPage::secondHarmonicPeakReady,&page,
-        [&](quint16,quint32,quint64,double peak,bool preview){cyclePeak=peak;peakPreview=preview;++peakEvents;});
+        [&](quint16,quint32,quint64,double peak,bool preview,double raw){rawPeak=raw;cyclePeak=peak;peakPreview=preview;++peakEvents;});
     auto appendWord=[](QByteArray &bytes,qint32 value){for(int i=0;i<4;++i)bytes.append(char(quint32(value)>>(8*i)));};
     for(qint32 value:{1,2,3,4,100,200,11,12,13,14,110,210})appendWord(wave.pointBytes,value);
     page.setConnectionState(true,false);
@@ -517,6 +517,12 @@ int main(int argc,char **argv) {
     require(!page.findChild<QComboBox*>("fpgaWaveComponent48")&&!page.findChild<QComboBox*>("fpgaWaveComponent49")&&secondPlot,"both DLIA channels display their data without component selectors");
     require(plot->property("sampleMaximum").toDouble()==110&&secondPlot->property("sampleMaximum").toDouble()==210,"H1 and H2 are displayed together by default");
     require(std::abs(cyclePeak-210.0/105)<1e-9&&!peakPreview,"format2 publishes cycle peak ratio");
+    auto impulse = wave;
+    impulse.format=0; impulse.bytesPerPoint=8; impulse.totalPoints=5; impulse.pointBytes.clear();
+    for(qint32 value:{1,0,2,0,3,15,4,0,5,0})appendWord(impulse.pointBytes,value);
+    page.updateWaveform(impulse);
+    require(std::abs(cyclePeak-5.0/3)<1e-9 && rawPeak==5,"trend filters the harmonics within a scan and retains the raw ratio");
+    page.updateWaveform(wave);
     auto *triggerMode = page.findChild<QCheckBox*>("fpgaWaveformTrigger");
     require(triggerMode && !triggerMode->isChecked(), "physical scan origin is the default");
     require(page.findChild<QLabel*>("fpgaWaveSummary48")->text().contains("FPGA scan origin"),

@@ -1613,6 +1613,17 @@ void FpgaControlPage::updateWaveform(const VaporView::FpgaWave::CompletedStream 
     for(auto *iq:iqPlots_.value(s.source))activePlots.append(static_cast<SamplePlot*>(iq));
     double maxH2 = std::numeric_limits<double>::quiet_NaN();
     double maxNormalizedH2 = std::numeric_limits<double>::quiet_NaN();
+    // Three-point boxcar with replicated endpoints, applied before display decimation.
+    bool filterTrend = !adc && !s.preview && s.totalPoints >= 3;
+    VaporView::FpgaWave::HarmonicReferenceMean filteredReference;
+    double filteredMax = -std::numeric_limits<double>::infinity();
+    std::pair<double, double> left, center;
+    const auto filterPoint = [&](std::pair<double, double> right) {
+        filteredReference.add((left.first + center.first + right.first) / 3.0);
+        filteredMax = std::max(filteredMax, (left.second + center.second + right.second) / 3.0);
+        left = center;
+        center = right;
+    };
     QVector<double> normalizedH2;
     const auto publishDisplay = [&]() {
         QVector<QVector<double>> samples;
@@ -1627,7 +1638,8 @@ void FpgaControlPage::updateWaveform(const VaporView::FpgaWave::CompletedStream 
         emit waveformDisplayUpdated(s.source, samples, components, l->text(), s.totalPoints, s.preview, plot->sampleStride);
         if (!adc && !rerendering_)
             emit secondHarmonicPeakReady(s.source, s.cycleId, s.timestamp,
-                maxNormalizedH2, s.preview);
+                filterTrend ? VaporView::FpgaWave::normalizedSecondHarmonic(filteredReference.value(), filteredMax) : maxNormalizedH2,
+                s.preview, filterTrend ? maxNormalizedH2 : qQNaN());
     };
     const quint32 expectedBytes=adc?(s.format<=1?4u:0u):s.format==0?8u:s.format==1?16u:s.format==2?24u:0u;
     const quint32 availablePoints = expectedBytes ? quint32(s.pointBytes.size() / expectedBytes) : 0;
@@ -1642,7 +1654,7 @@ void FpgaControlPage::updateWaveform(const VaporView::FpgaWave::CompletedStream 
             en + (incomplete ? "current cycle incomplete or faulty" : "current waveform format or length invalid"));
         if (!adc && !rerendering_)
             emit secondHarmonicPeakReady(s.source, s.cycleId, s.timestamp,
-                std::numeric_limits<double>::quiet_NaN(), false);
+                std::numeric_limits<double>::quiet_NaN(), false, qQNaN());
         return;
     }
     if (!rerendering_) {
@@ -1660,6 +1672,12 @@ void FpgaControlPage::updateWaveform(const VaporView::FpgaWave::CompletedStream 
             const double h2 = s.format == 1 ? std::hypot(read(2), read(3)) : read(component+1);
             maxH2 = std::isfinite(maxH2) ? qMax(maxH2, h2) : h2;
             referenceH1.add(h1);
+            if (h1 < 0) filterTrend = false; // Preserve the original invalid-reference handling.
+            if (filterTrend) {
+                const std::pair<double, double> sample{h1, h2};
+                if (point == 0) left = center = sample;
+                else filterPoint(sample);
+            }
             if (point % stride == 0) normalizedH2.append(h2);
         }
         if(point%stride==0) {
@@ -1686,6 +1704,7 @@ void FpgaControlPage::updateWaveform(const VaporView::FpgaWave::CompletedStream 
     }
     bool heldSweep = false;
     if (!adc) {
+        if (filterTrend) filterPoint(center);
         for (double &sample : normalizedH2)
             sample = VaporView::FpgaWave::normalizedSecondHarmonic(referenceH1.value(), sample);
         maxNormalizedH2 = VaporView::FpgaWave::normalizedSecondHarmonic(referenceH1.value(), maxH2);

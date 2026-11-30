@@ -876,9 +876,9 @@ void MainWindow::setupFpgaControlPage()
                 state_->tcp_wave_panel_->setFpgaWaveform(source, samples, components, detail, totalPoints, preview, sampleStride);
         });
     connect(page, &FpgaControlPage::secondHarmonicPeakReady, this,
-        [this](quint16 source, quint32 cycleId, quint64 timestamp, double peak, bool preview) {
+        [this](quint16 source, quint32 cycleId, quint64 timestamp, double peak, bool preview, double rawPeak) {
             if (state_->tcp_wave_panel_)
-                state_->tcp_wave_panel_->setFpgaSecondHarmonicPeak(source, cycleId, timestamp, peak, preview);
+                state_->tcp_wave_panel_->setFpgaSecondHarmonicPeak(source, cycleId, timestamp, peak, preview, rawPeak);
         });
     const auto dispatch = [this, controller](const QJsonObject& request, std::function<void()> local) {
         if (isUiTestMode()) state_->fpga_page_->simulateOperation(request);
