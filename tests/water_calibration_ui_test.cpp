@@ -15,6 +15,7 @@
 #include <QLabel>
 #include <QKeyEvent>
 #include <QLineEdit>
+#include <QListWidget>
 #include <QPushButton>
 #include <QPlainTextEdit>
 #include <QSpinBox>
@@ -182,6 +183,44 @@ int main(int argc,char **argv)
     if(app.arguments().value(1)=="--dpi-check") {
         std::cout<<"Qt primary screen DPI scale="<<app.primaryScreen()->devicePixelRatio()<<std::endl;
         check(std::abs(app.primaryScreen()->devicePixelRatio()-app.arguments().value(2).toDouble())<0.01,"Qt renders at the requested process DPI scale");
+    }
+    {
+        Rig compare;
+        compare.task(816, QStringLiteral("ppmv·m"), 10);
+        compare.stage(100,2,4);
+        compare.bus.setDevice(true, {{"backend","usb"},{"serial","hardware"}}); compare.service->synchronize();
+        compare.stage(200,4,4); compare.stage(340,6,4);
+        WaterCalibrationPage review(nullptr,compare.root.path(),compare.service);
+        review.resize(1280, 1000); review.show();
+        control<QTabWidget>(review,"calibrationWorkspaces")->setCurrentIndex(1); QApplication::processEvents();
+        auto *choices = control<QListWidget>(review,"calibrationFitStages");
+        auto *results = control<QTableWidget>(review,"calibrationFitComparison");
+        auto *progress = control<QProgressBar>(review,"calibrationFitProgress");
+        check(choices->count()==3,"completed stages are independently selectable");
+        const auto fit = [&]{ control<QPushButton>(review,"calibrationFit")->click(); compare.service->synchronize(); QApplication::processEvents(); };
+        choices->item(2)->setCheckState(Qt::Unchecked); fit();
+        choices->item(2)->setCheckState(Qt::Checked); fit();
+        check(results->rowCount()==2 && results->item(0,3)->text().toDouble()>0 && progress->value()==progress->maximum(),
+              "two groups retain distinct comparison rows, common-data error and completed progress");
+        auto *graph = control<QWidget>(review,"calibrationFitPlot");
+        const auto image = graph->grab().toImage();
+        for (int i=0; i<2; ++i) {
+            const auto color = CalibrationFitPlot::lineColor(i).toRgb();
+            int pixels = 0;
+            for (int y=0; y<image.height(); ++y) for (int x=0; x<image.width(); ++x)
+                if (image.pixelColor(x,y).rgb() == color.rgb()) ++pixels;
+            check(pixels > 10, "each comparison curve is visible in the same plot");
+        }
+        results->selectRow(0); control<QPushButton>(review,"calibrationApplyFit")->click();
+        compare.service->synchronize(); QApplication::processEvents();
+        compare.service->generateFile("subset"); compare.service->synchronize();
+        QString error; const auto files=compare.service->view().files;
+        check(files.size()==1,"selected subset generates a calibration file");
+        auto saved=CalibrationFileStore(compare.root.path()).read(files.first(),false,&error);
+        check(saved.valid && saved.project.stages.size()==3 && saved.project.fits[816].stageIds.size()==2,
+              "reopening recomputes the chosen group and preserves the unused stage");
+        auto *stages=control<QTableWidget>(review,"calibrationStages");
+        check(stages->item(0,7)->text()=="2" && stages->item(0,8)->text()=="0.00%", "stage rows show full-stage mean and RSD");
     }
     Rig r;WaterCalibrationPage page(nullptr,r.root.path(),r.service);page.resize(1280,1000);page.show();
     {
@@ -425,8 +464,8 @@ int main(int argc,char **argv)
     checkSteps({true, true, true, true, true, false});
     const auto selectionStatus = control<QLabel>(page,"calibrationStatus")->text();
     check(r.service->view().selected.filename == view.files.first() && !r.service->view().error &&
-          selectionStatus.contains(QStringLiteral("设备身份不同")) && selectionStatus.contains(QStringLiteral("模拟定标")),
-          "one click selects the simulator file on hardware and shows both advisories");
+          !selectionStatus.contains(QStringLiteral("设备身份不同")) && !selectionStatus.contains(QStringLiteral("仅作参考")),
+          "one click selects the simulator file on hardware without a device warning");
     r.bus.setDevice(true,r.identity);
     control<QPushButton>(page,"calibrationInspectFile")->click();
     r.service->synchronize();

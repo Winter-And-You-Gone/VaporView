@@ -12,9 +12,11 @@ void RealtimePeakBus::setDevice(bool connected,const QJsonObject& identity)
     {
         QMutexLocker lock(&mutex_);
         if(connected_==connected && identity_==identity) return;
+        if (connected_ != connected || identity_["transport"] != identity["transport"]) {
+            stream_=calibrationUuid();++segment_;sequence_=0;keys_.clear();seen_.clear();
+            remoteStream_.clear();remoteSequence_=0;
+        }
         connected_=connected;identity_=identity;
-        stream_=calibrationUuid();++segment_;sequence_=0;keys_.clear();seen_.clear();
-        remoteStream_.clear();remoteSequence_=0;
     }
     emit deviceChanged(connected,identity);
 }

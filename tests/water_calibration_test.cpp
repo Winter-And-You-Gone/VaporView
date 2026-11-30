@@ -47,7 +47,7 @@ static void testLiveWaterSnapshot()
     snapshot = service.liveSnapshot();
     check(!snapshot.inSitu1368.valid && snapshot.inSitu1368.id.isEmpty() && snapshot.inSitu1368.ageMs == -1 &&
           snapshot.column816.valid && snapshot.column816.ageMs == 1831 &&
-          std::abs(snapshot.column816.value - 45000) < 1e-8 && snapshot.column816.status.contains(QStringLiteral("外推")), "a stream gap expires only the silent channel at read time");
+          std::abs(snapshot.column816.value - 45000) < 1e-8 && snapshot.column816.status == QStringLiteral("有效初始浓度；未进行温压补偿"), "a stream gap expires only the silent channel at read time");
     service.synchronize();
     check(!service.view().live.contains(1368) && service.view().live.contains(816), "tick agrees with snapshot freshness");
     rig.pair(5, 4, true);
@@ -131,7 +131,7 @@ int main(int argc,char **argv)
         for (const auto *field : {"peak", "max_value"})
             outside.feature.fields[outside.feature.headers.indexOf(QLatin1String(field))] = QString::number(peak);
         const auto predicted = calculate(outside, 816, &predictionFit);
-        check(predicted.valid && predicted.value == 2 * peak + 1 && predicted.status.contains(QStringLiteral("外推")),
+        check(predicted.valid && predicted.value == 2 * peak + 1 && predicted.status == QStringLiteral("有效初始浓度；未进行温压补偿"),
               "extrapolate above and below the standards with the fitted slope and intercept");
         const auto historical = calculate(outside, 816, &predictionFit, PredictionPolicy::LegacyCalibratedRange);
         QString archiveError;

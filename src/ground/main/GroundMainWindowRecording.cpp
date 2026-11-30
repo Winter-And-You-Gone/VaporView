@@ -96,14 +96,13 @@ QDialog *showRecordingCalibrationDialog(QWidget *parent,
     if (shown.selected.valid) files->setCurrentIndex(files->findData(shown.selected.filename));
     const QString selectedPath = shown.selected.filename;
     const QString selectedSha256 = shown.selected.sha256;
-    const QString identityWarning = shown.identityWarning;
     const auto updateChoice = [=]() {
         const auto path = files->currentData().toString();
         dialog->expectedSha256 = path == selectedPath ? selectedSha256 : QString();
         confirm->setEnabled(!dialog->expectedSha256.isEmpty());
         if (path.isEmpty() || path == selectedPath) {
-            status->setText(path.isEmpty() ? QString() : identityWarning);
-            status->setVisible(!status->text().isEmpty());
+            status->clear();
+            status->hide();
             return;
         }
         status->setText(english ? QStringLiteral("Checking calibration file…") : QStringLiteral("正在校验定标文件…"));

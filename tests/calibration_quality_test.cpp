@@ -514,8 +514,8 @@ void processFaults()
         check(before.status=="paused" && before.effectiveMs==restored.project.stages.first().effectiveMs,"restart never credits the offline interval");
         recovery.offer(before.samples[816].first());recovery.synchronize();
         check(counter(recovery.diagnostics(),"duplicate")==1,"forced recovery rejects a saved record ID replay");
-        recovery.setDevice(true,{{"backend","simulator"},{"serial","DIFFERENT_TEST_DEVICE"}});recovery.startStage(0,true);recovery.synchronize();
-        check(!recovery.view().acquiring && recovery.view().project.deviceIdentity==project.deviceIdentity,"identity confirmation cannot merge another device after a kill");
+        recovery.setDevice(true,{{"backend","simulator"},{"serial","DIFFERENT_TEST_DEVICE"}});recovery.startStage(0);recovery.synchronize();
+        check(!recovery.view().acquiring && recovery.view().message.contains(QStringLiteral("近期完整有效周期")),"recovery needs a fresh valid cycle after a kill");
     }
     const auto checkpoint=read(filename);const auto checkpointHash=QCryptographicHash::hash(checkpoint,QCryptographicHash::Sha256);
     child.start(QCoreApplication::applicationFilePath(),{"--fault-child",root.path(),"save"});check(child.waitForStarted(5000),"launch owned saving child");

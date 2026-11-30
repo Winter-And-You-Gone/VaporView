@@ -74,14 +74,13 @@ inline QString validateSessionRuntimeSnapshot(const QJsonObject& snapshot, bool 
 }
 // Shared numeric predictor used by WaterCalibration::calculate and the headless
 // Sky recorder. Model selection, identity and source checks precede this call.
-inline bool calculateWaterInitial(double a,double b,double rMin,double rMax,double peak,
+inline bool calculateWaterInitial(double a,double b,double peak,
                                  double& initial,QString& status)
 {
     if(!std::isfinite(peak)) {status=QStringLiteral("没有有效的完整周期峰值");return false;}
     initial=evaluateWaterLinear(a,b,peak);
     if(!std::isfinite(initial) || initial<0) {status=QStringLiteral("初始浓度非有限或小于零");return false;}
-    status = (peak < rMin || peak > rMax) ? QStringLiteral("线性外推浓度；未进行温压补偿")
-                                          : QStringLiteral("有效初始浓度；未进行温压补偿");
+    status = QStringLiteral("有效初始浓度；未进行温压补偿");
     return true;
 }
 inline QString concentrationRecordId(const QString& session, quint32 channel, quint64 sequence)
@@ -99,7 +98,7 @@ inline QJsonObject calculateRuntimeConcentration(const QJsonObject& runtime,cons
     double initial=std::numeric_limits<double>::quiet_NaN();QString status;
     bool valid=(f.quality&~quint32(InvalidReference))==0 && f.validPoints>0 && f.peakIndex>=0 && quint64(f.peakIndex)<l.originalPoints;
     if(p.isEmpty()){valid=false;status=QStringLiteral("该波长未定标");}
-    else if(valid)valid=calculateWaterInitial(p["a"].toDouble(),p["b"].toDouble(),p["r_min"].toDouble(),p["r_max"].toDouble(),f.peak,initial,status);
+    else if(valid)valid=calculateWaterInitial(p["a"].toDouble(),p["b"].toDouble(),f.peak,initial,status);
     else status=QStringLiteral("周期质量不合格（flags=%1）").arg(f.quality);
     QJsonObject result{{"session_id",session},{"record_id",concentrationRecordId(session,l.channel,sequence)},{"wavelength_nm",w},{"fpga_channel",l.channel},
         {"host_time_us",QString::number(host)},{"fpga_tick",QString::number(l.fpgaTick)},

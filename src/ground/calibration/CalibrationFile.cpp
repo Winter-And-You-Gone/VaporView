@@ -129,7 +129,7 @@ bool CalibrationFileStore::saveAcquisitionProgress(const CalibrationProject& p,Q
                 const auto& record=rows[row];
                 const auto invalid=record.feature.sourceError();
                 if(!invalid.isEmpty() || record.stageId!=source.id || record.taskId!=p.id ||
-                    record.deviceIdentity!=p.deviceIdentity || record.feature.channel!=channelForWavelength(wave)) {
+                    record.feature.channel!=channelForWavelength(wave)) {
                     *error=QStringLiteral("增量草稿含无效来源记录：%1").arg(invalid);return false;
                 }
                 appended.append(record.toJson());

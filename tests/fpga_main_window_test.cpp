@@ -1934,8 +1934,8 @@ static void localSimulatorRouting()
     auto *confirmation = recordingCalibrationDialog(window);
     check(confirmation, "local recording asks which calibration to use");
     auto *status = confirmation->findChild<QLabel*>(QStringLiteral("recordingCalibrationStatus"));
-    check(status && status->isVisible() && status->text().contains(QStringLiteral("设备身份不同")),
-          "local confirmation shows the current file's identity warning");
+    check(status && !status->isVisible(),
+          "local confirmation accepts the current file without an identity warning");
     confirmRecordingCalibration(window);
     if (!waitUntil([&] { return recording.recording_service_->status().active; })) {
         const auto *dialog = recordingCalibrationDialog(window);
@@ -3408,13 +3408,10 @@ static void remoteRecordingCalibrationUi()
     require(files && files->findData(file.filename) >= 0, "remote recording lists installed calibration");
     files->setCurrentIndex(files->findData(file.filename));
     auto *status = dialog->findChild<QLabel*>(QStringLiteral("recordingCalibrationStatus"));
-    require(status && waitUntil([&] { return status->isVisible() && status->text().contains(QStringLiteral("设备身份不同")); }) &&
-            !status->text().contains(QStringLiteral("模拟定标")), "hardware file previews only the device mismatch");
+    require(status && waitUntil([&] { return !status->isVisible(); }), "hardware file is accepted across devices");
     require(files->findData(simulatedPath) >= 0, "remote recording lists the simulator calibration");
     files->setCurrentIndex(files->findData(simulatedPath));
-    require(waitUntil([&] { return status->isVisible() && status->text().contains(QStringLiteral("模拟定标")); }) &&
-            status->text().contains(QStringLiteral("设备身份不同")), "simulator file previews both warnings on hardware");
-    const auto warning = status->text();
+    require(waitUntil([&] { return !status->isVisible(); }), "simulator file is accepted on hardware");
     require(!dialog->findChild<QCheckBox*>() && starts.isEmpty() &&
             !calibration.service->view().selected.valid && !calibration.service->view().locked,
             "preview needs no checkbox and leaves selection and recording untouched");
@@ -3424,7 +3421,7 @@ static void remoteRecordingCalibrationUi()
     require(!recordingCalibrationDialog(window), "remote start in flight cannot open another confirmation");
     const auto command = starts.front();
     const auto payload = QJsonDocument::fromJson(command.payload).object();
-    require(payload.value("file_sha256").toString() == simulated.sha256 && payload.value("identity_warning").toString() == warning &&
+    require(payload.value("file_sha256").toString() == simulated.sha256 && !payload.contains("identity_warning") &&
             calibration.service->view().locked,
             "remote StartRecording carries and locks the selected calibration snapshot");
     CommandAck ack;

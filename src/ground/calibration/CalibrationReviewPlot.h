@@ -33,7 +33,11 @@ private:
 class CalibrationFitPlot final : public QWidget
 {
 public:
-    CalibrationProject project;
+    QVector<StageFit> curves;
+    QVector<QPointF> points;
+    QVector<double> deviations;
+    QString unit;
+    static QColor lineColor(int index);
     int wavelength = 816;
     using QWidget::QWidget;
 protected:
