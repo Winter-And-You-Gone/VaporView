@@ -409,7 +409,7 @@ void interruptions()
     rig.bus.publish(1700000000000000ULL+rig.now*1000,remote); // Exact transport replay is suppressed by the bus.
     remote.cycleId=rig.cycleId++;remote.featureSequence=9;
     rig.bus.publish(1700000000000000ULL+rig.now*1000,remote);rig.service->synchronize();view=rig.service->view();
-    check(!view.acquiring && view.project.stages.first().statistics(816).invalid==1,"remote out-of-order sequence is retained as invalid and pauses");
+    check(view.acquiring && view.project.stages.first().statistics(816).invalid==1,"isolated remote sequence error is retained without pausing");
     check(counter(rig.bus.diagnostics(),"duplicate")==1 && counter(rig.bus.diagnostics(),"continuity_errors")==1,
         "bus reports transport replay and sequence discontinuity independently");
     report({{"phase","interruptions_and_order"},{"service_diagnostics",rig.service->diagnostics()},{"bus_diagnostics",rig.bus.diagnostics()}});

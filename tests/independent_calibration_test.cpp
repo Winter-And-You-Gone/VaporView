@@ -220,10 +220,42 @@ int main(int argc,char **argv)
         check(!two.fit().isEmpty(),"one concentration level fails fit");
     }
     {
-        Rig quality;quality.task();quality.service->addStage(100,4000);quality.service->synchronize();quality.pair(2,4);quality.service->startStage(0);quality.service->synchronize();
-        quality.now+=500;quality.pair(2,4,true);
-        const auto state=quality.service->view();check(!state.acquiring && !state.project.stages[0].effectiveMs && state.project.stages[0].statistics(816).invalid==1,"invalid cycle retained and pauses without crediting bad interval");
-        quality.service->startStage(0);quality.service->synchronize();check(!quality.service->view().acquiring,"invalid latest cycle cannot reuse a preceding good preflight");
+        Rig quality;quality.task(1368);quality.service->addStage(100,1000);quality.service->synchronize();quality.pair(2,4);
+        quality.service->startStage(0);quality.service->synchronize();
+        quality.now+=500;quality.pair(2,4);
+        for(int i=0;i<2;++i) {
+            quality.now+=250;
+            auto partial=cycle(1368,4,quality.cycleId++);
+            partial.complete=false;partial.partial=true;partial.dliaPoints.removeLast();
+            partial.normalizedFeature=FpgaWave::normalizedCycleFeature(partial);
+            quality.bus.publish(1700000000000000ULL+quality.now*1000,partial);quality.service->synchronize();
+        }
+        auto stage=quality.service->view().project.stages[0];
+        check(stage.status=="acquiring" && stage.effectiveMs==500 && stage.statistics(1368).invalid==2,
+              "short burst of incomplete selected cycles retained without pausing or credit");
+        quality.now+=1000;quality.pair(2,4);
+        check(quality.service->view().project.stages[0].effectiveMs==500,"first good cycle after a loss only restores timing baseline");
+        quality.now+=500;quality.pair(2,4);
+        stage=quality.service->view().project.stages[0];
+        check(stage.status=="complete" && stage.effectiveMs==1000 && stage.evidenceRuns.size()==1 &&
+              stage.statistics(1368).valid==3 && stage.statistics(1368).invalid==2,
+              "same evidence run completes automatically with only consecutive valid intervals");
+    }
+    {
+        Rig quality;quality.task();quality.service->addStage(100,4000);quality.service->synchronize();quality.pair(2,4);
+        quality.service->startStage(0);quality.service->synchronize();
+        for(int i=0;i<4;++i){quality.now+=500;quality.pair(2,4,true);}
+        check(quality.service->view().acquiring,"quality gaps up to the stream timeout keep the stage open");
+        ++quality.now;quality.service->synchronize();
+        const auto stage=quality.service->view().project.stages[0];
+        check(stage.status=="paused" && stage.effectiveMs==0 && stage.statistics(816).invalid==4,
+              "sustained loss of valid cycles pauses despite active peer and incoming bad cycles");
+        quality.service->startStage(0);quality.service->synchronize();
+        check(!quality.service->view().acquiring,"invalid latest cycle cannot pass resume preflight");
+        quality.pair(2,4);quality.service->startStage(0);quality.service->synchronize();
+        quality.now+=500;quality.pair(2,4);
+        check(quality.service->view().acquiring && quality.service->view().project.stages[0].effectiveMs==500,
+              "confirmed resume after sustained loss credits only new data");
         quality.service->setExternalSessionOpen(true);quality.pair(2,4);quality.service->startStage(0);quality.service->synchronize();
         check(!quality.service->view().acquiring,"externally started or paused remote Session blocks collection");
     }
