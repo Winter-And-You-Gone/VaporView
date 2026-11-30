@@ -68,7 +68,7 @@ public:
     void setWaterCalibration(const QString &key, const QString &name, const QString &unit, bool locked, const QString &detail, const QString &inSituUnit = {});
     void clearWaterSamples(); // Concentration time series only.
     void clearWaterProfiles();
-    void appendWaterSample(int channel, const QString &id, qint64 timeMs, double value, double heightM, double distanceM = qQNaN());
+    void appendWaterSample(int channel, const QString &id, qint64 timeMs, double value, double heightM, double distanceM = qQNaN(), const QString &invalidReason = {});
     void setUiTestMode(bool enabled);
     void setUiTestConnected(bool connected);
     void setRemoteWaveTcpState(VaporView::DeviceState state);
@@ -308,6 +308,7 @@ private:
         QString id;
         qint64 timeMs;
         double value, average;
+        QString invalidReason;
     };
     QMap<int, QVector<WaterSample>> water_samples_;
     std::array<std::optional<WaterSample>, 2> latest_valid_water_;

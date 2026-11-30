@@ -1597,16 +1597,21 @@ protected:
             QPolygonF segment;
             // Keep historical vertices stable as new peaks extend the time axis.
             segment.reserve(finiteCount);
+            const auto drawSegment = [&] {
+                if (segment.size() == 1) {
+                    painter.setBrush(seriesColor);
+                    painter.drawEllipse(segment.first(), 2.0, 2.0);
+                } else if (segment.size() > 1) {
+                    painter.drawPolyline(segment);
+                }
+                segment.clear();
+            };
             for (int i = 0; i < count; ++i)
             {
                 const float value = visibleValue(startIndex + i);
                 if (!std::isfinite(value))
                 {
-                    if (segment.size() >= 2)
-                    {
-                        painter.drawPolyline(segment);
-                    }
-                    segment.clear();
+                    drawSegment();
                     continue;
                 }
 
@@ -1615,10 +1620,7 @@ protected:
                 segment.push_back(QPointF(plotRect.left() + ratio * plotRect.width(),
                                           plotRect.bottom() - normalized * plotRect.height()));
             }
-            if (segment.size() >= 2)
-            {
-                painter.drawPolyline(segment);
-            }
+            drawSegment();
         }
         else
         {
@@ -3627,7 +3629,7 @@ void TcpWavePanel::clearWaterProfiles()
     refreshWaterPlots();
 }
 
-void TcpWavePanel::appendWaterSample(int channel, const QString &id, qint64 timeMs, double value, double heightM, double distanceM)
+void TcpWavePanel::appendWaterSample(int channel, const QString &id, qint64 timeMs, double value, double heightM, double distanceM, const QString &invalidReason)
 {
     if (!fpga_mode_ || channel < 0 || channel > 1 || water_calibration_key_.isEmpty() || id.isEmpty() || timeMs <= 0) return;
     last_water_id_[channel] = id;
@@ -3638,7 +3640,7 @@ void TcpWavePanel::appendWaterSample(int channel, const QString &id, qint64 time
         const double pathM = channel == 0 ? 0.10 : 2.0 * distanceM;
         const double average = unit == VaporView::WaterCalibrationUnits::integratedColumn && std::isfinite(pathM) && pathM > 0
             ? value / pathM : qQNaN();
-        series.append({id, timeMs, value, average});
+        series.append({id, timeMs, value, average, invalidReason});
         water_stability_[channel].append({timeMs, value});
         average_stability_[channel].append({timeMs, average});
         if (std::isfinite(value)) latest_valid_water_[channel] = series.last();
@@ -3676,6 +3678,11 @@ void TcpWavePanel::refreshWaterPlots(int changedChannel)
                  count ? QString::number(count) : missing);
         const auto &series = water_samples_.value(channel);
         const auto &valid = latest_valid_water_[channel];
+        QString invalidStatus;
+        if (!series.isEmpty() && !std::isfinite(series.last().value)) {
+            invalidStatus = series.last().invalidReason;
+            if (invalidStatus.isEmpty()) invalidStatus = is_english_ ? QStringLiteral("Invalid sample") : QStringLiteral("样本无效");
+        }
         QString reading = missing + ' ' + waiting;
         if (water_calibration_key_.isEmpty()) {
             reading = is_english_ ? selectText : QStringLiteral("未选择定标文件");
@@ -3684,9 +3691,9 @@ void TcpWavePanel::refreshWaterPlots(int changedChannel)
                 reading = QStringLiteral("%1 %2 · %3").arg(formatWaterConcentration(valid->value), displayUnit,
                     QDateTime::fromMSecsSinceEpoch(valid->timeMs).toString(QStringLiteral("HH:mm:ss")));
             }
-            if (!series.isEmpty() && !std::isfinite(series.last().value)) {
-                if (valid) reading.prepend(is_english_ ? QStringLiteral("Last valid: ") : QStringLiteral("上次有效："));
-                reading.prepend(is_english_ ? QStringLiteral("Invalid sample · ") : QStringLiteral("样本无效 · "));
+            if (!invalidStatus.isEmpty()) {
+                reading = valid ? invalidStatus + (is_english_ ? QStringLiteral(" · Last valid: ") : QStringLiteral(" · 上次有效：")) + reading
+                                : invalidStatus;
             }
         }
         QVector<float> values, averages;
@@ -3701,18 +3708,21 @@ void TcpWavePanel::refreshWaterPlots(int changedChannel)
             cards.concentrationReading->setToolTip(reading);
             cards.concentrationTitle->setText(name + unit + suffix);
             cards.concentrationTitle->setToolTip(cards.concentrationTitle->text());
-            cards.series->setEmptyText(water_calibration_key_.isEmpty() ? selectText : waiting);
+            cards.series->setEmptyText(!invalidStatus.isEmpty() ? invalidStatus : (water_calibration_key_.isEmpty() ? selectText : waiting));
             cards.series->setPeakValues(values, times);
             cards.averageTitle->setText(averageName + suffix);
             cards.averageTitle->setToolTip(cards.averageTitle->text());
             QString averageReading = water_calibration_key_.isEmpty() ? selectText : waiting;
-            if (!series.isEmpty() && std::isfinite(series.last().average)) {
+            if (!invalidStatus.isEmpty()) {
+                averageReading = invalidStatus;
+            } else if (!series.isEmpty() && std::isfinite(series.last().average)) {
                 averageReading = QStringLiteral("%1 ppmv · %2").arg(formatWaterConcentration(series.last().average),
                     QDateTime::fromMSecsSinceEpoch(series.last().timeMs).toString(QStringLiteral("HH:mm:ss")));
             } else if (channel == 1 && !series.isEmpty() && std::isfinite(series.last().value) && displayUnit == VaporView::WaterCalibrationUnits::integratedColumn) {
                 averageReading = is_english_ ? QStringLiteral("Waiting for valid range") : QStringLiteral("等待有效测距");
             }
             cards.averageReading->setText(averageReading);
+            cards.averageReading->setToolTip(averageReading);
             cards.averageSeries->setEmptyText(averageReading);
             cards.averageSeries->setPeakValues(averages, times);
             if (!cards.profile) return;
