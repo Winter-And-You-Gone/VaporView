@@ -651,8 +651,16 @@ void CalibrationService::tick()
     }
     if(state_.acquiring) {
         auto& s=state_.project.stages[state_.activeStage];
-        if(now!=wallCursor_){s.wallMs+=now-wallCursor_;wallCursor_=now;dirty_=true;}
-        if((!remoteEvidence_ || remoteReady_) && (!state_.connected || now-cursor_>StreamGapMs))
+        // A checkpoint can leave several seconds of received peaks waiting in the FIFO.
+        // Advance stage time only as far as the next receipt until the worker catches up.
+        const auto through = peaks_.empty() ? now : peaks_.front().time;
+        if (through > wallCursor_) {
+            s.wallMs += through - wallCursor_;
+            wallCursor_ = through;
+            dirty_ = true;
+        }
+        const bool streamTimedOut = through > cursor_ && through - cursor_ > StreamGapMs;
+        if ((!remoteEvidence_ || remoteReady_) && (!state_.connected || streamTimedOut))
             pause(QStringLiteral("所选通道超过 2 秒未收到有效周期，采集已暂停；信号恢复后请重新确认稳定并继续"));
     }
     if(dirty_ && now-lastSaveAttempt_>=1000) {persist(true);emit changed();}
