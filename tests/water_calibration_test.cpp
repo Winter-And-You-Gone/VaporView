@@ -40,7 +40,7 @@ static void testLiveWaterSnapshot()
     check(ground.valid && column.valid && std::abs(ground.value - 10) < 1e-8 && std::abs(column.value - 25000) < 1e-8 &&
           ground.hostTimeUs == host && column.hostTimeUs == host && ground.ageMs == 170 && column.ageMs == 170 &&
           !ground.id.isEmpty() && !column.id.isEmpty() && ground.id != column.id && ground.unit == snapshot.unit && column.unit == snapshot.unit &&
-          !ground.status.isEmpty() && column.origin == "software_test", "both readings carry mapped values, source and reception time");
+          !ground.status.isEmpty() && column.origin == "unverified", "both readings carry mapped values, source and reception time");
     rig.bus.publish(host + 170000, IndependentCalibrationTest::cycle(816, 9, rig.cycleId++));
     service.synchronize();
     rig.now += 1831;

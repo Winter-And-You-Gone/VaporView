@@ -188,7 +188,7 @@ int main(int argc,char **argv)
         Rig compare;
         compare.task(816, QStringLiteral("ppmv·m"), 10);
         compare.stage(100,2,4);
-        compare.bus.setDevice(true, {{"backend","usb"},{"serial","hardware"}}); compare.service->synchronize();
+        compare.bus.setDevice(true, "fpga_virtual_tcp"); compare.service->synchronize();
         compare.stage(200,4,4); compare.stage(340,6,4);
         WaterCalibrationPage review(nullptr,compare.root.path(),compare.service);
         review.resize(1280, 1000); review.show();
@@ -458,7 +458,7 @@ int main(int argc,char **argv)
     r.service->synchronize();
     checkSteps({true, true, true, true, true, false});
     tabs->setCurrentIndex(2);
-    r.bus.setDevice(true, {{"backend", "winusb"}, {"serial", "PAGE_TEST_DEVICE"}});
+    r.bus.setDevice(true, "fpga_virtual_tcp");
     control<QPushButton>(page,"calibrationSelectFile")->click();
     r.service->synchronize();
     checkSteps({true, true, true, true, true, false});
@@ -466,7 +466,7 @@ int main(int argc,char **argv)
     check(r.service->view().selected.filename == view.files.first() && !r.service->view().error &&
           !selectionStatus.contains(QStringLiteral("设备身份不同")) && !selectionStatus.contains(QStringLiteral("仅作参考")),
           "one click selects the simulator file on hardware without a device warning");
-    r.bus.setDevice(true,r.identity);
+    r.bus.setDevice(true,r.transport);
     control<QPushButton>(page,"calibrationInspectFile")->click();
     r.service->synchronize();
     QApplication::processEvents();

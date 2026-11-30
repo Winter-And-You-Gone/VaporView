@@ -29,13 +29,13 @@ struct Rig
     std::shared_ptr<CalibrationService> service;
     RealtimePeakBus bus;
     quint32 cycleId=1;
-    const QJsonObject identity{{"backend","simulator"},{"serial","SOFTWARE_TEST_ONLY"}};
+    const QString transport = QStringLiteral("fpga_usb");
     Rig() {
         check(root.isValid(),"isolated installation root");
         service=std::make_shared<CalibrationService>(root.path(),[this]{return now.load();});
         QObject::connect(&bus,&RealtimePeakBus::peakReady,service.get(),&CalibrationService::offer,Qt::DirectConnection);
         QObject::connect(&bus,&RealtimePeakBus::deviceChanged,service.get(),&CalibrationService::setDevice,Qt::DirectConnection);
-        bus.setDevice(true,identity);service->synchronize();
+        bus.setDevice(true,transport);service->synchronize();
     }
     void pair(int a,int b,bool invalid816=false) {
         const auto id=cycleId++;const auto host=1700000000000000ULL+now.load()*1000;

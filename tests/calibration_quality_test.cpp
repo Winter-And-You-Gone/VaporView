@@ -54,7 +54,6 @@ CalibrationProject syntheticProject(int stages, int rate, int wave=0, const QStr
     auto project = CalibrationProject::create(QStringLiteral("软件模拟容量测试：完整元数据与审核记录"), unit, 0.10);
     project.wavelengthNm=wave;
     project.origin = "software_test";
-    project.deviceIdentity = {{"backend", "simulator"}, {"serial", "SOFTWARE_CAPACITY_TEST_ONLY"}, {"transport", "local_fpga"}};
     const QString stream = calibrationUuid();
     quint64 sequence = 0;
     for (int stageIndex = 0; stageIndex < stages; ++stageIndex) {
@@ -70,7 +69,6 @@ CalibrationProject syntheticProject(int stages, int rate, int wave=0, const QStr
                 PeakRecord record;
                 record.taskId = project.id;
                 record.stageId = stage.id;
-                record.deviceIdentity = project.deviceIdentity;
                 auto& feature = record.feature;
                 ++sequence;
                 feature.streamIdentity = stream;
@@ -268,7 +266,7 @@ void capacity(int stages, int rate)
     restored={};
     if(projectBytes>=240LL*1024*1024) {
         clock.restart();CalibrationService service(root.path(),[]{return quint64(10000);});
-        service.setDevice(true,project.deviceIdentity);service.openProject(filename,true);service.synchronize();
+        service.setDevice(true,"local_fpga");service.openProject(filename,true);service.synchronize();
         const auto original=service.view();service.startStage(0);service.synchronize();const auto guarded=service.view();
         check(!guarded.acquiring && guarded.error && guarded.message.contains(QStringLiteral("容量")),
             "near-limit task is rejected before acquiring another raw cycle");
@@ -439,8 +437,7 @@ void failuresAndShutdown()
 }
 void overloadedCheckpoint()
 {
-    Rig rig;auto project=syntheticProject(2,10,816);project.deviceIdentity=rig.identity;
-    for(auto& stage:project.stages)for(auto& lane:stage.samples)for(auto& row:lane)row.deviceIdentity=rig.identity;
+    Rig rig;auto project=syntheticProject(2,10,816);
     project.stages.append(ConcentrationStage::create(300));project.invalidateFits();
     CalibrationFileStore store(rig.root.path());QString error;
     check(store.saveDraft(project,&error),qPrintable(error));
@@ -476,7 +473,7 @@ void faultChild(const QString& root,const QString& phase)
     std::atomic<quint64> now{10000};CalibrationService service(root,[&]{return now.load();});RealtimePeakBus bus;
     QObject::connect(&bus,&RealtimePeakBus::peakReady,&service,&CalibrationService::offer,Qt::DirectConnection);
     QObject::connect(&bus,&RealtimePeakBus::deviceChanged,&service,&CalibrationService::setDevice,Qt::DirectConnection);
-    bus.setDevice(true,saved.project.deviceIdentity);service.openProject(filename,true);service.synchronize();quint32 id=1;
+    bus.setDevice(true,"local_fpga");service.openProject(filename,true);service.synchronize();quint32 id=1;
     const auto pair=[&]{for(int wave:{816,1368})bus.publish(1700000000000000ULL+now*1000,cycle(wave,wave==816?2:4,id++));service.synchronize();};
     pair();service.startStage(0);service.synchronize();check(service.view().acquiring,"fault child starts isolated acquisition");
     for(;;) {
@@ -509,12 +506,12 @@ void processFaults()
         "forced acquisition termination recovers every acknowledged atomic save");
     {
         quint64 now=30000;CalibrationService recovery(root.path(),[&]{return now;});
-        recovery.setDevice(true,project.deviceIdentity);recovery.openProject(filename,true);recovery.synchronize();
+        recovery.setDevice(true,"local_fpga");recovery.openProject(filename,true);recovery.synchronize();
         const auto before=recovery.view().project.stages.first();
         check(before.status=="paused" && before.effectiveMs==restored.project.stages.first().effectiveMs,"restart never credits the offline interval");
         recovery.offer(before.samples[816].first());recovery.synchronize();
         check(counter(recovery.diagnostics(),"duplicate")==1,"forced recovery rejects a saved record ID replay");
-        recovery.setDevice(true,{{"backend","simulator"},{"serial","DIFFERENT_TEST_DEVICE"}});recovery.startStage(0);recovery.synchronize();
+        recovery.setDevice(true,"fpga_virtual_tcp");recovery.startStage(0);recovery.synchronize();
         check(!recovery.view().acquiring && recovery.view().message.contains(QStringLiteral("近期完整有效周期")),"recovery needs a fresh valid cycle after a kill");
     }
     const auto checkpoint=read(filename);const auto checkpointHash=QCryptographicHash::hash(checkpoint,QCryptographicHash::Sha256);
@@ -668,7 +665,7 @@ void deploymentFixture(const QString& root,bool verify)
         auto project=syntheticProject(2,1,0,QStringLiteral("ppmv·m"));CalibrationFile first,second;
         check(store.generate(project,QStringLiteral("中文用户定标一"),first,&error),qPrintable(error));
         check(store.copy(first.filename,QStringLiteral("中文用户定标二"),second,&error),qPrintable(error));
-        auto policy=std::make_shared<CalibrationService>(root);policy->setDevice(true,project.deviceIdentity);policy->selectFile(first.filename);policy->synchronize();
+        auto policy=std::make_shared<CalibrationService>(root);policy->setDevice(true,"local_fpga");policy->selectFile(first.filename);policy->synchronize();
         Ground::Session::GroundRecordingService recorder;recorder.setCalibrationPolicy(policy);Ground::Session::GroundRecordingOptions options;
         options.baseDirectory=QDir(root).filePath("data");check(recorder.start(options,nullptr,&error),qPrintable(error));
         check(recorder.recordFpgaHarmonics(1700000000000000ULL,cycle(816,2,987)),"installed fixture records an actual canonical Session feature");

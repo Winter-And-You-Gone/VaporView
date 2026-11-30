@@ -412,7 +412,7 @@ static QJsonObject calibrationSnapshot()
         {"model", "validation_linear_v1"}, {"compensation", "unconfigured"},
         {"hardware_mapping", QJsonObject{{"816", 0x31}, {"1368", 0x30}}},
         {"task_id", "33333333-3333-4333-8333-333333333333"}, {"task_name", "storage test"},
-        {"created_utc", "2026-01-01T00:00:00.000Z"}, {"device_identity", QJsonObject{}}, {"channels", channels}};
+        {"created_utc", "2026-01-01T00:00:00.000Z"}, {"channels", channels}};
     runtime["sha256"] = QString::fromLatin1(Session::runtimeCalibrationDigest(runtime));
     return {{"kind", "vaporview_session_calibration"}, {"schema_version", 1},
         {"file_id", fileId}, {"file_sha256", fileHash}, {"runtime", runtime}};

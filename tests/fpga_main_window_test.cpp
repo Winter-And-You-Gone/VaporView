@@ -3365,7 +3365,7 @@ static void remoteRecordingCalibrationUi()
 {
     using namespace VaporView;
     IndependentCalibrationTest::Rig calibration;
-    calibration.bus.setDevice(true, {{"backend", "winusb"}, {"serial", "CALIBRATION_DEVICE"}});
+    calibration.bus.setDevice(true, "fpga_usb");
     const auto file = calibration.complete();
     IndependentCalibrationTest::Rig simulator;
     const auto simulated = simulator.complete();
@@ -3380,9 +3380,7 @@ static void remoteRecordingCalibrationUi()
     auto *remote = window.testRemoteSkyController();
     require(remote && remote->openTcp(QStringLiteral("127.0.0.1"), server.localPort()) &&
             waitUntil([&] { return remote->isOpen(); }), "manual recording fake Sky connection");
-    auto differentDevice = file.project.deviceIdentity;
-    differentDevice.insert(QStringLiteral("serial"), QStringLiteral("OTHER_TEST_DEVICE"));
-    calibration.bus.setDevice(true, differentDevice);
+    calibration.bus.setDevice(true, "fpga_virtual_tcp");
     calibration.service->synchronize();
     QVector<CommandMessage> starts;
     TelemetryCodec codec;
@@ -3622,10 +3620,6 @@ static void liveVirtualFpgaAcquisition(quint16 port)
     // calibration coefficients are synthetic. All recorded waveforms come from RTL.
     IndependentCalibrationTest::Rig fixture;
     auto project = fixture.complete().project;
-    project.deviceIdentity = deviceIdentity;
-    for (auto &stage : project.stages)
-        for (auto &laneSamples : stage.samples)
-            for (auto &sample : laneSamples) sample.deviceIdentity = deviceIdentity;
     VaporView::Ground::Calibration::CalibrationFile file;
     QString calibrationError;
     const bool generated = VaporView::Ground::Calibration::CalibrationFileStore(output.path()).generate(

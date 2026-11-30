@@ -42,6 +42,33 @@ QMap<QString, QMap<int, int>> recordCounts(const CalibrationProject& project)
         for (int wave : {816, 1368}) counts[stage.id][wave] = stage.samples.value(wave).size();
     return counts;
 }
+// The source byte hash identifies the selected file. Copies and embedded documents
+// have their own envelope checksum and omit obsolete per-device metadata.
+bool stripLegacyIdentity(QJsonObject& project)
+{
+    bool changed = !project.take("device_identity").isUndefined();
+    auto stages = project["stages"].toArray();
+    for (qsizetype i = 0; i < stages.size(); ++i) {
+        auto stage = stages.at(i).toObject();
+        auto channels = stage["channels"].toObject();
+        bool stageChanged = false;
+        for (const auto& wave : channels.keys()) {
+            auto rows = channels.value(wave).toArray();
+            bool rowsChanged = false;
+            for (qsizetype n = 0; n < rows.size(); ++n) {
+                auto row = rows.at(n).toObject();
+                if (!row.contains("device_identity")) continue;
+                row.remove("device_identity");
+                rows[n] = row;
+                rowsChanged = true;
+            }
+            if (rowsChanged) { channels[wave] = rows; stageChanged = true; }
+        }
+        if (stageChanged) { stage["channels"] = channels; stages[i] = stage; changed = true; }
+    }
+    if (changed) project["stages"] = stages;
+    return changed;
+}
 QJsonObject documentSummary(QJsonObject document)
 {
     auto project=document["project"].toObject();auto stages=project["stages"].toArray();
@@ -188,10 +215,17 @@ CalibrationFile CalibrationFileStore::decode(QByteArray bytes,bool draft,QString
        QUuid(j["file_id"].toString()).isNull() || !QDateTime::fromString(j["created_utc"].toString(),Qt::ISODateWithMs).isValid()) { *error=QStringLiteral("定标文件损坏、SHA-256 不匹配或 schema 不兼容");return f; }
     if(observer)observer("canonical_sha");
     f.id=j["file_id"].toString();f.createdUtc=j["created_utc"].toString();
+    auto project = j["project"].toObject();
+    if (stripLegacyIdentity(project)) {
+        j["project"] = project;
+        j["sha256"] = QString::fromLatin1(calibrationDigest(j));
+        doc = QJsonDocument(j);
+        f.compressedDocument_ = qCompress(doc.toJson(QJsonDocument::Compact), 1);
+    }
     f.summary=documentSummary(doc.object());
     const bool reviewComplete = draft && j["review_complete"].toBool();
     const bool fileGenerated = draft && j["file_generated"].toBool();
-    auto project=j["project"].toObject();doc={};j={};
+    doc={};j={};
     f.project=CalibrationProject::fromJson(std::move(project),error,observer);if(!error->isEmpty())return f;
     f.project.reviewComplete = reviewComplete;
     f.project.fileGenerated = fileGenerated;

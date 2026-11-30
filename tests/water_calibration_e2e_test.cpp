@@ -15,11 +15,8 @@ int main(int argc,char **argv)
     {
         QTemporaryDir simulationRoot;
         auto service=std::make_shared<CalibrationService>(simulationRoot.path());
-        const QJsonObject identity{{"transport","fpga_usb"},{"backend","simulator"},
-                                   {"locator","simulation://fpga"},
-                                   {"usb",QJsonObject{{"mode","simulation"},{"serial","SIMULATED-GP01"}}}};
-        service->setDevice(true,identity);
-        service->ensureSimulationFile(identity);
+        service->setDevice(true,"fpga_usb");
+        service->ensureSimulationFile();
         service->synchronize();
         check(service->view().files.size()==1&&service->view().selected.valid,
               "fresh simulator installation seeds and selects a valid vcal");
@@ -32,9 +29,7 @@ int main(int argc,char **argv)
         QString error;
         check(recorder.start(options,nullptr,&error),qPrintable(error));
         check(recorder.stop().writeFailed==false,"simulator recording stops after seeded calibration");
-        service->setDevice(true,QJsonObject{{"transport","fpga_usb"},{"backend","winusb"},
-                                            {"locator","USB\\VID_0000&PID_0000"},
-                                            {"usb",QJsonObject{{"mode","hardware"},{"serial","REAL"}}}});
+        service->setDevice(true,"fpga_virtual_tcp");
         service->synchronize();
         const auto selected = service->view().selected;
         service->selectFile(selected.filename);
@@ -45,9 +40,49 @@ int main(int argc,char **argv)
         check(!recorder.stop().writeFailed, "recording with simulator calibration stops cleanly");
         const auto snapshot = QJsonDocument::fromJson(read(QDir(directory).filePath("calibration_snapshot.json"))).object();
         check(!snapshot.contains("identity_warning") && snapshot["runtime"].toObject()["origin"] == "software_test",
-              "hardware recording retains both warnings and the simulator provenance");
+              "recording retains the generated fixture data category");
     }
     Rig r;auto f=r.complete(WaterCalibrationUnits::integratedColumn,37.5);
+    {
+        auto doc = f.document();
+        check(!QJsonDocument(doc).toJson().contains("device_identity"), "new calibration omits device identity throughout");
+        auto project = doc["project"].toObject();
+        const QJsonObject legacyIdentity{{"serial", "legacy-fixture"}};
+        project["device_identity"] = legacyIdentity;
+        auto stages = project["stages"].toArray();
+        auto stage = stages.at(0).toObject();
+        auto channels = stage["channels"].toObject();
+        auto rows = channels["816"].toArray();
+        auto row = rows.at(0).toObject();
+        row["device_identity"] = legacyIdentity;
+        rows[0] = row;
+        channels["816"] = rows;
+        stage["channels"] = channels;
+        stages[0] = stage;
+        project["stages"] = stages;
+        doc["project"] = project;
+        doc.remove("sha256");
+        doc["sha256"] = QString::fromLatin1(calibrationDigest(doc));
+        QTemporaryDir root;
+        check(QDir(root.path()).mkpath("calibrations"), "create calibration directory");
+        const auto source = root.filePath("calibrations/legacy.vcal");
+        const auto original = QJsonDocument(doc).toJson();
+        write(source, original);
+        CalibrationFileStore store(root.path());
+        CalibrationFile copy;
+        QString error;
+        check(store.copy(source,"copy",copy,&error) && copy.document() == f.document(), "copy removes only legacy device metadata and reseals the document");
+        CalibrationService service(root.path());
+        service.setDevice(true,"fpga_usb");
+        service.selectFile(source);
+        service.synchronize();
+        QJsonObject snapshot;
+        check(service.prepare(snapshot,&error), qPrintable(error));
+        check(snapshot["vcal_document"].toObject() == f.document() && !QJsonDocument(snapshot).toJson().contains("device_identity") &&
+              snapshot["file_sha256"].toString().toLatin1() == QCryptographicHash::hash(original,QCryptographicHash::Sha256).toHex(),
+              "session embeds a clean document and traces the original source bytes");
+        service.finish();
+    }
     {
         auto project = f.project;
         for (double path : {0.0, std::numeric_limits<double>::infinity()}) {
@@ -76,20 +111,18 @@ int main(int argc,char **argv)
           "offline FPGA with valid selection gets a connection instruction");
     check(r.service->view().selected.sha256==f.sha256&&!r.service->view().locked,
           "offline rejection preserves selected calibration and leaves the session unlocked");
-    r.bus.setDevice(true,r.identity);r.service->synchronize();
-    auto differentDevice = r.identity;
-    differentDevice.insert("serial", "OTHER_TEST_DEVICE");
-    r.bus.setDevice(true,differentDevice);
+    r.bus.setDevice(true,r.transport);r.service->synchronize();
+    r.bus.setDevice(true,"fpga_virtual_tcp");
     r.service->selectFile(f.filename);
     r.service->synchronize();
     check(!r.service->view().error, "selection accepts different device metadata");
     QJsonObject snapshot;
     check(r.service->prepare(snapshot,&error) && !snapshot.contains("identity_warning"),
-          "mismatched identity allows recording and is recorded in the snapshot");
+          "recording accepts transport changes");
     r.service->finish();
-    r.bus.setDevice(true,r.identity);r.service->synchronize();
+    r.bus.setDevice(true,r.transport);r.service->synchronize();
     check(!r.service->view().error,
-          "returning to matching hardware clears the advisory");
+          "returning to the original transport succeeds");
     r.service->setExternalSessionOpen(true);r.service->synchronize();
     check(!recorder.start(options,nullptr,&error)&&error.contains(QStringLiteral("请先停止机载记录")),
           "open external session gets a remote stop instruction");
@@ -239,7 +272,7 @@ int main(int argc,char **argv)
     {
         Rig source;const auto file=source.complete();CalibrationFileStore target(crashRoot.path());CalibrationFile copy;
         check(target.copy(file.filename,"crash fixture",copy,&error),"copy software fixture to second installation");
-        auto service=std::make_shared<CalibrationService>(crashRoot.path());service->setDevice(true,source.identity);service->selectFile(copy.filename);service->synchronize();
+        auto service=std::make_shared<CalibrationService>(crashRoot.path());service->setDevice(true,source.transport);service->selectFile(copy.filename);service->synchronize();
         QJsonObject snapshot;check(service->prepare(snapshot,&error),"persist simulated abrupt-exit lock");
     }
     {

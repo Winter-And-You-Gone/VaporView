@@ -64,7 +64,7 @@ QJsonObject runtimeParameters(const CalibrationFile& f, bool integrated = true)
     for(const auto& oldFit:f.project.legacyFits)for(const auto& sample:oldFit.dataset.samples)softwareTest|=sample.origin=="software_test";
     QJsonObject runtime{{"schema_version",1},{"kind","water_runtime_parameters"},{"file_id",f.id},{"file_sha256",f.sha256},
         {"task_id",f.project.id},{"task_name",f.project.name},{"filename",QFileInfo(f.filename).fileName()},
-        {"created_utc",f.createdUtc},{"device_identity",f.project.deviceIdentity},{"hardware_mapping",f.project.hardwareMapping},
+        {"created_utc",f.createdUtc},{"hardware_mapping",f.project.hardwareMapping},
         {"software_version",f.project.softwareVersion},{"origin",softwareTest?QStringLiteral("software_test"):f.project.origin},{"source_origin",f.project.origin},{"channels",channels},
         {"peak_algorithm","h2_over_cycle_mean_h1_v2"},{"model","validation_linear_v1"},{"compensation","unconfigured"}};
     if (integrated) runtime["temperature_pressure_factor"] = 1.0;
@@ -82,16 +82,13 @@ QJsonObject selectedRuntime(const CalibrationFile& primary, const CalibrationFil
     }
     return runtime;
 }
-bool isSimulationIdentity(const QJsonObject& identity)
+QJsonObject comparableRuntime(QJsonObject runtime)
 {
-    const auto usb=identity.value(QStringLiteral("usb")).toObject();
-    return identity.value(QStringLiteral("backend")).toString()==QStringLiteral("simulator") ||
-        identity.value(QStringLiteral("locator")).toString()==QStringLiteral("simulation://fpga") ||
-        identity.value(QStringLiteral("simulation")).toBool() ||
-        usb.value(QStringLiteral("mode")).toString()==QStringLiteral("simulation");
+    runtime.remove("device_identity");
+    runtime.remove("sha256");
+    if (runtime.contains("companion")) runtime["companion"] = comparableRuntime(runtime["companion"].toObject());
+    return runtime;
 }
-bool isSimulationCalibration(const CalibrationProject& project)
-{ return project.origin==QStringLiteral("software_test") && isSimulationIdentity(project.deviceIdentity); }
 HarmonicPeakFeature simulationFeature(int wavelength, double peak, quint64 sequence)
 {
     HarmonicPeakFeature feature;
@@ -112,11 +109,10 @@ HarmonicPeakFeature simulationFeature(int wavelength, double peak, quint64 seque
          QString::number(feature.waveformSequence)).toUtf8(), QCryptographicHash::Sha256).toHex());
     return feature;
 }
-CalibrationProject simulationProject(const QJsonObject& identity)
+CalibrationProject simulationProject()
 {
     auto project = CalibrationProject::create(QStringLiteral("FPGA 模拟双波长定标"), WaterCalibrationUnits::integratedColumn, WaterCalibrationUnits::defaultCellPathM);
     project.origin = QStringLiteral("software_test");
-    project.deviceIdentity = identity;
     const auto stamp = calibrationUtcNow();
     quint64 sequence = 1;
     for (const auto& definition : {QPair<double, double>{100.0, 0.05},
@@ -132,7 +128,6 @@ CalibrationProject simulationProject(const QJsonObject& identity)
             PeakRecord record;
             record.taskId = project.id;
             record.stageId = stage.id;
-            record.deviceIdentity = identity;
             record.alignment = QStringLiteral("unavailable");
             record.feature = simulationFeature(wavelength, definition.second, sequence++);
             stage.samples[wavelength].append(record);
@@ -249,7 +244,7 @@ CalibrationView CalibrationService::view() const
                                         std::max(temperatureAt, pressureAt) - std::min(temperatureAt, pressureAt), source};
         return true;
     };
-    if (device_.value("transport").toString() == QStringLiteral("remote_fpga")) {
+    if (remoteTransport_) {
         if (!useReadings("remote_HC2A", "remote_PTB210", "pressure_pa", "valid", "valid", 100,
                          QStringLiteral("远程 FPGA · HC2A / PTB210")))
             useReadings("remote_environment", "remote_environment", "pressure_hpa", "temperature_valid",
@@ -344,20 +339,20 @@ void CalibrationService::offer(const PeakRecord& r)
     waveQueueBytes_+=bytes;peaks_.push_back({std::move(input),clock_(),offeredNs,++admittedSerial_,stageId,selected?runId_:QString()});
     queuePeak_ = std::max(queuePeak_, quint64(peaks_.size()));wake_.notify_all();
 }
-void CalibrationService::setDevice(bool connected,const QJsonObject& identity)
+void CalibrationService::setDevice(bool connected,const QString& transport)
 {
-    submit([this,connected,identity]{
+    submit([this,connected,remote = transport == "remote_fpga"]{
         if((state_.acquiring || evidenceStage_>=0) && !connected)pause(QStringLiteral("设备断开，请核对后重新确认稳定并继续"));
-        if(state_.connected!=connected) {
+        if(state_.connected!=connected || remoteTransport_ != remote) {
             latestValid_.clear();liveReceivedMs_.clear();sensorReadings_={};state_.live.clear();state_.recentPeaks.clear();environment_={};alignment_="unavailable";
         }
-        state_.connected=connected;device_=identity;
+        state_.connected=connected;remoteTransport_=remote;
     });
 }
-void CalibrationService::ensureSimulationFile(const QJsonObject& identity)
+void CalibrationService::ensureSimulationFile()
 {
-    submit([this,identity]{
-        if (!isSimulationIdentity(identity) || state_.locked || externalSessionOpen_ || state_.acquiring) return;
+    submit([this]{
+        if (state_.locked || externalSessionOpen_ || state_.acquiring) return;
         if (state_.selected.valid) return;
         const auto paths=outsideStateLock([this]{return store_.files();});
         bool hasValidRealFile=false;
@@ -365,7 +360,7 @@ void CalibrationService::ensureSimulationFile(const QJsonObject& identity)
             QString readError;
             const auto file=outsideStateLock([&]{return store_.read(path,false,&readError);});
             if (!file.valid || !measurementFileError(file).isEmpty()) continue;
-            if (isSimulationCalibration(file.project)) {
+            if (QFileInfo(path).completeBaseName() == QStringLiteral("FPGA模拟双波长定标")) {
                 QString error;
                 if (!atomicJson(QDir(store_.directory()).filePath("selection.json"),
                                 {{"filename",file.filename},{"sha256",file.sha256}},&error)) {
@@ -375,10 +370,10 @@ void CalibrationService::ensureSimulationFile(const QJsonObject& identity)
                 message(QStringLiteral("已选择 FPGA 模拟定标文件：%1").arg(QFileInfo(file.filename).fileName()));
                 return;
             }
-            if (!isSimulationCalibration(file.project)) hasValidRealFile=true;
+            hasValidRealFile=true;
         }
         if (hasValidRealFile) return;
-        auto project=simulationProject(identity);
+        auto project=simulationProject();
         QString error;CalibrationFile file;
         if (!outsideStateLock([&]{return store_.generate(project,QStringLiteral("FPGA模拟双波长定标"),file,&error);})){message(error,true);return;}
         if (!atomicJson(QDir(store_.directory()).filePath("selection.json"),
@@ -470,8 +465,7 @@ void CalibrationService::startStage(int i,const QString& gas)
         if(!evidenceEvent({{"event","stable_start"}})){pause(QStringLiteral("无法写入定标事件"));return;}
         if(state_.activeStage==i && s.status=="paused")s.wallMs+=clock_()-wallCursor_;
         else if(!s.startedUtc.isEmpty())s.wallMs=std::max(s.wallMs,quint64(std::max<qint64>(0,QDateTime::fromString(s.startedUtc,Qt::ISODateWithMs).msecsTo(QDateTime::currentDateTimeUtc()))));
-        state_.project.deviceIdentity=device_;state_.activeStage=i;
-        if(QString::fromUtf8(QJsonDocument(device_).toJson(QJsonDocument::Compact)).contains("simulator",Qt::CaseInsensitive))state_.project.origin="software_test";
+        state_.activeStage=i;
         if(s.startedUtc.isEmpty())s.startedUtc=calibrationUtcNow();
         s.status="acquiring";state_.acquiring=true;state_.project.invalidateFits();
         cursor_=wallCursor_=clock_();latestValid_[state_.project.wavelengthNm]=cursor_;dirty_=true;
@@ -516,7 +510,7 @@ void CalibrationService::process(const PendingPeak& p)
     if(file.valid && file.project.fits.contains(w)) {
         Sample sample;sample.feature=r.feature;sample.environment=r.environment;
         sample.origin=file.project.origin=="software_test"?"software_test":"unverified";
-        if (r.deviceIdentity["transport"] == "remote_fpga") {
+        if (r.remotePreview) {
             ConcentrationResult remote;
             remote.input = sample;
             remote.wavelengthNm = w;
@@ -570,7 +564,7 @@ void CalibrationService::process(const PendingPeak& p)
     stored.incomingWave.reset();stored.rawWave=reference;
     auto readings=stored.sensorReadings();
     for(auto i=sensorReadings_.begin();i!=sensorReadings_.end();++i) {
-        const bool remote=r.deviceIdentity["transport"]=="remote_fpga";
+        const bool remote=r.remotePreview;
         if(i.key().startsWith("remote_")!=remote)continue;
         auto reading=i.value().toObject();const auto receipt=reading.value(remote && reading.contains("host_timestamp_us") ? "host_timestamp_us" : "host_received_utc_us").toString().toULongLong();
         const auto delta=receipt>r.feature.hostTimeUs?receipt-r.feature.hostTimeUs:r.feature.hostTimeUs-receipt;
@@ -859,7 +853,7 @@ void CalibrationService::restoreLock()
                     other.filename=lockSnapshot_["companion_filename"].toString();
                 }
                 if(measurementFileError(f).isEmpty() && (!lockSnapshot_.contains("companion_document") || (other.valid && measurementFileError(other).isEmpty())) && VaporView::Session::validateSessionRuntimeSnapshot(lockSnapshot_).isEmpty() &&
-                    lockSnapshot_["file_id"]==f.id && lockSnapshot_["runtime"]==selectedRuntime(f,other,lockSnapshot_["runtime"].toObject().contains("temperature_pressure_factor"))){state_.selected=f;state_.companion=other;}
+                    lockSnapshot_["file_id"]==f.id && comparableRuntime(lockSnapshot_["runtime"].toObject()) == comparableRuntime(selectedRuntime(f,other,lockSnapshot_["runtime"].toObject().contains("temperature_pressure_factor")))){state_.selected=f;state_.companion=other;}
             }
         }
         message(state_.selected.valid?QStringLiteral("已恢复异常 Session 的定标锁，暂停/重启不会自动解除"):

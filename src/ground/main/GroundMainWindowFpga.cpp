@@ -1227,10 +1227,9 @@ void MainWindow::setupFpgaControlPage()
     connect(controller,&Controller::snapshot,peakBus,[peakBus,calibration](quint64,const QJsonObject& o){
         if(o.value("event")=="connected") {
             const bool virtualTcp = o.value("backend").toString() == QString::fromLatin1(FpgaVirtualTcpBackend);
-            const QJsonObject identity{{"transport",virtualTcp ? "fpga_virtual_tcp" : "fpga_usb"},{"backend",o.value("backend")},
-                                       {"locator",o.value("locator")},{"usb",o.value("usb")}};
-            peakBus->setDevice(true,identity);
-            calibration->ensureSimulationFile(identity);
+            peakBus->setDevice(true, virtualTcp ? "fpga_virtual_tcp" : "fpga_usb");
+            if (o["backend"] == "simulator" || o["simulation"].toBool() || o["locator"] == "simulation://fpga" ||
+                o["usb"].toObject()["mode"] == "simulation") calibration->ensureSimulationFile();
         }
         else if(o.value("event")!="firmware_event")peakBus->boundary();
     },Qt::DirectConnection);
@@ -1408,17 +1407,10 @@ void MainWindow::sendRemoteFpgaControl(const QJsonObject& request)
 void MainWindow::receiveRemoteFpgaStatus(const QJsonObject& status)
 {
     state_->calibration_service_->noteConfiguration(true,{{"registers",status["registers"]},{"configuration",status["configuration"]}});
-    if(isRemoteSkyMode())state_->calibration_peak_bus_->setDevice(status.value("ready").toBool(),
-        {{"transport","remote_fpga"},{"backend",status.value("backend")},{"usb",status.value("usb")},
-         {"locator",status.value("locator")},{"simulation",status.value("simulation")}});
     if (isRemoteSkyMode()) {
-        const auto usb=status.value("usb").toObject();
-        if (status.value("simulation").toBool() || status.value("locator").toString()==QStringLiteral("simulation://fpga") ||
-            usb.value("mode").toString()==QStringLiteral("simulation")) {
-            state_->calibration_service_->ensureSimulationFile(
-                {{"transport","remote_fpga"},{"backend",status.value("backend")},{"usb",status.value("usb")},
-                 {"locator",status.value("locator")},{"simulation",true}});
-        }
+        state_->calibration_peak_bus_->setDevice(status.value("ready").toBool(), "remote_fpga");
+        if (status["simulation"].toBool() || status["locator"] == "simulation://fpga" ||
+            status["usb"].toObject()["mode"] == "simulation") state_->calibration_service_->ensureSimulationFile();
     }
     const auto previousStatus = state_->fpga_session_.remoteStatus;
     if (isRemoteSkyMode() && isFpgaRelayPath() &&
