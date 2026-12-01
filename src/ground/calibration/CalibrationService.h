@@ -158,7 +158,6 @@ private:
     quint64 queuePeak_ = 0, maximumLatencyNs_ = 0, totalLatencyNs_ = 0, maximumAdmissionNs_ = 0;
     quint64 saveCount_ = 0, saveFailureCount_ = 0, maximumSaveNs_ = 0;
     quint64 lastSaveAttempt_ = 0, autoPauseCount_ = 0;
-    quint64 draftBudgetBytes_ = 0, capacityRejectedCount_ = 0;
     QString lastAutoPauseReason_;
     QMap<int, quint64> laneMaximumLatencyNs_, laneProcessedCount_;
     QString sessionDirectory_;

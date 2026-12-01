@@ -114,7 +114,6 @@ void memoryFixture(const QString& path,int stages,int rate)
         {"schema_version",1},{"file_id",calibrationUuid()},{"created_utc",calibrationUtcNow()},{"project",project.toJson()}};
     document["sha256"]=QString::fromLatin1(calibrationDigest(document));
     const auto bytes=QJsonDocument(document).toJson(QJsonDocument::Compact);
-    check(bytes.size()<=256LL*1024*1024,"memory fixture is below format limit");
     QSaveFile file(path);check(file.open(QIODevice::WriteOnly)&&file.write(bytes)==bytes.size()&&file.commit(),"write isolated memory fixture");
     report({{"phase","memory_fixture"},{"file",path},{"file_bytes",QString::number(bytes.size())},{"stages",stages},{"rate",rate}});
 }
@@ -236,13 +235,10 @@ void capacity(int stages, int rate)
     CalibrationFileStore store(root.path());
     const bool saved = store.saveDraft(project, &error);
     const auto saveMs = clock.restart();
-    if (!saved) {
-        report({{"phase", "capacity_save_rejected"}, {"stages", stages}, {"save_ms", saveMs}, {"error", error}});
-        check(projectBytes > 256LL * 1024 * 1024, "only oversized baseline fixture is rejected");
-        return;
-    }
+    check(saved, qPrintable(error));
     const auto filename = store.drafts().first();
     const auto bytes = read(filename);
+    if (stages == 22 && rate == 10) check(bytes.size() > 256LL * 1024 * 1024, "draft exceeds the former file limit");
     const auto readMs = clock.restart();
     const auto digest = QCryptographicHash::hash(bytes, QCryptographicHash::Sha256);
     const auto hashMs = clock.restart();
@@ -264,19 +260,10 @@ void capacity(int stages, int rate)
         {"save_ms", saveMs}, {"read_ms", readMs}, {"hash_ms", hashMs}, {"parse_ms", parseMs},
         {"load_validate_refit_ms", loadMs}, {"restored_statistics_ms", clock.elapsed()}});
     restored={};
-    if(projectBytes>=240LL*1024*1024) {
-        clock.restart();CalibrationService service(root.path(),[]{return quint64(10000);});
-        service.setDevice(true,"local_fpga");service.openProject(filename,true);service.synchronize();
-        const auto original=service.view();service.startStage(0);service.synchronize();const auto guarded=service.view();
-        check(!guarded.acquiring && guarded.error && guarded.message.contains(QStringLiteral("容量")),
-            "near-limit task is rejected before acquiring another raw cycle");
-        check(guarded.project.stages.first().samples[816].size()==original.project.stages.first().samples[816].size(),
-            "capacity guard retains all existing raw records without truncation");
-        report({{"phase","capacity_guard"},{"guard_ms",clock.elapsed()},{"service_diagnostics",service.diagnostics()}});
-    }
     if(stages>1) {
         clock.restart();CalibrationFile generated;
         check(store.generate(project,QStringLiteral("软件容量测试完整定标"),generated,&error),qPrintable(error));
+        if (stages == 22 && rate == 10) check(QFileInfo(generated.filename).size() > 256LL * 1024 * 1024, "vcal exceeds the former file limit");
         quint64 generatedUsed=0;
         for(const auto& stage:generated.project.stages)for(int wave:{816,1368})generatedUsed+=stage.statistics(wave).used;
         check(generatedUsed==used,"generated vcal retains every raw input, exclusion and independent fit");
@@ -563,6 +550,19 @@ void journal()
     CalibrationFileStore store(root.path());QString error;
     check(store.saveDraft(project,&error),qPrintable(error));
     const auto filename=store.drafts().first();
+    const auto stem = QDateTime::fromString(project.createdUtc, Qt::ISODateWithMs).toLocalTime().toString("yyyy-MM-dd_HH-mm-ss-zzz");
+    check(QFileInfo(filename).fileName() == stem + ".vcaldraft", "draft filename uses local creation time");
+    auto other = CalibrationProject::create("same timestamp", "ppmv", 0.10);
+    other.createdUtc = project.createdUtc;
+    check(store.saveDraft(other, &error), qPrintable(error));
+    const auto second = QDir(store.draftsDirectory()).filePath(stem + " (2).vcaldraft");
+    check(store.read(second, true, &error).project.id == other.id, "same timestamp gives independent drafts");
+    const auto legacy = QDir(store.draftsDirectory()).filePath("task_" + other.id + ".vcaldraft");
+    check(QFile::rename(second, legacy), "prepare old UUID draft");
+    CalibrationFileStore reopened(root.path());
+    check(reopened.saveDraft(other, &error) && reopened.drafts().size() == 2 && reopened.read(legacy, true, &error).valid,
+          "saving legacy task reuses its original filename");
+    check(store.saveDraft(project, &error), qPrintable(error));
     const auto checkpoint=read(filename);
     quint64 sequence=100000;
     QElapsedTimer timer;timer.start();

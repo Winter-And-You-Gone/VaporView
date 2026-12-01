@@ -53,9 +53,11 @@ Ground 的持久化 Session 锁在重启时从嵌入快照恢复，不因 UI 重
   selection.json
   archive/<唯一ID>_旧版本.vcal
   drafts/
-    task_<任务UUID>.vcaldraft
+    2026-12-01_14-30-05-123.vcaldraft
     session_lock.json
 ```
+
+新建任务即自动保存草稿，文件名按任务创建时的本地时间精确到毫秒，重名追加 ` (2)` 等序号。恢复旧草稿沿用原文件名。采集有变化时约每秒写入一次增量，恢复时会一并加载同名 `.parts` 目录。
 
 .vcal 为 UTF-8 JSON，自包含原始记录，无外部 CSV 引用。当前 envelope schema=1，字段为 kind=vaporview_calibration、schema_version、file_id、created_utc、project、sha256；草稿 kind=vaporview_calibration_draft，扩展名 .vcaldraft。
 
@@ -65,7 +67,7 @@ CalibrationProject 保存 UUID、名称、单位、创建时间、软件版本�
 
 统计包括原始、质量有效、自动无效、人工排除、参与统计数量、均值、样本标准差、最小/最大。每路 StageFit 保存参数 ID、生成时间、数据修订、阶段 ID、离散程度、系数、残差、R²/RMSE、标气覆盖范围和警告。加载不仅核对 SHA，还从原始样本和审核操作核对阶段统计及拟合。缺少一路、过期修订、错误映射、未知 schema 或无效数值拒绝正式使用。
 
-envelope sha256 校验去掉该字段后的 Qt 紧凑 JSON；Session 的 file_sha256 则追溯原 .vcal 字节。摘要用于一致性校验，不是身份签名。QSaveFile 禁用直接写入回退，目录写锁防止并发写入；成品拒绝覆盖。schema 1 单文件上限 256 MiB。采集按检查点、片段及尚未落盘的完整记录估算容量，达到保守的 240 MiB 预算时拒绝新周期并明确暂停，保留此前全部原始数据；接近上限的已有文件仍可读取，但不能继续采集。不要通过删除原始记录来腾空间，应保留当前草稿，为后续测量新建较短任务。超限、磁盘或权限问题报错，不改存其他目录。JSON 大文件会产生数倍于文件大小的内存开销，实测容量与耗时见架构验证记录。
+envelope sha256 校验去掉该字段后的 Qt 紧凑 JSON；Session 的 file_sha256 则追溯原 .vcal 字节。摘要用于一致性校验，不是身份签名。QSaveFile 禁用直接写入回退，目录写锁防止并发写入；成品拒绝覆盖。定标采集、草稿与成品均无软件设定的文件大小上限。写入失败会报告磁盘或权限错误。JSON 大文件会产生数倍于文件大小的内存开销，实测容量与耗时见架构验证记录。
 
 ## FPGA 处理和线程边界
 

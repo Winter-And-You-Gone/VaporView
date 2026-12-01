@@ -1760,13 +1760,13 @@ set_tests_properties(calibration_stream_stress_test PROPERTIES LABELS "integrati
 vaporview_add_test(NAME calibration_process_recovery_test COMMAND calibration_quality_test --faults)
 set_tests_properties(calibration_process_recovery_test PROPERTIES LABELS "integration;calibration;persistence" TIMEOUT 120)
 vaporview_add_test(NAME calibration_capacity_roundtrip_test COMMAND calibration_quality_test --capacity 20 1)
-vaporview_add_test(NAME calibration_capacity_limit_test COMMAND calibration_quality_test --capacity 20 10)
-vaporview_add_test(NAME calibration_capacity_guard_test COMMAND calibration_quality_test --capacity 18 10)
+vaporview_add_test(NAME calibration_large_file_roundtrip_test COMMAND calibration_quality_test --capacity 22 10)
+vaporview_add_test(NAME calibration_large_draft_roundtrip_test COMMAND calibration_quality_test --capacity 18 10)
 if(WIN32)
     vaporview_add_test(NAME calibration_memory_matrix_test COMMAND calibration_quality_test --memory-matrix)
     set_tests_properties(calibration_memory_matrix_test PROPERTIES LABELS "integration;calibration;capacity;slow" TIMEOUT 600 RUN_SERIAL TRUE)
 endif()
-set_tests_properties(calibration_capacity_roundtrip_test calibration_capacity_limit_test calibration_capacity_guard_test
+set_tests_properties(calibration_capacity_roundtrip_test calibration_large_file_roundtrip_test calibration_large_draft_roundtrip_test
     PROPERTIES LABELS "integration;calibration;capacity;slow" TIMEOUT 300 RUN_SERIAL TRUE)
 target_link_libraries(independent_calibration_test PRIVATE vaporview_water_calibration_core vaporview_fpga_device_core)
 vaporview_add_test(NAME independent_calibration_test COMMAND independent_calibration_test)

@@ -126,7 +126,7 @@ void largeReview()
     check(project.fits[816].parameters.a==originalA,"display thinning and restored selection do not change full-data fit");
     std::cout<<"Full selection, exclusion and restored fit verified."<<std::endl;
     CalibrationFileStore store(r.root.path());check(store.saveDraft(project,&error),qPrintable(error));
-    r.service->openProject(QDir(store.draftsDirectory()).filePath("task_"+project.id+".vcaldraft"),true);r.service->synchronize();
+    r.service->openProject(store.drafts().first(),true);r.service->synchronize();
     std::cout<<"Large UI draft saved and reopened."<<std::endl;
     plot.hide();
     WaterCalibrationPage page(nullptr,r.root.path(),r.service);page.resize(1280,1000);page.show();
