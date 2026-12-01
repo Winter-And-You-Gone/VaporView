@@ -763,7 +763,7 @@ void CalibrationService::generateManualFile(const QString& name, int wavelength,
             message(error, true);
             return;
         }
-        listFiles();
+        state_.files = outsideStateLock([this] { return store_.files(); });
         state_.inspectedDocument = file.summary;
         ++state_.inspection;
         message(QStringLiteral("手动定标文件已生成：%1").arg(file.filename));
