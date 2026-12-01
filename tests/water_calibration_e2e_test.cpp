@@ -135,12 +135,19 @@ int main(int argc,char **argv)
         check(!concurrent.start(options,nullptr,&error)&&error.contains(QStringLiteral("请先停止当前录制"))&&
               r.service->view().locked,"a second recorder gets a stop instruction and preserves the first recorder's lock");
     }
-    r.service->selectFile(f.filename);r.service->synchronize();check(r.service->view().error,"selection blocked while recording");
+    CalibrationFile next;
+    const auto alternate = CalibrationProject::fromManualFormula("next session", 816, "CL = 3R", &error);
+    check(CalibrationFileStore(r.root.path()).generate(alternate, "next session", next, &error), "create a different calibration for the next recording");
+    r.service->selectFile(next.filename); r.service->synchronize();
+    check(!r.service->view().error && r.service->view().selected.filename == f.filename &&
+          !r.service->view().nextSelectionName.isEmpty(), "next selection does not replace active session parameters");
     r.service->startStage(0);r.service->synchronize();check(!r.service->view().acquiring,"ordinary Session blocks independent acquisition");
     auto stream=cycle(816,4,888);check(recorder.recordFpgaHarmonics(1700000000000000ULL,stream),"shared canonical feature recorded");
     check(recorder.pause()&&r.service->view().locked,"pause retains calibration lock");
     check(recorder.start(options,nullptr,&error)&&r.service->view().locked,"resume uses original locked parameters");
     check(!recorder.stop().writeFailed&&!r.service->view().locked,"stop drains all workers before releasing lock");
+    check(r.service->view().selected.filename == next.filename && r.service->view().nextSelectionName.isEmpty(),
+          "next selection takes effect on stop");
     const auto rows=read(QDir(dir).filePath("calibration_concentrations.jsonl"));
     const auto row=QJsonDocument::fromJson(rows.trimmed()).object();
     check(row["valid"].toBool()&&row["initial_concentration"].toDouble()==7500&&row["unit"]==WaterCalibrationUnits::integratedColumn&&row["vcal_sha256"]==f.sha256,"recorded initial concentration traces vcal and parameters");
@@ -245,56 +252,45 @@ int main(int argc,char **argv)
             check(writer.start(base,"",0,&error),qPrintable(error));session=writer.sessionDirectory();
             auto s=cycle(1368,16,5);check(writer.recordFpgaHarmonics(quint64(QDateTime::currentMSecsSinceEpoch())*1000,s),"Sky concentration uses shared full-cycle feature");
             writer.pause();check(!writer.setCalibrationSnapshot({},&error),"Sky pause prevents parameter switch");
-            // Recorder destruction without stop models loss of the runtime;
-            // producers are joined while the persistent lock remains.
+            SkySessionRecorder observer;
+            observer.recoverInterruptedSession(base);
+            check(QJsonDocument::fromJson(read(QDir(session).filePath("session.json"))).object()["state"] == "recording",
+                  "another controller cannot finalize the live paused Sky writer");
         }
-        SkySessionRecorder restarted;restarted.restoreCalibrationLock(base);
-        check(restarted.hasRecoveredCalibrationLock()&&restarted.isPaused(),"Sky restart restores abnormal Session lock and paused status");
-        check(!restarted.start(base,"",0,&error),"Sky cannot silently resume a lost writer interval");
-        const auto manifestBefore=read(QDir(session).filePath("session.json"));restarted.pause();
-        check(read(QDir(session).filePath("session.json"))==manifestBefore,"pausing recovered Sky state never overwrites historical counters");
-        check(restarted.stop(&error)&&!restarted.hasRecoveredCalibrationLock(),"explicit Sky stop terminates recovered Session");
+        SkySessionRecorder restarted;
+        restarted.recoverInterruptedSession(base);
+        check(!restarted.isPaused() && !restarted.hasCalibrationSnapshot(), "Sky restart permits a fresh selection");
+        check(QJsonDocument::fromJson(read(QDir(session).filePath("session.json"))).object()["state"] == "incomplete",
+              "Sky restart automatically closes the interrupted recording");
         const auto recorded=readRecordedConcentrations(QDir(session).filePath("calibration_snapshot.json"));
         check(recorded.success&&recorded.rows.size()==1&&recorded.rows[0].toObject()["unit"]==WaterCalibrationUnits::integratedColumn&&
               recorded.rows[0].toObject()["status"].toString() == QStringLiteral("有效初始浓度；未进行温压补偿") &&
               std::abs(recorded.rows[0].toObject()["initial_concentration"].toDouble()-40.0)<1e-8,"headless Sky records extrapolated 1368 nm concentration");
-        check(!restarted.hasCalibrationSnapshot(),"a new Sky Session requires fresh parameter selection");
-        {
-            SkySessionRecorder writer;check(writer.setCalibrationSnapshot(snapshot,&error)&&writer.start(base,"",0,&error),"prepare Sky persisted envelope integrity fixture");
-        }
-        const auto lockPath=QDir(base).filePath(".calibration-session-lock.json");auto lock=QJsonDocument::fromJson(read(lockPath)).object();
-        auto altered=lock["snapshot"].toObject();altered["file_id"]=calibrationUuid();lock["snapshot"]=altered;
-        write(lockPath,QJsonDocument(lock).toJson(QJsonDocument::Compact));
-        SkySessionRecorder corrupted;corrupted.restoreCalibrationLock(base);
-        check(corrupted.hasRecoveredCalibrationLock()&&!corrupted.hasCalibrationSnapshot()&&corrupted.isPaused(),"Sky recovery retains lock but refuses mismatched envelope and runtime identity");
-        check(!corrupted.start(base,"",0,&error)&&corrupted.stop(&error),"corrupt recovered Sky lock requires explicit stop without using its parameters");
+        check(restarted.setCalibrationSnapshot(snapshot,&error) && restarted.start(base,"",0,&error) &&
+              restarted.sessionDirectory() != session && restarted.stop(&error), "Sky starts a new session after recovery");
     }
+    const auto interrupted = crashRoot.filePath("interrupted");
+    check(QDir().mkpath(interrupted), "create interrupted session");
+    const auto interruptedManifest = QDir(interrupted).filePath("session.json");
+    write(interruptedManifest, R"({"session_format":"vaporview.session","recording_origin":"ground","session_name":"interrupted","state":"recording","elapsed_ms":"55"})");
     {
         Rig source;const auto file=source.complete();CalibrationFileStore target(crashRoot.path());CalibrationFile copy;
         check(target.copy(file.filename,"crash fixture",copy,&error),"copy software fixture to second installation");
-        auto service=std::make_shared<CalibrationService>(crashRoot.path());service->setDevice(true,source.transport);service->selectFile(copy.filename);service->synchronize();
-        QJsonObject snapshot;check(service->prepare(snapshot,&error),"persist simulated abrupt-exit lock");
-    }
-    {
-        CalibrationService recovered(crashRoot.path());recovered.synchronize();check(recovered.view().locked&&recovered.view().selected.valid,"restart restores parameter snapshot and lock");
+        CalibrationService service(crashRoot.path());service.setDevice(true,source.transport);service.selectFile(copy.filename);service.synchronize();
         QJsonObject snapshot;
-        check(!recovered.prepare(snapshot,&error)&&error.contains(QStringLiteral("结束异常恢复的 Session")),
-              "recovered lock gets the recovery action and takes precedence over missing device connection");
-        recovered.selectFile(QStringLiteral("anything"));recovered.synchronize();check(recovered.view().locked,"UI restart never unlocks Session");
-        recovered.finishRecoveredSession();recovered.synchronize();check(!recovered.view().locked,"explicit recovered Session termination releases lock");
+        check(service.prepare(snapshot,&error) && service.bindSession(interrupted,&error), "bind interrupted recording");
+        CalibrationService observer(crashRoot.path());observer.synchronize();
+        check(QJsonDocument::fromJson(read(interruptedManifest)).object()["state"] == "recording", "second service leaves active writer alone");
     }
     {
-        Rig source;const auto file=source.complete();source.service->selectFile(file.filename);source.service->synchronize();
-        QJsonObject snapshot;check(source.service->prepare(snapshot,&error),"prepare lock integrity fixture");
-        const auto path=QDir(CalibrationFileStore(source.root.path()).draftsDirectory()).filePath("session_lock.json");
-        source.service.reset();auto lock=QJsonDocument::fromJson(read(path)).object();
-        auto altered=lock["snapshot"].toObject();auto runtime=altered["runtime"].toObject();auto channels=runtime["channels"].toObject();
-        auto channel=channels["816"].toObject();channel["a"]=channel["a"].toDouble()*2;channels["816"]=channel;runtime["channels"]=channels;
-        runtime.remove("sha256");runtime["sha256"]=QString::fromLatin1(VaporView::Session::runtimeCalibrationDigest(runtime));
-        altered["runtime"]=runtime;lock["snapshot"]=altered;write(path,QJsonDocument(lock).toJson(QJsonDocument::Compact));
-        CalibrationService recovered(source.root.path());recovered.synchronize();
-        check(recovered.view().locked && !recovered.view().selected.valid && recovered.view().error,
-            "recovery retains the lock but refuses runtime coefficients inconsistent with the full vcal snapshot");
+        CalibrationService recovered(crashRoot.path());recovered.synchronize();
+        const auto metadata = QJsonDocument::fromJson(read(interruptedManifest)).object();
+        check(metadata["state"] == "incomplete" && metadata["elapsed_ms"] == "55" && !recovered.view().locked,
+              "restart automatically closes interrupted Ground recording without changing recorded counters");
+        recovered.setDevice(true,"fpga_usb");
+        QJsonObject snapshot;
+        check(recovered.prepare(snapshot,&error), "new Ground session can start without operator recovery");
+        recovered.finish();
     }
     std::cout<<"Independent acquisition / vcal / Session lock software E2E passed.\n";
 }

@@ -1,3 +1,4 @@
+#include <QScopeGuard>
 #include "SkySessionRecorder.h"
 #include "ppk/PpkProcessor.h"
 #include "geo/CoordinateTransform.h"
@@ -282,20 +283,11 @@ bool SkySessionRecorder::setCalibrationSnapshot(const QJsonObject& snapshot,QStr
 }
 bool SkySessionRecorder::hasCalibrationSnapshot() const
 {std::lock_guard<std::recursive_mutex> lock(recording_mutex_);return !calibration_snapshot_.isEmpty();}
-bool SkySessionRecorder::hasRecoveredCalibrationLock() const
-{std::lock_guard<std::recursive_mutex> lock(recording_mutex_);return recovered_calibration_lock_;}
-void SkySessionRecorder::restoreCalibrationLock(const QString& baseDirectory)
+void SkySessionRecorder::recoverInterruptedSession(const QString& baseDirectory)
 {
-    std::lock_guard<std::recursive_mutex> lock(recording_mutex_);
-    calibration_lock_file_=QDir(baseDirectory).filePath(".calibration-session-lock.json");
-    QFile file(calibration_lock_file_);if(!file.exists())return;
-    recovered_calibration_lock_=true;recording_state_=2;
-    if(file.open(QIODevice::ReadOnly)) {
-        const auto j=QJsonDocument::fromJson(file.readAll()).object();
-        session_directory_=j["session_directory"].toString();session_metadata_filename_=j["metadata_file"].toString();
-        const auto snapshot=j["snapshot"].toObject();
-        if(Session::validateSessionRuntimeSnapshot(snapshot, true).isEmpty())calibration_snapshot_=snapshot;
-    }
+    const auto marker = QDir(baseDirectory).filePath(".calibration-session-lock.json");
+    const auto error = Session::SessionRecovery::recover(marker, Session::RecordingOrigin::Sky);
+    if (!error.isEmpty()) qWarning() << error;
 }
 
 bool SkySessionRecorder::storageFailed() const
@@ -413,8 +405,6 @@ bool SkySessionRecorder::start(const QString& baseDirectory,
                                const QString& telemetryEndpoint)
 {
     std::lock_guard<std::recursive_mutex> recordingLock(recording_mutex_);
-    if(recording_state_==0 && QFileInfo::exists(QDir(baseDirectory).filePath(".calibration-session-lock.json")))restoreCalibrationLock(baseDirectory);
-    if(recovered_calibration_lock_){if(errorMessage)*errorMessage=QStringLiteral("已恢复异常 Session 定标锁；请先停止异常会话，再开始新的 Session，不能伪装恢复丢失的记录区间");return false;}
     if (recording_state_ == 2 && !session_directory_.isEmpty())
     {
         if (storageFailed())
@@ -475,7 +465,14 @@ bool SkySessionRecorder::start(const QString& baseDirectory,
 
     session_name_ = initResult.sessionName;
     session_directory_ = initResult.sessionDirectory;
+    auto abandonStart = qScopeGuard([this] { recovery_.finish(); });
     if(!calibration_snapshot_.isEmpty()) {
+        const auto marker = QDir(baseDirectory).filePath(".calibration-session-lock.json");
+        const auto reason = recovery_.begin(marker, Session::RecordingOrigin::Sky, session_directory_);
+        if (!reason.isEmpty()) {
+            if (errorMessage) *errorMessage = reason;
+            return false;
+        }
         QSaveFile file(QDir(session_directory_).filePath("calibration_snapshot.json"));const auto bytes=QJsonDocument(calibration_snapshot_).toJson(QJsonDocument::Compact);
         if(!file.open(QIODevice::WriteOnly) || file.write(bytes)!=bytes.size() || !file.commit()) {
             if(errorMessage)*errorMessage=QStringLiteral("无法写入 Sky Session 定标快照");return false;
@@ -488,13 +485,6 @@ bool SkySessionRecorder::start(const QString& baseDirectory,
     if(!Ppk::PpkProcessor::saveConfig(session_directory_,ppkConfig,errorMessage))return false;
     const VaporView::Session::SessionPackageLayout& packageLayout = initResult.layout;
     session_metadata_filename_ = VaporView::Session::sessionPackageFilePath(session_directory_, packageLayout.manifestPath);
-    if(!calibration_snapshot_.isEmpty()) {
-        calibration_lock_file_=QDir(baseDirectory).filePath(".calibration-session-lock.json");
-        QSaveFile lockFile(calibration_lock_file_);lockFile.setDirectWriteFallback(false);
-        const auto lockBytes=QJsonDocument(QJsonObject{{"snapshot",calibration_snapshot_},{"session_directory",session_directory_},{"metadata_file",session_metadata_filename_}}).toJson(QJsonDocument::Compact);
-        if(!lockFile.open(QIODevice::WriteOnly) || lockFile.write(lockBytes)!=lockBytes.size() || !lockFile.commit()){
-            if(errorMessage)*errorMessage=QStringLiteral("无法持久化 Sky Session 定标锁：%1").arg(lockFile.errorString());return false;}
-    }
     sensor_summary_filename_ = VaporView::Session::sessionPackageFilePath(session_directory_, packageLayout.sensorSummaryCsvPath);
     feature_filename_ = VaporView::Session::sessionPackageFilePath(session_directory_, packageLayout.waveformFeaturesCsvPath);
     temperature_controller_filename_ = VaporView::Session::sessionPackageFilePath(
@@ -654,13 +644,13 @@ bool SkySessionRecorder::start(const QString& baseDirectory,
         closeFiles();
         return false;
     }
+    abandonStart.dismiss();
     return !storage_failed_;
 }
 
 void SkySessionRecorder::pause()
 {
     std::lock_guard<std::recursive_mutex> recordingLock(recording_mutex_);
-    if(recovered_calibration_lock_)return;
     if (isRecording()) recordFpgaBoundary(QStringLiteral("pause"));
     if (recording_state_ == 1)
     {
@@ -679,18 +669,6 @@ void SkySessionRecorder::pause()
 bool SkySessionRecorder::stop(QString *errorMessage)
 {
     std::lock_guard<std::recursive_mutex> recordingLock(recording_mutex_);
-    if(recovered_calibration_lock_) {
-        if(!session_metadata_filename_.isEmpty()) {
-            QFile file(session_metadata_filename_);if(!file.open(QIODevice::ReadOnly)){if(errorMessage)*errorMessage=file.errorString();return false;}
-            auto j=QJsonDocument::fromJson(file.readAll()).object();file.close();
-            if(j.isEmpty()){if(errorMessage)*errorMessage=QStringLiteral("异常 Session 元数据损坏，请先恢复元数据");return false;}
-            if(j["state"]!="complete")j["state"]="incomplete";
-            QSaveFile save(session_metadata_filename_);const auto bytes=QJsonDocument(j).toJson();
-            if(!save.open(QIODevice::WriteOnly) || save.write(bytes)!=bytes.size() || !save.commit()){if(errorMessage)*errorMessage=save.errorString();return false;}
-        }
-        if(!QFile::remove(calibration_lock_file_)){if(errorMessage)*errorMessage=QStringLiteral("无法解除 Sky 异常 Session 锁，请检查录制目录写权限");return false;}
-        recovered_calibration_lock_=false;recording_state_=0;calibration_snapshot_={};return true;
-    }
     if (isRecording()) recordFpgaBoundary(QStringLiteral("stop"));
     recording_elapsed_ms_ = recordingElapsedMs();
     active_segment_timer_.invalidate();
@@ -700,8 +678,7 @@ bool SkySessionRecorder::stop(QString *errorMessage)
                                                       errorMessage);
     recording_state_ = 0;
     calibration_snapshot_={};
-    if(!calibration_lock_file_.isEmpty() && QFileInfo::exists(calibration_lock_file_) && !QFile::remove(calibration_lock_file_)){
-        recovered_calibration_lock_=true;recording_state_=2;if(errorMessage)*errorMessage=QStringLiteral("Session 已停止，但持久化定标锁无法删除，请检查目录权限");return false;}
+    recovery_.finish();
     if (storage_failed_ && errorMessage && errorMessage->isEmpty())
         *errorMessage = QStringLiteral("Recording is incomplete because data could not be written or flushed.");
     return metadataWritten && !storage_failed_;
