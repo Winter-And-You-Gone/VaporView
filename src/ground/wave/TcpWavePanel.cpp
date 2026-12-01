@@ -1444,6 +1444,8 @@ public:
         updateXAxisLabelProperty();
     }
 
+    void setRollingTimeWindow(bool rolling) { rolling_time_window_ = rolling; }
+
     void setPeakValues(const QVector<float>& values,
                        const QVector<qint64>& wallMsecs = {})
     {
@@ -1761,7 +1763,7 @@ private:
 
     QVector<float> peak_values_;
     QVector<qint64> peak_wall_msecs_;
-    const bool rolling_time_window_;
+    bool rolling_time_window_;
     PlotMode plot_mode_;
     int view_start_index_;
     int view_count_;
@@ -2458,7 +2460,7 @@ void TcpWavePanel::setupUi()
     secondStatus->addWidget(second_peak_value_);
     auto *secondLayout = static_cast<QVBoxLayout *>(second_peak_card_->layout());
     secondLayout->addLayout(secondStatus);
-    second_peak_plot_ = new PeakTrendPlotWidget(second_peak_card_);
+    second_peak_plot_ = new PeakTrendPlotWidget(second_peak_card_, false);
     second_peak_plot_->setObjectName(QStringLiteral("tcpWavePeakTrendPlot1"));
     second_peak_plot_->setMaximumHeight(QWIDGETSIZE_MAX);
     secondLayout->addWidget(second_peak_plot_, 1);
@@ -2695,6 +2697,8 @@ void TcpWavePanel::setFpgaMode(bool enabled)
 {
     if (fpga_mode_ == enabled) return;
     fpga_mode_ = enabled;
+    live_display_timer_->setInterval(enabled ? 50 : kLiveDisplayRefreshMs);
+    peak_plot_->setRollingTimeWindow(!enabled);
     setProperty("fpgaWaveformMode", enabled);
     if (enabled && socket_ && socket_->state() != QAbstractSocket::UnconnectedState)
         requestGracefulDisconnect();
@@ -2751,10 +2755,10 @@ void TcpWavePanel::setFpgaWaveform(quint16 source, const QVector<QVector<double>
 {
     if (source != 0x20 && source != 0x21 && source != 0x30 && source != 0x31) return;
     fpga_waves_[source] = {samples, components, detail, totalPoints, sampleStride, preview};
-    if (fpga_mode_) refreshFpgaWaveform(source & 1);
+    if (fpga_mode_) refreshFpgaChannel(source & 1);
 }
 
-void TcpWavePanel::setFpgaSecondHarmonicPeak(quint16 source, quint32 cycleId, quint64 timestamp, double peak, bool preview, double rawPeak)
+void TcpWavePanel::setFpgaSecondHarmonicPeak(quint16 source, quint32 cycleId, quint64 timestamp, double peak, bool preview, double rawPeak, qint64 hostMs)
 {
     if (!fpga_mode_ || (source != 0x30 && source != 0x31)) return;
     auto &trend = fpga_peaks_[source];
@@ -2766,22 +2770,24 @@ void TcpWavePanel::setFpgaSecondHarmonicPeak(quint16 source, quint32 cycleId, qu
     trend.rawPeak = rawPeak;
     trend.values.append(float(peak));
     // FPGA timestamps are device ticks; label the trend with host receipt time.
-    trend.wallMsecs.append(QDateTime::currentMSecsSinceEpoch());
+    trend.wallMsecs.append(hostMs > 0 ? hostMs : QDateTime::currentMSecsSinceEpoch());
     trend.stability.append({trend.wallMsecs.last(), trend.values.last()});
     if (trend.values.size() > kPeakTrendFrameWindow) {
         const int count = trend.values.size() - kPeakTrendFrameWindow;
         trend.values.remove(0, count);
         trend.wallMsecs.remove(0, count);
     }
-    refreshFpgaWaveform(source & 1);
+    peak_dirty_[source & 1] = true;
 }
 
 void TcpWavePanel::refreshFpgaWaveform(int changedChannel)
 {
     if (!waveform_page_ && !fpga_mode_) return;
     for (int channel = 0; channel < 2; ++channel) {
-        if (changedChannel < 0 || changedChannel == channel)
+        if (changedChannel < 0 || changedChannel == channel) {
             refreshFpgaChannel(channel);
+            refreshFpgaPeak(channel);
+        }
     }
 }
 
@@ -2841,15 +2847,6 @@ void TcpWavePanel::refreshFpgaChannel(int channel)
                                   : QString::number(wave.totalPoints)).arg(quality));
         label->setToolTip(wave.detail);
     };
-    const auto trend = fpga_peaks_.value(0x30 + channel);
-    const QString peakText = (dlia.samples.isEmpty() && !dlia.detail.isEmpty()) || trend.values.isEmpty() || !std::isfinite(trend.values.last())
-        ? QStringLiteral("—") : QString::number(trend.values.last(), 'g', 7);
-    const bool filtered = std::isfinite(trend.rawPeak);
-    const QString trendTip = filtered
-        ? (is_english_ ? QStringLiteral("3-point mean on H1 and H2 before peak extraction. Raw normalized peak: %1")
-                       : QStringLiteral("1f、2f 分别做三点均值滤波后取峰。原始归一化峰值：%1")).arg(trend.rawPeak, 0, 'g', 7)
-        : (is_english_ ? QStringLiteral("Unfiltered normalized peak. Previews cover received points only.")
-                       : QStringLiteral("原始归一化峰值。预览仅覆盖收到的点。"));
     if (waveform_page_) {
         auto &lane = waveform_page_->lanes[channel];
         const auto raw = fpga_mode_ ? fpga_waves_.value(0x20 + channel) : FpgaWaveDisplay{};
@@ -2864,19 +2861,12 @@ void TcpWavePanel::refreshFpgaChannel(int channel)
             lane.waves[row]->setSampleAxis(true, axisPoints, rawAdc);
             lane.waves[row]->setSamples(*traces[row]);
         }
-        lane.trend->setPeakValues(trend.values, trend.wallMsecs);
-        const QString latest = filtered ? (is_english_ ? QStringLiteral("Filtered: ") : QStringLiteral("滤波峰值："))
-                                        : (is_english_ ? QStringLiteral("Latest: ") : QStringLiteral("最新："));
-        lane.info[4]->setText(latest + peakText);
-        lane.info[4]->setToolTip(trendTip);
     }
     if (!fpga_mode_) return;
     if (channel == 0) {
         wave1_history_ = h1;
         fpga_h2_history_ = h2;
         wave4_history_ = normalized;
-        peak_history_ = trend.values;
-        peak_wall_msecs_ = trend.wallMsecs;
     }
     const auto &home = home_harmonics_[channel];
     const std::array<const QVector<float> *, 3> traces{&h1, &h2, &normalized};
@@ -2892,6 +2882,33 @@ void TcpWavePanel::refreshFpgaChannel(int channel)
     if (centered) {
         const auto origin = is_english_ ? QStringLiteral("H2 peak centered") : QStringLiteral("H2 主峰居中");
         for (auto *label : home.info) label->setToolTip(label->toolTip() + '\n' + origin);
+    }
+}
+
+void TcpWavePanel::refreshFpgaPeak(int channel)
+{
+    const QString waiting = is_english_ ? QStringLiteral("Waiting for FPGA waveform") : QStringLiteral("等待 FPGA 波形");
+    const auto trend = fpga_peaks_.value(0x30 + channel);
+    const QString peakText = trend.values.isEmpty() || !std::isfinite(trend.values.last())
+        ? QStringLiteral("—") : QString::number(trend.values.last(), 'g', 7);
+    const bool filtered = std::isfinite(trend.rawPeak);
+    const QString trendTip = filtered
+        ? (is_english_ ? QStringLiteral("3-point mean on H1 and H2 before peak extraction. Raw normalized peak: %1")
+                       : QStringLiteral("1f、2f 分别做三点均值滤波后取峰。原始归一化峰值：%1")).arg(trend.rawPeak, 0, 'g', 7)
+        : (is_english_ ? QStringLiteral("Unfiltered normalized peak. Previews cover received points only.")
+                       : QStringLiteral("原始归一化峰值。预览仅覆盖收到的点。"));
+    if (waveform_page_) {
+        auto &lane = waveform_page_->lanes[channel];
+        lane.trend->setPeakValues(trend.values, trend.wallMsecs);
+        const QString latest = filtered ? (is_english_ ? QStringLiteral("Filtered: ") : QStringLiteral("滤波峰值："))
+                                        : (is_english_ ? QStringLiteral("Latest: ") : QStringLiteral("最新："));
+        lane.info[4]->setText(latest + peakText);
+        lane.info[4]->setToolTip(trendTip);
+    }
+    if (!fpga_mode_) return;
+    if (channel == 0) {
+        peak_history_ = trend.values;
+        peak_wall_msecs_ = trend.wallMsecs;
     }
     (channel ? second_peak_plot_ : peak_plot_)->setPeakValues(trend.values, trend.wallMsecs);
     auto *peakInfo = channel ? second_peak_info_ : fpga_peak_info_label_;
@@ -3303,7 +3320,7 @@ QWidget *TcpWavePanel::createWaveformPage(QWidget *parent)
                 lane.waves[index] = wave;
             } else {
                 lane.stability = addStabilityLabel(infoRow, QStringLiteral("peakStability%1").arg(channel));
-                lane.trend = new PeakTrendPlotWidget(cell);
+                lane.trend = new PeakTrendPlotWidget(cell, false);
                 lane.trend->setObjectName(QStringLiteral("wavePageTrendChannel%1").arg(channel));
                 lane.trend->setProperty("styleSheetManagedHeight", true);
                 lane.trend->setMaximumHeight(QWIDGETSIZE_MAX);
@@ -3646,7 +3663,7 @@ void TcpWavePanel::appendWaterSample(int channel, const QString &id, qint64 time
         if (std::isfinite(value)) latest_valid_water_[channel] = series.last();
         if (series.size() > kPeakTrendFrameWindow) series.removeFirst();
     } else if (!paired) return;
-    refreshWaterPlots(channel);
+    water_dirty_[channel] = true;
 }
 
 void TcpWavePanel::refreshWaterPlots(int changedChannel)
@@ -3966,7 +3983,13 @@ void TcpWavePanel::updateFrameRateDisplay(qint64 arrivalTimeMs)
 
 void TcpWavePanel::updateLiveDisplay()
 {
-    if (fpga_mode_) return;
+    if (fpga_mode_) {
+        for (int channel = 0; channel < 2; ++channel) {
+            if (std::exchange(peak_dirty_[channel], false)) refreshFpgaPeak(channel);
+            if (std::exchange(water_dirty_[channel], false)) refreshWaterPlots(channel);
+        }
+        return;
+    }
     if (!live_display_dirty_)
     {
         return;

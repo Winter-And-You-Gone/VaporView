@@ -1,5 +1,5 @@
 #include "RealtimePeakBus.h"
-#include "FpgaHarmonics.h"
+#include "../wave/FpgaTrendPeak.h"
 #include <QCryptographicHash>
 #include <QMutexLocker>
 
@@ -55,5 +55,9 @@ void RealtimePeakBus::publish(quint64 host,const FpgaWave::CompletedStream& s,co
     if(!s.dliaPoints.isEmpty())r.incomingWave=std::make_shared<FpgaWave::CompletedStream>(s);
     r.rawWave=s.calibrationWave;
     emit peakReady(r);
+    const double raw = r.feature.invalidReason().isEmpty() ? r.feature.peak : qQNaN();
+    const double filtered = std::isfinite(raw) ? FpgaWave::filteredTrendPeak(s) : qQNaN();
+    emit cycleTrendReady(s.source, s.cycleId, s.timestamp, host,
+                         std::isfinite(filtered) ? filtered : raw, std::isfinite(filtered) ? raw : qQNaN());
 }
 }
