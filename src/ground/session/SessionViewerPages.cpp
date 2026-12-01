@@ -507,9 +507,9 @@ void SessionOverviewWidget::setEnglish(bool english)
     duration_title_->setText(english ? QStringLiteral("Duration:") : QStringLiteral("记录时间:"));
     sensor_export_rate_title_->setText(english ? QStringLiteral("CSV Rate:") : QStringLiteral("设备CSV文件记录频率:"));
     sensor_rows_title_->setText(english ? QStringLiteral("Sensor Rows:") : QStringLiteral("传感器行数:"));
-    waveform_export_rate_title_->setText(english ? QStringLiteral("Wave Rate:") : QStringLiteral("波形记录频率:"));
+    waveform_export_rate_title_->setText(english ? QStringLiteral("Selected wave rate:") : QStringLiteral("当前波形频率:"));
     waveform_files_title_->setText(english ? QStringLiteral("Wave Files:") : QStringLiteral("波形文件数:"));
-    waveform_frames_title_->setText(english ? QStringLiteral("Wave Frames:") : QStringLiteral("波形帧数:"));
+    waveform_frames_title_->setText(english ? QStringLiteral("Session wave frames:") : QStringLiteral("会话波形总数:"));
     ppk_status_title_->setText(english ? QStringLiteral("PPK Status:") : QStringLiteral("PPK 状态:"));
     navigation_source_title_->setText(english ? QStringLiteral("Navigation source:") : QStringLiteral("导航来源:"));
     relayoutSummaryFields();
