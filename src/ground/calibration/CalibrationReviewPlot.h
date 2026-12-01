@@ -39,6 +39,7 @@ public:
     QString unit;
     static QColor lineColor(int index);
     int wavelength = 816;
+    int activeCurve = -1, selectedCurve = -1;
     using QWidget::QWidget;
 protected:
     void paintEvent(QPaintEvent *) override;
