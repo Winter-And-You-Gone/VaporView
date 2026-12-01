@@ -42,6 +42,7 @@
 #include <QFile>
 #include <QFileDialog>
 #include <QFileInfo>
+#include <QGridLayout>
 #include <QHideEvent>
 #include <QHeaderView>
 #include <QHBoxLayout>
@@ -69,6 +70,7 @@
 #include <QSlider>
 #include <QShowEvent>
 #include <QSpinBox>
+#include <QSplitter>
 #include <QStackedLayout>
 #include <QStatusBar>
 #include <QTextLayout>
@@ -232,7 +234,8 @@ public:
     explicit WaterProfilePlot(QWidget* parent) : QWidget(parent)
     {
         setObjectName(QStringLiteral("map3DWaterProfilePlot"));
-        setFixedHeight(152);
+        setMinimumHeight(180);
+        setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
     }
 
     void display(const Map3DWaterProfileSnapshot& snapshot, int index)
@@ -261,11 +264,37 @@ protected:
     void paintEvent(QPaintEvent*) override
     {
         QPainter p(this);
+        p.setRenderHint(QPainter::Antialiasing, true);
         const bool dark = isDarkThemeEnabled();
-        p.fillRect(rect(), appThemeColor(AppThemeColor::SurfaceSubtle, dark));
-        p.setPen(appThemeColor(AppThemeColor::TextSecondary, dark));
+        const QColor bg = appThemeColor(AppThemeColor::FieldBackground, dark);
+        const QColor border = appThemeColor(AppThemeColor::PlotBorder, dark);
+        const QColor gridColor = appThemeColor(AppThemeColor::PlotGrid, dark);
+        const QColor axisColor = appThemeColor(AppThemeColor::BorderStrong, dark);
+        const QColor mutedText = appThemeColor(AppThemeColor::PlotMutedText, dark);
+        const QColor labelText = appThemeColor(AppThemeColor::PlotText, dark);
+
+        const QRectF frameRect = QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5);
+        QPainterPath framePath;
+        framePath.addRoundedRect(frameRect, 8.0, 8.0);
+        p.fillPath(framePath, bg);
+        p.setPen(QPen(border, 1.0));
+        p.drawPath(framePath);
+
+        QFont tickFont = font();
+        if (tickFont.pointSizeF() > 0.0)
+            tickFont.setPointSizeF((std::max)(8.0, tickFont.pointSizeF() - 1.0));
+        p.setFont(tickFont);
+
         if (points_.isEmpty()) {
-            p.drawText(rect().adjusted(6, 2, -6, -2), Qt::AlignCenter | Qt::TextWordWrap,
+            const QRectF emptyPlot = frameRect.adjusted(14, 14, -14, -14);
+            p.setPen(QPen(gridColor, 1.0, Qt::DashLine));
+            for (int i = 1; i <= 3; ++i) {
+                const qreal y = emptyPlot.top() + emptyPlot.height() * (i / 4.0);
+                p.drawLine(QPointF(emptyPlot.left(), y), QPointF(emptyPlot.right(), y));
+            }
+            p.setFont(font());
+            p.setPen(appThemeColor(AppThemeColor::TextSecondary, dark));
+            p.drawText(frameRect.adjusted(12, 8, -12, -8), Qt::AlignCenter | Qt::TextWordWrap,
                        liveText("等待浓度与导航海拔", "Waiting for concentration and navigation altitude"));
             return;
         }
@@ -277,29 +306,68 @@ protected:
             maxY = (std::max)(maxY, point.y());
         }
         if (maxY == minY) { minY -= 0.5; maxY += 0.5; }
+        const double midY = 0.5 * (minY + maxY);
         const QString bottom = VaporView::Geo::formatHeatValue(minY);
+        const QString middle = VaporView::Geo::formatHeatValue(midY);
         const QString top = VaporView::Geo::formatHeatValue(maxY) + QStringLiteral(" m");
-        const int left = std::max(fontMetrics().horizontalAdvance(top), fontMetrics().horizontalAdvance(bottom)) + 8;
-        const QRectF plot(left, 12, (std::max)(1, width() - left - 14), height() - 48);
-        p.drawText(QRectF(0, 0, left - 4, 24), Qt::AlignRight | Qt::AlignVCenter, top);
-        p.drawText(QRectF(0, plot.bottom() - 10, left - 4, 20), Qt::AlignRight | Qt::AlignVCenter, bottom);
+        const QFontMetrics fm(tickFont);
+        const int left = (std::max)({fm.horizontalAdvance(top), fm.horizontalAdvance(middle), fm.horizontalAdvance(bottom)}) + 14;
+        const QRectF plot(left, 14, (std::max)(1.0, frameRect.width() - left - 14.0),
+                          (std::max)(24.0, frameRect.height() - 44.0));
+
+        // Horizontal and vertical guide grid lines.
+        p.setPen(QPen(gridColor, 1.0, Qt::DashLine));
+        for (int i = 0; i <= 4; ++i) {
+            const qreal y = plot.top() + plot.height() * (i / 4.0);
+            p.drawLine(QPointF(plot.left(), y), QPointF(plot.right(), y));
+        }
+        for (int i = 1; i <= 2; ++i) {
+            const qreal x = plot.left() + plot.width() * (i / 3.0);
+            p.drawLine(QPointF(x, plot.top()), QPointF(x, plot.bottom()));
+        }
+
+        // Y-axis ticks (top / middle / bottom altitude).
+        p.setPen(mutedText);
+        p.drawText(QRectF(4, plot.top() - 8, left - 10, 18), Qt::AlignRight | Qt::AlignVCenter, top);
+        p.drawText(QRectF(4, plot.center().y() - 9, left - 10, 18), Qt::AlignRight | Qt::AlignVCenter, middle);
+        p.drawText(QRectF(4, plot.bottom() - 10, left - 10, 18), Qt::AlignRight | Qt::AlignVCenter, bottom);
+
+        // X-axis range caption.
+        p.setPen(labelText);
         const QString domain = QStringLiteral("%1 – %2 %3").arg(VaporView::Geo::formatHeatValue(minX),
-            VaporView::Geo::formatHeatValue(maxX), unit_);
-        p.drawText(QRectF(2, plot.bottom() + 4, width() - 4, 28), Qt::AlignCenter, domain);
-        p.setPen(appThemeColor(AppThemeColor::Border, dark));
+            VaporView::Geo::formatHeatValue(maxX), unit_).trimmed();
+        p.drawText(QRectF(plot.left(), plot.bottom() + 6, plot.width(), 20), Qt::AlignCenter, domain);
+
+        // Axes.
+        p.setPen(QPen(axisColor, 1.0));
         p.drawLine(plot.topLeft(), plot.bottomLeft());
         p.drawLine(plot.bottomLeft(), plot.bottomRight());
+
         const QColor color = appThemeColor(AppThemeColor::Primary, dark);
-        p.setPen(QPen(color, 1.5));
-        p.setBrush(color);
-        p.setRenderHint(QPainter::Antialiasing);
         QPolygonF profile;
+        profile.reserve(points_.size());
         for (const auto& point : points_) {
             const double x = maxX > minX ? (point.x() - minX) / (maxX - minX) : 0.5;
-            profile.append(QPointF(plot.left() + x * plot.width(), plot.bottom() - (point.y() - minY) / (maxY - minY) * plot.height()));
+            profile.append(QPointF(plot.left() + x * plot.width(),
+                                   plot.bottom() - (point.y() - minY) / (maxY - minY) * plot.height()));
         }
-        if (!unbinned_) p.drawPolyline(profile);
-        for (const auto& point : profile) p.drawEllipse(point, 2, 2);
+        if (!unbinned_ && profile.size() >= 2) {
+            QPainterPath fill;
+            fill.moveTo(plot.left(), profile.first().y());
+            for (const auto& pt : profile) fill.lineTo(pt);
+            fill.lineTo(plot.left(), profile.last().y());
+            fill.closeSubpath();
+            QColor areaColor = color;
+            areaColor.setAlpha(dark ? 42 : 28);
+            p.fillPath(fill, areaColor);
+            p.setPen(QPen(color, 2.0, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+            p.setBrush(Qt::NoBrush);
+            p.drawPolyline(profile);
+        }
+        p.setPen(QPen(bg, 1.0));
+        p.setBrush(color);
+        const qreal radius = unbinned_ ? 2.4 : 3.2;
+        for (const auto& point : profile) p.drawEllipse(point, radius, radius);
     }
 
 private:
@@ -1018,12 +1086,17 @@ public:
 protected:
     void paintEvent(QPaintEvent* event) override
     {
+        const bool dark = VaporView::isDarkThemeEnabled();
+        QColor bg = VaporView::appThemeColor(VaporView::AppThemeColor::TooltipBackground, dark);
+        bg.setAlpha(238);
+        QColor border = VaporView::appThemeColor(VaporView::AppThemeColor::BorderStrong, dark);
+        border.setAlpha(210);
         QPainter painter(this);
         painter.setRenderHint(QPainter::Antialiasing, true);
         QPainterPath path;
         path.addRoundedRect(QRectF(rect()).adjusted(0.75, 0.75, -0.75, -0.75), 8.0, 8.0);
-        painter.fillPath(path, QColor(45, 45, 48, 236));
-        painter.setPen(QPen(QColor(85, 85, 90, 220), 1.0));
+        painter.fillPath(path, bg);
+        painter.setPen(QPen(border, 1.0));
         painter.drawPath(path);
         QLabel::paintEvent(event);
     }
@@ -1038,9 +1111,13 @@ public:
     {
         setObjectName(QStringLiteral("map3DLiveDataSidePanel"));
         setAutoFillBackground(true);
-        setFixedWidth(286);
+        setMinimumWidth(292);
+        setMaximumWidth(480);
+
         auto* layout = new QVBoxLayout(this);
-        layout->setContentsMargins(12, 8, 10, 8);
+        layout->setContentsMargins(6, 8, 8, 8);
+        layout->setSpacing(0);
+
         auto* scroll = new QScrollArea(this);
         scroll->setObjectName(QStringLiteral("map3DLiveDataScroll"));
         scroll->setFrameShape(QFrame::NoFrame);
@@ -1048,39 +1125,129 @@ public:
         scroll->setWidgetResizable(true);
         scroll->viewport()->setObjectName(QStringLiteral("map3DLiveDataScrollViewport"));
         layout->addWidget(scroll);
+
         auto* content = new QWidget(scroll);
         content->setObjectName(QStringLiteral("map3DLiveDataScrollContent"));
         content->setAutoFillBackground(true);
         auto* rows = new QVBoxLayout(content);
-        rows->setContentsMargins(1, 2, 5, 4);
+        rows->setContentsMargins(0, 0, 2, 0);
         rows->setSpacing(8);
         scroll->setWidget(content);
-        const auto label = [&](const char* name) {
-            auto* value = new QLabel(content);
-            value->setObjectName(QString::fromLatin1(name));
-            value->setWordWrap(true);
-            value->setTextFormat(Qt::RichText);
-            rows->addWidget(value);
-            return value;
+
+        session_ = new QLabel(content);
+        session_->setObjectName(QStringLiteral("map3DSessionBanner"));
+        session_->setWordWrap(true);
+        session_->setTextFormat(Qt::PlainText);
+        rows->addWidget(session_);
+
+        // Card 1: Current live telemetry readings (2-col hero water KPIs + position + 2x2 ambient grid).
+        auto* readingsCard = new QFrame(content);
+        readingsCard->setObjectName(QStringLiteral("map3DLiveReadingsCard"));
+        readingsCard->setProperty("mapSectionCard", true);
+        auto* readingsCardLayout = new QVBoxLayout(readingsCard);
+        readingsCardLayout->setContentsMargins(0, 0, 0, 0);
+        readingsCardLayout->setSpacing(0);
+
+        auto* readingsHeader = new QWidget(readingsCard);
+        readingsHeader->setObjectName(QStringLiteral("map3DLiveReadingsHeader"));
+        readingsHeader->setProperty("mapCardHeader", true);
+        auto* readingsHeaderLayout = new QHBoxLayout(readingsHeader);
+        readingsHeaderLayout->setContentsMargins(10, 7, 10, 7);
+        readingsHeaderLayout->setSpacing(6);
+        readings_icon_ = new QLabel(readingsHeader);
+        readings_icon_->setObjectName(QStringLiteral("map3DLiveReadingsIcon"));
+        readings_icon_->setFixedSize(16, 16);
+        readingsHeaderLayout->addWidget(readings_icon_);
+        heading_ = new QLabel(readingsHeader);
+        heading_->setObjectName(QStringLiteral("map3DLiveDataHeading"));
+        heading_->setTextFormat(Qt::RichText);
+        readingsHeaderLayout->addWidget(heading_, 1);
+        readingsCardLayout->addWidget(readingsHeader);
+
+        auto* readingsBody = new QWidget(readingsCard);
+        readingsBody->setObjectName(QStringLiteral("map3DLiveReadingsBody"));
+        auto* readingsBodyLayout = new QVBoxLayout(readingsBody);
+        readingsBodyLayout->setContentsMargins(8, 8, 8, 8);
+        readingsBodyLayout->setSpacing(6);
+
+        const auto makeMetricTile = [](QWidget* parent, const char* labelName, const char* tileKind, QLabel*& outLabel) {
+            auto* tile = new QFrame(parent);
+            tile->setProperty("mapMetricTile", QString::fromLatin1(tileKind));
+            auto* tileLayout = new QVBoxLayout(tile);
+            tileLayout->setContentsMargins(7, 6, 7, 6);
+            tileLayout->setSpacing(0);
+            outLabel = new QLabel(tile);
+            outLabel->setObjectName(QString::fromLatin1(labelName));
+            outLabel->setWordWrap(true);
+            outLabel->setTextFormat(Qt::RichText);
+            outLabel->setAlignment(Qt::AlignLeft | Qt::AlignTop);
+            tileLayout->addWidget(outLabel);
+            return tile;
         };
-        session_ = label("map3DSessionBanner");
-        heading_ = label("map3DLiveDataHeading");
-        column_ = label("map3DLiveColumnWater");
-        inSitu_ = label("map3DLiveInSituWater");
-        position_ = label("map3DLivePosition");
-        temperature_ = label("map3DLiveTemperature");
-        humidity_ = label("map3DLiveHumidity");
-        pressure_ = label("map3DLivePressure");
-        lidar_ = label("map3DLiveLidar");
-        profile_title_ = label("map3DProfileHeading");
-        auto* profileBox = new QWidget(content);
+
+        auto* waterRow = new QHBoxLayout;
+        waterRow->setContentsMargins(0, 0, 0, 0);
+        waterRow->setSpacing(6);
+        waterRow->addWidget(makeMetricTile(readingsBody, "map3DLiveColumnWater", "hero", column_), 1);
+        waterRow->addWidget(makeMetricTile(readingsBody, "map3DLiveInSituWater", "hero", inSitu_), 1);
+        readingsBodyLayout->addLayout(waterRow);
+
+        readingsBodyLayout->addWidget(makeMetricTile(readingsBody, "map3DLivePosition", "wide", position_));
+
+        auto* ambientGrid = new QGridLayout;
+        ambientGrid->setContentsMargins(0, 0, 0, 0);
+        ambientGrid->setHorizontalSpacing(6);
+        ambientGrid->setVerticalSpacing(6);
+        ambientGrid->addWidget(makeMetricTile(readingsBody, "map3DLiveTemperature", "cell", temperature_), 0, 0);
+        ambientGrid->addWidget(makeMetricTile(readingsBody, "map3DLiveHumidity", "cell", humidity_), 0, 1);
+        ambientGrid->addWidget(makeMetricTile(readingsBody, "map3DLivePressure", "cell", pressure_), 1, 0);
+        ambientGrid->addWidget(makeMetricTile(readingsBody, "map3DLiveLidar", "cell", lidar_), 1, 1);
+        ambientGrid->setColumnStretch(0, 1);
+        ambientGrid->setColumnStretch(1, 1);
+        readingsBodyLayout->addLayout(ambientGrid);
+
+        readingsCardLayout->addWidget(readingsBody);
+        rows->addWidget(readingsCard, 0);
+
+        // Card 2: Accumulated water profile (expands to fill all remaining vertical space).
+        auto* profileCard = new QFrame(content);
+        profileCard->setObjectName(QStringLiteral("map3DProfileCard"));
+        profileCard->setProperty("mapSectionCard", true);
+        profileCard->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
+        auto* profileCardLayout = new QVBoxLayout(profileCard);
+        profileCardLayout->setContentsMargins(0, 0, 0, 0);
+        profileCardLayout->setSpacing(0);
+
+        auto* profileHeader = new QWidget(profileCard);
+        profileHeader->setObjectName(QStringLiteral("map3DProfileHeader"));
+        profileHeader->setProperty("mapCardHeader", true);
+        auto* profileHeaderLayout = new QHBoxLayout(profileHeader);
+        profileHeaderLayout->setContentsMargins(10, 7, 10, 7);
+        profileHeaderLayout->setSpacing(6);
+        profile_icon_ = new QLabel(profileHeader);
+        profile_icon_->setObjectName(QStringLiteral("map3DProfileIcon"));
+        profile_icon_->setFixedSize(16, 16);
+        profileHeaderLayout->addWidget(profile_icon_);
+        profile_title_ = new QLabel(profileHeader);
+        profile_title_->setObjectName(QStringLiteral("map3DProfileHeading"));
+        profile_title_->setTextFormat(Qt::RichText);
+        profileHeaderLayout->addWidget(profile_title_, 1);
+        profileCardLayout->addWidget(profileHeader);
+
+        auto* profileBox = new QWidget(profileCard);
+        profileBox->setObjectName(QStringLiteral("map3DProfileBody"));
         auto* profileLayout = new QVBoxLayout(profileBox);
-        profileLayout->setContentsMargins(0, 0, 0, 0);
+        profileLayout->setContentsMargins(8, 7, 8, 8);
+        profileLayout->setSpacing(6);
+
         caption_ = new QLabel(profileBox);
         caption_->setObjectName(QStringLiteral("map3DProfileCaption"));
         caption_->setWordWrap(true);
         profileLayout->addWidget(caption_);
+
         auto* choices = new QHBoxLayout;
+        choices->setContentsMargins(0, 0, 0, 0);
+        choices->setSpacing(6);
         channel_ = new SingleLevelPopupComboBox(profileBox);
         channel_->setObjectName(QStringLiteral("map3DProfileChannel"));
         channel_->addItem(QString());
@@ -1092,14 +1259,29 @@ public:
         resolution_->setCurrentIndex(resolution_->findData(5));
         choices->addWidget(resolution_);
         profileLayout->addLayout(choices);
+
         plot_ = new WaterProfilePlot(profileBox);
-        profileLayout->addWidget(plot_);
-        rows->addWidget(profileBox);
-        rows->addStretch();
+        profileLayout->addWidget(plot_, 1);
+        profileCardLayout->addWidget(profileBox, 1);
+        rows->addWidget(profileCard, 1);
+
         connect(resolution_, &QComboBox::currentIndexChanged, this, [this] { revision_.reset(); refreshProfile(); });
         connect(channel_, &QComboBox::currentIndexChanged, this, [this](int index) { plot_->display(profile_, index); });
         refreshTimer_.setInterval(400);
         connect(&refreshTimer_, &QTimer::timeout, this, &MapLiveDataPanel::refreshProfile);
+        refreshTheme();
+    }
+
+    void refreshTheme()
+    {
+        const bool dark = isDarkThemeEnabled();
+        const QColor primary = appThemeColor(AppThemeColor::Primary, dark);
+        if (readings_icon_)
+            readings_icon_->setPixmap(map3DIcon(QStringLiteral("activity"), primary).pixmap(16, 16));
+        if (profile_icon_)
+            profile_icon_->setPixmap(map3DIcon(QStringLiteral("chart-spline"), primary).pixmap(16, 16));
+        if (plot_)
+            plot_->update();
     }
 
     void setProviders(Map3DProfileRevisionProvider revision, Map3DWaterProfileProvider snapshot)
@@ -1116,7 +1298,10 @@ public:
     {
         const bool dark = isDarkThemeEnabled();
         const QString muted = appThemeColor(AppThemeColor::TextMuted, dark).name();
-        const QString normal = appThemeColor(AppThemeColor::Text, dark).name();
+        const QString secondary = appThemeColor(AppThemeColor::TextSecondary, dark).name();
+        const QString normal = appThemeColor(AppThemeColor::TextStrong, dark).name();
+        const QString accent = appThemeColor(AppThemeColor::Primary, dark).name();
+        const QString warning = appThemeColor(AppThemeColor::Warning, dark).name();
         const auto age = [](qint64 ms, bool stale) {
             QString text = ms < 0 ? QString() : QStringLiteral("%1 s").arg(ms / 1000.0, 0, 'f', 1);
             if (stale) text = (liveText("已过期", "Stale") + QLatin1Char(' ') + text).trimmed();
@@ -1134,6 +1319,7 @@ public:
         session_->setText(liveText("当前处于 Session 回放模式（地图显示历史记录）", "Session playback · The map shows historical records"));
         session_->setVisible(session);
         heading_->setText(QStringLiteral("<b>%1</b>").arg(liveText("当前实时读数", "Current live readings")));
+
         const auto water = [&](QLabel* label, int wavelength, const QString& title, bool valid, double number,
                                qint64 ms, bool stale, const QString& status) {
             QString calibration;
@@ -1141,25 +1327,47 @@ public:
             else if (!s.calibrationValid) calibration = s.calibrationWarning.isEmpty()
                 ? liveText("定标无效", "Invalid calibration") : s.calibrationWarning;
             const bool usable = valid && std::isfinite(number) && s.calibrationSelected && s.calibrationValid;
-            label->setText(QStringLiteral("%1<br><span style='font-size:16pt;color:%2'><b>%3</b></span><br><span style='color:%4'>%5</span>")
-                .arg(title, usable && !stale ? normal : muted, value(usable, number, wavelength == 1368 && !s.inSituUnit.isEmpty() ? s.inSituUnit : s.waterUnit).toHtmlEscaped(),
-                     muted, lines({calibration, status, age(ms, stale)}).toHtmlEscaped()));
+            const QString valColor = usable && !stale ? accent : muted;
+            const QString meta = lines({calibration, status, age(ms, stale)});
+            const QString metaColor = stale ? warning : muted;
+            label->setText(QStringLiteral(
+                "<div style='font-size:11px;color:%1;margin-bottom:2px;'>%2</div>"
+                "<div style='font-family:Cascadia Mono,Consolas,monospace;font-size:13pt;font-weight:700;color:%3;'>%4</div>"
+                "<div style='font-size:11px;color:%5;margin-top:2px;'>%6</div>")
+                .arg(secondary, title.toHtmlEscaped(), valColor,
+                     value(usable, number, wavelength == 1368 && !s.inSituUnit.isEmpty() ? s.inSituUnit : s.waterUnit).toHtmlEscaped(),
+                     metaColor, meta.isEmpty() ? QStringLiteral("&nbsp;") : meta.toHtmlEscaped()));
         };
         water(column_, 816, liveText("水汽柱浓度（816 nm · 遥测）", "Water vapor column (816 nm · remote)"),
               s.hasColumnWater, s.columnWater, s.columnAgeMs, s.columnStale, s.columnStatus);
         water(inSitu_, 1368, liveText("原位水汽浓度（1368 nm）", "In-situ water vapor (1368 nm)"),
               s.hasInSituWater, s.inSituWater, s.inSituAgeMs, s.inSituStale, s.inSituStatus);
-        const auto reading = [&](QLabel* label, const QString& title, const QString& text, const QString& meta,
-                                 bool valid, bool stale) {
-            label->setText(QStringLiteral("<b>%1</b> · <span style='color:%2'>%3</span>%4")
-                .arg(title, valid && !stale ? normal : muted, text.toHtmlEscaped(),
-                     meta.isEmpty() ? QString() : QStringLiteral("<br><span style='color:%1'>%2</span>").arg(muted, meta.toHtmlEscaped())));
-        };
+
         const auto degrees = [&](double number) {
             return s.hasPosition && std::isfinite(number) ? QString::number(number, 'f', 6) + QStringLiteral("°") : QStringLiteral("—");
         };
-        reading(position_, liveText("定位", "Position"), lines({degrees(s.latDeg), degrees(s.lonDeg), value(s.hasPosition, s.heightM, QStringLiteral("m"))}),
-                lines({s.fixQualityText, age(s.navAgeMs, s.navStale)}), s.hasPosition, s.navStale);
+        {
+            const QString posMeta = lines({s.fixQualityText, age(s.navAgeMs, s.navStale)});
+            const QString posVal = lines({degrees(s.latDeg), degrees(s.lonDeg), value(s.hasPosition, s.heightM, QStringLiteral("m"))});
+            position_->setText(QStringLiteral(
+                "<div style='font-size:11px;color:%1;'><b>%2</b>%3</div>"
+                "<div style='font-family:Cascadia Mono,Consolas,monospace;font-size:12px;font-weight:600;color:%4;margin-top:2px;'>%5</div>")
+                .arg(secondary, liveText("定位", "Position").toHtmlEscaped(),
+                     posMeta.isEmpty() ? QString() : QStringLiteral(" · <span style='color:%1'>%2</span>").arg(s.navStale ? warning : muted, posMeta.toHtmlEscaped()),
+                     s.hasPosition && !s.navStale ? normal : muted, posVal.toHtmlEscaped()));
+        }
+
+        const auto reading = [&](QLabel* label, const QString& title, const QString& text, const QString& meta,
+                                 bool valid, bool stale) {
+            label->setText(QStringLiteral(
+                "<div style='font-size:11px;color:%1;'>%2</div>"
+                "<div style='font-family:Cascadia Mono,Consolas,monospace;font-size:13px;font-weight:700;color:%3;margin-top:2px;'>%4</div>"
+                "%5")
+                .arg(secondary, title.toHtmlEscaped(), valid && !stale ? normal : muted, text.toHtmlEscaped(),
+                     meta.isEmpty() ? QString()
+                                    : QStringLiteral("<div style='font-size:11px;color:%1;margin-top:1px;'>%2</div>")
+                                          .arg(stale ? warning : muted, meta.toHtmlEscaped())));
+        };
         reading(temperature_, liveText("环境温度", "Ambient temperature"), value(s.hasTemperature, s.temperatureC, QStringLiteral("°C")),
                 lines({s.temperatureSource, age(s.temperatureAgeMs, s.temperatureStale)}), s.hasTemperature, s.temperatureStale);
         reading(humidity_, liveText("环境湿度", "Humidity"), value(s.hasHumidity, s.humidityRh, QStringLiteral("%RH")),
@@ -1204,7 +1412,7 @@ private:
         plot_->display(profile_, channel_->currentIndex());
     }
 
-    QLabel *session_, *heading_, *column_, *inSitu_, *position_, *temperature_, *humidity_, *pressure_, *lidar_, *profile_title_, *caption_;
+    QLabel *session_, *readings_icon_, *heading_, *column_, *inSitu_, *position_, *temperature_, *humidity_, *pressure_, *lidar_, *profile_icon_, *profile_title_, *caption_;
     QComboBox *channel_, *resolution_;
     WaterProfilePlot* plot_;
     QTimer refreshTimer_;
@@ -1232,7 +1440,7 @@ Map3DWindow::Map3DWindow(QWidget* parent)
     setProperty(kCascadingMenuGraceProperty, true);
     setWindowTitle(mapText(QStringLiteral("VaporView 三维地图")));
     setAttribute(Qt::WA_QuitOnClose, false);
-    resize(1100, 760);
+    resize(1200, 780);
     if (isMap3DHeadlessTest())
     {
         headless_view_ = new QWidget(this);
@@ -1301,7 +1509,10 @@ Map3DWindow::Map3DWindow(QWidget* parent)
 
     QToolBar* toolbar = addToolBar(QStringLiteral("3D Map"));
     toolbar->setObjectName(QStringLiteral("map3DToolbar"));
-    toolbar->setIconSize(QSize(20, 20));
+    toolbar->setMovable(false);
+    toolbar->setFloatable(false);
+    toolbar->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+    toolbar->setIconSize(QSize(15, 15));
     QAction* mapFilesAction = toolbar->addAction(mapText(QStringLiteral("地图文件")));
     mapFilesAction->setObjectName(QStringLiteral("map3DMapFilesAction"));
     mapFilesAction->setToolTip(mapText(QStringLiteral("查看本地地图文件及就绪、缺失状态")));
@@ -1309,12 +1520,14 @@ Map3DWindow::Map3DWindow(QWidget* parent)
 
     createLayerMenu(toolbar);
 
-    QAction* openSessionAction = toolbar->addAction(mapText(QStringLiteral("打开 Session")));
-    connect(openSessionAction, &QAction::triggered, this, &Map3DWindow::openSessionDirectory);
+    open_session_action_ = toolbar->addAction(mapText(QStringLiteral("打开 Session")));
+    connect(open_session_action_, &QAction::triggered, this, &Map3DWindow::openSessionDirectory);
 
-    QAction* clearAction = toolbar->addAction(mapText(QStringLiteral("清空轨迹")));
-    clearAction->setObjectName(QStringLiteral("map3DClearTrackAction"));
-    connect(clearAction, &QAction::triggered, this, &Map3DWindow::clearTrack);
+    clear_track_action_ = toolbar->addAction(mapText(QStringLiteral("清空轨迹")));
+    clear_track_action_->setObjectName(QStringLiteral("map3DClearTrackAction"));
+    connect(clear_track_action_, &QAction::triggered, this, &Map3DWindow::clearTrack);
+
+    toolbar->addSeparator();
 
     auto* displayPanel = new QDialog(this, Qt::Tool);
     displayPanel->setObjectName(QStringLiteral("map3DDisplayPanel"));
@@ -1325,13 +1538,40 @@ Map3DWindow::Map3DWindow(QWidget* parent)
     auto* displayRoot = new QVBoxLayout(displayPanel);
     displayRoot->setContentsMargins(0, 0, 0, 0);
     auto* displayContent = new QWidget(displayPanel);
+    displayContent->setObjectName(QStringLiteral("map3DDisplayContent"));
     displayRoot->addWidget(displayContent);
-    auto* displayLayout = new QFormLayout(displayContent);
-    displayLayout->setContentsMargins(16, 16, 16, 16);
-    displayLayout->setSpacing(12);
-    auto* displayAction = toolbar->addAction(mapText(QStringLiteral("显示设置")));
-    displayAction->setObjectName(QStringLiteral("map3DDisplayAction"));
-    connect(displayAction, &QAction::triggered, this, [this, displayPanel]() {
+    auto* displaySections = new QVBoxLayout(displayContent);
+    displaySections->setContentsMargins(12, 12, 12, 12);
+    displaySections->setSpacing(10);
+
+    const auto makeDisplayCard = [&](const QString& title, QFormLayout*& outForm) {
+        auto* card = new QFrame(displayContent);
+        card->setProperty("mapDisplayCard", true);
+        auto* cardLayout = new QVBoxLayout(card);
+        cardLayout->setContentsMargins(12, 10, 12, 12);
+        cardLayout->setSpacing(8);
+        auto* titleLabel = new QLabel(title, card);
+        titleLabel->setProperty("mapDisplayCardTitle", true);
+        cardLayout->addWidget(titleLabel);
+        outForm = new QFormLayout;
+        outForm->setContentsMargins(0, 0, 0, 0);
+        outForm->setHorizontalSpacing(12);
+        outForm->setVerticalSpacing(8);
+        outForm->setLabelAlignment(Qt::AlignLeft | Qt::AlignVCenter);
+        outForm->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
+        cardLayout->addLayout(outForm);
+        displaySections->addWidget(card);
+        return card;
+    };
+
+    QFormLayout* heatForm = nullptr;
+    QFormLayout* appearanceForm = nullptr;
+    auto* heatCard = makeDisplayCard(mapText(QStringLiteral("轨迹与热力")), heatForm);
+    auto* appearanceCard = makeDisplayCard(mapText(QStringLiteral("外观与采样")), appearanceForm);
+
+    display_action_ = toolbar->addAction(mapText(QStringLiteral("显示设置")));
+    display_action_->setObjectName(QStringLiteral("map3DDisplayAction"));
+    connect(display_action_, &QAction::triggered, this, [this, displayPanel]() {
         VaporView::installCustomTitleBar(displayPanel, false);
         if (display_refresh_status_->parentWidget() != displayPanel->findChild<QWidget*>(QStringLiteral("customTitleBar"))) {
             VaporView::addWidgetToCustomTitleBar(displayPanel, display_refresh_status_);
@@ -1339,7 +1579,7 @@ Map3DWindow::Map3DWindow(QWidget* parent)
         }
         refreshLayerMenuTheme();
         displayPanel->adjustSize();
-        displayPanel->move(mapToGlobal(QPoint(16, 70)));
+        displayPanel->move(mapToGlobal(QPoint(16, 86)));
         displayPanel->show();
         displayPanel->raise();
     });
@@ -1361,35 +1601,13 @@ Map3DWindow::Map3DWindow(QWidget* parent)
     const int trackPointSize =
         std::clamp(settings.value(QStringLiteral("trackPointSize"), 7).toInt(), 1, kMaxTrackPointSizePx);
 
-    max_visible_samples_spin_ = new QSpinBox(toolbar);
-    max_visible_samples_spin_->setObjectName(QStringLiteral("map3DMaxVisibleSamplesSpin"));
-    max_visible_samples_spin_->setRange(1000, 1000000);
-    max_visible_samples_spin_->setSingleStep(1000);
-    max_visible_samples_spin_->setValue(max_visible_samples_);
-    max_visible_samples_spin_->setPrefix(mapText(QStringLiteral("可见点 ")));
-    max_visible_samples_spin_->setSuffix(mapText(QStringLiteral(" 点")));
-    max_visible_samples_spin_->setToolTip(mapText(QStringLiteral("最大可见轨迹点数")));
-    max_visible_samples_spin_->setStatusTip(max_visible_samples_spin_->toolTip());
-    displayLayout->addRow(mapText(QStringLiteral("可见点数量")), max_visible_samples_spin_);
-    connect(max_visible_samples_spin_, QOverload<int>::of(&QSpinBox::valueChanged), this, [this](int value) {
-        max_visible_samples_ = sanitizeMaxVisibleSamples(value);
-        if (view_)
-        {
-            view_->setMaxVisibleSamples(max_visible_samples_);
-        }
-        QSettings settings = map3DSettings();
-        VaporView::setPersistentSetting(settings, QStringLiteral("maxVisibleSamples"), max_visible_samples_);
-        updateStatus(nullptr);
-        markDisplaySettingsApplied();
-    });
-
-    auto *navigationSourceCombo = new VaporView::SingleLevelPopupComboBox(toolbar);
+    auto *navigationSourceCombo = new VaporView::SingleLevelPopupComboBox(heatCard);
     navigationSourceCombo->setPopupFitContents(true);
     navigation_source_combo_ = navigationSourceCombo;
     navigation_source_combo_->setObjectName(QStringLiteral("map3DNavigationSourceCombo"));
     navigation_source_combo_->addItems({mapText(QStringLiteral("原始")),mapText(QStringLiteral("PPK 修正"))});
     navigation_source_combo_->setEnabled(false);
-    displayLayout->addRow(mapText(QStringLiteral("轨迹来源")),navigation_source_combo_);
+    heatForm->addRow(mapText(QStringLiteral("轨迹来源")),navigation_source_combo_);
     connect(navigation_source_combo_,QOverload<int>::of(&QComboBox::currentIndexChanged),this,[this](int index){
         if(loaded_session_directory_.isEmpty())return;
         QString error;
@@ -1410,7 +1628,7 @@ Map3DWindow::Map3DWindow(QWidget* parent)
                 loadSessionDirectory(loaded_session_directory_);
         },Qt::QueuedConnection);
 
-    auto *heatMetricCombo = new VaporView::SingleLevelPopupComboBox(toolbar);
+    auto *heatMetricCombo = new VaporView::SingleLevelPopupComboBox(heatCard);
     heatMetricCombo->setShowSelectionCheck(false);
     heatMetricCombo->setPopupFitContents(true);
     heat_metric_combo_ = heatMetricCombo;
@@ -1419,7 +1637,7 @@ Map3DWindow::Map3DWindow(QWidget* parent)
         heat_metric_combo_->addItem(VaporView::Geo::heatMetricName(heatMetricFromComboIndex(index), qApp->property("vaporViewEnglish").toBool()));
     heat_metric_combo_->setCurrentIndex(heatMetricComboIndex(heat_metric_));
     heat_metric_combo_->setToolTip(mapText(QStringLiteral("3D 轨迹热力指标")));
-    displayLayout->addRow(mapText(QStringLiteral("热力指标")), heat_metric_combo_);
+    heatForm->addRow(mapText(QStringLiteral("热力指标")), heat_metric_combo_);
     connect(heat_metric_combo_, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this](int index) {
         heat_metric_ = heatMetricFromComboIndex(index);
         applyHeatControlsToView();
@@ -1430,7 +1648,7 @@ Map3DWindow::Map3DWindow(QWidget* parent)
         markDisplaySettingsApplied();
     });
 
-    auto *heatPaletteCombo = new VaporView::SingleLevelPopupComboBox(toolbar);
+    auto *heatPaletteCombo = new VaporView::SingleLevelPopupComboBox(heatCard);
     heatPaletteCombo->setShowSelectionCheck(false);
     heatPaletteCombo->setPopupFitContents(true);
     heat_palette_combo_ = heatPaletteCombo;
@@ -1440,7 +1658,8 @@ Map3DWindow::Map3DWindow(QWidget* parent)
                                    mapText(QStringLiteral("反向光谱"))});
     heat_palette_combo_->setCurrentIndex(heatPaletteComboIndex(heat_palette_));
     heat_palette_combo_->setToolTip(mapText(QStringLiteral("3D 轨迹热力调色板")));
-    auto* paletteField = new QWidget(displayPanel);
+    auto* paletteField = new QWidget(heatCard);
+    paletteField->setObjectName(QStringLiteral("map3DPaletteField"));
     auto* paletteLayout = new QVBoxLayout(paletteField);
     paletteLayout->setContentsMargins(0, 0, 0, 0);
     paletteLayout->setSpacing(6);
@@ -1448,7 +1667,7 @@ Map3DWindow::Map3DWindow(QWidget* parent)
     auto* palettePreview = new HeatPalettePreview(paletteField);
     palettePreview->setHeatPalette(heat_palette_);
     paletteLayout->addWidget(palettePreview);
-    displayLayout->addRow(mapText(QStringLiteral("配色")), paletteField);
+    heatForm->addRow(mapText(QStringLiteral("配色")), paletteField);
     connect(heat_palette_combo_, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this, palettePreview](int index) {
         heat_palette_ = heatPaletteFromComboIndex(index);
         palettePreview->setHeatPalette(heat_palette_);
@@ -1459,6 +1678,12 @@ Map3DWindow::Map3DWindow(QWidget* parent)
         updateStatus(nullptr);
         markDisplaySettingsApplied();
     });
+
+    heat_legend_label_ = new QLabel(heatCard);
+    heat_legend_label_->setObjectName(QStringLiteral("map3DHeatLegendLabel"));
+    heat_legend_label_->setMinimumWidth(260);
+    heat_legend_label_->setWordWrap(true);
+    heatForm->addRow(mapText(QStringLiteral("热力范围")), heat_legend_label_);
 
     track_line_visible_action_ = new QAction(mapText(QStringLiteral("轨迹线")), this);
     track_line_visible_action_->setObjectName(QStringLiteral("map3DTrackLineVisibleAction"));
@@ -1490,7 +1715,8 @@ Map3DWindow::Map3DWindow(QWidget* parent)
         markDisplaySettingsApplied();
     });
 
-    auto* trackVisibilityRow = new QWidget(displayPanel);
+    auto* trackVisibilityRow = new QWidget(appearanceCard);
+    trackVisibilityRow->setObjectName(QStringLiteral("map3DTrackVisibilityRow"));
     auto* trackVisibilityLayout = new QHBoxLayout(trackVisibilityRow);
     trackVisibilityLayout->setContentsMargins(0, 0, 0, 0);
     trackVisibilityLayout->setSpacing(24);
@@ -1507,15 +1733,15 @@ Map3DWindow::Map3DWindow(QWidget* parent)
     addTrackCheckBox(track_line_visible_action_, QStringLiteral("map3DTrackLineVisibleCheckBox"));
     addTrackCheckBox(track_points_visible_action_, QStringLiteral("map3DTrackPointsVisibleCheckBox"));
     trackVisibilityLayout->addStretch();
-    displayLayout->addRow(trackVisibilityRow);
+    appearanceForm->addRow(trackVisibilityRow);
 
-    track_line_width_spin_ = new QSpinBox(toolbar);
+    track_line_width_spin_ = new QSpinBox(appearanceCard);
     track_line_width_spin_->setObjectName(QStringLiteral("map3DTrackLineWidthSpin"));
     track_line_width_spin_->setRange(1, 20);
     track_line_width_spin_->setValue(trackLineWidth);
     track_line_width_spin_->setPrefix(mapText(QStringLiteral("线宽 ")));
     track_line_width_spin_->setSuffix(QStringLiteral(" px"));
-    displayLayout->addRow(mapText(QStringLiteral("线宽")), track_line_width_spin_);
+    appearanceForm->addRow(mapText(QStringLiteral("线宽")), track_line_width_spin_);
     connect(track_line_width_spin_, QOverload<int>::of(&QSpinBox::valueChanged), this, [this](int value) {
         if (view_)
         {
@@ -1526,13 +1752,13 @@ Map3DWindow::Map3DWindow(QWidget* parent)
         markDisplaySettingsApplied();
     });
 
-    track_point_size_spin_ = new QSpinBox(toolbar);
+    track_point_size_spin_ = new QSpinBox(appearanceCard);
     track_point_size_spin_->setObjectName(QStringLiteral("map3DTrackPointSizeSpin"));
     track_point_size_spin_->setRange(1, kMaxTrackPointSizePx);
     track_point_size_spin_->setValue(trackPointSize);
     track_point_size_spin_->setPrefix(mapText(QStringLiteral("点 ")));
     track_point_size_spin_->setSuffix(QStringLiteral(" px"));
-    displayLayout->addRow(mapText(QStringLiteral("点大小")), track_point_size_spin_);
+    appearanceForm->addRow(mapText(QStringLiteral("点大小")), track_point_size_spin_);
     connect(track_point_size_spin_, QOverload<int>::of(&QSpinBox::valueChanged), this, [this](int value) {
         if (view_)
         {
@@ -1543,10 +1769,27 @@ Map3DWindow::Map3DWindow(QWidget* parent)
         markDisplaySettingsApplied();
     });
 
-    heat_legend_label_ = new QLabel(toolbar);
-    heat_legend_label_->setObjectName(QStringLiteral("map3DHeatLegendLabel"));
-    heat_legend_label_->setMinimumWidth(260);
-    displayLayout->addRow(mapText(QStringLiteral("热力范围")), heat_legend_label_);
+    max_visible_samples_spin_ = new QSpinBox(appearanceCard);
+    max_visible_samples_spin_->setObjectName(QStringLiteral("map3DMaxVisibleSamplesSpin"));
+    max_visible_samples_spin_->setRange(1000, 1000000);
+    max_visible_samples_spin_->setSingleStep(1000);
+    max_visible_samples_spin_->setValue(max_visible_samples_);
+    max_visible_samples_spin_->setPrefix(mapText(QStringLiteral("可见点 ")));
+    max_visible_samples_spin_->setSuffix(mapText(QStringLiteral(" 点")));
+    max_visible_samples_spin_->setToolTip(mapText(QStringLiteral("最大可见轨迹点数")));
+    max_visible_samples_spin_->setStatusTip(max_visible_samples_spin_->toolTip());
+    appearanceForm->addRow(mapText(QStringLiteral("可见点数量")), max_visible_samples_spin_);
+    connect(max_visible_samples_spin_, QOverload<int>::of(&QSpinBox::valueChanged), this, [this](int value) {
+        max_visible_samples_ = sanitizeMaxVisibleSamples(value);
+        if (view_)
+        {
+            view_->setMaxVisibleSamples(max_visible_samples_);
+        }
+        QSettings settings = map3DSettings();
+        VaporView::setPersistentSetting(settings, QStringLiteral("maxVisibleSamples"), max_visible_samples_);
+        updateStatus(nullptr);
+        markDisplaySettingsApplied();
+    });
 
     replay_timer_->setTimerType(Qt::PreciseTimer);
     replay_timer_->setInterval(static_cast<int>(replay_.interval().count()));
@@ -1711,10 +1954,10 @@ Map3DWindow::Map3DWindow(QWidget* parent)
         toolbar->removeAction(action);
         viewMenu->addAction(action);
     }
-    auto* moreAction = toolbar->addAction(mapText(QStringLiteral("更多")));
-    moreAction->setObjectName(QStringLiteral("map3DMoreAction"));
-    moreAction->setMenu(moreMenu);
-    if (auto* button = qobject_cast<QToolButton*>(toolbar->widgetForAction(moreAction)))
+    more_action_ = toolbar->addAction(mapText(QStringLiteral("更多")));
+    more_action_->setObjectName(QStringLiteral("map3DMoreAction"));
+    more_action_->setMenu(moreMenu);
+    if (auto* button = qobject_cast<QToolButton*>(toolbar->widgetForAction(more_action_)))
     {
         button->setObjectName(QStringLiteral("map3DMoreButton"));
         button->setPopupMode(QToolButton::InstantPopup);
@@ -1728,42 +1971,66 @@ Map3DWindow::Map3DWindow(QWidget* parent)
     titleWrapper->layout()->removeWidget(mapCanvas);
     titleWrapper->layout()->removeWidget(titleBar);
     auto* body = new QWidget(this);
+    body->setObjectName(QStringLiteral("map3DBody"));
     auto* bodyLayout = new QVBoxLayout(body);
     bodyLayout->setContentsMargins(0, 0, 0, 0);
     bodyLayout->setSpacing(0);
-    auto* mapRow = new QHBoxLayout;
-    mapRow->setContentsMargins(0, 0, 0, 0);
-    mapRow->setSpacing(0);
-    map_canvas_ = mapCanvas;
-    mapRow->addWidget(mapCanvas, 1);
-    live_panel_ = new MapLiveDataPanel(this);
-    mapRow->addWidget(live_panel_);
-    bodyLayout->addLayout(mapRow, 1);
 
-    auto* legend = new QFrame(body);
+    main_splitter_ = new QSplitter(Qt::Horizontal, body);
+    main_splitter_->setObjectName(QStringLiteral("map3DMainSplitter"));
+    main_splitter_->setChildrenCollapsible(false);
+    main_splitter_->setHandleWidth(6);
+    map_canvas_ = mapCanvas;
+    main_splitter_->addWidget(mapCanvas);
+    live_panel_ = new MapLiveDataPanel(this);
+    main_splitter_->addWidget(live_panel_);
+    main_splitter_->setStretchFactor(0, 1);
+    main_splitter_->setStretchFactor(1, 0);
+    main_splitter_->setSizes({856, 338});
+    bodyLayout->addWidget(main_splitter_, 1);
+
+    setCentralWidget(body);
+    setMenuWidget(titleBar);
+    titleWrapper->deleteLater();
+
+    // Place the heat legend inline inside the toolbar to eliminate wasted horizontal bands
+    // and give the full vertical viewport back to the 3D map and live telemetry panel.
+    auto* legend = new QFrame(toolbar);
     legend->setObjectName(QStringLiteral("map3DMainHeatLegendBar"));
     legend->setAutoFillBackground(true);
-    auto* legendLayout = new QHBoxLayout(legend);
-    legendLayout->setContentsMargins(12, 3, 12, 3);
-    auto* gradient = new HeatPalettePreview(legend);
+    legend->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+    legend->setMinimumWidth(128);
+    auto* legendOuter = new QHBoxLayout(legend);
+    legendOuter->setContentsMargins(6, 2, 6, 2);
+    legendOuter->setSpacing(0);
+    legendOuter->addStretch(1);
+    auto* legendPill = new QFrame(legend);
+    legendPill->setObjectName(QStringLiteral("map3DMainHeatLegendPill"));
+    legendPill->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+    auto* legendLayout = new QHBoxLayout(legendPill);
+    legendLayout->setContentsMargins(10, 4, 10, 4);
+    legendLayout->setSpacing(8);
+    auto* gradient = new HeatPalettePreview(legendPill);
     gradient->setObjectName(QStringLiteral("map3DMainHeatGradient"));
-    gradient->setFixedWidth(96);
+    gradient->setFixedWidth(76);
     gradient->setHeatPalette(heat_palette_);
     connect(heat_palette_combo_, &QComboBox::currentIndexChanged, gradient, [gradient](int index) {
         gradient->setHeatPalette(heatPaletteFromComboIndex(index));
     });
     legendLayout->addWidget(gradient);
-    main_legend_label_ = new QLabel(legend);
+    main_legend_label_ = new QLabel(legendPill);
     main_legend_label_->setObjectName(QStringLiteral("map3DMainHeatLegendText"));
     main_legend_label_->setTextFormat(Qt::PlainText);
+    main_legend_label_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+    main_legend_label_->setMinimumWidth(40);
     legendLayout->addWidget(main_legend_label_, 1);
-    bodyLayout->addWidget(legend);
-    setCentralWidget(body);
-    setMenuWidget(titleBar);
-    titleWrapper->deleteLater();
+    legendOuter->addWidget(legendPill, 1);
+    toolbar->addWidget(legend);
 
     side_panel_toggle_ = new QToolButton(toolbar);
     side_panel_toggle_->setObjectName(QStringLiteral("map3DSidePanelToggleButton"));
+    side_panel_toggle_->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+    side_panel_toggle_->setIconSize(QSize(15, 15));
     side_panel_toggle_->setText(liveText("实时数据", "Live data"));
     side_panel_toggle_->setCheckable(true);
     side_panel_toggle_->setChecked(true);
@@ -1771,6 +2038,10 @@ Map3DWindow::Map3DWindow(QWidget* parent)
     connect(side_panel_toggle_, &QToolButton::toggled, this, [this](bool visible) {
         live_panel_->setVisible(visible);
         if (visible) live_panel_->setReadings(live_snapshot_, track_data_mode_ != TrackDataMode::Live);
+        const bool dark = isDarkThemeEnabled();
+        side_panel_toggle_->setIcon(map3DIcon(
+            visible ? QStringLiteral("panel-right-close") : QStringLiteral("panel-right-open"),
+            appThemeColor(visible ? AppThemeColor::Primary : AppThemeColor::TextSecondary, dark)));
     });
 
     map_mode_button_ = new QToolButton(this);
@@ -1823,6 +2094,7 @@ Map3DWindow::Map3DWindow(QWidget* parent)
     cesium_attribution_->hide();
     updateReplayUi();
     updateHeatLegend();
+    refreshLayerMenuTheme();
     if (isMap3DHeadlessTest())
     {
         setMapSelection(map_data_manager_.selectBestAvailableMap());
@@ -2340,36 +2612,82 @@ bool Map3DWindow::layerVisible(Map3DLayer layer) const
 void Map3DWindow::refreshLayerMenuTheme()
 {
     const bool dark = isDarkThemeEnabled();
+    const QColor primary = appThemeColor(AppThemeColor::Primary, dark);
+    const QColor textSecondary = appThemeColor(AppThemeColor::TextSecondary, dark);
     applyMapModeButtonStyle(map_mode_button_, dark);
     const bool sessionTarget = track_data_mode_ == TrackDataMode::Live
         && (replay_render_storage_ || (session_load_watcher_ && !session_load_watcher_->isCanceled()));
     applyMapModeButtonIcon(map_mode_button_, sessionTarget, dark);
     applyMapSessionProgressStyle(session_progress_dialog_, dark);
+
+    if (open_session_action_)
+        open_session_action_->setIcon(map3DIcon(QStringLiteral("folder-open"), primary));
+    if (clear_track_action_)
+        clear_track_action_->setIcon(map3DIcon(QStringLiteral("trash-2"), textSecondary));
+    if (display_action_)
+        display_action_->setIcon(map3DIcon(QStringLiteral("sliders-horizontal"), primary));
+    if (side_panel_toggle_)
+    {
+        const bool expanded = side_panel_toggle_->isChecked();
+        side_panel_toggle_->setIcon(map3DIcon(
+            expanded ? QStringLiteral("panel-right-close") : QStringLiteral("panel-right-open"),
+            expanded ? primary : textSecondary));
+    }
+
     if (auto* toolbar = findChild<QToolBar*>(QStringLiteral("map3DToolbar")))
     {
         const QString arrow = QDir::fromNativeSeparators(firstExistingMap3DFile(
             map3DRuntimeRootCandidates(), {dark ? QStringLiteral("resources/lucide/chevron-down-primary-dark.svg")
                                                : QStringLiteral("resources/lucide/chevron-down-primary.svg")}));
         const QString style = applyAppThemeTokens(QStringLiteral(
-            "QToolBar#map3DToolbar { background: @vv-surface; border: none; spacing: 6px; padding: 6px; }"
-            "QToolBar#map3DToolbar QToolButton { background: @vv-surface-alt; color: @vv-text; border: 1px solid @vv-border; border-radius: 6px; padding: 7px 12px; }"
-            "QToolBar#map3DToolbar QToolButton:hover { background: @vv-title-hover; border-color: @vv-border-strong; }"
-            "QToolBar#map3DToolbar QToolButton:pressed, QToolBar#map3DToolbar QToolButton:checked { background: @vv-primary-subtle-pressed; border-color: @vv-primary; color: @vv-primary; }"
-            "QToolBar#map3DToolbar QToolButton:disabled { background: @vv-disabled-fill; color: @vv-text-disabled; border-color: @vv-border; }"
-            "QToolBar#map3DToolbar QToolButton#map3DMoreButton { padding-right: 36px; padding-left: 12px; }"
-            "QToolButton#map3DMoreButton::menu-indicator { image: url(\"%1\"); width: 16px; height: 16px; subcontrol-origin: padding; subcontrol-position: right center; right: 8px; }").arg(arrow), dark);
+            "QToolBar#map3DToolbar { background: @vv-surface; border: none; border-bottom: 1px solid @vv-border; spacing: 6px; padding: 5px 10px; }"
+            "QToolBar#map3DToolbar::separator { width: 1px; background: @vv-border; margin: 4px 2px; }"
+            "QToolBar#map3DToolbar QToolButton { background: transparent; color: @vv-text; border: 1px solid transparent; border-radius: 6px; padding: 5px 10px; font-size: 13px; font-weight: 500; min-height: 22px; }"
+            "QToolBar#map3DToolbar QToolButton:hover { background: @vv-title-hover; border-color: @vv-border; }"
+            "QToolBar#map3DToolbar QToolButton:pressed { background: @vv-surface-alt; border-color: @vv-border-strong; }"
+            "QToolBar#map3DToolbar QToolButton:checked { background: @vv-primary-subtle; border-color: @vv-primary; color: @vv-primary; font-weight: 600; }"
+            "QToolBar#map3DToolbar QToolButton:checked:hover { background: @vv-primary-subtle-pressed; border-color: @vv-primary; color: @vv-primary; }"
+            "QToolBar#map3DToolbar QToolButton:disabled { background: transparent; color: @vv-text-disabled; border-color: transparent; }"
+            "QToolBar#map3DToolbar QToolButton#map3DMoreButton { background: transparent; border: 1px solid transparent; padding: 5px 28px 5px 10px; }"
+            "QToolBar#map3DToolbar QToolButton#map3DMoreButton:hover { background: @vv-title-hover; border-color: @vv-border; }"
+            "QToolBar#map3DToolbar QToolButton#map3DSidePanelToggleButton { padding: 5px 10px; }"
+            "QToolButton#map3DMoreButton::menu-indicator { image: url(\"%1\"); width: 15px; height: 15px; subcontrol-origin: padding; subcontrol-position: right center; right: 7px; }").arg(arrow), dark);
         if (toolbar->styleSheet() != style) toolbar->setStyleSheet(style);
+    }
+    if (main_splitter_)
+    {
+        const QString splitterStyle = applyAppThemeTokens(QStringLiteral(
+            "QSplitter#map3DMainSplitter { background: @vv-surface; }"
+            "QSplitter#map3DMainSplitter::handle:horizontal { width: 6px; background: @vv-surface; border-left: 1px solid @vv-border; }"
+            "QSplitter#map3DMainSplitter::handle:horizontal:hover { background: @vv-primary-subtle; border-left: 1px solid @vv-primary; }"), dark);
+        if (main_splitter_->styleSheet() != splitterStyle) main_splitter_->setStyleSheet(splitterStyle);
     }
     if (auto* panel = findChild<QWidget*>(QStringLiteral("map3DLiveDataSidePanel")))
     {
-        panel->setPalette(appThemePalette(dark));
+        const QPalette palette = appThemePalette(dark);
+        panel->setPalette(palette);
         panel->setAutoFillBackground(true);
+        const QString comboChevron = QDir::fromNativeSeparators(firstExistingMap3DFile(
+            map3DRuntimeRootCandidates(), {QStringLiteral("resources/lucide/combo-chevron.svg")}));
         panel->setStyleSheet(applyAppThemeTokens(QStringLiteral(
             "QFrame#map3DLiveDataSidePanel { background: @vv-surface; color: @vv-text; border: none; }"
             "QScrollArea#map3DLiveDataScroll { background: @vv-surface; border: none; }"
             "QWidget#map3DLiveDataScrollViewport, QWidget#map3DLiveDataScrollContent { background: @vv-surface; }"
-            "QFrame#map3DLiveDataSidePanel QLabel { background: transparent; color: @vv-text; }"), dark));
-        const QPalette palette = appThemePalette(dark);
+            "QLabel#map3DSessionBanner { background: @vv-primary-subtle; color: @vv-primary; border: 1px solid @vv-primary; border-radius: 8px; padding: 6px 10px; font-size: 12px; font-weight: 600; }"
+            "QFrame[mapSectionCard=\"true\"] { background: @vv-surface-raised; border: 1px solid @vv-border; border-radius: 10px; }"
+            "QWidget[mapCardHeader=\"true\"] { background: @vv-surface-raised; border: none; border-bottom: 1px solid @vv-border; border-top-left-radius: 9px; border-top-right-radius: 9px; }"
+            "QWidget#map3DLiveReadingsBody, QWidget#map3DProfileBody { background: transparent; border: none; }"
+            "QLabel#map3DLiveDataHeading, QLabel#map3DProfileHeading { background: transparent; color: @vv-text-strong; font-size: 13px; }"
+            "QLabel#map3DProfileCaption { background: transparent; color: @vv-text-secondary; font-size: 12px; }"
+            "QFrame[mapMetricTile=\"hero\"] { background: @vv-surface-alt; border: 1px solid @vv-border; border-radius: 8px; }"
+            "QFrame[mapMetricTile=\"wide\"] { background: @vv-field-bg; border: 1px solid @vv-border; border-radius: 8px; }"
+            "QFrame[mapMetricTile=\"cell\"] { background: @vv-field-bg; border: 1px solid @vv-border; border-radius: 8px; }"
+            "QFrame#map3DLiveDataSidePanel QLabel { background: transparent; color: @vv-text; }"
+            "QFrame#map3DLiveDataSidePanel QComboBox { background: @vv-field-bg; color: @vv-text; border: 1px solid @vv-border; border-radius: 8px; padding: 0px 8px; min-height: 28px; max-height: 28px; font-size: 12px; }"
+            "QFrame#map3DLiveDataSidePanel QComboBox:hover { border-color: @vv-border-strong; }"
+            "QFrame#map3DLiveDataSidePanel QComboBox:focus { border-color: @vv-primary; }"
+            "QFrame#map3DLiveDataSidePanel QComboBox::drop-down { border: none; width: 18px; }"
+            "QFrame#map3DLiveDataSidePanel QComboBox::down-arrow { image: url(\"%1\"); width: 13px; height: 13px; margin-right: 4px; }").arg(comboChevron), dark));
         if (auto* scroll = panel->findChild<QScrollArea*>(QStringLiteral("map3DLiveDataScroll")))
         {
             scroll->setPalette(palette);
@@ -2377,30 +2695,59 @@ void Map3DWindow::refreshLayerMenuTheme()
             scroll->viewport()->setAutoFillBackground(true);
             if (auto* content = scroll->widget()) content->setPalette(palette);
         }
+        if (live_panel_) live_panel_->refreshTheme();
     }
-    if (main_legend_label_ && main_legend_label_->parentWidget())
+    if (auto* legend = findChild<QFrame*>(QStringLiteral("map3DMainHeatLegendBar")))
     {
-        auto* legend = main_legend_label_->parentWidget();
         legend->setPalette(appThemePalette(dark));
         legend->setAutoFillBackground(true);
         legend->setStyleSheet(applyAppThemeTokens(QStringLiteral(
             "QFrame#map3DMainHeatLegendBar { background: @vv-surface; color: @vv-text; border: none; }"
-            "QLabel#map3DMainHeatLegendText { background: transparent; color: @vv-text; }"), dark));
+            "QFrame#map3DMainHeatLegendPill { background: @vv-surface-alt; border: 1px solid @vv-border; border-radius: 8px; }"
+            "QLabel#map3DMainHeatLegendText { background: transparent; color: @vv-text-secondary; font-size: 12px; font-family: \"Cascadia Mono\", \"Consolas\", \"Segoe UI\", sans-serif; }"), dark));
+    }
+    if (auto* bar = statusBar())
+    {
+        const QString statusStyle = applyAppThemeTokens(QStringLiteral(
+            "QStatusBar { background: @vv-surface; border-top: 1px solid @vv-border; color: @vv-text-secondary; font-size: 12px; padding: 2px 10px; }"
+            "QStatusBar::item { border: none; }"
+            "QStatusBar QLabel { background: transparent; color: @vv-text-secondary; font-size: 12px; }"), dark);
+        if (bar->styleSheet() != statusStyle) bar->setStyleSheet(statusStyle);
     }
     if (auto* panel = findChild<QDialog*>(QStringLiteral("map3DDisplayPanel")))
     {
         panel->setPalette(appThemePalette(dark));
+        const QString comboChevron = QDir::fromNativeSeparators(firstExistingMap3DFile(
+            map3DRuntimeRootCandidates(), {QStringLiteral("resources/lucide/combo-chevron.svg")}));
+        const QString upArrow = QDir::fromNativeSeparators(firstExistingMap3DFile(
+            map3DRuntimeRootCandidates(), {dark ? QStringLiteral("resources/lucide/chevron-up-dark.svg")
+                                               : QStringLiteral("resources/lucide/chevron-up.svg")}));
+        const QString downArrow = QDir::fromNativeSeparators(firstExistingMap3DFile(
+            map3DRuntimeRootCandidates(), {dark ? QStringLiteral("resources/lucide/chevron-down-dark.svg")
+                                               : QStringLiteral("resources/lucide/chevron-down.svg")}));
         panel->setStyleSheet(applyAppThemeTokens(QStringLiteral(
-            "QDialog#map3DDisplayPanel { background: @vv-surface; color: @vv-text; }"
-            "QLabel { color: @vv-text; }"
-            "QLabel#map3DDisplayRefreshStatus { color: @vv-text-secondary; font-size: 11px; }"
-            "QComboBox, QSpinBox { background: @vv-field-background; color: @vv-text; border: 1px solid @vv-border; border-radius: 6px; padding: 6px; }"
+            "QDialog#map3DDisplayPanel, QWidget#customTitleBarContent, QWidget#map3DDisplayContent { background: @vv-surface; color: @vv-text; }"
+            "QFrame[mapDisplayCard=\"true\"] { background: @vv-surface-raised; border: 1px solid @vv-border; border-radius: 10px; }"
+            "QWidget#map3DPaletteField, QWidget#map3DTrackVisibilityRow { background: transparent; border: none; }"
+            "QLabel[mapDisplayCardTitle=\"true\"] { color: @vv-primary; font-size: 13px; font-weight: 700; padding-bottom: 2px; }"
+            "QLabel { background: transparent; color: @vv-text; font-size: 13px; }"
+            "QLabel#map3DHeatLegendLabel { background: @vv-surface-alt; border: 1px solid @vv-border; border-radius: 6px; padding: 5px 8px; color: @vv-text-secondary; font-size: 12px; font-family: \"Cascadia Mono\", \"Consolas\", monospace; }"
+            "QLabel#map3DDisplayRefreshStatus { background: @vv-surface-alt; border: 1px solid @vv-border; border-radius: 9px; padding: 2px 8px; color: @vv-text-secondary; font-size: 11px; font-weight: 600; }"
+            "QComboBox, QSpinBox { background: @vv-field-bg; color: @vv-text; border: 1px solid @vv-border; border-radius: 8px; padding: 0px 10px; min-height: 28px; max-height: 28px; font-size: 13px; }"
+            "QComboBox:hover, QSpinBox:hover { border-color: @vv-border-strong; }"
+            "QComboBox:focus, QSpinBox:focus { border-color: @vv-primary; }"
+            "QComboBox:disabled, QSpinBox:disabled { background: @vv-surface-alt; color: @vv-text-muted; }"
+            "QComboBox::drop-down { border: none; width: 20px; }"
+            "QComboBox::down-arrow { image: url(\"%1\"); width: 14px; height: 14px; margin-right: 4px; }"
+            "QSpinBox::up-button, QSpinBox::down-button { width: 20px; border: none; background: transparent; }"
+            "QSpinBox::up-arrow { image: url(\"%2\"); width: 12px; height: 12px; margin-right: 4px; }"
+            "QSpinBox::down-arrow { image: url(\"%3\"); width: 12px; height: 12px; margin-right: 4px; }"
             "QToolButton { background: @vv-surface-alt; color: @vv-text; border: 1px solid @vv-border; border-radius: 6px; padding: 6px 12px; }"
             "QToolButton:checked, QToolButton:hover { background: @vv-primary-subtle; color: @vv-primary; border-color: @vv-primary; }"
             "QToolButton[customTitleBarButton=\"true\"] { background: transparent; border: none; padding: 0px; }"
             "QToolButton[customTitleBarButton=\"true\"]:hover, QToolButton[customTitleBarButton=\"true\"][titleBarHover=\"true\"] { background: @vv-title-hover; }"
             "QToolButton#windowCloseButton:hover, QToolButton#windowCloseButton[titleBarHover=\"true\"] { background: @vv-close-hover; }"
-            "QCheckBox { color: @vv-text; spacing: 8px; }"), dark));
+            "QCheckBox { background: transparent; color: @vv-text; spacing: 8px; font-size: 13px; }").arg(comboChevron, upArrow, downArrow), dark));
     }
     if (auto* menu = findChild<QMenu*>(QStringLiteral("map3DMoreMenu")))
     {
@@ -2416,19 +2763,18 @@ void Map3DWindow::refreshLayerMenuTheme()
     }
     if (layers_action_)
     {
-        layers_action_->setIcon(map3DIcon(QStringLiteral("layers-3"),
-                                           appThemeColor(AppThemeColor::Primary, dark)));
+        layers_action_->setIcon(map3DIcon(QStringLiteral("layers-3"), primary));
     }
     if (auto* controls = findChild<QWidget*>(QStringLiteral("map3DCornerControls")))
     {
         controls->setStyleSheet(applyAppThemeTokens(QStringLiteral(
             "QWidget#map3DCornerControls { background: transparent; border: none; }"
-            "QToolButton { background: @vv-surface; color: @vv-text; border: 1px solid @vv-border; border-radius: 8px; padding: 0px; }"
+            "QToolButton { background: @vv-surface-raised; color: @vv-text; border: 1px solid @vv-border; border-radius: 8px; padding: 0px; }"
             "QToolButton:hover { background: @vv-title-hover; border-color: @vv-border-strong; }"
             "QToolButton:pressed { background: @vv-surface-alt; }"
             "QToolButton::menu-indicator { image: none; width: 0px; height: 0px; }"), dark));
         controls->findChild<QToolButton*>(QStringLiteral("map3DLocateButton"))->setIcon(
-            map3DIcon(QStringLiteral("locate-fixed"), appThemeColor(AppThemeColor::Primary, dark)));
+            map3DIcon(QStringLiteral("locate-fixed"), primary));
         controls->raise();
     }
     if (map_loading_bubble_)
@@ -2440,7 +2786,6 @@ void Map3DWindow::refreshLayerMenuTheme()
             "QProgressBar#map3DLoadingProgressBar::chunk { background: @vv-primary; border-radius: 3px; }"), dark));
         map_loading_bubble_->update();
     }
-    const QColor primary = appThemeColor(AppThemeColor::Primary, dark);
     if (map_resource_dialog_)
     {
         for (auto* button : map_resource_dialog_->findChildren<QPushButton*>())
@@ -2626,7 +2971,16 @@ void Map3DWindow::updateHeatLegend()
             formatHeatValue(range.maximum), heatMetricUnit(heat_metric_, currentWaterUnit(heat_metric_ == Geo::HeatMetric::InSituWaterConcentration))).arg(range.validCount)
         : name + (english ? QStringLiteral(" · No valid heat data (n=0)") : QStringLiteral(" · 暂无有效热力数据 (n=0)"));
     heat_legend_label_->setText(range.valid || english ? text : name + QStringLiteral(" · 无有效数据 (n=0)"));
-    if (main_legend_label_) main_legend_label_->setText(text);
+    if (main_legend_label_)
+    {
+        main_legend_label_->setText(text);
+        main_legend_label_->setToolTip(text);
+        if (auto* pill = main_legend_label_->parentWidget())
+        {
+            const int textWidth = main_legend_label_->fontMetrics().horizontalAdvance(text);
+            pill->setMaximumWidth(76 + 8 + 20 + textWidth + 10);
+        }
+    }
 }
 
 void Map3DWindow::updateMapModeUi()
@@ -3965,6 +4319,8 @@ void Map3DWindow::showMapDiagnostics()
         diagnostics_dialog_->resize(820, 520);
 
         QVBoxLayout* layout = new QVBoxLayout(diagnostics_dialog_);
+        layout->setContentsMargins(14, 14, 14, 14);
+        layout->setSpacing(10);
         diagnostics_text_ = new QPlainTextEdit(diagnostics_dialog_);
         diagnostics_text_->setReadOnly(true);
         layout->addWidget(diagnostics_text_);
@@ -4034,6 +4390,8 @@ void Map3DWindow::showMapFiles()
         dialog->setWindowTitle(mapText(QStringLiteral("地图文件")));
         dialog->resize(920, 560);
         auto* layout = new QVBoxLayout(dialog);
+        layout->setContentsMargins(14, 14, 14, 14);
+        layout->setSpacing(10);
         auto* summary = new QLabel(dialog);
         summary->setObjectName(QStringLiteral("map3DMapFilesSummary"));
         summary->setWordWrap(true);
