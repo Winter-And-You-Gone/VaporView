@@ -45,7 +45,7 @@ struct StageStatistics
 };
 struct ConcentrationStage
 {
-    QJsonArray evidenceRuns;
+    QJsonArray evidenceRuns, adcFiles;
     QString id, note, status = QStringLiteral("pending"), startedUtc, completedUtc;
     double concentration = 0;
     quint64 configuredMs = 600000, effectiveMs = 0, wallMs = 0;

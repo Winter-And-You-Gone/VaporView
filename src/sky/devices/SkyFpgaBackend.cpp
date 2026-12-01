@@ -192,6 +192,8 @@ SkyFpgaBackend::SkyFpgaBackend(std::unique_ptr<Ground::Devices::FpgaUsbTransport
         });
     // Recording admission stays on the USB worker, before UI coalescing and preview thinning.
     connect(controller_, &Ground::Devices::FpgaDeviceController::harmonicCycleReady, this, &SkyFpgaBackend::harmonicCycleReady, Qt::DirectConnection);
+    connect(this, &SkyFpgaBackend::recordingRawRequested, controller_, &Ground::Devices::FpgaDeviceController::requestRecordingRaw, Qt::QueuedConnection);
+    connect(controller_, &Ground::Devices::FpgaDeviceController::adcCycleReady, this, &SkyFpgaBackend::adcCycleReady, Qt::DirectConnection);
     connect(controller_, &Ground::Devices::FpgaDeviceController::observationEpochReceived, this, &SkyFpgaBackend::observationEpochReceived);
     connect(controller_, &Ground::Devices::FpgaDeviceController::rawFrame, this, &SkyFpgaBackend::rawFrame, Qt::DirectConnection);
     connect(controller_, &Ground::Devices::FpgaDeviceController::rawCommand, this, &SkyFpgaBackend::rawCommand, Qt::DirectConnection);

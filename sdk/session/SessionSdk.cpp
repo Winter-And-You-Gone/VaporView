@@ -367,6 +367,24 @@ Result Reader::State::waveform(quint64 ordinal, Record& record, Waveform* data) 
     record.fields = rawFields(h);
     QFile file(paths.value(Category::Waveforms));
     if (!file.open(QIODevice::ReadOnly | QIODevice::Unbuffered)) return ioError(file);
+    if (h.recordType == Raw::kRecordTypeAdc) {
+        Session::AdcLayout adc;
+        if (!Session::parseAdcHeader(readAt(file, index.payloadOffset, Session::kAdcHeaderSize), h.payloadSize, adc))
+            return corrupt(QStringLiteral("Invalid FPGA ADC header"));
+        record.fields["encoding"] = adc.format ? "uint32" : "int32";
+        record.fields["channel_id"] = adc.channel; record.fields["adc_bits"] = adc.bits;
+        record.fields["point_count"] = double(adc.points); record.fields["stored_points"] = double(adc.stored);
+        record.fields["cycle_id"] = double(adc.cycle); record.fields["sample_rate"] = double(adc.rate);
+        record.fields["quality_flags"] = double(adc.quality); record.fields["fpga_tick"] = decimal(adc.tick);
+        record.fields["segment_id"] = decimal(adc.segment);
+        if (data) {
+            QVector<double> samples;
+            if (!Session::decodeAdc(readAt(file, index.payloadOffset, h.payloadSize), samples))
+                return corrupt(QStringLiteral("Invalid FPGA ADC samples"));
+            data->raw = QVector<float>(samples.cbegin(), samples.cend());
+        }
+        return {};
+    }
     if (h.recordType == Raw::kRecordTypeHarmonicPair) {
         Session::HarmonicLayout layout;
         const auto prefix = readAt(file, index.payloadOffset, Session::kHarmonicHeaderSize);

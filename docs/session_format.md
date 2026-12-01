@@ -65,9 +65,11 @@ Direct TCP records retain type=1; FPGA records use type=2 with a versioned
 H1/H2 pair payload, channel, sample rate, point count, cycle, FPGA tick,
 segment and quality. Supplied magnitudes retain int32 precision; IQ-only
 magnitudes are calculated with hypot and stored as float64. USB/VLP1 packets,
-commands, ADC RAW and I/Q are no longer archived by new recorders.
+commands and I/Q are no longer archived by new recorders.
 
-Normalized waveforms are calculated per frame when viewed. Every admitted
+ADC0 and ADC1 use type=4 in the same file. It stores original signed or unsigned integer codes, sample positions, sampling rate, cycle, FPGA tick and quality.
+
+Normalized waveforms are calculated per frame when viewed. Every admitted harmonic
 cycle writes normalized peak/index/statistics/quality to the existing
 `sensors/waveform_features.csv`. Its original 14 columns remain first; source,
 component, algorithm_version, cycle_id, segment_id, fpga_tick and

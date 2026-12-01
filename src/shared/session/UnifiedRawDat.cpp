@@ -136,7 +136,7 @@ bool isValidRecordType(quint16 sourceId, quint16 recordType)
     case RawSourceId::Distance:
         return recordType >= 1u && recordType <= 6u;
     case RawSourceId::Waveform:
-        return recordType == kRecordTypeWaveformPayload || recordType == kRecordTypeHarmonicPair;
+        return recordType == kRecordTypeWaveformPayload || recordType == kRecordTypeHarmonicPair || recordType == kRecordTypeAdc;
     case RawSourceId::LaserTemperatureController:
         return recordType > 0u;
     case RawSourceId::SystemTemperatureController:
@@ -271,6 +271,12 @@ bool writeRecord(QIODevice& device,
                      .arg(payload.size())
                      .arg(kMaxPayloadSize));
         return false;
+    }
+    if (header.sourceId == kSourceWaveform && header.recordType == kRecordTypeAdc) {
+        Session::AdcLayout layout;
+        if (header.flags || !Session::parseAdcHeader(payload, quint32(payload.size()), layout)) {
+            setError(error, QStringLiteral("Invalid FPGA ADC payload")); return false;
+        }
     }
     if (header.sourceId == kSourceWaveform && header.recordType == kRecordTypeHarmonicPair)
     {
@@ -563,6 +569,14 @@ RawScanResult scanReader(Reader& device, const RawScanOptions& options)
         }
         const quint64 nextRecord = payloadOffset + header.payloadSize;
         WaveformPayloadLayout layout;
+        if (header.sourceId == kSourceWaveform && header.recordType == kRecordTypeAdc) {
+            Session::AdcLayout adc;
+            if (header.flags || !device.seek(qint64(payloadOffset)) || !Session::parseAdcHeader(
+                    device.read(std::min(header.payloadSize, Session::kAdcHeaderSize)), header.payloadSize, adc)) {
+                result.status = RawReadStatus::CorruptRecord;
+                result.error = QStringLiteral("Invalid ADC waveform header"); return result;
+            }
+        }
         if (header.sourceId == kSourceWaveform && header.recordType == kRecordTypeHarmonicPair)
         {
             Session::HarmonicLayout harmonicLayout;

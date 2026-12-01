@@ -169,6 +169,7 @@ void FpgaDeviceController::installSession(std::unique_ptr<FpgaUsbTransport> tran
                 completed.fullCyclePeak = completed.normalizedFeature->peak;
                 if (!replaying_) emit harmonicCycleReady(nowUs(), completed);
             }
+            if (!replaying_ && (stream.source == 0x20 || stream.source == 0x21)) emit adcCycleReady(nowUs(), completed);
             latestWaves_[stream.source] = std::move(completed);
             if (!stream.complete) report(QStringLiteral("source %1 cycle %2：周期不完整，本周期特征标记为无效。")
                 .arg(hex(stream.source)).arg(stream.cycleId), LogLevel::Warning,
@@ -1671,6 +1672,25 @@ void FpgaDeviceController::executeOperation(const QJsonObject& request)
         Step finish;finish.kind=Kind::FinishWatchdog;finish.expected=value;steps_.push_back(finish);
     }
     readAll();advance();
+}
+
+void FpgaDeviceController::requestRecordingRaw(bool required)
+{
+    recordingRawRequired_ = required;
+    if (!ready_ || (!required && !recordingOwnsRaw_)) return;
+    if (busy_ && !backgroundRefresh_) {
+        if (!recordingRawRetry_) {
+            recordingRawRetry_ = true;
+            QTimer::singleShot(100, this, [this] {
+                recordingRawRetry_ = false;
+                requestRecordingRaw(recordingRawRequired_);
+            });
+        }
+        return;
+    }
+    if (required && (registers_.value(0x50) & 3) == 3 && (registers_.value(0x403c) & 1) && (registers_.value(0x413c) & 1)) return;
+    recordingOwnsRaw_ = required;
+    setRawEnabled(required);
 }
 
 void FpgaDeviceController::setRawEnabled(bool enable)

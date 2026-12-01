@@ -29,6 +29,18 @@ void CalibrationService::waveControl(bool enabled)
                             {"enabled", enabled}});
 }
 
+void CalibrationService::recordAdc(quint64 host, const FpgaWave::CompletedStream& stream)
+{
+    std::lock_guard lock(mutex_);
+    if (evidenceStage_ < 0 || remoteEvidence_ || journalFailed_ ||
+        stream.source != (state_.project.wavelengthNm == 816 ? 0x21 : 0x20)) return;
+    QString error;
+    if (!waves_.appendAdc(host, stream, error)) {
+        evidenceEvent({{"event", "adc_write_error"}, {"reason", error}});
+        journalFailed_ = true;
+    }
+}
+
 bool CalibrationService::beginEvidence(int index, const QString& gas)
 {
     auto& p = state_.project;
@@ -68,9 +80,11 @@ bool CalibrationService::beginEvidence(int index, const QString& gas)
     }
     evidenceStage_ = index;
     stage.evidenceRuns.append(runId_);
+    stage.adcFiles.append(runId_ + ".adc.dat");
     dirty_ = true;
     if (remoteEvidence_)
         waveControl(true);
+    else emit localRecordingRaw(true);
     return true;
 }
 
@@ -81,6 +95,7 @@ void CalibrationService::endEvidence(const QString& event, const QString& reason
     evidenceEvent({{"event", event}, {"reason", reason}});
     if (remoteEvidence_)
         waveControl(false);
+    else emit localRecordingRaw(false);
     closeAfter_ = 0;
     waves_.close();
     journal_.close();

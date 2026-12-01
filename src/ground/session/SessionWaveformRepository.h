@@ -45,6 +45,7 @@ struct SessionRawTcpWaveFrame
     TcpFloatEncoding floatEncoding = TcpFloatEncoding::Unknown;
     bool harmonicPair = false;
     quint64 waveformSequence = 0;
+    bool adc = false;
 };
 
 struct SessionIndexedWaveformFrame

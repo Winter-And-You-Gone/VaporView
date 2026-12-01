@@ -321,7 +321,7 @@ void SkySessionRecorder::setFpgaConfiguration(const FpgaControlConfig& configura
 QJsonObject SkySessionRecorder::fpgaRecordingStatistics() const
 {
     std::lock_guard<std::recursive_mutex> recordingLock(recording_mutex_);
-    return harmonic_writer_ ? QJsonObject{{"format", "harmonics_v1"}, {"waveform_frames", QString::number(harmonic_writer_->count.load())},
+    return harmonic_writer_ ? QJsonObject{{"format", "harmonics_v1"}, {"waveform_frames", QString::number(harmonic_writer_->featureCount.load())},
         {"waveform_points", int(harmonic_writer_->points.load())},
         {"normalized_features", QString::number(harmonic_writer_->featureCount.load())}} : QJsonObject{};
 }
@@ -334,6 +334,16 @@ bool SkySessionRecorder::enqueueFpga(quint64 timestamp, quint16 kind, const QByt
     return true;
 }
 
+bool SkySessionRecorder::recordFpgaAdc(quint64 timestamp, const FpgaWave::CompletedStream& stream)
+{
+    std::lock_guard<std::recursive_mutex> lock(recording_mutex_);
+    if (!isRecording() || !isTimestampInsideRecordingWindow(timestamp, recording_start_time_us_, recording_end_time_us_) ||
+        (stream.firstHostTimeUs && stream.firstHostTimeUs < fpga_segment_start_us_)) return false;
+    const auto bytes = Session::encodeAdc(stream, fpga_segment_);
+    if (bytes.isEmpty()) { markStorageFailure(); return false; }
+    fpga_recording_enabled_ = true;
+    return enqueueFpga(timestamp, SessionRawDat::kRecordTypeAdc, bytes);
+}
 bool SkySessionRecorder::recordFpgaHarmonics(quint64 timestamp, const FpgaWave::CompletedStream& stream)
 {
     std::lock_guard<std::recursive_mutex> recordingLock(recording_mutex_);
@@ -616,11 +626,12 @@ bool SkySessionRecorder::start(const QString& baseDirectory,
         }
         SessionRawDat::RawRecordHeader header;
         header.hostTimestampUs = record.timestamp; header.sourceId = SessionRawDat::kSourceWaveform;
-        header.recordType = SessionRawDat::kRecordTypeHarmonicPair;
+        header.recordType = record.kind;
         header.sequence = raw_waveform_record_count_ + harmonic_writer_->count.load();
         RecordingOutputDevice output(*storage_, waveform_raw_file_);
         if (!SessionRawDat::writeRecord(output, header, record.bytes)) return false;
         ++harmonic_writer_->count;
+        if (record.kind == SessionRawDat::kRecordTypeAdc) return true;
         Session::HarmonicLayout layout;
         Session::parseHarmonicLayout(record.bytes,quint32(record.bytes.size()),layout);
         const auto row = record.feature ? Session::harmonicFeatureCsv(record.timestamp,header.sequence,layout,*record.feature)
