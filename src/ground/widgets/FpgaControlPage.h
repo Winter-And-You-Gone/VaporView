@@ -55,6 +55,7 @@ public:
     void setHardwareValues(const QMap<quint32, quint32> &values);
     void setTemperatureConnectionState(bool connected, const QString& detail = {}, bool identifying = false);
     void setManagementState(const QJsonObject& state);
+    void finishDeviceDefaults(const QJsonObject& result);
     void finishMotorOperation(const QJsonObject& request, bool success);
     void updateSensor(const VaporView::FpgaSensor::Reading &reading);
     void updateWaveform(const VaporView::FpgaWave::CompletedStream &stream, bool replay = false);
@@ -150,6 +151,8 @@ private:
     QComboBox *navigationDevice_ = nullptr;
     QMap<quint32,QDoubleSpinBox*> sensorParameterInputs_;
     QMap<quint32,quint32> hardwareValues_;
+    std::function<void()> pendingDefaultSave_;
+    bool defaultRequestPending_=false;
     QMap<quint16, QLabel*> sensorLabels_;
     QMap<quint16, QWidget*> plots_, secondPlots_;
     QMap<quint16, QLabel*> firstPlotTitles_, secondPlotTitles_;

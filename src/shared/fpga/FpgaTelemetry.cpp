@@ -152,7 +152,7 @@ bool validateControl(const QJsonObject& control, QString *error)
     QStringList keys{"op"};
     if(control.contains("ticket")) {
         quint64 ticket=0;
-        if(!QStringList{"instrument","epsilon_mailbox","ai8_cache","dlia_cutoff","dlia_sos","wms_trigger","pps_snapshot","device_temperature","uart_exchange"}.contains(op)
+        if(!QStringList{"save_device_defaults","restore_device_defaults","instrument","epsilon_mailbox","ai8_cache","dlia_cutoff","dlia_sos","wms_trigger","pps_snapshot","device_temperature","uart_exchange"}.contains(op)
             || !decimal(control.value("ticket"),ticket) || !ticket)return fail();
         keys << "ticket";
     }
@@ -302,7 +302,7 @@ bool validateControl(const QJsonObject& control, QString *error)
         const double scale=rd105?100000.0:10.0;
         if (!v.isDouble() || !std::isfinite(v.toDouble()) || v.toDouble() < (rd105?-400:-999) || v.toDouble() > (rd105?1000:2147.4) ||
             std::abs(v.toDouble() * scale - std::round(v.toDouble() * scale)) > 1e-6) return fail();
-    } else if (op != "disconnect" && op != "refresh" && op != "discover") return fail();
+    } else if (op != "save_device_defaults" && op != "restore_device_defaults" && op != "disconnect" && op != "refresh" && op != "discover") return fail();
     for (auto it = control.begin(); it != control.end(); ++it) if (!keys.contains(it.key())) return fail();
     return true;
 }

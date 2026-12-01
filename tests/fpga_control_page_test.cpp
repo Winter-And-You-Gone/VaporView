@@ -225,6 +225,21 @@ int main(int argc,char **argv) {
         require(page.configuration().adcRateHz == 12345 && scan->value() == 7,
                 "saved defaults survive page recreation and restore only that page");
     }
+    {
+        FpgaControlPage page;page.setConnectionState(true,false);
+        QMap<quint32,quint32> actual{{0xa100,0x4e560101},{0xa104,0x10},{0xa108,1},
+            {0x50f0,0x534f5301},{0x5024,0x80000006},{0x5064,6},{0x50ec,1800}};
+        page.setHardwareValues(actual);
+        auto* order=page.findChild<QDoubleSpinBox*>("fpga0SosOrder");
+        require(order->value()==6,"cold connection uses device active order");
+        order->setValue(7);page.setHardwareValues(actual);
+        require(order->value()==7,"background poll preserves an unapplied edit");
+        QString op;QObject::connect(&page,&FpgaControlPage::operationRequested,&page,[&](const QJsonObject& r){op=r.value("op").toString();});
+        page.findChild<QPushButton*>("fpgaSaveDefaultsAdvanced")->click();require(op=="save_device_defaults","online defaults require device transaction");
+        page.finishDeviceDefaults({{"ok",false}});
+        page.findChild<QPushButton*>("fpgaRestoreDefaultsAdvanced")->click();require(op=="restore_device_defaults","device defaults available without local preset");
+        page.finishDeviceDefaults({{"ok",true},{"verified",true}});
+    }
     motorQueuedCancellation();
     motorMotionGuard();
     motorPresets();

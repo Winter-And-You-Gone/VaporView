@@ -3,6 +3,7 @@
 #include "FpgaExtensions.h"
 #include "FpgaTelemetry.h"
 #include "FpgaDliaSos.h"
+#include "FpgaParameterStorage.h"
 #include <QJsonArray>
 #include <QtEndian>
 #include <cmath>
@@ -15,7 +16,8 @@ void FpgaDeviceController::probe(quint32 address, quint32 api)
         if(registers_.value(address)!=api)return;
         auto remaining=std::move(steps_);steps_.clear();
         const quint32 base=address&~255u;
-        if(api==FpgaDliaSos::Api)read(base+0x60,40);
+        if(api==FpgaParameterStorage::Api)read(FpgaParameterStorage::Status,2);
+        else if(api==FpgaDliaSos::Api)read(base+0x60,40);
         else read(base+0x4c,16);
         for(auto& step:remaining)steps_.push_back(std::move(step));
     });
@@ -37,9 +39,31 @@ void FpgaDeviceController::readExtensions()
     if(bits&FpgaExtensions::Rd105) {read(0x6a00,20);read(0x6a84,4);}
     if(bits&FpgaExtensions::EpsilonMailbox)read(0x6244,7);
     if(bits&FpgaExtensions::DliaCutoff) {read(0x5058,2);read(0x5158,2);}
+    probe(FpgaParameterStorage::ApiAddress,FpgaParameterStorage::Api);
     for(quint32 base:{0x5000u,0x5100u})probe(base+0xf0,FpgaDliaSos::Api);
     for(quint32 base:{0x2000u,0x2100u})probe(base+0x84,FpgaDliaSos::PpsApi);
     for(auto& step:remaining)steps_.push_back(std::move(step));
+}
+
+void FpgaDeviceController::persistParameters(quint32 command)
+{
+    using namespace FpgaParameterStorage;
+    if (registers_.value(ApiAddress) != Api) return;
+    read(Command);
+    // Resolve the generation only when this queued operation reaches the wire.
+    callback([this,command] {
+        auto remaining = std::move(steps_);
+        steps_.clear();
+        const auto expected = registers_.value(Command) + 1u;
+        write(Command, command);
+        verify(Command, expected);
+        read(Status);
+        callback([this] {
+            if (registers_.value(Status) & 9u)
+                fail(QStringLiteral("FPGA 参数持久化未确认，请刷新板端状态。"));
+        });
+        for (auto& step : remaining) steps_.push_back(std::move(step));
+    });
 }
 
 void FpgaDeviceController::executeExtension(const QJsonObject& request, bool polling)
@@ -55,7 +79,9 @@ void FpgaDeviceController::executeExtension(const QJsonObject& request, bool pol
     if(source==0x4a && (op=="instrument" || op=="device_temperature")) {
         reject(QStringLiteral("现场 TEC103 使用 LC0/LC1 GPIO UART；旧 6A RS485 温控事务已停用。"));return;
     }
-    const quint32 required=(op=="uart_exchange" || op=="dlia_sos" || op=="wms_trigger" || op=="pps_snapshot")?0:op=="epsilon_mailbox"?FpgaExtensions::EpsilonMailbox:
+    const bool defaults=op=="save_device_defaults" || op=="restore_device_defaults";
+    if(defaults && registers_.value(FpgaParameterStorage::ApiAddress)!=FpgaParameterStorage::Api) {reject(QStringLiteral("当前固件不支持设备默认参数。"));return;}
+    const quint32 required=(defaults || op=="uart_exchange" || op=="dlia_sos" || op=="wms_trigger" || op=="pps_snapshot")?0:op=="epsilon_mailbox"?FpgaExtensions::EpsilonMailbox:
         op=="dlia_cutoff"?FpgaExtensions::DliaCutoff:op=="ai8_cache"?FpgaExtensions::Ai8Scan:
         source==0x4a?FpgaExtensions::Rd105:op=="instrument"?FpgaExtensions::Ai8Parameters:
         request.value("channel").toInt()?FpgaExtensions::Ai8Scan:0;
@@ -68,7 +94,7 @@ void FpgaDeviceController::executeExtension(const QJsonObject& request, bool pol
         || ((op=="wms_trigger" || op=="pps_snapshot") && registers_.value(0x2084+channel*0x100)!=FpgaDliaSos::PpsApi)) {
         reject(QStringLiteral("当前通道未确认 SOS / PPS API；未发送新寄存器写入。"));return;
     }
-    const QString label=op=="uart_exchange"?QStringLiteral("TEC103 GPIO 原生通信"):
+    const QString label=defaults ? QStringLiteral("设备用户默认参数读写与校验") : op=="uart_exchange"?QStringLiteral("TEC103 GPIO 原生通信"):
         op=="device_temperature"?(source==0x4a?QStringLiteral("RD105 设温与确认"):QStringLiteral("AI8 设温与确认")):
         op=="instrument"?(source==0x4a?QStringLiteral("RD105 参数事务与回读"):QStringLiteral("AI8 参数事务与回读")):
         op=="epsilon_mailbox"?QStringLiteral("EPSILON 命令与 RTCM 转发"):op=="ai8_cache"?QStringLiteral("AI8 通道缓存读回"):
@@ -78,7 +104,11 @@ void FpgaDeviceController::executeExtension(const QJsonObject& request, bool pol
     tec103PollExchange_=polling;
     extensionRequest_=request;extensionResult_={{"op",op},{"ticket",request.value("ticket")},{"source",source},{"verified",false}};
     if(request.contains("channel"))extensionResult_["channel"]=request.value("channel");
-    if(op=="uart_exchange") {
+    if(defaults) {
+        persistParameters(op=="save_device_defaults" ? FpgaParameterStorage::SaveDefaults : FpgaParameterStorage::RestoreDefaults);
+        readAll();
+        callback([this]{extensionResult_["verified"]=true;});
+    } else if(op=="uart_exchange") {
         const auto data=QByteArray::fromBase64(request.value("data").toString().toLatin1());
         if(!data.contains("=?@") && data!="INQUIRE=1@" && data!="DATADEMAND=1@") {
             const int channel=request.value("channel").toInt();
@@ -229,6 +259,7 @@ void FpgaDeviceController::executeExtension(const QJsonObject& request, bool pol
             callback([this,base,generation] {
                 if(registers_.value(base+0xc)&0x110) {fail(QStringLiteral("SOS 提交后出现配置或采样率错误。"));return;}
                 extensionResult_["generation"]=double(generation+1u);extensionResult_["verified"]=true;
+                persistParameters(FpgaParameterStorage::saveLast(base==0x5000 ? FpgaParameterStorage::Dlia0 : FpgaParameterStorage::Dlia1));
             });
         });
     } else if(op=="dlia_cutoff") {
@@ -256,6 +287,8 @@ void FpgaDeviceController::executeExtension(const QJsonObject& request, bool pol
             callback([this]{extensionResult_["verified"]=true;});
         });
     }
+    if(op=="dlia_cutoff")persistParameters(FpgaParameterStorage::saveLast(channel ? FpgaParameterStorage::Dlia1 : FpgaParameterStorage::Dlia0));
+    if(op=="wms_trigger")persistParameters(FpgaParameterStorage::saveLast(FpgaParameterStorage::Wms));
     advance();
 }
 }
