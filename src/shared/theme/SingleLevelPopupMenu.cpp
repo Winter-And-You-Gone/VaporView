@@ -15,6 +15,7 @@
 #include <QPainter>
 #include <QPainterPath>
 #include <QPaintEvent>
+#include <QPixmapCache>
 #include <QImage>
 #include <QRegion>
 #include <QResizeEvent>
@@ -983,22 +984,29 @@ void SingleLevelPopupMenu::paintEvent(QPaintEvent *event)
     }
 
     const bool dark = isDarkThemeEnabled();
-    const QColor shadowTint = QColor(0, 0, 0);
-    const bool extendedBottomShadow = bottomShadowMargin() > shadowMargin();
-    const QImage softShadow = boxBlurredAlpha(size(),
-                                              panel.adjusted(-1.0, 7.0, 1.0, extendedBottomShadow ? 0.0 : 10.0),
-                                              corner_radius_ + 2.0,
-                                              extendedBottomShadow ? 7 : 9,
-                                              extendedBottomShadow ? 14 : 9,
-                                              3);
-    const QImage contactShadow = boxBlurredAlpha(size(),
-                                                 panel.adjusted(0.0, 1.0, 0.0, extendedBottomShadow ? 0.0 : 2.0),
-                                                 corner_radius_,
-                                                 extendedBottomShadow ? 3 : 4,
-                                                 extendedBottomShadow ? 7 : 4,
-                                                 2);
-    drawTintedAlphaImage(painter, softShadow, shadowTint, dark ? 82 : 38);
-    drawTintedAlphaImage(painter, contactShadow, shadowTint, dark ? 48 : 14);
+    // Cache the logical-pixel shadow only; the panel and its rows still paint at native DPI.
+    const QString key = QStringLiteral("vaporview/menu-shadow/%1/%2/%3/%4/%5/%6")
+        .arg(width()).arg(height()).arg(shadowMargin()).arg(bottomShadowMargin()).arg(corner_radius_).arg(dark);
+    QPixmap shadow;
+    if (!QPixmapCache::find(key, &shadow))
+    {
+        shadow = QPixmap(size());
+        shadow.fill(Qt::transparent);
+        QPainter shadowPainter(&shadow);
+        const bool extended = bottomShadowMargin() > shadowMargin();
+        const int blurX = std::min(extended ? 7 : 9, std::max(1, shadowMargin() / 3));
+        const int blurY = std::min(extended ? 14 : 9, std::max(1, bottomShadowMargin() / 3));
+        const QImage soft = boxBlurredAlpha(size(),
+            panel.adjusted(-1, std::min(7, blurY), 1, extended ? 0 : 10),
+            corner_radius_ + 2, blurX, blurY, 3);
+        const QImage contact = boxBlurredAlpha(size(), panel.adjusted(0, 1, 0, extended ? 0 : 2),
+            corner_radius_, std::min(extended ? 3 : 4, blurX), std::min(extended ? 7 : 4, blurY), 2);
+        drawTintedAlphaImage(shadowPainter, soft, Qt::black, dark ? 82 : 38);
+        drawTintedAlphaImage(shadowPainter, contact, Qt::black, dark ? 48 : 14);
+        shadowPainter.end();
+        QPixmapCache::insert(key, shadow);
+    }
+    painter.drawPixmap(0, 0, shadow);
 
     QPainterPath panelPath;
     panelPath.addRoundedRect(panel, corner_radius_, corner_radius_);

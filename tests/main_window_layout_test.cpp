@@ -10027,12 +10027,12 @@ int main(int argc, char **argv)
     processEventsFor(120);
     const int overtempPopupShadowMargin = overtempOutputMenu->property("shadowMargin").toInt();
     require(overtempOutputMenu->isVisible() &&
-                overtempPopupShadowMargin == 22 &&
-                overtempOutputMenu->property("shadowBottomMargin").toInt() == 50 &&
-                overtempOutputMenu->contentsMargins().bottom() == 50 &&
+                overtempPopupShadowMargin == 10 &&
+                overtempOutputMenu->property("shadowBottomMargin").toInt() == 16 &&
+                overtempOutputMenu->contentsMargins().bottom() == 16 &&
                 overtempOutputMenu->width() - overtempPopupShadowMargin * 2 ==
                     overtempOutputCombo->width(),
-            "default single-level combo popups preserve 50px bottom shadow space without widening the trigger");
+            "default single-level combo popups reserve 16px bottom shadow space without widening the trigger");
     overtempOutputCombo->hidePopup();
     processEventsFor(40);
     const QList<QLabel*> overtempLabels =

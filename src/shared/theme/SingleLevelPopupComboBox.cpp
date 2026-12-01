@@ -74,6 +74,8 @@ SingleLevelPopupComboBox::SingleLevelPopupComboBox(QWidget *parent)
     popup_menu_->setObjectName(QStringLiteral("singleLevelComboPopupMenu"));
     popup_menu_->setCornerRadius(10);
     popup_menu_->setPanelPadding(12);
+    popup_menu_->setShadowMargin(10);
+    popup_menu_->setBottomShadowMargin(16);
     setProperty("usesSingleLevelPopupMenu", true);
 }
 
