@@ -467,6 +467,7 @@ void CalibrationService::startStage(int i,const QString& gas)
         else if(!s.startedUtc.isEmpty())s.wallMs=std::max(s.wallMs,quint64(std::max<qint64>(0,QDateTime::fromString(s.startedUtc,Qt::ISODateWithMs).msecsTo(QDateTime::currentDateTimeUtc()))));
         state_.activeStage=i;
         if(s.startedUtc.isEmpty())s.startedUtc=calibrationUtcNow();
+        waitingForValidCycle_=false;
         s.status="acquiring";state_.acquiring=true;state_.project.invalidateFits();
         cursor_=wallCursor_=clock_();latestValid_[state_.project.wavelengthNm]=cursor_;dirty_=true;
         if(!persist())return;
@@ -557,8 +558,6 @@ void CalibrationService::process(const PendingPeak& p)
     const bool admittedBeforePause=sameStage &&
         (state_.project.stages[state_.activeStage].status=="paused" || state_.project.stages[state_.activeStage].status=="incomplete");
     if(!sameStage || (!state_.acquiring && !admittedBeforePause)){if(!p.stageId.isEmpty())++abandonedCount_;return;}
-    if(state_.acquiring && p.time-cursor_>StreamGapMs)
-        pause(QStringLiteral("实时数据流中断，有效计时已暂停，请重新确认稳定"));
     auto& s=state_.project.stages[state_.activeStage];auto stored=r;stored.taskId=state_.project.id;stored.stageId=s.id;
     if(reference.isEmpty()){++abandonedCount_;return;}
     stored.incomingWave.reset();stored.rawWave=reference;
@@ -586,7 +585,10 @@ void CalibrationService::process(const PendingPeak& p)
     if(!state_.acquiring)return; // Preserve admitted raw peaks without crediting a paused interval.
     // A bad cycle breaks the credited interval but leaves the last good time for the watchdog.
     if(!valid)return;
-    if(previousCycleValid && p.time>cursor_)
+    if(waitingForValidCycle_) {
+        waitingForValidCycle_=false;
+        message(QStringLiteral("已收到完整有效周期，继续累计本阶段有效时间"));
+    } else if(previousCycleValid && p.time>cursor_ && p.time-cursor_<=StreamGapMs)
         s.effectiveMs+=std::min(p.time-cursor_,s.configuredMs-s.effectiveMs);
     cursor_=p.time;
     if(s.effectiveMs==s.configuredMs) {
@@ -624,8 +626,10 @@ void CalibrationService::tick()
             dirty_ = true;
         }
         const bool streamTimedOut = through > cursor_ && through - cursor_ > StreamGapMs;
-        if ((!remoteEvidence_ || remoteReady_) && (!state_.connected || streamTimedOut))
-            pause(QStringLiteral("所选通道超过 2 秒未收到有效周期，采集已暂停；信号恢复后请重新确认稳定并继续"));
+        if ((!remoteEvidence_ || remoteReady_) && streamTimedOut && !waitingForValidCycle_) {
+            waitingForValidCycle_=true;
+            message(QStringLiteral("所选通道超过 2 秒未收到有效周期，等待恢复后自动继续计时"));
+        }
     }
     if(dirty_ && now-lastSaveAttempt_>=1000) {persist(true);emit changed();}
     if(now-lastNotify_>=500){lastNotify_=now;emit changed();}

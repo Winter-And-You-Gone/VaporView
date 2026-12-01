@@ -396,12 +396,12 @@ void interruptions()
         rig.now+=500;rig.bus.publish(1700000000000000ULL+rig.now*1000,cycle(1368,4,rig.cycleId++));rig.service->synchronize();
     }
     auto view=rig.service->view();
-    check(!view.acquiring && view.project.stages.first().effectiveMs==common,"missing selected lane freezes common time and then pauses");
-    rig.pair(2,4);rig.service->startStage(0);rig.service->synchronize();rig.now+=1000;rig.pair(2,4);
+    check(view.acquiring && view.project.stages.first().effectiveMs==common,"missing selected lane freezes effective time");
+    rig.pair(2,4);rig.now+=1000;rig.pair(2,4);
     check(rig.service->view().project.stages.first().effectiveMs==common+1000,"short healthy gap resumes the remaining common window");
     rig.now+=3000;rig.pair(2,4);view=rig.service->view();
-    check(!view.acquiring && view.project.stages.first().effectiveMs==common+1000,"long gap cannot be credited by later backfill");
-    rig.pair(2,4);rig.service->startStage(0);rig.service->synchronize();
+    check(view.acquiring && view.project.stages.first().effectiveMs==common+1000,"long gap cannot be credited by later backfill");
+    rig.pair(2,4);
     auto remote=cycle(816,2,rig.cycleId++);remote.featureStreamId=calibrationUuid();remote.featureSequence=10;
     rig.bus.publish(1700000000000000ULL+rig.now*1000,remote);rig.service->synchronize();
     rig.bus.publish(1700000000000000ULL+rig.now*1000,remote); // Exact transport replay is suppressed by the bus.

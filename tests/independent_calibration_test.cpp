@@ -95,7 +95,7 @@ int main(int argc,char **argv)
         auto v=r.service->view();check(v.project.stages[0].effectiveMs==1000,"common two-channel effective time");
         const auto row=v.project.stages[0].samples[816][0];
         r.service->offer(row);r.service->synchronize();check(r.service->view().project.stages[0].samples[816].size()==1,"duplicate record not admitted twice");
-        r.now+=5000;r.service->synchronize();v=r.service->view();check(!v.acquiring&&v.project.stages[0].effectiveMs==1000,"missing time never credited");
+        r.now+=5000;r.service->synchronize();v=r.service->view();check(v.acquiring&&v.project.stages[0].effectiveMs==1000,"missing time never credited");
         r.now+=7000;r.service->synchronize();
         check(r.service->view().project.stages[0].wallMs==13000,"wall elapsed includes paused interruption without effective credit");
         r.service->pauseStage(true);r.service->synchronize();
@@ -279,14 +279,15 @@ int main(int argc,char **argv)
         check(quality.service->view().acquiring,"quality gaps up to the stream timeout keep the stage open");
         ++quality.now;quality.service->synchronize();
         const auto stage=quality.service->view().project.stages[0];
-        check(stage.status=="paused" && stage.effectiveMs==0 && stage.statistics(816).invalid==4,
-              "sustained loss of valid cycles pauses despite active peer and incoming bad cycles");
-        quality.service->startStage(0);quality.service->synchronize();
-        check(!quality.service->view().acquiring,"invalid latest cycle cannot pass resume preflight");
-        quality.pair(2,4);quality.service->startStage(0);quality.service->synchronize();
+        check(stage.status=="acquiring" && stage.effectiveMs==0 && stage.statistics(816).invalid==4,
+              "sustained bad cycles keep evidence open while the timer waits");
+        check(quality.service->view().message.contains(QStringLiteral("等待恢复")),"watchdog reports waiting");
+        quality.now+=3000;quality.pair(2,4);
+        check(quality.service->view().project.stages[0].effectiveMs==0 &&
+              quality.service->view().message.contains(QStringLiteral("继续累计")),"first good cycle clears the warning without crediting the gap");
         quality.now+=500;quality.pair(2,4);
         check(quality.service->view().acquiring && quality.service->view().project.stages[0].effectiveMs==500,
-              "confirmed resume after sustained loss credits only new data");
+              "automatic resume after sustained loss credits only new data");
         quality.service->setExternalSessionOpen(true);quality.pair(2,4);quality.service->startStage(0);quality.service->synchronize();
         check(!quality.service->view().acquiring,"externally started or paused remote Session blocks collection");
     }

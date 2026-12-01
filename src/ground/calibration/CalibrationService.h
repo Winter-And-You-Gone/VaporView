@@ -143,6 +143,7 @@ private:
     QMap<int, quint64> liveReceivedMs_; // Actual monotonic receipt of each selected file's latest result.
     qint64 liveAgeMs(int wavelength, quint64 now) const;
     void setSelectedFile(const CalibrationFile& file);
+    bool waitingForValidCycle_ = false;
     quint64 cursor_ = 0, wallCursor_ = 0, lastSave_ = 0, lastNotify_ = 0;
     Environment environment_;
     QString alignment_ = QStringLiteral("unavailable");
