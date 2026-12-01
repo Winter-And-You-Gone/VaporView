@@ -58,6 +58,7 @@ add_library(vaporview_ground_session_ui STATIC
     ${CMAKE_CURRENT_SOURCE_DIR}/SessionPpkWindow.h
     ${CMAKE_CURRENT_SOURCE_DIR}/SessionMapCoordinator.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/SessionMapCoordinator.h
+    ${CMAKE_CURRENT_SOURCE_DIR}/SessionAllanPage.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/SessionViewerPages.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/SessionViewerPages.h
     ${CMAKE_CURRENT_SOURCE_DIR}/SessionViewerWindow.cpp

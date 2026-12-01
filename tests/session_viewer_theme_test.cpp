@@ -62,6 +62,7 @@
 #include <QStyleOptionSlider>
 #include <QStyleOptionViewItem>
 #include <QTableView>
+#include <QTableWidget>
 #include <QTemporaryDir>
 #include <QThread>
 #include <QTimer>
@@ -2654,8 +2655,8 @@ void testSessionWorkspaceNavigation()
     auto *splitter = viewer.findChild<QSplitter *>("sessionViewerNavigationSplitter");
     auto *toggle = viewer.findChild<QLabel *>("customTitleLogo");
     require(!viewer.findChild<QWidget *>("sessionViewerSidebarToggle"), "viewer has no redundant hamburger button");
-    require(stack && stack->count() == 4 && viewer.currentPage() == Page::Data,
-            "independent viewer starts with four pages and Data selected");
+    require(stack && stack->count() == 5 && viewer.currentPage() == Page::Data,
+            "independent viewer starts with five pages and Data selected");
     require(viewer.isWindow() && toggle && splitter, "viewer keeps one independent window and sidebar toggle");
     auto *titleBar = viewer.findChild<QWidget *>("customTitleBar");
     auto *controls = viewer.findChild<QWidget *>("sessionViewerSessionControls");
@@ -2707,18 +2708,18 @@ void testSessionWorkspaceNavigation()
             }
             ++deselectedIconsChecked;
         });
-    for (int i = 0; i < 4; ++i)
+    for (int i = 0; i < 5; ++i)
     {
         QPushButton *nav = nullptr;
         for (auto *button : viewer.findChildren<QPushButton *>("appSidebarButton"))
             if (button->property("sessionViewerPage").toInt() == i)
                 nav = button;
-        require(nav, "all four sidebar entries exist");
+        require(nav, "all five sidebar entries exist");
         nav->click();
         require(stack->currentIndex() == i && nav->isChecked(), "sidebar selects its page");
         require(controls->isVisible(), "session title controls remain visible on every page");
     }
-    require(deselectedIconsChecked == 3, "each previous sidebar icon is checked during navigation");
+    require(deselectedIconsChecked == 4, "each previous sidebar icon is checked during navigation");
     viewer.setCurrentPage(Page::Data);
     auto *pathEdit = controls->findChild<QLineEdit *>("sessionViewerSessionPath");
     auto *reload = controls->findChild<QPushButton *>("sessionViewerReloadButton");
@@ -2738,6 +2739,32 @@ void testSessionWorkspaceNavigation()
     require(pathEdit->text().endsWith(QStringLiteral("does-not-exist")), "invalid edited path remains available to correct");
     pathEdit->setText(session.path());
     require(viewer.openSessionPath(session.path()), "workspace loads shared session");
+    viewer.setCurrentPage(Page::Allan);
+    QFile peaks(session.filePath("sensors/waveform_features.csv"));
+    require(peaks.open(QIODevice::WriteOnly), "write Allan reference sequence");
+    peaks.write("host_time_us,epsilon_time_us,channel_id,peak,mean,rms,min_value,max_value,quality_flags,original_point_count,peak_index,peak_x,source,component,algorithm_version,cycle_id,segment_id,fpga_tick,waveform_sequence,search_start_index,search_end_index\n");
+    // Two four-point ramps separated by a gap and a baseline step. The step must not enter the deviation.
+    for (int i = 0; i < 8; ++i) {
+        const int value = i < 4 ? i : i + 100;
+        peaks.write(QStringLiteral("%1,0,49,%2,0,0,0,%2,0,4,1,1,fpga,H2/mean(H1),2,%3,1,0,%3,0,0\n")
+            .arg((i + 1 + (i >= 4 ? 10 : 0)) * 1000000).arg(value).arg(i+1).toUtf8());
+    }
+    peaks.close();
+    auto *source = viewer.findChild<QComboBox*>("allanSource");
+    auto *run = viewer.findChild<QPushButton*>("allanCalculate");
+    auto *results = viewer.findChild<QTableWidget*>("allanResults");
+    require(source && run && results, "Allan analysis controls present");
+    source->setCurrentIndex(2);
+    run->click();
+    require(processEventsUntil(5000, [&]{ return results->rowCount() == 2; }), "Allan results produced from session peaks");
+    for (int i = 0; i < 2; ++i) {
+        require(results->item(i,0)->text().toDouble() == i+1 &&
+                std::abs(results->item(i,2)->text().toDouble() - (i+1)/std::sqrt(2.0)) < 1e-7 &&
+                results->item(i,3)->text().toInt() == (i ? 2 : 6), "Allan ramp deviation and overlapping pair counts match at both scales");
+    }
+    source->setCurrentIndex(3);
+    require(results->rowCount() == 0, "changing source clears previous Allan results");
+    viewer.setCurrentPage(Page::Data);
     auto *preloadedParser = viewer.findChild<QMainWindow *>("rawDataParserWindow");
     require(preloadedParser && !preloadedParser->isVisible() && viewer.currentPage() == Page::Data,
             "loading data starts raw preload without switching pages");

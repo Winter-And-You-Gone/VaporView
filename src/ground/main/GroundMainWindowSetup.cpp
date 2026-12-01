@@ -2661,9 +2661,8 @@ void MainWindow::setupCentralWidget()
                                                  kMainContentRightCardInset,
                                                  kMainContentBottomShadowSafeInset);
     temperatureContentLayout->setSpacing(kTopLevelCardGap);
-    temperatureContentLayout->addWidget(state_->temperature_controller_group_, 0);
+    temperatureContentLayout->addWidget(state_->temperature_controller_group_, 1);
     temperatureContentLayout->addWidget(state_->ai8_temperature_controller_group_, 0);
-    temperatureContentLayout->addStretch(1);
     temperatureScrollArea->setWidget(temperatureContent);
     installScrollAreaBottomFade(temperatureScrollArea);
     installScrollAreaRightInsetSynchronizer(
