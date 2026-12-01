@@ -877,7 +877,7 @@ void MainWindow::setupFpgaControlPage()
         });
     connect(page, &FpgaControlPage::secondHarmonicPeakReady, this,
         [this](quint16 source, quint32 cycleId, quint64 timestamp, double peak, bool preview, double rawPeak) {
-            if (state_->tcp_wave_panel_)
+            if ((state_->session_replay_ || state_->fpga_replaying_) && state_->tcp_wave_panel_)
                 state_->tcp_wave_panel_->setFpgaSecondHarmonicPeak(source, cycleId, timestamp, peak, preview, rawPeak);
         });
     const auto dispatch = [this, controller](const QJsonObject& request, std::function<void()> local) {
@@ -1236,6 +1236,12 @@ void MainWindow::setupFpgaControlPage()
         calibration->recordAdc(t, stream);
     }, Qt::DirectConnection);
     auto *peakBus = state_->calibration_peak_bus_.get();
+    const auto appendTrend = [this](quint16 source, quint32 cycle, quint64 tick, quint64 hostUs, double peak, double raw) {
+        if (!state_->session_replay_ && state_->tcp_wave_panel_)
+            state_->tcp_wave_panel_->setFpgaSecondHarmonicPeak(source, cycle, tick, peak, false, raw, qint64(hostUs / 1000));
+    };
+    connect(peakBus, &VaporView::Ground::Calibration::RealtimePeakBus::cycleTrendReady, this, appendTrend, Qt::QueuedConnection);
+    connect(page, &FpgaControlPage::simulationCycleTrendReady, this, appendTrend, Qt::QueuedConnection);
     connect(controller,&Controller::harmonicCycleReady,peakBus,[peakBus](quint64 t,const auto& s){peakBus->publish(t,s);},Qt::DirectConnection);
     connect(controller,&Controller::transportConnectionChanged,peakBus,[peakBus](bool connected){if(!connected)peakBus->setDevice(false,{});},Qt::DirectConnection);
     connect(controller,&Controller::snapshot,peakBus,[peakBus,calibration](quint64,const QJsonObject& o){
