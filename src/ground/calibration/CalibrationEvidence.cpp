@@ -96,7 +96,7 @@ void CalibrationService::recordAdc(quint64 host, const FpgaWave::CompletedStream
     }
 }
 
-bool CalibrationService::beginEvidence(int index, const QString& gas)
+bool CalibrationService::beginEvidence(int index)
 {
     auto& p = state_.project;
     auto& stage = p.stages[index];
@@ -116,7 +116,6 @@ bool CalibrationService::beginEvidence(int index, const QString& gas)
                              {"task", p.id},
                              {"stage", stage.id},
                              {"wavelength_nm", p.wavelengthNm},
-                             {"gas_reference", gas},
                              {"stage_note", stage.note},
                              {"configured_ms", QString::number(stage.configuredMs)},
                              {"concentration", stage.concentration},
@@ -157,36 +156,6 @@ void CalibrationService::endEvidence(const QString& event, const QString& reason
     journal_.close();
     evidenceStage_ = -1;
     runId_.clear();
-}
-
-void CalibrationService::beginGasSwitch(int index, const QString& gas)
-{
-    submit([this, index, gas] {
-        if (!editable())
-            return;
-        const auto error = preflight();
-        if (!error.isEmpty()) {
-            message(error, true);
-            return;
-        }
-        if (index < 0 || index >= state_.project.stages.size()) {
-            message(QStringLiteral("请先选择浓度阶段"), true);
-            return;
-        }
-        const auto& s = state_.project.stages[index];
-        if (s.status == "complete" || s.status == "abandoned") {
-            message(QStringLiteral("请选择待采或暂停的阶段"), true);
-            return;
-        }
-        if (!beginEvidence(index, gas))
-            return;
-        if (!evidenceEvent({{"event", "gas_switch"}})) {
-            pause(QStringLiteral("换气事件写入失败"));
-            return;
-        }
-        if (persist())
-            message(QStringLiteral("已开始记录换气过程，稳定后可开始计时"));
-    });
 }
 
 bool CalibrationService::recordingSensorDetails(bool remote) const
