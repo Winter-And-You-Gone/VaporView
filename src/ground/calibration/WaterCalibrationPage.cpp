@@ -15,6 +15,7 @@
 #include <QDialog>
 #include <QDialogButtonBox>
 #include <QDoubleSpinBox>
+#include <QDoubleValidator>
 #include <QFileDialog>
 #include <QFile>
 #include <QFormLayout>
@@ -600,13 +601,24 @@ WaterCalibrationPage::WaterCalibrationPage(QWidget *parent,const QString& root,s
         wave->addItem(WaterCalibrationUnits::opticalChannel(0), 1368);
         wave->setPlaceholderText(QStringLiteral("选择公式对应的光路"));
         wave->setCurrentIndex(-1);
-        auto *formula = new QLineEdit;
-        formula->setObjectName(QStringLiteral("manualCalibrationFormula"));
-        formula->setPlaceholderText(QStringLiteral("CL = (6895R − 1364) ppm·m"));
-        auto *load = new QPushButton(QStringLiteral("从文本文件读取…"));
+        const auto coefficient = [](const char *id, const QString& hint) {
+            auto *edit = new QLineEdit;
+            edit->setObjectName(QLatin1String(id));
+            edit->setPlaceholderText(hint);
+            auto *validator = new QDoubleValidator(edit);
+            auto locale = QLocale::c();
+            locale.setNumberOptions(QLocale::RejectGroupSeparator);
+            validator->setLocale(locale);
+            edit->setValidator(validator);
+            return edit;
+        };
+        auto *slope = coefficient("manualCalibrationSlope", QStringLiteral("例如 6895"));
+        auto *intercept = coefficient("manualCalibrationIntercept", QStringLiteral("例如 -1364"));
+        auto *load = new QPushButton(QStringLiteral("从公式文本读取系数…"));
         form->addRow(QStringLiteral("文件名称"), name);
         form->addRow(QStringLiteral("定标光路"), wave);
-        form->addRow(QStringLiteral("积分浓度公式"), formula);
+        form->addRow(QStringLiteral("斜率 a"), slope);
+        form->addRow(QStringLiteral("截距 b"), intercept);
         form->addRow(load);
         auto *preview = new QLabel;
         form->addRow(preview);
@@ -615,20 +627,24 @@ WaterCalibrationPage::WaterCalibrationPage(QWidget *parent,const QString& root,s
         ok->setText(QStringLiteral("生成 .vcal"));
         actions->button(QDialogButtonBox::Cancel)->setText(QStringLiteral("取消"));
         form->addRow(actions);
+        QString formula;
         const auto refresh = [&] {
-            QString error;
-            const auto project = CalibrationProject::fromManualFormula(name->text(), wave->currentData().toInt(), formula->text(), &error);
-            ok->setEnabled(error.isEmpty());
-            if (formula->text().trimmed().isEmpty()) preview->setText(QStringLiteral("粘贴线性公式，R 为归一化峰值，CL 单位为 ppmv·m。"));
-            else if (wave->currentIndex() < 0) preview->setText(QStringLiteral("请选择公式对应的光路。"));
-            else if (!error.isEmpty()) preview->setText(error);
-            else {
-                const auto fit = project.fits.value(project.wavelengthNm).parameters;
-                preview->setText(QStringLiteral("R = 1 时，CL = %1 ppmv·m").arg(std::fma(fit.a, 1.0, fit.b), 0, 'g', 12));
+            const bool ready = slope->hasAcceptableInput() && intercept->hasAcceptableInput();
+            ok->setEnabled(ready && wave->currentIndex() >= 0 && !name->text().trimmed().isEmpty());
+            if (!ready) {
+                preview->setText(QStringLiteral("CL = (aR + b) ppmv·m"));
+                return;
             }
+            QString offset = intercept->text();
+            const bool negative = offset.startsWith('-');
+            if (negative || offset.startsWith('+')) offset.remove(0, 1);
+            formula = QStringLiteral("CL = (%1R %2 %3) ppmv·m").arg(slope->text(), negative ? QStringLiteral("−") : QStringLiteral("+"), offset);
+            const double check = std::fma(slope->text().toDouble(), 1.0, intercept->text().toDouble());
+            preview->setText(QStringLiteral("%1\nR = 1 时，CL = %2 ppmv·m").arg(formula).arg(check, 0, 'g', 12));
         };
         connect(name, &QLineEdit::textChanged, &dialog, refresh);
-        connect(formula, &QLineEdit::textChanged, &dialog, refresh);
+        connect(slope, &QLineEdit::textChanged, &dialog, refresh);
+        connect(intercept, &QLineEdit::textChanged, &dialog, refresh);
         connect(wave, &QComboBox::currentIndexChanged, &dialog, refresh);
         connect(load, &QPushButton::clicked, &dialog, [&] {
             const auto path = QFileDialog::getOpenFileName(&dialog, QStringLiteral("打开 UTF-8 公式文本"), {}, QStringLiteral("公式文本 (*.txt)"));
@@ -636,7 +652,13 @@ WaterCalibrationPage::WaterCalibrationPage(QWidget *parent,const QString& root,s
             QFile file(path);
             if (!file.open(QIODevice::ReadOnly)) { QMessageBox::warning(&dialog, dialog.windowTitle(), file.errorString()); return; }
             if (file.size() > 4096) { QMessageBox::warning(&dialog, dialog.windowTitle(), QStringLiteral("请选择只包含一行公式的文本文件")); return; }
-            formula->setText(QString::fromUtf8(file.readAll()).trimmed());
+            QString error;
+            // Parsing extracts only the two coefficients; the user selects the output channel.
+            const auto parsed = CalibrationProject::fromManualFormula(QStringLiteral("手动定标"), 816, QString::fromUtf8(file.readAll()), &error);
+            if (!error.isEmpty()) { QMessageBox::warning(&dialog, dialog.windowTitle(), error); return; }
+            const auto fit = parsed.fits.value(816).parameters;
+            slope->setText(QLocale::c().toString(fit.a, 'g', QLocale::FloatingPointShortest));
+            intercept->setText(QLocale::c().toString(fit.b, 'g', QLocale::FloatingPointShortest));
         });
         connect(actions, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
         connect(actions, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
@@ -644,7 +666,7 @@ WaterCalibrationPage::WaterCalibrationPage(QWidget *parent,const QString& root,s
         installCustomTitleBar(&dialog, false);
         dialog.resize(520, dialog.sizeHint().height());
         if (dialog.exec() == QDialog::Accepted)
-            state_->service->generateManualFile(name->text(), wave->currentData().toInt(), formula->text());
+            state_->service->generateManualFile(name->text(), wave->currentData().toInt(), formula);
     });
     button(QStringLiteral("从原始波形重算当前任务"),"calibrationReplay",replayRow,[this]{
         bool ok=false;
