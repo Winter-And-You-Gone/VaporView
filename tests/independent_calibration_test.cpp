@@ -249,6 +249,39 @@ int main(int argc,char **argv)
         full.cycleId=101;full.featureSequence=3;remote.publish(host+1000,full,"remote_fpga");
         check(received.size()==2 && received[0].feature.invalidReason().isEmpty() && !received[1].feature.invalidReason().isEmpty(),"remote sequence loss becomes explicit continuity quality failure");
     }
+    {
+        RealtimePeakBus bus;
+        bus.setDevice(true, "fpga_usb");
+        QVector<double> peaks, rawPeaks;
+        QVector<quint64> times;
+        QObject::connect(&bus, &RealtimePeakBus::cycleTrendReady, &bus,
+            [&](quint16, quint32, quint64, quint64 time, double peak, double raw) {
+                times.append(time); peaks.append(peak); rawPeaks.append(raw);
+            });
+        auto spike = cycle(1368, 1, 1);
+        spike.dliaPoints[0].h2 = spike.dliaPoints[2].h2 = 0;
+        spike.dliaPoints[1].h2 = 9;
+        spike.normalizedFeature = FpgaWave::normalizedCycleFeature(spike);
+        bus.publish(host, spike);
+        bus.publish(host, spike);
+        bus.publish(host + 1000, cycle(1368, 1, 2, true));
+        check(times == QVector<quint64>{host, host + 1000} && peaks[0] == 1.5 && rawPeaks[0] == 4.5 && std::isnan(peaks[1]),
+              "trend consumes deduplicated cycles with acquisition times, three-point peak and quality gaps");
+    }
+    {
+        RealtimePeakBus bus;
+        bus.setDevice(true, "remote_fpga");
+        QVector<double> peaks;
+        QObject::connect(&bus, &RealtimePeakBus::cycleTrendReady, &bus,
+            [&](quint16, quint32, quint64, quint64, double peak, double raw) {
+                check(std::isnan(raw), "feature-only cycles report the unfiltered peak");
+                peaks.append(peak);
+            });
+        auto summary = decoded;
+        summary.normalizedFeature->quality |= VaporView::Session::InvalidReference;
+        bus.publish(host, summary, "remote_fpga");
+        check(peaks == QVector<double>{7}, "remote feature with usable maximum matches calibration quality policy");
+    }
     int events=0;QObject subscriber;
     auto connection=QObject::connect(&r.bus,&RealtimePeakBus::peakReady,&subscriber,[&](const PeakRecord&){++events;});
     r.bus.publish(host,wav);r.bus.publish(host,wav);check(events==1,"same cycle dispatched once");QObject::disconnect(connection);

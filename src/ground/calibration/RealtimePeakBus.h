@@ -20,6 +20,7 @@ public:
     QJsonObject diagnostics() const;
 signals:
     void peakReady(const VaporView::Ground::Calibration::PeakRecord&);
+    void cycleTrendReady(quint16 source, quint32 cycle, quint64 tick, quint64 hostUs, double peak, double rawPeak);
     void deviceChanged(bool connected, const QString& transport);
 private:
     mutable QMutex mutex_;

@@ -548,6 +548,7 @@ void testPeakPlotModeSwitch()
     panel.findChild<QAction *>("tcpWaveDisplayPeakTrendMenuAction")->trigger();
     for (quint32 cycle=1;cycle<=4;++cycle)
         panel.setFpgaSecondHarmonicPeak(0x30,cycle,quint64(cycle)*100000000,cycle%2?10:30,false);
+    panel.testFlushLiveDisplay();
     panel.resize(1500,900);panel.show();QApplication::processEvents();
     auto* mode=panel.findChild<VaporView::Ground::Widgets::SegmentedSwitchButton*>("tcpWavePeakPlotModeSwitch");
     auto* plot=panel.findChild<QWidget*>("tcpWavePeakTrendPlot");
@@ -558,6 +559,7 @@ void testPeakPlotModeSwitch()
     require(secondMode && secondPlot && secondMode->switchChecked(), "second lane has its own scatter switch");
     for (quint32 cycle = 1; cycle <= 4; ++cycle)
         panel.setFpgaSecondHarmonicPeak(0x31, cycle, cycle, cycle % 2 ? 12 : 21, false);
+    panel.testFlushLiveDisplay();
     const auto secondScatter = secondPlot->grab().toImage();
     secondMode->click();
     QApplication::processEvents();
@@ -625,7 +627,7 @@ void testFpgaPeakHeaderStaysStable()
     for(double scale:{1.0,1.3}) for(bool english:{false,true}) {
         auto font=baseFont; font.setPointSizeF(baseFont.pointSizeF()*scale); panel.setFont(font);
         panel.setEnglish(english); QApplication::processEvents();
-        ++cycle; panel.setFpgaSecondHarmonicPeak(0x30,cycle,cycle,1.0,false); QApplication::processEvents();
+        ++cycle; panel.setFpgaSecondHarmonicPeak(0x30,cycle,cycle,1.0,false); panel.testFlushLiveDisplay(); QApplication::processEvents();
         const auto titleRect=titleLabel->geometry(),modeRect=mode->geometry(),clearRect=clear->geometry();
         const auto infoRect=info->geometry(),valueRect=valueLabel->geometry();
         const auto captionImage=info->grab().toImage();
@@ -642,7 +644,7 @@ void testFpgaPeakHeaderStaysStable()
         for(double value:{1.0,0.2281666,-0.0001000001,-1.234567e-20,1.234567e30,
                           double(std::numeric_limits<float>::max()),-double(std::numeric_limits<float>::denorm_min()),
                           std::numeric_limits<double>::quiet_NaN()}) {
-            ++cycle;panel.setFpgaSecondHarmonicPeak(0x30,cycle,cycle,value,false);QApplication::processEvents();
+            ++cycle;panel.setFpgaSecondHarmonicPeak(0x30,cycle,cycle,value,false);panel.testFlushLiveDisplay(); QApplication::processEvents();
             require(mode->geometry()==modeRect&&clear->geometry()==clearRect&&info->geometry()==infoRect&&valueLabel->geometry()==valueRect,
                 "short, fractional, scientific and invalid peaks never move the header buttons");
             require(info->grab().toImage()==captionImage,"changing peak values never move the rendered latest caption");
@@ -651,6 +653,7 @@ void testFpgaPeakHeaderStaysStable()
         }
         const auto renderPeak=[&](double value) {
             ++cycle; panel.setFpgaSecondHarmonicPeak(0x30,cycle,cycle,value,false);
+            panel.testFlushLiveDisplay();
             QApplication::processEvents();
             return valueLabel->grab().toImage();
         };
@@ -719,6 +722,7 @@ static void testLiveStabilityHeaders()
         panel.setFpgaSecondHarmonicPeak(0x30, i, i, i == 0 ? 2 : 1, false);
     panel.setFpgaSecondHarmonicPeak(0x31, 1, 1, -1, false);
     panel.setFpgaSecondHarmonicPeak(0x31, 2, 2, 1, false);
+    panel.testFlushLiveDisplay();
     const qint64 now = QDateTime::currentMSecsSinceEpoch();
     const double nan = std::numeric_limits<double>::quiet_NaN();
     panel.appendWaterSample(0, "expired", now - 31000, 1000, nan);
@@ -738,6 +742,31 @@ static void testLiveStabilityHeaders()
     panel.setWaterCalibration("new", "new.vcal", "ppmv", false, {});
     require(waitUntil([&] { return bothShow("waterStability1", QStringLiteral("30 s RSD —")); }),
             "changing calibration clears concentration stability");
+}
+
+static void testCycleTrendBatch()
+{
+    TcpWavePanel panel;
+    panel.setFpgaMode(true);
+    panel.setWaterCalibration("cal", "test.vcal", QStringLiteral("ppmv·m"), false, {});
+    auto *peak = panel.findChild<QWidget *>("tcpWavePeakTrendPlot");
+    auto *water = panel.findChild<QWidget *>("waterConcentrationPlot");
+    const auto start = QDateTime::currentMSecsSinceEpoch() - 20000;
+    for (int i = 0; i < 8; ++i) {
+        const qint64 t = i == 0 ? start : start + 20000 + i;
+        const double value = i == 4 ? 90 : i == 5 ? qQNaN() : 2;
+        panel.setFpgaSecondHarmonicPeak(0x30, i, i, value, false, qQNaN(), t);
+        panel.appendWaterSample(0, QString::number(i), t, value * 2, qQNaN());
+    }
+    require(peak && water && !peak->property("sampleCount").toInt() && !water->property("sampleCount").toInt(),
+            "cycle arrivals do not rebuild either plot before the display tick");
+    require(waitUntil([&]{return water->property("sampleCount").toInt() == 8 && peak->property("sampleCount").toInt() == 8;}),
+            "one display batch retains every acquisition cycle");
+    const auto values = panel.testPeakValues();
+    require(values[4] == 90 && std::isnan(values[5]) && values[6] == 2, "intra-batch spike and invalid gap survive");
+    for (auto *plot : {peak, water})
+        require(plot->property("xAxisTimeMinMsecs").toLongLong() == start &&
+                plot->property("xAxisTimeMaxMsecs").toLongLong() == start + 20007, "both FPGA trends use acquisition time");
 }
 
 static void testLiveWaterCards()
@@ -783,6 +812,7 @@ static void testLiveWaterCards()
     const double missing = std::numeric_limits<double>::quiet_NaN();
     panel.appendWaterSample(0, "in-situ", time, 0.00125, missing);
     panel.appendWaterSample(1, "column", time + 1000, 0.000123, missing);
+    panel.testFlushLiveDisplay();
     for (auto *view : views) {
         require(hasTitle(view, "CH0 · 1368 nm in-situ · DAC0 / ADC0 / DLIA0") && hasTitle(view, "CH1 · 816 nm remote · DAC1 / ADC1 / DLIA1") &&
                 hasTitle(view, "Integrated Concentration (mol/mol) · CH0 · 1368 nm in-situ") &&
@@ -802,6 +832,7 @@ static void testLiveWaterCards()
     }
     panel.appendWaterSample(1, "column", time + 1000, 0.000123, 25.0);
     panel.appendWaterSample(1, "invalid", time + 2000, missing, 30.0);
+    panel.testFlushLiveDisplay();
     for (auto *view : views) {
         auto *profile = view->findChild<QWidget *>("waterProfilePlot1");
         require(!profile, "816 nm has no altitude profile");
@@ -815,6 +846,7 @@ static void testLiveWaterCards()
     panel.setWaterCalibration("native", "native.vcal", QStringLiteral("ppmv·m"), false, {});
     panel.appendWaterSample(1, "column", time + 5000, 100000, missing);
     panel.appendWaterSample(0, "in-situ", time + 5000, 1000, missing);
+    panel.testFlushLiveDisplay();
     require(label(page, 1).contains("100000.00 ppmv·m") &&
             label(&panel, 0).contains("1000.00 ppmv·m"), "native column is shown once, independent of the in-situ unit");
     for (auto *view : views) {
@@ -822,16 +854,19 @@ static void testLiveWaterCards()
         require(view->findChild<QLabel *>("waterAverageReading1")->text().contains("Waiting for valid range"), "missing range leaves column average unavailable");
     }
     panel.appendWaterSample(1, "ranged", time + 5100, 100000, missing, 50);
+    panel.testFlushLiveDisplay();
     for (auto *view : views)
         require(view->findChild<QLabel *>("waterAverageReading1")->text().contains("1000.00 ppmv"), "816 uses twice the lidar range in both views");
     const QString reason = QStringLiteral("没有有效的完整周期峰值");
     panel.appendWaterSample(0, "gap", time + 10000, missing, missing, missing, reason);
+    panel.testFlushLiveDisplay();
     for (auto *view : views) {
         require(label(view, 0).contains(reason) && label(view, 0).contains("Last valid") &&
                 view->findChild<QLabel *>("waterAverageReading0")->text() == reason,
                 "both readings explain the rejected cycle");
     }
     panel.appendWaterSample(0, "recovered", time + 15000, 1000, missing);
+    panel.testFlushLiveDisplay();
     for (const auto *name : {"waterConcentrationPlot", "waterAveragePlot"}) {
         auto *plot = page->findChild<QWidget *>(name);
         plot->setFixedSize(500, 160);
@@ -853,6 +888,7 @@ static void testLiveWaterCards()
     }
     panel.setWaterCalibration("mixed", "mixed.vcal", QStringLiteral("ppmv·m"), false, {}, "ppmv");
     panel.appendWaterSample(0, "legacy in-situ", time + 6000, 1000, missing);
+    panel.testFlushLiveDisplay();
     require(label(page, 0).contains("1000.00 ppmv") && !label(page, 0).contains("ppmv·m"), "legacy in-situ retains its recorded unit");
     panel.setWaterCalibration({}, {}, {}, false, {});
     require(label(page, 0) == "Select a calibration file" && label(&panel, 1) == label(page, 0), "removing calibration restores the prompt");
@@ -956,6 +992,7 @@ void testFpgaWaveDisplaySelection()
     checkPlots(0);
     panel.setFpgaWaveform(0x30, {{10, 20}, {40, 50}, {4, 2.5}}, {"H1", "H2", "H2/mean(H1)"}, "complete", 2);
     panel.setFpgaSecondHarmonicPeak(0x30, 1, 100, 4, false);
+    panel.testFlushLiveDisplay();
     require(panel.testPeakValues() == QVector<float>({4}), "hidden trend continues collecting cycle peaks");
     clickRow(actions[2]);
     clickRow(actions[3]);
@@ -1035,12 +1072,15 @@ void testFpgaWaveDisplaySelection()
     panel.appendWaterSample(0, "one", now, 12.5, 30.0);
     panel.appendWaterSample(0, "one", now, 12.5, 30.0);
     panel.appendWaterSample(0, "two", now + 1, 13.0, std::numeric_limits<double>::quiet_NaN());
+    panel.testFlushLiveDisplay();
     require(plots[4]->property("sampleCount").toInt() == 2 && plots[5]->property("sampleCount").toInt() == 1,
             "water charts deduplicate features and require a height for the profile");
     panel.appendWaterSample(0, "two", now + 1, 13.0, 35.0);
+    panel.testFlushLiveDisplay();
     require(plots[4]->property("sampleCount").toInt() == 2 && plots[5]->property("sampleCount").toInt() == 2,
             "a timely later height completes the profile point without duplicating concentration");
     panel.appendWaterSample(1, "other", now, 4.0, 60.0);
+    panel.testFlushLiveDisplay();
     require(plots[4]->property("sampleCount").toInt() == 2 && plots[5]->property("sampleCount").toInt() == 2 &&
             plots[6]->property("sampleCount").toInt() == 1 && plots[7]->property("sampleCount").toInt() == 1,
             "both water channels display independent samples");
@@ -1071,6 +1111,7 @@ void testFpgaWaveDisplaySelection()
             "coarser resolution combines historical layers");
     chooseResolution(5);
     for (int i = 0; i < 1501; ++i) panel.appendWaterSample(0, QString::number(i), now + 2 + i, 13, 50);
+    panel.testFlushLiveDisplay();
     require(plots[4]->property("sampleCount").toInt() == 1000 && profile->property("layerCount").toInt() == 3 &&
             profile->property("sampleCount").toInt() == 1503, "1000-frame trend cannot evict profile layers");
     panel.clearWaterSamples(); // The same path used on disconnect.
@@ -1118,6 +1159,7 @@ void testFpgaWaveDisplaySelection()
     require(resolution->currentText() == QStringLiteral("不分箱格"), "Chinese unbinned label");
     panel.setEnglish(true);
     for (int i = 0; i < 3; ++i) panel.appendWaterSample(0, QStringLiteral("sub-%1").arg(i), now + 3000 + i, 10, 10.1 + 0.4 * i);
+    panel.testFlushLiveDisplay();
     require(profile->property("layerCount").toInt() == 3, "submeter points remain distinct");
     for (int meters : {1, 5, 50}) {
         resolution->setCurrentIndex(resolution->findData(meters));
@@ -1126,11 +1168,13 @@ void testFpgaWaveDisplaySelection()
     resolution->setCurrentIndex(resolution->findData(0));
     for (int i = 0; i < 200; ++i)
         panel.appendWaterSample(0, QStringLiteral("near-%1").arg(i), now + 3100 + i, 20.01 + i * 0.00004, 30.01 + i * 0.00004);
+    panel.testFlushLiveDisplay();
     require(profile->property("layerCount").toInt() == 4 && profile->property("sampleCount").toInt() == 203,
             "near-identical samples occupy one fine spatial cell");
     for (int i = 0; i < 200; ++i)
         panel.appendWaterSample(0, QStringLiteral("dense-%1").arg(i), now + 3400 + i, 15, 100 + i * 0.06);
     panel.appendWaterSample(0, "high", now + 3700, 15, 2000);
+    panel.testFlushLiveDisplay();
     const auto scatter = profile->grab().toImage();
     const int rendered = profile->property("renderedPointCount").toInt();
     require(profile->property("layerCount").toInt() == 205 && rendered >= 4 && rendered < 205, "scatter culls visually overlapping points");
@@ -1187,6 +1231,7 @@ int main(int argc, char **argv)
             adc[i] = 0;
         }
     }
+    testCycleTrendBatch();
     testLiveWaterCards();
         testFpgaWaveDisplaySelection();
         return 0;
@@ -1244,6 +1289,7 @@ int main(int argc, char **argv)
     testNormalizedWaveformGapsRender();
     testFpgaPeakHeaderStaysStable();
     testLiveStabilityHeaders();
+    testCycleTrendBatch();
     testLiveWaterCards();
     testFpgaWaveDisplaySelection();
     {
@@ -1319,18 +1365,21 @@ int main(int argc, char **argv)
             &&panel.testHarmonicSamples(1)==QVector<float>({0.25,0.5,2,1}),
             "channel 1 centers a boundary H2 peak and shifts both companion traces identically");
         panel.setFpgaSecondHarmonicPeak(0x31,2,200,10,true);
+        panel.testFlushLiveDisplay();
         require(panel.findChild<QLabel*>("fpgaMonitorPeakInfo1")->text()=="预览峰值 · 最新："
             &&panel.findChild<QLabel*>("fpgaMonitorPeakValue1")->text()=="10","bounded previews show the latest peak and retain the preview label");
         panel.setFpgaWaveform(0x31,{{},{},{},{},{}},{"I1","Q1","I2","Q2","H2/mean(H1)"},"incomplete",2);
         require(otherH1->property("sampleCount").toInt()==0&&otherH2->property("sampleCount").toInt()==0
             &&otherNorm->property("sampleCount").toInt()==0,"invalid FPGA cycle clears all three harmonic waveforms");
         panel.setFpgaSecondHarmonicPeak(0x31,3,300,std::numeric_limits<double>::quiet_NaN(),false);
+        panel.testFlushLiveDisplay();
         require(panel.testPeakValues(1).size()==2&&std::isnan(panel.testPeakValues(1).last()),"invalid cycles leave a gap in the trend");
         require(panel.findChild<QLabel*>("fpgaMonitorPeakValue1")->text()==QStringLiteral("—"), "invalid latest peaks never retain the previous numeric result");
         require(panel.testPeakValues()==QVector<float>({4}),"the first lane still shows its own peak history");
         QMetaObject::invokeMethod(&panel,"onClearPeakPlotClicked");
         panel.setEnglish(true);panel.setEnglish(false);
         panel.setFpgaSecondHarmonicPeak(0x30,1,100,4,false);
+        panel.testFlushLiveDisplay();
         require(panel.testPeakValues().isEmpty(),"cleared peaks are not replayed by display refresh or a duplicate cycle");
         require(panel.testPeakValues(1).size()==2,"clearing one channel preserves the other channel's history");
         panel.setRemoteSkyMode(true);
@@ -1342,6 +1391,7 @@ int main(int argc, char **argv)
         panel.setUiTestMode(true);
         panel.setFpgaWaveform(0x21,{{1,2,3}},{"ADC"},"Simulated RAW",3);
         panel.setFpgaSecondHarmonicPeak(0x31,10,1000,23,false);
+        panel.testFlushLiveDisplay();
         panel.setUiTestMode(false);
         require(otherH1->property("sampleCount").toInt()==0&&otherTrend->property("sampleCount").toInt()==0,
             "leaving UI test mode discards simulated FPGA waveforms and peaks");
