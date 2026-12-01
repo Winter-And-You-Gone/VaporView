@@ -16,6 +16,8 @@
 #include <QDialogButtonBox>
 #include <QDoubleSpinBox>
 #include <QFileDialog>
+#include <QFile>
+#include <QFormLayout>
 #include <QDir>
 #include <QCoreApplication>
 #include <climits>
@@ -187,6 +189,10 @@ QString documentSummary(const QJsonObject& document)
             }
         }
         if (fit.isEmpty()) continue;
+        if (project["origin"] == "manual_formula") {
+            lines << QStringLiteral("手动定标公式  %1").arg(project["manual_formula"].toString());
+            continue;
+        }
         const auto b = fit["b"].toDouble();
         lines << QStringLiteral("%1  C = %2 × R %3 %4\n标气 R 范围  %5 至 %6    R²  %7    RMSE  %8").arg(WaterCalibrationUnits::opticalChannel(wave == 816 ? 1 : 0)).arg(fit["a"].toDouble(),0,'g',8).arg(b < 0 ? QStringLiteral("−") : QStringLiteral("+"))
                      .arg(std::abs(b),0,'g',8).arg(fit["r_min"].toDouble(),0,'g',8).arg(fit["r_max"].toDouble(),0,'g',8)
@@ -582,6 +588,64 @@ WaterCalibrationPage::WaterCalibrationPage(QWidget *parent,const QString& root,s
     button(QStringLiteral("创建修订任务"),"calibrationRevise",manage,[this]{state_->service->openProject(state_->files->currentData().toString(),false);});
     button(QStringLiteral("刷新文件"),"calibrationRefreshFiles",manage,[this]{state_->service->refreshFiles();});f->addLayout(manage);
     auto *replayRow=new QHBoxLayout;
+    button(QStringLiteral("导入手动公式…"), "calibrationManualImport", replayRow, [this] {
+        QDialog dialog(this);
+        dialog.setWindowTitle(QStringLiteral("导入手动定标公式"));
+        auto *body = new QWidget;
+        (new QVBoxLayout(&dialog))->addWidget(body);
+        auto *form = new QFormLayout(body);
+        auto *name = new QLineEdit(QStringLiteral("手动定标"));
+        auto *wave = new QComboBox;
+        wave->addItem(WaterCalibrationUnits::opticalChannel(1), 816);
+        wave->addItem(WaterCalibrationUnits::opticalChannel(0), 1368);
+        wave->setPlaceholderText(QStringLiteral("选择公式对应的光路"));
+        wave->setCurrentIndex(-1);
+        auto *formula = new QLineEdit;
+        formula->setObjectName(QStringLiteral("manualCalibrationFormula"));
+        formula->setPlaceholderText(QStringLiteral("CL = (6895R − 1364) ppm·m"));
+        auto *load = new QPushButton(QStringLiteral("从文本文件读取…"));
+        form->addRow(QStringLiteral("文件名称"), name);
+        form->addRow(QStringLiteral("定标光路"), wave);
+        form->addRow(QStringLiteral("积分浓度公式"), formula);
+        form->addRow(load);
+        auto *preview = new QLabel;
+        form->addRow(preview);
+        auto *actions = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel);
+        auto *ok = actions->button(QDialogButtonBox::Ok);
+        ok->setText(QStringLiteral("生成 .vcal"));
+        actions->button(QDialogButtonBox::Cancel)->setText(QStringLiteral("取消"));
+        form->addRow(actions);
+        const auto refresh = [&] {
+            QString error;
+            const auto project = CalibrationProject::fromManualFormula(name->text(), wave->currentData().toInt(), formula->text(), &error);
+            ok->setEnabled(error.isEmpty());
+            if (formula->text().trimmed().isEmpty()) preview->setText(QStringLiteral("粘贴线性公式，R 为归一化峰值，CL 单位为 ppmv·m。"));
+            else if (wave->currentIndex() < 0) preview->setText(QStringLiteral("请选择公式对应的光路。"));
+            else if (!error.isEmpty()) preview->setText(error);
+            else {
+                const auto fit = project.fits.value(project.wavelengthNm).parameters;
+                preview->setText(QStringLiteral("R = 1 时，CL = %1 ppmv·m").arg(std::fma(fit.a, 1.0, fit.b), 0, 'g', 12));
+            }
+        };
+        connect(name, &QLineEdit::textChanged, &dialog, refresh);
+        connect(formula, &QLineEdit::textChanged, &dialog, refresh);
+        connect(wave, &QComboBox::currentIndexChanged, &dialog, refresh);
+        connect(load, &QPushButton::clicked, &dialog, [&] {
+            const auto path = QFileDialog::getOpenFileName(&dialog, QStringLiteral("打开 UTF-8 公式文本"), {}, QStringLiteral("公式文本 (*.txt)"));
+            if (path.isEmpty()) return;
+            QFile file(path);
+            if (!file.open(QIODevice::ReadOnly)) { QMessageBox::warning(&dialog, dialog.windowTitle(), file.errorString()); return; }
+            if (file.size() > 4096) { QMessageBox::warning(&dialog, dialog.windowTitle(), QStringLiteral("请选择只包含一行公式的文本文件")); return; }
+            formula->setText(QString::fromUtf8(file.readAll()).trimmed());
+        });
+        connect(actions, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
+        connect(actions, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+        refresh();
+        installCustomTitleBar(&dialog, false);
+        dialog.resize(520, dialog.sizeHint().height());
+        if (dialog.exec() == QDialog::Accepted)
+            state_->service->generateManualFile(name->text(), wave->currentData().toInt(), formula->text());
+    });
     button(QStringLiteral("从原始波形重算当前任务"),"calibrationReplay",replayRow,[this]{
         bool ok=false;
         const auto folder=QFileDialog::getExistingDirectory(this,QStringLiteral("选择包含 .waves 的原始记录目录"),

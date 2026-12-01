@@ -12,6 +12,39 @@ using namespace IndependentCalibrationTest;
 int main(int argc,char **argv)
 {
     QCoreApplication app(argc,argv);
+    for (int wave : {816, 1368}) {
+        Rig rig;
+        const QString formula = QStringLiteral("CL = (6895R − 1364) ppm·m");
+        rig.service->generateManualFile("manual", wave, formula);
+        rig.service->synchronize();
+        const auto files = rig.service->view().files;
+        check(files.size() == 1, qPrintable(rig.service->view().message));
+        QString error;
+        const auto file = CalibrationFileStore(rig.root.path()).read(files.first(), false, &error);
+        check(file.valid && file.project.manualFormula == formula && file.project.stages.isEmpty(), "read original formula without synthetic samples");
+        auto altered = file.project.toJson();
+        altered["manual_formula"] = "10R";
+        CalibrationProject::fromJson(altered, &error);
+        check(!error.isEmpty(), "formula and persisted coefficients must agree");
+        rig.service->selectFile(files.first());
+        rig.service->synchronize();
+        rig.pair(1, 1);
+        const auto live = rig.service->view().live.value(wave);
+        check(live.valid && live.value == 5531, "manual coefficients drive the live concentration display");
+        QJsonObject snapshot;
+        check(rig.service->prepare(snapshot, &error), qPrintable(error));
+        check(Session::validateSessionRuntimeSnapshot(snapshot, true).isEmpty(), "manual runtime validates for measurement");
+        const auto stream = cycle(wave, 1, 120);
+        Session::HarmonicLayout layout;
+        layout.channel = stream.source;
+        layout.originalPoints = 3;
+        const auto result = Session::calculateRuntimeConcentration(snapshot["runtime"].toObject(), "manual", 1000, 1, layout, *stream.normalizedFeature);
+        check(result["valid"].toBool() && result["initial_concentration"].toDouble() == 5531 && result["unit"] == QStringLiteral("ppmv·m"), "evaluate exact integrated formula at R=1");
+        rig.service->finish();
+        rig.service->generateManualFile("invalid", wave, QStringLiteral("CL = (6895R² − 1364) ppm·m"));
+        rig.service->synchronize();
+        check(rig.service->view().error && rig.service->view().files == files, "reject nonlinear input without writing a file");
+    }
     {
         Rig rig;rig.task(816,QStringLiteral("ppmv·m"),37.5);
         rig.service->addStage(100,500);rig.service->synchronize();rig.pair(2,4);

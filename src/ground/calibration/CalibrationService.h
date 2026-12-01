@@ -85,6 +85,7 @@ public:
     void confirmReview();
     void fitProject(const QSet<QString>& stages = {});
     void combineDrafts(const QStringList& filenames, const QString& request = {});
+    void generateManualFile(const QString& name, int wavelength, const QString& formula);
     void generateFile(const QString& name);
     void openProject(const QString& filename, bool draft, const QString& request = {});
     // If supplied, completion receives the error (or an empty string) and may run on the worker.

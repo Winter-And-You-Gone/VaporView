@@ -188,6 +188,23 @@ int main(int argc,char **argv)
         check(std::abs(app.primaryScreen()->devicePixelRatio()-app.arguments().value(2).toDouble())<0.01,"Qt renders at the requested process DPI scale");
     }
     {
+        Rig rig;
+        WaterCalibrationPage page(nullptr, rig.root.path(), rig.service);
+        QTimer::singleShot(0, [&] {
+            auto *dialog = QApplication::activeModalWidget();
+            check(dialog, "manual import opens a dialog");
+            auto *ok = dialog->findChild<QDialogButtonBox*>()->button(QDialogButtonBox::Ok);
+            check(!ok->isEnabled(), "manual formula requires explicit input and wavelength");
+            dialog->findChild<QComboBox*>()->setCurrentIndex(1);
+            control<QLineEdit>(*dialog, "manualCalibrationFormula")->setText(QStringLiteral("CL = (6895R − 1364) ppm·m"));
+            check(ok->isEnabled(), "user formula is accepted");
+            ok->click();
+        });
+        control<QPushButton>(page, "calibrationManualImport")->click();
+        rig.service->synchronize();
+        check(rig.service->view().files.size() == 1, "manual import action generates a calibration file");
+    }
+    {
         Rig compare;
         compare.task(816, QStringLiteral("ppmv·m"), 10);
         compare.stage(100,2,4);

@@ -118,7 +118,7 @@ struct ConcentrationResult
     Sample input;
     QJsonObject toJson() const;
 };
-enum class PredictionPolicy { Extrapolate, LegacyCalibratedRange };
+enum class PredictionPolicy { Extrapolate, LegacyCalibratedRange, ManualFormula };
 ConcentrationResult calculate(const Sample&, int wavelength, const Fit *fit,
                               PredictionPolicy policy = PredictionPolicy::Extrapolate);
 
