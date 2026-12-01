@@ -118,16 +118,17 @@ void exercise() {
     // Abrupt process loss, not a recorder destructor or a graceful Stop command.
     controller.close();sky.kill();require(sky.waitForFinished(5000),"killed SkyCore is reaped");
     require(QFile::exists(lock)&&ground.service->view().locked,"both persistent locks survive Sky process failure");
-    status={};launch();connect();require(waitFor([&]{return status.recording_state==2;},sky),"restarted Sky reports recovered pause");
-    require(command(CommandId::StartRecording,remote)!=CommandErrorCode::Ok,"restart cannot silently bridge missing writer interval");
-    require(command(CommandId::StopRecording)==CommandErrorCode::Ok&&!QFile::exists(lock),"explicit Stop clears recovered Sky lock");
-    require(!lastAck.correlation_id.isEmpty() && lastAck.session_id == session,
-            "stop ACK preserves the session identity from before stop");
+    fpgaReady=false;launch();connect();
+    require(waitFor([&]{return fpgaReady && !QFile::exists(lock);},sky),"restarted Sky finalizes its interrupted session");
     require(command(CommandId::RequestStatus)==CommandErrorCode::Ok && lastAck.session_id.isEmpty(),
-            "operation after stop does not inherit the old session");
-    require(ground.service->view().locked,"Sky Stop alone does not silently clear Ground lock");
-    ground.service->finish();require(!ground.service->view().locked,"explicit Ground completion releases its lock");
+            "automatic recovery returns Sky to idle");
+    require(QJsonDocument::fromJson(read(QDir(session).filePath("session.json"))).object()["state"]=="incomplete",
+            "abrupt process loss leaves recoverable historical data marked incomplete");
     require(command(CommandId::StartRecording)!=CommandErrorCode::Ok,"new Session requires fresh parameters");
+    require(command(CommandId::StartRecording,remote)==CommandErrorCode::Ok && lastAck.session_id!=session,
+            "a fresh calibrated session starts immediately after recovery");
+    require(command(CommandId::StopRecording)==CommandErrorCode::Ok,"fresh session finishes normally");
+    ground.service->finish();
     require(QFile::remove(file.filename),"delete original selected file");
     const auto history=Ground::Calibration::readRecordedConcentrations(QDir(session).filePath("calibration_snapshot.json"));
     require(history.success,"Sky history validates independently of deleted original and current Ground selection");

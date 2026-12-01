@@ -222,7 +222,7 @@ SkyRuntime::SkyRuntime(const SkyRuntimeOptions& options, QObject *parent)
     , codec_(1024u * 1024u)
     , device_manager_(this, options.telemetry_transport)
 {
-    session_recorder_.restoreCalibrationLock(options_.simulate_fpga
+    session_recorder_.recoverInterruptedSession(options_.simulate_fpga
         ? QDir(QFileInfo(options_.config_path).absolutePath()).filePath(QStringLiteral("simulated_sessions")) : defaultRecordingDirectory());
     fpga_serial_status_timer_.setSingleShot(true);
     connect(&fpga_serial_status_timer_, &QTimer::timeout, this, [this] {
@@ -737,7 +737,7 @@ void SkyRuntime::stop()
     fpga_serial_status_timer_.stop();
     fpga_serial_status_pending_.clear();
 
-    if ((session_recorder_.isRecording() || session_recorder_.isPaused()) && !session_recorder_.hasRecoveredCalibrationLock())
+    if (session_recorder_.isRecording() || session_recorder_.isPaused())
     {
         const auto *current = currentLogContext();
         const LogContext shutdownContext{

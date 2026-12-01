@@ -33,7 +33,7 @@ flowchart LR
  P --> FIT[阶段均值等权线性拟合]
  FIT --> VC[不可覆盖的自包含 vcal]
  VC --> SEL[选择测量使用的定标文件]
- SEL --> POLICY[SessionCalibrationPolicy：校验 / 快照 / 持久化锁]
+ SEL --> POLICY[SessionCalibrationPolicy：校验 / 快照 / 中断会话恢复]
  POLICY --> R
  SEL --> LIVE[未录制时的初始浓度]
  S --> UI[任务采集 / 审核拟合 / 文件管理]
@@ -62,7 +62,7 @@ flowchart LR
 | --- | --- |
 | CalibrationProject / ConcentrationStage / PeakRecord | 多阶段、标气和双通道拟合单位、原始来源、修订、追加审核日志、双波长统计 |
 | RealtimePeakBus | 完整周期的共享特征、稳定标识、去重、设备通知、远程序号检查 |
-| CalibrationService | 有界邮箱、独立工作线程、有效/墙上时间、草稿恢复、文件选择、传感器关联、持久化 Session 锁 |
+| CalibrationService | 有界邮箱、独立工作线程、有效/墙上时间、草稿恢复、文件选择、传感器关联、录制快照和中断恢复 |
 | CalibrationFileStore | 安装根路径、不可覆盖文件、QSaveFile、双层 SHA、完整读取与重新拟合校验 |
 | CalibrationReviewPlot / CalibrationFitPlot | 点击/框选审核、趋势、阶段均值与标准差；显示可抽稀，选择/统计保留全部样本 |
 | SessionCalibrationPolicy / CalibrationRuntime | Ground 开始前准入、绑定、停止释放；Ground 与 Sky 共用预测及质量规则 |
@@ -83,7 +83,7 @@ flowchart LR
 
 设备前后均可选择文件；固定映射不符直接拒绝。实时初始浓度可在无 Session 时计算，链路无数据后清除有效显示。正式录制准入重新读取原文件，要求已连接、文件所声明波长的有效参数及无其他采集/未结束会话。Ground 写入完整 vcal 加紧凑 runtime，远程命令只传完整参数和元数据，避免原始定标样本挤占控制通道。
 
-Ground 和 Sky 均在正式录制开始前持久化定标锁。暂停及恢复不换参数。异常重启保留锁，用户明确结束后将旧会话标记 incomplete、保留原清单计数及快照，再释放锁；不把中断区间伪装为连续恢复。原 vcal 删除后历史仍按原快照读取，当前选择不会覆盖历史。
+Ground 和 SkyCore 录制时固定参数快照。各端记录本地会话目录并持有录制写入权。进程退出后，下一次启动自动将中断会话标为 incomplete，保留原清单计数、参数快照和已写入的浓度。地面端预选的下一套定标文件在当前录制结束后生效。
 
 IFW core 创建 calibrations/drafts，沿用安装根交互用户 SID 的可继承 ACL。用户目录不作为 payload；安装器必须显式设置 `RemoveTargetDir=false` 才能阻止 IFW 根目录递归删除。安全策略下的全新安装保留非空用户目录；旧安装保存的强制撤销记录须按操作文档先外部备份、卸载、全新安装后恢复，不能只更新配置就声称迁移安全。权限不足明确要求检查空间/目录权限或使用安装器修复，不要求以管理员运行应用，不授予 Everyone，也不转存 AppData。普通用户目标机 UAC/升级/卸载仍须现场验证。
 

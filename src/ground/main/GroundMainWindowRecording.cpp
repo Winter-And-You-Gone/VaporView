@@ -158,10 +158,8 @@ QDialog *showRecordingCalibrationDialog(QWidget *parent,
 bool prepareRemoteCalibration(const std::shared_ptr<VaporView::Ground::Calibration::CalibrationService>& service,
                               bool resuming,QByteArray& payload,QString *error)
 {
-    if(resuming) {
-        if(!service->view().locked){if(error)*error=QStringLiteral("缺少原 Session 的定标锁，请先处理异常会话");return false;}
-        return true;
-    }
+    // SkyCore owns the paused session and its snapshot, even after a Ground restart.
+    if (resuming) return true;
     QJsonObject snapshot;
     if(!service->prepare(snapshot,error))return false;
     snapshot.remove("companion_document");
