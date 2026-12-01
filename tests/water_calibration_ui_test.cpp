@@ -390,26 +390,6 @@ int main(int argc,char **argv)
               feedback->text().contains(QFileInfo(legacy).fileName()), "restore error clears busy state and displays reason");
     }
     Rig r;WaterCalibrationPage page(nullptr,r.root.path(),r.service);page.resize(1280,1000);page.show();
-    {
-        const auto path = r.root.filePath("truncated-concentrations.json");
-        const auto target = r.root.filePath("unverified-export.json");
-        const QByteArray row = R"({"record_id":"fixture","wavelength_nm":816,"valid":true,"initial_concentration":42,"unit":"ppmv"},)";
-        write(path, QByteArray(R"({"kind":"recorded_water_concentrations","results":[)") + row.repeated(200) + "broken");
-        auto *details = control<QPlainTextEdit>(page, "calibrationDetails");
-        auto *save = control<QPushButton>(page, "calibrationExportHistory");
-        page.loadConcentrationResults(path);
-        check(!save->isEnabled(), "export waits for the quick check");
-        page.exportConcentrationResults(target);
-        QElapsedTimer timer;
-        timer.start();
-        while (!details->toPlainText().startsWith(QStringLiteral("读取失败")) && timer.elapsed() < 5000) {
-            QApplication::processEvents();
-            QThread::msleep(1);
-        }
-        check(details->toPlainText().startsWith(QStringLiteral("读取失败")) &&
-              !details->toPlainText().contains("42 ppmv") && !save->isEnabled() && !QFileInfo::exists(target),
-              "a truncated file fails the quick check and cannot be exported");
-    }
     auto *title=control<QLabel>(page,"sectionTitleLabel");
     check(dynamic_cast<VaporView::VisualTextLabel*>(title)&&
           !title->textInteractionFlags().testFlag(Qt::TextSelectableByMouse)&&

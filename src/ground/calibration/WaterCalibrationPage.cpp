@@ -2,7 +2,6 @@
 #include "shared/WaterCalibrationUnits.h"
 #include "CalibrationService.h"
 #include "CalibrationReviewPlot.h"
-#include "RecordedConcentrations.h"
 #include "ground/widgets/CustomTitleBar.h"
 #include "ground/widgets/LabelTextSelection.h"
 #include "shared/theme/AppTheme.h"
@@ -25,7 +24,6 @@
 #include <climits>
 #include <QFileInfo>
 #include <QFrame>
-#include <QFutureWatcher>
 #include <QGridLayout>
 #include <QHeaderView>
 #include <QInputDialog>
@@ -51,7 +49,6 @@
 #include <QTableWidget>
 #include <QToolButton>
 #include <QVBoxLayout>
-#include <QtConcurrent>
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -159,7 +156,6 @@ QString stageRsd(const ConcentrationStage& stage, int wave)
     }
     return QStringLiteral("%1 nm · 30 秒 RSD %2").arg(wave).arg(result);
 }
-struct HistoryResult {ConcentrationSnapshot legacy;RecordedConcentrations recorded;bool isRecorded=false;};
 QString draftLabel(const CalibrationView& view, const QString& path)
 {
     const auto created = QDateTime::fromString(view.draftCreatedUtc.value(path), Qt::ISODateWithMs).toLocalTime();
@@ -224,19 +220,6 @@ QString documentSummary(const QJsonObject& document)
     }
     return lines.join(QStringLiteral("\n\n"));
 }
-QString historyRow(int wave, bool valid, double value, const QString& unit)
-{
-    return QStringLiteral("%1    %2").arg(WaterCalibrationUnits::opticalChannel(wave == 816 ? 1 : 0)).arg(valid ? QString::number(value,'g',8) + ' ' + unit
-                                                           : QStringLiteral("无有效浓度"));
-}
-QString recordedPreviewText(const QString& heading, const QJsonArray& rows)
-{
-    QStringList lines{heading, {}};
-    for (const QJsonValue row : rows)
-        lines << historyRow(row["wavelength_nm"].toInt(), row["valid"].toBool(),
-                            row["initial_concentration"].toDouble(), row["unit"].toString());
-    return lines.join('\n');
-}
 constexpr std::array<int,2> CompensationWavelengths{816,1368};
 }
 struct WaterCalibrationPage::State
@@ -245,7 +228,7 @@ struct WaterCalibrationPage::State
     CalibrationView view;
     QTabWidget *tabs;
     std::array<QToolButton*, StepGuides.size()> stepNodes{};
-    QPushButton *confirmReview, *exportHistory, *applyFit;
+    QPushButton *confirmReview, *applyFit;
     std::array<QFrame*, StepGuides.size() - 1> stepLinks{};
     bool dark = false;
     QLineEdit *name,*note,*reason,*filename;
@@ -283,10 +266,6 @@ struct WaterCalibrationPage::State
     QSet<QString> selectedIds;
     QString reviewFingerprint,lastMessage;
     int stageIndex=-1;
-    QVector<ConcentrationResult> historicalResults;
-    QVector<Fit> historicalFits;
-    RecordedConcentrations historicalRecorded;
-    quint64 historyRequest=0;
     quint64 inspection=0;
 };
 WaterCalibrationPage::WaterCalibrationPage(QWidget *parent,const QString& root,std::shared_ptr<CalibrationService> service)
@@ -753,13 +732,10 @@ WaterCalibrationPage::WaterCalibrationPage(QWidget *parent,const QString& root,s
     button(QStringLiteral("删除"),"calibrationDeleteFile",fileActions,[this]{if(QMessageBox::question(this,QStringLiteral("删除定标文件"),QStringLiteral("确认删除当前文件？活动 Session 使用的文件不能删除。"))==QMessageBox::Yes)state_->service->removeFile(state_->files->currentData().toString(),false);});
     fileActions->addStretch();f->addLayout(fileActions);
     auto *history=new QHBoxLayout;
-    button(QStringLiteral("查看历史浓度快照"),"calibrationHistory",history,[this]{const auto path=QFileDialog::getOpenFileName(this,QStringLiteral("历史浓度快照 / Session 浓度记录"),{},QStringLiteral("浓度记录 (*.json *.jsonl)"));if(!path.isEmpty())loadConcentrationResults(path);});
-    s.exportHistory = button(QStringLiteral("导出已查看的历史浓度"),"calibrationExportHistory",history,[this]{const auto path=QFileDialog::getSaveFileName(this,QStringLiteral("导出自包含历史浓度"),{},QStringLiteral("浓度快照 (*.json)"));if(!path.isEmpty())exportConcentrationResults(path);});
-    s.exportHistory->setEnabled(false);
     button(QStringLiteral("结束异常恢复的 Session"),"calibrationFinishRecovered",history,[this]{
         if(QMessageBox::question(this,QStringLiteral("结束异常会话"),QStringLiteral("确认此会话已经停止？将解除持久化定标锁，保留历史快照。"))==QMessageBox::Yes)state_->service->finishRecoveredSession();});history->addStretch();f->addLayout(history);
     s.details=new QPlainTextEdit;s.details->setReadOnly(true);s.details->setObjectName("calibrationDetails");
-    s.details->setPlaceholderText(QStringLiteral("查看 .vcal 参数摘要或历史浓度记录"));f->addWidget(s.details,1);
+    s.details->setPlaceholderText(QStringLiteral("查看 .vcal 参数摘要"));f->addWidget(s.details,1);
     auto *boundary=new QLabel(QStringLiteral("验证用线性模型 C=aR+b；显示初始浓度，未进行温压补偿。文件长期有效，不自动过期。\n文件和草稿固定保存于程序安装目录 calibrations/，写入失败不会改存其他目录。"));boundary->setWordWrap(true);f->addWidget(boundary);workspace(files,QStringLiteral("定标文件管理"));
     auto *compensation = new QWidget;
     auto *compensationLayout = new QVBoxLayout(compensation);
@@ -862,7 +838,7 @@ void WaterCalibrationPage::refresh()
         s.fitProgress->setValue(0);
     }
     if (oldTask != v.project.id) { s.selectableStages.clear(); s.fitStages->clear(); s.reviewFingerprint.clear(); }
-    if(oldTask!=v.project.id){++s.historyRequest;s.exportHistory->setEnabled(false);s.details->clear();s.name->setText(v.project.name);if(v.project.cellPathM>0)s.cellPath->setValue(v.project.cellPathM);s.stageIndex=-1;}
+    if(oldTask!=v.project.id){s.details->clear();s.name->setText(v.project.name);if(v.project.cellPathM>0)s.cellPath->setValue(v.project.cellPathM);s.stageIndex=-1;}
     s.concentration->setSuffix(" " + v.project.stageUnit());
     if(oldTask!=v.project.id && v.project.wavelengthNm){
         s.taskWave->setCurrentIndex(s.taskWave->findData(v.project.wavelengthNm));
@@ -1274,75 +1250,5 @@ void WaterCalibrationPage::setTheme(bool dark,int percent)
     for (auto *link : state_->stepLinks) link->setFixedSize(pixels(44), pixels(2));
     refreshSteps(true);
     state_->details->viewport()->setStyleSheet(applyAppThemeTokens(QStringLiteral("background-color: @vv-surface; color: @vv-text;"),dark));
-}
-void WaterCalibrationPage::loadConcentrationResults(const QString& filename)
-{
-    const auto request = ++state_->historyRequest;
-    auto *watcher = new QFutureWatcher<HistoryResult>(this);
-    state_->exportHistory->setEnabled(false);
-    state_->historicalRecorded = {};
-    state_->historicalResults.clear();
-    state_->historicalFits.clear();
-    state_->details->setPlainText(QStringLiteral("正在读取历史浓度记录…"));
-    connect(watcher, &QFutureWatcher<HistoryResult>::finished, this, [this, watcher, request] {
-        const auto loaded = watcher->result();
-        watcher->deleteLater();
-        if (request != state_->historyRequest) return;
-        const bool success = loaded.isRecorded ? loaded.recorded.success : loaded.legacy.success;
-        if (!success) {
-            const auto error = loaded.isRecorded ? loaded.recorded.error : loaded.legacy.error;
-            state_->details->setPlainText(QStringLiteral("读取失败：%1").arg(error));
-            state_->status->setText(error);
-            return;
-        }
-        state_->exportHistory->setEnabled(true);
-        if (loaded.isRecorded) {
-            state_->historicalRecorded = loaded.recorded;
-            const auto& snapshot = loaded.recorded.snapshot;
-            QStringList labels{loaded.recorded.checkDescription};
-            for (const auto key : {"filename", "task_name"}) {
-                const auto label = snapshot[key].toString();
-                if (!label.isEmpty()) labels << label;
-            }
-            labels << (loaded.recorded.countKnown ? QStringLiteral("共 %1 条").arg(loaded.recorded.recordCount)
-                                                   : QStringLiteral("总数未索引"));
-            labels << QStringLiteral("显示前 %1 条").arg(loaded.recorded.rows.size());
-            const auto heading = labels.join(QStringLiteral(" · "));
-            state_->details->setPlainText(recordedPreviewText(heading, loaded.recorded.rows));
-            state_->status->setText(loaded.recorded.checkDescription);
-            return;
-        }
-        const auto& result = loaded.legacy;
-        state_->historicalResults = result.results;
-        state_->historicalFits = result.calibrations;
-        QStringList preview{QStringLiteral("浓度记录  %1 条（显示前 200 条）\n").arg(result.results.size())};
-        for (int i = 0; i < std::min(200, int(result.results.size())); ++i) {
-            const auto& row = result.results[i];
-            preview << historyRow(row.wavelengthNm, row.valid, row.value, row.unit);
-        }
-        state_->details->setPlainText(preview.join('\n'));
-        state_->status->setText(QStringLiteral("已读取独立历史快照；当前定标选择不会覆盖历史结果。 ")+result.warning);});
-    watcher->setFuture(QtConcurrent::run([filename] {
-        HistoryResult result;
-        result.recorded = readRecordedConcentrations(filename, 200);
-        result.isRecorded = !result.recorded.legacySnapshot;
-        if (!result.isRecorded) {
-            Library library;
-            QString error;
-            Store().load(library, &error);
-            result.legacy = readResults(filename, library.fits);
-        }
-        return result;
-    }));
-}
-void WaterCalibrationPage::exportConcentrationResults(const QString& filename)
-{
-    if (!state_->exportHistory->isEnabled()) return;
-    const auto request = state_->historyRequest;
-    const auto results=state_->historicalResults;
-    const auto recorded=state_->historicalRecorded;
-    const auto calibrations=state_->historicalFits;auto *watcher=new QFutureWatcher<QString>(this);
-    connect(watcher,&QFutureWatcher<QString>::finished,this,[this,watcher,request]{if(request==state_->historyRequest)state_->status->setText(watcher->result().isEmpty()?QStringLiteral("历史快照已导出"):watcher->result());watcher->deleteLater();});
-    watcher->setFuture(QtConcurrent::run([filename,results,calibrations,recorded]{QString e;if(recorded.success)exportRecordedConcentrations(filename,recorded,&e);else exportResults(filename,results,&e,calibrations);return e;}));
 }
 }
