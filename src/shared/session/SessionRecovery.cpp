@@ -11,6 +11,21 @@ namespace VaporView::Session
 {
 namespace
 {
+QString ownerPath(const QString& marker)
+{
+    auto path = QFileInfo(marker + ".owner").absoluteFilePath();
+#ifdef Q_OS_WIN
+    // QLockFile removes its owner file with a native Windows path on unlock.
+    path = QDir::toNativeSeparators(path);
+    if (!path.startsWith(QStringLiteral("\\\\?\\"))) {
+        if (path.startsWith(QStringLiteral("\\\\")))
+            return QStringLiteral("\\\\?\\UNC\\") + path.mid(2);
+        return QStringLiteral("\\\\?\\") + path;
+    }
+#endif
+    return path;
+}
+
 QString writeObject(const QString& path, const QJsonObject& object)
 {
     QSaveFile output(path);
@@ -55,7 +70,7 @@ QString recoverOwned(const QString& marker, RecordingOrigin origin)
 QString SessionRecovery::recover(const QString& marker, RecordingOrigin origin)
 {
     if (!QFileInfo::exists(marker)) return {};
-    QLockFile owner(marker + ".owner");
+    QLockFile owner(ownerPath(marker));
     owner.setStaleLockTime(0);
     if (!owner.tryLock()) return owner.error() == QLockFile::LockFailedError ? QString() : marker;
     return recoverOwned(marker, origin);
@@ -65,7 +80,7 @@ QString SessionRecovery::begin(const QString& marker, RecordingOrigin origin, co
 {
     if (!QDir().mkpath(QFileInfo(marker).absolutePath()))
         return QStringLiteral("无法创建录制恢复目录：%1").arg(QFileInfo(marker).absolutePath());
-    auto owner = std::make_unique<QLockFile>(marker + ".owner");
+    auto owner = std::make_unique<QLockFile>(ownerPath(marker));
     owner->setStaleLockTime(0);
     if (!owner->tryLock()) return QStringLiteral("无法取得录制目录写入权：%1").arg(marker);
     auto error = recoverOwned(marker, origin);
