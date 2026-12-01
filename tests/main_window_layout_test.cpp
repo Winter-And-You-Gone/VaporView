@@ -9621,6 +9621,26 @@ int main(int argc, char **argv)
                 temperatureConfigCard->minimumWidth() == 0 &&
                 temperatureConfigCard->sizePolicy().horizontalPolicy() == QSizePolicy::Ignored,
             "temperature controller card width follows the available page width instead of the active page size hint");
+    const auto boundsInTopRow = [&](QWidget *widget) {
+        return QRect(widget->mapTo(temperatureChannelSelectorRow, QPoint()), widget->size());
+    };
+    const int wideWidth = std::max(1400, window.width());
+    for (int width : {wideWidth, window.minimumWidth(), wideWidth}) {
+        window.resize(width, window.height());
+        processEventsFor(100);
+        activateLayouts(&window);
+        const QRect nav = boundsInTopRow(temperatureChannelTopBar);
+        const QRect enable = boundsInTopRow(enableSwitch->parentWidget());
+        const QRect pid = boundsInTopRow(autoPidCombo->parentWidget());
+        const QRect mode = boundsInTopRow(temperatureControllerModeField);
+        for (const auto &field : {enable, pid, mode})
+            require(temperatureChannelSelectorRow->rect().contains(field) && !nav.intersects(field),
+                    "temperature fields fit inside the row and clear navigation at both window widths");
+        require(!enable.intersects(pid) && !mode.intersects(enable) && !mode.intersects(pid),
+                "temperature PID, output and mode fields remain individually accessible after resize");
+        require(width == wideWidth ? nav.center().y() == mode.center().y() : nav.bottom() < pid.top(),
+                "temperature navigation wraps in the narrow window and returns inline in the wide window");
+    }
     const QRect controllerModeFieldRect(
         temperatureControllerModeField->mapTo(temperatureChannelSelectorRow, QPoint(0, 0)),
         temperatureControllerModeField->size());
