@@ -750,13 +750,8 @@ WaterCalibrationPage::WaterCalibrationPage(QWidget *parent,const QString& root,s
     });replayRow->addStretch();f->addLayout(replayRow);
     auto *fileActions=new QHBoxLayout;
     button(QStringLiteral("复制 / 另存为"),"calibrationCopyFile",fileActions,[this]{state_->service->copyFile(state_->files->currentData().toString(),state_->filename->text());});
-    button(QStringLiteral("归档"),"calibrationArchiveFile",fileActions,[this]{state_->service->removeFile(state_->files->currentData().toString(),true);});
     button(QStringLiteral("删除"),"calibrationDeleteFile",fileActions,[this]{if(QMessageBox::question(this,QStringLiteral("删除定标文件"),QStringLiteral("确认删除当前文件？活动 Session 使用的文件不能删除。"))==QMessageBox::Yes)state_->service->removeFile(state_->files->currentData().toString(),false);});
-    button(QStringLiteral("导入旧库参数"),"calibrationLegacyImport",fileActions,[this]{
-        const auto path=QFileDialog::getOpenFileName(this,QStringLiteral("选择旧 library.json"),Store::defaultFilename(),QStringLiteral("浓度快照 (*.json)"));if(path.isEmpty())return;
-        bool ok=false;const auto a=QInputDialog::getText(this,QStringLiteral("旧版本导入"),QStringLiteral("816 nm 遥测 · 原始 Fit UUID（原库保持不变）"),QLineEdit::Normal,{},&ok);if(!ok)return;
-        const auto b=QInputDialog::getText(this,QStringLiteral("旧版本导入"),QStringLiteral("1368 nm 原位 · 原始 Fit UUID"),QLineEdit::Normal,{},&ok);if(ok)state_->service->importLegacy(path,a,b);
-    });fileActions->addStretch();f->addLayout(fileActions);
+    fileActions->addStretch();f->addLayout(fileActions);
     auto *history=new QHBoxLayout;
     button(QStringLiteral("查看历史浓度快照"),"calibrationHistory",history,[this]{const auto path=QFileDialog::getOpenFileName(this,QStringLiteral("历史浓度快照 / Session 浓度记录"),{},QStringLiteral("浓度记录 (*.json *.jsonl)"));if(!path.isEmpty())loadConcentrationResults(path);});
     s.exportHistory = button(QStringLiteral("导出已查看的历史浓度"),"calibrationExportHistory",history,[this]{const auto path=QFileDialog::getSaveFileName(this,QStringLiteral("导出自包含历史浓度"),{},QStringLiteral("浓度快照 (*.json)"));if(!path.isEmpty())exportConcentrationResults(path);});
