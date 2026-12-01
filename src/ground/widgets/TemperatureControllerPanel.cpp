@@ -2794,7 +2794,7 @@ QWidget *TemperatureControllerPanel::createCommonSettingsPage()
         editor->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
         auto *cell = new QWidget(page);
         cell->setObjectName(QStringLiteral("temperatureCommonFieldRow"));
-        cell->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
+        cell->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Preferred);
         cell->setFixedWidth(kTemperatureControllerSettingsInputWidth);
         auto *cellLayout = new QVBoxLayout(cell);
         cellLayout->setContentsMargins(0, 0, 0, 0);

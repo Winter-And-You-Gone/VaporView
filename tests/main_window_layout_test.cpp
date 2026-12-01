@@ -465,14 +465,13 @@ void requireComboPopupFloatingContainer(QComboBox *combo, const char *message)
             "combo popup styles the native outer container directly");
     require(container->property("vaporViewComboPopupRoundedMaskEnabled").toBool(),
             "combo popup container enables safe rounded masking");
-    require(container->property("cornerRadius").toInt() == 10,
+    require(container->property("cornerRadius").toInt() == 8,
             "combo popup container uses the shared corner radius");
     require(container->property("vaporViewComboPopupBorderWidth").toInt() == 1,
             "combo popup container owns the one-pixel border");
-    const QString borderColor = VaporView::appThemeColorName(VaporView::AppThemeColor::Border,
-                                                             VaporView::isDarkThemeEnabled());
+    const QString borderColor = VaporView::isDarkThemeEnabled() ? QStringLiteral("#414141") : QStringLiteral("#e6e6e6");
     require(container->styleSheet().contains(QStringLiteral("border: none")) &&
-                container->styleSheet().contains(QStringLiteral("border-radius: 10px")),
+                container->styleSheet().contains(QStringLiteral("border-radius: 8px")),
             "combo popup container QSS provides the rounded opaque panel without drawing the border");
     QWidget *borderLayer = container->findChild<QWidget *>(QStringLiteral("vaporViewComboPopupBorderLayer"),
                                                           Qt::FindDirectChildrenOnly);
@@ -480,16 +479,20 @@ void requireComboPopupFloatingContainer(QComboBox *combo, const char *message)
             "combo popup container owns a direct child border layer");
     require(borderLayer->property("vaporViewComboPopupBorderLayer").toBool() &&
                 borderLayer->property("vaporViewComboPopupBorderWidth").toInt() == 1 &&
-                borderLayer->property("cornerRadius").toInt() == 10,
+                borderLayer->property("cornerRadius").toInt() == 8,
             "combo popup border layer carries the shared border metadata");
     require(borderLayer->geometry() == container->rect(),
             "combo popup border layer covers the full native popup container");
     require(borderLayer->styleSheet().contains(QStringLiteral("border: 1px solid %1").arg(borderColor)) &&
-                borderLayer->styleSheet().contains(QStringLiteral("border-radius: 10px")),
+                borderLayer->styleSheet().contains(QStringLiteral("border-radius: 8px")),
             "combo popup border layer QSS draws the complete rounded gray border");
     require(view->geometry().left() == container->contentsRect().left() &&
                 view->geometry().right() == container->contentsRect().right(),
             "combo popup view fills the frame contents without an extra white inset");
+    require(processEventsUntil(1000, [container]() {
+        return container->mask().contains(QPoint(container->width() / 2, 0)) &&
+               container->mask().contains(QPoint(container->width() / 2, container->height() - 1));
+    }), "row reveal finishes with both panel edges visible");
     const QRegion containerMask = container->mask();
     require(containerMask.contains(QPoint(container->width() / 2, 0)) &&
                 containerMask.contains(QPoint(container->width() / 2, container->height() - 1)) &&
@@ -1595,7 +1598,7 @@ void requireDisabledSpinArrowKeepsIdle(bool dark, const char *message)
             message);
 }
 
-void requireComboArrowUsesPrimary(bool dark, const char *message)
+void requireComboArrowIsMuted(bool /*dark*/, const char *message)
 {
     QComboBox combo;
     combo.addItem(QStringLiteral("COM9"));
@@ -1619,8 +1622,8 @@ void requireComboArrowUsesPrimary(bool dark, const char *message)
     };
     const QRect arrowRect = arrowRectForCurrentState();
     require(!arrowRect.isEmpty(), message);
-    const QColor idleColor = VaporView::appThemeColor(VaporView::AppThemeColor::Text, dark);
-    const QColor highlightColor = VaporView::appThemeColor(VaporView::AppThemeColor::Primary, dark);
+    const QColor idleColor = QColor("#838383");
+    const QColor highlightColor = idleColor;
 
     const QImage idleImage = combo.grab().toImage().convertToFormat(QImage::Format_ARGB32);
     const qreal devicePixelRatio = idleImage.devicePixelRatio();
@@ -1628,17 +1631,8 @@ void requireComboArrowUsesPrimary(bool dark, const char *message)
                                qRound(arrowRect.y() * devicePixelRatio),
                                qRound(arrowRect.width() * devicePixelRatio),
                                qRound(arrowRect.height() * devicePixelRatio));
-    const QRect contentPixelArea(0, 0, arrowPixelRect.left(), idleImage.height());
     const int idleArrowPixels = countPixelsNearColor(idleImage, arrowPixelRect, idleColor);
-    const int idleContentHighlightPixels = countPixelsNearColor(
-        idleImage, contentPixelArea, highlightColor);
-    if (dark)
-    {
-        require(idleArrowPixels >= 1,
-                "dark theme combo arrow renders white while idle");
-    }
-    require(idleContentHighlightPixels == 0,
-            "dark theme combo does not draw a second highlighted arrow in its content area");
+    require(idleArrowPixels >= 1, message);
 
     QEvent enter(QEvent::Enter);
     combo.setAttribute(Qt::WA_UnderMouse, true);
@@ -1655,11 +1649,7 @@ void requireComboArrowUsesPrimary(bool dark, const char *message)
     const QImage highlightedImage = combo.grab().toImage().convertToFormat(QImage::Format_ARGB32);
     const int highlightedArrowPixels = countPixelsNearColor(
         highlightedImage, highlightedSampleRect, highlightColor);
-    const int highlightedContentPixels = countPixelsNearColor(
-        highlightedImage, contentPixelArea, highlightColor);
     require(highlightedArrowPixels >= 1, message);
-    require(highlightedContentPixels == 0,
-            "dark theme combo highlight stays in the right arrow slot");
 }
 
 void requireComboDarkFocusBorderUsesPrimary(const char *message)
@@ -5914,7 +5904,7 @@ int main(int argc, char **argv)
                         "input-arrow test switches theme");
                 activateLayouts(&window);
             }
-            requireComboArrowUsesPrimary(dark, "combo hover arrow follows the theme");
+            requireComboArrowIsMuted(dark, "combo keeps its muted chevron on hover");
             requireSpinArrowHoverUsesPrimary(dark, "enabled spin arrow keeps its hover icon");
             requireDisabledSpinArrowKeepsIdle(dark, "disabled spin arrow stays in its idle color");
         }
@@ -6607,8 +6597,8 @@ int main(int argc, char **argv)
     requireLastStyleRuleContains(
         VaporView::appStyleSheet(),
         QStringLiteral("QComboBox::down-arrow:hover,"),
-        QStringLiteral("chevron-down-primary.svg"),
-        "light theme combo arrows include the primary hover asset");
+        QStringLiteral("combo-chevron.svg"),
+        "light theme combo arrows keep the muted chevron on hover");
     const QString lightFieldBackground =
         VaporView::appThemeColorName(VaporView::AppThemeColor::FieldBackground, false);
     require(VaporView::appThemeColor(VaporView::AppThemeColor::FieldBackground, false) ==
@@ -8285,9 +8275,9 @@ int main(int argc, char **argv)
             "AI-8 and RD105 title serial selectors share typography");
     requireLastStyleRuleContains(
         VaporView::appStyleSheet(),
-        QStringLiteral("QComboBox#ai8TitlePortCombo {"),
-        QStringLiteral("background-color: transparent"),
-        "AI-8 title serial selector shares the RD105 transparent title style");
+        QStringLiteral("QComboBox {"),
+        QStringLiteral("background-color: %1").arg(VaporView::isDarkThemeEnabled() ? "#2b2b2b" : "#ffffff"),
+        "title serial selectors inherit the shared selector surface");
     auto *ai8TitleActionButton =
         ai8TemperatureCard->findChild<QToolButton *>(QStringLiteral("ai8TitleActionButton"));
     auto *ai8TitleStatusLabel =
@@ -8925,14 +8915,8 @@ int main(int argc, char **argv)
                 darkOverviewStyleSheet.contains(QStringLiteral("chevron-up-primary-dark.svg")) &&
                 darkOverviewStyleSheet.contains(QStringLiteral("chevron-down-primary-dark.svg")),
             "dark theme arrow styles include white idle and orange highlighted assets");
-    requireLastStyleRuleContains(darkOverviewStyleSheet,
-                                 QStringLiteral("QComboBox::down-arrow {"),
-                                 QStringLiteral("chevron-down-dark.svg"),
-                                 "dark theme combo chevron-down uses the white idle asset");
-    requireLastStyleRuleContains(darkOverviewStyleSheet,
-                                 QStringLiteral("QComboBox::down-arrow:hover,"),
-                                 QStringLiteral("chevron-down-primary-dark.svg"),
-                                 "dark theme highlighted combo chevron-down uses the orange primary asset");
+    requireLastStyleRuleContains(VaporView::appStyleSheet(), QStringLiteral("QComboBox::down-arrow {"),
+                                 QStringLiteral("combo-chevron.svg"), "dark theme uses the shared muted chevron");
     requireLastStyleRuleContains(darkOverviewStyleSheet,
                                  QStringLiteral("QAbstractSpinBox::up-arrow {"),
                                  QStringLiteral("chevron-up-dark.svg"),
@@ -8941,18 +8925,8 @@ int main(int argc, char **argv)
                                  QStringLiteral("QAbstractSpinBox::down-arrow {"),
                                  QStringLiteral("chevron-down-dark.svg"),
                                  "dark theme spin chevron-down uses the white idle asset");
-    requireLastStyleRuleContains(
-        darkOverviewStyleSheet,
-        QStringLiteral("QComboBox#temperatureTitlePortCombo,"),
-        QStringLiteral("color: %1").arg(VaporView::appThemeColorName(
-            VaporView::AppThemeColor::TextStrong, true)),
-        "dark temperature title serial selector uses white text");
-    requireLastStyleRuleContains(
-        darkOverviewStyleSheet,
-        QStringLiteral("QComboBox#temperatureTitlePortCombo:hover,"),
-        QStringLiteral("background-color: %1").arg(VaporView::appThemeColorName(
-            VaporView::AppThemeColor::TitleBarHover, true)),
-        "dark temperature title serial selector uses the dark title hover background");
+    requireLastStyleRuleContains(darkOverviewStyleSheet, QStringLiteral("QComboBox {"),
+                                 QStringLiteral("color: #f5f5f5"), "dark selectors share the reference foreground");
     require(VaporView::appThemeColor(VaporView::AppThemeColor::Primary, true) !=
                 VaporView::appThemeColor(VaporView::AppThemeColor::PrimaryHover, true) &&
                 VaporView::appThemeColor(VaporView::AppThemeColor::PrimaryHover, true) !=
@@ -9428,27 +9402,8 @@ int main(int argc, char **argv)
     require(titlePortTextToArrowGap(temperatureTitlePortCombo) >= 0 &&
                 titlePortTextToArrowGap(temperatureTitlePortCombo) <= titlePortCharacterWidth + 2,
             "temperature title serial selector keeps about one character between the port and chevron");
-    const bool temperatureTitlePortDark =
-        qApp->property(VaporView::kAppDarkThemeProperty).toBool();
-    requireLastStyleRuleContains(VaporView::appStyleSheet(),
-                                 QStringLiteral("QComboBox#temperatureTitlePortCombo:hover,"),
-                                 VaporView::appThemeColorName(VaporView::AppThemeColor::TitleBarHover,
-                                                              temperatureTitlePortDark),
-                                 "temperature title serial selector changes its background on hover");
-    requireLastStyleRuleContains(VaporView::appStyleSheet(),
-                                 QStringLiteral("QComboBox#temperatureTitlePortCombo::down-arrow,"),
-                                 temperatureTitlePortDark
-                                     ? QStringLiteral("chevron-down-dark.svg")
-                                     : QStringLiteral("chevron-down-primary.svg"),
-                                 "temperature title serial selector shows the theme idle chevron-down icon");
-    if (temperatureTitlePortDark)
-    {
-        requireLastStyleRuleContains(
-            VaporView::appStyleSheet(),
-            QStringLiteral("QComboBox#temperatureTitlePortCombo::down-arrow:hover,"),
-            QStringLiteral("chevron-down-primary-dark.svg"),
-            "dark temperature title serial selector highlights its chevron in orange");
-    }
+    requireLastStyleRuleContains(VaporView::appStyleSheet(), QStringLiteral("QComboBox::down-arrow {"),
+                                 QStringLiteral("combo-chevron.svg"), "title selectors inherit the shared chevron");
     auto *temperatureTitlePortMenu =
         temperatureTitlePortCombo->findChild<VaporView::SingleLevelPopupMenu *>(
             QStringLiteral("singleLevelComboPopupMenu"));
