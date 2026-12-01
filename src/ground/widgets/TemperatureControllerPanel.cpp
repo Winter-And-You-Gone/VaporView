@@ -1815,7 +1815,7 @@ void TemperatureControllerPanel::setupUi()
     configCard->setFrameShape(QFrame::NoFrame);
     configCard->setAttribute(Qt::WA_StyledBackground, true);
     configCard->setMinimumWidth(0);
-    configCard->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
+    configCard->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Expanding);
     auto *configCardLayout = new QVBoxLayout(configCard);
     configCardLayout->setContentsMargins(12, 12, 12, kTemperatureControllerCompactColumnGap);
     configCardLayout->setSpacing(kTemperatureControllerCompactColumnGap);
@@ -1914,7 +1914,7 @@ void TemperatureControllerPanel::setupUi()
 
     auto *contentRow = new QWidget(configCard);
     contentRow->setObjectName(QStringLiteral("temperatureControllerContentRow"));
-    contentRow->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+    contentRow->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
     contentRow->setMinimumHeight(kTemperatureControllerConfigPlotHeight);
     auto *contentRowLayout = new QHBoxLayout(contentRow);
     contentRowLayout->setContentsMargins(0, 0, 0, 0);
@@ -1955,8 +1955,8 @@ void TemperatureControllerPanel::setupUi()
 
     temperature_plot_container_ = new QWidget(contentRow);
     temperature_plot_container_->setObjectName(QStringLiteral("temperatureConfigPlotContainer"));
-    temperature_plot_container_->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
-    temperature_plot_container_->setFixedHeight(kTemperatureControllerConfigPlotHeight);
+    temperature_plot_container_->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
+    temperature_plot_container_->setMinimumHeight(kTemperatureControllerConfigPlotHeight);
     auto *temperaturePlotLayout = new QGridLayout(temperature_plot_container_);
     temperaturePlotLayout->setContentsMargins(0, 0, 0, 0);
     temperaturePlotLayout->setSpacing(0);
@@ -1981,9 +1981,9 @@ void TemperatureControllerPanel::setupUi()
     remote_plot_label_ = new QLabel(temperature_plot_container_);
     temperaturePlotLayout->addWidget(in_situ_plot_label_, 0, 0, Qt::AlignCenter);
     temperaturePlotLayout->addWidget(remote_plot_label_, 0, 1, Qt::AlignCenter);
-    contentRowLayout->addWidget(temperature_plot_container_, 1, Qt::AlignTop);
+    contentRowLayout->addWidget(temperature_plot_container_, 1);
 
-    configCardLayout->addWidget(contentRow, 0);
+    configCardLayout->addWidget(contentRow, 1);
     sub_page_bar_stack_ = new QStackedWidget(leftConfigColumn);
     sub_page_bar_stack_->setObjectName(QStringLiteral("temperatureSubPageBarStack"));
     sub_page_bar_stack_->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
@@ -1994,7 +1994,7 @@ void TemperatureControllerPanel::setupUi()
 
     updateChannelStackMinimumHeight();
     selectChannel(0);
-    layout->addWidget(configCard, 0);
+    layout->addWidget(configCard, 1);
 
     status_label_ = new QLabel(this);
     status_label_->setObjectName(QStringLiteral("fieldLabel"));

@@ -1,3 +1,4 @@
+#include "SessionAllanPage.h"
 #include "shared/session/FpgaSessionArchive.h"
 #include "SessionViewerWindow.h"
 #include "shared/diagnostics/UiStallTracer.h"
@@ -567,7 +568,7 @@ void SessionViewerWindow::setupNavigation(QWidget *dataPage)
     navLayout->setSpacing(6);
     navigation_buttons_ = new QButtonGroup(this);
     navigation_buttons_->setExclusive(true);
-    for (int i = 0; i < 4; ++i)
+    for (int i = 0; i <= static_cast<int>(Page::Allan); ++i)
     {
         auto *button = new QPushButton(sidebar_);
         button->setObjectName(QStringLiteral("appSidebarButton"));
@@ -608,6 +609,8 @@ void SessionViewerWindow::setupNavigation(QWidget *dataPage)
         pageLayout->addWidget(empty_pages_[i]);
         page_stack_->addWidget(tool_pages_[i]);
     }
+    allan_page_ = new VaporView::Ground::SessionUi::SessionAllanPage(page_stack_);
+    page_stack_->addWidget(allan_page_);
     navigation_splitter_->setCollapsible(0, true);
     navigation_splitter_->setCollapsible(1, false);
     navigation_splitter_->setStretchFactor(0, 0);
@@ -792,12 +795,12 @@ void SessionViewerWindow::updateNavigation(int sidebarWidth)
     if (!page_stack_)
         return;
     const QStringList labels = is_english_
-        ? QStringList{QStringLiteral("Data View"), QStringLiteral("Trajectory"), QStringLiteral("PPK Processing"), QStringLiteral("Raw Data Parser")}
-        : QStringList{QStringLiteral("数据查看"), QStringLiteral("轨迹查看"), QStringLiteral("PPK 后处理"), QStringLiteral("原始数据解析")};
-    const QStringList icons = {QStringLiteral("audio-waveform"), QStringLiteral("route"), QStringLiteral("satellite"), QStringLiteral("scroll-text")};
+        ? QStringList{QStringLiteral("Data View"), QStringLiteral("Trajectory"), QStringLiteral("PPK Processing"), QStringLiteral("Raw Data Parser"), QStringLiteral("Allan Deviation")}
+        : QStringList{QStringLiteral("数据查看"), QStringLiteral("轨迹查看"), QStringLiteral("PPK 后处理"), QStringLiteral("原始数据解析"), QStringLiteral("艾伦偏差")};
+    const QStringList icons = {QStringLiteral("audio-waveform"), QStringLiteral("route"), QStringLiteral("satellite"), QStringLiteral("scroll-text"), QStringLiteral("chart-line")};
     auto *navLayout = qobject_cast<QVBoxLayout *>(sidebar_->layout());
     const bool compact = (sidebarWidth >= 0 ? sidebarWidth : navigation_splitter_->sizes().value(0)) < 120;
-    for (int i = 0; i < 4; ++i)
+    for (int i = 0; i <= static_cast<int>(Page::Allan); ++i)
     {
         auto *button = navigation_buttons_->button(i);
         if (navLayout)
@@ -937,6 +940,7 @@ void SessionViewerWindow::updateTexts()
 {
     updateNavigation();
     updatePageAvailability();
+    allan_page_->setEnglish(is_english_);
     overview_page_->setEnglish(is_english_);
     if (ppk_panel_)
         ppk_panel_->setEnglish(is_english_);
@@ -1371,6 +1375,7 @@ bool SessionViewerWindow::ppkBusy() const
 
 void SessionViewerWindow::syncPpkSession(bool available)
 {
+    allan_page_->setSession(available ? session_directory_ : QString());
     ppk_session_available_ = available;
     if (!available)
         navigation_refresh_pending_ = false;

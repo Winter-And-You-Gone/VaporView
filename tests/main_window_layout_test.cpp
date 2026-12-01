@@ -9564,9 +9564,23 @@ int main(int argc, char **argv)
                 temperatureControllerModeField != nullptr &&
                 temperatureConfigPlot != nullptr,
             "temperature controller page exposes a top channel selector and a trend plot with inline mode controls");
-    require(temperatureConfigPlot->sizePolicy().verticalPolicy() == QSizePolicy::Fixed &&
-                temperatureControllerContentRow->sizePolicy().verticalPolicy() == QSizePolicy::Fixed,
-            "temperature controller config plot and content row do not expand vertically with the page");
+    const QSize priorTemperatureWindowSize = window.size();
+    auto *temperatureScroll = temperaturePanel->parentWidget();
+    while (temperatureScroll && !qobject_cast<QScrollArea *>(temperatureScroll)) temperatureScroll = temperatureScroll->parentWidget();
+    auto *scroll = qobject_cast<QScrollArea *>(temperatureScroll);
+    require(scroll && scroll->widget(), "temperature configuration is in the page scroll area");
+    const int overflow = scroll->verticalScrollBar()->maximum();
+    const int initialPlotHeight = temperatureConfigPlot->height();
+    window.resize(window.width(), window.height() + overflow + 120);
+    activateLayouts(&window);
+    require(temperatureConfigPlot->height() >= initialPlotHeight + 100, "temperature plot takes extra window height after the cards fit");
+    window.resize(priorTemperatureWindowSize);
+    processEventsFor(100);
+    activateLayouts(&window);
+    require(std::abs(temperatureConfigPlot->height() - initialPlotHeight) <= 1, "temperature plot shrinks with the window");
+    require(temperatureConfigPlot->sizePolicy().verticalPolicy() == QSizePolicy::Expanding &&
+                temperatureControllerContentRow->sizePolicy().verticalPolicy() == QSizePolicy::Expanding,
+            "temperature controller config plot and content row expand vertically with the page");
     require(temperaturePanel->findChild<QWidget *>(QStringLiteral("temperatureConfigTabs")) == nullptr,
             "temperature controller no longer uses the native tab widget that drew the gray base bar");
     require(temperatureChannelTopRow->parentWidget() == temperatureConfigCard &&
@@ -10003,8 +10017,8 @@ int main(int argc, char **argv)
                 std::abs(controlsCardRectInContent.top() - plotRectInContent.top()) <= 2 &&
                 plotRectInContent.right() <= temperatureControllerContentRow->rect().right() &&
                 controlsCardRectInContent.height() < plotRectInContent.height() &&
-                plotRectInContent.height() == 268 &&
-                temperatureControllerLeftConfigColumn->height() == plotRectInContent.height() &&
+                plotRectInContent.height() >= 268 &&
+                temperatureControllerLeftConfigColumn->height() <= plotRectInContent.height() &&
                 temperatureControllerContentRow->height() == plotRectInContent.height() &&
                 controlsCardBorderHeight >= 0 &&
                 controlsCardBorderHeight <= 2,
@@ -10036,8 +10050,8 @@ int main(int argc, char **argv)
     require(std::abs(controlsCardRectAfterChannelSwitch.top() - plotRectAfterChannelSwitch.top()) <= 2 &&
                 plotRectAfterChannelSwitch.right() <= temperatureControllerContentRow->rect().right() &&
                 controlsCardRectAfterChannelSwitch.height() < plotRectAfterChannelSwitch.height() &&
-                plotRectAfterChannelSwitch.height() == 268 &&
-                temperatureControllerLeftConfigColumn->height() == plotRectAfterChannelSwitch.height(),
+                plotRectAfterChannelSwitch.height() >= 268 &&
+                temperatureControllerLeftConfigColumn->height() <= plotRectAfterChannelSwitch.height(),
             "temperature trend plot follows the compact side-by-side layout with the selector below the control card");
     require(plotRectAfterChannelSwitch.width() > 0 &&
                 plotRectAfterChannelSwitch.right() >= temperatureControllerContentRow->rect().right() - 1,
@@ -10262,8 +10276,6 @@ int main(int argc, char **argv)
     const QRect subTopBarRectInCard(
         temperatureChannelSubTopBar->mapTo(temperatureConfigCard, QPoint(0, 0)),
         temperatureChannelSubTopBar->size());
-    const int lowerSelectorToConfigCardBottom =
-        temperatureConfigCard->height() - 1 - subTopBarRectInCard.bottom();
     QWidget *initialChannelSubPageRow = temperatureChannelSubTopBar->parentWidget();
     require(initialChannelSubPageRow != nullptr &&
                 temperatureSubPageBarStack->isAncestorOf(temperatureChannelSubTopBar) &&
@@ -10273,9 +10285,9 @@ int main(int argc, char **argv)
                 subTopBarRectInCard.top() - controlsCardRectInCard.bottom() - 1 ==
                     temperatureControllerLeftConfigColumnLayout->spacing() &&
                 std::abs(subTopBarRectInCard.left() - contentRowRectInCard.left()) <= 2 &&
-                subTopBarRectInCard.bottom() == contentRowRectInCard.bottom() &&
-                std::abs(lowerSelectorToConfigCardBottom -
-                         temperatureConfigCardLayout->contentsMargins().bottom()) <= 1 &&
+                subTopBarRectInCard.bottom() <= contentRowRectInCard.bottom() &&
+                subTopBarRectInCard.bottom() == temperatureControllerLeftConfigColumn->mapTo(
+                    temperatureConfigCard, temperatureControllerLeftConfigColumn->rect().bottomLeft()).y() &&
                 temperatureChannelStack->height() >= temperatureChannelStack->currentWidget()->sizeHint().height() &&
                 temperatureChannelConfigSubStack->height() >=
                     temperatureChannelConfigSubStack->currentWidget()->sizeHint().height() &&
