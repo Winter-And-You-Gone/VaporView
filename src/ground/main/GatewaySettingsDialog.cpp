@@ -1,4 +1,5 @@
 #include "ground/main/GatewaySettingsDialog.h"
+#include "ground/widgets/CustomTitleBar.h"
 #include "ground/main/GroundMainWindowSupport.h"
 #include "shared/config/ApplicationConfig.h"
 #include "shared/config/SettingsWriteBarrier.h"
@@ -298,6 +299,7 @@ GatewaySettingsDialog::GatewaySettingsDialog(const GatewaySettings& value,
     connect(buttons, &QDialogButtonBox::accepted, this, &GatewaySettingsDialog::acceptSettings);
     connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
     layout->addWidget(buttons);
+    installCustomTitleBar(this, false);
 }
 
 GatewaySettings GatewaySettingsDialog::settings() const

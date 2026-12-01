@@ -10,4 +10,4 @@ add_library(vaporview_water_calibration_ui STATIC WaterCalibrationPage.cpp Water
     CalibrationReviewPlot.cpp CalibrationReviewPlot.h)
 target_include_directories(vaporview_water_calibration_ui PUBLIC ${CMAKE_SOURCE_DIR}/src ${CMAKE_SOURCE_DIR}/include)
 target_link_libraries(vaporview_water_calibration_ui PUBLIC vaporview_water_calibration_core Qt6::Widgets
-    PRIVATE vaporview_app_theme vaporview_logging Qt6::Concurrent)
+    PRIVATE vaporview_ground_ui_support vaporview_app_theme vaporview_logging Qt6::Concurrent)

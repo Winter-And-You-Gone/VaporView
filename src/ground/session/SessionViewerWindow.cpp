@@ -490,6 +490,7 @@ void SessionViewerWindow::setupUi()
                 exporter->setFuture(QtConcurrent::run([filename,result]{QString error;exportRecordedConcentrations(filename,result,&error);return error;}));
             });
         });
+        VaporView::installCustomTitleBar(dialog);
         dialog->show();
         watcher->setFuture(QtConcurrent::run([session] {
             return readRecordedConcentrations(QDir(session).filePath("calibration_snapshot.json"), 200);

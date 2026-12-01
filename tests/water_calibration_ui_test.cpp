@@ -241,6 +241,27 @@ int main(int argc,char **argv)
         const auto* drafts = control<QComboBox>(review,"calibrationDrafts");
         const auto timestamp = QDateTime::fromString(first.project.createdUtc, Qt::ISODateWithMs).toLocalTime().toString("yyyy-MM-dd HH:mm:ss.zzz");
         check(drafts->itemText(drafts->findData(legacy)).contains(timestamp), "old UUID file displays original project creation time");
+        auto *combine = control<QPushButton>(review,"calibrationCombineDrafts");
+        const auto originalPalette = app.palette();
+        for (bool dark : {true, false}) {
+            app.setPalette(VaporView::appThemePalette(dark));
+            review.setTheme(dark, 100);
+            QTimer::singleShot(0, [&]{
+                auto* dialog = QApplication::activeModalWidget();
+                check(dialog && dialog->windowFlags().testFlag(Qt::FramelessWindowHint), "joint draft uses custom window frame");
+                check(control<QLabel>(*dialog, "customTitleLabel")->text() == dialog->windowTitle(), "joint draft title is visible");
+                auto* list = control<QListWidget>(*dialog, "calibrationSourceDrafts");
+                const auto body = control<QWidget>(*dialog, "customTitleBarContent")->grab().toImage();
+                const auto rows = list->viewport()->grab().toImage();
+                check(body.pixelColor(2, body.height()/2) == VaporView::appThemeColor(VaporView::AppThemeColor::Surface, dark),
+                      "joint draft body renders with the theme surface");
+                check((rows.pixelColor(rows.width()/2, rows.height()-3).lightness() < 128) == dark,
+                      "joint draft list follows the active theme");
+                control<QToolButton>(*dialog, "windowCloseButton")->click();
+            });
+            combine->click();
+        }
+        app.setPalette(originalPalette);
         QTimer::singleShot(0, [&]{
             auto* dialog = QApplication::activeModalWidget(); check(dialog, "cross-draft chooser opens");
             auto* list = control<QListWidget>(*dialog, "calibrationSourceDrafts");
@@ -248,7 +269,6 @@ int main(int argc,char **argv)
             for (int i=0; i<list->count(); ++i) list->item(i)->setCheckState(Qt::Checked);
             dialog->findChild<QDialogButtonBox*>()->button(QDialogButtonBox::Ok)->click();
         });
-        auto *combine = control<QPushButton>(review,"calibrationCombineDrafts");
         auto *recover = control<QPushButton>(review,"calibrationRecoverDraft");
         auto *busy = control<QProgressBar>(review,"calibrationDraftProgress");
         auto *feedback = control<QLabel>(review,"calibrationDraftFeedback");
