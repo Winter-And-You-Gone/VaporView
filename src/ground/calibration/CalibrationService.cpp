@@ -640,12 +640,13 @@ bool CalibrationService::persist(bool acquisitionProgress)
     const auto snapshot=state_.project;QString error;bool saved=false;quint64 savedBudget=0;
     const auto saveStarted = monotonicNs();
     lastSaveAttempt_=clock_();
+    dirty_=false; // Preserve a settings update received during the unlocked write.
     {mutex_.unlock();const auto restore=qScopeGuard([this]{mutex_.lock();});saved=acquisitionProgress
         ? store_.saveAcquisitionProgress(snapshot,&error) : store_.saveDraft(snapshot,&error);
         if(saved)savedBudget=store_.draftStorageBytes();}
     maximumSaveNs_ = std::max(maximumSaveNs_, monotonicNs() - saveStarted);
-    if(!saved) {++saveFailureCount_;pause(error);return false;}
-    draftBudgetBytes_=savedBudget;++saveCount_;dirty_=false;lastSave_=clock_();return true;
+    if(!saved) {dirty_=true;++saveFailureCount_;pause(error);return false;}
+    draftBudgetBytes_=savedBudget;++saveCount_;lastSave_=clock_();return true;
 }
 void CalibrationService::exclude(const QString& stage,int w,const QSet<QString>& ids,bool excluded,const QString& reason)
 {submit([this,stage,w,ids,excluded,reason]{if(!editable())return;QString e;if(!state_.project.exclude(stage,w,ids,excluded,reason,&e)){message(e,true);return;}dirty_=true;if(persist())message(QStringLiteral("审核记录已保存，统计已更新；请重新拟合"));});}

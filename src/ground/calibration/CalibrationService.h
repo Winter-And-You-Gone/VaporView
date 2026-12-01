@@ -122,6 +122,7 @@ private:
     bool beginEvidence(int stage, const QString& gas);
     void endEvidence(const QString& event, const QString& reason = {});
     bool evidenceEvent(QJsonObject event);
+    void recordAcquisitionSettings(const QJsonObject& acquisition);
     void waveControl(bool enabled);
     QString runId_;
     int evidenceStage_ = -1;

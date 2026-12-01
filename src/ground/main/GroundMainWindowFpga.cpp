@@ -1027,7 +1027,13 @@ void MainWindow::setupFpgaControlPage()
         } else if (state_->fpga_ready_)
             QMetaObject::invokeMethod(controller,[controller,heartbeat]{controller->executeOperation(heartbeat);},Qt::QueuedConnection);
     });
-    connect(page, &FpgaControlPage::configurationChanged, this, [this, controller](const FpgaControlConfig &config) {
+    const auto noteLocalSettings = [this] {
+        QJsonObject registers;
+        for (auto it = state_->fpga_registers_.cbegin(); it != state_->fpga_registers_.cend(); ++it)
+            registers.insert(QString::number(it.key()), qint64(it.value()));
+        state_->calibration_service_->noteConfiguration(false, {{"registers", registers}, {"configuration", state_->fpga_config_.toJson()}});
+    };
+    connect(page, &FpgaControlPage::configurationChanged, this, [this, controller, noteLocalSettings](const FpgaControlConfig &config) {
         if (isUiTestMode()) { state_->fpga_sim_pressure_source_ = config.pressureSource; syncFpgaDeviceConfigUi(); return; }
         if (isRemoteSkyMode())
         {
@@ -1045,6 +1051,7 @@ void MainWindow::setupFpgaControlPage()
         }
         const bool pressureChanged = state_->fpga_config_.pressureSource != config.pressureSource;
         state_->fpga_config_ = config;
+        if (state_->fpga_ready_) noteLocalSettings();
         QSettings settings = VaporView::applicationConfigSettings();
         if (!state_->virtual_fpga_port_)
             VaporView::setPersistentSetting(settings, QStringLiteral("Fpga/desiredConfiguration"), QJsonDocument(config.toJson()).toJson(QJsonDocument::Compact));
@@ -1103,6 +1110,7 @@ void MainWindow::setupFpgaControlPage()
         if (!isRemoteSkyMode()) state_->fpga_page_->setTransportConnected(connected);
         if (!connected)
         {
+            state_->calibration_service_->noteConfiguration(false, {});
             state_->fpga_ready_ = false;
             invalidateFpgaMeasurements();
             if (wasConnected && !anyCollectorRunning() && !(state_->tcp_wave_panel_ && state_->tcp_wave_panel_->isConnected())) stopRecording(true);
@@ -1133,11 +1141,9 @@ void MainWindow::setupFpgaControlPage()
     }, Qt::QueuedConnection);
     connect(controller,&Controller::managementUpdated,this,[this,page](const QJsonObject& state){if(!isRemoteSkyMode())page->setManagementState(state);});
     connect(controller,&Controller::capabilitiesUpdated,this,[this,page](quint32 bits){state_->fpga_extensions_=bits;if(!isRemoteSkyMode()&&!isUiTestMode())page->setExtensions(bits);});
-    connect(controller, &Controller::hardwareValuesChanged, this, [this, page](const QMap<quint32, quint32>& values) {
+    connect(controller, &Controller::hardwareValuesChanged, this, [this, page, noteLocalSettings](const QMap<quint32, quint32>& values) {
         state_->fpga_registers_=values;
-        QJsonObject registers;
-        for(auto it=values.cbegin();it!=values.cend();++it)registers[QString::number(it.key())]=qint64(it.value());
-        state_->calibration_service_->noteConfiguration(false,{{"registers",registers},{"configuration",state_->fpga_config_.toJson()}});
+        if (!values.isEmpty()) noteLocalSettings();
         if (!isRemoteSkyMode()) {page->setHardwareValues(values);updateHomeDeviceStatusCapsules();syncFpgaDeviceConfigUi();}
     }, Qt::QueuedConnection);
     connect(controller,&Controller::sensorConfigurationApplied,this,[this,page](quint16 source,const QMap<quint32,quint32>& values) {
@@ -1411,7 +1417,8 @@ void MainWindow::sendRemoteFpgaControl(const QJsonObject& request)
 
 void MainWindow::receiveRemoteFpgaStatus(const QJsonObject& status)
 {
-    state_->calibration_service_->noteConfiguration(true,{{"registers",status["registers"]},{"configuration",status["configuration"]}});
+    state_->calibration_service_->noteConfiguration(true, status.value("ready").toBool()
+        ? QJsonObject{{"registers", status["registers"]}, {"configuration", status["configuration"]}} : QJsonObject{});
     if (isRemoteSkyMode()) {
         state_->calibration_peak_bus_->setDevice(status.value("ready").toBool(), "remote_fpga");
         if (status["simulation"].toBool() || status["locator"] == "simulation://fpga" ||

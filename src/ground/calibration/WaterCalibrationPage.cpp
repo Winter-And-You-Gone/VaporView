@@ -23,6 +23,7 @@
 #include <QHeaderView>
 #include <QInputDialog>
 #include <QJsonArray>
+#include <QJsonDocument>
 #include <QLabel>
 #include <QLineEdit>
 #include <QListWidget>
@@ -182,6 +183,24 @@ QString documentSummary(const QJsonObject& document)
                      .arg(std::abs(b),0,'g',8).arg(fit["r_min"].toDouble(),0,'g',8).arg(fit["r_max"].toDouble(),0,'g',8)
                      .arg(fit["r_squared"].isDouble() ? QString::number(fit["r_squared"].toDouble(),'g',6) : QStringLiteral("—"))
                      .arg(fit["rmse"].toDouble(),0,'g',6);
+    }
+    const auto jsonText = [](const QJsonObject& values) {
+        return values.isEmpty() ? QStringLiteral("未收到") : QString::fromUtf8(QJsonDocument(values).toJson(QJsonDocument::Compact));
+    };
+    for (const QJsonValue stage : project["stages"].toArray()) {
+        for (const QJsonValue snapshot : stage["acquisition_settings"].toArray()) {
+            const auto settings = snapshot["settings"].toObject();
+            auto desired = settings["desired"].toObject();
+            const auto channels = desired.take("channels").toArray();
+            QStringList rows{QStringLiteral("阶段 %1 %2 · 采集 %3 · %4 (UTC)")
+                .arg(stage["concentration"].toDouble()).arg(project["stage_unit"].toString(project["unit"].toString()), snapshot["run"].toString(), snapshot["utc"].toString()),
+                QStringLiteral("公共设置  %1").arg(jsonText(desired))};
+            for (int i = 0; i < channels.size(); ++i)
+                for (const auto group : {"ADC", "DLIA", "DAC", "WMS"})
+                    rows << QStringLiteral("CH%1 %2 设置  %3").arg(i).arg(group, jsonText(channels[i].toObject().value(group).toObject()));
+            rows << QStringLiteral("寄存器回读  %1").arg(jsonText(settings["register_readback"].toObject()));
+            lines << rows.join('\n');
+        }
     }
     return lines.join(QStringLiteral("\n\n"));
 }
