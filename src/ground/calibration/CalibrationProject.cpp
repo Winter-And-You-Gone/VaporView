@@ -145,6 +145,7 @@ QJsonObject ConcentrationStage::toJson() const
         {"configured_ms",QString::number(configuredMs)},{"effective_ms",QString::number(effectiveMs)},
         {"wall_ms",QString::number(wallMs)},{"started_utc",startedUtc},{"completed_utc",completedUtc},
         {"channels",channels},{"statistics",stats},{"exclusions",ops}};
+    if(!sourceDraft.isEmpty())j["source_draft"]=sourceDraft;
     if(!acquisitionSettings.isEmpty())j["acquisition_settings"]=acquisitionSettings;
     if(!adcFiles.isEmpty())j["adc_files"]=adcFiles;
     if(!evidenceRuns.isEmpty())j["evidence_runs"]=evidenceRuns;
@@ -337,6 +338,7 @@ CalibrationProject CalibrationProject::fromJson(QJsonObject j,QString *error,con
     while(!stages.isEmpty()) {
         const auto o=stages.takeAt(0).toObject(); ConcentrationStage s;
         s.id=o["id"].toString();s.note=o["note"].toString();s.status=o["status"].toString();
+        s.sourceDraft=o["source_draft"].toString();
         s.evidenceRuns=o["evidence_runs"].toArray();
         s.acquisitionSettings=o["acquisition_settings"].toArray();
         s.adcFiles=o["adc_files"].toArray();

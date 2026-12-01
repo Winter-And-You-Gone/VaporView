@@ -9,6 +9,9 @@
 #include <QCheckBox>
 #include <QComboBox>
 #include <QDoubleSpinBox>
+#include <QDialogButtonBox>
+#include <QDateTime>
+#include <QTimer>
 #include <QFrame>
 #include <QHeaderView>
 #include <QProgressBar>
@@ -221,6 +224,45 @@ int main(int argc,char **argv)
               "reopening recomputes the chosen group and preserves the unused stage");
         auto *stages=control<QTableWidget>(review,"calibrationStages");
         check(stages->item(0,7)->text()=="2" && stages->item(0,8)->text()=="0.00%", "stage rows show full-stage mean and RSD");
+    }
+    {
+        Rig rig;
+        rig.task(); rig.stage(100,2,4);
+        const auto first = rig.service->view();
+        const auto legacy = QDir(QFileInfo(first.drafts.first()).absolutePath()).filePath("task_" + first.project.id + ".vcaldraft");
+        check(QFile::rename(first.drafts.first(), legacy), "legacy UUID-named draft fixture");
+        // Carry its increment files alongside the checkpoint as in an existing installation.
+        if (QFileInfo::exists(first.drafts.first() + ".parts"))
+            check(QDir().rename(first.drafts.first() + ".parts", legacy + ".parts"), "move fixture progress");
+        rig.task(); rig.stage(200,4,8); rig.service->addStage(300,1000); rig.service->synchronize();
+        const auto bytes = read(legacy);
+        WaterCalibrationPage review(nullptr,rig.root.path(),rig.service); review.show();
+        control<QTabWidget>(review,"calibrationWorkspaces")->setCurrentIndex(1); QApplication::processEvents();
+        const auto* drafts = control<QComboBox>(review,"calibrationDrafts");
+        const auto timestamp = QDateTime::fromString(first.project.createdUtc, Qt::ISODateWithMs).toLocalTime().toString("yyyy-MM-dd HH:mm:ss.zzz");
+        check(drafts->itemText(drafts->findData(legacy)).contains(timestamp), "old UUID file displays original project creation time");
+        QTimer::singleShot(0, [&]{
+            auto* dialog = QApplication::activeModalWidget(); check(dialog, "cross-draft chooser opens");
+            auto* list = control<QListWidget>(*dialog, "calibrationSourceDrafts");
+            check(list->count() == 2, "two input drafts available");
+            for (int i=0; i<list->count(); ++i) list->item(i)->setCheckState(Qt::Checked);
+            dialog->findChild<QDialogButtonBox*>()->button(QDialogButtonBox::Ok)->click();
+        });
+        control<QPushButton>(review,"calibrationCombineDrafts")->click(); rig.service->synchronize(); QApplication::processEvents();
+        const auto merged = rig.service->view();
+        check(!merged.error && merged.drafts.size()==3 && merged.project.stages.size()==2 && read(legacy)==bytes,
+              "joint draft copies completed stages with source files intact");
+        auto *choices = control<QListWidget>(review,"calibrationFitStages");
+        check(choices->count()==2 && choices->item(0)->text().contains(".vcaldraft"), "joint stages show source draft");
+        control<QPushButton>(review,"calibrationFit")->click(); rig.service->synchronize();
+        rig.service->generateFile("joint"); rig.service->synchronize(); QString error;
+        const auto outputs=rig.service->view().files; check(outputs.size()==1,"joint fit generates one calibration file");
+        const auto saved=CalibrationFileStore(rig.root.path()).read(outputs.first(),false,&error);
+        check(saved.valid && saved.project.fits[816].parameters.a==50 && saved.project.stages.first().sourceDraft!=saved.project.stages.last().sourceDraft,
+              "joint fit coefficients and provenance survive full file validation");
+        rig.service->combineDrafts(merged.drafts); rig.service->synchronize();
+        check(rig.service->view().error && rig.service->view().project.id==merged.project.id && rig.service->view().drafts.size()==3,
+              "overlapping sources cannot count an acquisition twice");
     }
     Rig r;WaterCalibrationPage page(nullptr,r.root.path(),r.service);page.resize(1280,1000);page.show();
     {

@@ -96,6 +96,24 @@ QStringList CalibrationFileStore::drafts() const
 {
     QStringList out;for(const auto& f:QDir(draftsDirectory()).entryList({"*.vcaldraft"},QDir::Files,QDir::Time))out.append(QDir(draftsDirectory()).filePath(f));return out;
 }
+QString CalibrationFileStore::draftCreatedUtc(const QString& filename)
+{
+    QFile file(filename);
+    if (!file.open(QIODevice::ReadOnly)) return {};
+    // Qt writes sorted keys in compact JSON. The project creation time precedes fits and samples.
+    // Parse the header as JSON to distinguish it from the envelope's checkpoint timestamp.
+    auto bytes = file.read(4096);
+    const auto project = bytes.indexOf("\"project\":{");
+    const auto fits = project < 0 ? -1 : bytes.indexOf(",\"fits\":", project);
+    const auto timestamp = [](const QByteArray& json) {
+        return QJsonDocument::fromJson(json).object().value("project")["created_utc"].toString();
+    };
+    if (fits >= 0) {
+        const auto utc = timestamp(bytes.first(fits) + "}}");
+        if (!utc.isEmpty()) return utc;
+    }
+    return timestamp(bytes + file.readAll()); // Also accept reordered or formatted legacy files.
+}
 bool CalibrationFileStore::write(const QString& path,const QJsonObject& j,bool replace,QString *error,bool acquisition) const
 {
     if(!QDir().mkpath(QFileInfo(path).absolutePath())) { *error=ioError(path,QStringLiteral("目录创建失败"));return false; }
