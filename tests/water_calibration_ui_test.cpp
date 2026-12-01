@@ -196,13 +196,21 @@ int main(int argc,char **argv)
             auto *ok = dialog->findChild<QDialogButtonBox*>()->button(QDialogButtonBox::Ok);
             check(!ok->isEnabled(), "manual formula requires explicit input and wavelength");
             dialog->findChild<QComboBox*>()->setCurrentIndex(1);
-            control<QLineEdit>(*dialog, "manualCalibrationFormula")->setText(QStringLiteral("CL = (6895R − 1364) ppm·m"));
+            control<QLineEdit>(*dialog, "manualCalibrationSlope")->setText("6895");
+            check(!ok->isEnabled(), "both coefficients are required");
+            control<QLineEdit>(*dialog, "manualCalibrationIntercept")->setText("-1364");
             check(ok->isEnabled(), "user formula is accepted");
             ok->click();
         });
         control<QPushButton>(page, "calibrationManualImport")->click();
         rig.service->synchronize();
-        check(rig.service->view().files.size() == 1, "manual import action generates a calibration file");
+        const auto files = rig.service->view().files;
+        check(files.size() == 1, "manual import action generates a calibration file");
+        QString error;
+        const auto file = CalibrationFileStore(rig.root.path()).read(files.first(), false, &error);
+        const auto fit = file.project.fits.value(1368).parameters;
+        check(file.valid && fit.a == 6895 && fit.b == -1364 && file.project.manualFormula == QStringLiteral("CL = (6895R − 1364) ppmv·m"),
+              "numeric entries generate the signed formula with its integrated concentration unit");
     }
     {
         Rig compare;
