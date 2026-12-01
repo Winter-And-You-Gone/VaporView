@@ -18,6 +18,7 @@
 #include <QLabel>
 #include <QKeyEvent>
 #include <QLineEdit>
+#include "shared/theme/SingleLevelPopupMenu.h"
 #include <QListWidget>
 #include <QPushButton>
 #include <QPlainTextEdit>
@@ -39,8 +40,8 @@ static void checkDarkSurfaces(WaterCalibrationPage &page, QTabWidget *tabs)
     page.setTheme(true, 100);
     auto *progress = control<QProgressBar>(page, "calibrationProgress");
     const int previousValue = progress->value();
-    for (int view = 0; view < 4; ++view) {
-        if (view < 3) tabs->setCurrentIndex(view);
+    for (int view = 0; view <= tabs->count(); ++view) {
+        if (view < tabs->count()) tabs->setCurrentIndex(view);
         else control<QPushButton>(page, "calibrationSectionButton2")->click();
         QApplication::processEvents();
         const auto image = page.grab().toImage();
@@ -141,14 +142,16 @@ void largeReview()
     auto *table=control<QTableWidget>(page,"calibrationSamples");auto *pager=control<QSpinBox>(page,"calibrationSamplePage");
     check(table->rowCount()==500&&pager->maximum()==48,"large table pages all raw records with bounded 500-row views");
     timer.restart();pager->setValue(21);QApplication::processEvents();const auto pageMs=timer.elapsed();
-    check(table->item(1,0)->text()==id,"pagination retains exact original raw record ID");
+    check(table->item(1,table->columnCount()-1)->text()==id,"pagination retains exact original raw record ID");
     check(pageMs<5000,"one 500-row page does not block the GUI for seconds");
     for(int scale:{100,130})for(bool dark:{false,true})for(int width:{900,1280}) {
         page.setTheme(dark,scale);page.resize(width,1000);QApplication::processEvents();
         check(page.grab().width()>0,"large-record narrow and normal UI renders in both themes and scales");
         auto *reason=control<QLineEdit>(page,"calibrationExclusionReason");
-        check(reason->x() >= table->x() + table->width() && std::abs(reason->width() - table->width()) <= 2,
-              "sample review splits the row evenly between records and exclusion controls");
+        auto *scatter = control<QWidget>(page,"calibrationReviewPlot");
+        check(scatter->geometry().right() < table->x() && scatter->y() == table->y()
+              && reason->y() > table->geometry().bottom(),
+              "review shows the scatter beside the samples with actions below");
         check(tabs->currentWidget()->findChildren<QPlainTextEdit*>().isEmpty(), "sample review has no JSON pane");
         check(std::abs(reason->palette().color(QPalette::PlaceholderText).lightness()-reason->palette().color(QPalette::Base).lightness())>50,"exclusion reason placeholder remains readable in both themes");
     }
@@ -192,7 +195,7 @@ int main(int argc,char **argv)
         WaterCalibrationPage page(nullptr, rig.root.path(), rig.service);
         page.show();
         auto *tabs = control<QTabWidget>(page, "calibrationWorkspaces");
-        tabs->setCurrentIndex(2);
+        tabs->setCurrentIndex(3);
         rig.task();
         rig.service->addStage(100);
         rig.service->synchronize();
@@ -235,7 +238,7 @@ int main(int argc,char **argv)
         compare.stage(200,4,4); compare.stage(340,6,4);
         WaterCalibrationPage review(nullptr,compare.root.path(),compare.service);
         review.resize(1280, 1000); review.show();
-        control<QTabWidget>(review,"calibrationWorkspaces")->setCurrentIndex(1); QApplication::processEvents();
+        control<QTabWidget>(review,"calibrationWorkspaces")->setCurrentIndex(2); QApplication::processEvents();
         auto *choices = control<QListWidget>(review,"calibrationFitStages");
         auto *results = control<QTableWidget>(review,"calibrationFitComparison");
         auto *progress = control<QProgressBar>(review,"calibrationFitProgress");
@@ -254,7 +257,11 @@ int main(int argc,char **argv)
                 if (image.pixelColor(x,y).rgb() == color.rgb()) ++pixels;
             check(pixels > 10, "each comparison curve is visible in the same plot");
         }
-        results->selectRow(0); control<QPushButton>(review,"calibrationApplyFit")->click();
+        results->selectRow(0);
+        const auto *preview = static_cast<CalibrationFitPlot*>(graph);
+        check(preview->selectedCurve == 0 && preview->activeCurve == 1,
+              "previewing a candidate preserves the adopted curve until applied");
+        control<QPushButton>(review,"calibrationApplyFit")->click();
         compare.service->synchronize(); QApplication::processEvents();
         compare.service->generateFile("subset"); compare.service->synchronize();
         QString error; const auto files=compare.service->view().files;
@@ -277,7 +284,7 @@ int main(int argc,char **argv)
         rig.task(); rig.stage(200,4,8); rig.service->addStage(300,1000); rig.service->synchronize();
         const auto bytes = read(legacy);
         WaterCalibrationPage review(nullptr,rig.root.path(),rig.service); review.show();
-        control<QTabWidget>(review,"calibrationWorkspaces")->setCurrentIndex(1); QApplication::processEvents();
+        control<QTabWidget>(review,"calibrationWorkspaces")->setCurrentIndex(2); QApplication::processEvents();
         const auto* drafts = control<QComboBox>(review,"calibrationDrafts");
         const auto timestamp = QDateTime::fromString(first.project.createdUtc, Qt::ISODateWithMs).toLocalTime().toString("yyyy-MM-dd HH:mm:ss.zzz");
         check(drafts->itemText(drafts->findData(legacy)).contains(timestamp), "old UUID file displays original project creation time");
@@ -434,7 +441,8 @@ int main(int argc,char **argv)
         check(viewportRect.contains(nameRect)&&viewportRect.contains(unitRect)&&viewportRect.contains(createRect),"task controls fit the visible workspace");
         for (QWidget *field : {static_cast<QWidget *>(control<QComboBox>(page,"calibrationTaskWave")),
                                static_cast<QWidget *>(control<QDoubleSpinBox>(page,"calibrationCellPathM"))}) {
-            check(viewportRect.contains(QRect(field->mapTo(&page,QPoint()),field->size())),
+            const QRect fieldRect(field->mapTo(&page,QPoint()),field->size());
+            check(qAbs(fieldRect.center().y() - nameRect.center().y()) <= 1 && viewportRect.contains(fieldRect),
                   "wavelength and optical path fields fit the visible workspace");
         }
         const QRect pathRect(stepPath->mapTo(header, QPoint()), stepPath->size());
@@ -529,25 +537,18 @@ int main(int argc,char **argv)
     checkSteps({true, true, false, false, false, false});
     auto *reviewStage = control<QComboBox>(page, "calibrationReviewStage");
     check(reviewStage->isVisible() && reviewStage->count() == 2, "review selector presents both stages");
-    auto *stageList = reviewStage->view();
     reviewStage->showPopup();
-    QElapsedTimer popupTimer;
-    popupTimer.start();
-    while (!stageList->isVisible() && popupTimer.elapsed() < 1000) {
-        QApplication::processEvents();
-        QThread::msleep(1);
-    }
-    check(stageList->isVisible(), "review stage popup has opened");
-    const QPersistentModelIndex targetStage(stageList->model()->index(1, 0));
-    stageList->setCurrentIndex(targetStage);
+    QApplication::processEvents();
+    auto *menu = control<VaporView::SingleLevelPopupMenu>(*reviewStage, "singleLevelComboPopupMenu");
+    check(menu->isVisible() && menu->rows().size() == 2, "review stage popup opens with both stages");
+    auto *secondStage = menu->rows().at(1);
+    const auto geometry = menu->geometry();
     r.service->refreshFiles();
     r.service->synchronize();
     QApplication::processEvents();
-    check(targetStage.isValid(), "a refresh preserves the stage item under the pointer");
-    check(stageList->isVisible(), "stage popup remains open during a refresh");
-    check(stageList->currentIndex() == targetStage, "stage popup preserves its highlighted row");
-    QKeyEvent selectStage(QEvent::KeyPress, Qt::Key_Return, Qt::NoModifier);
-    QApplication::sendEvent(stageList, &selectStage);
+    check(menu->isVisible() && menu->geometry() == geometry && menu->rows().at(1) == secondStage,
+          "refresh keeps the open stage popup and its rows in place");
+    secondStage->click();
     r.service->refreshFiles();
     r.service->synchronize();
     QApplication::processEvents();
@@ -563,6 +564,8 @@ int main(int argc,char **argv)
     confirmReview->click();
     r.service->synchronize();
     checkSteps({true, true, true, true, false, false});
+    tabs->setCurrentIndex(2);
+    check(control<QPushButton>(page, "calibrationFit")->isVisible(), "fit actions are on the fitting page");
     control<QPushButton>(page, "calibrationFit")->click();
     r.service->synchronize();
     checkSteps({true, true, true, true, true, false});
@@ -578,7 +581,7 @@ int main(int argc,char **argv)
     r.service->fitProject();
     r.service->synchronize();
     checkSteps({true, true, true, true, true, false});
-    tabs->setCurrentIndex(2);
+    tabs->setCurrentIndex(3);
     r.bus.setDevice(true, "fpga_virtual_tcp");
     control<QPushButton>(page,"calibrationSelectFile")->click();
     r.service->synchronize();

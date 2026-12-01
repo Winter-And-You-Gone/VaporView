@@ -1014,6 +1014,9 @@ vaporview_add_test(NAME home_maximum_value_widths_test
 vaporview_add_test(NAME home_three_column_layout_test
     COMMAND main_window_layout_test --home-three-column-only
 )
+vaporview_add_test(NAME home_epsilon_maximize_test
+    COMMAND main_window_layout_test --home-epsilon-maximize-only
+)
 vaporview_add_test(NAME home_motion_width_layout_test
     COMMAND main_window_layout_test --home-motion-width-only
 )

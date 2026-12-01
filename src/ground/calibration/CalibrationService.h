@@ -75,11 +75,10 @@ public:
     void editStage(int index, double concentration, quint64 durationMs, const QString& note);
     void moveStage(int index, int delta);
     void removeStage(int index);
-    void beginGasSwitch(int stage, const QString& gas);
     void recordAdc(quint64 host, const FpgaWave::CompletedStream& stream);
     void noteConfiguration(bool remote, const QJsonObject& configuration);
     void replayWaves(const QString& directory, int first, int end);
-    void startStage(int index, const QString& gas = {});
+    void startStage(int index);
     void pauseStage(bool stopped = false);
     void exclude(const QString& stage, int wavelength, const QSet<QString>& ids, bool excluded, const QString& reason);
     void confirmReview();
@@ -124,7 +123,7 @@ private:
     CalibrationFileStore store_;
     Clock clock_;
     QString evidenceDirectory() const;
-    bool beginEvidence(int stage, const QString& gas);
+    bool beginEvidence(int stage);
     void endEvidence(const QString& event, const QString& reason = {});
     bool evidenceEvent(QJsonObject event);
     void recordAcquisitionSettings(const QJsonObject& acquisition);

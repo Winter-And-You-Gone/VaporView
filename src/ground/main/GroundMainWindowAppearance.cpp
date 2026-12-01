@@ -1249,8 +1249,7 @@ void MainWindow::updateResponsiveHomeLayout()
     const int compactEpsilonContentWidth = state_->epsilon_panel_
         ? state_->epsilon_panel_->preferredWrappedWidth() + epsilonGroupMargins.left() + epsilonGroupMargins.right()
         : (state_->epsilon_group_ ? state_->epsilon_group_->minimumSizeHint().width() : 0);
-    const int epsilonMinimumWidth = state_->epsilon_group_
-        ? std::max(state_->epsilon_group_->minimumWidth(), state_->epsilon_group_->minimumSizeHint().width()) : 0;
+    const int epsilonMinimumWidth = state_->epsilon_group_ ? state_->epsilon_group_->minimumSizeHint().width() : 0;
     const int motionMinimumWidth = state_->home_motion_card_
         ? std::max(state_->home_motion_card_->minimumWidth(),
                    state_->home_motion_card_->minimumSizeHint().width()) : 0;
@@ -1288,6 +1287,9 @@ void MainWindow::updateResponsiveHomeLayout()
     const bool navigationMotionSideBySide = environmentInOverview &&
         sensorAvailableWidth >= state_->home_navigation_motion_content_width_ + navigationMotionGap;
     if (navigationMotionLayout) {
+        // Reserve the two status panels' width before sharing the remaining
+        // space. A previously stacked grid has a narrower minimum size hint.
+        state_->epsilon_group_->setMinimumWidth(navigationMotionSideBySide ? compactEpsilonContentWidth : 0);
         navigationMotionLayout->setDirection(navigationMotionSideBySide ? QBoxLayout::LeftToRight : QBoxLayout::TopToBottom);
         navigationMotionLayout->setStretch(0, navigationMotionSideBySide ? 1 : 0);
         navigationMotionLayout->invalidate();

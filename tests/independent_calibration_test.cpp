@@ -54,7 +54,9 @@ int main(int argc,char **argv)
         QJsonObject registers{{QString::number(0x4014), 998}};
         const auto settings = [&] { return QJsonObject{{"configuration", config}, {"registers", registers}}; };
         rig.service->noteConfiguration(false, settings());
-        rig.service->beginGasSwitch(0,"bottle-7/cert-9");rig.service->synchronize();rig.pair(99,4);
+        rig.pair(99,4);
+        check(rig.service->view().project.stages[0].evidenceRuns.isEmpty(), "no recording before stable start");
+        rig.service->startStage(0);rig.service->synchronize();
         VaporView::FpgaWave::CompletedStream adc;
         adc.source = 0x21; adc.message = 0x1000; adc.rate = 1000000; adc.adcBits = 24; adc.totalPoints = 1;
         adc.complete = true; adc.fragmentFirstPoints = {0}; adc.fragmentPointCounts = {1}; adc.pointBytes = QByteArray(4, 0x12);
@@ -66,11 +68,11 @@ int main(int argc,char **argv)
         check(rig.service->view().project.stages[0].acquisitionSettings.size() == 1, "ignore counters and inactive transport");
         rig.service->noteConfiguration(false, settings());
         rig.service->noteSensor("probe",{{"temperature_c",21.3}});
-        rig.service->startStage(0);rig.service->synchronize();rig.now+=500;rig.pair(2,4);
+        rig.now+=500;rig.pair(2,4);
         rig.stage(200,4,8,500);rig.service->fitProject();rig.service->generateFile("original");rig.service->synchronize();
         auto view=rig.service->view();check(view.files.size()==1,"original file generated");
         const auto file=view.files.first();const auto original=read(file);const auto fit=view.project.fits[816].parameters;
-        auto stage=view.project.stages[0];check(stage.samples[816].size()==1,"gas switching cycle outside stable fit");
+        auto stage=view.project.stages[0];check(stage.samples[816].size()==1,"only the cycle after stable start enters the fit");
         const QString dir=rig.root.filePath("calibrations/evidence");
         const QString run=stage.evidenceRuns.first().toString();const auto timeline=read(QDir(dir).filePath(run+".jsonl"));
         check(!timeline.contains("\"device\"") && !timeline.contains("\"backend\"") && timeline.contains("adcRateHz"),
@@ -86,7 +88,7 @@ int main(int argc,char **argv)
               "vcal preserves per-run desired settings and independent readbacks at start and on change");
         check(stage.adcFiles.contains(run+".adc.dat") && original.contains((run+".adc.dat").toUtf8()) &&
               QFileInfo(QDir(dir).filePath(run+".adc.dat")).size() > 20, "generated calibration references recorded ADC samples");
-        for(const auto& event:{"bottle-7/cert-9","gas_switch","stabilizing","sensor","stable_start","collecting","complete","37.5","registers"})
+        for(const auto& event:{"sensor","stable_start","collecting","complete","37.5","registers"})
             check(timeline.contains(event),event);
         rig.bus.setDevice(false,{});rig.service->openProject(file,false);rig.service->synchronize();
         check(rig.service->view().project.stages[0].acquisitionSettings == saved, "reopening file preserves settings history");
