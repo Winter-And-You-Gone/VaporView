@@ -190,6 +190,13 @@ int main(int argc,char **argv)
     {
         Rig rig;
         WaterCalibrationPage page(nullptr, rig.root.path(), rig.service);
+        page.show();
+        auto *tabs = control<QTabWidget>(page, "calibrationWorkspaces");
+        tabs->setCurrentIndex(2);
+        rig.task();
+        rig.service->addStage(100);
+        rig.service->synchronize();
+        QApplication::processEvents();
         QTimer::singleShot(0, [&] {
             auto *dialog = QApplication::activeModalWidget();
             check(dialog, "manual import opens a dialog");
@@ -206,6 +213,14 @@ int main(int argc,char **argv)
         rig.service->synchronize();
         const auto files = rig.service->view().files;
         check(files.size() == 1, "manual import action generates a calibration file");
+        QApplication::processEvents();
+        check(control<QComboBox>(page, "calibrationFiles")->findData(files.first()) >= 0 &&
+              control<QPlainTextEdit>(page, "calibrationDetails")->toPlainText().contains("6895"),
+              "visible file manager shows the newly generated file and formula");
+        auto *stages = control<QTableWidget>(page, "calibrationStages");
+        check(stages->rowCount() == 0, "file generation does not rebuild hidden stage tables");
+        tabs->setCurrentIndex(0);
+        check(stages->rowCount() == 1, "returning to acquisition shows the current stages");
         QString error;
         const auto file = CalibrationFileStore(rig.root.path()).read(files.first(), false, &error);
         const auto fit = file.project.fits.value(1368).parameters;

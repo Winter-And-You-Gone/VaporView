@@ -260,6 +260,8 @@ struct WaterCalibrationPage::State
     QMap<int, QVector<StageFit>> curves;
     QMap<QString, QMap<int, StageStatistics>> stageStats;
     QStringList selectableStages;
+    QStringList displayedFiles, displayedDrafts;
+    QMap<QString, QString> displayedDraftDates;
     int statisticsRevision = -1;
     QPlainTextEdit *details;
     QLabel *acquisitionRsd;
@@ -762,6 +764,7 @@ WaterCalibrationPage::WaterCalibrationPage(QWidget *parent,const QString& root,s
     refreshCompensation();
     s.tabs->tabBar()->hide();pageButtons->button(s.tabs->currentIndex())->setChecked(true);
     s.status=new QLabel;s.status->setObjectName("calibrationStatus");s.status->setWordWrap(true);s.status->setTextInteractionFlags(Qt::TextSelectableByMouse);layout->addWidget(s.status);
+    connect(s.tabs, &QTabWidget::currentChanged, this, [this] { refresh(); });
     connect(s.service.get(),&CalibrationService::changed,this,[this]{refresh();},Qt::QueuedConnection);
     connect(s.stages,&QTableWidget::itemSelectionChanged,this,[this]{auto& s=*state_;s.stageIndex=s.stages->currentRow();s.reviewFingerprint.clear();
         if(s.stageIndex>=0 && s.stageIndex<s.view.project.stages.size()){const auto& st=s.view.project.stages[s.stageIndex];s.concentration->setValue(st.concentration);s.seconds->setValue(int(st.configuredMs/1000));s.note->setText(st.note);}refresh();});
@@ -811,7 +814,7 @@ void WaterCalibrationPage::refresh()
         VaporView::LogService::withCurrentInstance([&](VaporView::LogService& log){log.publish(v.error?VaporView::LogLevel::Warning:VaporView::LogLevel::Info,
             QStringLiteral("water_calibration"),QStringLiteral("calibration"),v.message,{{QStringLiteral("event"),QStringLiteral("calibration_state")},{QStringLiteral("task_id"),v.project.id}});});
     }
-    if (v.selected.valid && (s.details->toPlainText().isEmpty() || oldFile != v.selected.filename || oldDigest != v.selected.sha256))
+    if (v.selected.valid && (s.details->document()->isEmpty() || oldFile != v.selected.filename || oldDigest != v.selected.sha256))
         s.details->setPlainText(documentSummary(v.selected.summary));
     if(s.inspection!=v.inspection){s.inspection=v.inspection;s.details->setPlainText(documentSummary(v.inspectedDocument));}
     if(!isVisible())return;
@@ -829,6 +832,26 @@ void WaterCalibrationPage::refresh()
     QStringList live;for(int w:{816,1368}){const auto c=v.live.value(w);live.append(QStringLiteral("%1：%2").arg(WaterCalibrationUnits::opticalChannel(w == 816 ? 1 : 0)).arg(c.valid?QString::number(c.initial,'g',8)+" "+c.unit:!c.status.isEmpty()?c.status:v.selected.valid && !v.selected.project.fits.contains(w)?QStringLiteral("当前文件未定标此波长"):QStringLiteral("等待有效周期和定标参数")));}
     QStringList peaks;for(int w:{816,1368})peaks.append(QStringLiteral("%1 最近 R=%2").arg(WaterCalibrationUnits::opticalChannel(w == 816 ? 1 : 0)).arg(v.recentPeaks.contains(w)?QString::number(v.recentPeaks[w],'g',8):QStringLiteral("无数据")));
     s.live->setText(live.join("    ")+QStringLiteral("    初始浓度 · 未温压补偿\n")+peaks.join("    ")+(v.connected?QStringLiteral("    设备在线"):QStringLiteral("    设备未连接")));
+    const auto fill = [](QComboBox *combo, const QStringList& paths, const auto& label) {
+        const auto previous = combo->currentData();
+        const QSignalBlocker blocker(combo);
+        combo->clear();
+        for (const auto& path : paths) combo->addItem(label(path), path);
+        const int index = combo->findData(previous);
+        if (index >= 0) combo->setCurrentIndex(index);
+    };
+    if (s.displayedFiles != v.files) {
+        fill(s.files, v.files, [](const QString& path) { return QFileInfo(path).fileName(); });
+        s.displayedFiles = v.files;
+    }
+    refreshCompensation();
+    if (s.tabs->currentIndex() == 2) return; // File management does not render stage records or fit comparisons.
+    if (s.displayedDrafts != v.drafts || s.displayedDraftDates != v.draftCreatedUtc) {
+        fill(s.drafts, v.drafts, [&](const QString& path) { return draftLabel(v, path); });
+        s.displayedDrafts = v.drafts;
+        s.displayedDraftDates = v.draftCreatedUtc;
+    }
+    s.recoverDraft->setEnabled(!v.drafts.isEmpty());
     s.stages->horizontalHeaderItem(5)->setText(v.project.wavelengthNm ? QStringLiteral("%1 周期数").arg(WaterCalibrationUnits::opticalChannel(v.project.wavelengthNm == 816 ? 1 : 0)) : QStringLiteral("816 遥测 / 1368 原位周期数"));
     {QSignalBlocker block(s.stages);const int current=s.stageIndex;s.stages->setRowCount(v.project.stages.size());
         for(int i=0;i<v.project.stages.size();++i){const auto& st=v.project.stages[i];cell(s.stages,i,0,QString::number(i+1));cell(s.stages,i,1,QString::number(st.concentration,'g',10)+" "+v.project.stageUnit());cell(s.stages,i,2,statusText(st.status));cell(s.stages,i,3,duration(st.configuredMs));cell(s.stages,i,4,duration(st.effectiveMs));cell(s.stages,i,5,v.project.wavelengthNm ? QString::number(st.samples.value(v.project.wavelengthNm).size()) : QStringLiteral("%1 / %2").arg(st.samples.value(816).size()).arg(st.samples.value(1368).size()));cell(s.stages,i,6,st.note);
@@ -861,9 +884,6 @@ void WaterCalibrationPage::refresh()
         s.acquisitionRsd->setText(QStringLiteral("30 秒 RSD —"));
         s.trend816->setStage({},816);s.trend1368->setStage({},1368);
         s.progress->setValue(0);s.progressText->setText(QStringLiteral("创建任务并添加浓度阶段；每阶段默认 10 分钟，每个新任务采集一个波长。"));}
-    const auto fill=[&](QComboBox *combo,const QStringList& paths){const auto old=combo->currentData().toString();QSignalBlocker b(combo);combo->clear();for(const auto& path:paths)combo->addItem(combo == s.drafts ? draftLabel(v, path) : QFileInfo(path).fileName(),path);const int i=combo->findData(old);if(i>=0)combo->setCurrentIndex(i);};
-    fill(s.files,v.files);fill(s.drafts,v.drafts);
-    s.recoverDraft->setEnabled(!v.drafts.isEmpty());
     {
         QSignalBlocker block(s.reviewStage);
         for (int row = 0; row < v.project.stages.size(); ++row) {
@@ -883,7 +903,6 @@ void WaterCalibrationPage::refresh()
         if (s.reviewStage->currentIndex() != s.stageIndex)
             s.reviewStage->setCurrentIndex(s.stageIndex);
     }
-    refreshCompensation();
     refreshReview();
 }
 void WaterCalibrationPage::refreshCompensation()
