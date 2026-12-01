@@ -235,12 +235,22 @@ int main(int argc,char **argv)
         compare.task(816, QStringLiteral("ppmv·m"), 10);
         compare.stage(100,2,4);
         compare.bus.setDevice(true, "fpga_virtual_tcp"); compare.service->synchronize();
-        compare.stage(200,4,4); compare.stage(340,6,4);
+        compare.stage(200,4,4);
+        compare.service->addStage(340, 2000); compare.service->synchronize();
+        compare.pair(6, 4);
+        compare.service->startStage(2); compare.service->synchronize();
+        for (int peak : {5, 7, 5, 7}) {
+            compare.now += 500;
+            compare.pair(peak, 4);
+        }
         WaterCalibrationPage review(nullptr,compare.root.path(),compare.service);
         review.resize(1280, 1000); review.show();
         control<QTabWidget>(review,"calibrationWorkspaces")->setCurrentIndex(2); QApplication::processEvents();
         auto *choices = control<QListWidget>(review,"calibrationFitStages");
         auto *results = control<QTableWidget>(review,"calibrationFitComparison");
+        auto *metrics = control<QTableWidget>(review,"calibrationStageMetrics");
+        auto *context = control<QLabel>(review,"calibrationMetricsContext");
+        check(metrics->isHidden() && metrics->rowCount() == 0, "no stage predictions before a fit exists");
         auto *progress = control<QProgressBar>(review,"calibrationFitProgress");
         check(choices->count()==3,"completed stages are independently selectable");
         const auto fit = [&]{ control<QPushButton>(review,"calibrationFit")->click(); compare.service->synchronize(); QApplication::processEvents(); };
@@ -248,6 +258,10 @@ int main(int argc,char **argv)
         choices->item(2)->setCheckState(Qt::Checked); fit();
         check(results->rowCount()==2 && results->item(0,3)->text().toDouble()>0 && progress->value()==progress->maximum(),
               "two groups retain distinct comparison rows, common-data error and completed progress");
+        check(metrics->isVisible() && metrics->rowCount() == 3 &&
+              metrics->item(2,1)->text() == QStringLiteral("拟合") && context->text().contains(QStringLiteral("当前采用")),
+              "default stage metrics belong to the adopted curve");
+        const double adoptedPrediction = metrics->item(2,3)->text().toDouble();
         auto *graph = control<QWidget>(review,"calibrationFitPlot");
         const auto image = graph->grab().toImage();
         for (int i=0; i<2; ++i) {
@@ -261,6 +275,31 @@ int main(int argc,char **argv)
         const auto *preview = static_cast<CalibrationFitPlot*>(graph);
         check(preview->selectedCurve == 0 && preview->activeCurve == 1,
               "previewing a candidate preserves the adopted curve until applied");
+        const auto project = compare.service->view().project;
+        const auto& cycles = project.stages[2].samples[816];
+        double predictedSum = 0, squaredErrors = 0;
+        for (const auto& cycle : cycles) {
+            const double predicted = 500 * cycle.feature.peak;
+            predictedSum += predicted;
+            squaredErrors += std::pow(3400 - predicted, 2);
+        }
+        const double predicted = predictedSum / cycles.size();
+        const double rmse = std::sqrt(squaredErrors / cycles.size());
+        check(metrics->item(2,0)->text() == "3" && metrics->item(2,1)->text() == QStringLiteral("未参与") &&
+              metrics->item(2,2)->text().toDouble() == 3400 && metrics->item(2,3)->text().toDouble() == predicted &&
+              metrics->item(2,4)->text().toDouble() == 3400 - predicted &&
+              std::abs(metrics->item(2,5)->text().toDouble() - rmse) < 0.001 &&
+              metrics->item(2,6)->text().toInt() == cycles.size() && adoptedPrediction != predicted &&
+              context->text().contains(QStringLiteral("预览中")),
+              "held-out stage shows its reference, prediction, signed residual and per-cycle RMSE in output units");
+        for (int scale : {100, 130}) for (int width : {900, 1280}) {
+            review.setTheme(false, scale); review.resize(width, 1000); QApplication::processEvents();
+            const auto viewport = control<QTabWidget>(review,"calibrationWorkspaces")->currentWidget();
+            const QRect metricsRect(metrics->mapTo(viewport, QPoint()), metrics->size());
+            check(viewport->rect().contains(metricsRect) && metrics->viewport()->height() >= metrics->rowHeight(0),
+                  "stage metrics fit the workspace and at least one data row is visible");
+        }
+        review.setTheme(false, 100);
         control<QPushButton>(review,"calibrationApplyFit")->click();
         compare.service->synchronize(); QApplication::processEvents();
         compare.service->generateFile("subset"); compare.service->synchronize();

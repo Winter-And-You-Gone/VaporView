@@ -260,7 +260,9 @@ struct WaterCalibrationPage::State
     QPushButton *recoverDraft, *combineDrafts;
     QString draftRequest;
     QListWidget *fitStages;
-    QTableWidget *comparison;
+    QTableWidget *comparison, *stageMetrics;
+    QLabel *metricsContext;
+    QString metricsFitId;
     QMap<int, QVector<StageFit>> curves;
     QMap<QString, QMap<int, StageStatistics>> stageStats;
     QStringList selectableStages;
@@ -514,9 +516,10 @@ WaterCalibrationPage::WaterCalibrationPage(QWidget *parent,const QString& root,s
     auto *fitting = new QWidget;
     auto *fitLayout = new QHBoxLayout(fitting);
     auto *inputs = new QVBoxLayout;
-    auto *fitResults = new QVBoxLayout;
+    auto *fitResults = new QSplitter(Qt::Vertical, fitting);
+    fitResults->setChildrenCollapsible(false);
     fitLayout->addLayout(inputs, 1);
-    fitLayout->addLayout(fitResults, 3);
+    fitLayout->addWidget(fitResults, 3);
     s.fitWave = new QComboBox(fitting);
     s.fitWave->setObjectName("calibrationFitWave");
     for (int i=0; i<s.wave->count(); ++i) s.fitWave->addItem(s.wave->itemText(i));
@@ -604,18 +607,44 @@ WaterCalibrationPage::WaterCalibrationPage(QWidget *parent,const QString& root,s
     inputs->addWidget(s.fitProgress);
     s.fitPlot = new CalibrationFitPlot;
     s.fitPlot->setObjectName("calibrationFitPlot");
-    s.fitPlot->setMinimumHeight(200);
-    fitResults->addWidget(s.fitPlot, 3);
+    s.fitPlot->setMinimumHeight(220);
     s.comparison = table({QStringLiteral("阶段组合"), QStringLiteral("拟合 R²"), QStringLiteral("拟合 RMSE"),
                           QStringLiteral("全部阶段 RMSE"), QStringLiteral("定标文件采用")}, fitting);
     s.comparison->setObjectName("calibrationFitComparison");
     s.comparison->setSelectionMode(QAbstractItemView::SingleSelection);
-    fitResults->addWidget(s.comparison, 2);
+    fitResults->addWidget(s.comparison);
+    fitResults->addWidget(s.fitPlot);
+    auto *details = new QTabWidget(fitting);
+    details->setObjectName("calibrationFitDetails");
+    auto *metrics = new QWidget(details);
+    auto *metricsLayout = new QVBoxLayout(metrics);
+    s.metricsContext = new QLabel(metrics);
+    s.metricsContext->setObjectName("calibrationMetricsContext");
+    s.metricsContext->setWordWrap(true);
+    s.metricsContext->setToolTip(QStringLiteral("组合 R² 按参与拟合的阶段均值点计算。单个浓度阶段的参考值恒定，独立 R² 无定义。"));
+    metricsLayout->addWidget(s.metricsContext);
+    s.stageMetrics = table({QStringLiteral("阶段"), QStringLiteral("参与"), QStringLiteral("参考值"),
+                            QStringLiteral("预测值"), QStringLiteral("残差"), QStringLiteral("样本 RMSE"),
+                            QStringLiteral("有效周期")}, metrics);
+    s.stageMetrics->setObjectName("calibrationStageMetrics");
+    s.stageMetrics->horizontalHeader()->setStretchLastSection(false);
+    s.stageMetrics->setHorizontalScrollMode(QAbstractItemView::ScrollPerPixel);
+    s.stageMetrics->horizontalHeaderItem(3)->setToolTip(QStringLiteral("用所选曲线把阶段有效峰值均值换算为浓度"));
+    s.stageMetrics->horizontalHeaderItem(4)->setToolTip(QStringLiteral("参考值减去预测值"));
+    s.stageMetrics->horizontalHeaderItem(5)->setToolTip(QStringLiteral("每个审核后有效周期的预测浓度相对阶段参考值的均方根误差"));
+    metricsLayout->addWidget(s.stageMetrics);
+    details->addTab(metrics, QStringLiteral("阶段指标"));
     s.fitSummary = new QLabel;
     s.fitSummary->setWordWrap(true);
     s.fitSummary->setTextInteractionFlags(Qt::TextSelectableByMouse);
-    adoptRow->insertWidget(0, s.fitSummary, 1);
-    fitResults->addLayout(adoptRow);
+    s.fitSummary->setAlignment(Qt::AlignTop | Qt::AlignLeft);
+    s.fitSummary->setMargin(8);
+    details->addTab(s.fitSummary, QStringLiteral("拟合摘要"));
+    fitResults->addWidget(details);
+    fitResults->setSizes({110, 250, 180});
+    fitResults->setStretchFactor(1, 2);
+    adoptRow->insertStretch(0);
+    inputs->addLayout(adoptRow);
     connect(s.comparison, &QTableWidget::currentCellChanged, this, [this]{ refreshFitPreview(); });
     workspace(fitting,QStringLiteral("拟合"));
 
@@ -1061,6 +1090,8 @@ void WaterCalibrationPage::refreshReview()
     plot->curves = curves; plot->unit = p.outputUnit(w); plot->wavelength = w;
     if (activeRow >= 0 && (s.comparison->currentRow() < 0 || plot->activeCurve != activeRow))
         s.comparison->selectRow(activeRow);
+    else if (!curves.isEmpty() && s.comparison->currentRow() < 0)
+        s.comparison->selectRow(0);
     plot->activeCurve = activeRow;
     refreshFitPreview();
 }
@@ -1073,16 +1104,55 @@ void WaterCalibrationPage::refreshFitPreview()
     plot->selectedCurve = selected ? row : -1;
     plot->update();
     s.applyFit->setEnabled(selected && row != plot->activeCurve && !s.view.locked && !s.view.acquiring);
+    s.stageMetrics->setVisible(selected);
     if (!selected) {
+        s.stageMetrics->setRowCount(0);
+        s.metricsFitId.clear();
+        s.metricsContext->setText(QStringLiteral("勾选阶段并拟合后，可在这里查看各阶段的预测值、残差和样本 RMSE。"));
         s.fitSummary->setText(QStringLiteral("尚无当前修订的拟合"));
         return;
     }
     const auto& p = s.view.project;
     const auto& f = plot->curves[row];
     const int wave = plot->wavelength;
-    QStringList residuals;
-    for (double v : f.parameters.residuals) residuals.append(QString::number(v,'g',6));
-    s.fitSummary->setText(QStringLiteral("%1：C=%2×R%3%4；阶段数 %5，浓度水平 %6；R²=%7，RMSE=%8\n标气范围 R=[%9,%10]，C=[%11,%12] %13；残差：%14\n%15").arg(WaterCalibrationUnits::opticalChannel(wave == 816 ? 1 : 0)).arg(f.parameters.a,0,'g',9).arg(f.parameters.b>=0?"+":"").arg(f.parameters.b,0,'g',9).arg(f.parameters.sampleCount).arg(f.parameters.concentrationCount).arg(f.parameters.rSquared,0,'g',7).arg(f.parameters.rmse,0,'g',7).arg(f.parameters.rMin,0,'g',7).arg(f.parameters.rMax,0,'g',7).arg(f.parameters.cMin,0,'g',7).arg(f.parameters.cMax,0,'g',7).arg(p.outputUnit(wave),residuals.join(", "),f.warning));
+    const auto& fit = f.parameters;
+    s.fitSummary->setText(QStringLiteral("%1：C=%2×R%3%4；阶段数 %5，浓度水平 %6；组合 R²=%7，拟合 RMSE=%8\n标气范围 R=[%9,%10]，C=[%11,%12] %13\n%14")
+        .arg(WaterCalibrationUnits::opticalChannel(wave == 816 ? 1 : 0)).arg(fit.a,0,'g',9)
+        .arg(fit.b >= 0 ? "+" : "").arg(fit.b,0,'g',9).arg(fit.sampleCount).arg(fit.concentrationCount)
+        .arg(fit.rSquared,0,'g',7).arg(fit.rmse,0,'g',7).arg(fit.rMin,0,'g',7).arg(fit.rMax,0,'g',7)
+        .arg(fit.cMin,0,'g',7).arg(fit.cMax,0,'g',7).arg(p.outputUnit(wave), f.warning));
+    s.metricsContext->setText(QStringLiteral("组合 %1 · %2    组合 R² %3    参与 %4/%5 个阶段    单位 %6")
+        .arg(row + 1).arg(row == plot->activeCurve ? QStringLiteral("当前采用") : QStringLiteral("预览中"))
+        .arg(fit.rSquared,0,'g',7).arg(f.stageIds.size()).arg(s.selectableStages.size()).arg(p.outputUnit(wave)));
+    if (s.metricsFitId == fit.id) return;
+    s.metricsFitId = fit.id;
+    auto *metrics = s.stageMetrics;
+    metrics->setRowCount(s.selectableStages.size());
+    int r = 0;
+    for (int i = 0; i < p.stages.size(); ++i) {
+        const auto& stage = p.stages[i];
+        if (stage.status != "complete") continue;
+        const auto stats = s.stageStats.value(stage.id).value(wave);
+        const double reference = p.referenceConcentration(wave, stage);
+        cell(metrics, r, 0, QString::number(i + 1));
+        metrics->item(r, 0)->setToolTip(s.fitStages->item(r)->text());
+        cell(metrics, r, 1, f.stageIds.contains(stage.id) ? QStringLiteral("拟合") : QStringLiteral("未参与"));
+        cell(metrics, r, 2, QString::number(reference, 'g', 8));
+        if (stats.used) {
+            const double predicted = std::fma(fit.a, stats.mean, fit.b);
+            const double residual = reference - predicted;
+            // MSE = squared mean error + population variance of the predictions.
+            const double spread = stats.standardDeviation * std::sqrt(double(stats.used - 1) / stats.used);
+            cell(metrics, r, 3, QString::number(predicted, 'g', 8));
+            cell(metrics, r, 4, (residual > 0 ? "+" : "") + QString::number(residual, 'g', 8));
+            cell(metrics, r, 5, QString::number(std::hypot(residual, fit.a * spread), 'g', 8));
+        } else {
+            for (int c = 3; c <= 5; ++c) cell(metrics, r, c, QStringLiteral("—"));
+        }
+        cell(metrics, r, 6, QString::number(stats.used));
+        for (int c = 2; c <= 6; ++c) metrics->item(r, c)->setTextAlignment(Qt::AlignRight | Qt::AlignVCenter);
+        ++r;
+    }
 }
 
 void WaterCalibrationPage::refreshSteps(bool force)
@@ -1168,6 +1238,9 @@ void WaterCalibrationPage::setTheme(bool dark,int percent)
         "QWidget#waterCalibrationPage QFrame[calibrationNavigation=\"true\"] QPushButton:!checked:hover { background-color: @vv-primary-subtle; color: @vv-primary; }"
         "QWidget#waterCalibrationPage QFrame#calibrationWorkspaceCard { background-color: @vv-surface-raised; border: 1px solid @vv-border; border-radius: 8px; }"
         "QWidget#waterCalibrationPage QTabWidget#calibrationWorkspaces, QWidget#waterCalibrationPage QTabWidget#calibrationWorkspaces::pane { background-color: transparent; border: none; }"
+        "QTabWidget#calibrationFitDetails::pane { background: @vv-surface-raised; border: 1px solid @vv-border; }"
+        "QTabWidget#calibrationFitDetails QTabBar::tab { background: @vv-surface-alt; color: @vv-text; padding: 4px 10px; }"
+        "QTabWidget#calibrationFitDetails QTabBar::tab:selected { background: @vv-surface; color: @vv-primary; }"
         "QWidget#waterCalibrationPage QScrollArea#calibrationWorkspaceScroll { background-color: @vv-surface-raised; border: none; }"
         "QWidget#waterCalibrationPage QScrollArea#calibrationWorkspaceScroll QWidget#calibrationWorkspaceViewport, QWidget#waterCalibrationPage QWidget#calibrationWorkspace { background-color: @vv-surface-raised; }"
     ).arg(pixels(16)).arg(pixels(14)).arg(pixels(16)).arg(pixels(15)).arg(pixels(28))
@@ -1176,7 +1249,7 @@ void WaterCalibrationPage::setTheme(bool dark,int percent)
     auto colors=appThemePalette(dark);
     colors.setColor(QPalette::PlaceholderText,appThemeColor(AppThemeColor::TextMuted,dark));
     for(auto *widget:findChildren<QWidget*>())widget->setPalette(colors);
-    for (auto *table : {state_->stages, state_->samples, state_->statistics, state_->comparison}) {
+    for (auto *table : {state_->stages, state_->samples, state_->statistics, state_->comparison, state_->stageMetrics}) {
         auto *header = table->horizontalHeader();
         for (auto *surface : {table->viewport(), header->viewport()}) {
             const auto token = surface == table->viewport() ? AppThemeColor::Surface : AppThemeColor::SurfaceAlt;
@@ -1193,6 +1266,9 @@ void WaterCalibrationPage::setTheme(bool dark,int percent)
     for(auto *combo:findChildren<QComboBox*>())
         if(combo != state_->reviewStage) configureComboBoxPopup(combo,dark);
     state_->dark = dark;
+    state_->stageMetrics->setMinimumHeight(state_->stageMetrics->horizontalHeader()->sizeHint().height()
+        + 3 * state_->stageMetrics->verticalHeader()->defaultSectionSize()
+        + state_->stageMetrics->horizontalScrollBar()->sizeHint().height() + 2 * state_->stageMetrics->frameWidth());
     state_->name->setMinimumWidth(pixels(48));
     state_->taskWave->setMinimumWidth(pixels(112));
     state_->cellPath->setMinimumWidth(pixels(93));
