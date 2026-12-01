@@ -1143,7 +1143,8 @@ void FpgaDeviceController::setSensorEnabled(quint16 source, bool enable)
         fail(QStringLiteral("修改 BMP 地址前请先禁用 BMP390。"));return;
     }
     if (!appendSensorEnable(source,enable)) return;
-    readAll(); advance();
+    if (!enable) readAll();
+    advance();
 }
 
 void FpgaDeviceController::stopTec103()
@@ -1451,7 +1452,12 @@ bool FpgaDeviceController::appendSensorEnable(quint16 source, bool enable)
     if (latestReadings_.contains(source)) latestReadings_[source].sampleRateHz=0.0;
     Step s; s.kind=Kind::Sensor; s.address=1; s.source=source; s.expected=enable?1:0; steps_.push_back(s);
     verify(0x6004+(source-0x40)*0x100,enable?1:0);
-    if(enable) {Step confirmed;confirmed.kind=Kind::ConfirmConnection;confirmed.source=source;steps_.push_back(confirmed);}
+    if(enable) {
+        // Release the command queue after this channel's readback. First-sample
+        // confirmation runs independently for every enabled source.
+        read(0x6008+(source-0x40)*0x100,2);
+        Step confirmed;confirmed.kind=Kind::ConfirmConnection;confirmed.source=source;steps_.push_back(confirmed);
+    }
     return true;
 }
 
@@ -1474,7 +1480,7 @@ void FpgaDeviceController::connectSensor(const QJsonObject& request)
             Step start=stop; start.expected=1;
             steps_.push_back(start); verify(0x6304,1);
             Step confirm; confirm.kind=Kind::ConfirmConnection; confirm.source=source;
-            steps_.push_back(confirm); readAll(); advance(); return;
+            read(0x6308,2); steps_.push_back(confirm); advance(); return;
         }
         setSensorEnabled(source,true);return;
     }
@@ -1568,7 +1574,7 @@ void FpgaDeviceController::prepareSensorConfiguration(quint16 source, quint32 ba
     }
     adapter_.resetRate(source);
     if(latestReadings_.contains(source))latestReadings_[source].sampleRateHz=0;
-    readAll();
+    if (!connectAfter) readAll();
     Step finish;finish.kind=Kind::FinishSensorConfig;finish.source=source;steps_.push_back(finish);
 }
 
