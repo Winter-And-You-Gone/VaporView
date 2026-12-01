@@ -6541,12 +6541,25 @@ void MainWindow::setupLogPanel()
     recordingBody->setObjectName(QStringLiteral("recordingStatusBody"));
     recordingBody->setAttribute(Qt::WA_StyledBackground, true);
     recordingBody->setAutoFillBackground(true);
-    auto *recordingStatusLayout = new QHBoxLayout(recordingBody);
+    auto *recordingStatusLayout = new QVBoxLayout(recordingBody);
     recordingStatusLayout->setContentsMargins(6, 8, 6, 4);
     recordingStatusLayout->setSpacing(0);
 
     state_->recording_status_view_ = new RecordingStatusView(recordingBody);
     recordingStatusLayout->addWidget(state_->recording_status_view_);
+    auto *details = new QToolButton(recordingBody);
+    state_->recording_channel_details_ = details;
+    details->setObjectName(QStringLiteral("recordingChannelDetails"));
+    details->setAutoRaise(true);
+    details->hide();
+    recordingStatusLayout->addWidget(details, 0, Qt::AlignLeft);
+    connect(details, &QToolButton::clicked, this, [this] {
+        const auto status = state_->recording_service_->status();
+        if (status.sessionDirectory.isEmpty() || status.sessionOpen) return;
+        onOpenSessionViewerClicked();
+        state_->session_viewer_window_->setCurrentPage(SessionViewerWindow::Page::Data);
+        state_->session_viewer_window_->openSessionPath(status.sessionDirectory);
+    });
     recordingCardLayout->addWidget(recordingBody);
     logSideLayout->addWidget(state_->recording_status_card_, 0);
 
