@@ -101,6 +101,10 @@ public:
 
 private:
     FpgaUsbDiagnostic diagnostic_;
+#ifdef Q_OS_WIN
+    struct ReadPump;
+    std::unique_ptr<ReadPump> readPump_;
+#endif
     void *deviceHandle_ = nullptr;
     void *interfaceHandle_ = nullptr;
 };
