@@ -5,6 +5,7 @@
 #include <QGridLayout>
 #include <QHBoxLayout>
 #include <QLabel>
+#include <QPainter>
 #include <QList>
 #include <QSizePolicy>
 
@@ -76,7 +77,7 @@ RecordingStatusLine parseRecordingStatusLine(const QString& line, int row)
         return result;
     }
 
-    result.label = line.left(separator + 1).trimmed();
+    result.label = line.left(separator + 1);
     result.value = line.mid(separator + separatorWidth).trimmed();
 
     const int unitSeparator = result.value.lastIndexOf(QLatin1Char(' '));
@@ -92,18 +93,37 @@ RecordingStatusLine parseRecordingStatusLine(const QString& line, int row)
     return result;
 }
 
+class SessionNameLabel final : public QLabel
+{
+public:
+    using QLabel::QLabel;
+protected:
+    void paintEvent(QPaintEvent *event) override
+    {
+        const auto rect = contentsRect();
+        if (fontMetrics().horizontalAdvance(text()) <= rect.width()) {
+            QLabel::paintEvent(event);
+            return;
+        }
+        QPainter painter(this);
+        painter.setPen(palette().windowText().color());
+        painter.drawText(rect, alignment(), fontMetrics().elidedText(text(), Qt::ElideMiddle, rect.width()));
+    }
+};
+
 QLabel *createRecordingStatusLabel(QWidget *parent,
                                    const QString& objectName,
                                    const QString& text,
-                                   Qt::Alignment alignment)
+                                   Qt::Alignment alignment, bool sessionName = false)
 {
-    auto *label = new QLabel(text, parent);
+    QLabel *label = sessionName ? new SessionNameLabel(text, parent) : new QLabel(text, parent);
+    if (sessionName) label->setToolTip(text);
     label->setObjectName(objectName);
     label->setAlignment(alignment | Qt::AlignVCenter);
     label->setTextFormat(Qt::PlainText);
     label->setWordWrap(false);
     label->setTextInteractionFlags(Qt::TextSelectableByMouse);
-    label->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
+    label->setSizePolicy(sessionName ? QSizePolicy::Ignored : QSizePolicy::Preferred, QSizePolicy::Fixed);
     label->ensurePolished();
     label->setMinimumHeight(label->fontMetrics().height() + 2);
     return label;
@@ -367,6 +387,7 @@ void RecordingStatusView::setStatusText(const QString& plainText)
             {
                 setLabelTextIfChanged(widgets.fullLabel,
                                       line.label.isEmpty() ? QStringLiteral(" ") : line.label);
+                if (row == 1 && !line.section) widgets.fullLabel->setToolTip(line.label);
             }
             else
             {
@@ -425,7 +446,7 @@ void RecordingStatusView::setStatusText(const QString& plainText)
                 row == 0 ? QStringLiteral("recordingStatusStateLabel")
                          : QStringLiteral("recordingStatusSectionLabel"),
                 line.label.isEmpty() ? QStringLiteral(" ") : line.label,
-                centerRecordedSection ? Qt::AlignHCenter : Qt::AlignLeft);
+                centerRecordedSection ? Qt::AlignHCenter : Qt::AlignLeft, row == 1 && !line.section);
             label->setProperty("recordingStatusSection", line.section);
             grid_layout_->addWidget(label, outputRow, 0, 1, 3);
             grid_layout_->setRowMinimumHeight(outputRow, label->minimumHeight() + (line.section ? 2 : 0));

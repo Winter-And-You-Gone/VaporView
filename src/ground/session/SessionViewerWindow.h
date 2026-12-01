@@ -167,6 +167,7 @@ private:
     bool ppk_session_available_ = false;
     bool navigation_refresh_pending_ = false;
     VaporView::Ground::SessionUi::SessionWaveformWidget *waveform_page_;
+    QLabel *channel_details_ = nullptr, *selected_wave_stats_ = nullptr;
     QComboBox *fpga_wave_choice_ = nullptr;
     VaporView::Ground::SessionUi::SessionDeviceDataWidget *device_data_page_;
     std::unique_ptr<VaporView::Ground::SessionUi::SessionLoadingDialog> loading_dialog_;

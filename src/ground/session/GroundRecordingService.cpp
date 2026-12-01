@@ -583,7 +583,8 @@ public:
         result.rawWaveformRecords = rawWaveformRecordCount.load();
         result.rawLaserTemperatureControllerRecords = rawLaserTemperatureControllerRecordCount.load();
         result.rawSystemTemperatureControllerRecords = rawSystemTemperatureControllerRecordCount.load();
-        result.fpgaStatistics = {{"format", "harmonics_v1"}, {"waveform_frames", QString::number(harmonicFrameCount.load())},
+        result.fpgaStatistics = {{"format", "harmonics_v1"}, {"waveform_frames", QString::number(harmonicWaveCount.load())},
+            {"adc_frames", QString::number(adcWaveCount.load())},
             {"waveform_points", int(waveformPointsPerFrame.load())},
             {"normalized_features", QString::number(harmonicFrameCount.load())}};
         return result;
@@ -1136,6 +1137,7 @@ private:
                                    static_cast<size_t>(record.payload.size())))
                 {
                     if (record.recordType == SessionRawDat::kRecordTypeHarmonicPair) {
+                        ++harmonicWaveCount;
                         VaporView::Session::HarmonicLayout harmonic;
                         VaporView::Session::parseHarmonicLayout(record.payload, quint32(record.payload.size()), harmonic);
                         waveformPointsPerFrame.store(harmonic.originalPoints);
@@ -1155,6 +1157,8 @@ private:
                             !storage->flush(*waveformFeaturesFile))
                             markWriteFailure();
                         else ++harmonicFrameCount;
+                    } else if (record.recordType == SessionRawDat::kRecordTypeAdc) {
+                        ++adcWaveCount;
                     } else if (record.recordType == SessionRawDat::kRecordTypeWaveformPayload) {
                         const auto summary = summarizeTcpWavePeakRecordPayload(record.payload, record.flags);
                         if (summary.pointCount > 0) waveformPointsPerFrame.store(summary.pointCount);
@@ -1334,6 +1338,8 @@ private:
     {
         recordingElapsedMs = 0;
         harmonicFrameCount.store(0);
+        harmonicWaveCount.store(0);
+        adcWaveCount.store(0);
         fpgaSegment.store(1);
         fpgaSegmentStartUs.store(VaporView::Session::harmonicReceptionTimeUs());
         fpgaSeen.store(false);
@@ -1381,7 +1387,7 @@ public:
     QElapsedTimer activeSegmentTimer;
     quint64 recordingElapsedMs = 0;
 
-    std::atomic<quint64> harmonicFrameCount{0};
+    std::atomic<quint64> harmonicFrameCount{0}, harmonicWaveCount{0}, adcWaveCount{0};
     std::atomic<quint64> fpgaSegment{1};
     std::shared_ptr<SessionCalibrationPolicy> calibrationPolicy;
     std::unique_ptr<QFile> concentrationFile;
