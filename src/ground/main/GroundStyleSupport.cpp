@@ -735,7 +735,6 @@ QLabel#rateLabel {
     margin: 0px;
     padding: 0px;
 }
-QComboBox,
 QLineEdit,
 QAbstractSpinBox,
 QPlainTextEdit,
@@ -799,45 +798,7 @@ QAbstractSpinBox:disabled {
     color: @vv-text-disabled;
 }
 )") + QStringLiteral(R"(
-QComboBox QAbstractItemView {
-    background-color: @vv-menu-panel;
-    border: none;
-    border-radius: 10px;
-    color: @vv-menu-text;
-    selection-background-color: transparent;
-    selection-color: @vv-menu-text;
-    padding: 12px 0px;
-    outline: none;
-}
-QComboBox QAbstractItemView::item {
-    background-color: transparent;
-    color: @vv-menu-text;
-    padding: 7px 14px;
-    min-height: 30px;
-    border: 0px;
-    border-radius: 0px;
-}
-QComboBox QAbstractItemView::item:selected,
-QComboBox QAbstractItemView::item:selected:active,
-QComboBox QAbstractItemView::item:selected:!active {
-    background-color: transparent;
-    color: @vv-menu-text;
-}
-QComboBox QAbstractItemView::item:hover,
-QComboBox QAbstractItemView::item:selected:hover,
-QComboBox QAbstractItemView::item:selected:active:hover,
-QComboBox QAbstractItemView::item:selected:!active:hover {
-    background-color: @vv-menu-hover;
-    color: @vv-menu-text;
-}
-QComboBox QAbstractItemView::item:disabled {
-    background-color: transparent;
-    color: @vv-menu-disabled;
-}
-QComboBox QAbstractItemView::item:selected:disabled {
-    background-color: transparent;
-    color: @vv-menu-disabled;
-}
+@vv-combo-popup
 QPushButton {
     background-color: @vv-primary;
     color: @vv-white;
@@ -1188,14 +1149,7 @@ QFrame#appSidebar {
     border: 1px solid @vv-border;
     border-radius: 8px;
 }
-QComboBox::down-arrow {
-    image: url(lucide/chevron-down-dark.svg);
-}
-QComboBox::down-arrow:hover,
-QComboBox::down-arrow:focus,
-QComboBox::down-arrow:on {
-    image: url(lucide/chevron-down-primary-dark.svg);
-}
+QComboBox { background-color: @vv-combo-panel; color: @vv-combo-text; border-color: @vv-combo-border; }
 QAbstractSpinBox::up-arrow {
     image: url(lucide/chevron-up-dark.svg);
 }
@@ -1234,52 +1188,6 @@ QPushButton#appSidebarButton:checked[_vv_hover="true"] {
 QPushButton#appSidebarButton:checked:pressed {
     background-color: @vv-primary-pressed;
     border-color: @vv-primary-pressed;
-}
-QComboBox#temperatureTitlePortCombo,
-QComboBox#homeMotionPort,
-QComboBox#homeMotionChannelCombo,
-QComboBox#ai8TitlePortCombo,
-QComboBox#temperatureTitlePortCombo:disabled,
-QComboBox#homeMotionPort:disabled,
-QComboBox#homeMotionChannelCombo:disabled,
-QComboBox#ai8TitlePortCombo:disabled {
-    color: @vv-text-strong;
-}
-QComboBox#temperatureTitlePortCombo:hover,
-QComboBox#temperatureTitlePortCombo:focus,
-QComboBox#temperatureTitlePortCombo:on,
-QComboBox#homeMotionPort:hover,
-QComboBox#homeMotionPort:focus,
-QComboBox#homeMotionPort:on,
-QComboBox#homeMotionChannelCombo:hover,
-QComboBox#homeMotionChannelCombo:focus,
-QComboBox#homeMotionChannelCombo:on,
-QComboBox#ai8TitlePortCombo:hover,
-QComboBox#ai8TitlePortCombo:focus,
-QComboBox#ai8TitlePortCombo:on {
-    background-color: @vv-title-hover;
-    border: none;
-    color: @vv-text-strong;
-}
-QComboBox#temperatureTitlePortCombo::down-arrow,
-QComboBox#homeMotionPort::down-arrow,
-QComboBox#homeMotionChannelCombo::down-arrow,
-QComboBox#ai8TitlePortCombo::down-arrow {
-    image: url(lucide/chevron-down-dark.svg);
-}
-QComboBox#temperatureTitlePortCombo::down-arrow:hover,
-QComboBox#temperatureTitlePortCombo::down-arrow:focus,
-QComboBox#temperatureTitlePortCombo::down-arrow:on,
-QComboBox#homeMotionPort::down-arrow:hover,
-QComboBox#homeMotionPort::down-arrow:focus,
-QComboBox#homeMotionPort::down-arrow:on,
-QComboBox#homeMotionChannelCombo::down-arrow:hover,
-QComboBox#homeMotionChannelCombo::down-arrow:focus,
-QComboBox#homeMotionChannelCombo::down-arrow:on,
-QComboBox#ai8TitlePortCombo::down-arrow:hover,
-QComboBox#ai8TitlePortCombo::down-arrow:focus,
-QComboBox#ai8TitlePortCombo::down-arrow:on {
-    image: url(lucide/chevron-down-primary-dark.svg);
 }
 QMenu {
     background-color: @vv-menu-panel;

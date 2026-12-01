@@ -1785,7 +1785,7 @@ void testTrajectoryViewerUsesSidebarLayout()
     require(mapSourceRows.size() == 3, "trajectory map source popup keeps one row per provider");
     for (int i = 0; i < mapSourceRows.size(); ++i)
     {
-        require(mapSourceRows[i]->height() == 40,
+        require(mapSourceRows[i]->height() == std::max(33, mapSourceCombo->fontMetrics().height() + 10),
                 "trajectory map source popup rows keep a stable height");
         if (i > 0)
         {

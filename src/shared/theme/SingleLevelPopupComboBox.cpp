@@ -4,6 +4,8 @@
 
 #include <QAbstractItemModel>
 #include <QAction>
+#include <QScreen>
+#include "shared/theme/AppTheme.h"
 #include <QModelIndex>
 #include <QVariant>
 #include <QWidgetAction>
@@ -72,8 +74,9 @@ SingleLevelPopupComboBox::SingleLevelPopupComboBox(QWidget *parent)
     , popup_menu_(new SingleLevelPopupMenu(this))
 {
     popup_menu_->setObjectName(QStringLiteral("singleLevelComboPopupMenu"));
-    popup_menu_->setCornerRadius(10);
-    popup_menu_->setPanelPadding(12);
+    popup_menu_->setProperty("popupUseScreenBounds", true);
+    popup_menu_->setCornerRadius(8);
+    popup_menu_->setPanelPadding(4);
     popup_menu_->setShadowMargin(10);
     popup_menu_->setBottomShadowMargin(16);
     setProperty("usesSingleLevelPopupMenu", true);
@@ -81,6 +84,13 @@ SingleLevelPopupComboBox::SingleLevelPopupComboBox(QWidget *parent)
 
 void SingleLevelPopupComboBox::showPopup()
 {
+    const int rowHeight = std::max(33, fontMetrics().height() + 10);
+    if (count() * rowHeight + 34 > screen()->availableGeometry().height())
+    {
+        configureComboBoxPopup(this, isDarkThemeEnabled());
+        QComboBox::showPopup();
+        return;
+    }
     rebuildPopupRows();
     popup_menu_->popupFrom(this);
 }
@@ -141,16 +151,7 @@ void SingleLevelPopupComboBox::rebuildPopupRows()
     const QIcon checkIcon = show_selection_check_ && selection_check_icon_provider_
         ? selection_check_icon_provider_()
         : QIcon();
-    int selectedIndex = currentIndex();
-    const QString visibleText = currentText();
-    if (!visibleText.isEmpty())
-    {
-        const int visibleTextIndex = findText(visibleText);
-        if (visibleTextIndex >= 0)
-        {
-            selectedIndex = visibleTextIndex;
-        }
-    }
+    const int selectedIndex = currentIndex();
     for (int i = 0; i < count(); ++i)
     {
         auto *row = new SingleLevelPopupMenuRow(popup_menu_);
@@ -163,11 +164,11 @@ void SingleLevelPopupComboBox::rebuildPopupRows()
             row->setCheckIconSize(QSize(16, 16));
         }
         row->setTextAlignment(SingleLevelPopupTextAlignment::Left);
-        row->setHorizontalPadding(18, 14);
+        row->setHorizontalPadding(8, 8);
         row->setCheckSlotWidth(show_selection_check_ ? 18 : 0);
         row->setRowSpacing(show_selection_check_ ? 6 : 0);
-        row->setRowHeight(40);
-        row->setMinimumRowWidth(width());
+        row->setRowHeight(std::max(33, fontMetrics().height() + 10));
+        row->setMinimumRowWidth(width() - 2 * popup_menu_->panelPadding());
         row->setEnabled(itemEnabled(i));
         QWidgetAction *action = popup_menu_->addRow(row);
         if (!action)
@@ -188,12 +189,12 @@ void SingleLevelPopupComboBox::rebuildPopupRows()
         });
     }
     popup_menu_->refreshTheme();
-    int popupContentWidth = width();
+    int popupContentWidth = std::max(128, width());
     if (popup_fit_contents_)
     {
         for (SingleLevelPopupMenuRow *row : popup_menu_->rows())
         {
-            popupContentWidth = std::max(popupContentWidth, row->sizeHint().width());
+            popupContentWidth = std::max(popupContentWidth, row->sizeHint().width() + 2 * popup_menu_->panelPadding());
         }
     }
     popup_menu_->setPanelContentWidth(popupContentWidth);
