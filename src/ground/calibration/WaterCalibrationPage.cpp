@@ -3,6 +3,7 @@
 #include "CalibrationService.h"
 #include "CalibrationReviewPlot.h"
 #include "RecordedConcentrations.h"
+#include "ground/widgets/CustomTitleBar.h"
 #include "ground/widgets/LabelTextSelection.h"
 #include "shared/theme/AppTheme.h"
 #include "shared/theme/TopLevelCardStyle.h"
@@ -488,7 +489,8 @@ WaterCalibrationPage::WaterCalibrationPage(QWidget *parent,const QString& root,s
     s.combineDrafts = button(QStringLiteral("跨草稿拟合…"), "calibrationCombineDrafts", sources, [this, startDraft] {
         auto& s = *state_;
         QDialog dialog(this);
-        dialog.setWindowTitle(QStringLiteral("跨草稿拟合"));
+        dialog.setObjectName(QStringLiteral("calibrationJointDraftDialog"));
+        dialog.setWindowTitle(QStringLiteral("创建联合草稿"));
         auto *layout = new QVBoxLayout(&dialog);
         layout->addWidget(new QLabel(QStringLiteral("选择至少两份草稿，将已完成的阶段汇入新的联合草稿。")));
         auto *list = new QListWidget(&dialog);
@@ -513,6 +515,8 @@ WaterCalibrationPage::WaterCalibrationPage(QWidget *parent,const QString& root,s
         connect(actions, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
         connect(actions, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
         layout->addWidget(actions);
+        actions->button(QDialogButtonBox::Cancel)->setText(QStringLiteral("取消"));
+        installCustomTitleBar(&dialog, false);
         dialog.resize(650, 340);
         if (dialog.exec() == QDialog::Accepted) {
             const auto request = startDraft(QStringLiteral("正在创建联合草稿，共 %1 份来源…").arg(paths.size()));
@@ -935,6 +939,11 @@ void WaterCalibrationPage::setTheme(bool dark,int percent)
     const auto pixels=[scale](int value){return qRound(value*scale);};
     setStyleSheet(applyAppThemeTokens(QStringLiteral(
         "QWidget#waterCalibrationPage { background-color: @vv-window; color: @vv-text; }"
+        "QDialog#calibrationJointDraftDialog, QDialog#calibrationJointDraftDialog QWidget#customTitleBarContent { background-color: @vv-surface; color: @vv-text; }"
+        "QListWidget#calibrationSourceDrafts { font-size: %2px; background-color: @vv-field-bg; color: @vv-text; border: 1px solid @vv-border; border-radius: 6px; padding: 4px; selection-background-color: @vv-primary-subtle-pressed; selection-color: @vv-text-strong; }"
+        "QListWidget#calibrationSourceDrafts::item { padding: 4px; }"
+        "QListWidget#calibrationSourceDrafts::indicator { width: %3px; height: %3px; image: url('%11/square-primary%12.svg'); }"
+        "QListWidget#calibrationSourceDrafts::indicator:checked { image: url('%11/square-check-big-primary%12.svg'); }"
         "QWidget#waterCalibrationPage QFrame#calibrationPageCard { background-color: @vv-surface-raised; border: 1px solid @vv-border; border-radius: 12px; }"
         "QWidget#waterCalibrationPage QWidget#calibrationCardHeader { background-color: @vv-surface-raised; border: none; border-bottom: 1px solid @vv-border; border-top-left-radius: 11px; border-top-right-radius: 11px; min-height: %9px; max-height: %9px; }"
         "QWidget#waterCalibrationPage QWidget#calibrationCardBody { background-color: @vv-surface-raised; border: none; border-bottom-left-radius: 11px; border-bottom-right-radius: 11px; }"
@@ -980,7 +989,8 @@ void WaterCalibrationPage::setTheme(bool dark,int percent)
         "QWidget#waterCalibrationPage QScrollArea#calibrationWorkspaceScroll { background-color: @vv-surface-raised; border: none; }"
         "QWidget#waterCalibrationPage QScrollArea#calibrationWorkspaceScroll QWidget#calibrationWorkspaceViewport, QWidget#waterCalibrationPage QWidget#calibrationWorkspace { background-color: @vv-surface-raised; }"
     ).arg(pixels(16)).arg(pixels(14)).arg(pixels(16)).arg(pixels(15)).arg(pixels(28))
-        .arg(pixels(26)).arg(pixels(10)).arg(pixels(30)).arg(pixels(40)).arg(pixels(20)),dark));
+        .arg(pixels(26)).arg(pixels(10)).arg(pixels(30)).arg(pixels(40)).arg(pixels(20))
+        .arg(QCoreApplication::applicationDirPath() + QStringLiteral("/resources/lucide"), dark ? QStringLiteral("-dark") : QString()),dark));
     auto colors=appThemePalette(dark);
     colors.setColor(QPalette::PlaceholderText,appThemeColor(AppThemeColor::TextMuted,dark));
     for(auto *widget:findChildren<QWidget*>())widget->setPalette(colors);

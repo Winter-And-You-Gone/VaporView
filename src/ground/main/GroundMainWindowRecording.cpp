@@ -150,6 +150,7 @@ QDialog *showRecordingCalibrationDialog(QWidget *parent,
                 }, Qt::QueuedConnection);
             });
     });
+    VaporView::installCustomTitleBar(dialog, false);
     dialog->open();
     return dialog;
 }
