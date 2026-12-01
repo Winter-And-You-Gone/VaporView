@@ -669,7 +669,72 @@ void CalibrationService::fitProject(const QSet<QString>& stages)
         if (persist()) message(QStringLiteral("所选阶段拟合完成"));
     });
 }
-void CalibrationService::listFiles() {const auto paths=outsideStateLock([this]{return qMakePair(store_.files(),store_.drafts());});state_.files=paths.first;state_.drafts=paths.second;}
+void CalibrationService::combineDrafts(const QStringList& filenames)
+{
+    submit([this, filenames] {
+        if (!editable() || (dirty_ && !persist())) return;
+        auto paths = filenames;
+        paths.removeDuplicates();
+        if (paths.size() < 2) { message(QStringLiteral("请选择至少两份草稿"), true); return; }
+        CalibrationProject combined;
+        QSet<QString> stageIds, recordIds;
+        const QString error = outsideStateLock([&]() -> QString {
+            for (const auto& path : paths) {
+                QString detail;
+                const auto file = store_.read(path, true, &detail);
+                const auto name = QFileInfo(path).fileName();
+                if (!file.valid) return name + " · " + detail;
+                const auto& source = file.project;
+                if (combined.id.isEmpty()) {
+                    combined = CalibrationProject::create(QStringLiteral("跨草稿联合拟合"), source.unit, source.cellPathM);
+                    combined.wavelengthNm = source.wavelengthNm;
+                    combined.legacyColumnOnly = source.legacyColumnOnly;
+                    combined.replayFirst = source.replayFirst;
+                    combined.replayEnd = source.replayEnd;
+                } else if (source.wavelengthNm != combined.wavelengthNm || source.unit != combined.unit ||
+                           source.legacyColumnOnly != combined.legacyColumnOnly ||
+                           (source.unit == WaterCalibrationUnits::integratedColumn && source.cellPathM != combined.cellPathM) ||
+                           source.replayFirst != combined.replayFirst || source.replayEnd != combined.replayEnd) {
+                    return QStringLiteral("%1 的波长、浓度单位、积分光程或取峰窗口与首份草稿不同").arg(name);
+                }
+                const auto before = combined.stages.size();
+                for (auto stage : source.stages) {
+                    if (stage.status != "complete") continue;
+                    if (stageIds.contains(stage.id)) return QStringLiteral("%1 与已选草稿包含同一采集阶段，请选择独立来源").arg(name);
+                    stageIds.insert(stage.id);
+                    for (const auto& lane : std::as_const(stage.samples))
+                        for (const auto& row : lane) recordIds.insert(row.feature.id);
+                    if (stage.sourceDraft.isEmpty()) stage.sourceDraft = name;
+                    combined.stages.append(std::move(stage));
+                }
+                if (combined.stages.size() == before) return QStringLiteral("%1 没有已完成的采集阶段").arg(name);
+                combined.revision = std::max(combined.revision, source.revision);
+            }
+            QString saveError;
+            if (!store_.saveDraft(combined, &saveError)) return saveError;
+            return {};
+        });
+        if (!error.isEmpty()) { message(error, true); return; }
+        state_.project = std::move(combined);
+        state_.activeStage = -1;
+        recordedIds_ = std::move(recordIds);
+        dirty_ = false;
+        listFiles();
+        message(QStringLiteral("联合草稿已保存，请勾选参与拟合的阶段"));
+    });
+}
+void CalibrationService::listFiles()
+{
+    const auto paths = outsideStateLock([this] { return qMakePair(store_.files(), store_.drafts()); });
+    const auto dates = outsideStateLock([&] {
+        QMap<QString, QString> result;
+        for (const auto& path : paths.second) result.insert(path, CalibrationFileStore::draftCreatedUtc(path));
+        return result;
+    });
+    state_.files = paths.first;
+    state_.drafts = paths.second;
+    state_.draftCreatedUtc = dates;
+}
 void CalibrationService::refreshFiles() {submit([this]{listFiles();});}
 void CalibrationService::inspectFile(const QString& filename)
 {submit([this,filename]{QString error;const auto f=outsideStateLock([&]{return store_.read(filename,false,&error);});

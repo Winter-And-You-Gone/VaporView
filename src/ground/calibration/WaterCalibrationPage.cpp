@@ -11,6 +11,8 @@
 #include <QCheckBox>
 #include <QComboBox>
 #include <QDateTime>
+#include <QDialog>
+#include <QDialogButtonBox>
 #include <QDoubleSpinBox>
 #include <QFileDialog>
 #include <QDir>
@@ -150,6 +152,12 @@ QString stageRsd(const ConcentrationStage& stage, int wave)
     return QStringLiteral("%1 nm · 30 秒 RSD %2").arg(wave).arg(result);
 }
 struct HistoryResult {ConcentrationSnapshot legacy;RecordedConcentrations recorded;bool isRecorded=false;};
+QString draftLabel(const CalibrationView& view, const QString& path)
+{
+    const auto created = QDateTime::fromString(view.draftCreatedUtc.value(path), Qt::ISODateWithMs).toLocalTime();
+    const auto time = created.isValid() ? created.toString("yyyy-MM-dd HH:mm:ss.zzz") : QStringLiteral("未知");
+    return QStringLiteral("创建于 %1 · %2").arg(time, QFileInfo(path).fileName());
+}
 QString documentSummary(const QJsonObject& document)
 {
     const auto project = document["project"].toObject();
@@ -434,7 +442,41 @@ WaterCalibrationPage::WaterCalibrationPage(QWidget *parent,const QString& root,s
     button(QStringLiteral("排除选中点"),"calibrationExclude",excludeRow,[exclude]{exclude(true);});
     button(QStringLiteral("恢复选中点"),"calibrationRestore",excludeRow,[exclude]{exclude(false);});actions->addLayout(excludeRow);actions->addStretch();
     s.statistics=table({QStringLiteral("波长"),QStringLiteral("原始 / 有效 / 质量无效 / 人工排除 / 参与统计"),QStringLiteral("均值"),QStringLiteral("标准差"),QStringLiteral("最小 / 最大")},review);s.statistics->setMaximumHeight(120);r->addWidget(s.statistics);
-    r->addWidget(new QLabel(QStringLiteral("参与拟合的阶段（至少两个不同浓度）")));
+    auto *sources = new QHBoxLayout;
+    sources->addWidget(new QLabel(QStringLiteral("参与拟合的阶段（至少两个不同浓度）")));
+    button(QStringLiteral("跨草稿拟合…"), "calibrationCombineDrafts", sources, [this] {
+        auto& s = *state_;
+        QDialog dialog(this);
+        dialog.setWindowTitle(QStringLiteral("跨草稿拟合"));
+        auto *layout = new QVBoxLayout(&dialog);
+        layout->addWidget(new QLabel(QStringLiteral("选择至少两份草稿，将已完成的阶段汇入新的联合草稿。")));
+        auto *list = new QListWidget(&dialog);
+        list->setObjectName("calibrationSourceDrafts");
+        layout->addWidget(list);
+        for (const auto& path : s.view.drafts) {
+            auto *item = new QListWidgetItem(draftLabel(s.view, path), list);
+            item->setData(Qt::UserRole, path);
+            item->setCheckState(Qt::Unchecked);
+        }
+        auto *actions = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
+        auto *ok = actions->button(QDialogButtonBox::Ok);
+        ok->setText(QStringLiteral("创建联合草稿"));
+        ok->setEnabled(false);
+        QStringList paths;
+        connect(list, &QListWidget::itemChanged, &dialog, [&](QListWidgetItem*) {
+            paths.clear();
+            for (int i = 0; i < list->count(); ++i)
+                if (list->item(i)->checkState() == Qt::Checked) paths << list->item(i)->data(Qt::UserRole).toString();
+            ok->setEnabled(paths.size() >= 2);
+        });
+        connect(actions, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
+        connect(actions, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+        layout->addWidget(actions);
+        dialog.resize(650, 340);
+        if (dialog.exec() == QDialog::Accepted) s.service->combineDrafts(paths);
+    });
+    sources->addStretch();
+    r->addLayout(sources);
     s.fitStages = new QListWidget(review);
     s.fitStages->setObjectName("calibrationFitStages");
     s.fitStages->setMaximumHeight(110);
@@ -617,7 +659,7 @@ void WaterCalibrationPage::refresh()
         s.statisticsRevision = v.project.revision;
         s.fitProgress->setValue(0);
     }
-    if (oldTask != v.project.id) s.selectableStages.clear();
+    if (oldTask != v.project.id) { s.selectableStages.clear(); s.fitStages->clear(); s.reviewFingerprint.clear(); }
     if(oldTask!=v.project.id){++s.historyRequest;s.exportHistory->setEnabled(false);s.details->clear();s.name->setText(v.project.name);if(v.project.cellPathM>0)s.cellPath->setValue(v.project.cellPathM);s.stageIndex=-1;}
     s.concentration->setSuffix(" " + v.project.stageUnit());
     if(oldTask!=v.project.id && v.project.wavelengthNm){
@@ -683,7 +725,7 @@ void WaterCalibrationPage::refresh()
         s.acquisitionRsd->setText(QStringLiteral("30 秒 RSD —"));
         s.trend816->setStage({},816);s.trend1368->setStage({},1368);
         s.progress->setValue(0);s.progressText->setText(QStringLiteral("创建任务并添加浓度阶段；每阶段默认 10 分钟，每个新任务采集一个波长。"));}
-    const auto fill=[](QComboBox *combo,const QStringList& paths){const auto old=combo->currentData().toString();QSignalBlocker b(combo);combo->clear();for(const auto& path:paths)combo->addItem(QFileInfo(path).fileName(),path);const int i=combo->findData(old);if(i>=0)combo->setCurrentIndex(i);};
+    const auto fill=[&](QComboBox *combo,const QStringList& paths){const auto old=combo->currentData().toString();QSignalBlocker b(combo);combo->clear();for(const auto& path:paths)combo->addItem(combo == s.drafts ? draftLabel(v, path) : QFileInfo(path).fileName(),path);const int i=combo->findData(old);if(i>=0)combo->setCurrentIndex(i);};
     fill(s.files,v.files);fill(s.drafts,v.drafts);
     {
         QSignalBlocker block(s.reviewStage);
@@ -776,6 +818,7 @@ void WaterCalibrationPage::refreshReview()
             const auto& stage = p.stages[i];
             if (stage.status != "complete") continue;
             auto *item = new QListWidgetItem(QStringLiteral("阶段 %1 · %2 %3").arg(i+1).arg(stage.concentration,0,'g',8).arg(p.stageUnit()), s.fitStages);
+            if (!stage.sourceDraft.isEmpty()) item->setText(item->text() + " · " + stage.sourceDraft);
             item->setData(Qt::UserRole, stage.id);
             const bool selected = initial && p.fits.contains(w) ? p.fits[w].stageIds.contains(stage.id) : !unchecked.contains(stage.id);
             item->setCheckState(selected ? Qt::Checked : Qt::Unchecked);

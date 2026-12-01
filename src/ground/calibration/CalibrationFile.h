@@ -25,6 +25,7 @@ public:
     QString draftsDirectory() const;
     QStringList files() const;
     QStringList drafts() const;
+    static QString draftCreatedUtc(const QString& filename);
     bool saveDraft(const CalibrationProject&, QString *error) const;
     // Append-only acquisition saves. Editing raw records/revisions uses saveDraft.
     // Each atomic part is chained to the current full checkpoint's file ID.

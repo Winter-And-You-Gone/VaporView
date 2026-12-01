@@ -38,6 +38,7 @@ struct CalibrationView
     QString selectionKey() const { return selected.sha256 + companion.sha256; }
     QString selectionNames() const;
     QStringList files, drafts;
+    QMap<QString, QString> draftCreatedUtc;
     QMap<int, ConcentrationResult> live;
     QMap<int, qint64> liveAgeMs;
     Environment compensationEnvironment;
@@ -83,6 +84,7 @@ public:
     void exclude(const QString& stage, int wavelength, const QSet<QString>& ids, bool excluded, const QString& reason);
     void confirmReview();
     void fitProject(const QSet<QString>& stages = {});
+    void combineDrafts(const QStringList& filenames);
     void generateFile(const QString& name);
     void openProject(const QString& filename, bool draft);
     // If supplied, completion receives the error (or an empty string) and may run on the worker.
