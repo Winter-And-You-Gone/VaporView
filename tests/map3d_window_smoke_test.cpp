@@ -66,6 +66,7 @@
 #include <QThread>
 #include <QThreadPool>
 #include <QTimer>
+#include <QToolBar>
 #include <QToolButton>
 #include <QWidgetAction>
 #include <QWindow>
@@ -735,6 +736,42 @@ void checkLiveReadings(VaporView::Map3D::Map3DWindow& window)
     require(shows("map3DProfileCaption", QStringLiteral("导航海拔高度"))
             && metric->itemText(metric->count() - 1) == QStringLiteral("激光测距高度"),
             "profile navigation altitude is distinct from laser range");
+    {
+        auto* toolbar = window.findChild<QToolBar*>(QStringLiteral("map3DToolbar"));
+        require(toolbar && bar->parentWidget() == toolbar,
+                "main heat legend sits inline inside the top toolbar without an extra full-width row");
+        auto* col = panel->findChild<QLabel*>(QStringLiteral("map3DLiveColumnWater"));
+        auto* ins = panel->findChild<QLabel*>(QStringLiteral("map3DLiveInSituWater"));
+        auto* temp = panel->findChild<QLabel*>(QStringLiteral("map3DLiveTemperature"));
+        auto* hum = panel->findChild<QLabel*>(QStringLiteral("map3DLiveHumidity"));
+        auto* pres = panel->findChild<QLabel*>(QStringLiteral("map3DLivePressure"));
+        auto* lid = panel->findChild<QLabel*>(QStringLiteral("map3DLiveLidar"));
+        require(col && ins && temp && hum && pres && lid, "all telemetry labels exist");
+        require(std::abs(col->mapTo(panel, QPoint(0, 0)).y() - ins->mapTo(panel, QPoint(0, 0)).y()) <= 4
+                    && ins->mapTo(panel, QPoint(0, 0)).x() > col->mapTo(panel, QPoint(0, 0)).x(),
+                "water vapor KPI tiles share one horizontal row");
+        require(std::abs(temp->mapTo(panel, QPoint(0, 0)).y() - hum->mapTo(panel, QPoint(0, 0)).y()) <= 4
+                    && std::abs(pres->mapTo(panel, QPoint(0, 0)).y() - lid->mapTo(panel, QPoint(0, 0)).y()) <= 4
+                    && pres->mapTo(panel, QPoint(0, 0)).y() > temp->mapTo(panel, QPoint(0, 0)).y(),
+                "ambient and ranging telemetry tiles form a compact 2x2 grid");
+        const QSize previousSize = window.size();
+        window.resize(1200, 780);
+        QCoreApplication::processEvents();
+        const int plotHeightNormal = plot->height();
+        auto* profileCard = panel->findChild<QFrame*>(QStringLiteral("map3DProfileCard"));
+        require(profileCard != nullptr, "profile card container exists");
+        const int bottomGapNormal = scrollContent->height() - (profileCard->geometry().bottom() + 1);
+        require(bottomGapNormal <= 12, "profile card fills the remaining vertical space without trailing blank gap");
+        window.resize(1360, 920);
+        QCoreApplication::processEvents();
+        require(plot->height() > plotHeightNormal + 60,
+                "water profile plot expands vertically when the window grows taller");
+        window.resize(previousSize);
+        QCoreApplication::processEvents();
+        auto* displayDialog = window.findChild<QDialog*>(QStringLiteral("map3DDisplayPanel"));
+        require(displayDialog && !displayDialog->styleSheet().contains(QStringLiteral("@vv-")),
+                "display settings dialog resolves all theme tokens");
+    }
     require(revisionReads == 1 && snapshots == 1 && lastResolution == 5
             && plot->accessibleDescription().contains(QStringLiteral("n=1")),
             "the visible profile fetches and displays its data immediately");
