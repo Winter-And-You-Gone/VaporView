@@ -11,6 +11,9 @@
 #include <QScrollArea>
 #include <QScrollBar>
 #include <QVBoxLayout>
+#ifdef Q_OS_WIN
+#include <qt_windows.h>
+#endif
 #include <cstdlib>
 #include <iostream>
 
@@ -103,6 +106,32 @@ void testShadowLayoutUpdates()
     require(paints.count > 0, "resizing a card repaints its shadow");
     require(shadowAfterMove != shadow->grab().toImage(), "resizing a card updates the rendered shadow");
     shadow->removeEventFilter(&paints);
+#ifdef Q_OS_WIN
+    if (QGuiApplication::platformName() == QStringLiteral("windows"))
+    {
+        QPushButton button(QStringLiteral("Action"), card);
+        button.setGeometry(10, 10, 80, 40);
+        button.show();
+        const auto buttonHandle = reinterpret_cast<HWND>(button.winId());
+        shadow->winId(); // Reproduce native child promotion in the main window.
+        shadow->raise();
+        settle();
+        RECT bounds{};
+        GetClientRect(buttonHandle, &bounds);
+        POINT center{bounds.right / 2, bounds.bottom / 2};
+        ClientToScreen(buttonHandle, &center);
+        const HWND target = WindowFromPoint(center);
+        require(target == buttonHandle, "native mouse hit reaches the button beneath the shadow");
+        bool clicked = false;
+        QObject::connect(&button, &QPushButton::clicked, [&] { clicked = true; });
+        ScreenToClient(target, &center);
+        const LPARAM point = MAKELPARAM(center.x, center.y);
+        PostMessageW(target, WM_LBUTTONDOWN, MK_LBUTTON, point);
+        PostMessageW(target, WM_LBUTTONUP, 0, point);
+        require(VaporViewTest::processEventsUntil(1000, [&] { return clicked; }),
+                "the button receives a native click through the shadow");
+    }
+#endif
     window.close();
 
     QScrollArea scroll;
