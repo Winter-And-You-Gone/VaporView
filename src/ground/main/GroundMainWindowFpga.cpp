@@ -551,7 +551,7 @@ void MainWindow::submitFpgaInstrument(const QJsonObject& request,std::function<v
 
 void MainWindow::executeFpgaInstrument(const QJsonObject& request,std::function<void(const QJsonObject&)> reply)
 {
-    if(!isFpgaRelayPath()) {reply({{"ok",false},{"detail",QStringLiteral("设备传输路径已切换。")}});return;}
+    if(!isFpgaRelayPath() && request.value("op")!="save_device_defaults" && request.value("op")!="restore_device_defaults") {reply({{"ok",false},{"detail",QStringLiteral("设备传输路径已切换。")}});return;}
     if(isRemoteSkyMode() && !isUiTestMode()) {
         if(state_->fpga_instrument_reply_ || state_->fpga_session_.requestId || !state_->fpga_session_.remoteReady()) {
             reply({{"ok",false},{"detail",QStringLiteral("天空端 FPGA 未就绪或正在执行其它事务。")}});return;
@@ -964,6 +964,9 @@ void MainWindow::setupFpgaControlPage()
     });
     const auto motorOperationGeneration=std::make_shared<quint64>(0);
     connect(page,&FpgaControlPage::operationRequested,this,[this,dispatch,controller,page,motorOperationGeneration](const QJsonObject& request) {
+        if(request.value("op")=="save_device_defaults" || request.value("op")=="restore_device_defaults") {
+            submitFpgaInstrument(request,[page](const QJsonObject& result){page->finishDeviceDefaults(result);});return;
+        }
         const auto generation=request.value("op")=="motor"?++*motorOperationGeneration:0;
         if(request.value("op")!="motor" || isUiTestMode() || isRemoteSkyMode()) {
             dispatch(request,[controller,request]{controller->executeOperation(request);});return;
