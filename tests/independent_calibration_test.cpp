@@ -5,6 +5,7 @@
 #include <QCoreApplication>
 #include <QDir>
 #include <QJsonArray>
+#include <QJsonDocument>
 #include <cmath>
 
 using namespace IndependentCalibrationTest;
@@ -14,13 +15,23 @@ int main(int argc,char **argv)
     {
         Rig rig;rig.task(816,QStringLiteral("ppmv·m"),37.5);
         rig.service->addStage(100,500);rig.service->synchronize();rig.pair(2,4);
-        rig.service->noteConfiguration(false,{{"registers",QJsonObject{{"version",42}}},
-                                              {"configuration",QJsonObject{{"backend","simulator"},{"adcRateHz",1000}}}});
+        const QJsonObject channel{{"polarity", -1}, {"cutoffHz", 250}, {"scanMilliHz", 75000},
+                                  {"dac", QJsonObject{{"offset", -12}}}};
+        QJsonObject config{{"backend", "simulator"}, {"adcRateHz", 1000}, {"channels", QJsonArray{channel}}};
+        QJsonObject registers{{QString::number(0x4014), 998}};
+        const auto settings = [&] { return QJsonObject{{"configuration", config}, {"registers", registers}}; };
+        rig.service->noteConfiguration(false, settings());
         rig.service->beginGasSwitch(0,"bottle-7/cert-9");rig.service->synchronize();rig.pair(99,4);
         VaporView::FpgaWave::CompletedStream adc;
         adc.source = 0x21; adc.message = 0x1000; adc.rate = 1000000; adc.adcBits = 24; adc.totalPoints = 1;
         adc.complete = true; adc.fragmentFirstPoints = {0}; adc.fragmentPointCounts = {1}; adc.pointBytes = QByteArray(4, 0x12);
         rig.service->recordAdc(1700000000000000ULL, adc);
+        registers.insert(QString::number(0x4024), 10); // Drop counter, not a setting.
+        rig.service->noteConfiguration(false, settings());
+        config.insert("adcRateHz", 2000);
+        rig.service->noteConfiguration(true, settings());
+        check(rig.service->view().project.stages[0].acquisitionSettings.size() == 1, "ignore counters and inactive transport");
+        rig.service->noteConfiguration(false, settings());
         rig.service->noteSensor("probe",{{"temperature_c",21.3}});
         rig.service->startStage(0);rig.service->synchronize();rig.now+=500;rig.pair(2,4);
         rig.stage(200,4,8,500);rig.service->fitProject();rig.service->generateFile("original");rig.service->synchronize();
@@ -31,11 +42,21 @@ int main(int argc,char **argv)
         const QString run=stage.evidenceRuns.first().toString();const auto timeline=read(QDir(dir).filePath(run+".jsonl"));
         check(!timeline.contains("\"device\"") && !timeline.contains("\"backend\"") && timeline.contains("adcRateHz"),
               "evidence records acquisition settings without device metadata");
+        const auto saved = QJsonDocument::fromJson(original).object().value("project")["stages"][0]["acquisition_settings"].toArray();
+        const auto first = saved.first()["settings"];
+        const auto groups = first["desired"]["channels"][0];
+        check(saved.size() == 2 && saved == stage.acquisitionSettings && saved.first()["run"] == run &&
+              !saved.first()["utc"].toString().isEmpty() && !first["desired"].toObject().contains("backend") &&
+              first["desired"]["adcRateHz"] == 1000 && saved.last()["settings"]["desired"]["adcRateHz"] == 2000 &&
+              first["register_readback"]["0x4014"] == 998 && groups["ADC"]["polarity"] == -1 &&
+              groups["DAC"]["offset"] == -12 && groups["DLIA"]["cutoffHz"] == 250 && groups["WMS"]["scanMilliHz"] == 75000,
+              "vcal preserves per-run desired settings and independent readbacks at start and on change");
         check(stage.adcFiles.contains(run+".adc.dat") && original.contains((run+".adc.dat").toUtf8()) &&
               QFileInfo(QDir(dir).filePath(run+".adc.dat")).size() > 20, "generated calibration references recorded ADC samples");
         for(const auto& event:{"bottle-7/cert-9","gas_switch","stabilizing","sensor","stable_start","collecting","complete","37.5","registers"})
             check(timeline.contains(event),event);
         rig.bus.setDevice(false,{});rig.service->openProject(file,false);rig.service->synchronize();
+        check(rig.service->view().project.stages[0].acquisitionSettings == saved, "reopening file preserves settings history");
         rig.service->replayWaves(dir,0,0);rig.service->fitProject();rig.service->synchronize();view=rig.service->view();
         check(!view.error && view.project.fits[816].parameters.a==fit.a && view.project.fits[816].parameters.b==fit.b,"full wave replay reproduces offline fit");
         rig.service->replayWaves(dir,0,1);rig.service->fitProject();rig.service->generateFile("window");rig.service->synchronize();view=rig.service->view();

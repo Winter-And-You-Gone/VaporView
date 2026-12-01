@@ -5,6 +5,61 @@
 
 namespace VaporView::Ground::Calibration
 {
+namespace {
+QJsonObject numericSettings(const QJsonObject& source, std::initializer_list<const char*> keys)
+{
+    QJsonObject result;
+    for (const auto key : keys) {
+        const auto value = source.value(key);
+        if (value.isDouble() || value.isBool()) result.insert(key, value);
+    }
+    return result;
+}
+
+QJsonObject acquisitionSettings(const QJsonObject& source)
+{
+    const auto config = source.value("configuration").toObject();
+    auto desired = numericSettings(config, {"adcRateHz", "adcCnvTicks", "adcBusyTimeoutTicks", "dacConnectorVoltage"});
+    QJsonArray channels;
+    for (const auto channel : config.value("channels").toArray()) {
+        const auto c = channel.toObject();
+        channels.append(QJsonObject{
+            {"ADC", numericSettings(c, {"expectedPoints", "voltsPerCode", "polarity", "calibrated"})},
+            {"WMS", numericSettings(c, {"scanMilliHz", "sineMilliHz", "updateRateHz", "scanAmplitude", "sineAmplitude", "bias", "phase", "phaseMode"})},
+            {"DLIA", numericSettings(c, {"referenceMilliHz", "phase1", "phase2", "outputRateHz", "mode", "fragmentPoints", "cutoffHz"})},
+            {"DAC", numericSettings(c.value("dac").toObject(), {"deviceCtrl", "clearCode", "minCode", "maxCode", "spiClockHz", "gain", "offset"})}});
+    }
+    if (!channels.isEmpty()) desired.insert("channels", channels);
+
+    // Only configuration and active readbacks, excluding FIFO levels, counters and IDs.
+    const auto registers = source.value("registers").toObject();
+    QJsonObject readback;
+    for (int lane = 0; lane < 2; ++lane) {
+        const auto copy = [&](int address) {
+            address += lane * 0x100;
+            const auto value = registers.value(QString::number(address));
+            if (value.isDouble()) readback.insert("0x" + QString::number(address, 16), value);
+        };
+        for (int offset : {4, 0x10, 0x14, 0x18, 0x1c, 0x20, 0x24, 0x28, 0x2c, 0x40, 0x4c, 0x50}) copy(0x2000 + offset); // WMS
+        for (int offset : {4, 0x10, 0x14, 0x18, 0x1c, 0x24, 0x34, 0x38, 0x3c}) copy(0x3000 + offset); // DAC
+        for (int offset : {4, 0x10, 0x14, 0x18, 0x1c, 0x30, 0x34, 0x3c}) copy(0x4000 + offset); // ADC
+        for (int offset : {4, 0x10, 0x14, 0x18, 0x1c, 0x20, 0x24, 0x40, 0x4c, 0x50, 0x58, 0x5c, 0xfc}) copy(0x5000 + offset);
+        for (int offset = 0x60; offset <= 0xec; offset += 4) copy(0x5000 + offset); // DLIA SOS order, coefficients and rates
+    }
+    return {{"desired", desired}, {"register_readback", readback}};
+}
+}
+
+void CalibrationService::recordAcquisitionSettings(const QJsonObject& acquisition)
+{
+    auto& history = state_.project.stages[evidenceStage_].acquisitionSettings;
+    const auto settings = acquisitionSettings(acquisition);
+    const auto previous = history.isEmpty() ? QJsonObject{} : history.last().toObject();
+    if (previous.value("run") == runId_ && previous.value("settings") == settings) return;
+    history.append(QJsonObject{{"run", runId_}, {"utc", calibrationUtcNow()}, {"settings", settings}});
+    dirty_ = true;
+}
+
 QString CalibrationService::evidenceDirectory() const
 {
     return QDir(store_.directory()).filePath("evidence");
@@ -79,6 +134,7 @@ bool CalibrationService::beginEvidence(int index, const QString& gas)
         return false;
     }
     evidenceStage_ = index;
+    recordAcquisitionSettings(remoteEvidence_ ? remoteConfiguration_ : localConfiguration_);
     stage.evidenceRuns.append(runId_);
     stage.adcFiles.append(runId_ + ".adc.dat");
     dirty_ = true;
@@ -152,8 +208,10 @@ void CalibrationService::noteConfiguration(bool remote, const QJsonObject& confi
     if (latest == acquisition)
         return;
     latest = acquisition;
-    if (evidenceStage_ >= 0 && remote == remoteEvidence_)
+    if (evidenceStage_ >= 0 && remote == remoteEvidence_) {
+        recordAcquisitionSettings(latest);
         evidenceEvent({{"event", "configuration"}, {"data", latest}});
+    }
 }
 
 void CalibrationService::replayWaves(const QString& directory, int first, int end)
