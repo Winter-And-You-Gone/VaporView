@@ -11,6 +11,7 @@
 #include <QComboBox>
 #include <QSignalBlocker>
 #include "shared/theme/SingleLevelPopupComboBox.h"
+#include "shared/theme/SingleLevelPopupMenu.h"
 #include <QCoreApplication>
 #include <QFrame>
 #include <QLabel>
@@ -508,7 +509,11 @@ void SessionViewerWindow::setupUi()
                     navigation_refresh_pending_ = true;
             }
         }, Qt::QueuedConnection);
-    fpga_wave_choice_=new VaporView::SingleLevelPopupComboBox(upperWidget);
+    auto *waveChoice = new VaporView::SingleLevelPopupComboBox(upperWidget);
+    auto *menu = waveChoice->popupMenu();
+    // The scroll area may have a native child window. QMenu needs the viewer as its owner.
+    menu->setParent(window(), menu->windowFlags());
+    fpga_wave_choice_ = waveChoice;
     fpga_wave_choice_->setObjectName(QStringLiteral("sessionFpgaWaveformChoice"));fpga_wave_choice_->hide();
     upperLayout->addWidget(fpga_wave_choice_);
     connect(fpga_wave_choice_,&QComboBox::currentIndexChanged,this,[this](int index) {
