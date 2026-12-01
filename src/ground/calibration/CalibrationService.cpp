@@ -452,14 +452,14 @@ QString CalibrationService::preflight() const
         return QStringLiteral("%1 nm 未产生近期完整有效周期，请启动对应的 DLIA 通道并检查 FPGA 数据链路").arg(w);
     return state_.project.validate();
 }
-void CalibrationService::startStage(int i,const QString& gas)
+void CalibrationService::startStage(int i)
 {
-    submit([this,i,gas]{
+    submit([this,i]{
         auto error=preflight();if(!error.isEmpty()){message(error,true);return;}
         if(i<0 || i>=state_.project.stages.size())return;
         auto& s=state_.project.stages[i];if(s.status=="complete" || s.status=="abandoned"){message(QStringLiteral("阶段已完成/废弃；如需重采请新建阶段"),true);return;}
-        if(evidenceStage_>=0 && evidenceStage_!=i){message(QStringLiteral("请先结束其他阶段的原始记录"),true);return;}
-        if(evidenceStage_<0 && !beginEvidence(i,gas))return;
+        if(evidenceStage_>=0){message(QStringLiteral("正在结束上一段原始记录，请稍后再开始"),true);return;}
+        if(!beginEvidence(i))return;
         if(!evidenceEvent({{"event","stable_start"}})){pause(QStringLiteral("无法写入定标事件"));return;}
         if(state_.activeStage==i && s.status=="paused")s.wallMs+=clock_()-wallCursor_;
         else if(!s.startedUtc.isEmpty())s.wallMs=std::max(s.wallMs,quint64(std::max<qint64>(0,QDateTime::fromString(s.startedUtc,Qt::ISODateWithMs).msecsTo(QDateTime::currentDateTimeUtc()))));
@@ -545,7 +545,7 @@ void CalibrationService::process(const PendingPeak& p)
             else error=QStringLiteral("天空端原始波形写入中断");
         } else if(r.incomingWave)reference=outsideStateLock([&]{return waves_.append(r.feature.hostTimeUs,*r.incomingWave,error);});
         else error=QStringLiteral("当前周期缺少原始波形");
-        if(reference.isEmpty() || !evidenceEvent({{"event","cycle"},{"phase",p.stageId.isEmpty()?"stabilizing":"collecting"},
+        if(reference.isEmpty() || !evidenceEvent({{"event","cycle"},{"phase","collecting"},
             {"feature",r.feature.toJson()},{"raw_wave",reference}})) {
             pause(error.isEmpty()?QStringLiteral("定标原始索引写入失败"):error);return;
         }

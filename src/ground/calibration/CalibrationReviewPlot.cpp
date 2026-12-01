@@ -124,7 +124,8 @@ void CalibrationFitPlot::paintEvent(QPaintEvent *)
     painter.save(); painter.setClipRect(box.adjusted(-1,-1,1,1));
     for (int i=0; i<curves.size(); ++i) {
         const auto& f = curves[i].parameters;
-        painter.setPen(QPen(lineColor(i), 2, Qt::PenStyle(1+i%4)));
+        painter.setPen(QPen(lineColor(i), i == selectedCurve ? 3 : 2,
+                            i == activeCurve && i != selectedCurve ? Qt::DashLine : Qt::SolidLine));
         painter.drawLine(map(xmin,std::fma(f.a,xmin,f.b)),map(xmax,std::fma(f.a,xmax,f.b)));
     }
     painter.setPen(QPen(text,1.5)); painter.setBrush(palette().base());
