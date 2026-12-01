@@ -46,6 +46,7 @@ public:
     bool hasRecoveredCalibrationLock() const;
     void setFpgaConfiguration(const FpgaControlConfig& configuration, bool enabled = true);
     bool recordFpgaHarmonics(quint64 hostTimeUs, const FpgaWave::CompletedStream& stream);
+    bool recordFpgaAdc(quint64 hostTimeUs, const FpgaWave::CompletedStream& stream);
     bool recordFpgaSnapshot(quint64 hostTimeUs, const QJsonObject& snapshot);
     quint64 rawFpgaRecordCount() const;
     QJsonObject fpgaRecordingStatistics() const;

@@ -925,7 +925,9 @@ bool CalibrationService::prepareImpl(QJsonObject& snapshot,QString *error)
     const auto runtime=selectedRuntime(f,state_.companion);
     *error=VaporView::Session::validateRuntimeCalibration(runtime);if(!error->isEmpty())return false;
     lockSnapshot_["runtime"]=runtime;
-    sessionDirectory_.clear();if(!saveLock(error))return false;state_.locked=true;snapshot=lockSnapshot_;emit changed();return true;
+    sessionDirectory_.clear();if(!saveLock(error))return false;state_.locked=true;snapshot=lockSnapshot_;
+    if (!remoteTransport_) emit localRecordingRaw(true);
+    emit changed();return true;
 }
 bool CalibrationService::bindSession(const QString& directory,QString *error)
 {
@@ -942,6 +944,7 @@ void CalibrationService::finish()
 {
     std::lock_guard lock(mutex_);const auto file=QDir(store_.draftsDirectory()).filePath("session_lock.json");
     if(QFileInfo::exists(file) && !QFile::remove(file)){message(QStringLiteral("无法删除持久化定标锁，请检查目录权限"),true);return;}
+    if (state_.locked && !remoteTransport_) emit localRecordingRaw(false);
     state_.locked=false;state_.recoveredSession.clear();sessionDirectory_.clear();lockSnapshot_={};emit changed();
 }
 void CalibrationService::finishRecoveredSession()

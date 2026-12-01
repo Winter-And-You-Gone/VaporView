@@ -154,11 +154,11 @@ FPGA 中转首页和 FPGA Session 回放的二次谐波使用逐点 `H2/H1`（�
 
 ## 7. Session、离线回放与导出
 
-FPGA 中转采用与直连相同的 Session 包、记录生命周期和 `raw/waveform.dat`。2026-10-20 起不保存 USB/VLP1 转发包、命令字节、ADC RAW 或独立 FPGA JSONL 档案；两路 DLIA 的完整 H1/H2 必须保存。原始采集开关仍控制实时 RAW 显示，不控制文件输出。旧配置中的 recordRaw/recordDlia 读取兼容，但不再改变新 Session 的 H1/H2 保存策略。
+FPGA 中转采用与直连相同的 Session 包、记录生命周期和 `raw/waveform.dat`。2026-10-20 起不保存 USB/VLP1 转发包、命令字节或独立 FPGA JSONL 档案。开始录制或定标采集时自动开启两路 RAW 上传，录制保存收到的 ADC 原始波形和 DLIA H1/H2。手动停止 RAW 上传会停止后续 ADC 数据。旧配置中的 recordRaw/recordDlia 读取兼容，但不再改变新 Session 的 H1/H2 保存策略。
 
 | 路径 | 当前内容 |
 |---|---|
-| `raw/waveform.dat` | VVRAWDAT v2、source=5；直连 type=1 保持原格式，FPGA type=2 为带版本和通道的 H1/H2 数组 |
+| `raw/waveform.dat` | VVRAWDAT v2、source=5；直连 type=1 保持原格式，FPGA type=2 为 H1/H2 数组，type=4 为 ADC 原始采样 |
 | `sensors/waveform_features.csv` | 每个 FPGA 周期的归一化峰值、索引、均值/RMS、质量，以及来源/分量/算法版本/周期/分段/tick/波形记录序号 |
 | `config/device_config.json` | 初始 FPGA 配置、归一化规则；后续配置和连接/分段快照进入现有事件日志 |
 | `session.json` | 统一波形和特征行数、归一化处理元数据；实际采样率和变长点数以各记录为准 |

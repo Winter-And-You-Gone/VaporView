@@ -145,6 +145,7 @@ QJsonObject ConcentrationStage::toJson() const
         {"configured_ms",QString::number(configuredMs)},{"effective_ms",QString::number(effectiveMs)},
         {"wall_ms",QString::number(wallMs)},{"started_utc",startedUtc},{"completed_utc",completedUtc},
         {"channels",channels},{"statistics",stats},{"exclusions",ops}};
+    if(!adcFiles.isEmpty())j["adc_files"]=adcFiles;
     if(!evidenceRuns.isEmpty())j["evidence_runs"]=evidenceRuns;
     return j;
 }
@@ -336,6 +337,7 @@ CalibrationProject CalibrationProject::fromJson(QJsonObject j,QString *error,con
         const auto o=stages.takeAt(0).toObject(); ConcentrationStage s;
         s.id=o["id"].toString();s.note=o["note"].toString();s.status=o["status"].toString();
         s.evidenceRuns=o["evidence_runs"].toArray();
+        s.adcFiles=o["adc_files"].toArray();
         s.startedUtc=o["started_utc"].toString();s.completedUtc=o["completed_utc"].toString();s.concentration=o["concentration"].toDouble(-1);
         bool ok=true;
         const auto ms=[&](const char *key) { bool parsed=false;auto n=o[QLatin1String(key)].toString().toULongLong(&parsed);ok&=parsed;return n; };

@@ -24,7 +24,9 @@ public:
     QJsonObject statusDocument() const { return status_; }
     static bool validateOperation(const QJsonObject& operation, QString *error = nullptr);
 signals:
+    void recordingRawRequested(bool required);
     void harmonicCycleReady(quint64 hostTimestampUs, const VaporView::FpgaWave::CompletedStream& stream);
+    void adcCycleReady(quint64 hostTimestampUs, const VaporView::FpgaWave::CompletedStream& stream);
     void statusChanged(QJsonObject status);
     void observationEpochReceived(const QByteArray& encodedEpoch);
     void measurementUpdated(const VaporView::FpgaSensor::AdaptedMeasurements& measurement);

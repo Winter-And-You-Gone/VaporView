@@ -374,6 +374,24 @@ UnifiedRawCatalogResult loadUnifiedRawCatalog(
     for (const VaporView::SessionRawDat::RawRecordIndex& record : scanResult.records)
     {
         const auto& header = record.header;
+        if (header.recordType == VaporView::SessionRawDat::kRecordTypeAdc) {
+            VaporView::Session::AdcLayout layout;
+            if (!file.seek(qint64(record.payloadOffset)) || !VaporView::Session::parseAdcHeader(
+                    file.read(VaporView::Session::kAdcHeaderSize), header.payloadSize, layout)) {
+                result.status = UnifiedRawCatalogStatus::Error;
+                result.error = QStringLiteral("Invalid ADC waveform header"); return result;
+            }
+            auto choice = std::find_if(catalog.fpgaChoices.begin(), catalog.fpgaChoices.end(),
+                [&](const auto& c) { return c.source == layout.channel; });
+            if (choice == catalog.fpgaChoices.end()) {
+                catalog.fpgaChoices.push_back({layout.channel, 0, QStringLiteral("ADC%1 / RAW").arg(layout.channel - 0x20), {}, int(layout.points), {}});
+                choice = catalog.fpgaChoices.end() - 1;
+            }
+            choice->timestampsUs.append(header.hostTimestampUs);
+            choice->sampleFrames.push_back({filename, record.payloadOffset, header.payloadSize, header.hostTimestampUs,
+                VaporView::TcpFloatEncoding::Unknown, false, header.sequence, true});
+            continue;
+        }
         if (header.recordType == VaporView::SessionRawDat::kRecordTypeHarmonicPair) {
             VaporView::Session::HarmonicLayout layout;
             if (!file.seek(qint64(record.payloadOffset)) ||
@@ -777,6 +795,14 @@ SessionWaveformFrameResult SessionWaveformRepository::readFrame(
             return result;
         }
         const QByteArray payload = file.read(static_cast<qint64>(frame.harmonicPayloadSize));
+        if (frame.adc) {
+            QVector<double> samples;
+            result.success = VaporView::Session::decodeAdc(payload, samples);
+            if (!result.success) result.error = QStringLiteral("Invalid ADC waveform");
+            result.samples = QVector<float>(samples.cbegin(), samples.cend());
+            result.timestampUs = frame.timestampUs; result.sourceFilename = frame.filename;
+            return result;
+        }
         if (frame.harmonicPair) {
             result.samples = VaporView::Session::harmonicSamples(payload, catalog.fpgaComponent);
             result.timestampUs = frame.timestampUs; result.sourceFilename = frame.filename;
@@ -1084,10 +1110,15 @@ SessionWaveformPeakSeriesResult SessionWaveformRepository::calculatePeakSeries(
                 }
                 openFilename = frame.filename;
             }
-            if (frame.harmonicPair) {
+            if (frame.harmonicPair || frame.adc) {
                 if (!file.seek(qint64(frame.harmonicPayloadOffset))) { fail(frame.filename); break; }
                 const auto payload = file.read(frame.harmonicPayloadSize);
-                const auto samples = VaporView::Session::harmonicSamples(payload, catalog.fpgaComponent);
+                QVector<float> samples;
+                if (frame.adc) {
+                    QVector<double> adc;
+                    if (!VaporView::Session::decodeAdc(payload, adc)) { fail(frame.filename); break; }
+                    samples = QVector<float>(adc.cbegin(), adc.cend());
+                } else samples = VaporView::Session::harmonicSamples(payload, catalog.fpgaComponent);
                 if (payload.size() != frame.harmonicPayloadSize || samples.isEmpty()) { fail(frame.filename); break; }
                 result.timestampsUs.append(frame.timestampUs);
                 result.peakValues.append(peakValue(samples, searchStartIndex, searchEndIndex));

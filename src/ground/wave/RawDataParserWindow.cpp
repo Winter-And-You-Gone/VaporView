@@ -378,6 +378,7 @@ QString recordTypeName(quint16 sourceId, quint16 recordType, bool english)
     case VaporView::SessionRawDat::kSourceDistance:
         return lidarProtocolName(recordType, english);
     case VaporView::SessionRawDat::kSourceWaveform:
+        if (recordType == VaporView::SessionRawDat::kRecordTypeAdc) return QStringLiteral("FPGA ADC RAW");
         return recordType == VaporView::SessionRawDat::kRecordTypeHarmonicPair
             ? QStringLiteral("FPGA H1/H2") : QStringLiteral("TCP wave payload");
     case VaporView::SessionRawDat::kSourceLaserTemperatureController:
@@ -1830,7 +1831,10 @@ bool RawDataParserWindow::Impl::recordMatches(const RawRecordIndex& record, cons
         {
             if (record.source_id == VaporView::SessionRawDat::kSourceWaveform)
             {
-                if (record.record_type == VaporView::SessionRawDat::kRecordTypeHarmonicPair) {
+                if (record.record_type == VaporView::SessionRawDat::kRecordTypeAdc) {
+                    VaporView::Session::AdcLayout adc;
+                    record.decode_ok = VaporView::Session::parseAdcHeader(readPayload(record, VaporView::Session::kAdcHeaderSize), record.payload_size, adc);
+                } else if (record.record_type == VaporView::SessionRawDat::kRecordTypeHarmonicPair) {
                     VaporView::Session::HarmonicLayout layout;
                     record.decode_ok = VaporView::Session::parseHarmonicLayout(
                         readPayload(record, VaporView::Session::kHarmonicHeaderSize), record.payload_size, layout) ? 1 : 0;
@@ -3051,6 +3055,14 @@ RawDecodedRecord decodeRawRecord(const RawRecordIndex& record, const QByteArray&
                 field("original_point_count", l.originalPoints); field("stored_point_count", l.storedPoints);
                 field("fpga_tick", l.fpgaTick); field("segment_id", l.segment); field("quality_flags", l.quality);
                 field("sample_type", quint16(l.sampleType)); field("input_format", l.inputFormat);
+            }
+        } else if (record.record_type == VaporView::SessionRawDat::kRecordTypeAdc) {
+            VaporView::Session::AdcLayout adc;
+            decoded.title = QStringLiteral("FPGA ADC RAW");
+            decoded.ok = VaporView::Session::parseAdcHeader(payload, record.payload_size, adc);
+            if (decoded.ok && details) {
+                addField(decoded, decoded.title, "channel_id", QString::number(adc.channel), QString::number(adc.channel), {}, 2, 2);
+                addField(decoded, decoded.title, "stored_points", QString::number(adc.stored), QString::number(adc.stored), {}, 20, 4);
             }
         } else decodeTcpWavePayload(decoded, payload, record.flags, english, details);
         break;

@@ -490,6 +490,8 @@ vaporview_add_test(NAME fpga_session_archive_test COMMAND fpga_session_archive_t
 set_tests_properties(fpga_session_archive_test PROPERTIES LABELS "fast;unit;fpga" TIMEOUT 60)
 
 target_link_libraries(sky_fpga_recording_test PRIVATE vaporview_ground_session_core)
+vaporview_add_test(NAME fpga_adc_recording_test COMMAND sky_fpga_recording_test --adc)
+set_tests_properties(fpga_adc_recording_test PROPERTIES LABELS "fast;fpga;session;calibration" TIMEOUT 60)
 
 add_executable(fpga_control_page_test ${CMAKE_CURRENT_SOURCE_DIR}/fpga_control_page_test.cpp)
 target_link_libraries(fpga_control_page_test PRIVATE vaporview_ground_widgets vaporview_app_config)

@@ -17,6 +17,10 @@ int main(int argc,char **argv)
         rig.service->noteConfiguration(false,{{"registers",QJsonObject{{"version",42}}},
                                               {"configuration",QJsonObject{{"backend","simulator"},{"adcRateHz",1000}}}});
         rig.service->beginGasSwitch(0,"bottle-7/cert-9");rig.service->synchronize();rig.pair(99,4);
+        VaporView::FpgaWave::CompletedStream adc;
+        adc.source = 0x21; adc.message = 0x1000; adc.rate = 1000000; adc.adcBits = 24; adc.totalPoints = 1;
+        adc.complete = true; adc.fragmentFirstPoints = {0}; adc.fragmentPointCounts = {1}; adc.pointBytes = QByteArray(4, 0x12);
+        rig.service->recordAdc(1700000000000000ULL, adc);
         rig.service->noteSensor("probe",{{"temperature_c",21.3}});
         rig.service->startStage(0);rig.service->synchronize();rig.now+=500;rig.pair(2,4);
         rig.stage(200,4,8,500);rig.service->fitProject();rig.service->generateFile("original");rig.service->synchronize();
@@ -27,6 +31,8 @@ int main(int argc,char **argv)
         const QString run=stage.evidenceRuns.first().toString();const auto timeline=read(QDir(dir).filePath(run+".jsonl"));
         check(!timeline.contains("\"device\"") && !timeline.contains("\"backend\"") && timeline.contains("adcRateHz"),
               "evidence records acquisition settings without device metadata");
+        check(stage.adcFiles.contains(run+".adc.dat") && original.contains((run+".adc.dat").toUtf8()) &&
+              QFileInfo(QDir(dir).filePath(run+".adc.dat")).size() > 20, "generated calibration references recorded ADC samples");
         for(const auto& event:{"bottle-7/cert-9","gas_switch","stabilizing","sensor","stable_start","collecting","complete","37.5","registers"})
             check(timeline.contains(event),event);
         rig.bus.setDevice(false,{});rig.service->openProject(file,false);rig.service->synchronize();

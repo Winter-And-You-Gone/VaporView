@@ -3305,8 +3305,6 @@ static void harmonicRecordingUi()
           "simulator calibration is stored in the isolated installation directory");
     acquisition->click();
     check(waitUntil([&]{return acquisition->isEnabled()&&page->findChild<QWidget*>("fpgaWavePlot48")->property("sampleCount").toInt()>0;}),"DLIA acquisition reaches the page");
-    page->findChild<QAbstractButton*>("fpgaRawStart")->click();
-    check(waitUntil([&]{return page->findChild<QWidget*>("fpgaWavePlot32")->property("sampleCount").toInt()>0;}),"RAW upload is active during recording verification");
     const auto originalFile = calibration->view().selected.filename;
     calibration->copyFile(originalFile, QStringLiteral("switched-for-recording"));
     calibration->synchronize();
@@ -3341,6 +3339,8 @@ static void harmonicRecordingUi()
     check(waitUntil([&]{return recording.recording_service_->status().active;}),"UI starts common session recording");
     check(calibration->view().selected.filename == alternateFile && calibration->view().locked,
           "recording locks the calibration file selected in the dialog");
+    check(waitUntil([&]{return page->findChild<QWidget*>("fpgaWavePlot32")->property("sampleCount").toInt()>0;}),
+          "formal recording starts ADC without a manual RAW action");
     processFor(600);recording.stop_recording_btn_->trigger();
     check(waitUntil([&]{return !recording.recording_service_->status().sessionOpen;}),"UI stops and drains recording");
     QDir recordings(output.filePath("simulated_sessions"));const auto sessions=recordings.entryList(QDir::Dirs|QDir::NoDotAndDotDot);
@@ -3348,15 +3348,23 @@ static void harmonicRecordingUi()
     check(!QFile::exists(directory+"/raw/fpga_vlp1.dat"),"active RAW previews do not create protocol archives");
     const auto metadata=VaporView::Ground::SessionLoader::loadMetadata(directory);
     check(metadata.success&&metadata.metadata.waveformFrames>0,"UI records full harmonic cycles");
-    const auto catalog=VaporView::Ground::SessionWaveformRepository::loadCatalog(metadata.metadata);
-    check(catalog.success&&catalog.catalog.fpgaChoices.size()==6&&!catalog.catalog.fpgaSampleCache,"both H1/H2 lanes are indexed without normalized history storage");
+    auto catalog=VaporView::Ground::SessionWaveformRepository::loadCatalog(metadata.metadata);
+    check(catalog.success&&catalog.catalog.fpgaChoices.size()==8&&!catalog.catalog.fpgaSampleCache,"ADC and H1/H2 lanes are indexed");
+    quint64 harmonicFrames = 0;
+    int normalized = -1;
+    for (int i=0; i<catalog.catalog.fpgaChoices.size(); ++i) {
+        const auto& choice = catalog.catalog.fpgaChoices[i];
+        if (choice.component == 6) { harmonicFrames += choice.timestampsUs.size(); normalized = i; }
+    }
+    check(normalized >= 0 && harmonicFrames < metadata.metadata.waveformFrames &&
+          VaporView::Ground::SessionWaveformRepository::selectFpgaWaveform(catalog.catalog,normalized), "harmonic count excludes raw ADC cycles");
     check(VaporView::Ground::SessionWaveformRepository::readFrame(catalog.catalog,0).success,
           "UI-recorded waveform normalizes on demand");
     check(VaporView::Ground::SessionWaveformRepository::loadCachedPeakSeries(catalog.catalog).success,
           "UI-recorded full-cycle normalized peaks persist");
     auto *homeRecording = static_cast<VaporView::Ground::Main::RecordingStatusView *>(window.findChild<QWidget *>("recordingStatusView"));
-    check(homeRecording && homeRecording->statusText().contains(QStringLiteral("归一化峰值记录：%1").arg(metadata.metadata.waveformFrames)) &&
-        homeRecording->statusText().contains(QStringLiteral("H1/H2 周期：%1").arg(metadata.metadata.waveformFrames)) &&
+    check(homeRecording && homeRecording->statusText().contains(QStringLiteral("归一化峰值记录：%1").arg(harmonicFrames)) &&
+        homeRecording->statusText().contains(QStringLiteral("H1/H2 周期：%1").arg(harmonicFrames)) &&
         !homeRecording->statusText().contains(QStringLiteral("仅远程有效")), "Home recording summary exposes real harmonic and normalized feature counts");
     window.close();
 }

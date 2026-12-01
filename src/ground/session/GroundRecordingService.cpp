@@ -1155,7 +1155,7 @@ private:
                             !storage->flush(*waveformFeaturesFile))
                             markWriteFailure();
                         else ++harmonicFrameCount;
-                    } else {
+                    } else if (record.recordType == SessionRawDat::kRecordTypeWaveformPayload) {
                         const auto summary = summarizeTcpWavePeakRecordPayload(record.payload, record.flags);
                         if (summary.pointCount > 0) waveformPointsPerFrame.store(summary.pointCount);
                         appendTcpPeakIndex(record);
@@ -1645,6 +1645,19 @@ bool GroundRecordingService::recordTcpWaveFrame(quint64 hostTimestampUs,
     return impl_->enqueueTcpRawRecord(std::move(record));
 }
 
+bool GroundRecordingService::recordFpgaAdc(quint64 timestamp, const FpgaWave::CompletedStream& stream)
+{
+    std::lock_guard<std::mutex> admission(impl_->harmonicAdmissionMutex);
+    if (!impl_->workerRunning.load() || impl_->paused.load() || impl_->writeFailed.load() ||
+        (stream.firstHostTimeUs && stream.firstHostTimeUs < impl_->fpgaSegmentStartUs.load())) return false;
+    TcpRawRecord record;
+    record.timestampUs = timestamp;
+    record.recordType = SessionRawDat::kRecordTypeAdc;
+    record.payload = VaporView::Session::encodeAdc(stream, impl_->fpgaSegment.load());
+    if (record.payload.isEmpty() || !impl_->enqueueTcpRawRecord(std::move(record))) { impl_->markWriteFailure(); return false; }
+    impl_->fpgaSeen.store(true);
+    return true;
+}
 bool GroundRecordingService::recordFpgaHarmonics(quint64 timestamp, const FpgaWave::CompletedStream& stream)
 {
     std::lock_guard<std::mutex> admission(impl_->harmonicAdmissionMutex);

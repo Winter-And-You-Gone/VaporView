@@ -587,17 +587,27 @@ void processTest()
     QFile rawFile(session+"/raw/waveform.dat");check(rawFile.open(QIODevice::ReadOnly),"common waveform file exists");
     const auto index=SessionRawDat::scan(rawFile);check(index.success()&&index.records.size()>5,"generated harmonic records scan");
     QSet<quint16> savedChannels;
+    int harmonicFrames = 0;
     for(const auto& record:index.records) {
-        check(record.header.sourceId==5&&record.header.recordType==2,"generated record uses common harmonic type");
+        check(record.header.sourceId==SessionRawDat::kSourceWaveform,"generated record uses waveform source");
         check(rawFile.seek(qint64(record.payloadOffset)),"seek generated cycle");
-        const auto bytes=rawFile.read(record.header.payloadSize);Session::HarmonicLayout layout;
+        const auto bytes=rawFile.read(record.header.payloadSize);
+        if (record.header.recordType == SessionRawDat::kRecordTypeAdc) {
+            Session::AdcLayout adc;
+            QVector<double> samples;
+            check(Session::parseAdcHeader(bytes, bytes.size(), adc) && Session::decodeAdc(bytes, samples), "remote ADC codes decode");
+            savedChannels.insert(adc.channel);
+            continue;
+        }
+        ++harmonicFrames;
+        Session::HarmonicLayout layout;
         check(Session::parseHarmonicLayout(bytes,record.header.payloadSize,layout),"generated cycle metadata decodes");
         savedChannels.insert(layout.channel);
         check(layout.storedPoints==layout.originalPoints&&!Session::harmonicSamples(bytes,6).isEmpty(),"generated full-resolution H1/H2 can normalize on demand");
     }
-    check(savedChannels==QSet<quint16>({0x30,0x31}),"both DLIA channels saved without ADC RAW");
+    check(savedChannels==QSet<quint16>({0x20,0x21,0x30,0x31}),"Sky records both ADC and both DLIA channels");
     QFile features(session+"/sensors/waveform_features.csv");check(features.open(QIODevice::ReadOnly),"generated feature file exists");
-    check(features.readAll().trimmed().split('\n').size()==index.records.size()+1,"one persisted normalized feature per generated cycle");
+    check(features.readAll().trimmed().split('\n').size()==harmonicFrames+1,"one persisted normalized feature per generated harmonic cycle");
     operation({{"op","disconnect"}});operation({{"op","connect"},{"backend","auto"},{"locator","simulation://fpga"}});
     wait([&]{return status.value("ready").toBool();},"process reconnect keeps using the simulator backend");
     remote.close();child.process.write("quit\n");child.process.closeWriteChannel();

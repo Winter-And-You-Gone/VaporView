@@ -75,6 +75,7 @@ public:
     void moveStage(int index, int delta);
     void removeStage(int index);
     void beginGasSwitch(int stage, const QString& gas);
+    void recordAdc(quint64 host, const FpgaWave::CompletedStream& stream);
     void noteConfiguration(bool remote, const QJsonObject& configuration);
     void replayWaves(const QString& directory, int first, int end);
     void startStage(int index, const QString& gas = {});
@@ -108,6 +109,7 @@ public:
         const VaporView::Session::HarmonicLayout&, const FpgaWave::NormalizedFeature&) override;
 signals:
     void changed();
+    void localRecordingRaw(bool required);
     void remoteWaveControl(const QJsonObject& command);
     void fitProgress(int done, int total);
     void waterSample(int wavelength, QString selectionKey, QString id, quint64 timeUs, double value, QString invalidReason);

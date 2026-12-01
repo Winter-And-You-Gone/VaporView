@@ -1221,6 +1221,11 @@ void MainWindow::setupFpgaControlPage()
     connect(controller,&Controller::temperatureDataUpdated,controller,[recorder](const VaporView::TemperatureControllerData& data) {
         recorder->recordTemperatureControllerStatus(VaporView::Ground::Session::GroundRecordingService::currentTimestampUs(),data);
     },Qt::DirectConnection);
+    connect(calibration, &VaporView::Ground::Calibration::CalibrationService::localRecordingRaw, controller, &Controller::requestRecordingRaw, Qt::QueuedConnection);
+    connect(controller, &Controller::adcCycleReady, this, [recorder, calibration](quint64 t, const auto& stream) {
+        recorder->recordFpgaAdc(t, stream);
+        calibration->recordAdc(t, stream);
+    }, Qt::DirectConnection);
     auto *peakBus = state_->calibration_peak_bus_.get();
     connect(controller,&Controller::harmonicCycleReady,peakBus,[peakBus](quint64 t,const auto& s){peakBus->publish(t,s);},Qt::DirectConnection);
     connect(controller,&Controller::transportConnectionChanged,peakBus,[peakBus](bool connected){if(!connected)peakBus->setDevice(false,{});},Qt::DirectConnection);

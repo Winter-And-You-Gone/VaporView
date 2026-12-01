@@ -125,7 +125,7 @@
 
 - [ ] 开始记录时保存后端/版本/配置/前端校准/压力来源及诊断基线。
 - [ ] 新记录只生成标准 Session 文件：H1/H2 位于 raw/waveform.dat，source=5/type=2；不创建 raw/fpga_vlp1.dat 或 sensors/fpga_frames.jsonl。
-- [ ] 双路完整 H1/H2 不随显示通道或抽稀丢失；给定幅值保留 int32，IQ-only 幅值为 float64，不额外保存 ADC RAW/IQ/通信字节。
+- [ ] 双路完整 H1/H2 不随显示通道或抽稀丢失；给定幅值保留 int32，IQ-only 幅值为 float64，单独核对 ADC0/ADC1 原始码、采样率、周期及分片位置。
 - [ ] 每周期归一化峰值/位置/质量在 waveform_features.csv 中与通道、周期、segment、FPGA tick、外层sequence对应；host time 与 tick 分开。
 - [ ] 拿完整周期逐点计算 H2/H1 复核峰值；峰值点被预览抽稀丢掉时，保存值和新版远程显示仍为完整周期峰值。
 - [ ] device.fpga 结构化日志具有 event/operation/ready/busy，错误附 error_code；配置、连接及分段快照可从现有事件日志追溯。

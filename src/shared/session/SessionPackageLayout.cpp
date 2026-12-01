@@ -220,7 +220,7 @@ QString rawDatFormatDocumentText()
         "- Standard sources: navigation=1, pressure=2, temperature_humidity=3, distance=4, waveform=5, laser_temperature_controller=6, system_temperature_controller=7\n"
         "- temperature_humidity type 1 stores complete HC2A RO-ASCII RDD responses including CR; type 3 is a legacy HMP Modbus RTU response.\n"
         "  (the historical source ID values are unchanged)\n\n"
-        "- raw/waveform.dat source=5: type=1 retains the direct TCP raw/harmonic payload layout; type=2 stores FPGA H1/H2 only.\n"
+        "- raw/waveform.dat source=5: type=1 retains the direct TCP raw/harmonic payload layout; type=2 stores FPGA H1/H2, type=4 stores original FPGA ADC codes and fragment positions.\n"
         "  Type-2 little-endian prefix (48 bytes): uint16 payload_version=1, header_size=48, channel_id, sample_type;\n"
         "  uint32 cycle_id, sample_rate_hz, original_points, stored_points; uint64 fpga_tick, segment_id;\n"
         "  uint32 quality_flags; uint16 input_format, reserved=0. Then stored_points interleaved H1,H2 pairs.\n"

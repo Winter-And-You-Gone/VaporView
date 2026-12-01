@@ -39,6 +39,58 @@ QString number(double value)
 }
 }
 
+bool parseAdcHeader(QByteArrayView bytes, quint32 size, AdcLayout& a)
+{
+    if (bytes.size() < kAdcHeaderSize) return false;
+    const char *p = bytes.data();
+    if (qFromLittleEndian<quint16>(p) != 1) return false;
+    a.channel = qFromLittleEndian<quint16>(p+2);
+    a.format = qFromLittleEndian<quint16>(p+4); a.bits = qFromLittleEndian<quint16>(p+6);
+    a.cycle = qFromLittleEndian<quint32>(p+8); a.rate = qFromLittleEndian<quint32>(p+12);
+    a.points = qFromLittleEndian<quint32>(p+16); a.stored = qFromLittleEndian<quint32>(p+20);
+    a.tick = qFromLittleEndian<quint64>(p+24); a.segment = qFromLittleEndian<quint64>(p+32);
+    a.quality = qFromLittleEndian<quint32>(p+40); a.spans = qFromLittleEndian<quint32>(p+44);
+    return (a.channel == 0x20 || a.channel == 0x21) && a.format <= 1 && a.bits && a.bits <= 32 && a.rate &&
+        a.points <= (1u << 20) && a.stored && a.stored <= a.points && a.spans && a.spans <= 8192 &&
+        size == kAdcHeaderSize + quint64(a.spans)*8 + quint64(a.stored)*4;
+}
+QByteArray encodeAdc(const FpgaWave::CompletedStream& s, quint64 segment)
+{
+    if (s.preview || s.message != 0x1000 || s.pointBytes.isEmpty() || s.pointBytes.size()%4 ||
+        s.fragmentFirstPoints.size() != s.fragmentPointCounts.size()) return {};
+    const quint32 quality = ((!s.complete || s.partial) ? IncompleteCycle : 0) |
+        (s.overflow ? Overflow : 0) | (s.continuityError ? ContinuityError : 0);
+    QByteArray bytes;
+    bytes.reserve(kAdcHeaderSize + 8*s.fragmentPointCounts.size() + s.pointBytes.size());
+    append(bytes, quint16(1)); append(bytes, s.source); append(bytes, s.format); append(bytes, s.adcBits);
+    append(bytes, s.cycleId); append(bytes, s.rate); append(bytes, s.totalPoints); append(bytes, quint32(s.pointBytes.size()/4));
+    append(bytes, s.timestamp); append(bytes, segment); append(bytes, quality); append(bytes, quint32(s.fragmentPointCounts.size()));
+    for (qsizetype i = 0; i < s.fragmentPointCounts.size(); ++i) {
+        append(bytes, s.fragmentFirstPoints[i]); append(bytes, s.fragmentPointCounts[i]);
+    }
+    bytes.append(s.pointBytes);
+    AdcLayout layout;
+    return parseAdcHeader(bytes, quint32(bytes.size()), layout) ? bytes : QByteArray{};
+}
+bool decodeAdc(QByteArrayView bytes, QVector<double>& samples)
+{
+    AdcLayout a;
+    if (!parseAdcHeader(bytes, quint32(bytes.size()), a)) return false;
+    samples.fill(std::numeric_limits<double>::quiet_NaN(), a.points);
+    const char *spans = bytes.data() + kAdcHeaderSize;
+    const char *words = spans + a.spans*8;
+    quint32 used = 0, end = 0;
+    for (quint32 i = 0; i < a.spans; ++i) {
+        const auto first = qFromLittleEndian<quint32>(spans+i*8);
+        const auto count = qFromLittleEndian<quint32>(spans+i*8+4);
+        if (!count || first < end || first > a.points || count > a.points-first || count > a.stored-used) return false;
+        for (quint32 j = 0; j < count; ++j, ++used)
+            samples[first+j] = a.format ? double(qFromLittleEndian<quint32>(words+used*4)) : double(qFromLittleEndian<qint32>(words+used*4));
+        end = first + count;
+    }
+    return used == a.stored;
+}
+
 QJsonObject harmonicProcessingMetadata()
 {
     return {{"algorithm", "h2_over_cycle_mean_h1"}, {"algorithm_version", 2},

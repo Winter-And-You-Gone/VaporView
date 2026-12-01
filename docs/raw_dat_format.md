@@ -14,7 +14,7 @@
 | `raw/pressure.dat` | 2 | 气压传感器有效压力响应原始行字节，包含行结束符 |
 | `raw/temperature_humidity.dat` | 3 | HC2A完整RO-ASCII RDD应答（含CR）；历史type 3保留原HMP Modbus帧 |
 | `raw/distance.dat` | 4 | 已识别协议且校验通过的完整测距帧 |
-| `raw/waveform.dat` | 5 | type=1：直连信号/谐波 payload；type=2：FPGA H1/H2 及周期元数据 |
+| `raw/waveform.dat` | 5 | type=1：直连信号/谐波 payload；type=2：FPGA H1/H2；type=4：FPGA ADC 原始码及周期元数据 |
 | `raw/laser_temperature_controller.dat` | 6 | 激光温控完整、已校验 Modbus RTU response frame |
 | `raw/system_temperature_controller.dat` | 7 | 系统温控完整、已校验 Modbus RTU response frame |
 | `raw/fpga_vlp1.dat`（历史兼容，新记录不创建） | 8 | FPGA完整IN帧、OUT命令、JSON快照、精确USB IN块 |
@@ -69,6 +69,10 @@
 - 系统温控：`record_type = 1` 表示 8 路测量值响应，`2` 表示报警状态响应，`3` 表示主状态响应，`4` 表示 8 路控制状态响应；`flags = 0`。
 - FPGA 谐波 source=5：`record_type=2`、外层 `flags=0`，48 字节版本化 payload 头后跟 H1/H2 成对数组，详见下节。
 - 历史 FPGA source=8（新记录不写）：`record_type=1`完整IN帧，`2`主机OUT命令，`3`JSON快照，`4`精确USB IN块；外层`flags=0`，VLP flags保留在内层原始帧。
+
+## FPGA source=5/type=4 ADC RAW
+
+每条记录保存一个 ADC0（0x20）或 ADC1（0x21）周期。Session 的 `raw/waveform.dat` 和定标的 `<run>.adc.dat` 使用相同编码。48 字节小端头按序包含 `u16 version=1, channel, format, adc_bits`，`u32 cycle, rate_hz, original_points, stored_points`，`u64 fpga_tick, segment`，`u32 quality, span_count`。头后是每段的 `u32 first_point, count`，随后为对应的全部 32 位小端 ADC 原始码。format 0 有符号，format 1 无符号。按原始下标回放，缺失点留空。时间戳取自外层 DAT 记录。原始采样可以与同通道的 DLIA 周期按 FPGA tick 和周期号对照。
 
 ## FPGA source=5/type=2 H1/H2
 

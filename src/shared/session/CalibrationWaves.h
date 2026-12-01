@@ -12,15 +12,18 @@ class CalibrationWaves
   public:
     bool open(const QString& directory, const QString& run, QString& error);
     QJsonObject append(quint64 host, const FpgaWave::CompletedStream& stream, QString& error);
+    bool appendAdc(quint64 host, const FpgaWave::CompletedStream& stream, QString& error);
     static bool read(const QString& directory, const QJsonObject& reference, quint64 host,
                      FpgaWave::CompletedStream& stream, QString& error);
     void close()
     {
         file_.close();
+        adc_.close();
     }
 
   private:
-    QFile file_;
+    QFile file_, adc_;
+    quint64 adcSequence_ = 0;
     QString run_;
 };
 } // namespace VaporView::Session
