@@ -23,7 +23,6 @@
 #include <QPixmap>
 #include <QPointer>
 #include <QPushButton>
-#include <QScreen>
 #include <QSizePolicy>
 #include <QSvgRenderer>
 #include <QStyle>
@@ -214,20 +213,6 @@ void updateTitleLogo(QLabel *logo, bool dark)
         logo->setPixmap(renderLogo(dark, renderSize > 1 ? renderSize : 44, logo->devicePixelRatioF()));
 }
 
-QRect availableGeometryFor(QWidget *window)
-{
-    QScreen *screen = window && window->windowHandle() ? window->windowHandle()->screen() : nullptr;
-    if (!screen && window)
-    {
-        screen = window->screen();
-    }
-    if (!screen)
-    {
-        screen = QGuiApplication::primaryScreen();
-    }
-    return screen ? screen->availableGeometry() : QRect();
-}
-
 #ifdef Q_OS_WIN
 #ifndef DWMWA_USE_IMMERSIVE_DARK_MODE
 #define DWMWA_USE_IMMERSIVE_DARK_MODE 20
@@ -407,10 +392,6 @@ protected:
                 auto *mouseEvent = static_cast<QMouseEvent *>(event);
                 if (mouseEvent->button() == Qt::LeftButton && window_->windowHandle())
                 {
-                    if (!isWindowStateMaximized())
-                    {
-                        normal_geometry_ = window_->geometry();
-                    }
                     window_->windowHandle()->startSystemMove();
                     return true;
                 }
@@ -1028,20 +1009,10 @@ private:
 
         if (isWindowStateMaximized())
         {
-            const QRect restoreGeometry = normal_geometry_.isValid()
-                ? normal_geometry_
-                : QRect(availableGeometryFor(window_).center() - QPoint(window_->width() / 2, window_->height() / 2),
-                        window_->size());
-            window_->setWindowState(window_->windowState() & ~Qt::WindowMaximized);
             window_->showNormal();
-            if (restoreGeometry.isValid())
-            {
-                window_->setGeometry(restoreGeometry);
-            }
         }
         else
         {
-            normal_geometry_ = window_->geometry();
             window_->showMaximized();
         }
         updateMaximizeButton();
@@ -1063,7 +1034,6 @@ private:
     QPointer<QFrame> border_right_;
     QPointer<QFrame> border_bottom_;
     bool show_maximize_button_;
-    QRect normal_geometry_;
     QList<QPointer<QWidget>> title_bar_buttons_;
     QList<QPointer<QWidget>> resize_handles_;
 };

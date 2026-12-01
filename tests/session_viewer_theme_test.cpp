@@ -1160,6 +1160,15 @@ void testFpgaWaveformSelector()
     auto *choice=viewer.findChild<QComboBox*>("sessionFpgaWaveformChoice");
     require(choice && processEventsUntil(10000,[&]{return choice->count()==8 && choice->isVisible();}),"both ADC lanes, raw harmonics and normalized H2 of each DLIA lane are visible choices");
     require(choice->currentText().contains("H2/mean(H1)"),"FPGA viewer opens the normalized waveform by default");
+    auto *scrollArea = viewer.findChild<QScrollArea *>(QStringLiteral("sessionViewerScrollArea"));
+    require(scrollArea != nullptr, "waveform page has its scroll area");
+    scrollArea->winId(); // Exercise the native scroll area used on Windows.
+    choice->showPopup();
+    auto *popup = QApplication::activePopupWidget();
+    require(popup && popup->nativeParentWidget() == &viewer && popup->windowHandle() &&
+                popup->windowHandle()->transientParent() == viewer.windowHandle(),
+            "waveform popup belongs to the top-level viewer even with a native scroll area");
+    choice->hidePopup();
     for(int i=0;i<choice->count();++i){choice->setCurrentIndex(i);processEventsFor(30);require(choice->currentIndex()==i,"FPGA waveform selection completes without losing its catalog");}
     Ground::Session::GroundRecordingService native;
     require(native.start(options),"unified harmonic viewer fixture starts");
@@ -2903,6 +2912,16 @@ void testSessionViewerTitleBarWindowButtons()
     viewer.show();
     require(waitForWindowExposed(&viewer), "data viewer becomes exposed for title-bar button test");
 
+    viewer.resize(930, 610);
+    processEventsFor(50);
+    const QRect normalGeometry = viewer.geometry();
+    viewer.showMaximized(); // Also allow maximization initiated outside the custom title bar.
+    processEventsFor(50);
+    auto *restore = viewer.findChild<QToolButton *>(QStringLiteral("windowMaximizeButton"));
+    require(restore && viewer.isMaximized(), "viewer is maximized before restoring via title bar");
+    clickWidgetCenterThroughWindow(restore);
+    require(processEventsUntil(1000, [&] { return !viewer.isMaximized() && viewer.geometry() == normalGeometry; }),
+            "viewer restores the last user-sized rectangle after external maximize");
     requireSessionViewerTitleBarWindowButtonsWork(viewer);
     viewer.close();
     processEventsFor(100);
