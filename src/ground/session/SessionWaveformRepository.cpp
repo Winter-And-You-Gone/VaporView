@@ -6,6 +6,7 @@
 #include "ground/session/SessionCsv.h"
 #include "ground/session/SessionWaveformFeatures.h"
 #include "shared/session/UnifiedRawDat.h"
+#include "shared/session/SessionPathResolver.h"
 #include "shared/session/HarmonicWaveform.h"
 #include "shared/session/FpgaSessionArchive.h"
 #include "FpgaHarmonics.h"
@@ -590,6 +591,17 @@ QString SessionFpgaWaveformChoice::displayLabel(bool english) const
 }
 
 
+quint64 SessionWaveformCatalog::sessionFrameCount() const
+{
+    if (fpgaChoices.isEmpty()) return frameCount;
+    QMap<quint16, quint64> counts;
+    for (const auto &choice : fpgaChoices)
+        counts[choice.source] = std::max(counts.value(choice.source), quint64(choice.timestampsUs.size()));
+    quint64 total = 0;
+    for (const auto count : counts) total += count;
+    return total;
+}
+
 bool SessionWaveformCatalog::isEmpty() const
 {
     return fpgaTimestampsUs.isEmpty() && rawTcpFrames.isEmpty() && indexedFrames.isEmpty() && legacySegments.isEmpty();
@@ -646,7 +658,29 @@ SessionWaveformCatalogResult SessionWaveformRepository::loadCatalog(
     if (rawResult.status == UnifiedRawCatalogStatus::Error) { result.error = rawResult.error; return result; }
     if (rawResult.status == UnifiedRawCatalogStatus::Loaded &&
         (!result.catalog.rawTcpFrames.isEmpty() || !result.catalog.fpgaChoices.isEmpty())) {
-        if (!result.catalog.fpgaChoices.isEmpty()) selectFpgaWaveform(result.catalog, 0);
+        if (!result.catalog.fpgaChoices.isEmpty()) {
+            selectFpgaWaveform(result.catalog, 0);
+            // Count the feature index itself: a missing/partial CSV must not inherit waveform counts.
+            const auto context = Session::loadSessionPathContext(metadata.sessionDirectory);
+            QFile csv(Session::resolveSessionPath(context, Session::SessionFileKind::WaveformFeaturesCsv).absolutePath);
+            if (csv.open(QIODevice::ReadOnly)) {
+                const auto headers = csv.readLine().trimmed().split(',');
+                const auto channel = headers.indexOf("channel_id");
+                const auto source = headers.indexOf("source");
+                if (channel >= 0 && source >= 0) {
+                    std::array<quint64, 2> counts{};
+                    while (!csv.atEnd()) {
+                        const auto line = csv.readLine();
+                        if (!line.endsWith('\n')) break;
+                        const auto fields = line.trimmed().split(',');
+                        if (fields.size() != headers.size() || fields[source] != "fpga") continue;
+                        const int id = fields[channel].toInt();
+                        if (id == 0x30 || id == 0x31) ++counts[id - 0x30];
+                    }
+                    if (csv.error() == QFileDevice::NoError) result.catalog.recordedPeaks = counts;
+                }
+            }
+        }
         else result.catalog.frameCount = result.catalog.rawTcpFrames.size();
         result.success = true; result.warning = rawResult.warning; return result;
     }
