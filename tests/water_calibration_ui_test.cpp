@@ -248,7 +248,14 @@ int main(int argc,char **argv)
             for (int i=0; i<list->count(); ++i) list->item(i)->setCheckState(Qt::Checked);
             dialog->findChild<QDialogButtonBox*>()->button(QDialogButtonBox::Ok)->click();
         });
-        control<QPushButton>(review,"calibrationCombineDrafts")->click(); rig.service->synchronize(); QApplication::processEvents();
+        auto *combine = control<QPushButton>(review,"calibrationCombineDrafts");
+        auto *recover = control<QPushButton>(review,"calibrationRecoverDraft");
+        auto *busy = control<QProgressBar>(review,"calibrationDraftProgress");
+        auto *feedback = control<QLabel>(review,"calibrationDraftFeedback");
+        combine->click();
+        check(busy->isVisible() && !combine->isEnabled() && !recover->isEnabled(), "joint request immediately acknowledges click");
+        rig.service->synchronize(); QApplication::processEvents();
+        check(!busy->isVisible() && combine->isEnabled() && feedback->text().contains(QStringLiteral("联合草稿已保存")), "joint completion visible");
         const auto merged = rig.service->view();
         check(!merged.error && merged.drafts.size()==3 && merged.project.stages.size()==2 && read(legacy)==bytes,
               "joint draft copies completed stages with source files intact");
@@ -263,6 +270,18 @@ int main(int argc,char **argv)
         rig.service->combineDrafts(merged.drafts); rig.service->synchronize();
         check(rig.service->view().error && rig.service->view().project.id==merged.project.id && rig.service->view().drafts.size()==3,
               "overlapping sources cannot count an acquisition twice");
+        control<QTabWidget>(review,"calibrationWorkspaces")->setCurrentIndex(0);
+        auto *picker = control<QComboBox>(review,"calibrationDrafts");
+        picker->setCurrentIndex(picker->findData(legacy));
+        recover->click();
+        check(busy->isVisible() && !recover->isEnabled(), "restore immediately acknowledges click");
+        rig.service->synchronize(); QApplication::processEvents();
+        check(!busy->isVisible() && recover->isEnabled() && feedback->text().contains(QFileInfo(legacy).fileName()) &&
+              rig.service->view().project.id == first.project.id, "restore reports loaded draft");
+        check(QFile::remove(legacy), "remove isolated checkpoint to exercise read failure");
+        recover->click(); rig.service->synchronize(); QApplication::processEvents();
+        check(!busy->isVisible() && recover->isEnabled() && feedback->text().contains(QStringLiteral("操作失败")) &&
+              feedback->text().contains(QFileInfo(legacy).fileName()), "restore error clears busy state and displays reason");
     }
     Rig r;WaterCalibrationPage page(nullptr,r.root.path(),r.service);page.resize(1280,1000);page.show();
     {
