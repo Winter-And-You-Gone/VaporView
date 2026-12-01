@@ -143,7 +143,7 @@ void testOverviewLayout(SessionViewerWindow& viewer)
                         sameRow(english ? QStringLiteral("Start:") : QStringLiteral("开始时间:"),
                                 english ? QStringLiteral("End:") : QStringLiteral("结束时间:")) &&
                         sameRow(english ? QStringLiteral("Wave Files:") : QStringLiteral("波形文件数:"),
-                                english ? QStringLiteral("Wave Frames:") : QStringLiteral("波形帧数:")),
+                                english ? QStringLiteral("Session wave frames:") : QStringLiteral("会话波形总数:")),
                     "overview keeps related navigation, time, and waveform fields adjacent");
             require(bar->rect().contains(QRect(controls->mapTo(bar, QPoint()), controls->size())),
                     "session controls fit inside the title bar in both languages and window sizes");

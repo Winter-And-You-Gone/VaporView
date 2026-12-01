@@ -515,7 +515,14 @@ void SessionViewerWindow::setupUi()
     menu->setParent(window(), menu->windowFlags());
     fpga_wave_choice_ = waveChoice;
     fpga_wave_choice_->setObjectName(QStringLiteral("sessionFpgaWaveformChoice"));fpga_wave_choice_->hide();
+    channel_details_ = new QLabel(upperWidget);
+    channel_details_->setObjectName("sessionChannelDetails");
+    channel_details_->setTextFormat(Qt::RichText);
+    upperLayout->addWidget(channel_details_);
     upperLayout->addWidget(fpga_wave_choice_);
+    selected_wave_stats_ = new QLabel(upperWidget);
+    selected_wave_stats_->setObjectName("sessionSelectedWaveStats");
+    upperLayout->addWidget(selected_wave_stats_);
     connect(fpga_wave_choice_,&QComboBox::currentIndexChanged,this,[this](int index) {
         if(session_loading_ || !VaporView::Ground::SessionWaveformRepository::selectFpgaWaveform(waveform_catalog_,index))return;
         if(playback_controller_)playback_controller_->pause();
@@ -1908,11 +1915,37 @@ void SessionViewerWindow::updateSummaryLabels()
     summary.waveformRate = hasSession
         ? formatSessionMeasuredRateText(waveform_timestamps_us_, waveform_export_rate_hz_, waveform_export_mode_, is_english_)
         : QStringLiteral("---");
+    const bool showChannels = !waveform_catalog_.fpgaChoices.isEmpty();
+    channel_details_->setVisible(showChannels);
+    selected_wave_stats_->setVisible(showChannels);
+    if (showChannels) {
+        std::array<quint64, 2> adc{}, harmonic{};
+        for (const auto &choice : waveform_catalog_.fpgaChoices) {
+            const auto n = quint64(choice.timestampsUs.size());
+            if (choice.source == 0x20 || choice.source == 0x21) adc[choice.source - 0x20] = n;
+            if (choice.source == 0x30 || choice.source == 0x31) {
+                auto &count = harmonic[choice.source - 0x30];
+                count = std::max(count, n);
+            }
+        }
+        const auto row = [](QString name, QString a, QString b, QString total) {
+            return QStringLiteral("<tr><td>%1</td><td align='right'>%2</td><td align='right'>%3</td><td align='right'>%4</td></tr>").arg(name, a, b, total);
+        };
+        const auto numbers = [&](QString name, const auto &counts) {
+            return row(name, locale().toString(counts[0]), locale().toString(counts[1]), locale().toString(counts[0]+counts[1]));
+        };
+        const QString peaks = is_english_ ? "Normalized peaks (records)" : "归一化峰值（条）";
+        channel_details_->setText("<table cellspacing='5'>" + row(is_english_ ? "Channel details" : "通道明细", "CH0 · 1368 nm", "CH1 · 816 nm", is_english_ ? "Total" : "合计") +
+            numbers(is_english_ ? "ADC raw (frames)" : "ADC 原始波形（帧）", adc) +
+            numbers(is_english_ ? "H1/H2 (frames)" : "H1/H2 波形（帧）", harmonic) +
+            (waveform_catalog_.recordedPeaks ? numbers(peaks, *waveform_catalog_.recordedPeaks) : row(peaks, "—", "—", "—")) + "</table>");
+        selected_wave_stats_->setText(QString(is_english_ ? "Selected waveform: %1 frames · %2" : "当前波形：%1 帧 · %2").arg(locale().toString(total_waveform_frames_), summary.waveformRate));
+    }
     summary.waveformFiles = hasSession
         ? QString::number(waveform_catalog_.sourceFileCount())
         : QStringLiteral("---");
     summary.waveformFrames = hasSession
-        ? QString::number(total_waveform_frames_)
+        ? QString::number(waveform_catalog_.sessionFrameCount())
         : QStringLiteral("---");
     overview_page_->setSummary(summary);
     updatePpkSummary();

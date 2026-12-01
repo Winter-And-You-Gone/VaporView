@@ -3356,6 +3356,9 @@ static void harmonicRecordingUi()
         const auto& choice = catalog.catalog.fpgaChoices[i];
         if (choice.component == 6) { harmonicFrames += choice.timestampsUs.size(); normalized = i; }
     }
+    check(catalog.catalog.sessionFrameCount() == metadata.metadata.waveformFrames && catalog.catalog.recordedPeaks &&
+          (*catalog.catalog.recordedPeaks)[0] + (*catalog.catalog.recordedPeaks)[1] == harmonicFrames,
+          "session total counts each physical stream once and peak totals match the CSV");
     check(normalized >= 0 && harmonicFrames < metadata.metadata.waveformFrames &&
           VaporView::Ground::SessionWaveformRepository::selectFpgaWaveform(catalog.catalog,normalized), "harmonic count excludes raw ADC cycles");
     check(VaporView::Ground::SessionWaveformRepository::readFrame(catalog.catalog,0).success,
@@ -3363,8 +3366,8 @@ static void harmonicRecordingUi()
     check(VaporView::Ground::SessionWaveformRepository::loadCachedPeakSeries(catalog.catalog).success,
           "UI-recorded full-cycle normalized peaks persist");
     auto *homeRecording = static_cast<VaporView::Ground::Main::RecordingStatusView *>(window.findChild<QWidget *>("recordingStatusView"));
-    check(homeRecording && homeRecording->statusText().contains(QStringLiteral("归一化峰值记录：%1").arg(harmonicFrames)) &&
-        homeRecording->statusText().contains(QStringLiteral("H1/H2 周期：%1").arg(harmonicFrames)) &&
+    check(homeRecording && homeRecording->statusText().contains(QStringLiteral("归一化峰值：%1 条").arg(harmonicFrames)) &&
+        homeRecording->statusText().contains(QStringLiteral("H1/H2 波形：%1 帧").arg(harmonicFrames)) &&
         !homeRecording->statusText().contains(QStringLiteral("仅远程有效")), "Home recording summary exposes real harmonic and normalized feature counts");
     window.close();
 }
