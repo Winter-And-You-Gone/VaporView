@@ -1,5 +1,13 @@
 #include "ground/main/MainWindow.h"
 #include "test_ui_helpers.h"
+#include "ground/widgets/CustomTitleBar.h"
+
+#include <QFileDialog>
+#include <QInputDialog>
+#include <QMessageBox>
+#include <QToolButton>
+#include <QFormLayout>
+#include <QSpinBox>
 
 #include <QAction>
 #include <QApplication>
@@ -76,6 +84,40 @@ int main(int argc, char **argv)
     app.setApplicationName(QStringLiteral("VaporView"));
     app.setApplicationVersion(QStringLiteral("1.0.5"));
     QNetworkProxy::setApplicationProxy(QNetworkProxy::NoProxy);
+
+    VaporView::installDialogTitleBarFilter();
+    QFileDialog picker;
+    picker.ensurePolished();
+    require(!picker.windowFlags().testFlag(Qt::FramelessWindowHint), "file picker keeps platform chrome");
+    QTimer::singleShot(0, [] {
+        auto *box = qobject_cast<QMessageBox *>(QApplication::activeModalWidget());
+        require(box && box->windowFlags().testFlag(Qt::FramelessWindowHint), "standard question has custom frame");
+        auto *bar = box->layout()->menuBar();
+        auto *label = box->findChild<QLabel *>(QStringLiteral("qt_msgbox_label"));
+        require(bar && bar->isVisible() && label && bar->geometry().bottom() < label->geometry().top() &&
+                box->rect().contains(box->button(QMessageBox::Yes)->mapTo(box, QPoint(0, 0))),
+                "question text and buttons remain below the visible title");
+        box->button(QMessageBox::Yes)->click();
+    });
+    require(QMessageBox::question(nullptr, "Close", "Confirm?") == QMessageBox::Yes, "standard button result preserved");
+    QTimer::singleShot(0, [] {
+        auto *input = qobject_cast<QInputDialog *>(QApplication::activeModalWidget());
+        require(input && input->layout()->menuBar(), "integer input has custom frame");
+        input->findChild<QSpinBox *>()->setValue(7);
+        input->accept();
+    });
+    bool accepted = false;
+    require(QInputDialog::getInt(nullptr, "Range", "End", 1, 0, 10, 1, &accepted) == 7 && accepted,
+            "input returns the edited value");
+    QDialog form;
+    QFormLayout fields(&form);
+    fields.addRow("Value", new QSpinBox(&form));
+    QTimer::singleShot(0, [&] {
+        auto *close = form.findChild<QToolButton *>(QStringLiteral("windowCloseButton"));
+        require(close && fields.menuBar() && fields.rowCount() == 1, "custom form retains its layout");
+        close->click();
+    });
+    require(form.exec() == QDialog::Rejected, "title-bar close cancels a modal form");
 
     QTcpServer server;
     require(server.listen(QHostAddress::LocalHost, 0),
