@@ -223,20 +223,14 @@ void requireComboPopupStyled(QComboBox *combo, const char *message)
                 combo->view()->viewport()->testAttribute(Qt::WA_Hover),
             message);
     const QString popupStyle = combo->view()->styleSheet();
-    const QString hoverColor = VaporView::appThemeColorName(VaporView::AppThemeColor::MenuHover,
-                                                            VaporView::isDarkThemeEnabled());
+    const QString hoverColor = VaporView::isDarkThemeEnabled() ? QStringLiteral("#363636") : QStringLiteral("#f0f0f0");
     require(popupStyle.contains(QStringLiteral("border: none")) &&
                 !popupStyle.contains(QStringLiteral("border: 1px solid")) &&
                 !popupStyle.contains(QStringLiteral("border-bottom: 1px solid")) &&
-                popupStyle.contains(QStringLiteral("border-radius: 0px")) &&
-                popupStyle.contains(QStringLiteral("padding: 12px 0px")) &&
-                popupStyle.contains(QStringLiteral("padding: 7px 14px")) &&
-                popupStyle.contains(QStringLiteral("min-height: 30px")) &&
-                popupStyle.contains(QStringLiteral("::item:hover,")) &&
-                popupStyle.contains(QStringLiteral("::item:selected:hover")) &&
-                popupStyle.contains(QStringLiteral("::item:selected:active:hover")) &&
-                popupStyle.contains(QStringLiteral("::item:selected:!active:hover { background-color: %1").arg(hoverColor)) &&
-                !popupStyle.contains(QStringLiteral("padding: 12px 4px")),
+                popupStyle.contains(QStringLiteral("border-radius: 6px")) &&
+                popupStyle.contains(QStringLiteral("padding: 4px;")) &&
+                popupStyle.contains(QStringLiteral("padding: 0px 8px")) &&
+                popupStyle.contains(QStringLiteral("::item:selected { background-color: %1").arg(hoverColor)),
             message);
 }
 
@@ -261,7 +255,7 @@ void requireSingleLevelComboPopup(QComboBox *combo, const char *message)
         const auto *row = rows.at(i);
         require(row != nullptr, message);
         require(row->text() == combo->itemText(i), message);
-        require(row->height() >= 32, message);
+        require(row->height() >= 30, message);
         if (previousBottom >= 0)
         {
             require(row->y() >= previousBottom, message);

@@ -3,6 +3,7 @@
 
 #include "shared/config/SettingsWriteBarrier.h"
 #include "shared/theme/AppTheme.h"
+#include "shared/theme/ComboBoxStyle.h"
 
 #include <QAbstractItemDelegate>
 #include <QAbstractItemView>
@@ -107,10 +108,15 @@ public:
 
         const bool isHistory = index.data(kSerialPortHistoryItemRole).toBool();
         const bool dark = isDarkThemeEnabled();
-        const bool highlighted = option.state.testFlag(QStyle::State_MouseOver);
+        const bool highlighted = option.state.testAnyFlags(QStyle::State_MouseOver | QStyle::State_Selected);
         if (highlighted)
         {
-            painter->fillRect(option.rect, appThemeColor(AppThemeColor::MenuHover, dark));
+            painter->save();
+            painter->setRenderHint(QPainter::Antialiasing);
+            painter->setPen(Qt::NoPen);
+            painter->setBrush(ComboBoxStyle::highlight(dark));
+            painter->drawRoundedRect(option.rect.adjusted(0, 1, 0, -1), 6, 6);
+            painter->restore();
         }
 
         QStyleOptionViewItem textOption(option);
