@@ -82,6 +82,8 @@ struct CalibrationProject
     QMap<int, StageFit> fits;
     QVector<Fit> legacyFits;
     static CalibrationProject create(const QString& name, const QString& unit, double cellPathM = 0);
+    QString manualFormula;
+    static CalibrationProject fromManualFormula(const QString& name, int wavelength, const QString& formula, QString *error);
     QString stageUnit() const;
     QString outputUnit(int wavelength) const;
     double referenceConcentration(int wavelength, const ConcentrationStage& stage) const;

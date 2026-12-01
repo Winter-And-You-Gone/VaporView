@@ -6,6 +6,7 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QUuid>
+#include <QRegularExpression>
 #include <algorithm>
 #include <cmath>
 
@@ -161,6 +162,38 @@ CalibrationProject CalibrationProject::create(const QString& n, const QString& u
     CalibrationProject p; p.id=calibrationUuid(); p.name=n; p.unit=u; p.cellPathM = pathM; p.createdUtc=calibrationUtcNow();
     p.softwareVersion=QCoreApplication::applicationVersion(); return p;
 }
+CalibrationProject CalibrationProject::fromManualFormula(const QString& name, int wavelength, const QString& formula, QString *error)
+{
+    QString text = formula.trimmed().normalized(QString::NormalizationForm_KC);
+    text.replace(QChar(0x2212), '-');
+    // Match numeric literals as tokens so embedded whitespace cannot change their value.
+    static const QString number = QStringLiteral(R"((?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?)");
+    static const QRegularExpression pattern(QStringLiteral(
+        R"(^\s*(?:CL\s*=\s*)?(\()?\s*([+-]?%1)\s*(?:[*×]\s*)?R(?:\s*([+-])\s*(%1))?\s*(\))?\s*(?:ppmv?\s*[·⋅*]\s*m)?\s*$)").arg(number),
+        QRegularExpression::CaseInsensitiveOption);
+    const auto match = pattern.match(text);
+    bool slopeOk = false, offsetOk = true;
+    const double slope = match.captured(2).toDouble(&slopeOk);
+    double offset = match.hasCaptured(4) ? match.captured(4).toDouble(&offsetOk) : 0;
+    if (match.captured(3) == "-") offset = -offset;
+    if (!match.hasMatch() || match.hasCaptured(1) != match.hasCaptured(5) || !slopeOk || !offsetOk ||
+        !std::isfinite(slope) || !std::isfinite(offset)) {
+        *error = QStringLiteral("请输入线性积分浓度公式，例如 CL = (6895R − 1364) ppm·m");
+        return {};
+    }
+    auto project = create(name.trimmed(), WaterCalibrationUnits::integratedColumn);
+    project.origin = QStringLiteral("manual_formula");
+    project.wavelengthNm = wavelength;
+    project.manualFormula = formula.trimmed();
+    auto& fit = project.fits[wavelength];
+    fit.revision = project.revision;
+    fit.parameters.id = calibrationUuid();
+    fit.parameters.createdUtc = project.createdUtc;
+    fit.parameters.a = slope;
+    fit.parameters.b = offset;
+    *error = project.validate(true);
+    return project;
+}
 QList<int> CalibrationProject::wavelengths() const
 {
     return wavelengthNm ? QList<int>{wavelengthNm} : QList<int>{816, 1368};
@@ -245,12 +278,21 @@ Fit CalibrationProject::calculationFit(int w) const
 }
 QString CalibrationProject::validate(bool requireFits) const
 {
-    if (unit == WaterCalibrationUnits::integratedColumn && (!std::isfinite(cellPathM) || cellPathM <= 0))
+    if (origin != "manual_formula" && unit == WaterCalibrationUnits::integratedColumn && (!std::isfinite(cellPathM) || cellPathM <= 0))
         return QStringLiteral("请输入大于零的气室有效光程（m）");
     if(wavelengthNm && wavelengthNm!=816 && wavelengthNm!=1368) return QStringLiteral("定标波长无效");
     if(QUuid(id).isNull() || name.trimmed().isEmpty() || !date(createdUtc) || revision<1 ||
        (unit!=WaterCalibrationUnits::integratedColumn && unit!="ppmv" && unit!="mol/mol" && unit!="mg/m3")) return QStringLiteral("任务标识、名称、时间、修订或单位无效");
     if(hardwareMapping!=QJsonObject{{"816",0x31},{"1368",0x30}}) return QStringLiteral("固定光路映射不兼容：816 nm=DLIA1/0x31，1368 nm=DLIA0/0x30");
+    if (origin == "manual_formula") {
+        if (!wavelengthNm || unit != WaterCalibrationUnits::integratedColumn || legacyColumnOnly || cellPathM != 0 || replayEnd ||
+            !stages.isEmpty() || !legacyFits.isEmpty() || fits.size() != 1 || !fits.contains(wavelengthNm) || manualFormula.isEmpty())
+            return QStringLiteral("手动定标需要单一波长和积分浓度公式");
+        const auto& fit = fits[wavelengthNm];
+        if (fit.revision != revision || QUuid(fit.parameters.id).isNull() || !date(fit.parameters.createdUtc) ||
+            !std::isfinite(fit.parameters.a) || !std::isfinite(fit.parameters.b)) return QStringLiteral("手动定标系数或标识无效");
+        return {};
+    }
     if(origin!="live_acquisition" && origin!="software_test" && origin!="legacy_import") return QStringLiteral("未知任务来源");
     QSet<QString> stageIds, recordIds;
     for(const auto& s:stages) {
@@ -294,7 +336,13 @@ QJsonObject CalibrationProject::toJson() const
         {"origin",origin},{"parent_file_id",parentFileId},{"revision",revision},
         {"hardware_mapping",hardwareMapping},{"peak_algorithm","h2_over_cycle_mean_h1_v2"},{"model","validation_linear_v1"},
         {"compensation","unconfigured"},{"stages",ss},{"fits",ff},{"legacy_fits",legacy}};
-    if (unit == WaterCalibrationUnits::integratedColumn) {
+    if (origin == "manual_formula") {
+        const auto& f = fits[wavelengthNm].parameters;
+        project["manual_formula"] = manualFormula;
+        project["fits"] = QJsonObject{{QString::number(wavelengthNm), QJsonObject{{"revision",revision},
+            {"parameters", QJsonObject{{"id",f.id},{"created_utc",f.createdUtc},{"model",f.model},
+                                      {"model_version",f.modelVersion},{"a",f.a},{"b",f.b}}}}}};
+    } else if (unit == WaterCalibrationUnits::integratedColumn) {
         project["stage_unit"] = stageUnit();
         project["cell_effective_path_m"] = cellPathM;
         project["channel_units"] = QJsonObject{{"816",outputUnit(816)},{"1368",outputUnit(1368)}};
@@ -326,7 +374,7 @@ CalibrationProject CalibrationProject::fromJson(QJsonObject j,QString *error,con
         p.cellPathM = j["cell_effective_path_m"].toDouble();
         p.legacyColumnOnly = j["channel_units"].toObject()["1368"] == "ppmv";
     }
-    if (p.unit == WaterCalibrationUnits::integratedColumn &&
+    if (p.origin != "manual_formula" && p.unit == WaterCalibrationUnits::integratedColumn &&
         (j["stage_unit"] != p.stageUnit() || !std::isfinite(p.cellPathM) || p.cellPathM <= 0 ||
          j["channel_units"].toObject() != QJsonObject{{"816",p.outputUnit(816)},{"1368",p.outputUnit(1368)}})) {
         *error=QStringLiteral("柱浓度定标的标气单位、有效光程或输出单位无效"); return p;
@@ -369,6 +417,20 @@ CalibrationProject CalibrationProject::fromJson(QJsonObject j,QString *error,con
     }
     for(const auto& v:j["legacy_fits"].toArray()) {
         auto f=Fit::fromJson(v.toObject(),error);if(!error->isEmpty()) return p;p.legacyFits.append(f);
+    }
+    if (p.origin == "manual_formula") {
+        p.manualFormula = j["manual_formula"].toString();
+        auto parsed = fromManualFormula(p.name, p.wavelengthNm, p.manualFormula, error);
+        if (!error->isEmpty()) return p;
+        auto& fit = parsed.fits[p.wavelengthNm];
+        const auto parameters = j["fits"].toObject()[QString::number(p.wavelengthNm)].toObject()["parameters"].toObject();
+        fit.parameters.id = parameters["id"].toString();
+        fit.parameters.createdUtc = parameters["created_utc"].toString();
+        fit.revision = p.revision;
+        p.fits.insert(p.wavelengthNm, fit);
+        *error = p.validate(true);
+        if (error->isEmpty() && p.toJson()["fits"] != j["fits"]) *error = QStringLiteral("手动公式与定标系数不匹配");
+        return p;
     }
     CalibrationProject expected=p;
     if(p.origin=="legacy_import") {

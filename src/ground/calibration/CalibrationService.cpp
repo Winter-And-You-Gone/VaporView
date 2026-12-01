@@ -45,7 +45,7 @@ QString measurementFileError(const CalibrationFile& file)
 }
 double measurementPathScale(const CalibrationProject& project, int wavelength)
 {
-    return wavelength == 1368 ? 0.10 / project.cellPathM : 1.0;
+    return wavelength == 1368 && project.origin != "manual_formula" ? 0.10 / project.cellPathM : 1.0;
 }
 QJsonObject runtimeParameters(const CalibrationFile& f, bool integrated = true)
 {
@@ -53,10 +53,14 @@ QJsonObject runtimeParameters(const CalibrationFile& f, bool integrated = true)
     for(int w:f.project.wavelengths()) {
         const auto& p=f.project.fits[w].parameters;
         const auto scale = integrated ? measurementPathScale(f.project,w) : 1.0;
-        channels[QString::number(w)]=QJsonObject{{"wavelength",w},{"channel",int(channelForWavelength(w))},{"unit",integrated ? WaterCalibrationUnits::integratedColumn : f.project.outputUnit(w)},
-            {"model",p.model},{"model_version",p.modelVersion},{"parameter_id",p.id},{"a",p.a*scale},{"b",p.b*scale},
-            {"r_min",p.rMin},{"r_max",p.rMax},{"c_min",p.cMin*scale},{"c_max",p.cMax*scale},
+        QJsonObject channel{{"wavelength",w},{"channel",int(channelForWavelength(w))},{"unit",integrated ? WaterCalibrationUnits::integratedColumn : f.project.outputUnit(w)},
+            {"model",p.model},{"model_version",p.modelVersion},{"parameter_id",p.id},{"a",p.a*scale},{"b",p.b*scale}};
+        if (f.project.origin != "manual_formula") {
+            QJsonObject statistics{{"r_min",p.rMin},{"r_max",p.rMax},{"c_min",p.cMin*scale},{"c_max",p.cMax*scale},
             {"sample_count",p.sampleCount},{"concentration_count",p.concentrationCount},{"r_squared",p.rSquared},{"rmse",p.rmse*scale}};
+            for (auto it = statistics.begin(); it != statistics.end(); ++it) channel.insert(it.key(), it.value());
+        }
+        channels[QString::number(w)] = channel;
     }
     bool softwareTest=f.project.origin=="software_test";
     for(const auto& oldFit:f.project.legacyFits)for(const auto& sample:oldFit.dataset.samples)softwareTest|=sample.origin=="software_test";
@@ -66,7 +70,7 @@ QJsonObject runtimeParameters(const CalibrationFile& f, bool integrated = true)
         {"software_version",f.project.softwareVersion},{"origin",softwareTest?QStringLiteral("software_test"):f.project.origin},{"source_origin",f.project.origin},{"channels",channels},
         {"peak_algorithm","h2_over_cycle_mean_h1_v2"},{"model","validation_linear_v1"},{"compensation","unconfigured"}};
     if (integrated) runtime["temperature_pressure_factor"] = 1.0;
-    if (f.project.unit == WaterCalibrationUnits::integratedColumn) runtime["cell_effective_path_m"] = f.project.cellPathM;
+    if (f.project.cellPathM > 0 && f.project.unit == WaterCalibrationUnits::integratedColumn) runtime["cell_effective_path_m"] = f.project.cellPathM;
     if(f.project.wavelengthNm) runtime["wavelength_nm"]=f.project.wavelengthNm;
     runtime["sha256"]=QString::fromLatin1(VaporView::Session::runtimeCalibrationDigest(runtime));return runtime;
 }
@@ -522,7 +526,7 @@ void CalibrationService::process(const PendingPeak& p)
             fit.a *= scale;
             fit.b *= scale;
             fit.dataset.unit = WaterCalibrationUnits::integratedColumn;
-            state_.live[w]=calculate(sample,w,&fit);
+            state_.live[w]=calculate(sample,w,&fit, file.project.origin == "manual_formula" ? PredictionPolicy::ManualFormula : PredictionPolicy::Extrapolate);
         }
         liveReceivedMs_[w] = p.time;
         const auto& result=state_.live[w];
@@ -749,6 +753,22 @@ void CalibrationService::refreshFiles() {submit([this]{listFiles();});}
 void CalibrationService::inspectFile(const QString& filename)
 {submit([this,filename]{QString error;const auto f=outsideStateLock([&]{return store_.read(filename,false,&error);});
     if(!f.valid){message(error,true);return;}state_.inspectedDocument=f.summary;++state_.inspection;message(QStringLiteral("文件完整性及波长参数已校验：%1").arg(filename));});}
+void CalibrationService::generateManualFile(const QString& name, int wavelength, const QString& formula)
+{
+    submit([this, name, wavelength, formula] {
+        QString error;
+        const auto project = CalibrationProject::fromManualFormula(name, wavelength, formula, &error);
+        CalibrationFile file;
+        if (!error.isEmpty() || !outsideStateLock([&] { return store_.generate(project, name, file, &error); })) {
+            message(error, true);
+            return;
+        }
+        listFiles();
+        state_.inspectedDocument = file.summary;
+        ++state_.inspection;
+        message(QStringLiteral("手动定标文件已生成：%1").arg(file.filename));
+    });
+}
 void CalibrationService::generateFile(const QString& name)
 {
     submit([this, name] {
@@ -785,6 +805,7 @@ void CalibrationService::openProject(const QString& filename, bool draft, const 
         };
         auto f = outsideStateLock([&]{ return store_.read(filename, draft, &e, phase); });
         if(!f.valid){message(e,true);return;}auto p=f.project;
+        if (p.origin == "manual_formula") { message(QStringLiteral("请使用“导入手动公式”创建新的手动定标文件"), true); return; }
         if(!draft){p.parentFileId=f.id;p.id=calibrationUuid();p.createdUtc=calibrationUtcNow();
             if(p.origin!="legacy_import")p.invalidateFits();}
         state_.project=p;state_.activeStage=-1;recordedIds_.clear();

@@ -46,15 +46,22 @@ inline QString validateRuntimeCalibration(const QJsonObject& document, bool requ
         const auto p=j["channels"].toObject()[QString::number(w)].toObject();
         if(p["wavelength"]!=w || p["channel"]!=(w==816?0x31:0x30) || p["model"]!="linear" || p["model_version"]!=1 ||
            QUuid(p["parameter_id"].toString()).isNull())return QStringLiteral("双波长参数缺失或固定光路不兼容");
-        for(const auto *key:{"a","b","r_min","r_max","c_min","c_max","r_squared","rmse","sample_count","concentration_count"})
-            if(!p[QLatin1String(key)].isDouble() || !std::isfinite(p[QLatin1String(key)].toDouble()))return QStringLiteral("定标参数包含无效数值");
-        for(const auto *key:{"sample_count","concentration_count"}) {
-            const auto n=p[QLatin1String(key)].toDouble();
-            if(n<2 || n>INT_MAX || std::floor(n)!=n)return QStringLiteral("拟合阶段/浓度水平数量无效");
+        for (const auto *key : {"a", "b"})
+            if (!p[QLatin1String(key)].isDouble() || !std::isfinite(p[QLatin1String(key)].toDouble())) return QStringLiteral("线性系数无效");
+        if (j["origin"] == "manual_formula") {
+            if (!selected || p["unit"] != WaterCalibrationUnits::integratedColumn || j["source_origin"] != "manual_formula")
+                return QStringLiteral("手动公式的定标光路、单位或来源无效");
+        } else {
+            for(const auto *key:{"r_min","r_max","c_min","c_max","r_squared","rmse","sample_count","concentration_count"})
+                if(!p[QLatin1String(key)].isDouble() || !std::isfinite(p[QLatin1String(key)].toDouble()))return QStringLiteral("定标参数包含无效数值");
+            for(const auto *key:{"sample_count","concentration_count"}) {
+                const auto n=p[QLatin1String(key)].toDouble();
+                if(n<2 || n>INT_MAX || std::floor(n)!=n)return QStringLiteral("拟合阶段/浓度水平数量无效");
+            }
+            if(p["rmse"].toDouble()<0 || p["concentration_count"].toDouble()>p["sample_count"].toDouble())return QStringLiteral("拟合统计无效");
+            if(p["r_min"].toDouble()>=p["r_max"].toDouble() || p["c_min"].toDouble()<0 || p["c_min"].toDouble()>=p["c_max"].toDouble())
+                return QStringLiteral("定标适用范围无效");
         }
-        if(p["rmse"].toDouble()<0 || p["concentration_count"].toDouble()>p["sample_count"].toDouble())return QStringLiteral("拟合统计无效");
-        if(p["r_min"].toDouble()>=p["r_max"].toDouble() || p["c_min"].toDouble()<0 || p["c_min"].toDouble()>=p["c_max"].toDouble())
-            return QStringLiteral("定标适用范围无效");
         const auto u=p["unit"].toString();
         if (requireIntegratedUnit && u != WaterCalibrationUnits::integratedColumn)
             return QStringLiteral("在线测量要求定标单位为 ppmv·m");
