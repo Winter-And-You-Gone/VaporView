@@ -84,9 +84,9 @@ public:
     void exclude(const QString& stage, int wavelength, const QSet<QString>& ids, bool excluded, const QString& reason);
     void confirmReview();
     void fitProject(const QSet<QString>& stages = {});
-    void combineDrafts(const QStringList& filenames);
+    void combineDrafts(const QStringList& filenames, const QString& request = {});
     void generateFile(const QString& name);
-    void openProject(const QString& filename, bool draft);
+    void openProject(const QString& filename, bool draft, const QString& request = {});
     // If supplied, completion receives the error (or an empty string) and may run on the worker.
     void selectFile(const QString& filename,
                     std::function<void(const QString&)> completion = {});
@@ -113,6 +113,8 @@ signals:
     void changed();
     void localRecordingRaw(bool required);
     void remoteWaveControl(const QJsonObject& command);
+    void draftProgress(QString request, QString detail);
+    void draftFinished(QString request, QString detail, bool error);
     void fitProgress(int done, int total);
     void waterSample(int wavelength, QString selectionKey, QString id, quint64 timeUs, double value, QString invalidReason);
 private:
@@ -174,6 +176,7 @@ private:
     QString preflight() const;
     bool saveLock(QString *error);
     void restoreLock();
+    void submitDraft(const QString& request, std::function<void()> job);
     void listFiles();
     QString selectFileImpl(const QString& filename, const QString& expectedSha256, bool forRecording);
     bool prepareImpl(QJsonObject&,QString *error);

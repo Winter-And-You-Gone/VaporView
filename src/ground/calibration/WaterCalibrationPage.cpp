@@ -243,7 +243,10 @@ struct WaterCalibrationPage::State
     QCheckBox *stable;
     QTableWidget *stages,*samples,*statistics;
     QLabel *status,*progressText,*currentFile,*live,*fitSummary;
-    QProgressBar *progress, *fitProgress;
+    QProgressBar *progress, *fitProgress, *draftProgress;
+    QLabel *draftFeedback;
+    QPushButton *recoverDraft, *combineDrafts;
+    QString draftRequest;
     QListWidget *fitStages;
     QTableWidget *comparison;
     QMap<int, QVector<StageFit>> curves;
@@ -304,6 +307,40 @@ WaterCalibrationPage::WaterCalibrationPage(QWidget *parent,const QString& root,s
     headerLayout->addWidget(steps, 0, Qt::AlignVCenter);
     headerLayout->addStretch();
     cardLayout->addWidget(header);
+    s.draftFeedback = new QLabel(card);
+    s.draftFeedback->setObjectName("calibrationDraftFeedback");
+    s.draftFeedback->setWordWrap(true);
+    s.draftFeedback->setTextFormat(Qt::PlainText);
+    s.draftFeedback->hide();
+    cardLayout->addWidget(s.draftFeedback);
+    s.draftProgress = new QProgressBar(card);
+    s.draftProgress->setObjectName("calibrationDraftProgress");
+    s.draftProgress->setRange(0, 0);
+    s.draftProgress->hide();
+    cardLayout->addWidget(s.draftProgress);
+    const auto startDraft = [this](const QString& text) {
+        auto& s = *state_;
+        s.draftRequest = calibrationUuid();
+        s.draftFeedback->setText(text);
+        s.draftFeedback->show();
+        s.draftProgress->show();
+        s.recoverDraft->setEnabled(false);
+        s.combineDrafts->setEnabled(false);
+        return s.draftRequest;
+    };
+    connect(s.service.get(), &CalibrationService::draftProgress, this, [this](const QString& request, const QString& detail) {
+        if (!request.isEmpty() && request == state_->draftRequest) state_->draftFeedback->setText(detail);
+    }, Qt::QueuedConnection);
+    connect(s.service.get(), &CalibrationService::draftFinished, this, [this](const QString& request, const QString& detail, bool error) {
+        auto& s = *state_;
+        if (request != s.draftRequest) return;
+        s.draftRequest.clear();
+        s.draftProgress->hide();
+        s.draftFeedback->setText(error ? QStringLiteral("操作失败 · %1").arg(detail) : detail);
+        s.recoverDraft->setEnabled(true);
+        s.combineDrafts->setEnabled(true);
+        refresh();
+    }, Qt::QueuedConnection);
     auto *cardBody = new QWidget(card);
     cardBody->setObjectName("calibrationCardBody");
     cardLayout->addWidget(cardBody, 1);
@@ -377,7 +414,11 @@ WaterCalibrationPage::WaterCalibrationPage(QWidget *parent,const QString& root,s
     auto *draftRow = new QHBoxLayout;
     a->addLayout(draftRow);
     s.drafts=new QComboBox;s.drafts->setObjectName("calibrationDrafts");s.drafts->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Fixed);draftRow->addWidget(s.drafts,1);
-    button(QStringLiteral("恢复草稿"),"calibrationRecoverDraft",draftRow,[this]{state_->service->openProject(state_->drafts->currentData().toString(),true);});
+    s.recoverDraft = button(QStringLiteral("恢复草稿"), "calibrationRecoverDraft", draftRow, [this, startDraft] {
+        const auto path = state_->drafts->currentData().toString();
+        const auto request = startDraft(QStringLiteral("正在恢复 %1…").arg(QFileInfo(path).fileName()));
+        state_->service->openProject(path, true, request);
+    });
     s.stages=table({QStringLiteral("阶段"),QStringLiteral("浓度"),QStringLiteral("状态"),QStringLiteral("目标时长"),QStringLiteral("有效时长"),QStringLiteral("816 遥测 / 1368 原位周期数"),QStringLiteral("备注"),QStringLiteral("阶段峰值均值"),QStringLiteral("阶段 RSD")},acquisition);
     s.stages->setObjectName("calibrationStages");s.stages->setSelectionMode(QAbstractItemView::SingleSelection);a->addWidget(s.stages,1);
     auto *stageForm=new QHBoxLayout;s.concentration=new QDoubleSpinBox;s.concentration->setObjectName("calibrationStageConcentration");s.concentration->setDecimals(8);s.concentration->setRange(0,1e12);
@@ -444,7 +485,7 @@ WaterCalibrationPage::WaterCalibrationPage(QWidget *parent,const QString& root,s
     s.statistics=table({QStringLiteral("波长"),QStringLiteral("原始 / 有效 / 质量无效 / 人工排除 / 参与统计"),QStringLiteral("均值"),QStringLiteral("标准差"),QStringLiteral("最小 / 最大")},review);s.statistics->setMaximumHeight(120);r->addWidget(s.statistics);
     auto *sources = new QHBoxLayout;
     sources->addWidget(new QLabel(QStringLiteral("参与拟合的阶段（至少两个不同浓度）")));
-    button(QStringLiteral("跨草稿拟合…"), "calibrationCombineDrafts", sources, [this] {
+    s.combineDrafts = button(QStringLiteral("跨草稿拟合…"), "calibrationCombineDrafts", sources, [this, startDraft] {
         auto& s = *state_;
         QDialog dialog(this);
         dialog.setWindowTitle(QStringLiteral("跨草稿拟合"));
@@ -473,7 +514,10 @@ WaterCalibrationPage::WaterCalibrationPage(QWidget *parent,const QString& root,s
         connect(actions, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
         layout->addWidget(actions);
         dialog.resize(650, 340);
-        if (dialog.exec() == QDialog::Accepted) s.service->combineDrafts(paths);
+        if (dialog.exec() == QDialog::Accepted) {
+            const auto request = startDraft(QStringLiteral("正在创建联合草稿，共 %1 份来源…").arg(paths.size()));
+            s.service->combineDrafts(paths, request);
+        }
     });
     sources->addStretch();
     r->addLayout(sources);
@@ -648,7 +692,9 @@ void WaterCalibrationPage::showEvent(QShowEvent *event) {QWidget::showEvent(even
 std::shared_ptr<CalibrationService> WaterCalibrationPage::service() const {return state_->service;}
 void WaterCalibrationPage::refresh()
 {
-    auto& s=*state_;const auto oldTask=s.view.project.id;
+    auto& s=*state_;
+    if (!s.draftRequest.isEmpty()) return;
+    const auto oldTask=s.view.project.id;
     const QString selectedStageId = s.reviewStage->itemData(s.stageIndex).toString();
     const auto oldFile = s.view.selected.filename;
     const auto oldDigest = s.view.selected.sha256;
@@ -727,6 +773,7 @@ void WaterCalibrationPage::refresh()
         s.progress->setValue(0);s.progressText->setText(QStringLiteral("创建任务并添加浓度阶段；每阶段默认 10 分钟，每个新任务采集一个波长。"));}
     const auto fill=[&](QComboBox *combo,const QStringList& paths){const auto old=combo->currentData().toString();QSignalBlocker b(combo);combo->clear();for(const auto& path:paths)combo->addItem(combo == s.drafts ? draftLabel(v, path) : QFileInfo(path).fileName(),path);const int i=combo->findData(old);if(i>=0)combo->setCurrentIndex(i);};
     fill(s.files,v.files);fill(s.drafts,v.drafts);
+    s.recoverDraft->setEnabled(!v.drafts.isEmpty());
     {
         QSignalBlocker block(s.reviewStage);
         for (int row = 0; row < v.project.stages.size(); ++row) {

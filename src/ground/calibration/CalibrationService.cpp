@@ -669,20 +669,29 @@ void CalibrationService::fitProject(const QSet<QString>& stages)
         if (persist()) message(QStringLiteral("所选阶段拟合完成"));
     });
 }
-void CalibrationService::combineDrafts(const QStringList& filenames)
+void CalibrationService::submitDraft(const QString& request, std::function<void()> job)
 {
-    submit([this, filenames] {
-        if (!editable() || (dirty_ && !persist())) return;
+    const bool accepted = submit([this, request, job = std::move(job)] {
+        if (editable() && (!dirty_ || persist())) job();
+        if (!request.isEmpty()) emit draftFinished(request, state_.message, state_.error);
+    });
+    if (!accepted && !request.isEmpty()) emit draftFinished(request, QStringLiteral("定标服务暂时无法接受操作，请稍后重试"), true);
+}
+void CalibrationService::combineDrafts(const QStringList& filenames, const QString& request)
+{
+    submitDraft(request, [this, filenames, request] {
         auto paths = filenames;
         paths.removeDuplicates();
         if (paths.size() < 2) { message(QStringLiteral("请选择至少两份草稿"), true); return; }
         CalibrationProject combined;
         QSet<QString> stageIds, recordIds;
         const QString error = outsideStateLock([&]() -> QString {
+            int index = 0;
             for (const auto& path : paths) {
                 QString detail;
-                const auto file = store_.read(path, true, &detail);
                 const auto name = QFileInfo(path).fileName();
+                emit draftProgress(request, QStringLiteral("正在读取第 %1 / %2 份草稿 · %3").arg(++index).arg(paths.size()).arg(name));
+                const auto file = store_.read(path, true, &detail);
                 if (!file.valid) return name + " · " + detail;
                 const auto& source = file.project;
                 if (combined.id.isEmpty()) {
@@ -711,6 +720,7 @@ void CalibrationService::combineDrafts(const QStringList& filenames)
                 combined.revision = std::max(combined.revision, source.revision);
             }
             QString saveError;
+            emit draftProgress(request, QStringLiteral("正在保存联合草稿，共 %1 个阶段").arg(combined.stages.size()));
             if (!store_.saveDraft(combined, &saveError)) return saveError;
             return {};
         });
@@ -763,9 +773,17 @@ void CalibrationService::generateFile(const QString& name)
         message(generated);
     });
 }
-void CalibrationService::openProject(const QString& filename,bool draft)
+void CalibrationService::openProject(const QString& filename, bool draft, const QString& request)
 {
-    submit([this,filename,draft]{if(!editable())return;if(dirty_ && !persist())return;QString e;auto f=outsideStateLock([&]{return store_.read(filename,draft,&e);});
+    submitDraft(request, [this, filename, draft, request] {
+        QString e;
+        const auto name = QFileInfo(filename).fileName();
+        emit draftProgress(request, QStringLiteral("正在读取 %1").arg(name));
+        const auto phase = [&](const char* step) {
+            if (qstrcmp(step, "file_read") == 0) emit draftProgress(request, QStringLiteral("正在校验并解析 %1").arg(name));
+            if (qstrcmp(step, "validated") == 0) emit draftProgress(request, QStringLiteral("正在恢复已保存的采集进度"));
+        };
+        auto f = outsideStateLock([&]{ return store_.read(filename, draft, &e, phase); });
         if(!f.valid){message(e,true);return;}auto p=f.project;
         if(!draft){p.parentFileId=f.id;p.id=calibrationUuid();p.createdUtc=calibrationUtcNow();
             if(p.origin!="legacy_import")p.invalidateFits();}
@@ -775,7 +793,8 @@ void CalibrationService::openProject(const QString& filename,bool draft)
             if(s.status=="acquiring")s.status="paused";
             if(s.status=="paused" || s.status=="incomplete")s.wallMs=std::max(s.wallMs,quint64(std::max<qint64>(0,QDateTime::fromString(s.startedUtc,Qt::ISODateWithMs).msecsTo(QDateTime::currentDateTimeUtc()))));
         }
-        dirty_=true;if(persist())message(QStringLiteral("草稿/修订任务已加载；恢复前请核对设备及标气稳定状态"));
+        emit draftProgress(request, QStringLiteral("正在保存恢复后的任务状态"));
+        dirty_=true;if(persist())message(QStringLiteral("已加载 %1，共 %2 个阶段。继续采集前请核对标气稳定状态").arg(name).arg(p.stages.size()));
     });
 }
 void CalibrationService::selectFile(const QString& filename,
