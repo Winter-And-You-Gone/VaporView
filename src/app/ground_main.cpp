@@ -38,6 +38,7 @@
 #include "app/StartupSplash.h"
 #include "ground/devices/RemoteSkyController.h"
 #include "ground/main/MainWindow.h"
+#include "ground/widgets/CustomTitleBar.h"
 #include "FpgaVirtualTcpTransport.h"
 #ifdef VAPORVIEW_HAS_OSGEARTH
 #ifdef Q_OS_WIN
@@ -685,6 +686,7 @@ int runApplication(int argc, char *argv[])
     }
 #endif
     QApplication app(argc, argv);
+    VaporView::installDialogTitleBarFilter();
     VaporView::Diagnostics::UiStallTracer::installFromEnvironment(&app);
     VaporView::installButtonFocusStyle();
     configureSettingsDirectoryFromEnvironment();
