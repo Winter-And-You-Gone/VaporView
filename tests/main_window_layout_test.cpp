@@ -4668,6 +4668,14 @@ void requireHomeEpsilonHeightAfterMaximize()
     auto *overview = window.findChild<QSplitter *>(QStringLiteral("homeOverviewSplitter"));
     require(panel && card && row && column && maximize && overview,
             "EPSILON height test exposes the card and maximize button");
+    auto *motion = column->findChild<QWidget *>(QStringLiteral("homeMotionCard"));
+    require(motion, "EPSILON height test finds the adjacent motion card");
+    const auto expectedCardHeight = [&] {
+        const int navigationHeight = std::max(card->minimumSizeHint().height(), card->sizeHint().height());
+        if (motion->x() <= card->geometry().right()) return navigationHeight;
+        require(epsilonSectionCardsShareRow(panel), "wide navigation card shows both status sections side by side");
+        return std::max({navigationHeight, motion->sizeHint().height(), motion->minimumSizeHint().height()});
+    };
     for (QTimer *timer : window.findChildren<QTimer *>(QString(), Qt::FindDirectChildrenOnly))
         if (timer->interval() == 100)
             timer->stop();
@@ -4706,7 +4714,7 @@ void requireHomeEpsilonHeightAfterMaximize()
         requireHomeSensorColumnLayout(window);
         if (overview->count() == 3)
         {
-            const int contentHeight = std::max(card->minimumSizeHint().height(), card->sizeHint().height());
+            const int contentHeight = expectedCardHeight();
             require(std::abs(card->height() - contentHeight) <= 2 &&
                         std::abs(row->height() - column->height()) <= 2,
                     "maximized EPSILON card releases obsolete wrapped-row height");
@@ -4732,7 +4740,7 @@ void requireHomeEpsilonHeightAfterMaximize()
             }
             if (overview->count() == 3)
             {
-                const int contentHeight = std::max(card->minimumSizeHint().height(), card->sizeHint().height());
+                const int contentHeight = expectedCardHeight();
                 if (std::abs(card->height() - contentHeight) > 2)
                     std::cerr << "EPSILON width=" << width << " scale=" << scale
                               << " height=" << card->height() << " content=" << contentHeight << '\n';
@@ -4754,7 +4762,6 @@ void requireHomeEpsilonHeightAfterMaximize()
 
 void requireHomeThreeColumnLayout()
 {
-    requireHomeEpsilonHeightAfterMaximize();
     MainWindow window;
     window.resize(2400, 700);
     window.show();
@@ -5780,6 +5787,14 @@ int main(int argc, char **argv)
                               << ", overview=" << overviewWidth << ", threshold=" << twoCardWidth << '\n';
                 require(stacked, "navigation and motion stack when their own minima no longer fit");
                 processEventsFor(150);
+                resizeHomeRow(narrowRow);
+                require(processEventsUntil(1500, [&] {
+                            return motion->x() > epsilon->geometry().right() &&
+                                epsilonSectionCardsShareRow(panel);
+                        }),
+                        "widening the home row restores both navigation status sections to one line");
+                resizeHomeRow(twoCardWidth - 24);
+                processEventsFor(150);
                 requireHomeSensorColumnLayout(window);
             }
         }
@@ -5858,6 +5873,11 @@ int main(int argc, char **argv)
         return 0;
     }
 
+    if (app.arguments().contains(QStringLiteral("--home-epsilon-maximize-only")))
+    {
+        requireHomeEpsilonHeightAfterMaximize();
+        return 0;
+    }
     if (app.arguments().contains(QStringLiteral("--home-three-column-only")))
     {
         requireHomeThreeColumnLayout();
