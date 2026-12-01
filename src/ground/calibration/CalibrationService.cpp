@@ -26,8 +26,6 @@ quint64 waveBytes(const PeakRecord& r)
 {
     return r.incomingWave ? quint64(r.incomingWave->dliaPoints.size())*sizeof(FpgaWave::CompletedStream::DliaPoint)+r.incomingWave->pointBytes.size() : 0;
 }
-// Reserve 16 MiB below the file limit for metadata, review operations and fits.
-constexpr quint64 AcquisitionBudgetBytes=240ULL*1024*1024;
 quint64 monotonicMs() { return quint64(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count()); }
 quint64 monotonicNs() { return quint64(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count()); }
 bool atomicJson(const QString& filename,const QJsonObject& j,QString *error)
@@ -273,9 +271,6 @@ QJsonObject CalibrationService::diagnostics() const
         {"maximum_admission_ns", QString::number(maximumAdmissionNs_)},
         {"save_count", QString::number(saveCount_)}, {"save_failures", QString::number(saveFailureCount_)},
         {"maximum_save_ns", QString::number(maximumSaveNs_)}, {"lanes",lanes},
-        {"draft_budget_bytes",QString::number(draftBudgetBytes_)},
-        {"acquisition_budget_bytes",QString::number(AcquisitionBudgetBytes)},
-        {"capacity_rejected",QString::number(capacityRejectedCount_)},
         {"automatic_pauses",QString::number(autoPauseCount_)},{"last_automatic_pause",lastAutoPauseReason_}};
 }
 bool CalibrationService::submit(std::function<void()> job)
@@ -445,7 +440,6 @@ QString CalibrationService::preflight() const
 {
     if(state_.locked || externalSessionOpen_)return QStringLiteral("普通 Session 正在录制、暂停或等待异常恢复处理");
     if(state_.acquiring)return QStringLiteral("已有定标采集运行");
-    if(draftBudgetBytes_>=AcquisitionBudgetBytes)return QStringLiteral("任务接近 256 MiB 文件容量上限，不能继续采集；完整草稿已保留，请保留本任务并新建较短任务");
     if(!state_.connected)return QStringLiteral("设备未连接");
     const int w=state_.project.wavelengthNm;
     if(state_.project.replayEnd)return QStringLiteral("窗口重算任务仅用于离线分析");
@@ -575,12 +569,6 @@ void CalibrationService::process(const PendingPeak& p)
         const auto delta=r.feature.hostTimeUs>environment_.snapshotTimeUs?r.feature.hostTimeUs-environment_.snapshotTimeUs:environment_.snapshotTimeUs-r.feature.hostTimeUs;
         if(delta<=EnvironmentWindowUs){stored.environment=environment_;stored.environment.deltaUs=delta;stored.alignment=alignment_;}
     }
-    const auto recordBytes=quint64(QJsonDocument(stored.toJson()).toJson(QJsonDocument::Compact).size())+1;
-    if(recordBytes>=AcquisitionBudgetBytes || draftBudgetBytes_>=AcquisitionBudgetBytes-recordBytes) {
-        ++capacityRejectedCount_;++droppedCount_;
-        pause(QStringLiteral("任务接近 256 MiB 文件容量上限，已停止接收新样本并暂停；完整草稿未截断，请保留本任务并新建较短任务"));return;
-    }
-    draftBudgetBytes_+=recordBytes;
     s.samples[w].append(stored);recordedIds_.insert(r.feature.id);++recordedCount_;dirty_=true;
     if(!state_.acquiring)return; // Preserve admitted raw peaks without crediting a paused interval.
     // A bad cycle breaks the credited interval but leaves the last good time for the watchdog.
@@ -637,16 +625,15 @@ void CalibrationService::tick()
 bool CalibrationService::persist(bool acquisitionProgress)
 {
     if(state_.project.id.isEmpty())return true;
-    const auto snapshot=state_.project;QString error;bool saved=false;quint64 savedBudget=0;
+    const auto snapshot=state_.project;QString error;bool saved=false;
     const auto saveStarted = monotonicNs();
     lastSaveAttempt_=clock_();
     dirty_=false; // Preserve a settings update received during the unlocked write.
     {mutex_.unlock();const auto restore=qScopeGuard([this]{mutex_.lock();});saved=acquisitionProgress
-        ? store_.saveAcquisitionProgress(snapshot,&error) : store_.saveDraft(snapshot,&error);
-        if(saved)savedBudget=store_.draftStorageBytes();}
+        ? store_.saveAcquisitionProgress(snapshot,&error) : store_.saveDraft(snapshot,&error);}
     maximumSaveNs_ = std::max(maximumSaveNs_, monotonicNs() - saveStarted);
     if(!saved) {dirty_=true;++saveFailureCount_;pause(error);return false;}
-    draftBudgetBytes_=savedBudget;++saveCount_;lastSave_=clock_();return true;
+    ++saveCount_;lastSave_=clock_();return true;
 }
 void CalibrationService::exclude(const QString& stage,int w,const QSet<QString>& ids,bool excluded,const QString& reason)
 {submit([this,stage,w,ids,excluded,reason]{if(!editable())return;QString e;if(!state_.project.exclude(stage,w,ids,excluded,reason,&e)){message(e,true);return;}dirty_=true;if(persist())message(QStringLiteral("审核记录已保存，统计已更新；请重新拟合"));});}

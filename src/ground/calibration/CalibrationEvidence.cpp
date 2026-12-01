@@ -271,7 +271,6 @@ void CalibrationService::replayWaves(const QString& directory, int first, int en
         }
         state_.project = std::move(project);
         state_.activeStage = -1;
-        draftBudgetBytes_ = store_.draftStorageBytes();
         dirty_ = false;
         listFiles();
         message(QStringLiteral("已从原始波形创建新草稿，可审核、拟合并生成文件"));

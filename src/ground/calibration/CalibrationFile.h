@@ -29,7 +29,6 @@ public:
     // Append-only acquisition saves. Editing raw records/revisions uses saveDraft.
     // Each atomic part is chained to the current full checkpoint's file ID.
     bool saveAcquisitionProgress(const CalibrationProject&, QString *error) const;
-    quint64 draftStorageBytes() const;
     bool generate(const CalibrationProject&, const QString& name, CalibrationFile&, QString *error) const;
     // Optional diagnostics observe phases without retaining file/project copies.
     CalibrationFile read(const QString& filename, bool draft, QString *error, const CalibrationReadObserver& observer = {}) const;
@@ -40,11 +39,12 @@ public:
 private:
     struct DraftProgress {
         QString taskId, filename, fileId, stamp, head;
-        quint64 sequence = 0, bytes = 0;
+        quint64 sequence = 0;
         QMap<QString, QMap<int, int>> counts;
     };
     QString root_;
     mutable DraftProgress progress_;
+    mutable QMap<QString, QString> draftPaths_;
     bool write(const QString&, const QJsonObject&, bool replace, QString *error, bool acquisition = false) const;
     bool checkpoint(const CalibrationProject&, QString *error, bool acquisition) const;
     QString uniqueFilename(const QString& name) const;
