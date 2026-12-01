@@ -15,6 +15,11 @@
 #  ifndef NOMINMAX
 #    define NOMINMAX
 #  endif
+#  include <array>
+#  include <condition_variable>
+#  include <cstring>
+#  include <mutex>
+#  include <thread>
 #  include <windows.h>
 #  include <setupapi.h>
 #  include <cfgmgr32.h>
@@ -161,6 +166,128 @@ void FpgaUsbTransport::publishError(const QString &message)
     emit errorOccurred(message);
 }
 
+#ifdef Q_OS_WIN
+// Keep the USB controller supplied even when the parser, recorder or the reader
+// thread is descheduled. Consume transfers in submission order, including shorts.
+struct FpgaUsbHardwareTransport::ReadPump
+{
+    static constexpr int transferSize = 16 * 1024;
+    static constexpr int capacity = 8 * 1024 * 1024;
+    struct Request {
+        OVERLAPPED io{};
+        unsigned char bytes[transferSize];
+        bool submitted = false;
+    };
+    std::array<Request, 128> requests{};
+    QByteArray queue = QByteArray(capacity, Qt::Uninitialized);
+    int head = 0, used = 0;
+    std::mutex mutex;
+    std::condition_variable space;
+    bool stopping = false;
+    DWORD error = ERROR_SUCCESS;
+    HANDLE stopEvent = nullptr;
+    WINUSB_INTERFACE_HANDLE usb;
+    std::thread worker;
+
+    explicit ReadPump(WINUSB_INTERFACE_HANDLE handle) : usb(handle) {}
+
+    DWORD submit(Request& request)
+    {
+        HANDLE event = request.io.hEvent;
+        ResetEvent(event);
+        request.io = {};
+        request.io.hEvent = event;
+        if (!WinUsb_ReadPipe(usb, FpgaUsbTransportInfo::BulkInEndpoint, request.bytes,
+                             transferSize, nullptr, &request.io)) {
+            const DWORD code = GetLastError();
+            if (code != ERROR_IO_PENDING) return code;
+        }
+        request.submitted = true;
+        return ERROR_SUCCESS;
+    }
+
+    DWORD start()
+    {
+        stopEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+        if (!stopEvent) return GetLastError();
+        for (auto& request : requests) {
+            request.io.hEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+            if (!request.io.hEvent) return GetLastError();
+            if (const DWORD code = submit(request)) return code;
+        }
+        worker = std::thread([this] {
+            const DWORD code = run();
+            std::lock_guard lock(mutex);
+            error = code;
+        });
+        return ERROR_SUCCESS;
+    }
+
+    DWORD run()
+    {
+        size_t next = 0;
+        for (;;) {
+            auto& request = requests[next];
+            const HANDLE events[] = {stopEvent, request.io.hEvent};
+            const DWORD ready = WaitForMultipleObjects(2, events, FALSE, INFINITE);
+            if (ready == WAIT_OBJECT_0) return ERROR_SUCCESS;
+            if (ready != WAIT_OBJECT_0 + 1) return GetLastError();
+            DWORD count = 0;
+            if (!WinUsb_GetOverlappedResult(usb, &request.io, &count, FALSE)) return GetLastError();
+            request.submitted = false;
+            if (count) {
+                std::unique_lock lock(mutex);
+                space.wait(lock, [&]{ return stopping || int(count) <= capacity - used; });
+                if (stopping) return ERROR_SUCCESS;
+                const int tail = (head + used) % capacity;
+                const int first = std::min(int(count), capacity - tail);
+                std::memcpy(queue.data() + tail, request.bytes, first);
+                std::memcpy(queue.data(), request.bytes + first, count - first);
+                used += int(count);
+            }
+            if (const DWORD code = submit(request)) return code;
+            next = (next + 1) % requests.size();
+        }
+    }
+
+    DWORD take(QByteArray& out, qint64 limit)
+    {
+        std::unique_lock lock(mutex);
+        if (!used) return error;
+        const int count = int(std::min<qint64>(limit, used));
+        out.resize(count);
+        const int first = std::min(count, capacity - head);
+        std::memcpy(out.data(), queue.constData() + head, first);
+        std::memcpy(out.data() + first, queue.constData(), count - first);
+        head = (head + count) % capacity;
+        used -= count;
+        lock.unlock();
+        space.notify_one();
+        return ERROR_SUCCESS;
+    }
+
+    ~ReadPump()
+    {
+        {
+            std::lock_guard lock(mutex);
+            stopping = true;
+        }
+        space.notify_one();
+        if (stopEvent) SetEvent(stopEvent);
+        if (worker.joinable()) worker.join();
+        WinUsb_AbortPipe(usb, FpgaUsbTransportInfo::BulkInEndpoint);
+        for (auto& request : requests) {
+            if (request.submitted) {
+                DWORD ignored = 0;
+                WinUsb_GetOverlappedResult(usb, &request.io, &ignored, TRUE);
+            }
+            if (request.io.hEvent) CloseHandle(request.io.hEvent);
+        }
+        if (stopEvent) CloseHandle(stopEvent);
+    }
+};
+#endif
+
 FpgaUsbHardwareTransport::FpgaUsbHardwareTransport(QObject *parent)
     : FpgaUsbTransport(parent)
 {
@@ -231,7 +358,7 @@ bool FpgaUsbHardwareTransport::open(const QString &locator)
         publishState(diagnostic_.state); publishError(diagnostic_.detail); return false;
     }
     const HANDLE device = CreateFileW(reinterpret_cast<LPCWSTR>(path.utf16()), GENERIC_READ | GENERIC_WRITE,
-                                       FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING,
+                                       0, nullptr, OPEN_EXISTING,
                                        FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OVERLAPPED, nullptr);
     if (device == INVALID_HANDLE_VALUE) {
         diagnostic_.detail = winError(QStringLiteral("opening GP01 USB interface failed"));
@@ -250,23 +377,34 @@ bool FpgaUsbHardwareTransport::open(const QString &locator)
         WinUsb_Free(usb); CloseHandle(device); diagnostic_.state = FpgaUsbTransportState::Error;
         publishState(diagnostic_.state); publishError(diagnostic_.detail); return false;
     }
-    bool foundOut = false, foundIn = false;
+    bool foundOut = false;
+    USHORT inPacketSize = 0;
     for (UCHAR i = 0; i < descriptor.bNumEndpoints; ++i) {
         WINUSB_PIPE_INFORMATION pipe{};
         if (!WinUsb_QueryPipe(usb, 0, i, &pipe)) continue;
         if (pipe.PipeType == UsbdPipeTypeBulk && pipe.PipeId == FpgaUsbTransportInfo::BulkOutEndpoint) foundOut = true;
-        if (pipe.PipeType == UsbdPipeTypeBulk && pipe.PipeId == FpgaUsbTransportInfo::BulkInEndpoint) foundIn = true;
+        if (pipe.PipeType == UsbdPipeTypeBulk && pipe.PipeId == FpgaUsbTransportInfo::BulkInEndpoint) inPacketSize = pipe.MaximumPacketSize;
     }
-    if (!foundOut || !foundIn) {
+    if (!foundOut || !inPacketSize) {
         diagnostic_.detail = QStringLiteral("GP01 bulk endpoints 0x02 OUT and 0x86 IN were not found");
         WinUsb_Free(usb); CloseHandle(device); diagnostic_.state = FpgaUsbTransportState::Error;
         publishState(diagnostic_.state); publishError(diagnostic_.detail); return false;
     }
-    ULONG readTimeoutMs = 50;
+    ULONG maximumTransfer = 0, policySize = sizeof(maximumTransfer);
+    UCHAR rawIo = TRUE;
+    if (!WinUsb_GetPipePolicy(usb, FpgaUsbTransportInfo::BulkInEndpoint, MAXIMUM_TRANSFER_SIZE,
+                              &policySize, &maximumTransfer) || ReadPump::transferSize > maximumTransfer ||
+        ReadPump::transferSize % inPacketSize != 0 ||
+        !WinUsb_SetPipePolicy(usb, FpgaUsbTransportInfo::BulkInEndpoint, RAW_IO, sizeof(rawIo), &rawIo)) {
+        diagnostic_.detail = QStringLiteral("Cannot queue aligned WinUSB reads on GP01 bulk IN");
+        WinUsb_Free(usb); CloseHandle(device); diagnostic_.state = FpgaUsbTransportState::Error;
+        publishState(diagnostic_.state); publishError(diagnostic_.detail); return false;
+    }
+    ULONG readTimeoutMs = 0, writeTimeoutMs = 50;
     if (!WinUsb_SetPipePolicy(usb, FpgaUsbTransportInfo::BulkInEndpoint,
                               PIPE_TRANSFER_TIMEOUT, sizeof(readTimeoutMs), &readTimeoutMs) ||
         !WinUsb_SetPipePolicy(usb, FpgaUsbTransportInfo::BulkOutEndpoint,
-                              PIPE_TRANSFER_TIMEOUT, sizeof(readTimeoutMs), &readTimeoutMs)) {
+                              PIPE_TRANSFER_TIMEOUT, sizeof(writeTimeoutMs), &writeTimeoutMs)) {
         diagnostic_.detail = winError(QStringLiteral("WinUsb_SetPipePolicy(timeout) failed"));
         WinUsb_Free(usb); CloseHandle(device); diagnostic_.state = FpgaUsbTransportState::Error;
         publishState(diagnostic_.state); publishError(diagnostic_.detail); return false;
@@ -278,6 +416,13 @@ bool FpgaUsbHardwareTransport::open(const QString &locator)
         !readDiagnostic(FpgaUsbTransportInfo::DiagnosticB0, b0)) {
         close(); diagnostic_.state = FpgaUsbTransportState::Error;
         publishState(diagnostic_.state); return false;
+    }
+    readPump_ = std::make_unique<ReadPump>(usb);
+    if (const DWORD code = readPump_->start()) {
+        close();
+        diagnostic_.state = FpgaUsbTransportState::Error;
+        diagnostic_.detail = QStringLiteral("Starting WinUSB bulk IN failed (%1)").arg(code);
+        publishState(diagnostic_.state); publishError(diagnostic_.detail); return false;
     }
     diagnostic_.fields.insert(QStringLiteral("diagnostic_b1"), QString::fromLatin1(b1.toHex()));
     diagnostic_.fields.insert(QStringLiteral("diagnostic_b0"), QString::fromLatin1(b0.toHex()));
@@ -301,6 +446,7 @@ bool FpgaUsbHardwareTransport::open(const QString &locator)
 void FpgaUsbHardwareTransport::close()
 {
 #ifdef Q_OS_WIN
+    readPump_.reset();
     if (interfaceHandle_)
         WinUsb_Free(static_cast<WINUSB_INTERFACE_HANDLE>(interfaceHandle_));
     if (deviceHandle_)
@@ -327,24 +473,15 @@ qint64 FpgaUsbHardwareTransport::read(QByteArray &destination, qint64 maxBytes)
     destination.clear();
 #ifdef Q_OS_WIN
     if (!isOpen() || maxBytes <= 0 || maxBytes > std::numeric_limits<ULONG>::max()) return -1;
-    destination.resize(static_cast<qsizetype>(maxBytes));
-    ULONG transferred = 0;
-    if (!WinUsb_ReadPipe(static_cast<WINUSB_INTERFACE_HANDLE>(interfaceHandle_), FpgaUsbTransportInfo::BulkInEndpoint,
-                         reinterpret_cast<PUCHAR>(destination.data()), static_cast<ULONG>(maxBytes), &transferred, nullptr)) {
-        const DWORD error = GetLastError();
-        if (error == ERROR_SEM_TIMEOUT) {
-            destination.clear();
-            return 0;
-        }
-        const QString message = QStringLiteral("WinUsb_ReadPipe failed (%1)").arg(error);
+    if (const DWORD error = readPump_->take(destination, maxBytes)) {
+        const QString message = QStringLiteral("WinUSB bulk IN failed (%1)").arg(error);
         close(); diagnostic_.state = FpgaUsbTransportState::Error; diagnostic_.detail = message;
-        publishState(diagnostic_.state); publishError(message);
-        destination.clear(); return -1;
+        publishState(diagnostic_.state); publishError(message); return -1;
     }
-    destination.resize(static_cast<qsizetype>(transferred));
-    diagnostic_.bytesRead += transferred;
-    if (transferred) emit bytesReceived(destination);
-    return transferred;
+    const auto count = destination.size();
+    diagnostic_.bytesRead += count;
+    if (count) emit bytesReceived(destination);
+    return count;
 #else
     Q_UNUSED(destination); Q_UNUSED(maxBytes);
     publishError(QStringLiteral("FPGA USB hardware backend unavailable: read rejected"));
