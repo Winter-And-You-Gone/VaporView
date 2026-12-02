@@ -45,9 +45,6 @@ struct CalibrationView
     Environment compensationEnvironment;
     QMap<int, double> recentPeaks;
     QString message, nextSelectionName;
-    QString inspectedFilename, inspectionError;
-    QJsonObject inspectedDocument;
-    quint64 inspection = 0;
     bool connected = false, acquiring = false, locked = false, error = false;
     int activeStage = -1;
 };
@@ -102,7 +99,8 @@ public:
     void removeFile(const QString& filename, bool archive);
     void importLegacy(const QString& libraryFilename, const QString& fit816, const QString& fit1368);
     void refreshFiles();
-    void inspectFile(const QString& filename, bool announce = true);
+    // Accepted requests emit inspectionFinished once, including on validation failure.
+    bool inspectFile(const QString& filename, const QString& request, bool announce);
     // Flushes all earlier work; deterministic tests inject a monotonic clock.
     void synchronize();
     bool prepare(QJsonObject& snapshot, QString *error) override;
@@ -112,6 +110,7 @@ public:
         const VaporView::Session::HarmonicLayout&, const FpgaWave::NormalizedFeature&) override;
 signals:
     void changed();
+    void inspectionFinished(QString request, QJsonObject summary, QString error);
     void localRecordingRaw(bool required);
     void remoteWaveControl(const QJsonObject& command);
     void draftProgress(QString request, QString detail);
