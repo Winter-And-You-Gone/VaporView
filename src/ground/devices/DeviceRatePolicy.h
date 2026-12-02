@@ -1,6 +1,6 @@
 #pragma once
 
-#include <QString>
+#include <QStringList>
 #include <QtGlobal>
 
 #include <cstdint>
@@ -45,6 +45,7 @@ struct EpsilonSerialBandwidth
     }
 };
 
+QList<int> frequencyPresets(int maximum, int defaultHz);
 int parseRate(const QString& text);
 bool isRateUnspecified(const QString& text);
 int effectiveRateOrDefault(const QString& text, int defaultRate, int maxRate = 1000);

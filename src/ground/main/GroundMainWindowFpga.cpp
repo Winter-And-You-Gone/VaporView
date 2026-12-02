@@ -214,7 +214,8 @@ void MainWindow::syncFpgaDeviceConfigUi()
                 }
             } else {
                 auto *validator=new QDoubleValidator(1000.0/3600000,1000,9,editor);validator->setLocale(QLocale::c());editor->setValidator(validator);
-                editor->addItems({"0.1","0.2","0.5","1","2","5","10","20","50","100","1000"});
+                for (int hz : VaporView::Ground::DeviceRates::frequencyPresets(1000, 1))
+                    editor->addItem(QString::number(hz));
             }
         }
         editor->setFixedSize(preset->size());editor->setFont(preset->font());
@@ -361,7 +362,7 @@ void MainWindow::setHomeFpgaDeviceSelected(VaporView::SkyDeviceId device, bool s
         ? QStringLiteral("Fpga/remoteDisabledHomeSources") : QStringLiteral("Fpga/localDisabledHomeSources"), sources);
     updateHomeDeviceStatusCapsules();
     updateTemperatureTitleButtonsState();
-    updateDeviceConfigState();
+    updateDeviceConfigRemoteActionButton(device);
 }
 
 QMap<quint16, QJsonObject>& MainWindow::fpgaSensorDrafts()
