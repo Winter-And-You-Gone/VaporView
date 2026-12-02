@@ -14,6 +14,7 @@
 #include <QTimer>
 #include <QFrame>
 #include <QHeaderView>
+#include <QGridLayout>
 #include <QProgressBar>
 #include <QLabel>
 #include <QKeyEvent>
@@ -22,6 +23,8 @@
 #include <QListWidget>
 #include <QPushButton>
 #include <QPlainTextEdit>
+#include <QScrollArea>
+#include <QScrollBar>
 #include <QSpinBox>
 #include <QTableWidget>
 #include <QTabWidget>
@@ -183,6 +186,87 @@ void largeReview()
     page.setTheme(false,100);page.close();plot.close();
     std::cout<<"SOFTWARE_SIMULATION_ONLY: review_raw_per_lane=24000 rectangle_select_ms="<<selectMs<<" initial_refresh_ms="<<initialMs<<" page_switch_ms="<<pageMs<<'\n';
 }
+static void fileWorkspace()
+{
+    Rig rig;
+    const QString longName = QStringLiteral("现场长光程水汽定标参数_连续观测复核与跨批次重复性验证_十二月归档版本");
+    const auto generate = [&](int wave, const QString& name) {
+        rig.service->createProject(name, QStringLiteral("ppmv·m"), wave, wave == 816 ? 100.0 : 0.1);
+        rig.service->synchronize();
+        rig.stage(100, 2, 4);
+        rig.stage(200, 4, 8);
+        rig.stage(300, 6, 12);
+        rig.service->confirmReview();
+        rig.service->fitProject();
+        rig.service->generateFile(name);
+        rig.service->synchronize();
+    };
+    generate(816, QStringLiteral("实验室标准定标"));
+    const auto primary = rig.service->view().files.value(0);
+    check(!primary.isEmpty(), "measured fixture created");
+    generate(1368, longName);
+    rig.service->selectFile(primary);
+    rig.service->synchronize();
+    WaterCalibrationPage page(nullptr, rig.root.path(), rig.service);
+    page.resize(1280,900);
+    page.show();
+    auto *tabs = control<QTabWidget>(page, "calibrationWorkspaces");
+    tabs->setCurrentIndex(3);
+    auto *scroll = qobject_cast<QScrollArea *>(tabs->currentWidget());
+    auto *combo = control<QComboBox>(page, "calibrationFiles");
+    auto *list = control<QListWidget>(page, "calibrationFileList");
+    const int first = combo->findData(primary);
+    check(scroll && first >= 0 && list->count() == 2, "file library populated");
+    struct Scene { int width, scale; bool dark, longName; };
+    for (const Scene scene : {Scene{1280,100,false,false}, {1280,100,true,false}, {1280,100,false,true},
+                              {900,130,false,false}, {900,100,false,true}, {1280,130,true,false}}) {
+        const bool narrow = scene.width == 900;
+        page.resize(scene.width, narrow ? 1000 : 900);
+        page.setTheme(scene.dark, scene.scale);
+        const int row = scene.longName ? 1 - first : first;
+        if (scene.longName) list->setCurrentRow(row);
+        else combo->setCurrentIndex(row);
+        QApplication::processEvents();
+        rig.service->synchronize();
+        for (int i = 0; i < 4; ++i) QApplication::processEvents();
+        check(list->currentRow() == row && combo->currentIndex() == row &&
+              rig.service->view().selected.filename == primary, "browsing and applying a file are independent");
+        auto *rowWidget = list->itemWidget(list->item(row));
+        const auto fullName = combo->itemText(row);
+        check(rowWidget->findChildren<QLabel *>("calibrationWavelengthPill").size() == 1 &&
+              control<QLabel>(*rowWidget,"calibrationWavelengthPill")->text() == fullName.section('_',0,0) &&
+              !control<QLabel>(*rowWidget,"calibrationFileName")->text().startsWith(fullName.section('_',0,0)) &&
+              rowWidget->toolTip() == fullName, "one prefix pill and the complete filename tooltip");
+        auto *title = control<QLabel>(page, "calibrationDetailFileName");
+        check(title->toolTip() == fullName && control<QLabel>(page, "calibrationDetailCurrentPill")->isVisible() == (row == first),
+              "detail header follows the candidate and identifies the active file");
+        if (scene.longName) check(title->text().endsWith(QChar(0x2026)), "long candidate title elides to the right");
+        QStringList stages;
+        for (auto *label : control<QFrame>(page,"calibrationStagePillFrame")->findChildren<QLabel *>())
+            if (label->property("stagePill").toBool()) stages << label->text();
+        check(stages == QStringList{"100 ppmv","200 ppmv","300 ppmv"}, "stage chips reflect the fitted concentrations");
+        const auto visible = scroll->viewport();
+        const auto rect = [&](QWidget *w){ return QRect(w->mapTo(visible,QPoint()),w->size()); };
+        const auto select = rect(control<QPushButton>(page,"calibrationSelectFile"));
+        const auto fileTitle = rect(title);
+        const auto footer = rect(control<QWidget>(page,"calibrationFileFooter"));
+        check(scroll->verticalScrollBar()->maximum() == 0 && scroll->horizontalScrollBar()->maximum() == 0 &&
+              visible->rect().contains(footer), "workspace and footer fit without external scrolling");
+        for (auto *button : scroll->findChildren<QPushButton *>())
+            check(visible->rect().contains(rect(button)) && button->width() >= button->minimumSizeHint().width(),
+                  qPrintable(button->objectName() + " toolbar actions fit within the workspace"));
+        check(!select.intersects(fileTitle), "action group never overlaps the filename");
+        if (narrow && scene.scale == 130)
+            check(select.top() > fileTitle.bottom(), "narrow large-font actions wrap below the filename");
+        if (!narrow && scene.scale == 100)
+            check(qAbs(select.center().y()-fileTitle.center().y()) <= 2, "wide toolbar shares one row");
+        auto *grid = qobject_cast<QGridLayout *>(control<QWidget>(page,"calibrationMetadata")->layout());
+        check(grid && grid->itemAtPosition(narrow || scene.scale == 130 ? 1 : 0, narrow || scene.scale == 130 ? 1 : 3),
+              "metadata uses four columns or two rows at compact widths");
+    }
+    page.close();
+}
+
 int main(int argc,char **argv)
 {
     QApplication app(argc,argv);
@@ -190,6 +274,7 @@ int main(int argc,char **argv)
         std::cout<<"Qt primary screen DPI scale="<<app.primaryScreen()->devicePixelRatio()<<std::endl;
         check(std::abs(app.primaryScreen()->devicePixelRatio()-app.arguments().value(2).toDouble())<0.01,"Qt renders at the requested process DPI scale");
     }
+    fileWorkspace();
     {
         Rig rig;
         WaterCalibrationPage page(nullptr, rig.root.path(), rig.service);
@@ -218,7 +303,7 @@ int main(int argc,char **argv)
         check(files.size() == 1, "manual import action generates a calibration file");
         QApplication::processEvents();
         check(control<QComboBox>(page, "calibrationFiles")->findData(files.first()) >= 0 &&
-              control<QPlainTextEdit>(page, "calibrationDetails")->toPlainText().contains("6895"),
+              control<QLabel>(page, "calibrationFormula")->text().contains("6895"),
               "visible file manager shows the newly generated file and formula");
         auto *stages = control<QTableWidget>(page, "calibrationStages");
         check(stages->rowCount() == 0, "file generation does not rebuild hidden stage tables");
@@ -613,10 +698,12 @@ int main(int argc,char **argv)
     control<QPushButton>(page,"calibrationInspectFile")->click();
     r.service->synchronize();
     QApplication::processEvents();
-    const auto summary = control<QPlainTextEdit>(page,"calibrationDetails")->toPlainText();
-    check(summary.contains(view.project.name) && summary.contains(QStringLiteral("816 nm 遥测  C =")) &&
-          !summary.contains(QStringLiteral("1368 nm 原位  C =")) && !summary.contains(QStringLiteral("\"project\"")),
-          "file inspection shows a readable selected-wavelength summary without JSON syntax");
+    const auto card = control<QFrame>(page,"calibrationFitCard");
+    const auto channels = card->findChildren<QLabel *>();
+    check(control<QLabel>(page,"calibrationMetadataTask")->toolTip() == view.project.name &&
+          std::any_of(channels.begin(), channels.end(), [](auto *label){ return label->text().contains(QStringLiteral("816 nm 遥测")); }) &&
+          std::none_of(channels.begin(), channels.end(), [](auto *label){ return label->text().contains(QStringLiteral("1368 nm 原位")); }),
+          "file inspection shows the selected task and calibrated channel");
     compensationSelector->click();
     const auto receipt = VaporView::Session::harmonicReceptionTimeUs();
     r.service->noteSensor("PTB210", {{"valid", true}, {"pressure_pa",95000.0},
@@ -646,9 +733,11 @@ int main(int argc,char **argv)
     checkSteps({true, true, false, false, false, false});
     for(int scale:{100,130}){
         page.setTheme(scale==130,scale);page.resize(1280,1000);QApplication::processEvents();check(page.grab().width()>0,"actual Qt render available");
-        auto *edit=control<QPlainTextEdit>(page,"calibrationDetails");const auto image=edit->viewport()->grab().toImage();
-        const auto background=image.pixelColor(image.width()-4,image.height()-4);
-        check(std::abs(background.lightness()-edit->palette().color(QPalette::Text).lightness())>80,"rendered details text remains readable after light/dark round trip");
+        auto *formula=control<QLabel>(page,"calibrationFormula");
+        const auto image=card->grab().toImage();
+        const auto background=image.pixelColor(image.width()/2,4);
+        check(std::abs(background.lightness()-formula->palette().color(QPalette::WindowText).lightness())>80,
+              "rendered formula text contrasts with its card in both themes");
     }
     page.setTheme(false,100);page.close();r.service->synchronize();
     largeReview();

@@ -23,5 +23,6 @@ private:
     void refreshReview();
     void refreshFitPreview();
     void refreshCompensation();
+    void refreshFileWorkspace();
 };
 }

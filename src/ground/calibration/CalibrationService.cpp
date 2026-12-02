@@ -743,9 +743,19 @@ void CalibrationService::listFiles()
     state_.draftCreatedUtc = dates;
 }
 void CalibrationService::refreshFiles() {submit([this]{listFiles();});}
-void CalibrationService::inspectFile(const QString& filename)
-{submit([this,filename]{QString error;const auto f=outsideStateLock([&]{return store_.read(filename,false,&error);});
-    if(!f.valid){message(error,true);return;}state_.inspectedDocument=f.summary;++state_.inspection;message(QStringLiteral("文件完整性及波长参数已校验：%1").arg(filename));});}
+void CalibrationService::inspectFile(const QString& filename, bool announce)
+{
+    submit([this, filename, announce] {
+        QString error;
+        const auto file = outsideStateLock([&] { return store_.read(filename, false, &error); });
+        state_.inspectedFilename = filename;
+        state_.inspectedDocument = file.summary;
+        state_.inspectionError = error;
+        ++state_.inspection;
+        if (announce)
+            message(file.valid ? QStringLiteral("文件完整性及波长参数已校验：%1").arg(filename) : error, !file.valid);
+    });
+}
 void CalibrationService::generateManualFile(const QString& name, int wavelength, const QString& formula)
 {
     submit([this, name, wavelength, formula] {
@@ -757,6 +767,8 @@ void CalibrationService::generateManualFile(const QString& name, int wavelength,
             return;
         }
         state_.files = outsideStateLock([this] { return store_.files(); });
+        state_.inspectedFilename = file.filename;
+        state_.inspectionError.clear();
         state_.inspectedDocument = file.summary;
         ++state_.inspection;
         message(QStringLiteral("手动定标文件已生成：%1").arg(file.filename));
