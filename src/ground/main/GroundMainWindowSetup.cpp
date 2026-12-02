@@ -3196,7 +3196,10 @@ void MainWindow::setupDeviceConfigPage()
         portCombo->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
         formLayout->addWidget(portCombo, gridRow, 1, Qt::AlignVCenter);
 
-        baudCombo = createCombo(formWidget, kDeviceConfigBaudComboWidth);
+        baudCombo = createSingleLevelPopupComboBox(formWidget);
+        baudCombo->setFixedSize(kDeviceConfigBaudComboWidth, kMainPageInputHeight);
+        baudCombo->setMaxVisibleItems(15);
+        configureComboPopup(baudCombo);
         formLayout->addWidget(baudCombo, gridRow, 2, Qt::AlignVCenter);
 
         rateLabel = new QLabel(formWidget);
@@ -5676,7 +5679,7 @@ void MainWindow::setupDataPanels()
     for (int channel = 1; channel <= 3; ++channel)
         motionChannelCombo->addItem(QStringLiteral("通道 %1").arg(channel), channel);
     motionChannelCombo->hide(); // Keep channel routing available internally; use channel 1 in the UI.
-    auto *motionPort = createSingleLevelPopupComboBox(emMotorConnectionRow, false, true);
+    auto *motionPort = createSingleLevelPopupComboBox(emMotorConnectionRow, true, true);
     motionPort->setObjectName(QStringLiteral("homeMotionPort"));
     motionPort->setEditable(false);
     motionPort->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);

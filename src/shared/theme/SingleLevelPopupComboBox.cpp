@@ -84,6 +84,8 @@ SingleLevelPopupComboBox::SingleLevelPopupComboBox(QWidget *parent)
 
 void SingleLevelPopupComboBox::showPopup()
 {
+    if (count() == 0)
+        return;
     const int rowHeight = std::max(33, fontMetrics().height() + 10);
     if (count() * rowHeight + 34 > screen()->availableGeometry().height())
     {
@@ -151,12 +153,13 @@ void SingleLevelPopupComboBox::rebuildPopupRows()
     const QIcon checkIcon = show_selection_check_ && selection_check_icon_provider_
         ? selection_check_icon_provider_()
         : QIcon();
-    const int selectedIndex = currentIndex();
+    const int selectedIndex = isEditable() ? findText(currentText(), Qt::MatchExactly) : currentIndex();
     for (int i = 0; i < count(); ++i)
     {
         auto *row = new SingleLevelPopupMenuRow(popup_menu_);
         row->setFont(font());
         row->setText(itemText(i));
+        row->setToolTip(itemData(i, Qt::ToolTipRole).toString());
         row->setChecked(show_selection_check_ && i == selectedIndex);
         if (show_selection_check_)
         {
@@ -183,13 +186,15 @@ void SingleLevelPopupComboBox::rebuildPopupRows()
             if (i >= 0 && i < count())
             {
                 setCurrentIndex(i);
+                if (isEditable() && currentText() != itemText(i))
+                    setEditText(itemText(i));
                 emit activated(i);
                 emit textActivated(itemText(i));
             }
         });
     }
     popup_menu_->refreshTheme();
-    int popupContentWidth = std::max(128, width());
+    int popupContentWidth = width();
     if (popup_fit_contents_)
     {
         for (SingleLevelPopupMenuRow *row : popup_menu_->rows())
