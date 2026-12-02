@@ -1,3 +1,4 @@
+#include "shared/theme/SingleLevelPopupComboBox.h"
 #include "ground/session/SessionPpkWidget.h"
 #include "ppk/SessionNavigationSource.h"
 #include <QCheckBox>
@@ -143,7 +144,7 @@ SessionPpkWidget::SessionPpkWidget(QWidget *parent) : QWidget(parent)
     inputs->addWidget(nav_, 2, 1);
     inputs->setColumnStretch(0, 1);
     source_label_ = new QLabel(this);
-    source_ = new QComboBox(this);
+    source_ = new VaporView::SingleLevelPopupComboBox(this);
     source_->setObjectName("sessionPpkSourceCombo");
     source_->addItems({"Original", "PPK"});
     auto *settings = makeGroup(settings_group_);

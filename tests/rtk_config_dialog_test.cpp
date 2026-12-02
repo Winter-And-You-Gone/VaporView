@@ -620,6 +620,30 @@ int main(int argc, char **argv)
     }
     singleLevelMountpointCombo->hidePopup();
 
+    for (auto *combo : {timeoutCombo, reconnectCombo, outputPortCombo})
+    {
+        scrollArea->ensureWidgetVisible(combo);
+        const QString original = combo->currentText();
+        if (combo != outputPortCombo)
+            combo->setCurrentText(QStringLiteral("5000"));
+        combo->showPopup();
+        auto *popup = QApplication::activePopupWidget();
+        require(popup, "RTK selector has a popup on opening");
+        const QRect first = popup->geometry();
+        VaporViewTest::processEventsFor(200);
+        require(popup->isVisible() && first == popup->geometry(), "RTK selector keeps its opening position");
+        if (combo != outputPortCombo)
+        {
+            auto *menu = qobject_cast<VaporView::SingleLevelPopupMenu *>(popup);
+            require(menu && combo->isEditable(), "editable RTK timing presets use the shared reveal");
+            auto *selected = menu->rows().at(combo->findText("5000"));
+            require(selected->isChecked() && std::abs(selected->mapToGlobal(selected->rect().center()).y() -
+                    combo->mapToGlobal(combo->rect().center()).y()) <= 1, "5000 ms is aligned to the field");
+        }
+        combo->hidePopup();
+        combo->setCurrentText(original);
+    }
+
     QTcpServer ntripTestCaster;
     require(ntripTestCaster.listen(QHostAddress::LocalHost, 0), "local NTRIP response test server starts");
     QObject::connect(&ntripTestCaster, &QTcpServer::newConnection, [&ntripTestCaster]() {

@@ -4728,7 +4728,7 @@ void TcpWavePanel::onConfigurePeakFilterClicked()
     searchEndSpin->setMinimumWidth(inputColumnWidth);
     addFormRow(1, is_english_ ? QStringLiteral("Search End") : QStringLiteral("搜索终点"), searchEndSpin);
 
-    auto *modeCombo = new QComboBox(formWidget);
+    auto *modeCombo = new VaporView::SingleLevelPopupComboBox(formWidget);
     modeCombo->addItem(is_english_ ? QStringLiteral("Off") : QStringLiteral("关闭"), static_cast<int>(PeakFilterMode::None));
     modeCombo->addItem(is_english_ ? QStringLiteral("IQR Outlier Filter") : QStringLiteral("IQR 异常值过滤"), static_cast<int>(PeakFilterMode::IqrOutlier));
     modeCombo->addItem(is_english_ ? QStringLiteral("Keep Range") : QStringLiteral("保留区间"), static_cast<int>(PeakFilterMode::KeepRange));

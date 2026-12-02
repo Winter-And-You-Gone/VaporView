@@ -1,3 +1,4 @@
+#include "shared/theme/SingleLevelPopupComboBox.h"
 #include "ground/widgets/EnvironmentValueFormat.h"
 #include "ground/calibration/CalibrationService.h"
 #include "ground/main/GroundMainWindowImplementation.h"
@@ -179,7 +180,7 @@ void MainWindow::syncFpgaDeviceConfigUi()
         const bool supported = !key.isEmpty();
         auto *editor=parent->findChild<QComboBox*>(preset->objectName()+QStringLiteral("FpgaEditor"));
         if(supported && !editor) {
-            editor=new QComboBox(parent);editor->setObjectName(preset->objectName()+QStringLiteral("FpgaEditor"));
+            editor=new VaporView::SingleLevelPopupComboBox(parent);editor->setObjectName(preset->objectName()+QStringLiteral("FpgaEditor"));
             editor->setEditable(true);editor->setInsertPolicy(QComboBox::NoInsert);editor->setMaxVisibleItems(15);
             configureComboPopup(editor);grid->addWidget(editor,row,column,rowSpan,columnSpan,Qt::AlignVCenter);
             connect(editor,&QComboBox::currentTextChanged,this,[this,editor](const QString &text) {
