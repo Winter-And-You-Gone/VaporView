@@ -6395,7 +6395,8 @@ void MainWindow::setupDataPanels()
                                    view.acquiring || view.locked || (isRemoteSkyMode() && state_->remote_recording_state_ != 0),
                                    view.error ? view.message : QString(),
                                    view.selected.valid ? VaporView::WaterCalibrationUnits::integratedColumn : QString());
-        if (isRemoteSkyMode() && view.connected && view.selected.valid && state_->remote_sky_controller_->isOpen() &&
+        if (isRemoteSkyMode() && !view.locked && state_->remote_recording_state_ == 0 &&
+            view.connected && view.selected.valid && state_->remote_sky_controller_->isOpen() &&
             state_->sent_preview_calibration_ != view.selectionKey()) {
             const auto payload = QJsonDocument(state_->calibration_service_->previewRuntime()).toJson(QJsonDocument::Compact);
             if (state_->remote_sky_controller_->sendCommand(VaporView::CommandId::SetWaterCalibration, payload))
