@@ -251,7 +251,7 @@ CalibrationFile CalibrationFileStore::decode(QByteArray bytes,bool draft,QString
         doc = QJsonDocument(j);
         f.compressedDocument_ = qCompress(doc.toJson(QJsonDocument::Compact), 1);
     }
-    f.summary=documentSummary(doc.object());
+    const auto summary=documentSummary(doc.object());
     const bool reviewComplete = draft && j["review_complete"].toBool();
     const bool fileGenerated = draft && j["file_generated"].toBool();
     doc={};j={};
@@ -260,6 +260,7 @@ CalibrationFile CalibrationFileStore::decode(QByteArray bytes,bool draft,QString
     f.project.fileGenerated = fileGenerated;
     *error=f.project.validate(!draft);if(!error->isEmpty())return f;
     f.valid=true;
+    f.summary=summary;
     if(observer)observer("validated");
     return f;
 }

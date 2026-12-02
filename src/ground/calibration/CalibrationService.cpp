@@ -743,15 +743,13 @@ void CalibrationService::listFiles()
     state_.draftCreatedUtc = dates;
 }
 void CalibrationService::refreshFiles() {submit([this]{listFiles();});}
-void CalibrationService::inspectFile(const QString& filename, bool announce)
+bool CalibrationService::inspectFile(const QString& filename, const QString& request, bool announce)
 {
-    submit([this, filename, announce] {
+    return submit([this, filename, request, announce] {
         QString error;
         const auto file = outsideStateLock([&] { return store_.read(filename, false, &error); });
-        state_.inspectedFilename = filename;
-        state_.inspectedDocument = file.summary;
-        state_.inspectionError = error;
-        ++state_.inspection;
+        if (!file.valid && error.isEmpty()) error = QStringLiteral("无法验证定标文件");
+        emit inspectionFinished(request, file.valid ? file.summary : QJsonObject{}, error);
         if (announce)
             message(file.valid ? QStringLiteral("文件完整性及波长参数已校验：%1").arg(filename) : error, !file.valid);
     });
@@ -767,10 +765,6 @@ void CalibrationService::generateManualFile(const QString& name, int wavelength,
             return;
         }
         state_.files = outsideStateLock([this] { return store_.files(); });
-        state_.inspectedFilename = file.filename;
-        state_.inspectionError.clear();
-        state_.inspectedDocument = file.summary;
-        ++state_.inspection;
         message(QStringLiteral("手动定标文件已生成：%1").arg(file.filename));
     });
 }

@@ -36,6 +36,7 @@
 #include <QThread>
 #include <QLayout>
 #include <QScreen>
+#include <QSemaphore>
 using namespace IndependentCalibrationTest;
 template<class T>T *control(QWidget& page,const char *id){auto *w=page.findChild<T*>(id);check(w,"named independent UI control exists");return w;}
 static void checkDarkSurfaces(WaterCalibrationPage &page, QTabWidget *tabs)
@@ -193,11 +194,14 @@ static void fileWorkspace()
     const auto generate = [&](int wave, const QString& name) {
         rig.service->createProject(name, QStringLiteral("ppmv·m"), wave, wave == 816 ? 100.0 : 0.1);
         rig.service->synchronize();
-        rig.stage(100, 2, 4);
-        rig.stage(200, 4, 8);
-        rig.stage(300, 6, 12);
+        const int step = wave == 816 ? 100 : 40;
+        rig.stage(step, 2, 4);
+        rig.stage(2 * step, 4, 8);
+        rig.stage(3 * step, 6, 12);
+        const auto fitted = rig.service->view().project.stages;
+        rig.stage(999, 10, 20);
         rig.service->confirmReview();
-        rig.service->fitProject();
+        rig.service->fitProject({fitted[0].id, fitted[1].id, fitted[2].id});
         rig.service->generateFile(name);
         rig.service->synchronize();
     };
@@ -244,7 +248,12 @@ static void fileWorkspace()
         QStringList stages;
         for (auto *label : control<QFrame>(page,"calibrationStagePillFrame")->findChildren<QLabel *>())
             if (label->property("stagePill").toBool()) stages << label->text();
-        check(stages == QStringList{"100 ppmv","200 ppmv","300 ppmv"}, "stage chips reflect the fitted concentrations");
+        const auto expectedStages = scene.longName ? QStringList{"40 ppmv","80 ppmv","120 ppmv"}
+                                                   : QStringList{"100 ppmv","200 ppmv","300 ppmv"};
+        check(stages == expectedStages, "candidate chips contain exactly the stages used by its fit");
+        check(control<QLabel>(page,"calibrationFormula")->text() ==
+              (scene.longName ? QStringLiteral("C = 1 × R + 0") : QStringLiteral("C = 5000 × R + 0")),
+              "formula gives the candidate's measured slope and intercept");
         const auto visible = scroll->viewport();
         const auto rect = [&](QWidget *w){ return QRect(w->mapTo(visible,QPoint()),w->size()); };
         const auto select = rect(control<QPushButton>(page,"calibrationSelectFile"));
@@ -264,6 +273,101 @@ static void fileWorkspace()
         check(grid && grid->itemAtPosition(narrow || scene.scale == 130 ? 1 : 0, narrow || scene.scale == 130 ? 1 : 3),
               "metadata uses four columns or two rows at compact widths");
     }
+    const auto other = combo->itemData(1 - first).toString();
+    combo->setCurrentIndex(1 - first);
+    combo->setCurrentIndex(first);
+    combo->setCurrentIndex(1 - first);
+    const auto manual = QStringLiteral("CL = (6895.123456789012R − 1364.123456789) ppmv·m");
+    rig.service->generateManualFile(QStringLiteral("手工输入"), 1368, manual);
+    const auto settle = [&] {
+        QApplication::processEvents();
+        rig.service->synchronize();
+        QApplication::processEvents();
+    };
+    settle();
+    auto *card = control<QFrame>(page, "calibrationFitCard");
+    auto *empty = control<QLabel>(page, "calibrationDetailEmpty");
+    check(combo->currentData() == other && card->isVisible() &&
+          control<QLabel>(page,"calibrationFormula")->text() == QStringLiteral("C = 1 × R + 0"),
+          "rapid switching followed by manual generation preserves the last non-active candidate");
+
+    auto *rowName = control<QLabel>(*list->itemWidget(list->currentItem()), "calibrationFileName");
+    rowName->setFixedWidth(120);
+    page.setTheme(false, 100);
+    QApplication::processEvents();
+    const int smallHeight = list->currentItem()->sizeHint().height();
+    const auto smallText = rowName->text();
+    page.setTheme(false, 130);
+    QApplication::processEvents();
+    check(list->currentItem()->sizeHint().height() > smallHeight && rowName->text() != smallText &&
+          rowName->text() == rowName->fontMetrics().elidedText(longName + ".vcal", Qt::ElideRight, rowName->contentsRect().width()),
+          "changing font scale updates existing row height and elision at a fixed width");
+
+    // The service reads drafts outside its state lock. Pause that I/O to fill the real command queue.
+    QSemaphore reading, resume;
+    const auto gate = QObject::connect(rig.service.get(), &CalibrationService::draftProgress, &page,
+        [&](const QString& request, const QString&) {
+            if (request == "queue-test") { reading.release(); resume.acquire(); }
+        }, Qt::DirectConnection);
+    rig.service->combineDrafts({"missing-first", "missing-second"}, "queue-test");
+    check(reading.tryAcquire(1, 5000), "worker entered unlocked draft read");
+    for (int i = 0; i < 32; ++i) rig.service->refreshFiles();
+    control<QPushButton>(page, "calibrationInspectFile")->click();
+    check(empty->isVisible() && empty->text().contains(QStringLiteral("队列繁忙")) && !card->isVisible(),
+          "queue rejection leaves a retryable error instead of an outstanding inspection");
+    resume.release();
+    rig.service->synchronize();
+    QObject::disconnect(gate);
+    control<QPushButton>(page, "calibrationInspectFile")->click();
+    settle();
+    check(card->isVisible() && !empty->isVisible(), "inspection succeeds after queue capacity returns");
+
+    const int manualRow = combo->findText(QStringLiteral("1368nm_手工输入.vcal"));
+    check(manualRow >= 0, "manual file is listed");
+    auto *refresh = control<QPushButton>(page, "calibrationRefreshFiles");
+    const auto manualBytes = read(combo->itemData(manualRow).toString());
+    combo->setCurrentIndex(combo->findData(primary));
+    settle();
+    write(primary, manualBytes);
+    refresh->click();
+    check(!card->isVisible(), "refresh hides the old parameters immediately");
+    settle();
+    auto *row = list->itemWidget(list->currentItem());
+    const auto actualName = QFileInfo(primary).fileName();
+    const auto channels = card->findChildren<QLabel *>();
+    check(combo->currentData() == primary && card->isVisible() &&
+          control<QLabel>(page,"calibrationFormula")->text() == manual &&
+          std::any_of(channels.begin(), channels.end(), [](auto *label){ return label->text().contains(QStringLiteral("1368 nm 原位")); }),
+          "same-path refresh reads the replacement's actual channel and preserves the exact CL formula");
+    check(!control<QLabel>(*row,"calibrationWavelengthPill")->isVisible() &&
+          !control<QLabel>(page,"calibrationDetailWavelengthPill")->isVisible() &&
+          !control<QLabel>(*row,"calibrationCurrentPill")->isVisible() &&
+          !control<QLabel>(page,"calibrationDetailCurrentPill")->isVisible() &&
+          control<QLabel>(*row,"calibrationFileName")->text().startsWith("816nm_") &&
+          control<QLabel>(page,"calibrationDetailFileName")->toolTip() == actualName,
+          "a 1368 nm file named 816nm keeps its full name without a misleading wavelength badge");
+    page.resize(900, 1000);
+    QApplication::processEvents();
+    check(scroll->horizontalScrollBar()->maximum() == 0 && scroll->verticalScrollBar()->maximum() == 0,
+          "the full-precision CL formula fits the narrow large-font workspace");
+
+    auto corrupt = QJsonDocument::fromJson(manualBytes).object();
+    auto project = corrupt["project"].toObject();
+    project["manual_formula"] = QStringLiteral("CL = (19R + 1) ppmv·m");
+    corrupt["project"] = project;
+    corrupt.remove("sha256");
+    corrupt["sha256"] = QString::fromLatin1(calibrationDigest(corrupt));
+    write(primary, QJsonDocument(corrupt).toJson());
+    QString error;
+    const auto invalid = CalibrationFileStore(rig.root.path()).read(primary, false, &error);
+    check(!invalid.valid && invalid.summary.isEmpty() && error.contains(QStringLiteral("系数不匹配")),
+          "a digest-valid file failing semantic validation publishes no summary");
+    refresh->click();
+    settle();
+    check(empty->isVisible() && empty->text() == error && !card->isVisible() &&
+          !control<QWidget>(page, "calibrationMetadata")->isVisible() &&
+          !control<QFrame>(page, "calibrationStagePillFrame")->isVisible(),
+          "semantic error takes precedence over both old active-file parameters and invalid data");
     page.close();
 }
 
@@ -302,8 +406,10 @@ int main(int argc,char **argv)
         const auto files = rig.service->view().files;
         check(files.size() == 1, "manual import action generates a calibration file");
         QApplication::processEvents();
+        rig.service->synchronize(); // The new candidate now has its own inspection.
+        QApplication::processEvents();
         check(control<QComboBox>(page, "calibrationFiles")->findData(files.first()) >= 0 &&
-              control<QLabel>(page, "calibrationFormula")->text().contains("6895"),
+              control<QLabel>(page, "calibrationFormula")->text() == QStringLiteral("CL = (6895R − 1364) ppmv·m"),
               "visible file manager shows the newly generated file and formula");
         auto *stages = control<QTableWidget>(page, "calibrationStages");
         check(stages->rowCount() == 0, "file generation does not rebuild hidden stage tables");
