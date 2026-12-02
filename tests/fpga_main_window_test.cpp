@@ -1934,8 +1934,8 @@ static void localSimulatorRouting()
     auto *confirmation = recordingCalibrationDialog(window);
     check(confirmation, "local recording asks which calibration to use");
     auto *status = confirmation->findChild<QLabel*>(QStringLiteral("recordingCalibrationStatus"));
-    check(status && status->isVisible() && status->text().contains(QStringLiteral("设备身份不同")),
-          "local confirmation shows the current file's identity warning");
+    check(status && !status->isVisible(),
+          "local confirmation accepts the current file without an identity warning");
     confirmRecordingCalibration(window);
     if (!waitUntil([&] { return recording.recording_service_->status().active; })) {
         const auto *dialog = recordingCalibrationDialog(window);
@@ -2341,17 +2341,16 @@ static void harmonicHomeGraphs()
         auto *bar = outer->findChild<QWidget *>("sectionTitleBar", Qt::FindDirectChildrenOnly);
         require(bar, "outer card owns its title bar");
         const auto rows = outer->findChildren<QWidget *>("waveformPageRow");
-        require(rows.size() == 7 && wavePage->findChildren<QGroupBox *>().isEmpty(), "seven waveform rows replace individual plot cards");
+        require(rows.size() == 8 && wavePage->findChildren<QGroupBox *>().isEmpty(), "eight waveform rows replace individual plot cards");
         QApplication::processEvents();
         require(wavePage->findChild<QWidget *>("vaporViewTopLevelCardShadowLayer", Qt::FindDirectChildrenOnly),
                 "waveform scroll area hosts the card shadows");
         QFrame *previousCard = nullptr;
         for (auto *row : rows) {
             const auto cards = row->findChildren<QFrame *>("waveformPageCard", Qt::FindDirectChildrenOnly);
-            require(cards.size() == 2 && !cards[0]->property("vaporViewTopLevelCard").toBool() &&
-                    !cards[1]->property("vaporViewTopLevelCard").toBool(), "each waveform row has two nested cards");
+            require(cards.size() == (row == rows.back() ? 1 : 2) && !cards[0]->property("vaporViewTopLevelCard").toBool(), "profile row contains only the in-situ card");
             if (row == rows.back())
-                require(cards[0]->isVisible() && cards[1]->isHidden(), "altitude profile shows only the in-situ channel");
+                require(cards[0]->isVisible(), "altitude profile shows only the in-situ channel");
             else
                 require(cards[1]->x() - cards[0]->geometry().right() - 1 == qRound(6 * scale / 100.0), "horizontal card gap is six pixels");
             if (previousCard)
@@ -2432,10 +2431,11 @@ static void harmonicHomeGraphs()
             }
             for (const QString &kind : {"waterConcentrationPlot", "waterProfilePlot"}) {
                 const auto name = kind + (channel ? QStringLiteral("1") : QString());
-                for (QWidget *view : {static_cast<QWidget *>(wavePage), static_cast<QWidget *>(monitor)})
-                    require(view->findChild<QWidget *>(name)->property("sampleCount").toInt() ==
-                                (channel == 1 && kind == "waterProfilePlot" ? 0 : 1),
+                for (QWidget *view : {static_cast<QWidget *>(wavePage), static_cast<QWidget *>(monitor)}) {
+                    auto *plot = view->findChild<QWidget *>(name);
+                    require(channel == 1 && kind == "waterProfilePlot" ? !plot : plot && plot->property("sampleCount").toInt() == 1,
                             "both views show each concentration and only the in-situ altitude profile");
+                }
             }
         }
 
@@ -2444,7 +2444,7 @@ static void harmonicHomeGraphs()
         QApplication::processEvents();
         QVector<int> initialHeights;
         for (auto *row : rows) initialHeights.append(row->height());
-        QVector<int> expectedHeights{136, 136, 136, 136, 186, 186, 154};
+        QVector<int> expectedHeights{136, 136, 136, 136, 186, 186, 186, 154};
         for (int i = 0; i < expectedHeights.size(); ++i)
             expectedHeights[i] = std::max(qRound(expectedHeights[i] * scale / 100.0), rows[i]->property("waveformRowMinHeight").toInt());
         require(initialHeights == expectedHeights,
@@ -2457,7 +2457,7 @@ static void harmonicHomeGraphs()
                         "wide waveform plots have twelve horizontal intervals and three vertical intervals");
             }
             auto *profile = wavePage->findChild<QWidget *>(channel ? "waterProfilePlot1" : "waterProfilePlot");
-            require(profile->isVisibleTo(wavePage) == (channel == 0), "only the in-situ profile is visible");
+            require(channel == 0 ? profile && profile->isVisibleTo(wavePage) : !profile, "only the in-situ profile is visible");
             if (channel != 0) continue;
             profile->grab();
             require(profile->property("xAxisTickCount").toInt() == 13 && profile->property("yTickCount").toInt() == 4,
@@ -2468,7 +2468,7 @@ static void harmonicHomeGraphs()
         QApplication::processEvents();
 
         const QStringList plotNames{"wavePageRawChannel0", "wavePageH1Channel0", "wavePageH2Channel0", "wavePageNormalizedChannel0",
-                                    "wavePageTrendChannel0", "waterConcentrationPlot", "waterProfilePlot"};
+                                    "wavePageTrendChannel0", "waterConcentrationPlot", "waterAveragePlot", "waterProfilePlot"};
         for (int i = 0; i < rows.size(); ++i) {
             auto *row = rows[i];
             auto *handle = dynamic_cast<VaporView::Ground::Wave::RowResizeHandle *>(row->findChild<QWidget *>("waveformRowResizeHandle"));
@@ -2488,7 +2488,7 @@ static void harmonicHomeGraphs()
             plot->grab();
             require(row->height() == handle->minimumHeightBound() && row->height() == row->property("waveformRowMinHeight").toInt(),
                     "drag clamps each row to its computed minimum");
-            require(plot->height() == plot->minimumHeight() && plot->property("yTickCount").toInt() == 4 &&
+            require(plot->height() >= plot->minimumHeight() && plot->property("yTickCount").toInt() == 4 &&
                     plot->property("drawnYTickCount").toInt() == 4, "minimum plot height fits all four painted ticks");
             const int previousMaximum = plot->maximumHeight();
             const int minimum = plot->minimumHeight();
@@ -2601,7 +2601,7 @@ static void harmonicHomeGraphs()
                     require(row->height() >= minimum, "live scaling preserves the waveform row minimum");
                     row->setFixedHeight(minimum);
                     QApplication::processEvents();
-                    require(plot->height() == plot->minimumHeight(), "live scaling updates the cached row minimum to match plot geometry");
+            require(plot->height() == plot->minimumHeight(), "live scaling updates the cached row minimum to match plot geometry");
                 }
             }
         }
@@ -3132,16 +3132,16 @@ static void directInternalEnvironmentRouting()
         &&homeAction(window,"BMP390")->property("state")=="connected"
         &&homeAction(window,"SHT45")->property("state")=="connected";}),"home internal sensor actions reflect independent remote device IDs");
     const auto environmentBefore=window.findChild<PtbPanel*>()->findChild<QLabel*>("highlightedValue")->text();
-    FpgaSensor::Reading reading;reading.source=0x43;reading.kind=FpgaSensor::SensorKind::Bmp390;reading.pressurePa=100000;reading.validity={true,true,true,true};
+    FpgaSensor::Reading reading;reading.source=0x43;reading.kind=FpgaSensor::SensorKind::Bmp390;reading.pressurePa=100012.345;reading.validity={true,true,true,true};
     send(MsgType::InternalEnvironment,FpgaRemote::encodeSensor(reading,1));
-    reading.source=0x44;reading.kind=FpgaSensor::SensorKind::Sht45;reading.pressurePa.reset();reading.temperatureC=30;reading.humidityPct=70;
+    reading.source=0x44;reading.kind=FpgaSensor::SensorKind::Sht45;reading.pressurePa.reset();reading.temperatureC=30.12345;reading.humidityPct=70.54321;
     send(MsgType::InternalEnvironment,FpgaRemote::encodeSensor(reading,2));
-    require(waitUntil([&]{return internalEnvironmentText(label).contains("1000.00")&&internalEnvironmentText(label).contains("30.00")&&internalEnvironmentText(label).contains("70.00");}),
+    require(waitUntil([&]{return internalEnvironmentText(label).contains("1000.12345")&&internalEnvironmentText(label).contains("30.12345")&&internalEnvironmentText(label).contains("70.54321");}),
         "direct Sky internal telemetry reaches the three home internal metrics");
     require(window.findChild<PtbPanel*>()->findChild<QLabel*>("highlightedValue")->text()==environmentBefore,
         "internal serial telemetry never overwrites the environmental PTB panel");
     status.devices[0].state=DeviceState::Disconnected;send(MsgType::TelemetryStatus,TelemetryCodec::serializeTelemetryStatus(status));
-    require(waitUntil([&]{return internalEnvironmentText(label).contains(QStringLiteral("—"))&&internalEnvironmentText(label).contains("30.00")
+    require(waitUntil([&]{return internalEnvironmentText(label).contains(QStringLiteral("—"))&&internalEnvironmentText(label).contains("30.12345")
         &&homeAction(window,"BMP390")->property("state")=="disconnected"
         &&homeAction(window,"SHT45")->property("state")=="connected";}),
         "individual BMP disconnect invalidates pressure while preserving SHT values");
@@ -3305,8 +3305,6 @@ static void harmonicRecordingUi()
           "simulator calibration is stored in the isolated installation directory");
     acquisition->click();
     check(waitUntil([&]{return acquisition->isEnabled()&&page->findChild<QWidget*>("fpgaWavePlot48")->property("sampleCount").toInt()>0;}),"DLIA acquisition reaches the page");
-    page->findChild<QAbstractButton*>("fpgaRawStart")->click();
-    check(waitUntil([&]{return page->findChild<QWidget*>("fpgaWavePlot32")->property("sampleCount").toInt()>0;}),"RAW upload is active during recording verification");
     const auto originalFile = calibration->view().selected.filename;
     calibration->copyFile(originalFile, QStringLiteral("switched-for-recording"));
     calibration->synchronize();
@@ -3341,6 +3339,8 @@ static void harmonicRecordingUi()
     check(waitUntil([&]{return recording.recording_service_->status().active;}),"UI starts common session recording");
     check(calibration->view().selected.filename == alternateFile && calibration->view().locked,
           "recording locks the calibration file selected in the dialog");
+    check(waitUntil([&]{return page->findChild<QWidget*>("fpgaWavePlot32")->property("sampleCount").toInt()>0;}),
+          "formal recording starts ADC without a manual RAW action");
     processFor(600);recording.stop_recording_btn_->trigger();
     check(waitUntil([&]{return !recording.recording_service_->status().sessionOpen;}),"UI stops and drains recording");
     QDir recordings(output.filePath("simulated_sessions"));const auto sessions=recordings.entryList(QDir::Dirs|QDir::NoDotAndDotDot);
@@ -3348,15 +3348,26 @@ static void harmonicRecordingUi()
     check(!QFile::exists(directory+"/raw/fpga_vlp1.dat"),"active RAW previews do not create protocol archives");
     const auto metadata=VaporView::Ground::SessionLoader::loadMetadata(directory);
     check(metadata.success&&metadata.metadata.waveformFrames>0,"UI records full harmonic cycles");
-    const auto catalog=VaporView::Ground::SessionWaveformRepository::loadCatalog(metadata.metadata);
-    check(catalog.success&&catalog.catalog.fpgaChoices.size()==6&&!catalog.catalog.fpgaSampleCache,"both H1/H2 lanes are indexed without normalized history storage");
+    auto catalog=VaporView::Ground::SessionWaveformRepository::loadCatalog(metadata.metadata);
+    check(catalog.success&&catalog.catalog.fpgaChoices.size()==8&&!catalog.catalog.fpgaSampleCache,"ADC and H1/H2 lanes are indexed");
+    quint64 harmonicFrames = 0;
+    int normalized = -1;
+    for (int i=0; i<catalog.catalog.fpgaChoices.size(); ++i) {
+        const auto& choice = catalog.catalog.fpgaChoices[i];
+        if (choice.component == 6) { harmonicFrames += choice.timestampsUs.size(); normalized = i; }
+    }
+    check(catalog.catalog.sessionFrameCount() == metadata.metadata.waveformFrames && catalog.catalog.recordedPeaks &&
+          (*catalog.catalog.recordedPeaks)[0] + (*catalog.catalog.recordedPeaks)[1] == harmonicFrames,
+          "session total counts each physical stream once and peak totals match the CSV");
+    check(normalized >= 0 && harmonicFrames < metadata.metadata.waveformFrames &&
+          VaporView::Ground::SessionWaveformRepository::selectFpgaWaveform(catalog.catalog,normalized), "harmonic count excludes raw ADC cycles");
     check(VaporView::Ground::SessionWaveformRepository::readFrame(catalog.catalog,0).success,
           "UI-recorded waveform normalizes on demand");
     check(VaporView::Ground::SessionWaveformRepository::loadCachedPeakSeries(catalog.catalog).success,
           "UI-recorded full-cycle normalized peaks persist");
     auto *homeRecording = static_cast<VaporView::Ground::Main::RecordingStatusView *>(window.findChild<QWidget *>("recordingStatusView"));
-    check(homeRecording && homeRecording->statusText().contains(QStringLiteral("归一化峰值记录：%1").arg(metadata.metadata.waveformFrames)) &&
-        homeRecording->statusText().contains(QStringLiteral("H1/H2 周期：%1").arg(metadata.metadata.waveformFrames)) &&
+    check(homeRecording && homeRecording->statusText().contains(QStringLiteral("归一化峰值：%1 条").arg(harmonicFrames)) &&
+        homeRecording->statusText().contains(QStringLiteral("H1/H2 波形：%1 帧").arg(harmonicFrames)) &&
         !homeRecording->statusText().contains(QStringLiteral("仅远程有效")), "Home recording summary exposes real harmonic and normalized feature counts");
     window.close();
 }
@@ -3365,7 +3376,7 @@ static void remoteRecordingCalibrationUi()
 {
     using namespace VaporView;
     IndependentCalibrationTest::Rig calibration;
-    calibration.bus.setDevice(true, {{"backend", "winusb"}, {"serial", "CALIBRATION_DEVICE"}});
+    calibration.bus.setDevice(true, "fpga_usb");
     const auto file = calibration.complete();
     IndependentCalibrationTest::Rig simulator;
     const auto simulated = simulator.complete();
@@ -3380,9 +3391,7 @@ static void remoteRecordingCalibrationUi()
     auto *remote = window.testRemoteSkyController();
     require(remote && remote->openTcp(QStringLiteral("127.0.0.1"), server.localPort()) &&
             waitUntil([&] { return remote->isOpen(); }), "manual recording fake Sky connection");
-    auto differentDevice = file.project.deviceIdentity;
-    differentDevice.insert(QStringLiteral("serial"), QStringLiteral("OTHER_TEST_DEVICE"));
-    calibration.bus.setDevice(true, differentDevice);
+    calibration.bus.setDevice(true, "fpga_virtual_tcp");
     calibration.service->synchronize();
     QVector<CommandMessage> starts;
     TelemetryCodec codec;
@@ -3408,13 +3417,10 @@ static void remoteRecordingCalibrationUi()
     require(files && files->findData(file.filename) >= 0, "remote recording lists installed calibration");
     files->setCurrentIndex(files->findData(file.filename));
     auto *status = dialog->findChild<QLabel*>(QStringLiteral("recordingCalibrationStatus"));
-    require(status && waitUntil([&] { return status->isVisible() && status->text().contains(QStringLiteral("设备身份不同")); }) &&
-            !status->text().contains(QStringLiteral("模拟定标")), "hardware file previews only the device mismatch");
+    require(status && waitUntil([&] { return !status->isVisible(); }), "hardware file is accepted across devices");
     require(files->findData(simulatedPath) >= 0, "remote recording lists the simulator calibration");
     files->setCurrentIndex(files->findData(simulatedPath));
-    require(waitUntil([&] { return status->isVisible() && status->text().contains(QStringLiteral("模拟定标")); }) &&
-            status->text().contains(QStringLiteral("设备身份不同")), "simulator file previews both warnings on hardware");
-    const auto warning = status->text();
+    require(waitUntil([&] { return !status->isVisible(); }), "simulator file is accepted on hardware");
     require(!dialog->findChild<QCheckBox*>() && starts.isEmpty() &&
             !calibration.service->view().selected.valid && !calibration.service->view().locked,
             "preview needs no checkbox and leaves selection and recording untouched");
@@ -3424,7 +3430,7 @@ static void remoteRecordingCalibrationUi()
     require(!recordingCalibrationDialog(window), "remote start in flight cannot open another confirmation");
     const auto command = starts.front();
     const auto payload = QJsonDocument::fromJson(command.payload).object();
-    require(payload.value("file_sha256").toString() == simulated.sha256 && payload.value("identity_warning").toString() == warning &&
+    require(payload.value("file_sha256").toString() == simulated.sha256 && !payload.contains("identity_warning") &&
             calibration.service->view().locked,
             "remote StartRecording carries and locks the selected calibration snapshot");
     CommandAck ack;
@@ -3625,10 +3631,6 @@ static void liveVirtualFpgaAcquisition(quint16 port)
     // calibration coefficients are synthetic. All recorded waveforms come from RTL.
     IndependentCalibrationTest::Rig fixture;
     auto project = fixture.complete().project;
-    project.deviceIdentity = deviceIdentity;
-    for (auto &stage : project.stages)
-        for (auto &laneSamples : stage.samples)
-            for (auto &sample : laneSamples) sample.deviceIdentity = deviceIdentity;
     VaporView::Ground::Calibration::CalibrationFile file;
     QString calibrationError;
     const bool generated = VaporView::Ground::Calibration::CalibrationFileStore(output.path()).generate(

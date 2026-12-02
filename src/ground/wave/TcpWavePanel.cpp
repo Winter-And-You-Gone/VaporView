@@ -228,6 +228,14 @@ QString formatWaterConcentration(double value)
     return QString::number(value, 'f', magnitude >= 100 ? 2 : magnitude >= 1 ? 3 : 4);
 }
 
+QLabel *addStabilityLabel(QHBoxLayout *row, const QString &name)
+{
+    auto *label = new QLabel;
+    label->setObjectName(name);
+    row->addWidget(label, 0, Qt::AlignRight | Qt::AlignVCenter);
+    return label;
+}
+
 QFont numericFontFrom(const QFont& base)
 {
     QFont font = QFontDatabase::systemFont(QFontDatabase::FixedFont);
@@ -1436,6 +1444,8 @@ public:
         updateXAxisLabelProperty();
     }
 
+    void setRollingTimeWindow(bool rolling) { rolling_time_window_ = rolling; }
+
     void setPeakValues(const QVector<float>& values,
                        const QVector<qint64>& wallMsecs = {})
     {
@@ -1589,16 +1599,21 @@ protected:
             QPolygonF segment;
             // Keep historical vertices stable as new peaks extend the time axis.
             segment.reserve(finiteCount);
+            const auto drawSegment = [&] {
+                if (segment.size() == 1) {
+                    painter.setBrush(seriesColor);
+                    painter.drawEllipse(segment.first(), 2.0, 2.0);
+                } else if (segment.size() > 1) {
+                    painter.drawPolyline(segment);
+                }
+                segment.clear();
+            };
             for (int i = 0; i < count; ++i)
             {
                 const float value = visibleValue(startIndex + i);
                 if (!std::isfinite(value))
                 {
-                    if (segment.size() >= 2)
-                    {
-                        painter.drawPolyline(segment);
-                    }
-                    segment.clear();
+                    drawSegment();
                     continue;
                 }
 
@@ -1607,10 +1622,7 @@ protected:
                 segment.push_back(QPointF(plotRect.left() + ratio * plotRect.width(),
                                           plotRect.bottom() - normalized * plotRect.height()));
             }
-            if (segment.size() >= 2)
-            {
-                painter.drawPolyline(segment);
-            }
+            drawSegment();
         }
         else
         {
@@ -1751,7 +1763,7 @@ private:
 
     QVector<float> peak_values_;
     QVector<qint64> peak_wall_msecs_;
-    const bool rolling_time_window_;
+    bool rolling_time_window_;
     PlotMode plot_mode_;
     int view_start_index_;
     int view_count_;
@@ -1989,23 +2001,24 @@ struct TcpWavePanel::WaveformPage {
     struct Lane {
         std::array<WavePlotWidget *, 4> waves;
         std::array<QLabel *, 5> info;
+        QLabel *stability;
         QLabel *heading;
         PeakTrendPlotWidget *trend;
         VaporView::Ground::Widgets::SegmentedSwitchButton *mode;
         QPushButton *clear;
-        WaterCards water;
+        WaterCards water{};
     };
     std::array<Lane, 2> lanes;
-    std::array<VaporView::Ground::Wave::VerticalRowLabel *, 7> labels;
+    std::array<VaporView::Ground::Wave::VerticalRowLabel *, 8> labels;
     QLabel *titleLabel;
     QPushButton *raw, *harmonic;
     QScrollArea *scroll = nullptr;
-    std::array<QWidget *, 7> rows{};
-    std::array<int, 7> preferredRowHeights{};
-    std::array<int, 7> appliedRowHeights{};
-    std::array<VaporView::Ground::Wave::RowResizeHandle *, 7> handles{};
-    std::array<std::array<QFrame *, 2>, 7> cards{};
-    std::array<std::array<QLayout *, 2>, 7> headerLayouts{};
+    std::array<QWidget *, 8> rows{};
+    std::array<int, 8> preferredRowHeights{};
+    std::array<int, 8> appliedRowHeights{};
+    std::array<VaporView::Ground::Wave::RowResizeHandle *, 8> handles{};
+    std::array<std::array<QFrame *, 2>, 8> cards{};
+    std::array<std::array<QLayout *, 2>, 8> headerLayouts{};
     CalibrationControls calibration;
 };
 
@@ -2369,6 +2382,7 @@ void TcpWavePanel::setupUi()
     peak_title_label_->setFixedHeight(kTcpButtonHeight);
     peakHeaderBar->setReferenceRowWidget(peak_title_label_);
     peak_header_top_layout_->addWidget(peak_title_label_, 0, Qt::AlignVCenter | Qt::AlignLeft);
+    home_peak_stability_[0] = addStabilityLabel(peak_header_top_layout_, "peakStability0");
     peak_filter_button_ = new QPushButton(peak_header_bar_);
     peak_filter_button_->setObjectName("compactTcpButton");
     peak_filter_button_->setFixedHeight(kTcpButtonHeight);
@@ -2424,6 +2438,7 @@ void TcpWavePanel::setupUi()
 
     auto *secondHeader = createWaveCard(this, second_peak_card_, second_peak_title_);
     secondHeader->addStretch();
+    home_peak_stability_[1] = addStabilityLabel(secondHeader, "peakStability1");
     auto *secondStatus = new QHBoxLayout;
     secondStatus->setContentsMargins(8, 2, 8, 2);
     second_peak_mode_ = new VaporView::Ground::Widgets::SegmentedSwitchButton(second_peak_card_);
@@ -2445,7 +2460,7 @@ void TcpWavePanel::setupUi()
     secondStatus->addWidget(second_peak_value_);
     auto *secondLayout = static_cast<QVBoxLayout *>(second_peak_card_->layout());
     secondLayout->addLayout(secondStatus);
-    second_peak_plot_ = new PeakTrendPlotWidget(second_peak_card_);
+    second_peak_plot_ = new PeakTrendPlotWidget(second_peak_card_, false);
     second_peak_plot_->setObjectName(QStringLiteral("tcpWavePeakTrendPlot1"));
     second_peak_plot_->setMaximumHeight(QWIDGETSIZE_MAX);
     secondLayout->addWidget(second_peak_plot_, 1);
@@ -2482,6 +2497,9 @@ void TcpWavePanel::setupUi()
     live_display_timer_->setInterval(kLiveDisplayRefreshMs);
     connect(live_display_timer_, &QTimer::timeout, this, &TcpWavePanel::updateLiveDisplay);
     live_display_timer_->start();
+    auto *stabilityTimer = new QTimer(this);
+    connect(stabilityTimer, &QTimer::timeout, this, &TcpWavePanel::refreshStability);
+    stabilityTimer->start(1000);
 }
 
 void TcpWavePanel::loadRememberedInputState()
@@ -2653,8 +2671,8 @@ void TcpWavePanel::setEnglish(bool english)
     if (waveform_page_) {
         waveform_page_->titleLabel->setText(english ? QStringLiteral("Waveforms") : QStringLiteral("波形"));
         const QStringList labels = english
-            ? QStringList{"Raw", "H1", "H2", "Norm H2", "Peak Trend", "Concentration", "Water Profile"}
-            : QStringList{"原始波形", "一次谐波", "二次谐波", "归一化二次谐波", "峰值趋势", "水汽浓度", "水汽廓线"};
+            ? QStringList{"Raw", "H1", "H2", "Norm H2", "Peak Trend", "Integrated", "Path Average", "Water Profile"}
+            : QStringList{"原始波形", "一次谐波", "二次谐波", "归一化二次谐波", "峰值趋势", "积分浓度", "平均浓度", "水汽廓线"};
         for (int row = 0; row < labels.size(); ++row) waveform_page_->labels[row]->setText(labels[row]);
         for (auto &lane : waveform_page_->lanes) {
             for (auto *wave : lane.waves) wave->setEmptyText(english ? "No data" : "暂无数据");
@@ -2665,6 +2683,7 @@ void TcpWavePanel::setEnglish(bool english)
         if (!fpga_mode_) refreshFpgaWaveform();
     }
     refreshWaterPlots();
+    refreshStability();
     applyWaveDisplayMode();
 
     if (!socket_ || socket_->state() != QAbstractSocket::ConnectedState)
@@ -2678,6 +2697,8 @@ void TcpWavePanel::setFpgaMode(bool enabled)
 {
     if (fpga_mode_ == enabled) return;
     fpga_mode_ = enabled;
+    live_display_timer_->setInterval(enabled ? 50 : kLiveDisplayRefreshMs);
+    peak_plot_->setRollingTimeWindow(!enabled);
     setProperty("fpgaWaveformMode", enabled);
     if (enabled && socket_ && socket_->state() != QAbstractSocket::UnconnectedState)
         requestGracefulDisconnect();
@@ -2734,10 +2755,10 @@ void TcpWavePanel::setFpgaWaveform(quint16 source, const QVector<QVector<double>
 {
     if (source != 0x20 && source != 0x21 && source != 0x30 && source != 0x31) return;
     fpga_waves_[source] = {samples, components, detail, totalPoints, sampleStride, preview};
-    if (fpga_mode_) refreshFpgaWaveform(source & 1);
+    if (fpga_mode_) refreshFpgaChannel(source & 1);
 }
 
-void TcpWavePanel::setFpgaSecondHarmonicPeak(quint16 source, quint32 cycleId, quint64 timestamp, double peak, bool preview)
+void TcpWavePanel::setFpgaSecondHarmonicPeak(quint16 source, quint32 cycleId, quint64 timestamp, double peak, bool preview, double rawPeak, qint64 hostMs)
 {
     if (!fpga_mode_ || (source != 0x30 && source != 0x31)) return;
     auto &trend = fpga_peaks_[source];
@@ -2746,23 +2767,27 @@ void TcpWavePanel::setFpgaSecondHarmonicPeak(quint16 source, quint32 cycleId, qu
     trend.lastCycleId = cycleId;
     trend.lastTimestamp = timestamp;
     trend.preview = preview;
+    trend.rawPeak = rawPeak;
     trend.values.append(float(peak));
     // FPGA timestamps are device ticks; label the trend with host receipt time.
-    trend.wallMsecs.append(QDateTime::currentMSecsSinceEpoch());
+    trend.wallMsecs.append(hostMs > 0 ? hostMs : QDateTime::currentMSecsSinceEpoch());
+    trend.stability.append({trend.wallMsecs.last(), trend.values.last()});
     if (trend.values.size() > kPeakTrendFrameWindow) {
         const int count = trend.values.size() - kPeakTrendFrameWindow;
         trend.values.remove(0, count);
         trend.wallMsecs.remove(0, count);
     }
-    refreshFpgaWaveform(source & 1);
+    peak_dirty_[source & 1] = true;
 }
 
 void TcpWavePanel::refreshFpgaWaveform(int changedChannel)
 {
     if (!waveform_page_ && !fpga_mode_) return;
     for (int channel = 0; channel < 2; ++channel) {
-        if (changedChannel < 0 || changedChannel == channel)
+        if (changedChannel < 0 || changedChannel == channel) {
             refreshFpgaChannel(channel);
+            refreshFpgaPeak(channel);
+        }
     }
 }
 
@@ -2822,9 +2847,6 @@ void TcpWavePanel::refreshFpgaChannel(int channel)
                                   : QString::number(wave.totalPoints)).arg(quality));
         label->setToolTip(wave.detail);
     };
-    const auto trend = fpga_peaks_.value(0x30 + channel);
-    const QString peakText = (dlia.samples.isEmpty() && !dlia.detail.isEmpty()) || trend.values.isEmpty() || !std::isfinite(trend.values.last())
-        ? QStringLiteral("—") : QString::number(trend.values.last(), 'g', 7);
     if (waveform_page_) {
         auto &lane = waveform_page_->lanes[channel];
         const auto raw = fpga_mode_ ? fpga_waves_.value(0x20 + channel) : FpgaWaveDisplay{};
@@ -2839,16 +2861,12 @@ void TcpWavePanel::refreshFpgaChannel(int channel)
             lane.waves[row]->setSampleAxis(true, axisPoints, rawAdc);
             lane.waves[row]->setSamples(*traces[row]);
         }
-        lane.trend->setPeakValues(trend.values, trend.wallMsecs);
-        lane.info[4]->setText((is_english_ ? QStringLiteral("Latest: ") : QStringLiteral("最新：")) + peakText);
     }
     if (!fpga_mode_) return;
     if (channel == 0) {
         wave1_history_ = h1;
         fpga_h2_history_ = h2;
         wave4_history_ = normalized;
-        peak_history_ = trend.values;
-        peak_wall_msecs_ = trend.wallMsecs;
     }
     const auto &home = home_harmonics_[channel];
     const std::array<const QVector<float> *, 3> traces{&h1, &h2, &normalized};
@@ -2859,11 +2877,38 @@ void TcpWavePanel::refreshFpgaChannel(int channel)
         home.plots[row]->setSamples(samples);
     }
     if (!dlia.detail.isEmpty()) home.info[2]->setToolTip(dlia.detail + (is_english_
-        ? QStringLiteral("\nH2 divided by the largest H1 magnitude in the received cycle or preview.")
-        : QStringLiteral("\nH2 除以本周期或预览内的 H1 最大幅值。")));
+        ? QStringLiteral("\nH2 divided by the mean H1 magnitude in the received cycle or preview.")
+        : QStringLiteral("\nH2 除以本周期或预览内的 H1 平均幅值。")));
     if (centered) {
         const auto origin = is_english_ ? QStringLiteral("H2 peak centered") : QStringLiteral("H2 主峰居中");
         for (auto *label : home.info) label->setToolTip(label->toolTip() + '\n' + origin);
+    }
+}
+
+void TcpWavePanel::refreshFpgaPeak(int channel)
+{
+    const QString waiting = is_english_ ? QStringLiteral("Waiting for FPGA waveform") : QStringLiteral("等待 FPGA 波形");
+    const auto trend = fpga_peaks_.value(0x30 + channel);
+    const QString peakText = trend.values.isEmpty() || !std::isfinite(trend.values.last())
+        ? QStringLiteral("—") : QString::number(trend.values.last(), 'g', 7);
+    const bool filtered = std::isfinite(trend.rawPeak);
+    const QString trendTip = filtered
+        ? (is_english_ ? QStringLiteral("3-point mean on H1 and H2 before peak extraction. Raw normalized peak: %1")
+                       : QStringLiteral("1f、2f 分别做三点均值滤波后取峰。原始归一化峰值：%1")).arg(trend.rawPeak, 0, 'g', 7)
+        : (is_english_ ? QStringLiteral("Unfiltered normalized peak. Previews cover received points only.")
+                       : QStringLiteral("原始归一化峰值。预览仅覆盖收到的点。"));
+    if (waveform_page_) {
+        auto &lane = waveform_page_->lanes[channel];
+        lane.trend->setPeakValues(trend.values, trend.wallMsecs);
+        const QString latest = filtered ? (is_english_ ? QStringLiteral("Filtered: ") : QStringLiteral("滤波峰值："))
+                                        : (is_english_ ? QStringLiteral("Latest: ") : QStringLiteral("最新："));
+        lane.info[4]->setText(latest + peakText);
+        lane.info[4]->setToolTip(trendTip);
+    }
+    if (!fpga_mode_) return;
+    if (channel == 0) {
+        peak_history_ = trend.values;
+        peak_wall_msecs_ = trend.wallMsecs;
     }
     (channel ? second_peak_plot_ : peak_plot_)->setPeakValues(trend.values, trend.wallMsecs);
     auto *peakInfo = channel ? second_peak_info_ : fpga_peak_info_label_;
@@ -2871,11 +2916,10 @@ void TcpWavePanel::refreshFpgaChannel(int channel)
     peakInfo->setText(trend.values.isEmpty() ? waiting
         : QString(is_english_ ? "%1 · Latest:" : "%1 · 最新：")
             .arg(trend.preview ? (is_english_ ? QStringLiteral("Preview peaks") : QStringLiteral("预览峰值"))
+                               : filtered ? (is_english_ ? QStringLiteral("Filtered peaks") : QStringLiteral("滤波峰值"))
                                : (is_english_ ? QStringLiteral("Cycle peaks") : QStringLiteral("周期峰值"))));
     static_cast<DecimalAlignedPeakLabel *>(peakValue)->setPeakText(peakText);
-    peakInfo->setToolTip(is_english_
-        ? QStringLiteral("Maximum H2 divided by maximum H1, before display decimation. Preview peaks cover received points only. Time is host receipt time.")
-        : QStringLiteral("绘图抽稀前计算的 H2 峰值与 H1 峰值之比。预览峰值仅覆盖收到的点，时间为本机接收时间。"));
+    peakInfo->setToolTip(trendTip);
 }
 
 void TcpWavePanel::changeEvent(QEvent *event)
@@ -2963,7 +3007,7 @@ void TcpWavePanel::updatePeakHeaderLayout()
     const int filterWidth = (peak_filter_button_ && !peak_filter_button_->isHidden())
         ? layoutWidth(peak_filter_button_) + spacing
         : 0;
-    const int requiredWidth = titleWidth + filterWidth + spacing
+    const int requiredWidth = titleWidth + layoutWidth(home_peak_stability_[0]) + spacing + filterWidth + spacing
         + layoutWidth(peak_mode_button_) + spacing + layoutWidth(peak_clear_button_);
     const bool shouldWrap = requiredWidth > availableWidth;
     if (shouldWrap == peak_header_wrapped_)
@@ -3091,7 +3135,8 @@ void TcpWavePanel::applyWaveDisplayMode()
     for (auto *heading : home_channel_labels_) heading->setVisible(fpga_mode_ && hasVisibleWaveDisplay());
     for (const auto &cards : home_water_) {
         cards.concentration->setVisible(showWater);
-        cards.profile->setVisible(showWater && &cards==&home_water_[0]);
+        cards.average->setVisible(showWater);
+        if (cards.profile) cards.profile->setVisible(showWater);
     }
     layoutPlots();
     const bool wavePlotsFillAvailableHeight = fpga_mode_ || !showPeakTrend;
@@ -3202,7 +3247,7 @@ QWidget *TcpWavePanel::createWaveformPage(QWidget *parent)
     outerLayout->addWidget(content, 1);
     auto *headings = new QHBoxLayout;
     headings->setSpacing(6);
-    // Use the same font-dependent width as the seven row labels.
+    // Use the same font-dependent width as the row labels.
     auto *headingSpacer = new VerticalRowLabel(content);
     auto spacerPolicy = headingSpacer->sizePolicy();
     spacerPolicy.setRetainSizeWhenHidden(true);
@@ -3216,11 +3261,11 @@ QWidget *TcpWavePanel::createWaveformPage(QWidget *parent)
     contentLayout->addLayout(headings);
     contentLayout->addSpacing(6);
     const QStringList plotNames{"Raw", "H1", "H2", "Normalized"};
-    for (int index = 0; index < 7; ++index) {
+    for (int index = 0; index < 8; ++index) {
         auto *row = new QWidget(content);
         page.rows[index] = row;
         setSurface(row, QStringLiteral("waveformPageRow"));
-        const int baseHeight = index < 4 ? 136 : index == 6 ? 154 : 186;
+        const int baseHeight = index < 4 ? 136 : index == 7 ? 154 : 186;
         row->setProperty("_vv_base_min_height", baseHeight);
         row->setProperty("_vv_base_max_height", baseHeight);
         row->setFixedHeight(baseHeight);
@@ -3236,6 +3281,7 @@ QWidget *TcpWavePanel::createWaveformPage(QWidget *parent)
         columns->addWidget(page.labels[index]);
         for (int channel = 0; channel < 2; ++channel) {
             auto &lane = page.lanes[channel];
+            if (index == 7 && channel == 1) continue;
             auto *cell = new QFrame(row);
             page.cards[index][channel] = cell;
             cell->setObjectName(QStringLiteral("waveformPageCard"));
@@ -3248,9 +3294,13 @@ QWidget *TcpWavePanel::createWaveformPage(QWidget *parent)
             columns->addWidget(cell, 1);
             if (index == 5) { lane.water.concentration = cell; continue; }
             if (index == 6) {
+                lane.water.average = cell;
+                if (channel == 1) createWaterPlots(lane.water, content, channel);
+                continue;
+            }
+            if (index == 7) {
                 lane.water.profile = cell;
                 createWaterPlots(lane.water, content, channel);
-                if(channel==1) cell->hide();
                 continue;
             }
             auto *infoRow = new QHBoxLayout;
@@ -3269,7 +3319,8 @@ QWidget *TcpWavePanel::createWaveformPage(QWidget *parent)
                 layout->addWidget(wave, 1);
                 lane.waves[index] = wave;
             } else {
-                lane.trend = new PeakTrendPlotWidget(cell);
+                lane.stability = addStabilityLabel(infoRow, QStringLiteral("peakStability%1").arg(channel));
+                lane.trend = new PeakTrendPlotWidget(cell, false);
                 lane.trend->setObjectName(QStringLiteral("wavePageTrendChannel%1").arg(channel));
                 lane.trend->setProperty("styleSheetManagedHeight", true);
                 lane.trend->setMaximumHeight(QWIDGETSIZE_MAX);
@@ -3320,8 +3371,9 @@ int TcpWavePanel::waveformPageRowMinimumHeight(int index) const
             plot->setMinimumHeight(minimum);
             return minimum;
         };
+        if (!page.cards[index][ch]) continue;
         int height = index < 4 ? applyMinimum(lane.waves[index]) : index == 4 ? applyMinimum(lane.trend)
-                   : index == 5 ? applyMinimum(lane.water.series) : applyMinimum(lane.water.layers);
+                   : index == 5 ? applyMinimum(lane.water.series) : index == 6 ? applyMinimum(lane.water.averageSeries) : applyMinimum(lane.water.layers);
         auto *card = page.cards[index][ch];
         auto *layout = card->layout();
         if (auto *header = page.headerLayouts[index][ch]) {
@@ -3339,7 +3391,7 @@ int TcpWavePanel::waveformPageRowMinimumHeight(int index) const
 void TcpWavePanel::updateWaveformPageRowMinimumHeights()
 {
     if (!waveform_page_) return;
-    for (int index = 0; index < 7; ++index) {
+    for (int index = 0; index < 8; ++index) {
         auto *handle = waveform_page_->handles[index];
         if (!handle) continue;
         const int minimum = waveformPageRowMinimumHeight(index);
@@ -3409,48 +3461,58 @@ static QString profileResolutionText(int resolution, bool english)
 
 void TcpWavePanel::createWaterPlots(WaterCards &cards, QWidget *parent, int channel)
 {
-    const bool listCell = cards.profile != nullptr;
-    QVBoxLayout *concentrationHeader;
-    QHBoxLayout *profileHeader;
-    if (listCell) {
-        const auto addHeader = [&](QWidget *cell, QLabel *&title, int row) {
-            auto *header = new QVBoxLayout;
-            header->setSpacing(0);
-            title = createChannelHeading(cell);
-            title->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
-            header->addWidget(title);
-            static_cast<QVBoxLayout *>(cell->layout())->addLayout(header);
-            waveform_page_->headerLayouts[row][channel] = header;
-            return header;
+    const bool listCell = cards.concentration != nullptr;
+    const auto makeHeader = [&](QWidget *&cell, QLabel *&title, int row) {
+        const auto addRsd = [&](QHBoxLayout *line) {
+            auto *label = addStabilityLabel(line, (row == 5 ? QStringLiteral("waterStability%1") : QStringLiteral("waterAverageStability%1")).arg(channel));
+            (row == 5 ? cards.stability : cards.averageStability) = label;
         };
-        concentrationHeader = addHeader(cards.concentration, cards.concentrationTitle, 5);
-        auto *profileHeading = addHeader(cards.profile, cards.profileTitle, 6);
-        profileHeader = new QHBoxLayout;
-        profileHeading->addLayout(profileHeader);
-    } else {
-        QGroupBox *group;
-        createWaveCard(parent, group, cards.concentrationTitle);
-        cards.concentration = group;
-        concentrationHeader = static_cast<QVBoxLayout *>(group->layout());
-        createWaveCard(parent, group, cards.profileTitle);
-        cards.profile = group;
-        profileHeader = new QHBoxLayout;
-        profileHeader->setContentsMargins(0, 0, 6, 0);
-        static_cast<QVBoxLayout *>(group->layout())->addLayout(profileHeader);
-    }
-    cards.concentrationReading = new QLabel(cards.concentration);
-    cards.concentrationReading->setObjectName(QStringLiteral("waterConcentrationReading%1").arg(channel));
-    cards.concentrationReading->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
-    cards.concentrationReading->setIndent(listCell ? 0 : 6);
-    concentrationHeader->addWidget(cards.concentrationReading);
-    cards.concentration->setProperty("waterPlotCard", "concentration");
-    cards.series = new PeakTrendPlotWidget(cards.concentration, false);
-    cards.series->setObjectName(channel ? QStringLiteral("waterConcentrationPlot1") : QStringLiteral("waterConcentrationPlot"));
-    if (listCell) cards.series->setProperty("styleSheetManagedHeight", true);
-    else cards.series->setMinimumHeight(kWavePlotMinimumHeight);
-    cards.series->setMaximumHeight(QWIDGETSIZE_MAX);
-    cards.series->setPlotMode(PeakTrendPlotWidget::PlotMode::Polyline);
-    static_cast<QVBoxLayout *>(cards.concentration->layout())->addWidget(cards.series, 1);
+        if (!listCell) {
+            QGroupBox *group;
+            auto *line = createWaveCard(parent, group, title);
+            if (row != 7) {
+                line->addStretch();
+                addRsd(line);
+            }
+            cell = group;
+            return static_cast<QVBoxLayout *>(group->layout());
+        }
+        auto *header = new QVBoxLayout;
+        header->setSpacing(0);
+        title = createChannelHeading(cell);
+        title->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
+        auto *line = new QHBoxLayout;
+        line->addWidget(title, 1);
+        if (row != 7) addRsd(line);
+        header->addLayout(line);
+        static_cast<QVBoxLayout *>(cell->layout())->addLayout(header);
+        waveform_page_->headerLayouts[row][channel] = header;
+        return header;
+    };
+    const auto addTrend = [&](QWidget *&cell, QLabel *&title, QLabel *&reading, PeakTrendPlotWidget *&plot, bool average) {
+        auto *header = makeHeader(cell, title, average ? 6 : 5);
+        reading = new QLabel(cell);
+        const QString prefix = average ? QStringLiteral("waterAverage") : QStringLiteral("waterConcentration");
+        reading->setObjectName(prefix + "Reading" + QString::number(channel));
+        reading->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
+        reading->setIndent(listCell ? 0 : 6);
+        header->addWidget(reading);
+        cell->setProperty("waterPlotCard", average ? "average" : "concentration");
+        plot = new PeakTrendPlotWidget(cell, false);
+        plot->setObjectName(prefix + "Plot" + (channel ? QStringLiteral("1") : QString()));
+        if (listCell) plot->setProperty("styleSheetManagedHeight", true);
+        else plot->setMinimumHeight(kWavePlotMinimumHeight);
+        plot->setMaximumHeight(QWIDGETSIZE_MAX);
+        plot->setPlotMode(PeakTrendPlotWidget::PlotMode::Polyline);
+        static_cast<QVBoxLayout *>(cell->layout())->addWidget(plot, 1);
+    };
+    addTrend(cards.concentration, cards.concentrationTitle, cards.concentrationReading, cards.series, false);
+    addTrend(cards.average, cards.averageTitle, cards.averageReading, cards.averageSeries, true);
+    if (channel != 0) return;
+    auto *profileHeading = makeHeader(cards.profile, cards.profileTitle, 7);
+    auto *profileHeader = new QHBoxLayout;
+    if (!listCell) profileHeader->setContentsMargins(0, 0, 6, 0);
+    profileHeading->addLayout(profileHeader);
     cards.profile->setProperty("waterPlotCard", "profile");
     cards.layers = new WaterProfilePlotWidget(cards.profile);
     cards.summary = new QLabel(cards.profile);
@@ -3485,7 +3547,7 @@ void TcpWavePanel::createWaterPlots(WaterCards &cards, QWidget *parent, int chan
         water_profile_->clearChannel(channel);
         refreshWaterPlots();
     });
-    cards.layers->setObjectName(channel ? QStringLiteral("waterProfilePlot1") : QStringLiteral("waterProfilePlot"));
+    cards.layers->setObjectName(QStringLiteral("waterProfilePlot"));
     static_cast<QVBoxLayout *>(cards.profile->layout())->addWidget(cards.layers, 1);
 }
 
@@ -3555,6 +3617,8 @@ void TcpWavePanel::setWaterCalibration(const QString &key, const QString &name, 
         excluded_profile_id_ = {};
         water_calibration_key_ = key;
         water_samples_.clear();
+        water_stability_ = {};
+        average_stability_ = {};
         latest_valid_water_ = {};
     }
     water_calibration_name_ = name;
@@ -3568,6 +3632,8 @@ void TcpWavePanel::clearWaterSamples()
 {
     if (water_samples_.isEmpty()) return;
     water_samples_.clear();
+    water_stability_ = {};
+    average_stability_ = {};
     latest_valid_water_ = {};
     refreshWaterPlots();
 }
@@ -3580,18 +3646,24 @@ void TcpWavePanel::clearWaterProfiles()
     refreshWaterPlots();
 }
 
-void TcpWavePanel::appendWaterSample(int channel, const QString &id, qint64 timeMs, double value, double heightM)
+void TcpWavePanel::appendWaterSample(int channel, const QString &id, qint64 timeMs, double value, double heightM, double distanceM, const QString &invalidReason)
 {
     if (!fpga_mode_ || channel < 0 || channel > 1 || water_calibration_key_.isEmpty() || id.isEmpty() || timeMs <= 0) return;
     last_water_id_[channel] = id;
     const bool paired = channel==0 && id != excluded_profile_id_[channel] && water_profile_->append(channel, id, timeMs, value, heightM);
     auto &series = water_samples_[channel];
     if (series.isEmpty() || (series.last().timeMs <= timeMs && series.last().id != id)) {
-        series.append({id, timeMs, value});
+        const auto &unit = channel == 0 && !in_situ_unit_.isEmpty() ? in_situ_unit_ : water_unit_;
+        const double pathM = channel == 0 ? 0.10 : 2.0 * distanceM;
+        const double average = unit == VaporView::WaterCalibrationUnits::integratedColumn && std::isfinite(pathM) && pathM > 0
+            ? value / pathM : qQNaN();
+        series.append({id, timeMs, value, average, invalidReason});
+        water_stability_[channel].append({timeMs, value});
+        average_stability_[channel].append({timeMs, average});
         if (std::isfinite(value)) latest_valid_water_[channel] = series.last();
         if (series.size() > kPeakTrendFrameWindow) series.removeFirst();
     } else if (!paired) return;
-    refreshWaterPlots(channel);
+    water_dirty_[channel] = true;
 }
 
 void TcpWavePanel::refreshWaterPlots(int changedChannel)
@@ -3603,12 +3675,9 @@ void TcpWavePanel::refreshWaterPlots(int changedChannel)
         if (changedChannel >= 0 && changedChannel != channel) continue;
         const QString displayUnit = channel == 0 && !in_situ_unit_.isEmpty() ? in_situ_unit_ : water_unit_;
         const QString unit = displayUnit.isEmpty() ? QString() : QStringLiteral(" (%1)").arg(displayUnit);
-        const QString name = channel == 0
-            ? (is_english_ ? QStringLiteral("In-situ Water Vapor Concentration") : QStringLiteral("原位水汽浓度"))
-            : (is_english_ ? QStringLiteral("Column Water Vapor Concentration (Remote)") : QStringLiteral("水汽柱浓度（遥测）"));
-        const QString profile = channel == 0
-            ? (is_english_ ? QStringLiteral("In-situ Water Vapor Profile") : QStringLiteral("原位水汽廓线"))
-            : (is_english_ ? QStringLiteral("Column Water Vapor Profile (Remote)") : QStringLiteral("水汽柱浓度廓线（遥测）"));
+        const QString name = is_english_ ? QStringLiteral("Integrated Concentration") : QStringLiteral("积分浓度");
+        const QString averageName = is_english_ ? QStringLiteral("Path-average Concentration (ppmv)") : QStringLiteral("平均浓度 (ppmv)");
+        const QString profile = is_english_ ? QStringLiteral("In-situ Water Vapor Profile") : QStringLiteral("原位水汽廓线");
         const QString suffix = QStringLiteral(" · ") + VaporView::WaterCalibrationUnits::opticalChannel(channel,is_english_);
         auto latest = water_profile_->latest(channel);
         const bool unbinned = profile_resolution_m_[channel] == WaterProfileAccumulator::unbinnedResolution;
@@ -3626,6 +3695,11 @@ void TcpWavePanel::refreshWaterPlots(int changedChannel)
                  count ? QString::number(count) : missing);
         const auto &series = water_samples_.value(channel);
         const auto &valid = latest_valid_water_[channel];
+        QString invalidStatus;
+        if (!series.isEmpty() && !std::isfinite(series.last().value)) {
+            invalidStatus = series.last().invalidReason;
+            if (invalidStatus.isEmpty()) invalidStatus = is_english_ ? QStringLiteral("Invalid sample") : QStringLiteral("样本无效");
+        }
         QString reading = missing + ' ' + waiting;
         if (water_calibration_key_.isEmpty()) {
             reading = is_english_ ? selectText : QStringLiteral("未选择定标文件");
@@ -3634,20 +3708,43 @@ void TcpWavePanel::refreshWaterPlots(int changedChannel)
                 reading = QStringLiteral("%1 %2 · %3").arg(formatWaterConcentration(valid->value), displayUnit,
                     QDateTime::fromMSecsSinceEpoch(valid->timeMs).toString(QStringLiteral("HH:mm:ss")));
             }
-            if (!series.isEmpty() && !std::isfinite(series.last().value)) {
-                if (valid) reading.prepend(is_english_ ? QStringLiteral("Last valid: ") : QStringLiteral("上次有效："));
-                reading.prepend(is_english_ ? QStringLiteral("Invalid sample · ") : QStringLiteral("样本无效 · "));
+            if (!invalidStatus.isEmpty()) {
+                reading = valid ? invalidStatus + (is_english_ ? QStringLiteral(" · Last valid: ") : QStringLiteral(" · 上次有效：")) + reading
+                                : invalidStatus;
             }
         }
-        QVector<float> values;
+        QVector<float> values, averages;
         QVector<qint64> times;
         for (const auto &sample : series) {
             values.append(float(sample.value));
+            averages.append(float(sample.average));
             times.append(sample.timeMs);
         }
         const auto update = [&](WaterCards &cards) {
             cards.concentrationReading->setText(reading);
             cards.concentrationReading->setToolTip(reading);
+            cards.concentrationTitle->setText(name + unit + suffix);
+            cards.concentrationTitle->setToolTip(cards.concentrationTitle->text());
+            cards.series->setEmptyText(!invalidStatus.isEmpty() ? invalidStatus : (water_calibration_key_.isEmpty() ? selectText : waiting));
+            cards.series->setPeakValues(values, times);
+            cards.averageTitle->setText(averageName + suffix);
+            cards.averageTitle->setToolTip(cards.averageTitle->text());
+            QString averageReading = water_calibration_key_.isEmpty() ? selectText : waiting;
+            if (!invalidStatus.isEmpty()) {
+                averageReading = invalidStatus;
+            } else if (!series.isEmpty() && std::isfinite(series.last().average)) {
+                averageReading = QStringLiteral("%1 ppmv · %2").arg(formatWaterConcentration(series.last().average),
+                    QDateTime::fromMSecsSinceEpoch(series.last().timeMs).toString(QStringLiteral("HH:mm:ss")));
+            } else if (channel == 1 && !series.isEmpty() && std::isfinite(series.last().value) && displayUnit == VaporView::WaterCalibrationUnits::integratedColumn) {
+                averageReading = is_english_ ? QStringLiteral("Waiting for valid range") : QStringLiteral("等待有效测距");
+            }
+            cards.averageReading->setText(averageReading);
+            cards.averageReading->setToolTip(averageReading);
+            cards.averageSeries->setEmptyText(averageReading);
+            cards.averageSeries->setPeakValues(averages, times);
+            if (!cards.profile) return;
+            cards.profileTitle->setText(profile + suffix);
+            cards.profileTitle->setToolTip(cards.profileTitle->text());
             cards.summary->setText(summary);
             cards.summary->setToolTip(unbinned && totalSamples > quint64(count)
                 ? summary + (is_english_ ? QStringLiteral("\nTotal samples: %1") : QStringLiteral("\n总样本数：%1")).arg(totalSamples) : summary);
@@ -3656,12 +3753,6 @@ void TcpWavePanel::refreshWaterPlots(int changedChannel)
             cards.resolution->setCurrentIndex(cards.resolution->findData(profile_resolution_m_[channel]));
             cards.resolution->setToolTip(is_english_ ? QStringLiteral("Height resolution") : QStringLiteral("高度分辨率"));
             cards.clear->setText(is_english_ ? QStringLiteral("Clear") : QStringLiteral("清空"));
-            cards.concentrationTitle->setText(name + unit + suffix);
-            cards.concentrationTitle->setToolTip(cards.concentrationTitle->text());
-            cards.profileTitle->setText(profile + suffix);
-            cards.profileTitle->setToolTip(cards.profileTitle->text());
-            cards.series->setEmptyText(water_calibration_key_.isEmpty() ? selectText : waiting);
-            cards.series->setPeakValues(values, times);
             const QString emptyText = water_calibration_name_.isEmpty() ? selectText
                 : (is_english_ ? QStringLiteral("Waiting for concentration and navigation altitude") : QStringLiteral("等待浓度与导航海拔"));
             if (unbinned) cards.layers->setUnbinnedProfile(points, latest, totalSamples, unit, is_english_, emptyText);
@@ -3694,7 +3785,8 @@ void TcpWavePanel::layoutPlots()
         for (int index = 0; index < 3; ++index) addRow(home_harmonics_[0].cards[index], home_harmonics_[1].cards[index]);
         addRow(peak_group_, second_peak_card_);
         addRow(home_water_[0].concentration, home_water_[1].concentration);
-        addRow(home_water_[0].profile, home_water_[1].profile);
+        addRow(home_water_[0].average, home_water_[1].average);
+        addRow(home_water_[0].profile);
     } else {
         addRow(wave1_group_, compact_layout_ ? nullptr : wave4_group_);
         if (compact_layout_) addRow(wave4_group_);
@@ -3775,8 +3867,8 @@ void TcpWavePanel::rebuildPeakHistory()
         }
     }
 
-    double iqrLowerBound = -std::numeric_limits<double>::infinity();
-    double iqrUpperBound = std::numeric_limits<double>::infinity();
+    peak_iqr_lower_ = -std::numeric_limits<double>::infinity();
+    peak_iqr_upper_ = std::numeric_limits<double>::infinity();
     if (peak_filter_settings_.mode == PeakFilterMode::IqrOutlier && finiteValues.size() >= 4)
     {
         const double q1 = percentileValue(finiteValues, 0.25);
@@ -3785,43 +3877,62 @@ void TcpWavePanel::rebuildPeakHistory()
         {
             const double iqr = q3 - q1;
             const double padding = std::max(1e-6, iqr * 1.5);
-            iqrLowerBound = q1 - padding;
-            iqrUpperBound = q3 + padding;
+            peak_iqr_lower_ = q1 - padding;
+            peak_iqr_upper_ = q3 + padding;
         }
     }
 
-    const double rangeMin = std::min(peak_filter_settings_.min_value, peak_filter_settings_.max_value);
-    const double rangeMax = std::max(peak_filter_settings_.min_value, peak_filter_settings_.max_value);
-    for (float rawValue : peak_raw_history_)
-    {
-        bool keepValue = std::isfinite(rawValue);
-        if (keepValue)
-        {
-            const double value = static_cast<double>(rawValue);
-            switch (peak_filter_settings_.mode)
-            {
-            case PeakFilterMode::IqrOutlier:
-                keepValue = value >= iqrLowerBound && value <= iqrUpperBound;
-                break;
-            case PeakFilterMode::KeepRange:
-                keepValue = value >= rangeMin && value <= rangeMax;
-                break;
-            case PeakFilterMode::ExcludeRange:
-                keepValue = !(value >= rangeMin && value <= rangeMax);
-                break;
-            case PeakFilterMode::None:
-            default:
-                keepValue = true;
-                break;
-            }
-        }
-
-        peak_history_.push_back(keepValue
-            ? rawValue
-            : std::numeric_limits<float>::quiet_NaN());
-    }
-
+    for (float value : peak_raw_history_)
+        peak_history_.push_back(acceptsPeak(value) ? value : std::numeric_limits<float>::quiet_NaN());
     live_display_dirty_ = true;
+}
+
+bool TcpWavePanel::acceptsPeak(double value) const
+{
+    if (!std::isfinite(value)) return false;
+    const auto [low, high] = std::minmax(peak_filter_settings_.min_value, peak_filter_settings_.max_value);
+    switch (peak_filter_settings_.mode) {
+    case PeakFilterMode::IqrOutlier: return value >= peak_iqr_lower_ && value <= peak_iqr_upper_;
+    case PeakFilterMode::KeepRange: return value >= low && value <= high;
+    case PeakFilterMode::ExcludeRange: return value < low || value > high;
+    default: return true;
+    }
+}
+
+void TcpWavePanel::refreshStability()
+{
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    const auto reading = [&](StabilityWindow &window, bool filterPeak = false) {
+        window.removeIf([now](const auto &point) { return point.first < now - 30000; });
+        qsizetype count = 0;
+        double mean = 0, m2 = 0;
+        for (const auto &[time, value] : std::as_const(window)) {
+            if (time > now || !std::isfinite(value) || (filterPeak && !acceptsPeak(value))) continue;
+            const double delta = value - mean;
+            mean += delta / ++count;
+            m2 += delta * (value - mean);
+        }
+        QString result = QStringLiteral("—");
+        if (count >= 2 && mean != 0) {
+            const double rsd = std::sqrt(m2 / (count - 1)) / std::abs(mean) * 100;
+            if (std::isfinite(rsd)) result = QString::number(rsd, rsd >= 1e5 ? 'g' : 'f', rsd >= 1e5 ? 3 : 2) + '%';
+        }
+        return (is_english_ ? QStringLiteral("30 s RSD ") : QStringLiteral("30 秒 RSD ")) + result;
+    };
+    for (int channel = 0; channel < 2; ++channel) {
+        const QString peak = reading(fpga_peaks_[0x30 + channel].stability);
+        home_peak_stability_[channel]->setText(!fpga_mode_ && channel == 0 ? reading(direct_peak_stability_, true) : peak);
+        const QString water = reading(water_stability_[channel]);
+        const QString average = reading(average_stability_[channel]);
+        home_water_[channel].stability->setText(water);
+        home_water_[channel].averageStability->setText(average);
+        if (waveform_page_) {
+            waveform_page_->lanes[channel].stability->setText(peak);
+            waveform_page_->lanes[channel].water.stability->setText(water);
+            waveform_page_->lanes[channel].water.averageStability->setText(average);
+        }
+    }
+    updatePeakHeaderLayout();
 }
 
 void TcpWavePanel::resetFrameRateDisplay()
@@ -3872,7 +3983,13 @@ void TcpWavePanel::updateFrameRateDisplay(qint64 arrivalTimeMs)
 
 void TcpWavePanel::updateLiveDisplay()
 {
-    if (fpga_mode_) return;
+    if (fpga_mode_) {
+        for (int channel = 0; channel < 2; ++channel) {
+            if (std::exchange(peak_dirty_[channel], false)) refreshFpgaPeak(channel);
+            if (std::exchange(water_dirty_[channel], false)) refreshWaterPlots(channel);
+        }
+        return;
+    }
     if (!live_display_dirty_)
     {
         return;
@@ -4168,6 +4285,7 @@ void TcpWavePanel::injectRemoteWaveformFeature(const VaporView::WaveformFeature&
     {
         peak_raw_history_.push_back(std::numeric_limits<float>::quiet_NaN());
         peak_wall_msecs_.push_back(wallMsecsFromTimestampUs(feature.host_time_us));
+        direct_peak_stability_.append({peak_wall_msecs_.last(), peak_raw_history_.last()});
         last_remote_feature_time_us_ = feature.host_time_us;
         if (peak_raw_history_.size() > kPeakTrendFrameWindow)
         {
@@ -4183,6 +4301,7 @@ void TcpWavePanel::injectRemoteWaveformFeature(const VaporView::WaveformFeature&
     }
     peak_raw_history_.push_back(feature.peak);
     peak_wall_msecs_.push_back(wallMsecsFromTimestampUs(feature.host_time_us));
+    direct_peak_stability_.append({peak_wall_msecs_.last(), peak_raw_history_.last()});
     last_remote_feature_time_us_ = feature.host_time_us;
     if (peak_raw_history_.size() > kPeakTrendFrameWindow)
     {
@@ -4206,6 +4325,7 @@ void TcpWavePanel::applyRemotePeakSearchRange(quint32 startIndex, quint32 endInd
     peak_search_start_index_ = static_cast<int>(startIndex);
     peak_search_end_index_ = static_cast<int>(endIndex);
     peak_raw_history_.clear();
+    direct_peak_stability_.clear();
     peak_history_.clear();
     peak_wall_msecs_.clear();
     last_remote_feature_time_us_ = 0;
@@ -4492,6 +4612,7 @@ void TcpWavePanel::onToggleConnectionClicked()
     wave1_wall_msecs_ = 0;
     wave4_wall_msecs_ = 0;
     peak_raw_history_.clear();
+    direct_peak_stability_.clear();
     peak_history_.clear();
     peak_wall_msecs_.clear();
     last_remote_feature_time_us_ = 0;
@@ -4536,6 +4657,7 @@ void TcpWavePanel::clearFpgaPeakTrend(int channel)
     auto &trend = fpga_peaks_[0x30 + channel];
     trend.values.clear();
     trend.wallMsecs.clear();
+    trend.stability.clear();
     refreshFpgaWaveform(channel);
 }
 
@@ -4546,6 +4668,7 @@ void TcpWavePanel::onClearPeakPlotClicked()
         return;
     }
     peak_raw_history_.clear();
+    direct_peak_stability_.clear();
     peak_history_.clear();
     peak_wall_msecs_.clear();
     last_remote_feature_time_us_ = 0;
@@ -4709,6 +4832,7 @@ void TcpWavePanel::onConfigurePeakFilterClicked()
             peak_search_start_index_ = searchStart;
             peak_search_end_index_ = searchEnd;
             peak_raw_history_.clear();
+            direct_peak_stability_.clear();
             peak_history_.clear();
             peak_wall_msecs_.clear();
             last_remote_feature_time_us_ = 0;
@@ -4971,6 +5095,7 @@ void TcpWavePanel::clearRemoteWaveformDisplay(const QString& statusText)
     wave1_wall_msecs_ = 0;
     wave4_wall_msecs_ = 0;
     peak_raw_history_.clear();
+    direct_peak_stability_.clear();
     peak_history_.clear();
     peak_wall_msecs_.clear();
     last_remote_feature_time_us_ = 0;
@@ -5216,6 +5341,7 @@ void TcpWavePanel::processBuffer()
                     const float rawPeakValue = currentWaveformPeakValue(wave4_history_);
                     peak_raw_history_.push_back(rawPeakValue);
                     peak_wall_msecs_.push_back(wave4_wall_msecs_);
+                    direct_peak_stability_.append({peak_wall_msecs_.last(), peak_raw_history_.last()});
                     if (peak_raw_history_.size() > kPeakTrendFrameWindow)
                     {
                         const int removeCount = peak_raw_history_.size() - kPeakTrendFrameWindow;

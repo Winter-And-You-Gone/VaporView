@@ -2,6 +2,7 @@
 #include "CalibrationFile.h"
 #include "shared/session/CalibrationWaves.h"
 #include "RealtimePeakBus.h"
+#include "shared/session/SessionRecovery.h"
 #include "ground/session/SessionCalibrationPolicy.h"
 #include <condition_variable>
 #include <deque>
@@ -38,11 +39,12 @@ struct CalibrationView
     QString selectionKey() const { return selected.sha256 + companion.sha256; }
     QString selectionNames() const;
     QStringList files, drafts;
+    QMap<QString, QString> draftCreatedUtc;
     QMap<int, ConcentrationResult> live;
     QMap<int, qint64> liveAgeMs;
     Environment compensationEnvironment;
     QMap<int, double> recentPeaks;
-    QString message, identityWarning, recoveredSession;
+    QString message, nextSelectionName;
     QJsonObject inspectedDocument;
     quint64 inspection = 0;
     bool connected = false, acquiring = false, locked = false, error = false;
@@ -62,9 +64,9 @@ public:
     QJsonObject previewRuntime() const;
     QJsonObject diagnostics() const;
     void offer(const PeakRecord&);
-    void setDevice(bool connected, const QJsonObject& identity);
+    void setDevice(bool connected, const QString& transport);
     // Seed a valid double-wavelength file for a fresh local FPGA simulator.
-    void ensureSimulationFile(const QJsonObject& identity);
+    void ensureSimulationFile();
     void setExternalSessionOpen(bool open);
     void setEnvironment(const Environment&, const QString& alignment);
     bool recordingSensorDetails(bool remote) const;
@@ -74,16 +76,18 @@ public:
     void editStage(int index, double concentration, quint64 durationMs, const QString& note);
     void moveStage(int index, int delta);
     void removeStage(int index);
-    void beginGasSwitch(int stage, const QString& gas);
+    void recordAdc(quint64 host, const FpgaWave::CompletedStream& stream);
     void noteConfiguration(bool remote, const QJsonObject& configuration);
     void replayWaves(const QString& directory, int first, int end);
-    void startStage(int index, bool identityConfirmed = false, const QString& gas = {});
+    void startStage(int index);
     void pauseStage(bool stopped = false);
     void exclude(const QString& stage, int wavelength, const QSet<QString>& ids, bool excluded, const QString& reason);
     void confirmReview();
-    void fitProject();
+    void fitProject(const QSet<QString>& stages = {});
+    void combineDrafts(const QStringList& filenames, const QString& request = {});
+    void generateManualFile(const QString& name, int wavelength, const QString& formula);
     void generateFile(const QString& name);
-    void openProject(const QString& filename, bool draft);
+    void openProject(const QString& filename, bool draft, const QString& request = {});
     // If supplied, completion receives the error (or an empty string) and may run on the worker.
     void selectFile(const QString& filename,
                     std::function<void(const QString&)> completion = {});
@@ -98,7 +102,6 @@ public:
     void importLegacy(const QString& libraryFilename, const QString& fit816, const QString& fit1368);
     void refreshFiles();
     void inspectFile(const QString& filename);
-    void finishRecoveredSession();
     // Flushes all earlier work; deterministic tests inject a monotonic clock.
     void synchronize();
     bool prepare(QJsonObject& snapshot, QString *error) override;
@@ -108,17 +111,22 @@ public:
         const VaporView::Session::HarmonicLayout&, const FpgaWave::NormalizedFeature&) override;
 signals:
     void changed();
+    void localRecordingRaw(bool required);
     void remoteWaveControl(const QJsonObject& command);
-    void waterSample(int wavelength, QString selectionKey, QString id, quint64 timeUs, double value);
+    void draftProgress(QString request, QString detail);
+    void draftFinished(QString request, QString detail, bool error);
+    void fitProgress(int done, int total);
+    void waterSample(int wavelength, QString selectionKey, QString id, quint64 timeUs, double value, QString invalidReason);
 private:
     struct PendingPeak { PeakRecord record; quint64 time = 0, offeredNs = 0, serial = 0; QString stageId, run; };
     struct Command { std::function<void()> work; quint64 throughPeak = 0; };
     CalibrationFileStore store_;
     Clock clock_;
     QString evidenceDirectory() const;
-    bool beginEvidence(int stage, const QString& gas);
+    bool beginEvidence(int stage);
     void endEvidence(const QString& event, const QString& reason = {});
     bool evidenceEvent(QJsonObject event);
+    void recordAcquisitionSettings(const QJsonObject& acquisition);
     void waveControl(bool enabled);
     QString runId_;
     int evidenceStage_ = -1;
@@ -136,24 +144,27 @@ private:
     std::thread worker_;
     bool stopping_ = false, dirty_ = false, overflowed_ = false, externalSessionOpen_ = false;
     CalibrationView state_;
-    QJsonObject device_;
+    bool remoteTransport_ = false;
     QSet<QString> recordedIds_;
     QMap<int, quint64> latestValid_; // Peak freshness for stage acquisition, including its start baseline.
     QMap<int, quint64> liveReceivedMs_; // Actual monotonic receipt of each selected file's latest result.
     qint64 liveAgeMs(int wavelength, quint64 now) const;
     void setSelectedFile(const CalibrationFile& file);
+    bool waitingForValidCycle_ = false;
     quint64 cursor_ = 0, wallCursor_ = 0, lastSave_ = 0, lastNotify_ = 0;
     Environment environment_;
     QString alignment_ = QStringLiteral("unavailable");
     QJsonObject sensorReadings_;
-    QJsonObject lockSnapshot_;
+    QJsonObject sessionSnapshot_;
+    VaporView::Session::SessionRecovery recovery_;
+    CalibrationFile nextPrimary_, nextCompanion_;
+    void applyNextSelectionWhenIdle();
     quint64 inputCount_ = 0, processedCount_ = 0, droppedCount_ = 0, duplicateCount_ = 0;
     quint64 admittedSerial_ = 0;
     quint64 validCount_ = 0, invalidCount_ = 0, recordedCount_ = 0, abandonedCount_ = 0;
     quint64 queuePeak_ = 0, maximumLatencyNs_ = 0, totalLatencyNs_ = 0, maximumAdmissionNs_ = 0;
     quint64 saveCount_ = 0, saveFailureCount_ = 0, maximumSaveNs_ = 0;
     quint64 lastSaveAttempt_ = 0, autoPauseCount_ = 0;
-    quint64 draftBudgetBytes_ = 0, capacityRejectedCount_ = 0;
     QString lastAutoPauseReason_;
     QMap<int, quint64> laneMaximumLatencyNs_, laneProcessedCount_;
     QString sessionDirectory_;
@@ -165,9 +176,10 @@ private:
     void pause(const QString&, bool stopped = false, bool automatic = true);
     void message(const QString&, bool error = false);
     bool editable();
-    QString preflight(bool identityConfirmed) const;
-    bool saveLock(QString *error);
-    void restoreLock();
+    QString preflight() const;
+    QString recoveryMarker() const;
+    void restoreSelection();
+    void submitDraft(const QString& request, std::function<void()> job);
     void listFiles();
     QString selectFileImpl(const QString& filename, const QString& expectedSha256, bool forRecording);
     bool prepareImpl(QJsonObject&,QString *error);

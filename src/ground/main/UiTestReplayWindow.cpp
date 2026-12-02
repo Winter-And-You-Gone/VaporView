@@ -116,6 +116,13 @@ struct UiTestReplayWindow::Index
                         record.header.payloadSize, layout)) { error = path + ": invalid harmonic header"; return; }
                 channel = layout.channel;
             }
+            if (source == Raw::kSourceWaveform && record.header.recordType == Raw::kRecordTypeAdc) {
+                AdcLayout layout;
+                if (!file.seek(record.payloadOffset) || !parseAdcHeader(file.read(kAdcHeaderSize), record.header.payloadSize, layout)) {
+                    error = path + ": invalid ADC header"; return;
+                }
+                channel = layout.channel;
+            }
             if (cancelled) return;
             auto& track = channels[channel];
             if (track.entries.isEmpty()) {

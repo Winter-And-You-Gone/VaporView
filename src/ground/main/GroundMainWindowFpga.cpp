@@ -1,3 +1,4 @@
+#include "ground/widgets/EnvironmentValueFormat.h"
 #include "ground/calibration/CalibrationService.h"
 #include "ground/main/GroundMainWindowImplementation.h"
 #include "FpgaVirtualTcpTransport.h"
@@ -550,7 +551,7 @@ void MainWindow::submitFpgaInstrument(const QJsonObject& request,std::function<v
 
 void MainWindow::executeFpgaInstrument(const QJsonObject& request,std::function<void(const QJsonObject&)> reply)
 {
-    if(!isFpgaRelayPath()) {reply({{"ok",false},{"detail",QStringLiteral("设备传输路径已切换。")}});return;}
+    if(!isFpgaRelayPath() && request.value("op")!="save_device_defaults" && request.value("op")!="restore_device_defaults") {reply({{"ok",false},{"detail",QStringLiteral("设备传输路径已切换。")}});return;}
     if(isRemoteSkyMode() && !isUiTestMode()) {
         if(state_->fpga_instrument_reply_ || state_->fpga_session_.requestId || !state_->fpga_session_.remoteReady()) {
             reply({{"ok",false},{"detail",QStringLiteral("天空端 FPGA 未就绪或正在执行其它事务。")}});return;
@@ -875,9 +876,9 @@ void MainWindow::setupFpgaControlPage()
                 state_->tcp_wave_panel_->setFpgaWaveform(source, samples, components, detail, totalPoints, preview, sampleStride);
         });
     connect(page, &FpgaControlPage::secondHarmonicPeakReady, this,
-        [this](quint16 source, quint32 cycleId, quint64 timestamp, double peak, bool preview) {
-            if (state_->tcp_wave_panel_)
-                state_->tcp_wave_panel_->setFpgaSecondHarmonicPeak(source, cycleId, timestamp, peak, preview);
+        [this](quint16 source, quint32 cycleId, quint64 timestamp, double peak, bool preview, double rawPeak) {
+            if ((state_->session_replay_ || state_->fpga_replaying_) && state_->tcp_wave_panel_)
+                state_->tcp_wave_panel_->setFpgaSecondHarmonicPeak(source, cycleId, timestamp, peak, preview, rawPeak);
         });
     const auto dispatch = [this, controller](const QJsonObject& request, std::function<void()> local) {
         if (isUiTestMode()) state_->fpga_page_->simulateOperation(request);
@@ -963,6 +964,9 @@ void MainWindow::setupFpgaControlPage()
     });
     const auto motorOperationGeneration=std::make_shared<quint64>(0);
     connect(page,&FpgaControlPage::operationRequested,this,[this,dispatch,controller,page,motorOperationGeneration](const QJsonObject& request) {
+        if(request.value("op")=="save_device_defaults" || request.value("op")=="restore_device_defaults") {
+            submitFpgaInstrument(request,[page](const QJsonObject& result){page->finishDeviceDefaults(result);});return;
+        }
         const auto generation=request.value("op")=="motor"?++*motorOperationGeneration:0;
         if(request.value("op")!="motor" || isUiTestMode() || isRemoteSkyMode()) {
             dispatch(request,[controller,request]{controller->executeOperation(request);});return;
@@ -1026,7 +1030,13 @@ void MainWindow::setupFpgaControlPage()
         } else if (state_->fpga_ready_)
             QMetaObject::invokeMethod(controller,[controller,heartbeat]{controller->executeOperation(heartbeat);},Qt::QueuedConnection);
     });
-    connect(page, &FpgaControlPage::configurationChanged, this, [this, controller](const FpgaControlConfig &config) {
+    const auto noteLocalSettings = [this] {
+        QJsonObject registers;
+        for (auto it = state_->fpga_registers_.cbegin(); it != state_->fpga_registers_.cend(); ++it)
+            registers.insert(QString::number(it.key()), qint64(it.value()));
+        state_->calibration_service_->noteConfiguration(false, {{"registers", registers}, {"configuration", state_->fpga_config_.toJson()}});
+    };
+    connect(page, &FpgaControlPage::configurationChanged, this, [this, controller, noteLocalSettings](const FpgaControlConfig &config) {
         if (isUiTestMode()) { state_->fpga_sim_pressure_source_ = config.pressureSource; syncFpgaDeviceConfigUi(); return; }
         if (isRemoteSkyMode())
         {
@@ -1044,6 +1054,7 @@ void MainWindow::setupFpgaControlPage()
         }
         const bool pressureChanged = state_->fpga_config_.pressureSource != config.pressureSource;
         state_->fpga_config_ = config;
+        if (state_->fpga_ready_) noteLocalSettings();
         QSettings settings = VaporView::applicationConfigSettings();
         if (!state_->virtual_fpga_port_)
             VaporView::setPersistentSetting(settings, QStringLiteral("Fpga/desiredConfiguration"), QJsonDocument(config.toJson()).toJson(QJsonDocument::Compact));
@@ -1102,6 +1113,7 @@ void MainWindow::setupFpgaControlPage()
         if (!isRemoteSkyMode()) state_->fpga_page_->setTransportConnected(connected);
         if (!connected)
         {
+            state_->calibration_service_->noteConfiguration(false, {});
             state_->fpga_ready_ = false;
             invalidateFpgaMeasurements();
             if (wasConnected && !anyCollectorRunning() && !(state_->tcp_wave_panel_ && state_->tcp_wave_panel_->isConnected())) stopRecording(true);
@@ -1132,11 +1144,9 @@ void MainWindow::setupFpgaControlPage()
     }, Qt::QueuedConnection);
     connect(controller,&Controller::managementUpdated,this,[this,page](const QJsonObject& state){if(!isRemoteSkyMode())page->setManagementState(state);});
     connect(controller,&Controller::capabilitiesUpdated,this,[this,page](quint32 bits){state_->fpga_extensions_=bits;if(!isRemoteSkyMode()&&!isUiTestMode())page->setExtensions(bits);});
-    connect(controller, &Controller::hardwareValuesChanged, this, [this, page](const QMap<quint32, quint32>& values) {
+    connect(controller, &Controller::hardwareValuesChanged, this, [this, page, noteLocalSettings](const QMap<quint32, quint32>& values) {
         state_->fpga_registers_=values;
-        QJsonObject registers;
-        for(auto it=values.cbegin();it!=values.cend();++it)registers[QString::number(it.key())]=qint64(it.value());
-        state_->calibration_service_->noteConfiguration(false,{{"registers",registers},{"configuration",state_->fpga_config_.toJson()}});
+        if (!values.isEmpty()) noteLocalSettings();
         if (!isRemoteSkyMode()) {page->setHardwareValues(values);updateHomeDeviceStatusCapsules();syncFpgaDeviceConfigUi();}
     }, Qt::QueuedConnection);
     connect(controller,&Controller::sensorConfigurationApplied,this,[this,page](quint16 source,const QMap<quint32,quint32>& values) {
@@ -1220,16 +1230,26 @@ void MainWindow::setupFpgaControlPage()
     connect(controller,&Controller::temperatureDataUpdated,controller,[recorder](const VaporView::TemperatureControllerData& data) {
         recorder->recordTemperatureControllerStatus(VaporView::Ground::Session::GroundRecordingService::currentTimestampUs(),data);
     },Qt::DirectConnection);
+    connect(calibration, &VaporView::Ground::Calibration::CalibrationService::localRecordingRaw, controller, &Controller::requestRecordingRaw, Qt::QueuedConnection);
+    connect(controller, &Controller::adcCycleReady, this, [recorder, calibration](quint64 t, const auto& stream) {
+        recorder->recordFpgaAdc(t, stream);
+        calibration->recordAdc(t, stream);
+    }, Qt::DirectConnection);
     auto *peakBus = state_->calibration_peak_bus_.get();
+    const auto appendTrend = [this](quint16 source, quint32 cycle, quint64 tick, quint64 hostUs, double peak, double raw) {
+        if (!state_->session_replay_ && state_->tcp_wave_panel_)
+            state_->tcp_wave_panel_->setFpgaSecondHarmonicPeak(source, cycle, tick, peak, false, raw, qint64(hostUs / 1000));
+    };
+    connect(peakBus, &VaporView::Ground::Calibration::RealtimePeakBus::cycleTrendReady, this, appendTrend, Qt::QueuedConnection);
+    connect(page, &FpgaControlPage::simulationCycleTrendReady, this, appendTrend, Qt::QueuedConnection);
     connect(controller,&Controller::harmonicCycleReady,peakBus,[peakBus](quint64 t,const auto& s){peakBus->publish(t,s);},Qt::DirectConnection);
     connect(controller,&Controller::transportConnectionChanged,peakBus,[peakBus](bool connected){if(!connected)peakBus->setDevice(false,{});},Qt::DirectConnection);
     connect(controller,&Controller::snapshot,peakBus,[peakBus,calibration](quint64,const QJsonObject& o){
         if(o.value("event")=="connected") {
             const bool virtualTcp = o.value("backend").toString() == QString::fromLatin1(FpgaVirtualTcpBackend);
-            const QJsonObject identity{{"transport",virtualTcp ? "fpga_virtual_tcp" : "fpga_usb"},{"backend",o.value("backend")},
-                                       {"locator",o.value("locator")},{"usb",o.value("usb")}};
-            peakBus->setDevice(true,identity);
-            calibration->ensureSimulationFile(identity);
+            peakBus->setDevice(true, virtualTcp ? "fpga_virtual_tcp" : "fpga_usb");
+            if (o["backend"] == "simulator" || o["simulation"].toBool() || o["locator"] == "simulation://fpga" ||
+                o["usb"].toObject()["mode"] == "simulation") calibration->ensureSimulationFile();
         }
         else if(o.value("event")!="firmware_event")peakBus->boundary();
     },Qt::DirectConnection);
@@ -1406,18 +1426,12 @@ void MainWindow::sendRemoteFpgaControl(const QJsonObject& request)
 
 void MainWindow::receiveRemoteFpgaStatus(const QJsonObject& status)
 {
-    state_->calibration_service_->noteConfiguration(true,{{"registers",status["registers"]},{"configuration",status["configuration"]}});
-    if(isRemoteSkyMode())state_->calibration_peak_bus_->setDevice(status.value("ready").toBool(),
-        {{"transport","remote_fpga"},{"backend",status.value("backend")},{"usb",status.value("usb")},
-         {"locator",status.value("locator")},{"simulation",status.value("simulation")}});
+    state_->calibration_service_->noteConfiguration(true, status.value("ready").toBool()
+        ? QJsonObject{{"registers", status["registers"]}, {"configuration", status["configuration"]}} : QJsonObject{});
     if (isRemoteSkyMode()) {
-        const auto usb=status.value("usb").toObject();
-        if (status.value("simulation").toBool() || status.value("locator").toString()==QStringLiteral("simulation://fpga") ||
-            usb.value("mode").toString()==QStringLiteral("simulation")) {
-            state_->calibration_service_->ensureSimulationFile(
-                {{"transport","remote_fpga"},{"backend",status.value("backend")},{"usb",status.value("usb")},
-                 {"locator",status.value("locator")},{"simulation",true}});
-        }
+        state_->calibration_peak_bus_->setDevice(status.value("ready").toBool(), "remote_fpga");
+        if (status["simulation"].toBool() || status["locator"] == "simulation://fpga" ||
+            status["usb"].toObject()["mode"] == "simulation") state_->calibration_service_->ensureSimulationFile();
     }
     const auto previousStatus = state_->fpga_session_.remoteStatus;
     if (isRemoteSkyMode() && isFpgaRelayPath() &&
@@ -1744,7 +1758,7 @@ void MainWindow::refreshInternalEnvironment()
         if (!enabled(source) || age >= expiry || !reading.validity.structure
             || !reading.validity.crc || !reading.validity.deviceOnline || !reading.validity.measurement
             || !number || !std::isfinite(*number)) return QStringLiteral("—");
-        return QString::number(*number*scale, 'f', 2);
+        return VaporView::Ground::Widgets::environmentValueText(*number * scale, 2);
     };
     const auto pressure = value(0x43,&VaporView::FpgaSensor::Reading::pressurePa,0.01);
     const auto temperature = value(0x44,&VaporView::FpgaSensor::Reading::temperatureC,1);

@@ -27,6 +27,7 @@ class QProgressBar;
 class QProgressDialog;
 class QSlider;
 class QSpinBox;
+class QSplitter;
 class QStackedLayout;
 class QTimer;
 class QCloseEvent;
@@ -181,8 +182,13 @@ private:
 
     OsgEarthViewWidget* view_ = nullptr;
     QWidget* map_canvas_ = nullptr;
+    QSplitter* main_splitter_ = nullptr;
     MapLiveDataPanel* live_panel_ = nullptr;
     QToolButton* side_panel_toggle_ = nullptr;
+    QAction* open_session_action_ = nullptr;
+    QAction* clear_track_action_ = nullptr;
+    QAction* display_action_ = nullptr;
+    QAction* more_action_ = nullptr;
     QLabel* main_legend_label_ = nullptr;
     Map3DLiveTelemetrySnapshot live_snapshot_;
     QString session_water_unit_, session_in_situ_unit_;

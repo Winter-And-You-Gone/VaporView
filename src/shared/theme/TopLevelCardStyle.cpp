@@ -11,6 +11,10 @@
 #include <QSet>
 #include <QWidget>
 
+#ifdef Q_OS_WIN
+#include <qt_windows.h>
+#endif
+
 #include <algorithm>
 #include <cmath>
 #include <utility>
@@ -106,6 +110,18 @@ public:
     }
 
 protected:
+#ifdef Q_OS_WIN
+    bool nativeEvent(const QByteArray &eventType, void *message, qintptr *result) override
+    {
+        // A native child receives Windows hit tests before Qt filters mouse events.
+        if (static_cast<MSG *>(message)->message == WM_NCHITTEST)
+        {
+            *result = HTTRANSPARENT;
+            return true;
+        }
+        return QWidget::nativeEvent(eventType, message, result);
+    }
+#endif
     bool eventFilter(QObject *watched, QEvent *event) override
     {
         switch (event->type())

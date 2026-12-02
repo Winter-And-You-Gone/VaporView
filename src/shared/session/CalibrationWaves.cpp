@@ -1,4 +1,6 @@
 #include "CalibrationWaves.h"
+#include "HarmonicWaveform.h"
+#include "UnifiedRawDat.h"
 #include <QCryptographicHash>
 #include <QDir>
 #include <QJsonArray>
@@ -42,11 +44,34 @@ bool CalibrationWaves::open(const QString& directory, const QString& run, QStrin
         error = QStringLiteral("无法创建定标原始波形目录");
         return false;
     }
+    adc_.setFileName(QDir(directory).filePath(run + ".adc.dat"));
+    adcSequence_ = 0;
     file_.setFileName(QDir(directory).filePath(run + ".waves"));
     if (!file_.open(QIODevice::WriteOnly | QIODevice::NewOnly)) {
         error = file_.errorString();
         return false;
     }
+    if (!adc_.open(QIODevice::WriteOnly | QIODevice::NewOnly) ||
+        !SessionRawDat::writeFileHeader(adc_, SessionRawDat::kSourceWaveform, &error)) {
+        if (error.isEmpty()) error = adc_.errorString();
+        close(); return false;
+    }
+    return true;
+}
+bool CalibrationWaves::appendAdc(quint64 host, const FpgaWave::CompletedStream& stream, QString& error)
+{
+    if (!file_.isOpen()) return false;
+    SessionRawDat::RawRecordHeader header;
+    header.sourceId = SessionRawDat::kSourceWaveform;
+    header.recordType = SessionRawDat::kRecordTypeAdc;
+    header.hostTimestampUs = host;
+    header.sequence = adcSequence_;
+    const auto bytes = encodeAdc(stream, 1);
+    if (!SessionRawDat::writeRecord(adc_, header, bytes, &error) || !adc_.flush()) {
+        if (error.isEmpty()) error = adc_.errorString();
+        return false;
+    }
+    ++adcSequence_;
     return true;
 }
 QJsonObject CalibrationWaves::append(quint64 host, const FpgaWave::CompletedStream& s, QString& error)

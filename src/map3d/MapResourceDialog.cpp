@@ -50,7 +50,12 @@ MapResourceDialog::MapResourceDialog(MapResourceManager* manager, QWidget* paren
     resize(820, 520);
 
     auto* root = new QVBoxLayout(this);
+    root->setContentsMargins(14, 14, 14, 14);
+    root->setSpacing(10);
     auto* form = new QFormLayout;
+    form->setContentsMargins(0, 0, 0, 0);
+    form->setHorizontalSpacing(10);
+    form->setVerticalSpacing(8);
     manifest_url_edit_ = new QLineEdit(this);
     manifest_url_edit_->setPlaceholderText(QStringLiteral("https://example.com/vaporview-map-manifest.json"));
     form->addRow(mapText(QStringLiteral("HTTP 清单")), manifest_url_edit_);

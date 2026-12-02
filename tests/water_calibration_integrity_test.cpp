@@ -58,15 +58,15 @@ void testRecordedConcentrationReplay()
     record(150000, 1368, 8, 2); // The first valid row is in-situ.
     record(300000, 816, 6, 1); // 30000 ppmv·m, written before the older 816 nm cycle
     record(0, 816, 2, 3); // 10000 ppmv·m
-    record(175000, 816, 9, 4); // outside the fitted range, leaves the previous valid reading eligible
+    record(175000, 816, 9, 4); // extrapolated to 45000 ppmv·m
     record(750000, 1368, 4, 5); // 10000 ppmv·m
     check(!recorder.stop().writeFailed, "seal calibrated replay Session");
 
     const double missing = std::numeric_limits<double>::quiet_NaN();
     struct Expected { quint64 time; double column; double inSitu; };
     const std::vector<Expected> expected{
-        {base - 1, 10000, 20}, {base, 10000, 20}, {base + 150000, missing, 20},
-        {base + 200000, missing, 20}, {base + 299999, 30000, 20}, {base + 300000, 30000, 20},
+        {base - 1, 10000, 20}, {base, 10000, 20}, {base + 150000, 45000, 20},
+        {base + 200000, 45000, 20}, {base + 299999, 30000, 20}, {base + 300000, 30000, 20},
         {base + 500000, 30000, missing}, {base + 500001, missing, missing}, {base + 750000, missing, 10},
         {0, missing, missing}};
     std::vector<quint64> times;
@@ -90,7 +90,7 @@ void testRecordedConcentrationReplay()
     };
     for (std::size_t i = 0; i < samples.size(); ++i) {
         const auto& heat = samples[i].heat;
-        expect(same(heat.columnWaterConcentration, expected[i].column), "816 nm uses the nearest reading, including a quality rejection");
+        expect(same(heat.columnWaterConcentration, expected[i].column), "816 nm uses the nearest reading, including an extrapolated measurement");
         expect(same(heat.inSituWaterConcentration, expected[i].inSitu), "1368 nm has its own host-time series");
         const bool matched = std::isfinite(expected[i].column) || std::isfinite(expected[i].inSitu);
         expect(heat.calibrationEpoch == (matched ? epoch : 0) && heat.peak == 9876,
@@ -154,8 +154,10 @@ int main(int argc, char **argv)
     const auto original = data.samples.first();
     expect(calculate(atPeak(original, fit.rMin), 816, &fit).valid && calculate(atPeak(original, fit.rMax), 816, &fit).valid,
         "both exact range boundaries are inclusive");
-    expect(!calculate(atPeak(original, std::nextafter(fit.rMin, -INFINITY)), 816, &fit).valid &&
-        !calculate(atPeak(original, std::nextafter(fit.rMax, INFINITY)), 816, &fit).valid, "one-ULP extrapolation is rejected");
+    for (double peak : {std::nextafter(fit.rMin, -INFINITY), std::nextafter(fit.rMax, INFINITY)}) {
+        const auto result = calculate(atPeak(original, peak), 816, &fit);
+        expect(result.valid && result.status == QStringLiteral("有效初始浓度；未进行温压补偿"), "one ULP outside a boundary is a valid extrapolation");
+    }
     auto untraceable = original; untraceable.feature.id.clear(); untraceable.feature.sessionDirectory.clear();
     expect(!calculate(untraceable, 816, &fit).valid, "no valid concentration without original record provenance");
     auto inconsistent = original; inconsistent.feature.peak = 1.5;

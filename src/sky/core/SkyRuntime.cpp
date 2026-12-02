@@ -222,7 +222,7 @@ SkyRuntime::SkyRuntime(const SkyRuntimeOptions& options, QObject *parent)
     , codec_(1024u * 1024u)
     , device_manager_(this, options.telemetry_transport)
 {
-    session_recorder_.restoreCalibrationLock(options_.simulate_fpga
+    session_recorder_.recoverInterruptedSession(options_.simulate_fpga
         ? QDir(QFileInfo(options_.config_path).absolutePath()).filePath(QStringLiteral("simulated_sessions")) : defaultRecordingDirectory());
     fpga_serial_status_timer_.setSingleShot(true);
     connect(&fpga_serial_status_timer_, &QTimer::timeout, this, [this] {
@@ -351,6 +351,15 @@ SkyRuntime::SkyRuntime(const SkyRuntimeOptions& options, QObject *parent)
     connect(&device_manager_, &SkyDeviceManager::fpgaHarmonicCycleReady, this,
         [this](quint64 t, const auto& stream){session_recorder_.recordFpgaHarmonics(t,stream);}, Qt::DirectConnection);
     fpga_feature_stream_=QUuid::createUuid().toString(QUuid::WithoutBraces);
+    connect(&device_manager_, &SkyDeviceManager::fpgaAdcCycleReady, this, [this](quint64 t, const auto& stream) {
+        session_recorder_.recordFpgaAdc(t, stream);
+        std::lock_guard lock(fpga_feature_mutex_);
+        if (calibration_run_.isEmpty() || calibration_lease_.hasExpired(20000) || stream.source + 0x10 != calibration_channel_) return;
+        QString error;
+        if (!calibration_waves_.appendAdc(t, stream, error)) {
+            calibration_run_.clear(); calibration_waves_.close(); emit device_manager_.recordingRawRequested(false);
+        }
+    }, Qt::DirectConnection);
     fpga_feature_timer_.setInterval(20);
     connect(&fpga_feature_timer_,&QTimer::timeout,this,[this]{
         std::deque<QByteArray> batch;
@@ -364,12 +373,12 @@ SkyRuntime::SkyRuntime(const SkyRuntimeOptions& options, QObject *parent)
             if(j.isEmpty())return;
             std::lock_guard lock(fpga_feature_mutex_);
             if (!calibration_run_.isEmpty() && calibration_lease_.hasExpired(20000)) {
-                calibration_run_.clear(); calibration_waves_.close();
+                calibration_run_.clear(); calibration_waves_.close(); emit device_manager_.recordingRawRequested(false);
             }
             if (!calibration_run_.isEmpty() && stream.source==calibration_channel_) {
                 QString error;
                 const auto reference=calibration_waves_.append(t,stream,error);
-                if(reference.isEmpty()){calibration_run_.clear();calibration_waves_.close();}
+                if(reference.isEmpty()){calibration_run_.clear();calibration_waves_.close(); emit device_manager_.recordingRawRequested(false);}
                 else j["raw_wave"]=reference;
             }
             j["stream_id"]=fpga_feature_stream_;j["event_sequence"]=QString::number(++fpga_feature_sequence_);
@@ -728,7 +737,7 @@ void SkyRuntime::stop()
     fpga_serial_status_timer_.stop();
     fpga_serial_status_pending_.clear();
 
-    if ((session_recorder_.isRecording() || session_recorder_.isPaused()) && !session_recorder_.hasRecoveredCalibrationLock())
+    if (session_recorder_.isRecording() || session_recorder_.isPaused())
     {
         const auto *current = currentLogContext();
         const LogContext shutdownContext{
@@ -853,6 +862,7 @@ bool SkyRuntime::startRecording(QString *error)
         return false;
     }
     fpga_storage_failure_handled_=false;
+    if (device_manager_.config().fpga.enabled) emit device_manager_.recordingRawRequested(true);
     recordNavigationStatus();
     if (device_manager_.config().fpga.enabled)
         session_recorder_.recordFpgaSnapshot(currentTimestampUs(), {{"event","recording_started"},{"status",currentFpgaStatus()}});
@@ -874,6 +884,7 @@ bool SkyRuntime::pauseRecording(QString *error)
         return false;
     }
     session_recorder_.pause();
+    emit device_manager_.recordingRawRequested(false);
     publishRuntimeLog(LogLevel::Info,
                       QStringLiteral("session.recording"),
                       QStringLiteral("sky_recording_paused"),
@@ -897,6 +908,7 @@ bool SkyRuntime::stopRecording(QString *error)
                         static_cast<qulonglong>(session_recorder_.telemetryRecordCount())},
                        {QStringLiteral("waveform_frames"),
                         static_cast<qulonglong>(session_recorder_.waveformSnapshotRecordCount())}});
+    emit device_manager_.recordingRawRequested(false);
     if (!session_recorder_.stop(error))
     {
         publishRuntimeLog(LogLevel::Error,
@@ -1676,7 +1688,7 @@ void SkyRuntime::submitCommand(const CommandMessage& command,
             {
                 std::lock_guard lock(fpga_feature_mutex_);
                 if (!operation["enabled"].toBool()) {
-                    if(run==calibration_run_){calibration_run_.clear();calibration_waves_.close();}
+                    if(run==calibration_run_){calibration_run_.clear();calibration_waves_.close(); emit device_manager_.recordingRawRequested(false);}
                 } else if(run==calibration_run_) {
                     calibration_lease_.restart();
                 } else if(!calibration_run_.isEmpty() && !calibration_lease_.hasExpired(20000)) {
@@ -1687,6 +1699,7 @@ void SkyRuntime::submitCommand(const CommandMessage& command,
                     if(calibration_waves_.open(QDir(base).filePath("calibration_evidence"),run,error)) {
                         calibration_channel_=operation["wavelength"]==816 ? 0x31 : 0x30;
                         calibration_run_=run;calibration_lease_.start();
+                        emit device_manager_.recordingRawRequested(true);
                     }
                 }
             }

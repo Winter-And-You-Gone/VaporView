@@ -583,7 +583,8 @@ public:
         result.rawWaveformRecords = rawWaveformRecordCount.load();
         result.rawLaserTemperatureControllerRecords = rawLaserTemperatureControllerRecordCount.load();
         result.rawSystemTemperatureControllerRecords = rawSystemTemperatureControllerRecordCount.load();
-        result.fpgaStatistics = {{"format", "harmonics_v1"}, {"waveform_frames", QString::number(harmonicFrameCount.load())},
+        result.fpgaStatistics = {{"format", "harmonics_v1"}, {"waveform_frames", QString::number(harmonicWaveCount.load())},
+            {"adc_frames", QString::number(adcWaveCount.load())},
             {"waveform_points", int(waveformPointsPerFrame.load())},
             {"normalized_features", QString::number(harmonicFrameCount.load())}};
         return result;
@@ -1136,6 +1137,7 @@ private:
                                    static_cast<size_t>(record.payload.size())))
                 {
                     if (record.recordType == SessionRawDat::kRecordTypeHarmonicPair) {
+                        ++harmonicWaveCount;
                         VaporView::Session::HarmonicLayout harmonic;
                         VaporView::Session::parseHarmonicLayout(record.payload, quint32(record.payload.size()), harmonic);
                         waveformPointsPerFrame.store(harmonic.originalPoints);
@@ -1155,7 +1157,9 @@ private:
                             !storage->flush(*waveformFeaturesFile))
                             markWriteFailure();
                         else ++harmonicFrameCount;
-                    } else {
+                    } else if (record.recordType == SessionRawDat::kRecordTypeAdc) {
+                        ++adcWaveCount;
+                    } else if (record.recordType == SessionRawDat::kRecordTypeWaveformPayload) {
                         const auto summary = summarizeTcpWavePeakRecordPayload(record.payload, record.flags);
                         if (summary.pointCount > 0) waveformPointsPerFrame.store(summary.pointCount);
                         appendTcpPeakIndex(record);
@@ -1334,6 +1338,8 @@ private:
     {
         recordingElapsedMs = 0;
         harmonicFrameCount.store(0);
+        harmonicWaveCount.store(0);
+        adcWaveCount.store(0);
         fpgaSegment.store(1);
         fpgaSegmentStartUs.store(VaporView::Session::harmonicReceptionTimeUs());
         fpgaSeen.store(false);
@@ -1381,7 +1387,7 @@ public:
     QElapsedTimer activeSegmentTimer;
     quint64 recordingElapsedMs = 0;
 
-    std::atomic<quint64> harmonicFrameCount{0};
+    std::atomic<quint64> harmonicFrameCount{0}, harmonicWaveCount{0}, adcWaveCount{0};
     std::atomic<quint64> fpgaSegment{1};
     std::shared_ptr<SessionCalibrationPolicy> calibrationPolicy;
     std::unique_ptr<QFile> concentrationFile;
@@ -1645,6 +1651,19 @@ bool GroundRecordingService::recordTcpWaveFrame(quint64 hostTimestampUs,
     return impl_->enqueueTcpRawRecord(std::move(record));
 }
 
+bool GroundRecordingService::recordFpgaAdc(quint64 timestamp, const FpgaWave::CompletedStream& stream)
+{
+    std::lock_guard<std::mutex> admission(impl_->harmonicAdmissionMutex);
+    if (!impl_->workerRunning.load() || impl_->paused.load() || impl_->writeFailed.load() ||
+        (stream.firstHostTimeUs && stream.firstHostTimeUs < impl_->fpgaSegmentStartUs.load())) return false;
+    TcpRawRecord record;
+    record.timestampUs = timestamp;
+    record.recordType = SessionRawDat::kRecordTypeAdc;
+    record.payload = VaporView::Session::encodeAdc(stream, impl_->fpgaSegment.load());
+    if (record.payload.isEmpty() || !impl_->enqueueTcpRawRecord(std::move(record))) { impl_->markWriteFailure(); return false; }
+    impl_->fpgaSeen.store(true);
+    return true;
+}
 bool GroundRecordingService::recordFpgaHarmonics(quint64 timestamp, const FpgaWave::CompletedStream& stream)
 {
     std::lock_guard<std::mutex> admission(impl_->harmonicAdmissionMutex);

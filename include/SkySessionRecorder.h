@@ -19,6 +19,7 @@
 #include <QVector>
 #include <mutex>
 #include <memory>
+#include "shared/session/SessionRecovery.h"
 #include <functional>
 
 namespace VaporView
@@ -42,10 +43,10 @@ public:
     bool storageFailed() const;
     bool setCalibrationSnapshot(const QJsonObject&, QString *error);
     bool hasCalibrationSnapshot() const;
-    void restoreCalibrationLock(const QString& baseDirectory);
-    bool hasRecoveredCalibrationLock() const;
+    void recoverInterruptedSession(const QString& baseDirectory);
     void setFpgaConfiguration(const FpgaControlConfig& configuration, bool enabled = true);
     bool recordFpgaHarmonics(quint64 hostTimeUs, const FpgaWave::CompletedStream& stream);
+    bool recordFpgaAdc(quint64 hostTimeUs, const FpgaWave::CompletedStream& stream);
     bool recordFpgaSnapshot(quint64 hostTimeUs, const QJsonObject& snapshot);
     quint64 rawFpgaRecordCount() const;
     QJsonObject fpgaRecordingStatistics() const;
@@ -143,8 +144,7 @@ private:
                      std::optional<FpgaWave::NormalizedFeature> feature = {});
     QJsonObject calibration_snapshot_;
     QFile concentration_file_;
-    QString calibration_lock_file_;
-    bool recovered_calibration_lock_ = false;
+    VaporView::Session::SessionRecovery recovery_;
     void recordFpgaBoundary(const QString& event);
     std::array<double,3> imu_to_main_antenna_body_m_{};
     bool openRawDatFile(QFile& file, const QString& filename, quint16 sourceId, QString *errorMessage);

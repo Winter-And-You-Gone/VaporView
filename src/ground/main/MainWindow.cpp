@@ -957,7 +957,7 @@ bool MainWindow::eventFilter(QObject *watched, QEvent *event)
     if (eventType == QEvent::LayoutRequest &&
         (watched == state_->epsilon_group_ || watched == state_->home_motion_card_ || watched == state_->env_group_ ||
          watched == state_->config_group_ || watched == state_->home_temperature_overview_column_ ||
-         watched == state_->home_overview_splitter_) &&
+         watched == state_->home_overview_splitter_ || watched == state_->home_sensor_column_) &&
         state_->epsilon_panel_ && state_->sensor_card_splitter_ && state_->sensor_row_widget_ &&
         state_->epsilon_group_ && state_->home_sensor_column_ && state_->env_group_ && state_->epsilon_group_->layout())
     {
@@ -986,10 +986,11 @@ bool MainWindow::eventFilter(QObject *watched, QEvent *event)
                     std::max(state_->env_group_->minimumWidth(), state_->env_group_->minimumSizeHint().width())};
         // Section wrapping can settle after the outer card has already been
         // measured. Refit once its natural height changes, even at the same width.
-        const bool epsilonHeightChanged = watched == state_->epsilon_group_ &&
+        const bool epsilonHeightChanged = (watched == state_->epsilon_group_ || watched == state_->home_sensor_column_) &&
             state_->epsilon_content_height_ != std::max(state_->epsilon_group_->minimumSizeHint().height(),
                                                        state_->epsilon_group_->sizeHint().height());
-        const bool motionHeightChanged = watched == state_->home_motion_card_ &&
+        const bool motionHeightChanged = state_->home_motion_card_ &&
+            (watched == state_->home_motion_card_ || watched == state_->home_sensor_column_) &&
             state_->home_motion_card_->property("homeMotionContentHeight").toInt() !=
                 std::max(state_->home_motion_card_->minimumSizeHint().height(),
                          state_->home_motion_card_->sizeHint().height());

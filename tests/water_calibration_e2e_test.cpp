@@ -15,11 +15,8 @@ int main(int argc,char **argv)
     {
         QTemporaryDir simulationRoot;
         auto service=std::make_shared<CalibrationService>(simulationRoot.path());
-        const QJsonObject identity{{"transport","fpga_usb"},{"backend","simulator"},
-                                   {"locator","simulation://fpga"},
-                                   {"usb",QJsonObject{{"mode","simulation"},{"serial","SIMULATED-GP01"}}}};
-        service->setDevice(true,identity);
-        service->ensureSimulationFile(identity);
+        service->setDevice(true,"fpga_usb");
+        service->ensureSimulationFile();
         service->synchronize();
         check(service->view().files.size()==1&&service->view().selected.valid,
               "fresh simulator installation seeds and selects a valid vcal");
@@ -32,25 +29,60 @@ int main(int argc,char **argv)
         QString error;
         check(recorder.start(options,nullptr,&error),qPrintable(error));
         check(recorder.stop().writeFailed==false,"simulator recording stops after seeded calibration");
-        service->setDevice(true,QJsonObject{{"transport","fpga_usb"},{"backend","winusb"},
-                                            {"locator","USB\\VID_0000&PID_0000"},
-                                            {"usb",QJsonObject{{"mode","hardware"},{"serial","REAL"}}}});
+        service->setDevice(true,"fpga_virtual_tcp");
         service->synchronize();
         const auto selected = service->view().selected;
-        const auto warning = service->view().identityWarning;
-        check(warning.contains(QStringLiteral("设备身份不同")) && warning.contains(QStringLiteral("模拟定标")),
-              "connecting real hardware refreshes both warnings on the selected simulator file");
         service->selectFile(selected.filename);
         service->synchronize();
-        check(!service->view().error && service->view().message.contains(warning), "simulator file can be selected on hardware");
+        check(!service->view().error, "simulator file can be selected on hardware");
         check(recorder.start(options,nullptr,&error),qPrintable(error));
         const auto directory = recorder.status().sessionDirectory;
         check(!recorder.stop().writeFailed, "recording with simulator calibration stops cleanly");
         const auto snapshot = QJsonDocument::fromJson(read(QDir(directory).filePath("calibration_snapshot.json"))).object();
-        check(snapshot["identity_warning"].toString() == warning && snapshot["runtime"].toObject()["origin"] == "software_test",
-              "hardware recording retains both warnings and the simulator provenance");
+        check(!snapshot.contains("identity_warning") && snapshot["runtime"].toObject()["origin"] == "software_test",
+              "recording retains the generated fixture data category");
     }
     Rig r;auto f=r.complete(WaterCalibrationUnits::integratedColumn,37.5);
+    {
+        auto doc = f.document();
+        check(!QJsonDocument(doc).toJson().contains("device_identity"), "new calibration omits device identity throughout");
+        auto project = doc["project"].toObject();
+        const QJsonObject legacyIdentity{{"serial", "legacy-fixture"}};
+        project["device_identity"] = legacyIdentity;
+        auto stages = project["stages"].toArray();
+        auto stage = stages.at(0).toObject();
+        auto channels = stage["channels"].toObject();
+        auto rows = channels["816"].toArray();
+        auto row = rows.at(0).toObject();
+        row["device_identity"] = legacyIdentity;
+        rows[0] = row;
+        channels["816"] = rows;
+        stage["channels"] = channels;
+        stages[0] = stage;
+        project["stages"] = stages;
+        doc["project"] = project;
+        doc.remove("sha256");
+        doc["sha256"] = QString::fromLatin1(calibrationDigest(doc));
+        QTemporaryDir root;
+        check(QDir(root.path()).mkpath("calibrations"), "create calibration directory");
+        const auto source = root.filePath("calibrations/legacy.vcal");
+        const auto original = QJsonDocument(doc).toJson();
+        write(source, original);
+        CalibrationFileStore store(root.path());
+        CalibrationFile copy;
+        QString error;
+        check(store.copy(source,"copy",copy,&error) && copy.document() == f.document(), "copy removes only legacy device metadata and reseals the document");
+        CalibrationService service(root.path());
+        service.setDevice(true,"fpga_usb");
+        service.selectFile(source);
+        service.synchronize();
+        QJsonObject snapshot;
+        check(service.prepare(snapshot,&error), qPrintable(error));
+        check(snapshot["vcal_document"].toObject() == f.document() && !QJsonDocument(snapshot).toJson().contains("device_identity") &&
+              snapshot["file_sha256"].toString().toLatin1() == QCryptographicHash::hash(original,QCryptographicHash::Sha256).toHex(),
+              "session embeds a clean document and traces the original source bytes");
+        service.finish();
+    }
     {
         auto project = f.project;
         for (double path : {0.0, std::numeric_limits<double>::infinity()}) {
@@ -79,23 +111,18 @@ int main(int argc,char **argv)
           "offline FPGA with valid selection gets a connection instruction");
     check(r.service->view().selected.sha256==f.sha256&&!r.service->view().locked,
           "offline rejection preserves selected calibration and leaves the session unlocked");
-    r.bus.setDevice(true,r.identity);r.service->synchronize();
-    auto differentDevice = r.identity;
-    differentDevice.insert("serial", "OTHER_TEST_DEVICE");
-    r.bus.setDevice(true,differentDevice);
+    r.bus.setDevice(true,r.transport);r.service->synchronize();
+    r.bus.setDevice(true,"fpga_virtual_tcp");
     r.service->selectFile(f.filename);
     r.service->synchronize();
-    const auto mismatch = r.service->view().identityWarning;
-    check(!r.service->view().error && mismatch.contains(QStringLiteral("设备身份不同")) &&
-          !mismatch.contains(QStringLiteral("模拟定标")) && r.service->view().message.contains(mismatch),
-          "mismatched identity allows direct selection with an advisory");
+    check(!r.service->view().error, "selection accepts different device metadata");
     QJsonObject snapshot;
-    check(r.service->prepare(snapshot,&error) && snapshot["identity_warning"].toString() == mismatch,
-          "mismatched identity allows recording and is recorded in the snapshot");
+    check(r.service->prepare(snapshot,&error) && !snapshot.contains("identity_warning"),
+          "recording accepts transport changes");
     r.service->finish();
-    r.bus.setDevice(true,r.identity);r.service->synchronize();
-    check(r.service->view().identityWarning.isEmpty() && !r.service->view().message.contains(mismatch),
-          "returning to matching hardware clears the advisory");
+    r.bus.setDevice(true,r.transport);r.service->synchronize();
+    check(!r.service->view().error,
+          "returning to the original transport succeeds");
     r.service->setExternalSessionOpen(true);r.service->synchronize();
     check(!recorder.start(options,nullptr,&error)&&error.contains(QStringLiteral("请先停止机载记录")),
           "open external session gets a remote stop instruction");
@@ -108,12 +135,19 @@ int main(int argc,char **argv)
         check(!concurrent.start(options,nullptr,&error)&&error.contains(QStringLiteral("请先停止当前录制"))&&
               r.service->view().locked,"a second recorder gets a stop instruction and preserves the first recorder's lock");
     }
-    r.service->selectFile(f.filename);r.service->synchronize();check(r.service->view().error,"selection blocked while recording");
+    CalibrationFile next;
+    const auto alternate = CalibrationProject::fromManualFormula("next session", 816, "CL = 3R", &error);
+    check(CalibrationFileStore(r.root.path()).generate(alternate, "next session", next, &error), "create a different calibration for the next recording");
+    r.service->selectFile(next.filename); r.service->synchronize();
+    check(!r.service->view().error && r.service->view().selected.filename == f.filename &&
+          !r.service->view().nextSelectionName.isEmpty(), "next selection does not replace active session parameters");
     r.service->startStage(0);r.service->synchronize();check(!r.service->view().acquiring,"ordinary Session blocks independent acquisition");
     auto stream=cycle(816,4,888);check(recorder.recordFpgaHarmonics(1700000000000000ULL,stream),"shared canonical feature recorded");
     check(recorder.pause()&&r.service->view().locked,"pause retains calibration lock");
     check(recorder.start(options,nullptr,&error)&&r.service->view().locked,"resume uses original locked parameters");
     check(!recorder.stop().writeFailed&&!r.service->view().locked,"stop drains all workers before releasing lock");
+    check(r.service->view().selected.filename == next.filename && r.service->view().nextSelectionName.isEmpty(),
+          "next selection takes effect on stop");
     const auto rows=read(QDir(dir).filePath("calibration_concentrations.jsonl"));
     const auto row=QJsonDocument::fromJson(rows.trimmed()).object();
     check(row["valid"].toBool()&&row["initial_concentration"].toDouble()==7500&&row["unit"]==WaterCalibrationUnits::integratedColumn&&row["vcal_sha256"]==f.sha256,"recorded initial concentration traces vcal and parameters");
@@ -216,56 +250,47 @@ int main(int argc,char **argv)
         {
             SkySessionRecorder writer;check(writer.setCalibrationSnapshot(snapshot,&error),"Sky validates transmitted independent parameter snapshot");
             check(writer.start(base,"",0,&error),qPrintable(error));session=writer.sessionDirectory();
-            auto s=cycle(1368,8,5);check(writer.recordFpgaHarmonics(quint64(QDateTime::currentMSecsSinceEpoch())*1000,s),"Sky concentration uses shared full-cycle feature");
+            auto s=cycle(1368,16,5);check(writer.recordFpgaHarmonics(quint64(QDateTime::currentMSecsSinceEpoch())*1000,s),"Sky concentration uses shared full-cycle feature");
             writer.pause();check(!writer.setCalibrationSnapshot({},&error),"Sky pause prevents parameter switch");
-            // Recorder destruction without stop models loss of the runtime;
-            // producers are joined while the persistent lock remains.
+            SkySessionRecorder observer;
+            observer.recoverInterruptedSession(base);
+            check(QJsonDocument::fromJson(read(QDir(session).filePath("session.json"))).object()["state"] == "recording",
+                  "another controller cannot finalize the live paused Sky writer");
         }
-        SkySessionRecorder restarted;restarted.restoreCalibrationLock(base);
-        check(restarted.hasRecoveredCalibrationLock()&&restarted.isPaused(),"Sky restart restores abnormal Session lock and paused status");
-        check(!restarted.start(base,"",0,&error),"Sky cannot silently resume a lost writer interval");
-        const auto manifestBefore=read(QDir(session).filePath("session.json"));restarted.pause();
-        check(read(QDir(session).filePath("session.json"))==manifestBefore,"pausing recovered Sky state never overwrites historical counters");
-        check(restarted.stop(&error)&&!restarted.hasRecoveredCalibrationLock(),"explicit Sky stop terminates recovered Session");
+        SkySessionRecorder restarted;
+        restarted.recoverInterruptedSession(base);
+        check(!restarted.isPaused() && !restarted.hasCalibrationSnapshot(), "Sky restart permits a fresh selection");
+        check(QJsonDocument::fromJson(read(QDir(session).filePath("session.json"))).object()["state"] == "incomplete",
+              "Sky restart automatically closes the interrupted recording");
         const auto recorded=readRecordedConcentrations(QDir(session).filePath("calibration_snapshot.json"));
-        check(recorded.success&&recorded.rows.size()==1&&recorded.rows[0].toObject()["unit"]==WaterCalibrationUnits::integratedColumn&&std::abs(recorded.rows[0].toObject()["initial_concentration"].toDouble()-20.0)<1e-8,"headless Sky history independently reproduces 1368 nm concentration");
-        check(!restarted.hasCalibrationSnapshot(),"a new Sky Session requires fresh parameter selection");
-        {
-            SkySessionRecorder writer;check(writer.setCalibrationSnapshot(snapshot,&error)&&writer.start(base,"",0,&error),"prepare Sky persisted envelope integrity fixture");
-        }
-        const auto lockPath=QDir(base).filePath(".calibration-session-lock.json");auto lock=QJsonDocument::fromJson(read(lockPath)).object();
-        auto altered=lock["snapshot"].toObject();altered["file_id"]=calibrationUuid();lock["snapshot"]=altered;
-        write(lockPath,QJsonDocument(lock).toJson(QJsonDocument::Compact));
-        SkySessionRecorder corrupted;corrupted.restoreCalibrationLock(base);
-        check(corrupted.hasRecoveredCalibrationLock()&&!corrupted.hasCalibrationSnapshot()&&corrupted.isPaused(),"Sky recovery retains lock but refuses mismatched envelope and runtime identity");
-        check(!corrupted.start(base,"",0,&error)&&corrupted.stop(&error),"corrupt recovered Sky lock requires explicit stop without using its parameters");
+        check(recorded.success&&recorded.rows.size()==1&&recorded.rows[0].toObject()["unit"]==WaterCalibrationUnits::integratedColumn&&
+              recorded.rows[0].toObject()["status"].toString() == QStringLiteral("有效初始浓度；未进行温压补偿") &&
+              std::abs(recorded.rows[0].toObject()["initial_concentration"].toDouble()-40.0)<1e-8,"headless Sky records extrapolated 1368 nm concentration");
+        check(restarted.setCalibrationSnapshot(snapshot,&error) && restarted.start(base,"",0,&error) &&
+              restarted.sessionDirectory() != session && restarted.stop(&error), "Sky starts a new session after recovery");
     }
+    const auto interrupted = crashRoot.filePath("interrupted");
+    check(QDir().mkpath(interrupted), "create interrupted session");
+    const auto interruptedManifest = QDir(interrupted).filePath("session.json");
+    write(interruptedManifest, R"({"session_format":"vaporview.session","recording_origin":"ground","session_name":"interrupted","state":"recording","elapsed_ms":"55"})");
     {
         Rig source;const auto file=source.complete();CalibrationFileStore target(crashRoot.path());CalibrationFile copy;
         check(target.copy(file.filename,"crash fixture",copy,&error),"copy software fixture to second installation");
-        auto service=std::make_shared<CalibrationService>(crashRoot.path());service->setDevice(true,source.identity);service->selectFile(copy.filename);service->synchronize();
-        QJsonObject snapshot;check(service->prepare(snapshot,&error),"persist simulated abrupt-exit lock");
-    }
-    {
-        CalibrationService recovered(crashRoot.path());recovered.synchronize();check(recovered.view().locked&&recovered.view().selected.valid,"restart restores parameter snapshot and lock");
+        CalibrationService service(crashRoot.path());service.setDevice(true,source.transport);service.selectFile(copy.filename);service.synchronize();
         QJsonObject snapshot;
-        check(!recovered.prepare(snapshot,&error)&&error.contains(QStringLiteral("结束异常恢复的 Session")),
-              "recovered lock gets the recovery action and takes precedence over missing device connection");
-        recovered.selectFile(QStringLiteral("anything"));recovered.synchronize();check(recovered.view().locked,"UI restart never unlocks Session");
-        recovered.finishRecoveredSession();recovered.synchronize();check(!recovered.view().locked,"explicit recovered Session termination releases lock");
+        check(service.prepare(snapshot,&error) && service.bindSession(interrupted,&error), "bind interrupted recording");
+        CalibrationService observer(crashRoot.path());observer.synchronize();
+        check(QJsonDocument::fromJson(read(interruptedManifest)).object()["state"] == "recording", "second service leaves active writer alone");
     }
     {
-        Rig source;const auto file=source.complete();source.service->selectFile(file.filename);source.service->synchronize();
-        QJsonObject snapshot;check(source.service->prepare(snapshot,&error),"prepare lock integrity fixture");
-        const auto path=QDir(CalibrationFileStore(source.root.path()).draftsDirectory()).filePath("session_lock.json");
-        source.service.reset();auto lock=QJsonDocument::fromJson(read(path)).object();
-        auto altered=lock["snapshot"].toObject();auto runtime=altered["runtime"].toObject();auto channels=runtime["channels"].toObject();
-        auto channel=channels["816"].toObject();channel["a"]=channel["a"].toDouble()*2;channels["816"]=channel;runtime["channels"]=channels;
-        runtime.remove("sha256");runtime["sha256"]=QString::fromLatin1(VaporView::Session::runtimeCalibrationDigest(runtime));
-        altered["runtime"]=runtime;lock["snapshot"]=altered;write(path,QJsonDocument(lock).toJson(QJsonDocument::Compact));
-        CalibrationService recovered(source.root.path());recovered.synchronize();
-        check(recovered.view().locked && !recovered.view().selected.valid && recovered.view().error,
-            "recovery retains the lock but refuses runtime coefficients inconsistent with the full vcal snapshot");
+        CalibrationService recovered(crashRoot.path());recovered.synchronize();
+        const auto metadata = QJsonDocument::fromJson(read(interruptedManifest)).object();
+        check(metadata["state"] == "incomplete" && metadata["elapsed_ms"] == "55" && !recovered.view().locked,
+              "restart automatically closes interrupted Ground recording without changing recorded counters");
+        recovered.setDevice(true,"fpga_usb");
+        QJsonObject snapshot;
+        check(recovered.prepare(snapshot,&error), "new Ground session can start without operator recovery");
+        recovered.finish();
     }
     std::cout<<"Independent acquisition / vcal / Session lock software E2E passed.\n";
 }

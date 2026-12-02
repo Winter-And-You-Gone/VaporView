@@ -1,3 +1,4 @@
+#include "SessionAllanPage.h"
 #include "shared/session/FpgaSessionArchive.h"
 #include "SessionViewerWindow.h"
 #include "shared/diagnostics/UiStallTracer.h"
@@ -10,6 +11,7 @@
 #include <QComboBox>
 #include <QSignalBlocker>
 #include "shared/theme/SingleLevelPopupComboBox.h"
+#include "shared/theme/SingleLevelPopupMenu.h"
 #include <QCoreApplication>
 #include <QFrame>
 #include <QLabel>
@@ -490,6 +492,7 @@ void SessionViewerWindow::setupUi()
                 exporter->setFuture(QtConcurrent::run([filename,result]{QString error;exportRecordedConcentrations(filename,result,&error);return error;}));
             });
         });
+        VaporView::installCustomTitleBar(dialog);
         dialog->show();
         watcher->setFuture(QtConcurrent::run([session] {
             return readRecordedConcentrations(QDir(session).filePath("calibration_snapshot.json"), 200);
@@ -506,9 +509,20 @@ void SessionViewerWindow::setupUi()
                     navigation_refresh_pending_ = true;
             }
         }, Qt::QueuedConnection);
-    fpga_wave_choice_=new VaporView::SingleLevelPopupComboBox(upperWidget);
+    auto *waveChoice = new VaporView::SingleLevelPopupComboBox(upperWidget);
+    auto *menu = waveChoice->popupMenu();
+    // The scroll area may have a native child window. QMenu needs the viewer as its owner.
+    menu->setParent(window(), menu->windowFlags());
+    fpga_wave_choice_ = waveChoice;
     fpga_wave_choice_->setObjectName(QStringLiteral("sessionFpgaWaveformChoice"));fpga_wave_choice_->hide();
+    channel_details_ = new QLabel(upperWidget);
+    channel_details_->setObjectName("sessionChannelDetails");
+    channel_details_->setTextFormat(Qt::RichText);
+    upperLayout->addWidget(channel_details_);
     upperLayout->addWidget(fpga_wave_choice_);
+    selected_wave_stats_ = new QLabel(upperWidget);
+    selected_wave_stats_->setObjectName("sessionSelectedWaveStats");
+    upperLayout->addWidget(selected_wave_stats_);
     connect(fpga_wave_choice_,&QComboBox::currentIndexChanged,this,[this](int index) {
         if(session_loading_ || !VaporView::Ground::SessionWaveformRepository::selectFpgaWaveform(waveform_catalog_,index))return;
         if(playback_controller_)playback_controller_->pause();
@@ -566,7 +580,7 @@ void SessionViewerWindow::setupNavigation(QWidget *dataPage)
     navLayout->setSpacing(6);
     navigation_buttons_ = new QButtonGroup(this);
     navigation_buttons_->setExclusive(true);
-    for (int i = 0; i < 4; ++i)
+    for (int i = 0; i <= static_cast<int>(Page::Allan); ++i)
     {
         auto *button = new QPushButton(sidebar_);
         button->setObjectName(QStringLiteral("appSidebarButton"));
@@ -607,6 +621,8 @@ void SessionViewerWindow::setupNavigation(QWidget *dataPage)
         pageLayout->addWidget(empty_pages_[i]);
         page_stack_->addWidget(tool_pages_[i]);
     }
+    allan_page_ = new VaporView::Ground::SessionUi::SessionAllanPage(page_stack_);
+    page_stack_->addWidget(allan_page_);
     navigation_splitter_->setCollapsible(0, true);
     navigation_splitter_->setCollapsible(1, false);
     navigation_splitter_->setStretchFactor(0, 0);
@@ -791,12 +807,12 @@ void SessionViewerWindow::updateNavigation(int sidebarWidth)
     if (!page_stack_)
         return;
     const QStringList labels = is_english_
-        ? QStringList{QStringLiteral("Data View"), QStringLiteral("Trajectory"), QStringLiteral("PPK Processing"), QStringLiteral("Raw Data Parser")}
-        : QStringList{QStringLiteral("数据查看"), QStringLiteral("轨迹查看"), QStringLiteral("PPK 后处理"), QStringLiteral("原始数据解析")};
-    const QStringList icons = {QStringLiteral("audio-waveform"), QStringLiteral("route"), QStringLiteral("satellite"), QStringLiteral("scroll-text")};
+        ? QStringList{QStringLiteral("Data View"), QStringLiteral("Trajectory"), QStringLiteral("PPK Processing"), QStringLiteral("Raw Data Parser"), QStringLiteral("Allan Deviation")}
+        : QStringList{QStringLiteral("数据查看"), QStringLiteral("轨迹查看"), QStringLiteral("PPK 后处理"), QStringLiteral("原始数据解析"), QStringLiteral("艾伦偏差")};
+    const QStringList icons = {QStringLiteral("audio-waveform"), QStringLiteral("route"), QStringLiteral("satellite"), QStringLiteral("scroll-text"), QStringLiteral("chart-line")};
     auto *navLayout = qobject_cast<QVBoxLayout *>(sidebar_->layout());
     const bool compact = (sidebarWidth >= 0 ? sidebarWidth : navigation_splitter_->sizes().value(0)) < 120;
-    for (int i = 0; i < 4; ++i)
+    for (int i = 0; i <= static_cast<int>(Page::Allan); ++i)
     {
         auto *button = navigation_buttons_->button(i);
         if (navLayout)
@@ -936,6 +952,7 @@ void SessionViewerWindow::updateTexts()
 {
     updateNavigation();
     updatePageAvailability();
+    allan_page_->setEnglish(is_english_);
     overview_page_->setEnglish(is_english_);
     if (ppk_panel_)
         ppk_panel_->setEnglish(is_english_);
@@ -1370,6 +1387,7 @@ bool SessionViewerWindow::ppkBusy() const
 
 void SessionViewerWindow::syncPpkSession(bool available)
 {
+    allan_page_->setSession(available ? session_directory_ : QString());
     ppk_session_available_ = available;
     if (!available)
         navigation_refresh_pending_ = false;
@@ -1897,11 +1915,37 @@ void SessionViewerWindow::updateSummaryLabels()
     summary.waveformRate = hasSession
         ? formatSessionMeasuredRateText(waveform_timestamps_us_, waveform_export_rate_hz_, waveform_export_mode_, is_english_)
         : QStringLiteral("---");
+    const bool showChannels = !waveform_catalog_.fpgaChoices.isEmpty();
+    channel_details_->setVisible(showChannels);
+    selected_wave_stats_->setVisible(showChannels);
+    if (showChannels) {
+        std::array<quint64, 2> adc{}, harmonic{};
+        for (const auto &choice : waveform_catalog_.fpgaChoices) {
+            const auto n = quint64(choice.timestampsUs.size());
+            if (choice.source == 0x20 || choice.source == 0x21) adc[choice.source - 0x20] = n;
+            if (choice.source == 0x30 || choice.source == 0x31) {
+                auto &count = harmonic[choice.source - 0x30];
+                count = std::max(count, n);
+            }
+        }
+        const auto row = [](QString name, QString a, QString b, QString total) {
+            return QStringLiteral("<tr><td>%1</td><td align='right'>%2</td><td align='right'>%3</td><td align='right'>%4</td></tr>").arg(name, a, b, total);
+        };
+        const auto numbers = [&](QString name, const auto &counts) {
+            return row(name, locale().toString(counts[0]), locale().toString(counts[1]), locale().toString(counts[0]+counts[1]));
+        };
+        const QString peaks = is_english_ ? "Normalized peaks (records)" : "归一化峰值（条）";
+        channel_details_->setText("<table cellspacing='5'>" + row(is_english_ ? "Channel details" : "通道明细", "CH0 · 1368 nm", "CH1 · 816 nm", is_english_ ? "Total" : "合计") +
+            numbers(is_english_ ? "ADC raw (frames)" : "ADC 原始波形（帧）", adc) +
+            numbers(is_english_ ? "H1/H2 (frames)" : "H1/H2 波形（帧）", harmonic) +
+            (waveform_catalog_.recordedPeaks ? numbers(peaks, *waveform_catalog_.recordedPeaks) : row(peaks, "—", "—", "—")) + "</table>");
+        selected_wave_stats_->setText(QString(is_english_ ? "Selected waveform: %1 frames · %2" : "当前波形：%1 帧 · %2").arg(locale().toString(total_waveform_frames_), summary.waveformRate));
+    }
     summary.waveformFiles = hasSession
         ? QString::number(waveform_catalog_.sourceFileCount())
         : QStringLiteral("---");
     summary.waveformFrames = hasSession
-        ? QString::number(total_waveform_frames_)
+        ? QString::number(waveform_catalog_.sessionFrameCount())
         : QStringLiteral("---");
     overview_page_->setSummary(summary);
     updatePpkSummary();

@@ -6,6 +6,7 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QUuid>
+#include <QRegularExpression>
 #include <algorithm>
 #include <cmath>
 
@@ -75,7 +76,7 @@ QByteArray calibrationDigest(const QJsonObject& object)
     CanonicalJsonHash hash;hash.append(object);return hash.result();
 }
 QJsonObject PeakRecord::toJson() const
-{ QJsonObject j{{"task_id",taskId},{"stage_id",stageId},{"feature",feature.toJson()}, {"environment",environment.toJson()}, {"device_identity",deviceIdentity}, {"alignment",alignment},{"sensor_readings",sensorReadings()}}; if(!rawWave.isEmpty())j["raw_wave"]=rawWave;return j; }
+{ QJsonObject j{{"task_id",taskId},{"stage_id",stageId},{"feature",feature.toJson()}, {"environment",environment.toJson()}, {"alignment",alignment},{"sensor_readings",sensorReadings()}}; if(!rawWave.isEmpty())j["raw_wave"]=rawWave;return j; }
 QJsonObject PeakRecord::sensorReadings() const
 { return QJsonDocument::fromJson(sensorReadingsJson).object(); }
 void PeakRecord::setSensorReadings(const QJsonObject& readings)
@@ -89,11 +90,11 @@ PeakRecord PeakRecord::fromJson(const QJsonObject& j, QString *error)
     r.feature=HarmonicPeakFeature::fromJson(j["feature"].toObject(),error);
     if (!error->isEmpty()) return r;
     r.environment=Environment::fromJson(j["environment"].toObject(),error);
-    r.deviceIdentity=j["device_identity"].toObject(); r.alignment=j["alignment"].toString();
+    r.alignment=j["alignment"].toString();
     r.setSensorReadings(j["sensor_readings"].toObject());
     if(!j["sensor_readings"].isObject()){*error=QStringLiteral("原始传感器来源记录无效");return r;}
-    if (!j["device_identity"].isObject() || (r.alignment!="unavailable" && r.alignment!="host_receipt_uncertain"))
-        *error=QStringLiteral("传感器或设备来源字段无效");
+    if (r.alignment!="unavailable" && r.alignment!="host_receipt_uncertain")
+        *error=QStringLiteral("传感器时间对齐字段无效");
     return r;
 }
 QJsonObject ExclusionOperation::toJson() const
@@ -105,13 +106,14 @@ bool ConcentrationStage::isExcluded(const QString& id) const
     for (auto i=operations.crbegin();i!=operations.crend();++i) if(i->recordId==id) return i->excluded;
     return false;
 }
-StageStatistics ConcentrationStage::statistics(int wave) const
+StageStatistics ConcentrationStage::statistics(int wave, quint64 fromHostTimeUs) const
 {
     StageStatistics s;
     QSet<QString> excludedIds;
     for (const auto& op:operations) { if(op.excluded) excludedIds.insert(op.recordId); else excludedIds.remove(op.recordId); }
     long double mean=0, m2=0;
     for (const auto& row:samples.value(wave)) {
+        if (row.feature.hostTimeUs < fromHostTimeUs) continue;
         ++s.raw;
         if (!row.feature.invalidReason().isEmpty()) { ++s.invalid; continue; }
         ++s.valid;
@@ -144,6 +146,9 @@ QJsonObject ConcentrationStage::toJson() const
         {"configured_ms",QString::number(configuredMs)},{"effective_ms",QString::number(effectiveMs)},
         {"wall_ms",QString::number(wallMs)},{"started_utc",startedUtc},{"completed_utc",completedUtc},
         {"channels",channels},{"statistics",stats},{"exclusions",ops}};
+    if(!sourceDraft.isEmpty())j["source_draft"]=sourceDraft;
+    if(!acquisitionSettings.isEmpty())j["acquisition_settings"]=acquisitionSettings;
+    if(!adcFiles.isEmpty())j["adc_files"]=adcFiles;
     if(!evidenceRuns.isEmpty())j["evidence_runs"]=evidenceRuns;
     return j;
 }
@@ -156,6 +161,38 @@ CalibrationProject CalibrationProject::create(const QString& n, const QString& u
 {
     CalibrationProject p; p.id=calibrationUuid(); p.name=n; p.unit=u; p.cellPathM = pathM; p.createdUtc=calibrationUtcNow();
     p.softwareVersion=QCoreApplication::applicationVersion(); return p;
+}
+CalibrationProject CalibrationProject::fromManualFormula(const QString& name, int wavelength, const QString& formula, QString *error)
+{
+    QString text = formula.trimmed().normalized(QString::NormalizationForm_KC);
+    text.replace(QChar(0x2212), '-');
+    // Match numeric literals as tokens so embedded whitespace cannot change their value.
+    static const QString number = QStringLiteral(R"((?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?)");
+    static const QRegularExpression pattern(QStringLiteral(
+        R"(^\s*(?:CL\s*=\s*)?(\()?\s*([+-]?%1)\s*(?:[*×]\s*)?R(?:\s*([+-])\s*(%1))?\s*(\))?\s*(?:ppmv?\s*[·⋅*]\s*m)?\s*$)").arg(number),
+        QRegularExpression::CaseInsensitiveOption);
+    const auto match = pattern.match(text);
+    bool slopeOk = false, offsetOk = true;
+    const double slope = match.captured(2).toDouble(&slopeOk);
+    double offset = match.hasCaptured(4) ? match.captured(4).toDouble(&offsetOk) : 0;
+    if (match.captured(3) == "-") offset = -offset;
+    if (!match.hasMatch() || match.hasCaptured(1) != match.hasCaptured(5) || !slopeOk || !offsetOk ||
+        !std::isfinite(slope) || !std::isfinite(offset)) {
+        *error = QStringLiteral("请输入线性积分浓度公式，例如 CL = (6895R − 1364) ppm·m");
+        return {};
+    }
+    auto project = create(name.trimmed(), WaterCalibrationUnits::integratedColumn);
+    project.origin = QStringLiteral("manual_formula");
+    project.wavelengthNm = wavelength;
+    project.manualFormula = formula.trimmed();
+    auto& fit = project.fits[wavelength];
+    fit.revision = project.revision;
+    fit.parameters.id = calibrationUuid();
+    fit.parameters.createdUtc = project.createdUtc;
+    fit.parameters.a = slope;
+    fit.parameters.b = offset;
+    *error = project.validate(true);
+    return project;
 }
 QList<int> CalibrationProject::wavelengths() const
 {
@@ -203,15 +240,24 @@ double CalibrationProject::referenceConcentration(int wavelength, const Concentr
     return outputUnit(wavelength) == WaterCalibrationUnits::integratedColumn
         ? stage.concentration * cellPathM : stage.concentration;
 }
-QMap<int,QString> CalibrationProject::fit()
+QMap<int,QString> CalibrationProject::fit(const QSet<QString>& stagesToFit, const std::function<void(int, int)>& progress)
 {
     fileGenerated = false;
     QMap<int,QString> errors;
+    int done = 0;
+    const int total = wavelengths().size() * stages.size();
     for(int w:wavelengths()) {
         QVector<QPair<double,double>> points; StageFit f;
-        for(const auto& s:stages) if(s.status=="complete") {
+        for(const auto& s:stages) {
+            if (progress) progress(done++, total);
+            if (s.status != "complete" || (!stagesToFit.isEmpty() && !stagesToFit.contains(s.id))) continue;
             const auto stats=s.statistics(w); if(!stats.used) continue;
             points.append({stats.mean,referenceConcentration(w,s)}); f.stageIds.append(s.id); f.deviations.append(stats.standardDeviation);
+        }
+        if (!stagesToFit.isEmpty() && f.stageIds.size() != stagesToFit.size()) {
+            fits.remove(w);
+            errors[w] = QStringLiteral("所选阶段必须已完成且含有该波长的有效数据");
+            continue;
         }
         auto result=fitLinearPoints(points);
         if(!result.success) { fits.remove(w); errors[w]=result.error; continue; }
@@ -220,6 +266,7 @@ QMap<int,QString> CalibrationProject::fit()
         if(result.fit.concentrationCount<3) f.warning=QStringLiteral("仅两个浓度水平，无法充分评估残差；建议至少三个浓度水平");
         fits[w]=f;
     }
+    if (progress) progress(total, total);
     return errors;
 }
 Fit CalibrationProject::calculationFit(int w) const
@@ -231,12 +278,21 @@ Fit CalibrationProject::calculationFit(int w) const
 }
 QString CalibrationProject::validate(bool requireFits) const
 {
-    if (unit == WaterCalibrationUnits::integratedColumn && (!std::isfinite(cellPathM) || cellPathM <= 0))
+    if (origin != "manual_formula" && unit == WaterCalibrationUnits::integratedColumn && (!std::isfinite(cellPathM) || cellPathM <= 0))
         return QStringLiteral("请输入大于零的气室有效光程（m）");
     if(wavelengthNm && wavelengthNm!=816 && wavelengthNm!=1368) return QStringLiteral("定标波长无效");
     if(QUuid(id).isNull() || name.trimmed().isEmpty() || !date(createdUtc) || revision<1 ||
        (unit!=WaterCalibrationUnits::integratedColumn && unit!="ppmv" && unit!="mol/mol" && unit!="mg/m3")) return QStringLiteral("任务标识、名称、时间、修订或单位无效");
     if(hardwareMapping!=QJsonObject{{"816",0x31},{"1368",0x30}}) return QStringLiteral("固定光路映射不兼容：816 nm=DLIA1/0x31，1368 nm=DLIA0/0x30");
+    if (origin == "manual_formula") {
+        if (!wavelengthNm || unit != WaterCalibrationUnits::integratedColumn || legacyColumnOnly || cellPathM != 0 || replayEnd ||
+            !stages.isEmpty() || !legacyFits.isEmpty() || fits.size() != 1 || !fits.contains(wavelengthNm) || manualFormula.isEmpty())
+            return QStringLiteral("手动定标需要单一波长和积分浓度公式");
+        const auto& fit = fits[wavelengthNm];
+        if (fit.revision != revision || QUuid(fit.parameters.id).isNull() || !date(fit.parameters.createdUtc) ||
+            !std::isfinite(fit.parameters.a) || !std::isfinite(fit.parameters.b)) return QStringLiteral("手动定标系数或标识无效");
+        return {};
+    }
     if(origin!="live_acquisition" && origin!="software_test" && origin!="legacy_import") return QStringLiteral("未知任务来源");
     QSet<QString> stageIds, recordIds;
     for(const auto& s:stages) {
@@ -249,8 +305,8 @@ QString CalibrationProject::validate(bool requireFits) const
         for(int w:{816,1368}) for(const auto& r:s.samples.value(w)) {
             if(wavelengthNm && w!=wavelengthNm) return QStringLiteral("阶段含有其他波长的样本");
             const auto err=r.feature.sourceError(); if(!err.isEmpty()) return err;
-            if(QUuid(r.taskId).isNull() || r.stageId!=s.id || r.feature.channel!=channelForWavelength(w) || recordIds.contains(r.feature.id) || r.deviceIdentity!=deviceIdentity)
-                return QStringLiteral("样本通道、设备身份不匹配或周期重复");
+            if(QUuid(r.taskId).isNull() || r.stageId!=s.id || r.feature.channel!=channelForWavelength(w) || recordIds.contains(r.feature.id))
+                return QStringLiteral("样本通道、阶段标识错误或周期重复");
             recordIds.insert(r.feature.id); local.insert(r.feature.id);
         }
         int previous=0;
@@ -277,10 +333,16 @@ QJsonObject CalibrationProject::toJson() const
     QJsonArray ss, legacy; for(const auto& s:stages) ss.append(s.toJson()); for(const auto& f:legacyFits) legacy.append(f.toJson());
     QJsonObject ff; for(auto i=fits.begin();i!=fits.end();++i) ff[QString::number(i.key())]=i->toJson();
     QJsonObject project{{"id",id},{"name",name},{"unit",unit},{"created_utc",createdUtc},{"software_version",softwareVersion},
-        {"origin",origin},{"parent_file_id",parentFileId},{"revision",revision},{"device_identity",deviceIdentity},
+        {"origin",origin},{"parent_file_id",parentFileId},{"revision",revision},
         {"hardware_mapping",hardwareMapping},{"peak_algorithm","h2_over_cycle_mean_h1_v2"},{"model","validation_linear_v1"},
         {"compensation","unconfigured"},{"stages",ss},{"fits",ff},{"legacy_fits",legacy}};
-    if (unit == WaterCalibrationUnits::integratedColumn) {
+    if (origin == "manual_formula") {
+        const auto& f = fits[wavelengthNm].parameters;
+        project["manual_formula"] = manualFormula;
+        project["fits"] = QJsonObject{{QString::number(wavelengthNm), QJsonObject{{"revision",revision},
+            {"parameters", QJsonObject{{"id",f.id},{"created_utc",f.createdUtc},{"model",f.model},
+                                      {"model_version",f.modelVersion},{"a",f.a},{"b",f.b}}}}}};
+    } else if (unit == WaterCalibrationUnits::integratedColumn) {
         project["stage_unit"] = stageUnit();
         project["cell_effective_path_m"] = cellPathM;
         project["channel_units"] = QJsonObject{{"816",outputUnit(816)},{"1368",outputUnit(1368)}};
@@ -299,12 +361,12 @@ CalibrationProject CalibrationProject::fromJson(QJsonObject j,QString *error,con
     }
     p.id=j["id"].toString();p.name=j["name"].toString();p.unit=j["unit"].toString();p.createdUtc=j["created_utc"].toString();
     p.softwareVersion=j["software_version"].toString();p.origin=j["origin"].toString();p.parentFileId=j["parent_file_id"].toString();
-    p.revision=j["revision"].toInt();p.deviceIdentity=j["device_identity"].toObject();p.hardwareMapping=j["hardware_mapping"].toObject();
+    p.revision=j["revision"].toInt();p.hardwareMapping=j["hardware_mapping"].toObject();
     if(j["peak_algorithm"]=="windowed_h2_over_cycle_mean_h1_v2") {
         p.replayFirst=j["first_point"].toInt(-1);p.replayEnd=j["end_point"].toInt(-1);
         if(p.replayFirst<0 || p.replayEnd<=p.replayFirst){*error=QStringLiteral("离线取峰窗口无效");return p;}
     }
-    if(!j["stages"].isArray() || !j["fits"].isObject() || !j["legacy_fits"].isArray() || !j["device_identity"].isObject() ||
+    if(!j["stages"].isArray() || !j["fits"].isObject() || !j["legacy_fits"].isArray() ||
        (!p.replayEnd && j["peak_algorithm"]!="h2_over_cycle_mean_h1_v2") || j["model"]!="validation_linear_v1" || j["compensation"]!="unconfigured") {
         *error=QStringLiteral("任务 schema 或算法版本不兼容"); return p;
     }
@@ -312,7 +374,7 @@ CalibrationProject CalibrationProject::fromJson(QJsonObject j,QString *error,con
         p.cellPathM = j["cell_effective_path_m"].toDouble();
         p.legacyColumnOnly = j["channel_units"].toObject()["1368"] == "ppmv";
     }
-    if (p.unit == WaterCalibrationUnits::integratedColumn &&
+    if (p.origin != "manual_formula" && p.unit == WaterCalibrationUnits::integratedColumn &&
         (j["stage_unit"] != p.stageUnit() || !std::isfinite(p.cellPathM) || p.cellPathM <= 0 ||
          j["channel_units"].toObject() != QJsonObject{{"816",p.outputUnit(816)},{"1368",p.outputUnit(1368)}})) {
         *error=QStringLiteral("柱浓度定标的标气单位、有效光程或输出单位无效"); return p;
@@ -324,7 +386,10 @@ CalibrationProject CalibrationProject::fromJson(QJsonObject j,QString *error,con
     while(!stages.isEmpty()) {
         const auto o=stages.takeAt(0).toObject(); ConcentrationStage s;
         s.id=o["id"].toString();s.note=o["note"].toString();s.status=o["status"].toString();
+        s.sourceDraft=o["source_draft"].toString();
         s.evidenceRuns=o["evidence_runs"].toArray();
+        s.acquisitionSettings=o["acquisition_settings"].toArray();
+        s.adcFiles=o["adc_files"].toArray();
         s.startedUtc=o["started_utc"].toString();s.completedUtc=o["completed_utc"].toString();s.concentration=o["concentration"].toDouble(-1);
         bool ok=true;
         const auto ms=[&](const char *key) { bool parsed=false;auto n=o[QLatin1String(key)].toString().toULongLong(&parsed);ok&=parsed;return n; };
@@ -336,8 +401,6 @@ CalibrationProject CalibrationProject::fromJson(QJsonObject j,QString *error,con
             s.samples[w].reserve(a.toArray().size());
             for(const auto& row:a.toArray()) {
                 auto r=PeakRecord::fromJson(row.toObject(),error);if(!error->isEmpty()) return p;
-                if(r.deviceIdentity!=p.deviceIdentity) { *error=QStringLiteral("样本设备身份不匹配");return p; }
-                r.deviceIdentity=p.deviceIdentity;
                 s.samples[w].append(r);
             }
         }
@@ -355,15 +418,35 @@ CalibrationProject CalibrationProject::fromJson(QJsonObject j,QString *error,con
     for(const auto& v:j["legacy_fits"].toArray()) {
         auto f=Fit::fromJson(v.toObject(),error);if(!error->isEmpty()) return p;p.legacyFits.append(f);
     }
+    if (p.origin == "manual_formula") {
+        p.manualFormula = j["manual_formula"].toString();
+        auto parsed = fromManualFormula(p.name, p.wavelengthNm, p.manualFormula, error);
+        if (!error->isEmpty()) return p;
+        auto& fit = parsed.fits[p.wavelengthNm];
+        const auto parameters = j["fits"].toObject()[QString::number(p.wavelengthNm)].toObject()["parameters"].toObject();
+        fit.parameters.id = parameters["id"].toString();
+        fit.parameters.createdUtc = parameters["created_utc"].toString();
+        fit.revision = p.revision;
+        p.fits.insert(p.wavelengthNm, fit);
+        *error = p.validate(true);
+        if (error->isEmpty() && p.toJson()["fits"] != j["fits"]) *error = QStringLiteral("手动公式与定标系数不匹配");
+        return p;
+    }
     CalibrationProject expected=p;
     if(p.origin=="legacy_import") {
         if(p.legacyFits.size()!=2 || !p.stages.isEmpty()) { *error=QStringLiteral("旧版导入必须保留两路原始 Fit，不得伪造采集阶段");return p; }
         expected=importLegacy(p.legacyFits[0],p.legacyFits[1],error);if(!error->isEmpty()) return p;
-    } else expected.fit();
-    if(observer)observer("refit");
+    }
+    QSet<QString> previousStages;
     const auto fits=j["fits"].toObject();
     for(auto i=fits.begin();i!=fits.end();++i) {
         bool ok=false;const int w=i.key().toInt(&ok);const auto saved=i.value().toObject();const auto param=saved["parameters"].toObject();
+        if (p.origin != "legacy_import") {
+            QSet<QString> ids;
+            for (const auto& id : saved["stage_ids"].toArray()) ids.insert(id.toString());
+            if (ids.isEmpty()) { *error = QStringLiteral("拟合缺少阶段来源"); return p; }
+            if (ids != previousStages) { expected.fit(ids); previousStages = ids; }
+        }
         if(!ok || !expected.fits.contains(w)) { *error=QStringLiteral("拟合波长或输入数据无效");return p; }
         auto f=expected.fits[w];
         const auto expectedParams=parametersJson(f.parameters);
@@ -377,6 +460,7 @@ CalibrationProject CalibrationProject::fromJson(QJsonObject j,QString *error,con
         }
         p.fits[w]=f;
     }
+    if(observer)observer("refit");
     *error=p.validate(); return p;
 }
 CalibrationProject CalibrationProject::importLegacy(const Fit& a,const Fit& b,QString *error)

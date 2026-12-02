@@ -40,13 +40,14 @@ static void testLiveWaterSnapshot()
     check(ground.valid && column.valid && std::abs(ground.value - 10) < 1e-8 && std::abs(column.value - 25000) < 1e-8 &&
           ground.hostTimeUs == host && column.hostTimeUs == host && ground.ageMs == 170 && column.ageMs == 170 &&
           !ground.id.isEmpty() && !column.id.isEmpty() && ground.id != column.id && ground.unit == snapshot.unit && column.unit == snapshot.unit &&
-          !ground.status.isEmpty() && column.origin == "software_test", "both readings carry mapped values, source and reception time");
-    rig.bus.publish(host + 170000, IndependentCalibrationTest::cycle(816, 5, rig.cycleId++));
+          !ground.status.isEmpty() && column.origin == "unverified", "both readings carry mapped values, source and reception time");
+    rig.bus.publish(host + 170000, IndependentCalibrationTest::cycle(816, 9, rig.cycleId++));
     service.synchronize();
     rig.now += 1831;
     snapshot = service.liveSnapshot();
     check(!snapshot.inSitu1368.valid && snapshot.inSitu1368.id.isEmpty() && snapshot.inSitu1368.ageMs == -1 &&
-          snapshot.column816.valid && snapshot.column816.ageMs == 1831, "a stream gap expires only the silent channel at read time");
+          snapshot.column816.valid && snapshot.column816.ageMs == 1831 &&
+          std::abs(snapshot.column816.value - 45000) < 1e-8 && snapshot.column816.status == QStringLiteral("有效初始浓度；未进行温压补偿"), "a stream gap expires only the silent channel at read time");
     service.synchronize();
     check(!service.view().live.contains(1368) && service.view().live.contains(816), "tick agrees with snapshot freshness");
     rig.pair(5, 4, true);
@@ -124,7 +125,23 @@ int main(int argc,char **argv)
     check(concentration.valid&&concentration.value==5&&!concentration.compensated&&concentration.status.contains(QStringLiteral("未进行温压补偿")),"known prediction, explicitly uncompensated");
     check(concentration.origin=="software_test"&&!calculate(sample,1368,&fitted.fit).valid,"software-test label and wavelength isolation");
     sample.feature.channel=0x30;check(!calculate(sample,816,&fitted.fit).valid,"DLIA isolation");sample=dataset.samples.first();
-    sample.feature.peak=5;check(!calculate(sample,816,&fitted.fit).valid,"no extrapolation above range");sample.feature.peak=1;check(!calculate(sample,816,&fitted.fit).valid,"no extrapolation below range");
+    for (int peak : {1, 5}) {
+        auto outside = sample;
+        outside.feature.peak = peak;
+        for (const auto *field : {"peak", "max_value"})
+            outside.feature.fields[outside.feature.headers.indexOf(QLatin1String(field))] = QString::number(peak);
+        const auto predicted = calculate(outside, 816, &predictionFit);
+        check(predicted.valid && predicted.value == 2 * peak + 1 && predicted.status == QStringLiteral("有效初始浓度；未进行温压补偿"),
+              "extrapolate above and below the standards with the fitted slope and intercept");
+        const auto historical = calculate(outside, 816, &predictionFit, PredictionPolicy::LegacyCalibratedRange);
+        QString archiveError;
+        const auto archive = temp.filePath("extrapolation.json");
+        check(!historical.valid && exportResults(archive, {historical, predicted}, &archiveError, {predictionFit}),
+              "export historical range rejection alongside new extrapolated result");
+        const auto restored = readResults(archive);
+        check(restored.success && restored.results.size() == 2 && !restored.results.first().valid &&
+              restored.results.last().value == predicted.value, "reopen each result under its recorded prediction policy");
+    }
     check(!calculate(dataset.samples[2],816,&fitted.fit).valid&&!calculate(dataset.samples.first(),816,nullptr).valid,"invalid input and missing calibration");
     auto invalid=dataset;invalid.samples[0].concentration=std::numeric_limits<double>::quiet_NaN();check(!model->fit(invalid).success,"reject invalid concentration");
     invalid=dataset;for(auto& s:invalid.samples)s.feature.peak=2;check(!model->fit(invalid).success,"reject singular matrix");

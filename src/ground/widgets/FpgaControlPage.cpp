@@ -1,4 +1,5 @@
 #include "FpgaControlPage.h"
+#include "FpgaParameterStorage.h"
 #include "shared/WaterCalibrationUnits.h"
 #include <QMessageBox>
 #include "FpgaVirtualTcpTransport.h"
@@ -8,7 +9,7 @@
 #include "FpgaAdvancedParameters.h"
 #include "FpgaExtensions.h"
 #include "FpgaDliaSos.h"
-#include "FpgaHarmonics.h"
+#include "ground/wave/FpgaTrendPeak.h"
 #include "ground/wave/WavePlotFrame.h"
 #include "shared/theme/SingleLevelPopupComboBox.h"
 #include "shared/theme/AppTheme.h"
@@ -894,6 +895,8 @@ FpgaControlPage::FpgaControlPage(QWidget *parent, QVBoxLayout *motionLayout, QVB
         restore->setObjectName("fpgaRestoreDefaults" + pageName);
         label(save, QStringLiteral("保存为默认参数"), QStringLiteral("Save as defaults"));
         label(restore, QStringLiteral("恢复已存默认参数"), QStringLiteral("Restore saved defaults"));
+        save->setToolTip(text("在线保存全板已生效参数及本机预设。离线只保存本机预设。","Online: save active board settings and local preset. Offline: save local preset."));
+        restore->setToolTip(text("在线恢复全板用户默认参数，需要设备停机。离线恢复本页预设。","Online: restore device defaults while idle. Offline: restore this page preset."));
         actions->addWidget(save);
         actions->addWidget(restore);
         actions->addStretch();
@@ -901,22 +904,52 @@ FpgaControlPage::FpgaControlPage(QWidget *parent, QVBoxLayout *motionLayout, QVB
         const QString key = "Fpga/pageDefaults/" + pageName;
         restore->setEnabled(VaporView::applicationConfigSettings().contains(key));
         connect(save, &QPushButton::clicked, this, [=] {
-            QVariantMap values;
-            for (const auto &[widget, property] : editors)
-                values.insert(widget->objectName(), widget->property(property));
-            if (pageName == "Wms") {
-                // The three voltage editors display fewer digits than the FPGA codes.
-                const auto config = configuration();
-                for (int i = 0; i < 2; ++i) {
-                    const auto &w = config.wms[i];
-                    values.insert(QString("codes%1").arg(i), QVariantList{w.scanAmplitude, w.sineAmplitude, w.bias});
+            auto saveLocal = [this,key,pageName,editors,restore] {
+                QVariantMap values;
+                for (const auto &[widget, property] : editors)
+                    values.insert(widget->objectName(), widget->property(property));
+                if (pageName == "Wms") {
+                    // The three voltage editors display fewer digits than the FPGA codes.
+                    const auto config = configuration();
+                    for (int i = 0; i < 2; ++i) {
+                        const auto &w = config.wms[i];
+                        values.insert(QString("codes%1").arg(i), QVariantList{w.scanAmplitude, w.sineAmplitude, w.bias});
+                    }
                 }
+                auto settings=VaporView::applicationConfigSettings();
+                VaporView::setPersistentSetting(settings,key,values);
+                if(connected_) {
+                    QJsonObject actual=configuration().toJson();
+                    QJsonArray filters;
+                    for(int ch=0;ch<2;++ch) {
+                        const auto d=0x5000u+ch*0x100;
+                        filters.append(QJsonObject{{"profile",double(hardwareValues_.value(d+0x24))},
+                            {"order",int(hardwareValues_.value(d+0x64))},{"cutoffHz",double(hardwareValues_.value(
+                                (hardwareValues_.value(d+0x24)&0x80000000u)?d+0xec:d+0x5c))}});
+                    }
+                    actual["activeFilters"]=filters;
+                    VaporView::setPersistentSetting(settings,QStringLiteral("Fpga/deviceDefaultReadback"),QJsonDocument(actual).toJson(QJsonDocument::Compact));
+                }
+                settings.sync();
+                restore->setEnabled(settings.contains(key));
+                if(settings.status()!=QSettings::NoError)status_->setText(text("本机默认参数写入失败","Local default settings write failed"));
+            };
+            if(!connected_) {saveLocal();return;}
+            if(!ready_ || busy_ || defaultRequestPending_)return;
+            if(hardwareValues_.value(VaporView::FpgaParameterStorage::ApiAddress)!=VaporView::FpgaParameterStorage::Api) {
+                status_->setText(text("当前固件不支持设备默认参数。","Firmware does not support device defaults."));return;
             }
-            auto settings = VaporView::applicationConfigSettings();
-            VaporView::setPersistentSetting(settings, key, values);
-            restore->setEnabled(settings.contains(key));
+            pendingDefaultSave_=saveLocal;defaultRequestPending_=true;
+            emit operationRequested({{"op","save_device_defaults"}});
         });
         connect(restore, &QPushButton::clicked, this, [=] {
+            if(connected_) {
+                if(!ready_ || busy_ || defaultRequestPending_)return;
+                if(hardwareValues_.value(VaporView::FpgaParameterStorage::ApiAddress)!=VaporView::FpgaParameterStorage::Api) {
+                    status_->setText(text("当前固件不支持恢复设备默认参数。","Firmware does not support restoring device defaults."));return;
+                }
+                defaultRequestPending_=true;emit operationRequested({{"op","restore_device_defaults"}});return;
+            }
             const auto values = VaporView::applicationConfigSettings().value(key).toMap();
             if (values.isEmpty()) return;
             // Let editor bindings update the draft, then publish the complete change once.
@@ -1446,6 +1479,11 @@ void FpgaControlPage::setConnectionState(bool ready,bool busy,const QString &det
     if(!usbRemote_&&backend_->currentData().toString()==QStringLiteral("simulator"))
         status_->setText(text("协议模拟 · ","Protocol simulation · ")+status_->text());
     status_->setText(status_->text()+(busy?text(" · 正在处理"," · Working"):QString())+(detail.isEmpty()?QString():" · "+detail));
+    if(ready && hardwareValues_.value(VaporView::FpgaParameterStorage::ApiAddress)==VaporView::FpgaParameterStorage::Api) {
+        const auto state=hardwareValues_.value(VaporView::FpgaParameterStorage::Status);
+        status_->setText(status_->text()+text(" · 本次上电："," · Boot: ")+((state&8)?text("参数存储异常","storage error"):
+            ((state>>4)&3)==1?text("上次参数","last settings"):((state>>4)&3)==2?text("用户默认","user defaults"):text("出厂参数","factory settings")));
+    }
     status_->setToolTip(status_->text());
     updateMotorProgress();
     updateCaptureStatus();
@@ -1464,12 +1502,62 @@ bool FpgaControlPage::linkDacsOnStart() const
     return linkDacs_->isChecked();
 }
 
+void FpgaControlPage::finishDeviceDefaults(const QJsonObject& result) {
+    defaultRequestPending_=false;
+    auto save=std::exchange(pendingDefaultSave_,{});
+    if(!result.value("ok").toBool() || !result.value("verified").toBool()) {
+        status_->setText(text("设备默认参数未确认 · ","Device defaults unconfirmed · ")+result.value("detail").toString());return;
+    }
+    status_->setText(save ? text("设备默认参数已校验并保存","Device defaults verified and saved") : text("设备默认参数已恢复","Device defaults restored"));
+    if(save)save();
+}
+
 void FpgaControlPage::setHardwareValues(const QMap<quint32,quint32> &v){
     if(!config_.sensorParameters.value(0x42).contains("navigationDevice") || (v.value(0x6204)&1)) {
         const QSignalBlocker block(navigationDevice_);
         navigationDevice_->setCurrentIndex(v.value(0x6280));
     }
+    using namespace VaporView::FpgaParameterStorage;
+    const bool deviceConfig=v.value(ApiAddress)==Api && v.contains(Command) &&
+        (hardwareValues_.value(ApiAddress)!=Api || hardwareValues_.value(Command)!=v.value(Command));
     hardwareValues_=v;
+    if(deviceConfig) {
+        auto next=configuration();
+        auto read=[&](quint32 address,auto& dest){if(v.contains(address)) dest=static_cast<std::remove_reference_t<decltype(dest)>>(v.value(address));};
+        read(0x4010,next.adcRateHz);read(0x4030,next.adcCnvTicks);read(0x4034,next.adcBusyTimeoutTicks);
+        for(int ch=0;ch<2;++ch) {
+            const quint32 offset=ch*0x100,w=0x2000+offset,d=0x5000+offset,a=0x3000+offset;
+            auto& wave=next.wms[ch];auto& lockin=next.dlia[ch];auto& dac=next.dac[ch];
+            read(0x401c+offset,next.adcExpectedPoints[ch]);read(w+0x10,wave.scanMilliHz);read(w+0x14,wave.scanAmplitude);
+            read(w+0x18,wave.bias);read(w+0x1c,wave.sineMilliHz);read(w+0x20,wave.sineAmplitude);read(w+0x24,wave.phase);
+            read(w+0x28,wave.updateRateHz);read(w+0x40,wave.phaseMode);
+            read(d+0x10,lockin.referenceMilliHz);read(d+0x14,lockin.phase1);read(d+0x18,lockin.phase2);read(d+0x1c,lockin.outputRateHz);
+            read(d+0x20,lockin.mode);read(d+0x40,lockin.fragmentPoints);read(d+0x5c,lockin.cutoffHz);
+            read(a+0x10,dac.deviceCtrl);read(a+0x14,dac.clearCode);read(a+0x18,dac.minCode);read(a+0x1c,dac.maxCode);
+            read(a+0x24,dac.spiClockHz);read(a+0x34,dac.gain);read(a+0x38,dac.offset);
+            for(auto pair:{qMakePair("SosOrder",d+0x64),qMakePair("SosHz",(v.value(d+0x24)&0x80000000u)?d+0xec:d+0x5c),qMakePair("IdleLevel",w+0x50)}) {
+                if(auto *spin=findChild<QDoubleSpinBox*>(QString("fpga%1%2").arg(ch).arg(pair.first));spin && v.contains(pair.second)) {
+                    const QSignalBlocker block(spin);spin->setValue(qint32(v.value(pair.second)));
+                }
+            }
+            if(auto *mode=findChild<QComboBox*>(QString("fpga%1TriggerMode").arg(ch));mode && v.contains(w+0x4c)) {
+                const QSignalBlocker block(mode);mode->setCurrentIndex(mode->findData(v.value(w+0x4c)));
+            }
+        }
+        read(0x6614,next.ai8.slaveAddress);read(0x661c,next.ai8.channel);read(0x662c,next.ai8.pollIntervalMs);
+        read(0x6660,next.ai8.timeoutMs);read(0x6664,next.ai8.retryLimit);
+        for(const auto& spec:VaporView::FpgaRemote::sensorParameters())if(v.contains(spec.address))next.sensorParameters[spec.source][spec.key]=double(v.value(spec.address));
+        for(const auto& pair : {qMakePair("fpgaTimeEdge",0x1024),qMakePair("fpgaTimeTimeout",0x1028),qMakePair("fpgaArbiter",0x7010),
+            qMakePair("fpgaHighWater",0x7018),qMakePair("fpgaHighBurst",0x7034),qMakePair("fpgaWatchdogTimeout",0x0040)})
+            if(auto *spin=findChild<QDoubleSpinBox*>(pair.first);spin && v.contains(pair.second)) {
+                const QSignalBlocker block(spin);spin->setValue(v.value(pair.second));
+            }
+        setConfiguration(next);emit configurationChanged(next);
+    }
+    if(deviceConfig || v.isEmpty())for(auto *b:findChildren<QPushButton*>())if(b->objectName().startsWith("fpgaRestoreDefaults")) {
+        const auto name=b->objectName().mid(QStringLiteral("fpgaRestoreDefaults").size());
+        b->setEnabled(v.value(ApiAddress)==Api || VaporView::applicationConfigSettings().contains("Fpga/pageDefaults/"+name));
+    }
     for(int ch=0;ch<2;++ch) {
         const quint32 d=0x5000+ch*0x100,w=0x2000+ch*0x100;
         if(auto *label=findChild<QLabel*>(QString("fpga%1SosStatus").arg(ch))) {
@@ -1613,6 +1701,17 @@ void FpgaControlPage::updateWaveform(const VaporView::FpgaWave::CompletedStream 
     for(auto *iq:iqPlots_.value(s.source))activePlots.append(static_cast<SamplePlot*>(iq));
     double maxH2 = std::numeric_limits<double>::quiet_NaN();
     double maxNormalizedH2 = std::numeric_limits<double>::quiet_NaN();
+    // Three-point boxcar with replicated endpoints, applied before display decimation.
+    bool filterTrend = !adc && !s.preview && s.totalPoints >= 3;
+    VaporView::FpgaWave::HarmonicReferenceMean filteredReference;
+    double filteredMax = -std::numeric_limits<double>::infinity();
+    std::pair<double, double> left, center;
+    const auto filterPoint = [&](std::pair<double, double> right) {
+        filteredReference.add((left.first + center.first + right.first) / 3.0);
+        filteredMax = std::max(filteredMax, (left.second + center.second + right.second) / 3.0);
+        left = center;
+        center = right;
+    };
     QVector<double> normalizedH2;
     const auto publishDisplay = [&]() {
         QVector<QVector<double>> samples;
@@ -1627,7 +1726,8 @@ void FpgaControlPage::updateWaveform(const VaporView::FpgaWave::CompletedStream 
         emit waveformDisplayUpdated(s.source, samples, components, l->text(), s.totalPoints, s.preview, plot->sampleStride);
         if (!adc && !rerendering_)
             emit secondHarmonicPeakReady(s.source, s.cycleId, s.timestamp,
-                maxNormalizedH2, s.preview);
+                filterTrend ? VaporView::FpgaWave::normalizedSecondHarmonic(filteredReference.value(), filteredMax) : maxNormalizedH2,
+                s.preview, filterTrend ? maxNormalizedH2 : qQNaN());
     };
     const quint32 expectedBytes=adc?(s.format<=1?4u:0u):s.format==0?8u:s.format==1?16u:s.format==2?24u:0u;
     const quint32 availablePoints = expectedBytes ? quint32(s.pointBytes.size() / expectedBytes) : 0;
@@ -1642,7 +1742,7 @@ void FpgaControlPage::updateWaveform(const VaporView::FpgaWave::CompletedStream 
             en + (incomplete ? "current cycle incomplete or faulty" : "current waveform format or length invalid"));
         if (!adc && !rerendering_)
             emit secondHarmonicPeakReady(s.source, s.cycleId, s.timestamp,
-                std::numeric_limits<double>::quiet_NaN(), false);
+                std::numeric_limits<double>::quiet_NaN(), false, qQNaN());
         return;
     }
     if (!rerendering_) {
@@ -1660,6 +1760,12 @@ void FpgaControlPage::updateWaveform(const VaporView::FpgaWave::CompletedStream 
             const double h2 = s.format == 1 ? std::hypot(read(2), read(3)) : read(component+1);
             maxH2 = std::isfinite(maxH2) ? qMax(maxH2, h2) : h2;
             referenceH1.add(h1);
+            if (h1 < 0) filterTrend = false; // Preserve the original invalid-reference handling.
+            if (filterTrend) {
+                const std::pair<double, double> sample{h1, h2};
+                if (point == 0) left = center = sample;
+                else filterPoint(sample);
+            }
             if (point % stride == 0) normalizedH2.append(h2);
         }
         if(point%stride==0) {
@@ -1686,6 +1792,7 @@ void FpgaControlPage::updateWaveform(const VaporView::FpgaWave::CompletedStream 
     }
     bool heldSweep = false;
     if (!adc) {
+        if (filterTrend) filterPoint(center);
         for (double &sample : normalizedH2)
             sample = VaporView::FpgaWave::normalizedSecondHarmonic(referenceH1.value(), sample);
         maxNormalizedH2 = VaporView::FpgaWave::normalizedSecondHarmonic(referenceH1.value(), maxH2);
@@ -2063,6 +2170,13 @@ void FpgaControlPage::setUiTestState(bool enabled, bool dataStalled, bool partia
         connect(controller,&VaporView::Ground::Devices::FpgaDeviceController::measurementUpdated,receiver,[this](const auto& m) {
             updateSensor(m.reading);emit simulationMeasurementsUpdated(m);
         });
+        connect(controller, &VaporView::Ground::Devices::FpgaDeviceController::harmonicCycleReady, receiver,
+            [this](quint64 host, const auto& cycle) {
+                const double raw = cycle.normalizedFeature->quality ? qQNaN() : cycle.fullCyclePeak;
+                const double filtered = std::isfinite(raw) ? VaporView::FpgaWave::filteredTrendPeak(cycle) : qQNaN();
+                emit simulationCycleTrendReady(cycle.source, cycle.cycleId, cycle.timestamp, host,
+                    std::isfinite(filtered) ? filtered : raw, std::isfinite(filtered) ? raw : qQNaN());
+            }, Qt::DirectConnection);
         connect(controller,&VaporView::Ground::Devices::FpgaDeviceController::waveformUpdated,receiver,[this](const auto& wave){updateWaveform(wave);emit simulationWaveformUpdated(wave);});
         connect(controller,&VaporView::Ground::Devices::FpgaDeviceController::sensorConfigurationApplied,receiver,[this](quint16 source,const QMap<quint32,quint32>& values) {
             if(source==0x46) {auto config=configuration();config.ai8.pollIntervalMs=values.value(0x662c);setConfiguration(config);}

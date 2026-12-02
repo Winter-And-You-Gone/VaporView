@@ -622,6 +622,8 @@ inline const QHash<QString, QString>& mapLanguageCatalog() {
         {QStringLiteral("已切换三维建筑源：%1"), QStringLiteral("Switched 3D buildings source: %1")},
         {QStringLiteral("已恢复卫星影像自动选择。"), QStringLiteral("Restored automatic satellite imagery selection.")},
         {QStringLiteral("本地矢量"), QStringLiteral("Local vectors")},
+        {QStringLiteral("轨迹与热力"), QStringLiteral("Track & heat")},
+        {QStringLiteral("外观与采样"), QStringLiteral("Appearance & sampling")},
     };
     return catalog;
 }

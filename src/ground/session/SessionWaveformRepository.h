@@ -5,6 +5,8 @@
 
 #include <QVector>
 
+#include <array>
+#include <optional>
 #include <atomic>
 #include <functional>
 #include <memory>
@@ -45,6 +47,7 @@ struct SessionRawTcpWaveFrame
     TcpFloatEncoding floatEncoding = TcpFloatEncoding::Unknown;
     bool harmonicPair = false;
     quint64 waveformSequence = 0;
+    bool adc = false;
 };
 
 struct SessionIndexedWaveformFrame
@@ -77,6 +80,8 @@ struct SessionWaveformCatalog
     quint16 fpgaSource = 0;
     int fpgaComponent = 0;
     QVector<SessionFpgaWaveformChoice> fpgaChoices;
+    std::optional<std::array<quint64, 2>> recordedPeaks;
+    quint64 sessionFrameCount() const;
     // Shared with catalog copies used by background peak calculations.
     std::shared_ptr<QTemporaryDir> fpgaSampleCache;
     int pointsPerFrame = 0;

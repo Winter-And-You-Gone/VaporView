@@ -225,6 +225,21 @@ int main(int argc,char **argv) {
         require(page.configuration().adcRateHz == 12345 && scan->value() == 7,
                 "saved defaults survive page recreation and restore only that page");
     }
+    {
+        FpgaControlPage page;page.setConnectionState(true,false);
+        QMap<quint32,quint32> actual{{0xa100,0x4e560101},{0xa104,0x10},{0xa108,1},
+            {0x50f0,0x534f5301},{0x5024,0x80000006},{0x5064,6},{0x50ec,1800}};
+        page.setHardwareValues(actual);
+        auto* order=page.findChild<QDoubleSpinBox*>("fpga0SosOrder");
+        require(order->value()==6,"cold connection uses device active order");
+        order->setValue(7);page.setHardwareValues(actual);
+        require(order->value()==7,"background poll preserves an unapplied edit");
+        QString op;QObject::connect(&page,&FpgaControlPage::operationRequested,&page,[&](const QJsonObject& r){op=r.value("op").toString();});
+        page.findChild<QPushButton*>("fpgaSaveDefaultsAdvanced")->click();require(op=="save_device_defaults","online defaults require device transaction");
+        page.finishDeviceDefaults({{"ok",false}});
+        page.findChild<QPushButton*>("fpgaRestoreDefaultsAdvanced")->click();require(op=="restore_device_defaults","device defaults available without local preset");
+        page.finishDeviceDefaults({{"ok",true},{"verified",true}});
+    }
     motorQueuedCancellation();
     motorMotionGuard();
     motorPresets();
@@ -506,9 +521,9 @@ int main(int argc,char **argv) {
     require(page.findChild<QLabel*>("fpgaWaveSummary32")->text().contains("FPGA not ready"),"waveform unavailable reason follows language changes");
     require(page.findChild<QLabel*>("fpgaSensor0043")->text().contains("Waiting for session calibration"),"cached sensor metadata rerenders in English");
     VaporView::FpgaWave::CompletedStream wave;wave.source=0x30;wave.message=0x1001;wave.format=2;wave.bytesPerPoint=24;wave.totalPoints=2;wave.rate=10000;wave.complete=true;
-    double cyclePeak=0;bool peakPreview=false;int peakEvents=0;
+    double rawPeak=0,cyclePeak=0;bool peakPreview=false;int peakEvents=0;
     QObject::connect(&page,&FpgaControlPage::secondHarmonicPeakReady,&page,
-        [&](quint16,quint32,quint64,double peak,bool preview){cyclePeak=peak;peakPreview=preview;++peakEvents;});
+        [&](quint16,quint32,quint64,double peak,bool preview,double raw){rawPeak=raw;cyclePeak=peak;peakPreview=preview;++peakEvents;});
     auto appendWord=[](QByteArray &bytes,qint32 value){for(int i=0;i<4;++i)bytes.append(char(quint32(value)>>(8*i)));};
     for(qint32 value:{1,2,3,4,100,200,11,12,13,14,110,210})appendWord(wave.pointBytes,value);
     page.setConnectionState(true,false);
@@ -517,6 +532,12 @@ int main(int argc,char **argv) {
     require(!page.findChild<QComboBox*>("fpgaWaveComponent48")&&!page.findChild<QComboBox*>("fpgaWaveComponent49")&&secondPlot,"both DLIA channels display their data without component selectors");
     require(plot->property("sampleMaximum").toDouble()==110&&secondPlot->property("sampleMaximum").toDouble()==210,"H1 and H2 are displayed together by default");
     require(std::abs(cyclePeak-210.0/105)<1e-9&&!peakPreview,"format2 publishes cycle peak ratio");
+    auto impulse = wave;
+    impulse.format=0; impulse.bytesPerPoint=8; impulse.totalPoints=5; impulse.pointBytes.clear();
+    for(qint32 value:{1,0,2,0,3,15,4,0,5,0})appendWord(impulse.pointBytes,value);
+    page.updateWaveform(impulse);
+    require(std::abs(cyclePeak-5.0/3)<1e-9 && rawPeak==5,"trend filters the harmonics within a scan and retains the raw ratio");
+    page.updateWaveform(wave);
     auto *triggerMode = page.findChild<QCheckBox*>("fpgaWaveformTrigger");
     require(triggerMode && !triggerMode->isChecked(), "physical scan origin is the default");
     require(page.findChild<QLabel*>("fpgaWaveSummary48")->text().contains("FPGA scan origin"),

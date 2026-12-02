@@ -112,6 +112,14 @@ VaporView::EpsilonData navigation(const Sample& s)
 
 void showWave(TcpWavePanel& panel, const Sample& s)
 {
+    if (s.header.recordType == Raw::kRecordTypeAdc) {
+        VaporView::Session::AdcLayout adc;
+        QVector<double> samples;
+        if (!VaporView::Session::parseAdcHeader(s.bytes, s.bytes.size(), adc) || !VaporView::Session::decodeAdc(s.bytes, samples)) return;
+        panel.setFpgaMode(true);
+        panel.setFpgaWaveform(adc.channel, {samples}, {"ADC RAW"}, "Session", adc.points, false);
+        return;
+    }
     if (s.header.recordType == Raw::kRecordTypeHarmonicPair) {
         VaporView::Session::HarmonicLayout layout;
         if (!VaporView::Session::parseHarmonicLayout(s.bytes, s.bytes.size(), layout)) return;

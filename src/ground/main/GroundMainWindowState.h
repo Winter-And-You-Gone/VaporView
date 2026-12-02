@@ -270,6 +270,7 @@ struct MainWindowState
     QFrame *recording_status_card_;
     QLabel *recording_status_title_lbl_;
     RecordingStatusView *recording_status_view_;
+    QToolButton *recording_channel_details_ = nullptr;
     QComboBox *gnss_port_combo_;
     QComboBox *imu_port_combo_;
     QComboBox *gnss_baud_combo_;

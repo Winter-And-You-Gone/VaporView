@@ -750,6 +750,7 @@ void selectiveConnection(){
     require(f.transport->regs.value(0x6204)&1,"requested sensor is enabled after its configuration readback");
     require(f.transport->regs.value(0x6210)==921600,"requested sensor receives its staged parameters");
     for(const auto &c:f.transport->commands) {
+        require(c.message!=2 || c.address!=0x1044,"connecting a sensor does not latch an unrelated PPS snapshot");
         if(c.message==0xb)require(c.source==0x42,"selective connection never starts or stops another sensor");
         if(c.message==3)require((c.address>=0x6200&&c.address<0x6300)||c.address==0x2c||c.address==0x30||c.address==0x7004||c.address==0x8004,
             "only the target and shared upload controls may be written");
@@ -766,6 +767,25 @@ void selectiveConnection(){
     }
     require(bmpActions==QVector<quint32>{0,1} && f.transport->regs.value(0x6310)==0x76,
         "reattaching to a running BMP390 requests calibration once at its existing address");
+    f.transport->clear();
+    f.controller.connectSensor({{"op","sensor"},{"source",0x45},{"enabled",true}});
+    f.finish();
+    for(const auto& command:f.transport->commands)
+        require(command.message!=2 || command.address!=0x1044,"plain enable also skips the full-board scan");
+    const auto hasResult=[&](int source,const QString& result) {
+        return std::any_of(f.records.cbegin(),f.records.cend(),[&](const auto& record) {
+            return record.fields.value("fpga_source").toInt()==source && record.fields.value("result")==result;
+        });
+    };
+    const auto payload=QByteArray::fromHex("0100010013000304c0d40100");
+    const auto frame=FpgaVlp1::buildFrame(FpgaVlp1::FrameType::Data,1,0x45,0x1100,
+        std::vector<std::uint8_t>(payload.begin(),payload.end()),true,0,100000000);
+    f.controller.findChild<FpgaDeviceSession*>()->ingestReplayBytes(
+        QByteArray(reinterpret_cast<const char*>(frame.data()),frame.size()));
+    waitUntil([&]{return hasResult(0x45,"succeeded");},"later channel comes online while earlier channels have no data");
+    for(int source:{0x42,0x43})
+        require(hasResult(source,"waiting") && !hasResult(source,"succeeded") && !hasResult(source,"failed"),
+            "each silent channel keeps its independent first-sample deadline");
     Fixture wrong;wrong.transport->regs[0x5024]=0;
     wrong.controller.connectDevice({},"auto",FpgaDeviceController::ConnectMode::PreserveRunningModules);wrong.finish();
     require(!wrong.controller.ready()&&wrong.transport->writes().isEmpty(),"selective handshake cannot bypass version checks");

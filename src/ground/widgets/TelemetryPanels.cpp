@@ -1,4 +1,5 @@
 #include "TelemetryPanels.h"
+#include "EnvironmentValueFormat.h"
 #include "ground/widgets/VisualTextLabel.h"
 #include "shared/theme/AppTheme.h"
 
@@ -201,6 +202,14 @@ QString fixedDecimalWithUnit(double value, int decimals, int numberWidth, const 
     return unit.isEmpty()
         ? fixedTextField(number, numberWidth)
         : QStringLiteral("%1 %2").arg(fixedTextField(number, numberWidth), unit);
+}
+
+QString environmentValueWithUnit(double value, int minimumDecimals, const QString& unit)
+{
+    const QString number = std::isfinite(value)
+        ? VaporView::Ground::Widgets::environmentValueText(value, minimumDecimals)
+        : QStringLiteral("---");
+    return number + QLatin1Char(' ') + unit;
 }
 
 } // namespace
@@ -1346,7 +1355,7 @@ void PtbPanel::setupUi()
     pressure_label_->setObjectName("highlightedValue");
     pressure_label_->setMinimumHeight(20);
     pressure_label_->setAlignment(Qt::AlignCenter | Qt::AlignVCenter);
-    setMinimumNumericLabelWidth(pressure_label_, {QStringLiteral("-1100.00 hPa"), QStringLiteral("--- hPa")}, 4);
+    setMinimumNumericLabelWidth(pressure_label_, {QStringLiteral("-1100.00000 hPa"), QStringLiteral("--- hPa")}, 4);
     pressLayout->addWidget(pressure_label_, 1);
     pressLayout->addWidget(rate_label_);
     layout->addLayout(pressLayout);
@@ -1387,7 +1396,7 @@ void PtbPanel::updateData(const VaporView::PtbData& ptb_data)
 {
     if (ptb_data.valid)
     {
-        pressure_label_->setText(fixedDecimalWithUnit(ptb_data.pressure_hpa, 2, 7, QStringLiteral("hPa")));
+        pressure_label_->setText(environmentValueWithUnit(ptb_data.pressure_hpa, 2, QStringLiteral("hPa")));
         setNumericLabelValidity(pressure_label_, true);
         if (pressure_trend_plot_ &&
             shouldAppendEnvironmentSample(ptb_data.timestamp,
@@ -1399,10 +1408,10 @@ void PtbPanel::updateData(const VaporView::PtbData& ptb_data)
     }
     else
     {
-        pressure_label_->setText(fixedDecimalWithUnit(std::numeric_limits<double>::quiet_NaN(), 2, 7, QStringLiteral("hPa")));
+        pressure_label_->setText(environmentValueWithUnit(std::numeric_limits<double>::quiet_NaN(), 2, QStringLiteral("hPa")));
         setNumericLabelValidity(pressure_label_, false);
     }
-    setMinimumNumericLabelWidth(pressure_label_, {QStringLiteral("-1100.00 hPa"), QStringLiteral("--- hPa")}, 4);
+    setMinimumNumericLabelWidth(pressure_label_, {QStringLiteral("-1100.00000 hPa"), QStringLiteral("--- hPa")}, 4);
 }
 
 Hc2aPanel::Hc2aPanel(QWidget *parent)
@@ -1448,7 +1457,7 @@ void Hc2aPanel::setupUi()
     temperature_label_ = new QLabel("--- °C", this);
     temperature_label_->setObjectName("highlightedValue");
     temperature_label_->setMinimumHeight(20);
-    setFixedNumericLabelWidth(temperature_label_, {QStringLiteral("-100.0 °C"), QStringLiteral("--- °C")}, 4);
+    setFixedNumericLabelWidth(temperature_label_, {QStringLiteral("-100.00000 °C"), QStringLiteral("--- °C")}, 4);
     tempLayout->addWidget(temperature_label_);
     tempLayout->addStretch();
     tempLayout->addWidget(rate_label_);
@@ -1471,7 +1480,7 @@ void Hc2aPanel::setupUi()
     humidity_label_ = new QLabel("--- %RH", this);
     humidity_label_->setObjectName("highlightedValue");
     humidity_label_->setMinimumHeight(20);
-    setFixedNumericLabelWidth(humidity_label_, {QStringLiteral("-100.0 %RH"), QStringLiteral("--- %RH")}, 4);
+    setFixedNumericLabelWidth(humidity_label_, {QStringLiteral("-100.00000 %RH"), QStringLiteral("--- %RH")}, 4);
     humidLayout->addWidget(humidity_label_);
     humidLayout->addStretch();
     humidLayout->addWidget(humidity_rate_label_);
@@ -1522,8 +1531,8 @@ void Hc2aPanel::updateData(const VaporView::Hc2aData& hc2a_data)
 {
     if (hc2a_data.valid)
     {
-        temperature_label_->setText(fixedDecimalWithUnit(hc2a_data.temperature, 1, 5, QStringLiteral("°C")));
-        humidity_label_->setText(fixedDecimalWithUnit(hc2a_data.humidity, 1, 5, QStringLiteral("%RH")));
+        temperature_label_->setText(environmentValueWithUnit(hc2a_data.temperature, 1, QStringLiteral("°C")));
+        humidity_label_->setText(environmentValueWithUnit(hc2a_data.humidity, 1, QStringLiteral("%RH")));
         setNumericLabelValidity(temperature_label_, true);
         setNumericLabelValidity(humidity_label_, true);
         if (temperature_trend_plot_ &&
@@ -1543,8 +1552,8 @@ void Hc2aPanel::updateData(const VaporView::Hc2aData& hc2a_data)
     }
     else
     {
-        temperature_label_->setText(fixedDecimalWithUnit(std::numeric_limits<double>::quiet_NaN(), 1, 5, QStringLiteral("°C")));
-        humidity_label_->setText(fixedDecimalWithUnit(std::numeric_limits<double>::quiet_NaN(), 1, 5, QStringLiteral("%RH")));
+        temperature_label_->setText(environmentValueWithUnit(std::numeric_limits<double>::quiet_NaN(), 1, QStringLiteral("°C")));
+        humidity_label_->setText(environmentValueWithUnit(std::numeric_limits<double>::quiet_NaN(), 1, QStringLiteral("%RH")));
         setNumericLabelValidity(temperature_label_, false);
         setNumericLabelValidity(humidity_label_, false);
     }

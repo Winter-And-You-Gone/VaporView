@@ -5,28 +5,93 @@
 #include <QCoreApplication>
 #include <QDir>
 #include <QJsonArray>
+#include <QJsonDocument>
 #include <cmath>
 
 using namespace IndependentCalibrationTest;
 int main(int argc,char **argv)
 {
     QCoreApplication app(argc,argv);
+    for (int wave : {816, 1368}) {
+        Rig rig;
+        const QString formula = QStringLiteral("CL = (6895R − 1364) ppm·m");
+        rig.service->generateManualFile("manual", wave, formula);
+        rig.service->synchronize();
+        const auto files = rig.service->view().files;
+        check(files.size() == 1, qPrintable(rig.service->view().message));
+        QString error;
+        const auto file = CalibrationFileStore(rig.root.path()).read(files.first(), false, &error);
+        check(file.valid && file.project.manualFormula == formula && file.project.stages.isEmpty(), "read original formula without synthetic samples");
+        auto altered = file.project.toJson();
+        altered["manual_formula"] = "10R";
+        CalibrationProject::fromJson(altered, &error);
+        check(!error.isEmpty(), "formula and persisted coefficients must agree");
+        rig.service->selectFile(files.first());
+        rig.service->synchronize();
+        rig.pair(1, 1);
+        const auto live = rig.service->view().live.value(wave);
+        check(live.valid && live.value == 5531, "manual coefficients drive the live concentration display");
+        QJsonObject snapshot;
+        check(rig.service->prepare(snapshot, &error), qPrintable(error));
+        check(Session::validateSessionRuntimeSnapshot(snapshot, true).isEmpty(), "manual runtime validates for measurement");
+        const auto stream = cycle(wave, 1, 120);
+        Session::HarmonicLayout layout;
+        layout.channel = stream.source;
+        layout.originalPoints = 3;
+        const auto result = Session::calculateRuntimeConcentration(snapshot["runtime"].toObject(), "manual", 1000, 1, layout, *stream.normalizedFeature);
+        check(result["valid"].toBool() && result["initial_concentration"].toDouble() == 5531 && result["unit"] == QStringLiteral("ppmv·m"), "evaluate exact integrated formula at R=1");
+        rig.service->finish();
+        rig.service->generateManualFile("invalid", wave, QStringLiteral("CL = (6895R² − 1364) ppm·m"));
+        rig.service->synchronize();
+        check(rig.service->view().error && rig.service->view().files == files, "reject nonlinear input without writing a file");
+    }
     {
         Rig rig;rig.task(816,QStringLiteral("ppmv·m"),37.5);
         rig.service->addStage(100,500);rig.service->synchronize();rig.pair(2,4);
-        rig.service->noteConfiguration(false,{{"registers",QJsonObject{{"version",42}}}});
-        rig.service->beginGasSwitch(0,"bottle-7/cert-9");rig.service->synchronize();rig.pair(99,4);
+        const QJsonObject channel{{"polarity", -1}, {"cutoffHz", 250}, {"scanMilliHz", 75000},
+                                  {"dac", QJsonObject{{"offset", -12}}}};
+        QJsonObject config{{"backend", "simulator"}, {"adcRateHz", 1000}, {"channels", QJsonArray{channel}}};
+        QJsonObject registers{{QString::number(0x4014), 998}};
+        const auto settings = [&] { return QJsonObject{{"configuration", config}, {"registers", registers}}; };
+        rig.service->noteConfiguration(false, settings());
+        rig.pair(99,4);
+        check(rig.service->view().project.stages[0].evidenceRuns.isEmpty(), "no recording before stable start");
+        rig.service->startStage(0);rig.service->synchronize();
+        VaporView::FpgaWave::CompletedStream adc;
+        adc.source = 0x21; adc.message = 0x1000; adc.rate = 1000000; adc.adcBits = 24; adc.totalPoints = 1;
+        adc.complete = true; adc.fragmentFirstPoints = {0}; adc.fragmentPointCounts = {1}; adc.pointBytes = QByteArray(4, 0x12);
+        rig.service->recordAdc(1700000000000000ULL, adc);
+        registers.insert(QString::number(0x4024), 10); // Drop counter, not a setting.
+        rig.service->noteConfiguration(false, settings());
+        config.insert("adcRateHz", 2000);
+        rig.service->noteConfiguration(true, settings());
+        check(rig.service->view().project.stages[0].acquisitionSettings.size() == 1, "ignore counters and inactive transport");
+        rig.service->noteConfiguration(false, settings());
         rig.service->noteSensor("probe",{{"temperature_c",21.3}});
-        rig.service->startStage(0);rig.service->synchronize();rig.now+=500;rig.pair(2,4);
+        rig.now+=500;rig.pair(2,4);
         rig.stage(200,4,8,500);rig.service->fitProject();rig.service->generateFile("original");rig.service->synchronize();
         auto view=rig.service->view();check(view.files.size()==1,"original file generated");
         const auto file=view.files.first();const auto original=read(file);const auto fit=view.project.fits[816].parameters;
-        auto stage=view.project.stages[0];check(stage.samples[816].size()==1,"gas switching cycle outside stable fit");
+        auto stage=view.project.stages[0];check(stage.samples[816].size()==1,"only the cycle after stable start enters the fit");
         const QString dir=rig.root.filePath("calibrations/evidence");
         const QString run=stage.evidenceRuns.first().toString();const auto timeline=read(QDir(dir).filePath(run+".jsonl"));
-        for(const auto& event:{"bottle-7/cert-9","gas_switch","stabilizing","sensor","stable_start","collecting","complete","37.5","registers"})
+        check(!timeline.contains("\"device\"") && !timeline.contains("\"backend\"") && timeline.contains("adcRateHz"),
+              "evidence records acquisition settings without device metadata");
+        const auto saved = QJsonDocument::fromJson(original).object().value("project")["stages"][0]["acquisition_settings"].toArray();
+        const auto first = saved.first()["settings"];
+        const auto groups = first["desired"]["channels"][0];
+        check(saved.size() == 2 && saved == stage.acquisitionSettings && saved.first()["run"] == run &&
+              !saved.first()["utc"].toString().isEmpty() && !first["desired"].toObject().contains("backend") &&
+              first["desired"]["adcRateHz"] == 1000 && saved.last()["settings"]["desired"]["adcRateHz"] == 2000 &&
+              first["register_readback"]["0x4014"] == 998 && groups["ADC"]["polarity"] == -1 &&
+              groups["DAC"]["offset"] == -12 && groups["DLIA"]["cutoffHz"] == 250 && groups["WMS"]["scanMilliHz"] == 75000,
+              "vcal preserves per-run desired settings and independent readbacks at start and on change");
+        check(stage.adcFiles.contains(run+".adc.dat") && original.contains((run+".adc.dat").toUtf8()) &&
+              QFileInfo(QDir(dir).filePath(run+".adc.dat")).size() > 20, "generated calibration references recorded ADC samples");
+        for(const auto& event:{"sensor","stable_start","collecting","complete","37.5","registers"})
             check(timeline.contains(event),event);
         rig.bus.setDevice(false,{});rig.service->openProject(file,false);rig.service->synchronize();
+        check(rig.service->view().project.stages[0].acquisitionSettings == saved, "reopening file preserves settings history");
         rig.service->replayWaves(dir,0,0);rig.service->fitProject();rig.service->synchronize();view=rig.service->view();
         check(!view.error && view.project.fits[816].parameters.a==fit.a && view.project.fits[816].parameters.b==fit.b,"full wave replay reproduces offline fit");
         rig.service->replayWaves(dir,0,1);rig.service->fitProject();rig.service->generateFile("window");rig.service->synchronize();view=rig.service->view();
@@ -92,7 +157,7 @@ int main(int argc,char **argv)
         auto v=r.service->view();check(v.project.stages[0].effectiveMs==1000,"common two-channel effective time");
         const auto row=v.project.stages[0].samples[816][0];
         r.service->offer(row);r.service->synchronize();check(r.service->view().project.stages[0].samples[816].size()==1,"duplicate record not admitted twice");
-        r.now+=5000;r.service->synchronize();v=r.service->view();check(!v.acquiring&&v.project.stages[0].effectiveMs==1000,"missing time never credited");
+        r.now+=5000;r.service->synchronize();v=r.service->view();check(v.acquiring&&v.project.stages[0].effectiveMs==1000,"missing time never credited");
         r.now+=7000;r.service->synchronize();
         check(r.service->view().project.stages[0].wallMs==13000,"wall elapsed includes paused interruption without effective credit");
         r.service->pauseStage(true);r.service->synchronize();
@@ -110,14 +175,14 @@ int main(int argc,char **argv)
         legacy.service->selectFile(file.filename);
         legacy.service->synchronize();
         check(!legacy.service->view().selected.valid && legacy.service->view().error, "legacy concentration files cannot drive a new measurement");
-        legacy.service->ensureSimulationFile({{"backend", "simulator"}});
+        legacy.service->ensureSimulationFile();
         legacy.service->synchronize();
         const auto selected = legacy.service->view().selected;
         check(selected.valid && selected.sha256 != file.sha256 && selected.project.outputUnit(816) == QStringLiteral("ppmv·m"),
               "a legacy file does not block creation of an integrated simulator calibration");
     }
     Rig r;const auto f=r.complete();auto p=f.project;
-    check(p.origin=="software_test","simulated acquisition explicitly marked");
+    check(p.origin=="live_acquisition","task acquisition uses the same workflow for every transport");
     check(std::abs(p.fits[816].parameters.a-5000)<1e-10&&std::abs(p.fits[1368].parameters.a-2500)<1e-10,"independent channel slopes");
     check(p.fits[816].parameters.sampleCount==3&&p.fits[816].parameters.rmse==0,"stage means have equal weight");
     check(p.stages[0].samples[816].size()==4&&p.stages[0].samples[1368].size()==4,"same collection window");
@@ -178,11 +243,44 @@ int main(int argc,char **argv)
     VaporView::Session::HarmonicLayout layout;check(VaporView::Session::parseHarmonicLayout(payload,payload.size(),layout),"raw harmonic layout");
     check(VaporView::Session::harmonicFeatureCsv(host,1,payload)==VaporView::Session::harmonicFeatureCsv(host,1,layout,*wav.normalizedFeature),"Session and realtime peak CSV exactly equal");
     {
-        RealtimePeakBus remote;remote.setDevice(true,{{"transport","remote_fpga"}});QVector<PeakRecord> received;
+        RealtimePeakBus remote;remote.setDevice(true,"remote_fpga");QVector<PeakRecord> received;
         QObject::connect(&remote,&RealtimePeakBus::peakReady,&remote,[&](const PeakRecord& row){received.append(row);});
         auto full=cycle(816,2,100);full.featureStreamId=calibrationUuid();full.featureSequence=1;remote.publish(host,full,"remote_fpga");
         full.cycleId=101;full.featureSequence=3;remote.publish(host+1000,full,"remote_fpga");
         check(received.size()==2 && received[0].feature.invalidReason().isEmpty() && !received[1].feature.invalidReason().isEmpty(),"remote sequence loss becomes explicit continuity quality failure");
+    }
+    {
+        RealtimePeakBus bus;
+        bus.setDevice(true, "fpga_usb");
+        QVector<double> peaks, rawPeaks;
+        QVector<quint64> times;
+        QObject::connect(&bus, &RealtimePeakBus::cycleTrendReady, &bus,
+            [&](quint16, quint32, quint64, quint64 time, double peak, double raw) {
+                times.append(time); peaks.append(peak); rawPeaks.append(raw);
+            });
+        auto spike = cycle(1368, 1, 1);
+        spike.dliaPoints[0].h2 = spike.dliaPoints[2].h2 = 0;
+        spike.dliaPoints[1].h2 = 9;
+        spike.normalizedFeature = FpgaWave::normalizedCycleFeature(spike);
+        bus.publish(host, spike);
+        bus.publish(host, spike);
+        bus.publish(host + 1000, cycle(1368, 1, 2, true));
+        check(times == QVector<quint64>{host, host + 1000} && peaks[0] == 1.5 && rawPeaks[0] == 4.5 && std::isnan(peaks[1]),
+              "trend consumes deduplicated cycles with acquisition times, three-point peak and quality gaps");
+    }
+    {
+        RealtimePeakBus bus;
+        bus.setDevice(true, "remote_fpga");
+        QVector<double> peaks;
+        QObject::connect(&bus, &RealtimePeakBus::cycleTrendReady, &bus,
+            [&](quint16, quint32, quint64, quint64, double peak, double raw) {
+                check(std::isnan(raw), "feature-only cycles report the unfiltered peak");
+                peaks.append(peak);
+            });
+        auto summary = decoded;
+        summary.normalizedFeature->quality |= VaporView::Session::InvalidReference;
+        bus.publish(host, summary, "remote_fpga");
+        check(peaks == QVector<double>{7}, "remote feature with usable maximum matches calibration quality policy");
     }
     int events=0;QObject subscriber;
     auto connection=QObject::connect(&r.bus,&RealtimePeakBus::peakReady,&subscriber,[&](const PeakRecord&){++events;});
@@ -201,7 +299,7 @@ int main(int argc,char **argv)
         recovery.service.reset();recovery.now+=50000;
         recovery.service=std::make_shared<CalibrationService>(recovery.root.path(),[&]{return recovery.now.load();});
         QObject::connect(&recovery.bus,&RealtimePeakBus::peakReady,recovery.service.get(),&CalibrationService::offer,Qt::DirectConnection);
-        recovery.service->setDevice(true,recovery.identity);recovery.service->openProject(draft,true);recovery.service->synchronize();
+        recovery.service->setDevice(true,recovery.transport);recovery.service->openProject(draft,true);recovery.service->synchronize();
         check(recovery.service->view().project.stages[0].effectiveMs==1000,"restart never credits offline gap");
         recovery.pair(2,4);recovery.service->startStage(0);recovery.service->synchronize();
         recovery.service->offer(savedRow);recovery.service->synchronize();
@@ -220,10 +318,71 @@ int main(int argc,char **argv)
         check(!two.fit().isEmpty(),"one concentration level fails fit");
     }
     {
-        Rig quality;quality.task();quality.service->addStage(100,4000);quality.service->synchronize();quality.pair(2,4);quality.service->startStage(0);quality.service->synchronize();
-        quality.now+=500;quality.pair(2,4,true);
-        const auto state=quality.service->view();check(!state.acquiring && !state.project.stages[0].effectiveMs && state.project.stages[0].statistics(816).invalid==1,"invalid cycle retained and pauses without crediting bad interval");
-        quality.service->startStage(0);quality.service->synchronize();check(!quality.service->view().acquiring,"invalid latest cycle cannot reuse a preceding good preflight");
+        Rig quality;quality.task(1368);quality.service->addStage(100,1000);quality.service->synchronize();quality.pair(2,4);
+        quality.service->startStage(0);quality.service->synchronize();
+        quality.now+=500;quality.pair(2,4);
+        for(int i=0;i<2;++i) {
+            quality.now+=250;
+            auto partial=cycle(1368,4,quality.cycleId++);
+            partial.complete=false;partial.partial=true;partial.dliaPoints.removeLast();
+            partial.normalizedFeature=FpgaWave::normalizedCycleFeature(partial);
+            quality.bus.publish(1700000000000000ULL+quality.now*1000,partial);quality.service->synchronize();
+        }
+        auto stage=quality.service->view().project.stages[0];
+        check(stage.status=="acquiring" && stage.effectiveMs==500 && stage.statistics(1368).invalid==2,
+              "short burst of incomplete selected cycles retained without pausing or credit");
+        quality.now+=1000;quality.pair(2,4);
+        check(quality.service->view().project.stages[0].effectiveMs==500,"first good cycle after a loss only restores timing baseline");
+        quality.now+=500;quality.pair(2,4);
+        stage=quality.service->view().project.stages[0];
+        check(stage.status=="complete" && stage.effectiveMs==1000 && stage.evidenceRuns.size()==1 &&
+              stage.statistics(1368).valid==3 && stage.statistics(1368).invalid==2,
+              "same evidence run completes automatically with only consecutive valid intervals");
+    }
+    {
+        Rig backlog;
+        backlog.task();
+        backlog.service->addStage(100, 3000);
+        backlog.service->synchronize();
+        backlog.pair(2,4);
+        backlog.service->startStage(0);
+        backlog.service->synchronize();
+        // Queue a continuous 100 Hz stream while the worker is in a callback.
+        // At its first batch boundary, processing lags reception by over two seconds.
+        std::atomic_bool queued{false};
+        const auto connection = QObject::connect(backlog.service.get(), &CalibrationService::changed,
+            backlog.service.get(), [&] {
+                if (queued.exchange(true)) return;
+                for (int i = 0; i < 310; ++i) {
+                    backlog.now += 10;
+                    backlog.bus.publish(1700000000000000ULL + backlog.now * 1000,
+                                        cycle(816, 2, backlog.cycleId++, i == 3));
+                }
+            }, Qt::DirectConnection);
+        backlog.service->setExternalSessionOpen(false);
+        backlog.service->synchronize();
+        QObject::disconnect(connection);
+        backlog.service->synchronize();
+        const auto stage = backlog.service->view().project.stages[0];
+        check(stage.status == "complete" && stage.effectiveMs == 3000 && stage.statistics(816).invalid == 1,
+              "queued valid cycles after a quality gap complete without a watchdog pause");
+    }
+    {
+        Rig quality;quality.task();quality.service->addStage(100,4000);quality.service->synchronize();quality.pair(2,4);
+        quality.service->startStage(0);quality.service->synchronize();
+        for(int i=0;i<4;++i){quality.now+=500;quality.pair(2,4,true);}
+        check(quality.service->view().acquiring,"quality gaps up to the stream timeout keep the stage open");
+        ++quality.now;quality.service->synchronize();
+        const auto stage=quality.service->view().project.stages[0];
+        check(stage.status=="acquiring" && stage.effectiveMs==0 && stage.statistics(816).invalid==4,
+              "sustained bad cycles keep evidence open while the timer waits");
+        check(quality.service->view().message.contains(QStringLiteral("等待恢复")),"watchdog reports waiting");
+        quality.now+=3000;quality.pair(2,4);
+        check(quality.service->view().project.stages[0].effectiveMs==0 &&
+              quality.service->view().message.contains(QStringLiteral("继续累计")),"first good cycle clears the warning without crediting the gap");
+        quality.now+=500;quality.pair(2,4);
+        check(quality.service->view().acquiring && quality.service->view().project.stages[0].effectiveMs==500,
+              "automatic resume after sustained loss credits only new data");
         quality.service->setExternalSessionOpen(true);quality.pair(2,4);quality.service->startStage(0);quality.service->synchronize();
         check(!quality.service->view().acquiring,"externally started or paused remote Session blocks collection");
     }

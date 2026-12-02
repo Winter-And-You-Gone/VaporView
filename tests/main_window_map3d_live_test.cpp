@@ -184,7 +184,7 @@ struct Map3DLivePipelineTest {
                 std::isnan(first.heat.columnWaterConcentration) && first.heat.calibrationEpoch == 0,
                 "same-packet measurements reach track without a calibration");
 
-        rig.service->setDevice(true, rig.identity);
+        rig.service->setDevice(true, rig.transport);
         rig.service->synchronize();
         const auto file = rig.complete();
         rig.service->selectFile(file.filename);

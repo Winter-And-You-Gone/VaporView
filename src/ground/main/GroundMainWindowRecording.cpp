@@ -96,14 +96,13 @@ QDialog *showRecordingCalibrationDialog(QWidget *parent,
     if (shown.selected.valid) files->setCurrentIndex(files->findData(shown.selected.filename));
     const QString selectedPath = shown.selected.filename;
     const QString selectedSha256 = shown.selected.sha256;
-    const QString identityWarning = shown.identityWarning;
     const auto updateChoice = [=]() {
         const auto path = files->currentData().toString();
         dialog->expectedSha256 = path == selectedPath ? selectedSha256 : QString();
         confirm->setEnabled(!dialog->expectedSha256.isEmpty());
         if (path.isEmpty() || path == selectedPath) {
-            status->setText(path.isEmpty() ? QString() : identityWarning);
-            status->setVisible(!status->text().isEmpty());
+            status->clear();
+            status->hide();
             return;
         }
         status->setText(english ? QStringLiteral("Checking calibration file…") : QStringLiteral("正在校验定标文件…"));
@@ -151,6 +150,7 @@ QDialog *showRecordingCalibrationDialog(QWidget *parent,
                 }, Qt::QueuedConnection);
             });
     });
+    VaporView::installCustomTitleBar(dialog, false);
     dialog->open();
     return dialog;
 }
@@ -158,10 +158,8 @@ QDialog *showRecordingCalibrationDialog(QWidget *parent,
 bool prepareRemoteCalibration(const std::shared_ptr<VaporView::Ground::Calibration::CalibrationService>& service,
                               bool resuming,QByteArray& payload,QString *error)
 {
-    if(resuming) {
-        if(!service->view().locked){if(error)*error=QStringLiteral("缺少原 Session 的定标锁，请先处理异常会话");return false;}
-        return true;
-    }
+    // SkyCore owns the paused session and its snapshot, even after a Ground restart.
+    if (resuming) return true;
     QJsonObject snapshot;
     if(!service->prepare(snapshot,error))return false;
     snapshot.remove("companion_document");
@@ -788,6 +786,10 @@ void MainWindow::updateRecordingStatusLabel()
         return;
     }
 
+    const bool localFpga = isFpgaRelayPath() && !isRemoteSkyMode() && !isUiTestMode();
+    state_->recording_channel_details_->setVisible(localFpga);
+    state_->recording_channel_details_->setText(state_->is_english_ ? "View channel details ›" : "查看通道明细 ›");
+    state_->recording_status_view_->setToolTip({});
     auto applyRecordingStatusText = [this](const QString& plainText) {
         state_->recording_status_view_->setStatusText(plainText);
         if (state_->log_side_panel_)
@@ -1076,6 +1078,22 @@ void MainWindow::updateRecordingStatusLabel()
         static_cast<qulonglong>(recordingStatus.rawSystemTemperatureControllerRecords + fpgaCount(recordingStatus.fpgaStatistics,QStringLiteral("70"))),
         rawTotal);
     detail=appendFpgaCounts(withFpgaStatistics(detail, recordingStatus.fpgaStatistics),recordingStatus.fpgaStatistics,recordingStatus.rawFpgaRecords);
+    if (localFpga) {
+        const bool en = state_->is_english_;
+        const auto &stats = recordingStatus.fpgaStatistics;
+        state_->recording_status_view_->setToolTip(detail);
+        state_->recording_channel_details_->setEnabled(!recordingStatus.sessionOpen && !recordingStatus.sessionDirectory.isEmpty());
+        const auto adc = stats.value("adc_frames").toString().toLongLong();
+        const auto harmonic = stats.value("waveform_frames").toString().toLongLong();
+        const auto peaks = stats.value("normalized_features").toString().toLongLong();
+        detail = QString(en ? "%1\nElapsed: %2\nSession wave frames: %3 frames\n  ADC raw: %4 frames\n  H1/H2: %5 frames"
+                            : "%1\n录制时长：%2\n波形总数：%3 帧\n  ADC 原始波形：%4 帧\n  H1/H2 波形：%5 帧")
+            .arg(session, formatElapsedCompact(recordingStatus.recordingElapsedMs)).arg(recordingStatus.waveformFrames).arg(adc).arg(harmonic);
+        const auto other = recordingStatus.waveformFrames - adc - harmonic;
+        if (other > 0) detail += QString(en ? "\n  Other waveforms: %1 frames" : "\n  其他波形：%1 帧").arg(other);
+        detail += QString(en ? "\nNormalized peaks: %1 records\nSensor summary: %2 rows"
+                             : "\n归一化峰值：%1 条\n传感器汇总表：%2 行").arg(peaks).arg(recordingStatus.sensorRows);
+    }
     if (recordingStatus.sessionOpen)
     {
         if (recordingStatus.writeFailed)
@@ -1105,11 +1123,12 @@ void MainWindow::updateRecordingStatusLabel()
     }
     else
     {
-        applyRecordingStatusText(
-            QString(state_->is_english_ ? "Recording (Local): Off\n%1" : "记录（本地）：未记录\n%1")
-                .arg(appendScheduledLine(detail)));
+        const QString status = recordingStatus.writeFailed ? (state_->is_english_ ? "Write failed" : "写入失败")
+            : !recordingStatus.sessionDirectory.isEmpty() ? (state_->is_english_ ? "Saved" : "已保存")
+            : (state_->is_english_ ? "Not recorded" : "尚未录制");
+        applyRecordingStatusText(QString(state_->is_english_ ? "Local · %1\n%2" : "本地 · %1\n%2").arg(status, appendScheduledLine(detail)));
         setRecordingTitleIcon(false);
-        setVisualStatus("disconnected");
+        setVisualStatus(recordingStatus.writeFailed ? "error" : "disconnected");
     }
 
     polishVisualStatus();
@@ -2231,6 +2250,10 @@ void MainWindow::stopRecording(bool announce)
                                    operationContext.correlationId, beforeStop.sessionDirectory);
             });
         }
+    }
+    if (beforeStop.sessionOpen && isFpgaRelayPath() && state_->recording_status_view_) {
+        state_->recording_status_view_->setStatusText(state_->is_english_ ? "Local · Saving…" : "本地 · 正在保存…");
+        state_->recording_status_view_->repaint();
     }
     const auto summary = state_->recording_service_->stop();
     updateRecordingStatusLabel();

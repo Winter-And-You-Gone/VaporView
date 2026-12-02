@@ -407,7 +407,8 @@ void MainWindow::onRemoteWaveformFeatureUpdated(const VaporView::WaveformFeature
 
 void MainWindow::onRemoteTelemetryStatusUpdated(const VaporView::TelemetryStatus& status)
 {
-    if (!state_->remote_sky_online_)
+    const bool firstStatus = !state_->remote_sky_online_;
+    if (firstStatus)
     {
         state_->remote_sky_online_ = true;
         publishGroundLog(VaporView::LogLevel::Info,
@@ -448,7 +449,9 @@ void MainWindow::onRemoteTelemetryStatusUpdated(const VaporView::TelemetryStatus
     {
         state_->tcp_wave_panel_->setRemoteFeatureRateHz(status.feature_rate_hz);
     }
-    if(isRemoteSkyMode() && state_->remote_recording_state_!=0 && status.recording_state==0 && !isUiTestMode())state_->calibration_service_->finish();
+    if (isRemoteSkyMode() && (firstStatus || state_->remote_recording_state_ != 0) &&
+        status.recording_state == 0 && !isUiTestMode())
+        state_->calibration_service_->finish();
     if(isRemoteSkyMode())state_->calibration_service_->setExternalSessionOpen(status.recording_state!=0);
     if (isRemoteSkyMode()) {
         // Link loss resets the transport's recording state. Only a Sky status can

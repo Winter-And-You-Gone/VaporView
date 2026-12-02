@@ -51,6 +51,7 @@ inline constexpr quint16 kRecordTypeTemperatureHumidityRoAsciiResponse = 1u;
 inline constexpr quint16 kRecordTypeTemperatureHumidityModbusResponse = 0x03u;
 inline constexpr quint16 kRecordTypeWaveformPayload = 1u;
 inline constexpr quint16 kRecordTypeHarmonicPair = 2u;
+inline constexpr quint16 kRecordTypeAdc = 4u;
 inline constexpr quint16 kRecordTypeSystemTemperatureMeasuredValues = 1u;
 inline constexpr quint16 kRecordTypeSystemTemperatureAlarmStatus = 2u;
 inline constexpr quint16 kRecordTypeSystemTemperatureMainStatus = 3u;

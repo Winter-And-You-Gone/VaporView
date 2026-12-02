@@ -6,6 +6,7 @@
 #include "ground/session/SessionCsv.h"
 #include "ground/session/SessionWaveformFeatures.h"
 #include "shared/session/UnifiedRawDat.h"
+#include "shared/session/SessionPathResolver.h"
 #include "shared/session/HarmonicWaveform.h"
 #include "shared/session/FpgaSessionArchive.h"
 #include "FpgaHarmonics.h"
@@ -374,6 +375,24 @@ UnifiedRawCatalogResult loadUnifiedRawCatalog(
     for (const VaporView::SessionRawDat::RawRecordIndex& record : scanResult.records)
     {
         const auto& header = record.header;
+        if (header.recordType == VaporView::SessionRawDat::kRecordTypeAdc) {
+            VaporView::Session::AdcLayout layout;
+            if (!file.seek(qint64(record.payloadOffset)) || !VaporView::Session::parseAdcHeader(
+                    file.read(VaporView::Session::kAdcHeaderSize), header.payloadSize, layout)) {
+                result.status = UnifiedRawCatalogStatus::Error;
+                result.error = QStringLiteral("Invalid ADC waveform header"); return result;
+            }
+            auto choice = std::find_if(catalog.fpgaChoices.begin(), catalog.fpgaChoices.end(),
+                [&](const auto& c) { return c.source == layout.channel; });
+            if (choice == catalog.fpgaChoices.end()) {
+                catalog.fpgaChoices.push_back({layout.channel, 0, QStringLiteral("ADC%1 / RAW").arg(layout.channel - 0x20), {}, int(layout.points), {}});
+                choice = catalog.fpgaChoices.end() - 1;
+            }
+            choice->timestampsUs.append(header.hostTimestampUs);
+            choice->sampleFrames.push_back({filename, record.payloadOffset, header.payloadSize, header.hostTimestampUs,
+                VaporView::TcpFloatEncoding::Unknown, false, header.sequence, true});
+            continue;
+        }
         if (header.recordType == VaporView::SessionRawDat::kRecordTypeHarmonicPair) {
             VaporView::Session::HarmonicLayout layout;
             if (!file.seek(qint64(record.payloadOffset)) ||
@@ -572,6 +591,17 @@ QString SessionFpgaWaveformChoice::displayLabel(bool english) const
 }
 
 
+quint64 SessionWaveformCatalog::sessionFrameCount() const
+{
+    if (fpgaChoices.isEmpty()) return frameCount;
+    QMap<quint16, quint64> counts;
+    for (const auto &choice : fpgaChoices)
+        counts[choice.source] = std::max(counts.value(choice.source), quint64(choice.timestampsUs.size()));
+    quint64 total = 0;
+    for (const auto count : counts) total += count;
+    return total;
+}
+
 bool SessionWaveformCatalog::isEmpty() const
 {
     return fpgaTimestampsUs.isEmpty() && rawTcpFrames.isEmpty() && indexedFrames.isEmpty() && legacySegments.isEmpty();
@@ -628,7 +658,29 @@ SessionWaveformCatalogResult SessionWaveformRepository::loadCatalog(
     if (rawResult.status == UnifiedRawCatalogStatus::Error) { result.error = rawResult.error; return result; }
     if (rawResult.status == UnifiedRawCatalogStatus::Loaded &&
         (!result.catalog.rawTcpFrames.isEmpty() || !result.catalog.fpgaChoices.isEmpty())) {
-        if (!result.catalog.fpgaChoices.isEmpty()) selectFpgaWaveform(result.catalog, 0);
+        if (!result.catalog.fpgaChoices.isEmpty()) {
+            selectFpgaWaveform(result.catalog, 0);
+            // Count the feature index itself: a missing/partial CSV must not inherit waveform counts.
+            const auto context = Session::loadSessionPathContext(metadata.sessionDirectory);
+            QFile csv(Session::resolveSessionPath(context, Session::SessionFileKind::WaveformFeaturesCsv).absolutePath);
+            if (csv.open(QIODevice::ReadOnly)) {
+                const auto headers = csv.readLine().trimmed().split(',');
+                const auto channel = headers.indexOf("channel_id");
+                const auto source = headers.indexOf("source");
+                if (channel >= 0 && source >= 0) {
+                    std::array<quint64, 2> counts{};
+                    while (!csv.atEnd()) {
+                        const auto line = csv.readLine();
+                        if (!line.endsWith('\n')) break;
+                        const auto fields = line.trimmed().split(',');
+                        if (fields.size() != headers.size() || fields[source] != "fpga") continue;
+                        const int id = fields[channel].toInt();
+                        if (id == 0x30 || id == 0x31) ++counts[id - 0x30];
+                    }
+                    if (csv.error() == QFileDevice::NoError) result.catalog.recordedPeaks = counts;
+                }
+            }
+        }
         else result.catalog.frameCount = result.catalog.rawTcpFrames.size();
         result.success = true; result.warning = rawResult.warning; return result;
     }
@@ -777,6 +829,14 @@ SessionWaveformFrameResult SessionWaveformRepository::readFrame(
             return result;
         }
         const QByteArray payload = file.read(static_cast<qint64>(frame.harmonicPayloadSize));
+        if (frame.adc) {
+            QVector<double> samples;
+            result.success = VaporView::Session::decodeAdc(payload, samples);
+            if (!result.success) result.error = QStringLiteral("Invalid ADC waveform");
+            result.samples = QVector<float>(samples.cbegin(), samples.cend());
+            result.timestampUs = frame.timestampUs; result.sourceFilename = frame.filename;
+            return result;
+        }
         if (frame.harmonicPair) {
             result.samples = VaporView::Session::harmonicSamples(payload, catalog.fpgaComponent);
             result.timestampUs = frame.timestampUs; result.sourceFilename = frame.filename;
@@ -1084,10 +1144,15 @@ SessionWaveformPeakSeriesResult SessionWaveformRepository::calculatePeakSeries(
                 }
                 openFilename = frame.filename;
             }
-            if (frame.harmonicPair) {
+            if (frame.harmonicPair || frame.adc) {
                 if (!file.seek(qint64(frame.harmonicPayloadOffset))) { fail(frame.filename); break; }
                 const auto payload = file.read(frame.harmonicPayloadSize);
-                const auto samples = VaporView::Session::harmonicSamples(payload, catalog.fpgaComponent);
+                QVector<float> samples;
+                if (frame.adc) {
+                    QVector<double> adc;
+                    if (!VaporView::Session::decodeAdc(payload, adc)) { fail(frame.filename); break; }
+                    samples = QVector<float>(adc.cbegin(), adc.cend());
+                } else samples = VaporView::Session::harmonicSamples(payload, catalog.fpgaComponent);
                 if (payload.size() != frame.harmonicPayloadSize || samples.isEmpty()) { fail(frame.filename); break; }
                 result.timestampsUs.append(frame.timestampUs);
                 result.peakValues.append(peakValue(samples, searchStartIndex, searchEndIndex));

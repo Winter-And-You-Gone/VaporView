@@ -7,6 +7,7 @@
 #include "FpgaAdvancedParameters.h"
 #include "FpgaExtensions.h"
 #include "FpgaDliaSos.h"
+#include "FpgaParameterStorage.h"
 #include "FpgaUartExchange.h"
 #include "Tec103GpioProtocol.h"
 #include "ppk/ObservationStore.h"
@@ -169,6 +170,7 @@ void FpgaDeviceController::installSession(std::unique_ptr<FpgaUsbTransport> tran
                 completed.fullCyclePeak = completed.normalizedFeature->peak;
                 if (!replaying_) emit harmonicCycleReady(nowUs(), completed);
             }
+            if (!replaying_ && (stream.source == 0x20 || stream.source == 0x21)) emit adcCycleReady(nowUs(), completed);
             latestWaves_[stream.source] = std::move(completed);
             if (!stream.complete) report(QStringLiteral("source %1 cycle %2：周期不完整，本周期特征标记为无效。")
                 .arg(hex(stream.source)).arg(stream.cycleId), LogLevel::Warning,
@@ -1009,6 +1011,9 @@ void FpgaDeviceController::applyConfiguration(const FpgaControlConfig& config, c
             if (ai8) configuration_.ai8 = config.ai8;
         }
     });
+    const quint32 groups=(acquisition ? FpgaParameterStorage::Adc : 0u) | (wms ? FpgaParameterStorage::Wms : 0u)
+        | (dlia ? FpgaParameterStorage::Dlia0|FpgaParameterStorage::Dlia1 : 0u) | (ai8 ? FpgaParameterStorage::sensor(0x46) : 0u);
+    persistParameters(FpgaParameterStorage::saveLast(groups));
     readAll(); advance();
 }
 
@@ -1080,8 +1085,11 @@ void FpgaDeviceController::queueAcquisitionStart(bool enableDacs, const FpgaCont
     // only after both ADC producers and DLIA consumers have drained. ADC0
     // reset also reinitializes the shared PHY, so both lanes must be idle.
     stopAndDrain();
-    if (enableDacs && !wmsApplied_) {
+    const bool deviceWmsReady = registers_.value(FpgaParameterStorage::ApiAddress)==FpgaParameterStorage::Api
+        && registers_.value(0x202c)!=0 && registers_.value(0x212c)!=0;
+    if (enableDacs && !wmsApplied_ && !deviceWmsReady) {
         queueWmsConfiguration(config);
+        persistParameters(FpgaParameterStorage::saveLast(FpgaParameterStorage::Wms));
         callback([this] { extensionResult_["wms_applied"] = true; });
     }
     if (enableDacs)
@@ -1135,7 +1143,8 @@ void FpgaDeviceController::setSensorEnabled(quint16 source, bool enable)
         fail(QStringLiteral("修改 BMP 地址前请先禁用 BMP390。"));return;
     }
     if (!appendSensorEnable(source,enable)) return;
-    readAll(); advance();
+    if (!enable) readAll();
+    advance();
 }
 
 void FpgaDeviceController::stopTec103()
@@ -1443,7 +1452,12 @@ bool FpgaDeviceController::appendSensorEnable(quint16 source, bool enable)
     if (latestReadings_.contains(source)) latestReadings_[source].sampleRateHz=0.0;
     Step s; s.kind=Kind::Sensor; s.address=1; s.source=source; s.expected=enable?1:0; steps_.push_back(s);
     verify(0x6004+(source-0x40)*0x100,enable?1:0);
-    if(enable) {Step confirmed;confirmed.kind=Kind::ConfirmConnection;confirmed.source=source;steps_.push_back(confirmed);}
+    if(enable) {
+        // Release the command queue after this channel's readback. First-sample
+        // confirmation runs independently for every enabled source.
+        read(0x6008+(source-0x40)*0x100,2);
+        Step confirmed;confirmed.kind=Kind::ConfirmConnection;confirmed.source=source;steps_.push_back(confirmed);
+    }
     return true;
 }
 
@@ -1466,7 +1480,7 @@ void FpgaDeviceController::connectSensor(const QJsonObject& request)
             Step start=stop; start.expected=1;
             steps_.push_back(start); verify(0x6304,1);
             Step confirm; confirm.kind=Kind::ConfirmConnection; confirm.source=source;
-            steps_.push_back(confirm); readAll(); advance(); return;
+            read(0x6308,2); steps_.push_back(confirm); advance(); return;
         }
         setSensorEnabled(source,true);return;
     }
@@ -1551,6 +1565,7 @@ void FpgaDeviceController::prepareSensorConfiguration(quint16 source, quint32 ba
     for(const auto& spec:FpgaRemote::sensorParameters())if(spec.source==source && pendingSensorParameters_.contains(spec.key))parameter(spec.address,quint32(pendingSensorParameters_.value(spec.key).toDouble()));
     if(source==0x43 && !pendingSensorParameters_.isEmpty())commit(source,base);
     if(source==0x45)waitFor(base+8,13,0);
+    if(const auto group=FpgaParameterStorage::sensor(source))persistParameters(FpgaParameterStorage::saveLast(group));
     if(connectAfter) {
         if(!appendSensorEnable(source,true))return;
     } else if(enabled) {
@@ -1559,7 +1574,7 @@ void FpgaDeviceController::prepareSensorConfiguration(quint16 source, quint32 ba
     }
     adapter_.resetRate(source);
     if(latestReadings_.contains(source))latestReadings_[source].sampleRateHz=0;
-    readAll();
+    if (!connectAfter) readAll();
     Step finish;finish.kind=Kind::FinishSensorConfig;finish.source=source;steps_.push_back(finish);
 }
 
@@ -1611,7 +1626,7 @@ void FpgaDeviceController::executeOperation(const QJsonObject& request)
         if(!pendingSequence_)fail(QStringLiteral("DM422 停止命令未发送。"));
         return;
     }
-    if(requestedOp=="instrument" || requestedOp=="epsilon_mailbox" || requestedOp=="ai8_cache" || requestedOp=="dlia_cutoff" || requestedOp=="dlia_sos" || requestedOp=="wms_trigger" || requestedOp=="pps_snapshot" || requestedOp=="device_temperature") {
+    if(requestedOp=="save_device_defaults" || requestedOp=="restore_device_defaults" || requestedOp=="instrument" || requestedOp=="epsilon_mailbox" || requestedOp=="ai8_cache" || requestedOp=="dlia_cutoff" || requestedOp=="dlia_sos" || requestedOp=="wms_trigger" || requestedOp=="pps_snapshot" || requestedOp=="device_temperature") {
         deferExtensionOperation(request,tec103Generation_,QDateTime::currentMSecsSinceEpoch()+10000);return;
     }
     if(busy_ && !backgroundRefresh_) {report(QStringLiteral("FPGA 操作被拒绝：已有事务正在执行。"));return;}
@@ -1640,6 +1655,7 @@ void FpgaDeviceController::executeOperation(const QJsonObject& request)
                 if(!halfPeriod || registers_.value(0x6714)!=clock/(2*halfPeriod))
                     fail(QStringLiteral("DM422 实际频率读回与固定占空比分频结果不符。"));
             });
+            persistParameters(FpgaParameterStorage::saveLast(FpgaParameterStorage::Common));
         }
         if(presetMove || (action==4 && value==1)) {
             write(0x0004,registers_.value(4)|1u);
@@ -1670,7 +1686,28 @@ void FpgaDeviceController::executeOperation(const QJsonObject& request)
         write(0x0040,value);verify(0x0040,value);write(0x0044,1);
         Step finish;finish.kind=Kind::FinishWatchdog;finish.expected=value;steps_.push_back(finish);
     }
+    if(op=="stream_config" || op=="watchdog" || (op=="time" && (action==3 || action==4)))
+        persistParameters(FpgaParameterStorage::saveLast(FpgaParameterStorage::Common));
     readAll();advance();
+}
+
+void FpgaDeviceController::requestRecordingRaw(bool required)
+{
+    recordingRawRequired_ = required;
+    if (!ready_ || (!required && !recordingOwnsRaw_)) return;
+    if (busy_ && !backgroundRefresh_) {
+        if (!recordingRawRetry_) {
+            recordingRawRetry_ = true;
+            QTimer::singleShot(100, this, [this] {
+                recordingRawRetry_ = false;
+                requestRecordingRaw(recordingRawRequired_);
+            });
+        }
+        return;
+    }
+    if (required && (registers_.value(0x50) & 3) == 3 && (registers_.value(0x403c) & 1) && (registers_.value(0x413c) & 1)) return;
+    recordingOwnsRaw_ = required;
+    setRawEnabled(required);
 }
 
 void FpgaDeviceController::setRawEnabled(bool enable)

@@ -22,7 +22,7 @@ inline QString validateRuntimeCalibration(const QJsonObject& document, bool requ
         return QStringLiteral("定标运行参数 schema、模型版本或摘要无效");
     if(j["hardware_mapping"].toObject()!=QJsonObject{{"816",0x31},{"1368",0x30}} ||
        QUuid(j["task_id"].toString()).isNull() || j["task_name"].toString().trimmed().isEmpty() ||
-       !QDateTime::fromString(j["created_utc"].toString(),Qt::ISODateWithMs).isValid() || !j["device_identity"].isObject())
+       !QDateTime::fromString(j["created_utc"].toString(),Qt::ISODateWithMs).isValid())
         return QStringLiteral("定标任务元数据或硬件映射无效");
     if (j.contains("temperature_pressure_factor") && j["temperature_pressure_factor"] != 1.0)
         return QStringLiteral("当前温压补偿系数必须为 1");
@@ -46,15 +46,22 @@ inline QString validateRuntimeCalibration(const QJsonObject& document, bool requ
         const auto p=j["channels"].toObject()[QString::number(w)].toObject();
         if(p["wavelength"]!=w || p["channel"]!=(w==816?0x31:0x30) || p["model"]!="linear" || p["model_version"]!=1 ||
            QUuid(p["parameter_id"].toString()).isNull())return QStringLiteral("双波长参数缺失或固定光路不兼容");
-        for(const auto *key:{"a","b","r_min","r_max","c_min","c_max","r_squared","rmse","sample_count","concentration_count"})
-            if(!p[QLatin1String(key)].isDouble() || !std::isfinite(p[QLatin1String(key)].toDouble()))return QStringLiteral("定标参数包含无效数值");
-        for(const auto *key:{"sample_count","concentration_count"}) {
-            const auto n=p[QLatin1String(key)].toDouble();
-            if(n<2 || n>INT_MAX || std::floor(n)!=n)return QStringLiteral("拟合阶段/浓度水平数量无效");
+        for (const auto *key : {"a", "b"})
+            if (!p[QLatin1String(key)].isDouble() || !std::isfinite(p[QLatin1String(key)].toDouble())) return QStringLiteral("线性系数无效");
+        if (j["origin"] == "manual_formula") {
+            if (!selected || p["unit"] != WaterCalibrationUnits::integratedColumn || j["source_origin"] != "manual_formula")
+                return QStringLiteral("手动公式的定标光路、单位或来源无效");
+        } else {
+            for(const auto *key:{"r_min","r_max","c_min","c_max","r_squared","rmse","sample_count","concentration_count"})
+                if(!p[QLatin1String(key)].isDouble() || !std::isfinite(p[QLatin1String(key)].toDouble()))return QStringLiteral("定标参数包含无效数值");
+            for(const auto *key:{"sample_count","concentration_count"}) {
+                const auto n=p[QLatin1String(key)].toDouble();
+                if(n<2 || n>INT_MAX || std::floor(n)!=n)return QStringLiteral("拟合阶段/浓度水平数量无效");
+            }
+            if(p["rmse"].toDouble()<0 || p["concentration_count"].toDouble()>p["sample_count"].toDouble())return QStringLiteral("拟合统计无效");
+            if(p["r_min"].toDouble()>=p["r_max"].toDouble() || p["c_min"].toDouble()<0 || p["c_min"].toDouble()>=p["c_max"].toDouble())
+                return QStringLiteral("定标适用范围无效");
         }
-        if(p["rmse"].toDouble()<0 || p["concentration_count"].toDouble()>p["sample_count"].toDouble())return QStringLiteral("拟合统计无效");
-        if(p["r_min"].toDouble()>=p["r_max"].toDouble() || p["c_min"].toDouble()<0 || p["c_min"].toDouble()>=p["c_max"].toDouble())
-            return QStringLiteral("定标适用范围无效");
         const auto u=p["unit"].toString();
         if (requireIntegratedUnit && u != WaterCalibrationUnits::integratedColumn)
             return QStringLiteral("在线测量要求定标单位为 ppmv·m");
@@ -74,14 +81,14 @@ inline QString validateSessionRuntimeSnapshot(const QJsonObject& snapshot, bool 
 }
 // Shared numeric predictor used by WaterCalibration::calculate and the headless
 // Sky recorder. Model selection, identity and source checks precede this call.
-inline bool calculateWaterInitial(double a,double b,double rMin,double rMax,double peak,
+inline bool calculateWaterInitial(double a,double b,double peak,
                                  double& initial,QString& status)
 {
     if(!std::isfinite(peak)) {status=QStringLiteral("没有有效的完整周期峰值");return false;}
-    if(peak<rMin || peak>rMax) {status=QStringLiteral("峰值超出定标范围；未外推");return false;}
     initial=evaluateWaterLinear(a,b,peak);
     if(!std::isfinite(initial) || initial<0) {status=QStringLiteral("初始浓度非有限或小于零");return false;}
-    status=QStringLiteral("有效初始浓度；未进行温压补偿");return true;
+    status = QStringLiteral("有效初始浓度；未进行温压补偿");
+    return true;
 }
 inline QString concentrationRecordId(const QString& session, quint32 channel, quint64 sequence)
 {
@@ -98,7 +105,7 @@ inline QJsonObject calculateRuntimeConcentration(const QJsonObject& runtime,cons
     double initial=std::numeric_limits<double>::quiet_NaN();QString status;
     bool valid=(f.quality&~quint32(InvalidReference))==0 && f.validPoints>0 && f.peakIndex>=0 && quint64(f.peakIndex)<l.originalPoints;
     if(p.isEmpty()){valid=false;status=QStringLiteral("该波长未定标");}
-    else if(valid)valid=calculateWaterInitial(p["a"].toDouble(),p["b"].toDouble(),p["r_min"].toDouble(),p["r_max"].toDouble(),f.peak,initial,status);
+    else if(valid)valid=calculateWaterInitial(p["a"].toDouble(),p["b"].toDouble(),f.peak,initial,status);
     else status=QStringLiteral("周期质量不合格（flags=%1）").arg(f.quality);
     QJsonObject result{{"session_id",session},{"record_id",concentrationRecordId(session,l.channel,sequence)},{"wavelength_nm",w},{"fpga_channel",l.channel},
         {"host_time_us",QString::number(host)},{"fpga_tick",QString::number(l.fpgaTick)},
