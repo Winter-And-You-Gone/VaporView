@@ -550,7 +550,15 @@ int main(int argc, char **argv)
                 QApplication::sendEvent(widget, &event);
             }
         };
-        for (auto *combo : {port, baud}) {
+        auto *history = serialCard->findChild<QComboBox *>("devicePressurePortCombo");
+        auto *rate = serialCard->findChild<QComboBox *>("devicePressureRateCombo");
+        require(history && history->itemDelegate()->property("vaporViewSerialPortHistoryDelegate").toBool() && rate,
+                "actual device port and frequency selectors exist");
+        const QSignalBlocker block(history);
+        history->clear();
+        history->addItems({"COM7", "COM11", "COM42"});
+        history->setItemData(1, true, Qt::UserRole + 1);
+        for (auto *combo : {port, baud, history, rate}) {
             scrollArea->ensureWidgetVisible(combo, 20, 60);
             VaporViewTest::processEventsFor(100);
             for (int index : {0, combo->count() / 2, combo->count() - 1}) {
@@ -572,10 +580,6 @@ int main(int argc, char **argv)
                 require(!menu->isVisible() && combo->currentIndex() == next, "click selects the row and closes popup");
             }
         }
-        auto *history = serialCard->findChild<QComboBox *>("devicePressurePortCombo");
-        require(history && history->itemDelegate()->property("vaporViewSerialPortHistoryDelegate").toBool(),
-                "real device port retains its specialized history renderer");
-        const QSignalBlocker block(history);
         history->clear();
         for (int i = 0; i < 300; ++i) {
             history->addItem(QStringLiteral("COM%1").arg(i));
@@ -588,6 +592,10 @@ int main(int argc, char **argv)
         auto *list = menu ? menu->findChild<QListView *>("comboScrollList") : nullptr;
         require(list && list->model() == history->model() && list->currentIndex().row() == 150,
                 "300 ports open on the selected model row without allocating per-port buttons");
+        const QRect firstClip = list->mask().boundingRect();
+        const QRect selectedRect = list->visualRect(list->currentIndex()).translated(list->viewport()->pos());
+        require(firstClip.top() == selectedRect.top() && firstClip.height() == selectedRect.height(),
+                "long port list also reveals only the selected row on the first frame");
         const auto initial = menu->geometry();
         VaporViewTest::processEventsFor(240);
         require(initial == menu->geometry() && list->mask().isEmpty() && list->verticalScrollBar()->maximum() > 0,

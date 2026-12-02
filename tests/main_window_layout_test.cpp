@@ -454,7 +454,8 @@ void requireComboPopupFloatingContainer(QComboBox *combo, const char *message)
     combo->showPopup();
     auto *menu = qobject_cast<VaporView::SingleLevelPopupMenu *>(QApplication::activePopupWidget());
     require(menu && menu->isVisible() && menu->parentWidget() == combo, "serial selector uses the shared popup");
-    require(menu->findChild<QListView *>("comboScrollList") != nullptr, "serial history uses a model-backed viewport");
+    require(menu->rows().size() == combo->count() || menu->findChild<QListView *>("comboScrollList"),
+            "serial selector exposes its port rows");
     combo->hidePopup();
     require(!menu->isVisible(), "serial selector closes");
 }
