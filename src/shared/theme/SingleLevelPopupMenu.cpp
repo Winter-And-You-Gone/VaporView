@@ -47,12 +47,21 @@ bool isComboPopup(const QWidget *menu)
     return menu && qobject_cast<QComboBox *>(menu->parentWidget());
 }
 
+QListView *comboScrollList(const QMenu *menu)
+{
+    const auto actions = menu->actions();
+    if (actions.size() != 1)
+        return nullptr;
+    auto *action = qobject_cast<QWidgetAction *>(actions.first());
+    return action ? qobject_cast<QListView *>(action->defaultWidget()) : nullptr;
+}
+
 QRect selectedComboRow(const QMenu *menu, const QComboBox *combo)
 {
     const int selected = combo->isEditable() ? combo->findText(combo->currentText(), Qt::MatchExactly)
                                              : combo->currentIndex();
     const auto actions = menu->actions();
-    if (auto *list = menu->findChild<QListView *>("comboScrollList", Qt::FindDirectChildrenOnly))
+    if (auto *list = comboScrollList(menu))
     {
         const QRect row = list->visualRect(list->currentIndex());
         return row.translated(menu->actionGeometry(actions.first()).topLeft() + list->viewport()->pos());
@@ -967,7 +976,7 @@ void SingleLevelPopupMenu::popupFrom(QWidget *anchor, SingleLevelPopupAnchor anc
         const QRect row = selectedComboRow(this, combo);
         popupTopLeft.setY(anchorRect.center().y() - row.center().y());
         const QPoint position = constrainedPopupTopLeft(this, anchor, popupTopLeft + offset, popupSize);
-        if (auto *list = findChild<QListView *>("comboScrollList", Qt::FindDirectChildrenOnly))
+        if (auto *list = comboScrollList(this))
         {
             auto *bar = list->verticalScrollBar();
             bar->setValue(bar->value() + position.y() - (popupTopLeft.y() + offset.y()));
@@ -998,7 +1007,10 @@ void SingleLevelPopupMenu::popupFrom(QWidget *anchor, SingleLevelPopupAnchor anc
 void SingleLevelPopupMenu::startRowReveal(const QRect& selectedRow)
 {
     const QRect panel = panelRect();
-    if (!panel.contains(selectedRow) || qobject_cast<QComboBox *>(parentWidget())->count() < 2)
+    // Only the vertical span drives the reveal. QMenu can report a wider action
+    // than the fixed-width panel (e.g. the editable frequency selector).
+    if (selectedRow.isEmpty() || selectedRow.top() < panel.top() || selectedRow.bottom() > panel.bottom() ||
+        qobject_cast<QComboBox *>(parentWidget())->count() < 2)
         return;
 
     // Keep the composited window and row positions stable. Clip only child widgets
@@ -1214,7 +1226,7 @@ void SingleLevelPopupMenu::showEvent(QShowEvent *event)
     applyRoundedMask();
     if (auto *combo = qobject_cast<QComboBox *>(parentWidget()); combo && !actions().isEmpty())
     {
-        if (auto *list = findChild<QListView *>("comboScrollList", Qt::FindDirectChildrenOnly))
+        if (auto *list = comboScrollList(this))
             list->setFocus(Qt::PopupFocusReason);
         startRowReveal(selectedComboRow(this, combo));
         return;
