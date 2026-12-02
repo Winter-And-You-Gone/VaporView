@@ -39,7 +39,7 @@ enum class SingleLevelPopupAnchor
     Right
 };
 
-class SingleLevelPopupMenuRow final : public QToolButton
+class SingleLevelPopupMenuRow : public QToolButton
 {
     Q_OBJECT
 

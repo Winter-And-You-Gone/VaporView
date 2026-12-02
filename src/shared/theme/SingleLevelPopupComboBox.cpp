@@ -4,6 +4,9 @@
 
 #include <QAbstractItemModel>
 #include <QListView>
+#include <QLabel>
+#include <QPainter>
+#include <QPersistentModelIndex>
 #include <QStyledItemDelegate>
 #include <QKeyEvent>
 #include "shared/theme/ComboBoxStyle.h"
@@ -46,6 +49,44 @@ private:
     QComboBox *combo_;
     int height_;
     bool show_check_;
+};
+
+// The shared row owns highlight, checkmark, input and reveal. A custom delegate
+// (for example the serial history badge) only supplies the row's content.
+class DelegateContentRow final : public SingleLevelPopupMenuRow
+{
+public:
+    DelegateContentRow(QComboBox *combo, const QModelIndex& index, QWidget *parent)
+        : SingleLevelPopupMenuRow(parent), combo_(combo), index_(index)
+    {
+        textLabel()->hide();
+    }
+
+    QSize sizeHint() const override
+    {
+        QStyleOptionViewItem option;
+        option.initFrom(this);
+        QSize size = SingleLevelPopupMenuRow::sizeHint();
+        size.setWidth(std::max(size.width(), combo_->itemDelegate()->sizeHint(option, index_).width() + 20));
+        return size;
+    }
+
+protected:
+    void paintEvent(QPaintEvent *event) override
+    {
+        SingleLevelPopupMenuRow::paintEvent(event);
+        QStyleOptionViewItem option;
+        option.initFrom(this);
+        option.widget = this;
+        option.displayAlignment = Qt::AlignLeft | Qt::AlignVCenter;
+        option.state &= ~(QStyle::State_MouseOver | QStyle::State_HasFocus | QStyle::State_Selected);
+        QPainter painter(this);
+        combo_->itemDelegate()->paint(&painter, option, index_);
+    }
+
+private:
+    QComboBox *combo_;
+    QPersistentModelIndex index_;
 };
 
 class PopupList final : public QListView
@@ -142,8 +183,7 @@ void SingleLevelPopupComboBox::showPopup()
     popup_menu_->setFont(font());
     if (!property("vaporViewComboPopupStyled").toBool())
         configureComboBoxPopup(this, isDarkThemeEnabled());
-    const bool customDelegate = !itemDelegate()->property("vaporViewDefaultComboDelegate").toBool();
-    if (count() > visibleRows || customDelegate)
+    if (count() > visibleRows)
         buildScrollableList(std::min(count(), visibleRows), rowHeight);
     else
         rebuildPopupRows();
@@ -253,9 +293,12 @@ void SingleLevelPopupComboBox::rebuildPopupRows()
         ? selection_check_icon_provider_()
         : QIcon();
     const int selectedIndex = isEditable() ? findText(currentText(), Qt::MatchExactly) : currentIndex();
+    const bool customContent = !itemDelegate()->property("vaporViewDefaultComboDelegate").toBool();
     for (int i = 0; i < count(); ++i)
     {
-        auto *row = new SingleLevelPopupMenuRow(popup_menu_);
+        auto *row = customContent
+            ? new DelegateContentRow(this, model()->index(i, modelColumn(), rootModelIndex()), popup_menu_)
+            : new SingleLevelPopupMenuRow(popup_menu_);
         row->setFont(font());
         row->setText(itemText(i));
         row->setToolTip(itemData(i, Qt::ToolTipRole).toString());
