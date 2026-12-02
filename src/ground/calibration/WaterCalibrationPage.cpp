@@ -1174,6 +1174,7 @@ void WaterCalibrationPage::setTheme(bool dark,int percent)
         "QWidget#waterCalibrationPage QPushButton:pressed { background-color: @vv-primary-pressed; }"
         "QWidget#waterCalibrationPage QPushButton:disabled { background-color: @vv-border-strong; color: @vv-white; }"
         "QWidget#waterCalibrationPage QPushButton:focus { border: 1px solid @vv-focus; }"
+        "QWidget#calibrationStepPath { background-color: @vv-surface-raised; border: none; }"
         "QWidget#calibrationStepPath QToolButton { background-color: @vv-hd-bad-bg; border: 1px solid @vv-hd-bad; border-radius: 7px; padding: 2px; }"
         "QWidget#calibrationStepPath QToolButton[completed=\"true\"] { background-color: @vv-hd-ok-bg; border-color: @vv-hd-ok; }"
         "QWidget#calibrationStepPath QToolButton:hover, QWidget#calibrationStepPath QToolButton:focus { background-color: @vv-title-hover; border-color: @vv-border-strong; }"

@@ -522,7 +522,7 @@ bool MainWindow::updateHomeMotionDeviceControls(qint64 nowMs, bool animationOnly
         const qint64 elapsedMs = std::max<qint64>(0, nowMs - state_->home_motion_action_spinner_started_ms_);
         const int frame = static_cast<int>((elapsedMs / kHomeDeviceActionSpinnerIntervalMs) % kHomeDeviceActionSpinnerFrames);
         const auto icon = createRotatedLucideIcon(QStringLiteral("refresh-cw"),
-            toolbarColor(AppThemeColor::ToolbarBlue), (frame * 360) / kHomeDeviceActionSpinnerFrames);
+            toolbarColor(AppThemeColor::ToolbarGreen), (frame * 360) / kHomeDeviceActionSpinnerFrames);
         for (auto *button : buttons)
             if (button && (!animationOnly || button->isVisible())) setDeviceActionAnimationFrame(button, icon);
         if (animationOnly) return true;
@@ -979,7 +979,7 @@ void MainWindow::updateHomeDeviceStatusCapsules()
         {
             button->setProperty(kHomeDeviceIconKeyProperty, QStringLiteral("spinner"));
             setDeviceActionAnimationFrame(button, createRotatedLucideIcon(QStringLiteral("refresh-cw"),
-                                                    toolbarColor(AppThemeColor::ToolbarBlue),
+                                                    toolbarColor(AppThemeColor::ToolbarGreen),
                                                     homeDeviceActionSpinnerDegrees(device, nowMs)));
         }
         else
@@ -1107,7 +1107,7 @@ void MainWindow::updateHomeDeviceActionSpinnerIcons()
         anySpinnerActive = true;
         if (!button->isVisible()) return;
         const auto icon = createRotatedLucideIcon(QStringLiteral("refresh-cw"),
-            toolbarColor(AppThemeColor::ToolbarBlue), homeDeviceActionSpinnerDegrees(device, nowMs));
+            toolbarColor(AppThemeColor::ToolbarGreen), homeDeviceActionSpinnerDegrees(device, nowMs));
         setDeviceActionAnimationFrame(button, icon);
     };
 

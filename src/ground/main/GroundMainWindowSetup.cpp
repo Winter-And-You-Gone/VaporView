@@ -3278,15 +3278,9 @@ void MainWindow::setupDeviceConfigPage()
         state_->device_config_.temperature_baud_combo,
         VaporView::rd105BaudCapabilities(),
         QStringLiteral("38400"));
-    const QList<int> supportedRates{1, 2, 5, 10, 20, 50, 70, 100, 200, 250, 500, 1000};
-    const auto populateRate = [this, &supportedRates](QComboBox *combo, int maximum, int defaultRate) {
-        for (int rate : supportedRates)
-        {
-            if (rate <= maximum)
-            {
-                combo->addItem(QString::number(rate));
-            }
-        }
+    const auto populateRate = [this](QComboBox *combo, int maximum, int defaultRate) {
+        for (int hz : VaporView::Ground::DeviceRates::frequencyPresets(maximum, defaultRate))
+            combo->addItem(QString::number(hz));
         combo->setCurrentText(QString::number(defaultRate));
         combo->addItem(state_->is_english_ ? QStringLiteral("No Set") : QStringLiteral("不设定"));
     };
@@ -3356,7 +3350,7 @@ void MainWindow::setupDeviceConfigPage()
         QString::number(VaporView::Ai8TemperatureControllerProtocol::kDefaultBaudRate));
     state_->device_config_.ai8_temperature_rate_combo->setObjectName(
         QStringLiteral("deviceAi8TemperatureRateCombo"));
-    for (int rate : {1, 2, 5, 10, 20})
+    for (int rate : VaporView::Ground::DeviceRates::frequencyPresets(20, 5))
     {
         state_->device_config_.ai8_temperature_rate_combo->addItem(QString::number(rate), rate);
     }
@@ -3483,7 +3477,7 @@ void MainWindow::setupDeviceConfigPage()
             saveRememberedInputState();
             updateHomeDeviceStatusCapsules();
             updateTemperatureTitleButtonsState();
-            updateDeviceConfigState();
+            updateDeviceConfigRemoteActionButton(device);
         });
     };
     addDeviceEnabledCheck(state_->device_config_.epsilon_enabled_check, 0,
@@ -3565,7 +3559,9 @@ void MainWindow::setupDeviceConfigPage()
         port->setObjectName("deviceInternalPort"+name);
         baud->setObjectName("deviceInternalBaud"+name);
         rate->setObjectName("deviceInternalRate"+name);
-        rate->clear();for(int hz:{1,2,5,10,20})rate->addItem(QString::number(hz));rate->setCurrentText("1");
+        for (int hz : VaporView::Ground::DeviceRates::frequencyPresets(20, 1))
+            rate->addItem(QString::number(hz));
+        rate->setCurrentText(QStringLiteral("1"));
         rate->setValidator(new QIntValidator(1,20,rate));
         refreshLocalSerialPortComboOptions(port,availablePorts);
         VaporView::configureSerialBaudRateCombo(baud,VaporView::hostSerialLinkBaudCapabilities(),"115200");

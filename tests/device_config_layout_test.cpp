@@ -535,6 +535,18 @@ int main(int argc, char **argv)
     require(motionCard != nullptr, "motion control card can be identified");
     if (app.arguments().contains(QStringLiteral("--device-popups-only")))
     {
+        auto *relayRate = serialCard->findChild<QComboBox *>("devicePressureRateComboFpgaEditor");
+        const auto numericPresets = [](QComboBox *combo) {
+            QStringList result;
+            for (int i = 0; i < combo->count(); ++i) {
+                bool numeric;
+                combo->itemText(i).toDouble(&numeric);
+                if (numeric) result.append(combo->itemText(i));
+            }
+            return result;
+        };
+        const QStringList commonRates{"1", "2", "5", "10", "20", "50"};
+        require(relayRate && numericPresets(relayRate) == commonRates, "FPGA polling presets use the common rates");
         selectComboData(deviceConfigPage->findChild<QComboBox *>("deviceSensorTransportPathCombo"),
                         "direct_devices", "enable local serial selectors");
         require(VaporView::isDarkThemeEnabled() == app.arguments().contains("--dark-popups"), "requested popup theme is active");
@@ -555,6 +567,9 @@ int main(int argc, char **argv)
         auto *rate = serialCard->findChild<QComboBox *>("devicePressureRateCombo");
         require(history && history->itemDelegate()->property("vaporViewSerialPortHistoryDelegate").toBool() && rate,
                 "actual device port and frequency selectors exist");
+        auto *lidar = serialCard->findChild<QComboBox *>("deviceLidarRateCombo");
+        require(numericPresets(rate) == commonRates && lidar && numericPresets(lidar) == commonRates + QStringList{"100"},
+                "direct rate presets add only the device-specific refresh default");
         const QSignalBlocker block(history);
         history->clear();
         history->addItems({"COM7", "COM11", "COM42"});
@@ -1620,8 +1635,10 @@ int main(int argc, char **argv)
     require(temperatureActionButton->isEnabled(),
             "local RD105 action is enabled before the enabled toggle is cleared");
     const QString originalTemperaturePort = temperaturePortCombo->currentText();
+    const QRect cardBeforeToggle = serialCard->geometry();
     temperatureEnabledCheck->setChecked(false);
     VaporViewTest::processEventsFor(80);
+    require(serialCard->geometry() == cardBeforeToggle, "changing the enabled selection preserves card bounds");
     require(!temperatureActionButton->isEnabled() &&
                 temperaturePortCombo->currentText() == originalTemperaturePort,
             "local enabled toggle disables RD105 connection without clearing the serial selection");
