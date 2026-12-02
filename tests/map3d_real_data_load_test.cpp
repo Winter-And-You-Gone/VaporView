@@ -82,6 +82,68 @@ bool waitUntil(const std::function<bool()>& predicate, int timeoutMs)
     return predicate();
 }
 
+void checkXihuImagery(const QDir& root)
+{
+    using namespace VaporView::Map3D;
+    OsgEarthViewWidget widget;
+    widget.resize(1000, 700);
+    widget.show();
+    widget.startRendering();
+    require(widget.loadEarthFile(root.filePath("resources/maps/vaporview_with_dem.earth")), "load West Lake terrain");
+    for (auto layer : {Map3DLayer::Buildings3D, Map3DLayer::RoadNetwork, Map3DLayer::Hydrography})
+        widget.setLayerVisible(layer, false);
+    widget.setLayerVisible(Map3DLayer::SatelliteImagery, true);
+    widget.grabFramebuffer();
+    osgEarth::EarthManipulator* manip = nullptr;
+    for (auto* context : osg::GraphicsContext::getAllRegisteredGraphicsContexts())
+        for (auto* camera : context->getCameras())
+            if (auto* view = dynamic_cast<osgViewer::View*>(camera->getView()))
+                if (auto* earth = dynamic_cast<osgEarth::EarthManipulator*>(view->getCameraManipulator()))
+                    manip = earth;
+    require(manip, "find earth camera");
+    const auto local = root.filePath("resources/maps/imagery/sentinel2/sentinel2.vrt");
+    QStringList sources{local};
+    const auto national = root.filePath("resources/maps/china2021/rgb.vrt");
+    if (QFileInfo::exists(national)) sources << national;
+    const auto url = qEnvironmentVariable("VAPORVIEW_TEST_IMAGE_URL");
+    require(!url.isEmpty(), "provide a tile server for this opt-in viewport test");
+    manip->setViewpoint(osgEarth::Viewpoint("West Lake",120.143,30.252,15,70,-48,2600),0);
+    require(widget.applyAutomaticLocalImagery(sources, url, "fixture"), "install automatic imagery");
+    require(waitUntil([&] { widget.update(); return widget.activeSatelliteImagerySource().endsWith("sentinel2.vrt"); }, 15000),
+            "one local source selected across the West Lake viewport");
+    QElapsedTimer clock;
+    clock.start();
+    QImage before;
+    const bool online = waitUntil([&] {
+        const auto image = widget.grabFramebuffer();
+        if (widget.activeSatelliteImagerySource() == "online:tianditu") return true;
+        before = image;
+        return false;
+    }, 90000);
+    require(online && !before.isNull(), "complete online mosaic replaces the local view");
+    processEventsFor(1000);
+    const auto after = widget.grabFramebuffer();
+    require(before.size() == after.size() && !after.isNull(), "matching West Lake framebuffer sizes");
+    // A status change alone is insufficient: the entire viewport must have switched.
+    for (int row = 0; row < 4; ++row)
+        for (int col = 0; col < 4; ++col)
+        {
+            int difference = 0, samples = 0;
+            for (int y = row*after.height()/4; y < (row+1)*after.height()/4; y += 4)
+                for (int x = col*after.width()/4; x < (col+1)*after.width()/4; x += 4)
+                {
+                    difference += std::abs(qGray(before.pixel(x,y)) - qGray(after.pixel(x,y)));
+                    ++samples;
+                }
+            require(difference > samples*5, "both near and far ground changed imagery");
+        }
+    std::cout << "West Lake local -> complete online viewport in " << clock.elapsed() << " ms" << std::endl;
+    manip->setViewpoint(osgEarth::Viewpoint("West Lake moved",120.148,30.253,15,70,-48,2600),0);
+    require(waitUntil([&] { widget.grabFramebuffer(); return widget.activeSatelliteImagerySource().startsWith("local:"); },5000),
+            "camera move retires prior online mosaic");
+    widget.shutdown();
+    jobs::shutdown();
+}
 void checkObliqueTerrainPaging()
 {
     using namespace VaporView::Map3D;
@@ -390,6 +452,7 @@ int main(int argc, char** argv)
     const QString tilesetPath =
         sourceRoot.filePath(QStringLiteral("resources/maps/tiles3d/local/tileset.json"));
 
+    if (mode == "--xihu-imagery") { checkXihuImagery(sourceRoot); return 0; }
     if (mode == "--buildings-live")
     {
         checkLiveBuildings(tilesetPath);

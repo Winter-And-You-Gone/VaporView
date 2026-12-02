@@ -922,6 +922,75 @@ void removeAutomaticImagery(osgEarth::Map* map)
         removeLayerByName(map, source->getName().c_str());
 }
 
+// Called after the manipulator updates the camera, before culling the next frame.
+void updateAutomaticImagery(AutomaticSatelliteDetail& detail, osgEarth::MapNode* map,
+                            osg::Camera* camera, const QSize& size)
+{
+    using namespace osgEarth;
+    const auto& view = camera->getViewMatrix();
+    const auto& projection = camera->getProjectionMatrix();
+    if (detail.size != size || detail.view != view || detail.projection != projection)
+    {
+        detail.reset();
+        detail.view = view;
+        detail.projection = projection;
+        detail.size = size;
+    }
+    if (detail.progress && detail.pending.isFinished())
+    {
+        auto mosaic = detail.pending.result();
+        detail.progress = nullptr;
+        if (mosaic.valid())
+        {
+            detail.publish(map->getTerrainEngine(), mosaic);
+        }
+        else
+        {
+            detail.planned = false;
+            detail.settled.restart();
+            detail.delayMs = 15000;
+            return;
+        }
+    }
+    if (detail.planned || !detail.settled.isValid() || detail.settled.elapsed() < detail.delayMs || size.isEmpty()) return;
+    detail.planned = true;
+    // The terrain shader uses REX's global geodetic tile grid.
+    static const osg::ref_ptr<const Profile> geodetic = Profile::create(Profile::GLOBAL_GEODETIC);
+    if (!map->getMap()->getProfile()->isHorizEquivalentTo(geodetic)) return;
+    const auto inverse = osg::Matrixd::inverse(view * projection);
+    const auto& earth = map->getMapSRS()->getEllipsoid();
+    auto point = [&](double x, double y, GeoPoint& result) {
+        auto nearPoint = osg::Vec3d(x, y, -1) * inverse;
+        auto farPoint = osg::Vec3d(x, y, 1) * inverse;
+        osg::Vec3d hit;
+        if (!earth.intersectGeocentricLine(nearPoint, farPoint, hit) ||
+            (hit-nearPoint)*(farPoint-nearPoint) < 0.0) return false;
+        const auto coords = earth.geocentricToGeodetic(hit);
+        result = GeoPoint(SpatialReference::get("wgs84"), coords.x(), coords.y());
+        return result.isValid();
+    };
+    GeoExtent extent(SpatialReference::get("wgs84"));
+    // Include a guard band for elevated terrain in oblique views. A horizon or
+    // dateline view has no compact rectangle; keep the wide-area local source.
+    for (double x : {-1.1, 0.0, 1.1})
+    for (double y : {-1.1, 0.0, 1.1})
+    {
+        GeoPoint ground;
+        if (!point(x, y, ground))
+        {
+            detail.selected = detail.local.back().get();
+            detail.showLocal(true);
+            return;
+        }
+        extent.expandToInclude(ground.x(), ground.y());
+    }
+    GeoPoint center, adjacent;
+    if (!point(0,0,center) || !point(2.0/size.width(),0,adjacent) || extent.crossesAntimeridian()) return;
+    const auto a = center.transform(detail.profile->getSRS());
+    const auto b = adjacent.transform(detail.profile->getSRS());
+    detail.plan(extent, center, std::hypot(b.x()-a.x(), b.y()-a.y()));
+}
+
 unsigned tiandituSatelliteInsertIndex(osgEarth::Map* map)
 {
     if (!map)
@@ -963,6 +1032,7 @@ Map3DLayer mapLayerCategory(const osgEarth::Layer* layer)
     }
 
     const QString name = QString::fromStdString(layer->getName()).toLower();
+    if (dynamic_cast<const AutomaticSatelliteDetail*>(layer)) return Map3DLayer::SatelliteImagery;
     if (dynamic_cast<const osgEarth::ElevationLayer*>(layer))
     {
         return Map3DLayer::DigitalElevation;
@@ -1918,7 +1988,12 @@ QString OsgEarthViewWidget::activeSatelliteImagerySource() const
         return {};
     if (auto* detail = dynamic_cast<const AutomaticSatelliteDetail*>(
             map_node_->getMap()->getLayerByName(AutomaticSatelliteDetail::layerName)))
-        return detail->usesTianditu() ? QStringLiteral("online:tianditu") : Detail::kEoxSentinel2Source;
+    {
+        if (detail->surface.valid())
+            return detail->usesTianditu() ? QStringLiteral("online:tianditu") : Detail::kEoxSentinel2Source;
+        return detail->selected ? QStringLiteral("local:") + QString::fromStdString(detail->selected->getURL().full())
+                                : QString();
+    }
     const auto* online = dynamic_cast<const osgEarth::VisibleLayer*>(
         map_node_->getMap()->getLayerByName(kTiandituSatelliteLayerName));
     if (online && online->isOpen() && online->getVisible()) return QStringLiteral("online:tianditu");
@@ -2486,6 +2561,14 @@ void OsgEarthViewWidget::applyLayerVisibility(Map3DLayer layer)
             }
         }
     }
+    if (layer == Map3DLayer::SatelliteImagery && map_node_)
+    {
+        if (auto* detail = dynamic_cast<AutomaticSatelliteDetail*>(map_node_->getMap()->getLayerByName(AutomaticSatelliteDetail::layerName)))
+        {
+            if (!visible) detail->reset();
+            detail->showLocal(visible);
+        }
+    }
     requestRenderUpdate();
 }
 
@@ -2986,7 +3069,13 @@ try {
         updateCameraProjectionForCurrentView();
         {
             VV_UI_STALL_SPAN("viewer::frame");
-            viewer_->frame();
+            viewer_->advance();
+            viewer_->eventTraversal();
+            viewer_->updateTraversal();
+            if (map_node_ && layerVisible(Map3DLayer::SatelliteImagery))
+                if (auto* detail = dynamic_cast<AutomaticSatelliteDetail*>(map_node_->getMap()->getLayerByName(AutomaticSatelliteDetail::layerName)))
+                    updateAutomaticImagery(*detail, map_node_, viewer_->getCamera(), framebuffer_size_);
+            viewer_->renderingTraversals();
         }
         const auto& viewMatrix = viewer_->getCamera()->getViewMatrix();
         if (!camera_activity_clock_.isValid() || last_view_matrix_ != viewMatrix)

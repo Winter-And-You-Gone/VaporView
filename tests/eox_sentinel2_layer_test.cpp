@@ -59,22 +59,22 @@ void checkLocalFirstTiles()
     osg::ref_ptr<AutomaticSatelliteDetail> detail = new AutomaticSatelliteDetail(
         {local}, {QUrl::fromLocalFile(onlinePath).toString(), QStringLiteral("fixture")});
     require(detail->open().isOK(), "open automatic imagery");
-    auto read = [&](const TileKey& key) {
-        auto result = detail->createImageImplementation(key, nullptr);
-        require(result.valid(), "produce online overlay or transparent fallback");
-        return result;
+    const auto center = extent.getCentroid();
+    auto prepare = [&](double resolution) {
+        detail->plan(extent, center, resolution);
+        require(detail->selected == local.get(), "select one local source for the viewport");
     };
-    const auto mixed = read(root);
-    require(mixed.getImage()->s() == 256 && mixed.getImage()->getColor(32,64).a() == 0
-            && mixed.getImage()->getColor(200,64).b() > 0.9f && mixed.getImage()->getColor(200,64).a() > 0.9f,
-            "keep covered local pixels and fill only holes with online imagery");
-    const auto child = root.createChildKey(0);
-    auto childImage = read(child);
-    require(childImage.getImage()->getColor(childImage.getImage()->s()/2, childImage.getImage()->t()/2).a() == 0, "one level of magnification keeps local imagery");
-    const auto near = child.createChildKey(0);
-    require(!ImageUtils::isEmptyImage(read(near).getImage()), "two-level detail gap displays available online tile");
+    prepare(extent.height()/512);
+    require(!detail->progress, "one-level gap retains local imagery");
+    prepare(extent.height()/1024);
+    require(detail->progress.valid(), "two-level gap starts a complete online mosaic");
+    require(detail->pending.result().valid(), "complete mosaic ready");
+    require(!detail->surface.valid(), "worker never publishes partial overlays");
+    detail->reset();
     QFile::remove(onlinePath);
-    require(ImageUtils::isEmptyImage(read(near).getImage()), "online failure leaves local underlay visible");
+    prepare(extent.height()/1024);
+    require(!detail->pending.result().valid(), "missing tile discards whole replacement");
+    require(local->getVisible(), "local imagery stays visible after failure");
 }
 
 }
