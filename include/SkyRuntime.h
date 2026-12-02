@@ -42,6 +42,7 @@ struct SkyRuntimeOptions
     QString wave_host = QStringLiteral("127.0.0.1");
     int wave_port = 8888;
     SimulatorDataMode simulate_mode = SimulatorDataMode::Realistic;
+    QString recording_directory;
 };
 
 struct SkyCommandResult
@@ -66,6 +67,8 @@ class SkyRuntime : public QObject
 public:
     explicit SkyRuntime(const SkyRuntimeOptions& options, QObject *parent = nullptr);
     ~SkyRuntime() override;
+    static QString defaultRecordingDirectory();
+    QString recordingDirectory() const;
 
     bool start();
     void stop();

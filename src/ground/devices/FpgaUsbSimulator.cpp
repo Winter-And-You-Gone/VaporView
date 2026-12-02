@@ -240,6 +240,8 @@ private:
         QMap<QByteArray,qint64> parameters;
         qint64 lastFeedMs=0;
         double byteCredit=0;
+        double temperatureC=32.8;
+        qint64 thermalMs=0;
     };
     QByteArray tec103Response(UartState& uart,const QByteArray& bytes)
     {
@@ -254,10 +256,20 @@ private:
         const auto field=[](const QByteArray& name,qint64 number) {
             return name+'='+QByteArray::number(number)+'@';
         };
+        const auto now=clock_.elapsed();
+        const double dt=std::max<qint64>(0,now-uart.thermalMs)/1000.0;
+        uart.thermalMs=now;
+        const bool enabled=uart.parameters.value("TC1:ENABLE")!=0;
+        const double target=uart.parameters.value("TC1:TG")/100000.0;
+        uart.temperatureC += (enabled ? target-uart.temperatureC : cabinC_-uart.temperatureC)
+            * -std::expm1(-dt/(enabled ? 7.0 : 35.0));
+        const double measured=uart.temperatureC + 0.005*std::sin(now*0.003);
+        const double duty=enabled ? std::clamp(7*(target-measured)+2*(target-cabinC_),-100.,100.) : 0;
+        uart.parameters["TC1:PWMDUTY"]=std::llround(duty*10000);
+        uart.parameters["SINTERIORTEMP"]=std::llround(cabinC_+1.5);
         if(key=="DATADEMAND" && value=="1") {
-            const bool first=&uart==&uart_[0];
-            reply=field("TC1:TCADJTEMP",first?2450000:2650000)
-                +field("TC1:RESISTOR",first?10001000000LL:9901000000LL)
+            reply=field("TC1:TCADJTEMP",std::llround(measured*100000))
+                +field("TC1:RESISTOR",std::llround(1e10*std::exp(3930*(1/(measured+273.15)-1/298.15))))
                 +field("TC1:PWM",uart.parameters.value("TC1:PWMDUTY")/200)
                 +"TC2:TCADJTEMP=0@TC2:RESISTOR=0@TC2:PWM=0@"
                 +field("SINTERIORTEMP",uart.parameters.value("SINTERIORTEMP"));
@@ -318,7 +330,7 @@ private:
             auto& uart = uart_[(base-0x6800)/0x100];
             const bool first = base == 0x6800;
             uart.parameters = {{"TEC",103},{"FPV",4370},{"ADDRESS",1},
-                {"TC1:TG",first?2730000:2600000},{"TC1:ENABLE",0},{"TC1:MODE",0},
+                {"TC1:TG",first?2500000:2620000},{"TC1:ENABLE",0},{"TC1:MODE",0},
                 {"TC1:KP",first?200:100},{"TC1:KI",first?100:80},{"TC1:KD",0},
                 {"TC1:LIMITED",18},{"TC1:RP",10000},{"TC1:BX",393000},
                 {"TC1:PT1000RP",1000000},{"TC1:CHRATIO",100},{"TC1:SPEED",0},
@@ -332,8 +344,11 @@ private:
         }
         if(ai8Parameters_ || hcd2Scan_) {regs_[0x66fc]=ai8Parameters_?0x0f:0x0b;regs_[0x6698]=1;}
         regs_[0x6270]=2000;regs_[0x6278]=115200;
-        for(int ch=1;ch<=8;++ch) {ai8Registers_[quint16(ch-1)]=250+ch;ai8Registers_[quint16(0x600+ch-1)]=230+ch;ai8Registers_[quint16(0x480+ch-1)]=250+ch;}
-        for(int i=0;i<8;++i)ai8Measured_[i]=230+i;
+        for(int i=0;i<8;++i) {
+            const auto value=quint16(std::lround(Sounding::zoneTargetsC[i]*10));
+            ai8Measured_[i]=value;
+            ai8Registers_[i]=ai8Registers_[0x600+i]=ai8Registers_[0x480+i]=value;
+        }
         using namespace Ai8TemperatureControllerProtocol;
         const auto set = [&](Register reg, int offset, quint16 value) {
             ai8Registers_[quint16(reg) + offset] = value;
@@ -904,7 +919,7 @@ private:
         for (char v : payload) { crc16 ^= quint16(quint8(v))<<8; for (int i=0;i<8;++i) crc16 = crc16&0x8000 ? quint16((crc16<<1)^0x1021) : quint16(crc16<<1); }
         f.append(char(crc16>>8)); f.append(char(crc16)); f.append(payload); f.append('\xfd'); data(0x42,0x1200,f,ticks);
     }
-    void navigation(double seconds, quint64 ticks)
+    void navigation(double seconds, const Sounding::Observation& air, quint64 ticks)
     {
         const auto now = QDateTime::currentMSecsSinceEpoch();
         const auto position = fpgaSimulatorNavigationAt(seconds);
@@ -912,26 +927,24 @@ private:
         const double north=position.northM, east=position.eastM, down=position.downM;
         const auto& velocity=position.velocityNed;
         const auto& acceleration=position.accelerationNed;
-        const double roll=0.02, pitch=-0.01, yaw=position.headingRadians;
-        const double cr=std::cos(roll),sr=std::sin(roll),cp=std::cos(pitch),sp=std::sin(pitch),cy=std::cos(yaw),sy=std::sin(yaw);
-        const auto body=[&](const std::array<double,3>& v) -> std::array<double,3> {
-            return {cp*cy*v[0]+cp*sy*v[1]-sp*v[2],
-                (sr*sp*cy-cr*sy)*v[0]+(sr*sp*sy+cr*cy)*v[1]+sr*cp*v[2],
-                (cr*sp*cy+sr*sy)*v[0]+(cr*sp*sy-sr*cy)*v[1]+cr*cp*v[2]};
-        };
-        const auto bodyVelocity=body(velocity), bodyAcceleration=body(acceleration);
-        const auto imuAcceleration=body({acceleration[0],acceleration[1],acceleration[2]-9.81});
-        const auto magnetic=body({200,30,400});
-        const std::array<double,3> angularVelocity{-sp*position.headingRateRadiansPerSecond,
-            sr*cp*position.headingRateRadiansPerSecond,cr*cp*position.headingRateRadiansPerSecond};
+        const auto attitude=simulatorAttitudeAt(seconds,position);
+        const double roll=attitude.roll, pitch=attitude.pitch, yaw=attitude.yaw;
+        const auto bodyVelocity=attitude.body(velocity), bodyAcceleration=attitude.body(acceleration);
+        const auto imuAcceleration=attitude.body({acceleration[0],acceleration[1],acceleration[2]-9.7936});
+        auto magnetic=attitude.body({335.8,-34.7,351.5});
+        for (auto& axis : magnetic) axis += 0.8*Sounding::noise();
+        const auto angularVelocity=attitude.angularVelocity;
         const double chr=std::cos(roll/2),shr=std::sin(roll/2),chp=std::cos(pitch/2),shp=std::sin(pitch/2),chy=std::cos(yaw/2),shy=std::sin(yaw/2);
         const std::array<double,4> quaternion{chr*chp*chy+shr*shp*shy,shr*chp*chy-chr*shp*shy,
             chr*shp*chy+shr*chp*shy,chr*chp*shy-shr*shp*chy};
         const auto vector=[&](QByteArray& packet,int offset,const auto& values) {
             for(int i=0;i<int(values.size());++i)at<float>(packet,offset+i*4,float(values[i]));
         };
-        const double pressureAltitude = 8.0 - down;
-        const double pressure=101325*std::pow(1-pressureAltitude/44330.0,5.255), temperature=24+0.5*std::sin(seconds*0.1);
+        const double pressure = air.pressurePa + 12*Sounding::noise();
+        const double pressureAltitude = 44330 * (1-std::pow(pressure/101325,1/5.255));
+        const double temperature = air.cabinC + 5.5;
+        const double canopy=simulatorCanopy(position);
+        const float hacc=float(0.012+0.014*canopy), vacc=float(0.020+0.022*canopy);
         QByteArray identity(40,0);
         for(int i=0;i<4;++i)at<quint32>(identity,i*4,0x53494d31u+quint32(i));
         at<quint32>(identity,16,1);
@@ -940,8 +953,8 @@ private:
         QByteArray state(102,0); at<quint16>(state,2,0x6f); at<quint32>(state,6,quint32(now/1000));
         at<quint32>(state,10,quint32(now%1000)*1000); at<double>(state,14,latitude); at<double>(state,22,longitude);
         at<double>(state,30,height); vector(state,38,velocity); vector(state,50,bodyAcceleration);
-        at<float>(state,62,9.81f); vector(state,66,std::array<double,3>{roll,pitch,yaw}); vector(state,78,angularVelocity);
-        at<float>(state,90,0.03f); at<float>(state,94,0.03f); at<float>(state,98,0.05f); epsilon(0x50,state,ticks);
+        at<float>(state,62,9.7936f); vector(state,66,std::array<double,3>{roll,pitch,yaw}); vector(state,78,angularVelocity);
+        at<float>(state,90,hacc*0.7071f); at<float>(state,94,hacc*0.7071f); at<float>(state,98,vacc); epsilon(0x50,state,ticks);
         QByteArray imu(56,0); vector(imu,0,angularVelocity); vector(imu,12,imuAcceleration); vector(imu,24,magnetic);
         at<float>(imu,36,float(temperature)); at<float>(imu,40,float(pressure)); at<float>(imu,44,float(temperature+0.2));
         at<quint64>(imu,48,ticks/100); epsilon(0x40,imu,ticks);
@@ -954,12 +967,12 @@ private:
         QByteArray filter(4,0); at<quint16>(filter,2,0x6f); epsilon(0x53,filter,ticks);
         QByteArray gnss(74,0); at<quint32>(gnss,0,quint32(now/1000)); at<quint32>(gnss,4,quint32(now%1000)*1000);
         at<double>(gnss,8,latitude); at<double>(gnss,16,longitude); at<double>(gnss,24,height);
-        vector(gnss,32,velocity); at<float>(gnss,44,0.03f); at<float>(gnss,48,0.03f); at<float>(gnss,52,0.05f);
-        at<float>(gnss,56,float(yaw*180/pi)); at<float>(gnss,60,8.25f); at<float>(gnss,64,0.5f);
+        vector(gnss,32,velocity); at<float>(gnss,44,hacc*0.7071f); at<float>(gnss,48,hacc*0.7071f); at<float>(gnss,52,vacc);
+        at<float>(gnss,56,float(yaw*180/pi)); at<float>(gnss,60,7.8f); at<float>(gnss,64,float(0.3+std::fmod(seconds,1.0)));
         at<quint16>(gnss,72,0x1b6); epsilon(0x59,gnss,ticks);
-        QByteArray sats(9,0); at<float>(sats,0,0.7f); at<float>(sats,4,1.1f); sats[8]=char(24); epsilon(0x5a,sats,ticks);
+        QByteArray sats(9,0); at<float>(sats,0,float(0.58+0.34*canopy)); at<float>(sats,4,float(0.88+0.44*canopy)); sats[8]=char(25-std::lround(5*canopy)); epsilon(0x5a,sats,ticks);
         QByteArray llh(32,0); at<double>(llh,0,latitude); at<double>(llh,8,longitude); at<double>(llh,16,height);
-        at<float>(llh,24,0.03f); at<float>(llh,28,0.05f); epsilon(0x5c,llh,ticks);
+        at<float>(llh,24,hacc); at<float>(llh,28,vacc); epsilon(0x5c,llh,ticks);
         QByteArray nedVelocity(12,0); vector(nedVelocity,0,velocity); epsilon(0x5f,nedVelocity,ticks);
         QByteArray euler(12,0); vector(euler,0,std::array<double,3>{roll,pitch,yaw}); epsilon(0x63,euler,ticks);
         epsilon(0x64,ahrs.mid(24,16),ticks); epsilon(0x51,gnss.left(8),ticks);
@@ -969,15 +982,15 @@ private:
         at<double>(ecef,8,(n+height)*std::cos(latitude)*std::sin(longitude));
         at<double>(ecef,16,(n*(1-0.00669437999014)+height)*std::sin(latitude)); epsilon(0x5d,ecef,ticks);
     }
-    void waveform(int ch, bool raw, double concentration, quint64 ticks)
+    void waveform(int ch, bool raw, const Sounding::Observation& air, quint64 ticks)
     {
         const quint32 offset = ch*0x100;
         const auto rate = regs_.value((raw ? 0x4014 : 0x504c)+offset);
         const auto total = quint32(qBound<quint64>(32,quint64(rate)*1000/qMax(1u,regs_[0x2010+offset]),16384));
-        const double peak = (concentration + 2 * Sounding::noise()) / 2000;
+        const double peak = ch == 0 ? air.inSitu1368/Sounding::kSimulatedInSitu1368Slope : air.column816/Sounding::kSimulatedColumn816Slope;
         const bool random = mode_ == FpgaSimulatorDataMode::Random;
         const double center = 0.5 + (random ? 0.25 * Sounding::noise() : 0);
-        const double sigma = 0.09 + 0.005*ch;
+        const double sigma = (0.09 + 0.005*ch)*(0.65 + 0.35*air.pressurePa/101325);
         // An even-sized scan samples either side of the mathematical center. Keep the
         // measured peak calibrated even at the minimum 32 points per scan.
         const double nearest = std::round(center*(total-1))/(total-1);
@@ -1018,12 +1031,9 @@ private:
     {
         if (stalled_ || !(regs_[0x7004]&1) || !(regs_[0x8004]&1)) return;
         ++cycle_; const double t=elapsedMs/1000.; const quint64 ticks=quint64(elapsedMs)*100000;
-        // An idle service may wait for its first observer for hours. Start the flight
-        // when an environmental sensor or ADC is first enabled, keeping PPS and GNSS on board time.
-        if (soundingStartMs_ < 0 && ((regs_[0x6004] | regs_[0x6104] | regs_[0x6304] | regs_[0x6404] |
-                                      regs_[0x6504] | regs_[0x4004] | regs_[0x4104]) & 1))
-            soundingStartMs_ = elapsedMs;
-        const auto air = Sounding::observe(soundingStartMs_ < 0 ? 0.0 : (elapsedMs-soundingStartMs_)/1000.0, mode_);
+        const auto position = fpgaSimulatorNavigationAt(t);
+        const auto air = Sounding::observeAt(t, position.latitudeRadians*180/pi, position.longitudeRadians*180/pi, -position.downM, mode_);
+        cabinC_=air.cabinC;
         const auto streamed = [&](quint16 source) { const auto bit=source%64;
             return (regs_[bit<32?0x2c:0x30] & (1u<<(bit%32))) != 0; };
         const auto enabled = [&](quint16 source) {
@@ -1036,11 +1046,25 @@ private:
         // Synthetic BMP390 trim with exact linear compensation: P = 150000 - ADC/128 Pa,
         // T = (ADC - 7340032)/65536 deg C (Bosch coefficient encoding).
         if(enabled(0x43)) {QByteArray p;put16(p,1);put16(p,3);tlv(p,0x100,11,QByteArray::fromHex("00700040000020004000003e490000000000000000"));
-            tlv(p,0x101,3,scalar(quint32(std::lround((150000-air.pressurePa)*128))));tlv(p,0x102,3,scalar(quint32(std::lround(7340032+65536*air.temperatureC))));data(0x43,0x1100,p,ticks);}
+            tlv(p,0x101,3,scalar(quint32(std::lround((150000-air.pressurePa-22-5*Sounding::noise())*128))));tlv(p,0x102,3,scalar(quint32(std::lround(7340032+65536*(air.cabinC+1.2)))));data(0x43,0x1100,p,ticks);}
         if(enabled(0x42)) {
             if(regs_.value(FpgaRemote::NavigationSelector)==1)
-                data(0x42,0x1202,QByteArrayLiteral("$GNGGA,073551.00,2243.08050950,N,11401.10579872,E,1,28,0.6,102.6347,M,-3.3668,M,,*6F\r\n"),ticks);
-            else navigation(t,ticks);
+            {
+                const auto coordinate=[](double radians, int width) {
+                    const double deg=std::abs(radians*180/pi);
+                    return QByteArray::number(int(deg)).rightJustified(width,'0')
+                        + QByteArray::number((deg-int(deg))*60,'f',7).rightJustified(10,'0');
+                };
+                const auto utc=QDateTime::currentDateTimeUtc().toString("hhmmss.zzz").toLatin1();
+                const QByteArray sentence="GNGGA,"+utc+','+coordinate(position.latitudeRadians,2)+",N,"
+                    +coordinate(position.longitudeRadians,3)+",E,4,24,0.72,"
+                    +QByteArray::number(position.heightM-7.8,'f',3)+",M,7.8,M,"
+                    +QByteArray::number(0.3+std::fmod(t,1.0),'f',2)+",";
+                quint8 checksum=0;
+                for (char c : sentence) checksum ^= quint8(c);
+                data(0x42,0x1202,"$"+sentence+"*"+QByteArray::number(checksum,16).rightJustified(2,'0').toUpper()+"\r\n",ticks);
+            }
+            else navigation(t,air,ticks);
         }
         if(enabled(0x44)) {QByteArray p;put16(p,1);put16(p,3);tlv(p,0x10,7,scalar(quint32(std::lround(1000*air.cabinC))));
             tlv(p,0x11,3,scalar(quint32(std::lround(1000*air.cabinHumidityPct))));tlv(p,1,3,scalar(0));data(0x44,0x1100,p,ticks);}
@@ -1079,10 +1103,11 @@ private:
                 const quint16 address=channel*0x1000;
                 const qint32 target=qint32((quint32(rd105Registers_.value(address))<<16)|rd105Registers_.value(address+1))*10;
                 double &measured = rd105MeasuredC_[channel-1];
-                measured += (target / 1e6 - measured) * 0.08;
+                const bool enabled=rd105Registers_.value(address+0x100)!=0;
+                measured += ((enabled ? target/1e6 : air.cabinC)-measured)*(enabled ? 0.08 : 0.02);
                 const qint32 actual = qint32(std::llround((measured + 0.035*std::sin(t*0.4+channel))*1e6));
                 const quint32 outputEnabled=rd105Registers_.value(address+0x100)!=0;
-                const qint32 duty=outputEnabled?qint32((channel==1?35+8*std::sin(t):-42+6*std::cos(t))*20000):0;
+                const qint32 duty=outputEnabled?qint32(std::clamp(7*(target/1e6-measured)+2*(target/1e6-air.cabinC),-100.,100.)*20000):0;
                 rd105Registers_[address+2]=quint16((actual/10)>>16);rd105Registers_[address+3]=quint16(actual/10);
                 const quint64 dutyBits=quint64(qint64(duty));
                 for(int i=0;i<4;++i)rd105Registers_[address+0x103+i]=quint16(dutyBits>>(48-16*i));
@@ -1099,8 +1124,8 @@ private:
             if (!(regs_[4]&1)) continue;
             if((regs_[0x2004+offset]&1)&&(regs_[0x3004+offset]&1))regs_[0x3028+offset]+=regs_[0x202c+offset]/10;
             if(!(regs_[0x4004+offset]&1)||!(regs_[0x2004+offset]&1))continue;
-            if((regs_[0x5004+offset]&1)&&regs_[0x5020+offset]&&streamed(quint16(0x30+ch)))waveform(ch,false,air.concentrationPpmv,ticks);
-            if((regs_[0x403c+offset]&1)&&(regs_[0x50]&(1u<<ch))&&streamed(quint16(0x20+ch)))waveform(ch,true,air.concentrationPpmv,ticks);
+            if((regs_[0x5004+offset]&1)&&regs_[0x5020+offset]&&streamed(quint16(0x30+ch)))waveform(ch,false,air,ticks);
+            if((regs_[0x403c+offset]&1)&&(regs_[0x50]&(1u<<ch))&&streamed(quint16(0x20+ch)))waveform(ch,true,air,ticks);
         }
         missingCycle_ = false;
     }
@@ -1146,7 +1171,7 @@ private:
     QByteArray incoming_;
     QElapsedTimer clock_;
     qint64 lastCycleMs_ = 0;
-    qint64 soundingStartMs_ = -1;
+    double cabinC_=32.8;
     quint32 sequence_ = 0, cycle_ = 0;
     qint16 target_ = 250;
     double measured_ = 235;

@@ -719,7 +719,7 @@ int main(int argc, char **argv)
                                 &error,
                                 &operationMessage) &&
                 error == VaporView::CommandErrorCode::Ok &&
-                std::fabs(ai8Page.channel.setpointC - 25.0) < 0.000001,
+                std::fabs(ai8Page.channel.setpointC - 30.0) < 0.000001,
             "AI-8 simulated page read succeeds");
     ai8Page.channel.setpointC = 37.5;
     VaporView::Ai8TemperatureControllerProtocol::PageData confirmedAi8Page;
@@ -753,7 +753,7 @@ int main(int argc, char **argv)
                                 readBackAi8Page,
                                 &error,
                                 &operationMessage) &&
-                std::fabs(readBackAi8Page.channel.setpointC - 25.0) < 0.000001,
+                std::fabs(readBackAi8Page.channel.setpointC - 26.5) < 0.000001,
             "AI-8 simulated channel state is isolated by selection");
 
     VaporView::Ai8TemperatureControllerProtocol::PageData inputPage;
@@ -804,7 +804,7 @@ int main(int argc, char **argv)
                 &error,
                 &operationMessage) &&
                 error == VaporView::CommandErrorCode::Ok &&
-                std::fabs(confirmedAi8Page.channel.setpointC - 25.0) < 0.000001,
+                std::fabs(confirmedAi8Page.channel.setpointC - 30.0) < 0.000001,
             "AI-8 simulated factory reset restores defaults");
 
     int ai8DisconnectLogCount = 0;

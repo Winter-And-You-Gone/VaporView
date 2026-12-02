@@ -1,3 +1,4 @@
+#include "SimulatorSounding.h"
 #include "CalibrationService.h"
 #include "FpgaHarmonics.h"
 #include "shared/WaterCalibrationUnits.h"
@@ -106,14 +107,12 @@ HarmonicPeakFeature simulationFeature(int wavelength, double peak, quint64 seque
 }
 CalibrationProject simulationProject()
 {
-    auto project = CalibrationProject::create(QStringLiteral("FPGA 模拟双波长定标"), WaterCalibrationUnits::integratedColumn, WaterCalibrationUnits::defaultCellPathM);
+    auto project = CalibrationProject::create(QStringLiteral("FPGA 模拟双波长定标"), WaterCalibrationUnits::integratedColumn, 10.0);
     project.origin = QStringLiteral("software_test");
     const auto stamp = calibrationUtcNow();
     quint64 sequence = 1;
-    for (const auto& definition : {QPair<double, double>{100.0, 0.05},
-                                   QPair<double, double>{300.0, 0.15},
-                                   QPair<double, double>{500.0, 0.25}}) {
-        auto stage = ConcentrationStage::create(definition.first, 1000);
+    for (double concentration : {100.0, 150.0, 200.0}) {
+        auto stage = ConcentrationStage::create(concentration, 1000);
         stage.status = QStringLiteral("complete");
         stage.startedUtc = stamp;
         stage.completedUtc = stamp;
@@ -124,7 +123,8 @@ CalibrationProject simulationProject()
             record.taskId = project.id;
             record.stageId = stage.id;
             record.alignment = QStringLiteral("unavailable");
-            record.feature = simulationFeature(wavelength, definition.second, sequence++);
+            record.feature = simulationFeature(wavelength, concentration*project.cellPathM /
+                (wavelength == 1368 ? Sounding::kSimulatedInSitu1368Slope : Sounding::kSimulatedColumn816Slope), sequence++);
             stage.samples[wavelength].append(record);
         }
         project.stages.append(stage);
@@ -345,14 +345,22 @@ void CalibrationService::ensureSimulationFile()
 {
     submit([this]{
         if (state_.locked || externalSessionOpen_ || state_.acquiring) return;
-        if (state_.selected.valid) return;
+        const auto simulated=[](const CalibrationFile& f) {
+            return f.project.origin=="software_test" && QFileInfo(f.filename).completeBaseName().startsWith(QStringLiteral("FPGA模拟双波长定标"));
+        };
+        const auto current=[](const CalibrationFile& f) {
+            return qFuzzyCompare(f.project.calculationFit(1368).a,Sounding::kSimulatedInSitu1368Slope)
+                && qFuzzyCompare(f.project.calculationFit(816).a,Sounding::kSimulatedColumn816Slope);
+        };
+        if (state_.selected.valid && (!simulated(state_.selected) || current(state_.selected))) return;
         const auto paths=outsideStateLock([this]{return store_.files();});
         bool hasValidRealFile=false;
         for (const auto& path : paths) {
             QString readError;
             const auto file=outsideStateLock([&]{return store_.read(path,false,&readError);});
             if (!file.valid || !measurementFileError(file).isEmpty()) continue;
-            if (QFileInfo(path).completeBaseName() == QStringLiteral("FPGA模拟双波长定标")) {
+            if (simulated(file)) {
+                if (!current(file)) continue;
                 QString error;
                 if (!atomicJson(QDir(store_.directory()).filePath("selection.json"),
                                 {{"filename",file.filename},{"sha256",file.sha256}},&error)) {
@@ -364,7 +372,7 @@ void CalibrationService::ensureSimulationFile()
             }
             hasValidRealFile=true;
         }
-        if (hasValidRealFile) return;
+        if (hasValidRealFile && !state_.selected.valid) return;
         auto project=simulationProject();
         QString error;CalibrationFile file;
         if (!outsideStateLock([&]{return store_.generate(project,QStringLiteral("FPGA模拟双波长定标"),file,&error);})){message(error,true);return;}

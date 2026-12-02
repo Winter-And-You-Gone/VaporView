@@ -460,7 +460,7 @@ static void simulatedSkyWorkflow(const QString& gatewayInterpreter = {}, const Q
         require(waitUntil([&] {
             return !state.remote_config_session_.applying &&
                    state.remote_config_session_.baseline.sensor_transport_path == SensorTransportPath::DirectDevices &&
-                   state.current_ptb_.valid && std::abs(state.current_ptb_.pressure_hpa - 900.0) <= 1.5;
+                   state.current_ptb_.valid && state.current_ptb_.pressure_hpa > 989 && state.current_ptb_.pressure_hpa < 1015;
         }), "switching to direct devices starts simulated sensor data on the same telemetry link");
 
         state.sensor_transport_switch_->selectionRequested(true);
@@ -592,12 +592,12 @@ static void simulatedSkyWorkflow(const QString& gatewayInterpreter = {}, const Q
     require(waitUntil([&]{return temperatureConfirmed
         &&std::abs(state.current_temperature_controller_.channels[1].target_temperature_c+10.12345)<1e-8;},10000),
         "remote TEC103 physical channel two setpoint completes only after native device readback");
-    require(std::abs(state.current_temperature_controller_.channels[0].target_temperature_c-27.3)<1e-8,
+    require(std::abs(state.current_temperature_controller_.channels[0].target_temperature_c-25.0)<1e-8,
         "remote physical channel two write preserves the first TEC103 target");
     QObject::disconnect(temperatureObserver);
-    require(waitUntil([&] { return state.current_hc2a_.valid && state.current_hc2a_.temperature > 22.0
-        && state.current_hc2a_.temperature < 24.0 && state.current_hc2a_.humidity > 44.0
-        && state.current_hc2a_.humidity < 46.0; }), "simulator environmental values reach ground UI");
+    require(waitUntil([&] { return state.current_hc2a_.valid && state.current_hc2a_.temperature > 17.5
+        && state.current_hc2a_.temperature < 21.6 && state.current_hc2a_.humidity > 55.0
+        && state.current_hc2a_.humidity < 76.0; }), "simulator environmental values reach ground UI");
     const auto initialTemperature = state.current_hc2a_.temperature, initialHumidity = state.current_hc2a_.humidity;
     require(waitUntil([&] { return std::abs(state.current_hc2a_.temperature - initialTemperature) > 0.001
         && std::abs(state.current_hc2a_.humidity - initialHumidity) > 0.001; }), "environmental values fluctuate");

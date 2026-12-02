@@ -71,7 +71,7 @@ void rd105Relay()
     require(written.success&&!written.unverified,"Sky native write is independently read back through the device protocol");
     waitUntil([&]{return manager.latestTemperatureController().channels[1].target_temperature_c==30.0;},
         "Sky receives the confirmed channel two setpoint through normal telemetry");
-    require(std::abs(manager.latestTemperatureController().channels[0].target_temperature_c-27.3)<1e-8,
+    require(std::abs(manager.latestTemperatureController().channels[0].target_temperature_c-25.0)<1e-8,
         "Sky physical channel two write preserves physical channel one");
     const auto first=Tec103GpioProtocol::read(call,1,true);const auto second=Tec103GpioProtocol::read(call,2,true);
     require(first.success&&second.success&&first.channelValid[0]&&second.channelValid[1],

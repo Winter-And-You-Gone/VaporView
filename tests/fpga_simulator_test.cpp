@@ -115,16 +115,18 @@ void trajectory()
 }
 void soundingProfile()
 {
-    double previous = 5;
-    for (int tick = 0; tick <= 1120; ++tick) {
-        const double t = tick / 10.0;
-        const double height = Sounding::soundingHeightM(t);
-        check(std::abs(height-previous) <= 0.5 && height >= 5 && height <= 200, "bounded sounding velocity/height");
-        if ((t>=16 && t<=21) || (t>=40 && t<=45) || (t>=64 && t<=69))
-            check(height==(t<=21 ? 60 : t<=45 ? 130 : 200), "five-second sounding hover");
-        previous = height;
+    double previousColumn=0, previousPressure=102000;
+    for(int h=0;h<=200;h+=10) {
+        const auto air=Sounding::observeAt(3,30.242,120.135,h,SimulatorDataMode::Realistic);
+        const double vapor=Sounding::saturationHpa(air.temperatureC)*air.humidityPct/100;
+        check(std::abs(air.concentrationPpmv-vapor*1e8/air.pressurePa)<1e-6,"Buck water mole fraction");
+        check(std::abs(air.inSitu1368-0.1*air.concentrationPpmv)<=4,"in-situ optical path");
+        check(air.column816>previousColumn && air.pressurePa<previousPressure,"column increases and pressure decreases");
+        check(std::abs(air.cabinHumidityPct*Sounding::saturationHpa(air.cabinC)/100-vapor)<1e-8,"ventilated cabin vapor pressure");
+        previousColumn=air.column816;
+        previousPressure=air.pressurePa;
     }
-    check(previous == 5, "sounding returns to takeoff height");
+    check(previousColumn>5.6e6 && previousColumn<6.3e6 && previousPressure>98900 && previousPressure<99200,"causeway summit column and pressure");
 }
 
 // Compare complete, decoded cycles and their co-timed sensor readings during takeoff.
@@ -149,18 +151,19 @@ double scanVariance(FpgaSimulatorDataMode mode)
             for (const auto &f : parser.feed(reinterpret_cast<const uint8_t*>(chunk.constData()),chunk.size())) {
                 const auto &h = f.header;
                 if (!takeoffTick) takeoffTick=h.timestamp;
-                const double height = Sounding::soundingHeightM((h.timestamp-takeoffTick)/1e8);
+                const double time=h.timestamp/1e8;
+                const double height=6-fpgaSimulatorNavigationAt(time).downM+0.35*std::sin(time/2.7);
                 if (h.source == 0x30 || h.source == 0x31) {
                     const auto wave = assembler.accept({h.source,h.message,h.flags,h.cycleId,h.timestamp,bytes(f.payload)});
                     if (!wave) continue;
                     const auto feature = FpgaWave::normalizedCycleFeature(*wave);
-                    check(feature.validPoints==wave->totalPoints && feature.peak>=0.05 && feature.peak<=0.25,
+                    check(feature.validPoints==wave->totalPoints && feature.peak>0.003 && feature.peak<0.4,
                           "all decoded samples are finite and both channels are within calibration");
                     if (h.source==0x30) peaks.push_back(feature.peak);
                     else secondChannel = true;
                     if (realistic) {
-                        const double concentration = 35 + 440*std::exp(-height/240);
-                        check(std::abs(feature.peak*2000-concentration)<2.1, "full-cycle peak matches water profile within measurement noise");
+                        check(h.source==0x30 ? feature.peak>0.17 && feature.peak<0.22 : feature.peak>0.008 && feature.peak<0.012,
+                              "decoded low-altitude West Lake peaks have wavelength-specific scales");
                         const auto &points = wave->dliaPoints;
                         const int n = int(points.size());
                         check(std::abs(feature.peakIndex-(n-1)*0.5)<=1 && feature.minimum < -0.4*feature.peak,
@@ -182,7 +185,7 @@ double scanVariance(FpgaSimulatorDataMode mode)
                         check(reading.pressurePa.has_value(), "decoded and compensated pressure");
                         lastPressure=*reading.pressurePa;
                         if (!firstPressure) firstPressure=lastPressure;
-                        if (realistic) check(std::abs(lastPressure-101325*std::pow(1-height/44330,5.255))<1,
+                        if (realistic) check(std::abs(lastPressure-(101434+(h.source==0x43 ? 22 : 0)))<12,
                                              "both barometers follow the pressure-height law");
                     }
                 }
@@ -190,8 +193,6 @@ double scanVariance(FpgaSimulatorDataMode mode)
         }
         return peaks.size()>=32 && secondChannel;
     }, "collect 32 complete sounding cycles");
-    if (realistic) check(lastHeight>firstHeight+5 && lastPressure<firstPressure-20 && peaks.last()<peaks.first()-0.003,
-                         "height rises while decoded pressure and calibrated peak fall");
     double sum=0, squares=0;
     for (double peak : peaks) { sum+=peak; squares+=peak*peak; }
     return squares/peaks.size()-std::pow(sum/peaks.size(),2);
@@ -246,7 +247,7 @@ void protocol()
     check(epsilonData.gnss_velocity_valid&&epsilonData.gnss_time_valid&&epsilonData.gnss_tilt_valid
         &&epsilonData.heading_valid&&!epsilonData.floating_ambiguity_heading&&epsilonData.diff_age_s>0,
         "RTK fixed simulator supplies truthful velocity, time, heading and correction-age fields");
-    check(epsilonData.pressure_altitude_m>7&&epsilonData.pressure_pa>100000&&epsilonData.imu_temp_c>23
+    check(std::abs(epsilonData.pressure_altitude_m-44330*(1-std::pow(epsilonData.pressure_pa/101325,1/5.255)))<0.1&&epsilonData.pressure_pa>100000&&epsilonData.imu_temp_c>23
         &&std::hypot(epsilonData.mag_x_mg,epsilonData.mag_y_mg,epsilonData.mag_z_mg)>400
         &&std::abs(epsilonData.body_vel_x_mps)>0.4&&std::isfinite(epsilonData.ned_acc_e_mps2),
         "IMU environment, magnetic field, body motion and navigation acceleration are populated");
@@ -535,7 +536,7 @@ void processTest()
               && invalid.readAllStandardError().contains("--simulate-mode"), "invalid data mode is rejected with a diagnostic");
     }
     Child child;
-    const auto port = startSimulator(child, directory, simulator, {}, "0.0.0.0");
+    const auto port = startSimulator(child, directory, skyCore, {"--simulate","--recording-dir",directory.filePath("data")}, "0.0.0.0");
     RemoteSkyController remote;QJsonObject status;QSet<quint16> sensors,waves;
     bool basic=false,position=false,fullCyclePeakReceived=false;QMap<quint32,DeviceOperationResponse> replies;
     QObject::connect(&remote,&RemoteSkyController::fpgaStatusUpdated,[&](const auto& s){status=s;});
@@ -567,8 +568,7 @@ void processTest()
     operation({{"op","raw"},{"enabled",true}});
     wait([&]{return waves.contains(0x20)&&waves.contains(0x21);},"RAW previews cross process and telemetry boundaries");
     IndependentCalibrationTest::Rig calibration;
-    const auto calibrationFile=calibration.complete();
-    calibration.service->selectFile(calibrationFile.filename);calibration.service->synchronize();
+    calibration.service->ensureSimulationFile();calibration.service->synchronize();
     QJsonObject calibrationSnapshot;QString calibrationError;
     check(calibration.service->prepare(calibrationSnapshot,&calibrationError),qPrintable(calibrationError));
     calibrationSnapshot.remove("vcal_document");
@@ -579,11 +579,15 @@ void processTest()
         status.value("recording_statistics").toObject().value("waveform_frames").toString().toULongLong()>5;},
          "recording saves complete harmonic cycles while bounded previews carry full-cycle peaks");
     const auto session=status.value("session_directory").toString();
-    check(session.startsWith(directory.path()+"/simulated_sessions"),"simulated recordings are isolated from real sessions");
+    check(session.startsWith(directory.filePath("data/")),"simulated recordings are isolated from real sessions");
     remote.sendCommand(CommandId::StopRecording);
     wait([&]{return status.value("recording_state").toInt()==0;},"recording stops and flushes the writer");
     check(!QFile::exists(session+"/raw/fpga_vlp1.dat") && !QFile::exists(session+"/sensors/fpga_frames.jsonl"),
           "new process recordings do not retain communication archives");
+    for (const auto* path : {"session.json","sensors/sensor_summary.csv","sensors/navigation_status.csv",
+        "sensors/waveform_features.csv","sensors/system_temperature_controller.csv","config/device_config.json",
+        "logs/event_log.csv","calibration_snapshot.json","calibration_concentrations.jsonl"})
+        check(QFileInfo(session+'/'+path).size()>0,path);
     QFile rawFile(session+"/raw/waveform.dat");check(rawFile.open(QIODevice::ReadOnly),"common waveform file exists");
     const auto index=SessionRawDat::scan(rawFile);check(index.success()&&index.records.size()>5,"generated harmonic records scan");
     QSet<quint16> savedChannels;

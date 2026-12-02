@@ -1269,7 +1269,7 @@ int main(int argc, char **argv)
     VaporView::Ai8TemperatureControllerProtocol::PageData ai8Page;
     require(VaporView::TelemetryCodec::parseAi8PageData(
                 ai8Responses.value(requestId).payload, ai8Page) &&
-                std::fabs(ai8Page.channel.setpointC - 25.0) < 0.001,
+                std::fabs(ai8Page.channel.setpointC - 26.5) < 0.001,
             "AI-8 remote page read returns simulation defaults");
 
     ai8Page.channel.setpointC = 36.5;
@@ -1374,7 +1374,7 @@ int main(int argc, char **argv)
     require(ai8Responses.value(requestId).error_code == VaporView::CommandErrorCode::Ok &&
                 VaporView::TelemetryCodec::parseAi8PageData(
                     ai8Responses.value(requestId).payload, confirmedAi8Page) &&
-                std::fabs(confirmedAi8Page.channel.setpointC - 25.0) < 0.001,
+                std::fabs(confirmedAi8Page.channel.setpointC - 26.5) < 0.001,
             "AI-8 simulation factory reset restores defaults");
 
     controller.close();
