@@ -45,6 +45,7 @@ struct CalibrationView
     Environment compensationEnvironment;
     QMap<int, double> recentPeaks;
     QString message, nextSelectionName;
+    QString inspectedFilename, inspectionError;
     QJsonObject inspectedDocument;
     quint64 inspection = 0;
     bool connected = false, acquiring = false, locked = false, error = false;
@@ -101,7 +102,7 @@ public:
     void removeFile(const QString& filename, bool archive);
     void importLegacy(const QString& libraryFilename, const QString& fit816, const QString& fit1368);
     void refreshFiles();
-    void inspectFile(const QString& filename);
+    void inspectFile(const QString& filename, bool announce = true);
     // Flushes all earlier work; deterministic tests inject a monotonic clock.
     void synchronize();
     bool prepare(QJsonObject& snapshot, QString *error) override;
