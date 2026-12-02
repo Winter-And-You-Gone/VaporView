@@ -29,6 +29,8 @@ public:
 private:
     bool itemEnabled(int index) const;
     void rebuildPopupRows();
+    void buildScrollableList(int visibleRows, int rowHeight);
+    void activateItem(int index);
 
     SingleLevelPopupMenu *popup_menu_ = nullptr;
     SelectionCheckIconProvider selection_check_icon_provider_;

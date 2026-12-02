@@ -1,3 +1,4 @@
+#include "shared/theme/SingleLevelPopupComboBox.h"
 #include "ground/navigation/EpsilonConfigPanel.h"
 #include "ground/navigation/CombinationNavigationPage.h"
 #include "EpsilonRawSatellite.h"
@@ -347,7 +348,7 @@ SummaryField createSummaryField(QWidget *parent, const QString& objectName)
 
 QComboBox *createPacketRateCombo(QWidget *parent, int width)
 {
-    auto *combo = new QComboBox(parent);
+    auto *combo = new VaporView::SingleLevelPopupComboBox(parent);
     combo->setFixedHeight(VaporView::Ground::MainSupport::kMainPageInputHeight);
     combo->setFixedWidth(width);
     combo->setMaxVisibleItems(15);
@@ -357,7 +358,7 @@ QComboBox *createPacketRateCombo(QWidget *parent, int width)
 
 QComboBox *createRtcmDevicePortCombo(QWidget *parent)
 {
-    auto *combo = new QComboBox(parent);
+    auto *combo = new VaporView::SingleLevelPopupComboBox(parent);
     combo->setFixedHeight(VaporView::Ground::MainSupport::kMainPageInputHeight);
     combo->setMinimumWidth(156);
     combo->setMaximumWidth(190);
@@ -1149,7 +1150,7 @@ QWidget *EpsilonConfigPanel::createParameterField(const VaporView::EpsilonParame
     }
     else if (descriptor.kind == VaporView::EpsilonParameterKind::Enumeration)
     {
-        auto *editor = new QComboBox(row);
+        auto *editor = new VaporView::SingleLevelPopupComboBox(row);
         for (const auto& option : descriptor.options)
             editor->addItem(QString::fromStdString(option.label_zh), option.value);
         editor->setMinimumWidth(0);
@@ -1270,7 +1271,7 @@ void EpsilonConfigPanel::createAdvancedSettingsPage()
     auto *selectorLabel = new QLabel(selectorRow);
     selectorLabel->setObjectName(QStringLiteral("epsilonAdvancedGroupLabel"));
     advanced_group_label_ = selectorLabel;
-    advanced_group_combo_ = new QComboBox(selectorRow);
+    advanced_group_combo_ = new VaporView::SingleLevelPopupComboBox(selectorRow);
     advanced_group_combo_->setObjectName(QStringLiteral("epsilonAdvancedGroupCombo"));
     advanced_group_combo_->setMinimumWidth(220);
     VaporView::configureComboBoxPopup(advanced_group_combo_, VaporView::isDarkThemeEnabled());

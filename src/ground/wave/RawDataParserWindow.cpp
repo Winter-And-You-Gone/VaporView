@@ -1,3 +1,4 @@
+#include "shared/theme/SingleLevelPopupComboBox.h"
 #include "Sdfm300Protocol.h"
 #include "shared/session/FpgaSessionArchive.h"
 #include "shared/theme/AppTheme.h"
@@ -1122,7 +1123,7 @@ void RawDataParserWindow::Impl::setupUi()
     filterLayout->setContentsMargins(8, 24, 8, 8);
     filterLayout->setSpacing(6);
 
-    device_combo = new QComboBox(owner);
+    device_combo = new VaporView::SingleLevelPopupComboBox(owner);
     configureComboBoxPopup(device_combo, isDarkThemeEnabled());
     type_filter = new QLineEdit(owner);
     time_from = new QLineEdit(owner);

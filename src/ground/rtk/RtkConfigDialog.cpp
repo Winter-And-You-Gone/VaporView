@@ -568,7 +568,8 @@ QString describeNoSignalTestFailure(const NoSignalTestResult& result, bool engli
 
 QComboBox *createTimingComboBox(QWidget *parent, const QString &defaultValue)
 {
-    auto *combo = new QComboBox(parent);
+    auto *combo = new VaporView::SingleLevelPopupComboBox(parent);
+    combo->setPopupFitContents(true);
     combo->setEditable(true);
     combo->addItems({"1000", "2000", "5000", "10000", "30000", "60000"});
     combo->setCurrentText(defaultValue);
@@ -1707,7 +1708,7 @@ void RtkConfigDialog::setupUi()
     auto firstOutputRow = createOutputRow();
     output_port_label_ = createFieldLabel();
     addOutputWidget(firstOutputRow.first, firstOutputRow.second, output_port_label_);
-    output_port_combo_ = new QComboBox(this);
+    output_port_combo_ = new VaporView::SingleLevelPopupComboBox(this);
     output_port_combo_->setObjectName(QStringLiteral("rtkOutputPortCombo"));
     output_port_combo_->setEditable(true);
     configureComboBoxPopup(output_port_combo_, isDarkThemeEnabled());
@@ -1716,7 +1717,7 @@ void RtkConfigDialog::setupUi()
 
     baudrate_label_ = createFieldLabel();
     addOutputWidget(firstOutputRow.first, firstOutputRow.second, baudrate_label_);
-    baudrate_combo_ = new QComboBox(this);
+    baudrate_combo_ = new VaporView::SingleLevelPopupComboBox(this);
     baudrate_combo_->setObjectName(QStringLiteral("rtkBaudrateCombo"));
     VaporView::configureSerialBaudRateCombo(
         baudrate_combo_,
@@ -1872,7 +1873,7 @@ void RtkConfigDialog::setupUi()
     gga_port_info_label_->setObjectName(QStringLiteral("rtkGgaSourceLabel"));
     gga_port_info_label_->setAlignment(Qt::AlignLeft | Qt::AlignVCenter);
 
-    gga_port_combo_ = new QComboBox(this);
+    gga_port_combo_ = new VaporView::SingleLevelPopupComboBox(this);
     gga_port_combo_->setObjectName(QStringLiteral("rtkGgaPortCombo"));
     gga_port_combo_->setEditable(true);
     configureComboBoxPopup(gga_port_combo_, isDarkThemeEnabled());
