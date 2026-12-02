@@ -490,6 +490,8 @@ vaporview_add_test(NAME fpga_session_archive_test COMMAND fpga_session_archive_t
 set_tests_properties(fpga_session_archive_test PROPERTIES LABELS "fast;unit;fpga" TIMEOUT 60)
 
 target_link_libraries(sky_fpga_recording_test PRIVATE vaporview_ground_session_core)
+vaporview_add_test(NAME fpga_adc_recording_test COMMAND sky_fpga_recording_test --adc)
+set_tests_properties(fpga_adc_recording_test PROPERTIES LABELS "fast;fpga;session;calibration" TIMEOUT 60)
 
 add_executable(fpga_control_page_test ${CMAKE_CURRENT_SOURCE_DIR}/fpga_control_page_test.cpp)
 target_link_libraries(fpga_control_page_test PRIVATE vaporview_ground_widgets vaporview_app_config)
@@ -1012,6 +1014,9 @@ vaporview_add_test(NAME home_maximum_value_widths_test
 vaporview_add_test(NAME home_three_column_layout_test
     COMMAND main_window_layout_test --home-three-column-only
 )
+vaporview_add_test(NAME home_epsilon_maximize_test
+    COMMAND main_window_layout_test --home-epsilon-maximize-only
+)
 vaporview_add_test(NAME home_motion_width_layout_test
     COMMAND main_window_layout_test --home-motion-width-only
 )
@@ -1051,6 +1056,8 @@ target_link_libraries(device_config_layout_test PRIVATE vaporview_main_window Qt
 add_dependencies(device_config_layout_test VaporViewRuntimeResources)
 vaporview_add_test(NAME device_config_layout_test COMMAND device_config_layout_test)
 vaporview_add_test(NAME device_config_motion_layout_test COMMAND device_config_layout_test --motion-width-only)
+vaporview_add_test(NAME device_config_popup_test COMMAND device_config_layout_test --device-popups-only)
+vaporview_add_test(NAME device_config_dark_popup_test COMMAND device_config_layout_test --device-popups-only --dark-popups)
 
 add_executable(epsilon_config_panel_test
     ${CMAKE_CURRENT_SOURCE_DIR}/epsilon_config_panel_test.cpp
@@ -1758,13 +1765,13 @@ set_tests_properties(calibration_stream_stress_test PROPERTIES LABELS "integrati
 vaporview_add_test(NAME calibration_process_recovery_test COMMAND calibration_quality_test --faults)
 set_tests_properties(calibration_process_recovery_test PROPERTIES LABELS "integration;calibration;persistence" TIMEOUT 120)
 vaporview_add_test(NAME calibration_capacity_roundtrip_test COMMAND calibration_quality_test --capacity 20 1)
-vaporview_add_test(NAME calibration_capacity_limit_test COMMAND calibration_quality_test --capacity 20 10)
-vaporview_add_test(NAME calibration_capacity_guard_test COMMAND calibration_quality_test --capacity 18 10)
+vaporview_add_test(NAME calibration_large_file_roundtrip_test COMMAND calibration_quality_test --capacity 22 10)
+vaporview_add_test(NAME calibration_large_draft_roundtrip_test COMMAND calibration_quality_test --capacity 18 10)
 if(WIN32)
     vaporview_add_test(NAME calibration_memory_matrix_test COMMAND calibration_quality_test --memory-matrix)
     set_tests_properties(calibration_memory_matrix_test PROPERTIES LABELS "integration;calibration;capacity;slow" TIMEOUT 600 RUN_SERIAL TRUE)
 endif()
-set_tests_properties(calibration_capacity_roundtrip_test calibration_capacity_limit_test calibration_capacity_guard_test
+set_tests_properties(calibration_capacity_roundtrip_test calibration_large_file_roundtrip_test calibration_large_draft_roundtrip_test
     PROPERTIES LABELS "integration;calibration;capacity;slow" TIMEOUT 300 RUN_SERIAL TRUE)
 target_link_libraries(independent_calibration_test PRIVATE vaporview_water_calibration_core vaporview_fpga_device_core)
 vaporview_add_test(NAME independent_calibration_test COMMAND independent_calibration_test)

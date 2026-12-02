@@ -16,11 +16,11 @@ struct PeakRecord
     QJsonObject rawWave;
     std::shared_ptr<const FpgaWave::CompletedStream> incomingWave; // Only while in the acquisition mailbox.
     // Live preview from SkyCore. These transient fields are not calibration-stage inputs.
+    bool remotePreview = false;
     QString waterFileSha, waterStatus;
     double waterIntegral = std::numeric_limits<double>::quiet_NaN();
     QString taskId, stageId; // Original acquisition provenance, retained in revisions.
     Environment environment;
-    QJsonObject deviceIdentity;
     // Compact immutable sensor provenance; a large review project need not keep
     // a separate Qt JSON object tree for every source of every sample.
     QByteArray sensorReadingsJson = "{}";
@@ -45,14 +45,15 @@ struct StageStatistics
 };
 struct ConcentrationStage
 {
-    QJsonArray evidenceRuns;
+    QJsonArray evidenceRuns, adcFiles, acquisitionSettings;
+    QString sourceDraft;
     QString id, note, status = QStringLiteral("pending"), startedUtc, completedUtc;
     double concentration = 0;
     quint64 configuredMs = 600000, effectiveMs = 0, wallMs = 0;
     QMap<int, QVector<PeakRecord>> samples;
     QVector<ExclusionOperation> operations;
     bool isExcluded(const QString& recordId) const;
-    StageStatistics statistics(int wavelength) const;
+    StageStatistics statistics(int wavelength, quint64 fromHostTimeUs = 0) const;
     QJsonObject toJson() const;
     static ConcentrationStage create(double concentration, quint64 durationMs = 600000);
 };
@@ -69,7 +70,6 @@ struct CalibrationProject
 {
     QString id, name, unit = QStringLiteral("ppmv"), createdUtc, softwareVersion;
     QString origin = QStringLiteral("live_acquisition"), parentFileId;
-    QJsonObject deviceIdentity;
     QJsonObject hardwareMapping{{"816", 0x31}, {"1368", 0x30}};
     double cellPathM = 0.0;
     int replayFirst = 0, replayEnd = 0; // Half-open point range. End zero means full cycle.
@@ -82,6 +82,8 @@ struct CalibrationProject
     QMap<int, StageFit> fits;
     QVector<Fit> legacyFits;
     static CalibrationProject create(const QString& name, const QString& unit, double cellPathM = 0);
+    QString manualFormula;
+    static CalibrationProject fromManualFormula(const QString& name, int wavelength, const QString& formula, QString *error);
     QString stageUnit() const;
     QString outputUnit(int wavelength) const;
     double referenceConcentration(int wavelength, const ConcentrationStage& stage) const;
@@ -90,7 +92,8 @@ struct CalibrationProject
                  bool excluded, const QString& reason, QString *error);
     bool allStagesCollected() const;
     void invalidateFits();
-    QMap<int, QString> fit();
+    QMap<int, QString> fit(const QSet<QString>& stagesToFit = {},
+                           const std::function<void(int, int)>& progress = {});
     Fit calculationFit(int wavelength) const;
     QJsonObject toJson() const;
     static CalibrationProject fromJson(QJsonObject, QString *error, const CalibrationReadObserver& observer = {});

@@ -1534,49 +1534,39 @@ void TemperatureControllerPanel::alignChannelTopControlFields(int channelIndex)
         channel.sensor_model_field && channel.sensor_model_field->isVisible() &&
         controller_mode_field_ && controller_mode_field_->parentWidget() == page;
 
-    int rowSpacing = 12;
-    int pageSpacing = 12;
-    int middleGap = 0;
-    if (commonPageActive && !dual_tec103_)
-    {
-        const int availableWidth = std::max(0, selectorRow->width() -
-                                                channel_top_bar_->width() -
-                                                enableFieldWidth -
-                                                autoPidFieldWidth -
-                                                controllerModeFieldWidth);
-        const int baseGap = availableWidth / 3;
-        const int extraGapPixels = availableWidth % 3;
-        rowSpacing = baseGap + (extraGapPixels > 0 ? 1 : 0);
-        middleGap = baseGap + (extraGapPixels > 1 ? 1 : 0);
-        pageSpacing = baseGap;
-        channel.common_top_controls->setFixedWidth(enableFieldWidth + autoPidFieldWidth + middleGap);
-    }
-    else if (sensorPageActive && !dual_tec103_)
-    {
-        const int sensorModelFieldWidth = currentFieldWidth(channel.sensor_model_field);
-        const int availableWidth = std::max(0, selectorRow->width() -
-                                                channel_top_bar_->width() -
-                                                sensorModelFieldWidth -
-                                                controllerModeFieldWidth);
-        rowSpacing = availableWidth / 2;
-        pageSpacing = rowSpacing + (availableWidth % 2);
-    }
+    if (!selectorRowLayout || !pageLayout) return;
+    constexpr int gap = 8;
+    const int navigationWidth = channel_top_bar_->sizeHint().width() +
+        (device_selector_->isVisible() ? device_selector_->sizeHint().width() + gap : 0);
+    const int firstFieldsWidth = commonPageActive ? enableFieldWidth + autoPidFieldWidth + gap
+        : sensorPageActive ? currentFieldWidth(channel.sensor_model_field) : 0;
+    const int controlsWidth = firstFieldsWidth + (firstFieldsWidth ? gap : 0) + controllerModeFieldWidth;
+    const int rowWidth = selectorRow->contentsRect().width();
+    const bool wrapNavigation = navigationWidth + gap + controlsWidth > rowWidth;
+    const bool wrapMode = firstFieldsWidth && controlsWidth > rowWidth;
+    selectorRowLayout->setDirection(wrapNavigation ? QBoxLayout::TopToBottom : QBoxLayout::LeftToRight);
+    pageLayout->setDirection(wrapMode ? QBoxLayout::TopToBottom : QBoxLayout::LeftToRight);
+    const int pageHeight = kTemperatureControllerTopControlsHeight * (wrapMode ? 2 : 1) + (wrapMode ? gap : 0);
+    page->setFixedHeight(pageHeight);
+    channel_top_controls_stack_->setFixedHeight(pageHeight);
 
-    if (commonPageActive && dual_tec103_)
-    {
-        channel.common_top_controls->setFixedWidth(enableFieldWidth + autoPidFieldWidth);
+    int rowSpacing = gap;
+    int pageSpacing = gap;
+    int middleGap = commonPageActive ? gap : 0;
+    if (!wrapMode && firstFieldsWidth) {
+        const int freeWidth = rowWidth - (wrapNavigation ? 0 : navigationWidth) - controllerModeFieldWidth -
+                              firstFieldsWidth + middleGap;
+        const int spaces = (wrapNavigation ? 0 : 1) + (commonPageActive ? 2 : 1);
+        pageSpacing = freeWidth / spaces;
+        middleGap = commonPageActive ? (freeWidth + 1) / spaces : 0;
+        if (!wrapNavigation) rowSpacing = freeWidth - pageSpacing - middleGap;
     }
+    if (commonPageActive) channel.common_top_controls->setFixedWidth(enableFieldWidth + autoPidFieldWidth + middleGap);
     channel.common_top_leading_spacer->setFixedWidth(0);
     channel.common_top_middle_spacer->setFixedWidth(middleGap);
     channel.common_top_mode_spacer->setFixedWidth(0);
-    if (selectorRowLayout)
-    {
-        selectorRowLayout->setSpacing(rowSpacing);
-    }
-    if (pageLayout)
-    {
-        pageLayout->setSpacing(pageSpacing);
-    }
+    selectorRowLayout->setSpacing(rowSpacing);
+    pageLayout->setSpacing(pageSpacing);
     if (QLayout *layout = channel.common_top_controls->layout())
     {
         layout->invalidate();
@@ -1815,7 +1805,7 @@ void TemperatureControllerPanel::setupUi()
     configCard->setFrameShape(QFrame::NoFrame);
     configCard->setAttribute(Qt::WA_StyledBackground, true);
     configCard->setMinimumWidth(0);
-    configCard->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
+    configCard->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Expanding);
     auto *configCardLayout = new QVBoxLayout(configCard);
     configCardLayout->setContentsMargins(12, 12, 12, kTemperatureControllerCompactColumnGap);
     configCardLayout->setSpacing(kTemperatureControllerCompactColumnGap);
@@ -1886,12 +1876,16 @@ void TemperatureControllerPanel::setupUi()
     device_selector_->setObjectName(QStringLiteral("tec103DeviceSwitch"));
     device_selector_->hide();
     device_selector_->setStyleSheet(QStringLiteral("QPushButton#tec103DeviceSwitch { min-height: 36px; max-height: 36px; padding: 0; border: none; }"));
-    channelSelectorRowLayout->addWidget(device_selector_, 0, Qt::AlignVCenter);
+    auto *navigation = new QHBoxLayout;
+    navigation->setSpacing(8);
+    navigation->setAlignment(Qt::AlignLeft | Qt::AlignVCenter);
+    navigation->addWidget(device_selector_);
     connect(device_selector_, &SegmentedSwitchButton::selectionRequested, this, [this] {
         selectChannel(selected_config_page_index_);
         emit tec103SelectionChanged();
     });
-    channelSelectorRowLayout->addWidget(channel_top_bar_, 0, Qt::AlignLeft | Qt::AlignVCenter);
+    navigation->addWidget(channel_top_bar_);
+    channelSelectorRowLayout->addLayout(navigation);
 
     channel_top_controls_stack_ = new QStackedWidget(channelSelectorRow);
     channel_top_controls_stack_->setObjectName(QStringLiteral("temperatureChannelTopControlsStack"));
@@ -1914,7 +1908,7 @@ void TemperatureControllerPanel::setupUi()
 
     auto *contentRow = new QWidget(configCard);
     contentRow->setObjectName(QStringLiteral("temperatureControllerContentRow"));
-    contentRow->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+    contentRow->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
     contentRow->setMinimumHeight(kTemperatureControllerConfigPlotHeight);
     auto *contentRowLayout = new QHBoxLayout(contentRow);
     contentRowLayout->setContentsMargins(0, 0, 0, 0);
@@ -1955,8 +1949,8 @@ void TemperatureControllerPanel::setupUi()
 
     temperature_plot_container_ = new QWidget(contentRow);
     temperature_plot_container_->setObjectName(QStringLiteral("temperatureConfigPlotContainer"));
-    temperature_plot_container_->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
-    temperature_plot_container_->setFixedHeight(kTemperatureControllerConfigPlotHeight);
+    temperature_plot_container_->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
+    temperature_plot_container_->setMinimumHeight(kTemperatureControllerConfigPlotHeight);
     auto *temperaturePlotLayout = new QGridLayout(temperature_plot_container_);
     temperaturePlotLayout->setContentsMargins(0, 0, 0, 0);
     temperaturePlotLayout->setSpacing(0);
@@ -1981,9 +1975,9 @@ void TemperatureControllerPanel::setupUi()
     remote_plot_label_ = new QLabel(temperature_plot_container_);
     temperaturePlotLayout->addWidget(in_situ_plot_label_, 0, 0, Qt::AlignCenter);
     temperaturePlotLayout->addWidget(remote_plot_label_, 0, 1, Qt::AlignCenter);
-    contentRowLayout->addWidget(temperature_plot_container_, 1, Qt::AlignTop);
+    contentRowLayout->addWidget(temperature_plot_container_, 1);
 
-    configCardLayout->addWidget(contentRow, 0);
+    configCardLayout->addWidget(contentRow, 1);
     sub_page_bar_stack_ = new QStackedWidget(leftConfigColumn);
     sub_page_bar_stack_->setObjectName(QStringLiteral("temperatureSubPageBarStack"));
     sub_page_bar_stack_->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
@@ -1994,7 +1988,7 @@ void TemperatureControllerPanel::setupUi()
 
     updateChannelStackMinimumHeight();
     selectChannel(0);
-    layout->addWidget(configCard, 0);
+    layout->addWidget(configCard, 1);
 
     status_label_ = new QLabel(this);
     status_label_->setObjectName(QStringLiteral("fieldLabel"));
@@ -2800,7 +2794,7 @@ QWidget *TemperatureControllerPanel::createCommonSettingsPage()
         editor->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
         auto *cell = new QWidget(page);
         cell->setObjectName(QStringLiteral("temperatureCommonFieldRow"));
-        cell->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
+        cell->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Preferred);
         cell->setFixedWidth(kTemperatureControllerSettingsInputWidth);
         auto *cellLayout = new QVBoxLayout(cell);
         cellLayout->setContentsMargins(0, 0, 0, 0);

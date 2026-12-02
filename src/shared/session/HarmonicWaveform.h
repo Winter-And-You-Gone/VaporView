@@ -33,6 +33,16 @@ struct HarmonicLayout
     quint16 inputFormat = 0;
 };
 
+// FPGA ADC records retain the little-endian input words and their absolute positions.
+inline constexpr quint32 kAdcHeaderSize = 48;
+struct AdcLayout {
+    quint16 channel = 0, format = 0, bits = 0;
+    quint32 cycle = 0, rate = 0, points = 0, stored = 0, quality = 0, spans = 0;
+    quint64 tick = 0, segment = 0;
+};
+QByteArray encodeAdc(const FpgaWave::CompletedStream&, quint64 segment);
+bool parseAdcHeader(QByteArrayView, quint32 payloadSize, AdcLayout&);
+bool decodeAdc(QByteArrayView, QVector<double>& samples);
 QJsonObject harmonicProcessingMetadata();
 QByteArray encodeHarmonics(const FpgaWave::CompletedStream& stream, quint64 segment);
 bool parseHarmonicLayout(QByteArrayView prefix, quint32 payloadSize, HarmonicLayout& layout);

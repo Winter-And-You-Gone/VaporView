@@ -50,7 +50,9 @@ bool decodeResult(const QJsonObject& json, const QMap<QString, Fit>& fits,
     const auto it = fits.constFind(id);
     // Reuse the actual calculation and quality policy, rather than maintaining
     // a second predictor. Restore the recorded time, never replace it with now.
-    result = calculate(sample, wavelength, it == fits.cend() ? nullptr : &it.value());
+    const auto policy = json["algorithm"] == "water_initial_linear_v1" ? PredictionPolicy::LegacyCalibratedRange
+                                                                       : PredictionPolicy::Extrapolate;
+    result = calculate(sample, wavelength, it == fits.cend() ? nullptr : &it.value(), policy);
     result.calculatedUtc = json["calculated_utc"].toString();
     const auto expected = result.toJson();
     for (auto field = expected.begin(); field != expected.end(); ++field) {

@@ -740,6 +740,8 @@ void SkyDeviceManager::ensureFpgaBackend()
     });
     connect(fpga_backend_.get(), &SkyFpgaBackend::waveformUpdated, this, &SkyDeviceManager::fpgaWaveformUpdated);
     connect(fpga_backend_.get(), &SkyFpgaBackend::harmonicCycleReady, this, &SkyDeviceManager::fpgaHarmonicCycleReady, Qt::DirectConnection);
+    connect(this, &SkyDeviceManager::recordingRawRequested, fpga_backend_.get(), &SkyFpgaBackend::recordingRawRequested);
+    connect(fpga_backend_.get(), &SkyFpgaBackend::adcCycleReady, this, &SkyDeviceManager::fpgaAdcCycleReady, Qt::DirectConnection);
     connect(fpga_backend_.get(), &SkyFpgaBackend::rawFrame, this, &SkyDeviceManager::fpgaRawFrameReceived, Qt::DirectConnection);
     connect(fpga_backend_.get(), &SkyFpgaBackend::rawCommand, this, &SkyDeviceManager::fpgaRawCommandReceived, Qt::DirectConnection);
     connect(fpga_backend_.get(), &SkyFpgaBackend::rawUsbBytes, this, &SkyDeviceManager::fpgaRawUsbBytesReceived, Qt::DirectConnection);

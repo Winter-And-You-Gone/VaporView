@@ -1,9 +1,13 @@
 #include "shared/theme/AppTheme.h"
+#include <QGraphicsDropShadowEffect>
 
 #include <QAbstractItemView>
 #include <QAbstractButton>
 #include <QApplication>
 #include <QComboBox>
+#include <QStyledItemDelegate>
+#include <QScreen>
+#include "shared/theme/ComboBoxStyle.h"
 #include <QEvent>
 #include <QFrame>
 #include <QHash>
@@ -62,6 +66,18 @@ protected:
     {
         if (updating_)
             return false;
+        // Some dialogs create their selectors on demand, after the window theme pass.
+        if (event->type() == QEvent::Show)
+        {
+            auto *combo = qobject_cast<QComboBox *>(object);
+            if (combo && !combo->property("usesSingleLevelPopupMenu").toBool())
+            {
+                const bool dark = isDarkThemeEnabled();
+                if (!combo->property("vaporViewComboPopupStyled").toBool() ||
+                    combo->view()->property("vaporViewComboPopupDarkTheme").toBool() != dark)
+                    configureComboBoxPopup(combo, dark);
+            }
+        }
         if (event->type() != QEvent::Polish && event->type() != QEvent::StyleChange &&
             event->type() != QEvent::ParentChange)
             return false;
@@ -251,7 +267,7 @@ private:
     }
 };
 
-constexpr int kComboPopupCornerRadius = 10;
+constexpr int kComboPopupCornerRadius = 8;
 constexpr int kComboPopupAnchorGap = 0;
 constexpr int kComboPopupBorderWidth = 1;
 constexpr const char *kComboPopupContainerMaskFilterProperty = "vaporViewComboPopupContainerMaskFilterInstalled";
@@ -291,6 +307,67 @@ struct ThemeReplacement
     AppThemeColor color;
 };
 
+// Shared by inherited stylesheets and explicitly configured native popup views.
+QString comboPopupRules(const QString& viewSelector)
+{
+    return QStringLiteral(
+        "%1 { background-color: @vv-combo-panel; color: @vv-combo-text; border: none; "
+        "padding: 4px; outline: none; selection-background-color: @vv-combo-highlight; selection-color: @vv-combo-text; }"
+        "%1::item { min-height: 26px; padding: 0px 8px; margin: 1px 0px; border: none; border-radius: 6px; }"
+        "%1::item:hover, %1::item:selected { background-color: @vv-combo-highlight; color: @vv-combo-text; }"
+        "%1::item:disabled, %1::item:selected:disabled { background-color: transparent; color: @vv-menu-disabled; }")
+        .arg(viewSelector);
+}
+
+// Keep the QComboBox model, editing and native list navigation. Reserve the trailing
+// check slot in the delegate so it also works with long lists and duplicate labels.
+class ComboOptionDelegate final : public QStyledItemDelegate
+{
+public:
+    explicit ComboOptionDelegate(QComboBox *combo) : QStyledItemDelegate(combo), combo_(combo) {}
+
+    QSize sizeHint(const QStyleOptionViewItem& option, const QModelIndex& index) const override
+    {
+        QSize size = QStyledItemDelegate::sizeHint(option, index);
+        size.setHeight(std::max(33, option.fontMetrics.height() + 10));
+        size.rwidth() += 22;
+        return size;
+    }
+
+    void paint(QPainter *painter, const QStyleOptionViewItem& option, const QModelIndex& index) const override
+    {
+        if (index.data(Qt::AccessibleDescriptionRole).toString() == QStringLiteral("separator"))
+        {
+            painter->save();
+            painter->setPen(ComboBoxStyle::border(isDarkThemeEnabled()));
+            painter->drawLine(option.rect.left() + 8, option.rect.center().y(), option.rect.right() - 8, option.rect.center().y());
+            painter->restore();
+            return;
+        }
+        const bool dark = isDarkThemeEnabled();
+        const bool current = index.row() == combo_->currentIndex() &&
+            (!combo_->isEditable() || index.data().toString() == combo_->currentText());
+        QStyleOptionViewItem content(option);
+        initStyleOption(&content, index);
+        painter->save();
+        if ((option.state & QStyle::State_Enabled) && (current || option.state.testAnyFlags(QStyle::State_MouseOver | QStyle::State_Selected)))
+        {
+            painter->setRenderHint(QPainter::Antialiasing);
+            painter->setPen(Qt::NoPen);
+            painter->setBrush(ComboBoxStyle::highlight(dark));
+            painter->drawRoundedRect(option.rect.adjusted(0, 1, 0, -1), 6, 6);
+        }
+        content.rect.adjust(0, 0, -22, 0);
+        content.state &= ~(QStyle::State_Selected | QStyle::State_MouseOver | QStyle::State_HasFocus);
+        QStyledItemDelegate::paint(painter, content, index);
+        if (current)
+            ComboBoxStyle::drawCheck(*painter, option.rect.adjusted(option.rect.width() - 26, 0, -6, 0), dark);
+        painter->restore();
+    }
+private:
+    QComboBox *combo_;
+};
+
 void applyRoundedWidgetMask(QWidget *widget, const char *appliedProperty)
 {
     if (!widget || widget->size().isEmpty())
@@ -323,8 +400,8 @@ void updateComboPopupBorderLayer(QWidget *container, QAbstractItemView *view)
     }
 
     const bool dark = view->property("vaporViewComboPopupDarkTheme").toBool();
-    const QColor popupBase = appThemeColor(AppThemeColor::MenuPanel, dark);
-    const QColor popupBorder = appThemeColor(AppThemeColor::Border, dark);
+    const QColor popupBase = ComboBoxStyle::panel(dark);
+    const QColor popupBorder = ComboBoxStyle::border(dark);
 
     auto *borderLayer = container->findChild<QWidget *>(QString::fromLatin1(kComboPopupBorderLayerName),
                                                        Qt::FindDirectChildrenOnly);
@@ -369,7 +446,7 @@ void applyComboPopupContainerStyle(QWidget *container, QAbstractItemView *view)
     }
 
     const bool dark = view->property("vaporViewComboPopupDarkTheme").toBool();
-    const QColor popupBase = appThemeColor(AppThemeColor::MenuPanel, dark);
+    const QColor popupBase = ComboBoxStyle::panel(dark);
 
     container->setObjectName(QString::fromLatin1(kComboPopupContainerName));
     container->setProperty("vaporViewComboPopupBorderWidth", kComboPopupBorderWidth);
@@ -392,6 +469,8 @@ void applyComboPopupContainerStyle(QWidget *container, QAbstractItemView *view)
     {
         container->setStyleSheet(containerStyle);
     }
+    if (qobject_cast<QGraphicsDropShadowEffect *>(container->graphicsEffect()))
+        container->setGraphicsEffect(nullptr);
     updateComboPopupBorderLayer(container, view);
 }
 
@@ -410,10 +489,13 @@ void alignComboPopupContainerToAnchor(QWidget *container, QAbstractItemView *vie
         return;
     }
 
-    const bool opensBelow = popupRect.center().y() >= anchorRect.center().y();
-    const int desiredTop = anchorRect.bottom() + 1 + kComboPopupAnchorGap;
-    const int desiredBottom = anchorRect.top() - 1 - kComboPopupAnchorGap;
-    const int targetY = opensBelow ? desiredTop : desiredBottom - popupRect.height() + 1;
+    auto *combo = qobject_cast<QComboBox *>(anchor);
+    const int index = std::max(0, combo->currentIndex());
+    const QRect row = view->visualRect(combo->model()->index(index, combo->modelColumn(), combo->rootModelIndex()));
+    const int localCenter = view->viewport()->mapTo(container, row.center()).y();
+    const QRect available = anchor->screen()->availableGeometry();
+    const int targetY = std::clamp(anchorRect.center().y() - localCenter, available.top(),
+                                   std::max(available.top(), available.bottom() - popupRect.height() + 1));
 
     if (targetY == popupRect.y())
     {
@@ -436,7 +518,11 @@ void updateComboPopupContainer(QWidget *container)
     {
         applyComboPopupContainerStyle(container, view);
         applyRoundedWidgetMask(container, "vaporViewComboPopupContainerRoundedMaskApplied");
-        alignComboPopupContainerToAnchor(container, view);
+        if (container->isVisible() && container->property("comboAlignPending").toBool())
+        {
+            container->setProperty("comboAlignPending", false);
+            alignComboPopupContainerToAnchor(container, view);
+        }
     }
 }
 
@@ -466,6 +552,15 @@ protected:
     bool eventFilter(QObject *watched, QEvent *event) override
     {
         const QEvent::Type type = event->type();
+        auto *popup = qobject_cast<QWidget *>(watched);
+        if (popup && type == QEvent::Show)
+        {
+            popup->setProperty("comboAlignPending", true);
+        }
+        if (popup && type == QEvent::Hide)
+        {
+            popup->setProperty("comboAlignPending", false);
+        }
         if (type == QEvent::Show || type == QEvent::Resize || type == QEvent::Polish)
         {
             if (auto *container = qobject_cast<QWidget *>(watched))
@@ -511,7 +606,7 @@ void applyComboPopupOpaqueBackground(QAbstractItemView *view)
     }
 
     const bool dark = view->property("vaporViewComboPopupDarkTheme").toBool();
-    const QColor popupBase = appThemeColor(AppThemeColor::MenuPanel, dark);
+    const QColor popupBase = ComboBoxStyle::panel(dark);
 
     auto applyOpaqueFill = [popupBase](QWidget *widget) {
         if (!widget)
@@ -1093,6 +1188,9 @@ void configureComboBoxPopup(QComboBox *combo, bool dark)
     {
         return;
     }
+    // Preserve specialized item delegates such as serial-port history badges.
+    if (qstrcmp(view->itemDelegate()->metaObject()->className(), "QComboBoxDelegate") == 0)
+        combo->setItemDelegate(new ComboOptionDelegate(combo));
     view->setObjectName(QStringLiteral("vaporViewComboPopupView"));
     view->setProperty("vaporViewComboPopupStyled", true);
     view->setProperty("vaporViewComboPopupDarkTheme", dark);
@@ -1109,44 +1207,18 @@ void configureComboBoxPopup(QComboBox *combo, bool dark)
     view->setAutoFillBackground(true);
     view->setAttribute(Qt::WA_StyledBackground, true);
 
-    const QColor popupBase = appThemeColor(AppThemeColor::MenuPanel, dark);
-    const QColor popupText = appThemeColor(AppThemeColor::MenuText, dark);
-    const QColor popupHighlight = appThemeColor(AppThemeColor::MenuHover, dark);
-    const QColor popupHighlightText = appThemeColor(AppThemeColor::MenuText, dark);
+    const QColor popupBase = ComboBoxStyle::panel(dark);
+    const QColor popupText = ComboBoxStyle::text(dark);
+    const QColor popupHighlight = ComboBoxStyle::highlight(dark);
     const QColor disabledText = appThemeColor(AppThemeColor::MenuDisabledText, dark);
     QPalette popupPalette = view->palette();
     popupPalette.setColor(QPalette::Base, popupBase);
     popupPalette.setColor(QPalette::Text, popupText);
-    popupPalette.setColor(QPalette::Highlight, popupBase);
+    popupPalette.setColor(QPalette::Highlight, popupHighlight);
     popupPalette.setColor(QPalette::HighlightedText, popupText);
     popupPalette.setColor(QPalette::Disabled, QPalette::Text, disabledText);
     view->setPalette(popupPalette);
-    view->setStyleSheet(QStringLiteral(
-        "QAbstractItemView#vaporViewComboPopupView { "
-        "background-color: %1; border: none; "
-        "color: %2; outline: 0px; padding: 12px 0px; "
-        "selection-background-color: transparent; selection-color: %2; }"
-        "QAbstractItemView#vaporViewComboPopupView::item { "
-        "background-color: transparent; border: 0px; border-radius: 0px; "
-        "min-height: 30px; padding: 7px 14px; }"
-        "QAbstractItemView#vaporViewComboPopupView::item:selected, "
-        "QAbstractItemView#vaporViewComboPopupView::item:selected:active, "
-        "QAbstractItemView#vaporViewComboPopupView::item:selected:!active { "
-        "background-color: transparent; color: %2; }"
-        "QAbstractItemView#vaporViewComboPopupView::item:hover, "
-        "QAbstractItemView#vaporViewComboPopupView::item:selected:hover, "
-        "QAbstractItemView#vaporViewComboPopupView::item:selected:active:hover, "
-        "QAbstractItemView#vaporViewComboPopupView::item:selected:!active:hover { "
-        "background-color: %3; color: %4; }"
-        "QAbstractItemView#vaporViewComboPopupView::item:disabled { "
-        "background-color: transparent; color: %5; }"
-        "QAbstractItemView#vaporViewComboPopupView::item:selected:disabled { "
-        "background-color: transparent; color: %5; }")
-        .arg(popupBase.name(),
-             popupText.name(),
-             popupHighlight.name(),
-             popupHighlightText.name(),
-             disabledText.name()));
+    view->setStyleSheet(applyAppThemeTokens(comboPopupRules(QStringLiteral("QAbstractItemView#vaporViewComboPopupView")), dark));
     applyComboPopupOpaqueBackground(view);
     configureComboPopupContainerMask(view);
 }
@@ -1170,6 +1242,15 @@ QString appStyleSheet()
 
 QString applyAppThemeTokens(QString styleSheet, bool dark)
 {
+    if (styleSheet.contains(QStringLiteral("@vv-combo-popup")))
+        styleSheet.replace(QStringLiteral("@vv-combo-popup"), comboPopupRules(QStringLiteral("QComboBox QAbstractItemView")));
+    if (styleSheet.contains(QStringLiteral("@vv-combo-")))
+    {
+        styleSheet.replace(QStringLiteral("@vv-combo-panel"), ComboBoxStyle::panel(dark).name());
+        styleSheet.replace(QStringLiteral("@vv-combo-border"), ComboBoxStyle::border(dark).name());
+        styleSheet.replace(QStringLiteral("@vv-combo-text"), ComboBoxStyle::text(dark).name());
+        styleSheet.replace(QStringLiteral("@vv-combo-highlight"), ComboBoxStyle::highlight(dark).name());
+    }
     for (const ThemeReplacement& replacement : kColorTokens)
     {
         styleSheet.replace(QString::fromLatin1(replacement.token), appThemeColorName(replacement.color, dark));

@@ -5,6 +5,61 @@
 
 namespace VaporView::Ground::Calibration
 {
+namespace {
+QJsonObject numericSettings(const QJsonObject& source, std::initializer_list<const char*> keys)
+{
+    QJsonObject result;
+    for (const auto key : keys) {
+        const auto value = source.value(key);
+        if (value.isDouble() || value.isBool()) result.insert(key, value);
+    }
+    return result;
+}
+
+QJsonObject acquisitionSettings(const QJsonObject& source)
+{
+    const auto config = source.value("configuration").toObject();
+    auto desired = numericSettings(config, {"adcRateHz", "adcCnvTicks", "adcBusyTimeoutTicks", "dacConnectorVoltage"});
+    QJsonArray channels;
+    for (const auto channel : config.value("channels").toArray()) {
+        const auto c = channel.toObject();
+        channels.append(QJsonObject{
+            {"ADC", numericSettings(c, {"expectedPoints", "voltsPerCode", "polarity", "calibrated"})},
+            {"WMS", numericSettings(c, {"scanMilliHz", "sineMilliHz", "updateRateHz", "scanAmplitude", "sineAmplitude", "bias", "phase", "phaseMode"})},
+            {"DLIA", numericSettings(c, {"referenceMilliHz", "phase1", "phase2", "outputRateHz", "mode", "fragmentPoints", "cutoffHz"})},
+            {"DAC", numericSettings(c.value("dac").toObject(), {"deviceCtrl", "clearCode", "minCode", "maxCode", "spiClockHz", "gain", "offset"})}});
+    }
+    if (!channels.isEmpty()) desired.insert("channels", channels);
+
+    // Only configuration and active readbacks, excluding FIFO levels, counters and IDs.
+    const auto registers = source.value("registers").toObject();
+    QJsonObject readback;
+    for (int lane = 0; lane < 2; ++lane) {
+        const auto copy = [&](int address) {
+            address += lane * 0x100;
+            const auto value = registers.value(QString::number(address));
+            if (value.isDouble()) readback.insert("0x" + QString::number(address, 16), value);
+        };
+        for (int offset : {4, 0x10, 0x14, 0x18, 0x1c, 0x20, 0x24, 0x28, 0x2c, 0x40, 0x4c, 0x50}) copy(0x2000 + offset); // WMS
+        for (int offset : {4, 0x10, 0x14, 0x18, 0x1c, 0x24, 0x34, 0x38, 0x3c}) copy(0x3000 + offset); // DAC
+        for (int offset : {4, 0x10, 0x14, 0x18, 0x1c, 0x30, 0x34, 0x3c}) copy(0x4000 + offset); // ADC
+        for (int offset : {4, 0x10, 0x14, 0x18, 0x1c, 0x20, 0x24, 0x40, 0x4c, 0x50, 0x58, 0x5c, 0xfc}) copy(0x5000 + offset);
+        for (int offset = 0x60; offset <= 0xec; offset += 4) copy(0x5000 + offset); // DLIA SOS order, coefficients and rates
+    }
+    return {{"desired", desired}, {"register_readback", readback}};
+}
+}
+
+void CalibrationService::recordAcquisitionSettings(const QJsonObject& acquisition)
+{
+    auto& history = state_.project.stages[evidenceStage_].acquisitionSettings;
+    const auto settings = acquisitionSettings(acquisition);
+    const auto previous = history.isEmpty() ? QJsonObject{} : history.last().toObject();
+    if (previous.value("run") == runId_ && previous.value("settings") == settings) return;
+    history.append(QJsonObject{{"run", runId_}, {"utc", calibrationUtcNow()}, {"settings", settings}});
+    dirty_ = true;
+}
+
 QString CalibrationService::evidenceDirectory() const
 {
     return QDir(store_.directory()).filePath("evidence");
@@ -29,13 +84,25 @@ void CalibrationService::waveControl(bool enabled)
                             {"enabled", enabled}});
 }
 
-bool CalibrationService::beginEvidence(int index, const QString& gas)
+void CalibrationService::recordAdc(quint64 host, const FpgaWave::CompletedStream& stream)
+{
+    std::lock_guard lock(mutex_);
+    if (evidenceStage_ < 0 || remoteEvidence_ || journalFailed_ ||
+        stream.source != (state_.project.wavelengthNm == 816 ? 0x21 : 0x20)) return;
+    QString error;
+    if (!waves_.appendAdc(host, stream, error)) {
+        evidenceEvent({{"event", "adc_write_error"}, {"reason", error}});
+        journalFailed_ = true;
+    }
+}
+
+bool CalibrationService::beginEvidence(int index)
 {
     auto& p = state_.project;
     auto& stage = p.stages[index];
     QString error;
     runId_ = calibrationUuid();
-    remoteEvidence_ = device_.value("transport") == "remote_fpga";
+    remoteEvidence_ = remoteTransport_;
     remoteReady_ = false;
     journalFailed_ = false;
     journal_.setFileName(QDir(evidenceDirectory()).filePath(runId_ + ".jsonl"));
@@ -49,13 +116,11 @@ bool CalibrationService::beginEvidence(int index, const QString& gas)
                              {"task", p.id},
                              {"stage", stage.id},
                              {"wavelength_nm", p.wavelengthNm},
-                             {"gas_reference", gas},
                              {"stage_note", stage.note},
                              {"configured_ms", QString::number(stage.configuredMs)},
                              {"concentration", stage.concentration},
                              {"unit", p.stageUnit()},
                              {"cell_effective_path_m", p.cellPathM},
-                             {"device", device_},
                              {"software_version", p.softwareVersion},
                              {"configuration", remoteEvidence_ ? remoteConfiguration_ : localConfiguration_},
                              {"wave_location", remoteEvidence_ ? "sky" : "ground"}};
@@ -68,10 +133,13 @@ bool CalibrationService::beginEvidence(int index, const QString& gas)
         return false;
     }
     evidenceStage_ = index;
+    recordAcquisitionSettings(remoteEvidence_ ? remoteConfiguration_ : localConfiguration_);
     stage.evidenceRuns.append(runId_);
+    stage.adcFiles.append(runId_ + ".adc.dat");
     dirty_ = true;
     if (remoteEvidence_)
         waveControl(true);
+    else emit localRecordingRaw(true);
     return true;
 }
 
@@ -82,41 +150,12 @@ void CalibrationService::endEvidence(const QString& event, const QString& reason
     evidenceEvent({{"event", event}, {"reason", reason}});
     if (remoteEvidence_)
         waveControl(false);
+    else emit localRecordingRaw(false);
     closeAfter_ = 0;
     waves_.close();
     journal_.close();
     evidenceStage_ = -1;
     runId_.clear();
-}
-
-void CalibrationService::beginGasSwitch(int index, const QString& gas)
-{
-    submit([this, index, gas] {
-        if (!editable())
-            return;
-        const auto error = preflight(false);
-        if (!error.isEmpty()) {
-            message(error, true);
-            return;
-        }
-        if (index < 0 || index >= state_.project.stages.size()) {
-            message(QStringLiteral("请先选择浓度阶段"), true);
-            return;
-        }
-        const auto& s = state_.project.stages[index];
-        if (s.status == "complete" || s.status == "abandoned") {
-            message(QStringLiteral("请选择待采或暂停的阶段"), true);
-            return;
-        }
-        if (!beginEvidence(index, gas))
-            return;
-        if (!evidenceEvent({{"event", "gas_switch"}})) {
-            pause(QStringLiteral("换气事件写入失败"));
-            return;
-        }
-        if (persist())
-            message(QStringLiteral("已开始记录换气过程，稳定后可开始计时"));
-    });
 }
 
 bool CalibrationService::recordingSensorDetails(bool remote) const
@@ -129,11 +168,19 @@ void CalibrationService::noteConfiguration(bool remote, const QJsonObject& confi
 {
     std::lock_guard lock(mutex_);
     auto& latest = remote ? remoteConfiguration_ : localConfiguration_;
-    if (latest == configuration)
+    auto acquisition = configuration;
+    if (acquisition["configuration"].isObject()) {
+        auto settings = acquisition["configuration"].toObject();
+        settings.remove("backend");
+        acquisition["configuration"] = settings;
+    }
+    if (latest == acquisition)
         return;
-    latest = configuration;
-    if (evidenceStage_ >= 0 && remote == remoteEvidence_)
+    latest = acquisition;
+    if (evidenceStage_ >= 0 && remote == remoteEvidence_) {
+        recordAcquisitionSettings(latest);
         evidenceEvent({{"event", "configuration"}, {"data", latest}});
+    }
 }
 
 void CalibrationService::replayWaves(const QString& directory, int first, int end)
@@ -193,7 +240,6 @@ void CalibrationService::replayWaves(const QString& directory, int first, int en
         }
         state_.project = std::move(project);
         state_.activeStage = -1;
-        draftBudgetBytes_ = store_.draftStorageBytes();
         dirty_ = false;
         listFiles();
         message(QStringLiteral("已从原始波形创建新草稿，可审核、拟合并生成文件"));

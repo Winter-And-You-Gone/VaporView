@@ -66,6 +66,7 @@
 #include <QThread>
 #include <QThreadPool>
 #include <QTimer>
+#include <QToolBar>
 #include <QToolButton>
 #include <QWidgetAction>
 #include <QWindow>
@@ -223,20 +224,14 @@ void requireComboPopupStyled(QComboBox *combo, const char *message)
                 combo->view()->viewport()->testAttribute(Qt::WA_Hover),
             message);
     const QString popupStyle = combo->view()->styleSheet();
-    const QString hoverColor = VaporView::appThemeColorName(VaporView::AppThemeColor::MenuHover,
-                                                            VaporView::isDarkThemeEnabled());
+    const QString hoverColor = VaporView::isDarkThemeEnabled() ? QStringLiteral("#363636") : QStringLiteral("#f0f0f0");
     require(popupStyle.contains(QStringLiteral("border: none")) &&
                 !popupStyle.contains(QStringLiteral("border: 1px solid")) &&
                 !popupStyle.contains(QStringLiteral("border-bottom: 1px solid")) &&
-                popupStyle.contains(QStringLiteral("border-radius: 0px")) &&
-                popupStyle.contains(QStringLiteral("padding: 12px 0px")) &&
-                popupStyle.contains(QStringLiteral("padding: 7px 14px")) &&
-                popupStyle.contains(QStringLiteral("min-height: 30px")) &&
-                popupStyle.contains(QStringLiteral("::item:hover,")) &&
-                popupStyle.contains(QStringLiteral("::item:selected:hover")) &&
-                popupStyle.contains(QStringLiteral("::item:selected:active:hover")) &&
-                popupStyle.contains(QStringLiteral("::item:selected:!active:hover { background-color: %1").arg(hoverColor)) &&
-                !popupStyle.contains(QStringLiteral("padding: 12px 4px")),
+                popupStyle.contains(QStringLiteral("border-radius: 6px")) &&
+                popupStyle.contains(QStringLiteral("padding: 4px;")) &&
+                popupStyle.contains(QStringLiteral("padding: 0px 8px")) &&
+                popupStyle.contains(QStringLiteral("::item:selected { background-color: %1").arg(hoverColor)),
             message);
 }
 
@@ -261,7 +256,7 @@ void requireSingleLevelComboPopup(QComboBox *combo, const char *message)
         const auto *row = rows.at(i);
         require(row != nullptr, message);
         require(row->text() == combo->itemText(i), message);
-        require(row->height() >= 32, message);
+        require(row->height() >= 30, message);
         if (previousBottom >= 0)
         {
             require(row->y() >= previousBottom, message);
@@ -741,6 +736,42 @@ void checkLiveReadings(VaporView::Map3D::Map3DWindow& window)
     require(shows("map3DProfileCaption", QStringLiteral("导航海拔高度"))
             && metric->itemText(metric->count() - 1) == QStringLiteral("激光测距高度"),
             "profile navigation altitude is distinct from laser range");
+    {
+        auto* toolbar = window.findChild<QToolBar*>(QStringLiteral("map3DToolbar"));
+        require(toolbar && bar->parentWidget() == toolbar,
+                "main heat legend sits inline inside the top toolbar without an extra full-width row");
+        auto* col = panel->findChild<QLabel*>(QStringLiteral("map3DLiveColumnWater"));
+        auto* ins = panel->findChild<QLabel*>(QStringLiteral("map3DLiveInSituWater"));
+        auto* temp = panel->findChild<QLabel*>(QStringLiteral("map3DLiveTemperature"));
+        auto* hum = panel->findChild<QLabel*>(QStringLiteral("map3DLiveHumidity"));
+        auto* pres = panel->findChild<QLabel*>(QStringLiteral("map3DLivePressure"));
+        auto* lid = panel->findChild<QLabel*>(QStringLiteral("map3DLiveLidar"));
+        require(col && ins && temp && hum && pres && lid, "all telemetry labels exist");
+        require(std::abs(col->mapTo(panel, QPoint(0, 0)).y() - ins->mapTo(panel, QPoint(0, 0)).y()) <= 4
+                    && ins->mapTo(panel, QPoint(0, 0)).x() > col->mapTo(panel, QPoint(0, 0)).x(),
+                "water vapor KPI tiles share one horizontal row");
+        require(std::abs(temp->mapTo(panel, QPoint(0, 0)).y() - hum->mapTo(panel, QPoint(0, 0)).y()) <= 4
+                    && std::abs(pres->mapTo(panel, QPoint(0, 0)).y() - lid->mapTo(panel, QPoint(0, 0)).y()) <= 4
+                    && pres->mapTo(panel, QPoint(0, 0)).y() > temp->mapTo(panel, QPoint(0, 0)).y(),
+                "ambient and ranging telemetry tiles form a compact 2x2 grid");
+        const QSize previousSize = window.size();
+        window.resize(1200, 780);
+        QCoreApplication::processEvents();
+        const int plotHeightNormal = plot->height();
+        auto* profileCard = panel->findChild<QFrame*>(QStringLiteral("map3DProfileCard"));
+        require(profileCard != nullptr, "profile card container exists");
+        const int bottomGapNormal = scrollContent->height() - (profileCard->geometry().bottom() + 1);
+        require(bottomGapNormal <= 12, "profile card fills the remaining vertical space without trailing blank gap");
+        window.resize(1360, 920);
+        QCoreApplication::processEvents();
+        require(plot->height() > plotHeightNormal + 60,
+                "water profile plot expands vertically when the window grows taller");
+        window.resize(previousSize);
+        QCoreApplication::processEvents();
+        auto* displayDialog = window.findChild<QDialog*>(QStringLiteral("map3DDisplayPanel"));
+        require(displayDialog && !displayDialog->styleSheet().contains(QStringLiteral("@vv-")),
+                "display settings dialog resolves all theme tokens");
+    }
     require(revisionReads == 1 && snapshots == 1 && lastResolution == 5
             && plot->accessibleDescription().contains(QStringLiteral("n=1")),
             "the visible profile fetches and displays its data immediately");
@@ -1234,12 +1265,12 @@ int main(int argc, char** argv)
     checkImageryFallback();
     {
         const auto eoxUrl = VaporView::Map3D::Detail::eoxSentinel2TileRequest(
-            osgEarth::TileKey(12, 3414, 1686, osgEarth::Profile::create(osgEarth::Profile::SPHERICAL_MERCATOR)));
+            osgEarth::TileKey(12, 6829, 1359, osgEarth::Profile::create(osgEarth::Profile::GLOBAL_GEODETIC)));
         require(eoxUrl.url().toString() == QStringLiteral(
-                    "https://tiles.maps.eox.at/wmts/1.0.0/s2cloudless-2024_3857/default/g/12/1686/3414.jpg"),
+                    "https://tiles.maps.eox.at/wmts/1.0.0/s2cloudless-2024/default/WGS84/12/1359/6829.jpg"),
                 "EOX Sentinel-2 uses the WMTS row/column y/x ordering");
         require(VaporView::Map3D::Detail::eoxSentinel2TileRequest(
-                    osgEarth::TileKey(19, 0, 0, osgEarth::Profile::create(osgEarth::Profile::SPHERICAL_MERCATOR)))
+                    osgEarth::TileKey(18, 0, 0, osgEarth::Profile::create(osgEarth::Profile::GLOBAL_GEODETIC)))
                     .url().isEmpty(),
                 "EOX Sentinel-2 rejects levels above the 2024 service coverage");
         require(QString::fromLatin1(VaporView::Map3D::Detail::kEoxSentinel2Attribution)

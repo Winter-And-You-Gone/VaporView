@@ -2661,9 +2661,8 @@ void MainWindow::setupCentralWidget()
                                                  kMainContentRightCardInset,
                                                  kMainContentBottomShadowSafeInset);
     temperatureContentLayout->setSpacing(kTopLevelCardGap);
-    temperatureContentLayout->addWidget(state_->temperature_controller_group_, 0);
+    temperatureContentLayout->addWidget(state_->temperature_controller_group_, 1);
     temperatureContentLayout->addWidget(state_->ai8_temperature_controller_group_, 0);
-    temperatureContentLayout->addStretch(1);
     temperatureScrollArea->setWidget(temperatureContent);
     installScrollAreaBottomFade(temperatureScrollArea);
     installScrollAreaRightInsetSynchronizer(
@@ -3197,7 +3196,10 @@ void MainWindow::setupDeviceConfigPage()
         portCombo->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
         formLayout->addWidget(portCombo, gridRow, 1, Qt::AlignVCenter);
 
-        baudCombo = createCombo(formWidget, kDeviceConfigBaudComboWidth);
+        baudCombo = createSingleLevelPopupComboBox(formWidget);
+        baudCombo->setFixedSize(kDeviceConfigBaudComboWidth, kMainPageInputHeight);
+        baudCombo->setMaxVisibleItems(15);
+        configureComboPopup(baudCombo);
         formLayout->addWidget(baudCombo, gridRow, 2, Qt::AlignVCenter);
 
         rateLabel = new QLabel(formWidget);
@@ -5677,7 +5679,7 @@ void MainWindow::setupDataPanels()
     for (int channel = 1; channel <= 3; ++channel)
         motionChannelCombo->addItem(QStringLiteral("通道 %1").arg(channel), channel);
     motionChannelCombo->hide(); // Keep channel routing available internally; use channel 1 in the UI.
-    auto *motionPort = createSingleLevelPopupComboBox(emMotorConnectionRow, false, true);
+    auto *motionPort = createSingleLevelPopupComboBox(emMotorConnectionRow, true, true);
     motionPort->setObjectName(QStringLiteral("homeMotionPort"));
     motionPort->setEditable(false);
     motionPort->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
@@ -5922,7 +5924,7 @@ void MainWindow::setupDataPanels()
     internalEnvironmentLayout->setContentsMargins(8, 2, 8, 2);
     internalEnvironmentLayout->setSpacing(4);
     const QStringList internalEnvironmentReservations{
-        QStringLiteral("-9999.99 hPa"), QStringLiteral("-999.99 °C"), QStringLiteral("-999.99 %RH")};
+        QStringLiteral("-9999.99999 hPa"), QStringLiteral("-999.99999 °C"), QStringLiteral("-999.99999 %RH")};
     for (int index = 0; index < 3; ++index)
     {
         auto *pill = new QFrame(state_->internal_environment_row_);
@@ -6391,9 +6393,10 @@ void MainWindow::setupDataPanels()
         panel->setWaterCalibration(view.selectionKey(), view.selectionNames(),
                                    view.selected.valid ? VaporView::WaterCalibrationUnits::integratedColumn : QString(),
                                    view.acquiring || view.locked || (isRemoteSkyMode() && state_->remote_recording_state_ != 0),
-                                   view.error ? view.message : view.identityWarning,
+                                   view.error ? view.message : QString(),
                                    view.selected.valid ? VaporView::WaterCalibrationUnits::integratedColumn : QString());
-        if (isRemoteSkyMode() && view.connected && view.selected.valid && state_->remote_sky_controller_->isOpen() &&
+        if (isRemoteSkyMode() && !view.locked && state_->remote_recording_state_ == 0 &&
+            view.connected && view.selected.valid && state_->remote_sky_controller_->isOpen() &&
             state_->sent_preview_calibration_ != view.selectionKey()) {
             const auto payload = QJsonDocument(state_->calibration_service_->previewRuntime()).toJson(QJsonDocument::Compact);
             if (state_->remote_sky_controller_->sendCommand(VaporView::CommandId::SetWaterCalibration, payload))
@@ -6410,13 +6413,14 @@ void MainWindow::setupDataPanels()
 
     };
     connect(state_->calibration_service_.get(), &CalibrationService::waterSample, this,
-        [this](int wavelength,const QString& key,const QString& id,quint64 time,double value) {
+        [this](int wavelength,const QString& key,const QString& id,quint64 time,double value,const QString& invalidReason) {
             if (state_->session_replay_ || !time || key!=state_->flight_calibration_key_) return;
             const bool local=wavelength==1368;
             auto& history=state_->flight_measurements_;
             history.fields[local ? FlightMeasurements::InSitu : FlightMeasurements::Column].add(time,value);
             const auto height=local ? history.altitude(time) : qQNaN();
-            state_->tcp_wave_panel_->appendWaterSample(local ? 0 : 1,id,qint64(time/1000),value,height);
+            const double distance = local ? qQNaN() : history.fields[FlightMeasurements::Distance].nearest(time).value_or(qQNaN());
+            state_->tcp_wave_panel_->appendWaterSample(local ? 0 : 1,id,qint64(time/1000),value,height,distance,invalidReason);
             if(local && std::isfinite(value) && !std::isfinite(height)) {
                 auto& pending=state_->pending_profile_;
                 pending.insert(time,{id,value});
@@ -6541,12 +6545,25 @@ void MainWindow::setupLogPanel()
     recordingBody->setObjectName(QStringLiteral("recordingStatusBody"));
     recordingBody->setAttribute(Qt::WA_StyledBackground, true);
     recordingBody->setAutoFillBackground(true);
-    auto *recordingStatusLayout = new QHBoxLayout(recordingBody);
+    auto *recordingStatusLayout = new QVBoxLayout(recordingBody);
     recordingStatusLayout->setContentsMargins(6, 8, 6, 4);
     recordingStatusLayout->setSpacing(0);
 
     state_->recording_status_view_ = new RecordingStatusView(recordingBody);
     recordingStatusLayout->addWidget(state_->recording_status_view_);
+    auto *details = new QToolButton(recordingBody);
+    state_->recording_channel_details_ = details;
+    details->setObjectName(QStringLiteral("recordingChannelDetails"));
+    details->setAutoRaise(true);
+    details->hide();
+    recordingStatusLayout->addWidget(details, 0, Qt::AlignLeft);
+    connect(details, &QToolButton::clicked, this, [this] {
+        const auto status = state_->recording_service_->status();
+        if (status.sessionDirectory.isEmpty() || status.sessionOpen) return;
+        onOpenSessionViewerClicked();
+        state_->session_viewer_window_->setCurrentPage(SessionViewerWindow::Page::Data);
+        state_->session_viewer_window_->openSessionPath(status.sessionDirectory);
+    });
     recordingCardLayout->addWidget(recordingBody);
     logSideLayout->addWidget(state_->recording_status_card_, 0);
 

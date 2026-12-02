@@ -191,6 +191,7 @@ public:
                             TcpFloatEncoding floatEncoding);
 
     bool recordFpgaHarmonics(quint64 hostTimestampUs, const FpgaWave::CompletedStream& stream);
+    bool recordFpgaAdc(quint64 hostTimestampUs, const FpgaWave::CompletedStream& stream);
     bool recordFpgaSnapshot(quint64 hostTimestampUs, const QJsonObject& snapshot);
 
     bool appendEvent(const QString& level, const QString& message);

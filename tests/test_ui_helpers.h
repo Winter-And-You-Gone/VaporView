@@ -93,24 +93,15 @@ inline void requireComboPopupStyled(QComboBox *combo,
     require(combo->view()->objectName() == QStringLiteral("vaporViewComboPopupView"),
             "combo popup view uses the shared object name");
     const QString popupStyle = combo->view()->styleSheet();
-    const QString hoverColor = VaporView::appThemeColorName(VaporView::AppThemeColor::MenuHover,
-                                                             VaporView::isDarkThemeEnabled());
+    const QString hoverColor = VaporView::isDarkThemeEnabled() ? QStringLiteral("#363636") : QStringLiteral("#f0f0f0");
     require(popupStyle.contains(QStringLiteral("border: none")) &&
                 !popupStyle.contains(QStringLiteral("border: 1px solid")) &&
                 !popupStyle.contains(QStringLiteral("border-bottom: 1px solid")) &&
-                popupStyle.contains(QStringLiteral("border-radius: 0px")) &&
-                popupStyle.contains(QStringLiteral("padding: 12px 0px")) &&
-                popupStyle.contains(QStringLiteral("padding: 7px 14px")) &&
-                popupStyle.contains(QStringLiteral("min-height: 30px")) &&
-                popupStyle.contains(QStringLiteral("selection-background-color: transparent")) &&
-                popupStyle.contains(QStringLiteral("::item:selected")) &&
-                popupStyle.contains(QStringLiteral("::item:selected:!active { background-color: transparent")) &&
-                popupStyle.contains(QStringLiteral("::item:hover,")) &&
-                popupStyle.contains(QStringLiteral("::item:selected:hover")) &&
-                popupStyle.contains(QStringLiteral("::item:selected:active:hover")) &&
-                popupStyle.contains(QStringLiteral("::item:selected:!active:hover { background-color: %1").arg(hoverColor)) &&
-                !popupStyle.contains(QStringLiteral("padding: 12px 4px")),
-            "combo popup stylesheet opens without a default selected-row fill and keeps gray hover feedback");
+                popupStyle.contains(QStringLiteral("border-radius: 6px")) &&
+                popupStyle.contains(QStringLiteral("padding: 4px;")) &&
+                popupStyle.contains(QStringLiteral("padding: 0px 8px")) &&
+                popupStyle.contains(QStringLiteral("::item:selected { background-color: %1").arg(hoverColor)),
+            "combo popup stylesheet shares compact rounded rows and visible keyboard selection");
 }
 
 }  // namespace VaporViewTest

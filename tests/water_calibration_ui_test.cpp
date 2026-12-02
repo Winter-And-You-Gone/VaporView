@@ -9,11 +9,17 @@
 #include <QCheckBox>
 #include <QComboBox>
 #include <QDoubleSpinBox>
+#include <QDialogButtonBox>
+#include <QDateTime>
+#include <QTimer>
 #include <QFrame>
 #include <QHeaderView>
 #include <QProgressBar>
 #include <QLabel>
+#include <QKeyEvent>
 #include <QLineEdit>
+#include "shared/theme/SingleLevelPopupMenu.h"
+#include <QListWidget>
 #include <QPushButton>
 #include <QPlainTextEdit>
 #include <QSpinBox>
@@ -34,8 +40,8 @@ static void checkDarkSurfaces(WaterCalibrationPage &page, QTabWidget *tabs)
     page.setTheme(true, 100);
     auto *progress = control<QProgressBar>(page, "calibrationProgress");
     const int previousValue = progress->value();
-    for (int view = 0; view < 4; ++view) {
-        if (view < 3) tabs->setCurrentIndex(view);
+    for (int view = 0; view <= tabs->count(); ++view) {
+        if (view < tabs->count()) tabs->setCurrentIndex(view);
         else control<QPushButton>(page, "calibrationSectionButton2")->click();
         QApplication::processEvents();
         const auto image = page.grab().toImage();
@@ -124,22 +130,29 @@ void largeReview()
     check(project.fits[816].parameters.a==originalA,"display thinning and restored selection do not change full-data fit");
     std::cout<<"Full selection, exclusion and restored fit verified."<<std::endl;
     CalibrationFileStore store(r.root.path());check(store.saveDraft(project,&error),qPrintable(error));
-    r.service->openProject(QDir(store.draftsDirectory()).filePath("task_"+project.id+".vcaldraft"),true);r.service->synchronize();
+    r.service->openProject(store.drafts().first(),true);r.service->synchronize();
     std::cout<<"Large UI draft saved and reopened."<<std::endl;
     plot.hide();
     WaterCalibrationPage page(nullptr,r.root.path(),r.service);page.resize(1280,1000);page.show();
     timer.restart();QApplication::processEvents();const auto initialMs=timer.elapsed();
+    check(control<QLabel>(page,"calibrationAcquisitionRsd")->text().endsWith("0.00%"),
+          "outliers earlier than the final 30 seconds do not affect restored stage RSD");
     auto *tabs=control<QTabWidget>(page,"calibrationWorkspaces");tabs->setCurrentIndex(1);
     QApplication::processEvents();
     auto *table=control<QTableWidget>(page,"calibrationSamples");auto *pager=control<QSpinBox>(page,"calibrationSamplePage");
     check(table->rowCount()==500&&pager->maximum()==48,"large table pages all raw records with bounded 500-row views");
     timer.restart();pager->setValue(21);QApplication::processEvents();const auto pageMs=timer.elapsed();
-    check(table->item(1,0)->text()==id,"pagination retains exact original raw record ID");
+    check(table->item(1,table->columnCount()-1)->text()==id,"pagination retains exact original raw record ID");
     check(pageMs<5000,"one 500-row page does not block the GUI for seconds");
     for(int scale:{100,130})for(bool dark:{false,true})for(int width:{900,1280}) {
         page.setTheme(dark,scale);page.resize(width,1000);QApplication::processEvents();
         check(page.grab().width()>0,"large-record narrow and normal UI renders in both themes and scales");
         auto *reason=control<QLineEdit>(page,"calibrationExclusionReason");
+        auto *scatter = control<QWidget>(page,"calibrationReviewPlot");
+        check(scatter->geometry().right() < table->x() && scatter->y() == table->y()
+              && reason->y() > table->geometry().bottom(),
+              "review shows the scatter beside the samples with actions below");
+        check(tabs->currentWidget()->findChildren<QPlainTextEdit*>().isEmpty(), "sample review has no JSON pane");
         check(std::abs(reason->palette().color(QPalette::PlaceholderText).lightness()-reason->palette().color(QPalette::Base).lightness())>50,"exclusion reason placeholder remains readable in both themes");
     }
     CalibrationFile longFile;const auto longName=QStringLiteral("中文文件名_双波长定标_用于正式录制前核对_").repeated(4);
@@ -148,7 +161,7 @@ void largeReview()
     QJsonObject snapshot;check(r.service->prepare(snapshot,&error),qPrintable(error));QApplication::processEvents();
     page.layout()->activate();QApplication::processEvents();
     auto *currentLabel=control<QLabel>(page,"calibrationCurrentFile");const auto current=currentLabel->text();
-    check(current.contains(QFileInfo(longFile.filename).fileName())&&current.contains(QStringLiteral("Session 已锁定")),"long Chinese selected filename remains explicit while Session is locked");
+    check(current.contains(QFileInfo(longFile.filename).fileName())&&current.contains(QStringLiteral("本次录制参数已固定")),"long Chinese selected filename remains explicit while Session is locked");
     check(currentLabel->height()>=currentLabel->heightForWidth(currentLabel->width()),"wrapped current filename and lock state fit the label after layout");
     r.service->finish();r.service->selectFile("missing.vcal");r.service->synchronize();QApplication::processEvents();
     check(r.service->view().error&&!control<QLabel>(page,"calibrationStatus")->text().isEmpty(),"invalid file selection has a visible failure reason");
@@ -177,27 +190,206 @@ int main(int argc,char **argv)
         std::cout<<"Qt primary screen DPI scale="<<app.primaryScreen()->devicePixelRatio()<<std::endl;
         check(std::abs(app.primaryScreen()->devicePixelRatio()-app.arguments().value(2).toDouble())<0.01,"Qt renders at the requested process DPI scale");
     }
-    Rig r;WaterCalibrationPage page(nullptr,r.root.path(),r.service);page.resize(1280,1000);page.show();
     {
-        const auto path = r.root.filePath("truncated-concentrations.json");
-        const auto target = r.root.filePath("unverified-export.json");
-        const QByteArray row = R"({"record_id":"fixture","wavelength_nm":816,"valid":true,"initial_concentration":42,"unit":"ppmv"},)";
-        write(path, QByteArray(R"({"kind":"recorded_water_concentrations","results":[)") + row.repeated(200) + "broken");
-        auto *details = control<QPlainTextEdit>(page, "calibrationDetails");
-        auto *save = control<QPushButton>(page, "calibrationExportHistory");
-        page.loadConcentrationResults(path);
-        check(!save->isEnabled(), "export waits for the quick check");
-        page.exportConcentrationResults(target);
-        QElapsedTimer timer;
-        timer.start();
-        while (!details->toPlainText().startsWith(QStringLiteral("读取失败")) && timer.elapsed() < 5000) {
-            QApplication::processEvents();
-            QThread::msleep(1);
-        }
-        check(details->toPlainText().startsWith(QStringLiteral("读取失败")) &&
-              !details->toPlainText().contains("42 ppmv") && !save->isEnabled() && !QFileInfo::exists(target),
-              "a truncated file fails the quick check and cannot be exported");
+        Rig rig;
+        WaterCalibrationPage page(nullptr, rig.root.path(), rig.service);
+        page.show();
+        auto *tabs = control<QTabWidget>(page, "calibrationWorkspaces");
+        tabs->setCurrentIndex(3);
+        rig.task();
+        rig.service->addStage(100);
+        rig.service->synchronize();
+        QApplication::processEvents();
+        QTimer::singleShot(0, [&] {
+            auto *dialog = QApplication::activeModalWidget();
+            check(dialog, "manual import opens a dialog");
+            auto *ok = dialog->findChild<QDialogButtonBox*>()->button(QDialogButtonBox::Ok);
+            check(!ok->isEnabled(), "manual formula requires explicit input and wavelength");
+            dialog->findChild<QComboBox*>()->setCurrentIndex(1);
+            control<QLineEdit>(*dialog, "manualCalibrationSlope")->setText("6895");
+            check(!ok->isEnabled(), "both coefficients are required");
+            control<QLineEdit>(*dialog, "manualCalibrationIntercept")->setText("-1364");
+            check(ok->isEnabled(), "user formula is accepted");
+            ok->click();
+        });
+        control<QPushButton>(page, "calibrationManualImport")->click();
+        rig.service->synchronize();
+        const auto files = rig.service->view().files;
+        check(files.size() == 1, "manual import action generates a calibration file");
+        QApplication::processEvents();
+        check(control<QComboBox>(page, "calibrationFiles")->findData(files.first()) >= 0 &&
+              control<QPlainTextEdit>(page, "calibrationDetails")->toPlainText().contains("6895"),
+              "visible file manager shows the newly generated file and formula");
+        auto *stages = control<QTableWidget>(page, "calibrationStages");
+        check(stages->rowCount() == 0, "file generation does not rebuild hidden stage tables");
+        tabs->setCurrentIndex(0);
+        check(stages->rowCount() == 1, "returning to acquisition shows the current stages");
+        QString error;
+        const auto file = CalibrationFileStore(rig.root.path()).read(files.first(), false, &error);
+        const auto fit = file.project.fits.value(1368).parameters;
+        check(file.valid && fit.a == 6895 && fit.b == -1364 && file.project.manualFormula == QStringLiteral("CL = (6895R − 1364) ppmv·m"),
+              "numeric entries generate the signed formula with its integrated concentration unit");
     }
+    {
+        Rig compare;
+        compare.task(816, QStringLiteral("ppmv·m"), 10);
+        compare.stage(100,2,4);
+        compare.bus.setDevice(true, "fpga_virtual_tcp"); compare.service->synchronize();
+        compare.stage(200,4,4);
+        compare.service->addStage(340, 2000); compare.service->synchronize();
+        compare.pair(6, 4);
+        compare.service->startStage(2); compare.service->synchronize();
+        for (int peak : {5, 7, 5, 7}) {
+            compare.now += 500;
+            compare.pair(peak, 4);
+        }
+        WaterCalibrationPage review(nullptr,compare.root.path(),compare.service);
+        review.resize(1280, 1000); review.show();
+        control<QTabWidget>(review,"calibrationWorkspaces")->setCurrentIndex(2); QApplication::processEvents();
+        auto *choices = control<QListWidget>(review,"calibrationFitStages");
+        auto *results = control<QTableWidget>(review,"calibrationFitComparison");
+        auto *metrics = control<QTableWidget>(review,"calibrationStageMetrics");
+        auto *context = control<QLabel>(review,"calibrationMetricsContext");
+        check(metrics->isHidden() && metrics->rowCount() == 0, "no stage predictions before a fit exists");
+        auto *progress = control<QProgressBar>(review,"calibrationFitProgress");
+        check(choices->count()==3,"completed stages are independently selectable");
+        const auto fit = [&]{ control<QPushButton>(review,"calibrationFit")->click(); compare.service->synchronize(); QApplication::processEvents(); };
+        choices->item(2)->setCheckState(Qt::Unchecked); fit();
+        choices->item(2)->setCheckState(Qt::Checked); fit();
+        check(results->rowCount()==2 && results->item(0,3)->text().toDouble()>0 && progress->value()==progress->maximum(),
+              "two groups retain distinct comparison rows, common-data error and completed progress");
+        check(metrics->isVisible() && metrics->rowCount() == 3 &&
+              metrics->item(2,1)->text() == QStringLiteral("拟合") && context->text().contains(QStringLiteral("当前采用")),
+              "default stage metrics belong to the adopted curve");
+        const double adoptedPrediction = metrics->item(2,3)->text().toDouble();
+        auto *graph = control<QWidget>(review,"calibrationFitPlot");
+        const auto image = graph->grab().toImage();
+        for (int i=0; i<2; ++i) {
+            const auto color = CalibrationFitPlot::lineColor(i).toRgb();
+            int pixels = 0;
+            for (int y=0; y<image.height(); ++y) for (int x=0; x<image.width(); ++x)
+                if (image.pixelColor(x,y).rgb() == color.rgb()) ++pixels;
+            check(pixels > 10, "each comparison curve is visible in the same plot");
+        }
+        results->selectRow(0);
+        const auto *preview = static_cast<CalibrationFitPlot*>(graph);
+        check(preview->selectedCurve == 0 && preview->activeCurve == 1,
+              "previewing a candidate preserves the adopted curve until applied");
+        const auto project = compare.service->view().project;
+        const auto& cycles = project.stages[2].samples[816];
+        double predictedSum = 0, squaredErrors = 0;
+        for (const auto& cycle : cycles) {
+            const double predicted = 500 * cycle.feature.peak;
+            predictedSum += predicted;
+            squaredErrors += std::pow(3400 - predicted, 2);
+        }
+        const double predicted = predictedSum / cycles.size();
+        const double rmse = std::sqrt(squaredErrors / cycles.size());
+        check(metrics->item(2,0)->text() == "3" && metrics->item(2,1)->text() == QStringLiteral("未参与") &&
+              metrics->item(2,2)->text().toDouble() == 3400 && metrics->item(2,3)->text().toDouble() == predicted &&
+              metrics->item(2,4)->text().toDouble() == 3400 - predicted &&
+              std::abs(metrics->item(2,5)->text().toDouble() - rmse) < 0.001 &&
+              metrics->item(2,6)->text().toInt() == cycles.size() && adoptedPrediction != predicted &&
+              context->text().contains(QStringLiteral("预览中")),
+              "held-out stage shows its reference, prediction, signed residual and per-cycle RMSE in output units");
+        for (int scale : {100, 130}) for (int width : {900, 1280}) {
+            review.setTheme(false, scale); review.resize(width, 1000); QApplication::processEvents();
+            const auto viewport = control<QTabWidget>(review,"calibrationWorkspaces")->currentWidget();
+            const QRect metricsRect(metrics->mapTo(viewport, QPoint()), metrics->size());
+            check(viewport->rect().contains(metricsRect) && metrics->viewport()->height() >= metrics->rowHeight(0),
+                  "stage metrics fit the workspace and at least one data row is visible");
+        }
+        review.setTheme(false, 100);
+        control<QPushButton>(review,"calibrationApplyFit")->click();
+        compare.service->synchronize(); QApplication::processEvents();
+        compare.service->generateFile("subset"); compare.service->synchronize();
+        QString error; const auto files=compare.service->view().files;
+        check(files.size()==1,"selected subset generates a calibration file");
+        auto saved=CalibrationFileStore(compare.root.path()).read(files.first(),false,&error);
+        check(saved.valid && saved.project.stages.size()==3 && saved.project.fits[816].stageIds.size()==2,
+              "reopening recomputes the chosen group and preserves the unused stage");
+        auto *stages=control<QTableWidget>(review,"calibrationStages");
+        check(stages->item(0,7)->text()=="2" && stages->item(0,8)->text()=="0.00%", "stage rows show full-stage mean and RSD");
+    }
+    {
+        Rig rig;
+        rig.task(); rig.stage(100,2,4);
+        const auto first = rig.service->view();
+        const auto legacy = QDir(QFileInfo(first.drafts.first()).absolutePath()).filePath("task_" + first.project.id + ".vcaldraft");
+        check(QFile::rename(first.drafts.first(), legacy), "legacy UUID-named draft fixture");
+        // Carry its increment files alongside the checkpoint as in an existing installation.
+        if (QFileInfo::exists(first.drafts.first() + ".parts"))
+            check(QDir().rename(first.drafts.first() + ".parts", legacy + ".parts"), "move fixture progress");
+        rig.task(); rig.stage(200,4,8); rig.service->addStage(300,1000); rig.service->synchronize();
+        const auto bytes = read(legacy);
+        WaterCalibrationPage review(nullptr,rig.root.path(),rig.service); review.show();
+        control<QTabWidget>(review,"calibrationWorkspaces")->setCurrentIndex(2); QApplication::processEvents();
+        const auto* drafts = control<QComboBox>(review,"calibrationDrafts");
+        const auto timestamp = QDateTime::fromString(first.project.createdUtc, Qt::ISODateWithMs).toLocalTime().toString("yyyy-MM-dd HH:mm:ss.zzz");
+        check(drafts->itemText(drafts->findData(legacy)).contains(timestamp), "old UUID file displays original project creation time");
+        auto *combine = control<QPushButton>(review,"calibrationCombineDrafts");
+        const auto originalPalette = app.palette();
+        for (bool dark : {true, false}) {
+            app.setPalette(VaporView::appThemePalette(dark));
+            review.setTheme(dark, 100);
+            QTimer::singleShot(0, [&]{
+                auto* dialog = QApplication::activeModalWidget();
+                check(dialog && dialog->windowFlags().testFlag(Qt::FramelessWindowHint), "joint draft uses custom window frame");
+                check(control<QLabel>(*dialog, "customTitleLabel")->text() == dialog->windowTitle(), "joint draft title is visible");
+                auto* list = control<QListWidget>(*dialog, "calibrationSourceDrafts");
+                const auto body = control<QWidget>(*dialog, "customTitleBarContent")->grab().toImage();
+                const auto rows = list->viewport()->grab().toImage();
+                check(body.pixelColor(2, body.height()/2) == VaporView::appThemeColor(VaporView::AppThemeColor::Surface, dark),
+                      "joint draft body renders with the theme surface");
+                check((rows.pixelColor(rows.width()/2, rows.height()-3).lightness() < 128) == dark,
+                      "joint draft list follows the active theme");
+                control<QToolButton>(*dialog, "windowCloseButton")->click();
+            });
+            combine->click();
+        }
+        app.setPalette(originalPalette);
+        QTimer::singleShot(0, [&]{
+            auto* dialog = QApplication::activeModalWidget(); check(dialog, "cross-draft chooser opens");
+            auto* list = control<QListWidget>(*dialog, "calibrationSourceDrafts");
+            check(list->count() == 2, "two input drafts available");
+            for (int i=0; i<list->count(); ++i) list->item(i)->setCheckState(Qt::Checked);
+            dialog->findChild<QDialogButtonBox*>()->button(QDialogButtonBox::Ok)->click();
+        });
+        auto *recover = control<QPushButton>(review,"calibrationRecoverDraft");
+        auto *busy = control<QProgressBar>(review,"calibrationDraftProgress");
+        auto *feedback = control<QLabel>(review,"calibrationDraftFeedback");
+        combine->click();
+        check(busy->isVisible() && !combine->isEnabled() && !recover->isEnabled(), "joint request immediately acknowledges click");
+        rig.service->synchronize(); QApplication::processEvents();
+        check(!busy->isVisible() && combine->isEnabled() && feedback->text().contains(QStringLiteral("联合草稿已保存")), "joint completion visible");
+        const auto merged = rig.service->view();
+        check(!merged.error && merged.drafts.size()==3 && merged.project.stages.size()==2 && read(legacy)==bytes,
+              "joint draft copies completed stages with source files intact");
+        auto *choices = control<QListWidget>(review,"calibrationFitStages");
+        check(choices->count()==2 && choices->item(0)->text().contains(".vcaldraft"), "joint stages show source draft");
+        control<QPushButton>(review,"calibrationFit")->click(); rig.service->synchronize();
+        rig.service->generateFile("joint"); rig.service->synchronize(); QString error;
+        const auto outputs=rig.service->view().files; check(outputs.size()==1,"joint fit generates one calibration file");
+        const auto saved=CalibrationFileStore(rig.root.path()).read(outputs.first(),false,&error);
+        check(saved.valid && saved.project.fits[816].parameters.a==50 && saved.project.stages.first().sourceDraft!=saved.project.stages.last().sourceDraft,
+              "joint fit coefficients and provenance survive full file validation");
+        rig.service->combineDrafts(merged.drafts); rig.service->synchronize();
+        check(rig.service->view().error && rig.service->view().project.id==merged.project.id && rig.service->view().drafts.size()==3,
+              "overlapping sources cannot count an acquisition twice");
+        control<QTabWidget>(review,"calibrationWorkspaces")->setCurrentIndex(0);
+        auto *picker = control<QComboBox>(review,"calibrationDrafts");
+        picker->setCurrentIndex(picker->findData(legacy));
+        recover->click();
+        check(busy->isVisible() && !recover->isEnabled(), "restore immediately acknowledges click");
+        rig.service->synchronize(); QApplication::processEvents();
+        check(!busy->isVisible() && recover->isEnabled() && feedback->text().contains(QFileInfo(legacy).fileName()) &&
+              rig.service->view().project.id == first.project.id, "restore reports loaded draft");
+        check(QFile::remove(legacy), "remove isolated checkpoint to exercise read failure");
+        recover->click(); rig.service->synchronize(); QApplication::processEvents();
+        check(!busy->isVisible() && recover->isEnabled() && feedback->text().contains(QStringLiteral("操作失败")) &&
+              feedback->text().contains(QFileInfo(legacy).fileName()), "restore error clears busy state and displays reason");
+    }
+    Rig r;WaterCalibrationPage page(nullptr,r.root.path(),r.service);page.resize(1280,1000);page.show();
     auto *title=control<QLabel>(page,"sectionTitleLabel");
     check(dynamic_cast<VaporView::VisualTextLabel*>(title)&&
           !title->textInteractionFlags().testFlag(Qt::TextSelectableByMouse)&&
@@ -268,7 +460,8 @@ int main(int argc,char **argv)
         check(viewportRect.contains(nameRect)&&viewportRect.contains(unitRect)&&viewportRect.contains(createRect),"task controls fit the visible workspace");
         for (QWidget *field : {static_cast<QWidget *>(control<QComboBox>(page,"calibrationTaskWave")),
                                static_cast<QWidget *>(control<QDoubleSpinBox>(page,"calibrationCellPathM"))}) {
-            check(viewportRect.contains(QRect(field->mapTo(&page,QPoint()),field->size())),
+            const QRect fieldRect(field->mapTo(&page,QPoint()),field->size());
+            check(qAbs(fieldRect.center().y() - nameRect.center().y()) <= 1 && viewportRect.contains(fieldRect),
                   "wavelength and optical path fields fit the visible workspace");
         }
         const QRect pathRect(stepPath->mapTo(header, QPoint()), stepPath->size());
@@ -350,6 +543,8 @@ int main(int argc,char **argv)
     control<QTabWidget>(page,"calibrationWorkspaces")->setCurrentIndex(2);page.hide();
     for(int i=0;i<4;++i){r.now+=500;r.pair(2,4);}check(r.service->view().project.stages[0].status=="complete","page changes and hiding never stop background acquisition");
     page.show();QApplication::processEvents();control<QTabWidget>(page,"calibrationWorkspaces")->setCurrentIndex(1);QApplication::processEvents();
+    check(control<QLabel>(page,"calibrationAcquisitionRsd")->text().contains(QStringLiteral("816 nm · 30 秒 RSD 0.00%")),
+          "acquisition scatter reports the selected stage and wavelength stability");
     auto *samples=control<QTableWidget>(page,"calibrationSamples");check(samples->rowCount()==4,"raw independent samples visible");samples->selectRow(0);
     control<QLineEdit>(page,"calibrationExclusionReason")->setText(QStringLiteral("软件测试审核"));control<QPushButton>(page,"calibrationExclude")->click();r.service->synchronize();QApplication::processEvents();
     check(r.service->view().project.stages[0].statistics(816).used==3,"UI exclusion reaches independent model");
@@ -359,6 +554,25 @@ int main(int argc,char **argv)
     r.service->addStage(200, 2000);
     r.service->synchronize();
     checkSteps({true, true, false, false, false, false});
+    auto *reviewStage = control<QComboBox>(page, "calibrationReviewStage");
+    check(reviewStage->isVisible() && reviewStage->count() == 2, "review selector presents both stages");
+    reviewStage->showPopup();
+    QApplication::processEvents();
+    auto *menu = control<VaporView::SingleLevelPopupMenu>(*reviewStage, "singleLevelComboPopupMenu");
+    check(menu->isVisible() && menu->rows().size() == 2, "review stage popup opens with both stages");
+    auto *secondStage = menu->rows().at(1);
+    const auto geometry = menu->geometry();
+    r.service->refreshFiles();
+    r.service->synchronize();
+    QApplication::processEvents();
+    check(menu->isVisible() && menu->geometry() == geometry && menu->rows().at(1) == secondStage,
+          "refresh keeps the open stage popup and its rows in place");
+    secondStage->click();
+    r.service->refreshFiles();
+    r.service->synchronize();
+    QApplication::processEvents();
+    check(reviewStage->currentIndex() == 1 && stages->currentRow() == 1 && samples->rowCount() == 0,
+          "one activation switches the reviewed samples and persists across refreshes");
     auto *confirmReview = control<QPushButton>(page, "calibrationConfirmReview");
     check(!confirmReview->isEnabled(), "review confirmation is available after collection");
     r.pair(4, 8);
@@ -369,6 +583,8 @@ int main(int argc,char **argv)
     confirmReview->click();
     r.service->synchronize();
     checkSteps({true, true, true, true, false, false});
+    tabs->setCurrentIndex(2);
+    check(control<QPushButton>(page, "calibrationFit")->isVisible(), "fit actions are on the fitting page");
     control<QPushButton>(page, "calibrationFit")->click();
     r.service->synchronize();
     checkSteps({true, true, true, true, true, false});
@@ -384,16 +600,16 @@ int main(int argc,char **argv)
     r.service->fitProject();
     r.service->synchronize();
     checkSteps({true, true, true, true, true, false});
-    tabs->setCurrentIndex(2);
-    r.bus.setDevice(true, {{"backend", "winusb"}, {"serial", "PAGE_TEST_DEVICE"}});
+    tabs->setCurrentIndex(3);
+    r.bus.setDevice(true, "fpga_virtual_tcp");
     control<QPushButton>(page,"calibrationSelectFile")->click();
     r.service->synchronize();
     checkSteps({true, true, true, true, true, false});
     const auto selectionStatus = control<QLabel>(page,"calibrationStatus")->text();
     check(r.service->view().selected.filename == view.files.first() && !r.service->view().error &&
-          selectionStatus.contains(QStringLiteral("设备身份不同")) && selectionStatus.contains(QStringLiteral("模拟定标")),
-          "one click selects the simulator file on hardware and shows both advisories");
-    r.bus.setDevice(true,r.identity);
+          !selectionStatus.contains(QStringLiteral("设备身份不同")) && !selectionStatus.contains(QStringLiteral("仅作参考")),
+          "one click selects the simulator file on hardware without a device warning");
+    r.bus.setDevice(true,r.transport);
     control<QPushButton>(page,"calibrationInspectFile")->click();
     r.service->synchronize();
     QApplication::processEvents();

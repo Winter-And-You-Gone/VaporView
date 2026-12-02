@@ -157,19 +157,14 @@ void MainWindow::loadModernStyleSheet()
             "QLabel#fpgaMonitorPeakValue { color: @vv-primary; }"
             "QLabel#highlightedValue { font-family: \"Cascadia Mono\", \"Consolas\", \"Courier New\", monospace; }"
             "PtbPanel QLabel#highlightedValue, Hc2aPanel QLabel#highlightedValue, LidarPanel QLabel#highlightedValue, TemperatureControllerPanel QLabel#highlightedValue { font-family: \"Consolas\", \"Monaco\", \"Courier New\", monospace; font-size: 14px; font-weight: 600; background-color: transparent; padding: 0px; border-radius: 0px; }"
-            "QComboBox { background-color: @vv-field-bg; border: 1px solid @vv-border; border-radius: 6px; padding: 4px 10px; min-height: 26px; max-height: 26px; color: @vv-text; font-size: 14px; }"
+            "QComboBox { background-color: @vv-combo-panel; border: 1px solid @vv-combo-border; border-radius: 8px; padding: 0px 10px; min-height: 30px; max-height: 30px; color: @vv-combo-text; font-size: 14px; }"
             "QComboBox:hover { border-color: @vv-border-strong; }"
             "QComboBox:focus { border-color: @vv-primary; border-width: 1px; }"
-            "QComboBox:disabled { background-color: @vv-surface-alt; color: @vv-text; }"
+            "QComboBox:disabled { background-color: @vv-surface-alt; color: @vv-text-muted; }"
             "QComboBox::drop-down { border: none; width: 20px; border-top-right-radius: 4px; border-bottom-right-radius: 4px; }"
-            "QComboBox::down-arrow { image: url(lucide/chevron-down.svg); width: 12px; height: 12px; margin-right: 6px; }"
-            "QComboBox::down-arrow:hover, QComboBox::down-arrow:focus, QComboBox::down-arrow:on { image: url(lucide/chevron-down-primary.svg); }"
-            "QComboBox QAbstractItemView { background-color: @vv-menu-panel; border: none; border-radius: 10px; color: @vv-menu-text; selection-background-color: transparent; selection-color: @vv-menu-text; padding: 12px 0px; outline: none; }"
-            "QComboBox QAbstractItemView::item { background-color: transparent; color: @vv-menu-text; padding: 7px 14px; min-height: 30px; border: 0px; border-radius: 0px; }"
-            "QComboBox QAbstractItemView::item:selected, QComboBox QAbstractItemView::item:selected:active, QComboBox QAbstractItemView::item:selected:!active { background-color: transparent; color: @vv-menu-text; }"
-            "QComboBox QAbstractItemView::item:hover, QComboBox QAbstractItemView::item:selected:hover, QComboBox QAbstractItemView::item:selected:active:hover, QComboBox QAbstractItemView::item:selected:!active:hover { background-color: @vv-menu-hover; color: @vv-menu-text; }"
-            "QComboBox QAbstractItemView::item:disabled { background-color: transparent; color: @vv-menu-disabled; }"
-            "QComboBox QAbstractItemView::item:selected:disabled { background-color: transparent; color: @vv-menu-disabled; }"
+            "QComboBox::down-arrow { image: url(lucide/combo-chevron.svg); width: 14px; height: 14px; margin-right: 4px; }"
+            "QComboBox::down-arrow:hover, QComboBox::down-arrow:focus, QComboBox::down-arrow:on { image: url(lucide/combo-chevron.svg); }"
+            "@vv-combo-popup"
             "QLineEdit { background-color: @vv-field-bg; border: 1px solid @vv-border; border-radius: 6px; padding: 4px 10px; min-height: 26px; max-height: 26px; color: @vv-text; font-size: 14px; }"
             "QLineEdit:hover { border-color: @vv-border-strong; }"
             "QLineEdit:focus { border-color: @vv-primary; border-width: 1px; }"
@@ -313,6 +308,8 @@ QFrame#waveformPageCard > QLabel {
     background-color: @vv-surface;
 }
 )");
+    state_->base_style_sheet_.replace("url(lucide/combo-chevron.svg)", QString("url(%1)").arg(
+        findResourceFile(QStringLiteral("resources/lucide/combo-chevron.svg")).replace('\\', '/')));
     state_->base_style_sheet_.replace("url(lucide/chevron-down.svg)", QString("url(%1)").arg(chevronDownIconPath));
     state_->base_style_sheet_.replace("url(lucide/chevron-down-primary.svg)", QString("url(%1)").arg(chevronDownPrimaryIconPath));
     state_->base_style_sheet_.replace("url(lucide/chevron-up.svg)", QString("url(%1)").arg(chevronUpIconPath));
@@ -1249,8 +1246,7 @@ void MainWindow::updateResponsiveHomeLayout()
     const int compactEpsilonContentWidth = state_->epsilon_panel_
         ? state_->epsilon_panel_->preferredWrappedWidth() + epsilonGroupMargins.left() + epsilonGroupMargins.right()
         : (state_->epsilon_group_ ? state_->epsilon_group_->minimumSizeHint().width() : 0);
-    const int epsilonMinimumWidth = state_->epsilon_group_
-        ? std::max(state_->epsilon_group_->minimumWidth(), state_->epsilon_group_->minimumSizeHint().width()) : 0;
+    const int epsilonMinimumWidth = state_->epsilon_group_ ? state_->epsilon_group_->minimumSizeHint().width() : 0;
     const int motionMinimumWidth = state_->home_motion_card_
         ? std::max(state_->home_motion_card_->minimumWidth(),
                    state_->home_motion_card_->minimumSizeHint().width()) : 0;
@@ -1288,6 +1284,9 @@ void MainWindow::updateResponsiveHomeLayout()
     const bool navigationMotionSideBySide = environmentInOverview &&
         sensorAvailableWidth >= state_->home_navigation_motion_content_width_ + navigationMotionGap;
     if (navigationMotionLayout) {
+        // Reserve the two status panels' width before sharing the remaining
+        // space. A previously stacked grid has a narrower minimum size hint.
+        state_->epsilon_group_->setMinimumWidth(navigationMotionSideBySide ? compactEpsilonContentWidth : 0);
         navigationMotionLayout->setDirection(navigationMotionSideBySide ? QBoxLayout::LeftToRight : QBoxLayout::TopToBottom);
         navigationMotionLayout->setStretch(0, navigationMotionSideBySide ? 1 : 0);
         navigationMotionLayout->invalidate();

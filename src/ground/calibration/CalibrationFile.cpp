@@ -42,6 +42,33 @@ QMap<QString, QMap<int, int>> recordCounts(const CalibrationProject& project)
         for (int wave : {816, 1368}) counts[stage.id][wave] = stage.samples.value(wave).size();
     return counts;
 }
+// The source byte hash identifies the selected file. Copies and embedded documents
+// have their own envelope checksum and omit obsolete per-device metadata.
+bool stripLegacyIdentity(QJsonObject& project)
+{
+    bool changed = !project.take("device_identity").isUndefined();
+    auto stages = project["stages"].toArray();
+    for (qsizetype i = 0; i < stages.size(); ++i) {
+        auto stage = stages.at(i).toObject();
+        auto channels = stage["channels"].toObject();
+        bool stageChanged = false;
+        for (const auto& wave : channels.keys()) {
+            auto rows = channels.value(wave).toArray();
+            bool rowsChanged = false;
+            for (qsizetype n = 0; n < rows.size(); ++n) {
+                auto row = rows.at(n).toObject();
+                if (!row.contains("device_identity")) continue;
+                row.remove("device_identity");
+                rows[n] = row;
+                rowsChanged = true;
+            }
+            if (rowsChanged) { channels[wave] = rows; stageChanged = true; }
+        }
+        if (stageChanged) { stage["channels"] = channels; stages[i] = stage; changed = true; }
+    }
+    if (changed) project["stages"] = stages;
+    return changed;
+}
 QJsonObject documentSummary(QJsonObject document)
 {
     auto project=document["project"].toObject();auto stages=project["stages"].toArray();
@@ -69,6 +96,24 @@ QStringList CalibrationFileStore::drafts() const
 {
     QStringList out;for(const auto& f:QDir(draftsDirectory()).entryList({"*.vcaldraft"},QDir::Files,QDir::Time))out.append(QDir(draftsDirectory()).filePath(f));return out;
 }
+QString CalibrationFileStore::draftCreatedUtc(const QString& filename)
+{
+    QFile file(filename);
+    if (!file.open(QIODevice::ReadOnly)) return {};
+    // Qt writes sorted keys in compact JSON. The project creation time precedes fits and samples.
+    // Parse the header as JSON to distinguish it from the envelope's checkpoint timestamp.
+    auto bytes = file.read(4096);
+    const auto project = bytes.indexOf("\"project\":{");
+    const auto fits = project < 0 ? -1 : bytes.indexOf(",\"fits\":", project);
+    const auto timestamp = [](const QByteArray& json) {
+        return QJsonDocument::fromJson(json).object().value("project")["created_utc"].toString();
+    };
+    if (fits >= 0) {
+        const auto utc = timestamp(bytes.first(fits) + "}}");
+        if (!utc.isEmpty()) return utc;
+    }
+    return timestamp(bytes + file.readAll()); // Also accept reordered or formatted legacy files.
+}
 bool CalibrationFileStore::write(const QString& path,const QJsonObject& j,bool replace,QString *error,bool acquisition) const
 {
     if(!QDir().mkpath(QFileInfo(path).absolutePath())) { *error=ioError(path,QStringLiteral("目录创建失败"));return false; }
@@ -79,7 +124,6 @@ bool CalibrationFileStore::write(const QString& path,const QJsonObject& j,bool r
     }
     if(!replace && QFileInfo::exists(path)) { *error=QStringLiteral("定标文件已存在，不能覆盖：%1").arg(path);return false; }
     QSaveFile file(path);file.setDirectWriteFallback(false);const auto bytes=QJsonDocument(j).toJson(QJsonDocument::Compact);
-    if(bytes.size()>256*1024*1024){*error=ioError(path,QStringLiteral("任务超过当前 schema 的 256 MiB 单文件上限，请保留草稿并缩短新阶段时长"));return false;}
     if(!file.open(QIODevice::WriteOnly) || file.write(bytes)!=bytes.size() || !file.commit()) {
         *error=ioError(path,file.errorString());return false;
     }
@@ -89,19 +133,32 @@ bool CalibrationFileStore::saveDraft(const CalibrationProject& p,QString *error)
 {
     return checkpoint(p,error,false);
 }
-quint64 CalibrationFileStore::draftStorageBytes() const
-{
-    return quint64(QFileInfo(progress_.filename).size())+progress_.bytes;
-}
 bool CalibrationFileStore::checkpoint(const CalibrationProject& p,QString *error,bool acquisition) const
 {
     const auto e=p.validate();if(!e.isEmpty()) { *error=e;return false; }
-    const auto path=QDir(draftsDirectory()).filePath("task_"+p.id+".vcaldraft");
+    const QDir dir(draftsDirectory());
+    auto path = draftPaths_.value(p.id);
+    if (path.isEmpty()) {
+        const auto legacy = dir.filePath("task_" + p.id + ".vcaldraft");
+        if (QFileInfo::exists(legacy)) path = legacy;
+    }
+    bool replace = !path.isEmpty();
+    if (path.isEmpty()) {
+        const auto stamp = QDateTime::fromString(p.createdUtc, Qt::ISODateWithMs).toLocalTime().toString("yyyy-MM-dd_HH-mm-ss-zzz");
+        path = dir.filePath(stamp + ".vcaldraft");
+        for (int suffix = 2; QFileInfo::exists(path); ++suffix) {
+            QString readError;
+            const auto existing = read(path, true, &readError);
+            if (existing.valid && existing.project.id == p.id) { replace = true; break; }
+            path = dir.filePath(stamp + QStringLiteral(" (%1).vcaldraft").arg(suffix));
+        }
+    }
     const auto partsPath=path+QStringLiteral(".parts");
     const auto oldParts=QDir(partsPath).entryList({"*.vcalpart"},QDir::Files);
     const auto checkpoint=document(p,"vaporview_calibration_draft");
-    if(!write(path,checkpoint,true,error,acquisition))return false;
-    progress_={p.id,path,checkpoint["file_id"].toString(),fileStamp(path),{},0,0,recordCounts(p)};
+    if(!write(path,checkpoint,replace,error,acquisition))return false;
+    draftPaths_.insert(p.id, path);
+    progress_={p.id,path,checkpoint["file_id"].toString(),fileStamp(path),{},0,recordCounts(p)};
     // The new file ID makes old parts obsolete atomically, before cleanup.
     for(const auto& part:oldParts)QFile::remove(QDir(partsPath).filePath(part));
     QDir().rmdir(partsPath);
@@ -129,7 +186,7 @@ bool CalibrationFileStore::saveAcquisitionProgress(const CalibrationProject& p,Q
                 const auto& record=rows[row];
                 const auto invalid=record.feature.sourceError();
                 if(!invalid.isEmpty() || record.stageId!=source.id || record.taskId!=p.id ||
-                    record.deviceIdentity!=p.deviceIdentity || record.feature.channel!=channelForWavelength(wave)) {
+                    record.feature.channel!=channelForWavelength(wave)) {
                     *error=QStringLiteral("增量草稿含无效来源记录：%1").arg(invalid);return false;
                 }
                 appended.append(record.toJson());
@@ -149,7 +206,7 @@ bool CalibrationFileStore::saveAcquisitionProgress(const CalibrationProject& p,Q
     const auto filename=QDir(progress_.filename+".parts").filePath(progress_.fileId+'_'+
         QString::number(progress_.sequence+1).rightJustified(8,'0')+".vcalpart");
     if(!write(filename,part,false,error,true))return false;
-    ++progress_.sequence;progress_.bytes+=QFileInfo(filename).size();progress_.head=head;progress_.counts=counts;
+    ++progress_.sequence;progress_.head=head;progress_.counts=counts;
     return true;
 }
 QString CalibrationFileStore::uniqueFilename(const QString& requested) const
@@ -174,7 +231,6 @@ bool CalibrationFileStore::generate(const CalibrationProject& p,const QString& n
 CalibrationFile CalibrationFileStore::decode(QByteArray bytes,bool draft,QString *error,const CalibrationReadObserver& observer)
 {
     error->clear();CalibrationFile f;QJsonParseError parse;
-    if(bytes.size()>256*1024*1024) { *error=QStringLiteral("定标文件超过 256 MiB 限制");return f; }
     f.sha256=QString::fromLatin1(QCryptographicHash::hash(bytes,QCryptographicHash::Sha256).toHex());
     if(observer)observer("file_sha");
     f.compressedDocument_=qCompress(bytes,1);f.compressedDocument_.squeeze();
@@ -188,10 +244,17 @@ CalibrationFile CalibrationFileStore::decode(QByteArray bytes,bool draft,QString
        QUuid(j["file_id"].toString()).isNull() || !QDateTime::fromString(j["created_utc"].toString(),Qt::ISODateWithMs).isValid()) { *error=QStringLiteral("定标文件损坏、SHA-256 不匹配或 schema 不兼容");return f; }
     if(observer)observer("canonical_sha");
     f.id=j["file_id"].toString();f.createdUtc=j["created_utc"].toString();
+    auto project = j["project"].toObject();
+    if (stripLegacyIdentity(project)) {
+        j["project"] = project;
+        j["sha256"] = QString::fromLatin1(calibrationDigest(j));
+        doc = QJsonDocument(j);
+        f.compressedDocument_ = qCompress(doc.toJson(QJsonDocument::Compact), 1);
+    }
     f.summary=documentSummary(doc.object());
     const bool reviewComplete = draft && j["review_complete"].toBool();
     const bool fileGenerated = draft && j["file_generated"].toBool();
-    auto project=j["project"].toObject();doc={};j={};
+    doc={};j={};
     f.project=CalibrationProject::fromJson(std::move(project),error,observer);if(!error->isEmpty())return f;
     f.project.reviewComplete = reviewComplete;
     f.project.fileGenerated = fileGenerated;
@@ -203,14 +266,17 @@ CalibrationFile CalibrationFileStore::decode(QByteArray bytes,bool draft,QString
 CalibrationFile CalibrationFileStore::read(const QString& path,bool draft,QString *error,const CalibrationReadObserver& observer) const
 {
     QFile file(path);if(!file.open(QIODevice::ReadOnly)) { *error=QStringLiteral("无法读取定标文件 %1：%2").arg(path,file.errorString());return {}; }
-    if(file.size()>256*1024*1024) { *error=QStringLiteral("定标文件过大");return {}; }
     auto bytes=file.readAll();
     if(observer)observer("file_read");
     auto f=decode(std::move(bytes),draft,error,observer);f.filename=QFileInfo(path).absoluteFilePath();
     if(!draft || !f.valid)return f;
     const auto partsDirectory=path+QStringLiteral(".parts");
     const auto parts=QDir(partsDirectory).entryList({f.id+"_*.vcalpart"},QDir::Files,QDir::Name);
-    if(parts.isEmpty())return f;
+    const auto rememberPath = [&](const CalibrationFile& draftFile) {
+        if (draftFile.valid && QFileInfo(path).absolutePath() == draftsDirectory() && path.endsWith(".vcaldraft", Qt::CaseInsensitive))
+            draftPaths_.insert(draftFile.project.id, draftFile.filename);
+    };
+    if(parts.isEmpty()) { rememberPath(f); return f; }
     f.project={}; // Avoid keeping a second native copy while rebuilding the full raw arrays.
     auto merged=f.document();auto project=merged["project"].toObject();
     auto stages=project["stages"].toArray();QMap<QString,QMap<int,QJsonArray>> rows;
@@ -218,14 +284,12 @@ CalibrationFile CalibrationFileStore::read(const QString& path,bool draft,QStrin
         const auto stage=value.toObject();
         for(int wave:{816,1368})rows[stage["id"].toString()][wave]=stage["channels"].toObject()[QString::number(wave)].toArray();
     }
-    QString previous;quint64 sequence=0,totalBytes=quint64(file.size());
+    QString previous;quint64 sequence=0;
     for(const auto& name:parts) {
         QFile partFile(QDir(partsDirectory).filePath(name));
-        if(!partFile.open(QIODevice::ReadOnly) || partFile.size()>256*1024*1024) {
+        if(!partFile.open(QIODevice::ReadOnly)) {
             *error=QStringLiteral("无法读取草稿增量文件：%1").arg(name);return {};
         }
-        totalBytes+=partFile.size();
-        if(totalBytes>288ULL*1024*1024){*error=QStringLiteral("草稿检查点及增量超过容量边界，未截断任何文件");return {};}
         QJsonParseError parse;auto part=QJsonDocument::fromJson(partFile.readAll(),&parse).object();
         const auto digest=part.take("sha256").toString();
         if(parse.error!=QJsonParseError::NoError || part["kind"]!="vaporview_calibration_progress" ||
@@ -262,7 +326,7 @@ CalibrationFile CalibrationFileStore::read(const QString& path,bool draft,QStrin
     project["stages"]=stages;merged["project"]=project;merged.remove("sha256");
     merged["sha256"]=QString::fromLatin1(calibrationDigest(merged));
     auto restored=decode(QJsonDocument(merged).toJson(QJsonDocument::Compact),true,error);
-    restored.filename=f.filename;return restored;
+    restored.filename=f.filename;rememberPath(restored);return restored;
 }
 bool CalibrationFileStore::copy(const QString& source,const QString& name,CalibrationFile& out,QString *error) const
 {

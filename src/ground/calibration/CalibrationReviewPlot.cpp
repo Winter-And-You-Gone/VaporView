@@ -63,21 +63,78 @@ void CalibrationReviewPlot::mouseReleaseEvent(QMouseEvent *e)
     }else for(int i=0;i<rows.size();++i)if(selection.contains(position(i).toPoint()))selected_.insert(rows[i].feature.id);
     update();if(selectionChanged)selectionChanged();
 }
+QColor CalibrationFitPlot::lineColor(int index)
+{
+    return QColor::fromHsl((211 + 137 * index) % 360, 175, 125);
+}
 void CalibrationFitPlot::paintEvent(QPaintEvent *)
 {
-    QPainter p(this);p.setRenderHint(QPainter::Antialiasing);p.fillRect(rect(),palette().base());
-    const auto box=QRectF(rect()).adjusted(65,30,-20,-40);p.setPen(palette().mid().color());p.drawRect(box);
-    p.setPen(palette().text().color());p.drawText(QRectF(0,0,width(),25),Qt::AlignCenter,QStringLiteral("%1 · 阶段均值 ± 标准差 / 已知浓度（等权）").arg(WaterCalibrationUnits::opticalChannel(wavelength == 816 ? 1 : 0)));
-    if(!project.fits.contains(wavelength))return;const auto f=project.fits[wavelength].parameters;
-    const double rx=f.rMax-f.rMin,cy=f.cMax-f.cMin;if(rx<=0 || cy<=0)return;
-    const auto map=[&](double r,double c){return QPointF(box.left()+box.width()*(r-f.rMin)/rx,box.bottom()-box.height()*(c-f.cMin)/cy);};
-    p.setPen(QPen(QColor("#d28c37"),2));p.drawLine(map(f.rMin,std::fma(f.a,f.rMin,f.b)),map(f.rMax,std::fma(f.a,f.rMax,f.b)));
-    for(const auto& s:project.stages)if(s.status=="complete") {
-        const auto st=s.statistics(wavelength);if(!st.used)continue;
-        p.setPen(QPen(QColor("#267fb4"),1));p.drawLine(map(st.mean-st.standardDeviation,project.referenceConcentration(wavelength,s)),map(st.mean+st.standardDeviation,project.referenceConcentration(wavelength,s)));
-        p.setBrush(QColor("#267fb4"));p.drawEllipse(map(st.mean,project.referenceConcentration(wavelength,s)),4,4);
+    QPainter painter(this);
+    painter.setRenderHint(QPainter::Antialiasing);
+    painter.fillRect(rect(), palette().base());
+    const auto text = palette().text().color();
+    const auto fm = painter.fontMetrics();
+    const int line = fm.height();
+    painter.setPen(text);
+    painter.drawText(QRect(0,0,width(),2*line), Qt::AlignCenter,
+                     QStringLiteral("%1 nm · 阶段均值与线性拟合").arg(wavelength));
+    if (curves.isEmpty() && points.isEmpty()) {
+        painter.drawText(rect(), Qt::AlignCenter, QStringLiteral("等待已完成阶段")); return;
     }
-    p.setPen(palette().text().color());p.drawText(2,45,QString::number(f.cMax,'g',5));p.drawText(2,int(box.bottom()),QString::number(f.cMin,'g',5));
-    p.drawText(QRectF(0,height()-28,width(),25),Qt::AlignCenter,QStringLiteral("R：%1 ～ %2；浓度单位 %3").arg(f.rMin,0,'g',6).arg(f.rMax,0,'g',6).arg(project.outputUnit(wavelength)));
+    double xmin = INFINITY, xmax = -INFINITY, ymin = INFINITY, ymax = -INFINITY;
+    for (int i = 0; i < points.size(); ++i) {
+        xmin = std::min(xmin, points[i].x() - deviations[i]); xmax = std::max(xmax, points[i].x() + deviations[i]);
+        ymin = std::min(ymin, points[i].y()); ymax = std::max(ymax, points[i].y());
+    }
+    for (const auto& curve : curves) {
+        xmin = std::min(xmin, curve.parameters.rMin); xmax = std::max(xmax, curve.parameters.rMax);
+    }
+    for (const auto& curve : curves) for (double x : {xmin,xmax}) {
+        const double y = std::fma(curve.parameters.a, x, curve.parameters.b);
+        ymin = std::min(ymin,y); ymax = std::max(ymax,y);
+    }
+    const auto pad = [](double& low, double& high) {
+        const double margin = high > low ? (high-low)*0.05 : std::max(1e-8,std::abs(low)*0.05);
+        low -= margin; high += margin;
+    };
+    pad(xmin,xmax); pad(ymin,ymax);
+    const auto tick = [](double v){ return QString::number(v,'g',7); };
+    const int yWidth = std::max(fm.horizontalAdvance(tick(ymin)), fm.horizontalAdvance(tick(ymax)));
+    const QRectF box = QRectF(rect()).adjusted(line + yWidth + 18, 2*line+6, -std::max(24,fm.horizontalAdvance(tick(xmax))/2+4), -3*line-12);
+    if (box.width()<20 || box.height()<20) return;
+    const auto map = [&](double x,double y) {
+        return QPointF(box.left()+(x-xmin)/(xmax-xmin)*box.width(),box.bottom()-(y-ymin)/(ymax-ymin)*box.height());
+    };
+    const int nx = std::clamp(int(box.width() / (fm.horizontalAdvance(tick(xmax)) + 24)), 1, 6);
+    const int ny = std::clamp(int(box.height() / (2*line)), 1, 5);
+    for (int i=0; i<=nx; ++i) {
+        const double x = xmin + (xmax-xmin)*i/nx; const auto pos = map(x,ymin);
+        painter.setPen(palette().mid().color()); painter.drawLine(pos,QPointF(pos.x(),box.top()));
+        painter.setPen(text); painter.drawText(QRectF(pos.x()-80,box.bottom()+3,160,line),Qt::AlignCenter,tick(x));
+    }
+    for (int i=0; i<=ny; ++i) {
+        const double y = ymin + (ymax-ymin)*i/ny; const auto pos = map(xmin,y);
+        painter.setPen(palette().mid().color()); painter.drawLine(pos,QPointF(box.right(),pos.y()));
+        painter.setPen(text); painter.drawText(QRectF(line,pos.y()-line,box.left()-line-5,2*line),Qt::AlignRight|Qt::AlignVCenter,tick(y));
+    }
+    painter.save(); painter.translate(line,box.center().y()); painter.rotate(-90);
+    painter.drawText(QRectF(-box.height()/2,-line/2,box.height(),line),Qt::AlignCenter,QStringLiteral("参考浓度 C (%1)").arg(unit)); painter.restore();
+    painter.drawText(QRectF(box.left(),box.bottom()+line+6,box.width(),2*line),Qt::AlignCenter,
+                     QStringLiteral("归一化峰值 R（无量纲） · 横向误差棒 ±1 SD"));
+    painter.save(); painter.setClipRect(box.adjusted(-1,-1,1,1));
+    for (int i=0; i<curves.size(); ++i) {
+        const auto& f = curves[i].parameters;
+        painter.setPen(QPen(lineColor(i), i == selectedCurve ? 3 : 2,
+                            i == activeCurve && i != selectedCurve ? Qt::DashLine : Qt::SolidLine));
+        painter.drawLine(map(xmin,std::fma(f.a,xmin,f.b)),map(xmax,std::fma(f.a,xmax,f.b)));
+    }
+    painter.setPen(QPen(text,1.5)); painter.setBrush(palette().base());
+    for (int i=0; i<points.size(); ++i) {
+        const auto& pt = points[i]; auto a=map(pt.x()-deviations[i],pt.y()), b=map(pt.x()+deviations[i],pt.y());
+        painter.drawLine(a,b);
+        for (auto end : {a,b}) painter.drawLine(end-QPointF(0,3),end+QPointF(0,3));
+        painter.drawEllipse(map(pt.x(),pt.y()),3.5,3.5);
+    }
+    painter.restore();
 }
 }

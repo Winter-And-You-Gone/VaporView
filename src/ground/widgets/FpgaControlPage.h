@@ -55,6 +55,7 @@ public:
     void setHardwareValues(const QMap<quint32, quint32> &values);
     void setTemperatureConnectionState(bool connected, const QString& detail = {}, bool identifying = false);
     void setManagementState(const QJsonObject& state);
+    void finishDeviceDefaults(const QJsonObject& result);
     void finishMotorOperation(const QJsonObject& request, bool success);
     void updateSensor(const VaporView::FpgaSensor::Reading &reading);
     void updateWaveform(const VaporView::FpgaWave::CompletedStream &stream, bool replay = false);
@@ -75,7 +76,8 @@ signals:
     void waveformDisplayUpdated(quint16 source, const QVector<QVector<double>> &samples,
                                 const QStringList &components, const QString &detail, quint32 totalPoints, bool preview, quint64 sampleStride = 1);
     // Maximum H2 divided by cycle mean H1, before display decimation.
-    void secondHarmonicPeakReady(quint16 source, quint32 cycleId, quint64 timestamp, double peak, bool preview);
+    void simulationCycleTrendReady(quint16 source, quint32 cycle, quint64 tick, quint64 hostUs, double peak, double rawPeak);
+    void secondHarmonicPeakReady(quint16 source, quint32 cycleId, quint64 timestamp, double peak, bool preview, double rawPeak);
     void discoverDevicesRequested();
     void connectRequested(const QString &locator, const QString &backend);
     void disconnectRequested();
@@ -150,6 +152,8 @@ private:
     QComboBox *navigationDevice_ = nullptr;
     QMap<quint32,QDoubleSpinBox*> sensorParameterInputs_;
     QMap<quint32,quint32> hardwareValues_;
+    std::function<void()> pendingDefaultSave_;
+    bool defaultRequestPending_=false;
     QMap<quint16, QLabel*> sensorLabels_;
     QMap<quint16, QWidget*> plots_, secondPlots_;
     QMap<quint16, QLabel*> firstPlotTitles_, secondPlotTitles_;

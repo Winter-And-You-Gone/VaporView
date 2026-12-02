@@ -1,5 +1,5 @@
 #include "RealtimePeakBus.h"
-#include "FpgaHarmonics.h"
+#include "../wave/FpgaTrendPeak.h"
 #include <QCryptographicHash>
 #include <QMutexLocker>
 
@@ -7,16 +7,16 @@ namespace VaporView::Ground::Calibration
 {
 RealtimePeakBus::RealtimePeakBus(QObject *parent):QObject(parent),stream_(calibrationUuid())
 { qRegisterMetaType<PeakRecord>(); }
-void RealtimePeakBus::setDevice(bool connected,const QJsonObject& identity)
+void RealtimePeakBus::setDevice(bool connected,const QString& transport)
 {
     {
         QMutexLocker lock(&mutex_);
-        if(connected_==connected && identity_==identity) return;
-        connected_=connected;identity_=identity;
+        if(connected_==connected && transport_==transport) return;
         stream_=calibrationUuid();++segment_;sequence_=0;keys_.clear();seen_.clear();
         remoteStream_.clear();remoteSequence_=0;
+        connected_=connected;transport_=transport;
     }
-    emit deviceChanged(connected,identity);
+    emit deviceChanged(connected,transport);
 }
 void RealtimePeakBus::boundary() { QMutexLocker lock(&mutex_);++segment_; }
 QJsonObject RealtimePeakBus::diagnostics() const
@@ -32,7 +32,7 @@ void RealtimePeakBus::publish(quint64 host,const FpgaWave::CompletedStream& s,co
     PeakRecord r;
     {
         QMutexLocker lock(&mutex_);++inputCount_;if(!connected_) return;
-        if(!transport.isEmpty() && identity_.value("transport")!=transport)return;
+        if(!transport.isEmpty() && transport_!=transport)return;
         const auto key=s.featureStreamId+QStringLiteral("%1:%2:%3:%4").arg(segment_).arg(s.source).arg(s.timestamp).arg(s.cycleId);
         if(seen_.contains(key)){++duplicateCount_;return;}
         seen_.insert(key);keys_.enqueue(key);if(keys_.size()>4096)seen_.remove(keys_.dequeue());
@@ -49,10 +49,15 @@ void RealtimePeakBus::publish(quint64 host,const FpgaWave::CompletedStream& s,co
         r.waterFileSha=s.waterFileSha;
         r.waterStatus=s.waterStatus;
         r.waterIntegral=s.waterIntegral;
-        r.deviceIdentity=identity_;++publishedCount_;if(f.quality&16)++continuityCount_;
+        r.remotePreview = transport_ == "remote_fpga";
+        ++publishedCount_;if(f.quality&16)++continuityCount_;
     }
     if(!s.dliaPoints.isEmpty())r.incomingWave=std::make_shared<FpgaWave::CompletedStream>(s);
     r.rawWave=s.calibrationWave;
     emit peakReady(r);
+    const double raw = r.feature.invalidReason().isEmpty() ? r.feature.peak : qQNaN();
+    const double filtered = std::isfinite(raw) ? FpgaWave::filteredTrendPeak(s) : qQNaN();
+    emit cycleTrendReady(s.source, s.cycleId, s.timestamp, host,
+                         std::isfinite(filtered) ? filtered : raw, std::isfinite(filtered) ? raw : qQNaN());
 }
 }

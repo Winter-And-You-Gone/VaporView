@@ -1,5 +1,7 @@
 #include "SkySessionRecorder.h"
 #include "FailingRecordingStorage.h"
+#include "shared/session/CalibrationWaves.h"
+#include <QUuid>
 #include "FpgaHarmonics.h"
 #include "FpgaDeviceController.h"
 #include "FpgaDeviceSession.h"
@@ -62,6 +64,54 @@ void checkPackage(const QString& directory, int count) {
     require(!manifest.value("raw_files").toObject().contains("fpga_vlp1"),"manifest does not advertise removed archive");
     require(manifest.value("waveform_processing").toObject().value("algorithm_version").toInt()==1,"normalization rule is traceable");
     require(read(QDir(directory).filePath("sensors/waveform_features.csv")).trimmed().split('\n').size()==count+1,"feature csv includes every cycle");
+}
+void adcRoundTrip() {
+    QTemporaryDir root;
+    Ground::Session::GroundRecordingService ground;
+    Ground::Session::GroundRecordingOptions options;
+    options.baseDirectory = root.filePath("ground");
+    QString error;
+    SkySessionRecorder sky;
+    require(ground.start(options) && sky.start(root.filePath("sky"),"",0,&error), "start both recorders");
+    Session::CalibrationWaves evidence;
+    const auto run = QUuid::createUuid().toString(QUuid::WithoutBraces);
+    require(evidence.open(root.path(),run,error), "open calibration evidence");
+    for (int channel = 0; channel < 2; ++channel) {
+        FpgaWave::CompletedStream s;
+        s.source = 0x20 + channel; s.message = 0x1000; s.cycleId = 123; s.timestamp = 0xabcdef0123456789ULL;
+        s.rate = 1000000; s.totalPoints = 4; s.format = channel; s.adcBits = 32;
+        s.partial = true; s.continuityError = true; s.fragmentFirstPoints = {0,3}; s.fragmentPointCounts = {2,1};
+        for (quint32 word : {0xffffffffu, 0x01000001u, 0x80000000u}) {
+            char bytes[4]; qToLittleEndian(word, bytes); s.pointBytes.append(bytes, 4);
+        }
+        require(ground.recordFpgaAdc(nowUs(),s) && sky.recordFpgaAdc(nowUs(),s) && evidence.appendAdc(nowUs(),s,error), "admit ADC on all writers");
+    }
+    const auto directory = ground.status().sessionDirectory;
+    const auto skyDirectory = sky.sessionDirectory();
+    require(ground.recordFpgaHarmonics(nowUs(),wave()) && sky.recordFpgaHarmonics(nowUs(),wave()), "interleave DLIA");
+    require(!ground.stop().writeFailed && sky.stop(&error), "drain both recorders");
+    evidence.close();
+    for (const auto& path : {directory + "/raw/waveform.dat", skyDirectory + "/raw/waveform.dat", root.filePath(run + ".adc.dat")}) {
+        QFile file(path); require(file.open(QIODevice::ReadOnly), "open raw ADC file");
+        const auto scan = SessionRawDat::scan(file);
+        require(scan.success() && scan.records.size() == (path.endsWith(".adc.dat") ? 2 : 3), "ADC and harmonic indices");
+        for (int channel = 0; channel < 2; ++channel) {
+            const auto& record = scan.records[channel];
+            require(record.header.recordType == SessionRawDat::kRecordTypeAdc && file.seek(record.payloadOffset), "ADC ordinal");
+            const auto payload = file.read(record.header.payloadSize);
+            QVector<double> samples; Session::AdcLayout adc;
+            require(Session::parseAdcHeader(payload, payload.size(), adc) && adc.channel == 0x20 + channel && adc.cycle == 123 && adc.tick == 0xabcdef0123456789ULL && adc.stored == 3 && adc.rate == 1000000 && adc.quality, "ADC clock and fragment metadata");
+            require(Session::decodeAdc(payload,samples) && samples.size() == 4 && samples[0] == (channel ? 4294967295. : -1.) && samples[1] == 16777217. && std::isnan(samples[2]) && samples[3] == (channel ? 2147483648. : -2147483648.), "lossless ADC codes, signedness and missing position");
+        }
+    }
+    Ground::SessionMetadata md; md.sessionDirectory = directory; md.waveformRawFilename = directory + "/raw/waveform.dat";
+    auto catalog = Ground::SessionWaveformRepository::loadCatalog(md);
+    require(catalog.success && catalog.catalog.fpgaChoices.size() == 5, "viewer lists two ADC channels and three DLIA choices");
+    for (int i=0;i<2;++i) {
+        require(Ground::SessionWaveformRepository::selectFpgaWaveform(catalog.catalog,i), "select ADC channel");
+        const auto frame = Ground::SessionWaveformRepository::readFrame(catalog.catalog,0);
+        require(frame.success && frame.samples.size()==4 && std::isnan(frame.samples[2]), "viewer preserves ADC gap");
+    }
 }
 void commonFormatAndPreview() {
     auto s=wave();
@@ -205,6 +255,7 @@ void concurrentLifecycle() {
 }
 int main(int argc,char **argv) {
     QCoreApplication application(argc,argv);
+    if (application.arguments().contains("--adc")) { adcRoundTrip(); return 0; }
     commonFormatAndPreview(); groundRoundTrip(); recordingPrecedesPresentationCoalescing(); skyRoundTripAndFailures(); concurrentLifecycle();
     std::cout<<"Unified FPGA harmonic recording passed; physical USB not exercised\n";
 }

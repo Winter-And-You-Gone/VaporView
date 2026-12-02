@@ -687,7 +687,8 @@ void configureHighResolutionTerrain(osgEarth::MapNode* mapNode)
     terrainOptions.setTilePixelSize(kTerrainTilePixelSize);
     terrainOptions.setScreenSpaceError(0.0f);
     terrainOptions.setHeightFieldSkirtRatio(0.02f);
-    terrainOptions.setProgressive(true);
+    // Prioritize visible tiles after a camera jump instead of waiting for every parent LOD.
+    terrainOptions.setProgressive(false);
     terrainOptions.setMergesPerFrame(2u);
     terrainOptions.setMaxTilesToUnloadPerFrame(4u);
     const unsigned hwThreads = (std::max)(2u, std::thread::hardware_concurrency());

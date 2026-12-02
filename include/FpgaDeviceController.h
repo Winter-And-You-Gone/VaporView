@@ -57,6 +57,7 @@ public slots:
     void setSensorEnabled(quint16 source, bool enable);
     void connectSensor(const QJsonObject& request);
     void configureSensor(const QJsonObject& request);
+    void requestRecordingRaw(bool required);
     void setRawEnabled(bool enable);
     void setTemperature(double celsius);
     void replaySession(const QString& directory);
@@ -79,6 +80,7 @@ signals:
     void temperatureConnectionChanged(bool connected, const QString& detail, bool identifying = false);
     void waveformUpdated(const VaporView::FpgaWave::CompletedStream& stream);
     void harmonicCycleReady(quint64 hostTimestampUs, const VaporView::FpgaWave::CompletedStream& stream);
+    void adcCycleReady(quint64 hostTimestampUs, const VaporView::FpgaWave::CompletedStream& stream);
     void logRecordGenerated(const VaporView::LogRecord& record);
     void rawFrame(quint64 hostTimestampUs, const QByteArray& wireBytes);
     void rawCommand(quint64 hostTimestampUs, const QByteArray& wireBytes);
@@ -124,6 +126,7 @@ private:
     void queueWmsConfiguration(FpgaControlConfig config);
     void queueAcquisitionStart(bool enableDacs, const FpgaControlConfig& config);
     void readExtensions();
+    void persistParameters(quint32 command);
     void callback(std::function<void()> action);
     void executeExtension(const QJsonObject& request, bool polling = false);
     void deferExtensionOperation(const QJsonObject& request,quint64 generation,qint64 deadline);
@@ -207,6 +210,7 @@ private:
     bool wmsApplied_ = false;
     bool drainWaveforms_ = false, backgroundRefresh_ = false, recoveringConnection_ = false, connectionRecoveryFailed_ = false;
     QString operation_, detail_, installedBackend_;
+    bool recordingRawRequired_ = false, recordingOwnsRaw_ = false, recordingRawRetry_ = false;
     std::optional<bool> rawOperation_;
 };
 }

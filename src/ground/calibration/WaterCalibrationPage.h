@@ -13,8 +13,6 @@ public:
     ~WaterCalibrationPage() override;
     void setTheme(bool dark, int fontScalePercent = 100);
     std::shared_ptr<CalibrationService> service() const;
-    void loadConcentrationResults(const QString& filename);
-    void exportConcentrationResults(const QString& filename);
 protected:
     void showEvent(QShowEvent *) override;
 private:
@@ -23,6 +21,7 @@ private:
     void refresh();
     void refreshSteps(bool force = false);
     void refreshReview();
+    void refreshFitPreview();
     void refreshCompensation();
 };
 }

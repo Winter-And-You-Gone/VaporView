@@ -14,12 +14,12 @@ namespace VaporView::Map3D::Detail {
 inline constexpr auto kEoxSentinel2LayerName = "EOX Sentinel-2 cloudless 2024 imagery";
 inline const auto kEoxSentinel2Source = QStringLiteral("online:eox_sentinel2_2024");
 inline const auto kEoxSentinel2Template = QStringLiteral(
-    "https://tiles.maps.eox.at/wmts/1.0.0/s2cloudless-2024_3857/default/g/{z}/{y}/{x}.jpg");
+    "https://tiles.maps.eox.at/wmts/1.0.0/s2cloudless-2024/default/WGS84/{z}/{y}/{x}.jpg");
 inline constexpr auto kEoxSentinel2Attribution =
     "EOxCloudless https://cloudless.eox.at by EOX IT Services GmbH (Contains modified Copernicus Sentinel data 2024)";
 inline constexpr auto kEoxSentinel2UsageUrl = "https://cloudless.eox.at/license-non-commercial";
-// The shared "g" matrix advertises levels through 21, but the 2024 layer serves 0–18.
-inline constexpr unsigned kEoxSentinel2MaxLevel = 18u;
+// The WGS84 matrix has two columns at level zero and ends at level 17.
+inline constexpr unsigned kEoxSentinel2MaxLevel = 17u;
 
 inline QNetworkRequest eoxSentinel2TileRequest(const osgEarth::TileKey& key)
 {
@@ -38,7 +38,8 @@ public:
     {
         setName(kEoxSentinel2LayerName);
         setURL(osgEarth::URI(kEoxSentinel2Template.toStdString()));
-        setProfile(osgEarth::Profile::create(osgEarth::Profile::SPHERICAL_MERCATOR));
+        setProfile(osgEarth::Profile::create(osgEarth::Profile::GLOBAL_GEODETIC));
+        setAsyncLoading(true);
         setFormat("jpg");
         setAttribution(kEoxSentinel2Attribution);
         options().minLevel() = 0u;

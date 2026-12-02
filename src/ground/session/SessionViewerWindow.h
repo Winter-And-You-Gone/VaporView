@@ -37,6 +37,7 @@ namespace VaporView::Ground::SessionUi
 {
 class SessionDeviceDataWidget;
 class SessionLoadingDialog;
+class SessionAllanPage;
 class SessionOverviewWidget;
 class SessionPpkWidget;
 class SessionWaveformWidget;
@@ -47,7 +48,7 @@ class SessionViewerWindow : public QMainWindow
     Q_OBJECT
 
 public:
-    enum class Page { Data, Trajectory, Ppk, RawData };
+    enum class Page { Data, Trajectory, Ppk, RawData, Allan };
     Q_ENUM(Page)
     using RecordingDirectoryProvider = std::function<QString()>;
 
@@ -152,6 +153,7 @@ private:
     QLabel *sidebar_logo_ = nullptr;
     bool sidebar_logo_hovered_ = false;
     int last_sidebar_visible_width_ = 62;
+    VaporView::Ground::SessionUi::SessionAllanPage *allan_page_ = nullptr;
     QWidget *tool_pages_[3]{};
     QWidget *empty_pages_[3]{};
     QLabel *empty_labels_[3]{};
@@ -165,6 +167,7 @@ private:
     bool ppk_session_available_ = false;
     bool navigation_refresh_pending_ = false;
     VaporView::Ground::SessionUi::SessionWaveformWidget *waveform_page_;
+    QLabel *channel_details_ = nullptr, *selected_wave_stats_ = nullptr;
     QComboBox *fpga_wave_choice_ = nullptr;
     VaporView::Ground::SessionUi::SessionDeviceDataWidget *device_data_page_;
     std::unique_ptr<VaporView::Ground::SessionUi::SessionLoadingDialog> loading_dialog_;

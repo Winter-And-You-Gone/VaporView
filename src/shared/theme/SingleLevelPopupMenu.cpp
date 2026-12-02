@@ -3,11 +3,15 @@
 #include "shared/theme/AppTheme.h"
 
 #include <QAction>
+#include <QComboBox>
+#include "shared/theme/ComboBoxStyle.h"
+#include <QVariantAnimation>
 #include <QApplication>
 #include <QEvent>
 #include <QFontMetrics>
 #include <QFocusEvent>
 #include <QGuiApplication>
+#include <QGraphicsDropShadowEffect>
 #include <QHideEvent>
 #include <QKeyEvent>
 #include <QLabel>
@@ -15,6 +19,7 @@
 #include <QPainter>
 #include <QPainterPath>
 #include <QPaintEvent>
+#include <QPixmapCache>
 #include <QImage>
 #include <QRegion>
 #include <QResizeEvent>
@@ -34,6 +39,11 @@ namespace
 {
 constexpr int kPopupBoundaryMargin = 8;
 constexpr const char *kDefaultRowObjectName = "singleLevelPopupMenuRow";
+
+bool isComboPopup(const QWidget *menu)
+{
+    return menu && qobject_cast<QComboBox *>(menu->parentWidget());
+}
 
 QString accessibleNameFromText(QString text)
 {
@@ -584,15 +594,26 @@ void SingleLevelPopupMenuRow::paintEvent(QPaintEvent *event)
     painter.setRenderHint(QPainter::Antialiasing, true);
 
     const bool active = isEnabled();
-    if (active && (hovered_ || keyboard_focus_highlight_ || isDown()))
+    const bool comboRow = isComboPopup(parentWidget());
+    if (active && (hovered_ || keyboard_focus_highlight_ || isDown() || (comboRow && checked_)))
     {
-        QColor fill = appThemeColor(AppThemeColor::MenuHover, isDarkThemeEnabled());
+        QColor fill = comboRow ? ComboBoxStyle::highlight(isDarkThemeEnabled())
+                               : appThemeColor(AppThemeColor::MenuHover, isDarkThemeEnabled());
         if (isDown())
         {
             fill = fill.darker(isDarkThemeEnabled() ? 118 : 104);
         }
-        painter.fillRect(rect(), fill);
+        if (comboRow)
+        {
+            painter.setPen(Qt::NoPen);
+            painter.setBrush(fill);
+            painter.drawRoundedRect(rect().adjusted(0, 1, 0, -1), 6, 6);
+        }
+        else
+            painter.fillRect(rect(), fill);
     }
+    if (comboRow && checked_)
+        ComboBoxStyle::drawCheck(painter, check_label_->geometry(), isDarkThemeEnabled());
 }
 
 void SingleLevelPopupMenuRow::resizeEvent(QResizeEvent *event)
@@ -627,7 +648,7 @@ void SingleLevelPopupMenuRow::updateCheckIcon()
     setProperty("hasCheckIcon", checked_ && !check_icon_.isNull());
     setProperty("hasUncheckedIcon", !checked_ && !unchecked_icon_.isNull());
     const QIcon& icon = checked_ ? check_icon_ : unchecked_icon_;
-    if (icon.isNull())
+    if (isComboPopup(parentWidget()) || icon.isNull())
     {
         check_label_->clear();
         return;
@@ -638,7 +659,8 @@ void SingleLevelPopupMenuRow::updateCheckIcon()
 void SingleLevelPopupMenuRow::updateLabelStyles()
 {
     const bool dark = isDarkThemeEnabled();
-    const QString textColor = appThemeColorName(isEnabled() ? AppThemeColor::MenuText
+    const QString textColor = isComboPopup(parentWidget()) && isEnabled() ? ComboBoxStyle::text(dark).name()
+        : appThemeColorName(isEnabled() ? AppThemeColor::MenuText
                                                            : AppThemeColor::MenuDisabledText,
                                                 dark);
     const QString checkColor = appThemeColorName(isEnabled() ? AppThemeColor::MenuCheckText
@@ -798,12 +820,12 @@ void SingleLevelPopupMenu::setBottomShadowMargin(int margin)
 
 int SingleLevelPopupMenu::shadowMargin() const
 {
-    return panel_padding_ >= 8 ? shadow_margin_ : 0;
+    return (panel_padding_ >= 8 || isComboPopup(this)) ? shadow_margin_ : 0;
 }
 
 int SingleLevelPopupMenu::bottomShadowMargin() const
 {
-    return panel_padding_ >= 8 ? bottom_shadow_margin_ : 0;
+    return (panel_padding_ >= 8 || isComboPopup(this)) ? bottom_shadow_margin_ : 0;
 }
 
 void SingleLevelPopupMenu::setPanelContentWidth(int width)
@@ -815,7 +837,7 @@ QSize SingleLevelPopupMenu::sizeHint() const
 {
     const QSize fallback = QMenu::sizeHint();
     const QList<SingleLevelPopupMenuRow *> menuRows = rows();
-    if (menuRows.isEmpty() || panel_padding_ < 8)
+    if (menuRows.isEmpty() || shadowMargin() == 0)
     {
         return fallback;
     }
@@ -859,8 +881,8 @@ void SingleLevelPopupMenu::refreshTheme()
     }
 
     const bool dark = isDarkThemeEnabled();
-    const int horizontalPadding = panel_padding_ >= 8 ? 0 : panel_padding_;
-    const bool floatingPanel = panel_padding_ >= 8;
+    const int horizontalPadding = isComboPopup(this) || panel_padding_ < 8 ? panel_padding_ : 0;
+    const bool floatingPanel = shadowMargin() > 0;
     setAttribute(Qt::WA_TranslucentBackground, true);
     setAttribute(Qt::WA_NoSystemBackground, floatingPanel);
     setAttribute(Qt::WA_StyledBackground, !floatingPanel);
@@ -878,8 +900,8 @@ void SingleLevelPopupMenu::refreshTheme()
               .arg(panel_padding_)
               .arg(horizontalPadding)
         : QStringLiteral("background-color: %1; border: 1px solid %2; border-radius: %3px; padding: %4px %5px;")
-              .arg(appThemeColorName(AppThemeColor::MenuPanel, dark),
-                   appThemeColorName(AppThemeColor::Border, dark))
+              .arg(isComboPopup(this) ? ComboBoxStyle::panel(dark).name() : appThemeColorName(AppThemeColor::MenuPanel, dark),
+                   isComboPopup(this) ? ComboBoxStyle::border(dark).name() : appThemeColorName(AppThemeColor::Border, dark))
               .arg(corner_radius_)
               .arg(panel_padding_)
               .arg(horizontalPadding);
@@ -889,6 +911,9 @@ void SingleLevelPopupMenu::refreshTheme()
         "QMenu#%1::item:selected { background-color: transparent; }")
         .arg(objectName(), panelRule);
     setStyleSheet(styleSheet);
+    // The Windows 11 style installs its own offset shadow during polish.
+    if (isComboPopup(this) && qobject_cast<QGraphicsDropShadowEffect *>(graphicsEffect()))
+        setGraphicsEffect(nullptr);
 
     for (SingleLevelPopupMenuRow *row : rows())
     {
@@ -919,7 +944,14 @@ void SingleLevelPopupMenu::popupFrom(QWidget *anchor, SingleLevelPopupAnchor anc
                                                  anchor->height() - margin));
     }
     const QRect available = popupAvailableGeometry(this, anchor);
-    if (available.isValid())
+    auto *combo = qobject_cast<QComboBox *>(anchor);
+    if (combo && !actions().isEmpty())
+    {
+        const int index = std::clamp(combo->currentIndex(), 0, int(actions().size() - 1));
+        const QRect row = actionGeometry(actions().at(index));
+        popupTopLeft.setY(anchorRect.center().y() - row.center().y());
+    }
+    else if (available.isValid())
     {
         const bool exceedsBottom = popupTopLeft.y() + popupSize.height() > available.bottom() + 1;
         if (exceedsBottom)
@@ -936,6 +968,45 @@ void SingleLevelPopupMenu::popupFrom(QWidget *anchor, SingleLevelPopupAnchor anc
     popup(popupTopLeft);
     move(popupTopLeft);
     applyRoundedMask();
+    if (combo && !actions().isEmpty())
+    {
+        const int index = std::clamp(combo->currentIndex(), 0, int(actions().size() - 1));
+        popupTopLeft.setY(anchorRect.center().y() - actionGeometry(actions().at(index)).center().y());
+        move(constrainedPopupTopLeft(this, anchor, popupTopLeft, size()));
+        startRowReveal(actionGeometry(actions().at(index)));
+    }
+}
+
+void SingleLevelPopupMenu::startRowReveal(const QRect& selectedRow)
+{
+    const QRect panel = panelRect();
+    if (!panel.contains(selectedRow) || rows().size() < 2)
+        return;
+
+    // Keep the composited window and row positions stable. Clip only child widgets
+    // and paint the panel edges around the visible rows as the list opens.
+    row_reveal_ = new QVariantAnimation(this);
+    row_reveal_->setDuration(150);
+    row_reveal_->setEasingCurve(QEasingCurve::OutCubic);
+    const auto reveal = [this, panel, selectedRow](qreal progress) {
+        revealed_panel_ = panel.adjusted(0, qRound((selectedRow.top() - panel.top()) * (1 - progress)),
+                                         0, -qRound((panel.bottom() - selectedRow.bottom()) * (1 - progress)));
+        for (auto *row : rows())
+        {
+            const QRect clip = revealed_panel_.translated(-row->pos()).intersected(row->rect());
+            if (clip == row->rect())
+                row->clearMask();
+            else
+                row->setMask(QRegion(clip.isEmpty() ? QRect(-1, -1, 1, 1) : clip));
+        }
+        update();
+    };
+    row_reveal_->setStartValue(0.0);
+    row_reveal_->setEndValue(1.0);
+    connect(row_reveal_, &QVariantAnimation::valueChanged, this,
+            [reveal](const QVariant& value) { reveal(value.toReal()); });
+    reveal(0);
+    row_reveal_->start();
 }
 
 void SingleLevelPopupMenu::applyRoundedMask()
@@ -976,33 +1047,71 @@ void SingleLevelPopupMenu::paintEvent(QPaintEvent *event)
     painter.fillRect(rect(), Qt::transparent);
     painter.setCompositionMode(QPainter::CompositionMode_SourceOver);
 
-    const QRectF panel = panelRect();
+    const QRectF fullPanel = panelRect();
+    const QRectF panel = revealed_panel_.isValid() ? QRectF(revealed_panel_) : fullPanel;
     if (!panel.isValid() || panel.isEmpty())
     {
         return;
     }
 
     const bool dark = isDarkThemeEnabled();
-    const QColor shadowTint = QColor(0, 0, 0);
-    const bool extendedBottomShadow = bottomShadowMargin() > shadowMargin();
-    const QImage softShadow = boxBlurredAlpha(size(),
-                                              panel.adjusted(-1.0, 7.0, 1.0, extendedBottomShadow ? 0.0 : 10.0),
-                                              corner_radius_ + 2.0,
-                                              extendedBottomShadow ? 7 : 9,
-                                              extendedBottomShadow ? 14 : 9,
-                                              3);
-    const QImage contactShadow = boxBlurredAlpha(size(),
-                                                 panel.adjusted(0.0, 1.0, 0.0, extendedBottomShadow ? 0.0 : 2.0),
-                                                 corner_radius_,
-                                                 extendedBottomShadow ? 3 : 4,
-                                                 extendedBottomShadow ? 7 : 4,
-                                                 2);
-    drawTintedAlphaImage(painter, softShadow, shadowTint, dark ? 82 : 38);
-    drawTintedAlphaImage(painter, contactShadow, shadowTint, dark ? 48 : 14);
+    // Cache the logical-pixel shadow only; the panel and its rows still paint at native DPI.
+    const QString key = QStringLiteral("vaporview/menu-shadow/%1/%2/%3/%4/%5/%6/%7")
+        .arg(width()).arg(height()).arg(shadowMargin()).arg(bottomShadowMargin()).arg(corner_radius_).arg(dark).arg(isComboPopup(this));
+    QPixmap shadow;
+    if (!QPixmapCache::find(key, &shadow))
+    {
+        shadow = QPixmap(size());
+        shadow.fill(Qt::transparent);
+        QPainter shadowPainter(&shadow);
+        if (isComboPopup(this))
+        {
+            // ZCode shadow-md: 0 4px 6px -1px and 0 2px 4px -2px, both black at 10%.
+            const auto layer = [&](int offset, int inset, int blur) {
+                const QRectF shape = fullPanel.adjusted(inset, inset, -inset, -inset).translated(0, offset);
+                drawTintedAlphaImage(shadowPainter, boxBlurredAlpha(size(), shape, corner_radius_ - inset,
+                                                                    blur, blur, 3), Qt::black, 26);
+            };
+            layer(4, 1, 3);
+            layer(2, 2, 2);
+        }
+        else
+        {
+            const bool extended = bottomShadowMargin() > shadowMargin();
+            const int blurX = std::min(extended ? 7 : 9, std::max(1, shadowMargin() / 3));
+            const int blurY = std::min(extended ? 14 : 9, std::max(1, bottomShadowMargin() / 3));
+            const QImage soft = boxBlurredAlpha(size(),
+                panel.adjusted(-1, std::min(7, blurY), 1, extended ? 0 : 10),
+                corner_radius_ + 2, blurX, blurY, 3);
+            const QImage contact = boxBlurredAlpha(size(), panel.adjusted(0, 1, 0, extended ? 0 : 2),
+                corner_radius_, std::min(extended ? 3 : 4, blurX), std::min(extended ? 7 : 4, blurY), 2);
+            drawTintedAlphaImage(shadowPainter, soft, Qt::black, dark ? 82 : 38);
+            drawTintedAlphaImage(shadowPainter, contact, Qt::black, dark ? 48 : 14);
+        }
+        shadowPainter.end();
+        QPixmapCache::insert(key, shadow);
+    }
+    // Translate the two halves of the cached shadow with the moving panel edges.
+    const int split = qRound(panel.center().y());
+    const int topOffset = qRound(panel.top() - fullPanel.top());
+    const int bottomOffset = qRound(panel.bottom() - fullPanel.bottom());
+    const QRect upper(0, 0, width(), split);
+    const QRect lower(0, split, width(), height() - split);
+    painter.drawPixmap(upper, shadow, upper.translated(0, -topOffset));
+    painter.drawPixmap(lower, shadow, lower.translated(0, -bottomOffset));
 
     QPainterPath panelPath;
     panelPath.addRoundedRect(panel, corner_radius_, corner_radius_);
-    painter.fillPath(panelPath, dark ? appThemeColor(AppThemeColor::MenuPanel, dark) : QColor(255, 255, 255));
+    if (isComboPopup(this))
+    {
+        painter.fillPath(panelPath, ComboBoxStyle::panel(dark));
+        painter.setBrush(Qt::NoBrush);
+        painter.setPen(ComboBoxStyle::border(dark));
+        painter.drawRoundedRect(panel.adjusted(0.5, 0.5, -0.5, -0.5), corner_radius_, corner_radius_);
+    }
+    else
+        painter.fillPath(panelPath, dark ? appThemeColor(AppThemeColor::MenuPanel, dark) : QColor(255, 255, 255));
+
 }
 
 bool SingleLevelPopupMenu::eventFilter(QObject *object, QEvent *event)
@@ -1020,6 +1129,11 @@ bool SingleLevelPopupMenu::eventFilter(QObject *object, QEvent *event)
 
 void SingleLevelPopupMenu::hideEvent(QHideEvent *event)
 {
+    delete row_reveal_;
+    row_reveal_ = nullptr;
+    revealed_panel_ = {};
+    for (auto *row : rows())
+        row->clearMask();
     const bool keepOpenAfterTrigger = keep_open_after_trigger_;
     clearRowHoverStates();
     for (SingleLevelPopupMenuRow *row : rows())
@@ -1267,7 +1381,7 @@ void SingleLevelPopupMenu::restoreKeptOpenPopup()
 
 void SingleLevelPopupMenu::syncRowWidths()
 {
-    if (panel_padding_ < 8)
+    if (shadowMargin() == 0)
     {
         return;
     }
@@ -1275,7 +1389,7 @@ void SingleLevelPopupMenu::syncRowWidths()
     {
         return;
     }
-    const int availableWidth = std::max(1, panelRect().width());
+    const int availableWidth = std::max(1, panelRect().width() - (isComboPopup(this) ? 2 * panel_padding_ : 0));
     for (SingleLevelPopupMenuRow *row : rows())
     {
         if (!row)

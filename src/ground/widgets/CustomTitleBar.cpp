@@ -4,6 +4,8 @@
 #include <QApplication>
 #include <QCursor>
 #include <QDialog>
+#include <QFileDialog>
+#include <QMessageBox>
 #include <QDir>
 #include <QEvent>
 #include <QFile>
@@ -21,7 +23,6 @@
 #include <QPixmap>
 #include <QPointer>
 #include <QPushButton>
-#include <QScreen>
 #include <QSizePolicy>
 #include <QSvgRenderer>
 #include <QStyle>
@@ -212,20 +213,6 @@ void updateTitleLogo(QLabel *logo, bool dark)
         logo->setPixmap(renderLogo(dark, renderSize > 1 ? renderSize : 44, logo->devicePixelRatioF()));
 }
 
-QRect availableGeometryFor(QWidget *window)
-{
-    QScreen *screen = window && window->windowHandle() ? window->windowHandle()->screen() : nullptr;
-    if (!screen && window)
-    {
-        screen = window->screen();
-    }
-    if (!screen)
-    {
-        screen = QGuiApplication::primaryScreen();
-    }
-    return screen ? screen->availableGeometry() : QRect();
-}
-
 #ifdef Q_OS_WIN
 #ifndef DWMWA_USE_IMMERSIVE_DARK_MODE
 #define DWMWA_USE_IMMERSIVE_DARK_MODE 20
@@ -276,7 +263,7 @@ void setWindowsTitleBarDark(QWidget *, bool)
 class CustomTitleBarController : public QObject
 {
 public:
-    explicit CustomTitleBarController(QWidget *window, bool showMaximizeButton)
+    explicit CustomTitleBarController(QWidget *window, bool showMaximizeButton, bool preserveDialogLayout = false)
         : QObject(window)
         , window_(window)
         , content_(nullptr)
@@ -313,9 +300,16 @@ public:
             flags |= Qt::WindowMaximizeButtonHint;
         }
         flags &= ~Qt::WindowContextHelpButtonHint;
-        window_->setWindowFlags(flags);
+        if (flags != window_->windowFlags()) window_->setWindowFlags(flags);
 
-        build();
+        if (preserveDialogLayout) {
+            // Standard dialogs manage their own grid, focus order and button roles.
+            title_bar_ = createTitleBar(window_);
+            window_->layout()->setMenuBar(title_bar_);
+            title_bar_->show();
+        } else {
+            build();
+        }
         createResizeHandles();
         createWindowBorderFrames();
         window_->installEventFilter(this);
@@ -398,10 +392,6 @@ protected:
                 auto *mouseEvent = static_cast<QMouseEvent *>(event);
                 if (mouseEvent->button() == Qt::LeftButton && window_->windowHandle())
                 {
-                    if (!isWindowStateMaximized())
-                    {
-                        normal_geometry_ = window_->geometry();
-                    }
                     window_->windowHandle()->startSystemMove();
                     return true;
                 }
@@ -1019,20 +1009,10 @@ private:
 
         if (isWindowStateMaximized())
         {
-            const QRect restoreGeometry = normal_geometry_.isValid()
-                ? normal_geometry_
-                : QRect(availableGeometryFor(window_).center() - QPoint(window_->width() / 2, window_->height() / 2),
-                        window_->size());
-            window_->setWindowState(window_->windowState() & ~Qt::WindowMaximized);
             window_->showNormal();
-            if (restoreGeometry.isValid())
-            {
-                window_->setGeometry(restoreGeometry);
-            }
         }
         else
         {
-            normal_geometry_ = window_->geometry();
             window_->showMaximized();
         }
         updateMaximizeButton();
@@ -1054,11 +1034,40 @@ private:
     QPointer<QFrame> border_right_;
     QPointer<QFrame> border_bottom_;
     bool show_maximize_button_;
-    QRect normal_geometry_;
     QList<QPointer<QWidget>> title_bar_buttons_;
     QList<QPointer<QWidget>> resize_handles_;
 };
+class DialogTitleBarFilter final : public QObject
+{
+public:
+    using QObject::QObject;
+
+protected:
+    bool eventFilter(QObject *object, QEvent *event) override
+    {
+        if (event->type() != QEvent::Polish && event->type() != QEvent::Show) return false;
+        auto *dialog = qobject_cast<QDialog *>(object);
+        if (!dialog || !dialog->isWindow() || qobject_cast<QFileDialog *>(dialog) ||
+            dialog->property("customTitleBarWindow").toBool()) return false;
+
+        if (event->type() == QEvent::Polish) {
+            if (auto *box = qobject_cast<QMessageBox *>(dialog)) box->setOption(QMessageBox::Option::DontUseNativeDialog);
+            dialog->setWindowFlags((dialog->windowFlags() | Qt::FramelessWindowHint | Qt::WindowCloseButtonHint)
+                                   & ~Qt::WindowContextHelpButtonHint);
+        } else if (dialog->layout()) {
+            new CustomTitleBarController(dialog, false, true);
+            dialog->layout()->activate();
+        }
+        return false;
+    }
+};
 }  // namespace
+
+void installDialogTitleBarFilter()
+{
+    auto *filter = new DialogTitleBarFilter(qApp);
+    qApp->installEventFilter(filter);
+}
 
 void installCustomTitleBar(QWidget *window, bool showMaximizeButton)
 {

@@ -59,6 +59,8 @@
 
 首页设备启停、波形采集和仪表参数事务共用异步命令队列，适用于本地 USB、模拟器及远程 FPGA。只锁定已点击的设备操作，其他设备连接按钮保持可用；后续命令等待当前事务的最终读回，受理 ACK 不触发下一项。RD105、AI8、EPSILON 的断开操作还需等待该仪表正在执行的完整命令结束。排队超过 20 秒的命令不再发送；断开连接、切换传输路径或事务失败时取消未发送操作，不自动重试未知结果。
 
+首页“连接所有设备”时，普通传感器完成本通道及共享上传设置的必要读回后即可启动下一台。每个通道独立等待有效数据并报告成功或超时。首次连接 FPGA 时读取整板状态，后续启用每个传感器只读回相关寄存器。
+
 ## 3. USB、驱动及 VLP1
 
 应用 `VID:PID=04B4:00F1`，配置/接口/alternate=`1/0/0`，Bulk OUT=`0x02`，IN=`0x86`。读取 EP0 vendor IN B1/B0，各 32 字节，value/index=0；核验 B1 的 GP01 与 `0x10AC` marker，并保存 B0/B1。BootLoader 或仅相同 VID/PID 均不能当作应用在线。Control Center 和 VaporView 不得同时占用端点。
@@ -154,11 +156,11 @@ FPGA 中转首页和 FPGA Session 回放的二次谐波使用逐点 `H2/H1`（�
 
 ## 7. Session、离线回放与导出
 
-FPGA 中转采用与直连相同的 Session 包、记录生命周期和 `raw/waveform.dat`。2026-10-20 起不保存 USB/VLP1 转发包、命令字节、ADC RAW 或独立 FPGA JSONL 档案；两路 DLIA 的完整 H1/H2 必须保存。原始采集开关仍控制实时 RAW 显示，不控制文件输出。旧配置中的 recordRaw/recordDlia 读取兼容，但不再改变新 Session 的 H1/H2 保存策略。
+FPGA 中转采用与直连相同的 Session 包、记录生命周期和 `raw/waveform.dat`。2026-10-20 起不保存 USB/VLP1 转发包、命令字节或独立 FPGA JSONL 档案。开始录制或定标采集时自动开启两路 RAW 上传，录制保存收到的 ADC 原始波形和 DLIA H1/H2。手动停止 RAW 上传会停止后续 ADC 数据。旧配置中的 recordRaw/recordDlia 读取兼容，但不再改变新 Session 的 H1/H2 保存策略。
 
 | 路径 | 当前内容 |
 |---|---|
-| `raw/waveform.dat` | VVRAWDAT v2、source=5；直连 type=1 保持原格式，FPGA type=2 为带版本和通道的 H1/H2 数组 |
+| `raw/waveform.dat` | VVRAWDAT v2、source=5；直连 type=1 保持原格式，FPGA type=2 为 H1/H2 数组，type=4 为 ADC 原始采样 |
 | `sensors/waveform_features.csv` | 每个 FPGA 周期的归一化峰值、索引、均值/RMS、质量，以及来源/分量/算法版本/周期/分段/tick/波形记录序号 |
 | `config/device_config.json` | 初始 FPGA 配置、归一化规则；后续配置和连接/分段快照进入现有事件日志 |
 | `session.json` | 统一波形和特征行数、归一化处理元数据；实际采样率和变长点数以各记录为准 |
