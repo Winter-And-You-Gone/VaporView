@@ -22,6 +22,7 @@ class QPaintEvent;
 class QResizeEvent;
 class QShowEvent;
 class QWidgetAction;
+class QVariantAnimation;
 
 namespace VaporView
 {
@@ -146,6 +147,9 @@ private:
     int shadowMargin() const;
     int bottomShadowMargin() const;
     QRect panelRect() const;
+    void startRowReveal(const QRect& selectedRow);
+    QVariantAnimation *row_reveal_ = nullptr;
+    QRect revealed_panel_;
     QSize maskSize() const;
     QList<SingleLevelPopupMenuRow *> focusableRows() const;
     void focusRow(SingleLevelPopupMenuRow *row, Qt::FocusReason reason = Qt::OtherFocusReason);

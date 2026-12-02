@@ -1,6 +1,7 @@
 #include "MotionControlPage.h"
 #include "shared/config/SettingsWriteBarrier.h"
 #include "shared/theme/AppTheme.h"
+#include "shared/theme/SingleLevelPopupComboBox.h"
 #include "ground/widgets/LabelTextSelection.h"
 #include <QComboBox>
 #include <QDoubleSpinBox>
@@ -118,7 +119,7 @@ MotionControlPage::MotionControlPage(QWidget *parent, const QString& sdkDirector
     modelRow->addStretch();
     identityLayout->addLayout(modelRow);
     connectionLayout->addWidget(identity, 0, Qt::AlignVCenter);
-    s.port = new QComboBox(s.connectionControls); s.port->setEditable(true); s.port->setInsertPolicy(QComboBox::NoInsert);
+    s.port = new SingleLevelPopupComboBox(s.connectionControls); s.port->setEditable(true); s.port->setInsertPolicy(QComboBox::NoInsert);
     s.port->setObjectName(QStringLiteral("emFwc3Port")); s.port->setFixedWidth(110);
     s.port->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
     s.port->setMinimumContentsLength(8); connectionLayout->addWidget(s.port);
