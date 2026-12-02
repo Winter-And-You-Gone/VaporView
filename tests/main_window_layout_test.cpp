@@ -59,6 +59,7 @@
 #include <QRadioButton>
 #include <QResizeEvent>
 #include <QScrollArea>
+#include <QListView>
 #include <QScrollBar>
 #include <QStyle>
 #include <QStyleOptionComboBox>
@@ -450,76 +451,12 @@ void requireComboPopupFloatingContainer(QComboBox *combo, const char *message)
 {
     requireComboPopupStyled(combo, message);
 
-    QAbstractItemView *view = combo->view();
-    require(view != nullptr, "combo popup view exists before opening");
     combo->showPopup();
-    require(processEventsUntil(1000, [view]() {
-                QWidget *container = view->window();
-                return view->isVisible() && container && container->isVisible() &&
-                       container->width() > 0 && container->height() > 0;
-            }),
-            "combo popup becomes visible with a usable native container");
-    QWidget *container = view->window();
-    require(container != nullptr, "combo popup has a native popup container");
-    require(container->objectName() == QStringLiteral("vaporViewComboPopupContainer"),
-            "combo popup styles the native outer container directly");
-    require(container->property("vaporViewComboPopupRoundedMaskEnabled").toBool(),
-            "combo popup container enables safe rounded masking");
-    require(container->property("cornerRadius").toInt() == 8,
-            "combo popup container uses the shared corner radius");
-    require(container->property("vaporViewComboPopupBorderWidth").toInt() == 1,
-            "combo popup container owns the one-pixel border");
-    const QString borderColor = VaporView::isDarkThemeEnabled() ? QStringLiteral("#414141") : QStringLiteral("#e6e6e6");
-    require(container->styleSheet().contains(QStringLiteral("border: none")) &&
-                container->styleSheet().contains(QStringLiteral("border-radius: 8px")),
-            "combo popup container QSS provides the rounded opaque panel without drawing the border");
-    QWidget *borderLayer = container->findChild<QWidget *>(QStringLiteral("vaporViewComboPopupBorderLayer"),
-                                                          Qt::FindDirectChildrenOnly);
-    require(borderLayer != nullptr,
-            "combo popup container owns a direct child border layer");
-    require(borderLayer->property("vaporViewComboPopupBorderLayer").toBool() &&
-                borderLayer->property("vaporViewComboPopupBorderWidth").toInt() == 1 &&
-                borderLayer->property("cornerRadius").toInt() == 8,
-            "combo popup border layer carries the shared border metadata");
-    require(borderLayer->geometry() == container->rect(),
-            "combo popup border layer covers the full native popup container");
-    require(borderLayer->styleSheet().contains(QStringLiteral("border: 1px solid %1").arg(borderColor)) &&
-                borderLayer->styleSheet().contains(QStringLiteral("border-radius: 8px")),
-            "combo popup border layer QSS draws the complete rounded gray border");
-    require(view->geometry().left() == container->contentsRect().left() &&
-                view->geometry().right() == container->contentsRect().right(),
-            "combo popup view fills the frame contents without an extra white inset");
-    require(processEventsUntil(1000, [container]() {
-        return container->mask().contains(QPoint(container->width() / 2, 0)) &&
-               container->mask().contains(QPoint(container->width() / 2, container->height() - 1));
-    }), "row reveal finishes with both panel edges visible");
-    const QRegion containerMask = container->mask();
-    require(containerMask.contains(QPoint(container->width() / 2, 0)) &&
-                containerMask.contains(QPoint(container->width() / 2, container->height() - 1)) &&
-                containerMask.contains(QPoint(0, container->height() / 2)) &&
-                containerMask.contains(QPoint(container->width() - 1, container->height() / 2)),
-            "combo popup rounded mask preserves all four border midpoints");
-    require(container->property("vaporViewComboPopupAnchorGap").toInt() == 0,
-            "combo popup container does not add extra anchor gap");
-    require(container->property("vaporViewComboPopupNativeDropShadowDisabled").toBool(),
-            "combo popup container disables native drop shadow for a clean rounded popup");
-    require(!container->property("vaporViewComboPopupShadowEnabled").toBool(),
-            "combo popup container does not request unsafe external shadow chrome");
-    require(!container->property("floatingPanelChrome").toBool(),
-            "combo popup container does not use floating panel chrome");
-    require(container->property("shadowMargin").toInt() == 0,
-            "combo popup container does not reserve an unsafe transparent shadow margin");
-    require(container->findChild<QWidget *>(QStringLiteral("vaporViewComboPopupShadowHost"),
-                                           Qt::FindDirectChildrenOnly) == nullptr,
-            "combo popup container does not create an unsafe shadow host");
-    require(container->findChild<QWidget *>(QStringLiteral("vaporViewComboPopupShadowWindow"),
-                                           Qt::FindDirectChildrenOnly) == nullptr,
-            "combo popup container does not create a transparent custom shadow window");
-    require(view->findChild<QWidget *>(QStringLiteral("vaporViewComboPopupBorderOverlay")) == nullptr,
-            "opened combo popup keeps the gray border in QSS instead of an overlay widget");
+    auto *menu = qobject_cast<VaporView::SingleLevelPopupMenu *>(QApplication::activePopupWidget());
+    require(menu && menu->isVisible() && menu->parentWidget() == combo, "serial selector uses the shared popup");
+    require(menu->findChild<QListView *>("comboScrollList") != nullptr, "serial history uses a model-backed viewport");
     combo->hidePopup();
-    require(processEventsUntil(1000, [view]() { return !view->isVisible(); }),
-            "combo popup closes after the live container audit");
+    require(!menu->isVisible(), "serial selector closes");
 }
 
 QString localSerialPortValue(QComboBox *combo)
@@ -9292,8 +9229,8 @@ int main(int argc, char **argv)
                 autoPidCombo->property("usesSingleLevelPopupMenu").toBool() &&
                 overtempOutputCombo->property("usesSingleLevelPopupMenu").toBool(),
             "temperature fixed-option combos use SingleLevelPopupMenu instead of native combo popups");
-    require(!rs485BaudCombo->property("usesSingleLevelPopupMenu").toBool(),
-            "temperature RS485 baud combo keeps the native combo popup path");
+    require(rs485BaudCombo->property("usesSingleLevelPopupMenu").toBool(),
+            "temperature RS485 baud combo uses the shared menu");
 
     clickWidget(temperatureNavButton, 150);
     activateLayouts(&window);

@@ -389,7 +389,7 @@ WaterCalibrationPage::WaterCalibrationPage(QWidget *parent,const QString& root,s
     s.cellPath->setObjectName("calibrationCellPathM");
     s.cellPath->setDecimals(4);s.cellPath->setRange(0.0001,1e9);
     s.cellPath->setValue(WaterCalibrationUnits::defaultCellPathM);s.cellPath->setSuffix(" m");
-    s.taskWave = new QComboBox(acquisition);
+    s.taskWave = new VaporView::SingleLevelPopupComboBox(acquisition);
     s.taskWave->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Fixed);
     s.cellPath->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Fixed);
     s.taskWave->setObjectName("calibrationTaskWave");
@@ -411,7 +411,7 @@ WaterCalibrationPage::WaterCalibrationPage(QWidget *parent,const QString& root,s
     a->addLayout(createRow);
     auto *draftRow = new QHBoxLayout;
     a->addLayout(draftRow);
-    s.drafts=new QComboBox;s.drafts->setObjectName("calibrationDrafts");s.drafts->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Fixed);draftRow->addWidget(s.drafts,1);
+    s.drafts=new VaporView::SingleLevelPopupComboBox;s.drafts->setObjectName("calibrationDrafts");s.drafts->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Fixed);draftRow->addWidget(s.drafts,1);
     s.recoverDraft = button(QStringLiteral("恢复草稿"), "calibrationRecoverDraft", draftRow, [this, startDraft] {
         const auto path = state_->drafts->currentData().toString();
         const auto request = startDraft(QStringLiteral("正在恢复 %1…").arg(QFileInfo(path).fileName()));
@@ -469,7 +469,7 @@ WaterCalibrationPage::WaterCalibrationPage(QWidget *parent,const QString& root,s
     workspace(acquisition,QStringLiteral("任务与采集"));
 
     auto *review=new QWidget;auto *r=new QVBoxLayout(review);
-    auto *reviewRow=new QHBoxLayout;s.wave=new QComboBox;s.wave->setObjectName("calibrationReviewWave");s.wave->addItems({"816 nm 遥测 · DLIA1 / 0x31","1368 nm 原位 · DLIA0 / 0x30"});reviewRow->addWidget(s.wave);reviewRow->addStretch();
+    auto *reviewRow=new QHBoxLayout;s.wave=new VaporView::SingleLevelPopupComboBox;s.wave->setObjectName("calibrationReviewWave");s.wave->addItems({"816 nm 遥测 · DLIA1 / 0x31","1368 nm 原位 · DLIA0 / 0x30"});reviewRow->addWidget(s.wave);reviewRow->addStretch();
     s.reviewStage=new SingleLevelPopupComboBox;s.reviewStage->setObjectName("calibrationReviewStage");reviewRow->insertWidget(0,s.reviewStage,1);
     s.samplePage=new QSpinBox;s.samplePage->setObjectName("calibrationSamplePage");s.samplePage->setMinimum(1);reviewRow->addWidget(new QLabel(QStringLiteral("样本页（每页 500 条）")));reviewRow->addWidget(s.samplePage);r->addLayout(reviewRow);
     s.review=new CalibrationReviewPlot;s.review->setObjectName("calibrationReviewPlot");
@@ -499,7 +499,7 @@ WaterCalibrationPage::WaterCalibrationPage(QWidget *parent,const QString& root,s
     fitResults->setChildrenCollapsible(false);
     fitLayout->addLayout(inputs, 1);
     fitLayout->addWidget(fitResults, 3);
-    s.fitWave = new QComboBox(fitting);
+    s.fitWave = new VaporView::SingleLevelPopupComboBox(fitting);
     s.fitWave->setObjectName("calibrationFitWave");
     for (int i=0; i<s.wave->count(); ++i) s.fitWave->addItem(s.wave->itemText(i));
     connect(s.fitWave,&QComboBox::currentIndexChanged,s.wave,&QComboBox::setCurrentIndex);
@@ -630,7 +630,7 @@ WaterCalibrationPage::WaterCalibrationPage(QWidget *parent,const QString& root,s
     auto *files=new QWidget;auto *f=new QVBoxLayout(files);auto *fileRow=new QHBoxLayout;
     s.filename=new QLineEdit;s.filename->setObjectName("calibrationFilename");s.filename->setPlaceholderText(QStringLiteral("自定义中文文件名（不覆盖已有文件）"));fileRow->addWidget(s.filename,1);
     button(QStringLiteral("生成 .vcal"),"calibrationGenerate",fileRow,[this]{state_->service->generateFile(state_->filename->text());});f->addLayout(fileRow);
-    s.files=new QComboBox;s.files->setObjectName("calibrationFiles");f->addWidget(s.files);
+    s.files=new VaporView::SingleLevelPopupComboBox;s.files->setObjectName("calibrationFiles");f->addWidget(s.files);
     auto *manage=new QHBoxLayout;
     button(QStringLiteral("查看文件详情"),"calibrationInspectFile",manage,[this]{state_->service->inspectFile(state_->files->currentData().toString());});
     button(QStringLiteral("选择用于测量 / 校验"),"calibrationSelectFile",manage,[this]{state_->service->selectFile(state_->files->currentData().toString());});
@@ -645,7 +645,7 @@ WaterCalibrationPage::WaterCalibrationPage(QWidget *parent,const QString& root,s
         (new QVBoxLayout(&dialog))->addWidget(body);
         auto *form = new QFormLayout(body);
         auto *name = new QLineEdit(QStringLiteral("手动定标"));
-        auto *wave = new QComboBox;
+        auto *wave = new VaporView::SingleLevelPopupComboBox;
         wave->addItem(WaterCalibrationUnits::opticalChannel(1), 816);
         wave->addItem(WaterCalibrationUnits::opticalChannel(0), 1368);
         wave->setPlaceholderText(QStringLiteral("选择公式对应的光路"));

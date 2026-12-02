@@ -1,3 +1,4 @@
+#include "shared/theme/SingleLevelPopupComboBox.h"
 #include "ground/main/GroundMainWindowImplementation.h"
 #include "ground/devices/DeviceRatePolicy.h"
 #include "BaudRateComboSupport.h"
@@ -871,7 +872,7 @@ void MainWindow::onConfigureEpsilonRtcmPortClicked()
         formLayout->addRow(state_->is_english_ ? "EPSILON RTCM Input Port:" : "EPSILON RTCM 输入口：",
                            deviceRtcmPortValue);
 
-        auto *forwardPortCombo = new QComboBox(&dialog);
+        auto *forwardPortCombo = new VaporView::SingleLevelPopupComboBox(&dialog);
         forwardPortCombo->setEditable(true);
         forwardPortCombo->setInsertPolicy(QComboBox::NoInsert);
         const QString savedForwardPort = state_->remote_config_session_.desired.epsilon_rtcm.forward_port.trimmed();
@@ -888,7 +889,7 @@ void MainWindow::onConfigureEpsilonRtcmPortClicked()
         formLayout->addRow(state_->is_english_ ? "Sky RTCM Forward Port:" : "天空端 RTCM 转发串口：",
                            forwardPortCombo);
 
-        auto *forwardBaudCombo = new QComboBox(&dialog);
+        auto *forwardBaudCombo = new VaporView::SingleLevelPopupComboBox(&dialog);
         // This value is also written into the EPSILON device-side RTCM port
         // setting, so it remains limited to that protocol's documented enum.
         VaporView::configureSerialBaudRateCombo(
@@ -1032,13 +1033,13 @@ void MainWindow::onConfigureEpsilonRtcmPortClicked()
         &dialog);
     formLayout->addRow(state_->is_english_ ? "EPSILON RTCM Input Port:" : "EPSILON RTCM 输入口：", deviceRtcmPortValue);
 
-    auto *forwardPortCombo = new QComboBox(&dialog);
+    auto *forwardPortCombo = new VaporView::SingleLevelPopupComboBox(&dialog);
     const QString savedForwardPort = settings.value("epsilon_rtcm_forward_port").toString().trimmed();
     refreshLocalSerialPortComboOptions(forwardPortCombo, availablePorts, savedForwardPort);
     configureComboPopup(forwardPortCombo);
     formLayout->addRow(state_->is_english_ ? "PC RTCM Forward Port:" : "本机 RTCM 转发串口：", forwardPortCombo);
 
-    auto *forwardBaudCombo = new QComboBox(&dialog);
+    auto *forwardBaudCombo = new VaporView::SingleLevelPopupComboBox(&dialog);
     // This value is also written into the EPSILON device-side RTCM port
     // setting, so it remains limited to that protocol's documented enum.
     VaporView::configureSerialBaudRateCombo(
@@ -1282,7 +1283,7 @@ void MainWindow::onConfigureEpsilonPacketRatesClicked()
         label->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Minimum);
         cellLayout->addWidget(label);
 
-        auto *combo = new QComboBox(cell);
+        auto *combo = new VaporView::SingleLevelPopupComboBox(cell);
         combo->setSizeAdjustPolicy(QComboBox::AdjustToContents);
         combo->setFixedWidth(packetRateComboWidth);
         combo->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);

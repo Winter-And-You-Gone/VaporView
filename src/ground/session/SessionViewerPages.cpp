@@ -1246,7 +1246,7 @@ bool editSessionPeakSettings(
     startSpin->setValue(searchStartIndex);
     startSpin->setMinimumWidth(inputColumnWidth);
     addFormRow(0, english ? QStringLiteral("Search Start") : QStringLiteral("搜索起点"), startSpin);
-    auto *endCombo = new QComboBox(formWidget);
+    auto *endCombo = new VaporView::SingleLevelPopupComboBox(formWidget);
     endCombo->setEditable(true);
     endCombo->setInsertPolicy(QComboBox::NoInsert);
     const QString fullFrameText = english ? QStringLiteral("Full Frame") : QStringLiteral("整帧");

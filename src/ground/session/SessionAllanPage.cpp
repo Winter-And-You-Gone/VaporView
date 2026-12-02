@@ -1,3 +1,4 @@
+#include "shared/theme/SingleLevelPopupComboBox.h"
 #include "SessionAllanPage.h"
 #include "SessionWaveformFeatures.h"
 #include "ground/calibration/RecordedConcentrations.h"
@@ -150,7 +151,7 @@ SessionAllanPage::SessionAllanPage(QWidget *parent) : QWidget(parent)
 {
     auto *layout = new QVBoxLayout(this);
     auto *actions = new QHBoxLayout;
-    source_ = new QComboBox;
+    source_ = new VaporView::SingleLevelPopupComboBox;
     source_->setObjectName("allanSource");
     source_->addItems({"816", "1368", "816", "1368"});
     run_ = new QPushButton;

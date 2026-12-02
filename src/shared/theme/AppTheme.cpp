@@ -6,7 +6,6 @@
 #include <QApplication>
 #include <QComboBox>
 #include <QStyledItemDelegate>
-#include <QScreen>
 #include "shared/theme/ComboBoxStyle.h"
 #include <QEvent>
 #include <QFrame>
@@ -272,8 +271,6 @@ constexpr int kComboPopupAnchorGap = 0;
 constexpr int kComboPopupBorderWidth = 1;
 constexpr const char *kComboPopupContainerMaskFilterProperty = "vaporViewComboPopupContainerMaskFilterInstalled";
 constexpr const char *kComboPopupContainerUpdateQueuedProperty = "vaporViewComboPopupContainerUpdateQueued";
-constexpr const char *kComboPopupOwnerProperty = "vaporViewComboPopupOwner";
-constexpr const char *kComboPopupContainerAligningProperty = "vaporViewComboPopupContainerAligning";
 constexpr const char *kComboPopupContainerName = "vaporViewComboPopupContainer";
 constexpr const char *kComboPopupBorderLayerName = "vaporViewComboPopupBorderLayer";
 
@@ -324,7 +321,7 @@ QString comboPopupRules(const QString& viewSelector)
 class ComboOptionDelegate final : public QStyledItemDelegate
 {
 public:
-    explicit ComboOptionDelegate(QComboBox *combo) : QStyledItemDelegate(combo), combo_(combo) {}
+    explicit ComboOptionDelegate(QComboBox *combo) : QStyledItemDelegate(combo), combo_(combo) { setProperty("vaporViewDefaultComboDelegate", true); }
 
     QSize sizeHint(const QStyleOptionViewItem& option, const QModelIndex& index) const override
     {
@@ -381,15 +378,6 @@ void applyRoundedWidgetMask(QWidget *widget, const char *appliedProperty)
                         kComboPopupCornerRadius);
     widget->setMask(QRegion(path.toFillPolygon().toPolygon()));
     widget->setProperty(appliedProperty, !widget->mask().isEmpty());
-}
-
-QWidget *comboPopupAnchorForView(QAbstractItemView *view)
-{
-    if (!view)
-    {
-        return nullptr;
-    }
-    return qobject_cast<QWidget *>(view->property(kComboPopupOwnerProperty).value<QObject *>());
 }
 
 void updateComboPopupBorderLayer(QWidget *container, QAbstractItemView *view)
@@ -474,39 +462,6 @@ void applyComboPopupContainerStyle(QWidget *container, QAbstractItemView *view)
     updateComboPopupBorderLayer(container, view);
 }
 
-void alignComboPopupContainerToAnchor(QWidget *container, QAbstractItemView *view)
-{
-    QWidget *anchor = comboPopupAnchorForView(view);
-    if (!container || !anchor || !container->isVisible() || container->property(kComboPopupContainerAligningProperty).toBool())
-    {
-        return;
-    }
-
-    const QRect anchorRect(anchor->mapToGlobal(QPoint(0, 0)), anchor->size());
-    QRect popupRect = container->geometry();
-    if (anchorRect.isEmpty() || popupRect.isEmpty())
-    {
-        return;
-    }
-
-    auto *combo = qobject_cast<QComboBox *>(anchor);
-    const int index = std::max(0, combo->currentIndex());
-    const QRect row = view->visualRect(combo->model()->index(index, combo->modelColumn(), combo->rootModelIndex()));
-    const int localCenter = view->viewport()->mapTo(container, row.center()).y();
-    const QRect available = anchor->screen()->availableGeometry();
-    const int targetY = std::clamp(anchorRect.center().y() - localCenter, available.top(),
-                                   std::max(available.top(), available.bottom() - popupRect.height() + 1));
-
-    if (targetY == popupRect.y())
-    {
-        return;
-    }
-
-    container->setProperty(kComboPopupContainerAligningProperty, true);
-    container->move(popupRect.x(), targetY);
-    container->setProperty(kComboPopupContainerAligningProperty, false);
-}
-
 void updateComboPopupContainer(QWidget *container)
 {
     if (!container)
@@ -518,11 +473,6 @@ void updateComboPopupContainer(QWidget *container)
     {
         applyComboPopupContainerStyle(container, view);
         applyRoundedWidgetMask(container, "vaporViewComboPopupContainerRoundedMaskApplied");
-        if (container->isVisible() && container->property("comboAlignPending").toBool())
-        {
-            container->setProperty("comboAlignPending", false);
-            alignComboPopupContainerToAnchor(container, view);
-        }
     }
 }
 
@@ -552,15 +502,6 @@ protected:
     bool eventFilter(QObject *watched, QEvent *event) override
     {
         const QEvent::Type type = event->type();
-        auto *popup = qobject_cast<QWidget *>(watched);
-        if (popup && type == QEvent::Show)
-        {
-            popup->setProperty("comboAlignPending", true);
-        }
-        if (popup && type == QEvent::Hide)
-        {
-            popup->setProperty("comboAlignPending", false);
-        }
         if (type == QEvent::Show || type == QEvent::Resize || type == QEvent::Polish)
         {
             if (auto *container = qobject_cast<QWidget *>(watched))
@@ -1194,7 +1135,6 @@ void configureComboBoxPopup(QComboBox *combo, bool dark)
     view->setObjectName(QStringLiteral("vaporViewComboPopupView"));
     view->setProperty("vaporViewComboPopupStyled", true);
     view->setProperty("vaporViewComboPopupDarkTheme", dark);
-    view->setProperty(kComboPopupOwnerProperty, QVariant::fromValue<QObject *>(combo));
     view->setMouseTracking(true);
     view->setAttribute(Qt::WA_Hover, true);
     if (QWidget *viewport = view->viewport())

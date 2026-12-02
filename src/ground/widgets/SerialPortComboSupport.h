@@ -143,6 +143,7 @@ public:
                      textOpticalCorrection),
                 0);
         }
+        textOption.rect.setRight(option.rect.right() - 20);
         textOption.state &= ~(QStyle::State_Selected | QStyle::State_MouseOver);
         QStyledItemDelegate::paint(painter, textOption, index);
 
