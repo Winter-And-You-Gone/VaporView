@@ -88,7 +88,7 @@ public:
     void openProject(const QString& filename, bool draft, const QString& request = {});
     // If supplied, completion receives the error (or an empty string) and may run on the worker.
     void selectFile(const QString& filename,
-                    std::function<void(const QString&)> completion = {});
+                    std::function<void(const QString&)> completion = {}, const QString& expectedSha256 = {});
     // Read a candidate without selecting it. An empty SHA indicates a read error in status.
     void previewFileForRecording(const QString& filename,
                                  std::function<void(const QString& sha256, const QString& status)> completion);
@@ -110,7 +110,7 @@ public:
         const VaporView::Session::HarmonicLayout&, const FpgaWave::NormalizedFeature&) override;
 signals:
     void changed();
-    void inspectionFinished(QString request, QJsonObject summary, QString error);
+    void inspectionFinished(QString request, QJsonObject summary, QString sourceSha256, QString error);
     void localRecordingRaw(bool required);
     void remoteWaveControl(const QJsonObject& command);
     void draftProgress(QString request, QString detail);
