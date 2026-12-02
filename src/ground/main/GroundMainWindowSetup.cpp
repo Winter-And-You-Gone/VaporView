@@ -5669,7 +5669,7 @@ void MainWindow::setupDataPanels()
     auto *emMotorConnectionLayout = new QHBoxLayout(emMotorConnectionRow);
     emMotorConnectionLayout->setContentsMargins(8, 4, 8, 0);
     emMotorConnectionLayout->setSpacing(8);
-    auto *motionChannelCombo = createSingleLevelPopupComboBox(emMotorConnectionRow, false, true);
+    auto *motionChannelCombo = createSingleLevelPopupComboBox(emMotorConnectionRow, false);
     motionChannelCombo->setObjectName(QStringLiteral("homeMotionChannelCombo"));
     motionChannelCombo->setEditable(false);
     motionChannelCombo->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
@@ -5679,7 +5679,7 @@ void MainWindow::setupDataPanels()
     for (int channel = 1; channel <= 3; ++channel)
         motionChannelCombo->addItem(QStringLiteral("通道 %1").arg(channel), channel);
     motionChannelCombo->hide(); // Keep channel routing available internally; use channel 1 in the UI.
-    auto *motionPort = createSingleLevelPopupComboBox(emMotorConnectionRow, true, true);
+    auto *motionPort = createSingleLevelPopupComboBox(emMotorConnectionRow, true);
     motionPort->setObjectName(QStringLiteral("homeMotionPort"));
     motionPort->setEditable(false);
     motionPort->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
@@ -6048,7 +6048,7 @@ void MainWindow::setupDataPanels()
     state_->temperature_controller_inline_title_lbl_->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
     temperatureTitleLayout->addWidget(temperatureTitleCluster, 0, Qt::AlignVCenter | Qt::AlignLeft);
 
-    auto *temperatureTitlePortCombo = createSingleLevelPopupComboBox(temperatureTitleBar, false, true);
+    auto *temperatureTitlePortCombo = createSingleLevelPopupComboBox(temperatureTitleBar, false);
     state_->temperature_title_port_combo_ = temperatureTitlePortCombo;
     state_->temperature_title_port_combo_->setObjectName(QStringLiteral("temperatureTitlePortCombo"));
     state_->temperature_title_port_combo_->setEditable(false);
@@ -6269,7 +6269,7 @@ void MainWindow::setupDataPanels()
         QStringLiteral("%1 ·").arg(ai8Title));
     ai8TitleLayout->addWidget(ai8TitleCluster, 0, Qt::AlignVCenter | Qt::AlignLeft);
 
-    state_->ai8_temperature_title_port_combo_ = createSingleLevelPopupComboBox(ai8TitleBar, false, true);
+    state_->ai8_temperature_title_port_combo_ = createSingleLevelPopupComboBox(ai8TitleBar, false);
     // Match the application menu's symmetric shadow instead of the extended
     // bottom shadow used by ordinary single-level popups.
     auto *ai8Popup = static_cast<VaporView::SingleLevelPopupComboBox *>(state_->ai8_temperature_title_port_combo_)->popupMenu();

@@ -543,6 +543,7 @@ int main(int argc, char **argv)
         require(port && port->isEditable() && baud && baud->count() >= 3, "actual device selectors exist");
         port->clear();
         port->addItem("COM7", "COM7");
+        port->addItem("COM10", "COM10");
         auto click = [](QWidget *widget, QPoint point) {
             for (auto type : {QEvent::MouseButtonPress, QEvent::MouseButtonRelease}) {
                 QMouseEvent event(type, point, widget->mapToGlobal(point), Qt::LeftButton,
@@ -561,6 +562,7 @@ int main(int argc, char **argv)
         for (auto *combo : {port, baud, history, rate}) {
             scrollArea->ensureWidgetVisible(combo, 20, 60);
             VaporViewTest::processEventsFor(100);
+            const QRect fieldGeometry = combo->geometry();
             for (int index : {0, combo->count() / 2, combo->count() - 1}) {
                 combo->setCurrentIndex(index);
                 click(combo, QPoint(combo->width() - 12, combo->height() / 2));
@@ -573,8 +575,14 @@ int main(int argc, char **argv)
                 VaporViewTest::processEventsFor(250);
                 require(menu->mask().isEmpty(), "composited popup window stays unmasked");
                 require(!menu->graphicsEffect(), "only the painted dropdown shadow is active");
-                for (auto *row : rows)
+                require(combo->geometry() == fieldGeometry, "opening a wider popup preserves the form layout");
+                for (auto *row : rows) {
                     require(row->isVisible() && row->mask().isEmpty(), "every option is fully revealed");
+                    auto *label = row->textLabel();
+                    require(label->isHidden() ? row->width() >= row->sizeHint().width()
+                                              : label->width() >= label->fontMetrics().horizontalAdvance(row->text()),
+                            "each option fits alongside its badge and checkmark");
+                }
                 const int next = (index + 1) % rows.size();
                 click(rows[next], rows[next]->rect().center());
                 require(!menu->isVisible() && combo->currentIndex() == next, "click selects the row and closes popup");
@@ -585,6 +593,8 @@ int main(int argc, char **argv)
             history->addItem(QStringLiteral("COM%1").arg(i));
             history->setItemData(i, true, Qt::UserRole + 1);
         }
+        const QString longestPort = QStringLiteral("COM299 (Virtual serial port for calibration)");
+        history->setItemText(299, longestPort);
         history->setCurrentIndex(150);
         scrollArea->ensureWidgetVisible(history);
         history->showPopup();
@@ -592,6 +602,8 @@ int main(int argc, char **argv)
         auto *list = menu ? menu->findChild<QListView *>("comboScrollList") : nullptr;
         require(list && list->model() == history->model() && list->currentIndex().row() == 150,
                 "300 ports open on the selected model row without allocating per-port buttons");
+        require(list->viewport()->width() >= history->fontMetrics().horizontalAdvance(longestPort) + 42,
+                "an offscreen port fits with both history badge and checkmark");
         const QRect firstClip = list->mask().boundingRect();
         const QRect selectedRect = list->visualRect(list->currentIndex()).translated(list->viewport()->pos());
         require(firstClip.top() == selectedRect.top() && firstClip.height() == selectedRect.height(),
