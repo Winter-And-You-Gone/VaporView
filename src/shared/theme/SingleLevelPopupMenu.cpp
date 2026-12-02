@@ -15,6 +15,8 @@
 #include <QHideEvent>
 #include <QKeyEvent>
 #include <QLabel>
+#include <QListView>
+#include <QScrollBar>
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPainterPath>
@@ -43,6 +45,19 @@ constexpr const char *kDefaultRowObjectName = "singleLevelPopupMenuRow";
 bool isComboPopup(const QWidget *menu)
 {
     return menu && qobject_cast<QComboBox *>(menu->parentWidget());
+}
+
+QRect selectedComboRow(const QMenu *menu, const QComboBox *combo)
+{
+    const int selected = combo->isEditable() ? combo->findText(combo->currentText(), Qt::MatchExactly)
+                                             : combo->currentIndex();
+    const auto actions = menu->actions();
+    if (auto *list = menu->findChild<QListView *>("comboScrollList", Qt::FindDirectChildrenOnly))
+    {
+        const QRect row = list->visualRect(list->currentIndex());
+        return row.translated(menu->actionGeometry(actions.first()).topLeft() + list->viewport()->pos());
+    }
+    return menu->actionGeometry(actions.at(std::clamp(selected, 0, int(actions.size() - 1))));
 }
 
 QString accessibleNameFromText(QString text)
@@ -947,11 +962,21 @@ void SingleLevelPopupMenu::popupFrom(QWidget *anchor, SingleLevelPopupAnchor anc
     auto *combo = qobject_cast<QComboBox *>(anchor);
     if (combo && !actions().isEmpty())
     {
-        const int index = std::clamp(combo->currentIndex(), 0, int(actions().size() - 1));
-        const QRect row = actionGeometry(actions().at(index));
+        // Position the finished list before mapping it. QMenu::popup would also
+        // run the platform menu animation before our selected-row reveal.
+        const QRect row = selectedComboRow(this, combo);
         popupTopLeft.setY(anchorRect.center().y() - row.center().y());
+        const QPoint position = constrainedPopupTopLeft(this, anchor, popupTopLeft + offset, popupSize);
+        if (auto *list = findChild<QListView *>("comboScrollList", Qt::FindDirectChildrenOnly))
+        {
+            auto *bar = list->verticalScrollBar();
+            bar->setValue(bar->value() + position.y() - (popupTopLeft.y() + offset.y()));
+        }
+        setGeometry(QRect(position, popupSize));
+        show();
+        return;
     }
-    else if (available.isValid())
+    if (available.isValid())
     {
         const bool exceedsBottom = popupTopLeft.y() + popupSize.height() > available.bottom() + 1;
         if (exceedsBottom)
@@ -968,19 +993,12 @@ void SingleLevelPopupMenu::popupFrom(QWidget *anchor, SingleLevelPopupAnchor anc
     popup(popupTopLeft);
     move(popupTopLeft);
     applyRoundedMask();
-    if (combo && !actions().isEmpty())
-    {
-        const int index = std::clamp(combo->currentIndex(), 0, int(actions().size() - 1));
-        popupTopLeft.setY(anchorRect.center().y() - actionGeometry(actions().at(index)).center().y());
-        move(constrainedPopupTopLeft(this, anchor, popupTopLeft, size()));
-        startRowReveal(actionGeometry(actions().at(index)));
-    }
 }
 
 void SingleLevelPopupMenu::startRowReveal(const QRect& selectedRow)
 {
     const QRect panel = panelRect();
-    if (!panel.contains(selectedRow) || rows().size() < 2)
+    if (!panel.contains(selectedRow) || qobject_cast<QComboBox *>(parentWidget())->count() < 2)
         return;
 
     // Keep the composited window and row positions stable. Clip only child widgets
@@ -988,10 +1006,14 @@ void SingleLevelPopupMenu::startRowReveal(const QRect& selectedRow)
     row_reveal_ = new QVariantAnimation(this);
     row_reveal_->setDuration(150);
     row_reveal_->setEasingCurve(QEasingCurve::OutCubic);
-    const auto reveal = [this, panel, selectedRow](qreal progress) {
+    QList<QWidget *> contents;
+    for (auto *action : actions())
+        if (auto *item = qobject_cast<QWidgetAction *>(action))
+            contents.append(item->defaultWidget());
+    const auto reveal = [this, panel, selectedRow, contents](qreal progress) {
         revealed_panel_ = panel.adjusted(0, qRound((selectedRow.top() - panel.top()) * (1 - progress)),
                                          0, -qRound((panel.bottom() - selectedRow.bottom()) * (1 - progress)));
-        for (auto *row : rows())
+        for (auto *row : contents)
         {
             const QRect clip = revealed_panel_.translated(-row->pos()).intersected(row->rect());
             if (clip == row->rect())
@@ -1190,6 +1212,13 @@ void SingleLevelPopupMenu::showEvent(QShowEvent *event)
     refreshTheme();
     syncRowWidths();
     applyRoundedMask();
+    if (auto *combo = qobject_cast<QComboBox *>(parentWidget()); combo && !actions().isEmpty())
+    {
+        if (auto *list = findChild<QListView *>("comboScrollList", Qt::FindDirectChildrenOnly))
+            list->setFocus(Qt::PopupFocusReason);
+        startRowReveal(selectedComboRow(this, combo));
+        return;
+    }
     constrainPopupToHostWindow(this);
     QTimer::singleShot(0, this, [this]() {
         syncRowWidths();

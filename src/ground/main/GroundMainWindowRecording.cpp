@@ -1667,7 +1667,7 @@ void MainWindow::onScheduledRecordingClicked()
         return row;
     };
 
-    auto *modeCombo = new QComboBox(bodyWidget);
+    auto *modeCombo = new VaporView::SingleLevelPopupComboBox(bodyWidget);
     modeCombo->addItem(state_->is_english_ ? QStringLiteral("Interval schedule") : QStringLiteral("周期执行"));
     modeCombo->addItem(state_->is_english_ ? QStringLiteral("Start at local time") : QStringLiteral("指定时间点"));
     modeCombo->setMaxVisibleItems(2);

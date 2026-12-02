@@ -53,6 +53,14 @@ with Session(r"D:\Recordings\Run001") as session:
 
 `visit` 在指定的闭区间内逐条调用 Python 函数。回调返回 `True` 继续，返回 `False` 停止。Python 记录及波形采样已复制，可在关闭 Session 后继续使用。`SessionError` 提供状态、消息及已处理记录数。`read_waveform`、`export` 等成功结果包含 `value` 与 `warning`；遍历的结果包含 `records`、`cancelled` 与 `message`。打开时的警告可从 `session.open_warning` 获取。
 
+### 独立图形查看器（Windows x64）
+
+双击 `VaporViewSessionViewer-1.0.0-Windows-x64-Setup.exe`，选择安装目录。在开始菜单打开 **VaporView Session Viewer**，点击“打开 Session…”并选择任务文件夹。安装包包含 Python、Tk 和 SDK 运行库，可离线安装在项目以外。独立程序版本和实际加载的 SDK 版本显示在窗口右上角，可直接填写附录 B.16。
+
+选择左侧数据类别即可预览前 200 条。按 Unix 微秒填写起止时间后点击“查询”，留空表示不限。在“波形采样”选中一帧，点击“查看选中帧采样”可查看 H1、H2 的点数和前 16 个值。“导出…”将选中类别、时间范围内的全部记录写到指定目录。浓度类别导出已录制的结果和定标参数。
+
+维护者在 VS x64 开发环境执行 `cmake --build build/Release --config Release --target vaporview_session_sdk --parallel 6`。使用装有 PyInstaller 6 和 Tk 的 Windows x64 Python 运行 `python sdk/session/viewer/package_windows.py --help` 查看打包参数。该脚本使用 Qt Installer Framework、x64 MSVC 可再发行运行库和匹配的官方 Qt Base 源码归档，在 `build/Release` 生成离线安装包。
+
 ## 现有 Qt 工程及打包
 
 原有 `find_package(VaporViewSessionSdk 1.0 CONFIG REQUIRED)` 和 `VaporView::SessionSdk` 接法可继续用于有匹配 Qt 6 Core 的 C++17 环境。新项目也可以显式请求 `COMPONENTS Qt`。Qt 示例位于 `share/VaporViewSessionSdk/example`。

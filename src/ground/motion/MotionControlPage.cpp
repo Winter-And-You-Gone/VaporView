@@ -138,7 +138,7 @@ MotionControlPage::MotionControlPage(QWidget *parent, const QString& sdkDirector
     auto *content = new QWidget(this); content->setObjectName(QStringLiteral("emFwc3CardBody"));
     content->setAttribute(Qt::WA_StyledBackground, true);
     auto *layout = new QVBoxLayout(content); layout->setContentsMargins(12, 8, 12, 10); layout->setSpacing(8);
-    s.channel = new QComboBox(content); s.channel->setObjectName(QStringLiteral("emFwc3ChannelSelector"));
+    s.channel = new VaporView::SingleLevelPopupComboBox(content); s.channel->setObjectName(QStringLiteral("emFwc3ChannelSelector"));
     s.channel->addItems({QString(), QString(), QString()});
     s.channel->hide(); // Keep multi-channel routing; this installation exposes channel 1 only.
     s.channels = new QStackedWidget(content); s.channels->setObjectName(QStringLiteral("emFwc3Channels"));

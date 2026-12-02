@@ -2811,7 +2811,7 @@ QWidget *TemperatureControllerPanel::createCommonSettingsPage()
     QWidget *addressField =
         makeField(QStringLiteral("设置温控器485站号"), common_.address_spin, common_.address_label_text);
 
-    common_.rs485_baud_combo = new QComboBox(page);
+    common_.rs485_baud_combo = new VaporView::SingleLevelPopupComboBox(page);
     common_.rs485_baud_combo->setObjectName(QStringLiteral("temperatureRs485BaudCombo"));
     common_.rs485_baud_combo->setFixedWidth(kTemperatureControllerSettingsInputWidth);
     common_.rs485_baud_combo->setSizeAdjustPolicy(QComboBox::AdjustToContents);

@@ -3,6 +3,10 @@
 #include "shared/theme/SingleLevelPopupMenu.h"
 
 #include <QAbstractItemModel>
+#include <QListView>
+#include <QStyledItemDelegate>
+#include <QKeyEvent>
+#include "shared/theme/ComboBoxStyle.h"
 #include <QAction>
 #include <QScreen>
 #include "shared/theme/AppTheme.h"
@@ -17,6 +21,50 @@ namespace VaporView
 {
 namespace
 {
+// Forward painting only. Each view owns its editor and selection lifecycle.
+class PopupListDelegate final : public QStyledItemDelegate
+{
+public:
+    PopupListDelegate(QComboBox *combo, int height, bool showCheck, QObject *owner)
+        : QStyledItemDelegate(owner), combo_(combo), height_(height), show_check_(showCheck) {}
+    QSize sizeHint(const QStyleOptionViewItem& option, const QModelIndex& index) const override
+    {
+        QSize size = combo_->itemDelegate()->sizeHint(option, index);
+        size.setHeight(height_);
+        return size;
+    }
+    void paint(QPainter *painter, const QStyleOptionViewItem& option, const QModelIndex& index) const override
+    {
+        auto *delegate = combo_->itemDelegate();
+        const bool addCheck = show_check_ && !delegate->property("vaporViewDefaultComboDelegate").toBool();
+
+        delegate->paint(painter, option, index);
+        if (addCheck && index.row() == combo_->currentIndex() && combo_->currentText() == index.data().toString())
+            ComboBoxStyle::drawCheck(*painter, option.rect.adjusted(option.rect.width() - 22, 0, -2, 0), isDarkThemeEnabled());
+    }
+private:
+    QComboBox *combo_;
+    int height_;
+    bool show_check_;
+};
+
+class PopupList final : public QListView
+{
+public:
+    using QListView::QListView;
+protected:
+    void keyPressEvent(QKeyEvent *event) override
+    {
+        if (event->key() == Qt::Key_Return || event->key() == Qt::Key_Enter || event->key() == Qt::Key_Space)
+        {
+            emit activated(currentIndex());
+            event->accept();
+            return;
+        }
+        QListView::keyPressEvent(event);
+    }
+};
+
 QString stableObjectToken(QString value)
 {
     value = value.trimmed();
@@ -87,13 +135,18 @@ void SingleLevelPopupComboBox::showPopup()
     if (count() == 0)
         return;
     const int rowHeight = std::max(33, fontMetrics().height() + 10);
-    if (count() * rowHeight + 34 > screen()->availableGeometry().height())
-    {
+    // Reserve the panel padding, shadow and screen-edge insets before laying out rows.
+    const int visibleRows = std::max(1, std::min(maxVisibleItems(), (screen()->availableGeometry().height() - 50) / rowHeight));
+    popup_menu_->clear();
+
+    popup_menu_->setFont(font());
+    if (!property("vaporViewComboPopupStyled").toBool())
         configureComboBoxPopup(this, isDarkThemeEnabled());
-        QComboBox::showPopup();
-        return;
-    }
-    rebuildPopupRows();
+    const bool customDelegate = !itemDelegate()->property("vaporViewDefaultComboDelegate").toBool();
+    if (count() > visibleRows || customDelegate)
+        buildScrollableList(std::min(count(), visibleRows), rowHeight);
+    else
+        rebuildPopupRows();
     popup_menu_->popupFrom(this);
 }
 
@@ -136,6 +189,59 @@ bool SingleLevelPopupComboBox::itemEnabled(int index) const
     return !modelIndex.isValid() || (modelIndex.flags() & Qt::ItemIsEnabled);
 }
 
+void SingleLevelPopupComboBox::activateItem(int index)
+{
+    if (index < 0 || index >= count() || !itemEnabled(index))
+        return;
+    setCurrentIndex(index);
+    if (isEditable() && currentText() != itemText(index))
+        setEditText(itemText(index));
+    emit activated(index);
+    emit textActivated(itemText(index));
+}
+
+void SingleLevelPopupComboBox::buildScrollableList(int visibleRows, int rowHeight)
+{
+    auto *list = new PopupList(popup_menu_);
+    list->setObjectName(QStringLiteral("comboScrollList"));
+    list->setModel(model());
+    list->setRootIndex(rootModelIndex());
+    list->setModelColumn(modelColumn());
+    list->setEditTriggers(QAbstractItemView::NoEditTriggers);
+    list->setUniformItemSizes(true);
+    list->setMouseTracking(true);
+    list->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    list->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    list->setVerticalScrollMode(QAbstractItemView::ScrollPerPixel);
+    list->setItemDelegate(new PopupListDelegate(this, rowHeight, show_selection_check_, list));
+    const bool dark = isDarkThemeEnabled();
+    list->setStyleSheet(QStringLiteral("QListView#comboScrollList { border: none; padding: 0; outline: none; background: %1; color: %2; }")
+                            .arg(ComboBoxStyle::panel(dark).name(), ComboBoxStyle::text(dark).name()));
+    int contentWidth = width();
+    if (popup_fit_contents_)
+        contentWidth = std::max(contentWidth, list->sizeHintForColumn(modelColumn()) + 40);
+    contentWidth = std::min(contentWidth, screen()->availableGeometry().width() - 36);
+    popup_menu_->setPanelContentWidth(contentWidth);
+    list->setFixedSize(std::max(1, contentWidth - 2 * popup_menu_->panelPadding()), visibleRows * rowHeight);
+    auto *action = new QWidgetAction(popup_menu_);
+    action->setDefaultWidget(list);
+    popup_menu_->addAction(action);
+    const int selected = isEditable() ? findText(currentText(), Qt::MatchExactly) : currentIndex();
+    const auto index = model()->index(std::max(0, selected), modelColumn(), rootModelIndex());
+    list->setCurrentIndex(index);
+    list->doItemsLayout();
+    list->scrollTo(index, QAbstractItemView::PositionAtCenter);
+    const auto choose = [this](const QModelIndex& index) {
+        if (popup_menu_->isVisible() && index.isValid() && index.flags().testFlag(Qt::ItemIsSelectable) && itemEnabled(index.row()))
+        {
+            hidePopup();
+            activateItem(index.row());
+        }
+    };
+    connect(list, &QListView::clicked, this, choose);
+    connect(list, &QListView::activated, this, choose);
+}
+
 void SingleLevelPopupComboBox::rebuildPopupRows()
 {
     if (!popup_menu_)
@@ -143,13 +249,6 @@ void SingleLevelPopupComboBox::rebuildPopupRows()
         return;
     }
 
-    popup_menu_->setFont(font());
-    const QList<SingleLevelPopupMenuRow *> staleRows = popup_menu_->rows();
-    popup_menu_->clear();
-    for (SingleLevelPopupMenuRow *row : staleRows)
-    {
-        delete row;
-    }
     const QIcon checkIcon = show_selection_check_ && selection_check_icon_provider_
         ? selection_check_icon_provider_()
         : QIcon();
@@ -183,14 +282,7 @@ void SingleLevelPopupComboBox::rebuildPopupRows()
         action->setData(i);
         action->setEnabled(row->isEnabled());
         connect(action, &QAction::triggered, this, [this, i]() {
-            if (i >= 0 && i < count())
-            {
-                setCurrentIndex(i);
-                if (isEditable() && currentText() != itemText(i))
-                    setEditText(itemText(i));
-                emit activated(i);
-                emit textActivated(itemText(i));
-            }
+            activateItem(i);
         });
     }
     popup_menu_->refreshTheme();

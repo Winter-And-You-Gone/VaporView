@@ -1,3 +1,4 @@
+#include "shared/theme/SingleLevelPopupComboBox.h"
 #include "ground/main/UiTestReplayWindow.h"
 #include "ground/widgets/CustomTitleBar.h"
 #include "ground/session/SessionCsv.h"
@@ -284,7 +285,7 @@ UiTestReplayWindow::UiTestReplayWindow(QWidget *parent, bool english, const QStr
     transport->addStretch();
     transport->addWidget(time_);
     layout->addLayout(transport);
-    streams_ = new QComboBox(this);
+    streams_ = new VaporView::SingleLevelPopupComboBox(this);
     detail_ = new QLabel(this);
     detail_->setTextFormat(Qt::PlainText);
     detail_->setWordWrap(true);

@@ -3028,7 +3028,7 @@ void MainWindow::setupDeviceConfigPage()
     constexpr int kDeviceConfigRateComboWidth = 76;
 
     auto createCombo = [this](QWidget *parent, int width, bool editable = false) {
-        auto *combo = new QComboBox(parent);
+        auto *combo = new VaporView::SingleLevelPopupComboBox(parent);
         combo->setEditable(editable);
         combo->setFixedHeight(kMainPageInputHeight);
         combo->setFixedWidth(width);
@@ -3079,7 +3079,7 @@ void MainWindow::setupDeviceConfigPage()
 
     state_->device_config_.sky_telemetry_transport_lbl = new QLabel(skyTelemetryRow);
     state_->device_config_.sky_telemetry_transport_lbl->setObjectName(QStringLiteral("fieldLabel"));
-    state_->device_config_.sky_telemetry_transport_combo = new QComboBox(skyTelemetryRow);
+    state_->device_config_.sky_telemetry_transport_combo = new VaporView::SingleLevelPopupComboBox(skyTelemetryRow);
     state_->device_config_.sky_telemetry_transport_combo->setObjectName(QStringLiteral("deviceSkyTelemetryTransportCombo"));
     state_->device_config_.sky_telemetry_transport_combo->setFixedHeight(kMainPageInputHeight);
     state_->device_config_.sky_telemetry_transport_combo->setFixedWidth(110);
@@ -3102,7 +3102,7 @@ void MainWindow::setupDeviceConfigPage()
 
     state_->device_config_.sky_telemetry_port_lbl = new QLabel(skyTelemetryRow);
     state_->device_config_.sky_telemetry_port_lbl->setObjectName(QStringLiteral("fieldLabel"));
-    state_->device_config_.sky_telemetry_port_combo = new QComboBox(skyTelemetryRow);
+    state_->device_config_.sky_telemetry_port_combo = new VaporView::SingleLevelPopupComboBox(skyTelemetryRow);
     state_->device_config_.sky_telemetry_port_combo->setObjectName(QStringLiteral("deviceSkyTelemetryPortCombo"));
     installLocalSerialPortComboBehavior(state_->device_config_.sky_telemetry_port_combo);
     state_->device_config_.sky_telemetry_port_combo->setFixedHeight(kMainPageInputHeight);

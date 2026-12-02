@@ -13,6 +13,7 @@
 #include "test_ui_helpers.h"
 #include "shared/theme/SingleLevelPopupMenu.h"
 #include <QMouseEvent>
+#include <QListView>
 
 #include <QApplication>
 #include <QAction>
@@ -571,6 +572,40 @@ int main(int argc, char **argv)
                 require(!menu->isVisible() && combo->currentIndex() == next, "click selects the row and closes popup");
             }
         }
+        auto *history = serialCard->findChild<QComboBox *>("devicePressurePortCombo");
+        require(history && history->itemDelegate()->property("vaporViewSerialPortHistoryDelegate").toBool(),
+                "real device port retains its specialized history renderer");
+        const QSignalBlocker block(history);
+        history->clear();
+        for (int i = 0; i < 300; ++i) {
+            history->addItem(QStringLiteral("COM%1").arg(i));
+            history->setItemData(i, true, Qt::UserRole + 1);
+        }
+        history->setCurrentIndex(150);
+        scrollArea->ensureWidgetVisible(history);
+        history->showPopup();
+        auto *menu = qobject_cast<VaporView::SingleLevelPopupMenu *>(QApplication::activePopupWidget());
+        auto *list = menu ? menu->findChild<QListView *>("comboScrollList") : nullptr;
+        require(list && list->model() == history->model() && list->currentIndex().row() == 150,
+                "300 ports open on the selected model row without allocating per-port buttons");
+        const auto initial = menu->geometry();
+        VaporViewTest::processEventsFor(240);
+        require(initial == menu->geometry() && list->mask().isEmpty() && list->verticalScrollBar()->maximum() > 0,
+                "scrollable menu stays in place through reveal");
+        const auto rowY = list->viewport()->mapToGlobal(list->visualRect(list->currentIndex()).center()).y();
+        require(std::abs(rowY - history->mapToGlobal(history->rect().center()).y()) <= 2,
+                "middle port aligns to trigger even near a screen edge");
+        const int beforeWheel = list->verticalScrollBar()->value();
+        const QPoint center = list->viewport()->rect().center();
+        QWheelEvent wheel(center, list->viewport()->mapToGlobal(center), {}, QPoint(0, -120), Qt::NoButton,
+                          Qt::NoModifier, Qt::NoScrollPhase, false);
+        QApplication::sendEvent(list->viewport(), &wheel);
+        require(list->verticalScrollBar()->value() > beforeWheel, "wheel scrolls the model viewport");
+        for (int key : {Qt::Key_End, Qt::Key_Return}) {
+            QKeyEvent e(QEvent::KeyPress, key, Qt::NoModifier);
+            QApplication::sendEvent(list, &e);
+        }
+        require(history->currentIndex() == 299 && !menu->isVisible(), "keyboard can select the last offscreen port");
         window.close();
         VaporView::setSettingsWritesSuspended(false);
         return 0;
