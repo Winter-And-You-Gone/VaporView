@@ -5,12 +5,13 @@
 #include <QAction>
 #include <QComboBox>
 #include "shared/theme/ComboBoxStyle.h"
-#include "shared/theme/ComboPopupReveal.h"
+#include <QVariantAnimation>
 #include <QApplication>
 #include <QEvent>
 #include <QFontMetrics>
 #include <QFocusEvent>
 #include <QGuiApplication>
+#include <QGraphicsDropShadowEffect>
 #include <QHideEvent>
 #include <QKeyEvent>
 #include <QLabel>
@@ -910,6 +911,9 @@ void SingleLevelPopupMenu::refreshTheme()
         "QMenu#%1::item:selected { background-color: transparent; }")
         .arg(objectName(), panelRule);
     setStyleSheet(styleSheet);
+    // The Windows 11 style installs its own offset shadow during polish.
+    if (isComboPopup(this) && qobject_cast<QGraphicsDropShadowEffect *>(graphicsEffect()))
+        setGraphicsEffect(nullptr);
 
     for (SingleLevelPopupMenuRow *row : rows())
     {
@@ -969,14 +973,44 @@ void SingleLevelPopupMenu::popupFrom(QWidget *anchor, SingleLevelPopupAnchor anc
         const int index = std::clamp(combo->currentIndex(), 0, int(actions().size() - 1));
         popupTopLeft.setY(anchorRect.center().y() - actionGeometry(actions().at(index)).center().y());
         move(constrainedPopupTopLeft(this, anchor, popupTopLeft, size()));
-        ComboPopupReveal::start(this, anchor);
+        startRowReveal(actionGeometry(actions().at(index)));
     }
+}
+
+void SingleLevelPopupMenu::startRowReveal(const QRect& selectedRow)
+{
+    const QRect panel = panelRect();
+    if (!panel.contains(selectedRow) || rows().size() < 2)
+        return;
+
+    // Keep the composited window and row positions stable. Clip only child widgets
+    // and paint the panel edges around the visible rows as the list opens.
+    row_reveal_ = new QVariantAnimation(this);
+    row_reveal_->setDuration(150);
+    row_reveal_->setEasingCurve(QEasingCurve::OutCubic);
+    const auto reveal = [this, panel, selectedRow](qreal progress) {
+        revealed_panel_ = panel.adjusted(0, qRound((selectedRow.top() - panel.top()) * (1 - progress)),
+                                         0, -qRound((panel.bottom() - selectedRow.bottom()) * (1 - progress)));
+        for (auto *row : rows())
+        {
+            const QRect clip = revealed_panel_.translated(-row->pos()).intersected(row->rect());
+            if (clip == row->rect())
+                row->clearMask();
+            else
+                row->setMask(QRegion(clip.isEmpty() ? QRect(-1, -1, 1, 1) : clip));
+        }
+        update();
+    };
+    row_reveal_->setStartValue(0.0);
+    row_reveal_->setEndValue(1.0);
+    connect(row_reveal_, &QVariantAnimation::valueChanged, this,
+            [reveal](const QVariant& value) { reveal(value.toReal()); });
+    reveal(0);
+    row_reveal_->start();
 }
 
 void SingleLevelPopupMenu::applyRoundedMask()
 {
-    if (ComboPopupReveal::running(this))
-        return;
     if (shadowMargin() > 0 || bottomShadowMargin() > 0)
     {
         clearMask();
@@ -1013,7 +1047,8 @@ void SingleLevelPopupMenu::paintEvent(QPaintEvent *event)
     painter.fillRect(rect(), Qt::transparent);
     painter.setCompositionMode(QPainter::CompositionMode_SourceOver);
 
-    const QRectF panel = panelRect();
+    const QRectF fullPanel = panelRect();
+    const QRectF panel = revealed_panel_.isValid() ? QRectF(revealed_panel_) : fullPanel;
     if (!panel.isValid() || panel.isEmpty())
     {
         return;
@@ -1021,28 +1056,49 @@ void SingleLevelPopupMenu::paintEvent(QPaintEvent *event)
 
     const bool dark = isDarkThemeEnabled();
     // Cache the logical-pixel shadow only; the panel and its rows still paint at native DPI.
-    const QString key = QStringLiteral("vaporview/menu-shadow/%1/%2/%3/%4/%5/%6")
-        .arg(width()).arg(height()).arg(shadowMargin()).arg(bottomShadowMargin()).arg(corner_radius_).arg(dark);
+    const QString key = QStringLiteral("vaporview/menu-shadow/%1/%2/%3/%4/%5/%6/%7")
+        .arg(width()).arg(height()).arg(shadowMargin()).arg(bottomShadowMargin()).arg(corner_radius_).arg(dark).arg(isComboPopup(this));
     QPixmap shadow;
     if (!QPixmapCache::find(key, &shadow))
     {
         shadow = QPixmap(size());
         shadow.fill(Qt::transparent);
         QPainter shadowPainter(&shadow);
-        const bool extended = bottomShadowMargin() > shadowMargin();
-        const int blurX = std::min(extended ? 7 : 9, std::max(1, shadowMargin() / 3));
-        const int blurY = std::min(extended ? 14 : 9, std::max(1, bottomShadowMargin() / 3));
-        const QImage soft = boxBlurredAlpha(size(),
-            panel.adjusted(-1, std::min(7, blurY), 1, extended ? 0 : 10),
-            corner_radius_ + 2, blurX, blurY, 3);
-        const QImage contact = boxBlurredAlpha(size(), panel.adjusted(0, 1, 0, extended ? 0 : 2),
-            corner_radius_, std::min(extended ? 3 : 4, blurX), std::min(extended ? 7 : 4, blurY), 2);
-        drawTintedAlphaImage(shadowPainter, soft, Qt::black, dark ? 82 : 38);
-        drawTintedAlphaImage(shadowPainter, contact, Qt::black, dark ? 48 : 14);
+        if (isComboPopup(this))
+        {
+            // ZCode shadow-md: 0 4px 6px -1px and 0 2px 4px -2px, both black at 10%.
+            const auto layer = [&](int offset, int inset, int blur) {
+                const QRectF shape = fullPanel.adjusted(inset, inset, -inset, -inset).translated(0, offset);
+                drawTintedAlphaImage(shadowPainter, boxBlurredAlpha(size(), shape, corner_radius_ - inset,
+                                                                    blur, blur, 3), Qt::black, 26);
+            };
+            layer(4, 1, 3);
+            layer(2, 2, 2);
+        }
+        else
+        {
+            const bool extended = bottomShadowMargin() > shadowMargin();
+            const int blurX = std::min(extended ? 7 : 9, std::max(1, shadowMargin() / 3));
+            const int blurY = std::min(extended ? 14 : 9, std::max(1, bottomShadowMargin() / 3));
+            const QImage soft = boxBlurredAlpha(size(),
+                panel.adjusted(-1, std::min(7, blurY), 1, extended ? 0 : 10),
+                corner_radius_ + 2, blurX, blurY, 3);
+            const QImage contact = boxBlurredAlpha(size(), panel.adjusted(0, 1, 0, extended ? 0 : 2),
+                corner_radius_, std::min(extended ? 3 : 4, blurX), std::min(extended ? 7 : 4, blurY), 2);
+            drawTintedAlphaImage(shadowPainter, soft, Qt::black, dark ? 82 : 38);
+            drawTintedAlphaImage(shadowPainter, contact, Qt::black, dark ? 48 : 14);
+        }
         shadowPainter.end();
         QPixmapCache::insert(key, shadow);
     }
-    painter.drawPixmap(0, 0, shadow);
+    // Translate the two halves of the cached shadow with the moving panel edges.
+    const int split = qRound(panel.center().y());
+    const int topOffset = qRound(panel.top() - fullPanel.top());
+    const int bottomOffset = qRound(panel.bottom() - fullPanel.bottom());
+    const QRect upper(0, 0, width(), split);
+    const QRect lower(0, split, width(), height() - split);
+    painter.drawPixmap(upper, shadow, upper.translated(0, -topOffset));
+    painter.drawPixmap(lower, shadow, lower.translated(0, -bottomOffset));
 
     QPainterPath panelPath;
     panelPath.addRoundedRect(panel, corner_radius_, corner_radius_);
@@ -1073,7 +1129,11 @@ bool SingleLevelPopupMenu::eventFilter(QObject *object, QEvent *event)
 
 void SingleLevelPopupMenu::hideEvent(QHideEvent *event)
 {
-    ComboPopupReveal::stop(this);
+    delete row_reveal_;
+    row_reveal_ = nullptr;
+    revealed_panel_ = {};
+    for (auto *row : rows())
+        row->clearMask();
     const bool keepOpenAfterTrigger = keep_open_after_trigger_;
     clearRowHoverStates();
     for (SingleLevelPopupMenuRow *row : rows())
