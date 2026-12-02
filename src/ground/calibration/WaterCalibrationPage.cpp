@@ -388,7 +388,8 @@ struct WaterCalibrationPage::State
     int statisticsRevision = -1;
     QListWidget *fileList = nullptr;
     CalibrationDetailsHeader *fileHeader = nullptr;
-    std::array<QPushButton *,5> fileActions{};
+    QPushButton *selectFile = nullptr;
+    std::array<QPushButton *,4> fileActions{};
     QWidget *detailPanel = nullptr;
     ElidedLabel *detailFileName = nullptr;
     QLabel *detailWavelengthPill = nullptr;
@@ -419,6 +420,8 @@ struct WaterCalibrationPage::State
     QString reviewFingerprint,lastMessage;
     QString inspectedFilePath, inspectionRequest, inspectionError, displayedDocumentDigest;
     QJsonObject inspectedDocument;
+    struct FileIdentity { QString sourceSha256; int wavelength = 0; };
+    QHash<QString, FileIdentity> inspectedFiles;
     int fileRowHeight = 36;
     QStringList listedPaths;
     QString activeFile, companionFile, selectionKey;
@@ -811,7 +814,6 @@ WaterCalibrationPage::WaterCalibrationPage(QWidget *parent,const QString& root,s
     button(QStringLiteral("生成 .vcal"),"calibrationGenerate",fileRow,[this]{state_->service->generateFile(state_->filename->text());});
     auto *refreshFiles = button(QStringLiteral("↻"),"calibrationRefreshFiles",fileRow,[this]{
         state_->service->refreshFiles();
-        state_->listedPaths.clear(); // Discard wavelength badges from the previous scan.
         refreshFileWorkspace(true);
     });
     refreshFiles->setMinimumWidth(28);
@@ -955,7 +957,12 @@ WaterCalibrationPage::WaterCalibrationPage(QWidget *parent,const QString& root,s
     headerTitleLayout->addStretch(1);
     detailsHeader->titleLayout()->addWidget(headerTitle, 1);
     auto *detailActions = detailsHeader->actionLayout();
-    auto *select = button(QStringLiteral("选择用于测量 / 校验"),"calibrationSelectFile",detailActions,[this]{state_->service->selectFile(state_->files->currentData().toString());});
+    s.selectFile = button(QStringLiteral("选择用于测量 / 校验"),"calibrationSelectFile",detailActions,[this]{
+        const auto& s = *state_;
+        const auto sha = s.inspectedFiles.value(s.inspectedFilePath).sourceSha256;
+        if (!sha.isEmpty()) s.service->selectFile(s.inspectedFilePath, {}, sha);
+    });
+    s.selectFile->setEnabled(false);
     auto *inspect = button(QStringLiteral("查看详情"),"calibrationInspectFile",detailActions,[this]{refreshFileWorkspace(true, true);});
     inspect->setToolTip(QStringLiteral("重新校验并刷新当前文件详情"));
     auto *revise = button(QStringLiteral("创建修订"),"calibrationRevise",detailActions,[this]{state_->service->openProject(state_->files->currentData().toString(),false);});
@@ -972,7 +979,7 @@ WaterCalibrationPage::WaterCalibrationPage(QWidget *parent,const QString& root,s
     deleteLayout->addWidget(divider);
     auto *deleteButton = button(QStringLiteral("删除"),"calibrationDeleteFile",deleteLayout,[this]{if(QMessageBox::question(this,QStringLiteral("删除定标文件"),QStringLiteral("确认删除当前文件？活动 Session 使用的文件不能删除。"))==QMessageBox::Yes)state_->service->removeFile(state_->files->currentData().toString(),false);});
     deleteButton->setProperty("dangerAction", true);
-    s.fileActions = {select, inspect, revise, copy, deleteButton};
+    s.fileActions = {inspect, revise, copy, deleteButton};
     detailsLayout->addWidget(detailsHeader);
 
     s.detailPanel = new QWidget(fileDetails);
@@ -1114,12 +1121,13 @@ WaterCalibrationPage::WaterCalibrationPage(QWidget *parent,const QString& root,s
     connect(s.tabs, &QTabWidget::currentChanged, this, [this] { refresh(); });
     connect(s.service.get(),&CalibrationService::changed,this,[this]{refresh();},Qt::QueuedConnection);
     connect(s.service.get(), &CalibrationService::inspectionFinished, this,
-            [this](const QString& request, const QJsonObject& summary, const QString& error) {
+            [this](const QString& request, const QJsonObject& summary, const QString& sourceSha256, const QString& error) {
         auto& s = *state_;
         if (request != s.inspectionRequest) return;
         s.inspectionRequest.clear();
         s.inspectionError = error;
         s.inspectedDocument = error.isEmpty() ? summary : QJsonObject{};
+        s.inspectedFiles.insert(s.inspectedFilePath, {sourceSha256, s.inspectedDocument["project"].toObject()["wavelength_nm"].toInt()});
         refreshFileWorkspace();
     }, Qt::QueuedConnection);
     connect(s.stages,&QTableWidget::itemSelectionChanged,this,[this]{auto& s=*state_;s.stageIndex=s.stages->currentRow();s.reviewFingerprint.clear();
@@ -1269,6 +1277,9 @@ void WaterCalibrationPage::refreshFileWorkspace(bool forceInspection, bool annou
     const bool rebuild = s.listedPaths != view.files;
     if (rebuild) {
         const QSignalBlocker blockList(s.fileList);
+        s.inspectedFiles.removeIf([&](QHash<QString, State::FileIdentity>::iterator it) {
+            return !view.files.contains(it.key());
+        });
         s.listedPaths = view.files;
         s.fileList->clear();
         for (const auto& path : view.files) {
@@ -1309,7 +1320,6 @@ void WaterCalibrationPage::refreshFileWorkspace(bool forceInspection, bool annou
     for (auto *action : s.fileActions) action->setEnabled(!currentCandidate.isEmpty());
     if (forceInspection || currentCandidate != s.inspectedFilePath) {
         s.inspectedFilePath = currentCandidate;
-        s.inspectedDocument = {};
         s.inspectionError.clear();
         s.inspectionRequest.clear();
         if (!currentCandidate.isEmpty()) {
@@ -1321,33 +1331,35 @@ void WaterCalibrationPage::refreshFileWorkspace(bool forceInspection, bool annou
         }
     }
     const auto& document = s.inspectedDocument;
-    const bool hasDocument = s.inspectionError.isEmpty() && !document.isEmpty();
+    const bool hasDocument = !currentCandidate.isEmpty() && s.inspectionRequest.isEmpty() &&
+                             s.inspectionError.isEmpty() && !document.isEmpty();
+    s.selectFile->setEnabled(hasDocument && !s.inspectedFiles.value(currentCandidate).sourceSha256.isEmpty());
     s.detailEmpty->setVisible(!hasDocument);
     s.fitCard->setVisible(hasDocument);
     s.metadataContainer->setVisible(hasDocument);
     s.stageContainer->setVisible(hasDocument);
     const auto fileName = QFileInfo(currentCandidate).fileName();
     const auto project = document.value(QStringLiteral("project")).toObject();
-    const int wave = project.value(QStringLiteral("wavelength_nm")).toInt();
     const auto digest = document["sha256"].toString();
-    const auto isActive = [&](QListWidgetItem *item) {
+    const auto updateRow = [&](QListWidgetItem *item) {
         const auto path = item->data(Qt::UserRole).toString();
         const auto& active = view.selected.filename == path ? view.selected : view.companion;
-        const auto inspectedDigest = item->data(Qt::UserRole + 1);
-        return active.valid && active.filename == path &&
-               (!inspectedDigest.isValid() || inspectedDigest == active.summary.value("sha256").toString());
-    };
-    showVerifiedFileName(fileName.isEmpty() ? QStringLiteral("定标文件") : fileName, wave,
-                         s.detailWavelengthPill, s.detailFileName);
-    if (auto *item = s.fileList->currentItem()) {
-        // A path can now contain different bytes from the file loaded for measurement.
-        item->setData(Qt::UserRole + 1, digest);
+        const bool activePath = active.valid && active.filename == path;
+        const auto identity = s.inspectedFiles.constFind(path);
+        const bool current = activePath && (identity == s.inspectedFiles.cend() || identity->sourceSha256 == active.sha256);
+        const int wavelength = identity != s.inspectedFiles.cend() ? identity->wavelength :
+                               activePath ? active.project.wavelengthNm : 0;
         auto *row = s.fileList->itemWidget(item);
-        showVerifiedFileName(fileName, wave, row->findChild<QLabel *>("calibrationWavelengthPill"),
+        showVerifiedFileName(item->toolTip(), wavelength, row->findChild<QLabel *>("calibrationWavelengthPill"),
                              static_cast<ElidedLabel *>(row->findChild<QLabel *>("calibrationFileName")));
-        row->findChild<QLabel *>("calibrationCurrentPill")->setVisible(isActive(item));
-        s.detailCurrentPill->setVisible(isActive(item));
-    } else {
+        row->findChild<QLabel *>("calibrationCurrentPill")->setVisible(current);
+        if (item == s.fileList->currentItem()) {
+            showVerifiedFileName(fileName, wavelength, s.detailWavelengthPill, s.detailFileName);
+            s.detailCurrentPill->setVisible(current);
+        }
+    };
+    if (!s.fileList->currentItem()) {
+        showVerifiedFileName(QStringLiteral("定标文件"), 0, s.detailWavelengthPill, s.detailFileName);
         s.detailCurrentPill->hide();
     }
     if (rebuild || view.selected.filename != s.activeFile || view.companion.filename != s.companionFile ||
@@ -1355,11 +1367,8 @@ void WaterCalibrationPage::refreshFileWorkspace(bool forceInspection, bool annou
         s.activeFile = view.selected.filename;
         s.companionFile = view.companion.filename;
         s.selectionKey = view.selectionKey();
-        for (int i = 0; i < s.fileList->count(); ++i) {
-            auto *item = s.fileList->item(i);
-            s.fileList->itemWidget(item)->findChild<QLabel *>("calibrationCurrentPill")->setVisible(isActive(item));
-        }
-    }
+        for (int i = 0; i < s.fileList->count(); ++i) updateRow(s.fileList->item(i));
+    } else if (auto *item = s.fileList->currentItem()) updateRow(item);
     if (!hasDocument) {
         s.detailEmpty->setText(currentCandidate.isEmpty() ? QStringLiteral("定标文件库为空")
             : !s.inspectionError.isEmpty() ? s.inspectionError

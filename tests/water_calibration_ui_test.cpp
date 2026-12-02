@@ -274,8 +274,10 @@ static void fileWorkspace()
               "metadata uses four columns or two rows at compact widths");
     }
     const auto other = combo->itemData(1 - first).toString();
+    auto *selectFile = control<QPushButton>(page, "calibrationSelectFile");
     combo->setCurrentIndex(1 - first);
     combo->setCurrentIndex(first);
+    check(!selectFile->isEnabled(), "pending inspection cannot be applied");
     combo->setCurrentIndex(1 - first);
     const auto manual = QStringLiteral("CL = (6895.123456789012R − 1364.123456789) ppmv·m");
     rig.service->generateManualFile(QStringLiteral("手工输入"), 1368, manual);
@@ -290,6 +292,11 @@ static void fileWorkspace()
     check(combo->currentData() == other && card->isVisible() &&
           control<QLabel>(page,"calibrationFormula")->text() == QStringLiteral("C = 1 × R + 0"),
           "rapid switching followed by manual generation preserves the last non-active candidate");
+    auto *activeRow = list->itemWidget(list->item(combo->findData(primary)));
+    auto *wavePill = control<QLabel>(*activeRow, "calibrationWavelengthPill");
+    check(control<QLabel>(*activeRow, "calibrationCurrentPill")->isVisible() &&
+          wavePill->isVisible() && wavePill->text() == "816nm",
+          "discarding an outstanding inspection preserves the active row's verified identity after a list rebuild");
 
     auto *rowName = control<QLabel>(*list->itemWidget(list->currentItem()), "calibrationFileName");
     rowName->setFixedWidth(120);
@@ -313,7 +320,7 @@ static void fileWorkspace()
     check(reading.tryAcquire(1, 5000), "worker entered unlocked draft read");
     for (int i = 0; i < 32; ++i) rig.service->refreshFiles();
     control<QPushButton>(page, "calibrationInspectFile")->click();
-    check(empty->isVisible() && empty->text().contains(QStringLiteral("队列繁忙")) && !card->isVisible(),
+    check(empty->isVisible() && empty->text().contains(QStringLiteral("队列繁忙")) && !card->isVisible() && !selectFile->isEnabled(),
           "queue rejection leaves a retryable error instead of an outstanding inspection");
     resume.release();
     rig.service->synchronize();
@@ -330,7 +337,7 @@ static void fileWorkspace()
     settle();
     write(primary, manualBytes);
     refresh->click();
-    check(!card->isVisible(), "refresh hides the old parameters immediately");
+    check(!card->isVisible() && !selectFile->isEnabled(), "refresh waits for new parameters before enabling selection");
     settle();
     auto *row = list->itemWidget(list->currentItem());
     const auto actualName = QFileInfo(primary).fileName();
@@ -351,6 +358,45 @@ static void fileWorkspace()
     check(scroll->horizontalScrollBar()->maximum() == 0 && scroll->verticalScrollBar()->maximum() == 0,
           "the full-precision CL formula fits the narrow large-font workspace");
 
+    const auto previousSha = rig.service->view().selected.sha256;
+    const auto assertChangedFileRejected = [&] {
+        check(selectFile->isEnabled(), "apply acts on the completed preview");
+        selectFile->click();
+        settle();
+        const auto view = rig.service->view();
+        check(view.error && view.selected.sha256 == previousSha &&
+              control<QLabel>(page, "calibrationStatus")->text().contains(QStringLiteral("文件已变化，请刷新")),
+              "selection reports changed bytes and keeps the previously loaded calibration");
+    };
+    write(primary, read(other)); // Another valid calibration with different parameters.
+    assertChangedFileRejected();
+    const auto formatted = manualBytes + '\n'; // Identical embedded digest, different source bytes.
+    write(primary, formatted);
+    assertChangedFileRejected();
+    refresh->click();
+    settle();
+    selectFile->click();
+    settle();
+    const auto selectedSha = QString::fromLatin1(QCryptographicHash::hash(formatted, QCryptographicHash::Sha256).toHex());
+    const auto applied = rig.service->view();
+    check(!applied.error && applied.selected.filename == primary && applied.selected.sha256 == selectedSha &&
+          applied.selected.project.wavelengthNm == 1368 && !applied.companion.valid,
+          "applying the inspected 1368 nm replacement removes the same-path 816 nm companion");
+    QJsonObject snapshot;
+    QString error;
+    check(rig.service->prepare(snapshot, &error), qPrintable(error));
+    check(snapshot["file_sha256"] == selectedSha && !snapshot.contains("companion_document"),
+          "recording locks exactly the newly inspected source bytes");
+    rig.service->finish();
+    {
+        CalibrationService restarted(rig.root.path());
+        restarted.synchronize();
+        const auto restored = restarted.view();
+        check(restored.selected.valid && restored.selected.filename == primary && restored.selected.sha256 == selectedSha &&
+              restored.selected.project.wavelengthNm == 1368 && !restored.companion.valid,
+              "a fresh service restores the valid single-channel selection from disk");
+    }
+
     auto corrupt = QJsonDocument::fromJson(manualBytes).object();
     auto project = corrupt["project"].toObject();
     project["manual_formula"] = QStringLiteral("CL = (19R + 1) ppmv·m");
@@ -358,13 +404,12 @@ static void fileWorkspace()
     corrupt.remove("sha256");
     corrupt["sha256"] = QString::fromLatin1(calibrationDigest(corrupt));
     write(primary, QJsonDocument(corrupt).toJson());
-    QString error;
     const auto invalid = CalibrationFileStore(rig.root.path()).read(primary, false, &error);
     check(!invalid.valid && invalid.summary.isEmpty() && error.contains(QStringLiteral("系数不匹配")),
           "a digest-valid file failing semantic validation publishes no summary");
     refresh->click();
     settle();
-    check(empty->isVisible() && empty->text() == error && !card->isVisible() &&
+    check(empty->isVisible() && empty->text() == error && !card->isVisible() && !selectFile->isEnabled() &&
           !control<QWidget>(page, "calibrationMetadata")->isVisible() &&
           !control<QFrame>(page, "calibrationStagePillFrame")->isVisible(),
           "semantic error takes precedence over both old active-file parameters and invalid data");
@@ -793,6 +838,8 @@ int main(int argc,char **argv)
     checkSteps({true, true, true, true, true, false});
     tabs->setCurrentIndex(3);
     r.bus.setDevice(true, "fpga_virtual_tcp");
+    r.service->synchronize();
+    QApplication::processEvents();
     control<QPushButton>(page,"calibrationSelectFile")->click();
     r.service->synchronize();
     checkSteps({true, true, true, true, true, false});
