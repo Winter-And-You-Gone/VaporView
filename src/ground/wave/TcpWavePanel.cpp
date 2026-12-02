@@ -3424,7 +3424,6 @@ void TcpWavePanel::addCalibrationControls(CalibrationControls &controls, QHBoxLa
     combo->setMinimumContentsLength(waveformPage ? 24 : 12);
     combo->setMinimumWidth(waveformPage ? 280 : 140);
     combo->setMaximumWidth(waveformPage ? 520 : 260);
-    combo->setPopupFitContents(true);
     combo->setSelectionCheckIconProvider([] {
         return createMenuCheckIcon(appThemeColor(AppThemeColor::MenuCheckText, isDarkThemeEnabled()));
     });
@@ -3527,7 +3526,6 @@ void TcpWavePanel::createWaterPlots(WaterCards &cards, QWidget *parent, int chan
     cards.resolution = new VaporView::SingleLevelPopupComboBox(cards.profile);
     cards.resolution->setObjectName(QStringLiteral("waterProfileResolution%1").arg(channel));
     cards.resolution->setFixedHeight(kTcpButtonHeight);
-    cards.resolution->setPopupFitContents(true);
     cards.resolution->setSelectionCheckIconProvider([] {
         return createMenuCheckIcon(appThemeColor(AppThemeColor::MenuCheckText, isDarkThemeEnabled()));
     });

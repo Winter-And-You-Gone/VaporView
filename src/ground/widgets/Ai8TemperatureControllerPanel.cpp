@@ -988,7 +988,7 @@ QWidget *Ai8TemperatureControllerPanel::createParameterField(const QString& chin
 
 QComboBox *Ai8TemperatureControllerPanel::createFixedChoiceCombo(QWidget *parent)
 {
-    QComboBox *combo = createSingleLevelPopupComboBox(parent, true, true);
+    QComboBox *combo = createSingleLevelPopupComboBox(parent, true);
     combo->setMinimumWidth(kEditorMinimumWidth);
     combo->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
     return combo;

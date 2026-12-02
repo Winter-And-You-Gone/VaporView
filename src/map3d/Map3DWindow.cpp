@@ -1602,7 +1602,6 @@ Map3DWindow::Map3DWindow(QWidget* parent)
         std::clamp(settings.value(QStringLiteral("trackPointSize"), 7).toInt(), 1, kMaxTrackPointSizePx);
 
     auto *navigationSourceCombo = new VaporView::SingleLevelPopupComboBox(heatCard);
-    navigationSourceCombo->setPopupFitContents(true);
     navigation_source_combo_ = navigationSourceCombo;
     navigation_source_combo_->setObjectName(QStringLiteral("map3DNavigationSourceCombo"));
     navigation_source_combo_->addItems({mapText(QStringLiteral("原始")),mapText(QStringLiteral("PPK 修正"))});
@@ -1630,7 +1629,6 @@ Map3DWindow::Map3DWindow(QWidget* parent)
 
     auto *heatMetricCombo = new VaporView::SingleLevelPopupComboBox(heatCard);
     heatMetricCombo->setShowSelectionCheck(false);
-    heatMetricCombo->setPopupFitContents(true);
     heat_metric_combo_ = heatMetricCombo;
     heat_metric_combo_->setObjectName(QStringLiteral("map3DHeatMetricCombo"));
     for (int index = 0; index <= heatMetricComboIndex(VaporView::Geo::HeatMetric::LidarDistance); ++index)
@@ -1650,7 +1648,6 @@ Map3DWindow::Map3DWindow(QWidget* parent)
 
     auto *heatPaletteCombo = new VaporView::SingleLevelPopupComboBox(heatCard);
     heatPaletteCombo->setShowSelectionCheck(false);
-    heatPaletteCombo->setPopupFitContents(true);
     heat_palette_combo_ = heatPaletteCombo;
     heat_palette_combo_->setObjectName(QStringLiteral("map3DHeatPaletteCombo"));
     heat_palette_combo_->addItems({mapText(QStringLiteral("糖果色")),

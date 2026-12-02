@@ -47,8 +47,7 @@ public:
 };
 
 QComboBox *createSingleLevelPopupComboBox(QWidget *parent = nullptr,
-                                          bool showSelectionCheck = true,
-                                          bool popupFitContents = false);
+                                          bool showSelectionCheck = true);
 SourceModeOverviewSwitchButton *createSourceModeOverviewSwitchButton(QWidget *parent = nullptr);
 TemperatureControllerOverviewPanel *createTemperatureControllerOverviewPanel(QWidget *parent = nullptr);
 
