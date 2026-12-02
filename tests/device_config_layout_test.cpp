@@ -11,6 +11,8 @@
 #include "TelemetryCodec.h"
 #include "test_settings_sandbox.h"
 #include "test_ui_helpers.h"
+#include "shared/theme/SingleLevelPopupMenu.h"
+#include <QMouseEvent>
 
 #include <QApplication>
 #include <QAction>
@@ -469,6 +471,8 @@ int main(int argc, char **argv)
     legacySettings.setValue(QStringLiteral("serial/lidar_baud"), QStringLiteral("500000"));
     legacySettings.setValue(QStringLiteral("sensor/pressure_source"), QStringLiteral("ptb210"));
     legacySettings.setValue(QStringLiteral("sensor/humidity_source"), QStringLiteral("hc2a"));
+    if (app.arguments().contains("--device-popups-only"))
+        QSettings("VaporView", "MainWindow").setValue("dark_theme_enabled", app.arguments().contains("--dark-popups"));
     legacySettings.sync();
     const bool motionWidthOnly = app.arguments().contains(QStringLiteral("--motion-width-only"));
     if (!motionWidthOnly)
@@ -528,6 +532,49 @@ int main(int argc, char **argv)
     require(linkStatusCard != nullptr, "link-status card can be identified");
     require(serialCard != nullptr, "serial configuration card can be identified");
     require(motionCard != nullptr, "motion control card can be identified");
+    if (app.arguments().contains(QStringLiteral("--device-popups-only")))
+    {
+        selectComboData(deviceConfigPage->findChild<QComboBox *>("deviceSensorTransportPathCombo"),
+                        "direct_devices", "enable local serial selectors");
+        require(VaporView::isDarkThemeEnabled() == app.arguments().contains("--dark-popups"), "requested popup theme is active");
+        auto *port = motionCard->findChild<QComboBox *>("emFwc3Port");
+        auto *baud = serialCard->findChild<QComboBox *>("devicePressureBaudCombo");
+        require(port && port->isEditable() && baud && baud->count() >= 3, "actual device selectors exist");
+        port->clear();
+        port->addItem("COM7", "COM7");
+        auto click = [](QWidget *widget, QPoint point) {
+            for (auto type : {QEvent::MouseButtonPress, QEvent::MouseButtonRelease}) {
+                QMouseEvent event(type, point, widget->mapToGlobal(point), Qt::LeftButton,
+                                  type == QEvent::MouseButtonPress ? Qt::LeftButton : Qt::NoButton, Qt::NoModifier);
+                QApplication::sendEvent(widget, &event);
+            }
+        };
+        for (auto *combo : {port, baud}) {
+            scrollArea->ensureWidgetVisible(combo, 20, 60);
+            VaporViewTest::processEventsFor(100);
+            for (int index : {0, combo->count() / 2, combo->count() - 1}) {
+                combo->setCurrentIndex(index);
+                click(combo, QPoint(combo->width() - 12, combo->height() / 2));
+                auto *menu = qobject_cast<VaporView::SingleLevelPopupMenu *>(QApplication::activePopupWidget());
+                require(menu && menu->isVisible(), "click opens the device selector");
+                auto rows = menu->rows();
+                require(rows.size() == combo->count() && rows[index]->isChecked(), "selected row is marked");
+                if (rows.size() > 1)
+                    require(!rows[(index + 1) % rows.size()]->mask().isEmpty(), "reveal starts at current row");
+                VaporViewTest::processEventsFor(250);
+                require(menu->mask().isEmpty(), "composited popup window stays unmasked");
+                require(!menu->graphicsEffect(), "only the painted dropdown shadow is active");
+                for (auto *row : rows)
+                    require(row->isVisible() && row->mask().isEmpty(), "every option is fully revealed");
+                const int next = (index + 1) % rows.size();
+                click(rows[next], rows[next]->rect().center());
+                require(!menu->isVisible() && combo->currentIndex() == next, "click selects the row and closes popup");
+            }
+        }
+        window.close();
+        VaporView::setSettingsWritesSuspended(false);
+        return 0;
+    }
     if (motionWidthOnly)
     {
         auto *transportSwitch = window.findChild<QWidget *>(QStringLiteral("titleSensorTransportSwitch"));

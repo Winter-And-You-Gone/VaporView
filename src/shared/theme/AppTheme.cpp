@@ -1,4 +1,5 @@
 #include "shared/theme/AppTheme.h"
+#include <QGraphicsDropShadowEffect>
 
 #include <QAbstractItemView>
 #include <QAbstractButton>
@@ -6,7 +7,6 @@
 #include <QComboBox>
 #include <QStyledItemDelegate>
 #include <QScreen>
-#include "shared/theme/ComboPopupReveal.h"
 #include "shared/theme/ComboBoxStyle.h"
 #include <QEvent>
 #include <QFrame>
@@ -469,6 +469,8 @@ void applyComboPopupContainerStyle(QWidget *container, QAbstractItemView *view)
     {
         container->setStyleSheet(containerStyle);
     }
+    if (qobject_cast<QGraphicsDropShadowEffect *>(container->graphicsEffect()))
+        container->setGraphicsEffect(nullptr);
     updateComboPopupBorderLayer(container, view);
 }
 
@@ -515,14 +517,11 @@ void updateComboPopupContainer(QWidget *container)
     if (auto *view = container->findChild<QAbstractItemView *>(QStringLiteral("vaporViewComboPopupView")))
     {
         applyComboPopupContainerStyle(container, view);
-        if (!ComboPopupReveal::running(container))
-            applyRoundedWidgetMask(container, "vaporViewComboPopupContainerRoundedMaskApplied");
-        if (container->isVisible() && container->property("comboRevealPending").toBool())
+        applyRoundedWidgetMask(container, "vaporViewComboPopupContainerRoundedMaskApplied");
+        if (container->isVisible() && container->property("comboAlignPending").toBool())
         {
-            container->setProperty("comboRevealPending", false);
+            container->setProperty("comboAlignPending", false);
             alignComboPopupContainerToAnchor(container, view);
-            if (auto *anchor = comboPopupAnchorForView(view))
-                ComboPopupReveal::start(container, anchor);
         }
     }
 }
@@ -556,13 +555,11 @@ protected:
         auto *popup = qobject_cast<QWidget *>(watched);
         if (popup && type == QEvent::Show)
         {
-            popup->setProperty("comboRevealPending", true);
-            popup->setMask(QRegion(-2, -2, 1, 1));
+            popup->setProperty("comboAlignPending", true);
         }
         if (popup && type == QEvent::Hide)
         {
-            popup->setProperty("comboRevealPending", false);
-            ComboPopupReveal::stop(popup);
+            popup->setProperty("comboAlignPending", false);
         }
         if (type == QEvent::Show || type == QEvent::Resize || type == QEvent::Polish)
         {
