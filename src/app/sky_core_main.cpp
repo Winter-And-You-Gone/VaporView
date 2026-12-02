@@ -145,6 +145,7 @@ int main(int argc, char *argv[])
     QCommandLineOption telemetryHostOption(QStringLiteral("telemetry-host"), QStringLiteral("Telemetry TCP listen host"), QStringLiteral("host"), QStringLiteral("0.0.0.0"));
     QCommandLineOption telemetryTcpPortOption(QStringLiteral("telemetry-tcp-port"), QStringLiteral("Telemetry TCP listen port"), QStringLiteral("port"), QStringLiteral("39100"));
     QCommandLineOption skyConfigOption(QStringLiteral("sky-config"), QStringLiteral("Sky config JSON path"), QStringLiteral("path"));
+    QCommandLineOption recordingDirOption(QStringLiteral("recording-dir"), QStringLiteral("Recording directory"), QStringLiteral("path"));
     QCommandLineOption skySimulateOption(QStringLiteral("sky-simulate-data"), QStringLiteral("Generate simulated sky data"));
     QCommandLineOption fpgaSimulateOption({QStringLiteral("simulate"), QStringLiteral("fpga-simulate-data")},
         QStringLiteral("Simulate FPGA or direct devices according to the selected sensor path (starts in FPGA mode)"));
@@ -156,7 +157,7 @@ int main(int argc, char *argv[])
     QCommandLineOption noIpcOption(QStringLiteral("no-ipc"), QStringLiteral("Disable local IPC server"));
     parser.addOptions({helpOption, versionOption, telemetryPortOption, telemetryBaudOption,
                        telemetryTransportOption, telemetryHostOption, telemetryTcpPortOption,
-                       skyConfigOption, skySimulateOption, fpgaSimulateOption,
+                       skyConfigOption, recordingDirOption, skySimulateOption, fpgaSimulateOption,
                        skyWaveHostOption, skyWavePortOption, ipcHostOption, ipcPortOption,
                        profileOption, noIpcOption});
     VaporView::addSimulatorModeOptions(parser);
@@ -198,6 +199,7 @@ int main(int argc, char *argv[])
     }
     options.telemetry_baud = *telemetryBaud;
     options.config_path = parser.value(skyConfigOption);
+    options.recording_directory = parser.value(recordingDirOption);
     options.simulate_data = parser.isSet(skySimulateOption);
     if (!VaporView::readSimulatorMode(parser, options.simulate_mode)) return 2;
     options.simulate_fpga = parser.isSet(fpgaSimulateOption);
@@ -209,6 +211,8 @@ int main(int argc, char *argv[])
     {
         if (options.config_path.isEmpty())
         {
+            if (!parser.isSet(recordingDirOption))
+                options.recording_directory = VaporView::SkyRuntime::defaultRecordingDirectory();
             const auto directory = QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation)
                 + QStringLiteral("/fpga_simulator");
             QDir().mkpath(directory);
@@ -255,6 +259,7 @@ int main(int argc, char *argv[])
     consoleFlush.setInterval(1000);
     // Runtime shutdown may emit diagnostics, including after startup failure.
     VaporView::SkyRuntime runtime(options);
+    QTextStream(stdout) << QStringLiteral("记录目录：") << runtime.recordingDirectory() << Qt::endl;
     QObject::connect(&consoleFlush, &QTimer::timeout, &app, [&] {
         printLines(consoleDiagnostics.flush(consoleClock.elapsed()));
     });

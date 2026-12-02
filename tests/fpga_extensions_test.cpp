@@ -124,8 +124,8 @@ int main(int argc,char** argv) {
     check(waitFor([&]{return controller.temperatureConnected() && temperature.valid && std::isfinite(temperature.channels[0].measured_temperature_c) && std::isfinite(temperature.channels[1].measured_temperature_c);}),"both physical TEC103 instruments identify and deliver typed data");
     check(temperatureUpdates>0 && std::isfinite(temperature.channels[0].measured_temperature_c)
         && std::isfinite(temperature.channels[1].measured_temperature_c),"both GPIO channels survive typed temperature delivery");
-    check(std::abs(temperature.channels[0].target_temperature_c-27.3)<1e-8
-        && std::abs(temperature.channels[1].target_temperature_c-26.0)<1e-8,
+    check(std::abs(temperature.channels[0].target_temperature_c-25.0)<1e-8
+        && std::abs(temperature.channels[1].target_temperature_c-26.2)<1e-8,
         "two physical TC1 targets remain independent");
     bool legacyReading=false;for(const auto& reading:readings)legacyReading|=reading.source==0x4a;
     check(!legacyReading,"live GPIO temperatures do not fabricate legacy 6A measurement frames");
@@ -172,7 +172,7 @@ int main(int argc,char** argv) {
     result=call({{"op","device_temperature"},{"source",0x46},{"channel",8},{"celsius",31.6}});
     check(result.value("ok").toBool(),"AI8 targeted setpoint while scanning");
     result=param(0x46,1,7,1);check(QByteArray::fromBase64(result.value("data").toString().toLatin1())==QByteArray::fromHex("013c"),"AI8 target channel remains channel 8");
-    result=param(0x46,1,0,1);check(QByteArray::fromBase64(result.value("data").toString().toLatin1())==QByteArray::fromHex("00fb"),"other AI8 channels are unchanged");
+    result=param(0x46,1,0,1);check(QByteArray::fromBase64(result.value("data").toString().toLatin1())==QByteArray::fromHex("0118"),"other AI8 channels are unchanged");
     Ai8TemperatureControllerProtocol::Selection selected;selected.channel=8;
     auto page=readFpgaAi8Page(call,Ai8TemperatureControllerProtocol::Page::Channel,selected);
     check(page.success && page.data.channel.setpointC==31.6,"existing AI8 parameter page uses FPGA register adapter");
@@ -334,7 +334,7 @@ int main(int argc,char** argv) {
         TemperatureControllerCommand query;query.channel=2;
         const auto full=sendFpgaTemperatureCommand(relayCall,CommandId::QueryDeviceStatus,query);
         check(full.status==LocalTemperatureCommandStatus::Confirmed && std::abs(full.latestData.channels[1].target_temperature_c+12.34567)<1e-8
-            && std::abs(full.latestData.channels[0].target_temperature_c-27.3)<1e-8
+            && std::abs(full.latestData.channels[0].target_temperature_c-25.0)<1e-8
             && full.latestData.device_address==1 && full.latestData.rs485_baud_index==-1,
             "TEC103 query preserves both physical TC1 channels and does not invent shared RS485 settings");
         int forbiddenCalls=0;

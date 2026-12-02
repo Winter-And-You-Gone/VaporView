@@ -32,6 +32,8 @@ namespace {
 void require(bool ok, const char *message) {
     if (!ok) { std::cerr << "FAIL: " << message << '\n'; std::exit(1); }
 }
+constexpr double fixtureMeanH1=(16777217.0+2+0+2)/4;
+constexpr double fixturePeak=16777218.0/fixtureMeanH1;
 quint64 nowUs() { return quint64(QDateTime::currentMSecsSinceEpoch()) * 1000; }
 FpgaWave::CompletedStream wave(quint16 channel=0x30, quint16 format=0, quint32 cycle=1, int points=4) {
     FpgaWave::CompletedStream s;
@@ -62,7 +64,7 @@ void checkPackage(const QString& directory, int count) {
     require(manifest.value("counts").toObject().value("waveform_frames").toString().toInt()==count,"manifest counts cycles once");
     require(manifest.value("counts").toObject().value("waveform_feature_rows").toString().toInt()==count,"one durable feature per cycle");
     require(!manifest.value("raw_files").toObject().contains("fpga_vlp1"),"manifest does not advertise removed archive");
-    require(manifest.value("waveform_processing").toObject().value("algorithm_version").toInt()==1,"normalization rule is traceable");
+    require(manifest.value("waveform_processing").toObject().value("algorithm_version").toInt()==2,"normalization rule is traceable");
     require(read(QDir(directory).filePath("sensors/waveform_features.csv")).trimmed().split('\n').size()==count+1,"feature csv includes every cycle");
 }
 void adcRoundTrip() {
@@ -122,7 +124,7 @@ void commonFormatAndPreview() {
     require(qFromLittleEndian<qint32>(payload.data()+Session::kHarmonicHeaderSize)==16777217,"native precision survives values beyond float32 integer range");
     require(payload.size()==48+4*8,"only H1 and H2 stored, without protocol or normalized samples");
     auto ratio=Session::harmonicSamples(payload,6);
-    require(ratio.size()==4 && std::isnan(ratio[2]) && ratio[3]==10,"ratio uses same-point values and keeps invalid reference gaps");
+    require(ratio.size()==4 && ratio[2]==float(999999/fixtureMeanH1) && ratio[3]==float(20/fixtureMeanH1),"ratio uses the reference mean across the entire scan");
     auto iq=Session::encodeHarmonics(wave(0x31,1),10);
     require(Session::parseHarmonicLayout(iq,quint32(iq.size()),l) && l.sampleType==Session::HarmonicSampleType::Float64,"IQ-only amplitude stored as float64");
     require(std::abs(Session::harmonicSamples(iq,6)[0]-2.6f)<1e-6f,"IQ normalization agrees with amplitude normalization");
@@ -173,14 +175,14 @@ void groundRoundTrip() {
     require(result.success && result.catalog.fpgaChoices.size()==6 && !result.catalog.fpgaSampleCache,"catalog indexes H1/H2 without precomputing full normalized history");
     require(result.catalog.fpgaComponent==6 && result.catalog.frameCount==4,"default normalized view has independent channel timeline");
     auto frame=Ground::SessionWaveformRepository::readFrame(result.catalog,0);
-    require(frame.success && frame.samples.size()==4 && std::isnan(frame.samples[2]) && frame.samples[3]==10,"on-demand normalized frame");
+    require(frame.success && frame.samples.size()==4 && frame.samples[2]==float(999999/fixtureMeanH1) && frame.samples[3]==float(20/fixtureMeanH1),"on-demand normalized frame");
     require(Ground::SessionWaveformRepository::readFrame(result.catalog,3).samples.size()==7,"per-frame length respected");
     const auto peaks=Ground::SessionWaveformRepository::loadCachedPeakSeries(result.catalog);
-    require(peaks.success && peaks.peakValues.size()==4 && peaks.peakValues[0]==10 && std::isnan(peaks.peakValues[1]) && std::isnan(peaks.peakValues[2]),"viewer loads exact recorded per-cycle normalized peaks including quality gaps");
+    require(peaks.success && peaks.peakValues.size()==4 && std::abs(peaks.peakValues[0]-fixturePeak)<1e-5 && std::isnan(peaks.peakValues[1]) && std::isnan(peaks.peakValues[2]),"viewer loads exact recorded per-cycle normalized peaks including quality gaps");
     auto cancelled=std::make_shared<std::atomic_bool>(true);
     require(Ground::SessionWaveformRepository::calculatePeakSeries(result.catalog,0,2,cancelled).cancelled,"on-demand calculations remain cancellable");
-    const auto restricted=Ground::SessionWaveformRepository::calculatePeakSeries(result.catalog,0,1);
-    require(restricted.success && restricted.peakValues[0]<2,"changed search range recalculates from H1/H2");
+    const auto restricted=Ground::SessionWaveformRepository::calculatePeakSeries(result.catalog,1,2);
+    require(restricted.success && std::abs(restricted.peakValues[0]-20/fixtureMeanH1)<1e-9,"changed search range recalculates from H1/H2");
     for(int c=0;c<result.catalog.fpgaChoices.size();++c) {
         require(Ground::SessionWaveformRepository::selectFpgaWaveform(result.catalog,c),"select source and component");
         require(Ground::SessionWaveformRepository::readFrame(result.catalog,0).success,"all saved components readable");
@@ -228,7 +230,7 @@ void recordingPrecedesPresentationCoalescing() {
     int cycles=0;
     QObject::connect(&controller,&Ground::Devices::FpgaDeviceController::harmonicCycleReady,
         &controller,[&](quint64 host,const FpgaWave::CompletedStream& s) {
-            require(s.hasFullCyclePeak && s.fullCyclePeak==10,"controller computes the full-cycle peak");
+            require(s.hasFullCyclePeak && std::abs(s.fullCyclePeak-fixturePeak)<1e-6,"controller computes the full-cycle peak");
             require(recorder.recordFpgaHarmonics(host,s),"each completed cycle reaches recording admission"); ++cycles;
         },Qt::DirectConnection);
     // No event-loop delivery of presentation timers between these cycles.

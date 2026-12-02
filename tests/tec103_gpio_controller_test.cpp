@@ -23,6 +23,11 @@
 using namespace VaporView;
 using namespace VaporView::Ground::Devices;
 namespace {
+bool isCabinTemperature(double celsius)
+{
+    return std::isfinite(celsius) && celsius >= 20.0 && celsius <= 45.0;
+}
+
 void require(bool value,const char* message)
 {
     if(!value) {std::fprintf(stderr,"FAIL: %s\n",message);std::exit(1);}
@@ -366,8 +371,8 @@ struct Fixture {
             });
         controller.connectSensor({{"op","sensor"},{"source",0x4a},{"enabled",true}});
         waitUntil([this]{return controller.temperatureConnected() && data.valid
-            && std::abs(data.channels[0].measured_temperature_c-24.5)<0.0001
-            && std::abs(data.channels[1].measured_temperature_c-26.5)<0.0001;},
+            && isCabinTemperature(data.channels[0].measured_temperature_c)
+            && isCabinTemperature(data.channels[1].measured_temperature_c);},
             "both simulated physical TEC103 ports complete identity and full protocol reads");
         QObject::disconnect(observer);
         require(phases.size() >= 2 && phases.front() == 1 && phases[1] == 2 && !phases.contains(0),
@@ -451,11 +456,11 @@ void singlePortConnectionAndFailureIsolation()
 void controllerLifecycleAndIndependentPhysicalPorts()
 {
     Fixture f;f.connectTemperature();
-    require(f.data.valid && std::abs(f.data.channels[0].measured_temperature_c-24.5)<0.0001
-        && std::abs(f.data.channels[1].measured_temperature_c-26.5)<0.0001,
+    require(f.data.valid && isCabinTemperature(f.data.channels[0].measured_temperature_c)
+        && isCabinTemperature(f.data.channels[1].measured_temperature_c),
         "logical CH1/CH2 come from internal TC1 on independent UARTs and ignore TC2 zero placeholders");
-    require(std::abs(f.data.channels[0].target_temperature_c-27.3)<0.0001
-        && std::abs(f.data.channels[1].target_temperature_c-26.0)<0.0001,
+    require(std::abs(f.data.channels[0].target_temperature_c-25.0)<0.0001
+        && std::abs(f.data.channels[1].target_temperature_c-26.2)<0.0001,
         "independent instrument targets survive the two-port merge");
     require(!f.data.channels[0].output_enabled && !f.data.channels[1].output_enabled,
         "connecting and polling do not enable either instrument output");
@@ -478,7 +483,7 @@ void controllerLifecycleAndIndependentPhysicalPorts()
         && readback.data.channels[1].kd==7 && readback.data.channels[1].output_enabled,
         "full production read confirms the simulated physical channel 2 changes");
     const auto untouched=Tec103GpioProtocol::read(call,1,false);
-    require(untouched.success && std::abs(untouched.data.channels[0].target_temperature_c-27.3)<0.0001
+    require(untouched.success && std::abs(untouched.data.channels[0].target_temperature_c-25.0)<0.0001
         && !untouched.data.channels[0].output_enabled,"physical channel 1 remains independent");
     require(Tec103GpioProtocol::writeVerified(call,2,{{"TC1:ENABLE",0}}).success,
         "test restores simulated instrument output before disconnect");

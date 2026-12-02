@@ -1,6 +1,10 @@
 #include "SkyDeviceManager.h"
 #include "LogContext.h"
 #include "FpgaUsbSimulator.h"
+#include "ground/devices/FpgaSimulatorTrajectory.h"
+#include "Sdfm300Protocol.h"
+#include "TemperatureControllerProtocol.h"
+#include "shared/session/UnifiedRawDat.h"
 #include "FpgaExtensions.h"
 #include "ground/devices/FpgaInstrumentService.h"
 #include "TelemetryCodec.h"
@@ -245,8 +249,8 @@ void initializeSimulatedAi8State(
     {
         auto& channel = channels[static_cast<size_t>(index)];
         channel = ChannelParameters{};
-        channel.setpointC = 25.0;
-        channel.measuredC = 24.5;
+        channel.setpointC = Sounding::zoneTargetsC[index];
+        channel.measuredC = channel.setpointC;
         channel.proportionalBand = 10.0;
         channel.integralTimeS = 20.0;
         channel.derivativeTimeS = 5.0;
@@ -2673,10 +2677,10 @@ void SkyDeviceManager::generateSimulatedData()
     if (config_.sensor_transport_path == SensorTransportPath::FpgaRelay) return;
     simulate_phase_ += 0.04;
     const double seconds = sounding_clock_.elapsed() / 1000.0;
-    const auto air = Sounding::observe(seconds, simulate_mode_);
-    // The direct bench fixture uses a 900 hPa reference with a compressed pressure span.
-    const double pressureHpa = simulate_mode_ == SimulatorDataMode::Realistic
-        ? 901.4 + (air.pressurePa - 101325) * 0.00115 : air.pressurePa / 100;
+    constexpr double degrees=57.29577951308232;
+    const auto nav=Ground::Devices::fpgaSimulatorNavigationAt(seconds);
+    const auto air=Sounding::observeAt(seconds,nav.latitudeRadians*degrees,nav.longitudeRadians*degrees,-nav.downM,simulate_mode_);
+    const double pressureHpa=air.pressurePa/100;
     const quint64 t = nowUs();
     for(auto id:{SkyDeviceId::Bmp390,SkyDeviceId::Sht45}) {
         auto &item=mutableStatus(id);const auto &bridge=id==SkyDeviceId::Bmp390?config_.bmp390:config_.sht45;
@@ -2684,21 +2688,14 @@ void SkyDeviceManager::generateSimulatedData()
         FpgaSensor::Reading reading;reading.source=id==SkyDeviceId::Bmp390?0x43:0x44;
         reading.kind=id==SkyDeviceId::Bmp390?FpgaSensor::SensorKind::Bmp390:FpgaSensor::SensorKind::Sht45;
         reading.validity={true,true,true,true};
-        if(id==SkyDeviceId::Bmp390)reading.pressurePa=pressureHpa*100;
+        if(id==SkyDeviceId::Bmp390){reading.pressurePa=air.pressurePa+22+5*Sounding::noise();reading.temperatureC=air.cabinC+1.2;}
         else{reading.temperatureC=air.cabinC;reading.humidityPct=air.cabinHumidityPct;}
         ++item.rx_count;item.last_data_time_us=t;emit internalEnvironmentUpdated(reading);
     }
 
     if (epsilon_status_.state == DeviceState::Connected)
     {
-        const double phaseRateRadPerSecond = 0.65;
-        const double northAmplitudeM = 24.0;
-        const double eastAmplitudeM = 16.0;
-        const double height = Sounding::soundingHeightM(seconds);
-        const double previousHeight = Sounding::soundingHeightM(std::max(0.0, seconds - 0.1));
-        const double nextHeight = Sounding::soundingHeightM(seconds + 0.1);
-        const double rollAmplitudeDeg = 12.5;
-        const double pitchAmplitudeDeg = 8.5;
+        const auto attitude=Ground::Devices::simulatorAttitudeAt(seconds,nav);
         latest_epsilon_.valid = true;
         latest_epsilon_.timestamp = std::chrono::steady_clock::now();
         latest_epsilon_.device_timestamp_us = t;
@@ -2707,55 +2704,61 @@ void SkyDeviceManager::generateSimulatedData()
         latest_epsilon_.gnss_fix_code = 6;
         latest_epsilon_.gnss_fix_text = "RTK_FIXED";
         latest_epsilon_.filter_status_bits = static_cast<uint16_t>(latest_epsilon_.gnss_fix_code << 4);
-        latest_epsilon_.gnss_satellites = 18 + static_cast<int>(std::lround(std::sin(simulate_phase_ * 0.12) * 2.0));
-        latest_epsilon_.latitude_deg = 31.2304 + std::sin(simulate_phase_) * 0.0001;
-        latest_epsilon_.longitude_deg = 121.4737 + std::cos(simulate_phase_) * 0.0001;
-        latest_epsilon_.height_m = 1200.0 + height;
-        latest_epsilon_.ecef_x_m = 1000.0 + std::sin(simulate_phase_) * 5.0;
-        latest_epsilon_.ecef_y_m = 2000.0 + std::cos(simulate_phase_) * 5.0;
-        latest_epsilon_.ecef_z_m = 3000.0 + std::sin(simulate_phase_ * 0.5) * 5.0;
-        latest_epsilon_.ned_n_m = std::sin(simulate_phase_ * 0.8) * northAmplitudeM;
-        latest_epsilon_.ned_e_m = std::cos(simulate_phase_ * 0.6) * eastAmplitudeM;
-        latest_epsilon_.ned_d_m = -height;
-        latest_epsilon_.vel_n_mps = northAmplitudeM * 0.8 * phaseRateRadPerSecond * std::cos(simulate_phase_ * 0.8);
-        latest_epsilon_.vel_e_mps = -eastAmplitudeM * 0.6 * phaseRateRadPerSecond * std::sin(simulate_phase_ * 0.6);
-        latest_epsilon_.vel_d_mps = (previousHeight - nextHeight) / 0.2;
-        latest_epsilon_.body_vel_x_mps = latest_epsilon_.vel_n_mps * 0.95 + std::sin(simulate_phase_ * 0.3) * 0.05;
-        latest_epsilon_.body_vel_y_mps = latest_epsilon_.vel_e_mps * 0.95 + std::cos(simulate_phase_ * 0.3) * 0.05;
-        latest_epsilon_.body_vel_z_mps = latest_epsilon_.vel_d_mps;
-        latest_epsilon_.body_acc_x_mps2 =
-            -northAmplitudeM * std::pow(0.8 * phaseRateRadPerSecond, 2.0) * std::sin(simulate_phase_ * 0.8);
-        latest_epsilon_.body_acc_y_mps2 =
-            -eastAmplitudeM * std::pow(0.6 * phaseRateRadPerSecond, 2.0) * std::cos(simulate_phase_ * 0.6);
-        latest_epsilon_.body_acc_z_mps2 =
-            (2 * height - previousHeight - nextHeight) / 0.01;
-        latest_epsilon_.roll_deg = std::sin(simulate_phase_ * 0.5) * rollAmplitudeDeg;
-        latest_epsilon_.pitch_deg = std::cos(simulate_phase_ * 0.45) * pitchAmplitudeDeg;
-        latest_epsilon_.yaw_deg = positiveDegrees(85.0 + simulate_phase_ * 8.0 + std::sin(simulate_phase_ * 0.2) * 3.0);
+        latest_epsilon_.latitude_deg=nav.latitudeRadians*degrees;
+        latest_epsilon_.longitude_deg=nav.longitudeRadians*degrees;
+        latest_epsilon_.height_m=nav.heightM;
+        const double n=6378137/std::sqrt(1-0.00669437999014*std::pow(std::sin(nav.latitudeRadians),2));
+        latest_epsilon_.ecef_x_m=(n+nav.heightM)*std::cos(nav.latitudeRadians)*std::cos(nav.longitudeRadians);
+        latest_epsilon_.ecef_y_m=(n+nav.heightM)*std::cos(nav.latitudeRadians)*std::sin(nav.longitudeRadians);
+        latest_epsilon_.ecef_z_m=(n*(1-0.00669437999014)+nav.heightM)*std::sin(nav.latitudeRadians);
+        latest_epsilon_.ned_n_m=nav.northM;
+        latest_epsilon_.ned_e_m=nav.eastM;
+        latest_epsilon_.ned_d_m=nav.downM;
+        latest_epsilon_.roll_deg=attitude.roll*degrees;
+        latest_epsilon_.pitch_deg=attitude.pitch*degrees;
+        latest_epsilon_.yaw_deg=positiveDegrees(attitude.yaw*degrees);
         setQuaternionFromEuler(latest_epsilon_);
-        latest_epsilon_.ang_vel_x_radps =
-            degToRad(rollAmplitudeDeg * 0.5 * phaseRateRadPerSecond * std::cos(simulate_phase_ * 0.5));
-        latest_epsilon_.ang_vel_y_radps =
-            degToRad(-pitchAmplitudeDeg * 0.45 * phaseRateRadPerSecond * std::sin(simulate_phase_ * 0.45));
-        latest_epsilon_.ang_vel_z_radps =
-            degToRad((8.0 + 3.0 * 0.2 * std::cos(simulate_phase_ * 0.2)) * phaseRateRadPerSecond);
-        latest_epsilon_.imu_acc_x_mps2 = latest_epsilon_.body_acc_x_mps2 + std::sin(simulate_phase_ * 1.3) * 0.02;
-        latest_epsilon_.imu_acc_y_mps2 = latest_epsilon_.body_acc_y_mps2 + std::cos(simulate_phase_ * 1.1) * 0.02;
-        latest_epsilon_.imu_acc_z_mps2 = 9.80665 + latest_epsilon_.body_acc_z_mps2;
-        latest_epsilon_.imu_gyr_x_radps = latest_epsilon_.ang_vel_x_radps;
-        latest_epsilon_.imu_gyr_y_radps = latest_epsilon_.ang_vel_y_radps;
-        latest_epsilon_.imu_gyr_z_radps = latest_epsilon_.ang_vel_z_radps;
-        latest_epsilon_.mag_x_mg = 280.0 + std::sin(simulate_phase_ * 0.2) * 5.0;
-        latest_epsilon_.mag_y_mg = -35.0 + std::cos(simulate_phase_ * 0.25) * 4.0;
-        latest_epsilon_.mag_z_mg = 410.0 + std::sin(simulate_phase_ * 0.18) * 6.0;
-        latest_epsilon_.hdop = 0.65 + std::abs(std::sin(simulate_phase_ * 0.2)) * 0.08;
-        latest_epsilon_.vdop = 0.95 + std::abs(std::cos(simulate_phase_ * 0.17)) * 0.12;
-        latest_epsilon_.hacc_m = 0.018 + std::abs(std::sin(simulate_phase_ * 0.3)) * 0.006;
-        latest_epsilon_.vacc_m = 0.028 + std::abs(std::cos(simulate_phase_ * 0.25)) * 0.008;
-        latest_epsilon_.lat_std_m = latest_epsilon_.hacc_m * 0.7;
-        latest_epsilon_.lon_std_m = latest_epsilon_.hacc_m * 0.8;
-        latest_epsilon_.height_std_m = latest_epsilon_.vacc_m;
-        latest_epsilon_.diff_age_s = 0.8 + std::abs(std::sin(simulate_phase_ * 0.15)) * 0.4;
+        const auto velocity=attitude.body(nav.velocityNed);
+        const auto acceleration=attitude.body(nav.accelerationNed);
+        const auto imu=attitude.body({nav.accelerationNed[0],nav.accelerationNed[1],nav.accelerationNed[2]-9.7936});
+        const auto magnetic=attitude.body({335.8,-34.7,351.5});
+        latest_epsilon_.vel_n_mps=nav.velocityNed[0];
+        latest_epsilon_.vel_e_mps=nav.velocityNed[1];
+        latest_epsilon_.vel_d_mps=nav.velocityNed[2];
+        latest_epsilon_.body_vel_x_mps=velocity[0];
+        latest_epsilon_.body_vel_y_mps=velocity[1];
+        latest_epsilon_.body_vel_z_mps=velocity[2];
+        latest_epsilon_.body_acc_x_mps2=acceleration[0];
+        latest_epsilon_.body_acc_y_mps2=acceleration[1];
+        latest_epsilon_.body_acc_z_mps2=acceleration[2];
+        latest_epsilon_.ang_vel_x_radps=attitude.angularVelocity[0];
+        latest_epsilon_.ang_vel_y_radps=attitude.angularVelocity[1];
+        latest_epsilon_.ang_vel_z_radps=attitude.angularVelocity[2];
+        latest_epsilon_.imu_gyr_x_radps=attitude.angularVelocity[0];
+        latest_epsilon_.imu_gyr_y_radps=attitude.angularVelocity[1];
+        latest_epsilon_.imu_gyr_z_radps=attitude.angularVelocity[2];
+        latest_epsilon_.imu_acc_x_mps2=imu[0];
+        latest_epsilon_.imu_acc_y_mps2=imu[1];
+        latest_epsilon_.imu_acc_z_mps2=imu[2];
+        latest_epsilon_.mag_x_mg=magnetic[0] + 0.8*Sounding::noise();
+        latest_epsilon_.mag_y_mg=magnetic[1] + 0.8*Sounding::noise();
+        latest_epsilon_.mag_z_mg=magnetic[2] + 0.8*Sounding::noise();
+        const double canopy=Ground::Devices::simulatorCanopy(nav);
+        latest_epsilon_.gnss_satellites=25-int(std::lround(5*canopy));
+        latest_epsilon_.hdop=0.58+0.34*canopy;
+        latest_epsilon_.vdop=0.88+0.44*canopy;
+        latest_epsilon_.hacc_m=0.012+0.014*canopy;
+        latest_epsilon_.vacc_m=0.020+0.022*canopy;
+        latest_epsilon_.lat_std_m=latest_epsilon_.lon_std_m=latest_epsilon_.hacc_m*0.7071;
+        latest_epsilon_.height_std_m=latest_epsilon_.vacc_m;
+        latest_epsilon_.diff_age_s=0.3+std::fmod(seconds,1.0);
+        latest_epsilon_.ned_acc_n_mps2=nav.accelerationNed[0];
+        latest_epsilon_.ned_acc_e_mps2=nav.accelerationNed[1];
+        latest_epsilon_.ned_acc_d_mps2=nav.accelerationNed[2];
+        latest_epsilon_.imu_temp_c=air.cabinC+5.5;
+        latest_epsilon_.pressure_temp_c=latest_epsilon_.imu_temp_c+0.2;
+        latest_epsilon_.pressure_pa=air.pressurePa+12*Sounding::noise();
+        latest_epsilon_.pressure_altitude_m=44330*(1-std::pow(latest_epsilon_.pressure_pa/101325,1/5.255));
         latest_epsilon_.heading_valid = true;
         latest_epsilon_.raw_frame_count++;
         const auto simulatedPacketRate = [this](uint8_t packetId, double fallbackHz) {
@@ -2802,9 +2805,18 @@ void SkyDeviceManager::generateSimulatedData()
             });
             replay.consumeRawSatelliteFrame(frame.data(),frame.size(),t,assembler);
         }
-        std::vector<uint8_t> state(100,0);
+        std::vector<uint8_t> state(102,0);
         auto put=[&](size_t offset,auto value){std::memcpy(state.data()+offset,&value,sizeof(value));};
         put(6,static_cast<uint32_t>(t/1000000ULL));put(10,static_cast<uint32_t>(t%1000000ULL));
+        put(2,quint16(0x6f));
+        put(14,nav.latitudeRadians);put(22,nav.longitudeRadians);put(30,nav.heightM);
+        for (int axis=0;axis<3;++axis) {
+            put(38+4*axis,float(nav.velocityNed[axis]));
+            put(50+4*axis,float(acceleration[axis]));
+            put(78+4*axis,float(attitude.angularVelocity[axis]));
+        }
+        put(62,9.7936f);
+        put(90,float(latest_epsilon_.lat_std_m));put(94,float(latest_epsilon_.lon_std_m));put(98,float(latest_epsilon_.vacc_m));
         put(66,static_cast<float>(degToRad(latest_epsilon_.roll_deg)));
         put(70,static_cast<float>(degToRad(latest_epsilon_.pitch_deg)));
         put(74,static_cast<float>(degToRad(latest_epsilon_.yaw_deg)));
@@ -2826,6 +2838,7 @@ void SkyDeviceManager::generateSimulatedData()
         latest_ptb_.pressure_hpa = pressureHpa;
         ptb_status_.rx_count++;
         ptb_status_.last_data_time_us = t;
+        emit ptbRawResponseReceived(t,QByteArray::number(pressureHpa,'f',2)+"\r\n");
         emit ptbDataUpdated(latest_ptb_);
     }
 
@@ -2837,6 +2850,12 @@ void SkyDeviceManager::generateSimulatedData()
         latest_hc2a_.humidity = air.humidityPct;
         hc2a_status_.rx_count++;
         hc2a_status_.last_data_time_us = t;
+        QByteArray raw="{F00rdd 001;"+QByteArray::number(air.humidityPct,'f',2)+";%rh;000;=;"
+            +QByteArray::number(air.temperatureC,'f',2)+";\xB0" "C;000;=;nc;---.--;\xB0" "C;000; ;020;V1.2-1;0000000002;HC2A;000;";
+        unsigned sum=0;
+        for(unsigned char c : raw) sum+=c;
+        raw.append(char((sum&0x3f)+0x20)).append('\r');
+        emit hc2aRawResponseReceived(t,raw);
         emit hc2aDataUpdated(latest_hc2a_);
     }
 
@@ -2847,16 +2866,26 @@ void SkyDeviceManager::generateSimulatedData()
         latest_lidar_.distance_m = air.heightM;
         lidar_status_.rx_count++;
         lidar_status_.last_data_time_us = t;
+        const auto cm=quint16(std::lround(air.heightM*100));
+        QByteArray raw;
+        raw.append(char(Sdfm300::kHeader)).append(char(cm)).append(char(cm>>8)).append(char(~((cm&255)+(cm>>8))));
+        emit lidarRawFrameReceived(t,Sdfm300::kRecordType,raw);
         emit lidarDataUpdated(latest_lidar_);
     }
 
+    const auto modbusResponse=[](int slave,const QByteArray& words) {
+        QByteArray frame;
+        frame.append(char(slave)).append(char(3)).append(char(words.size())).append(words);
+        const auto crc=TemperatureControllerProtocol::modbusCrc16(frame);
+        return frame.append(char(crc)).append(char(crc>>8));
+    };
     if (temperature_controller_status_.state == DeviceState::Connected)
     {
         initializeSimulatedTemperatureController(latest_temperature_controller_);
         latest_temperature_controller_.timestamp = timestamp;
         latest_temperature_controller_.valid = true;
         latest_temperature_controller_.internal_temperature_c =
-            32.0 + std::sin(simulate_phase_ * 0.12) * 0.8;
+            air.cabinC + 1.5;
         latest_temperature_controller_.device_address = config_.temperature_controller.slave_address;
         for (TemperatureControllerChannelData& channel : latest_temperature_controller_.channels)
         {
@@ -2869,7 +2898,7 @@ void SkyDeviceManager::generateSimulatedData()
             const double target = std::isfinite(channel.target_temperature_c)
                 ? channel.target_temperature_c
                 : 25.0;
-            channel.measured_temperature_c += (target + 0.035 * std::sin(seconds*0.4) - channel.measured_temperature_c) * 0.06;
+            channel.measured_temperature_c += ((channel.output_enabled ? target : air.cabinC) + 0.035 * std::sin(seconds*0.4) - channel.measured_temperature_c) * 0.06;
             if (channel.output_enabled)
             {
                 const double demand = std::abs(target - channel.measured_temperature_c) * 18.0;
@@ -2882,6 +2911,13 @@ void SkyDeviceManager::generateSimulatedData()
                 channel.output_percent = 0.0;
                 channel.output_current_a = 0.0;
             }
+        }
+        for (int i=0;i<2;++i) {
+            const auto value=qint32(std::lround(latest_temperature_controller_.channels[i].measured_temperature_c*100000));
+            QByteArray words;
+            for(int shift : {24,16,8,0}) words.append(char(quint32(value)>>shift));
+            emit laserTemperatureControllerRawResponseReceived(t,quint16((i+1)*0x1000+2),
+                modbusResponse(config_.temperature_controller.slave_address,words));
         }
         temperature_controller_status_.rx_count++;
         temperature_controller_status_.last_data_time_us = t;
@@ -2899,8 +2935,8 @@ void SkyDeviceManager::generateSimulatedData()
         for (int i = 0; i < Ai8TemperatureControllerProtocol::kChannelCount; ++i)
         {
             auto &measured = latest_ai8_temperature_controller_.measuredC[i];
-            const double target = simulated_ai8_pages_initialized_ ? simulated_ai8_channels_[i].setpointC : 25.0;
-            if (!std::isfinite(measured)) measured = 24.0 + i * 0.1;
+            const double target = simulated_ai8_pages_initialized_ ? simulated_ai8_channels_[i].setpointC : Sounding::zoneTargetsC[i];
+            if (!std::isfinite(measured)) measured = target;
             measured += (target + 0.035 * std::sin(seconds*0.4+i) - measured) * 0.06;
             latest_ai8_temperature_controller_.controlStates[static_cast<size_t>(i)] =
                 Ai8TemperatureControllerProtocol::decodeChannelControlState(
@@ -2908,6 +2944,13 @@ void SkyDeviceManager::generateSimulatedData()
                         simulated_ai8_channels_[i].workMode, simulated_ai8_global_.runStateRaw), 2);
         }
         latest_ai8_temperature_controller_.alarmStatusRegisters.fill(0);
+        QByteArray words;
+        for (double temperature : latest_ai8_temperature_controller_.measuredC) {
+            const auto value=quint16(std::lround(temperature*10));
+            words.append(char(value>>8)).append(char(value));
+        }
+        emit systemTemperatureControllerRawResponseReceived(t,SessionRawDat::kRecordTypeSystemTemperatureMeasuredValues,
+            modbusResponse(config_.ai8_temperature_controller.slave_address,words));
         ai8_temperature_controller_status_.rx_count++;
         ai8_temperature_controller_status_.last_data_time_us = t;
         emit ai8TemperatureControllerDataUpdated(latest_ai8_temperature_controller_);
@@ -2923,17 +2966,21 @@ void SkyDeviceManager::generateSimulatedData()
         {
             latest_waveform_.resize(50000);
         }
-        const double peak = (air.concentrationPpmv + 2 * Sounding::noise()) / 2000;
+        const double peak = air.inSitu1368/Sounding::kSimulatedInSitu1368Slope;
         const double center = simulate_mode_ == SimulatorDataMode::Random ? 0.5 + 0.25*Sounding::noise() : 0.5;
         for (int i = 0; i < latest_waveform_.size(); ++i)
         {
             const double u = double(i) / (latest_waveform_.size()-1);
-            const double z = (u-center) / 0.09;
+            const double z = (u-center) / (0.09*(0.65+0.35*air.pressurePa/101325));
             latest_raw_waveform_[i] = float(u - 0.5 + 0.1*std::sin(2*3.141592653589793*24*u) - peak*Sounding::absorption(z));
             latest_waveform_[i] = float(peak*Sounding::secondHarmonic(z));
         }
         wave_tcp_status_.rx_count++;
         wave_tcp_status_.last_data_time_us = t;
+        emit tcpRawWaveFrameReceived(t,
+            QByteArray(reinterpret_cast<const char*>(latest_raw_waveform_.constData()),latest_raw_waveform_.size()*sizeof(float)),
+            QByteArray(reinterpret_cast<const char*>(latest_waveform_.constData()),latest_waveform_.size()*sizeof(float)),
+            Q_BYTE_ORDER==Q_LITTLE_ENDIAN ? TcpFloatEncoding::LittleEndian : TcpFloatEncoding::BigEndian);
         publishWaveform(latest_raw_waveform_, latest_waveform_);
     }
 }

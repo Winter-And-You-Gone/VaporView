@@ -1,3 +1,5 @@
+#include "SimulatorSounding.h"
+#include "ground/widgets/EnvironmentValueFormat.h"
 #include "shared/theme/SingleLevelPopupMenu.h"
 #include "shared/theme/SingleLevelPopupComboBox.h"
 #include "ground/wave/WaveformRowWidgets.h"
@@ -1738,7 +1740,7 @@ static void localSimulatorRouting()
                     <<" busy="<<current.fpga_busy_<<" activeDevice="<<int(current.fpga_home_action_device_)<<'\n';
             }
             check(completed,"local home action confirms sensor or acquisition enable through actual VLP1 readback");
-            check(disconnect->isEnabled()&&stack->currentIndex()==0,"individual stop keeps USB open and stays on home");
+            check(waitUntil([&]{return disconnect->isEnabled()&&stack->currentIndex()==0;}),"individual stop keeps USB open and stays on home");
             if(name==QStringLiteral("波形源"))check(waveEnabled->isEnabled()&&waveEnabled->isChecked(),
                 "local VLP1 start and stop preserve desired acquisition selection");
         }
@@ -1841,7 +1843,7 @@ static void localSimulatorRouting()
     auto *environmentPressure=window.findChild<PtbPanel*>()->findChild<QLabel*>("highlightedValue");
     check(waitUntil([&] {
         return batchState.current_ptb_.valid && environmentPressure->text().simplified()
-            == QStringLiteral("%1 hPa").arg(batchState.current_ptb_.pressure_hpa, 0, 'f', 2);
+            == VaporView::Ground::Widgets::environmentValueText(batchState.current_ptb_.pressure_hpa, 2) + QStringLiteral(" hPa");
     }), "PTB panel displays the current simulated sounding pressure");
     const auto ptbBefore = batchState.current_ptb_;
     VaporView::FpgaSensor::Reading bmpProbe;
@@ -1876,7 +1878,7 @@ static void localSimulatorRouting()
         for (auto *label : measured) if (!label->text().contains("°C")) return false;
         for (auto *label : targets) {
             const int channel = label->property("channelIndex").toInt() + 1;
-            if (label->text() != QStringLiteral("%1 °C").arg(25 + channel / 10., 0, 'f', 1)) return false;
+            if (label->text() != QStringLiteral("%1 °C").arg(VaporView::Sounding::zoneTargetsC[channel - 1], 0, 'f', 1)) return false;
         }
         return true;
     };
@@ -1901,12 +1903,18 @@ static void localSimulatorRouting()
         &&resumedHarmonic->text().contains(QStringLiteral("停止"));}),
         "sampling resumes after the isolated AI8 channel configuration");
 
-    QDoubleSpinBox *target=nullptr;
-    for(auto *spin:page->findChildren<QDoubleSpinBox*>())if(spin->suffix()==QStringLiteral(" °C"))target=spin;
+    auto *target=page->findChild<QDoubleSpinBox*>("fpgaAi8Temperature");
     check(target,"AI8 target editor exists");target->setValue(31.5);
     auto *temperature=page->findChild<QAbstractButton*>("fpgaSetTemperature");temperature->click();
     check(waitUntil([&]{return temperature->isEnabled();}),"local AI8 transaction finishes");
-    check(page->findChild<QLabel*>("fpgaConnectionStatus")->text().contains("AI8"),"local setpoint completion is visible in connection status");
+    auto *runtimeChannel=page->findChild<QComboBox*>("fpgaAi8RuntimeChannel");
+    check(runtimeChannel,"AI8 runtime channel selector exists");
+    check(waitUntil([&]{
+        for(auto *label:window.findChildren<QLabel*>("ai8TemperatureOverviewTargetLabel"))
+            if(label->property("channelIndex").toInt()+1==runtimeChannel->currentData().toInt())
+                return label->text()==QStringLiteral("31.5 °C");
+        return false;
+    }),"local AI8 setpoint is read back on the selected channel");
     auto *monitor=window.findChild<TcpWavePanel*>();
     auto *raw=monitor->findChild<QAbstractButton*>("fpgaMonitorRawButton");
     auto *harmonic=monitor->findChild<QAbstractButton*>("fpgaMonitorHarmonicButton");
@@ -1952,9 +1960,20 @@ static void localSimulatorRouting()
         "local recording does not archive forwarded protocol bytes");
     const auto metadata=VaporView::Ground::SessionLoader::loadMetadata(sessionDirectory);
     check(metadata.success,"local recording uses the common session metadata");
-    const auto catalog=VaporView::Ground::SessionWaveformRepository::loadCatalog(metadata.metadata);
-    check(catalog.success&&catalog.catalog.fpgaChoices.size()==6&&!catalog.catalog.fpgaSampleCache,
+    auto catalog=VaporView::Ground::SessionWaveformRepository::loadCatalog(metadata.metadata);
+    QSet<QPair<quint16,int>> components;
+    for (const auto& choice : catalog.catalog.fpgaChoices)
+        components.insert({choice.source,choice.component});
+    const QSet<QPair<quint16,int>> expected{{0x20,0},{0x21,0},{0x30,0},{0x30,1},{0x30,6},{0x31,0},{0x31,1},{0x31,6}};
+    check(catalog.success&&components==expected&&!catalog.catalog.fpgaSampleCache,
         "local recording exposes both H1/H2 lanes and on-demand normalized components");
+    for (int i=0;i<catalog.catalog.fpgaChoices.size();++i) {
+        const auto& choice=catalog.catalog.fpgaChoices[i];
+        if (choice.source==0x30 && choice.component==6) {
+            check(VaporView::Ground::SessionWaveformRepository::selectFpgaWaveform(catalog.catalog,i),"select normalized CH0");
+            break;
+        }
+    }
     check(VaporView::Ground::SessionWaveformRepository::readFrame(catalog.catalog,0).success,
         "local full-resolution harmonic data remains readable after recording stops");
     check(VaporView::Ground::SessionWaveformRepository::loadCachedPeakSeries(catalog.catalog).success,

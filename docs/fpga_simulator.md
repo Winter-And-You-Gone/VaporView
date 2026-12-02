@@ -8,11 +8,11 @@
 
 ## 模拟数据模式
 
-启动 `VaporViewFpgaSimulator` 或 `VaporViewSkyCore --simulate` 即使用默认的 `realistic` 模式。SDFM300 从 5 m 起飞，在 60、130、200 m 各悬停 5 秒，再降回 5 m，每 112 秒循环一次。PTB210 与 BMP390 的气压随高度降低，HC2A 的温湿度随高度缓降，SHT45 表示变化较慢的舱内环境。EPSILON 导航继续沿西湖环线运行，查看探空廓线时应选择 SDFM300 离地高度。
+默认的 `realistic` 模式下，FPGA 中转和传感器直连沿同一条约 137 秒的西湖环线运行。苏堤段爬升 200 m 后下降，SDFM300 的读数随之从约 6 m 上升至 206 m。环境模型按位置平滑混合东岸城区、湖面和林荫区的温湿度。PTB210 的气压由虚温和海拔推导，约从湖面的 1014.3 hPa 下降至最高点的 990.8 hPa。BMP390 和 SHT45 反映航电自发热和通风后的舱内温湿压。
 
-两路激光的 RAW 为叠加正弦调制和中心吸收的扫描斜坡。DLIA 的归一化二次谐波有中心正峰和对称负旁瓣。按模拟双波长定标，峰值乘 2000 即为水汽浓度，从 5 m 处约 466 ppmv 下降至 200 m 处约 226 ppmv，逐周期测量噪声约 ±2 ppmv。可用 1 m 或 5 m 高度分箱比较爬升和下降段。
+水汽体积分数由 Buck 饱和水汽压、环境湿度与总压计算。CH0（1368 nm）测量 0.10 m 原位光程，归一化峰值乘以 8000 得到积分浓度。CH1（816 nm）按激光测距对垂直水汽剖面做往返积分，归一化峰值乘以 20000000 得到整柱积分浓度。两者单位均为 ppmv·m。谐波中心为正峰，两侧为对称负旁瓣，线宽随环境气压变化。
 
-如需观察随机波动，在原启动命令后追加 `--simulate-mode random` 或 `--simulate-random`。启动信息会显示当前数据模式。两个参数也适用于 `VaporViewSky --sky-simulate-data`、`VaporView --mode sky --sky-simulate-data` 和 `VaporViewSkyCore --sky-simulate-data`。直连模拟共用同一探空剖面，气压按直连台架的 900 hPa 基准缩放到 ±1.5 hPa 内。随机模式会独立扰动高度、气压、温湿度及吸收峰的强度与位置。
+使用 `--simulate-mode random` 或 `--simulate-random` 可在相同轨迹上增加温湿起伏与峰位扰动。启动时会打印所选模式。
 
 ## 本地模式
 
@@ -112,7 +112,7 @@ EPSILON 定位高度是 WGS84 椭球高，不是直接测得的离地高度。�
 & .\build\Release\VaporViewFpgaSimulator.exe --sky-config 'D:/VaporViewSimulation/sky_config.json'
 ```
 
-在 VaporView 中启动天空端记录后，会话保存到该配置文件同目录的 `simulated_sessions`，包含共用 `raw/waveform.dat` 中的完整 H1/H2、`sensors/waveform_features.csv` 中的归一化峰值、传感器数据与标准配置/事件快照；不保存 USB/VLP1 转发包。可使用现有 Session 查看、FPGA 回放和导出功能。模拟服务诊断标明 `mode=simulation`、`SIMULATED-GP01`；这些数据不是实测数据。
+直接启动天空端模拟服务时，会话默认保存到仓库根目录的 `data/`，独立部署时保存到可执行文件旁的 `data/`。可通过 `--recording-dir <path>` 指定目录。显式传入 `--sky-config` 且省略记录目录时，FPGA 模拟使用配置旁的 `simulated_sessions/`。会话包含共用 `raw/waveform.dat` 中的完整 H1/H2、`sensors/waveform_features.csv` 中的归一化峰值、传感器数据与标准配置/事件快照；不保存 USB/VLP1 转发包。可使用现有 Session 查看、FPGA 回放和导出功能。模拟服务诊断标明 `mode=simulation`、`SIMULATED-GP01`；这些数据不是实测数据。
 
 ## 验证范围
 

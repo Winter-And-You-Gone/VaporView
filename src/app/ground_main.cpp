@@ -663,7 +663,7 @@ void startRemoteDeviceE2e(QApplication& app, MainWindow& window, const QString& 
             VaporView::Ai8TemperatureControllerProtocol::PageData page;
             if (response.error_code != VaporView::CommandErrorCode::Ok ||
                 !VaporView::TelemetryCodec::parseAi8PageData(response.payload, page) ||
-                std::fabs(page.channel.setpointC - 25.0) > 0.001)
+                std::fabs(page.channel.setpointC - 26.5) > 0.001)
             {
                 finish(false, QStringLiteral("AI-8 remote read did not return simulation defaults"));
                 return;

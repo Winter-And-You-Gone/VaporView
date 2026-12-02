@@ -164,16 +164,6 @@ QString locateRepositoryRoot()
     return QString();
 }
 
-QString defaultRecordingDirectory()
-{
-    const QString repositoryRoot = locateRepositoryRoot();
-    if (!repositoryRoot.isEmpty())
-    {
-        return QDir(repositoryRoot).filePath(QStringLiteral("data"));
-    }
-    return QDir(QCoreApplication::applicationDirPath()).filePath(QStringLiteral("data"));
-}
-
 quint64 availableDiskBytesForPath(const QString& targetPath)
 {
     QDir dir(QFileInfo(targetPath).absoluteFilePath());
@@ -216,14 +206,32 @@ DownsampledWaveform makeDownsampledWaveform(const QVector<float>& samples,
 
 }  // namespace
 
+QString SkyRuntime::defaultRecordingDirectory()
+{
+    const QString repositoryRoot = locateRepositoryRoot();
+    if (!repositoryRoot.isEmpty())
+    {
+        return QDir(repositoryRoot).filePath(QStringLiteral("data"));
+    }
+    return QDir(QCoreApplication::applicationDirPath()).filePath(QStringLiteral("data"));
+}
+
+QString SkyRuntime::recordingDirectory() const
+{
+    if (!options_.recording_directory.trimmed().isEmpty())
+        return options_.recording_directory;
+    if (options_.simulate_fpga && !options_.config_path.trimmed().isEmpty())
+        return QDir(QFileInfo(options_.config_path).absolutePath()).filePath(QStringLiteral("simulated_sessions"));
+    return defaultRecordingDirectory();
+}
+
 SkyRuntime::SkyRuntime(const SkyRuntimeOptions& options, QObject *parent)
     : QObject(parent)
     , options_(options)
     , codec_(1024u * 1024u)
     , device_manager_(this, options.telemetry_transport)
 {
-    session_recorder_.recoverInterruptedSession(options_.simulate_fpga
-        ? QDir(QFileInfo(options_.config_path).absolutePath()).filePath(QStringLiteral("simulated_sessions")) : defaultRecordingDirectory());
+    session_recorder_.recoverInterruptedSession(recordingDirectory());
     fpga_serial_status_timer_.setSingleShot(true);
     connect(&fpga_serial_status_timer_, &QTimer::timeout, this, [this] {
         if (!fpga_serial_status_pending_.isEmpty()) {
@@ -854,10 +862,7 @@ bool SkyRuntime::startRecording(QString *error)
     session_recorder_.setMainAntennaLeverArm(device_manager_.config().epsilon.imu_to_main_antenna_body_m);
     session_recorder_.setFpgaConfiguration(device_manager_.config().fpga.configuration,
         device_manager_.config().sensor_transport_path == SensorTransportPath::FpgaRelay);
-    const QString recordingDirectory = options_.simulate_fpga
-        ? QDir(QFileInfo(options_.config_path).absolutePath()).filePath(QStringLiteral("simulated_sessions"))
-        : defaultRecordingDirectory();
-    if (!session_recorder_.start(recordingDirectory, legacyPort, legacyBaud, error, transport, endpoint))
+    if (!session_recorder_.start(recordingDirectory(), legacyPort, legacyBaud, error, transport, endpoint))
     {
         return false;
     }
@@ -938,9 +943,7 @@ TelemetryStatus SkyRuntime::currentStatus() const
     TelemetryStatus status;
     status.recording_state = session_recorder_.recordingState();
     status.session_name = session_recorder_.sessionName();
-    const QString recordingDir = options_.simulate_fpga
-        ? QDir(QFileInfo(options_.config_path).absolutePath()).filePath(QStringLiteral("simulated_sessions"))
-        : defaultRecordingDirectory();
+    const QString recordingDir = recordingDirectory();
     quint64 freeBytes = availableDiskBytesForPath(recordingDir);
     if (options_.simulate_fpga) {
         freeBytes = freeBytes ? std::min<quint64>(freeBytes, 10ULL << 40) : (128ULL << 30);
@@ -1694,7 +1697,7 @@ void SkyRuntime::submitCommand(const CommandMessage& command,
                 } else if(!calibration_run_.isEmpty() && !calibration_lease_.hasExpired(20000)) {
                     error=QStringLiteral("已有定标波形采集");
                 } else {
-                    const QString base=options_.simulate_fpga ? QDir(QFileInfo(options_.config_path).absolutePath()).filePath("simulated_sessions") : defaultRecordingDirectory();
+                    const QString base=recordingDirectory();
                     calibration_run_.clear();
                     if(calibration_waves_.open(QDir(base).filePath("calibration_evidence"),run,error)) {
                         calibration_channel_=operation["wavelength"]==816 ? 0x31 : 0x30;
