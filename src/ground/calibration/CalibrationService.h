@@ -2,6 +2,7 @@
 #include "CalibrationFile.h"
 #include "shared/session/CalibrationWaves.h"
 #include "RealtimePeakBus.h"
+#include "shared/session/SessionRecovery.h"
 #include "ground/session/SessionCalibrationPolicy.h"
 #include <condition_variable>
 #include <deque>
@@ -43,7 +44,7 @@ struct CalibrationView
     QMap<int, qint64> liveAgeMs;
     Environment compensationEnvironment;
     QMap<int, double> recentPeaks;
-    QString message, recoveredSession;
+    QString message, nextSelectionName;
     QJsonObject inspectedDocument;
     quint64 inspection = 0;
     bool connected = false, acquiring = false, locked = false, error = false;
@@ -101,7 +102,6 @@ public:
     void importLegacy(const QString& libraryFilename, const QString& fit816, const QString& fit1368);
     void refreshFiles();
     void inspectFile(const QString& filename);
-    void finishRecoveredSession();
     // Flushes all earlier work; deterministic tests inject a monotonic clock.
     void synchronize();
     bool prepare(QJsonObject& snapshot, QString *error) override;
@@ -155,7 +155,10 @@ private:
     Environment environment_;
     QString alignment_ = QStringLiteral("unavailable");
     QJsonObject sensorReadings_;
-    QJsonObject lockSnapshot_;
+    QJsonObject sessionSnapshot_;
+    VaporView::Session::SessionRecovery recovery_;
+    CalibrationFile nextPrimary_, nextCompanion_;
+    void applyNextSelectionWhenIdle();
     quint64 inputCount_ = 0, processedCount_ = 0, droppedCount_ = 0, duplicateCount_ = 0;
     quint64 admittedSerial_ = 0;
     quint64 validCount_ = 0, invalidCount_ = 0, recordedCount_ = 0, abandonedCount_ = 0;
@@ -174,8 +177,8 @@ private:
     void message(const QString&, bool error = false);
     bool editable();
     QString preflight() const;
-    bool saveLock(QString *error);
-    void restoreLock();
+    QString recoveryMarker() const;
+    void restoreSelection();
     void submitDraft(const QString& request, std::function<void()> job);
     void listFiles();
     QString selectFileImpl(const QString& filename, const QString& expectedSha256, bool forRecording);

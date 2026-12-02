@@ -161,7 +161,7 @@ void largeReview()
     QJsonObject snapshot;check(r.service->prepare(snapshot,&error),qPrintable(error));QApplication::processEvents();
     page.layout()->activate();QApplication::processEvents();
     auto *currentLabel=control<QLabel>(page,"calibrationCurrentFile");const auto current=currentLabel->text();
-    check(current.contains(QFileInfo(longFile.filename).fileName())&&current.contains(QStringLiteral("Session 已锁定")),"long Chinese selected filename remains explicit while Session is locked");
+    check(current.contains(QFileInfo(longFile.filename).fileName())&&current.contains(QStringLiteral("本次录制参数已固定")),"long Chinese selected filename remains explicit while Session is locked");
     check(currentLabel->height()>=currentLabel->heightForWidth(currentLabel->width()),"wrapped current filename and lock state fit the label after layout");
     r.service->finish();r.service->selectFile("missing.vcal");r.service->synchronize();QApplication::processEvents();
     check(r.service->view().error&&!control<QLabel>(page,"calibrationStatus")->text().isEmpty(),"invalid file selection has a visible failure reason");
