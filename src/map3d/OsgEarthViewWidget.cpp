@@ -14,6 +14,7 @@
 #include "OnlineTerrainLayer.h"
 #include "OpenFreeMapBuildings.h"
 #include "CesiumTerrain.h"
+#include "AutomaticSatelliteDetail.h"
 #include "TiandituImageLayer.h"
 #include "EoxSentinel2ImageLayer.h"
 #include <osgEarth/TerrainEngineNode>
@@ -909,6 +910,17 @@ bool restoreEarthViewpoint(osgViewer::Viewer* viewer, const osgEarth::Viewpoint&
 }
 
 using Detail::removeLayerByName;
+using Detail::AutomaticSatelliteDetail;
+
+void removeAutomaticImagery(osgEarth::Map* map)
+{
+    osg::ref_ptr<AutomaticSatelliteDetail> detail =
+        dynamic_cast<AutomaticSatelliteDetail*>(map->getLayerByName(AutomaticSatelliteDetail::layerName));
+    if (!detail) return;
+    removeLayerByName(map, AutomaticSatelliteDetail::layerName);
+    for (const auto& source : detail->local)
+        removeLayerByName(map, source->getName().c_str());
+}
 
 unsigned tiandituSatelliteInsertIndex(osgEarth::Map* map)
 {
@@ -1591,6 +1603,7 @@ bool OsgEarthViewWidget::applyTiandituSatelliteImagery(const QString& requestUrl
     {
         ++earth_load_diagnostics_.openLayerCount;
     }
+    removeAutomaticImagery(map);
     applyLayerVisibility(Map3DLayer::SatelliteImagery);
     prioritizeSatelliteImagery();
     requestRenderUpdate();
@@ -1614,6 +1627,7 @@ bool OsgEarthViewWidget::applyEoxSentinel2Imagery()
     removeLayerByName(map, kTiandituSatelliteLayerName);
     removeLayerByName(map, kOpenAerialMapLayerName);
     removeLayerByName(map, kEsriLayerName);
+    removeAutomaticImagery(map);
     applyLayerVisibility(Map3DLayer::SatelliteImagery);
     update();
     return true;
@@ -1639,6 +1653,7 @@ bool OsgEarthViewWidget::applyOpenAerialMapImagery()
     removeLayerByName(map, kTiandituSatelliteLayerName);
     removeLayerByName(map, kEoxSentinel2LayerName);
     removeLayerByName(map, kEsriLayerName);
+    removeAutomaticImagery(map);
     applyLayerVisibility(Map3DLayer::SatelliteImagery);
     requestRenderUpdate();
     return true;
@@ -1698,8 +1713,40 @@ bool OsgEarthViewWidget::applyEsriWorldImagery(const QString& requestUrl, const 
     removeLayerByName(map, kTiandituSatelliteLayerName);
     removeLayerByName(map, kEoxSentinel2LayerName);
     removeLayerByName(map, kOpenAerialMapLayerName);
+    removeAutomaticImagery(map);
     applyLayerVisibility(Map3DLayer::SatelliteImagery);
     requestRenderUpdate();
+    return true;
+}
+
+bool OsgEarthViewWidget::applyAutomaticLocalImagery(const QStringList& paths, const QString& url, const QString& key)
+{
+    if (shutdown_ || !map_node_ || !map_node_->getMap() || paths.isEmpty()) return false;
+    auto* map = map_node_->getMap();
+    Detail::OnlineMapResource resource{url, key};
+    if (auto* existing = dynamic_cast<AutomaticSatelliteDetail*>(map->getLayerByName(AutomaticSatelliteDetail::layerName)))
+    {
+        QStringList installed;
+        for (const auto& source : existing->local)
+            installed << QString::fromStdString(source->getURL().full());
+        if (installed == paths && existing->tianditu == resource) return true;
+    }
+    AutomaticSatelliteDetail::Sources sources;
+    for (const auto& path : paths)
+    {
+        osg::ref_ptr<osgEarth::GDALImageLayer> source = new osgEarth::GDALImageLayer;
+        source->setName("Automatic local satellite " + path.toStdString());
+        source->setURL(osgEarth::URI(path.toStdString()));
+        if (source->open().isOK()) sources.push_back(source);
+    }
+    if (sources.empty()) return false;
+    osg::ref_ptr<AutomaticSatelliteDetail> detail = new AutomaticSatelliteDetail(sources, resource);
+    if (detail->open().isError()) return false;
+    clearSelectedSatelliteImagery();
+    auto index = tiandituSatelliteInsertIndex(map);
+    for (const auto& source : sources) map->insertLayer(source.get(), index++);
+    map->insertLayer(detail.get(), index);
+    applyLayerVisibility(Map3DLayer::SatelliteImagery);
     return true;
 }
 
@@ -1730,6 +1777,7 @@ bool OsgEarthViewWidget::applyLocalSatelliteImagery(const QString& vrtPath)
     removeLayerByName(map, kEoxSentinel2LayerName);
     removeLayerByName(map, kOpenAerialMapLayerName);
     removeLayerByName(map, kEsriLayerName);
+    removeAutomaticImagery(map);
     applyLayerVisibility(Map3DLayer::SatelliteImagery);
     requestRenderUpdate();
     return true;
@@ -1747,6 +1795,7 @@ void OsgEarthViewWidget::clearSelectedSatelliteImagery()
     removeLayerByName(map, kOpenAerialMapLayerName);
     removeLayerByName(map, kEsriLayerName);
     removeLayerByName(map, kSelectedLocalSatelliteLayerName);
+    removeAutomaticImagery(map);
     applyLayerVisibility(Map3DLayer::SatelliteImagery);
     requestRenderUpdate();
 }
@@ -1867,6 +1916,9 @@ QString OsgEarthViewWidget::activeSatelliteImagerySource() const
 {
     if (!map_node_ || !map_node_->getMap() || !layerVisible(Map3DLayer::SatelliteImagery))
         return {};
+    if (auto* detail = dynamic_cast<const AutomaticSatelliteDetail*>(
+            map_node_->getMap()->getLayerByName(AutomaticSatelliteDetail::layerName)))
+        return detail->usesTianditu() ? QStringLiteral("online:tianditu") : Detail::kEoxSentinel2Source;
     const auto* online = dynamic_cast<const osgEarth::VisibleLayer*>(
         map_node_->getMap()->getLayerByName(kTiandituSatelliteLayerName));
     if (online && online->isOpen() && online->getVisible()) return QStringLiteral("online:tianditu");

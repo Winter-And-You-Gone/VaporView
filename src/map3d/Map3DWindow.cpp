@@ -3917,6 +3917,30 @@ bool Map3DWindow::applyConfiguredTiandituSatelliteImagery(bool showStatusMessage
     }
 
     const auto resource = configuredOnlineMapResource(OnlineMapProvider::Tianditu);
+    if (allowEoxFallback)
+    {
+        const auto& diagnostics = map_selection_.diagnostics;
+        QStringList paths;
+        for (const auto& option : diagnostics.localImageryOptions)
+            if (QFileInfo(option.vrtPath).isFile()) paths << option.vrtPath;
+        if (!diagnostics.mapsRoot.isEmpty())
+        {
+            const auto national = QDir(diagnostics.mapsRoot).filePath(QStringLiteral("china2021/rgb.vrt"));
+            if (QFileInfo(national).isFile()) paths << national;
+        }
+        const bool useTianditu = isOnlineMapResourceConfigured(OnlineMapProvider::Tianditu, resource);
+        if (view_->applyAutomaticLocalImagery(paths, useTianditu ? resource.requestUrl : QString(),
+                                              useTianditu ? resource.credential : QString()))
+        {
+            tianditu_satellite_imagery_loaded_ = useTianditu;
+            automatic_eox_imagery_loaded_ = !useTianditu;
+            updateSentinel2AutoLoadTimer();
+            if (showStatusMessage)
+                statusBar()->showMessage(mapText(QStringLiteral("优先使用本地卫星影像，在线影像按需补充细节。")), 6000);
+            updateStatus(nullptr, true);
+            return true;
+        }
+    }
     if (!isOnlineMapResourceConfigured(OnlineMapProvider::Tianditu, resource))
     {
         if (hadTiandituLayer)

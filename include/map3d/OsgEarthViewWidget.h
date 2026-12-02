@@ -162,6 +162,7 @@ public:
     void loadEarthFilePreservingViewAsync(const QString& earthPath, std::function<void(bool)> finished);
     bool applyTiandituSatelliteImagery(const QString& requestUrl, const QString& key);
     bool applyEoxSentinel2Imagery();
+    bool applyAutomaticLocalImagery(const QStringList& paths, const QString& url, const QString& key);
     bool applyOpenAerialMapImagery();
     bool applyEsriWorldImagery(const QString& requestUrl, const QString& key);
     bool applyLocalSatelliteImagery(const QString& vrtPath);
