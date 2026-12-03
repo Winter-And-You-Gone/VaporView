@@ -295,7 +295,7 @@ protected:
         painter.setRenderHint(QPainter::Antialiasing, true);
 
         const bool dark = VaporView::isDarkThemeEnabled();
-        const QColor background = VaporView::appThemeColor(VaporView::AppThemeColor::SurfaceRaised, dark);
+        const QColor background = VaporView::appThemeColor(VaporView::AppThemeColor::Surface, dark);
         const QColor border = VaporView::appThemeColor(VaporView::AppThemeColor::PlotBorder, dark);
         const QColor grid = VaporView::appThemeColor(VaporView::AppThemeColor::PlotGrid, dark);
         const QColor muted = VaporView::appThemeColor(VaporView::AppThemeColor::PlotMutedText, dark);

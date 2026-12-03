@@ -13,10 +13,6 @@ const deviceStates = {disabled: "未启用", disconnected: "未连接", connecti
   connected: "已连接", error: "故障", warning: "数据异常", reconnecting: "重连中",
   disconnecting: "断开中", unknown: "未知"};
 
-function cssVar(name, fallback) {
-  return getComputedStyle(document.documentElement).getPropertyValue(name).trim() || fallback;
-}
-
 function updateHeaderChip(pillId, textId, text, tone = "") {
   const pill = element(pillId);
   const labelNode = element(textId);
@@ -312,12 +308,13 @@ function drawTrend() {
   context.clearRect(0, 0, width, height);
   context.font = "11px 'Cascadia Mono', Consolas, monospace";
 
-  const gridColor = cssVar("--chart-grid", "#ebe7dd");
-  const axisColor = cssVar("--chart-axis", "#d4cec0");
-  const textColor = cssVar("--chart-text", "#747066");
-  const validColor = cssVar("--chart-valid", "#d97757");
-  const markedColor = cssVar("--chart-marked", "#c06e14");
-  const invalidColor = cssVar("--chart-invalid", "#bf3b2b");
+  const style = getComputedStyle(document.documentElement);
+  const gridColor = style.getPropertyValue("--chart-grid").trim();
+  const axisColor = style.getPropertyValue("--chart-axis").trim();
+  const textColor = style.getPropertyValue("--chart-text").trim();
+  const validColor = style.getPropertyValue("--chart-valid").trim();
+  const markedColor = style.getPropertyValue("--chart-marked").trim();
+  const invalidColor = style.getPropertyValue("--chart-invalid").trim();
 
   const end = latestTrendTime;
   const start = end === null ? null : end - trendDurationUs;
@@ -352,7 +349,7 @@ function drawTrend() {
   context.fillStyle = textColor;
   context.fillText("native", 10, 15);
   context.strokeStyle = gridColor;
-  context.setLineDash([3, 3]);
+  context.lineWidth = 1;
   context.beginPath();
   for (let grid = 0; grid <= 4; grid++) {
     const row = Math.round(top + grid * (bottom - top) / 4) + 0.5;
@@ -376,7 +373,6 @@ function drawTrend() {
   }
   context.textAlign = "left";
   context.stroke();
-  context.setLineDash([]);
 
   context.strokeStyle = axisColor;
   context.strokeRect(Math.round(left) + 0.5, Math.round(top) + 0.5,

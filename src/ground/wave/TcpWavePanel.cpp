@@ -1221,7 +1221,7 @@ public:
         return kPlotTopMargin + VaporView::WavePlotFrame::minimumPlotHeightForYTicks(h) + h + kPlotBottomMarginExtra;
     }
 
-    explicit WavePlotWidget(const QColor& lineColor, QWidget *parent = nullptr)
+    explicit WavePlotWidget(AppThemeColor lineColor, QWidget *parent = nullptr)
         : QWidget(parent)
         , line_color_(lineColor)
     {
@@ -1346,7 +1346,7 @@ protected:
         const int span = sample_indices_.isEmpty() ? int(samples_.size()) : int(total_points_);
         const double dx = plotRect.width() / std::max(1, span - 1);
         const double dy = plotRect.height() / (double(maxValue) - minValue);
-        painter.setPen(QPen(line_color_, 1.4));
+        painter.setPen(QPen(appThemeColor(line_color_, theme.dark), 1.5));
         VaporView::PlotSeriesRenderer::drawLine(painter, samples_.size(), plotRect, [&](int i) {
             const int index = sample_indices_.isEmpty() ? i : sample_indices_.at(i);
             return QPointF(plotRect.left() + index * dx, plotRect.bottom() - (double(samples_.at(i)) - minValue) * dy);
@@ -1383,7 +1383,7 @@ private:
         setProperty("xAxisTimeMode", !sample_axis_);
     }
 
-    QColor line_color_;
+    AppThemeColor line_color_;
     QVector<float> samples_;
     QVector<int> sample_indices_;
     qint64 frame_wall_msecs_ = 0;
@@ -1571,7 +1571,7 @@ protected:
 
         drawGrid();
 
-        const QColor seriesColor = appThemeColor(AppThemeColor::PlotSeriesWaveOrange, false);
+        const QColor seriesColor = appThemeColor(AppThemeColor::PlotSeriesWaveOrange, theme.dark);
         const double dy = plotRect.height() / (double(maxValue) - minValue);
         const auto pointAt = [&](int i) {
             const int index = startIndex + i;
@@ -1882,7 +1882,7 @@ protected:
             return QPointF(area.left() + area.width() * ((value - xMin) / (xMax - xMin)),
                           area.bottom() - area.height() * ((height - yMin) / (yMax - yMin)));
         };
-        const bool dark = theme.background.lightness() < 128;
+        const bool dark = theme.dark;
         const QColor blue = appThemeColor(AppThemeColor::PlotSeriesWaveBlue, dark);
         painter.setPen(QPen(blue, 1.5));
         painter.setBrush(blue);
@@ -2276,7 +2276,7 @@ void TcpWavePanel::setupUi()
             info->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
             header->addWidget(info, 1);
             const auto color = row == 0 ? AppThemeColor::PlotSeriesWaveBlue : AppThemeColor::PlotSeriesWaveOrange;
-            auto *plot = lane.plots[row] = new WavePlotWidget(appThemeColor(color, false), lane.cards[row]);
+            auto *plot = lane.plots[row] = new WavePlotWidget(color, lane.cards[row]);
             plot->setObjectName(names[row] + (channel ? QStringLiteral("1") : QString()));
             static_cast<QVBoxLayout *>(lane.cards[row]->layout())->addWidget(plot, 1);
         }
@@ -3276,7 +3276,7 @@ QWidget *TcpWavePanel::createWaveformPage(QWidget *parent)
             infoRow->addWidget(lane.info[index], 1);
             if (index < 4) {
                 const auto color = index < 2 ? AppThemeColor::PlotSeriesWaveBlue : AppThemeColor::PlotSeriesWaveOrange;
-                auto *wave = new WavePlotWidget(appThemeColor(color, false), cell);
+                auto *wave = new WavePlotWidget(color, cell);
                 wave->setObjectName(QStringLiteral("wavePage%1Channel%2").arg(plotNames[index]).arg(channel));
                 wave->setSampleAxisMaxIntervals(12);
                 wave->setProperty("styleSheetManagedHeight", true);

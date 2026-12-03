@@ -554,13 +554,16 @@ int main(int argc,char **argv) {
         return QPoint(coordinate("plotAreaLeft", "plotAreaRight", xRatio),
                       coordinate("plotAreaTop", "plotAreaBottom", yRatio));
     };
-    const auto hasTraceAtPeak = [&](QWidget *widget, double ratio) {
+    const auto harmonicPixel = [](const QColor &color, bool secondHarmonic) {
+        return secondHarmonic ? color.red() > color.blue() + 40 : color.blue() > color.red() + 40;
+    };
+    const auto hasTraceAtPeak = [&](QWidget *widget, double ratio, bool secondHarmonic) {
         const QImage image = widget->grab().toImage();
         const QPoint peak = plotPixel(widget, image, ratio, 0);
         for (int dy = 0; dy <= 3; ++dy) {
             for (int dx = -2; dx <= 2; ++dx) {
                 const QColor color = image.pixelColor(peak + QPoint(dx, dy));
-                if (color.blue() > color.red() + 40) return true;
+                if (harmonicPixel(color, secondHarmonic)) return true;
             }
         }
         return false;
@@ -573,7 +576,7 @@ int main(int argc,char **argv) {
         }
         page.updateWaveform(shifted);
 
-        require(hasTraceAtPeak(secondPlot, 0.5) && hasTraceAtPeak(plot, 5.0 / 8),
+        require(hasTraceAtPeak(secondPlot, 0.5, true) && hasTraceAtPeak(plot, 5.0 / 8, false),
             "DLIA0 centers shifted H2 peaks and keeps the H1 peak one sample later");
         if (peak==2) {
             // Display positions 1 and 2 straddle the original last/first samples.
@@ -583,7 +586,7 @@ int main(int argc,char **argv) {
                 bool connected=false;
                 for (int dy=-2; dy<=2; ++dy) {
                     const QColor color=image.pixelColor(boundary + QPoint(0, dy));
-                    connected |= color.blue()>color.red()+40;
+                    connected |= harmonicPixel(color, trace == secondPlot);
                 }
                 require(connected,"both aligned harmonics draw through the original cycle boundary");
             }
@@ -600,7 +603,7 @@ int main(int argc,char **argv) {
             appendWord(multi.pointBytes, phase==3 ? 100 : phase==6 ? (shift ? 101 : 99) : 0);
         }
         page.updateWaveform(multi);
-        require(hasTraceAtPeak(plot, 0.5), "switching H2 peak heights keeps the same H1 lobe centered");
+        require(hasTraceAtPeak(plot, 0.5, false), "switching H2 peak heights keeps the same H1 lobe centered");
     }
     // A clearly taller lobe becomes the center even while the two traces still correlate.
     for (quint16 source : {0x30,0x31}) {
@@ -614,7 +617,7 @@ int main(int argc,char **argv) {
             }
             page.updateWaveform(boundary);
         }
-        require(hasTraceAtPeak(h2Plot, 0.5), "dominant H2 peak at the cycle boundary is centered on either channel");
+        require(hasTraceAtPeak(h2Plot, 0.5, true), "dominant H2 peak at the cycle boundary is centered on either channel");
     }
     const auto triggeredImage=secondPlot->grab().toImage();
     multi.pointBytes.fill(0);

@@ -98,6 +98,8 @@ enum class AppThemeColor
     PlotSeriesPressure,
     PlotSeriesWaveBlue,
     PlotSeriesWaveOrange,
+    PlotSeriesWaveQ1,
+    PlotSeriesWaveQ2,
     PlotCurrentGuideLine,
     PlotCurrentGuideLabelFill,
     PlotCurrentGuideLabelBorder,

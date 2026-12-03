@@ -173,6 +173,7 @@ protected:
 
 class SamplePlot final : public QWidget {
 public:
+    VaporView::AppThemeColor seriesColor = VaporView::AppThemeColor::PlotSeriesWaveBlue;
     QVector<double> samples;
     QVector<double> triggeredSamples;
     QVector<int> sampleIndices;
@@ -250,8 +251,7 @@ protected:
         const int lastIndex = sampleIndices.isEmpty() ? int(trace.size() - 1) : sampleIndices.last();
         const double dx = area.width() / std::max(1, lastIndex);
         const double dy = area.height() / (high - low);
-        painter.setPen(QPen(VaporView::appThemeColor(VaporView::AppThemeColor::PlotSeriesWaveBlue,
-            VaporView::isDarkThemePalette(palette())), 1.5));
+        painter.setPen(QPen(VaporView::appThemeColor(seriesColor, theme.dark), 1.5));
         VaporView::PlotSeriesRenderer::drawLine(painter, trace.size(), area, [&](int i) {
             const int shifted = i + displayOffset;
             const int index = shifted < trace.size() ? shifted : shifted - int(trace.size());
@@ -795,6 +795,7 @@ FpgaControlPage::FpgaControlPage(QWidget *parent, QVBoxLayout *motionLayout, QVB
                 for(int component=0;component<2;++component) {
                     auto *title=new QLabel(component==0?"I2":"Q2",iqPanel);iqPair->addWidget(title,0,component);
                     auto *iqPlot=new SamplePlot(iqPanel);iqPlot->setObjectName(QString("fpgaWaveIqPlot%1_%2").arg(source).arg(component));
+                    iqPlot->seriesColor = component == 0 ? VaporView::AppThemeColor::PlotSeriesWaveOrange : VaporView::AppThemeColor::PlotSeriesWaveQ2;
                     iqPlots_[source].append(iqPlot);iqPair->addWidget(iqPlot,1,component);iqPair->setColumnStretch(component,1);
                 }
             } else l->addWidget(plot);
@@ -1716,6 +1717,7 @@ void FpgaControlPage::updateWaveform(const VaporView::FpgaWave::CompletedStream 
     const int component=!adc&&s.format==2?4:0;
     const QString pairName=s.format==1?QStringLiteral("I1 / Q1"):QStringLiteral("H1 / H2");
     if(!adc) {
+        second->seriesColor = s.format == 1 ? VaporView::AppThemeColor::PlotSeriesWaveQ1 : VaporView::AppThemeColor::PlotSeriesWaveOrange;
         const auto titles=pairName.split(" / ");
         firstPlotTitles_.value(s.source)->setText(titles.value(0));secondPlotTitles_.value(s.source)->setText(titles.value(1));
         iqPanels_.value(s.source)->setVisible(s.format==1);
@@ -1985,7 +1987,7 @@ void FpgaControlPage::selectSamplingTab()
 }
 
 void FpgaControlPage::setTheme(bool dark,int fontScalePercent){
-    using namespace VaporView;setProperty(kAppDarkThemeProperty,dark);setPalette(appThemePalette(dark,palette()));
+    using namespace VaporView;setProperty(kAppDarkThemeProperty,dark);setPalette(appThemePalette(dark));
     const qreal scale=qBound(60,fontScalePercent,180)/100.0;
     const auto pixels=[scale](int value){return qRound(value*scale);};
     findChild<QScrollArea*>("fpgaManagementScroll")->setFixedHeight(pixels(40));

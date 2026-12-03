@@ -13,10 +13,6 @@ const dashboard = (() => {
   let chosenSource = false;
   let animation = 0;
 
-  function themeVar(name, fallback) {
-    return getComputedStyle(document.documentElement).getPropertyValue(name).trim() || fallback;
-  }
-
   function applyTheme(theme) {
     document.documentElement.dataset.theme = theme;
     const toggle = byId("theme-toggle");
@@ -79,10 +75,14 @@ const dashboard = (() => {
   }
 
   function series(frame) {
-    if (frame.source === "tcp" || frame.channel < 48) return [["采样值", frame.points]];
+    if (frame.source === "tcp" || frame.channel < 48) {
+      const color = frame.source === "tcp" && frame.channel === 4 ? "--chart-h2" : "--chart-h1";
+      return [["采样值", frame.points, color]];
+    }
     const hasH = frame.points.some(p => p.harmonics);
     const keys = hasH ? ["h1", "h2"] : ["i1", "q1", "i2", "q2"];
-    return keys.map(key => [key.toUpperCase(), frame.points.map(p => p[hasH ? "harmonics" : "iq"] ? p[key] : null)]);
+    const colors = { h1: "--chart-h1", h2: "--chart-h2", i1: "--chart-h1", q1: "--chart-q1", i2: "--chart-h2", q2: "--chart-q2" };
+    return keys.map(key => [key.toUpperCase(), frame.points.map(p => p[hasH ? "harmonics" : "iq"] ? p[key] : null), colors[key]]);
   }
 
   function plot(id, key) {
@@ -100,20 +100,14 @@ const dashboard = (() => {
     ctx.setTransform(scale, 0, 0, scale, 0, 0);
     ctx.clearRect(0, 0, w, h);
 
-    const gridColor = themeVar("--chart-grid", "#ebe7dd");
-    const axisColor = themeVar("--chart-axis", "#d4cec0");
-    const textColor = themeVar("--chart-text", "#747066");
-    const colors = [
-      themeVar("--chart-c0", "#d97757"),
-      themeVar("--chart-c1", "#3b6fa0"),
-      themeVar("--chart-c2", "#3d7d59"),
-      themeVar("--chart-c3", "#895c98"),
-    ];
+    const style = getComputedStyle(document.documentElement);
+    const gridColor = style.getPropertyValue("--chart-grid").trim();
+    const axisColor = style.getPropertyValue("--chart-axis").trim();
+    const textColor = style.getPropertyValue("--chart-text").trim();
 
     const left = 54, right = w - 12, top = 12, bottom = h - 22;
     ctx.lineWidth = 1;
     ctx.strokeStyle = gridColor;
-    ctx.setLineDash([3, 3]);
     ctx.beginPath();
     for (let i = 1; i < 4; ++i) {
       const y = Math.round(top + (bottom - top) * i / 4) + 0.5;
@@ -122,7 +116,6 @@ const dashboard = (() => {
       ctx.moveTo(x, top); ctx.lineTo(x, bottom);
     }
     ctx.stroke();
-    ctx.setLineDash([]);
 
     ctx.strokeStyle = axisColor;
     ctx.strokeRect(Math.round(left) + 0.5, Math.round(top) + 0.5,
@@ -158,14 +151,14 @@ const dashboard = (() => {
     }
     ctx.lineJoin = "round";
     ctx.lineCap = "round";
-    curves.forEach(([name, values], c) => {
-      const color = colors[c % colors.length];
+    curves.forEach(([name, values, token]) => {
+      const color = style.getPropertyValue(token).trim();
       const label = document.createElement("span");
       label.textContent = name;
       label.style.color = color;
       legend.append(label);
       ctx.strokeStyle = color;
-      ctx.lineWidth = 1.75;
+      ctx.lineWidth = 1.5;
       ctx.beginPath();
       let connected = false;
       values.forEach((v, i) => {

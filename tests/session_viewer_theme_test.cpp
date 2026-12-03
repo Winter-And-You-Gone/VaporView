@@ -1546,6 +1546,54 @@ void testPlotModeSwitch(SessionViewerWindow& viewer)
     viewer.setUiTestMode(false);
 }
 
+void testWaveformSignalColors(bool dark)
+{
+    using namespace VaporView;
+    Ground::SessionUi::SessionWaveformWidget page;
+    auto *wave = page.findChild<QWidget *>("sessionViewerWaveformPlot");
+    auto *peak = page.findChild<QWidget *>("sessionViewerPeakPlot");
+    page.resize(900, 700);
+    page.setWaveformSamples({0, 2, 0, 1});
+    page.setPeakValues({0, 2, 0, 1});
+    page.setCurrentPeakFrame(-1);
+    const auto checkColor = [&](QWidget *plot, AppThemeColor role) {
+        const QImage image = plot->grab().toImage();
+        require(image.pixelColor(0, 0) == appThemeColor(AppThemeColor::Surface, dark), "plot uses theme surface");
+        const QColor color = appThemeColor(role, dark);
+        for (int y = 0; y < image.height(); ++y) {
+            for (int x = 0; x < image.width(); ++x) {
+                const QColor pixel = image.pixelColor(x, y);
+                if (std::abs(pixel.red() - color.red()) <= 12 && std::abs(pixel.green() - color.green()) <= 12 &&
+                    std::abs(pixel.blue() - color.blue()) <= 12) return;
+            }
+        }
+        require(false, "plot draws the selected signal in its live color");
+    };
+    Ground::SessionFpgaWaveformChoice choice;
+    choice.source = 0x20;
+    page.setWaveformSource(&choice, true);
+    checkColor(wave, AppThemeColor::PlotSeriesWaveBlue);
+    choice.source = 0x30;
+    const AppThemeColor components[] = {AppThemeColor::PlotSeriesWaveOrange, AppThemeColor::PlotSeriesWaveBlue,
+        AppThemeColor::PlotSeriesWaveBlue, AppThemeColor::PlotSeriesWaveQ1, AppThemeColor::PlotSeriesWaveOrange,
+        AppThemeColor::PlotSeriesWaveQ2, AppThemeColor::PlotSeriesWaveOrange};
+    for (auto role : components) {
+        page.setWaveformSource(&choice, true);
+        checkColor(wave, role);
+        ++choice.component;
+    }
+    choice.source = 0; // Direct TCP entry in a mixed-source recording.
+    choice.component = 0;
+    page.setWaveformSource(&choice, true);
+    checkColor(wave, AppThemeColor::PlotSeriesWaveOrange);
+    page.setWaveformSource(nullptr, true);
+    checkColor(wave, AppThemeColor::PlotSeriesWaveOrange);
+    for (bool scatter : {true, false}) {
+        page.setPlotMode(scatter);
+        checkColor(peak, AppThemeColor::PlotSeriesWaveOrange);
+    }
+}
+
 void testWaveformEmptyPlotIsNotRed(SessionViewerWindow& viewer)
 {
     auto *plot = viewer.findChild<QWidget *>(QStringLiteral("sessionViewerWaveformPlot"));
@@ -3020,6 +3068,7 @@ int main(int argc, char **argv)
             testCsvViewportUsesNeutralBackground(viewer);
             testCsvSelectionUsesThemeAccent(viewer, false);
             testWaveformEmptyPlotIsNotRed(viewer);
+            testWaveformSignalColors(false);
             testPlotModeSwitch(viewer);
 
             viewer.close();
@@ -3035,6 +3084,7 @@ int main(int argc, char **argv)
             require(waitForWindowExposed(&viewer), "dark data viewer becomes exposed for theme test");
 
             testCsvSelectionUsesThemeAccent(viewer, true);
+            testWaveformSignalColors(true);
             testPlotModeSwitch(viewer);
 
             viewer.close();

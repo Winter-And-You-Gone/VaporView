@@ -50,15 +50,15 @@
   --disabled-border: #dcd7cc;
 
   /* Chart Tokens */
-  --chart-bg: #fdfcfa;
-  --chart-grid: #ebe7dd;
-  --chart-axis: #d4cec0;
-  --chart-text: #747066;
-  --chart-c0: #d97757;
-  --chart-c1: #3b6fa0;
-  --chart-c2: #3d7d59;
-  --chart-c3: #895c98;
-  --chart-valid: #d97757;
+  --chart-bg: #fdfdfc;
+  --chart-grid: #e6e8ec;
+  --chart-axis: #d7dce3;
+  --chart-text: #5f5f5a;
+  --chart-h1: #2a78d6;
+  --chart-h2: #d97757;
+  --chart-q1: #3d7d59;
+  --chart-q2: #895c98;
+  --chart-valid: var(--chart-h2);
   --chart-marked: #c06e14;
   --chart-invalid: #bf3b2b;
 
@@ -118,15 +118,13 @@
   --disabled-soft: #2b2925;
   --disabled-border: #403d37;
 
-  --chart-bg: #1c1b18;
-  --chart-grid: #2f2d28;
-  --chart-axis: #46433c;
-  --chart-text: #9b968c;
-  --chart-c0: #e48a6b;
-  --chart-c1: #6ca8e0;
-  --chart-c2: #5dc28d;
-  --chart-c3: #b78ec7;
-  --chart-valid: #e48a6b;
+  --chart-bg: #171717;
+  --chart-grid: #2a2a2a;
+  --chart-axis: #3d3d3d;
+  --chart-text: #d3d0c6;
+  --chart-h1: #6a9bcc;
+  --chart-q1: #5dc28d;
+  --chart-q2: #b78ec7;
   --chart-marked: #e59e4c;
   --chart-invalid: #eb7060;
 }

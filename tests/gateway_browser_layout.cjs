@@ -8,6 +8,30 @@ async function checkGatewayLayout(browser, origin) {
   const page = await browser.newPage();
   await page.route("**/app.js", (route) => route.fulfill({ contentType: "text/javascript", body: "" }));
   try {
+    await page.goto(origin);
+    await page.evaluate(() => {
+      dashboard.waveform({ source: "fpga", channel: 48, valid: true, points: [
+        { harmonics: true, h1: 1, h2: 4 }, { harmonics: true, h1: 3, h2: 2 },
+      ] });
+    });
+    for (const dark of [false, true]) {
+      if (dark) await page.locator("#theme-toggle").click();
+      const expected = dark ? ["#6a9bcc", "#d97757"] : ["#2a78d6", "#d97757"];
+      await page.waitForFunction(colors => {
+        const labels = document.querySelectorAll("#legend-48 span");
+        const ctx = document.querySelector("#wave-48").getContext("2d");
+        const pixels = ctx.getImageData(0, 0, ctx.canvas.width, ctx.canvas.height).data;
+        return labels.length === 2 && colors.every((color, i) => {
+          const rgb = color.slice(1).match(/../g).map(hex => parseInt(hex, 16));
+          if (labels[i].style.color !== "rgb(" + rgb.join(", ") + ")") return false;
+          for (let p = 0; p < pixels.length; p += 4) {
+            if (pixels[p + 3] > 200 && rgb.every((v, c) => Math.abs(v - pixels[p + c]) <= 2)) return true;
+          }
+          return false;
+        });
+      }, expected);
+    }
+    await page.locator("#theme-toggle").click();
     for (const width of [1260, 390]) {
       await page.setViewportSize({ width, height: 900 });
       for (const view of ["home", "gateway"]) {
