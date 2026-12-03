@@ -187,6 +187,85 @@ void largeReview()
     page.setTheme(false,100);page.close();plot.close();
     std::cout<<"SOFTWARE_SIMULATION_ONLY: review_raw_per_lane=24000 rectangle_select_ms="<<selectMs<<" initial_refresh_ms="<<initialMs<<" page_switch_ms="<<pageMs<<'\n';
 }
+static void fitGridGeometry()
+{
+    Rig rig;
+    auto project = rig.complete(QStringLiteral("ppmv·m"), 10).project;
+    project.name = QStringLiteral("双波长定标");
+    for (int i = 0; i < project.stages.size(); ++i) {
+        auto& stage = project.stages[i];
+        stage.concentration = 100 + 50 * i;
+        for (auto& sample : stage.samples[816]) sample.feature.peak = stage.concentration / 2000000.0;
+        for (auto& sample : stage.samples[1368]) sample.feature.peak = stage.concentration / 800.0;
+    }
+    check(project.fit().isEmpty(), "fit mixed-length dual-wavelength fixture");
+    CalibrationFile dual, single;
+    CalibrationFileStore store(rig.root.path());
+    QString error;
+    if (!store.generate(project, project.name, dual, &error)) check(false, qPrintable(error));
+    project.wavelengthNm = 1368;
+    project.name = QStringLiteral("原位定标");
+    project.invalidateFits();
+    for (auto& stage : project.stages) stage.samples.remove(816);
+    check(project.fit().isEmpty(), "fit single-wavelength fixture");
+    if (!store.generate(project, project.name, single, &error)) check(false, qPrintable(error));
+    rig.service->refreshFiles();
+    rig.service->selectFile(dual.filename);
+    rig.service->synchronize();
+
+    WaterCalibrationPage page(nullptr, rig.root.path(), rig.service);
+    page.resize(1280, 900);
+    page.show();
+    auto *tabs = control<QTabWidget>(page, "calibrationWorkspaces");
+    tabs->setCurrentIndex(3);
+    auto *scroll = qobject_cast<QScrollArea *>(tabs->currentWidget());
+    auto *files = control<QComboBox>(page, "calibrationFiles");
+    auto *card = control<QFrame>(page, "calibrationFitCard");
+    for (int width : {1280, 900}) {
+        page.setFixedSize(width, width == 1280 ? 900 : 1000);
+        std::array<QPair<int, int>, 4> columns;
+        for (int scene = 0; scene < 3; ++scene) {
+            const bool both = scene < 2;
+            page.setTheme(scene == 1, width == 1280 ? 100 : 130);
+            files->setCurrentIndex(files->findData(both ? dual.filename : single.filename));
+            QApplication::processEvents();
+            rig.service->synchronize();
+            for (int i = 0; i < 4; ++i) QApplication::processEvents();
+            auto *grid = qobject_cast<QGridLayout *>(card->layout());
+            check(card->isVisible() && grid && grid->columnCount() == 4, "one four-column fit grid");
+            constexpr std::array roles{"calibrationFormula", "calibrationRange", "calibrationR2", "calibrationRmse"};
+            for (int col = 0; col < 4; ++col) {
+                auto *item = grid->itemAtPosition(0, col);
+                check(item && item->widget(), "shared fit column header");
+                auto *heading = item->widget();
+                const auto span = [&](QWidget *cell) {
+                    return qMakePair(cell->mapTo(&page, QPoint()).x(), cell->width());
+                };
+                if (scene == 0) columns[col] = span(heading);
+                check(span(heading) == columns[col], "column boundaries stay fixed across file and theme changes");
+                if (col > 0) check(columns[col].first >= columns[col-1].first + columns[col-1].second,
+                                   "adjacent fit columns never overlap");
+                const auto cells = card->findChildren<QLabel *>(roles[col]);
+                check(cells.size() == (both ? 2 : 1), "each channel supplies all four fit columns");
+                for (auto *cell : cells) {
+                    check(span(cell) == columns[col], "each channel aligns exactly with its shared header");
+                    check(cell->text() == cell->fontMetrics().elidedText(cell->toolTip(), Qt::ElideRight,
+                                                                        cell->contentsRect().width()),
+                          "fit cell displays the available prefix and preserves the full value");
+                }
+            }
+            const auto formulas = card->findChildren<QLabel *>("calibrationFormula");
+            if (both) {
+                check(formulas.front()->toolTip().contains("e-") && !formulas.back()->toolTip().contains("e-"),
+                      "dual fixture mixes scientific and short formulas");
+                if (width == 900) check(formulas.front()->text().endsWith(QChar(0x2026)), "narrow long formula elides");
+            }
+            check(scroll && scroll->horizontalScrollBar()->maximum() == 0 && scroll->verticalScrollBar()->maximum() == 0,
+                  "fit grid stays within the workspace");
+        }
+    }
+}
+
 static void fileWorkspace()
 {
     Rig rig;
@@ -284,7 +363,7 @@ static void fileWorkspace()
     const auto settle = [&] {
         QApplication::processEvents();
         rig.service->synchronize();
-        QApplication::processEvents();
+        for (int i = 0; i < 4; ++i) QApplication::processEvents();
     };
     settle();
     auto *card = control<QFrame>(page, "calibrationFitCard");
@@ -342,8 +421,9 @@ static void fileWorkspace()
     auto *row = list->itemWidget(list->currentItem());
     const auto actualName = QFileInfo(primary).fileName();
     const auto channels = card->findChildren<QLabel *>();
-    check(combo->currentData() == primary && card->isVisible() &&
-          control<QLabel>(page,"calibrationFormula")->text() == manual &&
+    auto *clFormula = control<QLabel>(page, "calibrationFormula");
+    check(combo->currentData() == primary && card->isVisible() && clFormula->toolTip() == manual &&
+          clFormula->text() == clFormula->fontMetrics().elidedText(manual, Qt::ElideRight, clFormula->contentsRect().width()) &&
           std::any_of(channels.begin(), channels.end(), [](auto *label){ return label->text().contains(QStringLiteral("1368 nm 原位")); }),
           "same-path refresh reads the replacement's actual channel and preserves the exact CL formula");
     check(!control<QLabel>(*row,"calibrationWavelengthPill")->isVisible() &&
@@ -423,10 +503,12 @@ int main(int argc,char **argv)
         std::cout<<"Qt primary screen DPI scale="<<app.primaryScreen()->devicePixelRatio()<<std::endl;
         check(std::abs(app.primaryScreen()->devicePixelRatio()-app.arguments().value(2).toDouble())<0.01,"Qt renders at the requested process DPI scale");
     }
+    fitGridGeometry();
     fileWorkspace();
     {
         Rig rig;
         WaterCalibrationPage page(nullptr, rig.root.path(), rig.service);
+        page.resize(1280, 900);
         page.show();
         auto *tabs = control<QTabWidget>(page, "calibrationWorkspaces");
         tabs->setCurrentIndex(3);
@@ -452,7 +534,7 @@ int main(int argc,char **argv)
         check(files.size() == 1, "manual import action generates a calibration file");
         QApplication::processEvents();
         rig.service->synchronize(); // The new candidate now has its own inspection.
-        QApplication::processEvents();
+        for (int i = 0; i < 4; ++i) QApplication::processEvents();
         check(control<QComboBox>(page, "calibrationFiles")->findData(files.first()) >= 0 &&
               control<QLabel>(page, "calibrationFormula")->text() == QStringLiteral("CL = (6895R − 1364) ppmv·m"),
               "visible file manager shows the newly generated file and formula");
@@ -850,7 +932,7 @@ int main(int argc,char **argv)
     r.bus.setDevice(true,r.transport);
     control<QPushButton>(page,"calibrationInspectFile")->click();
     r.service->synchronize();
-    QApplication::processEvents();
+    for (int i = 0; i < 4; ++i) QApplication::processEvents();
     const auto card = control<QFrame>(page,"calibrationFitCard");
     const auto channels = card->findChildren<QLabel *>();
     check(control<QLabel>(page,"calibrationMetadataTask")->toolTip() == view.project.name &&
