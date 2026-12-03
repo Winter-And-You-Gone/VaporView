@@ -393,7 +393,8 @@ struct WaterCalibrationPage::State
     QListWidget *fileList = nullptr;
     CalibrationDetailsHeader *fileHeader = nullptr;
     QPushButton *selectFile = nullptr;
-    std::array<QPushButton *,4> fileActions{};
+    QPushButton *inspectFile, *deleteFile;
+    std::array<QPushButton *,2> verifiedFileActions{};
     QWidget *detailPanel = nullptr;
     ElidedLabel *detailFileName = nullptr;
     QLabel *detailWavelengthPill = nullptr;
@@ -423,7 +424,7 @@ struct WaterCalibrationPage::State
     QSet<QString> selectedIds;
     QString reviewFingerprint,lastMessage;
     QStackedWidget *filePages;
-    QPushButton *manualButton, *generate;
+    QPushButton *manualButton, *manualLoad, *generate;
     QButtonGroup *manualWave;
     QLineEdit *slope, *intercept;
     QLabel *manualFormula, *manualCheck, *manualHeading;
@@ -442,7 +443,7 @@ struct WaterCalibrationPage::State
         }
     };
     struct FilePreview {
-        QString sourceSha256;
+        QString path, sourceSha256;
         QJsonObject document;
         FileStamp stamp;
         int wavelength() const { return document["project"].toObject()["wavelength_nm"].toInt(); }
@@ -854,6 +855,7 @@ WaterCalibrationPage::WaterCalibrationPage(QWidget *parent,const QString& root,s
         }
     });
     auto *refreshFiles = button(QStringLiteral("↻"),"calibrationRefreshFiles",fileRow,[this]{
+        setManualMode(false);
         state_->service->refreshFiles();
         refreshFileWorkspace(true);
     });
@@ -934,10 +936,10 @@ WaterCalibrationPage::WaterCalibrationPage(QWidget *parent,const QString& root,s
             s.service->selectFile(s.inspectedFilePath, {}, s.candidate.sourceSha256);
     });
     s.selectFile->setEnabled(false);
-    auto *inspect = button(QStringLiteral("查看详情"),"calibrationInspectFile",detailActions,[this]{refreshFileWorkspace(true, true);});
-    inspect->setToolTip(QStringLiteral("重新校验并刷新当前文件详情"));
-    auto *revise = button(QStringLiteral("创建修订"),"calibrationRevise",detailActions,[this]{state_->service->openProject(state_->files->currentData().toString(),false);});
-    auto *copy = button(QStringLiteral("复制 / 另存为"),"calibrationCopyFile",detailActions,[this]{state_->service->copyFile(state_->files->currentData().toString(),state_->filename->text());});
+    s.inspectFile = button(QStringLiteral("查看详情"),"calibrationInspectFile",detailActions,[this]{refreshFileWorkspace(true, true);});
+    s.inspectFile->setToolTip(QStringLiteral("重新校验并刷新当前文件详情"));
+    auto *revise = button(QStringLiteral("创建修订"),"calibrationRevise",detailActions,[this]{state_->service->openProject(state_->candidate.path,false);});
+    auto *copy = button(QStringLiteral("复制 / 另存为"),"calibrationCopyFile",detailActions,[this]{state_->service->copyFile(state_->candidate.path,state_->filename->text());});
     auto *deleteGroup = new QWidget(detailsHeader);
     auto *deleteLayout = new QHBoxLayout(deleteGroup);
     deleteLayout->setContentsMargins(0, 0, 0, 0);
@@ -947,8 +949,15 @@ WaterCalibrationPage::WaterCalibrationPage(QWidget *parent,const QString& root,s
     divider->setObjectName(QStringLiteral("calibrationActionDivider"));
     divider->setFixedWidth(1);
     deleteLayout->addWidget(divider);
-    auto *deleteButton = button(QStringLiteral("删除"),"calibrationDeleteFile",deleteLayout,[this]{if(QMessageBox::question(this,QStringLiteral("删除定标文件"),QStringLiteral("确认删除当前文件？活动 Session 使用的文件不能删除。"))==QMessageBox::Yes)state_->service->removeFile(state_->files->currentData().toString(),false);});
-    s.fileActions = {inspect, revise, copy, deleteButton};
+    s.deleteFile = button(QStringLiteral("删除"), "calibrationDeleteFile", deleteLayout, [this] {
+        const auto target = state_->candidate.path;
+        const auto name = QFileInfo(target).fileName();
+        const auto prompt = QStringLiteral("确认删除“%1”？活动 Session 使用的文件不能删除。").arg(name);
+        if (QMessageBox::question(this, QStringLiteral("删除定标文件"), prompt, QMessageBox::Yes | QMessageBox::No,
+                                   QMessageBox::No) == QMessageBox::Yes)
+            state_->service->removeFile(target, false);
+    });
+    s.verifiedFileActions = {revise, copy};
     detailsLayout->addWidget(detailsHeader);
 
     s.detailPanel = new QWidget(fileDetails);
@@ -1084,7 +1093,8 @@ WaterCalibrationPage::WaterCalibrationPage(QWidget *parent,const QString& root,s
     compensationLayout->addStretch();
     sections->addWidget(workspaceScroll(compensation));
     connect(sectionButtons, &QButtonGroup::idClicked, sections, &QStackedWidget::setCurrentIndex);
-    connect(sections, &QStackedWidget::currentChanged, this, [sectionButtons, sectionNames, title, steps](int index) {
+    connect(sections, &QStackedWidget::currentChanged, this, [this, sectionButtons, sectionNames, title, steps](int index) {
+        setManualMode(false);
         sectionButtons->button(index)->setChecked(true);
         title->setText(sectionNames[index]);
         steps->setVisible(index == 0);
@@ -1092,7 +1102,7 @@ WaterCalibrationPage::WaterCalibrationPage(QWidget *parent,const QString& root,s
     refreshCompensation();
     s.tabs->tabBar()->hide();pageButtons->button(s.tabs->currentIndex())->setChecked(true);
     s.status=new QLabel;s.status->setObjectName("calibrationStatus");s.status->setWordWrap(true);s.status->setTextInteractionFlags(Qt::TextSelectableByMouse);layout->addWidget(s.status);
-    connect(s.tabs, &QTabWidget::currentChanged, this, [this] { refresh(); });
+    connect(s.tabs, &QTabWidget::currentChanged, this, [this] { setManualMode(false); refresh(); });
     connect(s.service.get(),&CalibrationService::changed,this,[this]{refresh();},Qt::QueuedConnection);
     connect(s.service.get(), &CalibrationService::manualFileFinished, this,
             [this](const QString& request, const QString& path) {
@@ -1115,7 +1125,7 @@ WaterCalibrationPage::WaterCalibrationPage(QWidget *parent,const QString& root,s
         s.inspectionRequest.clear();
         s.loadingDelay->stop();
         s.inspectionError = error;
-        s.candidate = {sourceSha256, summary, s.requestedStamp};
+        s.candidate = {s.inspectedFilePath, sourceSha256, summary, s.requestedStamp};
         // A replacement during I/O must never inherit a previous read's cache stamp.
         if (!(s.requestedStamp == State::FileStamp::read(s.inspectedFilePath)))
             s.candidate.stamp = {};
@@ -1137,6 +1147,11 @@ WaterCalibrationPage::WaterCalibrationPage(QWidget *parent,const QString& root,s
     setTheme(false);refresh();
 }
 WaterCalibrationPage::~WaterCalibrationPage()=default;
+void WaterCalibrationPage::hideEvent(QHideEvent *event)
+{
+    setManualMode(false);
+    QWidget::hideEvent(event);
+}
 void WaterCalibrationPage::showEvent(QShowEvent *event) {QWidget::showEvent(event);refresh();}
 std::shared_ptr<CalibrationService> WaterCalibrationPage::service() const {return state_->service;}
 void WaterCalibrationPage::refresh()
@@ -1298,7 +1313,8 @@ void WaterCalibrationPage::refreshFileWorkspace(bool forceInspection, bool annou
             auto *name = new ElidedLabel(row);
             name->setObjectName(QStringLiteral("calibrationFileName"));
             const QPersistentModelIndex index(s.fileList->indexFromItem(item));
-            name->updateItemTip = [model = s.fileList->model(), index](const QString& tip) {
+            name->updateItemTip = [model = s.fileList->model(), index, row](const QString& tip) {
+                row->setToolTip(tip);
                 if (index.isValid() && index.data(Qt::ToolTipRole).toString() != tip)
                     model->setData(index, tip, Qt::ToolTipRole);
             };
@@ -1309,7 +1325,10 @@ void WaterCalibrationPage::refreshFileWorkspace(bool forceInspection, bool annou
             selected->setProperty("currentPill", true);
             selected->hide();
             layout->addWidget(selected);
-            row->setAttribute(Qt::WA_TransparentForMouseEvents);
+            // Give the main window's hover filter the actual row and its elided filename.
+            // Mouse clicks from these plain row widgets propagate to the list viewport.
+            for (auto *label : {pill, static_cast<QLabel *>(name), selected})
+                label->setAttribute(Qt::WA_TransparentForMouseEvents);
             s.fileList->setItemWidget(item, row);
         }
     }
@@ -1318,7 +1337,7 @@ void WaterCalibrationPage::refreshFileWorkspace(bool forceInspection, bool annou
         QSignalBlocker blocker(s.fileList);
         s.fileList->setCurrentRow(selectedRow);
     }
-    for (auto *action : s.fileActions) action->setEnabled(!currentCandidate.isEmpty());
+    s.inspectFile->setEnabled(!currentCandidate.isEmpty());
     if (forceInspection || currentCandidate != s.inspectedFilePath) {
         s.inspectedFilePath = currentCandidate;
         s.inspectionError.clear();
@@ -1347,6 +1366,9 @@ void WaterCalibrationPage::refreshFileWorkspace(bool forceInspection, bool annou
     const auto& document = s.candidate.document;
     const bool hasDocument = !s.candidate.sourceSha256.isEmpty();
     s.selectFile->setEnabled(hasDocument);
+    for (auto *action : s.verifiedFileActions) action->setEnabled(hasDocument);
+    // A failed inspection still identifies the file that the user may want to remove.
+    s.deleteFile->setEnabled(!s.candidate.path.isEmpty());
     const bool holdFrame = !s.inspectionRequest.isEmpty() && s.loadingDelay->isActive() && !s.displayedDocumentDigest.isEmpty();
     const auto fileName = QFileInfo(currentCandidate).fileName();
     const auto project = document.value(QStringLiteral("project")).toObject();
@@ -1511,7 +1533,7 @@ QWidget *WaterCalibrationPage::createManualPanel()
     header->addLayout(titles, 1);
     auto *actions = new QHBoxLayout;
     header->addLayout(actions);
-    button(QStringLiteral("从公式文本读取系数…"), "manualCalibrationLoad", actions, [this] {
+    s.manualLoad = button(QStringLiteral("从公式文本读取系数…"), "manualCalibrationLoad", actions, [this] {
         const auto path = QFileDialog::getOpenFileName(this, QStringLiteral("打开 UTF-8 公式文本"), {}, QStringLiteral("公式文本 (*.txt)"));
         if (path.isEmpty()) return;
         QFile file(path);
@@ -1635,6 +1657,12 @@ void WaterCalibrationPage::setManualMode(bool enabled)
 void WaterCalibrationPage::refreshManualPreview()
 {
     auto& s = *state_;
+    const bool editable = s.manualRequest.isEmpty();
+    s.filename->setEnabled(editable);
+    s.slope->setEnabled(editable);
+    s.intercept->setEnabled(editable);
+    s.manualLoad->setEnabled(editable);
+    for (auto *wave : s.manualWave->buttons()) wave->setEnabled(editable);
     if (s.filePages->currentIndex() != 1) {
         s.generate->setEnabled(true);
         return;
@@ -1642,7 +1670,7 @@ void WaterCalibrationPage::refreshManualPreview()
     const auto name = s.filename->text().trimmed();
     const int wave = s.manualWave->checkedId();
     const bool ready = s.slope->hasAcceptableInput() && s.intercept->hasAcceptableInput();
-    s.generate->setEnabled(s.manualRequest.isEmpty() && wave > 0 && !name.isEmpty() && ready);
+    s.generate->setEnabled(editable && wave > 0 && !name.isEmpty() && ready);
     QString heading = QStringLiteral("实时公式预览");
     if (wave > 0 && !name.isEmpty()) {
         const auto requested = QStringLiteral("%1nm_%2").arg(wave).arg(name);
@@ -1877,7 +1905,7 @@ void WaterCalibrationPage::setTheme(bool dark,int percent)
     const auto pixels=[scale](int value){return qRound(value*scale);};
     setStyleSheet(applyAppThemeTokens(QStringLiteral(
         "QWidget#waterCalibrationPage { background-color: @vv-window; color: @vv-text; }"
-        "QToolTip { background-color: @tip-bg; color: @tip-text; border: 1px solid @tip-border; border-radius: 6px; padding: 5px 9px; }"
+        "QToolTip { background-color: @tip-bg; color: @tip-text; border: 1px solid @tip-border; border-radius: 13px; padding: 8px 16px; font-size: 16px; }"
         "QDialog#calibrationJointDraftDialog, QDialog#calibrationJointDraftDialog QWidget#customTitleBarContent { background-color: @vv-surface; color: @vv-text; }"
         "QListWidget#calibrationSourceDrafts { font-size: %2px; background-color: @vv-field-bg; color: @vv-text; border: 1px solid @vv-border; border-radius: 6px; padding: 4px; selection-background-color: @vv-primary-subtle-pressed; selection-color: @vv-text-strong; }"
         "QListWidget#calibrationSourceDrafts::item { padding: 4px; }"
@@ -1977,9 +2005,9 @@ void WaterCalibrationPage::setTheme(bool dark,int percent)
     ).arg(pixels(16)).arg(pixels(14)).arg(pixels(16)).arg(pixels(15)).arg(pixels(28))
         .arg(pixels(26)).arg(pixels(10)).arg(pixels(30)).arg(pixels(40)).arg(pixels(20))
         .arg(QCoreApplication::applicationDirPath() + QStringLiteral("/resources/lucide"), dark ? QStringLiteral("-dark") : QString()).arg(pixels(12)).arg(pixels(11))
-        .replace("@tip-bg", dark ? "#242424" : "#FFFFFF")
-        .replace("@tip-text", dark ? "#FAF9F5" : "#141413")
-        .replace("@tip-border", dark ? "#3D3D3D" : "#DCDCD6")
+        .replace("@tip-bg", dark ? "#2D2D2D" : "#FDFDFC")
+        .replace("@tip-text", dark ? "#FFFFFF" : "#000000")
+        .replace("@tip-border", dark ? "#474747" : "#E8E8E8")
         .replace("@fit-bg", dark ? "#281914" : "#EEF5FE")
         .replace("@fit-border", dark ? "#5E3527" : "#C4DCF8")
         .replace("@fit-heading", dark ? "@vv-text-muted" : "@vv-text-secondary")
