@@ -778,20 +778,47 @@ bool CalibrationService::generateManualFile(const QString& name, int wavelength,
         message(QStringLiteral("手动定标文件已生成：%1").arg(file.filename));
     });
 }
-void CalibrationService::generateFile(const QString& name)
+bool CalibrationService::generateFile(const QString& name, std::optional<FitSelection> selection, const QString& request)
 {
-    submit([this, name] {
+    return submit([this, name, selection = std::move(selection), request] {
+        QString writtenPath;
+        const auto notify = qScopeGuard([&] {
+            if (!request.isEmpty()) emit fittedFileFinished(request, writtenPath);
+        });
         if (!editable() || (dirty_ && !persist())) return;
+        auto project = state_.project;
+        if (selection) {
+            const auto waves = project.wavelengths();
+            if (selection->taskId != project.id || selection->revision != project.revision ||
+                selection->fits.size() != waves.size()) {
+                message(QStringLiteral("拟合任务或修订已变化，请重新预览"), true);
+                return;
+            }
+            const auto ids = selection->fits.first().stageIds;
+            for (const int wave : waves) {
+                const auto chosen = selection->fits.constFind(wave);
+                const auto active = project.fits.constFind(wave);
+                if (chosen == selection->fits.cend() || active == project.fits.cend() ||
+                    chosen->revision != project.revision || active->revision != project.revision ||
+                    chosen->stageIds != ids || ids.isEmpty()) {
+                    message(QStringLiteral("所选浓度阶段的拟合已失效，请重新拟合"), true);
+                    return;
+                }
+            }
+            // generate() validates every channel by refitting the saved stage IDs against the current records.
+            project.fits = selection->fits;
+        }
         QString error;
         CalibrationFile file;
-        const auto project = state_.project;
         if (!outsideStateLock([&] { return store_.generate(project, name, file, &error); })) {
             message(error, true);
             return;
         }
+        writtenPath = file.filename;
         listFiles();
         const auto generated = QStringLiteral("定标文件已生成：%1").arg(file.filename);
-        if (!state_.project.fileGenerated) {
+        if (selection || !state_.project.fileGenerated) {
+            state_.project.fits = project.fits;
             state_.project.fileGenerated = true;
             dirty_ = true;
             if (!persist()) {

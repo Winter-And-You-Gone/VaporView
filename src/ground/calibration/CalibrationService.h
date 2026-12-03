@@ -9,6 +9,7 @@
 #include <functional>
 #include <limits>
 #include <mutex>
+#include <optional>
 #include <thread>
 #include <QScopeGuard>
 
@@ -84,7 +85,12 @@ public:
     void fitProject(const QSet<QString>& stages = {});
     void combineDrafts(const QStringList& filenames, const QString& request = {});
     bool generateManualFile(const QString& name, int wavelength, const QString& formula, const QString& request = {});
-    void generateFile(const QString& name);
+    struct FitSelection {
+        QString taskId;
+        int revision = 0;
+        QMap<int, StageFit> fits;
+    };
+    bool generateFile(const QString& name, std::optional<FitSelection> selection = {}, const QString& request = {});
     void openProject(const QString& filename, bool draft, const QString& request = {});
     // If supplied, completion receives the error (or an empty string) and may run on the worker.
     void selectFile(const QString& filename,
@@ -110,6 +116,7 @@ public:
         const VaporView::Session::HarmonicLayout&, const FpgaWave::NormalizedFeature&) override;
 signals:
     void changed();
+    void fittedFileFinished(QString request, QString filename);
     void manualFileFinished(QString request, QString filename);
     void inspectionFinished(QString request, QJsonObject summary, QString sourceSha256, QString error);
     void localRecordingRaw(bool required);

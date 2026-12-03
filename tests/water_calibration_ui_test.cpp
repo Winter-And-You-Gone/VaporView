@@ -1,5 +1,6 @@
 #include "test_settings_sandbox.h"
 #include "IndependentCalibrationFixture.h"
+#include "shared/WaterCalibrationUnits.h"
 #include "ground/calibration/WaterCalibrationPage.h"
 #include "ground/main/MainWindow.h"
 #include "ground/calibration/CalibrationReviewPlot.h"
@@ -39,6 +40,7 @@
 #include <QToolButton>
 #include <QMouseEvent>
 #include <array>
+#include <tuple>
 #include <cmath>
 #include <QElapsedTimer>
 #include <QCryptographicHash>
@@ -699,6 +701,128 @@ static void fileWorkspace()
     page.close();
 }
 
+static void pendingFitWorkspace()
+{
+    Rig rig;
+    rig.service->createProject(QStringLiteral("实验室标准定标"), WaterCalibrationUnits::integratedColumn, 816, 10);
+    rig.service->synchronize();
+    rig.stage(100,2,4);
+    rig.stage(200,4,8);
+    rig.service->addStage(340,2000,QStringLiteral("重复性复核"));
+    rig.service->synchronize();
+    rig.pair(6,12);
+    rig.service->startStage(2);
+    rig.service->synchronize();
+    for (int peak : {5,7,5,7}) {
+        rig.now += 500;
+        rig.pair(peak,12);
+    }
+    rig.service->confirmReview();
+    rig.service->generateManualFile(QStringLiteral("原位参考"),1368,"CL = 2R");
+    rig.service->synchronize();
+
+    WaterCalibrationPage page(nullptr,rig.root.path(),rig.service);
+    page.resize(1280,900);
+    page.show();
+    const auto settle = [&] {
+        for (int pass=0; pass<3; ++pass) {
+            rig.service->synchronize();
+            QApplication::processEvents();
+        }
+    };
+    auto *tabs = control<QTabWidget>(page,"calibrationWorkspaces");
+    auto *choices = control<QListWidget>(page,"calibrationFitStages");
+    auto *results = control<QTableWidget>(page,"calibrationFitComparison");
+    auto *pending = control<QPushButton>(page,"calibrationPendingRow");
+    auto *filename = control<QLineEdit>(page,"calibrationFilename");
+    auto *library = control<QListWidget>(page,"calibrationFileList");
+    auto *files = control<QComboBox>(page,"calibrationFiles");
+    control<QTableWidget>(page,"calibrationStages")->selectRow(2);
+    tabs->setCurrentIndex(2);
+    settle();
+    choices->item(2)->setCheckState(Qt::Unchecked);
+    control<QPushButton>(page,"calibrationFit")->click();
+    settle();
+    const auto subset = rig.service->view().project.fits.value(816);
+    choices->item(2)->setCheckState(Qt::Checked);
+    control<QPushButton>(page,"calibrationFit")->click();
+    settle();
+    results->selectRow(0);
+    tabs->setCurrentIndex(3);
+    settle();
+    const auto proposed = QStringLiteral("实验室标准定标_") +
+        QDateTime::fromString(subset.parameters.createdUtc,Qt::ISODateWithMs).toLocalTime().toString("MMdd-HHmm");
+    check(pending->isVisible() && filename->text().isEmpty() && filename->placeholderText()==proposed &&
+          control<QLabel>(page,"calibrationFormula")->toolTip()==QStringLiteral("C = 500 × R + 0") &&
+          control<QLabel>(page,"calibrationCreatedUtc")->toolTip()==QStringLiteral("生成写盘时确定"),
+          "pending preview uses the explicitly browsed subset and stable filename hint");
+    check(library->count()==files->count() && library->currentRow()==-1 &&
+          control<QFrame>(page,"calibrationStagePillFrame")->findChildren<QLabel *>().size()==3,
+          "pending entry stays outside disk indices and displays only the two fitted stage chips");
+    for (auto id : {"calibrationSelectFile","calibrationInspectFile","calibrationRevise","calibrationCopyFile","calibrationDeleteFile"}) {
+        auto *action = control<QPushButton>(page,id);
+        check(!action->isVisible() && !action->isEnabled(),"pending preview isolates all disk actions");
+    }
+    library->setCurrentRow(0);
+    rig.service->refreshFiles();
+    settle();
+    check(library->currentRow()==0 && !control<QPushButton>(page,"calibrationGenerateNow")->isVisible() &&
+          control<QPushButton>(page,"calibrationSelectFile")->isEnabled(),"ordinary refresh preserves explicit disk browsing");
+    pending->click();
+    for (const auto scene : {std::tuple{1280,900,100,false}, {1280,900,100,true}, {900,1000,130,false}}) {
+        const auto [width,height,scale,dark] = scene;
+        page.setFixedSize(width,height);
+        page.setTheme(dark,scale);
+        const std::array actions{"calibrationStartStage","calibrationConfirmReview","calibrationFit","calibrationGenerateNow"};
+        for (int i=0; i<4; ++i) {
+            tabs->setCurrentIndex(i);
+            settle();
+            auto *scroll = qobject_cast<QScrollArea *>(tabs->currentWidget());
+            auto *action = control<QPushButton>(page,actions[i]);
+            const QRect buttonRect(action->mapTo(scroll->viewport(),QPoint()),action->size());
+            const QString geometry = QStringLiteral("tab %1 at %2x%3 scale %4 dark %5 scroll %6/%7")
+                .arg(i).arg(width).arg(height).arg(scale).arg(dark)
+                .arg(scroll->horizontalScrollBar()->maximum()).arg(scroll->verticalScrollBar()->maximum());
+            check(scroll->horizontalScrollBar()->maximum()==0 && scroll->verticalScrollBar()->maximum()==0 &&
+                  action->isVisible() && scroll->viewport()->rect().contains(buttonRect),qPrintable(geometry));
+            if (i==1) {
+                auto *stats=control<QTableWidget>(page,"calibrationStageStatistics");
+                check(stats->geometry().right()<action->x() && qAbs(stats->geometry().center().y()-action->geometry().center().y())<=1,
+                      "review confirmation shares the statistics row");
+            }
+        }
+    }
+    page.setTheme(false,100);
+    page.setFixedSize(1280,900);
+    control<QPushButton>(page,"calibrationGenerateNow")->click();
+    settle();
+    QString error;
+    const auto path = files->currentData().toString();
+    const auto saved = CalibrationFileStore(rig.root.path()).read(path,false,&error);
+    check(saved.valid && QFileInfo(path).fileName()=="816nm_"+proposed+".vcal" &&
+          saved.project.fits.value(816).stageIds==subset.stageIds &&
+          saved.project.fits.value(816).parameters.a==subset.parameters.a &&
+          saved.project.fits.value(816).parameters.b==subset.parameters.b && saved.project.stages.size()==3 &&
+          library->currentRow()==files->currentIndex() && !pending->isVisible(),
+          "empty-name generation selects the saved file with the exact preview stages and coefficients");
+    for (int n=1; n<=2; ++n) {
+        rig.service->fitProject();
+        settle();
+        filename->setText(QStringLiteral("用户命名"));
+        control<QPushButton>(page,"calibrationGenerate")->click();
+        settle();
+        const auto expected = n==1 ? QStringLiteral("816nm_用户命名.vcal") : QStringLiteral("816nm_用户命名 (2).vcal");
+        check(QFileInfo(files->currentData().toString()).fileName()==expected,"custom filename takes priority and collisions are unique");
+    }
+    rig.service->fitProject();
+    settle();
+    check(pending->isVisible(),"refit reopens pending entry");
+    rig.service->addStage(500,2000);
+    settle();
+    check(!pending->isVisible() && library->currentRow()>=0 &&
+          filename->placeholderText()==QStringLiteral("新建或复制文件名"),"stage changes retire the pending fit and restore disk details");
+}
+
 int main(int argc,char **argv)
 {
     QApplication::setAttribute(Qt::AA_DontUseNativeDialogs);
@@ -707,6 +831,7 @@ int main(int argc,char **argv)
         std::cout<<"Qt primary screen DPI scale="<<app.primaryScreen()->devicePixelRatio()<<std::endl;
         check(std::abs(app.primaryScreen()->devicePixelRatio()-app.arguments().value(2).toDouble())<0.01,"Qt renders at the requested process DPI scale");
     }
+    pendingFitWorkspace();
     fitGridGeometry();
     fileWorkspace();
     {
@@ -1250,6 +1375,10 @@ int main(int argc,char **argv)
     checkSteps({true, true, true, true, true, false});
     tabs->setCurrentIndex(3);
     r.bus.setDevice(true, "fpga_virtual_tcp");
+    r.service->synchronize();
+    QApplication::processEvents();
+    auto *savedFiles = control<QListWidget>(page,"calibrationFileList");
+    savedFiles->setCurrentRow(0);
     r.service->synchronize();
     QApplication::processEvents();
     control<QPushButton>(page,"calibrationSelectFile")->click();
