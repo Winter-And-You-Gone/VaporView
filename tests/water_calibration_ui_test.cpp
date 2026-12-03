@@ -922,11 +922,12 @@ static void pendingFitWorkspace()
     tabs->setCurrentIndex(3);
     settle();
     check(control<QLabel>(page,"calibrationPendingStatus")->text().endsWith("1 + 2 + 3"),"refit previews all three stages");
-    for (int n=1; n<=2; ++n) {
-        if (n==2) rig.service->fitProject();
+    const QStringList requestedNames{"816nm_X.vcal", "?816nm_X", "? 816nm_X", "816nm_ 816nm_X", "_ 816nm__ 816nm_X"};
+    for (int n=1; n<=requestedNames.size(); ++n) {
+        if (n>1) rig.service->fitProject();
         settle();
-        filename->setText(n==1 ? QStringLiteral("816nm_X.vcal") : QStringLiteral("?816nm_X"));
-        const auto expected = n==1 ? QStringLiteral("816nm_X.vcal") : QStringLiteral("816nm_X (2).vcal");
+        filename->setText(requestedNames[n-1]);
+        const auto expected = n==1 ? QStringLiteral("816nm_X.vcal") : QStringLiteral("816nm_X (%1).vcal").arg(n);
         check(pending->accessibleName().endsWith(expected),"preview normalizes wavelength prefixes and collisions");
         control<QPushButton>(page,"calibrationGenerate")->click();
         settle();
@@ -1430,17 +1431,31 @@ int main(int argc,char **argv)
     confirmed->setChecked(true);
     control<QPushButton>(page,"calibrationStageUp")->click();
     auto *note = control<QLineEdit>(page,"calibrationStageNote");
+    auto *seconds = control<QSpinBox>(page,"calibrationStageSeconds");
+    concentration->setValue(432);
+    seconds->setValue(17);
     note->setText("same-stage");
     control<QPushButton>(page,"calibrationEditStage")->click();
+    check(!confirmed->isChecked() && !control<QPushButton>(page,"calibrationStartStage")->isEnabled(),
+          "editing the same stage immediately consumes confirmation before the command runs");
+    control<QPushButton>(page,"calibrationStartStage")->click();
     r.service->synchronize();
+    QApplication::processEvents();
     auto reordered = r.service->view().project.stages;
     check(reordered[0].id==originalStages[1].id && reordered[0].note=="same-stage" && reordered[1].note.isEmpty(),
           "queued move then edit targets the same stage ID");
+    check(!r.service->view().acquiring && reordered[0].concentration==432 && reordered[0].configuredMs==17000,
+          "an edited stage remains pending until stability is confirmed again");
+    confirmed->setChecked(true);
     control<QPushButton>(page,"calibrationRemoveStage")->click();
     r.service->synchronize();
     QApplication::processEvents();
     check(!confirmed->isChecked() && r.service->view().project.stageIndex(originalStages[1].id)<0,
           "deletion falls back to a different stage without inheriting stability");
+    const auto& neighbor = reordered[1];
+    check(stages->currentRow()==0 && r.service->view().project.stages[0].id==neighbor.id &&
+          concentration->value()==neighbor.concentration && seconds->value()==int(neighbor.configuredMs/1000) &&
+          note->text()==neighbor.note, "deletion repopulates all three editors from the surviving neighbor");
     for (const auto& stage : r.service->view().project.stages) r.service->removeStage(stage.id);
     r.service->synchronize();
     checkSteps({true, false, false, false, false, false});

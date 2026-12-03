@@ -208,12 +208,16 @@ bool CalibrationProject::hasCurrentFitGroup(const QMap<int, StageFit>& group) co
     const auto waves = wavelengths();
     if (id.isEmpty() || group.isEmpty() || group.size() != waves.size()) return false;
     const auto& ids = group.first().stageIds;
-    if (ids.isEmpty()) return false;
+    const bool imported = origin == "legacy_import";
+    if (imported) {
+        if (wavelengthNm || !stages.isEmpty() || legacyFits.size() != 2 || !ids.isEmpty()) return false;
+    } else if (ids.isEmpty()) return false;
     for (const int wave : waves) {
         const auto active = fits.constFind(wave);
         const auto chosen = group.constFind(wave);
         if (active == fits.cend() || active->revision != revision || chosen == group.cend() ||
             chosen->revision != revision || chosen->stageIds != ids) return false;
+        if (imported && chosen->parameters.id != active->parameters.id) return false;
     }
     return true;
 }

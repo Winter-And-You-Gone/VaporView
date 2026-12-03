@@ -702,7 +702,11 @@ WaterCalibrationPage::WaterCalibrationPage(QWidget *parent,const QString& root,s
     stageEditor->addLayout(stageForm);
     auto *editRow=new ChipLayout(nullptr);
     button(QStringLiteral("添加阶段"),"calibrationAddStage",editRow,[this]{auto& s=*state_;s.service->addStage(s.concentration->value(),quint64(s.seconds->value())*1000,s.note->text());});
-    button(QStringLiteral("修改待采阶段"),"calibrationEditStage",editRow,[this]{auto& s=*state_;s.service->editStage(s.selectedStageId,s.concentration->value(),quint64(s.seconds->value())*1000,s.note->text());});
+    button(QStringLiteral("修改待采阶段"),"calibrationEditStage",editRow,[this]{
+        auto& s = *state_;
+        s.stable->setChecked(false);
+        s.service->editStage(s.selectedStageId, s.concentration->value(), quint64(s.seconds->value())*1000, s.note->text());
+    });
     button(QStringLiteral("上移"),"calibrationStageUp",editRow,[this]{state_->service->moveStage(state_->selectedStageId,-1);});
     button(QStringLiteral("下移"),"calibrationStageDown",editRow,[this]{state_->service->moveStage(state_->selectedStageId,1);});stageEditor->addLayout(editRow);
     auto *removeStage = button(QStringLiteral("删除 / 废弃"),"calibrationRemoveStage",editRow,[this]{state_->service->removeStage(state_->selectedStageId);});
@@ -1351,8 +1355,10 @@ WaterCalibrationPage::WaterCalibrationPage(QWidget *parent,const QString& root,s
         s.inspectedFiles.insert(QDir::cleanPath(s.inspectedFilePath), s.candidate);
         refreshFileWorkspace();
     }, Qt::QueuedConnection);
-    connect(s.stages,&QTableWidget::itemSelectionChanged,this,[this]{auto& s=*state_;s.stageIndex=s.stages->currentRow();s.reviewFingerprint.clear();
-        if(s.stageIndex>=0 && s.stageIndex<s.view.project.stages.size()){const auto& st=s.view.project.stages[s.stageIndex];s.concentration->setValue(st.concentration);s.seconds->setValue(int(st.configuredMs/1000));s.note->setText(st.note);}refresh();});
+    connect(s.stages,&QTableWidget::itemSelectionChanged,this,[this]{
+        state_->stageIndex = state_->stages->currentRow();
+        refresh();
+    });
     connect(s.wave,&QComboBox::currentIndexChanged,this,[this]{state_->reviewFingerprint.clear();state_->selectedIds.clear();refreshReview();});
     connect(s.reviewStage,&QComboBox::currentIndexChanged,this,[this](int i){state_->stageIndex=i;state_->reviewFingerprint.clear();state_->selectedIds.clear();refresh();});
     connect(s.samplePage,&QSpinBox::valueChanged,this,[this]{state_->reviewFingerprint.clear();refreshReview();});
@@ -1485,11 +1491,16 @@ void WaterCalibrationPage::refresh()
             }
             cell(s.stages,i,7,means.join(" / ")); cell(s.stages,i,8,rsds.join(" / "));
         }
-        if(current>=0 && current<s.stages->rowCount())s.stages->selectRow(current);else if(s.stages->rowCount()){s.stageIndex=0;s.stages->selectRow(0);}else s.stageIndex=-1;
+        s.stageIndex = s.stages->rowCount() ? qBound(0, current, s.stages->rowCount()-1) : -1;
+        if (s.stageIndex >= 0) s.stages->selectRow(s.stageIndex);
     }
     const QString currentId = s.stageIndex >= 0 ? v.project.stages[s.stageIndex].id : QString();
     if (s.selectedStageId != currentId || oldTask != v.project.id) {
         s.selectedStageId = currentId;
+        const auto stage = v.project.stages.value(s.stageIndex);
+        s.concentration->setValue(stage.concentration);
+        s.seconds->setValue(int(stage.configuredMs / 1000));
+        s.note->setText(stage.note);
         s.stable->setChecked(false);
         s.selectedIds.clear();
         s.reviewFingerprint.clear();
@@ -1560,7 +1571,8 @@ void WaterCalibrationPage::refreshFileWorkspace(bool forceInspection, bool annou
         QStringList stages;
         for (const auto& id : fits.first().stageIds)
             stages.append(QString::number(view.project.stageIndex(id) + 1));
-        s.pendingStatus->setText(QStringLiteral("待生成预览 · 组合 %1").arg(stages.join(" + ")));
+        s.pendingStatus->setText(stages.isEmpty() ? QStringLiteral("待生成预览 · 旧版双路拟合")
+                                                  : QStringLiteral("待生成预览 · 组合 %1").arg(stages.join(" + ")));
     }
     for (auto *action : {s.selectFile,s.inspectFile,s.verifiedFileActions[0],s.verifiedFileActions[1]})
         action->setVisible(!pending);
