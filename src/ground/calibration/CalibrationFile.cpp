@@ -221,8 +221,13 @@ QString CalibrationFileStore::availableFilename(const QString& requested, int wa
     while (name.endsWith('.') || name.endsWith(' ')) name.chop(1);
     while (name.endsWith(".vcal", Qt::CaseInsensitive)) name.chop(5);
     const auto prefix = wavelength ? QStringLiteral("%1nm_").arg(wavelength) : QString();
-    while (!prefix.isEmpty() && name.startsWith(prefix, Qt::CaseInsensitive)) name.remove(0, prefix.size());
     name = name.trimmed();
+    if (wavelength) {
+        while (name.startsWith('_') || name.startsWith(prefix, Qt::CaseInsensitive)) {
+            name.remove(0, name.startsWith('_') ? 1 : prefix.size());
+            name = name.trimmed();
+        }
+    }
     if (name.isEmpty()) name = QStringLiteral("定标文件");
     name = (prefix + name).left(150);
     if (QRegularExpression("^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])($|\\.)",QRegularExpression::CaseInsensitiveOption).match(name).hasMatch()) name.prepend('_');
