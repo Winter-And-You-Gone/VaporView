@@ -192,13 +192,18 @@ static void fitGridGeometry()
     Rig rig;
     auto project = rig.complete(QStringLiteral("ppmv·m"), 10).project;
     project.name = QStringLiteral("双波长定标");
+    constexpr double slope816 = 20000000.0;
+    constexpr double intercept816 = 1e-5;
     for (int i = 0; i < project.stages.size(); ++i) {
         auto& stage = project.stages[i];
         stage.concentration = 100 + 50 * i;
-        for (auto& sample : stage.samples[816]) sample.feature.peak = stage.concentration / 2000000.0;
+        const double peak816 = (project.referenceConcentration(816, stage) - intercept816) / slope816;
+        for (auto& sample : stage.samples[816]) sample.feature.peak = peak816;
         for (auto& sample : stage.samples[1368]) sample.feature.peak = stage.concentration / 800.0;
     }
     check(project.fit().isEmpty(), "fit mixed-length dual-wavelength fixture");
+    check(std::abs(project.fits.value(816).parameters.b - intercept816) < 1e-10,
+          "816 nm fit recovers its explicit small intercept");
     CalibrationFile dual, single;
     CalibrationFileStore store(rig.root.path());
     QString error;

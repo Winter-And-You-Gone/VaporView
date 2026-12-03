@@ -1721,13 +1721,13 @@ void WaterCalibrationPage::setTheme(bool dark,int percent)
         "QWidget#waterCalibrationPage QWidget#calibrationFileRow { background: transparent; color: @vv-text; }"
         "QWidget#waterCalibrationPage QLabel#calibrationFileName { color: @vv-text; font-size: %2px; }"
         "QWidget#waterCalibrationPage QLabel#calibrationWavelengthPill, QWidget#waterCalibrationPage QLabel#calibrationDetailWavelengthPill { border-radius: 6px; padding: 2px 5px; font-size: %13px; font-weight: 700; }"
-        "QWidget#waterCalibrationPage QLabel#calibrationWavelengthPill[wavelength=\"816\"], QWidget#waterCalibrationPage QLabel#calibrationDetailWavelengthPill[wavelength=\"816\"] { background-color: @fit-bg; color: @vv-primary; border: 1px solid @fit-border; }"
+        "QWidget#waterCalibrationPage QLabel#calibrationWavelengthPill[wavelength=\"816\"], QWidget#waterCalibrationPage QLabel#calibrationDetailWavelengthPill[wavelength=\"816\"] { background-color: @fit-bg; color: @wave816-text; border: 1px solid @fit-border; }"
         "QWidget#waterCalibrationPage QLabel#calibrationWavelengthPill[wavelength=\"1368\"], QWidget#waterCalibrationPage QLabel#calibrationDetailWavelengthPill[wavelength=\"1368\"], QWidget#waterCalibrationPage QLabel#calibrationCurrentPill, QWidget#waterCalibrationPage QLabel#calibrationDetailCurrentPill { background-color: @vv-hd-ok-bg; color: @pill-green; border: 1px solid @pill-border; border-radius: 6px; padding: 2px 5px; font-size: %13px; font-weight: 600; }"
         "QWidget#waterCalibrationPage QWidget#calibrationFileDetails { background-color: transparent; }"
         "QWidget#waterCalibrationPage QLabel#calibrationDetailFileName { color: @vv-text-strong; font-size: %1px; font-weight: 700; }"
         "QWidget#waterCalibrationPage QFrame#calibrationFitCard { background-color: @fit-bg; color: @vv-text; border: 1px solid @fit-border; border-radius: 8px; }"
         "QFrame#calibrationFitCard QFrame#calibrationFitDivider { background-color: @fit-border; border: none; }"
-        "QFrame#calibrationFitCard QLabel#calibrationFitHeading { color: @vv-text-muted; font-size: %13px; }"
+        "QFrame#calibrationFitCard QLabel#calibrationFitHeading { color: @fit-heading; font-size: %13px; }"
         "QFrame#calibrationFitCard QLabel#calibrationFitChannel { color: @vv-text-secondary; font-size: %2px; font-weight: 600; }"
         "QFrame#calibrationFitCard QLabel#calibrationFormula, QFrame#calibrationFitCard QLabel#calibrationRange, QFrame#calibrationFitCard QLabel#calibrationR2, QFrame#calibrationFitCard QLabel#calibrationRmse, QWidget#waterCalibrationPage QLabel#calibrationCreatedUtc { color: @vv-text-strong; font-family: \"Consolas\", \"Monaco\", \"Courier New\", monospace; font-size: %2px; }"
         "QFrame#calibrationFitCard QLabel#calibrationFormula { font-weight: 700; font-size: %1px; }"
@@ -1743,8 +1743,8 @@ void WaterCalibrationPage::setTheme(bool dark,int percent)
         "QWidget#calibrationFileDetails QPushButton#calibrationSelectFile { background-color: @vv-primary; color: @vv-white; border-color: @vv-primary; }"
         "QWidget#calibrationFileLibrary QPushButton:hover, QWidget#calibrationFileDetails QPushButton:hover { background-color: @vv-primary-subtle; color: @vv-primary; border-color: @vv-primary; }"
         "QWidget#calibrationFileLibrary QPushButton#calibrationGenerate:hover, QWidget#calibrationFileDetails QPushButton#calibrationSelectFile:hover { background-color: @vv-primary-hover; color: @vv-white; }"
-        "QWidget#calibrationFileDetails QPushButton#calibrationDeleteFile { background-color: transparent; color: @vv-danger; border: 1px solid @delete-border; }"
-        "QWidget#calibrationFileDetails QPushButton#calibrationDeleteFile:hover { background-color: @delete-hover; }"
+        "QWidget#calibrationFileDetails QPushButton#calibrationDeleteFile { background-color: transparent; color: @delete-text; border: 1px solid @delete-border; }"
+        "QWidget#calibrationFileDetails QPushButton#calibrationDeleteFile:hover { background-color: @delete-hover; color: @delete-text; }"
         "QWidget#calibrationFileFooter QLabel { color: @vv-text-secondary; font-size: %13px; }"
         "QWidget#waterCalibrationPage QFrame[calibrationNavigation=\"true\"] { background-color: @vv-surface-alt; border: 1px solid @vv-border; border-radius: 8px; }"
         "QWidget#waterCalibrationPage QFrame[calibrationNavigation=\"true\"] QPushButton { background-color: transparent; border: none; border-radius: 6px; color: @vv-text; font-size: %2px; font-weight: 500; min-height: %8px; max-height: %8px; padding: 0px %7px; text-align: center; outline: none; }"
@@ -1762,8 +1762,11 @@ void WaterCalibrationPage::setTheme(bool dark,int percent)
         .arg(QCoreApplication::applicationDirPath() + QStringLiteral("/resources/lucide"), dark ? QStringLiteral("-dark") : QString()).arg(pixels(12)).arg(pixels(11))
         .replace("@fit-bg", dark ? "#281914" : "#EEF5FE")
         .replace("@fit-border", dark ? "#5E3527" : "#C4DCF8")
+        .replace("@fit-heading", dark ? "@vv-text-muted" : "@vv-text-secondary")
+        .replace("@wave816-text", dark ? "@vv-primary" : "@vv-primary-pressed")
         .replace("@pill-green", dark ? "#4ADE80" : "#15803D")
         .replace("@pill-border", dark ? "#2D7A4D" : "#86EFAC")
+        .replace("@delete-text", dark ? "@vv-danger" : "#A83824")
         .replace("@delete-border", dark ? "#6B362B" : "#EAB6AA")
         .replace("@delete-hover", dark ? "#341C17" : "#FCECE8"),dark));
     auto colors=appThemePalette(dark);
