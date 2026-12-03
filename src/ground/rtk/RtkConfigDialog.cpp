@@ -569,7 +569,6 @@ QString describeNoSignalTestFailure(const NoSignalTestResult& result, bool engli
 QComboBox *createTimingComboBox(QWidget *parent, const QString &defaultValue)
 {
     auto *combo = new VaporView::SingleLevelPopupComboBox(parent);
-    combo->setPopupFitContents(true);
     combo->setEditable(true);
     combo->addItems({"1000", "2000", "5000", "10000", "30000", "60000"});
     combo->setCurrentText(defaultValue);
@@ -1616,7 +1615,6 @@ void RtkConfigDialog::setupUi()
     config_layout_->addWidget(mountpoint_label_, row, 4);
     auto *mountpointCombo = new VaporView::SingleLevelPopupComboBox(this);
     mountpointCombo->setShowSelectionCheck(false);
-    mountpointCombo->setPopupFitContents(true);
     mountpoint_combo_ = mountpointCombo;
     mountpoint_combo_->setObjectName(QStringLiteral("rtkMountpointCombo"));
     mountpoint_combo_->setEditable(true);
@@ -2672,10 +2670,6 @@ void RtkConfigDialog::updateMountpointComboWidth()
     mountpoint_combo_->setFixedHeight(targetHeight);
     mountpoint_combo_->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
     mountpoint_combo_->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
-    if (auto *singleLevelCombo = dynamic_cast<VaporView::SingleLevelPopupComboBox *>(mountpoint_combo_))
-    {
-        singleLevelCombo->setPopupFitContents(true);
-    }
 }
 
 void RtkConfigDialog::setFontScale(int percent)

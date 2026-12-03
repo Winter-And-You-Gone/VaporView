@@ -4,7 +4,10 @@
 #include "shared/diagnostics/UiStallTracer.h"
 #include "shared/theme/SingleLevelPopupComboBox.h"
 
+#include <QFormLayout>
+#include <QFutureWatcher>
 #include <QPointer>
+#include <QtConcurrentRun>
 #include <QProgressBar>
 #include <QUuid>
 #include <algorithm>
@@ -28,7 +31,7 @@ public:
     }
     bool applying = false;
     QString startError;
-    QString expectedSha256;
+    QMap<int, QComboBox*> selectors;
 };
 
 RecordingCalibrationDialog *activeRecordingConfirmation(const QWidget *window)
@@ -58,16 +61,22 @@ QDialog *showRecordingCalibrationDialog(QWidget *parent,
         layout->addWidget(label);
         return label;
     };
-    makeLabel(english ? QStringLiteral("Check the water vapor calibration file before starting. You can select another .vcal below.")
-                      : QStringLiteral("开始记录前请核对水汽定标文件。需要更换时，可以在下方选择另一份 .vcal。"));
-    auto *current = makeLabel();
-    current->setObjectName(QStringLiteral("recordingCalibrationCurrentFile"));
-    auto *files = new VaporView::SingleLevelPopupComboBox(dialog);
-    files->setObjectName(QStringLiteral("recordingCalibrationFile"));
-    files->setAccessibleName(english ? QStringLiteral("Calibration file for this recording") : QStringLiteral("本次记录的定标文件"));
-    files->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
-    files->setMinimumContentsLength(26);
-    layout->addWidget(files);
+    auto *form = new QFormLayout;
+    layout->addLayout(form);
+    for (int wave : {1368, 816}) {
+        const QString label = wave == 1368
+            ? (english ? QStringLiteral("CH0 · 1368 nm in situ") : QStringLiteral("CH0 · 1368 nm 原位"))
+            : (english ? QStringLiteral("CH1 · 816 nm remote") : QStringLiteral("CH1 · 816 nm 遥测"));
+        auto *combo = new VaporView::SingleLevelPopupComboBox(dialog);
+        combo->setObjectName(QStringLiteral("recordingCalibrationFile%1").arg(wave));
+        combo->setAccessibleName(label);
+        combo->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+        combo->setMinimumContentsLength(24);
+        combo->addItem(english ? QStringLiteral("Not selected") : QStringLiteral("未选用"));
+        combo->setEnabled(false);
+        form->addRow(label, combo);
+        dialog->selectors.insert(wave, combo);
+    }
     auto *status = makeLabel();
     status->setObjectName(QStringLiteral("recordingCalibrationStatus"));
     status->setStyleSheet(QStringLiteral("color: %1;").arg(appThemeColorName(AppThemeColor::Warning, dark)));
@@ -82,73 +91,94 @@ QDialog *showRecordingCalibrationDialog(QWidget *parent,
     cancel->setAutoDefault(false);
     layout->addWidget(buttons);
 
+    using VaporView::Ground::Calibration::RecordingCalibrationFile;
+    constexpr int shaRole = Qt::UserRole + 1;
+    constexpr int dualRole = Qt::UserRole + 2;
+    confirm->setEnabled(false);
+    status->setText(english ? QStringLiteral("Loading calibration files…") : QStringLiteral("正在读取定标文件…"));
+    status->show();
     const auto shown = service->view();
-    current->setText(shown.selected.valid
-        ? (english ? QStringLiteral("Current calibration: %1 · %2") : QStringLiteral("当前定标：%1 · %2"))
-              .arg(shown.selectionNames(), shown.selected.project.name)
-        : (english ? QStringLiteral("No valid calibration file is currently selected.")
-                   : QStringLiteral("当前未选用有效定标文件。")));
-    QStringList filenames = shown.files;
-    if (shown.selected.valid && !filenames.contains(shown.selected.filename))
-        filenames.prepend(shown.selected.filename);
-    files->addItem(english ? QStringLiteral("Select a calibration file") : QStringLiteral("请选择定标文件"));
-    for (const QString& path : filenames) files->addItem(QFileInfo(path).fileName(), path);
-    if (shown.selected.valid) files->setCurrentIndex(files->findData(shown.selected.filename));
-    const QString selectedPath = shown.selected.filename;
-    const QString selectedSha256 = shown.selected.sha256;
-    const auto updateChoice = [=]() {
-        const auto path = files->currentData().toString();
-        dialog->expectedSha256 = path == selectedPath ? selectedSha256 : QString();
-        confirm->setEnabled(!dialog->expectedSha256.isEmpty());
-        if (path.isEmpty() || path == selectedPath) {
-            status->clear();
-            status->hide();
-            return;
+    auto *watcher = new QFutureWatcher<QList<RecordingCalibrationFile>>(dialog);
+    QObject::connect(watcher, &QFutureWatcherBase::finished, dialog, [=] {
+        const auto options = watcher->result();
+        watcher->deleteLater();
+        bool missing = false;
+        for (int wave : {1368, 816}) {
+            auto *combo = dialog->selectors[wave];
+            const auto& current = shown.fileFor(wave);
+            for (const auto& option : options) {
+                if (option.wavelengthNm && option.wavelengthNm != wave) continue;
+                const bool dual = !option.wavelengthNm;
+                QString label = QFileInfo(option.filename).fileName();
+                if (dual) label += english ? QStringLiteral(" (both channels)") : QStringLiteral("（双波长）");
+                combo->addItem(label, option.filename);
+                const int index = combo->count() - 1;
+                combo->setItemData(index, option.sha256, shaRole);
+                combo->setItemData(index, dual, dualRole);
+                if (current.filename == option.filename && current.sha256 == option.sha256)
+                    combo->setCurrentIndex(index);
+            }
+            missing |= current.valid && current.project.wavelengths().contains(wave) && combo->currentIndex() == 0;
+            combo->setEnabled(true);
         }
-        status->setText(english ? QStringLiteral("Checking calibration file…") : QStringLiteral("正在校验定标文件…"));
-        status->show();
-        service->previewFileForRecording(path,
-            [context = service.get(), guard = QPointer<RecordingCalibrationDialog>(dialog), files, confirm, status, path]
-            (const QString& sha256, const QString& text) {
-                QMetaObject::invokeMethod(context, [=] {
-                    if (!guard || guard->applying || files->currentData().toString() != path) return;
-                    guard->expectedSha256 = sha256;
-                    status->setText(text);
-                    status->setVisible(!text.isEmpty());
-                    confirm->setEnabled(!sha256.isEmpty());
-                }, Qt::QueuedConnection);
+        status->setText(missing
+            ? (english ? QStringLiteral("A previously selected file is missing or has changed. Review the selection.")
+                       : QStringLiteral("原选用文件已变化或缺失，请核对后重新选用。"))
+            : (english ? QStringLiteral("No compatible calibration files in the library.")
+                       : QStringLiteral("文件库中没有可用的定标文件。")));
+        status->setVisible(missing || options.isEmpty());
+        auto updateConfirm = [=] {
+            confirm->setEnabled(dialog->selectors[1368]->currentIndex() > 0 || dialog->selectors[816]->currentIndex() > 0);
+        };
+        updateConfirm();
+        for (int wave : {1368, 816}) {
+            auto *combo = dialog->selectors[wave];
+            auto *other = dialog->selectors[wave == 1368 ? 816 : 1368];
+            QObject::connect(combo, &QComboBox::currentIndexChanged, dialog, [=] {
+                const QSignalBlocker block(other);
+                if (combo->currentData(dualRole).toBool())
+                    other->setCurrentIndex(other->findData(combo->currentData()));
+                else if (other->currentData(dualRole).toBool())
+                    other->setCurrentIndex(0);
+                status->hide();
+                updateConfirm();
             });
-    };
-    updateChoice();
-    QObject::connect(files, &QComboBox::currentIndexChanged, dialog, updateChoice);
+        }
+    });
+    watcher->setFuture(QtConcurrent::run(&CalibrationService::recordingFiles, shown.files));
     QObject::connect(buttons, &QDialogButtonBox::rejected, dialog, &QDialog::reject);
-    QObject::connect(buttons, &QDialogButtonBox::accepted, dialog, [=]() {
-        const QString path = files->currentData().toString();
-        if (dialog->applying || path.isEmpty()) return;
+    QObject::connect(buttons, &QDialogButtonBox::accepted, dialog, [=] {
+        if (dialog->applying) return;
+        QMap<int, RecordingCalibrationFile> choices;
+        for (auto it = dialog->selectors.cbegin(); it != dialog->selectors.cend(); ++it) {
+            auto *combo = it.value();
+            if (combo->currentIndex() > 0)
+                choices.insert(it.key(), {combo->currentData().toString(), combo->currentData(shaRole).toString()});
+        }
+        if (choices.isEmpty()) return;
         dialog->applying = true;
         confirm->setEnabled(false);
         cancel->setEnabled(false);
-        files->setEnabled(false);
-        status->setText(english ? QStringLiteral("Checking calibration file…") : QStringLiteral("正在校验定标文件…"));
+        for (auto *combo : dialog->selectors) combo->setEnabled(false);
+        status->setText(english ? QStringLiteral("Checking calibration files…") : QStringLiteral("正在校验定标文件…"));
         status->show();
-        service->selectFileForRecording(path, dialog->expectedSha256,
-            [serviceContext = service.get(), guard = QPointer<RecordingCalibrationDialog>(dialog),
-             confirm, cancel, files, status, start](const QString& error) {
-                QMetaObject::invokeMethod(serviceContext, [guard, confirm, cancel, files, status, start, error]() {
-                    if (!guard) return;
-                    const QString failure = error.isEmpty() ? start() : error;
-                    if (!guard) return;
-                    guard->applying = false;
-                    if (failure.isEmpty()) {
-                        guard->accept();
-                        return;
-                    }
-                    confirm->setEnabled(true);
-                    cancel->setEnabled(true);
-                    files->setEnabled(true);
-                    status->setText(failure);
-                }, Qt::QueuedConnection);
-            });
+        service->selectRecordingFiles(choices, [context = service.get(), guard = QPointer<RecordingCalibrationDialog>(dialog),
+                                               confirm, cancel, status, start](const QString& error) {
+            QMetaObject::invokeMethod(context, [=] {
+                if (!guard) return;
+                const QString failure = error.isEmpty() ? start() : error;
+                if (!guard) return;
+                guard->applying = false;
+                if (failure.isEmpty()) {
+                    guard->accept();
+                    return;
+                }
+                confirm->setEnabled(true);
+                cancel->setEnabled(true);
+                for (auto *combo : guard->selectors) combo->setEnabled(true);
+                status->setText(failure);
+            }, Qt::QueuedConnection);
+        });
     });
     VaporView::installCustomTitleBar(dialog, false);
     dialog->open();

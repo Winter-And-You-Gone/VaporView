@@ -1142,6 +1142,11 @@ int main(int argc,char **argv)
               "pending button renders a red background and the home action hover color");
         node->setAttribute(Qt::WA_UnderMouse, false);
     }
+    page.setTheme(true, 100);
+    QApplication::processEvents();
+    const auto track = stepPath->grab().toImage();
+    check(track.pixelColor(track.width() / 2, 1) == VaporView::appThemeColor(VaporView::AppThemeColor::SurfaceRaised, true),
+          "dark step path paints the card background between nodes");
     page.setTheme(false,100);page.resize(1280,1000);QApplication::processEvents();
     control<QDoubleSpinBox>(page,"calibrationCellPathM")->setValue(25);
     auto *taskWave=control<QComboBox>(page,"calibrationTaskWave");

@@ -9,6 +9,16 @@
 namespace VaporView::Ground::DeviceRates
 {
 
+QList<int> frequencyPresets(int maximum, int defaultHz)
+{
+    QList<int> rates;
+    for (int hz : {1, 2, 5, 10, 20, 50})
+        if (hz <= maximum) rates.append(hz);
+    if (!rates.contains(defaultHz) && defaultHz > 0 && defaultHz <= maximum)
+        rates.insert(std::lower_bound(rates.begin(), rates.end(), defaultHz), defaultHz);
+    return rates;
+}
+
 int parseRate(const QString& text)
 {
     bool ok = false;

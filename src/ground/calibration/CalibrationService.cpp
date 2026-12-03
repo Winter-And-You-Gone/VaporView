@@ -831,7 +831,7 @@ void CalibrationService::selectFile(const QString& filename,
                                     std::function<void(const QString&)> completion, const QString& expectedSha256)
 {
     const bool accepted = submit([this, filename, completion, expectedSha256] {
-        const QString error = selectFileImpl(filename, expectedSha256, false);
+        const QString error = selectFileImpl(filename, expectedSha256);
         if (!error.isEmpty()) message(error, true);
         if (completion) completion(error);
     });
@@ -839,33 +839,57 @@ void CalibrationService::selectFile(const QString& filename,
         completion(QStringLiteral("定标服务当前不可用或操作队列繁忙，请稍后重试"));
 }
 
-void CalibrationService::previewFileForRecording(const QString& filename,
-                                                std::function<void(const QString&, const QString&)> completion)
+QList<RecordingCalibrationFile> CalibrationService::recordingFiles(const QStringList& paths)
 {
-    if (!submit([this, filename, completion] {
+    CalibrationFileStore store;
+    QList<RecordingCalibrationFile> options;
+    for (const auto& path : paths) {
         QString error;
-        const auto file = outsideStateLock([&] { return store_.read(filename, false, &error); });
-        if (file.valid) error = measurementFileError(file);
-        if (!error.isEmpty()) { completion({}, error); return; }
-        completion(file.valid ? file.sha256 : QString(),
-                   error);
-    })) completion({}, QStringLiteral("定标服务当前不可用或操作队列繁忙，请稍后重试"));
+        const auto file = store.read(path, false, &error);
+        if (file.valid && measurementFileError(file).isEmpty())
+            options.append({file.filename, file.sha256, file.project.wavelengthNm});
+    }
+    return options;
 }
 
-void CalibrationService::selectFileForRecording(const QString& filename, const QString& expectedSha256,
-                                                std::function<void(const QString&)> completion)
+void CalibrationService::selectRecordingFiles(const QMap<int, RecordingCalibrationFile>& choices,
+                                              std::function<void(const QString&)> completion)
 {
-    {
-        std::lock_guard lock(mutex_);
-        if (!stopping_ && commands_.size() < 32) {
-            commands_.push_back({[this, filename, expectedSha256, completion = std::move(completion)] {
-                completion(selectFileImpl(filename, expectedSha256, true));
-            }, admittedSerial_});
-            wake_.notify_all();
-            return;
-        }
+    if (!submit([this, choices, completion] { completion(applyRecordingFiles(choices)); }))
+        completion(QStringLiteral("定标服务当前不可用或操作队列繁忙，请稍后重试"));
+}
+
+QString CalibrationService::applyRecordingFiles(const QMap<int, RecordingCalibrationFile>& choices)
+{
+    if (choices.isEmpty()) return QStringLiteral("请至少选择一路定标文件");
+    if (evidenceStage_ >= 0 || state_.acquiring || state_.locked || externalSessionOpen_)
+        return QStringLiteral("定标采集或活动 Session 期间禁止切换定标文件");
+    if (!state_.connected) return QStringLiteral("请先连接 FPGA，再开始正式记录。");
+
+    CalibrationFile primary, companion;
+    for (auto it = choices.cbegin(); it != choices.cend(); ++it) {
+        const auto& choice = it.value();
+        if (QFileInfo(choice.filename).absolutePath() != QFileInfo(store_.directory()).absoluteFilePath())
+            return QStringLiteral("请先将外部 .vcal 导入定标文件库");
+        if (primary.valid && primary.filename == choice.filename && primary.sha256 == choice.sha256 &&
+            primary.project.wavelengths().contains(it.key())) continue;
+        QString error;
+        auto file = outsideStateLock([&] { return store_.read(choice.filename, false, &error); });
+        if (!file.valid) return error;
+        if (file.sha256 != choice.sha256)
+            return QStringLiteral("%1 nm 定标文件已变化，请重新打开确认框核对").arg(it.key());
+        if (!file.project.wavelengths().contains(it.key()))
+            return QStringLiteral("定标文件与 %1 nm 光路不匹配").arg(it.key());
+        if (!file.project.wavelengthNm &&
+            (choices.size() != 2 || choices.value(816).filename != choices.value(1368).filename))
+            return QStringLiteral("双波长定标文件须同时用于两路");
+        error = measurementFileError(file);
+        if (!error.isEmpty()) return error;
+        if (!primary.valid) primary = std::move(file);
+        else companion = std::move(file);
     }
-    completion(QStringLiteral("定标服务当前不可用或操作队列繁忙，请稍后重试"));
+    const auto error = VaporView::Session::validateRuntimeCalibration(selectedRuntime(primary, companion));
+    return error.isEmpty() ? saveSelection(primary, companion) : error;
 }
 
 void CalibrationService::setSelectedFile(const CalibrationFile& file)
@@ -886,10 +910,9 @@ void CalibrationService::applyNextSelectionWhenIdle()
     state_.nextSelectionName.clear();
 }
 
-QString CalibrationService::selectFileImpl(const QString& filename, const QString& expectedSha256,
-                                           bool forRecording)
+QString CalibrationService::selectFileImpl(const QString& filename, const QString& expectedSha256)
 {
-    if (evidenceStage_>=0 || state_.acquiring || (forRecording && (state_.locked || externalSessionOpen_)))
+    if (evidenceStage_>=0 || state_.acquiring)
         return QStringLiteral("定标采集或活动 Session 期间禁止切换定标文件");
     if (QFileInfo(filename).absolutePath() != QFileInfo(store_.directory()).absoluteFilePath())
         return QStringLiteral("请先将外部 .vcal 导入安装目录 calibrations，再选择用于测量");
@@ -901,12 +924,7 @@ QString CalibrationService::selectFileImpl(const QString& filename, const QStrin
         return QStringLiteral("当前定标文件已变化，请刷新并核对文件后重新选用");
     error = measurementFileError(file);
     if (!error.isEmpty()) return error;
-    if (forRecording) {
-        if (!state_.connected)
-            return QStringLiteral("用于水汽测量的 FPGA 未连接。请先连接 FPGA，再开始正式记录。");
-        error = VaporView::Session::validateRuntimeCalibration(runtimeParameters(file));
-        if (!error.isEmpty()) return error;
-    }
+
     CalibrationFile other;
     if (file.project.wavelengthNm) {
         const int opposite = file.project.wavelengthNm == 816 ? 1368 : 816;
@@ -916,6 +934,12 @@ QString CalibrationService::selectFileImpl(const QString& filename, const QStrin
         if (candidate.valid && candidate.project.wavelengthNm == opposite &&
             QFileInfo(candidate.filename) != QFileInfo(file.filename)) other = candidate;
     }
+    return saveSelection(file, other);
+}
+
+QString CalibrationService::saveSelection(const CalibrationFile& file, const CalibrationFile& other)
+{
+    QString error;
     QJsonObject selection{{"filename",file.filename},{"sha256",file.sha256}};
     if (other.valid) {
         selection["companion_filename"] = other.filename;
@@ -932,7 +956,7 @@ QString CalibrationService::selectFileImpl(const QString& filename, const QStrin
     }
     setSelectedFile(file);
     state_.companion = other;
-    message(QStringLiteral("已选择 %1；验证用线性模型，初始浓度未进行温压补偿").arg(QFileInfo(filename).fileName()));
+    message(QStringLiteral("已选择 %1；验证用线性模型，初始浓度未进行温压补偿").arg(state_.selectionNames()));
     return {};
 }
 void CalibrationService::copyFile(const QString& filename,const QString& name)

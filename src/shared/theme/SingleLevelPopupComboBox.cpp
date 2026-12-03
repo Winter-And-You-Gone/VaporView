@@ -204,11 +204,6 @@ void SingleLevelPopupComboBox::setShowSelectionCheck(bool show)
     show_selection_check_ = show;
 }
 
-void SingleLevelPopupComboBox::setPopupFitContents(bool fit)
-{
-    popup_fit_contents_ = fit;
-}
-
 void SingleLevelPopupComboBox::setSelectionCheckIconProvider(SelectionCheckIconProvider provider)
 {
     selection_check_icon_provider_ = std::move(provider);
@@ -257,10 +252,17 @@ void SingleLevelPopupComboBox::buildScrollableList(int visibleRows, int rowHeigh
     const bool dark = isDarkThemeEnabled();
     list->setStyleSheet(QStringLiteral("QListView#comboScrollList { border: none; padding: 0; outline: none; background: %1; color: %2; }")
                             .arg(ComboBoxStyle::panel(dark).name(), ComboBoxStyle::text(dark).name()));
+    list->setFont(font());
     int contentWidth = width();
-    if (popup_fit_contents_)
-        contentWidth = std::max(contentWidth, list->sizeHintForColumn(modelColumn()) + 40);
-    contentWidth = std::min(contentWidth, screen()->availableGeometry().width() - 36);
+    const int padding = 2 * popup_menu_->panelPadding();
+    // The history delegate reserves its badge in sizeHint; its trailing check is painted separately.
+    const int checkWidth = itemDelegate()->property("vaporViewDefaultComboDelegate").toBool() ? 0 : 20;
+    for (int i = 0; i < count(); ++i)
+    {
+        const auto index = model()->index(i, modelColumn(), rootModelIndex());
+        contentWidth = std::max(contentWidth, list->sizeHintForIndex(index).width() + checkWidth + padding);
+    }
+    contentWidth = boundedPanelWidth(contentWidth);
     popup_menu_->setPanelContentWidth(contentWidth);
     list->setFixedSize(std::max(1, contentWidth - 2 * popup_menu_->panelPadding()), visibleRows * rowHeight);
     auto *action = new QWidgetAction(popup_menu_);
@@ -330,14 +332,15 @@ void SingleLevelPopupComboBox::rebuildPopupRows()
     }
     popup_menu_->refreshTheme();
     int popupContentWidth = width();
-    if (popup_fit_contents_)
-    {
-        for (SingleLevelPopupMenuRow *row : popup_menu_->rows())
-        {
-            popupContentWidth = std::max(popupContentWidth, row->sizeHint().width() + 2 * popup_menu_->panelPadding());
-        }
-    }
-    popup_menu_->setPanelContentWidth(popupContentWidth);
+    for (SingleLevelPopupMenuRow *row : popup_menu_->rows())
+        popupContentWidth = std::max(popupContentWidth, row->sizeHint().width() + 2 * popup_menu_->panelPadding());
+    popup_menu_->setPanelContentWidth(boundedPanelWidth(popupContentWidth));
+}
+
+int SingleLevelPopupComboBox::boundedPanelWidth(int desired) const
+{
+    // Leave room for the shadow and the screen-edge insets on both sides.
+    return std::clamp(desired, 1, std::max(1, screen()->availableGeometry().width() - 36));
 }
 
 } // namespace VaporView
