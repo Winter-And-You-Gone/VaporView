@@ -1,4 +1,5 @@
 #include "ground/session/SessionViewerWidgets.h"
+#include "shared/theme/PlotSeriesRenderer.h"
 
 #include "ground/session/SessionCsv.h"
 #include "shared/theme/AppTheme.h"
@@ -34,7 +35,6 @@ constexpr int kSessionViewerPlotRightMargin = 10;
 constexpr int kSessionViewerPlotTopMargin = 12;
 constexpr int kSessionViewerPlotBottomMargin = 28;
 constexpr int kSessionViewerWaveBottomMargin = 30;
-constexpr int kMaxTrendPointsPerPixel = 2;
 
 QFont numericFontFrom(const QFont& base)
 {
@@ -138,24 +138,6 @@ QMargins sessionPlotHorizontalMargins(const QWidget *widget)
                              metrics.horizontalAdvance(widestValue) + kSessionViewerTrendPlotLeftPadding);
     const int handleHeight = std::max(metrics.height(), owner->fontMetrics().height());
     return QMargins(left, 0, std::max(kSessionViewerPlotRightMargin, handleHeight / 2 + 2), 0);
-}
-
-int trendRenderPointCount(int visibleCount, const QRectF& plotRect)
-{
-    const int pixelBudget = std::max(2, static_cast<int>(std::ceil(plotRect.width())) * kMaxTrendPointsPerPixel);
-    return std::clamp(visibleCount, 0, pixelBudget);
-}
-
-int trendRelativeIndexForDrawPoint(int drawIndex, int drawCount, int visibleCount)
-{
-    if (visibleCount <= 1 || drawCount <= 1)
-    {
-        return 0;
-    }
-    return std::clamp(static_cast<int>(std::llround(
-        static_cast<double>(drawIndex) * static_cast<double>(visibleCount - 1) / static_cast<double>(drawCount - 1))),
-        0,
-        visibleCount - 1);
 }
 
 QString formatAxisTickValue(int value)
@@ -545,31 +527,12 @@ protected:
             maxValue += pad;
         }
 
-        const int columns = std::max(2, static_cast<int>(std::floor(plotRect.width())));
-        QPolygonF polyline;
-        polyline.reserve(columns);
-        int previousIndex = -1;
+        const double dx = plotRect.width() / std::max<qsizetype>(1, samples_.size() - 1);
+        const double dy = plotRect.height() / (double(maxValue) - minValue);
         painter.setPen(QPen(appThemeColor(AppThemeColor::PlotSeriesWaveBlue, dark), 1.4));
-        for (int x = 0; x < columns; ++x)
-        {
-            const double ratio = columns == 1 ? 0.0 : static_cast<double>(x) / static_cast<double>(columns - 1);
-            const int sampleCount = static_cast<int>(samples_.size());
-            const int sampleIndex = std::clamp(static_cast<int>(std::llround(ratio * (sampleCount - 1))), 0, sampleCount - 1);
-            const float value = samples_.at(sampleIndex);
-            const bool gap = std::any_of(samples_.cbegin() + previousIndex + 1, samples_.cbegin() + sampleIndex + 1,
-                [](float sample) { return !std::isfinite(sample); });
-            previousIndex = sampleIndex;
-            if (gap) {
-                painter.drawPolyline(polyline);
-                polyline.clear();
-            }
-            if (!std::isfinite(value)) continue;
-            const double normalized = (value - minValue) / std::max(1e-6f, maxValue - minValue);
-            polyline.append(QPointF(plotRect.left() + ratio * plotRect.width(),
-                                    plotRect.bottom() - normalized * plotRect.height()));
-        }
-
-        painter.drawPolyline(polyline);
+        VaporView::PlotSeriesRenderer::drawLine(painter, samples_.size(), plotRect, [&](int i) {
+            return QPointF(plotRect.left() + i * dx, plotRect.bottom() - (double(samples_.at(i)) - minValue) * dy);
+        });
 
         painter.setPen(dark ? theme.text : appThemeColor(AppThemeColor::PlotAxisStrong, false));
         painter.drawText(QRectF(4, plotRect.top() - 2, leftMargin - 8, 16), Qt::AlignRight | Qt::AlignVCenter, QString::number(maxValue, 'f', 4));
@@ -731,7 +694,6 @@ private:
     struct CachedPlot
     {
         QRectF plot_rect;
-        QVector<QPointF> points;
         int start_index = 0;
         int count = 0;
         float min_value = 0.0f;
@@ -747,7 +709,7 @@ private:
     bool ensurePlotCache()
     {
         const QColor background = sessionPlotThemeFor(this).background;
-        if (plot_cache_valid_ && plot_cache_.size() == size() && cache_background_ == background &&
+        if (plot_cache_valid_ && plot_cache_.size() == size() * devicePixelRatioF() && plot_cache_.devicePixelRatio() == devicePixelRatioF() && cache_background_ == background &&
             cache_margins_ == sessionPlotHorizontalMargins(this))
         {
             return true;
@@ -760,7 +722,8 @@ private:
             return false;
         }
 
-        plot_cache_ = QPixmap(size());
+        plot_cache_ = QPixmap(size() * devicePixelRatioF());
+        plot_cache_.setDevicePixelRatio(devicePixelRatioF());
         plot_cache_.fill(background);
         cache_background_ = background;
         cache_margins_ = sessionPlotHorizontalMargins(this);
@@ -844,58 +807,20 @@ private:
         cache.max_value = maxValue;
         cache.has_values = true;
 
-        const int drawCount = trendRenderPointCount(count, plotRect);
-        cache.points.reserve(drawCount);
-        for (int drawIndex = 0; drawIndex < drawCount; ++drawIndex)
-        {
-            const int relativeIndex = trendRelativeIndexForDrawPoint(drawIndex, drawCount, count);
-            const double ratio = count == 1 ? 0.5 : static_cast<double>(relativeIndex) / static_cast<double>(count - 1);
-            const float value = peak_values_.at(startIndex + relativeIndex);
-            if (!std::isfinite(value))
-            {
-                cache.points.push_back(QPointF(std::numeric_limits<qreal>::quiet_NaN(), std::numeric_limits<qreal>::quiet_NaN()));
-                continue;
-            }
-            const double normalized = (value - minValue) / std::max(1e-6f, maxValue - minValue);
-            cache.points.push_back(QPointF(plotRect.left() + ratio * plotRect.width(),
-                plotRect.bottom() - normalized * plotRect.height()));
-        }
-
+        const double dx = plotRect.width() / std::max(1, count - 1);
+        const double dy = plotRect.height() / (double(maxValue) - minValue);
+        const auto pointAt = [&](int i) {
+            return QPointF(count == 1 ? plotRect.center().x() : plotRect.left() + i * dx,
+                           plotRect.bottom() - (double(peak_values_.at(startIndex + i)) - minValue) * dy);
+        };
         const QColor seriesColor = appThemeColor(AppThemeColor::PlotSeriesSky, false);
-        if (plot_mode_ == PlotMode::Polyline && cache.points.size() >= 2)
-        {
+        if (plot_mode_ == PlotMode::Polyline && count > 1) {
             painter.setPen(QPen(seriesColor, 1.5));
-            QPolygonF segment;
-            for (const QPointF& point : cache.points)
-            {
-                if (!std::isfinite(point.x()) || !std::isfinite(point.y()))
-                {
-                    if (segment.size() >= 2)
-                    {
-                        painter.drawPolyline(segment);
-                    }
-                    segment.clear();
-                    continue;
-                }
-                segment.push_back(point);
-            }
-            if (segment.size() >= 2)
-            {
-                painter.drawPolyline(segment);
-            }
-        }
-        else
-        {
+            VaporView::PlotSeriesRenderer::drawLine(painter, count, plotRect, pointAt);
+        } else {
             painter.setPen(Qt::NoPen);
             painter.setBrush(seriesColor);
-            for (const QPointF& point : cache.points)
-            {
-                if (!std::isfinite(point.x()) || !std::isfinite(point.y()))
-                {
-                    continue;
-                }
-                painter.drawEllipse(point, 2.5, 2.5);
-            }
+            VaporView::PlotSeriesRenderer::drawScatter(painter, count, plotRect, 2.5, pointAt);
         }
 
         painter.setPen(theme.text);
@@ -1145,7 +1070,7 @@ private:
     bool ensurePlotCache()
     {
         const QColor background = sessionPlotThemeFor(this).background;
-        if (plot_cache_valid_ && plot_cache_.size() == size() && cache_background_ == background &&
+        if (plot_cache_valid_ && plot_cache_.size() == size() * devicePixelRatioF() && plot_cache_.devicePixelRatio() == devicePixelRatioF() && cache_background_ == background &&
             cache_margins_ == sessionPlotHorizontalMargins(this))
         {
             return true;
@@ -1158,7 +1083,8 @@ private:
             return false;
         }
 
-        plot_cache_ = QPixmap(size());
+        plot_cache_ = QPixmap(size() * devicePixelRatioF());
+        plot_cache_.setDevicePixelRatio(devicePixelRatioF());
         plot_cache_.fill(background);
         cache_background_ = background;
         cache_margins_ = sessionPlotHorizontalMargins(this);
@@ -1326,48 +1252,18 @@ private:
                     double minValue,
                     double maxValue)
     {
-        QPolygonF segment;
-        painter.setPen(QPen(line_color_, 1.5));
-        if (plot_mode_ == PlotMode::Scatter)
-        {
+        const double dx = plotRect.width() / std::max(1, count - 1);
+        const double dy = plotRect.height() / std::max(1e-9, maxValue - minValue);
+        const auto pointAt = [&](int i) {
+            return QPointF(plotRect.left() + i * dx, plotRect.bottom() - (values_.at(startIndex + i) - minValue) * dy);
+        };
+        if (plot_mode_ == PlotMode::Scatter) {
             painter.setPen(Qt::NoPen);
             painter.setBrush(line_color_);
-        }
-        const int drawCount = trendRenderPointCount(count, plotRect);
-        for (int drawIndex = 0; drawIndex < drawCount; ++drawIndex)
-        {
-            const int relativeIndex = trendRelativeIndexForDrawPoint(drawIndex, drawCount, count);
-            const int i = startIndex + relativeIndex;
-            const double value = values_.at(i);
-            if (!std::isfinite(value))
-            {
-                if (segment.size() >= 2)
-                {
-                    painter.drawPolyline(segment);
-                }
-                segment.clear();
-                continue;
-            }
-
-            const qreal x = plotRect.left() + (count == 1 ? 0.0 : (static_cast<qreal>(relativeIndex) / static_cast<qreal>(count - 1)) * plotRect.width());
-            const qreal normalized = (value - minValue) / std::max(1e-9, maxValue - minValue);
-            const qreal y = plotRect.bottom() - normalized * plotRect.height();
-            if (plot_mode_ == PlotMode::Scatter)
-            {
-                painter.drawEllipse(QPointF(x, y), 2.2, 2.2);
-            }
-            else
-            {
-                segment.append(QPointF(x, y));
-            }
-        }
-        if (plot_mode_ == PlotMode::Polyline && segment.size() >= 2)
-        {
-            painter.drawPolyline(segment);
-        }
-        else if (plot_mode_ == PlotMode::Polyline && segment.size() == 1)
-        {
-            painter.drawPoint(segment.first());
+            VaporView::PlotSeriesRenderer::drawScatter(painter, count, plotRect, 2.2, pointAt);
+        } else {
+            painter.setPen(QPen(line_color_, 1.5));
+            VaporView::PlotSeriesRenderer::drawLine(painter, count, plotRect, pointAt);
         }
     }
 

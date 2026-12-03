@@ -62,7 +62,8 @@ public:
     bool isFpgaMode() const { return fpga_mode_; }
     void setFpgaAcquisitionState(bool available, bool busy, bool acquiring, bool rawEnabled);
     void setFpgaWaveform(quint16 source, const QVector<QVector<double>> &samples,
-                         const QStringList &components, const QString &detail, quint32 totalPoints, bool preview = false, quint64 sampleStride = 1);
+                         const QStringList &components, const QString &detail, quint32 totalPoints, bool preview = false, quint64 sampleStride = 1,
+                         const QVector<int> &sampleIndices = {});
     void setFpgaSecondHarmonicPeak(quint16 source, quint32 cycleId, quint64 timestamp, double peak, bool preview, double rawPeak = qQNaN(), qint64 hostMs = 0);
     void setWaterCalibrationFiles(const QMap<QString, int>& wavelengths, const std::array<QString, 2>& selected = {});
     void setWaterCalibration(const QString &key, const QString &name, const QString &unit, bool locked, const QString &detail, const QString &inSituUnit = {});
@@ -167,6 +168,7 @@ private:
     void setupUi();
     void refreshFpgaWaveform(int changedChannel = -1);
     void refreshFpgaChannel(int channel);
+    void refreshFpgaAdc(int channel);
     void refreshFpgaPeak(int channel);
     std::array<bool, 2> peak_dirty_{}, water_dirty_{};
     void setupSocket();
@@ -366,6 +368,7 @@ private:
         quint32 totalPoints = 0;
         quint64 sampleStride = 1;
         bool preview = false;
+        QVector<int> sampleIndices;
     };
     struct FpgaPeakTrend {
         StabilityWindow stability;
@@ -391,6 +394,7 @@ private:
     QPushButton *second_peak_clear_ = nullptr;
     QLabel *fpga_peak_info_label_ = nullptr;
     QLabel *fpga_peak_value_label_ = nullptr;
+    void presentFpgaWave(QLabel *label, const FpgaWaveDisplay &wave, bool empty);
     QMap<quint16, FpgaWaveDisplay> fpga_waves_;
     QMap<quint16, FpgaPeakTrend> fpga_peaks_;
     bool ui_test_connected_ = false;
