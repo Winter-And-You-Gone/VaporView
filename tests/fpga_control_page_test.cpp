@@ -686,6 +686,27 @@ int main(int argc,char **argv) {
         dacPage.setConnectionState(true,false);
         require(captureStatus->text().contains("DAC0 (1368 nm in-situ): awaiting readback"), "reconnection needs fresh DAC state");
     }
+    {
+        triggerMode->setChecked(false);
+        auto dense = invalidReference;
+        dense.totalPoints = 50000;
+        dense.pointBytes.clear();
+        for (quint32 i = 0; i < dense.totalPoints; ++i) {
+            appendWord(dense.pointBytes, 2);
+            appendWord(dense.pointBytes, i == 25001 ? 200 : 4);
+        }
+        QVector<int> retained;
+        const auto capture = QObject::connect(&page, &FpgaControlPage::waveformDisplayUpdated, &page,
+            [&](quint16, const QVector<QVector<double>> &, const QStringList &, const QString &, quint32, bool, quint64,
+                const QVector<int> &indices) { retained = indices; });
+        page.updateWaveform(dense);
+        QObject::disconnect(capture);
+        const int spike = retained.indexOf(25001);
+        require(spike >= 0 && retained.first() == 0 && retained.last() == 49999 && retained.size() < 10000
+                && secondPlot->property("sampleMaximum").toDouble() == 200 && normalizedSamples.at(spike) == 100,
+                "dense FPGA and normalized monitor traces preserve a one-sample spike at its capture index");
+        triggerMode->setChecked(true);
+    }
     auto volts=page.configuration();volts.frontend[0].calibrated=true;volts.frontend[0].voltsPerCode=0.001;page.setConfiguration(volts);
     VaporView::FpgaWave::CompletedStream adc;adc.source=0x20;adc.message=0x1000;adc.bytesPerPoint=4;adc.totalPoints=3;adc.rate=1000000;adc.complete=true;
     for(qint32 value:{0,100,200})appendWord(adc.pointBytes,value);page.updateWaveform(adc);

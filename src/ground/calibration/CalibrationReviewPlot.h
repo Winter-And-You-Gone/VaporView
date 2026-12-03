@@ -19,7 +19,7 @@ protected:
     void mouseMoveEvent(QMouseEvent *) override;
     void mouseReleaseEvent(QMouseEvent *) override;
 private:
-    ConcentrationStage stage_;
+    QVector<PeakRecord> rows_;
     int wavelength_ = 816;
     QSet<QString> selected_;
     QPoint start_, end_;

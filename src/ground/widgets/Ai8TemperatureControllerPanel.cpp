@@ -2199,9 +2199,10 @@ void Ai8TemperatureOverviewPanel::refreshLabels()
                 : QStringLiteral("0x%1").arg(alarm_states_[index], 2, 16, QLatin1Char('0')));
         if (!instrumentStatus.isEmpty()) statusTooltip += QStringLiteral("\n") + instrumentStatus;
         status_labels_[index]->setToolTip(statusTooltip);
-        status_labels_[index]->setStyleSheet(QStringLiteral("color: %1;")
+        const QString statusStyle = QStringLiteral("color: %1;")
             .arg(appThemeColor(alarms != 0 || (systemFault && known) ? AppThemeColor::ToolbarRed
-                : AppThemeColor::Text, VaporView::isDarkThemeEnabled()).name()));
+                : AppThemeColor::Text, VaporView::isDarkThemeEnabled()).name());
+        if (status_labels_[index]->styleSheet() != statusStyle) status_labels_[index]->setStyleSheet(statusStyle);
         const QString valueText = available
             ? temperatureText(measured)
             : QStringLiteral("---");

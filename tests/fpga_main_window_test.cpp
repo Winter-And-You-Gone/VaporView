@@ -1365,6 +1365,26 @@ static void simulatorRefreshBudget()
         QObject::disconnect(measurementConnection);
         require(p95 < 100 && delays.last() < 250,
                 "connected simulator keeps the GUI event loop responsive");
+        auto *stack = window.findChild<QStackedWidget *>("mainPageStack");
+        auto *wavePage = window.findChild<QScrollArea *>("waveformMonitorPage");
+        require(stack && wavePage, "waveform page is available for the display budget");
+        stack->setCurrentWidget(wavePage);
+        processFor(300);
+        int waveFrames = 0;
+        const auto waves = QObject::connect(page, &FpgaControlPage::waveformDisplayUpdated, &window,
+            [&](quint16, const QVector<QVector<double>> &samples) { if (!samples.isEmpty()) ++waveFrames; });
+        delays.clear();
+        previous = clock.elapsed();
+        heartbeat.start(10);
+        processFor(5000); // Cover multiple hardware status readbacks with both optical paths live.
+        heartbeat.stop();
+        QObject::disconnect(waves);
+        std::sort(delays.begin(), delays.end());
+        require(waveFrames > 0 && !delays.isEmpty(), "waveform page receives live cycles and GUI heartbeats");
+        const auto waveP95 = delays.at((delays.size() - 1) * 95 / 100);
+        std::cout << (uiTest ? "UI" : "Local") << " waveform page: frames=" << waveFrames
+                  << " p95Ms=" << waveP95 << " maxMs=" << delays.last() << std::endl;
+        require(waveP95 < 100 && delays.last() < 250, "waveform page stays responsive across status polls");
         QMetaObject::invokeMethod(&window, "onDisconnectClicked", Qt::DirectConnection);
         if (uiTest) mode->setChecked(false);
         window.close();

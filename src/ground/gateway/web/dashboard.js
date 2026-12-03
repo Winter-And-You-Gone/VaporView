@@ -4,6 +4,7 @@
 const dashboard = (() => {
   const byId = (id) => document.getElementById(id);
   const waves = new Map();
+  const lastPaint = new WeakMap();
   const fpgaChannels = [32, 33, 49, 48];
   const source = byId("wave-source");
   const tcp = byId("tcp-channel");
@@ -88,6 +89,11 @@ const dashboard = (() => {
     const canvas = byId("wave-" + id);
     if (!canvas || !canvas.clientWidth) return;
     const w = canvas.clientWidth, h = canvas.clientHeight, scale = window.devicePixelRatio || 1;
+    const entry = waves.get(key);
+    const theme = document.documentElement.dataset.theme;
+    const old = lastPaint.get(canvas);
+    if (old && old.entry === entry && old.w === w && old.h === h && old.scale === scale && old.theme === theme) return;
+    lastPaint.set(canvas, { entry, w, h, scale, theme });
     const ctx = canvas.getContext("2d");
     if (canvas.width !== Math.round(w * scale)) canvas.width = Math.round(w * scale);
     if (canvas.height !== Math.round(h * scale)) canvas.height = Math.round(h * scale);
@@ -122,7 +128,6 @@ const dashboard = (() => {
     ctx.strokeRect(Math.round(left) + 0.5, Math.round(top) + 0.5,
       Math.round(right - left), Math.round(bottom - top));
 
-    const entry = waves.get(key);
     const frame = entry?.frame;
     const curves = frame?.valid && frame.points.length ? series(frame) : [];
     const valid = curves.flatMap(([, values]) => values.filter(Number.isFinite));

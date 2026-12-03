@@ -844,6 +844,7 @@ void MainWindow::setupFpgaControlPage()
     connect(page,&FpgaControlPage::simulationStateChanged,this,[this](bool ready,bool busy,const QMap<quint32,quint32>& values,quint16 pressure) {
         if (!isUiTestMode()) return;
         const bool wasReady=state_->fpga_sim_ready_;
+        const bool busyChanged = state_->fpga_sim_busy_ != busy;
         state_->fpga_sim_ready_=ready;state_->fpga_sim_busy_=busy;
         state_->fpga_sim_registers_=values;state_->fpga_sim_pressure_source_=pressure;
         if(wasReady&&!ready)invalidateFpgaMeasurements();
@@ -853,8 +854,13 @@ void MainWindow::setupFpgaControlPage()
             if(state_->fpga_home_raw_start_pending_)finishHomeFpgaRawStart();
         }
         connectNextHomeFpgaDevice();
-        updateConnectionStatus(false);
-        updateHomeDeviceStatusCapsules();updateTemperatureTitleButtonsState();syncFpgaDeviceConfigUi();
+        if (wasReady != ready || busyChanged || state_->ui_test_connection_in_progress_) {
+            updateConnectionStatus(false);
+        } else {
+            updateHomeDeviceStatusCapsules();
+            updateTemperatureTitleButtonsState();
+            scheduleFpgaDeviceConfigUi();
+        }
     });
     connect(page,&FpgaControlPage::simulationSensorConfigurationApplied,this,[this](quint16 source,const QMap<quint32,quint32>& values) {
         if(isUiTestMode())confirmFpgaSensorDraft(source,values);
@@ -873,9 +879,10 @@ void MainWindow::setupFpgaControlPage()
     connect(page,&FpgaControlPage::simulationWaveformUpdated,this,&MainWindow::receiveFpgaWaveform);
     connect(page, &FpgaControlPage::waveformDisplayUpdated, this,
         [this](quint16 source, const QVector<QVector<double>> &samples,
-               const QStringList &components, const QString &detail, quint32 totalPoints, bool preview, quint64 sampleStride) {
+               const QStringList &components, const QString &detail, quint32 totalPoints, bool preview, quint64 sampleStride,
+               const QVector<int> &sampleIndices) {
             if (state_->tcp_wave_panel_)
-                state_->tcp_wave_panel_->setFpgaWaveform(source, samples, components, detail, totalPoints, preview, sampleStride);
+                state_->tcp_wave_panel_->setFpgaWaveform(source, samples, components, detail, totalPoints, preview, sampleStride, sampleIndices);
         });
     connect(page, &FpgaControlPage::secondHarmonicPeakReady, this,
         [this](quint16 source, quint32 cycleId, quint64 timestamp, double peak, bool preview, double rawPeak) {
@@ -1140,16 +1147,23 @@ void MainWindow::setupFpgaControlPage()
             if (!anyCollectorRunning() && !(state_->tcp_wave_panel_ && state_->tcp_wave_panel_->isConnected())) stopRecording(true);
         }
         connectNextHomeFpgaDevice();
-        updateConnectionStatus(anyLocalDeviceConnected());
-        syncFpgaDeviceConfigUi();
-        updateRecordingActionStates();
+        if (wasReady != ready || !ready) {
+            updateConnectionStatus(anyLocalDeviceConnected());
+        } else {
+            // An operation on an already connected FPGA only changes action availability.
+            updateHomeDeviceStatusCapsules();
+            updateTemperatureTitleButtonsState();
+            updateRecordingActionStates();
+            scheduleFpgaDeviceConfigUi();
+        }
     }, Qt::QueuedConnection);
     connect(controller,&Controller::managementUpdated,this,[this,page](const QJsonObject& state){if(!isRemoteSkyMode())page->setManagementState(state);});
     connect(controller,&Controller::capabilitiesUpdated,this,[this,page](quint32 bits){state_->fpga_extensions_=bits;if(!isRemoteSkyMode()&&!isUiTestMode())page->setExtensions(bits);});
     connect(controller, &Controller::hardwareValuesChanged, this, [this, page, noteLocalSettings](const QMap<quint32, quint32>& values) {
+        if (state_->fpga_registers_ == values) return;
         state_->fpga_registers_=values;
         if (!values.isEmpty()) noteLocalSettings();
-        if (!isRemoteSkyMode()) {page->setHardwareValues(values);updateHomeDeviceStatusCapsules();syncFpgaDeviceConfigUi();}
+        if (!isRemoteSkyMode()) {page->setHardwareValues(values);updateHomeDeviceStatusCapsules();scheduleFpgaDeviceConfigUi();}
     }, Qt::QueuedConnection);
     connect(controller,&Controller::sensorConfigurationApplied,this,[this,page](quint16 source,const QMap<quint32,quint32>& values) {
         if(isRemoteSkyMode() || isUiTestMode())return;
@@ -1178,6 +1192,7 @@ void MainWindow::setupFpgaControlPage()
     }, Qt::QueuedConnection);
     connect(controller,&Controller::measurementUpdated,this,&MainWindow::receiveFpgaMeasurements,Qt::QueuedConnection);
     connect(controller,&Controller::temperaturePortsChanged,this,[this](const QJsonObject& ports) {
+        if (state_->local_tec103_ports_ == ports) return;
         state_->local_tec103_ports_=ports;
         updateHomeDeviceStatusCapsules();
     },Qt::QueuedConnection);
@@ -1456,17 +1471,13 @@ void MainWindow::receiveRemoteFpgaStatus(const QJsonObject& status)
         if (isRemoteSkyMode()) state_->fpga_page_->setConfiguration(state_->fpga_session_.remoteConfig);
     }
     if (isRemoteSkyMode()) {
-        QMap<quint32, quint32> values;
-        const auto registers = status.value("registers").toObject();
-        for (auto it = registers.begin(); it != registers.end(); ++it) values.insert(it.key().toUInt(), quint32(it.value().toDouble()));
         if (previousStatus.value("registers") != status.value("registers")) {
-            state_->fpga_page_->setHardwareValues(values);
+            state_->fpga_page_->setHardwareValues(state_->fpga_session_.remoteRegisterValues());
             syncFpgaDeviceConfigUi();
         }
         if (previousStatus.value("extensions") != status.value("extensions")) state_->fpga_page_->setExtensions(quint32(status.value("extensions").toDouble()));
         if (previousStatus.value("management") != status.value("management")) state_->fpga_page_->setManagementState(status.value("management").toObject());
         updateFpgaPageBackend();
-        scheduleFpgaDeviceConfigUi();
         updateRecordingStatusLabel();
     }
     maybeConnectRemoteDevices();
