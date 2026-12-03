@@ -2396,8 +2396,9 @@ static void harmonicHomeGraphs()
             for (auto *button : bar->findChildren<QPushButton *>())
                 require(!button->property("waterCalibrationButton").toBool(), "waveform header has no calibration button");
             QList<QWidget *> headerItems{title, bar->findChild<QPushButton *>("wavePageRawButton"),
-                bar->findChild<QPushButton *>("wavePageHarmonicButton"), bar->findChild<QLabel *>("waterCalibrationLabel"),
-                dynamic_cast<VaporView::SingleLevelPopupComboBox *>(bar->findChild<QComboBox *>("waterCalibrationComboBox")),
+                bar->findChild<QPushButton *>("wavePageHarmonicButton"), bar->findChild<QLabel *>("waterCalibrationLabel1368"),
+                dynamic_cast<VaporView::SingleLevelPopupComboBox *>(bar->findChild<QComboBox *>("waterCalibrationComboBox1368")),
+                bar->findChild<QLabel *>("waterCalibrationLabel816"), bar->findChild<QComboBox *>("waterCalibrationComboBox816"),
                 bar->findChild<QPushButton *>("wavePageDetailedSettingsButton")};
             QRect previous;
             for (auto *item : headerItems) {
@@ -2428,14 +2429,14 @@ static void harmonicHomeGraphs()
         auto files = calibration.service->view().files;
         require(files.size() == 2 && files.removeOne(file.filename), "copy creates a second calibration file");
         const QString secondFile = files.first();
-        auto *pageCombo = dynamic_cast<VaporView::SingleLevelPopupComboBox *>(bar->findChild<QComboBox *>("waterCalibrationComboBox"));
-        auto *homeCombo = monitor->findChild<QComboBox *>("waterCalibrationComboBox");
+        auto *pageCombo = dynamic_cast<VaporView::SingleLevelPopupComboBox *>(bar->findChild<QComboBox *>("waterCalibrationComboBox1368"));
+        auto *homeCombo = monitor->findChild<QComboBox *>("waterCalibrationComboBox1368");
         for (auto *combo : {static_cast<QComboBox *>(pageCombo), homeCombo})
-            require(combo && combo->count() == 2 && combo->currentData().toString() == file.filename &&
+            require(combo && combo->count() == 3 && combo->currentData().toString() == file.filename &&
                     combo->findData(secondFile) >= 0, "both calibration selectors list the service files");
         pageCombo->showPopup();
         auto *fileMenu = pageCombo->popupMenu();
-        require(fileMenu->isVisible() && fileMenu->actions().size() == 2, "calibration menu opens inline");
+        require(fileMenu->isVisible() && fileMenu->actions().size() == 3, "calibration menu opens inline");
         fileMenu->actions().at(pageCombo->findData(secondFile))->trigger();
         pageCombo->hidePopup();
         calibration.service->synchronize();
@@ -2443,16 +2444,45 @@ static void harmonicHomeGraphs()
         require(calibration.service->view().selected.filename == secondFile && pageCombo->currentData().toString() == secondFile &&
                 homeCombo->currentData().toString() == secondFile && !QApplication::activeModalWidget(),
                 "page selection reaches the calibration service and both dropdowns");
+        auto *page816 = bar->findChild<QComboBox *>("waterCalibrationComboBox816");
+        auto *home816 = monitor->findChild<QComboBox *>("waterCalibrationComboBox816");
+        require(page816 && home816 && page816->currentData() == secondFile && home816->currentData() == secondFile,
+                "selecting a dual-wavelength file updates all four controls");
+        auto selectWave = [&](QComboBox *combo, int index) {
+            require(index >= 0, "wave-specific selection available");
+            combo->setCurrentIndex(index);
+            emit combo->activated(index);
+            calibration.service->synchronize();
+            QApplication::processEvents();
+        };
+        calibration.service->generateManualFile("in-situ test", 1368, "CL = 3R");
+        calibration.service->generateManualFile("column test", 816, "CL = 4R");
+        calibration.service->synchronize();
+        QApplication::processEvents();
+        const auto catalogue = calibration.service->view().measurementWavelengths;
+        const auto inSituPath = catalogue.key(1368);
+        const auto columnPath = catalogue.key(816);
+        require(!inSituPath.isEmpty() && !columnPath.isEmpty() && pageCombo->findData(columnPath) < 0 &&
+                home816->findData(inSituPath) < 0, "only matching files are offered on each channel");
+        selectWave(homeCombo, homeCombo->findData(inSituPath));
+        selectWave(page816, page816->findData(columnPath));
+        require(pageCombo->currentData() == inSituPath && home816->currentData() == columnPath,
+                "independent choices propagate between home and wave page");
+        selectWave(home816, 0);
+        require(page816->currentIndex() == 0 && pageCombo->currentData() == inSituPath &&
+                !calibration.service->view().companion.valid, "clearing one channel preserves the other");
+        selectWave(pageCombo, pageCombo->findData(secondFile));
         for (int channel = 0; channel < 2; ++channel) {
             wave.source = 0x30 + channel;
             page->updateWaveform(wave);
+            emit page->simulationCycleTrendReady(wave.source, wave.cycleId, wave.timestamp, 1000000, 0.2, 0.2);
             QVector<double> adc(10 + channel, channel + 1.0);
             monitor->setFpgaWaveform(0x20 + channel, {adc}, {"ADC"}, "preview", 128, true);
             monitor->appendWaterSample(channel, QString::number(channel), 1000, 10 + channel, 5);
             for (const QString &kind : {"Raw", "H1", "H2", "Normalized", "Trend"}) {
                 auto *plot = wavePage->findChild<QWidget *>(QStringLiteral("wavePage%1Channel%2").arg(kind).arg(channel));
-                require(plot && plot->isVisibleTo(wavePage) && plot->property("sampleCount").toInt() > 0,
-                        "dedicated waveform page receives raw, H1, H2, normalized waveform and peaks on each lane");
+                require(plot && plot->isVisibleTo(wavePage) && waitUntil([&] { return plot->property("sampleCount").toInt() > 0; }),
+                        qPrintable(QStringLiteral("waveform page receives %1 on CH%2").arg(kind).arg(channel)));
                 if (kind == "Raw") require(plot->property("sampleCount").toInt() == adc.size(), "ADC preview is channel-specific");
             }
             for (const QString &kind : {"waterConcentrationPlot", "waterProfilePlot"}) {
@@ -2773,7 +2803,7 @@ static void remoteWaterProfileSkewedClock()
     recordingStatus(2, "profile-session-a");
     recordingStatus(1, "profile-session-a");
     recordingStatus(0, {});
-    require(profilePlot->property("sampleCount").toInt() == 1, "pause, resume and stop retain the profile");
+    require(waitUntil([&] { return profilePlot->property("sampleCount").toInt() == 1; }), "pause, resume and stop retain the profile");
     recordingStatus(1, "profile-session-b");
     require(profilePlot->property("sampleCount").toInt() == 0, "next confirmed recording starts empty");
     remote->close();

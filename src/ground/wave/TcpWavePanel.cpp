@@ -2474,6 +2474,7 @@ void TcpWavePanel::setupUi()
     auto *calibrationRow = new QHBoxLayout(home_calibration_bar_);
     calibrationRow->setContentsMargins(8, 0, 8, 0);
     addCalibrationControls(home_calibration_, calibrationRow);
+    home_calibration_bar_->installEventFilter(this);
     control_layout_->addWidget(home_calibration_bar_, 1, 0, 1, 6);
     for (int channel = 0; channel < 2; ++channel) {
         home_channel_labels_[channel] = createChannelHeading(this);
@@ -2946,6 +2947,12 @@ void TcpWavePanel::changeEvent(QEvent *event)
 
 bool TcpWavePanel::eventFilter(QObject *watched, QEvent *event)
 {
+    if (watched == home_calibration_bar_ && event->type() == QEvent::Resize) {
+        auto *pairs = static_cast<QBoxLayout*>(home_calibration_bar_->layout()->itemAt(0)->layout());
+        const int required = 2 * (home_calibration_.labels[0]->sizeHint().width() +
+                                  home_calibration_.combos[0]->minimumSizeHint().width() + 5) + 24;
+        pairs->setDirection(home_calibration_bar_->width() >= required ? QBoxLayout::LeftToRight : QBoxLayout::TopToBottom);
+    }
     if (waveform_page_ && watched == waveform_page_->scroll && event &&
         (event->type() == QEvent::Show || event->type() == QEvent::FontChange ||
          event->type() == QEvent::StyleChange || event->type() == QEvent::LayoutRequest))
@@ -3410,25 +3417,38 @@ void TcpWavePanel::updateWaveformPageRowMinimumHeights()
 
 void TcpWavePanel::addCalibrationControls(CalibrationControls &controls, QHBoxLayout *row, bool waveformPage)
 {
-    controls.label = new QLabel(row->parentWidget());
-    controls.label->setObjectName(QStringLiteral("waterCalibrationLabel"));
-    controls.label->setAlignment(Qt::AlignLeft | Qt::AlignVCenter);
-    controls.label->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
-    auto *combo = controls.combo = new VaporView::SingleLevelPopupComboBox(row->parentWidget());
-    combo->setObjectName(QStringLiteral("waterCalibrationComboBox"));
-    combo->setProperty("waterCalibrationCombo", true);
-    combo->setProperty("styleSheetManagedHeight", true);
-    combo->setFixedHeight(kTcpButtonHeight);
-    combo->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
-    combo->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
-    combo->setMinimumContentsLength(waveformPage ? 24 : 12);
-    combo->setMinimumWidth(waveformPage ? 280 : 140);
-    combo->setMaximumWidth(waveformPage ? 520 : 260);
-    combo->setSelectionCheckIconProvider([] {
-        return createMenuCheckIcon(appThemeColor(AppThemeColor::MenuCheckText, isDarkThemeEnabled()));
-    });
-    row->addWidget(controls.label, 0, Qt::AlignVCenter);
-    row->addWidget(combo, 0, Qt::AlignVCenter);
+    auto *pairs = new QBoxLayout(waveformPage ? QBoxLayout::LeftToRight : QBoxLayout::TopToBottom);
+    pairs->setContentsMargins(0, 0, 0, 0);
+    pairs->setSpacing(4);
+    for (int channel = 0; channel < 2; ++channel) {
+        const int wave = channel == 0 ? 1368 : 816;
+        auto *label = controls.labels[channel] = new QLabel(QStringLiteral("%1 nm").arg(wave), row->parentWidget());
+        label->setObjectName(QStringLiteral("waterCalibrationLabel%1").arg(wave));
+        auto *combo = controls.combos[channel] = new VaporView::SingleLevelPopupComboBox(row->parentWidget());
+        combo->setObjectName(QStringLiteral("waterCalibrationComboBox%1").arg(wave));
+        combo->setProperty("waterCalibrationCombo", true);
+        combo->setProperty("styleSheetManagedHeight", true);
+        combo->setFixedHeight(kTcpButtonHeight);
+        combo->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+        combo->setMinimumContentsLength(10);
+        combo->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+        combo->setMaximumWidth(waveformPage ? 280 : 260);
+        combo->setSelectionCheckIconProvider([] {
+            return createMenuCheckIcon(appThemeColor(AppThemeColor::MenuCheckText, isDarkThemeEnabled()));
+        });
+        label->setBuddy(combo);
+        auto *pair = new QHBoxLayout;
+        pair->setSpacing(5);
+        pair->addWidget(label);
+        pair->addWidget(combo, 1);
+        pairs->addLayout(pair, 1);
+        connect(combo, &QComboBox::activated, this, [this, wave, combo, channel](int index) {
+            if (water_calibration_locked_ || index < 0) return;
+            const QString path = combo->itemData(index).toString();
+            if (path != water_calibration_selected_paths_[channel]) emit waterCalibrationFileSelected(wave, path);
+        });
+    }
+    row->addLayout(pairs, 1);
     if (waveformPage) {
         auto *button = controls.detailedSettings = new QPushButton(row->parentWidget());
         button->setObjectName(QStringLiteral("wavePageDetailedSettingsButton"));
@@ -3439,16 +3459,7 @@ void TcpWavePanel::addCalibrationControls(CalibrationControls &controls, QHBoxLa
         connect(button, &QPushButton::clicked, this, &TcpWavePanel::fpgaSamplingSettingsRequested);
         row->addWidget(button, 0, Qt::AlignVCenter);
     }
-    row->addStretch(1);
-    connect(combo, &QComboBox::activated, this, [this, combo](int index) {
-        if (water_calibration_locked_ || index < 0 || index >= combo->count()) return;
-        const QString path = combo->itemData(index).toString();
-        if (path.isEmpty() || (path == water_calibration_selected_path_ && !water_calibration_key_.isEmpty())) return;
-        water_calibration_selected_path_ = path;
-        water_calibration_name_ = QFileInfo(path).fileName();
-        syncCalibrationControls();
-        emit waterCalibrationFileSelected(path);
-    });
+    if (waveformPage) row->addStretch(1);
 }
 
 static QString profileResolutionText(int resolution, bool english)
@@ -3549,50 +3560,48 @@ void TcpWavePanel::createWaterPlots(WaterCards &cards, QWidget *parent, int chan
     static_cast<QVBoxLayout *>(cards.profile->layout())->addWidget(cards.layers, 1);
 }
 
-void TcpWavePanel::setWaterCalibrationFiles(const QStringList &files, const QString &selectedPath)
+void TcpWavePanel::setWaterCalibrationFiles(const QMap<QString, int>& wavelengths, const std::array<QString, 2>& selected)
 {
-    water_calibration_files_ = files;
-    water_calibration_selected_path_ = selectedPath;
+    if (water_calibration_files_ == wavelengths && water_calibration_selected_paths_ == selected) return;
+    water_calibration_files_ = wavelengths;
+    water_calibration_selected_paths_ = selected;
     syncCalibrationControls();
 }
 
 void TcpWavePanel::syncCalibrationControls()
 {
-    const auto fileText = is_english_ ? QStringLiteral("Calibration File") : QStringLiteral("定标文件");
-    const QString selectText = is_english_ ? QStringLiteral("Select a calibration file") : QStringLiteral("请选择定标文件");
-    const QString unselectedText = is_english_ ? QStringLiteral("Not selected") : QStringLiteral("未选择");
-    const bool selected = !water_calibration_name_.isEmpty();
-    QString tooltip = selected ? water_calibration_name_ : selectText;
-    if (!selected && water_calibration_files_.isEmpty()) {
-        tooltip = is_english_ ? QStringLiteral("No .vcal files. Generate or import one on the Water Calibration page first.")
-                              : QStringLiteral("没有可用的 .vcal 文件，请先在水汽定标页面生成或导入定标文件。");
-    }
-    if (!water_calibration_detail_.isEmpty()) tooltip += QStringLiteral("\n") + water_calibration_detail_;
+    const QString none = is_english_ ? QStringLiteral("Not selected") : QStringLiteral("未选用");
     const auto update = [&](const CalibrationControls &controls) {
-        auto *combo = controls.combo;
-        if (!combo) return;
-        controls.label->setText(fileText);
-        controls.label->setToolTip(tooltip);
-        combo->setAccessibleName(fileText);
-        combo->setToolTip(tooltip);
-        const QSignalBlocker blocker(combo);
-        combo->clear();
-        if (!selected) {
-            combo->addItem(unselectedText, QString());
-            if (auto *model = qobject_cast<QStandardItemModel *>(combo->model())) model->item(0)->setEnabled(false);
-        }
-        for (const auto &path : water_calibration_files_) combo->addItem(QFileInfo(path).fileName(), path);
-        int index = 0;
-        if (selected) {
-            index = combo->findData(water_calibration_selected_path_);
-            if (index < 0) index = combo->findText(water_calibration_name_);
-            if (index < 0) {
-                index = combo->count();
-                combo->addItem(water_calibration_name_, water_calibration_selected_path_);
+        for (int channel = 0; channel < 2; ++channel) {
+            auto *combo = controls.combos[channel];
+            if (!combo) continue;
+            const int wave = channel == 0 ? 1368 : 816;
+            const auto& selected = water_calibration_selected_paths_[channel];
+            const QString title = (is_english_ ? QStringLiteral("Calibration file · ") : QStringLiteral("定标文件 · "))
+                + VaporView::WaterCalibrationUnits::opticalChannel(channel, is_english_);
+            controls.labels[channel]->setToolTip(title);
+            combo->setAccessibleName(title);
+            combo->setToolTip(title + QLatin1Char('\n') + (selected.isEmpty() ? none : selected));
+            const QSignalBlocker blocker(combo);
+            QStringList paths{QString()};
+            for (auto it = water_calibration_files_.cbegin(); it != water_calibration_files_.cend(); ++it)
+                if (!it.value() || it.value() == wave) paths.append(it.key());
+            if (!selected.isEmpty() && !paths.contains(selected)) paths.append(selected);
+            for (int i = 0; i < paths.size(); ++i) {
+                const auto& path = paths[i];
+                QString name = path.isEmpty() ? none : QFileInfo(path).fileName();
+                if (!path.isEmpty() && water_calibration_files_.value(path, -1) == 0)
+                    name += is_english_ ? QStringLiteral(" (both channels)") : QStringLiteral("（双波长）");
+                if (i >= combo->count()) combo->addItem(name, path);
+                else {
+                    if (combo->itemText(i) != name) combo->setItemText(i, name);
+                    if (combo->itemData(i).toString() != path) combo->setItemData(i, path);
+                }
             }
+            while (combo->count() > paths.size()) combo->removeItem(combo->count() - 1);
+            combo->setCurrentIndex(paths.indexOf(selected));
+            combo->setEnabled(!water_calibration_locked_ && paths.size() > 1);
         }
-        combo->setCurrentIndex(index);
-        combo->setEnabled(!water_calibration_locked_ && !water_calibration_files_.isEmpty());
     };
     update(home_calibration_);
     if (waveform_page_) update(waveform_page_->calibration);
@@ -3602,7 +3611,7 @@ void TcpWavePanel::setWaterCalibration(const QString &key, const QString &name, 
                                        bool locked, const QString &detail, const QString &inSituUnit)
 {
     water_calibration_locked_ = locked;
-    if (key.isEmpty() && name.isEmpty()) water_calibration_selected_path_.clear();
+
     if (water_calibration_key_ == key && water_calibration_name_ == name &&
         water_unit_ == unit && in_situ_unit_ == inSituUnit && water_calibration_detail_ == detail) {
         syncCalibrationControls();

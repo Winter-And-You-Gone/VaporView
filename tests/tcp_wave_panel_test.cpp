@@ -775,9 +775,9 @@ static void testLiveWaterCards()
     QWidget owner;
     panel.setFpgaMode(true);
     QWidget *page = panel.createWaveformPage(&owner);
-    auto *combo = page->findChild<QComboBox *>("waterCalibrationComboBox");
+    auto *combo = page->findChild<QComboBox *>("waterCalibrationComboBox1368");
     auto *settings = page->findChild<QPushButton *>("wavePageDetailedSettingsButton");
-    require(combo && combo->minimumWidth() == 280 && combo->maximumWidth() == 520, "wave calibration selector has double width");
+    require(combo && page->findChild<QComboBox *>("waterCalibrationComboBox816"), "wave toolbar exposes both calibration selectors");
     require(settings && settings->text() == QStringLiteral("详细设置"), "wave page provides detailed settings");
     panel.setEnglish(true);
     require(settings->text() == QStringLiteral("Detailed Settings"), "detailed settings follows UI language");
@@ -1012,22 +1012,23 @@ void testFpgaWaveDisplaySelection()
     checkPlots(12);
     clickRow(defaultView);
     checkPlots(240);
-    auto *calLabel = panel.findChild<QLabel *>("waterCalibrationLabel");
-    auto *calCombo = dynamic_cast<VaporView::SingleLevelPopupComboBox *>(panel.findChild<QComboBox *>("waterCalibrationComboBox"));
+    auto *calLabel = panel.findChild<QLabel *>("waterCalibrationLabel1368");
+    auto *calCombo = dynamic_cast<VaporView::SingleLevelPopupComboBox *>(panel.findChild<QComboBox *>("waterCalibrationComboBox1368"));
     require(calLabel && calCombo, "water concentration card provides a labeled calibration dropdown");
     for (auto *button : panel.findChildren<QPushButton *>())
         require(!button->property("waterCalibrationButton").toBool(), "calibration uses the dropdown only");
     panel.setEnglish(false);
-    panel.setWaterCalibrationFiles({"/tmp/a.vcal", "/tmp/b.vcal"}, "/tmp/a.vcal");
+    const QMap<QString, int> options{{"/tmp/a.vcal", 1368}, {"/tmp/b.vcal", 1368}, {"/tmp/c.vcal", 816}};
+    panel.setWaterCalibrationFiles(options, {"/tmp/a.vcal", "/tmp/c.vcal"});
     panel.setWaterCalibration("cal-a", "a.vcal", "ppmv", false, {});
-    require(calLabel->text() == QStringLiteral("定标文件") && calCombo->count() == 2 && calCombo->isEnabled() &&
+    require(calLabel->text() == QStringLiteral("1368 nm") && calCombo->count() == 3 && calCombo->isEnabled() &&
             calCombo->currentText() == "a.vcal" && calCombo->currentData() == "/tmp/a.vcal", "selected calibration is displayed");
     QString selectedPath;
     const auto connection = QObject::connect(&panel, &TcpWavePanel::waterCalibrationFileSelected,
-                                             [&selectedPath](const QString &path) { selectedPath = path; });
+                                             [&selectedPath](int wave, const QString &path) { if (wave == 1368) selectedPath = path; });
     calCombo->showPopup();
-    require(calCombo->popupMenu()->actions().size() == 2, "popup lists both files");
-    calCombo->popupMenu()->actions().at(1)->trigger();
+    require(calCombo->popupMenu()->actions().size() == 3 && calCombo->findData("/tmp/c.vcal") < 0, "popup filters by wavelength");
+    calCombo->popupMenu()->actions().at(2)->trigger();
     calCombo->hidePopup();
     QObject::disconnect(connection);
     require(selectedPath == "/tmp/b.vcal" && calCombo->currentText() == "b.vcal", "selection emits the full path");
@@ -1035,9 +1036,10 @@ void testFpgaWaveDisplaySelection()
     panel.setWaterCalibration("cal-b", "b.vcal", "ppmv", true, {});
     require(!calCombo->isEnabled(), "lock-only changes disable selection");
     panel.setWaterCalibration({}, {}, {}, false, {});
-    require(calCombo->isEnabled() && calCombo->currentText() == QStringLiteral("未选择"), "Chinese placeholder");
+    panel.setWaterCalibrationFiles(options);
+    require(calCombo->isEnabled() && calCombo->currentText() == QStringLiteral("未选用"), "Chinese placeholder");
     panel.setEnglish(true);
-    require(calLabel->text() == "Calibration File" && calCombo->currentText() == "Not selected", "English label and placeholder");
+    require(calCombo->accessibleName().contains("Calibration file") && calCombo->currentText() == "Not selected", "English label and placeholder");
     panel.setWaterCalibrationFiles({});
     require(!calCombo->isEnabled(), "empty file list disables selection");
     panel.setEnglish(false);

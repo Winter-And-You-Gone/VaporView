@@ -44,6 +44,7 @@ struct CalibrationView
     QString selectionKey() const { return selected.sha256 + companion.sha256; }
     QString selectionNames() const;
     QStringList files, drafts;
+    QMap<QString, int> measurementWavelengths;
     QMap<QString, QString> draftCreatedUtc;
     QMap<int, ConcentrationResult> live;
     QMap<int, qint64> liveAgeMs;
@@ -103,6 +104,7 @@ public:
     void removeFile(const QString& filename, bool archive);
     void importLegacy(const QString& libraryFilename, const QString& fit816, const QString& fit1368);
     void refreshFiles();
+    void selectWaveFile(int wavelength, const QString& path, std::function<void(const QString&)> completion);
     void inspectFile(const QString& filename);
     // Flushes all earlier work; deterministic tests inject a monotonic clock.
     void synchronize();
@@ -183,7 +185,9 @@ private:
     void restoreSelection();
     void submitDraft(const QString& request, std::function<void()> job);
     void listFiles();
-    QString selectFileImpl(const QString& filename);
+    void updateMeasurementFiles(const QStringList& paths);
+    QMap<QString, QPair<qint64, qint64>> measurementFileStamps_;
+    QString selectFileImpl(const QString& filename, int wavelength = 0);
     QString applyRecordingFiles(const QMap<int, RecordingCalibrationFile>& choices);
     QString saveSelection(const CalibrationFile& file, const CalibrationFile& other);
     bool prepareImpl(QJsonObject&,QString *error);

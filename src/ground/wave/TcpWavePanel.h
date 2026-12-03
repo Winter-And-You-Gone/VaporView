@@ -64,7 +64,7 @@ public:
     void setFpgaWaveform(quint16 source, const QVector<QVector<double>> &samples,
                          const QStringList &components, const QString &detail, quint32 totalPoints, bool preview = false, quint64 sampleStride = 1);
     void setFpgaSecondHarmonicPeak(quint16 source, quint32 cycleId, quint64 timestamp, double peak, bool preview, double rawPeak = qQNaN(), qint64 hostMs = 0);
-    void setWaterCalibrationFiles(const QStringList &files, const QString &selectedPath = {});
+    void setWaterCalibrationFiles(const QMap<QString, int>& wavelengths, const std::array<QString, 2>& selected = {});
     void setWaterCalibration(const QString &key, const QString &name, const QString &unit, bool locked, const QString &detail, const QString &inSituUnit = {});
     void clearWaterSamples(); // Concentration time series only.
     void clearWaterProfiles();
@@ -127,7 +127,7 @@ protected:
 
 signals:
     void fpgaSamplingSettingsRequested();
-    void waterCalibrationFileSelected(const QString &filePath);
+    void waterCalibrationFileSelected(int wavelength, const QString &filePath);
     void normalizedSecondHarmonicFrameReady(quint64 timestampUs, QVector<float> samples);
     void rawWaveFrameReady(quint64 timestampUs, QByteArray rawSignalPayload, QByteArray harmonicPayload, VaporView::TcpFloatEncoding floatEncoding);
     void connectionStateChanged(bool connected);
@@ -284,8 +284,8 @@ private:
         WaterProfilePlotWidget *layers;
     };
     struct CalibrationControls {
-        QLabel *label = nullptr;
-        VaporView::SingleLevelPopupComboBox *combo = nullptr;
+        std::array<QLabel*, 2> labels{};
+        std::array<VaporView::SingleLevelPopupComboBox*, 2> combos{};
         QPushButton *detailedSettings = nullptr;
     };
     struct WaveformPage;
@@ -297,8 +297,8 @@ private:
     QWidget *home_calibration_bar_ = nullptr;
     std::shared_ptr<WaterProfileAccumulator> water_profile_;
     std::array<QString, 2> last_water_id_, excluded_profile_id_;
-    QStringList water_calibration_files_;
-    QString water_calibration_selected_path_;
+    QMap<QString, int> water_calibration_files_;
+    std::array<QString, 2> water_calibration_selected_paths_;
     bool water_calibration_locked_ = false;
     QString water_calibration_key_, water_calibration_name_, water_unit_, in_situ_unit_, water_calibration_detail_;
     using StabilityWindow = QVector<std::pair<qint64, double>>;
