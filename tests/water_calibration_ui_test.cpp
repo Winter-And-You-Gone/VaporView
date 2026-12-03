@@ -1,6 +1,7 @@
 #include "test_settings_sandbox.h"
 #include "IndependentCalibrationFixture.h"
 #include "ground/calibration/WaterCalibrationPage.h"
+#include "ground/main/MainWindow.h"
 #include "ground/calibration/CalibrationReviewPlot.h"
 #include "ground/widgets/VisualTextLabel.h"
 #include "shared/theme/AppTheme.h"
@@ -38,6 +39,7 @@
 #include <QToolButton>
 #include <QMouseEvent>
 #include <array>
+#include <cmath>
 #include <QElapsedTimer>
 #include <QCryptographicHash>
 #include <QThread>
@@ -278,21 +280,18 @@ static void fitGridGeometry()
     }
 }
 
-static void checkFileHover(QWidget& page, QWidget *row, const QString& fullName, bool dark)
+static void hoverFileRow(QWidget& windowWidget, QWidget *row)
 {
-    const auto cursor = QCursor::pos();
-    const auto position = page.pos();
-    const auto restore = qScopeGuard([&] { page.move(position); QCursor::setPos(cursor); });
     QApplication::setEffectEnabled(Qt::UI_FadeTooltip, false);
     QApplication::setEffectEnabled(Qt::UI_AnimateTooltip, false);
-    page.setAttribute(Qt::WA_AlwaysShowToolTips);
+    windowWidget.setAttribute(Qt::WA_AlwaysShowToolTips);
     const auto local = row->rect().center();
     const auto global = row->mapToGlobal(local);
     QCursor::setPos(global);
     // The isolated Windows desktop can deny pointer warps. Move the test window under its pointer.
-    if (QCursor::pos() != global) page.move(page.pos() + QCursor::pos() - global);
+    if (QCursor::pos() != global) windowWidget.move(windowWidget.pos() + QCursor::pos() - global);
     QApplication::processEvents();
-    auto *window = page.windowHandle();
+    auto *window = windowWidget.windowHandle();
     const auto point = row->mapToGlobal(local);
     const auto windowPoint = window->mapFromGlobal(point);
     for (const QPoint offset : {QPoint(0, -row->height()), QPoint()}) {
@@ -302,6 +301,13 @@ static void checkFileHover(QWidget& page, QWidget *row, const QString& fullName,
     QEventLoop hover;
     QTimer::singleShot(row->style()->styleHint(QStyle::SH_ToolTip_WakeUpDelay, nullptr, row) + 350, &hover, &QEventLoop::quit);
     hover.exec();
+}
+
+static void checkFileHover(QWidget& page, QWidget *row, const QString& fullName, bool dark)
+{
+    const auto position = page.pos();
+    const auto restore = qScopeGuard([&, cursor = QCursor::pos()] { page.move(position); QCursor::setPos(cursor); });
+    hoverFileRow(page, row);
     if (fullName.isEmpty()) {
         check(!QToolTip::isVisible(), "hovering a short filename produces no bubble");
         return;
@@ -320,6 +326,72 @@ static void checkFileHover(QWidget& page, QWidget *row, const QString& fullName,
           tip->palette().color(QPalette::ToolTipText) == QColor(dark ? "#FFFFFF" : "#000000") &&
           tip->font().pixelSize() == 16, "hovered tooltip matches main-window background, border, text and font");
     QToolTip::hideText();
+}
+
+static QFrame *visibleAppTooltip()
+{
+    for (auto *widget : QApplication::topLevelWidgets()) {
+        if (widget->objectName() == "appTooltipPopup" && widget->isVisible())
+            return qobject_cast<QFrame *>(widget);
+    }
+    return nullptr;
+}
+
+static void mainWindowFileHover()
+{
+    Rig rig;
+    const QString shortName = QStringLiteral("短");
+    const QString longName = QStringLiteral("跨批次连续水汽观测归档").repeated(4);
+    for (const auto& name : {shortName, longName})
+        rig.service->generateManualFile(name, 816, "CL = (2R + 1) ppmv·m");
+    rig.service->synchronize();
+
+    QSettings("VaporView", "MainWindow").setValue("dark_theme_enabled", false);
+    const auto restoreCursor = qScopeGuard([cursor = QCursor::pos()] { QCursor::setPos(cursor); });
+    MainWindow window(nullptr, rig.service);
+    window.resize(1280, 900);
+    window.show();
+    auto *page = control<QWidget>(window, "waterCalibrationPage");
+    control<QStackedWidget>(window, "mainPageStack")->setCurrentWidget(page);
+    control<QPushButton>(*page, "calibrationPageSelectorButton4")->click();
+    auto *list = control<QListWidget>(*page, "calibrationFileList");
+    for (bool dark : {false, true}) {
+        if (dark) check(QMetaObject::invokeMethod(&window, "onToggleTheme"), "main window can switch themes");
+        for (const auto& name : {longName, shortName}) {
+            const auto filename = QStringLiteral("816nm_%1.vcal").arg(name);
+            const auto matches = list->model()->match(list->model()->index(0, 0), Qt::AccessibleTextRole, filename, 1, Qt::MatchExactly);
+            check(matches.size() == 1, "main window lists the isolated calibration fixture");
+            list->setCurrentRow(matches.first().row());
+            rig.service->synchronize();
+            QApplication::processEvents();
+            auto *row = list->itemWidget(list->currentItem());
+            const bool truncated = name == longName;
+            check(row->isVisible() && control<QLabel>(*row, "calibrationFileName")->text().endsWith(QChar(0x2026)) == truncated,
+                  "main-window hover target has the expected actual elision");
+            hoverFileRow(window, row);
+            auto *popup = visibleAppTooltip();
+            check(!QToolTip::isVisible(), "main-window file rows never open a native tooltip");
+            if (!truncated) {
+                check(!popup, "short filename dismisses the previous custom bubble and opens none");
+                continue;
+            }
+            check(popup && popup->windowType() == Qt::ToolTip, "long filename opens the main window's custom tooltip frame");
+            auto *text = control<QLabel>(*popup, "appTooltipText");
+            check(text->isVisible() && text->text() == filename, "custom tooltip shows the complete filename");
+            const auto image = popup->grab().toImage();
+            const QColor background = image.pixelColor(image.width()/2, qRound(4 * image.devicePixelRatio()));
+            const QColor foreground = text->palette().color(QPalette::WindowText);
+            check(background == QColor(dark ? "#2D2D2D" : "#FDFDFC") && foreground == QColor(dark ? "#FFFFFF" : "#000000"),
+                  "actual bubble fill and text match the main-window theme");
+            const auto luminance = [](QColor c) {
+                const auto linear = [](double v) { return v <= 0.04045 ? v / 12.92 : std::pow((v + 0.055) / 1.055, 2.4); };
+                return 0.2126 * linear(c.redF()) + 0.7152 * linear(c.greenF()) + 0.0722 * linear(c.blueF());
+            };
+            const auto fg = luminance(foreground), bg = luminance(background);
+            const double contrast = (std::max(fg, bg) + 0.05) / (std::min(fg, bg) + 0.05);
+            check(contrast >= (dark ? 13.7 : 20.6), "custom tooltip preserves the expected light and dark text contrast");
+        }
+    }
 }
 
 static void fileWorkspace()
@@ -403,9 +475,14 @@ static void fileWorkspace()
         const auto footer = rect(control<QWidget>(page,"calibrationFileFooter"));
         check(scroll->verticalScrollBar()->maximum() == 0 && scroll->horizontalScrollBar()->maximum() == 0 &&
               visible->rect().contains(footer), "workspace and footer fit without external scrolling");
-        for (auto *button : scroll->findChildren<QPushButton *>())
-            if (button->isVisible()) check(visible->rect().contains(rect(button)) && button->width() >= button->minimumSizeHint().width(),
+        for (const char *id : {"calibrationSelectFile", "calibrationInspectFile", "calibrationRevise", "calibrationCopyFile",
+                               "calibrationDeleteFile", "calibrationGenerate", "calibrationRefreshFiles", "calibrationBrowseFile",
+                               "calibrationManualImport", "calibrationReplay"}) {
+            auto *button = control<QPushButton>(*scroll, id);
+            check(button->isVisible(), qPrintable(button->objectName() + " is visible in file detail mode"));
+            check(visible->rect().contains(rect(button)) && button->width() >= button->minimumSizeHint().width(),
                   qPrintable(button->objectName() + " toolbar actions fit within the workspace"));
+        }
         check(!select.intersects(fileTitle), "action group never overlaps the filename");
         if (narrow && scene.scale == 130)
             check(select.top() > fileTitle.bottom(), "narrow large-font actions wrap below the filename");
@@ -1229,5 +1306,6 @@ int main(int argc,char **argv)
     }
     page.setTheme(false,100);page.close();r.service->synchronize();
     largeReview();
+    mainWindowFileHover();
     std::cout<<"Independent calibration UI software tests passed.\n";
 }
