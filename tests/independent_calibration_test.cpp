@@ -162,7 +162,7 @@ int main(int argc,char **argv)
         check(r.service->view().project.stages[0].wallMs==13000,"wall elapsed includes paused interruption without effective credit");
         r.service->pauseStage(true);r.service->synchronize();
         check(r.service->view().project.stages[0].status=="incomplete","stop after automatic pause preserves incomplete status");
-        r.service->editStage(0,999,1,{});r.service->synchronize();check(r.service->view().project.stages[0].concentration==100,"started stage immutable");
+        r.service->editStage(r.service->view().project.stages.first().id,999,1,{});r.service->synchronize();check(r.service->view().project.stages[0].concentration==100,"started stage immutable");
         r.bus.setDevice(false,{});r.service->synchronize();check(!r.service->view().connected,"disconnect event reaches acquisition");
         check(!QFileInfo::exists(QDir(r.root.path()).filePath("data")),"no ordinary Session directory");
         const auto draft=r.service->view().drafts;

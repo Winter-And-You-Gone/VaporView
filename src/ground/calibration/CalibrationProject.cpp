@@ -196,6 +196,28 @@ CalibrationProject CalibrationProject::fromManualFormula(const QString& name, in
         *coefficients = {match.captured(2), match.hasCaptured(4) ? match.captured(3) + match.captured(4) : QStringLiteral("0")};
     return project;
 }
+int CalibrationProject::stageIndex(const QString& stageId) const
+{
+    for (int i = 0; i < stages.size(); ++i)
+        if (stages[i].id == stageId) return i;
+    return -1;
+}
+
+bool CalibrationProject::hasCurrentFitGroup(const QMap<int, StageFit>& group) const
+{
+    const auto waves = wavelengths();
+    if (id.isEmpty() || group.isEmpty() || group.size() != waves.size()) return false;
+    const auto& ids = group.first().stageIds;
+    if (ids.isEmpty()) return false;
+    for (const int wave : waves) {
+        const auto active = fits.constFind(wave);
+        const auto chosen = group.constFind(wave);
+        if (active == fits.cend() || active->revision != revision || chosen == group.cend() ||
+            chosen->revision != revision || chosen->stageIds != ids) return false;
+    }
+    return true;
+}
+
 QList<int> CalibrationProject::wavelengths() const
 {
     return wavelengthNm ? QList<int>{wavelengthNm} : QList<int>{816, 1368};

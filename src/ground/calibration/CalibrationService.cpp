@@ -421,22 +421,28 @@ void CalibrationService::addStage(double c,quint64 ms,const QString& note)
         if(state_.project.id.isEmpty() || !std::isfinite(c) || c<0 || !ms){message(QStringLiteral("请先创建任务并填写非负浓度及采集时长"),true);return;}
         auto s=ConcentrationStage::create(c,ms);s.note=note;state_.project.stages.append(s);state_.project.invalidateFits();dirty_=true;persist();});
 }
-void CalibrationService::editStage(int i,double c,quint64 ms,const QString& note)
+void CalibrationService::editStage(const QString& stageId,double c,quint64 ms,const QString& note)
 {
-    submit([this,i,c,ms,note]{if(!editable() || i<0 || i>=state_.project.stages.size())return;
+    submit([this,stageId,c,ms,note]{
+        const int i = state_.project.stageIndex(stageId);
+        if (!editable() || i < 0) return;
         auto& s=state_.project.stages[i];if(s.status!="pending"){message(QStringLiteral("已开始的阶段不能修改浓度/时长，请新建阶段或废弃后重采"),true);return;}
         if(!std::isfinite(c) || c<0 || !ms){message(QStringLiteral("浓度或时长无效"),true);return;}
         s.concentration=c;s.configuredMs=ms;s.note=note;state_.project.invalidateFits();dirty_=true;persist();});
 }
-void CalibrationService::moveStage(int i,int delta)
+void CalibrationService::moveStage(const QString& stageId,int delta)
 {
-    submit([this,i,delta]{if(!editable())return;int j=i+delta;
+    submit([this,stageId,delta]{if(!editable())return;
+        const int i = state_.project.stageIndex(stageId);
+        const int j = i + delta;
         if(i<0 || j<0 || i>=state_.project.stages.size() || j>=state_.project.stages.size())return;
         state_.project.stages.swapItemsAt(i,j);state_.activeStage=-1;state_.project.invalidateFits();dirty_=true;persist();});
 }
-void CalibrationService::removeStage(int i)
+void CalibrationService::removeStage(const QString& stageId)
 {
-    submit([this,i]{if(!editable() || i<0 || i>=state_.project.stages.size())return;
+    submit([this,stageId]{
+        const int i = state_.project.stageIndex(stageId);
+        if (!editable() || i < 0) return;
         if(state_.project.stages[i].status=="pending")state_.project.stages.removeAt(i);
         else {state_.project.stages[i].status="abandoned";message(QStringLiteral("阶段已废弃，原始记录保留；请添加新阶段重采"));}
         state_.activeStage=-1;state_.project.invalidateFits();dirty_=true;persist();});
@@ -453,9 +459,10 @@ QString CalibrationService::preflight() const
         return QStringLiteral("%1 nm 未产生近期完整有效周期，请启动对应的 DLIA 通道并检查 FPGA 数据链路").arg(w);
     return state_.project.validate();
 }
-void CalibrationService::startStage(int i)
+void CalibrationService::startStage(int index, const QString& confirmedStageId)
 {
-    submit([this,i]{
+    submit([this,index,confirmedStageId]{
+        const int i = confirmedStageId.isEmpty() ? index : state_.project.stageIndex(confirmedStageId);
         auto error=preflight();if(!error.isEmpty()){message(error,true);return;}
         if(i<0 || i>=state_.project.stages.size())return;
         auto& s=state_.project.stages[i];if(s.status=="complete" || s.status=="abandoned"){message(QStringLiteral("阶段已完成/废弃；如需重采请新建阶段"),true);return;}
@@ -787,27 +794,16 @@ bool CalibrationService::generateFile(const QString& name, std::optional<FitSele
         });
         if (!editable() || (dirty_ && !persist())) return;
         auto project = state_.project;
-        if (selection) {
-            const auto waves = project.wavelengths();
-            if (selection->taskId != project.id || selection->revision != project.revision ||
-                selection->fits.size() != waves.size()) {
-                message(QStringLiteral("拟合任务或修订已变化，请重新预览"), true);
-                return;
-            }
-            const auto ids = selection->fits.first().stageIds;
-            for (const int wave : waves) {
-                const auto chosen = selection->fits.constFind(wave);
-                const auto active = project.fits.constFind(wave);
-                if (chosen == selection->fits.cend() || active == project.fits.cend() ||
-                    chosen->revision != project.revision || active->revision != project.revision ||
-                    chosen->stageIds != ids || ids.isEmpty()) {
-                    message(QStringLiteral("所选浓度阶段的拟合已失效，请重新拟合"), true);
-                    return;
-                }
-            }
-            // generate() validates every channel by refitting the saved stage IDs against the current records.
-            project.fits = selection->fits;
+        if (selection && (selection->taskId != project.id || selection->revision != project.revision)) {
+            message(QStringLiteral("拟合任务或修订已变化，请重新预览"), true);
+            return;
         }
+        const auto& chosen = selection ? selection->fits : project.fits;
+        if (!project.hasCurrentFitGroup(chosen)) {
+            message(QStringLiteral("所选浓度阶段的拟合已失效或两路组合不一致，请重新拟合"), true);
+            return;
+        }
+        if (selection) project.fits = chosen;
         QString error;
         CalibrationFile file;
         if (!outsideStateLock([&] { return store_.generate(project, name, file, &error); })) {
