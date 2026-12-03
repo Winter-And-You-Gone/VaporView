@@ -754,17 +754,19 @@ bool CalibrationService::inspectFile(const QString& filename, const QString& req
             message(file.valid ? QStringLiteral("文件完整性及波长参数已校验：%1").arg(filename) : error, !file.valid);
     });
 }
-void CalibrationService::generateManualFile(const QString& name, int wavelength, const QString& formula)
+bool CalibrationService::generateManualFile(const QString& name, int wavelength, const QString& formula, const QString& request)
 {
-    submit([this, name, wavelength, formula] {
+    return submit([this, name, wavelength, formula, request] {
         QString error;
         const auto project = CalibrationProject::fromManualFormula(name, wavelength, formula, &error);
         CalibrationFile file;
         if (!error.isEmpty() || !outsideStateLock([&] { return store_.generate(project, name, file, &error); })) {
+            emit manualFileFinished(request, {});
             message(error, true);
             return;
         }
         state_.files = outsideStateLock([this] { return store_.files(); });
+        emit manualFileFinished(request, file.filename);
         message(QStringLiteral("手动定标文件已生成：%1").arg(file.filename));
     });
 }
