@@ -1,4 +1,5 @@
 #include "MapLanguage.h"
+#include "shared/theme/PlotSeriesRenderer.h"
 #include "shared/WaterCalibrationUnits.h"
 #include "map3d/Map3DWindow.h"
 #include "shared/diagnostics/UiStallTracer.h"
@@ -367,7 +368,8 @@ protected:
         p.setPen(QPen(bg, 1.0));
         p.setBrush(color);
         const qreal radius = unbinned_ ? 2.4 : 3.2;
-        for (const auto& point : profile) p.drawEllipse(point, radius, radius);
+        VaporView::PlotSeriesRenderer::drawScatter(p, profile.size(), plot, radius,
+            [&](int i) { return profile.at(i); });
     }
 
 private:

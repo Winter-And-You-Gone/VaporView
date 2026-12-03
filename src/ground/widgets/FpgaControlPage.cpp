@@ -1,4 +1,5 @@
 #include "FpgaControlPage.h"
+#include "shared/theme/PlotSeriesRenderer.h"
 #include "FpgaParameterStorage.h"
 #include "shared/WaterCalibrationUnits.h"
 #include <QMessageBox>
@@ -38,6 +39,7 @@
 #include <QScrollArea>
 #include <QScrollBar>
 #include <QTabBar>
+#include <QScopedValueRollback>
 #include <QSettings>
 #include <QSignalBlocker>
 #include <QStandardItemModel>
@@ -173,6 +175,7 @@ class SamplePlot final : public QWidget {
 public:
     QVector<double> samples;
     QVector<double> triggeredSamples;
+    QVector<int> sampleIndices;
     int displayOffset = 0;
     quint64 sampleStride = 1;
     QString emptyText = QStringLiteral("暂无数据");
@@ -216,8 +219,8 @@ protected:
             for (const auto &label : yLabels)
                 leftMargin = std::max(leftMargin, qreal(metrics.horizontalAdvance(label) + 6));
 
-            // Show indices in the capture, including points skipped by either decimator.
-            const quint64 lastIndex = quint64(trace.size() - 1) * sampleStride;
+            // A preview retains the stride of the original capture.
+            const quint64 lastIndex = quint64(sampleIndices.isEmpty() ? trace.size() - 1 : sampleIndices.last()) * sampleStride;
             const QString endLabel = QString::number(lastIndex);
             rightMargin = std::max(rightMargin, metrics.horizontalAdvance(endLabel) / 2.0 + 2.0);
             const int labelSpacing = metrics.horizontalAdvance(endLabel + QStringLiteral(".75")) + 6;
@@ -244,22 +247,16 @@ protected:
             return;
         }
 
-        QPainterPath path;
-        for (int i = 0; i < trace.size(); ++i) {
-            const int index = (i + displayOffset) % trace.size();
-            const qreal x = area.left() + area.width() * i / std::max<qsizetype>(1, trace.size() - 1);
-            const qreal y = area.bottom() - area.height() * (trace.at(index) - low) / (high - low);
-            if (i == 0)
-                path.moveTo(x, y);
-            else
-                path.lineTo(x, y);
-        }
+        const int lastIndex = sampleIndices.isEmpty() ? int(trace.size() - 1) : sampleIndices.last();
+        const double dx = area.width() / std::max(1, lastIndex);
+        const double dy = area.height() / (high - low);
         painter.setPen(QPen(VaporView::appThemeColor(VaporView::AppThemeColor::PlotSeriesWaveBlue,
             VaporView::isDarkThemePalette(palette())), 1.5));
-        if (trace.size() == 1)
-            painter.drawPoint(path.currentPosition());
-        else
-            painter.drawPath(path);
+        VaporView::PlotSeriesRenderer::drawLine(painter, trace.size(), area, [&](int i) {
+            const int shifted = i + displayOffset;
+            const int index = shifted < trace.size() ? shifted : shifted - int(trace.size());
+            return QPointF(area.left() + dx * (sampleIndices.isEmpty() ? i : sampleIndices.at(i)), area.bottom() - dy * (trace.at(index) - low));
+        });
 
         painter.setPen(theme.text);
         const int yIntervals = int(yLabels.size()) - 1;
@@ -328,28 +325,44 @@ int triggerDliaSweep(SamplePlot &h1, SamplePlot &h2, const VaporView::FpgaWave::
         h2.triggerPoints == stream.totalPoints && h2.triggerFormat == stream.format;
     int offset = 0;
     if (tracking) {
-        QVector<double> scores(n, 0.0);
-        int components = 0;
         const int step = std::max(1, (n + 95) / 96);
+        int components = 0;
         for (const SamplePlot *plot : {&h1, &h2}) {
-            const auto &reference = plot->triggeredSamples;
-            const auto &current = plot->samples;
-            for (int shift = 0; shift < n; ++shift) {
+            const auto &ref = plot->triggeredSamples;
+            if (std::any_of(ref.cbegin(), ref.cend(), [&](double value) { return value != ref.front(); })) ++components;
+        }
+        const auto score = [&](int shift) {
+            double result = 0;
+            for (const SamplePlot *plot : {&h1, &h2}) {
+                const auto &ref = plot->triggeredSamples;
+                const auto &current = plot->samples;
                 double xSum=0, ySum=0, xx=0, yy=0, xy=0;
                 int count=0;
                 for (int i=0; i<n; i+=step) {
-                    const double x=reference[(i+plot->displayOffset)%n], y=current[(i+shift)%n];
+                    const double x=ref[(i+plot->displayOffset)%n], y=current[(i+shift)%n];
                     xSum+=x; ySum+=y; xx+=x*x; yy+=y*y; xy+=x*y; ++count;
                 }
                 const double energy = std::max(0.0, xx-xSum*xSum/count) * std::max(0.0, yy-ySum*ySum/count);
-                if (energy>0) scores[shift] += (xy-xSum*ySum/count)/std::sqrt(energy);
+                if (energy>0) result += (xy-xSum*ySum/count)/std::sqrt(energy);
             }
-            if (*std::min_element(reference.cbegin(),reference.cend()) != *std::max_element(reference.cbegin(),reference.cend())) ++components;
-        }
-        // In a tie, retain the phase of the last sweep.
+            return result;
+        };
+        // Keep the previous phase on ties. Search the full circle at a bounded
+        // resolution, then refine the winning interval down to a single sample.
         offset = h2.displayOffset;
-        for (int i=0; i<n; ++i) if (scores[i] > scores[offset]+1e-6) offset=i;
-        if (components && scores[offset] >= 0.9*components) {
+        double best = score(offset);
+        const auto consider = [&](int shift) {
+            const double candidate = score(shift);
+            if (candidate > best + 1e-6) { best = candidate; offset = shift; }
+        };
+        int shiftStep = std::max(1, (n + 1023) / 1024);
+        for (int i=0; i<n; i+=shiftStep) consider(i);
+        while (shiftStep > 1) {
+            const int center = offset, span = shiftStep;
+            shiftStep = std::max(1, shiftStep / 8);
+            for (int d=-span; d<=span; d+=shiftStep) consider((center+d+n)%n);
+        }
+        if (components && best >= 0.9*components) {
             // Keep the tracked lobe when two peaks are nearly equal, but anchor each
             // accepted sweep to a prominent H2 peak so small phase errors cannot accumulate.
             const auto &values = h2.samples;
@@ -1172,18 +1185,19 @@ FpgaControlPage::FpgaControlPage(QWidget *parent, QVBoxLayout *motionLayout, QVB
     freshnessTimer->setInterval(1000);
     connect(freshnessTimer, &QTimer::timeout, this, [this] {
         if (!connected_) return;
-        bool changed = false;
         const auto now = measurementClock_.elapsed();
+        const QScopedValueRollback rendering(rerendering_, true);
         for (auto it = readingTimes_.cbegin(); it != readingTimes_.cend(); ++it)
-            if (now-it.value() >= 4000 && !historicalReadings_.contains(it.key())) { historicalReadings_.insert(it.key()); changed = true; }
+            if (now-it.value() >= 4000 && !historicalReadings_.contains(it.key())) {
+                historicalReadings_.insert(it.key());
+                updateSensor(latestReadings_.value(it.key()));
+            }
         QVector<quint16> staleWaves;
         for (auto it = waveTimes_.cbegin(); it != waveTimes_.cend(); ++it)
             if (now-it.value() >= 4000) staleWaves.append(it.key());
         for (const quint16 source : staleWaves) {
             clearWaveformDisplay(source, "无实时波形 · 数据停止更新", "No live waveform · data stopped");
-            changed = true;
         }
-        if (changed) refreshMeasurements();
     });
     freshnessTimer->start();
 }
@@ -1465,7 +1479,10 @@ void FpgaControlPage::setTransportConnected(bool connected){
         for(const quint16 source : sources) {
             clearWaveformDisplay(source, "无实时波形 · FPGA 连接已断开", "No live waveform · FPGA disconnected");
         }
-        for(auto *l:hardwareLabels_)l->setText(text("历史值 · ","Historical · ")+l->text());
+        for (auto *l : hardwareLabels_) {
+            l->setText(text("历史值 · ","Historical · ") + l->text());
+            l->setProperty("historicalReadback", true);
+        }
     }
     refreshMeasurements();setConnectionState(ready_,busy_,connectionDetail_);
 }
@@ -1520,6 +1537,7 @@ void FpgaControlPage::setHardwareValues(const QMap<quint32,quint32> &v){
     using namespace VaporView::FpgaParameterStorage;
     const bool deviceConfig=v.value(ApiAddress)==Api && v.contains(Command) &&
         (hardwareValues_.value(ApiAddress)!=Api || hardwareValues_.value(Command)!=v.value(Command));
+    const auto previousValues = hardwareValues_;
     hardwareValues_=v;
     if(deviceConfig) {
         auto next=configuration();
@@ -1611,6 +1629,10 @@ void FpgaControlPage::setHardwareValues(const QMap<quint32,quint32> &v){
     for(auto it=v.cbegin();it!=v.cend();++it)if(auto *l=hardwareLabels_.value(it.key())) {
         const auto module=l->property("fpgaModule").toString();
         const quint32 base=it.key()&~0xffu,offset=it.key()&0xff;
+        const bool cutoff = (base == 0x5000 || base == 0x5100) && offset == 0x5c;
+        if (!rerendering_ && !cutoff && previousValues.contains(it.key()) && previousValues.value(it.key()) == it.value()
+            && !l->property("historicalReadback").toBool()) continue;
+        l->setProperty("historicalReadback", false);
         if((base==0x5000 || base==0x5100) && offset==0x5c && (v.value(base+0x24)&0x80000000u)) {
             l->setText(text("实际：自定义 %1 阶 SOS，%2 Hz；内置档位仅在高级控制显式恢复时应用。",
                 "Active: order %1 SOS, %2 Hz; restore the selected builtin explicitly in Advanced controls.")
@@ -1671,6 +1693,7 @@ void FpgaControlPage::clearWaveformDisplay(quint16 source, const QString &zh, co
     for (auto *plot : plots) {
         plot->samples.clear();
         plot->triggeredSamples.clear();
+        plot->sampleIndices.clear();
         plot->displayOffset = 0;
         plot->setProperty("sampleCount", 0);
         plot->setProperty("sampleMinimum", QVariant());
@@ -1723,7 +1746,7 @@ void FpgaControlPage::updateWaveform(const VaporView::FpgaWave::CompletedStream 
             samples.append(normalizedH2);
             components.append(QStringLiteral("H2/mean(H1)"));
         }
-        emit waveformDisplayUpdated(s.source, samples, components, l->text(), s.totalPoints, s.preview, plot->sampleStride);
+        emit waveformDisplayUpdated(s.source, samples, components, l->text(), s.totalPoints, s.preview, plot->sampleStride, plot->sampleIndices);
         if (!adc && !rerendering_)
             emit secondHarmonicPeakReady(s.source, s.cycleId, s.timestamp,
                 filterTrend ? VaporView::FpgaWave::normalizedSecondHarmonic(filteredReference.value(), filteredMax) : maxNormalizedH2,
@@ -1750,31 +1773,83 @@ void FpgaControlPage::updateWaveform(const VaporView::FpgaWave::CompletedStream 
         if (replay) waveTimes_.remove(s.source);
         else waveTimes_[s.source] = measurementClock_.elapsed();
     }
-    for(auto *p:activePlots)p->samples.clear();const int stride=qMax(1,int(displayPoints)/1000);const int components=adc?1:int(s.bytesPerPoint/4);
-    VaporView::FpgaWave::HarmonicReferenceMean referenceH1;
-    for(int point=0;point<int(displayPoints);++point){const int offset=point*components*4;if(offset+components*4>s.pointBytes.size())break;
-        const double value=adc?double(rawSample(s,point)):double(qFromLittleEndian<qint32>(reinterpret_cast<const uchar*>(s.pointBytes.constData()+offset+component*4)));
-        if (!adc) {
-            const auto read = [&](int index) { return double(qFromLittleEndian<qint32>(reinterpret_cast<const uchar*>(s.pointBytes.constData()+offset+index*4))); };
-            const double h1 = s.format == 1 ? std::hypot(read(0), read(1)) : read(component);
-            const double h2 = s.format == 1 ? std::hypot(read(2), read(3)) : read(component+1);
-            maxH2 = std::isfinite(maxH2) ? qMax(maxH2, h2) : h2;
-            referenceH1.add(h1);
-            if (h1 < 0) filterTrend = false; // Preserve the original invalid-reference handling.
-            if (filterTrend) {
-                const std::pair<double, double> sample{h1, h2};
-                if (point == 0) left = center = sample;
-                else filterPoint(sample);
-            }
-            if (point % stride == 0) normalizedH2.append(h2);
-        }
-        if(point%stride==0) {
-            plot->samples.append(volts?value*c.frontend[channel].voltsPerCode*c.frontend[channel].polarity:double(value));
-            if(second)second->samples.append(double(qFromLittleEndian<qint32>(reinterpret_cast<const uchar*>(s.pointBytes.constData()+offset+(component+1)*4))));
-            if(!adc&&s.format==1)for(int iq=0;iq<2;++iq)
-                activePlots[iq+2]->samples.append(double(qFromLittleEndian<qint32>(reinterpret_cast<const uchar*>(s.pointBytes.constData()+offset+(iq+2)*4))));
-        }
+    // Keep the original x coordinate of every retained extremum. IQ magnitudes
+    // contribute their own extrema since they need not coincide with I or Q peaks.
+    const int count = int(displayPoints);
+    const int fields = adc ? 1 : s.format == 1 ? 4 : 2;
+    const int tracks = fields == 4 ? 6 : fields;
+    const int columns = std::max(1, qCeil(window()->width() * devicePixelRatioF()));
+    const int block = waveformTrigger_->isChecked() ? 1 : std::max(1, count / columns);
+    const bool compact = block > 2 * tracks + 2;
+    const int capacity = compact ? (count / block + 1) * (2 * tracks + 2) : count;
+    for (auto *p : activePlots) {
+        p->samples.clear();
+        p->sampleIndices.clear();
     }
+    for (int i = 0; i < fields; ++i) activePlots[i]->samples.reserve(capacity);
+    if (!adc) normalizedH2.reserve(capacity);
+    QVector<int> indices;
+    if (compact) indices.reserve(capacity);
+    const double adcScale = volts ? c.frontend[channel].voltsPerCode * c.frontend[channel].polarity : 1.0;
+    const auto framePoint = [&](int index) {
+        std::array<double, 6> values{};
+        if (adc) {
+            values[0] = rawSample(s, index) * adcScale;
+        } else {
+            const char *data = s.pointBytes.constData() + qsizetype(index) * expectedBytes + component * 4;
+            for (int j = 0; j < fields; ++j) values[j] = qFromLittleEndian<qint32>(data + j * 4);
+            if (fields == 4) {
+                values[4] = std::hypot(values[0], values[1]);
+                values[5] = std::hypot(values[2], values[3]);
+            }
+        }
+        return values;
+    };
+    const auto append = [&](const std::array<double, 6> &values) {
+        for (int j = 0; j < fields; ++j) activePlots.at(j)->samples.append(values[j]);
+        if (!adc) normalizedH2.append(values[tracks - 1]);
+    };
+    VaporView::FpgaWave::HarmonicReferenceMean referenceH1;
+    for (int start = 0; start < count;) {
+        const int end = compact ? std::min(count, start + block) : count;
+        std::array<int, 6> lowIndex{}, highIndex{};
+        lowIndex.fill(start);
+        highIndex.fill(start);
+        std::array<double, 6> low{}, high{};
+        for (int i = start; i < end; ++i) {
+            const auto values = framePoint(i);
+            if (!adc) {
+                const double h1 = values[tracks - 2], h2 = values[tracks - 1];
+                maxH2 = std::isfinite(maxH2) ? std::max(maxH2, h2) : h2;
+                referenceH1.add(h1);
+                if (h1 < 0) filterTrend = false;
+                if (filterTrend) {
+                    const std::pair<double, double> sample{h1, h2};
+                    if (i == 0) left = center = sample;
+                    else filterPoint(sample);
+                }
+            }
+            if (!compact) { append(values); continue; }
+            if (i == start) low = high = values;
+            for (int j = 0; j < tracks; ++j) {
+                if (values[j] < low[j]) { low[j] = values[j]; lowIndex[j] = i; }
+                if (values[j] > high[j]) { high[j] = values[j]; highIndex[j] = i; }
+            }
+        }
+        if (compact) {
+            std::array<int, 14> keep{start, end - 1};
+            auto next = std::copy_n(lowIndex.begin(), tracks, keep.begin() + 2);
+            next = std::copy_n(highIndex.begin(), tracks, next);
+            std::sort(keep.begin(), next);
+            next = std::unique(keep.begin(), next);
+            for (auto it = keep.begin(); it != next; ++it) {
+                indices.append(*it);
+                append(framePoint(*it));
+            }
+        }
+        start = end;
+    }
+    for (auto *p : activePlots) p->sampleIndices = indices;
     int rawEdge = -1;
     if (adc) {
         plot->triggeredSamples.clear();
@@ -1782,13 +1857,7 @@ void FpgaControlPage::updateWaveform(const VaporView::FpgaWave::CompletedStream 
             const quint32 modulation = hardwareValues_.value(0x201c+channel*0x100, c.wms[channel].sineMilliHz);
             rawEdge = rawScanEdge(s, modulation);
         }
-        if (rawEdge > 0) {
-            // Rotate before display decimation so sub-stride shifts have the same origin.
-            for (int i=0; i<int(displayPoints); i+=stride) {
-                const double value = double(rawSample(s, (rawEdge+i)%displayPoints));
-                plot->triggeredSamples.append(volts ? value*c.frontend[channel].voltsPerCode*c.frontend[channel].polarity : value);
-            }
-        }
+        plot->displayOffset = std::max(0, rawEdge);
     }
     bool heldSweep = false;
     if (!adc) {
@@ -1831,7 +1900,7 @@ void FpgaControlPage::updateWaveform(const VaporView::FpgaWave::CompletedStream 
     if (replay) l->setText(text("历史回放 · ", "Historical replay · ") + l->text());
     l->setToolTip(l->text());
     for (auto *p : activePlots)
-        p->sampleStride = quint64(stride) * (s.preview ? s.previewStride : 1);
+        p->sampleStride = s.preview ? s.previewStride : 1;
     for(auto *p:activePlots){p->setProperty("sampleCount",p->samples.size());p->setProperty("previewStride",s.preview?s.previewStride:1);if(!p->samples.isEmpty()){const auto mm=std::minmax_element(p->samples.cbegin(),p->samples.cend());p->setProperty("sampleMinimum",*mm.first);p->setProperty("sampleMaximum",*mm.second);}p->update();}
     publishDisplay();
 }
@@ -2157,8 +2226,14 @@ void FpgaControlPage::setUiTestState(bool enabled, bool dataStalled, bool partia
         connect(controller,&VaporView::Ground::Devices::FpgaDeviceController::connectionChanged,receiver,[this,publish](bool ready,bool busy,const QString& detail) {
             setConnectionState(ready,busy,text("界面测试 · VLP1 协议模拟器 · ","UI test · VLP1 protocol simulator · ")+detail);publish();
         });
-        connect(controller,&VaporView::Ground::Devices::FpgaDeviceController::hardwareValuesChanged,receiver,[this,publish](const auto& values) {setHardwareValues(values);publish();});
-        connect(controller,&VaporView::Ground::Devices::FpgaDeviceController::temperaturePortsChanged,receiver,[this,publish](const QJsonObject& ports) {setProperty("tec103Ports",ports);publish();});
+        connect(controller,&VaporView::Ground::Devices::FpgaDeviceController::hardwareValuesChanged,receiver,[this,publish](const auto& values) {
+            if (hardwareValues_ == values) return;
+            setHardwareValues(values);publish();
+        });
+        connect(controller,&VaporView::Ground::Devices::FpgaDeviceController::temperaturePortsChanged,receiver,[this,publish](const QJsonObject& ports) {
+            if (property("tec103Ports").toJsonObject() == ports) return;
+            setProperty("tec103Ports",ports);publish();
+        });
         connect(controller,&VaporView::Ground::Devices::FpgaDeviceController::temperatureConnectionChanged,receiver,[this,publish](bool connected,const QString& detail,bool identifying) {
             setTemperatureConnectionState(connected,detail,identifying);publish();
         });

@@ -1,4 +1,5 @@
 #include "ground/widgets/TemperatureTrendPlotWidget.h"
+#include "shared/theme/PlotSeriesRenderer.h"
 #include "shared/diagnostics/UiStallTracer.h"
 
 #include "shared/theme/AppTheme.h"
@@ -473,8 +474,6 @@ void TemperatureTrendPlotWidget::paintEvent(QPaintEvent *event)
     drawGridAndAxes(minValue, maxValue, finiteSamples.size());
     drawTargetTemperatureGuide(minValue, maxValue);
 
-    QPolygonF polyline;
-    polyline.reserve(finiteSamples.size());
     const int count = finiteSamples.size();
     const auto [xMin, xMax] = xAxisRange(count);
     const bool useTimeCoordinates = time_axis_enabled_ &&
@@ -483,27 +482,27 @@ void TemperatureTrendPlotWidget::paintEvent(QPaintEvent *event)
     const double xSpan = useTimeCoordinates
         ? xMax - xMin
         : static_cast<double>(std::max(1, count - 1));
-    for (int i = 0; i < count; ++i)
-    {
+    const auto pointAt = [&](int i) {
         const double xValue = useTimeCoordinates
             ? finiteSampleTimes.at(i)
             : static_cast<double>(i);
         const double ratio = (xValue - (useTimeCoordinates ? xMin : 0.0)) / xSpan;
         const double normalized = (finiteSamples.at(i) - minValue) / std::max(1e-6, maxValue - minValue);
-        polyline.append(QPointF(plotRect.left() + ratio * plotRect.width(),
-                                plotRect.bottom() - normalized * plotRect.height()));
-    }
+        return QPointF(plotRect.left() + ratio * plotRect.width(),
+                                plotRect.bottom() - normalized * plotRect.height());
+    };
 
     painter.save();
     painter.setClipRect(plotRect);
     painter.setPen(QPen(line, 1.6));
-    painter.drawPolyline(polyline);
-    if (abbreviateTimes && plotRect.contains(polyline.last()))
+    VaporView::PlotSeriesRenderer::drawLine(painter, count, plotRect, pointAt);
+    const QPointF latest = pointAt(count - 1);
+    if (abbreviateTimes && plotRect.contains(latest))
         painter.setClipping(false);
     painter.setBrush(line);
     painter.setPen(Qt::NoPen);
-    painter.drawEllipse(polyline.last(), 3.0, 3.0);
-    setProperty("latestSampleX", polyline.last().x());
+    painter.drawEllipse(latest, 3.0, 3.0);
+    setProperty("latestSampleX", latest.x());
     painter.restore();
     drawCornerBadge();
 }
