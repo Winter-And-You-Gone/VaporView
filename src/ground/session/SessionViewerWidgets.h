@@ -12,6 +12,8 @@
 
 #include <functional>
 
+namespace VaporView { enum class AppThemeColor; }
+
 namespace VaporView::Ground::SessionUi
 {
 
@@ -52,6 +54,7 @@ protected:
 class SessionWavePlotWidget : public QWidget
 {
 public:
+    virtual void setSeriesColor(AppThemeColor color) = 0;
     virtual void setSamples(const QVector<float>& samples, int firstSampleIndex = 0) = 0;
 
 protected:

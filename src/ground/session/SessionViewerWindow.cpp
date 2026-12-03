@@ -1891,12 +1891,10 @@ void SessionViewerWindow::cancelBackgroundWaveformPeakSeries(bool waitForFinishe
 }
 void SessionViewerWindow::updateSummaryLabels()
 {
-    if(waveform_catalog_.fpgaSource) {
-        const auto index=fpga_wave_choice_->currentIndex();
-        if(index>=0 && index<waveform_catalog_.fpgaChoices.size())waveform_page_->setTitle(fpga_wave_choice_->currentText());
-    } else {
-        waveform_page_->setTitle(is_english_?QStringLiteral("Normalized Second Harmonic"):QStringLiteral("归一化二次谐波"));
-    }
+    const int choiceIndex = fpga_wave_choice_ ? fpga_wave_choice_->currentIndex() : -1;
+    const auto &choices = waveform_catalog_.fpgaChoices;
+    waveform_page_->setWaveformSource(choiceIndex >= 0 && choiceIndex < choices.size() ? &choices.at(choiceIndex) : nullptr,
+                                      is_english_);
     const bool hasSession = !session_name_.isEmpty() || !metadata_filename_.isEmpty();
     SessionOverviewSummary summary;
     summary.sessionName = session_name_.isEmpty() ? QStringLiteral("---") : session_name_;

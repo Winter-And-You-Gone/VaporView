@@ -143,6 +143,7 @@ public:
                          const QString& sourceFilename,
                          const QString& csvMatchText,
                          bool english);
+    void setWaveformSource(const SessionFpgaWaveformChoice *choice, bool english);
     void setWaveformSamples(const QVector<float>& samples, int firstSampleIndex = 0);
     void setPeakValues(const QVector<float>& values, const QVector<quint64>& timestampsUs = {});
     void setCurrentPeakFrame(int frameIndex);

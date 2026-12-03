@@ -1,5 +1,6 @@
 #include "shared/theme/SingleLevelPopupComboBox.h"
 #include "SessionAllanPage.h"
+#include "ground/wave/WavePlotFrame.h"
 #include "SessionWaveformFeatures.h"
 #include "ground/calibration/RecordedConcentrations.h"
 #include <QComboBox>
@@ -110,8 +111,10 @@ public:
 protected:
     void paintEvent(QPaintEvent*) override
     {
-        if (points.isEmpty()) return;
+        const auto theme = WavePlotFrame::plotThemeFor(this);
         QPainter p(this);
+        p.fillRect(rect(), theme.background);
+        if (points.isEmpty()) return;
         p.setRenderHint(QPainter::Antialiasing);
         const QRectF area = QRectF(rect()).adjusted(78, 26, -42, -48);
         if (area.width() < 1 || area.height() < 1) return;
@@ -121,20 +124,20 @@ protected:
         double y0 = logY ? std::log10(bounds.first->deviation) : 0;
         double y1 = logY ? std::log10(bounds.second->deviation) : bounds.second->deviation;
         if (y1 == y0) { y1 += logY ? 0.5 : 1; if (logY) y0 -= 0.5; }
-        const auto text = palette().color(QPalette::WindowText);
+        const auto text = theme.text;
         p.setPen(text);
         p.drawText(QRectF(5, 0, width()-10, 22), Qt::AlignCenter, QStringLiteral("σA (%1) · %2").arg(unit, logY ? "log" : (english ? "linear" : "线性")));
         p.drawText(QRectF(0,height()-24,width(),24), Qt::AlignCenter, english ? "Averaging time τ (s) · log" : "平均时间 τ (s) · log");
         for (int k = 0; k <= 4; ++k) {
             const double f = k / 4.0, x = area.left()+f*area.width(), y = area.bottom()-f*area.height();
-            p.setPen(palette().color(QPalette::Mid));
+            p.setPen(theme.grid);
             p.drawLine(QPointF(area.left(), y), QPointF(area.right(), y));
             p.setPen(text);
             const double v = y0 + f*(y1-y0);
             p.drawText(QRectF(0,y-10,area.left()-6,20), Qt::AlignRight | Qt::AlignVCenter, QString::number(logY ? std::pow(10,v) : v,'g',3));
             if (x0 != x1 || k == 2) p.drawText(QRectF(x-38,area.bottom()+2,76,18), Qt::AlignCenter, QString::number(std::pow(10,x0+f*(x1-x0)),'g',3));
         }
-        p.setPen(QPen(palette().color(QPalette::Highlight),2));
+        p.setPen(QPen(appThemeColor(AppThemeColor::PlotSeriesWaveBlue, theme.dark), 1.5));
         QPolygonF line;
         for (const auto& pt : points) {
             const double fx = x1 == x0 ? 0.5 : (std::log10(pt.tau)-x0)/(x1-x0);

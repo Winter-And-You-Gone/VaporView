@@ -1,5 +1,6 @@
 #include "ground/session/SessionViewerWidgets.h"
 #include "shared/theme/PlotSeriesRenderer.h"
+#include "ground/wave/WavePlotFrame.h"
 
 #include "ground/session/SessionCsv.h"
 #include "shared/theme/AppTheme.h"
@@ -50,28 +51,6 @@ QFont numericFontFrom(const QFont& base)
     font.setWeight(static_cast<QFont::Weight>(base.weight()));
     font.setBold(base.bold());
     return font;
-}
-
-struct SessionPlotTheme
-{
-    QColor background;
-    QColor grid;
-    QColor border;
-    QColor text;
-    QColor mutedText;
-};
-
-SessionPlotTheme sessionPlotThemeFor(const QWidget *widget)
-{
-    Q_UNUSED(widget);
-    const bool dark = VaporView::isDarkThemeEnabled();
-    return {
-        appThemeColor(AppThemeColor::Surface, dark),
-        QColor(dark ? QStringLiteral("#303030") : QStringLiteral("#E4E7EB")),
-        QColor(dark ? QStringLiteral("#4A4A4A") : QStringLiteral("#CBD2D9")),
-        appThemeColor(AppThemeColor::PlotText, dark),
-        appThemeColor(AppThemeColor::PlotMutedText, dark)
-    };
 }
 
 SessionTableTheme sessionTableThemeFor(const QWidget *widget)
@@ -466,7 +445,14 @@ public:
         setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
     }
 
-    void setSamples(const QVector<float>& samples, int firstSampleIndex = 0)
+    void setSeriesColor(AppThemeColor color) override
+    {
+        if (series_color_ == color) return;
+        series_color_ = color;
+        update();
+    }
+
+    void setSamples(const QVector<float>& samples, int firstSampleIndex = 0) override
     {
         samples_ = samples;
         first_sample_index_ = std::max(0, firstSampleIndex);
@@ -480,8 +466,8 @@ protected:
 
         QPainter painter(this);
         painter.setRenderHint(QPainter::Antialiasing, true);
-        const SessionPlotTheme theme = sessionPlotThemeFor(this);
-        const bool dark = theme.background.lightness() < 128;
+        const auto theme = WavePlotFrame::plotThemeFor(isDarkThemeEnabled());
+        const bool dark = theme.dark;
         painter.fillRect(rect(), theme.background);
 
         const QMargins margins = sessionPlotHorizontalMargins(this);
@@ -491,20 +477,7 @@ protected:
             kSessionViewerPlotTopMargin,
             -margins.right(),
             -kSessionViewerWaveBottomMargin);
-        painter.setPen(QPen(theme.grid, 1));
-        for (int i = 0; i <= 5; ++i)
-        {
-            const qreal x = plotRect.left() + plotRect.width() * i / 5.0;
-            painter.drawLine(QPointF(x, plotRect.top()), QPointF(x, plotRect.bottom()));
-        }
-        for (int i = 0; i <= 8; ++i)
-        {
-            const qreal y = plotRect.top() + plotRect.height() * i / 8.0;
-            painter.drawLine(QPointF(plotRect.left(), y), QPointF(plotRect.right(), y));
-        }
-
-        painter.setPen(QPen(theme.border, 1));
-        painter.drawRect(plotRect);
+        WavePlotFrame::drawGrid(painter, plotRect, 5, theme, 8);
 
         float minValue = std::numeric_limits<float>::infinity();
         float maxValue = -std::numeric_limits<float>::infinity();
@@ -515,7 +488,7 @@ protected:
         }
         if (!std::isfinite(minValue))
         {
-            painter.setPen(dark ? theme.mutedText : appThemeColor(AppThemeColor::TextDisabled, false));
+            painter.setPen(theme.mutedText);
             painter.drawText(plotRect, Qt::AlignCenter, tr("No waveform frame"));
             return;
         }
@@ -529,21 +502,22 @@ protected:
 
         const double dx = plotRect.width() / std::max<qsizetype>(1, samples_.size() - 1);
         const double dy = plotRect.height() / (double(maxValue) - minValue);
-        painter.setPen(QPen(appThemeColor(AppThemeColor::PlotSeriesWaveBlue, dark), 1.4));
+        painter.setPen(QPen(appThemeColor(series_color_, dark), 1.5));
         VaporView::PlotSeriesRenderer::drawLine(painter, samples_.size(), plotRect, [&](int i) {
             return QPointF(plotRect.left() + i * dx, plotRect.bottom() - (double(samples_.at(i)) - minValue) * dy);
         });
 
-        painter.setPen(dark ? theme.text : appThemeColor(AppThemeColor::PlotAxisStrong, false));
+        painter.setPen(theme.text);
         painter.drawText(QRectF(4, plotRect.top() - 2, leftMargin - 8, 16), Qt::AlignRight | Qt::AlignVCenter, QString::number(maxValue, 'f', 4));
         painter.drawText(QRectF(4, plotRect.center().y() - 8, leftMargin - 8, 16), Qt::AlignRight | Qt::AlignVCenter,
                          QString::number((maxValue + minValue) * 0.5, 'f', 4));
         painter.drawText(QRectF(4, plotRect.bottom() - 8, leftMargin - 8, 16), Qt::AlignRight | Qt::AlignVCenter, QString::number(minValue, 'f', 4));
         drawXAxisTicks(painter, plotRect, first_sample_index_, first_sample_index_ + samples_.size(), 5,
-                       dark ? theme.text : appThemeColor(AppThemeColor::PlotAxisStrong, false));
+                       theme.text);
     }
 
 private:
+    AppThemeColor series_color_ = AppThemeColor::PlotSeriesWaveOrange;
     QVector<float> samples_;
     int first_sample_index_;
 };
@@ -685,7 +659,7 @@ protected:
                 current_frame_index_ < peak_values_.size() && std::isfinite(peak_values_.at(current_frame_index_))
                 ? current_frame_index_ : -1;
             drawTimeXAxisTicks(painter, cached_plot_.plot_rect, timestamps_us_, cached_plot_.start_index,
-                               cached_plot_.count, font(), sessionPlotThemeFor(this).text, currentIndex);
+                               cached_plot_.count, font(), appThemeColor(AppThemeColor::PlotText, isDarkThemeEnabled()), currentIndex);
             drawCurrentFrameMarker(painter, cached_plot_);
         }
     }
@@ -708,7 +682,7 @@ private:
 
     bool ensurePlotCache()
     {
-        const QColor background = sessionPlotThemeFor(this).background;
+        const QColor background = appThemeColor(AppThemeColor::Surface, isDarkThemeEnabled());
         if (plot_cache_valid_ && plot_cache_.size() == size() * devicePixelRatioF() && plot_cache_.devicePixelRatio() == devicePixelRatioF() && cache_background_ == background &&
             cache_margins_ == sessionPlotHorizontalMargins(this))
         {
@@ -736,7 +710,7 @@ private:
 
     void renderPlotBase(QPainter& painter, CachedPlot& cache)
     {
-        const SessionPlotTheme theme = sessionPlotThemeFor(this);
+        const auto theme = WavePlotFrame::plotThemeFor(isDarkThemeEnabled());
         painter.fillRect(rect(), theme.background);
         cache = CachedPlot{};
 
@@ -749,20 +723,7 @@ private:
             -kSessionViewerPlotBottomMargin);
         cache.plot_rect = plotRect;
 
-        painter.setPen(QPen(theme.grid, 1));
-        for (int i = 0; i <= 5; ++i)
-        {
-            const qreal x = plotRect.left() + plotRect.width() * i / 5.0;
-            painter.drawLine(QPointF(x, plotRect.top()), QPointF(x, plotRect.bottom()));
-        }
-        for (int i = 0; i <= 6; ++i)
-        {
-            const qreal y = plotRect.top() + plotRect.height() * i / 6.0;
-            painter.drawLine(QPointF(plotRect.left(), y), QPointF(plotRect.right(), y));
-        }
-
-        painter.setPen(QPen(theme.border, 1));
-        painter.drawRect(plotRect);
+        WavePlotFrame::drawGrid(painter, plotRect, 5, theme, 6);
 
         if (peak_values_.isEmpty())
         {
@@ -813,7 +774,7 @@ private:
             return QPointF(count == 1 ? plotRect.center().x() : plotRect.left() + i * dx,
                            plotRect.bottom() - (double(peak_values_.at(startIndex + i)) - minValue) * dy);
         };
-        const QColor seriesColor = appThemeColor(AppThemeColor::PlotSeriesSky, false);
+        const QColor seriesColor = appThemeColor(AppThemeColor::PlotSeriesWaveOrange, theme.dark);
         if (plot_mode_ == PlotMode::Polyline && count > 1) {
             painter.setPen(QPen(seriesColor, 1.5));
             VaporView::PlotSeriesRenderer::drawLine(painter, count, plotRect, pointAt);
@@ -1046,7 +1007,7 @@ protected:
                 current_index_ < values_.size() && std::isfinite(values_.at(current_index_))
                 ? current_index_ : -1;
             drawTimeXAxisTicks(painter, cached_plot_.plot_rect, timestamps_us_, cached_plot_.start_index,
-                               cached_plot_.count, font(), sessionPlotThemeFor(this).text, currentIndex);
+                               cached_plot_.count, font(), appThemeColor(AppThemeColor::PlotText, isDarkThemeEnabled()), currentIndex);
             drawCurrentIndexMarker(painter, cached_plot_);
         }
     }
@@ -1069,7 +1030,7 @@ private:
 
     bool ensurePlotCache()
     {
-        const QColor background = sessionPlotThemeFor(this).background;
+        const QColor background = appThemeColor(AppThemeColor::Surface, isDarkThemeEnabled());
         if (plot_cache_valid_ && plot_cache_.size() == size() * devicePixelRatioF() && plot_cache_.devicePixelRatio() == devicePixelRatioF() && cache_background_ == background &&
             cache_margins_ == sessionPlotHorizontalMargins(this))
         {
@@ -1097,7 +1058,7 @@ private:
 
     void renderPlotBase(QPainter& painter, CachedPlot& cache)
     {
-        const SessionPlotTheme theme = sessionPlotThemeFor(this);
+        const auto theme = WavePlotFrame::plotThemeFor(isDarkThemeEnabled());
         painter.fillRect(rect(), theme.background);
         cache = CachedPlot{};
 
@@ -1149,20 +1110,7 @@ private:
         cache.start_index = startIndex;
         cache.count = count;
 
-        painter.setPen(QPen(theme.grid, 1));
-        for (int i = 0; i <= 5; ++i)
-        {
-            const qreal x = plotRect.left() + plotRect.width() * i / 5.0;
-            painter.drawLine(QPointF(x, plotRect.top()), QPointF(x, plotRect.bottom()));
-        }
-        for (int i = 0; i <= 6; ++i)
-        {
-            const qreal y = plotRect.top() + plotRect.height() * i / 6.0;
-            painter.drawLine(QPointF(plotRect.left(), y), QPointF(plotRect.right(), y));
-        }
-
-        painter.setPen(QPen(theme.border, 1));
-        painter.drawRect(plotRect);
+        WavePlotFrame::drawGrid(painter, plotRect, 5, theme, 6);
 
         if (!hasFiniteValues)
         {

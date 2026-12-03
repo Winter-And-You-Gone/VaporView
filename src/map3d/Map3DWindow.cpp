@@ -267,10 +267,9 @@ protected:
         QPainter p(this);
         p.setRenderHint(QPainter::Antialiasing, true);
         const bool dark = isDarkThemeEnabled();
-        const QColor bg = appThemeColor(AppThemeColor::FieldBackground, dark);
+        const QColor bg = appThemeColor(AppThemeColor::Surface, dark);
         const QColor border = appThemeColor(AppThemeColor::PlotBorder, dark);
         const QColor gridColor = appThemeColor(AppThemeColor::PlotGrid, dark);
-        const QColor axisColor = appThemeColor(AppThemeColor::BorderStrong, dark);
         const QColor mutedText = appThemeColor(AppThemeColor::PlotMutedText, dark);
         const QColor labelText = appThemeColor(AppThemeColor::PlotText, dark);
 
@@ -288,13 +287,13 @@ protected:
 
         if (points_.isEmpty()) {
             const QRectF emptyPlot = frameRect.adjusted(14, 14, -14, -14);
-            p.setPen(QPen(gridColor, 1.0, Qt::DashLine));
+            p.setPen(QPen(gridColor, 1.0));
             for (int i = 1; i <= 3; ++i) {
                 const qreal y = emptyPlot.top() + emptyPlot.height() * (i / 4.0);
                 p.drawLine(QPointF(emptyPlot.left(), y), QPointF(emptyPlot.right(), y));
             }
             p.setFont(font());
-            p.setPen(appThemeColor(AppThemeColor::TextSecondary, dark));
+            p.setPen(mutedText);
             p.drawText(frameRect.adjusted(12, 8, -12, -8), Qt::AlignCenter | Qt::TextWordWrap,
                        liveText("等待浓度与导航海拔", "Waiting for concentration and navigation altitude"));
             return;
@@ -317,7 +316,7 @@ protected:
                           (std::max)(24.0, frameRect.height() - 44.0));
 
         // Horizontal and vertical guide grid lines.
-        p.setPen(QPen(gridColor, 1.0, Qt::DashLine));
+        p.setPen(QPen(gridColor, 1.0));
         for (int i = 0; i <= 4; ++i) {
             const qreal y = plot.top() + plot.height() * (i / 4.0);
             p.drawLine(QPointF(plot.left(), y), QPointF(plot.right(), y));
@@ -340,11 +339,11 @@ protected:
         p.drawText(QRectF(plot.left(), plot.bottom() + 6, plot.width(), 20), Qt::AlignCenter, domain);
 
         // Axes.
-        p.setPen(QPen(axisColor, 1.0));
+        p.setPen(QPen(border, 1.0));
         p.drawLine(plot.topLeft(), plot.bottomLeft());
         p.drawLine(plot.bottomLeft(), plot.bottomRight());
 
-        const QColor color = appThemeColor(AppThemeColor::Primary, dark);
+        const QColor color = appThemeColor(AppThemeColor::PlotSeriesWaveBlue, dark);
         QPolygonF profile;
         profile.reserve(points_.size());
         for (const auto& point : points_) {
@@ -361,7 +360,7 @@ protected:
             QColor areaColor = color;
             areaColor.setAlpha(dark ? 42 : 28);
             p.fillPath(fill, areaColor);
-            p.setPen(QPen(color, 2.0, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+            p.setPen(QPen(color, 1.5, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
             p.setBrush(Qt::NoBrush);
             p.drawPolyline(profile);
         }

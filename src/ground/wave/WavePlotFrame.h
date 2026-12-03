@@ -12,6 +12,7 @@ namespace VaporView::WavePlotFrame
 {
 struct PlotTheme
 {
+    bool dark;
     QColor background;
     QColor grid;
     QColor border;
@@ -19,24 +20,21 @@ struct PlotTheme
     QColor mutedText;
 };
 
-inline PlotTheme plotThemeFor(const QWidget *widget)
+inline PlotTheme plotThemeFor(bool dark)
 {
-    const QPalette palette = widget->palette();
-    QColor background = palette.color(QPalette::Base);
-    if (!background.isValid() || background.alpha() == 0)
-    {
-        background = palette.color(QPalette::Window);
-    }
-    const bool dark = background.lightness() < 128;
-    const QColor neutralGrid = dark ? QColor(QStringLiteral("#2A2A2A")) : QColor(QStringLiteral("#E6E8EC"));
-    const QColor neutralBorder = dark ? QColor(QStringLiteral("#3D3D3D")) : QColor(QStringLiteral("#D7DCE3"));
     return {
-        background,
-        neutralGrid,
-        neutralBorder,
+        dark,
+        appThemeColor(AppThemeColor::Surface, dark),
+        appThemeColor(AppThemeColor::PlotGrid, dark),
+        appThemeColor(AppThemeColor::PlotBorder, dark),
         appThemeColor(AppThemeColor::PlotText, dark),
         appThemeColor(AppThemeColor::PlotMutedText, dark)
     };
+}
+
+inline PlotTheme plotThemeFor(const QWidget *widget)
+{
+    return plotThemeFor(isDarkThemePalette(widget->palette()));
 }
 
 inline int minimumPlotHeightForYTicks(int labelHeight, int tickCount = 4)

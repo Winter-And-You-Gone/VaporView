@@ -894,9 +894,9 @@ QColor appThemeColor(AppThemeColor color, bool dark)
     case AppThemeColor::SearchHighlight:
         return hexColor("#F3D1C4");
     case AppThemeColor::PlotGrid:
-        return hexColor(dark ? kAppDarkBorder : kClaudeLightPressed);
+        return hexColor(dark ? "#2A2A2A" : "#E6E8EC");
     case AppThemeColor::PlotBorder:
-        return hexColor(dark ? kAppDarkBorder : kClaudeLightBorder);
+        return hexColor(dark ? "#3D3D3D" : "#D7DCE3");
     case AppThemeColor::PlotText:
         return hexColor(dark ? "#D3D0C6" : kClaudeLightTextSecondary);
     case AppThemeColor::PlotMutedText:
@@ -921,6 +921,10 @@ QColor appThemeColor(AppThemeColor color, bool dark)
         return hexColor(dark ? kBrandBlue : kLightPrimary);
     case AppThemeColor::PlotSeriesWaveOrange:
         return hexColor(kBrandOrange);
+    case AppThemeColor::PlotSeriesWaveQ1:
+        return hexColor(dark ? "#5DC28D" : "#3D7D59");
+    case AppThemeColor::PlotSeriesWaveQ2:
+        return hexColor(dark ? "#B78EC7" : "#895C98");
     case AppThemeColor::PlotCurrentGuideLine:
         return hexColor(kBrandOrange);
     case AppThemeColor::PlotCurrentGuideLabelFill:

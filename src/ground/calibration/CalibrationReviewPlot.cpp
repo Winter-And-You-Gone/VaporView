@@ -1,7 +1,7 @@
 #include "CalibrationReviewPlot.h"
 #include "shared/theme/PlotSeriesRenderer.h"
 #include "shared/WaterCalibrationUnits.h"
-#include "shared/theme/AppTheme.h"
+#include "ground/wave/WavePlotFrame.h"
 #include <QMouseEvent>
 #include <QPainter>
 #include <algorithm>
@@ -37,9 +37,10 @@ QPointF CalibrationReviewPlot::position(int i) const
 }
 void CalibrationReviewPlot::paintEvent(QPaintEvent *)
 {
-    QPainter p(this);p.setRenderHint(QPainter::Antialiasing);p.fillRect(rect(),palette().base());
-    const auto box=plotRect();p.setPen(palette().mid().color());p.drawRect(box);
-    p.setPen(palette().text().color());p.drawText(QRectF(0,0,width(),20),Qt::AlignCenter,QStringLiteral("%1 · 归一化峰值 R · 单击查看，拖动框选").arg(WaterCalibrationUnits::opticalChannel(wavelength_ == 816 ? 1 : 0)));
+    const auto theme = WavePlotFrame::plotThemeFor(this);
+    QPainter p(this);p.setRenderHint(QPainter::Antialiasing);p.fillRect(rect(),theme.background);
+    const auto box=plotRect();p.setPen(theme.border);p.drawRect(box);
+    p.setPen(theme.text);p.drawText(QRectF(0,0,width(),20),Qt::AlignCenter,QStringLiteral("%1 · 归一化峰值 R · 单击查看，拖动框选").arg(WaterCalibrationUnits::opticalChannel(wavelength_ == 816 ? 1 : 0)));
     p.drawText(QRectF(0,height()-30,width(),25),Qt::AlignCenter,QStringLiteral("主机 UTC 时间 / 阶段周期"));
     const auto bounds=bounds_;p.drawText(2,35,QString::number(bounds.second,'g',4));p.drawText(2,int(box.bottom()),QString::number(bounds.first,'g',4));
     const auto &rows = rows_;
@@ -53,11 +54,11 @@ void CalibrationReviewPlot::paintEvent(QPaintEvent *)
         const QPointF point = position(i);
         auto &cells = invalid ? invalidCells : excluded ? excludedCells : validCells;
         if (!selected && !cells.accept(point)) continue;
-        p.setPen(selected?QPen(palette().text().color(),2):Qt::NoPen);
+        p.setPen(selected?QPen(theme.text,2):Qt::NoPen);
         p.setBrush(invalid?QColor("#c15b5b"):excluded?QColor("#9b9da3"):QColor("#267fb4"));
         p.drawEllipse(point,selected?5:3,selected?5:3);
     }
-    p.setPen(palette().text().color());p.drawText(int(box.left()+6),int(box.top()+18),QStringLiteral("蓝：有效   灰：人工排除   红：质量无效（恢复不能绕过）"));
+    p.setPen(theme.text);p.drawText(int(box.left()+6),int(box.top()+18),QStringLiteral("蓝：有效   灰：人工排除   红：质量无效（恢复不能绕过）"));
     if(dragging_){p.setPen(QPen(QColor("#267fb4"),1,Qt::DashLine));p.setBrush(QColor(38,127,180,35));p.drawRect(QRect(start_,end_).normalized());}
 }
 void CalibrationReviewPlot::mousePressEvent(QMouseEvent *e){if(e->button()!=Qt::LeftButton)return;start_=end_=e->position().toPoint();dragging_=true;}
@@ -82,8 +83,9 @@ void CalibrationFitPlot::paintEvent(QPaintEvent *)
 {
     QPainter painter(this);
     painter.setRenderHint(QPainter::Antialiasing);
-    painter.fillRect(rect(), palette().base());
-    const auto text = palette().text().color();
+    const auto theme = WavePlotFrame::plotThemeFor(this);
+    painter.fillRect(rect(), theme.background);
+    const auto text = theme.text;
     const auto fm = painter.fontMetrics();
     const int line = fm.height();
     painter.setPen(text);
@@ -118,14 +120,13 @@ void CalibrationFitPlot::paintEvent(QPaintEvent *)
     };
     const int nx = std::clamp(int(box.width() / (fm.horizontalAdvance(tick(xmax)) + 24)), 1, 6);
     const int ny = std::clamp(int(box.height() / (2*line)), 1, 5);
+    WavePlotFrame::drawGrid(painter, box, nx, theme, ny);
     for (int i=0; i<=nx; ++i) {
         const double x = xmin + (xmax-xmin)*i/nx; const auto pos = map(x,ymin);
-        painter.setPen(palette().mid().color()); painter.drawLine(pos,QPointF(pos.x(),box.top()));
         painter.setPen(text); painter.drawText(QRectF(pos.x()-80,box.bottom()+3,160,line),Qt::AlignCenter,tick(x));
     }
     for (int i=0; i<=ny; ++i) {
         const double y = ymin + (ymax-ymin)*i/ny; const auto pos = map(xmin,y);
-        painter.setPen(palette().mid().color()); painter.drawLine(pos,QPointF(box.right(),pos.y()));
         painter.setPen(text); painter.drawText(QRectF(line,pos.y()-line,box.left()-line-5,2*line),Qt::AlignRight|Qt::AlignVCenter,tick(y));
     }
     painter.save(); painter.translate(line,box.center().y()); painter.rotate(-90);
@@ -139,7 +140,7 @@ void CalibrationFitPlot::paintEvent(QPaintEvent *)
                             i == activeCurve && i != selectedCurve ? Qt::DashLine : Qt::SolidLine));
         painter.drawLine(map(xmin,std::fma(f.a,xmin,f.b)),map(xmax,std::fma(f.a,xmax,f.b)));
     }
-    painter.setPen(QPen(text,1.5)); painter.setBrush(palette().base());
+    painter.setPen(QPen(text,1.5)); painter.setBrush(theme.background);
     for (int i=0; i<points.size(); ++i) {
         const auto& pt = points[i]; auto a=map(pt.x()-deviations[i],pt.y()), b=map(pt.x()+deviations[i],pt.y());
         painter.drawLine(a,b);

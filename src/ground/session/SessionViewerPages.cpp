@@ -916,6 +916,24 @@ void SessionWaveformWidget::setFrameDetails(
         + (csvMatchText.isEmpty() ? QString() : QStringLiteral(" | ") + csvMatchText));
 }
 
+void SessionWaveformWidget::setWaveformSource(const SessionFpgaWaveformChoice *choice, bool english)
+{
+    if (choice && choice->source) {
+        setTitle(choice->displayLabel(english));
+        auto color = AppThemeColor::PlotSeriesWaveOrange; // H2, normalized H2 and I2
+        if (choice->source < 0x30 || choice->component == 1 || choice->component == 2)
+            color = AppThemeColor::PlotSeriesWaveBlue; // ADC, H1 or I1
+        else if (choice->component == 3)
+            color = AppThemeColor::PlotSeriesWaveQ1;
+        else if (choice->component == 5)
+            color = AppThemeColor::PlotSeriesWaveQ2;
+        waveform_plot_->setSeriesColor(color);
+    } else {
+        setTitle(english ? QStringLiteral("Normalized Second Harmonic") : QStringLiteral("归一化二次谐波"));
+        waveform_plot_->setSeriesColor(AppThemeColor::PlotSeriesWaveOrange);
+    }
+}
+
 void SessionWaveformWidget::setWaveformSamples(const QVector<float>& samples, int firstSampleIndex)
 {
     waveform_plot_->setSamples(samples, firstSampleIndex);
