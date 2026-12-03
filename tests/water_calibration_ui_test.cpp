@@ -1,6 +1,7 @@
 #include "test_settings_sandbox.h"
 #include "IndependentCalibrationFixture.h"
 #include "ground/calibration/WaterCalibrationPage.h"
+#include "ground/main/MainWindow.h"
 #include "ground/calibration/CalibrationReviewPlot.h"
 #include "ground/widgets/VisualTextLabel.h"
 #include "shared/theme/AppTheme.h"
@@ -13,7 +14,15 @@
 #include <QDateTime>
 #include <QTimer>
 #include <QFrame>
+#include <QFileDialog>
+#include <QStackedWidget>
+#include <QToolTip>
+#include <QMessageBox>
+#include <QLockFile>
+#include <QWindow>
+#include <QStyle>
 #include <QHeaderView>
+#include <QGridLayout>
 #include <QProgressBar>
 #include <QLabel>
 #include <QKeyEvent>
@@ -22,17 +31,21 @@
 #include <QListWidget>
 #include <QPushButton>
 #include <QPlainTextEdit>
+#include <QScrollArea>
+#include <QScrollBar>
 #include <QSpinBox>
 #include <QTableWidget>
 #include <QTabWidget>
 #include <QToolButton>
 #include <QMouseEvent>
 #include <array>
+#include <cmath>
 #include <QElapsedTimer>
 #include <QCryptographicHash>
 #include <QThread>
 #include <QLayout>
 #include <QScreen>
+#include <QSemaphore>
 using namespace IndependentCalibrationTest;
 template<class T>T *control(QWidget& page,const char *id){auto *w=page.findChild<T*>(id);check(w,"named independent UI control exists");return w;}
 static void checkDarkSurfaces(WaterCalibrationPage &page, QTabWidget *tabs)
@@ -183,16 +196,523 @@ void largeReview()
     page.setTheme(false,100);page.close();plot.close();
     std::cout<<"SOFTWARE_SIMULATION_ONLY: review_raw_per_lane=24000 rectangle_select_ms="<<selectMs<<" initial_refresh_ms="<<initialMs<<" page_switch_ms="<<pageMs<<'\n';
 }
+static void fitGridGeometry()
+{
+    Rig rig;
+    auto project = rig.complete(QStringLiteral("ppmv·m"), 10).project;
+    project.name = QStringLiteral("双波长定标");
+    constexpr double slope816 = 20000000.0;
+    constexpr double intercept816 = 1e-5;
+    for (int i = 0; i < project.stages.size(); ++i) {
+        auto& stage = project.stages[i];
+        stage.concentration = 100 + 50 * i;
+        const double peak816 = (project.referenceConcentration(816, stage) - intercept816) / slope816;
+        for (auto& sample : stage.samples[816]) sample.feature.peak = peak816;
+        for (auto& sample : stage.samples[1368]) sample.feature.peak = stage.concentration / 800.0;
+    }
+    check(project.fit().isEmpty(), "fit mixed-length dual-wavelength fixture");
+    check(std::abs(project.fits.value(816).parameters.b - intercept816) < 1e-10,
+          "816 nm fit recovers its explicit small intercept");
+    CalibrationFile dual, single;
+    CalibrationFileStore store(rig.root.path());
+    QString error;
+    if (!store.generate(project, project.name, dual, &error)) check(false, qPrintable(error));
+    project.wavelengthNm = 1368;
+    project.name = QStringLiteral("原位定标");
+    project.invalidateFits();
+    for (auto& stage : project.stages) stage.samples.remove(816);
+    check(project.fit().isEmpty(), "fit single-wavelength fixture");
+    if (!store.generate(project, project.name, single, &error)) check(false, qPrintable(error));
+    rig.service->refreshFiles();
+    rig.service->selectFile(dual.filename);
+    rig.service->synchronize();
+
+    WaterCalibrationPage page(nullptr, rig.root.path(), rig.service);
+    page.resize(1280, 900);
+    page.show();
+    auto *tabs = control<QTabWidget>(page, "calibrationWorkspaces");
+    tabs->setCurrentIndex(3);
+    auto *scroll = qobject_cast<QScrollArea *>(tabs->currentWidget());
+    auto *files = control<QComboBox>(page, "calibrationFiles");
+    auto *card = control<QFrame>(page, "calibrationFitCard");
+    for (int width : {1280, 900}) {
+        page.setFixedSize(width, width == 1280 ? 900 : 1000);
+        std::array<QPair<int, int>, 4> columns;
+        for (int scene = 0; scene < 3; ++scene) {
+            const bool both = scene < 2;
+            page.setTheme(scene == 1, width == 1280 ? 100 : 130);
+            files->setCurrentIndex(files->findData(both ? dual.filename : single.filename));
+            QApplication::processEvents();
+            rig.service->synchronize();
+            for (int i = 0; i < 4; ++i) QApplication::processEvents();
+            auto *grid = qobject_cast<QGridLayout *>(card->layout());
+            check(card->isVisible() && grid && grid->columnCount() == 4, "one four-column fit grid");
+            constexpr std::array roles{"calibrationFormula", "calibrationRange", "calibrationR2", "calibrationRmse"};
+            for (int col = 0; col < 4; ++col) {
+                auto *item = grid->itemAtPosition(0, col);
+                check(item && item->widget(), "shared fit column header");
+                auto *heading = item->widget();
+                const auto span = [&](QWidget *cell) {
+                    return qMakePair(cell->mapTo(&page, QPoint()).x(), cell->width());
+                };
+                if (scene == 0) columns[col] = span(heading);
+                check(span(heading) == columns[col], "column boundaries stay fixed across file and theme changes");
+                if (col > 0) check(columns[col].first >= columns[col-1].first + columns[col-1].second,
+                                   "adjacent fit columns never overlap");
+                const auto cells = card->findChildren<QLabel *>(roles[col]);
+                check(cells.size() == (both ? 2 : 1), "each channel supplies all four fit columns");
+                for (auto *cell : cells) {
+                    check(span(cell) == columns[col], "each channel aligns exactly with its shared header");
+                    check(cell->text() == cell->fontMetrics().elidedText(cell->toolTip(), Qt::ElideRight,
+                                                                        cell->contentsRect().width()),
+                          "fit cell displays the available prefix and preserves the full value");
+                }
+            }
+            const auto formulas = card->findChildren<QLabel *>("calibrationFormula");
+            if (both) {
+                check(formulas.front()->toolTip().contains("e-") && !formulas.back()->toolTip().contains("e-"),
+                      "dual fixture mixes scientific and short formulas");
+                if (width == 900) check(formulas.front()->text().endsWith(QChar(0x2026)), "narrow long formula elides");
+            }
+            check(scroll && scroll->horizontalScrollBar()->maximum() == 0 && scroll->verticalScrollBar()->maximum() == 0,
+                  "fit grid stays within the workspace");
+        }
+    }
+}
+
+static void hoverFileRow(QWidget& windowWidget, QWidget *row)
+{
+    QApplication::setEffectEnabled(Qt::UI_FadeTooltip, false);
+    QApplication::setEffectEnabled(Qt::UI_AnimateTooltip, false);
+    windowWidget.setAttribute(Qt::WA_AlwaysShowToolTips);
+    const auto local = row->rect().center();
+    const auto global = row->mapToGlobal(local);
+    QCursor::setPos(global);
+    // The isolated Windows desktop can deny pointer warps. Move the test window under its pointer.
+    if (QCursor::pos() != global) windowWidget.move(windowWidget.pos() + QCursor::pos() - global);
+    QApplication::processEvents();
+    auto *window = windowWidget.windowHandle();
+    const auto point = row->mapToGlobal(local);
+    const auto windowPoint = window->mapFromGlobal(point);
+    for (const QPoint offset : {QPoint(0, -row->height()), QPoint()}) {
+        QMouseEvent move(QEvent::MouseMove, windowPoint + offset, point + offset, Qt::NoButton, Qt::NoButton, Qt::NoModifier);
+        QApplication::sendEvent(window, &move);
+    }
+    QEventLoop hover;
+    QTimer::singleShot(row->style()->styleHint(QStyle::SH_ToolTip_WakeUpDelay, nullptr, row) + 350, &hover, &QEventLoop::quit);
+    hover.exec();
+}
+
+static void checkFileHover(QWidget& page, QWidget *row, const QString& fullName, bool dark)
+{
+    const auto position = page.pos();
+    const auto restore = qScopeGuard([&, cursor = QCursor::pos()] { page.move(position); QCursor::setPos(cursor); });
+    hoverFileRow(page, row);
+    if (fullName.isEmpty()) {
+        check(!QToolTip::isVisible(), "hovering a short filename produces no bubble");
+        return;
+    }
+    QLabel *tip = nullptr;
+    for (auto *widget : QApplication::topLevelWidgets())
+        if (auto *label = qobject_cast<QLabel *>(widget); label && label->isVisible() && label->windowType() == Qt::ToolTip)
+            tip = label;
+    check(tip && tip->text() == fullName, "hovering a truncated row displays its complete filename");
+    const auto image = tip->grab().toImage();
+    const auto x = image.width()/2;
+    const auto background = QColor(dark ? "#2D2D2D" : "#FDFDFC");
+    const auto border = QColor(dark ? "#474747" : "#E8E8E8");
+    check(image.pixelColor(x, qRound(4 * image.devicePixelRatio())) == background &&
+          image.pixelColor(x, 0) == border &&
+          tip->palette().color(QPalette::ToolTipText) == QColor(dark ? "#FFFFFF" : "#000000") &&
+          tip->font().pixelSize() == 16, "hovered tooltip matches main-window background, border, text and font");
+    QToolTip::hideText();
+}
+
+static QFrame *visibleAppTooltip()
+{
+    for (auto *widget : QApplication::topLevelWidgets()) {
+        if (widget->objectName() == "appTooltipPopup" && widget->isVisible())
+            return qobject_cast<QFrame *>(widget);
+    }
+    return nullptr;
+}
+
+static void mainWindowFileHover()
+{
+    Rig rig;
+    const QString shortName = QStringLiteral("短");
+    const QString longName = QStringLiteral("跨批次连续水汽观测归档").repeated(4);
+    for (const auto& name : {shortName, longName})
+        rig.service->generateManualFile(name, 816, "CL = (2R + 1) ppmv·m");
+    rig.service->synchronize();
+
+    QSettings("VaporView", "MainWindow").setValue("dark_theme_enabled", false);
+    const auto restoreCursor = qScopeGuard([cursor = QCursor::pos()] { QCursor::setPos(cursor); });
+    MainWindow window(nullptr, rig.service);
+    window.resize(1280, 900);
+    window.show();
+    auto *page = control<QWidget>(window, "waterCalibrationPage");
+    control<QStackedWidget>(window, "mainPageStack")->setCurrentWidget(page);
+    control<QPushButton>(*page, "calibrationPageSelectorButton4")->click();
+    auto *list = control<QListWidget>(*page, "calibrationFileList");
+    for (bool dark : {false, true}) {
+        if (dark) check(QMetaObject::invokeMethod(&window, "onToggleTheme"), "main window can switch themes");
+        for (const auto& name : {longName, shortName}) {
+            const auto filename = QStringLiteral("816nm_%1.vcal").arg(name);
+            const auto matches = list->model()->match(list->model()->index(0, 0), Qt::AccessibleTextRole, filename, 1, Qt::MatchExactly);
+            check(matches.size() == 1, "main window lists the isolated calibration fixture");
+            list->setCurrentRow(matches.first().row());
+            rig.service->synchronize();
+            QApplication::processEvents();
+            auto *row = list->itemWidget(list->currentItem());
+            const bool truncated = name == longName;
+            check(row->isVisible() && control<QLabel>(*row, "calibrationFileName")->text().endsWith(QChar(0x2026)) == truncated,
+                  "main-window hover target has the expected actual elision");
+            hoverFileRow(window, row);
+            auto *popup = visibleAppTooltip();
+            check(!QToolTip::isVisible(), "main-window file rows never open a native tooltip");
+            if (!truncated) {
+                check(!popup, "short filename dismisses the previous custom bubble and opens none");
+                continue;
+            }
+            check(popup && popup->windowType() == Qt::ToolTip, "long filename opens the main window's custom tooltip frame");
+            auto *text = control<QLabel>(*popup, "appTooltipText");
+            check(text->isVisible() && text->text() == filename, "custom tooltip shows the complete filename");
+            const auto image = popup->grab().toImage();
+            const QColor background = image.pixelColor(image.width()/2, qRound(4 * image.devicePixelRatio()));
+            const QColor foreground = text->palette().color(QPalette::WindowText);
+            check(background == QColor(dark ? "#2D2D2D" : "#FDFDFC") && foreground == QColor(dark ? "#FFFFFF" : "#000000"),
+                  "actual bubble fill and text match the main-window theme");
+            const auto luminance = [](QColor c) {
+                const auto linear = [](double v) { return v <= 0.04045 ? v / 12.92 : std::pow((v + 0.055) / 1.055, 2.4); };
+                return 0.2126 * linear(c.redF()) + 0.7152 * linear(c.greenF()) + 0.0722 * linear(c.blueF());
+            };
+            const auto fg = luminance(foreground), bg = luminance(background);
+            const double contrast = (std::max(fg, bg) + 0.05) / (std::min(fg, bg) + 0.05);
+            check(contrast >= (dark ? 13.7 : 20.6), "custom tooltip preserves the expected light and dark text contrast");
+        }
+    }
+}
+
+static void fileWorkspace()
+{
+    Rig rig;
+    const QString longName = QStringLiteral("现场长光程水汽定标参数_连续观测复核与跨批次重复性验证_十二月归档版本");
+    const auto generate = [&](int wave, const QString& name) {
+        rig.service->createProject(name, QStringLiteral("ppmv·m"), wave, wave == 816 ? 100.0 : 0.1);
+        rig.service->synchronize();
+        const int step = wave == 816 ? 100 : 40;
+        rig.stage(step, 2, 4);
+        rig.stage(2 * step, 4, 8);
+        rig.stage(3 * step, 6, 12);
+        const auto fitted = rig.service->view().project.stages;
+        rig.stage(999, 10, 20);
+        rig.service->confirmReview();
+        rig.service->fitProject({fitted[0].id, fitted[1].id, fitted[2].id});
+        rig.service->generateFile(name);
+        rig.service->synchronize();
+    };
+    generate(816, QStringLiteral("实验室标准定标"));
+    const auto primary = rig.service->view().files.value(0);
+    check(!primary.isEmpty(), "measured fixture created");
+    generate(1368, longName);
+    rig.service->selectFile(primary);
+    rig.service->synchronize();
+    WaterCalibrationPage page(nullptr, rig.root.path(), rig.service);
+    page.resize(1280,900);
+    page.show();
+    auto *tabs = control<QTabWidget>(page, "calibrationWorkspaces");
+    tabs->setCurrentIndex(3);
+    auto *scroll = qobject_cast<QScrollArea *>(tabs->currentWidget());
+    auto *combo = control<QComboBox>(page, "calibrationFiles");
+    auto *list = control<QListWidget>(page, "calibrationFileList");
+    const int first = combo->findData(primary);
+    check(scroll && first >= 0 && list->count() == 2, "file library populated");
+    struct Scene { int width, scale; bool dark, longName; };
+    for (const Scene scene : {Scene{1280,100,false,false}, {1280,100,true,false}, {1280,100,false,true},
+                              {900,130,false,false}, {900,100,false,true}, {1280,130,true,false}}) {
+        const bool narrow = scene.width == 900;
+        page.resize(scene.width, narrow ? 1000 : 900);
+        page.setTheme(scene.dark, scene.scale);
+        const int row = scene.longName ? 1 - first : first;
+        if (scene.longName) list->setCurrentRow(row);
+        else combo->setCurrentIndex(row);
+        QApplication::processEvents();
+        rig.service->synchronize();
+        for (int i = 0; i < 4; ++i) QApplication::processEvents();
+        check(list->currentRow() == row && combo->currentIndex() == row &&
+              rig.service->view().selected.filename == primary, "browsing and applying a file are independent");
+        auto *rowWidget = list->itemWidget(list->item(row));
+        const auto fullName = combo->itemText(row);
+        check(rowWidget->findChildren<QLabel *>("calibrationWavelengthPill").size() == 1 &&
+              control<QLabel>(*rowWidget,"calibrationWavelengthPill")->text() == fullName.section('_',0,0) &&
+              !control<QLabel>(*rowWidget,"calibrationFileName")->text().startsWith(fullName.section('_',0,0)) &&
+              list->item(row)->toolTip() == (control<QLabel>(*rowWidget, "calibrationFileName")->text().endsWith(QChar(0x2026)) ? fullName : QString()),
+              "filename tooltip appears only for a truncated list item");
+        auto *title = control<QLabel>(page, "calibrationDetailFileName");
+        check(title->toolTip() == (title->text().endsWith(QChar(0x2026)) ? fullName : QString()) && control<QLabel>(page, "calibrationDetailCurrentPill")->isVisible() == (row == first),
+              "detail header follows the candidate and identifies the active file");
+        if (scene.longName) check(title->text().endsWith(QChar(0x2026)), "long candidate title elides to the right");
+        if (scene.width == 1280 && scene.scale == 100 && !scene.longName) {
+            check(title->toolTip().isEmpty() && list->item(row)->toolTip().isEmpty(), "short filename has no redundant tooltip");
+            checkFileHover(page, rowWidget, {}, scene.dark);
+            const auto longRow = 1 - row;
+            checkFileHover(page, list->itemWidget(list->item(longRow)), combo->itemText(longRow), scene.dark);
+        }
+        QStringList stages;
+        for (auto *label : control<QFrame>(page,"calibrationStagePillFrame")->findChildren<QLabel *>())
+            if (label->property("stagePill").toBool()) stages << label->text();
+        const auto expectedStages = scene.longName ? QStringList{"40 ppmv","80 ppmv","120 ppmv"}
+                                                   : QStringList{"100 ppmv","200 ppmv","300 ppmv"};
+        check(stages == expectedStages, "candidate chips contain exactly the stages used by its fit");
+        check(control<QLabel>(page,"calibrationFormula")->text() ==
+              (scene.longName ? QStringLiteral("C = 1 × R + 0") : QStringLiteral("C = 5000 × R + 0")),
+              "formula gives the candidate's measured slope and intercept");
+        const auto visible = scroll->viewport();
+        const auto rect = [&](QWidget *w){ return QRect(w->mapTo(visible,QPoint()),w->size()); };
+        const auto select = rect(control<QPushButton>(page,"calibrationSelectFile"));
+        const auto fileTitle = rect(title);
+        const auto footer = rect(control<QWidget>(page,"calibrationFileFooter"));
+        check(scroll->verticalScrollBar()->maximum() == 0 && scroll->horizontalScrollBar()->maximum() == 0 &&
+              visible->rect().contains(footer), "workspace and footer fit without external scrolling");
+        for (const char *id : {"calibrationSelectFile", "calibrationInspectFile", "calibrationRevise", "calibrationCopyFile",
+                               "calibrationDeleteFile", "calibrationGenerate", "calibrationRefreshFiles", "calibrationBrowseFile",
+                               "calibrationManualImport", "calibrationReplay"}) {
+            auto *button = control<QPushButton>(*scroll, id);
+            check(button->isVisible(), qPrintable(button->objectName() + " is visible in file detail mode"));
+            check(visible->rect().contains(rect(button)) && button->width() >= button->minimumSizeHint().width(),
+                  qPrintable(button->objectName() + " toolbar actions fit within the workspace"));
+        }
+        check(!select.intersects(fileTitle), "action group never overlaps the filename");
+        if (narrow && scene.scale == 130)
+            check(select.top() > fileTitle.bottom(), "narrow large-font actions wrap below the filename");
+        if (!narrow && scene.scale == 100)
+            check(qAbs(select.center().y()-fileTitle.center().y()) <= 2, "wide toolbar shares one row");
+        auto *grid = qobject_cast<QGridLayout *>(control<QWidget>(page,"calibrationMetadata")->layout());
+        check(grid && grid->itemAtPosition(narrow || scene.scale == 130 ? 1 : 0, narrow || scene.scale == 130 ? 1 : 3),
+              "metadata uses four columns or two rows at compact widths");
+    }
+    const auto other = combo->itemData(1 - first).toString();
+    auto *selectFile = control<QPushButton>(page, "calibrationSelectFile");
+    combo->setCurrentIndex(1 - first);
+    combo->setCurrentIndex(first);
+    check(selectFile->isEnabled() && control<QFrame>(page, "calibrationFitCard")->isVisible() &&
+          control<QLabel>(page, "calibrationFormula")->text() == QStringLiteral("C = 5000 × R + 0"),
+          "validated cache hit displays and enables the exact candidate synchronously");
+    control<QPushButton>(page, "calibrationInspectFile")->click();
+    check(!selectFile->isEnabled(), "forced inspection disables selection");
+    combo->setCurrentIndex(1 - first);
+    const auto manual = QStringLiteral("CL = (6895.123456789012R − 1364.123456789) ppmv·m");
+    rig.service->generateManualFile(QStringLiteral("手工输入"), 1368, manual);
+    const auto settle = [&] {
+        QApplication::processEvents();
+        rig.service->synchronize();
+        for (int i = 0; i < 4; ++i) QApplication::processEvents();
+    };
+    settle();
+    auto *card = control<QFrame>(page, "calibrationFitCard");
+    auto *empty = control<QLabel>(page, "calibrationDetailEmpty");
+    check(combo->currentData() == other && card->isVisible() &&
+          control<QLabel>(page,"calibrationFormula")->text() == QStringLiteral("C = 1 × R + 0"),
+          "rapid switching followed by manual generation preserves the last non-active candidate");
+    auto *activeRow = list->itemWidget(list->item(combo->findData(primary)));
+    auto *wavePill = control<QLabel>(*activeRow, "calibrationWavelengthPill");
+    check(control<QLabel>(*activeRow, "calibrationCurrentPill")->isVisible() &&
+          wavePill->isVisible() && wavePill->text() == "816nm",
+          "discarding an outstanding inspection preserves the active row's verified identity after a list rebuild");
+
+    auto *rowName = control<QLabel>(*list->itemWidget(list->currentItem()), "calibrationFileName");
+    rowName->setFixedWidth(120);
+    page.setTheme(false, 100);
+    QApplication::processEvents();
+    const int smallHeight = list->currentItem()->sizeHint().height();
+    const auto smallText = rowName->text();
+    page.setTheme(false, 130);
+    QApplication::processEvents();
+    check(list->currentItem()->sizeHint().height() > smallHeight && rowName->text() != smallText &&
+          rowName->text() == rowName->fontMetrics().elidedText(longName + ".vcal", Qt::ElideRight, rowName->contentsRect().width()),
+          "changing font scale updates existing row height and elision at a fixed width");
+
+    // The service reads drafts outside its state lock. Pause that I/O to fill the real command queue.
+    QSemaphore reading, resume;
+    const auto gate = QObject::connect(rig.service.get(), &CalibrationService::draftProgress, &page,
+        [&](const QString& request, const QString&) {
+            if (request == "queue-test") { reading.release(); resume.acquire(); }
+        }, Qt::DirectConnection);
+    rig.service->combineDrafts({"missing-first", "missing-second"}, "queue-test");
+    check(reading.tryAcquire(1, 5000), "worker entered unlocked draft read");
+    const auto actionsLocked = [&] {
+        for (const char *id : {"calibrationSelectFile", "calibrationRevise", "calibrationCopyFile", "calibrationDeleteFile"})
+            if (control<QPushButton>(page, id)->isEnabled()) return false;
+        return true;
+    };
+    const auto before = control<QLabel>(page, "calibrationFormula")->text();
+    const int unseen = combo->findText(QStringLiteral("1368nm_手工输入.vcal"));
+    combo->setCurrentIndex(unseen);
+    check(card->isVisible() && !empty->isVisible() && control<QWidget>(page, "calibrationMetadata")->isVisible() &&
+          control<QFrame>(page, "calibrationStagePillFrame")->isVisible() && actionsLocked() &&
+          control<QLabel>(page, "calibrationFormula")->text() == before, "uncached candidate retains the previous frame but cannot be applied");
+    QEventLoop delay;
+    QTimer::singleShot(250, &delay, &QEventLoop::quit);
+    delay.exec();
+    check(!card->isVisible() && empty->isVisible() && empty->text().contains(QStringLiteral("正在读取")) &&
+          actionsLocked(), "slow inspection displays loading after the grace period");
+    combo->setCurrentIndex(combo->findData(other));
+    check(selectFile->isEnabled() && card->isVisible() && control<QLabel>(page, "calibrationFormula")->text() == before,
+          "switching back from a delayed inspection uses the cached candidate immediately");
+    for (int i = 0; i < 32; ++i) rig.service->refreshFiles();
+    control<QPushButton>(page, "calibrationInspectFile")->click();
+    check(empty->isVisible() && empty->text().contains(QStringLiteral("队列繁忙")) && !card->isVisible() && !selectFile->isEnabled(),
+          "queue rejection leaves a retryable error instead of an outstanding inspection");
+    resume.release();
+    rig.service->synchronize();
+    QObject::disconnect(gate);
+    control<QPushButton>(page, "calibrationInspectFile")->click();
+    settle();
+    check(card->isVisible() && !empty->isVisible(), "inspection succeeds after queue capacity returns");
+
+    const int manualRow = combo->findText(QStringLiteral("1368nm_手工输入.vcal"));
+    check(manualRow >= 0, "manual file is listed");
+    auto *refresh = control<QPushButton>(page, "calibrationRefreshFiles");
+    const auto manualBytes = read(combo->itemData(manualRow).toString());
+    combo->setCurrentIndex(combo->findData(primary));
+    settle();
+    write(primary, manualBytes);
+    refresh->click();
+    check(card->isVisible() && !selectFile->isEnabled(), "refresh retains the old frame while verifying new parameters");
+    settle();
+    auto *row = list->itemWidget(list->currentItem());
+    const auto actualName = QFileInfo(primary).fileName();
+    const auto channels = card->findChildren<QLabel *>();
+    auto *clFormula = control<QLabel>(page, "calibrationFormula");
+    check(combo->currentData() == primary && card->isVisible() && clFormula->toolTip() == manual &&
+          clFormula->text() == clFormula->fontMetrics().elidedText(manual, Qt::ElideRight, clFormula->contentsRect().width()) &&
+          std::any_of(channels.begin(), channels.end(), [](auto *label){ return label->text().contains(QStringLiteral("1368 nm 原位")); }),
+          "same-path refresh reads the replacement's actual channel and preserves the exact CL formula");
+    check(!control<QLabel>(*row,"calibrationWavelengthPill")->isVisible() &&
+          !control<QLabel>(page,"calibrationDetailWavelengthPill")->isVisible() &&
+          !control<QLabel>(*row,"calibrationCurrentPill")->isVisible() &&
+          !control<QLabel>(page,"calibrationDetailCurrentPill")->isVisible() &&
+          control<QLabel>(*row,"calibrationFileName")->text().startsWith("816nm_") &&
+          control<QLabel>(page,"calibrationDetailFileName")->text() == control<QLabel>(page,"calibrationDetailFileName")->fontMetrics().elidedText(actualName, Qt::ElideRight, control<QLabel>(page,"calibrationDetailFileName")->contentsRect().width()),
+          "a 1368 nm file named 816nm keeps its full name without a misleading wavelength badge");
+    page.resize(900, 1000);
+    QApplication::processEvents();
+    check(scroll->horizontalScrollBar()->maximum() == 0 && scroll->verticalScrollBar()->maximum() == 0,
+          "the full-precision CL formula fits the narrow large-font workspace");
+
+    // Both valid documents occupy exactly the same bytes on disk and carry the same mtime.
+    auto alternate = QJsonDocument::fromJson(manualBytes).object();
+    auto alternateProject = alternate["project"].toObject();
+    const auto originalTask = alternateProject["name"].toString();
+    const auto alternateTask = QStringLiteral("替换测试");
+    alternateProject["name"] = alternateTask;
+    alternate["project"] = alternateProject;
+    alternate.remove("sha256");
+    alternate["sha256"] = QString::fromLatin1(calibrationDigest(alternate));
+    const auto alternateBytes = QJsonDocument(alternate).toJson(QJsonDocument::Compact);
+    const auto modified = QFileInfo(primary).lastModified();
+    const auto replaceSameStamp = [&](const QByteArray& bytes) {
+        check(bytes.size() == manualBytes.size(), "equal-length replacement fixture");
+        write(primary, bytes);
+        QFile file(primary);
+        check(file.open(QIODevice::ReadWrite) && file.setFileTime(modified, QFileDevice::FileModificationTime), "restore fixture mtime");
+        file.close();
+        check(QFileInfo(primary).lastModified() == modified, "mtime matches cached preview");
+    };
+    replaceSameStamp(alternateBytes);
+    refresh->click();
+    settle();
+    check(control<QLabel>(page, "calibrationMetadataTask")->toolTip() == alternateTask, "refresh bypasses matching path, size and mtime");
+    replaceSameStamp(manualBytes);
+    control<QPushButton>(page, "calibrationInspectFile")->click();
+    settle();
+    check(control<QLabel>(page, "calibrationMetadataTask")->toolTip() == originalTask, "inspect bypasses matching path, size and mtime");
+
+    const auto previousSha = rig.service->view().selected.sha256;
+    const auto assertChangedFileRejected = [&] {
+        check(selectFile->isEnabled(), "apply acts on the completed preview");
+        selectFile->click();
+        settle();
+        const auto view = rig.service->view();
+        check(view.error && view.selected.sha256 == previousSha &&
+              control<QLabel>(page, "calibrationStatus")->text().contains(QStringLiteral("文件已变化，请刷新")),
+              "selection reports changed bytes and keeps the previously loaded calibration");
+    };
+    write(primary, read(other)); // Another valid calibration with different parameters.
+    assertChangedFileRejected();
+    const auto formatted = manualBytes + '\n'; // Identical embedded digest, different source bytes.
+    write(primary, formatted);
+    assertChangedFileRejected();
+    refresh->click();
+    settle();
+    selectFile->click();
+    settle();
+    const auto selectedSha = QString::fromLatin1(QCryptographicHash::hash(formatted, QCryptographicHash::Sha256).toHex());
+    const auto applied = rig.service->view();
+    check(!applied.error && applied.selected.filename == primary && applied.selected.sha256 == selectedSha &&
+          applied.selected.project.wavelengthNm == 1368 && !applied.companion.valid,
+          "applying the inspected 1368 nm replacement removes the same-path 816 nm companion");
+    QJsonObject snapshot;
+    QString error;
+    check(rig.service->prepare(snapshot, &error), qPrintable(error));
+    check(snapshot["file_sha256"] == selectedSha && !snapshot.contains("companion_document"),
+          "recording locks exactly the newly inspected source bytes");
+    rig.service->finish();
+    {
+        CalibrationService restarted(rig.root.path());
+        restarted.synchronize();
+        const auto restored = restarted.view();
+        check(restored.selected.valid && restored.selected.filename == primary && restored.selected.sha256 == selectedSha &&
+              restored.selected.project.wavelengthNm == 1368 && !restored.companion.valid,
+              "a fresh service restores the valid single-channel selection from disk");
+    }
+
+    auto corrupt = QJsonDocument::fromJson(manualBytes).object();
+    auto project = corrupt["project"].toObject();
+    project["manual_formula"] = QStringLiteral("CL = (19R + 1) ppmv·m");
+    corrupt["project"] = project;
+    corrupt.remove("sha256");
+    corrupt["sha256"] = QString::fromLatin1(calibrationDigest(corrupt));
+    write(primary, QJsonDocument(corrupt).toJson());
+    const auto invalid = CalibrationFileStore(rig.root.path()).read(primary, false, &error);
+    check(!invalid.valid && invalid.summary.isEmpty() && error.contains(QStringLiteral("系数不匹配")),
+          "a digest-valid file failing semantic validation publishes no summary");
+    refresh->click();
+    settle();
+    check(empty->isVisible() && empty->text() == error && !card->isVisible() && !selectFile->isEnabled() &&
+          !control<QWidget>(page, "calibrationMetadata")->isVisible() &&
+          !control<QFrame>(page, "calibrationStagePillFrame")->isVisible(),
+          "semantic error takes precedence over both old active-file parameters and invalid data");
+    const auto lockedTarget = combo->itemData(manualRow).toString();
+    combo->setCurrentIndex(manualRow);
+    settle();
+    QTimer::singleShot(0, [&] {
+        auto *dialog = qobject_cast<QMessageBox *>(QApplication::activeModalWidget());
+        check(dialog && dialog->text().contains(QFileInfo(lockedTarget).fileName()), "delete confirmation names its locked target");
+        combo->setCurrentIndex(combo->findData(other));
+        dialog->button(QMessageBox::Yes)->click();
+    });
+    control<QPushButton>(page, "calibrationDeleteFile")->click();
+    settle();
+    check(!QFileInfo::exists(lockedTarget) && QFileInfo::exists(other), "changing the candidate in the modal loop cannot redirect deletion");
+    page.close();
+}
+
 int main(int argc,char **argv)
 {
+    QApplication::setAttribute(Qt::AA_DontUseNativeDialogs);
     QApplication app(argc,argv);
     if(app.arguments().value(1)=="--dpi-check") {
         std::cout<<"Qt primary screen DPI scale="<<app.primaryScreen()->devicePixelRatio()<<std::endl;
         check(std::abs(app.primaryScreen()->devicePixelRatio()-app.arguments().value(2).toDouble())<0.01,"Qt renders at the requested process DPI scale");
     }
+    fitGridGeometry();
+    fileWorkspace();
     {
         Rig rig;
         WaterCalibrationPage page(nullptr, rig.root.path(), rig.service);
+        page.resize(1280, 900);
         page.show();
         auto *tabs = control<QTabWidget>(page, "calibrationWorkspaces");
         tabs->setCurrentIndex(3);
@@ -200,32 +720,160 @@ int main(int argc,char **argv)
         rig.service->addStage(100);
         rig.service->synchronize();
         QApplication::processEvents();
-        QTimer::singleShot(0, [&] {
-            auto *dialog = QApplication::activeModalWidget();
-            check(dialog, "manual import opens a dialog");
-            auto *ok = dialog->findChild<QDialogButtonBox*>()->button(QDialogButtonBox::Ok);
-            check(!ok->isEnabled(), "manual formula requires explicit input and wavelength");
-            dialog->findChild<QComboBox*>()->setCurrentIndex(1);
-            control<QLineEdit>(*dialog, "manualCalibrationSlope")->setText("6895");
-            check(!ok->isEnabled(), "both coefficients are required");
-            control<QLineEdit>(*dialog, "manualCalibrationIntercept")->setText("-1364");
-            check(ok->isEnabled(), "user formula is accepted");
-            ok->click();
-        });
-        control<QPushButton>(page, "calibrationManualImport")->click();
+        rig.service->generateManualFile(QStringLiteral("手动定标"), 1368, "CL = (2R + 1) ppmv·m");
+        rig.service->synchronize();
+        QApplication::processEvents();
+        const auto original = rig.service->view().files.value(0);
+        const auto originalBytes = read(original);
+        auto *manual = control<QPushButton>(page, "calibrationManualImport");
+        auto *generate = control<QPushButton>(page, "calibrationGenerate");
+        auto *filename = control<QLineEdit>(page, "calibrationFilename");
+        auto *stack = control<QStackedWidget>(page, "calibrationFilePages");
+        auto *slope = control<QLineEdit>(page, "manualCalibrationSlope");
+        auto *intercept = control<QLineEdit>(page, "manualCalibrationIntercept");
+        auto *remote = control<QPushButton>(page, "manualCalibrationWave816");
+        auto *local = control<QPushButton>(page, "manualCalibrationWave1368");
+        filename->setText("ordinary");
+        manual->click();
+        check(stack->currentIndex() == 1 && manual->isChecked() && !generate->isEnabled(), "inline manual mode starts without a channel or coefficients");
+        filename->setText("discard");
+        control<QPushButton>(page, "manualCalibrationCancel")->click();
+        check(stack->currentIndex() == 0 && filename->text() == "ordinary" && generate->isEnabled(), "cancel restores the ordinary filename and action");
+        manual->click();
+        manual->click();
+        check(stack->currentIndex() == 0 && filename->text() == "ordinary", "toggling import exits manual mode");
+        manual->click();
+        filename->setText(QStringLiteral("手动定标"));
+        slope->setText("6895");
+        intercept->setText("-1364");
+        check(!generate->isEnabled(), "valid coefficients require explicit wavelength");
+        remote->click();
+        local->click();
+        slope->setText("bad");
+        check(!remote->isChecked() && !generate->isEnabled(), "wavelengths are exclusive and invalid coefficients disable generation");
+        const auto txt = rig.root.filePath("formula.txt");
+        const auto bytes = QStringLiteral("CL = (6895.00000000000000001R − 1364) ppmv·m").toUtf8().leftJustified(4096, ' ');
+        const auto loadText = [&](const QByteArray& contents) {
+            write(txt, contents);
+            QTimer::singleShot(0, [&] {
+                auto *dialog = qobject_cast<QFileDialog *>(QApplication::activeModalWidget());
+                check(dialog, "coefficient import opens the text file picker");
+                dialog->selectFile(txt);
+                QMetaObject::invokeMethod(dialog, "accept", Qt::QueuedConnection);
+                if (contents.size() > 4096) QTimer::singleShot(150, [] {
+                    auto *warning = qobject_cast<QMessageBox *>(QApplication::activeModalWidget());
+                    check(warning && warning->text().contains("4096"), "oversize formula shows the size limit");
+                    warning->accept();
+                });
+            });
+            control<QPushButton>(page, "manualCalibrationLoad")->click();
+        };
+        loadText(bytes);
+        check(slope->text() == "6895.00000000000000001" && intercept->text() == "-1364",
+              "4096-byte UTF-8 import preserves coefficient digits");
+        slope->setText("42");
+        loadText(bytes + ' ');
+        check(slope->text() == "42", "4097-byte import preserves the user's input");
+        slope->setText("6895");
+        filename->clear();
+        check(!generate->isEnabled(), "empty manual filename disables generation");
+        filename->setText(QStringLiteral("手动定标"));
+        auto *scroll = qobject_cast<QScrollArea *>(tabs->currentWidget());
+        for (int scene = 0; scene < 3; ++scene) {
+            const bool narrow = scene == 2;
+            page.resize(narrow ? 900 : 1280, narrow ? 1000 : 900);
+            page.setTheme(scene == 1, narrow ? 130 : 100);
+            QApplication::processEvents();
+            check(remote->y() == local->y() && remote->width() >= remote->sizeHint().width() &&
+                  local->width() >= local->sizeHint().width() && stack->currentWidget()->rect().contains(local->geometry()),
+                  "both optical path pills fit on a single row without clipping");
+            check(scroll->horizontalScrollBar()->maximum() == 0 && scroll->verticalScrollBar()->maximum() == 0,
+                  "inline manual workspace has zero outer scrolling");
+            check(control<QLabel>(page, "manualCalibrationFormula")->text() == QStringLiteral("CL = (6895R − 1364) ppmv·m") &&
+                  control<QLabel>(page, "manualCalibrationCheck")->text().contains("5531") &&
+                  control<QLabel>(page, "manualCalibrationHeading")->text().contains(QStringLiteral("1368nm_手动定标 (2).vcal")),
+                  "live formula, check point and proposed filename follow the shared controls");
+        }
+        page.setTheme(false, 100);
+        page.resize(1280, 900);
+        QApplication::processEvents();
+        check(generate->isEnabled(), "valid inline manual formula can be generated");
+        const auto lockedInputs = [&] {
+            return !generate->isEnabled() && !filename->isEnabled() && !slope->isEnabled() && !intercept->isEnabled() &&
+                   !local->isEnabled() && !remote->isEnabled() && !control<QPushButton>(page, "manualCalibrationLoad")->isEnabled();
+        };
+        {
+            QLockFile writer(QFileInfo(original).dir().filePath(".write.lock"));
+            check(writer.tryLock(0), "hold the real calibration writer lock");
+            generate->click();
+            check(lockedInputs(), "all manual inputs and submit lock immediately");
+            generate->click();
+            rig.service->synchronize();
+            QApplication::processEvents();
+            check(stack->currentIndex() == 1 && generate->isEnabled() && filename->isEnabled() && remote->isEnabled() &&
+                  local->isEnabled() && slope->isEnabled() && intercept->isEnabled() && control<QPushButton>(page, "manualCalibrationLoad")->isEnabled() &&
+                  filename->text() == QStringLiteral("手动定标") && slope->text() == "6895" && intercept->text() == "-1364" &&
+                  control<QLabel>(page, "calibrationStatus")->text().contains(QStringLiteral("正在写")), "failed generation unlocks and preserves inputs with a visible error");
+        }
+        generate->click();
         rig.service->synchronize();
         const auto files = rig.service->view().files;
-        check(files.size() == 1, "manual import action generates a calibration file");
+        auto generated = files;
+        generated.removeAll(original);
+        check(generated.size() == 1 && QFileInfo(generated.first()).fileName() == QStringLiteral("1368nm_手动定标 (2).vcal") &&
+              read(original) == originalBytes, "manual import creates a uniquely named file without overwriting the original");
         QApplication::processEvents();
-        check(control<QComboBox>(page, "calibrationFiles")->findData(files.first()) >= 0 &&
-              control<QPlainTextEdit>(page, "calibrationDetails")->toPlainText().contains("6895"),
+        rig.service->synchronize(); // The new candidate now has its own inspection.
+        for (int i = 0; i < 4; ++i) QApplication::processEvents();
+        check(control<QComboBox>(page, "calibrationFiles")->currentData().toString() == generated.first() &&
+              control<QLabel>(page, "calibrationFormula")->text() == QStringLiteral("CL = (6895R − 1364) ppmv·m"),
               "visible file manager shows the newly generated file and formula");
+        check(stack->currentIndex() == 0 && !manual->isChecked() && filename->text() == "ordinary", "successful generation restores the ordinary workspace");
+        manual->click();
+        auto *list = control<QListWidget>(page, "calibrationFileList");
+        const auto pos = list->visualItemRect(list->currentItem()).center();
+        for (auto eventType : {QEvent::MouseButtonPress, QEvent::MouseButtonRelease}) {
+            QMouseEvent event(eventType, QPointF(pos), list->viewport()->mapToGlobal(pos), Qt::LeftButton,
+                              eventType == QEvent::MouseButtonPress ? Qt::LeftButton : Qt::NoButton, Qt::NoModifier);
+            QApplication::sendEvent(list->viewport(), &event);
+        }
+        check(stack->currentIndex() == 0 && !manual->isChecked(), "clicking even the already selected file exits manual mode");
         auto *stages = control<QTableWidget>(page, "calibrationStages");
         check(stages->rowCount() == 0, "file generation does not rebuild hidden stage tables");
+        for (int leave = 0; leave < 4; ++leave) {
+            manual->click();
+            filename->setText("manual draft");
+            if (leave == 0) { tabs->setCurrentIndex(2); tabs->setCurrentIndex(3); }
+            if (leave == 1) {
+                control<QPushButton>(page, "calibrationSectionButton2")->click();
+                control<QPushButton>(page, "calibrationSectionButton1")->click();
+            }
+            if (leave == 2) { page.hide(); page.show(); }
+            if (leave == 3) control<QPushButton>(page, "calibrationRefreshFiles")->click();
+            check(!manual->isChecked() && stack->currentIndex() == 0 && filename->text() == "ordinary" &&
+                  filename->isEnabled() && generate->isEnabled(), "navigation, hide and refresh restore ordinary controls");
+        }
+        manual->click();
+        filename->setText("leave-before-completion");
+        local->click();
+        slope->setText("1");
+        intercept->setText("2");
+        generate->click();
+        check(lockedInputs(), "generation pending before switching away");
+        tabs->setCurrentIndex(2);
+        tabs->setCurrentIndex(3);
+        manual->click();
+        filename->setText("new input");
+        rig.service->synchronize();
+        QApplication::processEvents();
+        check(stack->currentIndex() == 1 && filename->text() == "new input" && filename->isEnabled() &&
+              control<QComboBox>(page, "calibrationFiles")->currentData().toString() == generated.first(),
+              "a completed abandoned generation cannot overwrite a new edit or select its result");
+        manual->click();
         tabs->setCurrentIndex(0);
         check(stages->rowCount() == 1, "returning to acquisition shows the current stages");
         QString error;
-        const auto file = CalibrationFileStore(rig.root.path()).read(files.first(), false, &error);
+        const auto file = CalibrationFileStore(rig.root.path()).read(generated.first(), false, &error);
         const auto fit = file.project.fits.value(1368).parameters;
         check(file.valid && fit.a == 6895 && fit.b == -1364 && file.project.manualFormula == QStringLiteral("CL = (6895R − 1364) ppmv·m"),
               "numeric entries generate the signed formula with its integrated concentration unit");
@@ -602,6 +1250,8 @@ int main(int argc,char **argv)
     checkSteps({true, true, true, true, true, false});
     tabs->setCurrentIndex(3);
     r.bus.setDevice(true, "fpga_virtual_tcp");
+    r.service->synchronize();
+    QApplication::processEvents();
     control<QPushButton>(page,"calibrationSelectFile")->click();
     r.service->synchronize();
     checkSteps({true, true, true, true, true, false});
@@ -612,11 +1262,13 @@ int main(int argc,char **argv)
     r.bus.setDevice(true,r.transport);
     control<QPushButton>(page,"calibrationInspectFile")->click();
     r.service->synchronize();
-    QApplication::processEvents();
-    const auto summary = control<QPlainTextEdit>(page,"calibrationDetails")->toPlainText();
-    check(summary.contains(view.project.name) && summary.contains(QStringLiteral("816 nm 遥测  C =")) &&
-          !summary.contains(QStringLiteral("1368 nm 原位  C =")) && !summary.contains(QStringLiteral("\"project\"")),
-          "file inspection shows a readable selected-wavelength summary without JSON syntax");
+    for (int i = 0; i < 4; ++i) QApplication::processEvents();
+    const auto card = control<QFrame>(page,"calibrationFitCard");
+    const auto channels = card->findChildren<QLabel *>();
+    check(control<QLabel>(page,"calibrationMetadataTask")->toolTip() == view.project.name &&
+          std::any_of(channels.begin(), channels.end(), [](auto *label){ return label->text().contains(QStringLiteral("816 nm 遥测")); }) &&
+          std::none_of(channels.begin(), channels.end(), [](auto *label){ return label->text().contains(QStringLiteral("1368 nm 原位")); }),
+          "file inspection shows the selected task and calibrated channel");
     compensationSelector->click();
     const auto receipt = VaporView::Session::harmonicReceptionTimeUs();
     r.service->noteSensor("PTB210", {{"valid", true}, {"pressure_pa",95000.0},
@@ -646,11 +1298,14 @@ int main(int argc,char **argv)
     checkSteps({true, true, false, false, false, false});
     for(int scale:{100,130}){
         page.setTheme(scale==130,scale);page.resize(1280,1000);QApplication::processEvents();check(page.grab().width()>0,"actual Qt render available");
-        auto *edit=control<QPlainTextEdit>(page,"calibrationDetails");const auto image=edit->viewport()->grab().toImage();
-        const auto background=image.pixelColor(image.width()-4,image.height()-4);
-        check(std::abs(background.lightness()-edit->palette().color(QPalette::Text).lightness())>80,"rendered details text remains readable after light/dark round trip");
+        auto *formula=control<QLabel>(page,"calibrationFormula");
+        const auto image=card->grab().toImage();
+        const auto background=image.pixelColor(image.width()/2,4);
+        check(std::abs(background.lightness()-formula->palette().color(QPalette::WindowText).lightness())>80,
+              "rendered formula text contrasts with its card in both themes");
     }
     page.setTheme(false,100);page.close();r.service->synchronize();
     largeReview();
+    mainWindowFileHover();
     std::cout<<"Independent calibration UI software tests passed.\n";
 }

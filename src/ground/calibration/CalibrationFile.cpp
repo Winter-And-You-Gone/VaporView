@@ -211,14 +211,19 @@ bool CalibrationFileStore::saveAcquisitionProgress(const CalibrationProject& p,Q
 }
 QString CalibrationFileStore::uniqueFilename(const QString& requested) const
 {
+    const QDir dir(directory());
+    return dir.filePath(availableFilename(requested, [&](const QString& name) { return dir.exists(name); }));
+}
+QString CalibrationFileStore::availableFilename(const QString& requested, const std::function<bool(const QString&)>& exists)
+{
     auto name=requested.trimmed();if(name.endsWith(".vcal",Qt::CaseInsensitive))name.chop(5);
     name.replace(QRegularExpression(QStringLiteral("[<>:\"/\\\\|?*\\x00-\\x1f]")),"_");
     while(name.endsWith('.') || name.endsWith(' '))name.chop(1);
     name=name.left(150);if(name.isEmpty())name=QStringLiteral("定标文件");
     if(QRegularExpression("^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])($|\\.)",QRegularExpression::CaseInsensitiveOption).match(name).hasMatch())name.prepend('_');
-    auto path=QDir(directory()).filePath(name+".vcal");
-    for(int n=2;QFileInfo::exists(path);++n)path=QDir(directory()).filePath(name+QStringLiteral(" (%1).vcal").arg(n));
-    return path;
+    auto filename = name + ".vcal";
+    for (int n = 2; exists(filename); ++n) filename = name + QStringLiteral(" (%1).vcal").arg(n);
+    return filename;
 }
 bool CalibrationFileStore::generate(const CalibrationProject& p,const QString& name,CalibrationFile& out,QString *error) const
 {
@@ -251,7 +256,7 @@ CalibrationFile CalibrationFileStore::decode(QByteArray bytes,bool draft,QString
         doc = QJsonDocument(j);
         f.compressedDocument_ = qCompress(doc.toJson(QJsonDocument::Compact), 1);
     }
-    f.summary=documentSummary(doc.object());
+    const auto summary=documentSummary(doc.object());
     const bool reviewComplete = draft && j["review_complete"].toBool();
     const bool fileGenerated = draft && j["file_generated"].toBool();
     doc={};j={};
@@ -260,6 +265,7 @@ CalibrationFile CalibrationFileStore::decode(QByteArray bytes,bool draft,QString
     f.project.fileGenerated = fileGenerated;
     *error=f.project.validate(!draft);if(!error->isEmpty())return f;
     f.valid=true;
+    f.summary=summary;
     if(observer)observer("validated");
     return f;
 }

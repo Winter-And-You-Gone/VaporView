@@ -14,6 +14,7 @@ public:
     void setTheme(bool dark, int fontScalePercent = 100);
     std::shared_ptr<CalibrationService> service() const;
 protected:
+    void hideEvent(QHideEvent *) override;
     void showEvent(QShowEvent *) override;
 private:
     struct State;
@@ -23,5 +24,9 @@ private:
     void refreshReview();
     void refreshFitPreview();
     void refreshCompensation();
+    QWidget *createManualPanel();
+    void setManualMode(bool enabled);
+    void refreshManualPreview();
+    void refreshFileWorkspace(bool forceInspection = false, bool announce = false);
 };
 }
