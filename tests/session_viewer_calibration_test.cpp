@@ -1,0 +1,142 @@
+#include "IndependentCalibrationFixture.h"
+#include "test_settings_sandbox.h"
+#include "test_ui_helpers.h"
+#include "ground/session/CalibrationViewerPage.h"
+#include "ground/session/SessionViewerWidgets.h"
+#include "ground/session/SessionViewerWindow.h"
+#include "shared/session/CalibrationWaves.h"
+
+#include <QApplication>
+#include <QComboBox>
+#include <QFileDialog>
+#include <QLabel>
+#include <QMenu>
+#include <QPushButton>
+#include <QTableView>
+#include <QTimer>
+
+using namespace IndependentCalibrationTest;
+using namespace VaporView::Ground::SessionUi;
+
+int main(int argc, char **argv)
+{
+    QApplication::setAttribute(Qt::AA_DontUseNativeDialogs);
+    QApplication app(argc, argv);
+    Rig rig;
+    auto project = rig.complete().project;
+    // Two different raw frames in one stage, including signed IQ and a gap.
+    auto& rows = project.stages[0].samples[816];
+    const auto dir = rig.root.filePath("calibrations/evidence");
+    const auto run = calibrationUuid();
+    QString error;
+    Session::CalibrationWaves writer;
+    check(writer.open(dir, run, error), qPrintable(error));
+    auto stream = cycle(816, 5, rows[1].feature.cycleId);
+    stream.format = 2;
+    stream.dliaPoints[1].q2 = -725;
+    rows[1].rawWave = writer.append(rows[1].feature.hostTimeUs, stream, error);
+    check(!rows[1].rawWave.isEmpty(), qPrintable(error));
+    auto partial = cycle(816, 7, rows[2].feature.cycleId);
+    partial.dliaPoints.removeAt(1);
+    partial.fragmentFirstPoints = {0, 2};
+    partial.fragmentPointCounts = {1, 1};
+    partial.partial = true;
+    partial.complete = false;
+    rows[2].rawWave = writer.append(rows[2].feature.hostTimeUs, partial, error);
+    rows[3].rawWave = {};
+    auto& mismatched = project.stages[1].samples[816][0];
+    auto wrongCycle = cycle(816, 20, mismatched.feature.cycleId + 1);
+    mismatched.rawWave = writer.append(mismatched.feature.hostTimeUs, wrongCycle, error);
+    writer.close();
+    CalibrationFile file;
+    CalibrationFileStore store(rig.root.path());
+    check(store.generate(project, "viewer", file, &error), qPrintable(error));
+    SessionViewerWindow viewer;
+    viewer.setEnglish(true);
+    viewer.resize(1280, 800);
+    viewer.show();
+    viewer.findChild<QPushButton *>("sessionViewerOpenButton")->click();
+    auto *menu = qobject_cast<QMenu *>(QApplication::activePopupWidget());
+    check(menu && menu->actions().size() == 2, "open menu offers Session and calibration");
+    QTimer choose;
+    QObject::connect(&choose, &QTimer::timeout, [&] {
+        auto *dialog = qobject_cast<QFileDialog *>(QApplication::activeModalWidget());
+        if (!dialog) return;
+        choose.stop();
+        dialog->selectFile(file.filename);
+        QMetaObject::invokeMethod(dialog, "accept");
+    });
+    choose.start(10);
+    menu->actions().last()->trigger();
+    check(VaporViewTest::processEventsUntil(5000, [&] { return viewer.findChild<QTableView *>("calibrationViewerCycles"); }),
+          "open .vcal through the file chooser");
+    auto *cycles = viewer.findChild<QTableView *>("calibrationViewerCycles");
+    auto *component = viewer.findChild<QComboBox *>("calibrationViewerComponent");
+    auto *wave = viewer.findChild<QComboBox *>("calibrationViewerWavelength");
+    auto *stage = viewer.findChild<QComboBox *>("calibrationViewerStage");
+    auto *status = viewer.findChild<QLabel *>("calibrationViewerCycleStatus");
+    auto *plot = viewer.findChild<QWidget *>("calibrationViewerWaveform");
+    auto *page = static_cast<CalibrationViewerPage *>(cycles->parentWidget());
+    wave->setCurrentIndex(wave->findData(816));
+    auto expectStatus = [&](const QString& value) {
+        check(VaporViewTest::processEventsUntil(5000, [&] { return status->text().contains(value); }), qPrintable(status->text()));
+    };
+    auto expectPlot = [&](const QVector<float>& values) {
+        std::unique_ptr<SessionWavePlotWidget> expected(createSessionWavePlotWidget(plot->parentWidget()));
+        expected->resize(plot->size());
+        expected->setSamples(values);
+        check(plot->grab().toImage() == expected->grab().toImage(), "rendered plot matches the expected raw samples");
+    };
+    expectStatus("range 2 … 4");
+    expectPlot({2, 4, 4});
+    cycles->selectRow(1);
+    expectStatus("range 5 … 10");
+    expectPlot({5, 10, 10});
+    component->setCurrentIndex(component->findText("Q2"));
+    expectStatus("range -725 … 0");
+    expectPlot({0, -725, 0});
+    cycles->selectRow(2);
+    expectStatus("2/3 points");
+    expectPlot({7, std::numeric_limits<float>::quiet_NaN(), 14});
+    cycles->selectRow(3);
+    expectStatus("Only the peak");
+    expectPlot({});
+    stage->setCurrentIndex(1);
+    expectStatus("verification failed");
+    expectPlot({});
+    stage->setCurrentIndex(0);
+    wave->setCurrentIndex(wave->findData(1368));
+    expectStatus("range 4 … 8");
+    expectPlot({4, 8, 8});
+
+    const auto moved = rig.root.filePath("archive");
+    check(QDir().rename(dir, moved), "move external evidence");
+    wave->setCurrentIndex(wave->findData(816));
+    cycles->selectRow(1);
+    expectStatus("verification failed");
+    expectPlot({});
+    page->setEvidenceDirectory(moved);
+    expectStatus("range 5 … 10");
+    auto rawPath = QDir(moved).filePath(run + ".waves");
+    auto bytes = read(rawPath);
+    const int frameEnd = rows[2].rawWave["offset"].toString().toInt() + rows[2].rawWave["size"].toInt();
+    bytes[frameEnd - 1] ^= 1;
+    write(rawPath, bytes);
+    cycles->selectRow(2);
+    expectStatus("verification failed");
+    expectPlot({});
+    cycles->selectRow(2);
+    cycles->selectRow(0);
+    cycles->selectRow(1);
+    expectStatus("range 5 … 10");
+    expectPlot({5, 10, 10});
+    auto manual = CalibrationProject::fromManualFormula("manual", 1368, "CL = 3R + 2", &error);
+    check(store.generate(manual, "manual", file, &error), qPrintable(error));
+    check(viewer.openSessionPath(file.filename), "open manual calibration");
+    check(viewer.findChild<QTableView *>("calibrationViewerCycles")->model()->rowCount() == 0 &&
+          viewer.findChild<QLabel *>("calibrationViewerCycleStatus")->text().contains("No acquired cycles"),
+          "manual files have no synthetic cycles");
+    check(viewer.openSessionPath(rig.root.path()), "switch back to Session directories");
+    check(!viewer.findChild<QWidget *>("calibrationViewerWaveform"), "calibration is cleared when opening a Session");
+    return 0;
+}
