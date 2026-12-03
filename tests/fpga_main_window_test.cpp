@@ -1378,6 +1378,13 @@ static QDialog *recordingCalibrationDialog(MainWindow& window)
     return nullptr;
 }
 
+static QComboBox *recordingFileSelector(QDialog *dialog, int wavelength)
+{
+    auto *combo = dialog->findChild<QComboBox*>(QStringLiteral("recordingCalibrationFile%1").arg(wavelength));
+    require(combo && waitUntil([&] { return combo->isEnabled(); }), "recording file choices loaded");
+    return combo;
+}
+
 static void confirmRecordingCalibration(MainWindow& window)
 {
     auto *dialog = recordingCalibrationDialog(window);
@@ -3334,7 +3341,7 @@ static void harmonicRecordingUi()
     recording.start_recording_btn_->trigger();
     auto *confirmation = recordingCalibrationDialog(window);
     check(confirmation, "new formal recording shows a calibration confirmation");
-    auto *files = confirmation->findChild<QComboBox*>(QStringLiteral("recordingCalibrationFile"));
+    auto *files = recordingFileSelector(confirmation, 1368);
     auto *cancel = confirmation->findChild<QAbstractButton*>(QStringLiteral("recordingCalibrationCancel"));
     check(files && cancel, "confirmation has file selection and cancel controls");
     check(files->currentData().toString() == originalFile, "current calibration is selected in the dialog");
@@ -3351,7 +3358,7 @@ static void harmonicRecordingUi()
     recording.start_recording_btn_->trigger();
     confirmation = recordingCalibrationDialog(window);
     check(confirmation, "the recording confirmation can be reopened after cancel");
-    files = confirmation->findChild<QComboBox*>(QStringLiteral("recordingCalibrationFile"));
+    files = recordingFileSelector(confirmation, 1368);
     check(files && files->findData(alternateFile) >= 0, "reopened confirmation lists alternate calibration");
     files->setCurrentIndex(files->findData(alternateFile));
     confirmRecordingCalibration(window);
@@ -3401,6 +3408,17 @@ static void remoteRecordingCalibrationUi()
     const auto simulated = simulator.complete();
     const auto simulatedPath = QFileInfo(file.filename).dir().filePath(QStringLiteral("simulated.vcal"));
     require(QFile::copy(simulated.filename, simulatedPath), "install the simulator calibration alongside the hardware file");
+    using namespace Ground::Calibration;
+    CalibrationFileStore store(calibration.root.path());
+    const auto single = [&](int wave) {
+        QString error;
+        auto project = CalibrationProject::fromManualFormula(QString::number(wave), wave, "CL = 3R", &error);
+        CalibrationFile generated;
+        require(store.generate(project, project.name, generated, &error), "single-channel calibration generated");
+        return generated;
+    };
+    const auto ch0 = single(1368);
+    const auto ch1 = single(816);
     calibration.service->refreshFiles();
     TcpTelemetryLink server;
     require(server.listen(QStringLiteral("127.0.0.1"), 0), "manual recording fake Sky listens");
@@ -3432,7 +3450,7 @@ static void remoteRecordingCalibrationUi()
     requestStart();
     require(window.findChildren<QDialog*>(QStringLiteral("recordingCalibrationDialog")).size() == 1,
             "repeated start does not open a second confirmation");
-    auto *files = dialog->findChild<QComboBox*>(QStringLiteral("recordingCalibrationFile"));
+    auto *files = recordingFileSelector(dialog, 1368);
     require(files && files->findData(file.filename) >= 0, "remote recording lists installed calibration");
     files->setCurrentIndex(files->findData(file.filename));
     auto *status = dialog->findChild<QLabel*>(QStringLiteral("recordingCalibrationStatus"));
@@ -3460,6 +3478,42 @@ static void remoteRecordingCalibrationUi()
     server.writeBytes(codec.encodeFrame(MsgType::CommandAck, TelemetryCodec::serializeCommandAck(ack), 1, 1));
     require(waitUntil([&] { return !calibration.service->view().locked; }) && starts.size() == 1,
             "rejected remote start releases its calibration lock without a second command");
+    requestStart();
+    dialog = recordingCalibrationDialog(window);
+    require(dialog, "reopen confirmation after remote rejection");
+    auto *inSitu = recordingFileSelector(dialog, 1368);
+    auto *column = recordingFileSelector(dialog, 816);
+    require(inSitu->currentData() == simulatedPath && column->currentData() == simulatedPath,
+            "legacy two-channel calibration is selected on both rows");
+    require(inSitu->findData(ch1.filename) < 0 && column->findData(ch0.filename) < 0,
+            "single-channel files are filtered by their calibrated wavelength");
+    inSitu->setCurrentIndex(0);
+    require(column->currentIndex() == 0 && !dialog->findChild<QAbstractButton*>("recordingCalibrationConfirm")->isEnabled(),
+            "clearing the legacy pair leaves both rows empty and prevents a start");
+    inSitu->setCurrentIndex(inSitu->findData(ch0.filename));
+    column->setCurrentIndex(column->findData(ch1.filename));
+    confirmRecordingCalibration(window);
+    require(waitUntil([&] { return starts.size() == 2; }), "start with independent calibration files");
+    const auto pair = QJsonDocument::fromJson(starts.back().payload).object()["runtime"].toObject();
+    require(pair["file_sha256"].toString() == ch1.sha256 &&
+            pair["companion"].toObject()["file_sha256"].toString() == ch0.sha256,
+            "both verified single-channel files reach the recording snapshot");
+    ack.command_seq = starts.back().command_seq;
+    ack.correlation_id = starts.back().correlation_id;
+    server.writeBytes(codec.encodeFrame(MsgType::CommandAck, TelemetryCodec::serializeCommandAck(ack), 2, 2));
+    require(waitUntil([&] { return !calibration.service->view().locked; }), "paired recording rejected by fake Sky");
+    requestStart();
+    dialog = recordingCalibrationDialog(window);
+    require(dialog, "reopen paired recording selection");
+    column = recordingFileSelector(dialog, 816);
+    require(column->currentData() == ch1.filename && recordingFileSelector(dialog, 1368)->currentData() == ch0.filename,
+            "both rows restore their independent selection");
+    column->setCurrentIndex(0);
+    confirmRecordingCalibration(window);
+    require(waitUntil([&] { return starts.size() == 3; }), "start with only the in-situ channel");
+    const auto one = QJsonDocument::fromJson(starts.back().payload).object()["runtime"].toObject();
+    require(one["file_sha256"].toString() == ch0.sha256 && !one.contains("companion") &&
+            !one["channels"].toObject().contains("816"), "explicitly unused channel stays out of the snapshot");
     remote->close();
 }
 
@@ -3698,7 +3752,7 @@ static void liveVirtualFpgaAcquisition(quint16 port)
     check(waitUntil([&] { return recordingCalibrationDialog(window) != nullptr; }, 5000),
           "open native recording calibration confirmation");
     auto *confirmation = recordingCalibrationDialog(window);
-    const auto *files = confirmation->findChild<QComboBox*>(QStringLiteral("recordingCalibrationFile"));
+    const auto *files = recordingFileSelector(confirmation, 1368);
     check(files && files->currentData() == file.filename,
           "recording confirmation selects the isolated calibration file");
     confirmRecordingCalibration(window);
