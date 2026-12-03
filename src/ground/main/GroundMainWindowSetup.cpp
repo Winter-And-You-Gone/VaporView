@@ -6385,7 +6385,13 @@ void MainWindow::setupDataPanels()
     const auto refreshWaterMeasurement = [this] {
         const auto view = state_->calibration_service_->view();
         auto *panel = state_->tcp_wave_panel_;
-        panel->setWaterCalibrationFiles(view.files, view.selected.filename);
+        std::array<QString, 2> selected;
+        for (int channel = 0; channel < 2; ++channel) {
+            const int wave = channel == 0 ? 1368 : 816;
+            const auto& file = view.fileFor(wave);
+            if (file.valid && file.project.wavelengths().contains(wave)) selected[channel] = file.filename;
+        }
+        panel->setWaterCalibrationFiles(view.measurementWavelengths, selected);
         panel->setWaterCalibration(view.selectionKey(), view.selectionNames(),
                                    view.selected.valid ? VaporView::WaterCalibrationUnits::integratedColumn : QString(),
                                    view.acquiring || view.locked || (isRemoteSkyMode() && state_->remote_recording_state_ != 0),
@@ -6427,9 +6433,8 @@ void MainWindow::setupDataPanels()
     connect(state_->calibration_service_.get(), &CalibrationService::changed, this, refreshWaterMeasurement, Qt::QueuedConnection);
     refreshWaterMeasurement();
     connect(state_->tcp_wave_panel_, &TcpWavePanel::waterCalibrationFileSelected, this,
-            [this, refreshWaterMeasurement](const QString &filePath) {
-        if (filePath.isEmpty()) return;
-        state_->calibration_service_->selectFile(filePath,
+            [this, refreshWaterMeasurement](int wavelength, const QString &filePath) {
+        state_->calibration_service_->selectWaveFile(wavelength, filePath,
             [this, refreshWaterMeasurement](const QString &error) {
                 if (error.isEmpty()) return;
                 QMetaObject::invokeMethod(this, [this, refreshWaterMeasurement, error] {

@@ -149,9 +149,6 @@ void MainWindow::updateConnectionStatus(bool connected)
 
     updateSourceModeUi();
     updateRecordingActionStates();
-    updateHomeDeviceStatusCapsules();
-    updateTemperatureTitleButtonsState();
-    updateDeviceConfigState();
 }
 
 bool MainWindow::homeDeviceConnected(VaporView::SkyDeviceId device) const

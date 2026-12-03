@@ -1,4 +1,5 @@
 #include "ground/widgets/CustomTitleBar.h"
+#include "shared/theme/PlotSeriesRenderer.h"
 #include "LogService.h"
 #include "shared/theme/AppTheme.h"
 #include "shared/theme/TopLevelCardStyle.h"
@@ -1236,9 +1237,10 @@ public:
     const QVector<float> &samples() const { return samples_; }
 #endif
 
-    void setSamples(const QVector<float>& samples, qint64 frameWallMsecs = 0)
+    void setSamples(const QVector<float>& samples, qint64 frameWallMsecs = 0, const QVector<int> &indices = {})
     {
         samples_ = samples;
+        sample_indices_ = indices.size() == samples.size() ? indices : QVector<int>{};
         setProperty("sampleCount", samples_.size());
         if (samples_.isEmpty())
         {
@@ -1252,7 +1254,7 @@ public:
         {
             frame_wall_msecs_ = QDateTime::currentMSecsSinceEpoch();
         }
-        updateXAxisLabelProperty();
+        if (!sample_axis_) updateXAxisLabelProperty();
         update();
     }
 
@@ -1269,11 +1271,11 @@ public:
         update();
     }
 
-    void setSampleAxis(bool enabled, quint32 totalPoints = 0, bool keepDisplaySamples = false)
+    void setSampleAxis(bool enabled, quint32 totalPoints = 0)
     {
+        if (sample_axis_ == enabled && total_points_ == totalPoints) return;
         sample_axis_ = enabled;
         total_points_ = totalPoints;
-        keep_display_samples_ = keepDisplaySamples;
         updateXAxisLabelProperty();
         update();
     }
@@ -1341,37 +1343,14 @@ protected:
 
         drawGrid();
 
-        const int columns = std::max(2, static_cast<int>(std::floor(plotRect.width())));
-        QPolygonF polyline;
-        const int vertexCount = keep_display_samples_ ? int(samples_.size()) : std::min<int>(columns, samples_.size());
-        polyline.reserve(vertexCount);
-        const int sampleCount = samples_.size();
-        const auto drawSegment = [&] {
-            if (polyline.size() == 1) painter.drawPoint(polyline.first());
-            else painter.drawPolyline(polyline);
-        };
-        int previousIndex = -1;
+        const int span = sample_indices_.isEmpty() ? int(samples_.size()) : int(total_points_);
+        const double dx = plotRect.width() / std::max(1, span - 1);
+        const double dy = plotRect.height() / (double(maxValue) - minValue);
         painter.setPen(QPen(line_color_, 1.4));
-        for (int x = 0; x < vertexCount; ++x)
-        {
-            const double ratio = vertexCount == 1 ? 0.0 : static_cast<double>(x) / static_cast<double>(vertexCount - 1);
-            const int index = std::clamp(static_cast<int>(std::llround(ratio * (sampleCount - 1))), 0, sampleCount - 1);
-            const float value = samples_.at(index);
-            const bool gap = std::any_of(samples_.cbegin() + previousIndex + 1, samples_.cbegin() + index + 1,
-                [](float sample) { return !std::isfinite(sample); });
-            previousIndex = index;
-            if (gap) {
-                drawSegment();
-                polyline.clear();
-            }
-            if (!std::isfinite(value)) continue;
-            const double normalized = (value - minValue) / std::max(1e-6f, maxValue - minValue);
-            const qreal px = plotRect.left() + ratio * plotRect.width();
-            const qreal py = plotRect.bottom() - normalized * plotRect.height();
-            polyline.append(QPointF(px, py));
-        }
-
-        drawSegment();
+        VaporView::PlotSeriesRenderer::drawLine(painter, samples_.size(), plotRect, [&](int i) {
+            const int index = sample_indices_.isEmpty() ? i : sample_indices_.at(i);
+            return QPointF(plotRect.left() + index * dx, plotRect.bottom() - (double(samples_.at(i)) - minValue) * dy);
+        });
 
         painter.setPen(theme.text);
         setProperty("drawnYTickCount", drawYLabels(painter, plotRect, yIntervals, minValue, maxValue, 3));
@@ -1406,11 +1385,11 @@ private:
 
     QColor line_color_;
     QVector<float> samples_;
+    QVector<int> sample_indices_;
     qint64 frame_wall_msecs_ = 0;
     int sample_axis_max_intervals_ = 4;
     bool sample_axis_ = false;
     quint32 total_points_ = 0;
-    bool keep_display_samples_ = false;
     QString empty_text_ = QStringLiteral("No data");
 };
 
@@ -1593,55 +1572,20 @@ protected:
         drawGrid();
 
         const QColor seriesColor = appThemeColor(AppThemeColor::PlotSeriesWaveOrange, false);
-        if (plot_mode_ == PlotMode::Polyline && count >= 2)
-        {
+        const double dy = plotRect.height() / (double(maxValue) - minValue);
+        const auto pointAt = [&](int i) {
+            const int index = startIndex + i;
+            return QPointF(plotRect.left() + timeRatio(index, startIndex, count, timeAxis) * plotRect.width(),
+                           plotRect.bottom() - (double(visibleValue(index)) - minValue) * dy);
+        };
+        if (plot_mode_ == PlotMode::Polyline && count >= 2) {
             painter.setPen(QPen(seriesColor, 1.5));
-            QPolygonF segment;
-            // Keep historical vertices stable as new peaks extend the time axis.
-            segment.reserve(finiteCount);
-            const auto drawSegment = [&] {
-                if (segment.size() == 1) {
-                    painter.setBrush(seriesColor);
-                    painter.drawEllipse(segment.first(), 2.0, 2.0);
-                } else if (segment.size() > 1) {
-                    painter.drawPolyline(segment);
-                }
-                segment.clear();
-            };
-            for (int i = 0; i < count; ++i)
-            {
-                const float value = visibleValue(startIndex + i);
-                if (!std::isfinite(value))
-                {
-                    drawSegment();
-                    continue;
-                }
-
-                const double ratio = timeRatio(startIndex + i, startIndex, count, timeAxis);
-                const double normalized = (value - minValue) / std::max(1e-6f, maxValue - minValue);
-                segment.push_back(QPointF(plotRect.left() + ratio * plotRect.width(),
-                                          plotRect.bottom() - normalized * plotRect.height()));
-            }
-            drawSegment();
-        }
-        else
-        {
+            VaporView::PlotSeriesRenderer::drawLine(painter, count, plotRect, pointAt);
+        } else {
             painter.setRenderHint(QPainter::Antialiasing, true);
             painter.setPen(Qt::NoPen);
             painter.setBrush(seriesColor);
-            for (int i = 0; i < count; ++i)
-            {
-                const float value = visibleValue(startIndex + i);
-                if (!std::isfinite(value))
-                {
-                    continue;
-                }
-                const double ratio = timeRatio(startIndex + i, startIndex, count, timeAxis);
-                const double normalized = (value - minValue) / std::max(1e-6f, maxValue - minValue);
-                const QPointF point(plotRect.left() + ratio * plotRect.width(),
-                                    plotRect.bottom() - normalized * plotRect.height());
-                painter.drawEllipse(point, 2.5, 2.5);
-            }
+            VaporView::PlotSeriesRenderer::drawScatter(painter, count, plotRect, 2.5, pointAt);
             painter.setRenderHint(QPainter::Antialiasing, false);
         }
 
@@ -1943,18 +1887,11 @@ protected:
         painter.setPen(QPen(blue, 1.5));
         painter.setBrush(blue);
         if (unbinned()) {
-            constexpr int cellPx = 3;
-            const int cols = int(std::ceil(area.width() / cellPx)) + 1;
-            const int rows = int(std::ceil(area.height() / cellPx)) + 1;
-            std::vector<quint8> occupied(size_t(cols) * size_t(rows), 0);
+            VaporView::PlotSeriesRenderer::ScatterCells cells(area, raw_points_.size(), 3.0 / devicePixelRatioF());
             for (int i = int(raw_points_.size()) - 1; i >= 0; --i) {
                 const auto &point = raw_points_.at(i);
                 const auto node = position(point.concentration, point.heightM);
-                const int x = std::clamp(int((node.x() - area.left()) / cellPx), 0, cols - 1);
-                const int y = std::clamp(int((node.y() - area.top()) / cellPx), 0, rows - 1);
-                auto &cell = occupied[size_t(y) * cols + x];
-                if (cell) continue;
-                cell = 1;
+                if (!cells.accept(node)) continue;
                 painter.drawEllipse(node, 2.5, 2.5);
                 nodes_.append(node);
                 node_raw_indices_.append(i);
@@ -2474,6 +2411,7 @@ void TcpWavePanel::setupUi()
     auto *calibrationRow = new QHBoxLayout(home_calibration_bar_);
     calibrationRow->setContentsMargins(8, 0, 8, 0);
     addCalibrationControls(home_calibration_, calibrationRow);
+    home_calibration_bar_->installEventFilter(this);
     control_layout_->addWidget(home_calibration_bar_, 1, 0, 1, 6);
     for (int channel = 0; channel < 2; ++channel) {
         home_channel_labels_[channel] = createChannelHeading(this);
@@ -2751,11 +2689,15 @@ void TcpWavePanel::setFpgaAcquisitionState(bool available, bool busy, bool acqui
 }
 
 void TcpWavePanel::setFpgaWaveform(quint16 source, const QVector<QVector<double>> &samples,
-                                  const QStringList &components, const QString &detail, quint32 totalPoints, bool preview, quint64 sampleStride)
+                                  const QStringList &components, const QString &detail, quint32 totalPoints, bool preview, quint64 sampleStride,
+                                  const QVector<int> &sampleIndices)
 {
     if (source != 0x20 && source != 0x21 && source != 0x30 && source != 0x31) return;
-    fpga_waves_[source] = {samples, components, detail, totalPoints, sampleStride, preview};
-    if (fpga_mode_) refreshFpgaChannel(source & 1);
+    fpga_waves_[source] = {samples, components, detail, totalPoints, sampleStride, preview, sampleIndices};
+    if (fpga_mode_) {
+        if (source < 0x30) refreshFpgaAdc(source & 1);
+        else refreshFpgaChannel(source & 1);
+    }
 }
 
 void TcpWavePanel::setFpgaSecondHarmonicPeak(quint16 source, quint32 cycleId, quint64 timestamp, double peak, bool preview, double rawPeak, qint64 hostMs)
@@ -2785,10 +2727,43 @@ void TcpWavePanel::refreshFpgaWaveform(int changedChannel)
     if (!waveform_page_ && !fpga_mode_) return;
     for (int channel = 0; channel < 2; ++channel) {
         if (changedChannel < 0 || changedChannel == channel) {
+            refreshFpgaAdc(channel);
             refreshFpgaChannel(channel);
             refreshFpgaPeak(channel);
         }
     }
+}
+
+void TcpWavePanel::presentFpgaWave(QLabel *label, const FpgaWaveDisplay &wave, bool empty)
+{
+    if (wave.samples.isEmpty() && !wave.detail.isEmpty()) {
+        label->setText(wave.detail);
+        label->setToolTip(wave.detail);
+        return;
+    }
+    const bool historical = wave.detail.contains(QStringLiteral("历史")) || wave.detail.contains(QStringLiteral("historical"), Qt::CaseInsensitive);
+    const QString quality = historical ? (is_english_ ? QStringLiteral("Historical") : QStringLiteral("历史值"))
+        : empty ? (is_english_ ? QStringLiteral("Unavailable") : QStringLiteral("无有效波形"))
+                : wave.preview ? (is_english_ ? QStringLiteral("Preview") : QStringLiteral("预览"))
+                               : (is_english_ ? QStringLiteral("Complete") : QStringLiteral("完整周期"));
+    label->setText(wave.samples.isEmpty() ? (is_english_ ? QStringLiteral("Waiting for FPGA waveform") : QStringLiteral("等待 FPGA 波形"))
+        : QString(is_english_ ? "%1 points · %2" : "%1 点 · %2")
+            .arg(wave.preview ? QStringLiteral("%1/%2").arg(wave.samples.value(0).size()).arg(wave.totalPoints)
+                              : QString::number(wave.totalPoints)).arg(quality));
+    label->setToolTip(wave.detail);
+}
+
+void TcpWavePanel::refreshFpgaAdc(int channel)
+{
+    if (!waveform_page_) return;
+    const auto raw = fpga_mode_ ? fpga_waves_.value(0x20 + channel) : FpgaWaveDisplay{};
+    const auto values = raw.samples.value(raw.components.indexOf(QStringLiteral("ADC")));
+    const QVector<float> adc(values.cbegin(), values.cend());
+    auto &lane = waveform_page_->lanes[channel];
+    presentFpgaWave(lane.info[0], raw, adc.isEmpty());
+    const quint32 points = adc.isEmpty() || !raw.sampleIndices.isEmpty() ? raw.totalPoints : 1 + (adc.size() - 1) * raw.sampleStride;
+    lane.waves[0]->setSampleAxis(true, points);
+    lane.waves[0]->setSamples(adc, 0, raw.sampleIndices);
 }
 
 void TcpWavePanel::refreshFpgaChannel(int channel)
@@ -2817,49 +2792,33 @@ void TcpWavePanel::refreshFpgaChannel(int channel)
     const int normalizedH2 = dlia.components.indexOf(QStringLiteral("H2/mean(H1)"));
     if (normalizedH2 >= 0) normalized = convert(dlia.samples.value(normalizedH2));
     // Use one display origin for all components of the complete sweep.
+    auto indices = dlia.sampleIndices;
     bool centered = false;
     if (!dlia.preview && h2.size() > 1) {
         const auto [low, peak] = std::minmax_element(h2.cbegin(), h2.cend());
         if (*peak > *low) {
             const auto count = h2.size();
-            const auto offset = (peak - h2.cbegin() + count - count / 2) % count;
+            auto offset = (peak - h2.cbegin() + count - count / 2) % count;
+            if (indices.size() == count && dlia.totalPoints > 0) {
+                const int span = int(dlia.totalPoints);
+                const int origin = (indices.at(peak - h2.cbegin()) + span - span / 2) % span;
+                offset = std::lower_bound(indices.cbegin(), indices.cend(), origin) - indices.cbegin();
+                std::rotate(indices.begin(), indices.begin() + offset, indices.end());
+                for (int &index : indices) index = (index - origin + span) % span;
+            }
             for (auto *trace : {&h1, &h2, &normalized}) {
                 if (trace->size() == count) std::rotate(trace->begin(), trace->begin() + offset, trace->end());
             }
             centered = true;
         }
     }
-    const QString waiting = is_english_ ? QStringLiteral("Waiting for FPGA waveform") : QStringLiteral("等待 FPGA 波形");
-    const auto present = [this, &waiting](QLabel *label, const FpgaWaveDisplay &wave, bool empty) {
-        if (wave.samples.isEmpty() && !wave.detail.isEmpty()) {
-            label->setText(wave.detail);
-            label->setToolTip(wave.detail);
-            return;
-        }
-        const bool historical = wave.detail.contains(QStringLiteral("历史")) || wave.detail.contains(QStringLiteral("historical"), Qt::CaseInsensitive);
-        const QString quality = historical ? (is_english_ ? QStringLiteral("Historical") : QStringLiteral("历史值"))
-            : empty ? (is_english_ ? QStringLiteral("Unavailable") : QStringLiteral("无有效波形"))
-                    : wave.preview ? (is_english_ ? QStringLiteral("Preview") : QStringLiteral("预览"))
-                                   : (is_english_ ? QStringLiteral("Complete") : QStringLiteral("完整周期"));
-        label->setText(wave.samples.isEmpty() ? waiting
-            : QString(is_english_ ? "%1 points · %2" : "%1 点 · %2")
-                .arg(wave.preview ? QStringLiteral("%1/%2").arg(wave.samples.value(0).size()).arg(wave.totalPoints)
-                                  : QString::number(wave.totalPoints)).arg(quality));
-        label->setToolTip(wave.detail);
-    };
     if (waveform_page_) {
         auto &lane = waveform_page_->lanes[channel];
-        const auto raw = fpga_mode_ ? fpga_waves_.value(0x20 + channel) : FpgaWaveDisplay{};
-        const auto adc = convert(raw.samples.value(raw.components.indexOf(QStringLiteral("ADC"))));
-        const std::array<const QVector<float> *, 4> traces{&adc, &h1, &h2, &normalized};
-        for (int row = 0; row < 4; ++row) {
-            const auto &wave = row == 0 ? raw : dlia;
-            present(lane.info[row], wave, traces[row]->isEmpty());
-            const bool rawAdc = row == 0;
-            const quint32 axisPoints = rawAdc && !adc.isEmpty()
-                ? 1 + (adc.size() - 1) * raw.sampleStride : wave.totalPoints;
-            lane.waves[row]->setSampleAxis(true, axisPoints, rawAdc);
-            lane.waves[row]->setSamples(*traces[row]);
+        const std::array<const QVector<float> *, 3> traces{&h1, &h2, &normalized};
+        for (int row = 0; row < 3; ++row) {
+            presentFpgaWave(lane.info[row + 1], dlia, traces[row]->isEmpty());
+            lane.waves[row + 1]->setSampleAxis(true, dlia.totalPoints);
+            lane.waves[row + 1]->setSamples(*traces[row], 0, indices);
         }
     }
     if (!fpga_mode_) return;
@@ -2872,9 +2831,9 @@ void TcpWavePanel::refreshFpgaChannel(int channel)
     const std::array<const QVector<float> *, 3> traces{&h1, &h2, &normalized};
     for (int row = 0; row < 3; ++row) {
         const auto &samples = *traces[row];
-        present(home.info[row], dlia, std::none_of(samples.cbegin(), samples.cend(), [](float v) { return std::isfinite(v); }));
+        presentFpgaWave(home.info[row], dlia, std::none_of(samples.cbegin(), samples.cend(), [](float v) { return std::isfinite(v); }));
         home.plots[row]->setSampleAxis(true, dlia.totalPoints);
-        home.plots[row]->setSamples(samples);
+        home.plots[row]->setSamples(samples, 0, indices);
     }
     if (!dlia.detail.isEmpty()) home.info[2]->setToolTip(dlia.detail + (is_english_
         ? QStringLiteral("\nH2 divided by the mean H1 magnitude in the received cycle or preview.")
@@ -2946,6 +2905,12 @@ void TcpWavePanel::changeEvent(QEvent *event)
 
 bool TcpWavePanel::eventFilter(QObject *watched, QEvent *event)
 {
+    if (watched == home_calibration_bar_ && event->type() == QEvent::Resize) {
+        auto *pairs = static_cast<QBoxLayout*>(home_calibration_bar_->layout()->itemAt(0)->layout());
+        const int required = 2 * (home_calibration_.labels[0]->sizeHint().width() +
+                                  home_calibration_.combos[0]->minimumSizeHint().width() + 5) + 24;
+        pairs->setDirection(home_calibration_bar_->width() >= required ? QBoxLayout::LeftToRight : QBoxLayout::TopToBottom);
+    }
     if (waveform_page_ && watched == waveform_page_->scroll && event &&
         (event->type() == QEvent::Show || event->type() == QEvent::FontChange ||
          event->type() == QEvent::StyleChange || event->type() == QEvent::LayoutRequest))
@@ -3155,11 +3120,11 @@ void TcpWavePanel::applyWaveDisplayMode()
             : kWavePlotMaximumHeight);
     }
 
-    if (showRawWave && wave1_plot_)
+    if (!fpga_mode_ && showRawWave && wave1_plot_)
     {
         wave1_plot_->setSamples(wave1_history_, wave1_wall_msecs_);
     }
-    if (showHarmonicWave && wave4_plot_)
+    if (!fpga_mode_ && showHarmonicWave && wave4_plot_)
     {
         wave4_plot_->setSamples(wave4_history_, wave4_wall_msecs_);
     }
@@ -3410,25 +3375,38 @@ void TcpWavePanel::updateWaveformPageRowMinimumHeights()
 
 void TcpWavePanel::addCalibrationControls(CalibrationControls &controls, QHBoxLayout *row, bool waveformPage)
 {
-    controls.label = new QLabel(row->parentWidget());
-    controls.label->setObjectName(QStringLiteral("waterCalibrationLabel"));
-    controls.label->setAlignment(Qt::AlignLeft | Qt::AlignVCenter);
-    controls.label->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
-    auto *combo = controls.combo = new VaporView::SingleLevelPopupComboBox(row->parentWidget());
-    combo->setObjectName(QStringLiteral("waterCalibrationComboBox"));
-    combo->setProperty("waterCalibrationCombo", true);
-    combo->setProperty("styleSheetManagedHeight", true);
-    combo->setFixedHeight(kTcpButtonHeight);
-    combo->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
-    combo->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
-    combo->setMinimumContentsLength(waveformPage ? 24 : 12);
-    combo->setMinimumWidth(waveformPage ? 280 : 140);
-    combo->setMaximumWidth(waveformPage ? 520 : 260);
-    combo->setSelectionCheckIconProvider([] {
-        return createMenuCheckIcon(appThemeColor(AppThemeColor::MenuCheckText, isDarkThemeEnabled()));
-    });
-    row->addWidget(controls.label, 0, Qt::AlignVCenter);
-    row->addWidget(combo, 0, Qt::AlignVCenter);
+    auto *pairs = new QBoxLayout(waveformPage ? QBoxLayout::LeftToRight : QBoxLayout::TopToBottom);
+    pairs->setContentsMargins(0, 0, 0, 0);
+    pairs->setSpacing(4);
+    for (int channel = 0; channel < 2; ++channel) {
+        const int wave = channel == 0 ? 1368 : 816;
+        auto *label = controls.labels[channel] = new QLabel(QStringLiteral("%1 nm").arg(wave), row->parentWidget());
+        label->setObjectName(QStringLiteral("waterCalibrationLabel%1").arg(wave));
+        auto *combo = controls.combos[channel] = new VaporView::SingleLevelPopupComboBox(row->parentWidget());
+        combo->setObjectName(QStringLiteral("waterCalibrationComboBox%1").arg(wave));
+        combo->setProperty("waterCalibrationCombo", true);
+        combo->setProperty("styleSheetManagedHeight", true);
+        combo->setFixedHeight(kTcpButtonHeight);
+        combo->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+        combo->setMinimumContentsLength(10);
+        combo->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+        combo->setMaximumWidth(waveformPage ? 280 : 260);
+        combo->setSelectionCheckIconProvider([] {
+            return createMenuCheckIcon(appThemeColor(AppThemeColor::MenuCheckText, isDarkThemeEnabled()));
+        });
+        label->setBuddy(combo);
+        auto *pair = new QHBoxLayout;
+        pair->setSpacing(5);
+        pair->addWidget(label);
+        pair->addWidget(combo, 1);
+        pairs->addLayout(pair, 1);
+        connect(combo, &QComboBox::activated, this, [this, wave, combo, channel](int index) {
+            if (water_calibration_locked_ || index < 0) return;
+            const QString path = combo->itemData(index).toString();
+            if (path != water_calibration_selected_paths_[channel]) emit waterCalibrationFileSelected(wave, path);
+        });
+    }
+    row->addLayout(pairs, 1);
     if (waveformPage) {
         auto *button = controls.detailedSettings = new QPushButton(row->parentWidget());
         button->setObjectName(QStringLiteral("wavePageDetailedSettingsButton"));
@@ -3439,16 +3417,7 @@ void TcpWavePanel::addCalibrationControls(CalibrationControls &controls, QHBoxLa
         connect(button, &QPushButton::clicked, this, &TcpWavePanel::fpgaSamplingSettingsRequested);
         row->addWidget(button, 0, Qt::AlignVCenter);
     }
-    row->addStretch(1);
-    connect(combo, &QComboBox::activated, this, [this, combo](int index) {
-        if (water_calibration_locked_ || index < 0 || index >= combo->count()) return;
-        const QString path = combo->itemData(index).toString();
-        if (path.isEmpty() || (path == water_calibration_selected_path_ && !water_calibration_key_.isEmpty())) return;
-        water_calibration_selected_path_ = path;
-        water_calibration_name_ = QFileInfo(path).fileName();
-        syncCalibrationControls();
-        emit waterCalibrationFileSelected(path);
-    });
+    if (waveformPage) row->addStretch(1);
 }
 
 static QString profileResolutionText(int resolution, bool english)
@@ -3549,50 +3518,48 @@ void TcpWavePanel::createWaterPlots(WaterCards &cards, QWidget *parent, int chan
     static_cast<QVBoxLayout *>(cards.profile->layout())->addWidget(cards.layers, 1);
 }
 
-void TcpWavePanel::setWaterCalibrationFiles(const QStringList &files, const QString &selectedPath)
+void TcpWavePanel::setWaterCalibrationFiles(const QMap<QString, int>& wavelengths, const std::array<QString, 2>& selected)
 {
-    water_calibration_files_ = files;
-    water_calibration_selected_path_ = selectedPath;
+    if (water_calibration_files_ == wavelengths && water_calibration_selected_paths_ == selected) return;
+    water_calibration_files_ = wavelengths;
+    water_calibration_selected_paths_ = selected;
     syncCalibrationControls();
 }
 
 void TcpWavePanel::syncCalibrationControls()
 {
-    const auto fileText = is_english_ ? QStringLiteral("Calibration File") : QStringLiteral("定标文件");
-    const QString selectText = is_english_ ? QStringLiteral("Select a calibration file") : QStringLiteral("请选择定标文件");
-    const QString unselectedText = is_english_ ? QStringLiteral("Not selected") : QStringLiteral("未选择");
-    const bool selected = !water_calibration_name_.isEmpty();
-    QString tooltip = selected ? water_calibration_name_ : selectText;
-    if (!selected && water_calibration_files_.isEmpty()) {
-        tooltip = is_english_ ? QStringLiteral("No .vcal files. Generate or import one on the Water Calibration page first.")
-                              : QStringLiteral("没有可用的 .vcal 文件，请先在水汽定标页面生成或导入定标文件。");
-    }
-    if (!water_calibration_detail_.isEmpty()) tooltip += QStringLiteral("\n") + water_calibration_detail_;
+    const QString none = is_english_ ? QStringLiteral("Not selected") : QStringLiteral("未选用");
     const auto update = [&](const CalibrationControls &controls) {
-        auto *combo = controls.combo;
-        if (!combo) return;
-        controls.label->setText(fileText);
-        controls.label->setToolTip(tooltip);
-        combo->setAccessibleName(fileText);
-        combo->setToolTip(tooltip);
-        const QSignalBlocker blocker(combo);
-        combo->clear();
-        if (!selected) {
-            combo->addItem(unselectedText, QString());
-            if (auto *model = qobject_cast<QStandardItemModel *>(combo->model())) model->item(0)->setEnabled(false);
-        }
-        for (const auto &path : water_calibration_files_) combo->addItem(QFileInfo(path).fileName(), path);
-        int index = 0;
-        if (selected) {
-            index = combo->findData(water_calibration_selected_path_);
-            if (index < 0) index = combo->findText(water_calibration_name_);
-            if (index < 0) {
-                index = combo->count();
-                combo->addItem(water_calibration_name_, water_calibration_selected_path_);
+        for (int channel = 0; channel < 2; ++channel) {
+            auto *combo = controls.combos[channel];
+            if (!combo) continue;
+            const int wave = channel == 0 ? 1368 : 816;
+            const auto& selected = water_calibration_selected_paths_[channel];
+            const QString title = (is_english_ ? QStringLiteral("Calibration file · ") : QStringLiteral("定标文件 · "))
+                + VaporView::WaterCalibrationUnits::opticalChannel(channel, is_english_);
+            controls.labels[channel]->setToolTip(title);
+            combo->setAccessibleName(title);
+            combo->setToolTip(title + QLatin1Char('\n') + (selected.isEmpty() ? none : selected));
+            const QSignalBlocker blocker(combo);
+            QStringList paths{QString()};
+            for (auto it = water_calibration_files_.cbegin(); it != water_calibration_files_.cend(); ++it)
+                if (!it.value() || it.value() == wave) paths.append(it.key());
+            if (!selected.isEmpty() && !paths.contains(selected)) paths.append(selected);
+            for (int i = 0; i < paths.size(); ++i) {
+                const auto& path = paths[i];
+                QString name = path.isEmpty() ? none : QFileInfo(path).fileName();
+                if (!path.isEmpty() && water_calibration_files_.value(path, -1) == 0)
+                    name += is_english_ ? QStringLiteral(" (both channels)") : QStringLiteral("（双波长）");
+                if (i >= combo->count()) combo->addItem(name, path);
+                else {
+                    if (combo->itemText(i) != name) combo->setItemText(i, name);
+                    if (combo->itemData(i).toString() != path) combo->setItemData(i, path);
+                }
             }
+            while (combo->count() > paths.size()) combo->removeItem(combo->count() - 1);
+            combo->setCurrentIndex(paths.indexOf(selected));
+            combo->setEnabled(!water_calibration_locked_ && paths.size() > 1);
         }
-        combo->setCurrentIndex(index);
-        combo->setEnabled(!water_calibration_locked_ && !water_calibration_files_.isEmpty());
     };
     update(home_calibration_);
     if (waveform_page_) update(waveform_page_->calibration);
@@ -3602,7 +3569,7 @@ void TcpWavePanel::setWaterCalibration(const QString &key, const QString &name, 
                                        bool locked, const QString &detail, const QString &inSituUnit)
 {
     water_calibration_locked_ = locked;
-    if (key.isEmpty() && name.isEmpty()) water_calibration_selected_path_.clear();
+
     if (water_calibration_key_ == key && water_calibration_name_ == name &&
         water_unit_ == unit && in_situ_unit_ == inSituUnit && water_calibration_detail_ == detail) {
         syncCalibrationControls();

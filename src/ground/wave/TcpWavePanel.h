@@ -62,9 +62,10 @@ public:
     bool isFpgaMode() const { return fpga_mode_; }
     void setFpgaAcquisitionState(bool available, bool busy, bool acquiring, bool rawEnabled);
     void setFpgaWaveform(quint16 source, const QVector<QVector<double>> &samples,
-                         const QStringList &components, const QString &detail, quint32 totalPoints, bool preview = false, quint64 sampleStride = 1);
+                         const QStringList &components, const QString &detail, quint32 totalPoints, bool preview = false, quint64 sampleStride = 1,
+                         const QVector<int> &sampleIndices = {});
     void setFpgaSecondHarmonicPeak(quint16 source, quint32 cycleId, quint64 timestamp, double peak, bool preview, double rawPeak = qQNaN(), qint64 hostMs = 0);
-    void setWaterCalibrationFiles(const QStringList &files, const QString &selectedPath = {});
+    void setWaterCalibrationFiles(const QMap<QString, int>& wavelengths, const std::array<QString, 2>& selected = {});
     void setWaterCalibration(const QString &key, const QString &name, const QString &unit, bool locked, const QString &detail, const QString &inSituUnit = {});
     void clearWaterSamples(); // Concentration time series only.
     void clearWaterProfiles();
@@ -127,7 +128,7 @@ protected:
 
 signals:
     void fpgaSamplingSettingsRequested();
-    void waterCalibrationFileSelected(const QString &filePath);
+    void waterCalibrationFileSelected(int wavelength, const QString &filePath);
     void normalizedSecondHarmonicFrameReady(quint64 timestampUs, QVector<float> samples);
     void rawWaveFrameReady(quint64 timestampUs, QByteArray rawSignalPayload, QByteArray harmonicPayload, VaporView::TcpFloatEncoding floatEncoding);
     void connectionStateChanged(bool connected);
@@ -167,6 +168,7 @@ private:
     void setupUi();
     void refreshFpgaWaveform(int changedChannel = -1);
     void refreshFpgaChannel(int channel);
+    void refreshFpgaAdc(int channel);
     void refreshFpgaPeak(int channel);
     std::array<bool, 2> peak_dirty_{}, water_dirty_{};
     void setupSocket();
@@ -284,8 +286,8 @@ private:
         WaterProfilePlotWidget *layers;
     };
     struct CalibrationControls {
-        QLabel *label = nullptr;
-        VaporView::SingleLevelPopupComboBox *combo = nullptr;
+        std::array<QLabel*, 2> labels{};
+        std::array<VaporView::SingleLevelPopupComboBox*, 2> combos{};
         QPushButton *detailedSettings = nullptr;
     };
     struct WaveformPage;
@@ -297,8 +299,8 @@ private:
     QWidget *home_calibration_bar_ = nullptr;
     std::shared_ptr<WaterProfileAccumulator> water_profile_;
     std::array<QString, 2> last_water_id_, excluded_profile_id_;
-    QStringList water_calibration_files_;
-    QString water_calibration_selected_path_;
+    QMap<QString, int> water_calibration_files_;
+    std::array<QString, 2> water_calibration_selected_paths_;
     bool water_calibration_locked_ = false;
     QString water_calibration_key_, water_calibration_name_, water_unit_, in_situ_unit_, water_calibration_detail_;
     using StabilityWindow = QVector<std::pair<qint64, double>>;
@@ -366,6 +368,7 @@ private:
         quint32 totalPoints = 0;
         quint64 sampleStride = 1;
         bool preview = false;
+        QVector<int> sampleIndices;
     };
     struct FpgaPeakTrend {
         StabilityWindow stability;
@@ -391,6 +394,7 @@ private:
     QPushButton *second_peak_clear_ = nullptr;
     QLabel *fpga_peak_info_label_ = nullptr;
     QLabel *fpga_peak_value_label_ = nullptr;
+    void presentFpgaWave(QLabel *label, const FpgaWaveDisplay &wave, bool empty);
     QMap<quint16, FpgaWaveDisplay> fpga_waves_;
     QMap<quint16, FpgaPeakTrend> fpga_peaks_;
     bool ui_test_connected_ = false;
