@@ -62,6 +62,17 @@ int main(int argc,char **argv)
         r.service->generateFile("mixed subsets",mismatched);
         r.service->synchronize();
         check(r.service->view().error && r.service->view().files==before,"mixed historical subsets cannot generate a file");
+        auto historical = f.project;
+        historical.fits = mismatched.fits;
+        check(store.saveDraft(historical,&error),qPrintable(error));
+        r.service->openProject(draft,true);
+        r.service->synchronize();
+        check(r.service->view().project.fits[816].stageIds != r.service->view().project.fits[1368].stageIds,
+              "a historical draft with different per-channel stage sets still opens");
+        r.service->generateFile("implicit mixed subsets");
+        r.service->synchronize();
+        check(r.service->view().error && store.files()==before,
+              "implicit generation also refuses mixed historical subsets without writing");
         r.service->generateFile("paired subset",selected);
         r.service->synchronize();
         const auto saved = store.read(QDir(store.directory()).filePath("paired subset.vcal"),false,&error);

@@ -22,6 +22,9 @@
 #include <QLockFile>
 #include <QWindow>
 #include <QStyle>
+#include <QPainter>
+#include <QStyleOptionButton>
+#include <QTabBar>
 #include <QHeaderView>
 #include <QGridLayout>
 #include <QProgressBar>
@@ -159,6 +162,49 @@ void largeReview()
     timer.restart();pager->setValue(21);QApplication::processEvents();const auto pageMs=timer.elapsed();
     check(table->item(1,table->columnCount()-1)->text()==id,"pagination retains exact original raw record ID");
     check(pageMs<5000,"one 500-row page does not block the GUI for seconds");
+    auto *reviewPlot = static_cast<CalibrationReviewPlot *>(control<QWidget>(page,"calibrationReviewPlot"));
+    auto *count = control<QLabel>(page,"calibrationSelectedCount");
+    const QPoint dragStart(1,1), dragEnd(reviewPlot->width()-1,reviewPlot->height()-1);
+    QMouseEvent dragPress(QEvent::MouseButtonPress,QPointF(dragStart),reviewPlot->mapToGlobal(dragStart),
+                          Qt::LeftButton,Qt::LeftButton,Qt::NoModifier);
+    QMouseEvent dragRelease(QEvent::MouseButtonRelease,QPointF(dragEnd),reviewPlot->mapToGlobal(dragEnd),
+                            Qt::LeftButton,Qt::NoButton,Qt::NoModifier);
+    QApplication::sendEvent(reviewPlot,&dragPress);
+    QApplication::sendEvent(reviewPlot,&dragRelease);
+    pager->setValue(22);
+    check(reviewPlot->selection().size()==24000 && table->selectionModel()->selectedRows().size()==500 &&
+          count->text()==QStringLiteral("已选 24000 条"),"paging preserves a box selection covering the entire raw dataset");
+    // Narrow the selection to three pages to verify exact Ctrl and audit changes.
+    const QSet<QString> acrossPages{stage.samples[816][0].feature.id, id, stage.samples[816][23999].feature.id};
+    reviewPlot->setSelection(acrossPages);
+    reviewPlot->selectionChanged();
+    pager->setValue(1);
+    check(table->selectionModel()->isRowSelected(0) && reviewPlot->selection()==acrossPages &&
+          count->text()==QStringLiteral("已选 3 条"), "paging restores the intersection and keeps the full plot selection");
+    const auto toggleRow = [&](int row) {
+        const auto at = table->visualItemRect(table->item(row,0)).center();
+        for (auto type : {QEvent::MouseButtonPress,QEvent::MouseButtonRelease}) {
+            QMouseEvent event(type,QPointF(at),table->viewport()->mapToGlobal(at),Qt::LeftButton,
+                              type==QEvent::MouseButtonPress ? Qt::LeftButton : Qt::NoButton,Qt::ControlModifier);
+            QApplication::sendEvent(table->viewport(),&event);
+        }
+    };
+    toggleRow(0);
+    toggleRow(1);
+    auto expectedIds = acrossPages;
+    expectedIds.remove(stage.samples[816][0].feature.id);
+    expectedIds.insert(stage.samples[816][1].feature.id);
+    pager->setValue(48);
+    check(table->selectionModel()->isRowSelected(499) && reviewPlot->selection()==expectedIds &&
+          count->text()==QStringLiteral("已选 3 条"),"Ctrl edits preserve the selected IDs on other pages");
+    control<QLineEdit>(page,"calibrationExclusionReason")->setText(QStringLiteral("跨页审核"));
+    for (const bool excluded : {true,false}) {
+        control<QPushButton>(page,excluded ? "calibrationExclude" : "calibrationRestore")->click();
+        r.service->synchronize(); QApplication::processEvents();
+        const auto checked = r.service->view().project.stages.first();
+        for (const auto& selected : expectedIds) check(checked.isExcluded(selected)==excluded,"all selected IDs reach the audit log");
+        check(checked.statistics(816).excluded==(excluded ? 3 : 0),"cross-page review affects precisely the selected records");
+    }
     for(int scale:{100,130})for(bool dark:{false,true})for(int width:{900,1280}) {
         page.setTheme(dark,scale);page.resize(width,1000);QApplication::processEvents();
         check(page.grab().width()>0,"large-record narrow and normal UI renders in both themes and scales");
@@ -701,6 +747,27 @@ static void fileWorkspace()
     page.close();
 }
 
+static void checkAccentText(const QImage& image)
+{
+    const QColor accent("#1D5AA3");
+    const auto luminance = [](QColor color) {
+        const auto linear = [](double x){ return x <= 0.04045 ? x/12.92 : std::pow((x+0.055)/1.055,2.4); };
+        return 0.2126*linear(color.redF()) + 0.7152*linear(color.greenF()) + 0.0722*linear(color.blueF());
+    };
+    const auto background = image.pixelColor(image.width()/2,4);
+    bool found = false;
+    for (int y=4; y<image.height()-4 && !found; ++y)
+        for (int x=5; x<image.width()-5; ++x) {
+            const auto c = image.pixelColor(x,y);
+            if (qAbs(c.red()-accent.red())<=3 && qAbs(c.green()-accent.green())<=3 && qAbs(c.blue()-accent.blue())<=3) {
+                found = true;
+                break;
+            }
+        }
+    check(found && (luminance(background)+0.05)/(luminance(accent)+0.05)>=4.5,
+          "rendered light-theme accent text contrasts with the control background by at least 4.5:1");
+}
+
 static void pendingFitWorkspace()
 {
     Rig rig;
@@ -766,14 +833,14 @@ static void pendingFitWorkspace()
     library->setCurrentRow(0);
     rig.service->refreshFiles();
     settle();
-    check(library->currentRow()==0 && !control<QPushButton>(page,"calibrationGenerateNow")->isVisible() &&
+    check(library->currentRow()==0 && !control<QLabel>(page,"calibrationPendingStatus")->isVisible() &&
           control<QPushButton>(page,"calibrationSelectFile")->isEnabled(),"ordinary refresh preserves explicit disk browsing");
     pending->click();
-    for (const auto scene : {std::tuple{1280,900,100,false}, {1280,900,100,true}, {900,1000,130,false}}) {
+    for (const auto scene : {std::tuple{1280,900,100,false}, {1280,900,100,true}, {900,1000,130,false}, {900,1000,130,true}}) {
         const auto [width,height,scale,dark] = scene;
         page.setFixedSize(width,height);
         page.setTheme(dark,scale);
-        const std::array actions{"calibrationStartStage","calibrationConfirmReview","calibrationFit","calibrationGenerateNow"};
+        const std::array actions{"calibrationStartStage","calibrationConfirmReview","calibrationFit","calibrationGenerate"};
         for (int i=0; i<4; ++i) {
             tabs->setCurrentIndex(i);
             settle();
@@ -785,6 +852,30 @@ static void pendingFitWorkspace()
                 .arg(scroll->horizontalScrollBar()->maximum()).arg(scroll->verticalScrollBar()->maximum());
             check(scroll->horizontalScrollBar()->maximum()==0 && scroll->verticalScrollBar()->maximum()==0 &&
                   action->isVisible() && scroll->viewport()->rect().contains(buttonRect),qPrintable(geometry));
+            if (width==1280 && !dark && i==0) {
+                auto *stages = control<QTableWidget>(page,"calibrationStages");
+                check(stages->horizontalScrollBar()->maximum()==0 && stages->item(2,8)->text()=="19.25%",
+                      "all nine stage columns including the RSD value fit the acquisition panel");
+            }
+            if (width==1280 && !dark && i==2) {
+                auto *bar = control<QTabWidget>(page,"calibrationFitDetails")->tabBar();
+                checkAccentText(bar->grab(bar->tabRect(0)).toImage());
+                check(results->columnWidth(0)>=results->fontMetrics().horizontalAdvance(results->item(1,0)->text()) + results->iconSize().width() + 6,
+                      "the full three-stage combination and its color dot fit the comparison column");
+            }
+            if (width==1280 && !dark && i==3) {
+                auto *browse = control<QPushButton>(page,"calibrationBrowseFile");
+                QStyleOptionButton hovered;
+                hovered.initFrom(browse);
+                hovered.state |= QStyle::State_MouseOver;
+                hovered.text = browse->text();
+                QImage image(browse->size(),QImage::Format_RGB32);
+                image.fill(Qt::white);
+                QPainter painter(&image);
+                browse->style()->drawControl(QStyle::CE_PushButton,&hovered,&painter,browse);
+                painter.end();
+                checkAccentText(image);
+            }
             if (i==1) {
                 auto *stats=control<QTableWidget>(page,"calibrationStageStatistics");
                 check(stats->geometry().right()<action->x() && qAbs(stats->geometry().center().y()-action->geometry().center().y())<=1,
@@ -794,7 +885,17 @@ static void pendingFitWorkspace()
     }
     page.setTheme(false,100);
     page.setFixedSize(1280,900);
-    control<QPushButton>(page,"calibrationGenerateNow")->click();
+    auto *generate = control<QPushButton>(page,"calibrationGenerate");
+    rig.service->setExternalSessionOpen(true);
+    settle();
+    check(!generate->isEnabled(),"external recording locks ordinary generation on the open management page");
+    rig.service->setExternalSessionOpen(false);
+    settle();
+    check(generate->isEnabled(),"ordinary generation follows service unlock without a filename edit");
+    generate->click();
+    check(!generate->isEnabled() && !filename->isEnabled() && !library->isEnabled() &&
+          !pending->isEnabled() && !control<QPushButton>(page,"calibrationManualImport")->isEnabled(),
+          "generation locks the filename, single submit action, manual entry and library until completion");
     settle();
     QString error;
     const auto path = files->currentData().toString();
@@ -805,21 +906,51 @@ static void pendingFitWorkspace()
           saved.project.fits.value(816).parameters.b==subset.parameters.b && saved.project.stages.size()==3 &&
           library->currentRow()==files->currentIndex() && !pending->isVisible(),
           "empty-name generation selects the saved file with the exact preview stages and coefficients");
+    check(filename->isEnabled() && library->isEnabled() && !generate->isEnabled(),
+          "completed fitted generation unlocks editing and retires the request");
+    tabs->setCurrentIndex(2);
+    auto *fit = control<QPushButton>(page,"calibrationFit");
+    fit->click();
+    settle();
+    results->selectRow(0);
+    check(results->currentRow()==0 && results->item(0,4)->text()==QStringLiteral("预览中"),"subset preview selected before refit");
+    fit->click();
+    settle();
+    auto *curves = static_cast<CalibrationFitPlot *>(control<QWidget>(page,"calibrationFitPlot"));
+    check(results->currentRow()==1 && curves->selectedCurve==curves->activeCurve && curves->selectedCurve==1,
+          "refitting with all stages realigns the highlighted row and plot even when the active row index is unchanged");
+    tabs->setCurrentIndex(3);
+    settle();
+    check(control<QLabel>(page,"calibrationPendingStatus")->text().endsWith("1 + 2 + 3"),"refit previews all three stages");
     for (int n=1; n<=2; ++n) {
-        rig.service->fitProject();
+        if (n==2) rig.service->fitProject();
         settle();
-        filename->setText(QStringLiteral("用户命名"));
+        filename->setText(n==1 ? QStringLiteral("816nm_X.vcal") : QStringLiteral("?816nm_X"));
+        const auto expected = n==1 ? QStringLiteral("816nm_X.vcal") : QStringLiteral("816nm_X (2).vcal");
+        check(pending->accessibleName().endsWith(expected),"preview normalizes wavelength prefixes and collisions");
         control<QPushButton>(page,"calibrationGenerate")->click();
         settle();
-        const auto expected = n==1 ? QStringLiteral("816nm_用户命名.vcal") : QStringLiteral("816nm_用户命名 (2).vcal");
+        const auto refitted = CalibrationFileStore(rig.root.path()).read(files->currentData().toString(),false,&error);
+        check(refitted.valid && refitted.project.fits[816].stageIds.size()==3, "refitted preview writes all three stages");
         check(QFileInfo(files->currentData().toString()).fileName()==expected,"custom filename takes priority and collisions are unique");
     }
     rig.service->fitProject();
     settle();
     check(pending->isVisible(),"refit reopens pending entry");
+    const QString previousDisk = files->currentData().toString();
+    filename->setText("leave-during-save");
+    generate->click();
+    tabs->setCurrentIndex(2);
+    settle();
+    check(files->currentData().toString()==previousDisk && tabs->currentIndex()==2 &&
+          QFileInfo::exists(QDir(CalibrationFileStore(rig.root.path()).directory()).filePath("816nm_leave-during-save.vcal")),
+          "leaving while writing preserves the disk selection when the request completes");
+    rig.service->fitProject();
+    tabs->setCurrentIndex(3);
+    settle();
     rig.service->addStage(500,2000);
     settle();
-    check(!pending->isVisible() && library->currentRow()>=0 &&
+    check(!pending->isVisible() && !generate->isEnabled() && library->currentRow()>=0 &&
           filename->placeholderText()==QStringLiteral("新建或复制文件名"),"stage changes retire the pending fit and restore disk details");
 }
 
@@ -863,7 +994,7 @@ int main(int argc,char **argv)
         check(stack->currentIndex() == 1 && manual->isChecked() && !generate->isEnabled(), "inline manual mode starts without a channel or coefficients");
         filename->setText("discard");
         control<QPushButton>(page, "manualCalibrationCancel")->click();
-        check(stack->currentIndex() == 0 && filename->text() == "ordinary" && generate->isEnabled(), "cancel restores the ordinary filename and action");
+        check(stack->currentIndex() == 0 && filename->text() == "ordinary" && !generate->isEnabled(), "cancel restores the ordinary filename and keeps generation disabled without a fit");
         manual->click();
         manual->click();
         check(stack->currentIndex() == 0 && filename->text() == "ordinary", "toggling import exits manual mode");
@@ -976,7 +1107,7 @@ int main(int argc,char **argv)
             if (leave == 2) { page.hide(); page.show(); }
             if (leave == 3) control<QPushButton>(page, "calibrationRefreshFiles")->click();
             check(!manual->isChecked() && stack->currentIndex() == 0 && filename->text() == "ordinary" &&
-                  filename->isEnabled() && generate->isEnabled(), "navigation, hide and refresh restore ordinary controls");
+                  filename->isEnabled() && !generate->isEnabled(), "navigation, hide and refresh restore ordinary controls without an eligible fit");
         }
         manual->click();
         filename->setText("leave-before-completion");
@@ -1291,7 +1422,26 @@ int main(int argc,char **argv)
     checkSteps({true, true, false, false, false, false});
     auto *stages = control<QTableWidget>(page, "calibrationStages");
     check(stages->rowCount() == 4, "four identical concentrations satisfy the add-stage indicator");
-    for (int i = 3; i >= 0; --i) r.service->removeStage(i);
+    auto *confirmed = control<QCheckBox>(page,"calibrationStableConfirmed");
+    const auto originalStages = r.service->view().project.stages;
+    confirmed->setChecked(true);
+    stages->selectRow(1);
+    check(!confirmed->isChecked(),"switching stage clears its stability confirmation");
+    confirmed->setChecked(true);
+    control<QPushButton>(page,"calibrationStageUp")->click();
+    auto *note = control<QLineEdit>(page,"calibrationStageNote");
+    note->setText("same-stage");
+    control<QPushButton>(page,"calibrationEditStage")->click();
+    r.service->synchronize();
+    auto reordered = r.service->view().project.stages;
+    check(reordered[0].id==originalStages[1].id && reordered[0].note=="same-stage" && reordered[1].note.isEmpty(),
+          "queued move then edit targets the same stage ID");
+    control<QPushButton>(page,"calibrationRemoveStage")->click();
+    r.service->synchronize();
+    QApplication::processEvents();
+    check(!confirmed->isChecked() && r.service->view().project.stageIndex(originalStages[1].id)<0,
+          "deletion falls back to a different stage without inheriting stability");
+    for (const auto& stage : r.service->view().project.stages) r.service->removeStage(stage.id);
     r.service->synchronize();
     checkSteps({true, false, false, false, false, false});
     concentration->setValue(100);

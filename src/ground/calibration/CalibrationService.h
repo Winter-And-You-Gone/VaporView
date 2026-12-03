@@ -72,13 +72,13 @@ public:
     void noteSensor(const QString& source, const QJsonObject& reading);
     void createProject(const QString& name, const QString& unit, int wavelengthNm, double cellPathM);
     void addStage(double concentration, quint64 durationMs = 600000, const QString& note = {});
-    void editStage(int index, double concentration, quint64 durationMs, const QString& note);
-    void moveStage(int index, int delta);
-    void removeStage(int index);
+    void editStage(const QString& stageId, double concentration, quint64 durationMs, const QString& note);
+    void moveStage(const QString& stageId, int delta);
+    void removeStage(const QString& stageId);
     void recordAdc(quint64 host, const FpgaWave::CompletedStream& stream);
     void noteConfiguration(bool remote, const QJsonObject& configuration);
     void replayWaves(const QString& directory, int first, int end);
-    void startStage(int index);
+    void startStage(int index, const QString& confirmedStageId = {});
     void pauseStage(bool stopped = false);
     void exclude(const QString& stage, int wavelength, const QSet<QString>& ids, bool excluded, const QString& reason);
     void confirmReview();

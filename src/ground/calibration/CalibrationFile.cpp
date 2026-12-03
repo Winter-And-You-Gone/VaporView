@@ -209,18 +209,23 @@ bool CalibrationFileStore::saveAcquisitionProgress(const CalibrationProject& p,Q
     ++progress_.sequence;progress_.head=head;progress_.counts=counts;
     return true;
 }
-QString CalibrationFileStore::uniqueFilename(const QString& requested) const
+QString CalibrationFileStore::uniqueFilename(const QString& requested, int wavelength) const
 {
     const QDir dir(directory());
-    return dir.filePath(availableFilename(requested, [&](const QString& name) { return dir.exists(name); }));
+    return dir.filePath(availableFilename(requested, wavelength, [&](const QString& name) { return dir.exists(name); }));
 }
-QString CalibrationFileStore::availableFilename(const QString& requested, const std::function<bool(const QString&)>& exists)
+QString CalibrationFileStore::availableFilename(const QString& requested, int wavelength, const std::function<bool(const QString&)>& exists)
 {
-    auto name=requested.trimmed();if(name.endsWith(".vcal",Qt::CaseInsensitive))name.chop(5);
-    name.replace(QRegularExpression(QStringLiteral("[<>:\"/\\\\|?*\\x00-\\x1f]")),"_");
-    while(name.endsWith('.') || name.endsWith(' '))name.chop(1);
-    name=name.left(150);if(name.isEmpty())name=QStringLiteral("定标文件");
-    if(QRegularExpression("^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])($|\\.)",QRegularExpression::CaseInsensitiveOption).match(name).hasMatch())name.prepend('_');
+    auto name = requested.trimmed();
+    name.remove(QRegularExpression(QStringLiteral(R"([<>:"/\\|?*\x00-\x1f\x7f])")));
+    while (name.endsWith('.') || name.endsWith(' ')) name.chop(1);
+    while (name.endsWith(".vcal", Qt::CaseInsensitive)) name.chop(5);
+    const auto prefix = wavelength ? QStringLiteral("%1nm_").arg(wavelength) : QString();
+    while (!prefix.isEmpty() && name.startsWith(prefix, Qt::CaseInsensitive)) name.remove(0, prefix.size());
+    name = name.trimmed();
+    if (name.isEmpty()) name = QStringLiteral("定标文件");
+    name = (prefix + name).left(150);
+    if (QRegularExpression("^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])($|\\.)",QRegularExpression::CaseInsensitiveOption).match(name).hasMatch()) name.prepend('_');
     auto filename = name + ".vcal";
     for (int n = 2; exists(filename); ++n) filename = name + QStringLiteral(" (%1).vcal").arg(n);
     return filename;
@@ -230,7 +235,7 @@ bool CalibrationFileStore::generate(const CalibrationProject& p,const QString& n
     *error=p.validate(true);if(!error->isEmpty())return false;
     const auto j=document(p,"vaporview_calibration");
     if(!decode(QJsonDocument(j).toJson(QJsonDocument::Compact),false,error).valid)return false;
-    const auto path=uniqueFilename(p.wavelengthNm ? QStringLiteral("%1nm_%2").arg(p.wavelengthNm).arg(name) : name);if(!write(path,j,false,error))return false;
+    const auto path=uniqueFilename(name, p.wavelengthNm);if(!write(path,j,false,error))return false;
     out=read(path,false,error);return out.valid;
 }
 CalibrationFile CalibrationFileStore::decode(QByteArray bytes,bool draft,QString *error,const CalibrationReadObserver& observer)
