@@ -83,7 +83,7 @@ public:
     void confirmReview();
     void fitProject(const QSet<QString>& stages = {});
     void combineDrafts(const QStringList& filenames, const QString& request = {});
-    void generateManualFile(const QString& name, int wavelength, const QString& formula);
+    bool generateManualFile(const QString& name, int wavelength, const QString& formula, const QString& request = {});
     void generateFile(const QString& name);
     void openProject(const QString& filename, bool draft, const QString& request = {});
     // If supplied, completion receives the error (or an empty string) and may run on the worker.
@@ -110,6 +110,7 @@ public:
         const VaporView::Session::HarmonicLayout&, const FpgaWave::NormalizedFeature&) override;
 signals:
     void changed();
+    void manualFileFinished(QString request, QString filename);
     void inspectionFinished(QString request, QJsonObject summary, QString sourceSha256, QString error);
     void localRecordingRaw(bool required);
     void remoteWaveControl(const QJsonObject& command);

@@ -23,6 +23,9 @@ private:
     void refreshReview();
     void refreshFitPreview();
     void refreshCompensation();
+    QWidget *createManualPanel();
+    void setManualMode(bool enabled);
+    void refreshManualPreview();
     void refreshFileWorkspace(bool forceInspection = false, bool announce = false);
 };
 }
