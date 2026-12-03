@@ -29,6 +29,11 @@ struct LiveWaterSnapshot
     LiveWaterChannelReading inSitu1368; // DLIA 0 (0x30)
     LiveWaterChannelReading column816;  // DLIA 1 (0x31)
 };
+struct RecordingCalibrationFile
+{
+    QString filename, sha256;
+    int wavelengthNm = 0; // Historical files can cover both wavelengths.
+};
 struct CalibrationView
 {
     CalibrationProject project;
@@ -89,12 +94,9 @@ public:
     // If supplied, completion receives the error (or an empty string) and may run on the worker.
     void selectFile(const QString& filename,
                     std::function<void(const QString&)> completion = {}, const QString& expectedSha256 = {});
-    // Read a candidate without selecting it. An empty SHA indicates a read error in status.
-    void previewFileForRecording(const QString& filename,
-                                 std::function<void(const QString& sha256, const QString& status)> completion);
-    // A nonempty completion result describes the failure. Callback may run on the service worker.
-    void selectFileForRecording(const QString& filename, const QString& expectedSha256,
-                                std::function<void(const QString&)> completion);
+    static QList<RecordingCalibrationFile> recordingFiles(const QStringList& paths);
+    void selectRecordingFiles(const QMap<int, RecordingCalibrationFile>& choices,
+                              std::function<void(const QString&)> completion);
     void copyFile(const QString& filename, const QString& name);
     void removeFile(const QString& filename, bool archive);
     void importLegacy(const QString& libraryFilename, const QString& fit816, const QString& fit1368);
@@ -182,7 +184,9 @@ private:
     void restoreSelection();
     void submitDraft(const QString& request, std::function<void()> job);
     void listFiles();
-    QString selectFileImpl(const QString& filename, const QString& expectedSha256, bool forRecording);
+    QString selectFileImpl(const QString& filename, const QString& expectedSha256);
+    QString applyRecordingFiles(const QMap<int, RecordingCalibrationFile>& choices);
+    QString saveSelection(const CalibrationFile& file, const CalibrationFile& other);
     bool prepareImpl(QJsonObject&,QString *error);
     template<class Work> auto outsideStateLock(Work work)
     {

@@ -2905,7 +2905,7 @@ void MainWindow::updateTemperatureTitleButtonsState()
             button->setProperty(kRemoteActionIconKeyProperty, QStringLiteral("spinner"));
             setDeviceActionAnimationFrame(button, createRotatedLucideIcon(
                 QStringLiteral("refresh-cw"),
-                toolbarColor(AppThemeColor::ToolbarBlue),
+                toolbarColor(AppThemeColor::ToolbarGreen),
                 homeDeviceActionSpinnerDegrees(device, nowMs)));
         }
         else
@@ -3740,7 +3740,7 @@ void MainWindow::updateDeviceConfigRemoteActionButton(VaporView::SkyDeviceId dev
     {
         button->setProperty(kRemoteActionIconKeyProperty, QStringLiteral("spinner"));
         setDeviceActionAnimationFrame(button, createRotatedLucideIcon(QStringLiteral("refresh-cw"),
-                                                toolbarColor(AppThemeColor::ToolbarBlue),
+                                                toolbarColor(AppThemeColor::ToolbarGreen),
                                                 homeDeviceActionSpinnerDegrees(device, nowMs)));
     }
     else

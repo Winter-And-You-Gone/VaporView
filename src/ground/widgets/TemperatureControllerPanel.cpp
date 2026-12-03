@@ -1741,7 +1741,6 @@ void TemperatureControllerPanel::setupUi()
     controller_mode_combo_ = new SingleLevelPopupComboBox(this);
     configureSingleLevelComboCheckIcon(static_cast<SingleLevelPopupComboBox *>(controller_mode_combo_));
     controller_mode_combo_->setObjectName(QStringLiteral("temperatureControllerModeCombo"));
-    static_cast<SingleLevelPopupComboBox *>(controller_mode_combo_)->setPopupFitContents(true);
     controller_mode_combo_->setSizeAdjustPolicy(QComboBox::AdjustToContents);
     controller_mode_combo_->addItem(QStringLiteral("独立控制"), 0);
     controller_mode_combo_->addItem(QStringLiteral("通道1温差控制"), 1);
@@ -4131,12 +4130,10 @@ void updateTemperaturePlotViewButton(QToolButton *button, const QString& hint)
 }
 
 QComboBox *createSingleLevelPopupComboBox(QWidget *parent,
-                                          bool showSelectionCheck,
-                                          bool popupFitContents)
+                                          bool showSelectionCheck)
 {
     auto *combo = new SingleLevelPopupComboBox(parent);
     combo->setShowSelectionCheck(showSelectionCheck);
-    combo->setPopupFitContents(popupFitContents);
     configureSingleLevelComboCheckIcon(combo);
     return combo;
 }
