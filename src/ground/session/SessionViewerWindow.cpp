@@ -1,4 +1,7 @@
 #include "SessionAllanPage.h"
+#include "CalibrationViewerPage.h"
+#include "ground/calibration/CalibrationFile.h"
+#include <QWidgetAction>
 #include "shared/session/FpgaSessionArchive.h"
 #include "SessionViewerWindow.h"
 #include "shared/diagnostics/UiStallTracer.h"
@@ -371,6 +374,7 @@ void SessionViewerWindow::setupUi()
     layout->setContentsMargins(8, 8, 8, 8);
     layout->setSpacing(8);
     auto *splitter = new QSplitter(Qt::Vertical, content);
+    session_content_ = splitter;
     splitter->setObjectName(QStringLiteral("sessionViewerContentSplitter"));
     splitter->setAttribute(Qt::WA_StyledBackground, true);
     splitter->setAutoFillBackground(true);
@@ -950,6 +954,8 @@ void SessionViewerWindow::setUiTestMode(bool enabled)
 
 void SessionViewerWindow::updateTexts()
 {
+    if (calibration_page_)
+        calibration_page_->setEnglish(is_english_);
     updateNavigation();
     updatePageAvailability();
     allan_page_->setEnglish(is_english_);
@@ -966,8 +972,8 @@ void SessionViewerWindow::updateTexts()
     if (session_directory_.isEmpty())
     {
         setStatusText(is_english_
-            ? QStringLiteral("Choose a session directory to inspect recorded CSV and waveform files.")
-            : QStringLiteral("请选择一个 session 目录来查看录制的 CSV 和波形文件。"));
+            ? QStringLiteral("Open a Session directory or a calibration file (.vcal).")
+            : QStringLiteral("请选择 Session 目录或定标文件（.vcal）。"));
         device_data_page_->setInfoText(is_english_ ? QStringLiteral("No CSV loaded") : QStringLiteral("尚未加载 CSV"));
         waveform_page_->setFrameInfoText(is_english_ ? QStringLiteral("No waveform frame loaded") : QStringLiteral("尚未加载波形帧"));
         waveform_page_->setEnvironmentInfoText(is_english_ ? QStringLiteral("No environmental series loaded") : QStringLiteral("尚未加载环境趋势数据"));
@@ -1171,6 +1177,11 @@ void SessionViewerWindow::finishSessionLoading()
 
 void SessionViewerWindow::clearLoadedData(bool clearPathEdit)
 {
+    if (calibration_page_) {
+        delete calibration_page_;
+        calibration_page_ = nullptr;
+        session_content_->show();
+    }
     frame_preview_timer_->stop();
     pending_frame_preview_ = 0;
     cancelBackgroundWaveformPeakSeries(false);
@@ -1227,6 +1238,11 @@ void SessionViewerWindow::clearLoadedData(bool clearPathEdit)
 
 void SessionViewerWindow::restoreLastSessionPath(const QString& path)
 {
+    if (QFileInfo(path).isFile() && path.endsWith(".vcal", Qt::CaseInsensitive)) {
+        overview_page_->setSessionPath(path);
+        setStatusText(is_english_ ? "Click Reload to open the last calibration file." : "点击“重新加载”即可打开上次的定标文件。");
+        return;
+    }
     const QString sessionDirectory = resolveSessionDirectory(path);
     if (sessionDirectory.isEmpty())
     {
@@ -1250,11 +1266,15 @@ QString SessionViewerWindow::resolveSessionDirectory(const QString& path) const
 
 bool SessionViewerWindow::openSessionPath(const QString& path)
 {
+    if (session_loading_ || ppkBusy()) return false;
+    if (!QFileInfo(path).isDir() && path.endsWith(".vcal", Qt::CaseInsensitive))
+        return loadCalibrationFile(QFileInfo(path).absoluteFilePath());
     const QString sessionDirectory = resolveSessionDirectory(path);
     if (sessionDirectory.isEmpty())
     {
-        setStatusText(is_english_ ? "The selected path is not a session directory or session.json file."
-                                  : "选择的路径不是有效的 session 目录或 session.json 文件。");
+        if (calibration_page_) clearLoadedData(false);
+        setStatusText(is_english_ ? "Choose a Session directory, session.json or a .vcal file."
+                                  : "请选择 Session 目录、session.json 或 .vcal 定标文件。");
         return false;
     }
 
@@ -1268,21 +1288,61 @@ bool SessionViewerWindow::openSessionPath(const QString& path)
     return true;
 }
 
+bool SessionViewerWindow::loadCalibrationFile(const QString& path)
+{
+    using namespace VaporView::Ground::Calibration;
+    setCurrentPage(Page::Data);
+    beginSessionLoading(is_english_ ? "Reading calibration file…" : "正在读取定标文件…");
+    clearLoadedData(false);
+    overview_page_->setSessionPath(path);
+    QEventLoop waiting;
+    QString error;
+    QFutureWatcher<CalibrationFile> watcher;
+    connect(&watcher, &QFutureWatcher<CalibrationFile>::finished, &waiting, &QEventLoop::quit);
+    watcher.setFuture(QtConcurrent::run([path, &error] { return CalibrationFileStore().read(path, false, &error); }));
+    waiting.exec(QEventLoop::ExcludeUserInputEvents);
+    auto file = watcher.result();
+    if (file.valid) {
+        auto *content = session_content_->parentWidget();
+        calibration_page_ = new CalibrationViewerPage(path, std::move(file.project), is_english_, content);
+        content->layout()->addWidget(calibration_page_);
+        session_content_->hide();
+        QSettings settings("VaporView", "SessionViewer");
+        VaporView::setPersistentSetting(settings, QStringLiteral("last_session_directory"), path);
+    }
+    setStatusText(file.valid ? (is_english_ ? "Calibration file loaded." : "已加载定标文件。") : error);
+    finishSessionLoading();
+    return file.valid;
+}
+
 void SessionViewerWindow::onChooseSessionClicked()
 {
     if (session_loading_ || ppkBusy())
         return;
-    const QString initialDir = dataSelectionDirectory();
-    const QString sessionDirectory = QFileDialog::getExistingDirectory(
-        this,
-        is_english_ ? "Choose Data Directory" : "选择数据目录",
-        initialDir,
-        QFileDialog::ShowDirsOnly | QFileDialog::DontResolveSymlinks);
-
-    if (!sessionDirectory.isEmpty())
-    {
-        openSessionPath(sessionDirectory);
+    auto *menu = new VaporView::SingleLevelPopupMenu(this);
+    connect(menu, &QMenu::aboutToHide, menu, &QObject::deleteLater);
+    for (bool calibration : {false, true}) {
+        auto *row = new VaporView::SingleLevelPopupMenuRow(menu);
+        row->setText(calibration ? (is_english_ ? "Open calibration file (.vcal)…" : "打开定标文件（.vcal）…")
+                                 : (is_english_ ? "Open Session directory…" : "打开 Session 目录…"));
+        row->setCloseOnClick(true);
+        auto *action = menu->addRow(row);
+        connect(action, &QAction::triggered, this, [this, calibration] {
+            QString path;
+            if (calibration) {
+                const auto initial = overview_page_->sessionPath();
+                const QString dir = initial.endsWith(".vcal", Qt::CaseInsensitive) ? QFileInfo(initial).absolutePath()
+                    : VaporView::Ground::Calibration::CalibrationFileStore().directory();
+                path = QFileDialog::getOpenFileName(this, is_english_ ? "Open calibration file" : "打开定标文件",
+                    dir, QStringLiteral("VaporView (*.vcal)"));
+            } else {
+                path = QFileDialog::getExistingDirectory(this, is_english_ ? "Choose Data Directory" : "选择数据目录",
+                    dataSelectionDirectory(), QFileDialog::ShowDirsOnly | QFileDialog::DontResolveSymlinks);
+            }
+            if (!path.isEmpty()) openSessionPath(path);
+        }, Qt::QueuedConnection);
     }
+    menu->popupFrom(overview_page_->sessionControls()->findChild<QPushButton *>("sessionViewerOpenButton"));
 }
 
 void SessionViewerWindow::onReloadClicked()
@@ -1303,7 +1363,7 @@ void SessionViewerWindow::onClearViewClicked()
     if (session_loading_ || ppkBusy())
         return;
     const QString previousSessionDirectory = session_directory_;
-    clearLoadedData(previousSessionDirectory.isEmpty());
+    clearLoadedData(previousSessionDirectory.isEmpty() && !calibration_page_);
     if (!previousSessionDirectory.isEmpty())
     {
         session_directory_ = previousSessionDirectory;

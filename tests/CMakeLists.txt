@@ -1267,6 +1267,13 @@ if(VAPORVIEW_ENABLE_OSGEARTH AND WIN32)
 endif()
 vaporview_add_test(NAME main_window_session_viewer_test COMMAND main_window_session_viewer_test)
 
+add_executable(session_viewer_calibration_test session_viewer_calibration_test.cpp)
+target_link_libraries(session_viewer_calibration_test PRIVATE vaporview_ground_session_ui
+    vaporview_water_calibration_core vaporview_fpga_device_core)
+add_dependencies(session_viewer_calibration_test VaporViewRuntimeResources)
+vaporview_add_test(NAME session_viewer_calibration_test COMMAND session_viewer_calibration_test)
+set_tests_properties(session_viewer_calibration_test PROPERTIES LABELS "integration;session-viewer;calibration;ui" TIMEOUT 60)
+
 add_executable(session_viewer_theme_test
     ${CMAKE_CURRENT_SOURCE_DIR}/session_viewer_theme_test.cpp
 )

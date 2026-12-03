@@ -493,7 +493,7 @@ SessionOverviewWidget::SessionOverviewWidget(QWidget *parent)
 
 void SessionOverviewWidget::setEnglish(bool english)
 {
-    session_path_label_->setText(english ? QStringLiteral("Session:") : QStringLiteral("会话:"));
+    session_path_label_->setText(english ? QStringLiteral("Path:") : QStringLiteral("路径:"));
     choose_session_btn_->setToolTip(english ? QStringLiteral("Open Data") : QStringLiteral("打开数据"));
     reload_btn_->setToolTip(english ? QStringLiteral("Reload") : QStringLiteral("重新加载"));
     clear_view_btn_->setToolTip(english ? QStringLiteral("Clear Page") : QStringLiteral("清空页面"));

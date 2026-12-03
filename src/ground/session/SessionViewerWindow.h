@@ -35,6 +35,7 @@ class SessionPlaybackController;
 
 namespace VaporView::Ground::SessionUi
 {
+class CalibrationViewerPage;
 class SessionDeviceDataWidget;
 class SessionLoadingDialog;
 class SessionAllanPage;
@@ -108,6 +109,7 @@ private:
     void clearLoadedData(bool clearPathEdit = true);
     void restoreLastSessionPath(const QString& path);
     QString resolveSessionDirectory(const QString& path) const;
+    bool loadCalibrationFile(const QString& path);
     bool loadSessionDirectory(QString sessionDirectory);
     bool loadSessionMetadata(const QString& sessionDirectory);
     bool loadSensorsCsv();
@@ -146,6 +148,8 @@ private:
     QVector<float> visibleWaveformSamples(const QVector<float>& samples, int& firstSampleIndex) const;
 
     VaporView::Ground::SessionUi::SessionOverviewWidget *overview_page_;
+    VaporView::Ground::SessionUi::CalibrationViewerPage *calibration_page_ = nullptr;
+    QSplitter *session_content_ = nullptr;
     QStackedWidget *page_stack_ = nullptr;
     QSplitter *navigation_splitter_ = nullptr;
     QWidget *sidebar_ = nullptr;
