@@ -162,7 +162,7 @@ CalibrationProject CalibrationProject::create(const QString& n, const QString& u
     CalibrationProject p; p.id=calibrationUuid(); p.name=n; p.unit=u; p.cellPathM = pathM; p.createdUtc=calibrationUtcNow();
     p.softwareVersion=QCoreApplication::applicationVersion(); return p;
 }
-CalibrationProject CalibrationProject::fromManualFormula(const QString& name, int wavelength, const QString& formula, QString *error)
+CalibrationProject CalibrationProject::fromManualFormula(const QString& name, int wavelength, const QString& formula, QString *error, QPair<QString, QString> *coefficients)
 {
     QString text = formula.trimmed().normalized(QString::NormalizationForm_KC);
     text.replace(QChar(0x2212), '-');
@@ -192,6 +192,8 @@ CalibrationProject CalibrationProject::fromManualFormula(const QString& name, in
     fit.parameters.a = slope;
     fit.parameters.b = offset;
     *error = project.validate(true);
+    if (coefficients && error->isEmpty())
+        *coefficients = {match.captured(2), match.hasCaptured(4) ? match.captured(3) + match.captured(4) : QStringLiteral("0")};
     return project;
 }
 QList<int> CalibrationProject::wavelengths() const

@@ -18,7 +18,8 @@
 #include <QDoubleValidator>
 #include <QFileDialog>
 #include <QFile>
-#include <QFormLayout>
+#include <QTimer>
+#include <QPersistentModelIndex>
 #include <QDir>
 #include <QCoreApplication>
 #include <climits>
@@ -26,6 +27,7 @@
 #include <QFrame>
 #include <QGridLayout>
 #include <QHeaderView>
+#include <QListWidgetItem>
 #include <QInputDialog>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -49,6 +51,7 @@
 #include <QTableWidget>
 #include <QToolButton>
 #include <QVBoxLayout>
+#include <QResizeEvent>
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -59,7 +62,7 @@ namespace
 {
 constexpr int SampleRecordIdColumn = 5;
 
-QPushButton *button(const QString& text,const char *id,QHBoxLayout *row,std::function<void()> action)
+QPushButton *button(const QString& text,const char *id,QLayout *row,std::function<void()> action)
 {
     auto *b=new QPushButton(text);b->setObjectName(QLatin1String(id));row->addWidget(b);
     QObject::connect(b,&QPushButton::clicked,b,[action]{action();});return b;
@@ -162,64 +165,199 @@ QString draftLabel(const CalibrationView& view, const QString& path)
     const auto time = created.isValid() ? created.toString("yyyy-MM-dd HH:mm:ss.zzz") : QStringLiteral("未知");
     return QStringLiteral("创建于 %1 · %2").arg(time, QFileInfo(path).fileName());
 }
-QString documentSummary(const QJsonObject& document)
+QString formatFitFormula(const QJsonObject& fit)
 {
-    const auto project = document["project"].toObject();
-    QStringList outputs;
-    const int selected = project["wavelength_nm"].toInt();
-    for (int wave : {816, 1368}) {
-        if (selected && selected != wave) continue;
-        const auto unit = project["channel_units"].toObject().value(QString::number(wave)).toString(project["unit"].toString());
-        outputs << WaterCalibrationUnits::opticalChannel(wave == 816 ? 1 : 0) + "  " + unit;
-    }
-    QStringList lines{QStringLiteral("任务名称  %1\n创建时间（UTC）  %2\n输出单位  %3\n浓度阶段  %4")
-                          .arg(project["name"].toString(), document["created_utc"].toString(), outputs.join(" / "))
-                          .arg(project["stages"].toArray().size())};
-    if (project.contains("cell_effective_path_m")) lines << QStringLiteral("气室有效光程  %1 m").arg(project["cell_effective_path_m"].toDouble());
-    const auto fits = project["fits"].toObject();
-    const auto legacy = project["legacy_fits"].toArray();
-    for (int wave : {816, 1368}) {
-        auto fit = fits[QString::number(wave)].toObject()["parameters"].toObject();
-        if (fit.isEmpty()) {
-            for (const auto& entry : legacy) {
-                const auto candidate = entry.toObject();
-                if (candidate["dataset"].toObject()["wavelength_nm"].toInt() == wave) {
-                    fit = candidate;
-                    break;
-                }
-            }
-        }
-        if (fit.isEmpty()) continue;
-        if (project["origin"] == "manual_formula") {
-            lines << QStringLiteral("手动定标公式  %1").arg(project["manual_formula"].toString());
-            continue;
-        }
-        const auto b = fit["b"].toDouble();
-        lines << QStringLiteral("%1  C = %2 × R %3 %4\n标气 R 范围  %5 至 %6    R²  %7    RMSE  %8").arg(WaterCalibrationUnits::opticalChannel(wave == 816 ? 1 : 0)).arg(fit["a"].toDouble(),0,'g',8).arg(b < 0 ? QStringLiteral("−") : QStringLiteral("+"))
-                     .arg(std::abs(b),0,'g',8).arg(fit["r_min"].toDouble(),0,'g',8).arg(fit["r_max"].toDouble(),0,'g',8)
-                     .arg(fit["r_squared"].isDouble() ? QString::number(fit["r_squared"].toDouble(),'g',6) : QStringLiteral("—"))
-                     .arg(fit["rmse"].toDouble(),0,'g',6);
-    }
-    const auto jsonText = [](const QJsonObject& values) {
-        return values.isEmpty() ? QStringLiteral("未收到") : QString::fromUtf8(QJsonDocument(values).toJson(QJsonDocument::Compact));
-    };
-    for (const QJsonValue stage : project["stages"].toArray()) {
-        for (const QJsonValue snapshot : stage["acquisition_settings"].toArray()) {
-            const auto settings = snapshot["settings"].toObject();
-            auto desired = settings["desired"].toObject();
-            const auto channels = desired.take("channels").toArray();
-            QStringList rows{QStringLiteral("阶段 %1 %2 · 采集 %3 · %4 (UTC)")
-                .arg(stage["concentration"].toDouble()).arg(project["stage_unit"].toString(project["unit"].toString()), snapshot["run"].toString(), snapshot["utc"].toString()),
-                QStringLiteral("公共设置  %1").arg(jsonText(desired))};
-            for (int i = 0; i < channels.size(); ++i)
-                for (const auto group : {"ADC", "DLIA", "DAC", "WMS"})
-                    rows << QStringLiteral("CH%1 %2 设置  %3").arg(i).arg(group, jsonText(channels[i].toObject().value(group).toObject()));
-            rows << QStringLiteral("寄存器回读  %1").arg(jsonText(settings["register_readback"].toObject()));
-            lines << rows.join('\n');
-        }
-    }
-    return lines.join(QStringLiteral("\n\n"));
+    if (fit.isEmpty()) return QStringLiteral("—");
+    const double a = fit.value(QStringLiteral("a")).toDouble();
+    const double b = fit.value(QStringLiteral("b")).toDouble();
+    return QStringLiteral("C = %1 × R %2 %3")
+        .arg(a, 0, 'g', 9)
+        .arg(b < 0 ? QStringLiteral("−") : QStringLiteral("+"))
+        .arg(std::abs(b), 0, 'g', 9);
 }
+
+QString fitNumber(const QJsonValue& value, int precision = 7)
+{
+    return value.isDouble() ? QString::number(value.toDouble(), 'g', precision) : QStringLiteral("—");
+}
+
+QStringList documentStageLabels(const QJsonObject& document)
+{
+    QStringList values;
+    const auto project = document.value(QStringLiteral("project")).toObject();
+    QSet<QString> fittedStages;
+    const auto fits = project["fits"].toObject();
+    for (const auto& fit : fits)
+        for (const auto& id : fit.toObject()["stage_ids"].toArray()) fittedStages.insert(id.toString());
+    for (const auto& stage : project.value(QStringLiteral("stages")).toArray()) {
+        const auto object = stage.toObject();
+        if (!fittedStages.contains(object["id"].toString())) continue;
+        values << QStringLiteral("%1 %2").arg(object.value(QStringLiteral("concentration")).toDouble(), 0, 'g', 8)
+                                              .arg(project.value(QStringLiteral("stage_unit")).toString(
+                                                  project.value(QStringLiteral("unit")).toString()));
+    }
+    return values;
+}
+
+// Chips keep their natural widths. The workspace scroll area uses heightForWidth
+// to grow vertically only when the wrapped stages actually need it.
+class ChipLayout final : public QLayout
+{
+public:
+    explicit ChipLayout(QWidget *parent) : QLayout(parent) { setContentsMargins(0, 0, 0, 0); setSpacing(6); }
+    ~ChipLayout() override { while (auto *item = takeAt(0)) delete item; }
+    void addItem(QLayoutItem *item) override { items_.append(item); }
+    int count() const override { return int(items_.size()); }
+    QLayoutItem *itemAt(int index) const override { return items_.value(index); }
+    QLayoutItem *takeAt(int index) override { return index >= 0 && index < count() ? items_.takeAt(index) : nullptr; }
+    bool hasHeightForWidth() const override { return true; }
+    int heightForWidth(int width) const override { return arrange(QRect(0, 0, width, 0), false); }
+    QSize minimumSize() const override {
+        QSize hint;
+        for (auto *item : items_) hint = hint.expandedTo(item->minimumSize());
+        return hint;
+    }
+    QSize sizeHint() const override {
+        QSize size(0, 0);
+        for (auto *item : items_) {
+            const auto hint = item->sizeHint();
+            size.rwidth() += hint.width() + (size.width() ? spacing() : 0);
+            size.setHeight(qMax(size.height(), hint.height()));
+        }
+        return size;
+    }
+    void setGeometry(const QRect& rect) override { QLayout::setGeometry(rect); arrange(rect, true); }
+private:
+    int arrange(const QRect& rect, bool position) const {
+        int x = 0, y = 0, lineHeight = 0;
+        for (auto *item : items_) {
+            const auto hint = item->sizeHint();
+            if (x && x + hint.width() > rect.width()) { x = 0; y += lineHeight + spacing(); lineHeight = 0; }
+            if (position) item->setGeometry(QRect(rect.topLeft() + QPoint(x, y), hint));
+            x += hint.width() + spacing();
+            lineHeight = qMax(lineHeight, hint.height());
+        }
+        return y + lineHeight;
+    }
+    QList<QLayoutItem *> items_;
+};
+
+class CalibrationDetailsHeader final : public QWidget
+{
+public:
+    explicit CalibrationDetailsHeader(QWidget *parent) : QWidget(parent)
+    {
+        layout_ = new QBoxLayout(QBoxLayout::TopToBottom, this);
+        layout_->setContentsMargins(0, 0, 0, 0);
+        layout_->setSpacing(8);
+        title_ = new QWidget(this);
+        titleLayout_ = new QHBoxLayout(title_);
+        titleLayout_->setContentsMargins(0, 0, 0, 0);
+        actions_ = new QWidget(this);
+        actionLayout_ = new ChipLayout(actions_);
+        actionLayout_->setContentsMargins(0, 0, 0, 0);
+        actionLayout_->setSpacing(4);
+        layout_->addWidget(title_, 1);
+        layout_->addWidget(actions_, 0, Qt::AlignLeft);
+    }
+    QHBoxLayout *titleLayout() const { return titleLayout_; }
+    QLayout *actionLayout() const { return actionLayout_; }
+    void reflow() {
+        const int idealWidth = actionLayout_->sizeHint().width();
+        const int available = qMin(width(), idealWidth);
+        actions_->setFixedSize(available, actionLayout_->heightForWidth(available));
+        const bool wrap = width() < idealWidth + fontMetrics().height() * 14;
+        layout_->setDirection(wrap ? QBoxLayout::TopToBottom : QBoxLayout::LeftToRight);
+    }
+protected:
+    void resizeEvent(QResizeEvent *event) override { QWidget::resizeEvent(event); reflow(); }
+private:
+    QBoxLayout *layout_;
+    QWidget *title_, *actions_;
+    QHBoxLayout *titleLayout_;
+    ChipLayout *actionLayout_;
+};
+
+class MetadataGrid final : public QWidget
+{
+public:
+    explicit MetadataGrid(QWidget *parent) : QWidget(parent), grid_(new QGridLayout(this)) {
+        grid_->setContentsMargins(4, 6, 4, 6);
+        grid_->setHorizontalSpacing(12);
+        grid_->setVerticalSpacing(8);
+    }
+    void addField(QWidget *field) {
+        fields_.append(field);
+        grid_->addWidget(field, (fields_.size()-1)/2, (fields_.size()-1)%2);
+    }
+    int uiScale = 100;
+    void reflow() {
+        const int columns = width() >= qRound(660 * uiScale / 100.0) ? 4 : 2;
+        if (columns == columns_) return;
+        columns_ = columns;
+        for (int i = 0; i < fields_.size(); ++i) {
+            grid_->removeWidget(fields_[i]);
+            grid_->addWidget(fields_[i], i / columns, i % columns);
+        }
+        for (int i = 0; i < 4; ++i) grid_->setColumnStretch(i, i < columns ? 1 : 0);
+    }
+protected:
+    void resizeEvent(QResizeEvent *event) override { QWidget::resizeEvent(event); reflow(); }
+private:
+    QGridLayout *grid_;
+    QList<QWidget *> fields_;
+    int columns_ = 0;
+};
+
+class ElidedLabel final : public QLabel
+{
+public:
+    explicit ElidedLabel(QWidget *parent = nullptr) : QLabel(parent) { setTextFormat(Qt::PlainText); setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred); }
+    QSize minimumSizeHint() const override { return QSize(0, QLabel::minimumSizeHint().height()); }
+    QSize sizeHint() const override { return QSize(fontMetrics().horizontalAdvance(fullText_), QLabel::sizeHint().height()); }
+    void setFullText(const QString& text, const QString& filename = {})
+    {
+        if (text == fullText_ && filename == filename_) return;
+        fullText_ = text;
+        filename_ = filename;
+        updateText();
+        updateGeometry();
+    }
+    std::function<void(const QString&)> updateItemTip;
+protected:
+    void resizeEvent(QResizeEvent *event) override { QLabel::resizeEvent(event); updateText(); }
+    void changeEvent(QEvent *event) override
+    {
+        QLabel::changeEvent(event);
+        if (event->type() == QEvent::FontChange) { updateText(); updateGeometry(); }
+    }
+private:
+    void updateText()
+    {
+        const auto elided = fontMetrics().elidedText(fullText_, Qt::ElideRight, contentsRect().width());
+        QLabel::setText(elided);
+        const auto tip = filename_.isEmpty() ? fullText_ : (elided == fullText_ ? QString{} : filename_);
+        setToolTip(tip);
+        if (updateItemTip) updateItemTip(tip);
+    }
+    QString fullText_, filename_;
+};
+
+void showVerifiedFileName(const QString& fileName, int wavelength, QLabel *pill, ElidedLabel *name)
+{
+    const auto prefix = QString::number(wavelength) + QStringLiteral("nm");
+    const bool matches = wavelength > 0 && fileName.startsWith(prefix + '_');
+    name->setFullText(matches ? fileName.mid(prefix.size() + 1) : fileName, fileName);
+    pill->setVisible(matches);
+    if (!matches) return;
+    pill->setText(prefix);
+    if (pill->property("wavelength").toInt() != wavelength) {
+        pill->setProperty("wavelength", wavelength);
+        pill->style()->unpolish(pill);
+        pill->style()->polish(pill);
+    }
+}
+
 constexpr std::array<int,2> CompensationWavelengths{816,1368};
 }
 struct WaterCalibrationPage::State
@@ -252,7 +390,27 @@ struct WaterCalibrationPage::State
     QStringList displayedFiles, displayedDrafts;
     QMap<QString, QString> displayedDraftDates;
     int statisticsRevision = -1;
-    QPlainTextEdit *details;
+    QListWidget *fileList = nullptr;
+    CalibrationDetailsHeader *fileHeader = nullptr;
+    QPushButton *selectFile = nullptr;
+    QPushButton *inspectFile, *deleteFile;
+    std::array<QPushButton *,2> verifiedFileActions{};
+    QWidget *detailPanel = nullptr;
+    ElidedLabel *detailFileName = nullptr;
+    QLabel *detailWavelengthPill = nullptr;
+    QLabel *detailCurrentPill = nullptr;
+    QLabel *detailEmpty = nullptr;
+    QFrame *fitCard = nullptr;
+    QGridLayout *fitCardLayout = nullptr;
+    MetadataGrid *metadataContainer = nullptr;
+    QWidget *stageContainer = nullptr;
+    ElidedLabel *metadataTask = nullptr;
+    ElidedLabel *metadataCreated = nullptr;
+    ElidedLabel *metadataUnit = nullptr;
+    ElidedLabel *metadataPath = nullptr;
+    QLabel *stageCaption = nullptr;
+    QWidget *stagePills = nullptr;
+    ChipLayout *stagePillsLayout = nullptr;
     QLabel *acquisitionRsd;
     QCheckBox *useCompensationExample;
     QWidget *compensationExampleFields;
@@ -265,8 +423,39 @@ struct WaterCalibrationPage::State
     CalibrationReviewPlot *trend816,*trend1368;
     QSet<QString> selectedIds;
     QString reviewFingerprint,lastMessage;
+    QStackedWidget *filePages;
+    QPushButton *manualButton, *manualLoad, *generate;
+    QButtonGroup *manualWave;
+    QLineEdit *slope, *intercept;
+    QLabel *manualFormula, *manualCheck, *manualHeading;
+    QString normalFilename, manualRequest, generatedCandidate;
+    QString inspectedFilePath, inspectionRequest, inspectionError, displayedDocumentDigest;
+    struct FileStamp {
+        QString path;
+        QDateTime modified;
+        qint64 size = -1;
+        static FileStamp read(const QString& path) {
+            const QFileInfo info(path);
+            return {info.canonicalFilePath(), info.lastModified(), info.size()};
+        }
+        bool operator==(const FileStamp& other) const {
+            return path == other.path && modified == other.modified && size == other.size;
+        }
+    };
+    struct FilePreview {
+        QString path, sourceSha256;
+        QJsonObject document;
+        FileStamp stamp;
+        int wavelength() const { return document["project"].toObject()["wavelength_nm"].toInt(); }
+    };
+    FileStamp requestedStamp;
+    FilePreview candidate;
+    QHash<QString, FilePreview> inspectedFiles;
+    QTimer *loadingDelay;
+    int fileRowHeight = 36;
+    QStringList listedPaths;
+    QString activeFile, companionFile, selectionKey;
     int stageIndex=-1;
-    quint64 inspection=0;
 };
 WaterCalibrationPage::WaterCalibrationPage(QWidget *parent,const QString& root,std::shared_ptr<CalibrationService> service)
     :QWidget(parent),state_(std::make_unique<State>())
@@ -627,113 +816,225 @@ WaterCalibrationPage::WaterCalibrationPage(QWidget *parent,const QString& root,s
     connect(s.comparison, &QTableWidget::currentCellChanged, this, [this]{ refreshFitPreview(); });
     workspace(fitting,QStringLiteral("拟合"));
 
-    auto *files=new QWidget;auto *f=new QVBoxLayout(files);auto *fileRow=new QHBoxLayout;
-    s.filename=new QLineEdit;s.filename->setObjectName("calibrationFilename");s.filename->setPlaceholderText(QStringLiteral("自定义中文文件名（不覆盖已有文件）"));fileRow->addWidget(s.filename,1);
-    button(QStringLiteral("生成 .vcal"),"calibrationGenerate",fileRow,[this]{state_->service->generateFile(state_->filename->text());});f->addLayout(fileRow);
-    s.files=new VaporView::SingleLevelPopupComboBox;s.files->setObjectName("calibrationFiles");f->addWidget(s.files);
-    auto *manage=new QHBoxLayout;
-    button(QStringLiteral("查看文件详情"),"calibrationInspectFile",manage,[this]{state_->service->inspectFile(state_->files->currentData().toString());});
-    button(QStringLiteral("选择用于测量 / 校验"),"calibrationSelectFile",manage,[this]{state_->service->selectFile(state_->files->currentData().toString());});
-    button(QStringLiteral("导入外部 .vcal"),"calibrationBrowseFile",manage,[this]{const auto path=QFileDialog::getOpenFileName(this,QStringLiteral("导入定标文件"),{},"Calibration (*.vcal)");if(!path.isEmpty())state_->service->copyFile(path,QFileInfo(path).fileName());});
-    button(QStringLiteral("创建修订任务"),"calibrationRevise",manage,[this]{state_->service->openProject(state_->files->currentData().toString(),false);});
-    button(QStringLiteral("刷新文件"),"calibrationRefreshFiles",manage,[this]{state_->service->refreshFiles();});f->addLayout(manage);
-    auto *replayRow=new QHBoxLayout;
-    button(QStringLiteral("导入手动公式…"), "calibrationManualImport", replayRow, [this] {
-        QDialog dialog(this);
-        dialog.setWindowTitle(QStringLiteral("导入手动定标公式"));
-        auto *body = new QWidget;
-        (new QVBoxLayout(&dialog))->addWidget(body);
-        auto *form = new QFormLayout(body);
-        auto *name = new QLineEdit(QStringLiteral("手动定标"));
-        auto *wave = new VaporView::SingleLevelPopupComboBox;
-        wave->addItem(WaterCalibrationUnits::opticalChannel(1), 816);
-        wave->addItem(WaterCalibrationUnits::opticalChannel(0), 1368);
-        wave->setPlaceholderText(QStringLiteral("选择公式对应的光路"));
-        wave->setCurrentIndex(-1);
-        const auto coefficient = [](const char *id, const QString& hint) {
-            auto *edit = new QLineEdit;
-            edit->setObjectName(QLatin1String(id));
-            edit->setPlaceholderText(hint);
-            auto *validator = new QDoubleValidator(edit);
-            auto locale = QLocale::c();
-            locale.setNumberOptions(QLocale::RejectGroupSeparator);
-            validator->setLocale(locale);
-            edit->setValidator(validator);
-            return edit;
-        };
-        auto *slope = coefficient("manualCalibrationSlope", QStringLiteral("例如 6895"));
-        auto *intercept = coefficient("manualCalibrationIntercept", QStringLiteral("例如 -1364"));
-        auto *load = new QPushButton(QStringLiteral("从公式文本读取系数…"));
-        form->addRow(QStringLiteral("文件名称"), name);
-        form->addRow(QStringLiteral("定标光路"), wave);
-        form->addRow(QStringLiteral("斜率 a"), slope);
-        form->addRow(QStringLiteral("截距 b"), intercept);
-        form->addRow(load);
-        auto *preview = new QLabel;
-        form->addRow(preview);
-        auto *actions = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel);
-        auto *ok = actions->button(QDialogButtonBox::Ok);
-        ok->setText(QStringLiteral("生成 .vcal"));
-        actions->button(QDialogButtonBox::Cancel)->setText(QStringLiteral("取消"));
-        form->addRow(actions);
-        QString formula;
-        const auto refresh = [&] {
-            const bool ready = slope->hasAcceptableInput() && intercept->hasAcceptableInput();
-            ok->setEnabled(ready && wave->currentIndex() >= 0 && !name->text().trimmed().isEmpty());
-            if (!ready) {
-                preview->setText(QStringLiteral("CL = (aR + b) ppmv·m"));
-                return;
-            }
-            QString offset = intercept->text();
-            const bool negative = offset.startsWith('-');
-            if (negative || offset.startsWith('+')) offset.remove(0, 1);
-            formula = QStringLiteral("CL = (%1R %2 %3) ppmv·m").arg(slope->text(), negative ? QStringLiteral("−") : QStringLiteral("+"), offset);
-            const double check = std::fma(slope->text().toDouble(), 1.0, intercept->text().toDouble());
-            preview->setText(QStringLiteral("%1\nR = 1 时，CL = %2 ppmv·m").arg(formula).arg(check, 0, 'g', 12));
-        };
-        connect(name, &QLineEdit::textChanged, &dialog, refresh);
-        connect(slope, &QLineEdit::textChanged, &dialog, refresh);
-        connect(intercept, &QLineEdit::textChanged, &dialog, refresh);
-        connect(wave, &QComboBox::currentIndexChanged, &dialog, refresh);
-        connect(load, &QPushButton::clicked, &dialog, [&] {
-            const auto path = QFileDialog::getOpenFileName(&dialog, QStringLiteral("打开 UTF-8 公式文本"), {}, QStringLiteral("公式文本 (*.txt)"));
-            if (path.isEmpty()) return;
-            QFile file(path);
-            if (!file.open(QIODevice::ReadOnly)) { QMessageBox::warning(&dialog, dialog.windowTitle(), file.errorString()); return; }
-            if (file.size() > 4096) { QMessageBox::warning(&dialog, dialog.windowTitle(), QStringLiteral("请选择只包含一行公式的文本文件")); return; }
-            QString error;
-            // Parsing extracts only the two coefficients; the user selects the output channel.
-            const auto parsed = CalibrationProject::fromManualFormula(QStringLiteral("手动定标"), 816, QString::fromUtf8(file.readAll()), &error);
-            if (!error.isEmpty()) { QMessageBox::warning(&dialog, dialog.windowTitle(), error); return; }
-            const auto fit = parsed.fits.value(816).parameters;
-            slope->setText(QLocale::c().toString(fit.a, 'g', QLocale::FloatingPointShortest));
-            intercept->setText(QLocale::c().toString(fit.b, 'g', QLocale::FloatingPointShortest));
-        });
-        connect(actions, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
-        connect(actions, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
-        refresh();
-        installCustomTitleBar(&dialog, false);
-        dialog.resize(520, dialog.sizeHint().height());
-        if (dialog.exec() == QDialog::Accepted)
-            state_->service->generateManualFile(name->text(), wave->currentData().toInt(), formula);
+    auto *files=new QWidget;
+    auto *f=new QVBoxLayout(files);
+    f->setContentsMargins(8, 8, 8, 8);
+    f->setSpacing(8);
+    auto *workspaceSplit = new QWidget(files);
+    auto *columns = new QHBoxLayout(workspaceSplit);
+    columns->setContentsMargins(0, 0, 0, 0);
+    columns->setSpacing(12);
+    workspaceSplit->setObjectName(QStringLiteral("calibrationFileWorkspaceSplit"));
+    auto *library = new QWidget(workspaceSplit);
+    library->setMinimumWidth(275);
+    library->setMaximumWidth(350);
+    columns->addWidget(library, 28);
+    library->setObjectName(QStringLiteral("calibrationFileLibrary"));
+    auto *libraryLayout = new QVBoxLayout(library);
+    libraryLayout->setContentsMargins(0, 0, 0, 0);
+    libraryLayout->setSpacing(6);
+    auto *fileRow=new QHBoxLayout;
+    fileRow->setSpacing(5);
+    s.filename=new QLineEdit;
+    s.filename->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
+    s.filename->setToolTip(QStringLiteral("用于生成或复制 .vcal 的文件名"));
+    s.filename->setObjectName("calibrationFilename");
+    s.filename->setPlaceholderText(QStringLiteral("新建或复制文件名"));
+    fileRow->addWidget(s.filename,1);
+    s.generate = button(QStringLiteral("生成 .vcal"), "calibrationGenerate", fileRow, [this] {
+        auto& s = *state_;
+        if (s.filePages->currentIndex() == 0) {
+            s.service->generateFile(s.filename->text());
+            return;
+        }
+        const auto request = calibrationUuid();
+        if (s.service->generateManualFile(s.filename->text().trimmed(), s.manualWave->checkedId(),
+                                          s.manualFormula->text(), request)) {
+            s.manualRequest = request;
+            refreshManualPreview();
+        }
     });
-    button(QStringLiteral("从原始波形重算当前任务"),"calibrationReplay",replayRow,[this]{
+    auto *refreshFiles = button(QStringLiteral("↻"),"calibrationRefreshFiles",fileRow,[this]{
+        setManualMode(false);
+        state_->service->refreshFiles();
+        refreshFileWorkspace(true);
+    });
+    refreshFiles->setMinimumWidth(28);
+    refreshFiles->setAccessibleName(QStringLiteral("刷新文件"));
+    refreshFiles->setToolTip(QStringLiteral("刷新定标文件库"));
+    libraryLayout->addLayout(fileRow);
+
+    auto *importRow = new QHBoxLayout;
+    importRow->setSpacing(3);
+    auto *browseButton = button(QStringLiteral("导入外部 .vcal"),"calibrationBrowseFile",importRow,[this]{const auto path=QFileDialog::getOpenFileName(this,QStringLiteral("导入定标文件"),{},"Calibration (*.vcal)");if(!path.isEmpty())state_->service->copyFile(path,QFileInfo(path).fileName());});
+    browseButton->setToolTip(QStringLiteral("将外部 .vcal 复制到本地定标文件库"));
+    s.manualButton = button(QStringLiteral("导入手动公式"), "calibrationManualImport", importRow,
+                            [this] { setManualMode(state_->manualButton->isChecked()); });
+    s.manualButton->setCheckable(true);
+    s.manualButton->setToolTip(QStringLiteral("使用线性公式直接生成 .vcal 文件"));
+    auto *replayButton = button(QStringLiteral("波形重算"),"calibrationReplay",importRow,[this]{
         bool ok=false;
-        const auto folder=QFileDialog::getExistingDirectory(this,QStringLiteral("选择包含 .waves 的原始记录目录"),
-            QDir(QCoreApplication::applicationDirPath()).filePath("calibrations/evidence"));
+        const auto folder=QFileDialog::getExistingDirectory(this,QStringLiteral("选择包含 .waves 的原始记录目录"),QDir(QCoreApplication::applicationDirPath()).filePath("calibrations/evidence"));
         if(folder.isEmpty())return;
         const int end=QInputDialog::getInt(this,QStringLiteral("重算取峰窗口"),QStringLiteral("结束点（不含），0 表示全周期"),0,0,INT_MAX,1,&ok);
         if(!ok)return;
         const int first=end ? QInputDialog::getInt(this,QStringLiteral("重算取峰窗口"),QStringLiteral("起始点（含，从 0 开始）"),0,0,end-1,1,&ok) : 0;
         if(ok)state_->service->replayWaves(folder,first,end);
-    });replayRow->addStretch();f->addLayout(replayRow);
-    auto *fileActions=new QHBoxLayout;
-    button(QStringLiteral("复制 / 另存为"),"calibrationCopyFile",fileActions,[this]{state_->service->copyFile(state_->files->currentData().toString(),state_->filename->text());});
-    button(QStringLiteral("删除"),"calibrationDeleteFile",fileActions,[this]{if(QMessageBox::question(this,QStringLiteral("删除定标文件"),QStringLiteral("确认删除当前文件？活动 Session 使用的文件不能删除。"))==QMessageBox::Yes)state_->service->removeFile(state_->files->currentData().toString(),false);});
-    fileActions->addStretch();f->addLayout(fileActions);
-    s.details=new QPlainTextEdit;s.details->setReadOnly(true);s.details->setObjectName("calibrationDetails");
-    s.details->setPlaceholderText(QStringLiteral("查看 .vcal 参数摘要"));f->addWidget(s.details,1);
-    auto *boundary=new QLabel(QStringLiteral("验证用线性模型 C=aR+b；显示初始浓度，未进行温压补偿。文件长期有效，不自动过期。\n文件和草稿固定保存于程序安装目录 calibrations/，写入失败不会改存其他目录。"));boundary->setWordWrap(true);f->addWidget(boundary);workspace(files,QStringLiteral("定标文件管理"));
+    });
+    replayButton->setToolTip(QStringLiteral("从原始波形重算当前任务"));
+    libraryLayout->addLayout(importRow);
+
+    s.fileList = new QListWidget(library);
+    s.fileList->setAccessibleName(QStringLiteral("定标文件库"));
+    s.fileList->setObjectName(QStringLiteral("calibrationFileList"));
+    s.fileList->setSelectionMode(QAbstractItemView::SingleSelection);
+    s.fileList->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    s.fileList->setVerticalScrollMode(QAbstractItemView::ScrollPerPixel);
+    libraryLayout->addWidget(s.fileList, 1);
+    s.files=new VaporView::SingleLevelPopupComboBox(files);
+    s.files->setObjectName("calibrationFiles");
+    s.files->hide();
+
+    s.filePages = new QStackedWidget(workspaceSplit);
+    s.filePages->setObjectName("calibrationFilePages");
+    s.filePages->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+    columns->addWidget(s.filePages, 72);
+    auto *fileDetails = new QWidget;
+    s.filePages->addWidget(fileDetails);
+    s.filePages->addWidget(createManualPanel());
+    fileDetails->setObjectName(QStringLiteral("calibrationFileDetails"));
+    fileDetails->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+    auto *detailsLayout = new QVBoxLayout(fileDetails);
+    detailsLayout->setContentsMargins(8, 0, 0, 0);
+    detailsLayout->setSpacing(8);
+    auto *detailsHeader = new CalibrationDetailsHeader(fileDetails);
+    s.fileHeader = detailsHeader;
+    auto *headerTitle = new QWidget(detailsHeader);
+    auto *headerTitleLayout = new QHBoxLayout(headerTitle);
+    headerTitleLayout->setContentsMargins(0, 0, 0, 0);
+    headerTitleLayout->setSpacing(6);
+    s.detailWavelengthPill = new QLabel(headerTitle);
+    s.detailWavelengthPill->setObjectName(QStringLiteral("calibrationDetailWavelengthPill"));
+    s.detailWavelengthPill->hide();
+    headerTitleLayout->addWidget(s.detailWavelengthPill, 0, Qt::AlignVCenter);
+    s.detailFileName = new ElidedLabel(headerTitle);
+    s.detailFileName->setObjectName(QStringLiteral("calibrationDetailFileName"));
+    s.detailFileName->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Preferred);
+    s.detailFileName->setMinimumWidth(0);
+    headerTitleLayout->addWidget(s.detailFileName);
+    s.detailCurrentPill = new QLabel(QStringLiteral("当前选用"), headerTitle);
+    s.detailCurrentPill->setObjectName(QStringLiteral("calibrationDetailCurrentPill"));
+    s.detailCurrentPill->hide();
+    headerTitleLayout->addWidget(s.detailCurrentPill, 0, Qt::AlignVCenter);
+    headerTitleLayout->addStretch(1);
+    detailsHeader->titleLayout()->addWidget(headerTitle, 1);
+    auto *detailActions = detailsHeader->actionLayout();
+    s.selectFile = button(QStringLiteral("选择用于测量 / 校验"),"calibrationSelectFile",detailActions,[this]{
+        const auto& s = *state_;
+        if (s.inspectionRequest.isEmpty() && !s.candidate.sourceSha256.isEmpty() &&
+            s.files->currentData().toString() == s.inspectedFilePath)
+            s.service->selectFile(s.inspectedFilePath, {}, s.candidate.sourceSha256);
+    });
+    s.selectFile->setEnabled(false);
+    s.inspectFile = button(QStringLiteral("查看详情"),"calibrationInspectFile",detailActions,[this]{refreshFileWorkspace(true, true);});
+    s.inspectFile->setToolTip(QStringLiteral("重新校验并刷新当前文件详情"));
+    auto *revise = button(QStringLiteral("创建修订"),"calibrationRevise",detailActions,[this]{state_->service->openProject(state_->candidate.path,false);});
+    auto *copy = button(QStringLiteral("复制 / 另存为"),"calibrationCopyFile",detailActions,[this]{state_->service->copyFile(state_->candidate.path,state_->filename->text());});
+    auto *deleteGroup = new QWidget(detailsHeader);
+    auto *deleteLayout = new QHBoxLayout(deleteGroup);
+    deleteLayout->setContentsMargins(0, 0, 0, 0);
+    deleteLayout->setSpacing(4);
+    detailActions->addWidget(deleteGroup);
+    auto *divider = new QFrame(deleteGroup);
+    divider->setObjectName(QStringLiteral("calibrationActionDivider"));
+    divider->setFixedWidth(1);
+    deleteLayout->addWidget(divider);
+    s.deleteFile = button(QStringLiteral("删除"), "calibrationDeleteFile", deleteLayout, [this] {
+        const auto target = state_->candidate.path;
+        const auto name = QFileInfo(target).fileName();
+        const auto prompt = QStringLiteral("确认删除“%1”？活动 Session 使用的文件不能删除。").arg(name);
+        if (QMessageBox::question(this, QStringLiteral("删除定标文件"), prompt, QMessageBox::Yes | QMessageBox::No,
+                                   QMessageBox::No) == QMessageBox::Yes)
+            state_->service->removeFile(target, false);
+    });
+    s.verifiedFileActions = {revise, copy};
+    detailsLayout->addWidget(detailsHeader);
+
+    s.detailPanel = new QWidget(fileDetails);
+    s.detailPanel->setObjectName("calibrationDetails");
+    auto *detailBody = new QVBoxLayout(s.detailPanel);
+    detailBody->setContentsMargins(0, 0, 0, 0);
+    detailBody->setSpacing(8);
+    s.detailEmpty = new QLabel(QStringLiteral("选择左侧文件查看定标参数"), s.detailPanel);
+    s.detailEmpty->setObjectName(QStringLiteral("calibrationDetailEmpty"));
+    s.detailEmpty->setAlignment(Qt::AlignCenter);
+    s.detailEmpty->setWordWrap(true);
+    detailBody->addWidget(s.detailEmpty);
+    s.fitCard = new QFrame(s.detailPanel);
+    s.fitCard->setObjectName(QStringLiteral("calibrationFitCard"));
+    s.fitCardLayout = new QGridLayout(s.fitCard);
+    s.fitCardLayout->setContentsMargins(10, 8, 10, 8);
+    s.fitCardLayout->setHorizontalSpacing(12);
+    s.fitCardLayout->setVerticalSpacing(5);
+    constexpr std::array columnWeights{42, 22, 12, 16};
+    for (int col = 0; col < 4; ++col) s.fitCardLayout->setColumnStretch(col, columnWeights[col]);
+    detailBody->addWidget(s.fitCard);
+    s.metadataContainer = new MetadataGrid(s.detailPanel);
+    s.metadataContainer->setObjectName("calibrationMetadata");
+    auto metadataField = [&](const QString& label, ElidedLabel **value) {
+        auto *cell = new QWidget(s.detailPanel);
+        auto *layout = new QVBoxLayout(cell);
+        layout->setContentsMargins(0, 0, 0, 0);
+        layout->setSpacing(1);
+        auto *caption = new QLabel(label, cell);
+        caption->setProperty("metadataCaption", true);
+        *value = new ElidedLabel(cell);
+        (*value)->setProperty("metadataValue", true);
+        layout->addWidget(caption);
+        layout->addWidget(*value);
+        s.metadataContainer->addField(cell);
+    };
+    metadataField(QStringLiteral("任务名称"), &s.metadataTask);
+    metadataField(QStringLiteral("创建时间（UTC）"), &s.metadataCreated);
+    metadataField(QStringLiteral("输出单位"), &s.metadataUnit);
+    metadataField(QStringLiteral("气室有效光程"), &s.metadataPath);
+    s.metadataContainer->reflow();
+    s.metadataCreated->setObjectName("calibrationCreatedUtc");
+    s.metadataTask->setObjectName("calibrationMetadataTask");
+    detailBody->addWidget(s.metadataContainer);
+    auto *stageFrame = new QFrame(s.detailPanel);
+    s.stageContainer = stageFrame;
+    stageFrame->setObjectName(QStringLiteral("calibrationStagePillFrame"));
+    auto *stageLayout = new QVBoxLayout(stageFrame);
+    stageLayout->setContentsMargins(8, 6, 8, 6);
+    stageLayout->setSpacing(4);
+    s.stageCaption = new QLabel(QStringLiteral("浓度阶段（0）"), stageFrame);
+    s.stageCaption->setProperty("metadataCaption", true);
+    stageLayout->addWidget(s.stageCaption);
+    s.stagePills = new QWidget(stageFrame);
+    s.stagePillsLayout = new ChipLayout(s.stagePills);
+    stageLayout->addWidget(s.stagePills);
+    detailBody->addWidget(stageFrame);
+    detailBody->addStretch(1);
+    detailsLayout->addWidget(s.detailPanel, 1);
+
+    f->addWidget(workspaceSplit, 1);
+    connect(s.fileList, &QListWidget::itemClicked, this, [this] { setManualMode(false); });
+    connect(s.fileList, &QListWidget::currentRowChanged, this, [this] { setManualMode(false); });
+    connect(s.fileList, &QListWidget::currentRowChanged, s.files, &QComboBox::setCurrentIndex);
+    connect(s.files, &QComboBox::currentIndexChanged, this, [this] { refreshFileWorkspace(); });
+    auto *footer = new QWidget(files);
+    footer->setObjectName("calibrationFileFooter");
+    auto *footerLayout = new QHBoxLayout(footer);
+    footerLayout->setContentsMargins(0, 4, 0, 0);
+    for (const auto& note : {QStringLiteral("验证用线性模型 C=aR+b；显示初始浓度，未进行温压补偿。文件长期有效，不自动过期。"),
+                             QStringLiteral("文件和草稿固定保存于程序安装目录 calibrations/，写入失败不会改存其他目录。")}) {
+        auto *label = new QLabel(note, footer);
+        label->setWordWrap(true);
+        footerLayout->addWidget(label, 1);
+    }
+    f->addWidget(footer);
+    workspace(files,QStringLiteral("定标文件管理"));
     auto *compensation = new QWidget;
     auto *compensationLayout = new QVBoxLayout(compensation);
     auto *formula = new QLabel(QStringLiteral("两路温压补偿系数均为 1，补偿后的积分浓度等于初始积分浓度。"));
@@ -792,7 +1093,8 @@ WaterCalibrationPage::WaterCalibrationPage(QWidget *parent,const QString& root,s
     compensationLayout->addStretch();
     sections->addWidget(workspaceScroll(compensation));
     connect(sectionButtons, &QButtonGroup::idClicked, sections, &QStackedWidget::setCurrentIndex);
-    connect(sections, &QStackedWidget::currentChanged, this, [sectionButtons, sectionNames, title, steps](int index) {
+    connect(sections, &QStackedWidget::currentChanged, this, [this, sectionButtons, sectionNames, title, steps](int index) {
+        setManualMode(false);
         sectionButtons->button(index)->setChecked(true);
         title->setText(sectionNames[index]);
         steps->setVisible(index == 0);
@@ -800,8 +1102,36 @@ WaterCalibrationPage::WaterCalibrationPage(QWidget *parent,const QString& root,s
     refreshCompensation();
     s.tabs->tabBar()->hide();pageButtons->button(s.tabs->currentIndex())->setChecked(true);
     s.status=new QLabel;s.status->setObjectName("calibrationStatus");s.status->setWordWrap(true);s.status->setTextInteractionFlags(Qt::TextSelectableByMouse);layout->addWidget(s.status);
-    connect(s.tabs, &QTabWidget::currentChanged, this, [this] { refresh(); });
+    connect(s.tabs, &QTabWidget::currentChanged, this, [this] { setManualMode(false); refresh(); });
     connect(s.service.get(),&CalibrationService::changed,this,[this]{refresh();},Qt::QueuedConnection);
+    connect(s.service.get(), &CalibrationService::manualFileFinished, this,
+            [this](const QString& request, const QString& path) {
+        auto& s = *state_;
+        if (request.isEmpty() || request != s.manualRequest) return;
+        s.manualRequest.clear();
+        if (path.isEmpty()) { refreshManualPreview(); return; }
+        setManualMode(false);
+        s.generatedCandidate = path;
+        refresh();
+    }, Qt::QueuedConnection);
+    s.loadingDelay = new QTimer(this);
+    s.loadingDelay->setSingleShot(true);
+    s.loadingDelay->setInterval(150);
+    connect(s.loadingDelay, &QTimer::timeout, this, [this] { refreshFileWorkspace(); });
+    connect(s.service.get(), &CalibrationService::inspectionFinished, this,
+            [this](const QString& request, const QJsonObject& summary, const QString& sourceSha256, const QString& error) {
+        auto& s = *state_;
+        if (request != s.inspectionRequest) return;
+        s.inspectionRequest.clear();
+        s.loadingDelay->stop();
+        s.inspectionError = error;
+        s.candidate = {s.inspectedFilePath, sourceSha256, summary, s.requestedStamp};
+        // A replacement during I/O must never inherit a previous read's cache stamp.
+        if (!(s.requestedStamp == State::FileStamp::read(s.inspectedFilePath)))
+            s.candidate.stamp = {};
+        s.inspectedFiles.insert(QDir::cleanPath(s.inspectedFilePath), s.candidate);
+        refreshFileWorkspace();
+    }, Qt::QueuedConnection);
     connect(s.stages,&QTableWidget::itemSelectionChanged,this,[this]{auto& s=*state_;s.stageIndex=s.stages->currentRow();s.reviewFingerprint.clear();
         if(s.stageIndex>=0 && s.stageIndex<s.view.project.stages.size()){const auto& st=s.view.project.stages[s.stageIndex];s.concentration->setValue(st.concentration);s.seconds->setValue(int(st.configuredMs/1000));s.note->setText(st.note);}refresh();});
     connect(s.wave,&QComboBox::currentIndexChanged,this,[this]{state_->reviewFingerprint.clear();state_->selectedIds.clear();refreshReview();});
@@ -817,6 +1147,11 @@ WaterCalibrationPage::WaterCalibrationPage(QWidget *parent,const QString& root,s
     setTheme(false);refresh();
 }
 WaterCalibrationPage::~WaterCalibrationPage()=default;
+void WaterCalibrationPage::hideEvent(QHideEvent *event)
+{
+    setManualMode(false);
+    QWidget::hideEvent(event);
+}
 void WaterCalibrationPage::showEvent(QShowEvent *event) {QWidget::showEvent(event);refresh();}
 std::shared_ptr<CalibrationService> WaterCalibrationPage::service() const {return state_->service;}
 void WaterCalibrationPage::refresh()
@@ -825,8 +1160,6 @@ void WaterCalibrationPage::refresh()
     if (!s.draftRequest.isEmpty()) return;
     const auto oldTask=s.view.project.id;
     const QString selectedStageId = s.reviewStage->itemData(s.stageIndex).toString();
-    const auto oldFile = s.view.selected.filename;
-    const auto oldDigest = s.view.selected.sha256;
     s.view=s.service->view();const auto& v=s.view;
     if (oldTask != v.project.id || s.statisticsRevision != v.project.revision) {
         s.stageStats.clear();
@@ -835,7 +1168,7 @@ void WaterCalibrationPage::refresh()
         s.fitProgress->setValue(0);
     }
     if (oldTask != v.project.id) { s.selectableStages.clear(); s.fitStages->clear(); s.reviewFingerprint.clear(); }
-    if(oldTask!=v.project.id){s.details->clear();s.name->setText(v.project.name);if(v.project.cellPathM>0)s.cellPath->setValue(v.project.cellPathM);s.stageIndex=-1;}
+    if(oldTask!=v.project.id){s.name->setText(v.project.name);if(v.project.cellPathM>0)s.cellPath->setValue(v.project.cellPathM);s.stageIndex=-1;}
     s.concentration->setSuffix(" " + v.project.stageUnit());
     if(oldTask!=v.project.id && v.project.wavelengthNm){
         s.taskWave->setCurrentIndex(s.taskWave->findData(v.project.wavelengthNm));
@@ -852,9 +1185,6 @@ void WaterCalibrationPage::refresh()
         VaporView::LogService::withCurrentInstance([&](VaporView::LogService& log){log.publish(v.error?VaporView::LogLevel::Warning:VaporView::LogLevel::Info,
             QStringLiteral("water_calibration"),QStringLiteral("calibration"),v.message,{{QStringLiteral("event"),QStringLiteral("calibration_state")},{QStringLiteral("task_id"),v.project.id}});});
     }
-    if (v.selected.valid && (s.details->document()->isEmpty() || oldFile != v.selected.filename || oldDigest != v.selected.sha256))
-        s.details->setPlainText(documentSummary(v.selected.summary));
-    if(s.inspection!=v.inspection){s.inspection=v.inspection;s.details->setPlainText(documentSummary(v.inspectedDocument));}
     if(!isVisible())return;
     // Keep the selected stage when an earlier row is removed or the stages move.
     if (oldTask == v.project.id && !selectedStageId.isEmpty()) {
@@ -883,9 +1213,15 @@ void WaterCalibrationPage::refresh()
     if (s.displayedFiles != v.files) {
         fill(s.files, v.files, [](const QString& path) { return QFileInfo(path).fileName(); });
         s.displayedFiles = v.files;
+        refreshManualPreview();
+    }
+    if (!s.generatedCandidate.isEmpty()) {
+        const int index = s.files->findData(s.generatedCandidate);
+        s.generatedCandidate.clear();
+        if (index >= 0) s.files->setCurrentIndex(index);
     }
     refreshCompensation();
-    if (s.files->isVisibleTo(s.tabs)) return; // File management does not render stage records or fit comparisons.
+    if (s.tabs->currentIndex() == 3) { refreshFileWorkspace(); return; }
     if (s.displayedDrafts != v.drafts || s.displayedDraftDates != v.draftCreatedUtc) {
         fill(s.drafts, v.drafts, [&](const QString& path) { return draftLabel(v, path); });
         s.displayedDrafts = v.drafts;
@@ -946,6 +1282,417 @@ void WaterCalibrationPage::refresh()
     }
     refreshReview();
 }
+void WaterCalibrationPage::refreshFileWorkspace(bool forceInspection, bool announce)
+{
+    auto& s = *state_;
+    const auto& view = s.view;
+    const auto currentCandidate = s.files->currentData().toString();
+    const bool rebuild = s.listedPaths != view.files;
+    if (rebuild) {
+        const QSignalBlocker blockList(s.fileList);
+        s.inspectedFiles.removeIf([&](QHash<QString, State::FilePreview>::iterator it) {
+            return !view.files.contains(it.key());
+        });
+        s.listedPaths = view.files;
+        s.fileList->clear();
+        for (const auto& path : view.files) {
+            const auto fileName = QFileInfo(path).fileName();
+            auto *item = new QListWidgetItem(s.fileList);
+            item->setData(Qt::UserRole, path);
+            item->setData(Qt::AccessibleTextRole, fileName);
+            item->setSizeHint(QSize(0, s.fileRowHeight));
+            auto *row = new QWidget(s.fileList);
+            row->setObjectName(QStringLiteral("calibrationFileRow"));
+            auto *layout = new QHBoxLayout(row);
+            layout->setContentsMargins(8, 3, 8, 3);
+            layout->setSpacing(6);
+            auto *pill = new QLabel(row);
+            pill->setObjectName(QStringLiteral("calibrationWavelengthPill"));
+            pill->hide();
+            layout->addWidget(pill);
+            auto *name = new ElidedLabel(row);
+            name->setObjectName(QStringLiteral("calibrationFileName"));
+            const QPersistentModelIndex index(s.fileList->indexFromItem(item));
+            name->updateItemTip = [model = s.fileList->model(), index, row](const QString& tip) {
+                row->setToolTip(tip);
+                if (index.isValid() && index.data(Qt::ToolTipRole).toString() != tip)
+                    model->setData(index, tip, Qt::ToolTipRole);
+            };
+            name->setFullText(fileName, fileName);
+            layout->addWidget(name, 1);
+            auto *selected = new QLabel(QStringLiteral("当前选用"), row);
+            selected->setObjectName(QStringLiteral("calibrationCurrentPill"));
+            selected->setProperty("currentPill", true);
+            selected->hide();
+            layout->addWidget(selected);
+            // Give the main window's hover filter the actual row and its elided filename.
+            // Mouse clicks from these plain row widgets propagate to the list viewport.
+            for (auto *label : {pill, static_cast<QLabel *>(name), selected})
+                label->setAttribute(Qt::WA_TransparentForMouseEvents);
+            s.fileList->setItemWidget(item, row);
+        }
+    }
+    const int selectedRow = s.files->currentIndex();
+    if (s.fileList->currentRow() != selectedRow) {
+        QSignalBlocker blocker(s.fileList);
+        s.fileList->setCurrentRow(selectedRow);
+    }
+    s.inspectFile->setEnabled(!currentCandidate.isEmpty());
+    if (forceInspection || currentCandidate != s.inspectedFilePath) {
+        s.inspectedFilePath = currentCandidate;
+        s.inspectionError.clear();
+        s.inspectionRequest.clear();
+        s.candidate = {};
+        s.loadingDelay->stop();
+        if (!currentCandidate.isEmpty()) {
+            const auto key = QDir::cleanPath(currentCandidate);
+            s.requestedStamp = State::FileStamp::read(currentCandidate);
+            const auto cached = s.inspectedFiles.find(key);
+            if (!forceInspection && cached != s.inspectedFiles.cend() && !cached->sourceSha256.isEmpty() &&
+                !s.requestedStamp.path.isEmpty() && cached->stamp == s.requestedStamp) {
+                s.candidate = *cached;
+            } else {
+                if (cached != s.inspectedFiles.end()) cached->stamp = {};
+                const auto request = calibrationUuid();
+                if (s.service->inspectFile(currentCandidate, request, announce)) {
+                    s.inspectionRequest = request;
+                    s.loadingDelay->start();
+                } else {
+                    s.inspectionError = QStringLiteral("定标服务不可用或操作队列繁忙，请稍后点击“查看详情”重试");
+                }
+            }
+        }
+    }
+    const auto& document = s.candidate.document;
+    const bool hasDocument = !s.candidate.sourceSha256.isEmpty();
+    s.selectFile->setEnabled(hasDocument);
+    for (auto *action : s.verifiedFileActions) action->setEnabled(hasDocument);
+    // A failed inspection still identifies the file that the user may want to remove.
+    s.deleteFile->setEnabled(!s.candidate.path.isEmpty());
+    const bool holdFrame = !s.inspectionRequest.isEmpty() && s.loadingDelay->isActive() && !s.displayedDocumentDigest.isEmpty();
+    const auto fileName = QFileInfo(currentCandidate).fileName();
+    const auto project = document.value(QStringLiteral("project")).toObject();
+    const auto digest = document["sha256"].toString();
+    const auto updateRow = [&](QListWidgetItem *item) {
+        const auto path = item->data(Qt::UserRole).toString();
+        const auto& active = view.selected.filename == path ? view.selected : view.companion;
+        const bool activePath = active.valid && active.filename == path;
+        const auto identity = s.inspectedFiles.constFind(QDir::cleanPath(path));
+        const bool current = activePath && (identity == s.inspectedFiles.cend() || identity->sourceSha256 == active.sha256);
+        const int wavelength = identity != s.inspectedFiles.cend() ? identity->wavelength() :
+                               activePath ? active.project.wavelengthNm : 0;
+        auto *row = s.fileList->itemWidget(item);
+        showVerifiedFileName(item->data(Qt::AccessibleTextRole).toString(), wavelength, row->findChild<QLabel *>("calibrationWavelengthPill"),
+                             static_cast<ElidedLabel *>(row->findChild<QLabel *>("calibrationFileName")));
+        row->findChild<QLabel *>("calibrationCurrentPill")->setVisible(current);
+        if (!holdFrame && item == s.fileList->currentItem()) {
+            showVerifiedFileName(fileName, wavelength, s.detailWavelengthPill, s.detailFileName);
+            s.detailCurrentPill->setVisible(current);
+        }
+    };
+    if (!s.fileList->currentItem()) {
+        showVerifiedFileName(QStringLiteral("定标文件"), 0, s.detailWavelengthPill, s.detailFileName);
+        s.detailCurrentPill->hide();
+    }
+    if (rebuild || view.selected.filename != s.activeFile || view.companion.filename != s.companionFile ||
+        view.selectionKey() != s.selectionKey) {
+        s.activeFile = view.selected.filename;
+        s.companionFile = view.companion.filename;
+        s.selectionKey = view.selectionKey();
+        for (int i = 0; i < s.fileList->count(); ++i) updateRow(s.fileList->item(i));
+    } else if (auto *item = s.fileList->currentItem()) updateRow(item);
+    if (holdFrame) return;
+    if (hasDocument && !digest.isEmpty() && digest == s.displayedDocumentDigest) return;
+    const bool updates = s.detailPanel->updatesEnabled();
+    if (updates) s.detailPanel->setUpdatesEnabled(false);
+    const auto repaint = qScopeGuard([&] { if (updates) s.detailPanel->setUpdatesEnabled(true); });
+    s.detailEmpty->setVisible(!hasDocument);
+    s.fitCard->setVisible(hasDocument);
+    s.metadataContainer->setVisible(hasDocument);
+    s.stageContainer->setVisible(hasDocument);
+    if (!hasDocument) {
+        s.detailEmpty->setText(currentCandidate.isEmpty() ? QStringLiteral("定标文件库为空")
+            : !s.inspectionError.isEmpty() ? s.inspectionError
+            : s.loadingDelay->isActive() ? QString() : QStringLiteral("正在读取定标参数…"));
+        s.displayedDocumentDigest.clear();
+        return;
+    }
+    s.displayedDocumentDigest = digest;
+
+    const auto fitLabel = [](const QString& text, const char *name, QWidget *parent) {
+        auto *label = new ElidedLabel(parent);
+        label->setObjectName(QLatin1String(name));
+        label->setFullText(text);
+        return label;
+    };
+    const QStringList headings{QStringLiteral("通道与拟合公式"), QStringLiteral("标气 R 范围"),
+                               QStringLiteral("R²"), QStringLiteral("RMSE")};
+    if (s.fitCardLayout->isEmpty()) {
+        for (int col = 0; col < headings.size(); ++col)
+            s.fitCardLayout->addWidget(fitLabel(headings[col], "calibrationFitHeading", s.fitCard), 0, col);
+    }
+    int gridRow = 1;
+    const auto fits = project.value(QStringLiteral("fits")).toObject();
+    const auto wavelengths = project.value(QStringLiteral("wavelength_nm")).toInt()
+        ? QList<int>{project.value(QStringLiteral("wavelength_nm")).toInt()} : QList<int>{816, 1368};
+    QStringList units;
+    for (const int wavelength : wavelengths) {
+        auto fit = fits.value(QString::number(wavelength)).toObject().value(QStringLiteral("parameters")).toObject();
+        if (fit.isEmpty()) {
+            for (const auto& entry : project["legacy_fits"].toArray()) {
+                const auto legacy = entry.toObject();
+                if (legacy["dataset"].toObject()["wavelength_nm"].toInt() == wavelength) { fit = legacy; break; }
+            }
+        }
+        if (fit.isEmpty()) continue;
+        units << project["channel_units"].toObject().value(QString::number(wavelength)).toString(project["unit"].toString());
+        // Reuse the channel stack and metric cells when browsing another document.
+        if (!s.fitCardLayout->itemAtPosition(gridRow, 0)) {
+            auto *divider = new QFrame(s.fitCard);
+            divider->setObjectName(QStringLiteral("calibrationFitDivider"));
+            divider->setFixedHeight(1);
+            s.fitCardLayout->addWidget(divider, gridRow, 0, 1, 4);
+            auto *channel = new QWidget(s.fitCard);
+            auto *stack = new QVBoxLayout(channel);
+            stack->setContentsMargins(0, 0, 0, 0);
+            stack->setSpacing(2);
+            stack->addWidget(fitLabel({}, "calibrationFitChannel", channel));
+            stack->addWidget(fitLabel({}, "calibrationFormula", channel));
+            s.fitCardLayout->addWidget(channel, gridRow + 1, 0);
+            const std::array names{"calibrationRange", "calibrationR2", "calibrationRmse"};
+            for (int col = 1; col < 4; ++col)
+                s.fitCardLayout->addWidget(fitLabel({}, names[col - 1], s.fitCard), gridRow + 1, col);
+        }
+        ++gridRow;
+        auto *channel = s.fitCardLayout->itemAtPosition(gridRow, 0)->widget()->layout();
+        static_cast<ElidedLabel *>(channel->itemAt(0)->widget())->setFullText(WaterCalibrationUnits::opticalChannel(wavelength == 816 ? 1 : 0));
+        const auto formula = project["origin"] == "manual_formula"
+            ? project["manual_formula"].toString() : formatFitFormula(fit);
+        static_cast<ElidedLabel *>(channel->itemAt(1)->widget())->setFullText(formula);
+        const auto range = fit["r_min"].isDouble() && fit["r_max"].isDouble()
+            ? fitNumber(fit["r_min"]) + QStringLiteral(" 至 ") + fitNumber(fit["r_max"]) : QStringLiteral("—");
+        const std::array metrics{range, fitNumber(fit["r_squared"], 6), fitNumber(fit["rmse"], 6)};
+        for (int col = 1; col < 4; ++col)
+            static_cast<ElidedLabel *>(s.fitCardLayout->itemAtPosition(gridRow, col)->widget())->setFullText(metrics[col-1]);
+        ++gridRow;
+    }
+    for (int i = s.fitCardLayout->count() - 1; i >= 0; --i) {
+        int row, column, rows, columns;
+        s.fitCardLayout->getItemPosition(i, &row, &column, &rows, &columns);
+        if (row >= gridRow) {
+            auto *item = s.fitCardLayout->takeAt(i);
+            delete item->widget();
+            delete item;
+        }
+    }
+    const auto metadata = [&](ElidedLabel *label, const QString& value) { label->setFullText(value.isEmpty() ? QStringLiteral("—") : value); };
+    metadata(s.metadataTask, project.value(QStringLiteral("name")).toString());
+    metadata(s.metadataCreated, document.value(QStringLiteral("created_utc")).toString());
+    units.removeDuplicates();
+    metadata(s.metadataUnit, units.join(QStringLiteral(" / ")));
+    metadata(s.metadataPath, project.contains(QStringLiteral("cell_effective_path_m"))
+        ? QStringLiteral("%1 m").arg(project.value(QStringLiteral("cell_effective_path_m")).toDouble(), 0, 'g', 8) : QString());
+    const auto stages = documentStageLabels(document);
+    s.stageCaption->setText(QStringLiteral("浓度阶段（%1）").arg(stages.size()));
+    while (s.stagePillsLayout->count()) {
+        auto *item = s.stagePillsLayout->takeAt(0);
+        delete item->widget();
+        delete item;
+    }
+    if (stages.isEmpty()) {
+        auto *empty = new QLabel(QStringLiteral("无标气阶段（0）"), s.stagePills);
+        empty->setProperty("stagePill", true);
+        s.stagePillsLayout->addWidget(empty);
+    } else {
+        for (const auto& value : stages) {
+            auto *pill = new QLabel(value, s.stagePills);
+            pill->setProperty("stagePill", true);
+            s.stagePillsLayout->addWidget(pill);
+        }
+    }
+}
+
+QWidget *WaterCalibrationPage::createManualPanel()
+{
+    auto& s = *state_;
+    auto *panel = new QWidget;
+    panel->setObjectName("manualCalibrationPanel");
+    auto *body = new QVBoxLayout(panel);
+    body->setContentsMargins(8, 0, 0, 0);
+    body->setSpacing(14);
+
+    auto *header = new QHBoxLayout;
+    auto *titles = new QVBoxLayout;
+    auto *title = new QLabel(QStringLiteral("导入手动定标公式"));
+    title->setObjectName("manualCalibrationTitle");
+    titles->addWidget(title);
+    auto *hint = new QLabel(QStringLiteral("填写下方系数后，直接点左侧「生成 .vcal」保存"));
+    hint->setProperty("metadataCaption", true);
+    hint->setWordWrap(true);
+    titles->addWidget(hint);
+    header->addLayout(titles, 1);
+    auto *actions = new QHBoxLayout;
+    header->addLayout(actions);
+    s.manualLoad = button(QStringLiteral("从公式文本读取系数…"), "manualCalibrationLoad", actions, [this] {
+        const auto path = QFileDialog::getOpenFileName(this, QStringLiteral("打开 UTF-8 公式文本"), {}, QStringLiteral("公式文本 (*.txt)"));
+        if (path.isEmpty()) return;
+        QFile file(path);
+        QString error;
+        QPair<QString, QString> coefficients;
+        if (!file.open(QIODevice::ReadOnly)) {
+            error = file.errorString();
+        } else {
+            const auto bytes = file.read(4097);
+            if (bytes.size() > 4096) error = QStringLiteral("请选择不超过 4096 字节的公式文本");
+            else CalibrationProject::fromManualFormula(QStringLiteral("手动定标"), 816, QString::fromUtf8(bytes), &error, &coefficients);
+        }
+        if (!error.isEmpty()) {
+            QMessageBox::warning(this, QStringLiteral("读取公式文本"), error);
+            return;
+        }
+        state_->slope->setText(coefficients.first);
+        state_->intercept->setText(coefficients.second);
+    });
+    auto *divider = new QFrame;
+    divider->setObjectName("calibrationActionDivider");
+    divider->setFixedSize(1, 18);
+    actions->addWidget(divider, 0, Qt::AlignVCenter);
+    button(QStringLiteral("取消"), "manualCalibrationCancel", actions, [this] { setManualMode(false); });
+    body->addLayout(header);
+
+    auto *optics = new QHBoxLayout;
+    optics->addWidget(new QLabel(QStringLiteral("定标光路")));
+    s.manualWave = new QButtonGroup(panel);
+    for (int wave : CompensationWavelengths) {
+        auto *pill = new QPushButton(wave == 816 ? QStringLiteral("CH1 · 816 nm 遥测") : QStringLiteral("CH0 · 1368 nm 原位"));
+        pill->setObjectName(QStringLiteral("manualCalibrationWave%1").arg(wave));
+        pill->setCheckable(true);
+        pill->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
+        s.manualWave->addButton(pill, wave);
+        optics->addWidget(pill);
+    }
+    optics->addStretch();
+    body->addLayout(optics);
+    auto *fields = new QGridLayout;
+    const auto coefficient = [&](int col, const QString& caption, const char *id, const QString& hint) {
+        auto *label = new QLabel(caption);
+        auto *edit = new QLineEdit;
+        edit->setObjectName(QLatin1String(id));
+        edit->setPlaceholderText(hint);
+        auto *validator = new QDoubleValidator(edit);
+        auto locale = QLocale::c();
+        locale.setNumberOptions(QLocale::RejectGroupSeparator);
+        validator->setLocale(locale);
+        edit->setValidator(validator);
+        label->setBuddy(edit);
+        fields->addWidget(label, 0, col);
+        fields->addWidget(edit, 1, col);
+        fields->setColumnStretch(col, 1);
+        return edit;
+    };
+    s.slope = coefficient(0, QStringLiteral("斜率 a"), "manualCalibrationSlope", QStringLiteral("例如 6895"));
+    s.intercept = coefficient(1, QStringLiteral("截距 b"), "manualCalibrationIntercept", QStringLiteral("例如 -1364"));
+    body->addLayout(fields);
+
+    auto *card = new QFrame;
+    card->setObjectName("manualCalibrationCard");
+    auto *preview = new QGridLayout(card);
+    preview->setContentsMargins(12, 10, 12, 10);
+    preview->setHorizontalSpacing(12);
+    s.manualHeading = new QLabel;
+    s.manualHeading->setTextFormat(Qt::PlainText);
+    s.manualHeading->setWordWrap(true);
+    s.manualHeading->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+    s.manualFormula = new QLabel;
+    s.manualCheck = new QLabel;
+    for (auto *value : {s.manualFormula, s.manualCheck}) {
+        value->setTextFormat(Qt::PlainText);
+        value->setWordWrap(true);
+        value->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+        value->setAlignment(Qt::AlignLeft | Qt::AlignTop);
+    }
+    s.manualHeading->setObjectName("manualCalibrationHeading");
+    s.manualFormula->setObjectName("manualCalibrationFormula");
+    s.manualCheck->setObjectName("manualCalibrationCheck");
+    s.manualHeading->setProperty("metadataCaption", true);
+    auto *checkHeading = new QLabel(QStringLiteral("校验点检查"));
+    checkHeading->setProperty("metadataCaption", true);
+    preview->addWidget(s.manualHeading, 0, 0);
+    preview->addWidget(s.manualFormula, 1, 0);
+    preview->addWidget(checkHeading, 0, 1);
+    preview->addWidget(s.manualCheck, 1, 1);
+    preview->setColumnStretch(0, 6);
+    preview->setColumnStretch(1, 5);
+    body->addWidget(card);
+    body->addStretch();
+    connect(s.manualWave, &QButtonGroup::idToggled, this, [this] { refreshManualPreview(); });
+    for (auto *edit : {s.slope, s.intercept, s.filename})
+        connect(edit, &QLineEdit::textChanged, this, [this] { refreshManualPreview(); });
+    return panel;
+}
+
+void WaterCalibrationPage::setManualMode(bool enabled)
+{
+    auto& s = *state_;
+    if (enabled == (s.filePages->currentIndex() == 1)) return;
+    s.manualButton->setChecked(enabled);
+    if (enabled) {
+        s.normalFilename = s.filename->text();
+        s.slope->clear();
+        s.intercept->clear();
+        s.manualWave->setExclusive(false);
+        if (auto *checked = s.manualWave->checkedButton()) checked->setChecked(false);
+        s.manualWave->setExclusive(true);
+    }
+    s.filePages->setCurrentIndex(enabled ? 1 : 0);
+    s.filename->setPlaceholderText(enabled ? QStringLiteral("手动公式文件名") : QStringLiteral("新建或复制文件名"));
+    s.filename->setProperty("manualMode", enabled);
+    s.filename->style()->unpolish(s.filename);
+    s.filename->style()->polish(s.filename);
+    s.filename->setText(enabled && s.normalFilename.isEmpty() ? QStringLiteral("手动定标") : s.normalFilename);
+    s.manualRequest.clear();
+    refreshManualPreview();
+}
+
+void WaterCalibrationPage::refreshManualPreview()
+{
+    auto& s = *state_;
+    const bool editable = s.manualRequest.isEmpty();
+    s.filename->setEnabled(editable);
+    s.slope->setEnabled(editable);
+    s.intercept->setEnabled(editable);
+    s.manualLoad->setEnabled(editable);
+    for (auto *wave : s.manualWave->buttons()) wave->setEnabled(editable);
+    if (s.filePages->currentIndex() != 1) {
+        s.generate->setEnabled(true);
+        return;
+    }
+    const auto name = s.filename->text().trimmed();
+    const int wave = s.manualWave->checkedId();
+    const bool ready = s.slope->hasAcceptableInput() && s.intercept->hasAcceptableInput();
+    s.generate->setEnabled(editable && wave > 0 && !name.isEmpty() && ready);
+    QString heading = QStringLiteral("实时公式预览");
+    if (wave > 0 && !name.isEmpty()) {
+        const auto requested = QStringLiteral("%1nm_%2").arg(wave).arg(name);
+        const auto filename = CalibrationFileStore::availableFilename(requested, [&](const QString& candidate) {
+            return s.files->findText(candidate, Qt::MatchFixedString) >= 0;
+        });
+        heading += QStringLiteral("（将生成：%1）").arg(filename);
+    }
+    s.manualHeading->setText(heading);
+    QString formula = QStringLiteral("CL = (aR + b) ppmv·m");
+    QString check = QStringLiteral("—");
+    if (ready) {
+        auto offset = s.intercept->text();
+        const bool negative = offset.startsWith('-');
+        if (negative || offset.startsWith('+')) offset.remove(0, 1);
+        formula = QStringLiteral("CL = (%1R %2 %3) ppmv·m").arg(s.slope->text(), negative ? QStringLiteral("−") : QStringLiteral("+"), offset);
+        check = QStringLiteral("R = 1 时，CL = %1 ppmv·m").arg(std::fma(s.slope->text().toDouble(), 1.0, s.intercept->text().toDouble()), 0, 'g', 12);
+    }
+    s.manualFormula->setText(formula);
+    s.manualCheck->setText(check);
+}
+
 void WaterCalibrationPage::refreshCompensation()
 {
     auto& s = *state_;
@@ -1158,6 +1905,7 @@ void WaterCalibrationPage::setTheme(bool dark,int percent)
     const auto pixels=[scale](int value){return qRound(value*scale);};
     setStyleSheet(applyAppThemeTokens(QStringLiteral(
         "QWidget#waterCalibrationPage { background-color: @vv-window; color: @vv-text; }"
+        "QToolTip { background-color: @tip-bg; color: @tip-text; border: 1px solid @tip-border; border-radius: 13px; padding: 8px 16px; font-size: 16px; }"
         "QDialog#calibrationJointDraftDialog, QDialog#calibrationJointDraftDialog QWidget#customTitleBarContent { background-color: @vv-surface; color: @vv-text; }"
         "QListWidget#calibrationSourceDrafts { font-size: %2px; background-color: @vv-field-bg; color: @vv-text; border: 1px solid @vv-border; border-radius: 6px; padding: 4px; selection-background-color: @vv-primary-subtle-pressed; selection-color: @vv-text-strong; }"
         "QListWidget#calibrationSourceDrafts::item { padding: 4px; }"
@@ -1202,6 +1950,47 @@ void WaterCalibrationPage::setTheme(bool dark,int percent)
         "QWidget#waterCalibrationPage QLineEdit:focus, QWidget#waterCalibrationPage QAbstractSpinBox:focus { border-color: @vv-primary; }"
         "QWidget#waterCalibrationPage QLineEdit:disabled, QWidget#waterCalibrationPage QAbstractSpinBox:disabled { background-color: @vv-surface-alt; color: @vv-text-disabled; }"
         "QWidget#waterCalibrationPage QAbstractSpinBox QLineEdit { background-color: transparent; border: none; border-radius: 0px; padding: 0px; min-height: 0px; max-height: 16777215px; }"
+        "QWidget#waterCalibrationPage QListWidget#calibrationFileList { background-color: @vv-surface; color: @vv-text; border: 1px solid @vv-border; border-radius: 8px; padding: 3px; outline: none; }"
+        "QWidget#waterCalibrationPage QListWidget#calibrationFileList::item { background: transparent; border: 1px solid transparent; border-radius: 6px; padding: 0px; margin: 1px 0px; }"
+        "QWidget#waterCalibrationPage QListWidget#calibrationFileList::item:selected { background-color: @vv-primary-subtle; border: 1px solid @vv-primary; }"
+        "QWidget#waterCalibrationPage QWidget#calibrationFileRow { background: transparent; color: @vv-text; }"
+        "QWidget#waterCalibrationPage QLabel#calibrationFileName { color: @vv-text; font-size: %2px; }"
+        "QWidget#waterCalibrationPage QLabel#calibrationWavelengthPill, QWidget#waterCalibrationPage QLabel#calibrationDetailWavelengthPill { border-radius: 6px; padding: 2px 5px; font-size: %13px; font-weight: 700; }"
+        "QWidget#waterCalibrationPage QLabel#calibrationWavelengthPill[wavelength=\"816\"], QWidget#waterCalibrationPage QLabel#calibrationDetailWavelengthPill[wavelength=\"816\"] { background-color: @fit-bg; color: @wave816-text; border: 1px solid @fit-border; }"
+        "QWidget#waterCalibrationPage QLabel#calibrationWavelengthPill[wavelength=\"1368\"], QWidget#waterCalibrationPage QLabel#calibrationDetailWavelengthPill[wavelength=\"1368\"], QWidget#waterCalibrationPage QLabel#calibrationCurrentPill, QWidget#waterCalibrationPage QLabel#calibrationDetailCurrentPill { background-color: @vv-hd-ok-bg; color: @pill-green; border: 1px solid @pill-border; border-radius: 6px; padding: 2px 5px; font-size: %13px; font-weight: 600; }"
+        "QWidget#waterCalibrationPage QWidget#calibrationFileDetails { background-color: transparent; }"
+        "QWidget#waterCalibrationPage QLabel#calibrationDetailFileName { color: @vv-text-strong; font-size: %1px; font-weight: 700; }"
+        "QWidget#waterCalibrationPage QFrame#calibrationFitCard, QWidget#waterCalibrationPage QFrame#manualCalibrationCard { background-color: @fit-bg; color: @vv-text; border: 1px solid @fit-border; border-radius: 8px; }"
+        "QFrame#calibrationFitCard QFrame#calibrationFitDivider { background-color: @fit-border; border: none; }"
+        "QFrame#calibrationFitCard QLabel#calibrationFitHeading { color: @fit-heading; font-size: %13px; }"
+        "QFrame#calibrationFitCard QLabel#calibrationFitChannel { color: @vv-text-secondary; font-size: %2px; font-weight: 600; }"
+        "QFrame#calibrationFitCard QLabel#calibrationFormula, QFrame#calibrationFitCard QLabel#calibrationRange, QFrame#calibrationFitCard QLabel#calibrationR2, QFrame#calibrationFitCard QLabel#calibrationRmse, QWidget#waterCalibrationPage QLabel#calibrationCreatedUtc { color: @vv-text-strong; font-family: \"Consolas\", \"Monaco\", \"Courier New\", monospace; font-size: %2px; }"
+        "QFrame#calibrationFitCard QLabel#calibrationFormula { font-weight: 700; font-size: %1px; }"
+        "QWidget#waterCalibrationPage QLabel[metadataCaption=true] { color: @vv-text-secondary; font-size: %2px; }"
+        "QWidget#waterCalibrationPage QFrame#calibrationStagePillFrame { background-color: @vv-surface-alt; color: @vv-text; border: 1px solid @vv-border; border-radius: 8px; }"
+        "QWidget#waterCalibrationPage QLabel[stagePill=true] { background-color: @vv-surface; color: @vv-text-strong; border: 1px solid @vv-border; border-radius: 10px; padding: 2px 8px; font-size: %2px; }"
+        "QWidget#waterCalibrationPage QFrame#calibrationActionDivider { background-color: @vv-border; border: none; }"
+        "QWidget#calibrationFileLibrary QPushButton, QWidget#calibrationFileDetails QPushButton { padding: 2px 5px; font-size: %13px; min-height: %6px; max-height: %6px; }"
+        "QWidget#calibrationFileLibrary QPushButton#calibrationBrowseFile, QWidget#calibrationFileLibrary QPushButton#calibrationManualImport, QWidget#calibrationFileLibrary QPushButton#calibrationReplay { padding: 2px 3px; font-size: %14px; }"
+        "QWidget#calibrationFileLibrary QPushButton { background-color: transparent; color: @vv-text; border: 1px solid @vv-border; }"
+        "QWidget#calibrationFileLibrary QPushButton#calibrationGenerate { background-color: @vv-primary; color: @vv-white; border-color: @vv-primary; }"
+        "QWidget#calibrationFileDetails QPushButton { background-color: transparent; color: @vv-text; border: 1px solid @vv-border; }"
+        "QWidget#calibrationFileDetails QPushButton#calibrationSelectFile { background-color: @vv-primary; color: @vv-white; border-color: @vv-primary; }"
+        "QWidget#calibrationFileLibrary QPushButton:hover, QWidget#calibrationFileDetails QPushButton:hover { background-color: @vv-primary-subtle; color: @vv-primary; border-color: @vv-primary; }"
+        "QWidget#calibrationFileLibrary QPushButton#calibrationGenerate:hover, QWidget#calibrationFileDetails QPushButton#calibrationSelectFile:hover { background-color: @vv-primary-hover; color: @vv-white; }"
+        "QWidget#calibrationFileDetails QPushButton#calibrationDeleteFile { background-color: transparent; color: @delete-text; border: 1px solid @delete-border; }"
+        "QWidget#calibrationFileDetails QPushButton#calibrationDeleteFile:hover { background-color: @delete-hover; color: @delete-text; }"
+        "QWidget#manualCalibrationPanel QPushButton { background-color: @vv-surface; color: @vv-text; border: 1px solid @vv-border; padding: 2px 7px; font-size: %13px; }"
+        "QWidget#manualCalibrationPanel QPushButton:hover { background-color: @vv-primary-subtle; }"
+        "QWidget#manualCalibrationPanel QPushButton#manualCalibrationWave816, QWidget#manualCalibrationPanel QPushButton#manualCalibrationWave1368 { border-radius: 14px; padding: 2px 10px; font-size: %2px; }"
+        "QWidget#manualCalibrationPanel QPushButton#manualCalibrationWave816:checked { background-color: @fit-bg; border-color: @fit-border; color: @wave816-text; }"
+        "QWidget#manualCalibrationPanel QPushButton#manualCalibrationWave1368:checked { background-color: @vv-hd-ok-bg; border-color: @pill-border; color: @pill-green; }"
+        "QWidget#manualCalibrationPanel QLabel#manualCalibrationTitle { color: @vv-text-strong; font-size: %1px; font-weight: 700; }"
+        "QFrame#manualCalibrationCard QLabel#manualCalibrationFormula { color: @vv-text-strong; font-family: Consolas, monospace; font-size: %2px; font-weight: 700; }"
+        "QFrame#manualCalibrationCard QLabel#manualCalibrationCheck { font-size: %13px; }"
+        "QWidget#calibrationFileLibrary QPushButton#calibrationManualImport:checked, QWidget#calibrationFileLibrary QLineEdit#calibrationFilename[manualMode=true] { background-color: @vv-primary-subtle; border: 1px solid @vv-primary; color: @vv-text-strong; }"
+        "QWidget#calibrationFileLibrary QPushButton#calibrationGenerate:disabled, QWidget#calibrationFileDetails QPushButton#calibrationSelectFile:disabled { background-color: @vv-surface-alt; border-color: @vv-border; color: @vv-text-disabled; }"
+        "QWidget#calibrationFileFooter QLabel { color: @vv-text-secondary; font-size: %13px; }"
         "QWidget#waterCalibrationPage QFrame[calibrationNavigation=\"true\"] { background-color: @vv-surface-alt; border: 1px solid @vv-border; border-radius: 8px; }"
         "QWidget#waterCalibrationPage QFrame[calibrationNavigation=\"true\"] QPushButton { background-color: transparent; border: none; border-radius: 6px; color: @vv-text; font-size: %2px; font-weight: 500; min-height: %8px; max-height: %8px; padding: 0px %7px; text-align: center; outline: none; }"
         "QWidget#waterCalibrationPage QFrame[calibrationNavigation=\"true\"] QPushButton:checked { background-color: @vv-surface; color: @vv-primary; font-weight: 600; }"
@@ -1215,7 +2004,19 @@ void WaterCalibrationPage::setTheme(bool dark,int percent)
         "QWidget#waterCalibrationPage QScrollArea#calibrationWorkspaceScroll QWidget#calibrationWorkspaceViewport, QWidget#waterCalibrationPage QWidget#calibrationWorkspace { background-color: @vv-surface-raised; }"
     ).arg(pixels(16)).arg(pixels(14)).arg(pixels(16)).arg(pixels(15)).arg(pixels(28))
         .arg(pixels(26)).arg(pixels(10)).arg(pixels(30)).arg(pixels(40)).arg(pixels(20))
-        .arg(QCoreApplication::applicationDirPath() + QStringLiteral("/resources/lucide"), dark ? QStringLiteral("-dark") : QString()),dark));
+        .arg(QCoreApplication::applicationDirPath() + QStringLiteral("/resources/lucide"), dark ? QStringLiteral("-dark") : QString()).arg(pixels(12)).arg(pixels(11))
+        .replace("@tip-bg", dark ? "#2D2D2D" : "#FDFDFC")
+        .replace("@tip-text", dark ? "#FFFFFF" : "#000000")
+        .replace("@tip-border", dark ? "#474747" : "#E8E8E8")
+        .replace("@fit-bg", dark ? "#281914" : "#EEF5FE")
+        .replace("@fit-border", dark ? "#5E3527" : "#C4DCF8")
+        .replace("@fit-heading", dark ? "@vv-text-muted" : "@vv-text-secondary")
+        .replace("@wave816-text", dark ? "@vv-primary" : "@vv-primary-pressed")
+        .replace("@pill-green", dark ? "#4ADE80" : "#15803D")
+        .replace("@pill-border", dark ? "#2D7A4D" : "#86EFAC")
+        .replace("@delete-text", dark ? "@vv-danger" : "#A83824")
+        .replace("@delete-border", dark ? "#6B362B" : "#EAB6AA")
+        .replace("@delete-hover", dark ? "#341C17" : "#FCECE8"),dark));
     auto colors=appThemePalette(dark);
     colors.setColor(QPalette::PlaceholderText,appThemeColor(AppThemeColor::TextMuted,dark));
     for(auto *widget:findChildren<QWidget*>())widget->setPalette(colors);
@@ -1236,6 +2037,15 @@ void WaterCalibrationPage::setTheme(bool dark,int percent)
     for(auto *combo:findChildren<QComboBox*>())
         if(combo != state_->reviewStage) configureComboBoxPopup(combo,dark);
     state_->dark = dark;
+    constexpr std::array minimumColumnWidths{112, 76, 32, 56};
+    for (int col = 0; col < 4; ++col)
+        state_->fitCardLayout->setColumnMinimumWidth(col, pixels(minimumColumnWidths[col]));
+    state_->fileRowHeight = pixels(36);
+    for (int i = 0; i < state_->fileList->count(); ++i)
+        state_->fileList->item(i)->setSizeHint(QSize(0, state_->fileRowHeight));
+    state_->metadataContainer->uiScale = percent;
+    state_->metadataContainer->reflow();
+    state_->fileHeader->reflow();
     state_->stageMetrics->setMinimumHeight(state_->stageMetrics->horizontalHeader()->sizeHint().height()
         + 3 * state_->stageMetrics->verticalHeader()->defaultSectionSize()
         + state_->stageMetrics->horizontalScrollBar()->sizeHint().height() + 2 * state_->stageMetrics->frameWidth());
@@ -1248,6 +2058,6 @@ void WaterCalibrationPage::setTheme(bool dark,int percent)
     }
     for (auto *link : state_->stepLinks) link->setFixedSize(pixels(44), pixels(2));
     refreshSteps(true);
-    state_->details->viewport()->setStyleSheet(applyAppThemeTokens(QStringLiteral("background-color: @vv-surface; color: @vv-text;"),dark));
 }
+
 }

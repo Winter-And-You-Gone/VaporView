@@ -45,8 +45,6 @@ struct CalibrationView
     Environment compensationEnvironment;
     QMap<int, double> recentPeaks;
     QString message, nextSelectionName;
-    QJsonObject inspectedDocument;
-    quint64 inspection = 0;
     bool connected = false, acquiring = false, locked = false, error = false;
     int activeStage = -1;
 };
@@ -85,12 +83,12 @@ public:
     void confirmReview();
     void fitProject(const QSet<QString>& stages = {});
     void combineDrafts(const QStringList& filenames, const QString& request = {});
-    void generateManualFile(const QString& name, int wavelength, const QString& formula);
+    bool generateManualFile(const QString& name, int wavelength, const QString& formula, const QString& request = {});
     void generateFile(const QString& name);
     void openProject(const QString& filename, bool draft, const QString& request = {});
     // If supplied, completion receives the error (or an empty string) and may run on the worker.
     void selectFile(const QString& filename,
-                    std::function<void(const QString&)> completion = {});
+                    std::function<void(const QString&)> completion = {}, const QString& expectedSha256 = {});
     // Read a candidate without selecting it. An empty SHA indicates a read error in status.
     void previewFileForRecording(const QString& filename,
                                  std::function<void(const QString& sha256, const QString& status)> completion);
@@ -101,7 +99,8 @@ public:
     void removeFile(const QString& filename, bool archive);
     void importLegacy(const QString& libraryFilename, const QString& fit816, const QString& fit1368);
     void refreshFiles();
-    void inspectFile(const QString& filename);
+    // Accepted requests emit inspectionFinished once, including on validation failure.
+    bool inspectFile(const QString& filename, const QString& request, bool announce);
     // Flushes all earlier work; deterministic tests inject a monotonic clock.
     void synchronize();
     bool prepare(QJsonObject& snapshot, QString *error) override;
@@ -111,6 +110,8 @@ public:
         const VaporView::Session::HarmonicLayout&, const FpgaWave::NormalizedFeature&) override;
 signals:
     void changed();
+    void manualFileFinished(QString request, QString filename);
+    void inspectionFinished(QString request, QJsonObject summary, QString sourceSha256, QString error);
     void localRecordingRaw(bool required);
     void remoteWaveControl(const QJsonObject& command);
     void draftProgress(QString request, QString detail);

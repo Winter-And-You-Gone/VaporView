@@ -751,22 +751,30 @@ void CalibrationService::listFiles()
     state_.draftCreatedUtc = dates;
 }
 void CalibrationService::refreshFiles() {submit([this]{listFiles();});}
-void CalibrationService::inspectFile(const QString& filename)
-{submit([this,filename]{QString error;const auto f=outsideStateLock([&]{return store_.read(filename,false,&error);});
-    if(!f.valid){message(error,true);return;}state_.inspectedDocument=f.summary;++state_.inspection;message(QStringLiteral("文件完整性及波长参数已校验：%1").arg(filename));});}
-void CalibrationService::generateManualFile(const QString& name, int wavelength, const QString& formula)
+bool CalibrationService::inspectFile(const QString& filename, const QString& request, bool announce)
 {
-    submit([this, name, wavelength, formula] {
+    return submit([this, filename, request, announce] {
+        QString error;
+        const auto file = outsideStateLock([&] { return store_.read(filename, false, &error); });
+        if (!file.valid && error.isEmpty()) error = QStringLiteral("无法验证定标文件");
+        emit inspectionFinished(request, file.summary, file.valid ? file.sha256 : QString{}, error);
+        if (announce)
+            message(file.valid ? QStringLiteral("文件完整性及波长参数已校验：%1").arg(filename) : error, !file.valid);
+    });
+}
+bool CalibrationService::generateManualFile(const QString& name, int wavelength, const QString& formula, const QString& request)
+{
+    return submit([this, name, wavelength, formula, request] {
         QString error;
         const auto project = CalibrationProject::fromManualFormula(name, wavelength, formula, &error);
         CalibrationFile file;
         if (!error.isEmpty() || !outsideStateLock([&] { return store_.generate(project, name, file, &error); })) {
+            emit manualFileFinished(request, {});
             message(error, true);
             return;
         }
         state_.files = outsideStateLock([this] { return store_.files(); });
-        state_.inspectedDocument = file.summary;
-        ++state_.inspection;
+        emit manualFileFinished(request, file.filename);
         message(QStringLiteral("手动定标文件已生成：%1").arg(file.filename));
     });
 }
@@ -820,10 +828,10 @@ void CalibrationService::openProject(const QString& filename, bool draft, const 
     });
 }
 void CalibrationService::selectFile(const QString& filename,
-                                    std::function<void(const QString&)> completion)
+                                    std::function<void(const QString&)> completion, const QString& expectedSha256)
 {
-    const bool accepted = submit([this, filename, completion] {
-        const QString error = selectFileImpl(filename, {}, false);
+    const bool accepted = submit([this, filename, completion, expectedSha256] {
+        const QString error = selectFileImpl(filename, expectedSha256, false);
         if (!error.isEmpty()) message(error, true);
         if (completion) completion(error);
     });
@@ -889,10 +897,10 @@ QString CalibrationService::selectFileImpl(const QString& filename, const QStrin
     QString error;
     const auto file = outsideStateLock([&] { return store_.read(filename, false, &error); });
     if (!file.valid) return error.isEmpty() ? QStringLiteral("无法验证定标文件") : error;
+    if (!expectedSha256.isEmpty() && file.sha256 != expectedSha256)
+        return QStringLiteral("当前定标文件已变化，请刷新并核对文件后重新选用");
     error = measurementFileError(file);
     if (!error.isEmpty()) return error;
-    if (!expectedSha256.isEmpty() && file.sha256 != expectedSha256)
-        return QStringLiteral("当前定标文件已变化，请重新选用并核对文件后再开始记录");
     if (forRecording) {
         if (!state_.connected)
             return QStringLiteral("用于水汽测量的 FPGA 未连接。请先连接 FPGA，再开始正式记录。");
@@ -905,7 +913,8 @@ QString CalibrationService::selectFileImpl(const QString& filename, const QStrin
         const auto& candidate = nextPrimary_.valid
             ? (nextPrimary_.project.wavelengthNm == opposite ? nextPrimary_ : nextCompanion_)
             : state_.fileFor(opposite);
-        if (candidate.valid && candidate.project.wavelengthNm == opposite) other = candidate;
+        if (candidate.valid && candidate.project.wavelengthNm == opposite &&
+            QFileInfo(candidate.filename) != QFileInfo(file.filename)) other = candidate;
     }
     QJsonObject selection{{"filename",file.filename},{"sha256",file.sha256}};
     if (other.valid) {

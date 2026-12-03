@@ -24,6 +24,7 @@ public:
     QString directory() const;
     QString draftsDirectory() const;
     QStringList files() const;
+    static QString availableFilename(const QString& requested, const std::function<bool(const QString&)>& exists);
     QStringList drafts() const;
     static QString draftCreatedUtc(const QString& filename);
     bool saveDraft(const CalibrationProject&, QString *error) const;
