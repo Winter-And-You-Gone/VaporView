@@ -496,6 +496,30 @@ struct WaterCalibrationPage::State
         timeCaption->setText(compact ? QStringLiteral("UTC+8") : QStringLiteral("北京时间"));
     }
 
+    void reconcileSelection(const QString& focusId) {
+        QSet<QString> retained;
+        boxRows.clear();
+        boxPosition = 0;
+        focusRow = -1;
+        for (int row = 0; row < reviewRows.size(); ++row) {
+            const auto& id = reviewRows.at(row).feature.id;
+            if (id == focusId) focusRow = row;
+            if (selectedIds.contains(id)) {
+                retained.insert(id);
+                if (id == focusId) boxPosition = boxRows.size();
+                boxRows.append(row);
+            }
+        }
+        selectedIds = std::move(retained);
+        if (!boxRows.isEmpty()) {
+            focusRow = boxRows.at(boxPosition);
+            if (boxRows.size() == 1) boxRows.clear();
+        } else if (focusRow < 0 && !reviewRows.isEmpty()) {
+            focusRow = 0;
+            selectedIds.insert(reviewRows.first().feature.id);
+        }
+    }
+
     void showPoint() const {
         const bool hasPoint = focusRow >= 0;
         const int position = boxRows.isEmpty() ? focusRow : boxPosition;
@@ -521,8 +545,8 @@ struct WaterCalibrationPage::State
             status = valid ? QStringLiteral("保留") : QStringLiteral("质量无效");
             const auto& history = view.project.stages.at(stageIndex).operations;
             const auto op = std::find_if(history.crbegin(),history.crend(),[&](const auto& entry){ return entry.recordId == id; });
-            if (valid && op != history.crend()) {
-                if (op->excluded) status = QStringLiteral("人工排除");
+            if (op != history.crend()) {
+                status = op->excluded ? QStringLiteral("人工排除") : QStringLiteral("保留");
                 reason = op->reason;
             }
             cycle = QStringLiteral("%1 / %2").arg(f.cycleId).arg(f.fpgaTick);
@@ -1508,11 +1532,7 @@ WaterCalibrationPage::WaterCalibrationPage(QWidget *parent,const QString& root,s
         if (clickedRow >= 0) {
             s.focusRow = clickedRow;
         } else if (!s.selectedIds.isEmpty()) {
-            for (int row=0; row<s.reviewRows.size(); ++row) {
-                if (s.selectedIds.contains(s.reviewRows.at(row).feature.id)) s.boxRows.append(row);
-            }
-            s.focusRow = s.boxRows.first();
-            if (s.boxRows.size()==1) s.boxRows.clear();
+            s.reconcileSelection({});
         }
         s.showPoint();
     };
@@ -2196,14 +2216,12 @@ void WaterCalibrationPage::refreshReview()
     const auto& stage = p.stages.at(s.stageIndex);
     const auto rows = stage.samples.value(w);
     const auto key = QStringLiteral("%1:%2:%3:%4").arg(stage.id).arg(p.revision).arg(rows.size()).arg(w);
-    if (key != s.reviewFingerprint) {
-        if (s.reviewFingerprint.isEmpty() || s.reviewRows.isEmpty() || rows.size()<s.reviewRows.size()) {
-            s.boxRows.clear();
-            s.selectedIds.clear();
-            s.focusRow = rows.isEmpty() ? -1 : 0;
-            if (s.focusRow >= 0) s.selectedIds.insert(rows.first().feature.id);
-        }
+    // A restored snapshot can replace the samples without changing the revision or row count.
+    if (key != s.reviewFingerprint || !rows.isSharedWith(s.reviewRows)) {
+        const auto focusId = !s.reviewFingerprint.isEmpty() && s.focusRow >= 0
+            ? s.reviewRows.at(s.focusRow).feature.id : QString();
         s.reviewRows = rows;
+        s.reconcileSelection(focusId);
         s.reviewFingerprint = key;
         s.review->setStage(stage,w);
         s.showPoint();
