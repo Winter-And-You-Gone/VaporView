@@ -142,6 +142,13 @@ void FpgaDeviceController::executeExtension(const QJsonObject& request, bool pol
             const quint32 state=registers_.value(status);
             const quint32 code=state&0xf;
             extensionResult_["status"]=double(state);extensionResult_["counter"]=double(registers_.value(counter));
+            const auto transportError=(state>>4)&0xf;
+            if (!rd && operation==1 && (state&0x30000)==0x20000 && code==2
+                && registers_.value(counter)==quint32(extensionResult_.value("baseline").toDouble())+1u
+                && (transportError==1 || transportError==2 || transportError==5)) {
+                extensionResult_["retryable_read"]=true;
+                fail(QStringLiteral("AI-8 读取寄存器失败，通信错误码 %1。").arg(transportError),true,ready_);return;
+            }
             if(registers_.value(counter)!=quint32(extensionResult_.value("baseline").toDouble())+1u
                 || (state&0x3ffff)!=0x20000u || code!=0) {
                 fail(QStringLiteral("设备参数事务未通过：状态 0x%1；执行结果可能未知，未自动重试。").arg(state,8,16,QLatin1Char('0')));return;

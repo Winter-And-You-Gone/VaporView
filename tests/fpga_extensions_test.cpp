@@ -174,8 +174,14 @@ int main(int argc,char** argv) {
     result=param(0x46,1,7,1);check(QByteArray::fromBase64(result.value("data").toString().toLatin1())==QByteArray::fromHex("013c"),"AI8 target channel remains channel 8");
     result=param(0x46,1,0,1);check(QByteArray::fromBase64(result.value("data").toString().toLatin1())==QByteArray::fromHex("0118"),"other AI8 channels are unchanged");
     Ai8TemperatureControllerProtocol::Selection selected;selected.channel=8;
-    auto page=readFpgaAi8Page(call,Ai8TemperatureControllerProtocol::Page::Channel,selected);
-    check(page.success && page.data.channel.setpointC==31.6,"existing AI8 parameter page uses FPGA register adapter");
+    int readAttempts=0;
+    auto page=readFpgaAi8Page([&](const QJsonObject& request) {
+        if (request.value("address").toInt()==7 && ++readAttempts<=2)
+            return QJsonObject{{"ok",false},{"retryable_read",true}};
+        return call(request);
+    },Ai8TemperatureControllerProtocol::Page::Channel,selected);
+    check(readAttempts==3 && page.success && page.data.channel.setpointC==31.6,
+        "AI8 parameter page recovers from two transient register read failures");
     const auto snapshot=sendFpgaTemperatureCommand(call,CommandId::QueryDeviceStatus,{});
     check(snapshot.status==LocalTemperatureCommandStatus::Confirmed && snapshot.latestData.valid,"TEC103 full query uses native GPIO protocol");
     check(std::isfinite(snapshot.latestData.channels[0].target_temperature_c)

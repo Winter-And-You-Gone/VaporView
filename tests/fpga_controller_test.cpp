@@ -545,24 +545,28 @@ void connectionResultLogs(){
         emit systemFault.controller.findChild<FpgaDeviceSession*>()->sensorReadingReceived(reading);
     });
     faultSamples.start();
-    feed(0);waitUntil([&]{return count(f,0x40,"failed")==1&&count(f,0x46,"failed")==1
+    feed(0);waitUntil([&]{return count(f,0x40,"failed")==1
         &&count(unpolled,0x42,"failed")==1&&count(unpolled,0x45,"failed")==1
-        &&count(inputFault,0x46,"failed")==1&&count(systemFault,0x46,"failed")==1;},"missing data reports per-device failure",11000);
+        &&count(inputFault,0x46,"succeeded")==1&&count(systemFault,0x46,"succeeded")==1
+        &&std::any_of(f.records.cbegin(),f.records.cend(),[](const auto& r){return r.fields.value("reason_code")=="AI8_WAITING_FOR_REPLY";});},
+        "silent AI8 keeps polling while communicating instruments connect despite faults",11000);
     faultSamples.stop();
     require(unpolledWait.elapsed()>=7800 && unpolledWait.elapsed()<11000,
         "sensors without polling registers use the eight-second default, not the system identity as milliseconds");
-    require(count(inputFault,0x46,"succeeded")==0 && count(systemFault,0x46,"succeeded")==0,
-        "input or system fault cannot report a successful valid-temperature connection");
+    require(count(f,0x46,"succeeded")==0,"a transport-error sample cannot confirm AI8 communication");
+    ai8.ai8DeviceStatus=1;emit session->sensorReadingReceived(ai8);
+    waitUntil([&]{return count(f,0x46,"succeeded")==1;},"late AI8 reply confirms the original connection");
     bool inputReason=false,systemReason=false;
-    for(const auto& record:inputFault.records)inputReason|=record.fields.value("reason_code")=="AI8_INPUT_ERROR"
+    for(const auto& record:inputFault.records)inputReason|=record.fields.value("reason_code")=="AI8_REPLY"
         && record.fields.value("ai8_input_error").toBool() && record.fields.value("ai8_global_alarm").toBool();
-    for(const auto& record:systemFault.records)systemReason|=record.fields.value("reason_code")=="AI8_SYSTEM_FAULT"
+    for(const auto& record:systemFault.records)systemReason|=record.fields.value("reason_code")=="AI8_REPLY"
         && record.fields.value("ai8_system_fault").toBool();
-    require(inputReason && systemReason,"failed AI8 measurements identify input and system faults instead of blaming communication");
+    require(inputReason && systemReason,"AI8 connection reports preserve input and system fault diagnostics");
     require(count(f,0x45,"succeeded")==1&&count(f,0x45,"failed")==0,"continuous samples never spam connection logs");
     for (const auto& record : f.records) {
         if (record.fields.value("event") == "fpga_device_connection_result" &&
-            (record.fields.value("reason_code") == "VALID_SAMPLE" || record.fields.value("reason_code") == "NO_VALID_SAMPLE"))
+            (record.fields.value("reason_code") == "VALID_SAMPLE" || record.fields.value("reason_code") == "NO_VALID_SAMPLE"
+                || record.fields.value("reason_code") == "AI8_REPLY" || record.fields.value("reason_code") == "AI8_WAITING_FOR_REPLY"))
             require(record.correlation_id == QStringLiteral("connect-original") && record.session_id == QStringLiteral("active-session"),
                     "delayed sensor results keep original per-source context instead of later operation context");
     }
