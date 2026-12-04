@@ -28,7 +28,7 @@ private:
     QPoint start_, end_;
     bool dragging_ = false;
     QPair<double,double> bounds_{0,1};
-    qint64 firstTimeUs_ = 0, lastTimeUs_ = 0;
+    quint64 minTimeUs_ = 0, maxTimeUs_ = 0;
     QSet<QString> excluded_;
     QRectF plotRect() const;
     QPointF position(int index, const QRectF& box) const;
