@@ -13,6 +13,8 @@ class CalibrationWaves
     bool open(const QString& directory, const QString& run, QString& error);
     QJsonObject append(quint64 host, const FpgaWave::CompletedStream& stream, QString& error);
     bool appendAdc(quint64 host, const FpgaWave::CompletedStream& stream, QString& error);
+    // Reads a page of original sample positions from a validated evidence file.
+    static QJsonObject samplePage(const QString& filename, int frame, int first, QString component);
     static bool read(const QString& directory, const QJsonObject& reference, quint64 host,
                      FpgaWave::CompletedStream& stream, QString& error);
     void close()

@@ -1,5 +1,6 @@
 #include "SkyRuntime.h"
 #include "shared/StorageCatalog.h"
+#include "shared/session/CalibrationWaves.h"
 #include "shared/session/CalibrationRuntime.h"
 #include "FpgaTelemetry.h"
 #include "LogService.h"
@@ -1570,8 +1571,18 @@ void SkyRuntime::submitCommand(const CommandMessage& command,
                 return QString();
             }};
         storage_pool_.start([this, catalog, deleting, inspecting = safetyRequest.operation == DeviceOperation::InspectStorage, items, finish, commandGeneration] {
-            const auto result = inspecting ? StorageCatalog::inspectStorageEntry(catalog, items["category"].toString(), items["name"].toString())
+            auto result = inspecting ? StorageCatalog::inspectStorageEntry(catalog, items["category"].toString(), items["name"].toString())
                 : deleting ? StorageCatalog::deleteStorageEntries(catalog, items) : StorageCatalog::scanStorage(catalog);
+            if (inspecting && result["viewer_safe"].toBool() && !result["is_dir"].toBool() &&
+                result["category"] == "calibration_evidence") {
+                const auto name = result["name"].toString();
+                if (name.endsWith(".adc.dat") || name.endsWith(".waves")) {
+                    result["waveform_available"] = true;
+                    if (items.contains("wave_frame"))
+                        result = Session::CalibrationWaves::samplePage(result["path"].toString(),
+                            items["wave_frame"].toInt(-1), items["first"].toInt(-1), items["component"].toString());
+                }
+            }
             auto bytes = QJsonDocument(result).toJson(QJsonDocument::Compact);
             QMetaObject::invokeMethod(this, [this, bytes, finish, commandGeneration] {
                 storage_busy_ = storage_deleting_ = false;
