@@ -11,9 +11,9 @@ public:
     enum class Mode { Review, Acquisition };
     explicit CalibrationReviewPlot(Mode mode = Mode::Review, QWidget *parent = nullptr);
     void setStage(const ConcentrationStage&, int wavelength);
-    void setSelection(const QSet<QString>&);
+    void setSelection(const QSet<QString>&, int focusRow = -1);
     QSet<QString> selection() const { return selected_; }
-    // A point click supplies its raw row. A box selection keeps the current page.
+    // A point click supplies its raw row. A rectangle or empty click supplies -1.
     std::function<void(int)> selectionChanged;
 protected:
     void paintEvent(QPaintEvent *) override;
@@ -25,6 +25,7 @@ private:
     ConcentrationStage stage_;
     int wavelength_ = 816;
     QSet<QString> selected_;
+    int focusRow_ = -1;
     QPoint start_, end_;
     bool dragging_ = false;
     QPair<double,double> bounds_{0,1};

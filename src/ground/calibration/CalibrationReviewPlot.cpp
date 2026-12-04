@@ -10,7 +10,7 @@ namespace VaporView::Ground::Calibration
 {
 CalibrationReviewPlot::CalibrationReviewPlot(Mode mode, QWidget *parent):QWidget(parent), mode_(mode) {setMinimumHeight(230);}
 void CalibrationReviewPlot::setStage(const ConcentrationStage& s,int w) {
-    stage_=s;wavelength_=w;selected_.clear();bounds_=range();excluded_.clear();
+    stage_=s;wavelength_=w;selected_.clear();focusRow_=-1;bounds_=range();excluded_.clear();
     const auto& rows = s.samples[w];
     minTimeUs_ = maxTimeUs_ = rows.isEmpty() ? 0 : rows.first().feature.hostTimeUs;
     for (const auto& row : rows) {
@@ -19,7 +19,12 @@ void CalibrationReviewPlot::setStage(const ConcentrationStage& s,int w) {
     }
     for(const auto& op:s.operations){if(op.excluded)excluded_.insert(op.recordId);else excluded_.remove(op.recordId);}update();
 }
-void CalibrationReviewPlot::setSelection(const QSet<QString>& ids) {selected_=ids;update();}
+void CalibrationReviewPlot::setSelection(const QSet<QString>& ids,int focusRow)
+{
+    selected_=ids;
+    focusRow_=focusRow;
+    update();
+}
 QRectF CalibrationReviewPlot::plotRect() const {const int line = fontMetrics().height(); return QRectF(rect()).adjusted(8,2*line+8,-8,-2*line-8);}
 QPair<double,double> CalibrationReviewPlot::range() const
 {
@@ -60,11 +65,16 @@ void CalibrationReviewPlot::paintEvent(QPaintEvent *)
     // Drawing may be thinned. Selection and statistics always inspect every raw peak.
     for(int i=0;i<rows.size();++i) {
         const auto& r=rows[i];const bool selected=selected_.contains(r.feature.id);
-        if(i%stride && !selected)continue;
+        if(i%stride && !selected && i!=focusRow_)continue;
         const bool invalid=!r.feature.invalidReason().isEmpty(),excluded=reviewing && excluded_.contains(r.feature.id);
         p.setPen(selected?QPen(palette().text().color(),2):Qt::NoPen);
         p.setBrush(invalid?QColor("#c15b5b"):excluded?QColor("#9b9da3"):QColor("#267fb4"));
         p.drawEllipse(position(i,box),selected?5:3,selected?5:3);
+    }
+    if (focusRow_ >= 0 && focusRow_ < rows.size()) {
+        p.setPen(QPen(palette().text().color(),2));
+        p.setBrush(Qt::NoBrush);
+        p.drawEllipse(position(focusRow_,box),7,7);
     }
     if(dragging_){p.setPen(QPen(QColor("#267fb4"),1,Qt::DashLine));p.setBrush(QColor(38,127,180,35));p.drawRect(QRect(start_,end_).normalized());}
 }
@@ -80,7 +90,7 @@ void CalibrationReviewPlot::mouseReleaseEvent(QMouseEvent *e)
     if((start_-end_).manhattanLength()<6) {
         double distance=144;
         for(int i=0;i<rows.size();++i){const auto d=position(i,box)-end_;const double sq=d.x()*d.x()+d.y()*d.y();if(sq<distance){distance=sq;nearest=i;}}
-        if(nearest>=0)selected_.insert(rows[nearest].feature.id);
+        if(nearest>=0)selected_={rows[nearest].feature.id};
     }else for(int i=0;i<rows.size();++i)if(selection.contains(position(i,box).toPoint()))selected_.insert(rows[i].feature.id);
     update();if(selectionChanged)selectionChanged(nearest);
 }
