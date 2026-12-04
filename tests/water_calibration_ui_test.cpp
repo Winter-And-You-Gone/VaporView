@@ -381,9 +381,9 @@ void largeReview()
     r.service->refreshFiles();r.service->selectFile(longFile.filename);r.service->synchronize();QApplication::processEvents();
     QJsonObject snapshot;check(r.service->prepare(snapshot,&error),qPrintable(error));QApplication::processEvents();
     page.layout()->activate();QApplication::processEvents();
-    auto *currentLabel=control<QLabel>(page,"calibrationCurrentFile");const auto current=currentLabel->text();
+    auto *currentLabel=control<QLabel>(page,"calibrationCurrentFile");const auto current=currentLabel->toolTip();
     check(current.contains(QFileInfo(longFile.filename).fileName())&&current.contains(QStringLiteral("本次录制参数已固定")),"long Chinese selected filename remains explicit while Session is locked");
-    check(currentLabel->height()>=currentLabel->heightForWidth(currentLabel->width()),"wrapped current filename and lock state fit the label after layout");
+    check(currentLabel->text()==QStringLiteral(".vcal 已就绪") && !currentLabel->wordWrap(),"ready badge stays on one line");
     r.service->finish();r.service->selectFile("missing.vcal");r.service->synchronize();QApplication::processEvents();
     check(r.service->view().error&&!control<QLabel>(page,"calibrationStatus")->text().isEmpty(),"invalid file selection has a visible failure reason");
     r.service->exclude(stage.id,816,{id},true,QStringLiteral("检查过期拟合提示"));r.service->synchronize();QApplication::processEvents();
@@ -399,7 +399,7 @@ void largeReview()
     std::cout<<"Visible UI acquisition: max_event_pump_ms="<<maximumPumpMs<<" diagnostics="<<QJsonDocument(r.service->diagnostics()).toJson(QJsonDocument::Compact).constData()<<std::endl;
     r.bus.setDevice(false,{});r.service->synchronize();QApplication::processEvents();
     check(!r.service->view().acquiring&&r.service->view().project.stages[3].status=="paused","disconnect visibly pauses a running stage without false completion");
-    check(control<QLabel>(page,"calibrationLiveConcentration")->text().contains(QStringLiteral("设备未连接")),"offline state is explicit");
+    check(control<QLabel>(page,"calibrationConnectionBadge")->text()==QStringLiteral("● 离线"),"offline state is explicit");
     tabs->setCurrentIndex(0);QApplication::processEvents();check(control<QTableWidget>(page,"calibrationStages")->rowCount()==20,"all concentration stages remain accessible");
     r.task(); QApplication::processEvents();
     check(position->text()=="0/0" && recordId->toolTip()==QStringLiteral("—") &&
@@ -1064,6 +1064,22 @@ static void pendingFitWorkspace()
                 .arg(scroll->horizontalScrollBar()->maximum()).arg(scroll->verticalScrollBar()->maximum());
             check(scroll->horizontalScrollBar()->maximum()==0 && scroll->verticalScrollBar()->maximum()==0 &&
                   action->isVisible() && scroll->viewport()->rect().contains(buttonRect),qPrintable(geometry));
+            auto *header = control<QWidget>(page, "calibrationCardHeader");
+            const auto inHeader = [header](QWidget *widget) {
+                return QRect(widget->mapTo(header, QPoint()), widget->size());
+            };
+            auto *file = control<QLabel>(page, "calibrationCurrentFile");
+            auto *compensation = control<QLabel>(page, "calibrationCompensationBadge");
+            auto *connection = control<QLabel>(page, "calibrationConnectionBadge");
+            auto *reading = control<QLabel>(page, "calibrationLive816");
+            auto *second = control<QLabel>(page, "calibrationLive1368");
+            check(inHeader(file).right() < inHeader(compensation).left() &&
+                  inHeader(compensation).right() < inHeader(connection).left() &&
+                  header->rect().contains(inHeader(connection)) && !file->wordWrap() &&
+                  inHeader(file).bottom() < inHeader(reading).top() &&
+                  inHeader(reading).center().y() == inHeader(second).center().y() &&
+                  reading->text().startsWith("R=") && second->text().contains(QStringLiteral("待定标")),
+                  "compact header fits three badges above two single-line readings");
             if (width==1280 && !dark && i==0) {
                 auto *stages = control<QTableWidget>(page,"calibrationStages");
                 check(control<QDoubleSpinBox>(page,"calibrationCellPathM")->suffix().isEmpty() &&
@@ -1486,7 +1502,7 @@ int main(int argc,char **argv)
         combine->click();
         check(busy->isVisible() && !combine->isEnabled() && !recover->isEnabled(), "joint request immediately acknowledges click");
         rig.service->synchronize(); QApplication::processEvents();
-        check(!busy->isVisible() && combine->isEnabled() && feedback->text().contains(QStringLiteral("联合草稿已保存")), "joint completion visible");
+        check(!busy->isVisible() && combine->isEnabled() && feedback->toolTip().contains(QStringLiteral("联合草稿已保存")), "joint completion visible");
         const auto merged = rig.service->view();
         check(!merged.error && merged.drafts.size()==3 && merged.project.stages.size()==2 && read(legacy)==bytes,
               "joint draft copies completed stages with source files intact");
@@ -1507,19 +1523,16 @@ int main(int argc,char **argv)
         recover->click();
         check(busy->isVisible() && !recover->isEnabled(), "restore immediately acknowledges click");
         rig.service->synchronize(); QApplication::processEvents();
-        check(!busy->isVisible() && recover->isEnabled() && feedback->text().contains(QFileInfo(legacy).fileName()) &&
+        check(!busy->isVisible() && recover->isEnabled() && feedback->toolTip().contains(QFileInfo(legacy).fileName()) &&
               rig.service->view().project.id == first.project.id, "restore reports loaded draft");
         check(QFile::remove(legacy), "remove isolated checkpoint to exercise read failure");
         recover->click(); rig.service->synchronize(); QApplication::processEvents();
-        check(!busy->isVisible() && recover->isEnabled() && feedback->text().contains(QStringLiteral("操作失败")) &&
-              feedback->text().contains(QFileInfo(legacy).fileName()), "restore error clears busy state and displays reason");
+        check(!busy->isVisible() && recover->isEnabled() && feedback->toolTip().contains(QStringLiteral("操作失败")) &&
+              feedback->toolTip().contains(QFileInfo(legacy).fileName()), "restore error clears busy state and displays reason");
     }
     Rig r;WaterCalibrationPage page(nullptr,r.root.path(),r.service);page.resize(1280,1000);page.show();
-    auto *title=control<QLabel>(page,"sectionTitleLabel");
-    check(dynamic_cast<VaporView::VisualTextLabel*>(title)&&
-          !title->textInteractionFlags().testFlag(Qt::TextSelectableByMouse)&&
-          title->textInteractionFlags().testFlag(Qt::TextSelectableByKeyboard)&&title->focusPolicy()==Qt::ClickFocus,
-          "card title uses shared selection behavior without a text caret");
+    auto *title = control<QFrame>(page, "calibrationSectionNavigation");
+    check(!page.findChild<QLabel*>("sectionTitleLabel"), "module switch replaces duplicate title");
     auto *header = control<QWidget>(page, "calibrationCardHeader");
     auto *stepPath = control<QWidget>(page, "calibrationStepPath");
     const std::array<QToolButton*, 6> steps{
@@ -1591,13 +1604,13 @@ int main(int argc,char **argv)
         }
         const QRect pathRect(stepPath->mapTo(header, QPoint()), stepPath->size());
         const QRect titleRect(title->mapTo(header, QPoint()), title->size());
-        check(header->rect().contains(pathRect) && pathRect.left() - titleRect.right() == 11 &&
+        check(header->rect().contains(pathRect) && header->height() <= qRound(80 * scale / 100.0) && pathRect.left() > titleRect.right() &&
                   qAbs(pathRect.center().y() - titleRect.center().y()) <= 1,
-              "step path sits directly after the title at both sizes and scales");
+              "step path sits directly after the module switch at both sizes and scales");
         const auto firstCenter = steps.front()->geometry().center();
         const auto lastCenter = steps.back()->geometry().center();
-        check(lastCenter.x() - firstCenter.x() >= 350 * scale / 100 && lastCenter.y() == firstCenter.y(),
-              "path has six evenly aligned, widely spaced nodes");
+        check(lastCenter.x() - firstCenter.x() <= 155 * scale / 100 && lastCenter.y() == firstCenter.y(),
+              "path has six evenly aligned, compact nodes");
         auto *node = steps.front();
         node->clearFocus();
         const auto bg = [&](bool hovered) {
@@ -1605,9 +1618,9 @@ int main(int argc,char **argv)
             const auto image = node->grab().toImage();
             return image.pixelColor(image.width() / 2, image.height() / 5);
         };
-        check(node->width() == qRound(32 * scale / 100.0) &&
-                  node->iconSize().width() == qRound(18 * scale / 100.0),
-              "node uses the home connection button proportions");
+        check(node->width() == qRound(24 * scale / 100.0) &&
+                  node->iconSize().width() == qRound(16 * scale / 100.0),
+              "node uses compact header proportions");
         const auto stroke = stepImage(node);
         bool hasPrimaryStroke = false;
         for (int y = 0; y < stroke.height(); ++y)

@@ -423,9 +423,10 @@ struct WaterCalibrationPage::State
     QDoubleSpinBox *concentration,*cellPath,*seconds;
     QCheckBox *stable;
     QTableWidget *stages,*statistics;
-    QLabel *concentrationUnit,*status,*progressText,*currentFile,*live,*fitSummary;
+    QLabel *concentrationUnit,*progressText,*currentFile,*connectionBadge,*compensationBadge,*fitSummary;
     QProgressBar *progress, *fitProgress, *draftProgress;
-    QLabel *draftFeedback;
+    ElidedLabel *draftFeedback, *status;
+    std::array<QLabel*, 2> readouts{};
     QPushButton *recoverDraft, *combineDrafts;
     QString draftRequest;
     double columnPathM = WaterCalibrationUnits::defaultCellPathM;
@@ -642,11 +643,15 @@ WaterCalibrationPage::WaterCalibrationPage(QWidget *parent,const QString& root,s
     setObjectName("waterCalibrationPage");auto *rootLayout=new QVBoxLayout(this);
     auto *card=new QFrame(this);card->setObjectName("calibrationPageCard");configureTopLevelCard(card);rootLayout->addWidget(card);
     auto *cardLayout=new QVBoxLayout(card);cardLayout->setContentsMargins(1,0,1,1);cardLayout->setSpacing(0);
-    auto *header=new QWidget(card);header->setObjectName("calibrationCardHeader");auto *headerLayout=new QHBoxLayout(header);headerLayout->setContentsMargins(10,2,10,2);
-    auto *title=new VisualTextLabel(QStringLiteral("水汽定标"));title->setObjectName("sectionTitleLabel");
-    configureSelectableCardTitle(title);
-    headerLayout->setSpacing(10);
-    headerLayout->addWidget(title, 0, Qt::AlignLeft | Qt::AlignVCenter);
+    auto *header=new QWidget(card);header->setObjectName("calibrationCardHeader");auto *rows = new QVBoxLayout(header);
+    rows->setContentsMargins(10, 3, 10, 4);
+    rows->setSpacing(2);
+    auto *headerLayout = new QHBoxLayout;
+    headerLayout->setSpacing(6);
+    rows->addLayout(headerLayout);
+    auto *readings = new QHBoxLayout;
+    readings->setSpacing(6);
+    rows->addLayout(readings);
     auto *steps = new QWidget(header);
     steps->setObjectName(QStringLiteral("calibrationStepPath"));
     auto *stepsLayout = new QHBoxLayout(steps);
@@ -669,21 +674,32 @@ WaterCalibrationPage::WaterCalibrationPage(QWidget *parent,const QString& root,s
     headerLayout->addWidget(steps, 0, Qt::AlignVCenter);
     headerLayout->addStretch();
     cardLayout->addWidget(header);
-    s.draftFeedback = new QLabel(card);
+    for (size_t i = 0; i < CompensationWavelengths.size(); ++i) {
+        if (i) readings->addWidget(new QLabel(QStringLiteral("│")));
+        auto *channel = new QLabel(QString::number(CompensationWavelengths[i]) + QStringLiteral("nm"));
+        channel->setObjectName(i ? "header1368" : "header816");
+        readings->addWidget(channel);
+        s.readouts[i] = new QLabel;
+        s.readouts[i]->setObjectName(i ? "calibrationLive1368" : "calibrationLive816");
+        readings->addWidget(s.readouts[i]);
+    }
+    s.draftFeedback = new ElidedLabel(card);
     s.draftFeedback->setObjectName("calibrationDraftFeedback");
-    s.draftFeedback->setWordWrap(true);
+    s.draftFeedback->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
     s.draftFeedback->setTextFormat(Qt::PlainText);
     s.draftFeedback->hide();
-    cardLayout->addWidget(s.draftFeedback);
+    readings->addWidget(s.draftFeedback, 1);
     s.draftProgress = new QProgressBar(card);
     s.draftProgress->setObjectName("calibrationDraftProgress");
     s.draftProgress->setRange(0, 0);
     s.draftProgress->hide();
-    cardLayout->addWidget(s.draftProgress);
+    s.draftProgress->setFixedWidth(48);
+    readings->addWidget(s.draftProgress);
     const auto startDraft = [this](const QString& text) {
         auto& s = *state_;
         s.draftRequest = calibrationUuid();
-        s.draftFeedback->setText(text);
+        s.draftFeedback->setFullText(text);
+        s.status->hide();
         s.draftFeedback->show();
         s.draftProgress->show();
         s.recoverDraft->setEnabled(false);
@@ -691,17 +707,19 @@ WaterCalibrationPage::WaterCalibrationPage(QWidget *parent,const QString& root,s
         return s.draftRequest;
     };
     connect(s.service.get(), &CalibrationService::draftProgress, this, [this](const QString& request, const QString& detail) {
-        if (!request.isEmpty() && request == state_->draftRequest) state_->draftFeedback->setText(detail);
+        if (!request.isEmpty() && request == state_->draftRequest) state_->draftFeedback->setFullText(detail);
     }, Qt::QueuedConnection);
     connect(s.service.get(), &CalibrationService::draftFinished, this, [this](const QString& request, const QString& detail, bool error) {
         auto& s = *state_;
         if (request != s.draftRequest) return;
         s.draftRequest.clear();
         s.draftProgress->hide();
-        s.draftFeedback->setText(error ? QStringLiteral("操作失败 · %1").arg(detail) : detail);
+        s.draftFeedback->setFullText(error ? QStringLiteral("操作失败 · %1").arg(detail) : detail);
         s.recoverDraft->setEnabled(true);
         s.combineDrafts->setEnabled(true);
         refresh(!error);
+        s.status->hide();
+        s.draftFeedback->show();
     }, Qt::QueuedConnection);
     auto *cardBody = new QWidget(card);
     cardBody->setObjectName("calibrationCardBody");
@@ -714,7 +732,7 @@ WaterCalibrationPage::WaterCalibrationPage(QWidget *parent,const QString& root,s
     auto *sectionNavigationLayout = new QHBoxLayout(sectionNavigation);
     sectionNavigationLayout->setContentsMargins(4, 3, 4, 3);
     sectionNavigationLayout->setSpacing(4);
-    cardBodyLayout->addWidget(sectionNavigation, 0, Qt::AlignLeft);
+    headerLayout->insertWidget(0, sectionNavigation);
     auto *sections = new QStackedWidget(cardBody);
     auto *sectionButtons = new QButtonGroup(sections);
     const QStringList sectionNames{QStringLiteral("水汽定标"), QStringLiteral("温压补偿")};
@@ -733,8 +751,14 @@ WaterCalibrationPage::WaterCalibrationPage(QWidget *parent,const QString& root,s
     auto *layout = new QVBoxLayout(body);
     layout->setContentsMargins(0, 0, 0, 0);
     sections->addWidget(body);
-    s.currentFile=new QLabel;s.currentFile->setObjectName("calibrationCurrentFile");s.currentFile->setWordWrap(true);layout->addWidget(s.currentFile);
-    s.live=new QLabel;s.live->setObjectName("calibrationLiveConcentration");s.live->setWordWrap(true);layout->addWidget(s.live);
+    s.currentFile = new QLabel;
+    s.currentFile->setObjectName("calibrationCurrentFile");
+    s.compensationBadge = new QLabel;
+    s.compensationBadge->setObjectName("calibrationCompensationBadge");
+    s.connectionBadge = new QLabel;
+    s.connectionBadge->setObjectName("calibrationConnectionBadge");
+    for (auto *badge : {s.currentFile, s.compensationBadge, s.connectionBadge})
+        headerLayout->addWidget(badge, 0, Qt::AlignVCenter);
     auto *navigation=new QFrame(body);navigation->setObjectName("calibrationNavigationBar");navigation->setProperty("calibrationNavigation", true);navigation->setAttribute(Qt::WA_StyledBackground,true);
     auto *navigationLayout=new QHBoxLayout(navigation);navigationLayout->setContentsMargins(4,3,4,3);navigationLayout->setSpacing(4);
     auto *pageButtons=new QButtonGroup(this);pageButtons->setExclusive(true);
@@ -1023,7 +1047,7 @@ WaterCalibrationPage::WaterCalibrationPage(QWidget *parent,const QString& root,s
             const auto *item = s.fitStages->item(i);
             if (item->checkState() == Qt::Checked) ids.insert(item->data(Qt::UserRole).toString());
         }
-        if (ids.size() < 2) { s.status->setText(QStringLiteral("请选择至少两个不同浓度的已完成阶段")); return; }
+        if (ids.size() < 2) { s.status->setFullText(QStringLiteral("请选择至少两个不同浓度的已完成阶段")); return; }
         s.service->fitProject(ids);
     });
     auto *adoptRow = new QHBoxLayout;
@@ -1177,7 +1201,7 @@ WaterCalibrationPage::WaterCalibrationPage(QWidget *parent,const QString& root,s
                 s.fittedRequest = request;
                 s.followFittedRequest = true;
                 refreshFileWorkspace();
-            } else s.status->setText(QStringLiteral("定标服务繁忙，请重试"));
+            } else s.status->setFullText(QStringLiteral("定标服务繁忙，请重试"));
             return;
         }
         const auto request = calibrationUuid();
@@ -1460,16 +1484,19 @@ WaterCalibrationPage::WaterCalibrationPage(QWidget *parent,const QString& root,s
     compensationLayout->addStretch();
     sections->addWidget(workspaceScroll(compensation));
     connect(sectionButtons, &QButtonGroup::idClicked, sections, &QStackedWidget::setCurrentIndex);
-    connect(sections, &QStackedWidget::currentChanged, this, [this, sectionButtons, sectionNames, title, steps](int index) {
+    connect(sections, &QStackedWidget::currentChanged, this, [this, sectionButtons, steps](int index) {
         setManualMode(false);
         if (index != 0) state_->followFittedRequest = false;
         sectionButtons->button(index)->setChecked(true);
-        title->setText(sectionNames[index]);
         steps->setVisible(index == 0);
     });
     refreshCompensation();
     s.tabs->tabBar()->hide();pageButtons->button(s.tabs->currentIndex())->setChecked(true);
-    s.status=new QLabel;s.status->setObjectName("calibrationStatus");s.status->setWordWrap(true);s.status->setTextInteractionFlags(Qt::TextSelectableByMouse);layout->addWidget(s.status);
+    s.status = new ElidedLabel;
+    s.status->setObjectName("calibrationStatus");
+    s.status->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
+    s.status->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    readings->addWidget(s.status, 1);
     connect(s.tabs, &QTabWidget::currentChanged, this, [this](int index) {
         if (index == 3) state_->preferPending = true;
         else state_->followFittedRequest = false;
@@ -1598,7 +1625,11 @@ void WaterCalibrationPage::refresh(bool reloadTaskInputs)
     s.wave->setEnabled(!v.project.wavelengthNm);
     s.trend816->setVisible(v.project.wavelengthNm!=1368);
     s.trend1368->setVisible(v.project.wavelengthNm!=816);
-    s.status->setText(v.message);s.status->setProperty("calibrationError",v.error);
+    if (s.draftRequest.isEmpty() && v.message != s.status->toolTip()) {
+        s.draftFeedback->hide();
+        s.status->show();
+    }
+    s.status->setFullText(v.message);s.status->setProperty("calibrationError",v.error);
     if(v.message!=s.lastMessage && !v.message.isEmpty()) {
         s.lastMessage=v.message;
         VaporView::LogService::withCurrentInstance([&](VaporView::LogService& log){log.publish(v.error?VaporView::LogLevel::Warning:VaporView::LogLevel::Info,
@@ -1616,12 +1647,32 @@ void WaterCalibrationPage::refresh(bool reloadTaskInputs)
         }
     }
     refreshSteps();
-    s.currentFile->setText(v.selected.valid?QStringLiteral("当前定标：%1 · %2 · %3").arg(v.selectionNames(),(v.selected.project.wavelengthNm ? QStringLiteral("%1 nm · ").arg(v.selected.project.wavelengthNm) : QString())+v.selected.project.name,v.locked?QStringLiteral("本次录制参数已固定"):QStringLiteral("可切换")):QStringLiteral("尚未选择有效 .vcal；正式录制前必须选择"));
+    s.currentFile->setToolTip(v.selected.valid?QStringLiteral("当前定标：%1 · %2 · %3").arg(v.selectionNames(),(v.selected.project.wavelengthNm ? QStringLiteral("%1 nm · ").arg(v.selected.project.wavelengthNm) : QString())+v.selected.project.name,v.locked?QStringLiteral("本次录制参数已固定"):QStringLiteral("可切换")):QStringLiteral("尚未选择有效 .vcal；正式录制前必须选择"));
     if (!v.nextSelectionName.isEmpty())
-        s.currentFile->setText(s.currentFile->text() + QStringLiteral(" · 下次录制：") + v.nextSelectionName);
-    QStringList live;for(int w:{816,1368}){const auto c=v.live.value(w);live.append(QStringLiteral("%1：%2").arg(WaterCalibrationUnits::opticalChannel(w == 816 ? 1 : 0)).arg(c.valid?QString::number(c.initial,'g',8)+" "+c.unit:!c.status.isEmpty()?c.status:v.selected.valid && !v.selected.project.fits.contains(w)?QStringLiteral("当前文件未定标此波长"):QStringLiteral("等待有效周期和定标参数")));}
-    QStringList peaks;for(int w:{816,1368})peaks.append(QStringLiteral("%1 最近 R=%2").arg(WaterCalibrationUnits::opticalChannel(w == 816 ? 1 : 0)).arg(v.recentPeaks.contains(w)?QString::number(v.recentPeaks[w],'g',8):QStringLiteral("无数据")));
-    s.live->setText(live.join("    ")+QStringLiteral("    初始浓度 · 未温压补偿\n")+peaks.join("    ")+(v.connected?QStringLiteral("    设备在线"):QStringLiteral("    设备未连接")));
+        s.currentFile->setToolTip(s.currentFile->toolTip() + QStringLiteral(" · 下次录制：") + v.nextSelectionName);
+    const auto badge = [](QLabel *label, const QString& text, const char *tone) {
+        label->setText(text);
+        if (label->property("tone").toString() == QLatin1String(tone)) return;
+        label->setProperty("tone", tone);
+        label->style()->unpolish(label);
+        label->style()->polish(label);
+    };
+    badge(s.currentFile, v.selected.valid ? QStringLiteral(".vcal 已就绪") : QStringLiteral("未选 .vcal"),
+          v.selected.valid ? "good" : "warning");
+    badge(s.connectionBadge, v.connected ? QStringLiteral("● 在线") : QStringLiteral("● 离线"),
+          v.connected ? "good" : "neutral");
+    bool compensated = false;
+    for (size_t i = 0; i < s.readouts.size(); ++i) {
+        const int wave = CompensationWavelengths[i];
+        const auto result = v.live.value(wave);
+        compensated |= result.valid && result.compensated;
+        const auto peak = v.recentPeaks.contains(wave) ? QString::number(v.recentPeaks[wave], 'g', 8) : QStringLiteral("—");
+        const auto concentration = result.valid ? QString::number(result.value, 'g', 8) + ' ' + result.unit : QStringLiteral("待定标");
+        s.readouts[i]->setText(QStringLiteral("R=%1 · %2").arg(peak, concentration));
+        s.readouts[i]->setToolTip(result.status);
+    }
+    badge(s.compensationBadge, compensated ? QStringLiteral("已温压补偿") : QStringLiteral("未温压补偿"),
+          compensated ? "good" : "neutral");
     const auto fill = [](QComboBox *combo, const QStringList& paths, const auto& label) {
         const auto previous = combo->currentData();
         const QSignalBlocker blocker(combo);
@@ -2425,7 +2476,12 @@ void WaterCalibrationPage::setTheme(bool dark,int percent)
         "QWidget#waterCalibrationPage QWidget#calibrationCardHeader { background-color: @vv-surface-raised; border: none; border-bottom: 1px solid @vv-border; border-top-left-radius: 11px; border-top-right-radius: 11px; min-height: %9px; max-height: %9px; }"
         "QWidget#waterCalibrationPage QWidget#calibrationCardBody { background-color: @vv-surface-raised; border: none; border-bottom-left-radius: 11px; border-bottom-right-radius: 11px; }"
         "QWidget#waterCalibrationPage QLabel { color: @vv-text; background-color: transparent; font-size: %2px; }"
-        "QWidget#waterCalibrationPage QLabel#sectionTitleLabel { border: none; color: @vv-text; font-size: %1px; font-weight: 700; margin: 0px; padding: 0px; }"
+        "QWidget#waterCalibrationPage QLabel[tone] { border-radius: 9px; padding: 2px 7px; }"
+        "QWidget#waterCalibrationPage QLabel[tone=neutral] { color: @vv-text; background: @vv-surface-alt; }"
+        "QWidget#waterCalibrationPage QLabel[tone=good] { color: @badge-good; background: @badge-good-bg; }"
+        "QWidget#waterCalibrationPage QLabel[tone=warning] { color: @badge-warning; background: @badge-warning-bg; }"
+        "QWidget#waterCalibrationPage QLabel#header816 { color: @header-blue; font-weight: 700; }"
+        "QWidget#waterCalibrationPage QLabel#header1368 { color: @header-orange; font-weight: 700; }"
         "QWidget#waterCalibrationPage QPushButton { background-color: @action-bg; color: @action-text; border: none; border-radius: 6px; padding: 4px %3px; font-size: %4px; font-weight: 500; min-height: %5px; max-height: %5px; }"
         "QWidget#waterCalibrationPage QPushButton#calibrationCreateTask { padding-left: 8px; padding-right: 8px; }"
         "QWidget#waterCalibrationPage QPushButton:hover { background-color: @vv-primary-hover; }"
@@ -2534,8 +2590,14 @@ void WaterCalibrationPage::setTheme(bool dark,int percent)
         "QWidget#waterCalibrationPage QScrollArea#calibrationWorkspaceScroll { background-color: @vv-surface-raised; border: none; }"
         "QWidget#waterCalibrationPage QScrollArea#calibrationWorkspaceScroll QWidget#calibrationWorkspaceViewport, QWidget#waterCalibrationPage QWidget#calibrationWorkspace { background-color: @vv-surface-raised; }"
     ).arg(pixels(16)).arg(pixels(14)).arg(pixels(16)).arg(pixels(15)).arg(pixels(28))
-        .arg(pixels(26)).arg(pixels(10)).arg(pixels(30)).arg(pixels(40)).arg(pixels(20))
+        .arg(pixels(26)).arg(pixels(10)).arg(pixels(30)).arg(pixels(76)).arg(pixels(20))
         .arg(QCoreApplication::applicationDirPath() + QStringLiteral("/resources/lucide"), dark ? QStringLiteral("-dark") : QString()).arg(pixels(12)).arg(pixels(11))
+        .replace("@badge-good-bg", dark ? "#193422" : "#E6F6EB")
+        .replace("@badge-good", dark ? "#8BF0A8" : "#145F30")
+        .replace("@badge-warning-bg", dark ? "#513614" : "#FFF0CC")
+        .replace("@badge-warning", dark ? "#FFCE83" : "#784500")
+        .replace("@header-blue", dark ? "#93C5FD" : "#1D5AA3")
+        .replace("@header-orange", dark ? "#FFBC85" : "#964500")
         .replace("@tip-bg", dark ? "#2D2D2D" : "#FDFDFC")
         .replace("@tip-text", dark ? "#FFFFFF" : "#000000")
         .replace("@tip-border", dark ? "#474747" : "#E8E8E8")
@@ -2605,10 +2667,10 @@ void WaterCalibrationPage::setTheme(bool dark,int percent)
         if (stageWidths[col]) state_->stages->setColumnWidth(col,pixels(stageWidths[col]));
     state_->cellPath->setMinimumWidth(pixels(93));
     for (auto *node : state_->stepNodes) {
-        node->setFixedSize(pixels(32), pixels(32));
-        node->setIconSize(QSize(pixels(18), pixels(18)));
+        node->setFixedSize(pixels(24), pixels(24));
+        node->setIconSize(QSize(pixels(16), pixels(16)));
     }
-    for (auto *link : state_->stepLinks) link->setFixedSize(pixels(44), pixels(2));
+    for (auto *link : state_->stepLinks) link->setFixedSize(pixels(6), pixels(2));
     refreshSteps(true);
     if (state_->tabs->currentIndex() == 2) refreshFitPreview();
 }
