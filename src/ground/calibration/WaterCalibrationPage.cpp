@@ -433,6 +433,7 @@ struct WaterCalibrationPage::State
     QLabel *draftFeedback;
     QPushButton *recoverDraft, *combineDrafts;
     QString draftRequest;
+    double columnPathM = WaterCalibrationUnits::defaultCellPathM;
     QListWidget *fitStages;
     QTableWidget *comparison, *stageMetrics;
     QLabel *metricsContext, *fitState;
@@ -632,7 +633,7 @@ WaterCalibrationPage::WaterCalibrationPage(QWidget *parent,const QString& root,s
         s.draftFeedback->setText(error ? QStringLiteral("操作失败 · %1").arg(detail) : detail);
         s.recoverDraft->setEnabled(true);
         s.combineDrafts->setEnabled(true);
-        refresh();
+        refresh(!error);
     }, Qt::QueuedConnection);
     auto *cardBody = new QWidget(card);
     cardBody->setObjectName("calibrationCardBody");
@@ -696,11 +697,13 @@ WaterCalibrationPage::WaterCalibrationPage(QWidget *parent,const QString& root,s
     s.taskWave->setObjectName("calibrationTaskWave");
     s.taskWave->addItem(QStringLiteral("816 nm 遥测"), 816);
     s.taskWave->addItem(QStringLiteral("1368 nm 原位"), 1368);
-    connect(s.taskWave,&QComboBox::currentIndexChanged,this,[this, columnPath=WaterCalibrationUnits::defaultCellPathM]() mutable {
+    connect(s.cellPath,&QDoubleSpinBox::valueChanged,this,[this](double meters) {
+        if (state_->taskWave->currentData().toInt()==816) state_->columnPathM=meters;
+    });
+    connect(s.taskWave,&QComboBox::currentIndexChanged,this,[this] {
         auto& state=*state_;
         const bool inSitu=state.taskWave->currentData().toInt()==1368;
-        if (inSitu) columnPath = state.cellPath->value();
-        state.cellPath->setValue(inSitu ? 0.10 : columnPath);
+        state.cellPath->setValue(inSitu ? 0.10 : state.columnPathM);
         state.cellPath->setReadOnly(inSitu);
     });
     createRow->addWidget(new QLabel(QStringLiteral("波长")));createRow->addWidget(s.taskWave);
@@ -1457,7 +1460,7 @@ void WaterCalibrationPage::hideEvent(QHideEvent *event)
 }
 void WaterCalibrationPage::showEvent(QShowEvent *event) {QWidget::showEvent(event);refresh();}
 std::shared_ptr<CalibrationService> WaterCalibrationPage::service() const {return state_->service;}
-void WaterCalibrationPage::refresh()
+void WaterCalibrationPage::refresh(bool reloadTaskInputs)
 {
     auto& s=*state_;
     if (!s.draftRequest.isEmpty()) return;
@@ -1484,11 +1487,12 @@ void WaterCalibrationPage::refresh()
     if (oldTask != v.project.id) { s.selectedIds.clear(); s.stable->setChecked(false); s.selectableStages.clear(); s.fitStages->clear(); s.reviewFingerprint.clear(); }
     if(oldTask!=v.project.id){s.name->setText(v.project.name);s.stageIndex=-1;}
     s.concentrationUnit->setText(v.project.stageUnit());
-    if(oldTask!=v.project.id && v.project.wavelengthNm){
+    const bool loadInputs = reloadTaskInputs || oldTask!=v.project.id;
+    if(loadInputs && v.project.wavelengthNm){
         s.taskWave->setCurrentIndex(s.taskWave->findData(v.project.wavelengthNm));
         QSignalBlocker block(s.wave);s.wave->setCurrentIndex(v.project.wavelengthNm==816?0:1);
     }
-    if (oldTask!=v.project.id && v.project.cellPathM>0) s.cellPath->setValue(v.project.cellPathM);
+    if (loadInputs && v.project.cellPathM>0) s.cellPath->setValue(v.project.cellPathM);
     s.fitWave->setCurrentIndex(s.wave->currentIndex());
     s.fitWave->setEnabled(!v.project.wavelengthNm);
     s.wave->setEnabled(!v.project.wavelengthNm);

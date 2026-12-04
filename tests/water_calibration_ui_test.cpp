@@ -1,5 +1,6 @@
 #include "test_settings_sandbox.h"
 #include "IndependentCalibrationFixture.h"
+#include <limits>
 #include "shared/WaterCalibrationUnits.h"
 #include "ground/calibration/WaterCalibrationPage.h"
 #include "ground/main/MainWindow.h"
@@ -158,6 +159,24 @@ void largeReview()
     check(plot.selection()==QSet<QString>{unorderedRows[1].feature.id},"clock rollback record can be clicked");
     gesture(earliest-QPoint(4,4),earliest+QPoint(4,4));
     check(plot.selection()==QSet<QString>{unorderedRows[1].feature.id},"clock rollback record can be box-selected");
+    unorderedRows[2].feature.hostTimeUs=std::numeric_limits<quint64>::max();
+    unorderedRows[0].feature.peak=1;
+    unorderedRows[1].feature.peak=3;
+    plot.setStage(unordered,816);
+    const auto fullSpan=plot.grab();
+    const auto image=fullSpan.toImage();
+    // 99 and 100 share a pixel column at this scale. Their distinct peaks separate them vertically.
+    for (int i=0;i<3;++i) {
+        const QPoint point(qRound(i==2 ? area.right() : area.left()),
+                           qRound(area.bottom()-(unorderedRows[i].feature.peak-0.84)/2.32*area.height()));
+        check(image.pixelColor(point*fullSpan.devicePixelRatio())==QColor("#267fb4"),
+              "unsigned full-span timestamps draw at the expected endpoints");
+        const QSet<QString> expected{unorderedRows[i].feature.id};
+        gesture(point,point);
+        check(plot.selection()==expected,"full-span timestamp point can be clicked");
+        gesture(point-QPoint(4,4),point+QPoint(4,4));
+        check(plot.selection()==expected,"full-span timestamp point can be box-selected");
+    }
     const auto id=stage.samples[816][10001].feature.id;QString error;
     check(project.exclude(stage.id,816,{id},true,QStringLiteral("测试剔除抽稀未绘点"),&error),qPrintable(error));
     check(stage.statistics(816).raw==24000&&stage.statistics(816).used==23999&&stage.statistics(1368).used==0,"exclusion changes only selected wavelength statistics, never raw count");
@@ -324,11 +343,23 @@ static void restoredStageEditors()
     rig.service->synchronize(); QApplication::processEvents();
     const auto edited=rig.service->view().project.stages.first();
     check(edited.configuredMs==2500 && edited.note=="revised note","editing only a note retains the original milliseconds");
+    const auto draftId=rig.service->view().project.id;
+    path->setValue(12);
+    wave->setCurrentIndex(wave->findData(1368));
+    auto *drafts=control<QComboBox>(page,"calibrationDrafts");
+    drafts->setCurrentIndex(drafts->findData(draft));
+    check(drafts->currentData().toString()==draft,"restore targets the active draft on disk");
+    control<QPushButton>(page,"calibrationRecoverDraft")->click();
+    rig.service->synchronize(); QApplication::processEvents();
+    check(rig.service->view().project.id==draftId && wave->currentData().toInt()==816 &&
+          !path->isReadOnly() && path->value()==37.5,"explicitly restoring the same task reloads its wavelength and path");
     wave->setCurrentIndex(wave->findData(1368));
     wave->setCurrentIndex(wave->findData(816));
     control<QPushButton>(page,"calibrationCreateTask")->click();
     rig.service->synchronize();
-    check(rig.service->view().project.cellPathM==37.5,"subsequent task creation uses the restored optical path");
+    const auto created=rig.service->view().project;
+    check(!created.id.isEmpty() && created.id!=draftId && created.wavelengthNm==816 && created.cellPathM==37.5,
+          "new task has a fresh ID and uses the wavelength and path of the explicitly restored draft");
 }
 static void fitGridGeometry()
 {
