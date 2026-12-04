@@ -1822,7 +1822,7 @@ int main(int argc, char **argv)
     require(findExactLabel(remoteCard, QStringLiteral("Wave TCP:")) == nullptr,
             "Sky services subcard no longer duplicates the TCP waveform enabled field");
     auto *servicesGrid = servicesSubcard->findChild<QGridLayout *>();
-    require(servicesGrid && servicesGrid->columnCount() == 4 && servicesGrid->rowCount() == 3,
+    require(servicesGrid && servicesGrid->columnCount() == 4 && servicesGrid->rowCount() == 5,
             "Sky services subcard uses two side-by-side label/value columns");
     require(syncLabel->mapTo(syncSubcard, QPoint(0, 0)).x() + syncLabel->width() <
                 remoteStatus->mapTo(syncSubcard, QPoint(0, 0)).x(),
@@ -2210,6 +2210,16 @@ int main(int argc, char **argv)
             "SkyConfig JSON uses different rainbow colors for nested brackets");
     auto *telemetryBasicSpin = deviceConfigPage->findChild<QDoubleSpinBox *>(
         QStringLiteral("deviceRemoteSkyTelemetryBasicSpin"));
+    auto *adcRatio = deviceConfigPage->findChild<QSpinBox *>("deviceRemoteSkyAdcPreviewRatio");
+    auto *dliaRate = deviceConfigPage->findChild<QDoubleSpinBox *>("deviceRemoteSkyDliaPreviewRate");
+    require(adcRatio && dliaRate && adcRatio->value() == 0 && dliaRate->value() == 0,
+            "FPGA waveforms inherit common Sky settings by default");
+    adcRatio->setValue(5);
+    dliaRate->setValue(8);
+    const auto previewRates = QJsonDocument::fromJson(rawJsonEdit->toPlainText().toUtf8()).object()["telemetry"].toObject();
+    require(previewRates["adc_preview"].toObject()["downsample_ratio"].toInt() == 5 &&
+                previewRates["dlia_preview"].toObject()["rate_hz"].toDouble() == 8,
+            "edits to FPGA waveform controls enter the same profile sent to SkyCore");
     QScrollBar *jsonVerticalScroll = rawJsonEdit->verticalScrollBar();
     require(telemetryBasicSpin && jsonVerticalScroll && jsonVerticalScroll->maximum() > 0,
             "SkyConfig JSON has a scrollable viewport and editable telemetry rate");

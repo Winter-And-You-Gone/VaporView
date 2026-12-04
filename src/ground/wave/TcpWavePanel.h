@@ -369,6 +369,19 @@ private:
         quint64 sampleStride = 1;
         bool preview = false;
         QVector<int> sampleIndices;
+        qsizetype receivedPoints() const {
+            return sampleIndices.isEmpty() ? samples.value(0).size() : sampleIndices.constLast() + 1;
+        }
+        quint32 axisPoints() const {
+            const auto count = receivedPoints();
+            return count ? quint32(1 + (count - 1) * sampleStride) : totalPoints;
+        }
+        QVector<int> axisIndices() const {
+            auto indices = sampleIndices;
+            if (sampleStride > 1)
+                for (int& index : indices) index = int(index * sampleStride);
+            return indices;
+        }
     };
     struct FpgaPeakTrend {
         StabilityWindow stability;

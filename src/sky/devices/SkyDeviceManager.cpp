@@ -679,7 +679,10 @@ void SkyDeviceManager::loadConfig(const SkyConfig& config)
     }
     config_ = config;
     config_.normalizeEnvironmentalDevices();
-    if (fpga_backend_) fpga_backend_->setConfiguration(config_.fpga.configuration);
+    if (fpga_backend_) {
+        fpga_backend_->setConfiguration(config_.fpga.configuration);
+        fpga_backend_->setPreviewConfiguration(config_);
+    }
     simulated_epsilon_packet_rates_ = config_.epsilon.packet_rates;
     restartRtcmWriter();
 }
@@ -722,6 +725,7 @@ void SkyDeviceManager::ensureFpgaBackend()
             Ground::Devices::FpgaSimulatorFirmware::SkySimulation, simulate_mode_);
     }
     fpga_backend_ = std::make_unique<SkyFpgaBackend>(std::move(transport), telemetry_transport_);
+    fpga_backend_->setPreviewConfiguration(config_);
     fpga_backend_->setConfiguration(config_.fpga.configuration);
     connect(fpga_backend_.get(),&SkyFpgaBackend::tec103PortRequested,this,[this](int port,bool enabled) {
         const int bit=1<<port;
@@ -1116,6 +1120,7 @@ ApplyConfigResult SkyDeviceManager::applyConfig(const SkyConfig& requestedConfig
         disconnectAll(false);
     }
     config_ = newConfig;
+    if (fpga_backend_) fpga_backend_->setPreviewConfiguration(config_);
     if (diff.sensor_transport_path_changed && simulate_data_)
         setSimulateData(true, simulate_mode_);
 
@@ -1175,7 +1180,9 @@ ApplyConfigResult SkyDeviceManager::applyConfig(const SkyConfig& requestedConfig
     const bool lidarReconfigured = reconfigureDevice(SkyDeviceId::Lidar, diff.lidar_changed, config_.lidar.enabled);
     const bool temperatureControllerReconfigured = reconfigureDevice(SkyDeviceId::TemperatureController, diff.temperature_controller_changed, config_.temperature_controller.enabled);
     const bool ai8TemperatureControllerReconfigured = reconfigureDevice(SkyDeviceId::Ai8TemperatureController, diff.ai8_temperature_controller_changed, config_.ai8_temperature_controller.enabled);
-    const bool waveReconfigured = reconfigureDevice(SkyDeviceId::WaveTcp, diff.wave_tcp_changed, config_.wave_tcp.enabled);
+    const bool waveEndpointChanged = oldConfig.wave_tcp.enabled != newConfig.wave_tcp.enabled ||
+        oldConfig.wave_tcp.host != newConfig.wave_tcp.host || oldConfig.wave_tcp.port != newConfig.wave_tcp.port;
+    const bool waveReconfigured = reconfigureDevice(SkyDeviceId::WaveTcp, waveEndpointChanged, config_.wave_tcp.enabled);
     if (diff.epsilon_rtcm_changed)
     {
         restartRtcmWriter();

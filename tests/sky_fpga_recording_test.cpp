@@ -137,7 +137,7 @@ void commonFormatAndPreview() {
     large.dliaPoints[1].h2=198;
     large.hasFullCyclePeak=true; large.fullCyclePeak=FpgaWave::normalizedCyclePeak(large);
     FpgaWave::CompletedStream preview;
-    require(FpgaRemote::parseWaveformPreview(FpgaRemote::encodeWaveformPreview(large),preview),"preview metadata roundtrip");
+    require(FpgaRemote::parseWaveformPreview(FpgaRemote::encodeWaveformPreview(FpgaRemote::makeWaveformPreview(large, 3)),preview),"preview metadata roundtrip");
     require(preview.preview && preview.dliaPoints.size()<=64 && preview.hasFullCyclePeak && preview.fullCyclePeak==99,"full-cycle peak survives even when thinning omits its sample");
     require(preview.dliaPoints[0].h2==2 && preview.dliaPoints[1].h2==2,"fixture genuinely loses the peak point during preview thinning");
 }

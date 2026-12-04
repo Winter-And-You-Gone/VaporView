@@ -54,6 +54,7 @@ struct CompletedStream
     bool continuityError = false;
     bool preview = false;
     quint32 previewStride = 1;
+    int previewIntervalMs = 0;
     bool hasFullCyclePeak = false;
     double fullCyclePeak = 0;
     std::optional<NormalizedFeature> normalizedFeature;
@@ -76,6 +77,9 @@ struct CompletedStream
     QVector<quint32> fragmentPointCounts;
     QByteArray pointBytes;
 };
+
+// Expand validated little-endian point records into the corresponding native components.
+void decodePointBytes(CompletedStream& stream);
 
 // RAW schema 1/2 and DLIA schema 2, with bounded pending cycles per source.
 // Drain takeExpired() after each accept(); flush() before resetting a connection.

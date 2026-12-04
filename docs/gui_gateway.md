@@ -114,7 +114,7 @@ HTTPS 与 WSS 使用安装目录 `resources/gateway-tls/gateway.crt` 和 `gatewa
 | `ecefX`、`ecefY`、`ecefZ` | EPSILON 地心地固坐标（m）。 |
 | `satellites`、`horizontalAccuracyM`、`verticalAccuracyM` | GNSS 卫星数及水平、垂直精度（m）。 |
 
-`waveform` 事件的 `source` 为 `fpga` 或 `tcp`。`points` 按采样顺序排列，横坐标为 `xStart + i × xStep`。FPGA 每帧最多 64 个预览点，携带通道、周期和有效标志。ADC 为整数点；DLIA 按预览帧提供的谐波或 IQ 分量作图。TCP 每帧最多转发 512 个等间隔抽取的采样点。网页在约四秒没有新帧、机地断开或订阅结束后清除旧波形。
+`waveform` 事件的 `source` 为 `fpga` 或 `tcp`。`points` 按采样顺序排列，横坐标为 `xStart + i × xStep`。FPGA 按天空端 ADC / DLIA 预览参数下传，每帧最多 4096 个预览点，携带通道、周期和有效标志。ADC 为整数点；DLIA 按预览帧提供的谐波或 IQ 分量作图。TCP 每帧最多转发 512 个等间隔抽取的采样点。无新帧时，网页取四秒与两倍预览间隔中的较大值清除旧波形。机地断开或订阅结束也会清除波形。
 
 `internalEnvironment` 事件按 `device` 区分 SHT45 和 BMP390。前者提供摄氏温度与百分比湿度，后者提供 hPa 气压。机内数据独立于基础遥测的环境测量。
 

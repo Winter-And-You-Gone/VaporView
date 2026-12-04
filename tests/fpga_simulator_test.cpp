@@ -538,10 +538,15 @@ void processTest()
     Child child;
     const auto port = startSimulator(child, directory, skyCore, {"--simulate","--recording-dir",directory.filePath("data")}, "0.0.0.0");
     RemoteSkyController remote;QJsonObject status;QSet<quint16> sensors,waves;
+    QJsonObject skyConfig;
+    QMap<quint16, FpgaWave::CompletedStream> previews;
+    QObject::connect(remote.telemetryService(), &GroundTelemetryService::skyConfigReceived,
+        [&](const auto& document) { skyConfig = document; });
     bool basic=false,position=false,fullCyclePeakReceived=false;QMap<quint32,DeviceOperationResponse> replies;
     QObject::connect(&remote,&RemoteSkyController::fpgaStatusUpdated,[&](const auto& s){status=s;});
     QObject::connect(&remote,&RemoteSkyController::fpgaSensorUpdated,[&](const auto& s){sensors.insert(s.source);});
     QObject::connect(&remote,&RemoteSkyController::fpgaWaveformUpdated,[&](const auto& s){waves.insert(s.source);
+        previews.insert(s.source, s);
         fullCyclePeakReceived |= s.source>=0x30 && s.hasFullCyclePeak && std::isfinite(s.fullCyclePeak);});
     QObject::connect(&remote,&RemoteSkyController::basicTelemetryUpdated,[&](const auto& b){
         basic|=(b.validity_flags&BasicHasPressure)&&std::isfinite(b.pressure_hpa);
@@ -567,6 +572,28 @@ void processTest()
     operation({{"op","temperature"},{"celsius",32.5}});
     operation({{"op","raw"},{"enabled",true}});
     wait([&]{return waves.contains(0x20)&&waves.contains(0x21);},"RAW previews cross process and telemetry boundaries");
+    remote.requestSkyConfig();
+    wait([&] { return !skyConfig.isEmpty(); }, "read live Sky settings");
+    for (auto source : {0x20, 0x21, 0x30, 0x31})
+        check(previews.value(source).previewStride == 10, "all four FPGA sources inherit the common stride");
+    auto waveConfig = skyConfig["wave_tcp"].toObject();
+    waveConfig["downsample_ratio"] = 5;
+    skyConfig["wave_tcp"] = waveConfig;
+    auto rates = skyConfig["telemetry"].toObject();
+    rates["waveform_rate_hz"] = 4;
+    rates["dlia_preview"] = QJsonObject{{"downsample_ratio", 3}, {"rate_hz", 2}};
+    skyConfig["telemetry"] = rates;
+    remote.sendCommand(CommandId::SetSkyConfig, QJsonDocument(skyConfig).toJson(QJsonDocument::Compact));
+    wait([&] {
+        for (auto source : {0x20, 0x21, 0x30, 0x31}) {
+            const auto& frame = previews.value(source);
+            const int stride = source < 0x30 ? 5 : 3;
+            if (frame.previewStride != stride || frame.previewIntervalMs != (source < 0x30 ? 250 : 500) ||
+                frame.pointBytes.size() != ((frame.totalPoints + stride - 1) / stride) * frame.bytesPerPoint)
+                return false;
+        }
+        return true;
+    }, "running SkyCore applies default ADC and independent DLIA settings through to Ground on both channels");
     IndependentCalibrationTest::Rig calibration;
     calibration.service->ensureSimulationFile();calibration.service->synchronize();
     QJsonObject calibrationSnapshot;QString calibrationError;

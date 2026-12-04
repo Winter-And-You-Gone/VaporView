@@ -1,6 +1,7 @@
 #pragma once
 
 #include "FpgaDeviceController.h"
+#include "SkyConfig.h"
 #include "TelemetryTypes.h"
 #include "TelemetryLink.h"
 #include <QThread>
@@ -21,6 +22,7 @@ public:
     // Allows deterministic exercise of timeout handling with simulated transports.
     void setOperationTimeoutForTesting(int timeoutMs) { operationTimeoutMs_ = timeoutMs; }
     void setConfiguration(const FpgaControlConfig& configuration);
+    void setPreviewConfiguration(const SkyConfig& config);
     QJsonObject statusDocument() const { return status_; }
     static bool validateOperation(const QJsonObject& operation, QString *error = nullptr);
 signals:
@@ -40,6 +42,8 @@ signals:
     void snapshot(quint64 time, QJsonObject document);
     void logRecord(const VaporView::LogRecord& record);
 private:
+    // Read and updated only on the controller thread after worker startup.
+    FpgaPreviewSettings adcPreview_{10, 1.0}, dliaPreview_{10, 1.0};
     QThread worker_;
     Ground::Devices::FpgaDeviceController *controller_ = nullptr;
     QJsonObject status_{{"version",1},{"connected",false},{"ready",false},{"busy",false},{"registers",QJsonObject{}},

@@ -86,6 +86,12 @@ CompletedStream Assembler::finish(const Pending& pending,bool expired)
     }
     if(next!=result.totalPoints)result.continuityError=true;
     result.complete=!result.partial && !result.overflow && !result.continuityError;
+    decodePointBytes(result);
+    return result;
+}
+
+void decodePointBytes(CompletedStream& result)
+{
     if(rawSource(result.source)) {
         for(qsizetype offset=0;offset<result.pointBytes.size();offset+=4) {
             const auto value=u32(result.pointBytes.constData()+offset);
@@ -104,7 +110,6 @@ CompletedStream Assembler::finish(const Pending& pending,bool expired)
             result.dliaPoints.push_back(point);
         }
     }
-    return result;
 }
 
 void Assembler::expireOldest(quint16 source)

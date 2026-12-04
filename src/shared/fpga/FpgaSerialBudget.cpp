@@ -1,4 +1,5 @@
 #include "FpgaSerialBudget.h"
+#include "FpgaTelemetry.h"
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -33,11 +34,36 @@ QByteArray FpgaSerialBudget::previewPayload(const QByteArray& payload) const
     const auto document=QJsonDocument::fromJson(payload);
     if(!document.isObject()) return {};
     const auto original=document.object();
-    const auto points=original.value("points").toArray();
     const double originalStride=original.value("stride").toDouble();
-    if(points.size()>64 || originalStride<1 || originalStride>4294967295.0) return {};
-    // Input is the bounded 64-point IPC preview. Never mutate its stride,
-    // sample rate, or original point count; compose additional decimation.
+    if(originalStride<1 || originalStride>4294967295.0) return {};
+    const auto packed = original.value("points_le");
+    if (packed.isString()) {
+        const int width = original.value("bytes_per_point").toInt();
+        if (width != 4 && width != 8 && width != 16 && width != 24) return {};
+        if (payload.size() + 21 <= maximumFrameBytes()) return payload;
+        const auto words = QByteArray::fromBase64(packed.toString().toLatin1());
+        const auto count = words.size() / width;
+        if (!count || count > FpgaRemote::kMaxPreviewPoints || words.size() % width) return {};
+        auto output = original;
+        output["points_le"] = QStringLiteral("");
+        // Reserve enough header space even if the composed stride gains digits.
+        output["stride"] = double(std::numeric_limits<quint32>::max());
+        const qint64 room = maximumFrameBytes() - 21 - QJsonDocument(output).toJson(QJsonDocument::Compact).size();
+        const qint64 limit = (room / 4 * 3) / width;
+        if (limit < qMin<qint64>(8, count)) return {};
+        const qint64 step = (count + limit - 1) / limit;
+        const quint64 stride = quint64(originalStride) * step;
+        if (stride > std::numeric_limits<quint32>::max()) return {};
+        QByteArray reduced;
+        reduced.reserve(((count + step - 1) / step) * width);
+        for (qsizetype i = 0; i < count; i += step) reduced.append(words.constData() + i * width, width);
+        output["stride"] = double(stride);
+        output["points_le"] = QString::fromLatin1(reduced.toBase64());
+        return QJsonDocument(output).toJson(QJsonDocument::Compact);
+    }
+    const auto points=original.value("points").toArray();
+    if(!original.value("points").isArray() || points.size()>FpgaRemote::kMaxPreviewPoints) return {};
+    if(payload.size()+21<=maximumFrameBytes()) return payload;
     for(const int limit:{64,32,16,8}) {
         const int step=qMax(1,(int(points.size())+limit-1)/limit);
         const quint64 stride=quint64(originalStride)*quint64(step);

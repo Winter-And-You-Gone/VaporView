@@ -3887,6 +3887,22 @@ void MainWindow::setupDeviceConfigPage()
             3);
 
     state_->device_config_.remote_sky_config_status_lbl = createFieldLabel(QStringLiteral("deviceRemoteSkyConfigStatus"));
+    auto addPreviewFields = [&](auto& fields, const QString& name, int row) {
+        fields.ratioLabel = createFieldLabel();
+        fields.rateLabel = createFieldLabel();
+        fields.ratio = new QSpinBox(remoteBody);
+        fields.ratio->setObjectName(name + QStringLiteral("Ratio"));
+        fields.ratio->setRange(0, 1000);
+        fields.ratio->setFixedSize(92, kMainPageInputHeight);
+        fields.rate = createRateSpin();
+        fields.rate->setObjectName(name + QStringLiteral("Rate"));
+        fields.rate->setRange(0.0, 20.0);
+        fields.rate->setSingleStep(0.1);
+        addPair(servicesGrid, fields.ratioLabel, fields.ratio, row, 0, 1);
+        addPair(servicesGrid, fields.rateLabel, fields.rate, row, 2, 3);
+    };
+    addPreviewFields(state_->device_config_.adcPreview, QStringLiteral("deviceRemoteSkyAdcPreview"), 3);
+    addPreviewFields(state_->device_config_.dliaPreview, QStringLiteral("deviceRemoteSkyDliaPreview"), 4);
     state_->device_config_.remote_sky_config_status_lbl->setWordWrap(true);
     state_->device_config_.remote_sky_config_status_lbl->setMinimumHeight(kMainPageInputHeight);
     state_->device_config_.remote_sky_config_status_lbl->setSizePolicy(QSizePolicy::Expanding,
@@ -3935,11 +3951,13 @@ void MainWindow::setupDeviceConfigPage()
     remoteConfigLayout->addWidget(remoteBody);
 
     const auto markRemoteDirty = [this]() { markRemoteSkyConfigDirty(); };
-    for (QSpinBox *spin : {state_->device_config_.remote_sky_wave_downsample_spin})
+    for (QSpinBox *spin : {state_->device_config_.remote_sky_wave_downsample_spin,
+                           state_->device_config_.adcPreview.ratio, state_->device_config_.dliaPreview.ratio})
     {
         connect(spin, QOverload<int>::of(&QSpinBox::valueChanged), this, markRemoteDirty);
     }
-    for (QDoubleSpinBox *spin : {state_->device_config_.remote_sky_telemetry_basic_spin,
+    for (QDoubleSpinBox *spin : {state_->device_config_.adcPreview.rate, state_->device_config_.dliaPreview.rate,
+                                 state_->device_config_.remote_sky_telemetry_basic_spin,
                                  state_->device_config_.remote_sky_telemetry_feature_spin,
                                  state_->device_config_.remote_sky_telemetry_waveform_spin,
                                  state_->device_config_.remote_sky_telemetry_heartbeat_spin,
@@ -4611,10 +4629,20 @@ void MainWindow::updateDeviceConfigTexts()
                              state_->is_english_ ? QStringLiteral("Config sync") : QStringLiteral("配置同步"));
     setRemoteSkySubcardTitle(state_->device_config_.remote_sky_advanced_title_lbl,
                              state_->is_english_ ? QStringLiteral("JSON config file") : QStringLiteral("JSON配置文件"));
-    if (state_->device_config_.remote_sky_wave_downsample_lbl) state_->device_config_.remote_sky_wave_downsample_lbl->setText(state_->is_english_ ? "Downsample:" : "降采样:");
+    if (state_->device_config_.remote_sky_wave_downsample_lbl) state_->device_config_.remote_sky_wave_downsample_lbl->setText(state_->is_english_ ? "Default stride:" : "通用降采样:");
+    const auto labelPreview = [&](auto& fields, const QString& name) {
+        if (!fields.ratio) return;
+        fields.ratioLabel->setText(name + (state_->is_english_ ? " stride:" : " 降采样:"));
+        fields.rateLabel->setText(name + " Hz:");
+        const auto inherit = state_->is_english_ ? QStringLiteral("Inherit") : QStringLiteral("继承通用");
+        fields.ratio->setSpecialValueText(inherit);
+        fields.rate->setSpecialValueText(inherit);
+    };
+    labelPreview(state_->device_config_.adcPreview, QStringLiteral("ADC"));
+    labelPreview(state_->device_config_.dliaPreview, QStringLiteral("DLIA"));
     if (state_->device_config_.remote_sky_telemetry_basic_lbl) state_->device_config_.remote_sky_telemetry_basic_lbl->setText(state_->is_english_ ? "Basic Hz:" : "基础 Hz:");
-    if (state_->device_config_.remote_sky_telemetry_feature_lbl) state_->device_config_.remote_sky_telemetry_feature_lbl->setText(state_->is_english_ ? "Feature Hz:" : "特征 Hz:");
-    if (state_->device_config_.remote_sky_telemetry_waveform_lbl) state_->device_config_.remote_sky_telemetry_waveform_lbl->setText(state_->is_english_ ? "Waveform Hz:" : "波形 Hz:");
+    if (state_->device_config_.remote_sky_telemetry_feature_lbl) state_->device_config_.remote_sky_telemetry_feature_lbl->setText(state_->is_english_ ? "TCP feature Hz:" : "TCP 特征 Hz:");
+    if (state_->device_config_.remote_sky_telemetry_waveform_lbl) state_->device_config_.remote_sky_telemetry_waveform_lbl->setText(state_->is_english_ ? "Default wave Hz:" : "通用波形 Hz:");
     if (state_->device_config_.remote_sky_telemetry_heartbeat_lbl) state_->device_config_.remote_sky_telemetry_heartbeat_lbl->setText(state_->is_english_ ? "Heartbeat Hz:" : "心跳 Hz:");
     if (state_->device_config_.remote_sky_telemetry_status_lbl) state_->device_config_.remote_sky_telemetry_status_lbl->setText(state_->is_english_ ? "Status Hz:" : "状态 Hz:");
     if (state_->device_config_.remote_sky_read_btn) state_->device_config_.remote_sky_read_btn->setText(state_->is_english_ ? "Refresh" : "刷新");

@@ -166,29 +166,27 @@ SkyFpgaBackend::SkyFpgaBackend(std::unique_ptr<Ground::Devices::FpgaUsbTransport
     cycleTimer->start();
     auto previewClock = std::make_shared<QElapsedTimer>(); previewClock->start();
     auto lastPreview = std::make_shared<QHash<quint16,qint64>>();
+    connect(controller_, &Ground::Devices::FpgaDeviceController::transportConnectionChanged, controller_,
+        [lastPreview](bool) { lastPreview->clear(); });
     connect(controller_, &Ground::Devices::FpgaDeviceController::waveformUpdated, controller_,
         [this, telemetryTransport, previewClock, lastPreview](const FpgaWave::CompletedStream& source) {
-            // The controller already publishes only the latest cycle per source every 50 ms.
-            // Retain the slower admission cadence upstream of the physical serial byte budget.
-            if (telemetryTransport == TelemetryTransportType::Serial) {
-                const qint64 now = previewClock->elapsed();
-                if (lastPreview->contains(source.source) && now - lastPreview->value(source.source) < 500) return;
+            const auto& settings = source.source < 0x30 ? adcPreview_ : dliaPreview_;
+            const int interval = qMax(telemetryTransport == TelemetryTransportType::Serial ? 500 : 50,
+                                      int(std::ceil(1000.0 / settings.rate_hz)));
+            const qint64 now = previewClock->elapsed();
+            auto last = lastPreview->find(source.source);
+            if (last == lastPreview->end()) {
                 lastPreview->insert(source.source, now);
+            } else {
+                const qint64 elapsed = now - last.value();
+                if (elapsed < interval) return;
+                // Keep the TCP schedule on its period when USB presentation arrives late.
+                // Reset after an idle gap. Serial keeps its minimum time between frames.
+                last.value() = telemetryTransport == TelemetryTransportType::Serial || elapsed >= 2 * interval
+                    ? now : last.value() + interval;
             }
-            FpgaWave::CompletedStream preview;
-            preview.source=source.source;preview.message=source.message;preview.flags=source.flags;preview.cycleId=source.cycleId;
-            preview.timestamp=source.timestamp;preview.schema=source.schema;preview.format=source.format;preview.rate=source.rate;
-            preview.totalPoints=source.totalPoints;preview.bytesPerPoint=source.bytesPerPoint;preview.adcBits=source.adcBits;
-            preview.complete=source.complete;preview.partial=source.partial;preview.overflow=source.overflow;preview.continuityError=source.continuityError;
-            preview.preview=true;
-            preview.hasFullCyclePeak=source.hasFullCyclePeak; preview.fullCyclePeak=source.fullCyclePeak;
-            const qsizetype count=qMax(source.signed32Samples.size(),qMax(source.unsigned32Samples.size(),source.dliaPoints.size()));
-            preview.previewStride=quint32(qMax<qsizetype>(1,(count+63)/64));
-            for (qsizetype i=0;i<count;i+=preview.previewStride) {
-                if (i<source.signed32Samples.size()) preview.signed32Samples.push_back(source.signed32Samples[i]);
-                if (i<source.unsigned32Samples.size()) preview.unsigned32Samples.push_back(source.unsigned32Samples[i]);
-                if (i<source.dliaPoints.size()) preview.dliaPoints.push_back(source.dliaPoints[i]);
-            }
+            auto preview = FpgaRemote::makeWaveformPreview(source, settings.downsample_ratio);
+            preview.previewIntervalMs = interval;
             QMetaObject::invokeMethod(this,[this,preview=std::move(preview)] { emit waveformUpdated(preview); },Qt::QueuedConnection);
         });
     // Recording admission stays on the USB worker, before UI coalescing and preview thinning.
@@ -213,6 +211,20 @@ SkyFpgaBackend::SkyFpgaBackend(std::unique_ptr<Ground::Devices::FpgaUsbTransport
     worker_.setObjectName(QStringLiteral("skyFpgaUsbWorker")); worker_.start();
 }
 SkyFpgaBackend::~SkyFpgaBackend() { shutdown(); }
+void SkyFpgaBackend::setPreviewConfiguration(const SkyConfig& config)
+{
+    const auto resolve = [&](FpgaPreviewSettings settings) {
+        if (!settings.downsample_ratio) settings.downsample_ratio = config.wave_tcp.downsample_ratio;
+        if (!settings.rate_hz) settings.rate_hz = config.telemetry.waveform_rate_hz;
+        settings.rate_hz = qBound(0.1, settings.rate_hz, 20.0);
+        return settings;
+    };
+    QMetaObject::invokeMethod(controller_, [this, adc = resolve(config.telemetry.adc_preview),
+                                           dlia = resolve(config.telemetry.dlia_preview)] {
+        adcPreview_ = adc;
+        dliaPreview_ = dlia;
+    }, Qt::QueuedConnection);
+}
 void SkyFpgaBackend::setConfiguration(const FpgaControlConfig& configuration)
 {
     status_["configuration"] = configuration.toJson();

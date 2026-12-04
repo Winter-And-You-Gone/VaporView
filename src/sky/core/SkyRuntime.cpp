@@ -553,6 +553,10 @@ bool SkyRuntime::start()
         config.ai8_temperature_controller.enabled = true;
         device_manager_.setFpgaSimulationEnabled(true);
     }
+    if (!QFileInfo::exists(configPath) && config.sensor_transport_path == SensorTransportPath::FpgaRelay &&
+        options_.telemetry_transport == TelemetryTransportType::Tcp) {
+        config.telemetry.waveform_rate_hz = 10.0;
+    }
     config.normalizeEnvironmentalDevices();
     device_manager_.loadConfig(config);
     device_manager_.setSimulateData(options_.simulate_data || options_.simulate_fpga, options_.simulate_mode);

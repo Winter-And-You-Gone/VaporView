@@ -123,6 +123,12 @@ struct DeviceConfigPageWidgets
     QLabel *remote_sky_advanced_title_lbl = nullptr;
     QLabel *remote_sky_config_status_lbl = nullptr;
     QLabel *remote_sky_wave_downsample_lbl = nullptr;
+    struct PreviewFields {
+        QLabel *ratioLabel = nullptr;
+        QLabel *rateLabel = nullptr;
+        QSpinBox *ratio = nullptr;
+        QDoubleSpinBox *rate = nullptr;
+    } adcPreview, dliaPreview;
     QLabel *remote_sky_telemetry_basic_lbl = nullptr;
     QLabel *remote_sky_telemetry_feature_lbl = nullptr;
     QLabel *remote_sky_telemetry_waveform_lbl = nullptr;

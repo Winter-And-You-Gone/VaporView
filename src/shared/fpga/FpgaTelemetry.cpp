@@ -481,35 +481,68 @@ bool parseCycleFeature(const QByteArray& bytes,quint64& host,FpgaWave::Completed
     }
     s.normalizedFeature=f;s.hasFullCyclePeak=true;s.fullCyclePeak=f.peak;return true;
 }
-QByteArray encodeWaveformPreview(const FpgaWave::CompletedStream& s)
+FpgaWave::CompletedStream makeWaveformPreview(const FpgaWave::CompletedStream& source, int downsampleRatio)
 {
-    const qsizetype count = !s.dliaPoints.isEmpty() ? s.dliaPoints.size() :
-        !s.unsigned32Samples.isEmpty() ? s.unsigned32Samples.size() : s.signed32Samples.size();
-    const quint32 stride=quint32(qMax<qsizetype>(1,(count+63)/64));
-    const quint64 previewStride=quint64(stride)*(s.preview ? s.previewStride : 1u);
-    if(previewStride==0 || previewStride>std::numeric_limits<quint32>::max()) return {};
-    QJsonArray points;
-    for(qsizetype i=0;i<count;i+=stride) {
-        if(!s.dliaPoints.isEmpty()) {const auto& p=s.dliaPoints[i]; points.append(QJsonObject{{"i1",p.i1},{"q1",p.q1},{"i2",p.i2},{"q2",p.q2},{"h1",p.h1},{"h2",p.h2},{"iq",p.hasIq},{"harmonics",p.hasHarmonics}});}
-        else points.append(!s.unsigned32Samples.isEmpty() ? double(s.unsigned32Samples[i]) : double(s.signed32Samples[i]));
+    if (source.preview) return source;
+    auto preview = source;
+    preview.preview = true;
+    const qsizetype count = std::max({source.dliaPoints.size(), source.signed32Samples.size(), source.unsigned32Samples.size()});
+    const qsizetype stride = std::max<qsizetype>({1, downsampleRatio, (count + kMaxPreviewPoints - 1) / kMaxPreviewPoints});
+    preview.previewStride = quint32(stride);
+    if (stride == 1) return preview;
+    const auto thin = [stride](auto& target, const auto& input) {
+        target = {};
+        target.reserve((input.size() + stride - 1) / stride);
+        for (qsizetype i = 0; i < input.size(); i += stride) target.append(input[i]);
+    };
+    thin(preview.signed32Samples, source.signed32Samples);
+    thin(preview.unsigned32Samples, source.unsigned32Samples);
+    thin(preview.dliaPoints, source.dliaPoints);
+    preview.pointBytes = {};
+    if (source.bytesPerPoint && source.pointBytes.size() == count * source.bytesPerPoint) {
+        preview.pointBytes.reserve(((count + stride - 1) / stride) * source.bytesPerPoint);
+        for (qsizetype i = 0; i < count; i += stride)
+            preview.pointBytes.append(source.pointBytes.constData() + i * source.bytesPerPoint, source.bytesPerPoint);
     }
-    return bytes({{"source",s.source},{"message",s.message},{"flags",double(s.flags)},{"cycle",double(s.cycleId)},
+    return preview;
+}
+
+QJsonArray waveformPreviewPoints(const FpgaWave::CompletedStream& s)
+{
+    QJsonArray points;
+    for (const auto& p : s.dliaPoints)
+        points.append(QJsonObject{{"i1",p.i1},{"q1",p.q1},{"i2",p.i2},{"q2",p.q2},{"h1",p.h1},{"h2",p.h2},{"iq",p.hasIq},{"harmonics",p.hasHarmonics}});
+    for (auto value : s.unsigned32Samples) points.append(double(value));
+    for (auto value : s.signed32Samples) points.append(value);
+    return points;
+}
+
+QByteArray encodeWaveformPreview(const FpgaWave::CompletedStream& stream)
+{
+    const auto s = makeWaveformPreview(stream, 1);
+    const bool dlia = s.source == 0x30 || s.source == 0x31;
+    QJsonObject object{{"source",s.source},{"message",s.message},{"flags",double(s.flags)},{"cycle",double(s.cycleId)},
         {"tick",QString::number(s.timestamp)},{"schema",s.schema},{"format",s.format},{"rate",double(s.rate)},
-        {"original_points",double(s.totalPoints)},{"stride",double(previewStride)},{"bytes_per_point",double(s.bytesPerPoint)},
-        {"adc_bits",s.adcBits},{"sample_type",!s.dliaPoints.isEmpty()?"dlia":!s.unsigned32Samples.isEmpty()?"uint32":"int32"},
+        {"original_points",double(s.totalPoints)},{"stride",double(s.previewStride)},{"bytes_per_point",double(s.bytesPerPoint)},
+        {"adc_bits",s.adcBits},{"sample_type",dlia?"dlia":s.format==1?"uint32":"int32"},
         {"full_cycle_peak",s.hasFullCyclePeak}, {"normalized_peak",std::isfinite(s.fullCyclePeak)?QJsonValue(s.fullCyclePeak):QJsonValue(QJsonValue::Null)},
-        {"quality",QJsonObject{{"complete",s.complete},{"partial",s.partial},{"overflow",s.overflow},{"continuity_error",s.continuityError}}},{"points",points}});
+        {"quality",QJsonObject{{"complete",s.complete},{"partial",s.partial},{"overflow",s.overflow},{"continuity_error",s.continuityError}}}};
+    if (s.previewIntervalMs) object["interval_ms"] = s.previewIntervalMs;
+    if (!s.pointBytes.isEmpty()) object["points_le"] = QString::fromLatin1(s.pointBytes.toBase64());
+    else object["points"] = waveformPreviewPoints(s);
+    return bytes(object);
 }
 bool parseWaveformPreview(const QByteArray& payload, FpgaWave::CompletedStream& stream)
 {
     QJsonObject o; quint64 tick;
-    if(!document(payload,o) || !decimal(o.value("tick"),tick) || !o.value("points").isArray() || !o.value("quality").isObject()) return false;
+    if(!document(payload,o) || !decimal(o.value("tick"),tick) || !o.value("quality").isObject()) return false;
+    const bool packed = o.contains("points_le");
+    if (packed ? (!o.value("points_le").isString() || o.contains("points")) : !o.value("points").isArray()) return false;
     for(const auto *k:{"source","message","schema","format","adc_bits"}) if(!integer(o.value(QLatin1String(k)),0,65535)) return false;
     for(const auto *k:{"flags","cycle","rate","original_points","bytes_per_point"}) if(!integer(o.value(QLatin1String(k)))) return false;
     if(!integer(o.value("stride"),1)) return false;
     const auto points=o.value("points").toArray();
     const auto q=o.value("quality").toObject();
-    if(points.size()>64 || double(points.size())>o.value("original_points").toDouble()) return false;
     for(const auto *k:{"complete","partial","overflow","continuity_error"}) if(!q.value(QLatin1String(k)).isBool()) return false;
     FpgaWave::CompletedStream s;
     s.source=quint16(o.value("source").toInt()); s.message=quint16(o.value("message").toInt()); s.schema=quint16(o.value("schema").toInt());
@@ -517,6 +550,10 @@ bool parseWaveformPreview(const QByteArray& payload, FpgaWave::CompletedStream& 
     s.flags=quint32(o.value("flags").toDouble()); s.cycleId=quint32(o.value("cycle").toDouble()); s.rate=quint32(o.value("rate").toDouble());
     s.totalPoints=quint32(o.value("original_points").toDouble()); s.bytesPerPoint=quint32(o.value("bytes_per_point").toDouble());
     s.preview=true; s.previewStride=quint32(o.value("stride").toDouble());
+    if (o.contains("interval_ms")) {
+        if (!integer(o["interval_ms"], 1, 10000)) return false;
+        s.previewIntervalMs = o["interval_ms"].toInt();
+    }
     if (o.contains("full_cycle_peak")) {
         if (!o.value("full_cycle_peak").isBool()) return false;
         s.hasFullCyclePeak=o.value("full_cycle_peak").toBool();
@@ -534,6 +571,21 @@ bool parseWaveformPreview(const QByteArray& payload, FpgaWave::CompletedStream& 
             s.adcBits==0 || s.adcBits>32 || type!=(s.format==0?"int32":"uint32"))) ||
         (dlia && (s.message!=0x1001 || s.schema!=2 || s.format>2 || type!="dlia" ||
             s.bytesPerPoint!=(s.format==0?8u:s.format==1?16u:24u))) || (!raw && !dlia)) return false;
+    qsizetype count = points.size();
+    if (packed) {
+        const auto encoded = o["points_le"].toString();
+        if (encoded.size() > ((kMaxPreviewPoints * s.bytesPerPoint + 2) / 3) * 4) return false;
+        auto decoded = QByteArray::fromBase64Encoding(encoded.toLatin1(), QByteArray::AbortOnBase64DecodingErrors);
+        if (!decoded || decoded.decoded.size() % s.bytesPerPoint != 0) return false;
+        s.pointBytes = std::move(decoded.decoded);
+        count = s.pointBytes.size() / s.bytesPerPoint;
+    }
+    if (count > kMaxPreviewPoints || (count && quint64(count - 1) * s.previewStride >= s.totalPoints)) return false;
+    if (packed) {
+        FpgaWave::decodePointBytes(s);
+        stream = std::move(s);
+        return true;
+    }
     const auto appendWord=[&s](quint32 value) {
         char word[4]; qToLittleEndian(value, word); s.pointBytes.append(word,4);
     };
