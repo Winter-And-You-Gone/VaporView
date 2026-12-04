@@ -247,6 +247,7 @@ private slots:
     void onUiTestScenarioTriggered(QAction *action);
 
 private:
+    SessionViewerWindow *ensureSessionViewerWindow();
     friend struct MainWindowRecordingTestAccess;
     friend struct MainWindowRtcmTestAccess;
     void applyLocalPortDetections(

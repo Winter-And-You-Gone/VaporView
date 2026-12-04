@@ -1271,7 +1271,7 @@ endif()
 vaporview_add_test(NAME main_window_session_viewer_test COMMAND main_window_session_viewer_test)
 
 add_executable(session_viewer_calibration_test session_viewer_calibration_test.cpp)
-target_link_libraries(session_viewer_calibration_test PRIVATE vaporview_ground_session_ui
+target_link_libraries(session_viewer_calibration_test PRIVATE vaporview_ground_session_ui Qt6::Network
     vaporview_water_calibration_core vaporview_fpga_device_core)
 add_dependencies(session_viewer_calibration_test VaporViewRuntimeResources)
 vaporview_add_test(NAME session_viewer_calibration_test COMMAND session_viewer_calibration_test)
@@ -1285,6 +1285,7 @@ target_include_directories(session_viewer_theme_test PRIVATE
     ${CMAKE_SOURCE_DIR}/src
 )
 target_link_libraries(session_viewer_theme_test PRIVATE
+    Qt6::Network
     vaporview_app_theme
     vaporview_ground_session_ui
     vaporview_ground_trajectory

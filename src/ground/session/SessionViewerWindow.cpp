@@ -1,4 +1,5 @@
 #include "SessionAllanPage.h"
+#include "RemoteCalibrationWaveform.h"
 #include "CalibrationViewerPage.h"
 #include "ground/calibration/CalibrationFile.h"
 #include <QWidgetAction>
@@ -32,6 +33,7 @@
 #include "SessionTimeFormat.h"
 #include "ground/widgets/WindowSizing.h"
 #include "ground/session/SessionLoader.h"
+#include "shared/session/SessionPathResolver.h"
 #include "ground/session/SessionIndex.h"
 #include "ground/session/SessionPlaybackController.h"
 #include "ground/session/SessionWaveformRepository.h"
@@ -395,6 +397,7 @@ void SessionViewerWindow::setupUi()
     upperLayout->addWidget(overview_page_);
     auto *exportData = new QPushButton(tr("导出 Session 数据"), upperWidget);
     exportData->setObjectName(QStringLiteral("sessionDataExport"));
+    export_data_ = exportData;
     upperLayout->addWidget(exportData);
     connect(exportData, &QPushButton::clicked, this, [this, exportData] {
         using namespace VaporView::SessionSdk;
@@ -456,6 +459,7 @@ void SessionViewerWindow::setupUi()
         }));
     });
     auto *calibrationHistory=new QPushButton(QStringLiteral("查看本 Session 定标参数与初始浓度"),upperWidget);
+    calibration_history_ = calibrationHistory;
     calibrationHistory->setObjectName(QStringLiteral("sessionCalibrationHistory"));upperLayout->addWidget(calibrationHistory);
     connect(calibrationHistory,&QPushButton::clicked,this,[this]{
         using namespace VaporView::Ground::Calibration;
@@ -534,11 +538,23 @@ void SessionViewerWindow::setupUi()
     channel_details_->setObjectName("sessionChannelDetails");
     channel_details_->setTextFormat(Qt::RichText);
     upperLayout->addWidget(channel_details_);
-    upperLayout->addWidget(fpga_wave_choice_);
+    component_row_ = new QHBoxLayout;
+    remote_component_label_ = new QLabel(upperWidget);
+    remote_component_label_->hide();
+    component_row_->addWidget(remote_component_label_);
+    component_row_->addWidget(fpga_wave_choice_, 1);
+    component_row_->addStretch(0);
+    upperLayout->addLayout(component_row_);
     selected_wave_stats_ = new QLabel(upperWidget);
     selected_wave_stats_->setObjectName("sessionSelectedWaveStats");
     upperLayout->addWidget(selected_wave_stats_);
     connect(fpga_wave_choice_,&QComboBox::currentIndexChanged,this,[this](int index) {
+        if (remote_wave_) {
+            auto location = remote_wave_->page().location;
+            location.component = fpga_wave_choice_->itemText(index);
+            remote_wave_->request(location);
+            return;
+        }
         if(session_loading_ || !VaporView::Ground::SessionWaveformRepository::selectFpgaWaveform(waveform_catalog_,index))return;
         if(playback_controller_)playback_controller_->pause();
         cancelBackgroundWaveformPeakSeries(false);
@@ -560,6 +576,15 @@ void SessionViewerWindow::setupUi()
             this, &SessionViewerWindow::onChooseSessionClicked);
     connect(overview_page_, &SessionOverviewWidget::reloadRequested,
             this, &SessionViewerWindow::onReloadClicked);
+    connect(overview_page_, &SessionOverviewWidget::retryRequested, this, [this] {
+        if (remote_wave_) remote_wave_->retry();
+    });
+    connect(waveform_page_, &SessionWaveformWidget::remoteStepRequested, this, [this](int frames, int pages) {
+        if (!remote_wave_) return;
+        const auto& page = remote_wave_->page();
+        const int first = frames ? 0 : (pages > 0 ? page.end() : std::max(0, page.location.first - page.pageSize));
+        remote_wave_->request({page.location.frame + frames, first, page.location.component});
+    });
     connect(overview_page_, &SessionOverviewWidget::clearRequested,
             this, &SessionViewerWindow::onClearViewClicked);
     connect(waveform_page_, &SessionWaveformWidget::frameSliderMoved,
@@ -890,6 +915,8 @@ void SessionViewerWindow::changeEvent(QEvent *event)
                   event->type() == QEvent::ApplicationPaletteChange ||
                   event->type() == QEvent::StyleChange || event->type() == QEvent::FontChange))
     {
+        if (remote_wave_)
+            updateRemoteWavePage();
         if (device_data_page_)
             device_data_page_->applyTheme();
         if (loading_dialog_)
@@ -975,12 +1002,16 @@ void SessionViewerWindow::updateTexts()
         ppk_panel_->setEnglish(is_english_);
     updatePpkSummary();
     waveform_page_->setEnglish(is_english_);
-    for (int i = 0; i < fpga_wave_choice_->count(); ++i)
-        fpga_wave_choice_->setItemText(i, waveform_catalog_.fpgaChoices.at(i).displayLabel(is_english_));
+    if (!remote_wave_) {
+        for (int i = 0; i < fpga_wave_choice_->count(); ++i)
+            fpga_wave_choice_->setItemText(i, waveform_catalog_.fpgaChoices.at(i).displayLabel(is_english_));
+    }
     device_data_page_->setEnglish(is_english_);
     updateWaveformActionTexts();
 
-    if (session_directory_.isEmpty())
+    if (remote_wave_)
+        updateRemoteWavePage();
+    else if (session_directory_.isEmpty())
     {
         setStatusText(is_english_
             ? QStringLiteral("Open a Session directory or a calibration file (.vcal).")
@@ -1188,6 +1219,10 @@ void SessionViewerWindow::finishSessionLoading()
 
 void SessionViewerWindow::clearLoadedData(bool clearPathEdit)
 {
+    if (remote_wave_) {
+        remote_wave_.reset();
+        setRemoteWaveLayout(false);
+    }
     if (calibration_page_) {
         delete calibration_page_;
         calibration_page_ = nullptr;
@@ -1309,6 +1344,59 @@ static VaporView::Ground::Calibration::CalibrationFile readEvidence(const QStrin
     return result;
 }
 
+void SessionViewerWindow::setRemoteWaveLayout(bool active)
+{
+    overview_page_->setRemoteMode(active, is_english_);
+    waveform_page_->setRemoteMode(active, is_english_);
+    export_data_->setVisible(!active);
+    calibration_history_->setVisible(!active);
+    device_data_page_->setVisible(!active);
+    component_row_->setStretch(1, active ? 0 : 1);
+    component_row_->setStretch(2, active ? 1 : 0);
+    if (!active) {
+        remote_component_label_->hide();
+        fpga_wave_choice_->setMaximumWidth(QWIDGETSIZE_MAX);
+        fpga_wave_choice_->setEnabled(true);
+    }
+}
+
+bool SessionViewerWindow::openRemoteCalibrationWaveform(VaporView::Ground::Devices::RemoteSkyController *remote,
+                                                        const QString& filename, const QJsonObject&)
+{
+    if (session_loading_ || ppkBusy() || !remote || !remote->isOpen() ||
+        (!filename.endsWith(".adc.dat", Qt::CaseInsensitive) && !filename.endsWith(".waves", Qt::CaseInsensitive))) return false;
+    clearLoadedData();
+    setCurrentPage(Page::Data);
+    remote_wave_ = std::make_unique<RemoteCalibrationWaveform>(remote, filename);
+    setRemoteWaveLayout(true);
+    overview_page_->setSessionPath("sky://calibration_evidence/" + filename);
+    connect(remote_wave_.get(), &RemoteCalibrationWaveform::changed, this, &SessionViewerWindow::updateRemoteWavePage);
+    remote_wave_->request({});
+    return true;
+}
+
+void SessionViewerWindow::updateRemoteWavePage()
+{
+    overview_page_->showRemoteStatus(*remote_wave_, is_english_);
+    waveform_page_->showRemotePage(*remote_wave_, is_english_);
+    const auto& page = remote_wave_->page();
+    const QSignalBlocker block(fpga_wave_choice_);
+    bool sameChannels = fpga_wave_choice_->count() == page.channels.size();
+    for (int i = 0; sameChannels && i < page.channels.size(); ++i)
+        sameChannels = fpga_wave_choice_->itemText(i) == page.channels[i];
+    if (!sameChannels) {
+        fpga_wave_choice_->clear();
+        fpga_wave_choice_->addItems(page.channels);
+    }
+    remote_component_label_->setText(is_english_ ? "Signal component:" : "信号分量:");
+    remote_component_label_->setVisible(page.channels.size() > 1);
+    fpga_wave_choice_->setMaximumWidth(std::max(100, fpga_wave_choice_->sizeHint().width()));
+    fpga_wave_choice_->setCurrentText(page.location.component);
+    fpga_wave_choice_->setVisible(page.channels.size() > 1);
+    fpga_wave_choice_->setEnabled(remote_wave_->state() != RemoteCalibrationWaveform::State::Reading &&
+                                  remote_wave_->state() != RemoteCalibrationWaveform::State::Disconnected);
+}
+
 bool SessionViewerWindow::openSessionPath(const QString& path)
 {
     if (session_loading_ || ppkBusy()) return false;
@@ -1328,12 +1416,29 @@ bool SessionViewerWindow::openSessionPath(const QString& path)
     const QString sessionDirectory = resolveSessionDirectory(path);
     if (sessionDirectory.isEmpty())
     {
+        if (remote_wave_) return false;
         if (calibration_page_) clearLoadedData(false);
         setStatusText(is_english_ ? "Choose a Session directory, session.json or a .vcal file."
                                   : "请选择 Session 目录、session.json 或 .vcal 定标文件。");
         return false;
     }
 
+    if (remote_wave_) {
+        // The compatibility loader also accepts empty directories. Only replace a live
+        // waveform if there is a manifest or a recognizable legacy session artifact.
+        const auto result = VaporView::Ground::SessionLoader::loadMetadata(sessionDirectory);
+        if (!result.success) return false;
+        const auto& meta = result.metadata;
+        if (!QFileInfo::exists(meta.metadataFilename) && !QFileInfo::exists(meta.sensorSummaryCsvFilename) &&
+            !QFileInfo::exists(meta.waveformIndexFilename) && !QFileInfo::exists(meta.waveformPeaksCsvFilename) &&
+            QDir(meta.waveformDirectory).isEmpty(QDir::Files)) {
+            const auto context = VaporView::Session::loadSessionPathContext(sessionDirectory);
+            const auto rawFiles = VaporView::Session::standardRawFileDefinitions();
+            if (std::none_of(rawFiles.begin(), rawFiles.end(), [&](const auto& file) {
+                return VaporView::Session::resolveSessionPath(context, file.kind).exists;
+            })) return false;
+        }
+    }
     if (!loadSessionDirectory(sessionDirectory))
     {
         return false;
@@ -1349,8 +1454,6 @@ bool SessionViewerWindow::loadCalibrationFile(const QString& path, bool draft)
     using namespace VaporView::Ground::Calibration;
     setCurrentPage(Page::Data);
     beginSessionLoading(is_english_ ? "Reading calibration file…" : "正在读取定标文件…");
-    clearLoadedData(false);
-    overview_page_->setSessionPath(path);
     QEventLoop waiting;
     QString error;
     QFutureWatcher<CalibrationFile> watcher;
@@ -1361,6 +1464,13 @@ bool SessionViewerWindow::loadCalibrationFile(const QString& path, bool draft)
     }));
     waiting.exec(QEventLoop::ExcludeUserInputEvents);
     auto file = watcher.result();
+    if (!file.valid && remote_wave_) {
+        finishSessionLoading();
+        updateRemoteWavePage();
+        return false;
+    }
+    clearLoadedData(false);
+    overview_page_->setSessionPath(path);
     if (file.valid) {
         auto *content = session_content_->parentWidget();
         calibration_page_ = new CalibrationViewerPage(path, std::move(file.project), is_english_, content);
@@ -1409,6 +1519,10 @@ void SessionViewerWindow::onReloadClicked()
 {
     if (session_loading_ || ppkBusy())
         return;
+    if (remote_wave_) {
+        remote_wave_->request(remote_wave_->page().location);
+        return;
+    }
     const QString requestedPath = overview_page_->sessionPath();
     if (requestedPath.isEmpty())
     {

@@ -16,6 +16,7 @@ public:
                          bool english, QWidget* parent = nullptr);
     ~StorageManagerDialog() override;
     std::function<bool(const QString&)> openInDataViewer;
+    std::function<bool(const QString& name, const QJsonObject& entry)> openRemoteCalibrationWave;
     std::function<void()> localDeletionFinished;
 private:
     struct Page {

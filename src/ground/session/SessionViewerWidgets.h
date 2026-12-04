@@ -53,9 +53,18 @@ protected:
 
 class SessionWavePlotWidget : public QWidget
 {
+    Q_OBJECT
 public:
+    virtual void setEnglish(bool english) = 0;
     virtual void setSeriesColor(AppThemeColor color) = 0;
-    virtual void setSamples(const QVector<float>& samples, int firstSampleIndex = 0) = 0;
+    virtual void setDoubleSamples(const QVector<double>& samples, int firstSampleIndex = 0) = 0;
+    void setSamples(const QVector<float>& samples, int firstSampleIndex = 0)
+    {
+        setDoubleSamples(QVector<double>(samples.begin(), samples.end()), firstSampleIndex);
+    }
+
+signals:
+    void axisMarginChanged(int left);
 
 protected:
     using QWidget::QWidget;

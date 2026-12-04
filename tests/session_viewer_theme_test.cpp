@@ -1,4 +1,6 @@
 #include "LegacyFpgaArchiveFixture.h"
+#include "RemoteWaveTestPeer.h"
+#include "ground/devices/RemoteSkyController.h"
 #include "test_settings_sandbox.h"
 #include "shared/theme/AppTheme.h"
 #include "shared/config/SettingsWriteBarrier.h"
@@ -1516,6 +1518,120 @@ void testCsvSelectionUsesThemeAccent(SessionViewerWindow& viewer, bool dark)
     }
 }
 
+QImage renderWidget(QWidget *widget)
+{
+    QImage image(widget->size(), QImage::Format_RGB32);
+    widget->render(&image);
+    return image;
+}
+
+void checkSessionPlotAlignment(SessionViewerWindow& viewer)
+{
+    using namespace VaporView;
+    auto *page = viewer.findChild<Ground::SessionUi::SessionWaveformWidget*>();
+    auto *slider = viewer.findChild<QSlider*>("sessionViewerFrameSlider");
+    slider->setValue(slider->minimum());
+    for (float value : {-1234567.25f, -1.25f}) {
+        page->setWaveformSamples({value, 1.75f});
+        QApplication::processEvents();
+        const auto handle = renderWidget(slider);
+        const QColor primary = appThemeColor(AppThemeColor::Primary, isDarkThemeEnabled());
+        int first = handle.width(), last = -1;
+        for (int x = 0; x < handle.width(); ++x) {
+            if (handle.pixelColor(x, handle.height()/2) == primary) {
+                first = std::min(x, first);
+                last = x;
+            }
+        }
+        require(last >= first, "minimum frame handle is painted");
+        const int sliderX = slider->mapTo(page, QPoint((first + last + 1)/2, 0)).x();
+        for (const char *name : {"sessionViewerWaveformPlot", "sessionViewerPeakPlot", "sessionViewerTemperaturePlot",
+                                 "sessionViewerHumidityPlot", "sessionViewerPressurePlot"}) {
+            auto *widget = page->findChild<QWidget*>(name);
+            const auto image = renderWidget(widget);
+            // The antialiased left border covers the columns on either side of its coordinate.
+            int x = 0;
+            for (; x < image.width()/2; ++x) {
+                int covered = 0;
+                for (int y = image.height()-63; y < image.height()-37; ++y)
+                    if (image.pixel(x,y) != image.pixel(0,0)) ++covered;
+                if (covered == 26) break;
+            }
+            const int plotX = widget->mapTo(page, QPoint(x + 1, 0)).x();
+            require(plotX == sliderX, qPrintable(QString("%1 left grid %2 must align with frame handle %3").arg(name).arg(plotX).arg(sliderX)));
+        }
+    }
+}
+
+double luminance(const QColor& color)
+{
+    const auto linear = [](double v) { return v <= .04045 ? v/12.92 : std::pow((v+.055)/1.055, 2.4); };
+    return .2126*linear(color.redF()) + .7152*linear(color.greenF()) + .0722*linear(color.blueF());
+}
+
+void testRemoteWaveAppearance(SessionViewerWindow& viewer, bool dark)
+{
+    using namespace VaporView;
+    VaporViewTest::RemoteWaveTestPeer peer;
+    require(peer.listen(QHostAddress::LocalHost), "theme telemetry peer listens");
+    Ground::Devices::RemoteSkyController remote;
+    require(remote.openTcp("127.0.0.1", peer.serverPort()), "theme telemetry link opens");
+    const QFont baseFont = QApplication::font();
+    for (int scale : {100,130}) {
+        QFont font = baseFont;
+        font.setPointSizeF(baseFont.pointSizeF() * scale / 100.0);
+        QApplication::setFont(font);
+        const int previous = peer.requests;
+        require(viewer.openRemoteCalibrationWaveform(&remote, "appearance.waves"), "open remote theme fixture");
+        require(processEventsUntil(3000, [&]{return peer.requests == previous+1;}), "remote theme page requested");
+        peer.reply({-25757,24532}, 10000);
+        auto *next = viewer.findChild<QPushButton*>("remoteNextSegment");
+        require(processEventsUntil(3000, [&]{return next->isEnabled();}), "remote theme page loaded");
+        for (bool english : {false,true}) {
+            viewer.setEnglish(english);
+            QApplication::processEvents();
+            auto *scroll = viewer.findChild<QScrollArea*>("sessionViewerScrollArea");
+            require(viewer.size()==QSize(1280,800) && !scroll->verticalScrollBar()->maximum() &&
+                    !scroll->horizontalScrollBar()->maximum(), "full remote view fits at both font scales and languages");
+            int linkLabels = 0, readouts = 0;
+            for (auto *label : viewer.findChildren<QLabel*>()) {
+                if (!label->isVisible()) continue;
+                if (label->text() == (english ? "Telemetry connected" : "数传已连接")) {
+                    const auto fg = label->palette().color(QPalette::WindowText);
+                    const auto image = renderWidget(viewer.centralWidget());
+                    const auto bg = image.pixelColor(label->mapTo(viewer.centralWidget(), QPoint(0,0)));
+                    const double a = luminance(fg), b = luminance(bg);
+                    require((std::max(a,b)+.05)/(std::min(a,b)+.05) >= 4.5,
+                            qPrintable(QString("connected label %1 on %2 meets 4.5:1 contrast").arg(fg.name(), bg.name())));
+                    ++linkLabels;
+                }
+                if (label->property("readout").toBool()) {
+                    const auto image = renderWidget(label);
+                    require(label->height() == next->height() && label->y() == next->y() &&
+                            image.pixelColor(4,label->height()/2) == appThemeColor(AppThemeColor::SurfaceAlt, dark),
+                            "readout fill and baseline align with navigation");
+                    ++readouts;
+                }
+            }
+            require(linkLabels == 1 && readouts == 2, "connected label and both framed readouts are present");
+            for (const char *name : {"remotePreviousCycle","remoteNextCycle","remotePreviousSegment","remoteNextSegment"}) {
+                auto *button = viewer.findChild<QPushButton*>(name);
+                const auto fill = button->isEnabled() ? AppThemeColor::Surface : AppThemeColor::DisabledFill;
+                require(renderWidget(button).pixelColor(5,button->height()/2) == appThemeColor(fill,dark),
+                        "navigation has its neutral enabled or disabled fill");
+            }
+        }
+        next->click();
+        require(processEventsUntil(3000, [&]{return peer.requests == previous+2;}), "request failing page for retry styling");
+        peer.reply({},10000,{{"ok",false},{"error","read error"}});
+        auto *retry = viewer.findChild<QPushButton*>("remoteWaveRetry");
+        require(processEventsUntil(3000, [&]{return retry->isVisible();}), "inline retry appears");
+        require(renderWidget(retry).pixelColor(5,retry->height()/2) == appThemeColor(AppThemeColor::Primary,dark),
+                "retry is the primary filled action");
+    }
+    QApplication::setFont(baseFont);
+}
+
 void testPlotModeSwitch(SessionViewerWindow& viewer)
 {
     QTemporaryDir session;
@@ -1527,6 +1643,7 @@ void testPlotModeSwitch(SessionViewerWindow& viewer)
     page->setEnvironmentSeries({20,25,22,28},{40,55,45,60},{1000,1010,1005,1020},
                               {1782446035573000ULL,1782446036573000ULL,1782446037573000ULL,1782446038573000ULL});
     processEventsFor(50);
+    checkSessionPlotAlignment(viewer);
     auto* mode=viewer.findChild<VaporView::Ground::Widgets::SegmentedSwitchButton*>("sessionViewerPlotModeSwitch");
     require(mode&&mode->switchChecked(),"viewer trend capsule defaults to scatter");
     const QStringList plots{"sessionViewerPeakPlot","sessionViewerTemperaturePlot","sessionViewerHumidityPlot","sessionViewerPressurePlot"};
@@ -1544,6 +1661,50 @@ void testPlotModeSwitch(SessionViewerWindow& viewer)
     require(processEventsUntil(1500,[&]{return !mode->switchAnimationRunning();}),"viewer capsule settles after the loading controls are restored");
     QMetaObject::invokeMethod(&viewer,"onClearViewClicked");
     viewer.setUiTestMode(false);
+}
+
+// Compare the rendered top tick with its actual font ink bounds, including its first digit.
+void testWaveformAxisLabels(bool dark)
+{
+    using namespace VaporView;
+    using namespace Ground::SessionUi;
+    std::unique_ptr<SessionWavePlotWidget> plot(createSessionWavePlotWidget());
+    QFont font = plot->font();
+    font.setPointSizeF(font.pointSizeF() * 1.3);
+    plot->setFont(font);
+    plot->resize(900, 120);
+    const QRect messageArea = plot->rect().adjusted(200, 28, -150, -45);
+    for (bool english : {false,true}) {
+        plot->setEnglish(english);
+        plot->setSamples({});
+        const auto empty = renderWidget(plot.get()).copy(messageArea);
+        plot->setSamples({std::numeric_limits<float>::quiet_NaN()});
+        require(renderWidget(plot.get()).copy(messageArea) != empty,
+                "a wholly missing segment has a distinct canvas message in each language");
+    }
+    const QFontMetrics fm(font);
+    const auto background = appThemeColor(AppThemeColor::Surface, dark);
+    for (const auto& values : {QVector<float>{-25757, -18727}, QVector<float>{24531.25f, 24532.f}}) {
+        plot->setSamples(values);
+        QImage image(plot->size(), QImage::Format_RGB32);
+        plot->render(&image);
+        const bool fractional = values.first() > 0;
+        const QString top = fractional ? "24532.0000" : "-18727";
+        const QString bottom = fractional ? "24531.2500" : "-25757";
+        const int left = std::max(sessionPlotHorizontalMargins(plot.get()).left(),
+                                  std::max(fm.horizontalAdvance(top), fm.horizontalAdvance(bottom)) + 14);
+        int first = left, last = 0;
+        for (int y = 10; y < 10 + fm.height(); ++y)
+            for (int x = 0; x < left - 2; ++x) {
+                const auto color = image.pixelColor(x,y);
+                if (std::abs(color.lightness() - background.lightness()) > 48) {
+                    first = std::min(first, x);
+                    last = std::max(last, x);
+                }
+            }
+        require(first >= 4 && std::abs(last - first + 1 - fm.tightBoundingRect(top).width()) <= 3,
+                "full signed or fractional Y tick fits inside the plot margin");
+    }
 }
 
 void testWaveformSignalColors(bool dark)
@@ -3068,8 +3229,10 @@ int main(int argc, char **argv)
             testCsvViewportUsesNeutralBackground(viewer);
             testCsvSelectionUsesThemeAccent(viewer, false);
             testWaveformEmptyPlotIsNotRed(viewer);
+            testWaveformAxisLabels(false);
             testWaveformSignalColors(false);
             testPlotModeSwitch(viewer);
+            testRemoteWaveAppearance(viewer, false);
 
             viewer.close();
             processEventsFor(100);
@@ -3084,8 +3247,10 @@ int main(int argc, char **argv)
             require(waitForWindowExposed(&viewer), "dark data viewer becomes exposed for theme test");
 
             testCsvSelectionUsesThemeAccent(viewer, true);
+            testWaveformAxisLabels(true);
             testWaveformSignalColors(true);
             testPlotModeSwitch(viewer);
+            testRemoteWaveAppearance(viewer, true);
 
             viewer.close();
             processEventsFor(100);

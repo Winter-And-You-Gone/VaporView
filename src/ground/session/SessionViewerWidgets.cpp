@@ -113,8 +113,8 @@ QMargins sessionPlotHorizontalMargins(const QWidget *widget)
     const QWidget *owner = widget->parentWidget() ? widget->parentWidget() : widget;
     const QFontMetrics metrics(numericFontFrom(owner->font()));
     const QString widestValue = owner->property("sessionViewerPlotWidestValue").toString();
-    const int left = std::max(dataPlotLeftMargin(metrics),
-                             metrics.horizontalAdvance(widestValue) + kSessionViewerTrendPlotLeftPadding);
+    const int left = std::max({dataPlotLeftMargin(metrics), owner->property("sessionWaveAxisMargin").toInt(),
+                               metrics.horizontalAdvance(widestValue) + kSessionViewerTrendPlotLeftPadding});
     const int handleHeight = std::max(metrics.height(), owner->fontMetrics().height());
     return QMargins(left, 0, std::max(kSessionViewerPlotRightMargin, handleHeight / 2 + 2), 0);
 }
@@ -131,14 +131,14 @@ void drawXAxisTicks(QPainter& painter,
                     int segmentCount,
                     const QColor& textColor)
 {
-    const int segments = std::max(1, segmentCount);
     const int span = std::max(0, endValue - startValue);
+    const int segments = std::min(span, segmentCount);
     const QFontMetrics fm = painter.fontMetrics();
     painter.save();
     painter.setPen(textColor);
     for (int i = 0; i <= segments; ++i)
     {
-        const qreal ratio = static_cast<qreal>(i) / static_cast<qreal>(segments);
+        const qreal ratio = segments ? static_cast<qreal>(i) / segments : 0.0;
         const qreal x = plotRect.left() + plotRect.width() * ratio;
         const int value = startValue + static_cast<int>(std::llround(static_cast<double>(span) * ratio));
         const QString label = formatAxisTickValue(value);
@@ -452,73 +452,104 @@ public:
         update();
     }
 
-    void setSamples(const QVector<float>& samples, int firstSampleIndex = 0) override
+    void setEnglish(bool english) override
+    {
+        english_ = english;
+        update();
+    }
+
+    void setDoubleSamples(const QVector<double>& samples, int firstSampleIndex) override
     {
         samples_ = samples;
         first_sample_index_ = std::max(0, firstSampleIndex);
+        minValue = std::numeric_limits<double>::infinity();
+        maxValue = -std::numeric_limits<double>::infinity();
+        bool integral = true;
+        for (const double value : samples_) {
+            if (!std::isfinite(value)) continue;
+            minValue = std::min(minValue, value);
+            maxValue = std::max(maxValue, value);
+            integral = integral && value == std::trunc(value);
+        }
+        const bool hasSamples = std::isfinite(minValue);
+        if (hasSamples && std::fabs(maxValue - minValue) < 1e-6) {
+            const double pad = integral ? std::max(1., std::ceil(std::fabs(maxValue) * .05))
+                                        : std::max(1e-6, std::fabs(maxValue) * .05 + 1e-6);
+            minValue -= pad;
+            maxValue += pad;
+        }
+        const auto tick = [integral, hasSamples](double v) {
+            if (!hasSamples) return QString();
+            return QString::number(v, 'f', integral ? (v == std::trunc(v) ? 0 : 1) : 4);
+        };
+        top_ = tick(maxValue);
+        middle_ = tick((maxValue + minValue) * .5);
+        bottom_ = tick(minValue);
+        emit axisMarginChanged(axisMargin());
         update();
     }
 
 protected:
+    void changeEvent(QEvent *event) override
+    {
+        QWidget::changeEvent(event);
+        if (event->type() == QEvent::FontChange) emit axisMarginChanged(axisMargin());
+    }
+
     void paintEvent(QPaintEvent *event) override
     {
         QWidget::paintEvent(event);
-
         QPainter painter(this);
         painter.setRenderHint(QPainter::Antialiasing, true);
         const auto theme = WavePlotFrame::plotThemeFor(isDarkThemeEnabled());
-        const bool dark = theme.dark;
         painter.fillRect(rect(), theme.background);
-
+        const QFontMetrics fm = painter.fontMetrics();
         const QMargins margins = sessionPlotHorizontalMargins(this);
-        const int leftMargin = margins.left();
-        const QRectF plotRect = rect().adjusted(
-            leftMargin,
-            kSessionViewerPlotTopMargin,
-            -margins.right(),
-            -kSessionViewerWaveBottomMargin);
+        const int leftMargin = std::max(margins.left(), axisMargin());
+        const QRectF plotRect = rect().adjusted(leftMargin, kSessionViewerPlotTopMargin, -margins.right(),
+                                                -std::max(kSessionViewerWaveBottomMargin, fm.height() + 7));
         WavePlotFrame::drawGrid(painter, plotRect, 5, theme, 8);
-
-        float minValue = std::numeric_limits<float>::infinity();
-        float maxValue = -std::numeric_limits<float>::infinity();
-        for (float value : samples_) {
-            if (!std::isfinite(value)) continue;
-            minValue = std::min(minValue, value);
-            maxValue = std::max(maxValue, value);
-        }
-        if (!std::isfinite(minValue))
-        {
+        if (!std::isfinite(minValue)) {
             painter.setPen(theme.mutedText);
-            painter.drawText(plotRect, Qt::AlignCenter, tr("No waveform frame"));
+            painter.drawText(plotRect, Qt::AlignCenter, samples_.isEmpty()
+                ? (english_ ? "No waveform frame" : "尚未加载波形帧")
+                : (english_ ? "All samples in this segment are missing" : "本段所有采样点均缺失"));
+            if (!samples_.isEmpty())
+                drawXAxisTicks(painter, plotRect, first_sample_index_, first_sample_index_ + samples_.size() - 1, 5, theme.text);
             return;
-        }
-
-        if (std::fabs(maxValue - minValue) < 1e-6f)
-        {
-            const float pad = std::max(1e-6f, std::fabs(maxValue) * 0.05f + 1e-6f);
-            minValue -= pad;
-            maxValue += pad;
         }
 
         const double dx = plotRect.width() / std::max<qsizetype>(1, samples_.size() - 1);
         const double dy = plotRect.height() / (double(maxValue) - minValue);
-        painter.setPen(QPen(appThemeColor(series_color_, dark), 1.5));
+        painter.setPen(QPen(appThemeColor(series_color_, theme.dark), 1.5));
         VaporView::PlotSeriesRenderer::drawLine(painter, samples_.size(), plotRect, [&](int i) {
             return QPointF(plotRect.left() + i * dx, plotRect.bottom() - (double(samples_.at(i)) - minValue) * dy);
         });
 
         painter.setPen(theme.text);
-        painter.drawText(QRectF(4, plotRect.top() - 2, leftMargin - 8, 16), Qt::AlignRight | Qt::AlignVCenter, QString::number(maxValue, 'f', 4));
-        painter.drawText(QRectF(4, plotRect.center().y() - 8, leftMargin - 8, 16), Qt::AlignRight | Qt::AlignVCenter,
-                         QString::number((maxValue + minValue) * 0.5, 'f', 4));
-        painter.drawText(QRectF(4, plotRect.bottom() - 8, leftMargin - 8, 16), Qt::AlignRight | Qt::AlignVCenter, QString::number(minValue, 'f', 4));
-        drawXAxisTicks(painter, plotRect, first_sample_index_, first_sample_index_ + samples_.size(), 5,
+        const auto drawTick = [&](qreal y, const QString& label) {
+            painter.drawText(QRectF(4, y, leftMargin - 8, fm.height()), Qt::AlignRight | Qt::AlignVCenter, label);
+        };
+        drawTick(plotRect.top() - 2, top_);
+        drawTick(plotRect.center().y() - fm.height() * .5, middle_);
+        drawTick(plotRect.bottom() - fm.height() * .5, bottom_);
+        drawXAxisTicks(painter, plotRect, first_sample_index_, first_sample_index_ + samples_.size() - 1, 5,
                        theme.text);
     }
 
 private:
+    int axisMargin() const
+    {
+        const auto fm = fontMetrics();
+        return std::max({fm.horizontalAdvance(top_), fm.horizontalAdvance(middle_), fm.horizontalAdvance(bottom_)}) + 14;
+    }
+
+    double minValue = std::numeric_limits<double>::infinity();
+    double maxValue = -std::numeric_limits<double>::infinity();
+    QString top_, middle_, bottom_;
+    bool english_ = false;
     AppThemeColor series_color_ = AppThemeColor::PlotSeriesWaveOrange;
-    QVector<float> samples_;
+    QVector<double> samples_;
     int first_sample_index_;
 };
 

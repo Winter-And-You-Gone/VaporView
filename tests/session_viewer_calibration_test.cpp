@@ -1,11 +1,16 @@
 #include "IndependentCalibrationFixture.h"
+#include "RemoteWaveTestPeer.h"
 #include "test_settings_sandbox.h"
 #include "test_ui_helpers.h"
 #include "ground/session/CalibrationViewerPage.h"
 #include "ground/session/SessionViewerWidgets.h"
 #include "ground/session/SessionViewerWindow.h"
 #include "shared/session/CalibrationWaves.h"
+#include "shared/theme/AppTheme.h"
 
+#include "ground/devices/RemoteSkyController.h"
+#include <QTcpServer>
+#include <QLineEdit>
 #include <QApplication>
 #include <QComboBox>
 #include <QFileDialog>
@@ -84,6 +89,7 @@ int main(int argc, char **argv)
     auto expectPlot = [&](const QVector<float>& values) {
         std::unique_ptr<SessionWavePlotWidget> expected(createSessionWavePlotWidget(plot->parentWidget()));
         expected->resize(plot->size());
+        expected->setEnglish(true);
         expected->setSamples(values);
         check(plot->grab().toImage() == expected->grab().toImage(), "rendered plot matches the expected raw samples");
     };
@@ -173,7 +179,67 @@ int main(int argc, char **argv)
             return viewer.findChild<QLabel *>("calibrationViewerCycleStatus")->text().contains("range 5 … 10");
         }),"journal resolves companion waveform");
     }
+    write(rig.root.filePath("session.json"), R"({"session_name":"calibration viewer fixture"})");
+    check(viewer.openSessionPath(rig.root.path()), "load a local Session before remote viewing");
+    const QStringList localSections{"sessionDataExport", "sessionCalibrationHistory", "sessionViewerFrameSlider",
+        "sessionViewerFrameNumberSpin", "sessionViewerFrameInfoLabel", "sessionViewerPlotModeSwitch",
+        "sessionViewerPeakPlot", "sessionViewerTemperaturePlot", "sessionViewerHumidityPlot",
+        "sessionViewerPressurePlot", "sessionViewerCsvTable", "sessionPpkSummaryStatus", "sessionPpkSummarySource",
+        "sessionChannelDetails", "sessionSelectedWaveStats", "sessionFpgaWaveformChoice"};
+    QList<bool> visibility;
+    for (const auto& name : localSections) visibility.append(viewer.findChild<QWidget*>(name)->isVisible());
+    QSettings settings("VaporView","SessionViewer");
+    const auto lastLocal = settings.value("last_session_directory");
+    VaporViewTest::RemoteWaveTestPeer peer;
+    check(peer.listen(QHostAddress::LocalHost), "listen for remote waveform requests");
+    {
+        Ground::Devices::RemoteSkyController remote;
+        check(remote.openTcp("127.0.0.1", peer.serverPort()), "connect to telemetry peer");
+        check(viewer.openRemoteCalibrationWaveform(&remote, "test.waves"), "replace local Session with a remote waveform");
+        auto *remoteStatus = viewer.findChild<QLabel*>("sessionViewerStatusLabel");
+        auto *reload = viewer.findChild<QPushButton*>("sessionViewerReloadButton");
+        auto *remotePlot = viewer.findChild<QWidget*>("sessionViewerWaveformPlot");
+        auto *remotePath = viewer.findChild<QLineEdit*>("sessionViewerSessionPath");
+        check(remoteStatus->text().contains("Reading"), "remote load is inline");
+        check(VaporViewTest::processEventsUntil(3000, [&]{return peer.requests == 1;}), "first waveform requested");
+        peer.reply({16777216,16777217}, 64);
+        check(VaporViewTest::processEventsUntil(3000, [&]{return reload->isEnabled();}), "receive adjacent int32 counts");
+        QApplication::processEvents();
+        QImage image(remotePlot->size(), QImage::Format_RGB32);
+        remotePlot->render(&image);
+        const auto series = appThemeColor(AppThemeColor::PlotSeriesWaveBlue, isDarkThemeEnabled());
+        int top = image.height(), bottom = 0;
+        for (int y = 0; y < image.height(); ++y)
+            for (int x = image.width()/4; x < 3*image.width()/4; ++x) {
+                const auto pixel = image.pixelColor(x,y);
+                if (std::abs(pixel.red()-series.red()) < 18 && std::abs(pixel.green()-series.green()) < 18 &&
+                    std::abs(pixel.blue()-series.blue()) < 18) {
+                    top = std::min(top, y);
+                    bottom = std::max(bottom, y);
+                }
+            }
+        check(bottom-top > image.height()/3 && viewer.findChild<QLabel*>("remoteWaveStatistics")->text().contains("vpp=1"),
+              "int32 counts above float precision render a sloping line with Vpp one");
+        QTemporaryDir invalid;
+        const auto orphan = invalid.filePath("missing.waves");
+        const auto corrupt = invalid.filePath("invalid.vcal");
+        write(orphan, "raw");
+        write(corrupt, "{}");
+        for (const QString& bad : {invalid.path(), orphan, corrupt}) {
+            check(!viewer.openSessionPath(bad), qPrintable("invalid local target rejected: " + bad));
+            check(remotePath->text() == "sky://calibration_evidence/test.waves" && reload->isEnabled() &&
+                  remoteStatus->text().contains("connected") && viewer.findChild<QPushButton*>("remoteNextSegment")->isEnabled(),
+                  "invalid local selection retains the remote page and navigation");
+        }
+        check(settings.value("last_session_directory") == lastLocal && lastLocal == rig.root.path(),
+              "remote viewing never overwrites the last local Session");
+        remote.close();
+        check(VaporViewTest::processEventsUntil(3000, [&]{return remoteStatus->text().contains("disconnected");}) &&
+              viewer.isVisible() && !reload->isEnabled(), "disconnect while viewing retains the remote file");
+    }
     check(viewer.openSessionPath(rig.root.path()), "switch back to Session directories");
+    for (int i = 0; i < localSections.size(); ++i)
+        check(viewer.findChild<QWidget*>(localSections[i])->isVisible() == visibility[i], qPrintable(localSections[i]));
     check(!viewer.findChild<QWidget *>("calibrationViewerWaveform"), "calibration is cleared when opening a Session");
     return 0;
 }

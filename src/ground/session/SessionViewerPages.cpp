@@ -1,4 +1,5 @@
 #include "ground/session/SessionViewerPages.h"
+#include "RemoteCalibrationWaveform.h"
 #include "shared/diagnostics/UiStallTracer.h"
 
 #include "ground/session/SessionIndex.h"
@@ -449,9 +450,25 @@ SessionOverviewWidget::SessionOverviewWidget(QWidget *parent)
     status_label_->setObjectName(QStringLiteral("sessionViewerStatusLabel"));
     status_label_->setWordWrap(true);
     status_label_->setFocusPolicy(Qt::StrongFocus);
-    layout->addWidget(status_label_);
+    status_label_->setTextFormat(Qt::PlainText);
+    status_row_ = new QWidget(this);
+    status_row_->setObjectName("sessionViewerStatusRow");
+    status_row_->setAttribute(Qt::WA_StyledBackground);
+    auto *statusLayout = new QHBoxLayout(status_row_);
+    statusLayout->setContentsMargins(0, 0, 0, 0);
+    statusLayout->addWidget(status_label_, 1);
+    retry_ = new QPushButton(status_row_);
+    retry_->setObjectName("remoteWaveRetry");
+    retry_->setAutoDefault(false);
+    retry_->hide();
+    statusLayout->addWidget(retry_);
+    connect(retry_, &QPushButton::clicked, this, &SessionOverviewWidget::retryRequested);
+    layout->addWidget(status_row_);
 
     summary_group_->setObjectName(QStringLiteral("sensorGroupBox"));
+    remote_summary_title_ = new QLabel(summary_group_);
+    remote_summary_title_->setObjectName("sectionTitleLabel");
+    remote_summary_title_->hide();
     summary_group_->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
     summary_layout_->setContentsMargins(8, 28, 8, 8);
     summary_layout_->setHorizontalSpacing(8);
@@ -500,6 +517,20 @@ void SessionOverviewWidget::setEnglish(bool english)
     for (auto *button : {choose_session_btn_, reload_btn_, clear_view_btn_})
         button->setAccessibleName(button->toolTip());
     summary_group_->setTitle(english ? QStringLiteral("Data Summary") : QStringLiteral("数据概览"));
+    if (remote_mode_) {
+        remote_summary_title_->setText(summary_group_->title());
+        session_name_title_->setText(english ? "File:" : "文件:");
+        recording_origin_title_->setText(english ? "Origin:" : "记录来源:");
+        start_time_title_->setText(english ? "Waveform:" : "波形类型:");
+        end_time_title_->setText(english ? "Link:" : "链路状态:");
+        duration_title_->setText(english ? "Cycle:" : "当前周期:");
+        sensor_export_rate_title_->setText(english ? "Cycle size:" : "单周期点数:");
+        sensor_rows_title_->setText(english ? "Segment:" : "当前段范围:");
+        waveform_export_rate_title_->setText(english ? "Extrema:" : "本段极值:");
+        retry_->setText(english ? "Retry" : "重试");
+        relayoutSummaryFields();
+        return;
+    }
     session_name_title_->setText(english ? QStringLiteral("Session:") : QStringLiteral("会话:"));
     recording_origin_title_->setText(english ? QStringLiteral("Origin:") : QStringLiteral("记录来源:"));
     start_time_title_->setText(english ? QStringLiteral("Start:") : QStringLiteral("开始时间:"));
@@ -513,6 +544,101 @@ void SessionOverviewWidget::setEnglish(bool english)
     ppk_status_title_->setText(english ? QStringLiteral("PPK Status:") : QStringLiteral("PPK 状态:"));
     navigation_source_title_->setText(english ? QStringLiteral("Navigation source:") : QStringLiteral("导航来源:"));
     relayoutSummaryFields();
+}
+
+void SessionOverviewWidget::setRemoteMode(bool active, bool english)
+{
+    remote_mode_ = active;
+    remote_summary_title_->setVisible(active);
+    summary_layout_->setContentsMargins(8, active ? 6 : 28, 8, 8);
+    summary_group_->setStyleSheet(active ? "QGroupBox#sensorGroupBox::title {height:0px; color:transparent;}" : "");
+    setStatusToolTip({});
+    for (auto *label : {waveform_files_title_, waveform_files_value_, waveform_frames_title_, waveform_frames_value_,
+                        ppk_status_title_, ppk_status_value_, navigation_source_title_, navigation_source_value_})
+        label->setVisible(!active);
+    session_path_edit_->setReadOnly(active);
+    session_name_value_->setWordWrap(!active);
+    session_name_value_->setSizePolicy(active ? QSizePolicy::Ignored : QSizePolicy::Expanding, QSizePolicy::Preferred);
+    status_row_->layout()->setContentsMargins(active ? 8 : 0, active ? 3 : 0, active ? 8 : 0, active ? 3 : 0);
+    if (!active) {
+        session_name_value_->setToolTip({});
+        end_time_value_->setStyleSheet({});
+        status_row_->setStyleSheet({});
+        retry_->hide();
+        setControlsEnabled(controls_enabled_);
+    }
+    setEnglish(english);
+}
+
+static QString sampleNumber(double v)
+{
+    return std::isfinite(v) ? QString::number(v, 'g', 12) : QStringLiteral("—");
+}
+
+void SessionOverviewWidget::showRemoteStatus(const RemoteCalibrationWaveform& wave, bool english)
+{
+    using State = RemoteCalibrationWaveform::State;
+    const auto& p = wave.page();
+    const bool loaded = !p.samples.isEmpty();
+    const bool adc = wave.filename.endsWith(".adc.dat", Qt::CaseInsensitive);
+    QString link, message;
+    auto role = AppThemeColor::Success;
+    switch (wave.state()) {
+    case State::Connected:
+        link = english ? "Telemetry connected" : "数传已连接";
+        message = link + (loaded ? QString(english ? " · %1 · %2 samples received" : " · %1 · 已读取 %2 个采样点")
+            .arg(p.location.component).arg(p.samples.size()) : QString());
+        break;
+    case State::Reading:
+        link = english ? "Reading…" : "读取中…";
+        message = english ? "Reading samples from Sky…" : "正在通过数传读取天空端采样点…";
+        role = AppThemeColor::Warning;
+        break;
+    case State::Timeout:
+        message = link = english ? "Request timed out" : "读取超时";
+        role = AppThemeColor::Danger;
+        break;
+    case State::Error:
+        link = english ? "Read failed" : "读取失败";
+        message = link + QStringLiteral(" · ") + wave.errorText(english);
+        role = AppThemeColor::Danger;
+        break;
+    case State::Disconnected:
+        message = link = english ? "Telemetry disconnected" : "数传已断开";
+        role = AppThemeColor::Danger;
+        break;
+    }
+    const bool dark = isDarkThemeEnabled();
+    const QString style = role == AppThemeColor::Danger
+        ? QStringLiteral("QWidget#sessionViewerStatusRow {background:%1; border:1px solid %2; border-radius:4px;}")
+            .arg(appThemeColorName(AppThemeColor::DangerBackground, dark), appThemeColorName(role, dark)) : QString();
+    if (style != status_row_->styleSheet()) status_row_->setStyleSheet(style);
+    setStatusText(message);
+    setStatusToolTip(message);
+    const bool canRetry = wave.state() == State::Timeout || wave.state() == State::Error;
+    const QString retryStyle = applyAppThemeTokens(QStringLiteral(
+        "QPushButton {background-color:@vv-primary; border:1px solid @vv-primary; border-radius:6px; padding:4px 12px; color:%1;}"
+        "QPushButton:hover {background-color:@vv-primary-hover;}").arg(dark ? "@vv-surface" : "@vv-text-inverse"), dark);
+    if (retry_->styleSheet() != retryStyle) retry_->setStyleSheet(retryStyle);
+    retry_->setVisible(canRetry);
+    retry_->setEnabled(canRetry);
+    reload_btn_->setEnabled(wave.state() != State::Reading && wave.state() != State::Disconnected);
+    session_name_value_->setToolTip(wave.filename);
+    session_name_value_->setText(session_name_value_->fontMetrics().elidedText(wave.filename, Qt::ElideMiddle,
+                                                                              session_name_value_->contentsRect().width()));
+    recording_origin_value_->setText(english ? "Sky (telemetry)" : "天空端（数传分页）");
+    start_time_value_->setText(adc ? (english ? "Raw ADC samples" : "ADC 原始采样")
+                                   : (english ? "DLIA lock-in" : "DLIA 锁相波形"));
+    end_time_value_->setText(link);
+    const QString linkColor = wave.state() == State::Connected
+        ? (dark ? appThemeColorName(AppThemeColor::HomeDeviceSuccess, true) : QStringLiteral("#16803C"))
+        : appThemeColorName(role, dark);
+    end_time_value_->setStyleSheet("color:" + linkColor);
+    const QString empty = QStringLiteral("—");
+    duration_value_->setText(loaded ? QString(english ? "%1 (frame %2)" : "%1（第 %2 帧）").arg(p.cycle).arg(p.location.frame + 1) : empty);
+    sensor_export_rate_value_->setText(loaded ? QString(english ? "%1 points" : "%1 点").arg(p.points) : empty);
+    sensor_rows_value_->setText(loaded ? QString("%1–%2 (%3/%4)").arg(p.location.first).arg(p.end()-1).arg(p.pageNumber()).arg(p.totalPages()) : empty);
+    waveform_export_rate_value_->setText(loaded ? sampleNumber(p.minimum) + " ~ " + sampleNumber(p.maximum) : empty);
 }
 
 void SessionOverviewWidget::setSessionPath(const QString& path)
@@ -594,7 +720,7 @@ void SessionOverviewWidget::relayoutSummaryFields()
         delete summary_layout_->takeAt(0);
     }
 
-    const QVector<QPair<QLabel*, QLabel*>> fields = {
+    QVector<QPair<QLabel*, QLabel*>> fields = {
         {session_name_title_, session_name_value_},
         {recording_origin_title_, recording_origin_value_},
         {ppk_status_title_, ppk_status_value_},
@@ -608,6 +734,13 @@ void SessionOverviewWidget::relayoutSummaryFields()
         {waveform_export_rate_title_, waveform_export_rate_value_},
         {sensor_rows_title_, sensor_rows_value_},
     };
+    if (remote_mode_) {
+        summary_layout_->addWidget(remote_summary_title_, 0, 0, 1, 8);
+        fields = {{session_name_title_, session_name_value_}, {recording_origin_title_, recording_origin_value_},
+                  {start_time_title_, start_time_value_}, {end_time_title_, end_time_value_},
+                  {duration_title_, duration_value_}, {sensor_export_rate_title_, sensor_export_rate_value_},
+                  {sensor_rows_title_, sensor_rows_value_}, {waveform_export_rate_title_, waveform_export_rate_value_}};
+    }
     const int availableWidth = summary_group_->contentsRect().width();
     const int pairColumns = availableWidth >= 980 ? 4 : availableWidth >= 640 ? 2 : 1;
     for (int column = 0; column < 8; ++column)
@@ -618,8 +751,9 @@ void SessionOverviewWidget::relayoutSummaryFields()
     for (int index = 0; index < fields.size(); ++index)
     {
         const int column = (index % pairColumns) * 2;
-        summary_layout_->addWidget(fields.at(index).first, index / pairColumns, column);
-        summary_layout_->addWidget(fields.at(index).second, index / pairColumns, column + 1);
+        const int row = index / pairColumns + (remote_mode_ ? 1 : 0);
+        summary_layout_->addWidget(fields.at(index).first, row, column);
+        summary_layout_->addWidget(fields.at(index).second, row, column + 1);
         summary_layout_->setColumnStretch(column + 1, 1);
     }
 }
@@ -628,8 +762,40 @@ void SessionOverviewWidget::resizeEvent(QResizeEvent *event)
 {
     QWidget::resizeEvent(event);
     relayoutSummaryFields();
+    if (remote_mode_) {
+        summary_layout_->activate();
+        session_name_value_->setText(session_name_value_->fontMetrics().elidedText(session_name_value_->toolTip(),
+            Qt::ElideMiddle, session_name_value_->contentsRect().width()));
+    }
 }
 
+
+class CyclePositionTrack final : public QWidget
+{
+public:
+    using QWidget::QWidget;
+    void setRange(int first, int end, int total) {
+        left_ = total ? double(first) / total : 0;
+        right_ = total ? double(end) / total : 0;
+        update();
+    }
+protected:
+    void paintEvent(QPaintEvent *) override {
+        QPainter painter(this);
+        painter.setRenderHint(QPainter::Antialiasing);
+        const bool dark = isDarkThemeEnabled();
+        const QRectF track(0, height() * .5 - 2, width(), 4);
+        painter.setPen(Qt::NoPen);
+        painter.setBrush(appThemeColor(AppThemeColor::Border, dark));
+        painter.drawRoundedRect(track, 2, 2);
+        if (right_ > left_) {
+            painter.setBrush(appThemeColor(AppThemeColor::Primary, dark));
+            painter.drawRoundedRect(QRectF(width() * left_, track.top(), std::max(2., width() * (right_ - left_)), 4), 2, 2);
+        }
+    }
+private:
+    double left_ = 0, right_ = 0;
+};
 
 SessionWaveformWidget::SessionWaveformWidget(QWidget *parent)
     : QGroupBox(parent)
@@ -638,6 +804,10 @@ SessionWaveformWidget::SessionWaveformWidget(QWidget *parent)
     auto *layout = new QVBoxLayout(this);
     layout->setContentsMargins(10, 10, 10, 10);
     layout->setSpacing(6);
+    remote_wave_title_ = new QLabel(this);
+    remote_wave_title_->setObjectName("sectionTitleLabel");
+    remote_wave_title_->hide();
+    layout->addWidget(remote_wave_title_);
     auto *frameLayout = new QGridLayout();
     frameLayout->setHorizontalSpacing(8);
     frameLayout->setVerticalSpacing(4);
@@ -670,20 +840,75 @@ SessionWaveformWidget::SessionWaveformWidget(QWidget *parent)
     frameLayout->addLayout(frameInfoLayout, 1, 0, 1, 2);
     layout->addLayout(frameLayout);
 
+    remote_nav_ = new QWidget(this);
+    auto *nav = new QHBoxLayout(remote_nav_);
+    nav->setContentsMargins(0, 0, 0, 0);
+    auto addLabel = [&](bool numeric) {
+        auto *label = new QLabel(remote_nav_);
+        if (numeric) {
+            label->setProperty("readout", true);
+            label->setFont(numericFontFrom(label->font()));
+            label->setAlignment(Qt::AlignCenter);
+        }
+        nav->addWidget(label);
+        return label;
+    };
+    auto addStep = [&](const char *name, int frames, int pages) {
+        auto *button = new QPushButton(remote_nav_);
+        button->setObjectName(name);
+        button->setAutoDefault(false);
+        nav->addWidget(button);
+        connect(button, &QPushButton::clicked, this, [this, frames, pages] { emit remoteStepRequested(frames, pages); });
+        return button;
+    };
+    cycle_label_ = addLabel(false);
+    prev_cycle_ = addStep("remotePreviousCycle", -1, 0);
+    cycle_value_ = addLabel(true);
+    next_cycle_ = addStep("remoteNextCycle", 1, 0);
+    nav->addStretch();
+    segment_label_ = addLabel(false);
+    prev_segment_ = addStep("remotePreviousSegment", 0, -1);
+    segment_value_ = addLabel(true);
+    next_segment_ = addStep("remoteNextSegment", 0, 1);
+    layout->addWidget(remote_nav_);
+    remote_nav_->hide();
+
     waveform_plot_title_ = new QLabel(this);
     waveform_plot_title_->setObjectName(QStringLiteral("fieldLabel"));
-    layout->addWidget(waveform_plot_title_);
+    auto *waveHeader = new QHBoxLayout;
+    waveHeader->addWidget(waveform_plot_title_);
+    waveHeader->addStretch();
+    remote_stats_ = new QLabel(this);
+    remote_stats_->setObjectName("remoteWaveStatistics");
+    remote_stats_->setFont(numericFontFrom(font()));
+    waveHeader->addWidget(remote_stats_);
+    remote_stats_->hide();
+    layout->addLayout(waveHeader);
     waveform_plot_ = createSessionWavePlotWidget(this);
     waveform_plot_->setObjectName(QStringLiteral("sessionViewerWaveformPlot"));
     layout->addWidget(waveform_plot_, 1);
 
-    auto *peakHeaderLayout = new QHBoxLayout();
+    position_row_ = new QWidget(this);
+    auto *position = new QHBoxLayout(position_row_);
+    position->setContentsMargins(0, 0, 0, 0);
+    position_label_ = new QLabel(position_row_);
+    position->addWidget(position_label_);
+    position->addWidget(new QLabel("0", position_row_));
+    position_track_ = new CyclePositionTrack(position_row_);
+    position->addWidget(position_track_, 1);
+    position_end_ = new QLabel(position_row_);
+    position->addWidget(position_end_);
+    layout->addWidget(position_row_);
+    position_row_->hide();
+
+    auto *peakHeaderLayout = new QHBoxLayout;
     peakHeaderLayout->setContentsMargins(0, 0, 0, 0);
     peakHeaderLayout->setSpacing(8);
     waveform_peak_plot_title_ = new QLabel(this);
     waveform_peak_plot_title_->setObjectName(QStringLiteral("fieldLabel"));
     peakHeaderLayout->addWidget(waveform_peak_plot_title_, 0, Qt::AlignVCenter | Qt::AlignLeft);
     auto *rangeAxis = new RangeSelectionAxisWidget(this);
+    range_axis_ = rangeAxis;
     rangeAxis->setCompactMode(true);
     rangeAxis->setMinimumWidth(240);
     peakHeaderLayout->addWidget(rangeAxis, 1, Qt::AlignVCenter);
@@ -744,6 +969,13 @@ SessionWaveformWidget::SessionWaveformWidget(QWidget *parent)
     environment_info_label_->setWordWrap(true);
     environment_info_label_->setObjectName(QStringLiteral("fieldLabel"));
     layout->addWidget(environment_info_label_);
+    connect(waveform_plot_, &SessionWavePlotWidget::axisMarginChanged, this, [this](int margin) {
+        if (!remote_nav_->isHidden() || property("sessionWaveAxisMargin").toInt() == margin) return;
+        setProperty("sessionWaveAxisMargin", margin);
+        static_cast<SessionFrameSlider *>(frame_slider_)->updateGeometryStyle();
+        for (QWidget *plot : QList<QWidget*>{waveform_peak_plot_, temperature_plot_, humidity_plot_, pressure_plot_})
+            plot->update();
+    });
 
     connect(frame_slider_, &QSlider::sliderMoved, this, &SessionWaveformWidget::frameSliderMoved);
     connect(frame_slider_, &QSlider::valueChanged, this, &SessionWaveformWidget::frameSliderChanged);
@@ -774,9 +1006,10 @@ void SessionWaveformWidget::setEnglish(bool english)
     static_cast<SessionFrameSlider *>(frame_slider_)->setTitle(english ? QStringLiteral("Frame:") : QStringLiteral("帧:"));
     frame_number_prefix_->setText(english ? QStringLiteral("Frame") : QStringLiteral("第"));
     frame_number_suffix_->setText(QStringLiteral("帧"));
-    frame_number_suffix_->setVisible(!english);
+    frame_number_suffix_->setVisible(!english && remote_nav_->isHidden());
     waveform_plot_title_->setText(english ? QStringLiteral("Current Frame Waveform") : QStringLiteral("当前帧波形"));
     waveform_peak_plot_title_->setText(english ? QStringLiteral("Peak Trend") : QStringLiteral("峰值趋势"));
+    waveform_plot_->setEnglish(english);
     waveform_peak_plot_->setEnglish(english);
     waveform_peak_mode_btn_->setSegmentTexts(english ? QStringLiteral("Line") : QStringLiteral("折线"),
                                             english ? QStringLiteral("Scatter") : QStringLiteral("散点"));
@@ -914,6 +1147,78 @@ void SessionWaveformWidget::setFrameDetails(
         .arg(peakText)
         .arg(QFileInfo(sourceFilename).fileName())
         + (csvMatchText.isEmpty() ? QString() : QStringLiteral(" | ") + csvMatchText));
+}
+
+void SessionWaveformWidget::setRemoteMode(bool active, bool english)
+{
+    for (QWidget *w : QList<QWidget*>{frame_slider_, frame_number_prefix_, frame_spin_, frame_total_label_,
+                                      frame_info_label_, waveform_peak_plot_title_, range_axis_, waveform_frame_filter_btn_,
+                                      waveform_peak_filter_btn_, waveform_peak_mode_btn_, waveform_peak_plot_,
+                                      temperature_plot_, humidity_plot_, pressure_plot_, environment_info_label_})
+        w->setVisible(!active);
+    frame_number_suffix_->setVisible(!active && !english);
+    setStyleSheet(active ? "QGroupBox#sensorGroupBox::title {height:0px; color:transparent;}" : "");
+    remote_wave_title_->setVisible(active);
+    remote_nav_->setVisible(active);
+    position_row_->setVisible(active);
+    remote_stats_->setVisible(active);
+    waveform_plot_->setMaximumHeight(active ? QWIDGETSIZE_MAX : 120);
+    waveform_plot_->setMinimumHeight(active ? 260 : 120);
+    waveform_plot_->setSizePolicy(QSizePolicy::Expanding, active ? QSizePolicy::Expanding : QSizePolicy::Fixed);
+}
+
+void SessionWaveformWidget::showRemotePage(const RemoteCalibrationWaveform& wave, bool english)
+{
+    using State = RemoteCalibrationWaveform::State;
+    const auto& p = wave.page();
+    const bool loaded = !p.samples.isEmpty();
+    const bool enabled = loaded && wave.state() != State::Reading && wave.state() != State::Disconnected;
+    const auto& component = p.location.component;
+    const bool adc = wave.filename.endsWith(".adc.dat", Qt::CaseInsensitive);
+    const QString source = adc ? (english ? "Raw ADC waveform" : "ADC 原始波形")
+                               : (component.isEmpty() ? QStringLiteral("DLIA") : "DLIA · " + component);
+    setTitle(source + (english ? " (Sky telemetry)" : "（天空端数传）"));
+    remote_wave_title_->setText(title());
+    auto color = AppThemeColor::PlotSeriesWaveBlue;
+    if (component == "H2" || component == "I2") color = AppThemeColor::PlotSeriesWaveOrange;
+    if (component == "Q1") color = AppThemeColor::PlotSeriesWaveQ1;
+    if (component == "Q2") color = AppThemeColor::PlotSeriesWaveQ2;
+    waveform_plot_->setSeriesColor(color);
+    waveform_plot_->setDoubleSamples(p.samples, p.location.first);
+    const QString navStyle = applyAppThemeTokens(QStringLiteral(
+        "QPushButton {background-color:@vv-surface; color:@vv-text; border:1px solid @vv-border; border-radius:6px; padding:4px 12px;}"
+        "QPushButton:hover {background-color:@vv-title-hover; border-color:@vv-border-strong;}"
+        "QPushButton:disabled {background-color:@vv-disabled-fill; color:@vv-text-disabled; border-color:@vv-border;}"
+        "QLabel[readout=true] {background-color:@vv-surface-alt; color:@vv-text; border:1px solid @vv-border; border-radius:6px; padding:4px 10px;}"),
+        isDarkThemeEnabled());
+    if (remote_nav_->styleSheet() != navStyle) remote_nav_->setStyleSheet(navStyle);
+
+    cycle_label_->setText(english ? "Cycle:" : "周期:");
+    prev_cycle_->setText(english ? "Previous cycle" : "上一周期");
+    next_cycle_->setText(english ? "Next cycle" : "下一周期");
+    segment_label_->setText(english ? "Segment:" : "采样段:");
+    prev_segment_->setText(english ? "Previous" : "上一段");
+    next_segment_->setText(english ? "Next" : "下一段");
+    for (auto *label : {cycle_value_, segment_value_, remote_stats_}) label->setFont(numericFontFrom(font()));
+    cycle_value_->setMinimumWidth(cycle_value_->fontMetrics().horizontalAdvance(english ? "Cycle 0000000000" : "周期 0000000000") + 22);
+    cycle_value_->setText(loaded ? QString(english ? "Cycle %1" : "周期 %1").arg(p.cycle) : "—");
+    const QString format = english ? "%1–%2 (page %3/%4)" : "%1–%2（第 %3/%4 段）";
+    const auto last = QString::number(std::max(0, p.points - 1)), pages = QString::number(p.totalPages());
+    segment_value_->setMinimumWidth(segment_value_->fontMetrics().horizontalAdvance(format.arg(last, last, pages, pages)) + 22);
+    segment_value_->setText(loaded ? format.arg(p.location.first).arg(p.end()-1).arg(p.pageNumber()).arg(p.totalPages()) : "—");
+    const int navHeight = std::max(next_cycle_->sizeHint().height(), cycle_value_->fontMetrics().height() + 10);
+    for (QWidget *w : QList<QWidget*>{prev_cycle_, next_cycle_, prev_segment_, next_segment_, cycle_value_, segment_value_})
+        w->setFixedHeight(navHeight);
+    prev_cycle_->setEnabled(enabled && p.location.frame > 0);
+    next_cycle_->setEnabled(enabled && p.moreFrames);
+    prev_segment_->setEnabled(enabled && p.location.first > 0);
+    next_segment_->setEnabled(enabled && p.end() < p.points);
+    remote_stats_->setText(loaded ? QString(english ? "min=%1  max=%2  vpp=%3 | showing %4 / %5 points"
+        : "min=%1  max=%2  vpp=%3 | 显示 %4 / %5 点").arg(sampleNumber(p.minimum), sampleNumber(p.maximum),
+        sampleNumber(p.maximum - p.minimum)).arg(p.samples.size()).arg(p.points) : QString());
+    position_label_->setText(english ? "Cycle position" : "整周期位置");
+    position_end_->setText(loaded ? last : "—");
+    position_track_->setRange(p.location.first, p.end(), p.points);
 }
 
 void SessionWaveformWidget::setWaveformSource(const SessionFpgaWaveformChoice *choice, bool english)
