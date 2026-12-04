@@ -1,6 +1,7 @@
 #pragma once
 
 #include <QBitArray>
+#include <QPaintEngine>
 #include <QPainter>
 #include <QPolygonF>
 #include <QSet>
@@ -17,6 +18,10 @@ void drawLine(QPainter &painter, int count, const QRectF &area, PointAt pointAt)
     const double scale = painter.device()->devicePixelRatioF();
     const int columns = std::max(1, int(std::ceil(area.width() * scale)));
     const bool dense = count > 2 * columns;
+    const bool splitStroke = count > 128 && painter.testRenderHint(QPainter::Antialiasing) &&
+        painter.paintEngine()->type() == QPaintEngine::Raster && painter.pen().style() == Qt::SolidLine &&
+        painter.pen().brush().style() == Qt::SolidPattern && painter.pen().color().alpha() == 255 &&
+        painter.opacity() == 1.0;
     QPolygonF line;
     line.reserve(std::min(count, 4 * columns));
     int first = -1, low = 0, high = 0, last = 0;
@@ -33,7 +38,14 @@ void drawLine(QPainter &painter, int count, const QRectF &area, PointAt pointAt)
     const auto flushLine = [&] {
         flushColumn();
         if (line.size() == 1) painter.drawPoint(line.first());
-        else if (!line.isEmpty()) painter.drawPolyline(line);
+        else if (line.size() > 128 && splitStroke) {
+            // Limit the rasterizer's antialiased stroke outline on dense,
+            // high-amplitude waves; adjacent runs share their endpoint.
+            constexpr qsizetype segmentsPerRun = 16;
+            for (qsizetype i = 0; i + 1 < line.size(); i += segmentsPerRun)
+                painter.drawPolyline(line.constData() + i,
+                                     int(std::min(segmentsPerRun + 1, line.size() - i)));
+        } else if (!line.isEmpty()) painter.drawPolyline(line);
         line.clear();
     };
     for (int i = 0; i < count; ++i) {

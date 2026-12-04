@@ -3,6 +3,10 @@
 #include "ground/wave/WaterProfileAccumulator.h"
 #include <cmath>
 #include "shared/theme/AppTheme.h"
+#include "shared/theme/TopLevelCardStyle.h"
+#include <QScrollArea>
+#include <QScrollBar>
+#include <QWheelEvent>
 #include <QMouseEvent>
 #include "ground/widgets/SegmentedSwitchButton.h"
 #include "LogService.h"
@@ -1200,6 +1204,71 @@ void testFpgaWaveDisplaySelection()
     require(acquisitionRequests == 0, "display selections do not send acquisition commands");
 }
 
+static void measureWavePageScrolling(bool stream)
+{
+    TcpWavePanel panel;
+    panel.setFpgaMode(true);
+    auto page = std::unique_ptr<QScrollArea>(qobject_cast<QScrollArea *>(panel.createWaveformPage(nullptr)));
+    page->resize(1280, 720);
+    page->show();
+    VaporView::updateTopLevelCardShadows(page.get(), 1.0);
+    panel.setWaterCalibration("test", "test", QStringLiteral("ppmv·m"), false, {});
+    QVector<double> wave(4096);
+    for (int i = 0; i < wave.size(); ++i)
+        wave[i] = std::sin(i * 0.09) + 0.15 * std::cos(i * 0.31);
+    const auto start = QDateTime::currentMSecsSinceEpoch() - 10000;
+    for (int channel = 0; channel < 2; ++channel) {
+        panel.setFpgaWaveform(0x20 + channel, {wave}, {"ADC"}, {}, wave.size(), true);
+        panel.setFpgaWaveform(0x30 + channel, {wave, wave, wave}, {"H1", "H2", "H2/mean(H1)"}, {}, wave.size(), true);
+        for (int i = 0; i < 1000; ++i) {
+            panel.setFpgaSecondHarmonicPeak(0x30 + channel, i, i, wave[i], false, qQNaN(), start + i * 10);
+            panel.appendWaterSample(channel, QString::number(i), start + i * 10, 2 + wave[i], i % 200, 4);
+        }
+    }
+    panel.testFlushLiveDisplay();
+    QApplication::processEvents();
+    auto *adc = page->findChild<QWidget *>("wavePageRawChannel0");
+    require(adc, "scroll benchmark has a raw waveform");
+    const QImage initialFrame = adc->grab().toImage();
+    auto *bar = page->verticalScrollBar();
+    require(bar->maximum() > 0, "wave page has a scrollable viewport");
+    int delta = -120;
+    QVector<double> elapsed;
+    for (int i = 0; i < 200; ++i) {
+        if (bar->value() == bar->maximum()) delta = 120;
+        if (bar->value() == bar->minimum()) delta = -120;
+        const int previous = bar->value();
+        const QPoint pos = page->viewport()->rect().center();
+        QWheelEvent wheel(pos, page->viewport()->mapToGlobal(pos), {}, QPoint(0, delta),
+                          Qt::NoButton, Qt::NoModifier, Qt::NoScrollPhase, false);
+        QElapsedTimer timer;
+        timer.start();
+        if (stream && i % 6 == 0) {
+            std::rotate(wave.begin(), wave.begin() + 1, wave.end());
+            for (int channel = 0; channel < 2; ++channel) {
+                panel.setFpgaWaveform(0x20 + channel, {wave}, {"ADC"}, {}, wave.size(), true);
+                panel.setFpgaWaveform(0x30 + channel, {wave, wave, wave}, {"H1", "H2", "H2/mean(H1)"}, {}, wave.size(), true);
+                panel.setFpgaSecondHarmonicPeak(0x30 + channel, 1000 + i, 1000 + i, wave[0], false, qQNaN(), start + 10000 + i);
+            }
+            panel.testFlushLiveDisplay();
+        }
+        QApplication::sendEvent(page->viewport(), &wheel);
+        QApplication::processEvents();
+        require(bar->value() != previous, "wheel event scrolls the waveform page");
+        elapsed.append(timer.nsecsElapsed() / 1e6);
+    }
+    std::sort(elapsed.begin(), elapsed.end());
+    std::cout << "wheel + Qt events (ms) p50=" << elapsed[99] << " p95=" << elapsed[189]
+              << " max=" << elapsed.last() << '\n';
+    bar->setValue(bar->minimum());
+    QApplication::processEvents();
+    const QImage lastFrame = adc->grab().toImage();
+    require((lastFrame != initialFrame) == stream, "scrolling exposes the latest complete waveform");
+    require(adc->grab().toImage() == lastFrame, "repeated exposure preserves the plotted pixels");
+    panel.setFpgaWaveform(0x20, {}, {}, {}, 0);
+    require(adc->grab().toImage() != lastFrame, "clearing acquisition removes the cached trace");
+}
+
 int main(int argc, char **argv)
 {
     QTemporaryDir settingsDir;
@@ -1211,6 +1280,10 @@ int main(int argc, char **argv)
     QApplication app(argc, argv);
     app.setOrganizationName(QStringLiteral("VaporViewTcpWavePanelTest"));
     app.setApplicationName(QStringLiteral("tcp_wave_panel_test"));
+    if (app.arguments().contains("--scroll-benchmark")) {
+        measureWavePageScrolling(app.arguments().contains("--stream"));
+        return 0;
+    }
 
     if (app.arguments().contains(QStringLiteral("--fpga-display-only"))) {
         {

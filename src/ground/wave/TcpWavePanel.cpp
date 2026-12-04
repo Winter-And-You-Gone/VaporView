@@ -1052,6 +1052,7 @@ struct TimeAxisState
     qint64 min_wall_msecs = 0;
     qint64 max_wall_msecs = 0;
     QStringList labels;
+    bool followsClock = false;
 };
 
 template<typename LabelAt>
@@ -1074,7 +1075,9 @@ TimeAxisState makeTimeAxisState(qint64 minWallMsecs,
 {
     const int labelCount = timeAxisLabelCountForWidth(plotWidth, metrics);
     const qint64 minimumSpan = static_cast<qint64>(labelCount - 1) * kTimeXAxisMsecsPerInterval;
-    if (maxWallMsecs <= 0)
+    TimeAxisState state;
+    state.followsClock = maxWallMsecs <= 0;
+    if (state.followsClock)
     {
         maxWallMsecs = QDateTime::currentMSecsSinceEpoch();
     }
@@ -1084,7 +1087,6 @@ TimeAxisState makeTimeAxisState(qint64 minWallMsecs,
         minWallMsecs = maxWallMsecs - minimumSpan;
     }
 
-    TimeAxisState state;
     state.min_wall_msecs = minWallMsecs;
     state.max_wall_msecs = maxWallMsecs;
     state.labels.reserve(labelCount);
@@ -1146,7 +1148,7 @@ QRectF timeAxisPlotRect(const QRect& widgetRect,
     return baseRect;
 }
 
-void drawTimeAxis(QPainter& painter,
+void drawTimeAxis(QPainter& painter, int widgetWidth,
                   const QRectF& plotRect,
                   const TimeAxisState& state,
                   const QFontMetrics& metrics,
@@ -1168,7 +1170,7 @@ void drawTimeAxis(QPainter& painter,
                                                : std::max(36, metrics.horizontalAdvance(state.labels.at(index)));
         const qreal labelLeft = std::clamp(x - labelWidth / 2.0,
                                            0.0,
-                                           std::max<qreal>(0.0, painter.device()->width() -
+                                           std::max<qreal>(0.0, widgetWidth -
                                                                labelWidth - kTimeXAxisLabelRightInset));
         painter.drawText(QRectF(labelLeft, axisLabelTop, labelWidth, metrics.height()),
                          Qt::AlignHCenter | Qt::AlignVCenter,
@@ -1212,7 +1214,75 @@ void updateTimeAxisGeometryProperties(QWidget *widget,
 }
 }
 
-class WavePlotWidget : public QWidget
+// Exposing another strip of a plot while scrolling can repaint it many times
+// between two acquisition frames. Keep one native-resolution image per shown plot.
+class CachedWavePlot : public QWidget
+{
+protected:
+    explicit CachedWavePlot(QWidget *parent) : QWidget(parent)
+    {
+        setAttribute(Qt::WA_OpaquePaintEvent);
+    }
+
+    void invalidatePlot()
+    {
+        dirty_ = true;
+        update();
+    }
+
+    void trackClockAxis(const TimeAxisState &axis)
+    {
+        // Empty time axes use the current local time, including while acquisition is idle.
+        clockSecond_ = axis.followsClock ? axis.max_wall_msecs / 1000 : -1;
+    }
+
+    void changeEvent(QEvent *event) override
+    {
+        QWidget::changeEvent(event);
+        if (event->type() == QEvent::FontChange || event->type() == QEvent::PaletteChange ||
+            event->type() == QEvent::StyleChange || event->type() == QEvent::LayoutDirectionChange)
+            invalidatePlot();
+    }
+
+    void hideEvent(QHideEvent *event) override
+    {
+        frame_ = {};
+        QWidget::hideEvent(event);
+    }
+
+private:
+    virtual void drawPlot(QPainter &painter) = 0;
+
+    void paintEvent(QPaintEvent *) final
+    {
+        const qreal ratio = devicePixelRatioF();
+        const QSize pixels(qCeil(width() * ratio), qCeil(height() * ratio));
+        if (frame_.size() != pixels || frame_.devicePixelRatio() != ratio) {
+            frame_ = QPixmap(pixels);
+            frame_.setDevicePixelRatio(ratio);
+            dirty_ = true;
+        }
+        QPainter target(this);
+        if (frame_.isNull()) {
+            drawPlot(target);
+            return;
+        }
+        if (dirty_ || (clockSecond_ >= 0 && clockSecond_ != QDateTime::currentSecsSinceEpoch())) {
+            dirty_ = false;
+            QPainter image(&frame_);
+            image.setFont(font());
+            image.setLayoutDirection(layoutDirection());
+            drawPlot(image);
+        }
+        target.drawPixmap(QPoint(), frame_);
+    }
+
+    QPixmap frame_;
+    qint64 clockSecond_ = -1;
+    bool dirty_ = true;
+};
+
+class WavePlotWidget : public CachedWavePlot
 {
 public:
     int minimumHeightForFourYTicks() const
@@ -1222,7 +1292,7 @@ public:
     }
 
     explicit WavePlotWidget(AppThemeColor lineColor, QWidget *parent = nullptr)
-        : QWidget(parent)
+        : CachedWavePlot(parent)
         , line_color_(lineColor)
     {
         setFont(numericFontFrom(font()));
@@ -1255,20 +1325,21 @@ public:
             frame_wall_msecs_ = QDateTime::currentMSecsSinceEpoch();
         }
         if (!sample_axis_) updateXAxisLabelProperty();
-        update();
+        invalidatePlot();
     }
 
     void setEmptyText(const QString& text)
     {
+        if (empty_text_ == text) return;
         empty_text_ = text;
-        update();
+        invalidatePlot();
     }
 
     void setSampleAxisMaxIntervals(int intervals)
     {
         sample_axis_max_intervals_ = intervals;
         updateXAxisLabelProperty();
-        update();
+        invalidatePlot();
     }
 
     void setSampleAxis(bool enabled, quint32 totalPoints = 0)
@@ -1277,14 +1348,14 @@ public:
         sample_axis_ = enabled;
         total_points_ = totalPoints;
         updateXAxisLabelProperty();
-        update();
+        invalidatePlot();
     }
 
     void setEnglish(bool english)
     {
         Q_UNUSED(english);
         updateXAxisLabelProperty();
-        update();
+        invalidatePlot();
     }
 
 protected:
@@ -1294,11 +1365,8 @@ protected:
         updateXAxisLabelProperty();
     }
 
-    void paintEvent(QPaintEvent *event) override
+    void drawPlot(QPainter &painter) override
     {
-        QWidget::paintEvent(event);
-
-        QPainter painter(this);
         painter.setRenderHint(QPainter::Antialiasing, true);
         const PlotTheme theme = plotThemeFor(this);
         painter.fillRect(rect(), theme.background);
@@ -1308,6 +1376,7 @@ protected:
         const int bottomMargin = fm.height() + kPlotBottomMarginExtra;
         const QRectF plotRect = timeAxisPlotRect(rect(), leftMargin, bottomMargin, fm);
         const TimeAxisState timeAxis = axisState(plotRect.width(), fm);
+        trackClockAxis(timeAxis);
         setTimeAxisProperties(this, timeAxis);
         setProperty("xAxisTimeMode", !sample_axis_);
         updateTimeAxisGeometryProperties(this, plotRect, timeAxis);
@@ -1328,7 +1397,7 @@ protected:
         {
             setProperty("drawnYTickCount", 0);
             drawGrid();
-            drawTimeAxis(painter, plotRect, timeAxis, fm, theme.text, sample_axis_ && sample_axis_max_intervals_ > 4);
+            drawTimeAxis(painter, width(), plotRect, timeAxis, fm, theme.text, sample_axis_ && sample_axis_max_intervals_ > 4);
             painter.setPen(theme.mutedText);
             painter.drawText(plotRect, Qt::AlignCenter, empty_text_);
             return;
@@ -1354,7 +1423,7 @@ protected:
 
         painter.setPen(theme.text);
         setProperty("drawnYTickCount", drawYLabels(painter, plotRect, yIntervals, minValue, maxValue, 3));
-        drawTimeAxis(painter, plotRect, timeAxis, fm, theme.text, sample_axis_ && sample_axis_max_intervals_ > 4);
+        drawTimeAxis(painter, width(), plotRect, timeAxis, fm, theme.text, sample_axis_ && sample_axis_max_intervals_ > 4);
     }
 
 private:
@@ -1393,7 +1462,7 @@ private:
     QString empty_text_ = QStringLiteral("No data");
 };
 
-class PeakTrendPlotWidget : public QWidget
+class PeakTrendPlotWidget : public CachedWavePlot
 {
 public:
     int minimumHeightForFourYTicks() const
@@ -1409,7 +1478,7 @@ public:
     };
 
     explicit PeakTrendPlotWidget(QWidget *parent = nullptr, bool rollingTimeWindow = true)
-        : QWidget(parent)
+        : CachedWavePlot(parent)
         , rolling_time_window_(rollingTimeWindow)
         , plot_mode_(PlotMode::Scatter)
         , view_start_index_(0)
@@ -1423,7 +1492,12 @@ public:
         updateXAxisLabelProperty();
     }
 
-    void setRollingTimeWindow(bool rolling) { rolling_time_window_ = rolling; }
+    void setRollingTimeWindow(bool rolling)
+    {
+        if (rolling_time_window_ == rolling) return;
+        rolling_time_window_ = rolling;
+        invalidatePlot();
+    }
 
     void setPeakValues(const QVector<float>& values,
                        const QVector<qint64>& wallMsecs = {})
@@ -1441,13 +1515,14 @@ public:
         normalizeView(keepTail);
         notifyViewChanged();
         updateXAxisLabelProperty();
-        update();
+        invalidatePlot();
     }
 
     void setPlotMode(PlotMode mode)
     {
+        if (plot_mode_ == mode) return;
         plot_mode_ = mode;
-        update();
+        invalidatePlot();
     }
 
     void setViewRange(int startIndex, int count)
@@ -1471,7 +1546,7 @@ public:
 
         notifyViewChanged();
         updateXAxisLabelProperty();
-        update();
+        invalidatePlot();
     }
 
     void setViewChangedCallback(std::function<void(int, int, int)> callback)
@@ -1482,15 +1557,16 @@ public:
 
     void setEmptyText(const QString& text)
     {
+        if (empty_text_ == text) return;
         empty_text_ = text;
-        update();
+        invalidatePlot();
     }
 
     void setEnglish(bool english)
     {
         Q_UNUSED(english);
         updateXAxisLabelProperty();
-        update();
+        invalidatePlot();
     }
 
 protected:
@@ -1500,11 +1576,8 @@ protected:
         updateXAxisLabelProperty();
     }
 
-    void paintEvent(QPaintEvent *event) override
+    void drawPlot(QPainter &painter) override
     {
-        QWidget::paintEvent(event);
-
-        QPainter painter(this);
         painter.setRenderHint(QPainter::Antialiasing, false);
         const PlotTheme theme = plotThemeFor(this);
         painter.fillRect(rect(), theme.background);
@@ -1514,6 +1587,7 @@ protected:
         const int bottomMargin = fm.height() + kPlotBottomMarginExtra;
         const QRectF plotRect = timeAxisPlotRect(rect(), leftMargin, bottomMargin, fm);
         const TimeAxisState timeAxis = visibleTimeAxisState(plotRect.width(), fm);
+        trackClockAxis(timeAxis);
         setTimeAxisProperties(this, timeAxis);
         updateTimeAxisGeometryProperties(this, plotRect, timeAxis);
         const int yIntervals = VaporView::WavePlotFrame::adaptiveYIntervals(plotRect.height(), fm.height());
@@ -1527,7 +1601,7 @@ protected:
             setProperty("visiblePeakCount", 0);
             setProperty("drawnYTickCount", 0);
             drawGrid();
-            drawTimeAxis(painter, plotRect, timeAxis, fm, theme.text);
+            drawTimeAxis(painter, width(), plotRect, timeAxis, fm, theme.text);
             painter.setPen(theme.mutedText);
             painter.drawText(plotRect, Qt::AlignCenter, empty_text_);
             return;
@@ -1557,7 +1631,7 @@ protected:
         {
             setProperty("drawnYTickCount", 0);
             drawGrid();
-            drawTimeAxis(painter, plotRect, timeAxis, fm, theme.text);
+            drawTimeAxis(painter, width(), plotRect, timeAxis, fm, theme.text);
             painter.setPen(theme.mutedText);
             painter.drawText(plotRect, Qt::AlignCenter, empty_text_);
             return;
@@ -1591,7 +1665,7 @@ protected:
 
         painter.setPen(theme.text);
         setProperty("drawnYTickCount", drawYLabels(painter, plotRect, yIntervals, minValue, maxValue, 3));
-        drawTimeAxis(painter, plotRect, timeAxis, fm, theme.text);
+        drawTimeAxis(painter, width(), plotRect, timeAxis, fm, theme.text);
     }
 
 private:
@@ -1715,7 +1789,7 @@ private:
     std::function<void(int, int, int)> on_view_changed_;
 };
 
-class WaterProfilePlotWidget final : public QWidget
+class WaterProfilePlotWidget final : public CachedWavePlot
 {
 public:
     int minimumHeightForFourYTicks() const
@@ -1724,7 +1798,7 @@ public:
         return 4 + VaporView::WavePlotFrame::minimumPlotHeightForYTicks(h) + h + 8;
     }
 
-    explicit WaterProfilePlotWidget(QWidget *parent) : QWidget(parent)
+    explicit WaterProfilePlotWidget(QWidget *parent) : CachedWavePlot(parent)
     {
         setMouseTracking(true);
         setFont(numericFontFrom(font()));
@@ -1736,7 +1810,7 @@ public:
     void setMaxXAxisIntervals(int intervals)
     {
         max_x_axis_intervals_ = intervals;
-        update();
+        invalidatePlot();
     }
 
     void setUnbinnedProfile(QVector<WaterProfileAccumulator::RawPoint> points, std::optional<WaterProfileAccumulator::Point> latest,
@@ -1776,7 +1850,7 @@ private:
         nodes_.clear();
         node_raw_indices_.clear();
         setProperty("renderedPointCount", layers_.size());
-        update();
+        invalidatePlot();
     }
 
     bool unbinned() const { return resolution_ == WaterProfileAccumulator::unbinnedResolution; }
@@ -1811,9 +1885,8 @@ protected:
 
     void leaveEvent(QEvent *) override { resetTooltip(); }
 
-    void paintEvent(QPaintEvent *) override
+    void drawPlot(QPainter &painter) override
     {
-        QPainter painter(this);
         painter.setRenderHint(QPainter::Antialiasing);
         const auto theme = plotThemeFor(this);
         painter.fillRect(rect(), theme.background);
