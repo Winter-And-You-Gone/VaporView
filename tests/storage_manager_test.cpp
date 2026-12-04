@@ -1,5 +1,8 @@
 #include "test_settings_sandbox.h"
 #include "SkyRuntime.h"
+#include "shared/session/CalibrationWaves.h"
+#include <QtEndian>
+#include <QLabel>
 #include "ground/devices/RemoteSkyController.h"
 #include "ground/widgets/StorageManagerDialog.h"
 #include <QApplication>
@@ -147,6 +150,25 @@ int main(int argc,char** argv) {
     SkyRuntime sky(options);
     QString error;
     require(sky.start(),"start sky runtime");
+    const QString waveRun = QUuid::createUuid().toString(QUuid::WithoutBraces);
+    {
+        Session::CalibrationWaves archive;
+        require(archive.open(root.filePath("calibration_evidence"),waveRun,error),"open evidence");
+        FpgaWave::CompletedStream adc;
+        adc.source=0x20; adc.message=0x1000; adc.adcBits=24; adc.rate=1000; adc.totalPoints=513;
+        adc.fragmentFirstPoints={0,512}; adc.fragmentPointCounts={1,1}; adc.pointBytes.resize(8);
+        qToLittleEndian<qint32>(-1234,adc.pointBytes.data());
+        qToLittleEndian<qint32>(5678,adc.pointBytes.data()+4);
+        for (int i=0;i<2;++i) {
+            adc.cycleId=101+i;
+            require(archive.appendAdc(100+i,adc,error),"write ADC frame");
+        }
+        FpgaWave::CompletedStream dlia;
+        dlia.source=0x31; dlia.format=2; dlia.totalPoints=3; dlia.cycleId=201;
+        dlia.fragmentFirstPoints={0,2}; dlia.fragmentPointCounts={1,1}; dlia.dliaPoints.resize(2);
+        dlia.dliaPoints[0].q2=-725; dlia.dliaPoints[1].q2=339;
+        require(!archive.append(123,dlia,error).isEmpty(),"write DLIA frame");
+    }
     {
         Ground::Devices::RemoteSkyController remote;
         require(remote.openTcp(options.telemetry_host,options.telemetry_tcp_port),"connect to Sky storage");
@@ -164,6 +186,29 @@ int main(int argc,char** argv) {
         auto* contents = dialog.findChild<QPlainTextEdit*>();
         require(contents->toPlainText().contains("session.json"),"remote inspect returns actual Session contents over TCP");
         delete contents->window();
+
+        int adcRow=0;
+        while (adcRow<table->rowCount() && table->item(adcRow,2)->text()!=waveRun+".adc.dat") ++adcRow;
+        require(adcRow<table->rowCount(),"remote ADC listed without local journal");
+        table->selectRow(adcRow);
+        button->click();
+        auto findButton = [&](QString title) -> QPushButton* {
+            for (auto* b : dialog.findChildren<QPushButton*>()) if (b->text()==title) return b;
+            return nullptr;
+        };
+        until([&]{return findButton("View waveform over telemetry")!=nullptr;});
+        findButton("View waveform over telemetry")->click();
+        auto displays = [&](QString text) {
+            for (auto* label : dialog.findChildren<QLabel*>()) if (label->text().contains(text)) return true;
+            return false;
+        };
+        until([&]{return displays("Cycle 101 · ADC · samples 0–511 of 513");});
+        findButton("Next samples")->click();
+        until([&]{return displays("samples 512–512 of 513");});
+        findButton("Next cycle")->click();
+        until([&]{return displays("Cycle 102 · ADC · samples 0–511 of 513");});
+        delete dialog.findChild<QPlainTextEdit*>()->window();
+        table->selectRow(row);
 
         // Reproduce a row from a list-only SkyCore release.
         const QString run = QUuid::createUuid().toString(QUuid::WithoutBraces);
@@ -204,6 +249,17 @@ int main(int argc,char** argv) {
     require(inspected["ok"].toBool() && inspected["path"]==root.filePath("old") &&
         inspected["children"].toArray().first().toObject()["name"]=="session.json","sky inspect contents");
     require(!call(DeviceOperation::InspectStorage,item("sessions","../old"))["ok"].toBool(),"sky inspect traversal denied");
+    auto page=item("calibration_evidence",waveRun+".waves");
+    page["wave_frame"]=0; page["first"]=0; page["component"]="Q2";
+    require(call(DeviceOperation::InspectStorage,page)["samples"].toArray()==QJsonArray{-725,QJsonValue::Null,339},
+            "DLIA IQ samples preserve their signs and gap");
+    page["name"]=waveRun+".adc.dat";
+    const auto adcPage=call(DeviceOperation::InspectStorage,page)["samples"].toArray();
+    require(adcPage.size()==512 && adcPage.first()==-1234 && adcPage.last().isNull(),"bounded ADC page preserves missing samples");
+    page["first"]=512;
+    require(call(DeviceOperation::InspectStorage,page)["samples"].toArray()==QJsonArray{5678},"last ADC page");
+    page["first"]=513;
+    require(!call(DeviceOperation::InspectStorage,page)["ok"].toBool(),"out of range sample refused");
     auto result=call(DeviceOperation::DeleteStorage,{{"items",QJsonArray{item("sessions",locked),item("sessions","old"),item("calibration_evidence","raw"),item("sessions","unmanaged")}}});
     require(result["failed"].toArray().size()==2 && result["deleted"].toArray().size()==2 && root.exists("unmanaged/precious") && root.exists(locked),"sky deletion boundaries");
     require(sky.stopRecording(&error),qPrintable(error));

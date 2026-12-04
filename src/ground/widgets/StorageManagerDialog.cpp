@@ -1,6 +1,7 @@
 #include "StorageManagerDialog.h"
 #include "CustomTitleBar.h"
 #include "ground/devices/RemoteSkyController.h"
+#include "ground/session/SessionViewerWidgets.h"
 #include "shared/theme/SingleLevelPopupComboBox.h"
 #include <QtConcurrent>
 #include <QPlainTextEdit>
@@ -16,6 +17,108 @@
 
 namespace VaporView {
 using Ground::Devices::RemoteSkyController;
+namespace {
+class RemoteCalibrationWaveDialog final : public QDialog {
+public:
+    RemoteCalibrationWaveDialog(RemoteSkyController* remote, QString name, bool english, QWidget* parent)
+        : QDialog(parent), remote_(remote), name_(std::move(name)), english_(english)
+    {
+        setAttribute(Qt::WA_DeleteOnClose);
+        setWindowTitle(english ? "Sky calibration waveform" : "天空端定标原始波形");
+        auto* layout = new QVBoxLayout(this);
+        layout->addWidget(new QLabel(name_));
+        plot_ = Ground::SessionUi::createSessionWavePlotWidget(this);
+        layout->addWidget(plot_);
+        status_ = new QLabel;
+        status_->setTextFormat(Qt::PlainText);
+        layout->addWidget(status_);
+        auto* controls = new QHBoxLayout;
+        layout->addLayout(controls);
+        channel_ = new SingleLevelPopupComboBox;
+        controls->addWidget(channel_);
+        connect(channel_, &QComboBox::activated, this, [this]{request(frame_,first_);});
+        auto button = [&](const QString& title, auto callback) {
+            auto* b = new QPushButton(title);
+            controls->addWidget(b);
+            connect(b,&QPushButton::clicked,this,callback);
+            return b;
+        };
+        prevFrame_ = button(english ? "Previous cycle" : "上一周期",[this]{request(frame_-1,0);});
+        nextFrame_ = button(english ? "Next cycle" : "下一周期",[this]{request(frame_+1,0);});
+        prev_ = button(english ? "Previous samples" : "上一段",[this]{request(frame_,std::max(0,first_-pageSize_));});
+        next_ = button(english ? "Next samples" : "下一段",[this]{request(frame_,end_);});
+        retry_ = button(english ? "Retry" : "重试",[this]{request(requestFrame_,requestFirst_);});
+        connect(remote,&RemoteSkyController::linkOpenChanged,this,[this](bool open){if (!open) close();});
+        connect(remote,&RemoteSkyController::deviceOperationTimedOut,this,[this](quint32 id){
+            if (pending_ && id==pending_) fail(english_ ? "Request timed out" : "读取超时");
+        });
+        connect(remote,&RemoteSkyController::deviceOperationRejected,this,[this](quint32 id,const CommandAck& ack){
+            if (pending_ && id==pending_) fail(commandErrorCodeText(ack.error_code,english_));
+        });
+        connect(remote,&RemoteSkyController::deviceOperationResponseReceived,this,[this](const DeviceOperationResponse& r){
+            if (!pending_ || r.request_id!=pending_ || r.device_id!=SkyDeviceId::All || r.operation!=DeviceOperation::InspectStorage) return;
+            const auto page = QJsonDocument::fromJson(r.payload).object();
+            const auto samples = page["samples"].toArray();
+            if (r.error_code!=CommandErrorCode::Ok || !page["ok"].toBool() || samples.isEmpty()) {
+                fail(!r.error_message.isEmpty() ? r.error_message : page["error"].toString(english_ ? "Unable to read waveform" : "无法读取波形"));
+                return;
+            }
+            pending_ = 0;
+            frame_ = page["frame"].toInt();
+            first_ = page["first"].toInt();
+            end_ = first_ + samples.size();
+            if (!first_) pageSize_ = samples.size();
+            QVector<float> values;
+            for (const auto& v : samples) values.append(v.toDouble(std::numeric_limits<double>::quiet_NaN()));
+            plot_->setSamples(values,first_);
+            channel_->clear();
+            for (const auto& c : page["channels"].toArray()) channel_->addItem(c.toString());
+            channel_->setCurrentText(page["component"].toString());
+            channel_->setEnabled(channel_->count()>1);
+            status_->setText(QString(english_ ? "Cycle %1 · %2 · samples %3–%4 of %5" : "周期 %1 · %2 · 采样点 %3–%4（共 %5 点）")
+                .arg(page["cycle"].toInteger()).arg(channel_->currentText()).arg(first_).arg(end_-1).arg(page["points"].toInt()));
+            prevFrame_->setEnabled(frame_>0);
+            nextFrame_->setEnabled(page["more_frames"].toBool());
+            prev_->setEnabled(first_>0);
+            next_->setEnabled(end_<page["points"].toInt());
+            retry_->hide();
+        });
+        installCustomTitleBar(this);
+        resize(800,300);
+        request(0,0);
+    }
+private:
+    void request(int frame,int first) {
+        if (pending_) return;
+        requestFrame_=frame;
+        requestFirst_=first;
+        channel_->setEnabled(false);
+        for (auto* b : {prev_,next_,prevFrame_,nextFrame_,retry_}) b->setEnabled(false);
+        retry_->hide();
+        plot_->setSamples({});
+        status_->setText(english_ ? "Reading samples from Sky…" : "正在通过数传读取采样点…");
+        QJsonObject request{{"category","calibration_evidence"},{"name",name_},{"wave_frame",frame},
+                            {"first",first},{"component",channel_->currentText()}};
+        pending_ = remote_->inspectStorage(QJsonDocument(request).toJson(QJsonDocument::Compact));
+        if (!pending_) fail(english_ ? "Send failed" : "发送失败");
+    }
+    void fail(const QString& message) {
+        pending_=0;
+        status_->setText(message);
+        retry_->show();
+        retry_->setEnabled(true);
+    }
+    RemoteSkyController* remote_;
+    QString name_;
+    bool english_;
+    Ground::SessionUi::SessionWavePlotWidget* plot_;
+    QLabel* status_;
+    QComboBox* channel_;
+    QPushButton *prev_, *next_, *prevFrame_, *nextFrame_, *retry_;
+    quint32 pending_=0;
+    int frame_=0, first_=0, end_=0, pageSize_=0, requestFrame_=0, requestFirst_=0;
+};
+}
 static QString spaceText(qint64 bytes) {
     return QLocale().formattedDataSize(bytes, 1, QLocale::DataSizeTraditionalFormat);
 }
@@ -254,6 +357,19 @@ void StorageManagerDialog::showDetails(int i, const QJsonObject& entry, bool lis
     auto* text = new QPlainTextEdit(lines.join('\n'),dialog);
     text->setReadOnly(true);
     layout->addWidget(text);
+    if (i && category == "calibration_evidence" && (name.endsWith(".adc.dat") || name.endsWith(".waves"))) {
+        if (entry["waveform_available"].toBool()) {
+            auto* open = new QPushButton(label("通过数传查看原始波形","View waveform over telemetry"),dialog);
+            layout->addWidget(open);
+            connect(open,&QPushButton::clicked,dialog,[this,dialog,name]{
+                if (remote_->isOpen()) (new RemoteCalibrationWaveDialog(remote_,name,english_,dialog))->show();
+            });
+            connect(remote_,&RemoteSkyController::linkOpenChanged,dialog,[dialog](bool connected){if (!connected) dialog->close();});
+        } else if (!listOnly) {
+            layout->addWidget(new QLabel(label("更新天空端 SkyCore 后可通过数传查看原始波形。",
+                                               "Update SkyCore to view the waveform over telemetry.")));
+        }
+    }
     if (i && category == "calibration_evidence" && openInDataViewer) {
         const auto run = name.section('.',0,0);
         if (!QUuid(run).isNull()) {
