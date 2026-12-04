@@ -120,7 +120,7 @@ void largeReview()
             auto record=original;auto& f=record.feature;f.streamIdentity=stream;f.waveformSequence=quint64(i+1);f.cycleId=quint32(i+1);
             f.hostTimeUs=1700000000000000ULL+quint64(i)*25000;
             f.id=QString::fromLatin1(QCryptographicHash::hash((f.streamIdentity+'|'+QString::number(f.channel)+'|'+QString::number(f.waveformSequence)).toUtf8(),QCryptographicHash::Sha256).toHex());
-            f.peak=i==10001?9.0:i==0?1.0:2.0;rows.append(record);
+            f.peak=i==10001?9.0:i==8?7.0:i==0?1.0:2.0;rows.append(record);
         }
     }
     for(int i=3;i<20;++i){auto next=ConcentrationStage::create(100*(i+1));next.note=QStringLiteral("中文长备注：软件模拟阶段，用于滚动和窄窗口验证");project.stages.append(next);}
@@ -142,6 +142,22 @@ void largeReview()
     gesture(at,at);check(plot.selection()==QSet<QString>{stage.samples[816][10001].feature.id},"click selects raw point omitted by display thinning");
     QElapsedTimer timer;timer.start();gesture(QPoint(1,1),QPoint(plot.width()-1,plot.height()-1));const auto selectMs=timer.elapsed();
     check(plot.selection().size()==24000,"rectangle selects all raw records, including points omitted by display thinning");
+    ConcentrationStage unordered;
+    unordered.samples[816]=stage.samples[816].mid(0,3);
+    auto& unorderedRows=unordered.samples[816];
+    for (int i=0;i<3;++i) unorderedRows[i].feature.peak=2;
+    unorderedRows[0].feature.hostTimeUs=100;
+    unorderedRows[1].feature.hostTimeUs=99;
+    unorderedRows[2].feature.hostTimeUs=110;
+    plot.setStage(unordered,816);
+    const QPoint earliest(qRound(area.left()),qRound(area.center().y()));
+    const auto pixels=plot.grab();
+    check(pixels.toImage().pixelColor(earliest*pixels.devicePixelRatio())==QColor("#267fb4"),
+          "the interior record with the earliest timestamp is drawn at the left axis");
+    gesture(earliest,earliest);
+    check(plot.selection()==QSet<QString>{unorderedRows[1].feature.id},"clock rollback record can be clicked");
+    gesture(earliest-QPoint(4,4),earliest+QPoint(4,4));
+    check(plot.selection()==QSet<QString>{unorderedRows[1].feature.id},"clock rollback record can be box-selected");
     const auto id=stage.samples[816][10001].feature.id;QString error;
     check(project.exclude(stage.id,816,{id},true,QStringLiteral("测试剔除抽稀未绘点"),&error),qPrintable(error));
     check(stage.statistics(816).raw==24000&&stage.statistics(816).used==23999&&stage.statistics(1368).used==0,"exclusion changes only selected wavelength statistics, never raw count");
@@ -167,6 +183,17 @@ void largeReview()
     check(pageMs<5000,"one eight-row page does not block the GUI for seconds");
     auto *reviewPlot = static_cast<CalibrationReviewPlot *>(control<QWidget>(page,"calibrationReviewPlot"));
     auto *count = control<QLabel>(page,"calibrationSelectedCount");
+    pager->setValue(1);
+    const auto labelHeight=reviewPlot->fontMetrics().height();
+    const auto plotArea=QRectF(reviewPlot->rect()).adjusted(8,2*labelHeight+8,-8,-2*labelHeight-8);
+    const QPointF ninth(plotArea.left()+8.0/23999*plotArea.width(),plotArea.bottom()-(7.0-0.36)/9.28*plotArea.height());
+    for (auto type : {QEvent::MouseButtonPress,QEvent::MouseButtonRelease}) {
+        QMouseEvent event(type,ninth,reviewPlot->mapToGlobal(ninth),Qt::LeftButton,
+                          type==QEvent::MouseButtonPress ? Qt::LeftButton : Qt::NoButton,Qt::NoModifier);
+        QApplication::sendEvent(reviewPlot,&event);
+    }
+    check(pager->value()==2 && table->selectionModel()->isRowSelected(0) &&
+          table->item(0,4)->text()==stage.samples[816][8].feature.id,"plot click locates the ninth sample on page two");
     const QPoint dragStart(1,1), dragEnd(reviewPlot->width()-1,reviewPlot->height()-1);
     QMouseEvent dragPress(QEvent::MouseButtonPress,QPointF(dragStart),reviewPlot->mapToGlobal(dragStart),
                           Qt::LeftButton,Qt::LeftButton,Qt::NoModifier);
@@ -180,20 +207,20 @@ void largeReview()
     // Narrow the selection to three pages to verify exact Ctrl and audit changes.
     const QSet<QString> acrossPages{stage.samples[816][0].feature.id, id, stage.samples[816][23999].feature.id};
     reviewPlot->setSelection(acrossPages);
-    reviewPlot->selectionChanged();
+    reviewPlot->selectionChanged(-1);
     pager->setValue(1);
     check(table->selectionModel()->isRowSelected(0) && reviewPlot->selection()==acrossPages &&
           count->text()==QStringLiteral("已选 3 条"), "paging restores the intersection and keeps the full plot selection");
-    const auto toggleRow = [&](int row) {
+    const auto clickRow = [&](int row, Qt::KeyboardModifiers modifiers) {
         const auto at = table->visualItemRect(table->item(row,0)).center();
         for (auto type : {QEvent::MouseButtonPress,QEvent::MouseButtonRelease}) {
             QMouseEvent event(type,QPointF(at),table->viewport()->mapToGlobal(at),Qt::LeftButton,
-                              type==QEvent::MouseButtonPress ? Qt::LeftButton : Qt::NoButton,Qt::ControlModifier);
+                              type==QEvent::MouseButtonPress ? Qt::LeftButton : Qt::NoButton,modifiers);
             QApplication::sendEvent(table->viewport(),&event);
         }
     };
-    toggleRow(0);
-    toggleRow(1);
+    clickRow(0,Qt::ControlModifier);
+    clickRow(1,Qt::ControlModifier);
     auto expectedIds = acrossPages;
     expectedIds.remove(stage.samples[816][0].feature.id);
     expectedIds.insert(stage.samples[816][1].feature.id);
@@ -212,6 +239,19 @@ void largeReview()
         for (const auto& selected : expectedIds) check(checked.isExcluded(selected)==excluded,"all selected IDs reach the audit log");
         check(checked.statistics(816).excluded==(excluded ? 3 : 0),"cross-page review affects precisely the selected records");
     }
+    pager->setValue(1);
+    clickRow(0,Qt::NoModifier);
+    pager->setValue(2);
+    clickRow(0,Qt::ControlModifier);
+    clickRow(0,Qt::NoModifier);
+    const auto only=stage.samples[816][8].feature.id;
+    check(reviewPlot->selection()==QSet<QString>{only} && count->text()==QStringLiteral("已选 1 条"),
+          "plain click on an already highlighted row replaces the cross-page selection");
+    control<QPushButton>(page,"calibrationExclude")->click();
+    r.service->synchronize(); QApplication::processEvents();
+    const auto afterClick=r.service->view().project.stages.first();
+    check(afterClick.statistics(816).excluded==1 && afterClick.isExcluded(only) &&
+          !afterClick.isExcluded(stage.samples[816][0].feature.id),"ordinary page-two exclusion leaves page one untouched");
     for(int scale:{100,130})for(bool dark:{false,true})for(int width:{900,1280}) {
         page.setTheme(dark,scale);page.resize(width,1000);QApplication::processEvents();
         check(page.grab().width()>0,"large-record narrow and normal UI renders in both themes and scales");
@@ -250,8 +290,45 @@ void largeReview()
     check(!r.service->view().acquiring&&r.service->view().project.stages[3].status=="paused","disconnect visibly pauses a running stage without false completion");
     check(control<QLabel>(page,"calibrationLiveConcentration")->text().contains(QStringLiteral("设备未连接")),"offline state is explicit");
     tabs->setCurrentIndex(0);QApplication::processEvents();check(control<QTableWidget>(page,"calibrationStages")->rowCount()==20,"all concentration stages remain accessible");
+    r.task(); QApplication::processEvents();
+    check(table->rowCount()==0 && pager->value()==1 && pager->maximum()==1 && !pager->isEnabled(),
+          "opening a task without stages clears and disables the sample pager");
     page.setTheme(false,100);page.close();plot.close();
     std::cout<<"SOFTWARE_SIMULATION_ONLY: review_raw_per_lane=24000 rectangle_select_ms="<<selectMs<<" initial_refresh_ms="<<initialMs<<" page_switch_ms="<<pageMs<<'\n';
+}
+static void restoredStageEditors()
+{
+    Rig rig;
+    rig.task(816,QStringLiteral("ppmv·m"),37.5);
+    rig.service->addStage(100,2500,"original");
+    rig.service->synchronize();
+    const auto draft=CalibrationFileStore(rig.root.path()).drafts().first();
+    WaterCalibrationPage page(nullptr,rig.root.path(),rig.service);
+    page.show();
+    auto *path=control<QDoubleSpinBox>(page,"calibrationCellPathM");
+    auto *wave=control<QComboBox>(page,"calibrationTaskWave");
+    path->setValue(12);
+    wave->setCurrentIndex(wave->findData(1368));
+    control<QPushButton>(page,"calibrationCreateTask")->click();
+    rig.service->synchronize(); QApplication::processEvents();
+    check(path->isReadOnly() && path->value()==0.10,"in-situ task uses the fixed optical path");
+    rig.service->openProject(draft,true);
+    rig.service->synchronize(); QApplication::processEvents();
+    check(wave->currentData().toInt()==816 && !path->isReadOnly() && path->value()==37.5,
+          "restoring a remote-sensing draft overrides the cached path");
+    auto *seconds=control<QDoubleSpinBox>(page,"calibrationStageSeconds");
+    check(seconds->value()==2.5 && seconds->cleanText()==seconds->locale().toString(2.5,'f',1),
+          "restored millisecond duration displays compact fractional seconds");
+    control<QLineEdit>(page,"calibrationStageNote")->setText("revised note");
+    control<QPushButton>(page,"calibrationEditStage")->click();
+    rig.service->synchronize(); QApplication::processEvents();
+    const auto edited=rig.service->view().project.stages.first();
+    check(edited.configuredMs==2500 && edited.note=="revised note","editing only a note retains the original milliseconds");
+    wave->setCurrentIndex(wave->findData(1368));
+    wave->setCurrentIndex(wave->findData(816));
+    control<QPushButton>(page,"calibrationCreateTask")->click();
+    rig.service->synchronize();
+    check(rig.service->view().project.cellPathM==37.5,"subsequent task creation uses the restored optical path");
 }
 static void fitGridGeometry()
 {
@@ -865,7 +942,7 @@ static void pendingFitWorkspace()
                 auto *stages = control<QTableWidget>(page,"calibrationStages");
                 check(control<QDoubleSpinBox>(page,"calibrationCellPathM")->suffix().isEmpty() &&
                       control<QDoubleSpinBox>(page,"calibrationStageConcentration")->suffix().isEmpty() &&
-                      control<QSpinBox>(page,"calibrationStageSeconds")->suffix().isEmpty(),"units are outside the numeric fields");
+                      control<QDoubleSpinBox>(page,"calibrationStageSeconds")->suffix().isEmpty(),"units are outside the numeric fields");
                 check(stages->item(2,3)->text()=="2" && stages->item(2,4)->text()=="2" &&
                       control<QLabel>(page,"calibrationProgressText")->text().contains(QStringLiteral("有效 2 / 2 秒")),
                       "configured and effective stage durations and progress display seconds");
@@ -978,6 +1055,7 @@ int main(int argc,char **argv)
         std::cout<<"Qt primary screen DPI scale="<<app.primaryScreen()->devicePixelRatio()<<std::endl;
         check(std::abs(app.primaryScreen()->devicePixelRatio()-app.arguments().value(2).toDouble())<0.01,"Qt renders at the requested process DPI scale");
     }
+    restoredStageEditors();
     pendingFitWorkspace();
     fitGridGeometry();
     fileWorkspace();
@@ -1430,7 +1508,7 @@ int main(int argc,char **argv)
     check(completeButton.pixelColor(completeButton.width() / 2, completeButton.height() / 5) ==
               VaporView::appThemeColor(VaporView::AppThemeColor::HomeDeviceSuccessBackground, false),
           "completed button repaints its green background");
-    check(control<QSpinBox>(page,"calibrationStageSeconds")->value()==600,"UI ten-minute default");
+    check(control<QDoubleSpinBox>(page,"calibrationStageSeconds")->value()==600,"UI ten-minute default");
     auto *concentration = control<QDoubleSpinBox>(page, "calibrationStageConcentration");
     auto *addStage = control<QPushButton>(page, "calibrationAddStage");
     for (int i = 0; i < 4; ++i) addStage->click();
@@ -1446,7 +1524,7 @@ int main(int argc,char **argv)
     confirmed->setChecked(true);
     control<QPushButton>(page,"calibrationStageUp")->click();
     auto *note = control<QLineEdit>(page,"calibrationStageNote");
-    auto *seconds = control<QSpinBox>(page,"calibrationStageSeconds");
+    auto *seconds = control<QDoubleSpinBox>(page,"calibrationStageSeconds");
     concentration->setValue(432);
     seconds->setValue(17);
     note->setText("same-stage");
@@ -1475,7 +1553,7 @@ int main(int argc,char **argv)
     r.service->synchronize();
     checkSteps({true, false, false, false, false, false});
     concentration->setValue(100);
-    control<QSpinBox>(page,"calibrationStageSeconds")->setValue(2);
+    control<QDoubleSpinBox>(page,"calibrationStageSeconds")->setValue(2);
     addStage->click();
     r.service->synchronize();
     checkSteps({true, true, false, false, false, false});

@@ -13,7 +13,8 @@ public:
     void setStage(const ConcentrationStage&, int wavelength);
     void setSelection(const QSet<QString>&);
     QSet<QString> selection() const { return selected_; }
-    std::function<void()> selectionChanged;
+    // A point click supplies its raw row. A box selection keeps the current page.
+    std::function<void(int)> selectionChanged;
 protected:
     void paintEvent(QPaintEvent *) override;
     void mousePressEvent(QMouseEvent *) override;
@@ -27,6 +28,7 @@ private:
     QPoint start_, end_;
     bool dragging_ = false;
     QPair<double,double> bounds_{0,1};
+    qint64 firstTimeUs_ = 0, lastTimeUs_ = 0;
     QSet<QString> excluded_;
     QRectF plotRect() const;
     QPointF position(int index, const QRectF& box) const;

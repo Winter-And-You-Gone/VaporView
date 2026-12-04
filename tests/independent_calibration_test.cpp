@@ -208,6 +208,23 @@ int main(int argc,char **argv)
         check(restored.revision==audited.revision,"file round-trip preserves the reviewed project revision");
         for(const auto& operation : restored.stages[0].operations)
             check(operation.excluded && operation.reason.isEmpty(),"file round-trip preserves empty exclusion reasons");
+        for (const auto& reason : QList<QJsonValue>{QJsonValue::Undefined, "", "operator note", QJsonValue::Null,
+                                                    3, true, QJsonObject{}, QJsonArray{}}) {
+            auto document=audited.toJson();
+            auto stages=document["stages"].toArray();
+            auto first=stages[0].toObject();
+            auto operations=first["exclusions"].toArray();
+            auto operation=operations[0].toObject();
+            operation.insert("reason",reason); // Undefined removes the optional field.
+            operations[0]=operation;
+            first["exclusions"]=operations;
+            stages[0]=first;
+            document["stages"]=stages;
+            QString reasonError;
+            CalibrationProject::fromJson(document,&reasonError);
+            check(reasonError.isEmpty()==(reason.isUndefined() || reason.isString()),
+                  "audit reason must be absent or a JSON string");
+        }
         check(restored.exclude(stage.id,816,batch,false,QStringLiteral("软件测试批量恢复"),&error) && restored.fits.isEmpty(),"batch restoration invalidates saved fit revision");
         check(restored.stages[0].statistics(816).used==4 && restored.stages[0].operations.size()==4 && restored.stages[0].toJson()["channels"]==rawBefore,"batch restoration retains complete raw and audit history");
     }
