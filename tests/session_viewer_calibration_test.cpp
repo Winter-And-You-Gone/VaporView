@@ -1,5 +1,6 @@
 #include "IndependentCalibrationFixture.h"
 #include "RemoteWaveTestPeer.h"
+#include "ground/session/RemoteCalibrationWaveform.h"
 #include "test_settings_sandbox.h"
 #include "test_ui_helpers.h"
 #include "ground/session/CalibrationViewerControls.h"
@@ -122,6 +123,16 @@ int main(int argc, char **argv)
     check(adcPlot->isVisible() && slider->value()==2 && cycles->model()->columnCount()==7 &&
           cycles->model()->index(1,4).data().toString()=="19.5" && cycles->model()->index(1,5).data().toString()=="64.5" &&
           cycles->model()->index(1,6).data().toString()=="1003.2","cycle table aligns ADC, slider and three environment values");
+    auto* primaryStride = viewer.findChild<QComboBox*>("calibrationPrimaryDownsample");
+    primaryStride->setCurrentIndex(primaryStride->findData(2));
+    bool fullAdc = false, reducedPrimary = false, fullSecondary = false;
+    for (auto* label : viewer.findChildren<QLabel*>()) {
+        fullAdc |= label->text().contains("ADC Waveform · 3/3");
+        reducedPrimary |= label->text().contains("DLIA · H1 · 2/3");
+        fullSecondary |= label->text().contains("DLIA · H2 · 3/3");
+    }
+    check(fullAdc && reducedPrimary && fullSecondary, "local precision changes only the selected full-cycle trace");
+    primaryStride->setCurrentIndex(0);
     slider->setValue(3);
     check(cycles->currentIndex().row()==2,"slider selects matching table row");
     slider->setValue(2);
@@ -194,7 +205,9 @@ int main(int argc, char **argv)
     cycles = viewer.findChild<QTableView*>("sessionViewerCsvTable");
     cycles->selectRow(3);
     expectTrend(rows,3);
-    check(!viewer.findChild<QWidget*>("sessionViewerSecondaryWavePlot")->isVisible(), "peak-only draft row hides empty waveform");
+    check(VaporViewTest::processEventsUntil(3000,[&] {
+        return viewer.findChild<QLabel*>("calibrationViewerCycleStatus")->text().contains("Only the peak");
+    }), "peak-only draft row confirms missing waveform after reading");
     const auto journal = QDir(moved).filePath(run + ".jsonl");
     auto jsonLine = [](QJsonObject object){return QJsonDocument(object).toJson(QJsonDocument::Compact) + '\n';};
     write(journal,jsonLine({{"event","begin"},{"run",run},{"task",project.id},{"wavelength_nm",816},{"concentration",5}}) +
@@ -244,13 +257,15 @@ int main(int argc, char **argv)
         Ground::Devices::RemoteSkyController remote;
         check(remote.openTcp("127.0.0.1", peer.serverPort()), "connect to telemetry peer");
         check(QFile::rename(journal+".held",journal),"restore journal for linked remote viewing");
+        write(journal, read(journal) + jsonLine({{"event","cycle"},{"feature",rows[2].feature.toJson()}}));
         check(viewer.openRemoteCalibrationWaveform(&remote,run+".waves",{{"local_evidence_path",journal}}),
               "open remote evidence with matching local journal");
-        const auto target = qint64(rows[1].feature.cycleId);
+        auto target = qint64(rows[1].feature.cycleId);
         auto replyComponent = [&](int expectedRequests,const QString& name,QJsonArray samples,QStringList channels) {
             check(VaporViewTest::processEventsUntil(3000,[&]{return peer.requests==expectedRequests;}),"receive linked page request");
             check(peer.args["wave_cycle"]==target && peer.args["component"]==name,"linked request uses exact local cycle");
             peer.reply(samples,samples.size(),{{"has_adc",true},{"has_dlia",true},{"cycle",target},
+                       {"stride",peer.args["stride"]},{"original_points",samples.size()*peer.args["stride"].toInt(1)},
                        {"channels",QJsonArray::fromStringList(channels)},{"component",name}});
         };
         replyComponent(1,"ADC",{37,92,12},{"ADC"});
@@ -261,7 +276,45 @@ int main(int argc, char **argv)
         }) && viewer.findChild<QTableView*>("sessionViewerCsvTable")->isVisible() &&
               viewer.findChild<QWidget*>("sessionViewerPeakPlot")->isVisible() &&
               viewer.findChild<QWidget*>("sessionViewerHumidityPlot")->isVisible(),"linked evidence combines telemetry with local trends and table");
+        QApplication::processEvents();
+        auto* primaryPlot = viewer.findChild<QWidget*>("sessionViewerWaveformPlot");
+        const QList<QWidget*> traces{adcPlot, primaryPlot, plot};
+        auto images = [&] {
+            QList<QImage> result;
+            for (auto* trace : traces) result.append(trace->grab().toImage());
+            return result;
+        };
+        auto* peak = viewer.findChild<QWidget*>("sessionViewerPeakPlot");
+        auto* segments = viewer.findChild<QPushButton*>("remoteNextSegment")->parentWidget();
+        const int peakY = peak->y();
+        const auto previous = images();
+        auto checkStable = [&] {
+            for (auto* trace : traces) check(trace->isVisible(), "all three plots remain visible during cycle change");
+            check(!segments->isVisible() && peak->y() == peakY && images() == previous,
+                  "segment navigation, peak position and previous curves stay stable until all components arrive");
+        };
+        slider->setSliderDown(true);
+        slider->setSliderPosition(2);
+        check(cycles->currentIndex().row()==1 && slider->value()==2 && peer.requests<=4, "drag previews row immediately");
+        checkStable();
+        slider->setSliderDown(false);
+        target = rows[2].feature.cycleId;
+        for (int i=0; i<3; ++i) {
+            check(VaporViewTest::processEventsUntil(3000,[&]{return peer.requests==4+i;}),"wait for staged waveform request");
+            checkStable();
+            const QString name = QStringList{"ADC","H1","H2"}.at(i);
+            replyComponent(4+i,name,{10,2,1},i==0 ? QStringList{"ADC"} : QStringList{"H1","H2"});
+        }
+        check(VaporViewTest::processEventsUntil(3000,[&]{return viewer.findChild<QPushButton*>("sessionViewerReloadButton")->isEnabled();}),
+              "complete staged cycle");
+        const auto updated = images();
+        for (int i=0; i<traces.size(); ++i) check(updated[i]!=previous[i], "each trace shows the new cycle");
+        check(peak->y()==peakY && !segments->isVisible(), "committed cycle preserves geometry");
+        bool combinedType = false;
+        for (auto* label : viewer.findChildren<QLabel*>()) combinedType |= label->isVisible() && label->text()=="ADC + DLIA";
+        check(combinedType, "overview identifies combined waveform");
         check(viewer.openSessionPath(rig.root.path()),"return to normal Session after linked remote viewing");
+        QApplication::processEvents();
         const int beforeLegacy = peer.requests;
         check(viewer.openRemoteCalibrationWaveform(&remote, "test.waves"), "replace local Session with a remote waveform");
         auto *remoteStatus = viewer.findChild<QLabel*>("sessionViewerStatusLabel");
@@ -309,5 +362,45 @@ int main(int argc, char **argv)
     for (int i = 0; i < localSections.size(); ++i)
         check(viewer.findChild<QWidget*>(localSections[i])->isVisible() == visibility[i], qPrintable(localSections[i]));
     check(!viewer.findChild<QWidget *>("sessionViewerSecondaryWavePlot")->isVisible(), "calibration is cleared when opening a Session");
+    {
+        VaporViewTest::RemoteWaveTestPeer windowPeer;
+        check(windowPeer.listen(QHostAddress::LocalHost),"listen for prefetch");
+        Ground::Devices::RemoteSkyController remote;
+        check(remote.openTcp("127.0.0.1",windowPeer.serverPort()),"connect for prefetch");
+        RemoteCalibrationWaveform wave(&remote,"window.waves");
+        QVector<qint64> ids;
+        for (int i=0; i<70; ++i) ids << 100+i;
+        wave.setCycleList(ids);
+        wave.selectCycle(135,35);
+        int requests = 0;
+        auto awaitRequest = [&] {
+            ++requests;
+            check(VaporViewTest::processEventsUntil(3000,[&]{return windowPeer.requests==requests;}),"receive window request");
+            return windowPeer.args["wave_cycle"].toInteger();
+        };
+        auto reply = [&](qint64 cycle) {
+            windowPeer.reply({cycle},1,{{"has_adc",true},{"has_dlia",false},{"cycle",cycle},
+                {"stride",10},{"original_points",10},{"channels",QJsonArray{"ADC"}}});
+        };
+        QSet<qint64> fetched;
+        for (int i=0; i<50; ++i) {
+            const auto cycle = awaitRequest();
+            check(cycle>=111 && cycle<=160 && !fetched.contains(cycle),"50-cycle prefetch bounds");
+            if (i) check(wave.state()==RemoteCalibrationWaveform::State::Connected,"silent prefetch keeps foreground available");
+            fetched.insert(cycle);
+            reply(cycle);
+        }
+        check(VaporViewTest::processEventsUntil(3000,[&]{return wave.cachedFrames()==50;}),"complete window");
+        wave.selectCycle(136,36);
+        check(windowPeer.requests==50 && wave.page().cycle==136 && wave.state()==RemoteCalibrationWaveform::State::Connected,
+              "cached frame commits synchronously");
+        const auto inFlight = awaitRequest();
+        check(inFlight==161,"window advances one frame");
+        wave.selectCycle(102,2);
+        reply(inFlight);
+        check(awaitRequest()==102,"new foreground preempts after one packet");
+        reply(102);
+        check(awaitRequest()==103 && wave.page().cycle==102,"resume prefetch around new position");
+    }
     return 0;
 }

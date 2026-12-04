@@ -113,8 +113,9 @@ bool CalibrationWaves::readAdc(const Frame& frame, QVector<double>& values)
         layout.cycle == frame.cycle && layout.channel == frame.source && decodeAdc(bytes, values);
 }
 
-QJsonObject CalibrationWaves::samplePage(const QString& filename, int frame, int first, QString component, qint64 targetCycle)
+QJsonObject CalibrationWaves::samplePage(const QString& filename, int frame, int first, QString component, qint64 targetCycle, int stride)
 {
+    stride = std::clamp(stride, 1, 1000);
     const QJsonObject invalid{{"ok",false},{"error",QStringLiteral("波形记录不完整、损坏或超出范围")}};
     const auto index = scan(filename);
     if (!index.valid || first < 0 || frame < 0) return invalid;
@@ -148,23 +149,26 @@ QJsonObject CalibrationWaves::samplePage(const QString& filename, int frame, int
     const auto cycle = record.cycle;
     const bool moreFrames = frame + 1 < records.size();
     constexpr int pageSize = 512;
-    int points;
+    int points, originalPoints;
     QStringList channels;
     QJsonArray samples;
     if (adc) {
         QVector<double> values;
-        if (!readAdc(record, values) || first >= values.size()) return invalid;
-        points = values.size();
+        if (!readAdc(record, values)) return invalid;
+        originalPoints = values.size();
+        points = (originalPoints + stride - 1) / stride;
+        if (first >= points) return invalid;
         channels << "ADC";
         component = "ADC";
         for (int i = first; i < std::min(points, first + pageSize); ++i)
-            samples.append(std::isfinite(values[i]) ? QJsonValue(values[i]) : QJsonValue(QJsonValue::Null));
+            samples.append(std::isfinite(values[i * stride]) ? QJsonValue(values[i * stride]) : QJsonValue(QJsonValue::Null));
     } else {
         QFile file(record.filename);
         if (!file.open(QIODevice::ReadOnly) || !file.seek(record.offset + 4)) return invalid;
         const auto meta = QJsonDocument::fromJson(file.read(record.payload-record.offset-4)).object();
-        const auto format = record.format, stride = (format + 1) * 8;
-        points = meta["points"].toInt();
+        const auto format = record.format, recordSize = (format + 1) * 8;
+        originalPoints = meta["points"].toInt();
+        points = (originalPoints + stride - 1) / stride;
         const int stored = meta["stored_points"].toInt();
         const auto start = record.payload;
         if (first >= points) return invalid;
@@ -176,21 +180,22 @@ QJsonObject CalibrationWaves::samplePage(const QString& filename, int frame, int
         if (format != 1) words << "H1" << "H2";
         const int wordOffset = words.indexOf(component) * 4;
         auto starts = meta["fragment_first"].toArray(), counts = meta["fragment_count"].toArray();
-        if (starts.isEmpty() && counts.isEmpty() && stored == points) { starts.append(0); counts.append(points); }
+        if (starts.isEmpty() && counts.isEmpty() && stored == originalPoints) { starts.append(0); counts.append(originalPoints); }
         if (starts.size() != counts.size()) return invalid;
         const int stop = std::min(points, first + pageSize);
         for (int pos = first; pos < stop; ++pos) samples.append(QJsonValue::Null);
         int used = 0, previousEnd = 0;
         for (qsizetype s = 0; s < starts.size(); ++s) {
             const int pos = starts[s].toInt(-1), count = counts[s].toInt(-1);
-            if (pos < previousEnd || pos > points || count <= 0 || count > points-pos || count > stored-used) return invalid;
-            const int a = std::max(pos,first), b = std::min(pos+count,stop);
+            if (pos < previousEnd || pos > originalPoints || count <= 0 || count > originalPoints-pos || count > stored-used) return invalid;
+            const int a = std::max((pos + stride - 1) / stride,first), b = std::min((pos+count + stride - 1) / stride,stop);
             if (a < b) {
-                if (!file.seek(start + qint64(used+a-pos)*stride)) return invalid;
-                const auto bytes = file.read((b-a)*stride);
-                if (bytes.size() != (b-a)*stride) return invalid;
+                if (!file.seek(start + qint64(used+a*stride-pos)*recordSize)) return invalid;
+                const auto size = ((b-a-1)*stride + 1)*recordSize;
+                const auto bytes = file.read(size);
+                if (bytes.size() != size) return invalid;
                 for (int p = a; p < b; ++p)
-                    samples[p-first] = qFromLittleEndian<qint32>(bytes.constData()+(p-a)*stride+wordOffset);
+                    samples[p-first] = qFromLittleEndian<qint32>(bytes.constData()+(p-a)*stride*recordSize+wordOffset);
             }
             used += count;
             previousEnd = pos+count;
@@ -198,7 +203,7 @@ QJsonObject CalibrationWaves::samplePage(const QString& filename, int frame, int
         if (used != stored) return invalid;
     }
     QJsonObject page{{"ok",true},{"frame",frame},{"cycle",qint64(cycle)},{"more_frames",moreFrames},
-            {"first",first},{"points",points},{"component",component},{"channels",QJsonArray::fromStringList(channels)},
+            {"first",first},{"points",points},{"stride",stride},{"original_points",originalPoints},{"component",component},{"channels",QJsonArray::fromStringList(channels)},
             {"samples",samples}};
     const auto nav = navigation(cycle);
     for (auto it = nav.begin(); it != nav.end(); ++it) page[it.key()] = it.value();

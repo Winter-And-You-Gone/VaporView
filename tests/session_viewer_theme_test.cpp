@@ -1769,9 +1769,17 @@ void testWaveformSignalColors(bool dark)
             adc->x()==wave->x() && wave->x()==secondary->x() && secondary->x()==peak->x(),"calibration axes share enough space for signed ADC ticks");
         require(adc->geometry().bottom()<wave->y() && wave->geometry().bottom()<secondary->y() &&
                 secondary->geometry().bottom()<peak->y(),"ordered ADC and independent harmonic panels");
+        for (const auto name : {"calibrationAdcDownsample","calibrationPrimaryDownsample","calibrationSecondaryDownsample"}) {
+            auto* precision = page.findChild<QComboBox*>(name);
+            require(precision && precision->isVisible() && precision->currentData()==1 && precision->count()==5,
+                    "each calibration trace has independent local precision");
+        }
         checkColor(adc,AppThemeColor::PlotSeriesWaveBlue);
         checkColor(wave,AppThemeColor::PlotSeriesWaveBlue);
         checkColor(secondary,AppThemeColor::PlotSeriesWaveOrange);
+        page.endCalibration(english);
+        for (const auto name : {"calibrationAdcDownsample","calibrationPrimaryDownsample","calibrationSecondaryDownsample"})
+            require(!page.findChild<QComboBox*>(name)->isVisible(),"normal Session hides calibration precision controls");
     }
 
 }
