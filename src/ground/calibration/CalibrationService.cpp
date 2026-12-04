@@ -315,7 +315,7 @@ void CalibrationService::run()
         if(stopping_) {if(evidenceStage_>=0 || state_.acquiring)pause(QStringLiteral("应用退出，阶段已暂停"));if(dirty_)persist();break;}
     }
 }
-void CalibrationService::message(const QString& s,bool error) {state_.message=s;state_.error=error;emit changed();}
+void CalibrationService::message(const QString& s,bool error) {++state_.messageRevision;state_.message=s;state_.error=error;emit changed();}
 void CalibrationService::offer(const PeakRecord& r)
 {
     const auto offeredNs = monotonicNs();
@@ -422,22 +422,28 @@ void CalibrationService::addStage(double c,quint64 ms,const QString& note)
         if(state_.project.id.isEmpty() || !std::isfinite(c) || c<0 || !ms){message(QStringLiteral("请先创建任务并填写非负浓度及采集时长"),true);return;}
         auto s=ConcentrationStage::create(c,ms);s.note=note;state_.project.stages.append(s);state_.project.invalidateFits();dirty_=true;persist();});
 }
-void CalibrationService::editStage(int i,double c,quint64 ms,const QString& note)
+void CalibrationService::editStage(const QString& stageId,double c,quint64 ms,const QString& note)
 {
-    submit([this,i,c,ms,note]{if(!editable() || i<0 || i>=state_.project.stages.size())return;
+    submit([this,stageId,c,ms,note]{
+        const int i = state_.project.stageIndex(stageId);
+        if (!editable() || i < 0) return;
         auto& s=state_.project.stages[i];if(s.status!="pending"){message(QStringLiteral("已开始的阶段不能修改浓度/时长，请新建阶段或废弃后重采"),true);return;}
         if(!std::isfinite(c) || c<0 || !ms){message(QStringLiteral("浓度或时长无效"),true);return;}
         s.concentration=c;s.configuredMs=ms;s.note=note;state_.project.invalidateFits();dirty_=true;persist();});
 }
-void CalibrationService::moveStage(int i,int delta)
+void CalibrationService::moveStage(const QString& stageId,int delta)
 {
-    submit([this,i,delta]{if(!editable())return;int j=i+delta;
+    submit([this,stageId,delta]{if(!editable())return;
+        const int i = state_.project.stageIndex(stageId);
+        const int j = i + delta;
         if(i<0 || j<0 || i>=state_.project.stages.size() || j>=state_.project.stages.size())return;
         state_.project.stages.swapItemsAt(i,j);state_.activeStage=-1;state_.project.invalidateFits();dirty_=true;persist();});
 }
-void CalibrationService::removeStage(int i)
+void CalibrationService::removeStage(const QString& stageId)
 {
-    submit([this,i]{if(!editable() || i<0 || i>=state_.project.stages.size())return;
+    submit([this,stageId]{
+        const int i = state_.project.stageIndex(stageId);
+        if (!editable() || i < 0) return;
         if(state_.project.stages[i].status=="pending")state_.project.stages.removeAt(i);
         else {state_.project.stages[i].status="abandoned";message(QStringLiteral("阶段已废弃，原始记录保留；请添加新阶段重采"));}
         state_.activeStage=-1;state_.project.invalidateFits();dirty_=true;persist();});
@@ -454,9 +460,10 @@ QString CalibrationService::preflight() const
         return QStringLiteral("%1 nm 未产生近期完整有效周期，请启动对应的 DLIA 通道并检查 FPGA 数据链路").arg(w);
     return state_.project.validate();
 }
-void CalibrationService::startStage(int i)
+void CalibrationService::startStage(int index, const QString& confirmedStageId)
 {
-    submit([this,i]{
+    submit([this,index,confirmedStageId]{
+        const int i = confirmedStageId.isEmpty() ? index : state_.project.stageIndex(confirmedStageId);
         auto error=preflight();if(!error.isEmpty()){message(error,true);return;}
         if(i<0 || i>=state_.project.stages.size())return;
         auto& s=state_.project.stages[i];if(s.status=="complete" || s.status=="abandoned"){message(QStringLiteral("阶段已完成/废弃；如需重采请新建阶段"),true);return;}
@@ -785,12 +792,27 @@ QString CalibrationService::storageLockReason(const QString& category, const QSt
         return QStringLiteral("当前定标任务正在使用此草稿，禁止删除");
     return {};
 }
+QString CalibrationService::checkSelectedFile(const QString& path, const CalibrationFile& actual, QString error)
+{
+    for (const auto *active : {&state_.selected, &state_.companion}) {
+        if (!active->valid || QFileInfo(active->filename) != QFileInfo(path)) continue;
+        if (!actual.valid && error.isEmpty()) error = QStringLiteral("无法验证定标文件");
+        if (actual.valid && actual.sha256 != active->sha256)
+            error = QStringLiteral("所选定标文件已变化，请重新选择并核对");
+        const auto key = qMakePair(active->filename, active->sha256);
+        if (error.isEmpty()) state_.selectionFileErrors.remove(key);
+        else state_.selectionFileErrors.insert(key, error);
+        break;
+    }
+    return error;
+}
 bool CalibrationService::inspectFile(const QString& filename, const QString& request, bool announce)
 {
     return submit([this, filename, request, announce] {
         QString error;
         const auto file = outsideStateLock([&] { return store_.read(filename, false, &error); });
         if (!file.valid && error.isEmpty()) error = QStringLiteral("无法验证定标文件");
+        checkSelectedFile(filename, file, error);
         emit inspectionFinished(request, file.summary, file.valid ? file.sha256 : QString{}, error);
         if (announce)
             message(file.valid ? QStringLiteral("文件完整性及波长参数已校验：%1").arg(filename) : error, !file.valid);
@@ -812,20 +834,36 @@ bool CalibrationService::generateManualFile(const QString& name, int wavelength,
         message(QStringLiteral("手动定标文件已生成：%1").arg(file.filename));
     });
 }
-void CalibrationService::generateFile(const QString& name)
+bool CalibrationService::generateFile(const QString& name, std::optional<FitSelection> selection, const QString& request)
 {
-    submit([this, name] {
+    return submit([this, name, selection = std::move(selection), request] {
+        QString writtenPath;
+        const auto notify = qScopeGuard([&] {
+            if (!request.isEmpty()) emit fittedFileFinished(request, writtenPath);
+        });
         if (!editable() || (dirty_ && !persist())) return;
+        auto project = state_.project;
+        if (selection && (selection->taskId != project.id || selection->revision != project.revision)) {
+            message(QStringLiteral("拟合任务或修订已变化，请重新预览"), true);
+            return;
+        }
+        const auto& chosen = selection ? selection->fits : project.fits;
+        if (!project.hasCurrentFitGroup(chosen)) {
+            message(QStringLiteral("所选浓度阶段的拟合已失效或两路组合不一致，请重新拟合"), true);
+            return;
+        }
+        if (selection) project.fits = chosen;
         QString error;
         CalibrationFile file;
-        const auto project = state_.project;
         if (!outsideStateLock([&] { return store_.generate(project, name, file, &error); })) {
             message(error, true);
             return;
         }
+        writtenPath = file.filename;
         listFiles();
         const auto generated = QStringLiteral("定标文件已生成：%1").arg(file.filename);
-        if (!state_.project.fileGenerated) {
+        if (selection || !state_.project.fileGenerated) {
+            state_.project.fits = project.fits;
             state_.project.fileGenerated = true;
             dirty_ = true;
             if (!persist()) {
@@ -847,6 +885,7 @@ void CalibrationService::openProject(const QString& filename, bool draft, const 
             if (qstrcmp(step, "validated") == 0) emit draftProgress(request, QStringLiteral("正在恢复已保存的采集进度"));
         };
         auto f = outsideStateLock([&]{ return store_.read(filename, draft, &e, phase); });
+        if (!draft) checkSelectedFile(filename, f, e);
         if(!f.valid){message(e,true);return;}auto p=f.project;
         if (p.origin == "manual_formula") { message(QStringLiteral("请使用“导入手动公式”创建新的手动定标文件"), true); return; }
         if(!draft){p.parentFileId=f.id;p.id=calibrationUuid();p.createdUtc=calibrationUtcNow();
@@ -974,6 +1013,7 @@ QString CalibrationService::selectFileImpl(const QString& filename, const QStrin
 
     QString error;
     const auto file = outsideStateLock([&] { return store_.read(filename, false, &error); });
+    checkSelectedFile(filename, file, error);
     if (!file.valid) return error.isEmpty() ? QStringLiteral("无法验证定标文件") : error;
     if (!expectedSha256.isEmpty() && file.sha256 != expectedSha256)
         return QStringLiteral("当前定标文件已变化，请刷新并核对文件后重新选用");
@@ -1003,6 +1043,7 @@ QString CalibrationService::saveSelection(const CalibrationFile& file, const Cal
         selection["companion_sha256"] = other.sha256;
     }
     if (!atomicJson(QDir(store_.directory()).filePath("selection.json"), selection, &error)) return error;
+    state_.selectionFileErrors.remove({file.filename, file.sha256});
     if (state_.locked || externalSessionOpen_) {
         nextPrimary_ = file;
         nextCompanion_ = other;
@@ -1105,15 +1146,16 @@ bool CalibrationService::prepareImpl(QJsonObject& snapshot,QString *error)
         *error = QStringLiteral("尚未选择有效的 .vcal 定标文件。请在水汽定标页的“定标文件管理”中选择文件后再开始录制。");
         return false;
     }
-    const auto selectedFilename=state_.selected.filename;auto f=outsideStateLock([&]{return store_.read(selectedFilename,false,error);});if(!f.valid)return false;
-    if(f.sha256!=state_.selected.sha256){*error=QStringLiteral("所选定标文件已变化，请重新选择并核对");return false;}
+    const auto selectedFilename = state_.selected.filename;
+    const auto f = outsideStateLock([&] { return store_.read(selectedFilename, false, error); });
+    *error = checkSelectedFile(selectedFilename, f, f.valid ? QString{} : *error);
+    if (!error->isEmpty()) return false;
     sessionSnapshot_={{"kind","vaporview_session_calibration"},{"schema_version",1},{"file_id",f.id},{"file_sha256",f.sha256},
         {"filename",QFileInfo(f.filename).fileName()},{"task_name",f.project.name},{"vcal_document",f.document()}};
     if (state_.companion.valid) {
         const auto other = store_.read(state_.companion.filename, false, error);
-        if (!other.valid || other.sha256 != state_.companion.sha256) {
-            *error=QStringLiteral("另一光路定标文件已变化，请重新选用");return false;
-        }
+        *error = checkSelectedFile(state_.companion.filename, other, other.valid ? QString{} : *error);
+        if (!error->isEmpty()) return false;
         sessionSnapshot_["companion_document"] = other.document();
         sessionSnapshot_["companion_filename"] = other.filename;
     }

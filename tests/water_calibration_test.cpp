@@ -174,6 +174,32 @@ int main(int argc,char **argv)
     check(store.save(library,&error)&&store.load(reopened,&error),"persist independent active versions for both wavelengths");
     check(calculate(dataset.samples.first(),816,reopened.activeFit(816)).value==5&&
         calculate(infrared.samples.first(),1368,reopened.activeFit(1368)).value==10,"both wavelengths use their own coefficients and data");
+    {
+        IndependentCalibrationTest::Rig rig;
+        auto& service = *rig.service;
+        CalibrationFileStore files(rig.root.path());
+        service.importLegacy(store.filename(), oldId, irFit.fit.id);
+        service.synchronize();
+        auto project = service.view().project;
+        check(project.origin=="legacy_import" && project.stages.isEmpty() && !project.fileGenerated &&
+              project.hasCurrentFitGroup(project.fits), "both original fits are eligible for a stage-free pending preview");
+        service.generateFile("legacy", CalibrationService::FitSelection{project.id,project.revision,project.fits});
+        service.synchronize();
+        const auto original = files.read(QDir(files.directory()).filePath("legacy.vcal"),false,&error);
+        check(original.valid && original.project.fits[816].stageIds.isEmpty() && original.project.fits[1368].stageIds.isEmpty(),
+              "legacy preview writes both models without fabricated stage IDs");
+        service.openProject(original.filename,false);
+        service.synchronize();
+        project = service.view().project;
+        check(project.id!=original.project.id && project.parentFileId==original.id && !project.fileGenerated &&
+              project.hasCurrentFitGroup(project.fits), "a revision of the saved legacy file keeps the original fit group eligible");
+        service.generateFile("legacy revision");
+        service.synchronize();
+        const auto revised = files.read(QDir(files.directory()).filePath("legacy revision.vcal"),false,&error);
+        check(revised.valid && revised.project.parentFileId==original.id && revised.project.legacyFits.size()==2 &&
+              revised.project.legacyFits[0].toJson()==fitted.fit.toJson() && revised.project.legacyFits[1].toJson()==irFit.fit.toJson(),
+              "legacy revision retains both original immutable fits and parent linkage on disk");
+    }
     auto json=v2.fit.toJson();json["model_version"]=99;Fit::fromJson(json,&error);check(!error.isEmpty(),"reject unsupported model version");
     error.clear();json=v2.fit.toJson();json["a"]=123;Fit::fromJson(json,&error);check(!error.isEmpty(),"validate saved coefficients against dataset snapshot");
     check(!importSession(temp.filePath("gone"),dataset,1,true).success,"missing source Session is explicit");

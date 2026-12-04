@@ -9,6 +9,7 @@
 #include <functional>
 #include <limits>
 #include <mutex>
+#include <optional>
 #include <thread>
 #include <QScopeGuard>
 
@@ -50,6 +51,8 @@ struct CalibrationView
     QMap<int, qint64> liveAgeMs;
     Environment compensationEnvironment;
     QMap<int, double> recentPeaks;
+    QMap<QPair<QString, QString>, QString> selectionFileErrors;
+    quint64 messageRevision = 0;
     QString message, nextSelectionName;
     bool connected = false, acquiring = false, locked = false, error = false;
     int activeStage = -1;
@@ -77,20 +80,25 @@ public:
     void noteSensor(const QString& source, const QJsonObject& reading);
     void createProject(const QString& name, const QString& unit, int wavelengthNm, double cellPathM);
     void addStage(double concentration, quint64 durationMs = 600000, const QString& note = {});
-    void editStage(int index, double concentration, quint64 durationMs, const QString& note);
-    void moveStage(int index, int delta);
-    void removeStage(int index);
+    void editStage(const QString& stageId, double concentration, quint64 durationMs, const QString& note);
+    void moveStage(const QString& stageId, int delta);
+    void removeStage(const QString& stageId);
     void recordAdc(quint64 host, const FpgaWave::CompletedStream& stream);
     void noteConfiguration(bool remote, const QJsonObject& configuration);
     void replayWaves(const QString& directory, int first, int end);
-    void startStage(int index);
+    void startStage(int index, const QString& confirmedStageId = {});
     void pauseStage(bool stopped = false);
     void exclude(const QString& stage, int wavelength, const QSet<QString>& ids, bool excluded, const QString& reason);
     void confirmReview();
     void fitProject(const QSet<QString>& stages = {});
     void combineDrafts(const QStringList& filenames, const QString& request = {});
     bool generateManualFile(const QString& name, int wavelength, const QString& formula, const QString& request = {});
-    void generateFile(const QString& name);
+    struct FitSelection {
+        QString taskId;
+        int revision = 0;
+        QMap<int, StageFit> fits;
+    };
+    bool generateFile(const QString& name, std::optional<FitSelection> selection = {}, const QString& request = {});
     void openProject(const QString& filename, bool draft, const QString& request = {});
     // If supplied, completion receives the error (or an empty string) and may run on the worker.
     void selectFile(const QString& filename,
@@ -116,6 +124,7 @@ public:
         const VaporView::Session::HarmonicLayout&, const FpgaWave::NormalizedFeature&) override;
 signals:
     void changed();
+    void fittedFileFinished(QString request, QString filename);
     void manualFileFinished(QString request, QString filename);
     void inspectionFinished(QString request, QJsonObject summary, QString sourceSha256, QString error);
     void localRecordingRaw(bool required);
@@ -157,6 +166,7 @@ private:
     QMap<int, quint64> latestValid_; // Peak freshness for stage acquisition, including its start baseline.
     QMap<int, quint64> liveReceivedMs_; // Actual monotonic receipt of each selected file's latest result.
     qint64 liveAgeMs(int wavelength, quint64 now) const;
+    QString checkSelectedFile(const QString& path, const CalibrationFile& actual, QString error);
     void setSelectedFile(const CalibrationFile& file);
     bool waitingForValidCycle_ = false;
     quint64 cursor_ = 0, wallCursor_ = 0, lastSave_ = 0, lastNotify_ = 0;

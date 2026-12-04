@@ -22,7 +22,7 @@ protected:
 private:
     struct State;
     std::unique_ptr<State> state_;
-    void refresh();
+    void refresh(bool reloadTaskInputs = false);
     void refreshSteps(bool force = false);
     void refreshReview();
     void refreshFitPreview();

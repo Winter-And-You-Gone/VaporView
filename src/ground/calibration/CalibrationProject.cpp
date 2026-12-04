@@ -196,6 +196,32 @@ CalibrationProject CalibrationProject::fromManualFormula(const QString& name, in
         *coefficients = {match.captured(2), match.hasCaptured(4) ? match.captured(3) + match.captured(4) : QStringLiteral("0")};
     return project;
 }
+int CalibrationProject::stageIndex(const QString& stageId) const
+{
+    for (int i = 0; i < stages.size(); ++i)
+        if (stages[i].id == stageId) return i;
+    return -1;
+}
+
+bool CalibrationProject::hasCurrentFitGroup(const QMap<int, StageFit>& group) const
+{
+    const auto waves = wavelengths();
+    if (id.isEmpty() || group.isEmpty() || group.size() != waves.size()) return false;
+    const auto& ids = group.first().stageIds;
+    const bool imported = origin == "legacy_import";
+    if (imported) {
+        if (wavelengthNm || !stages.isEmpty() || legacyFits.size() != 2 || !ids.isEmpty()) return false;
+    } else if (ids.isEmpty()) return false;
+    for (const int wave : waves) {
+        const auto active = fits.constFind(wave);
+        const auto chosen = group.constFind(wave);
+        if (active == fits.cend() || active->revision != revision || chosen == group.cend() ||
+            chosen->revision != revision || chosen->stageIds != ids) return false;
+        if (imported && chosen->parameters.id != active->parameters.id) return false;
+    }
+    return true;
+}
+
 QList<int> CalibrationProject::wavelengths() const
 {
     return wavelengthNm ? QList<int>{wavelengthNm} : QList<int>{816, 1368};
@@ -219,7 +245,6 @@ void CalibrationProject::invalidateFits()
 }
 bool CalibrationProject::exclude(const QString& sid,int w,const QSet<QString>& ids,bool excluded,const QString& reason,QString *error)
 {
-    if (excluded && reason.trimmed().isEmpty()) { *error=QStringLiteral("请填写排除原因"); return false; }
     for (auto& stage:stages) if(stage.id==sid) {
         QSet<QString> available; for(const auto& r:stage.samples.value(w)) available.insert(r.feature.id);
         if(ids.isEmpty() || !available.contains(ids)) { *error=QStringLiteral("请选择当前波长的有效记录标识"); return false; }
@@ -313,8 +338,7 @@ QString CalibrationProject::validate(bool requireFits) const
         }
         int previous=0;
         for(const auto& op:s.operations) {
-            if(!local.contains(op.recordId) || op.revision<previous || op.revision>revision || op.revision<1 || !date(op.utc) ||
-               (op.excluded && op.reason.trimmed().isEmpty())) return QStringLiteral("人工审核日志无效");
+            if(!local.contains(op.recordId) || op.revision<previous || op.revision>revision || op.revision<1 || !date(op.utc)) return QStringLiteral("人工审核日志无效");
             previous=op.revision;
         }
     }
@@ -408,6 +432,7 @@ CalibrationProject CalibrationProject::fromJson(QJsonObject j,QString *error,con
         }
         for(const auto& op:o["exclusions"].toArray()) {
             const auto x=op.toObject();if(!x["excluded"].isBool()) { *error=QStringLiteral("排除状态类型错误");return p; }
+            if (x.contains("reason") && !x["reason"].isString()) { *error=QStringLiteral("排除原因必须为字符串");return p; }
             s.operations.append({x["record_id"].toString(),x["reason"].toString(),x["utc"].toString(),x["excluded"].toBool(),x["revision"].toInt()});
         }
         if(observer)observer("stage_records");

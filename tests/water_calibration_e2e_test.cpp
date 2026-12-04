@@ -44,6 +44,48 @@ int main(int argc,char **argv)
     }
     Rig r;auto f=r.complete(WaterCalibrationUnits::integratedColumn,37.5);
     {
+        auto dual = f.project;
+        const QSet<QString> subset{dual.stages[0].id, dual.stages[1].id};
+        check(dual.fit(subset).isEmpty(), "historical dual-channel subset fits both wavelengths");
+        CalibrationFileStore store(r.root.path());
+        QString error;
+        check(store.saveDraft(f.project,&error), qPrintable(error));
+        QString draft;
+        for (const auto& candidate : store.drafts())
+            if (store.read(candidate,true,&error).project.id == dual.id) { draft = candidate; break; }
+        r.service->openProject(draft,true);
+        r.service->synchronize();
+        const CalibrationService::FitSelection selected{dual.id,dual.revision,dual.fits};
+        auto mismatched = selected;
+        mismatched.fits[1368] = f.project.fits[1368];
+        const auto before = r.service->view().files;
+        r.service->generateFile("mixed subsets",mismatched);
+        r.service->synchronize();
+        check(r.service->view().error && r.service->view().files==before,"mixed historical subsets cannot generate a file");
+        auto historical = f.project;
+        historical.fits = mismatched.fits;
+        check(store.saveDraft(historical,&error),qPrintable(error));
+        r.service->openProject(draft,true);
+        r.service->synchronize();
+        check(r.service->view().project.fits[816].stageIds != r.service->view().project.fits[1368].stageIds,
+              "a historical draft with different per-channel stage sets still opens");
+        r.service->generateFile("implicit mixed subsets");
+        r.service->synchronize();
+        check(r.service->view().error && store.files()==before,
+              "implicit generation also refuses mixed historical subsets without writing");
+        r.service->generateFile("paired subset",selected);
+        r.service->synchronize();
+        const auto saved = store.read(QDir(store.directory()).filePath("paired subset.vcal"),false,&error);
+        check(saved.valid && saved.project.fits[816].stageIds==dual.fits[816].stageIds &&
+              saved.project.fits[1368].stageIds==dual.fits[816].stageIds,
+              "both saved wavelengths use exactly the preview's stages");
+        r.service->addStage(500);
+        r.service->generateFile("stale preview",selected);
+        r.service->synchronize();
+        check(r.service->view().error && !QFileInfo::exists(QDir(store.directory()).filePath("stale preview.vcal")),
+              "a queued generation rechecks the revision after earlier edits");
+    }
+    {
         auto doc = f.document();
         check(!QJsonDocument(doc).toJson().contains("device_identity"), "new calibration omits device identity throughout");
         auto project = doc["project"].toObject();
