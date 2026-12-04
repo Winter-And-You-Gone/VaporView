@@ -52,7 +52,7 @@ endif()
 
 if(NOT TARGET vaporview_ground_session_ui)
 add_library(vaporview_ground_session_ui STATIC
-    ${CMAKE_CURRENT_SOURCE_DIR}/CalibrationViewerPage.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/CalibrationViewerControls.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/SessionPpkWidget.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/SessionPpkWidget.h
     ${CMAKE_CURRENT_SOURCE_DIR}/SessionPpkWindow.cpp

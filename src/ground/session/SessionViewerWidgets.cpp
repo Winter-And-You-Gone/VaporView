@@ -288,6 +288,7 @@ public:
         return parent.isValid() ? 0 : rows_.size();
     }
 
+    bool csv_ = true;
     int columnCount(const QModelIndex& parent = QModelIndex()) const override
     {
         return parent.isValid() ? 0 : headers_.size();
@@ -304,6 +305,7 @@ public:
         switch (role)
         {
         case Qt::DisplayRole:
+            if (!csv_) return csvValueAt(rows_.at(index.row()), index.column());
             if (index.column() == 0)
             {
                 return QString::number(index.row() + 1);
@@ -332,9 +334,10 @@ public:
         return headers_.at(section);
     }
 
-    void setRows(const QStringList& headers, QVector<QStringList>&& rows)
+    void setRows(const QStringList& headers, QVector<QStringList>&& rows, bool csv) override
     {
         beginResetModel();
+        csv_ = csv;
         headers_ = headers;
         rows_ = std::move(rows);
         highlighted_rows_.clear();
@@ -667,6 +670,15 @@ public:
     }
 
 protected:
+    void mousePressEvent(QMouseEvent* event) override
+    {
+        if (event->button() == Qt::LeftButton && ensurePlotCache() && cached_plot_.count > 0 &&
+            cached_plot_.plot_rect.contains(event->position())) {
+            const double fraction = (event->position().x()-cached_plot_.plot_rect.left()) / cached_plot_.plot_rect.width();
+            emit frameClicked(cached_plot_.start_index + qRound(fraction * (cached_plot_.count - 1)));
+        }
+        SessionPeakPlotWidget::mousePressEvent(event);
+    }
     bool event(QEvent *event) override
     {
         if (event->type() == QEvent::FontChange)

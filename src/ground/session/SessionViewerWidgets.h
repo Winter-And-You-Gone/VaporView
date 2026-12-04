@@ -39,7 +39,7 @@ SessionTableTheme sessionTableThemeFor(const QWidget *widget);
 class SessionCsvTableModel : public QAbstractTableModel
 {
 public:
-    virtual void setRows(const QStringList& headers, QVector<QStringList>&& rows) = 0;
+    virtual void setRows(const QStringList& headers, QVector<QStringList>&& rows, bool csv = true) = 0;
     virtual void setHeaders(const QStringList& headers) = 0;
     virtual void clear() = 0;
     virtual void setTheme(const SessionTableTheme& theme) = 0;
@@ -56,6 +56,7 @@ class SessionWavePlotWidget : public QWidget
     Q_OBJECT
 public:
     virtual void setEnglish(bool english) = 0;
+    virtual int axisMargin() const = 0;
     virtual void setSeriesColor(AppThemeColor color) = 0;
     virtual void setDoubleSamples(const QVector<double>& samples, int firstSampleIndex = 0) = 0;
     void setSamples(const QVector<float>& samples, int firstSampleIndex = 0)
@@ -72,6 +73,7 @@ protected:
 
 class SessionPeakPlotWidget : public QWidget
 {
+    Q_OBJECT
 public:
     enum class PlotMode
     {
@@ -85,6 +87,8 @@ public:
     virtual void setPlotMode(PlotMode mode) = 0;
     virtual void setViewRange(int startIndex, int count) = 0;
     virtual void setViewChangedCallback(std::function<void(int, int, int)> callback) = 0;
+signals:
+    void frameClicked(int index);
 
 protected:
     using QWidget::QWidget;

@@ -36,95 +36,173 @@ QJsonArray spans(const QVector<quint32>& values)
     return a;
 }
 } // namespace
-QJsonObject CalibrationWaves::samplePage(const QString& filename, int frame, int first, QString component)
+CalibrationWaves::Index CalibrationWaves::scan(const QString& filename)
 {
-    auto failure = [](QString message) { return QJsonObject{{"ok",false},{"error",message}}; };
-    const QFileInfo info(filename);
+    Index index;
     QFile file(filename);
-    if (frame < 0 || first < 0 || !info.isFile() || info.isSymLink() || info.isJunction() ||
-        !file.open(QIODevice::ReadOnly)) return failure(QStringLiteral("无法读取指定波形"));
-    const auto invalid = failure(QStringLiteral("波形记录不完整、损坏或超出范围"));
-    constexpr int pageSize = 512;
-    quint32 cycle = 0;
-    int points = 0;
-    bool moreFrames = false;
-    QStringList channels;
-    QJsonArray samples;
+    const QFileInfo info(file);
+    if (!info.isFile() || info.isSymLink() || info.isJunction() || !file.open(QIODevice::ReadOnly)) return {};
     if (filename.endsWith(".adc.dat")) {
         SessionRawDat::RawScanOptions options;
         options.expectedSourceId = SessionRawDat::kSourceWaveform;
-        const auto index = SessionRawDat::scan(file, options);
-        if (!index.success() || frame >= index.records.size()) return invalid;
-        const auto& r = index.records.at(frame);
-        if (r.header.recordType != SessionRawDat::kRecordTypeAdc || !file.seek(r.payloadOffset)) return invalid;
-        const auto bytes = file.read(r.header.payloadSize);
-        AdcLayout layout;
+        const auto legacy = SessionRawDat::scan(file, options);
+        if (!legacy.success()) return {};
+        for (const auto& record : legacy.records) {
+            AdcLayout layout;
+            const qint64 pos = record.payloadOffset;
+            if (record.header.recordType != SessionRawDat::kRecordTypeAdc || !file.seek(pos) ||
+                !parseAdcHeader(file.read(kAdcHeaderSize), record.header.payloadSize, layout)) return {};
+            index.adc.append({filename, pos, pos, pos + record.header.payloadSize, record.header.hostTimestampUs,
+                              layout.cycle, layout.channel, -1});
+        }
+    } else if (filename.endsWith(".waves")) {
+        while (!file.atEnd()) {
+            const auto offset = file.pos();
+            const auto prefix = file.read(4);
+            if (prefix.size() != 4) return {};
+            const auto length = qFromLittleEndian<quint32>(prefix.constData());
+            if (!length || length > 1024 * 1024) return {};
+            const auto meta = QJsonDocument::fromJson(file.read(length)).object();
+            const auto cycle = meta["cycle"].toInteger(-1);
+            if (meta["version"] != 1 || cycle < 0 || cycle > UINT32_MAX) return {};
+            const auto points = meta["points"].toInteger();
+            const bool adc = meta["kind"] == "adc";
+            const int format = meta["format"].toInt(-1);
+            const auto stored = meta["stored_points"].toInteger();
+            if (points <= 0 || points > (1 << 20) ||
+                (!adc && (format < 0 || format > 2 || stored <= 0 || stored > points))) return {};
+            const auto size = adc ? meta["payload_bytes"].toInteger() : stored * (format + 1) * 8;
+            const int source = meta["source"].toInt();
+            if (adc ? source != 0x20 && source != 0x21 : source != 0x30 && source != 0x31) return {};
+            const auto start = file.pos();
+            if (size <= 0 || size > maxFrame || size > file.size() - start || !file.seek(start + size)) return {};
+            (adc ? index.adc : index.dlia).append({filename, offset, start, start + size,
+                meta["host_us"].toString().toULongLong(), quint32(cycle), meta["source"].toInt(), format});
+        }
+        const auto legacy = filename.chopped(6) + ".adc.dat";
+        if (index.adc.isEmpty() && QFileInfo(legacy).isFile()) index.adc = scan(legacy).adc;
+    } else return {};
+    for (const auto* records : {&index.adc,&index.dlia}) {
+        for (int i = 0; i < records->size(); ++i) {
+            const auto& r = records->at(i);
+            const auto key = (quint64(r.source) << 32) | r.cycle;
+            if (!index.byChannelCycle.contains(key)) index.byChannelCycle.insert(key,i);
+        }
+    }
+    index.valid = true;
+    return index;
+}
+
+const CalibrationWaves::Frame* CalibrationWaves::Index::lookup(int source, quint32 cycle) const
+{
+    const auto found = byChannelCycle.constFind((quint64(source) << 32) | cycle);
+    if (found == byChannelCycle.cend()) return nullptr;
+    const auto& records = source < 0x30 ? adc : dlia;
+    return &records.at(found.value());
+}
+
+bool CalibrationWaves::readAdc(const Frame& frame, QVector<double>& values)
+{
+    QFile file(frame.filename);
+    const QFileInfo info(file);
+    if (!info.isFile() || info.isSymLink() || info.isJunction()) return false;
+    if (!file.open(QIODevice::ReadOnly) || !file.seek(frame.payload)) return false;
+    const auto bytes = file.read(frame.end - frame.payload);
+    AdcLayout layout;
+    return bytes.size() == frame.end - frame.payload && parseAdcHeader(bytes, bytes.size(), layout) &&
+        layout.cycle == frame.cycle && layout.channel == frame.source && decodeAdc(bytes, values);
+}
+
+QJsonObject CalibrationWaves::samplePage(const QString& filename, int frame, int first, QString component, qint64 targetCycle)
+{
+    const QJsonObject invalid{{"ok",false},{"error",QStringLiteral("波形记录不完整、损坏或超出范围")}};
+    const auto index = scan(filename);
+    if (!index.valid || first < 0 || frame < 0) return invalid;
+    if (component == "AUTO" && !index.adc.isEmpty() &&
+        (index.dlia.isEmpty() || index.adc.first().cycle <= index.dlia.first().cycle)) component = "ADC";
+    const bool adc = filename.endsWith(".adc.dat") || component == "ADC";
+    auto navigation = [&](qint64 cycle) {
+        qint64 previous = -1, next = -1;
+        for (const auto *frames : {&index.adc, &index.dlia}) for (const auto& rec : *frames) {
+            if (rec.cycle < cycle) previous = std::max(previous,qint64(rec.cycle));
+            if (rec.cycle > cycle && (next < 0 || rec.cycle < next)) next = rec.cycle;
+        }
+        return QJsonObject{{"has_adc",!index.adc.isEmpty()},{"has_dlia",!index.dlia.isEmpty()},
+                           {"previous_cycle",previous},{"next_cycle",next}};
+    };
+    const auto& records = adc ? index.adc : index.dlia;
+    if (targetCycle >= 0) {
+        auto match = std::find_if(records.begin(), records.end(), [&](const Frame& r){ return r.cycle == targetCycle; });
+        if (match == records.end()) {
+            auto missing = navigation(targetCycle);
+            missing["ok"] = false;
+            missing["not_found"] = true;
+            missing["cycle"] = targetCycle;
+            missing["error"] = QStringLiteral("该周期无对应波形记录");
+            return missing;
+        }
+        frame = int(match - records.begin());
+    }
+    if (frame >= records.size()) return invalid;
+    const auto& record = records[frame];
+    const auto cycle = record.cycle;
+    const bool moreFrames = frame + 1 < records.size();
+    constexpr int pageSize = 512;
+    int points;
+    QStringList channels;
+    QJsonArray samples;
+    if (adc) {
         QVector<double> values;
-        if (!parseAdcHeader(bytes, r.header.payloadSize, layout) || !decodeAdc(bytes, values) ||
-            first >= values.size()) return invalid;
-        cycle = layout.cycle;
+        if (!readAdc(record, values) || first >= values.size()) return invalid;
         points = values.size();
         channels << "ADC";
         component = "ADC";
-        moreFrames = frame + 1 < index.records.size();
         for (int i = first; i < std::min(points, first + pageSize); ++i)
             samples.append(std::isfinite(values[i]) ? QJsonValue(values[i]) : QJsonValue(QJsonValue::Null));
-    } else if (filename.endsWith(".waves")) {
-        for (int i = 0; ; ++i) {
-            const auto prefix = file.read(4);
-            if (prefix.size() != 4) return invalid;
-            const auto length = qFromLittleEndian<quint32>(prefix.constData());
-            if (!length || length > 1024 * 1024) return invalid;
-            const auto meta = QJsonDocument::fromJson(file.read(length)).object();
-            const int format = meta["format"].toInt(-1);
-            points = meta["points"].toInt();
-            const int stored = meta["stored_points"].toInt();
-            if (meta["version"] != 1 || format < 0 || format > 2 || stored <= 0 ||
-                stored > points || points > (1 << 20)) return invalid;
-            const int stride = (format + 1) * 8;
-            const auto start = file.pos(), end = start + qint64(stored) * stride;
-            if (end > file.size()) return invalid;
-            if (i != frame) {
-                if (!file.seek(end)) return invalid;
-                continue;
+    } else {
+        QFile file(record.filename);
+        if (!file.open(QIODevice::ReadOnly) || !file.seek(record.offset + 4)) return invalid;
+        const auto meta = QJsonDocument::fromJson(file.read(record.payload-record.offset-4)).object();
+        const auto format = record.format, stride = (format + 1) * 8;
+        points = meta["points"].toInt();
+        const int stored = meta["stored_points"].toInt();
+        const auto start = record.payload;
+        if (first >= points) return invalid;
+        if (format != 1) channels << "H2" << "H1";
+        if (format != 0) channels << "I1" << "Q1" << "I2" << "Q2";
+        if (!channels.contains(component)) component = channels.first();
+        QStringList words;
+        if (format != 0) words << "I1" << "Q1" << "I2" << "Q2";
+        if (format != 1) words << "H1" << "H2";
+        const int wordOffset = words.indexOf(component) * 4;
+        auto starts = meta["fragment_first"].toArray(), counts = meta["fragment_count"].toArray();
+        if (starts.isEmpty() && counts.isEmpty() && stored == points) { starts.append(0); counts.append(points); }
+        if (starts.size() != counts.size()) return invalid;
+        const int stop = std::min(points, first + pageSize);
+        for (int pos = first; pos < stop; ++pos) samples.append(QJsonValue::Null);
+        int used = 0, previousEnd = 0;
+        for (qsizetype s = 0; s < starts.size(); ++s) {
+            const int pos = starts[s].toInt(-1), count = counts[s].toInt(-1);
+            if (pos < previousEnd || pos > points || count <= 0 || count > points-pos || count > stored-used) return invalid;
+            const int a = std::max(pos,first), b = std::min(pos+count,stop);
+            if (a < b) {
+                if (!file.seek(start + qint64(used+a-pos)*stride)) return invalid;
+                const auto bytes = file.read((b-a)*stride);
+                if (bytes.size() != (b-a)*stride) return invalid;
+                for (int p = a; p < b; ++p)
+                    samples[p-first] = qFromLittleEndian<qint32>(bytes.constData()+(p-a)*stride+wordOffset);
             }
-            if (first >= points) return invalid;
-            if (format != 1) channels << "H2" << "H1";
-            if (format != 0) channels << "I1" << "Q1" << "I2" << "Q2";
-            if (!channels.contains(component)) component = channels.first();
-            QStringList words;
-            if (format != 0) words << "I1" << "Q1" << "I2" << "Q2";
-            if (format != 1) words << "H1" << "H2";
-            const int wordOffset = words.indexOf(component) * 4;
-            cycle = meta["cycle"].toInteger();
-            moreFrames = end < file.size();
-            auto starts = meta["fragment_first"].toArray(), counts = meta["fragment_count"].toArray();
-            if (starts.isEmpty() && counts.isEmpty() && stored == points) { starts.append(0); counts.append(points); }
-            if (starts.size() != counts.size()) return invalid;
-            const int stop = std::min(points, first + pageSize);
-            for (int pos = first; pos < stop; ++pos) samples.append(QJsonValue::Null);
-            int used = 0, previousEnd = 0;
-            for (qsizetype s = 0; s < starts.size(); ++s) {
-                const int pos = starts[s].toInt(-1), count = counts[s].toInt(-1);
-                if (pos < previousEnd || pos > points || count <= 0 || count > points-pos || count > stored-used) return invalid;
-                const int a = std::max(pos,first), b = std::min(pos+count,stop);
-                if (a < b) {
-                    if (!file.seek(start + qint64(used+a-pos)*stride)) return invalid;
-                    const auto bytes = file.read((b-a)*stride);
-                    if (bytes.size() != (b-a)*stride) return invalid;
-                    for (int p = a; p < b; ++p)
-                        samples[p-first] = qFromLittleEndian<qint32>(bytes.constData()+(p-a)*stride+wordOffset);
-                }
-                used += count;
-                previousEnd = pos+count;
-            }
-            if (used != stored) return invalid;
-            break;
+            used += count;
+            previousEnd = pos+count;
         }
-    } else return invalid;
-    return {{"ok",true},{"frame",frame},{"cycle",qint64(cycle)},{"more_frames",moreFrames},
+        if (used != stored) return invalid;
+    }
+    QJsonObject page{{"ok",true},{"frame",frame},{"cycle",qint64(cycle)},{"more_frames",moreFrames},
             {"first",first},{"points",points},{"component",component},{"channels",QJsonArray::fromStringList(channels)},
             {"samples",samples}};
+    const auto nav = navigation(cycle);
+    for (auto it = nav.begin(); it != nav.end(); ++it) page[it.key()] = it.value();
+    return page;
 }
 bool CalibrationWaves::open(const QString& directory, const QString& run, QString& error)
 {
@@ -135,34 +213,32 @@ bool CalibrationWaves::open(const QString& directory, const QString& run, QStrin
         error = QStringLiteral("无法创建定标原始波形目录");
         return false;
     }
-    adc_.setFileName(QDir(directory).filePath(run + ".adc.dat"));
-    adcSequence_ = 0;
     file_.setFileName(QDir(directory).filePath(run + ".waves"));
     if (!file_.open(QIODevice::WriteOnly | QIODevice::NewOnly)) {
         error = file_.errorString();
         return false;
     }
-    if (!adc_.open(QIODevice::WriteOnly | QIODevice::NewOnly) ||
-        !SessionRawDat::writeFileHeader(adc_, SessionRawDat::kSourceWaveform, &error)) {
-        if (error.isEmpty()) error = adc_.errorString();
-        close(); return false;
-    }
     return true;
 }
 bool CalibrationWaves::appendAdc(quint64 host, const FpgaWave::CompletedStream& stream, QString& error)
 {
-    if (!file_.isOpen()) return false;
-    SessionRawDat::RawRecordHeader header;
-    header.sourceId = SessionRawDat::kSourceWaveform;
-    header.recordType = SessionRawDat::kRecordTypeAdc;
-    header.hostTimestampUs = host;
-    header.sequence = adcSequence_;
+    error.clear();
     const auto bytes = encodeAdc(stream, 1);
-    if (!SessionRawDat::writeRecord(adc_, header, bytes, &error) || !adc_.flush()) {
-        if (error.isEmpty()) error = adc_.errorString();
+    if (!file_.isOpen() || bytes.isEmpty()) {
+        error = QStringLiteral("缺少有效 ADC 周期数据");
         return false;
     }
-    ++adcSequence_;
+    const QJsonObject meta{{"version",1},{"kind","adc"},{"host_us",QString::number(host)},
+        {"source",stream.source},{"cycle",qint64(stream.cycleId)},{"tick",QString::number(stream.timestamp)},
+        {"points",qint64(stream.totalPoints)},{"adc_bits",stream.adcBits},{"payload_bytes",bytes.size()}};
+    const auto header = QJsonDocument(meta).toJson(QJsonDocument::Compact);
+    QByteArray frame;
+    appendWord(frame, header.size());
+    frame.append(header).append(bytes);
+    if (file_.write(frame) != frame.size() || !file_.flush()) {
+        error = file_.errorString();
+        return false;
+    }
     return true;
 }
 QJsonObject CalibrationWaves::append(quint64 host, const FpgaWave::CompletedStream& s, QString& error)
@@ -224,6 +300,19 @@ QJsonObject CalibrationWaves::append(quint64 host, const FpgaWave::CompletedStre
             {"size", frame.size()},
             {"sha256", QString::fromLatin1(digest(frame))}};
 }
+static bool decodeDliaFrame(const QByteArray& frame, quint64 host, FpgaWave::CompletedStream& s, QString& error);
+
+bool CalibrationWaves::readDlia(const Frame& record, FpgaWave::CompletedStream& s)
+{
+    QFile file(record.filename);
+    const QFileInfo info(file);
+    if (!info.isFile() || info.isSymLink() || info.isJunction()) return false;
+    if (!file.open(QIODevice::ReadOnly) || !file.seek(record.offset)) return false;
+    const auto frame = file.read(record.end - record.offset);
+    QString error;
+    return frame.size() == record.end - record.offset && decodeDliaFrame(frame, record.host, s, error);
+}
+
 bool CalibrationWaves::read(const QString& directory, const QJsonObject& ref, quint64 host,
                             FpgaWave::CompletedStream& s, QString& error)
 {
@@ -242,6 +331,12 @@ bool CalibrationWaves::read(const QString& directory, const QJsonObject& ref, qu
     const auto frame = file.read(size);
     if (frame.size() != size || digest(frame) != ref["sha256"].toString().toLatin1())
         return false;
+    return decodeDliaFrame(frame, host, s, error);
+}
+static bool decodeDliaFrame(const QByteArray& frame, quint64 host, FpgaWave::CompletedStream& s, QString& error)
+{
+    const auto size = frame.size();
+    if (size < 5 || size > maxFrame) return false;
     const auto n = qFromLittleEndian<quint32>(frame.constData());
     if (n > size - 4)
         return false;

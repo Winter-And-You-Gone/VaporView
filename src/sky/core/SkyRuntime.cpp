@@ -1582,9 +1582,10 @@ void SkyRuntime::submitCommand(const CommandMessage& command,
                 const auto name = result["name"].toString();
                 if (name.endsWith(".adc.dat") || name.endsWith(".waves")) {
                     result["waveform_available"] = true;
-                    if (items.contains("wave_frame"))
+                    if (items.contains("wave_frame") || items.contains("wave_cycle"))
                         result = Session::CalibrationWaves::samplePage(result["path"].toString(),
-                            items["wave_frame"].toInt(-1), items["first"].toInt(-1), items["component"].toString());
+                            items["wave_frame"].toInt(0), items["first"].toInt(0), items["component"].toString(),
+                            items["wave_cycle"].toInteger(-1));
                 }
             }
             auto bytes = QJsonDocument(result).toJson(QJsonDocument::Compact);

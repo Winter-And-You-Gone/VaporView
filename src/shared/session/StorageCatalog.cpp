@@ -1,11 +1,14 @@
 #include "shared/StorageCatalog.h"
 #include <QDateTime>
 #include <QDir>
+#include <QUuid>
 #include <QJsonArray>
 #include <QStorageInfo>
+#include <QTemporaryDir>
 #include <QJsonDocument>
 #include <QtEndian>
 #include <algorithm>
+#include <filesystem>
 
 namespace VaporView::StorageCatalog {
 namespace {
@@ -28,6 +31,31 @@ bool ordinary(const QFileInfo& f)
         QDir::cleanPath(f.absoluteFilePath()).compare(f.canonicalFilePath(), pathCase) == 0;
 }
 
+QList<QFileInfo> evidenceFiles(const QFileInfo& f)
+{
+    const auto run = f.fileName().section('.', 0, 0);
+    const QUuid id(run);
+    if (id.isNull() || id.toString(QUuid::WithoutBraces) != run || !f.isFile()) return {};
+    const QStringList names{run + ".jsonl", run + ".waves", run + ".adc.dat"};
+    if (!names.contains(f.fileName())) return {};
+    QList<QFileInfo> files;
+    for (const auto& name : names) {
+        const QFileInfo sibling(f.dir().filePath(name));
+        if (sibling.isFile() && ordinary(sibling)) files.append(sibling);
+    }
+    return files;
+}
+
+QString groupLock(const Catalog& catalog, const QString& category, const QList<QFileInfo>& targets)
+{
+    if (catalog.lockReason)
+        for (const auto& f : targets) {
+            const auto reason = catalog.lockReason(category, f.fileName());
+            if (!reason.isEmpty()) return reason;
+        }
+    return {};
+}
+
 bool managed(const QString& category, const QFileInfo& f)
 {
     if (!validName(f.fileName()) || !ordinary(f)) return false;
@@ -45,6 +73,32 @@ bool managed(const QString& category, const QFileInfo& f)
 }
 
 struct Stats { qint64 size = 0, files = 0; };
+QString removeEvidenceGroup(const QList<QFileInfo>& targets)
+{
+    QTemporaryDir staging(targets.first().dir().filePath(".deleting-XXXXXX"));
+    if (!staging.isValid()) return QStringLiteral("无法建立删除目录");
+    for (qsizetype i = 0; i < targets.size(); ++i) {
+        const auto& file = targets.at(i);
+        const QFileInfo staged(staging.filePath(file.fileName()));
+        std::error_code error;
+        std::filesystem::rename(file.filesystemAbsoluteFilePath(), staged.filesystemAbsoluteFilePath(), error);
+        if (!error) continue;
+        // Restore every moved member if another file is busy. Preserve the staging
+        // directory if an external writer also prevents restoration.
+        while (i > 0) {
+            const auto& previous = targets.at(--i);
+            const QFileInfo moved(staging.filePath(previous.fileName()));
+            if (QFileInfo::exists(previous.absoluteFilePath())) staging.setAutoRemove(false);
+            else {
+                std::filesystem::rename(moved.filesystemAbsoluteFilePath(), previous.filesystemAbsoluteFilePath(), error);
+                if (error) staging.setAutoRemove(false);
+            }
+        }
+        return QStringLiteral("文件已变更或无法删除");
+    }
+    return staging.remove() ? QString{} : QStringLiteral("无法清理删除目录");
+}
+
 bool walk(const QFileInfo& item, Stats& stats, bool remove)
 {
     if (!ordinary(item)) return false;
@@ -64,7 +118,7 @@ bool walk(const QFileInfo& item, Stats& stats, bool remove)
 }
 
 QString inspect(const Catalog& catalog, const QString& category, const QString& name,
-                QList<QFileInfo>& targets)
+                QList<QFileInfo>& targets, bool allowMember = false)
 {
     const auto path = catalog.directories.value(category);
     if (!validName(name) || path.isEmpty() || !QDir::isAbsolutePath(path) || !ordinary(QFileInfo(path)))
@@ -74,6 +128,13 @@ QString inspect(const Catalog& catalog, const QString& category, const QString& 
         return QStringLiteral("目标名称与目录项不匹配");
     if (f.canonicalPath().compare(QFileInfo(path).canonicalFilePath(), pathCase) != 0 || !managed(category, f))
         return QStringLiteral("目标不属于受管数据");
+    if (category == "calibration_evidence") {
+        targets = evidenceFiles(f);
+        if (!targets.isEmpty()) {
+            if (!allowMember && targets.first() != f) return QStringLiteral("文件已归入同一采集记录");
+            return {};
+        }
+    }
     targets.append(f);
     if (category == "calibration_drafts" && f.isFile()) {
         QFileInfo parts(f.absoluteFilePath() + ".parts");
@@ -151,13 +212,32 @@ QString describe(const QFileInfo& f, const QString& category, QStringList& detai
         QFile file(f.absoluteFilePath());
         if (f.fileName().endsWith(".adc.dat", pathCase)) return QStringLiteral("ADC 原始波形");
         if (f.suffix().compare("waves", pathCase) == 0 && file.open(QIODevice::ReadOnly)) {
-            parts << QStringLiteral("DLIA 波形");
-            const auto size = file.read(4);
-            const auto length = size.size() == 4 ? qFromLittleEndian<quint32>(size.constData()) : 0;
-            if (length && length <= headerLimit) {
-                const int source = QJsonDocument::fromJson(file.read(length)).object()["source"].toInt();
-                if (source == 0x30 || source == 0x31) parts << (source == 0x30 ? "1368 nm" : "816 nm");
+            bool adc = false, dlia = false;
+            QStringList wavelengths;
+            while (!file.atEnd()) {
+                const auto prefix = file.read(4);
+                if (prefix.size() != 4) break;
+                const auto length = qFromLittleEndian<quint32>(prefix.constData());
+                if (!length || length > headerLimit) break;
+                const auto meta = QJsonDocument::fromJson(file.read(length)).object();
+                const auto source = meta["source"].toInt();
+                if (source == 0x20 || source == 0x30) wavelengths << "1368 nm";
+                if (source == 0x21 || source == 0x31) wavelengths << "816 nm";
+                wavelengths.removeDuplicates();
+                const bool raw = meta["kind"] == "adc";
+                adc |= raw;
+                dlia |= !raw;
+                const auto format = meta["format"].toInt(-1);
+                const auto points = meta["stored_points"].toInt();
+                const auto bytes = raw ? meta["payload_bytes"].toInteger() :
+                    format >= 0 && format <= 2 ? qint64(points) * (format + 1) * 8 : 0;
+                if (bytes <= 0 || bytes > file.size() - file.pos() || !file.seek(file.pos() + bytes)) break;
             }
+            const QFileInfo legacy(f.absoluteFilePath().chopped(6) + ".adc.dat");
+            adc |= legacy.isFile() && ordinary(legacy);
+            parts << (adc && dlia ? QStringLiteral("ADC + DLIA 波形") :
+                      adc ? QStringLiteral("ADC 原始波形") : QStringLiteral("DLIA 波形"));
+            parts.append(wavelengths);
         } else if (f.suffix().compare("jsonl", pathCase) == 0 && file.open(QIODevice::ReadOnly)) {
             const auto begin = QJsonDocument::fromJson(file.readLine(headerLimit)).object();
             if (begin["event"] == "begin") {
@@ -176,16 +256,31 @@ QString describe(const QFileInfo& f, const QString& category, QStringList& detai
 QJsonObject entryInfo(const Catalog& catalog, const QString& category, const QList<QFileInfo>& targets, bool detail)
 {
     const auto& f = targets.first();
-    QString lock = catalog.lockReason ? catalog.lockReason(category,f.fileName()) : QString();
+    QString lock = groupLock(catalog, category, targets);
     Stats stats;
     bool safe = true;
     for (const auto& target : targets)
         if (!walk(target,stats,false)) { safe = false; lock = QStringLiteral("包含不可访问的文件或链接"); }
     QStringList lines;
-    const auto summary = describe(f,category,lines);
+    auto summary = describe(f,category,lines);
+    qint64 modified = 0;
+    bool waveform = false;
+    for (const auto& item : targets) {
+        modified = std::max(modified, item.lastModified().toMSecsSinceEpoch());
+        if (category != "calibration_evidence") continue;
+        const bool waves = item.fileName().endsWith(".waves");
+        waveform |= waves || item.fileName().endsWith(".adc.dat");
+        if (detail) lines << item.fileName();
+        if (item != f && (waves || (targets.size() == 2 && f.suffix() == "jsonl")))
+            summary += " · " + describe(item,category,lines);
+    }
     QJsonObject entry{{"category",category},{"name",f.fileName()},{"is_dir",f.isDir()},
-        {"size_bytes",stats.size},{"file_count",stats.files},{"modified_ms",f.lastModified().toMSecsSinceEpoch()},
+        {"size_bytes",stats.size},{"file_count",stats.files},{"modified_ms",modified},
         {"locked",!lock.isEmpty()},{"lock_reason",lock},{"summary",summary}};
+    if (waveform) {
+        entry["waveform_available"] = true;
+        entry["cycle_waveform"] = true;
+    }
     if (detail) {
         entry["ok"] = true;
         entry["viewer_safe"] = safe;
@@ -210,9 +305,14 @@ QJsonObject entryInfo(const Catalog& catalog, const QString& category, const QLi
 QJsonObject inspectStorageEntry(const Catalog& catalog, const QString& category, const QString& name)
 {
     QList<QFileInfo> targets;
-    const auto error = inspect(catalog,category,name,targets);
+    const auto error = inspect(catalog,category,name,targets,true);
     if (!error.isEmpty()) return {{"ok",false},{"error",error}};
-    return entryInfo(catalog,category,targets,true);
+    auto result = entryInfo(catalog,category,targets,true);
+    if (targets.first().fileName() != name) {
+        result["name"] = name;
+        result["path"] = targets.first().dir().filePath(name);
+    }
+    return result;
 }
 
 QJsonObject scanStorage(const Catalog& catalog)
@@ -248,12 +348,15 @@ QJsonObject deleteStorageEntries(const Catalog& catalog, const QJsonObject& requ
         QList<QFileInfo> targets;
         auto error = inspect(catalog, category, name, targets);
         Stats checked, removed;
-        if (error.isEmpty() && catalog.lockReason) error = catalog.lockReason(category, name);
+        if (error.isEmpty() && catalog.lockReason) error = groupLock(catalog, category, targets);
         if (error.isEmpty())
             for (const auto& target : targets)
                 if (!walk(target, checked, false)) { error = QStringLiteral("包含不可访问的文件或链接"); break; }
-        if (error.isEmpty() && catalog.lockReason) error = catalog.lockReason(category, name);
-        if (error.isEmpty())
+        if (error.isEmpty() && catalog.lockReason) error = groupLock(catalog, category, targets);
+        if (error.isEmpty() && category == "calibration_evidence" && targets.size() > 1) {
+            error = removeEvidenceGroup(targets);
+            if (error.isEmpty()) removed = checked;
+        } else if (error.isEmpty())
             for (auto it = targets.crbegin(); it != targets.crend(); ++it)
                 if (!walk(*it, removed, true)) { error = QStringLiteral("文件已变更或无法删除"); break; }
         freed += removed.size;

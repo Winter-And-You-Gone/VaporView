@@ -2,10 +2,12 @@
 #include "RemoteWaveTestPeer.h"
 #include "test_settings_sandbox.h"
 #include "test_ui_helpers.h"
-#include "ground/session/CalibrationViewerPage.h"
+#include "ground/session/CalibrationViewerControls.h"
 #include "ground/session/SessionViewerWidgets.h"
 #include "ground/session/SessionViewerWindow.h"
 #include "shared/session/CalibrationWaves.h"
+#include "shared/session/HarmonicWaveform.h"
+#include "shared/session/UnifiedRawDat.h"
 #include "shared/theme/AppTheme.h"
 
 #include "ground/devices/RemoteSkyController.h"
@@ -15,6 +17,8 @@
 #include <QComboBox>
 #include <QFileDialog>
 #include <QLabel>
+#include <QSlider>
+#include <QtEndian>
 #include <QMenu>
 #include <QPushButton>
 #include <QTableView>
@@ -39,6 +43,19 @@ int main(int argc, char **argv)
     auto stream = cycle(816, 5, rows[1].feature.cycleId);
     stream.format = 2;
     stream.dliaPoints[1].q2 = -725;
+    FpgaWave::CompletedStream adc;
+    adc.source=0x21; adc.message=0x1000; adc.rate=1000; adc.totalPoints=3; adc.adcBits=24;
+    adc.cycleId=stream.cycleId; adc.complete=true; adc.fragmentFirstPoints={0}; adc.fragmentPointCounts={3};
+    for (qint32 value : {37,92,12}) {
+        char bytes[4];
+        qToLittleEndian(value,bytes);
+        adc.pointBytes.append(bytes,4);
+    }
+    check(writer.appendAdc(rows[1].feature.hostTimeUs,adc,error),"write aligned ADC fixture");
+    rows[1].environment.temperatureC=19.5;
+    rows[1].environment.snapshotTimeUs=rows[1].feature.hostTimeUs;
+    rows[1].environment.source="probe";
+    rows[1].setSensorReadings({{"probe",QJsonObject{{"humidity_percent",64.5},{"pressure_pa",100320}}}});
     rows[1].rawWave = writer.append(rows[1].feature.hostTimeUs, stream, error);
     check(!rows[1].rawWave.isEmpty(), qPrintable(error));
     auto partial = cycle(816, 7, rows[2].feature.cycleId);
@@ -73,23 +90,25 @@ int main(int argc, char **argv)
     });
     choose.start(10);
     menu->actions().last()->trigger();
-    check(VaporViewTest::processEventsUntil(5000, [&] { return viewer.findChild<QTableView *>("calibrationViewerCycles"); }),
+    check(VaporViewTest::processEventsUntil(5000, [&] { return viewer.findChild<QComboBox *>("calibrationViewerStage"); }),
           "open .vcal through the file chooser");
-    auto *cycles = viewer.findChild<QTableView *>("calibrationViewerCycles");
+    auto *cycles = viewer.findChild<QTableView *>("sessionViewerCsvTable");
     auto *component = viewer.findChild<QComboBox *>("calibrationViewerComponent");
     auto *wave = viewer.findChild<QComboBox *>("calibrationViewerWavelength");
     auto *stage = viewer.findChild<QComboBox *>("calibrationViewerStage");
     auto *status = viewer.findChild<QLabel *>("calibrationViewerCycleStatus");
-    auto *plot = viewer.findChild<QWidget *>("calibrationViewerWaveform");
-    auto *page = static_cast<CalibrationViewerPage *>(cycles->parentWidget());
+    auto *plot = viewer.findChild<QWidget *>("sessionViewerSecondaryWavePlot");
+    auto *page = static_cast<CalibrationViewerControls *>(component->parentWidget());
     wave->setCurrentIndex(wave->findData(816));
     auto expectStatus = [&](const QString& value) {
-        check(VaporViewTest::processEventsUntil(5000, [&] { return status->text().contains(value); }), qPrintable(status->text()));
+        const bool matched = VaporViewTest::processEventsUntil(5000,[&]{return status->text().contains(value);});
+        check(matched,qPrintable(QString("Expected %1, got %2").arg(value,status->text())));
     };
     auto expectPlot = [&](const QVector<float>& values) {
         std::unique_ptr<SessionWavePlotWidget> expected(createSessionWavePlotWidget(plot->parentWidget()));
         expected->resize(plot->size());
         expected->setEnglish(true);
+        expected->setSeriesColor(component->currentText() == "I2 & Q2" ? AppThemeColor::PlotSeriesWaveQ2 : AppThemeColor::PlotSeriesWaveOrange);
         expected->setSamples(values);
         check(plot->grab().toImage() == expected->grab().toImage(), "rendered plot matches the expected raw samples");
     };
@@ -98,7 +117,16 @@ int main(int argc, char **argv)
     cycles->selectRow(1);
     expectStatus("range 5 … 10");
     expectPlot({5, 10, 10});
-    component->setCurrentIndex(component->findText("Q2"));
+    auto *slider = viewer.findChild<QSlider*>("sessionViewerFrameSlider");
+    auto *adcPlot = viewer.findChild<QWidget*>("sessionViewerAdcPlot");
+    check(adcPlot->isVisible() && slider->value()==2 && cycles->model()->columnCount()==7 &&
+          cycles->model()->index(1,4).data().toString()=="19.5" && cycles->model()->index(1,5).data().toString()=="64.5" &&
+          cycles->model()->index(1,6).data().toString()=="1003.2","cycle table aligns ADC, slider and three environment values");
+    slider->setValue(3);
+    check(cycles->currentIndex().row()==2,"slider selects matching table row");
+    slider->setValue(2);
+    expectStatus("range 5 … 10");
+    component->setCurrentIndex(component->findText("I2 & Q2"));
     expectStatus("range -725 … 0");
     expectPlot({0, -725, 0});
     cycles->selectRow(2);
@@ -139,18 +167,18 @@ int main(int argc, char **argv)
     auto manual = CalibrationProject::fromManualFormula("manual", 1368, "CL = 3R + 2", &error);
     check(store.generate(manual, "manual", file, &error), qPrintable(error));
     check(viewer.openSessionPath(file.filename), "open manual calibration");
-    check(viewer.findChild<QTableView *>("calibrationViewerCycles")->model()->rowCount() == 0 &&
+    check(viewer.findChild<QTableView *>("sessionViewerCsvTable")->model()->rowCount() == 0 &&
           viewer.findChild<QLabel *>("calibrationViewerCycleStatus")->text().contains("No acquired cycles"),
           "manual files have no synthetic cycles");
     check(store.saveDraft(project,&error), qPrintable(error));
     check(viewer.openSessionPath(store.draftPath(project.id)), "open draft with acquired cycles");
     auto expectTrend = [&](const QVector<PeakRecord>& records, int current) {
-        auto* trend = viewer.findChild<QWidget*>("calibrationViewerPeakTrend");
+        auto* trend = viewer.findChild<QWidget*>("sessionViewerPeakPlot");
         check(trend && trend->isVisible(), "peak trend is visible");
         std::unique_ptr<SessionPeakPlotWidget> expected(createSessionPeakPlotWidget(trend->parentWidget()));
         expected->resize(trend->size());
         expected->setEnglish(true);
-        expected->setPlotMode(SessionPeakPlotWidget::PlotMode::Polyline);
+        expected->setPlotMode(SessionPeakPlotWidget::PlotMode::Scatter);
         QVector<float> peaks;
         QVector<quint64> timestamps;
         for (const auto& record : records) {
@@ -163,22 +191,42 @@ int main(int argc, char **argv)
     };
     wave = viewer.findChild<QComboBox*>("calibrationViewerWavelength");
     wave->setCurrentIndex(wave->findData(816));
-    cycles = viewer.findChild<QTableView*>("calibrationViewerCycles");
+    cycles = viewer.findChild<QTableView*>("sessionViewerCsvTable");
     cycles->selectRow(3);
     expectTrend(rows,3);
-    check(!viewer.findChild<QWidget*>("calibrationViewerWaveform")->isVisible(), "peak-only draft row hides empty waveform");
+    check(!viewer.findChild<QWidget*>("sessionViewerSecondaryWavePlot")->isVisible(), "peak-only draft row hides empty waveform");
     const auto journal = QDir(moved).filePath(run + ".jsonl");
     auto jsonLine = [](QJsonObject object){return QJsonDocument(object).toJson(QJsonDocument::Compact) + '\n';};
     write(journal,jsonLine({{"event","begin"},{"run",run},{"task",project.id},{"wavelength_nm",816},{"concentration",5}}) +
+          jsonLine({{"event","sensor"},{"source","probe"},{"reading",QJsonObject{{"humidity_percent",63.25},{"pressure_pa",100310}}}}) +
+          jsonLine({{"event","environment"},{"reading",rows[1].environment.toJson()}}) +
           jsonLine({{"event","cycle"},{"feature",rows[1].feature.toJson()},{"raw_wave",rows[1].rawWave}}));
-    for (const auto& path : {journal,rawPath,QDir(moved).filePath(run+".adc.dat")}) {
+    for (const auto& path : {journal,rawPath}) {
         check(viewer.openSessionPath(path), "open evidence and companion files");
-        check(viewer.findChild<QTableView *>("calibrationViewerCycles")->model()->rowCount()==1,"journal cycle is displayed");
+        check(viewer.findChild<QTableView *>("sessionViewerCsvTable")->model()->rowCount()==1,"journal cycle is displayed");
         expectTrend({rows[1]},0);
+        auto *model = viewer.findChild<QTableView*>("sessionViewerCsvTable")->model();
+        check(model->index(0,5).data().toString()=="63.25" && model->index(0,6).data().toString()=="1003.1","journal sensor events follow the acquired cycle");
         check(VaporViewTest::processEventsUntil(5000,[&]{
             return viewer.findChild<QLabel *>("calibrationViewerCycleStatus")->text().contains("range 5 … 10");
         }),"journal resolves companion waveform");
     }
+    check(QFile::rename(journal,journal+".held"),"temporarily separate standalone wave");
+    check(viewer.openSessionPath(rawPath) &&
+        viewer.findChild<QTableView*>("sessionViewerCsvTable")->model()->rowCount()>0,"index standalone waves into native table");
+    const auto legacy = QDir(moved).filePath(calibrationUuid()+".adc.dat");
+    QFile legacyFile(legacy);
+    SessionRawDat::RawRecordHeader legacyHeader;
+    legacyHeader.sourceId=SessionRawDat::kSourceWaveform;
+    legacyHeader.recordType=SessionRawDat::kRecordTypeAdc;
+    legacyHeader.hostTimestampUs=rows[1].feature.hostTimeUs;
+    check(legacyFile.open(QIODevice::WriteOnly) &&
+          SessionRawDat::writeFileHeader(legacyFile,SessionRawDat::kSourceWaveform,&error) &&
+          SessionRawDat::writeRecord(legacyFile,legacyHeader,Session::encodeAdc(adc,1),&error),"prepare legacy standalone frame");
+    legacyFile.close();
+    check(viewer.openSessionPath(legacy) && VaporViewTest::processEventsUntil(5000,[&]{
+        return adcPlot->isVisible() && viewer.findChild<QTableView*>("sessionViewerCsvTable")->model()->rowCount()==1;
+    }),"open standalone legacy ADC on native layout");
     write(rig.root.filePath("session.json"), R"({"session_name":"calibration viewer fixture"})");
     check(viewer.openSessionPath(rig.root.path()), "load a local Session before remote viewing");
     const QStringList localSections{"sessionDataExport", "sessionCalibrationHistory", "sessionViewerFrameSlider",
@@ -195,13 +243,33 @@ int main(int argc, char **argv)
     {
         Ground::Devices::RemoteSkyController remote;
         check(remote.openTcp("127.0.0.1", peer.serverPort()), "connect to telemetry peer");
+        check(QFile::rename(journal+".held",journal),"restore journal for linked remote viewing");
+        check(viewer.openRemoteCalibrationWaveform(&remote,run+".waves",{{"local_evidence_path",journal}}),
+              "open remote evidence with matching local journal");
+        const auto target = qint64(rows[1].feature.cycleId);
+        auto replyComponent = [&](int expectedRequests,const QString& name,QJsonArray samples,QStringList channels) {
+            check(VaporViewTest::processEventsUntil(3000,[&]{return peer.requests==expectedRequests;}),"receive linked page request");
+            check(peer.args["wave_cycle"]==target && peer.args["component"]==name,"linked request uses exact local cycle");
+            peer.reply(samples,samples.size(),{{"has_adc",true},{"has_dlia",true},{"cycle",target},
+                       {"channels",QJsonArray::fromStringList(channels)},{"component",name}});
+        };
+        replyComponent(1,"ADC",{37,92,12},{"ADC"});
+        replyComponent(2,"H1",{1,2,3},{"H1","H2"});
+        replyComponent(3,"H2",{5,10,10},{"H1","H2"});
+        check(VaporViewTest::processEventsUntil(3000,[&]{return
+            viewer.findChild<QPushButton*>("sessionViewerReloadButton")->isEnabled() && adcPlot->isVisible();
+        }) && viewer.findChild<QTableView*>("sessionViewerCsvTable")->isVisible() &&
+              viewer.findChild<QWidget*>("sessionViewerPeakPlot")->isVisible() &&
+              viewer.findChild<QWidget*>("sessionViewerHumidityPlot")->isVisible(),"linked evidence combines telemetry with local trends and table");
+        check(viewer.openSessionPath(rig.root.path()),"return to normal Session after linked remote viewing");
+        const int beforeLegacy = peer.requests;
         check(viewer.openRemoteCalibrationWaveform(&remote, "test.waves"), "replace local Session with a remote waveform");
         auto *remoteStatus = viewer.findChild<QLabel*>("sessionViewerStatusLabel");
         auto *reload = viewer.findChild<QPushButton*>("sessionViewerReloadButton");
         auto *remotePlot = viewer.findChild<QWidget*>("sessionViewerWaveformPlot");
         auto *remotePath = viewer.findChild<QLineEdit*>("sessionViewerSessionPath");
         check(remoteStatus->text().contains("Reading"), "remote load is inline");
-        check(VaporViewTest::processEventsUntil(3000, [&]{return peer.requests == 1;}), "first waveform requested");
+        check(VaporViewTest::processEventsUntil(3000, [&]{return peer.requests == beforeLegacy + 1;}), "first waveform requested");
         peer.reply({16777216,16777217}, 64);
         check(VaporViewTest::processEventsUntil(3000, [&]{return reload->isEnabled();}), "receive adjacent int32 counts");
         QApplication::processEvents();
@@ -240,6 +308,6 @@ int main(int argc, char **argv)
     check(viewer.openSessionPath(rig.root.path()), "switch back to Session directories");
     for (int i = 0; i < localSections.size(); ++i)
         check(viewer.findChild<QWidget*>(localSections[i])->isVisible() == visibility[i], qPrintable(localSections[i]));
-    check(!viewer.findChild<QWidget *>("calibrationViewerWaveform"), "calibration is cleared when opening a Session");
+    check(!viewer.findChild<QWidget *>("sessionViewerSecondaryWavePlot")->isVisible(), "calibration is cleared when opening a Session");
     return 0;
 }
