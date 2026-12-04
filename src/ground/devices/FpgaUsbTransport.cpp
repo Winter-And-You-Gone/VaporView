@@ -4,6 +4,7 @@
 #include <QStringList>
 #include <QJsonArray>
 #include <QUuid>
+#include <QThread>
 
 #include <QtGlobal>
 
@@ -148,6 +149,7 @@ FpgaUsbTransport::FpgaUsbTransport(QObject *parent)
 }
 
 FpgaUsbTransport::~FpgaUsbTransport() = default;
+void FpgaUsbTransport::waitForInput(int milliseconds) { QThread::msleep(milliseconds); }
 
 bool FpgaUsbTransport::readDiagnostic(quint8 request, QByteArray &response)
 {

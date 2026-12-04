@@ -538,10 +538,26 @@ void unidentifiedPortStopsPollingAfterSixFailures()
     QElapsedTimer quiet;quiet.start();
     while(quiet.elapsed()<2500) {QCoreApplication::processEvents(QEventLoop::AllEvents,10);QThread::msleep(1);}
     require(f.txBytesFor(0x6918)==lc1BytesAtAutoStop,"auto-stopped LC1 emits no further UART queries");
+    require(f.controller.hardwareValues().value(0x6904)==0 && f.controller.hardwareValues().value(0x6804)==1,
+        "six failures close and verify only the absent channel");
     require(f.updates>lc0UpdatesAtAutoStop && valid("1"),"LC0 continues polling after LC1 auto-stops");
     f.simulator->injectFault("tec103_lc1_reconnected");
     enable(0x49,true);
     waitUntil([&]{return valid("1") && valid("2");},"manual reconnect restores auto-stopped LC1 once attached",15000);
+    f.commands.clear();
+    f.controller.disconnectDevice();
+    for (quint32 control:{0x6804u,0x6904u}) {
+        bool written=false,verified=false;
+        for (const auto& c:f.commands) {
+            if(c.payload.size()<8 || qFromLittleEndian<quint32>(c.payload.data())!=control) continue;
+            if(c.header.message==3 && c.payload.size()>=12 && qFromLittleEndian<quint32>(c.payload.data()+8)==0)written=true;
+            if(c.header.message==2 && written)verified=true;
+        }
+        require(verified,"orderly shutdown disables and reads back each owned port");
+    }
+    f.controller.connectDevice("simulation://fpga","simulator",FpgaDeviceController::ConnectMode::RecoverEnabledModules,2);
+    waitUntil([&]{return valid("2");},"selected startup LC1 is identified and polled again",15000);
+    require(f.controller.hardwareValues().value(0x6804)==0 && !valid("1"),"idle LC0 stays off after restart");
     f.controller.disconnectDevice();
 }
 }

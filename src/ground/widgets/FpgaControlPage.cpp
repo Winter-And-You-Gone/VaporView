@@ -1913,7 +1913,7 @@ void FpgaControlPage::setManagementState(const QJsonObject& state)
         const auto o=it.value().toObject();const auto w=o.value("words").toArray();if(w.size()!=7)continue;
         const int msg=o.value("message").toInt();
         if(msg==0x1400)lines<<text("系统状态 %1；错误汇总 %2；事件丢失 %3；生产端丢失 %4","Status %1; errors %2; event drops %3; producer drops %4")
-            .arg(w[0].toDouble()).arg(w[1].toDouble()).arg(w[4].toDouble()).arg(w[5].toDouble());
+            .arg(w[0].toInteger()).arg(w[1].toInteger()).arg(w[4].toInteger()).arg(w[5].toInteger());
         if(msg==0x1201)lines<<text("同步序号 %1；GNSS 标签有效 %2","Sync sequence %1; GNSS tag valid %2").arg(w[0].toDouble()).arg(w[5].toDouble());
         if(msg==0x1300) {
             lines<<text("电机位置 %1；剩余 %2；错误 %3","Motor position %1; remaining %2; error %3")

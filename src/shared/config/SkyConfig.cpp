@@ -733,6 +733,13 @@ bool SkyConfig::fromJson(const QJsonObject& object, SkyConfig& config, QString *
         }
         next.fpga.enabled = section.value("enabled").toBool(false);
         next.fpga.locator = section.value("locator").toString();
+        if (section.contains("tec103_startup_ports")) {
+            next.fpga.tec103StartupPorts=section.value("tec103_startup_ports").toInt(-1);
+            if (next.fpga.tec103StartupPorts<0 || next.fpga.tec103StartupPorts>3) {
+                if (errorMessage) *errorMessage=QStringLiteral("Invalid TEC103 startup port mask.");
+                return false;
+            }
+        }
         next.fpga.configuration = FpgaControlConfig::fromJson(section.value("configuration").toObject());
     }
     if (object.contains("epsilon"))
@@ -805,7 +812,8 @@ QJsonObject SkyConfig::toJson() const
 {
     QJsonObject root;
     root[QStringLiteral("sensor_transport_path")] = sensorTransportPathToString(sensor_transport_path);
-    root["fpga"] = QJsonObject{{"enabled", fpga.enabled}, {"locator", fpga.locator}, {"configuration", fpga.configuration.toJson()}};
+    root["fpga"] = QJsonObject{{"enabled", fpga.enabled}, {"locator", fpga.locator},
+        {"tec103_startup_ports",fpga.tec103StartupPorts},{"configuration", fpga.configuration.toJson()}};
     QJsonObject epsilonObject = epsilonToJson(epsilon);
     epsilonObject["rtcm"] = epsilonRtcmToJson(epsilon_rtcm);
     root["epsilon"] = epsilonObject;
@@ -884,7 +892,7 @@ SkyConfigDiff SkyConfig::diff(const SkyConfig& other) const
 {
     SkyConfigDiff result;
     result.fpga_changed = fpga.enabled != other.fpga.enabled || fpga.locator != other.fpga.locator ||
-        fpga.configuration.toJson() != other.fpga.configuration.toJson();
+        fpga.tec103StartupPorts != other.fpga.tec103StartupPorts || fpga.configuration.toJson() != other.fpga.configuration.toJson();
     result.epsilon_changed = epsilon.enabled != other.epsilon.enabled ||
         epsilon.port != other.epsilon.port ||
         epsilon.baud_rate != other.epsilon.baud_rate;

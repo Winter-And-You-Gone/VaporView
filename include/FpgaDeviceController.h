@@ -45,7 +45,7 @@ public:
 
 public slots:
     void connectDevice(const QString& locator, const QString& backend,
-                       ConnectMode mode = ConnectMode::RecoverEnabledModules);
+                       ConnectMode mode = ConnectMode::RecoverEnabledModules, std::optional<int> tec103StartupPorts = std::nullopt);
     void disconnectDevice();
     void applyConfiguration(const FpgaControlConfig& config, const QString& section = QStringLiteral("all"));
     void setConfiguration(const FpgaControlConfig& config);
@@ -77,6 +77,7 @@ signals:
     void measurementUpdated(const VaporView::FpgaSensor::AdaptedMeasurements& measurements);
     void temperatureDataUpdated(const VaporView::TemperatureControllerData& data);
     void temperaturePortsChanged(const QJsonObject& ports);
+    void tec103PortRequested(int port, bool enabled);
     void temperatureConnectionChanged(bool connected, const QString& detail, bool identifying = false);
     void waveformUpdated(const VaporView::FpgaWave::CompletedStream& stream);
     void harmonicCycleReady(quint64 hostTimestampUs, const VaporView::FpgaWave::CompletedStream& stream);
@@ -94,7 +95,7 @@ private:
     QString operationSessionId_;
     struct PendingConnectionLogContext { QString correlationId; QString sessionId; };
     QHash<quint16, PendingConnectionLogContext> pendingConnectionLogContexts_;
-    enum class Kind { Management, Read, Write, Commit, Ping, Capabilities, Sensor, Wait, Delay, PrepareSensorConfig, FinishSensorConfig, CheckVersions, RecoverConnection, FinishRawStop, CheckTemperature, ConfirmConnection, FinishWatchdog, Callback, UartExchange };
+    enum class Kind { Management, Read, Write, Commit, Ping, Capabilities, Sensor, Wait, Delay, PrepareSensorConfig, FinishSensorConfig, CheckVersions, FinishRawStop, CheckTemperature, ConfirmConnection, FinishWatchdog, Callback, UartExchange };
     struct Step {
         Kind kind = Kind::Read;
         quint32 address = 0;
@@ -131,6 +132,9 @@ private:
     void executeExtension(const QJsonObject& request, bool polling = false);
     void deferExtensionOperation(const QJsonObject& request,quint64 generation,qint64 deadline);
     void configureTec103(bool enable, quint16 source);
+    void queueTec103Configuration(bool enable, quint16 source);
+    void closeUnidentifiedPort(int port, quint64 generation, quint64 revision);
+    void closeOwnedTec103Bridges();
     void publishTec103Ports();
     void pollTec103();
     void tryRefreshBackgroundStatus();
@@ -143,7 +147,8 @@ private:
     bool enableUpload();
     void stopAndDrain();
     void resetAcquisition();
-    void recoverConnection();
+    void recoverConnection(std::optional<int> tec103StartupPorts);
+    void flushDropSummary();
     void publishManagementEvent(const QJsonObject& event);
     void logManagementEvent(const QJsonObject& event, bool afterStartup = false,
                             const char *file = VAPORVIEW_LOG_FILE,
@@ -166,6 +171,7 @@ private:
     std::array<TemperatureControllerData,2> tec103PortData_;
     static constexpr int kTec103MaxUnidentifiedFailures = 6;
     std::array<bool,2> tec103PortEnabled_{}, tec103PortConnected_{}, tec103PortIdentifying_{};
+    std::array<bool,2> tec103BridgeOwned_{};
     std::array<bool,2> tec103Identified_{};
     std::array<bool,2> tec103Online_{};
     std::array<bool,2> tec103Valid_{};
@@ -179,6 +185,9 @@ private:
     FpgaSensor::FpgaSensorAdapter adapter_;
     Ppk::RawSatelliteAssembler observations_;
     QJsonObject management_, pendingSensorParameters_;
+    QTimer dropTimer_;
+    quint64 eventDropDelta_ = 0, producerDropDelta_ = 0;
+    QMap<quint32,quint64> sourceDropDeltas_;
     QJsonObject extensionRequest_, extensionResult_;
     QVector<QJsonObject> pendingManagement_;
     std::optional<quint64> connectionStartTick_;

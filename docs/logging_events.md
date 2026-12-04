@@ -30,7 +30,7 @@
 | SkyTui | ipc.command | sky_ipc_config_result_context_evicted | Warning | 等待 SkyCore 配置关联结果的上下文因容量限制被移除。 | command_id, command_seq | correlation_id, session_id |  |
 | Ground/SkyCore | device.fpga | fpga_device_connection_result | Info/Warning | {device} 经 FPGA 连接成功 / 连接失败 / 通道已启用 / 连接已取消。取消事件保留原连接的 correlation_id 和 session_id。 | device, fpga_source, result, reason_code, reason, ui_visibility | module_status, module_error | CHANNEL_ENABLED / VALID_SAMPLE / CONTROL_READBACK / TRANSACTION_FAILED / NO_VALID_SAMPLE / DISCONNECTED / SENSOR_DISABLED / SUPERSEDED / ACQUISITION_STOPPED |
 | Ground/SkyCore | device.fpga | fpga_raw_acquisition_result | Info/Warning | 原始信号：开始采集 / 停止采集成功或失败，{reason}。 | enabled, result, reason, ui_visibility |  |  |
-| Ground/SkyCore | device.fpga | fpga_firmware_event | Info/Warning | FPGA 模块新增错误、上传丢包、电机运动完成或 EPSILON 原始观测组包诊断。 |  | message_id, source_id, tick, payload, observation_event, receiver, utc_ns, ui_visibility |  |
+| Ground/SkyCore | device.fpga | fpga_firmware_event | Info/Warning | FPGA 模块新增错误、丢弃计数窗口汇总、电机运动完成或 EPSILON 原始观测组包诊断。 |  | message_id, source_id, tick, payload, source_deltas, event_delta, producer_delta, observation_event, receiver, utc_ns, ui_visibility |  |
 | SkyCore | session.write | fpga_recording_storage_failed | Error | FPGA 存储写入失败，会话已暂停或结束并标记为不完整，正在停止采集。 | error_code, session_sink_failure |  | FPGA_RECORDING_STORAGE_FAILED |
 | SkyCore | device.fpga | fpga_storage_recovery_finished | Info/Error | 存储故障后 FPGA 采集停止结果。 | reason_code, session_sink_failure | detail, error_code | STOPPED / STOP_FAILED / FPGA_STORAGE_RECOVERY_FAILED |
 | SkyCore | device.fpga | fpga_storage_failure_usb_closed | Error | 采集停止未确认，USB 接收已关闭；请核对下位机物理状态。 | error_code, detail |  | FPGA_STOP_UNCONFIRMED |
