@@ -108,6 +108,84 @@ static void checkDarkSurfaces(WaterCalibrationPage &page, QTabWidget *tabs)
     tabs->setCurrentIndex(0);
     page.setTheme(false, 100);
 }
+static void reviewGesture(CalibrationReviewPlot& plot, QPointF from, QPointF to,
+                          Qt::KeyboardModifiers modifiers = Qt::NoModifier)
+{
+    QMouseEvent press(QEvent::MouseButtonPress,from,plot.mapToGlobal(from),Qt::LeftButton,Qt::LeftButton,modifiers);
+    QMouseEvent release(QEvent::MouseButtonRelease,to,plot.mapToGlobal(to),Qt::LeftButton,Qt::NoButton,modifiers);
+    QApplication::sendEvent(&plot,&press);
+    QApplication::sendEvent(&plot,&release);
+}
+
+static void restoredReviewSelection()
+{
+    Rig rig;
+    rig.task();
+    rig.stage(100,2,4,3500);
+    auto snapshot = rig.service->view().project;
+    const auto rows = snapshot.stages.first().samples.value(816);
+    CalibrationFileStore store(rig.root.path());
+    WaterCalibrationPage page(nullptr,rig.root.path(),rig.service);
+    page.resize(1280,900);
+    page.show();
+    control<QTabWidget>(page,"calibrationWorkspaces")->setCurrentIndex(1);
+    QApplication::processEvents();
+
+    auto *plot = static_cast<CalibrationReviewPlot *>(control<QWidget>(page,"calibrationReviewPlot"));
+    auto *position = control<QLabel>(page,"calibrationPointPosition");
+    auto *recordId = control<QLabel>(page,"calibrationPointId");
+    auto *recover = control<QPushButton>(page,"calibrationRecoverDraft");
+    const auto load = [&](QVector<PeakRecord> samples) {
+        snapshot.stages.first().samples[816] = std::move(samples);
+        QString error;
+        check(store.saveDraft(snapshot,&error),qPrintable(error));
+        recover->click();
+        rig.service->synchronize();
+        QApplication::processEvents();
+        check(!rig.service->view().error,"restore the replacement snapshot");
+    };
+    load(rows.mid(0,3));
+    reviewGesture(*plot,plot->rect().topLeft(),plot->rect().bottomRight());
+    control<QPushButton>(page,"calibrationNextPoint")->click();
+    check(plot->selection().size()==3 && recordId->toolTip()==rows[1].feature.id,
+          "box selection focuses the middle record before replacing the snapshot");
+    load({rows[2],rows[3],rows[1]});
+    check(plot->selection()==QSet<QString>{rows[1].feature.id,rows[2].feature.id} &&
+          recordId->toolTip()==rows[1].feature.id && position->text()=="#3 (2/2)",
+          "an equal-size, equal-revision snapshot remaps surviving selection and focus by ID");
+    control<QPushButton>(page,"calibrationPreviousPoint")->click();
+    check(recordId->toolTip()==rows[2].feature.id && position->text()=="#1 (1/2)",
+          "box navigation follows the replacement snapshot's row order");
+
+    auto replacement = rows.mid(3,4);
+    replacement.first().feature.qualityFlags |= Session::Overflow;
+    load(replacement);
+    reviewGesture(*plot,QPoint(1,1),QPoint(1,1),Qt::ControlModifier);
+    check(plot->selection()==QSet<QString>{replacement.first().feature.id} &&
+          recordId->toolTip()==replacement.first().feature.id && position->text()=="#1 (1/4)",
+          "Ctrl-click on empty space keeps the new first record after every selected ID disappears");
+
+    auto *input = control<QLineEdit>(page,"calibrationExclusionReason");
+    auto *exclude = control<QPushButton>(page,"calibrationExclude");
+    auto *restore = control<QPushButton>(page,"calibrationRestore");
+    for (bool excluded : {true,false}) {
+        input->setText(excluded ? QStringLiteral("人工排除溢出点") : QStringLiteral("复核后恢复"));
+        (excluded ? exclude : restore)->click();
+        rig.service->synchronize();
+        QApplication::processEvents();
+        check(control<QLabel>(page,"calibrationPointStatus")->text()==(excluded ? QStringLiteral("人工排除") : QStringLiteral("保留")) &&
+              control<QLabel>(page,"calibrationPointReason")->toolTip()==input->text() &&
+              control<QLabel>(page,"calibrationPointQuality")->text()==QStringLiteral("无效"),
+              "a quality-invalid sample shows its latest manual review status and reason");
+        const auto *counts = control<QTableWidget>(page,"calibrationStageStatistics")->item(0,1);
+        check(counts && counts->text()=="4 / 3 / 1 / 0 / 3","a reviewed invalid point stays outside usable statistics");
+    }
+    load({});
+    reviewGesture(*plot,QPoint(1,1),QPoint(1,1),Qt::ControlModifier);
+    check(plot->selection().isEmpty() && position->text()=="0/0" && !exclude->isEnabled() && !restore->isEnabled(),
+          "an empty snapshot clears focus and selection even after Ctrl-click");
+}
+
 void largeReview()
 {
     Rig r;auto file=r.complete();auto project=file.project;project.wavelengthNm=816;
@@ -135,13 +213,8 @@ void largeReview()
     const QRectF area=QRectF(plot.rect()).adjusted(8,2*line+8,-8,-2*line-8);
     const QPoint at(qRound(area.left()+double(10001)/23999*area.width()),
         qRound(area.bottom()-(9.0-0.36)/9.28*area.height()));
-    auto gesture=[&](QPoint from,QPoint to){
-        QMouseEvent press(QEvent::MouseButtonPress,QPointF(from),plot.mapToGlobal(from),Qt::LeftButton,Qt::LeftButton,Qt::NoModifier);
-        QMouseEvent release(QEvent::MouseButtonRelease,QPointF(to),plot.mapToGlobal(to),Qt::LeftButton,Qt::NoButton,Qt::NoModifier);
-        QApplication::sendEvent(&plot,&press);QApplication::sendEvent(&plot,&release);
-    };
-    gesture(at,at);check(plot.selection()==QSet<QString>{stage.samples[816][10001].feature.id},"click selects raw point omitted by display thinning");
-    QElapsedTimer timer;timer.start();gesture(QPoint(1,1),QPoint(plot.width()-1,plot.height()-1));const auto selectMs=timer.elapsed();
+    reviewGesture(plot,at,at);check(plot.selection()==QSet<QString>{stage.samples[816][10001].feature.id},"click selects raw point omitted by display thinning");
+    QElapsedTimer timer;timer.start();reviewGesture(plot,QPoint(1,1),QPoint(plot.width()-1,plot.height()-1));const auto selectMs=timer.elapsed();
     check(plot.selection().size()==24000,"rectangle selects all raw records, including points omitted by display thinning");
     ConcentrationStage unordered;
     unordered.samples[816]=stage.samples[816].mid(0,3);
@@ -155,9 +228,9 @@ void largeReview()
     const auto pixels=plot.grab();
     check(pixels.toImage().pixelColor(earliest*pixels.devicePixelRatio())==QColor("#267fb4"),
           "the interior record with the earliest timestamp is drawn at the left axis");
-    gesture(earliest,earliest);
+    reviewGesture(plot,earliest,earliest);
     check(plot.selection()==QSet<QString>{unorderedRows[1].feature.id},"clock rollback record can be clicked");
-    gesture(earliest-QPoint(4,4),earliest+QPoint(4,4));
+    reviewGesture(plot,earliest-QPoint(4,4),earliest+QPoint(4,4));
     check(plot.selection()==QSet<QString>{unorderedRows[1].feature.id},"clock rollback record can be box-selected");
     unorderedRows[2].feature.hostTimeUs=std::numeric_limits<quint64>::max();
     unorderedRows[0].feature.peak=1;
@@ -172,9 +245,9 @@ void largeReview()
         check(image.pixelColor(point*fullSpan.devicePixelRatio())==QColor("#267fb4"),
               "unsigned full-span timestamps draw at the expected endpoints");
         const QSet<QString> expected{unorderedRows[i].feature.id};
-        gesture(point,point);
+        reviewGesture(plot,point,point);
         check(plot.selection()==expected,"full-span timestamp point can be clicked");
-        gesture(point-QPoint(4,4),point+QPoint(4,4));
+        reviewGesture(plot,point-QPoint(4,4),point+QPoint(4,4));
         check(plot.selection()==expected,"full-span timestamp point can be box-selected");
     }
     const auto id=stage.samples[816][10001].feature.id;QString error;
@@ -216,16 +289,10 @@ void largeReview()
     const auto lineHeight = reviewPlot->fontMetrics().height();
     const auto box = QRectF(reviewPlot->rect()).adjusted(8,2*lineHeight+8,-8,-2*lineHeight-8);
     const QPointF high(box.left()+10001.0/23999*box.width(),box.bottom()-(9.0-0.36)/9.28*box.height());
-    const auto select = [&](QPointF from,QPointF to) {
-        QMouseEvent press(QEvent::MouseButtonPress,from,reviewPlot->mapToGlobal(from),Qt::LeftButton,Qt::LeftButton,Qt::NoModifier);
-        QMouseEvent release(QEvent::MouseButtonRelease,to,reviewPlot->mapToGlobal(to),Qt::LeftButton,Qt::NoButton,Qt::NoModifier);
-        QApplication::sendEvent(reviewPlot,&press);
-        QApplication::sendEvent(reviewPlot,&release);
-    };
-    select(box.topLeft(),box.bottomRight());
+    reviewGesture(*reviewPlot,box.topLeft(),box.bottomRight());
     check(reviewPlot->selection().size()==24000 && count->text()==QStringLiteral("已选 24000 条"),
           "dragging across the plot selects all raw records");
-    select(box.topLeft(),QPointF(box.right(),box.center().y()));
+    reviewGesture(*reviewPlot,box.topLeft(),QPointF(box.right(),box.center().y()));
     const QSet<QString> peaks{rows[8].feature.id,id};
     check(reviewPlot->selection()==peaks && position->text()=="#9 (1/2)" && !previous->isEnabled(),
           "sparse rectangle starts navigation at its first raw point");
@@ -244,8 +311,11 @@ void largeReview()
               checked.isExcluded(id)==excluded && checked.isExcluded(rows[8].feature.id)==excluded &&
               status->text()==(excluded ? QStringLiteral("人工排除") : QStringLiteral("保留")) &&
               reviewPlot->selection()==peaks,"batch review updates the selected IDs, counts and current status");
+        const auto *counts = control<QTableWidget>(page,"calibrationStageStatistics")->item(0,1);
+        check(counts && counts->text()==(excluded ? "24000 / 24000 / 0 / 2 / 23998" : "24000 / 24000 / 0 / 0 / 24000"),
+              "the statistics cell displays raw, valid, invalid, excluded and used counts after each batch review");
     }
-    select(high,high);
+    reviewGesture(*reviewPlot,high,high);
     check(reviewPlot->selection()==QSet<QString>{id} && count->text()==QStringLiteral("已选 1 条") &&
           position->text()=="#10002 (10002/24000)" && recordId->toolTip()==id &&
           control<QLabel>(page,"calibrationPointPeak")->toolTip()=="9" &&
@@ -263,7 +333,7 @@ void largeReview()
     restore->click(); r.service->synchronize(); QApplication::processEvents();
     check(status->text()==QStringLiteral("保留") && reason->toolTip()==QStringLiteral("—") &&
           pointColor()==QColor("#267fb4"),"restoring a point clears its exclusion reason and restores the blue fill");
-    select(box.topRight(),box.topRight());
+    reviewGesture(*reviewPlot,box.topRight(),box.topRight());
     check(reviewPlot->selection().isEmpty() && count->text()==QStringLiteral("已选 0 条") && !exclude->isEnabled(),
           "clicking empty space clears the selection");
     next->click();
@@ -1111,6 +1181,7 @@ int main(int argc,char **argv)
         std::cout<<"Qt primary screen DPI scale="<<app.primaryScreen()->devicePixelRatio()<<std::endl;
         check(std::abs(app.primaryScreen()->devicePixelRatio()-app.arguments().value(2).toDouble())<0.01,"Qt renders at the requested process DPI scale");
     }
+    restoredReviewSelection();
     restoredStageEditors();
     pendingFitWorkspace();
     fitGridGeometry();
