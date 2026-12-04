@@ -25,7 +25,7 @@ public:
     QString draftsDirectory() const;
     QString draftPath(const QString& taskId) const { return draftPaths_.value(taskId); }
     QStringList files() const;
-    static QString availableFilename(const QString& requested, const std::function<bool(const QString&)>& exists);
+    static QString availableFilename(const QString& requested, int wavelength, const std::function<bool(const QString&)>& exists);
     QStringList drafts() const;
     static QString draftCreatedUtc(const QString& filename);
     bool saveDraft(const CalibrationProject&, QString *error) const;
@@ -50,6 +50,6 @@ private:
     mutable QMap<QString, QString> draftPaths_;
     bool write(const QString&, const QJsonObject&, bool replace, QString *error, bool acquisition = false) const;
     bool checkpoint(const CalibrationProject&, QString *error, bool acquisition) const;
-    QString uniqueFilename(const QString& name) const;
+    QString uniqueFilename(const QString& name, int wavelength = 0) const;
 };
 }

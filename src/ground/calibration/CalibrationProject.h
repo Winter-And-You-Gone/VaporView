@@ -87,6 +87,8 @@ struct CalibrationProject
     QString stageUnit() const;
     QString outputUnit(int wavelength) const;
     double referenceConcentration(int wavelength, const ConcentrationStage& stage) const;
+    bool hasCurrentFitGroup(const QMap<int, StageFit>& group) const;
+    int stageIndex(const QString& stageId) const;
     QString validate(bool requireFits = false) const;
     bool exclude(const QString& stageId, int wavelength, const QSet<QString>& records,
                  bool excluded, const QString& reason, QString *error);
