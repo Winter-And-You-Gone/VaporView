@@ -130,7 +130,8 @@ void largeReview()
     const double originalA=project.fits[816].parameters.a;
     CalibrationReviewPlot plot;plot.resize(1000,450);plot.setStage(stage,816);plot.show();QApplication::processEvents();
     // The unique high peak is at index 10001, omitted by the 3:1 display stride.
-    const QRectF area=QRectF(plot.rect()).adjusted(64,20,-20,-42);
+    const int line = plot.fontMetrics().height();
+    const QRectF area=QRectF(plot.rect()).adjusted(8,2*line+8,-8,-2*line-8);
     const QPoint at(qRound(area.left()+double(10001)/23999*area.width()),
         qRound(area.bottom()-(9.0-0.36)/9.28*area.height()));
     auto gesture=[&](QPoint from,QPoint to){
@@ -158,10 +159,12 @@ void largeReview()
     auto *tabs=control<QTabWidget>(page,"calibrationWorkspaces");tabs->setCurrentIndex(1);
     QApplication::processEvents();
     auto *table=control<QTableWidget>(page,"calibrationSamples");auto *pager=control<QSpinBox>(page,"calibrationSamplePage");
-    check(table->rowCount()==500&&pager->maximum()==48,"large table pages all raw records with bounded 500-row views");
-    timer.restart();pager->setValue(21);QApplication::processEvents();const auto pageMs=timer.elapsed();
-    check(table->item(1,table->columnCount()-1)->text()==id,"pagination retains exact original raw record ID");
-    check(pageMs<5000,"one 500-row page does not block the GUI for seconds");
+    const QStringList headers{"R",QStringLiteral("审核状态"),QStringLiteral("质量"),QStringLiteral("周期 / tick"),QStringLiteral("记录 ID"),QStringLiteral("北京时间")};
+    for (int col=0; col<headers.size(); ++col) check(table->horizontalHeaderItem(col)->text()==headers[col],"review table column order");
+    check(table->rowCount()==8&&pager->maximum()==3000,"large table pages all raw records with bounded eight-row views");
+    timer.restart();pager->setValue(1251);QApplication::processEvents();const auto pageMs=timer.elapsed();
+    check(table->item(1,4)->text()==id && table->item(1,5)->text()=="2023-11-15 06:17:30.025","pagination retains exact original raw record ID");
+    check(pageMs<5000,"one eight-row page does not block the GUI for seconds");
     auto *reviewPlot = static_cast<CalibrationReviewPlot *>(control<QWidget>(page,"calibrationReviewPlot"));
     auto *count = control<QLabel>(page,"calibrationSelectedCount");
     const QPoint dragStart(1,1), dragEnd(reviewPlot->width()-1,reviewPlot->height()-1);
@@ -172,7 +175,7 @@ void largeReview()
     QApplication::sendEvent(reviewPlot,&dragPress);
     QApplication::sendEvent(reviewPlot,&dragRelease);
     pager->setValue(22);
-    check(reviewPlot->selection().size()==24000 && table->selectionModel()->selectedRows().size()==500 &&
+    check(reviewPlot->selection().size()==24000 && table->selectionModel()->selectedRows().size()==8 &&
           count->text()==QStringLiteral("已选 24000 条"),"paging preserves a box selection covering the entire raw dataset");
     // Narrow the selection to three pages to verify exact Ctrl and audit changes.
     const QSet<QString> acrossPages{stage.samples[816][0].feature.id, id, stage.samples[816][23999].feature.id};
@@ -194,20 +197,26 @@ void largeReview()
     auto expectedIds = acrossPages;
     expectedIds.remove(stage.samples[816][0].feature.id);
     expectedIds.insert(stage.samples[816][1].feature.id);
-    pager->setValue(48);
-    check(table->selectionModel()->isRowSelected(499) && reviewPlot->selection()==expectedIds &&
+    pager->setValue(3000);
+    check(table->selectionModel()->isRowSelected(7) && reviewPlot->selection()==expectedIds &&
           count->text()==QStringLiteral("已选 3 条"),"Ctrl edits preserve the selected IDs on other pages");
-    control<QLineEdit>(page,"calibrationExclusionReason")->setText(QStringLiteral("跨页审核"));
+    auto *reasonInput = control<QLineEdit>(page,"calibrationExclusionReason");
+    check(reasonInput->text().isEmpty() && reasonInput->placeholderText().contains(QStringLiteral("可选")),
+          "review accepts an optional reason");
     for (const bool excluded : {true,false}) {
         control<QPushButton>(page,excluded ? "calibrationExclude" : "calibrationRestore")->click();
         r.service->synchronize(); QApplication::processEvents();
         const auto checked = r.service->view().project.stages.first();
+        check(checked.operations.last().reason.isEmpty() && checked.operations.last().excluded==excluded,
+              "empty reasons are preserved in the audit log for exclusion and restoration");
         for (const auto& selected : expectedIds) check(checked.isExcluded(selected)==excluded,"all selected IDs reach the audit log");
         check(checked.statistics(816).excluded==(excluded ? 3 : 0),"cross-page review affects precisely the selected records");
     }
     for(int scale:{100,130})for(bool dark:{false,true})for(int width:{900,1280}) {
         page.setTheme(dark,scale);page.resize(width,1000);QApplication::processEvents();
         check(page.grab().width()>0,"large-record narrow and normal UI renders in both themes and scales");
+        check(table->verticalScrollBar()->maximum()==0 && table->rowViewportPosition(7)+table->rowHeight(7)<=table->viewport()->height(),
+              "all eight review rows are visible without scrolling in both themes and sizes");
         auto *reason=control<QLineEdit>(page,"calibrationExclusionReason");
         auto *scatter = control<QWidget>(page,"calibrationReviewPlot");
         check(scatter->geometry().right() < table->x() && scatter->y() == table->y()
@@ -854,6 +863,12 @@ static void pendingFitWorkspace()
                   action->isVisible() && scroll->viewport()->rect().contains(buttonRect),qPrintable(geometry));
             if (width==1280 && !dark && i==0) {
                 auto *stages = control<QTableWidget>(page,"calibrationStages");
+                check(control<QDoubleSpinBox>(page,"calibrationCellPathM")->suffix().isEmpty() &&
+                      control<QDoubleSpinBox>(page,"calibrationStageConcentration")->suffix().isEmpty() &&
+                      control<QSpinBox>(page,"calibrationStageSeconds")->suffix().isEmpty(),"units are outside the numeric fields");
+                check(stages->item(2,3)->text()=="2" && stages->item(2,4)->text()=="2" &&
+                      control<QLabel>(page,"calibrationProgressText")->text().contains(QStringLiteral("有效 2 / 2 秒")),
+                      "configured and effective stage durations and progress display seconds");
                 check(stages->horizontalScrollBar()->maximum()==0 && stages->item(2,8)->text()=="19.25%",
                       "all nine stage columns including the RSD value fit the acquisition panel");
             }
