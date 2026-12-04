@@ -102,6 +102,8 @@ public:
     void removeFile(const QString& filename, bool archive);
     void importLegacy(const QString& libraryFilename, const QString& fit816, const QString& fit1368);
     void refreshFiles();
+    QString storageDirectory() const { return store_.directory(); }
+    QString storageLockReason(const QString& category, const QString& name) const;
     void selectWaveFile(int wavelength, const QString& path, std::function<void(const QString&)> completion);
     // Accepted requests emit inspectionFinished once, including on validation failure.
     bool inspectFile(const QString& filename, const QString& request, bool announce);
@@ -149,6 +151,7 @@ private:
     std::thread worker_;
     bool stopping_ = false, dirty_ = false, overflowed_ = false, externalSessionOpen_ = false;
     CalibrationView state_;
+    QString activeDraftName_; // Protected by mutex_ alongside state_.project.
     bool remoteTransport_ = false;
     QSet<QString> recordedIds_;
     QMap<int, quint64> latestValid_; // Peak freshness for stage acquisition, including its start baseline.

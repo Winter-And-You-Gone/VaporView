@@ -18,6 +18,7 @@
 #include <QObject>
 #include <QStringList>
 #include <QTimer>
+#include <QThreadPool>
 #include <QElapsedTimer>
 #include <QHash>
 #include <atomic>
@@ -183,6 +184,9 @@ private:
     bool fpga_status_update_pending_ = false;
     QTimer fpga_feature_timer_;
     std::mutex fpga_feature_mutex_;
+    QThreadPool storage_pool_;
+    bool storage_busy_ = false;
+    bool storage_deleting_ = false;
     Session::CalibrationWaves calibration_waves_;
     QElapsedTimer calibration_lease_;
     QString calibration_run_;

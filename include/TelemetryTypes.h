@@ -127,6 +127,8 @@ enum class DeviceOperation : quint8
     CalibrateEpsilonMagnetic3D = 22,
     CancelEpsilonMagneticCalibration = 23,
     FpgaControl = 30,
+    ListStorage = 40,
+    DeleteStorage = 41,
 };
 
 enum class SkyDeviceId : quint8

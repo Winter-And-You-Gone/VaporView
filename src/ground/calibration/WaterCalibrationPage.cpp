@@ -831,6 +831,10 @@ WaterCalibrationPage::WaterCalibrationPage(QWidget *parent,const QString& root,s
     columns->addWidget(library, 28);
     library->setObjectName(QStringLiteral("calibrationFileLibrary"));
     auto *libraryLayout = new QVBoxLayout(library);
+    auto *storageButton = new QPushButton(QStringLiteral("存储管理"), library);
+    storageButton->setObjectName("calibrationStorageManagerButton");
+    libraryLayout->addWidget(storageButton);
+    connect(storageButton, &QPushButton::clicked, this, &WaterCalibrationPage::storageManagerRequested);
     libraryLayout->setContentsMargins(0, 0, 0, 0);
     libraryLayout->setSpacing(6);
     auto *fileRow=new QHBoxLayout;

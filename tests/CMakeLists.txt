@@ -1088,6 +1088,9 @@ vaporview_add_test(NAME navigation_status_panel_test COMMAND navigation_status_p
 add_executable(title_application_menu_test
     ${CMAKE_CURRENT_SOURCE_DIR}/title_application_menu_test.cpp
 )
+add_executable(storage_manager_test storage_manager_test.cpp)
+target_link_libraries(storage_manager_test PRIVATE vaporview_main_window vaporview_sky_core Qt6::Concurrent)
+vaporview_add_test(NAME storage_manager_test COMMAND storage_manager_test)
 target_include_directories(title_application_menu_test PRIVATE
     ${CMAKE_SOURCE_DIR}/include
     ${CMAKE_SOURCE_DIR}/src

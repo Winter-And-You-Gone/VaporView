@@ -1,0 +1,126 @@
+#include "test_settings_sandbox.h"
+#include "SkyRuntime.h"
+#include "ground/widgets/StorageManagerDialog.h"
+#include <QApplication>
+#include <QElapsedTimer>
+#include <QFile>
+#include <QJsonDocument>
+#include <QMessageBox>
+#include <QPushButton>
+#include <QTabWidget>
+#include <QTableWidget>
+#include <QThread>
+
+using namespace VaporView;
+namespace VaporView {
+class SkyRuntimeEpsilonContextTestAccess {
+public:
+    static bool startSession(SkyRuntime& runtime, const QString& directory, QString* error) {
+        return runtime.session_recorder_.start(directory, QStringLiteral("test"), 0, error);
+    }
+};
+}
+static void require(bool ok, const char* what) {
+    if (!ok) { std::fprintf(stderr, "FAIL: %s\n", what); std::exit(1); }
+}
+static void until(std::function<bool()> ready) {
+    QElapsedTimer elapsed;
+    elapsed.start();
+    while (!ready() && elapsed.elapsed() < 10000) { QApplication::processEvents(); QThread::msleep(2); }
+    require(ready(),"operation timed out");
+}
+static QJsonObject item(QString category, QString name) { return {{"category",category},{"name",name}}; }
+int main(int argc,char** argv) {
+    QApplication app(argc,argv);
+    QTemporaryDir temp;
+    require(temp.isValid(),"temporary directory");
+    QDir root(temp.path());
+    auto file = [&](QString path) {
+        require(root.mkpath(QFileInfo(root.filePath(path)).absolutePath()),"create directory");
+        QFile f(root.filePath(path));
+        require(f.open(QIODevice::WriteOnly) && f.write("{}")==2,"create file");
+    };
+    file("old/session.json"); file("active/session.json"); file("unmanaged/precious");
+#ifdef Q_OS_WIN
+    file("MixedCaseRoot/flight/session.json");
+    auto configuredRoot = root.filePath("mixedcaseroot");
+    if (configuredRoot.at(1) == ':') configuredRoot[0] = configuredRoot.at(0).toLower();
+    StorageCatalog::Catalog mixedCase{configuredRoot, {{"sessions", configuredRoot}}, {}};
+    require(StorageCatalog::scanStorage(mixedCase)["entries"].toArray().size() == 1, "scan using configured path casing");
+    const auto deletion = StorageCatalog::deleteStorageEntries(mixedCase, {{"items", QJsonArray{item("sessions","flight")}}});
+    require(deletion["deleted"].toArray().size() == 1 && !root.exists("MixedCaseRoot/flight"), "delete using configured path casing");
+#endif
+    file("drafts/a.vcaldraft"); file("drafts/a.vcaldraft.parts/part");
+    file("calibration_evidence/raw"); file("calibration_evidence/held");
+    StorageCatalog::Catalog catalog{root.path(),{{"sessions",root.path()},{"calibration_drafts",root.filePath("drafts")},
+        {"calibration_evidence",root.filePath("calibration_evidence")}},[](const QString&,const QString& name) {
+        return name=="active" ? QStringLiteral("正在录制中") : QString(); }};
+    auto entries = StorageCatalog::scanStorage(catalog)["entries"].toArray();
+    require(entries.size()==5,"only managed entries");
+    qint64 last = std::numeric_limits<qint64>::max();
+    for (const auto& v : entries) {
+        const auto e = v.toObject();
+        require(e["modified_ms"].toInteger()<=last,"descending timestamps");
+        last = e["modified_ms"].toInteger();
+        if (e["name"]=="a.vcaldraft") require(e["size_bytes"].toInt()==4 && e["file_count"].toInt()==2,"draft pair stats");
+    }
+    QJsonArray denied;
+    for (const auto& name : QStringList{"..","x/y","x\\y",root.path(),"active","unmanaged"})
+        denied.append(item("sessions",name));
+    auto removed = StorageCatalog::deleteStorageEntries(catalog,{{"items",denied}});
+    require(removed["failed"].toArray().size()==denied.size(),"reject locked and untrusted targets");
+    removed = StorageCatalog::deleteStorageEntries(catalog,{{"items",QJsonArray{item("calibration_drafts","a.vcaldraft")}}});
+    require(removed["freed_bytes"].toInt()==4 && !root.exists("drafts/a.vcaldraft.parts") && !root.exists("drafts/a.vcaldraft"),"delete draft pair");
+    {
+        StorageManagerDialog dialog(catalog,nullptr,true);
+        auto* table = dialog.findChild<QTableWidget*>("localStorageTable");
+        until([&]{return table->rowCount()==4;});
+        for (int r=0; r<table->rowCount(); ++r) {
+            if (table->item(r,2)->text()=="active") require(!(table->item(r,0)->flags() & Qt::ItemIsUserCheckable),"locked checkbox");
+            if (table->item(r,2)->text()=="held") table->item(r,0)->setCheckState(Qt::Checked);
+        }
+        for (auto* b : dialog.findChild<QWidget*>("remoteStorageTab")->findChildren<QPushButton*>())
+            if (b->text()=="Refresh" || b->text()=="Delete selected") require(!b->isEnabled(),"offline controls");
+        for (auto* b : dialog.findChild<QWidget*>("localStorageTab")->findChildren<QPushButton*>()) {
+            if (b->text()!="Delete selected") continue;
+            require(b->isEnabled(),"selected delete");
+            QTimer::singleShot(0,[]{
+                auto* box=qobject_cast<QMessageBox*>(QApplication::activeModalWidget());
+                require(box && box->defaultButton()==box->button(QMessageBox::No),"confirmation default");
+                box->button(QMessageBox::Yes)->click();
+            });
+            b->click();
+        }
+        until([&]{return table->rowCount()==3;});
+    }
+    SkyRuntimeOptions options;
+    options.simulate_data=true; options.recording_directory=root.path();
+    options.config_path=root.filePath("sky.json"); options.telemetry_tcp_port=0;
+    require(SkyConfig::defaults().saveToFile(options.config_path),"sky config");
+    SkyRuntime sky(options);
+    QString error;
+    require(sky.start(),"start sky runtime");
+    require(SkyRuntimeEpsilonContextTestAccess::startSession(sky,root.path(),&error),"start actual session");
+    quint32 id=0;
+    auto call=[&](DeviceOperation op,QJsonObject request){
+        DeviceOperationRequest req{++id,SkyDeviceId::All,op,QJsonDocument(request).toJson()};
+        CommandMessage cmd;
+        cmd.command_seq=id; cmd.command_id=CommandId::DeviceOperation;
+        cmd.payload=TelemetryCodec::serializeDeviceOperationRequest(req);
+        QJsonObject result;
+        bool done=false;
+        sky.submitCommand(cmd,[&](const SkyCommandResult& response){
+            require(response.send_device_operation_response && response.device_operation_response.error_code==CommandErrorCode::Ok,"sky response");
+            result=QJsonDocument::fromJson(response.device_operation_response.payload).object(); done=true;
+        });
+        until([&]{return done;}); return result;
+    };
+    QString locked;
+    for (const auto& v : call(DeviceOperation::ListStorage,{})["entries"].toArray())
+        if (v.toObject()["locked"].toBool()) locked=v.toObject()["name"].toString();
+    require(!locked.isEmpty(),"sky active session");
+    auto result=call(DeviceOperation::DeleteStorage,{{"items",QJsonArray{item("sessions",locked),item("sessions","old"),item("calibration_evidence","raw"),item("sessions","unmanaged")}}});
+    require(result["failed"].toArray().size()==2 && result["deleted"].toArray().size()==2 && root.exists("unmanaged/precious") && root.exists(locked),"sky deletion boundaries");
+    require(sky.stopRecording(&error),qPrintable(error));
+    return 0;
+}

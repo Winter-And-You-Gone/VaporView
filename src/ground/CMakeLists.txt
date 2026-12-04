@@ -59,6 +59,7 @@ set(NAV_WINDOW_SOURCES
     ${CMAKE_SOURCE_DIR}/src/ground/main/GroundMainWindowRemoteDevices.cpp
     ${CMAKE_SOURCE_DIR}/src/ground/main/GroundMainWindowSkyConfig.cpp
     ${CMAKE_SOURCE_DIR}/src/ground/main/GroundMainWindowSetup.cpp
+    ${CMAKE_SOURCE_DIR}/src/ground/widgets/StorageManagerDialog.cpp
     ${CMAKE_SOURCE_DIR}/src/ground/main/GroundMainWindowState.cpp
     ${CMAKE_SOURCE_DIR}/src/ground/main/GroundMainWindowState.h
     ${CMAKE_SOURCE_DIR}/src/ground/main/GroundMainWindowTelemetry.cpp

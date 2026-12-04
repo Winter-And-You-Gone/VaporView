@@ -32,6 +32,9 @@ public:
     bool openTcpAsync(const QString& host, quint16 port);
     void close();
     bool isOpen() const;
+    quint32 sendStorageOperation(bool deleting, const QByteArray& payload) {
+        return sendDeviceOperation(SkyDeviceId::All, deleting ? DeviceOperation::DeleteStorage : DeviceOperation::ListStorage, payload);
+    }
     quint64 linkGeneration() const;
     double receiveBitsPerSecond() const;
     double transmitBitsPerSecond() const;
