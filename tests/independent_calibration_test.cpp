@@ -197,7 +197,7 @@ int main(int argc,char **argv)
         for(int i=0;i<4;++i)stage.samples[816][i].feature.peak=i+1;
         const auto rawBefore=stage.toJson().value("channels");
         const QSet<QString> batch{stage.samples[816][0].feature.id,stage.samples[816][1].feature.id};
-        check(audited.exclude(stage.id,816,batch,true,QStringLiteral("软件测试批量审核"),&error),"batch exclusion");
+        check(audited.exclude(stage.id,816,batch,true,{},&error),"batch exclusion with an optional empty reason");
         const auto statistics=stage.statistics(816);
         check(statistics.used==2 && statistics.mean==3.5 && std::abs(statistics.standardDeviation-std::sqrt(0.5))<1e-12,"review recomputes stage mean and sample deviation");
         check(stage.statistics(1368).used==4 && stage.toJson()["channels"]==rawBefore,"batch review preserves both raw channels");
@@ -205,6 +205,9 @@ int main(int argc,char **argv)
         check(auditStore.generate(audited,QStringLiteral("软件审核往返"),saved,&error),"review audit persists in self-contained file");
         auto restored=auditStore.read(saved.filename,false,&error).project;
         check(restored.stages[0].operations.size()==2 && restored.stages[0].statistics(816).used==2,"batch audit reload retains exclusions");
+        check(restored.revision==audited.revision,"file round-trip preserves the reviewed project revision");
+        for(const auto& operation : restored.stages[0].operations)
+            check(operation.excluded && operation.reason.isEmpty(),"file round-trip preserves empty exclusion reasons");
         check(restored.exclude(stage.id,816,batch,false,QStringLiteral("软件测试批量恢复"),&error) && restored.fits.isEmpty(),"batch restoration invalidates saved fit revision");
         check(restored.stages[0].statistics(816).used==4 && restored.stages[0].operations.size()==4 && restored.stages[0].toJson()["channels"]==rawBefore,"batch restoration retains complete raw and audit history");
     }

@@ -8,7 +8,8 @@ namespace VaporView::Ground::Calibration
 class CalibrationReviewPlot final : public QWidget
 {
 public:
-    explicit CalibrationReviewPlot(QWidget *parent = nullptr);
+    enum class Mode { Review, Acquisition };
+    explicit CalibrationReviewPlot(Mode mode = Mode::Review, QWidget *parent = nullptr);
     void setStage(const ConcentrationStage&, int wavelength);
     void setSelection(const QSet<QString>&);
     QSet<QString> selection() const { return selected_; }
@@ -19,6 +20,7 @@ protected:
     void mouseMoveEvent(QMouseEvent *) override;
     void mouseReleaseEvent(QMouseEvent *) override;
 private:
+    Mode mode_;
     ConcentrationStage stage_;
     int wavelength_ = 816;
     QSet<QString> selected_;
@@ -27,7 +29,7 @@ private:
     QPair<double,double> bounds_{0,1};
     QSet<QString> excluded_;
     QRectF plotRect() const;
-    QPointF position(int index) const;
+    QPointF position(int index, const QRectF& box) const;
     QPair<double,double> range() const;
 };
 class CalibrationFitPlot final : public QWidget

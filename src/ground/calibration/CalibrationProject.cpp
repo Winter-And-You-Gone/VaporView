@@ -245,7 +245,6 @@ void CalibrationProject::invalidateFits()
 }
 bool CalibrationProject::exclude(const QString& sid,int w,const QSet<QString>& ids,bool excluded,const QString& reason,QString *error)
 {
-    if (excluded && reason.trimmed().isEmpty()) { *error=QStringLiteral("请填写排除原因"); return false; }
     for (auto& stage:stages) if(stage.id==sid) {
         QSet<QString> available; for(const auto& r:stage.samples.value(w)) available.insert(r.feature.id);
         if(ids.isEmpty() || !available.contains(ids)) { *error=QStringLiteral("请选择当前波长的有效记录标识"); return false; }
@@ -339,8 +338,7 @@ QString CalibrationProject::validate(bool requireFits) const
         }
         int previous=0;
         for(const auto& op:s.operations) {
-            if(!local.contains(op.recordId) || op.revision<previous || op.revision>revision || op.revision<1 || !date(op.utc) ||
-               (op.excluded && op.reason.trimmed().isEmpty())) return QStringLiteral("人工审核日志无效");
+            if(!local.contains(op.recordId) || op.revision<previous || op.revision>revision || op.revision<1 || !date(op.utc)) return QStringLiteral("人工审核日志无效");
             previous=op.revision;
         }
     }
