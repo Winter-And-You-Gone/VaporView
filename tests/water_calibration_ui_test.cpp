@@ -1299,6 +1299,36 @@ int main(int argc,char **argv)
     sixStageFitLayout();
     restoredReviewSelection();
     restoredStageEditors();
+    {
+        Rig rig;
+        const auto source = rig.complete().project;
+        const auto legacyFit = [&](int wave) {
+            auto dataset = Dataset::create(source.name, wave, channelForWavelength(wave), "ppmv");
+            for (const auto& stage : source.stages) {
+                Sample sample;
+                sample.feature = stage.samples.value(wave).first().feature;
+                sample.concentration = stage.concentration;
+                dataset.samples.append(sample);
+            }
+            const auto result = FitModel::create("linear",1)->fit(dataset);
+            check(result.success, qPrintable(result.error));
+            return result.fit;
+        };
+        QString error;
+        const auto imported = CalibrationProject::importLegacy(legacyFit(816), legacyFit(1368), &error);
+        CalibrationFileStore store(rig.root.path());
+        check(error.isEmpty() && store.saveDraft(imported, &error), qPrintable(error));
+        rig.service->openProject(store.draftPath(imported.id), true);
+        rig.service->synchronize();
+        WaterCalibrationPage page(nullptr, rig.root.path(), rig.service);
+        page.show();
+        control<QTabWidget>(page,"calibrationWorkspaces")->setCurrentIndex(2);
+        QApplication::processEvents();
+        auto *warning = control<QLabel>(page,"calibrationFitWarning");
+        check(control<QLabel>(page,"calibrationFitMetricsContext")->text().contains(QStringLiteral("最大阶段误差 —")) &&
+              warning->isVisible() && !warning->text().isEmpty() && warning->toolTip().contains(QStringLiteral("缺失的原始阶段")),
+              "stage-free legacy import shows unavailable error and the original fit warning");
+    }
     pendingFitWorkspace();
     fitGridGeometry();
     fileWorkspace();
@@ -1479,26 +1509,53 @@ int main(int argc,char **argv)
         compare.stage(200,4,4);
         compare.service->addStage(340, 2000); compare.service->synchronize();
         compare.pair(6, 4);
+        WaterCalibrationPage review(nullptr,compare.root.path(),compare.service);
+        review.resize(1280, 900); review.show();
         compare.service->startStage(2); compare.service->synchronize();
+        QApplication::processEvents();
         for (int peak : {5, 7, 5, 7}) {
             compare.now += 500;
             compare.pair(peak, 4);
         }
-        WaterCalibrationPage review(nullptr,compare.root.path(),compare.service);
-        review.resize(1280, 1000); review.show();
         control<QTabWidget>(review,"calibrationWorkspaces")->setCurrentIndex(2); QApplication::processEvents();
         auto *choices = control<QTableWidget>(review,"calibrationStageMetrics");
         auto *results = control<QComboBox>(review,"calibrationFitComparison");
         auto *metrics = control<QTableWidget>(review,"calibrationStageMetrics");
         auto *context = control<QLabel>(review,"calibrationFitState");
-        check(!results->isEnabled() && metrics->rowCount() == 3 && metrics->item(0,3)->text() == QStringLiteral("—"), "no stage predictions before a fit exists");
+        check(!results->isEnabled() && metrics->rowCount() == 3, "live acquisition populates three rows before fitting");
+        const auto acquired = compare.service->view().project;
+        for (int row = 0; row < metrics->rowCount(); ++row) {
+            const auto& stage = acquired.stages[row];
+            for (int col : {1, 3, 4, 5})
+                check(metrics->item(row,col) && metrics->item(row,col)->text() == QStringLiteral("—"), "unfitted metrics show placeholders");
+            check(metrics->item(row,2) && metrics->item(row,2)->text().toDouble() == acquired.referenceConcentration(816, stage) &&
+                  metrics->item(row,6) && metrics->item(row,6)->text() == QString::number(stage.statistics(816).used),
+                  "each completed stage immediately shows its reference and effective cycle count");
+        }
         auto *progress = control<QProgressBar>(review,"calibrationFitProgress");
         check(choices->rowCount()==3,"completed stages are independently selectable");
         const auto fit = [&]{ control<QPushButton>(review,"calibrationFit")->click(); compare.service->synchronize(); QApplication::processEvents(); };
         choices->item(2,0)->setCheckState(Qt::Unchecked); fit();
+        auto *tabs = control<QTabWidget>(review,"calibrationWorkspaces");
+        tabs->setCurrentIndex(3);
+        auto *generate = control<QPushButton>(review,"calibrationGenerate");
+        const auto generateAndSettle = [&] {
+            generate->click();
+            for (int pass=0; pass<3; ++pass) { compare.service->synchronize(); QApplication::processEvents(); }
+        };
+        generateAndSettle();
+        check(compare.service->view().files.size()==1 && !generate->isEnabled(),"saving the sole group retires its preview");
+        tabs->setCurrentIndex(2);
+        check(results->count()==1 && results->currentIndex()==0,"sole saved group remains selected");
+        results->activated(0);
+        tabs->setCurrentIndex(3);
+        check(control<QPushButton>(review,"calibrationPendingRow")->isVisible() && generate->isEnabled(),"reactivating the same group restores the pending preview");
+        generateAndSettle();
+        check(compare.service->view().files.size()==2,"reactivated group writes a second file");
+        tabs->setCurrentIndex(2);
         choices->item(2,0)->setCheckState(Qt::Checked); fit();
         check(results->count()==2 && results->itemText(1).contains(QStringLiteral("★已采用")) && progress->value()==progress->maximum(),
-              "two groups retain distinct comparison rows, common-data error and completed progress");
+              "two groups retain distinct comparison rows, the adopted marker and completed progress");
         check(metrics->isVisible() && metrics->rowCount() == 3 &&
               metrics->item(2,1)->text() == QStringLiteral("参与") && context->text().contains(QStringLiteral("已采用")),
               "default stage metrics belong to the adopted curve");
@@ -1546,8 +1603,10 @@ int main(int argc,char **argv)
         review.setTheme(false, 100);
         control<QPushButton>(review,"calibrationApplyFit")->click();
         compare.service->synchronize(); QApplication::processEvents();
+        const auto priorFiles = compare.service->view().files;
         compare.service->generateFile("subset"); compare.service->synchronize();
-        QString error; const auto files=compare.service->view().files;
+        QString error; auto files=compare.service->view().files;
+        for (const auto& path : priorFiles) files.removeAll(path);
         check(files.size()==1,"selected subset generates a calibration file");
         auto saved=CalibrationFileStore(compare.root.path()).read(files.first(),false,&error);
         check(saved.valid && saved.project.stages.size()==3 && saved.project.fits[816].stageIds.size()==2,
