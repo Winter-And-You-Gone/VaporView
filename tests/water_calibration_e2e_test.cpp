@@ -151,7 +151,7 @@ int main(int argc,char **argv)
     const auto rows=read(QDir(dir).filePath("calibration_concentrations.jsonl"));
     const auto row=QJsonDocument::fromJson(rows.trimmed()).object();
     check(row["valid"].toBool()&&row["initial_concentration"].toDouble()==7500&&row["unit"]==WaterCalibrationUnits::integratedColumn&&row["vcal_sha256"]==f.sha256,"recorded initial concentration traces vcal and parameters");
-    check(!row["compensated"].toBool()&&row["compensation_status"].toString().contains(QStringLiteral("未进行")),"uncompensated state explicit");
+    check(row["compensated"] == true && row["compensation_status"] == QStringLiteral("默认温压补偿"),"default unity compensation recorded");
     auto historical=QJsonDocument::fromJson(read(QDir(dir).filePath("calibration_snapshot.json"))).object();
     check(QFile::remove(f.filename),"original file can be removed after Session stop");
     auto original=CalibrationFileStore::decode(QJsonDocument(historical["vcal_document"].toObject()).toJson(QJsonDocument::Compact),false,&error);
@@ -264,7 +264,7 @@ int main(int argc,char **argv)
               "Sky restart automatically closes the interrupted recording");
         const auto recorded=readRecordedConcentrations(QDir(session).filePath("calibration_snapshot.json"));
         check(recorded.success&&recorded.rows.size()==1&&recorded.rows[0].toObject()["unit"]==WaterCalibrationUnits::integratedColumn&&
-              recorded.rows[0].toObject()["status"].toString() == QStringLiteral("有效初始浓度；未进行温压补偿") &&
+              recorded.rows[0].toObject()["status"].toString() == QStringLiteral("有效浓度（默认温压补偿）") &&
               std::abs(recorded.rows[0].toObject()["initial_concentration"].toDouble()-40.0)<1e-8,"headless Sky records extrapolated 1368 nm concentration");
         check(restarted.setCalibrationSnapshot(snapshot,&error) && restarted.start(base,"",0,&error) &&
               restarted.sessionDirectory() != session && restarted.stop(&error), "Sky starts a new session after recovery");

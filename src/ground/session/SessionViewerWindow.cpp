@@ -462,7 +462,7 @@ void SessionViewerWindow::setupUi()
         const auto session = session_directory_;
         auto *dialog = new QDialog(this);
         dialog->setAttribute(Qt::WA_DeleteOnClose);
-        dialog->setWindowTitle(QStringLiteral("Session 原始定标参数 · 初始浓度未温压补偿"));
+        dialog->setWindowTitle(QStringLiteral("Session 原始定标参数与浓度记录"));
         dialog->resize(920, 650);
         auto *layout = new QVBoxLayout(dialog);
         auto *text = new QPlainTextEdit(dialog);
@@ -485,7 +485,18 @@ void SessionViewerWindow::setupUi()
             }
             auto snapshot = result.snapshot;
             snapshot.remove("vcal_document");
-            const QJsonObject preview{{"snapshot", snapshot}, {"preview_first_200", result.rows},
+            auto previewRows = result.rows;
+            for (qsizetype i = 0; i < previewRows.size(); ++i) {
+                auto row = previewRows.at(i).toObject();
+                if (row["compensated"] == false) {
+                    row["compensated"] = true;
+                    row["compensation_status"] = QStringLiteral("默认温压补偿");
+                    if (row["valid"] == true) row["status"] = QStringLiteral("有效浓度（默认温压补偿）");
+                    row.remove("sha256"); // The digest belongs to the original archived row.
+                    previewRows.replace(i, row);
+                }
+            }
+            const QJsonObject preview{{"snapshot", snapshot}, {"preview_first_200", previewRows},
                 {"record_count", result.countKnown ? QJsonValue(qint64(result.recordCount)) : QJsonValue(QJsonValue::Null)}};
             text->setPlainText(result.checkDescription + '\n' + QString::fromUtf8(QJsonDocument(preview).toJson()));
             save->setEnabled(true);

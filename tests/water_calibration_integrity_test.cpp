@@ -156,7 +156,7 @@ int main(int argc, char **argv)
         "both exact range boundaries are inclusive");
     for (double peak : {std::nextafter(fit.rMin, -INFINITY), std::nextafter(fit.rMax, INFINITY)}) {
         const auto result = calculate(atPeak(original, peak), 816, &fit);
-        expect(result.valid && result.status == QStringLiteral("有效初始浓度；未进行温压补偿"), "one ULP outside a boundary is a valid extrapolation");
+        expect(result.valid && result.status == QStringLiteral("有效浓度（默认温压补偿）"), "one ULP outside a boundary is a valid extrapolation");
     }
     auto untraceable = original; untraceable.feature.id.clear(); untraceable.feature.sessionDirectory.clear();
     expect(!calculate(untraceable, 816, &fit).valid, "no valid concentration without original record provenance");

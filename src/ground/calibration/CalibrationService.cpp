@@ -998,7 +998,7 @@ QString CalibrationService::saveSelection(const CalibrationFile& file, const Cal
     }
     setSelectedFile(file);
     state_.companion = other;
-    message(file.valid ? QStringLiteral("已选择 %1；验证用线性模型，初始浓度未进行温压补偿").arg(state_.selectionNames())
+    message(file.valid ? QStringLiteral("已选择 %1；验证用线性模型，使用默认温压补偿").arg(state_.selectionNames())
                        : QStringLiteral("两路均未选用定标文件"));
     return {};
 }
