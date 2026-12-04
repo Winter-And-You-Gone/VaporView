@@ -53,6 +53,7 @@
 #include <QSemaphore>
 using namespace IndependentCalibrationTest;
 template<class T>T *control(QWidget& page,const char *id){auto *w=page.findChild<T*>(id);check(w,"named independent UI control exists");return w;}
+static double luminance(QColor color);
 static void checkDarkSurfaces(WaterCalibrationPage &page, QTabWidget *tabs)
 {
     page.setTheme(true, 100);
@@ -173,12 +174,12 @@ static void restoredReviewSelection()
         (excluded ? exclude : restore)->click();
         rig.service->synchronize();
         QApplication::processEvents();
-        check(control<QLabel>(page,"calibrationPointStatus")->text()==(excluded ? QStringLiteral("人工排除") : QStringLiteral("保留")) &&
+        check(control<QLabel>(page,"calibrationPointStatus")->text()==(excluded ? QStringLiteral("● 人工排除") : QStringLiteral("● 保留")) &&
               control<QLabel>(page,"calibrationPointReason")->toolTip()==input->text() &&
-              control<QLabel>(page,"calibrationPointQuality")->text()==QStringLiteral("无效"),
+              control<QLabel>(page,"calibrationPointQuality")->text()==QStringLiteral("质量无效"),
               "a quality-invalid sample shows its latest manual review status and reason");
-        const auto *counts = control<QTableWidget>(page,"calibrationStageStatistics")->item(0,1);
-        check(counts && counts->text()=="4 / 3 / 1 / 0 / 3","a reviewed invalid point stays outside usable statistics");
+        const auto *counts = control<QLabel>(page,"calibrationKpi0");
+        check(counts && counts->text().endsWith(">3</span> / 4") && control<QLabel>(page,"calibrationKpi1")->text().endsWith(">1</span> / 0"),"a reviewed invalid point stays outside usable statistics");
     }
     load({});
     reviewGesture(*plot,QPoint(1,1),QPoint(1,1),Qt::ControlModifier);
@@ -198,7 +199,7 @@ void largeReview()
             auto record=original;auto& f=record.feature;f.streamIdentity=stream;f.waveformSequence=quint64(i+1);f.cycleId=quint32(i+1);
             f.hostTimeUs=1700000000000000ULL+quint64(i)*25000;
             f.id=QString::fromLatin1(QCryptographicHash::hash((f.streamIdentity+'|'+QString::number(f.channel)+'|'+QString::number(f.waveformSequence)).toUtf8(),QCryptographicHash::Sha256).toHex());
-            f.peak=i==10001?9.0:i==8?7.0:i==0?1.0:2.0;rows.append(record);
+            f.peak=i==10001?9.0:i==8?7.0:i==0?1.0:i==10002?2.123456789:2.0;rows.append(record);
         }
     }
     project.stages[1].samples[816].first().feature.qualityFlags |= Session::Overflow;
@@ -309,16 +310,16 @@ void largeReview()
         const auto checked = r.service->view().project.stages.first();
         check(checked.operations.last().reason.isEmpty() && checked.statistics(816).excluded==(excluded ? 2 : 0) &&
               checked.isExcluded(id)==excluded && checked.isExcluded(rows[8].feature.id)==excluded &&
-              status->text()==(excluded ? QStringLiteral("人工排除") : QStringLiteral("保留")) &&
+              status->text()==(excluded ? QStringLiteral("● 人工排除") : QStringLiteral("● 保留")) &&
               reviewPlot->selection()==peaks,"batch review updates the selected IDs, counts and current status");
-        const auto *counts = control<QTableWidget>(page,"calibrationStageStatistics")->item(0,1);
-        check(counts && counts->text()==(excluded ? "24000 / 24000 / 0 / 2 / 23998" : "24000 / 24000 / 0 / 0 / 24000"),
+        const auto *counts = control<QLabel>(page,"calibrationKpi0");
+        check(counts && counts->text().endsWith(excluded ? ">23998</span> / 24000" : ">24000</span> / 24000") && control<QLabel>(page,"calibrationKpi1")->text().endsWith(excluded ? ">2</span>" : "0 / 0"),
               "the statistics cell displays raw, valid, invalid, excluded and used counts after each batch review");
     }
     reviewGesture(*reviewPlot,high,high);
     check(reviewPlot->selection()==QSet<QString>{id} && count->text()==QStringLiteral("已选 1 条") &&
           position->text()=="#10002 (10002/24000)" && recordId->toolTip()==id &&
-          control<QLabel>(page,"calibrationPointPeak")->toolTip()=="9" &&
+          control<QLabel>(page,"calibrationPointPeak")->text()==QStringLiteral("峰值 R 9") &&
           control<QLabel>(page,"calibrationPointTime")->toolTip()=="2023-11-15 06:17:30.025",
           "clicking a thinned point replaces the rectangle and displays its raw ID, peak and Beijing time");
     input->setText(QStringLiteral("离群峰"));
@@ -327,11 +328,11 @@ void largeReview()
         const auto pixmap = reviewPlot->grab();
         return pixmap.toImage().pixelColor(high.toPoint()*pixmap.devicePixelRatio());
     };
-    check(status->text()==QStringLiteral("人工排除") && reason->toolTip()==input->text() &&
+    check(status->property("tone")=="warning" && status->text()==QStringLiteral("● 人工排除") && reason->toolTip()==input->text() &&
           pointColor()==QColor("#9b9da3"),"current point immediately shows its exclusion reason and grey fill");
     input->clear();
     restore->click(); r.service->synchronize(); QApplication::processEvents();
-    check(status->text()==QStringLiteral("保留") && reason->toolTip()==QStringLiteral("—") &&
+    check(status->text()==QStringLiteral("● 保留") && reason->toolTip()==QStringLiteral("—") &&
           pointColor()==QColor("#267fb4"),"restoring a point clears its exclusion reason and restores the blue fill");
     reviewGesture(*reviewPlot,box.topRight(),box.topRight());
     check(reviewPlot->selection().isEmpty() && count->text()==QStringLiteral("已选 0 条") && !exclude->isEnabled(),
@@ -356,21 +357,38 @@ void largeReview()
               reviewPlot->x()==strip->x() && reviewPlot->width()==strip->width() &&
               reviewPlot->geometry().bottom()<strip->y() && strip->geometry().bottom()<input->y(),
               "full-width scatter is directly above the detail strip and review actions");
-        for (auto *field : strip->findChildren<QWidget *>(Qt::FindDirectChildrenOnly))
-            check(field->isVisible() && field->width()>0 && field->geometry().contains(field->x()+1,strip->height()/2),
-                  "every point detail is visible on one line");
-        check(recordId->text()!=recordId->toolTip() && recordId->toolTip()==rows[10002].feature.id,
-              "the elided record ID retains its full tooltip");
-        auto *stats = control<QTableWidget>(page,"calibrationStageStatistics");
-        check(stats->rowViewportPosition(0)+stats->rowHeight(0)<=stats->viewport()->height(),
-              "the statistics row remains visible above its horizontal scrollbar");
+        auto *peak = control<QLabel>(page,"calibrationPointPeak");
+        auto *metadata = control<QFrame>(page,"calibrationPointMetadata");
+        check(peak->geometry().bottom() < metadata->y() && peak->width() >= peak->sizeHint().width() &&
+              peak->text() == QStringLiteral("峰值 R %1").arg(rows[10002].feature.peak,0,'g',10),
+              "peak is displayed in full above the metadata strip");
+        const auto peakPixels = peak->grab().toImage();
+        const QColor paper = peakPixels.pixelColor(peakPixels.width()/2, 1);
+        const double light = luminance(paper) + 0.05;
+        double contrast = 1;
+        for (int y=peakPixels.height()/4; y<3*peakPixels.height()/4; ++y)
+            for (int x=peakPixels.width()/8; x<7*peakPixels.width()/8; ++x) {
+                const double ink = luminance(peakPixels.pixelColor(x,y)) + 0.05;
+                contrast = std::max(contrast, std::max(light / ink, ink / light));
+            }
+        check(contrast >= 4.5, "peak text meets 4.5:1 contrast in both themes");
+        check(recordId->toolTip()==rows[10002].feature.id, "full record ID remains available");
+        check(status->property("tone")=="kept" && !status->wordWrap(), "retained status is a single-line semantic chip");
+        auto *first = control<QLabel>(page,"calibrationKpi0");
+        int right = -1;
+        for (int i=0; i<5; ++i) {
+            auto *value = page.findChild<QLabel *>(QStringLiteral("calibrationKpi%1").arg(i));
+            check(value && value->isVisible() && !value->wordWrap() && value->y()==first->y() &&
+                  value->x()>right && value->width()>=value->minimumSizeHint().width(), "five KPI groups fit one row");
+            right = value->geometry().right();
+        }
         check(std::abs(input->palette().color(QPalette::PlaceholderText).lightness()-input->palette().color(QPalette::Base).lightness())>50,
               "exclusion reason placeholder remains readable in both themes");
     }
     auto *stagePicker = control<QComboBox>(page,"calibrationReviewStage");
     stagePicker->setCurrentIndex(1);
-    check(position->text()=="#1 (1/4)" && status->text()==QStringLiteral("质量无效") &&
-          control<QLabel>(page,"calibrationPointQuality")->text()==QStringLiteral("无效") &&
+    check(position->text()=="#1 (1/4)" && status->property("tone")=="invalid" && status->text()==QStringLiteral("● 质量无效") &&
+          control<QLabel>(page,"calibrationPointQuality")->text()==QStringLiteral("质量无效") &&
           reason->toolTip()==project.stages[1].samples[816].first().feature.invalidReason(),
           "switching stages focuses even a quality-invalid first sample and explains its status");
     for (int i=1; i<4; ++i) next->click();
@@ -1111,7 +1129,7 @@ static void pendingFitWorkspace()
                 checkAccentText(image);
             }
             if (i==1) {
-                auto *stats=control<QTableWidget>(page,"calibrationStageStatistics");
+                auto *stats=control<QFrame>(page,"calibrationStageStatistics");
                 check(stats->geometry().right()<action->x() && qAbs(stats->geometry().center().y()-action->geometry().center().y())<=1,
                       "review confirmation shares the statistics row");
             }
