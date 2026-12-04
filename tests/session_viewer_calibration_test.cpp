@@ -138,6 +138,29 @@ int main(int argc, char **argv)
           "manual files have no synthetic cycles");
     check(store.saveDraft(project,&error), qPrintable(error));
     check(viewer.openSessionPath(store.draftPath(project.id)), "open draft with acquired cycles");
+    auto expectTrend = [&](const QVector<PeakRecord>& records, int current) {
+        auto* trend = viewer.findChild<QWidget*>("calibrationViewerPeakTrend");
+        check(trend && trend->isVisible(), "peak trend is visible");
+        std::unique_ptr<SessionPeakPlotWidget> expected(createSessionPeakPlotWidget(trend->parentWidget()));
+        expected->resize(trend->size());
+        expected->setEnglish(true);
+        expected->setPlotMode(SessionPeakPlotWidget::PlotMode::Polyline);
+        QVector<float> peaks;
+        QVector<quint64> timestamps;
+        for (const auto& record : records) {
+            peaks.append(record.feature.peak);
+            timestamps.append(record.feature.hostTimeUs);
+        }
+        expected->setPeakValues(peaks,timestamps);
+        expected->setCurrentFrame(current);
+        check(trend->grab().toImage()==expected->grab().toImage(),"peak trend displays recorded peaks, times and selected cycle");
+    };
+    wave = viewer.findChild<QComboBox*>("calibrationViewerWavelength");
+    wave->setCurrentIndex(wave->findData(816));
+    cycles = viewer.findChild<QTableView*>("calibrationViewerCycles");
+    cycles->selectRow(3);
+    expectTrend(rows,3);
+    check(!viewer.findChild<QWidget*>("calibrationViewerWaveform")->isVisible(), "peak-only draft row hides empty waveform");
     const auto journal = QDir(moved).filePath(run + ".jsonl");
     auto jsonLine = [](QJsonObject object){return QJsonDocument(object).toJson(QJsonDocument::Compact) + '\n';};
     write(journal,jsonLine({{"event","begin"},{"run",run},{"task",project.id},{"wavelength_nm",816},{"concentration",5}}) +
@@ -145,6 +168,7 @@ int main(int argc, char **argv)
     for (const auto& path : {journal,rawPath,QDir(moved).filePath(run+".adc.dat")}) {
         check(viewer.openSessionPath(path), "open evidence and companion files");
         check(viewer.findChild<QTableView *>("calibrationViewerCycles")->model()->rowCount()==1,"journal cycle is displayed");
+        expectTrend({rows[1]},0);
         check(VaporViewTest::processEventsUntil(5000,[&]{
             return viewer.findChild<QLabel *>("calibrationViewerCycleStatus")->text().contains("range 5 … 10");
         }),"journal resolves companion waveform");

@@ -135,6 +135,12 @@ CalibrationViewerPage::CalibrationViewerPage(QString filename, CalibrationProjec
     controls->addStretch();
     layout->addLayout(controls);
 
+    peakTitle_ = new QLabel(this);
+    layout->addWidget(peakTitle_);
+    peakPlot_ = createSessionPeakPlotWidget(this);
+    peakPlot_->setObjectName("calibrationViewerPeakTrend");
+    peakPlot_->setPlotMode(SessionPeakPlotWidget::PlotMode::Polyline);
+    layout->addWidget(peakPlot_);
     plot_ = createSessionWavePlotWidget(this);
     plot_->setObjectName("calibrationViewerWaveform");
     layout->addWidget(plot_);
@@ -193,6 +199,8 @@ void CalibrationViewerPage::setEnglish(bool english)
     stage_->setCurrentIndex(std::max(previousStage, 0));
     wave_->setCurrentIndex(std::max(previousWave, 0));
     locate_->setText(english ? "Locate waveform folder…" : "定位波形目录…");
+    peakTitle_->setText(english ? "Peak R trend" : "峰值 R 趋势");
+    peakPlot_->setEnglish(english);
     selectStage();
     if (previousRow > 0) cycles_->selectRow(previousRow);
 }
@@ -212,6 +220,19 @@ void CalibrationViewerPage::selectStage()
     summary_->setText(details.join("   ·   "));
     const int stage = stage_->currentIndex();
     model_->select(stage >= 0 ? &project_.stages.at(stage) : nullptr, wave, english_);
+    QVector<float> peaks;
+    QVector<quint64> times;
+    const int count = model_->rowCount();
+    peaks.reserve(count);
+    times.reserve(count);
+    for (int row = 0; row < count; ++row) {
+        const auto& feature = model_->record(row).feature;
+        peaks.append(feature.peak);
+        times.append(feature.hostTimeUs);
+    }
+    peakPlot_->setPeakValues(peaks, times);
+    peakPlot_->setVisible(count > 0);
+    peakTitle_->setVisible(count > 0);
     if (model_->rowCount()) cycles_->selectRow(0);
     else selectCycle();
 }
@@ -223,8 +244,9 @@ void CalibrationViewerPage::selectCycle()
     plot_->setSamples({});
     component_->setEnabled(false);
     locate_->hide();
-    plot_->setVisible(model_->rowCount() > 0);
     const int row = cycles_->currentIndex().row();
+    peakPlot_->setCurrentFrame(row);
+    plot_->hide();
     if (row < 0 || row >= model_->rowCount()) {
         status_->setText(english_ ? "No acquired cycles." : "没有采集周期。");
         component_->hide();
@@ -289,6 +311,7 @@ void CalibrationViewerPage::displayComponent()
     else for (qsizetype i = 0; i < stream_.fragmentFirstPoints.size(); ++i)
         copy(stream_.fragmentFirstPoints[i], stream_.fragmentPointCounts[i]);
     plot_->setSamples(samples);
+    plot_->show();
     status_->setText(QString(english_ ? "Cycle %1 · %2 · %3/%4 points · range %5 … %6"
                                       : "周期 %1 · %2 · %3/%4 点 · 范围 %5 … %6")
         .arg(stream_.cycleId).arg(preferredComponent_).arg(stored).arg(stream_.totalPoints).arg(minimum).arg(maximum));

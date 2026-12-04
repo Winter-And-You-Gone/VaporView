@@ -28,7 +28,7 @@ private:
     };
     QString label(const char* zh, const char* en) const;
     void inspectRow(int index);
-    void showDetails(int index, const QJsonObject& entry);
+    void showDetails(int index, const QJsonObject& entry, bool listOnly = false);
     void populate(int index);
     QJsonArray selected(int index, qint64& bytes) const;
     void updateButtons(int index);

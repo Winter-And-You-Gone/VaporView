@@ -11,6 +11,7 @@ class QTableView;
 namespace VaporView::Ground::SessionUi
 {
 class CalibrationCycleModel;
+class SessionPeakPlotWidget;
 class SessionWavePlotWidget;
 
 class CalibrationViewerPage final : public QWidget
@@ -34,10 +35,11 @@ private:
     QString preferredComponent_ = QStringLiteral("H2");
     FpgaWave::CompletedStream stream_;
     QComboBox *stage_, *wave_, *component_;
-    QLabel *summary_, *status_;
+    QLabel *summary_, *status_, *peakTitle_;
     QPushButton *locate_;
     QTableView *cycles_;
     CalibrationCycleModel *model_;
     SessionWavePlotWidget *plot_;
+    SessionPeakPlotWidget *peakPlot_;
 };
 }
