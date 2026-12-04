@@ -143,7 +143,9 @@ bool CalibrationWaves::read(const QString& directory, const QJsonObject& ref, qu
     const auto size = ref["size"].toInteger();
     if (!validRun(run) || !ok || offset < 0 || size < 5 || size > maxFrame)
         return false;
-    QFile file(QDir(directory).filePath(run + ".waves"));
+    const QFileInfo info(QDir(directory).filePath(run + ".waves"));
+    if (!info.isFile() || info.isSymLink() || info.isJunction()) return false;
+    QFile file(info.absoluteFilePath());
     if (!file.open(QIODevice::ReadOnly) || !file.seek(offset))
         return false;
     const auto frame = file.read(size);

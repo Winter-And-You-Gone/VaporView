@@ -159,6 +159,7 @@ public:
     GroundRecordingStopSummary stop();
 
     GroundRecordingStatus status() const;
+    QString activeSessionDirectory() const;
     bool isSessionOpen() const;
     bool isActive() const;
     bool isPaused() const;

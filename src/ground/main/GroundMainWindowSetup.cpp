@@ -632,22 +632,35 @@ QVector<TitleApplicationMenuRow *> enabledVisibleTitleApplicationMenuRows(QWidge
 
 void MainWindow::openStorageManager()
 {
+    if (state_->storage_manager_) {
+        state_->storage_manager_->show();
+        state_->storage_manager_->raise();
+        state_->storage_manager_->activateWindow();
+        return;
+    }
     const auto root = QDir(configuredRecordingDirectory()).absolutePath();
     const auto service = state_->calibration_service_;
     const auto base = QDir(service->storageDirectory());
-    const auto recording = state_->recording_service_->status();
-    const auto session = recording.sessionOpen ? QFileInfo(recording.sessionDirectory).fileName() : QString();
     VaporView::StorageCatalog::Catalog catalog{root,
         {{"sessions", root}, {"calibration_evidence", base.filePath("evidence")},
          {"calibration_drafts", base.filePath("drafts")}, {"calibration_archive", base.filePath("archive")}},
-        [session, service](const QString& category, const QString& name) {
+        [recorder = state_->recording_service_.get(), service](const QString& category, const QString& name) {
+            const auto session = QFileInfo(recorder->activeSessionDirectory()).fileName();
             if (category == "sessions" && name.compare(session, Qt::CaseInsensitive) == 0)
                 return QStringLiteral("正在录制中，禁止删除");
             return service->storageLockReason(category, name);
         }};
-    VaporView::StorageManagerDialog dialog(catalog, state_->remote_sky_controller_.get(), state_->is_english_, this);
-    dialog.localDeletionFinished = [service] { service->refreshFiles(); };
-    dialog.exec();
+    auto* dialog = new VaporView::StorageManagerDialog(catalog, state_->remote_sky_controller_.get(), state_->is_english_, this);
+    state_->storage_manager_ = dialog;
+    dialog->setAttribute(Qt::WA_DeleteOnClose);
+    dialog->localDeletionFinished = [service] { service->refreshFiles(); };
+    dialog->openInDataViewer = [this](const QString& path) {
+        onOpenSessionViewerClicked();
+        return state_->session_viewer_window_->openSessionPath(path);
+    };
+    dialog->show();
+    dialog->raise();
+    dialog->activateWindow();
 }
 
 void MainWindow::setupMenuBar()

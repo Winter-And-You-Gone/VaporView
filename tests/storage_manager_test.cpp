@@ -64,6 +64,35 @@ int main(int argc,char** argv) {
         last = e["modified_ms"].toInteger();
         if (e["name"]=="a.vcaldraft") require(e["size_bytes"].toInt()==4 && e["file_count"].toInt()==2,"draft pair stats");
     }
+    {
+        QTemporaryDir samples;
+        QDir base(samples.path());
+        StorageCatalog::Catalog formats{base.path(), {}, {}};
+        auto put = [&](QString category, QString name, QByteArray data) {
+            base.mkpath(category);
+            formats.directories[category] = base.filePath(category);
+            QFile output(base.filePath(category + "/" + name));
+            require(output.open(QIODevice::WriteOnly) && output.write(data)==data.size(),"write summary fixture");
+        };
+        const QByteArray project = R"({"project":{"name":"sample","wavelength_nm":1368,"stages":[{},{}]}})";
+        put("calibration_drafts","task.vcaldraft",project);
+        put("calibration_archive","task.vcal",project);
+        put("calibration_evidence","run.jsonl",R"({"event":"begin","wavelength_nm":1368,"concentration":0,"wave_location":"sky"})");
+        put("calibration_evidence","run.waves",QByteArray("\x0d\0\0\0",4) + R"({"source":49})");
+        const auto scanned = StorageCatalog::scanStorage(formats)["entries"].toArray();
+        require(scanned.size()==4,"all calibration formats scanned");
+        for (const auto& v : scanned) {
+            const auto e=v.toObject();
+            const auto summary=e["summary"].toString();
+            if (e["name"]=="run.waves") require(summary.contains("DLIA") && summary.contains("816 nm"),"wave header");
+            else if (e["name"]=="run.jsonl") require(summary.contains("0 ppmv") && summary.contains("天空端"),"journal header");
+            else require(summary.contains("1368 nm") && summary.contains("sample") && summary.contains("2 阶段"),"project summary");
+        }
+    }
+    const auto active = StorageCatalog::inspectStorageEntry(catalog,"sessions","active");
+    require(active["ok"].toBool() && active["locked"].toBool() && active["children"].toArray().size()==1 &&
+        active["summary"].toString().contains("Session"),"inspect locked Session");
+    require(!StorageCatalog::inspectStorageEntry(catalog,"sessions","../old")["ok"].toBool(),"inspect traversal denied");
     QJsonArray denied;
     for (const auto& name : QStringList{"..","x/y","x\\y",root.path(),"active","unmanaged"})
         denied.append(item("sessions",name));
@@ -75,8 +104,18 @@ int main(int argc,char** argv) {
         StorageManagerDialog dialog(catalog,nullptr,true);
         auto* table = dialog.findChild<QTableWidget*>("localStorageTable");
         until([&]{return table->rowCount()==4;});
+        auto* details = dialog.findChild<QPushButton*>("localStorageDetailsButton");
+        require(details && !details->isEnabled(),"details needs selection");
+        QString opened;
+        dialog.openInDataViewer = [&](const QString& path){ opened = path; return true; };
         for (int r=0; r<table->rowCount(); ++r) {
-            if (table->item(r,2)->text()=="active") require(!(table->item(r,0)->flags() & Qt::ItemIsUserCheckable),"locked checkbox");
+            if (table->item(r,2)->text()=="active") {
+                require(!(table->item(r,0)->flags() & Qt::ItemIsUserCheckable),"locked checkbox");
+                table->selectRow(r);
+                require(details->isEnabled(),"locked row permits details");
+                details->click();
+                until([&]{return opened==root.filePath("active");});
+            }
             if (table->item(r,2)->text()=="held") table->item(r,0)->setCheckState(Qt::Checked);
         }
         for (auto* b : dialog.findChild<QWidget*>("remoteStorageTab")->findChildren<QPushButton*>())
@@ -119,6 +158,10 @@ int main(int argc,char** argv) {
     for (const auto& v : call(DeviceOperation::ListStorage,{})["entries"].toArray())
         if (v.toObject()["locked"].toBool()) locked=v.toObject()["name"].toString();
     require(!locked.isEmpty(),"sky active session");
+    const auto inspected=call(DeviceOperation::InspectStorage,item("sessions","old"));
+    require(inspected["ok"].toBool() && inspected["path"]==root.filePath("old") &&
+        inspected["children"].toArray().first().toObject()["name"]=="session.json","sky inspect contents");
+    require(!call(DeviceOperation::InspectStorage,item("sessions","../old"))["ok"].toBool(),"sky inspect traversal denied");
     auto result=call(DeviceOperation::DeleteStorage,{{"items",QJsonArray{item("sessions",locked),item("sessions","old"),item("calibration_evidence","raw"),item("sessions","unmanaged")}}});
     require(result["failed"].toArray().size()==2 && result["deleted"].toArray().size()==2 && root.exists("unmanaged/precious") && root.exists(locked),"sky deletion boundaries");
     require(sky.stopRecording(&error),qPrintable(error));

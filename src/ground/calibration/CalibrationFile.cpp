@@ -19,7 +19,8 @@ namespace
 QJsonObject document(const CalibrationProject& p,const QString& kind)
 {
     QJsonObject j{{"kind",kind},{"schema_version",1},{"file_id",calibrationUuid()},
-        {"created_utc",calibrationUtcNow()},{"project",p.toJson()}};
+        {"created_utc",calibrationUtcNow()},{"project",p.toJson()},
+        {"catalog",QJsonObject{{"name",p.name},{"wavelength_nm",p.wavelengthNm},{"stage_count",p.stages.size()}}}};
     if (kind == QStringLiteral("vaporview_calibration_draft")) {
         if (p.reviewComplete) j["review_complete"] = true;
         if (p.fileGenerated) j["file_generated"] = true;

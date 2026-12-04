@@ -35,6 +35,9 @@ public:
     quint32 sendStorageOperation(bool deleting, const QByteArray& payload) {
         return sendDeviceOperation(SkyDeviceId::All, deleting ? DeviceOperation::DeleteStorage : DeviceOperation::ListStorage, payload);
     }
+    quint32 inspectStorage(const QByteArray& payload) {
+        return sendDeviceOperation(SkyDeviceId::All, DeviceOperation::InspectStorage, payload);
+    }
     quint64 linkGeneration() const;
     double receiveBitsPerSecond() const;
     double transmitBitsPerSecond() const;

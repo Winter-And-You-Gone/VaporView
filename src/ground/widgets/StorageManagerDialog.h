@@ -15,17 +15,20 @@ public:
     StorageManagerDialog(StorageCatalog::Catalog local, Ground::Devices::RemoteSkyController* remote,
                          bool english, QWidget* parent = nullptr);
     ~StorageManagerDialog() override;
+    std::function<bool(const QString&)> openInDataViewer;
     std::function<void()> localDeletionFinished;
 private:
     struct Page {
         QLabel *overview, *summary, *result;
         QTableWidget* table;
         QComboBox* filter;
-        QPushButton *refresh, *remove, *all, *none;
+        QPushButton *refresh, *remove, *all, *none, *details;
         QJsonArray entries;
         bool busy = false;
     };
     QString label(const char* zh, const char* en) const;
+    void inspectRow(int index);
+    void showDetails(int index, const QJsonObject& entry);
     void populate(int index);
     QJsonArray selected(int index, qint64& bytes) const;
     void updateButtons(int index);
@@ -37,6 +40,7 @@ private:
     QTabWidget* tabs_;
     Page pages_[2]{};
     quint32 pending_ = 0;
+    bool remoteInspect_ = false;
     bool remoteDelete_ = false;
     QFutureWatcher<QJsonObject> watcher_;
 };

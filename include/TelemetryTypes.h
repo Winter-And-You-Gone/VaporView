@@ -129,6 +129,7 @@ enum class DeviceOperation : quint8
     FpgaControl = 30,
     ListStorage = 40,
     DeleteStorage = 41,
+    InspectStorage = 42,
 };
 
 enum class SkyDeviceId : quint8

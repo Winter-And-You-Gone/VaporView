@@ -1275,11 +1275,56 @@ QString SessionViewerWindow::resolveSessionDirectory(const QString& path) const
     return VaporView::Ground::SessionLoader::resolveSessionDirectory(path);
 }
 
+static VaporView::Ground::Calibration::CalibrationFile readEvidence(const QString& path, QString& error)
+{
+    using namespace VaporView::Ground::Calibration;
+    QFile journal(path);
+    CalibrationFile result;
+    if (!journal.open(QIODevice::ReadOnly)) { error = journal.errorString(); return {}; }
+    const auto begin = QJsonDocument::fromJson(journal.readLine(1024 * 1024)).object();
+    const auto run = begin["run"].toString();
+    if (begin["event"] != "begin" || run.isEmpty()) { error = QStringLiteral("缺少定标采集头"); return {}; }
+    auto& project = result.project;
+    project = CalibrationProject::create(begin["task"].toString() + " · " + run, begin["unit"].toString("ppmv"));
+    project.id = begin["task"].toString();
+    project.wavelengthNm = begin["wavelength_nm"].toInt();
+    auto stage = ConcentrationStage::create(begin["concentration"].toDouble());
+    stage.id = begin["stage"].toString();
+    stage.note = begin["stage_note"].toString();
+    stage.evidenceRuns.append(run);
+    while (!journal.atEnd()) {
+        const auto line = journal.readLine(1024 * 1024);
+        const auto event = QJsonDocument::fromJson(line).object();
+        if (event.isEmpty()) { error = QStringLiteral("无效的定标记录"); return {}; }
+        if (event["event"] != "cycle") continue;
+        PeakRecord record;
+        record.feature = decltype(record.feature)::fromJson(event["feature"].toObject(), &error);
+        if (!error.isEmpty()) return {};
+        record.rawWave = event["raw_wave"].toObject();
+        if (record.rawWave["run"] != run) record.rawWave = {};
+        stage.samples[record.feature.channel == 0x31 ? 816 : 1368].append(std::move(record));
+    }
+    project.stages.append(std::move(stage));
+    result.valid = true;
+    return result;
+}
+
 bool SessionViewerWindow::openSessionPath(const QString& path)
 {
     if (session_loading_ || ppkBusy()) return false;
-    if (!QFileInfo(path).isDir() && path.endsWith(".vcal", Qt::CaseInsensitive))
-        return loadCalibrationFile(QFileInfo(path).absoluteFilePath());
+    const QFileInfo info(path);
+    if (info.isFile()) {
+        if (path.endsWith(".vcal", Qt::CaseInsensitive) || path.endsWith(".vcaldraft", Qt::CaseInsensitive))
+            return loadCalibrationFile(info.absoluteFilePath(), path.endsWith(".vcaldraft", Qt::CaseInsensitive));
+        QString journal = info.absoluteFilePath();
+        for (const QString suffix : {QString(".waves"), QString(".adc.dat")})
+            if (journal.endsWith(suffix, Qt::CaseInsensitive)) journal = journal.chopped(suffix.size()) + ".jsonl";
+        if (journal.endsWith(".jsonl", Qt::CaseInsensitive)) {
+            const QFileInfo evidence(journal);
+            if (!evidence.isFile() || evidence.isSymLink() || evidence.isJunction()) return false;
+            return loadCalibrationFile(journal, false);
+        }
+    }
     const QString sessionDirectory = resolveSessionDirectory(path);
     if (sessionDirectory.isEmpty())
     {
@@ -1299,7 +1344,7 @@ bool SessionViewerWindow::openSessionPath(const QString& path)
     return true;
 }
 
-bool SessionViewerWindow::loadCalibrationFile(const QString& path)
+bool SessionViewerWindow::loadCalibrationFile(const QString& path, bool draft)
 {
     using namespace VaporView::Ground::Calibration;
     setCurrentPage(Page::Data);
@@ -1310,12 +1355,16 @@ bool SessionViewerWindow::loadCalibrationFile(const QString& path)
     QString error;
     QFutureWatcher<CalibrationFile> watcher;
     connect(&watcher, &QFutureWatcher<CalibrationFile>::finished, &waiting, &QEventLoop::quit);
-    watcher.setFuture(QtConcurrent::run([path, &error] { return CalibrationFileStore().read(path, false, &error); }));
+    const bool journal = path.endsWith(".jsonl", Qt::CaseInsensitive);
+    watcher.setFuture(QtConcurrent::run([path, draft, journal, &error] {
+        return journal ? readEvidence(path, error) : CalibrationFileStore().read(path, draft, &error);
+    }));
     waiting.exec(QEventLoop::ExcludeUserInputEvents);
     auto file = watcher.result();
     if (file.valid) {
         auto *content = session_content_->parentWidget();
         calibration_page_ = new CalibrationViewerPage(path, std::move(file.project), is_english_, content);
+        if (journal) calibration_page_->setEvidenceDirectory(QFileInfo(path).absolutePath());
         content->layout()->addWidget(calibration_page_);
         session_content_->hide();
         QSettings settings("VaporView", "SessionViewer");
