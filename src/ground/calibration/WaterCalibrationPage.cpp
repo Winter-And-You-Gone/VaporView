@@ -1027,7 +1027,7 @@ WaterCalibrationPage::WaterCalibrationPage(QWidget *parent,const QString& root,s
     footer->setObjectName("calibrationFileFooter");
     auto *footerLayout = new QHBoxLayout(footer);
     footerLayout->setContentsMargins(0, 4, 0, 0);
-    for (const auto& note : {QStringLiteral("验证用线性模型 C=aR+b；显示初始浓度，未进行温压补偿。文件长期有效，不自动过期。"),
+    for (const auto& note : {QStringLiteral("验证用线性模型 C=aR+b；使用默认温压补偿。文件长期有效，不自动过期。"),
                              QStringLiteral("文件和草稿固定保存于程序安装目录 calibrations/，写入失败不会改存其他目录。")}) {
         auto *label = new QLabel(note, footer);
         label->setWordWrap(true);
@@ -1201,7 +1201,7 @@ void WaterCalibrationPage::refresh()
         s.currentFile->setText(s.currentFile->text() + QStringLiteral(" · 下次录制：") + v.nextSelectionName);
     QStringList live;for(int w:{816,1368}){const auto c=v.live.value(w);live.append(QStringLiteral("%1：%2").arg(WaterCalibrationUnits::opticalChannel(w == 816 ? 1 : 0)).arg(c.valid?QString::number(c.initial,'g',8)+" "+c.unit:!c.status.isEmpty()?c.status:v.selected.valid && !v.selected.project.fits.contains(w)?QStringLiteral("当前文件未定标此波长"):QStringLiteral("等待有效周期和定标参数")));}
     QStringList peaks;for(int w:{816,1368})peaks.append(QStringLiteral("%1 最近 R=%2").arg(WaterCalibrationUnits::opticalChannel(w == 816 ? 1 : 0)).arg(v.recentPeaks.contains(w)?QString::number(v.recentPeaks[w],'g',8):QStringLiteral("无数据")));
-    s.live->setText(live.join("    ")+QStringLiteral("    初始浓度 · 未温压补偿\n")+peaks.join("    ")+(v.connected?QStringLiteral("    设备在线"):QStringLiteral("    设备未连接")));
+    s.live->setText(live.join("    ")+QStringLiteral("    默认温压补偿\n")+peaks.join("    ")+(v.connected?QStringLiteral("    设备在线"):QStringLiteral("    设备未连接")));
     const auto fill = [](QComboBox *combo, const QStringList& paths, const auto& label) {
         const auto previous = combo->currentData();
         const QSignalBlocker blocker(combo);

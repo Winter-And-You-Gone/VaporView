@@ -137,7 +137,7 @@ bool verifyConcentrations(const QDir& source, const QDir& output)
     const auto visit = reader.visit(Category::Concentrations, {timeUs, timeUs}, [&](const Record& record) {
         return record.sequence == sequence && record.timestampUs == timeUs && record.fields == row &&
             record.fields["initial_concentration"] == 2.125 && record.fields["unit"] == "ppmv" &&
-            record.fields["quality_flags"] == 1 && !record.fields["compensated"].toBool();
+            record.fields["quality_flags"] == 1 && record.fields["compensated"] == false;
     });
     VERIFY(visit && visit.records == 1);
     const auto result = reader.exportTo(Category::Concentrations, {timeUs, timeUs}, output.absolutePath());

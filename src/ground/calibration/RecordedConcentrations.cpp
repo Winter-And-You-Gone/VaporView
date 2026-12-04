@@ -83,7 +83,7 @@ bool RowValidator::validate(const QJsonObject& row, QString& error)
         : concentration.isNull();
     if (!points || validPoints > points || (quality & ~31) || (!peak.isDouble() && !peak.isNull()) ||
         !valid.isBool() || !resultMatchesValidity || row["status"].toString().isEmpty() ||
-        row["compensated"] != false || row["compensation_status"].toString().isEmpty() ||
+        !row["compensated"].isBool() || row["compensation_status"].toString().isEmpty() ||
         row["environment_status"].toString().isEmpty()) {
         error = QStringLiteral("Session 浓度结果或质量字段无效");
         return false;

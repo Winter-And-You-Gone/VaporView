@@ -87,7 +87,7 @@ inline bool calculateWaterInitial(double a,double b,double peak,
     if(!std::isfinite(peak)) {status=QStringLiteral("没有有效的完整周期峰值");return false;}
     initial=evaluateWaterLinear(a,b,peak);
     if(!std::isfinite(initial) || initial<0) {status=QStringLiteral("初始浓度非有限或小于零");return false;}
-    status = QStringLiteral("有效初始浓度；未进行温压补偿");
+    status = QStringLiteral("有效浓度（默认温压补偿）");
     return true;
 }
 inline QString concentrationRecordId(const QString& session, quint32 channel, quint64 sequence)
@@ -113,8 +113,8 @@ inline QJsonObject calculateRuntimeConcentration(const QJsonObject& runtime,cons
         {"peak",std::isfinite(f.peak)?QJsonValue(f.peak):QJsonValue(QJsonValue::Null)},
         {"initial_concentration",valid?QJsonValue(initial):QJsonValue(QJsonValue::Null)},
         {"valid",valid},{"status",status},{"quality_flags",double(f.quality)},
-        {"original_points",double(l.originalPoints)},{"valid_points",double(f.validPoints)},{"peak_index",double(f.peakIndex)},{"compensated",false},
-        {"compensation_status",QStringLiteral("未进行温压补偿")},{"environment_status","unavailable"},
+        {"original_points",double(l.originalPoints)},{"valid_points",double(f.validPoints)},{"peak_index",double(f.peakIndex)},{"compensated",true},
+        {"compensation_status",QStringLiteral("默认温压补偿")},{"environment_status","unavailable"},
         {"vcal_file_id",runtime["file_id"]},{"vcal_sha256",runtime["file_sha256"]},
         {"model_parameters",p},{"unit",p["unit"]},{"model_version",1},{"origin",runtime["origin"]}};
     if (runtime.contains("temperature_pressure_factor")) result["temperature_pressure_factor"]=1.0;

@@ -5,6 +5,7 @@
 #include "ground/session/SessionWaveformRepository.h"
 #include "shared/session/SessionPackageLayout.h"
 #include <QCoreApplication>
+#include <QCryptographicHash>
 #include <QDir>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -47,7 +48,7 @@ static void testLiveWaterSnapshot()
     snapshot = service.liveSnapshot();
     check(!snapshot.inSitu1368.valid && snapshot.inSitu1368.id.isEmpty() && snapshot.inSitu1368.ageMs == -1 &&
           snapshot.column816.valid && snapshot.column816.ageMs == 1831 &&
-          std::abs(snapshot.column816.value - 45000) < 1e-8 && snapshot.column816.status == QStringLiteral("有效初始浓度；未进行温压补偿"), "a stream gap expires only the silent channel at read time");
+          std::abs(snapshot.column816.value - 45000) < 1e-8 && snapshot.column816.status == QStringLiteral("有效浓度（默认温压补偿）"), "a stream gap expires only the silent channel at read time");
     service.synchronize();
     check(!service.view().live.contains(1368) && service.view().live.contains(816), "tick agrees with snapshot freshness");
     rig.pair(5, 4, true);
@@ -122,7 +123,7 @@ int main(int argc,char **argv)
     check(relocated.success&&relocated.samples.isEmpty()&&relocated.duplicates==4,"copying or moving standard Session does not duplicate original features");
     const auto predictionFit=fitted.fit;
     auto sample=dataset.samples.first();auto concentration=calculate(sample,816,&predictionFit);
-    check(concentration.valid&&concentration.value==5&&!concentration.compensated&&concentration.status.contains(QStringLiteral("未进行温压补偿")),"known prediction, explicitly uncompensated");
+    check(concentration.valid&&concentration.value==5&&concentration.compensated&&concentration.status.contains(QStringLiteral("默认温压补偿")),"known prediction, unity compensation");
     check(concentration.origin=="software_test"&&!calculate(sample,1368,&fitted.fit).valid,"software-test label and wavelength isolation");
     sample.feature.channel=0x30;check(!calculate(sample,816,&fitted.fit).valid,"DLIA isolation");sample=dataset.samples.first();
     for (int peak : {1, 5}) {
@@ -131,7 +132,7 @@ int main(int argc,char **argv)
         for (const auto *field : {"peak", "max_value"})
             outside.feature.fields[outside.feature.headers.indexOf(QLatin1String(field))] = QString::number(peak);
         const auto predicted = calculate(outside, 816, &predictionFit);
-        check(predicted.valid && predicted.value == 2 * peak + 1 && predicted.status == QStringLiteral("有效初始浓度；未进行温压补偿"),
+        check(predicted.valid && predicted.value == 2 * peak + 1 && predicted.status == QStringLiteral("有效浓度（默认温压补偿）"),
               "extrapolate above and below the standards with the fitted slope and intercept");
         const auto historical = calculate(outside, 816, &predictionFit, PredictionPolicy::LegacyCalibratedRange);
         QString archiveError;
@@ -178,7 +179,25 @@ int main(int argc,char **argv)
     check(!importSession(temp.filePath("gone"),dataset,1,true).success,"missing source Session is explicit");
     check(exportResults(temp.filePath("results.json"),{concentration},&error,{predictionFit}),"export nested provenance atomically");
     const auto result=QJsonDocument::fromJson(read(temp.filePath("results.json"))).object()["results"].toArray().first().toObject();
-    check(result["origin"]=="software_test"&&!result["compensated"].toBool()&&result["input"].toObject()["feature"].toObject()["id"]==concentration.input.feature.id,"export is traceable and never calls simulated concentration real");
+    check(result["origin"]=="software_test"&&result["compensated"] == true && result["compensation_model"] == "default_unity"&&result["input"].toObject()["feature"].toObject()["id"]==concentration.input.feature.id,"export is traceable and never calls simulated concentration real");
+    auto historicalPackage = QJsonDocument::fromJson(read(temp.filePath("results.json"))).object();
+    auto historicalRow = result;
+    historicalRow["compensated"] = false;
+    historicalRow["compensation_model"] = "unconfigured";
+    historicalRow["compensation_status"] = QStringLiteral("未进行温压补偿");
+    historicalRow["status"] = QStringLiteral("有效初始浓度；未进行温压补偿");
+    historicalPackage["results"] = QJsonArray{historicalRow};
+    historicalPackage.remove("sha256");
+    historicalPackage["sha256"] = QString::fromLatin1(QCryptographicHash::hash(
+        QJsonDocument(historicalPackage).toJson(QJsonDocument::Compact), QCryptographicHash::Sha256).toHex());
+    QFile historicalFile(temp.filePath("old-results.json"));
+    check(historicalFile.open(QIODevice::WriteOnly), "open historical export fixture");
+    historicalFile.write(QJsonDocument(historicalPackage).toJson());
+    historicalFile.close();
+    const auto historicalSnapshot = readResults(historicalFile.fileName());
+    check(historicalSnapshot.success && historicalSnapshot.results.size() == 1 &&
+          historicalSnapshot.results.first().compensated && historicalSnapshot.results.first().value == concentration.value,
+          "historical export reads with unity compensation and the original value");
     const auto metadata=SessionLoader::loadMetadata(first);auto catalog=SessionWaveformRepository::loadCatalog(metadata.metadata);
     check(catalog.success,"existing Session history catalog loads");const auto peaks=SessionWaveformRepository::loadCachedPeakSeries(catalog.catalog);
     check(peaks.success&&peaks.peakValues.size()==4&&peaks.peakValues[0]==2&&std::isnan(peaks.peakValues[2]),"viewer shares feature reader with quality gaps");

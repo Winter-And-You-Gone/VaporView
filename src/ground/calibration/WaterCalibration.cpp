@@ -76,11 +76,11 @@ public:
     }
     double evaluate(const Fit& f, double r) const override { return VaporView::Session::evaluateWaterLinear(f.a,f.b,r); }
 };
-class UnconfiguredCompensation final : public CompensationModel
+class DefaultUnityCompensation final : public CompensationModel
 {
 public:
     CompensationResult apply(double initial, const Environment&) const override
-    { return {false, initial, QStringLiteral("有效初始浓度；未进行温压补偿")}; }
+    { return {true, initial, QStringLiteral("有效浓度（默认温压补偿）")}; }
 };
 bool containsSimulation(const QJsonValue& v)
 {
@@ -460,7 +460,7 @@ ConcentrationResult calculate(const Sample& sample, int wavelength, const Fit *f
         return fail(QStringLiteral("峰值超出定标范围；未外推"));
     QString predictionStatus;
     if(!VaporView::Session::calculateWaterInitial(fit->a,fit->b,sample.feature.peak,r.initial,predictionStatus))return fail(predictionStatus);
-    const auto compensation = UnconfiguredCompensation().apply(r.initial, sample.environment);
+    const auto compensation = DefaultUnityCompensation().apply(r.initial, sample.environment);
     r.value = compensation.value; r.compensated = compensation.applied; r.status = compensation.applied ? compensation.status : predictionStatus; r.valid = true;
     return r;
 }
@@ -472,8 +472,8 @@ QJsonObject ConcentrationResult::toJson() const
             {"host_time_us",QString::number(input.feature.hostTimeUs)}, {"peak",optional(input.feature.peak)},
             {"record_id",input.feature.id}, {"source_session",input.feature.sessionDirectory},
             {"fpga_channel",int(input.feature.channel)}, {"quality_flags",double(input.feature.qualityFlags)},
-            {"unit", unit}, {"compensated", compensated}, {"compensation_model", "unconfigured"},
-            {"compensation_status", QStringLiteral("未进行温压补偿")}, {"wavelength_nm", wavelengthNm},
+            {"unit", unit}, {"compensated", compensated}, {"compensation_model", "default_unity"},
+            {"compensation_status", QStringLiteral("默认温压补偿")}, {"wavelength_nm", wavelengthNm},
             {"calibration_id", calibrationId}, {"dataset_id", datasetId}, {"dataset_revision", datasetRevision},
             {"algorithm", algorithm}, {"calculated_utc", calculatedUtc}, {"origin", origin}, {"input", rawInput}};
 }

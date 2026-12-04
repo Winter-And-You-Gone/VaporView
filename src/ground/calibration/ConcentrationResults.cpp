@@ -54,7 +54,13 @@ bool decodeResult(const QJsonObject& json, const QMap<QString, Fit>& fits,
                                                                        : PredictionPolicy::Extrapolate;
     result = calculate(sample, wavelength, it == fits.cend() ? nullptr : &it.value(), policy);
     result.calculatedUtc = json["calculated_utc"].toString();
-    const auto expected = result.toJson();
+    auto expected = result.toJson();
+    if (json["compensation_model"] == "unconfigured") {
+        expected["compensation_model"] = "unconfigured";
+        expected["compensated"] = false;
+        expected["compensation_status"] = QStringLiteral("未进行温压补偿");
+        if (result.valid) expected["status"] = QStringLiteral("有效初始浓度；未进行温压补偿");
+    }
     for (auto field = expected.begin(); field != expected.end(); ++field) {
         if (legacy && field.key() == "compensation_status" && !json.contains(field.key())) continue;
         if (json[field.key()] != field.value()) {
