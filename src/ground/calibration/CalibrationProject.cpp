@@ -432,6 +432,7 @@ CalibrationProject CalibrationProject::fromJson(QJsonObject j,QString *error,con
         }
         for(const auto& op:o["exclusions"].toArray()) {
             const auto x=op.toObject();if(!x["excluded"].isBool()) { *error=QStringLiteral("排除状态类型错误");return p; }
+            if (x.contains("reason") && !x["reason"].isString()) { *error=QStringLiteral("排除原因必须为字符串");return p; }
             s.operations.append({x["record_id"].toString(),x["reason"].toString(),x["utc"].toString(),x["excluded"].toBool(),x["revision"].toInt()});
         }
         if(observer)observer("stage_records");

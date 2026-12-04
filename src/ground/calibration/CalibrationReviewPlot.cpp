@@ -11,6 +11,13 @@ namespace VaporView::Ground::Calibration
 CalibrationReviewPlot::CalibrationReviewPlot(Mode mode, QWidget *parent):QWidget(parent), mode_(mode) {setMinimumHeight(230);}
 void CalibrationReviewPlot::setStage(const ConcentrationStage& s,int w) {
     stage_=s;wavelength_=w;selected_.clear();bounds_=range();excluded_.clear();
+    const auto& rows = s.samples[w];
+    firstTimeUs_ = lastTimeUs_ = rows.isEmpty() ? 0 : qint64(rows.first().feature.hostTimeUs);
+    for (const auto& row : rows) {
+        const auto time = qint64(row.feature.hostTimeUs);
+        firstTimeUs_ = std::min(firstTimeUs_,time);
+        lastTimeUs_ = std::max(lastTimeUs_,time);
+    }
     for(const auto& op:s.operations){if(op.excluded)excluded_.insert(op.recordId);else excluded_.remove(op.recordId);}update();
 }
 void CalibrationReviewPlot::setSelection(const QSet<QString>& ids) {selected_=ids;update();}
@@ -24,8 +31,9 @@ QPair<double,double> CalibrationReviewPlot::range() const
 QPointF CalibrationReviewPlot::position(int i, const QRectF& box) const
 {
     const auto& rows=stage_.samples[wavelength_];const auto bounds=bounds_;
-    const auto first=rows.first().feature.hostTimeUs,last=rows.last().feature.hostTimeUs;
-    const double x=last>first?double(rows[i].feature.hostTimeUs-first)/double(last-first):double(i)/std::max(1,int(rows.size())-1);
+    const double x = lastTimeUs_ > firstTimeUs_
+        ? double(qint64(rows[i].feature.hostTimeUs) - firstTimeUs_) / double(lastTimeUs_ - firstTimeUs_)
+        : double(i)/std::max(1,int(rows.size())-1);
     const auto v=rows[i].feature.peak;
     return {box.left()+x*box.width(),std::isfinite(v)?box.bottom()-(v-bounds.first)/(bounds.second-bounds.first)*box.height():box.bottom()};
 }
@@ -68,12 +76,13 @@ void CalibrationReviewPlot::mouseReleaseEvent(QMouseEvent *e)
     if(!(e->modifiers()&Qt::ControlModifier))selected_.clear();
     const auto& rows=stage_.samples[wavelength_];const auto selection=QRect(start_,end_).normalized();
     const auto box=plotRect();
+    int nearest = -1;
     if((start_-end_).manhattanLength()<6) {
-        int nearest=-1;double distance=144;
+        double distance=144;
         for(int i=0;i<rows.size();++i){const auto d=position(i,box)-end_;const double sq=d.x()*d.x()+d.y()*d.y();if(sq<distance){distance=sq;nearest=i;}}
         if(nearest>=0)selected_.insert(rows[nearest].feature.id);
     }else for(int i=0;i<rows.size();++i)if(selection.contains(position(i,box).toPoint()))selected_.insert(rows[i].feature.id);
-    update();if(selectionChanged)selectionChanged();
+    update();if(selectionChanged)selectionChanged(nearest);
 }
 QColor CalibrationFitPlot::lineColor(int index)
 {

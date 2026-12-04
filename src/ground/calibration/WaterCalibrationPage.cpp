@@ -36,6 +36,7 @@
 #include <QLineEdit>
 #include <QListWidget>
 #include <QMessageBox>
+#include <QMouseEvent>
 #include <QPainter>
 #include <QPlainTextEdit>
 #include <QProgressBar>
@@ -64,6 +65,20 @@ namespace
 {
 constexpr int SampleRecordIdColumn = 4;
 constexpr int SamplesPerPage = 8;
+
+class StageSecondsBox final : public QDoubleSpinBox
+{
+protected:
+    QString textFromValue(double value) const override
+    {
+        auto text = QDoubleSpinBox::textFromValue(value);
+        if (text.contains(locale().decimalPoint())) {
+            while (text.endsWith(locale().zeroDigit())) text.chop(1);
+            if (text.endsWith(locale().decimalPoint())) text.chop(locale().decimalPoint().size());
+        }
+        return text;
+    }
+};
 
 QPushButton *button(const QString& text,const char *id,QLayout *row,std::function<void()> action)
 {
@@ -106,7 +121,7 @@ const std::array<StepGuide, 6> StepGuides{{
                     "选择对应阶段，换入标气，等气路和信号稳定后勾选确认，再点开始 / 继续采集。\n"
                     "等所选波长有效采集达到目标、阶段显示完成，再换下一档。暂停后核对数据与标气，重新确认稳定后继续。")},
     {QStringLiteral("审核采集数据"),
-     QStringLiteral("在审核页逐阶段查看所选波长的趋势与样本。有异常点时，选点、填写原因，再点排除选中点。\n"
+     QStringLiteral("在审核页逐阶段查看所选波长的趋势与样本。有异常点时，选点后点击排除选中点，原因可选。\n"
                     "核对各个阶段后，点确认审核完成。采集或排除记录变更后，重新核对数据。")},
     {QStringLiteral("波长拟合"),
      QStringLiteral("勾选阶段后点击拟合（阶段均值等权），核对所选波长的公式、残差、R²、RMSE 和标气覆盖范围。\n"
@@ -409,8 +424,8 @@ struct WaterCalibrationPage::State
     bool dark = false;
     QLineEdit *name,*note,*reason,*filename;
     QComboBox *taskWave,*wave,*fitWave,*files,*drafts,*reviewStage;
-    QDoubleSpinBox *concentration,*cellPath;
-    QSpinBox *seconds,*samplePage;
+    QDoubleSpinBox *concentration,*cellPath,*seconds;
+    QSpinBox *samplePage;
     QCheckBox *stable;
     QTableWidget *stages,*samples,*statistics;
     QLabel *concentrationUnit,*status,*progressText,*currentFile,*live,*fitSummary;
@@ -467,6 +482,18 @@ struct WaterCalibrationPage::State
                                 + (bar->maximum() ? bar->sizeHint().height() : 0));
     }
     QSet<QString> selectedIds;
+    void readPageSelection(bool keepOtherPages) {
+        if (keepOtherPages) {
+            for (int row=0; row<samples->rowCount(); ++row)
+                if (auto *id=samples->item(row,SampleRecordIdColumn)) selectedIds.remove(id->text());
+        } else {
+            selectedIds.clear();
+        }
+        for (const auto& row : samples->selectionModel()->selectedRows())
+            selectedIds.insert(samples->item(row.row(),SampleRecordIdColumn)->text());
+        review->setSelection(selectedIds);
+        selectedCount->setText(QStringLiteral("已选 %1 条").arg(selectedIds.size()));
+    }
     void showPageSelection() const {
         const QSignalBlocker block(samples);
         QItemSelection selection;
@@ -704,7 +731,8 @@ WaterCalibrationPage::WaterCalibrationPage(QWidget *parent,const QString& root,s
     stageRow->addLayout(acquisitionColumn, 44);
     a->addLayout(stageRow, 1);
     auto *stageForm=new QHBoxLayout;s.concentration=new QDoubleSpinBox;s.concentration->setObjectName("calibrationStageConcentration");s.concentration->setDecimals(8);s.concentration->setRange(0,1e12);
-    s.seconds=new QSpinBox;s.seconds->setObjectName("calibrationStageSeconds");s.seconds->setRange(1,86400);s.seconds->setValue(600);
+    s.seconds=new StageSecondsBox;s.seconds->setObjectName("calibrationStageSeconds");
+    s.seconds->setDecimals(3);s.seconds->setRange(0.001,86400);s.seconds->setSingleStep(0.001);s.seconds->setValue(600);
     s.note=new QLineEdit;s.note->setPlaceholderText(QStringLiteral("阶段备注"));s.note->setObjectName("calibrationStageNote");
     s.concentrationUnit = new QLabel;
     stageForm->setSpacing(4);
@@ -723,11 +751,11 @@ WaterCalibrationPage::WaterCalibrationPage(QWidget *parent,const QString& root,s
     stageForm->addWidget(s.note, 2);
     stageEditor->addLayout(stageForm);
     auto *editRow=new ChipLayout(nullptr);
-    button(QStringLiteral("添加阶段"),"calibrationAddStage",editRow,[this]{auto& s=*state_;s.service->addStage(s.concentration->value(),quint64(s.seconds->value())*1000,s.note->text());});
+    button(QStringLiteral("添加阶段"),"calibrationAddStage",editRow,[this]{auto& s=*state_;s.service->addStage(s.concentration->value(),qRound64(s.seconds->value()*1000),s.note->text());});
     button(QStringLiteral("修改待采阶段"),"calibrationEditStage",editRow,[this]{
         auto& s = *state_;
         s.stable->setChecked(false);
-        s.service->editStage(s.selectedStageId, s.concentration->value(), quint64(s.seconds->value())*1000, s.note->text());
+        s.service->editStage(s.selectedStageId, s.concentration->value(), qRound64(s.seconds->value()*1000), s.note->text());
     });
     button(QStringLiteral("上移"),"calibrationStageUp",editRow,[this]{state_->service->moveStage(state_->selectedStageId,-1);});
     button(QStringLiteral("下移"),"calibrationStageDown",editRow,[this]{state_->service->moveStage(state_->selectedStageId,1);});stageEditor->addLayout(editRow);
@@ -1391,14 +1419,14 @@ WaterCalibrationPage::WaterCalibrationPage(QWidget *parent,const QString& root,s
     connect(s.reviewStage,&QComboBox::currentIndexChanged,this,[this](int i){state_->stageIndex=i;state_->reviewFingerprint.clear();state_->selectedIds.clear();refresh();});
     connect(s.samplePage,&QSpinBox::valueChanged,this,[this]{state_->reviewFingerprint.clear();refreshReview();});
     s.samples->setSelectionMode(QAbstractItemView::ExtendedSelection);
-    connect(s.samples,&QTableWidget::itemSelectionChanged,this,[this]{auto& s=*state_;
-        for (int row = 0; row < s.samples->rowCount(); ++row)
-            if (auto *id = s.samples->item(row,SampleRecordIdColumn)) s.selectedIds.remove(id->text());
-        for(const auto& index:s.samples->selectionModel()->selectedRows())s.selectedIds.insert(s.samples->item(index.row(),SampleRecordIdColumn)->text());
-        s.review->setSelection(s.selectedIds);
+    s.samples->viewport()->installEventFilter(this);
+    connect(s.samples,&QTableWidget::itemSelectionChanged,this,[this]{state_->readPageSelection(true);});
+    s.review->selectionChanged=[this](int clickedRow){
+        auto& s=*state_;
+        s.selectedIds=s.review->selection();
+        if (clickedRow >= 0) s.samplePage->setValue(1 + clickedRow / SamplesPerPage);
         s.selectedCount->setText(QStringLiteral("已选 %1 条").arg(s.selectedIds.size()));
-    });
-    s.review->selectionChanged=[this]{auto& s=*state_;s.selectedIds=s.review->selection();s.selectedCount->setText(QStringLiteral("已选 %1 条").arg(s.selectedIds.size()));s.showPageSelection();
+        s.showPageSelection();
     };
     for (const char *name : {"calibrationCreateTask","calibrationAddStage","calibrationEditStage","calibrationPauseStage",
                              "calibrationRestore","calibrationApplyFit","calibrationCombineDrafts"})
@@ -1410,6 +1438,17 @@ WaterCalibrationPage::WaterCalibrationPage(QWidget *parent,const QString& root,s
     setTheme(false);refresh();
 }
 WaterCalibrationPage::~WaterCalibrationPage()=default;
+bool WaterCalibrationPage::eventFilter(QObject *watched, QEvent *event)
+{
+    if (event->type() == QEvent::MouseButtonPress && watched == state_->samples->viewport()) {
+        const auto *click = static_cast<QMouseEvent *>(event);
+        if (click->button() == Qt::LeftButton && !(click->modifiers() & (Qt::ControlModifier | Qt::ShiftModifier))) {
+            // Qt need not emit itemSelectionChanged when the clicked row is already highlighted.
+            state_->readPageSelection(false);
+        }
+    }
+    return QWidget::eventFilter(watched,event);
+}
 void WaterCalibrationPage::hideEvent(QHideEvent *event)
 {
     setManualMode(false);
@@ -1443,12 +1482,13 @@ void WaterCalibrationPage::refresh()
         s.fitProgress->setValue(0);
     }
     if (oldTask != v.project.id) { s.selectedIds.clear(); s.stable->setChecked(false); s.selectableStages.clear(); s.fitStages->clear(); s.reviewFingerprint.clear(); }
-    if(oldTask!=v.project.id){s.name->setText(v.project.name);if(v.project.cellPathM>0)s.cellPath->setValue(v.project.cellPathM);s.stageIndex=-1;}
+    if(oldTask!=v.project.id){s.name->setText(v.project.name);s.stageIndex=-1;}
     s.concentrationUnit->setText(v.project.stageUnit());
     if(oldTask!=v.project.id && v.project.wavelengthNm){
         s.taskWave->setCurrentIndex(s.taskWave->findData(v.project.wavelengthNm));
         QSignalBlocker block(s.wave);s.wave->setCurrentIndex(v.project.wavelengthNm==816?0:1);
     }
+    if (oldTask!=v.project.id && v.project.cellPathM>0) s.cellPath->setValue(v.project.cellPathM);
     s.fitWave->setCurrentIndex(s.wave->currentIndex());
     s.fitWave->setEnabled(!v.project.wavelengthNm);
     s.wave->setEnabled(!v.project.wavelengthNm);
@@ -1528,7 +1568,7 @@ void WaterCalibrationPage::refresh()
         s.selectedStageId = currentId;
         const auto stage = v.project.stages.value(s.stageIndex);
         s.concentration->setValue(stage.concentration);
-        s.seconds->setValue(int(stage.configuredMs / 1000));
+        s.seconds->setValue(stage.configuredMs / 1000.0);
         s.note->setText(stage.note);
         s.stable->setChecked(false);
         s.selectedIds.clear();
@@ -2061,6 +2101,9 @@ void WaterCalibrationPage::refreshReview()
     auto& s=*state_;const auto& p=s.view.project;const int w=s.wave->currentIndex()==0?816:1368;
     if(s.stageIndex<0 || s.stageIndex>=p.stages.size()){
         QSignalBlocker block(s.samples);
+        const QSignalBlocker pageSignals(s.samplePage);
+        s.samplePage->setRange(1,1);
+        s.samplePage->setEnabled(false);
         s.samples->setRowCount(0);s.statistics->setRowCount(0);
         s.selectedIds.clear();
         s.review->setStage({},w);
@@ -2069,7 +2112,7 @@ void WaterCalibrationPage::refreshReview()
     const auto& stage=p.stages[s.stageIndex];const auto& rows=stage.samples[w];
     const auto key=stage.id+":"+QString::number(p.revision)+":"+QString::number(rows.size())+":"+QString::number(w)+":"+QString::number(s.samplePage->value());
     if(key!=s.reviewFingerprint) {
-        s.reviewFingerprint=key;const int pages=std::max(1,(int(rows.size())+SamplesPerPage-1)/SamplesPerPage);{ QSignalBlocker pageSignals(s.samplePage); s.samplePage->setMaximum(pages); }
+        s.reviewFingerprint=key;const int pages=std::max(1,(int(rows.size())+SamplesPerPage-1)/SamplesPerPage);{ QSignalBlocker pageSignals(s.samplePage); s.samplePage->setMaximum(pages); s.samplePage->setEnabled(pages>1); }
         const int offset=(s.samplePage->value()-1)*SamplesPerPage,count=std::min(SamplesPerPage,int(rows.size())-offset);
         QSignalBlocker block(s.samples);s.samples->setRowCount(std::max(0,count));
         for(int i=0;i<count;++i){const auto& row=rows[offset+i];const auto& f=row.feature;
