@@ -422,7 +422,8 @@ struct WaterCalibrationPage::State
     QComboBox *taskWave,*wave,*fitWave,*files,*drafts,*reviewStage;
     QDoubleSpinBox *concentration,*cellPath,*seconds;
     QCheckBox *stable;
-    QTableWidget *stages,*statistics;
+    QTableWidget *stages;
+    std::array<QLabel*, 5> kpi;
     QLabel *concentrationUnit,*progressText,*currentFile,*connectionBadge,*compensationBadge,*fitSummary;
     QProgressBar *progress, *fitProgress, *draftProgress;
     ElidedLabel *draftFeedback, *status;
@@ -474,28 +475,13 @@ struct WaterCalibrationPage::State
     CalibrationReviewPlot *trend816,*trend1368;
     QPushButton *previousPoint, *nextPoint, *excludePoints, *restorePoints;
     QLabel *pointPosition, *pointStatus, *pointQuality;
-    QLabel *statusCaption, *timeCaption;
-    ElidedLabel *pointPeak, *pointCycle, *pointTime, *pointId, *pointReason;
+    QLabel *pointPeak;
+    ElidedLabel *pointCycle, *pointTime, *pointId, *pointReason;
     QVector<PeakRecord> reviewRows;
     QSet<QString> selectedIds;
     QVector<int> boxRows;
     int focusRow = -1;
     int boxPosition = 0;
-
-    void sizeStatistics() const {
-        const auto *scroll = statistics->horizontalScrollBar();
-        statistics->setFixedHeight(statistics->horizontalHeader()->sizeHint().height()
-            + statistics->verticalHeader()->length() + 2*statistics->frameWidth()
-            + (scroll->maximum()>0 ? scroll->sizeHint().height() : 0));
-    }
-
-    void sizePointDetails(int width) const {
-        const bool compact = width < 65 * pointPosition->fontMetrics().height();
-        previousPoint->setText(compact ? QStringLiteral("←") : QStringLiteral("← 上一个"));
-        nextPoint->setText(compact ? QStringLiteral("→") : QStringLiteral("下一个 →"));
-        statusCaption->setText(compact ? QStringLiteral("审核") : QStringLiteral("审核状态"));
-        timeCaption->setText(compact ? QStringLiteral("UTC+8") : QStringLiteral("北京时间"));
-    }
 
     void reconcileSelection(const QString& focusId) {
         QSet<QString> retained;
@@ -554,9 +540,19 @@ struct WaterCalibrationPage::State
             time = QDateTime::fromMSecsSinceEpoch(qint64(f.hostTimeUs/1000),QTimeZone::fromSecondsAheadOfUtc(8*3600))
                        .toString("yyyy-MM-dd HH:mm:ss.zzz");
         }
-        pointPeak->setFullText(peak.isEmpty() ? empty : peak);
-        pointStatus->setText(hasPoint ? status : empty);
-        pointQuality->setText(hasPoint ? quality : empty);
+        pointPeak->setText(QStringLiteral("峰值 R %1").arg(peak.isEmpty() ? empty : peak));
+        pointStatus->setText(hasPoint ? QStringLiteral("● ") + status : empty);
+        pointQuality->setText(hasPoint ? QStringLiteral("质量") + quality : empty);
+        const QString tone = status == QStringLiteral("人工排除") ? "warning"
+            : status == QStringLiteral("质量无效") ? "invalid" : hasPoint ? "kept" : "neutral";
+        for (QLabel *label : {pointStatus, pointQuality, static_cast<QLabel *>(pointReason)}) {
+            const QString role = label == pointQuality ? (quality == QStringLiteral("无效") ? "invalid" : "neutral") : tone;
+            if (label->property("tone").toString() != role) {
+                label->setProperty("tone", role);
+                label->style()->unpolish(label);
+                label->style()->polish(label);
+            }
+        }
         pointCycle->setFullText(hasPoint ? cycle : empty);
         pointTime->setFullText(hasPoint ? time : empty);
         pointId->setFullText(hasPoint ? id : empty);
@@ -923,9 +919,13 @@ WaterCalibrationPage::WaterCalibrationPage(QWidget *parent,const QString& root,s
     r->addWidget(s.review,1);
     auto *pointStrip = new QFrame(review);
     pointStrip->setObjectName("calibrationPointDetails");
-    auto *pointLayout = new QHBoxLayout(pointStrip);
-    pointLayout->setContentsMargins(5,2,5,2);
-    pointLayout->setSpacing(3);
+    auto *layers = new QVBoxLayout(pointStrip);
+    layers->setContentsMargins(3,2,3,2);
+    layers->setSpacing(2);
+    auto *pointLayout = new QHBoxLayout;
+    layers->addLayout(pointLayout);
+    pointLayout->setContentsMargins(6,3,6,3);
+    pointLayout->setSpacing(6);
     s.previousPoint = button(QStringLiteral("← 上一个"),"calibrationPreviousPoint",pointLayout,[this]{ state_->stepPoint(-1); });
     s.pointPosition = new QLabel(pointStrip);
     s.pointPosition->setObjectName("calibrationPointPosition");
@@ -935,46 +935,74 @@ WaterCalibrationPage::WaterCalibrationPage(QWidget *parent,const QString& root,s
         nav->setAccessibleName(nav->text());
         nav->setToolTip(nav->text());
     }
-    const auto addField = [&](const QString& caption, QLabel *value, const char *name, int stretch = 0) {
-        auto *label = new QLabel(caption,pointStrip);
-        label->setProperty("pointCaption",true);
-        pointLayout->addWidget(label);
-        value->setObjectName(name);
-        value->setAccessibleName(caption);
-        pointLayout->addWidget(value,stretch);
-        return label;
-    };
-    s.pointPeak = new ElidedLabel(pointStrip);
+    s.pointPeak = new QLabel(pointStrip);
+    s.pointPeak->setObjectName("calibrationPointPeak");
     s.pointStatus = new QLabel(pointStrip);
+    s.pointStatus->setObjectName("calibrationPointStatus");
     s.pointQuality = new QLabel(pointStrip);
-    s.pointCycle = new ElidedLabel(pointStrip);
-    s.pointTime = new ElidedLabel(pointStrip,Qt::ElideLeft);
-    s.pointId = new ElidedLabel(pointStrip);
+    s.pointQuality->setObjectName("calibrationPointQuality");
+    for (auto *chip : {s.pointPeak, s.pointStatus, s.pointQuality}) {
+        chip->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Preferred);
+        pointLayout->addWidget(chip);
+    }
+    pointLayout->addStretch(3);
+    pointLayout->addWidget(new QLabel(QStringLiteral("原因："), pointStrip));
     s.pointReason = new ElidedLabel(pointStrip);
-    for (auto *value : {s.pointPeak,s.pointCycle,s.pointTime})
-        value->setSizePolicy(QSizePolicy::Preferred,QSizePolicy::Preferred);
-    s.pointPeak->setMinimumWidth(20);
-    s.pointCycle->setMinimumWidth(44);
-    s.pointTime->setMinimumWidth(60);
-    s.pointId->setMinimumWidth(30);
-    s.pointReason->setMinimumWidth(16);
-    addField("R",s.pointPeak,"calibrationPointPeak");
-    s.statusCaption=addField(QStringLiteral("审核状态"),s.pointStatus,"calibrationPointStatus");
-    addField(QStringLiteral("质量"),s.pointQuality,"calibrationPointQuality");
-    addField(QStringLiteral("周期 / tick"),s.pointCycle,"calibrationPointCycle");
-    s.timeCaption=addField(QStringLiteral("北京时间"),s.pointTime,"calibrationPointTime");
-    addField("ID",s.pointId,"calibrationPointId",2);
-    addField(QStringLiteral("原因"),s.pointReason,"calibrationPointReason",1);
+    s.pointReason->setObjectName("calibrationPointReason");
+    pointLayout->addWidget(s.pointReason, 2);
+
+    auto *metadata = new QFrame(pointStrip);
+    metadata->setObjectName("calibrationPointMetadata");
+    auto *meta = new QHBoxLayout(metadata);
+    meta->setContentsMargins(6,2,6,2);
+    layers->addWidget(metadata);
+    const auto separator = [](QHBoxLayout *row) {
+        auto *line = new QFrame;
+        line->setObjectName("calibrationReviewSeparator");
+        line->setFixedWidth(1);
+        row->addWidget(line);
+    };
+    const auto addMetadata = [&](const QString& title, const char *name, int stretch) {
+        auto *caption = new QLabel(title, metadata);
+        caption->setProperty("pointCaption", true);
+        meta->addWidget(caption);
+        auto *value = new ElidedLabel(metadata);
+        value->setObjectName(name);
+        meta->addWidget(value, stretch);
+        return value;
+    };
+    s.pointCycle = addMetadata(QStringLiteral("周期 / tick"), "calibrationPointCycle", 2);
+    separator(meta);
+    s.pointTime = addMetadata(QStringLiteral("北京时间"), "calibrationPointTime", 4);
+    separator(meta);
+    s.pointId = addMetadata(QStringLiteral("记录 ID"), "calibrationPointId", 4);
     r->addWidget(pointStrip);
     auto *excludeRow=new QHBoxLayout;s.reason=new QLineEdit;s.reason->setPlaceholderText(QStringLiteral("人工排除原因（可选）"));s.reason->setObjectName("calibrationExclusionReason");excludeRow->addWidget(s.reason,1);
     const auto exclude=[this](bool excluded){auto& s=*state_;if(s.stageIndex<0 || s.stageIndex>=s.view.project.stages.size())return;
         s.service->exclude(s.view.project.stages[s.stageIndex].id,s.wave->currentIndex()==0?816:1368,s.selectedIds,excluded,s.reason->text());};
     s.excludePoints=button(QStringLiteral("排除选中点"),"calibrationExclude",excludeRow,[exclude]{exclude(true);});
     s.restorePoints=button(QStringLiteral("恢复选中点"),"calibrationRestore",excludeRow,[exclude]{exclude(false);});r->addLayout(excludeRow);
-    s.statistics=table({QStringLiteral("波长"),QStringLiteral("原始 / 有效 / 质量无效 / 人工排除 / 参与统计"),QStringLiteral("均值"),QStringLiteral("标准差"),QStringLiteral("最小 / 最大")},review);s.statistics->setObjectName("calibrationStageStatistics");
-    connect(s.statistics->horizontalScrollBar(),&QScrollBar::rangeChanged,this,[this]{ state_->sizeStatistics(); });
     auto *reviewActions = new QHBoxLayout;
-    reviewActions->addWidget(s.statistics,1);
+    auto *statistics = new QFrame(review);
+    statistics->setObjectName("calibrationStageStatistics");
+    auto *metricsRow = new QHBoxLayout(statistics);
+    metricsRow->setContentsMargins(8,3,8,3);
+    const QStringList titles{QStringLiteral("参与统计 / 原始"), QStringLiteral("无效 / 排除"),
+                             QStringLiteral("均值"), QStringLiteral("标准差"), QStringLiteral("最小 / 最大")};
+    for (int i = 0; i < titles.size(); ++i) {
+        if (i) separator(metricsRow);
+        auto *column = new QVBoxLayout;
+        column->setSpacing(0);
+        auto *caption = new QLabel(titles[i]);
+        caption->setProperty("pointCaption", true);
+        column->addWidget(caption);
+        s.kpi[i] = new QLabel;
+        s.kpi[i]->setObjectName(QStringLiteral("calibrationKpi%1").arg(i));
+        s.kpi[i]->setProperty("metric", true);
+        column->addWidget(s.kpi[i]);
+        metricsRow->addLayout(column, i == 4 ? 2 : 1);
+    }
+    reviewActions->addWidget(statistics,1);
     s.confirmReview=button(QStringLiteral("确认审核完成"),"calibrationConfirmReview",reviewActions,[this]{state_->service->confirmReview();});
     r->addLayout(reviewActions);
     workspace(review,QStringLiteral("审核"));
@@ -1574,11 +1602,6 @@ WaterCalibrationPage::WaterCalibrationPage(QWidget *parent,const QString& root,s
     setTheme(false);refresh();
 }
 WaterCalibrationPage::~WaterCalibrationPage()=default;
-void WaterCalibrationPage::resizeEvent(QResizeEvent *event)
-{
-    QWidget::resizeEvent(event);
-    state_->sizePointDetails(event->size().width());
-}
 void WaterCalibrationPage::hideEvent(QHideEvent *event)
 {
     setManualMode(false);
@@ -2260,7 +2283,7 @@ void WaterCalibrationPage::refreshReview()
         s.selectedIds.clear();
         s.boxRows.clear();
         s.focusRow = -1;
-        s.statistics->setRowCount(0);
+        for (auto *value : s.kpi) value->setText(QStringLiteral("—"));
         s.review->setStage({},w);
         s.showPoint();
     } else {
@@ -2277,10 +2300,18 @@ void WaterCalibrationPage::refreshReview()
         s.review->setStage(stage,w);
         s.showPoint();
     }
-    const auto waves=p.wavelengths();s.statistics->setRowCount(waves.size());for(int i=0;i<waves.size();++i){const int wave=waves[i];const auto st=stage.statistics(wave);
-        cell(s.statistics,i,0,WaterCalibrationUnits::opticalChannel(wave == 816 ? 1 : 0));cell(s.statistics,i,1,QStringLiteral("%1 / %2 / %3 / %4 / %5").arg(st.raw).arg(st.valid).arg(st.invalid).arg(st.excluded).arg(st.used));cell(s.statistics,i,2,st.used?QString::number(st.mean,'g',8):"—");cell(s.statistics,i,3,st.used?QString::number(st.standardDeviation,'g',8):"—");cell(s.statistics,i,4,st.used?QStringLiteral("%1 / %2").arg(st.minimum,0,'g',7).arg(st.maximum,0,'g',7):"—");}
+    const auto st = stage.statistics(w);
+    const auto colored = [](int value, const char *color) {
+        return QStringLiteral("<span style='color:%1'>%2</span>").arg(color).arg(value);
+    };
+    s.kpi[0]->setText(QStringLiteral("%1 / %2").arg(colored(st.used, s.dark ? "#8BF0A8" : "#145F30")).arg(st.raw));
+    s.kpi[1]->setText(QStringLiteral("%1 / %2")
+        .arg(st.invalid ? colored(st.invalid, s.dark ? "#FFA6A6" : "#A12427") : QString::number(0))
+        .arg(st.excluded ? colored(st.excluded, s.dark ? "#FFCE83" : "#784500") : QString::number(0)));
+    s.kpi[2]->setText(st.used ? QString::number(st.mean,'g',8) : QStringLiteral("—"));
+    s.kpi[3]->setText(st.used ? QString::number(st.standardDeviation,'g',8) : QStringLiteral("—"));
+    s.kpi[4]->setText(st.used ? QStringLiteral("%1 / %2").arg(st.minimum,0,'g',7).arg(st.maximum,0,'g',7) : QStringLiteral("—"));
     }
-    s.sizeStatistics();
     QStringList available;
     for (const auto& stage : p.stages) if (stage.status == "complete") available << stage.id;
     if (s.selectableStages != available || s.fitStages->count() != available.size()) {
@@ -2564,11 +2595,20 @@ void WaterCalibrationPage::setTheme(bool dark,int percent)
         "QFrame#calibrationRunCard, QFrame#calibrationFitStrip { background: @fit-bg; border: 1px solid @fit-border; border-radius: 8px; }"
         "QWidget#waterCalibrationPage QLabel#calibrationFitLine { color: @vv-text-strong; font-weight: 600; }"
         "QWidget#waterCalibrationPage QLabel#calibrationSelectedCount, QWidget#waterCalibrationPage QLabel#calibrationAcquisitionRsd, QWidget#waterCalibrationPage QLabel#calibrationFitState { background: @vv-surface; color: @vv-text-strong; border: 1px solid @vv-border; border-radius: 8px; padding: 2px 5px; }"
-        "QFrame#calibrationPointDetails { background: @vv-surface-alt; border: 1px solid @vv-border; border-radius: 6px; }"
-        "QFrame#calibrationPointDetails QLabel { font-size: %13px; }"
-        "QFrame#calibrationPointDetails QLabel[pointCaption=true] { color: @vv-text-secondary; }"
-        "QFrame#calibrationPointDetails QLabel#calibrationPointPeak { font-weight: 700; color: @vv-text-strong; }"
-        "QFrame#calibrationPointDetails QLabel#calibrationPointStatus { background: @vv-surface; color: @vv-text-strong; border: 1px solid @vv-border; border-radius: 7px; padding: 1px 4px; }"
+        "QFrame#calibrationPointDetails, QFrame#calibrationStageStatistics { background: @vv-surface; border: 1px solid @vv-border; border-radius: 6px; }"
+        "QFrame#calibrationPointMetadata { background: @vv-surface-alt; border-radius: 4px; }"
+        "QFrame#calibrationReviewSeparator { background: @vv-border; }"
+        "QFrame#calibrationPointDetails QLabel, QFrame#calibrationStageStatistics QLabel { font-size: %13px; }"
+        "QWidget#waterCalibrationPage QLabel[pointCaption=true] { color: @vv-text-secondary; }"
+        "QFrame#calibrationStageStatistics QLabel[metric=true] { font-family: Consolas; font-weight: 700; }"
+        "QFrame#calibrationPointDetails QLabel#calibrationPointPosition { font-weight: 700; }"
+        "QFrame#calibrationPointDetails QLabel#calibrationPointPeak { background: @fit-bg; color: @wave816-text; border-radius: 6px; padding: 2px 6px; font-weight: 700; }"
+        "QFrame#calibrationPointDetails QLabel[tone] { border-radius: 7px; padding: 1px 5px; background: @vv-surface-alt; }"
+        "QFrame#calibrationPointDetails QLabel[tone=kept] { color: @badge-good; background: @badge-good-bg; }"
+        "QFrame#calibrationPointDetails QLabel[tone=warning] { color: @amber-text; background: @amber-bg; }"
+        "QFrame#calibrationPointDetails QLabel[tone=invalid] { color: @review-red; background: @review-danger-bg; }"
+        "QFrame#calibrationPointDetails QLabel#calibrationPointReason { background: transparent; }"
+        "QFrame#calibrationPointDetails QLabel#calibrationPointReason[tone=kept] { color: @vv-text-secondary; }"
         "QWidget#waterCalibrationPage QLabel#calibrationPendingPill, QWidget#waterCalibrationPage QLabel#calibrationPendingStatus { background: @amber-bg; color: @amber-text; border-radius: 7px; padding: 1px 5px; font-size: %13px; }"
         "QWidget#calibrationFileLibrary QPushButton#calibrationPendingRow { background: @vv-surface; border: 1px dashed @amber-text; border-radius: 6px; min-height: %8px; max-height: %8px; }"
         "QWidget#waterCalibrationPage QFrame#calibrationFitCard[pending=true] { border: 1px dashed @fit-heading; }"
@@ -2602,6 +2642,8 @@ void WaterCalibrationPage::setTheme(bool dark,int percent)
         .replace("@tip-text", dark ? "#FFFFFF" : "#000000")
         .replace("@tip-border", dark ? "#474747" : "#E8E8E8")
         .replace("@progress-fill", dark ? "#70412E" : "#96BEF3")
+        .replace("@review-red", dark ? "#FFA6A6" : "#A12427")
+        .replace("@review-danger-bg", dark ? "#501F23" : "#FDEBED")
         .replace("@action-bg", dark ? "@vv-primary" : "@vv-primary-hover")
         .replace("@action-text", dark ? "#181818" : "#FFFFFF")
         .replace("@amber-bg", dark ? "#513614" : "#FFF0CC")
@@ -2622,8 +2664,8 @@ void WaterCalibrationPage::setTheme(bool dark,int percent)
         pill->style()->unpolish(pill);
         pill->style()->polish(pill);
     }
-    for (auto *table : {state_->stages, state_->statistics, state_->comparison, state_->stageMetrics}) {
-        table->verticalHeader()->setDefaultSectionSize(pixels(table == state_->statistics ? 25 : 30));
+    for (auto *table : {state_->stages, state_->comparison, state_->stageMetrics}) {
+        table->verticalHeader()->setDefaultSectionSize(pixels(30));
         auto *header = table->horizontalHeader();
         for (auto *surface : {table->viewport(), header->viewport()}) {
             const auto token = surface == table->viewport() ? AppThemeColor::Surface : AppThemeColor::SurfaceAlt;
@@ -2645,8 +2687,7 @@ void WaterCalibrationPage::setTheme(bool dark,int percent)
                          static_cast<QWidget *>(state_->trend816),static_cast<QWidget *>(state_->trend1368)})
         plot->setFont(plotFont);
     state_->dark = dark;
-    state_->sizePointDetails(width());
-    state_->sizeStatistics();
+    refreshReview();
     constexpr std::array minimumColumnWidths{112, 76, 32, 56};
     for (int col = 0; col < 4; ++col)
         state_->fitCardLayout->setColumnMinimumWidth(col, pixels(minimumColumnWidths[col]));

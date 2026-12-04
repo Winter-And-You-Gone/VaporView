@@ -14,7 +14,6 @@ public:
     void setTheme(bool dark, int fontScalePercent = 100);
     std::shared_ptr<CalibrationService> service() const;
 protected:
-    void resizeEvent(QResizeEvent *event) override;
     void hideEvent(QHideEvent *) override;
     void showEvent(QShowEvent *) override;
 private:
