@@ -437,7 +437,7 @@ struct WaterCalibrationPage::State
     std::optional<std::tuple<QString, int, int, QString, bool>> renderedMetrics;
     QComboBox *comparison;
     QTableWidget *stageMetrics;
-    QLabel *metricsContext, *fitState;
+    QLabel *metricsContext, *fitState, *fitWarning;
     ElidedLabel *fitFormulaLine;
     QMap<int, QVector<StageFit>> curves;
     QMap<QString, QMap<int, StageStatistics>> stageStats;
@@ -1109,6 +1109,10 @@ WaterCalibrationPage::WaterCalibrationPage(QWidget *parent,const QString& root,s
     auto *plotHeader = new QHBoxLayout(s.fitPlot);
     plotHeader->setAlignment(Qt::AlignTop | Qt::AlignRight);
     s.fitProgress->setFixedWidth(108);
+    s.fitWarning = new QLabel(QStringLiteral("质量提示"), s.fitPlot);
+    s.fitWarning->setObjectName("calibrationFitWarning");
+    plotHeader->addStretch();
+    plotHeader->addWidget(s.fitWarning);
     plotHeader->addWidget(s.fitProgress);
     auto *formulaBar = new QFrame(fitting);
     formulaBar->setObjectName("calibrationFitStrip");
@@ -1120,6 +1124,7 @@ WaterCalibrationPage::WaterCalibrationPage(QWidget *parent,const QString& root,s
     s.fitState = new QLabel(formulaBar);
     s.fitState->setObjectName("calibrationFitState");
     s.metricsContext = new QLabel(formulaBar);
+    s.metricsContext->setObjectName("calibrationFitMetricsContext");
     summaryRow->addWidget(s.metricsContext);
     summaryRow->addWidget(s.fitWave);
     summaryRow->addWidget(s.fitState);
@@ -1152,6 +1157,7 @@ WaterCalibrationPage::WaterCalibrationPage(QWidget *parent,const QString& root,s
         s.explicitFits = fits;
     };
     connect(s.comparison, &QComboBox::currentIndexChanged, this, chooseComparison);
+    connect(s.comparison, &QComboBox::activated, this, chooseComparison);
     workspace(fitting,QStringLiteral("拟合"));
 
     auto *files=new QWidget;
@@ -1559,7 +1565,7 @@ WaterCalibrationPage::WaterCalibrationPage(QWidget *parent,const QString& root,s
         s.showPoint();
     };
     for (const char *name : {"calibrationCreateTask","calibrationAddStage","calibrationEditStage","calibrationPauseStage",
-                             "calibrationRestore","calibrationApplyFit","calibrationCombineDrafts"})
+                             "calibrationPreviousFit","calibrationNextFit","calibrationRestore","calibrationApplyFit","calibrationCombineDrafts"})
         findChild<QPushButton *>(name)->setProperty("calAction","secondary");
     for (const char *name : {"calibrationRecoverDraft","calibrationStageUp","calibrationStageDown","calibrationStopStage",
                              "calibrationPreviousPoint","calibrationNextPoint"})
@@ -2307,6 +2313,7 @@ void WaterCalibrationPage::refreshReview()
             item->setCheckState(selected ? Qt::Checked : Qt::Unchecked);
         }
         s.selectableStages = available;
+        s.renderedMetrics.reset();
     }
     for (auto fit = p.fits.cbegin(); fit != p.fits.cend(); ++fit) {
         auto& history = s.curves[fit.key()];
@@ -2364,6 +2371,8 @@ void WaterCalibrationPage::refreshFitPreview()
     const auto& p = s.view.project;
     const int wave = plot->wavelength;
     const StageFit *group = selected ? &plot->curves.at(row) : nullptr;
+    s.fitWarning->setToolTip(group ? group->warning : QString{});
+    s.fitWarning->setVisible(group && !group->warning.isEmpty());
     if (!selected) {
         s.fitFormulaLine->setFullText(QStringLiteral("尚未生成拟合结果 · 请在下方勾选 ≥ 2 个阶段并点击「拟合所选阶段」"));
         s.fitState->hide();
@@ -2382,7 +2391,7 @@ void WaterCalibrationPage::refreshFitPreview()
         for (const auto& point : plot->points)
             maximumError = std::max(maximumError, std::abs(std::fma(fit.a, point.x(), fit.b) - point.y()));
         s.metricsContext->setText(QStringLiteral("R² %1    RMSE %2    最大阶段误差 %3    参与 %4/%5 阶段")
-            .arg(fit.rSquared,0,'g',5).arg(fit.rmse,0,'g',5).arg(maximumError,0,'g',5)
+            .arg(fit.rSquared,0,'g',5).arg(fit.rmse,0,'g',5).arg(plot->points.isEmpty() ? QStringLiteral("—") : QString::number(maximumError,'g',5))
             .arg(f.stageIds.size()).arg(s.selectableStages.size()));
     }
     const auto key = std::make_tuple(p.id, p.revision, wave, group ? group->parameters.id : QString{}, s.dark);
@@ -2470,8 +2479,8 @@ void WaterCalibrationPage::setTheme(bool dark,int percent)
         "QDialog#calibrationJointDraftDialog, QDialog#calibrationJointDraftDialog QWidget#customTitleBarContent { background-color: @vv-surface; color: @vv-text; }"
         "QListWidget#calibrationSourceDrafts { font-size: %2px; background-color: @vv-field-bg; color: @vv-text; border: 1px solid @vv-border; border-radius: 6px; padding: 4px; selection-background-color: @vv-primary-subtle-pressed; selection-color: @vv-text-strong; }"
         "QListWidget#calibrationSourceDrafts::item { padding: 4px; }"
-        "QListWidget#calibrationSourceDrafts::indicator { width: %3px; height: %3px; image: url('%11/square-primary%12.svg'); }"
-        "QListWidget#calibrationSourceDrafts::indicator:checked { image: url('%11/square-check-big-primary%12.svg'); }"
+        "QTableWidget#calibrationStageMetrics::indicator, QListWidget#calibrationSourceDrafts::indicator { width: %3px; height: %3px; image: url('%11/square-primary%12.svg'); }"
+        "QTableWidget#calibrationStageMetrics::indicator:checked, QListWidget#calibrationSourceDrafts::indicator:checked { image: url('%11/square-check-big-primary%12.svg'); }"
         "QWidget#waterCalibrationPage QFrame#calibrationPageCard { background-color: @vv-surface-raised; border: 1px solid @vv-border; border-radius: 12px; }"
         "QWidget#waterCalibrationPage QWidget#calibrationCardHeader { background-color: @vv-surface-raised; border: none; border-bottom: 1px solid @vv-border; border-top-left-radius: 11px; border-top-right-radius: 11px; min-height: %9px; max-height: %9px; }"
         "QWidget#waterCalibrationPage QWidget#calibrationCardBody { background-color: @vv-surface-raised; border: none; border-bottom-left-radius: 11px; border-bottom-right-radius: 11px; }"
@@ -2579,7 +2588,7 @@ void WaterCalibrationPage::setTheme(bool dark,int percent)
         "QFrame#calibrationPointDetails QLabel[tone=invalid] { color: @review-red; background: @review-danger-bg; }"
         "QFrame#calibrationPointDetails QLabel#calibrationPointReason { background: transparent; }"
         "QFrame#calibrationPointDetails QLabel#calibrationPointReason[tone=kept] { color: @vv-text-secondary; }"
-        "QWidget#waterCalibrationPage QLabel#calibrationPendingPill, QWidget#waterCalibrationPage QLabel#calibrationPendingStatus { background: @amber-bg; color: @amber-text; border-radius: 7px; padding: 1px 5px; font-size: %13px; }"
+        "QWidget#waterCalibrationPage QLabel#calibrationFitWarning, QWidget#waterCalibrationPage QLabel#calibrationPendingPill, QWidget#waterCalibrationPage QLabel#calibrationPendingStatus { background: @amber-bg; color: @amber-text; border-radius: 7px; padding: 1px 5px; font-size: %13px; }"
         "QWidget#calibrationFileLibrary QPushButton#calibrationPendingRow { background: @vv-surface; border: 1px dashed @amber-text; border-radius: 6px; min-height: %8px; max-height: %8px; }"
         "QWidget#waterCalibrationPage QFrame#calibrationFitCard[pending=true] { border: 1px dashed @fit-heading; }"
         "QWidget#waterCalibrationPage QPushButton[calAction=secondary], QWidget#waterCalibrationPage QPushButton[calAction=ghost], QWidget#waterCalibrationPage QPushButton[calAction=danger] { background: @vv-surface; color: @vv-text-strong; border: 1px solid @vv-border; padding: 2px 5px; }"
@@ -2594,9 +2603,6 @@ void WaterCalibrationPage::setTheme(bool dark,int percent)
         "QWidget#waterCalibrationPage QFrame[calibrationNavigation=\"true\"] QPushButton:!checked:hover { background-color: @vv-primary-subtle; color: @vv-primary; }"
         "QWidget#waterCalibrationPage QFrame#calibrationWorkspaceCard { background-color: @vv-surface-raised; border: 1px solid @vv-border; border-radius: 8px; }"
         "QWidget#waterCalibrationPage QTabWidget#calibrationWorkspaces, QWidget#waterCalibrationPage QTabWidget#calibrationWorkspaces::pane { background-color: transparent; border: none; }"
-        "QTabWidget#calibrationFitDetails::pane { background: @vv-surface-raised; border: 1px solid @vv-border; }"
-        "QTabWidget#calibrationFitDetails QTabBar::tab { background: @vv-surface-alt; color: @vv-text; padding: 4px 10px; }"
-        "QTabWidget#calibrationFitDetails QTabBar::tab:selected { background: @vv-surface; color: @wave816-text; }"
         "QWidget#waterCalibrationPage QScrollArea#calibrationWorkspaceScroll { background-color: @vv-surface-raised; border: none; }"
         "QWidget#waterCalibrationPage QScrollArea#calibrationWorkspaceScroll QWidget#calibrationWorkspaceViewport, QWidget#waterCalibrationPage QWidget#calibrationWorkspace { background-color: @vv-surface-raised; }"
     ).arg(pixels(16)).arg(pixels(14)).arg(pixels(16)).arg(pixels(15)).arg(pixels(28))
