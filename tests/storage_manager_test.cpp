@@ -1,5 +1,6 @@
 #include "test_settings_sandbox.h"
 #include "SkyRuntime.h"
+#include "ground/devices/RemoteSkyController.h"
 #include "ground/widgets/StorageManagerDialog.h"
 #include <QApplication>
 #include <QElapsedTimer>
@@ -7,6 +8,8 @@
 #include <QJsonDocument>
 #include <QMessageBox>
 #include <QPushButton>
+#include <QPlainTextEdit>
+#include <QTcpServer>
 #include <QTabWidget>
 #include <QTableWidget>
 #include <QThread>
@@ -134,11 +137,50 @@ int main(int argc,char** argv) {
     }
     SkyRuntimeOptions options;
     options.simulate_data=true; options.recording_directory=root.path();
-    options.config_path=root.filePath("sky.json"); options.telemetry_tcp_port=0;
+    QTcpServer reservation;
+    require(reservation.listen(QHostAddress::LocalHost,0),"reserve loopback telemetry port");
+    options.config_path=root.filePath("sky.json");
+    options.telemetry_host="127.0.0.1";
+    options.telemetry_tcp_port=reservation.serverPort();
+    reservation.close();
     require(SkyConfig::defaults().saveToFile(options.config_path),"sky config");
     SkyRuntime sky(options);
     QString error;
     require(sky.start(),"start sky runtime");
+    {
+        Ground::Devices::RemoteSkyController remote;
+        require(remote.openTcp(options.telemetry_host,options.telemetry_tcp_port),"connect to Sky storage");
+        until([&]{return remote.isOpen();});
+        StorageManagerDialog dialog(catalog,&remote,true);
+        auto* table = dialog.findChild<QTableWidget*>("remoteStorageTable");
+        until([&]{return table->rowCount()>0;});
+        int row = 0;
+        while (row<table->rowCount() && table->item(row,2)->text()!="old") ++row;
+        require(row<table->rowCount(),"remote Session listed");
+        table->selectRow(row);
+        auto* button = dialog.findChild<QPushButton*>("remoteStorageDetailsButton");
+        button->click();
+        until([&]{return dialog.findChild<QPlainTextEdit*>()!=nullptr;});
+        auto* contents = dialog.findChild<QPlainTextEdit*>();
+        require(contents->toPlainText().contains("session.json"),"remote inspect returns actual Session contents over TCP");
+        delete contents->window();
+
+        // Reproduce a row from a list-only SkyCore release.
+        const QString run = QUuid::createUuid().toString(QUuid::WithoutBraces);
+        file("calibration_evidence/"+run+".jsonl");
+        auto legacy = item("calibration_evidence",run+".adc.dat");
+        legacy.insert("size_bytes",123);
+        table->item(row,0)->setData(Qt::UserRole,legacy);
+        QString opened;
+        dialog.openInDataViewer = [&](const QString& path){ opened=path; return true; };
+        button->click();
+        contents = dialog.findChild<QPlainTextEdit*>();
+        require(contents && contents->toPlainText().contains(run+".adc.dat") &&
+                contents->toPlainText().contains("list information only"),"legacy Sky details open immediately");
+        for (auto* action : contents->window()->findChildren<QPushButton*>())
+            if (action->text()=="Open local calibration record in data viewer") action->click();
+        require(opened==root.filePath("calibration_evidence/"+run+".jsonl"),"legacy evidence opens matching ground journal");
+    }
     require(SkyRuntimeEpsilonContextTestAccess::startSession(sky,root.path(),&error),"start actual session");
     quint32 id=0;
     auto call=[&](DeviceOperation op,QJsonObject request){

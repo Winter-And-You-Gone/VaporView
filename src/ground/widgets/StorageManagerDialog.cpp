@@ -119,15 +119,19 @@ StorageManagerDialog::StorageManagerDialog(StorageCatalog::Catalog local, Remote
             } else if (r.error_code == CommandErrorCode::Ok) complete(1,remoteDelete_,QJsonDocument::fromJson(r.payload).object());
             else { pages_[1].busy = false; pages_[1].result->setText(r.error_message); updateButtons(1); }
         });
-        auto failed = [this](quint32 id) {
+        auto failed = [this](quint32 id, const QString& reason) {
             if (id && id == pending_) {
                 pending_ = 0; pages_[1].busy = false;
-                pages_[1].result->setText(label("远程操作失败或超时","Remote operation failed or timed out"));
+                pages_[1].result->setText(reason);
                 updateButtons(1);
             }
         };
-        connect(remote_,&RemoteSkyController::deviceOperationTimedOut,this,failed);
-        connect(remote_,&RemoteSkyController::deviceOperationRejected,this,[failed](quint32 id,const CommandAck&){failed(id);});
+        connect(remote_,&RemoteSkyController::deviceOperationTimedOut,this,[this,failed](quint32 id){
+            failed(id,label("等待天空端响应超时","Timed out waiting for Sky"));
+        });
+        connect(remote_,&RemoteSkyController::deviceOperationRejected,this,[this,failed](quint32 id,const CommandAck& ack){
+            failed(id,commandErrorCodeText(ack.error_code,english_));
+        });
     }
     installCustomTitleBar(this);
     tabs_->setCurrentIndex(remote_ && remote_->isOpen() ? 1 : 0);
@@ -193,6 +197,12 @@ void StorageManagerDialog::inspectRow(int i)
     if (page.busy || rows.isEmpty()) return;
     const auto entry = page.table->item(rows.first().row(),0)->data(Qt::UserRole).toJsonObject();
     const auto category = entry["category"].toString(), name = entry["name"].toString();
+    page.result->clear();
+    // SkyCore added summary to every list entry in the same version as InspectStorage.
+    if (i && !entry.contains("summary")) {
+        showDetails(i,entry,true);
+        return;
+    }
     page.busy = true;
     updateButtons(i);
     if (i) {
@@ -211,9 +221,9 @@ void StorageManagerDialog::inspectRow(int i)
     }
 }
 
-void StorageManagerDialog::showDetails(int i, const QJsonObject& entry)
+void StorageManagerDialog::showDetails(int i, const QJsonObject& entry, bool listOnly)
 {
-    if (!entry["ok"].toBool()) {
+    if (!listOnly && !entry["ok"].toBool()) {
         pages_[i].result->setText(entry["error"].toString(label("详情读取失败","Unable to read details")));
         return;
     }
@@ -230,10 +240,13 @@ void StorageManagerDialog::showDetails(int i, const QJsonObject& entry)
     dialog->setAttribute(Qt::WA_DeleteOnClose);
     dialog->setWindowTitle(label("存储详情","Storage Details"));
     auto* layout = new QVBoxLayout(dialog);
-    QStringList lines{path, entry["summary"].toString(),
+    QStringList lines{listOnly ? name : path, entry["summary"].toString(),
         label("大小 %1 · 文件数 %2","Size %1 · %2 files").arg(spaceText(entry["size_bytes"].toInteger())).arg(entry["file_count"].toInteger()),
         QDateTime::fromMSecsSinceEpoch(entry["modified_ms"].toInteger()).toString(Qt::ISODate),
         entry["lock_reason"].toString(), entry["details"].toString()};
+    if (listOnly)
+        lines << label("当前天空端仅提供列表信息。更新 SkyCore 后可查看完整详情。",
+                       "This SkyCore provides list information only. Update SkyCore for full details.");
     for (const auto& value : entry["children"].toArray()) {
         const auto child = value.toObject();
         lines << QString("%1    %2").arg(child["name"].toString(),spaceText(child["size_bytes"].toInteger()));
