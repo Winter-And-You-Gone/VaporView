@@ -109,7 +109,7 @@ private:
     void clearLoadedData(bool clearPathEdit = true);
     void restoreLastSessionPath(const QString& path);
     QString resolveSessionDirectory(const QString& path) const;
-    bool loadCalibrationFile(const QString& path);
+    bool loadCalibrationFile(const QString& path, bool draft);
     bool loadSessionDirectory(QString sessionDirectory);
     bool loadSessionMetadata(const QString& sessionDirectory);
     bool loadSensorsCsv();

@@ -1,3 +1,4 @@
+#include "ground/widgets/StorageManagerDialog.h"
 #include "ground/calibration/CalibrationService.h"
 #include "ground/main/GroundMainWindowImplementation.h"
 
@@ -307,6 +308,9 @@ MainWindowState::MainWindowState()
 {
 }
 
-MainWindowState::~MainWindowState() = default;
+MainWindowState::~MainWindowState()
+{
+    delete storage_manager_.data();
+}
 
 } // namespace VaporView::Ground::Main

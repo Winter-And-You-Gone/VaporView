@@ -33,6 +33,7 @@ namespace VaporView::Ground::Widgets { class SegmentedSwitchButton; }
 
 #include <QElapsedTimer>
 #include <QPointer>
+namespace VaporView { class StorageManagerDialog; }
 #include <QVariantMap>
 
 namespace VaporView::Ground::Main
@@ -673,6 +674,7 @@ struct MainWindowState
     bool remote_profile_session_open_ = false;
     QString remote_profile_session_name_;
     TcpWavePanel *tcp_wave_panel_;
+    QPointer<VaporView::StorageManagerDialog> storage_manager_;
     SessionViewerWindow *session_viewer_window_;
 };
 

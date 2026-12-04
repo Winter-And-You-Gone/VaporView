@@ -1502,6 +1502,12 @@ GroundRecordingStatus GroundRecordingService::status() const
     return impl_->status();
 }
 
+QString GroundRecordingService::activeSessionDirectory() const
+{
+    std::lock_guard<std::mutex> lock(impl_->warningSessionMutex);
+    return impl_->warningSessionDirectory;
+}
+
 bool GroundRecordingService::isSessionOpen() const
 {
     return impl_->isSessionOpen();

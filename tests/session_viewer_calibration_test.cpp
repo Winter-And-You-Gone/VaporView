@@ -136,6 +136,19 @@ int main(int argc, char **argv)
     check(viewer.findChild<QTableView *>("calibrationViewerCycles")->model()->rowCount() == 0 &&
           viewer.findChild<QLabel *>("calibrationViewerCycleStatus")->text().contains("No acquired cycles"),
           "manual files have no synthetic cycles");
+    check(store.saveDraft(project,&error), qPrintable(error));
+    check(viewer.openSessionPath(store.draftPath(project.id)), "open draft with acquired cycles");
+    const auto journal = QDir(moved).filePath(run + ".jsonl");
+    auto jsonLine = [](QJsonObject object){return QJsonDocument(object).toJson(QJsonDocument::Compact) + '\n';};
+    write(journal,jsonLine({{"event","begin"},{"run",run},{"task",project.id},{"wavelength_nm",816},{"concentration",5}}) +
+          jsonLine({{"event","cycle"},{"feature",rows[1].feature.toJson()},{"raw_wave",rows[1].rawWave}}));
+    for (const auto& path : {journal,rawPath,QDir(moved).filePath(run+".adc.dat")}) {
+        check(viewer.openSessionPath(path), "open evidence and companion files");
+        check(viewer.findChild<QTableView *>("calibrationViewerCycles")->model()->rowCount()==1,"journal cycle is displayed");
+        check(VaporViewTest::processEventsUntil(5000,[&]{
+            return viewer.findChild<QLabel *>("calibrationViewerCycleStatus")->text().contains("range 5 … 10");
+        }),"journal resolves companion waveform");
+    }
     check(viewer.openSessionPath(rig.root.path()), "switch back to Session directories");
     check(!viewer.findChild<QWidget *>("calibrationViewerWaveform"), "calibration is cleared when opening a Session");
     return 0;

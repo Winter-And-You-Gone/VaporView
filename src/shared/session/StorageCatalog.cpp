@@ -3,6 +3,8 @@
 #include <QDir>
 #include <QJsonArray>
 #include <QStorageInfo>
+#include <QJsonDocument>
+#include <QtEndian>
 #include <algorithm>
 
 namespace VaporView::StorageCatalog {
@@ -82,6 +84,135 @@ QString inspect(const Catalog& catalog, const QString& category, const QString& 
     }
     return {};
 }
+constexpr int headerLimit = 64 * 1024;
+
+QJsonObject smallJson(const QFileInfo& info)
+{
+    QFile file(info.absoluteFilePath());
+    if (!ordinary(info) || !info.isFile() || info.size() > headerLimit || !file.open(QIODevice::ReadOnly)) return {};
+    return QJsonDocument::fromJson(file.read(headerLimit)).object();
+}
+
+QJsonObject calibrationHeader(const QFileInfo& info)
+{
+    QFile file(info.absoluteFilePath());
+    if (!ordinary(info) || !file.open(QIODevice::ReadOnly)) return {};
+    const auto prefix = file.read(headerLimit);
+    if (file.atEnd()) {
+        const auto document = QJsonDocument::fromJson(prefix).object();
+        if (document["catalog"].isObject()) return document["catalog"].toObject();
+        auto project = document["project"].toObject();
+        if (project["stages"].isArray()) project["stage_count"] = project["stages"].toArray().size();
+        return project;
+    }
+    // Compact Qt JSON orders the catalog before the project and its samples.
+    const auto end = prefix.indexOf(",\"created_utc\":");
+    if (end > 0) {
+        const auto header = QJsonDocument::fromJson(prefix.first(end) + "}").object()["catalog"].toObject();
+        if (!header.isEmpty()) return header;
+    }
+    // Older checkpoints have no catalog. Recover available project fields from the edges.
+    const auto stages = prefix.indexOf(",\"stages\":");
+    auto project = stages < 0 ? QJsonObject{} : QJsonDocument::fromJson(prefix.first(stages) + "}}").object()["project"].toObject();
+    if (file.seek(info.size() - headerLimit)) {
+        const auto tail = file.read(headerLimit);
+        const auto unit = tail.lastIndexOf(",\"unit\":");
+        if (unit >= 0) {
+            const auto suffix = QJsonDocument::fromJson("{\"project\":{" + tail.mid(unit+1)).object()["project"].toObject();
+            if (suffix.contains("wavelength_nm")) project["wavelength_nm"] = suffix["wavelength_nm"];
+        }
+    }
+    return project;
+}
+
+QString describe(const QFileInfo& f, const QString& category, QStringList& details)
+{
+    QStringList parts;
+    if (category == "sessions") {
+        const QDir dir(f.absoluteFilePath());
+        const auto manifest = smallJson(QFileInfo(dir.filePath("session.json")));
+        parts << manifest["recording_origin"].toString("Session");
+        if (manifest.contains("elapsed_ms"))
+            parts << QStringLiteral("%1 s").arg(manifest["elapsed_ms"].toVariant().toLongLong() / 1000);
+        const auto counts = manifest["counts"].toObject();
+        for (const auto& key : {"waveform_frames", "sensor_rows"})
+            if (counts.contains(key)) parts << QString("%1 %2").arg(key, counts[key].toVariant().toString());
+        for (const auto& key : {"session_name","state","start_time_utc","end_time_utc","software_version"})
+            if (manifest.contains(key)) details << QString("%1: %2").arg(key,manifest[key].toVariant().toString());
+        const QFileInfo snapshot(dir.filePath("calibration_snapshot.json"));
+        if (ordinary(snapshot)) parts << QStringLiteral("定标快照 %1").arg(smallJson(snapshot)["task_name"].toString()).trimmed();
+    } else if (category == "calibration_archive" || category == "calibration_drafts") {
+        if (f.isDir()) return QStringLiteral("定标草稿片段");
+        const auto project = calibrationHeader(f);
+        if (project["wavelength_nm"].toInt()) parts << QString("%1 nm").arg(project["wavelength_nm"].toInt());
+        parts << project["name"].toString(f.completeBaseName());
+        if (project.contains("stage_count")) parts << QStringLiteral("%1 阶段").arg(project["stage_count"].toInteger());
+    } else if (f.isFile()) {
+        QFile file(f.absoluteFilePath());
+        if (f.fileName().endsWith(".adc.dat", pathCase)) return QStringLiteral("ADC 原始波形");
+        if (f.suffix().compare("waves", pathCase) == 0 && file.open(QIODevice::ReadOnly)) {
+            parts << QStringLiteral("DLIA 波形");
+            const auto size = file.read(4);
+            const auto length = size.size() == 4 ? qFromLittleEndian<quint32>(size.constData()) : 0;
+            if (length && length <= headerLimit) {
+                const int source = QJsonDocument::fromJson(file.read(length)).object()["source"].toInt();
+                if (source == 0x30 || source == 0x31) parts << (source == 0x30 ? "1368 nm" : "816 nm");
+            }
+        } else if (f.suffix().compare("jsonl", pathCase) == 0 && file.open(QIODevice::ReadOnly)) {
+            const auto begin = QJsonDocument::fromJson(file.readLine(headerLimit)).object();
+            if (begin["event"] == "begin") {
+                parts << QString("%1 nm").arg(begin["wavelength_nm"].toInt())
+                      << QString("%1 %2").arg(begin["concentration"].toDouble()).arg(begin["unit"].toString("ppmv"));
+                if (begin["wave_location"] == "sky") parts << QStringLiteral("天空端波形");
+                if (begin["wave_location"] == "ground") parts << QStringLiteral("地面端波形");
+                for (const auto& key : {"run","task","stage","stage_note","configured_ms","software_version"})
+                    if (begin.contains(key)) details << QString("%1: %2").arg(key, begin[key].toVariant().toString());
+            }
+        }
+    }
+    return parts.isEmpty() ? QStringLiteral("定标原始数据") : parts.join(" · ");
+}
+
+QJsonObject entryInfo(const Catalog& catalog, const QString& category, const QList<QFileInfo>& targets, bool detail)
+{
+    const auto& f = targets.first();
+    QString lock = catalog.lockReason ? catalog.lockReason(category,f.fileName()) : QString();
+    Stats stats;
+    bool safe = true;
+    for (const auto& target : targets)
+        if (!walk(target,stats,false)) { safe = false; lock = QStringLiteral("包含不可访问的文件或链接"); }
+    QStringList lines;
+    const auto summary = describe(f,category,lines);
+    QJsonObject entry{{"category",category},{"name",f.fileName()},{"is_dir",f.isDir()},
+        {"size_bytes",stats.size},{"file_count",stats.files},{"modified_ms",f.lastModified().toMSecsSinceEpoch()},
+        {"locked",!lock.isEmpty()},{"lock_reason",lock},{"summary",summary}};
+    if (detail) {
+        entry["ok"] = true;
+        entry["viewer_safe"] = safe;
+        entry["path"] = f.absoluteFilePath();
+        entry["details"] = lines.isEmpty() ? summary : lines.join('\n');
+        QJsonArray children;
+        if (f.isDir()) {
+            for (const auto& child : QDir(f.absoluteFilePath()).entryInfoList(QDir::AllEntries | QDir::Hidden | QDir::System | QDir::NoDotAndDotDot)) {
+                if (!ordinary(child)) continue;
+                Stats childStats;
+                if (!walk(child,childStats,false)) continue;
+                children.append(QJsonObject{{"name",child.fileName()},{"size_bytes",childStats.size},{"is_dir",child.isDir()}});
+                if (children.size() == 50) break;
+            }
+        }
+        entry["children"] = children;
+    }
+    return entry;
+}
+}
+
+QJsonObject inspectStorageEntry(const Catalog& catalog, const QString& category, const QString& name)
+{
+    QList<QFileInfo> targets;
+    const auto error = inspect(catalog,category,name,targets);
+    if (!error.isEmpty()) return {{"ok",false},{"error",error}};
+    return entryInfo(catalog,category,targets,true);
 }
 
 QJsonObject scanStorage(const Catalog& catalog)
@@ -93,13 +224,7 @@ QJsonObject scanStorage(const Catalog& catalog)
         for (const auto& f : files) {
             QList<QFileInfo> targets;
             if (!inspect(catalog, it.key(), f.fileName(), targets).isEmpty()) continue;
-            QString lock = catalog.lockReason ? catalog.lockReason(it.key(), f.fileName()) : QString();
-            Stats stats;
-            for (const auto& target : targets)
-                if (!walk(target, stats, false)) lock = QStringLiteral("包含不可访问的文件或链接");
-            entries.append({{"category",it.key()},{"name",f.fileName()},{"is_dir",f.isDir()},
-                {"size_bytes",stats.size},{"file_count",stats.files},{"modified_ms",f.lastModified().toMSecsSinceEpoch()},
-                {"locked",!lock.isEmpty()},{"lock_reason",lock}});
+            entries.append(entryInfo(catalog,it.key(),targets,false));
         }
     }
     std::stable_sort(entries.begin(), entries.end(), [](const auto& a, const auto& b) {

@@ -3,6 +3,8 @@
 #include "ground/devices/RemoteSkyController.h"
 #include "shared/theme/SingleLevelPopupComboBox.h"
 #include <QtConcurrent>
+#include <QPlainTextEdit>
+#include <QUuid>
 #include <QHeaderView>
 #include <QLabel>
 #include <QLocale>
@@ -23,7 +25,7 @@ QString StorageManagerDialog::label(const char* zh, const char* en) const {
 StorageManagerDialog::StorageManagerDialog(StorageCatalog::Catalog local, RemoteSkyController* remote, bool english, QWidget* parent)
     : QDialog(parent), local_(std::move(local)), remote_(remote), english_(english), tabs_(new QTabWidget(this)) {
     setWindowTitle(label("存储管理", "Storage Manager"));
-    resize(880, 540);
+    resize(1040, 560);
     auto* layout = new QVBoxLayout(this);
     layout->addWidget(tabs_);
     tabs_->setObjectName("storageManagerTabs");
@@ -50,11 +52,14 @@ StorageManagerDialog::StorageManagerDialog(StorageCatalog::Catalog local, Remote
         top->addStretch();
         p.refresh = new QPushButton(label("刷新","Refresh"));
         top->addWidget(p.refresh);
-        p.table = new QTableWidget(0,6);
+        p.table = new QTableWidget(0,7);
         p.table->setObjectName(i ? "remoteStorageTable" : "localStorageTable");
-        p.table->setHorizontalHeaderLabels({{},label("类型","Type"),label("名称","Name"),label("大小","Size"),label("修改时间","Modified"),label("状态","Status")});
+        p.table->setHorizontalHeaderLabels({{},label("类型","Type"),label("名称","Name"),label("内容摘要","Summary"),label("大小","Size"),label("修改时间","Modified"),label("状态","Status")});
         p.table->horizontalHeader()->setSectionResizeMode(QHeaderView::ResizeToContents);
         p.table->horizontalHeader()->setSectionResizeMode(2,QHeaderView::Stretch);
+        p.table->horizontalHeader()->setSectionResizeMode(3,QHeaderView::Stretch);
+        p.table->setSelectionBehavior(QAbstractItemView::SelectRows);
+        p.table->setSelectionMode(QAbstractItemView::SingleSelection);
         p.table->verticalHeader()->hide();
         p.table->setEditTriggers(QAbstractItemView::NoEditTriggers);
         column->addWidget(p.table);
@@ -70,6 +75,12 @@ StorageManagerDialog::StorageManagerDialog(StorageCatalog::Catalog local, Remote
         p.remove->setStyleSheet("QPushButton:enabled { color: #c43e46; }");
         p.summary = new QLabel;
         bottom->addWidget(p.all); bottom->addWidget(p.none); bottom->addStretch();
+        p.details = new QPushButton(label("查看详情","View Details"));
+        p.details->setObjectName(i ? "remoteStorageDetailsButton" : "localStorageDetailsButton");
+        bottom->addWidget(p.details);
+        connect(p.details,&QPushButton::clicked,this,[this,i]{inspectRow(i);});
+        connect(p.table,&QTableWidget::itemSelectionChanged,this,[this,i]{updateButtons(i);});
+        connect(p.table,&QTableWidget::cellDoubleClicked,this,[this,i](int,int column){if (column) inspectRow(i);});
         bottom->addWidget(p.summary); bottom->addWidget(p.remove);
         for (auto* button : {p.all,p.none}) connect(button,&QPushButton::clicked,this,[this,i,button] {
             auto& page = pages_[i];
@@ -99,9 +110,13 @@ StorageManagerDialog::StorageManagerDialog(StorageCatalog::Catalog local, Remote
         });
         connect(remote_,&RemoteSkyController::deviceOperationResponseReceived,this,[this](const DeviceOperationResponse& r) {
             if (!pending_ || r.request_id != pending_ || r.device_id != SkyDeviceId::All ||
-                r.operation != (remoteDelete_ ? DeviceOperation::DeleteStorage : DeviceOperation::ListStorage)) return;
+                r.operation != (remoteInspect_ ? DeviceOperation::InspectStorage : remoteDelete_ ? DeviceOperation::DeleteStorage : DeviceOperation::ListStorage)) return;
             pending_ = 0;
-            if (r.error_code == CommandErrorCode::Ok) complete(1,remoteDelete_,QJsonDocument::fromJson(r.payload).object());
+            if (remoteInspect_ && r.error_code == CommandErrorCode::Ok) {
+                pages_[1].busy = false;
+                updateButtons(1);
+                showDetails(1,QJsonDocument::fromJson(r.payload).object());
+            } else if (r.error_code == CommandErrorCode::Ok) complete(1,remoteDelete_,QJsonDocument::fromJson(r.payload).object());
             else { pages_[1].busy = false; pages_[1].result->setText(r.error_message); updateButtons(1); }
         });
         auto failed = [this](quint32 id) {
@@ -133,14 +148,15 @@ void StorageManagerDialog::populate(int i) {
         p.table->insertRow(row);
         const bool locked = e.value("locked").toBool();
         const QStringList values{{},p.filter->itemText(p.filter->findData(category)),e.value("name").toString(),
-            spaceText(e.value("size_bytes").toInteger()),QDateTime::fromMSecsSinceEpoch(e.value("modified_ms").toInteger()).toString("yyyy-MM-dd HH:mm"),
+            e.value("summary").toString(), spaceText(e.value("size_bytes").toInteger()),QDateTime::fromMSecsSinceEpoch(e.value("modified_ms").toInteger()).toString("yyyy-MM-dd HH:mm"),
             locked ? e.value("lock_reason").toString() : label("可删除","Deletable")};
         for (int c = 0; c < values.size(); ++c) {
             auto* item = new QTableWidgetItem(values[c]);
-            item->setFlags(locked ? Qt::NoItemFlags : Qt::ItemIsEnabled | Qt::ItemIsSelectable);
+            item->setFlags(Qt::ItemIsEnabled | Qt::ItemIsSelectable);
+            item->setToolTip(values[c]);
+            if (!c) item->setData(Qt::UserRole,e);
             if (!c && !locked) {
                 item->setFlags(item->flags() | Qt::ItemIsUserCheckable);
-                item->setData(Qt::UserRole,e);
                 item->setCheckState(Qt::Unchecked);
             }
             p.table->setItem(row,c,item);
@@ -165,10 +181,85 @@ void StorageManagerDialog::updateButtons(int i) {
     qint64 bytes = 0;
     const int count = selected(i,bytes).size();
     const bool enabled = !p.busy && (!i || (remote_ && remote_->isOpen()));
+    p.details->setEnabled(enabled && p.table->selectionModel()->hasSelection());
     p.refresh->setEnabled(enabled); p.remove->setEnabled(enabled && count);
     p.all->setEnabled(enabled); p.none->setEnabled(enabled);
     p.summary->setText(label("已选 %1 项，预计释放 %2","%1 selected, estimated %2").arg(count).arg(spaceText(bytes)));
 }
+void StorageManagerDialog::inspectRow(int i)
+{
+    auto& page = pages_[i];
+    const auto rows = page.table->selectionModel()->selectedRows();
+    if (page.busy || rows.isEmpty()) return;
+    const auto entry = page.table->item(rows.first().row(),0)->data(Qt::UserRole).toJsonObject();
+    const auto category = entry["category"].toString(), name = entry["name"].toString();
+    page.busy = true;
+    updateButtons(i);
+    if (i) {
+        remoteInspect_ = true;
+        pending_ = remote_->inspectStorage(QJsonDocument(QJsonObject{{"category",category},{"name",name}}).toJson(QJsonDocument::Compact));
+        if (!pending_) { page.busy = false; page.result->setText(label("发送失败","Send failed")); updateButtons(i); }
+    } else {
+        connect(&watcher_,&QFutureWatcher<QJsonObject>::finished,this,[this] {
+            pages_[0].busy = false;
+            updateButtons(0);
+            showDetails(0,watcher_.result());
+        },Qt::SingleShotConnection);
+        watcher_.setFuture(QtConcurrent::run([catalog = local_,category,name] {
+            return StorageCatalog::inspectStorageEntry(catalog,category,name);
+        }));
+    }
+}
+
+void StorageManagerDialog::showDetails(int i, const QJsonObject& entry)
+{
+    if (!entry["ok"].toBool()) {
+        pages_[i].result->setText(entry["error"].toString(label("详情读取失败","Unable to read details")));
+        return;
+    }
+    const auto path = entry["path"].toString();
+    const auto category = entry["category"].toString();
+    const auto name = entry["name"].toString();
+    const bool viewable = category == "sessions" || (!entry["is_dir"].toBool() &&
+        (name.endsWith(".vcal",Qt::CaseInsensitive) || name.endsWith(".vcaldraft",Qt::CaseInsensitive) ||
+         name.endsWith(".jsonl",Qt::CaseInsensitive) || name.endsWith(".waves",Qt::CaseInsensitive) ||
+         name.endsWith(".adc.dat",Qt::CaseInsensitive)));
+    if (!i && viewable && entry["viewer_safe"].toBool() && openInDataViewer && openInDataViewer(path)) return;
+
+    auto* dialog = new QDialog(this);
+    dialog->setAttribute(Qt::WA_DeleteOnClose);
+    dialog->setWindowTitle(label("存储详情","Storage Details"));
+    auto* layout = new QVBoxLayout(dialog);
+    QStringList lines{path, entry["summary"].toString(),
+        label("大小 %1 · 文件数 %2","Size %1 · %2 files").arg(spaceText(entry["size_bytes"].toInteger())).arg(entry["file_count"].toInteger()),
+        QDateTime::fromMSecsSinceEpoch(entry["modified_ms"].toInteger()).toString(Qt::ISODate),
+        entry["lock_reason"].toString(), entry["details"].toString()};
+    for (const auto& value : entry["children"].toArray()) {
+        const auto child = value.toObject();
+        lines << QString("%1    %2").arg(child["name"].toString(),spaceText(child["size_bytes"].toInteger()));
+    }
+    auto* text = new QPlainTextEdit(lines.join('\n'),dialog);
+    text->setReadOnly(true);
+    layout->addWidget(text);
+    if (i && category == "calibration_evidence" && openInDataViewer) {
+        const auto run = name.section('.',0,0);
+        if (!QUuid(run).isNull()) {
+            const auto local = StorageCatalog::inspectStorageEntry(local_,category,run + ".jsonl");
+            if (local["viewer_safe"].toBool() && !local["is_dir"].toBool()) {
+                auto* open = new QPushButton(label("在数据查看器打开本地定标记录","Open local calibration record in data viewer"),dialog);
+                layout->addWidget(open);
+                connect(open,&QPushButton::clicked,dialog,[this,category,run] {
+                    const auto item = StorageCatalog::inspectStorageEntry(local_,category,run + ".jsonl");
+                    if (item["viewer_safe"].toBool()) openInDataViewer(item["path"].toString());
+                });
+            }
+        }
+    }
+    installCustomTitleBar(dialog);
+    dialog->resize(680,440);
+    dialog->show();
+}
+
 void StorageManagerDialog::run(int i, bool deleting) {
     auto& p = pages_[i];
     if (p.busy || (i && (!remote_ || !remote_->isOpen()))) return;
@@ -181,6 +272,7 @@ void StorageManagerDialog::run(int i, bool deleting) {
     p.busy = true; updateButtons(i);
     const QJsonObject request{{"items",items}};
     if (i) {
+        remoteInspect_ = false;
         remoteDelete_ = deleting;
         pending_ = remote_->sendStorageOperation(deleting,deleting ? QJsonDocument(request).toJson(QJsonDocument::Compact) : QByteArray());
         if (!pending_) { p.busy = false; p.result->setText(label("发送失败","Send failed")); updateButtons(i); }

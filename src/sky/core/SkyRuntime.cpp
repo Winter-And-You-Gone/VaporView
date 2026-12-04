@@ -1540,7 +1540,7 @@ void SkyRuntime::submitCommand(const CommandMessage& command,
     if (command.command_id == CommandId::DeviceOperation &&
         TelemetryCodec::parseDeviceOperationRequest(command.payload, safetyRequest) &&
         safetyRequest.device_id == SkyDeviceId::All &&
-        (safetyRequest.operation == DeviceOperation::ListStorage || safetyRequest.operation == DeviceOperation::DeleteStorage)) {
+        (safetyRequest.operation == DeviceOperation::ListStorage || safetyRequest.operation == DeviceOperation::DeleteStorage || safetyRequest.operation == DeviceOperation::InspectStorage)) {
         const bool deleting = safetyRequest.operation == DeviceOperation::DeleteStorage;
         const auto items = QJsonDocument::fromJson(safetyRequest.payload).object();
         auto finish = [this, command, safetyRequest, deleting, completion](CommandErrorCode code, const QByteArray& payload) {
@@ -1569,8 +1569,9 @@ void SkyRuntime::submitCommand(const CommandMessage& command,
                 if (category == "calibration_evidence" && !run.isEmpty() && name.contains(run, Qt::CaseInsensitive)) return QStringLiteral("定标采集中，禁止删除");
                 return QString();
             }};
-        storage_pool_.start([this, catalog, deleting, items, finish, commandGeneration] {
-            const auto result = deleting ? StorageCatalog::deleteStorageEntries(catalog, items) : StorageCatalog::scanStorage(catalog);
+        storage_pool_.start([this, catalog, deleting, inspecting = safetyRequest.operation == DeviceOperation::InspectStorage, items, finish, commandGeneration] {
+            const auto result = inspecting ? StorageCatalog::inspectStorageEntry(catalog, items["category"].toString(), items["name"].toString())
+                : deleting ? StorageCatalog::deleteStorageEntries(catalog, items) : StorageCatalog::scanStorage(catalog);
             auto bytes = QJsonDocument(result).toJson(QJsonDocument::Compact);
             QMetaObject::invokeMethod(this, [this, bytes, finish, commandGeneration] {
                 storage_busy_ = storage_deleting_ = false;

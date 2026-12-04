@@ -1679,7 +1679,7 @@ bool validDeviceOperation(DeviceOperation operation)
            operation == DeviceOperation::ReadEpsilonDgnss || operation == DeviceOperation::ApplyEpsilonDgnss ||
            operation == DeviceOperation::CalibrateEpsilonMagnetic2D || operation == DeviceOperation::CalibrateEpsilonMagnetic3D ||
            operation == DeviceOperation::CancelEpsilonMagneticCalibration || operation == DeviceOperation::FpgaControl ||
-           operation == DeviceOperation::ListStorage || operation == DeviceOperation::DeleteStorage;
+           operation == DeviceOperation::ListStorage || operation == DeviceOperation::DeleteStorage || operation == DeviceOperation::InspectStorage;
 }
 
 QByteArray TelemetryCodec::serializeAi8TemperatureControllerStatus(
@@ -2190,7 +2190,7 @@ bool TelemetryCodec::parseRtcmCorrectionData(const QByteArray& payload, QByteArr
 
 int TelemetryCodec::epsilonDeviceOperationTimeoutMs(const DeviceOperationRequest& request)
 {
-    if (request.operation == DeviceOperation::ListStorage || request.operation == DeviceOperation::DeleteStorage)
+    if (request.operation == DeviceOperation::ListStorage || request.operation == DeviceOperation::DeleteStorage || request.operation == DeviceOperation::InspectStorage)
         return 30000;
     if (request.operation == DeviceOperation::CalibrateEpsilonMagnetic2D || request.operation == DeviceOperation::CalibrateEpsilonMagnetic3D) return 420000;
     if (request.operation == DeviceOperation::ReadEpsilonDgnss || request.operation == DeviceOperation::ApplyEpsilonDgnss) return 240000;
