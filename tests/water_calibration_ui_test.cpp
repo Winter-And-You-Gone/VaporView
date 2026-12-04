@@ -38,7 +38,6 @@
 #include <QPlainTextEdit>
 #include <QScrollArea>
 #include <QScrollBar>
-#include <QSpinBox>
 #include <QTableWidget>
 #include <QTabWidget>
 #include <QToolButton>
@@ -124,6 +123,7 @@ void largeReview()
             f.peak=i==10001?9.0:i==8?7.0:i==0?1.0:2.0;rows.append(record);
         }
     }
+    project.stages[1].samples[816].first().feature.qualityFlags |= Session::Overflow;
     for(int i=3;i<20;++i){auto next=ConcentrationStage::create(100*(i+1));next.note=QStringLiteral("中文长备注：软件模拟阶段，用于滚动和窄窗口验证");project.stages.append(next);}
     project.name=QStringLiteral("中文长任务名称：双波长软件模拟审核与原始记录完整性检查");
     check(project.fit().isEmpty(),"large UI fixture has a valid selected fit");
@@ -193,97 +193,119 @@ void largeReview()
           "outliers earlier than the final 30 seconds do not affect restored stage RSD");
     auto *tabs=control<QTabWidget>(page,"calibrationWorkspaces");tabs->setCurrentIndex(1);
     QApplication::processEvents();
-    auto *table=control<QTableWidget>(page,"calibrationSamples");auto *pager=control<QSpinBox>(page,"calibrationSamplePage");
-    const QStringList headers{"R",QStringLiteral("审核状态"),QStringLiteral("质量"),QStringLiteral("周期 / tick"),QStringLiteral("记录 ID"),QStringLiteral("北京时间")};
-    for (int col=0; col<headers.size(); ++col) check(table->horizontalHeaderItem(col)->text()==headers[col],"review table column order");
-    check(table->rowCount()==8&&pager->maximum()==3000,"large table pages all raw records with bounded eight-row views");
-    timer.restart();pager->setValue(1251);QApplication::processEvents();const auto pageMs=timer.elapsed();
-    check(table->item(1,4)->text()==id && table->item(1,5)->text()=="2023-11-15 06:17:30.025","pagination retains exact original raw record ID");
-    check(pageMs<5000,"one eight-row page does not block the GUI for seconds");
     auto *reviewPlot = static_cast<CalibrationReviewPlot *>(control<QWidget>(page,"calibrationReviewPlot"));
     auto *count = control<QLabel>(page,"calibrationSelectedCount");
-    pager->setValue(1);
-    const auto labelHeight=reviewPlot->fontMetrics().height();
-    const auto plotArea=QRectF(reviewPlot->rect()).adjusted(8,2*labelHeight+8,-8,-2*labelHeight-8);
-    const QPointF ninth(plotArea.left()+8.0/23999*plotArea.width(),plotArea.bottom()-(7.0-0.36)/9.28*plotArea.height());
-    for (auto type : {QEvent::MouseButtonPress,QEvent::MouseButtonRelease}) {
-        QMouseEvent event(type,ninth,reviewPlot->mapToGlobal(ninth),Qt::LeftButton,
-                          type==QEvent::MouseButtonPress ? Qt::LeftButton : Qt::NoButton,Qt::NoModifier);
-        QApplication::sendEvent(reviewPlot,&event);
-    }
-    check(pager->value()==2 && table->selectionModel()->isRowSelected(0) &&
-          table->item(0,4)->text()==stage.samples[816][8].feature.id,"plot click locates the ninth sample on page two");
-    const QPoint dragStart(1,1), dragEnd(reviewPlot->width()-1,reviewPlot->height()-1);
-    QMouseEvent dragPress(QEvent::MouseButtonPress,QPointF(dragStart),reviewPlot->mapToGlobal(dragStart),
-                          Qt::LeftButton,Qt::LeftButton,Qt::NoModifier);
-    QMouseEvent dragRelease(QEvent::MouseButtonRelease,QPointF(dragEnd),reviewPlot->mapToGlobal(dragEnd),
-                            Qt::LeftButton,Qt::NoButton,Qt::NoModifier);
-    QApplication::sendEvent(reviewPlot,&dragPress);
-    QApplication::sendEvent(reviewPlot,&dragRelease);
-    pager->setValue(22);
-    check(reviewPlot->selection().size()==24000 && table->selectionModel()->selectedRows().size()==8 &&
-          count->text()==QStringLiteral("已选 24000 条"),"paging preserves a box selection covering the entire raw dataset");
-    // Narrow the selection to three pages to verify exact Ctrl and audit changes.
-    const QSet<QString> acrossPages{stage.samples[816][0].feature.id, id, stage.samples[816][23999].feature.id};
-    reviewPlot->setSelection(acrossPages);
-    reviewPlot->selectionChanged(-1);
-    pager->setValue(1);
-    check(table->selectionModel()->isRowSelected(0) && reviewPlot->selection()==acrossPages &&
-          count->text()==QStringLiteral("已选 3 条"), "paging restores the intersection and keeps the full plot selection");
-    const auto clickRow = [&](int row, Qt::KeyboardModifiers modifiers) {
-        const auto at = table->visualItemRect(table->item(row,0)).center();
-        for (auto type : {QEvent::MouseButtonPress,QEvent::MouseButtonRelease}) {
-            QMouseEvent event(type,QPointF(at),table->viewport()->mapToGlobal(at),Qt::LeftButton,
-                              type==QEvent::MouseButtonPress ? Qt::LeftButton : Qt::NoButton,modifiers);
-            QApplication::sendEvent(table->viewport(),&event);
-        }
+    auto *position = control<QLabel>(page,"calibrationPointPosition");
+    auto *recordId = control<QLabel>(page,"calibrationPointId");
+    auto *status = control<QLabel>(page,"calibrationPointStatus");
+    auto *reason = control<QLabel>(page,"calibrationPointReason");
+    auto *previous = control<QPushButton>(page,"calibrationPreviousPoint");
+    auto *next = control<QPushButton>(page,"calibrationNextPoint");
+    auto *input = control<QLineEdit>(page,"calibrationExclusionReason");
+    auto *exclude = control<QPushButton>(page,"calibrationExclude");
+    auto *restore = control<QPushButton>(page,"calibrationRestore");
+    const auto& rows = stage.samples[816];
+    check(position->text()=="#1 (1/24000)" && recordId->toolTip()==rows.first().feature.id &&
+          !previous->isEnabled() && next->isEnabled(),"first raw sample is focused and selected on load");
+    next->click();
+    check(position->text()=="#2 (2/24000)" && reviewPlot->selection()==QSet<QString>{rows[1].feature.id},
+          "next advances the single selection through the entire lane");
+    previous->click();
+    check(position->text()=="#1 (1/24000)" && !previous->isEnabled(),"previous stops at the first sample");
+
+    const auto lineHeight = reviewPlot->fontMetrics().height();
+    const auto box = QRectF(reviewPlot->rect()).adjusted(8,2*lineHeight+8,-8,-2*lineHeight-8);
+    const QPointF high(box.left()+10001.0/23999*box.width(),box.bottom()-(9.0-0.36)/9.28*box.height());
+    const auto select = [&](QPointF from,QPointF to) {
+        QMouseEvent press(QEvent::MouseButtonPress,from,reviewPlot->mapToGlobal(from),Qt::LeftButton,Qt::LeftButton,Qt::NoModifier);
+        QMouseEvent release(QEvent::MouseButtonRelease,to,reviewPlot->mapToGlobal(to),Qt::LeftButton,Qt::NoButton,Qt::NoModifier);
+        QApplication::sendEvent(reviewPlot,&press);
+        QApplication::sendEvent(reviewPlot,&release);
     };
-    clickRow(0,Qt::ControlModifier);
-    clickRow(1,Qt::ControlModifier);
-    auto expectedIds = acrossPages;
-    expectedIds.remove(stage.samples[816][0].feature.id);
-    expectedIds.insert(stage.samples[816][1].feature.id);
-    pager->setValue(3000);
-    check(table->selectionModel()->isRowSelected(7) && reviewPlot->selection()==expectedIds &&
-          count->text()==QStringLiteral("已选 3 条"),"Ctrl edits preserve the selected IDs on other pages");
-    auto *reasonInput = control<QLineEdit>(page,"calibrationExclusionReason");
-    check(reasonInput->text().isEmpty() && reasonInput->placeholderText().contains(QStringLiteral("可选")),
-          "review accepts an optional reason");
-    for (const bool excluded : {true,false}) {
-        control<QPushButton>(page,excluded ? "calibrationExclude" : "calibrationRestore")->click();
+    select(box.topLeft(),box.bottomRight());
+    check(reviewPlot->selection().size()==24000 && count->text()==QStringLiteral("已选 24000 条"),
+          "dragging across the plot selects all raw records");
+    select(box.topLeft(),QPointF(box.right(),box.center().y()));
+    const QSet<QString> peaks{rows[8].feature.id,id};
+    check(reviewPlot->selection()==peaks && position->text()=="#9 (1/2)" && !previous->isEnabled(),
+          "sparse rectangle starts navigation at its first raw point");
+    next->click();
+    check(reviewPlot->selection()==peaks && count->text()==QStringLiteral("已选 2 条") &&
+          position->text()=="#10002 (2/2)" && !next->isEnabled() && recordId->toolTip()==id,
+          "next inspects the second nonadjacent raw point without changing the rectangle");
+    previous->click();
+    check(position->text()=="#9 (1/2)" && reviewPlot->selection()==peaks,"previous preserves the rectangle");
+    check(input->text().isEmpty() && input->placeholderText()==QStringLiteral("人工排除原因（可选）"),"optional exclusion reason");
+    for (bool excluded : {true,false}) {
+        (excluded ? exclude : restore)->click();
         r.service->synchronize(); QApplication::processEvents();
         const auto checked = r.service->view().project.stages.first();
-        check(checked.operations.last().reason.isEmpty() && checked.operations.last().excluded==excluded,
-              "empty reasons are preserved in the audit log for exclusion and restoration");
-        for (const auto& selected : expectedIds) check(checked.isExcluded(selected)==excluded,"all selected IDs reach the audit log");
-        check(checked.statistics(816).excluded==(excluded ? 3 : 0),"cross-page review affects precisely the selected records");
+        check(checked.operations.last().reason.isEmpty() && checked.statistics(816).excluded==(excluded ? 2 : 0) &&
+              checked.isExcluded(id)==excluded && checked.isExcluded(rows[8].feature.id)==excluded &&
+              status->text()==(excluded ? QStringLiteral("人工排除") : QStringLiteral("保留")) &&
+              reviewPlot->selection()==peaks,"batch review updates the selected IDs, counts and current status");
     }
-    pager->setValue(1);
-    clickRow(0,Qt::NoModifier);
-    pager->setValue(2);
-    clickRow(0,Qt::ControlModifier);
-    clickRow(0,Qt::NoModifier);
-    const auto only=stage.samples[816][8].feature.id;
-    check(reviewPlot->selection()==QSet<QString>{only} && count->text()==QStringLiteral("已选 1 条"),
-          "plain click on an already highlighted row replaces the cross-page selection");
-    control<QPushButton>(page,"calibrationExclude")->click();
-    r.service->synchronize(); QApplication::processEvents();
-    const auto afterClick=r.service->view().project.stages.first();
-    check(afterClick.statistics(816).excluded==1 && afterClick.isExcluded(only) &&
-          !afterClick.isExcluded(stage.samples[816][0].feature.id),"ordinary page-two exclusion leaves page one untouched");
-    for(int scale:{100,130})for(bool dark:{false,true})for(int width:{900,1280}) {
-        page.setTheme(dark,scale);page.resize(width,1000);QApplication::processEvents();
-        check(page.grab().width()>0,"large-record narrow and normal UI renders in both themes and scales");
-        check(table->verticalScrollBar()->maximum()==0 && table->rowViewportPosition(7)+table->rowHeight(7)<=table->viewport()->height(),
-              "all eight review rows are visible without scrolling in both themes and sizes");
-        auto *reason=control<QLineEdit>(page,"calibrationExclusionReason");
-        auto *scatter = control<QWidget>(page,"calibrationReviewPlot");
-        check(scatter->geometry().right() < table->x() && scatter->y() == table->y()
-              && reason->y() > table->geometry().bottom(),
-              "review shows the scatter beside the samples with actions below");
-        check(tabs->currentWidget()->findChildren<QPlainTextEdit*>().isEmpty(), "sample review has no JSON pane");
-        check(std::abs(reason->palette().color(QPalette::PlaceholderText).lightness()-reason->palette().color(QPalette::Base).lightness())>50,"exclusion reason placeholder remains readable in both themes");
+    select(high,high);
+    check(reviewPlot->selection()==QSet<QString>{id} && count->text()==QStringLiteral("已选 1 条") &&
+          position->text()=="#10002 (10002/24000)" && recordId->toolTip()==id &&
+          control<QLabel>(page,"calibrationPointPeak")->toolTip()=="9" &&
+          control<QLabel>(page,"calibrationPointTime")->toolTip()=="2023-11-15 06:17:30.025",
+          "clicking a thinned point replaces the rectangle and displays its raw ID, peak and Beijing time");
+    input->setText(QStringLiteral("离群峰"));
+    exclude->click(); r.service->synchronize(); QApplication::processEvents();
+    const auto pointColor = [&] {
+        const auto pixmap = reviewPlot->grab();
+        return pixmap.toImage().pixelColor(high.toPoint()*pixmap.devicePixelRatio());
+    };
+    check(status->text()==QStringLiteral("人工排除") && reason->toolTip()==input->text() &&
+          pointColor()==QColor("#9b9da3"),"current point immediately shows its exclusion reason and grey fill");
+    input->clear();
+    restore->click(); r.service->synchronize(); QApplication::processEvents();
+    check(status->text()==QStringLiteral("保留") && reason->toolTip()==QStringLiteral("—") &&
+          pointColor()==QColor("#267fb4"),"restoring a point clears its exclusion reason and restores the blue fill");
+    select(box.topRight(),box.topRight());
+    check(reviewPlot->selection().isEmpty() && count->text()==QStringLiteral("已选 0 条") && !exclude->isEnabled(),
+          "clicking empty space clears the selection");
+    next->click();
+    check(position->text()=="#10003 (10003/24000)" && reviewPlot->selection()==QSet<QString>{rows[10002].feature.id},
+          "navigation from an empty selection resumes at the focus");
+
+    auto *strip = control<QFrame>(page,"calibrationPointDetails");
+    auto *scroll = qobject_cast<QScrollArea *>(tabs->currentWidget());
+    for (const auto scene : {std::tuple{1280,900,100}, {900,1000,130}}) for (bool dark : {false,true}) {
+        const auto [width,height,scale] = scene;
+        page.setTheme(dark,scale); page.setFixedSize(width,height); QApplication::processEvents();
+        QApplication::processEvents();
+        const auto dimensions = QStringLiteral("populated review %1x%2 scale %3 dark %4 scroll %5/%6 viewport %7x%8").arg(width).arg(height)
+            .arg(scale).arg(dark).arg(scroll->horizontalScrollBar()->maximum()).arg(scroll->verticalScrollBar()->maximum())
+            .arg(scroll->viewport()->width()).arg(scroll->viewport()->height());
+        check(scroll->horizontalScrollBar()->maximum()==0 && scroll->verticalScrollBar()->maximum()==0,
+              qPrintable(dimensions));
+        const auto bounds = scroll->widget()->contentsRect().marginsRemoved(scroll->widget()->layout()->contentsMargins());
+        check(reviewPlot->x()==bounds.left() && reviewPlot->width()==bounds.width() &&
+              reviewPlot->x()==strip->x() && reviewPlot->width()==strip->width() &&
+              reviewPlot->geometry().bottom()<strip->y() && strip->geometry().bottom()<input->y(),
+              "full-width scatter is directly above the detail strip and review actions");
+        for (auto *field : strip->findChildren<QWidget *>(Qt::FindDirectChildrenOnly))
+            check(field->isVisible() && field->width()>0 && field->geometry().contains(field->x()+1,strip->height()/2),
+                  "every point detail is visible on one line");
+        check(recordId->text()!=recordId->toolTip() && recordId->toolTip()==rows[10002].feature.id,
+              "the elided record ID retains its full tooltip");
+        auto *stats = control<QTableWidget>(page,"calibrationStageStatistics");
+        check(stats->rowViewportPosition(0)+stats->rowHeight(0)<=stats->viewport()->height(),
+              "the statistics row remains visible above its horizontal scrollbar");
+        check(std::abs(input->palette().color(QPalette::PlaceholderText).lightness()-input->palette().color(QPalette::Base).lightness())>50,
+              "exclusion reason placeholder remains readable in both themes");
     }
+    auto *stagePicker = control<QComboBox>(page,"calibrationReviewStage");
+    stagePicker->setCurrentIndex(1);
+    check(position->text()=="#1 (1/4)" && status->text()==QStringLiteral("质量无效") &&
+          control<QLabel>(page,"calibrationPointQuality")->text()==QStringLiteral("无效") &&
+          reason->toolTip()==project.stages[1].samples[816].first().feature.invalidReason(),
+          "switching stages focuses even a quality-invalid first sample and explains its status");
+    for (int i=1; i<4; ++i) next->click();
+    check(position->text()=="#4 (4/4)" && !next->isEnabled(),"single navigation stops at the last raw sample");
+    stagePicker->setCurrentIndex(0);
     CalibrationFile longFile;const auto longName=QStringLiteral("中文文件名_双波长定标_用于正式录制前核对_").repeated(4);
     check(store.copy(file.filename,longName,longFile,&error),qPrintable(error));
     r.service->refreshFiles();r.service->selectFile(longFile.filename);r.service->synchronize();QApplication::processEvents();
@@ -310,10 +332,11 @@ void largeReview()
     check(control<QLabel>(page,"calibrationLiveConcentration")->text().contains(QStringLiteral("设备未连接")),"offline state is explicit");
     tabs->setCurrentIndex(0);QApplication::processEvents();check(control<QTableWidget>(page,"calibrationStages")->rowCount()==20,"all concentration stages remain accessible");
     r.task(); QApplication::processEvents();
-    check(table->rowCount()==0 && pager->value()==1 && pager->maximum()==1 && !pager->isEnabled(),
-          "opening a task without stages clears and disables the sample pager");
+    check(position->text()=="0/0" && recordId->toolTip()==QStringLiteral("—") &&
+          !previous->isEnabled() && !next->isEnabled() && !exclude->isEnabled() && !restore->isEnabled(),
+          "opening a task without stages clears the detail strip and disables navigation and review actions");
     page.setTheme(false,100);page.close();plot.close();
-    std::cout<<"SOFTWARE_SIMULATION_ONLY: review_raw_per_lane=24000 rectangle_select_ms="<<selectMs<<" initial_refresh_ms="<<initialMs<<" page_switch_ms="<<pageMs<<'\n';
+    std::cout<<"SOFTWARE_SIMULATION_ONLY: review_raw_per_lane=24000 rectangle_select_ms="<<selectMs<<" initial_refresh_ms="<<initialMs<<'\n';
 }
 static void restoredStageEditors()
 {
@@ -864,13 +887,15 @@ static void fileWorkspace()
     page.close();
 }
 
+static double luminance(QColor color)
+{
+    const auto linear = [](double x){ return x <= 0.04045 ? x/12.92 : std::pow((x+0.055)/1.055,2.4); };
+    return 0.2126*linear(color.redF()) + 0.7152*linear(color.greenF()) + 0.0722*linear(color.blueF());
+}
+
 static void checkAccentText(const QImage& image)
 {
     const QColor accent("#1D5AA3");
-    const auto luminance = [](QColor color) {
-        const auto linear = [](double x){ return x <= 0.04045 ? x/12.92 : std::pow((x+0.055)/1.055,2.4); };
-        return 0.2126*linear(color.redF()) + 0.7152*linear(color.greenF()) + 0.0722*linear(color.blueF());
-    };
     const auto background = image.pixelColor(image.width()/2,4);
     bool found = false;
     for (int y=4; y<image.height()-4 && !found; ++y)
@@ -1607,7 +1632,23 @@ int main(int argc,char **argv)
     page.show();QApplication::processEvents();control<QTabWidget>(page,"calibrationWorkspaces")->setCurrentIndex(1);QApplication::processEvents();
     check(control<QLabel>(page,"calibrationAcquisitionRsd")->text().contains(QStringLiteral("816 nm · 30 秒 RSD 0.00%")),
           "acquisition scatter reports the selected stage and wavelength stability");
-    auto *samples=control<QTableWidget>(page,"calibrationSamples");check(samples->rowCount()==4,"raw independent samples visible");samples->selectRow(0);
+    auto *pointPosition=control<QLabel>(page,"calibrationPointPosition");
+    check(pointPosition->text()=="#1 (1/4)","collection focuses the first raw sample");
+    for (bool dark : {true,false}) {
+        page.setTheme(dark,100); QApplication::processEvents();
+        auto *confirm = control<QPushButton>(page,"calibrationConfirmReview");
+        const auto image = confirm->grab().toImage();
+        const auto bg = image.pixelColor(image.width()/2,qRound(4*image.devicePixelRatio()));
+        check(confirm->isEnabled() && bg==appThemeColor(dark ? AppThemeColor::Primary : AppThemeColor::PrimaryHover,dark),
+              "enabled review confirmation uses the theme orange in dark mode and blue in light mode");
+        double maxContrast = 1;
+        const double base = luminance(bg)+0.05;
+        for (int y=image.height()/3; y<2*image.height()/3; ++y) for (int x=image.width()/5; x<4*image.width()/5; ++x) {
+            const double ink = luminance(image.pixelColor(x,y))+0.05;
+            maxContrast=std::max(maxContrast,std::max(ink/base,base/ink));
+        }
+        check(maxContrast>=4.5,"rendered confirmation text reaches 4.5:1 contrast");
+    }
     control<QLineEdit>(page,"calibrationExclusionReason")->setText(QStringLiteral("软件测试审核"));control<QPushButton>(page,"calibrationExclude")->click();r.service->synchronize();QApplication::processEvents();
     check(r.service->view().project.stages[0].statistics(816).used==3,"UI exclusion reaches independent model");
     check(!control<QComboBox>(page,"calibrationReviewWave")->isEnabled(),"review stays on the selected wavelength");
@@ -1633,7 +1674,7 @@ int main(int argc,char **argv)
     r.service->refreshFiles();
     r.service->synchronize();
     QApplication::processEvents();
-    check(reviewStage->currentIndex() == 1 && stages->currentRow() == 1 && samples->rowCount() == 0,
+    check(reviewStage->currentIndex() == 1 && stages->currentRow() == 1 && pointPosition->text()=="0/0",
           "one activation switches the reviewed samples and persists across refreshes");
     auto *confirmReview = control<QPushButton>(page, "calibrationConfirmReview");
     check(!confirmReview->isEnabled(), "review confirmation is available after collection");
