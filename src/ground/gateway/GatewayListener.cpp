@@ -514,7 +514,8 @@ void GatewayListener::drain()
                 message.insert("xStep", qint64(wave.previewStride));
                 message.insert("valid", wave.complete && !wave.partial && !wave.overflow && !wave.continuityError);
                 // Keep the preview's signed ADC words and per-point IQ/harmonic availability.
-                message.insert("points", QJsonDocument::fromJson(frame.payload).object().value("points"));
+                message.insert("points", FpgaRemote::waveformPreviewPoints(wave));
+                message.insert("intervalMs", wave.previewIntervalMs);
             }
             else
             {

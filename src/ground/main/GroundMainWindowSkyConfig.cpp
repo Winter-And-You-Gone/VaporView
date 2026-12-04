@@ -538,6 +538,8 @@ void MainWindow::setRemoteSkyConfigUi(const VaporView::SkyConfig& config)
               config.ai8_temperature_controller.baud_rate,
               config.ai8_temperature_controller.frequency_hz);
     const QList<QPair<QSpinBox *, int>> intSpins = {
+        {state_->device_config_.adcPreview.ratio, config.telemetry.adc_preview.downsample_ratio},
+        {state_->device_config_.dliaPreview.ratio, config.telemetry.dlia_preview.downsample_ratio},
         {state_->device_config_.remote_sky_wave_downsample_spin, config.wave_tcp.downsample_ratio}
     };
     for (const auto& item : intSpins)
@@ -563,6 +565,8 @@ void MainWindow::setRemoteSkyConfigUi(const VaporView::SkyConfig& config)
                                                        config.wave_tcp.port);
     }
     const QList<QPair<QDoubleSpinBox *, double>> doubleSpins = {
+        {state_->device_config_.adcPreview.rate, config.telemetry.adc_preview.rate_hz},
+        {state_->device_config_.dliaPreview.rate, config.telemetry.dlia_preview.rate_hz},
         {state_->device_config_.remote_sky_telemetry_basic_spin, config.telemetry.basic_rate_hz},
         {state_->device_config_.remote_sky_telemetry_feature_spin, config.telemetry.feature_rate_hz},
         {state_->device_config_.remote_sky_telemetry_waveform_spin, config.telemetry.waveform_rate_hz},
@@ -773,6 +777,10 @@ VaporView::SkyConfig MainWindow::remoteSkyConfigFromDeviceConfigUi(QString *erro
     if (state_->device_config_.tcp_wave_host_edit) config.wave_tcp.host = state_->device_config_.tcp_wave_host_edit->text().trimmed();
     if (state_->device_config_.tcp_wave_port_spin) config.wave_tcp.port = state_->device_config_.tcp_wave_port_spin->value();
     if (state_->device_config_.remote_sky_wave_downsample_spin) config.wave_tcp.downsample_ratio = state_->device_config_.remote_sky_wave_downsample_spin->value();
+    if (state_->device_config_.adcPreview.ratio) config.telemetry.adc_preview = {
+        state_->device_config_.adcPreview.ratio->value(), state_->device_config_.adcPreview.rate->value()};
+    if (state_->device_config_.dliaPreview.ratio) config.telemetry.dlia_preview = {
+        state_->device_config_.dliaPreview.ratio->value(), state_->device_config_.dliaPreview.rate->value()};
     if (state_->device_config_.remote_sky_telemetry_basic_spin) config.telemetry.basic_rate_hz = state_->device_config_.remote_sky_telemetry_basic_spin->value();
     if (state_->device_config_.remote_sky_telemetry_feature_spin) config.telemetry.feature_rate_hz = state_->device_config_.remote_sky_telemetry_feature_spin->value();
     if (state_->device_config_.remote_sky_telemetry_waveform_spin) config.telemetry.waveform_rate_hz = state_->device_config_.remote_sky_telemetry_waveform_spin->value();
@@ -997,6 +1005,10 @@ void MainWindow::updateRemoteSkyConfigControlsState()
 
     for (QWidget *widget : {static_cast<QWidget *>(state_->device_config_.tcp_wave_enabled_check),
                             static_cast<QWidget *>(state_->device_config_.remote_sky_wave_downsample_spin),
+                            static_cast<QWidget *>(state_->device_config_.adcPreview.ratio),
+                            static_cast<QWidget *>(state_->device_config_.adcPreview.rate),
+                            static_cast<QWidget *>(state_->device_config_.dliaPreview.ratio),
+                            static_cast<QWidget *>(state_->device_config_.dliaPreview.rate),
                             static_cast<QWidget *>(state_->device_config_.remote_sky_telemetry_basic_spin),
                             static_cast<QWidget *>(state_->device_config_.remote_sky_telemetry_feature_spin),
                             static_cast<QWidget *>(state_->device_config_.remote_sky_telemetry_waveform_spin),

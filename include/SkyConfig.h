@@ -94,6 +94,16 @@ struct WaveTcpConfig
     bool operator!=(const WaveTcpConfig& other) const;
 };
 
+struct FpgaPreviewSettings
+{
+    // Zero inherits the common waveform setting from the Sky profile.
+    int downsample_ratio = 0;
+    double rate_hz = 0.0;
+    bool operator==(const FpgaPreviewSettings& other) const {
+        return downsample_ratio == other.downsample_ratio && rate_hz == other.rate_hz;
+    }
+};
+
 struct TelemetryRateConfig
 {
     double basic_rate_hz = 10.0;
@@ -101,6 +111,8 @@ struct TelemetryRateConfig
     double waveform_rate_hz = 1.0;
     double heartbeat_rate_hz = 1.0;
     double status_rate_hz = 1.0;
+    FpgaPreviewSettings adc_preview;
+    FpgaPreviewSettings dlia_preview;
 
     bool operator==(const TelemetryRateConfig& other) const;
     bool operator!=(const TelemetryRateConfig& other) const;

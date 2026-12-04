@@ -531,6 +531,11 @@ QJsonObject telemetryToJson(const TelemetryRateConfig& config)
     object["waveform_rate_hz"] = config.waveform_rate_hz;
     object["heartbeat_rate_hz"] = config.heartbeat_rate_hz;
     object["status_rate_hz"] = config.status_rate_hz;
+    const auto preview = [](const FpgaPreviewSettings& settings) {
+        return QJsonObject{{"downsample_ratio", settings.downsample_ratio}, {"rate_hz", settings.rate_hz}};
+    };
+    object["adc_preview"] = preview(config.adc_preview);
+    object["dlia_preview"] = preview(config.dlia_preview);
     return object;
 }
 
@@ -538,6 +543,22 @@ bool telemetryFromJson(const QJsonObject& object, TelemetryRateConfig& config, Q
 {
     TelemetryRateConfig next = config;
     const QString section = QStringLiteral("telemetry");
+    const auto readPreview = [&](const QString& key, FpgaPreviewSettings& settings) {
+        if (!object.contains(key)) return true;
+        QJsonObject preview;
+        const auto path = section + QLatin1Char('.') + key;
+        if (!readSectionObject(object, key, preview, errorMessage) ||
+            !readIntField(preview, path, QStringLiteral("downsample_ratio"), settings.downsample_ratio, errorMessage) ||
+            !readDoubleField(preview, path, QStringLiteral("rate_hz"), settings.rate_hz, errorMessage)) return false;
+        if (settings.downsample_ratio < 0 || settings.downsample_ratio > 1000 ||
+            (settings.rate_hz != 0 && (settings.rate_hz < 0.1 || settings.rate_hz > 20))) {
+            if (errorMessage) *errorMessage = path + QStringLiteral(" expects ratio 1..1000 and rate 0.1..20 Hz, or 0 to inherit");
+            return false;
+        }
+        return true;
+    };
+    if (!readPreview(QStringLiteral("adc_preview"), next.adc_preview) ||
+        !readPreview(QStringLiteral("dlia_preview"), next.dlia_preview)) return false;
     if (!readDoubleField(object, section, QStringLiteral("basic_rate_hz"), next.basic_rate_hz, errorMessage) ||
         !readDoubleField(object, section, QStringLiteral("feature_rate_hz"), next.feature_rate_hz, errorMessage) ||
         !readDoubleField(object, section, QStringLiteral("waveform_rate_hz"), next.waveform_rate_hz, errorMessage) ||
@@ -634,7 +655,8 @@ bool TelemetryRateConfig::operator==(const TelemetryRateConfig& other) const
            fuzzyEqual(feature_rate_hz, other.feature_rate_hz) &&
            fuzzyEqual(waveform_rate_hz, other.waveform_rate_hz) &&
            fuzzyEqual(heartbeat_rate_hz, other.heartbeat_rate_hz) &&
-           fuzzyEqual(status_rate_hz, other.status_rate_hz);
+           fuzzyEqual(status_rate_hz, other.status_rate_hz) &&
+           adc_preview == other.adc_preview && dlia_preview == other.dlia_preview;
 }
 
 bool TelemetryRateConfig::operator!=(const TelemetryRateConfig& other) const

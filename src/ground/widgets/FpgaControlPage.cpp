@@ -1195,7 +1195,7 @@ FpgaControlPage::FpgaControlPage(QWidget *parent, QVBoxLayout *motionLayout, QVB
             }
         QVector<quint16> staleWaves;
         for (auto it = waveTimes_.cbegin(); it != waveTimes_.cend(); ++it)
-            if (now-it.value() >= 4000) staleWaves.append(it.key());
+            if (now-it.value() >= qMax(4000, latestWaves_[it.key()].previewIntervalMs * 2)) staleWaves.append(it.key());
         for (const quint16 source : staleWaves) {
             clearWaveformDisplay(source, "无实时波形 · 数据停止更新", "No live waveform · data stopped");
         }
@@ -1760,7 +1760,7 @@ void FpgaControlPage::updateWaveform(const VaporView::FpgaWave::CompletedStream 
     const bool incomplete = !s.complete || s.partial || s.overflow || s.continuityError;
     if (incomplete || !expectedBytes || s.bytesPerPoint != expectedBytes || !displayPoints
         || s.pointBytes.size() % expectedBytes != 0 || displayPoints != availablePoints
-        || (s.preview && (!s.previewStride || displayPoints > 64 || quint64(displayPoints-1)*s.previewStride >= s.totalPoints))) {
+        || (s.preview && (!s.previewStride || displayPoints > VaporView::FpgaRemote::kMaxPreviewPoints || quint64(displayPoints-1)*s.previewStride >= s.totalPoints))) {
         const QString zh = replay ? QStringLiteral("历史回放 · ") : QStringLiteral("无实时波形 · ");
         const QString en = replay ? QStringLiteral("Historical replay · ") : QStringLiteral("No live waveform · ");
         clearWaveformDisplay(s.source, zh + (incomplete ? "当前周期缺片或质量异常" : "当前波形格式或长度无效"),

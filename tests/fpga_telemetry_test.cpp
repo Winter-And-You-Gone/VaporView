@@ -4,6 +4,7 @@
 #include <QCoreApplication>
 #include <QJsonDocument>
 #include <QJsonArray>
+#include <QtEndian>
 #include <cstdlib>
 #include <iostream>
 
@@ -181,7 +182,7 @@ int main(int argc, char **argv)
     wave.totalPoints=1000;wave.bytesPerPoint=4;wave.adcBits=24;wave.timestamp=0xffffffffffffffffULL;wave.complete=true;
     for(int i=0;i<1000;++i)wave.unsigned32Samples.append(0xffffffffu-quint32(i));
     FpgaWave::CompletedStream preview;
-    require(parseWaveformPreview(encodeWaveformPreview(wave),preview),"raw uint32 preview round trip");
+    require(parseWaveformPreview(encodeWaveformPreview(makeWaveformPreview(wave, 16)),preview),"legacy JSON point array round trip");
     require(preview.preview && preview.previewStride==16 && preview.totalPoints==1000 && preview.rate==wave.rate &&
         preview.unsigned32Samples.size()==63 && preview.unsigned32Samples[0]==0xffffffffu && preview.pointBytes.size()==63*4,
         "bounded preview preserves native unsigned codes and original coordinates");
@@ -190,6 +191,22 @@ int main(int argc, char **argv)
         encodedAgain.previewStride==16 && encodedAgain.totalPoints==1000 &&
         encodedAgain.unsigned32Samples==preview.unsigned32Samples && encodedAgain.rate==preview.rate,
         "encoding a worker-prepared preview preserves original stride and samples");
+    wave.totalPoints = 10000;
+    wave.unsigned32Samples.clear();
+    for (int i = 0; i < 10000; ++i) {
+        wave.unsigned32Samples.append(0xffffffffu - i);
+        char word[4]; qToLittleEndian(0xffffffffu - i, word); wave.pointBytes.append(word, 4);
+    }
+    for (const int ratio : {10, 5, 1}) {
+        const int stride = std::max(3, ratio);
+        const auto encoded = encodeWaveformPreview(makeWaveformPreview(wave, ratio));
+        require(QJsonDocument::fromJson(encoded).object().contains("points_le"), "native ADC uses compact little-endian samples");
+        require(parseWaveformPreview(encoded, preview) && preview.previewStride == stride &&
+            preview.unsigned32Samples.size() == (10000 + stride - 1) / stride, "configured density capped at the packet limit");
+        for (int i = 0; i < preview.unsigned32Samples.size(); ++i)
+            require(preview.unsigned32Samples[i] == wave.unsigned32Samples[i * stride], "transmitted ADC code at its original sample index");
+    }
+    wave.pointBytes.clear();
     wave.source=0x30;wave.message=0x1001;wave.schema=2;wave.format=2;wave.bytesPerPoint=24;wave.adcBits=0;wave.totalPoints=1;
     wave.unsigned32Samples.clear();wave.dliaPoints.append({-1,2,-3,4,-5,6,true,true});
     require(parseWaveformPreview(encodeWaveformPreview(wave),preview) && preview.dliaPoints[0].i1==-1 &&

@@ -523,13 +523,15 @@ static void remotePageRouting()
         const int completedCommands=commands;
         FpgaWave::CompletedStream wave;
         wave.source = 0x20; wave.message = 0x1000; wave.schema = 2; wave.format = 0;
-        wave.rate = 1000000; wave.totalPoints = 4096; wave.bytesPerPoint = 4; wave.adcBits = 24;
+        wave.rate = 1000000; wave.totalPoints = 10000; wave.bytesPerPoint = 4; wave.adcBits = 24;
         wave.complete = true;
-        for (int point = 0; point < 4096; ++point) wave.signed32Samples.append(point - 2048);
-        send(MsgType::FpgaWaveformPreview, FpgaRemote::encodeWaveformPreview(wave));
-        require(waitUntil([&] { return plot->property("sampleCount").toInt() == 64; }), "preview plots actual 64 received points");
-        require(summary->text().contains("64/4096") && plot->property("previewStride").toInt() == 64,
-            "preview shows actual/original counts and stride");
+        for (int point = 0; point < 10000; ++point) wave.signed32Samples.append(point - 2048);
+        for (int stride : {10, 5}) {
+            send(MsgType::FpgaWaveformPreview, FpgaRemote::encodeWaveformPreview(FpgaRemote::makeWaveformPreview(wave, stride)));
+            require(waitUntil([&] { return plot->property("sampleCount").toInt() == 10000 / stride; }), "ground plots configured ADC density");
+            require(summary->text().contains(QStringLiteral("%1/10000").arg(10000 / stride)) && plot->property("previewStride").toInt() == stride,
+                "preview shows actual/original counts and stride");
+        }
         send(MsgType::FpgaStatus, FpgaRemote::encodeStatus(status));
         require(waitUntil([&] { return acquisition->isEnabled(); }), "fresh status precedes per-source freshness check");
         QTimer statusOnly;

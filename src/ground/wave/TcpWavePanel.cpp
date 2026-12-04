@@ -2748,7 +2748,7 @@ void TcpWavePanel::presentFpgaWave(QLabel *label, const FpgaWaveDisplay &wave, b
                                : (is_english_ ? QStringLiteral("Complete") : QStringLiteral("完整周期"));
     label->setText(wave.samples.isEmpty() ? (is_english_ ? QStringLiteral("Waiting for FPGA waveform") : QStringLiteral("等待 FPGA 波形"))
         : QString(is_english_ ? "%1 points · %2" : "%1 点 · %2")
-            .arg(wave.preview ? QStringLiteral("%1/%2").arg(wave.samples.value(0).size()).arg(wave.totalPoints)
+            .arg(wave.preview ? QStringLiteral("%1/%2").arg(wave.receivedPoints()).arg(wave.totalPoints)
                               : QString::number(wave.totalPoints)).arg(quality));
     label->setToolTip(wave.detail);
 }
@@ -2761,9 +2761,8 @@ void TcpWavePanel::refreshFpgaAdc(int channel)
     const QVector<float> adc(values.cbegin(), values.cend());
     auto &lane = waveform_page_->lanes[channel];
     presentFpgaWave(lane.info[0], raw, adc.isEmpty());
-    const quint32 points = adc.isEmpty() || !raw.sampleIndices.isEmpty() ? raw.totalPoints : 1 + (adc.size() - 1) * raw.sampleStride;
-    lane.waves[0]->setSampleAxis(true, points);
-    lane.waves[0]->setSamples(adc, 0, raw.sampleIndices);
+    lane.waves[0]->setSampleAxis(true, raw.axisPoints());
+    lane.waves[0]->setSamples(adc, 0, raw.axisIndices());
 }
 
 void TcpWavePanel::refreshFpgaChannel(int channel)
@@ -2792,7 +2791,7 @@ void TcpWavePanel::refreshFpgaChannel(int channel)
     const int normalizedH2 = dlia.components.indexOf(QStringLiteral("H2/mean(H1)"));
     if (normalizedH2 >= 0) normalized = convert(dlia.samples.value(normalizedH2));
     // Use one display origin for all components of the complete sweep.
-    auto indices = dlia.sampleIndices;
+    auto indices = dlia.axisIndices();
     bool centered = false;
     if (!dlia.preview && h2.size() > 1) {
         const auto [low, peak] = std::minmax_element(h2.cbegin(), h2.cend());
@@ -2817,7 +2816,7 @@ void TcpWavePanel::refreshFpgaChannel(int channel)
         const std::array<const QVector<float> *, 3> traces{&h1, &h2, &normalized};
         for (int row = 0; row < 3; ++row) {
             presentFpgaWave(lane.info[row + 1], dlia, traces[row]->isEmpty());
-            lane.waves[row + 1]->setSampleAxis(true, dlia.totalPoints);
+            lane.waves[row + 1]->setSampleAxis(true, dlia.axisPoints());
             lane.waves[row + 1]->setSamples(*traces[row], 0, indices);
         }
     }
@@ -2832,7 +2831,7 @@ void TcpWavePanel::refreshFpgaChannel(int channel)
     for (int row = 0; row < 3; ++row) {
         const auto &samples = *traces[row];
         presentFpgaWave(home.info[row], dlia, std::none_of(samples.cbegin(), samples.cend(), [](float v) { return std::isfinite(v); }));
-        home.plots[row]->setSampleAxis(true, dlia.totalPoints);
+        home.plots[row]->setSampleAxis(true, dlia.axisPoints());
         home.plots[row]->setSamples(samples, 0, indices);
     }
     if (!dlia.detail.isEmpty()) home.info[2]->setToolTip(dlia.detail + (is_english_

@@ -3,6 +3,7 @@
 #include "FpgaSensorDecoder.h"
 #include "FpgaWaveformAssembler.h"
 #include <QJsonObject>
+#include <QJsonArray>
 #include <QString>
 
 namespace VaporView::FpgaRemote
@@ -20,6 +21,9 @@ bool parseStatus(const QByteArray& payload, QJsonObject& status);
 QByteArray encodeSensor(const FpgaSensor::Reading& reading, quint64 hostTimestampUs);
 bool parseSensor(const QByteArray& payload, FpgaSensor::Reading& reading,
                  quint64 *hostTimestampUs = nullptr);
+constexpr int kMaxPreviewPoints = 4096;
+FpgaWave::CompletedStream makeWaveformPreview(const FpgaWave::CompletedStream& source, int downsampleRatio);
+QJsonArray waveformPreviewPoints(const FpgaWave::CompletedStream& stream);
 QByteArray encodeWaveformPreview(const FpgaWave::CompletedStream& stream);
 QByteArray encodeCycleFeature(quint64 hostTimeUs, const FpgaWave::CompletedStream& stream);
 bool parseCycleFeature(const QByteArray&, quint64& hostTimeUs, FpgaWave::CompletedStream&);

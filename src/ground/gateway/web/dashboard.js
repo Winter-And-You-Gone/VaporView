@@ -183,7 +183,8 @@ const dashboard = (() => {
   document.querySelectorAll("figure canvas").forEach(canvas => resize.observe(canvas));
   setInterval(() => {
     for (const [key, entry] of waves) {
-      if (performance.now() - entry.received > maxAge) { waves.delete(key); paintLater(); }
+      const expiry = Math.max(maxAge, 2 * (entry.frame.intervalMs || 0));
+      if (performance.now() - entry.received > expiry) { waves.delete(key); paintLater(); }
     }
   }, 500);
 

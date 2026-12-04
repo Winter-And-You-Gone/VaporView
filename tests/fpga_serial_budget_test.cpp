@@ -3,6 +3,7 @@
 #include <QCoreApplication>
 #include <QJsonDocument>
 #include <QJsonArray>
+#include <QtEndian>
 #include <cstdlib>
 #include <iostream>
 namespace {
@@ -45,5 +46,17 @@ int main(int argc,char **argv)
     require(budget.previewPayload(ipcPayload)==ipcPayload,"high baud retains 64 point preview");
     budget.reset(9600,0);
     require(budget.previewPayload(ipcPayload).isEmpty(),"skip whole preview when even eight points do not fit");
+    wave.source = 0x20; wave.message = 0x1000; wave.format = 0; wave.bytesPerPoint = 4; wave.adcBits = 24;
+    wave.dliaPoints.clear(); wave.totalPoints = 10000; wave.previewStride = 5;
+    for (int i = 0; i < 2000; ++i) {
+        char word[4]; qToLittleEndian<qint32>(-i, word); wave.pointBytes.append(word, 4);
+    }
+    budget.reset(115200, 0);
+    const auto reduced = budget.previewPayload(FpgaRemote::encodeWaveformPreview(wave));
+    require(reduced.size() + 21 <= budget.maximumFrameBytes() && FpgaRemote::parseWaveformPreview(reduced, serial),
+        "dense native ADC fits the physical serial byte budget");
+    require(serial.signed32Samples.size() > 64 && serial.previewStride % 5 == 0 &&
+        serial.signed32Samples.last() == -(serial.signed32Samples.size()-1) * qint64(serial.previewStride / 5),
+        "serial preserves more detail and correct sample coordinates");
     std::cout<<"fpga_serial_budget_test passed\n";
 }
