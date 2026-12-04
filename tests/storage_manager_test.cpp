@@ -365,7 +365,7 @@ int main(int argc,char** argv) {
             table->selectRow(r);
             if (doubleClick) table->cellDoubleClicked(r, 2); else button->click();
             until([&]{ return path->text() == "sky://calibration_evidence/" + waveRun + suffix &&
-                              next->isEnabled() && !retry->isVisible(); });
+                              reload->isEnabled() && displays("1000/10000") && !retry->isVisible(); });
             require(viewer.currentPage() == SessionViewerWindow::Page::Data && !dialog.findChild<QPlainTextEdit*>(),
                     "remote storage opens the data page directly");
         };
@@ -400,42 +400,49 @@ int main(int argc,char** argv) {
             require(false,qPrintable(QString("theme series %1 in %2 for %3, status %4").arg(int(role)).arg(trace->objectName(),choice->currentText(),status->text())));
         };
         openWave(".waves", false);
-        require(displays("3921（第 1 帧）") && displays("本周期无此波形") && displays("0–511"), "unmatched ADC first cycle");
+        require(displays("3921（第 1 帧）") && displays("本周期无此波形") && displays("1000/10000"), "unmatched ADC first cycle");
         require(displays("定标原始波形（天空端数传）") && !viewer.findChild<QLabel*>("remoteWaveStatistics")->isVisible(),
                 "combined waveform title and per-plot statistics");
-        require(!next->parentWidget()->styleSheet().isEmpty() &&
-                next->parentWidget()->styleSheet() == nextCycle->parentWidget()->styleSheet(), "segment and cycle controls share navigation styling");
+        require(!next->isVisible(), "combined view hides segment navigation");
         nextCycle->click();
-        until([&]{return displays("3922（第 2 帧）") && next->isEnabled();});
+        until([&]{return displays("3922（第 2 帧）") && reload->isEnabled();});
         require(choice->count()==3 && choice->currentText()=="H1 & H2","remote component pairs");
         const auto harmonicImage = plot->grab().toImage();
+        auto* adcPrecision = viewer.findChild<QComboBox*>("calibrationAdcDownsample");
+        auto* primaryPrecision = viewer.findChild<QComboBox*>("calibrationPrimaryDownsample");
         QStringList pageResponses;
         QObject::connect(&remote,&Ground::Devices::RemoteSkyController::deviceOperationResponseReceived,&viewer,
             [&](const DeviceOperationResponse& response) {
                 const auto page = QJsonDocument::fromJson(response.payload).object();
-                if (page.contains("samples")) pageResponses.append(page["component"].toString());
+                if (page.contains("samples") && page["cycle"]==3922) pageResponses.append(page["component"].toString());
             });
-        next->click();
-        until([&]{return displays("512–1023") && next->isEnabled();});
-        require(pageResponses==QStringList{"ADC"} && harmonicImage==plot->grab().toImage(),"ADC paging leaves both DLIA channels cached");
+        adcPrecision->setCurrentIndex(0);
+        until([&]{return reload->isEnabled();});
+        require(pageResponses.count("ADC")==20 && !pageResponses.contains("H1") &&
+                harmonicImage==plot->grab().toImage(),"full ADC assembled without changing harmonic precision");
+        primaryPrecision->setCurrentIndex(primaryPrecision->findData(20));
+        until([&]{return reload->isEnabled();});
+        require(pageResponses.count("H1")==1 && !pageResponses.contains("H2") && displays("500/10000"),"independent primary precision");
+        adcPrecision->setCurrentIndex(adcPrecision->findData(10));
+        until([&]{return reload->isEnabled();});
         checkLayout();
         checkColor(adcPlot,AppThemeColor::PlotSeriesWaveBlue);
         checkColor(secondary,AppThemeColor::PlotSeriesWaveOrange);
         setScale(130); checkLayout(); setScale(100);
         pageResponses.clear();
         reload->click();
-        until([&]{return next->isEnabled();});
-        require(pageResponses==QStringList{"ADC","H1","H2"} && displays("0–511"), "reload fetches the complete current cycle");
+        until([&]{return reload->isEnabled();});
+        require(pageResponses.count("ADC")==2 && pageResponses.count("H1")==1 && pageResponses.count("H2")==20, "reload fetches the complete current cycle");
         remote.close();
         until([&]{return status->text().contains("数传已断开");});
-        require(viewer.isVisible() && !next->isEnabled() && !reload->isEnabled() && !retry->isVisible() &&
+        require(viewer.isVisible() && !reload->isEnabled() && !retry->isVisible() &&
                 displays("3922（第 2 帧）"),"disconnect retains cycle");
         checkColor(adcPlot,AppThemeColor::PlotSeriesWaveBlue);
         require(remote.openTcp(options.telemetry_host, relay.serverPort()),"reconnect");
-        until([&]{return next->isEnabled() && table->rowCount()>0;});
+        until([&]{return reload->isEnabled() && table->rowCount()>0;});
         openWave(".waves",true);
         nextCycle->click();
-        until([&]{return displays("3922（第 2 帧）") && next->isEnabled();});
+        until([&]{return displays("3922（第 2 帧）") && reload->isEnabled();});
         QMetaObject::invokeMethod(&appearance, "onToggleTheme");
         for (const auto& value : QStringList{"I1 & Q1","I2 & Q2","H1 & H2"}) {
             choice->setCurrentText(value);
@@ -445,24 +452,24 @@ int main(int argc,char** argv) {
         }
         const auto before = adcPlot->grab().toImage();
         dropDownlink = true;
-        next->click();
-        require(!choice->isEnabled() && !next->isEnabled(),"paging disables concurrent navigation");
+        reload->click();
+        require(!choice->isEnabled() && !reload->isEnabled(),"paging disables concurrent navigation");
         require(VaporViewTest::processEventsUntil(37000,[&]{return retry->isVisible();}),"lost response times out");
         dropDownlink = false;
-        require(before == adcPlot->grab().toImage() && displays("0–511"),"timeout preserves last page");
+        require(before == adcPlot->grab().toImage() && displays("1000/10000"),"timeout preserves last page");
         viewer.setEnglish(true);
         require(status->text()=="Request timed out" && retry->text()=="Retry","translate an active error");
         setScale(130); checkLayout(); setScale(100);
         retry->click();
-        until([&]{return displays("512–1023") && !retry->isVisible();});
+        until([&]{return reload->isEnabled() && displays("1000/10000") && !retry->isVisible();});
         const auto wavesPath = root.filePath("calibration_evidence/" + waveRun + ".waves");
         require(QFile::rename(wavesPath,wavesPath+".held"),"hold evidence file");
-        next->click();
+        reload->click();
         until([&]{return retry->isVisible();});
-        require(displays("512–1023"),"read error preserves displayed page");
+        require(displays("1000/10000"),"read error preserves displayed page");
         require(QFile::rename(wavesPath+".held",wavesPath),"restore evidence");
         retry->click();
-        until([&]{return displays("1024–1535") && !retry->isVisible();});
+        until([&]{return reload->isEnabled() && displays("1000/10000") && !retry->isVisible();});
         QMetaObject::invokeMethod(&appearance, "onToggleTheme");
         bool receivedAfterClear = false;
         QObject::connect(&remote, &Ground::Devices::RemoteSkyController::deviceOperationResponseReceived, &viewer,
@@ -548,6 +555,23 @@ int main(int argc,char** argv) {
     require(adcPage.size()==512 && adcPage.first()==0 && adcPage.last().isNull(),"bounded ADC page preserves missing samples");
     page["first"]=9984;
     require(call(DeviceOperation::InspectStorage,page)["samples"].toArray().size()==16,"short last ADC page");
+    for (int stride : {1,10,20}) for (const QString& component : {QString("ADC"),QString("H1")}) {
+        const auto sampled = Session::CalibrationWaves::samplePage(root.filePath("calibration_evidence/"+waveRun+".waves"),
+                                                                   0,0,component,3922,stride);
+        const auto values = sampled["samples"].toArray();
+        require(sampled["points"]==10000/stride && sampled["original_points"]==10000 && sampled["stride"]==stride,
+                "page metadata records original coordinates");
+        for (int i=0; i<values.size(); ++i) {
+            const int x = i*stride;
+            if ((component=="ADC" && (x==511 || x==512)) || (component=="H1" && x==1)) {
+                require(values[i].isNull(),"gaps preserve original position");
+                continue;
+            }
+            const int expected = component=="ADC" ? qRound(21000*std::sin(x*.026)+5200*std::sin(x*.026*2.7)) :
+                qRound(16000*std::sin(x*.031)+4400*std::sin(x*.074))+1200;
+            require(values[i]==expected,"decimation takes exact original sample");
+        }
+    }
     page["first"]=10000;
     require(!call(DeviceOperation::InspectStorage,page)["ok"].toBool(),"out of range sample refused");
     auto result=call(DeviceOperation::DeleteStorage,{{"items",QJsonArray{item("sessions",locked),item("sessions","old"),item("calibration_evidence","raw"),item("sessions","unmanaged")}}});

@@ -592,6 +592,9 @@ void SessionViewerWindow::setupUi()
     });
     connect(overview_page_, &SessionOverviewWidget::clearRequested,
             this, &SessionViewerWindow::onClearViewClicked);
+    connect(waveform_page_, &SessionWaveformWidget::componentStridesChanged,this,[this](int adc,int primary,int secondary){
+        if (remote_wave_) remote_wave_->setComponentStrides(adc,primary,secondary);
+    });
     connect(waveform_page_, &SessionWaveformWidget::frameSliderMoved,
             this, &SessionViewerWindow::onFrameSliderMoved);
     connect(waveform_page_, &SessionWaveformWidget::frameSliderChanged,
@@ -1415,10 +1418,13 @@ bool SessionViewerWindow::showSkyCycle(QString run, qint64 cycle, int ordinal)
     if (!calibration_remote_ || !calibration_remote_->isOpen()) return false;
     const auto name = run + ".waves";
     if (!remote_wave_ || remote_wave_->filename != name) {
+        waveform_page_->resetCalibrationStrides(true);
         remote_wave_ = std::make_unique<RemoteCalibrationWaveform>(calibration_remote_,name);
+        connect(remote_wave_.get(),&RemoteCalibrationWaveform::cacheUpdated,this,[this]{ overview_page_->showRemoteStatus(*remote_wave_,is_english_); });
         connect(remote_wave_.get(),&RemoteCalibrationWaveform::changed,this,&SessionViewerWindow::updateRemoteWavePage);
         overview_page_->setRemoteMode(true,is_english_);
     }
+    remote_wave_->setCycleList(calibration_controls_->cycleIds());
     remote_wave_->selectCycle(cycle,ordinal);
     return true;
 }
@@ -1433,7 +1439,9 @@ bool SessionViewerWindow::openRemoteCalibrationWaveform(VaporView::Ground::Devic
     if (!local.isEmpty() && loadCalibrationFile(local, false, true)) return true;
     clearLoadedData();
     setCurrentPage(Page::Data);
+    waveform_page_->resetCalibrationStrides(true);
     remote_wave_ = std::make_unique<RemoteCalibrationWaveform>(remote, filename);
+    connect(remote_wave_.get(),&RemoteCalibrationWaveform::cacheUpdated,this,[this]{ overview_page_->showRemoteStatus(*remote_wave_,is_english_); });
     setRemoteWaveLayout(true);
     overview_page_->setSessionPath("sky://calibration_evidence/" + filename);
     connect(remote_wave_.get(), &RemoteCalibrationWaveform::changed, this, &SessionViewerWindow::updateRemoteWavePage);
@@ -1600,8 +1608,7 @@ void SessionViewerWindow::onReloadClicked()
         return;
     if (remote_wave_) {
         if (remote_wave_->combined) {
-            remote_wave_->components.clear();
-            remote_wave_->selectCycle(remote_wave_->currentCycle, remote_wave_->ordinal);
+            remote_wave_->reloadCycle();
         } else {
             remote_wave_->request(remote_wave_->page().location);
         }

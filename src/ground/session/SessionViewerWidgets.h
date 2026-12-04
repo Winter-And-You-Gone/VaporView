@@ -58,7 +58,7 @@ public:
     virtual void setEnglish(bool english) = 0;
     virtual int axisMargin() const = 0;
     virtual void setSeriesColor(AppThemeColor color) = 0;
-    virtual void setDoubleSamples(const QVector<double>& samples, int firstSampleIndex = 0) = 0;
+    virtual void setDoubleSamples(const QVector<double>& samples, int firstSampleIndex = 0, int sampleStep = 1) = 0;
     void setSamples(const QVector<float>& samples, int firstSampleIndex = 0)
     {
         setDoubleSamples(QVector<double>(samples.begin(), samples.end()), firstSampleIndex);

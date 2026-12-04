@@ -31,7 +31,7 @@ class CalibrationWaves
     static bool readAdc(const Frame& frame, QVector<double>& values);
     static bool readDlia(const Frame& frame, FpgaWave::CompletedStream& stream);
     // Reads a page of original sample positions from a validated evidence file.
-    static QJsonObject samplePage(const QString& filename, int frame, int first, QString component, qint64 targetCycle = -1);
+    static QJsonObject samplePage(const QString& filename, int frame, int first, QString component, qint64 targetCycle = -1, int stride = 1);
     static bool read(const QString& directory, const QJsonObject& reference, quint64 host,
                      FpgaWave::CompletedStream& stream, QString& error);
     void close()

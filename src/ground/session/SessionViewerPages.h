@@ -8,6 +8,7 @@
 #include <QVector>
 #include <QWidget>
 
+class QComboBox;
 class QLabel;
 class QGridLayout;
 class QLineEdit;
@@ -137,6 +138,7 @@ public:
     void setControlsEnabled(bool enabled);
     void configureFrames(quint64 totalFrames);
     void setFrameValueSilently(int value);
+    void setFrameTimestamp(quint64 timestampUs);
     int frameValue() const;
     bool frameValueInRange(int value) const;
     void setFrameInfoText(const QString& text);
@@ -155,7 +157,8 @@ public:
     void setRemoteMode(bool active, bool english);
     void setCalibrationSamples(const QString& primary, const QVector<double>& first, const QString& secondary,
                                const QVector<double>& second, const QVector<double>& adc, bool hasAdc,
-                               bool hasDlia, bool english, int adcOffset = 0);
+                               bool hasDlia, bool english, const RemoteCalibrationWaveform* remote = nullptr);
+    void resetCalibrationStrides(bool remote);
     void setLinkedRemoteMode(bool active);
     void endCalibration(bool english);
     void showRemotePage(const RemoteCalibrationWaveform& wave, bool english);
@@ -176,6 +179,7 @@ public:
 
 signals:
     void remoteStepRequested(int frames, int pages);
+    void componentStridesChanged(int adc, int primary, int secondary);
     void frameSliderMoved(int value);
     void frameSliderChanged(int value);
     void frameSpinChanged(int value);
@@ -189,6 +193,9 @@ private:
 
     QLabel *adc_title_, *secondary_title_;
     SessionWavePlotWidget *adc_plot_, *secondary_plot_;
+    QComboBox* strides_[3]{};
+    QLabel* strideLabels_[3]{};
+    std::function<void()> redrawLocal_[3];
     QWidget *segment_row_;
     QWidget *remote_nav_, *position_row_;
     QWidget *range_axis_;

@@ -461,9 +461,10 @@ public:
         update();
     }
 
-    void setDoubleSamples(const QVector<double>& samples, int firstSampleIndex) override
+    void setDoubleSamples(const QVector<double>& samples, int firstSampleIndex, int sampleStep) override
     {
         samples_ = samples;
+        sample_step_ = std::max(1, sampleStep);
         first_sample_index_ = std::max(0, firstSampleIndex);
         minValue = std::numeric_limits<double>::infinity();
         maxValue = -std::numeric_limits<double>::infinity();
@@ -518,7 +519,7 @@ protected:
                 ? (english_ ? "No waveform frame" : "尚未加载波形帧")
                 : (english_ ? "All samples in this segment are missing" : "本段所有采样点均缺失"));
             if (!samples_.isEmpty())
-                drawXAxisTicks(painter, plotRect, first_sample_index_, first_sample_index_ + samples_.size() - 1, 5, theme.text);
+                drawXAxisTicks(painter, plotRect, first_sample_index_, first_sample_index_ + std::max<qsizetype>(0, samples_.size() - 1) * sample_step_, 5, theme.text);
             return;
         }
 
@@ -536,7 +537,7 @@ protected:
         drawTick(plotRect.top() - 2, top_);
         drawTick(plotRect.center().y() - fm.height() * .5, middle_);
         drawTick(plotRect.bottom() - fm.height() * .5, bottom_);
-        drawXAxisTicks(painter, plotRect, first_sample_index_, first_sample_index_ + samples_.size() - 1, 5,
+        drawXAxisTicks(painter, plotRect, first_sample_index_, first_sample_index_ + std::max<qsizetype>(0, samples_.size() - 1) * sample_step_, 5,
                        theme.text);
     }
 
@@ -554,6 +555,7 @@ private:
     AppThemeColor series_color_ = AppThemeColor::PlotSeriesWaveOrange;
     QVector<double> samples_;
     int first_sample_index_;
+    int sample_step_ = 1;
 };
 
 class SessionPeakPlotWidgetImpl final : public SessionPeakPlotWidget

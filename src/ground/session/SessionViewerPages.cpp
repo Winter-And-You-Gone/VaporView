@@ -613,6 +613,7 @@ void SessionOverviewWidget::showRemoteStatus(const RemoteCalibrationWaveform& wa
         ? QStringLiteral("QWidget#sessionViewerStatusRow {background:%1; border:1px solid %2; border-radius:4px;}")
             .arg(appThemeColorName(AppThemeColor::DangerBackground, dark), appThemeColorName(role, dark)) : QString();
     if (style != status_row_->styleSheet()) status_row_->setStyleSheet(style);
+    if (wave.combined && wave.state()==State::Reading) message = wave.progress(english);
     setStatusText(message);
     setStatusToolTip(message);
     const bool canRetry = wave.state() == State::Timeout || wave.state() == State::Error;
@@ -627,7 +628,8 @@ void SessionOverviewWidget::showRemoteStatus(const RemoteCalibrationWaveform& wa
     session_name_value_->setText(session_name_value_->fontMetrics().elidedText(wave.filename, Qt::ElideMiddle,
                                                                               session_name_value_->contentsRect().width()));
     recording_origin_value_->setText(english ? "Sky (telemetry)" : "天空端（数传分页）");
-    start_time_value_->setText(adc ? (english ? "Raw ADC samples" : "ADC 原始采样")
+    start_time_value_->setText(wave.combined && wave.hasAdc && wave.hasDlia ? (english ? "ADC + DLIA" : "ADC + DLIA 波形")
+                               : adc ? (english ? "Raw ADC samples" : "ADC 原始采样")
                                    : (english ? "DLIA lock-in" : "DLIA 锁相波形"));
     end_time_value_->setText(link);
     const QString linkColor = wave.state() == State::Connected
@@ -638,6 +640,10 @@ void SessionOverviewWidget::showRemoteStatus(const RemoteCalibrationWaveform& wa
     duration_value_->setText(loaded ? QString(english ? "%1 (frame %2)" : "%1（第 %2 帧）").arg(p.cycle).arg(p.location.frame + 1) : empty);
     sensor_export_rate_value_->setText(loaded ? QString(english ? "%1 points" : "%1 点").arg(p.points) : empty);
     sensor_rows_value_->setText(loaded ? QString("%1–%2 (%3/%4)").arg(p.location.first).arg(p.end()-1).arg(p.pageNumber()).arg(p.totalPages()) : empty);
+    if (wave.combined) {
+        sensor_rows_value_->setText(QString(english ? "Window cache %1/%2 frames" : "窗口缓存 %1/%2 帧").arg(wave.cachedFrames()).arg(wave.windowSize()));
+        sensor_export_rate_value_->setText(QString("%1/%2 (1/%3)").arg(p.points).arg(p.originalPoints).arg(p.stride));
+    }
     waveform_export_rate_value_->setText(loaded ? sampleNumber(p.minimum) + " ~ " + sampleNumber(p.maximum) : empty);
 }
 
@@ -881,12 +887,31 @@ SessionWaveformWidget::SessionWaveformWidget(QWidget *parent)
     remote_stats_ = new QLabel(this);
     remote_stats_->setObjectName("remoteWaveStatistics");
     remote_stats_->setFont(numericFontFrom(font()));
+    auto addStride = [this](QHBoxLayout* row, int index, const char* name) {
+        auto* label = strideLabels_[index] = new QLabel(this);
+        auto* box = strides_[index] = new SingleLevelPopupComboBox(this);
+        box->setObjectName(name);
+        for (int stride : {1,2,5,10,20}) box->addItem(stride == 1 ? "1:1" : QString("1/%1").arg(stride),stride);
+        row->addWidget(label);
+        row->addWidget(box);
+        label->hide();
+        box->hide();
+        connect(box,&QComboBox::currentIndexChanged,this,[this,index] {
+            if (redrawLocal_[index]) redrawLocal_[index]();
+            else emit componentStridesChanged(strides_[0]->currentData().toInt(),strides_[1]->currentData().toInt(),strides_[2]->currentData().toInt());
+        });
+    };
+    addStride(waveHeader,1,"calibrationPrimaryDownsample");
     waveHeader->addWidget(remote_stats_);
     remote_stats_->hide();
     adc_title_ = new QLabel(this);
     adc_plot_ = createSessionWavePlotWidget(this);
     adc_plot_->setObjectName("sessionViewerAdcPlot");
-    layout->addWidget(adc_title_);
+    auto* adcHeader = new QHBoxLayout;
+    adcHeader->addWidget(adc_title_);
+    adcHeader->addStretch();
+    addStride(adcHeader,0,"calibrationAdcDownsample");
+    layout->addLayout(adcHeader);
     layout->addWidget(adc_plot_);
     segment_row_ = new QWidget(this);
     auto *segments = new QHBoxLayout(segment_row_);
@@ -903,7 +928,11 @@ SessionWaveformWidget::SessionWaveformWidget(QWidget *parent)
     secondary_title_ = new QLabel(this);
     secondary_plot_ = createSessionWavePlotWidget(this);
     secondary_plot_->setObjectName("sessionViewerSecondaryWavePlot");
-    layout->addWidget(secondary_title_);
+    auto* secondaryHeader = new QHBoxLayout;
+    secondaryHeader->addWidget(secondary_title_);
+    secondaryHeader->addStretch();
+    addStride(secondaryHeader,2,"calibrationSecondaryDownsample");
+    layout->addLayout(secondaryHeader);
     layout->addWidget(secondary_plot_);
     secondary_title_->hide();
     secondary_plot_->hide();
@@ -1030,29 +1059,51 @@ SessionWaveformWidget::SessionWaveformWidget(QWidget *parent)
 
 void SessionWaveformWidget::setCalibrationSamples(const QString& primary, const QVector<double>& first,
     const QString& secondary, const QVector<double>& second, const QVector<double>& adc, bool hasAdc,
-    bool hasDlia, bool english, int adcOffset)
+    bool hasDlia, bool english, const RemoteCalibrationWaveform* remote)
 {
-    auto show = [english](SessionWavePlotWidget* plot, QLabel* label, QString title, const QVector<double>& samples,
-                          AppThemeColor color, bool visible, int offset) {
-        double lo = NAN, hi = NAN;
-        for (const auto v : samples) if (std::isfinite(v)) { lo = std::fmin(lo,v); hi = std::fmax(hi,v); }
-        label->setText(title + (samples.isEmpty() ? (english ? " · No waveform for this cycle" : " · 本周期无此波形")
-            : QString(" · %1 · min=%2  max=%3  vpp=%4").arg(samples.size())
-                  .arg(sampleNumber(lo), sampleNumber(hi), sampleNumber(hi - lo))));
-        plot->setEnglish(english);
-        plot->setSeriesColor(color);
-        plot->setDoubleSamples(samples, offset);
-        plot->setVisible(visible);
-        label->setVisible(visible);
+    auto show = [this,english,remote](SessionWavePlotWidget* plot, QLabel* label, QString title, const QVector<double>& raw,
+                          AppThemeColor color, bool visible, int index) {
+        strides_[index]->setVisible(visible);
+        strideLabels_[index]->setVisible(visible);
+        strideLabels_[index]->setText(english ? "Downsample" : "降采样");
+        strides_[index]->setItemText(0,english ? "Full 1:1" : "原始 1:1");
+        const auto name = index ? title.section(" · ",-1) : QStringLiteral("ADC");
+        const auto page = remote ? remote->components.value(name) : RemoteWavePage{};
+        const int original = remote ? page.originalPoints : raw.size();
+        auto draw = [=] {
+            const int step = remote ? page.stride : strides_[index]->currentData().toInt();
+            QVector<double> samples;
+            if (remote || step == 1) samples = raw;
+            else {
+                samples.reserve((raw.size() + step - 1) / step);
+                for (qsizetype i = 0; i < raw.size(); i += step) samples.append(raw[i]);
+            }
+            double lo = NAN, hi = NAN;
+            for (const auto v : samples) {
+                if (std::isfinite(v)) { lo = std::fmin(lo,v); hi = std::fmax(hi,v); }
+            }
+            const QString stats = english ? " · %1/%2 points (1/%3) · min=%4  max=%5  vpp=%6"
+                                          : " · %1/%2 点 (1/%3) · min=%4  max=%5  vpp=%6";
+            label->setText(title + (samples.isEmpty() ? (english ? " · No waveform for this cycle" : " · 本周期无此波形")
+                : stats.arg(samples.size()).arg(original).arg(step).arg(sampleNumber(lo), sampleNumber(hi), sampleNumber(hi - lo))));
+            plot->setEnglish(english);
+            plot->setSeriesColor(color);
+            plot->setDoubleSamples(samples, 0, step);
+            plot->setVisible(visible);
+            label->setVisible(visible);
+        };
+        draw();
+        if (remote) redrawLocal_[index] = {};
+        else redrawLocal_[index] = draw;
     };
     setTitle(english ? "Calibration waveforms" : "定标波形");
     show(adc_plot_,adc_title_,english ? "Current Cycle Raw ADC Waveform" : "当前周期 ADC 原始波形",
-         adc,AppThemeColor::PlotSeriesWaveBlue,hasAdc,adcOffset);
+         adc,AppThemeColor::PlotSeriesWaveBlue,hasAdc,0);
     show(waveform_plot_,waveform_plot_title_,"DLIA · " + primary,first,
-         primary == "I2" ? AppThemeColor::PlotSeriesWaveOrange : AppThemeColor::PlotSeriesWaveBlue,hasDlia,0);
+         primary == "I2" ? AppThemeColor::PlotSeriesWaveOrange : AppThemeColor::PlotSeriesWaveBlue,hasDlia,1);
     show(secondary_plot_,secondary_title_,"DLIA · " + secondary,second,
          secondary == "Q1" ? AppThemeColor::PlotSeriesWaveQ1 : secondary == "Q2" ? AppThemeColor::PlotSeriesWaveQ2 :
-         AppThemeColor::PlotSeriesWaveOrange,hasDlia,0);
+         AppThemeColor::PlotSeriesWaveOrange,hasDlia,2);
     emit waveform_plot_->axisMarginChanged(waveform_plot_->axisMargin());
 }
 
@@ -1062,8 +1113,19 @@ void SessionWaveformWidget::setLinkedRemoteMode(bool active)
     for (QWidget* w : QList<QWidget*>{cycle_label_,prev_cycle_,next_cycle_,cycle_value_}) w->setVisible(!active);
 }
 
+void SessionWaveformWidget::resetCalibrationStrides(bool remote)
+{
+    for (int i=0; i<3; ++i) {
+        redrawLocal_[i] = {};
+        QSignalBlocker block(strides_[i]);
+        strides_[i]->setCurrentIndex(strides_[i]->findData(remote && i==0 ? 10 : 1));
+    }
+}
+
 void SessionWaveformWidget::endCalibration(bool english)
 {
+    resetCalibrationStrides(false);
+    for (int i=0; i<3; ++i) { strides_[i]->hide(); strideLabels_[i]->hide(); }
     segment_row_->hide();
     for (QWidget* w : QList<QWidget*>{segment_label_,prev_segment_,segment_value_,next_segment_})
         if (w->parentWidget() != remote_nav_) remote_nav_->layout()->addWidget(w);
@@ -1150,6 +1212,11 @@ void SessionWaveformWidget::configureFrames(quint64 totalFrames)
         slider->setTimestamp(0);
     else
         slider->updateAnnotations();
+}
+
+void SessionWaveformWidget::setFrameTimestamp(quint64 timestampUs)
+{
+    static_cast<SessionFrameSlider *>(frame_slider_)->setTimestamp(timestampUs);
 }
 
 void SessionWaveformWidget::setFrameValueSilently(int value)
@@ -1262,8 +1329,10 @@ void SessionWaveformWidget::showRemotePage(const RemoteCalibrationWaveform& wave
     if (component == "H2" || component == "I2") color = AppThemeColor::PlotSeriesWaveOrange;
     if (component == "Q1") color = AppThemeColor::PlotSeriesWaveQ1;
     if (component == "Q2") color = AppThemeColor::PlotSeriesWaveQ2;
-    waveform_plot_->setSeriesColor(color);
-    waveform_plot_->setDoubleSamples(p.samples, p.location.first);
+    if (!wave.combined) {
+        waveform_plot_->setSeriesColor(color);
+        waveform_plot_->setDoubleSamples(p.samples, p.location.first);
+    }
     const QString navStyle = applyAppThemeTokens(QStringLiteral(
         "QPushButton {background-color:@vv-surface; color:@vv-text; border:1px solid @vv-border; border-radius:6px; padding:4px 12px;}"
         "QPushButton:hover {background-color:@vv-title-hover; border-color:@vv-border-strong;}"
@@ -1300,20 +1369,21 @@ void SessionWaveformWidget::showRemotePage(const RemoteCalibrationWaveform& wave
     position_end_->setText(loaded ? last : "—");
     position_track_->setRange(p.location.first, p.end(), p.points);
     if (wave.combined) {
-        const auto pair = wave.pair.split(" & ");
+        const auto pair = wave.displayedPair.split(" & ");
         const auto adc = wave.components.value("ADC");
         setCalibrationSamples(pair.first(),wave.components.value(pair.first()).samples,
                               pair.last(),wave.components.value(pair.last()).samples,
-                              adc.samples,wave.hasAdc,wave.hasDlia,english,adc.location.first);
+                              adc.samples,wave.hasAdc,wave.hasDlia,english,&wave);
         waveform_plot_->setFixedHeight(120);
         for (QWidget* w : QList<QWidget*>{segment_label_,prev_segment_,segment_value_,next_segment_,position_row_})
             if (w->parentWidget() != segment_row_) segment_row_->layout()->addWidget(w);
-        segment_row_->setVisible(!adc.samples.isEmpty());
+        const bool showSegments = false;
+        segment_row_->setVisible(showSegments);
         cycle_value_->setText(QString(english ? "Cycle %1" : "周期 %1").arg(wave.currentCycle));
         prev_cycle_->setEnabled(enabled && wave.previousCycle >= 0);
         next_cycle_->setEnabled(enabled && wave.nextCycle >= 0);
         for (QWidget* w : QList<QWidget*>{segment_label_,segment_value_,prev_segment_,next_segment_,position_row_})
-            w->setVisible(!adc.samples.isEmpty());
+            w->setVisible(showSegments);
         setTitle(english ? "Calibration waveforms (Sky telemetry)" : "定标原始波形（天空端数传）");
     } else {
         setTitle(source + (english ? " (Sky telemetry)" : "（天空端数传）"));

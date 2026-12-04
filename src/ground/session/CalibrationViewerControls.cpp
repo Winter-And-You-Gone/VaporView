@@ -98,7 +98,10 @@ CalibrationViewerControls::CalibrationViewerControls(QString filename, Calibrati
     connect(table_, &SessionDeviceDataWidget::rowSelected, this, &CalibrationViewerControls::selectRow);
     auto navigate = [this](int frame) { selectRow(frame - 1); };
     connect(waves_, &SessionWaveformWidget::frameSliderChanged,this,navigate);
-    connect(waves_, &SessionWaveformWidget::frameSliderMoved,this,navigate);
+    previewTimer_.setSingleShot(true);
+    previewTimer_.setInterval(90);
+    connect(&previewTimer_, &QTimer::timeout, this, &CalibrationViewerControls::selectCycle);
+    connect(waves_, &SessionWaveformWidget::frameSliderMoved, this, [this](int frame) { navigateRow(frame - 1, true); });
     connect(waves_, &SessionWaveformWidget::frameSpinChanged,this,navigate);
     connect(locate_, &QPushButton::clicked, this, [this] {
         const auto dir = QFileDialog::getExistingDirectory(this, locate_->text(), directories_.first());
@@ -158,7 +161,9 @@ void CalibrationViewerControls::selectStage()
     QVector<double> temperatures, humidity, pressures;
     QVector<QStringList> cells;
     auto number = [](double n){return std::isfinite(n) ? QString::number(n,'g',9) : QStringLiteral("—");};
+    cycleIds_.clear();
     for (const auto& record : rows_) {
+        cycleIds_.append(record.feature.cycleId);
         const auto& f = record.feature;
         peaks << f.peak;
         times << f.hostTimeUs;
@@ -189,26 +194,39 @@ void CalibrationViewerControls::selectStage()
 
 void CalibrationViewerControls::selectRow(int row)
 {
-    if (row < 0 || row >= rows_.size() || row == row_) return;
+    navigateRow(row, false);
+}
+
+void CalibrationViewerControls::navigateRow(int row, bool preview)
+{
+    if (row < 0 || row >= rows_.size() || (row == row_ && !previewTimer_.isActive())) return;
     row_ = row;
     table_->selectRowSilently(row);
     waves_->setFrameValueSilently(row + 1);
+    waves_->setFrameTimestamp(rows_[row].feature.hostTimeUs);
     waves_->setCurrentPeakFrame(row);
     waves_->setEnvironmentCurrentIndex(row,english_);
     waves_->setFrameInfoText(QString(english_ ? "Cycle %1" : "周期 %1").arg(rows_[row].feature.cycleId));
-    selectCycle();
+    if (preview && !usingSky_) {
+        ++request_;
+        pendingLocalRead_ = false;
+        previewTimer_.start();
+    } else selectCycle();
 }
 
 void CalibrationViewerControls::selectCycle()
 {
+    previewTimer_.stop();
     const auto request = ++request_;
+    usingSky_ = false;
     pendingLocalRead_ = false;
-    stream_ = {};
-    adc_.clear();
-    component_->hide();
-    locate_->hide();
-    waves_->setCalibrationSamples("H1",{},"H2",{},{},false,false,english_);
-    if (row_ < 0) { status_->setText(english_ ? "No acquired cycles." : "没有采集周期。"); return; }
+    if (row_ < 0) {
+        component_->hide();
+        locate_->hide();
+        waves_->setCalibrationSamples("H1",{},"H2",{},{},false,false,english_);
+        status_->setText(english_ ? "No acquired cycles." : "没有采集周期。");
+        return;
+    }
     const auto record = rows_.at(row_);
     const auto& stage = project_.stages.at(stage_->currentIndex());
     const auto run = record.rawWave["run"].toString(stage.evidenceRuns.size() == 1 ? stage.evidenceRuns.first().toString() : QString());
@@ -223,6 +241,7 @@ void CalibrationViewerControls::selectCycle()
     if (filename_.endsWith(".waves") || filename_.endsWith(".adc.dat")) path = filename_;
     if ((preferSky || path.isEmpty()) && requestSkyCycle && !QUuid(run).isNull() &&
         requestSkyCycle(run, record.feature.cycleId,row_)) {
+        usingSky_ = true;
         status_->setText(QString(english_ ? "Sky waveform · Cycle %1" : "天空端波形 · 周期 %1").arg(record.feature.cycleId));
         locate_->setVisible(path.isEmpty());
         return;
@@ -249,6 +268,7 @@ void CalibrationViewerControls::selectCycle()
         stream_ = std::move(result.stream);
         hasAdc_ = !result.index.adc.isEmpty();
         if (stream_.dliaPoints.isEmpty()) {
+            component_->hide();
             const bool missing = !record.rawWave.isEmpty();
             status_->setText(missing ? QString(english_ ? "Waveform missing or verification failed · %1.waves" :
                 "找不到波形附件或周期校验失败 · %1.waves").arg(run) :
@@ -264,6 +284,7 @@ void CalibrationViewerControls::selectCycle()
             if (stream_.format != 0) { component_->addItem("I1 & Q1",1); component_->addItem("I2 & Q2",2); }
             component_->setCurrentIndex(std::max(0,component_->findText(preferredComponent_)));
         }
+        locate_->hide();
         component_->show();
         displayComponent();
     });
