@@ -43,7 +43,9 @@ void ai8Backend(Ai8TemperatureControllerCollector& collector,const FpgaInstrumen
         [call,&error](quint16 address,quint16 count,std::vector<quint16>& values) {
             values.clear();
             for(quint16 i=0;i<count;++i) {
-                const auto result=parameter(call,0x46,quint16(address+i),1,1);
+                auto result=parameter(call,0x46,quint16(address+i),1,1);
+                for (int retry=0; retry<2 && result.value("retryable_read").toBool(); ++retry)
+                    result=parameter(call,0x46,quint16(address+i),1,1);
                 const auto data=QByteArray::fromBase64(result.value("data").toString().toLatin1());
                 if(!result.value("ok").toBool() || !result.value("verified").toBool() || data.size()!=2) {error=result.value("detail").toString();return false;}
                 values.push_back(qFromBigEndian<quint16>(data.constData()));

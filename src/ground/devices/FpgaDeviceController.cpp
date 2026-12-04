@@ -366,6 +366,7 @@ void FpgaDeviceController::disconnectDevice()
         session_->motorSafetyAction(4);
     closeOwnedTec103Bridges();
     flushDropSummary();
+    lastAi8ReplyMs_ = 0;
     pendingConnections_.clear(); operationConnections_.clear(); pendingConnectionLogContexts_.clear();
     rawOperation_.reset();
     if (session_) session_->close();
@@ -593,6 +594,7 @@ void FpgaDeviceController::advance()
     case Kind::Capabilities: pendingSequence_=session_->requestCapabilities(); break;
     case Kind::Sensor:
         if (s.address==1) {
+            if (s.source == 0x46) lastAi8ReplyMs_ = 0;
             latestReadings_.remove(s.source); lastReadingMs_.remove(s.source);
             if (!s.expected && !operationConnections_.contains(s.source)) {
                 if (pendingConnections_.contains(s.source))
@@ -727,6 +729,7 @@ void FpgaDeviceController::reportRawResult(bool enabled, bool succeeded, const Q
 
 void FpgaDeviceController::trackConnection(quint16 source)
 {
+    if (source == 0x46) lastAi8ReplyMs_ = 0;
     if (pendingConnections_.contains(source))
         reportConnection(source, QStringLiteral("cancelled"), QStringLiteral("SUPERSEDED"),
             QStringLiteral("新的连接请求替代了未完成的连接。"));
@@ -801,7 +804,8 @@ void FpgaDeviceController::confirmConnection(quint16 source)
     const qint64 timeout=qMax<qint64>(8000,3*qint64(pollAddress?registers_.value(pollAddress):0)+5000);
     pendingConnections_[source]=QDateTime::currentMSecsSinceEpoch()+timeout;
     startupWarningDeadlines_[source]=connectionClock_.elapsed()+startupWarningGraceMs(source,registers_);
-    reportConnection(source,QStringLiteral("waiting"),QStringLiteral("CHANNEL_ENABLED"),QStringLiteral("读回确认，等待设备有效数据。"));
+    reportConnection(source,QStringLiteral("waiting"),QStringLiteral("CHANNEL_ENABLED"),source == 0x46
+        ? QStringLiteral("读回确认，正在等待 AI-8 通信应答。") : QStringLiteral("读回确认，等待设备有效数据。"));
 }
 
 void FpgaDeviceController::checkConnectionResults()
@@ -813,21 +817,24 @@ void FpgaDeviceController::checkConnectionResults()
         if(!i.value())continue;
         const auto measurements=latestReadings_.value(i.key());
         const auto& reading=measurements.reading;
-        const bool ai8Valid=reading.kind!=FpgaSensor::SensorKind::Ai8 || (measurements.ai8 && measurements.ai8->measurementValid);
-        if(reading.validity.structure && reading.validity.crc && reading.validity.deviceOnline
+        if (i.key() == 0x46) {
+            if (lastAi8ReplyMs_ != 0) {
+                reportConnection(i.key(), QStringLiteral("succeeded"), QStringLiteral("AI8_REPLY"),
+                    QStringLiteral("已收到 AI-8 通信应答。"));
+            } else {
+                if (i.value() > 0 && now >= i.value()) {
+                    reportConnection(i.key(), QStringLiteral("warning"), QStringLiteral("AI8_WAITING_FOR_REPLY"),
+                        QStringLiteral("尚未收到 AI-8 有效应答，正在继续轮询，收到应答后将自动连接。"));
+                    pendingConnections_[i.key()] = -1;
+                }
+                continue;
+            }
+        } else if(reading.validity.structure && reading.validity.crc && reading.validity.deviceOnline
             && (reading.validity.measurement || reading.kind==FpgaSensor::SensorKind::Bt982)
-            && ai8Valid && now-lastReadingMs_.value(i.key())<=5000) {
+            && now-lastReadingMs_.value(i.key())<=5000) {
             reportConnection(i.key(),QStringLiteral("succeeded"),QStringLiteral("VALID_SAMPLE"),QStringLiteral("已收到设备有效数据。"));
         } else if(now>=i.value()) {
-            const bool currentAi8=measurements.ai8 && measurements.ai8->snapshotValid && now-lastReadingMs_.value(i.key())<=5000;
-            if(currentAi8 && measurements.ai8->systemFault)
-                reportConnection(i.key(),QStringLiteral("failed"),QStringLiteral("AI8_SYSTEM_FAULT"),
-                    QStringLiteral("AI-8 已响应，但主机状态报告系统故障；测量值不可用，请检查仪表。"));
-            else if(currentAi8 && measurements.ai8->inputError)
-                reportConnection(i.key(),QStringLiteral("failed"),QStringLiteral("AI8_INPUT_ERROR"),
-                    QStringLiteral("AI-8 已响应，但 CH%1 输入错误/超量程；请检查该路接线及 In/InP 配置，故障值不作正常温度。")
-                        .arg(measurements.ai8->channel));
-            else reportConnection(i.key(),QStringLiteral("failed"),QStringLiteral("NO_VALID_SAMPLE"),
+            reportConnection(i.key(),QStringLiteral("failed"),QStringLiteral("NO_VALID_SAMPLE"),
                     QStringLiteral("等待有效数据超时；通道已启用，请检查设备供电、接线及通信参数。"));
         } else continue;
         pendingConnections_.remove(i.key()); operationConnections_.remove(i.key()); pendingConnectionLogContexts_.remove(i.key());
@@ -859,7 +866,11 @@ void FpgaDeviceController::checkStartupWarnings()
         const bool newerSample=event.isEmpty() || sample.reading.timestamp>=event.value("tick").toString().toULongLong();
         if(!(healthy && newerSample && !hardwareFault)) {
             if(!event.isEmpty())logManagementEvent(event,true);
-            else reportConnection(source,QStringLiteral("warning"),QStringLiteral("STARTUP_UNHEALTHY"),
+            else if (source == 0x46) {
+                if (!lastAi8ReplyMs_)
+                    reportConnection(source, QStringLiteral("warning"), QStringLiteral("STARTUP_UNHEALTHY"),
+                        QStringLiteral("尚未收到 AI-8 有效应答，正在继续轮询。"));
+            } else reportConnection(source,QStringLiteral("warning"),QStringLiteral("STARTUP_UNHEALTHY"),
                 QStringLiteral("启动等待 %1 秒后仍未获得有效测量或设备仍在报警，请检查设备状态。")
                     .arg(QString::number(startupWarningGraceMs(source,registers_)/1000.0,'g',6)));
         }
@@ -1899,6 +1910,10 @@ void FpgaDeviceController::acceptReading(const FpgaSensor::Reading& reading)
     else latestReadings_[reading.source].ai8Live=adapted.ai8Live;
     if(key!=reading.source)latestReadings_[key]=adapted;
     const auto received=QDateTime::currentMSecsSinceEpoch();
+    if (adapted.ai8 && adapted.ai8->snapshotValid && reading.validity.deviceOnline) {
+        lastAi8ReplyMs_ = received;
+        lastAi8HostStatus_ = adapted.ai8->host;
+    }
     if(!keepHealthyScan)lastReadingMs_[reading.source]=received;
     if(key!=reading.source)lastReadingMs_[key]=received;
     dirtyReadings_.insert(key); expiredReadings_.remove(key);
@@ -1934,7 +1949,8 @@ void FpgaDeviceController::flushPresentation()
     }
     bool ai8ScanLivePublished=false;
     for (auto i=latestReadings_.begin(); i!=latestReadings_.end(); ++i) {
-        const bool expired=!replaying_ && now-lastReadingMs_.value(i.key())>5000;
+        const bool isAi8 = i.value().reading.source == 0x46;
+        const bool expired=!replaying_ && now-lastReadingMs_.value(i.key())>(isAi8 ? ai8ScanWindowMs : 5000);
         if (!dirtyReadings_.contains(i.key()) && (!expired || expiredReadings_.contains(i.key()))) continue;
         auto value=i.value();
         const bool ai8Scan=value.reading.source==0x46 && value.reading.schema==3;
@@ -1962,6 +1978,10 @@ void FpgaDeviceController::flushPresentation()
         if(ai8Scan && !ai8ScanLivePublished && ai8ScanLive) {
             value.ai8Live=ai8ScanLive;
             ai8ScanLivePublished=true;
+        }
+        if (isAi8 && value.ai8Live && !replaying_) {
+            value.ai8Live->mainStatusValid = lastAi8ReplyMs_ != 0 && now-lastAi8ReplyMs_ <= ai8ScanWindowMs;
+            if (value.ai8Live->mainStatusValid) value.ai8Live->mainStatusRaw = lastAi8HostStatus_;
         }
         emit measurementUpdated(value);
     }

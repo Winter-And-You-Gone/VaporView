@@ -830,14 +830,10 @@ void SkyDeviceManager::acceptFpgaMeasurement(const FpgaSensor::AdaptedMeasuremen
         if (!fpga_velocity_valid_) data.vel_n_mps=data.vel_e_mps=data.vel_d_mps=std::numeric_limits<float>::quiet_NaN();
         setState(SkyDeviceId::Epsilon, data.valid ? DeviceState::Connected : DeviceState::Error); handleEpsilonData(data);
     } else if (r.kind == FpgaSensor::SensorKind::Ai8) {
-        auto data = latest_ai8_temperature_controller_;
-        const int channel = m.ai8 ? m.ai8->channel-1 : config_.fpga.configuration.ai8.channel-1;
-        if (channel>=0 && channel<Ai8TemperatureControllerProtocol::kChannelCount) {
-            if(m.ai8Live)data=*m.ai8Live;
+        if (m.ai8Live) {
+            setState(SkyDeviceId::Ai8TemperatureController, m.ai8Live->mainStatusValid ? DeviceState::Connected : DeviceState::Error);
+            handleAi8TemperatureControllerData(*m.ai8Live);
         }
-        const bool communicating = data.valid || (m.ai8 && m.ai8->snapshotValid && !m.ai8->systemFault);
-        setState(SkyDeviceId::Ai8TemperatureController, communicating ? DeviceState::Connected : DeviceState::Error);
-        handleAi8TemperatureControllerData(data);
     }
     fpga_status_.rx_count++; fpga_status_.last_data_time_us=nowUs();
     emit fpgaSensorUpdated(r);
@@ -2396,7 +2392,8 @@ void SkyDeviceManager::submitFpgaAi8Page(const Ai8TemperatureControllerProtocol:
         backend->submit(request, [code, reply = std::move(reply)](CommandErrorCode error, QString detail, QJsonObject status) {
             *code = error;
             if (error == CommandErrorCode::Ok) reply(status.value("operation_result").toObject());
-            else reply({{"ok", false}, {"detail", detail}});
+            else reply({{"ok", false}, {"detail", detail}, {"retryable_read",
+                error == CommandErrorCode::ConfigApplyFailed && status.value("operation_result").toObject().value("retryable_read").toBool()}});
         });
     });
     auto result = std::make_shared<LocalAi8OperationResult>();

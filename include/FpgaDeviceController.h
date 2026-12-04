@@ -201,6 +201,8 @@ private:
     QMap<quint16, FpgaSensor::AdaptedMeasurements> latestReadings_;
     QMap<quint16, FpgaWave::CompletedStream> latestWaves_;
     QMap<quint16, qint64> lastReadingMs_;
+    qint64 lastAi8ReplyMs_ = 0;
+    quint16 lastAi8HostStatus_ = 0;
     QSet<quint16> dirtyReadings_, expiredReadings_;
     QMap<quint16, qint64> pendingConnections_;
     QSet<quint16> operationConnections_;
