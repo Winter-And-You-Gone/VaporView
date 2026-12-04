@@ -937,12 +937,25 @@ static void fileWorkspace()
     check(rig.service->prepare(snapshot, &error), qPrintable(error));
     check(snapshot["file_sha256"] == selectedSha && !snapshot.contains("companion_document"),
           "recording locks exactly the newly inspected source bytes");
+    auto *activeBadge = control<QLabel>(page, "calibrationCurrentFile");
+    write(primary, alternateBytes);
+    refresh->click();
+    settle();
+    selectFile->click();
+    settle();
+    check(rig.service->view().selected.sha256 == selectedSha && activeBadge->property("tone") == "warning" &&
+          !rig.service->view().nextSelectionName.isEmpty(), "locked recording retains its old SHA and replacement warning");
     rig.service->finish();
+    settle();
+    const auto replacementSha = QString::fromLatin1(QCryptographicHash::hash(alternateBytes, QCryptographicHash::Sha256).toHex());
+    check(rig.service->view().selected.sha256 == replacementSha && activeBadge->text() == QStringLiteral(".vcal 已就绪") &&
+          activeBadge->property("tone") == "good" && activeBadge->toolTip().contains(alternateTask),
+          "finishing recording activates the same-path replacement and clears the old badge warning");
     {
         CalibrationService restarted(rig.root.path());
         restarted.synchronize();
         const auto restored = restarted.view();
-        check(restored.selected.valid && restored.selected.filename == primary && restored.selected.sha256 == selectedSha &&
+        check(restored.selected.valid && restored.selected.filename == primary && restored.selected.sha256 == replacementSha &&
               restored.selected.project.wavelengthNm == 1368 && !restored.companion.valid,
               "a fresh service restores the valid single-channel selection from disk");
     }
@@ -957,13 +970,21 @@ static void fileWorkspace()
     const auto invalid = CalibrationFileStore(rig.root.path()).read(primary, false, &error);
     check(!invalid.valid && invalid.summary.isEmpty() && error.contains(QStringLiteral("系数不匹配")),
           "a digest-valid file failing semantic validation publishes no summary");
+    control<QPushButton>(page, "calibrationRevise")->click();
+    settle();
+    check(activeBadge->text() == QStringLiteral(".vcal 已失效") && activeBadge->property("tone") == "warning" &&
+          activeBadge->toolTip() == error, "creating a revision reports the active file validation failure in the badge");
+    write(primary, alternateBytes);
+    refresh->click();
+    settle();
+    check(activeBadge->property("tone") == "good", "restoring the active file clears the revision warning");
+    write(primary, QJsonDocument(corrupt).toJson());
     refresh->click();
     settle();
     check(empty->isVisible() && empty->text() == error && !card->isVisible() && !selectFile->isEnabled() &&
           !control<QWidget>(page, "calibrationMetadata")->isVisible() &&
           !control<QFrame>(page, "calibrationStagePillFrame")->isVisible(),
           "semantic error takes precedence over both old active-file parameters and invalid data");
-    auto *activeBadge = control<QLabel>(page, "calibrationCurrentFile");
     check(activeBadge->text() == QStringLiteral(".vcal 已失效") && activeBadge->property("tone") == "warning" &&
           activeBadge->toolTip() == error, "active calibration badge reports semantic validation failure");
     const auto lockedTarget = combo->itemData(manualRow).toString();

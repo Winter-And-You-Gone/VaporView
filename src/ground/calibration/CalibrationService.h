@@ -45,7 +45,7 @@ struct CalibrationView
     QMap<int, qint64> liveAgeMs;
     Environment compensationEnvironment;
     QMap<int, double> recentPeaks;
-    QMap<QString, QString> selectionFileErrors;
+    QMap<QPair<QString, QString>, QString> selectionFileErrors;
     quint64 messageRevision = 0;
     QString message, nextSelectionName;
     bool connected = false, acquiring = false, locked = false, error = false;
