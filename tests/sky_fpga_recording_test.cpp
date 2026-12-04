@@ -92,11 +92,20 @@ void adcRoundTrip() {
     const auto skyDirectory = sky.sessionDirectory();
     require(ground.recordFpgaHarmonics(nowUs(),wave()) && sky.recordFpgaHarmonics(nowUs(),wave()), "interleave DLIA");
     require(!ground.stop().writeFailed && sky.stop(&error), "drain both recorders");
+    require(!evidence.append(nowUs(),wave(),error).isEmpty(), "archive DLIA alongside ADC");
     evidence.close();
-    for (const auto& path : {directory + "/raw/waveform.dat", skyDirectory + "/raw/waveform.dat", root.filePath(run + ".adc.dat")}) {
+    const auto filename = root.filePath(run + ".waves");
+    require(!QFileInfo::exists(root.filePath(run + ".adc.dat")), "single evidence file");
+    for (int channel = 0; channel < 2; ++channel) {
+        const auto page = Session::CalibrationWaves::samplePage(filename,channel,0,"ADC");
+        const auto values = page["samples"].toArray();
+        require(page["has_dlia"].toBool() && page["cycle"] == 123 && values.size() == 4 &&
+            values[0].toDouble() == (channel ? 4294967295. : -1.) && values[2].isNull(), "embedded lossless ADC");
+    }
+    for (const auto& path : {directory + "/raw/waveform.dat", skyDirectory + "/raw/waveform.dat"}) {
         QFile file(path); require(file.open(QIODevice::ReadOnly), "open raw ADC file");
         const auto scan = SessionRawDat::scan(file);
-        require(scan.success() && scan.records.size() == (path.endsWith(".adc.dat") ? 2 : 3), "ADC and harmonic indices");
+        require(scan.success() && scan.records.size() == 3, "ADC and harmonic indices");
         for (int channel = 0; channel < 2; ++channel) {
             const auto& record = scan.records[channel];
             require(record.header.recordType == SessionRawDat::kRecordTypeAdc && file.seek(record.payloadOffset), "ADC ordinal");
@@ -105,6 +114,25 @@ void adcRoundTrip() {
             require(Session::parseAdcHeader(payload, payload.size(), adc) && adc.channel == 0x20 + channel && adc.cycle == 123 && adc.tick == 0xabcdef0123456789ULL && adc.stored == 3 && adc.rate == 1000000 && adc.quality, "ADC clock and fragment metadata");
             require(Session::decodeAdc(payload,samples) && samples.size() == 4 && samples[0] == (channel ? 4294967295. : -1.) && samples[1] == 16777217. && std::isnan(samples[2]) && samples[3] == (channel ? 2147483648. : -2147483648.), "lossless ADC codes, signedness and missing position");
         }
+    }
+    const auto legacyRun = QUuid::createUuid().toString(QUuid::WithoutBraces);
+    const auto legacyPath = root.filePath(legacyRun + ".adc.dat");
+    QFile legacy(legacyPath);
+    require(legacy.open(QIODevice::WriteOnly) && SessionRawDat::writeFileHeader(legacy,SessionRawDat::kSourceWaveform,&error),
+            "create historical raw file header");
+    QFile recorded(directory + "/raw/waveform.dat");
+    require(recorded.open(QIODevice::ReadOnly),"read legacy payload fixture");
+    const auto original = SessionRawDat::scan(recorded).records.first();
+    require(recorded.seek(original.payloadOffset) && SessionRawDat::writeRecord(legacy,original.header,
+            recorded.read(original.header.payloadSize),&error),"write historical raw ADC");
+    legacy.close();
+    Session::CalibrationWaves companion;
+    require(companion.open(root.path(),legacyRun,error) && !companion.append(nowUs(),wave(),error).isEmpty(),"DLIA legacy companion");
+    companion.close();
+    for (const auto& path : {legacyPath,root.filePath(legacyRun+".waves")}) {
+        const auto page = Session::CalibrationWaves::samplePage(path,0,0,"ADC",123);
+        require(page["ok"].toBool() && page["samples"].toArray()[0]==-1 &&
+            Session::CalibrationWaves::samplePage(path,0,0,"ADC",124)["not_found"].toBool(),"legacy ordinal and exact cycle fallback");
     }
     Ground::SessionMetadata md; md.sessionDirectory = directory; md.waveformRawFilename = directory + "/raw/waveform.dat";
     auto catalog = Ground::SessionWaveformRepository::loadCatalog(md);

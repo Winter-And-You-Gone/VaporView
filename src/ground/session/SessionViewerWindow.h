@@ -6,6 +6,7 @@
 #include "shared/session/RecordingOrigin.h"
 
 #include <QJsonObject>
+#include <QPointer>
 #include <QMainWindow>
 #include <QStringList>
 #include <QVector>
@@ -39,7 +40,7 @@ class SessionPlaybackController;
 
 namespace VaporView::Ground::SessionUi
 {
-class CalibrationViewerPage;
+class CalibrationViewerControls;
 class SessionDeviceDataWidget;
 class SessionLoadingDialog;
 class SessionAllanPage;
@@ -63,6 +64,7 @@ public:
     void setEnglish(bool english);
     void setRecordingDirectoryProvider(RecordingDirectoryProvider provider);
     QString dataSelectionDirectory() const;
+    void setCalibrationRemote(VaporView::Ground::Devices::RemoteSkyController* remote);
     bool openRemoteCalibrationWaveform(VaporView::Ground::Devices::RemoteSkyController *remote,
                                        const QString& filename, const QJsonObject& entry = {});
     bool openSessionPath(const QString& path);
@@ -95,6 +97,8 @@ private:
 
     void setupUi();
     void setRemoteWaveLayout(bool active);
+    bool showSkyCycle(QString run, qint64 cycle, int ordinal);
+    QPointer<VaporView::Ground::Devices::RemoteSkyController> calibration_remote_;
     void updateRemoteWavePage();
     void setupNavigation(QWidget *dataPage);
     void updateNavigation(int sidebarWidth = -1);
@@ -118,7 +122,7 @@ private:
     void clearLoadedData(bool clearPathEdit = true);
     void restoreLastSessionPath(const QString& path);
     QString resolveSessionDirectory(const QString& path) const;
-    bool loadCalibrationFile(const QString& path, bool draft);
+    bool loadCalibrationFile(const QString& path, bool draft, bool preferSky = false);
     bool loadSessionDirectory(QString sessionDirectory);
     bool loadSessionMetadata(const QString& sessionDirectory);
     bool loadSensorsCsv();
@@ -157,7 +161,7 @@ private:
     QVector<float> visibleWaveformSamples(const QVector<float>& samples, int& firstSampleIndex) const;
 
     VaporView::Ground::SessionUi::SessionOverviewWidget *overview_page_;
-    VaporView::Ground::SessionUi::CalibrationViewerPage *calibration_page_ = nullptr;
+    VaporView::Ground::SessionUi::CalibrationViewerControls *calibration_controls_ = nullptr;
     QSplitter *session_content_ = nullptr;
     QStackedWidget *page_stack_ = nullptr;
     QSplitter *navigation_splitter_ = nullptr;

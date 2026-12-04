@@ -196,6 +196,23 @@ int main(int argc,char** argv) {
             else if (e["name"]=="run.jsonl") require(summary.contains("0 ppmv") && summary.contains("天空端"),"journal header");
             else require(summary.contains("1368 nm") && summary.contains("sample") && summary.contains("2 阶段"),"project summary");
         }
+        const auto run = QUuid::createUuid().toString(QUuid::WithoutBraces);
+        for (const bool journal : {false,true}) {
+            put("calibration_evidence",run+".waves","wave");
+            put("calibration_evidence",run+".adc.dat","adc");
+            if (journal) put("calibration_evidence",run+".jsonl","journal");
+            const auto main = run+(journal ? ".jsonl" : ".waves");
+            formats.lockReason = [&](const QString&,const QString& name){return name==run+".adc.dat" ? QString("busy") : QString();};
+            const auto group = StorageCatalog::inspectStorageEntry(formats,"calibration_evidence",main);
+            require(StorageCatalog::scanStorage(formats)["entries"].toArray().size()==5 &&
+                    group["locked"].toBool() && group["file_count"]==(journal?3:2) &&
+                    group["size_bytes"]==(journal?14:7) && group["waveform_available"].toBool(),"complete locked run in one row");
+            const QJsonObject selection{{"items",QJsonArray{item("calibration_evidence",main)}}};
+            require(StorageCatalog::deleteStorageEntries(formats,selection)["failed"].toArray().size()==1,"locked child protects run");
+            formats.lockReason = {};
+            require(StorageCatalog::deleteStorageEntries(formats,selection)["freed_bytes"]==(journal?14:7) &&
+                    StorageCatalog::scanStorage(formats)["entries"].toArray().size()==4,"delete whole run");
+        }
     }
     const auto active = StorageCatalog::inspectStorageEntry(catalog,"sessions","active");
     require(active["ok"].toBool() && active["locked"].toBool() && active["children"].toArray().size()==1 &&
@@ -276,7 +293,7 @@ int main(int argc,char** argv) {
         Session::CalibrationWaves archive;
         require(archive.open(root.filePath("calibration_evidence"),waveRun,error),"open evidence");
         FpgaWave::CompletedStream adc;
-        adc.source=0x20; adc.message=0x1000; adc.adcBits=24; adc.rate=1000; adc.totalPoints=10000;
+        adc.source=0x21; adc.message=0x1000; adc.adcBits=24; adc.rate=1000; adc.totalPoints=10000;
         adc.fragmentFirstPoints={0, 513};
         adc.fragmentPointCounts={511, adc.totalPoints - 513};
         for (int i = 0; i < adc.totalPoints; ++i) {
@@ -287,11 +304,11 @@ int main(int argc,char** argv) {
             adc.pointBytes.append(word, 4);
         }
         for (int i=0;i<2;++i) {
-            adc.cycleId=101+i;
+            adc.cycleId=3921+i;
             require(archive.appendAdc(100+i,adc,error),"write ADC frame");
         }
         FpgaWave::CompletedStream dlia;
-        dlia.source=0x31; dlia.format=2; dlia.totalPoints=10000; dlia.cycleId=201;
+        dlia.source=0x31; dlia.format=2; dlia.totalPoints=10000; dlia.cycleId=3922;
         dlia.fragmentFirstPoints={0,2}; dlia.fragmentPointCounts={1,9998};
         for (int i = 0; i < dlia.totalPoints; ++i) {
             if (i == 1) continue;
@@ -341,6 +358,7 @@ int main(int argc,char** argv) {
             return false;
         };
         auto openWave = [&](const QString& suffix, bool doubleClick) {
+            if (path->text().startsWith("sky://")) clear->click();
             int r = 0;
             while (r < table->rowCount() && table->item(r,2)->text() != waveRun + suffix) ++r;
             require(r < table->rowCount(), "wave is listed");
@@ -351,11 +369,14 @@ int main(int argc,char** argv) {
             require(viewer.currentPage() == SessionViewerWindow::Page::Data && !dialog.findChild<QPlainTextEdit*>(),
                     "remote storage opens the data page directly");
         };
+        auto *adcPlot = viewer.findChild<QWidget*>("sessionViewerAdcPlot");
+        auto *secondary = viewer.findChild<QWidget*>("sessionViewerSecondaryWavePlot");
         auto checkLayout = [&] {
             QApplication::processEvents();
-            require(viewer.size() == QSize(1280,800) && plot->height() >= 260 &&
-                    scroll->horizontalScrollBar()->maximum() == 0 && scroll->verticalScrollBar()->maximum() == 0,
-                    "remote plot expands within a single screen");
+            require(viewer.size() == QSize(1280,800) && adcPlot->isVisible() && plot->isVisible() && secondary->isVisible() &&
+                adcPlot->mapTo(&viewer,QPoint()).y() < plot->mapTo(&viewer,QPoint()).y() &&
+                plot->mapTo(&viewer,QPoint()).y() < secondary->mapTo(&viewer,QPoint()).y() &&
+                scroll->horizontalScrollBar()->maximum() == 0,"stacked remote traces fit viewport width");
         };
         auto setScale = [&](int percent) {
             for (auto *action : appearance.findChildren<QAction*>()) {
@@ -367,8 +388,8 @@ int main(int argc,char** argv) {
             }
             require(false, "application font scale action exists");
         };
-        auto checkColor = [&](AppThemeColor role) {
-            const auto image = plot->grab().toImage();
+        auto checkColor = [&](QWidget* trace, AppThemeColor role) {
+            const auto image = trace->grab().toImage();
             const QColor wanted = appThemeColor(role, isDarkThemeEnabled());
             for (int y = 0; y < image.height(); ++y)
                 for (int x = 0; x < image.width(); ++x) {
@@ -376,66 +397,72 @@ int main(int argc,char** argv) {
                     if (std::abs(pixel.red()-wanted.red()) < 10 && std::abs(pixel.blue()-wanted.blue()) < 10 &&
                         std::abs(pixel.green()-wanted.green()) < 10) return;
                 }
-            require(false, "selected series uses its theme color");
+            require(false,qPrintable(QString("theme series %1 in %2 for %3, status %4").arg(int(role)).arg(trace->objectName(),choice->currentText(),status->text())));
         };
-        openWave(".adc.dat", false);
-        require(!choice->isVisible() && displays("101（第 1 帧）") && displays("0–511"), "ADC first cycle");
-        next->click();
-        until([&]{return displays("512–1023");});
-        checkLayout();
-        checkColor(AppThemeColor::PlotSeriesWaveBlue);
-        setScale(130);
-        checkLayout();
-        setScale(100);
+        openWave(".waves", false);
+        require(displays("3921（第 1 帧）") && displays("本周期无此波形") && displays("0–511"), "unmatched ADC first cycle");
+        require(displays("定标原始波形（天空端数传）") && !viewer.findChild<QLabel*>("remoteWaveStatistics")->isVisible(),
+                "combined waveform title and per-plot statistics");
+        require(!next->parentWidget()->styleSheet().isEmpty() &&
+                next->parentWidget()->styleSheet() == nextCycle->parentWidget()->styleSheet(), "segment and cycle controls share navigation styling");
         nextCycle->click();
-        until([&]{return displays("102（第 2 帧）") && displays("0–511");});
+        until([&]{return displays("3922（第 2 帧）") && next->isEnabled();});
+        require(choice->count()==3 && choice->currentText()=="H1 & H2","remote component pairs");
+        const auto harmonicImage = plot->grab().toImage();
+        QStringList pageResponses;
+        QObject::connect(&remote,&Ground::Devices::RemoteSkyController::deviceOperationResponseReceived,&viewer,
+            [&](const DeviceOperationResponse& response) {
+                const auto page = QJsonDocument::fromJson(response.payload).object();
+                if (page.contains("samples")) pageResponses.append(page["component"].toString());
+            });
+        next->click();
+        until([&]{return displays("512–1023") && next->isEnabled();});
+        require(pageResponses==QStringList{"ADC"} && harmonicImage==plot->grab().toImage(),"ADC paging leaves both DLIA channels cached");
+        checkLayout();
+        checkColor(adcPlot,AppThemeColor::PlotSeriesWaveBlue);
+        checkColor(secondary,AppThemeColor::PlotSeriesWaveOrange);
+        setScale(130); checkLayout(); setScale(100);
+        pageResponses.clear();
         reload->click();
         until([&]{return next->isEnabled();});
-        require(displays("102（第 2 帧）"), "reload targets the selected remote frame");
+        require(pageResponses==QStringList{"ADC","H1","H2"} && displays("0–511"), "reload fetches the complete current cycle");
         remote.close();
         until([&]{return status->text().contains("数传已断开");});
-        require(viewer.isVisible() && !next->isEnabled() && !reload->isEnabled() && !retry->isVisible() && !retry->isEnabled() &&
-                displays("102（第 2 帧）"), "disconnected viewer retains its cycle and disables telemetry controls");
-        checkColor(AppThemeColor::PlotSeriesWaveBlue);
-        require(remote.openTcp(options.telemetry_host, relay.serverPort()), "reconnect");
+        require(viewer.isVisible() && !next->isEnabled() && !reload->isEnabled() && !retry->isVisible() &&
+                displays("3922（第 2 帧）"),"disconnect retains cycle");
+        checkColor(adcPlot,AppThemeColor::PlotSeriesWaveBlue);
+        require(remote.openTcp(options.telemetry_host, relay.serverPort()),"reconnect");
         until([&]{return next->isEnabled() && table->rowCount()>0;});
-
-        openWave(".waves", true);
-        require(choice->isVisible() && choice->count()==6, "DLIA components from SkyCore");
+        openWave(".waves",true);
+        nextCycle->click();
+        until([&]{return displays("3922（第 2 帧）") && next->isEnabled();});
         QMetaObject::invokeMethod(&appearance, "onToggleTheme");
-        require(isDarkThemeEnabled(), "live dark theme");
-        for (const auto& component : QStringList{"H1", "I1", "I2", "Q1", "Q2", "H2"}) {
-            choice->setCurrentText(component);
-            until([&]{return choice->isEnabled() && status->text().contains(component);});
-            checkColor(component == "Q2" ? AppThemeColor::PlotSeriesWaveQ2 : component == "Q1" ? AppThemeColor::PlotSeriesWaveQ1 :
-                       component.endsWith("2") ? AppThemeColor::PlotSeriesWaveOrange : AppThemeColor::PlotSeriesWaveBlue);
+        for (const auto& value : QStringList{"I1 & Q1","I2 & Q2","H1 & H2"}) {
+            choice->setCurrentText(value);
+            until([&]{return choice->isEnabled() && choice->currentText()==value;});
+            checkColor(secondary,value.startsWith("I2") ? AppThemeColor::PlotSeriesWaveQ2 :
+                       value.startsWith("I1") ? AppThemeColor::PlotSeriesWaveQ1 : AppThemeColor::PlotSeriesWaveOrange);
         }
-        const auto before = viewer.findChild<QLabel*>("remoteWaveStatistics")->text();
+        const auto before = adcPlot->grab().toImage();
         dropDownlink = true;
         next->click();
-        require(!choice->isEnabled() && !next->isEnabled(), "paging disables concurrent navigation");
-        require(VaporViewTest::processEventsUntil(37000, [&]{ return retry->isVisible(); }), "lost TCP response times out");
+        require(!choice->isEnabled() && !next->isEnabled(),"paging disables concurrent navigation");
+        require(VaporViewTest::processEventsUntil(37000,[&]{return retry->isVisible();}),"lost response times out");
         dropDownlink = false;
-        require(status->text().contains("读取超时") && displays(before) && displays("0–511"), "timeout preserves page");
-        checkColor(AppThemeColor::PlotSeriesWaveOrange);
-        checkLayout();
+        require(before == adcPlot->grab().toImage() && displays("0–511"),"timeout preserves last page");
         viewer.setEnglish(true);
-        require(status->text()=="Request timed out" && retry->text()=="Retry", "translate an active error");
-        setScale(130);
-        checkLayout();
-        setScale(100);
+        require(status->text()=="Request timed out" && retry->text()=="Retry","translate an active error");
+        setScale(130); checkLayout(); setScale(100);
         retry->click();
         until([&]{return displays("512–1023") && !retry->isVisible();});
         const auto wavesPath = root.filePath("calibration_evidence/" + waveRun + ".waves");
-        require(QFile::rename(wavesPath, wavesPath + ".held"), "hold evidence file");
-        choice->setCurrentText("Q2");
+        require(QFile::rename(wavesPath,wavesPath+".held"),"hold evidence file");
+        next->click();
         until([&]{return retry->isVisible();});
-        require(displays("512–1023") && choice->currentText()=="H2", "failed component change retains displayed component");
-        checkColor(AppThemeColor::PlotSeriesWaveOrange);
-        require(QFile::rename(wavesPath + ".held", wavesPath), "restore evidence file");
+        require(displays("512–1023"),"read error preserves displayed page");
+        require(QFile::rename(wavesPath+".held",wavesPath),"restore evidence");
         retry->click();
-        until([&]{return status->text().contains("Q2") && !retry->isVisible();});
-        checkColor(AppThemeColor::PlotSeriesWaveQ2);
+        until([&]{return displays("1024–1535") && !retry->isVisible();});
         QMetaObject::invokeMethod(&appearance, "onToggleTheme");
         bool receivedAfterClear = false;
         QObject::connect(&remote, &Ground::Devices::RemoteSkyController::deviceOperationResponseReceived, &viewer,
@@ -449,7 +476,7 @@ int main(int argc,char** argv) {
                 viewer.findChild<QWidget*>("sessionViewerPeakPlot")->isVisible() &&
                 viewer.findChild<QWidget*>("sessionDataExport")->isVisible() && !retry->isVisible(),
                 "clear restores Session layout during a pending request");
-        openWave(".adc.dat", true);
+        openWave(".waves", true);
         reload->click();
         require(viewer.openSessionPath(root.filePath("old")), "open local Session during remote request");
         require(path->text()==root.filePath("old") && plot->height()==120 && displays("PPK Status:"), "local Session layout restored");
@@ -470,6 +497,7 @@ int main(int argc,char** argv) {
             if (action->text()=="Open local calibration record in data viewer") action->click();
         require(opened==root.filePath("calibration_evidence/"+waveRun+".jsonl"), "refusal keeps the companion journal action");
         delete contents->window();
+        QFile::remove(root.filePath("calibration_evidence/"+waveRun+".jsonl"));
         table->selectRow(row);
 
         // Reproduce a row from a list-only SkyCore release.
@@ -514,7 +542,8 @@ int main(int argc,char** argv) {
     auto dliaPage = call(DeviceOperation::InspectStorage,page)["samples"].toArray();
     require(dliaPage.size()==512 && dliaPage[0]==-725 && dliaPage[1].isNull() && dliaPage[2]==339,
             "DLIA IQ samples preserve their signs and gap");
-    page["name"]=waveRun+".adc.dat";
+    page["component"]="ADC";
+    page["wave_cycle"]=3921;
     const auto adcPage=call(DeviceOperation::InspectStorage,page)["samples"].toArray();
     require(adcPage.size()==512 && adcPage.first()==0 && adcPage.last().isNull(),"bounded ADC page preserves missing samples");
     page["first"]=9984;

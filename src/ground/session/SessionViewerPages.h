@@ -153,6 +153,11 @@ public:
                          const QString& csvMatchText,
                          bool english);
     void setRemoteMode(bool active, bool english);
+    void setCalibrationSamples(const QString& primary, const QVector<double>& first, const QString& secondary,
+                               const QVector<double>& second, const QVector<double>& adc, bool hasAdc,
+                               bool hasDlia, bool english, int adcOffset = 0);
+    void setLinkedRemoteMode(bool active);
+    void endCalibration(bool english);
     void showRemotePage(const RemoteCalibrationWaveform& wave, bool english);
     void setWaveformSource(const SessionFpgaWaveformChoice *choice, bool english);
     void setWaveformSamples(const QVector<float>& samples, int firstSampleIndex = 0);
@@ -182,6 +187,9 @@ signals:
 private:
     void updateFrameCounter(quint64 frameIndex, quint64 totalFrames);
 
+    QLabel *adc_title_, *secondary_title_;
+    SessionWavePlotWidget *adc_plot_, *secondary_plot_;
+    QWidget *segment_row_;
     QWidget *remote_nav_, *position_row_;
     QWidget *range_axis_;
     QLabel *remote_wave_title_;
@@ -231,14 +239,17 @@ public:
 
     void setEnglish(bool english);
     void setInfoText(const QString& text);
-    void setRows(const QStringList& headers, QVector<QStringList>&& rows);
+    void setRows(const QStringList& headers, QVector<QStringList>&& rows, bool calibration = false);
     void clear();
     void applyTheme();
+    void selectRowSilently(int row);
     SessionCsvHighlightResult highlightTimestamp(
         const QVector<quint64>& timestampsUs,
         quint64 timestampUs,
         bool scrollToRow);
 
+signals:
+    void rowSelected(int row);
 private:
     void updateDisplayHeaders();
     void updateMinimumTableHeight();
@@ -248,6 +259,7 @@ private:
     SessionCsvTableModel *csv_model_;
     QStringList csv_headers_;
     bool is_english_ = false;
+    bool calibration_ = false;
 };
 
 struct SessionPeakSettingsInput

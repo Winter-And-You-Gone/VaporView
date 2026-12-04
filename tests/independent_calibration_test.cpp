@@ -1,3 +1,4 @@
+#include "shared/session/CalibrationWaves.h"
 #include "IndependentCalibrationFixture.h"
 #include "ground/session/GroundRecordingService.h"
 #include "FpgaTelemetry.h"
@@ -86,8 +87,9 @@ int main(int argc,char **argv)
               first["register_readback"]["0x4014"] == 998 && groups["ADC"]["polarity"] == -1 &&
               groups["DAC"]["offset"] == -12 && groups["DLIA"]["cutoffHz"] == 250 && groups["WMS"]["scanMilliHz"] == 75000,
               "vcal preserves per-run desired settings and independent readbacks at start and on change");
-        check(stage.adcFiles.contains(run+".adc.dat") && original.contains((run+".adc.dat").toUtf8()) &&
-              QFileInfo(QDir(dir).filePath(run+".adc.dat")).size() > 20, "generated calibration references recorded ADC samples");
+        check(stage.adcFiles.contains(run+".waves") && original.contains((run+".waves").toUtf8()) &&
+              !QFileInfo::exists(QDir(dir).filePath(run+".adc.dat")) &&
+              VaporView::Session::CalibrationWaves::samplePage(QDir(dir).filePath(run+".waves"),0,0,"ADC")["has_dlia"].toBool(), "generated calibration references recorded ADC samples");
         for(const auto& event:{"sensor","stable_start","collecting","complete","37.5","registers"})
             check(timeline.contains(event),event);
         rig.bus.setDevice(false,{});rig.service->openProject(file,false);rig.service->synchronize();

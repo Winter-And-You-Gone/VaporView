@@ -704,6 +704,7 @@ SessionViewerWindow *MainWindow::ensureSessionViewerWindow()
     if (!state_->session_viewer_window_)
     {
         state_->session_viewer_window_ = new SessionViewerWindow();
+        state_->session_viewer_window_->setCalibrationRemote(state_->remote_sky_controller_.get());
         state_->session_viewer_window_->setAttribute(Qt::WA_QuitOnClose, false);
         connect(state_->session_viewer_window_, &QObject::destroyed, this, [this]() {
             state_->session_viewer_window_ = nullptr;

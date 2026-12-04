@@ -1,6 +1,6 @@
 #include "SessionAllanPage.h"
 #include "RemoteCalibrationWaveform.h"
-#include "CalibrationViewerPage.h"
+#include "CalibrationViewerControls.h"
 #include "ground/calibration/CalibrationFile.h"
 #include <QWidgetAction>
 #include "shared/session/FpgaSessionArchive.h"
@@ -550,6 +550,7 @@ void SessionViewerWindow::setupUi()
     upperLayout->addWidget(selected_wave_stats_);
     connect(fpga_wave_choice_,&QComboBox::currentIndexChanged,this,[this](int index) {
         if (remote_wave_) {
+            if (remote_wave_->combined) { remote_wave_->selectPair(fpga_wave_choice_->itemText(index)); return; }
             auto location = remote_wave_->page().location;
             location.component = fpga_wave_choice_->itemText(index);
             remote_wave_->request(location);
@@ -583,7 +584,11 @@ void SessionViewerWindow::setupUi()
         if (!remote_wave_) return;
         const auto& page = remote_wave_->page();
         const int first = frames ? 0 : (pages > 0 ? page.end() : std::max(0, page.location.first - page.pageSize));
-        remote_wave_->request({page.location.frame + frames, first, page.location.component});
+        if (remote_wave_->combined) {
+            if (frames) remote_wave_->selectCycle(frames > 0 ? remote_wave_->nextCycle : remote_wave_->previousCycle,
+                                                  remote_wave_->ordinal + frames);
+            else remote_wave_->selectSegment(first);
+        } else remote_wave_->request({page.location.frame + frames, first, page.location.component});
     });
     connect(overview_page_, &SessionOverviewWidget::clearRequested,
             this, &SessionViewerWindow::onClearViewClicked);
@@ -992,8 +997,6 @@ void SessionViewerWindow::setUiTestMode(bool enabled)
 
 void SessionViewerWindow::updateTexts()
 {
-    if (calibration_page_)
-        calibration_page_->setEnglish(is_english_);
     updateNavigation();
     updatePageAvailability();
     allan_page_->setEnglish(is_english_);
@@ -1011,6 +1014,7 @@ void SessionViewerWindow::updateTexts()
 
     if (remote_wave_)
         updateRemoteWavePage();
+    else if (calibration_controls_) calibration_controls_->setEnglish(is_english_);
     else if (session_directory_.isEmpty())
     {
         setStatusText(is_english_
@@ -1180,7 +1184,7 @@ void SessionViewerWindow::setSessionLoadingControlsEnabled(bool enabled)
     waveform_page_->setControlsEnabled(enabled);
     if (ppk_panel_)
         ppk_panel_->setEnabled(enabled);
-    if (enabled)
+    if (enabled && !calibration_controls_)
     {
         updateWaveformControls();
     }
@@ -1221,12 +1225,16 @@ void SessionViewerWindow::clearLoadedData(bool clearPathEdit)
 {
     if (remote_wave_) {
         remote_wave_.reset();
+        waveform_page_->endCalibration(is_english_);
+        waveform_page_->setLinkedRemoteMode(false);
         setRemoteWaveLayout(false);
     }
-    if (calibration_page_) {
-        delete calibration_page_;
-        calibration_page_ = nullptr;
-        session_content_->show();
+    if (calibration_controls_) {
+        delete calibration_controls_;
+        calibration_controls_ = nullptr;
+        waveform_page_->endCalibration(is_english_);
+        export_data_->show();
+        calibration_history_->show();
     }
     frame_preview_timer_->stop();
     pending_frame_preview_ = 0;
@@ -1310,6 +1318,36 @@ QString SessionViewerWindow::resolveSessionDirectory(const QString& path) const
     return VaporView::Ground::SessionLoader::resolveSessionDirectory(path);
 }
 
+static VaporView::Ground::Calibration::CalibrationFile readStandaloneWave(const QString& path, QString& error)
+{
+    using namespace VaporView::Ground::Calibration;
+    using Archive = VaporView::Session::CalibrationWaves;
+    const auto index = Archive::scan(path);
+    CalibrationFile file;
+    if (!index.valid || (index.adc.isEmpty() && index.dlia.isEmpty())) {
+        error = QStringLiteral("无法读取定标波形");
+        return file;
+    }
+    file.project = CalibrationProject::create(QFileInfo(path).fileName(), "ppmv");
+    auto stage = ConcentrationStage::create(0);
+    QMap<int, QMap<quint32, PeakRecord>> cycles;
+    auto add = [&](const Archive::Frame& frame) {
+        const int nm = frame.source == 0x20 || frame.source == 0x30 ? 1368 : 816;
+        auto& f = cycles[nm][frame.cycle].feature;
+        f.channel = nm == 1368 ? 0x30 : 0x31;
+        f.cycleId = frame.cycle;
+        f.hostTimeUs = frame.host;
+        f.peak = std::numeric_limits<double>::quiet_NaN();
+    };
+    for (const auto& frame : index.adc) add(frame);
+    for (const auto& frame : index.dlia) add(frame);
+    for (auto it = cycles.cbegin(); it != cycles.cend(); ++it) stage.samples[it.key()] = it.value().values();
+    file.project.wavelengthNm = cycles.size() == 1 ? cycles.firstKey() : 0;
+    file.project.stages.append(stage);
+    file.valid = true;
+    return file;
+}
+
 static VaporView::Ground::Calibration::CalibrationFile readEvidence(const QString& path, QString& error)
 {
     using namespace VaporView::Ground::Calibration;
@@ -1317,6 +1355,7 @@ static VaporView::Ground::Calibration::CalibrationFile readEvidence(const QStrin
     CalibrationFile result;
     if (!journal.open(QIODevice::ReadOnly)) { error = journal.errorString(); return {}; }
     const auto begin = QJsonDocument::fromJson(journal.readLine(1024 * 1024)).object();
+    result.summary["wave_location"] = begin["wave_location"];
     const auto run = begin["run"].toString();
     if (begin["event"] != "begin" || run.isEmpty()) { error = QStringLiteral("缺少定标采集头"); return {}; }
     auto& project = result.project;
@@ -1327,14 +1366,20 @@ static VaporView::Ground::Calibration::CalibrationFile readEvidence(const QStrin
     stage.id = begin["stage"].toString();
     stage.note = begin["stage_note"].toString();
     stage.evidenceRuns.append(run);
+    Environment environment;
+    QJsonObject sensors;
     while (!journal.atEnd()) {
         const auto line = journal.readLine(1024 * 1024);
         const auto event = QJsonDocument::fromJson(line).object();
         if (event.isEmpty()) { error = QStringLiteral("无效的定标记录"); return {}; }
+        if (event["event"] == "sensor") sensors[event["source"].toString()] = event["reading"];
+        if (event["event"] == "environment") environment = Environment::fromJson(event["reading"].toObject(), &error);
         if (event["event"] != "cycle") continue;
         PeakRecord record;
         record.feature = decltype(record.feature)::fromJson(event["feature"].toObject(), &error);
         if (!error.isEmpty()) return {};
+        record.environment = environment;
+        record.setSensorReadings(sensors);
         record.rawWave = event["raw_wave"].toObject();
         if (record.rawWave["run"] != run) record.rawWave = {};
         stage.samples[record.feature.channel == 0x31 ? 816 : 1368].append(std::move(record));
@@ -1355,23 +1400,44 @@ void SessionViewerWindow::setRemoteWaveLayout(bool active)
     component_row_->setStretch(2, active ? 1 : 0);
     if (!active) {
         remote_component_label_->hide();
+        fpga_wave_choice_->setObjectName("sessionFpgaWaveformChoice");
         fpga_wave_choice_->setMaximumWidth(QWIDGETSIZE_MAX);
         fpga_wave_choice_->setEnabled(true);
     }
 }
 
+void SessionViewerWindow::setCalibrationRemote(VaporView::Ground::Devices::RemoteSkyController* remote)
+{
+    calibration_remote_ = remote;
+}
+bool SessionViewerWindow::showSkyCycle(QString run, qint64 cycle, int ordinal)
+{
+    if (!calibration_remote_ || !calibration_remote_->isOpen()) return false;
+    const auto name = run + ".waves";
+    if (!remote_wave_ || remote_wave_->filename != name) {
+        remote_wave_ = std::make_unique<RemoteCalibrationWaveform>(calibration_remote_,name);
+        connect(remote_wave_.get(),&RemoteCalibrationWaveform::changed,this,&SessionViewerWindow::updateRemoteWavePage);
+        overview_page_->setRemoteMode(true,is_english_);
+    }
+    remote_wave_->selectCycle(cycle,ordinal);
+    return true;
+}
+
 bool SessionViewerWindow::openRemoteCalibrationWaveform(VaporView::Ground::Devices::RemoteSkyController *remote,
-                                                        const QString& filename, const QJsonObject&)
+                                                        const QString& filename, const QJsonObject& entry)
 {
     if (session_loading_ || ppkBusy() || !remote || !remote->isOpen() ||
         (!filename.endsWith(".adc.dat", Qt::CaseInsensitive) && !filename.endsWith(".waves", Qt::CaseInsensitive))) return false;
+    calibration_remote_ = remote;
+    const auto local = entry["local_evidence_path"].toString();
+    if (!local.isEmpty() && loadCalibrationFile(local, false, true)) return true;
     clearLoadedData();
     setCurrentPage(Page::Data);
     remote_wave_ = std::make_unique<RemoteCalibrationWaveform>(remote, filename);
     setRemoteWaveLayout(true);
     overview_page_->setSessionPath("sky://calibration_evidence/" + filename);
     connect(remote_wave_.get(), &RemoteCalibrationWaveform::changed, this, &SessionViewerWindow::updateRemoteWavePage);
-    remote_wave_->request({});
+    remote_wave_->request({0,0,entry["cycle_waveform"].toBool() ? QStringLiteral("AUTO") : QString()});
     return true;
 }
 
@@ -1379,20 +1445,23 @@ void SessionViewerWindow::updateRemoteWavePage()
 {
     overview_page_->showRemoteStatus(*remote_wave_, is_english_);
     waveform_page_->showRemotePage(*remote_wave_, is_english_);
+    if (calibration_controls_) waveform_page_->setLinkedRemoteMode(true);
     const auto& page = remote_wave_->page();
     const QSignalBlocker block(fpga_wave_choice_);
-    bool sameChannels = fpga_wave_choice_->count() == page.channels.size();
-    for (int i = 0; sameChannels && i < page.channels.size(); ++i)
-        sameChannels = fpga_wave_choice_->itemText(i) == page.channels[i];
+    const auto channels = remote_wave_->combined ? remote_wave_->pairs : page.channels;
+    if (remote_wave_->combined && !calibration_controls_) fpga_wave_choice_->setObjectName("calibrationViewerComponent");
+    bool sameChannels = fpga_wave_choice_->count() == channels.size();
+    for (int i = 0; sameChannels && i < channels.size(); ++i)
+        sameChannels = fpga_wave_choice_->itemText(i) == channels[i];
     if (!sameChannels) {
         fpga_wave_choice_->clear();
-        fpga_wave_choice_->addItems(page.channels);
+        fpga_wave_choice_->addItems(channels);
     }
     remote_component_label_->setText(is_english_ ? "Signal component:" : "信号分量:");
-    remote_component_label_->setVisible(page.channels.size() > 1);
+    remote_component_label_->setVisible(!channels.isEmpty() && (remote_wave_->combined || channels.size() > 1));
     fpga_wave_choice_->setMaximumWidth(std::max(100, fpga_wave_choice_->sizeHint().width()));
-    fpga_wave_choice_->setCurrentText(page.location.component);
-    fpga_wave_choice_->setVisible(page.channels.size() > 1);
+    fpga_wave_choice_->setCurrentText(remote_wave_->combined ? remote_wave_->pair : page.location.component);
+    fpga_wave_choice_->setVisible(!channels.isEmpty() && (remote_wave_->combined || channels.size() > 1));
     fpga_wave_choice_->setEnabled(remote_wave_->state() != RemoteCalibrationWaveform::State::Reading &&
                                   remote_wave_->state() != RemoteCalibrationWaveform::State::Disconnected);
 }
@@ -1409,6 +1478,8 @@ bool SessionViewerWindow::openSessionPath(const QString& path)
             if (journal.endsWith(suffix, Qt::CaseInsensitive)) journal = journal.chopped(suffix.size()) + ".jsonl";
         if (journal.endsWith(".jsonl", Qt::CaseInsensitive)) {
             const QFileInfo evidence(journal);
+            if (!evidence.exists() && journal != info.absoluteFilePath())
+                return loadCalibrationFile(info.absoluteFilePath(),false);
             if (!evidence.isFile() || evidence.isSymLink() || evidence.isJunction()) return false;
             return loadCalibrationFile(journal, false);
         }
@@ -1417,7 +1488,7 @@ bool SessionViewerWindow::openSessionPath(const QString& path)
     if (sessionDirectory.isEmpty())
     {
         if (remote_wave_) return false;
-        if (calibration_page_) clearLoadedData(false);
+        if (calibration_controls_) clearLoadedData(false);
         setStatusText(is_english_ ? "Choose a Session directory, session.json or a .vcal file."
                                   : "请选择 Session 目录、session.json 或 .vcal 定标文件。");
         return false;
@@ -1449,7 +1520,7 @@ bool SessionViewerWindow::openSessionPath(const QString& path)
     return true;
 }
 
-bool SessionViewerWindow::loadCalibrationFile(const QString& path, bool draft)
+bool SessionViewerWindow::loadCalibrationFile(const QString& path, bool draft, bool preferSky)
 {
     using namespace VaporView::Ground::Calibration;
     setCurrentPage(Page::Data);
@@ -1460,6 +1531,7 @@ bool SessionViewerWindow::loadCalibrationFile(const QString& path, bool draft)
     connect(&watcher, &QFutureWatcher<CalibrationFile>::finished, &waiting, &QEventLoop::quit);
     const bool journal = path.endsWith(".jsonl", Qt::CaseInsensitive);
     watcher.setFuture(QtConcurrent::run([path, draft, journal, &error] {
+        if (path.endsWith(".adc.dat") || path.endsWith(".waves")) return readStandaloneWave(path,error);
         return journal ? readEvidence(path, error) : CalibrationFileStore().read(path, draft, &error);
     }));
     waiting.exec(QEventLoop::ExcludeUserInputEvents);
@@ -1472,11 +1544,18 @@ bool SessionViewerWindow::loadCalibrationFile(const QString& path, bool draft)
     clearLoadedData(false);
     overview_page_->setSessionPath(path);
     if (file.valid) {
-        auto *content = session_content_->parentWidget();
-        calibration_page_ = new CalibrationViewerPage(path, std::move(file.project), is_english_, content);
-        if (journal) calibration_page_->setEvidenceDirectory(QFileInfo(path).absolutePath());
-        content->layout()->addWidget(calibration_page_);
-        session_content_->hide();
+        auto *content = overview_page_->parentWidget();
+        calibration_controls_ = new CalibrationViewerControls(path, std::move(file.project), waveform_page_, device_data_page_, content);
+        calibration_controls_->requestSkyCycle = [this](QString run, qint64 cycle, int row) { return showSkyCycle(run,cycle,row); };
+        calibration_controls_->preferSky = preferSky || file.summary["wave_location"] == "sky";
+        calibration_controls_->setEnglish(is_english_);
+        SessionOverviewSummary summary;
+        summary.sessionName = QFileInfo(path).fileName();
+        summary.recordingOrigin = is_english_ ? "Calibration" : "定标采集";
+        overview_page_->setSummary(summary);
+        static_cast<QVBoxLayout*>(content->layout())->insertWidget(1, calibration_controls_);
+        export_data_->hide();
+        calibration_history_->hide();
         QSettings settings("VaporView", "SessionViewer");
         VaporView::setPersistentSetting(settings, QStringLiteral("last_session_directory"), path);
     }
@@ -1504,7 +1583,7 @@ void SessionViewerWindow::onChooseSessionClicked()
                 const QString dir = initial.endsWith(".vcal", Qt::CaseInsensitive) ? QFileInfo(initial).absolutePath()
                     : VaporView::Ground::Calibration::CalibrationFileStore().directory();
                 path = QFileDialog::getOpenFileName(this, is_english_ ? "Open calibration file" : "打开定标文件",
-                    dir, QStringLiteral("VaporView (*.vcal)"));
+                    dir, QStringLiteral("VaporView (*.vcal *.vcaldraft *.jsonl *.waves *.adc.dat)"));
             } else {
                 path = QFileDialog::getExistingDirectory(this, is_english_ ? "Choose Data Directory" : "选择数据目录",
                     dataSelectionDirectory(), QFileDialog::ShowDirsOnly | QFileDialog::DontResolveSymlinks);
@@ -1520,7 +1599,12 @@ void SessionViewerWindow::onReloadClicked()
     if (session_loading_ || ppkBusy())
         return;
     if (remote_wave_) {
-        remote_wave_->request(remote_wave_->page().location);
+        if (remote_wave_->combined) {
+            remote_wave_->components.clear();
+            remote_wave_->selectCycle(remote_wave_->currentCycle, remote_wave_->ordinal);
+        } else {
+            remote_wave_->request(remote_wave_->page().location);
+        }
         return;
     }
     const QString requestedPath = overview_page_->sessionPath();
@@ -1537,7 +1621,7 @@ void SessionViewerWindow::onClearViewClicked()
     if (session_loading_ || ppkBusy())
         return;
     const QString previousSessionDirectory = session_directory_;
-    clearLoadedData(previousSessionDirectory.isEmpty() && !calibration_page_);
+    clearLoadedData(previousSessionDirectory.isEmpty() && !calibration_controls_);
     if (!previousSessionDirectory.isEmpty())
     {
         session_directory_ = previousSessionDirectory;
@@ -2202,7 +2286,7 @@ void SessionViewerWindow::updateWaveformControls()
 
 void SessionViewerWindow::onFrameSliderMoved(int value)
 {
-    if (updating_frame_controls_)
+    if (calibration_controls_ || updating_frame_controls_)
     {
         return;
     }
@@ -2224,7 +2308,7 @@ void SessionViewerWindow::onFrameSliderMoved(int value)
 
 void SessionViewerWindow::onFrameSliderChanged(int value)
 {
-    if (updating_frame_controls_)
+    if (calibration_controls_ || updating_frame_controls_)
     {
         return;
     }

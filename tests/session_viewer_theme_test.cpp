@@ -1753,6 +1753,27 @@ void testWaveformSignalColors(bool dark)
         page.setPlotMode(scatter);
         checkColor(peak, AppThemeColor::PlotSeriesWaveOrange);
     }
+    auto *adc = page.findChild<Ground::SessionUi::SessionWavePlotWidget*>("sessionViewerAdcPlot");
+    auto *secondary = page.findChild<Ground::SessionUi::SessionWavePlotWidget*>("sessionViewerSecondaryWavePlot");
+    const auto baseFont = page.font();
+    for (bool english : {false,true}) for (double scale : {1.,1.3}) {
+        auto font = baseFont;
+        font.setPointSizeF(baseFont.pointSizeF()*scale);
+        page.setFont(font);
+        page.setEnglish(english);
+        page.setCalibrationSamples("H1",{1.,2.,3.},"H2",{-2.,3.,4.},{-2147483648.,0.,2147483647.},true,true,english);
+        page.show();
+        QApplication::processEvents();
+        const int margin = page.property("sessionWaveAxisMargin").toInt();
+        require(margin >= adc->axisMargin() && margin >= secondary->axisMargin() &&
+            adc->x()==wave->x() && wave->x()==secondary->x() && secondary->x()==peak->x(),"calibration axes share enough space for signed ADC ticks");
+        require(adc->geometry().bottom()<wave->y() && wave->geometry().bottom()<secondary->y() &&
+                secondary->geometry().bottom()<peak->y(),"ordered ADC and independent harmonic panels");
+        checkColor(adc,AppThemeColor::PlotSeriesWaveBlue);
+        checkColor(wave,AppThemeColor::PlotSeriesWaveBlue);
+        checkColor(secondary,AppThemeColor::PlotSeriesWaveOrange);
+    }
+
 }
 
 void testWaveformEmptyPlotIsNotRed(SessionViewerWindow& viewer)

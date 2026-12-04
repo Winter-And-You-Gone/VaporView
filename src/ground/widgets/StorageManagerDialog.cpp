@@ -240,7 +240,15 @@ void StorageManagerDialog::showDetails(int i, const QJsonObject& entry, bool lis
         (name.endsWith(".adc.dat", Qt::CaseInsensitive) || name.endsWith(".waves", Qt::CaseInsensitive));
     const bool canOpenWave = remoteWave && !listOnly && entry["waveform_available"].toBool() &&
                              remote_ && remote_->isOpen() && openRemoteCalibrationWave;
-    if (canOpenWave && openRemoteCalibrationWave(name, entry)) return;
+    if (canOpenWave) {
+        auto waveEntry = entry;
+        const auto run = name.section('.',0,0);
+        if (!QUuid(run).isNull()) {
+            const auto local = StorageCatalog::inspectStorageEntry(local_,category,run + ".jsonl");
+            if (local["viewer_safe"].toBool()) waveEntry["local_evidence_path"] = local["path"];
+        }
+        if (openRemoteCalibrationWave(name,waveEntry)) return;
+    }
 
     auto* dialog = new QDialog(this);
     dialog->setAttribute(Qt::WA_DeleteOnClose);

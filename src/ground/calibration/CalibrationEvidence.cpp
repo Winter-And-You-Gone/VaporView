@@ -135,7 +135,7 @@ bool CalibrationService::beginEvidence(int index)
     evidenceStage_ = index;
     recordAcquisitionSettings(remoteEvidence_ ? remoteConfiguration_ : localConfiguration_);
     stage.evidenceRuns.append(runId_);
-    stage.adcFiles.append(runId_ + ".adc.dat");
+    stage.adcFiles.append(runId_ + ".waves");
     dirty_ = true;
     if (remoteEvidence_)
         waveControl(true);
