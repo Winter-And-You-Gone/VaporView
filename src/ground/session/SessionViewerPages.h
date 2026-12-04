@@ -23,6 +23,8 @@ namespace VaporView::Ground::Widgets { class SegmentedSwitchButton; }
 namespace VaporView::Ground::SessionUi
 {
 
+class RemoteCalibrationWaveform;
+class CyclePositionTrack;
 class SessionCsvTableModel;
 class SessionPeakPlotWidget;
 class SessionWavePlotWidget;
@@ -68,8 +70,11 @@ public:
     void setPpkSummary(const QString& status, const QString& navigationSource);
     void setSummary(const SessionOverviewSummary& summary);
     void relayoutSummaryFields();
+    void setRemoteMode(bool active, bool english);
+    void showRemoteStatus(const RemoteCalibrationWaveform& wave, bool english);
 
 signals:
+    void retryRequested();
     void chooseSessionRequested();
     void reloadRequested();
     void clearRequested();
@@ -85,6 +90,10 @@ private:
     QPushButton *reload_btn_;
     QPushButton *clear_view_btn_;
     QLabel *status_label_;
+    QLabel *remote_summary_title_;
+    QWidget *status_row_;
+    QPushButton *retry_;
+    bool remote_mode_ = false;
     QGroupBox *summary_group_;
     QGridLayout *summary_layout_;
     QLabel *session_name_title_;
@@ -143,6 +152,8 @@ public:
                          const QString& sourceFilename,
                          const QString& csvMatchText,
                          bool english);
+    void setRemoteMode(bool active, bool english);
+    void showRemotePage(const RemoteCalibrationWaveform& wave, bool english);
     void setWaveformSource(const SessionFpgaWaveformChoice *choice, bool english);
     void setWaveformSamples(const QVector<float>& samples, int firstSampleIndex = 0);
     void setPeakValues(const QVector<float>& values, const QVector<quint64>& timestampsUs = {});
@@ -159,6 +170,7 @@ public:
     void clear();
 
 signals:
+    void remoteStepRequested(int frames, int pages);
     void frameSliderMoved(int value);
     void frameSliderChanged(int value);
     void frameSpinChanged(int value);
@@ -170,6 +182,13 @@ signals:
 private:
     void updateFrameCounter(quint64 frameIndex, quint64 totalFrames);
 
+    QWidget *remote_nav_, *position_row_;
+    QWidget *range_axis_;
+    QLabel *remote_wave_title_;
+    QLabel *cycle_label_, *cycle_value_, *segment_label_, *segment_value_, *remote_stats_;
+    QLabel *position_label_, *position_end_;
+    CyclePositionTrack *position_track_;
+    QPushButton *prev_cycle_, *next_cycle_, *prev_segment_, *next_segment_;
     QSlider *frame_slider_;
     QLabel *frame_number_prefix_;
     QSpinBox *frame_spin_;

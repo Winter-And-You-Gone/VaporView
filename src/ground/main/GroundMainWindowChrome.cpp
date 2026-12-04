@@ -699,7 +699,7 @@ void MainWindow::setEnglish(bool english)
     updateRecordingStatusLabel();
 }
 
-void MainWindow::onOpenSessionViewerClicked()
+SessionViewerWindow *MainWindow::ensureSessionViewerWindow()
 {
     if (!state_->session_viewer_window_)
     {
@@ -717,6 +717,12 @@ void MainWindow::onOpenSessionViewerClicked()
         });
     }
 
+    return state_->session_viewer_window_;
+}
+
+void MainWindow::onOpenSessionViewerClicked()
+{
+    ensureSessionViewerWindow();
     const bool wasMinimized =
         state_->session_viewer_window_->isMinimized() ||
         state_->session_viewer_window_->windowState().testFlag(Qt::WindowMinimized);

@@ -658,6 +658,12 @@ void MainWindow::openStorageManager()
         onOpenSessionViewerClicked();
         return state_->session_viewer_window_->openSessionPath(path);
     };
+    dialog->openRemoteCalibrationWave = [this](const QString& name, const QJsonObject& entry) {
+        if (!ensureSessionViewerWindow()->openRemoteCalibrationWaveform(state_->remote_sky_controller_.get(), name, entry))
+            return false;
+        onOpenSessionViewerClicked();
+        return true;
+    };
     dialog->show();
     dialog->raise();
     dialog->activateWindow();

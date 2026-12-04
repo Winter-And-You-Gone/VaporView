@@ -60,6 +60,8 @@ add_library(vaporview_ground_session_ui STATIC
     ${CMAKE_CURRENT_SOURCE_DIR}/SessionMapCoordinator.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/SessionMapCoordinator.h
     ${CMAKE_CURRENT_SOURCE_DIR}/SessionAllanPage.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/RemoteCalibrationWaveform.h
+    ${CMAKE_CURRENT_SOURCE_DIR}/RemoteCalibrationWaveform.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/SessionViewerPages.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/SessionViewerPages.h
     ${CMAKE_CURRENT_SOURCE_DIR}/SessionViewerWindow.cpp
@@ -82,6 +84,7 @@ target_link_libraries(vaporview_ground_session_ui PRIVATE
     vaporview_app_config
     vaporview_app_theme
     vaporview_ground_session_core
+    vaporview_ground_device_core
     vaporview_water_calibration_core
     vaporview_ground_trajectory
     vaporview_ground_ui_support

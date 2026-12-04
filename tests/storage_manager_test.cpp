@@ -1,5 +1,18 @@
 #include "test_settings_sandbox.h"
+#include "RemoteWaveTestPeer.h"
 #include "SkyRuntime.h"
+#include "ground/main/MainWindow.h"
+#include "ground/session/SessionViewerWindow.h"
+#include "ground/session/SessionViewerWidgets.h"
+#include "shared/theme/AppTheme.h"
+#include "test_ui_helpers.h"
+#include <QAction>
+#include <QComboBox>
+#include <QLineEdit>
+#include <QScrollArea>
+#include <QScrollBar>
+#include <QTcpSocket>
+#include <cmath>
 #include "shared/session/CalibrationWaves.h"
 #include <QtEndian>
 #include <QLabel>
@@ -36,17 +49,106 @@ static void until(std::function<bool()> ready) {
     require(ready(),"operation timed out");
 }
 static QJsonObject item(QString category, QString name) { return {{"category",category},{"name",name}}; }
+
+static void testRemoteWaveBoundaries()
+{
+    VaporViewTest::RemoteWaveTestPeer peer;
+    require(peer.listen(QHostAddress::LocalHost), "listen for page requests");
+    auto remote = std::make_unique<Ground::Devices::RemoteSkyController>();
+    const auto connectSky = [&] { require(remote->openTcp("127.0.0.1", peer.serverPort()), "open page test link"); };
+    connectSky();
+    SessionViewerWindow viewer;
+    viewer.setEnglish(true);
+    viewer.resize(1280, 800);
+    viewer.show();
+    auto *reload = viewer.findChild<QPushButton*>("sessionViewerReloadButton");
+    auto *next = viewer.findChild<QPushButton*>("remoteNextSegment");
+    auto *prev = viewer.findChild<QPushButton*>("remotePreviousSegment");
+    auto *cycle = viewer.findChild<QPushButton*>("remoteNextCycle");
+    auto *retry = viewer.findChild<QPushButton*>("remoteWaveRetry");
+    auto *plot = viewer.findChild<QWidget*>("sessionViewerWaveformPlot");
+    auto *stats = viewer.findChild<QLabel*>("remoteWaveStatistics");
+    auto *status = viewer.findChild<QLabel*>("sessionViewerStatusLabel");
+    auto *choice = viewer.findChild<QComboBox*>("sessionFpgaWaveformChoice");
+    int received = 0;
+    const auto waitRequest = [&] { ++received; until([&] { return peer.requests == received; }); };
+    const auto read = [&](QJsonArray samples) {
+        peer.reply(samples, 1025);
+        until([&] { return reload->isEnabled() && !retry->isVisible(); });
+    };
+    QJsonArray samples;
+    QJsonArray gaps;
+    for (int i = 0; i < 512; ++i) {
+        samples.append(i);
+        gaps.append(QJsonValue::Null);
+    }
+    require(viewer.openRemoteCalibrationWaveform(remote.get(), "boundary.waves"), "start first reading");
+    waitRequest();
+    require(!reload->isEnabled(), "delayed same-generation connected signal preserves the outstanding request");
+    remote->close();
+    connectSky();
+    waitRequest();
+    require(peer.args["first"] == 0 && peer.args["wave_frame"] == 0, "first page retries on the new connection");
+    read(samples);
+    const auto loaded = plot->grab().toImage();
+    next->click();
+    waitRequest();
+    remote->close();
+    connectSky();
+    until([&] { return next->isEnabled(); });
+    require(reload->isEnabled() && plot->grab().toImage() == loaded && peer.requests == received,
+            "rapid reconnect releases navigation and preserves the last completed plot");
+
+    cycle->click(); waitRequest(); read(samples);
+    choice->setCurrentText("Q2"); waitRequest(); read(samples);
+    next->click(); waitRequest(); read(gaps);
+    require(stats->text().contains("showing 512 / 1025") && stats->text().contains("min=—"), "all-gap page remains loaded");
+    const auto gapImage = plot->grab().toImage();
+    viewer.setEnglish(false);
+    require(plot->grab().toImage() != gapImage, "all-gap canvas text follows the active language");
+    viewer.setEnglish(true);
+    reload->click(); waitRequest();
+    require(peer.args == QJsonObject{{"category","calibration_evidence"},{"name","boundary.waves"},{"first",512},
+                                     {"wave_frame",1},{"component","Q2"}}, "reload sends the exact non-default wire location");
+    read(gaps);
+    for (const auto& invalid : {QJsonObject{{"first",-1}}, QJsonObject{{"first",513}},
+                                QJsonObject{{"points",512}}, QJsonObject{{"points",513}}}) {
+        reload->click(); waitRequest();
+        peer.reply(gaps, 1025, invalid);
+        until([&] { return retry->isVisible(); });
+        require(stats->text().contains("showing 512 / 1025") && stats->text().contains("min=—") &&
+                choice->currentText() == "Q2", "malformed page coordinates preserve the previous page");
+        retry->click(); waitRequest(); read(gaps);
+    }
+    next->click(); waitRequest(); read({42});
+    require(!next->isEnabled() && prev->isEnabled() && stats->text().contains("showing 1 / 1025"),
+            "one-point tail retains navigation and sample count");
+    QImage tail(plot->size(), QImage::Format_RGB32);
+    plot->render(&tail);
+    const int axisY = tail.height() - std::max(30, plot->fontMetrics().height() + 7) + 6;
+    for (int y = axisY; y < tail.height(); ++y)
+        for (int x = tail.width()/3; x < tail.width(); ++x)
+            require(tail.pixel(x,y) == tail.pixel(0,0), "single-point page has no repeated X labels");
+    prev->click(); waitRequest();
+    require(peer.args["first"] == 512, "back from short tail uses the full page width");
+    remote.reset();
+    until([&] { return status->text().contains("disconnected"); });
+    require(viewer.isVisible() && !reload->isEnabled() && stats->text().contains("showing 1 / 1025"),
+            "in-flight controller destruction preserves the visible page");
+}
+
 int main(int argc,char** argv) {
     QApplication app(argc,argv);
+    testRemoteWaveBoundaries();
     QTemporaryDir temp;
     require(temp.isValid(),"temporary directory");
     QDir root(temp.path());
-    auto file = [&](QString path) {
+    auto file = [&](QString path, const QByteArray& data = "{}") {
         require(root.mkpath(QFileInfo(root.filePath(path)).absolutePath()),"create directory");
         QFile f(root.filePath(path));
-        require(f.open(QIODevice::WriteOnly) && f.write("{}")==2,"create file");
+        require(f.open(QIODevice::WriteOnly) && f.write(data)==data.size(),"create file");
     };
-    file("old/session.json"); file("active/session.json"); file("unmanaged/precious");
+    file("old/session.json", R"({"session_name":"old"})"); file("active/session.json"); file("unmanaged/precious");
 #ifdef Q_OS_WIN
     file("MixedCaseRoot/flight/session.json");
     auto configuredRoot = root.filePath("mixedcaseroot");
@@ -150,28 +252,57 @@ int main(int argc,char** argv) {
     SkyRuntime sky(options);
     QString error;
     require(sky.start(),"start sky runtime");
+    // Relay the actual SkyRuntime connection so one lost response exercises the real operation timer.
+    QTcpServer relay;
+    bool dropDownlink = false;
+    require(relay.listen(QHostAddress::LocalHost, 0), "start loopback relay");
+    QObject::connect(&relay, &QTcpServer::newConnection, &relay, [&] {
+        auto *client = relay.nextPendingConnection();
+        auto *upstream = new QTcpSocket(client);
+        const auto forward = [client, upstream] {
+            if (upstream->state() == QAbstractSocket::ConnectedState) upstream->write(client->readAll());
+        };
+        QObject::connect(client, &QTcpSocket::readyRead, upstream, forward);
+        QObject::connect(upstream, &QTcpSocket::connected, client, forward);
+        QObject::connect(upstream, &QTcpSocket::readyRead, client, [&, client, upstream] {
+            const auto bytes = upstream->readAll();
+            if (!dropDownlink) client->write(bytes);
+        });
+        QObject::connect(client, &QTcpSocket::disconnected, client, &QObject::deleteLater);
+        upstream->connectToHost(options.telemetry_host, options.telemetry_tcp_port);
+    });
     const QString waveRun = QUuid::createUuid().toString(QUuid::WithoutBraces);
     {
         Session::CalibrationWaves archive;
         require(archive.open(root.filePath("calibration_evidence"),waveRun,error),"open evidence");
         FpgaWave::CompletedStream adc;
-        adc.source=0x20; adc.message=0x1000; adc.adcBits=24; adc.rate=1000; adc.totalPoints=513;
-        adc.fragmentFirstPoints={0,512}; adc.fragmentPointCounts={1,1}; adc.pointBytes.resize(8);
-        qToLittleEndian<qint32>(-1234,adc.pointBytes.data());
-        qToLittleEndian<qint32>(5678,adc.pointBytes.data()+4);
+        adc.source=0x20; adc.message=0x1000; adc.adcBits=24; adc.rate=1000; adc.totalPoints=10000;
+        adc.fragmentFirstPoints={0, 513};
+        adc.fragmentPointCounts={511, adc.totalPoints - 513};
+        for (int i = 0; i < adc.totalPoints; ++i) {
+            if (i == 511 || i == 512) continue;
+            char word[4];
+            const double phase = i * .026;
+            qToLittleEndian<qint32>(qRound(21000 * std::sin(phase) + 5200 * std::sin(phase * 2.7)), word);
+            adc.pointBytes.append(word, 4);
+        }
         for (int i=0;i<2;++i) {
             adc.cycleId=101+i;
             require(archive.appendAdc(100+i,adc,error),"write ADC frame");
         }
         FpgaWave::CompletedStream dlia;
-        dlia.source=0x31; dlia.format=2; dlia.totalPoints=3; dlia.cycleId=201;
-        dlia.fragmentFirstPoints={0,2}; dlia.fragmentPointCounts={1,1}; dlia.dliaPoints.resize(2);
-        dlia.dliaPoints[0].q2=-725; dlia.dliaPoints[1].q2=339;
+        dlia.source=0x31; dlia.format=2; dlia.totalPoints=10000; dlia.cycleId=201;
+        dlia.fragmentFirstPoints={0,2}; dlia.fragmentPointCounts={1,9998};
+        for (int i = 0; i < dlia.totalPoints; ++i) {
+            if (i == 1) continue;
+            const int v = qRound(16000 * std::sin(i * .031) + 4400 * std::sin(i * .074));
+            dlia.dliaPoints.append({v, -v, v/2, i == 0 ? -725 : i == 2 ? 339 : -v/2, v+1200, v-800, true, true});
+        }
         require(!archive.append(123,dlia,error).isEmpty(),"write DLIA frame");
     }
     {
         Ground::Devices::RemoteSkyController remote;
-        require(remote.openTcp(options.telemetry_host,options.telemetry_tcp_port),"connect to Sky storage");
+        require(remote.openTcp(options.telemetry_host,relay.serverPort()),"connect to Sky storage");
         until([&]{return remote.isOpen();});
         StorageManagerDialog dialog(catalog,&remote,true);
         auto* table = dialog.findChild<QTableWidget*>("remoteStorageTable");
@@ -187,27 +318,158 @@ int main(int argc,char** argv) {
         require(contents->toPlainText().contains("session.json"),"remote inspect returns actual Session contents over TCP");
         delete contents->window();
 
-        int adcRow=0;
-        while (adcRow<table->rowCount() && table->item(adcRow,2)->text()!=waveRun+".adc.dat") ++adcRow;
-        require(adcRow<table->rowCount(),"remote ADC listed without local journal");
-        table->selectRow(adcRow);
-        button->click();
-        auto findButton = [&](QString title) -> QPushButton* {
-            for (auto* b : dialog.findChildren<QPushButton*>()) if (b->text()==title) return b;
-            return nullptr;
+        QSettings("VaporView", "MainWindow").setValue("dark_theme_enabled", false);
+        MainWindow appearance;
+        SessionViewerWindow viewer;
+        viewer.resize(1280, 800);
+        dialog.openRemoteCalibrationWave = [&](const QString& name, const QJsonObject& entry) {
+            viewer.show();
+            return viewer.openRemoteCalibrationWaveform(&remote, name, entry);
         };
-        until([&]{return findButton("View waveform over telemetry")!=nullptr;});
-        findButton("View waveform over telemetry")->click();
-        auto displays = [&](QString text) {
-            for (auto* label : dialog.findChildren<QLabel*>()) if (label->text().contains(text)) return true;
+        auto *plot = viewer.findChild<QWidget*>("sessionViewerWaveformPlot");
+        auto *status = viewer.findChild<QLabel*>("sessionViewerStatusLabel");
+        auto *path = viewer.findChild<QLineEdit*>("sessionViewerSessionPath");
+        auto *choice = viewer.findChild<QComboBox*>("sessionFpgaWaveformChoice");
+        auto *scroll = viewer.findChild<QScrollArea*>("sessionViewerScrollArea");
+        auto *retry = viewer.findChild<QPushButton*>("remoteWaveRetry");
+        auto *reload = viewer.findChild<QPushButton*>("sessionViewerReloadButton");
+        auto *next = viewer.findChild<QPushButton*>("remoteNextSegment");
+        auto *nextCycle = viewer.findChild<QPushButton*>("remoteNextCycle");
+        auto *clear = viewer.findChild<QPushButton*>("sessionViewerClearButton");
+        auto displays = [&](const QString& text) {
+            for (auto *l : viewer.findChildren<QLabel*>()) if (l->isVisible() && l->text().contains(text)) return true;
             return false;
         };
-        until([&]{return displays("Cycle 101 · ADC · samples 0–511 of 513");});
-        findButton("Next samples")->click();
-        until([&]{return displays("samples 512–512 of 513");});
-        findButton("Next cycle")->click();
-        until([&]{return displays("Cycle 102 · ADC · samples 0–511 of 513");});
-        delete dialog.findChild<QPlainTextEdit*>()->window();
+        auto openWave = [&](const QString& suffix, bool doubleClick) {
+            int r = 0;
+            while (r < table->rowCount() && table->item(r,2)->text() != waveRun + suffix) ++r;
+            require(r < table->rowCount(), "wave is listed");
+            table->selectRow(r);
+            if (doubleClick) table->cellDoubleClicked(r, 2); else button->click();
+            until([&]{ return path->text() == "sky://calibration_evidence/" + waveRun + suffix &&
+                              next->isEnabled() && !retry->isVisible(); });
+            require(viewer.currentPage() == SessionViewerWindow::Page::Data && !dialog.findChild<QPlainTextEdit*>(),
+                    "remote storage opens the data page directly");
+        };
+        auto checkLayout = [&] {
+            QApplication::processEvents();
+            require(viewer.size() == QSize(1280,800) && plot->height() >= 260 &&
+                    scroll->horizontalScrollBar()->maximum() == 0 && scroll->verticalScrollBar()->maximum() == 0,
+                    "remote plot expands within a single screen");
+        };
+        auto setScale = [&](int percent) {
+            for (auto *action : appearance.findChildren<QAction*>()) {
+                if (action->data().toInt() == percent) {
+                    action->trigger();
+                    QApplication::processEvents();
+                    return;
+                }
+            }
+            require(false, "application font scale action exists");
+        };
+        auto checkColor = [&](AppThemeColor role) {
+            const auto image = plot->grab().toImage();
+            const QColor wanted = appThemeColor(role, isDarkThemeEnabled());
+            for (int y = 0; y < image.height(); ++y)
+                for (int x = 0; x < image.width(); ++x) {
+                    const QColor pixel = image.pixelColor(x,y);
+                    if (std::abs(pixel.red()-wanted.red()) < 10 && std::abs(pixel.blue()-wanted.blue()) < 10 &&
+                        std::abs(pixel.green()-wanted.green()) < 10) return;
+                }
+            require(false, "selected series uses its theme color");
+        };
+        openWave(".adc.dat", false);
+        require(!choice->isVisible() && displays("101（第 1 帧）") && displays("0–511"), "ADC first cycle");
+        next->click();
+        until([&]{return displays("512–1023");});
+        checkLayout();
+        checkColor(AppThemeColor::PlotSeriesWaveBlue);
+        setScale(130);
+        checkLayout();
+        setScale(100);
+        nextCycle->click();
+        until([&]{return displays("102（第 2 帧）") && displays("0–511");});
+        reload->click();
+        until([&]{return next->isEnabled();});
+        require(displays("102（第 2 帧）"), "reload targets the selected remote frame");
+        remote.close();
+        until([&]{return status->text().contains("数传已断开");});
+        require(viewer.isVisible() && !next->isEnabled() && !reload->isEnabled() && !retry->isVisible() && !retry->isEnabled() &&
+                displays("102（第 2 帧）"), "disconnected viewer retains its cycle and disables telemetry controls");
+        checkColor(AppThemeColor::PlotSeriesWaveBlue);
+        require(remote.openTcp(options.telemetry_host, relay.serverPort()), "reconnect");
+        until([&]{return next->isEnabled() && table->rowCount()>0;});
+
+        openWave(".waves", true);
+        require(choice->isVisible() && choice->count()==6, "DLIA components from SkyCore");
+        QMetaObject::invokeMethod(&appearance, "onToggleTheme");
+        require(isDarkThemeEnabled(), "live dark theme");
+        for (const auto& component : QStringList{"H1", "I1", "I2", "Q1", "Q2", "H2"}) {
+            choice->setCurrentText(component);
+            until([&]{return choice->isEnabled() && status->text().contains(component);});
+            checkColor(component == "Q2" ? AppThemeColor::PlotSeriesWaveQ2 : component == "Q1" ? AppThemeColor::PlotSeriesWaveQ1 :
+                       component.endsWith("2") ? AppThemeColor::PlotSeriesWaveOrange : AppThemeColor::PlotSeriesWaveBlue);
+        }
+        const auto before = viewer.findChild<QLabel*>("remoteWaveStatistics")->text();
+        dropDownlink = true;
+        next->click();
+        require(!choice->isEnabled() && !next->isEnabled(), "paging disables concurrent navigation");
+        require(VaporViewTest::processEventsUntil(37000, [&]{ return retry->isVisible(); }), "lost TCP response times out");
+        dropDownlink = false;
+        require(status->text().contains("读取超时") && displays(before) && displays("0–511"), "timeout preserves page");
+        checkColor(AppThemeColor::PlotSeriesWaveOrange);
+        checkLayout();
+        viewer.setEnglish(true);
+        require(status->text()=="Request timed out" && retry->text()=="Retry", "translate an active error");
+        setScale(130);
+        checkLayout();
+        setScale(100);
+        retry->click();
+        until([&]{return displays("512–1023") && !retry->isVisible();});
+        const auto wavesPath = root.filePath("calibration_evidence/" + waveRun + ".waves");
+        require(QFile::rename(wavesPath, wavesPath + ".held"), "hold evidence file");
+        choice->setCurrentText("Q2");
+        until([&]{return retry->isVisible();});
+        require(displays("512–1023") && choice->currentText()=="H2", "failed component change retains displayed component");
+        checkColor(AppThemeColor::PlotSeriesWaveOrange);
+        require(QFile::rename(wavesPath + ".held", wavesPath), "restore evidence file");
+        retry->click();
+        until([&]{return status->text().contains("Q2") && !retry->isVisible();});
+        checkColor(AppThemeColor::PlotSeriesWaveQ2);
+        QMetaObject::invokeMethod(&appearance, "onToggleTheme");
+        bool receivedAfterClear = false;
+        QObject::connect(&remote, &Ground::Devices::RemoteSkyController::deviceOperationResponseReceived, &viewer,
+                         [&](const DeviceOperationResponse&) { receivedAfterClear = true; }, Qt::SingleShotConnection);
+        reload->click();
+        clear->click();
+        until([&]{return receivedAfterClear;});
+        require(displays("Session:") && displays("PPK Status:") && displays("Wave Files:") &&
+                !viewer.findChild<QWidget*>("remoteNextSegment")->isVisible(), "clear restores local summary fields");
+        require(plot->height()==120 && path->text().isEmpty() && viewer.findChild<QWidget*>("sessionViewerFrameSlider")->isVisible() &&
+                viewer.findChild<QWidget*>("sessionViewerPeakPlot")->isVisible() &&
+                viewer.findChild<QWidget*>("sessionDataExport")->isVisible() && !retry->isVisible(),
+                "clear restores Session layout during a pending request");
+        openWave(".adc.dat", true);
+        reload->click();
+        require(viewer.openSessionPath(root.filePath("old")), "open local Session during remote request");
+        require(path->text()==root.filePath("old") && plot->height()==120 && displays("PPK Status:"), "local Session layout restored");
+        table->selectRow(row);
+
+        file("calibration_evidence/"+waveRun+".jsonl");
+        QString opened;
+        dialog.openInDataViewer = [&](const QString& path){ opened=path; return true; };
+        bool refused = false;
+        dialog.openRemoteCalibrationWave = [&](const QString&, const QJsonObject&) { refused = true; return false; };
+        for (int r = 0; r < table->rowCount(); ++r)
+            if (table->item(r,2)->text() == waveRun + ".waves") table->selectRow(r);
+        button->click();
+        until([&]{return dialog.findChild<QPlainTextEdit*>() != nullptr;});
+        contents = dialog.findChild<QPlainTextEdit*>();
+        require(refused && contents->toPlainText().contains("could not open"), "refusal explains the fallback in storage details");
+        for (auto *action : contents->window()->findChildren<QPushButton*>())
+            if (action->text()=="Open local calibration record in data viewer") action->click();
+        require(opened==root.filePath("calibration_evidence/"+waveRun+".jsonl"), "refusal keeps the companion journal action");
+        delete contents->window();
         table->selectRow(row);
 
         // Reproduce a row from a list-only SkyCore release.
@@ -216,8 +478,6 @@ int main(int argc,char** argv) {
         auto legacy = item("calibration_evidence",run+".adc.dat");
         legacy.insert("size_bytes",123);
         table->item(row,0)->setData(Qt::UserRole,legacy);
-        QString opened;
-        dialog.openInDataViewer = [&](const QString& path){ opened=path; return true; };
         button->click();
         contents = dialog.findChild<QPlainTextEdit*>();
         require(contents && contents->toPlainText().contains(run+".adc.dat") &&
@@ -251,14 +511,15 @@ int main(int argc,char** argv) {
     require(!call(DeviceOperation::InspectStorage,item("sessions","../old"))["ok"].toBool(),"sky inspect traversal denied");
     auto page=item("calibration_evidence",waveRun+".waves");
     page["wave_frame"]=0; page["first"]=0; page["component"]="Q2";
-    require(call(DeviceOperation::InspectStorage,page)["samples"].toArray()==QJsonArray{-725,QJsonValue::Null,339},
+    auto dliaPage = call(DeviceOperation::InspectStorage,page)["samples"].toArray();
+    require(dliaPage.size()==512 && dliaPage[0]==-725 && dliaPage[1].isNull() && dliaPage[2]==339,
             "DLIA IQ samples preserve their signs and gap");
     page["name"]=waveRun+".adc.dat";
     const auto adcPage=call(DeviceOperation::InspectStorage,page)["samples"].toArray();
-    require(adcPage.size()==512 && adcPage.first()==-1234 && adcPage.last().isNull(),"bounded ADC page preserves missing samples");
-    page["first"]=512;
-    require(call(DeviceOperation::InspectStorage,page)["samples"].toArray()==QJsonArray{5678},"last ADC page");
-    page["first"]=513;
+    require(adcPage.size()==512 && adcPage.first()==0 && adcPage.last().isNull(),"bounded ADC page preserves missing samples");
+    page["first"]=9984;
+    require(call(DeviceOperation::InspectStorage,page)["samples"].toArray().size()==16,"short last ADC page");
+    page["first"]=10000;
     require(!call(DeviceOperation::InspectStorage,page)["ok"].toBool(),"out of range sample refused");
     auto result=call(DeviceOperation::DeleteStorage,{{"items",QJsonArray{item("sessions",locked),item("sessions","old"),item("calibration_evidence","raw"),item("sessions","unmanaged")}}});
     require(result["failed"].toArray().size()==2 && result["deleted"].toArray().size()==2 && root.exists("unmanaged/precious") && root.exists(locked),"sky deletion boundaries");

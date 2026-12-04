@@ -200,6 +200,7 @@ void CalibrationViewerPage::setEnglish(bool english)
     wave_->setCurrentIndex(std::max(previousWave, 0));
     locate_->setText(english ? "Locate waveform folder…" : "定位波形目录…");
     peakTitle_->setText(english ? "Peak R trend" : "峰值 R 趋势");
+    plot_->setEnglish(english);
     peakPlot_->setEnglish(english);
     selectStage();
     if (previousRow > 0) cycles_->selectRow(previousRow);

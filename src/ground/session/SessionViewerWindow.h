@@ -5,6 +5,7 @@
 #include "ground/session/SessionWaveformRepository.h"
 #include "shared/session/RecordingOrigin.h"
 
+#include <QJsonObject>
 #include <QMainWindow>
 #include <QStringList>
 #include <QVector>
@@ -22,10 +23,13 @@ class QButtonGroup;
 class QSplitter;
 class QLabel;
 class QComboBox;
+class QHBoxLayout;
 class QPushButton;
 class QShowEvent;
 class QScrollArea;
 class QTimer;
+
+namespace VaporView::Ground::Devices { class RemoteSkyController; }
 
 namespace VaporView::Ground
 {
@@ -39,6 +43,7 @@ class CalibrationViewerPage;
 class SessionDeviceDataWidget;
 class SessionLoadingDialog;
 class SessionAllanPage;
+class RemoteCalibrationWaveform;
 class SessionOverviewWidget;
 class SessionPpkWidget;
 class SessionWaveformWidget;
@@ -58,6 +63,8 @@ public:
     void setEnglish(bool english);
     void setRecordingDirectoryProvider(RecordingDirectoryProvider provider);
     QString dataSelectionDirectory() const;
+    bool openRemoteCalibrationWaveform(VaporView::Ground::Devices::RemoteSkyController *remote,
+                                       const QString& filename, const QJsonObject& entry = {});
     bool openSessionPath(const QString& path);
     void setUiTestMode(bool enabled);
     void setCurrentPage(Page page);
@@ -87,6 +94,8 @@ private:
     using PeakFilterMode = VaporView::Ground::SessionPeakFilterMode;
 
     void setupUi();
+    void setRemoteWaveLayout(bool active);
+    void updateRemoteWavePage();
     void setupNavigation(QWidget *dataPage);
     void updateNavigation(int sidebarWidth = -1);
     void updatePageAvailability();
@@ -171,6 +180,10 @@ private:
     bool ppk_session_available_ = false;
     bool navigation_refresh_pending_ = false;
     VaporView::Ground::SessionUi::SessionWaveformWidget *waveform_page_;
+    std::unique_ptr<VaporView::Ground::SessionUi::RemoteCalibrationWaveform> remote_wave_;
+    QPushButton *export_data_, *calibration_history_;
+    QHBoxLayout *component_row_;
+    QLabel *remote_component_label_;
     QLabel *channel_details_ = nullptr, *selected_wave_stats_ = nullptr;
     QComboBox *fpga_wave_choice_ = nullptr;
     VaporView::Ground::SessionUi::SessionDeviceDataWidget *device_data_page_;
