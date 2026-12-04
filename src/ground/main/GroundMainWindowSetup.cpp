@@ -11,6 +11,7 @@
 #include "ground/widgets/DeviceEnabledCheckBox.h"
 #include "FpgaExtensions.h"
 #include "ground/calibration/WaterCalibrationPage.h"
+#include "ground/widgets/StorageManagerDialog.h"
 
 #include <QDateTime>
 #include <QEvent>
@@ -628,6 +629,26 @@ QVector<TitleApplicationMenuRow *> enabledVisibleTitleApplicationMenuRows(QWidge
 }
 
 }  // namespace
+
+void MainWindow::openStorageManager()
+{
+    const auto root = QDir(configuredRecordingDirectory()).absolutePath();
+    const auto service = state_->calibration_service_;
+    const auto base = QDir(service->storageDirectory());
+    const auto recording = state_->recording_service_->status();
+    const auto session = recording.sessionOpen ? QFileInfo(recording.sessionDirectory).fileName() : QString();
+    VaporView::StorageCatalog::Catalog catalog{root,
+        {{"sessions", root}, {"calibration_evidence", base.filePath("evidence")},
+         {"calibration_drafts", base.filePath("drafts")}, {"calibration_archive", base.filePath("archive")}},
+        [session, service](const QString& category, const QString& name) {
+            if (category == "sessions" && name.compare(session, Qt::CaseInsensitive) == 0)
+                return QStringLiteral("正在录制中，禁止删除");
+            return service->storageLockReason(category, name);
+        }};
+    VaporView::StorageManagerDialog dialog(catalog, state_->remote_sky_controller_.get(), state_->is_english_, this);
+    dialog.localDeletionFinished = [service] { service->refreshFiles(); };
+    dialog.exec();
+}
 
 void MainWindow::setupMenuBar()
 {
@@ -1403,6 +1424,9 @@ void MainWindow::createTitleApplicationMenuPanel()
                     false,
                     false,
                     [this]() { onOpenSessionViewerClicked(); }),
+            command(QStringLiteral("titleMenuStorageManagerAction"),
+                    state_->is_english_ ? QStringLiteral("Storage Manager") : QStringLiteral("存储管理"),
+                    {}, true, false, false, false, [this] { openStorageManager(); }),
             command(QStringLiteral("titleMenuExitAction"),
                     state_->is_english_ ? QStringLiteral("Exit") : QStringLiteral("退出"),
                     QStringLiteral("Ctrl+Q"),
@@ -2937,6 +2961,8 @@ void MainWindow::setupCentralWidget()
     state_->main_page_stack_->addWidget(state_->combination_navigation_page_);
     setupFpgaControlPage();
     state_->water_calibration_page_ = new VaporView::Ground::Calibration::WaterCalibrationPage(state_->main_page_stack_, {}, state_->calibration_service_);
+    connect(state_->water_calibration_page_, &VaporView::Ground::Calibration::WaterCalibrationPage::storageManagerRequested,
+            this, &MainWindow::openStorageManager);
     state_->main_page_stack_->addWidget(state_->water_calibration_page_);
     const int waveformIndex = state_->main_page_stack_->addWidget(state_->tcp_wave_panel_->createWaveformPage(state_->main_page_stack_));
     state_->app_nav_button_group_->addButton(state_->waveform_nav_btn_, waveformIndex);

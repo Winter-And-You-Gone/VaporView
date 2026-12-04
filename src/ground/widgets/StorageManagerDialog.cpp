@@ -1,0 +1,216 @@
+#include "StorageManagerDialog.h"
+#include "CustomTitleBar.h"
+#include "ground/devices/RemoteSkyController.h"
+#include "shared/theme/SingleLevelPopupComboBox.h"
+#include <QtConcurrent>
+#include <QHeaderView>
+#include <QLabel>
+#include <QLocale>
+#include <QMessageBox>
+#include <QPushButton>
+#include <QTabWidget>
+#include <QTableWidget>
+#include <QVBoxLayout>
+
+namespace VaporView {
+using Ground::Devices::RemoteSkyController;
+static QString spaceText(qint64 bytes) {
+    return QLocale().formattedDataSize(bytes, 1, QLocale::DataSizeTraditionalFormat);
+}
+QString StorageManagerDialog::label(const char* zh, const char* en) const {
+    return QString::fromUtf8(english_ ? en : zh);
+}
+StorageManagerDialog::StorageManagerDialog(StorageCatalog::Catalog local, RemoteSkyController* remote, bool english, QWidget* parent)
+    : QDialog(parent), local_(std::move(local)), remote_(remote), english_(english), tabs_(new QTabWidget(this)) {
+    setWindowTitle(label("存储管理", "Storage Manager"));
+    resize(880, 540);
+    auto* layout = new QVBoxLayout(this);
+    layout->addWidget(tabs_);
+    tabs_->setObjectName("storageManagerTabs");
+    for (int i = 0; i < 2; ++i) {
+        auto& p = pages_[i];
+        auto* tab = new QWidget;
+        tab->setObjectName(i ? "remoteStorageTab" : "localStorageTab");
+        tabs_->addTab(tab, i ? label("远程（天空端）","Remote (Sky)") : label("本地（地面端）","Local (Ground)"));
+        auto* column = new QVBoxLayout(tab);
+        p.overview = new QLabel;
+        p.overview->setWordWrap(true);
+        column->addWidget(p.overview);
+        auto* top = new QHBoxLayout;
+        column->addLayout(top);
+        p.filter = new SingleLevelPopupComboBox;
+        p.filter->addItem(label("全部","All"));
+        p.filter->addItem(label("飞行录制 Session","Flight sessions"),"sessions");
+        p.filter->addItem(label("定标原始数据","Calibration evidence"),"calibration_evidence");
+        if (!i) {
+            p.filter->addItem(label("定标草稿","Calibration drafts"),"calibration_drafts");
+            p.filter->addItem(label("定标归档","Calibration archive"),"calibration_archive");
+        }
+        top->addWidget(p.filter);
+        top->addStretch();
+        p.refresh = new QPushButton(label("刷新","Refresh"));
+        top->addWidget(p.refresh);
+        p.table = new QTableWidget(0,6);
+        p.table->setObjectName(i ? "remoteStorageTable" : "localStorageTable");
+        p.table->setHorizontalHeaderLabels({{},label("类型","Type"),label("名称","Name"),label("大小","Size"),label("修改时间","Modified"),label("状态","Status")});
+        p.table->horizontalHeader()->setSectionResizeMode(QHeaderView::ResizeToContents);
+        p.table->horizontalHeader()->setSectionResizeMode(2,QHeaderView::Stretch);
+        p.table->verticalHeader()->hide();
+        p.table->setEditTriggers(QAbstractItemView::NoEditTriggers);
+        column->addWidget(p.table);
+        p.result = new QLabel;
+        p.result->setWordWrap(true);
+        p.result->setTextFormat(Qt::PlainText);
+        column->addWidget(p.result);
+        auto* bottom = new QHBoxLayout;
+        column->addLayout(bottom);
+        p.all = new QPushButton(label("全选可删项","Select deletable"));
+        p.none = new QPushButton(label("取消全选","Clear selection"));
+        p.remove = new QPushButton(label("删除所选","Delete selected"));
+        p.remove->setStyleSheet("QPushButton:enabled { color: #c43e46; }");
+        p.summary = new QLabel;
+        bottom->addWidget(p.all); bottom->addWidget(p.none); bottom->addStretch();
+        bottom->addWidget(p.summary); bottom->addWidget(p.remove);
+        for (auto* button : {p.all,p.none}) connect(button,&QPushButton::clicked,this,[this,i,button] {
+            auto& page = pages_[i];
+            { QSignalBlocker block(page.table);
+              for (int row = 0; row < page.table->rowCount(); ++row) {
+                  auto* item = page.table->item(row,0);
+                  if (item->flags() & Qt::ItemIsUserCheckable) item->setCheckState(button == page.all ? Qt::Checked : Qt::Unchecked);
+              }
+            }
+            updateButtons(i);
+        });
+        connect(p.table,&QTableWidget::itemChanged,this,[this,i]{updateButtons(i);});
+        connect(p.filter,&QComboBox::currentIndexChanged,this,[this,i]{populate(i);});
+        connect(p.refresh,&QPushButton::clicked,this,[this,i]{run(i,false);});
+        connect(p.remove,&QPushButton::clicked,this,[this,i]{run(i,true);});
+        updateButtons(i);
+    }
+    auto disconnected = [this] {
+        pending_ = 0; pages_[1].busy = false; pages_[1].entries = {};
+        pages_[1].overview->setText(label("未连接天空端","Sky is disconnected"));
+        populate(1);
+    };
+    disconnected();
+    if (remote_) {
+        connect(remote_,&RemoteSkyController::linkOpenChanged,this,[this,disconnected](bool open) {
+            if (!open) disconnected(); else run(1,false);
+        });
+        connect(remote_,&RemoteSkyController::deviceOperationResponseReceived,this,[this](const DeviceOperationResponse& r) {
+            if (!pending_ || r.request_id != pending_ || r.device_id != SkyDeviceId::All ||
+                r.operation != (remoteDelete_ ? DeviceOperation::DeleteStorage : DeviceOperation::ListStorage)) return;
+            pending_ = 0;
+            if (r.error_code == CommandErrorCode::Ok) complete(1,remoteDelete_,QJsonDocument::fromJson(r.payload).object());
+            else { pages_[1].busy = false; pages_[1].result->setText(r.error_message); updateButtons(1); }
+        });
+        auto failed = [this](quint32 id) {
+            if (id && id == pending_) {
+                pending_ = 0; pages_[1].busy = false;
+                pages_[1].result->setText(label("远程操作失败或超时","Remote operation failed or timed out"));
+                updateButtons(1);
+            }
+        };
+        connect(remote_,&RemoteSkyController::deviceOperationTimedOut,this,failed);
+        connect(remote_,&RemoteSkyController::deviceOperationRejected,this,[failed](quint32 id,const CommandAck&){failed(id);});
+    }
+    installCustomTitleBar(this);
+    tabs_->setCurrentIndex(remote_ && remote_->isOpen() ? 1 : 0);
+    connect(tabs_,&QTabWidget::currentChanged,this,[this](int i){run(i,false);});
+    run(tabs_->currentIndex(),false);
+}
+StorageManagerDialog::~StorageManagerDialog() { watcher_.waitForFinished(); }
+
+void StorageManagerDialog::populate(int i) {
+    auto& p = pages_[i];
+    QSignalBlocker guard(p.table);
+    p.table->setRowCount(0);
+    for (const auto& v : p.entries) {
+        const auto e = v.toObject();
+        const auto category = e.value("category").toString();
+        if (p.filter->currentIndex() && p.filter->currentData().toString() != category) continue;
+        const int row = p.table->rowCount();
+        p.table->insertRow(row);
+        const bool locked = e.value("locked").toBool();
+        const QStringList values{{},p.filter->itemText(p.filter->findData(category)),e.value("name").toString(),
+            spaceText(e.value("size_bytes").toInteger()),QDateTime::fromMSecsSinceEpoch(e.value("modified_ms").toInteger()).toString("yyyy-MM-dd HH:mm"),
+            locked ? e.value("lock_reason").toString() : label("可删除","Deletable")};
+        for (int c = 0; c < values.size(); ++c) {
+            auto* item = new QTableWidgetItem(values[c]);
+            item->setFlags(locked ? Qt::NoItemFlags : Qt::ItemIsEnabled | Qt::ItemIsSelectable);
+            if (!c && !locked) {
+                item->setFlags(item->flags() | Qt::ItemIsUserCheckable);
+                item->setData(Qt::UserRole,e);
+                item->setCheckState(Qt::Unchecked);
+            }
+            p.table->setItem(row,c,item);
+        }
+    }
+    updateButtons(i);
+}
+QJsonArray StorageManagerDialog::selected(int i, qint64& bytes) const {
+    QJsonArray items;
+    auto* table = pages_[i].table;
+    for (int row = 0; row < table->rowCount(); ++row) {
+        auto* item = table->item(row,0);
+        if (!item || item->checkState() != Qt::Checked) continue;
+        auto e = item->data(Qt::UserRole).toJsonObject();
+        items.append(QJsonObject{{"category",e["category"]},{"name",e["name"]}});
+        bytes += e.value("size_bytes").toInteger();
+    }
+    return items;
+}
+void StorageManagerDialog::updateButtons(int i) {
+    auto& p = pages_[i];
+    qint64 bytes = 0;
+    const int count = selected(i,bytes).size();
+    const bool enabled = !p.busy && (!i || (remote_ && remote_->isOpen()));
+    p.refresh->setEnabled(enabled); p.remove->setEnabled(enabled && count);
+    p.all->setEnabled(enabled); p.none->setEnabled(enabled);
+    p.summary->setText(label("已选 %1 项，预计释放 %2","%1 selected, estimated %2").arg(count).arg(spaceText(bytes)));
+}
+void StorageManagerDialog::run(int i, bool deleting) {
+    auto& p = pages_[i];
+    if (p.busy || (i && (!remote_ || !remote_->isOpen()))) return;
+    qint64 bytes = 0;
+    const auto items = selected(i,bytes);
+    if (deleting && (items.isEmpty() || QMessageBox::warning(this,windowTitle(),
+        label("永久删除%1的 %2 项，预计释放 %3？","Permanently delete %2 items from %1 and free approximately %3?")
+            .arg(tabs_->tabText(i)).arg(items.size()).arg(spaceText(bytes)),
+        QMessageBox::Yes | QMessageBox::No,QMessageBox::No) != QMessageBox::Yes)) return;
+    p.busy = true; updateButtons(i);
+    const QJsonObject request{{"items",items}};
+    if (i) {
+        remoteDelete_ = deleting;
+        pending_ = remote_->sendStorageOperation(deleting,deleting ? QJsonDocument(request).toJson(QJsonDocument::Compact) : QByteArray());
+        if (!pending_) { p.busy = false; p.result->setText(label("发送失败","Send failed")); updateButtons(i); }
+    } else {
+        connect(&watcher_,&QFutureWatcher<QJsonObject>::finished,this,[this,deleting]{complete(0,deleting,watcher_.result());},Qt::SingleShotConnection);
+        watcher_.setFuture(QtConcurrent::run([catalog = local_,request,deleting] {
+            return deleting ? StorageCatalog::deleteStorageEntries(catalog,request) : StorageCatalog::scanStorage(catalog);
+        }));
+    }
+}
+void StorageManagerDialog::complete(int i, bool deleting, const QJsonObject& response) {
+    auto& p = pages_[i];
+    p.busy = false;
+    if (deleting) {
+        auto message = label("已删除 %1 项，释放 %2","Deleted %1 items, freed %2")
+            .arg(response.value("deleted").toArray().size()).arg(spaceText(response.value("freed_bytes").toInteger()));
+        for (auto v : response.value("failed").toArray()) {
+            const auto f = v.toObject();
+            message += "\n" + f.value("name").toString() + " — " + f.value("error").toString();
+        }
+        p.result->setText(message);
+        if (!i && localDeletionFinished) localDeletionFinished();
+        run(i,false);
+    } else {
+        p.entries = response.value("entries").toArray();
+        qint64 total = 0;
+        for (auto v : p.entries) total += v.toObject().value("size_bytes").toInteger();
+        p.overview->setText(label("%1  ·  剩余 %2  ·  已扫描 %3","%1  ·  %2 free  ·  %3 scanned")
+            .arg(response.value("root").toString(),spaceText(response.value("disk_free_bytes").toInteger()),spaceText(total)));
+        populate(i);
+    }
+}
+}

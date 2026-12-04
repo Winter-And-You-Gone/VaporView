@@ -383,6 +383,7 @@ int main(int argc, char **argv)
     const QStringList requiredActionNames{
         QStringLiteral("titleMenuRecordingFolderAction"),
         QStringLiteral("titleMenuDataViewerAction"),
+        QStringLiteral("titleMenuStorageManagerAction"),
         QStringLiteral("titleMenuExitAction"),
         QStringLiteral("titleMenuViewSizeIncreaseAction"),
         QStringLiteral("titleMenuViewSizeStandardAction"),

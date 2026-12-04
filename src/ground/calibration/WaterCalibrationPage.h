@@ -7,12 +7,15 @@ namespace VaporView::Ground::Calibration
 class CalibrationService;
 class WaterCalibrationPage final : public QWidget
 {
+    Q_OBJECT
 public:
     explicit WaterCalibrationPage(QWidget *parent = nullptr, const QString& installationDirectory = {},
                                   std::shared_ptr<CalibrationService> service = {});
     ~WaterCalibrationPage() override;
     void setTheme(bool dark, int fontScalePercent = 100);
     std::shared_ptr<CalibrationService> service() const;
+signals:
+    void storageManagerRequested();
 protected:
     void hideEvent(QHideEvent *) override;
     void showEvent(QShowEvent *) override;

@@ -339,6 +339,11 @@ quint16 GroundTelemetryService::sendCommand(CommandId commandId, const QByteArra
     PendingCommand pending;
     pending.command = command;
     pending.expires_at_ms = expiresAtMs;
+    if (isDeviceOperation && operation.device_id == SkyDeviceId::All &&
+        (operation.operation == DeviceOperation::ListStorage || operation.operation == DeviceOperation::DeleteStorage)) {
+        pending.retry_interval_ms = TelemetryCodec::epsilonDeviceOperationTimeoutMs(operation);
+        pending.retry_count = kCommandMaxRetries;
+    }
     if (isDeviceOperation && operation.device_id == SkyDeviceId::Epsilon)
     {
         pending.retry_interval_ms = 15000;

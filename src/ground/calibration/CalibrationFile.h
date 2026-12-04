@@ -23,6 +23,7 @@ public:
     explicit CalibrationFileStore(QString installationDirectory = {});
     QString directory() const;
     QString draftsDirectory() const;
+    QString draftPath(const QString& taskId) const { return draftPaths_.value(taskId); }
     QStringList files() const;
     static QString availableFilename(const QString& requested, const std::function<bool(const QString&)>& exists);
     QStringList drafts() const;

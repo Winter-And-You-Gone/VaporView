@@ -413,6 +413,7 @@ void CalibrationService::createProject(const QString& name,const QString& unit,i
     submit([this,name,unit,wavelengthNm,cellPathM]{if(!editable())return;if(dirty_ && !persist())return;
         if(wavelengthNm!=816 && wavelengthNm!=1368){message(QStringLiteral("请选择定标波长"),true);return;}
         auto p=CalibrationProject::create(name,unit,wavelengthNm==1368 ? 0.10 : cellPathM);p.wavelengthNm=wavelengthNm;const auto error=p.validate();if(!error.isEmpty()){message(error,true);return;}
+        activeDraftName_.clear();
         state_.project=p;state_.activeStage=-1;recordedIds_.clear();dirty_=true;if(persist())message(QStringLiteral("新任务已创建并保存草稿"));listFiles();});
 }
 void CalibrationService::addStage(double c,quint64 ms,const QString& note)
@@ -638,6 +639,7 @@ bool CalibrationService::persist(bool acquisitionProgress)
         ? store_.saveAcquisitionProgress(snapshot,&error) : store_.saveDraft(snapshot,&error);}
     maximumSaveNs_ = std::max(maximumSaveNs_, monotonicNs() - saveStarted);
     if(!saved) {dirty_=true;++saveFailureCount_;pause(error);return false;}
+    activeDraftName_ = QFileInfo(store_.draftPath(snapshot.id)).fileName();
     ++saveCount_;lastSave_=clock_();return true;
 }
 void CalibrationService::exclude(const QString& stage,int w,const QSet<QString>& ids,bool excluded,const QString& reason)
@@ -731,6 +733,7 @@ void CalibrationService::combineDrafts(const QStringList& filenames, const QStri
         });
         if (!error.isEmpty()) { message(error, true); return; }
         state_.project = std::move(combined);
+        activeDraftName_ = QFileInfo(store_.draftPath(state_.project.id)).fileName();
         state_.activeStage = -1;
         recordedIds_ = std::move(recordIds);
         dirty_ = false;
@@ -771,6 +774,17 @@ void CalibrationService::listFiles()
     state_.draftCreatedUtc = dates;
 }
 void CalibrationService::refreshFiles() {submit([this]{listFiles();});}
+QString CalibrationService::storageLockReason(const QString& category, const QString& name) const
+{
+    std::lock_guard lock(mutex_);
+    if (category == "calibration_evidence" && !runId_.isEmpty() && name.contains(runId_, Qt::CaseInsensitive))
+        return QStringLiteral("定标采集中，禁止删除");
+    if (category == "calibration_drafts" && !activeDraftName_.isEmpty() &&
+        (name.compare(activeDraftName_, Qt::CaseInsensitive) == 0 ||
+         name.compare(activeDraftName_ + ".parts", Qt::CaseInsensitive) == 0))
+        return QStringLiteral("当前定标任务正在使用此草稿，禁止删除");
+    return {};
+}
 bool CalibrationService::inspectFile(const QString& filename, const QString& request, bool announce)
 {
     return submit([this, filename, request, announce] {
@@ -837,6 +851,7 @@ void CalibrationService::openProject(const QString& filename, bool draft, const 
         if (p.origin == "manual_formula") { message(QStringLiteral("请使用“导入手动公式”创建新的手动定标文件"), true); return; }
         if(!draft){p.parentFileId=f.id;p.id=calibrationUuid();p.createdUtc=calibrationUtcNow();
             if(p.origin!="legacy_import")p.invalidateFits();}
+        activeDraftName_ = draft ? QFileInfo(store_.draftPath(p.id)).fileName() : QString();
         state_.project=p;state_.activeStage=-1;recordedIds_.clear();
         for(int i=0;i<p.stages.size();++i){auto& s=state_.project.stages[i];
             for(const auto& rows:s.samples)for(const auto& r:rows)recordedIds_.insert(r.feature.id);
@@ -1035,6 +1050,7 @@ void CalibrationService::importLegacy(const QString& filename,const QString& a,c
     const Fit *fa=nullptr,*fb=nullptr;for(const auto& f:library.fits){if(f.id==a)fa=&f;if(f.id==b)fb=&f;}
     if(!fa || !fb){message(QStringLiteral("请选择两路原始 Fit ID，不能用一路补齐另一路"),true);return;}
     auto p=CalibrationProject::importLegacy(*fa,*fb,&e);if(!e.isEmpty()){message(e,true);return;}
+    activeDraftName_.clear();
     state_.project=p;state_.activeStage=-1;recordedIds_.clear();dirty_=true;if(persist())message(QStringLiteral("旧版参数已导入；缺失的采集阶段未伪造，原始 library.json 保留"));});}
 QString CalibrationService::recoveryMarker() const
 {

@@ -1,4 +1,5 @@
 #include "SkyRuntime.h"
+#include "shared/StorageCatalog.h"
 #include "shared/session/CalibrationRuntime.h"
 #include "FpgaTelemetry.h"
 #include "LogService.h"
@@ -459,6 +460,7 @@ bool SkyRuntime::setEpsilonMaintenanceExchangeForTesting(EpsilonMaintenanceExcha
 
 SkyRuntime::~SkyRuntime()
 {
+    storage_pool_.waitForDone();
     stop();
 }
 
@@ -834,6 +836,10 @@ void SkyRuntime::reconnectAllDevices(const QString& correlationId, const QString
 
 bool SkyRuntime::startRecording(QString *error)
 {
+    if (storage_deleting_) {
+        if (error) *error = QStringLiteral("正在清理存储，请稍后开始录制");
+        return false;
+    }
     if(device_manager_.config().fpga.enabled && !currentFpgaStatus().value("ready").toBool()){
         if(error)*error=QStringLiteral("FPGA 尚未连接并完成握手，不能开始正式 Session");return false;
     }
@@ -1531,6 +1537,48 @@ void SkyRuntime::submitCommand(const CommandMessage& command,
         return;
     }
     DeviceOperationRequest safetyRequest;
+    if (command.command_id == CommandId::DeviceOperation &&
+        TelemetryCodec::parseDeviceOperationRequest(command.payload, safetyRequest) &&
+        safetyRequest.device_id == SkyDeviceId::All &&
+        (safetyRequest.operation == DeviceOperation::ListStorage || safetyRequest.operation == DeviceOperation::DeleteStorage)) {
+        const bool deleting = safetyRequest.operation == DeviceOperation::DeleteStorage;
+        const auto items = QJsonDocument::fromJson(safetyRequest.payload).object();
+        auto finish = [this, command, safetyRequest, deleting, completion](CommandErrorCode code, const QByteArray& payload) {
+            SkyCommandResult result;
+            result.ack = makeAck(command, code);
+            result.send_status = deleting;
+            result.send_device_operation_response = true;
+            result.device_operation_response = {safetyRequest.request_id, SkyDeviceId::All, safetyRequest.operation,
+                code, code == CommandErrorCode::Ok ? QString() : commandErrorCodeText(code), payload};
+            completion(result);
+        };
+        if (storage_busy_ || (deleting && !items.value("items").isArray())) {
+            finish(storage_busy_ ? CommandErrorCode::DeviceOperationBusy : CommandErrorCode::InvalidPayload, {});
+            return;
+        }
+        storage_busy_ = true;
+        storage_deleting_ = deleting;
+        const auto root = QDir(recordingDirectory()).absolutePath();
+        const auto session = (session_recorder_.isRecording() || session_recorder_.isPaused())
+            ? QFileInfo(session_recorder_.sessionDirectory()).fileName() : QString();
+        QString run;
+        { std::lock_guard lock(fpga_feature_mutex_); run = calibration_run_; }
+        StorageCatalog::Catalog catalog{root, {{"sessions", root}, {"calibration_evidence", QDir(root).filePath("calibration_evidence")}},
+            [session, run](const QString& category, const QString& name) {
+                if (category == "sessions" && name.compare(session, Qt::CaseInsensitive) == 0) return QStringLiteral("正在录制中，禁止删除");
+                if (category == "calibration_evidence" && !run.isEmpty() && name.contains(run, Qt::CaseInsensitive)) return QStringLiteral("定标采集中，禁止删除");
+                return QString();
+            }};
+        storage_pool_.start([this, catalog, deleting, items, finish, commandGeneration] {
+            const auto result = deleting ? StorageCatalog::deleteStorageEntries(catalog, items) : StorageCatalog::scanStorage(catalog);
+            auto bytes = QJsonDocument(result).toJson(QJsonDocument::Compact);
+            QMetaObject::invokeMethod(this, [this, bytes, finish, commandGeneration] {
+                storage_busy_ = storage_deleting_ = false;
+                if (commandGeneration == device_command_generation_) finish(CommandErrorCode::Ok, bytes);
+            }, Qt::QueuedConnection);
+        });
+        return;
+    }
     QJsonObject safetyOperation;
     if (command.command_id == CommandId::DeviceOperation
         && TelemetryCodec::parseDeviceOperationRequest(command.payload, safetyRequest)
@@ -1692,6 +1740,8 @@ void SkyRuntime::submitCommand(const CommandMessage& command,
                 std::lock_guard lock(fpga_feature_mutex_);
                 if (!operation["enabled"].toBool()) {
                     if(run==calibration_run_){calibration_run_.clear();calibration_waves_.close(); emit device_manager_.recordingRawRequested(false);}
+                } else if(storage_deleting_ && run != calibration_run_) {
+                    error=QStringLiteral("正在清理存储，请稍后开始采集");
                 } else if(run==calibration_run_) {
                     calibration_lease_.restart();
                 } else if(!calibration_run_.isEmpty() && !calibration_lease_.hasExpired(20000)) {

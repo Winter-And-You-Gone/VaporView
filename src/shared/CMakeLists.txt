@@ -23,6 +23,7 @@ if(BUILD_TESTING)
 endif()
 
 set(PROTOCOL_SOURCES
+    ${CMAKE_SOURCE_DIR}/src/shared/session/StorageCatalog.cpp
     ${CMAKE_SOURCE_DIR}/src/shared/fpga/FpgaVlp1.cpp
     ${CMAKE_SOURCE_DIR}/src/shared/fpga/FpgaWaveformAssembler.cpp
     ${CMAKE_SOURCE_DIR}/src/shared/protocol/EpsilonSettings.cpp

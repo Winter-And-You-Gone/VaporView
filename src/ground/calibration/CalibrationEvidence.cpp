@@ -239,6 +239,7 @@ void CalibrationService::replayWaves(const QString& directory, int first, int en
             return;
         }
         state_.project = std::move(project);
+        activeDraftName_ = QFileInfo(store_.draftPath(state_.project.id)).fileName();
         state_.activeStage = -1;
         dirty_ = false;
         listFiles();
