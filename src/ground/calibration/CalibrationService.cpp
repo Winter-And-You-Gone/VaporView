@@ -765,8 +765,9 @@ QString CalibrationService::checkSelectedFile(const QString& path, const Calibra
         if (!actual.valid && error.isEmpty()) error = QStringLiteral("无法验证定标文件");
         if (actual.valid && actual.sha256 != active->sha256)
             error = QStringLiteral("所选定标文件已变化，请重新选择并核对");
-        if (error.isEmpty()) state_.selectionFileErrors.remove(active->filename);
-        else state_.selectionFileErrors.insert(active->filename, error);
+        const auto key = qMakePair(active->filename, active->sha256);
+        if (error.isEmpty()) state_.selectionFileErrors.remove(key);
+        else state_.selectionFileErrors.insert(key, error);
         break;
     }
     return error;
@@ -850,6 +851,7 @@ void CalibrationService::openProject(const QString& filename, bool draft, const 
             if (qstrcmp(step, "validated") == 0) emit draftProgress(request, QStringLiteral("正在恢复已保存的采集进度"));
         };
         auto f = outsideStateLock([&]{ return store_.read(filename, draft, &e, phase); });
+        if (!draft) checkSelectedFile(filename, f, e);
         if(!f.valid){message(e,true);return;}auto p=f.project;
         if (p.origin == "manual_formula") { message(QStringLiteral("请使用“导入手动公式”创建新的手动定标文件"), true); return; }
         if(!draft){p.parentFileId=f.id;p.id=calibrationUuid();p.createdUtc=calibrationUtcNow();
@@ -960,6 +962,7 @@ QString CalibrationService::selectFileImpl(const QString& filename, const QStrin
         selection["companion_sha256"] = other.sha256;
     }
     if (!atomicJson(QDir(store_.directory()).filePath("selection.json"), selection, &error)) return error;
+    state_.selectionFileErrors.remove({file.filename, file.sha256});
     if (state_.locked || externalSessionOpen_) {
         nextPrimary_ = file;
         nextCompanion_ = other;
@@ -968,7 +971,6 @@ QString CalibrationService::selectFileImpl(const QString& filename, const QStrin
         message(QStringLiteral("下次录制将使用 %1").arg(state_.nextSelectionName));
         return {};
     }
-    state_.selectionFileErrors.remove(file.filename);
     setSelectedFile(file);
     state_.companion = other;
     message(QStringLiteral("已选择 %1；验证用线性模型，初始浓度未进行温压补偿").arg(QFileInfo(filename).fileName()));

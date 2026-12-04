@@ -1663,8 +1663,8 @@ void WaterCalibrationPage::refresh(bool reloadTaskInputs)
     }
     refreshSteps();
     s.currentFile->setToolTip(v.selected.valid?QStringLiteral("当前定标：%1 · %2 · %3").arg(v.selectionNames(),(v.selected.project.wavelengthNm ? QStringLiteral("%1 nm · ").arg(v.selected.project.wavelengthNm) : QString())+v.selected.project.name,v.locked?QStringLiteral("本次录制参数已固定"):QStringLiteral("可切换")):QStringLiteral("尚未选择有效 .vcal；正式录制前必须选择"));
-    QString selectionError = v.selectionFileErrors.value(v.selected.filename);
-    if (selectionError.isEmpty()) selectionError = v.selectionFileErrors.value(v.companion.filename);
+    QString selectionError = v.selectionFileErrors.value({v.selected.filename, v.selected.sha256});
+    if (selectionError.isEmpty()) selectionError = v.selectionFileErrors.value({v.companion.filename, v.companion.sha256});
     if (!selectionError.isEmpty()) s.currentFile->setToolTip(selectionError);
     if (!v.nextSelectionName.isEmpty())
         s.currentFile->setToolTip(s.currentFile->toolTip() + QStringLiteral(" · 下次录制：") + v.nextSelectionName);
