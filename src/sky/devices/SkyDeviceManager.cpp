@@ -723,6 +723,13 @@ void SkyDeviceManager::ensureFpgaBackend()
     }
     fpga_backend_ = std::make_unique<SkyFpgaBackend>(std::move(transport), telemetry_transport_);
     fpga_backend_->setConfiguration(config_.fpga.configuration);
+    connect(fpga_backend_.get(),&SkyFpgaBackend::tec103PortRequested,this,[this](int port,bool enabled) {
+        const int bit=1<<port;
+        auto& mask=config_.fpga.tec103StartupPorts;
+        if (bool(mask&bit)==enabled) return;
+        mask=enabled ? mask|bit : mask&~bit;
+        emit fpgaConfigurationApplied();
+    });
     connect(fpga_backend_.get(), &SkyFpgaBackend::statusChanged, this, [this](QJsonObject document) {
         const bool ready = document.value("ready").toBool();
         setState(SkyDeviceId::Fpga, document.value("busy").toBool() ? DeviceState::Connecting :
@@ -774,7 +781,7 @@ void SkyDeviceManager::submitFpgaControl(QJsonObject operation, SkyFpgaBackend::
         }
         if (simulate_fpga_ || (simulate_data_ && config_.sensor_transport_path == SensorTransportPath::FpgaRelay)) document["simulation"] = true;
         completion(code, error, document);
-    }, correlationId, sessionId);
+    }, correlationId, sessionId,config_.fpga.tec103StartupPorts);
 }
 
 void SkyDeviceManager::invalidateFpgaMeasurements()

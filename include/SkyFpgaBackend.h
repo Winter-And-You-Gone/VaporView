@@ -16,7 +16,7 @@ public:
     explicit SkyFpgaBackend(std::unique_ptr<Ground::Devices::FpgaUsbTransport> transport = {},
         TelemetryTransportType telemetryTransport = TelemetryTransportType::Serial, QObject *parent = nullptr);
     ~SkyFpgaBackend() override;
-    void submit(const QJsonObject& operation, Completion completion, const QString& correlationId = {}, const QString& sessionId = {});
+    void submit(const QJsonObject& operation, Completion completion, const QString& correlationId = {}, const QString& sessionId = {}, int tec103StartupPorts = 0);
     void shutdown();
     // Allows deterministic exercise of timeout handling with simulated transports.
     void setOperationTimeoutForTesting(int timeoutMs) { operationTimeoutMs_ = timeoutMs; }
@@ -32,6 +32,7 @@ signals:
     void measurementUpdated(const VaporView::FpgaSensor::AdaptedMeasurements& measurement);
     void temperatureDataUpdated(const VaporView::TemperatureControllerData& data);
     void temperatureConnectionChanged(bool connected, const QString& detail);
+    void tec103PortRequested(int port, bool enabled);
     void waveformUpdated(const VaporView::FpgaWave::CompletedStream& waveform);
     void rawFrame(quint64 time, QByteArray bytes);
     void rawCommand(quint64 time, QByteArray bytes);

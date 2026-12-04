@@ -130,6 +130,7 @@ struct SkyConfig
     struct FpgaConfig {
         bool enabled = false;
         QString locator;
+        int tec103StartupPorts = 0;
         FpgaControlConfig configuration;
     } fpga;
     EpsilonSerialConfig epsilon;

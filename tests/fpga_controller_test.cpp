@@ -155,7 +155,7 @@ void connectionEventTimeFilter(){
     const auto event=[](quint16 message,quint64 tick,quint32 count=4) {
         std::vector<std::uint8_t> payload;
         const bool status=message==0x1400;
-        for(quint32 value:std::vector<quint32>{1,status?0u:0x66u,status?0u:0x44u,status?0u:4u,0,status?count:0u,0,0})append32(payload,value);
+        for(quint32 value:std::vector<quint32>{1,status?0u:0x66u,status?0u:0x44u,status?0u:4u,0,0,status?count:0u,0})append32(payload,value);
         const auto wire=FpgaVlp1::buildFrame(FpgaVlp1::FrameType(status?0x12:0x11),900,status?1:0x46,message,payload,true,3,tick);
         return QByteArray(reinterpret_cast<const char*>(wire.data()),wire.size());
     };
@@ -168,12 +168,18 @@ void connectionEventTimeFilter(){
     f.transport->incoming.prepend(event(0x1402,1)+event(0x1402,currentTick));
     f.transport->holdResponses=false;f.finish();
     require(f.controller.ready() && count()==1,"old backlog filtered while new handshake error survives");
-    f.transport->incoming.append(event(0x1402,2)+event(0x1400,currentTick,100)+event(0x1402,currentTick+1));
+    f.transport->incoming.append(event(0x1402,2)+event(0x1400,currentTick,4020000000u)+event(0x1402,currentTick+1));
     waitUntil([&]{return count()>=2;},"current error after handshake remains visible");
     require(count()==2,"late old event and first historical drop total produce no warnings");
-    f.transport->incoming.append(event(0x1400,currentTick+2,101));
+    f.transport->regs[0x6930]=244;
+    f.controller.refresh(); f.finish();
+    f.transport->incoming.append(event(0x1400,currentTick+2,4020000100u)+event(0x1400,currentTick+3,4020000244u));
     waitUntil([&]{return count()>=3;},"new drop increment produces warning");
-    require(count()==3,"one warning for one new drop increment");
+    require(count()==3,"several increments coalesce into one warning");
+    const auto summary=std::find_if(f.records.cbegin(),f.records.cend(),[](const LogRecord& r){return r.fields.contains("producer_delta");});
+    require(summary!=f.records.cend() && summary->fields.value("producer_delta").toUInt()==244
+        && summary->message.contains(QStringLiteral("LC1 接收缓冲区溢出 244 字节"))
+        && summary->message.contains(QStringLiteral("4020000244")),"source delta and full integer totals are retained");
     f.controller.disconnectDevice();
     f.transport->responseTick=0;f.connect();
     f.transport->incoming.append(event(0x1400,5,200)+event(0x1402,6));
@@ -288,13 +294,15 @@ void ptbStartupWarningGrace(){
 void currentFirmwareSafety(){
     {
         Fixture lc;lc.transport->regs[0x6804]=1;lc.transport->regs[0x6a04]=1;lc.connect();
+        require(lc.transport->regs.value(0x6804)==1,"local generic recovery preserves independently enabled raw UARTs");
+        lc.controller.connectDevice({},"auto",FpgaDeviceController::ConnectMode::RecoverEnabledModules,0);lc.finish();
         require(lc.controller.hardwareValues().value(0x6800)==0x00480100
-            && lc.transport->regs.value(0x6804)==1,"connection preserves an independently enabled LC0");
+            && lc.transport->regs.value(0x6804)==0,"full recovery closes stale unrequested LC0");
         for(const auto& command:lc.transport->commands)
-            require(!(command.message==3 && command.address>=0x6800 && command.address<0x6a00)
+            require(!(command.message==3 && command.address>=0x6800 && command.address<0x6a00 && !(command.address==0x6804 && command.value==0))
                 && !(command.message==3 && command.address>=0x6a00 && command.address<0x6b00)
                 && !(command.message==0xb && (command.source==0x48 || command.source==0x4a)),
-                "general connection recovery preserves raw UART state and never starts the legacy 6A temperature path");
+                "general recovery only disables the stale UART and never starts legacy 6A");
         require(lc.transport->regs.value(0x6a04)==1 && !lc.controller.temperatureConnected(),
             "legacy hardware enable does not count as a verified GPIO temperature connection");
         int legacyMeasurements=0;

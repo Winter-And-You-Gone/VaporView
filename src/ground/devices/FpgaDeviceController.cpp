@@ -33,6 +33,13 @@ constexpr quint32 kDacReadyMask = 0x86, kDacReady = 0x02;
 constexpr quint32 kBases[] = {0x2000,0x2100,0x3000,0x3100,0x4000,0x4100,0x5000,0x5100,
                               0x6000,0x6100,0x6200,0x6300,0x6400,0x6500,0x6600};
 QString hex(quint32 value) { return QStringLiteral("0x%1").arg(value, 8, 16, QLatin1Char('0')); }
+struct DropCounter { quint32 address; const char *label; };
+constexpr DropCounter dropCounters[] = {
+    {0x6830,"LC0 接收缓冲区溢出 %1 字节"}, {0x6930,"LC1 接收缓冲区溢出 %1 字节"},
+    {0x4024,"ADC0 丢弃 %1 个采样点"}, {0x4124,"ADC1 丢弃 %1 个采样点"},
+    {0x5048,"DLIA0 周期容量丢弃计数 +%1"}, {0x5148,"DLIA1 周期容量丢弃计数 +%1"},
+    {0x663c,"AI8 丢弃计数 +%1"}
+};
 qint64 startupWarningGraceMs(quint16 source,const QMap<quint32,quint32>& registers)
 {
     // PTB performs FORM0/RESET and a two-second settling wait before polling.
@@ -60,6 +67,8 @@ FpgaDeviceController::FpgaDeviceController(std::unique_ptr<FpgaUsbTransport> tra
     qRegisterMetaType<TemperatureControllerData>();
     presentationTimer_.setParent(this); statusTimer_.setParent(this);watchdogTimer_.setParent(this);
     tec103Timer_.setParent(this);tec103Timer_.setInterval(1000);
+    dropTimer_.setParent(this);dropTimer_.setSingleShot(true);dropTimer_.setInterval(5000);
+    connect(&dropTimer_,&QTimer::timeout,this,&FpgaDeviceController::flushDropSummary);
     connect(&tec103Timer_,&QTimer::timeout,this,&FpgaDeviceController::pollTec103);
     presentationTimer_.setInterval(50);
     statusTimer_.setInterval(2000);
@@ -98,6 +107,15 @@ void FpgaDeviceController::installSession(std::unique_ptr<FpgaUsbTransport> tran
     session_ = new FpgaDeviceSession(std::move(transport), this);
     connect(session_, &FpgaDeviceSession::registerReadCompleted, this,
         [this](quint32, quint32 address, const QVector<quint32>& values) {
+            for (const auto& counter : dropCounters) {
+                if (counter.address < address || counter.address >= address + 4*values.size()) continue;
+                const auto previous=registers_.constFind(counter.address);
+                const auto value=values[(counter.address-address)/4];
+                if (previous!=registers_.cend() && value>*previous && !replaying_) {
+                    sourceDropDeltas_[counter.address]+=value-*previous;
+                    if (!dropTimer_.isActive()) dropTimer_.start();
+                }
+            }
             for (int i=0; i<values.size(); ++i) registers_[address + quint32(4*i)] = values[i];
             if (registers_.contains(0x661c)) adapter_.setAi8Channel(int(registers_.value(0x661c)));
             if (registers_.contains(0x662c)) adapter_.setAi8PollIntervalMs(registers_.value(0x662c));
@@ -200,13 +218,46 @@ void FpgaDeviceController::publishManagementEvent(const QJsonObject& event)
     const auto old=management_.value(key).toObject().value("words").toArray();
     const auto words=event.value("words").toArray();
     management_[key]=event;emit managementUpdated(management_);
-    const bool dropped=msg==0x1400 && old.size()==7 && (words[4].toDouble()>old[4].toDouble() || words[5].toDouble()>old[5].toDouble());
-    if(msg==0x1402 || msg==0x1300 || dropped) {
+    if(msg==0x1400 && old.size()==7) {
+        // A module reset can decrease the aggregate. Start a fresh baseline on decreases.
+        eventDropDelta_+=qMax<qint64>(0,words[4].toInteger()-old[4].toInteger());
+        producerDropDelta_+=qMax<qint64>(0,words[5].toInteger()-old[5].toInteger());
+        if ((eventDropDelta_ || producerDropDelta_) && !dropTimer_.isActive()) dropTimer_.start();
+    }
+    if(msg==0x1402 || msg==0x1300) {
         if(!replaying_ && msg==0x1402 && startupWarningDeadlines_.contains(source))
             startupWarnings_[source]=event;
         else logManagementEvent(event);
     }
     if(!replaying_)emit snapshot(nowUs(),{{"event","firmware_event"},{"data",event}});
+}
+
+void FpgaDeviceController::flushDropSummary()
+{
+    dropTimer_.stop();
+    if (!eventDropDelta_ && !producerDropDelta_ && sourceDropDeltas_.isEmpty()) return;
+    const auto event=management_.value("1400").toObject();
+    const auto words=event.value("words").toArray();
+    QStringList parts;
+    QVariantMap sources;
+    for (const auto& counter : dropCounters) {
+        const auto delta=sourceDropDeltas_.value(counter.address);
+        if (!delta) continue;
+        parts.append(QString::fromUtf8(counter.label).arg(delta));
+        sources.insert(hex(counter.address),delta);
+    }
+    if (words.size()==7)
+        parts.append(QStringLiteral("管理事件新增 %1，累计 %2；生产端合计新增 %3，累计 %4")
+            .arg(eventDropDelta_).arg(words[4].toInteger()).arg(producerDropDelta_).arg(words[5].toInteger()));
+    LogRecord record;
+    record.source=QStringLiteral("Ground");record.category=QStringLiteral("device.fpga");record.level=LogLevel::Warning;
+    record.message=QStringLiteral("FPGA 丢弃计数汇总：%1。").arg(parts.join(QStringLiteral("；")));
+    record.fields={{"event","fpga_firmware_event"},{"message_id",0x1400},{"source_id",1},{"tick",event.value("tick").toString()},
+        {"payload",event.toVariantMap()},{"ui_visibility","attention"},{"source_deltas",sources},
+        {"event_delta",eventDropDelta_},{"producer_delta",producerDropDelta_}};
+    eventDropDelta_=producerDropDelta_=0;sourceDropDeltas_.clear();
+    LogService::addCallLocation(record,VAPORVIEW_LOG_FILE,VAPORVIEW_LOG_FUNCTION,VAPORVIEW_LOG_LINE);
+    emit logRecordGenerated(record);
 }
 
 void FpgaDeviceController::logManagementEvent(const QJsonObject& event, bool afterStartup, const char *file, const char *function, int line)
@@ -218,10 +269,8 @@ void FpgaDeviceController::logManagementEvent(const QJsonObject& event, bool aft
     record.level=msg==0x1300?LogLevel::Info:LogLevel::Warning;
     record.message=msg==0x1402?QStringLiteral("FPGA 模块 %1 新错误 %2，累计 %3。")
         .arg(hex(quint32(words[0].toDouble())),hex(quint32(words[2].toDouble())),hex(quint32(words[1].toDouble())))
-        :msg==0x1300?QStringLiteral("FPGA 电机运动 %1 结束：位置 %2，剩余 %3，错误 %4。")
-        .arg(words[0].toDouble()).arg(qint32(quint32(words[1].toDouble()))).arg(words[2].toDouble()).arg(hex(quint32(words[3].toDouble())))
-        :QStringLiteral("FPGA 上传发生丢包：事件 %1，生产端合计 %2。注意两个计数分别统计。")
-        .arg(words[4].toDouble()).arg(words[5].toDouble());
+        :QStringLiteral("FPGA 电机运动 %1 结束：位置 %2，剩余 %3，错误 %4。")
+        .arg(words[0].toDouble()).arg(qint32(quint32(words[1].toDouble()))).arg(words[2].toDouble()).arg(hex(quint32(words[3].toDouble())));
     record.fields={{"event","fpga_firmware_event"},{"message_id",msg},{"source_id",source},{"tick",event.value("tick").toString()},{"payload",event.toVariantMap()},{"ui_visibility","attention"}};
     const auto ai8=source==0x46?latestReadings_.value(source).ai8:std::optional<FpgaSensor::Ai8Sample>{};
     if(ai8 && ai8->snapshotValid) {
@@ -264,7 +313,7 @@ void FpgaDeviceController::logManagementEvent(const QJsonObject& event, bool aft
     emit logRecordGenerated(record);
 }
 
-void FpgaDeviceController::connectDevice(const QString& locator, const QString& requestedBackend, ConnectMode mode)
+void FpgaDeviceController::connectDevice(const QString& locator, const QString& requestedBackend, ConnectMode mode, std::optional<int> tec103StartupPorts)
 {
     disconnectDevice();
     const auto backend = virtualTcpPort_ ? QString::fromLatin1(FpgaVirtualTcpBackend) : requestedBackend;
@@ -287,7 +336,9 @@ void FpgaDeviceController::connectDevice(const QString& locator, const QString& 
     readAll(); steps_.push_back({Kind::CheckVersions});
     // A device-row action opens the shared transport without restarting other
     // sensors or acquisition. Explicit full connections retain recovery.
-    if (mode == ConnectMode::RecoverEnabledModules) steps_.push_back({Kind::RecoverConnection});
+    if (mode == ConnectMode::RecoverEnabledModules) {
+        callback([this,tec103StartupPorts]{recoverConnection(tec103StartupPorts);});
+    }
     advance();
 }
 
@@ -309,8 +360,12 @@ void FpgaDeviceController::disconnectDevice()
     presentationTimer_.stop(); statusTimer_.stop();watchdogTimer_.stop();
     backgroundStatusDue_ = false;
     motorOwnerEnabled_=false;motorSafetySequences_.clear();
+    steps_.clear();current_.reset();pendingSequence_=0;
+    if (session_) session_->cancelQueuedCommands();
     if (session_ && session_->isOpen() && registers_.value(0x6700)==0x00470200)
         session_->motorSafetyAction(4);
+    closeOwnedTec103Bridges();
+    flushDropSummary();
     pendingConnections_.clear(); operationConnections_.clear(); pendingConnectionLogContexts_.clear();
     rawOperation_.reset();
     if (session_) session_->close();
@@ -505,9 +560,6 @@ void FpgaDeviceController::advance()
         if (!ready_) { fail(reason); return; }
         current_.reset(); advance(); return;
     }
-    if (s.kind==Kind::RecoverConnection) {
-        current_.reset();recoverConnection();advance();return;
-    }
     if (s.kind==Kind::FinishRawStop) {
         session_->flushWaveforms(0x20);session_->flushWaveforms(0x21);flushPresentation();
         report(QStringLiteral("RAW 已停止上传；实时波形显示已清空，ADC/DLIA 采集状态未改变。"),LogLevel::Info);
@@ -552,7 +604,7 @@ void FpgaDeviceController::advance()
             }
         }
         pendingSequence_=session_->sensorAction(s.address,s.expected,s.source); break;
-    case Kind::Delay: case Kind::PrepareSensorConfig: case Kind::FinishSensorConfig: case Kind::CheckVersions: case Kind::RecoverConnection: case Kind::FinishRawStop: case Kind::CheckTemperature: case Kind::ConfirmConnection: case Kind::FinishWatchdog: case Kind::Callback: case Kind::UartExchange: break;
+    case Kind::Delay: case Kind::PrepareSensorConfig: case Kind::FinishSensorConfig: case Kind::CheckVersions: case Kind::FinishRawStop: case Kind::CheckTemperature: case Kind::ConfirmConnection: case Kind::FinishWatchdog: case Kind::Callback: case Kind::UartExchange: break;
     }
     if (!pendingSequence_) fail(QStringLiteral("命令未发送。"));
 }
@@ -868,7 +920,7 @@ void FpgaDeviceController::resetAcquisition()
     }
 }
 
-void FpgaDeviceController::recoverConnection()
+void FpgaDeviceController::recoverConnection(std::optional<int> tec103StartupPorts)
 {
     // Use device state, never host defaults. This recovery runs once after the
     // version check, not on the periodic readback path.
@@ -881,6 +933,12 @@ void FpgaDeviceController::recoverConnection()
     for(quint32 control:{0x4004u,0x4104u,0x5004u,0x5104u})
         if(saved.value(control)&1) {trackConnection(0);break;}
     if(!enableUpload())return;
+    for (int i=0;tec103StartupPorts && i<2;++i) {
+        const quint32 base=0x6800+i*0x100;
+        if (saved.value(base)==(0x00480100u+(i<<16)) && (saved.value(base+4)&1)) {
+            write(base+4,0);verify(base+4,0);waitFor(base+8,9,0);
+        }
+    }
     stopAndDrain();resetAcquisition();
     for(quint32 b:{0x6000u,0x6100u,0x6200u,0x6300u,0x6400u,0x6500u,0x6600u}) {
         if(saved.value(b+4)&1) {
@@ -907,6 +965,8 @@ void FpgaDeviceController::recoverConnection()
     }
     readAll();steps_.push_back({Kind::CheckVersions});
     if(pendingConnections_.contains(0)) {Step confirmed;confirmed.kind=Kind::ConfirmConnection;confirmed.source=0;steps_.push_back(confirmed);}
+    if (tec103StartupPorts.value_or(0)>0)
+        queueTec103Configuration(true,tec103StartupPorts==3?0x4a:tec103StartupPorts==2?0x49:0x48);
 }
 
 void FpgaDeviceController::applyConfiguration(const FpgaControlConfig& config, const QString& section)
@@ -1175,6 +1235,12 @@ void FpgaDeviceController::configureTec103(bool enable, quint16 source)
 {
     const QString device = source == 0x48 ? QStringLiteral("原位 TEC103") : source == 0x49 ? QStringLiteral("遥测 TEC103") : QStringLiteral("双 TEC103");
     if(!ready_ || !begin((enable ? QStringLiteral("连接") : QStringLiteral("断开")) + device)) return;
+    queueTec103Configuration(enable,source);
+    advance();
+}
+
+void FpgaDeviceController::queueTec103Configuration(bool enable, quint16 source)
+{
     const QVector<quint32> ports = source == 0x4a ? QVector<quint32>{0x6800,0x6900}
         : QVector<quint32>{source == 0x48 ? 0x6800u : 0x6900u};
     if(enable)trackConnection(source);
@@ -1189,6 +1255,7 @@ void FpgaDeviceController::configureTec103(bool enable, quint16 source)
             }
         }
         for(quint32 base:ports) {
+            if (enable) tec103BridgeOwned_[(base-0x6800)/0x100]=true;
             if (enable && registers_.value(base+0x24)) {
                 report(QStringLiteral("LC%1 重新连接：空闲接收队列残留 %2 字节，将在停用 UART 时清除并重新识别设备。")
                     .arg(base==0x6800 ? 0 : 1).arg(registers_.value(base+0x24)), LogLevel::Warning);
@@ -1208,6 +1275,8 @@ void FpgaDeviceController::configureTec103(bool enable, quint16 source)
         callback([this,enable,ports,source] {
             for (auto base : ports) {
                 const int i = base == 0x6800 ? 0 : 1;
+                tec103BridgeOwned_[i]=enable;
+                emit tec103PortRequested(i,enable);
                 ++tec103Revision_[i];
                 tec103PortEnabled_[i] = tec103PortIdentifying_[i] = enable;
                 tec103PortConnected_[i] = tec103Identified_[i] = tec103Online_[i] = tec103Valid_[i] = false;
@@ -1231,6 +1300,49 @@ void FpgaDeviceController::configureTec103(bool enable, quint16 source)
             else {pendingConnections_.remove(source);operationConnections_.remove(source);pendingConnectionLogContexts_.remove(source);}
         });
     });
+}
+
+void FpgaDeviceController::closeOwnedTec103Bridges()
+{
+    // The worker's event loop stops immediately after disconnect returns. Pump
+    // only USB replies here, without admitting a new operation during shutdown.
+    for (int i=0;i<2;++i) {
+        if (!std::exchange(tec103BridgeOwned_[i],false) || !connected()) continue;
+        const quint32 address=0x6804+i*0x100;
+        QElapsedTimer deadline;deadline.start();
+        quint32 pending=0;
+        bool done=false,ok=false;
+        const auto observer=connect(session_,&FpgaDeviceSession::commandCompleted,this,
+            [&](quint32 seq,quint16,bool success,quint32,const QByteArray&) {
+                if(seq==pending) {done=true;ok=success;}
+            });
+        const auto awaitReply=[&](quint32 sequence) {
+            pending=sequence;done=false;ok=false;
+            while (pending && !done && connected() && deadline.elapsed()<1500) {
+                session_->poll();
+                if (!done) session_->transport()->waitForInput(1);
+            }
+            if (!done && pending) session_->cancelCommands({pending});
+            return done && ok;
+        };
+        const bool written=awaitReply(session_->writeRegisters(address,{0}));
+        const bool verified=connected() && awaitReply(session_->readRegisters(address,1)) && registers_.value(address)==0;
+        QObject::disconnect(observer);
+        if (!written || !verified) report(QStringLiteral("断开时未能确认 LC%1 串口桥已关闭。").arg(i));
+    }
+}
+
+void FpgaDeviceController::closeUnidentifiedPort(int port, quint64 generation, quint64 revision)
+{
+    if (generation!=tec103Generation_ || revision!=tec103Revision_[port] || !ready_) return;
+    if (busy_) {
+        QTimer::singleShot(30,this,[this,port,generation,revision]{closeUnidentifiedPort(port,generation,revision);});
+        return;
+    }
+    if (!begin(QStringLiteral("关闭识别失败的 LC%1 串口桥").arg(port))) return;
+    const quint32 base=0x6800+port*0x100;
+    write(base+4,0);verify(base+4,0);waitFor(base+8,9,0);
+    callback([this,port]{tec103BridgeOwned_[port]=false;});
     advance();
 }
 
@@ -1368,6 +1480,8 @@ void FpgaDeviceController::pollTec103Port(int i)
                         owner->tec103IdentifyFailures_[size_t(i)] = 0;
                         owner->tec103Enabled_ = owner->tec103PortEnabled_[0] || owner->tec103PortEnabled_[1];
                         if(!owner->tec103Enabled_) owner->tec103Timer_.stop();
+                        emit owner->tec103PortRequested(i,false);
+                        owner->closeUnidentifiedPort(i,generation,owner->tec103Revision_[i]);
                         LogRecord record;record.source=QStringLiteral("Ground");record.category=QStringLiteral("device.temperature.identity");record.level=LogLevel::Warning;
                         record.message=QStringLiteral("LC%1 连续 %2 次未收到 TEC103 应答，已自动停止轮询。").arg(i).arg(kTec103MaxUnidentifiedFailures);
                         record.fields={{"event","tec103_gpio_poll_stopped"},{"logical_channel",i+1},{"uart_bridge",QStringLiteral("LC%1").arg(i)},

@@ -32,6 +32,11 @@ public:
             {"driver", "TCP"}, {"backend", FpgaVirtualTcpBackend}, {"available", port_ != 0}}}}};
     }
 
+    void waitForInput(int milliseconds) override
+    {
+        if (!socket_.bytesAvailable()) socket_.waitForReadyRead(milliseconds);
+    }
+
     bool open(const QString &locator) override
     {
         close();

@@ -75,6 +75,7 @@ SkyFpgaBackend::SkyFpgaBackend(std::unique_ptr<Ground::Devices::FpgaUsbTransport
     : QObject(parent), controller_(new Ground::Devices::FpgaDeviceController(std::move(transport)))
 {
     qRegisterMetaType<FpgaWave::CompletedStream>();
+    connect(controller_,&Ground::Devices::FpgaDeviceController::tec103PortRequested,this,&SkyFpgaBackend::tec103PortRequested);
     connect(controller_,&Ground::Devices::FpgaDeviceController::capabilitiesUpdated,this,[this](quint32 bits){status_["extensions"]=double(bits);});
     controller_->moveToThread(&worker_);
     connect(&worker_, &QThread::finished, controller_, &QObject::deleteLater);
@@ -228,7 +229,7 @@ void SkyFpgaBackend::shutdown()
     if (completion_) { auto callback = std::move(completion_); activeRequest_ = 0;
         callback(CommandErrorCode::DeviceDisconnectFailed, QStringLiteral("SkyCore stopped; execution state must be read back."), status_); }
 }
-void SkyFpgaBackend::submit(const QJsonObject& operation, Completion completion, const QString& correlationId, const QString& sessionId)
+void SkyFpgaBackend::submit(const QJsonObject& operation, Completion completion, const QString& correlationId, const QString& sessionId, int tec103StartupPorts)
 {
     QString error;
     if (!validateOperation(operation, &error)) { completion(CommandErrorCode::InvalidPayload, error, status_); return; }
@@ -299,7 +300,7 @@ void SkyFpgaBackend::submit(const QJsonObject& operation, Completion completion,
     });
     QPointer<SkyFpgaBackend> self(this);
     const auto deadline=QDateTime::currentMSecsSinceEpoch()+10000;
-    auto dispatch=[self, controller = controller_, identity, operation, correlationId, sessionId, operationRecord, observer,cancelled] {
+    auto dispatch=[self, controller = controller_, identity, operation, correlationId, sessionId, operationRecord, observer,cancelled,tec103StartupPorts] {
         if(!self || cancelled->load(std::memory_order_acquire))return;
         controller->setOperationLogContext(identity, correlationId, sessionId);
         if (!correlationId.isEmpty() && self) {
@@ -369,7 +370,7 @@ void SkyFpgaBackend::submit(const QJsonObject& operation, Completion completion,
             });
         if (op == "connect") controller->connectDevice(operation.value("locator").toString(), operation.value("backend").toString("auto"),
             operation.value("recover").toBool(true) ? Ground::Devices::FpgaDeviceController::ConnectMode::RecoverEnabledModules
-                                                    : Ground::Devices::FpgaDeviceController::ConnectMode::PreserveRunningModules);
+                                                    : Ground::Devices::FpgaDeviceController::ConnectMode::PreserveRunningModules,tec103StartupPorts);
         else if (op == "disconnect") { controller->disconnectDevice(); QObject::disconnect(*observer); finish(CommandErrorCode::Ok, {}); }
         else if (op == "refresh") controller->refresh();
         else if (op == "configure") {

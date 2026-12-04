@@ -64,6 +64,7 @@ public:
     virtual void close() = 0;
     virtual bool isOpen() const = 0;
     virtual qint64 read(QByteArray &destination, qint64 maxBytes) = 0;
+    virtual void waitForInput(int milliseconds);
     virtual qint64 write(const QByteArray &source) = 0;
     virtual FpgaUsbDiagnostic diagnostic() const = 0;
     virtual QJsonObject discoverDevices() const;
