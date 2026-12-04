@@ -315,7 +315,7 @@ void CalibrationService::run()
         if(stopping_) {if(evidenceStage_>=0 || state_.acquiring)pause(QStringLiteral("应用退出，阶段已暂停"));if(dirty_)persist();break;}
     }
 }
-void CalibrationService::message(const QString& s,bool error) {state_.message=s;state_.error=error;emit changed();}
+void CalibrationService::message(const QString& s,bool error) {++state_.messageRevision;state_.message=s;state_.error=error;emit changed();}
 void CalibrationService::offer(const PeakRecord& r)
 {
     const auto offeredNs = monotonicNs();
@@ -758,12 +758,26 @@ void CalibrationService::listFiles()
     state_.draftCreatedUtc = dates;
 }
 void CalibrationService::refreshFiles() {submit([this]{listFiles();});}
+QString CalibrationService::checkSelectedFile(const QString& path, const CalibrationFile& actual, QString error)
+{
+    for (const auto *active : {&state_.selected, &state_.companion}) {
+        if (!active->valid || QFileInfo(active->filename) != QFileInfo(path)) continue;
+        if (!actual.valid && error.isEmpty()) error = QStringLiteral("无法验证定标文件");
+        if (actual.valid && actual.sha256 != active->sha256)
+            error = QStringLiteral("所选定标文件已变化，请重新选择并核对");
+        if (error.isEmpty()) state_.selectionFileErrors.remove(active->filename);
+        else state_.selectionFileErrors.insert(active->filename, error);
+        break;
+    }
+    return error;
+}
 bool CalibrationService::inspectFile(const QString& filename, const QString& request, bool announce)
 {
     return submit([this, filename, request, announce] {
         QString error;
         const auto file = outsideStateLock([&] { return store_.read(filename, false, &error); });
         if (!file.valid && error.isEmpty()) error = QStringLiteral("无法验证定标文件");
+        checkSelectedFile(filename, file, error);
         emit inspectionFinished(request, file.summary, file.valid ? file.sha256 : QString{}, error);
         if (announce)
             message(file.valid ? QStringLiteral("文件完整性及波长参数已校验：%1").arg(filename) : error, !file.valid);
@@ -919,6 +933,7 @@ QString CalibrationService::selectFileImpl(const QString& filename, const QStrin
 
     QString error;
     const auto file = outsideStateLock([&] { return store_.read(filename, false, &error); });
+    checkSelectedFile(filename, file, error);
     if (!file.valid) return error.isEmpty() ? QStringLiteral("无法验证定标文件") : error;
     if (!expectedSha256.isEmpty() && file.sha256 != expectedSha256)
         return QStringLiteral("当前定标文件已变化，请刷新并核对文件后重新选用");
@@ -953,6 +968,7 @@ QString CalibrationService::selectFileImpl(const QString& filename, const QStrin
         message(QStringLiteral("下次录制将使用 %1").arg(state_.nextSelectionName));
         return {};
     }
+    state_.selectionFileErrors.remove(file.filename);
     setSelectedFile(file);
     state_.companion = other;
     message(QStringLiteral("已选择 %1；验证用线性模型，初始浓度未进行温压补偿").arg(QFileInfo(filename).fileName()));
@@ -1045,15 +1061,16 @@ bool CalibrationService::prepareImpl(QJsonObject& snapshot,QString *error)
         *error = QStringLiteral("尚未选择有效的 .vcal 定标文件。请在水汽定标页的“定标文件管理”中选择文件后再开始录制。");
         return false;
     }
-    const auto selectedFilename=state_.selected.filename;auto f=outsideStateLock([&]{return store_.read(selectedFilename,false,error);});if(!f.valid)return false;
-    if(f.sha256!=state_.selected.sha256){*error=QStringLiteral("所选定标文件已变化，请重新选择并核对");return false;}
+    const auto selectedFilename = state_.selected.filename;
+    const auto f = outsideStateLock([&] { return store_.read(selectedFilename, false, error); });
+    *error = checkSelectedFile(selectedFilename, f, f.valid ? QString{} : *error);
+    if (!error->isEmpty()) return false;
     sessionSnapshot_={{"kind","vaporview_session_calibration"},{"schema_version",1},{"file_id",f.id},{"file_sha256",f.sha256},
         {"filename",QFileInfo(f.filename).fileName()},{"task_name",f.project.name},{"vcal_document",f.document()}};
     if (state_.companion.valid) {
         const auto other = store_.read(state_.companion.filename, false, error);
-        if (!other.valid || other.sha256 != state_.companion.sha256) {
-            *error=QStringLiteral("另一光路定标文件已变化，请重新选用");return false;
-        }
+        *error = checkSelectedFile(state_.companion.filename, other, other.valid ? QString{} : *error);
+        if (!error->isEmpty()) return false;
         sessionSnapshot_["companion_document"] = other.document();
         sessionSnapshot_["companion_filename"] = other.filename;
     }

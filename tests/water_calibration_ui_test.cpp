@@ -840,6 +840,9 @@ static void fileWorkspace()
     control<QPushButton>(page, "calibrationInspectFile")->click();
     check(empty->isVisible() && empty->text().contains(QStringLiteral("队列繁忙")) && !card->isVisible() && !selectFile->isEnabled(),
           "queue rejection leaves a retryable error instead of an outstanding inspection");
+    QApplication::processEvents();
+    auto *busyHint = control<QLabel>(page, "calibrationStatus");
+    check(busyHint->isVisible() && busyHint->toolTip().contains(QStringLiteral("队列繁忙")), "busy feedback survives refresh in header");
     resume.release();
     rig.service->synchronize();
     QObject::disconnect(gate);
@@ -960,6 +963,9 @@ static void fileWorkspace()
           !control<QWidget>(page, "calibrationMetadata")->isVisible() &&
           !control<QFrame>(page, "calibrationStagePillFrame")->isVisible(),
           "semantic error takes precedence over both old active-file parameters and invalid data");
+    auto *activeBadge = control<QLabel>(page, "calibrationCurrentFile");
+    check(activeBadge->text() == QStringLiteral(".vcal 已失效") && activeBadge->property("tone") == "warning" &&
+          activeBadge->toolTip() == error, "active calibration badge reports semantic validation failure");
     const auto lockedTarget = combo->itemData(manualRow).toString();
     combo->setCurrentIndex(manualRow);
     settle();
@@ -1037,7 +1043,20 @@ static void pendingFitWorkspace()
     control<QTableWidget>(page,"calibrationStages")->selectRow(2);
     tabs->setCurrentIndex(2);
     settle();
-    choices->item(2)->setCheckState(Qt::Unchecked);
+    for (int i = 0; i < choices->count(); ++i) choices->item(i)->setCheckState(Qt::Unchecked);
+    control<QPushButton>(page,"calibrationFit")->click();
+    auto noPeak = cycle(816, 1, rig.cycleId++);
+    for (auto& point : noPeak.dliaPoints) point.h1 = 0;
+    noPeak.normalizedFeature = FpgaWave::normalizedCycleFeature(noPeak);
+    rig.bus.publish(1700000000000000ULL, noPeak);
+    settle();
+    auto *hint = control<QLabel>(page, "calibrationStatus");
+    check(hint->isVisible() && hint->toolTip().contains(QStringLiteral("至少两个")), "fit validation survives refresh in header");
+    auto *reading = control<QLabel>(page, "calibrationLive816");
+    check(std::isnan(rig.service->view().recentPeaks.value(816)) && reading->text().startsWith(QStringLiteral("R=—")) &&
+          !reading->text().contains("nan", Qt::CaseInsensitive), "no-peak cycle displays a dash");
+    choices->item(0)->setCheckState(Qt::Checked);
+    choices->item(1)->setCheckState(Qt::Checked);
     control<QPushButton>(page,"calibrationFit")->click();
     settle();
     const auto subset = rig.service->view().project.fits.value(816);
@@ -1516,7 +1535,7 @@ int main(int argc,char **argv)
         });
         auto *recover = control<QPushButton>(review,"calibrationRecoverDraft");
         auto *busy = control<QProgressBar>(review,"calibrationDraftProgress");
-        auto *feedback = control<QLabel>(review,"calibrationDraftFeedback");
+        auto *feedback = control<QLabel>(review,"calibrationStatus");
         combine->click();
         check(busy->isVisible() && !combine->isEnabled() && !recover->isEnabled(), "joint request immediately acknowledges click");
         rig.service->synchronize(); QApplication::processEvents();

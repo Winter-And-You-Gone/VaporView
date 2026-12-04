@@ -426,7 +426,7 @@ struct WaterCalibrationPage::State
     std::array<QLabel*, 5> kpi;
     QLabel *concentrationUnit,*progressText,*currentFile,*connectionBadge,*compensationBadge,*fitSummary;
     QProgressBar *progress, *fitProgress, *draftProgress;
-    ElidedLabel *draftFeedback, *status;
+    ElidedLabel *status;
     std::array<QLabel*, 2> readouts{};
     QPushButton *recoverDraft, *combineDrafts;
     QString draftRequest;
@@ -679,12 +679,12 @@ WaterCalibrationPage::WaterCalibrationPage(QWidget *parent,const QString& root,s
         s.readouts[i]->setObjectName(i ? "calibrationLive1368" : "calibrationLive816");
         readings->addWidget(s.readouts[i]);
     }
-    s.draftFeedback = new ElidedLabel(card);
-    s.draftFeedback->setObjectName("calibrationDraftFeedback");
-    s.draftFeedback->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
-    s.draftFeedback->setTextFormat(Qt::PlainText);
-    s.draftFeedback->hide();
-    readings->addWidget(s.draftFeedback, 1);
+    s.status = new ElidedLabel;
+    s.status->setObjectName("calibrationStatus");
+    s.status->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
+    s.status->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    readings->addWidget(s.status, 1);
+    s.status->setTextFormat(Qt::PlainText);
     s.draftProgress = new QProgressBar(card);
     s.draftProgress->setObjectName("calibrationDraftProgress");
     s.draftProgress->setRange(0, 0);
@@ -694,28 +694,24 @@ WaterCalibrationPage::WaterCalibrationPage(QWidget *parent,const QString& root,s
     const auto startDraft = [this](const QString& text) {
         auto& s = *state_;
         s.draftRequest = calibrationUuid();
-        s.draftFeedback->setFullText(text);
-        s.status->hide();
-        s.draftFeedback->show();
+        s.status->setFullText(text);
         s.draftProgress->show();
         s.recoverDraft->setEnabled(false);
         s.combineDrafts->setEnabled(false);
         return s.draftRequest;
     };
     connect(s.service.get(), &CalibrationService::draftProgress, this, [this](const QString& request, const QString& detail) {
-        if (!request.isEmpty() && request == state_->draftRequest) state_->draftFeedback->setFullText(detail);
+        if (!request.isEmpty() && request == state_->draftRequest) state_->status->setFullText(detail);
     }, Qt::QueuedConnection);
     connect(s.service.get(), &CalibrationService::draftFinished, this, [this](const QString& request, const QString& detail, bool error) {
         auto& s = *state_;
         if (request != s.draftRequest) return;
         s.draftRequest.clear();
         s.draftProgress->hide();
-        s.draftFeedback->setFullText(error ? QStringLiteral("操作失败 · %1").arg(detail) : detail);
         s.recoverDraft->setEnabled(true);
         s.combineDrafts->setEnabled(true);
         refresh(!error);
-        s.status->hide();
-        s.draftFeedback->show();
+        s.status->setFullText(error ? QStringLiteral("操作失败 · %1").arg(detail) : detail);
     }, Qt::QueuedConnection);
     auto *cardBody = new QWidget(card);
     cardBody->setObjectName("calibrationCardBody");
@@ -1237,7 +1233,7 @@ WaterCalibrationPage::WaterCalibrationPage(QWidget *parent,const QString& root,s
                                           s.manualFormula->text(), request)) {
             s.manualRequest = request;
             refreshManualPreview();
-        }
+        } else s.status->setFullText(QStringLiteral("定标服务繁忙，请重试"));
     });
     auto *refreshFiles = button(QStringLiteral("↻"),"calibrationRefreshFiles",fileRow,[this]{
         setManualMode(false);
@@ -1520,11 +1516,7 @@ WaterCalibrationPage::WaterCalibrationPage(QWidget *parent,const QString& root,s
     });
     refreshCompensation();
     s.tabs->tabBar()->hide();pageButtons->button(s.tabs->currentIndex())->setChecked(true);
-    s.status = new ElidedLabel;
-    s.status->setObjectName("calibrationStatus");
-    s.status->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
-    s.status->setTextInteractionFlags(Qt::TextSelectableByMouse);
-    readings->addWidget(s.status, 1);
+
     connect(s.tabs, &QTabWidget::currentChanged, this, [this](int index) {
         if (index == 3) state_->preferPending = true;
         else state_->followFittedRequest = false;
@@ -1617,6 +1609,7 @@ void WaterCalibrationPage::refresh(bool reloadTaskInputs)
     const auto oldTask=s.view.project.id;
     const QString selectedStageId = s.reviewStage->itemData(s.stageIndex).toString();
     const auto oldFits = s.view.project.fits;
+    const auto previousMessageRevision = s.view.messageRevision;
     s.view=s.service->view();const auto& v=s.view;
     const auto waves = v.project.wavelengths();
     const bool fitChanged = std::any_of(waves.cbegin(), waves.cend(), [&](int wave) {
@@ -1648,11 +1641,10 @@ void WaterCalibrationPage::refresh(bool reloadTaskInputs)
     s.wave->setEnabled(!v.project.wavelengthNm);
     s.trend816->setVisible(v.project.wavelengthNm!=1368);
     s.trend1368->setVisible(v.project.wavelengthNm!=816);
-    if (s.draftRequest.isEmpty() && v.message != s.status->toolTip()) {
-        s.draftFeedback->hide();
-        s.status->show();
+    if (v.messageRevision != previousMessageRevision) {
+        s.status->setFullText(v.message);
+        s.status->setProperty("calibrationError", v.error);
     }
-    s.status->setFullText(v.message);s.status->setProperty("calibrationError",v.error);
     if(v.message!=s.lastMessage && !v.message.isEmpty()) {
         s.lastMessage=v.message;
         VaporView::LogService::withCurrentInstance([&](VaporView::LogService& log){log.publish(v.error?VaporView::LogLevel::Warning:VaporView::LogLevel::Info,
@@ -1671,6 +1663,9 @@ void WaterCalibrationPage::refresh(bool reloadTaskInputs)
     }
     refreshSteps();
     s.currentFile->setToolTip(v.selected.valid?QStringLiteral("当前定标：%1 · %2 · %3").arg(v.selectionNames(),(v.selected.project.wavelengthNm ? QStringLiteral("%1 nm · ").arg(v.selected.project.wavelengthNm) : QString())+v.selected.project.name,v.locked?QStringLiteral("本次录制参数已固定"):QStringLiteral("可切换")):QStringLiteral("尚未选择有效 .vcal；正式录制前必须选择"));
+    QString selectionError = v.selectionFileErrors.value(v.selected.filename);
+    if (selectionError.isEmpty()) selectionError = v.selectionFileErrors.value(v.companion.filename);
+    if (!selectionError.isEmpty()) s.currentFile->setToolTip(selectionError);
     if (!v.nextSelectionName.isEmpty())
         s.currentFile->setToolTip(s.currentFile->toolTip() + QStringLiteral(" · 下次录制：") + v.nextSelectionName);
     const auto badge = [](QLabel *label, const QString& text, const char *tone) {
@@ -1680,8 +1675,8 @@ void WaterCalibrationPage::refresh(bool reloadTaskInputs)
         label->style()->unpolish(label);
         label->style()->polish(label);
     };
-    badge(s.currentFile, v.selected.valid ? QStringLiteral(".vcal 已就绪") : QStringLiteral("未选 .vcal"),
-          v.selected.valid ? "good" : "warning");
+    badge(s.currentFile, !selectionError.isEmpty() ? QStringLiteral(".vcal 已失效") : v.selected.valid ? QStringLiteral(".vcal 已就绪") : QStringLiteral("未选 .vcal"),
+          v.selected.valid && selectionError.isEmpty() ? "good" : "warning");
     badge(s.connectionBadge, v.connected ? QStringLiteral("● 在线") : QStringLiteral("● 离线"),
           v.connected ? "good" : "neutral");
     bool compensated = false;
@@ -1689,7 +1684,7 @@ void WaterCalibrationPage::refresh(bool reloadTaskInputs)
         const int wave = CompensationWavelengths[i];
         const auto result = v.live.value(wave);
         compensated |= result.valid && result.compensated;
-        const auto peak = v.recentPeaks.contains(wave) ? QString::number(v.recentPeaks[wave], 'g', 8) : QStringLiteral("—");
+        const auto peak = v.recentPeaks.contains(wave) && std::isfinite(v.recentPeaks[wave]) ? QString::number(v.recentPeaks[wave], 'g', 8) : QStringLiteral("—");
         const auto concentration = result.valid ? QString::number(result.value, 'g', 8) + ' ' + result.unit : QStringLiteral("待定标");
         s.readouts[i]->setText(QStringLiteral("R=%1 · %2").arg(peak, concentration));
         s.readouts[i]->setToolTip(result.status);
@@ -1903,6 +1898,7 @@ void WaterCalibrationPage::refreshFileWorkspace(bool forceInspection, bool annou
                     s.loadingDelay->start();
                 } else {
                     s.inspectionError = QStringLiteral("定标服务不可用或操作队列繁忙，请稍后点击“查看详情”重试");
+                    s.status->setFullText(s.inspectionError);
                 }
             }
         }
