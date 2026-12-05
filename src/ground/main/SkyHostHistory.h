@@ -10,6 +10,8 @@ namespace VaporView
 
 inline const QString kSkyHostHistoryKey = QStringLiteral("MainWindow/telemetry/tcp_host_history");
 
+inline const QStringList kFixedSkyHosts = {QStringLiteral("127.0.0.1"), QStringLiteral("192.168.137.2")};
+
 inline QStringList skyHostNames(const QVariantList& history)
 {
     QStringList hosts;
@@ -18,8 +20,20 @@ inline QStringList skyHostNames(const QVariantList& history)
     return hosts;
 }
 
+inline QStringList skyHostOptions(const QVariantList& history)
+{
+    QStringList hosts = kFixedSkyHosts + skyHostNames(history);
+    hosts.removeDuplicates();
+    return hosts;
+}
+
 inline QVariantList recordSkyHostUse(QVariantList history, const QString& host, qint64 nowMs)
 {
+    history.removeIf([](const QVariant& entry) {
+        return kFixedSkyHosts.contains(entry.toMap().value(QStringLiteral("host")).toString());
+    });
+    if (kFixedSkyHosts.contains(host))
+        return history;
     auto match = std::find_if(history.begin(), history.end(), [&](const QVariant& entry) {
         return entry.toMap().value(QStringLiteral("host")).toString() == host;
     });

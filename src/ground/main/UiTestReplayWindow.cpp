@@ -243,7 +243,7 @@ struct UiTestReplayWindow::Index
 };
 
 UiTestReplayWindow::UiTestReplayWindow(QWidget *parent, bool english, const QString& directory)
-    : QWidget(parent, Qt::Tool | Qt::CustomizeWindowHint | Qt::WindowTitleHint | Qt::WindowCloseButtonHint),
+    : QWidget(parent, Qt::Tool | Qt::FramelessWindowHint),
       english_(english), directory_(directory)
 {
     setObjectName("uiTestReplayWindow");
