@@ -970,10 +970,19 @@ int main(int argc, char **argv)
         auto *pin = source->findChild<QToolButton *>("replayPin");
         auto *loading = source->findChild<QProgressBar *>("replayLoading");
         require(pin && loading && source->findChild<QWidget *>("customTitleBar"), "source uses the app title bar");
+        const auto checkTitleBar = [source] {
+            auto *bar = source->findChild<QWidget *>("customTitleBar");
+            require(bar && bar->isVisible() &&
+                        source->mapToGlobal(QPoint(0, 0)).y() == source->frameGeometry().top(),
+                    "visible custom title bar has no native caption above it");
+        };
+        checkTitleBar();
         const auto position = source->pos();
         pin->click();
+        checkTitleBar();
         require(source->windowFlags().testFlag(Qt::WindowStaysOnTopHint) && source->isVisible(), "pin makes source stay on top");
         pin->click();
+        checkTitleBar();
         require(!source->windowFlags().testFlag(Qt::WindowStaysOnTopHint) && position == source->pos(), "unpin preserves position");
         const auto write = [&](const QString& name, const QByteArray& bytes) {
             QFile file(settingsDirectory.filePath(name));

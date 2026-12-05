@@ -3132,7 +3132,7 @@ void MainWindow::setupDeviceConfigPage()
 
     state_->device_config_.sky_telemetry_tcp_host_lbl = new QLabel(skyTelemetryRow);
     state_->device_config_.sky_telemetry_tcp_host_lbl->setObjectName(QStringLiteral("fieldLabel"));
-    auto *hostCombo = new QComboBox(skyTelemetryRow);
+    auto *hostCombo = new VaporView::SingleLevelPopupComboBox(skyTelemetryRow);
     state_->device_config_.sky_telemetry_tcp_host_combo = hostCombo;
     hostCombo->setObjectName(QStringLiteral("deviceSkyTelemetryTcpHostCombo"));
     hostCombo->setEditable(true);
@@ -3143,7 +3143,7 @@ void MainWindow::setupDeviceConfigPage()
     hostCombo->setMinimumWidth(132);
     hostCombo->setMaximumWidth(160);
     auto historySettings = VaporView::applicationConfigSettings();
-    hostCombo->addItems(VaporView::skyHostNames(historySettings.value(VaporView::kSkyHostHistoryKey).toList()));
+    hostCombo->addItems(VaporView::skyHostOptions(historySettings.value(VaporView::kSkyHostHistoryKey).toList()));
 
     state_->device_config_.sky_telemetry_tcp_port_lbl = new QLabel(skyTelemetryRow);
     state_->device_config_.sky_telemetry_tcp_port_lbl->setObjectName(QStringLiteral("fieldLabel"));

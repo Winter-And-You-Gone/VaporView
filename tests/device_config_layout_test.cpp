@@ -14,6 +14,7 @@
 #include "test_ui_helpers.h"
 #include "shared/theme/SingleLevelPopupMenu.h"
 #include <QMouseEvent>
+#include <QStyleOptionComboBox>
 #include <QListView>
 
 #include <QApplication>
@@ -449,6 +450,9 @@ int main(int argc, char **argv)
     require(VaporView::skyHostNames(rankedHosts) ==
                 QStringList{"192.0.2.1", "192.0.2.6", "192.0.2.5", "192.0.2.4", "192.0.2.3"},
             "host history merges repeat uses and retains the five highest ranked hosts");
+    require(VaporView::skyHostOptions(VaporView::recordSkyHostUse(rankedHosts, "127.0.0.1", 7)) ==
+                VaporView::kFixedSkyHosts + VaporView::skyHostNames(rankedHosts),
+            "using a fixed IP preserves five additional ranked hosts without a duplicate");
     const QString recentHost = QStringLiteral("192.0.2.7");
     rankedHosts = VaporView::recordSkyHostUse(rankedHosts, recentHost, 8LL * 24 * 60 * 60 * 1000);
     require(VaporView::skyHostNames(rankedHosts).first() == recentHost,
@@ -1719,6 +1723,30 @@ int main(int argc, char **argv)
     VaporViewTest::processEventsFor(60);
     require(!skyTelemetryBaudCombo->isVisible(),
             "Sky Link baud remains hidden in TCP mode");
+    auto *hostCombo = deviceConfigPage->findChild<QComboBox *>("deviceSkyTelemetryTcpHostCombo");
+    require(hostCombo && hostCombo->count() == 2 && hostCombo->itemText(0) == "127.0.0.1" &&
+                hostCombo->itemText(1) == "192.168.137.2",
+            "the two fixed Sky IPs are available before the first connection");
+    scrollArea->ensureWidgetVisible(hostCombo);
+    VaporViewTest::processEventsFor(80);
+    QStyleOptionComboBox comboOption;
+    comboOption.initFrom(hostCombo);
+    comboOption.editable = true;
+    const QRect arrowRect = hostCombo->style()->subControlRect(
+        QStyle::CC_ComboBox, &comboOption, QStyle::SC_ComboBoxArrow, hostCombo);
+    const QPoint arrow = arrowRect.center();
+
+    for (auto type : {QEvent::MouseButtonPress, QEvent::MouseButtonRelease}) {
+        QMouseEvent click(type, arrow, hostCombo->mapToGlobal(arrow), Qt::LeftButton,
+                          type == QEvent::MouseButtonPress ? Qt::LeftButton : Qt::NoButton, Qt::NoModifier);
+        QApplication::sendEvent(hostCombo, &click);
+    }
+    auto *ipMenu = qobject_cast<VaporView::SingleLevelPopupMenu *>(QApplication::activePopupWidget());
+    require(ipMenu && ipMenu->isVisible() && ipMenu->rows().size() == 2,
+            "clicking the Sky IP arrow opens its list before the first connection");
+    ipMenu->rows().last()->click();
+    require(hostCombo->currentText() == "192.168.137.2" && !ipMenu->isVisible(),
+            "choosing the second fixed Sky IP updates the editable field");
     skyTelemetryTcpHostEdit->setText(QStringLiteral("10.10.0.8"));
     skyTelemetryTcpPortSpin->setValue(39201);
     VaporViewTest::processEventsFor(60);
@@ -1930,7 +1958,6 @@ int main(int argc, char **argv)
     require(QMetaObject::invokeMethod(&window, "onTelemetryLinkClicked", Qt::DirectConnection) &&
                 remoteController->telemetryService()->isConnecting() && !remoteController->isOpen(),
             "Remote connection returns while its TCP handshake is pending");
-    auto *hostCombo = deviceConfigPage->findChild<QComboBox *>("deviceSkyTelemetryTcpHostCombo");
     require(hostCombo && hostCombo->isEditable() && hostCombo->lineEdit() == skyTelemetryTcpHostEdit &&
                 hostCombo->findText("127.0.0.1") >= 0 && hostCombo->findText("10.10.0.8") < 0,
             "editable host dropdown remembers the attempted connection and excludes draft input");

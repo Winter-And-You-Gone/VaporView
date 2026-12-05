@@ -1963,7 +1963,7 @@ void MainWindow::openRemoteSkyLink()
             if (auto *combo = state_->device_config_.sky_telemetry_tcp_host_combo) {
                 const QSignalBlocker blocker(combo);
                 combo->clear();
-                combo->addItems(VaporView::skyHostNames(history));
+                combo->addItems(VaporView::skyHostOptions(history));
                 combo->setCurrentText(host);
             }
             updateConnectionStatus(false);
