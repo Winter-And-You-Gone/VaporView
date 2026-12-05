@@ -1,3 +1,4 @@
+#include "SkyHostHistory.h"
 #include "ground/widgets/DeviceActionButton.h"
 #include "ground/main/GroundMainWindowImplementation.h"
 #include "shared/diagnostics/UiStallTracer.h"
@@ -1954,6 +1955,17 @@ void MainWindow::openRemoteSkyLink()
         state_->connection_attempt_in_progress_ = true;
         opened = state_->remote_sky_controller_ && state_->remote_sky_controller_->openTcpAsync(host, static_cast<quint16>(tcpPort));
         if (opened) {
+            auto settings = VaporView::applicationConfigSettings();
+            const auto history = VaporView::recordSkyHostUse(
+                settings.value(VaporView::kSkyHostHistoryKey).toList(), host,
+                QDateTime::currentMSecsSinceEpoch());
+            VaporView::setPersistentSetting(settings, VaporView::kSkyHostHistoryKey, history);
+            if (auto *combo = state_->device_config_.sky_telemetry_tcp_host_combo) {
+                const QSignalBlocker blocker(combo);
+                combo->clear();
+                combo->addItems(VaporView::skyHostNames(history));
+                combo->setCurrentText(host);
+            }
             updateConnectionStatus(false);
             return;
         }
