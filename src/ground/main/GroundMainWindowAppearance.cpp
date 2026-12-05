@@ -2367,10 +2367,10 @@ void MainWindow::bindRememberedInputState()
                 this,
                 [persistSkyLink](const QString&) { persistSkyLink(false); });
     }
-    if (state_->device_config_.sky_telemetry_tcp_host_edit)
+    if (state_->device_config_.sky_telemetry_tcp_host_combo)
     {
-        connect(state_->device_config_.sky_telemetry_tcp_host_edit,
-                &QLineEdit::textChanged,
+        connect(state_->device_config_.sky_telemetry_tcp_host_combo,
+                &QComboBox::currentTextChanged,
                 this,
                 [persistSkyLink](const QString&) { persistSkyLink(false); });
     }

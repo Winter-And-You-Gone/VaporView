@@ -146,7 +146,7 @@ struct DeviceConfigPageWidgets
     QComboBox *sensor_transport_path_combo = nullptr;
     QComboBox *sky_telemetry_port_combo = nullptr;
     QComboBox *sky_telemetry_baud_combo = nullptr;
-    QLineEdit *sky_telemetry_tcp_host_edit = nullptr;
+    QComboBox *sky_telemetry_tcp_host_combo = nullptr;
     QSpinBox *sky_telemetry_tcp_port_spin = nullptr;
     QComboBox *epsilon_port_combo = nullptr;
     QComboBox *epsilon_baud_combo = nullptr;

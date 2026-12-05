@@ -1,3 +1,4 @@
+#include "SkyHostHistory.h"
 #include "ground/wave/WaterProfileAccumulator.h"
 #include "shared/WaterCalibrationUnits.h"
 #include "ground/widgets/DeviceActionButton.h"
@@ -3131,11 +3132,18 @@ void MainWindow::setupDeviceConfigPage()
 
     state_->device_config_.sky_telemetry_tcp_host_lbl = new QLabel(skyTelemetryRow);
     state_->device_config_.sky_telemetry_tcp_host_lbl->setObjectName(QStringLiteral("fieldLabel"));
-    state_->device_config_.sky_telemetry_tcp_host_edit = new QLineEdit(skyTelemetryRow);
-    state_->device_config_.sky_telemetry_tcp_host_edit->setObjectName(QStringLiteral("deviceSkyTelemetryTcpHostEdit"));
-    state_->device_config_.sky_telemetry_tcp_host_edit->setFixedHeight(kMainPageInputHeight);
-    state_->device_config_.sky_telemetry_tcp_host_edit->setMinimumWidth(132);
-    state_->device_config_.sky_telemetry_tcp_host_edit->setMaximumWidth(160);
+    auto *hostCombo = new QComboBox(skyTelemetryRow);
+    state_->device_config_.sky_telemetry_tcp_host_combo = hostCombo;
+    hostCombo->setObjectName(QStringLiteral("deviceSkyTelemetryTcpHostCombo"));
+    hostCombo->setEditable(true);
+    hostCombo->setInsertPolicy(QComboBox::NoInsert);
+    hostCombo->setCompleter(nullptr);
+    hostCombo->lineEdit()->setObjectName(QStringLiteral("deviceSkyTelemetryTcpHostEdit"));
+    hostCombo->setFixedHeight(kMainPageInputHeight);
+    hostCombo->setMinimumWidth(132);
+    hostCombo->setMaximumWidth(160);
+    auto historySettings = VaporView::applicationConfigSettings();
+    hostCombo->addItems(VaporView::skyHostNames(historySettings.value(VaporView::kSkyHostHistoryKey).toList()));
 
     state_->device_config_.sky_telemetry_tcp_port_lbl = new QLabel(skyTelemetryRow);
     state_->device_config_.sky_telemetry_tcp_port_lbl->setObjectName(QStringLiteral("fieldLabel"));
@@ -3163,7 +3171,7 @@ void MainWindow::setupDeviceConfigPage()
         skyTelemetryTransportDisplayText(false, QStringLiteral("tcp")), QStringLiteral("tcp"));
     state_->device_config_.sky_telemetry_transport_combo->addItem(
         skyTelemetryTransportDisplayText(false, QStringLiteral("serial")), QStringLiteral("serial"));
-    state_->device_config_.sky_telemetry_tcp_host_edit->setText(QStringLiteral("192.168.1.2"));
+    state_->device_config_.sky_telemetry_tcp_host_combo->setEditText(QStringLiteral("192.168.1.2"));
     state_->device_config_.sky_telemetry_tcp_port_spin->setValue(39100);
     refreshLocalSerialPortComboOptions(state_->device_config_.sky_telemetry_port_combo,
                                        getAvailablePorts());
@@ -3175,7 +3183,7 @@ void MainWindow::setupDeviceConfigPage()
     skyTelemetryLayout->addWidget(state_->device_config_.sky_telemetry_transport_lbl, 0, Qt::AlignVCenter | Qt::AlignLeft);
     skyTelemetryLayout->addWidget(state_->device_config_.sky_telemetry_transport_combo, 0, Qt::AlignVCenter);
     skyTelemetryLayout->addWidget(state_->device_config_.sky_telemetry_tcp_host_lbl, 0, Qt::AlignVCenter | Qt::AlignLeft);
-    skyTelemetryLayout->addWidget(state_->device_config_.sky_telemetry_tcp_host_edit, 0, Qt::AlignVCenter);
+    skyTelemetryLayout->addWidget(state_->device_config_.sky_telemetry_tcp_host_combo, 0, Qt::AlignVCenter);
     skyTelemetryLayout->addWidget(state_->device_config_.sky_telemetry_tcp_port_lbl, 0, Qt::AlignVCenter | Qt::AlignLeft);
     skyTelemetryLayout->addWidget(state_->device_config_.sky_telemetry_tcp_port_spin, 0, Qt::AlignVCenter);
     skyTelemetryLayout->addWidget(state_->device_config_.sky_telemetry_port_lbl, 0, Qt::AlignVCenter | Qt::AlignLeft);
@@ -4263,9 +4271,9 @@ void MainWindow::updateRemoteSkyLinkConfigFromUi() const
             config.serialBaudRate = *value;
         }
     }
-    if (QLineEdit *host = state_->device_config_.sky_telemetry_tcp_host_edit)
+    if (QComboBox *host = state_->device_config_.sky_telemetry_tcp_host_combo)
     {
-        config.tcpHost = host->text().trimmed();
+        config.tcpHost = host->currentText().trimmed();
     }
     if (QSpinBox *port = state_->device_config_.sky_telemetry_tcp_port_spin)
     {
@@ -4292,10 +4300,10 @@ void MainWindow::refreshDeviceConfigUiFromRemoteSkyLinkModel()
         const QSignalBlocker blocker(baud);
         applyComboText(baud, QString::number(config.serialBaudRate));
     }
-    if (QLineEdit *host = state_->device_config_.sky_telemetry_tcp_host_edit)
+    if (QComboBox *host = state_->device_config_.sky_telemetry_tcp_host_combo)
     {
         const QSignalBlocker blocker(host);
-        host->setText(config.tcpHost);
+        host->setCurrentText(config.tcpHost);
     }
     if (QSpinBox *port = state_->device_config_.sky_telemetry_tcp_port_spin)
     {
@@ -4793,7 +4801,7 @@ void MainWindow::updateDeviceConfigState()
     if (state_->device_config_.sky_telemetry_transport_combo) state_->device_config_.sky_telemetry_transport_combo->setEnabled(remoteInputsEnabled);
     if (state_->device_config_.sky_telemetry_port_combo) state_->device_config_.sky_telemetry_port_combo->setEnabled(remoteInputsEnabled && !tcpTelemetry);
     if (state_->device_config_.sky_telemetry_baud_combo) state_->device_config_.sky_telemetry_baud_combo->setEnabled(remoteInputsEnabled && !tcpTelemetry);
-    if (state_->device_config_.sky_telemetry_tcp_host_edit) state_->device_config_.sky_telemetry_tcp_host_edit->setEnabled(remoteInputsEnabled && tcpTelemetry);
+    if (state_->device_config_.sky_telemetry_tcp_host_combo) state_->device_config_.sky_telemetry_tcp_host_combo->setEnabled(remoteInputsEnabled && tcpTelemetry);
     if (state_->device_config_.sky_telemetry_tcp_port_spin) state_->device_config_.sky_telemetry_tcp_port_spin->setEnabled(remoteInputsEnabled && tcpTelemetry);
 
     if (state_->device_config_.sky_telemetry_row_widget) state_->device_config_.sky_telemetry_row_widget->setVisible(remote);
@@ -4804,7 +4812,7 @@ void MainWindow::updateDeviceConfigState()
     if (state_->device_config_.sky_telemetry_baud_lbl) state_->device_config_.sky_telemetry_baud_lbl->setVisible(!tcpTelemetry);
     if (state_->device_config_.sky_telemetry_baud_combo) state_->device_config_.sky_telemetry_baud_combo->setVisible(!tcpTelemetry);
     if (state_->device_config_.sky_telemetry_tcp_host_lbl) state_->device_config_.sky_telemetry_tcp_host_lbl->setVisible(tcpTelemetry);
-    if (state_->device_config_.sky_telemetry_tcp_host_edit) state_->device_config_.sky_telemetry_tcp_host_edit->setVisible(tcpTelemetry);
+    if (state_->device_config_.sky_telemetry_tcp_host_combo) state_->device_config_.sky_telemetry_tcp_host_combo->setVisible(tcpTelemetry);
     if (state_->device_config_.sky_telemetry_tcp_port_lbl) state_->device_config_.sky_telemetry_tcp_port_lbl->setVisible(tcpTelemetry);
     if (state_->device_config_.sky_telemetry_tcp_port_spin) state_->device_config_.sky_telemetry_tcp_port_spin->setVisible(tcpTelemetry);
 

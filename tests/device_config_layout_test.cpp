@@ -1,3 +1,4 @@
+#include "ground/main/SkyHostHistory.h"
 #include "ground/main/MainWindow.h"
 #include "ground/main/GroundMainWindowSupport.h"
 #include "ground/main/UiLogModel.h"
@@ -440,6 +441,19 @@ void requirePillLabelsFit(QFrame *subCard, const char *message)
 
 int main(int argc, char **argv)
 {
+    const QString frequentHost = QStringLiteral("192.0.2.1");
+    QVariantList rankedHosts = VaporView::recordSkyHostUse({}, frequentHost, 0);
+    rankedHosts = VaporView::recordSkyHostUse(rankedHosts, frequentHost, 1);
+    for (int i = 2; i <= 6; ++i)
+        rankedHosts = VaporView::recordSkyHostUse(rankedHosts, QStringLiteral("192.0.2.%1").arg(i), i);
+    require(VaporView::skyHostNames(rankedHosts) ==
+                QStringList{"192.0.2.1", "192.0.2.6", "192.0.2.5", "192.0.2.4", "192.0.2.3"},
+            "host history merges repeat uses and retains the five highest ranked hosts");
+    const QString recentHost = QStringLiteral("192.0.2.7");
+    rankedHosts = VaporView::recordSkyHostUse(rankedHosts, recentHost, 8LL * 24 * 60 * 60 * 1000);
+    require(VaporView::skyHostNames(rankedHosts).first() == recentHost,
+            "recency can outweigh an older host's higher use count");
+
     QTemporaryDir settingsDirectory;
     require(settingsDirectory.isValid(), "temporary settings directory created");
     QSettings::setDefaultFormat(QSettings::IniFormat);
@@ -1916,6 +1930,10 @@ int main(int argc, char **argv)
     require(QMetaObject::invokeMethod(&window, "onTelemetryLinkClicked", Qt::DirectConnection) &&
                 remoteController->telemetryService()->isConnecting() && !remoteController->isOpen(),
             "Remote connection returns while its TCP handshake is pending");
+    auto *hostCombo = deviceConfigPage->findChild<QComboBox *>("deviceSkyTelemetryTcpHostCombo");
+    require(hostCombo && hostCombo->isEditable() && hostCombo->lineEdit() == skyTelemetryTcpHostEdit &&
+                hostCombo->findText("127.0.0.1") >= 0 && hostCombo->findText("10.10.0.8") < 0,
+            "editable host dropdown remembers the attempted connection and excludes draft input");
     require(QMetaObject::invokeMethod(&window, "onCancelConnectClicked", Qt::DirectConnection),
             "Remote connection cancel action is reachable");
     VaporViewTest::processEventsFor(60);
@@ -2574,6 +2592,10 @@ int main(int argc, char **argv)
     QLineEdit *restoredHost = restoredDeviceConfigPage
         ? restoredDeviceConfigPage->findChild<QLineEdit *>(QStringLiteral("deviceSkyTelemetryTcpHostEdit"))
         : nullptr;
+    auto *restoredHostCombo = restoredDeviceConfigPage
+        ? restoredDeviceConfigPage->findChild<QComboBox *>("deviceSkyTelemetryTcpHostCombo") : nullptr;
+    require(restoredHostCombo && restoredHostCombo->findText("127.0.0.1") >= 0,
+            "a new window restores the previously used Sky TCP host");
     QSpinBox *restoredTcpPort = restoredDeviceConfigPage
         ? restoredDeviceConfigPage->findChild<QSpinBox *>(QStringLiteral("deviceSkyTelemetryTcpPortSpin"))
         : nullptr;
