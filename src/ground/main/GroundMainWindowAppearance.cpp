@@ -419,6 +419,12 @@ QWidget#uiTestReplayWindow QSlider::groove:horizontal { background: @vv-border; 
 QWidget#uiTestReplayWindow QSlider::sub-page:horizontal { background: @vv-primary; border-radius: 2px; }
 QWidget#uiTestReplayWindow QSlider::handle:horizontal { background: @vv-primary; width: 14px; margin: -5px 0; border-radius: 7px; }
 )"), state_->dark_theme_enabled_);
+    const QString motorTabsStyle = applyAppThemeTokens(QStringLiteral(R"(
+QFrame#deviceMotorTabs { background: @vv-surface-subtle; border: 1px solid @vv-border; border-radius: 8px; }
+QFrame#deviceMotorTabs QPushButton { background: transparent; color: @vv-text-secondary; border: none; border-radius: 6px; min-height: 20px; padding: 2px 4px; }
+QFrame#deviceMotorTabs QPushButton:hover { background: @vv-surface-alt; }
+QFrame#deviceMotorTabs QPushButton:checked { background: %1; color: white; }
+)").arg(state_->dark_theme_enabled_ ? QStringLiteral("@vv-primary") : QStringLiteral("@vv-primary-hover")), state_->dark_theme_enabled_);
     const QString compactEnvironmentStyle = QStringLiteral(R"(
 QGroupBox#sensorGroupBox PtbPanel QLabel#rateLabel,
 QGroupBox#sensorGroupBox Hc2aPanel QLabel#rateLabel,
@@ -431,13 +437,13 @@ QGroupBox#sensorGroupBox PtbPanel QLabel#highlightedValue { font-size: 12px; }
               applyAppThemeTokens(darkOverviewStyleSheet(), true) +
               mainCardsScrollBarStyle +
               mainCardsTopLevelCardStyle +
-              rtkConfigCardStyle + replayStyle + compactEnvironmentStyle +
+              rtkConfigCardStyle + replayStyle + motorTabsStyle + compactEnvironmentStyle +
               applyAppThemeTokens(customTitleBarStyleSheet(true), true) +
               applyAppThemeTokens(temperatureControllerConfigStyleSheet(), true)
         : baseStyle +
               mainCardsScrollBarStyle +
               mainCardsTopLevelCardStyle +
-              rtkConfigCardStyle + replayStyle + compactEnvironmentStyle +
+              rtkConfigCardStyle + replayStyle + motorTabsStyle + compactEnvironmentStyle +
               applyAppThemeTokens(customTitleBarStyleSheet(false), false) +
               applyAppThemeTokens(temperatureControllerConfigStyleSheet(), false);
 }
@@ -632,6 +638,11 @@ void MainWindow::updateAppSidebarButtonTexts()
                     state_->is_english_ ? QStringLiteral("Waves") : QString());
     applyButtonText(state_->home_nav_btn_, state_->is_english_ ? QStringLiteral("Home") : QStringLiteral("首页"));
     applyButtonText(state_->temperature_nav_btn_, state_->is_english_ ? QStringLiteral("Thermal") : QStringLiteral("温控"));
+    if (state_->device_config_.attenuator_tab) {
+        state_->device_config_.attenuator_tab->setText(state_->is_english_ ? QStringLiteral("EM-FWC3") : QStringLiteral("EM-FWC3 衰减片电机"));
+        state_->device_config_.attenuator_tab->setToolTip(state_->is_english_ ? QStringLiteral("EM-FWC3 Attenuator Motor") : QStringLiteral("EM-FWC3 衰减片电机"));
+        state_->device_config_.stepper_tab->setText(state_->is_english_ ? QStringLiteral("Stepper Motor") : QStringLiteral("步进电机"));
+    }
     if (state_->device_config_.motion_title_lbl)
         state_->device_config_.motion_title_lbl->setText(state_->is_english_
             ? QStringLiteral("Motion control") : QStringLiteral("运动控制"));

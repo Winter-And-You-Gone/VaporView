@@ -206,6 +206,16 @@ int main(int argc, char **argv)
         check(configurationRequests == 1, "home configuration action emits one navigation request");
         check(pages->currentWidget() == configuration, "home configuration action opens device configuration");
         auto *panel = find<QWidget>(window, "emFwc3ConnectionPanel");
+        auto *emTab = find<QPushButton>(window, "deviceAttenuatorTab");
+        auto *stepperTab = find<QPushButton>(window, "deviceStepperTab");
+        pages->setCurrentWidget(homePage);
+        find<QPushButton>(window, "homeStepperConfigure")->click();
+        check(pages->currentWidget() == configuration && stepperTab->isChecked() && !panel->isVisible(),
+              "home stepper configuration opens the FPGA page");
+        pages->setCurrentWidget(homePage);
+        find<QPushButton>(*homeMotion, "homeMotionConfigure")->click();
+        check(pages->currentWidget() == configuration && emTab->isChecked() && panel->isVisible(),
+              "home attenuator configuration restores the EM-FWC3 page");
         window.resize(1920, 900);
         until("wide configuration card settles", [&] {
             auto *serial = configuration->findChild<QWidget *>(QStringLiteral("deviceEpsilonPortCombo"));
@@ -326,8 +336,9 @@ int main(int argc, char **argv)
         check(configuration->isAncestorOf(panel) && pages->indexOf(page) == -1 && pages->count() == 7,
               "motion controls belong to device configuration without a separate navigation page");
         auto *header = panel->findChild<QWidget*>(QStringLiteral("sectionTitleBar"));
-        check(header->isAncestorOf(port) && header->isAncestorOf(connect) &&
-              header->isAncestorOf(find<QPushButton>(*panel, "emFwc3Disconnect")), "serial and connection actions are in the card title bar");
+        check(header && port->parentWidget() == connect->parentWidget() &&
+              port->parentWidget() == find<QPushButton>(*panel, "emFwc3Disconnect")->parentWidget(),
+              "connection controls share the row below the header");
         auto *selector = find<QComboBox>(*page, "emFwc3ChannelSelector");
         check(selector->isHidden() && selector->currentIndex() == 0 && selector->count() == 3,
               "configuration hides channel selection and defaults to channel one");
@@ -524,6 +535,14 @@ int main(int argc, char **argv)
         for (bool english : {false, true}) for (bool dark : {false, true}) for (int scale : {100, 130}) {
             QFont font = app.font(); font.setPointSizeF(10 * scale / 100.0); host.setFont(font);
             page->setTheme(dark, scale); page->setLanguage(english);
+            auto *summary = find<QWidget>(*page, "emFwc3StepperFooter")->findChild<QLabel *>();
+            for (bool ready : {true, false}) {
+                page->setStepperReady(ready);
+                const QString expected = english
+                    ? (ready ? QStringLiteral("Stepper Motor · Ready") : QStringLiteral("Stepper Motor · Offline"))
+                    : (ready ? QStringLiteral("另一电机：步进电机 · 已就绪") : QStringLiteral("另一电机：步进电机 · 未连接"));
+                check(summary && summary->text() == expected, "stepper footer names the motor in both connection states");
+            }
             check(find<QComboBox>(*page, "emFwc3ChannelSelector")->isHidden(), "theme and language changes never reveal the channel selector");
             for (int width : {1200, 1000, 800, 600}) {
                 host.resize(width, 1100); QApplication::processEvents();
@@ -543,9 +562,8 @@ int main(int argc, char **argv)
                 auto *connection = find<QLabel>(*page, "emFwc3ConnectionState");
                 auto *model = find<QLabel>(*page, "emFwc3MotorType");
                 auto *identity = connection->parentWidget();
-                check(identity == model->parentWidget() && identity->parentWidget() == port->parentWidget() &&
-                          bounds(connection).bottom() < bounds(model).top() && bounds(identity).right() < bounds(port).left() &&
-                          sameRow(identity, port), "connection state and motor model stack just before the serial selector");
+                check(sameRow(model, connection) && bounds(header).bottom() < bounds(port).top(),
+                      "motor identity and connection state appear above the serial selector");
                 check(connection->height() >= connection->fontMetrics().height() && model->height() >= model->fontMetrics().height(),
                       "both connection details fit in their rows at each font scale");
                 if (width == 1200)

@@ -48,7 +48,7 @@ QDoubleSpinBox *angle(QWidget *parent, const QString& name, bool step)
     auto *spin = new QDoubleSpinBox(parent); spin->setObjectName(name);
     // These are numeric input limits, not claims about the connected mechanism's travel.
     spin->setRange(step ? 0.001 : -1000000, 1000000); spin->setDecimals(3);
-    spin->setSuffix(QStringLiteral("°")); spin->setValue(step ? 1 : 0);
+    spin->setValue(step ? 1 : 0);
     spin->setKeyboardTracking(false); return spin;
 }
 }
@@ -70,6 +70,8 @@ struct MotionControlPage::State
     QList<QWidget*> normalActions;
     QList<QWidget*> stopActions;
     bool english = false;
+    QLabel *stepperSummary = nullptr;
+    bool stepperReady = false;
     bool wasConnected = false;
     QString savedPort, savedStatus;
     bool savedStatusVisible = false, savedStatusError = false;
@@ -99,7 +101,7 @@ MotionControlPage::MotionControlPage(QWidget *parent, const QString& sdkDirector
     s.connectionControls = new QWidget(s.header);
     auto *connectionLayout = new QHBoxLayout(s.connectionControls);
     connectionLayout->setContentsMargins(0, 0, 0, 0); connectionLayout->setSpacing(6);
-    connectionLayout->addStretch();
+
     auto *identity = new QWidget(s.connectionControls);
     identity->setObjectName(QStringLiteral("emFwc3ConnectionIdentity"));
     auto *identityLayout = new QVBoxLayout(identity);
@@ -108,17 +110,10 @@ MotionControlPage::MotionControlPage(QWidget *parent, const QString& sdkDirector
     s.connection = new QLabel(identity);
     s.connection->setObjectName(QStringLiteral("emFwc3ConnectionState"));
     identityLayout->addWidget(s.connection);
-    auto *modelRow = new QHBoxLayout;
-    modelRow->setSpacing(6);
-    auto *modelLabel = label(identity, "电机型号", "Motor type");
-    modelLabel->setWordWrap(false);
-    auto *motorType = new QLabel(QStringLiteral("CEM-FPM"), identity);
+    auto *motorType = new QLabel(QStringLiteral("CEM-FPM"), s.header);
     motorType->setObjectName(QStringLiteral("emFwc3MotorType"));
-    modelRow->addWidget(modelLabel);
-    modelRow->addWidget(motorType);
-    modelRow->addStretch();
-    identityLayout->addLayout(modelRow);
-    connectionLayout->addWidget(identity, 0, Qt::AlignVCenter);
+    s.headerLayout->addWidget(motorType, 0, 1);
+    s.headerLayout->addWidget(identity, 0, 2, Qt::AlignRight);
     s.port = new SingleLevelPopupComboBox(s.connectionControls); s.port->setEditable(true); s.port->setInsertPolicy(QComboBox::NoInsert);
     s.port->setObjectName(QStringLiteral("emFwc3Port")); s.port->setFixedWidth(110);
     s.port->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
@@ -126,14 +121,14 @@ MotionControlPage::MotionControlPage(QWidget *parent, const QString& sdkDirector
     s.refreshPorts = button(s.connectionControls, "emFwc3RefreshPorts", "刷新串口", "Refresh ports"); connectionLayout->addWidget(s.refreshPorts);
     s.connect = button(s.connectionControls, "emFwc3Connect", "连接", "Connect"); connectionLayout->addWidget(s.connect);
     s.disconnect = button(s.connectionControls, "emFwc3Disconnect", "断开", "Disconnect"); connectionLayout->addWidget(s.disconnect);
-    s.headerLayout->addWidget(s.connectionControls, 0, 1);
-    s.header->installEventFilter(this);
+    connectionLayout->addStretch();
+
     s.headerLayout->setColumnStretch(1, 1); outer->addWidget(s.header);
     s.wrappedConnectionRow = new QWidget(this);
     auto *wrappedConnectionLayout = new QHBoxLayout(s.wrappedConnectionRow);
-    wrappedConnectionLayout->setContentsMargins(10, 4, 10, 4);
+    wrappedConnectionLayout->setContentsMargins(12, 4, 12, 4);
     outer->addWidget(s.wrappedConnectionRow);
-    s.wrappedConnectionRow->hide();
+    wrappedConnectionLayout->addWidget(s.connectionControls);
 
     auto *content = new QWidget(this); content->setObjectName(QStringLiteral("emFwc3CardBody"));
     content->setAttribute(Qt::WA_StyledBackground, true);
@@ -151,8 +146,10 @@ MotionControlPage::MotionControlPage(QWidget *parent, const QString& sdkDirector
         auto *v = new QVBoxLayout(card); v->setContentsMargins(0, 0, 0, 0); v->setSpacing(8);
         auto *moves = new QGridLayout; moves->setHorizontalSpacing(12); moves->setVerticalSpacing(6);
         auto *angleGroup = new QWidget(card);
+        angleGroup->setObjectName(QStringLiteral("emFwc3AngleGroup"));
+        angleGroup->setAttribute(Qt::WA_StyledBackground);
         auto *angleRow = new QHBoxLayout(angleGroup);
-        angleRow->setContentsMargins(0, 0, 0, 0);
+        angleRow->setContentsMargins(5, 4, 5, 4);
         angleRow->setSpacing(6);
         auto *positionLabel = label(angleGroup, "当前角度", "Current angle");
         positionLabel->setWordWrap(false);
@@ -160,15 +157,15 @@ MotionControlPage::MotionControlPage(QWidget *parent, const QString& sdkDirector
         s.positions[i] = new QLabel(QStringLiteral("—"), angleGroup);
         s.positions[i]->setObjectName(QStringLiteral("emFwc3Position") + suffix);
         angleRow->addWidget(s.positions[i]);
-        angleRow->addSpacing(8);
-        auto *targetLabel = label(angleGroup, "目标角度", "Target angle");
+        angleRow->addStretch();
+        auto *targetLabel = label(angleGroup, "目标", "Target");
         targetLabel->setWordWrap(false);
         angleRow->addWidget(targetLabel);
         s.targets[i] = angle(angleGroup, QStringLiteral("emFwc3Target") + suffix, false);
         angleRow->addWidget(s.targets[i]);
+        angleRow->addWidget(new QLabel(QStringLiteral("°"), angleGroup));
         auto *go = button(angleGroup, qPrintable(QStringLiteral("emFwc3Go") + suffix), "定位", "Move to target");
         angleRow->addWidget(go);
-        angleRow->addStretch();
         s.normalActions << go << s.targets[i];
         connect(go, &QPushButton::clicked, this, [this, i] { run(EmFwc3Session::Command::Absolute, i, state_->targets[i]->value()); });
         auto *stepGroup = new QWidget(card); auto *stepRow = new QHBoxLayout(stepGroup);
@@ -176,6 +173,7 @@ MotionControlPage::MotionControlPage(QWidget *parent, const QString& sdkDirector
         auto *stepLabel = label(card, "相对步长", "Relative step");
         stepLabel->setProperty("motionFormLabel", true); stepRow->addWidget(stepLabel);
         s.steps[i] = angle(card, QStringLiteral("emFwc3Step") + suffix, true); stepRow->addWidget(s.steps[i]);
+        stepRow->addWidget(new QLabel(QStringLiteral("°"), stepGroup));
         connect(s.targets[i], QOverload<double>::of(&QDoubleSpinBox::valueChanged), this, [this, i] { emit channelParametersChanged(i); });
         connect(s.steps[i], QOverload<double>::of(&QDoubleSpinBox::valueChanged), this, [this, i] { emit channelParametersChanged(i); });
         auto *minus = button(card, qPrintable(QStringLiteral("emFwc3Minus") + suffix), "反向步进", "Step −");
@@ -188,7 +186,7 @@ MotionControlPage::MotionControlPage(QWidget *parent, const QString& sdkDirector
         actions->setContentsMargins(0, 0, 0, 0); actions->setSpacing(6);
         auto *home = button(card, qPrintable(QStringLiteral("emFwc3Home") + suffix), "回零", "Home");
         auto *stop = button(card, qPrintable(QStringLiteral("emFwc3Stop") + suffix), "停止", "Stop");
-        actions->addWidget(home); actions->addWidget(stop);
+        actions->addWidget(home, 1); actions->addWidget(stop, 1);
         s.normalActions << home; s.stopActions << stop;
         connect(home, &QPushButton::clicked, this, [this, i] { homeChannel(i); });
         connect(stop, &QPushButton::clicked, this, [this, i] { run(EmFwc3Session::Command::Continuous, i, 0); });
@@ -198,10 +196,12 @@ MotionControlPage::MotionControlPage(QWidget *parent, const QString& sdkDirector
         auto *continuousLayout = new QHBoxLayout(continuousBody); continuousLayout->setContentsMargins(0, 0, 0, 0); continuousLayout->setSpacing(6);
         auto *reverse = button(continuousBody, qPrintable(QStringLiteral("emFwc3Reverse") + suffix), "反向连续运行", "Run reverse");
         auto *forward = button(continuousBody, qPrintable(QStringLiteral("emFwc3Forward") + suffix), "正向连续运行", "Run forward");
-        continuousLayout->addWidget(reverse); continuousLayout->addWidget(forward);
-        a->addWidget(continuousBody); a->addStretch();
-        advanced->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
-        actions->addWidget(advanced); actions->addStretch();
+        for (auto *action : {home, stop, reverse, forward})
+            action->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+        continuousLayout->addWidget(reverse, 1); continuousLayout->addWidget(forward, 1);
+        a->addWidget(continuousBody);
+        advanced->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+        actions->addWidget(advanced, 2);
         const std::array<QWidget *, 3> groups{angleGroup, stepGroup, actionGroup};
         for (int group = 0; group < 3; ++group) moves->addWidget(groups[group], group, 0);
         moves->setColumnStretch(0, 1);
@@ -223,8 +223,8 @@ MotionControlPage::MotionControlPage(QWidget *parent, const QString& sdkDirector
     s.speedReadback = new QLabel(content); s.speedReadback->setObjectName(QStringLiteral("emFwc3SpeedReadback")); speedRow->addStretch();
     auto *deviceGroup = new QWidget(content); auto *deviceActions = new QHBoxLayout(deviceGroup);
     deviceActions->setContentsMargins(0, 0, 0, 0); deviceActions->setSpacing(6);
-    auto *save = button(content, "emFwc3SavePosition", "保存位置到设备", "Save positions to device"); deviceActions->addWidget(save);
-    s.stopAll = button(content, "emFwc3StopAll", "全部停止", "Stop all"); deviceActions->addWidget(s.stopAll); deviceActions->addWidget(s.speedReadback); deviceActions->addStretch();
+    auto *save = button(content, "emFwc3SavePosition", "保存位置到设备", "Save positions to device"); deviceActions->addWidget(save); deviceActions->addStretch();
+    s.stopAll = button(content, "emFwc3StopAll", "全部停止", "Stop all"); deviceActions->addWidget(s.stopAll); speedRow->addWidget(s.speedReadback);
     s.deviceLayout->addWidget(speedGroup, 0, 0); s.deviceLayout->addWidget(deviceGroup, 1, 0);
     s.deviceLayout->setColumnStretch(0, 1); layout->addLayout(s.deviceLayout);
     s.normalActions << s.speed << apply << save; s.stopActions << s.stopAll;
@@ -237,6 +237,16 @@ MotionControlPage::MotionControlPage(QWidget *parent, const QString& sdkDirector
     });
     s.status = new QLabel(content); s.status->setObjectName(QStringLiteral("emFwc3Status")); s.status->setWordWrap(true); s.status->hide(); layout->addWidget(s.status);
     layout->addStretch(1);
+    auto *footer = new QFrame(content);
+    footer->setObjectName(QStringLiteral("emFwc3StepperFooter"));
+    auto *footerRow = new QHBoxLayout(footer);
+    footerRow->setContentsMargins(6, 2, 4, 2);
+    s.stepperSummary = new QLabel(footer);
+    footerRow->addWidget(s.stepperSummary, 1);
+    auto *switchMotor = button(footer, "emFwc3SwitchStepper", "切换至步进电机 →", "Switch to stepper →");
+    footerRow->addWidget(switchMotor);
+    layout->addWidget(footer);
+    connect(switchMotor, &QPushButton::clicked, this, &MotionControlPage::stepperRequested);
     outer->addWidget(content);
     connect(s.refreshPorts, &QPushButton::clicked, this, &MotionControlPage::refreshPorts);
     connect(s.connect, &QPushButton::clicked, this, &MotionControlPage::connectDevice);
@@ -372,14 +382,12 @@ void MotionControlPage::refresh()
         : snapshot.connected ? text("已连接 · 本机 USB 直连", "Connected · local USB") : text("未连接", "Disconnected");
     if (s.connection->text() != connection) {
         s.connection->setText(connection);
-        QTimer::singleShot(0, this, &MotionControlPage::reflow);
     }
     for (int i = 0; i < 3; ++i) s.positions[i]->setText(snapshot.continuousMotion ? text("读取已暂停", "Reading paused") : snapshot.connected && snapshot.valid[i]
         ? QString::number(snapshot.positions[i], 'f', 3) + QStringLiteral("°") : QStringLiteral("—"));
     const QString speedReadback = text("速度读回：%1", "Speed readback: %1").arg(snapshot.connected && snapshot.speedValid ? QString::number(snapshot.speed) : QStringLiteral("—"));
     if (s.speedReadback->text() != speedReadback) {
         s.speedReadback->setText(speedReadback);
-        QTimer::singleShot(0, this, &MotionControlPage::reflow);
     }
     for (auto *w : s.normalActions) w->setEnabled(snapshot.connected && !snapshot.busy && !snapshot.continuousMotion);
     for (auto *w : s.stopActions) w->setEnabled(snapshot.connected);
@@ -396,6 +404,13 @@ void MotionControlPage::setStatus(const QString& message, bool error)
     state_->status->style()->unpolish(state_->status); state_->status->style()->polish(state_->status);
     state_->status->setVisible(!message.isEmpty());
 }
+void MotionControlPage::setStepperReady(bool ready)
+{
+    state_->stepperReady = ready;
+    const QString summary = ready ? text("另一电机：步进电机 · 已就绪", "Stepper Motor · Ready")
+                                  : text("另一电机：步进电机 · 未连接", "Stepper Motor · Offline");
+    if (state_->stepperSummary->text() != summary) state_->stepperSummary->setText(summary);
+}
 void MotionControlPage::setLanguage(bool english)
 {
     auto& s = *state_; s.english = english;
@@ -410,24 +425,24 @@ void MotionControlPage::setLanguage(bool english)
         }
     };
     translate(this);
+    setStepperReady(s.stepperReady);
+    s.title->setText(text("EM-FWC3 衰减片电机", "EM-FWC3 Attenuator"));
     s.port->setAccessibleName(text("串口", "COM port"));
     s.channel->setAccessibleName(text("通道", "Channel"));
     for (int i = 0; i < 3; ++i) {
         s.channel->setItemText(i, text("通道 %1", "Channel %1").arg(i + 1));
     }
-    refresh(); reflow();
+    refresh();
 }
 void MotionControlPage::setTheme(bool dark, int fontScalePercent)
 {
     state_->header->setFixedHeight(qRound(40 * fontScalePercent / 100.0));
-    state_->port->setFixedWidth(qRound(110 * fontScalePercent / 100.0));
-    for (auto *label : findChildren<QLabel *>())
-        if (label->property("motionFormLabel").toBool()) label->setFixedWidth(qRound(100 * fontScalePercent / 100.0));
+    state_->port->setFixedWidth(qRound(132 * fontScalePercent / 100.0));
     for (int i = 0; i < 3; ++i) {
-        state_->targets[i]->setFixedWidth(qRound(150 * fontScalePercent / 100.0));
-        state_->steps[i]->setFixedWidth(qRound(150 * fontScalePercent / 100.0));
+        state_->targets[i]->setFixedWidth(qRound(118 * fontScalePercent / 100.0));
+        state_->steps[i]->setFixedWidth(qRound(118 * fontScalePercent / 100.0));
     }
-    state_->speed->setFixedWidth(qRound(150 * fontScalePercent / 100.0));
+    state_->speed->setFixedWidth(qRound(118 * fontScalePercent / 100.0));
     const QString style = applyAppThemeTokens(QStringLiteral(
         "QFrame[emFwc3Card=true] { background-color: @vv-surface-raised; color: @vv-text; border: 1px solid @vv-border; border-radius: 12px; }"
         "QFrame[emFwc3Card=true] > QWidget#sectionTitleBar { background-color: @vv-surface-raised; border: none; border-bottom: 1px solid @vv-border; border-top-left-radius: 11px; border-top-right-radius: 11px; min-height: %4px; max-height: %4px; }"
@@ -435,43 +450,25 @@ void MotionControlPage::setTheme(bool dark, int fontScalePercent)
         "QLabel, QLabel#sectionTitleLabel { background-color: transparent; color: @vv-text; border: none; }"
         "QWidget#emFwc3ConnectionIdentity QLabel { font-size: %5px; }"
         "QStackedWidget, QStackedWidget > QWidget { background-color: transparent; border: none; }"
-        "QPushButton { min-width: 0px; padding: 3px 10px; min-height: %3px; max-height: %3px; }"
+        "QPushButton { min-width: 0px; padding: 3px 5px; min-height: %3px; max-height: %3px; }"
         "QComboBox, QSpinBox, QDoubleSpinBox { min-height: %3px; max-height: %3px; }"
         "QWidget#sectionTitleBar QLabel#sectionTitleLabel { font-size: %2px; font-weight: 700; padding: 0px; margin: 0px; }"
         "QLabel[emFwc3Error=true] { color: @vv-danger; }"
-        "QLabel#emFwc3Position1, QLabel#emFwc3Position2, QLabel#emFwc3Position3 { font-size: %1px; font-weight: 600; }"
+        "QLabel#emFwc3Position1, QLabel#emFwc3Position2, QLabel#emFwc3Position3 { color: @vv-primary; font-family: Consolas; font-size: %1px; font-weight: 600; }"
+        "QFrame#emFwc3StepperFooter { background: @vv-surface-alt; border: none; border-radius: 6px; }"
+        "QPushButton#emFwc3RefreshPorts, QPushButton#emFwc3Disconnect, QPushButton#emFwc3SwitchStepper { background: @vv-surface-alt; color: @vv-text-secondary; border: 1px solid @vv-border; border-radius: 5px; }"
+        "QPushButton#emFwc3Disconnect:disabled { color: @vv-text-disabled; }"
+        "QPushButton#emFwc3Connect:enabled, QPushButton#emFwc3Go1:enabled, QPushButton#emFwc3Go2:enabled, QPushButton#emFwc3Go3:enabled { background-color: @vv-primary; color: @vv-white; }"
+        "QWidget#emFwc3AngleGroup { background: @vv-primary-subtle; border-radius: 6px; }"
+        "QLabel#emFwc3ConnectionState { background: @vv-surface-alt; border-radius: 8px; padding: 1px 5px; }"
         "QPushButton#emFwc3StopAll:enabled, QPushButton#emFwc3Stop1:enabled, QPushButton#emFwc3Stop2:enabled, QPushButton#emFwc3Stop3:enabled { background-color: @vv-danger; color: @vv-text-inverse; }"
-    ).arg(qRound(24 * fontScalePercent / 100.0)).arg(qRound(16 * fontScalePercent / 100.0)).arg(qRound(24 * fontScalePercent / 100.0)).arg(qRound(40 * fontScalePercent / 100.0) - 1).arg(qRound(12 * fontScalePercent / 100.0)), dark);
+    ).arg(qRound(20 * fontScalePercent / 100.0)).arg(qRound(16 * fontScalePercent / 100.0)).arg(qRound(24 * fontScalePercent / 100.0)).arg(qRound(40 * fontScalePercent / 100.0) - 1).arg(qRound(12 * fontScalePercent / 100.0)), dark);
     setStyleSheet(style);
     setPalette(appThemePalette(dark));
     for (auto *position : state_->positions) {
         position->ensurePolished();
-        position->setFixedWidth(std::max(position->fontMetrics().horizontalAdvance(QStringLiteral("-1000000.000°")),
-            position->fontMetrics().horizontalAdvance(QStringLiteral("Reading paused"))) + 4);
+        position->setMinimumWidth(position->fontMetrics().horizontalAdvance(QStringLiteral("-360.000°")));
     }
-    reflow();
-}
-void MotionControlPage::resizeEvent(QResizeEvent *event) { QFrame::resizeEvent(event); reflow(); }
-bool MotionControlPage::eventFilter(QObject *watched, QEvent *event)
-{
-    if (watched == state_->header && event->type() == QEvent::LayoutRequest)
-        QTimer::singleShot(0, this, &MotionControlPage::reflow);
-    return QFrame::eventFilter(watched, event);
-}
-void MotionControlPage::reflow()
-{
-    auto& s = *state_;
-    const bool wrap = width() - 34 < s.title->sizeHint().width() + s.connectionControls->layout()->sizeHint().width();
-    if (wrap && s.connectionControls->parentWidget() == s.header) {
-        s.headerLayout->removeWidget(s.connectionControls);
-        s.wrappedConnectionRow->layout()->addWidget(s.connectionControls);
-        s.connectionControls->show();
-        s.wrappedConnectionRow->show();
-    } else if (!wrap && s.connectionControls->parentWidget() != s.header) {
-        s.wrappedConnectionRow->layout()->removeWidget(s.connectionControls);
-        s.headerLayout->addWidget(s.connectionControls, 0, 1);
-        s.connectionControls->show();
-        s.wrappedConnectionRow->hide();
-    }
+
 }
 }

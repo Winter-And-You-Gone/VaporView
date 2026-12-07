@@ -2690,7 +2690,7 @@ void MainWindow::setupCentralWidget()
         homeEmMotorCard);
     homeEmMotorCard->findChild<QWidget *>(QStringLiteral("homeEmMotorBody"))->layout()->addWidget(state_->home_motion_panel_);
     connect(state_->home_motion_panel_, &VaporView::Ground::Motion::HomeMotionPanel::openConfigurationRequested,
-            state_->device_config_nav_btn_, &QPushButton::click);
+            this, [this] { state_->device_config_nav_btn_->click(); state_->device_config_.attenuator_tab->click(); });
     connect(state_->home_motion_panel_, &VaporView::Ground::Motion::HomeMotionPanel::layoutHeightChanged,
             this, &MainWindow::queueResponsiveHomeLayoutRefresh);
     connect(state_->motion_page_->session(), &VaporView::Ground::Motion::EmFwc3Session::stateChanged,
@@ -3096,8 +3096,8 @@ void MainWindow::setupDeviceConfigPage()
     serialLayout->addWidget(serialTitleBar);
 
     constexpr int kDeviceConfigPortComboWidth = 108;
-    constexpr int kDeviceConfigBaudComboWidth = 100;
-    constexpr int kDeviceConfigRateComboWidth = 76;
+    constexpr int kDeviceConfigBaudComboWidth = 96;
+    constexpr int kDeviceConfigRateComboWidth = 68;
 
     auto createCombo = [this](QWidget *parent, int width, bool editable = false) {
         auto *combo = new VaporView::SingleLevelPopupComboBox(parent);
@@ -3226,8 +3226,8 @@ void MainWindow::setupDeviceConfigPage()
     auto *formWidget = new QWidget(formRowWidget);
     formWidget->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Minimum);
     auto *formLayout = new QGridLayout(formWidget);
-    formLayout->setContentsMargins(6, 4, 6, 8);
-    formLayout->setHorizontalSpacing(6);
+    formLayout->setContentsMargins(3, 4, 3, 8);
+    formLayout->setHorizontalSpacing(3);
     formLayout->setVerticalSpacing(5);
 
     auto createColumnHeader = [formLayout, formWidget](
@@ -4037,17 +4037,53 @@ void MainWindow::setupDeviceConfigPage()
     motionTitleLayout->addWidget(motionTitleCluster, 0, Qt::AlignVCenter | Qt::AlignLeft);
     motionTitleLayout->addStretch();
     motionLayout->addWidget(motionTitleBar);
-    auto *motionSubcards = new QVBoxLayout;
+    auto *stack = new QStackedWidget(motionCard);
+    auto *track = new QFrame(motionTitleBar);
+    track->setObjectName(QStringLiteral("deviceMotorTabs"));
+    auto *segments = new QHBoxLayout(track);
+    segments->setContentsMargins(2, 2, 2, 2);
+    segments->setSpacing(2);
+    motionTitleLayout->addWidget(track);
+    auto *tabs = new QButtonGroup(track);
+    auto addTab = [&](const QString &name, int index) {
+        auto *tab = new QPushButton(track);
+        tab->setObjectName(name);
+        tab->setCheckable(true);
+        tabs->addButton(tab, index);
+        segments->addWidget(tab);
+        return tab;
+    };
+    state_->device_config_.attenuator_tab = addTab(QStringLiteral("deviceAttenuatorTab"), 0);
+    state_->device_config_.stepper_tab = addTab(QStringLiteral("deviceStepperTab"), 1);
+    state_->device_config_.attenuator_tab->setChecked(true);
+    connect(tabs, &QButtonGroup::idClicked, stack, &QStackedWidget::setCurrentIndex);
+    connect(state_->motion_page_, &VaporView::Ground::Motion::MotionControlPage::stepperRequested,
+            state_->device_config_.stepper_tab, &QPushButton::click);
+    stack->setContentsMargins(5, 5, 5, 5);
+    stack->addWidget(state_->motion_page_);
+    auto *stepperPage = new QWidget(stack);
+    stack->addWidget(stepperPage);
+    // Only the visible motor contributes to the width of the two-card layout.
+    stepperPage->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+    connect(stack, &QStackedWidget::currentChanged, stack, [stack](int current) {
+        for (int i = 0; i < stack->count(); ++i) {
+            auto *page = stack->widget(i);
+            auto policy = page->sizePolicy();
+            policy.setHorizontalPolicy(i == current ? QSizePolicy::Expanding : QSizePolicy::Ignored);
+            page->setSizePolicy(policy);
+        }
+    });
+    auto *motionSubcards = new QVBoxLayout(stepperPage);
     state_->device_config_.motion_subcards_layout = motionSubcards;
-    motionSubcards->setContentsMargins(8, 8, 8, 8);
+    motionSubcards->setContentsMargins(0, 0, 0, 0);
     motionSubcards->setSpacing(8);
-    motionSubcards->addWidget(state_->motion_page_);
-    motionLayout->addLayout(motionSubcards);
+    motionLayout->addWidget(stack);
     motionLayout->addStretch();
 
     auto *deviceCardsLayout = new QGridLayout;
     deviceCardsLayout->setContentsMargins(0, 0, 0, 0);
-    deviceCardsLayout->setSpacing(contentLayout->spacing());
+    deviceCardsLayout->setVerticalSpacing(contentLayout->spacing());
+    deviceCardsLayout->setHorizontalSpacing(6);
     deviceCardsLayout->addWidget(serialCard, 0, 0, Qt::AlignLeft);
     deviceCardsLayout->addWidget(motionCard, 1, 0);
     contentLayout->addLayout(deviceCardsLayout);
@@ -4629,7 +4665,7 @@ void MainWindow::updateDeviceConfigTexts()
     }
     if (state_->device_config_.ptb_rate_lbl) state_->device_config_.ptb_rate_lbl->setText(state_->is_english_ ? "Rate:" : "频率:");
     if (state_->device_config_.hc2a_rate_lbl) state_->device_config_.hc2a_rate_lbl->setText(state_->is_english_ ? "Rate:" : "频率:");
-    if (state_->device_config_.lidar_rate_lbl) state_->device_config_.lidar_rate_lbl->setText(state_->is_english_ ? "Host rate:" : "刷新率:");
+    if (state_->device_config_.lidar_rate_lbl) state_->device_config_.lidar_rate_lbl->setText(state_->is_english_ ? "Refresh" : "刷新");
     if (state_->device_config_.lidar_rate_combo) state_->device_config_.lidar_rate_combo->setToolTip(state_->is_english_ ? QStringLiteral("SDFM300: host refresh limit only. Device output automatically switches between 1000 and 50 Hz.") : QStringLiteral("SDFM300：仅限制主机刷新率；设备根据回波自动切换 1000 / 50 Hz，不下发频率命令。"));
     if (state_->device_config_.temperature_rate_lbl) state_->device_config_.temperature_rate_lbl->setText(state_->is_english_ ? "Poll:" : "轮询:");
     if (state_->device_config_.ai8_temperature_rate_lbl) state_->device_config_.ai8_temperature_rate_lbl->setText(state_->is_english_ ? "Poll:" : "轮询:");
