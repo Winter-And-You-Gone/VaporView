@@ -5,6 +5,7 @@
 #include "SerialBaudRate.h"
 #include "SkyConsoleDiagnostics.h"
 #include <QElapsedTimer>
+#include <QLocalSocket>
 
 #include <QCommandLineParser>
 #include <QCoreApplication>
@@ -295,5 +296,15 @@ int main(int argc, char *argv[])
         return 3;
     }
 
+    QLocalSocket simulationOwner;
+    const QString owner = qEnvironmentVariable("VAPORVIEW_SIMULATION_OWNER");
+    if (options.simulate_fpga && !owner.isEmpty()) {
+        QObject::connect(&simulationOwner, &QLocalSocket::disconnected, &app, &QCoreApplication::quit);
+        simulationOwner.connectToServer(owner);
+        if (!simulationOwner.waitForConnected(3000)) {
+            runtime.stop();
+            return 5;
+        }
+    }
     return app.exec();
 }

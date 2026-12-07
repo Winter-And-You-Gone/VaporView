@@ -343,6 +343,7 @@ private:
     void resetUiTestRecording();
     bool isUiTestMode() const;
     bool canEnterUiTestMode(QString *reason = nullptr) const;
+    void setRemoteSimulationEnabled(QAction *action, bool enabled);
     void setUiTestModeEnabled(bool enabled);
     void setUiTestScenario(VaporView::Ground::Devices::UiTestScenario scenario);
     void applyUiTestSnapshot();

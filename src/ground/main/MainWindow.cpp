@@ -1,6 +1,8 @@
 #include "ground/calibration/CalibrationService.h"
 #include "ground/main/GroundMainWindowImplementation.h"
 #include "ground/main/UiTestReplayWindow.h"
+#include <QProcess>
+#include <QLocalServer>
 #include "LogContext.h"
 #include "shared/diagnostics/UiStallTracer.h"
 #include <QPointer>
@@ -695,6 +697,13 @@ MainWindow::MainWindow(QWidget *parent, std::shared_ptr<VaporView::Ground::Calib
 
 MainWindow::~MainWindow()
 {
+    if (auto *simulation = findChild<QProcess *>("remoteSimulationProcess")) {
+        simulation->disconnect(this);
+        delete simulation->findChild<QLocalServer *>();
+        if (simulation->state() != QProcess::NotRunning && !simulation->waitForFinished(3000))
+            simulation->kill();
+        delete simulation;
+    }
     if (state_->gateway_tray_) state_->gateway_tray_->hide();
     state_->gateway_service_.reset();
     qApp->removeEventFilter(this);

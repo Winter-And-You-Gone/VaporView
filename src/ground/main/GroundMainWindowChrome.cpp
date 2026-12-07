@@ -410,6 +410,8 @@ void MainWindow::setEnglish(bool english)
     setNativeMenuTitle(state_->view_menu_, english ? QStringLiteral("&View") : QStringLiteral("视图(&V)"));
     setNativeMenuTitle(state_->developer_menu_, english ? QStringLiteral("Develo&per") : QStringLiteral("开发者(&P)"));
     state_->developer_options_action_->setText(english ? QStringLiteral("Developer Options") : QStringLiteral("开发者选项"));
+    if (auto *simulation = findChild<QAction *>("remoteSimulationAction"))
+        simulation->setText(english ? QStringLiteral("Remote Simulation Test Mode") : QStringLiteral("远程模拟测试模式"));
     if (state_->ui_test_mode_action_)
     {
         state_->ui_test_mode_action_->setText(english ? QStringLiteral("UI Test Mode") : QStringLiteral("界面测试模式"));
