@@ -1143,6 +1143,7 @@ void sensorConfiguration(){
         const bool baud=source==0x40||source==0x42||source==0x45;
         const quint32 address=base+(baud?0x10:source==0x46?0x2c:0x14),value=baud?(source==0x40?9600:460800):500;
         request[baud?"baud":"poll_ms"]=int(value);
+        if(source==0x43)request["parameters"] = QJsonObject{{"address",0x77}};
         connected.controller.connectSensor(request);connected.finish();
         require(connected.diagnostics.isEmpty()&&connected.controller.hardwareValues().value(address)==value
             &&connected.controller.hardwareValues().value(base+4)==1,"connect applies and verifies the staged parameter before enabling");
@@ -1150,6 +1151,7 @@ void sensorConfiguration(){
         const int written=indexOfWrite(connected.transport->commands,address,value);
         for(int i=0;i<connected.transport->commands.size();++i) {
             const auto& command=connected.transport->commands[i];
+            if(source==0x43)require(command.message!=5,"BMP390 loads staged parameters on enable without a disabled commit");
             if(i>written&&command.message==2&&command.address==address)verified=true;
             if(command.message==0xb&&command.value==1){require(command.source==source&&verified,"only target sensor starts after parameter readback");enabled=true;}
         }
