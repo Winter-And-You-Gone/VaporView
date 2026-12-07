@@ -3070,7 +3070,7 @@ void MainWindow::setupDeviceConfigPage()
     serialLayout->addWidget(serialTitleBar);
 
     constexpr int kDeviceConfigPortComboWidth = 108;
-    constexpr int kDeviceConfigBaudComboWidth = 84;
+    constexpr int kDeviceConfigBaudComboWidth = 96;
     constexpr int kDeviceConfigRateComboWidth = 68;
 
     auto createCombo = [this](QWidget *parent, int width, bool editable = false) {
@@ -4012,19 +4012,27 @@ void MainWindow::setupDeviceConfigPage()
     motionTitleLayout->addStretch();
     motionLayout->addWidget(motionTitleBar);
     auto *stack = new QStackedWidget(motionCard);
-    auto *tabs = new QButtonGroup(motionTitleBar);
+    auto *track = new QFrame(motionTitleBar);
+    track->setObjectName(QStringLiteral("deviceMotorTabs"));
+    auto *segments = new QHBoxLayout(track);
+    segments->setContentsMargins(2, 2, 2, 2);
+    segments->setSpacing(2);
+    motionTitleLayout->addWidget(track);
+    auto *tabs = new QButtonGroup(track);
     auto addTab = [&](const QString &name, int index) {
-        auto *tab = new QPushButton(motionTitleBar);
+        auto *tab = new QPushButton(track);
         tab->setObjectName(name);
         tab->setCheckable(true);
         tabs->addButton(tab, index);
-        motionTitleLayout->addWidget(tab);
+        segments->addWidget(tab);
         return tab;
     };
     state_->device_config_.attenuator_tab = addTab(QStringLiteral("deviceAttenuatorTab"), 0);
     state_->device_config_.stepper_tab = addTab(QStringLiteral("deviceStepperTab"), 1);
     state_->device_config_.attenuator_tab->setChecked(true);
     connect(tabs, &QButtonGroup::idClicked, stack, &QStackedWidget::setCurrentIndex);
+    connect(state_->motion_page_, &VaporView::Ground::Motion::MotionControlPage::stepperRequested,
+            state_->device_config_.stepper_tab, &QPushButton::click);
     stack->setContentsMargins(5, 5, 5, 5);
     stack->addWidget(state_->motion_page_);
     auto *stepperPage = new QWidget(stack);

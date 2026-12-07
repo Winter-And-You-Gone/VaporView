@@ -70,6 +70,8 @@ struct MotionControlPage::State
     QList<QWidget*> normalActions;
     QList<QWidget*> stopActions;
     bool english = false;
+    QLabel *stepperSummary = nullptr;
+    bool stepperReady = false;
     bool wasConnected = false;
     QString savedPort, savedStatus;
     bool savedStatusVisible = false, savedStatusError = false;
@@ -99,7 +101,7 @@ MotionControlPage::MotionControlPage(QWidget *parent, const QString& sdkDirector
     s.connectionControls = new QWidget(s.header);
     auto *connectionLayout = new QHBoxLayout(s.connectionControls);
     connectionLayout->setContentsMargins(0, 0, 0, 0); connectionLayout->setSpacing(6);
-    connectionLayout->addStretch();
+
     auto *identity = new QWidget(s.connectionControls);
     identity->setObjectName(QStringLiteral("emFwc3ConnectionIdentity"));
     auto *identityLayout = new QVBoxLayout(identity);
@@ -119,11 +121,12 @@ MotionControlPage::MotionControlPage(QWidget *parent, const QString& sdkDirector
     s.refreshPorts = button(s.connectionControls, "emFwc3RefreshPorts", "刷新串口", "Refresh ports"); connectionLayout->addWidget(s.refreshPorts);
     s.connect = button(s.connectionControls, "emFwc3Connect", "连接", "Connect"); connectionLayout->addWidget(s.connect);
     s.disconnect = button(s.connectionControls, "emFwc3Disconnect", "断开", "Disconnect"); connectionLayout->addWidget(s.disconnect);
+    connectionLayout->addStretch();
 
     s.headerLayout->setColumnStretch(1, 1); outer->addWidget(s.header);
     s.wrappedConnectionRow = new QWidget(this);
     auto *wrappedConnectionLayout = new QHBoxLayout(s.wrappedConnectionRow);
-    wrappedConnectionLayout->setContentsMargins(10, 4, 10, 4);
+    wrappedConnectionLayout->setContentsMargins(12, 4, 12, 4);
     outer->addWidget(s.wrappedConnectionRow);
     wrappedConnectionLayout->addWidget(s.connectionControls);
 
@@ -234,6 +237,16 @@ MotionControlPage::MotionControlPage(QWidget *parent, const QString& sdkDirector
     });
     s.status = new QLabel(content); s.status->setObjectName(QStringLiteral("emFwc3Status")); s.status->setWordWrap(true); s.status->hide(); layout->addWidget(s.status);
     layout->addStretch(1);
+    auto *footer = new QFrame(content);
+    footer->setObjectName(QStringLiteral("emFwc3StepperFooter"));
+    auto *footerRow = new QHBoxLayout(footer);
+    footerRow->setContentsMargins(6, 2, 4, 2);
+    s.stepperSummary = new QLabel(footer);
+    footerRow->addWidget(s.stepperSummary, 1);
+    auto *switchMotor = button(footer, "emFwc3SwitchStepper", "切换至步进电机 →", "Switch to stepper →");
+    footerRow->addWidget(switchMotor);
+    layout->addWidget(footer);
+    connect(switchMotor, &QPushButton::clicked, this, &MotionControlPage::stepperRequested);
     outer->addWidget(content);
     connect(s.refreshPorts, &QPushButton::clicked, this, &MotionControlPage::refreshPorts);
     connect(s.connect, &QPushButton::clicked, this, &MotionControlPage::connectDevice);
@@ -391,6 +404,13 @@ void MotionControlPage::setStatus(const QString& message, bool error)
     state_->status->style()->unpolish(state_->status); state_->status->style()->polish(state_->status);
     state_->status->setVisible(!message.isEmpty());
 }
+void MotionControlPage::setStepperReady(bool ready)
+{
+    state_->stepperReady = ready;
+    const QString summary = ready ? text("另一电机：FPGA 步进电机 · 已就绪", "FPGA stepper · Ready")
+                                  : text("另一电机：FPGA 步进电机 · 未连接", "FPGA stepper · Offline");
+    if (state_->stepperSummary->text() != summary) state_->stepperSummary->setText(summary);
+}
 void MotionControlPage::setLanguage(bool english)
 {
     auto& s = *state_; s.english = english;
@@ -405,6 +425,7 @@ void MotionControlPage::setLanguage(bool english)
         }
     };
     translate(this);
+    setStepperReady(s.stepperReady);
     s.title->setText(text("EM-FWC3 衰减片电机", "EM-FWC3 Attenuator"));
     s.port->setAccessibleName(text("串口", "COM port"));
     s.channel->setAccessibleName(text("通道", "Channel"));
@@ -416,12 +437,12 @@ void MotionControlPage::setLanguage(bool english)
 void MotionControlPage::setTheme(bool dark, int fontScalePercent)
 {
     state_->header->setFixedHeight(qRound(40 * fontScalePercent / 100.0));
-    state_->port->setFixedWidth(qRound(110 * fontScalePercent / 100.0));
+    state_->port->setFixedWidth(qRound(132 * fontScalePercent / 100.0));
     for (int i = 0; i < 3; ++i) {
-        state_->targets[i]->setFixedWidth(qRound(85 * fontScalePercent / 100.0));
-        state_->steps[i]->setFixedWidth(qRound(85 * fontScalePercent / 100.0));
+        state_->targets[i]->setFixedWidth(qRound(118 * fontScalePercent / 100.0));
+        state_->steps[i]->setFixedWidth(qRound(118 * fontScalePercent / 100.0));
     }
-    state_->speed->setFixedWidth(qRound(85 * fontScalePercent / 100.0));
+    state_->speed->setFixedWidth(qRound(118 * fontScalePercent / 100.0));
     const QString style = applyAppThemeTokens(QStringLiteral(
         "QFrame[emFwc3Card=true] { background-color: @vv-surface-raised; color: @vv-text; border: 1px solid @vv-border; border-radius: 12px; }"
         "QFrame[emFwc3Card=true] > QWidget#sectionTitleBar { background-color: @vv-surface-raised; border: none; border-bottom: 1px solid @vv-border; border-top-left-radius: 11px; border-top-right-radius: 11px; min-height: %4px; max-height: %4px; }"
@@ -434,6 +455,9 @@ void MotionControlPage::setTheme(bool dark, int fontScalePercent)
         "QWidget#sectionTitleBar QLabel#sectionTitleLabel { font-size: %2px; font-weight: 700; padding: 0px; margin: 0px; }"
         "QLabel[emFwc3Error=true] { color: @vv-danger; }"
         "QLabel#emFwc3Position1, QLabel#emFwc3Position2, QLabel#emFwc3Position3 { color: @vv-primary; font-family: Consolas; font-size: %1px; font-weight: 600; }"
+        "QFrame#emFwc3StepperFooter { background: @vv-surface-alt; border: none; border-radius: 6px; }"
+        "QPushButton#emFwc3RefreshPorts, QPushButton#emFwc3Disconnect, QPushButton#emFwc3SwitchStepper { background: @vv-surface-alt; color: @vv-text-secondary; border: 1px solid @vv-border; border-radius: 5px; }"
+        "QPushButton#emFwc3Disconnect:disabled { color: @vv-text-disabled; }"
         "QPushButton#emFwc3Connect:enabled, QPushButton#emFwc3Go1:enabled, QPushButton#emFwc3Go2:enabled, QPushButton#emFwc3Go3:enabled { background-color: @vv-primary; color: @vv-white; }"
         "QWidget#emFwc3AngleGroup { background: @vv-primary-subtle; border-radius: 6px; }"
         "QLabel#emFwc3ConnectionState { background: @vv-surface-alt; border-radius: 8px; padding: 1px 5px; }"

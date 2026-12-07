@@ -38,7 +38,8 @@ public:
     ~FpgaControlPage() override;
     VaporView::Ground::Devices::FpgaDeviceController* uiTestController() const;
     bool linkDacsOnStart() const;
-    bool uiTestReady() const { return ready_; }
+    bool isReady() const { return ready_; }
+    bool uiTestReady() const { return isReady(); }
     bool uiTestBusy() const { return busy_; }
     bool uiTestConnected() const { return connected_; }
     quint32 extensions() const {return extensions_;}
@@ -69,6 +70,7 @@ public:
                         bool partialFailure = false, qint64 elapsedMs = 0,
                         VaporView::SensorTransportPath path = VaporView::SensorTransportPath::DirectDevices);
 signals:
+    void readyChanged();
     void simulationLogRecord(const VaporView::LogRecord &record);
     void openDeviceConfigurationRequested();
     void simulationStateChanged(bool ready, bool busy, const QMap<quint32, quint32> &registers, quint16 pressureSource);

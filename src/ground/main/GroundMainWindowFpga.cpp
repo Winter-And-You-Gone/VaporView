@@ -226,7 +226,7 @@ void MainWindow::syncFpgaDeviceConfigUi()
             :registers.value(address)?numberText(registers.value(address)):QString();
         if(!editor->isEditable() && text.isEmpty())editor->setCurrentIndex(-1);
         else if(editor->currentText()!=text)editor->setCurrentText(text);
-        if(editor->lineEdit())editor->lineEdit()->setPlaceholderText(state_->is_english_?(key=="baud"?"Baud":"Hz"):(key=="baud"?"波特":"Hz"));
+        if(editor->lineEdit())editor->lineEdit()->setPlaceholderText(state_->is_english_?(key=="baud"?"Baud":"Hz"):(key=="baud"?"波特率":"Hz"));
         const quint32 control=0x6004+(source-0x40)*0x100;
         editor->setEnabled(relay&&!busy&&(!usbConnected||(registers.contains(control)&&!(registers.value(control)&1))));
         editor->setToolTip(hint+(key=="poll_ms"?(state_->is_english_?QStringLiteral(" Frequency in Hz; polling cadence, not measured sample rate.")
@@ -829,6 +829,7 @@ void MainWindow::setupFpgaControlPage()
     state_->fpga_page_ = new FpgaControlPage(state_->main_page_stack_,
                                                  state_->device_config_.motion_subcards_layout,
                                                  state_->home_motion_subcards_layout_);
+    connect(state_->fpga_page_, &FpgaControlPage::readyChanged, this, &MainWindow::updateHomeDeviceStatusCapsules);
     state_->fpga_page_->setObjectName(QStringLiteral("fpgaControlPage"));
     state_->fpga_page_->setConfiguration(isRemoteSkyMode() ? state_->fpga_session_.remoteConfig : state_->fpga_config_);
     state_->fpga_page_->setLanguage(state_->is_english_);

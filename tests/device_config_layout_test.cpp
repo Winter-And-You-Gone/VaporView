@@ -698,7 +698,20 @@ int main(int argc, char **argv)
             auto *fpgaTab = motionCard->findChild<QPushButton *>("deviceStepperTab");
             require(emTab && fpgaTab && emTab->isChecked() && emFwc3->isVisible() && !stepper->isVisible(),
                     "attenuator page opens first");
-            fpgaTab->click();
+            if (width == 1280) {
+                auto *baud = serialCard->findChild<QComboBox *>("deviceEpsilonBaudComboFpgaEditor");
+                require(baud && baud->lineEdit() && baud->lineEdit()->placeholderText() == QStringLiteral("波特率"),
+                        "baud editor displays the complete placeholder");
+                auto *edit = baud->lineEdit();
+                for (const auto &sample : {QStringLiteral("波特率"), QStringLiteral("921600"), QStringLiteral("460800")})
+                    require(edit->contentsRect().width() - edit->textMargins().left() - edit->textMargins().right()
+                                >= edit->fontMetrics().horizontalAdvance(sample) + 4, "baud editor fits complete baud values");
+            }
+            auto *shortcut = emFwc3->findChild<QPushButton *>("emFwc3SwitchStepper");
+            require(shortcut && shortcut->isVisible(), "attenuator footer offers the stepper shortcut");
+            shortcut->click();
+            require(!stepper->isEnabled() && motionCard->rect().contains(rectInPage(stepperCard, motionCard)),
+                    "offline stepper actions stay disabled inside the embedded card");
             require(fpgaTab->isChecked() && !emTab->isChecked() && stepper->isVisible() && !emFwc3->isVisible(),
                     "stepper tab opens its motor controls");
             emTab->click();
@@ -1779,6 +1792,11 @@ int main(int argc, char **argv)
                 std::abs(remoteMotionBounds.top() - remoteDeviceBounds.top()) <= 2 &&
                 std::abs(remoteMotionBounds.height() - remoteDeviceBounds.height()) <= 2,
             "remote mode keeps motion and device cards aligned side by side");
+    require(serialCard->maximumHeight() == QWIDGETSIZE_MAX && serialCard->minimumHeight() == 0,
+            "source switch releases the device card height lock");
+    VaporViewTest::processEventsFor(100);
+    require(rectInPage(serialCard, scrollArea->widget()) == remoteDeviceBounds &&
+            rectInPage(motionCard, scrollArea->widget()) == remoteMotionBounds, "remote card layout converges");
     require(remoteSettingsBounds.top() > std::max(remoteDeviceBounds.bottom(), remoteMotionBounds.bottom()),
             "remote settings card remains below both device and motion cards");
     window.resize(1280, 760);
