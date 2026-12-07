@@ -403,11 +403,14 @@ bool FpgaUsbHardwareTransport::open(const QString &locator)
         publishState(diagnostic_.state); publishError(diagnostic_.detail); return false;
     }
     ULONG readTimeoutMs = 0, writeTimeoutMs = 50;
+    UCHAR terminateFullOut = TRUE;
     if (!WinUsb_SetPipePolicy(usb, FpgaUsbTransportInfo::BulkInEndpoint,
                               PIPE_TRANSFER_TIMEOUT, sizeof(readTimeoutMs), &readTimeoutMs) ||
         !WinUsb_SetPipePolicy(usb, FpgaUsbTransportInfo::BulkOutEndpoint,
-                              PIPE_TRANSFER_TIMEOUT, sizeof(writeTimeoutMs), &writeTimeoutMs)) {
-        diagnostic_.detail = winError(QStringLiteral("WinUsb_SetPipePolicy(timeout) failed"));
+                              PIPE_TRANSFER_TIMEOUT, sizeof(writeTimeoutMs), &writeTimeoutMs) ||
+        !WinUsb_SetPipePolicy(usb, FpgaUsbTransportInfo::BulkOutEndpoint,
+                              SHORT_PACKET_TERMINATE, sizeof(terminateFullOut), &terminateFullOut)) {
+        diagnostic_.detail = winError(QStringLiteral("WinUsb_SetPipePolicy failed"));
         WinUsb_Free(usb); CloseHandle(device); diagnostic_.state = FpgaUsbTransportState::Error;
         publishState(diagnostic_.state); publishError(diagnostic_.detail); return false;
     }

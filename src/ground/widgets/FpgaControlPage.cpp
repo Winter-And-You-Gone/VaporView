@@ -1438,7 +1438,7 @@ void FpgaControlPage::setUsbDiscoveryResult(const QJsonObject &result){
 void FpgaControlPage::rebuildUsbDevices(){
     const auto previous=locator_->currentData().toString();
     const QSignalBlocker block(locator_);locator_->clear();
-    locator_->addItem(text("自动选择唯一 GP01 设备","Select the only GP01 device automatically"),QString());
+    locator_->addItem(text("自动选择唯一 GP01 设备","Auto-select sole GP01"),QString());
     const auto devices=usbDiscovery_.value("devices").toArray();
     for(const auto &value:devices){
         const auto device=value.toObject();
@@ -1457,7 +1457,7 @@ void FpgaControlPage::rebuildUsbDevices(){
         : text(simulated?"本地模拟器":usbRemote_?"天空端 USB":"本机 USB",
                simulated?"Local simulator":usbRemote_?"Sky USB":"Local USB");
     const auto error=usbDiscovery_.value("error").toString();
-    discoveryStatus_->setText(!usbHostAvailable_?text("请先连接 SkyCore","Connect to SkyCore first")
+    discoveryStatus_->setText(!usbHostAvailable_?text("请先连接 SkyCore","Connect SkyCore")
         :!error.isEmpty()?host+" · "+error:!usbDiscovery_.contains("devices")?host+text(" · 等待枚举"," · Awaiting discovery")
         :devices.isEmpty()?host+text(" · 未发现 04B4:00F1"," · No 04B4:00F1 found")
         :host+text(" · %1 台设备"," · %1 device(s)").arg(devices.size()));

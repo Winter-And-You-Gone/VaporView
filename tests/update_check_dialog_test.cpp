@@ -16,6 +16,7 @@
 #include <QLabel>
 #include <QElapsedTimer>
 #include <QNetworkProxy>
+#include <QNetworkReply>
 #include <QProgressBar>
 #include <QPushButton>
 #include <QTcpServer>
@@ -38,15 +39,15 @@ void require(bool condition, const char *message)
     }
 }
 
-void serveManifest(QTcpServer& server, QByteArray manifest, bool& requestServed)
+void serveManifest(QTcpServer& server, QByteArray manifest, bool& requestReceived, const bool& holdResponse)
 {
-    QObject::connect(&server, &QTcpServer::newConnection, &server, [&server, manifest, &requestServed]() {
+    QObject::connect(&server, &QTcpServer::newConnection, &server, [&server, manifest, &requestReceived, &holdResponse]() {
         while (server.hasPendingConnections())
         {
             QTcpSocket *socket = server.nextPendingConnection();
             socket->setParent(&server);
             auto requestBuffer = std::make_shared<QByteArray>();
-            const auto handleRequest = [socket, requestBuffer, manifest, &requestServed]() {
+            const auto handleRequest = [socket, requestBuffer, manifest, &requestReceived, &holdResponse]() {
                 if (socket->property("vaporViewManifestResponseSent").toBool())
                 {
                     return;
@@ -57,7 +58,9 @@ void serveManifest(QTcpServer& server, QByteArray manifest, bool& requestServed)
                     return;
                 }
 
-                requestServed = requestBuffer->contains("GET /repository/Updates.xml ");
+                requestReceived = requestBuffer->contains("GET /repository/Updates.xml ");
+                if (holdResponse)
+                    return;
                 const QByteArray response =
                     "HTTP/1.1 200 OK\r\n"
                     "Content-Type: application/xml\r\n"
@@ -123,10 +126,11 @@ int main(int argc, char **argv)
     require(server.listen(QHostAddress::LocalHost, 0),
             "local update manifest server starts");
 
-    bool requestServed = false;
+    bool requestReceived = false;
+    bool holdResponse = true;
     serveManifest(server,
                   QByteArrayLiteral("<Updates><PackageUpdate><Name>com.vaporview.core</Name><Version>9.9.9</Version></PackageUpdate></Updates>"),
-                  requestServed);
+                  requestReceived, holdResponse);
 
     const QByteArray repositoryUrl =
         QByteArrayLiteral("http://127.0.0.1:") +
@@ -143,6 +147,35 @@ int main(int argc, char **argv)
     QAction *checkUpdatesAction = window.findChild<QAction *>(QStringLiteral("checkUpdatesAction"));
     require(checkUpdatesAction != nullptr, "check updates action exists");
 
+    QTimer cancelInspector;
+    bool requestCanceled = false;
+    QObject::connect(&cancelInspector, &QTimer::timeout, &window, [&]() {
+        if (!requestReceived)
+            return;
+        auto *dialog = window.findChild<QDialog *>(QStringLiteral("updateCheckDialog"));
+        auto *reply = dialog ? dialog->findChild<QNetworkReply *>() : nullptr;
+        require(reply && !reply->isFinished(), "manifest request is still pending when Cancel is clicked");
+        QObject::connect(reply, &QNetworkReply::errorOccurred, &window, [&](QNetworkReply::NetworkError error) {
+            requestCanceled = error == QNetworkReply::OperationCanceledError;
+        });
+        auto *cancel = dialog->findChild<QPushButton *>(QStringLiteral("updateCheckCloseButton"));
+        require(cancel && cancel->isEnabled(), "pending check offers Cancel");
+        cancelInspector.stop();
+        cancel->click();
+    });
+    QTimer cancelDeadline;
+    cancelDeadline.setSingleShot(true);
+    QObject::connect(&cancelDeadline, &QTimer::timeout, &window, [] { require(false, "timed out waiting to cancel the pending request"); });
+    cancelDeadline.start(5000);
+    cancelInspector.start(20);
+    checkUpdatesAction->trigger();
+    cancelDeadline.stop();
+    require(requestCanceled && !window.findChild<QDialog *>(QStringLiteral("updateCheckDialog")),
+            "closing during a check cancels the request and dismisses the dialog");
+
+    holdResponse = false;
+    requestReceived = false;
+    bool closedAfterRelease = false;
     bool sawDialog = false;
     bool sawAvailable = false;
     bool sawDevelopmentBuildDetail = false;
@@ -183,9 +216,12 @@ int main(int argc, char **argv)
         maintenanceProgressHidden = maintenanceProgress && !maintenanceProgress->isVisible();
 
         if (sawAvailable && sawDevelopmentBuildDetail && updateButtonHidden &&
-            maintenanceProgressHidden)
+            maintenanceProgressHidden && !dialog->findChild<QNetworkReply *>())
         {
-            dialog->accept();
+            auto *close = dialog->findChild<QPushButton *>(QStringLiteral("updateCheckCloseButton"));
+            require(close && close->isEnabled(), "completed check offers Close after reply destruction");
+            closedAfterRelease = true;
+            close->click();
         }
         else if (elapsed.elapsed() > 4500)
         {
@@ -196,8 +232,7 @@ int main(int argc, char **argv)
 
     QTimer::singleShot(0, checkUpdatesAction, &QAction::trigger);
     const bool matchedExpectedState = VaporViewTest::processEventsUntil(5000, [&]() {
-        return sawAvailable && sawDevelopmentBuildDetail && updateButtonHidden &&
-               maintenanceProgressHidden;
+        return closedAfterRelease && !window.findChild<QDialog *>(QStringLiteral("updateCheckDialog"));
     });
     if (!matchedExpectedState)
     {
@@ -207,7 +242,7 @@ int main(int argc, char **argv)
                   << " sawDevelopmentBuildDetail=" << sawDevelopmentBuildDetail
                   << " updateButtonHidden=" << updateButtonHidden
                   << " maintenanceProgressHidden=" << maintenanceProgressHidden
-                  << " requestServed=" << requestServed
+                  << " requestReceived=" << requestReceived
                   << " lastUpdateButtonVisible=" << lastUpdateButtonVisible
                   << "\nstatus=" << lastStatusText.toLocal8Bit().constData()
                   << "\ndetail=" << lastDetailText.toLocal8Bit().constData()
@@ -217,7 +252,7 @@ int main(int argc, char **argv)
 
     inspector.stop();
     require(sawDialog, "update dialog opened");
-    require(requestServed, "update check requested repository Updates.xml");
+    require(requestReceived, "update check requested repository Updates.xml");
 
     window.close();
     VaporViewTest::processEventsFor(50);
