@@ -156,6 +156,7 @@ SessionAllanPage::SessionAllanPage(QWidget *parent) : QWidget(parent)
     auto *actions = new QHBoxLayout;
     source_ = new VaporView::SingleLevelPopupComboBox;
     source_->setObjectName("allanSource");
+    source_->setSizeAdjustPolicy(QComboBox::AdjustToContents);
     source_->addItems({"816", "1368", "816", "1368"});
     run_ = new QPushButton;
     run_->setObjectName("allanCalculate");

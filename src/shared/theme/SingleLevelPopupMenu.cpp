@@ -276,6 +276,18 @@ void drawTintedAlphaImage(QPainter& painter,
 }
 }
 
+void ComboBoxStyle::drawPopupShadow(QPainter& painter, const QSize& size, const QRectF& panel, int radius)
+{
+    // ZCode shadow-md: 0 4px 6px -1px and 0 2px 4px -2px, both black at 10%.
+    const auto layer = [&](int offset, int inset, int blur) {
+        const QRectF shape = panel.adjusted(inset, inset, -inset, -inset).translated(0, offset);
+        drawTintedAlphaImage(painter, boxBlurredAlpha(size, shape, radius - inset,
+                                                  blur, blur, 3), Qt::black, 26);
+    };
+    layer(4, 1, 3);
+    layer(2, 2, 2);
+}
+
 SingleLevelPopupMenuRow::SingleLevelPopupMenuRow(QWidget *parent)
     : QToolButton(parent)
     , text_label_(new QLabel(this))
@@ -1100,14 +1112,7 @@ void SingleLevelPopupMenu::paintEvent(QPaintEvent *event)
         QPainter shadowPainter(&shadow);
         if (isComboPopup(this))
         {
-            // ZCode shadow-md: 0 4px 6px -1px and 0 2px 4px -2px, both black at 10%.
-            const auto layer = [&](int offset, int inset, int blur) {
-                const QRectF shape = fullPanel.adjusted(inset, inset, -inset, -inset).translated(0, offset);
-                drawTintedAlphaImage(shadowPainter, boxBlurredAlpha(size(), shape, corner_radius_ - inset,
-                                                                    blur, blur, 3), Qt::black, 26);
-            };
-            layer(4, 1, 3);
-            layer(2, 2, 2);
+            ComboBoxStyle::drawPopupShadow(shadowPainter, size(), fullPanel, corner_radius_);
         }
         else
         {

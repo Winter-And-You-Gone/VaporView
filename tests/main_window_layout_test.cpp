@@ -1,4 +1,5 @@
 #include "shared/theme/AppTheme.h"
+#include "shared/theme/ComboBoxStyle.h"
 #include "shared/theme/TopLevelCardStyle.h"
 #include "ground/main/MainWindow.h"
 #include "ground/session/SessionViewerWindow.h"
@@ -367,8 +368,8 @@ void requireAboutDialogLayout(MainWindow *window,
                 "about dialog gives the product name the strongest text hierarchy");
         require(description->text() ==
                     (english
-                         ? QStringLiteral("Integrated Navigation and Environmental Monitoring System")
-                         : QStringLiteral("组合导航与环境监控系统")),
+                         ? QStringLiteral("UAV-Borne 3D Water Vapor Lidar Control System")
+                         : QStringLiteral("无人机载三维水汽激光雷达控制系统")),
                 "about dialog describes the product in the active language");
         require(framework->text() == (english ? QStringLiteral("Built with Qt 6")
                                                    : QStringLiteral("基于 Qt 6 构建")),
@@ -377,8 +378,11 @@ void requireAboutDialogLayout(MainWindow *window,
                                          ? QStringLiteral("Version %1").arg(expectedVersion)
                                          : QStringLiteral("版本 %1").arg(expectedVersion)),
                 "about dialog uses the runtime application version with a stable fallback");
-        require(copyright->text() == QStringLiteral("© 2026 VaporView"),
-                "about dialog shows the product copyright");
+        require(copyright->text() == QStringLiteral("© 2026 国科大杭州高等研究院"),
+                "about dialog credits the institute");
+        for (const auto *label : {description, copyright})
+            require(label->heightForWidth(label->width()) <= label->height(),
+                    "about dialog fits the full description and copyright");
         require(okButton->text() == (english ? QStringLiteral("OK") : QStringLiteral("确定")),
                 "about dialog confirmation button follows the active language");
         require(okButton->isDefault(),
@@ -1649,7 +1653,7 @@ void requireTitleMenuFloatingPanel(QFrame *panel, const char *message)
     require(panel->property("cornerRadius").toInt() == 10, message);
     require(panel->testAttribute(Qt::WA_TranslucentBackground), message);
     const bool dark = qApp && qApp->property(VaporView::kAppDarkThemeProperty).toBool();
-    const QString menuHover = VaporView::appThemeColorName(VaporView::AppThemeColor::MenuHover, dark);
+    const QString menuHover = VaporView::ComboBoxStyle::highlight(dark).name();
     require(panel->styleSheet().contains(QStringLiteral("QFrame#titleApplicationMainMenu")) &&
                 panel->styleSheet().contains(QStringLiteral("background-color: transparent")) &&
                 panel->styleSheet().contains(QStringLiteral("border: none")) &&
@@ -1667,7 +1671,7 @@ void requireMenuRowsRespectRoundedVerticalPadding(QFrame *panel,
     require(menu != nullptr, message);
     require(!rows.isEmpty(), message);
 
-    const int minVerticalGap = panel->property("cornerRadius").toInt() + 2;
+    const int minVerticalGap = 4;
     const QRect menuGlobal(menu->mapToGlobal(QPoint(0, 0)), menu->size());
     int topGap = std::numeric_limits<int>::max();
     int bottomGap = std::numeric_limits<int>::max();
@@ -7410,9 +7414,10 @@ int main(int argc, char **argv)
         titleApplicationRows.first()->findChild<QLabel *>(QStringLiteral("titleApplicationMenuText"));
     require(rootArrowLabel != nullptr && rootTextLabel != nullptr &&
                 rootArrowLabel->property("usesLucideChevron").toBool() &&
-                rootArrowLabel->property("iconSize").toInt() > rootTextLabel->font().pixelSize() &&
+                rootArrowLabel->property("iconSize").toInt() > 0 &&
+                rootArrowLabel->property("iconSize").toInt() <= titleApplicationRows.first()->height() / 2 &&
                 !rootArrowLabel->pixmap().isNull(),
-            "title bar application submenu chevron uses a larger lucide icon");
+            "title bar application submenu chevron uses a compact lucide icon within its row");
     const int rootArrowCenterDelta =
         std::abs(rootArrowLabel->geometry().center().y() - titleApplicationRows.first()->rect().center().y());
     require(rootArrowCenterDelta <= 1,

@@ -1116,27 +1116,26 @@ public:
         auto *outputCapsule = new QFrame(summary_widget_);
         outputCapsule->setObjectName(QStringLiteral("temperatureOverviewOutputCapsule"));
         outputCapsule->setFixedSize(kOverviewControlWidth, 84);
-        auto *outputLayout = new QVBoxLayout(outputCapsule);
+        auto *outputLayout = new QGridLayout(outputCapsule);
         outputLayout->setContentsMargins(4, 3, 4, 3);
         outputLayout->setSpacing(2);
         output_label_ = new QLabel(outputCapsule);
         output_label_->setObjectName(QStringLiteral("temperatureOverviewOutputLabel"));
         output_label_->setAlignment(Qt::AlignCenter);
         output_label_->setFixedHeight(16);
-        outputLayout->addWidget(output_label_);
+        outputLayout->addWidget(output_label_, 0, 0, 1, 2);
+        outputLayout->setColumnStretch(1, 1);
         for (int index = 0; index < 2; ++index)
         {
-            auto *row = new QHBoxLayout;
-            row->setSpacing(2);
             auto *number = new QLabel(QStringLiteral("%1:").arg(index + 1), outputCapsule);
             number->setObjectName(QStringLiteral("temperatureOverviewOutputChannelLabel"));
             number->setAlignment(Qt::AlignCenter);
             output_numbers_[index] = number;
-            number->setFixedWidth(18);
-            row->addWidget(number);
+            outputLayout->addWidget(number, index + 1, 0);
             auto *button = new TemperatureOverviewSwitchButton(outputCapsule);
             button->setProperty("temperatureChannel", index + 1);
-            button->setFixedSize(94, 27);
+            button->setFixedHeight(27);
+            button->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
             button->setStyleSheet(QStringLiteral(
                 "QPushButton#temperatureOverviewOutputSwitch { min-height: 27px; max-height: 27px; }"));
             connect(button, &SegmentedSwitchButton::selectionRequested, this, [this, index](bool enabled) {
@@ -1144,8 +1143,7 @@ public:
                     output_enabled_callback_(static_cast<quint8>(index + 1), enabled);
             });
             output_switch_buttons_[index] = button;
-            row->addWidget(button);
-            outputLayout->addLayout(row);
+            outputLayout->addWidget(button, index + 1, 1);
         }
         summaryLayout->addWidget(outputCapsule);
         summaryLayout->addStretch(1);
@@ -1236,8 +1234,6 @@ public:
                                                            : (index == 0 ? QStringLiteral("原：") : QStringLiteral("遥：")))
                                                 : QStringLiteral("%1:").arg(index + 1);
             output_numbers_[index]->setText(prefix);
-            output_numbers_[index]->setFixedWidth(output_numbers_[index]->fontMetrics().horizontalAdvance(prefix));
-            output_switch_buttons_[index]->setFixedWidth(std::min(94, kOverviewControlWidth - 10 - output_numbers_[index]->width()));
             status_numbers_[index]->setText(prefix);
             plots_[index]->setCornerBadgeText(dual_tec103_ ? endpoint : QString());
             plots_[index]->setAccessibleName(endpoint);

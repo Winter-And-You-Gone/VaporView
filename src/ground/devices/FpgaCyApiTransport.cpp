@@ -219,6 +219,17 @@ qint64 FpgaCyApiTransport::write(const QByteArray &source)
     { fail(QStringLiteral("Cypress bulk OUT failed (%1)").arg(impl_->out->LastError)); return -1; }
     diagnostic_.bytesWritten += quint64(length);
     if (length != source.size()) { fail(QStringLiteral("Cypress partial bulk OUT write")); return -1; }
+    // GP01 commits a partially filled OUT DMA buffer on a short packet. At
+    // SuperSpeed CyAPI can expose the burst size in MaxPktSize.
+    const int packetBytes = impl_->device->bSuperSpeed ? 1024 : impl_->out->MaxPktSize;
+    if (packetBytes > 0 && length % packetBytes == 0) {
+        UCHAR dummy = 0;
+        LONG zero = 0;
+        if (!impl_->out->XferData(&dummy, zero) || zero != 0) {
+            fail(QStringLiteral("Cypress bulk OUT termination failed (%1)").arg(impl_->out->LastError));
+            return -1;
+        }
+    }
     return length;
 #else
     Q_UNUSED(source);
