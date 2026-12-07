@@ -1,4 +1,5 @@
 #include "shared/theme/AppTheme.h"
+#include "shared/theme/ComboBoxStyle.h"
 #include "shared/theme/TopLevelCardStyle.h"
 #include "ground/main/MainWindow.h"
 #include "ground/session/SessionViewerWindow.h"
@@ -1649,7 +1650,7 @@ void requireTitleMenuFloatingPanel(QFrame *panel, const char *message)
     require(panel->property("cornerRadius").toInt() == 10, message);
     require(panel->testAttribute(Qt::WA_TranslucentBackground), message);
     const bool dark = qApp && qApp->property(VaporView::kAppDarkThemeProperty).toBool();
-    const QString menuHover = VaporView::appThemeColorName(VaporView::AppThemeColor::MenuHover, dark);
+    const QString menuHover = VaporView::ComboBoxStyle::highlight(dark).name();
     require(panel->styleSheet().contains(QStringLiteral("QFrame#titleApplicationMainMenu")) &&
                 panel->styleSheet().contains(QStringLiteral("background-color: transparent")) &&
                 panel->styleSheet().contains(QStringLiteral("border: none")) &&
@@ -1667,7 +1668,7 @@ void requireMenuRowsRespectRoundedVerticalPadding(QFrame *panel,
     require(menu != nullptr, message);
     require(!rows.isEmpty(), message);
 
-    const int minVerticalGap = panel->property("cornerRadius").toInt() + 2;
+    const int minVerticalGap = 4;
     const QRect menuGlobal(menu->mapToGlobal(QPoint(0, 0)), menu->size());
     int topGap = std::numeric_limits<int>::max();
     int bottomGap = std::numeric_limits<int>::max();
@@ -7410,9 +7411,10 @@ int main(int argc, char **argv)
         titleApplicationRows.first()->findChild<QLabel *>(QStringLiteral("titleApplicationMenuText"));
     require(rootArrowLabel != nullptr && rootTextLabel != nullptr &&
                 rootArrowLabel->property("usesLucideChevron").toBool() &&
-                rootArrowLabel->property("iconSize").toInt() > rootTextLabel->font().pixelSize() &&
+                rootArrowLabel->property("iconSize").toInt() > 0 &&
+                rootArrowLabel->property("iconSize").toInt() <= titleApplicationRows.first()->height() / 2 &&
                 !rootArrowLabel->pixmap().isNull(),
-            "title bar application submenu chevron uses a larger lucide icon");
+            "title bar application submenu chevron uses a compact lucide icon within its row");
     const int rootArrowCenterDelta =
         std::abs(rootArrowLabel->geometry().center().y() - titleApplicationRows.first()->rect().center().y());
     require(rootArrowCenterDelta <= 1,

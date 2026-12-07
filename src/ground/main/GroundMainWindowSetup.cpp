@@ -5,6 +5,7 @@
 #include "ground/calibration/CalibrationService.h"
 #include "ground/main/GroundMainWindowImplementation.h"
 #include "shared/theme/SingleLevelPopupComboBox.h"
+#include "shared/theme/ComboBoxStyle.h"
 #include <QStyleFactory>
 #include "ground/devices/DeviceRatePolicy.h"
 #include "ground/widgets/SerialPortComboSupport.h"
@@ -1355,24 +1356,26 @@ void MainWindow::createTitleApplicationMenuPanel()
 
     QFont menuFont = qApp->font();
     menuFont.setPixelSize(std::max(1, scalePixels(16)));
-    menuFont.setWeight(QFont::Medium);
+    menuFont.setWeight(QFont::Normal);
     panel->setFont(menuFont);
     subPanel->setFont(menuFont);
+    nestedPanel->setFont(menuFont);
     const QFontMetrics menuMetrics(menuFont);
     const int rowVerticalPadding = scalePixels(4);
-    const int rowHeight = std::max(scalePixels(28), menuMetrics.height() + rowVerticalPadding * 2);
-    const int menuVerticalPadding = scalePixels(12);
+    const int rowHeight = std::max(scalePixels(32), menuMetrics.height() + rowVerticalPadding * 2);
+    const int menuVerticalPadding = scalePixels(5);
+    const int menuInset = scalePixels(5);
     panel->setStyleSheet(titleApplicationPanelStyleSheet(state_->dark_theme_enabled_));
-    const int rowLeftPadding = scalePixels(18);
-    const int rowRightPadding = scalePixels(14);
+    const int rowLeftPadding = scalePixels(9);
+    const int rowRightPadding = scalePixels(9);
     const int rowSpacing = scalePixels(6);
     const int checkColumnWidth = scalePixels(18);
     const int checkIconSize = scalePixels(16);
-    const int arrowFontSize = std::max(scalePixels(20), menuFont.pixelSize() + scalePixels(4));
+    const int arrowFontSize = scalePixels(16);
     const int arrowColumnWidth = std::max(scalePixels(18), arrowFontSize);
     const int shortcutGap = scalePixels(24);
-    const int mainMenuMinWidth = scalePixels(72);
-    const int subMenuMinWidth = scalePixels(72);
+    const int mainMenuMinWidth = scalePixels(192);
+    const int subMenuMinWidth = scalePixels(192);
     subPanel->setStyleSheet(titleApplicationPanelStyleSheet(state_->dark_theme_enabled_));
     nestedPanel->setStyleSheet(titleApplicationPanelStyleSheet(state_->dark_theme_enabled_));
     auto commandRowsHeight = [menuVerticalPadding, rowHeight](const QVector<TitleMenuCommand>& commands) {
@@ -1758,6 +1761,8 @@ void MainWindow::createTitleApplicationMenuPanel()
         QStringLiteral("titleMenuHelpSectionAction")
     };
 
+    const QStringList sectionIcons{QStringLiteral("folder-open"), QStringLiteral("layers-3"),
+                                   QStringLiteral("wrench"), QStringLiteral("help-circle")};
     int mainMenuWidth = mainMenuMinWidth;
     QVector<int> subMenuWidths;
     subMenuWidths.reserve(sections.size());
@@ -1766,7 +1771,7 @@ void MainWindow::createTitleApplicationMenuPanel()
     for (const TitleMenuSection& section : sections)
     {
         mainMenuWidth = std::max(mainMenuWidth,
-                                 rowLeftPadding +
+                                 2 * menuInset + checkIconSize + rowSpacing + rowLeftPadding +
                                       menuMetrics.horizontalAdvance(section.title) +
                                       rowSpacing +
                                       arrowColumnWidth +
@@ -1775,15 +1780,15 @@ void MainWindow::createTitleApplicationMenuPanel()
         bool needsCheckColumn = false;
         for (const TitleMenuCommand& menuCommand : section.commands)
         {
-            needsCheckColumn = needsCheckColumn || menuCommand.checked;
+            needsCheckColumn = needsCheckColumn || menuCommand.checkable;
         }
         subMenuNeedsCheckColumn.push_back(needsCheckColumn);
 
         int sectionWidth = subMenuMinWidth;
         for (const TitleMenuCommand& menuCommand : section.commands)
         {
-            int commandWidth = rowLeftPadding + menuMetrics.horizontalAdvance(menuCommand.text) + rowRightPadding;
-            if (needsCheckColumn)
+            int commandWidth = 2 * menuInset + rowLeftPadding + menuMetrics.horizontalAdvance(menuCommand.text) + rowRightPadding;
+            if (needsCheckColumn && menuCommand.submenu.isEmpty())
             {
                 commandWidth += checkColumnWidth + rowSpacing;
             }
@@ -1807,7 +1812,7 @@ void MainWindow::createTitleApplicationMenuPanel()
     mainMenu->move(0, 0);
 
     auto *mainLayout = new QVBoxLayout(mainMenu);
-    mainLayout->setContentsMargins(0, menuVerticalPadding, 0, menuVerticalPadding);
+    mainLayout->setContentsMargins(menuInset, menuVerticalPadding, menuInset, menuVerticalPadding);
     mainLayout->setSpacing(0);
 
     auto *subMenu = new QFrame(subPanel);
@@ -1831,7 +1836,7 @@ void MainWindow::createTitleApplicationMenuPanel()
     subLayout->addWidget(stack);
 
     auto *nestedLayout = new QVBoxLayout(nestedMenu);
-    nestedLayout->setContentsMargins(0, menuVerticalPadding, 0, menuVerticalPadding);
+    nestedLayout->setContentsMargins(menuInset, menuVerticalPadding, menuInset, menuVerticalPadding);
     nestedLayout->setSpacing(0);
 
     std::function<TitleApplicationMenuRow *(QWidget *,
@@ -1872,7 +1877,7 @@ void MainWindow::createTitleApplicationMenuPanel()
         rowLayout->setSpacing(rowSpacing);
 
         QLabel *checkLabel = nullptr;
-        if (reserveCheckColumn || command.checkable || command.checked)
+        if (!hasSubmenu && (reserveCheckColumn || command.checkable))
         {
             checkLabel = new QLabel(row);
             checkLabel->setObjectName(QStringLiteral("titleApplicationMenuCheck"));
@@ -1882,11 +1887,6 @@ void MainWindow::createTitleApplicationMenuPanel()
             checkLabel->setMargin(0);
             checkLabel->setIndent(0);
             checkLabel->setAttribute(Qt::WA_TransparentForMouseEvents, true);
-            if (command.checked)
-            {
-                checkLabel->setPixmap(createMenuCheckIcon(qApp->property(kAppDarkThemeProperty).toBool()).pixmap(checkIconSize, checkIconSize));
-            }
-            rowLayout->addWidget(checkLabel);
         }
 
         auto *textLabel = new QLabel(command.text, row);
@@ -1912,6 +1912,9 @@ void MainWindow::createTitleApplicationMenuPanel()
             rowLayout->addWidget(shortcutLabel);
         }
 
+        if (checkLabel)
+            rowLayout->addWidget(checkLabel);
+
         QLabel *arrowLabel = nullptr;
         if (hasSubmenu)
         {
@@ -1923,9 +1926,8 @@ void MainWindow::createTitleApplicationMenuPanel()
             arrowLabel->setMargin(0);
             arrowLabel->setIndent(0);
             const bool dark = qApp->property(kAppDarkThemeProperty).toBool();
-            const QColor arrowColor = appThemeColor(command.enabled ? AppThemeColor::MenuText
-                                                                    : AppThemeColor::MenuDisabledText,
-                                                   dark);
+            const QColor arrowColor = command.enabled ? VaporView::ComboBoxStyle::indicator(dark)
+                                                    : appThemeColor(AppThemeColor::MenuDisabledText, dark);
             const QSize arrowIconSize(arrowFontSize, arrowFontSize);
             arrowLabel->setPixmap(createLucideIcon(QStringLiteral("chevron-right"), arrowColor).pixmap(arrowIconSize));
             arrowLabel->setProperty("usesLucideChevron", true);
@@ -1960,7 +1962,7 @@ void MainWindow::createTitleApplicationMenuPanel()
                 checkLabel->setEnabled(action->isEnabled());
                 if (action->isChecked())
                 {
-                    checkLabel->setPixmap(createMenuCheckIcon(qApp->property(kAppDarkThemeProperty).toBool()).pixmap(checkIconSize, checkIconSize));
+                    checkLabel->setPixmap(createLucideIcon(QStringLiteral("check"), VaporView::ComboBoxStyle::indicator(qApp->property(kAppDarkThemeProperty).toBool())).pixmap(checkIconSize, checkIconSize));
                 }
                 else
                 {
@@ -1988,6 +1990,7 @@ void MainWindow::createTitleApplicationMenuPanel()
     auto activeNestedSource = std::make_shared<TitleApplicationMenuRow *>(nullptr);
 
     auto hideNestedMenu = [subPanel, subMenu, nestedPanel, nestedMenu, activeNestedSource]() {
+        if (*activeNestedSource) setWidgetBooleanProperty(*activeNestedSource, "selected", false);
         *activeNestedSource = nullptr;
         nestedMenu->hide();
         nestedPanel->hide();
@@ -2021,19 +2024,21 @@ void MainWindow::createTitleApplicationMenuPanel()
             nestedPanel->raise();
             return;
         }
+        if (*activeNestedSource) setWidgetBooleanProperty(*activeNestedSource, "selected", false);
         *activeNestedSource = sourceRow;
+        setWidgetBooleanProperty(sourceRow, "selected", true);
 
         clearLayout(nestedLayout);
         bool needsCheckColumn = false;
         int nestedWidth = subMenuMinWidth;
         for (const TitleMenuCommand& menuCommand : commands)
         {
-            needsCheckColumn = needsCheckColumn || menuCommand.checked;
+            needsCheckColumn = needsCheckColumn || menuCommand.checkable;
         }
         for (const TitleMenuCommand& menuCommand : commands)
         {
-            int commandWidth = rowLeftPadding + menuMetrics.horizontalAdvance(menuCommand.text) + rowRightPadding;
-            if (needsCheckColumn)
+            int commandWidth = 2 * menuInset + rowLeftPadding + menuMetrics.horizontalAdvance(menuCommand.text) + rowRightPadding;
+            if (needsCheckColumn && menuCommand.submenu.isEmpty())
             {
                 commandWidth += checkColumnWidth + rowSpacing;
             }
@@ -2106,7 +2111,7 @@ void MainWindow::createTitleApplicationMenuPanel()
         pageContent->setObjectName(QStringLiteral("titleApplicationSubPageContent"));
         pageContent->setAttribute(Qt::WA_StyledBackground, false);
         auto *contentLayout = new QVBoxLayout(pageContent);
-        contentLayout->setContentsMargins(0, menuVerticalPadding, 0, menuVerticalPadding);
+        contentLayout->setContentsMargins(menuInset, menuVerticalPadding, menuInset, menuVerticalPadding);
         contentLayout->setSpacing(0);
         pageLayout->addWidget(pageContent);
 
@@ -2142,10 +2147,17 @@ void MainWindow::createTitleApplicationMenuPanel()
                                      sectionCommand,
                                      false,
                                      true);
+        auto *icon = new QLabel(sectionRow);
+        icon->setObjectName(QStringLiteral("titleApplicationMenuIcon"));
+        icon->setAttribute(Qt::WA_TransparentForMouseEvents);
+        icon->setPixmap(createLucideIcon(sectionIcons.at(sectionIndex), VaporView::ComboBoxStyle::text(state_->dark_theme_enabled_))
+                            .pixmap(checkIconSize, checkIconSize));
+        static_cast<QHBoxLayout *>(sectionRow->layout())->insertWidget(0, icon);
         sectionRow->setProperty("selected", false);
         sectionRows->push_back(sectionRow);
         mainLayout->addWidget(sectionRow);
         installMenuItemEventFilter(sectionRow, [this, stack, subMenu, mainMenu, panel, subPanel, nestedPanel, mainMenuWidth, menuVerticalPadding, rowSpacing, subMenuWidths, sectionRows, sectionRow, sectionIndex, nestedMenu, activeNestedSource]() {
+            if (*activeNestedSource) setWidgetBooleanProperty(*activeNestedSource, "selected", false);
             *activeNestedSource = nullptr;
             nestedMenu->hide();
             nestedPanel->hide();
@@ -2420,11 +2432,11 @@ void MainWindow::showTitleApplicationMenu()
     const QPoint anchor = state_->title_menu_btn_->mapToGlobal(QPoint(0, state_->title_menu_btn_->height() + scalePixels(4)));
     const int popupMargin = scalePixels(4);
     const QRect screenRect = screen() ? screen()->availableGeometry() : QRect(mapToGlobal(QPoint(0, 0)), size());
-    const int x = std::clamp(anchor.x() - scalePixels(kFloatingMenuShadowMarginPx),
+    const int x = std::clamp(anchor.x() - floatingMenuContentRect(state_->title_application_panel_).left(),
                              screenRect.left() + popupMargin,
                              std::max(screenRect.left() + popupMargin,
                                       screenRect.right() - state_->title_application_panel_->width() - popupMargin));
-    const int y = std::max(anchor.y() - scalePixels(kFloatingMenuShadowMarginPx),
+    const int y = std::max(anchor.y() - floatingMenuContentRect(state_->title_application_panel_).top(),
                            screenRect.top() + popupMargin);
     state_->title_application_panel_->move(x, y);
     if (state_->title_application_sub_panel_)

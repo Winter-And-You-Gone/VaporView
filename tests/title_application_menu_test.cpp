@@ -13,6 +13,7 @@
 #include <QEventLoop>
 #include <QFrame>
 #include <QKeyEvent>
+#include <QLabel>
 #include <QMenu>
 #include <QMouseEvent>
 #include <QSet>
@@ -521,6 +522,12 @@ int main(int argc, char **argv)
     languageRow->setFocus(Qt::OtherFocusReason);
     sendKey(languageRow, Qt::Key_Right);
     require(nestedMenu->isVisible(), "Right opens the nested language submenu");
+    auto *checkedRow = findRow(nestedMenu, QStringLiteral("titleMenuLanguageChineseAction"));
+    require(checkedRow && languageRow->property("selected").toBool(), "open language submenu keeps its parent highlighted");
+    auto *marker = checkedRow->findChild<QLabel *>(QStringLiteral("titleApplicationMenuCheck"));
+    auto *label = checkedRow->findChild<QLabel *>(QStringLiteral("titleApplicationMenuText"));
+    require(marker && label && !marker->pixmap().isNull() && marker->x() > label->geometry().right(),
+            "checked language has a trailing check beyond its text");
     require(findRow(nestedMenu, QStringLiteral("titleMenuLanguageChineseAction")) != nullptr &&
                 findRow(nestedMenu, QStringLiteral("titleMenuLanguageEnglishAction")) != nullptr,
             "language submenu exposes both stable language command rows");
