@@ -407,8 +407,8 @@ void MotionControlPage::setStatus(const QString& message, bool error)
 void MotionControlPage::setStepperReady(bool ready)
 {
     state_->stepperReady = ready;
-    const QString summary = ready ? text("另一电机：FPGA 步进电机 · 已就绪", "FPGA stepper · Ready")
-                                  : text("另一电机：FPGA 步进电机 · 未连接", "FPGA stepper · Offline");
+    const QString summary = ready ? text("另一电机：步进电机 · 已就绪", "Stepper Motor · Ready")
+                                  : text("另一电机：步进电机 · 未连接", "Stepper Motor · Offline");
     if (state_->stepperSummary->text() != summary) state_->stepperSummary->setText(summary);
 }
 void MotionControlPage::setLanguage(bool english)

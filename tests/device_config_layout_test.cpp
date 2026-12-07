@@ -494,6 +494,11 @@ int main(int argc, char **argv)
         QSettings("VaporView", "MainWindow").setValue("dark_theme_enabled", app.arguments().contains("--dark-popups"));
     legacySettings.sync();
     const bool motionWidthOnly = app.arguments().contains(QStringLiteral("--motion-width-only"));
+    if (motionWidthOnly) {
+        QSettings settings("VaporView", "MainWindow");
+        settings.setValue("font_scale_percent", 100);
+        settings.setValue("app_sidebar_width", 62);
+    }
     if (!motionWidthOnly)
         QSettings(QStringLiteral("VaporView"), QStringLiteral("MainWindow"))
             .setValue(QStringLiteral("developer_options_enabled"), true);
@@ -721,6 +726,26 @@ int main(int argc, char **argv)
             require(motionCard->minimumWidth() == minimumWidth, "motion card minimum width is unchanged");
             require(previousWidth == 0 || motionCard->width() > previousWidth, "motion card grows with the page");
             previousWidth = motionCard->width();
+            if (width == 1280) {
+                for (bool english : {false, true}) {
+                    if (english) {
+                        require(QMetaObject::invokeMethod(&window, "onSwitchLanguage"), "switch to English");
+                        VaporViewTest::processEventsFor(180);
+                        activateLayouts(&window);
+                        VaporViewTest::processEventsFor(100);
+                    }
+                    require(emTab->text() == (english ? QStringLiteral("EM-FWC3") : QStringLiteral("EM-FWC3 衰减片电机")) &&
+                            fpgaTab->text() == (english ? QStringLiteral("Stepper Motor") : QStringLiteral("步进电机")),
+                            "motor tabs use the complete device names");
+                    for (auto *tab : {emTab, fpgaTab})
+                        require(tab->width() >= tab->sizeHint().width() && motionCard->rect().contains(rectInPage(tab, motionCard)),
+                                "both motor tab labels fit inside the motion card");
+                    require(rectInPage(motionCard, scrollArea->widget()).left() > rectInPage(serialCard, scrollArea->widget()).right() &&
+                            scrollArea->horizontalScrollBar()->maximum() == 0, "both motor tab languages fit the side-by-side layout");
+                }
+                require(QMetaObject::invokeMethod(&window, "onSwitchLanguage"), "restore Chinese");
+                VaporViewTest::processEventsFor(100);
+            }
         }
         window.resize(window.minimumWidth(), 760);
         VaporViewTest::processEventsFor(180);

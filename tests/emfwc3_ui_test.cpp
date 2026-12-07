@@ -535,6 +535,14 @@ int main(int argc, char **argv)
         for (bool english : {false, true}) for (bool dark : {false, true}) for (int scale : {100, 130}) {
             QFont font = app.font(); font.setPointSizeF(10 * scale / 100.0); host.setFont(font);
             page->setTheme(dark, scale); page->setLanguage(english);
+            auto *summary = find<QWidget>(*page, "emFwc3StepperFooter")->findChild<QLabel *>();
+            for (bool ready : {true, false}) {
+                page->setStepperReady(ready);
+                const QString expected = english
+                    ? (ready ? QStringLiteral("Stepper Motor · Ready") : QStringLiteral("Stepper Motor · Offline"))
+                    : (ready ? QStringLiteral("另一电机：步进电机 · 已就绪") : QStringLiteral("另一电机：步进电机 · 未连接"));
+                check(summary && summary->text() == expected, "stepper footer names the motor in both connection states");
+            }
             check(find<QComboBox>(*page, "emFwc3ChannelSelector")->isHidden(), "theme and language changes never reveal the channel selector");
             for (int width : {1200, 1000, 800, 600}) {
                 host.resize(width, 1100); QApplication::processEvents();
