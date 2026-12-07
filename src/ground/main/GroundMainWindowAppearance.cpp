@@ -63,6 +63,8 @@ void MainWindow::loadModernStyleSheet()
             "QPushButton#appSidebarButton[_vv_sidebar_compact=\"true\"] { min-width: 42px; max-width: 42px; min-height: 42px; max-height: 42px; padding: 0px; text-align: center; outline: none; }"
             "QPushButton#appSidebarButton[_vv_sidebar_compact=\"true\"][_vv_sidebar_caption=\"true\"] { min-height: 54px; max-height: 54px; font-size: 10px; }"
             "QPushButton#appSidebarButton:hover, QPushButton#appSidebarButton[_vv_hover=\"true\"] { background-color: @vv-title-hover; color: @vv-text; }"
+            "QPushButton#deviceAttenuatorTab, QPushButton#deviceStepperTab { background-color: @vv-surface-alt; color: @vv-text-secondary; border: 1px solid @vv-border; padding: 2px 7px; }"
+            "QPushButton#deviceAttenuatorTab:checked, QPushButton#deviceStepperTab:checked { background-color: @vv-primary; color: @vv-white; }"
             "QPushButton#appSidebarButton:checked { background-color: @vv-primary; border-color: @vv-primary; color: @vv-white; }"
             "QPushButton#dangerButton { background-color: @vv-danger; border: 1px solid @vv-danger; border-radius: 6px; color: @vv-white; font-weight: 700; padding: 6px 14px; }"
             "QMenuBar { background-color: @vv-surface; border-bottom: 1px solid @vv-border; padding: 4px 8px; }"
@@ -632,6 +634,10 @@ void MainWindow::updateAppSidebarButtonTexts()
                     state_->is_english_ ? QStringLiteral("Waves") : QString());
     applyButtonText(state_->home_nav_btn_, state_->is_english_ ? QStringLiteral("Home") : QStringLiteral("首页"));
     applyButtonText(state_->temperature_nav_btn_, state_->is_english_ ? QStringLiteral("Thermal") : QStringLiteral("温控"));
+    if (state_->device_config_.attenuator_tab) {
+        state_->device_config_.attenuator_tab->setText(state_->is_english_ ? QStringLiteral("EM-FWC3 Attenuator") : QStringLiteral("EM-FWC3 衰减片"));
+        state_->device_config_.stepper_tab->setText(state_->is_english_ ? QStringLiteral("FPGA Stepper") : QStringLiteral("FPGA 步进电机"));
+    }
     if (state_->device_config_.motion_title_lbl)
         state_->device_config_.motion_title_lbl->setText(state_->is_english_
             ? QStringLiteral("Motion control") : QStringLiteral("运动控制"));

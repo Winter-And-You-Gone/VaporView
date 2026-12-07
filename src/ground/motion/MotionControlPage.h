@@ -33,16 +33,12 @@ signals:
     void channelParametersChanged(int channel);
     void portChanged(const QString& port);
     void portsChanged();
-protected:
-    void resizeEvent(QResizeEvent *event) override;
-    bool eventFilter(QObject *watched, QEvent *event) override;
 private:
     struct State;
     std::unique_ptr<State> state_;
     QString text(const char *cn, const char *en) const;
     void refresh();
     void refreshPorts();
-    void reflow();
     void saveSettings();
     void setStatus(const QString& message, bool error);
     void run(EmFwc3Session::Command command, int channel = 0, double value = 0);
