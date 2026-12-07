@@ -326,8 +326,9 @@ int main(int argc, char **argv)
         check(configuration->isAncestorOf(panel) && pages->indexOf(page) == -1 && pages->count() == 7,
               "motion controls belong to device configuration without a separate navigation page");
         auto *header = panel->findChild<QWidget*>(QStringLiteral("sectionTitleBar"));
-        check(header->isAncestorOf(port) && header->isAncestorOf(connect) &&
-              header->isAncestorOf(find<QPushButton>(*panel, "emFwc3Disconnect")), "serial and connection actions are in the card title bar");
+        check(header && port->parentWidget() == connect->parentWidget() &&
+              port->parentWidget() == find<QPushButton>(*panel, "emFwc3Disconnect")->parentWidget(),
+              "connection controls share the row below the header");
         auto *selector = find<QComboBox>(*page, "emFwc3ChannelSelector");
         check(selector->isHidden() && selector->currentIndex() == 0 && selector->count() == 3,
               "configuration hides channel selection and defaults to channel one");
@@ -543,9 +544,8 @@ int main(int argc, char **argv)
                 auto *connection = find<QLabel>(*page, "emFwc3ConnectionState");
                 auto *model = find<QLabel>(*page, "emFwc3MotorType");
                 auto *identity = connection->parentWidget();
-                check(identity == model->parentWidget() && identity->parentWidget() == port->parentWidget() &&
-                          bounds(connection).bottom() < bounds(model).top() && bounds(identity).right() < bounds(port).left() &&
-                          sameRow(identity, port), "connection state and motor model stack just before the serial selector");
+                check(sameRow(model, connection) && bounds(header).bottom() < bounds(port).top(),
+                      "motor identity and connection state appear above the serial selector");
                 check(connection->height() >= connection->fontMetrics().height() && model->height() >= model->fontMetrics().height(),
                       "both connection details fit in their rows at each font scale");
                 if (width == 1200)

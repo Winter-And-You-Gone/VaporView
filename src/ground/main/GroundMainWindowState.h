@@ -79,6 +79,8 @@ struct DeviceConfigPageWidgets
     QWidget *page = nullptr;
     QLabel *serial_title_lbl = nullptr;
     QFrame *motion_card = nullptr;
+    QPushButton *attenuator_tab = nullptr;
+    QPushButton *stepper_tab = nullptr;
     QLabel *motion_title_lbl = nullptr;
     QVBoxLayout *motion_subcards_layout = nullptr;
     QLabel *sensor_transport_path_lbl = nullptr;

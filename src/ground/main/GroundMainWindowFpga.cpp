@@ -226,7 +226,7 @@ void MainWindow::syncFpgaDeviceConfigUi()
             :registers.value(address)?numberText(registers.value(address)):QString();
         if(!editor->isEditable() && text.isEmpty())editor->setCurrentIndex(-1);
         else if(editor->currentText()!=text)editor->setCurrentText(text);
-        if(editor->lineEdit())editor->lineEdit()->setPlaceholderText(state_->is_english_?(key=="baud"?"Baud":"Hz"):(key=="baud"?"波特率":"Hz"));
+        if(editor->lineEdit())editor->lineEdit()->setPlaceholderText(state_->is_english_?(key=="baud"?"Baud":"Hz"):(key=="baud"?"波特":"Hz"));
         const quint32 control=0x6004+(source-0x40)*0x100;
         editor->setEnabled(relay&&!busy&&(!usbConnected||(registers.contains(control)&&!(registers.value(control)&1))));
         editor->setToolTip(hint+(key=="poll_ms"?(state_->is_english_?QStringLiteral(" Frequency in Hz; polling cadence, not measured sample rate.")
@@ -268,7 +268,7 @@ void MainWindow::syncFpgaDeviceConfigUi()
     field(state_->device_config_.ptb_rate_combo,pressure,"poll_ms",pressure==0x43?0x6314:0x6018);
     field(state_->device_config_.hc2a_rate_combo,0x41,"poll_ms",0x611c);
     field(state_->device_config_.ai8_temperature_rate_combo,0x46,"poll_ms",0x662c);
-    field(state_->device_config_.lidar_rate_combo,0x45,{},0,state_->is_english_?QStringLiteral("Auto 50/1000 Hz"):QStringLiteral("自动 50/1000 Hz"));
+    field(state_->device_config_.lidar_rate_combo,0x45,{},0,QStringLiteral("50/1000 Hz"));
     field(state_->device_config_.temperature_rate_combo,0x4a,{},0,QStringLiteral("1 Hz"));
     if (auto *check=state_->device_config_.fpga_wave_enabled_check) {
         check->setVisible(relay);
@@ -840,7 +840,7 @@ void MainWindow::setupFpgaControlPage()
     auto *controller = state_->fpga_session_.controller();
     auto *page = state_->fpga_page_;
     connect(page, &FpgaControlPage::openDeviceConfigurationRequested,
-            state_->device_config_nav_btn_, &QPushButton::click);
+            this, [this] { state_->device_config_nav_btn_->click(); state_->device_config_.stepper_tab->click(); });
     connect(page,&FpgaControlPage::simulationStateChanged,this,[this](bool ready,bool busy,const QMap<quint32,quint32>& values,quint16 pressure) {
         if (!isUiTestMode()) return;
         const bool wasReady=state_->fpga_sim_ready_;

@@ -679,8 +679,8 @@ int main(int argc, char **argv)
                 "the stepper controls have moved out of the advanced FPGA tab");
         const int minimumWidth = motionCard->minimumWidth();
         int previousWidth = 0;
-        for (const int width : {1480, 2000, 2400}) {
-            window.resize(width, 920);
+        for (const int width : {1280, 1480, 2000, 2400}) {
+            window.resize(width, 800);
             VaporViewTest::processEventsFor(180);
             activateLayouts(&window);
             VaporViewTest::processEventsFor(100);
@@ -694,12 +694,15 @@ int main(int argc, char **argv)
             require(motionBounds.left() > serialBounds.right() && motionBounds.top() == serialBounds.top(),
                     "default FPGA motion card sits alongside serial devices at desktop widths");
             require(scrollArea->horizontalScrollBar()->maximum() == 0, "both cards fit horizontally");
-            const QRect emBounds = rectInPage(emFwc3, motionCard);
-            const QRect stepperBounds = rectInPage(stepperCard, motionCard);
-            require(emFwc3->isVisible() && stepper->isVisible() && !stepper->isEnabled() &&
-                        emBounds.bottom() < stepperBounds.top() && emBounds.left() == stepperBounds.left() &&
-                        emBounds.width() == stepperBounds.width() && motionCard->rect().contains(stepperBounds),
-                    "both subcards fill the motion column and stack EM-FWC3 above the offline stepper");
+            auto *emTab = motionCard->findChild<QPushButton *>("deviceAttenuatorTab");
+            auto *fpgaTab = motionCard->findChild<QPushButton *>("deviceStepperTab");
+            require(emTab && fpgaTab && emTab->isChecked() && emFwc3->isVisible() && !stepper->isVisible(),
+                    "attenuator page opens first");
+            fpgaTab->click();
+            require(fpgaTab->isChecked() && !emTab->isChecked() && stepper->isVisible() && !emFwc3->isVisible(),
+                    "stepper tab opens its motor controls");
+            emTab->click();
+            require(emFwc3->isVisible() && !stepper->isVisible(), "attenuator tab restores its controls");
             require(std::abs(motionBounds.right() - (scrollArea->widget()->width() - margins.right() - 1)) <= 2,
                     "motion card fills the remaining width");
             require(motionCard->minimumWidth() == minimumWidth, "motion card minimum width is unchanged");
@@ -717,6 +720,7 @@ int main(int argc, char **argv)
         const int summaryWidth = linkStatusCard->minimumSizeHint().width() + contentMargins.left() + contentMargins.right();
         require(scrollArea->widget()->width() <= std::max(scrollArea->viewport()->width(), summaryWidth) + 2,
                 "stacked cards do not make the page wider than the telemetry summary requires");
+        motionCard->findChild<QPushButton *>("deviceStepperTab")->click();
         auto *stepperHeader = stepperCard->findChild<QWidget *>(QStringLiteral("sectionTitleBar"), Qt::FindDirectChildrenOnly);
         require(stepperHeader, "the stepper card has a title bar");
         auto *showReadbacks = stepperHeader->findChild<QPushButton *>(QStringLiteral("fpgaMotorShowReadbacks"));

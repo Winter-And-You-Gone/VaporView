@@ -399,7 +399,10 @@ void FpgaControlPage::label(QWidget *w, const QString &zh, const QString &en) {
         }
         b->setText(english_?en:zh);
         const auto metrics=b->fontMetrics();
-        b->setMinimumWidth(std::max(metrics.horizontalAdvance(zh),metrics.horizontalAdvance(en))+2*metrics.height());
+        if (b->objectName().startsWith(QStringLiteral("fpgaMotor")))
+            b->setMinimumWidth(0);
+        else
+            b->setMinimumWidth(std::max(metrics.horizontalAdvance(zh),metrics.horizontalAdvance(en))+2*metrics.height());
     }
 }
 
@@ -1009,10 +1012,25 @@ FpgaControlPage::FpgaControlPage(QWidget *parent, QVBoxLayout *motionLayout, QVB
         motorGrid->setSpacing(8);
         motorGrid->setColumnStretch(0, 1);
         motorGrid->setColumnStretch(1, 1);
-        auto *frequency = number(motorGrid, 0, "步进频率 / Hz (20..1000)", "fpgaMotorFrequency", MotorMinFrequencyHz, MotorMaxFrequencyHz, 100,
-                                 0, "Step frequency / Hz (20..1000)");
-        auto *steps = number(motorGrid, 1, "相对运动脉冲数 (±1..10000，正值移入，负值移出)", "fpgaMotorSteps", -MotorMaxPulses, MotorMaxPulses, 40,
-                             0, "Relative move (±1..10000 pulses, positive: move in, negative: move out)");
+        auto motorField = [&](int row, int column, const char *zh, const char *en, const char *name,
+                             int low, int high, int initial, bool frequency) {
+            auto *field = new QGridLayout;
+            field->setSpacing(3);
+            motorGrid->addLayout(field, row, column);
+            auto *input = number(field, 0, zh, name, low, high, initial, 0, en);
+            auto *caption = field->itemAtPosition(0, 0)->widget();
+            field->addWidget(caption, 0, 0, 1, 2);
+            field->addWidget(input, 1, 0);
+            auto *unit = new QLabel(controls);
+            label(unit, frequency ? QStringLiteral("Hz") : QStringLiteral("脉冲"),
+                        frequency ? QStringLiteral("Hz") : QStringLiteral("pulses"));
+            field->addWidget(unit, 1, 1);
+            return input;
+        };
+        auto *frequency = motorField(0, 0, "步进频率 (20..1000)", "Step frequency (20..1000)", "fpgaMotorFrequency",
+                                     MotorMinFrequencyHz, MotorMaxFrequencyHz, 100, true);
+        auto *steps = motorField(0, 1, "相对运动 (+移入 / -移出)", "Relative move (+in / −out)", "fpgaMotorSteps",
+                                 -MotorMaxPulses, MotorMaxPulses, 40, false);
         operation(motorGrid, 2, 0, "应用电机参数并停用", "Configure and disable", "fpgaMotorConfigure",
                   [frequency] { return QJsonObject{{"op","motor_config"},{"frequency",frequency->value()}}; });
         operation(motorGrid, 2, 1, "启用电机", "Enable motor", "fpgaMotorEnable",
@@ -1035,9 +1053,9 @@ FpgaControlPage::FpgaControlPage(QWidget *parent, QVBoxLayout *motionLayout, QVB
         motorViews_.append({frame, status, progress, frequency, steps});
 
         auto settings = VaporView::applicationConfigSettings();
-        const auto presetInput = [&](int row, const char *zh, const char *en, const char *name,
+        const auto presetInput = [&](int row, int column, bool frequencyField, const char *zh, const char *en, const char *name,
                                      int lower, int upper, int fallback, const QString &key) {
-            auto *input = number(motorGrid, row, zh, name, lower, upper, fallback, 0, en);
+            auto *input = motorField(row, column, zh, en, name, lower, upper, fallback, frequencyField);
             bool ok = false;
             const int saved = settings.value(key, fallback).toInt(&ok);
             if (ok && saved >= lower && saved <= upper) input->setValue(saved);
@@ -1050,13 +1068,13 @@ FpgaControlPage::FpgaControlPage(QWidget *parent, QVBoxLayout *motionLayout, QVB
         auto *presetTitle = new QLabel(controls);
         label(presetTitle, QStringLiteral("首页运动预设"), QStringLiteral("Home motion presets"));
         motorGrid->addWidget(presetTitle, 6, 0, 1, 2);
-        auto *inFrequency = presetInput(7, "移入频率 / Hz", "Move-in frequency / Hz", "fpgaMotorInFrequency",
+        auto *inFrequency = presetInput(7, 0, true, "移入频率", "Move-in frequency", "fpgaMotorInFrequency",
                                         MotorMinFrequencyHz, MotorMaxFrequencyHz, 200, QStringLiteral("Fpga/stepperInFrequency"));
-        auto *inSteps = presetInput(8, "移入脉冲数", "Move-in pulses", "fpgaMotorInSteps",
+        auto *inSteps = presetInput(7, 1, false, "移入脉冲数", "Move-in pulses", "fpgaMotorInSteps",
                                     1, MotorMaxPulses, 8000, QStringLiteral("Fpga/stepperInSteps"));
-        auto *outFrequency = presetInput(9, "移出频率 / Hz", "Move-out frequency / Hz", "fpgaMotorOutFrequency",
+        auto *outFrequency = presetInput(8, 0, true, "移出频率", "Move-out frequency", "fpgaMotorOutFrequency",
                                          MotorMinFrequencyHz, MotorMaxFrequencyHz, 200, QStringLiteral("Fpga/stepperOutFrequency"));
-        auto *outSteps = presetInput(10, "移出脉冲数", "Move-out pulses", "fpgaMotorOutSteps",
+        auto *outSteps = presetInput(8, 1, false, "移出脉冲数", "Move-out pulses", "fpgaMotorOutSteps",
                                      -MotorMaxPulses, -1, -8000, QStringLiteral("Fpga/stepperOutSteps"));
 
         if (homeMotionLayout) {
@@ -2011,6 +2029,8 @@ void FpgaControlPage::setTheme(bool dark,int fontScalePercent){
         "QLabel { background-color: transparent; border: none; color: @vv-text; }"
         "QLabel#sectionTitleLabel { font-size: %2px; font-weight: 700; padding: 0; margin: 0; }"
         "QLabel[fpgaSecondaryText=\"true\"] { color: @vv-text-secondary; font-weight: 400; }"
+        "QPushButton#fpgaMotorEnable:enabled, QPushButton#fpgaMotorRun:enabled { background-color: @vv-primary; color: @vv-white; }"
+        "QPushButton#fpgaMotorStop:enabled { background-color: @vv-danger; color: @vv-white; }"
         "QPushButton#fpgaMotorShowReadbacks { background-color: @vv-surface-alt; color: @vv-text; border: 1px solid @vv-border; border-radius: 6px; padding: 0 %4px; min-height: %3px; max-height: %3px; }"
         "QPushButton#fpgaMotorShowReadbacks:hover { background-color: @vv-surface; color: @vv-primary; }"
         "QPushButton#fpgaMotorShowReadbacks:checked { background-color: @vv-primary-subtle; color: @vv-primary; border-color: @vv-primary; }"
