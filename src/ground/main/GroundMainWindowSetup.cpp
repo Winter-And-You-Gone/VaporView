@@ -4037,6 +4037,16 @@ void MainWindow::setupDeviceConfigPage()
     stack->addWidget(state_->motion_page_);
     auto *stepperPage = new QWidget(stack);
     stack->addWidget(stepperPage);
+    // Only the visible motor contributes to the width of the two-card layout.
+    stepperPage->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+    connect(stack, &QStackedWidget::currentChanged, stack, [stack](int current) {
+        for (int i = 0; i < stack->count(); ++i) {
+            auto *page = stack->widget(i);
+            auto policy = page->sizePolicy();
+            policy.setHorizontalPolicy(i == current ? QSizePolicy::Expanding : QSizePolicy::Ignored);
+            page->setSizePolicy(policy);
+        }
+    });
     auto *motionSubcards = new QVBoxLayout(stepperPage);
     state_->device_config_.motion_subcards_layout = motionSubcards;
     motionSubcards->setContentsMargins(0, 0, 0, 0);
@@ -4046,7 +4056,8 @@ void MainWindow::setupDeviceConfigPage()
 
     auto *deviceCardsLayout = new QGridLayout;
     deviceCardsLayout->setContentsMargins(0, 0, 0, 0);
-    deviceCardsLayout->setSpacing(contentLayout->spacing());
+    deviceCardsLayout->setVerticalSpacing(contentLayout->spacing());
+    deviceCardsLayout->setHorizontalSpacing(6);
     deviceCardsLayout->addWidget(serialCard, 0, 0, Qt::AlignLeft);
     deviceCardsLayout->addWidget(motionCard, 1, 0);
     contentLayout->addLayout(deviceCardsLayout);
