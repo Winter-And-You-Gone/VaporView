@@ -3001,6 +3001,14 @@ void testSessionWorkspaceNavigation()
     auto *run = viewer.findChild<QPushButton*>("allanCalculate");
     auto *results = viewer.findChild<QTableWidget*>("allanResults");
     require(source && run && results, "Allan analysis controls present");
+    for (bool english : {false, true, false}) {
+        viewer.setEnglish(english);
+        processEventsFor(50);
+        for (int index = 0; index < source->count(); ++index)
+            require(source->fontMetrics().horizontalAdvance(source->itemText(index)) + 24 <= source->width(),
+                    "Allan selector fits each translated source name and its arrow");
+    }
+    viewer.setEnglish(true);
     source->setCurrentIndex(2);
     run->click();
     require(processEventsUntil(5000, [&]{ return results->rowCount() == 2; }), "Allan results produced from session peaks");
