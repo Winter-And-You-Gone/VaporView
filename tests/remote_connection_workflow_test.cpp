@@ -19,6 +19,8 @@
 #include <QAbstractButton>
 #include <QDoubleSpinBox>
 #include <QAction>
+#include <QMenu>
+#include <QEnterEvent>
 #include <QFrame>
 #include <QLabel>
 #include <QPointer>
@@ -670,6 +672,44 @@ int main(int argc, char **argv)
         simulatedSkyWorkflow(python, args[3]);
         return 0;
     }
+#ifdef Q_OS_WIN
+    if (args.contains("--developer-simulation-only")) {
+        MainWindow window;
+        auto& state = MainWindowRtcmTestAccess::state(window);
+        QTcpServer reservation;
+        require(reservation.listen(QHostAddress::LocalHost, 0), "reserve loopback port for menu simulation");
+        state.remote_sky_link_config_.tcpPort = reservation.serverPort();
+        reservation.close();
+        auto *action = window.findChild<QAction *>("remoteSimulationAction");
+        require(action && state.developer_menu_->actions().contains(action), "developer menu has remote simulation");
+        window.show();
+        auto *menuButton = state.title_menu_btn_;
+        menuButton->click();
+        auto *developer = window.findChild<QToolButton *>("titleMenuDeveloperSectionAction");
+        require(developer, "developer section is present in the title menu");
+        const QPoint center = developer->rect().center();
+        QEnterEvent enter(center, center, developer->mapToGlobal(center));
+        QApplication::sendEvent(developer, &enter);
+        QToolButton *entry = nullptr;
+        require(waitUntil([&] {
+            for (auto *row : window.findChildren<QToolButton *>())
+                if (row->objectName() == "titleMenuRemoteSimulationAction" &&
+                    row->isVisible()) { entry = row; return true; }
+            return false;
+        }), "remote simulation is visible in the title menu");
+        entry->click();
+        require(waitUntil([&] { return state.remote_sky_online_ && state.remote_config_session_.loaded &&
+            state.remote_config_session_.desired.sensor_transport_path == VaporView::SensorTransportPath::FpgaRelay &&
+            MainWindowRtcmTestAccess::valid(window, VaporView::SkyDeviceId::Epsilon); }, 20000),
+            "developer action launches and connects real SkyCore simulated FPGA devices");
+        require(action->isChecked() && state.remote_sky_mode_ && state.remote_sky_link_config_.tcpHost == "127.0.0.1",
+            "remote simulation selects the loopback Sky link");
+        action->trigger();
+        require(waitUntil([&] { return action->isEnabled() && !state.remote_sky_controller_->isOpen() &&
+            !window.findChild<QProcess *>("remoteSimulationProcess"); }), "unchecking stops the owned simulator");
+        return 0;
+    }
+#endif
     workflow(false); workflow(true);
     if (!app.arguments().contains("--title-actions-only")) simulatedSkyWorkflow();
     QComboBox baud;

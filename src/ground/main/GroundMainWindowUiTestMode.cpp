@@ -2,6 +2,11 @@
 
 #include "ground/main/UiTestReplayWindow.h"
 #include <QSignalBlocker>
+#include <QStatusBar>
+#include <QLocalServer>
+#include <QLocalSocket>
+#include <QProcess>
+#include <QUuid>
 
 using UiTestScenario = VaporView::Ground::Devices::UiTestScenario;
 
@@ -261,6 +266,102 @@ bool MainWindow::canEnterUiTestMode(QString *reason) const
             : QStringLiteral("进入界面测试模式前，请断开全部设备并停止记录、RTK、自动识别和后台任务。");
     }
     return !busy;
+}
+
+void MainWindow::setRemoteSimulationEnabled(QAction *action, bool enabled)
+{
+    auto *running = action->findChild<QProcess *>("remoteSimulationProcess");
+    if (!enabled) {
+        if (running) {
+            action->setEnabled(false);
+            // Closing the private control connection requests an orderly SkyCore shutdown.
+            delete running->findChild<QLocalServer *>();
+        }
+        return;
+    }
+
+    const auto report = [this, action](const QString& message) {
+        const QSignalBlocker blocker(action);
+        action->setChecked(false);
+        logFpgaDiagnostic(message);
+        statusBar()->showMessage(message, 8000);
+    };
+    if (isUiTestMode()) setUiTestModeEnabled(false);
+    if (state_->virtual_fpga_port_ || !canEnterUiTestMode(nullptr) || state_->fpga_busy_ ||
+        state_->fpga_connected_ || state_->fpga_replaying_) {
+        report(state_->is_english_ ? tr("Disconnect active devices and stop recording before starting remote simulation.")
+                                   : QStringLiteral("请先断开已连接的设备并停止记录，再开启远程模拟。"));
+        return;
+    }
+    auto *process = new QProcess(action);
+    process->setObjectName("remoteSimulationProcess");
+    auto *control = new QLocalServer(process);
+    control->setSocketOptions(QLocalServer::UserAccessOption);
+    if (!control->listen("VaporView-sim-" + QUuid::createUuid().toString(QUuid::WithoutBraces))) {
+        report(control->errorString());
+        delete process;
+        return;
+    }
+    const int port = state_->remote_sky_link_config_.tcpPort;
+    auto env = QProcessEnvironment::systemEnvironment();
+    env.insert("VAPORVIEW_SIMULATION_OWNER", control->serverName());
+    process->setProcessEnvironment(env);
+    QString program = QCoreApplication::applicationDirPath() + "/VaporViewSkyCore";
+    QStringList args{"--fpga-simulate-data", "--telemetry-transport", "tcp", "--telemetry-host",
+                     "127.0.0.1", "--telemetry-tcp-port", QString::number(port), "--no-ipc"};
+#ifdef Q_OS_WIN
+    program += ".exe";
+    process->setCreateProcessArgumentsModifier([](QProcess::CreateProcessArguments *launch) {
+        launch->flags = (launch->flags & ~CREATE_NO_WINDOW) | CREATE_NEW_CONSOLE;
+        launch->startupInfo->dwFlags &= ~(STARTF_USESTDHANDLES | STARTF_USESHOWWINDOW);
+    });
+#else
+    args.prepend(program);
+    args.prepend("-e");
+    program = "xterm";
+#endif
+    auto *deadline = new QTimer(process);
+    deadline->setSingleShot(true);
+    connect(deadline, &QTimer::timeout, process, [process, report, this] {
+        report(state_->is_english_ ? tr("SkyCore startup timed out.") : QStringLiteral("SkyCore 启动超时。"));
+        process->kill();
+    });
+    connect(control, &QLocalServer::newConnection, this, [this, action, control, deadline, port] {
+        auto *owner = control->nextPendingConnection();
+        if (!owner || !action->isChecked()) return;
+        owner->setParent(control);
+        control->close();
+        deadline->stop();
+        requestSourceModeSelection(true);
+        if (!isRemoteSkyMode() || isUiTestMode() || !canEnterUiTestMode(nullptr)) {
+            action->setChecked(false);
+            return;
+        }
+        state_->remote_sky_link_config_.transport = VaporView::TelemetryTransportType::Tcp;
+        state_->remote_sky_link_config_.tcpHost = QStringLiteral("127.0.0.1");
+        state_->remote_sky_link_config_.tcpPort = port;
+        refreshDeviceConfigUiFromRemoteSkyLinkModel();
+        saveRememberedInputState();
+        openRemoteSkyLink();
+        state_->remote_connect_devices_pending_ = state_->connection_attempt_in_progress_;
+    });
+    connect(process, &QProcess::errorOccurred, this, [process, action, report](QProcess::ProcessError error) {
+        if (error != QProcess::FailedToStart) return;
+        report(process->errorString());
+        action->setEnabled(true);
+        process->deleteLater();
+    });
+    connect(process, &QProcess::finished, this, [this, action, process, report](int code) {
+        if (code && action->isChecked())
+            report((state_->is_english_ ? tr("SkyCore exited with code %1. Check the telemetry port.")
+                                        : QStringLiteral("SkyCore 已退出（代码 %1），请检查数传端口。")).arg(code));
+        const QSignalBlocker blocker(action);
+        action->setChecked(false);
+        action->setEnabled(true);
+        process->deleteLater();
+    });
+    deadline->start(15000);
+    process->start(program, args);
 }
 
 void MainWindow::onUiTestModeTriggered(bool enabled)

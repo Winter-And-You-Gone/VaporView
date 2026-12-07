@@ -778,6 +778,14 @@ void MainWindow::setupMenuBar()
             this, &MainWindow::onUiTestModeTriggered);
     state_->developer_menu_->addAction(state_->ui_test_mode_action_);
 
+    auto *simulation = new QAction(this);
+    simulation->setObjectName(QStringLiteral("remoteSimulationAction"));
+    simulation->setCheckable(true);
+    state_->developer_menu_->addAction(simulation);
+    connect(simulation, &QAction::toggled, this, [this, simulation](bool enabled) {
+        setRemoteSimulationEnabled(simulation, enabled);
+    });
+
     auto *uiTestScenarioMenu = state_->developer_menu_->addMenu(QString());
     uiTestScenarioMenu->setObjectName(QStringLiteral("uiTestScenarioMenu"));
     state_->ui_test_scenario_group_ = new QActionGroup(this);
@@ -1627,6 +1635,12 @@ void MainWindow::createTitleApplicationMenuPanel()
                 state_->ui_test_mode_enabled_,
                 false,
                 [this]() { setUiTestModeEnabled(!state_->ui_test_mode_enabled_); }));
+    if (auto *simulation = findChild<QAction *>("remoteSimulationAction")) {
+        developerSection.commands.push_back(
+            command(QStringLiteral("titleMenuRemoteSimulationAction"), simulation->text(), QString(),
+                    simulation->isEnabled(), true, simulation->isChecked(), false,
+                    [simulation]() { simulation->trigger(); }));
+    }
     developerSection.commands.push_back(
         command(QStringLiteral("titleMenuUiTestScenarioAction"),
                 state_->is_english_ ? QStringLiteral("UI Test Scenario") : QStringLiteral("界面测试场景"),
