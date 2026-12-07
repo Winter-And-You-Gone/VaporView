@@ -494,6 +494,11 @@ int main(int argc, char **argv)
         QSettings("VaporView", "MainWindow").setValue("dark_theme_enabled", app.arguments().contains("--dark-popups"));
     legacySettings.sync();
     const bool motionWidthOnly = app.arguments().contains(QStringLiteral("--motion-width-only"));
+    if (motionWidthOnly) {
+        QSettings settings("VaporView", "MainWindow");
+        settings.setValue("font_scale_percent", 100);
+        settings.setValue("app_sidebar_width", 62);
+    }
     if (!motionWidthOnly)
         QSettings(QStringLiteral("VaporView"), QStringLiteral("MainWindow"))
             .setValue(QStringLiteral("developer_options_enabled"), true);
@@ -679,8 +684,8 @@ int main(int argc, char **argv)
                 "the stepper controls have moved out of the advanced FPGA tab");
         const int minimumWidth = motionCard->minimumWidth();
         int previousWidth = 0;
-        for (const int width : {1480, 2000, 2400}) {
-            window.resize(width, 920);
+        for (const int width : {1280, 1480, 2000, 2400}) {
+            window.resize(width, 800);
             VaporViewTest::processEventsFor(180);
             activateLayouts(&window);
             VaporViewTest::processEventsFor(100);
@@ -694,17 +699,53 @@ int main(int argc, char **argv)
             require(motionBounds.left() > serialBounds.right() && motionBounds.top() == serialBounds.top(),
                     "default FPGA motion card sits alongside serial devices at desktop widths");
             require(scrollArea->horizontalScrollBar()->maximum() == 0, "both cards fit horizontally");
-            const QRect emBounds = rectInPage(emFwc3, motionCard);
-            const QRect stepperBounds = rectInPage(stepperCard, motionCard);
-            require(emFwc3->isVisible() && stepper->isVisible() && !stepper->isEnabled() &&
-                        emBounds.bottom() < stepperBounds.top() && emBounds.left() == stepperBounds.left() &&
-                        emBounds.width() == stepperBounds.width() && motionCard->rect().contains(stepperBounds),
-                    "both subcards fill the motion column and stack EM-FWC3 above the offline stepper");
+            auto *emTab = motionCard->findChild<QPushButton *>("deviceAttenuatorTab");
+            auto *fpgaTab = motionCard->findChild<QPushButton *>("deviceStepperTab");
+            require(emTab && fpgaTab && emTab->isChecked() && emFwc3->isVisible() && !stepper->isVisible(),
+                    "attenuator page opens first");
+            if (width == 1280) {
+                auto *baud = serialCard->findChild<QComboBox *>("deviceEpsilonBaudComboFpgaEditor");
+                require(baud && baud->lineEdit() && baud->lineEdit()->placeholderText() == QStringLiteral("波特率"),
+                        "baud editor displays the complete placeholder");
+                auto *edit = baud->lineEdit();
+                for (const auto &sample : {QStringLiteral("波特率"), QStringLiteral("921600"), QStringLiteral("460800")})
+                    require(edit->contentsRect().width() - edit->textMargins().left() - edit->textMargins().right()
+                                >= edit->fontMetrics().horizontalAdvance(sample) + 4, "baud editor fits complete baud values");
+            }
+            auto *shortcut = emFwc3->findChild<QPushButton *>("emFwc3SwitchStepper");
+            require(shortcut && shortcut->isVisible(), "attenuator footer offers the stepper shortcut");
+            shortcut->click();
+            require(!stepper->isEnabled() && motionCard->rect().contains(rectInPage(stepperCard, motionCard)),
+                    "offline stepper actions stay disabled inside the embedded card");
+            require(fpgaTab->isChecked() && !emTab->isChecked() && stepper->isVisible() && !emFwc3->isVisible(),
+                    "stepper tab opens its motor controls");
+            emTab->click();
+            require(emFwc3->isVisible() && !stepper->isVisible(), "attenuator tab restores its controls");
             require(std::abs(motionBounds.right() - (scrollArea->widget()->width() - margins.right() - 1)) <= 2,
                     "motion card fills the remaining width");
             require(motionCard->minimumWidth() == minimumWidth, "motion card minimum width is unchanged");
             require(previousWidth == 0 || motionCard->width() > previousWidth, "motion card grows with the page");
             previousWidth = motionCard->width();
+            if (width == 1280) {
+                for (bool english : {false, true}) {
+                    if (english) {
+                        require(QMetaObject::invokeMethod(&window, "onSwitchLanguage"), "switch to English");
+                        VaporViewTest::processEventsFor(180);
+                        activateLayouts(&window);
+                        VaporViewTest::processEventsFor(100);
+                    }
+                    require(emTab->text() == (english ? QStringLiteral("EM-FWC3") : QStringLiteral("EM-FWC3 衰减片电机")) &&
+                            fpgaTab->text() == (english ? QStringLiteral("Stepper Motor") : QStringLiteral("步进电机")),
+                            "motor tabs use the complete device names");
+                    for (auto *tab : {emTab, fpgaTab})
+                        require(tab->width() >= tab->sizeHint().width() && motionCard->rect().contains(rectInPage(tab, motionCard)),
+                                "both motor tab labels fit inside the motion card");
+                    require(rectInPage(motionCard, scrollArea->widget()).left() > rectInPage(serialCard, scrollArea->widget()).right() &&
+                            scrollArea->horizontalScrollBar()->maximum() == 0, "both motor tab languages fit the side-by-side layout");
+                }
+                require(QMetaObject::invokeMethod(&window, "onSwitchLanguage"), "restore Chinese");
+                VaporViewTest::processEventsFor(100);
+            }
         }
         window.resize(window.minimumWidth(), 760);
         VaporViewTest::processEventsFor(180);
@@ -717,6 +758,7 @@ int main(int argc, char **argv)
         const int summaryWidth = linkStatusCard->minimumSizeHint().width() + contentMargins.left() + contentMargins.right();
         require(scrollArea->widget()->width() <= std::max(scrollArea->viewport()->width(), summaryWidth) + 2,
                 "stacked cards do not make the page wider than the telemetry summary requires");
+        motionCard->findChild<QPushButton *>("deviceStepperTab")->click();
         auto *stepperHeader = stepperCard->findChild<QWidget *>(QStringLiteral("sectionTitleBar"), Qt::FindDirectChildrenOnly);
         require(stepperHeader, "the stepper card has a title bar");
         auto *showReadbacks = stepperHeader->findChild<QPushButton *>(QStringLiteral("fpgaMotorShowReadbacks"));
@@ -1775,6 +1817,11 @@ int main(int argc, char **argv)
                 std::abs(remoteMotionBounds.top() - remoteDeviceBounds.top()) <= 2 &&
                 std::abs(remoteMotionBounds.height() - remoteDeviceBounds.height()) <= 2,
             "remote mode keeps motion and device cards aligned side by side");
+    require(serialCard->maximumHeight() == QWIDGETSIZE_MAX && serialCard->minimumHeight() == 0,
+            "source switch releases the device card height lock");
+    VaporViewTest::processEventsFor(100);
+    require(rectInPage(serialCard, scrollArea->widget()) == remoteDeviceBounds &&
+            rectInPage(motionCard, scrollArea->widget()) == remoteMotionBounds, "remote card layout converges");
     require(remoteSettingsBounds.top() > std::max(remoteDeviceBounds.bottom(), remoteMotionBounds.bottom()),
             "remote settings card remains below both device and motion cards");
     window.resize(1280, 760);
