@@ -3414,7 +3414,8 @@ int TcpWavePanel::waveformPageRowMinimumHeight(int index) const
         auto *card = page.cards[index][ch];
         auto *layout = card->layout();
         if (auto *header = page.headerLayouts[index][ch]) {
-            height += std::max({header->sizeHint().height(), header->minimumSize().height(),
+            height += std::max({header->heightForWidth(card->contentsRect().width() - layout->contentsMargins().left() - layout->contentsMargins().right()),
+                                header->sizeHint().height(), header->minimumSize().height(),
                                 index < 4 ? lane.info[index]->fontMetrics().height() : 0}) + layout->spacing();
         }
         const auto margins = card->contentsMargins() + layout->contentsMargins();
@@ -3463,6 +3464,7 @@ void TcpWavePanel::addCalibrationControls(CalibrationControls &controls, QHBoxLa
         combo->setMinimumContentsLength(10);
         combo->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
         combo->setMaximumWidth(waveformPage ? 280 : 260);
+        if (waveformPage) combo->setProperty("fontMetricsManagedWidth", true);
         combo->setSelectionCheckIconProvider([] {
             return createMenuCheckIcon(appThemeColor(AppThemeColor::MenuCheckText, isDarkThemeEnabled()));
         });
@@ -3520,7 +3522,10 @@ void TcpWavePanel::createWaterPlots(WaterCards &cards, QWidget *parent, int chan
         auto *header = new QVBoxLayout;
         header->setSpacing(0);
         title = createChannelHeading(cell);
-        title->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
+        title->setWordWrap(true);
+        auto titlePolicy = title->sizePolicy();
+        titlePolicy.setHorizontalPolicy(QSizePolicy::Ignored);
+        title->setSizePolicy(titlePolicy);
         auto *line = new QHBoxLayout;
         line->addWidget(title, 1);
         if (row != 7) addRsd(line);
@@ -3630,6 +3635,10 @@ void TcpWavePanel::syncCalibrationControls()
             }
             while (combo->count() > paths.size()) combo->removeItem(combo->count() - 1);
             combo->setCurrentIndex(paths.indexOf(selected));
+            if (waveform_page_ && &controls == &waveform_page_->calibration) {
+                const int textWidth = combo->fontMetrics().horizontalAdvance(combo->currentText());
+                combo->setMinimumWidth(std::min(combo->maximumWidth(), textWidth + 44));
+            }
             combo->setEnabled(!water_calibration_locked_ && paths.size() > 1);
         }
     };

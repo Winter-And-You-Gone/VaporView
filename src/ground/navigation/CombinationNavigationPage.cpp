@@ -106,7 +106,12 @@ public:
         return hint;
     }
 
-    QSize minimumSizeHint() const override { return sizeHint(); }
+    QSize minimumSizeHint() const override
+    {
+        QSize hint = QPushButton::minimumSizeHint();
+        hint.setWidth(std::max(92, fontMetrics().horizontalAdvance(text()) + 22));
+        return hint;
+    }
 
 protected:
     void paintEvent(QPaintEvent *event) override
@@ -299,7 +304,6 @@ QPushButton *createNavigationSectionButton(QWidget *parent)
     button->setFlat(true);
     button->setFocusPolicy(Qt::TabFocus);
     button->setCursor(Qt::PointingHandCursor);
-    button->setMinimumWidth(92);
     button->setMinimumHeight(0);
     button->setContentsMargins(0, 0, 0, 0);
     button->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
