@@ -1688,7 +1688,7 @@ void FpgaDeviceController::prepareSensorConfiguration(quint16 source, quint32 ba
     if(source==0x41)parameter(0x6118,0); // HC2A uses fixed 8N1.
     if(pollMs)parameter(base+(source==0x40?0x18:source==0x41?0x1c:(source==0x46 || source==0x4a)?0x2c:0x14),pollMs);
     for(const auto& spec:FpgaRemote::sensorParameters())if(spec.source==source && pendingSensorParameters_.contains(spec.key))parameter(spec.address,quint32(pendingSensorParameters_.value(spec.key).toDouble()));
-    if(source==0x43 && !pendingSensorParameters_.isEmpty())commit(source,base);
+    // BMP390 loads its shadow registers on enable. A COMMIT while disabled waits indefinitely for pending to clear.
     if(source==0x45)waitFor(base+8,13,0);
     if(const auto group=FpgaParameterStorage::sensor(source))persistParameters(FpgaParameterStorage::saveLast(group));
     if(connectAfter) {
