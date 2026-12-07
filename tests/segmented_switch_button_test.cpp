@@ -340,6 +340,27 @@ int main(int argc, char **argv)
         requestedChannel = channel;
         requestedEnabled = enabled;
     });
+    temperatureOverview->setDualTec103(true);
+    const int capsuleWidth = overviewOutputCapsule->width();
+    const int sampleCount = overviewPlot->property("sampleCount").toInt();
+    for (bool english : {false, true, false})
+    {
+        temperatureOverview->setEnglish(english);
+        for (int width : {capsuleWidth - 12, capsuleWidth})
+        {
+            overviewOutputCapsule->setFixedWidth(width);
+            QApplication::processEvents();
+            for (auto *button : overviewOutputSwitches)
+                require(overviewOutputCapsule->contentsRect().contains(button->geometry()),
+                        "output switches fit after language and width changes");
+            require(overviewOutputSwitches[0]->x() == overviewOutputSwitches[1]->x() &&
+                        overviewOutputSwitches[0]->width() == overviewOutputSwitches[1]->width(),
+                    "both endpoint switches share one aligned column");
+        }
+    }
+    require(requestedChannel == 0 && !overviewOutputSwitches[0]->switchChecked() &&
+                overviewOutputSwitches[1]->switchChecked() && overviewPlot->property("sampleCount").toInt() == sampleCount,
+            "relayout preserves output readbacks and trend samples without issuing an output request");
     for (int channel = 0; channel < 2; ++channel)
     {
         auto *output = overviewOutputSwitches[channel];
