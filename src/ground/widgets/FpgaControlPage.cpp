@@ -1485,7 +1485,7 @@ void FpgaControlPage::rebuildUsbDevices(){
 void FpgaControlPage::setTransportConnected(bool connected){
     if (connected_ == connected) return;
     const bool lost=connected_&&!connected;connected_=connected;
-    if(!connected_)ready_=false;
+    if (!connected_ && ready_) { ready_ = false; emit readyChanged(); }
     if(lost){
         setManagementState({});
         motorLastEventTick_=0;
@@ -1506,7 +1506,9 @@ void FpgaControlPage::setTransportConnected(bool connected){
     refreshMeasurements();setConnectionState(ready_,busy_,connectionDetail_);
 }
 void FpgaControlPage::setConnectionState(bool ready,bool busy,const QString &detail){
+    const bool changed = ready_ != ready;
     const bool lost=ready_&&!ready;ready_=ready;if(ready_)connected_=true;busy_=busy;connectionDetail_=detail;
+    if (changed) emit readyChanged();
     if(!ready_)motorLeaseRequested_=false;
     if(!ready_ && motorPhase_!=MotorPhase::Idle) {motorPhase_=MotorPhase::Unconfirmed;motorMoveClock_.invalidate();}
     status_->setText(ready?text("已连接","Connected"):connected_?text("已连接未就绪 · 禁止写操作","Connected, not ready · Writes disabled"):text("离线","Offline"));
@@ -2029,6 +2031,7 @@ void FpgaControlPage::setTheme(bool dark,int fontScalePercent){
         "QLabel { background-color: transparent; border: none; color: @vv-text; }"
         "QLabel#sectionTitleLabel { font-size: %2px; font-weight: 700; padding: 0; margin: 0; }"
         "QLabel[fpgaSecondaryText=\"true\"] { color: @vv-text-secondary; font-weight: 400; }"
+        "QPushButton#fpgaSaveDefaultsMotion, QPushButton#fpgaRestoreDefaultsMotion { background: @vv-surface-alt; color: @vv-text; border: 1px solid @vv-border; border-radius: 6px; }"
         "QPushButton#fpgaMotorEnable:enabled, QPushButton#fpgaMotorRun:enabled { background-color: @vv-primary; color: @vv-white; }"
         "QPushButton#fpgaMotorStop:enabled { background-color: @vv-danger; color: @vv-white; }"
         "QPushButton#fpgaMotorShowReadbacks { background-color: @vv-surface-alt; color: @vv-text; border: 1px solid @vv-border; border-radius: 6px; padding: 0 %4px; min-height: %3px; max-height: %3px; }"

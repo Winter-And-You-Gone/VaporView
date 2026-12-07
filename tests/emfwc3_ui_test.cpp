@@ -206,6 +206,16 @@ int main(int argc, char **argv)
         check(configurationRequests == 1, "home configuration action emits one navigation request");
         check(pages->currentWidget() == configuration, "home configuration action opens device configuration");
         auto *panel = find<QWidget>(window, "emFwc3ConnectionPanel");
+        auto *emTab = find<QPushButton>(window, "deviceAttenuatorTab");
+        auto *stepperTab = find<QPushButton>(window, "deviceStepperTab");
+        pages->setCurrentWidget(homePage);
+        find<QPushButton>(window, "homeStepperConfigure")->click();
+        check(pages->currentWidget() == configuration && stepperTab->isChecked() && !panel->isVisible(),
+              "home stepper configuration opens the FPGA page");
+        pages->setCurrentWidget(homePage);
+        find<QPushButton>(*homeMotion, "homeMotionConfigure")->click();
+        check(pages->currentWidget() == configuration && emTab->isChecked() && panel->isVisible(),
+              "home attenuator configuration restores the EM-FWC3 page");
         window.resize(1920, 900);
         until("wide configuration card settles", [&] {
             auto *serial = configuration->findChild<QWidget *>(QStringLiteral("deviceEpsilonPortCombo"));

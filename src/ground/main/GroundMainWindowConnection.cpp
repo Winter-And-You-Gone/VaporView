@@ -794,8 +794,9 @@ void MainWindow::updateHomeDeviceStatusCapsules()
     };
     updateMotorIndicator(state_->device_config_.attenuator_tab,
                          state_->motion_page_ && state_->motion_page_->session()->state().connected);
-    updateMotorIndicator(state_->device_config_.stepper_tab, isRemoteSkyMode() ? state_->fpga_session_.remoteReady()
-                           : isUiTestMode() ? state_->fpga_sim_ready_ : state_->fpga_connected_);
+    const bool stepperReady = state_->fpga_page_ && state_->fpga_page_->isReady();
+    updateMotorIndicator(state_->device_config_.stepper_tab, stepperReady);
+    if (state_->motion_page_) state_->motion_page_->setStepperReady(stepperReady);
     updateTelemetryLinkAction();
     const qint64 nowMs = QDateTime::currentMSecsSinceEpoch();
     if (state_->device_config_.restore_defaults_btn) {

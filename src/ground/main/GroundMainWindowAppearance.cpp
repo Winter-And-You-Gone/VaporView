@@ -63,8 +63,6 @@ void MainWindow::loadModernStyleSheet()
             "QPushButton#appSidebarButton[_vv_sidebar_compact=\"true\"] { min-width: 42px; max-width: 42px; min-height: 42px; max-height: 42px; padding: 0px; text-align: center; outline: none; }"
             "QPushButton#appSidebarButton[_vv_sidebar_compact=\"true\"][_vv_sidebar_caption=\"true\"] { min-height: 54px; max-height: 54px; font-size: 10px; }"
             "QPushButton#appSidebarButton:hover, QPushButton#appSidebarButton[_vv_hover=\"true\"] { background-color: @vv-title-hover; color: @vv-text; }"
-            "QPushButton#deviceAttenuatorTab, QPushButton#deviceStepperTab { background-color: @vv-surface-alt; color: @vv-text-secondary; border: 1px solid @vv-border; padding: 2px 7px; }"
-            "QPushButton#deviceAttenuatorTab:checked, QPushButton#deviceStepperTab:checked { background-color: @vv-primary; color: @vv-white; }"
             "QPushButton#appSidebarButton:checked { background-color: @vv-primary; border-color: @vv-primary; color: @vv-white; }"
             "QPushButton#dangerButton { background-color: @vv-danger; border: 1px solid @vv-danger; border-radius: 6px; color: @vv-white; font-weight: 700; padding: 6px 14px; }"
             "QMenuBar { background-color: @vv-surface; border-bottom: 1px solid @vv-border; padding: 4px 8px; }"
@@ -421,6 +419,12 @@ QWidget#uiTestReplayWindow QSlider::groove:horizontal { background: @vv-border; 
 QWidget#uiTestReplayWindow QSlider::sub-page:horizontal { background: @vv-primary; border-radius: 2px; }
 QWidget#uiTestReplayWindow QSlider::handle:horizontal { background: @vv-primary; width: 14px; margin: -5px 0; border-radius: 7px; }
 )"), state_->dark_theme_enabled_);
+    const QString motorTabsStyle = applyAppThemeTokens(QStringLiteral(R"(
+QFrame#deviceMotorTabs { background: @vv-surface-subtle; border: 1px solid @vv-border; border-radius: 8px; }
+QFrame#deviceMotorTabs QPushButton { background: transparent; color: @vv-text-secondary; border: none; border-radius: 6px; min-height: 20px; padding: 2px 7px; }
+QFrame#deviceMotorTabs QPushButton:hover { background: @vv-surface-alt; }
+QFrame#deviceMotorTabs QPushButton:checked { background: %1; color: white; }
+)").arg(state_->dark_theme_enabled_ ? QStringLiteral("@vv-primary") : QStringLiteral("@vv-primary-hover")), state_->dark_theme_enabled_);
     const QString compactEnvironmentStyle = QStringLiteral(R"(
 QGroupBox#sensorGroupBox PtbPanel QLabel#rateLabel,
 QGroupBox#sensorGroupBox Hc2aPanel QLabel#rateLabel,
@@ -433,13 +437,13 @@ QGroupBox#sensorGroupBox PtbPanel QLabel#highlightedValue { font-size: 12px; }
               applyAppThemeTokens(darkOverviewStyleSheet(), true) +
               mainCardsScrollBarStyle +
               mainCardsTopLevelCardStyle +
-              rtkConfigCardStyle + replayStyle + compactEnvironmentStyle +
+              rtkConfigCardStyle + replayStyle + motorTabsStyle + compactEnvironmentStyle +
               applyAppThemeTokens(customTitleBarStyleSheet(true), true) +
               applyAppThemeTokens(temperatureControllerConfigStyleSheet(), true)
         : baseStyle +
               mainCardsScrollBarStyle +
               mainCardsTopLevelCardStyle +
-              rtkConfigCardStyle + replayStyle + compactEnvironmentStyle +
+              rtkConfigCardStyle + replayStyle + motorTabsStyle + compactEnvironmentStyle +
               applyAppThemeTokens(customTitleBarStyleSheet(false), false) +
               applyAppThemeTokens(temperatureControllerConfigStyleSheet(), false);
 }

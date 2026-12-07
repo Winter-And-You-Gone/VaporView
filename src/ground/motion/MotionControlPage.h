@@ -28,8 +28,10 @@ public:
     void setUiTestMode(bool enabled);
     void setTheme(bool dark, int fontScalePercent = 100);
     void setLanguage(bool english);
+    void setStepperReady(bool ready);
     void shutdown();
 signals:
+    void stepperRequested();
     void channelParametersChanged(int channel);
     void portChanged(const QString& port);
     void portsChanged();
