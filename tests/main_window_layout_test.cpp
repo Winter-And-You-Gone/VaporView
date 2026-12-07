@@ -368,8 +368,8 @@ void requireAboutDialogLayout(MainWindow *window,
                 "about dialog gives the product name the strongest text hierarchy");
         require(description->text() ==
                     (english
-                         ? QStringLiteral("Integrated Navigation and Environmental Monitoring System")
-                         : QStringLiteral("组合导航与环境监控系统")),
+                         ? QStringLiteral("UAV-Borne 3D Water Vapor Lidar Control System")
+                         : QStringLiteral("无人机载三维水汽激光雷达控制系统")),
                 "about dialog describes the product in the active language");
         require(framework->text() == (english ? QStringLiteral("Built with Qt 6")
                                                    : QStringLiteral("基于 Qt 6 构建")),
@@ -378,8 +378,11 @@ void requireAboutDialogLayout(MainWindow *window,
                                          ? QStringLiteral("Version %1").arg(expectedVersion)
                                          : QStringLiteral("版本 %1").arg(expectedVersion)),
                 "about dialog uses the runtime application version with a stable fallback");
-        require(copyright->text() == QStringLiteral("© 2026 VaporView"),
-                "about dialog shows the product copyright");
+        require(copyright->text() == QStringLiteral("© 2026 国科大杭州高等研究院"),
+                "about dialog credits the institute");
+        for (const auto *label : {description, copyright})
+            require(label->heightForWidth(label->width()) <= label->height(),
+                    "about dialog fits the full description and copyright");
         require(okButton->text() == (english ? QStringLiteral("OK") : QStringLiteral("确定")),
                 "about dialog confirmation button follows the active language");
         require(okButton->isDefault(),

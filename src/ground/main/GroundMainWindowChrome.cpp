@@ -1570,8 +1570,8 @@ void MainWindow::showAboutDialog()
     QLabel *descriptionLabel = createCenteredLabel(
         QStringLiteral("aboutDialogDescriptionLabel"),
         english
-            ? QStringLiteral("Integrated Navigation and Environmental Monitoring System")
-            : QStringLiteral("组合导航与环境监控系统"));
+            ? QStringLiteral("UAV-Borne 3D Water Vapor Lidar Control System")
+            : QStringLiteral("无人机载三维水汽激光雷达控制系统"));
     QFont descriptionFont = descriptionLabel->font();
     descriptionFont.setPointSizeF(std::max<qreal>(11.0, basePointSize * 1.12));
     descriptionFont.setWeight(QFont::Medium);
@@ -1591,7 +1591,7 @@ void MainWindow::showAboutDialog()
     bodyLayout->addSpacing(12);
     bodyLayout->addWidget(createCenteredLabel(
         QStringLiteral("aboutDialogCopyrightLabel"),
-        QStringLiteral("© 2026 VaporView")));
+        QStringLiteral("© 2026 国科大杭州高等研究院")));
     bodyLayout->addStretch(1);
     rootLayout->addWidget(body, 1);
 
