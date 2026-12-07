@@ -12,6 +12,8 @@ inline QColor text(bool dark) { return dark ? QColor(245, 245, 245) : QColor(23,
 inline QColor highlight(bool dark) { return dark ? QColor(54, 54, 54) : QColor(240, 240, 240); }
 inline QColor indicator(bool dark) { return dark ? QColor(146, 146, 146) : QColor(115, 115, 115); }
 
+void drawPopupShadow(QPainter& painter, const QSize& size, const QRectF& panel, int radius);
+
 inline void drawCheck(QPainter& painter, const QRectF& bounds, bool dark)
 {
     painter.save();

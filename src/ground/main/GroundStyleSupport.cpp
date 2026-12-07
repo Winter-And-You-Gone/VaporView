@@ -1,5 +1,7 @@
 #include "ground/main/GroundMainWindowSupport.h"
 
+#include "shared/theme/ComboBoxStyle.h"
+
 #include <QApplication>
 #include <QWidget>
 
@@ -16,77 +18,6 @@ namespace VaporView::Ground::MainSupport
 
 QString titleApplicationPanelStyleSheet(bool dark)
 {
-    if (dark)
-    {
-        return applyAppThemeTokens(QStringLiteral(R"(
-QFrame#titleApplicationPanel,
-QFrame#titleApplicationSubPanel,
-QFrame#titleApplicationNestedPanel {
-    background-color: transparent;
-    border: none;
-}
-QFrame#titleApplicationMainMenu,
-QFrame#titleApplicationSubMenu,
-QFrame#titleApplicationNestedMenu {
-    background-color: transparent;
-    border: none;
-    border-radius: 0px;
-}
-QToolButton[titleApplicationMenuItem="true"] {
-    background-color: transparent;
-    border: none;
-    border-radius: 0px;
-    padding: 0px;
-    margin: 0px;
-}
-QToolButton[titleApplicationMenuItem="true"][selected="true"],
-QToolButton[titleApplicationMenuItem="true"][keyboardFocus="true"],
-QToolButton[titleApplicationMenuItem="true"]:hover {
-    background-color: @vv-menu-hover;
-}
-QToolButton[titleApplicationMenuItem="true"]::menu-indicator {
-    image: none;
-    width: 0px;
-    height: 0px;
-}
-QLabel#titleApplicationMenuText {
-    color: @vv-menu-text;
-    background-color: transparent;
-    border: none;
-    padding: 0px;
-}
-QLabel#titleApplicationMenuShortcut,
-QLabel#titleApplicationMenuArrow,
-QLabel#titleApplicationMenuCheck {
-    color: @vv-menu-meta;
-    background-color: transparent;
-    border: none;
-    padding: 0px;
-}
-QLabel#titleApplicationMenuCheck {
-    color: @vv-menu-check;
-}
-QLabel#titleApplicationMenuText:disabled,
-QLabel#titleApplicationMenuShortcut:disabled,
-QLabel#titleApplicationMenuArrow:disabled,
-QLabel#titleApplicationMenuCheck:disabled {
-    color: @vv-menu-disabled;
-}
-QWidget#titleApplicationSubPage {
-    background-color: transparent;
-    border: none;
-}
-QWidget#titleApplicationSubPageContent,
-QStackedWidget#titleApplicationSubStack,
-QScrollArea#titleApplicationSubScroll,
-QScrollArea#titleApplicationSubScroll > QWidget,
-QScrollArea#titleApplicationSubScroll > QWidget > QWidget {
-    background-color: transparent;
-    border: none;
-}
-)"), true);
-    }
-
     return applyAppThemeTokens(QStringLiteral(R"(
 QFrame#titleApplicationPanel,
 QFrame#titleApplicationSubPanel,
@@ -104,14 +35,14 @@ QFrame#titleApplicationNestedMenu {
 QToolButton[titleApplicationMenuItem="true"] {
     background-color: transparent;
     border: none;
-    border-radius: 0px;
+    border-radius: 6px;
     padding: 0px;
     margin: 0px;
 }
 QToolButton[titleApplicationMenuItem="true"][selected="true"],
 QToolButton[titleApplicationMenuItem="true"][keyboardFocus="true"],
 QToolButton[titleApplicationMenuItem="true"]:hover {
-    background-color: @vv-menu-hover;
+    background-color: %1;
 }
 QToolButton[titleApplicationMenuItem="true"]::menu-indicator {
     image: none;
@@ -119,7 +50,7 @@ QToolButton[titleApplicationMenuItem="true"]::menu-indicator {
     height: 0px;
 }
 QLabel#titleApplicationMenuText {
-    color: @vv-text;
+    color: %2;
     background-color: transparent;
     border: none;
     padding: 0px;
@@ -127,13 +58,13 @@ QLabel#titleApplicationMenuText {
 QLabel#titleApplicationMenuShortcut,
 QLabel#titleApplicationMenuArrow,
 QLabel#titleApplicationMenuCheck {
-    color: @vv-menu-meta;
+    color: %3;
     background-color: transparent;
     border: none;
     padding: 0px;
 }
 QLabel#titleApplicationMenuCheck {
-    color: @vv-menu-check;
+    color: %3;
 }
 QLabel#titleApplicationMenuText:disabled,
 QLabel#titleApplicationMenuShortcut:disabled,
@@ -153,7 +84,8 @@ QScrollArea#titleApplicationSubScroll > QWidget > QWidget {
     background-color: transparent;
     border: none;
 }
-)"), false);
+)").arg(ComboBoxStyle::highlight(dark).name(), ComboBoxStyle::text(dark).name(),
+         ComboBoxStyle::indicator(dark).name()), dark);
 }
 
 QString customTitleBarStyleSheet(bool dark)

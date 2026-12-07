@@ -3,6 +3,7 @@
 #include "ground/widgets/VisualTextLabel.h"
 #include "ground/widgets/LabelTextSelection.h"
 #include "shared/theme/AppTheme.h"
+#include "shared/theme/ComboBoxStyle.h"
 
 #include <QAbstractButton>
 #include <QAction>
@@ -264,15 +265,23 @@ protected:
         }
 
         const bool dark = qApp && qApp->property(kAppDarkThemeProperty).toBool();
-        paintFloatingMenuShadow(painter, size(), panel, kFloatingMenuCornerRadiusPx, dark);
-
-        QPainterPath panelPath;
-        panelPath.addRoundedRect(panel, kFloatingMenuCornerRadiusPx, kFloatingMenuCornerRadiusPx);
-        painter.fillPath(panelPath, dark ? appThemeColor(AppThemeColor::MenuPanel, true) : QColor(255, 255, 255));
+        if (shadow_.size() != size())
+        {
+            shadow_ = QPixmap(size());
+            shadow_.fill(Qt::transparent);
+            QPainter shadowPainter(&shadow_);
+            ComboBoxStyle::drawPopupShadow(shadowPainter, size(), panel, kFloatingMenuCornerRadiusPx);
+        }
+        painter.drawPixmap(0, 0, shadow_);
+        painter.setBrush(ComboBoxStyle::panel(dark));
+        painter.setPen(ComboBoxStyle::border(dark));
+        painter.drawRoundedRect(panel.adjusted(0.5, 0.5, -0.5, -0.5),
+                                kFloatingMenuCornerRadiusPx, kFloatingMenuCornerRadiusPx);
     }
 
 private:
     QSize content_size_;
+    QPixmap shadow_;
 };
 
 QRect floatingMenuContentRect(QWidget *panel)
