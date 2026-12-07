@@ -8,6 +8,7 @@
 #include <QLabel>
 #include <QNetworkAccessManager>
 #include <QNetworkReply>
+#include <QPointer>
 #include <QNetworkRequest>
 #include <QPlainTextEdit>
 #include <QProcess>
@@ -1086,7 +1087,7 @@ QPushButton#updateCheckUpdateButton:pressed {
     QProcess *checkProcess = nullptr;
     QProcess *maintenanceUpdateProcess = nullptr;
     QNetworkAccessManager *manifestNetwork = nullptr;
-    QNetworkReply *manifestReply = nullptr;
+    QPointer<QNetworkReply> manifestReply;
     if (maintenanceToolAvailable)
     {
         checkProcess = new QProcess(&dialog);
@@ -1437,12 +1438,15 @@ QPushButton#updateCheckUpdateButton:pressed {
     });
     QObject::connect(closeButton, &QPushButton::clicked, &dialog, &QDialog::reject);
     QObject::connect(&dialog, &QDialog::rejected, &dialog, [&]() {
+        checkTimeout.stop();
         if (checkProcess && checkProcess->state() != QProcess::NotRunning)
         {
+            QObject::disconnect(checkProcess, nullptr, &dialog, nullptr);
             checkProcess->kill();
         }
         if (manifestReply && !manifestReply->isFinished())
         {
+            QObject::disconnect(manifestReply, nullptr, &dialog, nullptr);
             manifestReply->abort();
         }
     });
