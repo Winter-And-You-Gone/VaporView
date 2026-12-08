@@ -1116,11 +1116,12 @@ void MainWindow::markRemoteSkyLinkClosed()
     state_->remote_wave_stream_requested_ = false;
     state_->remote_wave_stream_enable_pending_ = false;
     clearPendingRemoteWaveTcpConnection();
-    state_->remote_config_session_.reading = false;
+    finishRemoteSkyConfigRead();
     state_->remote_config_session_.applying = false;
     state_->remote_config_session_.saving = false;
-    state_->remote_config_session_.readGeneration = 0;
     state_->remote_config_session_.applyGeneration = 0;
+    state_->remote_config_session_.earlyApplyResult.reset();
+    state_->remote_config_session_.applyReadbackTarget.reset();
     if (state_->remote_config_session_.loaded)
     {
         setRemoteSkyConfigStatus(state_->is_english_
@@ -2540,10 +2541,21 @@ void MainWindow::requestRemoteWaveTcpConnection(bool connectRequested, const QSt
             true);
         return;
     }
+    else if (state_->remote_config_session_.applying)
+    {
+        setRemoteSkyConfigStatus(state_->is_english_
+            ? QStringLiteral("Remote Sky config is already applying; TCP wave connection was not started.")
+            : QStringLiteral("天空端配置正在应用，暂未发起 TCP 波形连接。"),
+            true);
+        return;
+    }
 
     if (connectRequested && endpointValid)
     {
-        if (!state_->remote_config_session_.loaded && !isUiTestMode())
+        const auto& session = state_->remote_config_session_;
+        if (!isUiTestMode() &&
+            (!session.loaded || !state_->remote_sky_controller_ ||
+             session.loadedGeneration != state_->remote_sky_controller_->linkGeneration()))
         {
             if (!state_->remote_sky_controller_ || !state_->remote_sky_controller_->isOpen())
             {
@@ -2571,20 +2583,13 @@ void MainWindow::requestRemoteWaveTcpConnection(bool connectRequested, const QSt
         VaporView::SkyConfig config = state_->remote_config_session_.loaded
             ? state_->remote_config_session_.desired
             : VaporView::SkyConfig::defaults();
+        const auto& appliedEndpoint = session.baseline.wave_tcp;
         const bool endpointChanged =
-            config.wave_tcp.host.trimmed() != endpointHost ||
-            config.wave_tcp.port != port ||
-            !config.wave_tcp.enabled;
+            appliedEndpoint.host.trimmed() != endpointHost ||
+            appliedEndpoint.port != port ||
+            !appliedEndpoint.enabled;
         if (endpointChanged)
         {
-            if (state_->remote_config_session_.applying)
-            {
-                setRemoteSkyConfigStatus(state_->is_english_
-                    ? QStringLiteral("Remote Sky config is already applying; TCP wave connection was not started.")
-                    : QStringLiteral("天空端配置正在应用，暂未发起 TCP 波形连接。"),
-                    true);
-                return;
-            }
             config.wave_tcp.enabled = true;
             config.wave_tcp.host = endpointHost;
             config.wave_tcp.port = port;
@@ -2595,48 +2600,24 @@ void MainWindow::requestRemoteWaveTcpConnection(bool connectRequested, const QSt
                 return;
             }
             state_->remote_config_session_.desired = config;
-            state_->remote_config_session_.loaded = true;
-            state_->remote_config_session_.loadedGeneration =
-                state_->remote_sky_controller_ ? state_->remote_sky_controller_->linkGeneration() : 0;
             state_->remote_config_session_.dirty = true;
             setRemoteSkyConfigUi(config);
             if (isUiTestMode())
             {
                 state_->remote_config_session_.baseline = config;
+                state_->remote_config_session_.loaded = true;
                 state_->remote_config_session_.dirty = false;
             }
             else
             {
-                if (!state_->remote_sky_controller_ || !state_->remote_sky_controller_->isOpen())
+                if (!beginRemoteSkyConfigApply(config, true))
                 {
-                    setRemoteSkyConfigStatus(state_->is_english_
-                        ? QStringLiteral("Telemetry link is disconnected; TCP wave endpoint was not sent.")
-                        : QStringLiteral("天地数传已断开，未发送 TCP 波形地址。"),
-                        true);
-                    return;
-                }
-                state_->remote_wave_connect_after_config_apply_ = true;
-                state_->remote_config_session_.applying = true;
-                state_->remote_config_session_.applyGeneration = state_->remote_sky_controller_->linkGeneration();
-                state_->remote_config_session_.applySequence =
-                    state_->remote_sky_controller_->telemetryService()->setSkyConfig(config.toJson());
-                if (state_->remote_config_session_.applySequence == 0)
-                {
-                    state_->remote_config_session_.applying = false;
-                    state_->remote_config_session_.applyGeneration = 0;
                     clearPendingRemoteWaveTcpConnection();
                     setRemoteSkyConfigStatus(state_->is_english_
                         ? QStringLiteral("TCP wave endpoint was not sent.")
                         : QStringLiteral("未发送 TCP 波形地址。"),
                         true);
                 }
-                else
-                {
-                    setRemoteSkyConfigStatus(state_->is_english_
-                        ? QStringLiteral("TCP wave endpoint sent; connecting after it is applied...")
-                        : QStringLiteral("TCP 波形地址已发送，应用成功后自动连接..."));
-                }
-                updateRemoteSkyConfigControlsState();
                 return;
             }
         }

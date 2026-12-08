@@ -4,9 +4,12 @@
 
 #include <QScrollBar>
 #include <QTextCursor>
+#include <utility>
 
 namespace
 {
+
+constexpr int kRemoteConfigResultTimeoutMs = 30000;
 
 QString selectText(bool english)
 {
@@ -1084,7 +1087,7 @@ void MainWindow::requestRemoteSkyConfigIfAvailable(bool force)
         state_->remote_config_session_.loaded = true;
         state_->remote_config_session_.loadedGeneration = 0;
         state_->remote_config_session_.dirty = false;
-        state_->remote_config_session_.reading = false;
+        finishRemoteSkyConfigRead();
         setRemoteSkyConfigUi(config);
         setRemoteSkyConfigStatus(state_->is_english_
             ? QStringLiteral("[UI Test] Fixed Remote Sky config loaded in memory.")
@@ -1094,7 +1097,7 @@ void MainWindow::requestRemoteSkyConfigIfAvailable(bool force)
     }
     if (!state_->remote_sky_controller_ || !state_->remote_sky_controller_->isOpen())
     {
-        state_->remote_config_session_.reading = false;
+        finishRemoteSkyConfigRead();
         setRemoteSkyConfigStatus(state_->remote_config_session_.loaded
             ? (state_->is_english_
                 ? QStringLiteral("Telemetry link is disconnected. Showing last loaded Remote Sky config.")
@@ -1123,23 +1126,69 @@ void MainWindow::requestRemoteSkyConfigIfAvailable(bool force)
         updateRemoteSkyConfigControlsState();
         return;
     }
-    state_->remote_config_session_.beginRead(*state_->remote_sky_controller_);
-    if (state_->remote_config_session_.readSequence == 0)
+    auto& session = state_->remote_config_session_;
+    session.loadedGeneration = 0;
+    const auto sequence = session.beginRead(*state_->remote_sky_controller_);
+    if (!sequence)
     {
-        state_->remote_config_session_.reading = false;
-        state_->remote_config_session_.readGeneration = 0;
-        setRemoteSkyConfigStatus(state_->is_english_
+        invalidateRemoteSkyConfigRead(state_->is_english_
             ? QStringLiteral("Remote Sky config read was not sent.")
-            : QStringLiteral("未发送天空端配置读取命令。"),
-            true);
+            : QStringLiteral("未发送天空端配置读取命令。"));
+        return;
     }
-    else
-    {
-        setRemoteSkyConfigStatus(state_->is_english_
-            ? QStringLiteral("Reading Remote Sky config...")
-            : QStringLiteral("正在读取天空端配置..."));
-    }
+    setRemoteSkyConfigStatus(state_->is_english_
+        ? QStringLiteral("Reading Remote Sky config...")
+        : QStringLiteral("正在读取天空端配置..."));
+    auto* timer = new QTimer(this);
+    state_->remote_config_read_timer_ = timer;
+    timer->setSingleShot(true);
+    connect(timer, &QTimer::timeout, this, [this, sequence, generation = session.readGeneration] {
+        if (generation == state_->remote_config_session_.readGeneration)
+            failRemoteSkyConfigRead(sequence);
+    });
+    timer->start(kRemoteConfigResultTimeoutMs);
     updateRemoteSkyConfigControlsState();
+}
+
+void MainWindow::finishRemoteSkyConfigRead()
+{
+    auto& session = state_->remote_config_session_;
+    session.reading = false;
+    session.readSequence = 0;
+    session.readGeneration = 0;
+    session.readCorrelationId.clear();
+    session.readAcknowledged = session.readContextExpected = false;
+    if (auto* timer = std::exchange(state_->remote_config_read_timer_, nullptr))
+    {
+        timer->stop();
+        timer->deleteLater();
+    }
+}
+
+void MainWindow::failRemoteSkyConfigRead(quint16 sequence, const QString& error)
+{
+    auto& session = state_->remote_config_session_;
+    if (!session.reading || sequence != session.readSequence ||
+        !session.currentRead(state_->remote_sky_controller_.get())) return;
+    if (error.isEmpty()) session.ambiguousReadResultGeneration = session.readGeneration;
+    invalidateRemoteSkyConfigRead(error.isEmpty()
+        ? (state_->is_english_ ? QStringLiteral("Remote Sky config read timed out.")
+                               : QStringLiteral("读取天空端配置超时。"))
+        : error);
+}
+
+void MainWindow::invalidateRemoteSkyConfigRead(const QString& error)
+{
+    finishRemoteSkyConfigRead();
+    auto& session = state_->remote_config_session_;
+    session.loadedGeneration = 0;
+    session.applyReadbackTarget.reset();
+    state_->remote_connect_devices_pending_ = false;
+    state_->remote_serial_detection_pending_ = false;
+    clearPendingRemoteWaveTcpConnection();
+    setRemoteSkyConfigStatus(error, true);
+    updateRemoteSkyConfigControlsState();
+    updateTelemetryLinkAction();
 }
 
 void MainWindow::onRemoteSkyConfigReadClicked()
@@ -1187,23 +1236,37 @@ void MainWindow::onRemoteSkyConfigApplyClicked()
             : QStringLiteral("天地数传已断开，未发送应用命令。"));
         return;
     }
-    state_->remote_config_session_.beginApply(*state_->remote_sky_controller_, config);
-    if (state_->remote_config_session_.applySequence == 0)
+    if (!beginRemoteSkyConfigApply(config))
     {
-        state_->remote_config_session_.applying = false;
-        state_->remote_config_session_.applyGeneration = 0;
         reject(state_->is_english_
             ? QStringLiteral("Remote Sky config apply was not sent.")
             : QStringLiteral("未发送天空端配置应用命令。"));
     }
-    else
-    {
-        setRemoteSkyConfigStatus(state_->is_english_
+}
+
+bool MainWindow::beginRemoteSkyConfigApply(const VaporView::SkyConfig& config, bool connectWave)
+{
+    auto& session = state_->remote_config_session_;
+    if (!state_->remote_sky_controller_ || !session.beginApply(*state_->remote_sky_controller_, config))
+        return false;
+
+    state_->remote_wave_connect_after_config_apply_ = connectWave;
+    setRemoteSkyConfigStatus(connectWave
+        ? (state_->is_english_
+            ? QStringLiteral("TCP wave endpoint sent; connecting after it is applied...")
+            : QStringLiteral("TCP 波形地址已发送，应用成功后自动连接..."))
+        : (state_->is_english_
             ? QStringLiteral("Remote Sky config sent; waiting for apply result...")
-            : QStringLiteral("天空端配置已发送，等待应用结果..."));
-    }
+            : QStringLiteral("天空端配置已发送，等待应用结果...")));
+    QTimer::singleShot(kRemoteConfigResultTimeoutMs, this, [this, sequence = session.applySequence, generation = session.applyGeneration] {
+        const auto& current = state_->remote_config_session_;
+        if (generation == current.applyGeneration && current.currentApply(state_->remote_sky_controller_.get()))
+            handleRemoteSkyConfigApplyTimeout(sequence);
+    });
     updateRemoteSkyConfigControlsState();
     updateFpgaPageBackend();
+    updateTelemetryLinkAction();
+    return true;
 }
 
 void MainWindow::onRemoteSkyConfigSaveClicked()
@@ -1230,23 +1293,23 @@ void MainWindow::onRemoteSkyConfigSaveClicked()
     updateRemoteSkyConfigControlsState();
 }
 
-void MainWindow::onRemoteSkyConfigReceived(const QJsonObject& object)
+void MainWindow::onRemoteSkyConfigReceived(const QJsonObject& object, quint16 commandSequence, const QString& correlationId)
 {
+    const auto& session = state_->remote_config_session_;
+    if (!session.reading || !session.readAcknowledged ||
+        !session.currentRead(state_->remote_sky_controller_.get())) return;
+    if (correlationId.isEmpty())
+    {
+        if (session.readContextExpected || session.ambiguousReadResultGeneration == session.readGeneration) return;
+    }
+    else if (!session.readContextExpected || commandSequence != session.readSequence ||
+             correlationId != session.readCorrelationId) return;
     handleRemoteSkyConfigReceived(object, false);
 }
 
 void MainWindow::handleRemoteSkyConfigReceived(const QJsonObject& object, bool bypassGenerationGuard)
 {
-    if (!bypassGenerationGuard &&
-        !isUiTestMode() &&
-        !state_->remote_config_session_.currentRead(state_->remote_sky_controller_.get()))
-    {
-        state_->remote_config_session_.reading = false;
-        clearPendingRemoteWaveTcpConnection();
-        updateRemoteSkyConfigControlsState();
-        return;
-    }
-    state_->remote_config_session_.reading = false;
+    const auto generation = state_->remote_config_session_.readGeneration;
     VaporView::SkyConfig config;
     QString error;
     if (!VaporView::SkyConfig::fromJson(object, config, &error))
@@ -1260,12 +1323,11 @@ void MainWindow::handleRemoteSkyConfigReceived(const QJsonObject& object, bool b
         }
         state_->remote_sky_config_raw_mode_ = true;
         setRemoteSkyConfigJsonValidation(false, error);
-        setRemoteSkyConfigStatus(QStringLiteral("Invalid config from sky: %1").arg(error), true);
-        state_->remote_connect_devices_pending_ = false;
-        clearPendingRemoteWaveTcpConnection();
-        updateRemoteSkyConfigControlsState();
+        invalidateRemoteSkyConfigRead(QStringLiteral("Invalid config from sky: %1").arg(error));
         return;
     }
+    finishRemoteSkyConfigRead();
+    const auto readbackTarget = std::exchange(state_->remote_config_session_.applyReadbackTarget, std::nullopt);
     const QJsonObject epsilonObject = object.value(QStringLiteral("epsilon")).toObject();
     const bool packetRatesProvided = epsilonObject.contains(QStringLiteral("packet_rates"));
     const bool migratedLegacyPacketRates = !packetRatesProvided;
@@ -1273,13 +1335,25 @@ void MainWindow::handleRemoteSkyConfigReceived(const QJsonObject& object, bool b
     {
         config.epsilon.packet_rates = legacyRemoteEpsilonPacketRates();
     }
+    const bool readbackMatches = readbackTarget && config.toJson() == *readbackTarget;
     state_->remote_config_session_.acceptRead(config,
-        bypassGenerationGuard || isUiTestMode() ? 0 : state_->remote_config_session_.readGeneration,
+        bypassGenerationGuard || isUiTestMode() ? 0 : generation,
         migratedLegacyPacketRates);
+    if (generation && state_->remote_sky_controller_)
+        state_->remote_sky_controller_->telemetryService()->setRemoteSensorTransportPath(config.sensor_transport_path);
     state_->fpga_session_.remoteConfig = config.fpga.configuration;
     if (state_->fpga_page_) state_->fpga_page_->setConfiguration(state_->fpga_session_.remoteConfig);
     setRemoteSkyConfigUi(config);
-    setRemoteSkyConfigStatus(migratedLegacyPacketRates
+    if (readbackTarget)
+    {
+        setRemoteSkyConfigStatus(readbackMatches
+            ? (state_->is_english_ ? QStringLiteral("The configuration read from Sky matches the request.")
+                                   : QStringLiteral("天空端读回的配置与请求一致。"))
+            : (state_->is_english_ ? QStringLiteral("The configuration read from Sky differs from the request.")
+                                   : QStringLiteral("天空端读回的配置与请求不同。")),
+            !readbackMatches);
+    }
+    else setRemoteSkyConfigStatus(migratedLegacyPacketRates
         ? (state_->is_english_
             ? QStringLiteral("Remote Sky config read; legacy EPSILON packet profile is ready to migrate.")
             : QStringLiteral("已读取天空端配置；旧版 EPSILON 包频率已准备迁移。"))
@@ -1304,9 +1378,52 @@ void MainWindow::handleRemoteSkyConfigReceived(const QJsonObject& object, bool b
     }
 }
 
-void MainWindow::onRemoteSkyConfigApplyResultReceived(const QJsonObject& result)
+void MainWindow::onRemoteSkyConfigApplyResultReceived(const QJsonObject& result, quint16 commandSequence, const QString& correlationId)
 {
+    auto& session = state_->remote_config_session_;
+    if (!session.applying || !session.currentApply(state_->remote_sky_controller_.get())) return;
+    if (commandSequence)
+    {
+        if (commandSequence != session.applySequence || correlationId != session.applyCorrelationId) return;
+        if (!session.applyAcknowledged)
+        {
+            session.earlyApplyResult = result;
+            return;
+        }
+    }
+    else
+    {
+        if (!session.applyAcknowledged || session.applyContextExpected) return;
+        if (session.ambiguousApplyResultGeneration == session.applyGeneration)
+        {
+            session.applyReadbackTarget = session.desired.toJson();
+            session.timeout(VaporView::CommandId::SetSkyConfig, session.applySequence);
+            readBackRemoteSkyConfigAfterApply();
+            return;
+        }
+    }
     handleRemoteSkyConfigApplyResultReceived(result, false);
+}
+
+void MainWindow::handleRemoteSkyConfigApplyTimeout(quint16 sequence)
+{
+    if (!state_->remote_config_session_.timeout(VaporView::CommandId::SetSkyConfig, sequence)) return;
+    state_->remote_config_session_.ambiguousApplyResultGeneration = state_->remote_config_session_.applyGeneration;
+    setRemoteSkyConfigStatus(state_->is_english_
+        ? QStringLiteral("Remote Sky config apply timed out.")
+        : QStringLiteral("应用天空端配置超时。"),
+        true);
+    readBackRemoteSkyConfigAfterApply();
+}
+
+void MainWindow::readBackRemoteSkyConfigAfterApply()
+{
+    state_->remote_connect_devices_pending_ = false;
+    clearPendingRemoteWaveTcpConnection();
+    state_->remote_config_session_.loadedGeneration = 0;
+    requestRemoteSkyConfigIfAvailable(true);
+    if (!state_->remote_config_session_.reading) state_->remote_config_session_.applyReadbackTarget.reset();
+    updateTelemetryLinkAction();
 }
 
 void MainWindow::handleRemoteSkyConfigApplyResultReceived(const QJsonObject& result, bool bypassGenerationGuard)
@@ -1316,8 +1433,10 @@ void MainWindow::handleRemoteSkyConfigApplyResultReceived(const QJsonObject& res
         !state_->remote_config_session_.currentApply(state_->remote_sky_controller_.get()))
     {
         state_->remote_config_session_.applying = false;
+        state_->remote_connect_devices_pending_ = false;
         clearPendingRemoteWaveTcpConnection();
         updateRemoteSkyConfigControlsState();
+        updateTelemetryLinkAction();
         return;
     }
     state_->remote_config_session_.applying = false;
@@ -1329,7 +1448,11 @@ void MainWindow::handleRemoteSkyConfigApplyResultReceived(const QJsonObject& res
         bypassGenerationGuard || isUiTestMode() ? 0 : state_->remote_config_session_.applyGeneration);
     if (success)
     {
+        if (!bypassGenerationGuard && !isUiTestMode())
+            state_->remote_sky_controller_->telemetryService()->setRemoteSensorTransportPath(
+                state_->remote_config_session_.baseline.sensor_transport_path);
         if (pathChanged) {
+            state_->remote_connect_devices_pending_ = false;
             state_->fpga_session_.remoteStatus = {};
             state_->fpga_session_.statusTime = {};
             for (const auto device : {VaporView::SkyDeviceId::Epsilon, VaporView::SkyDeviceId::Ptb, VaporView::SkyDeviceId::Hc2a,
@@ -1353,6 +1476,7 @@ void MainWindow::handleRemoteSkyConfigApplyResultReceived(const QJsonObject& res
     }
     else
     {
+        state_->remote_connect_devices_pending_ = false;
         clearPendingRemoteWaveTcpConnection();
         state_->remote_config_session_.desired.sensor_transport_path = state_->remote_config_session_.baseline.sensor_transport_path;
         state_->remote_config_session_.desired.fpga.configuration.pressureSource = state_->remote_config_session_.baseline.fpga.configuration.pressureSource;
@@ -1380,6 +1504,8 @@ void MainWindow::handleRemoteSkyConfigApplyResultReceived(const QJsonObject& res
     {
         requestRemoteWaveTcpConnection(true);
     }
+    if (success) maybeConnectRemoteDevices();
+    updateTelemetryLinkAction();
 }
 
 #ifdef VAPORVIEW_MAIN_WINDOW_TESTING

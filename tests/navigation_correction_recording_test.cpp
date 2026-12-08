@@ -226,6 +226,7 @@ static void testRuntimeSampling()
         return changes.size() > before;
     };
     require(runtime.start(), "start isolated simulated Sky runtime");
+    require(runtime.connectDevice(SkyDeviceId::Epsilon), "connect simulated EPSILON for navigation status");
     require(waitForSample() && changes.last().fields.value(QStringLiteral("navigation_available")).toBool(),
             "production sampler emits joint status without a Ground connection");
     require(changes.last().fields.value(QStringLiteral("source_mode")) == QStringLiteral("sky") &&

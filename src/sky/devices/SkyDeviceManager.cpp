@@ -152,6 +152,7 @@ bool deviceEnabled(const SkyConfig& config, SkyDeviceId id)
 {
     switch (id)
     {
+    case SkyDeviceId::Fpga: return config.fpga.enabled;
     case SkyDeviceId::Epsilon: return config.epsilon.enabled;
     case SkyDeviceId::Ptb: return config.ptb.enabled;
     case SkyDeviceId::Hc2a: return config.hc2a.enabled;
@@ -164,6 +165,12 @@ bool deviceEnabled(const SkyConfig& config, SkyDeviceId id)
     case SkyDeviceId::All: return true;
     }
     return false;
+}
+
+bool connectionActive(DeviceState state)
+{
+    return state == DeviceState::Connected || state == DeviceState::Connecting ||
+           state == DeviceState::Reconnecting;
 }
 
 PressureSensorProtocol pressureProtocolForSource(const QString& source)
@@ -655,36 +662,33 @@ void SkyDeviceManager::drainRawEvents()
 
 void SkyDeviceManager::setSimulateData(bool simulate, SimulatorDataMode mode)
 {
+    if (simulate != simulate_data_) stopRtcmWriter();
     simulate_mode_ = mode;
     simulate_data_ = simulate;
     if (simulate_data_ && config_.sensor_transport_path == SensorTransportPath::DirectDevices)
     {
-        stopRtcmWriter();
         if (!simulate_timer_.isActive()) sounding_clock_.start();
         simulate_timer_.start(100);
     }
     else
     {
         simulate_timer_.stop();
-        restartRtcmWriter();
     }
 }
 
 void SkyDeviceManager::loadConfig(const SkyConfig& config)
 {
-    if (config.sensor_transport_path == SensorTransportPath::FpgaRelay ||
-        config_.sensor_transport_path == SensorTransportPath::FpgaRelay)
-    {
-        disconnectAll(false);
-    }
+    disconnectAll(false);
+    stopRtcmWriter();
     config_ = config;
     config_.normalizeEnvironmentalDevices();
-    if (fpga_backend_) {
-        fpga_backend_->setConfiguration(config_.fpga.configuration);
-        fpga_backend_->setPreviewConfiguration(config_);
+    for (const auto id : {SkyDeviceId::Fpga, SkyDeviceId::Epsilon, SkyDeviceId::Ptb,
+                         SkyDeviceId::Hc2a, SkyDeviceId::Lidar, SkyDeviceId::TemperatureController,
+                         SkyDeviceId::Ai8TemperatureController, SkyDeviceId::WaveTcp,
+                         SkyDeviceId::Bmp390, SkyDeviceId::Sht45}) {
+        mutableStatus(id) = {id, deviceEnabled(config_, id) ? DeviceState::Disconnected : DeviceState::Disabled};
     }
     simulated_epsilon_packet_rates_ = config_.epsilon.packet_rates;
-    restartRtcmWriter();
 }
 
 const SkyConfig& SkyDeviceManager::config() const
@@ -707,7 +711,8 @@ void SkyDeviceManager::setFpgaSimulationEnabled(bool enabled)
 QJsonObject SkyDeviceManager::fpgaStatus() const
 {
     auto document = fpga_backend_ ? fpga_backend_->statusDocument() : QJsonObject{{"version",1},{"connected",false},{"ready",false},
-        {"busy",false},{"detail",QStringLiteral("FPGA disconnected")},{"configuration",config_.fpga.configuration.toJson()},
+        {"busy",false},{"detail",config_.fpga.enabled ? QStringLiteral("FPGA disconnected") : QStringLiteral("FPGA disabled")},
+        {"configuration",config_.fpga.configuration.toJson()},
         {"registers",QJsonObject{}},{"archived_records",QStringLiteral("0")}};
     if (simulate_fpga_ || (simulate_data_ && config_.sensor_transport_path == SensorTransportPath::FpgaRelay)) {
         document["simulation"] = true;
@@ -734,26 +739,46 @@ void SkyDeviceManager::ensureFpgaBackend()
         mask=enabled ? mask|bit : mask&~bit;
         emit fpgaConfigurationApplied();
     });
-    connect(fpga_backend_.get(), &SkyFpgaBackend::statusChanged, this, [this](QJsonObject document) {
+    const QPointer<SkyFpgaBackend> backend(fpga_backend_.get());
+    const auto currentBackend = [this, backend] {
+        return backend && backend.data() == fpga_backend_.get() && config_.fpga.enabled;
+    };
+    const auto activeRelay = [this, currentBackend] {
+        return currentBackend() && config_.sensor_transport_path == SensorTransportPath::FpgaRelay;
+    };
+    connect(fpga_backend_.get(), &SkyFpgaBackend::statusChanged, this, [this, currentBackend](QJsonObject document) {
+        if (!currentBackend()) return;
         const bool ready = document.value("ready").toBool();
         setState(SkyDeviceId::Fpga, document.value("busy").toBool() ? DeviceState::Connecting :
             ready ? DeviceState::Connected : document.value("connected").toBool() ? DeviceState::Error : DeviceState::Disconnected);
-        if (!ready) invalidateFpgaMeasurements();
+        if (!ready && config_.sensor_transport_path == SensorTransportPath::FpgaRelay)
+            invalidateFpgaMeasurements();
         emit fpgaStatusChanged(document);
     });
-    connect(fpga_backend_.get(), &SkyFpgaBackend::observationEpochReceived, this, &SkyDeviceManager::epsilonObservationEpochReceived);
-    connect(fpga_backend_.get(), &SkyFpgaBackend::measurementUpdated, this, &SkyDeviceManager::acceptFpgaMeasurement);
-    connect(fpga_backend_.get(), &SkyFpgaBackend::temperatureDataUpdated, this,[this](const TemperatureControllerData& data) {
-        if(config_.sensor_transport_path!=SensorTransportPath::FpgaRelay)return;
+    connect(fpga_backend_.get(), &SkyFpgaBackend::observationEpochReceived, this,
+            [this, activeRelay](const QByteArray& epoch) {
+        if (activeRelay()) emit epsilonObservationEpochReceived(epoch);
+    });
+    connect(fpga_backend_.get(), &SkyFpgaBackend::measurementUpdated, this,
+            [this, activeRelay](const FpgaSensor::AdaptedMeasurements& measurement) {
+        if (activeRelay()) acceptFpgaMeasurement(measurement);
+    });
+    connect(fpga_backend_.get(), &SkyFpgaBackend::temperatureDataUpdated, this,
+            [this, activeRelay](const TemperatureControllerData& data) {
+        if (!activeRelay()) return;
         handleTemperatureControllerData(data);
         if(fpgaStatus().value("tec103_connected").toBool())
             setState(SkyDeviceId::TemperatureController,data.valid?DeviceState::Connected:DeviceState::Error);
     });
-    connect(fpga_backend_.get(), &SkyFpgaBackend::temperatureConnectionChanged, this,[this](bool connected,const QString&) {
-        if(config_.sensor_transport_path==SensorTransportPath::FpgaRelay)
+    connect(fpga_backend_.get(), &SkyFpgaBackend::temperatureConnectionChanged, this,
+            [this, activeRelay](bool connected, const QString&) {
+        if (activeRelay())
             setState(SkyDeviceId::TemperatureController,connected?DeviceState::Connected:DeviceState::Disconnected);
     });
-    connect(fpga_backend_.get(), &SkyFpgaBackend::waveformUpdated, this, &SkyDeviceManager::fpgaWaveformUpdated);
+    connect(fpga_backend_.get(), &SkyFpgaBackend::waveformUpdated, this,
+            [this, activeRelay](const FpgaWave::CompletedStream& stream) {
+        if (activeRelay()) emit fpgaWaveformUpdated(stream);
+    });
     connect(fpga_backend_.get(), &SkyFpgaBackend::harmonicCycleReady, this, &SkyDeviceManager::fpgaHarmonicCycleReady, Qt::DirectConnection);
     connect(this, &SkyDeviceManager::recordingRawRequested, fpga_backend_.get(), &SkyFpgaBackend::recordingRawRequested);
     connect(fpga_backend_.get(), &SkyFpgaBackend::adcCycleReady, this, &SkyDeviceManager::fpgaAdcCycleReady, Qt::DirectConnection);
@@ -793,7 +818,8 @@ void SkyDeviceManager::invalidateFpgaMeasurements()
     fpga_position_valid_ = fpga_velocity_valid_ = false;
     fpga_position_time_us_ = fpga_velocity_time_us_ = 0;
     for (auto id : {SkyDeviceId::Epsilon,SkyDeviceId::Ptb,SkyDeviceId::Hc2a,SkyDeviceId::Lidar,SkyDeviceId::TemperatureController,SkyDeviceId::Ai8TemperatureController,SkyDeviceId::WaveTcp}) {
-        invalidateDeviceData(id); setState(id, DeviceState::Disconnected);
+        invalidateDeviceData(id);
+        setState(id, deviceEnabled(config_, id) ? DeviceState::Disconnected : DeviceState::Disabled);
     }
     latest_ai8_temperature_controller_.measuredC.fill(std::numeric_limits<double>::quiet_NaN());
 }
@@ -882,15 +908,16 @@ bool SkyDeviceManager::connectDevice(SkyDeviceId id, CommandErrorCode *errorCode
         return false;
     }
 
+    if (!deviceEnabled(config_, id))
+    {
+        invalidateDeviceData(id);
+        setState(id, DeviceState::Disabled);
+        if (errorCode) *errorCode = CommandErrorCode::Ok;
+        return true;
+    }
+
     if (simulate_data_)
     {
-        if (!deviceEnabled(config_, id))
-        {
-            invalidateDeviceData(id);
-            setState(id, DeviceState::Disabled);
-            if (errorCode) *errorCode = CommandErrorCode::Ok;
-            return true;
-        }
         setState(id, DeviceState::Connected);
         if (id == SkyDeviceId::Epsilon)
         {
@@ -947,7 +974,8 @@ bool SkyDeviceManager::disconnectDeviceInternal(SkyDeviceId id,
     {
     case SkyDeviceId::Fpga:
         if (fpga_backend_) { fpga_backend_->shutdown(); fpga_backend_.reset(); }
-        invalidateFpgaMeasurements();
+        if (config_.sensor_transport_path == SensorTransportPath::FpgaRelay)
+            invalidateFpgaMeasurements();
         break;
     case SkyDeviceId::Bmp390:
     case SkyDeviceId::Sht45:
@@ -985,7 +1013,7 @@ bool SkyDeviceManager::disconnectDeviceInternal(SkyDeviceId id,
     invalidateDeviceData(id);
     const quint64 waveGeneration = wave_connection_generation_;
     QPointer<SkyDeviceManager> self(this);
-    setState(id, DeviceState::Disconnected);
+    setState(id, deviceEnabled(config_, id) ? DeviceState::Disconnected : DeviceState::Disabled);
     if (!self || (id == SkyDeviceId::WaveTcp && wave_connection_generation_ != waveGeneration))
         return false;
     if (publishLog && shouldPublishDisconnectLog)
@@ -1115,14 +1143,41 @@ ApplyConfigResult SkyDeviceManager::applyConfig(const SkyConfig& requestedConfig
     previousFpga.remove("pressureSource"); desiredFpga.remove("pressureSource");
     const bool selectionOnly = oldConfig.fpga.enabled == newConfig.fpga.enabled &&
         oldConfig.fpga.locator == newConfig.fpga.locator && previousFpga == desiredFpga;
-    if ((diff.fpga_changed && !selectionOnly) || diff.sensor_transport_path_changed)
+    const bool resetFpga = diff.fpga_changed && !selectionOnly;
+    const bool reconnectFpga = resetFpga && !diff.sensor_transport_path_changed &&
+        newConfig.fpga.enabled && connectionActive(fpga_status_.state);
+    if (diff.sensor_transport_path_changed)
     {
         disconnectAll(false);
+        stopRtcmWriter();
+    }
+    else if (resetFpga && fpga_backend_)
+    {
+        disconnectDeviceInternal(SkyDeviceId::Fpga, nullptr, false);
     }
     config_ = newConfig;
     if (fpga_backend_) fpga_backend_->setPreviewConfiguration(config_);
+    if (resetFpga || diff.sensor_transport_path_changed)
+    {
+        fpga_status_ = {SkyDeviceId::Fpga, config_.fpga.enabled ? DeviceState::Disconnected : DeviceState::Disabled};
+        emit deviceStatusChanged(SkyDeviceId::Fpga, status(SkyDeviceId::Fpga));
+        emit fpgaStatusChanged(fpgaStatus());
+    }
     if (diff.sensor_transport_path_changed && simulate_data_)
         setSimulateData(true, simulate_mode_);
+
+    if (diff.sensor_transport_path_changed ||
+        (newConfig.sensor_transport_path == SensorTransportPath::FpgaRelay && !connectionActive(fpga_status_.state)))
+    {
+        for (const auto id : {SkyDeviceId::Epsilon, SkyDeviceId::Ptb, SkyDeviceId::Hc2a,
+                              SkyDeviceId::Lidar, SkyDeviceId::TemperatureController,
+                              SkyDeviceId::Ai8TemperatureController, SkyDeviceId::WaveTcp,
+                              SkyDeviceId::Bmp390, SkyDeviceId::Sht45})
+        {
+            setState(id, deviceEnabled(config_, id) ? DeviceState::Disconnected : DeviceState::Disabled);
+        }
+    }
+    if (reconnectFpga) connectDevice(SkyDeviceId::Fpga, nullptr, correlationId, sessionId);
 
     if (newConfig.sensor_transport_path == SensorTransportPath::FpgaRelay)
     {
@@ -1130,7 +1185,7 @@ ApplyConfigResult SkyDeviceManager::applyConfig(const SkyConfig& requestedConfig
         if (oldConfig.fpga.configuration.pressureSource != newConfig.fpga.configuration.pressureSource) {
             latest_ptb_ = {}; invalidateDeviceData(SkyDeviceId::Ptb);
         }
-        restartRtcmWriter();
+        stopRtcmWriter();
         // Persist desired config only; hardware writes require the verified asynchronous FPGA operation.
         result.json = {{"success",true},
                        {"fpga_pending",newConfig.fpga.enabled},
@@ -1139,53 +1194,43 @@ ApplyConfigResult SkyDeviceManager::applyConfig(const SkyConfig& requestedConfig
     }
     if (diff.sensor_transport_path_changed)
     {
-        connectAll(correlationId, sessionId);
         result.json = {{"success", true},
                        {"sensor_transport_path", sensorTransportPathToString(newConfig.sensor_transport_path)}};
         return result;
     }
 
-    auto reconfigureDevice = [this, &result, &correlationId, &sessionId](SkyDeviceId id, bool changed, bool enabled) {
-        bool reconfigured = false;
-        if (changed)
+    auto reconfigureDevice = [this, &result, &correlationId, &sessionId](SkyDeviceId id, bool changed) {
+        if (!changed) return false;
+
+        const bool reconnect = deviceEnabled(config_, id) && connectionActive(status(id).state);
+        disconnectDevice(id);
+        if (reconnect)
         {
-            CommandErrorCode ignored = CommandErrorCode::Ok;
-            disconnectDevice(id, &ignored);
-            reconfigured = true;
-            if (enabled)
+            CommandErrorCode connectError = CommandErrorCode::Ok;
+            if (!connectDevice(id, &connectError, correlationId, sessionId))
             {
-                CommandErrorCode connectError = CommandErrorCode::Ok;
-                if (!connectDevice(id, &connectError, correlationId, sessionId))
-                {
-                    result.success = false;
-                    if (result.error_code == CommandErrorCode::Ok)
-                    {
-                        result.error_code = connectError;
-                    }
-                }
-            }
-            else
-            {
-                setState(id, DeviceState::Disabled);
+                result.success = false;
+                if (result.error_code == CommandErrorCode::Ok)
+                    result.error_code = connectError;
             }
         }
-        return reconfigured;
+        return true;
     };
 
-    const bool epsilonReconfigured = reconfigureDevice(SkyDeviceId::Epsilon, diff.epsilon_changed, config_.epsilon.enabled);
-    const bool ptbReconfigured = reconfigureDevice(SkyDeviceId::Ptb, diff.ptb_changed, config_.ptb.enabled);
-    const bool hc2aReconfigured = reconfigureDevice(SkyDeviceId::Hc2a, diff.hc2a_changed, config_.hc2a.enabled);
-    reconfigureDevice(SkyDeviceId::Bmp390,diff.bmp390_changed,config_.bmp390.enabled);
-    reconfigureDevice(SkyDeviceId::Sht45,diff.sht45_changed,config_.sht45.enabled);
-    const bool lidarReconfigured = reconfigureDevice(SkyDeviceId::Lidar, diff.lidar_changed, config_.lidar.enabled);
-    const bool temperatureControllerReconfigured = reconfigureDevice(SkyDeviceId::TemperatureController, diff.temperature_controller_changed, config_.temperature_controller.enabled);
-    const bool ai8TemperatureControllerReconfigured = reconfigureDevice(SkyDeviceId::Ai8TemperatureController, diff.ai8_temperature_controller_changed, config_.ai8_temperature_controller.enabled);
+    const bool epsilonReconfigured = reconfigureDevice(SkyDeviceId::Epsilon, diff.epsilon_changed);
+    const bool ptbReconfigured = reconfigureDevice(SkyDeviceId::Ptb, diff.ptb_changed);
+    const bool hc2aReconfigured = reconfigureDevice(SkyDeviceId::Hc2a, diff.hc2a_changed);
+    reconfigureDevice(SkyDeviceId::Bmp390, diff.bmp390_changed);
+    reconfigureDevice(SkyDeviceId::Sht45, diff.sht45_changed);
+    const bool lidarReconfigured = reconfigureDevice(SkyDeviceId::Lidar, diff.lidar_changed);
+    const bool temperatureControllerReconfigured = reconfigureDevice(SkyDeviceId::TemperatureController, diff.temperature_controller_changed);
+    const bool ai8TemperatureControllerReconfigured = reconfigureDevice(SkyDeviceId::Ai8TemperatureController, diff.ai8_temperature_controller_changed);
     const bool waveEndpointChanged = oldConfig.wave_tcp.enabled != newConfig.wave_tcp.enabled ||
         oldConfig.wave_tcp.host != newConfig.wave_tcp.host || oldConfig.wave_tcp.port != newConfig.wave_tcp.port;
-    const bool waveReconfigured = reconfigureDevice(SkyDeviceId::WaveTcp, waveEndpointChanged, config_.wave_tcp.enabled);
+    const bool waveReconfigured = reconfigureDevice(SkyDeviceId::WaveTcp, waveEndpointChanged);
     if (diff.epsilon_rtcm_changed)
     {
-        restartRtcmWriter();
+        stopRtcmWriter();
     }
 
     bool epsilonPacketRatesApplied = false;
@@ -1529,7 +1574,7 @@ void SkyDeviceManager::completeEpsilonOperation(const DeviceOperationRequest& re
         config_.epsilon_rtcm.device_port_index = rtcm.device_port_index;
         config_.epsilon_rtcm.forward_port = rtcm.forward_port.trimmed();
         config_.epsilon_rtcm.baud_rate = rtcm.forward_baud;
-        if (!simulate_data_) restartRtcmWriter();
+        if (!simulate_data_) stopRtcmWriter();
     }
 }
 
@@ -1725,7 +1770,7 @@ bool SkyDeviceManager::configureEpsilonRtcmInput(
         config_.epsilon_rtcm.device_port_index = operation.device_port_index;
         config_.epsilon_rtcm.forward_port = operation.forward_port.trimmed();
         config_.epsilon_rtcm.baud_rate = operation.forward_baud;
-        restartRtcmWriter();
+        stopRtcmWriter();
     }
     if (errorCode) *errorCode = ok ? CommandErrorCode::Ok : CommandErrorCode::ConfigApplyFailed;
     if (errorMessage && !ok) *errorMessage = QStringLiteral("EPSILON RTCM input configuration failed.");
@@ -1756,13 +1801,15 @@ bool SkyDeviceManager::receiveRtcmCorrectionData(
         if (errorCode) *errorCode = CommandErrorCode::Ok;
         return true;
     }
-    if (!config_.epsilon_rtcm.enabled || config_.epsilon_rtcm.forward_port.trimmed().isEmpty())
+    if (!config_.epsilon_rtcm.enabled || config_.epsilon_rtcm.forward_port.trimmed().isEmpty() ||
+        config_.epsilon_rtcm.baud_rate <= 0)
     {
         rtcm_correction_dropped_bytes_.fetch_add(static_cast<quint64>(data.size()));
         rtcm_correction_dropped_chunks_.fetch_add(1);
         if (errorCode) *errorCode = CommandErrorCode::ConfigInvalid;
         return false;
     }
+    if (!rtcm_writer_thread_.joinable()) startRtcmWriter();
     const auto push = pending_rtcm_corrections_.push(data, static_cast<quint64>(data.size()));
     if (push.status != BoundedByteQueue<QByteArray>::PushStatus::Enqueued)
     {
@@ -1786,16 +1833,8 @@ RtcmCorrectionStats SkyDeviceManager::rtcmCorrectionStats() const
     return stats;
 }
 
-void SkyDeviceManager::restartRtcmWriter()
+void SkyDeviceManager::startRtcmWriter()
 {
-    stopRtcmWriter();
-    if (config_.sensor_transport_path == SensorTransportPath::FpgaRelay || simulate_data_ ||
-        !config_.epsilon_rtcm.enabled ||
-        config_.epsilon_rtcm.forward_port.trimmed().isEmpty() ||
-        config_.epsilon_rtcm.baud_rate <= 0)
-    {
-        return;
-    }
     pending_rtcm_corrections_.reset(true);
     const quint64 generation = rtcm_writer_generation_;
     {
@@ -3123,25 +3162,30 @@ bool SkyDeviceManager::connectSerialCollector(SkyDeviceId id, const SerialDevice
 
     setState(id, DeviceState::Connecting);
     auto fail = [&](CommandErrorCode code) {
+        QString systemError;
+        const auto stop = [&systemError](auto& collector) {
+            if (collector) systemError = QString::fromStdString(collector->getLastError());
+            stopCollector(collector);
+        };
         switch (id)
         {
         case SkyDeviceId::Epsilon:
-            stopCollector(epsilon_);
+            stop(epsilon_);
             break;
         case SkyDeviceId::Ptb:
-            stopCollector(ptb_);
+            stop(ptb_);
             break;
         case SkyDeviceId::Hc2a:
-            stopCollector(hc2a_);
+            stop(hc2a_);
             break;
         case SkyDeviceId::Lidar:
-            stopCollector(lidar_);
+            stop(lidar_);
             break;
         case SkyDeviceId::TemperatureController:
-            stopCollector(temperature_controller_);
+            stop(temperature_controller_);
             break;
         case SkyDeviceId::Ai8TemperatureController:
-            stopCollector(ai8_temperature_controller_);
+            stop(ai8_temperature_controller_);
             break;
         case SkyDeviceId::WaveTcp:
         case SkyDeviceId::All:
@@ -3149,6 +3193,15 @@ bool SkyDeviceManager::connectSerialCollector(SkyDeviceId id, const SerialDevice
         }
         invalidateDeviceData(id);
         setState(id, DeviceState::Error, static_cast<quint16>(code));
+        publishDeviceLog(LogLevel::Warning,
+                         QStringLiteral("device.connection"),
+                         QStringLiteral("sky_serial_connection_failed"),
+                         QStringLiteral("%1 连接失败。").arg(skyDeviceIdName(id)),
+                         {{QStringLiteral("device_id"), skyDeviceIdName(id)},
+                          {QStringLiteral("port"), config.port},
+                          {QStringLiteral("baud"), config.baud_rate},
+                          {QStringLiteral("result_code"), static_cast<int>(code)},
+                          {QStringLiteral("system_error"), systemError}});
         if (errorCode) *errorCode = code;
         return false;
     };

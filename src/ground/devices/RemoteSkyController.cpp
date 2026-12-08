@@ -250,6 +250,27 @@ RemoteSkyController::RemoteSkyController(QObject *parent)
                     emit deviceOperationResponseReceived(response);
                 }, Qt::QueuedConnection);
             }, Qt::DirectConnection);
+    const auto queueConfig = [this](auto signal, const QJsonObject& result, quint16 sequence, const QString& correlationId) {
+        const auto generation = service_.linkGeneration();
+        QMetaObject::invokeMethod(this, [this, signal, generation, result, sequence, correlationId] {
+            if (isCurrentOpenEvent(generation)) emit (this->*signal)(result, sequence, correlationId);
+        }, Qt::QueuedConnection);
+    };
+    connect(&service_, &GroundTelemetryService::skyConfigReceived, this, [queueConfig](const QJsonObject& config) {
+        queueConfig(&RemoteSkyController::skyConfigReceived, config, 0, {});
+    }, Qt::DirectConnection);
+    connect(&service_, &GroundTelemetryService::skyConfigContextReceived, this,
+            [queueConfig](const QJsonObject& config, quint16 sequence, const QString& correlationId) {
+        queueConfig(&RemoteSkyController::skyConfigReceived, config, sequence, correlationId);
+    }, Qt::DirectConnection);
+    connect(&service_, &GroundTelemetryService::skyConfigApplyResultReceived,
+            this, [queueConfig](const QJsonObject& result) {
+        queueConfig(&RemoteSkyController::skyConfigApplyResultReceived, result, 0, {});
+    }, Qt::DirectConnection);
+    connect(&service_, &GroundTelemetryService::skyConfigApplyResultContextReceived, this,
+            [queueConfig](const QJsonObject& result, quint16 sequence, const QString& correlationId) {
+        queueConfig(&RemoteSkyController::skyConfigApplyResultReceived, result, sequence, correlationId);
+    }, Qt::DirectConnection);
     connect(&service_, &GroundTelemetryService::commandAckReceived,
             this, [this](const CommandAck& ack) {
                 const quint64 generation = service_.linkGeneration();
@@ -461,10 +482,9 @@ quint16 RemoteSkyController::sendPeakSearchRangeCommand(quint32 startIndex, quin
     return service_.sendPeakSearchRangeCommand(startIndex, endIndex);
 }
 
-quint16 RemoteSkyController::requestSkyConfig()
+quint16 RemoteSkyController::requestSkyConfig(QString *correlationId)
 {
-    if (VaporView::settingsWritesSuspended()) return 0;
-    return service_.requestSkyConfig();
+    return sendCommand(CommandId::GetSkyConfig, {}, correlationId);
 }
 
 GroundTelemetryService *RemoteSkyController::telemetryService()

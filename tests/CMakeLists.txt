@@ -525,6 +525,21 @@ vaporview_add_test(NAME gateway_browser_workflow_test COMMAND remote_connection_
     --gateway-browser "${CMAKE_CURRENT_SOURCE_DIR}/gateway_browser_workflow.cjs")
 set_tests_properties(gateway_browser_workflow_test PROPERTIES LABELS "gui;gateway;integration" TIMEOUT 120 RUN_SERIAL TRUE SKIP_RETURN_CODE 77)
 vaporview_add_test(NAME remote_title_actions_test COMMAND remote_connection_workflow_test --title-actions-only)
+vaporview_add_test(NAME remote_config_late_result_test COMMAND remote_connection_workflow_test --config-late-result)
+vaporview_add_test(NAME remote_wave_config_timeout_test COMMAND remote_connection_workflow_test --wave-config-timeout)
+vaporview_add_test(NAME remote_config_read_timeout_test COMMAND remote_connection_workflow_test --config-read-timeout)
+vaporview_add_test(NAME remote_config_invalid_result_test COMMAND remote_connection_workflow_test --config-invalid-result)
+vaporview_add_test(NAME remote_config_legacy_read_retry_test COMMAND remote_connection_workflow_test --config-legacy-read-retry)
+vaporview_add_test(NAME remote_config_contextual_read_retry_test COMMAND remote_connection_workflow_test --config-contextual-read-retry)
+vaporview_add_test(NAME remote_config_legacy_apply_retry_test COMMAND remote_connection_workflow_test --config-legacy-apply-retry)
+set_tests_properties(remote_config_legacy_read_retry_test remote_config_contextual_read_retry_test remote_config_legacy_apply_retry_test
+    PROPERTIES LABELS "gui;integration;sky" TIMEOUT 60 RUN_SERIAL TRUE)
+set_tests_properties(remote_config_late_result_test remote_wave_config_timeout_test
+    PROPERTIES LABELS "gui;integration;sky" TIMEOUT 70 RUN_SERIAL TRUE)
+set_tests_properties(remote_config_read_timeout_test
+    PROPERTIES LABELS "gui;integration;sky" TIMEOUT 100 RUN_SERIAL TRUE)
+set_tests_properties(remote_config_invalid_result_test
+    PROPERTIES LABELS "gui;integration;sky" TIMEOUT 30 RUN_SERIAL TRUE)
 set_tests_properties(remote_title_actions_test PROPERTIES LABELS "gui;fpga;integration" TIMEOUT 90 RUN_SERIAL TRUE)
 set_tests_properties(remote_connection_workflow_test PROPERTIES LABELS "gui;fpga;integration;performance" TIMEOUT 90 RUN_SERIAL TRUE)
 target_compile_definitions(fpga_main_window_test PRIVATE VAPORVIEW_MAIN_WINDOW_TESTING=1)

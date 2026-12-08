@@ -546,10 +546,16 @@ private:
     void updateRemoteSkyConfigControlsState();
     void requestRemoteSkyConfigIfAvailable(bool force = false);
     void startRemoteSerialPortDetection();
-    void onRemoteSkyConfigReceived(const QJsonObject& object);
-    void onRemoteSkyConfigApplyResultReceived(const QJsonObject& result);
+    void onRemoteSkyConfigReceived(const QJsonObject& object, quint16 commandSequence, const QString& correlationId);
+    bool beginRemoteSkyConfigApply(const VaporView::SkyConfig& config, bool connectWave = false);
+    void onRemoteSkyConfigApplyResultReceived(const QJsonObject& result, quint16 commandSequence, const QString& correlationId);
+    void readBackRemoteSkyConfigAfterApply();
     void handleRemoteSkyConfigReceived(const QJsonObject& object, bool bypassGenerationGuard);
     void handleRemoteSkyConfigApplyResultReceived(const QJsonObject& result, bool bypassGenerationGuard);
+    void handleRemoteSkyConfigApplyTimeout(quint16 sequence);
+    void finishRemoteSkyConfigRead();
+    void failRemoteSkyConfigRead(quint16 sequence, const QString& error = {});
+    void invalidateRemoteSkyConfigRead(const QString& error);
     int scaledConfiguredHeight(QWidget *widget, int baseHeight) const;
     int homeDeviceOverviewContentMinimumWidth() const;
     void updateHomeDeviceOverviewMinimumWidth();

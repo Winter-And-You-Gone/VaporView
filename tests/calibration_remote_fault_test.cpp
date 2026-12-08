@@ -63,6 +63,7 @@ void exercise() {
     };
     const auto base=root.filePath("simulated_sessions");const auto lock=QDir(base).filePath(".calibration-session-lock.json");
     launch();connect();
+    require(command(CommandId::ConnectAllDevices)==CommandErrorCode::Ok,"connect simulated FPGA explicitly");
     require(waitFor([&]{return fpgaReady;},sky),"simulated FPGA handshake completes before starting a session");
     {
         const auto run=calibrationUuid();QJsonObject ref;quint64 host=0;
@@ -119,6 +120,7 @@ void exercise() {
     controller.close();sky.kill();require(sky.waitForFinished(5000),"killed SkyCore is reaped");
     require(QFile::exists(lock)&&ground.service->view().locked,"both persistent locks survive Sky process failure");
     fpgaReady=false;launch();connect();
+    require(command(CommandId::ConnectAllDevices)==CommandErrorCode::Ok,"connect simulated FPGA after Sky restart");
     require(waitFor([&]{return fpgaReady && !QFile::exists(lock);},sky),"restarted Sky finalizes its interrupted session");
     require(command(CommandId::RequestStatus)==CommandErrorCode::Ok && lastAck.session_id.isEmpty(),
             "automatic recovery returns Sky to idle");

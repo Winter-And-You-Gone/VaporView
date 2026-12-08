@@ -5,9 +5,11 @@
 #include "FpgaExtensions.h"
 #include "sky_fpga_test_transport.h"
 #include "FailingRecordingStorage.h"
+#include "ppk/ObservationStore.h"
 #include "shared/session/CalibrationRuntime.h"
 #include <QFileInfo>
 #include <QTemporaryDir>
+#include <QTcpServer>
 #include <QTcpSocket>
 #include <QDateTime>
 #include <QMutex>
@@ -21,6 +23,9 @@ public:
     static void setFpgaTimeout(SkyDeviceManager& manager, int timeoutMs) {
         manager.ensureFpgaBackend();
         manager.fpga_backend_->setOperationTimeoutForTesting(timeoutMs);
+    }
+    static void deliverFpgaObservation(SkyRuntime& runtime, const Ppk::RawSatelliteEpoch& epoch) {
+        emit runtime.device_manager_.fpga_backend_->observationEpochReceived(Ppk::encodeEpoch(epoch));
     }
     static void deliverAi8(SkyRuntime& runtime, const Ai8TemperatureControllerProtocol::LiveData& data,
                            DeviceState state) {
@@ -92,6 +97,26 @@ static void bunchedWaveformPreviewsTest()
     require(forwarded == expected, "forward both admitted same-source waveform previews in order");
 }
 
+static void applyStandbyConfig(SkyRuntime& runtime, const SkyConfig& config)
+{
+    CommandMessage command;
+    command.command_id = CommandId::SetSkyConfig;
+    command.correlation_id = QStringLiteral("standby-config");
+    command.payload = QJsonDocument(config.toJson()).toJson(QJsonDocument::Compact);
+    const auto result = runtime.executeCommand(command);
+    require(result.ack.error_code == CommandErrorCode::Ok && result.config_apply_result.value("success").toBool(),
+            "Sky accepts and saves the requested configuration");
+}
+
+static DeviceStatusItem reportedDevice(const SkyRuntime& runtime, SkyDeviceId id)
+{
+    for (const auto& device : runtime.currentStatus().devices) {
+        if (device.device_id == id) return device;
+    }
+    require(false, "selected topology lists the expected device");
+    return {};
+}
+
 static void firstStartFpgaTest()
 {
     QTemporaryDir directory;
@@ -100,13 +125,203 @@ static void firstStartFpgaTest()
     options.config_path = directory.filePath(QStringLiteral("sky_config.json"));
     options.telemetry_tcp_port = 0;
     SkyRuntime runtime(options);
-    runtime.setFpgaTransportForTesting(std::make_unique<ScriptedTransport>());
+    auto transport = std::make_unique<ScriptedTransport>();
+    const auto* wire = transport.get();
+    runtime.setFpgaTransportForTesting(std::move(transport));
     require(runtime.start(), "start SkyCore without a saved config or a ground client");
     const auto config = runtime.currentConfig();
     require(config.sensor_transport_path == SensorTransportPath::FpgaRelay && config.fpga.enabled,
             "first hardware startup selects the FPGA relay");
-    waitUntil([&] { return runtime.currentFpgaStatus().value("ready").toBool(); },
-              "first hardware startup completes the FPGA handshake without a ground command");
+    for (const auto& device : runtime.currentStatus().devices)
+        require(device.state == DeviceState::Disconnected || device.state == DeviceState::Disabled,
+                "first hardware startup leaves devices in standby");
+    const auto standby = runtime.currentFpgaStatus();
+    require(!standby.value("connected").toBool() && !standby.value("ready").toBool() &&
+            !standby.value("busy").toBool() && wire->openCount.load() == 0,
+            "first hardware startup does not open FPGA USB");
+    auto updated = config;
+    for (const bool enabled : {false, true}) {
+        updated.fpga.enabled = enabled;
+        applyStandbyConfig(runtime, updated);
+        const auto device = reportedDevice(runtime, SkyDeviceId::Fpga);
+        const auto fpga = runtime.currentFpgaStatus();
+        require(device.state == (enabled ? DeviceState::Disconnected : DeviceState::Disabled) &&
+                device.error_code == 0 && device.rx_count == 0 && device.error_count == 0 &&
+                device.last_data_time_us == 0, "FPGA standby list state and diagnostics match the enable flag");
+        require(fpga.value("detail").toString() == (enabled ? "FPGA disconnected" : "FPGA disabled") &&
+                !fpga.value("connected").toBool() && !fpga.value("ready").toBool() && !fpga.value("busy").toBool() &&
+                fpga.value("archived_records").toString() == "0" && wire->openCount.load() == 0,
+                "FPGA status agrees with the device list without opening USB");
+    }
+    CommandMessage connect;
+    connect.command_id = CommandId::ConnectAllDevices;
+    connect.command_seq = 1;
+    bool connected = false;
+    runtime.submitCommand(connect, [&](const SkyCommandResult& result) {
+        require(result.ack.error_code == CommandErrorCode::Ok, "bulk FPGA connection ACK confirms handshake");
+        connected = true;
+    });
+    waitUntil([&] { return connected; }, "explicit bulk command completes the first FPGA handshake");
+    require(runtime.currentFpgaStatus().value("ready").toBool() && wire->openCount.load() == 1,
+            "explicit bulk connection opens FPGA USB once");
+    runtime.stop();
+}
+
+static QJsonObject calibrationSnapshot();
+
+static void directStandbyTest()
+{
+    QTemporaryDir directory;
+    QTcpServer waveformSource;
+    QTcpServer updatedSource;
+    require(waveformSource.listen(QHostAddress::LocalHost), "listen for direct Wave TCP");
+    require(updatedSource.listen(QHostAddress::LocalHost), "listen on a replacement Wave TCP endpoint");
+    auto config = SkyConfig::defaults();
+    config.epsilon.enabled = config.ptb.enabled = config.hc2a.enabled = config.lidar.enabled = false;
+    config.bmp390.enabled = config.sht45.enabled = false;
+    config.wave_tcp.enabled = true;
+    config.wave_tcp.host = QStringLiteral("127.0.0.1");
+    config.wave_tcp.port = waveformSource.serverPort();
+    config.fpga.enabled = true; // A stored FPGA configuration is also available in direct mode.
+    SkyRuntimeOptions options;
+    options.config_path = directory.filePath("sky.json");
+    options.recording_directory = directory.filePath("sessions");
+    options.telemetry_tcp_port = 0;
+    options.wave_host.clear();
+    require(config.saveToFile(options.config_path), "save direct standby configuration");
+    SkyRuntime runtime(options);
+    quint16 telemetryPort = 0;
+    QObject::connect(&runtime, &SkyRuntime::logRecord, [&](const LogRecord& record) {
+        if (record.fields.value("event") == "telemetry_tcp_server_listening")
+            telemetryPort = quint16(record.fields.value("local_port").toUInt());
+    });
+    auto transport = std::make_unique<ScriptedTransport>();
+    const auto* wire = transport.get();
+    runtime.setFpgaTransportForTesting(std::move(transport));
+    require(runtime.start(), "start hardware-mode runtime in direct topology");
+    require(telemetryPort != 0, "direct runtime reports its telemetry port");
+    QTcpSocket radio;
+    TelemetryCodec radioCodec;
+    QList<LogRecord> radioLogs;
+    QObject::connect(&radio, &QTcpSocket::readyRead, [&] {
+        for (const auto& frame : radioCodec.feedBytes(radio.readAll())) {
+            if (frame.type != MsgType::LogEvent) continue;
+            LogRecord record;
+            require(TelemetryCodec::parseLogRecord(frame.payload, record) && record.source == "SkyCore",
+                    "parse direct device diagnostic from SkyCore over telemetry");
+            radioLogs.append(record);
+        }
+    });
+    radio.connectToHost(QHostAddress::LocalHost, telemetryPort);
+    waitUntil([&] { return radio.state() == QAbstractSocket::ConnectedState; }, "direct telemetry peer connects");
+    for (const auto& device : runtime.currentStatus().devices)
+        require(device.state == (device.device_id == SkyDeviceId::WaveTcp ? DeviceState::Disconnected : DeviceState::Disabled)
+                && device.error_code == 0 && device.rx_count == 0, "direct standby reports the configured device states");
+    require(!waveformSource.hasPendingConnections() && wire->openCount.load() == 0,
+            "direct startup opens neither Wave TCP nor the stored FPGA transport");
+    config.sensor_transport_path = SensorTransportPath::FpgaRelay;
+    applyStandbyConfig(runtime, config);
+    config.sensor_transport_path = SensorTransportPath::DirectDevices;
+    config.epsilon.enabled = true;
+    config.epsilon.port = QStringLiteral("VAPORVIEW_TEST_NONEXISTENT_SERIAL");
+    applyStandbyConfig(runtime, config);
+    require(reportedDevice(runtime, SkyDeviceId::Epsilon).state == DeviceState::Disconnected &&
+            reportedDevice(runtime, SkyDeviceId::WaveTcp).state == DeviceState::Disconnected,
+            "switching from standby relay leaves enabled direct devices disconnected");
+    config.epsilon.baud_rate = 115200;
+    config.wave_tcp.port = updatedSource.serverPort();
+    applyStandbyConfig(runtime, config);
+    require(reportedDevice(runtime, SkyDeviceId::Epsilon).state == DeviceState::Disconnected &&
+            reportedDevice(runtime, SkyDeviceId::Epsilon).error_code == 0 &&
+            reportedDevice(runtime, SkyDeviceId::WaveTcp).state == DeviceState::Disconnected,
+            "saving idle serial and Wave TCP parameters causes no connection attempt");
+    require(!waveformSource.waitForNewConnection(75) && !updatedSource.waitForNewConnection(75) &&
+            wire->openCount.load() == 0, "standby configuration opens neither Wave endpoint nor FPGA USB");
+    QCoreApplication::processEvents();
+    require(radioLogs.isEmpty(), "standby configuration sends no device connection diagnostics");
+    config.epsilon.enabled = false;
+    applyStandbyConfig(runtime, config);
+    require(reportedDevice(runtime, SkyDeviceId::Epsilon).state == DeviceState::Disabled, "disabled direct serial stays idle");
+    CommandMessage connect;
+    connect.command_id = CommandId::ConnectAllDevices;
+    connect.command_seq = 1;
+    connect.correlation_id = QStringLiteral("direct-bulk");
+    bool acknowledged = false;
+    runtime.submitCommand(connect, [&](const SkyCommandResult& result) {
+        require(result.ack.error_code == CommandErrorCode::Ok, "bulk direct connection command accepted");
+        acknowledged = true;
+    });
+    waitUntil([&] { return acknowledged && updatedSource.hasPendingConnections() && radioLogs.size() == 1 &&
+                           reportedDevice(runtime, SkyDeviceId::WaveTcp).state == DeviceState::Connected; },
+              "bulk direct connection opens the newly configured Wave TCP endpoint");
+    const auto waveLog = radioLogs.first();
+    require(waveLog.category == "device.wave_tcp" && waveLog.level == LogLevel::Info &&
+            waveLog.correlation_id == "direct-bulk" && waveLog.fields.value("event") == "wave_tcp_connect_succeeded" &&
+            waveLog.fields.value("reason_code") == "WAVE_TCP_CONNECTED" &&
+            waveLog.fields.value("host") == config.wave_tcp.host && waveLog.fields.value("port").toUInt() == updatedSource.serverPort(),
+            "Wave connection log reports the explicit request, endpoint and result");
+    std::unique_ptr<QTcpSocket> updatedPeer(updatedSource.nextPendingConnection());
+    config.wave_tcp.port = waveformSource.serverPort();
+    applyStandbyConfig(runtime, config);
+    waitUntil([&] { return waveformSource.hasPendingConnections() &&
+                           reportedDevice(runtime, SkyDeviceId::WaveTcp).state == DeviceState::Connected &&
+                           updatedPeer->state() == QAbstractSocket::UnconnectedState; },
+              "online Wave TCP configuration closes the old connection and opens the replacement");
+    std::unique_ptr<QTcpSocket> wavePeer(waveformSource.nextPendingConnection());
+    require(wire->openCount.load() == 0 && !runtime.currentFpgaStatus().value("connected").toBool(),
+            "bulk direct connection follows the selected topology");
+
+    QList<bool> rawRequests;
+    auto* manager = runtime.findChild<SkyDeviceManager*>();
+    require(manager, "direct runtime has a device manager");
+    QObject::connect(manager, &SkyDeviceManager::recordingRawRequested, &runtime,
+                     [&](bool enabled) { rawRequests.append(enabled); });
+    CommandMessage record;
+    record.command_id = CommandId::StartRecording;
+    const auto snapshot = calibrationSnapshot();
+    record.payload = QJsonDocument(snapshot).toJson(QJsonDocument::Compact);
+    require(runtime.executeCommand(record).ack.error_code == CommandErrorCode::Ok &&
+            runtime.currentStatus().recording_state == 1,
+            "direct recording starts with a valid calibration and a stored FPGA configuration");
+    const QDir session(SkyRuntimeStorageFailureTestAccess::recorder(runtime).sessionDirectory());
+    QFile savedCalibration(session.filePath("calibration_snapshot.json"));
+    require(savedCalibration.open(QIODevice::ReadOnly) && QJsonDocument::fromJson(savedCalibration.readAll()).object() == snapshot,
+            "direct Session preserves the calibration snapshot");
+    savedCalibration.close();
+    const auto waveform = QByteArray::fromHex("080000000000803f00000040080000000000404000008040");
+    require(wavePeer->write(waveform) == waveform.size(), "send a native Wave TCP frame");
+    waitUntil([&] { return runtime.currentStatus().raw_waveform_record_count == 1; },
+              "direct Session records a native Wave TCP frame");
+    record.command_id = CommandId::PauseRecording;
+    record.payload.clear();
+    require(runtime.executeCommand(record).ack.error_code == CommandErrorCode::Ok &&
+            runtime.currentStatus().recording_state == 2, "direct Session pauses");
+    record.command_id = CommandId::StopRecording;
+    require(runtime.executeCommand(record).ack.error_code == CommandErrorCode::Ok &&
+            runtime.currentStatus().recording_state == 0 && runtime.currentStatus().raw_waveform_record_count == 1,
+            "direct Session stops with its waveform recorded");
+    require(rawRequests.isEmpty() && wire->openCount.load() == 0,
+            "direct recording lifecycle never requests FPGA RAW or opens USB");
+
+    config.epsilon.enabled = true;
+    applyStandbyConfig(runtime, config);
+    CommandMessage serial;
+    serial.command_id = CommandId::ConnectDevice;
+    serial.payload = TelemetryCodec::serializeDeviceCommand(SkyDeviceId::Epsilon);
+    serial.correlation_id = QStringLiteral("direct-serial");
+    const auto serialAck = runtime.executeCommand(serial).ack;
+    require(serialAck.error_code != CommandErrorCode::Ok,
+            "explicit direct serial connection returns the unavailable-port error");
+    waitUntil([&] { return radioLogs.size() == 3; }, "forward only the two Wave connections and serial failure");
+    const auto serialLog = radioLogs.last();
+    require(serialLog.level == LogLevel::Warning && serialLog.category == "device.connection" &&
+            serialLog.correlation_id == "direct-serial" && serialLog.fields.value("event") == "sky_serial_connection_failed" &&
+            serialLog.fields.value("device_id") == skyDeviceIdName(SkyDeviceId::Epsilon) &&
+            serialLog.fields.value("port") == config.epsilon.port &&
+            serialLog.fields.value("baud").toInt() == config.epsilon.baud_rate &&
+            serialLog.fields.value("result_code").toInt() == int(serialAck.error_code) &&
+            !serialLog.fields.value("system_error").toString().isEmpty(),
+            "direct serial failure log reports the command, endpoint and system error");
     runtime.stop();
 }
 
@@ -139,8 +354,16 @@ static void fpgaAi8PageTest(FpgaSimulatorFirmware firmware, Ai8Startup startup =
     if (!options.simulate_fpga && !options.simulate_data)
         runtime.setFpgaTransportForTesting(makeFpgaUsbSimulator(nullptr, FpgaSimulatorStartup::RunningDemo, firmware));
     require(runtime.start(), "start FPGA AI-8 simulator");
-    if (!directSimulation)
+    for (const auto& device : runtime.currentStatus().devices)
+        require(device.state == DeviceState::Disconnected || device.state == DeviceState::Disabled,
+                "simulated startup leaves devices in standby");
+    require(!runtime.currentFpgaStatus().value("connected").toBool(), "simulated startup leaves FPGA disconnected");
+    if (directSimulation)
+        require(runtime.connectDevice(SkyDeviceId::Ai8TemperatureController), "connect simulated direct AI-8");
+    else {
+        require(runtime.connectDevice(SkyDeviceId::Fpga), "connect simulated FPGA");
         waitUntil([&] { return runtime.currentFpgaStatus().value("ready").toBool(); }, "FPGA ready for page command");
+    }
     quint16 seq = 0;
     if (options.simulate_fpga || startup == Ai8Startup::SavedRelaySimulation) {
         require(runtime.currentFpgaStatus().value("extensions").toInt() & FpgaExtensions::Ai8Parameters,
@@ -245,6 +468,7 @@ static void fpgaAutoSaveTest()
                 connected = record.fields.value("result_code", -1).toInt() == int(CommandErrorCode::Ok);
         });
         require(runtime.start(), "start autosave simulator");
+        require(runtime.connectDevice(SkyDeviceId::Fpga), "connect autosave simulator");
         waitUntil([&] { return connected; }, "simulator connection complete");
         QObject::disconnect(observer);
     };
@@ -418,6 +642,86 @@ static QJsonObject calibrationSnapshot()
         {"file_id", fileId}, {"file_sha256", fileHash}, {"runtime", runtime}};
 }
 
+static void ppkObservationRoutingTest(SensorTransportPath path, bool directEpsilon)
+{
+    const bool relay = path == SensorTransportPath::FpgaRelay;
+    QTemporaryDir directory;
+    require(directory.isValid(), "isolate PPK recording");
+    auto config = SkyConfig::defaults();
+    config.sensor_transport_path = path;
+    config.epsilon.enabled = directEpsilon;
+    config.fpga.enabled = true;
+    config.fpga.locator = "mock";
+    SkyRuntimeOptions options;
+    options.config_path = directory.filePath("sky.json");
+    options.recording_directory = directory.filePath("sessions");
+    options.telemetry_tcp_port = 0;
+    options.simulate_data = directEpsilon;
+    require(config.saveToFile(options.config_path), "save PPK routing configuration");
+    SkyRuntime runtime(options);
+    if (!directEpsilon) runtime.setFpgaTransportForTesting(std::make_unique<ScriptedTransport>());
+    require(runtime.start(), "start SkyCore in selected PPK topology");
+
+    const auto connectDevice = [&](SkyDeviceId id) {
+        CommandMessage command;
+        command.command_id = CommandId::ConnectDevice;
+        command.payload = TelemetryCodec::serializeDeviceCommand(id);
+        require(runtime.executeCommand(command).ack.error_code == CommandErrorCode::Ok,
+                "explicit observation device connection accepted");
+        if (id == SkyDeviceId::Fpga) {
+            waitUntil([&] { return runtime.currentFpgaStatus().value("ready").toBool(); },
+                      "FPGA completes the handshake");
+        }
+    };
+    if (relay) connectDevice(SkyDeviceId::Fpga);
+    if (directEpsilon) connectDevice(SkyDeviceId::Epsilon);
+
+    CommandMessage record;
+    record.command_id = CommandId::StartRecording;
+    record.payload = QJsonDocument(calibrationSnapshot()).toJson(QJsonDocument::Compact);
+    require(runtime.executeCommand(record).ack.error_code == CommandErrorCode::Ok &&
+            runtime.currentStatus().recording_state == 1, "start a formal PPK session");
+    const auto file = Ppk::ObservationStore::filename(
+        SkyRuntimeStorageFailureTestAccess::recorder(runtime).sessionDirectory());
+    if (directEpsilon) {
+        waitUntil([&] { return QFileInfo(file).size() > 0; }, "direct EPSILON produces PPK observations");
+    } else {
+        if (!relay) {
+            require(reportedDevice(runtime, SkyDeviceId::Epsilon).state == DeviceState::Disabled,
+                    "direct EPSILON is disabled in the bypass scenario");
+            connectDevice(SkyDeviceId::Fpga);
+        }
+        Ppk::RawSatelliteEpoch epoch;
+        epoch.unixSeconds = static_cast<quint32>(QDateTime::currentSecsSinceEpoch());
+        epoch.hostTimestampUs = quint64(QDateTime::currentMSecsSinceEpoch()) * 1000;
+        epoch.receiver = 1;
+        Ppk::RawSatelliteObservation observation;
+        observation.system = 1;
+        observation.prn = 7;
+        observation.pseudoRangeM = 23456789.0;
+        epoch.observations.push_back(observation);
+        SkyRuntimeEpsilonContextTestAccess::deliverFpgaObservation(runtime, epoch);
+        QCoreApplication::processEvents();
+    }
+
+    record.command_id = CommandId::StopRecording;
+    record.payload.clear();
+    require(runtime.executeCommand(record).ack.error_code == CommandErrorCode::Ok &&
+            runtime.currentStatus().recording_state == 0, "stop the PPK session cleanly");
+    if (relay || directEpsilon) {
+        quint8 firstPrn = 0;
+        const auto result = Ppk::ObservationStore::read(file, [&](const Ppk::RawSatelliteEpoch& epoch) {
+            if (!epoch.observations.empty() && !firstPrn) firstPrn = epoch.observations.front().prn;
+            return true;
+        });
+        require(result.success && result.epochs > 0 && firstPrn == (relay ? 7 : 1),
+                "PPK file contains decoded observations from the active source");
+    } else {
+        require(QFileInfo(file).size() == 0, "FPGA observations cannot enter a direct PPK session");
+    }
+    runtime.stop();
+}
+
 static void airborneWaterPreviewTest()
 {
     QTemporaryDir root;
@@ -579,6 +883,7 @@ static void storageFailureContextTest(bool stale, bool writerFailure = false, bo
     QVector<LogRecord> records;
     QObject::connect(&runtime, &SkyRuntime::logRecord, [&records](const LogRecord& record) { records.push_back(record); });
     require(runtime.start(), "start storage failure runtime");
+    require(runtime.connectDevice(SkyDeviceId::Fpga), "connect storage failure simulator");
     // The ready status can arrive before the backend releases its connect request.
     waitUntil([&] {
         for (const auto& record : records)
@@ -695,6 +1000,10 @@ int main(int argc,char **argv)
         fpgaAi8PageTest(FpgaSimulatorFirmware::SkySimulation, Ai8Startup::SavedRelaySimulation);
         fpgaAutoSaveTest();
         firstStartFpgaTest();
+        directStandbyTest();
+        ppkObservationRoutingTest(SensorTransportPath::DirectDevices, false);
+        ppkObservationRoutingTest(SensorTransportPath::FpgaRelay, false);
+        ppkObservationRoutingTest(SensorTransportPath::DirectDevices, true);
         asyncConnectionLogTest();
     }
     QTemporaryDir directory; require(directory.isValid(),"isolated config directory");
@@ -742,6 +1051,7 @@ int main(int argc,char **argv)
     runtime.setFpgaTransportForTesting(std::move(mock));
     require(runtime.start(),"start FPGA-only SkyCore");
     if(!discoveryOnly) {
+        require(runtime.connectDevice(SkyDeviceId::Fpga),"connect scripted FPGA");
         waitUntil([&]{return runtime.currentFpgaStatus().value("ready").toBool();},"Sky FPGA handshake ready");
         require(runtime.currentFpgaStatus().value("locator")=="mock" && runtime.currentFpgaStatus().value("usb").isObject(),
                 "remote calibration receives stable USB connection identity");
@@ -764,7 +1074,7 @@ int main(int argc,char **argv)
         require(!runtime.currentFpgaStatus().contains("usb_discovery"),"device paths are absent from periodic Sky status");
         runtime.stop();return 0;
     }
-    require(wire->openCount.load()==1,"startup owns one USB receive loop");
+    require(wire->openCount.load()==1,"explicit connection opens one USB receive loop");
     DeviceOperationRequest operation;operation.request_id=7;operation.device_id=SkyDeviceId::Fpga;operation.operation=DeviceOperation::FpgaControl;
     operation.payload=FpgaRemote::encodeControl({{"op","temperature"},{"celsius",26.0}});
     CommandMessage command;command.command_id=CommandId::DeviceOperation;command.command_seq=12;
@@ -832,14 +1142,30 @@ int main(int argc,char **argv)
     require(telemetryPort!=0,"ephemeral telemetry port reported");
     QTcpSocket radio;TelemetryCodec radioCodec;int acknowledgements=0;
     QSet<quint16> radioConnectionSuccesses,radioConnectionFailures;
+    bool radioHandshakeLogged = false;
     QObject::connect(&radio,&QTcpSocket::readyRead,[&] {
         for(const auto& frame:radioCodec.feedBytes(radio.readAll())) if(frame.type==MsgType::LogEvent) {
             LogRecord record;require(TelemetryCodec::parseLogRecord(frame.payload,record),"parse actual radio connection log");
-            require(record.source=="SkyCore"&&record.fields.value("event")=="fpga_device_connection_result",
-                "only structured per-device FPGA results are forwarded through this log path");
-            const auto source=quint16(record.fields.value("fpga_source").toUInt());
-            if(record.fields.value("result")=="succeeded")radioConnectionSuccesses.insert(source);
-            if(record.fields.value("result")=="failed")radioConnectionFailures.insert(source);
+            require(record.source=="SkyCore","FPGA diagnostic comes from SkyCore");
+            const auto event = record.fields.value("event").toString();
+            if (event == "fpga_operation_finished") {
+                require(record.category == "device.fpga" && record.fields.value("fpga_op") == "connect" &&
+                        record.correlation_id == "radio-fpga-connect" && record.level == LogLevel::Info &&
+                        record.fields.contains("ack_error_code") && record.fields.value("ack_error_code").toUInt() == 0,
+                        "only the FPGA connect operation result is forwarded with its correlation and result code");
+                radioHandshakeLogged = true;
+            } else if (event == "fpga_device_connection_result") {
+                require(record.fields.contains("fpga_source") && !record.fields.value("device").toString().isEmpty() &&
+                        !record.fields.value("reason_code").toString().isEmpty() &&
+                        !record.fields.value("reason").toString().isEmpty(),
+                        "FPGA device log carries source and diagnostic details");
+                const auto source = quint16(record.fields.value("fpga_source").toUInt());
+                if (record.fields.value("result") == "succeeded") radioConnectionSuccesses.insert(source);
+                if (record.fields.value("result") == "failed") radioConnectionFailures.insert(source);
+            } else {
+                require(event == "fpga_firmware_event" || event == "fpga_raw_acquisition_result",
+                        "unrelated log events are excluded from FPGA telemetry");
+            }
         } else if(frame.type==MsgType::CommandAck) {
             CommandAck ack;require(TelemetryCodec::parseCommandAck(frame.payload,ack),"parse actual radio ACK");
             require(ack.error_code==CommandErrorCode::Ok,"reconnected radio request executes instead of conflicting with old cache");
@@ -850,6 +1176,7 @@ int main(int argc,char **argv)
     waitUntil([&]{return connectedPeers==1;},"radio connection accepted");
     operation.request_id=1;operation.payload=FpgaRemote::encodeControl({{"op","temperature"},{"celsius",28.0}});
     command.command_seq=21;command.payload=TelemetryCodec::serializeDeviceOperationRequest(operation);
+    command.correlation_id = "radio-temperature";
     TelemetryCodec encoder;
     radio.write(encoder.encodeFrame(MsgType::Command,TelemetryCodec::serializeCommand(command),1,1));
     waitUntil([&]{return acknowledgements==1;},"first radio controller request completes");
@@ -863,11 +1190,13 @@ int main(int argc,char **argv)
     require(wire->temperatureWrites.load()==3,"new link generation executes fresh request instead of cached previous controller result");
     operation.request_id=2;operation.payload=FpgaRemote::encodeControl({{"op","connect"},{"backend","auto"},{"locator","mock"}});
     command.payload=TelemetryCodec::serializeDeviceOperationRequest(operation);
+    command.correlation_id = "radio-fpga-connect";
     radio.write(encoder.encodeFrame(MsgType::Command,TelemetryCodec::serializeCommand(command),1,1));
-    waitUntil([&]{return acknowledgements==3&&radioConnectionSuccesses.contains(0x40)&&radioConnectionSuccesses.contains(0x44);},
+    waitUntil([&]{return acknowledgements==3&&radioHandshakeLogged&&radioConnectionSuccesses.contains(0x40)&&radioConnectionSuccesses.contains(0x44);},
         "unified FPGA reconnect sends independent PTB and SHT success logs through actual TCP");
     operation.request_id=3;operation.payload=FpgaRemote::encodeControl({{"op","sensor"},{"source",0x45},{"enabled",true}});
     command.payload=TelemetryCodec::serializeDeviceOperationRequest(operation);
+    command.correlation_id = "radio-fpga-sensor";
     radio.write(encoder.encodeFrame(MsgType::Command,TelemetryCodec::serializeCommand(command),1,1));
     waitUntil([&]{return acknowledgements==4&&radioConnectionFailures.contains(0x45);},
         "missing sensor data sends a device-specific failure through actual TCP",11000);

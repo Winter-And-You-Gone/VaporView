@@ -574,51 +574,43 @@ MainWindow::MainWindow(QWidget *parent, std::shared_ptr<VaporView::Ground::Calib
             this, &MainWindow::onRemoteAi8TemperatureControllerStatusUpdated);
     connect(state_->remote_sky_controller_.get(), &RemoteSkyController::commandAckReceived,
             this, &MainWindow::onRemoteCommandAckReceived);
+    connect(state_->remote_sky_controller_.get(), &RemoteSkyController::skyConfigReceived,
+            this, &MainWindow::onRemoteSkyConfigReceived);
+    connect(state_->remote_sky_controller_.get(), &RemoteSkyController::skyConfigApplyResultReceived,
+            this, &MainWindow::onRemoteSkyConfigApplyResultReceived);
     if (auto *telemetryService = state_->remote_sky_controller_->telemetryService())
     {
-        connect(telemetryService,
-                &VaporView::GroundTelemetryService::skyConfigReceived,
-                this,
-                &MainWindow::onRemoteSkyConfigReceived);
-        connect(telemetryService,
-                &VaporView::GroundTelemetryService::skyConfigApplyResultReceived,
-                this,
-                &MainWindow::onRemoteSkyConfigApplyResultReceived);
         connect(telemetryService,
                 &VaporView::GroundTelemetryService::serialPortDetectionResultReceived,
                 this,
                 &MainWindow::onRemoteSerialPortDetectionResult);
+        connect(telemetryService,
+                &VaporView::GroundTelemetryService::commandRetried,
+                this,
+                [this](VaporView::CommandId command, quint16, quint64 generation) {
+            auto& session = state_->remote_config_session_;
+            // A peer can return a separate untagged result for each copy.
+            if (command == VaporView::CommandId::GetSkyConfig)
+                session.ambiguousReadResultGeneration = generation;
+            else if (command == VaporView::CommandId::SetSkyConfig)
+                session.ambiguousApplyResultGeneration = generation;
+        });
     }
     connect(state_->remote_sky_controller_.get(), &RemoteSkyController::commandTimedOut,
             this, [this](VaporView::CommandId commandId, quint16 commandSeq) {
         if (commandId == VaporView::CommandId::SetWaterCalibration) state_->sent_preview_calibration_.clear();
+        if (commandId == VaporView::CommandId::SetSkyConfig)
+        {
+            handleRemoteSkyConfigApplyTimeout(commandSeq);
+            return;
+        }
+        if (commandId == VaporView::CommandId::GetSkyConfig)
+        {
+            failRemoteSkyConfigRead(commandSeq);
+            return;
+        }
         state_->remote_config_session_.timeout(commandId, commandSeq);
-        if (commandId == VaporView::CommandId::GetSkyConfig &&
-            commandSeq == state_->remote_config_session_.readSequence)
-        {
-            state_->remote_config_session_.reading = false;
-            state_->remote_connect_devices_pending_ = false;
-            clearPendingRemoteWaveTcpConnection();
-            setRemoteSkyConfigStatus(state_->is_english_
-                ? QStringLiteral("Remote Sky config read timed out.")
-                : QStringLiteral("读取天空端配置超时。"),
-                true);
-            updateRemoteSkyConfigControlsState();
-        }
-        else if (commandId == VaporView::CommandId::SetSkyConfig &&
-                 commandSeq == state_->remote_config_session_.applySequence)
-        {
-            state_->remote_config_session_.applying = false;
-            clearPendingRemoteWaveTcpConnection();
-            state_->remote_config_session_.dirty = true;
-            setRemoteSkyConfigStatus(state_->is_english_
-                ? QStringLiteral("Remote Sky config apply timed out.")
-                : QStringLiteral("应用天空端配置超时。"),
-                true);
-            requestRemoteSkyConfigIfAvailable(true);
-            updateRemoteSkyConfigControlsState();
-        }
-        else if (commandId == VaporView::CommandId::SaveSkyConfig &&
+        if (commandId == VaporView::CommandId::SaveSkyConfig &&
                  commandSeq == state_->remote_config_session_.saveSequence)
         {
             state_->remote_config_session_.saving = false;

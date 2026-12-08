@@ -4,6 +4,7 @@
 #include "TelemetryCodec.h"
 #include "TelemetryLink.h"
 #include "LogService.h"
+#include "SensorTransportPath.h"
 
 #include "FpgaTelemetry.h"
 #include <QHash>
@@ -51,8 +52,8 @@ public:
     quint16 sendDeviceCommand(CommandId commandId, SkyDeviceId deviceId);
     quint16 sendRateCommand(CommandId commandId, quint16 hz);
     quint16 sendPeakSearchRangeCommand(quint32 startIndex, quint32 endIndex);
-    quint16 requestSkyConfig();
-    quint16 setSkyConfig(const QJsonObject& config);
+    void setRemoteSensorTransportPath(SensorTransportPath path);
+    quint16 setSkyConfig(const QJsonObject& config, QString* correlationId = nullptr);
     quint16 saveSkyConfig();
 
 signals:
@@ -73,8 +74,11 @@ signals:
     void deviceOperationResponseReceived(const DeviceOperationResponse& response);
     void commandAckReceived(const CommandAck& ack);
     void commandTimedOut(CommandId commandId, quint16 commandSeq);
+    void commandRetried(CommandId commandId, quint16 commandSeq, quint64 linkGeneration);
     void skyConfigReceived(const QJsonObject& config);
+    void skyConfigContextReceived(const QJsonObject& config, quint16 commandSequence, const QString& correlationId);
     void skyConfigApplyResultReceived(const QJsonObject& result);
+    void skyConfigApplyResultContextReceived(const QJsonObject& result, quint16 commandSequence, const QString& correlationId);
     void serialPortDetectionResultReceived(const QJsonObject& result);
 
 private slots:
@@ -101,7 +105,7 @@ private:
     };
 
     void dispatchFrame(const TelemetryFrame& frame);
-    void sendCommandPayload(PendingCommand& pending);
+    bool sendCommandPayload(const PendingCommand& pending);
     bool openLink(std::unique_ptr<TelemetryLink> link);
     void attachLinkSignals();
     void clearPendingForDisconnect();

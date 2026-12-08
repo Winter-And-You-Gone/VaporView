@@ -1903,7 +1903,8 @@ void MainWindow::updateTelemetryLinkAction()
     }
     if (remote && !isUiTestMode() && state_->connect_btn_) {
         const bool open = state_->remote_sky_controller_ && state_->remote_sky_controller_->isOpen();
-        const bool busy = state_->remote_connect_devices_pending_ || !state_->fpga_home_connect_queue_.isEmpty()
+        const bool busy = state_->remote_config_session_.applying ||
+            state_->remote_connect_devices_pending_ || !state_->fpga_home_connect_queue_.isEmpty()
             || state_->fpga_home_action_device_ != VaporView::SkyDeviceId::All
             || state_->fpga_session_.requestId || !state_->fpga_action_queue_.isEmpty();
         state_->connect_btn_->setEnabled(open && !busy);
@@ -2068,7 +2069,8 @@ void MainWindow::onConnectClicked()
     if (isRemoteSkyMode() && !isUiTestMode())
     {
         if (!state_->remote_sky_controller_ || !state_->remote_sky_controller_->isOpen()
-            || state_->remote_connect_devices_pending_ || !state_->fpga_home_connect_queue_.isEmpty()
+            || state_->remote_config_session_.applying || state_->remote_connect_devices_pending_
+            || !state_->fpga_home_connect_queue_.isEmpty()
             || state_->fpga_home_action_device_ != VaporView::SkyDeviceId::All) return;
         state_->remote_connect_devices_pending_ = true;
         maybeConnectRemoteDevices();

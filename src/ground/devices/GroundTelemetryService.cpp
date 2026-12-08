@@ -1,4 +1,3 @@
-#include "SensorTransportPath.h"
 #include "ground/devices/GroundTelemetryService.h"
 
 #include "LogService.h"
@@ -328,10 +327,11 @@ quint16 GroundTelemetryService::sendCommand(CommandId commandId, const QByteArra
     command.command_seq = sequence;
     command.payload = payload;
     command.typed_response_context_requested = isDeviceOperation;
-    command.config_result_context_requested = commandId == CommandId::SetSkyConfig;
+    const bool contextualConfigRead = commandId == CommandId::GetSkyConfig && correlationId;
+    command.config_result_context_requested = commandId == CommandId::SetSkyConfig || contextualConfigRead;
     command.config_ack_session_omission_supported = command.config_result_context_requested;
     if (commandId != CommandId::RequestStatus && commandId != CommandId::QueryDeviceStatus &&
-        commandId != CommandId::GetSkyConfig && commandId != CommandId::RequestOneWaveform)
+        (commandId != CommandId::GetSkyConfig || contextualConfigRead) && commandId != CommandId::RequestOneWaveform)
         command.correlation_id = QUuid::createUuid().toString(QUuid::WithoutBraces);
     command.extended_ack_context_requested = !command.correlation_id.isEmpty();
     command.extended_result_context_requested = isDeviceOperation || command.config_result_context_requested;
@@ -449,14 +449,14 @@ quint16 GroundTelemetryService::sendPeakSearchRangeCommand(quint32 startIndex, q
     return sendCommand(CommandId::SetPeakSearchRange, TelemetryCodec::serializePeakSearchRange(range));
 }
 
-quint16 GroundTelemetryService::requestSkyConfig()
+void GroundTelemetryService::setRemoteSensorTransportPath(SensorTransportPath path)
 {
-    return sendCommand(CommandId::GetSkyConfig);
+    remote_fpga_relay_ = path == SensorTransportPath::FpgaRelay;
 }
 
-quint16 GroundTelemetryService::setSkyConfig(const QJsonObject& config)
+quint16 GroundTelemetryService::setSkyConfig(const QJsonObject& config, QString* correlationId)
 {
-    return sendCommand(CommandId::SetSkyConfig, QJsonDocument(config).toJson(QJsonDocument::Compact));
+    return sendCommand(CommandId::SetSkyConfig, QJsonDocument(config).toJson(QJsonDocument::Compact), correlationId);
 }
 
 quint16 GroundTelemetryService::saveSkyConfig()
@@ -555,7 +555,9 @@ void GroundTelemetryService::onRetryTimer()
         const auto current = pending_commands_.constFind(sequence);
         if (current == pending_commands_.cend() || current->command.correlation_id != pending.command.correlation_id) continue;
         if (pending.expires_at_ms && pending.expires_at_ms <= nowMs()) continue;
-        sendCommandPayload(pending);
+        const bool sent = sendCommandPayload(pending);
+        if (generation != link_generation_) return;
+        if (sent) emit commandRetried(pending.command.command_id, sequence, generation);
         if (generation != link_generation_) return;
     }
 }
@@ -658,6 +660,8 @@ void GroundTelemetryService::dispatchFrame(const TelemetryFrame& frame)
                 if (dispatchGeneration == link_generation_) emit commandAckReceived(ack);
                 break;
             }
+            if (ack.command_id == CommandId::SetSkyConfig && pending == pending_commands_.cend())
+                break;
             const auto completed = completed_awaiting_ack_.constFind(ack.command_seq);
             if (pending == pending_commands_.cend() && completed != completed_awaiting_ack_.cend())
             {
@@ -676,7 +680,7 @@ void GroundTelemetryService::dispatchFrame(const TelemetryFrame& frame)
             }
             if ((ack.extended_ack_context && (pending == pending_commands_.cend() ||
                                               !pending->command.extended_ack_context_requested || ack.correlation_id.isEmpty())) ||
-                (ack.session_id_omitted && (pending == pending_commands_.cend() || ack.command_id != CommandId::SetSkyConfig ||
+                (ack.session_id_omitted && (pending == pending_commands_.cend() ||
                                             !pending->command.config_ack_session_omission_supported)) ||
                 (pending != pending_commands_.cend() && pending->command.command_id != ack.command_id) ||
                 (!ack.correlation_id.isEmpty() &&
@@ -827,9 +831,6 @@ void GroundTelemetryService::dispatchFrame(const TelemetryFrame& frame)
         const QJsonDocument document = QJsonDocument::fromJson(frame.payload);
         if (document.isObject())
         {
-            SensorTransportPath path;
-            remote_fpga_relay_ = parseSensorTransportPath(document.object().value("sensor_transport_path").toString(), path) &&
-                                 path == SensorTransportPath::FpgaRelay;
             emit skyConfigReceived(document.object());
         }
         else
@@ -840,6 +841,20 @@ void GroundTelemetryService::dispatchFrame(const TelemetryFrame& frame)
                                      {{QStringLiteral("message_type"), static_cast<int>(frame.type)},
                                       {QStringLiteral("payload_bytes"), frame.payload.size()}});
         }
+        break;
+    }
+    case MsgType::SkyConfigContext:
+    {
+        QJsonObject config;
+        QString correlationId;
+        quint16 sequence = 0;
+        if (TelemetryCodec::parseSkyConfigContext(frame.payload, config, correlationId, sequence))
+            emit skyConfigContextReceived(config, sequence, correlationId);
+        else
+            reportProtocolDiagnostic(LogLevel::Warning, QStringLiteral("protocol.parse"),
+                                     QStringLiteral("sky_config_context_parse_failed"),
+                                     QStringLiteral("无法解析 SkyConfigContext 遥测载荷。"),
+                                     {{QStringLiteral("payload_bytes"), frame.payload.size()}});
         break;
     }
     case MsgType::SkyConfigApplyResult:
@@ -861,6 +876,7 @@ void GroundTelemetryService::dispatchFrame(const TelemetryFrame& frame)
     }
     case MsgType::SkyConfigApplyResultContext:
     {
+        const auto dispatchGeneration = link_generation_;
         QJsonObject result;
         QString correlationId, sessionId;
         quint16 sequence = 0;
@@ -902,6 +918,7 @@ void GroundTelemetryService::dispatchFrame(const TelemetryFrame& frame)
             }
             logCommandContext(context, QStringLiteral("ground_config_apply_result_context"), LogLevel::Info,
                               {{QStringLiteral("config_apply_result"), result.toVariantMap()}});
+            if (dispatchGeneration == link_generation_) emit skyConfigApplyResultContextReceived(result, sequence, correlationId);
         }
         else
         {
@@ -1160,11 +1177,11 @@ void GroundTelemetryService::dispatchFrame(const TelemetryFrame& frame)
     }
 }
 
-void GroundTelemetryService::sendCommandPayload(PendingCommand& pending)
+bool GroundTelemetryService::sendCommandPayload(const PendingCommand& pending)
 {
     if (!link_ || !link_->isOpen())
     {
-        return;
+        return false;
     }
     const QByteArray frame = codec_.encodeFrame(
         MsgType::Command,
@@ -1176,6 +1193,7 @@ void GroundTelemetryService::sendCommandPayload(PendingCommand& pending)
     {
         noteTransmittedBytes(written);
     }
+    return written > 0;
 }
 
 bool GroundTelemetryService::openLink(std::unique_ptr<TelemetryLink> link)

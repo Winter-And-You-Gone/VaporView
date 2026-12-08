@@ -166,6 +166,9 @@ int parentMain()
         [&](const QJsonObject&) { configurationReceived = true; });
     check(ground.openTcp(QStringLiteral("127.0.0.1"), telemetryPort), "Ground connects to test runtime");
     check(waitFor([&] { return ground.isOpen(); }), "Ground transport open");
+    const auto connect = ground.sendCommand(CommandId::ConnectDevice, TelemetryCodec::serializeDeviceCommand(SkyDeviceId::Epsilon));
+    check(waitFor([&] { return acks.contains(connect); }) && acks.value(connect).error_code == CommandErrorCode::Ok,
+          "Ground explicitly connects EPSILON before maintenance");
     const quint32 operation = ground.calibrateEpsilon(EpsilonMaintenanceAction::Magnetic2D);
     check(operation != 0, "magnetic operation submitted");
     check(waitFor([&] {

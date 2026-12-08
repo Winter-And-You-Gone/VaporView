@@ -556,8 +556,10 @@ void processTest()
     });
     QObject::connect(&remote,&RemoteSkyController::deviceOperationResponseReceived,[&](const auto& response){replies.insert(response.request_id,response);});
     check(remote.openTcp("127.0.0.1",port),"Ground controller connects to the real simulator process");
-    wait([&]{check(child.process.state()!=QProcess::NotRunning,"simulator stays running");return status.value("ready").toBool()&&!status.value("busy").toBool();},
-         "standalone simulated board completes its cold handshake");
+    wait([&]{check(child.process.state()!=QProcess::NotRunning,"simulator stays running");return !status.isEmpty();},
+         "standalone simulator reports its standby status");
+    check(!status.value("connected").toBool() && !status.value("ready").toBool() &&
+          !status.value("busy").toBool(), "standalone simulated board stays disconnected at startup");
     check(sensors.isEmpty()&&waves.isEmpty(),"standalone service does not pre-enable devices for display");
     check(status.value("simulation").toBool(),"normal status explicitly identifies simulated measurements");
     auto operation=[&](const QJsonObject& request) {
@@ -565,6 +567,9 @@ void processTest()
         wait([&]{return replies.contains(id);},"final FPGA response received");
         check(replies[id].error_code==CommandErrorCode::Ok,qPrintable(replies[id].error_message));
     };
+    operation({{"op","connect"},{"backend","auto"},{"locator","simulation://fpga"}});
+    wait([&]{return status.value("ready").toBool()&&!status.value("busy").toBool();},
+         "standalone simulated board completes its requested handshake");
     for(quint16 source:{0x40,0x41,0x42,0x43,0x44,0x45,0x46})operation({{"op","sensor"},{"source",source},{"enabled",true}});
     operation({{"op","acquisition"},{"enabled",true}});
     wait([&]{return sensors.size()==7&&waves.size()==2&&basic&&position;},

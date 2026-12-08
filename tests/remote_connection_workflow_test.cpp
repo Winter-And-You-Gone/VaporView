@@ -1,6 +1,7 @@
 #include "gateway_test_certificate.h"
 #include "test_settings_sandbox.h"
 #include "shared/config/ApplicationConfig.h"
+#include "shared/config/SettingsWriteBarrier.h"
 #include "ground/main/MainWindow.h"
 #include "ground/main/GroundMainWindowState.h"
 #include "ground/devices/RemoteSkyController.h"
@@ -30,6 +31,7 @@
 #include <QLineEdit>
 #include <QJsonDocument>
 #include <QProcess>
+#include <QScopeGuard>
 #include <QTcpServer>
 #include <QThread>
 #include <cstdlib>
@@ -41,6 +43,9 @@
 struct MainWindowRtcmTestAccess {
     static void refresh(MainWindow& window) { window.updateRemoteTelemetrySummaryLabel(); }
     static auto& state(MainWindow& window) { return *window.state_; }
+    static void connectWave(MainWindow& window, const QString& host, int port) {
+        window.requestRemoteWaveTcpConnection(true, host, port);
+    }
     static bool valid(MainWindow& window, VaporView::SkyDeviceId id) { return window.remoteDeviceDataValid(id, 3000); }
     static QString invalid(MainWindow& window, VaporView::SkyDeviceId id) { return window.remoteDeviceInvalidText(id, 3000); }
     static void setTemperature(MainWindow& window,quint8 channel,double target) {
@@ -94,6 +99,8 @@ static void workflow(bool fpga)
     QVector<DeviceOperation> ai8Requests;
     QVector<int> sensorRequests;
     int bulk = 0, operations = 0, failures = 0, disconnects = 0;
+    int configRequests = 0;
+    CommandMessage configCommand;
     const auto send = [&](MsgType type, const QByteArray &payload) {
         require(server.writeBytes(encoder.encodeFrame(type, payload, sequence++, 1)) > 0, "Sky frame delivered");
     };
@@ -112,6 +119,11 @@ static void workflow(bool fpga)
         for (const auto &frame : decoder.feedBytes(bytes)) {
             CommandMessage command;
             if (frame.type != MsgType::Command || !TelemetryCodec::parseCommand(frame.payload, command)) continue;
+            if (command.command_id == CommandId::SetSkyConfig) {
+                ++configRequests;
+                configCommand = command;
+                continue; // The test controls when the apply result arrives.
+            }
             CommandAck ack; ack.command_id = command.command_id; ack.command_seq = command.command_seq;
             send(MsgType::CommandAck, TelemetryCodec::serializeCommandAck(ack));
             if (command.command_id == CommandId::RequestStatus) publishStatus();
@@ -171,6 +183,68 @@ static void workflow(bool fpga)
     require(bulk == 0 && operations == 0, "opening the telemetry link never starts devices");
     require(link->text().contains("断开") && link->icon().cacheKey() != openIcon, "open link changes title and icon");
     require(state.connect_btn_->isEnabled() && state.disconnect_btn_->isEnabled(), "remote device actions use remote link state");
+    if (!fpga) {
+        int statusFrames = 0;
+        const auto statusObserver = QObject::connect(state.remote_sky_controller_.get(),
+            &Ground::Devices::RemoteSkyController::statusUpdated, &window, [&](const auto&) { ++statusFrames; });
+        enum class ApplyReply { Rejected, NoAck, AckWithoutResult };
+        for (const auto reply : {ApplyReply::Rejected, ApplyReply::NoAck, ApplyReply::AckWithoutResult}) {
+            // An explicit click can already be waiting for the first online status.
+            state.remote_sky_online_ = false;
+            state.connect_btn_->trigger();
+            require(state.remote_connect_devices_pending_, "connection can wait for online status");
+            state.remote_sky_online_ = true;
+
+            const int previousRequests = configRequests;
+            state.sensor_transport_switch_->selectionRequested(true);
+            require(state.remote_config_session_.applying && !state.connect_btn_->isEnabled(),
+                    "applying a topology disables the title-bar connect action immediately");
+            require(waitUntil([&] { return configRequests > previousRequests; }), "fake Sky receives topology change");
+            if (reply != ApplyReply::NoAck) {
+                CommandAck ack;
+                ack.command_id = CommandId::SetSkyConfig;
+                ack.command_seq = configCommand.command_seq;
+                if (reply == ApplyReply::Rejected) ack.error_code = CommandErrorCode::ConfigApplyFailed;
+                send(MsgType::CommandAck, TelemetryCodec::serializeCommandAck(ack));
+            }
+            require(waitUntil([&] {
+                return !state.remote_config_session_.pending() &&
+                       state.remote_config_session_.baseline.sensor_transport_path == SensorTransportPath::DirectDevices;
+            }, 35000), "rejection or timeout leaves the previous topology in place");
+            require(!state.remote_connect_devices_pending_ && state.connect_btn_->isEnabled(),
+                    "failed configuration discards the queued connection and re-enables the action");
+
+            const int previousStatusFrames = statusFrames;
+            publishStatus();
+            require(waitUntil([&] { return statusFrames > previousStatusFrames; }), "receive status after unsuccessful apply");
+            require(bulk == 0 && operations == 0, "status never connects devices on the previous topology");
+        }
+        QObject::disconnect(statusObserver);
+
+        // Apply a direct-device setting successfully before testing the normal title-bar connection.
+        const int previousRequests = configRequests;
+        auto* wavePort = state.device_config_.tcp_wave_port_spin;
+        wavePort->setValue(wavePort->value() == 20000 ? 20001 : 20000);
+        QMetaObject::invokeMethod(&window, "onRemoteSkyConfigApplyClicked");
+        require(state.remote_config_session_.applying && !state.connect_btn_->isEnabled(),
+                "successful config uses the same interlock while waiting for Sky");
+        state.connect_btn_->trigger();
+        QMetaObject::invokeMethod(&window, "onConnectClicked");
+        require(!state.remote_connect_devices_pending_, "actions during apply cannot queue a connection");
+        require(waitUntil([&] { return configRequests > previousRequests; }), "fake Sky receives direct settings");
+        CommandAck ack;
+        ack.command_id = CommandId::SetSkyConfig;
+        ack.command_seq = configCommand.command_seq;
+        ack.correlation_id = configCommand.correlation_id;
+        ack.config_result_context_expected = true;
+        send(MsgType::CommandAck, TelemetryCodec::serializeCommandAck(ack));
+        send(MsgType::SkyConfigApplyResult, QByteArrayLiteral("{\"success\":true}"));
+        send(MsgType::SkyConfigApplyResultContext, TelemetryCodec::serializeSkyConfigApplyResultContext(
+            {{"success", true}}, configCommand.correlation_id, {}, ack.command_seq));
+        require(waitUntil([&] {
+            return !state.remote_config_session_.applying && state.connect_btn_->isEnabled();
+        }), "successful apply enables the next explicit connection");
+    }
     window.resize(1600, 1000); window.show();
     QElapsedTimer initialLayout; initialLayout.start();
     waitUntil([&] { return initialLayout.elapsed() > 200; });
@@ -287,6 +361,418 @@ static void workflow(bool fpga)
     require(window.testRemoteSkyController()->isOpen(), "device disconnect keeps the telemetry link open");
     link->trigger(); window.close(); server.close();
 }
+enum class ConfigRetryTest { None, LegacyRead, ContextualRead, LegacyApply };
+
+static void configApplyWorkflow(bool wave, bool readTimeout, bool invalidRead,
+                                ConfigRetryTest retry = ConfigRetryTest::None)
+{
+    using namespace VaporView;
+    TcpTelemetryLink server;
+    require(server.listen("127.0.0.1", 0), "config test Sky listens");
+    MainWindow window;
+    QMetaObject::invokeMethod(&window, "onDataSourceModeChanged", Q_ARG(int, 1));
+    auto& state = MainWindowRtcmTestAccess::state(window);
+    auto& session = state.remote_config_session_;
+    SkyConfig actual = SkyConfig::defaults();
+    actual.sensor_transport_path = SensorTransportPath::DirectDevices;
+    TelemetryCodec encoder, decoder;
+    quint16 frameSequence = 1;
+    int reads = 0, statusFrames = 0, connectionCommands = 0, serialDetections = 0;
+    quint16 acknowledgedRead = 0;
+    bool holdReadBody = false;
+    bool holdReadAck = false;
+    bool contextualRead = false;
+    CommandMessage latestRead;
+    int latestReadCopies = 0, latestApplyCopies = 0;
+    QList<CommandMessage> applies;
+    QList<CommandId> connectionTypes;
+    const QJsonObject success{{"success", true}};
+    const QByteArray plainResult = QJsonDocument(success).toJson(QJsonDocument::Compact);
+    const auto send = [&](MsgType type, const QByteArray& bytes) {
+        require(server.writeBytes(encoder.encodeFrame(type, bytes, frameSequence++, 1)) > 0, "send config-test frame");
+    };
+    const auto publishStatus = [&] {
+        send(MsgType::TelemetryStatus, TelemetryCodec::serializeTelemetryStatus({}));
+    };
+    const auto sendAck = [&](const CommandMessage& command, bool contextual = false) {
+        CommandAck ack;
+        ack.command_id = command.command_id;
+        ack.command_seq = command.command_seq;
+        if (contextual) {
+            ack.correlation_id = command.correlation_id;
+            ack.config_result_context_expected = true;
+        }
+        send(MsgType::CommandAck, TelemetryCodec::serializeCommandAck(ack));
+    };
+    QObject::connect(&server, &TelemetryLink::bytesReceived, &window, [&](const QByteArray& bytes) {
+        for (const auto& frame : decoder.feedBytes(bytes)) {
+            CommandMessage command;
+            if (frame.type != MsgType::Command || !TelemetryCodec::parseCommand(frame.payload, command)) continue;
+            if (command.command_id == CommandId::SetSkyConfig) {
+                if (applies.isEmpty() || applies.constLast().command_seq != command.command_seq) {
+                    applies.append(command);
+                    latestApplyCopies = 0;
+                }
+                ++latestApplyCopies;
+                continue;
+            }
+            const bool contextual = command.command_id == CommandId::GetSkyConfig && contextualRead;
+            if (command.command_id != CommandId::GetSkyConfig || !holdReadAck) sendAck(command, contextual);
+            if (command.command_id == CommandId::GetSkyConfig) {
+                ++reads;
+                if (latestRead.command_seq != command.command_seq) latestReadCopies = 0;
+                ++latestReadCopies;
+                latestRead = command;
+                if (!holdReadBody)
+                    send(MsgType::SkyConfig, QJsonDocument(actual.toJson()).toJson(QJsonDocument::Compact));
+            } else if (command.command_id == CommandId::RequestStatus) {
+                publishStatus();
+            } else if (command.command_id == CommandId::ConnectAllDevices || command.command_id == CommandId::ConnectDevice ||
+                       command.command_id == CommandId::DeviceOperation) {
+                ++connectionCommands;
+                connectionTypes.append(command.command_id);
+            } else if (command.command_id == CommandId::AutoDetectSerialPorts) {
+                ++serialDetections;
+            }
+        }
+    });
+    auto* remote = state.remote_sky_controller_.get();
+    QObject::connect(remote, &Ground::Devices::RemoteSkyController::statusUpdated,
+                     &window, [&](const auto&) { ++statusFrames; });
+    QObject::connect(remote, &Ground::Devices::RemoteSkyController::commandAckReceived,
+                     &window, [&](const CommandAck& ack) {
+        if (ack.command_id == CommandId::GetSkyConfig && ack.result == 0 && ack.error_code == CommandErrorCode::Ok)
+            acknowledgedRead = ack.command_seq;
+    });
+    state.remote_sky_link_config_.transport = TelemetryTransportType::Tcp;
+    state.remote_sky_link_config_.tcpHost = "127.0.0.1";
+    state.remote_sky_link_config_.tcpPort = server.localPort();
+    auto* link = window.findChild<QAction*>("telemetryLinkAction");
+    require(link && link->isEnabled(), "config-test link action is available");
+    link->trigger();
+    require(waitUntil([&] { return session.loadedGeneration == remote->linkGeneration() && state.remote_sky_online_; }),
+            "load the initial config from Sky");
+    const auto drainStatus = [&] {
+        const int previous = statusFrames;
+        publishStatus();
+        require(waitUntil([&] { return statusFrames > previous; }), "receive status following the result");
+    };
+    const auto acceptConfigOnSky = [&](const CommandMessage& command) {
+        require(SkyConfig::fromJson(QJsonDocument::fromJson(command.payload).object(), actual), "parse applied config");
+    };
+    if (retry == ConfigRetryTest::LegacyApply) {
+        const auto generation = remote->linkGeneration();
+        MainWindowRtcmTestAccess::connectWave(window, "127.0.0.1", 25000);
+        require(waitUntil([&] { return applies.size() == 1 && latestApplyCopies == 2; }),
+                "receive the same SetSkyConfig twice before its ACK");
+        const int readsBeforeA = reads;
+        acceptConfigOnSky(applies[0]);
+        sendAck(applies[0]);
+        send(MsgType::SkyConfigApplyResult, plainResult);
+        require(waitUntil([&] { return !session.pending() && reads > readsBeforeA; }) &&
+                session.loadedGeneration == generation && session.baseline.wave_tcp.port == 25000,
+                "the retried apply is verified by a read of the actual endpoint");
+        require(connectionCommands == 0, "the untagged result does not send a Wave connect");
+
+        state.sensor_transport_switch_->selectionRequested(true);
+        require(waitUntil([&] { return applies.size() == 2; }) &&
+                session.desired.sensor_transport_path == SensorTransportPath::FpgaRelay,
+                "receive B's FPGA config request");
+        holdReadBody = true;
+        const int readsBeforeB = reads;
+        sendAck(applies[1]);
+        send(MsgType::SkyConfigApplyResult, plainResult); // Late duplicate response for A.
+        require(waitUntil([&] { return !session.applying && session.reading && reads > readsBeforeB; }),
+                "A's duplicate cannot confirm B and prompts a read of the actual config");
+        require(session.loadedGeneration == 0 && session.applyReadbackTarget.has_value() &&
+                session.baseline.sensor_transport_path == SensorTransportPath::DirectDevices,
+                "B's desired topology does not become authoritative during readback");
+        send(MsgType::SkyConfig, QJsonDocument(actual.toJson()).toJson(QJsonDocument::Compact));
+        require(waitUntil([&] { return !session.pending() && session.loadedGeneration == generation; }) &&
+                session.baseline.sensor_transport_path == SensorTransportPath::DirectDevices,
+                "actual config still differs from the unconfirmed request");
+        drainStatus();
+        require(connectionCommands == 0, "ambiguous apply and readback do not send a device command");
+        return;
+    }
+    if (retry != ConfigRetryTest::None) {
+        const auto generation = remote->linkGeneration();
+        const bool contextual = retry == ConfigRetryTest::ContextualRead;
+        const QJsonObject configA = actual.toJson();
+        const QByteArray ordinaryA = QJsonDocument(configA).toJson(QJsonDocument::Compact);
+        const auto sendContext = [&](const CommandMessage& command, const QJsonObject& config) {
+            send(MsgType::SkyConfigContext,
+                 TelemetryCodec::serializeSkyConfigContext(config, command.correlation_id, command.command_seq));
+        };
+        holdReadBody = holdReadAck = true;
+        state.device_config_.remote_sky_read_btn->click();
+        require(waitUntil([&] { return latestReadCopies == 2; }),
+                "receive the same GetSkyConfig twice before its ACK");
+        const CommandMessage requestA = latestRead;
+        sendAck(requestA, contextual);
+        send(MsgType::SkyConfig, ordinaryA);
+        drainStatus();
+        require(session.reading && session.readAcknowledged && session.loadedGeneration == 0,
+                "the first untagged body after a real retry cannot confirm A");
+        if (contextual) {
+            sendContext(requestA, configA);
+            require(waitUntil([&] { return !session.reading && session.loadedGeneration == generation; }),
+                    "the matching contextual response still completes retried A");
+        } else {
+            require(waitUntil([&] { return !session.reading; }, 35000) && session.loadedGeneration == 0,
+                    "the ambiguous legacy read expires with the config unauthoritative");
+        }
+
+        actual.sensor_transport_path = SensorTransportPath::FpgaRelay;
+        state.device_config_.remote_sky_read_btn->click();
+        require(waitUntil([&] { return latestRead.command_seq != requestA.command_seq; }), "receive read B on the same link");
+        const CommandMessage requestB = latestRead;
+        sendAck(requestB, contextual);
+        send(MsgType::SkyConfig, ordinaryA);
+        if (contextual) sendContext(requestA, configA);
+        drainStatus();
+        require(session.reading && session.readAcknowledged && session.readSequence == requestB.command_seq &&
+                session.loadedGeneration == 0 && session.baseline.sensor_transport_path == SensorTransportPath::DirectDevices,
+                "A's duplicate cannot confirm B or validate the old topology");
+        state.connect_btn_->trigger();
+        drainStatus();
+        require(connectionCommands == 0, "clicking Connect cannot send a bulk command using the stale topology");
+        if (contextual) {
+            state.remote_connect_devices_pending_ = false;
+            sendContext(requestB, actual.toJson());
+            require(waitUntil([&] { return !session.reading && session.loadedGeneration == generation; }) &&
+                    session.baseline.sensor_transport_path == SensorTransportPath::FpgaRelay,
+                    "the exact sequence and correlation ID confirm B on the retried link");
+        } else {
+            send(MsgType::SkyConfig, QJsonDocument(actual.toJson()).toJson(QJsonDocument::Compact));
+            drainStatus();
+            require(session.reading && session.loadedGeneration == 0,
+                    "B's untagged body is also unverifiable on this link");
+        }
+        drainStatus();
+        require(connectionCommands == 0, "no automatic device connection after handling the responses");
+        return;
+    }
+    if (invalidRead) {
+        const auto firstGeneration = remote->linkGeneration();
+        link->trigger();
+        require(waitUntil([&] { return !remote->isOpen(); }), "close the first link generation");
+        link->trigger();
+        require(waitUntil([&] {
+            return remote->linkGeneration() != firstGeneration && state.remote_sky_online_ &&
+                session.loadedGeneration == remote->linkGeneration();
+        }), "load a valid configuration in the second link generation");
+
+        holdReadBody = true;
+        holdReadAck = true;
+        const int previousReads = reads;
+        state.device_config_.remote_sky_read_btn->click();
+        require(waitUntil([&] { return reads > previousReads; }), "receive manual refresh before ACK");
+        send(MsgType::SkyConfig, QJsonDocument(actual.toJson()).toJson(QJsonDocument::Compact));
+        drainStatus();
+        require(session.reading && !session.readAcknowledged && session.loadedGeneration == 0,
+                "ordinary config cannot confirm a refresh before its ACK");
+        holdReadAck = false;
+        sendAck(latestRead);
+        require(waitUntil([&] { return session.reading && session.readAcknowledged; }), "ACK the manual refresh");
+        state.remote_serial_detection_pending_ = true;
+        QMetaObject::invokeMethod(&window, "onConnectClicked");
+        MainWindowRtcmTestAccess::connectWave(window, "127.0.0.1", 25001);
+        require(state.remote_connect_devices_pending_ && state.remote_wave_connect_after_config_read_,
+                "invalid-body test has pending bulk and Wave connections");
+        auto invalidConfig = actual.toJson();
+        invalidConfig["sensor_transport_path"] = "invalid_test_transport";
+        send(MsgType::SkyConfig, QJsonDocument(invalidConfig).toJson(QJsonDocument::Compact));
+        require(waitUntil([&] { return !session.reading; }), "invalid JSON fields end the refresh");
+        require(session.loadedGeneration == 0 && !state.remote_serial_detection_pending_ &&
+                !state.remote_connect_devices_pending_ && !state.remote_wave_connect_after_config_read_ &&
+                !state.remote_wave_connect_after_config_apply_ && state.device_config_.remote_sky_read_btn->isEnabled(),
+                "invalid config clears all three intents and allows retry");
+        require(window.testRemoteSkyConfigStatusText().contains("Invalid config from sky") &&
+                state.remote_sky_config_raw_mode_, "invalid response retains the diagnostic and raw editor");
+
+        holdReadBody = false;
+        state.device_config_.remote_sky_read_btn->click();
+        require(waitUntil([&] { return session.loadedGeneration == remote->linkGeneration(); }),
+                "retry accepts valid config from the same legacy peer");
+        drainStatus();
+        require(serialDetections == 0 && connectionCommands == 0, "retry cannot consume any old intent");
+        state.remote_connect_devices_pending_ = true;
+        state.remote_wave_connect_after_config_read_ = true;
+        state.remote_serial_detection_pending_ = true;
+        {
+            const bool previous = settingsWritesSuspended();
+            const auto restore = qScopeGuard([previous] { setSettingsWritesSuspended(previous); });
+            setSettingsWritesSuspended(true);
+            state.device_config_.remote_sky_read_btn->click();
+        }
+        require(!session.reading && session.loadedGeneration == 0 && !state.remote_connect_devices_pending_ &&
+                !state.remote_wave_connect_after_config_read_ && !state.remote_serial_detection_pending_,
+                "failed send uses the same cleanup as an invalid response");
+        return;
+    }
+    if (readTimeout) {
+        const auto generation = remote->linkGeneration();
+        const int previousReads = reads;
+        holdReadBody = true;
+        contextualRead = true;
+        MainWindowRtcmTestAccess::connectWave(window, "127.0.0.1", 25001);
+        require(waitUntil([&] { return applies.size() == 1; }), "Sky receives the Wave config request");
+        acceptConfigOnSky(applies[0]);
+        sendAck(applies[0]);
+        require(waitUntil([&] { return session.applyAcknowledged; }), "Sky acknowledges apply without its result");
+        require(waitUntil([&] {
+            return reads > previousReads && session.reading && acknowledgedRead == session.readSequence;
+        }, 35000), "apply timeout starts an acknowledged GetSkyConfig with no response body");
+        const CommandMessage expiredRead = latestRead;
+        const QJsonObject expiredConfig = actual.toJson();
+        require(expiredRead.config_result_context_requested && !expiredRead.correlation_id.isEmpty(),
+                "Ground advertises contextual reads with a unique correlation ID");
+        require(session.loadedGeneration == 0 && !session.applying, "recovery read cannot use the previous config");
+        QMetaObject::invokeMethod(&window, "onConnectClicked");
+        MainWindowRtcmTestAccess::connectWave(window, "127.0.0.1", 25001);
+        require(state.remote_connect_devices_pending_ && state.remote_wave_connect_after_config_read_,
+                "bulk and Wave connections wait for the recovery read");
+        drainStatus();
+        require(connectionCommands == 0, "status cannot connect devices during recovery");
+
+        require(waitUntil([&] { return !session.pending(); }, 35000),
+                "missing SkyConfig body releases reading");
+        require(session.loadedGeneration == 0 && !state.remote_connect_devices_pending_ &&
+                !state.remote_wave_connect_after_config_read_ && !state.remote_wave_connect_after_config_apply_ &&
+                state.connect_btn_->isEnabled() && state.device_config_.remote_sky_read_btn->isEnabled(),
+                "read timeout discards pending connections and enables manual retry");
+        drainStatus();
+        require(connectionCommands == 0, "status cannot connect devices after the recovery read times out");
+
+        actual.sensor_transport_path = SensorTransportPath::FpgaRelay;
+        const int retryReads = reads;
+        state.device_config_.remote_sky_read_btn->click();
+        require(waitUntil([&] {
+            return reads > retryReads && session.reading && session.readAcknowledged;
+        }), "manual retry starts a fresh read on the same link");
+        const CommandMessage retry = latestRead;
+        const auto sendConfigContext = [&](const CommandMessage& request, const QJsonObject& config) {
+            send(MsgType::SkyConfigContext,
+                 TelemetryCodec::serializeSkyConfigContext(config, request.correlation_id, request.command_seq));
+        };
+        sendConfigContext(expiredRead, expiredConfig);
+        send(MsgType::SkyConfig, QJsonDocument(expiredConfig).toJson(QJsonDocument::Compact));
+        auto wrongCorrelation = retry;
+        wrongCorrelation.correlation_id = expiredRead.correlation_id;
+        sendConfigContext(wrongCorrelation, expiredConfig);
+        drainStatus();
+        require(session.reading && session.loadedGeneration == 0 && session.readSequence == retry.command_seq &&
+                session.baseline.sensor_transport_path == SensorTransportPath::DirectDevices,
+                "expired and untagged bodies cannot confirm the new request");
+        state.connect_btn_->trigger();
+        drainStatus();
+        require(connectionCommands == 0, "a click after the late bodies cannot connect through the old topology");
+        state.remote_connect_devices_pending_ = false; // Cancel this test click before the valid result.
+
+        sendConfigContext(retry, actual.toJson());
+        require(waitUntil([&] {
+            return !session.pending() && session.loadedGeneration == generation;
+        }), "matching response confirms the retry on the same link");
+        require(remote->linkGeneration() == generation && session.baseline.wave_tcp.port == 25001 &&
+                session.baseline.sensor_transport_path == SensorTransportPath::FpgaRelay,
+                "retry confirms the actual endpoint and FPGA topology");
+        send(MsgType::FpgaStatus, FpgaRemote::encodeStatus({
+            {"version", 1}, {"connected", false}, {"ready", false}, {"busy", false},
+            {"detail", "test board"}, {"archived_records", "0"}, {"registers", QJsonObject{}},
+            {"configuration", actual.fpga.configuration.toJson()}}));
+        drainStatus();
+        require(connectionCommands == 0, "successful retry does not auto-connect devices");
+        state.connect_btn_->trigger();
+        require(waitUntil([&] { return !connectionTypes.isEmpty(); }) &&
+                connectionTypes.front() == CommandId::DeviceOperation && !connectionTypes.contains(CommandId::ConnectAllDevices),
+                "explicit post-read connection uses FPGA commands");
+
+        contextualRead = false;
+        state.device_config_.remote_sky_read_btn->click();
+        require(waitUntil([&] { return session.reading && session.readAcknowledged; }) && !session.readContextExpected,
+                "a legacy ACK alone cannot remove timeout ambiguity for this link");
+        send(MsgType::SkyConfig, QJsonDocument(expiredConfig).toJson(QJsonDocument::Compact));
+        drainStatus();
+        require(session.reading && session.loadedGeneration == 0 &&
+                session.baseline.sensor_transport_path == SensorTransportPath::FpgaRelay,
+                "untagged config is ignored after timeout even with a legacy ACK");
+        return;
+    }
+    if (wave) {
+        MainWindowRtcmTestAccess::connectWave(window, "127.0.0.1", 25000);
+        require(waitUntil([&] { return applies.size() == 1; }), "Wave endpoint uses SetSkyConfig");
+        acceptConfigOnSky(applies[0]);
+        sendAck(applies[0]); // A legacy peer sends only a plain result following its ACK.
+        send(MsgType::SkyConfigApplyResult, plainResult);
+        require(waitUntil([&] { return !session.applying && connectionCommands == 1; }),
+                "legacy apply on a fresh link completes the requested Wave connection");
+        require(session.baseline.wave_tcp.port == 25000, "successful Wave apply confirms its endpoint");
+
+        MainWindowRtcmTestAccess::connectWave(window, "127.0.0.1", 25001);
+        require(waitUntil([&] { return applies.size() == 2; }), "new Wave endpoint is sent");
+        require(session.applying && state.remote_wave_connect_after_config_apply_ && !state.connect_btn_->isEnabled(),
+                "Wave applies with the shared title-action interlock");
+        acceptConfigOnSky(applies[1]);
+        const int previousReads = reads;
+        sendAck(applies[1]);
+        require(waitUntil([&] { return session.applyAcknowledged; }), "Wave apply gets ACK");
+        require(waitUntil([&] { return !session.pending() && reads > previousReads; }, 35000),
+                "missing Wave result times out and reads actual config");
+        require(!state.remote_wave_connect_after_config_apply_ && !state.remote_connect_devices_pending_ &&
+                state.connect_btn_->isEnabled() && session.baseline.wave_tcp.port == 25001,
+                "Wave timeout clears both intentions, reads applied endpoint, and restores the title action");
+        drainStatus();
+        require(connectionCommands == 1, "Wave timeout and readback do not send another connection");
+        return;
+    }
+
+    state.sensor_transport_switch_->selectionRequested(true);
+    require(waitUntil([&] { return applies.size() == 1; }), "Sky receives config A");
+    const int previousReads = reads;
+    sendAck(applies[0]);
+    require(waitUntil([&] { return session.applyAcknowledged; }), "config A gets ACK");
+    require(waitUntil([&] { return !session.pending() && reads > previousReads; }, 35000), "config A times out and reads back");
+    state.sensor_transport_switch_->selectionRequested(true);
+    require(waitUntil([&] { return applies.size() == 2; }), "Sky receives config B in the same link");
+    send(MsgType::SkyConfigApplyResult, plainResult);
+    drainStatus();
+    state.connect_btn_->trigger();
+    QMetaObject::invokeMethod(&window, "onConnectClicked");
+    drainStatus();
+    require(session.applying && !session.applyAcknowledged &&
+            session.baseline.sensor_transport_path == SensorTransportPath::DirectDevices &&
+            !state.connect_btn_->isEnabled() && !state.remote_connect_devices_pending_ && connectionCommands == 0,
+            "late ordinary result for A cannot confirm B before its ACK");
+
+    const auto command = applies[1];
+    const auto sendContext = [&](const QString& correlationId, quint16 sequence) {
+        send(MsgType::SkyConfigApplyResultContext,
+             TelemetryCodec::serializeSkyConfigApplyResultContext(success, correlationId, {}, sequence));
+    };
+    sendContext(command.correlation_id + "/wrong", command.command_seq);
+    drainStatus();
+    require(session.applying && !session.earlyApplyResult, "wrong correlation cannot complete or queue B");
+    sendContext(command.correlation_id, command.command_seq);
+    drainStatus();
+    require(session.applying && session.earlyApplyResult.has_value(), "matching B result waits for its ACK");
+    acceptConfigOnSky(command);
+    sendAck(command, true);
+    require(waitUntil([&] { return !session.applying && session.baseline.sensor_transport_path == SensorTransportPath::FpgaRelay; }),
+            "B completes with its own validated contextual result and ACK");
+    require(connectionCommands == 0, "matching config B still requires an explicit device connection");
+
+    state.sensor_transport_switch_->selectionRequested(false);
+    require(waitUntil([&] { return applies.size() == 3; }), "Sky receives a new legacy apply request");
+    const int readsBeforeAmbiguousResult = reads;
+    sendAck(applies[2]);
+    send(MsgType::SkyConfigApplyResult, plainResult);
+    require(waitUntil([&] { return !session.pending() && reads > readsBeforeAmbiguousResult; }),
+            "an ambiguous legacy result triggers authoritative readback");
+    require(session.baseline.sensor_transport_path == SensorTransportPath::FpgaRelay && connectionCommands == 0,
+            "legacy result cannot confirm a configuration that differs from readback");
+}
+
 static void checkGatewayRecording(MainWindow& window, const QTemporaryDir& directory,
                                   const QString& interpreter, const QString& script)
 {
@@ -461,9 +947,14 @@ static void simulatedSkyWorkflow(const QString& gatewayInterpreter = {}, const Q
         state.sensor_transport_switch_->selectionRequested(false);
         require(waitUntil([&] {
             return !state.remote_config_session_.applying &&
-                   state.remote_config_session_.baseline.sensor_transport_path == SensorTransportPath::DirectDevices &&
-                   state.current_ptb_.valid && state.current_ptb_.pressure_hpa > 989 && state.current_ptb_.pressure_hpa < 1015;
-        }), "switching to direct devices starts simulated sensor data on the same telemetry link");
+                   state.remote_config_session_.baseline.sensor_transport_path == SensorTransportPath::DirectDevices;
+        }), "switch to simulated direct devices on the same telemetry link");
+        require(window.testRemoteSkyController()->deviceState(SkyDeviceId::Ptb) == DeviceState::Disconnected &&
+                !state.current_ptb_.valid, "simulated direct devices wait for the title-bar connection command");
+        QMetaObject::invokeMethod(&window, "onConnectClicked");
+        require(waitUntil([&] {
+            return state.current_ptb_.valid && state.current_ptb_.pressure_hpa > 989 && state.current_ptb_.pressure_hpa < 1015;
+        }), "title-bar connection starts direct simulated sensor data");
 
         state.sensor_transport_switch_->selectionRequested(true);
         require(waitUntil([&] {
@@ -644,6 +1135,24 @@ int main(int argc, char **argv)
     QApplication app(argc, argv);
     try {
     const auto args = app.arguments();
+    if (args.contains("--config-legacy-read-retry")) {
+        configApplyWorkflow(false, false, false, ConfigRetryTest::LegacyRead);
+        return 0;
+    }
+    if (args.contains("--config-contextual-read-retry")) {
+        configApplyWorkflow(false, false, false, ConfigRetryTest::ContextualRead);
+        return 0;
+    }
+    if (args.contains("--config-legacy-apply-retry")) {
+        configApplyWorkflow(false, false, false, ConfigRetryTest::LegacyApply);
+        return 0;
+    }
+    if (args.contains("--config-late-result") || args.contains("--wave-config-timeout") ||
+        args.contains("--config-read-timeout") || args.contains("--config-invalid-result")) {
+        configApplyWorkflow(args.contains("--wave-config-timeout"), args.contains("--config-read-timeout"),
+                            args.contains("--config-invalid-result"));
+        return 0;
+    }
     if (args.contains("--wave-page-cadence")) {
         simulatedSkyWorkflow({}, {}, false, true);
         return 0;

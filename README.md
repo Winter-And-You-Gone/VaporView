@@ -53,6 +53,10 @@ Windows 安装包默认安装到 `C:\VaporView`，也支持选择带空格或中
 - `VaporViewSkyTui`：本机调试客户端，通过 `127.0.0.1:39001` 连接 SkyCore。TUI 退出或崩溃不影响 SkyCore 继续采集、落盘和数传；SkyCore 重启后 TUI 会自动重连。
 - `VaporViewSky`：兼容入口，在同一个进程内启动 SkyCore 运行时、本机 IPC 和 TUI，旧命令行仍可用；新现场调试推荐优先使用两个独立进程。
 
+SkyCore 启动后开启遥测和本机 IPC，设备保持待命。地面端接入后可在标题栏连接设备，或在首页逐台连接。本机 TUI 可用 `/connect all` 发起连接。模拟设备同样等待连接指令。
+
+保存配置时，待命设备继续等待连接指令。同一路径中已连接或正在连接的设备会按新的连接参数重连，禁用设备会断开。切换设备直连或 FPGA 中转后，在新路径下发起连接。
+
 Sky 端正式设备、遥测、记录和模拟覆盖见 [docs/sky_device_coverage.md](docs/sky_device_coverage.md)。
 
 ```powershell

@@ -6,7 +6,7 @@ quint16 RemoteConfigSession::beginRead(RemoteSkyController& remote)
 {
     if (pending()) return 0;
     readGeneration = remote.linkGeneration();
-    readSequence = remote.isOpen() && !pending() ? remote.requestSkyConfig() : 0;
+    readSequence = remote.requestSkyConfig(&readCorrelationId);
     reading = readSequence != 0;
     if (!reading) readGeneration = 0;
     return readSequence;
@@ -17,7 +17,9 @@ quint16 RemoteConfigSession::beginApply(RemoteSkyController& remote, const SkyCo
     if (!remote.isOpen() || pending() || !config.validate()) return 0;
     desired = config;
     applyGeneration = remote.linkGeneration();
-    applySequence = remote.telemetryService()->setSkyConfig(config.toJson());
+    applyAcknowledged = applyContextExpected = false;
+    earlyApplyResult.reset();
+    applySequence = remote.telemetryService()->setSkyConfig(config.toJson(), &applyCorrelationId);
     applying = applySequence != 0;
     if (!applying) applyGeneration = 0;
     return applySequence;
@@ -69,8 +71,7 @@ bool RemoteConfigSession::completeApply(bool success, quint64 generation)
 
 bool RemoteConfigSession::timeout(CommandId command, quint16 sequence)
 {
-    if (command == CommandId::GetSkyConfig && sequence == readSequence && reading) reading = false;
-    else if (command == CommandId::SetSkyConfig && sequence == applySequence && applying) { applying = false; dirty = true; }
+    if (command == CommandId::SetSkyConfig && sequence == applySequence && applying) { applying = false; dirty = true; }
     else if (command == CommandId::SaveSkyConfig && sequence == saveSequence && saving) saving = false;
     else return false;
     return true;

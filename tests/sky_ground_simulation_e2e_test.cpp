@@ -305,8 +305,11 @@ void fpgaCorrelationE2e(QVector<VaporView::LogRecord>& groundLogs, bool longSess
                      [&](const DeviceOperationResponse& response) { results.insert(response.request_id, response); });
     require(waitUntil([&] {
         if (!open) controller.openTcp(QStringLiteral("127.0.0.1"), proxy.serverPort());
-        return open && ready;
-    }, &sky, 15000), "isolated FPGA simulator connects and completes handshake");
+        return open;
+    }, &sky, 15000), "Ground connects to the isolated FPGA simulator");
+    require(controller.sendFpgaControl({{"op","connect"},{"backend","auto"},{"locator","simulation://fpga"}}) != 0,
+            "request FPGA handshake");
+    require(waitUntil([&] { return ready; }, &sky, 15000), "FPGA simulator completes requested handshake");
 
     IndependentCalibrationTest::Rig calibration;
     const auto calibrationFile = calibration.complete();
@@ -337,12 +340,25 @@ void fpgaCorrelationE2e(QVector<VaporView::LogRecord>& groundLogs, bool longSess
     }
     QJsonObject currentConfig;
     QVector<QJsonObject> legacyConfigResults;
-    QObject::connect(controller.telemetryService(), &GroundTelemetryService::skyConfigReceived,
-                     [&](const QJsonObject& value) { currentConfig = value; });
+    quint16 contextualConfigSequence = 0;
+    QString contextualConfigId;
+    QObject::connect(controller.telemetryService(), &GroundTelemetryService::skyConfigContextReceived,
+                     [&](const QJsonObject& value, quint16 sequence, const QString& correlationId) {
+        currentConfig = value;
+        contextualConfigSequence = sequence;
+        contextualConfigId = correlationId;
+    });
     QObject::connect(controller.telemetryService(), &GroundTelemetryService::skyConfigApplyResultReceived,
                      [&](const QJsonObject& value) { legacyConfigResults.push_back(value); });
-    controller.requestSkyConfig();
-    require(waitUntil([&] { return !currentConfig.isEmpty(); }, &sky, 8000), "read actual SkyCore configuration");
+    QString readId;
+    const auto readSequence = controller.requestSkyConfig(&readId);
+    require(readSequence != 0 && waitUntil([&] {
+        return !currentConfig.isEmpty() && commandAcks.contains(readSequence);
+    }, &sky, 8000), "read actual SkyCore configuration");
+    const auto readAck = commandAcks.value(readSequence);
+    require(readAck.config_result_context_expected.value_or(false) && readAck.correlation_id == readId &&
+            contextualConfigId == readId && contextualConfigSequence == readSequence,
+            "SkyCore advertises and returns the matching configuration read context");
     reorderConfigContexts = true;
     const QByteArray configPayload = QJsonDocument(currentConfig).toJson(QJsonDocument::Compact);
     const auto firstConfig = controller.sendCommand(CommandId::SetSkyConfig, configPayload);
@@ -864,7 +880,10 @@ void unexpectedSkyExitE2e(QVector<VaporView::LogRecord>& groundLogs, bool active
     QObject::connect(&controller, &Ground::Devices::RemoteSkyController::commandAckReceived,
                      [&](const CommandAck& ack) { acks.insert(ack.command_seq, ack); });
     require(controller.openTcp(QStringLiteral("127.0.0.1"), proxy.serverPort()), "unexpected exit Ground connects");
-    require(waitUntil([&] { return open && ready; }, &sky, 15000), "unexpected exit Ground and FPGA simulator are ready");
+    require(waitUntil([&] { return open; }, &sky, 15000), "unexpected exit Ground link is ready");
+    require(controller.sendFpgaControl({{"op","connect"},{"backend","auto"},{"locator","simulation://fpga"}}) != 0,
+            "request FPGA handshake for unexpected exit fixture");
+    require(waitUntil([&] { return ready; }, &sky, 15000), "unexpected exit FPGA simulator is ready");
     QString completedId;
     const quint16 completed = controller.sendCommand(CommandId::SetTelemetryRate,
         TelemetryCodec::serializeRatePayload(2), &completedId);
@@ -1072,8 +1091,6 @@ int main(int argc, char **argv)
             "Ground RemoteSkyController connects to SkyCore TCP");
 
     quint16 seq = controller.requestSkyConfig();
-    require(waitUntil([&]{return internalSources.contains(0x43)&&internalSources.contains(0x44);},&process),
-        "SkyCore sends both independent internal devices over the same telemetry TCP link");
     require(waitUntil([&]() { return receivedConfig.contains(QStringLiteral("ai8_temperature_controller")); },
                       &process),
             "GetSkyConfig returns AI-8 section");
@@ -1090,6 +1107,25 @@ int main(int argc, char **argv)
             "GetSkyConfig includes EPSILON packet-rate profile");
     require(acks.contains(seq) && acks.value(seq).error_code == VaporView::CommandErrorCode::Ok,
             "GetSkyConfig acknowledged");
+    require(waitUntil([&] { return !lastStatus.devices.isEmpty(); }, &process), "receive direct standby status");
+    for (const auto& device : lastStatus.devices)
+        require(device.state == VaporView::DeviceState::Disconnected && device.rx_count == 0,
+                "enabled direct simulated devices stay disconnected after Ground attaches");
+    require(internalSources.isEmpty(), "no internal bridge data before a connect command");
+
+    seq = controller.sendCommand(VaporView::CommandId::ConnectDevice,
+        VaporView::TelemetryCodec::serializeDeviceCommand(VaporView::SkyDeviceId::Epsilon));
+    require(waitUntil([&] {
+        return acks.contains(seq) && hasConnectedDevice(lastStatus, VaporView::SkyDeviceId::Epsilon);
+    }, &process) && acks.value(seq).error_code == VaporView::CommandErrorCode::Ok,
+        "explicit single-device command connects EPSILON");
+    require(internalSources.isEmpty(), "single-device command leaves internal bridges disconnected");
+
+    seq = controller.sendCommand(VaporView::CommandId::ConnectAllDevices);
+    require(waitUntil([&] {
+        return acks.contains(seq) && internalSources.contains(0x43) && internalSources.contains(0x44);
+    }, &process) && acks.value(seq).error_code == VaporView::CommandErrorCode::Ok,
+        "explicit bulk command connects remaining devices including both internal bridges");
 
     config.ptb.source = QStringLiteral("bmp390");
     config.ptb.port = QStringLiteral("/dev/test-bmp390");
