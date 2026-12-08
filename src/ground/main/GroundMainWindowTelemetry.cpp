@@ -2,6 +2,7 @@
 #include "ground/main/GroundMainWindowImplementation.h"
 #include "LogContext.h"
 #include "ground/wave/WaterProfileAccumulator.h"
+#include <utility>
 #ifdef VAPORVIEW_HAS_OSGEARTH
 #include "map3d/Map3DWindow.h"
 #endif
@@ -666,30 +667,46 @@ void MainWindow::onRemoteCommandAckReceived(const VaporView::CommandAck& ack)
         }
     }
 
-    if (ack.command_id == VaporView::CommandId::GetSkyConfig &&
-        ack.command_seq == state_->remote_config_session_.readSequence &&
-        !(ok && noError))
+    if (ack.command_id == VaporView::CommandId::GetSkyConfig)
     {
-        state_->remote_config_session_.reading = false;
-        state_->remote_connect_devices_pending_ = false;
-        clearPendingRemoteWaveTcpConnection();
-        setRemoteSkyConfigStatus(state_->is_english_
-            ? QStringLiteral("Remote Sky config read was rejected: %1").arg(errorText)
-            : QStringLiteral("读取天空端配置被拒绝：%1").arg(errorText),
-            true);
-        updateRemoteSkyConfigControlsState();
+        auto& session = state_->remote_config_session_;
+        if (session.reading && ack.command_seq == session.readSequence &&
+            session.currentRead(state_->remote_sky_controller_.get()) &&
+            (ack.correlation_id.isEmpty() || ack.correlation_id == session.readCorrelationId))
+        {
+            if (!(ok && noError))
+                failRemoteSkyConfigRead(ack.command_seq, state_->is_english_
+                    ? QStringLiteral("Remote Sky config read was rejected: %1").arg(errorText)
+                    : QStringLiteral("读取天空端配置被拒绝：%1").arg(errorText));
+            else if (!session.readAcknowledged &&
+                     (!ack.config_result_context_expected.value_or(false) || !ack.correlation_id.isEmpty()))
+            {
+                session.readAcknowledged = true;
+                session.readContextExpected = ack.config_result_context_expected.value_or(false);
+            }
+        }
     }
     else if (ack.command_id == VaporView::CommandId::SetSkyConfig &&
-             ack.command_seq == state_->remote_config_session_.applySequence)
+             state_->remote_config_session_.applying &&
+             ack.command_seq == state_->remote_config_session_.applySequence &&
+             (ack.correlation_id.isEmpty() || ack.correlation_id == state_->remote_config_session_.applyCorrelationId) &&
+             state_->remote_config_session_.currentApply(state_->remote_sky_controller_.get()))
     {
-        if (ok && noError)
+        auto& session = state_->remote_config_session_;
+        session.applyContextExpected = ack.config_result_context_expected.value_or(false);
+        if ((ok && noError) || session.applyContextExpected)
         {
+            session.applyAcknowledged = true;
             setRemoteSkyConfigStatus(state_->is_english_
                 ? QStringLiteral("Remote Sky config ACK received; waiting for apply result...")
                 : QStringLiteral("天空端配置 ACK 已收到，等待应用结果..."));
+            if (const auto earlyResult = std::exchange(session.earlyApplyResult, std::nullopt))
+                handleRemoteSkyConfigApplyResultReceived(*earlyResult, false);
         }
         else
         {
+            if (!ack.config_result_context_expected.has_value())
+                session.ambiguousApplyResultGeneration = session.applyGeneration;
             handleRemoteSkyConfigApplyResultReceived({{QStringLiteral("success"), false}, {QStringLiteral("error"), state_->is_english_
                 ? QStringLiteral("Remote Sky config apply was rejected: %1").arg(errorText)
                 : QStringLiteral("天空端配置应用被拒绝：%1").arg(errorText)}}, false);

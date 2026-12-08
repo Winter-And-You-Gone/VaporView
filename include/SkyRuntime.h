@@ -52,6 +52,7 @@ struct SkyCommandResult
     bool is_progress = false;
     bool send_status = false;
     bool send_sky_config = false;
+    QByteArray sky_config_context;
     bool send_config_apply_result = false;
     QJsonObject config_apply_result;
     QByteArray config_apply_result_context;
@@ -179,6 +180,7 @@ private:
     SkySessionRecorder session_recorder_;
     bool running_ = false;
     bool stopping_ = false;
+    std::atomic_bool fpga_relay_active_{false}; // Read by the FPGA producer thread.
     bool fpga_storage_failure_handled_ = false;
     qint64 fpga_status_last_sent_ms_ = -1000;
     bool fpga_status_update_pending_ = false;

@@ -2,6 +2,7 @@
 
 #include "SkyConfig.h"
 #include "ground/devices/RemoteSkyController.h"
+#include <optional>
 
 namespace VaporView::Ground::Devices
 {
@@ -15,6 +16,14 @@ public:
     bool loaded = false, dirty = false, reading = false, applying = false, saving = false;
     quint16 readSequence = 0, applySequence = 0, saveSequence = 0;
     quint64 readGeneration = 0, applyGeneration = 0, loadedGeneration = 0;
+    quint64 ambiguousApplyResultGeneration = 0;
+    quint64 ambiguousReadResultGeneration = 0;
+    QString readCorrelationId;
+    bool readAcknowledged = false, readContextExpected = false;
+    QString applyCorrelationId;
+    bool applyAcknowledged = false, applyContextExpected = false;
+    std::optional<QJsonObject> earlyApplyResult;
+    std::optional<QJsonObject> applyReadbackTarget;
 
     bool pending() const { return reading || applying || saving; }
     quint16 beginRead(RemoteSkyController& remote);

@@ -151,6 +151,7 @@ int main(int argc, char **argv)
         options.telemetry_tcp_port = 0;
         options.config_path = isolated.filePath(QStringLiteral("sky.json"));
         auto config = VaporView::SkyConfig::defaults();
+        config.epsilon.enabled = config.ptb.enabled = config.hc2a.enabled = config.lidar.enabled = false;
         config.epsilon.port.clear(); config.ptb.port.clear(); config.hc2a.port.clear();
         config.lidar.port.clear(); config.temperature_controller.port.clear();
         config.ai8_temperature_controller.port.clear();
@@ -309,9 +310,10 @@ int main(int argc, char **argv)
         require(VaporView::SkyConfig::defaults().saveToFile(testOptions.config_path), "save context fixture");
         VaporView::SkyRuntime testRuntime(testOptions);
         require(testRuntime.start(), "start simulated EPSILON context fixture");
+        require(testRuntime.connectDevice(VaporView::SkyDeviceId::Epsilon), "connect simulated EPSILON");
         auto& manager = VaporView::SkyRuntimeEpsilonContextTestAccess::manager(testRuntime);
         require(manager.status(VaporView::SkyDeviceId::Epsilon).state == VaporView::DeviceState::Connected,
-                "simulated EPSILON is connected by runtime startup");
+                "simulated EPSILON is connected by the explicit device command");
         VaporView::SkyRuntimeEpsilonContextTestAccess::injectFailedReopen(manager);
         QString observedId, observedSession;
         bool observed = false;
@@ -355,6 +357,7 @@ int main(int argc, char **argv)
         require(VaporView::SkyConfig::defaults().saveToFile(options.config_path), "save interrupted operation fixture");
         VaporView::SkyRuntime runtime(options);
         require(runtime.start(), "start interrupted operation fixture");
+        require(runtime.connectDevice(VaporView::SkyDeviceId::Epsilon), "connect EPSILON before interrupted operation");
         QString error;
         require(VaporView::SkyRuntimeEpsilonContextTestAccess::startSession(runtime, isolated.path(), &error),
                 "create real session for interrupted operation");
@@ -400,6 +403,7 @@ int main(int argc, char **argv)
         require(interrupted == 1 && coalescedInterrupted == 1 && rejectedDuringStop && !oldCallback,
                 "stop reports each distinct coalesced operation once and retains existing callback behavior");
         require(runtime.start(), "restart after interrupted operation");
+        require(runtime.connectDevice(VaporView::SkyDeviceId::Epsilon), "reconnect EPSILON for the new command lifetime");
         command.command_seq++;
         command.correlation_id = QStringLiteral("independent-epsilon-operation");
         bool completed = false;
@@ -450,6 +454,7 @@ int main(int argc, char **argv)
     require(config.saveToFile(options.config_path), "save isolated enabled temperature fixture");
     VaporView::SkyRuntime runtime(options);
     require(runtime.start(), "start isolated simulated Core");
+    runtime.connectAllDevices();
     VaporView::CommandMessage invalidConfig;
     invalidConfig.command_id = VaporView::CommandId::SetSkyConfig;
     invalidConfig.command_seq = 700;

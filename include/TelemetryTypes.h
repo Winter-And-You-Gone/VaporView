@@ -53,6 +53,7 @@ enum class MsgType : quint8
     FpgaCycleFeature = 0x12, // Full-cycle summary; never inferred from a preview.
     DeviceOperationResponseContext = 0x13,
     SkyConfigApplyResultContext = 0x14,
+    SkyConfigContext = 0x15,
     Heartbeat = 0x20,
     LogEvent = 0x7E,
     Error = 0x7F,

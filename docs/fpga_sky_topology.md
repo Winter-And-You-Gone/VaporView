@@ -14,7 +14,7 @@ flowchart LR
   Core --> Session[天空完整原始 Session]
 ```
 
-SkyCore 唯一打开 USB 并持续接收 VLP1。同机 GUI 复用 `RemoteSkyController`，连接本机 IPC；地面 GUI 连接数传串口或 TCP 遥测。两个客户端可同时观察和控制同一 SkyCore，均不另开 USB 或设备串口。正式 SkyCore 首次启动时，若没有天空端配置文件，默认启用 FPGA 中转，数传端口打开后即主动连接 FPGA。地面端可稍后接入。
+SkyCore 唯一打开 USB 并持续接收 VLP1。同机 GUI 复用 `RemoteSkyController`，连接本机 IPC；地面 GUI 连接数传串口或 TCP 遥测。两个客户端可同时观察和控制同一 SkyCore，均不另开 USB 或设备串口。正式 SkyCore 首次启动时，若没有天空端配置文件，默认选择 FPGA 中转。SkyCore 打开数传和 IPC 后保持待命，收到连接指令后才打开 FPGA USB。
 
 无实体板卡时，可使用 [FPGA 协议模拟器](fpga_simulator.md)：Local 在 FPGA 页选择“模拟器”后端，由 Ground 直接生成并解析 VLP1；Remote 运行 `VaporViewFpgaSimulator.exe`，复用 SkyCore/Ground 链路。两种模式独立保存模拟记录，不注册系统 USB 设备，也不代表实板验收。
 
@@ -55,7 +55,7 @@ Windows USB 设备，也不代表已经完成 GP01 实板或 VLP1 原始字节�
 
 ## 配置与启动
 
-直接运行 `VaporViewSkyCore.exe` 时，程序读取同目录的 `sky_config.json`。缺少该文件时，SkyCore 自动查找并连接 FPGA。若已保存为直连，想改用 FPGA 自动连接，可将连接方式保存为 `fpga_relay` 并启用 `fpga.enabled`。
+直接运行 `VaporViewSkyCore.exe` 时，程序读取同目录的 `sky_config.json`。如需将已保存的直连配置改为 FPGA 中转，可将连接方式保存为 `fpga_relay` 并启用 `fpga.enabled`。启动后在地面端接入并点击 FPGA 页的“连接”，或用本机 TUI 发送连接指令；SkyCore 此时才查找板卡并执行握手。
 
 如需指定板卡或自定义配置，可将以下 JSON 保存为工控机上的 `sky-fpga.json`，再用下方的 `--sky-config` 参数启动。未提供的 FPGA 配置字段按 `FpgaControlConfig` 默认值处理；旧串口/TCP 采集项显式关闭，避免该部署开启第二套设备链路。空 `locator` 交由后端枚举，必须确认唯一目标设备；多设备时可在 GUI 的 FPGA 页选择目标后连接，或在启动配置中填写所选设备的路径。
 

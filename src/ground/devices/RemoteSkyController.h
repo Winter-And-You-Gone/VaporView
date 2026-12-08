@@ -66,7 +66,7 @@ public:
     quint16 sendDeviceCommand(CommandId command, SkyDeviceId device);
     quint16 sendRateCommand(CommandId command, quint16 rateHz);
     quint16 sendPeakSearchRangeCommand(quint32 startIndex, quint32 endIndex);
-    quint16 requestSkyConfig();
+    quint16 requestSkyConfig(QString *correlationId = nullptr);
     GroundTelemetryService *telemetryService();
 
     void resetState();
@@ -105,6 +105,8 @@ signals:
     void deviceOperationSupportChanged(DeviceOperationSupport support);
     void epsilonSettingsSupportChanged(DeviceOperationSupport support);
     void commandAckReceived(const CommandAck& ack);
+    void skyConfigReceived(const QJsonObject& config, quint16 commandSequence, const QString& correlationId);
+    void skyConfigApplyResultReceived(const QJsonObject& result, quint16 commandSequence, const QString& correlationId);
     void commandTimedOut(CommandId command, quint16 sequence);
 
 private:

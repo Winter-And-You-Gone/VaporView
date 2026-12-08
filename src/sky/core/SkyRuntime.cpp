@@ -39,6 +39,11 @@ namespace VaporView
 {
 namespace
 {
+bool usesFpgaRelay(const SkyConfig& config)
+{
+    return config.sensor_transport_path == SensorTransportPath::FpgaRelay && config.fpga.enabled;
+}
+
 void logCommandContext(const CommandMessage& command, const QString& event, LogLevel level,
                        const QVariantMap& extra = {}, const char *file = VAPORVIEW_LOG_FILE,
                        const char *function = VAPORVIEW_LOG_FUNCTION, int line = VAPORVIEW_LOG_LINE)
@@ -243,9 +248,15 @@ SkyRuntime::SkyRuntime(const SkyRuntimeOptions& options, QObject *parent)
         }
     });
     connect(&device_manager_, &SkyDeviceManager::logRecord, this, [this](LogRecord record) {
-        if(record.fields.value(QStringLiteral("event"))==QStringLiteral("fpga_device_connection_result") ||
-           record.fields.value(QStringLiteral("event"))==QStringLiteral("fpga_raw_acquisition_result") ||
-           record.fields.value(QStringLiteral("event"))==QStringLiteral("fpga_firmware_event"))
+        const auto event = record.fields.value(QStringLiteral("event")).toString();
+        if (event == QStringLiteral("fpga_device_connection_result") ||
+            event == QStringLiteral("fpga_raw_acquisition_result") ||
+            event == QStringLiteral("fpga_firmware_event") ||
+            (event == QStringLiteral("fpga_operation_finished") &&
+             record.fields.value(QStringLiteral("fpga_op")) == QStringLiteral("connect")) ||
+            event == QStringLiteral("internal_serial_error") ||
+            event.startsWith(QStringLiteral("wave_tcp_connect_")) ||
+            event == QStringLiteral("sky_serial_connection_failed"))
             sendLinkFrame(MsgType::LogEvent,TelemetryCodec::serializeLogRecord(record));
         const bool published = LogService::withCurrentInstance([&](LogService& logService) {
             logService.publish(record);
@@ -359,10 +370,12 @@ SkyRuntime::SkyRuntime(const SkyRuntimeOptions& options, QObject *parent)
     heartbeat_timer_.setTimerType(Qt::PreciseTimer);
     status_timer_.setTimerType(Qt::PreciseTimer);
     connect(&device_manager_, &SkyDeviceManager::fpgaHarmonicCycleReady, this,
-        [this](quint64 t, const auto& stream){session_recorder_.recordFpgaHarmonics(t,stream);}, Qt::DirectConnection);
+        [this](quint64 t, const auto& stream) {
+            if (fpga_relay_active_) session_recorder_.recordFpgaHarmonics(t, stream);
+        }, Qt::DirectConnection);
     fpga_feature_stream_=QUuid::createUuid().toString(QUuid::WithoutBraces);
     connect(&device_manager_, &SkyDeviceManager::fpgaAdcCycleReady, this, [this](quint64 t, const auto& stream) {
-        session_recorder_.recordFpgaAdc(t, stream);
+        if (fpga_relay_active_) session_recorder_.recordFpgaAdc(t, stream);
         std::lock_guard lock(fpga_feature_mutex_);
         if (calibration_run_.isEmpty() || calibration_lease_.hasExpired(20000) || stream.source + 0x10 != calibration_channel_) return;
         QString error;
@@ -407,7 +420,9 @@ SkyRuntime::SkyRuntime(const SkyRuntimeOptions& options, QObject *parent)
             fpga_features_.push_back(QJsonDocument(j).toJson(QJsonDocument::Compact));
         },Qt::DirectConnection);
     connect(&device_manager_, &SkyDeviceManager::fpgaSnapshotReceived, this,
-        [this](quint64 t,const QJsonObject& o){session_recorder_.recordFpgaSnapshot(t,o);}, Qt::DirectConnection);
+        [this](quint64 t, const QJsonObject& snapshot) {
+            if (fpga_relay_active_) session_recorder_.recordFpgaSnapshot(t, snapshot);
+        }, Qt::DirectConnection);
     connect(&device_manager_, &SkyDeviceManager::fpgaConfigurationApplied, this, &SkyRuntime::saveSkyConfig);
     connect(&device_manager_, &SkyDeviceManager::fpgaStatusChanged, this, [this](const QJsonObject&) {
         // A connection transaction produces many intermediate register/status snapshots.
@@ -422,7 +437,9 @@ SkyRuntime::SkyRuntime(const SkyRuntimeOptions& options, QObject *parent)
     });
     connect(&status_timer_, &QTimer::timeout, this, [this] {
         const qint64 now=command_clock_.elapsed();
-        if (device_manager_.config().fpga.enabled && now-fpga_status_last_sent_ms_>=1000) {
+        const auto& config = device_manager_.config();
+        if (config.sensor_transport_path == SensorTransportPath::FpgaRelay &&
+            now-fpga_status_last_sent_ms_>=1000) {
             fpga_status_last_sent_ms_=now;
             sendFrame(MsgType::FpgaStatus, FpgaRemote::encodeStatus(currentFpgaStatus()));
         }
@@ -559,6 +576,7 @@ bool SkyRuntime::start()
     }
     config.normalizeEnvironmentalDevices();
     device_manager_.loadConfig(config);
+    fpga_relay_active_ = usesFpgaRelay(config);
     device_manager_.setSimulateData(options_.simulate_data || options_.simulate_fpga, options_.simulate_mode);
 
     auto attachLinkSignals = [this](TelemetryLink *link) {
@@ -670,7 +688,6 @@ bool SkyRuntime::start()
         link_ = std::move(link);
     }
 
-    device_manager_.connectAll();
     updateTimerIntervals();
     basic_timer_.start();
     feature_timer_.start();
@@ -845,8 +862,11 @@ bool SkyRuntime::startRecording(QString *error)
         if (error) *error = QStringLiteral("正在清理存储，请稍后开始录制");
         return false;
     }
-    if(device_manager_.config().fpga.enabled && !currentFpgaStatus().value("ready").toBool()){
-        if(error)*error=QStringLiteral("FPGA 尚未连接并完成握手，不能开始正式 Session");return false;
+    const auto& config = device_manager_.config();
+    const bool fpgaRelay = usesFpgaRelay(config);
+    if (fpgaRelay && !currentFpgaStatus().value("ready").toBool()) {
+        if (error) *error = QStringLiteral("FPGA 尚未连接并完成握手，不能开始正式 Session");
+        return false;
     }
     if(!session_recorder_.hasCalibrationSnapshot()) {
         if(error)*error=QStringLiteral("正式 Session 必须先在 VaporView 选择有效 .vcal，并由开始录制命令传入完整运行参数快照。");
@@ -870,17 +890,16 @@ bool SkyRuntime::startRecording(QString *error)
     const int legacyBaud = options_.telemetry_transport == TelemetryTransportType::Tcp
         ? 0
         : options_.telemetry_baud;
-    session_recorder_.setMainAntennaLeverArm(device_manager_.config().epsilon.imu_to_main_antenna_body_m);
-    session_recorder_.setFpgaConfiguration(device_manager_.config().fpga.configuration,
-        device_manager_.config().sensor_transport_path == SensorTransportPath::FpgaRelay);
+    session_recorder_.setMainAntennaLeverArm(config.epsilon.imu_to_main_antenna_body_m);
+    session_recorder_.setFpgaConfiguration(config.fpga.configuration, fpgaRelay);
     if (!session_recorder_.start(recordingDirectory(), legacyPort, legacyBaud, error, transport, endpoint))
     {
         return false;
     }
     fpga_storage_failure_handled_=false;
-    if (device_manager_.config().fpga.enabled) emit device_manager_.recordingRawRequested(true);
+    if (fpgaRelay) emit device_manager_.recordingRawRequested(true);
     recordNavigationStatus();
-    if (device_manager_.config().fpga.enabled)
+    if (fpgaRelay)
         session_recorder_.recordFpgaSnapshot(currentTimestampUs(), {{"event","recording_started"},{"status",currentFpgaStatus()}});
     publishRuntimeLog(LogLevel::Info,
                       QStringLiteral("session.recording"),
@@ -900,7 +919,7 @@ bool SkyRuntime::pauseRecording(QString *error)
         return false;
     }
     session_recorder_.pause();
-    emit device_manager_.recordingRawRequested(false);
+    if (usesFpgaRelay(device_manager_.config())) emit device_manager_.recordingRawRequested(false);
     publishRuntimeLog(LogLevel::Info,
                       QStringLiteral("session.recording"),
                       QStringLiteral("sky_recording_paused"),
@@ -924,7 +943,7 @@ bool SkyRuntime::stopRecording(QString *error)
                         static_cast<qulonglong>(session_recorder_.telemetryRecordCount())},
                        {QStringLiteral("waveform_frames"),
                         static_cast<qulonglong>(session_recorder_.waveformSnapshotRecordCount())}});
-    emit device_manager_.recordingRawRequested(false);
+    if (usesFpgaRelay(device_manager_.config())) emit device_manager_.recordingRawRequested(false);
     if (!session_recorder_.stop(error))
     {
         publishRuntimeLog(LogLevel::Error,
@@ -1198,7 +1217,7 @@ void SkyRuntime::sendBasicTelemetry()
         data.ecef_packet_rate_hz = static_cast<float>(epsilon.ecef_packet_rate_hz);
         data.euler_orien_packet_rate_hz = static_cast<float>(epsilon.euler_orien_packet_rate_hz);
         data.quat_orien_packet_rate_hz = static_cast<float>(epsilon.quat_orien_packet_rate_hz);
-        if (device_manager_.config().fpga.enabled) {
+        if (usesFpgaRelay(device_manager_.config())) {
             if (!std::isfinite(epsilon.latitude_deg) || !std::isfinite(epsilon.longitude_deg) || !std::isfinite(epsilon.height_m))
                 data.validity_flags &= ~(BasicHasPosition|BasicHasEcef);
             if (!std::isfinite(epsilon.vel_n_mps) || !std::isfinite(epsilon.vel_e_mps) || !std::isfinite(epsilon.vel_d_mps))
@@ -1324,7 +1343,7 @@ LogContext SkyRuntime::storageFailureContext(const QString& sessionId)
 
 void SkyRuntime::sendTelemetryStatus()
 {
-    if (device_manager_.config().fpga.enabled && session_recorder_.storageFailed() && !fpga_storage_failure_handled_) {
+    if (usesFpgaRelay(device_manager_.config()) && session_recorder_.storageFailed() && !fpga_storage_failure_handled_) {
         const auto context = storageFailureContext(session_recorder_.sessionDirectory());
         ScopedLogContext scope(context);
         fpga_storage_failure_handled_=true;
@@ -1503,8 +1522,14 @@ void SkyRuntime::submitCommand(const CommandMessage& command,
         result.ack.correlation_id = context.correlation_id;
         result.ack.session_id = context.session_id;
         result.ack.extended_ack_context_allowed = context.extended_ack_context_requested;
-        result.ack.allow_session_id_omission = context.command_id == CommandId::SetSkyConfig &&
+        result.ack.allow_session_id_omission =
+            (context.command_id == CommandId::SetSkyConfig || context.command_id == CommandId::GetSkyConfig) &&
             context.config_result_context_requested && context.config_ack_session_omission_supported;
+        if (self && result.send_sky_config && context.config_result_context_requested && !context.correlation_id.isEmpty()) {
+            result.sky_config_context = TelemetryCodec::serializeSkyConfigContext(
+                self->currentConfig().toJson(), context.correlation_id, context.command_seq);
+            result.ack.config_result_context_expected = !result.sky_config_context.isEmpty();
+        }
         result.device_operation_response.correlation_id = context.correlation_id;
         result.device_operation_response.session_id = context.session_id;
         if (result.send_config_apply_result && context.command_id == CommandId::SetSkyConfig &&
@@ -1709,14 +1734,17 @@ void SkyRuntime::submitCommand(const CommandMessage& command,
     }
     DeviceOperationRequest request;
     QJsonObject connectionOperation;
-    if (device_manager_.config().fpga.enabled) {
-        const auto id = command.command_id;
-        if (id==CommandId::ConnectDevice || id==CommandId::DisconnectDevice || id==CommandId::ReconnectDevice) {
-            SkyDeviceId device;
-            if (TelemetryCodec::parseDeviceCommand(command.payload,device) && (device==SkyDeviceId::Fpga || device==SkyDeviceId::All))
-                connectionOperation["op"] = id==CommandId::DisconnectDevice ? "disconnect" : "connect";
-        } else if (id==CommandId::ConnectAllDevices || id==CommandId::ReconnectAllDevices || id==CommandId::DisconnectAllDevices)
-            connectionOperation["op"] = id==CommandId::DisconnectAllDevices ? "disconnect" : "connect";
+    const auto& config = device_manager_.config();
+    const bool fpgaRelay = config.sensor_transport_path == SensorTransportPath::FpgaRelay;
+    const auto id = command.command_id;
+    if (id == CommandId::ConnectDevice || id == CommandId::DisconnectDevice || id == CommandId::ReconnectDevice) {
+        SkyDeviceId device;
+        if (TelemetryCodec::parseDeviceCommand(command.payload, device) &&
+            (device == SkyDeviceId::Fpga || (device == SkyDeviceId::All && fpgaRelay)))
+            connectionOperation["op"] = id == CommandId::DisconnectDevice ? "disconnect" : "connect";
+    } else if (fpgaRelay &&
+               (id == CommandId::ConnectAllDevices || id == CommandId::ReconnectAllDevices || id == CommandId::DisconnectAllDevices)) {
+        connectionOperation["op"] = id == CommandId::DisconnectAllDevices ? "disconnect" : "connect";
     }
     const bool fpgaDeviceOperation = command.command_id == CommandId::DeviceOperation &&
         TelemetryCodec::parseDeviceOperationRequest(command.payload, request) &&
@@ -1787,8 +1815,8 @@ void SkyRuntime::submitCommand(const CommandMessage& command,
                 });
         } else {
             device_manager_.submitFpgaControl(operation, [this, finish](CommandErrorCode code, QString error, QJsonObject document) {
-                session_recorder_.setFpgaConfiguration(device_manager_.config().fpga.configuration,
-                    device_manager_.config().sensor_transport_path == SensorTransportPath::FpgaRelay);
+                const auto& config = device_manager_.config();
+                if (usesFpgaRelay(config)) session_recorder_.setFpgaConfiguration(config.fpga.configuration);
                 auto status = currentFpgaStatus();
                 if (document.contains("usb_discovery")) status["usb_discovery"] = document.value("usb_discovery");
                 finish(code, error, FpgaRemote::encodeStatus(status));
@@ -2524,6 +2552,7 @@ SkyCommandResult SkyRuntime::executeCommand(const CommandMessage& command)
             break;
         }
         const ApplyConfigResult applyResult = device_manager_.applyConfig(config, command.correlation_id, sessionId);
+        fpga_relay_active_ = usesFpgaRelay(device_manager_.config());
         if (applyResult.success) saveSkyConfig();
         updateTimerIntervals();
         const CommandErrorCode errorCode = applyResult.error_code == CommandErrorCode::Ok
@@ -2677,7 +2706,8 @@ void SkyRuntime::sendCommandResultFrames(const SkyCommandResult& result)
     }
     if (result.send_sky_config)
     {
-        sendSkyConfig();
+        if (result.sky_config_context.isEmpty()) sendSkyConfig();
+        else sendFrame(MsgType::SkyConfigContext, result.sky_config_context);
     }
     if (result.send_config_apply_result)
     {

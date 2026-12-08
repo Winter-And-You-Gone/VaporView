@@ -1024,8 +1024,10 @@ bool TelemetryCodec::parseCommand(const QByteArray& payload, CommandMessage& com
     return true;
 }
 
-QByteArray TelemetryCodec::serializeSkyConfigApplyResultContext(const QJsonObject& result, const QString& correlationId,
-                                                               const QString& sessionId, quint16 commandSeq, bool extended)
+namespace
+{
+QByteArray serializeConfigEnvelope(const QString& field, const QJsonObject& body, const QString& correlationId,
+                                   const QString& sessionId, quint16 commandSeq, bool extended)
 {
     const QByteArray correlation = correlationId.toUtf8();
     const QByteArray session = sessionId.toUtf8();
@@ -1034,13 +1036,13 @@ QByteArray TelemetryCodec::serializeSkyConfigApplyResultContext(const QJsonObjec
         return {};
     const QJsonObject object{{QStringLiteral("version"), session.size() > 4096 ? 2 : 1}, {QStringLiteral("command_seq"), commandSeq},
                              {QStringLiteral("correlation_id"), correlationId}, {QStringLiteral("session_id"), sessionId},
-                             {QStringLiteral("result"), result}};
+                             {field, body}};
     const QByteArray payload = QJsonDocument(object).toJson(QJsonDocument::Compact);
     return payload.size() <= 512 * 1024 ? payload : QByteArray();
 }
 
-bool TelemetryCodec::parseSkyConfigApplyResultContext(const QByteArray& payload, QJsonObject& result,
-                                                      QString& correlationId, QString& sessionId, quint16& commandSeq, bool *extended)
+bool parseConfigEnvelope(const QString& field, const QByteArray& payload, QJsonObject& body,
+                         QString& correlationId, QString& sessionId, quint16& commandSeq, bool *extended)
 {
     if (payload.size() > 512 * 1024 || QString::fromUtf8(payload).toUtf8() != payload) return false;
     const QJsonDocument document = QJsonDocument::fromJson(payload);
@@ -1049,7 +1051,7 @@ bool TelemetryCodec::parseSkyConfigApplyResultContext(const QByteArray& payload,
     const auto seq = object.value(QStringLiteral("command_seq"));
     const auto corr = object.value(QStringLiteral("correlation_id"));
     const auto session = object.value(QStringLiteral("session_id"));
-    const auto value = object.value(QStringLiteral("result"));
+    const auto value = object.value(field);
     const int seqValue = seq.toInt(-1);
     const auto versionValue = object.value(QStringLiteral("version"));
     const int version = versionValue.toInt();
@@ -1061,9 +1063,34 @@ bool TelemetryCodec::parseSkyConfigApplyResultContext(const QByteArray& payload,
         !session.isString() || QString::fromUtf8(session.toString().toUtf8()) != session.toString() ||
         (version == 1 ? sessionBytes > 4096 : sessionBytes <= 4096 || sessionBytes > 256 * 1024) || !value.isObject())
         return false;
-    result = value.toObject(); correlationId = corr.toString(); sessionId = session.toString(); commandSeq = quint16(seqValue);
+    body = value.toObject(); correlationId = corr.toString(); sessionId = session.toString(); commandSeq = quint16(seqValue);
     if (extended) *extended = version == 2;
     return true;
+}
+}  // namespace
+
+QByteArray TelemetryCodec::serializeSkyConfigContext(const QJsonObject& config, const QString& correlationId, quint16 commandSeq)
+{
+    return serializeConfigEnvelope(QStringLiteral("config"), config, correlationId, {}, commandSeq, false);
+}
+
+bool TelemetryCodec::parseSkyConfigContext(const QByteArray& payload, QJsonObject& config, QString& correlationId, quint16& commandSeq)
+{
+    QString sessionId;
+    return parseConfigEnvelope(QStringLiteral("config"), payload, config, correlationId, sessionId, commandSeq, nullptr) &&
+           sessionId.isEmpty();
+}
+
+QByteArray TelemetryCodec::serializeSkyConfigApplyResultContext(const QJsonObject& result, const QString& correlationId,
+                                                               const QString& sessionId, quint16 commandSeq, bool extended)
+{
+    return serializeConfigEnvelope(QStringLiteral("result"), result, correlationId, sessionId, commandSeq, extended);
+}
+
+bool TelemetryCodec::parseSkyConfigApplyResultContext(const QByteArray& payload, QJsonObject& result,
+                                                      QString& correlationId, QString& sessionId, quint16& commandSeq, bool *extended)
+{
+    return parseConfigEnvelope(QStringLiteral("result"), payload, result, correlationId, sessionId, commandSeq, extended);
 }
 
 QByteArray TelemetryCodec::serializeCommandAck(const CommandAck& ack)

@@ -35,6 +35,7 @@ void testProtocolEnumValues()
     require(static_cast<quint8>(VaporView::MsgType::CommandAck) == 0x11, "MsgType CommandAck value");
     require(static_cast<quint8>(VaporView::MsgType::DeviceOperationResponseContext) == 0x13, "MsgType context response value");
     require(static_cast<quint8>(VaporView::MsgType::SkyConfigApplyResultContext) == 0x14, "MsgType config result context value");
+    require(static_cast<quint8>(VaporView::MsgType::SkyConfigContext) == 0x15, "MsgType config read context value");
     require(static_cast<quint16>(VaporView::CommandId::StartRecording) == 1, "CommandId StartRecording value");
     require(static_cast<quint16>(VaporView::CommandId::RequestStatus) == 10, "CommandId RequestStatus value");
     require(static_cast<quint16>(VaporView::CommandId::RebootDevice) == 11, "CommandId RebootDevice value");
@@ -393,6 +394,27 @@ void testCommandAndDevicePayload()
         strippedExtendedCapability = !parsed.correlation_id.isEmpty() && !parsed.extended_ack_context_requested;
     }
     require(strippedExtendedCapability, "oversized capability is removed before existing request metadata");
+}
+
+void testSkyConfigContext()
+{
+    using VaporView::TelemetryCodec;
+    const QJsonObject config{{"sensor_transport_path", "fpga_relay"}, {"command_seq", 3}};
+    const auto encoded = TelemetryCodec::serializeSkyConfigContext(config, QStringLiteral("read-id"), 42);
+    QJsonObject decoded;
+    QString correlation;
+    quint16 sequence = 0;
+    require(TelemetryCodec::parseSkyConfigContext(encoded, decoded, correlation, sequence) &&
+            decoded == config && sequence == 42 && correlation == QStringLiteral("read-id"),
+            "read context preserves config and request identity");
+    require(TelemetryCodec::serializeSkyConfigContext(config, {}, 42).isEmpty(), "read context rejects missing identity");
+    for (const QByteArray invalid : {
+             QByteArray(R"({"version":1,"config":{},"command_seq":1.5,"correlation_id":"id","session_id":""})"),
+             QByteArray(R"({"version":1,"config":[],"command_seq":42,"correlation_id":"id","session_id":""})"),
+             QByteArray(R"({"version":1,"result":{},"command_seq":42,"correlation_id":"id","session_id":""})")}) {
+        require(!TelemetryCodec::parseSkyConfigContext(invalid, decoded, correlation, sequence),
+                "read context rejects malformed envelopes and apply results");
+    }
 }
 
 void testSkyConfigApplyResultContext()
@@ -1318,6 +1340,7 @@ int main(int argc, char **argv)
     testFrameRoundTrip();
     testCrcError();
     testCommandAndDevicePayload();
+    testSkyConfigContext();
     testSkyConfigApplyResultContext();
     testWaveform();
     testAi8TemperatureControllerStatus();

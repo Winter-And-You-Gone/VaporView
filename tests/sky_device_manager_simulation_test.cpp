@@ -30,6 +30,7 @@ public:
         std::lock_guard<std::mutex> lock(manager.rtcm_diagnostic_mutex_);
         return int(manager.rtcm_first_failure_.has_value()) + int(manager.rtcm_latest_diagnostic_.has_value());
     }
+    static bool started(const SkyDeviceManager& manager) { return manager.rtcm_writer_thread_.joinable(); }
 };
 }
 
@@ -103,6 +104,7 @@ int main(int argc, char **argv)
             ScopedLogContext context({QStringLiteral("old-config-id"), QStringLiteral("old-session")});
             manager.loadConfig(config);
         }
+        require(!SkyRtcmWriterTestAccess::started(manager), "enabled RTCM has no writer before receiving correction data");
         const auto wait = [](const std::function<bool()>& predicate, bool pump) {
             QElapsedTimer timer; timer.start();
             while (!predicate() && timer.elapsed() < 3000) {
@@ -414,6 +416,7 @@ int main(int argc, char **argv)
     }
 
     {
+        using namespace VaporView;
         QTcpServer server;
         require(server.listen(QHostAddress::LocalHost, 0), "isolated wave listener starts");
         VaporView::SkyDeviceManager manager;
@@ -427,8 +430,11 @@ int main(int argc, char **argv)
         desired.wave_tcp.enabled = true;
         desired.wave_tcp.host = QStringLiteral("127.0.0.1");
         desired.wave_tcp.port = server.serverPort();
-        require(manager.applyConfig(desired, QStringLiteral("config-wave-id"), QStringLiteral("session-a")).success,
-                "config schedules isolated wave connection");
+        require(manager.applyConfig(desired).success &&
+                manager.status(SkyDeviceId::WaveTcp).state == DeviceState::Disconnected,
+                "enabling Wave TCP in config leaves it disconnected");
+        require(manager.connectDevice(SkyDeviceId::WaveTcp, nullptr, QStringLiteral("connect-wave-id"), QStringLiteral("session-a")),
+                "explicitly connect to the isolated wave listener");
         QElapsedTimer timer; timer.start();
         while ((!server.hasPendingConnections() || manager.status(VaporView::SkyDeviceId::WaveTcp).state != VaporView::DeviceState::Connected) && timer.elapsed() < 3000)
             QCoreApplication::processEvents();
@@ -437,9 +443,9 @@ int main(int argc, char **argv)
         bool found = false;
         for (const auto& record : records)
             if (record.fields.value(QStringLiteral("event")) == QStringLiteral("wave_tcp_connect_succeeded"))
-                found = record.correlation_id == QStringLiteral("config-wave-id") && record.session_id == QStringLiteral("session-a") &&
+                found = record.correlation_id == QStringLiteral("connect-wave-id") && record.session_id == QStringLiteral("session-a") &&
                         !record.fields.contains(QStringLiteral("socket_error")) && !record.fields.contains(QStringLiteral("system_error"));
-        require(found, "configuration connection completion retains operation context");
+        require(found, "explicit connection completion retains operation context");
         records.clear();
         peer->disconnectFromHost();
         timer.restart();
@@ -448,7 +454,7 @@ int main(int argc, char **argv)
         require(manager.status(VaporView::SkyDeviceId::WaveTcp).state == VaporView::DeviceState::Disconnected,
                 "independent remote disconnect changes state");
         for (const auto& record : records)
-            require(record.correlation_id != QStringLiteral("config-wave-id"), "independent disconnect does not inherit old operation");
+            require(record.correlation_id != QStringLiteral("connect-wave-id"), "independent disconnect does not inherit old operation");
         peer->deleteLater();
         server.close();
         QTcpServer closedPort;
@@ -457,8 +463,11 @@ int main(int argc, char **argv)
         closedPort.close();
         records.clear();
         desired.wave_tcp.port = unavailablePort;
-        require(manager.applyConfig(desired, QStringLiteral("failed-wave-id")).success,
-                "second wave configuration schedules");
+        require(manager.applyConfig(desired).success &&
+                manager.status(SkyDeviceId::WaveTcp).state == DeviceState::Disconnected,
+                "changing the disconnected Wave endpoint leaves it disconnected");
+        require(manager.connectDevice(SkyDeviceId::WaveTcp, nullptr, QStringLiteral("failed-wave-id")),
+                "explicitly attempt the second wave connection");
         QTcpSocket *pendingSocket = nullptr;
         for (auto *socket : manager.findChildren<QTcpSocket*>())
             if (socket->state() == QAbstractSocket::ConnectingState) pendingSocket = socket;
@@ -494,6 +503,7 @@ int main(int argc, char **argv)
     }
 
     {
+        using namespace VaporView;
         QTcpServer reserved;
         require(reserved.listen(QHostAddress::LocalHost, 0), "reserve refused wave port");
         const quint16 port = reserved.serverPort();
@@ -508,8 +518,9 @@ int main(int argc, char **argv)
         config.wave_tcp.enabled = true;
         config.wave_tcp.host = QStringLiteral("127.0.0.1");
         config.wave_tcp.port = port;
-        require(manager.applyConfig(config, QStringLiteral("wave-refused-id"), QStringLiteral("wave-refused-session")).success,
-                "schedule refused wave connection");
+        require(manager.applyConfig(config).success, "save the unavailable Wave endpoint");
+        require(manager.connectDevice(SkyDeviceId::WaveTcp, nullptr, QStringLiteral("wave-refused-id"), QStringLiteral("wave-refused-session")),
+                "explicitly connect to the unavailable Wave endpoint");
         QElapsedTimer timer; timer.start();
         auto findFailure = [&records]() -> const VaporView::LogRecord* {
             for (const auto& record : records)

@@ -38,6 +38,7 @@ bool shouldBroadcastRuntimeFrame(MsgType type)
         return true;
     case MsgType::Command:
     case MsgType::CommandAck:
+    case MsgType::SkyConfigContext:
         return false;
     }
     return false;
@@ -356,7 +357,8 @@ void SkyLocalIpcServer::sendCommandResultFrames(QTcpSocket *socket, const SkyCom
     }
     if (result.send_sky_config)
     {
-        sendSkyConfig(socket);
+        if (result.sky_config_context.isEmpty()) sendSkyConfig(socket);
+        else sendFrame(socket, MsgType::SkyConfigContext, result.sky_config_context);
     }
     if (result.send_config_apply_result)
     {

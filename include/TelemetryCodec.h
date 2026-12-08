@@ -109,6 +109,8 @@ public:
     static QByteArray serializeDeviceOperationResponseContext(const DeviceOperationResponse& response, bool extended = false);
     static bool parseDeviceOperationResponseContext(const QByteArray& payload,
                                                     DeviceOperationResponse& response, bool *extended = nullptr);
+    static QByteArray serializeSkyConfigContext(const QJsonObject& config, const QString& correlationId, quint16 commandSeq);
+    static bool parseSkyConfigContext(const QByteArray& payload, QJsonObject& config, QString& correlationId, quint16& commandSeq);
     static QByteArray serializeSkyConfigApplyResultContext(const QJsonObject& result, const QString& correlationId,
                                                            const QString& sessionId, quint16 commandSeq, bool extended = false);
     static bool parseSkyConfigApplyResultContext(const QByteArray& payload, QJsonObject& result,

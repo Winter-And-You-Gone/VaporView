@@ -245,7 +245,7 @@ private:
     void scheduleRawEventDrain();
     void recordWaveTcpFrameTime(quint64 timestampUs);
     void invalidateDeviceData(SkyDeviceId id);
-    void restartRtcmWriter();
+    void startRtcmWriter();
     void stopRtcmWriter();
     void rtcmWriterLoop(QString port, int baudRate, quint64 generation);
     void drainRtcmDiagnostics(quint64 generation);
