@@ -781,7 +781,7 @@ static void testLiveWaterCards()
     QWidget *page = panel.createWaveformPage(&owner);
     auto *combo = page->findChild<QComboBox *>("waterCalibrationComboBox1368");
     auto *settings = page->findChild<QPushButton *>("wavePageDetailedSettingsButton");
-    require(combo && page->findChild<QComboBox *>("waterCalibrationComboBox816"), "wave toolbar exposes both calibration selectors");
+    require(combo && page->findChild<QComboBox *>("waterCalibrationComboBox816"), "wave page exposes both calibration selectors");
     require(settings && settings->text() == QStringLiteral("详细设置"), "wave page provides detailed settings");
     panel.setEnglish(true);
     require(settings->text() == QStringLiteral("Detailed Settings"), "detailed settings follows UI language");
@@ -802,10 +802,10 @@ static void testLiveWaterCards()
     };
     const QList<QWidget *> views{&panel, page};
     panel.setEnglish(false);
+    require(hasTitle(&panel, QStringLiteral("CH1 · 816 nm 遥测 · DAC1 / ADC1 / DLIA1")), "home channel heading in Chinese");
     for (auto *view : views) {
         require(label(view, 0) == QStringLiteral("未选择定标文件") && label(view, 1) == label(view, 0), "no calibration status on both lanes");
-        require(hasTitle(view, QStringLiteral("CH1 · 816 nm 遥测 · DAC1 / ADC1 / DLIA1")) &&
-                hasTitle(view, QStringLiteral("积分浓度 · CH0 · 1368 nm 原位")) && hasTitle(view, QStringLiteral("积分浓度 · CH1 · 816 nm 遥测")) &&
+        require(hasTitle(view, QStringLiteral("积分浓度 · CH0 · 1368 nm 原位")) && hasTitle(view, QStringLiteral("积分浓度 · CH1 · 816 nm 遥测")) &&
                 hasTitle(view, QStringLiteral("原位水汽廓线 · CH0 · 1368 nm 原位")) && hasTitle(view, QStringLiteral("平均浓度 (ppmv) · CH1 · 816 nm 遥测")),
                 "both views distinguish in-situ and column measurements in Chinese");
     }
@@ -817,9 +817,10 @@ static void testLiveWaterCards()
     panel.appendWaterSample(0, "in-situ", time, 0.00125, missing);
     panel.appendWaterSample(1, "column", time + 1000, 0.000123, missing);
     panel.testFlushLiveDisplay();
+    require(hasTitle(&panel, "CH0 · 1368 nm in-situ · DAC0 / ADC0 / DLIA0") &&
+            hasTitle(&panel, "CH1 · 816 nm remote · DAC1 / ADC1 / DLIA1"), "home channel headings in English");
     for (auto *view : views) {
-        require(hasTitle(view, "CH0 · 1368 nm in-situ · DAC0 / ADC0 / DLIA0") && hasTitle(view, "CH1 · 816 nm remote · DAC1 / ADC1 / DLIA1") &&
-                hasTitle(view, "Integrated Concentration (mol/mol) · CH0 · 1368 nm in-situ") &&
+        require(hasTitle(view, "Integrated Concentration (mol/mol) · CH0 · 1368 nm in-situ") &&
                 hasTitle(view, "Integrated Concentration (mol/mol) · CH1 · 816 nm remote") &&
                 hasTitle(view, "In-situ Water Vapor Profile · CH0 · 1368 nm in-situ") && hasTitle(view, "Path-average Concentration (ppmv) · CH1 · 816 nm remote"),
                 "both views identify channel assignments and the calibration unit in English");

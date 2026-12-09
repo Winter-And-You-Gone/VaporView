@@ -307,6 +307,42 @@ QFrame#waveformPageCard > .QWidget,
 QFrame#waveformPageCard > QLabel {
     background-color: @vv-surface;
 }
+QWidget#waveformChannelHeader {
+    background-color: transparent;
+    border: none;
+}
+QFrame#waveformChannelPill {
+    background-color: @vv-surface;
+    border: 1px solid @vv-primary-hover;
+    border-radius: 14px;
+    min-height: 26px;
+    max-height: 26px;
+}
+QFrame#waveformChannelPill QLabel#waterCalibrationLabel1368,
+QFrame#waveformChannelPill QLabel#waterCalibrationLabel816 {
+    background-color: @vv-primary-hover;
+    color: @vv-white;
+    border: none;
+    border-radius: 11px;
+    font-size: 11px;
+    font-weight: 700;
+    padding: 0px 7px;
+    min-height: 22px;
+    max-height: 22px;
+}
+QFrame#waveformChannelPill QLabel#waveformChannelText {
+    background-color: transparent;
+    border: none;
+    color: @vv-primary-hover;
+    font-size: 11px;
+    font-weight: 600;
+    padding: 0px;
+    margin: 0px;
+}
+QWidget#waveformChannelHeader QComboBox#waterCalibrationComboBox1368,
+QWidget#waveformChannelHeader QComboBox#waterCalibrationComboBox816 {
+    min-width: 0px;
+}
 )");
     state_->base_style_sheet_.replace("url(lucide/combo-chevron.svg)", QString("url(%1)").arg(
         findResourceFile(QStringLiteral("resources/lucide/combo-chevron.svg")).replace('\\', '/')));
