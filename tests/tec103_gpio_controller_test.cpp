@@ -464,8 +464,19 @@ void controllerLifecycleAndIndependentPhysicalPorts()
         "independent instrument targets survive the two-port merge");
     require(!f.data.channels[0].output_enabled && !f.data.channels[1].output_enabled,
         "connecting and polling do not enable either instrument output");
+    int registerSignals = 0;
+    int refreshes = 0;
+    const auto snapshotObserver = QObject::connect(&f.controller, &FpgaDeviceController::snapshot,
+        [&](quint64, const QJsonObject& event) {
+            if (event.value("event") == "operation_completed") ++refreshes;
+        });
+    const auto registerObserver = QObject::connect(&f.controller, &FpgaDeviceController::hardwareValuesChanged,
+        [&] { ++registerSignals; });
     const int initialUpdates=f.updates;
     waitUntil([&]{return f.updates>initialUpdates;},"periodic polling delivers another typed sample",6000);
+    QObject::disconnect(registerObserver);
+    QObject::disconnect(snapshotObserver);
+    require(registerSignals == refreshes, "internal UART exchanges leave register observers idle");
     const Tec103GpioProtocol::Call call=[&](const QJsonObject& request){return f.call(request);};
     auto changed=Tec103GpioProtocol::writeVerified(call,2,
         {{"TC1:TG",2810000},{"TC1:KP",321},{"TC1:KI",123},{"TC1:KD",7},{"TC1:ENABLE",1}});

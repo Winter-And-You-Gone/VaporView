@@ -115,9 +115,10 @@ SkyFpgaBackend::SkyFpgaBackend(std::unique_ptr<Ground::Devices::FpgaUsbTransport
             } else temperatureClock->invalidate();
             auto rates=status_.value("sensor_rates_hz").toObject();rates[QString::number(0x4a)]=hz;
             status_["sensor_rates_hz"]=rates;
-            emit temperatureDataUpdated(data);emit statusChanged(status_);
+            emit temperatureDataUpdated(data);
         });
     connect(controller_, &Ground::Devices::FpgaDeviceController::temperaturePortsChanged,this,[this](const QJsonObject& ports) {
+        if (status_.contains("tec103_ports") && status_.value("tec103_ports").toObject() == ports) return;
         status_["tec103_ports"]=ports;emit statusChanged(status_);
     });
     connect(controller_, &Ground::Devices::FpgaDeviceController::temperatureConnectionChanged, this,

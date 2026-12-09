@@ -1,4 +1,5 @@
 #include "SkyRuntime.h"
+#include "TcpTelemetryLink.h"
 #include "LogService.h"
 #include "FpgaTelemetry.h"
 #include "FpgaUsbSimulator.h"
@@ -20,6 +21,14 @@
 namespace VaporView {
 class SkyRuntimeEpsilonContextTestAccess {
 public:
+    static void connectStatusLink(SkyRuntime& runtime, quint16 port) {
+        auto link = std::make_unique<TcpTelemetryLink>();
+        require(link->connectToHost("127.0.0.1", port), "connect TCP status link");
+        runtime.link_ = std::move(link);
+    }
+    static void sendStatus(SkyRuntime& runtime, const QJsonObject& status) {
+        runtime.sendLinkFrame(MsgType::FpgaStatus, FpgaRemote::encodeStatus(status));
+    }
     static void setFpgaTimeout(SkyDeviceManager& manager, int timeoutMs) {
         manager.ensureFpgaBackend();
         manager.fpga_backend_->setOperationTimeoutForTesting(timeoutMs);
@@ -71,6 +80,46 @@ public:
         return (event ? recorder.event_log_file_ : recorder.error_log_file_).open(QIODevice::WriteOnly | QIODevice::Append);
     }
 };
+}
+
+static void tcpStatusThrottleTest()
+{
+    QTemporaryDir directory;
+    SkyRuntimeOptions options;
+    options.config_path = directory.filePath("sky_config.json");
+    options.recording_directory = directory.path();
+    SkyRuntime runtime(options);
+    QTcpServer server;
+    require(server.listen(QHostAddress::LocalHost, 0), "listen for TCP status test");
+    SkyRuntimeEpsilonContextTestAccess::connectStatusLink(runtime, server.serverPort());
+    waitUntil([&] { return server.hasPendingConnections(); }, "accept TCP status peer");
+    auto* radio = server.nextPendingConnection();
+    TelemetryCodec codec;
+    QList<QJsonObject> statusFrames;
+    QObject::connect(radio, &QTcpSocket::readyRead, [&] {
+        for (const auto& frame : codec.feedBytes(radio->readAll()))
+            if (frame.type == MsgType::FpgaStatus) statusFrames.append(QJsonDocument::fromJson(frame.payload).object());
+    });
+    QJsonObject status{{"version", 1}, {"ready", true}, {"busy", false}, {"recording_state", "idle"}};
+    const auto sendStatus = [&] { SkyRuntimeEpsilonContextTestAccess::sendStatus(runtime, status); };
+    sendStatus();
+    waitUntil([&] { return statusFrames.contains(status); }, "first TCP status arrives immediately", 500);
+    statusFrames.clear();
+    QElapsedTimer spacing;
+    spacing.start();
+    for (int i = 1; i <= 20; ++i) {
+        status["registers"] = QJsonObject{{"1", i}};
+        sendStatus();
+    }
+    waitUntil([&] { return !statusFrames.isEmpty(); }, "routine TCP status has a trailing delivery", 2000);
+    require(statusFrames.size() == 1 && statusFrames.first() == status && spacing.elapsed() >= 980,
+            "TCP coalesces routine updates for one second and delivers the latest registers");
+    for (const auto key : {"ready", "busy", "recording_state"}) {
+        if (QString::fromLatin1(key) == "recording_state") status[key] = "recording";
+        else status[key] = !status.value(key).toBool();
+        sendStatus();
+        waitUntil([&] { return statusFrames.last() == status; }, "TCP control changes bypass the timer", 500);
+    }
 }
 
 static void bunchedWaveformPreviewsTest()
@@ -1022,6 +1071,7 @@ int main(int argc,char **argv)
     }
     if (!app.arguments().contains("--discovery-only")) {
         airborneWaterPreviewTest();
+        tcpStatusThrottleTest();
         bunchedWaveformPreviewsTest();
         fpgaAi8PageTest(FpgaSimulatorFirmware::HistoricalExtensions);
         fpgaAi8PageTest(FpgaSimulatorFirmware::Rd105Integrated);
