@@ -121,6 +121,7 @@ void MainWindow::loadModernStyleSheet()
             "QFrame#epsilonSectionCard { background-color: @vv-surface; border: 1px solid @vv-border; border-radius: 8px; }"
             "QFrame[epsilonSubcard=\"true\"] { background-color: @vv-surface; border: 1px solid @vv-border; border-radius: 8px; }"
             "QWidget#homeTelemetrySummaryContainer { background-color: transparent; border: none; }"
+            "QWidget#homeTelemetrySummaryContainer QFrame#homeTelemetrySummaryPill QLabel { font-size: 11px; }"
             "QFrame#homeRadioLinkCard QLabel { background-color: transparent; border: none; color: @vv-text; font-size: 12px; }"
             "QFrame#homeRadioLinkCard QLabel#homeTelemetrySummaryTitleLabel { color: @vv-primary; font-weight: 700; font-size: 13px; }"
             "QFrame#homeRadioLinkCard QLabel#homeRadioLinkRoleLabel { font-size: 12px; font-weight: 600; color: @vv-text-muted; }"
@@ -1034,6 +1035,8 @@ void MainWindow::applyScaledUiMetrics()
     };
 
     applyWidgetMetrics(this);
+    // Keep the standard window available when enlarged text uses the stacked home layout.
+    setMinimumSize(minimumSize().boundedTo(QSize(kDefaultMainWindowWidth, kDefaultMainWindowHeight)));
     for (QWidget *widget : findChildren<QWidget*>())
     {
         applyWidgetMetrics(widget);
@@ -1214,11 +1217,23 @@ void MainWindow::updateResponsiveHomeLayout()
                 }
             }
         }
-        const int overviewMinimumWidth = state_->home_overview_splitter_ && state_->config_group_ && state_->home_temperature_overview_column_
+        const int horizontalOverviewWidth = state_->home_overview_splitter_ && state_->config_group_ && state_->home_temperature_overview_column_
             ? state_->config_group_->minimumWidth() + state_->home_temperature_overview_column_->minimumWidth() +
                 state_->home_overview_splitter_->handleWidth() +
                 (environmentInOverview ? environmentMinimumWidth + state_->home_overview_splitter_->handleWidth() : 0)
             : (state_->config_group_ ? state_->config_group_->minimumWidth() : 0);
+        auto *overview = state_->home_overview_splitter_;
+        const bool stackOverview = overview && !environmentInOverview && viewportContentWidth > 0 &&
+            viewportContentWidth < horizontalOverviewWidth;
+        const bool orientationChanged = overview && overview->orientation() !=
+            (stackOverview ? Qt::Vertical : Qt::Horizontal);
+        if (orientationChanged) {
+            overview->setOrientation(stackOverview ? Qt::Vertical : Qt::Horizontal);
+            overview->setProperty(kHomeOverviewSplitterInitializedProperty, false);
+        }
+        const int overviewMinimumWidth = stackOverview
+            ? std::max(state_->config_group_->minimumWidth(), state_->home_temperature_overview_column_->minimumWidth())
+            : horizontalOverviewWidth;
         const bool widthConstrained = overviewMinimumWidth > 0 && viewportWidth > 0 &&
             viewportContentWidth < overviewMinimumWidth;
         const int contentMinimumWidth = overviewMinimumWidth + contentMargins.left() + contentMargins.right();
@@ -1241,7 +1256,7 @@ void MainWindow::updateResponsiveHomeLayout()
             contentLayout->activate();
         }
         updateHomeDeviceOverviewMinimumWidth();
-        if (state_->home_overview_splitter_ && state_->config_group_ && state_->home_temperature_overview_column_)
+        if (!stackOverview && state_->home_overview_splitter_ && state_->config_group_ && state_->home_temperature_overview_column_)
         {
             const QList<int> sizes = state_->home_overview_splitter_->sizes();
             const bool initialized = state_->home_overview_splitter_->property(kHomeOverviewSplitterInitializedProperty).toBool();
@@ -1287,7 +1302,7 @@ void MainWindow::updateResponsiveHomeLayout()
             state_->ai8_temperature_overview_group_->minimumHeight() <
                 std::max(state_->ai8_temperature_overview_group_->sizeHint().height(),
                          state_->ai8_temperature_overview_group_->minimumSizeHint().height());
-        if (environmentInOverview || environmentRowChanged || temperatureContentGrew)
+        if (orientationChanged || environmentInOverview || environmentRowChanged || temperatureContentGrew)
             updateConfigCardHeightForSourceMode();
     }
 

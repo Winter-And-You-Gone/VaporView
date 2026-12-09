@@ -34,27 +34,34 @@ HomeRadioLinkCard::HomeRadioLinkCard(QWidget *parent) : QFrame(parent), monitor_
     layout->setSpacing(1);
     title_ = new QLabel(this);
     title_->setObjectName("homeTelemetrySummaryTitleLabel");
-    layout->addWidget(title_);
+    auto *header = new QHBoxLayout;
+    header->addWidget(title_);
+    header->addStretch();
     badge_ = new QLabel(this);
     badge_->setObjectName("homeRadioLinkBadgeLabel");
-    layout->addWidget(badge_);
+    badge_->setText(QStringLiteral("●"));
+    header->addWidget(badge_);
+    layout->addLayout(header);
     for (int i = 0; i < 2; ++i) {
-        layout->addStretch();
+        layout->addSpacing(2);
         auto *row = new QHBoxLayout;
         roles_[i] = new QLabel(this);
         roles_[i]->setObjectName("homeRadioLinkRoleLabel");
         row->addWidget(roles_[i]);
         bars_[i] = new RadioBars(this);
+        row->addStretch();
         row->addWidget(bars_[i]);
         layout->addLayout(row);
         values_[i] = new QLabel(this);
         values_[i]->setObjectName("homeRadioLinkValueLabel");
         layout->addWidget(values_[i]);
     }
-    layout->addStretch();
+    layout->addSpacing(2);
     quality_ = new QLabel(this);
     quality_->setObjectName("homeRadioLinkQualityLabel");
+    quality_->setAlignment(Qt::AlignCenter);
     layout->addWidget(quality_);
+    setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Maximum);
     connect(&monitor_, &H300RadioLinkMonitor::snapshotChanged, this, &HomeRadioLinkCard::render);
     render({});
 }
@@ -84,7 +91,7 @@ void HomeRadioLinkCard::refresh(bool remote, bool preview, bool english, const Q
 
 void HomeRadioLinkCard::render(const H300RadioLinkSnapshot &s)
 {
-    title_->setText(english_ ? "H300 Signal" : "H300 信号");
+    title_->setText(QStringLiteral("H300"));
     bool found = !s.allNodes.isEmpty() || s.hasAp || s.hasSta;
     bool linked = s.ap.connected || s.sta.connected;
     for (const auto &node : s.allNodes) linked |= node.connected;
@@ -93,7 +100,9 @@ void HomeRadioLinkCard::render(const H300RadioLinkSnapshot &s)
     else if (!found) status = english_ ? "No H300" : "未检测";
     else if (linked) status = english_ ? "Linked" : "已连接";
     else status = english_ ? "Offline" : "未连接";
-    badge_->setText(status);
+    badge_->setToolTip(status);
+    badge_->setAccessibleName(status);
+    title_->setToolTip(status);
     const QString badgeStyle = QString("color:%1;font-weight:bold;").arg(colors[remote_ && found ? (linked ? 3 : 1) : 0].name());
     if (badge_->styleSheet() != badgeStyle) badge_->setStyleSheet(badgeStyle);
     QStringList tip;
@@ -141,6 +150,11 @@ void HomeRadioLinkCard::render(const H300RadioLinkSnapshot &s)
     quality_->setText(quality);
     const QString qualityStyle = QString("color:%1;").arg(colors[diff ? 2 : (valid && linked ? weakest : 0)].name());
     if (quality_->styleSheet() != qualityStyle) quality_->setStyleSheet(qualityStyle);
+    values_[0]->ensurePolished();
+    const int valueWidth = values_[0]->fontMetrics().horizontalAdvance(QStringLiteral("-105 dBm"));
+    setFixedWidth(std::max({76, minimumSizeHint().width(), valueWidth + 14}));
+    setFixedHeight(layout()->totalMinimumSize().height());
+    tip.prepend(status);
     tip << s.boundLocalIp;
     if (s.updatedAtMs) tip << QDateTime::fromMSecsSinceEpoch(s.updatedAtMs).toString(Qt::ISODate);
     setToolTip(tip.join('\n'));
