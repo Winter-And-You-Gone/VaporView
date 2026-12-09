@@ -1,0 +1,82 @@
+#include "H300NetAtProtocol.h"
+#include <cstdlib>
+#include <QList>
+
+namespace H300NetAt {
+namespace {
+QByteArray frame(char cmd, const QByteArray &dest, const QByteArray &cookie, const QByteArray &payload)
+{
+    if (cookie.size() != 6 || dest.size() != 6 || payload.size() > 65535)
+        return {};
+    QByteArray packet(1, cmd);
+    packet.append(char(payload.size() >> 8)).append(char(payload.size() & 255));
+    return packet + dest + cookie + payload;
+}
+
+QByteArray firstLine(const QByteArray &payload)
+{
+    return payload.trimmed().split('\n').first().trimmed().toUpper();
+}
+}
+
+QByteArray scan(const QByteArray &cookie)
+{
+    return frame(1, QByteArray(6, char(0xff)), cookie, {});
+}
+
+QByteArray query(const QByteArray &cookie, const QString &mac, const QByteArray &command)
+{
+    return frame(3, QByteArray::fromHex(mac.toLatin1()), cookie, command);
+}
+
+std::optional<Response> decode(const QByteArray &packet, const QByteArray &cookie)
+{
+    if (packet.size() < 15 || cookie.size() != 6 || packet.mid(3, 6) != cookie)
+        return {};
+    const int length = quint8(packet[1]) * 256 + quint8(packet[2]);
+    return Response{quint8(packet[0]), QString::fromLatin1(packet.mid(9, 6).toHex(':')),
+                    packet.mid(15, length)};
+}
+
+H300RadioRole role(const QByteArray &payload)
+{
+    auto line = firstLine(payload);
+    if (!line.startsWith("+MODE:")) return H300RadioRole::Unknown;
+    auto value = line.mid(6).trimmed();
+    if (value == "AP") return H300RadioRole::Ap;
+    if (value == "STA") return H300RadioRole::Sta;
+    if (value == "GROUP") return H300RadioRole::Group;
+    if (value == "APSTA") return H300RadioRole::ApSta;
+    return H300RadioRole::Unknown;
+}
+
+std::optional<bool> connected(const QByteArray &payload)
+{
+    auto line = firstLine(payload);
+    if (line == "+CONNECTED") return true;
+    if (line == "+DISCONNECT") return false;
+    return {};
+}
+
+std::optional<int> rssi(const QByteArray &payload)
+{
+    auto line = firstLine(payload);
+    if (!line.startsWith("+RSSI:")) return {};
+    bool ok = false;
+    int value = line.mid(6).trimmed().toInt(&ok);
+    if (ok && value >= -130 && value <= 0) return value;
+    return {};
+}
+
+int bars(bool linked, bool valid, int dbm)
+{
+    if (!linked || !valid || dbm < -130 || dbm > 0) return 0;
+    if (dbm >= -65) return 3;
+    return dbm >= -78 ? 2 : 1;
+}
+
+bool asymmetric(int ap, int sta)
+{
+    return std::abs(ap - sta) >= 15;
+}
+}

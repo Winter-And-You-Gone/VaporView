@@ -615,7 +615,13 @@ QWidget#homeTelemetrySummaryContainer {
     background-color: transparent;
     border: none;
 }
-QFrame#homeTelemetrySectionCard {
+QFrame#homeRadioLinkCard QLabel { background-color: transparent; border: none; color: @vv-text; font-size: 12px; }
+QFrame#homeRadioLinkCard QLabel#homeTelemetrySummaryTitleLabel { color: @vv-primary; font-weight: 700; font-size: 13px; }
+QFrame#homeRadioLinkCard QLabel#homeRadioLinkRoleLabel { font-size: 12px; font-weight: 600; color: @vv-text-muted; }
+QFrame#homeRadioLinkCard QLabel#homeRadioLinkValueLabel { font-family: "Cascadia Mono", "Consolas", "Courier New", monospace; font-size: 13px; font-weight: 700; }
+QFrame#homeRadioLinkCard QLabel#homeRadioLinkBadgeLabel { font-size: 12px; font-weight: 700; }
+QFrame#homeRadioLinkCard QLabel#homeRadioLinkQualityLabel { font-size: 12px; font-weight: 600; }
+QFrame#homeTelemetrySectionCard, QFrame#homeRadioLinkCard {
     background-color: @vv-surface;
     border: 1px solid @vv-border;
     border-radius: 6px;

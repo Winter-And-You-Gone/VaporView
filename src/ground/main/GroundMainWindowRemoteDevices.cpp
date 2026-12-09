@@ -1,3 +1,4 @@
+#include "HomeRadioLinkCard.h"
 #include "ground/widgets/DeviceActionButton.h"
 #include "ground/main/GroundMainWindowImplementation.h"
 #include "ground/devices/DeviceRatePolicy.h"
@@ -930,10 +931,27 @@ void MainWindow::updateConfigCardHeightForSourceMode()
     if (state_->data_telemetry_summary_card_)
     {
         updateHomeDeviceOverviewMinimumWidth();
-        const int summaryWidth = state_->data_telemetry_summary_card_->width();
-        reflowHomeDeviceSummary(state_->data_telemetry_summary_layout_, summaryWidth,
+        const int summaryWidth = std::max(state_->data_telemetry_summary_card_->width(),
+                                          state_->data_telemetry_summary_card_->minimumWidth());
+        auto *radio = state_->data_telemetry_summary_card_->findChild<QFrame *>("homeRadioLinkCard");
+        const int gap = scalePixels(4);
+        state_->data_telemetry_summary_card_->layout()->setSpacing(gap);
+        int leftMinimum = 0;
+        for (auto *sectionLayout : {state_->data_telemetry_summary_layout_, state_->data_telemetry_link_summary_layout_}) {
+            if (!sectionLayout) continue;
+            auto *section = sectionLayout->parentWidget();
+            const auto margins = sectionLayout->contentsMargins();
+            for (auto *pill : section->findChildren<QFrame *>("homeTelemetrySummaryPill"))
+                leftMinimum = std::max(leftMinimum, pill->minimumWidth() + margins.left() +
+                    margins.right() + section->width() - section->contentsRect().width());
+        }
+        const int radioWidth = radio ? std::max(radio->minimumSizeHint().width(),
+            std::min({summaryWidth * 3 / 10, scalePixels(108), summaryWidth - gap - leftMinimum})) : 0;
+        if (radio) radio->setFixedWidth(radioWidth);
+        const int leftWidth = summaryWidth - radioWidth - gap;
+        reflowHomeDeviceSummary(state_->data_telemetry_summary_layout_, leftWidth,
                                 scalePixels(28), scalePixels(2), scalePixels(2), kHomeWaveformFeatureRateIndex);
-        reflowHomeDeviceSummary(state_->data_telemetry_link_summary_layout_, summaryWidth,
+        reflowHomeDeviceSummary(state_->data_telemetry_link_summary_layout_, leftWidth,
                                 scalePixels(28), scalePixels(2), scalePixels(2));
         if (QLayout *summaryLayout = state_->data_telemetry_summary_card_->layout())
         {
@@ -1648,6 +1666,11 @@ void MainWindow::reflowDeviceTelemetryData()
 
 void MainWindow::updateRemoteTelemetrySummaryLabel()
 {
+    if (state_->data_telemetry_summary_card_) {
+        auto *radio = static_cast<HomeRadioLinkCard *>(state_->data_telemetry_summary_card_->findChild<QFrame *>("homeRadioLinkCard"));
+        if (radio) radio->refresh(isRemoteSkyMode() && isRemoteSkyTcpMode(), isUiTestMode(),
+                                 state_->is_english_, state_->remote_sky_link_config_.tcpHost);
+    }
     if (!state_->data_telemetry_summary_card_ && !state_->device_config_.data_telemetry_summary_card)
     {
         return;

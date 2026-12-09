@@ -3623,6 +3623,17 @@ void requireHomeLinkRowsPacked(QWidget *summaryContainer)
 {
     const auto sections = sortedTelemetrySections(summaryContainer);
     require(sections.size() == 2, "Home summary contains only frequency and link rates");
+    auto *radio = summaryContainer->findChild<QFrame *>("homeRadioLinkCard");
+    auto *left = summaryContainer->findChild<QWidget *>("homeTelemetryLeftColumn");
+    require(radio && left && left->geometry().right() < radio->x() &&
+                summaryContainer->rect().contains(radio->geometry()) &&
+                radio->height() == left->height(),
+            "H300 panel occupies the right column and fits the summary height");
+    for (auto *label : radio->findChildren<QLabel *>()) {
+        require(label->width() >= label->minimumSizeHint().width() &&
+                    label->height() >= label->minimumSizeHint().height(),
+                "H300 text fits the radio panel");
+    }
     auto *section = sections.at(1);
     auto pills = section->findChildren<QFrame *>(QStringLiteral("homeTelemetrySummaryPill"));
     std::sort(pills.begin(), pills.end(), [](QFrame *a, QFrame *b) {
@@ -5595,6 +5606,36 @@ int main(int argc, char **argv)
         }
         require(false, "main window exposes requested font-scale action");
     };
+
+    if (app.arguments().contains(QStringLiteral("--h300-layout-only")))
+    {
+        for (bool dark : {false, true}) {
+            QSettings settings("VaporView", "MainWindow");
+            settings.setValue("dark_theme_enabled", dark);
+            settings.setValue("is_english", false);
+            MainWindow window;
+            window.resize(1280, 850);
+            window.show();
+            processEventsFor(200);
+            auto *preview = window.findChild<QAction *>("uiTestModeAction");
+            require(preview, "H300 preview action exists");
+            if (!preview->isChecked()) preview->trigger();
+            auto *overview = window.findChild<QSplitter *>("homeOverviewSplitter")->widget(0);
+            auto *summary = overview->findChild<QWidget *>("homeTelemetrySummaryContainer");
+            for (int scale : {100, 130}) {
+                triggerFontScaleAction(window, scale);
+                for (int language = 0; language < 2; ++language) {
+                    processEventsFor(250);
+                    requireHomeLinkRowsPacked(summary);
+                    requireHomeDeviceMinimumWidthMatchesControls(&window);
+                    QMetaObject::invokeMethod(&window, "onSwitchLanguage", Qt::DirectConnection);
+                }
+            }
+            if (preview->isChecked()) preview->trigger();
+            triggerFontScaleAction(window, 100);
+        }
+        return 0;
+    }
 
     if (app.arguments().contains(QStringLiteral("--home-motion-width-only")))
     {

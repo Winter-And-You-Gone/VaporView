@@ -1,3 +1,4 @@
+#include "HomeRadioLinkCard.h"
 #include "SkyHostHistory.h"
 #include "ground/wave/WaterProfileAccumulator.h"
 #include "shared/WaterCalibrationUnits.h"
@@ -5569,7 +5570,14 @@ void MainWindow::setupConfigPanel()
     state_->data_telemetry_summary_card_->setObjectName(QStringLiteral("homeTelemetrySummaryContainer"));
     state_->data_telemetry_summary_card_->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
     state_->data_telemetry_summary_card_->setToolTip(QString());
-    auto *telemetrySummaryLayout = new QVBoxLayout(state_->data_telemetry_summary_card_);
+    auto *columns = new QHBoxLayout(state_->data_telemetry_summary_card_);
+    columns->setContentsMargins(0, 0, 0, 0);
+    columns->setSpacing(scalePixels(4));
+    auto *left = new QWidget(state_->data_telemetry_summary_card_);
+    left->setObjectName("homeTelemetryLeftColumn");
+    columns->addWidget(left, 1);
+    columns->addWidget(new HomeRadioLinkCard(state_->data_telemetry_summary_card_));
+    auto *telemetrySummaryLayout = new QVBoxLayout(left);
     telemetrySummaryLayout->setContentsMargins(0, 0, 0, 0);
     telemetrySummaryLayout->setSpacing(2);
 

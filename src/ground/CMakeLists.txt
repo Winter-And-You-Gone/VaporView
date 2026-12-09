@@ -58,6 +58,7 @@ set(NAV_WINDOW_SOURCES
     ${CMAKE_SOURCE_DIR}/src/ground/main/GroundMainWindowRecording.cpp
     ${CMAKE_SOURCE_DIR}/src/ground/main/GroundMainWindowRemoteDevices.cpp
     ${CMAKE_SOURCE_DIR}/src/ground/main/GroundMainWindowSkyConfig.cpp
+    ${CMAKE_SOURCE_DIR}/src/ground/main/HomeRadioLinkCard.cpp
     ${CMAKE_SOURCE_DIR}/src/ground/main/GroundMainWindowSetup.cpp
     ${CMAKE_SOURCE_DIR}/src/ground/widgets/StorageManagerDialog.cpp
     ${CMAKE_SOURCE_DIR}/src/ground/main/GroundMainWindowState.cpp
