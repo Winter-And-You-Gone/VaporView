@@ -31,14 +31,42 @@ void rd105Relay()
     submit({{"op","instrument"},{"source",0x4a},{"action",2},{"address",0x2000},{"count",2},{"data","AC3GwA=="}},CommandErrorCode::ConfigApplyFailed);
     submit({{"op","device_temperature"},{"source",0x4a},{"celsius",30.0}},CommandErrorCode::ConfigApplyFailed);
     require(writeCount()==beforeLegacy,"Sky rejects legacy 6A temperature operations before any register write");
+    bool reportedConnectedPorts = false;
+    const auto portObserver = QObject::connect(&manager, &SkyDeviceManager::fpgaStatusChanged,
+        [&](const QJsonObject& status) {
+            const auto ports = status.value("tec103_ports").toObject();
+            if (status.value("tec103_connected").toBool() && ports.value("1").toObject().value("valid").toBool()
+                && ports.value("2").toObject().value("valid").toBool()) reportedConnectedPorts = true;
+        });
     submit({{"op","sensor"},{"source",0x4a},{"enabled",true}});
     waitUntil([&]{const auto data=manager.latestTemperatureController();return data.valid
         &&std::isfinite(data.channels[0].measured_temperature_c)&&std::isfinite(data.channels[1].measured_temperature_c);},
         "Sky merges typed native samples from two physical TEC103 instruments");
+    waitUntil([&] { return reportedConnectedPorts; }, "Sky broadcasts newly identified and valid TEC103 ports");
+    QObject::disconnect(portObserver);
     const auto data=manager.latestTemperatureController();
     require(data.device_address==1&&data.rs485_baud_index==-1&&std::isnan(data.internal_temperature_c),
         "Sky preserves actual device address and leaves nonshared globals unknown");
     require(manager.fpgaStatus().value("tec103_connected").toBool(),"Sky status reports both identified GPIO instruments");
+    int samples = 0;
+    int refreshes = 0;
+    auto refreshObserver = QObject::connect(&manager, &SkyDeviceManager::fpgaSnapshotReceived,
+        [&](quint64, const QJsonObject& event) {
+            if (event.value("event") == "operation_completed") ++refreshes;
+        });
+    QElapsedTimer pollingWindow;
+    pollingWindow.start();
+    int statusSignals = 0;
+    auto sampleObserver = QObject::connect(&manager, &SkyDeviceManager::temperatureControllerDataUpdated,
+        [&] { ++samples; });
+    auto statusObserver = QObject::connect(&manager, &SkyDeviceManager::fpgaStatusChanged,
+        [&] { ++statusSignals; });
+    waitUntil([&] { return samples >= 6; }, "stable TEC103 ports keep supplying typed samples");
+    QObject::disconnect(sampleObserver);
+    QObject::disconnect(statusObserver);
+    QObject::disconnect(refreshObserver);
+    // The independent one-second acquisition timer and completed register refreshes still publish status.
+    require(statusSignals <= refreshes + 1 + pollingWindow.elapsed() / 950, "stable TEC103 polling does not broadcast FPGA status");
     const auto commandsBeforePoll=commands.size();
     waitUntil([&]{return commands.size()>commandsBeforePoll;},
         "native polling continues while foreground controls remain available");

@@ -493,7 +493,8 @@ void FpgaDeviceController::advance()
             snapshotConfiguration();
             presentationTimer_.start();statusTimer_.start();
         }
-        busy_=false; emit hardwareValuesChanged(registers_);
+        busy_=false;
+        if (!polling) emit hardwareValuesChanged(registers_);
         if (rawOperation_) {
             reportRawResult(*rawOperation_,true,QStringLiteral("寄存器读回确认。"));
             rawOperation_.reset();
@@ -686,7 +687,7 @@ void FpgaDeviceController::fail(const QString& detail, bool operationScoped, boo
         extensionRequest_={};extensionResult_["ok"]=false;extensionResult_["detail"]=detail;
         emit extensionCompleted(extensionResult_);
     }
-    emit hardwareValuesChanged(registers_);
+    if (!polling || !ready_) emit hardwareValuesChanged(registers_);
     if(!polling || !ready_)emit connectionChanged(ready_,false,detail);
     if(!polling)emit snapshot(nowUs(),{{"event","operation_failed"},{"detail",detail},{"interrupted_by_motor_stop",interruptingForMotorStop_}});
 }

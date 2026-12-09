@@ -167,9 +167,11 @@ private:
     QTimer heartbeat_timer_;
     QTimer status_timer_;
     QTimer navigation_status_timer_;
-    QTimer fpga_serial_status_timer_;
-    QByteArray fpga_serial_status_pending_;
-    qint64 fpga_serial_status_sent_ms_ = -1000;
+    QTimer fpga_link_status_timer_;
+    QByteArray fpga_link_status_pending_;
+    qint64 fpga_link_status_sent_ms_ = -1000;
+    QJsonObject fpga_link_control_state_;
+    void resetFpgaLinkStatus();
     FpgaSerialBudget fpga_serial_budget_;
     RtcmStatusModel navigation_rtcm_status_;
     Session::NavigationStatusChangeTracker navigation_status_changes_;

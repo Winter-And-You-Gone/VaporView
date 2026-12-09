@@ -240,11 +240,11 @@ SkyRuntime::SkyRuntime(const SkyRuntimeOptions& options, QObject *parent)
     , device_manager_(this, options.telemetry_transport)
 {
     session_recorder_.recoverInterruptedSession(recordingDirectory());
-    fpga_serial_status_timer_.setSingleShot(true);
-    connect(&fpga_serial_status_timer_, &QTimer::timeout, this, [this] {
-        if (!fpga_serial_status_pending_.isEmpty()) {
-            const auto latest=std::move(fpga_serial_status_pending_);
-            fpga_serial_status_pending_.clear();
+    fpga_link_status_timer_.setSingleShot(true);
+    connect(&fpga_link_status_timer_, &QTimer::timeout, this, [this] {
+        if (!fpga_link_status_pending_.isEmpty()) {
+            const auto latest=std::move(fpga_link_status_pending_);
+            fpga_link_status_pending_.clear();
             sendLinkFrame(MsgType::FpgaStatus,latest);
         }
     });
@@ -586,12 +586,11 @@ bool SkyRuntime::start()
             if (maintenance_client_scope_ == QByteArrayLiteral("telemetry") && maintenance_cancel_) maintenance_cancel_->store(true);
             ++telemetry_stream_generation_;
             codec_.reset();
+            resetFpgaLinkStatus();
             rtcm_link_tracker_.reset();
         });
         connect(link, &TelemetryLink::openChanged, this, [this,link](bool open) {
-            fpga_serial_status_timer_.stop();
-            fpga_serial_status_pending_.clear();
-            fpga_serial_status_sent_ms_=-1000;
+            resetFpgaLinkStatus();
             if (const auto serial=qobject_cast<SerialTelemetryLink*>(link))
                 fpga_serial_budget_.reset(serial->baudRate(),command_clock_.elapsed());
             if (!open && maintenance_client_scope_ == QByteArrayLiteral("telemetry") && maintenance_cancel_) maintenance_cancel_->store(true);
@@ -773,8 +772,7 @@ void SkyRuntime::stop()
     heartbeat_timer_.stop();
     status_timer_.stop();
     navigation_status_timer_.stop();
-    fpga_serial_status_timer_.stop();
-    fpga_serial_status_pending_.clear();
+    resetFpgaLinkStatus();
 
     if (session_recorder_.isRecording() || session_recorder_.isPaused())
     {
@@ -2765,6 +2763,14 @@ void SkyRuntime::sendFrame(MsgType type, const QByteArray& payload)
     sendLinkFrame(type,payload);
 }
 
+void SkyRuntime::resetFpgaLinkStatus()
+{
+    fpga_link_status_timer_.stop();
+    fpga_link_status_pending_.clear();
+    fpga_link_status_sent_ms_ = -1000;
+    fpga_link_control_state_ = {};
+}
+
 void SkyRuntime::sendLinkFrame(MsgType type, const QByteArray& payload)
 {
     if (!link_ || !link_->isOpen())
@@ -2772,21 +2778,37 @@ void SkyRuntime::sendLinkFrame(MsgType type, const QByteArray& payload)
         return;
     }
     QByteArray physicalPayload=payload;
-    if (auto serial=qobject_cast<SerialTelemetryLink*>(link_.get()))
-    {
-        const qint64 now=command_clock_.elapsed();
-        if (type==MsgType::FpgaStatus)
-        {
-            const qint64 remaining=1000-(now-fpga_serial_status_sent_ms_);
-            if (remaining>0) {
-                fpga_serial_status_pending_=payload;
-                if (!fpga_serial_status_timer_.isActive()) fpga_serial_status_timer_.start(int(remaining));
-                return;
+    auto* serial = qobject_cast<SerialTelemetryLink*>(link_.get());
+    const qint64 now = command_clock_.elapsed();
+    if (type == MsgType::FpgaStatus && (serial || qobject_cast<TcpTelemetryLink*>(link_.get()))) {
+        QJsonObject control;
+        bool priority = false;
+        if (!serial) {
+            const auto status = QJsonDocument::fromJson(payload).object();
+            for (const auto key : {"connected", "ready", "busy", "recording_state", "storage_failed",
+                                   "tec103_connected", "tec103_identifying", "tec103_ports"}) {
+                const auto value = status.value(key);
+                control.insert(key, value);
+                if (value != fpga_link_control_state_.value(key)) priority = true;
             }
-            fpga_serial_status_timer_.stop();
-            fpga_serial_status_pending_.clear();
-            fpga_serial_status_sent_ms_=now;
+            const auto result = status.value("operation_result");
+            control.insert("operation_result", result);
+            if (!result.toObject().isEmpty() && result != fpga_link_control_state_.value("operation_result"))
+                priority = true;
         }
+        const qint64 remaining = 1000 - (now - fpga_link_status_sent_ms_);
+        if (!priority && remaining > 0) {
+            fpga_link_status_pending_ = payload;
+            if (!fpga_link_status_timer_.isActive()) fpga_link_status_timer_.start(int(remaining));
+            return;
+        }
+        fpga_link_status_timer_.stop();
+        fpga_link_status_pending_.clear();
+        fpga_link_status_sent_ms_ = now;
+        fpga_link_control_state_ = control;
+    }
+    if (serial)
+    {
         if (type==MsgType::FpgaSensor || type==MsgType::FpgaWaveformPreview || type==MsgType::FpgaCycleFeature)
         {
             // Never add diagnostic backlog ahead of control results. USB capture
