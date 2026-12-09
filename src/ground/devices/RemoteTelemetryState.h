@@ -27,6 +27,8 @@ public:
     bool statusFresh(qint64 nowMs, qint64 timeoutMs = 3000) const;
 
     void notePacket(VaporView::MsgType type, qint64 nowMs);
+    void noteCycleFeature(quint16 source, qint64 nowMs);
+    double cycleFeatureRate(quint16 source, qint64 nowMs) const;
     void noteWaveformPacket(quint16 channelId, qint64 nowMs);
     double packetRate(VaporView::MsgType type, qint64 nowMs = 0) const;
     double waveformPacketRate(quint16 channelId, qint64 nowMs = 0) const;
@@ -39,6 +41,7 @@ private:
     QHash<VaporView::SkyDeviceId, qint64> last_data_ms_;
     QHash<int, QVector<qint64>> packet_arrivals_ms_;
     QHash<int, QVector<qint64>> waveform_arrivals_ms_;
+    QHash<quint16, QVector<qint64>> cycle_feature_arrivals_ms_;
     qint64 last_status_ms_ = 0;
 };
 

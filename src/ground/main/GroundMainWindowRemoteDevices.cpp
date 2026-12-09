@@ -190,7 +190,7 @@ bool updateSummarySectionValues(QVBoxLayout *sectionLayout,
         }
 
         const QString valueText = summaryItemValueText(item, compactAvailabilityValues, english);
-        const bool fixedFrequencyWidth = item.valueWidthText == QStringLiteral("100.0 Hz");
+        const bool fixedFrequencyWidth = item.valueWidthText.endsWith(QStringLiteral(" Hz"));
         const bool compactWidth = !pill->property("deviceConfigLink").toBool() && !fixedFrequencyWidth;
         const QString widthText = compactWidth ? valueText : summaryItemWidthText(item, compactAvailabilityValues, english);
         const int requiredValueWidth = std::max(valueLabel->fontMetrics().horizontalAdvance(valueText),
@@ -1491,9 +1491,7 @@ MainWindow::RemoteTelemetrySummarySections MainWindow::remoteTelemetrySummarySec
             std::chrono::steady_clock::now() - state_->fpga_session_.statusTime < std::chrono::seconds(4));
         const auto packet = [&](VaporView::MsgType type) {
             if (!connected) return -1.0;
-            if (uiTestMode) return type == VaporView::MsgType::FpgaCycleFeature
-                && homeFpgaDeviceState(VaporView::SkyDeviceId::WaveTcp) != VaporView::DeviceState::Connected
-                ? 0.0 : uiTestSnapshot.telemetryStatusRateHz;
+            if (uiTestMode) return uiTestSnapshot.telemetryStatusRateHz;
             return state_->remote_sky_controller_->packetRate(type, true);
         };
         const auto preview = [&](quint16 channel) {
@@ -1502,6 +1500,13 @@ MainWindow::RemoteTelemetrySummarySections MainWindow::remoteTelemetrySummarySec
                 ? uiTestSnapshot.telemetryStatusRateHz : 0.0;
             return state_->remote_sky_controller_->waveformPacketRate(channel, true);
         };
+        const auto featureRate = [&](quint16 source) {
+            if (!connected) return -1.0;
+            if (uiTestMode) return preview(1);
+            return state_->remote_sky_controller_->cycleFeatureRate(source);
+        };
+        const double dlia0 = featureRate(0x30);
+        const double dlia1 = featureRate(0x31);
         const auto cycles = state_->fpga_session_.remoteStatus.value("acquisition_cycles").toObject();
         const double cycleWindow = cycles.value("window_ms").toDouble();
         bool cycleCountValid = false;
@@ -1510,7 +1515,7 @@ MainWindow::RemoteTelemetrySummarySections MainWindow::remoteTelemetrySummarySec
             ? cycleCount * 1000.0 / cycleWindow : -1.0;
         const double rates[] = {packet(VaporView::MsgType::TelemetryBasic),
             packet(VaporView::MsgType::TelemetryStatus), preview(1), preview(4),
-            packet(VaporView::MsgType::FpgaCycleFeature), uiTestMode ? preview(1) : cycleRate};
+            std::max(dlia0, dlia1), uiTestMode ? preview(1) : cycleRate};
         const QStringList labels = state_->is_english_
             ? QStringList{QStringLiteral("Basic telemetry"), QStringLiteral("Telemetry status"), QStringLiteral("H1/H2 preview"), QStringLiteral("Normalized H2 preview"), QStringLiteral("Waveform features"), QStringLiteral("Acquisition cycles")}
             : QStringList{QStringLiteral("基础遥测"), QStringLiteral("遥测状态"), QStringLiteral("原始波形预览（H1/H2）"), QStringLiteral("归一化二次谐波预览"), QStringLiteral("波形特征值"), QStringLiteral("采集周期频率")};
@@ -1518,16 +1523,19 @@ MainWindow::RemoteTelemetrySummarySections MainWindow::remoteTelemetrySummarySec
             QStringLiteral("地面端每秒收到的天空端状态消息数，用于更新设备连接、记录及系统状态。它不表示波形采集频率。"),
             QStringLiteral("FPGA 输出的 H1/H2 波形预览。为节省远程带宽，预览可抽稀；此处显示地面端每秒收到的完整预览数，不是 ADC 采样率，也不代表传输了全部原始点。"),
             QStringLiteral("由同周期 H1/H2 计算得到的归一化二次谐波形状，为 H2/mean(H1)；仅 IQ 格式使用幅值比。显示每秒有效预览更新次数，横轴为周期内采样位置，不是逐周期峰值趋势。"),
-            QStringLiteral("地面端每秒收到的 FPGA 周期特征消息数。日常监测的双通道合计目标由“特征上报 Hz”控制；定标采集期间逐周期上传。归一化二次谐波峰值应由完整周期计算后传输，用于绘制随时间变化的“峰值波形”；不能从抽稀预览重新求峰值代替。其它特征仅按实际支持内容提供。"),
+            QStringLiteral("完整周期特征包含归一化二次谐波峰值。左侧为 DLIA0（1368 nm 原位），右侧为 DLIA1（816 nm 遥测），分别统计最近 5 秒实收频率。日常监测默认合计 10 Hz，双路持续采集时各约 5 Hz。定标采集期间逐周期上传。"),
             QStringLiteral("天空端每秒实际收到的完整有效 FPGA 波形周期数。它不同于预览接收频率、特征消息接收频率和 ADC 点采样率；不能用配置目标频率或地面接收包数代替。")};
         for (int i = 0; i < 6; ++i) {
             const bool available = connected && (i < 2 || fpgaStatusFresh) && rates[i] >= 0.0;
-            const QString value = formatFrequencyText(available ? rates[i] : 0.0);
-            const QString widthText = frequencyWidthText;
+            const QString value = i == 4
+                ? QStringLiteral("%1 + %2 Hz").arg(available ? std::max(0.0, dlia0) : 0.0)
+                                               .arg(available ? std::max(0.0, dlia1) : 0.0)
+                : formatFrequencyText(available ? rates[i] : 0.0);
+            const QString widthText = i == 4 ? QStringLiteral("100.0 + 100.0 Hz") : frequencyWidthText;
             auto item = makeItem(labels[i], value, available, widthText);
             item.tooltip = explanations[i];
-            if (i < 5) item.tooltip += QStringLiteral(" 以最近 5 秒收到的事件数除以 5 秒统计；超过 5 秒无事件显示 0.0 Hz。");
-            if (i >= 2 && i <= 4)
+            if (i < 4) item.tooltip += QStringLiteral(" 以最近 5 秒收到的事件数除以 5 秒统计；超过 5 秒无事件显示 0.0 Hz。");
+            if (i >= 2 && i <= 3)
                 item.tooltip += QStringLiteral(" 统计口径：DLIA0（1368 nm 原位）与 DLIA1（816 nm 遥测）两路合计，不是单通道频率。预览未收到或过期时请检查采集和预览上传状态。");
             if (i == 5)
                 item.tooltip += QStringLiteral(" 天空端在预览抽稀前统计实际收到的完整有效 DLIA0/1 周期，以周期数除以实际统计时间窗；双通道合计，不使用目标频率或地面特征接收率。旧天空端未提供该统计时显示 0.0 Hz。");
@@ -1939,7 +1947,7 @@ void MainWindow::updateRemoteTelemetrySummaryLabel()
             valueLabel->setTextFormat(Qt::PlainText);
             valueLabel->ensurePolished();
             valueLabel->setMinimumHeight(valueLabel->fontMetrics().height() + scalePixels(2));
-            const bool fixedFrequencyWidth = item.valueWidthText == QStringLiteral("100.0 Hz");
+            const bool fixedFrequencyWidth = item.valueWidthText.endsWith(QStringLiteral(" Hz"));
             const QString widthValue = (useSideTitle || fixedFrequencyWidth)
                 ? summaryItemWidthText(item, compactAvailabilityValues, state_->is_english_)
                 : valueText;

@@ -998,6 +998,8 @@ static void remoteHomeActions()
             }
             require(found, "actual summary labels are not overwritten by legacy titles");
         }
+        require(summary.rateItems[4].value == QStringLiteral("0 + 0 Hz"),
+                "FPGA feature display reserves one rate for each DLIA source");
         require(summary.rateItems[5].value == QStringLiteral("0.0 Hz"),
                 "acquisition rate does not substitute received feature rate");
         const QSize original = window.size();

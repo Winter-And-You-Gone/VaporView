@@ -3882,6 +3882,7 @@ void MainWindow::setupDeviceConfigPage()
     state_->device_config_.remote_sky_telemetry_basic_spin = createRateSpin();
     state_->device_config_.remote_sky_telemetry_basic_spin->setObjectName(QStringLiteral("deviceRemoteSkyTelemetryBasicSpin"));
     state_->device_config_.remote_sky_telemetry_feature_spin = createRateSpin();
+    state_->device_config_.remote_sky_telemetry_feature_spin->setValue(VaporView::TelemetryRateConfig{}.feature_rate_hz);
     state_->device_config_.remote_sky_telemetry_feature_spin->setObjectName(QStringLiteral("deviceRemoteSkyTelemetryFeatureSpin"));
     state_->device_config_.remote_sky_telemetry_waveform_spin = createRateSpin();
     state_->device_config_.remote_sky_telemetry_waveform_spin->setObjectName(QStringLiteral("deviceRemoteSkyTelemetryWaveformSpin"));
@@ -4711,10 +4712,14 @@ void MainWindow::updateDeviceConfigTexts()
     labelPreview(state_->device_config_.adcPreview, QStringLiteral("ADC"));
     labelPreview(state_->device_config_.dliaPreview, QStringLiteral("DLIA"));
     if (state_->device_config_.remote_sky_telemetry_basic_lbl) state_->device_config_.remote_sky_telemetry_basic_lbl->setText(state_->is_english_ ? "Basic Hz:" : "基础遥测 Hz:");
-    if (state_->device_config_.remote_sky_telemetry_feature_lbl) state_->device_config_.remote_sky_telemetry_feature_lbl->setText(state_->is_english_ ? "Feature report Hz:" : "特征上报 Hz:");
-    const QString featureTip = state_->is_english_
-        ? QStringLiteral("Total live feature reports per second across active DLIA channels. Calibration capture streams every cycle.")
-        : QStringLiteral("日常监测时，两路 DLIA 共用此上报频率，轮流发送最新完整周期的特征。定标采集期间逐周期上传。");
+    if (state_->device_config_.remote_sky_telemetry_feature_lbl) state_->device_config_.remote_sky_telemetry_feature_lbl->setText(isFpgaRelayPath()
+        ? (state_->is_english_ ? "DLIA cycle features (total Hz):" : "双路 DLIA 周期特征总 Hz:")
+        : (state_->is_english_ ? "TCP waveform features (Hz):" : "TCP 波形特征 Hz:"));
+    const QString featureTip = !isFpgaRelayPath()
+        ? (state_->is_english_ ? QStringLiteral("TCP waveform feature reports per second.") : QStringLiteral("旧 TCP 波形源每秒上报的波形特征条数。"))
+        : state_->is_english_
+        ? QStringLiteral("Full-cycle features include the normalized second-harmonic peak. Default 10 Hz total, about 5 Hz per channel with both active. Calibration capture streams every cycle.")
+        : QStringLiteral("包含完整周期的归一化二次谐波峰值。日常监测默认合计 10 Hz，两路持续采集时轮流发送，每路约 5 Hz。单路采集时可使用全部额度。定标采集期间逐周期上传。");
     state_->device_config_.remote_sky_telemetry_feature_lbl->setToolTip(featureTip);
     state_->device_config_.remote_sky_telemetry_feature_spin->setToolTip(featureTip);
     if (state_->device_config_.remote_sky_telemetry_waveform_lbl) state_->device_config_.remote_sky_telemetry_waveform_lbl->setText(state_->is_english_ ? "Default preview Hz:" : "默认预览 Hz:");
