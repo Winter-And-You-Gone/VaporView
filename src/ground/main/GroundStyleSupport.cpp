@@ -958,6 +958,7 @@ QLabel#homeDeviceStatusCapsule[connected="false"] {
     border: 1px solid @vv-hd-bad;
     color: @vv-hd-bad;
 }
+QLabel#homeDeviceStatusCapsule[state="unknown"], QFrame#deviceConfigDeviceCapsule[state="unknown"],
 QLabel#homeDeviceStatusCapsule[state="disabled"], QFrame#deviceConfigDeviceCapsule[state="disabled"] {
     background-color: @vv-surface-alt;
     border: 1px solid @vv-border;

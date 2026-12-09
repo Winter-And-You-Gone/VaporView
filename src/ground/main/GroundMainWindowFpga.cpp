@@ -1455,6 +1455,10 @@ void MainWindow::receiveRemoteFpgaStatus(const QJsonObject& status)
     }
     const auto previousStatus = state_->fpga_session_.remoteStatus;
     if (isRemoteSkyMode() && isFpgaRelayPath() &&
+        (!state_->fpga_session_.remoteReady() || !status.value("ready").toBool() ||
+         previousStatus.value("simulation").toBool() != status.value("simulation").toBool()))
+        state_->home_online_fpga_sensors_.clear();
+    if (isRemoteSkyMode() && isFpgaRelayPath() &&
         ((previousStatus.value("ready").toBool() && !status.value("ready").toBool()) ||
          previousStatus.value("simulation").toBool() != status.value("simulation").toBool())) {
         clearFlightMeasurements();
