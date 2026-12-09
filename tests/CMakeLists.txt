@@ -1891,6 +1891,14 @@ add_dependencies(gateway_settings_test VaporViewRuntimeResources)
 vaporview_add_test(NAME gateway_settings_test COMMAND gateway_settings_test)
 set_tests_properties(gateway_settings_test PROPERTIES LABELS "integration;gateway;ui" TIMEOUT 60)
 
+vaporview_add_test(NAME h300_layout_test COMMAND main_window_layout_test --h300-layout-only)
+set_tests_properties(h300_layout_test PROPERTIES LABELS "integration;ui")
+
+add_executable(h300_radio_link_test h300_radio_link_test.cpp)
+target_link_libraries(h300_radio_link_test PRIVATE vaporview_ground_device_core)
+vaporview_add_test(NAME h300_radio_link_test COMMAND h300_radio_link_test)
+set_tests_properties(h300_radio_link_test PROPERTIES LABELS "fast")
+
 add_custom_target(VaporViewTests)
 add_custom_target(VaporViewFastTests)
 get_property(registered_tests DIRECTORY PROPERTY TESTS)
@@ -1903,6 +1911,7 @@ foreach(test IN LISTS registered_tests)
             add_dependencies(VaporViewFastTests ${build_target})
         endif()
     endif()
+    set_property(TEST ${test} APPEND PROPERTY ENVIRONMENT "VAPORVIEW_DISABLE_H300_PROBE=1")
     # Separate desktops and sandboxed settings remove the GUI serialization requirement.
     # Performance measurements also need isolation from other tests' load.
     if(WIN32 AND NOT "${test}" STREQUAL "main_window_hover_responsiveness_test"

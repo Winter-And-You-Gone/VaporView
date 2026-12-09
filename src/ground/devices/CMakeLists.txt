@@ -28,6 +28,8 @@ target_link_libraries(vaporview_ground_temperature_command_state PUBLIC
 )
 
 add_library(vaporview_ground_device_core STATIC
+    H300NetAtProtocol.cpp
+    H300RadioLinkMonitor.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/RemoteConfigSession.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/RemoteConfigSession.h
     ${CMAKE_CURRENT_SOURCE_DIR}/FpgaControlSession.cpp
@@ -71,6 +73,8 @@ target_link_libraries(vaporview_ground_device_core PUBLIC
     vaporview_app_config
     vaporview_ground_device_policy
     vaporview_protocol
+    Qt6::Gui
+    Qt6::Network
     vaporview_geo_core
     Qt6::Core
 )
