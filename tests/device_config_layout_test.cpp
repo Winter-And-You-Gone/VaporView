@@ -2143,6 +2143,11 @@ int main(int argc, char **argv)
     }
     require(remoteConfigAutoLoaded,
             "page-open-before-Sky lifecycle auto-reads relay SkyConfig and locks remote serial fields");
+    {
+        auto *label = findExactLabel(deviceConfigPage, QStringLiteral("双路 DLIA 周期特征总 Hz:"));
+        require(label && label->toolTip().contains(QStringLiteral("归一化二次谐波峰值")),
+                "feature rate label and tooltip follow the loaded transport before Apply");
+    }
     require(sensorTransportPathCombo->isEnabled(),
             "remote telemetry keeps the FPGA relay path selector enabled after SkyConfig loads");
     require(!epsilonPortCombo->isEnabled() && !epsilonBaudCombo->isEnabled() &&
@@ -2168,6 +2173,11 @@ int main(int argc, char **argv)
     remoteConfig.sensor_transport_path = VaporView::SensorTransportPath::DirectDevices;
     window.testInjectRemoteSkyConfig(remoteConfig.toJson());
     VaporViewTest::processEventsFor(160);
+    {
+        auto *label = findExactLabel(deviceConfigPage, QStringLiteral("TCP 波形特征 Hz:"));
+        require(label && label->toolTip().contains(QStringLiteral("TCP 波形源")),
+                "feature rate label and tooltip follow the loaded transport before Apply");
+    }
     require(restore->isHidden() && restoreHint->isHidden(), "direct mode keeps the original device header");
     require(getSkyConfigRequests == 1,
             "Remote link-open lifecycle sends one automatic GetSkyConfig request");
