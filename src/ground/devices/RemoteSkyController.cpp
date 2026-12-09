@@ -186,11 +186,11 @@ RemoteSkyController::RemoteSkyController(QObject *parent)
         }, Qt::QueuedConnection);
     }, Qt::DirectConnection);
     connect(&service_, &GroundTelemetryService::fpgaCycleFeatureUpdated, this,
-        [this](quint64, const FpgaWave::CompletedStream&) {
+        [this](quint64, const FpgaWave::CompletedStream& stream) {
             const auto generation = service_.linkGeneration();
-            QMetaObject::invokeMethod(this, [this, generation] {
+            QMetaObject::invokeMethod(this, [this, generation, source = stream.source] {
                 if (isCurrentOpenEvent(generation))
-                    state_.notePacket(MsgType::FpgaCycleFeature, QDateTime::currentMSecsSinceEpoch());
+                    state_.noteCycleFeature(source, QDateTime::currentMSecsSinceEpoch());
             }, Qt::QueuedConnection);
         }, Qt::DirectConnection);
     connect(&service_, &GroundTelemetryService::deviceOperationResponseReceived,
@@ -638,6 +638,11 @@ qint64 RemoteSkyController::lastDeviceDataMs(SkyDeviceId device) const
 double RemoteSkyController::packetRate(MsgType type, bool requireFresh) const
 {
     return state_.packetRate(type, requireFresh ? QDateTime::currentMSecsSinceEpoch() : 0);
+}
+
+double RemoteSkyController::cycleFeatureRate(quint16 source) const
+{
+    return state_.cycleFeatureRate(source, QDateTime::currentMSecsSinceEpoch());
 }
 
 double RemoteSkyController::waveformPacketRate(quint16 channelId, bool requireFresh) const

@@ -13,6 +13,7 @@ void RemoteTelemetryState::reset()
     last_data_ms_.clear();
     packet_arrivals_ms_.clear();
     waveform_arrivals_ms_.clear();
+    cycle_feature_arrivals_ms_.clear();
     last_status_ms_ = 0;
 }
 
@@ -21,6 +22,7 @@ void RemoteTelemetryState::markLinkClosed()
     last_status_ms_ = 0;
     packet_arrivals_ms_.clear();
     waveform_arrivals_ms_.clear();
+    cycle_feature_arrivals_ms_.clear();
 }
 
 void RemoteTelemetryState::setDeviceState(VaporView::SkyDeviceId device, VaporView::DeviceState state)
@@ -102,6 +104,18 @@ double RemoteTelemetryState::rateFromArrivals(const QVector<qint64>& arrivals, q
 void RemoteTelemetryState::notePacket(VaporView::MsgType type, qint64 nowMs)
 {
     noteArrival(packet_arrivals_ms_[static_cast<int>(type)], nowMs);
+}
+
+void RemoteTelemetryState::noteCycleFeature(quint16 source, qint64 nowMs)
+{
+    notePacket(MsgType::FpgaCycleFeature, nowMs);
+    if (source == 0x30 || source == 0x31)
+        noteArrival(cycle_feature_arrivals_ms_[source], nowMs);
+}
+
+double RemoteTelemetryState::cycleFeatureRate(quint16 source, qint64 nowMs) const
+{
+    return rateFromArrivals(cycle_feature_arrivals_ms_.value(source), nowMs);
 }
 
 void RemoteTelemetryState::noteWaveformPacket(quint16 channelId, qint64 nowMs)

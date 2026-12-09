@@ -51,7 +51,15 @@ int main(int argc, char **argv)
     require(state.packetRate(VaporView::MsgType::TelemetryBasic, 7001) < 0 &&
             state.waveformPacketRate(2, 7001) < 0,
             "stopped streams expire even if status messages continue");
+    state.noteCycleFeature(0x30, 1000);
+    state.noteCycleFeature(0x30, 1500);
+    state.noteCycleFeature(0x31, 2000);
+    require(state.cycleFeatureRate(0x30, 2000) == 0.4 && state.cycleFeatureRate(0x31, 2000) == 0.2,
+            "cycle feature arrivals are counted independently for each DLIA source");
+    require(state.cycleFeatureRate(0x30, 6501) < 0 && state.cycleFeatureRate(0x31, 6501) == 0.2,
+            "each DLIA rate expires independently");
     state.markLinkClosed();
+    require(state.cycleFeatureRate(0x31, 2000) < 0, "closing the link clears channel rates");
     require(state.lastStatusMs() == 0 && state.packetRate(VaporView::MsgType::TelemetryBasic) == 0.0,
             "link close invalidates status and packet rates");
     require(state.deviceState(VaporView::SkyDeviceId::Epsilon) == VaporView::DeviceState::Connected,
