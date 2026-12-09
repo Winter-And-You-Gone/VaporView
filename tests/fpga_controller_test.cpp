@@ -636,10 +636,11 @@ void ai8ScanPresentation(){
     QVector<FpgaSensor::AdaptedMeasurements> presentations;
     QObject::connect(&f.controller,&FpgaDeviceController::measurementUpdated,&f.controller,
         [&](const auto& value){if(value.reading.source==0x46)presentations.append(value);});
-    const auto feed=[&](int channel,int pv,quint32 alarm,quint64 timestamp) {
+    const auto feed=[&](int channel,int pv,quint32 alarm,quint64 timestamp,bool online=true) {
         FpgaSensor::Reading reading;reading.source=0x46;reading.kind=FpgaSensor::SensorKind::Ai8;reading.schema=3;
         reading.validity.structure=reading.validity.crc=reading.validity.deviceOnline=reading.validity.measurement=true;
-        reading.timestamp=timestamp;reading.ai8Channel=channel;reading.ai8DeviceStatus=1;reading.ai8DeviceError=0;
+        reading.validity.deviceOnline=online;
+        reading.timestamp=timestamp;reading.ai8Channel=channel;reading.ai8DeviceStatus=online?1:2;reading.ai8DeviceError=0;
         reading.ai8PvRaw=pv;reading.ai8SpRaw=300;reading.ai8SvRaw=300;reading.ai8OpRaw=0;
         reading.ai8Alarm=alarm;reading.ai8Control=0;reading.ai8Host=alarm?0x200:0;
         reading.ai8SetResult=0;reading.ai8SampleCounter=quint32(timestamp);
@@ -659,6 +660,13 @@ void ai8ScanPresentation(){
 
     presentations.clear();
     feed(2,260,0,10);
+    feed(2,0,0,11,false);
+    waitUntil([&] {
+        for (const auto& entry : presentations)
+            if (entry.ai8Live && entry.ai8Live->mainStatusValid && entry.ai8Live->measuredC[1]==26 &&
+                entry.ai8Live->measuredC[7]==28) return true;
+        return false;
+    }, "one offline frame retains both channels in the live presentation");
     QElapsedTimer streaming;streaming.start();
     QTimer channelOne;channelOne.setInterval(25);
     QObject::connect(&channelOne,&QTimer::timeout,&f.controller,[&] {

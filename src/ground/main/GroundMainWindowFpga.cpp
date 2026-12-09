@@ -89,6 +89,8 @@ void MainWindow::syncFpgaDeviceConfigUi()
     }
     const auto extensions=homeFpgaExtensions();
     const auto values=homeFpgaRegisters();
+    if (relay && values.contains(0x6604) && !(values.value(0x6604) & 1))
+        state_->home_online_fpga_sensors_.remove(0x46);
     using namespace VaporView::Ground::Devices;
     auto call=relay?makeFpgaInstrumentCall(this,[this](const QJsonObject& request,FpgaInstrumentReply reply){submitFpgaInstrument(request,std::move(reply));}):FpgaInstrumentCall{};
     const QString ai8Unsupported = state_->is_english_
@@ -1306,7 +1308,7 @@ void MainWindow::setupFpgaControlPage()
         {
             if (reading.validity.structure && reading.validity.crc) {
                 if (reading.validity.deviceOnline) state_->home_online_fpga_sensors_.insert(reading.source);
-                else state_->home_online_fpga_sensors_.remove(reading.source);
+                else if (reading.source != 0x46) state_->home_online_fpga_sensors_.remove(reading.source);
             }
             page->updateSensor(reading);
             updateInternalEnvironment(reading);
@@ -1536,7 +1538,10 @@ void MainWindow::receiveFpgaMeasurements(const VaporView::FpgaSensor::AdaptedMea
     if (state_->session_replay_ || (isRemoteSkyMode()&&!isUiTestMode()) || (isUiTestMode()&&!isFpgaRelayPath())) return;
     syncExternalSensorRoute();
     const auto &r = m.reading;
-    if (r.validity.structure && r.validity.crc) {
+    if (r.source == 0x46 && m.ai8Live) {
+        if (m.ai8Live->mainStatusValid) state_->home_online_fpga_sensors_.insert(r.source);
+        else state_->home_online_fpga_sensors_.remove(r.source);
+    } else if (r.source != 0x46 && r.validity.structure && r.validity.crc) {
         if (r.validity.deviceOnline) state_->home_online_fpga_sensors_.insert(r.source);
         else state_->home_online_fpga_sensors_.remove(r.source);
     }
@@ -1546,7 +1551,7 @@ void MainWindow::receiveFpgaMeasurements(const VaporView::FpgaSensor::AdaptedMea
     // A scan publishes the aggregate once, followed by individual channel updates.
     if (r.kind != VaporView::FpgaSensor::SensorKind::Ai8 || m.ai8Live) {
         const bool ai8Healthy = m.ai8Live && (m.ai8Live->valid ||
-            (m.ai8 && m.ai8->snapshotValid && !m.ai8->systemFault));
+            (m.ai8Live->mainStatusValid && !(m.ai8Live->mainStatusRaw & 0x100)));
         const bool deviceValid = m.ai8Live ? ai8Healthy : valid;
         if (deviceValid) state_->fpga_sources_.insert(r.source); else state_->fpga_sources_.remove(r.source);
     }

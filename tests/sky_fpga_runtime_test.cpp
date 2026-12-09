@@ -32,6 +32,14 @@ public:
         runtime.device_manager_.setState(SkyDeviceId::Ai8TemperatureController, state);
         runtime.device_manager_.handleAi8TemperatureControllerData(data);
     }
+    static void resendRelayAi8(SkyRuntime& runtime, quint64 ageUs) {
+        auto& manager = runtime.device_manager_;
+        manager.config_.sensor_transport_path = SensorTransportPath::FpgaRelay;
+        manager.config_.fpga.enabled = true;
+        manager.config_.fpga.configuration.ai8.pollIntervalMs = 3000;
+        manager.ai8_temperature_controller_status_.last_data_time_us = runtime.currentTimestampUs() - ageUs;
+        runtime.sendAi8TemperatureControllerStatus();
+    }
     static void resendStaleAi8(SkyRuntime& runtime) {
         runtime.device_manager_.setState(SkyDeviceId::Ai8TemperatureController, DeviceState::Error);
         runtime.device_manager_.ai8_temperature_controller_status_.last_data_time_us = 1;
@@ -569,6 +577,10 @@ static void ai8FaultStatusTest()
     SkyRuntimeEpsilonContextTestAccess::deliverAi8(runtime, fault, DeviceState::Disconnected);
     SkyRuntimeEpsilonContextTestAccess::resendStaleAi8(runtime);
     require(received.size() == 3, "disconnected or stale AI8 snapshots are not transmitted");
+    SkyRuntimeEpsilonContextTestAccess::resendRelayAi8(runtime, 8000000);
+    require(received.size() == 4, "slow FPGA scan remains fresh for three poll intervals");
+    SkyRuntimeEpsilonContextTestAccess::resendRelayAi8(runtime, 10000000);
+    require(received.size() == 4, "slow FPGA scan expires beyond its configured window");
 }
 
 class FailingFpgaTransport final : public FpgaUsbTransport {
@@ -727,7 +739,15 @@ static void airborneWaterPreviewTest()
     QTemporaryDir root;
     SkyRuntimeOptions options;
     options.config_path = root.filePath("sky_config.json");
+    options.telemetry_tcp_port = 0;
+    options.simulate_data = true;
+    auto config = SkyConfig::defaults();
+    config.sensor_transport_path = SensorTransportPath::FpgaRelay;
+    config.fpga.enabled = true;
+    config.telemetry.feature_rate_hz = 5;
+    require(config.saveToFile(options.config_path), "save 5 Hz feature rate");
     SkyRuntime runtime(options);
+    require(runtime.start(), "start airborne feature timer");
     const auto file = [](int wave, double slope, char hashDigit) {
         auto run = calibrationSnapshot()["runtime"].toObject();
         const auto key = QString::number(wave);
@@ -769,6 +789,9 @@ static void airborneWaterPreviewTest()
     auto* manager=runtime.findChild<SkyDeviceManager*>();
     require(manager, "Sky has a measurement source");
     QMap<int,double> observed;
+    QVector<qint64> arrivals;
+    QElapsedTimer clock;
+    clock.start();
     QObject::connect(&runtime,&SkyRuntime::telemetryFrameReady,[&](MsgType type,const QByteArray& payload){
         if(type!=MsgType::FpgaCycleFeature) return;
         FpgaWave::CompletedStream frame;
@@ -776,6 +799,8 @@ static void airborneWaterPreviewTest()
         require(FpgaRemote::parseCycleFeature(payload,time,frame) && time==1700000000000000ULL,
                 "preview carries the airborne acquisition time before any navigation fix");
         require(frame.waterFileSha==QString(64,frame.source==0x31 ? 'a' : 'b'),"preview identifies the channel's own file");
+        arrivals.append(clock.elapsed());
+        require(frame.featureSequence == quint64(arrivals.size()), "published feature sequences are contiguous");
         observed[frame.source]=frame.waterIntegral;
     });
     for (int channel : {0x30,0x31}) {
@@ -786,9 +811,14 @@ static void airborneWaterPreviewTest()
         frame.normalizedFeature->peak=2;
         frame.normalizedFeature->peakIndex=1;
         frame.normalizedFeature->validPoints=3;
-        emit manager->fpgaHarmonicCycleReady(1700000000000000ULL,frame);
+        for (int i = 0; i < 20; ++i) {
+            frame.cycleId = i;
+            emit manager->fpgaHarmonicCycleReady(1700000000000000ULL,frame);
+        }
     }
     waitUntil([&]{return observed.size()==2;},"Sky reports both results before recording starts");
+    require(arrivals.size() == 2 && arrivals.last() - arrivals.first() >= 150,
+            "5 Hz is a shared reporting budget across both DLIA channels");
     require(observed[0x30]==0.5 && observed[0x31]==20, "distinct onboard coefficients produce both integrals");
 }
 

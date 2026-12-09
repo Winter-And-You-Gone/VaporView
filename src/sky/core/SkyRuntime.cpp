@@ -30,6 +30,7 @@
 #include <QtGlobal>
 #include <QtEndian>
 #include <algorithm>
+#include <utility>
 #include <cmath>
 #include <limits>
 #include <memory>
@@ -404,20 +405,21 @@ SkyRuntime::SkyRuntime(const SkyRuntimeOptions& options, QObject *parent)
                 if(reference.isEmpty()){calibration_run_.clear();calibration_waves_.close(); emit device_manager_.recordingRawRequested(false);}
                 else j["raw_wave"]=reference;
             }
-            j["stream_id"]=fpga_feature_stream_;j["event_sequence"]=QString::number(++fpga_feature_sequence_);
+
             if (!preview_calibration_.isEmpty()) {
                 Session::HarmonicLayout layout;
                 layout.channel = stream.source;
                 layout.originalPoints = stream.totalPoints;
                 const auto row = Session::calculateRuntimeConcentration(preview_calibration_, fpga_feature_stream_,
-                    t, fpga_feature_sequence_, layout, *stream.normalizedFeature);
+                    t, stream.cycleId, layout, *stream.normalizedFeature);
                 j["water_integral"] = row["initial_concentration"];
                 j["water_status"] = row["status"];
                 j["water_file_sha"] = row["vcal_sha256"];
             }
-            // A sequence gap is observable at the receiver and pauses collection.
-            if(fpga_features_.size()>=4096)fpga_features_.pop_front();
-            fpga_features_.push_back(QJsonDocument(j).toJson(QJsonDocument::Compact));
+            if (calibration_run_.isEmpty())
+                latest_fpga_features_[stream.source - 0x30] = std::move(j);
+            else
+                queueFpgaFeatureLocked(std::move(j));
         },Qt::DirectConnection);
     connect(&device_manager_, &SkyDeviceManager::fpgaSnapshotReceived, this,
         [this](quint64 t, const QJsonObject& snapshot) {
@@ -689,6 +691,11 @@ bool SkyRuntime::start()
     }
 
     updateTimerIntervals();
+    {
+        std::lock_guard lock(fpga_feature_mutex_);
+        latest_fpga_features_ = {};
+        fpga_features_.clear();
+    }
     basic_timer_.start();
     feature_timer_.start();
     waveform_timer_.start();
@@ -1257,8 +1264,28 @@ void SkyRuntime::sendBasicTelemetry()
     sendFrame(MsgType::TelemetryBasic, TelemetryCodec::serializeBasicTelemetry(data));
 }
 
+void SkyRuntime::queueFpgaFeatureLocked(QJsonObject feature)
+{
+    feature["stream_id"] = fpga_feature_stream_;
+    feature["event_sequence"] = QString::number(++fpga_feature_sequence_);
+    if (fpga_features_.size() >= 4096) fpga_features_.pop_front();
+    fpga_features_.push_back(QJsonDocument(feature).toJson(QJsonDocument::Compact));
+}
+
 void SkyRuntime::sendWaveformFeature()
 {
+    if (usesFpgaRelay(device_manager_.config())) {
+        std::lock_guard lock(fpga_feature_mutex_);
+        for (int offset = 0; offset < 2; ++offset) {
+            const int channel = (next_feature_channel_ + offset) % 2;
+            auto &latest = latest_fpga_features_[channel];
+            if (latest.isEmpty()) continue;
+            queueFpgaFeatureLocked(std::exchange(latest, QJsonObject{}));
+            next_feature_channel_ = 1 - channel;
+            break;
+        }
+        return;
+    }
     const quint64 nowUs = currentTimestampUs();
     if (!connectedAndFresh(device_manager_.status(SkyDeviceId::WaveTcp), nowUs, 3'000'000ULL))
     {
@@ -1439,11 +1466,14 @@ void SkyRuntime::sendAi8TemperatureControllerStatus()
 {
     const DeviceStatusItem status = device_manager_.status(SkyDeviceId::Ai8TemperatureController);
     const quint64 nowUs = currentTimestampUs();
+    const auto& config = device_manager_.config();
+    const quint64 maxAgeUs = usesFpgaRelay(config)
+        ? qMax<quint64>(5000000, 3000ULL * config.fpga.configuration.ai8.pollIntervalMs) : 3000000;
     // This message also carries confirmed alarms when no PV is usable. Failed
     // polls retain their false validity flags so they can clear older metadata.
     if ((status.state != DeviceState::Connected && status.state != DeviceState::Error) ||
         status.last_data_time_us == 0 || nowUs < status.last_data_time_us ||
-        nowUs - status.last_data_time_us > 3'000'000ULL)
+        nowUs - status.last_data_time_us > maxAgeUs)
     {
         return;
     }
@@ -1796,6 +1826,7 @@ void SkyRuntime::submitCommand(const CommandMessage& command,
                     calibration_run_.clear();
                     if(calibration_waves_.open(QDir(base).filePath("calibration_evidence"),run,error)) {
                         calibration_channel_=operation["wavelength"]==816 ? 0x31 : 0x30;
+                        latest_fpga_features_ = {};
                         calibration_run_=run;calibration_lease_.start();
                         emit device_manager_.recordingRawRequested(true);
                     }

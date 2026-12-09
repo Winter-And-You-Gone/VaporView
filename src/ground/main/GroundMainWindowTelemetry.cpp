@@ -508,22 +508,22 @@ void MainWindow::onRemoteTelemetryStatusUpdated(const VaporView::TelemetryStatus
                 }
                 invalidateTemperatureControllerDataUi();
             }
-            else if (item.device_id == VaporView::SkyDeviceId::Ai8TemperatureController &&
-                     (state_->ai8_temperature_controller_panel_ ||
-                      state_->ai8_temperature_overview_panel_))
+            else if (item.device_id == VaporView::SkyDeviceId::Ai8TemperatureController)
             {
                 const bool fpgaConnected = isFpgaRelayPath() &&
                     homeFpgaDeviceState(VaporView::SkyDeviceId::Ai8TemperatureController) == VaporView::DeviceState::Connected;
                 const bool keepFaultMetadata = item.state == VaporView::DeviceState::Error &&
                     state_->remote_ai8_fault_metadata_ && state_->remote_sky_controller_ &&
                     state_->remote_sky_controller_->deviceDataFresh(item.device_id,
-                        QDateTime::currentMSecsSinceEpoch(), 3000);
+                        QDateTime::currentMSecsSinceEpoch(), isFpgaRelayPath()
+                            ? qMax<qint64>(5000, 3LL * state_->fpga_session_.remoteConfig.ai8.pollIntervalMs) : 3000);
                 if (!isFpgaRelayPath() && state_->ai8_device_session_ && !(keepFaultMetadata && !state_->remote_ai8_system_fault_))
                 {
                     state_->ai8_device_session_->setRemoteAvailable(false);
                 }
                 if (keepFaultMetadata)
                     continue;
+                if (isFpgaRelayPath()) state_->home_online_fpga_sensors_.remove(0x46);
                 state_->remote_ai8_fault_metadata_ = false;
                 state_->remote_ai8_system_fault_ = false;
                 if (state_->ai8_temperature_controller_panel_)
@@ -581,6 +581,10 @@ void MainWindow::onRemoteTemperatureControllerStatusUpdated(const VaporView::Tem
 void MainWindow::onRemoteAi8TemperatureControllerStatusUpdated(
     const VaporView::Ai8TemperatureControllerProtocol::LiveData& liveData)
 {
+    if (isFpgaRelayPath()) {
+        if (liveData.mainStatusValid || liveData.valid) state_->home_online_fpga_sensors_.insert(0x46);
+        else state_->home_online_fpga_sensors_.remove(0x46);
+    }
     const bool hasChannelOrStatusMetadata = liveData.mainStatusValid || liveData.alarmStatusValid ||
         liveData.detailedChannel != 0 ||
         std::any_of(liveData.controlStates.cbegin(), liveData.controlStates.cend(), [](auto state) {

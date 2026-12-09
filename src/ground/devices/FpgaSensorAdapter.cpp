@@ -64,7 +64,7 @@ void FpgaSensorAdapter::reset()
     epsilon_ = EpsilonData{};
     epsilonStatusTimestamp_.reset();
     epsilonPosition_={};epsilonVelocity_={};
-    ai8ScanSnapshots_={};ai8ScanTicks_={};
+    ai8ScanSnapshots_={};ai8ScanTicks_={};ai8ScanConsecutiveFailures_={};
 }
 
 double FpgaSensorAdapter::updateRate(const Reading &reading, quint16 key)
@@ -216,14 +216,23 @@ AdaptedMeasurements FpgaSensorAdapter::accept(const Reading &input)
         }
         if(input.schema==3 && s.channel>=1 && s.channel<=8) {
             live.sampleTicksValid=true;
-            if(s.snapshotValid && s.systemFault)ai8ScanSnapshots_={};
             for(int i=0;i<8;++i) {
                 if(input.timestamp<ai8ScanTicks_[i] || input.timestamp-ai8ScanTicks_[i]>ai8ScanMaxAgeTicks_) {
                     ai8ScanSnapshots_[i].reset();
                 }
             }
-            ai8ScanTicks_[s.channel-1]=input.timestamp;
-            ai8ScanSnapshots_[s.channel-1]=s.snapshotValid?std::optional<Ai8Sample>(s):std::nullopt;
+            const int index = s.channel - 1;
+            if (s.snapshotValid && s.systemFault) {
+                ai8ScanSnapshots_ = {};
+                ai8ScanTicks_ = {};
+                ai8ScanConsecutiveFailures_ = {};
+            } else if (s.snapshotValid) {
+                ai8ScanTicks_[index] = input.timestamp;
+                ai8ScanSnapshots_[index] = s;
+                ai8ScanConsecutiveFailures_[index] = 0;
+            } else if (ai8ScanConsecutiveFailures_[index] < 2 && ++ai8ScanConsecutiveFailures_[index] == 2) {
+                ai8ScanSnapshots_[index].reset();
+            }
             live.valid=false;
             bool allSnapshots=true;
             for(int i=0;i<8;++i) {

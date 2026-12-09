@@ -25,6 +25,7 @@
 #include <memory>
 #include <thread>
 #include <mutex>
+#include <array>
 #include <deque>
 
 namespace VaporView
@@ -194,6 +195,9 @@ private:
     QString calibration_run_;
     int calibration_channel_ = 0;
     QJsonObject preview_calibration_; // Protected by fpga_feature_mutex_.
+    void queueFpgaFeatureLocked(QJsonObject feature);
+    std::array<QJsonObject, 2> latest_fpga_features_;
+    int next_feature_channel_ = 0;
     std::deque<QByteArray> fpga_features_;
     QString fpga_feature_stream_;
     quint64 fpga_feature_sequence_ = 0;

@@ -163,12 +163,15 @@ int main()
     require(scanned.ai8Live->setpointsValid && scanned.ai8Live->setpointsC[0] == 40 &&
         scanned.ai8Live->setpointsC[1] == -15.5 && std::isnan(scanned.ai8Live->setpointsC[2]),
         "scan accumulates independent channel targets without inventing unread channels");
-    scanReading.ai8DeviceStatus = 3;
+    scanReading.timestamp = 3000;
+    scanReading.ai8DeviceStatus = 2;
     scanned = scan.accept(scanReading);
-    require(scanned.ai8Live->setpointsC[0] == 40 && std::isnan(scanned.ai8Live->setpointsC[1]),
-        "failed scan clears only the failed channel target");
-    scanReading.timestamp += 500000001;
-    require(std::isnan(scan.accept(scanReading).ai8Live->setpointsC[0]),
+    require(scanned.ai8Live->setpointsC[1] == -15.5 && scanned.ai8Live->sampleTicks[1] == 2000 &&
+        !scanned.ai8->snapshotValid && !scanned.reading.validity.measurement,
+        "one timeout retains the last confirmed target and tick");
+    scanReading.timestamp = 500002001;
+    scanReading.ai8Channel = 1;
+    require(std::isnan(scan.accept(scanReading).ai8Live->setpointsC[1]),
         "expired target uses the same freshness window as its measured temperature");
     scanReading = aiReading;
     scanReading.schema = 3; scanReading.ai8Channel = 1;
@@ -195,6 +198,9 @@ int main()
         && Ai8TemperatureControllerProtocol::decodeChannelAlarmStatus(mixed.ai8Live->alarmStatusRegisters[i/2],i+1)==1,
         "unconnected scan channels retain their individual input error without publishing fault PVs");
     auto failedScan=aiReading;failedScan.schema=3;failedScan.ai8Channel=2;failedScan.timestamp=2000;failedScan.ai8DeviceStatus=3;
+    mixed=mixedScan.accept(failedScan);
+    require(mixed.ai8Live->measuredC[1]==25 && mixed.ai8Live->alarmStatusValid,
+        "single failed scan retains healthy PV and alarm metadata");
     mixed=mixedScan.accept(failedScan);
     require(mixed.ai8Live->valid && mixed.ai8Live->measuredC[0]==25 && std::isnan(mixed.ai8Live->measuredC[1])
         && mixed.ai8Live->controlStates[1]==Ai8TemperatureControllerProtocol::ChannelControlState::Unknown
