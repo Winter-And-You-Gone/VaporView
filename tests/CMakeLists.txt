@@ -988,7 +988,7 @@ target_include_directories(main_window_layout_test PRIVATE
 target_compile_definitions(main_window_layout_test PRIVATE
     VAPORVIEW_MAIN_WINDOW_TESTING=1
 )
-target_link_libraries(main_window_layout_test PRIVATE vaporview_main_window)
+target_link_libraries(main_window_layout_test PRIVATE vaporview_main_window Qt6::Network)
 add_dependencies(main_window_layout_test VaporViewRuntimeResources)
 if(VAPORVIEW_ENABLE_OSGEARTH AND WIN32)
     vaporview_stage_osgearth_runtime(main_window_layout_test)

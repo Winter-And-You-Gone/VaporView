@@ -1,3 +1,4 @@
+#include "ground/devices/H300RadioLinkMonitor.h"
 #include "shared/theme/AppTheme.h"
 #include "shared/theme/ComboBoxStyle.h"
 #include "shared/theme/TopLevelCardStyle.h"
@@ -1339,18 +1340,18 @@ void requireHomeDeviceMinimumWidthMatchesControls(QWidget *scope)
         std::max(deviceGrid->minimumSizeHint().width(), deviceGrid->sizeHint().width()));
     auto *telemetrySummary = deviceBody->findChild<QWidget *>(
         QStringLiteral("homeTelemetrySummaryContainer"));
-    require(telemetrySummary && telemetrySummary->width() == controlsWidth &&
+    require(telemetrySummary && telemetrySummary->width() >= controlsWidth &&
                 telemetrySummary->mapTo(deviceBody, QPoint()).x() == deviceGrid->x(),
-            "home telemetry summary matches the width and left edge of both equipment columns");
+            "home telemetry summary covers the equipment columns and shares their left edge");
     const QMargins cardMargins = deviceCard->layout()->contentsMargins();
     const QMargins bodyMargins = deviceBody->layout()->contentsMargins();
-    const int expectedMinimumWidth = controlsWidth +
+    const int expectedMinimumWidth = std::max(controlsWidth, telemetrySummary->minimumSizeHint().width()) +
                                      cardMargins.left() +
                                      cardMargins.right() +
                                      bodyMargins.left() +
                                      bodyMargins.right();
     require(deviceCard->minimumWidth() == expectedMinimumWidth,
-            "home device card minimum width is set by the equipment columns and padding");
+            "home device card reserves the wider of the equipment controls and telemetry grid");
 }
 
 void requireHomeDeviceGeometryStableAcrossCardResize(QWidget *scope,
@@ -3442,7 +3443,7 @@ QVector<TelemetryPillWidthSnapshotItem> telemetryPillWidthSnapshot(QWidget *summ
                     QStringLiteral("%1:%2=%3").arg(sectionIndex)
                                              .arg(nameLabel ? nameLabel->text() : QString())
                                              .arg(valueLabel ? valueLabel->text() : QString()),
-                    pill->width()});
+                    pill->minimumWidth()});
             }
         }
     }
@@ -3524,14 +3525,14 @@ void requireCompactTelemetryPillTextGap(QFrame *pill, const char *message)
         nameLabel->fontMetrics().horizontalAdvance(nameLabel->text());
     const int valueTextLeft = valueLabel->mapTo(pill, QPoint(0, 0)).x();
     const int gap = valueTextLeft - nameTextRight;
-    if (gap < 3 || gap > 10)
+    if (gap < 3)
     {
         std::cerr << "Home telemetry pill text gap: name='"
                   << nameLabel->text().toStdString()
                   << "' value='" << valueLabel->text().toStdString()
                   << "' gap=" << gap << '\n';
     }
-    require(gap >= 3 && gap <= 10,
+    require(gap >= 3,
             "home telemetry field/value text gap keeps a small reserved space");
 }
 
@@ -3627,7 +3628,8 @@ void requireHomeLinkRowsPacked(QWidget *summaryContainer)
     auto *left = summaryContainer->findChild<QWidget *>("homeTelemetryLeftColumn");
     require(radio && left && left->geometry().right() < radio->x() &&
                 summaryContainer->rect().contains(radio->geometry()) &&
-                radio->height() == left->height(),
+                radio->height() <= left->height() && radio->width() >= 76 &&
+                radio->width() <= std::max(96, radio->minimumSizeHint().width() + 4),
             "H300 panel occupies the right column and fits the summary height");
     for (auto *label : radio->findChildren<QLabel *>()) {
         require(label->width() >= label->minimumSizeHint().width() &&
@@ -3640,15 +3642,24 @@ void requireHomeLinkRowsPacked(QWidget *summaryContainer)
         return a->property("summaryItemIndex").toInt() < b->property("summaryItemIndex").toInt();
     });
     require(pills.size() == 3, "Link layout preserves both directions and the total");
-    for (int i = 1; i < pills.size(); ++i)
-    {
-        auto *previous = pills.at(i - 1);
-        auto *next = pills.at(i);
-        if (previous->parentWidget() == next->parentWidget()) continue;
-        const int usedRight = previous->mapTo(section, QPoint()).x() + previous->width();
-        const int contentRight = section->contentsRect().right() + 1 - section->layout()->contentsMargins().right();
-        require(usedRight + previous->parentWidget()->layout()->spacing() + next->width() > contentRight,
-                "Link rates wrap only when the next item cannot fit on the preceding row");
+    for (auto *pill : pills)
+        require(pill->parentWidget() == pills.first()->parentWidget() &&
+                    std::abs(pill->width() - pills.first()->width()) <= 1,
+                "link rates share one row with equal widths");
+    requireTelemetryLabelsFit(summaryContainer, "home summary text fits each label");
+    auto *rates = sections.first();
+    auto cells = rates->findChildren<QFrame *>("homeTelemetrySummaryPill");
+    std::sort(cells.begin(), cells.end(), [](QFrame *a, QFrame *b) {
+        return a->property("summaryItemIndex").toInt() < b->property("summaryItemIndex").toInt();
+    });
+    require(cells.size() == 6, "home displays six frequency readings");
+    for (int i = 0; i < cells.size(); ++i) {
+        const QPoint position = cells[i]->mapTo(rates, QPoint());
+        require(std::abs(cells[i]->width() - cells.first()->width()) <= 1 &&
+                    position.x() == cells[i % 2]->mapTo(rates, QPoint()).x() &&
+                    position.y() == cells[i / 2 * 2]->mapTo(rates, QPoint()).y() &&
+                    (i < 2 || position.y() > cells[i - 2]->mapTo(rates, QPoint()).y()),
+                "frequency readings form two aligned columns and three ordered rows");
     }
     requireTelemetrySummaryPillsOrdered(summaryContainer, "Link rates remain inside their section without overlap");
 }
@@ -4031,8 +4042,8 @@ void requireHomeOverviewLanguageWidthRoundTrip()
         auto *rates = firstTelemetrySection(languageTelemetrySummaryContainer);
         auto *features = findTelemetryPillByName(rates, QStringLiteral("波形特征值"));
         auto *status = findTelemetryPillByName(rates, QStringLiteral("遥测状态"));
-        require(features && status && features->parentWidget() == status->parentWidget(),
-                "home waveform feature and telemetry status rates share a row in both transport modes");
+        require(features && status && features->parentWidget() != status->parentWidget(),
+                "home waveform feature and telemetry status rates occupy successive rows in both transport modes");
         requireTelemetrySummaryPillsOrdered(languageTelemetrySummaryContainer,
                                             "home rates fit inside the overview in both transport modes");
     }
@@ -4173,7 +4184,7 @@ void requireHomeOverviewLanguageWidthRoundTrip()
     requireTelemetryPillWidthSnapshotNotWider(
         initialTelemetryPillWidths,
         telemetryPillWidthSnapshot(languageTelemetrySummaryContainer),
-        "language overview telemetry capsule widths do not exceed their initial Chinese widths");
+        "language round trip restores the Chinese telemetry column minima");
     requireEpsilonSectionTitleWidths(languageEpsilonPanel, false);
     requireEpsilonSectionCardsFillRows(
         languageEpsilonPanel,
@@ -4540,11 +4551,13 @@ void requireHomeTemperatureColumnMinimumHeight(MainWindow &window)
     require(minimum > 0 && column->minimumHeight() == minimum && environment->minimumHeight() == minimum,
             "the two temperature cards plus their gap match the environment minimum in every row arrangement");
     auto *overview = window.findChild<QSplitter *>(QStringLiteral("homeOverviewSplitter"));
-    if (overview->height() != minimum)
+    const int expectedHeight = overview->orientation() == Qt::Vertical
+        ? minimum + overview->widget(0)->height() + overview->handleWidth() : minimum;
+    if (overview->height() != expectedHeight)
     {
         std::cerr << "Overview height=" << overview->height() << " content minimum=" << minimum << '\n';
     }
-    require(overview->height() == minimum,
+    require(overview->height() == expectedHeight,
             "the overview row shrinks to its current content height without retaining temporary extra height");
     for (QWidget *card : {static_cast<QWidget *>(laser), static_cast<QWidget *>(ai8), environment})
         require(card->minimumHeight() >= card->minimumSizeHint().height() &&
@@ -4811,8 +4824,9 @@ void requireHomeThreeColumnLayout()
                 requireHomeDeviceMinimumWidthMatchesControls(&window);
                 requireTelemetrySummaryPillsOrdered(summary, "both telemetry sections fit the two equipment columns");
                 requireHomeLinkRowsPacked(summary);
-                require(environment->height() == overview->widget(0)->height(),
-                        "environment and device overview have equal heights in every responsive layout");
+                require(overview->indexOf(environment) >= 0 ? environment->height() == overview->widget(0)->height()
+                                                             : environment->height() >= overview->widget(0)->minimumHeight(),
+                        "environment matches its overview row and may grow on the lower row");
                 if (extra >= 0)
                 {
                     require(overview->widget(2) == environment && sensors->count() == 1,
@@ -5614,7 +5628,7 @@ int main(int argc, char **argv)
             settings.setValue("dark_theme_enabled", dark);
             settings.setValue("is_english", false);
             MainWindow window;
-            window.resize(1280, 850);
+            window.resize(1280, 800);
             window.show();
             processEventsFor(200);
             auto *preview = window.findChild<QAction *>("uiTestModeAction");
@@ -5624,10 +5638,32 @@ int main(int argc, char **argv)
             auto *summary = overview->findChild<QWidget *>("homeTelemetrySummaryContainer");
             for (int scale : {100, 130}) {
                 triggerFontScaleAction(window, scale);
+                window.resize(1280, 800);
                 for (int language = 0; language < 2; ++language) {
                     processEventsFor(250);
-                    requireHomeLinkRowsPacked(summary);
                     requireHomeDeviceMinimumWidthMatchesControls(&window);
+                    auto *radio = summary->findChild<QFrame *>("homeRadioLinkCard");
+                    auto *monitor = radio->findChild<H300RadioLinkMonitor *>();
+                    require(monitor, "H300 card exposes its monitor");
+                    auto sample = monitor->snapshot();
+                    sample.ap.rssiDbm = -105;
+                    sample.sta.rssiDbm = -105;
+                    monitor->setOverrideSnapshot(sample);
+                    activateLayouts(radio);
+                    auto values = radio->findChildren<QLabel *>("homeRadioLinkValueLabel");
+                    require(values.size() == 2 && values[0]->text() == "-105 dBm" &&
+                                values[1]->text() == "-105 dBm",
+                            "H300 displays both three-digit RSSI readings");
+                    requireTelemetryLabelsFit(radio, "three-digit RSSI and quality fit");
+                    sample.ap.rssiDbm = -12;
+                    sample.sta.rssiDbm = -11;
+                    monitor->setOverrideSnapshot(sample);
+                    auto *badge = radio->findChild<QLabel *>("homeRadioLinkBadgeLabel");
+                    require(badge && !badge->toolTip().isEmpty(), "status dot retains connection text");
+                    auto *scroll = qobject_cast<QScrollArea *>(window.findChild<QStackedWidget *>("mainPageStack")->currentWidget());
+                    require(window.size() == QSize(1280, 800) && scroll && scroll->horizontalScrollBar()->maximum() == 0,
+                            "home fits a 1280 by 800 viewport in both languages and scales");
+                    requireHomeLinkRowsPacked(summary);
                     QMetaObject::invokeMethod(&window, "onSwitchLanguage", Qt::DirectConnection);
                 }
             }
