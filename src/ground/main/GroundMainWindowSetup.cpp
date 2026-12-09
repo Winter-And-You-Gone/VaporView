@@ -4699,22 +4699,27 @@ void MainWindow::updateDeviceConfigTexts()
                              state_->is_english_ ? QStringLiteral("Config sync") : QStringLiteral("配置同步"));
     setRemoteSkySubcardTitle(state_->device_config_.remote_sky_advanced_title_lbl,
                              state_->is_english_ ? QStringLiteral("JSON config file") : QStringLiteral("JSON配置文件"));
-    if (state_->device_config_.remote_sky_wave_downsample_lbl) state_->device_config_.remote_sky_wave_downsample_lbl->setText(state_->is_english_ ? "Default stride:" : "通用降采样:");
+    if (state_->device_config_.remote_sky_wave_downsample_lbl) state_->device_config_.remote_sky_wave_downsample_lbl->setText(state_->is_english_ ? "Preview stride:" : "预览默认步长:");
     const auto labelPreview = [&](auto& fields, const QString& name) {
         if (!fields.ratio) return;
         fields.ratioLabel->setText(name + (state_->is_english_ ? " stride:" : " 降采样:"));
-        fields.rateLabel->setText(name + " Hz:");
+        fields.rateLabel->setText(name + (state_->is_english_ ? " preview Hz:" : " 预览 Hz:"));
         const auto inherit = state_->is_english_ ? QStringLiteral("Inherit") : QStringLiteral("继承通用");
         fields.ratio->setSpecialValueText(inherit);
         fields.rate->setSpecialValueText(inherit);
     };
     labelPreview(state_->device_config_.adcPreview, QStringLiteral("ADC"));
     labelPreview(state_->device_config_.dliaPreview, QStringLiteral("DLIA"));
-    if (state_->device_config_.remote_sky_telemetry_basic_lbl) state_->device_config_.remote_sky_telemetry_basic_lbl->setText(state_->is_english_ ? "Basic Hz:" : "基础 Hz:");
-    if (state_->device_config_.remote_sky_telemetry_feature_lbl) state_->device_config_.remote_sky_telemetry_feature_lbl->setText(state_->is_english_ ? "TCP feature Hz:" : "TCP 特征 Hz:");
-    if (state_->device_config_.remote_sky_telemetry_waveform_lbl) state_->device_config_.remote_sky_telemetry_waveform_lbl->setText(state_->is_english_ ? "Default wave Hz:" : "通用波形 Hz:");
+    if (state_->device_config_.remote_sky_telemetry_basic_lbl) state_->device_config_.remote_sky_telemetry_basic_lbl->setText(state_->is_english_ ? "Basic Hz:" : "基础遥测 Hz:");
+    if (state_->device_config_.remote_sky_telemetry_feature_lbl) state_->device_config_.remote_sky_telemetry_feature_lbl->setText(state_->is_english_ ? "Feature report Hz:" : "特征上报 Hz:");
+    const QString featureTip = state_->is_english_
+        ? QStringLiteral("Total live feature reports per second across active DLIA channels. Calibration capture streams every cycle.")
+        : QStringLiteral("日常监测时，两路 DLIA 共用此上报频率，轮流发送最新完整周期的特征。定标采集期间逐周期上传。");
+    state_->device_config_.remote_sky_telemetry_feature_lbl->setToolTip(featureTip);
+    state_->device_config_.remote_sky_telemetry_feature_spin->setToolTip(featureTip);
+    if (state_->device_config_.remote_sky_telemetry_waveform_lbl) state_->device_config_.remote_sky_telemetry_waveform_lbl->setText(state_->is_english_ ? "Default preview Hz:" : "默认预览 Hz:");
     if (state_->device_config_.remote_sky_telemetry_heartbeat_lbl) state_->device_config_.remote_sky_telemetry_heartbeat_lbl->setText(state_->is_english_ ? "Heartbeat Hz:" : "心跳 Hz:");
-    if (state_->device_config_.remote_sky_telemetry_status_lbl) state_->device_config_.remote_sky_telemetry_status_lbl->setText(state_->is_english_ ? "Status Hz:" : "状态 Hz:");
+    if (state_->device_config_.remote_sky_telemetry_status_lbl) state_->device_config_.remote_sky_telemetry_status_lbl->setText(state_->is_english_ ? "Status Hz:" : "遥测状态 Hz:");
     if (state_->device_config_.remote_sky_read_btn) state_->device_config_.remote_sky_read_btn->setText(state_->is_english_ ? "Refresh" : "刷新");
     if (state_->device_config_.remote_sky_apply_btn) state_->device_config_.remote_sky_apply_btn->setText(state_->is_english_ ? "Apply Changes" : "应用更改");
     if (state_->device_config_.remote_sky_save_btn) state_->device_config_.remote_sky_save_btn->setText(state_->is_english_ ? "Save to Sky" : "保存到天空端");

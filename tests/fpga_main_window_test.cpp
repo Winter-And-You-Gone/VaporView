@@ -95,6 +95,8 @@ struct MainWindowRtcmTestAccess
     static auto summary(MainWindow& window) { return window.remoteTelemetrySummarySections(); }
     static void refreshSummary(MainWindow& window) { window.updateRemoteTelemetrySummaryLabel(); }
     static void advanceRelayBatch(MainWindow& window) { window.connectNextHomeFpgaDevice(); }
+    static void receiveScan(MainWindow& window, const VaporView::FpgaSensor::AdaptedMeasurements& scan)
+    { window.receiveFpgaMeasurements(scan); window.refreshFpgaTemperaturePanels(); }
     static void refreshCapsules(MainWindow& window) { window.updateHomeDeviceStatusCapsules(); }
     static VaporView::Ground::Main::MainWindowState& state(MainWindow& window) { return *window.state_; }
     static void temperatureResult(MainWindow& window,const VaporView::Ground::Devices::Rd105SessionResult& result)
@@ -1115,6 +1117,12 @@ static void remoteHomeActions()
             DeviceOperationResponse response;response.request_id=requests.last().request_id;response.device_id=SkyDeviceId::Fpga;
             response.operation=DeviceOperation::FpgaControl;response.payload=FpgaRemote::encodeStatus(status);
             send(MsgType::DeviceOperationResponse,TelemetryCodec::serializeDeviceOperationResponse(response));
+            if (enabled && sources[index] == 0x46) {
+                FpgaSensor::Reading reply;
+                reply.source = 0x46;
+                reply.validity = {true,true,true,true};
+                send(MsgType::FpgaSensor, FpgaRemote::encodeSensor(reply, 2));
+            }
             require(waitUntil([&]{return button->isEnabled()&&button->property("state")== (enabled?"connected":"disconnected");}),
                 "final register readback confirms the home connection state");
             if(!sources[index])require(waveEnabled->isEnabled()&&waveEnabled->isChecked(),
@@ -3300,7 +3308,46 @@ static void remoteAi8FaultMetadata()
     send(MsgType::TelemetryStatus, TelemetryCodec::serializeTelemetryStatus(status));
     require(waitUntil([&] { return statuses[0]->text() == QStringLiteral("—"); }),
             "disconnect clears remote AI8 fault metadata");
+    auto config = SkyConfig::defaults();
+    config.sensor_transport_path = SensorTransportPath::FpgaRelay;
+    window.testInjectRemoteSkyConfig(config.toJson());
+    auto& state = MainWindowRtcmTestAccess::state(window);
+    state.fpga_session_.remoteStatus["ready"] = true;
+    state.fpga_session_.statusTime = std::chrono::steady_clock::now();
+    Ai8::LiveData scan;
+    scan.valid = scan.mainStatusValid = true;
+    scan.measuredC[0] = 25;
+    scan.measuredC[1] = 26;
+    emit remote->ai8TemperatureControllerStatusUpdated(scan);
+    FpgaSensor::AdaptedMeasurements frame;
+    frame.reading.source = 0x46;
+    frame.reading.kind = FpgaSensor::SensorKind::Ai8;
+    frame.reading.schema = 3;
+    frame.reading.validity.structure = frame.reading.validity.crc = true;
+    frame.reading.validity.deviceOnline = false;
+    emit remote->fpgaSensorUpdated(frame.reading);
+    require(state.home_online_fpga_sensors_.contains(0x46) && values[0]->text().contains("25") &&
+        values[1]->text().contains("26"), "remote offline channel frame preserves online scan and temperatures");
+    emit remote->ai8TemperatureControllerStatusUpdated(unknown);
+    require(!state.home_online_fpga_sensors_.contains(0x46) && values[0]->text()=="---" && values[1]->text()=="---",
+        "remote expired aggregate clears online status and both temperatures");
     remote->close();
+    QMetaObject::invokeMethod(&window,"onDataSourceModeChanged",Q_ARG(int,0));
+    auto *path = window.findChild<QComboBox*>("deviceSensorTransportPathCombo");
+    path->setCurrentIndex(path->findData("fpga_relay"));
+    frame.ai8.emplace();
+    frame.ai8->channel = 1;
+    frame.ai8Live = scan;
+    MainWindowRtcmTestAccess::receiveScan(window, frame);
+    frame.ai8Live.reset();
+    MainWindowRtcmTestAccess::receiveScan(window, frame);
+    require(state.home_online_fpga_sensors_.contains(0x46) && state.fpga_sources_.contains(0x46) &&
+        values[0]->text().contains("25") && values[1]->text().contains("26"),
+        "local offline channel frame preserves online scan and temperatures");
+    frame.ai8Live = unknown;
+    MainWindowRtcmTestAccess::receiveScan(window, frame);
+    require(!state.home_online_fpga_sensors_.contains(0x46) && values[0]->text()=="---" && values[1]->text()=="---",
+        "local expired aggregate clears online status and both temperatures");
     window.close();
 }
 

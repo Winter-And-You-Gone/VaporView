@@ -1910,12 +1910,14 @@ void FpgaDeviceController::acceptReading(const FpgaSensor::Reading& reading)
     else latestReadings_[reading.source].ai8Live=adapted.ai8Live;
     if(key!=reading.source)latestReadings_[key]=adapted;
     const auto received=QDateTime::currentMSecsSinceEpoch();
-    if (adapted.ai8 && adapted.ai8->snapshotValid && reading.validity.deviceOnline) {
+    const bool ai8Reply = adapted.ai8 && adapted.ai8->snapshotValid && reading.validity.deviceOnline;
+    if (ai8Reply) {
         lastAi8ReplyMs_ = received;
         lastAi8HostStatus_ = adapted.ai8->host;
     }
     if(!keepHealthyScan)lastReadingMs_[reading.source]=received;
-    if(key!=reading.source)lastReadingMs_[key]=received;
+    if (key != reading.source && (reading.source != 0x46 || reading.schema != 3 || ai8Reply))
+        lastReadingMs_[key] = received;
     dirtyReadings_.insert(key); expiredReadings_.remove(key);
 }
 
