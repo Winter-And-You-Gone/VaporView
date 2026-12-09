@@ -885,6 +885,11 @@ void MainWindow::updateHomeDeviceStatusCapsules()
         if (!channelEnabled) {
             displayState = QStringLiteral("disabled");
             stateText = state_->is_english_ ? QStringLiteral("Channel disabled") : QStringLiteral("通道未启用");
+        } else if (fpga && isRemoteSkyMode() && !isUiTestMode() && !connecting &&
+                   !state_->fpga_session_.remoteReady()) {
+            displayState = QStringLiteral("unknown");
+            stateText = state_->is_english_ ? QStringLiteral("Awaiting FPGA device status")
+                                            : QStringLiteral("等待 FPGA 确认设备状态");
         } else if (!displayConnected) {
             displayState = QStringLiteral("disconnected");
             if (!connecting)

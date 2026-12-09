@@ -909,6 +909,12 @@ static void remoteHomeActions()
         require(waitUntil([&]{navigation->refreshStatus();return navigationPanel->snapshot().navigationDataAvailable
             &&navigationPanel->snapshot().gnssFixCode==6;}),"fresh remote navigation baseline is available");
     };
+    send(MsgType::FpgaStatus, FpgaRemote::encodeStatus(status));
+    FpgaSensor::Reading previousPressure; previousPressure.source = 0x40;
+    previousPressure.validity = {true, true, true, true};
+    send(MsgType::FpgaSensor, FpgaRemote::encodeSensor(previousPressure, 1));
+    require(waitUntil([&]{return homeAction(window,"PTB210")->property("connected").toBool();}),
+            "pressure sensor reported online before USB was closed");
     auto initializing=status;initializing["connected"]=true;initializing["ready"]=false;initializing["busy"]=true;initializing["registers"]=QJsonObject{};
     send(MsgType::FpgaStatus,FpgaRemote::encodeStatus(initializing));
     require(waitUntil([&]{return !epsilon->isEnabled()&&epsilon->property("state")=="disabled"
@@ -927,6 +933,11 @@ static void remoteHomeActions()
     send(MsgType::FpgaStatus,FpgaRemote::encodeStatus(disconnected));
     require(waitUntil([&]{return epsilon->isEnabled()&&epsilon->property("state")=="disconnected";}),
         "remote home can connect FPGA before a USB session exists");
+    QLabel *pressureCapsule = nullptr;
+    for (auto *label : window.findChildren<QLabel*>("homeDeviceStatusCapsule"))
+        if (label->text().contains("PTB210")) pressureCapsule = label;
+    require(pressureCapsule && pressureCapsule->property("state") == "unknown",
+            "an unavailable USB session leaves other remote device states unconfirmed");
     epsilon->click();
     require(waitUntil([&]{return requests.size()==1;}),"home begins a remote FPGA connection");
     QJsonObject connectControl;require(FpgaRemote::parseControl(requests.last().payload,connectControl)
@@ -956,6 +967,8 @@ static void remoteHomeActions()
     send(MsgType::DeviceOperationResponse,TelemetryCodec::serializeDeviceOperationResponse(connected));
     require(waitUntil([&]{return epsilon->isEnabled()&&epsilon->property("state")=="disconnected";}),
         "an enabled FPGA channel without an online sensor offers Connect");
+    require(!pressureCapsule->property("connected").toBool(),
+            "reconnecting one device cannot reuse the previous pressure sensor online report");
     const int beforeRetry = requests.size();
     epsilon->click();
     require(waitUntil([&]{return requests.size() == beforeRetry + 1;}) &&
