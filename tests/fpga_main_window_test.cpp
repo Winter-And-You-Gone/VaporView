@@ -72,6 +72,7 @@
 #include <QTcpSocket>
 #include <QDoubleSpinBox>
 #include <QSpinBox>
+#include <QStyleOptionButton>
 #include <QStyleOptionSpinBox>
 #include <QTemporaryDir>
 #include <QDir>
@@ -2463,54 +2464,88 @@ static void harmonicHomeGraphs()
                         "waveform channel capsule has a solid channel badge");
             }
         }
-        if (scale == 100) {
+        {
             const bool originalDark = VaporView::isDarkThemeEnabled();
             const auto restore = qScopeGuard([&] {
+                window.resize(1280, 800);
+                monitor->setEnglish(false);
                 monitor->setWaterCalibrationFiles(calibration.service->view().measurementWavelengths,
                                                   {file.filename, file.filename});
                 if (VaporView::isDarkThemeEnabled() != originalDark)
                     QMetaObject::invokeMethod(&window, "onToggleTheme");
             });
+            const auto checkGeometry = [&](bool english) {
+                const auto fits = [&](QWidget *widget) {
+                    const int x = widget->mapTo(wavePage->viewport(), QPoint()).x();
+                    return widget->isVisibleTo(wavePage) && widget->width() > 0 && x >= 0 &&
+                           x + widget->width() <= wavePage->viewport()->width();
+                };
+                require(fits(bar->findChild<QPushButton *>("wavePageDetailedSettingsButton")),
+                        "detailed settings fits the waveform viewport");
+                for (int channel = 0; channel < 2; ++channel) {
+                    auto *combo = wavePage->findChild<QComboBox *>(channel ? "waterCalibrationComboBox816" : "waterCalibrationComboBox1368");
+                    auto *pill = combo->parentWidget()->findChild<QFrame *>("waveformChannelPill");
+                    auto *label = pill->findChild<QLabel *>("waveformChannelText");
+                    require(fits(pill) && fits(combo) && !label->wordWrap() &&
+                            label->contentsRect().width() >= label->fontMetrics().horizontalAdvance(label->text()) &&
+                            pill->geometry().right() < combo->x() &&
+                            qAbs(pill->geometry().center().y() - combo->geometry().center().y()) <= 1,
+                            "channel capsule text fits beside its calibration selector");
+                    if (!combo->currentData().toString().isEmpty())
+                        require(combo->toolTip().contains(combo->currentData().toString()), "selector exposes the full path");
+                    auto *peak = rows[4]->findChild<QWidget *>(QStringLiteral("peakStability%1").arg(channel));
+                    auto *line = peak->parentWidget()->layout()->itemAt(0)->layout();
+                    require(line && line->count() == 4, "peak header has reading, RSD, mode and clear controls");
+                    int end = -1;
+                    for (int index = 0; index < line->count(); ++index) {
+                        auto *control = line->itemAt(index)->widget();
+                        require(fits(control) && control->parentWidget()->rect().contains(control->geometry()) && control->x() > end, "peak header controls fit in order");
+                        end = control->geometry().right();
+                    }
+                    auto *clear = qobject_cast<QPushButton *>(line->itemAt(3)->widget());
+                    require(clear && clear->text() == (english ? QStringLiteral("Clear Trend") : QStringLiteral("清空趋势")),
+                            "peak clear action uses the current language");
+                    QStyleOptionButton option;
+                    option.initFrom(clear);
+                    option.text = clear->text();
+                    const QRect contents = clear->style()->subElementRect(QStyle::SE_PushButtonContents, &option, clear);
+                    require(contents.width() >= clear->fontMetrics().horizontalAdvance(clear->text()),
+                            "peak clear action fits its styled content area");
+                }
+            };
+
             for (bool dark : {false, true}) {
                 if (VaporView::isDarkThemeEnabled() != dark)
                     QMetaObject::invokeMethod(&window, "onToggleTheme");
-                QList<QSize> normalSizes;
-                for (bool longName : {false, true}) {
-                    const QString suffix = longName ? QString(95, 'W') : QStringLiteral("field");
-                    const QString left = QStringLiteral("calibration/1368_%1.vcal").arg(suffix);
-                    const QString right = QStringLiteral("calibration/816_%1.vcal").arg(suffix);
-                    monitor->setWaterCalibrationFiles({{left, 1368}, {right, 816}}, {left, right});
-                    QApplication::processEvents();
-                    require(window.size() == QSize(1280, 800) && wavePage->horizontalScrollBar()->maximum() == 0,
-                            "default waveform viewport fits both channels in both themes");
-                    const auto fits = [&](QWidget *widget) {
-                        const int x = widget->mapTo(wavePage->viewport(), QPoint()).x();
-                        return widget->isVisibleTo(wavePage) && x >= 0 &&
-                               x + widget->width() <= wavePage->viewport()->width();
-                    };
-                    require(fits(bar->findChild<QPushButton *>("wavePageDetailedSettingsButton")),
-                            "detailed settings fits the waveform viewport");
-                    for (int channel = 0; channel < 2; ++channel) {
-                        auto *combo = wavePage->findChild<QComboBox *>(channel ? "waterCalibrationComboBox816" : "waterCalibrationComboBox1368");
-                        auto *pill = combo->parentWidget()->findChild<QFrame *>("waveformChannelPill");
-                        auto *label = pill->findChild<QLabel *>("waveformChannelText");
-                        require(fits(pill) && fits(combo) && !label->wordWrap() &&
-                                label->contentsRect().width() >= label->fontMetrics().horizontalAdvance(label->text()) &&
-                                pill->geometry().right() < combo->x() &&
-                                qAbs(pill->geometry().center().y() - combo->geometry().center().y()) <= 1,
-                                "channel capsule text fits beside its calibration selector");
-                        require(combo->toolTip().contains(channel ? right : left), "selector exposes the full path");
-                        if (longName)
-                            require(combo->size() == normalSizes[channel], "long filename preserves selector geometry");
-                        else normalSizes.append(combo->size());
-                        auto *peak = rows[4]->findChild<QWidget *>(QStringLiteral("peakStability%1").arg(channel));
-                        auto *line = peak->parentWidget()->layout()->itemAt(0)->layout();
-                        require(line && line->count() == 4, "peak header has reading, RSD, mode and clear controls");
-                        int end = -1;
-                        for (int index = 0; index < line->count(); ++index) {
-                            auto *control = line->itemAt(index)->widget();
-                            require(fits(control) && control->x() > end, "peak header controls fit in order");
-                            end = control->geometry().right();
+                const int narrowWidth = std::max(1200, window.minimumWidth());
+                for (int width : {std::max(1280, narrowWidth + 80), narrowWidth}) {
+                    window.resize(width, 800);
+                    for (bool english : {false, true}) {
+                        monitor->setEnglish(english);
+                        processFor(60);
+                        QList<QSize> normalSizes;
+                        for (const QString &suffix : {QStringLiteral("field"), QString(95, 'W'), QString()}) {
+                            if (suffix.isEmpty()) {
+                                monitor->setWaterCalibrationFiles({}, {});
+                            } else {
+                                const QString left = QStringLiteral("calibration/1368_%1.vcal").arg(suffix);
+                                const QString right = QStringLiteral("calibration/816_%1.vcal").arg(suffix);
+                                monitor->setWaterCalibrationFiles({{left, 1368}, {right, 816}}, {left, right});
+                            }
+                            QApplication::processEvents();
+                            require(window.width() == width && wavePage->horizontalScrollBar()->maximum() == 0,
+                                    "waveform page fits the requested window width");
+                            checkGeometry(english);
+                            const auto selectors = wavePage->findChildren<QComboBox *>(
+                                QRegularExpression("^waterCalibrationComboBox(1368|816)$"));
+                            QList<QSize> sizes;
+                            for (auto *selector : selectors) {
+                                require(selector->currentData().toString().isEmpty() == suffix.isEmpty(),
+                                        "selector reflects the selected or empty calibration path");
+                                sizes.append(selector->size());
+                            }
+                            if (normalSizes.isEmpty()) normalSizes = sizes;
+                            else require(sizes == normalSizes, "filename length and empty catalogue preserve selector sizes");
                         }
                     }
                 }
