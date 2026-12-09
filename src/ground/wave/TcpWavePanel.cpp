@@ -3423,8 +3423,6 @@ QWidget *TcpWavePanel::createWaveformPage(QWidget *parent)
                 lane.clear = new QPushButton(cell);
                 lane.clear->setObjectName(QStringLiteral("compactTcpButton"));
                 lane.clear->setFixedHeight(kTcpButtonHeight);
-                lane.clear->setMinimumWidth(0);
-                lane.clear->setMaximumWidth(92);
                 lane.clear->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
                 infoRow->addWidget(lane.mode);
                 infoRow->addWidget(lane.clear);
