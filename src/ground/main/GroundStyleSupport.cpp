@@ -331,6 +331,17 @@ QFrame#waveformPageCard > .QWidget,
 QFrame#waveformPageCard > QLabel {
     background-color: @vv-surface;
 }
+QFrame#waveformChannelPill {
+    background-color: @vv-surface;
+    border-color: @vv-primary;
+}
+QFrame#waveformChannelPill QLabel#waterCalibrationLabel1368,
+QFrame#waveformChannelPill QLabel#waterCalibrationLabel816 {
+    background-color: @vv-primary;
+}
+QFrame#waveformChannelPill QLabel#waveformChannelText {
+    color: @vv-primary;
+}
 QSplitter#appLayoutSplitter,
 QSplitter#appLayoutSplitter > QWidget,
 QSplitter#sessionViewerNavigationSplitter > QFrame#appSidebar,
