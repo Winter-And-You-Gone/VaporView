@@ -189,7 +189,8 @@ private:
     int waveformPageRowMinimumHeight(int index) const;
     void updateWaveformPageRowMinimumHeights();
     void syncCalibrationControls();
-    void addCalibrationControls(CalibrationControls &controls, QHBoxLayout *row, bool waveformPage = false);
+    VaporView::SingleLevelPopupComboBox *createCalibrationSelector(CalibrationControls &controls, int channel, QWidget *parent);
+    void addCalibrationControls(CalibrationControls &controls, QHBoxLayout *row);
     void refreshWaterPlots(int changedChannel = -1);
     struct WaveDisplayMode {
         bool all = true;

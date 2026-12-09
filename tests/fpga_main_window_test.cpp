@@ -72,6 +72,7 @@
 #include <QTcpSocket>
 #include <QDoubleSpinBox>
 #include <QSpinBox>
+#include <QStyleOptionButton>
 #include <QStyleOptionSpinBox>
 #include <QTemporaryDir>
 #include <QDir>
@@ -2384,6 +2385,7 @@ static void harmonicHomeGraphs()
         auto *monitor = window.findChild<TcpWavePanel*>();
         auto *page = window.findChild<FpgaControlPage*>();
         window.findChild<QStackedWidget*>("mainPageStack")->setCurrentIndex(0);
+        window.resize(1280, 800);
         window.show();
         VaporView::FpgaWave::CompletedStream wave;
         wave.source=0x30; wave.format=0; wave.bytesPerPoint=8; wave.totalPoints=128;
@@ -2407,6 +2409,9 @@ static void harmonicHomeGraphs()
         require(wavePage && nav, "waveforms page and navigation exist");
         nav->click();
         require(stack->currentWidget() == wavePage, "waveform navigation opens the page");
+        QApplication::processEvents();
+        require(wavePage->horizontalScrollBar()->maximum() == 0,
+                "1280x800 waveform page has no horizontal scrolling");
         auto *outer = wavePage->findChild<QFrame *>("waveformPageOuterCard");
         require(outer && outer->property("vaporViewTopLevelCard").toBool(), "waveforms share one outer card");
         auto *bar = outer->findChild<QWidget *>("sectionTitleBar", Qt::FindDirectChildrenOnly);
@@ -2440,10 +2445,11 @@ static void harmonicHomeGraphs()
             require(title && title->text() == (english ? QStringLiteral("Waveforms") : QStringLiteral("波形")), "localized outer card title");
             for (auto *button : bar->findChildren<QPushButton *>())
                 require(!button->property("waterCalibrationButton").toBool(), "waveform header has no calibration button");
+            require(!bar->findChild<QComboBox *>("waterCalibrationComboBox1368") &&
+                    !bar->findChild<QComboBox *>("waterCalibrationComboBox816"),
+                    "waveform title bar keeps calibration selectors out of the action row");
             QList<QWidget *> headerItems{title, bar->findChild<QPushButton *>("wavePageRawButton"),
-                bar->findChild<QPushButton *>("wavePageHarmonicButton"), bar->findChild<QLabel *>("waterCalibrationLabel1368"),
-                dynamic_cast<VaporView::SingleLevelPopupComboBox *>(bar->findChild<QComboBox *>("waterCalibrationComboBox1368")),
-                bar->findChild<QLabel *>("waterCalibrationLabel816"), bar->findChild<QComboBox *>("waterCalibrationComboBox816"),
+                bar->findChild<QPushButton *>("wavePageHarmonicButton"),
                 bar->findChild<QPushButton *>("wavePageDetailedSettingsButton")};
             QRect previous;
             for (auto *item : headerItems) {
@@ -2453,15 +2459,114 @@ static void harmonicHomeGraphs()
                         "waveform header items fit in order without overlap");
                 previous = bounds;
             }
-            const QStringList headings = english
+            const QStringList homeHeadings = english
                 ? QStringList{"CH0 · 1368 nm in-situ · DAC0 / ADC0 / DLIA0", "CH1 · 816 nm remote · DAC1 / ADC1 / DLIA1"}
                 : QStringList{"CH0 · 1368 nm 原位 · DAC0 / ADC0 / DLIA0", "CH1 · 816 nm 遥测 · DAC1 / ADC1 / DLIA1"};
-            for (QWidget *view : {static_cast<QWidget *>(monitor), static_cast<QWidget *>(wavePage)}) {
-                QStringList actual;
-                for (auto *label : view->findChildren<QLabel *>("sectionTitleLabel")) actual << label->text();
-                require(actual.contains(headings[0]) && actual.contains(headings[1]), "both views identify both channel wavelengths and roles");
+            QStringList homeActual;
+            for (auto *label : monitor->findChildren<QLabel *>("sectionTitleLabel")) homeActual << label->text();
+            require(homeActual.contains(homeHeadings[0]) && homeActual.contains(homeHeadings[1]),
+                    "home view keeps the existing channel headings");
+            const QStringList pageHeadings = english
+                ? QStringList{"1368 In-situ · DAC/ADC/DLIA 0", "816 Remote · DAC/ADC/DLIA 1"}
+                : QStringList{"1368 原位 · DAC/ADC/DLIA 0", "816 遥测 · DAC/ADC/DLIA 1"};
+            QStringList pageActual;
+            for (auto *label : wavePage->findChildren<QLabel *>("waveformChannelText")) pageActual << label->text();
+            require(pageActual.contains(pageHeadings[0]) && pageActual.contains(pageHeadings[1]),
+                    "waveform page uses compact channel capsule headings");
+            for (const auto wave : {1368, 816}) {
+                auto *badge = wavePage->findChild<QLabel *>(QStringLiteral("waterCalibrationLabel%1").arg(wave));
+                require(badge && badge->text() == QStringLiteral("CH%1").arg(wave == 1368 ? 0 : 1),
+                        "waveform channel capsule has a solid channel badge");
             }
         }
+        {
+            const bool originalDark = VaporView::isDarkThemeEnabled();
+            const auto restore = qScopeGuard([&] {
+                window.resize(1280, 800);
+                monitor->setEnglish(false);
+                monitor->setWaterCalibrationFiles(calibration.service->view().measurementWavelengths,
+                                                  {file.filename, file.filename});
+                if (VaporView::isDarkThemeEnabled() != originalDark)
+                    QMetaObject::invokeMethod(&window, "onToggleTheme");
+            });
+            const auto checkGeometry = [&](bool english) {
+                const auto fits = [&](QWidget *widget) {
+                    const int x = widget->mapTo(wavePage->viewport(), QPoint()).x();
+                    return widget->isVisibleTo(wavePage) && widget->width() > 0 && x >= 0 &&
+                           x + widget->width() <= wavePage->viewport()->width();
+                };
+                require(fits(bar->findChild<QPushButton *>("wavePageDetailedSettingsButton")),
+                        "detailed settings fits the waveform viewport");
+                for (int channel = 0; channel < 2; ++channel) {
+                    auto *combo = wavePage->findChild<QComboBox *>(channel ? "waterCalibrationComboBox816" : "waterCalibrationComboBox1368");
+                    auto *pill = combo->parentWidget()->findChild<QFrame *>("waveformChannelPill");
+                    auto *label = pill->findChild<QLabel *>("waveformChannelText");
+                    require(fits(pill) && fits(combo) && !label->wordWrap() &&
+                            label->contentsRect().width() >= label->fontMetrics().horizontalAdvance(label->text()) &&
+                            pill->geometry().right() < combo->x() &&
+                            qAbs(pill->geometry().center().y() - combo->geometry().center().y()) <= 1,
+                            "channel capsule text fits beside its calibration selector");
+                    if (!combo->currentData().toString().isEmpty())
+                        require(combo->toolTip().contains(combo->currentData().toString()), "selector exposes the full path");
+                    auto *peak = rows[4]->findChild<QWidget *>(QStringLiteral("peakStability%1").arg(channel));
+                    auto *line = peak->parentWidget()->layout()->itemAt(0)->layout();
+                    require(line && line->count() == 4, "peak header has reading, RSD, mode and clear controls");
+                    int end = -1;
+                    for (int index = 0; index < line->count(); ++index) {
+                        auto *control = line->itemAt(index)->widget();
+                        require(fits(control) && control->parentWidget()->rect().contains(control->geometry()) && control->x() > end, "peak header controls fit in order");
+                        end = control->geometry().right();
+                    }
+                    auto *clear = qobject_cast<QPushButton *>(line->itemAt(3)->widget());
+                    require(clear && clear->text() == (english ? QStringLiteral("Clear Trend") : QStringLiteral("清空趋势")),
+                            "peak clear action uses the current language");
+                    QStyleOptionButton option;
+                    option.initFrom(clear);
+                    option.text = clear->text();
+                    const QRect contents = clear->style()->subElementRect(QStyle::SE_PushButtonContents, &option, clear);
+                    require(contents.width() >= clear->fontMetrics().horizontalAdvance(clear->text()),
+                            "peak clear action fits its styled content area");
+                }
+            };
+
+            for (bool dark : {false, true}) {
+                if (VaporView::isDarkThemeEnabled() != dark)
+                    QMetaObject::invokeMethod(&window, "onToggleTheme");
+                const int narrowWidth = std::max(1200, window.minimumWidth());
+                for (int width : {std::max(1280, narrowWidth + 80), narrowWidth}) {
+                    window.resize(width, 800);
+                    for (bool english : {false, true}) {
+                        monitor->setEnglish(english);
+                        processFor(60);
+                        QList<QSize> normalSizes;
+                        for (const QString &suffix : {QStringLiteral("field"), QString(95, 'W'), QString()}) {
+                            if (suffix.isEmpty()) {
+                                monitor->setWaterCalibrationFiles({}, {});
+                            } else {
+                                const QString left = QStringLiteral("calibration/1368_%1.vcal").arg(suffix);
+                                const QString right = QStringLiteral("calibration/816_%1.vcal").arg(suffix);
+                                monitor->setWaterCalibrationFiles({{left, 1368}, {right, 816}}, {left, right});
+                            }
+                            QApplication::processEvents();
+                            require(window.width() == width && wavePage->horizontalScrollBar()->maximum() == 0,
+                                    "waveform page fits the requested window width");
+                            checkGeometry(english);
+                            const auto selectors = wavePage->findChildren<QComboBox *>(
+                                QRegularExpression("^waterCalibrationComboBox(1368|816)$"));
+                            QList<QSize> sizes;
+                            for (auto *selector : selectors) {
+                                require(selector->currentData().toString().isEmpty() == suffix.isEmpty(),
+                                        "selector reflects the selected or empty calibration path");
+                                sizes.append(selector->size());
+                            }
+                            if (normalSizes.isEmpty()) normalSizes = sizes;
+                            else require(sizes == normalSizes, "filename length and empty catalogue preserve selector sizes");
+                        }
+                    }
+                }
+            }
+        }
+
         auto *fpga = window.findChild<FpgaControlPage *>("fpgaControlPage");
         auto *tabs = fpga->findChild<QTabWidget *>("fpgaTabs");
         tabs->setCurrentIndex(1);
@@ -2474,7 +2579,7 @@ static void harmonicHomeGraphs()
         auto files = calibration.service->view().files;
         require(files.size() == 2 && files.removeOne(file.filename), "copy creates a second calibration file");
         const QString secondFile = files.first();
-        auto *pageCombo = dynamic_cast<VaporView::SingleLevelPopupComboBox *>(bar->findChild<QComboBox *>("waterCalibrationComboBox1368"));
+        auto *pageCombo = dynamic_cast<VaporView::SingleLevelPopupComboBox *>(wavePage->findChild<QComboBox *>("waterCalibrationComboBox1368"));
         auto *homeCombo = monitor->findChild<QComboBox *>("waterCalibrationComboBox1368");
         for (auto *combo : {static_cast<QComboBox *>(pageCombo), homeCombo})
             require(combo && combo->count() == 3 && combo->currentData().toString() == file.filename &&
@@ -2489,7 +2594,7 @@ static void harmonicHomeGraphs()
         require(calibration.service->view().selected.filename == secondFile && pageCombo->currentData().toString() == secondFile &&
                 homeCombo->currentData().toString() == secondFile && !QApplication::activeModalWidget(),
                 "page selection reaches the calibration service and both dropdowns");
-        auto *page816 = bar->findChild<QComboBox *>("waterCalibrationComboBox816");
+        auto *page816 = wavePage->findChild<QComboBox *>("waterCalibrationComboBox816");
         auto *home816 = monitor->findChild<QComboBox *>("waterCalibrationComboBox816");
         require(page816 && home816 && page816->currentData() == secondFile && home816->currentData() == secondFile,
                 "selecting a dual-wavelength file updates all four controls");
@@ -2702,7 +2807,7 @@ static void harmonicHomeGraphs()
                     require(row->height() >= minimum, "live scaling preserves the waveform row minimum");
                     row->setFixedHeight(minimum);
                     QApplication::processEvents();
-            require(plot->height() == plot->minimumHeight(), "live scaling updates the cached row minimum to match plot geometry");
+                    require(plot->height() == plot->minimumHeight(), "live scaling updates the cached row minimum to match plot geometry");
                 }
             }
         }

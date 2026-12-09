@@ -50,6 +50,7 @@
 #include <QSettings>
 #include <QScrollArea>
 #include <QSignalBlocker>
+#include <QStyledItemDelegate>
 #include <QStandardItemModel>
 #include <QSize>
 #include <QSizePolicy>
@@ -2596,7 +2597,17 @@ void TcpWavePanel::setEnglish(bool english)
         const QString text = VaporView::WaterCalibrationUnits::opticalChannel(channel, english)
             + QStringLiteral(" · DAC%1 / ADC%1 / DLIA%1").arg(channel);
         home_channel_labels_[channel]->setText(text);
-        if (waveform_page_) waveform_page_->lanes[channel].heading->setText(text);
+        if (waveform_page_) {
+            const int wave = channel == 0 ? 1368 : 816;
+            const QString role = channel == 0
+                ? (english ? QStringLiteral("In-situ") : QStringLiteral("原位"))
+                : (english ? QStringLiteral("Remote") : QStringLiteral("遥测"));
+            waveform_page_->lanes[channel].heading->setText(
+                QStringLiteral("%1 %2 · DAC/ADC/DLIA %3").arg(wave).arg(role).arg(channel));
+            waveform_page_->lanes[channel].heading->setToolTip(
+                VaporView::WaterCalibrationUnits::opticalChannel(channel, english)
+                    + QStringLiteral(" · DAC/ADC/DLIA %1").arg(channel));
+        }
     }
     if (panel_title_label_)
     {
@@ -3235,7 +3246,7 @@ QWidget *TcpWavePanel::createWaveformPage(QWidget *parent)
     auto *list = new QVBoxLayout(body);
     list->setContentsMargins(12, 8, 12, 12);
     list->setSpacing(0);
-    list->setSizeConstraint(QLayout::SetMinAndMaxSize);
+    list->setVerticalSizeConstraint(QLayout::SetMinAndMaxSize);
     auto *outerCard = new QFrame(body);
     outerCard->setObjectName(QStringLiteral("waveformPageOuterCard"));
     outerCard->setFrameShape(QFrame::NoFrame);
@@ -3249,7 +3260,7 @@ QWidget *TcpWavePanel::createWaveformPage(QWidget *parent)
     bar->setMinimumHeight(kTcpMainTitleBarHeight);
     bar->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
     auto *controls = new QHBoxLayout(bar);
-    controls->setHorizontalSizeConstraint(QLayout::SetMinimumSize);
+    controls->setSizeConstraint(QLayout::SetNoConstraint);
     controls->setContentsMargins(8, 2, 8, 2);
     controls->setSpacing(6);
     outerLayout->addWidget(bar, 0, Qt::AlignTop);
@@ -3272,7 +3283,15 @@ QWidget *TcpWavePanel::createWaveformPage(QWidget *parent)
         connect(button, &QPushButton::clicked, homeButton, &QPushButton::click);
         (raw ? page.raw : page.harmonic) = button;
     }
-    addCalibrationControls(page.calibration, controls, true);
+    controls->addStretch(1);
+    auto *detailedSettings = page.calibration.detailedSettings = new QPushButton(bar);
+    detailedSettings->setObjectName(QStringLiteral("wavePageDetailedSettingsButton"));
+    detailedSettings->setProperty("styleSheetManagedHeight", true);
+    detailedSettings->setFixedHeight(kTcpButtonHeight);
+    detailedSettings->setFocusPolicy(Qt::TabFocus);
+    detailedSettings->setCursor(Qt::PointingHandCursor);
+    connect(detailedSettings, &QPushButton::clicked, this, &TcpWavePanel::fpgaSamplingSettingsRequested);
+    controls->addWidget(detailedSettings, 0, Qt::AlignVCenter | Qt::AlignRight);
     page.scroll = scroll;
     using VaporView::Ground::Wave::VerticalRowLabel;
     using VaporView::Ground::Wave::RowResizeHandle;
@@ -3292,8 +3311,44 @@ QWidget *TcpWavePanel::createWaveformPage(QWidget *parent)
     headings->addWidget(headingSpacer);
     headingSpacer->hide();
     for (int channel = 0; channel < 2; ++channel) {
-        page.lanes[channel].heading = createChannelHeading(content);
-        headings->addWidget(page.lanes[channel].heading, 1);
+        auto *headingBar = new QWidget(content);
+        headingBar->setObjectName(QStringLiteral("waveformChannelHeader"));
+        auto *headingLayout = new QHBoxLayout(headingBar);
+        headingLayout->setContentsMargins(0, 0, 0, 0);
+        headingLayout->setSpacing(6);
+
+        auto *pill = new QFrame(headingBar);
+        pill->setObjectName(QStringLiteral("waveformChannelPill"));
+        pill->setFrameShape(QFrame::NoFrame);
+        pill->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
+        pill->setFixedHeight(28);
+        auto *pillLayout = new QHBoxLayout(pill);
+        pillLayout->setContentsMargins(4, 1, 8, 1);
+        pillLayout->setSpacing(6);
+        auto *badge = new QLabel(QStringLiteral("CH%1").arg(channel), pill);
+        badge->setObjectName(QStringLiteral("waterCalibrationLabel%1").arg(channel == 0 ? 1368 : 816));
+        badge->setWordWrap(false);
+        badge->setAlignment(Qt::AlignCenter);
+        badge->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
+        badge->setFixedHeight(22);
+        page.calibration.labels[channel] = badge;
+        pillLayout->addWidget(badge, 0, Qt::AlignVCenter);
+
+        page.lanes[channel].heading = createChannelHeading(pill);
+        page.lanes[channel].heading->setObjectName(QStringLiteral("waveformChannelText"));
+        page.lanes[channel].heading->setWordWrap(false);
+        page.lanes[channel].heading->setAlignment(Qt::AlignLeft | Qt::AlignVCenter);
+        page.lanes[channel].heading->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
+        page.lanes[channel].heading->setFixedHeight(24);
+        pillLayout->addWidget(page.lanes[channel].heading, 1, Qt::AlignVCenter);
+        headingLayout->addWidget(pill);
+
+        auto *combo = createCalibrationSelector(page.calibration, channel, headingBar);
+        combo->setShowSelectionCheck(false);
+        combo->setItemDelegate(new QStyledItemDelegate(combo));
+        combo->setLabelDrawingMode(QComboBox::LabelDrawingMode::UseDelegate);
+        headingLayout->addWidget(combo, 1, Qt::AlignVCenter);
+        headings->addWidget(headingBar, 1);
     }
     contentLayout->addLayout(headings);
     contentLayout->addSpacing(6);
@@ -3363,11 +3418,12 @@ QWidget *TcpWavePanel::createWaveformPage(QWidget *parent)
                 lane.trend->setMaximumHeight(QWIDGETSIZE_MAX);
                 layout->addWidget(lane.trend, 1);
                 lane.mode = new VaporView::Ground::Widgets::SegmentedSwitchButton(cell);
-                lane.mode->setFixedSize(128, kTcpButtonHeight);
+                lane.mode->setFixedSize(112, kTcpButtonHeight);
                 lane.mode->setSwitchChecked(true, false);
                 lane.clear = new QPushButton(cell);
                 lane.clear->setObjectName(QStringLiteral("compactTcpButton"));
                 lane.clear->setFixedHeight(kTcpButtonHeight);
+                lane.clear->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
                 infoRow->addWidget(lane.mode);
                 infoRow->addWidget(lane.clear);
                 connect(lane.mode, &VaporView::Ground::Widgets::SegmentedSwitchButton::selectionRequested, cell, [&lane](bool scatter) {
@@ -3414,8 +3470,11 @@ int TcpWavePanel::waveformPageRowMinimumHeight(int index) const
         auto *card = page.cards[index][ch];
         auto *layout = card->layout();
         if (auto *header = page.headerLayouts[index][ch]) {
-            height += std::max({header->heightForWidth(card->contentsRect().width() - layout->contentsMargins().left() - layout->contentsMargins().right()),
-                                header->sizeHint().height(), header->minimumSize().height(),
+            const auto margins = layout->contentsMargins();
+            const int width = card->contentsRect().width() - margins.left() - margins.right();
+            const int headerHeight = header->hasHeightForWidth() ? header->heightForWidth(width)
+                                                                 : header->sizeHint().height();
+            height += std::max({headerHeight, header->minimumSize().height(),
                                 index < 4 ? lane.info[index]->fontMetrics().height() : 0}) + layout->spacing();
         }
         const auto margins = card->contentsMargins() + layout->contentsMargins();
@@ -3446,52 +3505,49 @@ void TcpWavePanel::updateWaveformPageRowMinimumHeights()
     }
 }
 
-void TcpWavePanel::addCalibrationControls(CalibrationControls &controls, QHBoxLayout *row, bool waveformPage)
+VaporView::SingleLevelPopupComboBox *TcpWavePanel::createCalibrationSelector(
+    CalibrationControls &controls, int channel, QWidget *parent)
 {
-    auto *pairs = new QBoxLayout(waveformPage ? QBoxLayout::LeftToRight : QBoxLayout::TopToBottom);
+    const int wave = channel == 0 ? 1368 : 816;
+    auto *combo = new VaporView::SingleLevelPopupComboBox(parent);
+    controls.combos[channel] = combo;
+    combo->setObjectName(QStringLiteral("waterCalibrationComboBox%1").arg(wave));
+    combo->setProperty("waterCalibrationCombo", true);
+    combo->setProperty("styleSheetManagedHeight", true);
+    combo->setFixedHeight(kTcpButtonHeight);
+    combo->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+    combo->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+    controls.labels[channel]->setBuddy(combo);
+    connect(combo, &QComboBox::activated, this, [this, wave, combo, channel](int index) {
+        if (water_calibration_locked_ || index < 0) return;
+        const QString path = combo->itemData(index).toString();
+        if (path != water_calibration_selected_paths_[channel]) emit waterCalibrationFileSelected(wave, path);
+    });
+    return combo;
+}
+
+void TcpWavePanel::addCalibrationControls(CalibrationControls &controls, QHBoxLayout *row)
+{
+    auto *pairs = new QVBoxLayout;
     pairs->setContentsMargins(0, 0, 0, 0);
     pairs->setSpacing(4);
     for (int channel = 0; channel < 2; ++channel) {
         const int wave = channel == 0 ? 1368 : 816;
         auto *label = controls.labels[channel] = new QLabel(QStringLiteral("%1 nm").arg(wave), row->parentWidget());
         label->setObjectName(QStringLiteral("waterCalibrationLabel%1").arg(wave));
-        auto *combo = controls.combos[channel] = new VaporView::SingleLevelPopupComboBox(row->parentWidget());
-        combo->setObjectName(QStringLiteral("waterCalibrationComboBox%1").arg(wave));
-        combo->setProperty("waterCalibrationCombo", true);
-        combo->setProperty("styleSheetManagedHeight", true);
-        combo->setFixedHeight(kTcpButtonHeight);
-        combo->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+        auto *combo = createCalibrationSelector(controls, channel, row->parentWidget());
         combo->setMinimumContentsLength(10);
-        combo->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
-        combo->setMaximumWidth(waveformPage ? 280 : 260);
-        if (waveformPage) combo->setProperty("fontMetricsManagedWidth", true);
+        combo->setMaximumWidth(260);
         combo->setSelectionCheckIconProvider([] {
             return createMenuCheckIcon(appThemeColor(AppThemeColor::MenuCheckText, isDarkThemeEnabled()));
         });
-        label->setBuddy(combo);
         auto *pair = new QHBoxLayout;
         pair->setSpacing(5);
         pair->addWidget(label);
         pair->addWidget(combo, 1);
         pairs->addLayout(pair, 1);
-        connect(combo, &QComboBox::activated, this, [this, wave, combo, channel](int index) {
-            if (water_calibration_locked_ || index < 0) return;
-            const QString path = combo->itemData(index).toString();
-            if (path != water_calibration_selected_paths_[channel]) emit waterCalibrationFileSelected(wave, path);
-        });
     }
     row->addLayout(pairs, 1);
-    if (waveformPage) {
-        auto *button = controls.detailedSettings = new QPushButton(row->parentWidget());
-        button->setObjectName(QStringLiteral("wavePageDetailedSettingsButton"));
-        button->setProperty("styleSheetManagedHeight", true);
-        button->setFixedHeight(kTcpButtonHeight);
-        button->setFocusPolicy(Qt::TabFocus);
-        button->setCursor(Qt::PointingHandCursor);
-        connect(button, &QPushButton::clicked, this, &TcpWavePanel::fpgaSamplingSettingsRequested);
-        row->addWidget(button, 0, Qt::AlignVCenter);
-    }
-    if (waveformPage) row->addStretch(1);
 }
 
 static QString profileResolutionText(int resolution, bool english)
@@ -3635,10 +3691,6 @@ void TcpWavePanel::syncCalibrationControls()
             }
             while (combo->count() > paths.size()) combo->removeItem(combo->count() - 1);
             combo->setCurrentIndex(paths.indexOf(selected));
-            if (waveform_page_ && &controls == &waveform_page_->calibration) {
-                const int textWidth = combo->fontMetrics().horizontalAdvance(combo->currentText());
-                combo->setMinimumWidth(std::min(combo->maximumWidth(), textWidth + 44));
-            }
             combo->setEnabled(!water_calibration_locked_ && paths.size() > 1);
         }
     };
