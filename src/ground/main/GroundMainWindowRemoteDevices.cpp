@@ -936,7 +936,17 @@ void MainWindow::updateConfigCardHeightForSourceMode()
         auto *radio = state_->data_telemetry_summary_card_->findChild<QFrame *>("homeRadioLinkCard");
         const int gap = scalePixels(4);
         state_->data_telemetry_summary_card_->layout()->setSpacing(gap);
-        const int radioWidth = radio ? std::max(scalePixels(62), radio->minimumSizeHint().width()) : 0;
+        int leftMinimum = 0;
+        for (auto *sectionLayout : {state_->data_telemetry_summary_layout_, state_->data_telemetry_link_summary_layout_}) {
+            if (!sectionLayout) continue;
+            auto *section = sectionLayout->parentWidget();
+            const auto margins = sectionLayout->contentsMargins();
+            for (auto *pill : section->findChildren<QFrame *>("homeTelemetrySummaryPill"))
+                leftMinimum = std::max(leftMinimum, pill->minimumWidth() + margins.left() +
+                    margins.right() + section->width() - section->contentsRect().width());
+        }
+        const int radioWidth = radio ? std::max(radio->minimumSizeHint().width(),
+            std::min({summaryWidth * 3 / 10, scalePixels(62), summaryWidth - gap - leftMinimum})) : 0;
         if (radio) radio->setFixedWidth(radioWidth);
         const int leftWidth = summaryWidth - radioWidth - gap;
         reflowHomeDeviceSummary(state_->data_telemetry_summary_layout_, leftWidth,

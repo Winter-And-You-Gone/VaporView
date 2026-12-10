@@ -68,6 +68,14 @@ std::optional<int> rssi(const QByteArray &payload)
     return {};
 }
 
+std::optional<int> outputPowerDbm(int level)
+{
+    // H300 module manual v1.5, p. 9, AT+TXPOWER parameter 6 through 16.
+    constexpr int output[] = {25, 26, 27, 27, 28, 29, 30, 30, 31, 32, 33};
+    if (level < 6 || level > 16) return {};
+    return output[level - 6];
+}
+
 void updateParameters(H300RadioParameters &parameters, const QByteArray &payload)
 {
     const auto lines = payload.trimmed().toUpper().split('\n');
@@ -97,8 +105,8 @@ void updateParameters(H300RadioParameters &parameters, const QByteArray &payload
     const int number = value.trimmed().toInt(&ok);
     if (!ok) return;
     if (key == "+BSS_BW" && number > 0) parameters.bandwidthMHz = number;
-    else if (key == "+TXPOWER") parameters.txPowerDbm = number;
-    else if (key == "+TX_MCS" && ((number >= 0 && number <= 7) || number == 255)) parameters.mcs = number;
+    else if (key == "+TXPOWER") parameters.txPowerLevel = number;
+    else if (key == "+TX_MCS" && ((number >= 0 && number <= 7) || number == 10 || number == 255)) parameters.mcs = number;
 }
 
 int bars(bool linked, bool valid, int dbm)

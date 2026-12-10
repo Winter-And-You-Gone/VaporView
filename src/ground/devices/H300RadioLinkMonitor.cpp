@@ -4,6 +4,7 @@
 #include <QNetworkDatagram>
 #include <QNetworkInterface>
 #include <QRandomGenerator>
+#include <algorithm>
 
 H300RadioLinkMonitor::H300RadioLinkMonitor(QObject *parent) : QObject(parent)
 {
@@ -14,11 +15,16 @@ H300RadioLinkMonitor::H300RadioLinkMonitor(QObject *parent) : QObject(parent)
         setTarget(true, target_);
     });
     connect(&pollTimer_, &QTimer::timeout, this, &H300RadioLinkMonitor::poll);
-    connect(&sendTimer_, &QTimer::timeout, this, [this] {
-        if (!pending_.isEmpty())
-            socket_.writeDatagram(pending_.dequeue(), destination_, port_);
-        if (pending_.isEmpty()) sendTimer_.stop();
-    });
+    connect(&sendTimer_, &QTimer::timeout, this, &H300RadioLinkMonitor::sendNext);
+}
+
+QHostAddress H300RadioLinkMonitor::selectCandidate(const QList<QHostAddress> &candidates,
+                                                    const QHostAddress &previous, bool responsive)
+{
+    if (candidates.isEmpty()) return {};
+    const auto index = candidates.indexOf(previous);
+    if (index < 0) return candidates.first();
+    return responsive ? previous : candidates[(index + 1) % candidates.size()];
 }
 
 void H300RadioLinkMonitor::setTarget(bool enabled, const QString &host)
@@ -33,7 +39,7 @@ void H300RadioLinkMonitor::setTarget(bool enabled, const QString &host)
         bindAttempt_.start();
         if (!interfaceTimer_.isActive()) interfaceTimer_.start();
         const QHostAddress remote(host.trimmed());
-        int bestPriority = 0;
+        QList<QPair<int, QHostAddress>> ranked;
         for (const auto &iface : QNetworkInterface::allInterfaces()) {
             const auto flags = iface.flags();
             if (!flags.testFlag(QNetworkInterface::IsRunning) || !flags.testFlag(QNetworkInterface::CanBroadcast)
@@ -44,14 +50,18 @@ void H300RadioLinkMonitor::setTarget(bool enabled, const QString &host)
                 if (iface.humanReadableName().contains("H300", Qt::CaseInsensitive)) priority = 3;
                 else if (remote.isInSubnet(entry.ip(), entry.prefixLength())) priority = 2;
                 else if (QHostAddress("192.168.137.1").isInSubnet(entry.ip(), entry.prefixLength())) priority = 1;
-                if (priority > bestPriority) {
-                    bestPriority = priority;
-                    local = entry.ip();
-                }
+                if (priority) ranked.append({priority, entry.ip()});
             }
         }
+        std::stable_sort(ranked.begin(), ranked.end(), [](const auto &a, const auto &b) { return a.first > b.first; });
+        QList<QHostAddress> candidates;
+        for (const auto &entry : ranked)
+            if (!candidates.contains(entry.second)) candidates.append(entry.second);
+        local = selectCandidate(candidates, previousCandidate_, current_.active && !nodes_.isEmpty());
+        previousCandidate_ = local;
         if (current_.active && socket_.localAddress() == local) return;
     } else {
+        previousCandidate_.clear();
         interfaceTimer_.stop();
         bindAttempt_.invalidate();
     }
@@ -60,7 +70,9 @@ void H300RadioLinkMonitor::setTarget(bool enabled, const QString &host)
     pending_.clear();
     socket_.close();
     nodes_.clear();
-    channelReplies_.clear();
+    parameterQueue_.clear();
+    activeQuery_.reset();
+    fragments_.clear();
     current_ = {};
     cycle_ = 0;
     if (!local.isNull()) {
@@ -88,7 +100,8 @@ void H300RadioLinkMonitor::expire(qint64 now)
     for (auto it = nodes_.begin(); it != nodes_.end();) {
         auto age = now - it->lastSeenMs;
         if (age > 20000) {
-            channelReplies_.remove(it.key());
+            if (activeQuery_ && activeQuery_->mac == it.key()) activeQuery_.reset();
+            parameterQueue_.removeIf([&](const auto &query) { return query.mac == it.key(); });
             it = nodes_.erase(it);
             changed = true;
             continue;
@@ -124,16 +137,67 @@ void H300RadioLinkMonitor::queueQueries(H300RadioNodeStatus &node)
     pending_.enqueue(H300NetAt::query(cookie_, node.mac, "AT+RSSI"));
     const auto now = QDateTime::currentMSecsSinceEpoch();
     if (!node.lastParameterQueryMs || now - node.lastParameterQueryMs >= 60000) {
-        for (const auto command : {"AT+BSS_BW?", "AT+TXPOWER?", "AT+TX_MCS?", "AT+CHAN_LIST?"})
-            pending_.enqueue(H300NetAt::query(cookie_, node.mac, command));
+        for (auto field : {Field::Bandwidth, Field::Power, Field::Mcs, Field::Channels})
+            parameterQueue_.enqueue({node.mac, field});
         node.lastParameterQueryMs = now;
     }
+}
+
+void H300RadioLinkMonitor::sendNext()
+{
+    if (activeQuery_ && queryDeadline_.hasExpired()) finishQuery({});
+    if (!pending_.isEmpty()) {
+        socket_.writeDatagram(pending_.dequeue(), destination_, port_);
+    } else if (!activeQuery_ && !parameterQueue_.isEmpty()) {
+        activeQuery_ = parameterQueue_.dequeue();
+        // Each static request gets its own reply cookie, including bare ERROR and continuation packets.
+        do {
+            queryCookie_.resize(6);
+            for (auto &byte : queryCookie_) byte = char(QRandomGenerator::global()->generate());
+        } while (queryCookie_ == cookie_);
+        fragments_.clear();
+        queryDeadline_ = QDeadlineTimer(1200);
+        constexpr const char *commands[] = {"AT+BSS_BW?", "AT+TXPOWER?", "AT+TX_MCS?", "AT+CHAN_LIST?"};
+        socket_.writeDatagram(H300NetAt::query(queryCookie_, activeQuery_->mac, commands[int(activeQuery_->field)]),
+                              destination_, port_);
+    } else if (!activeQuery_) {
+        sendTimer_.stop();
+    }
+}
+
+void H300RadioLinkMonitor::finishQuery(const QByteArray &payload)
+{
+    H300RadioParameters result;
+    H300NetAt::updateParameters(result, payload);
+    auto node = nodes_.find(activeQuery_->mac);
+    if (node != nodes_.end()) {
+        switch (activeQuery_->field) {
+        case Field::Bandwidth: node->parameters.bandwidthMHz = result.bandwidthMHz; break;
+        case Field::Power: node->parameters.txPowerLevel = result.txPowerLevel; break;
+        case Field::Mcs: node->parameters.mcs = result.mcs; break;
+        case Field::Channels: node->parameters.channelsTenthsMHz = result.channelsTenthsMHz; break;
+        }
+    }
+    activeQuery_.reset();
+    fragments_.clear();
+    publish();
 }
 
 void H300RadioLinkMonitor::read()
 {
     while (socket_.hasPendingDatagrams()) {
-        const auto response = H300NetAt::decode(socket_.receiveDatagram().data(), cookie_);
+        const auto packet = socket_.receiveDatagram().data();
+        if (activeQuery_) {
+            const auto param = H300NetAt::decode(packet, queryCookie_);
+            if (param && param->cmd == 4 && param->mac == activeQuery_->mac) {
+                fragments_ += param->payload;
+                if (queryDeadline_.hasExpired() || fragments_.size() > 2048) finishQuery({});
+                else if (fragments_.trimmed().endsWith("OK") || fragments_.trimmed().endsWith("ERROR"))
+                    finishQuery(fragments_);
+                continue;
+            }
+        }
+        const auto response = H300NetAt::decode(packet, cookie_);
         if (!response || (response->cmd != 2 && response->cmd != 4)) continue;
         const bool discovered = !nodes_.contains(response->mac);
         auto &node = nodes_[response->mac];
@@ -144,20 +208,6 @@ void H300RadioLinkMonitor::read()
         }
         node.lastSeenMs = QDateTime::currentMSecsSinceEpoch();
         if (response->cmd == 4) {
-            // CHAN_LIST can arrive as one header, one datagram per frequency, then OK.
-            const auto &fragment = response->payload;
-            if (fragment.startsWith("+CHAN_LIST:")) channelReplies_[node.mac] = fragment;
-            else if (fragment.startsWith('+')) channelReplies_.remove(node.mac);
-            else if (channelReplies_.contains(node.mac)) channelReplies_[node.mac].append(fragment);
-            auto pending = channelReplies_.find(node.mac);
-            if (pending == channelReplies_.end()) {
-                H300NetAt::updateParameters(node.parameters, fragment);
-            } else if (pending->size() > 2048 || pending->trimmed().endsWith("ERROR")) {
-                channelReplies_.erase(pending);
-            } else if (pending->trimmed().endsWith("OK")) {
-                H300NetAt::updateParameters(node.parameters, *pending);
-                channelReplies_.erase(pending);
-            }
             const auto mode = H300NetAt::role(response->payload);
             if (mode != H300RadioRole::Unknown) node.role = mode;
             if (auto state = H300NetAt::connected(response->payload)) {
