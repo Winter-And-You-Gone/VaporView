@@ -629,9 +629,12 @@ QWidget#homeTelemetrySummaryContainer {
 QFrame#homeRadioLinkCard QLabel { background-color: transparent; border: none; color: @vv-text; font-size: 12px; }
 QFrame#homeRadioLinkCard QLabel#homeTelemetrySummaryTitleLabel { color: @vv-primary; font-weight: 700; font-size: 13px; }
 QFrame#homeRadioLinkCard QLabel#homeRadioLinkRoleLabel { font-size: 12px; font-weight: 600; color: @vv-text-muted; }
-QFrame#homeRadioLinkCard QLabel#homeRadioLinkValueLabel { font-family: "Cascadia Mono", "Consolas", "Courier New", monospace; font-size: 13px; font-weight: 700; }
+QFrame#homeRadioLinkCard QLabel#homeRadioLinkValueLabel { font-family: "Cascadia Mono", "Consolas", "Courier New", monospace; font-size: 11px; font-weight: 700; }
+QFrame#homeRadioBlock, QFrame#homeRadioParameterBlock { background-color: transparent; border: none; }
+QFrame#homeRadioLinkCard QLabel#homeRadioParameterName { color: @vv-text-muted; font-size: 10px; }
+QFrame#homeRadioLinkCard QLabel#homeRadioParameterValue { color: @vv-primary; font-family: Consolas, monospace; font-size: 12px; font-weight: 700; }
 QFrame#homeRadioLinkCard QLabel#homeRadioLinkBadgeLabel { font-size: 12px; font-weight: 700; }
-QFrame#homeRadioLinkCard QLabel#homeRadioLinkQualityLabel { font-size: 12px; font-weight: 600; }
+QFrame#homeRadioLinkCard QLabel#homeRadioLinkQualityLabel { font-size: 11px; font-weight: 700; }
 QFrame#homeTelemetrySectionCard, QFrame#homeRadioLinkCard {
     background-color: @vv-surface;
     border: 1px solid @vv-border;

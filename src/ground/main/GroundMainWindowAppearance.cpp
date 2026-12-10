@@ -124,9 +124,12 @@ void MainWindow::loadModernStyleSheet()
             "QFrame#homeRadioLinkCard QLabel { background-color: transparent; border: none; color: @vv-text; font-size: 12px; }"
             "QFrame#homeRadioLinkCard QLabel#homeTelemetrySummaryTitleLabel { color: @vv-primary; font-weight: 700; font-size: 13px; }"
             "QFrame#homeRadioLinkCard QLabel#homeRadioLinkRoleLabel { font-size: 12px; font-weight: 600; color: @vv-text-muted; }"
-            "QFrame#homeRadioLinkCard QLabel#homeRadioLinkValueLabel { font-family: \"Cascadia Mono\", \"Consolas\", \"Courier New\", monospace; font-size: 13px; font-weight: 700; }"
+            "QFrame#homeRadioLinkCard QLabel#homeRadioLinkValueLabel { font-family: \"Cascadia Mono\", \"Consolas\", \"Courier New\", monospace; font-size: 11px; font-weight: 700; }"
+            "QFrame#homeRadioBlock, QFrame#homeRadioParameterBlock { background-color: transparent; border: none; }"
+            "QFrame#homeRadioLinkCard QLabel#homeRadioParameterName { color: @vv-text-muted; font-size: 10px; }"
+            "QFrame#homeRadioLinkCard QLabel#homeRadioParameterValue { color: @vv-primary; font-family: Consolas, monospace; font-size: 12px; font-weight: 700; }"
             "QFrame#homeRadioLinkCard QLabel#homeRadioLinkBadgeLabel { font-size: 12px; font-weight: 700; }"
-            "QFrame#homeRadioLinkCard QLabel#homeRadioLinkQualityLabel { font-size: 12px; font-weight: 600; }"
+            "QFrame#homeRadioLinkCard QLabel#homeRadioLinkQualityLabel { font-size: 11px; font-weight: 700; }"
             "QFrame#homeTelemetrySectionCard, QFrame#homeRadioLinkCard { background-color: @vv-surface; border: 1px solid @vv-border; border-radius: 6px; }"
             "QFrame#deviceTelemetrySectionTitlePane { background-color: @vv-surface-alt; border: none; border-right: 1px solid @vv-border; border-top-left-radius: 6px; border-bottom-left-radius: 6px; }"
             "QLabel#deviceTelemetrySectionTitleLabel { background-color: transparent; border: none; color: @vv-text-strong; font-size: 13px; font-weight: 700; padding: 0px; margin: 0px; }"
@@ -1034,6 +1037,8 @@ void MainWindow::applyScaledUiMetrics()
     };
 
     applyWidgetMetrics(this);
+    // Keep the default desktop viewport available when users enlarge the text.
+    setMinimumSize(minimumSize().boundedTo(QSize(kDefaultMainWindowWidth, kDefaultMainWindowHeight)));
     for (QWidget *widget : findChildren<QWidget*>())
     {
         applyWidgetMetrics(widget);
@@ -1214,11 +1219,23 @@ void MainWindow::updateResponsiveHomeLayout()
                 }
             }
         }
-        const int overviewMinimumWidth = state_->home_overview_splitter_ && state_->config_group_ && state_->home_temperature_overview_column_
+        const int horizontalOverviewWidth = state_->home_overview_splitter_ && state_->config_group_ && state_->home_temperature_overview_column_
             ? state_->config_group_->minimumWidth() + state_->home_temperature_overview_column_->minimumWidth() +
                 state_->home_overview_splitter_->handleWidth() +
                 (environmentInOverview ? environmentMinimumWidth + state_->home_overview_splitter_->handleWidth() : 0)
             : (state_->config_group_ ? state_->config_group_->minimumWidth() : 0);
+        auto *overview = state_->home_overview_splitter_;
+        const bool stackOverview = overview && !environmentInOverview && viewportContentWidth > 0 &&
+            viewportContentWidth < horizontalOverviewWidth;
+        const bool orientationChanged = overview && overview->orientation() !=
+            (stackOverview ? Qt::Vertical : Qt::Horizontal);
+        if (orientationChanged) {
+            overview->setOrientation(stackOverview ? Qt::Vertical : Qt::Horizontal);
+            overview->setProperty(kHomeOverviewSplitterInitializedProperty, false);
+        }
+        const int overviewMinimumWidth = stackOverview
+            ? std::max(state_->config_group_->minimumWidth(), state_->home_temperature_overview_column_->minimumWidth())
+            : horizontalOverviewWidth;
         const bool widthConstrained = overviewMinimumWidth > 0 && viewportWidth > 0 &&
             viewportContentWidth < overviewMinimumWidth;
         const int contentMinimumWidth = overviewMinimumWidth + contentMargins.left() + contentMargins.right();
@@ -1241,7 +1258,7 @@ void MainWindow::updateResponsiveHomeLayout()
             contentLayout->activate();
         }
         updateHomeDeviceOverviewMinimumWidth();
-        if (state_->home_overview_splitter_ && state_->config_group_ && state_->home_temperature_overview_column_)
+        if (!stackOverview && state_->home_overview_splitter_ && state_->config_group_ && state_->home_temperature_overview_column_)
         {
             const QList<int> sizes = state_->home_overview_splitter_->sizes();
             const bool initialized = state_->home_overview_splitter_->property(kHomeOverviewSplitterInitializedProperty).toBool();
@@ -1287,7 +1304,7 @@ void MainWindow::updateResponsiveHomeLayout()
             state_->ai8_temperature_overview_group_->minimumHeight() <
                 std::max(state_->ai8_temperature_overview_group_->sizeHint().height(),
                          state_->ai8_temperature_overview_group_->minimumSizeHint().height());
-        if (environmentInOverview || environmentRowChanged || temperatureContentGrew)
+        if (orientationChanged || environmentInOverview || environmentRowChanged || temperatureContentGrew)
             updateConfigCardHeightForSourceMode();
     }
 

@@ -991,24 +991,35 @@ FpgaControlPage::FpgaControlPage(QWidget *parent, QVBoxLayout *motionLayout, QVB
     };
     auto addMotorCard = [&](QVBoxLayout *layout, bool topLevel) {
         QHBoxLayout *titleRow = nullptr;
-        auto *body = card(layout->parentWidget(), layout, QStringLiteral("步进电机"), QStringLiteral("Stepper motor"),
-                          QStringLiteral("cog"), topLevel, &titleRow);
-        auto *frame = static_cast<QFrame *>(body->parentWidget());
+        QFrame *frame;
+        QWidget *body;
+        if (topLevel) {
+            body = card(layout->parentWidget(), layout, QStringLiteral("步进电机"), QStringLiteral("Stepper motor"),
+                        QStringLiteral("cog"), true, &titleRow);
+            frame = static_cast<QFrame *>(body->parentWidget());
+            titleRow->setStretch(1, 0);
+        } else {
+            frame = new QFrame(layout->parentWidget());
+            frame->setObjectName(QStringLiteral("fpgaEmbeddedMotor"));
+            layout->addWidget(frame);
+            body = frame;
+        }
         frame->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
-        auto *header = frame->findChild<QWidget *>(QStringLiteral("sectionTitleBar"), Qt::FindDirectChildrenOnly);
-        auto *status = new QLabel(header);
+        auto *bodyLayout = new QVBoxLayout(body);
+        bodyLayout->setContentsMargins(0, 0, 0, 0);
+        if (!topLevel) {
+            titleRow = new QHBoxLayout;
+            bodyLayout->addLayout(titleRow);
+        }
+        auto *status = new QLabel(body);
         status->setObjectName("fpgaMotorSafetyStatus");
         status->setProperty("fpgaSecondaryText", true);
         status->setWordWrap(true);
-        titleRow->setStretch(1, 0);
         titleRow->addWidget(status, 1);
-
-        auto *bodyLayout = new QVBoxLayout(body);
-        bodyLayout->setContentsMargins(0, 0, 0, 0);
         auto *controls = new QWidget(body);
         bodyLayout->addWidget(controls);
         auto *motorGrid = new QGridLayout(controls);
-        motorGrid->setContentsMargins(12, 10, 12, 12);
+        motorGrid->setContentsMargins(topLevel ? QMargins(12, 10, 12, 12) : QMargins());
         motorGrid->setSpacing(8);
         motorGrid->setColumnStretch(0, 1);
         motorGrid->setColumnStretch(1, 1);
@@ -1137,7 +1148,7 @@ FpgaControlPage::FpgaControlPage(QWidget *parent, QVBoxLayout *motionLayout, QVB
         }
 
         {
-            auto *toggle = new QPushButton(header);
+            auto *toggle = new QPushButton(body);
             toggle->setObjectName("fpgaMotorShowReadbacks");
             toggle->setCheckable(true);
             toggle->setCursor(Qt::PointingHandCursor);
@@ -1147,7 +1158,7 @@ FpgaControlPage::FpgaControlPage(QWidget *parent, QVBoxLayout *motionLayout, QVB
 
             auto *registers = new QWidget(body);
             auto *readbackGrid = new QGridLayout(registers);
-            readbackGrid->setContentsMargins(12, 10, 12, 12);
+            readbackGrid->setContentsMargins(topLevel ? QMargins(12, 10, 12, 12) : QMargins());
             bodyLayout->addWidget(registers);
             registers->hide();
             connect(toggle, &QPushButton::toggled, body, [controls, registers](bool checked) {
@@ -2024,6 +2035,7 @@ void FpgaControlPage::setTheme(bool dark,int fontScalePercent){
     }
     const QString cardStyle = applyAppThemeTokens(QStringLiteral(
         "QFrame#fpgaSectionCard { background-color: @vv-surface-raised; border: 1px solid @vv-border; border-radius: 12px; }"
+        "QFrame#fpgaEmbeddedMotor { background-color: transparent; border: none; }"
         "QFrame#fpgaSectionCard > QWidget#sectionTitleBar { background-color: @vv-surface-raised; border: none; border-bottom: 1px solid @vv-border; border-top-left-radius: 11px; border-top-right-radius: 11px; }"
         "QFrame#fpgaSectionCard > QWidget#sectionTitleBar[fpgaMultilineHeader=false] { min-height: %1px; max-height: %1px; }"
         "QFrame#fpgaSectionCard > QWidget#sectionTitleBar[fpgaMultilineHeader=true] { min-height: %1px; }"
