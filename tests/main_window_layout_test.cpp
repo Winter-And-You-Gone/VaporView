@@ -3653,6 +3653,8 @@ void requireHomeLinkRowsPacked(QWidget *summaryContainer)
         return a->property("summaryItemIndex").toInt() < b->property("summaryItemIndex").toInt();
     });
     require(cells.size() == 6, "home displays six frequency readings");
+    require(cells[1]->x() - cells[0]->geometry().right() - 1 >= 6,
+            "home frequency columns keep a visible gutter");
     for (int i = 0; i < cells.size(); ++i) {
         const QPoint position = cells[i]->mapTo(rates, QPoint());
         require(std::abs(cells[i]->width() - cells.first()->width()) <= 1 &&
@@ -3662,6 +3664,65 @@ void requireHomeLinkRowsPacked(QWidget *summaryContainer)
                 "frequency readings form two aligned columns and three ordered rows");
     }
     requireTelemetrySummaryPillsOrdered(summaryContainer, "Link rates remain inside their section without overlap");
+}
+
+void requireH300BoundarySnapshots(QFrame *radio, H300RadioLinkMonitor *monitor, bool english)
+{
+    auto *badge = radio->findChild<QLabel *>("homeRadioLinkBadgeLabel");
+    auto *quality = radio->findChild<QLabel *>("homeRadioLinkQualityLabel");
+    const auto values = radio->findChildren<QLabel *>("homeRadioLinkValueLabel");
+    require(badge && quality && values.size() == 2, "H300 exposes its status and both signal readings");
+    const QString linked = english ? "Linked" : "已连接";
+    const QString offline = english ? "Offline" : "未连接";
+    const QString down = english ? "Down" : "断开";
+    const QString weak = english ? "Weak" : "信号较弱";
+    const QString strong = english ? "Strong" : "信号良好";
+    const QColor green("#22935a"), gray("#808995"), red("#d75a51");
+    const H300RadioNodeStatus ap{"02:00:00:00:00:01", H300RadioRole::Ap, true, true, true, -12};
+    const H300RadioNodeStatus sta{"02:00:00:00:00:02", H300RadioRole::Sta, true, true, true, -11};
+    H300RadioLinkSnapshot snapshot;
+    snapshot.boundLocalIp = "192.0.2.1";
+    snapshot.updatedAtMs = 1700000000000;
+    auto check = [&](const QString& status, QColor dotColor, const QString& qualityText, QColor qualityColor,
+                     const QString& apValue, QColor apColor, const QString& staValue, QColor staColor,
+                     const QString& apStatus, const QString& staStatus) {
+        snapshot.allNodes.clear();
+        if (snapshot.hasAp) snapshot.allNodes.append(snapshot.ap);
+        if (snapshot.hasSta) snapshot.allNodes.append(snapshot.sta);
+        monitor->setOverrideSnapshot(snapshot);
+        activateLayouts(radio);
+        auto color = [](QLabel *label) { return label->palette().color(QPalette::WindowText); };
+        require(badge->toolTip() == status && badge->accessibleName() == status && color(badge) == dotColor,
+                "H300 status dot exposes the localized state and its color");
+        require(quality->text() == qualityText && color(quality) == qualityColor &&
+                values[0]->text() == apValue && color(values[0]) == apColor &&
+                values[1]->text() == staValue && color(values[1]) == staColor,
+                "H300 quality and each node show the expected localized readings and colors");
+        const QStringList lines{status, QString("AP  %1  %2  %3").arg(snapshot.ap.mac, apStatus, apValue),
+            QString("STA  %1  %2  %3").arg(snapshot.sta.mac, staStatus, staValue), snapshot.boundLocalIp,
+            QDateTime::fromMSecsSinceEpoch(snapshot.updatedAtMs).toString(Qt::ISODate)};
+        require(radio->toolTip() == lines.join('\n'), "H300 tooltip includes both nodes, address and timestamp");
+        requireTelemetryLabelsFit(radio, "all H300 state labels fit");
+    };
+    check(english ? "No H300" : "未检测", gray, "--", gray, "--", gray, "--", gray, "--", "--");
+    snapshot.hasAp = true;
+    snapshot.ap = ap;
+    check(linked, green, strong, green, "-12 dBm", green, "--", gray, linked, "--");
+    snapshot.hasAp = false;
+    snapshot.ap = {};
+    snapshot.hasSta = true;
+    snapshot.sta = sta;
+    check(linked, green, strong, green, "--", gray, "-11 dBm", green, "--", linked);
+    snapshot.hasAp = true;
+    snapshot.ap = ap;
+    snapshot.ap.connected = snapshot.sta.connected = false;
+    check(offline, red, "--", gray, down, red, down, red, offline, offline);
+    snapshot.ap.connected = snapshot.sta.connected = true;
+    snapshot.ap.rssiDbm = snapshot.sta.rssiDbm = -105;
+    check(linked, green, weak, red, "-105 dBm", red, "-105 dBm", red, linked, linked);
+    snapshot.ap = ap;
+    snapshot.sta = sta;
+    check(linked, green, strong, green, "-12 dBm", green, "-11 dBm", green, linked, linked);
 }
 
 bool isRemoteSourceModeText(const QString& text)
@@ -4040,6 +4101,11 @@ void requireHomeOverviewLanguageWidthRoundTrip()
         transportCombo->setCurrentIndex(index);
         processEventsFor(100);
         auto *rates = firstTelemetrySection(languageTelemetrySummaryContainer);
+        const bool fpga = transportCombo->itemData(index).toString() == QStringLiteral("fpga_relay");
+        const QStringList pathNames = fpga ? QStringList{"H1/H2 预览", "归一化 H2", "完整采集周期"}
+                                           : QStringList{"原始波形", "谐波波形", "波形采集"};
+        for (const auto& name : pathNames)
+            require(findTelemetryPillByName(rates, name), "frequency labels describe the selected transport");
         auto *features = findTelemetryPillByName(rates, QStringLiteral("波形特征值"));
         auto *status = findTelemetryPillByName(rates, QStringLiteral("遥测状态"));
         require(features && status && features->parentWidget() != status->parentWidget(),
@@ -5645,21 +5711,35 @@ int main(int argc, char **argv)
                     auto *radio = summary->findChild<QFrame *>("homeRadioLinkCard");
                     auto *monitor = radio->findChild<H300RadioLinkMonitor *>();
                     require(monitor, "H300 card exposes its monitor");
-                    auto sample = monitor->snapshot();
-                    sample.ap.rssiDbm = -105;
-                    sample.sta.rssiDbm = -105;
-                    monitor->setOverrideSnapshot(sample);
-                    activateLayouts(radio);
-                    auto values = radio->findChildren<QLabel *>("homeRadioLinkValueLabel");
-                    require(values.size() == 2 && values[0]->text() == "-105 dBm" &&
-                                values[1]->text() == "-105 dBm",
-                            "H300 displays both three-digit RSSI readings");
-                    requireTelemetryLabelsFit(radio, "three-digit RSSI and quality fit");
-                    sample.ap.rssiDbm = -12;
-                    sample.sta.rssiDbm = -11;
-                    monitor->setOverrideSnapshot(sample);
-                    auto *badge = radio->findChild<QLabel *>("homeRadioLinkBadgeLabel");
-                    require(badge && !badge->toolTip().isEmpty(), "status dot retains connection text");
+                    requireH300BoundarySnapshots(radio, monitor, language != 0);
+                    const QStringList fpgaNames = language ? QStringList{"H1/H2 preview", "Normalized H2", "Full cycles"}
+                                                           : QStringList{"H1/H2 预览", "归一化 H2", "完整采集周期"};
+                    for (const QString& name : fpgaNames)
+                        require(findTelemetryPillByName(firstTelemetrySection(summary), name),
+                                "FPGA labels preserve preview, normalization and complete-cycle semantics");
+                    window.testRenderTelemetryRates("123.4 KB/s", "1.25 MB/s", "50 + 50 Hz");
+                    activateLayouts(&window);
+                    const auto values = summary->findChildren<QLabel *>("homeTelemetrySummaryValueLabel");
+                    QStringList readings;
+                    for (auto *value : values) {
+                        readings << value->text();
+                        auto *pill = value->parentWidget();
+                        auto *name = pill->findChild<QLabel *>("homeTelemetrySummaryNameLabel");
+                        require(name && pill->rect().contains(value->geometry()) &&
+                                    pill->rect().contains(name->geometry()) && name->geometry().right() < value->x(),
+                                "dynamic readings and names fit their cells without overlap");
+                    }
+                    require(readings.contains("123.4 KB/s") && readings.contains("1.25 MB/s") && readings.contains("50 + 50 Hz"),
+                            "summary renders long formatted rates after a live refresh");
+                    int configLabelCount = 0;
+                    for (auto *label : window.findChildren<QLabel *>("homeTelemetrySummaryNameLabel")) {
+                        if (!label->property("deviceConfigLink").toBool()) continue;
+                        label->ensurePolished();
+                        require(label->font().pixelSize() == qRound(14 * scale / 100.0),
+                                "device configuration summary retains its own font at each scale");
+                        ++configLabelCount;
+                    }
+                    require(configLabelCount > 0, "device configuration summary labels exist");
                     auto *scroll = qobject_cast<QScrollArea *>(window.findChild<QStackedWidget *>("mainPageStack")->currentWidget());
                     require(window.size() == QSize(1280, 800) && scroll && scroll->horizontalScrollBar()->maximum() == 0,
                             "home fits a 1280 by 800 viewport in both languages and scales");
@@ -8797,7 +8877,7 @@ int main(int argc, char **argv)
         {
             waveformTotalRateVisible = true;
         }
-        if (nameLabel && valueLabel && nameLabel->text().contains(QStringLiteral("波形采集")))
+        if (nameLabel && valueLabel && (nameLabel->text() == QStringLiteral("波形采集") || nameLabel->text() == QStringLiteral("完整采集周期")))
         {
             require(valueLabel->text() == QStringLiteral("0.0 Hz"),
                     "home wave capture rate uses the same zero-frequency text as other rates");
@@ -8814,6 +8894,7 @@ int main(int argc, char **argv)
     QFrame *featureRatePill = findTelemetryPillByName(homeRateSection, QStringLiteral("特征值"));
     QFrame *statusRatePill = findTelemetryPillByName(homeRateSection, QStringLiteral("状态"));
     QFrame *rawWaveRatePill = findTelemetryPillByName(homeRateSection, QStringLiteral("原始波形"));
+    if (!rawWaveRatePill) rawWaveRatePill = findTelemetryPillByName(homeRateSection, QStringLiteral("H1/H2 预览"));
     require(featureRatePill != nullptr && statusRatePill != nullptr && rawWaveRatePill != nullptr,
             "home data-stream telemetry section exposes feature, status, and raw-wave pills");
     requireTelemetrySummaryPillsOrdered(homeTelemetrySummaryContainer,

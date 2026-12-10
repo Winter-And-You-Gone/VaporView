@@ -626,7 +626,7 @@ QWidget#homeTelemetrySummaryContainer {
     background-color: transparent;
     border: none;
 }
-QWidget#homeTelemetrySummaryContainer QFrame#homeTelemetrySummaryPill QLabel { font-size: 11px; }
+QWidget#homeTelemetrySummaryContainer QFrame#homeTelemetrySummaryPill[deviceConfigLink="false"] QLabel { font-size: 11px; }
 QFrame#homeRadioLinkCard QLabel { background-color: transparent; border: none; color: @vv-text; font-size: 12px; }
 QFrame#homeRadioLinkCard QLabel#homeTelemetrySummaryTitleLabel { color: @vv-primary; font-weight: 700; font-size: 13px; }
 QFrame#homeRadioLinkCard QLabel#homeRadioLinkRoleLabel { font-size: 12px; font-weight: 600; color: @vv-text-muted; }

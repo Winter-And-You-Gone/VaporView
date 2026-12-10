@@ -120,6 +120,7 @@ public:
     ~MainWindow() override;
 
 #ifdef VAPORVIEW_MAIN_WINDOW_TESTING
+    void testRenderTelemetryRates(const QString& down, const QString& up, const QString& features);
     int testHoverSyncExecutionCount() const;
     void testResetHoverSyncExecutionCount();
     VaporView::Ground::Devices::RemoteSkyController *testRemoteSkyController();
@@ -581,6 +582,7 @@ private:
 
     RemoteTelemetrySummarySections remoteTelemetrySummarySections() const;
     void updateRemoteTelemetrySummaryLabel();
+    void renderRemoteTelemetrySummary(const RemoteTelemetrySummarySections& sections);
     void updateEnvironmentStatusIcons(bool lidarValid, bool ptbValid, bool hc2aValid);
     void syncDeviceConfigEpsilonPanelFromSettings();
     std::map<uint8_t, int> legacyRemoteEpsilonPacketRates() const;
