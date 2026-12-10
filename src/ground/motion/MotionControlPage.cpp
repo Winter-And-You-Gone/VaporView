@@ -117,7 +117,6 @@ MotionControlPage::MotionControlPage(QWidget *parent, const QString& sdkDirector
         auto *moves = new QGridLayout; moves->setHorizontalSpacing(12); moves->setVerticalSpacing(6);
         auto *angleGroup = new QWidget(card);
         angleGroup->setObjectName(QStringLiteral("emFwc3AngleGroup"));
-        angleGroup->setAttribute(Qt::WA_StyledBackground);
         auto *angleRow = new QHBoxLayout(angleGroup);
         angleRow->setContentsMargins(5, 4, 5, 4);
         angleRow->setSpacing(4);
@@ -404,7 +403,6 @@ void MotionControlPage::setTheme(bool dark, int fontScalePercent)
         "QPushButton#emFwc3RefreshPorts, QPushButton#emFwc3Disconnect { background: @vv-surface-alt; color: @vv-text-secondary; border: 1px solid @vv-border; border-radius: 5px; }"
         "QPushButton#emFwc3Disconnect:disabled { color: @vv-text-disabled; }"
         "QPushButton#emFwc3Connect:enabled, QPushButton#emFwc3Go1:enabled, QPushButton#emFwc3Go2:enabled, QPushButton#emFwc3Go3:enabled { background-color: @vv-primary; color: @vv-white; }"
-        "QWidget#emFwc3AngleGroup { background: @vv-primary-subtle; border-radius: 6px; }"
         "QLabel#emFwc3ConnectionState { color: @vv-text-secondary; font-size: %3px; }"
         "QPushButton#emFwc3StopAll:enabled, QPushButton#emFwc3Stop1:enabled, QPushButton#emFwc3Stop2:enabled, QPushButton#emFwc3Stop3:enabled { background-color: @vv-danger; color: @vv-text-inverse; }"
     ).arg(qRound(20 * fontScalePercent / 100.0)).arg(qRound(24 * fontScalePercent / 100.0)).arg(qRound(12 * fontScalePercent / 100.0)), dark);

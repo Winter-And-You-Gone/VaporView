@@ -735,6 +735,7 @@ int main(int argc, char **argv)
                     require(emTab->text() == (english ? QStringLiteral("EM-FWC3") : QStringLiteral("EM-FWC3 衰减片电机")) &&
                             fpgaTab->text() == (english ? QStringLiteral("Stepper Motor") : QStringLiteral("步进电机")),
                             "motor tabs use the complete device names");
+                    require(emTab->icon().isNull() && fpgaTab->icon().isNull(), "both motor tabs use text only");
                     for (auto *tab : {emTab, fpgaTab})
                         require(tab->width() >= tab->sizeHint().width() && motionCard->rect().contains(rectInPage(tab, motionCard)),
                                 "both motor tab labels fit inside the motion card");
