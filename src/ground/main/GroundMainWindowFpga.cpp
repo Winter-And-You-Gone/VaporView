@@ -496,7 +496,6 @@ void MainWindow::queueFpgaAction(std::function<void()> action, std::function<voi
 {
     if (!state_->fpga_action_timer_) {
         state_->fpga_action_timer_ = new QTimer(this);
-        state_->fpga_action_timer_->setInterval(20);
         connect(state_->fpga_action_timer_, &QTimer::timeout, this, &MainWindow::processFpgaActions);
     }
     const bool remote = isRemoteSkyMode();
@@ -504,7 +503,9 @@ void MainWindow::queueFpgaAction(std::function<void()> action, std::function<voi
         remote && state_->remote_sky_controller_ ? state_->remote_sky_controller_->linkGeneration() : 0,
         std::chrono::steady_clock::now() + std::chrono::seconds(20)});
     // Dispatch on the next timer turn so a burst of readbacks cannot starve paints and input.
-    state_->fpga_action_timer_->start();
+    // During remote bulk connection, leave a display refresh between devices.
+    const bool remoteBatch = remote && !isUiTestMode() && !state_->fpga_home_connect_queue_.isEmpty();
+    state_->fpga_action_timer_->start(remoteBatch ? 100 : 20);
 }
 
 void MainWindow::processFpgaActions()
@@ -550,7 +551,12 @@ void MainWindow::submitFpgaInstrument(const QJsonObject& request,std::function<v
 {
     queueFpgaAction([this, request, reply] { executeFpgaInstrument(request, reply); },
         [reply](const QString &error) { reply({{"ok", false}, {"detail", error}}); },
-        [] { return true; }); // Instrument reads must be able to advance their own pending session.
+        [this] {
+            // Remote AI-8 pages use a separate request on the same SkyCore command channel.
+            // Local FPGA instrument reads must still advance their own pending session.
+            return !isRemoteSkyMode() || isUiTestMode() || !state_->ai8_device_session_
+                || !state_->ai8_device_session_->operationPending();
+        });
 }
 
 void MainWindow::executeFpgaInstrument(const QJsonObject& request,std::function<void(const QJsonObject&)> reply)
@@ -1480,12 +1486,14 @@ void MainWindow::receiveRemoteFpgaStatus(const QJsonObject& status)
     if (isRemoteSkyMode()) {
         if (previousStatus.value("registers") != status.value("registers")) {
             state_->fpga_page_->setHardwareValues(state_->fpga_session_.remoteRegisterValues());
-            syncFpgaDeviceConfigUi();
+            scheduleFpgaDeviceConfigUi();
         }
         if (previousStatus.value("extensions") != status.value("extensions")) state_->fpga_page_->setExtensions(quint32(status.value("extensions").toDouble()));
         if (previousStatus.value("management") != status.value("management")) state_->fpga_page_->setManagementState(status.value("management").toObject());
         updateFpgaPageBackend();
-        updateRecordingStatusLabel();
+        if (previousStatus.value("recording_statistics") != status.value("recording_statistics")
+            || previousStatus.value("archived_records") != status.value("archived_records"))
+            updateRecordingStatusLabel();
     }
     maybeConnectRemoteDevices();
 }
@@ -1689,8 +1697,10 @@ void MainWindow::updateFpgaPageBackend()
         : state_->is_english_ ? QStringLiteral("Connect the radio TCP link; enable fpga.enabled in Sky config. Link closure leaves Sky acquisition running.")
                              : QStringLiteral("请连接数传 TCP 链路，并在天空配置启用 fpga.enabled。远程模拟须在天空端启动 --fpga-simulate-data；本地模拟器选项不切换天空端。数传断开不停止天空端采集。");
     state_->fpga_page_->setTransportConnected(fresh && status.value("connected").toBool());
-    state_->fpga_page_->setConnectionState(fresh && status.value("ready").toBool(),
-        state_->remote_config_session_.applying || state_->fpga_session_.requestId != 0 || (fresh && status.value("busy").toBool()), detail);
+    const bool commandBusy = state_->remote_config_session_.applying || state_->fpga_session_.requestId
+        || !state_->fpga_home_connect_queue_.isEmpty() || !state_->fpga_pending_home_actions_.isEmpty()
+        || instrumentBusy(*state_) || (fresh && status.value("busy").toBool());
+    state_->fpga_page_->setConnectionState(fresh && status.value("ready").toBool(), commandBusy, detail);
     if (auto *pressure = state_->fpga_page_->findChild<QComboBox *>(QStringLiteral("fpgaPressureSource")))
         pressure->setEnabled(link && !state_->remote_config_session_.applying && !state_->fpga_session_.requestId);
     if (!state_->fpga_session_.requestId) state_->fpga_home_action_device_=VaporView::SkyDeviceId::All;

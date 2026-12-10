@@ -220,6 +220,7 @@ RecordingStatusView::RecordingStatusView(QWidget *parent)
 
 void RecordingStatusView::setStatusText(const QString& plainText)
 {
+    if (status_text_ == plainText) return;
     const QStringList textLines = plainText.split(QLatin1Char('\n'));
     QList<RecordingStatusLine> lines;
     lines.reserve(textLines.size());
@@ -228,11 +229,6 @@ void RecordingStatusView::setStatusText(const QString& plainText)
         lines.append(parseRecordingStatusLine(textLines.at(row), row));
     }
     const QString structureKey = recordingStatusStructureKey(lines);
-
-    if (status_text_ == plainText)
-    {
-        return;
-    }
 
     status_text_ = plainText;
 
@@ -456,15 +452,18 @@ void RecordingStatusView::setStatusText(const QString& plainText)
             continue;
         }
 
+        widgets.valueSpansUnit = line.unit.isEmpty();
+        auto *rowWidget = new QWidget(this);
+        QWidget *labelParent = widgets.valueSpansUnit ? rowWidget : this;
         auto *nameLabel = createRecordingStatusLabel(
-            nullptr,
+            labelParent,
             QStringLiteral("recordingStatusFieldLabel"),
             line.label,
             Qt::AlignLeft);
         widgets.fieldLabel = nameLabel;
 
         auto *valueLabel = createRecordingStatusLabel(
-            nullptr,
+            labelParent,
             QStringLiteral("recordingStatusValueLabel"),
             line.value,
             Qt::AlignRight);
@@ -473,16 +472,14 @@ void RecordingStatusView::setStatusText(const QString& plainText)
         valueLabel->setMinimumHeight(valueLabel->fontMetrics().height() + 2);
         widgets.valueLabel = valueLabel;
 
-        widgets.valueSpansUnit = line.unit.isEmpty();
         auto *unitLabel = createRecordingStatusLabel(
-            nullptr,
+            labelParent,
             QStringLiteral("recordingStatusUnitLabel"),
             line.unit,
             Qt::AlignRight);
         unitLabel->ensurePolished();
         widgets.unitLabel = unitLabel;
 
-        auto *rowWidget = new QWidget(this);
         rowWidget->setObjectName(QStringLiteral("recordingStatusRow"));
         auto *rowLayout = new QHBoxLayout(rowWidget);
         rowLayout->setContentsMargins(0, 0, 0, 0);
@@ -491,9 +488,6 @@ void RecordingStatusView::setStatusText(const QString& plainText)
         widgets.rowLayout = rowLayout;
         if (widgets.valueSpansUnit)
         {
-            nameLabel->setParent(rowWidget);
-            valueLabel->setParent(rowWidget);
-            unitLabel->setParent(rowWidget);
             rowLayout->addWidget(nameLabel, 0, Qt::AlignVCenter);
             rowLayout->addSpacing(kRecordingStatusColumnSpacing);
             rowLayout->addStretch(1);
@@ -503,9 +497,6 @@ void RecordingStatusView::setStatusText(const QString& plainText)
         }
         else
         {
-            nameLabel->setParent(this);
-            valueLabel->setParent(this);
-            unitLabel->setParent(this);
             rowWidget->setVisible(false);
             grid_layout_->addWidget(nameLabel, outputRow, 0);
             grid_layout_->addWidget(valueLabel, outputRow, 1, Qt::AlignRight | Qt::AlignVCenter);

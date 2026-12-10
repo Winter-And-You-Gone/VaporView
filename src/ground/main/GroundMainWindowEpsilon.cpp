@@ -117,7 +117,6 @@ void MainWindow::onEpsilonSessionAvailabilityChanged(bool available, const QStri
         state_->epsilon_config_panel_->setSettingsStatus(reason);
     }
     updateConnectionStatus(anyCollectorRunning());
-    updateDeviceConfigState();
 }
 
 void MainWindow::onEpsilonSessionOperationStarted(

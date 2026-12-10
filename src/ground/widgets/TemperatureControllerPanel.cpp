@@ -1349,9 +1349,11 @@ private:
         error_status_label_->setToolTip(valid || latest_data_.error_code != 0
             ? QString(is_english_ ? "Controller error code: %1" : "温控器错误码：%1").arg(errorCode)
             : (is_english_ ? QStringLiteral("No valid controller status") : QStringLiteral("未收到有效温控器状态")));
-        error_status_label_->setStyleSheet(QStringLiteral("color: %1; background: transparent;")
+        const QString errorStyle = QStringLiteral("color: %1; background: transparent;")
             .arg(appThemeColor(latest_data_.error_code != 0 ? AppThemeColor::ToolbarRed
-                : valid ? AppThemeColor::ToolbarGreen : AppThemeColor::TextMuted, dark).name()));
+                : valid ? AppThemeColor::ToolbarGreen : AppThemeColor::TextMuted, dark).name());
+        if (error_status_label_->styleSheet() != errorStyle)
+            error_status_label_->setStyleSheet(errorStyle);
         QStringList outputPercentTexts;
         for (int index = 0; index < 2; ++index)
         {
