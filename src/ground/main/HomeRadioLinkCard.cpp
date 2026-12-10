@@ -62,10 +62,7 @@ HomeRadioLinkCard::HomeRadioLinkCard(QWidget *parent) : QFrame(parent), monitor_
     auto *parameters = block("homeRadioParameterBlock");
     bandwidthName_ = label(parameters, "homeRadioParameterName");
     bandwidth_ = label(parameters, "homeRadioParameterValue");
-    auto *divider = new QFrame(parameters->parentWidget());
-    divider->setObjectName("homeRadioDivider");
-    divider->setFixedHeight(1);
-    parameters->addWidget(divider);
+    parameters->addSpacing(3);
     powerName_ = label(parameters, "homeRadioParameterName");
     power_ = label(parameters, "homeRadioParameterValue");
     for (int i = 0; i < 2; ++i) {
