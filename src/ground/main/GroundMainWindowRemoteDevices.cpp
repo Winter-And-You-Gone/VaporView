@@ -1517,17 +1517,37 @@ void MainWindow::updateRemoteTelemetrySummaryLabel()
     {
         return;
     }
-    const RemoteTelemetrySummarySections sections = remoteTelemetrySummarySections();
+    renderRemoteTelemetrySummary(remoteTelemetrySummarySections());
+}
+
+#ifdef VAPORVIEW_MAIN_WINDOW_TESTING
+void MainWindow::testRenderTelemetryRates(const QString& down, const QString& up, const QString& features)
+{
+    auto sections = remoteTelemetrySummarySections();
+    sections.linkItems[0].value = down;
+    sections.linkItems[1].value = up;
+    sections.rateItems[isFpgaRelayPath() ? 4 : kHomeWaveformFeatureRateIndex].value = features;
+    renderRemoteTelemetrySummary(sections);
+}
+#endif
+
+void MainWindow::renderRemoteTelemetrySummary(const RemoteTelemetrySummarySections& sections)
+{
     RemoteTelemetrySummarySections homeSections = sections;
     if (isFpgaRelayPath() && homeSections.rateItems.size() == 6)
         homeSections.rateItems.move(4, kHomeWaveformFeatureRateIndex);
-    const QStringList rateLabels = state_->is_english_
+    QStringList rateLabels = state_->is_english_
         ? QStringList{QStringLiteral("Basic telemetry"), QStringLiteral("Waveform features"),
             QStringLiteral("Telemetry status"), QStringLiteral("Raw waveform"),
             QStringLiteral("Harmonic waveform"), QStringLiteral("Waveform capture")}
         : QStringList{QStringLiteral("基础遥测"), QStringLiteral("波形特征值"),
             QStringLiteral("遥测状态"), QStringLiteral("原始波形"),
             QStringLiteral("谐波波形"), QStringLiteral("波形采集")};
+    if (isFpgaRelayPath()) {
+        rateLabels[3] = state_->is_english_ ? QStringLiteral("H1/H2 preview") : QStringLiteral("H1/H2 预览");
+        rateLabels[4] = state_->is_english_ ? QStringLiteral("Normalized H2") : QStringLiteral("归一化 H2");
+        rateLabels[5] = state_->is_english_ ? QStringLiteral("Full cycles") : QStringLiteral("完整采集周期");
+    }
     const QStringList linkLabels = state_->is_english_
         ? QStringList{QStringLiteral("Down"), QStringLiteral("Up"), QStringLiteral("Total")}
         : QStringList{QStringLiteral("天→地"), QStringLiteral("地→天"), QStringLiteral("合计")};
@@ -1914,7 +1934,7 @@ void MainWindow::updateRemoteTelemetrySummaryLabel()
             line->setFixedHeight(scalePixels(useSideTitle ? 26 : 22));
             auto *lineLayout = new QHBoxLayout(line);
             lineLayout->setContentsMargins(0, 0, 0, 0);
-            lineLayout->setSpacing(scalePixels(useSideTitle ? 2 : 1));
+            lineLayout->setSpacing(scalePixels(useSideTitle ? 2 : (followingLineItemCount == 2 ? 6 : 1)));
             QVector<QFrame *> linePills;
 
             if (!useSideTitle && includeTitle && !title.isEmpty())
