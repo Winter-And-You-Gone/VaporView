@@ -676,9 +676,9 @@ int main(int argc, char **argv)
                 "default FPGA layout keeps developer controls hidden");
         auto *emFwc3 = motionCard->findChild<QWidget *>(QStringLiteral("emFwc3ConnectionPanel"));
         auto *stepper = motionCard->findChild<QWidget *>(QStringLiteral("fpgaMotorRun"));
-        auto *stepperCard = motionCard->findChild<QWidget *>(QStringLiteral("fpgaSectionCard"));
-        require(emFwc3 && stepper && stepperCard && stepperCard->isAncestorOf(stepper),
-                "motion control owns separate EM-FWC3 and FPGA stepper cards");
+        auto *stepperHost = motionCard->findChild<QWidget *>(QStringLiteral("fpgaEmbeddedMotor"));
+        require(emFwc3 && stepper && stepperHost && stepperHost->isAncestorOf(stepper),
+                "motion control owns flat EM-FWC3 and FPGA stepper content");
         auto *fpgaPage = window.findChild<QWidget *>(QStringLiteral("fpgaControlPage"));
         require(fpgaPage && !fpgaPage->findChild<QWidget *>(QStringLiteral("fpgaMotorRun")),
                 "the stepper controls have moved out of the advanced FPGA tab");
@@ -712,10 +712,8 @@ int main(int argc, char **argv)
                     require(edit->contentsRect().width() - edit->textMargins().left() - edit->textMargins().right()
                                 >= edit->fontMetrics().horizontalAdvance(sample) + 4, "baud editor fits complete baud values");
             }
-            auto *shortcut = emFwc3->findChild<QPushButton *>("emFwc3SwitchStepper");
-            require(shortcut && shortcut->isVisible(), "attenuator footer offers the stepper shortcut");
-            shortcut->click();
-            require(!stepper->isEnabled() && motionCard->rect().contains(rectInPage(stepperCard, motionCard)),
+            fpgaTab->click();
+            require(!stepper->isEnabled() && motionCard->rect().contains(rectInPage(stepperHost, motionCard)),
                     "offline stepper actions stay disabled inside the embedded card");
             require(fpgaTab->isChecked() && !emTab->isChecked() && stepper->isVisible() && !emFwc3->isVisible(),
                     "stepper tab opens its motor controls");
@@ -747,6 +745,37 @@ int main(int argc, char **argv)
                 VaporViewTest::processEventsFor(100);
             }
         }
+        for (bool english : {false, true}) {
+            if (english) require(QMetaObject::invokeMethod(&window, "onSwitchLanguage"), "switch motion controls to English");
+            for (int scale : {100, 130}) {
+                auto actions = window.findChildren<QAction *>();
+                auto zoom = std::find_if(actions.begin(), actions.end(), [scale](QAction *action) {
+                    return action->data().toInt() == scale;
+                });
+                require(zoom != actions.end(), "font scale action exists");
+                (*zoom)->trigger();
+                VaporViewTest::processEventsFor(180);
+                activateLayouts(&window);
+                window.resize(1280, 800);
+                VaporViewTest::processEventsFor(120);
+                activateLayouts(&window);
+                require(window.size() == QSize(1280, 800), "motion controls fit the requested window size");
+                for (auto *button : emFwc3->findChildren<QPushButton *>()) {
+                    if (!button->isVisible()) continue;
+                    const int labelWidth = button->fontMetrics().horizontalAdvance(button->text());
+                    const QRect bounds = rectInPage(button, motionCard);
+                    const bool fits = button->width() >= labelWidth + 10 && motionCard->rect().contains(bounds);
+                    if (!fits || button->objectName() == "emFwc3Go1" ||
+                        button->objectName() == "emFwc3Reverse1" || button->objectName() == "emFwc3Forward1")
+                        std::cout << (english ? "EN " : "ZH ") << scale << " " << button->objectName().toStdString()
+                                  << " width=" << button->width() << " text=" << labelWidth << std::endl;
+                    require(fits, "complete motion button label fits inside its card");
+                }
+            }
+        }
+        require(QMetaObject::invokeMethod(&window, "onSwitchLanguage"), "restore Chinese motion controls");
+        for (auto *action : window.findChildren<QAction *>())
+            if (action->data().toInt() == 100) { action->trigger(); break; }
         window.resize(window.minimumWidth(), 760);
         VaporViewTest::processEventsFor(180);
         activateLayouts(&window);
@@ -759,21 +788,15 @@ int main(int argc, char **argv)
         require(scrollArea->widget()->width() <= std::max(scrollArea->viewport()->width(), summaryWidth) + 2,
                 "stacked cards do not make the page wider than the telemetry summary requires");
         motionCard->findChild<QPushButton *>("deviceStepperTab")->click();
-        auto *stepperHeader = stepperCard->findChild<QWidget *>(QStringLiteral("sectionTitleBar"), Qt::FindDirectChildrenOnly);
-        require(stepperHeader, "the stepper card has a title bar");
-        auto *showReadbacks = stepperHeader->findChild<QPushButton *>(QStringLiteral("fpgaMotorShowReadbacks"));
-        auto *readback = stepperCard->findChild<QLabel *>(QStringLiteral("fpgaRegister6708"));
-        require(showReadbacks && showReadbacks->isVisible() && showReadbacks->isCheckable() && !showReadbacks->isChecked() &&
-                    readback && !readback->isVisible(), "stepper readback navigation is available in the header and starts collapsed");
-        auto *status = stepperHeader->findChild<QLabel *>(QStringLiteral("fpgaMotorSafetyStatus"));
-        auto *title = stepperHeader->findChild<QLabel *>(QStringLiteral("sectionTitleLabel"));
-        auto *steps = stepperCard->findChild<QDoubleSpinBox *>(QStringLiteral("fpgaMotorSteps"));
-        require(status && status->isVisible() && title && title->text() == QStringLiteral("步进电机") && steps,
-                "the title bar contains the motor title and live safety status");
-        require(title->geometry().right() < status->geometry().left() &&
-                status->geometry().right() < showReadbacks->geometry().left() &&
-                showReadbacks->text() == QStringLiteral("查看寄存器"),
-                "title, safety status and compact register toggle appear in order on the same row");
+        require(!stepperHost->findChild<QWidget *>(QStringLiteral("sectionTitleBar")), "embedded stepper has no nested title");
+        auto *showReadbacks = stepperHost->findChild<QPushButton *>(QStringLiteral("fpgaMotorShowReadbacks"));
+        auto *readback = stepperHost->findChild<QLabel *>(QStringLiteral("fpgaRegister6708"));
+        auto *status = stepperHost->findChild<QLabel *>(QStringLiteral("fpgaMotorSafetyStatus"));
+        auto *steps = stepperHost->findChild<QDoubleSpinBox *>(QStringLiteral("fpgaMotorSteps"));
+        require(showReadbacks && showReadbacks->isVisible() && !showReadbacks->isChecked() &&
+                readback && !readback->isVisible() && status && status->isVisible() && steps &&
+                rectInPage(status, stepperHost).right() < rectInPage(showReadbacks, stepperHost).left(),
+                "safety status and register toggle share a row above the motor controls");
         steps->setValue(-120);
         showReadbacks->click();
         require(showReadbacks->isChecked() && readback->isVisible() && !stepper->isVisible() && !steps->isVisible() && status->isVisible(),

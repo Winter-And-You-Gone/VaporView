@@ -4059,8 +4059,6 @@ void MainWindow::setupDeviceConfigPage()
     state_->device_config_.stepper_tab = addTab(QStringLiteral("deviceStepperTab"), 1);
     state_->device_config_.attenuator_tab->setChecked(true);
     connect(tabs, &QButtonGroup::idClicked, stack, &QStackedWidget::setCurrentIndex);
-    connect(state_->motion_page_, &VaporView::Ground::Motion::MotionControlPage::stepperRequested,
-            state_->device_config_.stepper_tab, &QPushButton::click);
     stack->setContentsMargins(5, 5, 5, 5);
     stack->addWidget(state_->motion_page_);
     auto *stepperPage = new QWidget(stack);
