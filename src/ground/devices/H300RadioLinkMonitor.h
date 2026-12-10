@@ -16,6 +16,8 @@ struct H300RadioNodeStatus {
     bool rssiValid = false;
     int rssiDbm = 0;
     qint64 lastSeenMs = 0;
+    H300RadioParameters parameters;
+    qint64 lastParameterQueryMs = 0;
 };
 struct H300RadioLinkSnapshot {
     bool active = false;
@@ -33,7 +35,7 @@ class H300RadioLinkMonitor : public QObject {
     Q_OBJECT
 public:
     explicit H300RadioLinkMonitor(QObject *parent = nullptr);
-    void setTarget(bool remoteMode, const QString &host);
+    void setTarget(bool enabled, const QString &host);
     void setOverrideSnapshot(const H300RadioLinkSnapshot &snapshot);
     void clearOverrideSnapshot();
     H300RadioLinkSnapshot snapshot() const { return override_.value_or(current_); }
@@ -47,10 +49,11 @@ private:
     void publish();
     void expire(qint64 now);
     QUdpSocket socket_;
-    QTimer pollTimer_, sendTimer_;
+    QTimer pollTimer_, sendTimer_, interfaceTimer_;
     QQueue<QByteArray> pending_;
     QMap<QString, H300RadioNodeStatus> nodes_;
-    void queueQueries(const H300RadioNodeStatus &node);
+    QMap<QString, QByteArray> channelReplies_;
+    void queueQueries(H300RadioNodeStatus &node);
     QString target_;
     QElapsedTimer bindAttempt_;
     QByteArray cookie_;

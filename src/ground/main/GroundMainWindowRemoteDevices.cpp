@@ -196,10 +196,32 @@ bool updateSummarySectionValues(QVBoxLayout *sectionLayout,
         const QString widthText = compactWidth ? valueText : summaryItemWidthText(item, compactAvailabilityValues, english);
         const int requiredValueWidth = std::max(valueLabel->fontMetrics().horizontalAdvance(valueText),
                                                valueLabel->fontMetrics().horizontalAdvance(widthText));
-        if (requiredValueWidth > valueLabel->minimumWidth())
-            return false; // Rebuild the aligned columns when a longer reading needs more room.
+        const int availableValueWidth = std::max(
+            valueLabel->width(),
+            std::max(valueLabel->minimumWidth(), valueLabel->sizeHint().width()));
+        if (!compactWidth && !fixedFrequencyWidth && requiredValueWidth > availableValueWidth + 1)
+        {
+            return false;
+        }
+
         if (valueLabel->text() != valueText)
+        {
+            const int widthPadding = valueLabel->property("summaryWidthPadding").toInt();
             valueLabel->setText(valueText);
+            if (compactWidth)
+            {
+                valueLabel->setFixedWidth(requiredValueWidth + widthPadding);
+                if (QLayout *layout = pill->layout())
+                {
+                    const QMargins margins = layout->contentsMargins();
+                    pill->setFixedWidth(margins.left() + nameLabel->minimumWidth()
+                                          + layout->spacing() + valueLabel->minimumWidth()
+                                          + margins.right());
+                    layout->invalidate();
+                    pill->updateGeometry();
+                }
+            }
+        }
         setTelemetryAvailability(nameLabel, item.hasData);
         setTelemetryAvailability(valueLabel, item.hasData);
         if (valueLabel->property("telemetryError").toBool() != item.error) {
@@ -216,6 +238,121 @@ bool updateSummarySectionValues(QVBoxLayout *sectionLayout,
 
 // Both home rate lists place waveform features and telemetry status after basic telemetry.
 constexpr int kHomeWaveformFeatureRateIndex = 1;
+
+void reflowHomeDeviceSummary(QVBoxLayout *sectionLayout, int sectionWidth, int rowHeight, int spacing,
+                             int borderAllowance, int pairedRateIndex = -1)
+{
+    auto *section = sectionLayout ? qobject_cast<QWidget *>(sectionLayout->parent()) : nullptr;
+    // Newly rebuilt rows may not be visible yet, but still need their first reflow.
+    if (!section || sectionLayout->count() == 0)
+    {
+        return;
+    }
+    QList<QWidget *> lines;
+    QList<QFrame *> pills;
+    QList<QList<QFrame *>> currentRows;
+    for (int i = 0; i < sectionLayout->count(); ++i)
+    {
+        QWidget *line = sectionLayout->itemAt(i)->widget();
+        if (!line)
+        {
+            continue;
+        }
+        lines << line;
+        currentRows.append(QList<QFrame *>{});
+        for (int j = 0; j < line->layout()->count(); ++j)
+        {
+            if (auto *pill = qobject_cast<QFrame *>(line->layout()->itemAt(j)->widget());
+                pill && pill->objectName() == QStringLiteral("homeTelemetrySummaryPill"))
+            {
+                pills << pill;
+                currentRows.last() << pill;
+            }
+        }
+    }
+    if (lines.isEmpty() || pills.isEmpty())
+    {
+        return;
+    }
+    auto *title = lines.first()->findChild<QLabel *>(QStringLiteral("homeTelemetrySummaryTitleLabel"));
+    const QMargins margins = sectionLayout->contentsMargins();
+    const int frameWidth = section->width() - section->contentsRect().width();
+    const int available = sectionWidth - frameWidth - margins.left() - margins.right();
+    QList<QList<QFrame *>> rows{{}};
+    int used = title ? title->width() : 0;
+    const auto pillWidth = [](const QFrame *pill) {
+        return qBound(pill->minimumWidth(), pill->sizeHint().width(), pill->maximumWidth());
+    };
+    for (int i = 0; i < pills.size(); ++i)
+    {
+        QFrame *pill = pills.at(i);
+        const int width = pillWidth(pill);
+        int requiredWidth = width;
+        if (i == pairedRateIndex && i + 1 < pills.size())
+        {
+            const int pairWidth = width + spacing + pillWidth(pills.at(i + 1));
+            if (pairWidth <= available)
+                requiredWidth = pairWidth;
+        }
+        if (used > 0 && used + spacing + requiredWidth > available)
+        {
+            rows.append(QList<QFrame *>{});
+            used = 0;
+        }
+        used += (used > 0 ? spacing : 0) + width;
+        rows.last() << pill;
+    }
+    if (currentRows != rows)
+    {
+        for (QWidget *line : lines)
+        {
+            while (QLayoutItem *item = line->layout()->takeAt(0))
+            {
+                delete item;
+            }
+        }
+        while (lines.size() < rows.size())
+        {
+            auto *line = new QWidget(section);
+            line->setFixedHeight(rowHeight);
+            auto *layout = new QHBoxLayout(line);
+            layout->setContentsMargins(0, 0, 0, 0);
+            layout->setSpacing(spacing);
+            sectionLayout->addWidget(line, 1, Qt::AlignTop);
+            lines << line;
+        }
+        if (title)
+        {
+            static_cast<QHBoxLayout *>(lines.first()->layout())->addWidget(title, 0, Qt::AlignVCenter);
+        }
+        for (int i = 0; i < rows.size(); ++i)
+        {
+            auto *layout = static_cast<QHBoxLayout *>(lines.at(i)->layout());
+            for (QFrame *pill : rows.at(i))
+            {
+                layout->addWidget(pill, 0, Qt::AlignVCenter);
+                pill->show();
+            }
+            layout->addStretch(1);
+        }
+        while (lines.size() > rows.size())
+        {
+            delete lines.takeLast();
+        }
+    }
+    // Row contents must not pin the section to a previous, wider arrangement.
+    for (QWidget *line : lines)
+    {
+        line->setFixedHeight(rowHeight);
+        line->layout()->setSpacing(spacing);
+        line->setMinimumWidth(0);
+        line->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
+        line->show();
+    }
+    section->setFixedHeight(margins.top() + margins.bottom() + rows.size() * rowHeight +
+        (rows.size() - 1) * sectionLayout->spacing() + borderAllowance);
+    sectionLayout->activate();
+}
 
 QString rd105OutcomeName(VaporView::Ground::Devices::Rd105OperationOutcome outcome)
 {
@@ -633,9 +770,7 @@ int MainWindow::homeDeviceOverviewContentMinimumWidth() const
     const int deviceControlsWidth = std::max(
         homeDevices->minimumWidth(),
         std::max(homeDevices->minimumSizeHint().width(), homeDevices->sizeHint().width()));
-    const int summaryWidth = state_->data_telemetry_summary_card_
-        ? state_->data_telemetry_summary_card_->minimumSizeHint().width() : 0;
-    return std::max(deviceControlsWidth, summaryWidth) +
+    return deviceControlsWidth +
            cardMargins.left() +
            cardMargins.right() +
            bodyMargins.left() +
@@ -670,6 +805,10 @@ void MainWindow::updateHomeDeviceOverviewMinimumWidth()
             deviceLayout->setSizeConstraint(QLayout::SetFixedSize);
             deviceLayout->invalidate();
             deviceLayout->activate();
+        }
+        if (state_->data_telemetry_summary_card_)
+        {
+            state_->data_telemetry_summary_card_->setFixedWidth(homeDevices->minimumWidth());
         }
     }
 
@@ -792,6 +931,18 @@ void MainWindow::updateConfigCardHeightForSourceMode()
     if (state_->data_telemetry_summary_card_)
     {
         updateHomeDeviceOverviewMinimumWidth();
+        const int summaryWidth = std::max(state_->data_telemetry_summary_card_->width(),
+                                          state_->data_telemetry_summary_card_->minimumWidth());
+        auto *radio = state_->data_telemetry_summary_card_->findChild<QFrame *>("homeRadioLinkCard");
+        const int gap = scalePixels(4);
+        state_->data_telemetry_summary_card_->layout()->setSpacing(gap);
+        const int radioWidth = radio ? std::max(scalePixels(62), radio->minimumSizeHint().width()) : 0;
+        if (radio) radio->setFixedWidth(radioWidth);
+        const int leftWidth = summaryWidth - radioWidth - gap;
+        reflowHomeDeviceSummary(state_->data_telemetry_summary_layout_, leftWidth,
+                                scalePixels(28), scalePixels(2), scalePixels(2), kHomeWaveformFeatureRateIndex);
+        reflowHomeDeviceSummary(state_->data_telemetry_link_summary_layout_, leftWidth,
+                                scalePixels(28), scalePixels(2), scalePixels(2));
         if (QLayout *summaryLayout = state_->data_telemetry_summary_card_->layout())
         {
             summaryLayout->invalidate();
@@ -816,8 +967,8 @@ void MainWindow::updateConfigCardHeightForSourceMode()
         auto *bar = title->parentWidget();
         auto *titleLayout = qobject_cast<QBoxLayout *>(bar->layout());
         const QMargins margins = titleLayout->contentsMargins();
-        const int inlineWidth = std::max({title->minimumWidth(), title->minimumSizeHint().width(), title->sizeHint().width()}) +
-            std::max({status->minimumWidth(), status->minimumSizeHint().width(), status->sizeHint().width()}) +
+        const int inlineWidth = std::max(title->minimumWidth(), title->sizeHint().width()) +
+            std::max(status->minimumWidth(), status->sizeHint().width()) +
             titleLayout->spacing() + margins.left() + margins.right();
         titleLayout->setDirection(bar->contentsRect().width() < inlineWidth
             ? QBoxLayout::TopToBottom : QBoxLayout::LeftToRight);
@@ -1510,7 +1661,7 @@ void MainWindow::updateRemoteTelemetrySummaryLabel()
 {
     if (state_->data_telemetry_summary_card_) {
         auto *radio = static_cast<HomeRadioLinkCard *>(state_->data_telemetry_summary_card_->findChild<QFrame *>("homeRadioLinkCard"));
-        if (radio) radio->refresh(isRemoteSkyMode() && isRemoteSkyTcpMode(), isUiTestMode(),
+        if (radio) radio->refresh(isUiTestMode(),
                                  state_->is_english_, state_->remote_sky_link_config_.tcpHost);
     }
     if (!state_->data_telemetry_summary_card_ && !state_->device_config_.data_telemetry_summary_card)
@@ -1536,25 +1687,19 @@ void MainWindow::renderRemoteTelemetrySummary(const RemoteTelemetrySummarySectio
     RemoteTelemetrySummarySections homeSections = sections;
     if (isFpgaRelayPath() && homeSections.rateItems.size() == 6)
         homeSections.rateItems.move(4, kHomeWaveformFeatureRateIndex);
-    QStringList rateLabels = state_->is_english_
+    const QStringList rateLabels = state_->is_english_
         ? QStringList{QStringLiteral("Basic telemetry"), QStringLiteral("Waveform features"),
             QStringLiteral("Telemetry status"), QStringLiteral("Raw waveform"),
             QStringLiteral("Harmonic waveform"), QStringLiteral("Waveform capture")}
         : QStringList{QStringLiteral("基础遥测"), QStringLiteral("波形特征值"),
             QStringLiteral("遥测状态"), QStringLiteral("原始波形"),
             QStringLiteral("谐波波形"), QStringLiteral("波形采集")};
-    if (isFpgaRelayPath()) {
-        rateLabels[3] = state_->is_english_ ? QStringLiteral("H1/H2 preview") : QStringLiteral("H1/H2 预览");
-        rateLabels[4] = state_->is_english_ ? QStringLiteral("Normalized H2") : QStringLiteral("归一化 H2");
-        rateLabels[5] = state_->is_english_ ? QStringLiteral("Full cycles") : QStringLiteral("完整采集周期");
-    }
     const QStringList linkLabels = state_->is_english_
-        ? QStringList{QStringLiteral("Down"), QStringLiteral("Up"), QStringLiteral("Total")}
+        ? QStringList{QStringLiteral("Sky->Ground"), QStringLiteral("Ground->Sky"), QStringLiteral("Total")}
         : QStringList{QStringLiteral("天→地"), QStringLiteral("地→天"), QStringLiteral("合计")};
-    for (int i = 0; i < homeSections.rateItems.size(); ++i)
-        homeSections.rateItems[i].label = rateLabels.at(i);
-    if (isFpgaRelayPath() && homeSections.rateItems.size() == 6)
-        homeSections.rateItems[kHomeWaveformFeatureRateIndex].valueWidthText = QStringLiteral("0 + 0 Hz");
+    if (!isFpgaRelayPath())
+        for (int i = 0; i < homeSections.rateItems.size(); ++i)
+            homeSections.rateItems[i].label = rateLabels.at(i);
     for (int i = 0; i < homeSections.linkItems.size(); ++i)
         homeSections.linkItems[i].label = linkLabels.at(i);
     const auto updateSourcePill = [this](QFrame *pill) {
@@ -1797,11 +1942,11 @@ void MainWindow::renderRemoteTelemetrySummary(const RemoteTelemetrySummarySectio
             pill->setObjectName(QStringLiteral("homeTelemetrySummaryPill"));
             pill->setProperty("deviceConfigLink", useSideTitle);
             pill->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
-            pill->setMinimumHeight(scalePixels(useSideTitle ? 26 : 22));
+            pill->setMinimumHeight(scalePixels(useSideTitle ? 26 : 28));
             auto *pillLayout = new QHBoxLayout(pill);
-            const int horizontalPadding = scalePixels(useSideTitle ? 2 : 1);
+            const int horizontalPadding = scalePixels(useSideTitle ? 2 : 5);
             pillLayout->setContentsMargins(horizontalPadding, scalePixels(1), horizontalPadding, scalePixels(1));
-            pillLayout->setSpacing(scalePixels(useSideTitle ? 1 : 2));
+            pillLayout->setSpacing(scalePixels(useSideTitle ? 1 : 4));
 
             auto *nameLabel = new QLabel(item.label, pill);
             nameLabel->setObjectName(QStringLiteral("homeTelemetrySummaryNameLabel"));
@@ -1815,7 +1960,7 @@ void MainWindow::renderRemoteTelemetrySummary(const RemoteTelemetrySummarySectio
             const int nameWidth =
                 std::max(nameLabel->sizeHint().width(),
                          nameLabel->fontMetrics().horizontalAdvance(item.label)) +
-                scalePixels(useSideTitle ? 2 : 1);
+                scalePixels(useSideTitle ? 2 : 2);
             nameLabel->setFixedWidth(nameWidth);
             nameLabel->setMinimumHeight(nameLabel->fontMetrics().height() + scalePixels(2));
             pillLayout->addWidget(nameLabel, 0, Qt::AlignVCenter);
@@ -1837,18 +1982,21 @@ void MainWindow::renderRemoteTelemetrySummary(const RemoteTelemetrySummarySectio
             const QString widthValue = (useSideTitle || fixedFrequencyWidth)
                 ? summaryItemWidthText(item, compactAvailabilityValues, state_->is_english_)
                 : valueText;
-            const int valueWidth =
+            const int polishedValueWidth =
                 std::max(valueLabel->sizeHint().width(),
                          std::max(valueLabel->fontMetrics().horizontalAdvance(widthValue),
                                   valueLabel->fontMetrics().horizontalAdvance(valueText))) +
-                scalePixels(useSideTitle ? 2 : 1);
+                scalePixels(useSideTitle ? 2 : 2);
+            const int valueWidth = fixedFrequencyWidth
+                ? valueLabel->fontMetrics().horizontalAdvance(widthValue) + scalePixels(2)
+                : polishedValueWidth;
             valueLabel->setFixedWidth(valueWidth);
+            valueLabel->setProperty("summaryWidthPadding", scalePixels(2));
             if (useSideTitle) {
                 pillLayout->setSpacing(0);
                 pillLayout->addSpacing(nameLabel->fontMetrics().horizontalAdvance(QStringLiteral("汉")));
                 pillLayout->addStretch(1);
             }
-            if (!useSideTitle) pillLayout->addStretch();
             pillLayout->addWidget(valueLabel, 0, Qt::AlignVCenter);
             pill->setProperty("summaryNaturalWidth", pillLayout->sizeHint().width() + scalePixels(2));
             if (!useSideTitle)
@@ -1858,11 +2006,10 @@ void MainWindow::renderRemoteTelemetrySummary(const RemoteTelemetrySummarySectio
                                       pillLayout->spacing() +
                                       valueLabel->minimumWidth() +
                                       pillLayout->contentsMargins().right();
-                pill->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
-                pill->setMinimumWidth(pillWidth + scalePixels(2));
+                pill->setFixedWidth(pillWidth);
             }
 
-            lineLayout->addWidget(pill, useSideTitle ? 0 : 1, Qt::AlignVCenter);
+            lineLayout->addWidget(pill, 0, Qt::AlignVCenter);
             return pill;
         };
 
@@ -1931,10 +2078,10 @@ void MainWindow::renderRemoteTelemetrySummary(const RemoteTelemetrySummarySectio
         auto addLine = [&](int begin, int end, bool includeTitle) {
             ++renderedLineCount;
             auto *line = new QWidget(lineParent);
-            line->setFixedHeight(scalePixels(useSideTitle ? 26 : 22));
+            line->setFixedHeight(scalePixels(useSideTitle ? 26 : 28));
             auto *lineLayout = new QHBoxLayout(line);
             lineLayout->setContentsMargins(0, 0, 0, 0);
-            lineLayout->setSpacing(scalePixels(useSideTitle ? 2 : (followingLineItemCount == 2 ? 6 : 1)));
+            lineLayout->setSpacing(scalePixels(useSideTitle ? 2 : 2));
             QVector<QFrame *> linePills;
 
             if (!useSideTitle && includeTitle && !title.isEmpty())
@@ -1946,7 +2093,7 @@ void MainWindow::renderRemoteTelemetrySummary(const RemoteTelemetrySummarySectio
                 titleLabel->setAlignment(Qt::AlignLeft | Qt::AlignVCenter);
                 titleLabel->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
                 titleLabel->ensurePolished();
-                titleLabel->setFixedWidth(titleLabel->fontMetrics().horizontalAdvance(titleLabel->text()) + scalePixels(5));
+                titleLabel->setFixedWidth(titleLabel->fontMetrics().horizontalAdvance(titleLabel->text()) + scalePixels(8));
                 lineLayout->addWidget(titleLabel, 0, Qt::AlignVCenter);
             }
 
@@ -1957,11 +2104,10 @@ void MainWindow::renderRemoteTelemetrySummary(const RemoteTelemetrySummarySectio
                 linePills << pill;
             }
 
-            if (useSideTitle || linePills.isEmpty()) lineLayout->addStretch(1);
+            lineLayout->addStretch(1);
             renderedLines.push_back({line, lineLayout, linePills});
-            line->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+            line->setSizePolicy(useSideTitle ? QSizePolicy::Expanding : QSizePolicy::Ignored, QSizePolicy::Fixed);
             linesLayout->addWidget(line, 1, Qt::AlignTop);
-            if (!useSideTitle) line->show();
         };
 
         const int itemCount = static_cast<int>(items.size());
@@ -1981,24 +2127,6 @@ void MainWindow::renderRemoteTelemetrySummary(const RemoteTelemetrySummarySectio
             }
         }
 
-        if (!useSideTitle)
-        {
-            // Give every row the same column minima, including before Qt shows the new widgets.
-            int cellWidth = 0;
-            for (const auto &line : renderedLines)
-                for (const auto *pill : line.pills)
-                    cellWidth = std::max(cellWidth, pill->minimumWidth());
-            int minRowWidth = 0;
-            for (const auto &line : renderedLines) {
-                for (auto *pill : line.pills)
-                    pill->setMinimumWidth(cellWidth);
-                line.layout->invalidate();
-                minRowWidth = std::max(minRowWidth, line.layout->minimumSize().width());
-            }
-            auto *section = sectionLayout->parentWidget();
-            const QMargins margins = sectionLayout->contentsMargins() + section->contentsMargins();
-            section->setMinimumWidth(minRowWidth + margins.left() + margins.right());
-        }
         if (useSideTitle)
         {
             QVector<int> columnWidths;
@@ -2043,7 +2171,7 @@ void MainWindow::renderRemoteTelemetrySummary(const RemoteTelemetrySummarySectio
         sectionLayout->activate();
         if (QWidget *section = qobject_cast<QWidget *>(sectionLayout->parent()))
         {
-            const int rowHeight = scalePixels(useSideTitle ? 26 : 22);
+            const int rowHeight = scalePixels(useSideTitle ? 26 : 28);
             const int rowSpacing = scalePixels(2);
             const int rowMargins = useSideTitle
                 ? scalePixels(4)
@@ -2077,7 +2205,7 @@ void MainWindow::renderRemoteTelemetrySummary(const RemoteTelemetrySummarySectio
                              state_->data_telemetry_summary_layout_,
                              state_->is_english_ ? QStringLiteral("Sky-ground data stream rates") : QStringLiteral("天地数据流频率"),
                              homeSections.rateItems,
-                             0,
+                             2,
                              2);
         renderSummarySection(state_->data_telemetry_summary_card_,
                              state_->data_telemetry_link_summary_layout_,

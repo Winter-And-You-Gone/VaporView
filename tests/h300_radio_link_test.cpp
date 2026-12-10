@@ -32,6 +32,15 @@ public:
         CHECK(bars(true,true,-79)==1 && !bars(false,true,-10) && !bars(true,false,-10));
         CHECK(asymmetric(-60,-75) && !asymmetric(-74,-60));
 
+        H300RadioParameters parameters;
+        updateParameters(parameters, "+TX_MCS:8\r\nOK");
+        updateParameters(parameters, "+TXPOWER:16bad\r\nOK");
+        updateParameters(parameters, "+BSS_BW:8MHz\r\nERROR");
+        CHECK(!parameters.mcs && !parameters.bandwidthMHz && !parameters.txPowerDbm);
+        updateParameters(parameters, "+TX_MCS:3\r\nOK");
+        CHECK(parameters.mcs == 3);
+        updateParameters(parameters, "+CHAN_LIST:9080,broken\r\nOK");
+        CHECK(parameters.channelsTenthsMHz.isEmpty());
         QUdpSocket fake;
         CHECK(fake.bind(QHostAddress::LocalHost, 0));
         H300RadioLinkMonitor monitor;
@@ -45,6 +54,18 @@ public:
                 if (bytes.mid(15) == "AT+MODE?") answer = "+MODE:sta";
                 if (bytes.mid(15) == "AT+CONN_STATE") answer = "+CONNECTED";
                 if (bytes.mid(15) == "AT+RSSI") answer = "+RSSI:-75";
+                if (bytes.mid(15) == "AT+BSS_BW?") answer = "+BSS_BW:8MHz\r\nOK";
+                if (bytes.mid(15) == "AT+TXPOWER?") answer = "+TXPOWER:16dbm\r\nOK";
+                if (bytes.mid(15) == "AT+TX_MCS?") answer = "+TX_MCS:255\r\nOK";
+                if (bytes.mid(15) == "AT+CHAN_LIST?") {
+                    for (const QByteArray part : {QByteArray("+CHAN_LIST:"), QByteArray("9080,"), QByteArray("9160,"),
+                                                  QByteArray("9240"), QByteArray("\r\nOK")}) {
+                        QByteArray reply(1, 4);
+                        reply.append(char(0)).append(char(part.size()));
+                        fake.writeDatagram(reply + bytes.mid(9,6) + mac + part, QHostAddress::LocalHost, datagram.senderPort());
+                    }
+                    continue;
+                }
                 QByteArray reply(1, bytes[0] == 1 ? 2 : 4);
                 reply.append(char(0)).append(char(answer.size()));
                 fake.writeDatagram(reply + bytes.mid(9,6) + mac + answer, QHostAddress::LocalHost, datagram.senderPort());
@@ -53,12 +74,16 @@ public:
         monitor.start(QHostAddress::LocalHost, 0);
         QElapsedTimer timer;
         timer.start();
-        while (!monitor.snapshot().sta.rssiValid && timer.elapsed() < 5000) {
+        while (monitor.snapshot().sta.parameters.channelsTenthsMHz.isEmpty() && timer.elapsed() < 5000) {
             QCoreApplication::processEvents();
             QThread::msleep(5);
         }
         auto sta = monitor.snapshot().sta;
         CHECK(sta.connected && sta.rssiValid && sta.rssiDbm == -75);
+        CHECK(sta.parameters.bandwidthMHz == 8 && sta.parameters.txPowerDbm == 16 && sta.parameters.mcs == 255);
+        CHECK(sta.parameters.channelsTenthsMHz == QList<int>({9080, 9160, 9240}));
+        monitor.queueQueries(monitor.nodes_[address]);
+        CHECK(monitor.pending_.size() == 2);
         monitor.expire(sta.lastSeenMs + 6001);
         CHECK(!monitor.snapshot().sta.rssiValid && !monitor.snapshot().sta.connected);
         monitor.expire(sta.lastSeenMs + 20001);

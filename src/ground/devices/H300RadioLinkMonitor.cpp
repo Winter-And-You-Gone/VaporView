@@ -8,6 +8,11 @@
 H300RadioLinkMonitor::H300RadioLinkMonitor(QObject *parent) : QObject(parent)
 {
     connect(&socket_, &QUdpSocket::readyRead, this, &H300RadioLinkMonitor::read);
+    interfaceTimer_.setInterval(10000);
+    connect(&interfaceTimer_, &QTimer::timeout, this, [this] {
+        bindAttempt_.invalidate();
+        setTarget(true, target_);
+    });
     connect(&pollTimer_, &QTimer::timeout, this, &H300RadioLinkMonitor::poll);
     connect(&sendTimer_, &QTimer::timeout, this, [this] {
         if (!pending_.isEmpty())
@@ -16,38 +21,51 @@ H300RadioLinkMonitor::H300RadioLinkMonitor(QObject *parent) : QObject(parent)
     });
 }
 
-void H300RadioLinkMonitor::setTarget(bool remoteMode, const QString &host)
+void H300RadioLinkMonitor::setTarget(bool enabled, const QString &host)
 {
-    QHostAddress remote(host.trimmed());
-    bool enabled = remoteMode && remote.protocol() == QAbstractSocket::IPv4Protocol &&
-        !remote.isLoopback() && remote.toIPv4Address() && !remote.isMulticast() &&
-        remote != QHostAddress::Broadcast && !qEnvironmentVariableIsSet("VAPORVIEW_DISABLE_H300_PROBE") &&
+    enabled = enabled && !qEnvironmentVariableIsSet("VAPORVIEW_DISABLE_H300_PROBE") &&
         QGuiApplication::platformName() != "offscreen";
-    QString target = enabled ? remote.toString() : QString();
-    if (target_ == target && (!enabled || current_.active ||
-        (bindAttempt_.isValid() && bindAttempt_.elapsed() < 10000))) return;
-    bindAttempt_.start();
-    target_ = target;
+    if (enabled && target_ == host && bindAttempt_.isValid() && bindAttempt_.elapsed() < 10000) return;
+    if (!enabled && !bindAttempt_.isValid()) return;
+    target_ = host;
+    QHostAddress local;
+    if (enabled) {
+        bindAttempt_.start();
+        if (!interfaceTimer_.isActive()) interfaceTimer_.start();
+        const QHostAddress remote(host.trimmed());
+        int bestPriority = 0;
+        for (const auto &iface : QNetworkInterface::allInterfaces()) {
+            const auto flags = iface.flags();
+            if (!flags.testFlag(QNetworkInterface::IsRunning) || !flags.testFlag(QNetworkInterface::CanBroadcast)
+                || flags.testFlag(QNetworkInterface::IsLoopBack)) continue;
+            for (const auto &entry : iface.addressEntries()) {
+                if (entry.ip().protocol() != QAbstractSocket::IPv4Protocol || entry.prefixLength() <= 0) continue;
+                int priority = 0;
+                if (iface.humanReadableName().contains("H300", Qt::CaseInsensitive)) priority = 3;
+                else if (remote.isInSubnet(entry.ip(), entry.prefixLength())) priority = 2;
+                else if (QHostAddress("192.168.137.1").isInSubnet(entry.ip(), entry.prefixLength())) priority = 1;
+                if (priority > bestPriority) {
+                    bestPriority = priority;
+                    local = entry.ip();
+                }
+            }
+        }
+        if (current_.active && socket_.localAddress() == local) return;
+    } else {
+        interfaceTimer_.stop();
+        bindAttempt_.invalidate();
+    }
     pollTimer_.stop();
     sendTimer_.stop();
     pending_.clear();
     socket_.close();
     nodes_.clear();
+    channelReplies_.clear();
     current_ = {};
     cycle_ = 0;
-    if (enabled) {
-        for (const auto &iface : QNetworkInterface::allInterfaces()) {
-            auto flags = iface.flags();
-            if (!flags.testFlag(QNetworkInterface::IsUp) || !flags.testFlag(QNetworkInterface::IsRunning) ||
-                flags.testFlag(QNetworkInterface::IsLoopBack)) continue;
-            for (const auto &entry : iface.addressEntries()) {
-                if (entry.ip().protocol() == QAbstractSocket::IPv4Protocol && entry.prefixLength() > 0 &&
-                    remote.isInSubnet(entry.ip(), entry.prefixLength())) {
-                    start(entry.ip(), port_);
-                    if (current_.active) return;
-                }
-            }
-        }
+    if (!local.isNull()) {
+        start(local, port_);
+        if (current_.active) return;
     }
     publish();
 }
@@ -70,6 +88,7 @@ void H300RadioLinkMonitor::expire(qint64 now)
     for (auto it = nodes_.begin(); it != nodes_.end();) {
         auto age = now - it->lastSeenMs;
         if (age > 20000) {
+            channelReplies_.remove(it.key());
             it = nodes_.erase(it);
             changed = true;
             continue;
@@ -91,18 +110,24 @@ void H300RadioLinkMonitor::poll()
     if (nodes_.isEmpty() || cycle_ == 0)
         pending_.enqueue(H300NetAt::scan(cookie_));
     cycle_ = (cycle_ + 1) % 5;
-    for (const auto &node : nodes_) {
+    for (auto &node : nodes_) {
         queueQueries(node);
     }
     sendTimer_.start(70);
 }
 
-void H300RadioLinkMonitor::queueQueries(const H300RadioNodeStatus &node)
+void H300RadioLinkMonitor::queueQueries(H300RadioNodeStatus &node)
 {
     if (node.role == H300RadioRole::Unknown)
         pending_.enqueue(H300NetAt::query(cookie_, node.mac, "AT+MODE?"));
     pending_.enqueue(H300NetAt::query(cookie_, node.mac, "AT+CONN_STATE"));
     pending_.enqueue(H300NetAt::query(cookie_, node.mac, "AT+RSSI"));
+    const auto now = QDateTime::currentMSecsSinceEpoch();
+    if (!node.lastParameterQueryMs || now - node.lastParameterQueryMs >= 60000) {
+        for (const auto command : {"AT+BSS_BW?", "AT+TXPOWER?", "AT+TX_MCS?", "AT+CHAN_LIST?"})
+            pending_.enqueue(H300NetAt::query(cookie_, node.mac, command));
+        node.lastParameterQueryMs = now;
+    }
 }
 
 void H300RadioLinkMonitor::read()
@@ -119,9 +144,24 @@ void H300RadioLinkMonitor::read()
         }
         node.lastSeenMs = QDateTime::currentMSecsSinceEpoch();
         if (response->cmd == 4) {
+            // CHAN_LIST can arrive as one header, one datagram per frequency, then OK.
+            const auto &fragment = response->payload;
+            if (fragment.startsWith("+CHAN_LIST:")) channelReplies_[node.mac] = fragment;
+            else if (fragment.startsWith('+')) channelReplies_.remove(node.mac);
+            else if (channelReplies_.contains(node.mac)) channelReplies_[node.mac].append(fragment);
+            auto pending = channelReplies_.find(node.mac);
+            if (pending == channelReplies_.end()) {
+                H300NetAt::updateParameters(node.parameters, fragment);
+            } else if (pending->size() > 2048 || pending->trimmed().endsWith("ERROR")) {
+                channelReplies_.erase(pending);
+            } else if (pending->trimmed().endsWith("OK")) {
+                H300NetAt::updateParameters(node.parameters, *pending);
+                channelReplies_.erase(pending);
+            }
             const auto mode = H300NetAt::role(response->payload);
             if (mode != H300RadioRole::Unknown) node.role = mode;
             if (auto state = H300NetAt::connected(response->payload)) {
+                if (*state && node.connStateKnown && !node.connected) node.lastParameterQueryMs = 0;
                 node.connStateKnown = true;
                 node.connected = *state;
                 if (!node.connected) node.rssiValid = false;
