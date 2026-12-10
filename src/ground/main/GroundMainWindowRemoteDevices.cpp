@@ -849,7 +849,7 @@ void MainWindow::updateHomeDeviceOverviewMinimumWidth()
     const bool themeChanged = previousTheme.isValid() && previousTheme.toBool() != darkTheme;
     overviewSplitter->setProperty(kHomeOverviewDeviceThemeProperty, darkTheme);
     // Three-column overview sizes are proportional to all three content minima.
-    if (overviewSplitter->indexOf(state_->env_group_) >= 0)
+    if (overviewSplitter->orientation() == Qt::Vertical || overviewSplitter->indexOf(state_->env_group_) >= 0)
         return;
 
     auto rememberAutoMinimumWidth = [this, contentMinimumWidth]() {
@@ -946,7 +946,7 @@ void MainWindow::updateConfigCardHeightForSourceMode()
                     margins.right() + section->width() - section->contentsRect().width());
         }
         const int radioWidth = radio ? std::max(radio->minimumSizeHint().width(),
-            std::min({summaryWidth * 3 / 10, scalePixels(108), summaryWidth - gap - leftMinimum})) : 0;
+            std::min({summaryWidth * 3 / 10, scalePixels(62), summaryWidth - gap - leftMinimum})) : 0;
         if (radio) radio->setFixedWidth(radioWidth);
         const int leftWidth = summaryWidth - radioWidth - gap;
         reflowHomeDeviceSummary(state_->data_telemetry_summary_layout_, leftWidth,
@@ -1039,10 +1039,13 @@ void MainWindow::updateConfigCardHeightForSourceMode()
             state_->ai8_temperature_overview_group_->setMinimumHeight(ai8OverviewHeight);
             state_->ai8_temperature_overview_group_->setMaximumHeight(targetHeight - overviewGap - laserOverviewHeight);
         }
-        if (state_->home_overview_splitter_->minimumHeight() != targetHeight ||
-            state_->home_overview_splitter_->maximumHeight() != targetHeight)
+        const int splitterHeight = state_->home_overview_splitter_->orientation() == Qt::Vertical
+            ? targetHeight + overviewColumnMinimumHeight + state_->home_overview_splitter_->handleWidth()
+            : targetHeight;
+        if (state_->home_overview_splitter_->minimumHeight() != splitterHeight ||
+            state_->home_overview_splitter_->maximumHeight() != splitterHeight)
         {
-            state_->home_overview_splitter_->setFixedHeight(targetHeight);
+            state_->home_overview_splitter_->setFixedHeight(splitterHeight);
         }
         return;
     }
@@ -1668,14 +1671,29 @@ void MainWindow::updateRemoteTelemetrySummaryLabel()
 {
     if (state_->data_telemetry_summary_card_) {
         auto *radio = static_cast<HomeRadioLinkCard *>(state_->data_telemetry_summary_card_->findChild<QFrame *>("homeRadioLinkCard"));
-        if (radio) radio->refresh(isRemoteSkyMode() && isRemoteSkyTcpMode(), isUiTestMode(),
+        if (radio) radio->refresh(isUiTestMode(),
                                  state_->is_english_, state_->remote_sky_link_config_.tcpHost);
     }
     if (!state_->data_telemetry_summary_card_ && !state_->device_config_.data_telemetry_summary_card)
     {
         return;
     }
-    const RemoteTelemetrySummarySections sections = remoteTelemetrySummarySections();
+    renderRemoteTelemetrySummary(remoteTelemetrySummarySections());
+}
+
+#ifdef VAPORVIEW_MAIN_WINDOW_TESTING
+void MainWindow::testRenderTelemetryRates(const QString& down, const QString& up, const QString& features)
+{
+    auto sections = remoteTelemetrySummarySections();
+    sections.linkItems[0].value = down;
+    sections.linkItems[1].value = up;
+    sections.rateItems[isFpgaRelayPath() ? 4 : kHomeWaveformFeatureRateIndex].value = features;
+    renderRemoteTelemetrySummary(sections);
+}
+#endif
+
+void MainWindow::renderRemoteTelemetrySummary(const RemoteTelemetrySummarySections& sections)
+{
     RemoteTelemetrySummarySections homeSections = sections;
     if (isFpgaRelayPath() && homeSections.rateItems.size() == 6)
         homeSections.rateItems.move(4, kHomeWaveformFeatureRateIndex);
