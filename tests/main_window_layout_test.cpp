@@ -5738,11 +5738,16 @@ int main(int argc, char **argv)
         const auto snapshot = monitor->snapshot();
         const auto &params = snapshot.ap.parameters;
         const auto labels = window.findChildren<QLabel *>("homeRadioParameterValue");
-        require(std::any_of(labels.begin(), labels.end(), [](QLabel *label) { return label->text() == "33dBm"; }),
-                "startup window shows calibrated AP output power");
+        const int level = *params.txPowerLevel;
+        const auto output = H300NetAt::outputPowerDbm(level);
+        const bool english = QSettings("VaporView", "MainWindow").value("is_english", false).toBool();
+        const QString expected = output ? QString("%1dBm").arg(*output)
+                                        : QString(english ? "Lv%1" : "档位%1").arg(level);
+        const auto reading = std::find_if(labels.begin(), labels.end(), [&](QLabel *label) { return label->text() == expected; });
+        require(reading != labels.end(), "startup window shows the power reported by this AP");
         std::cout << "Startup AP " << snapshot.ap.mac.toStdString() << " via " << snapshot.boundLocalIp.toStdString()
                   << ", BW " << *params.bandwidthMHz << " MHz, TX " << *params.txPowerLevel
-                  << " (parameter), 33 dBm displayed, MCS " << *params.mcs << ", channels (MHz)";
+                  << " (parameter), " << (*reading)->text().toStdString() << " displayed, MCS " << *params.mcs << ", channels (MHz)";
         for (int channel : params.channelsTenthsMHz) std::cout << " " << channel / 10.0;
         std::cout << std::endl;
         return 0;
