@@ -104,7 +104,7 @@ void updateParameters(H300RadioParameters &parameters, const QByteArray &payload
     bool ok = false;
     const int number = value.trimmed().toInt(&ok);
     if (!ok) return;
-    if (key == "+BSS_BW" && number > 0) parameters.bandwidthMHz = number;
+    if (key == "+BSS_BW" && (number == 1 || number == 2 || number == 4 || number == 8)) parameters.bandwidthMHz = number;
     else if (key == "+TXPOWER") parameters.txPowerLevel = number;
     else if (key == "+TX_MCS" && ((number >= 0 && number <= 7) || number == 10 || number == 255)) parameters.mcs = number;
 }

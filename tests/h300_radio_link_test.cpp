@@ -35,7 +35,14 @@ public:
         const QList<int> expectedPower{25, 26, 27, 27, 28, 29, 30, 30, 31, 32, 33};
         for (int i = 0; i < expectedPower.size(); ++i) CHECK(outputPowerDbm(6 + i) == expectedPower[i]);
         CHECK(!outputPowerDbm(5) && !outputPowerDbm(17));
+        for (const int width : {1, 2, 4, 8}) {
+            H300RadioParameters parsed;
+            updateParameters(parsed, "+BSS_BW:" + QByteArray::number(width) + "MHz\r\nOK");
+            CHECK(parsed.bandwidthMHz == width);
+        }
         H300RadioParameters parameters;
+        updateParameters(parameters, "+BSS_BW:3MHz\r\nOK");
+        CHECK(!parameters.bandwidthMHz);
         updateParameters(parameters, "+TX_MCS:8\r\nOK");
         updateParameters(parameters, "+TXPOWER:16bad\r\nOK");
         updateParameters(parameters, "+BSS_BW:8MHz\r\nERROR");
@@ -74,7 +81,7 @@ public:
                 if (bytes.mid(15) == "AT+TXPOWER?") answer = "+TXPOWER:16dbm\r\nOK";
                 if (bytes.mid(15) == "AT+TX_MCS?") answer = "+TX_MCS:255\r\nOK";
                 if (refresh && bytes.mid(15) == "AT+TXPOWER?") answer = "ERROR";
-                if (refresh && bytes.mid(15) == "AT+BSS_BW?") continue;
+                if (refresh && bytes.mid(15) == "AT+BSS_BW?") answer = "+BSS_BW:3MHz\r\nOK";
                 if (refresh && bytes.mid(15) == "AT+TX_MCS?") answer = "+TX_MCS:10\r\nOK";
                 if (bytes.mid(15) == "AT+CHAN_LIST?") {
                     for (const QByteArray part : {QByteArray("+CHAN_LIST:"), QByteArray("9080,"), QByteArray("9160,"),
