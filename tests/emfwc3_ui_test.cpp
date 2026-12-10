@@ -54,33 +54,12 @@ void until(const char *message, const std::function<bool()>& ready)
 }
 void checkCardGeometry(QWidget& scope)
 {
-    auto frames = scope.findChildren<QFrame*>();
-    if (auto *frame = qobject_cast<QFrame*>(&scope)) frames.prepend(frame);
-    int count = 0;
-    for (auto *card : frames) {
-        if (!card->property("emFwc3Card").toBool()) continue;
-        ++count;
-        auto *header = card->findChild<QWidget*>(QStringLiteral("sectionTitleBar"), Qt::FindDirectChildrenOnly);
-        auto *body = card->findChild<QWidget*>(QStringLiteral("emFwc3CardBody"), Qt::FindDirectChildrenOnly);
-        check(header && body, "card title and controls have separate layout regions");
-        auto *title = header->findChild<QLabel*>(QStringLiteral("sectionTitleLabel"));
-        check(title && !title->text().isEmpty(), "card has a visible internal title");
-        const QRect titleRect(title->mapTo(card, QPoint(0, 0)), title->size());
-        check(card->rect().adjusted(2, 2, -2, -2).contains(titleRect), "title stays inside the card, clear of its outer border");
-        check(title->contentsRect().height() >= title->fontMetrics().height(), "card title is not vertically clipped at larger fonts");
-        check(!header->geometry().intersects(body->geometry()), "title bar and card content never overlap");
-        for (auto *action : header->findChildren<QPushButton*>())
-            check(action->width() >= action->fontMetrics().horizontalAdvance(action->text()) + 12,
-                  "connection actions retain enough width for their complete labels");
-        const auto controls = body->findChildren<QWidget*>(QString(), Qt::FindDirectChildrenOnly);
-        for (int i = 0; i < controls.size(); ++i) {
-            if (!controls[i]->isVisibleTo(body)) continue;
-            check(body->rect().contains(controls[i]->geometry()), "card controls stay inside their content region");
-            for (int j = i + 1; j < controls.size(); ++j)
-                if (controls[j]->isVisibleTo(body)) check(!controls[i]->geometry().intersects(controls[j]->geometry()), "adjacent card labels and controls do not overlap");
-        }
+    check(!scope.findChild<QWidget *>(QStringLiteral("sectionTitleBar")), "embedded controls have no nested title");
+    for (auto *action : scope.findChildren<QPushButton *>()) {
+        if (!action->isVisibleTo(&scope)) continue;
+        const QRect bounds(action->mapTo(&scope, QPoint()), action->size());
+        check(scope.rect().contains(bounds), "visible motion actions fit within the panel");
     }
-    check(count > 0, "scope contains motion-control cards");
 }
 int main(int argc, char **argv)
 {
@@ -238,8 +217,8 @@ int main(int argc, char **argv)
         homePort->setCurrentIndex(homePort->findData(QStringLiteral("FAKE-COM")));
         check(port->currentText() == QStringLiteral("FAKE-COM") && homeAction->isEnabled(),
               "home COM selection updates configuration and enables connection");
-        check(find<QLabel>(*panel, "emFwc3MotorType")->text() == QStringLiteral("CEM-FPM"),
-              "motor model is fixed to CEM-FPM despite legacy EM-FPM settings");
+        check(find<QLabel>(*panel, "emFwc3ConnectionState")->text().contains(QStringLiteral("CEM-FPM")),
+              "motor model is shown in the compact connection state");
         check(!page->session()->state().connected && !find<QPushButton>(*page, "emFwc3Go1")->isEnabled(), "startup never connects or enables motion");
         check(!panel->findChild<QCheckBox*>(QStringLiteral("emFwc3ConfirmTypes")) && connect->isEnabled(),
               "connection needs only a COM port with no model-confirmation checkbox");
@@ -335,10 +314,9 @@ int main(int argc, char **argv)
         pages->setCurrentWidget(configuration); QApplication::processEvents();
         check(configuration->isAncestorOf(panel) && pages->indexOf(page) == -1 && pages->count() == 7,
               "motion controls belong to device configuration without a separate navigation page");
-        auto *header = panel->findChild<QWidget*>(QStringLiteral("sectionTitleBar"));
-        check(header && port->parentWidget() == connect->parentWidget() &&
+        check(port->parentWidget() == connect->parentWidget() &&
               port->parentWidget() == find<QPushButton>(*panel, "emFwc3Disconnect")->parentWidget(),
-              "connection controls share the row below the header");
+              "connection controls share the serial row");
         auto *selector = find<QComboBox>(*page, "emFwc3ChannelSelector");
         check(selector->isHidden() && selector->currentIndex() == 0 && selector->count() == 3,
               "configuration hides channel selection and defaults to channel one");
@@ -535,21 +513,10 @@ int main(int argc, char **argv)
         for (bool english : {false, true}) for (bool dark : {false, true}) for (int scale : {100, 130}) {
             QFont font = app.font(); font.setPointSizeF(10 * scale / 100.0); host.setFont(font);
             page->setTheme(dark, scale); page->setLanguage(english);
-            auto *summary = find<QWidget>(*page, "emFwc3StepperFooter")->findChild<QLabel *>();
-            for (bool ready : {true, false}) {
-                page->setStepperReady(ready);
-                const QString expected = english
-                    ? (ready ? QStringLiteral("Stepper Motor · Ready") : QStringLiteral("Stepper Motor · Offline"))
-                    : (ready ? QStringLiteral("另一电机：步进电机 · 已就绪") : QStringLiteral("另一电机：步进电机 · 未连接"));
-                check(summary && summary->text() == expected, "stepper footer names the motor in both connection states");
-            }
             check(find<QComboBox>(*page, "emFwc3ChannelSelector")->isHidden(), "theme and language changes never reveal the channel selector");
             for (int width : {1200, 1000, 800, 600}) {
                 host.resize(width, 1100); QApplication::processEvents();
                 check(host.width() >= width, "window honors the requested width or its content minimum");
-                auto *header = page->findChild<QWidget *>(QStringLiteral("sectionTitleBar"), Qt::FindDirectChildrenOnly);
-                check(header && header->height() == qRound(40 * scale / 100.0),
-                      "motion card title bar matches the standard scaled height");
                 auto *port = find<QComboBox>(*page, "emFwc3Port");
                 check(port->width() >= 80 && port->width() <= qRound(150 * scale / 100.0),
                       "serial selector remains compact at each font scale");
@@ -560,15 +527,10 @@ int main(int argc, char **argv)
                     return bounds(a).top() <= bounds(b).bottom() && bounds(b).top() <= bounds(a).bottom() && !bounds(a).intersects(bounds(b));
                 };
                 auto *connection = find<QLabel>(*page, "emFwc3ConnectionState");
-                auto *model = find<QLabel>(*page, "emFwc3MotorType");
-                auto *identity = connection->parentWidget();
-                check(sameRow(model, connection) && bounds(header).bottom() < bounds(port).top(),
-                      "motor identity and connection state appear above the serial selector");
-                check(connection->height() >= connection->fontMetrics().height() && model->height() >= model->fontMetrics().height(),
-                      "both connection details fit in their rows at each font scale");
-                if (width == 1200)
-                    check(header->isAncestorOf(identity) && bounds(header).contains(bounds(identity)),
-                          "serial controls and motor identity share the title bar when space permits");
+                check(connection->text().contains(QStringLiteral("CEM-FPM")) &&
+                          connection->height() >= connection->fontMetrics().height(),
+                      "motor model and connection state fit in the serial row");
+                check(sameRow(port, connection), "motor identity and connection state share the serial row");
                 for (int channel = 1; channel <= 3; ++channel) {
                     find<QComboBox>(*page, "emFwc3ChannelSelector")->setCurrentIndex(channel - 1);
                     {

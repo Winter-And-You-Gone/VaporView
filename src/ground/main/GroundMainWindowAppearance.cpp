@@ -1037,6 +1037,8 @@ void MainWindow::applyScaledUiMetrics()
     };
 
     applyWidgetMetrics(this);
+    // Keep the default desktop viewport available when users enlarge the text.
+    setMinimumSize(minimumSize().boundedTo(QSize(kDefaultMainWindowWidth, kDefaultMainWindowHeight)));
     for (QWidget *widget : findChildren<QWidget*>())
     {
         applyWidgetMetrics(widget);
