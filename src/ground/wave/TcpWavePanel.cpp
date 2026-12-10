@@ -3064,6 +3064,8 @@ void TcpWavePanel::updatePeakHeaderLayout()
     }
 
     peak_header_wrapped_ = shouldWrap;
+    peak_header_top_layout_->removeWidget(home_peak_stability_[0]);
+    peak_header_wrapped_layout_->removeWidget(home_peak_stability_[0]);
     peak_header_top_layout_->removeWidget(peak_mode_button_);
     peak_header_top_layout_->removeWidget(peak_clear_button_);
     peak_header_wrapped_layout_->removeWidget(peak_mode_button_);
@@ -3075,12 +3077,14 @@ void TcpWavePanel::updatePeakHeaderLayout()
 
     if (shouldWrap)
     {
+        peak_header_wrapped_layout_->addWidget(home_peak_stability_[0], 0, Qt::AlignVCenter);
         peak_header_wrapped_layout_->addStretch(1);
         peak_header_wrapped_layout_->addWidget(peak_mode_button_, 0, Qt::AlignVCenter | Qt::AlignRight);
         peak_header_wrapped_layout_->addWidget(peak_clear_button_, 0, Qt::AlignVCenter | Qt::AlignRight);
     }
     else
     {
+        peak_header_top_layout_->insertWidget(1, home_peak_stability_[0], 0, Qt::AlignVCenter);
         peak_header_top_layout_->addWidget(peak_mode_button_, 0, Qt::AlignVCenter | Qt::AlignRight);
         peak_header_top_layout_->addWidget(peak_clear_button_, 0, Qt::AlignVCenter | Qt::AlignRight);
     }
@@ -3418,7 +3422,11 @@ QWidget *TcpWavePanel::createWaveformPage(QWidget *parent)
                 lane.trend->setMaximumHeight(QWIDGETSIZE_MAX);
                 layout->addWidget(lane.trend, 1);
                 lane.mode = new VaporView::Ground::Widgets::SegmentedSwitchButton(cell);
-                lane.mode->setFixedSize(112, kTcpButtonHeight);
+                lane.mode->setFixedHeight(kTcpButtonHeight);
+                lane.mode->setMaximumWidth(112);
+                lane.mode->setMinimumWidth(80);
+                lane.mode->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
+                lane.info[index]->setMinimumWidth(lane.info[index]->fontMetrics().horizontalAdvance(QStringLiteral("—")));
                 lane.mode->setSwitchChecked(true, false);
                 lane.clear = new QPushButton(cell);
                 lane.clear->setObjectName(QStringLiteral("compactTcpButton"));
