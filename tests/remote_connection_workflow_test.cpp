@@ -873,6 +873,41 @@ static void measureWavePage(MainWindow& window)
     require(smooth, "both visible channels sustain new waveforms through realistic remote TCP");
 }
 
+// Windows can defer timers while the GUI continues dispatching paints. Observe
+// both the periodic probe and the visible window's own update requests.
+class WindowHeartbeat final : public QObject {
+public:
+    explicit WindowHeartbeat(QWidget& window) : window_(window) {
+        clock.start();
+        window_.installEventFilter(this);
+        timer_.setTimerType(Qt::PreciseTimer);
+        connect(&timer_, &QTimer::timeout, this, &WindowHeartbeat::sample);
+        timer_.start(10);
+    }
+    void stop() {
+        timer_.stop();
+        window_.removeEventFilter(this);
+        sample();
+    }
+    QElapsedTimer clock;
+    QVector<qint64> delays;
+
+private:
+    void sample() {
+        const auto now = clock.elapsed();
+        if (now - previous_ < 10) return;
+        delays.append(now - previous_);
+        previous_ = now;
+    }
+    bool eventFilter(QObject *, QEvent *event) override {
+        if (event->type() == QEvent::UpdateRequest) sample();
+        return false;
+    }
+    QWidget& window_;
+    QTimer timer_;
+    qint64 previous_ = 0;
+};
+
 static void simulatedSkyWorkflow(const QString& gatewayInterpreter = {}, const QString& gatewayScript = {},
                                  bool switchTransportOnly = false, bool measureWave = false)
 {
@@ -1019,13 +1054,7 @@ static void simulatedSkyWorkflow(const QString& gatewayInterpreter = {}, const Q
     }
     QElapsedTimer initialLayout; initialLayout.start();
     waitUntil([&] { return initialLayout.elapsed() >= 500; });
-    QElapsedTimer connectClock; connectClock.start();
-    QVector<qint64> connectDelays; qint64 lastConnectPulse = 0; QTimer connectPulse;
-    connectPulse.setTimerType(Qt::PreciseTimer); connectPulse.setInterval(10);
-    QObject::connect(&connectPulse, &QTimer::timeout, &window, [&] {
-        const auto now = connectClock.elapsed(); connectDelays.append(now - lastConnectPulse); lastConnectPulse = now;
-
-    }); connectPulse.start();
+    WindowHeartbeat connectHeartbeat(window);
     QMetaObject::invokeMethod(&window, "onConnectClicked");
     const auto ready = [&] {
         for (const auto device : {SkyDeviceId::Ptb, SkyDeviceId::Epsilon, SkyDeviceId::Hc2a, SkyDeviceId::Lidar,SkyDeviceId::TemperatureController,
@@ -1036,6 +1065,7 @@ static void simulatedSkyWorkflow(const QString& gatewayInterpreter = {}, const Q
             && window.testRemoteSkyController()->waveformPacketRate(4) > 0;
     };
     const bool connected = waitUntil(ready, 20000);
+    connectHeartbeat.stop();
     if (!connected) {
         for (auto device : {SkyDeviceId::Ptb, SkyDeviceId::Epsilon, SkyDeviceId::Hc2a, SkyDeviceId::Lidar,
             SkyDeviceId::Ai8TemperatureController, SkyDeviceId::Bmp390, SkyDeviceId::Sht45, SkyDeviceId::TemperatureController, SkyDeviceId::WaveTcp})
@@ -1048,7 +1078,6 @@ static void simulatedSkyWorkflow(const QString& gatewayInterpreter = {}, const Q
     require(connected, "one title click connects real SkyCore simulated sensors, summaries and waveform rate");
     require(state.fpga_session_.remoteStatus.value("simulation").toBool(), "Sky identifies simulation");
     if (measureWave) {
-        connectPulse.stop();
         measureWavePage(window);
         return;
     }
@@ -1064,7 +1093,7 @@ static void simulatedSkyWorkflow(const QString& gatewayInterpreter = {}, const Q
             &&state.fpga_session_.remoteStatus.value("tec103_connected").toBool() &&
             MainWindowRtcmTestAccess::valid(window, SkyDeviceId::TemperatureController),
             "default production simulator exposes two identified native TEC103 controllers alongside HC2A");
-    connectPulse.stop();
+    auto &connectDelays = connectHeartbeat.delays;
     require(!connectDelays.isEmpty(), "connection heartbeat samples");
     std::sort(connectDelays.begin(), connectDelays.end());
     std::cout << "Connecting: p95Ms=" << connectDelays[(connectDelays.size()-1)*95/100]
@@ -1102,15 +1131,11 @@ static void simulatedSkyWorkflow(const QString& gatewayInterpreter = {}, const Q
     for (const quint32 address : {0x3004u, 0x3104u})
         require(registers.value(QString::number(address)).toInt() == 0, "title connection leaves DAC off");
     require(state.remote_status_.recording_state == 0, "title connection leaves recording off");
-    // Observe GUI timer delivery while the real telemetry and display updates continue.
     QElapsedTimer settle; settle.start(); waitUntil([&] { return settle.elapsed() >= 500; });
-    QElapsedTimer responsiveness; responsiveness.start();
-    QVector<qint64> delays; qint64 previous = 0; QTimer pulse;
-    pulse.setTimerType(Qt::PreciseTimer); pulse.setInterval(10);
-    QObject::connect(&pulse, &QTimer::timeout, &window, [&] {
-        const auto now = responsiveness.elapsed(); delays.append(now - previous); previous = now;
-    }); pulse.start();
-    waitUntil([&] { return responsiveness.elapsed() >= 2500; }, 4000); pulse.stop();
+    WindowHeartbeat liveHeartbeat(window);
+    waitUntil([&] { return liveHeartbeat.clock.elapsed() >= 2500; }, 4000);
+    liveHeartbeat.stop();
+    auto &delays = liveHeartbeat.delays;
     require(!delays.isEmpty(), "live remote GUI heartbeat samples");
     std::sort(delays.begin(), delays.end());
     const auto p95 = delays[(delays.size() - 1) * 95 / 100];

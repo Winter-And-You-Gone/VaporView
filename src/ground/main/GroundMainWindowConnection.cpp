@@ -2295,15 +2295,20 @@ void MainWindow::onConnectClicked()
 }
 void MainWindow::onDisconnectClicked()
 {
-    for (auto device : {VaporView::SkyDeviceId::Epsilon, VaporView::SkyDeviceId::Ptb,
-             VaporView::SkyDeviceId::Hc2a, VaporView::SkyDeviceId::Lidar,
-             VaporView::SkyDeviceId::TemperatureController, VaporView::SkyDeviceId::Ai8TemperatureController,
-             VaporView::SkyDeviceId::WaveTcp, VaporView::SkyDeviceId::Bmp390, VaporView::SkyDeviceId::Sht45}) {
+    using VaporView::SkyDeviceId;
+    const auto startDisconnectAnimation = [this](SkyDeviceId device) {
         if (homeDeviceConnected(device) || homeDeviceActionSpinnerActive(device, QDateTime::currentMSecsSinceEpoch())) {
             state_->home_device_disconnecting_.insert(device);
             startHomeDeviceActionSpinner(device);
         }
-    }
+    };
+    for (auto device : {SkyDeviceId::Epsilon, SkyDeviceId::Ptb, SkyDeviceId::Hc2a, SkyDeviceId::Lidar,
+             SkyDeviceId::Ai8TemperatureController, SkyDeviceId::WaveTcp, SkyDeviceId::Bmp390, SkyDeviceId::Sht45})
+        startDisconnectAnimation(device);
+    if (isFpgaRelayPath()) {
+        startDisconnectAnimation(SkyDeviceId::Tec103InSitu);
+        startDisconnectAnimation(SkyDeviceId::Tec103Remote);
+    } else startDisconnectAnimation(SkyDeviceId::TemperatureController);
     updateHomeDeviceStatusCapsules();
     cancelFpgaActions();
     state_->fpga_home_connect_queue_.clear();
@@ -2601,7 +2606,7 @@ void MainWindow::onAi8SessionAvailabilityChanged(bool available, const QString& 
     {
         return;
     }
-    if (isFpgaRelayPath()) { syncFpgaDeviceConfigUi(); return; }
+    if (isFpgaRelayPath()) { scheduleFpgaDeviceConfigUi(); return; }
     state_->ai8_temperature_controller_panel_->setPageCommandsEnabled(
         available, available ? QString() : reason,
         state_->ai8_device_session_ && state_->ai8_device_session_->operationPending());
@@ -2611,6 +2616,7 @@ void MainWindow::onAi8SessionOperationStarted(
     quint64 requestId, VaporView::Ground::Devices::Ai8Operation operation)
 {
     Q_UNUSED(requestId);
+    if (isRemoteSkyMode() && isFpgaRelayPath()) updateFpgaPageBackend();
     if (!state_->ai8_temperature_controller_panel_)
     {
         return;
@@ -2636,6 +2642,7 @@ void MainWindow::onAi8SessionOperationFinished(
         QTimer::singleShot(0, this, [this] {
             processFpgaActions();
             connectNextHomeFpgaDevice();
+            if (isRemoteSkyMode()) updateFpgaPageBackend();
         });
     }
     if (!state_->ai8_temperature_controller_panel_ || !state_->ai8_device_session_)
