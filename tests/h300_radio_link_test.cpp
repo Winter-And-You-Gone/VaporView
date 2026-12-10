@@ -32,15 +32,30 @@ public:
         CHECK(bars(true,true,-79)==1 && !bars(false,true,-10) && !bars(true,false,-10));
         CHECK(asymmetric(-60,-75) && !asymmetric(-74,-60));
 
+        const QList<int> expectedPower{25, 26, 27, 27, 28, 29, 30, 30, 31, 32, 33};
+        for (int i = 0; i < expectedPower.size(); ++i) CHECK(outputPowerDbm(6 + i) == expectedPower[i]);
+        CHECK(!outputPowerDbm(5) && !outputPowerDbm(17));
         H300RadioParameters parameters;
         updateParameters(parameters, "+TX_MCS:8\r\nOK");
         updateParameters(parameters, "+TXPOWER:16bad\r\nOK");
         updateParameters(parameters, "+BSS_BW:8MHz\r\nERROR");
-        CHECK(!parameters.mcs && !parameters.bandwidthMHz && !parameters.txPowerDbm);
+        CHECK(!parameters.mcs && !parameters.bandwidthMHz && !parameters.txPowerLevel);
         updateParameters(parameters, "+TX_MCS:3\r\nOK");
         CHECK(parameters.mcs == 3);
+        updateParameters(parameters, "+TX_MCS:10\r\nOK");
+        CHECK(parameters.mcs == 10);
         updateParameters(parameters, "+CHAN_LIST:9080,broken\r\nOK");
         CHECK(parameters.channelsTenthsMHz.isEmpty());
+        const QHostAddress lan("192.168.1.2"), radio("192.168.137.1");
+        const QList<QHostAddress> candidates{lan, radio};
+        CHECK(H300RadioLinkMonitor::selectCandidate(candidates, {}, false) == lan);
+        CHECK(H300RadioLinkMonitor::selectCandidate(candidates, lan, false) == radio);
+        CHECK(H300RadioLinkMonitor::selectCandidate(candidates, radio, true) == radio);
+        CHECK(H300RadioLinkMonitor::selectCandidate(candidates, radio, false) == lan);
+        CHECK(H300RadioLinkMonitor::selectCandidate({lan}, radio, true) == lan);
+
+        bool refresh = false;
+        QList<QByteArray> commands;
         QUdpSocket fake;
         CHECK(fake.bind(QHostAddress::LocalHost, 0));
         H300RadioLinkMonitor monitor;
@@ -50,6 +65,7 @@ public:
             while (fake.hasPendingDatagrams()) {
                 auto datagram = fake.receiveDatagram();
                 auto bytes = datagram.data();
+                commands << bytes.mid(15);
                 QByteArray answer;
                 if (bytes.mid(15) == "AT+MODE?") answer = "+MODE:sta";
                 if (bytes.mid(15) == "AT+CONN_STATE") answer = "+CONNECTED";
@@ -57,9 +73,13 @@ public:
                 if (bytes.mid(15) == "AT+BSS_BW?") answer = "+BSS_BW:8MHz\r\nOK";
                 if (bytes.mid(15) == "AT+TXPOWER?") answer = "+TXPOWER:16dbm\r\nOK";
                 if (bytes.mid(15) == "AT+TX_MCS?") answer = "+TX_MCS:255\r\nOK";
+                if (refresh && bytes.mid(15) == "AT+TXPOWER?") answer = "ERROR";
+                if (refresh && bytes.mid(15) == "AT+BSS_BW?") continue;
+                if (refresh && bytes.mid(15) == "AT+TX_MCS?") answer = "+TX_MCS:10\r\nOK";
                 if (bytes.mid(15) == "AT+CHAN_LIST?") {
                     for (const QByteArray part : {QByteArray("+CHAN_LIST:"), QByteArray("9080,"), QByteArray("9160,"),
                                                   QByteArray("9240"), QByteArray("\r\nOK")}) {
+                        if (refresh && part == "\r\nOK") break;
                         QByteArray reply(1, 4);
                         reply.append(char(0)).append(char(part.size()));
                         fake.writeDatagram(reply + bytes.mid(9,6) + mac + part, QHostAddress::LocalHost, datagram.senderPort());
@@ -80,10 +100,26 @@ public:
         }
         auto sta = monitor.snapshot().sta;
         CHECK(sta.connected && sta.rssiValid && sta.rssiDbm == -75);
-        CHECK(sta.parameters.bandwidthMHz == 8 && sta.parameters.txPowerDbm == 16 && sta.parameters.mcs == 255);
+        CHECK(sta.parameters.bandwidthMHz == 8 && sta.parameters.txPowerLevel == 16 && sta.parameters.mcs == 255);
         CHECK(sta.parameters.channelsTenthsMHz == QList<int>({9080, 9160, 9240}));
         monitor.queueQueries(monitor.nodes_[address]);
         CHECK(monitor.pending_.size() == 2);
+        refresh = true;
+        commands.clear();
+        monitor.nodes_[address].lastParameterQueryMs = 0;
+        monitor.queueQueries(monitor.nodes_[address]);
+        monitor.poll();
+        monitor.sendTimer_.start(70);
+        timer.restart();
+        while (!monitor.snapshot().sta.parameters.channelsTenthsMHz.isEmpty() && timer.elapsed() < 7000) {
+            QCoreApplication::processEvents();
+            QThread::msleep(5);
+        }
+        const auto refreshed = monitor.snapshot().sta.parameters;
+        CHECK(!refreshed.txPowerLevel && !refreshed.bandwidthMHz && refreshed.mcs == 10);
+        CHECK(refreshed.channelsTenthsMHz.isEmpty() && monitor.fragments_.isEmpty());
+        CHECK(commands.indexOf("AT+RSSI") >= 0 && commands.indexOf("AT+RSSI") < commands.indexOf("AT+BSS_BW?"));
+        sta = monitor.snapshot().sta;
         monitor.expire(sta.lastSeenMs + 6001);
         CHECK(!monitor.snapshot().sta.rssiValid && !monitor.snapshot().sta.connected);
         monitor.expire(sta.lastSeenMs + 20001);

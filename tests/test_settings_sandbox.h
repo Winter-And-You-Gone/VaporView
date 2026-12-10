@@ -44,6 +44,7 @@ inline void cleanup()
 // not isolate QSettings(organization, application) on Windows. atexit also runs
 // when a require() assertion terminates a test via std::exit.
 inline const bool initialized = [] {
+    qputenv("VAPORVIEW_DISABLE_H300_PROBE", "1");
     directory = new QTemporaryDir();
     std::atexit(cleanup);
     bool ok = directory->isValid();

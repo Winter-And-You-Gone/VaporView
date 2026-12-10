@@ -168,9 +168,19 @@ void HomeRadioLinkCard::render(const H300RadioLinkSnapshot &s)
     bandwidthName_->setText(english_ ? "BW" : "带宽");
     powerName_->setText(english_ ? "TX" : "发射功率");
     const QString bandwidth = parameters.bandwidthMHz ? QString::number(*parameters.bandwidthMHz) : QString();
-    const QString power = parameters.txPowerDbm ? QString::number(*parameters.txPowerDbm) : QString();
+    QString compactPower = "--", detailedPower = "--";
+    if (parameters.txPowerLevel) {
+        const int level = *parameters.txPowerLevel;
+        if (const auto dbm = H300NetAt::outputPowerDbm(level)) {
+            compactPower = QString("%1dBm").arg(*dbm);
+            detailedPower = QString(english_ ? "%1 dBm (param %2)" : "%1 dBm (参数 %2)").arg(*dbm).arg(level);
+        } else {
+            compactPower = QString(english_ ? "Lv%1" : "档位%1").arg(level);
+            detailedPower = compactPower;
+        }
+    }
     bandwidth_->setText(bandwidth.isEmpty() ? "--" : bandwidth + "M");
-    power_->setText(power.isEmpty() ? "--" : power + "dBm");
+    power_->setText(compactPower);
     QStringList channels;
     for (int channel : parameters.channelsTenthsMHz) channels << QString::number(channel / 10.0, 'f', channel % 10 ? 1 : 0);
     QString mcs = "--";
@@ -178,7 +188,7 @@ void HomeRadioLinkCard::render(const H300RadioLinkSnapshot &s)
                                                       : QString("MCS %1").arg(*parameters.mcs);
     tip.prepend(QString(english_ ? "Channels: %1" : "工作频点：%1").arg(channels.isEmpty() ? "--" : channels.join(" / ") + " MHz"));
     tip.prepend("MCS: " + mcs);
-    tip.prepend(QString(english_ ? "TX power: %1" : "发射功率：%1").arg(power.isEmpty() ? "--" : power + " dBm"));
+    tip.prepend(QString(english_ ? "TX power: %1" : "发射功率：%1").arg(detailedPower));
     tip.prepend(QString(english_ ? "Bandwidth: %1" : "工作带宽：%1").arg(bandwidth.isEmpty() ? "--" : bandwidth + " MHz"));
     tip.prepend(status);
     tip << s.boundLocalIp;

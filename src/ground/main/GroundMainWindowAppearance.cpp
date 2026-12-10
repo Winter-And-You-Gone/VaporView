@@ -1039,8 +1039,6 @@ void MainWindow::applyScaledUiMetrics()
     };
 
     applyWidgetMetrics(this);
-    // Keep the standard window available when enlarged text uses the stacked home layout.
-    setMinimumSize(minimumSize().boundedTo(QSize(kDefaultMainWindowWidth, kDefaultMainWindowHeight)));
     for (QWidget *widget : findChildren<QWidget*>())
     {
         applyWidgetMetrics(widget);

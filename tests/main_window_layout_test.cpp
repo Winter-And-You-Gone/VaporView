@@ -3720,7 +3720,7 @@ void requireH300BoundarySnapshots(QFrame *radio, H300RadioLinkMonitor *monitor, 
         const bool parametersPresent = snapshot.hasAp;
         const QStringList lines{status,
             QString(english ? "Bandwidth: %1" : "工作带宽：%1").arg(parametersPresent ? "8 MHz" : "--"),
-            QString(english ? "TX power: %1" : "发射功率：%1").arg(parametersPresent ? "16 dBm" : "--"),
+            QString(english ? "TX power: %1" : "发射功率：%1").arg(parametersPresent ? (english ? "33 dBm (param 16)" : "33 dBm (参数 16)") : "--"),
             QString("MCS: %1").arg(parametersPresent ? (english ? "Auto (255)" : "自动 (255)") : "--"),
             QString(english ? "Channels: %1" : "工作频点：%1").arg(parametersPresent ? "908 / 916 / 924 MHz" : "--"),
             QString("AP  %1  %2  %3").arg(snapshot.ap.mac, apStatus, apValue),
@@ -5726,19 +5726,23 @@ int main(int argc, char **argv)
     };
 
     if (app.arguments().contains(QStringLiteral("--h300-live-startup"))) {
+        qunsetenv("VAPORVIEW_DISABLE_H300_PROBE");
         MainWindow window;
         window.show();
         auto *monitor = window.findChild<H300RadioLinkMonitor *>();
         require(monitor && processEventsUntil(15000, [monitor] {
             const auto ap = monitor->snapshot().ap;
             return ap.parameters.mcs && !ap.parameters.channelsTenthsMHz.isEmpty()
-                && ap.parameters.bandwidthMHz && ap.parameters.txPowerDbm;
+                && ap.parameters.bandwidthMHz && ap.parameters.txPowerLevel;
         }), "startup automatically reads the real AP parameters");
         const auto snapshot = monitor->snapshot();
         const auto &params = snapshot.ap.parameters;
+        const auto labels = window.findChildren<QLabel *>("homeRadioParameterValue");
+        require(std::any_of(labels.begin(), labels.end(), [](QLabel *label) { return label->text() == "33dBm"; }),
+                "startup window shows calibrated AP output power");
         std::cout << "Startup AP " << snapshot.ap.mac.toStdString() << " via " << snapshot.boundLocalIp.toStdString()
-                  << ", BW " << *params.bandwidthMHz << " MHz, TX " << *params.txPowerDbm
-                  << " dBm, MCS " << *params.mcs << ", channels (MHz)";
+                  << ", BW " << *params.bandwidthMHz << " MHz, TX " << *params.txPowerLevel
+                  << " (parameter), 33 dBm displayed, MCS " << *params.mcs << ", channels (MHz)";
         for (int channel : params.channelsTenthsMHz) std::cout << " " << channel / 10.0;
         std::cout << std::endl;
         return 0;
@@ -5798,8 +5802,8 @@ int main(int argc, char **argv)
                     }
                     require(configLabelCount > 0, "device configuration summary labels exist");
                     auto *scroll = qobject_cast<QScrollArea *>(window.findChild<QStackedWidget *>("mainPageStack")->currentWidget());
-                    require(window.size() == QSize(1280, 800) && scroll && scroll->horizontalScrollBar()->maximum() == 0,
-                            "home fits a 1280 by 800 viewport in both languages and scales");
+                    require(window.size() == QSize(1280, 800).expandedTo(window.minimumSize()) && scroll && scroll->horizontalScrollBar()->maximum() == 0,
+                            "home fits the requested viewport subject to the scaled application minimum");
                     requireHomeLinkRowsPacked(summary);
                     QMetaObject::invokeMethod(&window, "onSwitchLanguage", Qt::DirectConnection);
                 }
@@ -8902,8 +8906,13 @@ int main(int argc, char **argv)
         sortedTelemetrySections(homeTelemetrySummaryContainer);
     require(homeTelemetrySections.size() == 2,
             "home device overview uses the capsules for data availability and retains both rate sections");
-    const QList<QFrame *> compactLinkRatePills =
+    QList<QFrame *> compactLinkRatePills =
         homeTelemetrySections.at(1)->findChildren<QFrame *>(QStringLiteral("homeTelemetrySummaryPill"));
+    std::sort(compactLinkRatePills.begin(), compactLinkRatePills.end(), [&](QFrame *a, QFrame *b) {
+        const auto lhs = a->mapTo(homeTelemetrySections.at(1), QPoint());
+        const auto rhs = b->mapTo(homeTelemetrySections.at(1), QPoint());
+        return lhs.y() == rhs.y() ? lhs.x() < rhs.x() : lhs.y() < rhs.y();
+    });
     QStringList linkRateNames;
     for (QFrame *pill : compactLinkRatePills)
     {

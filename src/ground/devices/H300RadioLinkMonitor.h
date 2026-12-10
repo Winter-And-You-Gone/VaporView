@@ -4,6 +4,7 @@
 #include <QMap>
 #include <QElapsedTimer>
 #include <QTimer>
+#include <QDeadlineTimer>
 #include <QUdpSocket>
 #include <QQueue>
 
@@ -52,7 +53,20 @@ private:
     QTimer pollTimer_, sendTimer_, interfaceTimer_;
     QQueue<QByteArray> pending_;
     QMap<QString, H300RadioNodeStatus> nodes_;
-    QMap<QString, QByteArray> channelReplies_;
+    enum class Field { Bandwidth, Power, Mcs, Channels };
+    struct ParameterQuery {
+        QString mac;
+        Field field;
+    };
+    QQueue<ParameterQuery> parameterQueue_;
+    std::optional<ParameterQuery> activeQuery_;
+    QByteArray queryCookie_, fragments_;
+    QDeadlineTimer queryDeadline_;
+    void sendNext();
+    void finishQuery(const QByteArray &payload);
+    static QHostAddress selectCandidate(const QList<QHostAddress> &candidates,
+                                        const QHostAddress &previous, bool responsive);
+    QHostAddress previousCandidate_;
     void queueQueries(H300RadioNodeStatus &node);
     QString target_;
     QElapsedTimer bindAttempt_;
