@@ -3677,7 +3677,42 @@ void requireH300BoundarySnapshots(QFrame *radio, H300RadioLinkMonitor *monitor, 
     const QString down = english ? "Down" : "断开";
     const QString weak = english ? "Weak" : "信号较弱";
     const QString strong = english ? "Strong" : "信号良好";
-    const QColor green("#22935a"), gray("#808995"), red("#d75a51");
+    const QString fair = english ? "Fair" : "信号中等";
+    const QString difference = english ? "Diff 15 dB" : "差值 15 dB";
+    const QColor green("#22935a"), gray("#808995"), red("#d75a51"), amber("#bc851d");
+    auto checkBars = [&](int apLevel, int staLevel) {
+        int nodesChecked = 0;
+        for (int i = 0; i < radio->layout()->count(); ++i) {
+            auto *row = radio->layout()->itemAt(i)->layout();
+            if (!row || !row->count()) continue;
+            auto *role = qobject_cast<QLabel *>(row->itemAt(0)->widget());
+            if (!role || role->objectName() != "homeRadioLinkRoleLabel") continue;
+            auto *bars = row->itemAt(row->count() - 1)->widget();
+            require(bars && (role->text() == "AP" || role->text() == "STA"), "find the signal bars for each radio role");
+            const int expected = role->text() == "AP" ? apLevel : staLevel;
+            const QColor expectedColor[] = {gray, red, amber, green};
+            const QImage image = bars->grab().toImage();
+            require(!image.isNull(), "radio bars render to an image");
+            // Scan solid interiors in device pixels, ignoring antialiased edges and inactive bars.
+            int runs = 0;
+            bool previousActive = false;
+            for (int x = 0; x < image.width(); ++x) {
+                bool active = false;
+                for (int y = 0; y < image.height(); ++y) {
+                    const QColor pixel = image.pixelColor(x, y);
+                    if (pixel != red && pixel != amber && pixel != green) continue;
+                    require(pixel == expectedColor[expected], "lit radio bars use the signal level color");
+                    active = true;
+                    break;
+                }
+                if (active && !previousActive) ++runs;
+                previousActive = active;
+            }
+            require(runs == expected, "rendered radio bar count follows the current node snapshot");
+            ++nodesChecked;
+        }
+        require(nodesChecked == 2, "check both AP and STA signal indicators");
+    };
     const H300RadioNodeStatus ap{"02:00:00:00:00:01", H300RadioRole::Ap, true, true, true, -12};
     const H300RadioNodeStatus sta{"02:00:00:00:00:02", H300RadioRole::Sta, true, true, true, -11};
     H300RadioLinkSnapshot snapshot;
@@ -3705,24 +3740,38 @@ void requireH300BoundarySnapshots(QFrame *radio, H300RadioLinkMonitor *monitor, 
         requireTelemetryLabelsFit(radio, "all H300 state labels fit");
     };
     check(english ? "No H300" : "未检测", gray, "--", gray, "--", gray, "--", gray, "--", "--");
+    checkBars(0, 0);
     snapshot.hasAp = true;
     snapshot.ap = ap;
     check(linked, green, strong, green, "-12 dBm", green, "--", gray, linked, "--");
+    checkBars(3, 0);
     snapshot.hasAp = false;
     snapshot.ap = {};
     snapshot.hasSta = true;
     snapshot.sta = sta;
     check(linked, green, strong, green, "--", gray, "-11 dBm", green, "--", linked);
+    checkBars(0, 3);
     snapshot.hasAp = true;
     snapshot.ap = ap;
     snapshot.ap.connected = snapshot.sta.connected = false;
     check(offline, red, "--", gray, down, red, down, red, offline, offline);
+    checkBars(0, 0);
     snapshot.ap.connected = snapshot.sta.connected = true;
     snapshot.ap.rssiDbm = snapshot.sta.rssiDbm = -105;
     check(linked, green, weak, red, "-105 dBm", red, "-105 dBm", red, linked, linked);
+    checkBars(1, 1);
+    snapshot.ap.rssiDbm = -71;
+    snapshot.sta.rssiDbm = -72;
+    check(linked, green, fair, amber, "-71 dBm", amber, "-72 dBm", amber, linked, linked);
+    checkBars(2, 2);
+    snapshot.ap.rssiDbm = -60;
+    snapshot.sta.rssiDbm = -75;
+    check(linked, green, difference, amber, "-60 dBm", green, "-75 dBm", amber, linked, linked);
+    checkBars(3, 2);
     snapshot.ap = ap;
     snapshot.sta = sta;
     check(linked, green, strong, green, "-12 dBm", green, "-11 dBm", green, linked, linked);
+    checkBars(3, 3);
 }
 
 bool isRemoteSourceModeText(const QString& text)
