@@ -5587,7 +5587,7 @@ void MainWindow::setupConfigPanel()
         section->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
         section->setToolTip(QString());
         sectionContentLayout = new QVBoxLayout(section);
-        sectionContentLayout->setContentsMargins(2, 2, 3, 2);
+        sectionContentLayout->setContentsMargins(6, 2, 8, 2);
         sectionContentLayout->setSpacing(2);
         telemetrySummaryLayout->addWidget(section, 0);
     };
@@ -5707,7 +5707,7 @@ void MainWindow::setupConfigPanel()
     state_->config_group_->setMinimumWidth(homeDeviceOverviewContentMinimumWidth());
 
     homeBodyLayout->addWidget(homeDevicesWidget, 0, Qt::AlignTop);
-    homeBodyLayout->addWidget(state_->data_telemetry_summary_card_, 0, Qt::AlignTop);
+    homeBodyLayout->addWidget(state_->data_telemetry_summary_card_, 0, Qt::AlignLeft | Qt::AlignTop);
     config_root_layout->addWidget(homeBodyWidget, 0, Qt::AlignTop);
     updateHomeDeviceStatusCapsules();
     updateRemoteTelemetrySummaryLabel();

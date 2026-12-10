@@ -68,6 +68,39 @@ std::optional<int> rssi(const QByteArray &payload)
     return {};
 }
 
+void updateParameters(H300RadioParameters &parameters, const QByteArray &payload)
+{
+    const auto lines = payload.trimmed().toUpper().split('\n');
+    if (lines.size() < 2 || lines.last().trimmed() != "OK") return;
+    const auto header = lines.first().trimmed();
+    const int colon = header.indexOf(':');
+    if (colon < 0) return;
+    const auto key = header.left(colon);
+    auto value = header.mid(colon + 1).trimmed();
+    if (key == "+CHAN_LIST") {
+        for (int i = 1; i + 1 < lines.size(); ++i) value += lines[i].trimmed();
+        QList<int> channels;
+        for (const auto &token : value.split(',')) {
+            bool ok = false;
+            int channel = token.trimmed().toInt(&ok);
+            if (!ok || channel <= 0) return;
+            channels.append(channel);
+        }
+        parameters.channelsTenthsMHz = channels;
+        return;
+    }
+    if (lines.size() != 2) return;
+    if (key == "+BSS_BW" && value.endsWith("MHZ")) value.chop(3);
+    else if (key == "+TXPOWER" && value.endsWith("DBM")) value.chop(3);
+    else if (key != "+TX_MCS") return;
+    bool ok = false;
+    const int number = value.trimmed().toInt(&ok);
+    if (!ok) return;
+    if (key == "+BSS_BW" && number > 0) parameters.bandwidthMHz = number;
+    else if (key == "+TXPOWER") parameters.txPowerDbm = number;
+    else if (key == "+TX_MCS" && ((number >= 0 && number <= 7) || number == 255)) parameters.mcs = number;
+}
+
 int bars(bool linked, bool valid, int dbm)
 {
     if (!linked || !valid || dbm < -130 || dbm > 0) return 0;
