@@ -777,25 +777,6 @@ bool MainWindow::anySensorDeviceConnectedOrBusy() const
 
 void MainWindow::updateHomeDeviceStatusCapsules()
 {
-    auto updateMotorIndicator = [this](QPushButton *tab, bool connected) {
-        if (!tab) return;
-        const QColor color = toolbarColor(connected ? AppThemeColor::ToolbarGreen : AppThemeColor::ToolbarDisabled);
-        if (!setDynamicPropertyIfChanged(tab, "motorIndicatorColor", color)) return;
-        QPixmap dot(12, 12);
-        dot.fill(Qt::transparent);
-        QPainter painter(&dot);
-        painter.setRenderHint(QPainter::Antialiasing);
-        painter.setPen(Qt::NoPen);
-        painter.setBrush(color);
-        painter.drawEllipse(QRectF(2, 2, 8, 8));
-        painter.end();
-        tab->setIcon(QIcon(dot));
-        tab->setIconSize(dot.size());
-    };
-    updateMotorIndicator(state_->device_config_.attenuator_tab,
-                         state_->motion_page_ && state_->motion_page_->session()->state().connected);
-    const bool stepperReady = state_->fpga_page_ && state_->fpga_page_->isReady();
-    updateMotorIndicator(state_->device_config_.stepper_tab, stepperReady);
     updateTelemetryLinkAction();
     const qint64 nowMs = QDateTime::currentMSecsSinceEpoch();
     if (state_->device_config_.restore_defaults_btn) {
