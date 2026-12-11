@@ -7,6 +7,7 @@
 #include <QDeadlineTimer>
 #include <QUdpSocket>
 #include <QQueue>
+#include <QSet>
 
 
 struct H300RadioNodeStatus {
@@ -67,10 +68,14 @@ private:
         QByteArray command;
     };
     QQueue<WriteCommand> writes_;
+    QSet<QString> applyReadback_;
+    bool applyReadbackValid_ = true, awaitingApplyReadback_ = false;
     Target writeTarget_ = Target::Both;
-    QString transactionSta_;
+    QString transactionSta_, transactionAp_;
     bool awaitingWrite_ = false;
     void finishWrite(bool success, const QString &detail);
+    void finishApplyReadback();
+    static QString readbackKey(const QString &mac, Field field);
     QQueue<ParameterQuery> parameterQueue_;
     std::optional<ParameterQuery> activeQuery_;
     QByteArray queryCookie_, fragments_;

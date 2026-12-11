@@ -144,8 +144,13 @@ void H300ConfigPanel::bind(H300RadioLinkMonitor *monitor, bool english, bool dar
                 message.replace("ERROR", "拒绝");
                 message.replace("error", "错误");
             }
-            status_->setText(ok ? (english_ ? "Applied" : "已应用") : message);
+            const bool readbackIncomplete = ok && detail != "OK";
+            status_->setText(ok ? (readbackIncomplete
+                                        ? (english_ ? "Applied; readback incomplete" : "已应用，回读不完整")
+                                        : (english_ ? "Applied" : "已应用"))
+                                : message);
             status_->setToolTip(status_->text());
+            if (monitor_) render(monitor_->snapshot());
         });
     }
     english_ = english;
