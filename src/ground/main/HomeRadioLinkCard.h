@@ -7,6 +7,7 @@ class RadioBars;
 class HomeRadioLinkCard : public QFrame {
 public:
     explicit HomeRadioLinkCard(QWidget *parent);
+    H300RadioLinkMonitor *monitor() { return &monitor_; }
     void refresh(bool preview, bool english, const QString &host);
 private:
     void render(const H300RadioLinkSnapshot &snapshot);

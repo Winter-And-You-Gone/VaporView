@@ -49,6 +49,8 @@ public:
         CHECK(!parameters.mcs && !parameters.bandwidthMHz && !parameters.txPowerLevel);
         updateParameters(parameters, "+TX_MCS:3\r\nOK");
         CHECK(parameters.mcs == 3);
+        updateParameters(parameters, "+ACKTMO:77\r\nOK");
+        CHECK(parameters.ackTimeoutUs == 77);
         updateParameters(parameters, "+TX_MCS:10\r\nOK");
         CHECK(parameters.mcs == 10);
         updateParameters(parameters, "+CHAN_LIST:9080,broken\r\nOK");
@@ -78,6 +80,7 @@ public:
                 if (bytes.mid(15) == "AT+CONN_STATE") answer = "+CONNECTED";
                 if (bytes.mid(15) == "AT+RSSI") answer = "+RSSI:-75";
                 if (bytes.mid(15) == "AT+BSS_BW?") answer = "+BSS_BW:8MHz\r\nOK";
+                if (bytes.mid(15) == "AT+ACKTMO?") answer = refresh ? "ERROR" : "+ACKTMO:77\r\nOK";
                 if (bytes.mid(15) == "AT+TXPOWER?") answer = "+TXPOWER:16dbm\r\nOK";
                 if (bytes.mid(15) == "AT+TX_MCS?") answer = "+TX_MCS:255\r\nOK";
                 if (refresh && bytes.mid(15) == "AT+TXPOWER?") answer = "ERROR";
@@ -106,6 +109,7 @@ public:
             QThread::msleep(5);
         }
         auto sta = monitor.snapshot().sta;
+        CHECK(sta.parameters.ackTimeoutUs == 77);
         CHECK(sta.connected && sta.rssiValid && sta.rssiDbm == -75);
         CHECK(sta.parameters.bandwidthMHz == 8 && sta.parameters.txPowerLevel == 16 && sta.parameters.mcs == 255);
         CHECK(sta.parameters.channelsTenthsMHz == QList<int>({9080, 9160, 9240}));
@@ -123,6 +127,7 @@ public:
             QThread::msleep(5);
         }
         const auto refreshed = monitor.snapshot().sta.parameters;
+        CHECK(!refreshed.ackTimeoutUs);
         CHECK(!refreshed.txPowerLevel && !refreshed.bandwidthMHz && refreshed.mcs == 10);
         CHECK(refreshed.channelsTenthsMHz.isEmpty() && monitor.fragments_.isEmpty());
         CHECK(commands.indexOf("AT+RSSI") >= 0 && commands.indexOf("AT+RSSI") < commands.indexOf("AT+BSS_BW?"));
@@ -131,6 +136,102 @@ public:
         CHECK(!monitor.snapshot().sta.rssiValid && !monitor.snapshot().sta.connected);
         monitor.expire(sta.lastSeenMs + 20001);
         CHECK(monitor.snapshot().allNodes.isEmpty());
+        return writeTransactions();
+    }
+
+    static int writeTransactions() {
+        using Target = H300RadioLinkMonitor::Target;
+        H300RadioLinkMonitor monitor;
+        QUdpSocket radio;
+        CHECK(radio.bind(QHostAddress::LocalHost, 0));
+        monitor.port_ = radio.localPort();
+        monitor.destination_ = QHostAddress::LocalHost;
+        monitor.start(QHostAddress::LocalHost, 0);
+        monitor.pollTimer_.stop();
+        H300RadioNodeStatus ap, sta;
+        ap.mac = "02:00:00:00:00:01";
+        sta.mac = "02:00:00:00:00:02";
+        ap.role = H300RadioRole::Ap;
+        sta.role = H300RadioRole::Sta;
+        sta.connected = true;
+        monitor.nodes_.insert(ap.mac, ap);
+        monitor.nodes_.insert(sta.mac, sta);
+        monitor.publish();
+        QList<QString> destinations;
+        QList<QByteArray> commands;
+        int failAt = -1;
+        bool drop = false;
+        QObject::connect(&radio, &QUdpSocket::readyRead, [&] {
+            while (radio.hasPendingDatagrams()) {
+                const auto data = radio.receiveDatagram();
+                const auto bytes = data.data();
+                const auto cmd = bytes.mid(15);
+                if (!cmd.contains('=')) {
+                    QByteArray answer;
+                    if (cmd == "AT+BSS_BW?") answer = "+BSS_BW:4MHz\r\nOK";
+                    else if (cmd == "AT+TXPOWER?") answer = "+TXPOWER:16dbm\r\nOK";
+                    else if (cmd == "AT+TX_MCS?") answer = "+TX_MCS:255\r\nOK";
+                    else if (cmd == "AT+ACKTMO?") answer = "+ACKTMO:77\r\nOK";
+                    else continue;
+                    QByteArray reply(1, 4);
+                    reply.append(char(answer.size() >> 8)).append(char(answer.size() & 255));
+                    radio.writeDatagram(reply + bytes.mid(9, 6) + bytes.mid(3, 6) + answer,
+                                        QHostAddress::LocalHost, data.senderPort());
+                    continue;
+                }
+                commands << cmd;
+                destinations << QString::fromLatin1(bytes.mid(3, 6).toHex(':'));
+                if (commands.size() == failAt && drop) continue;
+                const QByteArray answer = commands.size() == failAt ? "ERROR" : "OK";
+                QByteArray packet(1, 4);
+                packet.append(char(0)).append(char(answer.size()));
+                radio.writeDatagram(packet + bytes.mid(9, 6) + bytes.mid(3, 6) + answer,
+                                    QHostAddress::LocalHost, data.senderPort());
+            }
+        });
+        int completions = 0;
+        bool success = false;
+        QObject::connect(&monitor, &H300RadioLinkMonitor::applyFinished, [&](bool ok, const QString &) {
+            ++completions;
+            success = ok;
+        });
+        H300RadioParameters p{4, 16, 255, {}, 77};
+        auto apply = [&](Target target) {
+            commands.clear();
+            destinations.clear();
+            completions = 0;
+            monitor.applyParameters(target, p);
+            QElapsedTimer elapsed;
+            elapsed.start();
+            while (!completions && elapsed.elapsed() < 4000) {
+                QCoreApplication::processEvents();
+                QThread::msleep(2);
+            }
+            return completions == 1;
+        };
+        for (Target target : {Target::Ap, Target::Sta, Target::Both}) {
+            CHECK(apply(target) && success);
+            const QList<QByteArray> expected{"AT+BSS_BW=4", "AT+TXPOWER=16", "AT+TX_MCS=255", "AT+ACKTMO=77"};
+            CHECK(commands == (target == Target::Both ? expected + expected : expected));
+            for (int i = 0; i < destinations.size(); ++i)
+                CHECK(destinations[i] == (target == Target::Ap || i >= 4 ? ap.mac : sta.mac));
+        }
+        for (bool timeout : {false, true}) {
+            drop = timeout;
+            failAt = 3;
+            CHECK(apply(Target::Both) && !success && destinations == QList<QString>(3, sta.mac));
+        }
+        monitor.nodes_[sta.mac].connected = false;
+        monitor.publish();
+        CHECK(apply(Target::Both) && !success && commands.isEmpty());
+        p.txPowerLevel = 17;
+        CHECK(apply(Target::Ap) && !success && commands.isEmpty());
+        p.txPowerLevel = 16;
+        p.mcs = 10;
+        CHECK(apply(Target::Ap) && !success && commands.isEmpty());
+        p.bandwidthMHz = 1;
+        failAt = -1;
+        CHECK(apply(Target::Ap) && success && commands.contains("AT+TX_MCS=10"));
         return 0;
     }
 };

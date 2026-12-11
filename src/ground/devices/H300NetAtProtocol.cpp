@@ -100,11 +100,12 @@ void updateParameters(H300RadioParameters &parameters, const QByteArray &payload
     if (lines.size() != 2) return;
     if (key == "+BSS_BW" && value.endsWith("MHZ")) value.chop(3);
     else if (key == "+TXPOWER" && value.endsWith("DBM")) value.chop(3);
-    else if (key != "+TX_MCS") return;
+    else if (key != "+TX_MCS" && key != "+ACKTMO") return;
     bool ok = false;
     const int number = value.trimmed().toInt(&ok);
     if (!ok) return;
     if (key == "+BSS_BW" && (number == 1 || number == 2 || number == 4 || number == 8)) parameters.bandwidthMHz = number;
+    else if (key == "+ACKTMO" && number >= 0) parameters.ackTimeoutUs = number;
     else if (key == "+TXPOWER") parameters.txPowerLevel = number;
     else if (key == "+TX_MCS" && ((number >= 0 && number <= 7) || number == 10 || number == 255)) parameters.mcs = number;
 }

@@ -1,3 +1,4 @@
+#include "RadioBars.h"
 #include "HomeRadioLinkCard.h"
 #include <QDateTime>
 #include <QLabel>
@@ -8,24 +9,6 @@
 namespace {
 const QColor colors[] = { QColor("#808995"), QColor("#d75a51"), QColor("#bc851d"), QColor("#22935a") };
 }
-class RadioBars : public QWidget {
-public:
-    explicit RadioBars(QWidget *parent) : QWidget(parent) { setFixedSize(22, 14); }
-    int level = 0;
-protected:
-    void paintEvent(QPaintEvent *) override {
-        QPainter p(this);
-        p.setRenderHint(QPainter::Antialiasing);
-        p.setPen(Qt::NoPen);
-        for (int i = 0; i < 3; ++i) {
-            QColor color = colors[i < level ? level : 0];
-            if (i >= level) color.setAlpha(90);
-            p.setBrush(color);
-            p.drawRoundedRect(QRectF(1 + i * 7, 9 - i * 4, 5, 5 + i * 4), 1.2, 1.2);
-        }
-    }
-};
-
 HomeRadioLinkCard::HomeRadioLinkCard(QWidget *parent) : QFrame(parent), monitor_(this)
 {
     setObjectName("homeRadioLinkCard");
