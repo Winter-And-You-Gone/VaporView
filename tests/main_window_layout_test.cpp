@@ -1960,8 +1960,6 @@ void requireRtkSidebarPage(
                 differentialButton->parentWidget() == combinationNavigationTrack &&
                 statusButton->height() == epsilonButton->height() &&
                 epsilonButton->height() == differentialButton->height() &&
-                statusButton->width() == epsilonButton->width() &&
-                epsilonButton->width() == differentialButton->width() &&
                 epsilonCommunicationTab->parentWidget() == combinationNavigationTrack &&
                 epsilonAdvancedFeatures->parentWidget() == combinationNavigationTrack &&
                 !epsilonCommunicationTab->isChecked() && !epsilonAdvancedFeatures->isChecked(),
@@ -1969,9 +1967,9 @@ void requireRtkSidebarPage(
     require(epsilonCommunicationTab->isVisible() && epsilonAdvancedFeatures->isVisible() &&
                 !epsilonSettingsTabs->isVisible(),
             "combination navigation keeps one shared six-entry capsule track visible");
-    require(std::abs(combinationNavigationBar->geometry().center().x() -
-                     combinationNavigationRow->rect().center().x()) <= 1,
-            "combination navigation bar is horizontally centered in its page row");
+    require(combinationNavigationRow->mapTo(combinationPage, QPoint()).x() == 0 &&
+                combinationNavigationBar->x() == combinationNavigationRow->layout()->contentsMargins().left(),
+            "combination navigation starts at the left page inset");
     require(statusScrollArea->mapTo(combinationPage, QPoint(0, 0)).y() == 0 &&
                 epsilonScrollArea->mapTo(combinationPage, QPoint(0, 0)).y() == 0,
             "combination-navigation scroll areas start at the page top behind the floating navigation");
@@ -1995,14 +1993,14 @@ void requireRtkSidebarPage(
         qRound(epsilonButton->width() * devicePixelRatio),
         qRound(epsilonButton->height() * devicePixelRatio));
     const QColor hoverFill = VaporView::appThemeColor(
-        VaporView::AppThemeColor::PrimarySubtlePressed,
+        VaporView::AppThemeColor::PrimarySubtle,
         VaporView::isDarkThemeEnabled());
     const int hoverInset = qMax(1, qRound(6.0 * devicePixelRatio));
     const QRect hoverInterior = epsilonPixelRect.adjusted(
         hoverInset, hoverInset, -hoverInset, -hoverInset);
-    require(countPixelsNearColor(hoverImage, hoverInterior, hoverFill, 12) <
+    require(countPixelsNearColor(hoverImage, hoverInterior, hoverFill, 2) >
                 qMax(1, hoverInterior.width() * hoverInterior.height() / 20),
-            "combination navigation hover does not add a background fill");
+            "hover highlights an inactive navigation entry");
     QEvent leaveEvent(QEvent::Leave);
     QCoreApplication::sendEvent(epsilonButton, &leaveEvent);
     epsilonButton->setAttribute(Qt::WA_UnderMouse, false);
@@ -6096,6 +6094,8 @@ int main(int argc, char **argv)
         auto *bar = page->findChild<QFrame *>(QStringLiteral("combinationNavigationNavigationBar"));
         auto *track = page->findChild<QFrame *>(QStringLiteral("combinationNavigationNavigationTrack"));
         require(bar && track, "the navigation shell and track exist");
+        for (auto *button : window.findChildren<QPushButton *>("appSidebarButton"))
+            if (button->accessibleName() == page->accessibleName()) button->click();
         for (int theme = 0; theme < 2; ++theme)
         {
             const bool dark = VaporView::isDarkThemeEnabled();
@@ -6109,17 +6109,36 @@ int main(int argc, char **argv)
                 const auto pixel = [&](int x, int y) {
                     return image.pixelColor(int((x + 0.5) * dpr), int((y + 0.5) * dpr));
                 };
-                const QColor background = VaporView::appThemeColor(VaporView::AppThemeColor::Window, dark);
-                const QColor primary = VaporView::appThemeColor(VaporView::AppThemeColor::Primary, dark);
-                for (const int x : {1, bar->width() - 2})
-                    for (const int y : {1, bar->height() - 2})
-                        require(pixel(x, y) == background, "capsule corners keep the page background at every font scale");
-                const QRect trackBounds(track->mapTo(bar, QPoint()), track->size());
-                require(pixel(trackBounds.center().x(), trackBounds.top() + 2) == primary,
-                        "the capsule keeps its themed track fill");
-                for (const int x : {trackBounds.left() + 1, trackBounds.right() - 1})
-                    for (const int y : {trackBounds.top() + 1, trackBounds.bottom() - 1})
-                        require(pixel(x, y) != primary, "track corners follow the rounded shell");
+                const auto trackColor = VaporView::appThemeColor(VaporView::AppThemeColor::SurfaceAlt, dark);
+                require(pixel(bar->width() / 2, 2) == trackColor, "navigation uses a neutral track");
+                const auto entries = track->findChildren<QPushButton *>(QString(), Qt::FindDirectChildrenOnly);
+                require(entries.size() == 6, "navigation exposes six entries");
+                for (auto *entry : entries)
+                {
+                    if (!entry->isChecked()) continue;
+                    const QRect bounds(entry->mapTo(bar, QPoint()), entry->size());
+                    require(pixel(bounds.center().x(), bounds.top() + 2) ==
+                                VaporView::appThemeColor(VaporView::AppThemeColor::SurfaceRaised, dark),
+                            "selected navigation entry uses the raised surface");
+                    const QRect pixels(qRound(bounds.x() * dpr), qRound(bounds.y() * dpr),
+                                       qRound(bounds.width() * dpr), qRound(bounds.height() * dpr));
+                    require(countPixelsNearColor(image, pixels, QColor(dark ? "#D97757" : "#236ABD"), 5) > 0,
+                            "selected navigation label renders in the theme accent");
+                }
+                for (bool english : {true, false})
+                {
+                    page->setEnglish(english);
+                    processEventsFor(100);
+                    for (auto *entry : entries)
+                    {
+                        const QRect bounds(entry->mapTo(&window, QPoint()), entry->size());
+                        require(!entry->text().isEmpty() && entry->isVisible() && window.rect().contains(bounds) &&
+                                    page->rect().contains(QRect(entry->mapTo(page, QPoint()), entry->size())) &&
+                                    entry->width() >= entry->fontMetrics().horizontalAdvance(entry->text()) + 4 &&
+                                    entry->height() >= entry->fontMetrics().tightBoundingRect(entry->text()).height(),
+                                "all six labels fit on one line inside the window in both languages");
+                    }
+                }
             }
             require(QMetaObject::invokeMethod(&window, "onToggleTheme", Qt::DirectConnection),
                     "navigation appearance test switches theme and restores the original theme");
