@@ -45,6 +45,7 @@
 #include <QScrollArea>
 #include <QScrollBar>
 #include <QSettings>
+#include <QSignalBlocker>
 #include <QSpacerItem>
 #include <QStackedWidget>
 #include <QStringList>
@@ -566,6 +567,24 @@ int main(int argc, char **argv)
         require(panel && panel->isVisible(), "H300 configuration panel is visible");
         const auto fields = panel->findChildren<QComboBox *>();
         require(fields.size() == 4, "H300 has four independent fields");
+        auto *home = static_cast<HomeRadioLinkCard *>(window.findChild<QFrame *>("homeRadioLinkCard"));
+        require(home, "home H300 monitor is available");
+        H300RadioLinkSnapshot online;
+        online.hasAp = online.hasSta = true;
+        online.ap.connected = online.sta.connected = true;
+        online.ap.connStateKnown = online.sta.connStateKnown = true;
+        online.ap.rssiValid = online.sta.rssiValid = true;
+        online.ap.rssiDbm = -12;
+        online.sta.rssiDbm = -11;
+        online.ap.parameters = online.sta.parameters = {8, 16, 255, {}, 80};
+        home->monitor()->setOverrideSnapshot(online);
+        require(window.findChild<QLabel *>("h300ApRssi")->text() == "-12 dBm" &&
+                    window.findChild<QLabel *>("h300StaRssi")->text() == "-11 dBm" &&
+                    window.findChild<QComboBox *>("h300Bandwidth")->currentData().toInt() == 8 &&
+                    window.findChild<QComboBox *>("h300Power")->currentData().toInt() == 16 &&
+                    window.findChild<QComboBox *>("h300Mcs")->currentData().toInt() == 255 &&
+                    window.findChild<QComboBox *>("h300Ack")->currentData().toInt() == 80,
+                "online AP and STA sample populates both signal and configuration fields");
         for (bool dark : {false, true}) {
             if (dark) require(QMetaObject::invokeMethod(&window, "onToggleTheme"), "toggle H300 theme");
             for (bool english : {false, true}) {
@@ -635,8 +654,6 @@ int main(int argc, char **argv)
             }
             require(QMetaObject::invokeMethod(&window, "onSwitchLanguage"), "restore H300 language");
         }
-        auto *home = static_cast<HomeRadioLinkCard *>(window.findChild<QFrame *>("homeRadioLinkCard"));
-        require(home, "home H300 monitor is available");
         H300RadioLinkSnapshot sample;
         sample.hasAp = sample.hasSta = true;
         sample.ap.rssiValid = sample.sta.rssiValid = true;
@@ -661,6 +678,23 @@ int main(int argc, char **argv)
         require(ack->currentData().toInt() == 77, "AP selection refreshes independently");
         targets[2]->click();
         require(ack->currentIndex() < 0, "dual mode requires explicit choice for mismatched values");
+        targets[0]->click();
+        ack->setCurrentIndex(ack->findData(50));
+        ack->activated(ack->currentIndex());
+        {
+            // The simulated monitor completes synchronously. Deliver its completion
+            // below to exercise snapshots received between Apply and readback.
+            const QSignalBlocker holdCompletion(home->monitor());
+            panel->findChild<QPushButton *>("h300Apply")->click();
+        }
+        home->monitor()->setOverrideSnapshot(sample);
+        require(!panel->isEnabled() && ack->currentData().toInt() == 50,
+                "an old snapshot cannot replace the submitted value during readback");
+        sample.ap.parameters.ackTimeoutUs = 80;
+        home->monitor()->setOverrideSnapshot(sample);
+        home->monitor()->applyFinished(true, "OK");
+        require(panel->isEnabled() && ack->currentData().toInt() == 80,
+                "completion unlocks the panel and displays the device readback");
         home->monitor()->clearOverrideSnapshot();
         return 0;
     }

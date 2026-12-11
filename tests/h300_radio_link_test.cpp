@@ -1,11 +1,13 @@
 #include "ground/devices/H300RadioLinkMonitor.h"
 #include <QCoreApplication>
+#include <QDateTime>
 #include <iostream>
 #include <QNetworkDatagram>
 #include <QElapsedTimer>
+#include <QTimer>
 #include <QThread>
 
-#define CHECK(condition) do { if (!(condition)) { qCritical("Failed at line %d: %s", __LINE__, #condition); return 1; } } while (false)
+#define CHECK(condition) do { if (!(condition)) { std::cerr << "Failed at line " << __LINE__ << ": " << #condition << std::endl; return 1; } } while (false)
 
 class H300RadioLinkTest {
 public:
@@ -159,8 +161,11 @@ public:
         monitor.publish();
         QList<QString> destinations;
         QList<QByteArray> commands;
+        QList<QByteArray> readbackCommands;
         int failAt = -1;
         bool drop = false;
+        bool dropReadback = false;
+        bool slowResponses = false;
         QObject::connect(&radio, &QUdpSocket::readyRead, [&] {
             while (radio.hasPendingDatagrams()) {
                 const auto data = radio.receiveDatagram();
@@ -168,15 +173,19 @@ public:
                 const auto cmd = bytes.mid(15);
                 if (!cmd.contains('=')) {
                     QByteArray answer;
-                    if (cmd == "AT+BSS_BW?") answer = "+BSS_BW:4MHz\r\nOK";
-                    else if (cmd == "AT+TXPOWER?") answer = "+TXPOWER:16dbm\r\nOK";
-                    else if (cmd == "AT+TX_MCS?") answer = "+TX_MCS:255\r\nOK";
-                    else if (cmd == "AT+ACKTMO?") answer = "+ACKTMO:77\r\nOK";
+                    if (cmd == "AT+BSS_BW?") { answer = "+BSS_BW:4MHz\r\nOK"; readbackCommands << cmd; }
+                    else if (cmd == "AT+TXPOWER?") { answer = "+TXPOWER:16dbm\r\nOK"; readbackCommands << cmd; }
+                    else if (cmd == "AT+TX_MCS?") { answer = "+TX_MCS:255\r\nOK"; readbackCommands << cmd; }
+                    else if (cmd == "AT+ACKTMO?") { answer = "+ACKTMO:77\r\nOK"; readbackCommands << cmd; }
+                    else if (cmd == "AT+CHAN_LIST?") answer = "+CHAN_LIST:9150\r\nOK";
+                    else if (cmd == "AT+CONN_STATE") answer = "+CONNECTED";
+                    else if (cmd == "AT+RSSI") answer = "+RSSI:-75";
                     else continue;
+                    if (dropReadback && cmd == "AT+ACKTMO?") continue;
                     QByteArray reply(1, 4);
                     reply.append(char(answer.size() >> 8)).append(char(answer.size() & 255));
-                    radio.writeDatagram(reply + bytes.mid(9, 6) + bytes.mid(3, 6) + answer,
-                                        QHostAddress::LocalHost, data.senderPort());
+                    const QByteArray response = reply + bytes.mid(9, 6) + bytes.mid(3, 6) + answer;
+                    radio.writeDatagram(response, QHostAddress::LocalHost, data.senderPort());
                     continue;
                 }
                 commands << cmd;
@@ -185,25 +194,46 @@ public:
                 const QByteArray answer = commands.size() == failAt ? "ERROR" : "OK";
                 QByteArray packet(1, 4);
                 packet.append(char(0)).append(char(answer.size()));
-                radio.writeDatagram(packet + bytes.mid(9, 6) + bytes.mid(3, 6) + answer,
-                                    QHostAddress::LocalHost, data.senderPort());
+                const QByteArray response = packet + bytes.mid(9, 6) + bytes.mid(3, 6) + answer;
+                if (slowResponses) {
+                    const quint16 senderPort = data.senderPort();
+                    QTimer::singleShot(850, &radio, [&radio, response, senderPort] {
+                        radio.writeDatagram(response, QHostAddress::LocalHost, senderPort);
+                    });
+                } else {
+                    radio.writeDatagram(response, QHostAddress::LocalHost, data.senderPort());
+                }
             }
         });
         int completions = 0;
         bool success = false;
-        QObject::connect(&monitor, &H300RadioLinkMonitor::applyFinished, [&](bool ok, const QString &) {
+        QString completionDetail;
+        int snapshotsDuringReadback = 0;
+        int staleSnapshotsDuringReadback = 0;
+        QObject::connect(&monitor, &H300RadioLinkMonitor::applyFinished, [&](bool ok, const QString &detail) {
             ++completions;
             success = ok;
+            completionDetail = detail;
+        });
+        QObject::connect(&monitor, &H300RadioLinkMonitor::snapshotChanged, [&](const H300RadioLinkSnapshot &snapshot) {
+            if (monitor.awaitingApplyReadback_ && !completions) {
+                ++snapshotsDuringReadback;
+                if (snapshot.sta.parameters.bandwidthMHz == 2 && snapshot.sta.parameters.ackTimeoutUs == 50)
+                    ++staleSnapshotsDuringReadback;
+            }
         });
         H300RadioParameters p{4, 16, 255, {}, 77};
         auto apply = [&](Target target) {
             commands.clear();
+            readbackCommands.clear();
             destinations.clear();
             completions = 0;
+            snapshotsDuringReadback = 0;
+            staleSnapshotsDuringReadback = 0;
             monitor.applyParameters(target, p);
             QElapsedTimer elapsed;
             elapsed.start();
-            while (!completions && elapsed.elapsed() < 4000) {
+            while (!completions && elapsed.elapsed() < (slowResponses ? 15000 : 8000)) {
                 QCoreApplication::processEvents();
                 QThread::msleep(2);
             }
@@ -213,9 +243,34 @@ public:
             CHECK(apply(target) && success);
             const QList<QByteArray> expected{"AT+BSS_BW=4", "AT+TXPOWER=16", "AT+TX_MCS=255", "AT+ACKTMO=77"};
             CHECK(commands == (target == Target::Both ? expected + expected : expected));
+            CHECK(readbackCommands.size() == (target == Target::Both ? 8 : 4));
+            CHECK(snapshotsDuringReadback > 0);
             for (int i = 0; i < destinations.size(); ++i)
                 CHECK(destinations[i] == (target == Target::Ap || i >= 4 ? ap.mac : sta.mac));
         }
+        slowResponses = true;
+        int polls = 0;
+        QObject::connect(&monitor.pollTimer_, &QTimer::timeout, [&] { ++polls; });
+        const qint64 staleTimestamp = QDateTime::currentMSecsSinceEpoch() - 5600;
+        monitor.nodes_[ap.mac].lastParameterQueryMs = monitor.nodes_[sta.mac].lastParameterQueryMs = QDateTime::currentMSecsSinceEpoch();
+        monitor.nodes_[ap.mac].lastSeenMs = staleTimestamp;
+        monitor.nodes_[sta.mac].lastSeenMs = staleTimestamp;
+        monitor.nodes_[ap.mac].parameters = {2, 6, 0, {}, 50};
+        monitor.nodes_[sta.mac].parameters = {2, 6, 0, {}, 50};
+        monitor.publish();
+        monitor.pollTimer_.start();
+
+        CHECK(apply(Target::Both) && success && monitor.pollTimer_.isActive());
+        CHECK(polls >= 3);
+        CHECK(commands.size() == 8 && readbackCommands.size() == 8 && monitor.snapshot().sta.connected);
+        CHECK(monitor.nodes_[ap.mac].lastSeenMs > staleTimestamp && monitor.nodes_[sta.mac].lastSeenMs > staleTimestamp);
+        CHECK(staleSnapshotsDuringReadback > 0);
+        monitor.pollTimer_.stop();
+        slowResponses = false;
+        dropReadback = true;
+        CHECK(apply(Target::Ap) && success && completionDetail == "OK; readback incomplete");
+        CHECK(readbackCommands.size() == 4);
+        dropReadback = false;
         for (bool timeout : {false, true}) {
             drop = timeout;
             failAt = 3;
