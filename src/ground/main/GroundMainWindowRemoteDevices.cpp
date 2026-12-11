@@ -1,3 +1,4 @@
+#include "H300ConfigPanel.h"
 #include "HomeRadioLinkCard.h"
 #include "ground/widgets/DeviceActionButton.h"
 #include "ground/main/GroundMainWindowImplementation.h"
@@ -1584,8 +1585,10 @@ void MainWindow::reflowDeviceTelemetryData()
     auto *bodyLayout = body ? qobject_cast<QHBoxLayout *>(body->layout()) : nullptr;
     auto *lineParent = bodyLayout && bodyLayout->count() > 1 ? bodyLayout->itemAt(1)->widget() : nullptr;
     auto *linesLayout = lineParent ? qobject_cast<QVBoxLayout *>(lineParent->layout()) : nullptr;
-    auto *container = section ? section->parentWidget() : nullptr;
-    if (!linesLayout || !container || !container->layout()) return;
+    auto *telemetryColumn = section ? section->parentWidget() : nullptr;
+    auto *container = telemetryColumn ? telemetryColumn->parentWidget() : nullptr;
+    auto *columnsLayout = container ? qobject_cast<QBoxLayout *>(container->layout()) : nullptr;
+    if (!linesLayout || !container || !columnsLayout) return;
 
     QList<QFrame *> pills = lineParent->findChildren<QFrame *>(QStringLiteral("homeTelemetrySummaryPill"));
     if (pills.isEmpty()) return;
@@ -1607,11 +1610,33 @@ void MainWindow::reflowDeviceTelemetryData()
     const QMargins lineMargins = linesLayout->contentsMargins();
     const int overhead = bodyLayout->itemAt(0)->widget()->minimumWidth() + bodyLayout->spacing() +
         lineMargins.left() + lineMargins.right() + scalePixels(2);
+    const auto placeH300Panel = [&] {
+        if (auto *panel = state_->device_config_.h300Panel) {
+            auto *scrollArea = state_->device_config_.page->findChild<QScrollArea *>(QStringLiteral("mainCardsScrollArea"));
+            const int viewportWidth = scrollArea
+                ? scrollArea->viewport()->width() - std::max(0, container->mapTo(scrollArea->viewport(), QPoint()).x()) - scalePixels(8)
+                : container->width();
+            const int panelWidth = std::max(panel->minimumSizeHint().width(), scalePixels(218));
+            const int threshold = telemetryColumn->minimumSizeHint().width() + panelWidth + columnsLayout->spacing();
+            columnsLayout->setDirection(viewportWidth >= threshold
+                                            ? QBoxLayout::LeftToRight
+                                            : QBoxLayout::TopToBottom);
+            panel->setMinimumWidth(panelWidth);
+            panel->setMaximumWidth(panelWidth);
+            panel->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Expanding);
+            panel->setVisible(true);
+            columnsLayout->invalidate();
+            columnsLayout->activate();
+        }
+    };
+    placeH300Panel();
     auto *scrollArea = state_->device_config_.page->findChild<QScrollArea *>(QStringLiteral("mainCardsScrollArea"));
     const int viewportWidth = scrollArea
         ? scrollArea->viewport()->width() - std::max(0, container->mapTo(scrollArea->viewport(), QPoint()).x()) - scalePixels(8)
         : container->width();
-    const int availableWidth = std::min(container->width(), viewportWidth);
+    const int columnWidth = columnsLayout->direction() == QBoxLayout::LeftToRight
+        ? telemetryColumn->width() : container->width();
+    const int availableWidth = std::min(columnWidth, viewportWidth);
     const auto fits = [&](int columns) {
         return availableWidth - otherWidth >= overhead + totalWidth(widthsForColumns(columns)) + (columns - 1) * spacing;
     };
@@ -1665,12 +1690,16 @@ void MainWindow::reflowDeviceTelemetryData()
         if (QWidget *line = linesLayout->itemAt(i)->widget()) line->layout()->activate();
     }
     section->updateGeometry();
+    placeH300Panel();
 }
 
 void MainWindow::updateRemoteTelemetrySummaryLabel()
 {
     if (state_->data_telemetry_summary_card_) {
         auto *radio = static_cast<HomeRadioLinkCard *>(state_->data_telemetry_summary_card_->findChild<QFrame *>("homeRadioLinkCard"));
+        if (radio && state_->device_config_.h300Panel) {
+            state_->device_config_.h300Panel->bind(radio->monitor(), state_->is_english_, state_->dark_theme_enabled_);
+        }
         if (radio) radio->refresh(isUiTestMode(),
                                  state_->is_english_, state_->remote_sky_link_config_.tcpHost);
     }
