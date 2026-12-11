@@ -1297,6 +1297,15 @@ static void acquisitionStageColumns()
     project.stages[0].note = QStringLiteral("低浓度标气");
     project.stages[1].note = QStringLiteral("中浓度复测");
     project.stages[2].note = QStringLiteral("高浓度标气，管路稳定后重复采集并核对峰值与阶段重复性");
+    project.invalidateFits();
+    for (auto wave : {816, 1368}) {
+        auto& samples = project.stages[1].samples[wave];
+        const double mean = wave == 816 ? 12.34 : 56.78;
+        const double rsd = wave == 816 ? 1.23 : 4.56;
+        const double delta = mean * rsd / 100 * std::sqrt(3.0 / 4.0);
+        for (int i = 0; i < samples.size(); ++i)
+            samples[i].feature.peak = mean + (i % 2 ? delta : -delta);
+    }
     CalibrationFileStore store(rig.root.path());
     QString error;
     check(store.saveDraft(project, &error), qPrintable(error));
@@ -1309,7 +1318,7 @@ static void acquisitionStageColumns()
     const QStringList labels{QStringLiteral("阶段"), QStringLiteral("浓度\n(ppmv)"), QStringLiteral("状态"),
         QStringLiteral("目标\n(秒)"), QStringLiteral("有效\n(秒)"), QStringLiteral("816/1368\n周期数"),
         QStringLiteral("峰值\n均值"), QStringLiteral("阶段\nRSD"), QStringLiteral("备注")};
-    constexpr std::array widths{36, 68, 52, 58, 58, 80, 64, 54};
+    constexpr std::array widths{36, 68, 52, 58, 58, 80};
     for (int scale : {100, 130}) for (bool dark : {false, true}) {
         page.setTheme(dark, scale);
         QApplication::processEvents();
@@ -1329,6 +1338,18 @@ static void acquisitionStageColumns()
                 check(table->columnWidth(col) == qRound(widths[col] * scale / 100.0), "fixed stage column width");
         }
         const int minimum = qRound(96 * scale / 100.0);
+        check(table->item(0,7)->text() == "0.00% / 0.00%" &&
+              table->item(1,7)->text() == "1.23% / 4.56%" && table->item(1,6)->text() == "12.34 / 56.78",
+              "dual-wavelength rows show both means and both RSDs");
+        for (int col : {6, 7}) {
+            for (int row = 0; row < table->rowCount(); ++row) {
+                auto *item = table->item(row, col);
+                const int textWidth = table->visualItemRect(item).width() - 6 -
+                    2 * (table->style()->pixelMetric(QStyle::PM_FocusFrameHMargin, nullptr, table) + 1);
+                check(table->fontMetrics().elidedText(item->text(), table->textElideMode(), textWidth) == item->text(),
+                      "dual-wavelength reading fits inside the delegate and stylesheet margins");
+            }
+        }
         check(table->horizontalScrollBar()->maximum() == 0 && header->length() == table->viewport()->width() &&
               table->columnWidth(8) >= minimum, "all columns fit and the note fills the remaining width");
         check(table->item(2,8)->toolTip() == project.stages[2].note &&

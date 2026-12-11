@@ -88,6 +88,9 @@ public:
     explicit StageHeader(QWidget *parent) : QHeaderView(Qt::Horizontal, parent)
     {
         setSectionResizeMode(QHeaderView::Fixed);
+        connect(this, &QHeaderView::sectionResized, this, [this](int col) {
+            if (col == 6 || col == 7) resizeNote();
+        });
     }
 
     void setNoteMinimumWidth(int width)
@@ -457,6 +460,7 @@ struct WaterCalibrationPage::State
     QDoubleSpinBox *concentration,*cellPath,*seconds;
     QCheckBox *stable;
     QTableWidget *stages;
+    QHBoxLayout *stageRow;
     std::array<QLabel*, 5> kpi;
     QLabel *concentrationUnit,*progressText,*currentFile,*connectionBadge,*compensationBadge;
     QProgressBar *progress, *fitProgress, *draftProgress;
@@ -843,16 +847,19 @@ WaterCalibrationPage::WaterCalibrationPage(QWidget *parent,const QString& root,s
     s.stages=table({QStringLiteral("阶段"),QStringLiteral("浓度"),QStringLiteral("状态"),QStringLiteral("目标\n(秒)"),QStringLiteral("有效\n(秒)"),QStringLiteral("周期数"),QStringLiteral("峰值\n均值"),QStringLiteral("阶段\nRSD"),QStringLiteral("备注")},acquisition);
     s.stages->setObjectName("calibrationStages");s.stages->setSelectionMode(QAbstractItemView::SingleSelection);
     s.stages->setHorizontalHeader(new StageHeader(s.stages));
+    for (int col : {6, 7})
+        s.stages->horizontalHeader()->setSectionResizeMode(col, QHeaderView::ResizeToContents);
+    s.stages->horizontalHeader()->setResizeContentsPrecision(-1);
     a->setSpacing(6);
-    auto *stageRow = new QHBoxLayout;
-    stageRow->setSpacing(12);
+    s.stageRow = new QHBoxLayout;
+    s.stageRow->setSpacing(12);
     auto *stageEditor = new QVBoxLayout;
     stageEditor->setSpacing(5);
     auto *acquisitionColumn = new QVBoxLayout;
     acquisitionColumn->setSpacing(5);
-    stageRow->addLayout(stageEditor, 64);
-    stageRow->addLayout(acquisitionColumn, 36);
-    a->addLayout(stageRow, 1);
+    s.stageRow->addLayout(stageEditor);
+    s.stageRow->addLayout(acquisitionColumn);
+    a->addLayout(s.stageRow, 1);
     auto *stageForm=new QHBoxLayout;s.concentration=new QDoubleSpinBox;s.concentration->setObjectName("calibrationStageConcentration");s.concentration->setDecimals(8);s.concentration->setRange(0,1e12);
     s.seconds=new StageSecondsBox;s.seconds->setObjectName("calibrationStageSeconds");
     s.seconds->setDecimals(3);s.seconds->setRange(0.001,86400);s.seconds->setSingleStep(0.001);s.seconds->setValue(600);
@@ -2722,9 +2729,15 @@ void WaterCalibrationPage::setTheme(bool dark,int percent)
     state_->name->setMinimumWidth(pixels(48));
     state_->taskWave->setFixedWidth(state_->taskWave->fontMetrics().horizontalAdvance(QStringLiteral("1368 nm 原位")) + pixels(34));
     state_->seconds->setMinimumWidth(state_->seconds->sizeHint().width());
-    constexpr std::array stageWidths{36,68,52,58,58,80,64,54};
+    constexpr std::array stageWidths{36,68,52,58,58,80};
+    // Keep room for the live plots at normal scale and for the wider readings at larger scales.
+    const int tableShare = qBound(64, 64 + qRound((percent - 100) * 0.3), 73);
+    state_->stageRow->setStretch(0, tableShare);
+    state_->stageRow->setStretch(1, 100 - tableShare);
     for (int col = 0; col < int(stageWidths.size()); ++col)
         state_->stages->setColumnWidth(col, pixels(stageWidths[col]));
+    state_->stages->horizontalHeaderItem(6)->setSizeHint(QSize(pixels(84), 0));
+    state_->stages->horizontalHeaderItem(7)->setSizeHint(QSize(pixels(104), 0));
     static_cast<StageHeader *>(state_->stages->horizontalHeader())->setNoteMinimumWidth(pixels(96));
     state_->cellPath->setMinimumWidth(pixels(93));
     for (auto *node : state_->stepNodes) {
