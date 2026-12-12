@@ -5633,6 +5633,47 @@ void testSessionDataExport()
     qApp->setAttribute(Qt::AA_DontUseNativeDialogs, oldNativeDialogSetting);
 }
 
+void requireTemperaturePortTextFits(QComboBox *combo)
+{
+    QStyleOptionComboBox option;
+    option.initFrom(combo);
+    option.currentText = combo->currentText();
+    const QRect field = combo->style()->subControlRect(
+        QStyle::CC_ComboBox, &option, QStyle::SC_ComboBoxEditField, combo);
+    const QRect arrow = combo->style()->subControlRect(
+        QStyle::CC_ComboBox, &option, QStyle::SC_ComboBoxArrow, combo);
+    const int available = std::min(field.width(), arrow.left() - field.left());
+    for (const QString &text : {combo->currentText(), QStringLiteral("未选择串口"),
+                                QStringLiteral("Select Port"), QStringLiteral("COM12")})
+        require(available >= combo->fontMetrics().horizontalAdvance(text) + 6,
+                "temperature port text fits the edit field with clearance before the arrow");
+}
+
+void requireTemperatureTitleLayout(QWidget *page, int scale, bool english)
+{
+    auto *rd105 = page->findChild<QComboBox *>("temperatureTitlePortCombo");
+    auto *ai8 = page->findChild<QComboBox *>("ai8TitlePortCombo");
+    require(rd105 && ai8 && rd105->width() == ai8->width() && rd105->width() == qRound(144 * scale / 100.0),
+            "temperature port selectors share the scaled width");
+    for (auto *combo : {rd105, ai8})
+    {
+        requireTemperaturePortTextFits(combo);
+        auto *bar = combo->parentWidget();
+        int right = -1;
+        for (int i = 0; i < bar->layout()->count(); ++i)
+        {
+            auto *item = bar->layout()->itemAt(i)->widget();
+            if (!item || !item->isVisible()) continue;
+            require(item->x() > right && bar->rect().contains(item->geometry()),
+                    "temperature title controls fit their bar without overlap");
+            if (scale == 100 && !english)
+                require(item->mapTo(page, QPoint()).x() + item->width() <= page->width(),
+                        "default temperature title controls fit the visible page");
+            right = item->geometry().right();
+        }
+    }
+}
+
 }  // namespace
 
 int main(int argc, char **argv)
@@ -5994,6 +6035,10 @@ int main(int argc, char **argv)
             triggerFontScaleAction(window, scale);
             for (bool english : {false, true}) {
                 if (english) QMetaObject::invokeMethod(&window, "onSwitchLanguage", Qt::DirectConnection);
+                window.resize(1280, 800);
+                processEventsFor(250);
+                activateLayouts(temperature);
+                requireTemperatureTitleLayout(temperature, scale, english);
                 for (int width : {1280, 1000, 1600}) {
                     window.resize(width, 850); processEventsFor(150);
                     for (int page = 0; page < 4; ++page) {
@@ -9574,25 +9619,7 @@ int main(int argc, char **argv)
                 temperatureTitlePortCombo->cursor().shape() == Qt::PointingHandCursor &&
                 temperatureTitlePortCombo->focusPolicy() == Qt::TabFocus,
             "temperature controller title exposes the selected serial port as a clickable keyboard-accessible selector");
-    auto titlePortTextToArrowGap = [](QComboBox *combo) {
-        QStyleOptionComboBox option;
-        option.initFrom(combo);
-        option.currentText = combo->currentText();
-        option.editable = combo->isEditable();
-        const QRect textRect = combo->style()->subControlRect(
-            QStyle::CC_ComboBox, &option, QStyle::SC_ComboBoxEditField, combo);
-        const QRect arrowRect = combo->style()->subControlRect(
-            QStyle::CC_ComboBox, &option, QStyle::SC_ComboBoxArrow, combo);
-        return arrowRect.left() -
-            (textRect.left() + combo->fontMetrics().horizontalAdvance(combo->currentText()));
-    };
-    const int initialTitlePortChromeWidth = temperatureTitlePortCombo->width() -
-        temperatureTitlePortCombo->fontMetrics().horizontalAdvance(temperatureTitlePortCombo->currentText());
-    const int titlePortCharacterWidth = std::max(
-        1, temperatureTitlePortCombo->fontMetrics().horizontalAdvance(QStringLiteral("0")));
-    require(titlePortTextToArrowGap(temperatureTitlePortCombo) >= 0 &&
-                titlePortTextToArrowGap(temperatureTitlePortCombo) <= titlePortCharacterWidth + 2,
-            "temperature title serial selector keeps about one character between the port and chevron");
+    requireTemperaturePortTextFits(temperatureTitlePortCombo);
     requireLastStyleRuleContains(VaporView::appStyleSheet(), QStringLiteral("QComboBox::down-arrow {"),
                                  QStringLiteral("combo-chevron.svg"), "title selectors inherit the shared chevron");
     auto *temperatureTitlePortMenu =
@@ -12191,12 +12218,9 @@ int main(int argc, char **argv)
             "device configuration serial selection mirrors back to the home combo");
     require(temperatureTitlePortCombo->currentText() == syntheticPort,
             "temperature title serial selector follows the canonical RD105 port selection");
-    require(std::abs((temperatureTitlePortCombo->width() -
-                      temperatureTitlePortCombo->fontMetrics().horizontalAdvance(syntheticPort)) -
-                     initialTitlePortChromeWidth) <= 1 &&
-                titlePortTextToArrowGap(temperatureTitlePortCombo) >= 0 &&
-                titlePortTextToArrowGap(temperatureTitlePortCombo) <= titlePortCharacterWidth + 2,
-            "temperature title serial selector stays compact for a longer COM port name");
+    requireTemperaturePortTextFits(temperatureTitlePortCombo);
+    require(temperatureTitlePortCombo->width() == ai8TitlePortCombo->width(),
+            "temperature selectors stay equally wide after RD105 port selection");
     temperatureTitlePortCombo->showPopup();
     processEventsFor(120);
     VaporView::SingleLevelPopupMenuRow *syntheticPortRow = nullptr;
