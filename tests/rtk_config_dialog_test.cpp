@@ -158,7 +158,10 @@ int main(int argc, char **argv)
     rtkSettings.remove(QStringLiteral("mountpoint"));
     rtkSettings.remove(QStringLiteral("password"));
     rtkSettings.sync();
+    // The Windows main-window layout test uses NativeFormat in its settings sandbox.
+    QSettings::setDefaultFormat(QSettings::NativeFormat);
     expectFactoryProfile(QStringLiteral("profile-user"), QStringLiteral("8003"));
+    QSettings::setDefaultFormat(QSettings::IniFormat);
     rtkSettings.sync();
     require(rtkSettings.value(QStringLiteral("password")).toString() == QStringLiteral("factory-password"),
             "missing credentials are backfilled in the existing profile");

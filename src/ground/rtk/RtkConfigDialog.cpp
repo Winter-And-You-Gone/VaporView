@@ -198,6 +198,17 @@ QString rtkProjectRootPath(const QDir& applicationDirectory)
     return {};
 }
 
+bool isRtkTestProcess()
+{
+    return QFileInfo(QCoreApplication::applicationFilePath()).completeBaseName()
+        .endsWith(QStringLiteral("_test"), Qt::CaseInsensitive);
+}
+
+bool useScopedRtkConfig()
+{
+    return QSettings::defaultFormat() == QSettings::IniFormat || isRtkTestProcess();
+}
+
 QString rtkConfigFilePath()
 {
     QSettings scopedProfile(
@@ -205,7 +216,7 @@ QString rtkConfigFilePath()
         QSettings::UserScope,
         QStringLiteral("VaporView"),
         QStringLiteral("RtkConfig"));
-    if (QSettings::defaultFormat() == QSettings::IniFormat)
+    if (useScopedRtkConfig())
     {
         return scopedProfile.fileName();
     }
@@ -233,8 +244,14 @@ QVariantMap rtkFactoryDefaults(const QString& configFilePath)
 {
     const QString fileName = QStringLiteral("rtk_factory_default.local.ini");
     QStringList directories;
-    if (QSettings::defaultFormat() == QSettings::IniFormat)
+    if (useScopedRtkConfig())
     {
+        // A native-format test without a settings sandbox can still resolve to AppData.
+        if (QSettings::defaultFormat() != QSettings::IniFormat &&
+            qEnvironmentVariableIsEmpty("VAPORVIEW_CONFIG_FILE"))
+        {
+            return {};
+        }
         directories.append(QFileInfo(configFilePath).absolutePath());
     }
     else
@@ -1126,10 +1143,7 @@ QStringList parseMountpoints(const QString &responseBody)
 
 bool startupMountpointFetchAllowedInProcess()
 {
-    const QString executableName =
-        QFileInfo(QCoreApplication::applicationFilePath()).completeBaseName();
-    const bool isTestProcess = executableName.endsWith(QStringLiteral("_test"), Qt::CaseInsensitive);
-    return !isTestProcess ||
+    return !isRtkTestProcess() ||
         qEnvironmentVariableIsSet("VAPORVIEW_ENABLE_STARTUP_RTK_MOUNTPOINT_FETCH_IN_TESTS");
 }
 
