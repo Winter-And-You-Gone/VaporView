@@ -240,21 +240,25 @@ QString rtkConfigFilePath()
     return scopedProfile.fileName();
 }
 
-QVariantMap rtkFactoryDefaults()
+QVariantMap rtkFactoryDefaults(const QString& configFilePath)
 {
     const QString fileName = QStringLiteral("rtk_factory_default.local.ini");
     QStringList directories;
     if (useScopedRtkConfig())
     {
-        const QString settingsDir = qEnvironmentVariable("VAPORVIEW_SETTINGS_DIR").trimmed();
         const QString configPath = qEnvironmentVariable("VAPORVIEW_CONFIG_FILE").trimmed();
-        if (!settingsDir.isEmpty())
+        if (isRtkTestProcess())
         {
-            directories.append(QDir(settingsDir).filePath(QStringLiteral("VaporView")));
+            const QDir profileDirectory = QFileInfo(configFilePath).absoluteDir();
+            if (!configPath.isEmpty() && profileDirectory ==
+                QDir(QFileInfo(configPath).absoluteDir().filePath(QStringLiteral("VaporView"))))
+            {
+                directories.append(profileDirectory.absolutePath());
+            }
         }
-        else if (!configPath.isEmpty())
+        else
         {
-            directories.append(QFileInfo(configPath).absoluteDir().filePath(QStringLiteral("VaporView")));
+            directories.append(QFileInfo(configFilePath).absolutePath());
         }
     }
     else
@@ -1708,6 +1712,13 @@ void RtkConfigDialog::setupUi()
     password_edit_ = new QLineEdit(this);
     password_edit_->setObjectName(QStringLiteral("rtkPasswordEdit"));
     config_layout_->addWidget(password_edit_, 1, 3);
+    for (QLineEdit *endpointEdit : {server_edit_, port_edit_})
+    {
+        connect(endpointEdit, &QLineEdit::textChanged,
+                this, &RtkConfigDialog::clearFactoryCredentialsForChangedEndpoint);
+    }
+    connect(username_edit_, &QLineEdit::textEdited, this, [this] { factory_username_filled_ = false; });
+    connect(password_edit_, &QLineEdit::textEdited, this, [this] { factory_password_filled_ = false; });
 
     start_btn_ = new QPushButton(this);
     start_btn_->setObjectName(QStringLiteral("rtkStartButton"));
@@ -2835,7 +2846,7 @@ void RtkConfigDialog::loadSettings()
     QSettings legacySettings(QStringLiteral("VaporView"), QStringLiteral("RtkConfig"));
     migrateMissingSettings(legacySettings);
 
-    QVariantMap defaults = rtkFactoryDefaults();
+    QVariantMap defaults = rtkFactoryDefaults(config_file_path_);
     const QString serverKey = QStringLiteral("server");
     const QString portKey = QStringLiteral("port");
     const QString usernameKey = QStringLiteral("username");
@@ -2844,6 +2855,8 @@ void RtkConfigDialog::loadSettings()
     const QString mountpointConfirmedKey = QStringLiteral("mountpoint_confirmed");
     const QString factoryServer = defaults.value(serverKey).toString().trimmed();
     const QString factoryPort = defaults.value(portKey).toString().trimmed();
+    const QString factoryUsername = defaults.value(usernameKey).toString();
+    const QString factoryPassword = defaults.value(passwordKey).toString();
     const QString configuredServer = settings.value(serverKey).toString().trimmed();
     const QString configuredPort = settings.value(portKey).toString().trimmed();
     const QString configuredUsername = settings.value(usernameKey).toString();
@@ -2915,10 +2928,18 @@ void RtkConfigDialog::loadSettings()
         savedPort = defaultRtkCasterPort();
     }
 
+    factory_username_filled_ = false;
+    factory_password_filled_ = false;
     server_edit_->setText(savedServer);
     port_edit_->setText(savedPort);
     username_edit_->setText(valueWithFactoryDefault(usernameKey).toString());
     password_edit_->setText(valueWithFactoryDefault(passwordKey).toString());
+    factory_credential_server_ = factoryServer;
+    factory_credential_port_ = effectiveFactoryPort;
+    // Profiles written by earlier versions may already contain the factory credentials.
+    factory_username_filled_ = !factoryUsername.isEmpty() && username_edit_->text() == factoryUsername;
+    factory_password_filled_ = !factoryPassword.isEmpty() && password_edit_->text() == factoryPassword;
+    clearFactoryCredentialsForChangedEndpoint();
     if (isMountpointPlaceholderText(savedMountpoint))
     {
         setMountpointPrompt(mountpoint_combo_, is_english_, false);
@@ -2939,6 +2960,26 @@ void RtkConfigDialog::loadSettings()
     updateGgaMonitorText();
 }
 
+void RtkConfigDialog::clearFactoryCredentialsForChangedEndpoint()
+{
+    if ((!factory_username_filled_ && !factory_password_filled_) ||
+        (server_edit_->text().trimmed().compare(factory_credential_server_, Qt::CaseInsensitive) == 0 &&
+         port_edit_->text().trimmed() == factory_credential_port_))
+    {
+        return;
+    }
+    if (factory_username_filled_)
+    {
+        factory_username_filled_ = false;
+        username_edit_->clear();
+    }
+    if (factory_password_filled_)
+    {
+        factory_password_filled_ = false;
+        password_edit_->clear();
+    }
+}
+
 void RtkConfigDialog::saveSettings()
 {
     if (ui_test_mode_ || isUiTestCasterServerText(server_edit_->text()))
@@ -2946,6 +2987,7 @@ void RtkConfigDialog::saveSettings()
         return;
     }
 
+    clearFactoryCredentialsForChangedEndpoint();
     QSettings settings(config_file_path_, QSettings::IniFormat);
 
     VaporView::setPersistentSetting(settings, QStringLiteral("server"), server_edit_->text());
@@ -3138,8 +3180,9 @@ void RtkConfigDialog::stopRtcmCorrectionSinkServer()
 bool RtkConfigDialog::buildRtkStreamConfig(RtkStreamConfig *config,
                                            QString *description,
                                            QString *validationError,
-                                           bool requireOutputPort) const
+                                           bool requireOutputPort)
 {
+    clearFactoryCredentialsForChangedEndpoint();
     const QString server = server_edit_->text().trimmed();
     const QString port = port_edit_->text().trimmed();
     const QString username = username_edit_->text().trimmed();
@@ -4624,6 +4667,7 @@ void RtkConfigDialog::onFetchMountpointsClicked()
         return;
     }
 
+    clearFactoryCredentialsForChangedEndpoint();
     const QString server = server_edit_->text().trimmed();
     const QString port = port_edit_->text().trimmed();
     const QString username = username_edit_->text().trimmed();

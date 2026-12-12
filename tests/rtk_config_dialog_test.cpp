@@ -25,6 +25,7 @@
 #include <QPushButton>
 #include <QRegularExpression>
 #include <QSettings>
+#include <QSignalBlocker>
 #include <QScrollArea>
 #include <QScrollBar>
 #include <QStackedWidget>
@@ -151,6 +152,20 @@ int main(int argc, char **argv)
         factorySettings.sync();
         require(factorySettings.status() == QSettings::NoError, "private test defaults are written");
     }
+    QTemporaryDir externalSettingsDir;
+    require(externalSettingsDir.isValid(), "external settings fixture is isolated");
+    {
+        QSettings externalFactory(externalSettingsDir.filePath(
+            QStringLiteral("VaporView/rtk_factory_default.local.ini")), QSettings::IniFormat);
+        externalFactory.setValue(QStringLiteral("server"), QStringLiteral("external.example.invalid"));
+        externalFactory.setValue(QStringLiteral("username"), QStringLiteral("external-user"));
+        externalFactory.setValue(QStringLiteral("password"), QStringLiteral("external-password"));
+        externalFactory.sync();
+        require(externalFactory.status() == QSettings::NoError, "conflicting external defaults are written");
+    }
+    const bool hadExternalSettingsDir = qEnvironmentVariableIsSet("VAPORVIEW_SETTINGS_DIR");
+    const QByteArray inheritedSettingsDir = qgetenv("VAPORVIEW_SETTINGS_DIR");
+    qputenv("VAPORVIEW_SETTINGS_DIR", externalSettingsDir.path().toUtf8());
     expectFactoryProfile(QStringLiteral("factory-user"), QStringLiteral("8002"));
 
     rtkSettings.setValue(QStringLiteral("server"), QStringLiteral(" FACTORY.EXAMPLE.INVALID "));
@@ -200,6 +215,100 @@ int main(int argc, char **argv)
     qunsetenv("VAPORVIEW_CONFIG_FILE");
     expectNoFactoryCredentials(QStringLiteral("factory.example.invalid"), QStringLiteral("8002"), {});
     qputenv("VAPORVIEW_CONFIG_FILE", sandboxConfigPath);
+    if (hadExternalSettingsDir)
+    {
+        qputenv("VAPORVIEW_SETTINGS_DIR", inheritedSettingsDir);
+    }
+    else
+    {
+        qunsetenv("VAPORVIEW_SETTINGS_DIR");
+    }
+
+    QByteArray casterRequest;
+    QTcpServer unauthenticatedCaster;
+    require(unauthenticatedCaster.listen(QHostAddress::LocalHost, 0), "test caster listens on loopback");
+    QObject::connect(&unauthenticatedCaster, &QTcpServer::newConnection, [&]() {
+        QTcpSocket *socket = unauthenticatedCaster.nextPendingConnection();
+        QObject::connect(socket, &QTcpSocket::readyRead, socket, [&, socket]() {
+            casterRequest += socket->readAll();
+            if (casterRequest.contains("\r\n\r\n"))
+            {
+                socket->write("HTTP/1.0 200 OK\r\nContent-Length: 16\r\n\r\nENDSOURCETABLE\r\n");
+                socket->disconnectFromHost();
+            }
+        });
+    });
+    for (const bool blockSaveSignals : {false, true})
+    {
+        for (const bool changePort : {false, true})
+        {
+            rtkSettings.clear();
+            rtkSettings.sync();
+            {
+                RtkConfigDialog dialog(nullptr, false);
+                auto *serverEdit = dialog.findChild<QLineEdit *>(QStringLiteral("rtkServerEdit"));
+                auto *portEdit = dialog.findChild<QLineEdit *>(QStringLiteral("rtkPortEdit"));
+                auto *usernameEdit = dialog.findChild<QLineEdit *>(QStringLiteral("rtkUsernameEdit"));
+                auto *passwordEdit = dialog.findChild<QLineEdit *>(QStringLiteral("rtkPasswordEdit"));
+                require(serverEdit && portEdit && usernameEdit && passwordEdit &&
+                            !usernameEdit->text().isEmpty() && !passwordEdit->text().isEmpty(),
+                        "factory credentials start filled at the factory endpoint");
+                auto *endpointEdit = changePort ? portEdit : serverEdit;
+                endpointEdit->blockSignals(blockSaveSignals);
+                endpointEdit->setText(changePort ? QStringLiteral("8003") : QStringLiteral("other.example.com"));
+                if (!blockSaveSignals)
+                {
+                    require(usernameEdit->text().isEmpty() && passwordEdit->text().isEmpty(),
+                            "changing only the host or port immediately clears factory credentials");
+                }
+            }
+            rtkSettings.sync();
+            require(rtkSettings.value(QStringLiteral("username")).toString().isEmpty() &&
+                        rtkSettings.value(QStringLiteral("password")).toString().isEmpty(),
+                    "saving a changed endpoint does not store factory credentials");
+        }
+    }
+    rtkSettings.clear();
+    rtkSettings.sync();
+    {
+        RtkConfigDialog dialog(nullptr, false);
+        auto *serverEdit = dialog.findChild<QLineEdit *>(QStringLiteral("rtkServerEdit"));
+        auto *portEdit = dialog.findChild<QLineEdit *>(QStringLiteral("rtkPortEdit"));
+        auto *usernameEdit = dialog.findChild<QLineEdit *>(QStringLiteral("rtkUsernameEdit"));
+        auto *passwordEdit = dialog.findChild<QLineEdit *>(QStringLiteral("rtkPasswordEdit"));
+        auto *fetchButton = dialog.findChild<QPushButton *>(QStringLiteral("rtkFetchMountpointsButton"));
+        require(serverEdit && portEdit && usernameEdit && passwordEdit && fetchButton,
+                "endpoint and fetch controls exist");
+        {
+            const QSignalBlocker blockServer(serverEdit);
+            const QSignalBlocker blockPort(portEdit);
+            serverEdit->setText(QStringLiteral("127.0.0.1"));
+            portEdit->setText(QString::number(unauthenticatedCaster.serverPort()));
+        }
+        fetchButton->click();
+        require(processEventsUntil(5000, [&]() {
+                    return casterRequest.contains("\r\n\r\n") && !dialog.hasActiveExternalOperation();
+                }),
+                "mountpoint detection reaches the changed endpoint");
+        require(!casterRequest.toLower().contains("authorization:") &&
+                    usernameEdit->text().isEmpty() && passwordEdit->text().isEmpty(),
+                "detection clears factory credentials even when endpoint signals were blocked");
+    }
+    rtkSettings.clear();
+    rtkSettings.sync();
+    {
+        RtkConfigDialog dialog(nullptr, false);
+        auto *serverEdit = dialog.findChild<QLineEdit *>(QStringLiteral("rtkServerEdit"));
+        auto *usernameEdit = dialog.findChild<QLineEdit *>(QStringLiteral("rtkUsernameEdit"));
+        auto *passwordEdit = dialog.findChild<QLineEdit *>(QStringLiteral("rtkPasswordEdit"));
+        require(serverEdit && usernameEdit && passwordEdit, "credential editing controls exist");
+        usernameEdit->selectAll();
+        QKeyEvent manualEdit(QEvent::KeyPress, Qt::Key_X, Qt::NoModifier, QStringLiteral("x"));
+        QApplication::sendEvent(usernameEdit, &manualEdit);
+        serverEdit->setText(QStringLiteral("other.example.com"));
+        require(usernameEdit->text() == QStringLiteral("x") && passwordEdit->text().isEmpty(),
+                "editing the username preserves it without preserving the factory password");
+    }
     require(QFile::remove(factoryPath), "private test defaults are removed");
     rtkSettings.clear();
 

@@ -100,13 +100,14 @@ private:
     void setupUi();
     void loadSettings();
     void saveSettings();
+    void clearFactoryCredentialsForChangedEndpoint();
     void saveMountpointSetting(const QString& mountpoint);
     bool startRtcmCorrectionSinkServer(RtkStreamConfig *config, QString *errorMessage);
     void stopRtcmCorrectionSinkServer();
     bool buildRtkStreamConfig(RtkStreamConfig *config,
                               QString *description = nullptr,
                               QString *validationError = nullptr,
-                              bool requireOutputPort = true) const;
+                              bool requireOutputPort = true);
     void updateButtonStates();
     QStringList getAvailablePorts() const;
     QString textFor(const QString& english, const QString& chinese) const;
@@ -259,6 +260,10 @@ private:
     QSize base_dialog_size_;
     QSize base_minimum_dialog_size_;
     QString config_file_path_;
+    QString factory_credential_server_;
+    QString factory_credential_port_;
+    bool factory_username_filled_ = false;
+    bool factory_password_filled_ = false;
     QTimer *rtk_status_timer_;
     QTimer *gga_poll_timer_;
     QString last_rtk_status_message_;
