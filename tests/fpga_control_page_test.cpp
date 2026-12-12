@@ -907,6 +907,38 @@ int main(int argc,char **argv) {
                 app.processEvents();
                 auto *scroll=qobject_cast<QScrollArea*>(tabs->widget(i));
                 require(scroll&&scroll->widgetResizable(),"all tabs remain scrollable at large fonts");require(scroll->viewport()->width()>0,"tab viewport remains visible");
+                if (scale <= 130) {
+                    auto checkPair = [&](const char *left, const char *right) {
+                        auto *a=scroll->findChild<QWidget*>(left);
+                        auto *b=scroll->findChild<QWidget*>(right);
+                        require(a && b && a->isVisibleTo(scroll) && b->isVisibleTo(scroll)
+                            && a->parentWidget()==b->parentWidget()
+                            && a->geometry().right()<b->geometry().left()
+                            && qAbs(a->geometry().center().y()-b->geometry().center().y())<=1,
+                            "paired FPGA fields share a row without overlap");
+                        for(auto *widget : {a,b})
+                            require(widget->parentWidget()->rect().contains(widget->geometry())
+                                && widget->width()>=widget->minimumSizeHint().width()
+                                && widget->height()>=widget->minimumSizeHint().height(),
+                                "FPGA controls and readbacks fit at both font sizes");
+                    };
+                    if(i==1) {
+                        checkPair("fpgaAdcRate","fpgaAdcExpected0");
+                        checkPair("fpgaAdcCnvTicks","fpgaAdcExpected1");
+                        checkPair("fpgaTimeEdge","fpgaTimeTimeout");
+                        checkPair("fpgaRegister1004","fpgaRegister100c");
+                        auto *rate=scroll->findChild<QDoubleSpinBox*>("fpgaAdcRate");
+                        require(rate->parentWidget()->parentWidget()->height()<=3*scale,
+                            "ADC settings fit three editor rows plus header and hint");
+                    } else if(i==3) {
+                        checkPair("fpgaAi8Address","fpgaAi8Channel");
+                        checkPair("fpgaAi8Interval","fpgaAi8Timeout");
+                    } else if(i==4) {
+                        checkPair("fpga0SosOrder","fpga0SosHz");
+                        checkPair("fpga1SosOrder","fpga1SosHz");
+                        checkPair("fpgaRegister6800","fpgaRegister6808");
+                    }
+                }
                 if (channelSettings && subtab == 0) {
                     require(applyWms->geometry().right() < restore->geometry().left()
                         && applyWms->geometry().top() == restore->geometry().top()
