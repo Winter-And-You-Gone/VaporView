@@ -613,7 +613,23 @@ int main(int argc, char **argv)
                     auto *track = panel->findChild<QFrame *>("h300TargetTrack");
                     require(track && panel->rect().marginsRemoved(margins).contains(rectInPage(track, panel)),
                             "target switch clears the outer panel border");
-                    auto *selected = track->findChildren<QPushButton *>().last();
+                    require(bar && bar->rect().contains(track->geometry()), "target fits title bar");
+                    auto *title = bar->findChild<QLabel *>("sectionTitleLabel");
+                    require(title && title->width() >= title->fontMetrics().horizontalAdvance(title->text()) &&
+                            rectInPage(title, bar).right() < track->x(), "H300 title fits beside the target switch");
+                    const auto targets = track->findChildren<QPushButton *>();
+                    require(targets.size() == 3 && (scale != 100 || (track->width() >= 172 && track->width() <= 180)),
+                            "H300 target track fits three segments at standard width");
+                    int previousRight = -1;
+                    for (auto *target : targets) {
+                        require(target->size() == QSize(qRound(56 * scale / 100.0), qRound(32 * scale / 100.0)) &&
+                                target->width() >= target->fontMetrics().horizontalAdvance(target->text()) + 2 * qRound(12 * scale / 100.0),
+                                "H300 target segments scale equally with room on both sides of the text");
+                        require(track->rect().contains(target->geometry()) && target->x() > previousRight,
+                                "H300 target segments fit without overlap");
+                        previousRight = target->geometry().right();
+                    }
+                    auto *selected = targets.last();
                     require(selected->isChecked(), "dual target is selected");
                     const QImage buttonImage = selected->grab().toImage();
                     const QColor accent(dark ? "#D97757" : "#236ABD");
@@ -636,7 +652,6 @@ int main(int argc, char **argv)
                             "H300 actions and tabs match standard heights and font sizes");
                     require(signalWidget && !card->geometry().intersects(panel->geometry()) &&
                             !rectInPage(signalWidget, panel).intersects(rectInPage(read, panel)), "top cards do not overlap");
-                    require(bar && bar->rect().contains(track->geometry()), "target fits title bar");
                     if (scale == 100 && !english) {
                         require(panel->width() >= 380 && panel->width() <= 400 && panel->x() > card->geometry().right() &&
                                 panel->y() == card->y() && panel->height() == card->height() && card->height() <= 209 &&

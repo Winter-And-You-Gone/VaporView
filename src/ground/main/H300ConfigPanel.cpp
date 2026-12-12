@@ -56,6 +56,7 @@ H300ConfigPanel::H300ConfigPanel(QWidget *parent) : QFrame(parent)
     for (int i = 0; i < 3; ++i) {
         auto *button = targets_[i] = new QPushButton(track);
         button->setObjectName("h300Target");
+        button->setFixedWidth(56);
         button->setCheckable(true);
         button->setAutoExclusive(true);
         button->setChecked(i == 2);

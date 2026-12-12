@@ -469,6 +469,7 @@ QPushButton#h300Read { background: @vv-surface-alt; color: @vv-text; border: 1px
 QPushButton#h300Read:hover { background: @vv-surface-subtle; }
 QFrame#deviceMotorTabs, QFrame#h300TargetTrack { background: @vv-surface-subtle; border: 1px solid @vv-border; border-radius: 8px; }
 QFrame#deviceMotorTabs QPushButton, QFrame#h300TargetTrack QPushButton { background: transparent; color: @vv-text-secondary; border: none; border-radius: 6px; min-height: 20px; padding: 2px 4px; }
+QFrame#h300TargetTrack QPushButton { padding: 2px 12px; }
 QFrame#deviceMotorTabs QPushButton:hover, QFrame#h300TargetTrack QPushButton:hover { background: @vv-surface-alt; }
 QFrame#deviceMotorTabs QPushButton:checked, QFrame#h300TargetTrack QPushButton:checked { background: %1; color: white; }
 )").arg(state_->dark_theme_enabled_ ? QStringLiteral("@vv-primary") : QStringLiteral("@vv-primary-hover")), state_->dark_theme_enabled_);
