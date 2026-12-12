@@ -1147,8 +1147,10 @@ static void pendingFitWorkspace()
                 check(stages->item(2,3)->text()=="2" && stages->item(2,4)->text()=="2" &&
                       control<QLabel>(page,"calibrationProgressText")->text().contains(QStringLiteral("有效 2 / 2 秒")),
                       "configured and effective stage durations and progress display seconds");
-                check(stages->horizontalScrollBar()->maximum()==0 && stages->item(2,8)->text()=="19.25%",
-                      "all nine stage columns including the RSD value fit the acquisition panel");
+                check(stages->horizontalScrollBar()->maximum()==0 && stages->item(2,7)->text()=="19.25%" &&
+                      stages->item(2,8)->text()==QStringLiteral("重复性复核") &&
+                      stages->horizontalHeaderItem(5)->text()=="816 nm\n周期数",
+                      "all nine stage columns keep RSD before the rightmost note column");
             }
             if (width==1280 && !dark && i==2) {
                 check(results->height() == 28 && results->count() == 2, "multiple groups retain single-row selector height");
@@ -1288,6 +1290,81 @@ static void sixStageFitLayout()
     }
 }
 
+static void acquisitionStageColumns()
+{
+    Rig rig;
+    auto project = rig.complete().project;
+    project.stages[0].note = QStringLiteral("低浓度标气");
+    project.stages[1].note = QStringLiteral("中浓度复测");
+    project.stages[2].note = QStringLiteral("高浓度标气，管路稳定后重复采集并核对峰值与阶段重复性");
+    project.invalidateFits();
+    for (auto wave : {816, 1368}) {
+        auto& samples = project.stages[1].samples[wave];
+        const double mean = wave == 816 ? 12.34 : 56.78;
+        const double rsd = wave == 816 ? 1.23 : 4.56;
+        const double delta = mean * rsd / 100 * std::sqrt(3.0 / 4.0);
+        for (int i = 0; i < samples.size(); ++i)
+            samples[i].feature.peak = mean + (i % 2 ? delta : -delta);
+    }
+    CalibrationFileStore store(rig.root.path());
+    QString error;
+    check(store.saveDraft(project, &error), qPrintable(error));
+    rig.service->openProject(store.draftPath(project.id), true);
+    rig.service->synchronize();
+    WaterCalibrationPage page(nullptr, rig.root.path(), rig.service);
+    page.setFixedSize(1280, 800);
+    page.show();
+    auto *table = control<QTableWidget>(page, "calibrationStages");
+    const QStringList labels{QStringLiteral("阶段"), QStringLiteral("浓度\n(ppmv)"), QStringLiteral("状态"),
+        QStringLiteral("目标\n(秒)"), QStringLiteral("有效\n(秒)"), QStringLiteral("816/1368\n周期数"),
+        QStringLiteral("峰值\n均值"), QStringLiteral("阶段\nRSD"), QStringLiteral("备注")};
+    constexpr std::array widths{36, 68, 52, 58, 58, 80};
+    for (int scale : {100, 130}) for (bool dark : {false, true}) {
+        page.setTheme(dark, scale);
+        QApplication::processEvents();
+        auto *header = table->horizontalHeader();
+        check(table->columnCount() == labels.size(), "stage table has nine columns");
+        auto sectionFont = header->font();
+        sectionFont.setWeight(QFont::DemiBold);
+        const QFontMetrics metrics(sectionFont);
+        for (int col = 0; col < labels.size(); ++col) {
+            check(table->horizontalHeaderItem(col)->text() == labels[col], "stage headers follow acquisition order");
+            const auto lines = labels[col].split('\n');
+            for (const auto& line : lines)
+                check(metrics.horizontalAdvance(line) + 7 <= table->columnWidth(col),
+                      "each header line fits with both 3 px insets and the 1 px divider");
+            check(metrics.lineSpacing() * lines.size() <= header->height(), "all header lines fit vertically");
+            if (col < int(widths.size()))
+                check(table->columnWidth(col) == qRound(widths[col] * scale / 100.0), "fixed stage column width");
+        }
+        const int minimum = qRound(96 * scale / 100.0);
+        check(table->item(0,7)->text() == "0.00% / 0.00%" &&
+              table->item(1,7)->text() == "1.23% / 4.56%" && table->item(1,6)->text() == "12.34 / 56.78",
+              "dual-wavelength rows show both means and both RSDs");
+        for (int col : {6, 7}) {
+            for (int row = 0; row < table->rowCount(); ++row) {
+                auto *item = table->item(row, col);
+                const int textWidth = table->visualItemRect(item).width() - 6 -
+                    2 * (table->style()->pixelMetric(QStyle::PM_FocusFrameHMargin, nullptr, table) + 1);
+                check(table->fontMetrics().elidedText(item->text(), table->textElideMode(), textWidth) == item->text(),
+                      "dual-wavelength reading fits inside the delegate and stylesheet margins");
+            }
+        }
+        check(table->horizontalScrollBar()->maximum() == 0 && header->length() == table->viewport()->width() &&
+              table->columnWidth(8) >= minimum, "all columns fit and the note fills the remaining width");
+        check(table->item(2,8)->toolTip() == project.stages[2].note &&
+              table->item(2,8)->text() == project.stages[2].note && table->textElideMode() == Qt::ElideRight,
+              "long note retains its full text and tooltip");
+        table->setFixedWidth(420);
+        QApplication::processEvents();
+        check(table->columnWidth(8) == minimum && table->horizontalScrollBar()->maximum() > 0,
+              "narrow table scrolls with the note at its scaled minimum width");
+        table->setMinimumWidth(0);
+        table->setMaximumWidth(QWIDGETSIZE_MAX);
+        QApplication::processEvents();
+    }
+}
+
 int main(int argc,char **argv)
 {
     QApplication::setAttribute(Qt::AA_DontUseNativeDialogs);
@@ -1296,6 +1373,7 @@ int main(int argc,char **argv)
         std::cout<<"Qt primary screen DPI scale="<<app.primaryScreen()->devicePixelRatio()<<std::endl;
         check(std::abs(app.primaryScreen()->devicePixelRatio()-app.arguments().value(2).toDouble())<0.01,"Qt renders at the requested process DPI scale");
     }
+    acquisitionStageColumns();
     sixStageFitLayout();
     restoredReviewSelection();
     restoredStageEditors();
@@ -1612,7 +1690,7 @@ int main(int argc,char **argv)
         check(saved.valid && saved.project.stages.size()==3 && saved.project.fits[816].stageIds.size()==2,
               "reopening recomputes the chosen group and preserves the unused stage");
         auto *stages=control<QTableWidget>(review,"calibrationStages");
-        check(stages->item(0,7)->text()=="2" && stages->item(0,8)->text()=="0.00%", "stage rows show full-stage mean and RSD");
+        check(stages->item(0,6)->text()=="2" && stages->item(0,7)->text()=="0.00%", "stage rows show full-stage mean and RSD");
     }
     {
         Rig rig;
