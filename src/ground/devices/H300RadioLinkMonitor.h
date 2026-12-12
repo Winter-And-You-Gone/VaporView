@@ -7,6 +7,7 @@
 #include <QDeadlineTimer>
 #include <QUdpSocket>
 #include <QQueue>
+#include <QSet>
 
 
 struct H300RadioNodeStatus {
@@ -36,11 +37,15 @@ class H300RadioLinkMonitor : public QObject {
     Q_OBJECT
 public:
     explicit H300RadioLinkMonitor(QObject *parent = nullptr);
+    enum class Target { Ap, Sta, Both };
+    void refreshParameters(Target target);
+    void applyParameters(Target target, const H300RadioParameters &parameters);
     void setTarget(bool enabled, const QString &host);
     void setOverrideSnapshot(const H300RadioLinkSnapshot &snapshot);
     void clearOverrideSnapshot();
     H300RadioLinkSnapshot snapshot() const { return override_.value_or(current_); }
 signals:
+    void applyFinished(bool success, QString detail);
     void snapshotChanged(H300RadioLinkSnapshot snapshot);
 private:
     friend class H300RadioLinkTest;
@@ -53,11 +58,24 @@ private:
     QTimer pollTimer_, sendTimer_, interfaceTimer_;
     QQueue<QByteArray> pending_;
     QMap<QString, H300RadioNodeStatus> nodes_;
-    enum class Field { Bandwidth, Power, Mcs, Channels };
+    enum class Field { Bandwidth, Power, Mcs, Ack, Channels };
     struct ParameterQuery {
         QString mac;
         Field field;
     };
+    struct WriteCommand {
+        QString mac, role;
+        QByteArray command;
+    };
+    QQueue<WriteCommand> writes_;
+    QSet<QString> applyReadback_;
+    bool applyReadbackValid_ = true, awaitingApplyReadback_ = false;
+    Target writeTarget_ = Target::Both;
+    QString transactionSta_, transactionAp_;
+    bool awaitingWrite_ = false;
+    void finishWrite(bool success, const QString &detail);
+    void finishApplyReadback();
+    static QString readbackKey(const QString &mac, Field field);
     QQueue<ParameterQuery> parameterQueue_;
     std::optional<ParameterQuery> activeQuery_;
     QByteArray queryCookie_, fragments_;

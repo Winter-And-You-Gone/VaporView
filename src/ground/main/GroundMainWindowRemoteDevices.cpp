@@ -1,3 +1,4 @@
+#include "H300ConfigPanel.h"
 #include "HomeRadioLinkCard.h"
 #include "ground/widgets/DeviceActionButton.h"
 #include "ground/main/GroundMainWindowImplementation.h"
@@ -193,7 +194,7 @@ bool updateSummarySectionValues(QVBoxLayout *sectionLayout,
         const QString valueText = summaryItemValueText(item, compactAvailabilityValues, english);
         const bool fixedFrequencyWidth = item.valueWidthText.endsWith(QStringLiteral(" Hz"));
         const bool compactWidth = !pill->property("deviceConfigLink").toBool() && !fixedFrequencyWidth;
-        const QString widthText = compactWidth ? valueText : summaryItemWidthText(item, compactAvailabilityValues, english);
+        const QString widthText = (compactWidth || compactAvailabilityValues) ? valueText : summaryItemWidthText(item, compactAvailabilityValues, english);
         const int requiredValueWidth = std::max(valueLabel->fontMetrics().horizontalAdvance(valueText),
                                                valueLabel->fontMetrics().horizontalAdvance(widthText));
         const int availableValueWidth = std::max(
@@ -1584,8 +1585,11 @@ void MainWindow::reflowDeviceTelemetryData()
     auto *bodyLayout = body ? qobject_cast<QHBoxLayout *>(body->layout()) : nullptr;
     auto *lineParent = bodyLayout && bodyLayout->count() > 1 ? bodyLayout->itemAt(1)->widget() : nullptr;
     auto *linesLayout = lineParent ? qobject_cast<QVBoxLayout *>(lineParent->layout()) : nullptr;
-    auto *container = section ? section->parentWidget() : nullptr;
-    if (!linesLayout || !container || !container->layout()) return;
+    auto *telemetryColumn = section ? section->parentWidget() : nullptr;
+    auto *container = telemetryColumn ? telemetryColumn->parentWidget() : nullptr;
+    auto *card = state_->device_config_.data_telemetry_summary_card;
+    auto *columnsLayout = card ? qobject_cast<QBoxLayout *>(card->parentWidget()->layout()) : nullptr;
+    if (!linesLayout || !container || !columnsLayout) return;
 
     QList<QFrame *> pills = lineParent->findChildren<QFrame *>(QStringLiteral("homeTelemetrySummaryPill"));
     if (pills.isEmpty()) return;
@@ -1607,18 +1611,26 @@ void MainWindow::reflowDeviceTelemetryData()
     const QMargins lineMargins = linesLayout->contentsMargins();
     const int overhead = bodyLayout->itemAt(0)->widget()->minimumWidth() + bodyLayout->spacing() +
         lineMargins.left() + lineMargins.right() + scalePixels(2);
+    auto *panel = state_->device_config_.h300Panel;
     auto *scrollArea = state_->device_config_.page->findChild<QScrollArea *>(QStringLiteral("mainCardsScrollArea"));
-    const int viewportWidth = scrollArea
-        ? scrollArea->viewport()->width() - std::max(0, container->mapTo(scrollArea->viewport(), QPoint()).x()) - scalePixels(8)
-        : container->width();
-    const int availableWidth = std::min(container->width(), viewportWidth);
+    const auto margins = scrollArea->widget()->layout()->contentsMargins();
+    const int availableWidth = scrollArea->viewport()->width() - margins.left() - margins.right();
+    const int cardPadding = card->layout()->contentsMargins().left() + card->layout()->contentsMargins().right()
+        + 2 * card->frameWidth();
     const auto fits = [&](int columns) {
-        return availableWidth - otherWidth >= overhead + totalWidth(widthsForColumns(columns)) + (columns - 1) * spacing;
+        return availableWidth - cardPadding - otherWidth >= overhead + totalWidth(widthsForColumns(columns)) + (columns - 1) * spacing;
     };
     const int columns = fits(6) ? 6 : fits(4) ? 4 : 3;
     const auto columnWidths = widthsForColumns(columns);
     const int pillsWidth = totalWidth(columnWidths);
     for (int i = 0; i < pills.size(); ++i) pills[i]->setFixedWidth(columnWidths[i % columns]);
+    section->setFixedWidth(overhead + pillsWidth + (columns - 1) * spacing);
+    const int panelWidth = std::max(scalePixels(390), panel->minimumSizeHint().width());
+    const bool parallel = columns == 6 && availableWidth >= card->minimumSizeHint().width() + columnsLayout->spacing() + panelWidth;
+    columnsLayout->setDirection(parallel ? QBoxLayout::LeftToRight : QBoxLayout::TopToBottom);
+    panel->setMinimumWidth(parallel ? panelWidth : 0);
+    panel->setMaximumWidth(parallel ? panelWidth : QWIDGETSIZE_MAX);
+    columnsLayout->setStretch(0, parallel ? 1 : 0);
     const int rowHeight = scalePixels(26);
     const int rows = (pills.size() + columns - 1) / columns;
     const int contentHeight = scalePixels(4) + rows * rowHeight + (rows - 1) * scalePixels(2);
@@ -1647,8 +1659,6 @@ void MainWindow::reflowDeviceTelemetryData()
         for (int i = begin; i < std::min(begin + columns, int(pills.size())); ++i) pills.at(i)->show();
     }
     section->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
-    section->setMaximumWidth(overhead + pillsWidth + (columns - 1) * spacing);
-    section->setMinimumWidth(overhead + pillsWidth + (columns - 1) * spacing);
     section->setProperty("deviceTelemetryDynamicMetrics", true);
     body->setProperty("deviceTelemetryDynamicMetrics", true);
     body->setFixedHeight(contentHeight);
@@ -1671,6 +1681,9 @@ void MainWindow::updateRemoteTelemetrySummaryLabel()
 {
     if (state_->data_telemetry_summary_card_) {
         auto *radio = static_cast<HomeRadioLinkCard *>(state_->data_telemetry_summary_card_->findChild<QFrame *>("homeRadioLinkCard"));
+        if (radio && state_->device_config_.h300Panel) {
+            state_->device_config_.h300Panel->bind(radio->monitor(), state_->is_english_, state_->dark_theme_enabled_);
+        }
         if (radio) radio->refresh(isUiTestMode(),
                                  state_->is_english_, state_->remote_sky_link_config_.tcpHost);
     }
@@ -1989,7 +2002,7 @@ void MainWindow::renderRemoteTelemetrySummary(const RemoteTelemetrySummarySectio
             valueLabel->ensurePolished();
             valueLabel->setMinimumHeight(valueLabel->fontMetrics().height() + scalePixels(2));
             const bool fixedFrequencyWidth = item.valueWidthText.endsWith(QStringLiteral(" Hz"));
-            const QString widthValue = (useSideTitle || fixedFrequencyWidth)
+            const QString widthValue = ((useSideTitle && !compactAvailabilityValues) || fixedFrequencyWidth)
                 ? summaryItemWidthText(item, compactAvailabilityValues, state_->is_english_)
                 : valueText;
             const int polishedValueWidth =
@@ -2004,7 +2017,7 @@ void MainWindow::renderRemoteTelemetrySummary(const RemoteTelemetrySummarySectio
             valueLabel->setProperty("summaryWidthPadding", scalePixels(2));
             if (useSideTitle) {
                 pillLayout->setSpacing(0);
-                pillLayout->addSpacing(nameLabel->fontMetrics().horizontalAdvance(QStringLiteral("汉")));
+                pillLayout->addSpacing(compactAvailabilityValues ? scalePixels(3) : nameLabel->fontMetrics().horizontalAdvance(QStringLiteral("汉")));
                 pillLayout->addStretch(1);
             }
             pillLayout->addWidget(valueLabel, 0, Qt::AlignVCenter);
@@ -2201,6 +2214,16 @@ void MainWindow::renderRemoteTelemetrySummary(const RemoteTelemetrySummarySectio
                 const auto *bodyLayout = lineParent->parentWidget()->layout();
                 const QMargins margins = sectionLayout->contentsMargins() + bodyLayout->contentsMargins()
                                        + linesLayout->contentsMargins() + section->contentsMargins();
+                // These widths already use polished fonts at the current scale. Do not scale them again on theme changes.
+                section->setProperty("deviceTelemetryDynamicMetrics", true);
+                for (const auto &line : renderedLines) {
+                    line.line->setProperty("deviceTelemetryDynamicMetrics", true);
+                    for (auto *pill : line.pills) {
+                        pill->setProperty("deviceTelemetryDynamicMetrics", true);
+                        for (auto *label : pill->findChildren<QLabel *>())
+                            label->setProperty("deviceTelemetryDynamicMetrics", true);
+                    }
+                }
                 section->setMinimumWidth(margins.left() + kEpsilonSideTitleWidth + bodyLayout->spacing()
                                          + rowWidth + margins.right());
             }

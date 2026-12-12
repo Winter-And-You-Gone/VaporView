@@ -10,6 +10,7 @@ enum class H300RadioRole { Unknown, Ap, Sta, Group, ApSta };
 struct H300RadioParameters {
     std::optional<int> bandwidthMHz, txPowerLevel, mcs;
     QList<int> channelsTenthsMHz;
+    std::optional<int> ackTimeoutUs;
 };
 
 namespace H300NetAt {

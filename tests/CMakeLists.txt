@@ -1073,6 +1073,7 @@ target_compile_definitions(device_config_layout_test PRIVATE
 target_link_libraries(device_config_layout_test PRIVATE vaporview_main_window Qt6::Network)
 add_dependencies(device_config_layout_test VaporViewRuntimeResources)
 vaporview_add_test(NAME device_config_layout_test COMMAND device_config_layout_test)
+vaporview_add_test(NAME h300_config_layout_test COMMAND device_config_layout_test --h300-config)
 vaporview_add_test(NAME device_config_motion_layout_test COMMAND device_config_layout_test --motion-width-only)
 vaporview_add_test(NAME device_config_popup_test COMMAND device_config_layout_test --device-popups-only)
 vaporview_add_test(NAME device_config_dark_popup_test COMMAND device_config_layout_test --device-popups-only --dark-popups)

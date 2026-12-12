@@ -1,3 +1,4 @@
+#include "ground/main/HomeRadioLinkCard.h"
 #include "ground/main/SkyHostHistory.h"
 #include "ground/main/MainWindow.h"
 #include "ground/main/GroundMainWindowSupport.h"
@@ -44,6 +45,7 @@
 #include <QScrollArea>
 #include <QScrollBar>
 #include <QSettings>
+#include <QSignalBlocker>
 #include <QSpacerItem>
 #include <QStackedWidget>
 #include <QStringList>
@@ -363,9 +365,10 @@ void requirePillsUseWidestColumnWidth(QFrame *subCard, const char *message, bool
                 (value->alignment() & Qt::AlignRight), "capsule name/value alignment");
             auto *layout = row[i]->layout();
             auto *spacer = layout && layout->count() > 1 ? layout->itemAt(1)->spacerItem() : nullptr;
-            require(spacer && spacer->sizeHint().width() == name->fontMetrics().horizontalAdvance(QStringLiteral("汉")) &&
+            require(spacer && (subCard->property("dataColumns").isValid() ? spacer->sizeHint().width() >= 2 :
+                spacer->sizeHint().width() == name->fontMetrics().horizontalAdvance(QStringLiteral("汉"))) &&
                 value->x() - name->geometry().right() - 1 >= spacer->sizeHint().width(),
-                "capsule reserves at least one character between name and value");
+                "capsule reserves space between name and value");
             if (name->width() > widestNames[i]) {
                 widestNames[i] = name->width();
                 extraGaps[i] = value->x() - name->geometry().right() - 1 - spacer->sizeHint().width();
@@ -502,6 +505,14 @@ int main(int argc, char **argv)
     if (!motionWidthOnly)
         QSettings(QStringLiteral("VaporView"), QStringLiteral("MainWindow"))
             .setValue(QStringLiteral("developer_options_enabled"), true);
+    const bool h300Layout = app.arguments().contains("--h300-config");
+    if (h300Layout) {
+        QSettings settings("VaporView", "MainWindow");
+        settings.setValue("font_scale_percent", 100);
+        settings.setValue("app_sidebar_width", 62);
+        settings.setValue("dark_theme_enabled", false);
+    }
+
     MainWindow window;
     VaporView::setSettingsWritesSuspended(true);
     window.resize(motionWidthOnly ? 1480 : 1280, motionWidthOnly ? 920 : 760);
@@ -550,6 +561,176 @@ int main(int argc, char **argv)
                 horizontalMaximum == 0,
             "device configuration page has no horizontal overflow");
 
+    if (h300Layout) {
+        for (auto *action : window.findChildren<QAction *>())
+            if (action->data().toInt() == 100) { action->trigger(); break; }
+        auto *panel = window.findChild<QFrame *>("h300ConfigPanel");
+        require(panel && panel->isVisible(), "H300 configuration panel is visible");
+        const auto fields = panel->findChildren<QComboBox *>();
+        require(fields.size() == 4, "H300 has four independent fields");
+        auto *home = static_cast<HomeRadioLinkCard *>(window.findChild<QFrame *>("homeRadioLinkCard"));
+        require(home, "home H300 monitor is available");
+        H300RadioLinkSnapshot online;
+        online.hasAp = online.hasSta = true;
+        online.ap.connected = online.sta.connected = true;
+        online.ap.connStateKnown = online.sta.connStateKnown = true;
+        online.ap.rssiValid = online.sta.rssiValid = true;
+        online.ap.rssiDbm = -12;
+        online.sta.rssiDbm = -11;
+        online.ap.parameters = online.sta.parameters = {8, 16, 255, {}, 80};
+        home->monitor()->setOverrideSnapshot(online);
+        require(window.findChild<QLabel *>("h300ApRssi")->text() == "-12 dBm" &&
+                    window.findChild<QLabel *>("h300StaRssi")->text() == "-11 dBm" &&
+                    window.findChild<QComboBox *>("h300Bandwidth")->currentData().toInt() == 8 &&
+                    window.findChild<QComboBox *>("h300Power")->currentData().toInt() == 16 &&
+                    window.findChild<QComboBox *>("h300Mcs")->currentData().toInt() == 255 &&
+                    window.findChild<QComboBox *>("h300Ack")->currentData().toInt() == 80,
+                "online AP and STA sample populates both signal and configuration fields");
+        for (int scale : {100, 130}) {
+            for (auto *action : window.findChildren<QAction *>())
+                if (action->data().toInt() == scale) { action->trigger(); break; }
+            for (bool english : {false, true}) {
+                if (english) require(QMetaObject::invokeMethod(&window, "onSwitchLanguage"), "toggle H300 language");
+                for (bool dark : {false, true}) {
+                    if (dark) require(QMetaObject::invokeMethod(&window, "onToggleTheme"), "toggle H300 theme");
+                    window.resize(1280, 800);
+                    VaporViewTest::processEventsFor(200);
+                    activateLayouts(&window);
+                    VaporViewTest::processEventsFor(60);
+                    activateLayouts(&window);
+                    require(window.size() == QSize(1280, 800) && !scrollArea->horizontalScrollBar()->maximum(),
+                            "H300 fits without horizontal scrolling at 1280x800");
+                    auto *card = findLinkStatusCard(deviceConfigPage);
+                    require(card && card->parentWidget() == panel->parentWidget() &&
+                            panel->property("vaporViewTopLevelCard").toBool(), "H300 is a separate top-level card");
+                    auto *standard = deviceConfigPage->findChild<QPushButton *>("deviceConfigAutoDetectPortsButton");
+                    auto *combo = deviceConfigPage->findChild<QComboBox *>("devicePressureBaudCombo");
+                    auto *motor = deviceConfigPage->findChild<QPushButton *>("deviceAttenuatorTab");
+                    auto *read = panel->findChild<QPushButton *>("h300Read");
+                    auto *apply = panel->findChild<QPushButton *>("h300Apply");
+                    auto *bar = panel->findChild<QWidget *>("sectionTitleBar");
+                    const auto margins = panel->layout()->contentsMargins();
+                    auto *track = panel->findChild<QFrame *>("h300TargetTrack");
+                    require(track && panel->rect().marginsRemoved(margins).contains(rectInPage(track, panel)),
+                            "target switch clears the outer panel border");
+                    require(bar && bar->rect().contains(track->geometry()), "target fits title bar");
+                    auto *title = bar->findChild<QLabel *>("sectionTitleLabel");
+                    require(title && title->width() >= title->fontMetrics().horizontalAdvance(title->text()) &&
+                            rectInPage(title, bar).right() < track->x(), "H300 title fits beside the target switch");
+                    const auto targets = track->findChildren<QPushButton *>();
+                    require(targets.size() == 3 && (scale != 100 || (track->width() >= 172 && track->width() <= 180)),
+                            "H300 target track fits three segments at standard width");
+                    int previousRight = -1;
+                    for (auto *target : targets) {
+                        require(target->size() == QSize(qRound(56 * scale / 100.0), qRound(32 * scale / 100.0)) &&
+                                target->width() >= target->fontMetrics().horizontalAdvance(target->text()) + 2 * qRound(12 * scale / 100.0),
+                                "H300 target segments scale equally with room on both sides of the text");
+                        require(track->rect().contains(target->geometry()) && target->x() > previousRight,
+                                "H300 target segments fit without overlap");
+                        previousRight = target->geometry().right();
+                    }
+                    auto *selected = targets.last();
+                    require(selected->isChecked(), "dual target is selected");
+                    const QImage buttonImage = selected->grab().toImage();
+                    const QColor accent(dark ? "#D97757" : "#236ABD");
+                    int accentPixels = 0, lightTextPixels = 0;
+                    for (int y = buttonImage.height() / 4; y < buttonImage.height() * 3 / 4; ++y)
+                        for (int x = buttonImage.width() / 6; x < buttonImage.width() * 5 / 6; ++x) {
+                            const QColor pixel = buttonImage.pixelColor(x, y);
+                            if (pixel == accent) ++accentPixels;
+                            if (pixel.red() >= 245 && pixel.green() >= 245 && pixel.blue() >= 245) ++lightTextPixels;
+                        }
+                    require(accentPixels > 0 && lightTextPixels > 0, "selected target renders white text on the theme accent");
+                    const auto *summaryBody = card->findChild<QWidget *>("homeTelemetrySummaryContainer");
+                    auto *dataSection = summaryBody->findChild<QWidget *>("deviceTelemetryLeftColumn")
+                        ->findChild<QFrame *>("homeTelemetrySectionCard", Qt::FindDirectChildrenOnly);
+                    auto *signalWidget = panel->findChild<QWidget *>("h300RadioSignals");
+                    const auto matches = [](QWidget *a, QWidget *b) {
+                        return a && b && a->height() == b->height() && a->font().pixelSize() == b->font().pixelSize();
+                    };
+                    require(matches(read, standard) && matches(apply, standard) && matches(selected, motor),
+                            "H300 actions and tabs match standard heights and font sizes");
+                    require(signalWidget && !card->geometry().intersects(panel->geometry()) &&
+                            !rectInPage(signalWidget, panel).intersects(rectInPage(read, panel)), "top cards do not overlap");
+                    if (scale == 100 && !english) {
+                        require(panel->width() >= 380 && panel->width() <= 400 && panel->x() > card->geometry().right() &&
+                                panel->y() == card->y() && panel->height() == card->height() && card->height() <= 209 &&
+                                bar->y() == card->findChild<QWidget *>("sectionTitleBar")->y(),
+                                "standard H300 and telemetry cards align without adding height");
+                        require(dataSection && dataSection->property("dataColumns").toInt() == 6 && dataSection->width() <= 540,
+                                "compact telemetry keeps six columns");
+                        const auto deviceRect = rectInPage(standard, deviceConfigPage);
+                        const auto motorRect = rectInPage(motor, deviceConfigPage);
+                        require(deviceRect.right() < motorRect.left() && deviceRect.contains(deviceRect.center().x(), motorRect.center().y()),
+                                "device and motion controls stay side by side");
+                    }
+                    if (scale == 130) require(panel->y() > card->geometry().bottom(), "H300 wraps at large scale");
+                    for (auto *label : signalWidget->findChildren<QLabel *>())
+                        require(label->width() >= label->fontMetrics().horizontalAdvance(label->text()),
+                                "H300 signal text fits");
+                    for (auto *button : panel->findChildren<QPushButton *>())
+                        require(button->width() >= button->fontMetrics().horizontalAdvance(button->text()) &&
+                                panel->rect().contains(rectInPage(button, panel)), "H300 button label fits");
+                    for (auto *field : fields) {
+                        require(matches(field, combo), "H300 combos match standard height and font size");
+                        require(std::abs(field->width() - fields.first()->width()) <= 1, "H300 fields have equal width");
+                        QStyleOptionComboBox option;
+                        option.initFrom(field);
+                        const QRect edit = field->style()->subControlRect(QStyle::CC_ComboBox, &option,
+                                                                          QStyle::SC_ComboBoxEditField, field);
+                        for (int i = 0; i < field->count(); ++i)
+                            require(edit.width() >= field->fontMetrics().horizontalAdvance(field->itemText(i)),
+                                    "H300 combo text fits");
+                    }
+                }
+                require(QMetaObject::invokeMethod(&window, "onToggleTheme"), "restore H300 theme");
+            }
+            require(QMetaObject::invokeMethod(&window, "onSwitchLanguage"), "restore H300 language");
+        }
+        H300RadioLinkSnapshot sample;
+        sample.hasAp = sample.hasSta = true;
+        sample.ap.rssiValid = sample.sta.rssiValid = true;
+        sample.ap.rssiDbm = -53;
+        sample.sta.rssiDbm = -82;
+        sample.ap.parameters = sample.sta.parameters = {4, 12, 255, {}, 77};
+        home->monitor()->setOverrideSnapshot(sample);
+        auto *ack = panel->findChild<QComboBox *>("h300Ack");
+        require(ack && ack->currentData().toInt() == 77, "custom ACK readback is preserved");
+        require(window.findChild<QLabel *>("h300ApRssi")->text() == "-53 dBm" &&
+                window.findChild<QLabel *>("h300StaRssi")->text() == "-82 dBm", "independent AP and STA readouts");
+        ack->setCurrentIndex(ack->findData(50));
+        ack->activated(ack->currentIndex());
+        sample.sta.parameters.ackTimeoutUs = 80;
+        home->monitor()->setOverrideSnapshot(sample);
+        require(ack->currentData().toInt() == 50, "background refresh preserves edits");
+        auto targets = panel->findChildren<QPushButton *>("h300Target");
+        require(targets.size() == 3 && targets[2]->isChecked(), "dual mode is the default");
+        targets[1]->click();
+        require(ack->currentData().toInt() == 80, "STA selection replaces pending edit");
+        targets[0]->click();
+        require(ack->currentData().toInt() == 77, "AP selection refreshes independently");
+        targets[2]->click();
+        require(ack->currentIndex() < 0, "dual mode requires explicit choice for mismatched values");
+        targets[0]->click();
+        ack->setCurrentIndex(ack->findData(50));
+        ack->activated(ack->currentIndex());
+        {
+            // The simulated monitor completes synchronously. Deliver its completion
+            // below to exercise snapshots received between Apply and readback.
+            const QSignalBlocker holdCompletion(home->monitor());
+            panel->findChild<QPushButton *>("h300Apply")->click();
+        }
+        home->monitor()->setOverrideSnapshot(sample);
+        require(!panel->isEnabled() && ack->currentData().toInt() == 50,
+                "an old snapshot cannot replace the submitted value during readback");
+        sample.ap.parameters.ackTimeoutUs = 80;
+        home->monitor()->setOverrideSnapshot(sample);
+        home->monitor()->applyFinished(true, "OK");
+        require(panel->isEnabled() && ack->currentData().toInt() == 80,
+                "completion unlocks the panel and displays the device readback");
+        home->monitor()->clearOverrideSnapshot();
+        return 0;
+    }
     QFrame *linkStatusCard = findLinkStatusCard(deviceConfigPage);
     QGroupBox *serialCard = deviceConfigPage->findChild<QGroupBox *>(QStringLiteral("sensorGroupBox"));
     QWidget *motionCard = deviceConfigPage->findChild<QWidget *>(QStringLiteral("deviceMotionCard"));
@@ -739,8 +920,9 @@ int main(int argc, char **argv)
                     for (auto *tab : {emTab, fpgaTab})
                         require(tab->width() >= tab->sizeHint().width() && motionCard->rect().contains(rectInPage(tab, motionCard)),
                                 "both motor tab labels fit inside the motion card");
+
                     require(rectInPage(motionCard, scrollArea->widget()).left() > rectInPage(serialCard, scrollArea->widget()).right() &&
-                            scrollArea->horizontalScrollBar()->maximum() == 0, "both motor tab languages fit the side-by-side layout");
+                                scrollArea->horizontalScrollBar()->maximum() == 0, "both motor tab languages fit the side-by-side layout");
                 }
                 require(QMetaObject::invokeMethod(&window, "onSwitchLanguage"), "restore Chinese");
                 VaporViewTest::processEventsFor(100);
@@ -827,8 +1009,9 @@ int main(int argc, char **argv)
         VaporView::setSettingsWritesSuspended(false);
         return 0;
     }
-    require(linkStatusCard->parentWidget() == serialCard->parentWidget(),
-            "link-status and serial configuration cards are siblings");
+    auto *summaryRow = linkStatusCard->parentWidget();
+    require(summaryRow->parentWidget() == serialCard->parentWidget(),
+            "telemetry row and serial configuration card are siblings");
     require(!findTelemetrySummarySourcePill(linkStatusCard), "device summary title has no duplicate source pill");
     const auto capsules = serialCard->findChildren<QFrame *>(QStringLiteral("deviceConfigDeviceCapsule"));
     require(capsules.size() == 9, "each device has a status capsule");
@@ -851,7 +1034,7 @@ int main(int argc, char **argv)
         ? scrollArea->widget()->layout()->contentsMargins()
         : QMargins();
     const int expectedCardWidth = scrollArea->viewport()->width() - margins.left() - margins.right();
-    const QRect linkRect = rectInPage(linkStatusCard, deviceConfigPage);
+    const QRect linkRect = rectInPage(summaryRow, deviceConfigPage);
     const QRect serialRect = rectInPage(serialCard, deviceConfigPage);
     require(linkRect.top() < serialRect.top(),
             "link-status card is on the first row");
@@ -859,8 +1042,8 @@ int main(int argc, char **argv)
             "serial configuration card is on the second row");
     require(std::abs(linkRect.left() - serialRect.left()) <= 2,
             "device configuration cards share the same left edge");
-    require(std::abs(linkStatusCard->width() - expectedCardWidth) <= 4,
-            "link-status card fills the main content width");
+    require(std::abs(summaryRow->width() - expectedCardWidth) <= 4,
+            "telemetry row fills the main content width");
     require(serialCard->width() <= expectedCardWidth + 4 &&
                 serialCard->width() <= serialCard->sizeHint().width() + 4,
             "serial configuration card follows its content width");
