@@ -499,6 +499,7 @@ int main(int argc, char **argv)
     const bool motionWidthOnly = app.arguments().contains(QStringLiteral("--motion-width-only"));
     if (motionWidthOnly) {
         QSettings settings("VaporView", "MainWindow");
+        settings.setValue("dark_theme_enabled", false);
         settings.setValue("font_scale_percent", 100);
         settings.setValue("app_sidebar_width", 62);
     }
@@ -943,17 +944,44 @@ int main(int argc, char **argv)
                 VaporViewTest::processEventsFor(120);
                 activateLayouts(&window);
                 require(window.size() == QSize(1280, 800), "motion controls fit the requested window size");
-                for (auto *button : emFwc3->findChildren<QPushButton *>()) {
-                    if (!button->isVisible()) continue;
-                    const int labelWidth = button->fontMetrics().horizontalAdvance(button->text());
-                    const QRect bounds = rectInPage(button, motionCard);
-                    const bool fits = button->width() >= labelWidth + 10 && motionCard->rect().contains(bounds);
-                    if (!fits || button->objectName() == "emFwc3Go1" ||
-                        button->objectName() == "emFwc3Reverse1" || button->objectName() == "emFwc3Forward1")
-                        std::cout << (english ? "EN " : "ZH ") << scale << " " << button->objectName().toStdString()
-                                  << " width=" << button->width() << " text=" << labelWidth << std::endl;
-                    require(fits, "complete motion button label fits inside its card");
+                auto *port = emFwc3->findChild<QComboBox *>("emFwc3Port");
+                require(port && port->lineEdit(), "motor port has an editable field");
+                auto *edit = port->lineEdit();
+                for (bool dark : {false, true}) {
+                    if (dark) require(QMetaObject::invokeMethod(&window, "onToggleTheme"), "toggle motion theme");
+                    for (const char *tab : {"deviceAttenuatorTab", "deviceStepperTab"}) {
+                        motionCard->findChild<QPushButton *>(tab)->click();
+                        VaporViewTest::processEventsFor(120);
+                        activateLayouts(motionCard);
+                        VaporViewTest::processEventsFor(200);
+                        require(VaporView::isDarkThemeEnabled() == dark, "motion theme is active");
+                        if (port->isVisible()) {
+                            const int available = edit->contentsRect().width() - edit->textMargins().left() - edit->textMargins().right();
+                            auto *caption = port->parentWidget()->findChild<QLabel *>("emFwc3PortLabel");
+                            require(caption && caption->text() == (english ? QStringLiteral("Port") : QStringLiteral("串口")) &&
+                                    caption->geometry().right() < port->x(), "translated port label precedes selector");
+                            for (const auto &sample : {QStringLiteral("COM9"), QStringLiteral("COM9 (USB-SERIAL CH340)")})
+                                require(available >= edit->fontMetrics().horizontalAdvance(sample) + 4, "motor port fits complete serial description");
+                        }
+                        require(VaporViewTest::processEventsUntil(3000, [&] {
+                            QList<QRect> occupied;
+                            for (auto *button : motionCard->findChildren<QPushButton *>()) {
+                                if (!button->isVisible()) continue;
+                                const QRect bounds = rectInPage(button, motionCard);
+                                const int padding = button->isCheckable() ? 8 : 10;
+                                if (button->width() < button->fontMetrics().horizontalAdvance(button->text()) + padding ||
+                                    button->height() < button->fontMetrics().height() || !motionCard->rect().contains(bounds))
+                                    return false;
+                                for (const auto &other : occupied)
+                                    if (bounds.intersects(other)) return false;
+                                occupied.append(bounds);
+                            }
+                            return true;
+                        }), "motion button labels fit inside the card without overlap");
+                    }
+                    motionCard->findChild<QPushButton *>("deviceAttenuatorTab")->click();
                 }
+                require(QMetaObject::invokeMethod(&window, "onToggleTheme"), "restore motion theme");
             }
         }
         require(QMetaObject::invokeMethod(&window, "onSwitchLanguage"), "restore Chinese motion controls");

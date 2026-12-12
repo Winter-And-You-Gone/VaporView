@@ -316,7 +316,7 @@ int main(int argc, char **argv)
               "motion controls belong to device configuration without a separate navigation page");
         check(port->parentWidget() == connect->parentWidget() &&
               port->parentWidget() == find<QPushButton>(*panel, "emFwc3Disconnect")->parentWidget(),
-              "connection controls share the serial row");
+              "connection controls share the serial panel");
         auto *selector = find<QComboBox>(*page, "emFwc3ChannelSelector");
         check(selector->isHidden() && selector->currentIndex() == 0 && selector->count() == 3,
               "configuration hides channel selection and defaults to channel one");
@@ -518,8 +518,7 @@ int main(int argc, char **argv)
                 host.resize(width, 1100); QApplication::processEvents();
                 check(host.width() >= width, "window honors the requested width or its content minimum");
                 auto *port = find<QComboBox>(*page, "emFwc3Port");
-                check(port->width() >= 80 && port->width() <= qRound(150 * scale / 100.0),
-                      "serial selector remains compact at each font scale");
+                check(port->width() > page->width() / 2, "serial selector fills the available row");
                 const auto bounds = [page](QWidget *widget) {
                     return QRect(widget->mapTo(page, QPoint(0, 0)), widget->size());
                 };
@@ -529,8 +528,17 @@ int main(int argc, char **argv)
                 auto *connection = find<QLabel>(*page, "emFwc3ConnectionState");
                 check(connection->text().contains(QStringLiteral("CEM-FPM")) &&
                           connection->height() >= connection->fontMetrics().height(),
-                      "motor model and connection state fit in the serial row");
-                check(sameRow(port, connection), "motor identity and connection state share the serial row");
+                      "motor model and connection state fit in the connection row");
+                auto *refresh = find<QPushButton>(*page, "emFwc3RefreshPorts");
+                auto *connectButton = find<QPushButton>(*page, "emFwc3Connect");
+                auto *disconnectButton = find<QPushButton>(*page, "emFwc3Disconnect");
+                check(sameRow(port, refresh) && bounds(port).right() < bounds(refresh).left() &&
+                      bounds(port).bottom() < bounds(connectButton).top() &&
+                      sameRow(connectButton, disconnectButton) && sameRow(disconnectButton, connection) &&
+                      bounds(connectButton).right() < bounds(disconnectButton).left() &&
+                      bounds(disconnectButton).right() < bounds(connection).left() &&
+                      bounds(connection).right() == bounds(refresh).right(),
+                      "port and refresh sit above connect, disconnect and right-aligned state");
                 for (int channel = 1; channel <= 3; ++channel) {
                     find<QComboBox>(*page, "emFwc3ChannelSelector")->setCurrentIndex(channel - 1);
                     {
