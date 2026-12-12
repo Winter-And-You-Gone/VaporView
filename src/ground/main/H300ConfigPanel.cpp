@@ -19,48 +19,54 @@ H300ConfigPanel::H300ConfigPanel(QHBoxLayout *header, QWidget *parent) : QFrame(
     signalLayout->setContentsMargins(0, 0, 0, 0);
     signalLayout->setSpacing(0);
     auto *h300Label = new QLabel("H300", signalWidget);
-    h300Label->setMinimumWidth(30);
     signalLayout->addWidget(h300Label);
+    signalLayout->addSpacing(4);
     for (int i = 0; i < 2; ++i) {
+        if (i == 1) signalLayout->addSpacing(12);
         auto *roleLabel = new QLabel(i ? "STA" : "AP", signalWidget);
-        roleLabel->setMinimumWidth(i ? 20 : 18);
         signalLayout->addWidget(roleLabel);
+        signalLayout->addSpacing(3);
         bars_[i] = new RadioBars(signalWidget);
         bars_[i]->count = 4;
         bars_[i]->setFixedSize(20, 14);
         signalLayout->addWidget(bars_[i]);
+        signalLayout->addSpacing(4);
         readings_[i] = new QLabel("—", signalWidget);
-        readings_[i]->setMinimumWidth(42);
         readings_[i]->setObjectName(i ? "h300StaRssi" : "h300ApRssi");
         signalLayout->addWidget(readings_[i]);
     }
     header->addWidget(radioSignals_, 0, Qt::AlignVCenter | Qt::AlignRight);
-    auto *column = new QVBoxLayout(this);
-    column->setContentsMargins(0, 1, 0, 1);
-    column->setSpacing(1);
+    auto *grid = new QGridLayout(this);
+    grid->setContentsMargins(9, 8, 9, 8);
+    grid->setHorizontalSpacing(6);
+    grid->setVerticalSpacing(2);
+    for (int gap : {1, 3, 5}) grid->setRowStretch(gap, 1);
     auto *top = new QHBoxLayout;
-    top->setSpacing(1);
+    top->setSpacing(4);
     title_ = new QLabel(this);
     title_->setProperty("noFontScale", true);
     top->addWidget(title_);
     top->addStretch();
+    auto *track = new QFrame(this);
+    track->setObjectName("h300TargetTrack");
+    auto *segments = new QHBoxLayout(track);
+    segments->setContentsMargins(2, 2, 2, 2);
+    segments->setSpacing(1);
+    top->addWidget(track);
     for (int i = 0; i < 3; ++i) {
-        auto *button = targets_[i] = new QPushButton(this);
+        auto *button = targets_[i] = new QPushButton(track);
         button->setObjectName("h300Target");
         button->setProperty("noFontScale", true);
         button->setCheckable(true);
         button->setAutoExclusive(true);
         button->setChecked(i == 2);
-        top->addWidget(button);
+        segments->addWidget(button);
         connect(button, &QPushButton::clicked, this, [this, i] {
             target_ = static_cast<Target>(i);
             refresh();
         });
     }
-    column->addLayout(top);
-    auto *grid = new QGridLayout;
-    grid->setVerticalSpacing(2);
-    grid->setHorizontalSpacing(0);
+    grid->addLayout(top, 0, 0, 1, 2);
     for (int i = 0; i < 4; ++i) {
         labels_[i] = new QLabel(this);
         labels_[i]->setProperty("noFontScale", true);
@@ -75,7 +81,7 @@ H300ConfigPanel::H300ConfigPanel(QHBoxLayout *header, QWidget *parent) : QFrame(
         fieldLayout->setSpacing(3);
         fieldLayout->addWidget(labels_[i]);
         fieldLayout->addWidget(combo);
-        grid->addWidget(field, i / 2, i % 2);
+        grid->addWidget(field, i < 2 ? 2 : 4, i % 2);
         labels_[i]->setMinimumWidth(26);
         combo->setFixedWidth(76);
         combo->setProperty("noFontScale", true);
@@ -90,8 +96,6 @@ H300ConfigPanel::H300ConfigPanel(QHBoxLayout *header, QWidget *parent) : QFrame(
     for (int v : {255, 0, 1, 2, 3, 4, 5, 6, 7, 10})
         fields_[2]->addItem(v == 255 ? "Auto" : QString("MCS %1").arg(v), v);
     for (int v : {0, 50, 80, 100, 120, 150}) fields_[3]->addItem(QString("%1 μs").arg(v), v);
-    column->addLayout(grid);
-    column->addStretch(1);
     auto *actions = new QHBoxLayout;
     actions->setSpacing(3);
     status_ = new QLabel(this);
@@ -108,7 +112,7 @@ H300ConfigPanel::H300ConfigPanel(QHBoxLayout *header, QWidget *parent) : QFrame(
     apply_->setObjectName("h300Apply");
     actions->addWidget(read_);
     actions->addWidget(apply_);
-    column->addLayout(actions);
+    grid->addLayout(actions, 6, 0, 1, 2);
     connect(read_, &QPushButton::clicked, this, &H300ConfigPanel::refresh);
     connect(apply_, &QPushButton::clicked, this, [this] {
         if (!monitor_ || busy_) return;
@@ -168,12 +172,14 @@ void H300ConfigPanel::bind(H300RadioLinkMonitor *monitor, bool english, bool dar
     apply_->setText(english ? "Apply" : "应用");
     setStyleSheet(QStringLiteral(
         "QFrame#h300ConfigPanel {background:transparent;border:1px solid %1;border-radius:6px;}"
-        "QPushButton#h300Target {background:transparent;color:%4;border:1px solid transparent;border-radius:4px;padding:1px 1px;min-width:0;min-height:0;max-height:19px;}"
-        "QPushButton#h300Target:checked {background:%2;color:%4;border-color:%2;font-weight:bold;}"
+        "QFrame#h300TargetTrack {background:%5;border:1px solid %1;border-radius:7px;}"
+        "QPushButton#h300Target {background:transparent;color:%4;border:1px solid transparent;border-radius:4px;padding:1px 5px;min-width:0;min-height:0;max-height:19px;}"
+        "QPushButton#h300Target:checked {background:%2;color:#ffffff;border-color:%2;font-weight:bold;}"
         "QPushButton#h300Read {background:transparent;color:%4;border:1px solid %1;border-radius:4px;padding:0 5px;min-height:0;max-height:18px;}"
         "QPushButton#h300Apply {min-height:0;max-height:18px;background:%2;color:%3;border:none;border-radius:4px;padding:2px 7px;}"
         "QComboBox {min-height:0;max-height:18px;padding:0 1px 0 2px;} QComboBox::drop-down {width:10px;}")
-        .arg(dark ? "#505761" : "#c4cbd2", dark ? "#D97757" : "#236ABD", dark ? "#171717" : "white", dark ? "#eeeeee" : "#20252b"));
+        .arg(dark ? "#505761" : "#c4cbd2", dark ? "#D97757" : "#236ABD", dark ? "#171717" : "white", dark ? "#eeeeee" : "#20252b",
+             dark ? "#30343a" : "#edf1f6"));
     showHint();
     render(monitor_ ? monitor_->snapshot() : H300RadioLinkSnapshot{});
 }

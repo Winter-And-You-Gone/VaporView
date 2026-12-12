@@ -601,6 +601,24 @@ int main(int argc, char **argv)
                             "H300 fits without horizontal scrolling at 1280x800");
                     auto *card = findLinkStatusCard(deviceConfigPage);
                     require(card && card->rect().contains(rectInPage(panel, card)), "H300 fits within summary card");
+                    const auto margins = panel->layout()->contentsMargins();
+                    require(margins.left() >= 8 && margins.right() >= 8 &&
+                            margins.top() >= 7 && margins.bottom() >= 7, "H300 panel has inner padding");
+                    auto *track = panel->findChild<QFrame *>("h300TargetTrack");
+                    require(track && panel->rect().marginsRemoved(margins).contains(rectInPage(track, panel)),
+                            "target switch clears the outer panel border");
+                    auto *selected = track->findChildren<QPushButton *>().last();
+                    require(selected->isChecked(), "dual target is selected");
+                    const QImage buttonImage = selected->grab().toImage();
+                    const QColor accent(dark ? "#D97757" : "#236ABD");
+                    int accentPixels = 0, lightTextPixels = 0;
+                    for (int y = buttonImage.height() / 4; y < buttonImage.height() * 3 / 4; ++y)
+                        for (int x = buttonImage.width() / 6; x < buttonImage.width() * 5 / 6; ++x) {
+                            const QColor pixel = buttonImage.pixelColor(x, y);
+                            if (pixel == accent) ++accentPixels;
+                            if (pixel.red() >= 245 && pixel.green() >= 245 && pixel.blue() >= 245) ++lightTextPixels;
+                        }
+                    require(accentPixels > 0 && lightTextPixels > 0, "selected target renders white text on the theme accent");
                     const auto *summaryBody = card->findChild<QWidget *>("homeTelemetrySummaryContainer");
                     auto *columns = summaryBody->findChild<QWidget *>("deviceTelemetryResponsiveColumns");
                     auto *telemetryColumn = summaryBody->findChild<QWidget *>("deviceTelemetryLeftColumn");
