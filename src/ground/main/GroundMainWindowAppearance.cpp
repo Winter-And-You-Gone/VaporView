@@ -288,7 +288,7 @@ void MainWindow::loadModernStyleSheet()
             "QWidget#ai8TemperatureControllerPanel QWidget[ai8DetailContent=\"true\"] { background-color: transparent; border: none; }"
             "QToolTip { background-color: rgb(45, 45, 45); color: #FFFFFF; border: 1px solid #474747; border-radius: 13px; padding: 8px 16px; font-size: 16px; }"
             "QGroupBox#sensorGroupBox[vaporViewTopLevelCard=\"true\"], QGroupBox#homeMotionCard[vaporViewTopLevelCard=\"true\"], QGroupBox#deviceRemoteSkyConfigCard[vaporViewTopLevelCard=\"true\"], QFrame#epsilonSectionCard[vaporViewTopLevelCard=\"true\"], QFrame#recordingStatusCard[vaporViewTopLevelCard=\"true\"], QFrame#logPanelFrame[vaporViewTopLevelCard=\"true\"], QFrame[vaporViewTopLevelCard=\"true\"] { background-color: @vv-surface-raised; border: 1px solid rgba(0, 0, 0, 0.04); border-radius: 12px; }"
-            "QGroupBox#sensorGroupBox[vaporViewTopLevelCard=\"true\"] > QWidget#sectionTitleBar, QGroupBox#homeMotionCard[vaporViewTopLevelCard=\"true\"] > QWidget#sectionTitleBar, QGroupBox#deviceRemoteSkyConfigCard[vaporViewTopLevelCard=\"true\"] > QWidget#sectionTitleBar, QGroupBox#sensorGroupBox[vaporViewTopLevelCard=\"true\"] > QWidget#environmentSectionTitleBar, QGroupBox#sensorGroupBox[vaporViewTopLevelCard=\"true\"] > TcpWavePanel > QWidget#sectionTitleBar, QFrame#epsilonSectionCard[vaporViewTopLevelCard=\"true\"] > QWidget#sectionTitleBar, QFrame#deviceMotionCard[vaporViewTopLevelCard=\"true\"] > QWidget#sectionTitleBar, QFrame#recordingStatusCard[vaporViewTopLevelCard=\"true\"] > QWidget#sectionTitleBar, QFrame#logPanelFrame[vaporViewTopLevelCard=\"true\"] > QWidget#sectionTitleBar { background-color: @vv-surface-raised; border-top-left-radius: 11px; border-top-right-radius: 11px; }"
+            "QGroupBox#sensorGroupBox[vaporViewTopLevelCard=\"true\"] > QWidget#sectionTitleBar, QGroupBox#homeMotionCard[vaporViewTopLevelCard=\"true\"] > QWidget#sectionTitleBar, QGroupBox#deviceRemoteSkyConfigCard[vaporViewTopLevelCard=\"true\"] > QWidget#sectionTitleBar, QGroupBox#sensorGroupBox[vaporViewTopLevelCard=\"true\"] > QWidget#environmentSectionTitleBar, QGroupBox#sensorGroupBox[vaporViewTopLevelCard=\"true\"] > TcpWavePanel > QWidget#sectionTitleBar, QFrame#epsilonSectionCard[vaporViewTopLevelCard=\"true\"] > QWidget#sectionTitleBar, QFrame#deviceMotionCard[vaporViewTopLevelCard=\"true\"] > QWidget#sectionTitleBar, QFrame#h300ConfigPanel[vaporViewTopLevelCard=\"true\"] > QWidget#sectionTitleBar, QFrame#recordingStatusCard[vaporViewTopLevelCard=\"true\"] > QWidget#sectionTitleBar, QFrame#logPanelFrame[vaporViewTopLevelCard=\"true\"] > QWidget#sectionTitleBar { background-color: @vv-surface-raised; border-top-left-radius: 11px; border-top-right-radius: 11px; }"
             "QFrame#recordingStatusCard[vaporViewTopLevelCard=\"true\"] > QWidget#recordingStatusBody { background-color: @vv-surface-raised; border-bottom-left-radius: 11px; border-bottom-right-radius: 11px; }";
     }
 
@@ -465,10 +465,12 @@ QWidget#uiTestReplayWindow QSlider::sub-page:horizontal { background: @vv-primar
 QWidget#uiTestReplayWindow QSlider::handle:horizontal { background: @vv-primary; width: 14px; margin: -5px 0; border-radius: 7px; }
 )"), state_->dark_theme_enabled_);
     const QString motorTabsStyle = applyAppThemeTokens(QStringLiteral(R"(
-QFrame#deviceMotorTabs { background: @vv-surface-subtle; border: 1px solid @vv-border; border-radius: 8px; }
-QFrame#deviceMotorTabs QPushButton { background: transparent; color: @vv-text-secondary; border: none; border-radius: 6px; min-height: 20px; padding: 2px 4px; }
-QFrame#deviceMotorTabs QPushButton:hover { background: @vv-surface-alt; }
-QFrame#deviceMotorTabs QPushButton:checked { background: %1; color: white; }
+QPushButton#h300Read { background: @vv-surface-alt; color: @vv-text; border: 1px solid @vv-border; padding: 3px 15px; }
+QPushButton#h300Read:hover { background: @vv-surface-subtle; }
+QFrame#deviceMotorTabs, QFrame#h300TargetTrack { background: @vv-surface-subtle; border: 1px solid @vv-border; border-radius: 8px; }
+QFrame#deviceMotorTabs QPushButton, QFrame#h300TargetTrack QPushButton { background: transparent; color: @vv-text-secondary; border: none; border-radius: 6px; min-height: 20px; padding: 2px 4px; }
+QFrame#deviceMotorTabs QPushButton:hover, QFrame#h300TargetTrack QPushButton:hover { background: @vv-surface-alt; }
+QFrame#deviceMotorTabs QPushButton:checked, QFrame#h300TargetTrack QPushButton:checked { background: %1; color: white; }
 )").arg(state_->dark_theme_enabled_ ? QStringLiteral("@vv-primary") : QStringLiteral("@vv-primary-hover")), state_->dark_theme_enabled_);
     const QString compactEnvironmentStyle = QStringLiteral(R"(
 QGroupBox#sensorGroupBox PtbPanel QLabel#rateLabel,

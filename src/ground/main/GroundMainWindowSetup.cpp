@@ -3714,17 +3714,10 @@ void MainWindow::setupDeviceConfigPage()
     auto *summaryBodyWidget = new QWidget(state_->device_config_.data_telemetry_summary_card);
     summaryBodyWidget->setObjectName(QStringLiteral("homeTelemetrySummaryContainer"));
     summaryBodyWidget->installEventFilter(this);
-    state_->device_config_.h300Panel = new H300ConfigPanel(summaryTitleLayout, summaryBodyWidget);
-    state_->device_config_.h300Panel->setVisible(false);
     auto *summaryBodyLayout = new QVBoxLayout(summaryBodyWidget);
     summaryBodyLayout->setContentsMargins(4, 6, 4, 6);
     summaryBodyLayout->setSpacing(4);
-    auto *summaryColumns = new QWidget(summaryBodyWidget);
-    summaryColumns->setObjectName(QStringLiteral("deviceTelemetryResponsiveColumns"));
-    auto *summaryColumnsLayout = new QBoxLayout(QBoxLayout::LeftToRight, summaryColumns);
-    summaryColumnsLayout->setContentsMargins(0, 0, 0, 0);
-    summaryColumnsLayout->setSpacing(scalePixels(6));
-    auto *telemetryColumn = new QWidget(summaryColumns);
+    auto *telemetryColumn = new QWidget(summaryBodyWidget);
     telemetryColumn->setObjectName(QStringLiteral("deviceTelemetryLeftColumn"));
     auto *telemetryColumnLayout = new QVBoxLayout(telemetryColumn);
     telemetryColumnLayout->setContentsMargins(0, 0, 0, 0);
@@ -3750,9 +3743,7 @@ void MainWindow::setupDeviceConfigPage()
     topRowLayout->addStretch(1);
     telemetryColumnLayout->addWidget(topRow, 0, Qt::AlignLeft | Qt::AlignTop);
     createDeviceTelemetrySection(telemetryColumnLayout, state_->device_config_.data_telemetry_device_summary_layout);
-    summaryColumnsLayout->addWidget(telemetryColumn, 1);
-    summaryColumnsLayout->addWidget(state_->device_config_.h300Panel, 0);
-    summaryBodyLayout->addWidget(summaryColumns);
+    summaryBodyLayout->addWidget(telemetryColumn);
     summaryLayout->addWidget(summaryBodyWidget);
 
     auto *remoteConfigCard = createCard(content);
@@ -4035,7 +4026,15 @@ void MainWindow::setupDeviceConfigPage()
         }
     });
 
-    contentLayout->addWidget(state_->device_config_.data_telemetry_summary_card, 0);
+    auto *summaryColumns = new QWidget(content);
+    summaryColumns->setObjectName(QStringLiteral("deviceTelemetryResponsiveColumns"));
+    auto *summaryColumnsLayout = new QBoxLayout(QBoxLayout::LeftToRight, summaryColumns);
+    summaryColumnsLayout->setContentsMargins(0, 0, 0, 0);
+    summaryColumnsLayout->setSpacing(kTopLevelCardGap);
+    state_->device_config_.h300Panel = new H300ConfigPanel(summaryColumns);
+    summaryColumnsLayout->addWidget(state_->device_config_.data_telemetry_summary_card, 1);
+    summaryColumnsLayout->addWidget(state_->device_config_.h300Panel);
+    contentLayout->addWidget(summaryColumns);
 
     auto *motionCard = new QFrame(content);
     state_->device_config_.motion_card = motionCard;
