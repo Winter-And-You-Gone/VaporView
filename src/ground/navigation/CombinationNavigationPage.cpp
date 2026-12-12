@@ -97,10 +97,10 @@ public:
 
     QSize sizeHint() const override
     {
-        QSize hint = QPushButton::sizeHint();
-        if (QWidget *track = parentWidget())
+        QSize hint = minimumSizeHint();
+        if (parentWidget() && !property("combinedNavigationEntry").toBool())
         {
-            for (auto *button : track->findChildren<QPushButton *>(QString(), Qt::FindDirectChildrenOnly))
+            for (auto *button : parentWidget()->findChildren<QPushButton *>(QString(), Qt::FindDirectChildrenOnly))
                 hint.setWidth(std::max(hint.width(), button->fontMetrics().horizontalAdvance(button->text()) + 22));
         }
         return hint;
@@ -108,7 +108,7 @@ public:
 
     QSize minimumSizeHint() const override
     {
-        QSize hint = QPushButton::minimumSizeHint();
+        QSize hint = QPushButton::sizeHint();
         hint.setWidth(std::max(92, fontMetrics().horizontalAdvance(text()) + 22));
         return hint;
     }
@@ -139,21 +139,12 @@ protected:
         const QPointF baseline(buttonRect.center().x() - textBounds.center().x(),
                                buttonRect.center().y() - textBounds.center().y());
         const bool dark = VaporView::isDarkThemeEnabled();
-        auto textColor = !isEnabled()
-            ? VaporView::appThemeColor(VaporView::AppThemeColor::TextDisabled, dark)
-            : VaporView::appThemeColor(
-                isChecked() ? VaporView::AppThemeColor::Primary : VaporView::AppThemeColor::White,
-                dark);
-        if (isEnabled() && property("combinationNavigationSelectionProgress").isValid())
-        {
-            const qreal progress = property("combinationNavigationSelectionProgress").toReal();
-            const auto inactive = VaporView::appThemeColor(VaporView::AppThemeColor::White, dark);
-            const auto active = VaporView::appThemeColor(VaporView::AppThemeColor::Primary, dark);
-            textColor.setRgbF(inactive.redF() + (active.redF() - inactive.redF()) * progress,
-                             inactive.greenF() + (active.greenF() - inactive.greenF()) * progress,
-                             inactive.blueF() + (active.blueF() - inactive.blueF()) * progress);
-        }
-        painter.setPen(textColor);
+        const auto accent = dark ? AppThemeColor::Primary : AppThemeColor::PrimaryHover;
+        const bool combined = property("combinedNavigationEntry").toBool();
+        const auto foreground = combined
+            ? (isChecked() || underMouse() ? accent : AppThemeColor::Text)
+            : (isChecked() ? AppThemeColor::Primary : AppThemeColor::White);
+        painter.setPen(appThemeColor(isEnabled() ? foreground : AppThemeColor::TextDisabled, dark));
         painter.drawText(baseline, buttonText);
 
         if (isEnabled() && keyboard_focus_indicator_visible_)
@@ -161,7 +152,8 @@ protected:
             painter.setPen(QPen(VaporView::appThemeColor(VaporView::AppThemeColor::Focus, dark), 1.0));
             painter.setBrush(Qt::NoBrush);
             const QRectF focusRect = buttonRect.adjusted(1.5, 1.5, -1.5, -1.5);
-            painter.drawRoundedRect(focusRect, 12.5, 12.5);
+            const qreal radius = combined ? 6.0 : 12.5;
+            painter.drawRoundedRect(focusRect, radius, radius);
         }
     }
 
@@ -236,38 +228,6 @@ private:
     bool keyboard_focus_indicator_visible_ = false;
 };
 
-class CombinationNavigationCapsuleFrame final : public QFrame
-{
-public:
-    enum class Layer { Shell, Track };
-
-    CombinationNavigationCapsuleFrame(Layer layer, QWidget *parent)
-        : QFrame(parent), layer_(layer)
-    {
-        setAutoFillBackground(false);
-    }
-
-protected:
-    void paintEvent(QPaintEvent *) override
-    {
-        const bool dark = VaporView::isDarkThemeEnabled();
-        const bool track = layer_ == Layer::Track;
-        const auto fill = track ? AppThemeColor::Primary : AppThemeColor::PrimarySubtle;
-        const auto stroke = track && !dark ? AppThemeColor::White : AppThemeColor::BorderStrong;
-        const QRectF bounds = QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5);
-        // The main window scales the frame height and its insets at runtime.
-        const qreal radius = bounds.height() / 2.0;
-        QPainter painter(this);
-        painter.setRenderHint(QPainter::Antialiasing);
-        painter.setBrush(VaporView::appThemeColor(fill, dark));
-        painter.setPen(VaporView::appThemeColor(stroke, dark));
-        painter.drawRoundedRect(bounds, radius, radius);
-    }
-
-private:
-    Layer layer_;
-};
-
 class CombinationNavigationSelectionThumb final : public QFrame
 {
 public:
@@ -288,8 +248,8 @@ protected:
         painter.setRenderHint(QPainter::Antialiasing, true);
         painter.setPen(Qt::NoPen);
         painter.setBrush(VaporView::appThemeColor(
-            VaporView::AppThemeColor::Surface, VaporView::isDarkThemeEnabled()));
-        painter.drawRoundedRect(bounds, bounds.height() / 2.0, bounds.height() / 2.0);
+            VaporView::AppThemeColor::SurfaceRaised, VaporView::isDarkThemeEnabled()));
+        painter.drawRoundedRect(bounds, 6, 6);
     }
 };
 
@@ -334,15 +294,15 @@ CombinationNavigationPage::CombinationNavigationPage(QWidget *differentialPage, 
                                             kPageVerticalInset);
     navigationRowLayout->setSpacing(0);
 
-    auto *navigationBar = new CombinationNavigationCapsuleFrame(CombinationNavigationCapsuleFrame::Layer::Shell, navigationRow);
+    auto *navigationBar = new QFrame(navigationRow);
     navigationBar->setObjectName(QStringLiteral("combinationNavigationNavigationBar"));
     navigationBar->setFixedHeight(kNavigationBarHeight);
     navigationBar->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
     auto *navigationBarLayout = new QHBoxLayout(navigationBar);
-    navigationBarLayout->setContentsMargins(2, 2, 2, 2);
+    navigationBarLayout->setContentsMargins(4, 3, 4, 3);
     navigationBarLayout->setSpacing(0);
 
-    auto *navigationTrack = new CombinationNavigationCapsuleFrame(CombinationNavigationCapsuleFrame::Layer::Track, navigationBar);
+    auto *navigationTrack = new QFrame(navigationBar);
     navigationTrack->setObjectName(QStringLiteral("combinationNavigationNavigationTrack"));
     navigationTrack->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
     navigation_track_ = navigationTrack;
@@ -350,8 +310,8 @@ CombinationNavigationPage::CombinationNavigationPage(QWidget *differentialPage, 
     navigationBarLayout->addWidget(navigationTrack);
 
     auto *navigationLayout = new QHBoxLayout(navigationTrack);
-    navigationLayout->setContentsMargins(2, 2, 2, 2);
-    navigationLayout->setSpacing(0);
+    navigationLayout->setContentsMargins(0, 0, 0, 0);
+    navigationLayout->setSpacing(4);
 
     navigation_selection_thumb_ = new CombinationNavigationSelectionThumb(navigationTrack);
     navigation_selection_thumb_->setObjectName(
@@ -379,9 +339,10 @@ CombinationNavigationPage::CombinationNavigationPage(QWidget *differentialPage, 
                                    Section section) {
         auto *button = createNavigationSectionButton(navigationTrack);
         button->setObjectName(objectName);
+        button->setProperty("combinedNavigationEntry", true);
         button->installEventFilter(this);
         section_group_->addButton(button, static_cast<int>(section));
-        navigationLayout->addWidget(button, 1);
+        navigationLayout->addWidget(button);
         return button;
     };
 
@@ -392,7 +353,7 @@ CombinationNavigationPage::CombinationNavigationPage(QWidget *differentialPage, 
     navigation_selection_thumb_->lower();
     status_button_->raise();
     differential_button_->raise();
-    navigationRowLayout->addWidget(navigationBar, 0, Qt::AlignHCenter | Qt::AlignVCenter);
+    navigationRowLayout->addWidget(navigationBar, 0, Qt::AlignLeft | Qt::AlignVCenter);
 
     stack_ = new QStackedWidget(this);
     stack_->setObjectName(QStringLiteral("combinationNavigationStack"));
@@ -437,11 +398,12 @@ CombinationNavigationPage::CombinationNavigationPage(QWidget *differentialPage, 
         {
             continue;
         }
-        button->setProperty("epsilonUnifiedNavigationButton", true);
+
+        button->setProperty("combinedNavigationEntry", true);
         button->installEventFilter(this);
         if (!epsilon_button_)
             epsilon_button_ = button;
-        navigationLayout->addWidget(button, 1);
+        navigationLayout->addWidget(button);
         if (button->isCheckable())
         {
             section_group_->addButton(button, settingsButtonId++);
@@ -464,7 +426,7 @@ CombinationNavigationPage::CombinationNavigationPage(QWidget *differentialPage, 
         rtkPage->setCombinationNavigationTopInset(kNavigationRowHeight);
     }
     rootLayout->addWidget(stack_, 0, 0);
-    rootLayout->addWidget(navigationRow, 0, 0, Qt::AlignHCenter | Qt::AlignTop);
+    rootLayout->addWidget(navigationRow, 0, 0, Qt::AlignLeft | Qt::AlignTop);
     navigationRow->raise();
 
     connect(section_group_, &QButtonGroup::idClicked, this, [this](int id) {
@@ -723,14 +685,6 @@ void CombinationNavigationPage::updateNavigationSelectionFrame(qreal progress)
     bounds.setTop(navigation_thumb_rect_.center().y() - navigation_thumb_rect_.height() * motion.scale_y / 2.0);
     bounds.setBottom(navigation_thumb_rect_.center().y() + navigation_thumb_rect_.height() * motion.scale_y / 2.0);
     navigation_selection_thumb_->setGeometry(bounds.toRect());
-    for (auto *button : section_group_->buttons())
-    {
-        const qreal coverage = std::clamp(1.0 - std::abs(
-            QRectF(button->geometry()).center().x() - navigation_thumb_rect_.center().x()) /
-            std::max<qreal>(1.0, button->width()), 0.0, 1.0);
-        button->setProperty("combinationNavigationSelectionProgress", coverage);
-        button->update();
-    }
 }
 
 QWidget *CombinationNavigationPage::createStatusPage()
@@ -841,23 +795,11 @@ void CombinationNavigationPage::applyAppearance()
         "QScrollArea#rtkConfigScrollArea QScrollBar::add-line:vertical, "
         "QScrollArea#rtkConfigScrollArea QScrollBar::sub-line:vertical { "
         "background-color: @vv-window; border: none; height: 0px; }"
-        // Reserve the painted borders in the layouts without a second background.
-        "QFrame#combinationNavigationNavigationBar, QFrame#combinationNavigationNavigationTrack { background-color: transparent; border: 1px solid transparent; }"
-        "QPushButton#combinationNavigationStatusButton, "
-        "QPushButton#combinationNavigationDifferentialButton { background-color: transparent; border: 1px solid transparent; border-radius: 13px; color: @vv-white; font-weight: 600; margin: 0; min-height: 0; padding: 0 10px; outline: none; }"
-        "QPushButton#combinationNavigationStatusButton:checked, "
-        "QPushButton#combinationNavigationDifferentialButton:checked { background-color: transparent; color: @vv-primary; font-weight: 600; }"
-        "QPushButton#combinationNavigationStatusButton:!checked:hover, "
-        "QPushButton#combinationNavigationDifferentialButton:!checked:hover { background-color: transparent; color: @vv-white; }"
-        "QPushButton#combinationNavigationStatusButton:pressed, "
-        "QPushButton#combinationNavigationDifferentialButton:pressed { background-color: transparent; }"
-        "QPushButton#combinationNavigationStatusButton:checked:pressed, "
-        "QPushButton#combinationNavigationDifferentialButton:checked:pressed { background-color: transparent; }"
-        "QFrame#combinationNavigationNavigationTrack QPushButton[epsilonUnifiedNavigationButton=\"true\"] { background-color: transparent; border: 1px solid transparent; border-radius: 13px; color: @vv-white; font-weight: 600; margin: 0; min-height: 0; padding: 0 10px; outline: none; }"
-        "QFrame#combinationNavigationNavigationTrack QPushButton[epsilonUnifiedNavigationButton=\"true\"]:checked { background-color: transparent; color: @vv-primary; font-weight: 600; }"
-        "QFrame#combinationNavigationNavigationTrack QPushButton[epsilonUnifiedNavigationButton=\"true\"]:!checked:hover { background-color: transparent; color: @vv-white; }"
-        "QFrame#combinationNavigationNavigationTrack QPushButton[epsilonUnifiedNavigationButton=\"true\"]:pressed { background-color: transparent; }"
-        "QFrame#combinationNavigationNavigationTrack QPushButton[epsilonUnifiedNavigationButton=\"true\"]:checked:pressed { background-color: transparent; }");
+        "QFrame#combinationNavigationNavigationBar { background-color: @vv-surface-alt; border: 1px solid @vv-border; border-radius: 8px; }"
+        "QFrame#combinationNavigationNavigationTrack { background-color: transparent; border: none; }"
+        "QFrame#combinationNavigationNavigationTrack QPushButton { background-color: transparent; border: none; border-radius: 6px; color: @vv-text; font-weight: 500; margin: 0; min-height: 0; padding: 0 10px; outline: none; }"
+        "QFrame#combinationNavigationNavigationTrack QPushButton:checked { font-weight: 600; }"
+        "QFrame#combinationNavigationNavigationTrack QPushButton:!checked:hover { background-color: @vv-primary-subtle; }");
     const QString resolvedStyle =
         VaporView::applyAppThemeTokens(style, dark);
     if (styleSheet() != resolvedStyle)
