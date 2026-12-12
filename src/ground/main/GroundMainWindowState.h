@@ -1,5 +1,7 @@
 #pragma once
 
+class H300ConfigPanel;
+
 #include "LogRecord.h"
 #include "ground/main/FlightMeasurements.h"
 #include "ground/devices/RemoteConfigSession.h"
@@ -116,6 +118,7 @@ struct DeviceConfigPageWidgets
     QLabel *ai8_temperature_rate_lbl = nullptr;
     QWidget *sky_telemetry_row_widget = nullptr;
     QFrame *data_telemetry_summary_card = nullptr;
+    H300ConfigPanel *h300Panel = nullptr;
     QLabel *data_telemetry_summary_title_lbl = nullptr;
     QFrame *data_telemetry_summary_source_pill = nullptr;
     QGroupBox *remote_sky_config_card = nullptr;

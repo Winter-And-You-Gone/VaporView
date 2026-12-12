@@ -1,3 +1,4 @@
+#include "H300ConfigPanel.h"
 #include "HomeRadioLinkCard.h"
 #include "SkyHostHistory.h"
 #include "ground/wave/WaterProfileAccumulator.h"
@@ -3716,7 +3717,12 @@ void MainWindow::setupDeviceConfigPage()
     auto *summaryBodyLayout = new QVBoxLayout(summaryBodyWidget);
     summaryBodyLayout->setContentsMargins(4, 6, 4, 6);
     summaryBodyLayout->setSpacing(4);
-    auto *topRow = new QWidget(summaryBodyWidget);
+    auto *telemetryColumn = new QWidget(summaryBodyWidget);
+    telemetryColumn->setObjectName(QStringLiteral("deviceTelemetryLeftColumn"));
+    auto *telemetryColumnLayout = new QVBoxLayout(telemetryColumn);
+    telemetryColumnLayout->setContentsMargins(0, 0, 0, 0);
+    telemetryColumnLayout->setSpacing(2);
+    auto *topRow = new QWidget(telemetryColumn);
     topRow->setObjectName(QStringLiteral("deviceTelemetryTopRow"));
     topRow->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
     auto *topRowLayout = new QHBoxLayout(topRow);
@@ -3735,8 +3741,9 @@ void MainWindow::setupDeviceConfigPage()
     createDeviceTelemetrySection(topRowLayout, state_->device_config_.data_telemetry_rate_summary_layout);
     createDeviceTelemetrySection(topRowLayout, state_->device_config_.data_telemetry_link_summary_layout);
     topRowLayout->addStretch(1);
-    summaryBodyLayout->addWidget(topRow, 0, Qt::AlignLeft | Qt::AlignTop);
-    createDeviceTelemetrySection(summaryBodyLayout, state_->device_config_.data_telemetry_device_summary_layout);
+    telemetryColumnLayout->addWidget(topRow, 0, Qt::AlignLeft | Qt::AlignTop);
+    createDeviceTelemetrySection(telemetryColumnLayout, state_->device_config_.data_telemetry_device_summary_layout);
+    summaryBodyLayout->addWidget(telemetryColumn);
     summaryLayout->addWidget(summaryBodyWidget);
 
     auto *remoteConfigCard = createCard(content);
@@ -4019,7 +4026,15 @@ void MainWindow::setupDeviceConfigPage()
         }
     });
 
-    contentLayout->addWidget(state_->device_config_.data_telemetry_summary_card, 0);
+    auto *summaryColumns = new QWidget(content);
+    summaryColumns->setObjectName(QStringLiteral("deviceTelemetryResponsiveColumns"));
+    auto *summaryColumnsLayout = new QBoxLayout(QBoxLayout::LeftToRight, summaryColumns);
+    summaryColumnsLayout->setContentsMargins(0, 0, 0, 0);
+    summaryColumnsLayout->setSpacing(kTopLevelCardGap);
+    state_->device_config_.h300Panel = new H300ConfigPanel(summaryColumns);
+    summaryColumnsLayout->addWidget(state_->device_config_.data_telemetry_summary_card, 1);
+    summaryColumnsLayout->addWidget(state_->device_config_.h300Panel);
+    contentLayout->addWidget(summaryColumns);
 
     auto *motionCard = new QFrame(content);
     state_->device_config_.motion_card = motionCard;
