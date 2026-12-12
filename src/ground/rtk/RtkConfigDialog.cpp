@@ -22,6 +22,7 @@
 #include <QMessageBox>
 #include <QPointer>
 #include <QSettings>
+#include <QVariant>
 #include <QDir>
 #include <QDirIterator>
 #include <QDateTime>
@@ -179,6 +180,24 @@ QString configFilePathInWritableDirectory(const QDir& directory)
     return writeProbe.open() ? path : QString();
 }
 
+QString rtkProjectRootPath(const QDir& applicationDirectory)
+{
+    QDir directory(applicationDirectory);
+    for (int depth = 0; depth < 6; ++depth)
+    {
+        if (QFileInfo::exists(directory.filePath(QStringLiteral("CMakeLists.txt"))) &&
+            QFileInfo::exists(directory.filePath(QStringLiteral("src/ground/rtk/RtkConfigDialog.cpp"))))
+        {
+            return directory.absolutePath();
+        }
+        if (!directory.cdUp())
+        {
+            break;
+        }
+    }
+    return {};
+}
+
 QString rtkConfigFilePath()
 {
     QSettings scopedProfile(
@@ -192,22 +211,13 @@ QString rtkConfigFilePath()
     }
 
     const QDir applicationDirectory(QCoreApplication::applicationDirPath());
-    QDir directory(applicationDirectory);
-    for (int depth = 0; depth < 6; ++depth)
+    const QString projectRoot = rtkProjectRootPath(applicationDirectory);
+    if (!projectRoot.isEmpty())
     {
-        if (QFileInfo::exists(directory.filePath(QStringLiteral("CMakeLists.txt"))) &&
-            QFileInfo::exists(directory.filePath(QStringLiteral("src/ground/rtk/RtkConfigDialog.cpp"))))
+        const QString projectConfigPath = configFilePathInWritableDirectory(QDir(projectRoot));
+        if (!projectConfigPath.isEmpty())
         {
-            const QString projectConfigPath = configFilePathInWritableDirectory(directory);
-            if (!projectConfigPath.isEmpty())
-            {
-                return projectConfigPath;
-            }
-            break;
-        }
-        if (!directory.cdUp())
-        {
-            break;
+            return projectConfigPath;
         }
     }
 
@@ -217,6 +227,56 @@ QString rtkConfigFilePath()
         return portableConfigPath;
     }
     return scopedProfile.fileName();
+}
+
+QVariantMap rtkFactoryDefaults(const QString& configFilePath)
+{
+    const QString fileName = QStringLiteral("rtk_factory_default.local.ini");
+    QStringList directories;
+    if (QSettings::defaultFormat() == QSettings::IniFormat)
+    {
+        directories.append(QFileInfo(configFilePath).absolutePath());
+    }
+    else
+    {
+        const QDir applicationDirectory(QCoreApplication::applicationDirPath());
+        directories.append(applicationDirectory.absolutePath());
+        directories.append(rtkProjectRootPath(applicationDirectory));
+        const QString appData = qEnvironmentVariable("APPDATA");
+        if (!appData.isEmpty())
+        {
+            directories.append(QDir(appData).filePath(QStringLiteral("VaporView")));
+        }
+    }
+
+    for (const QString& directory : directories)
+    {
+        if (directory.isEmpty())
+        {
+            continue;
+        }
+        const QFileInfo file(QDir(directory).filePath(fileName));
+        if (!file.isFile() || !file.isReadable())
+        {
+            continue;
+        }
+        QSettings settings(file.absoluteFilePath(), QSettings::IniFormat);
+        QVariantMap defaults;
+        for (const QString& key : {QStringLiteral("server"), QStringLiteral("port"),
+                                   QStringLiteral("username"), QStringLiteral("password"),
+                                   QStringLiteral("mountpoint")})
+        {
+            if (settings.contains(key))
+            {
+                defaults.insert(key, settings.value(key));
+            }
+        }
+        if (settings.status() == QSettings::NoError)
+        {
+            return defaults;
+        }
+    }
+    return {};
 }
 
 bool isMountpointPlaceholderText(const QString& text)
@@ -242,9 +302,7 @@ QString savedMountpointCandidate(const QString& mountpoint)
 
 bool hasConfirmedSavedMountpoint(const QString& mountpoint, bool confirmed)
 {
-    return confirmed &&
-        !isMountpointPlaceholderText(mountpoint) &&
-        !isAutoMountpointText(mountpoint);
+    return confirmed && !isMountpointPlaceholderText(mountpoint);
 }
 
 bool shouldClearSavedLoopbackCaster(const QString& server,
@@ -2760,11 +2818,35 @@ void RtkConfigDialog::loadSettings()
     QSettings legacySettings(QStringLiteral("VaporView"), QStringLiteral("RtkConfig"));
     migrateMissingSettings(legacySettings);
 
-    QString savedServer = settings.value("server", QString()).toString().trimmed();
-    QString savedPort = settings.value("port", QString()).toString().trimmed();
-    const QString savedMountpoint = settings.value("mountpoint", "").toString().trimmed();
+    QVariantMap defaults = rtkFactoryDefaults(config_file_path_);
+    const QString mountpointKey = QStringLiteral("mountpoint");
+    const QString mountpointConfirmedKey = QStringLiteral("mountpoint_confirmed");
+    const bool confirmFactoryMountpoint = !settings.contains(mountpointKey) &&
+        !isMountpointPlaceholderText(defaults.value(mountpointKey).toString());
+    for (auto it = defaults.cbegin(); it != defaults.cend(); ++it)
+    {
+        if (!settings.contains(it.key()))
+        {
+            VaporView::setPersistentSetting(settings, it.key(), it.value());
+        }
+    }
+    if (confirmFactoryMountpoint)
+    {
+        VaporView::setPersistentSetting(settings, mountpointConfirmedKey, true);
+    }
+    if (!defaults.isEmpty() && !VaporView::settingsWritesSuspended())
+    {
+        settings.sync();
+    }
+    const auto valueWithFactoryDefault = [&settings, &defaults](const QString& key) {
+        return settings.value(key, defaults.value(key));
+    };
+    QString savedServer = valueWithFactoryDefault(QStringLiteral("server")).toString().trimmed();
+    QString savedPort = valueWithFactoryDefault(QStringLiteral("port")).toString().trimmed();
+    const QString savedMountpoint = valueWithFactoryDefault(mountpointKey).toString().trimmed();
     saved_mountpoint_ = savedMountpointCandidate(savedMountpoint);
-    const bool savedMountpointConfirmed = settings.value("mountpoint_confirmed", false).toBool();
+    const bool savedMountpointConfirmed = confirmFactoryMountpoint ||
+        settings.value(mountpointConfirmedKey, false).toBool();
     if (isUiTestCasterServerText(savedServer) ||
         shouldClearSavedLoopbackCaster(savedServer, savedMountpoint, savedMountpointConfirmed))
     {
@@ -2788,9 +2870,9 @@ void RtkConfigDialog::loadSettings()
 
     server_edit_->setText(savedServer);
     port_edit_->setText(savedPort);
-    username_edit_->setText(settings.value("username", "").toString());
-    password_edit_->setText(settings.value("password", "").toString());
-    if (isMountpointPlaceholderText(savedMountpoint) || isAutoMountpointText(savedMountpoint))
+    username_edit_->setText(valueWithFactoryDefault(QStringLiteral("username")).toString());
+    password_edit_->setText(valueWithFactoryDefault(QStringLiteral("password")).toString());
+    if (isMountpointPlaceholderText(savedMountpoint))
     {
         setMountpointPrompt(mountpoint_combo_, is_english_, false);
     }
@@ -4594,7 +4676,7 @@ void RtkConfigDialog::onFetchMountpointsClicked()
             self->mountpoint_combo_->addItem(mountpointSelectLabel(self->is_english_),
                                              QString::fromLatin1(kMountpointSelectKey));
             self->mountpoint_combo_->addItems(result.mountpoints);
-            if (desiredIndex >= 0)
+            if (desiredIndex >= 0 || isAutoMountpointText(desiredMountpoint))
             {
                 self->mountpoint_combo_->setCurrentText(desiredMountpoint);
             }
