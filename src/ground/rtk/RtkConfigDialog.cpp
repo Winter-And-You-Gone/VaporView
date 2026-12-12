@@ -240,19 +240,22 @@ QString rtkConfigFilePath()
     return scopedProfile.fileName();
 }
 
-QVariantMap rtkFactoryDefaults(const QString& configFilePath)
+QVariantMap rtkFactoryDefaults()
 {
     const QString fileName = QStringLiteral("rtk_factory_default.local.ini");
     QStringList directories;
     if (useScopedRtkConfig())
     {
-        // A native-format test without a settings sandbox can still resolve to AppData.
-        if (QSettings::defaultFormat() != QSettings::IniFormat &&
-            qEnvironmentVariableIsEmpty("VAPORVIEW_CONFIG_FILE"))
+        const QString settingsDir = qEnvironmentVariable("VAPORVIEW_SETTINGS_DIR").trimmed();
+        const QString configPath = qEnvironmentVariable("VAPORVIEW_CONFIG_FILE").trimmed();
+        if (!settingsDir.isEmpty())
         {
-            return {};
+            directories.append(QDir(settingsDir).filePath(QStringLiteral("VaporView")));
         }
-        directories.append(QFileInfo(configFilePath).absolutePath());
+        else if (!configPath.isEmpty())
+        {
+            directories.append(QFileInfo(configPath).absoluteDir().filePath(QStringLiteral("VaporView")));
+        }
     }
     else
     {
@@ -2832,14 +2835,44 @@ void RtkConfigDialog::loadSettings()
     QSettings legacySettings(QStringLiteral("VaporView"), QStringLiteral("RtkConfig"));
     migrateMissingSettings(legacySettings);
 
-    QVariantMap defaults = rtkFactoryDefaults(config_file_path_);
+    QVariantMap defaults = rtkFactoryDefaults();
+    const QString serverKey = QStringLiteral("server");
+    const QString portKey = QStringLiteral("port");
+    const QString usernameKey = QStringLiteral("username");
+    const QString passwordKey = QStringLiteral("password");
     const QString mountpointKey = QStringLiteral("mountpoint");
     const QString mountpointConfirmedKey = QStringLiteral("mountpoint_confirmed");
+    const QString factoryServer = defaults.value(serverKey).toString().trimmed();
+    const QString factoryPort = defaults.value(portKey).toString().trimmed();
+    const QString configuredServer = settings.value(serverKey).toString().trimmed();
+    const QString configuredPort = settings.value(portKey).toString().trimmed();
+    const QString configuredUsername = settings.value(usernameKey).toString();
+    const bool matchesFactoryServer = !factoryServer.isEmpty() &&
+        (configuredServer.isEmpty() || configuredServer.compare(factoryServer, Qt::CaseInsensitive) == 0) &&
+        !isUiTestCasterServerText(factoryServer) && !isLoopbackServerText(factoryServer);
+    const QString effectiveFactoryPort = factoryPort.isEmpty() ? defaultRtkCasterPort() : factoryPort;
+    const bool factoryPortWouldBeMigrated = factoryServer == defaultRtkCasterServer() &&
+        effectiveFactoryPort == legacyDefaultRtkCasterPort();
+    const bool matchesFactoryPort = !factoryPortWouldBeMigrated &&
+        (configuredPort.isEmpty() || configuredPort == effectiveFactoryPort);
+    if (!matchesFactoryServer)
+    {
+        defaults.remove(portKey);
+    }
+    if (!matchesFactoryServer || !matchesFactoryPort ||
+        (!configuredUsername.trimmed().isEmpty() && configuredUsername != defaults.value(usernameKey).toString()))
+    {
+        defaults.remove(usernameKey);
+        defaults.remove(passwordKey);
+        defaults.remove(mountpointKey);
+    }
     const bool confirmFactoryMountpoint = !settings.contains(mountpointKey) &&
         !isMountpointPlaceholderText(defaults.value(mountpointKey).toString());
     for (auto it = defaults.cbegin(); it != defaults.cend(); ++it)
     {
-        if (!settings.contains(it.key()))
+        if (!settings.contains(it.key()) ||
+            (it.key() == serverKey && configuredServer.isEmpty()) ||
+            (it.key() == portKey && configuredPort.isEmpty()))
         {
             VaporView::setPersistentSetting(settings, it.key(), it.value());
         }
@@ -2855,8 +2888,8 @@ void RtkConfigDialog::loadSettings()
     const auto valueWithFactoryDefault = [&settings, &defaults](const QString& key) {
         return settings.value(key, defaults.value(key));
     };
-    QString savedServer = valueWithFactoryDefault(QStringLiteral("server")).toString().trimmed();
-    QString savedPort = valueWithFactoryDefault(QStringLiteral("port")).toString().trimmed();
+    QString savedServer = configuredServer.isEmpty() ? factoryServer : configuredServer;
+    QString savedPort = configuredPort.isEmpty() ? defaults.value(portKey).toString().trimmed() : configuredPort;
     const QString savedMountpoint = valueWithFactoryDefault(mountpointKey).toString().trimmed();
     saved_mountpoint_ = savedMountpointCandidate(savedMountpoint);
     const bool savedMountpointConfirmed = confirmFactoryMountpoint ||
@@ -2884,8 +2917,8 @@ void RtkConfigDialog::loadSettings()
 
     server_edit_->setText(savedServer);
     port_edit_->setText(savedPort);
-    username_edit_->setText(valueWithFactoryDefault(QStringLiteral("username")).toString());
-    password_edit_->setText(valueWithFactoryDefault(QStringLiteral("password")).toString());
+    username_edit_->setText(valueWithFactoryDefault(usernameKey).toString());
+    password_edit_->setText(valueWithFactoryDefault(passwordKey).toString());
     if (isMountpointPlaceholderText(savedMountpoint))
     {
         setMountpointPrompt(mountpoint_combo_, is_english_, false);
@@ -4684,13 +4717,14 @@ void RtkConfigDialog::onFetchMountpointsClicked()
             const QString desiredMountpoint = !currentMountpoint.isEmpty()
                 ? currentMountpoint
                 : configuredMountpoint;
-            const int desiredIndex = result.mountpoints.indexOf(desiredMountpoint);
+            const bool retainMountpoint = result.mountpoints.contains(desiredMountpoint) ||
+                isAutoMountpointText(desiredMountpoint);
             const QSignalBlocker blocker(self->mountpoint_combo_);
             self->mountpoint_combo_->clear();
             self->mountpoint_combo_->addItem(mountpointSelectLabel(self->is_english_),
                                              QString::fromLatin1(kMountpointSelectKey));
             self->mountpoint_combo_->addItems(result.mountpoints);
-            if (desiredIndex >= 0 || isAutoMountpointText(desiredMountpoint))
+            if (retainMountpoint)
             {
                 self->mountpoint_combo_->setCurrentText(desiredMountpoint);
             }
@@ -4710,7 +4744,7 @@ void RtkConfigDialog::onFetchMountpointsClicked()
                 ? self->textFor("Fetched %1 mountpoints from the real sourcetable.", "已从真实源表获取 %1 个挂载点。")
                 : self->textFor("Fetched %1 mountpoints.", "已获取 %1 个挂载点。"))
                 .arg(result.mountpoints.size()));
-            appendModeLog(desiredIndex >= 0
+            appendModeLog(retainMountpoint
                 ? self->textFor("Mountpoint dropdown updated; current: %1",
                                 "挂载点下拉框已更新，当前: %1").arg(desiredMountpoint)
                 : self->textFor("Mountpoint dropdown updated; please select one.",
