@@ -65,6 +65,7 @@ using VaporView::FpgaRemote::MotorMinFrequencyHz;
 constexpr double WmsQ31Scale = 2147483648.0;
 // High-impedance DAC connector full scale for both channels.
 constexpr double WmsOutputFullScaleV = 4.9768690;
+const auto kLinkDacsOnStartSetting = QStringLiteral("Fpga/linkDacsOnStart");
 
 void dispatchSimulationWhenIdle(QPointer<VaporView::Ground::Devices::FpgaDeviceController> controller,
     const std::shared_ptr<std::atomic<quint64>>& generation,quint64 expected,qint64 deadline,
@@ -503,6 +504,11 @@ FpgaControlPage::FpgaControlPage(QWidget *parent, QVBoxLayout *motionLayout, QVB
     connect(connect_,&QAbstractButton::clicked,this,[this]{ lockOperation(); emit connectRequested(locator_->currentData().toString(),backend_->currentData().toString()); });
     connect(disconnect_,&QAbstractButton::clicked,this,[this]{ lockOperation(); emit disconnectRequested(); });
     tabs_=new QTabWidget(this); tabs_->setObjectName(QStringLiteral("fpgaTabs")); root->addWidget(tabs_,1);
+    auto *navigationBar = tabs_->tabBar();
+    navigationBar->setObjectName(QStringLiteral("fpgaSectionNavigation"));
+    navigationBar->setAttribute(Qt::WA_StyledBackground);
+    navigationBar->setDrawBase(false);
+    navigationBar->setExpanding(false);
     auto tab=[this](const QString &zh,const QString &en) {
         auto *scroll=new CardScrollArea(tabs_); scroll->setObjectName(QStringLiteral("mainCardsScrollArea")); scroll->setWidgetResizable(true); scroll->setFrameShape(QFrame::NoFrame);
         scroll->setVerticalScrollBarPolicy(Qt::ScrollBarAsNeeded);
@@ -525,6 +531,11 @@ FpgaControlPage::FpgaControlPage(QWidget *parent, QVBoxLayout *motionLayout, QVB
     action(actions,0,3,"停止原始波形","Stop raw waveform","fpgaRawStop",[this]{emit rawRequested(false);});
     linkDacs_ = new FpgaCheckBox(capture);
     linkDacs_->setObjectName("fpgaLinkDacsOnStart");
+    linkDacs_->setChecked(VaporView::applicationConfigSettings().value(kLinkDacsOnStartSetting, true).toBool());
+    connect(linkDacs_, &QCheckBox::toggled, this, [](bool checked) {
+        auto settings = VaporView::applicationConfigSettings();
+        VaporView::setPersistentSetting(settings, kLinkDacsOnStartSetting, checked);
+    });
     label(linkDacs_, QStringLiteral("开始 H1/H2 时开启双路 DAC"), QStringLiteral("Enable both DACs when starting H1/H2"));
     captureLayout->addWidget(linkDacs_);
     captureStatus_=new QLabel(capture); captureStatus_->setObjectName(QStringLiteral("fpgaCaptureStatus")); captureStatus_->setProperty("fpgaSecondaryText",true); captureStatus_->setWordWrap(true); captureLayout->addWidget(captureStatus_);
@@ -2061,10 +2072,17 @@ void FpgaControlPage::setTheme(bool dark,int fontScalePercent){
         "QWidget#fpgaControlPage { background-color: @vv-window; }"
         "QWidget#fpgaControlPage QTabWidget::pane { border: none; background-color: @vv-window; }"
         "QWidget#fpgaControlPage QTabWidget#fpgaTabs::tab-bar { left: %5px; }"
-        "QWidget#fpgaControlPage QTabBar::tab { background-color: @vv-surface-alt; color: @vv-text; border: 1px solid transparent; border-radius: 6px; padding: 0 %1px; margin-right: 4px; min-height: %2px; font-weight: 600; }"
-        "QWidget#fpgaControlPage QTabBar::tab:hover { background-color: @vv-primary-subtle; color: @vv-primary; }"
-        "QWidget#fpgaControlPage QTabBar::tab:selected { background-color: @vv-primary; color: @vv-white; }"
-        "QWidget#fpgaControlPage QTabBar::tab:focus { border-color: @vv-focus; }"
+        "QTabBar#fpgaSectionNavigation { background-color: @vv-surface-alt; border: 1px solid @vv-border; border-radius: 8px; }"
+        "QTabBar#fpgaSectionNavigation::tab { background-color: transparent; color: @vv-text; border: 1px solid transparent; border-radius: 6px; margin: 3px 2px; padding: 0 10px; min-height: %6px; font-weight: 600; }"
+        "QTabBar#fpgaSectionNavigation::tab:first { margin-left: 4px; }"
+        "QTabBar#fpgaSectionNavigation::tab:last { margin-right: 4px; }"
+        "QTabBar#fpgaSectionNavigation::tab:!selected:hover { background-color: @vv-primary-subtle; color: %7; }"
+        "QTabBar#fpgaSectionNavigation::tab:selected { background-color: @vv-surface-raised; color: %7; }"
+        "QTabBar#fpgaSectionNavigation::tab:focus { border-color: @vv-focus; }"
+        "QTabWidget#fpgaParameterTabs QTabBar::tab { background-color: @vv-surface-alt; color: @vv-text; border: 1px solid transparent; border-radius: 6px; padding: 0 %1px; margin-right: 4px; min-height: %2px; font-weight: 600; }"
+        "QTabWidget#fpgaParameterTabs QTabBar::tab:hover { background-color: @vv-primary-subtle; color: @vv-primary; }"
+        "QTabWidget#fpgaParameterTabs QTabBar::tab:selected { background-color: @vv-primary; color: @vv-white; }"
+        "QTabWidget#fpgaParameterTabs QTabBar::tab:focus { border-color: @vv-focus; }"
         "QWidget#fpgaControlPage QScrollArea, QWidget#fpgaControlPage QScrollArea > QWidget, QWidget#fpgaControlPage QScrollArea > QWidget > QWidget { background-color: @vv-window; border: none; }"
         "QWidget#fpgaControlPage QScrollArea#mainCardsScrollArea QScrollBar:vertical { width: %4px; }"
         "QWidget#fpgaControlPage QPushButton[fpgaSecondaryAction=\"true\"] { background-color: @vv-surface-alt; color: @vv-text; border: 1px solid @vv-border; }"
@@ -2075,7 +2093,8 @@ void FpgaControlPage::setTheme(bool dark,int fontScalePercent){
         "QWidget#fpgaControlPage QPushButton[fpgaIconOnly=\"true\"]:hover, QWidget#fpgaControlPage QPushButton[fpgaIconOnly=\"true\"]:pressed { background-color: @vv-surface-alt; border-color: transparent; }"
         "QWidget#fpgaControlPage QPushButton[fpgaIconOnly=\"true\"]:focus { border-color: @vv-focus; }"
         "QWidget#fpgaControlPage QPushButton[fpgaIconOnly=\"true\"]:disabled { background-color: transparent; border-color: transparent; }")
-        .arg(pixels(12)).arg(pixels(36)).arg(pixels(40)-2).arg(pixels(8)).arg(pixels(18)),dark));
+        .arg(pixels(12)).arg(pixels(36)).arg(pixels(40)-2).arg(pixels(8)).arg(pixels(18)).arg(pixels(28))
+        .arg(dark ? QStringLiteral("@vv-primary") : QStringLiteral("@vv-primary-hover")),dark));
     locator_->setMinimumWidth(pixels(200)); locator_->setMaximumWidth(QWIDGETSIZE_MAX); locator_->setFixedHeight(pixels(40));
     backend_->setMinimumWidth(pixels(104)); backend_->setMaximumWidth(QWIDGETSIZE_MAX); backend_->setFixedHeight(pixels(40));
     for (auto *button : {discover_,connect_,disconnect_}) {
