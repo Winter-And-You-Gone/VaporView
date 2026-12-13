@@ -29,7 +29,9 @@ CMakeFiles/
 cmake_install.cmake
 *.autosave
 scripts/*.local.ps1
-/rtk_config.ini
+rtk_config.ini
+rtk_factory_default.local.ini
+*.local.ini
 /vaporview.ini
 /water_calibration/
 .idea/

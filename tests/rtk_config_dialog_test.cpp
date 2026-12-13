@@ -4,6 +4,7 @@
 #include "shared/theme/AppTheme.h"
 #include "shared/theme/SingleLevelPopupComboBox.h"
 #include "shared/theme/SingleLevelPopupMenu.h"
+#include "test_settings_sandbox.h"
 #include "test_ui_helpers.h"
 
 #include <QApplication>
@@ -11,6 +12,7 @@
 #include <QDir>
 #include <QElapsedTimer>
 #include <QEventLoop>
+#include <QFile>
 #include <QFileInfo>
 #include <QGroupBox>
 #include <QHostAddress>
@@ -23,6 +25,7 @@
 #include <QPushButton>
 #include <QRegularExpression>
 #include <QSettings>
+#include <QSignalBlocker>
 #include <QScrollArea>
 #include <QScrollBar>
 #include <QStackedWidget>
@@ -97,20 +100,218 @@ QGroupBox *ancestorCard(QWidget *widget)
 
 int main(int argc, char **argv)
 {
-    QTemporaryDir settingsDir;
-    require(settingsDir.isValid(), "temporary settings directory");
-    QSettings::setDefaultFormat(QSettings::IniFormat);
-    QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, settingsDir.path());
-    QSettings::setPath(QSettings::NativeFormat, QSettings::UserScope, settingsDir.path());
-
     QSettings rtkSettings(
         QSettings::IniFormat,
         QSettings::UserScope,
         QStringLiteral("VaporView"),
         QStringLiteral("RtkConfig"));
     require(QFileInfo(rtkSettings.fileName()).absoluteFilePath().startsWith(
-                QDir(settingsDir.path()).absolutePath(), Qt::CaseInsensitive),
+                VaporViewTest::SettingsSandbox::directory->path() + QLatin1Char('/'),
+                Qt::CaseInsensitive),
             "RTK test profile is isolated under the temporary settings directory");
+    if (qEnvironmentVariableIsEmpty("QT_QPA_PLATFORM"))
+    {
+#ifdef Q_OS_WIN
+        qputenv("QT_QPA_PLATFORM", QByteArrayLiteral("windows"));
+#else
+        qputenv("QT_QPA_PLATFORM", QByteArrayLiteral("offscreen"));
+#endif
+    }
+    qunsetenv("VAPORVIEW_ENABLE_STARTUP_RTK_MOUNTPOINT_FETCH_IN_TESTS");
+    QApplication::setAttribute(Qt::AA_DontUseNativeDialogs);
+    QApplication app(argc, argv);
+
+    const auto expectFactoryProfile = [&rtkSettings](const QString& username, const QString& port) {
+        RtkConfigDialog dialog(nullptr, false);
+        const auto *serverEdit = dialog.findChild<QLineEdit *>(QStringLiteral("rtkServerEdit"));
+        const auto *portEdit = dialog.findChild<QLineEdit *>(QStringLiteral("rtkPortEdit"));
+        const auto *usernameEdit = dialog.findChild<QLineEdit *>(QStringLiteral("rtkUsernameEdit"));
+        const auto *passwordEdit = dialog.findChild<QLineEdit *>(QStringLiteral("rtkPasswordEdit"));
+        const auto *mountpointCombo = dialog.findChild<QComboBox *>(QStringLiteral("rtkMountpointCombo"));
+        require(serverEdit && serverEdit->text().compare(QStringLiteral("factory.example.invalid"),
+                                                         Qt::CaseInsensitive) == 0 &&
+                    portEdit && portEdit->text() == port &&
+                    usernameEdit && usernameEdit->text() == username &&
+                    passwordEdit && passwordEdit->text() == QStringLiteral("factory-password") &&
+                    mountpointCombo && mountpointCombo->currentText() == QStringLiteral("AUTO"),
+                "private factory defaults fill missing RTK fields and display AUTO");
+        rtkSettings.sync();
+        require(rtkSettings.value(QStringLiteral("mountpoint")).toString() == QStringLiteral("AUTO") &&
+                    rtkSettings.value(QStringLiteral("mountpoint_confirmed")).toBool(),
+                "loading private defaults persists AUTO as a confirmed mountpoint");
+    };
+    const QString factoryPath = QFileInfo(rtkSettings.fileName()).absoluteDir()
+        .filePath(QStringLiteral("rtk_factory_default.local.ini"));
+    {
+        QSettings factorySettings(factoryPath, QSettings::IniFormat);
+        factorySettings.setValue(QStringLiteral("server"), QStringLiteral("factory.example.invalid"));
+        factorySettings.setValue(QStringLiteral("port"), QStringLiteral("8002"));
+        factorySettings.setValue(QStringLiteral("username"), QStringLiteral("factory-user"));
+        factorySettings.setValue(QStringLiteral("password"), QStringLiteral("factory-password"));
+        factorySettings.setValue(QStringLiteral("mountpoint"), QStringLiteral("AUTO"));
+        factorySettings.sync();
+        require(factorySettings.status() == QSettings::NoError, "private test defaults are written");
+    }
+    QTemporaryDir externalSettingsDir;
+    require(externalSettingsDir.isValid(), "external settings fixture is isolated");
+    {
+        QSettings externalFactory(externalSettingsDir.filePath(
+            QStringLiteral("VaporView/rtk_factory_default.local.ini")), QSettings::IniFormat);
+        externalFactory.setValue(QStringLiteral("server"), QStringLiteral("external.example.invalid"));
+        externalFactory.setValue(QStringLiteral("username"), QStringLiteral("external-user"));
+        externalFactory.setValue(QStringLiteral("password"), QStringLiteral("external-password"));
+        externalFactory.sync();
+        require(externalFactory.status() == QSettings::NoError, "conflicting external defaults are written");
+    }
+    const bool hadExternalSettingsDir = qEnvironmentVariableIsSet("VAPORVIEW_SETTINGS_DIR");
+    const QByteArray inheritedSettingsDir = qgetenv("VAPORVIEW_SETTINGS_DIR");
+    qputenv("VAPORVIEW_SETTINGS_DIR", externalSettingsDir.path().toUtf8());
+    expectFactoryProfile(QStringLiteral("factory-user"), QStringLiteral("8002"));
+
+    rtkSettings.setValue(QStringLiteral("server"), QStringLiteral(" FACTORY.EXAMPLE.INVALID "));
+    rtkSettings.setValue(QStringLiteral("mountpoint_confirmed"), false);
+    rtkSettings.remove(QStringLiteral("mountpoint"));
+    rtkSettings.remove(QStringLiteral("password"));
+    rtkSettings.sync();
+    // The Windows main-window layout test uses NativeFormat in its settings sandbox.
+    QSettings::setDefaultFormat(QSettings::NativeFormat);
+    expectFactoryProfile(QStringLiteral("factory-user"), QStringLiteral("8002"));
+    QSettings::setDefaultFormat(QSettings::IniFormat);
+    rtkSettings.sync();
+    require(rtkSettings.value(QStringLiteral("password")).toString() == QStringLiteral("factory-password"),
+            "missing credentials are backfilled in the existing profile");
+
+    const auto expectNoFactoryCredentials = [&rtkSettings](
+        const QString& server, const QString& port, const QString& username) {
+        rtkSettings.clear();
+        rtkSettings.setValue(QStringLiteral("server"), server);
+        rtkSettings.setValue(QStringLiteral("port"), port);
+        if (!username.isEmpty())
+        {
+            rtkSettings.setValue(QStringLiteral("username"), username);
+        }
+        rtkSettings.sync();
+        RtkConfigDialog dialog(nullptr, false);
+        const auto *usernameEdit = dialog.findChild<QLineEdit *>(QStringLiteral("rtkUsernameEdit"));
+        const auto *passwordEdit = dialog.findChild<QLineEdit *>(QStringLiteral("rtkPasswordEdit"));
+        const auto *mountpoint = dialog.findChild<QComboBox *>(QStringLiteral("rtkMountpointCombo"));
+        require(usernameEdit && usernameEdit->text() == username &&
+                    passwordEdit && passwordEdit->text().isEmpty() &&
+                    mountpoint && mountpoint->currentText() == QStringLiteral("请先检测"),
+                "unmatched caster profiles do not display private authentication or mountpoint defaults");
+        rtkSettings.sync();
+        require(!rtkSettings.contains(QStringLiteral("password")) &&
+                    !rtkSettings.contains(QStringLiteral("mountpoint")) &&
+                    !rtkSettings.contains(QStringLiteral("mountpoint_confirmed")) &&
+                    rtkSettings.value(QStringLiteral("username")).toString() == username,
+                "unmatched caster profiles do not persist private factory defaults");
+    };
+    expectNoFactoryCredentials(QStringLiteral("other.example.com"), QStringLiteral("8002"), {});
+    expectNoFactoryCredentials(QStringLiteral("factory.example.invalid"), QStringLiteral("8003"), {});
+    expectNoFactoryCredentials(QStringLiteral("factory.example.invalid"), QStringLiteral("8002"),
+                               QStringLiteral("profile-user"));
+
+    const QByteArray sandboxConfigPath = qgetenv("VAPORVIEW_CONFIG_FILE");
+    qunsetenv("VAPORVIEW_CONFIG_FILE");
+    expectNoFactoryCredentials(QStringLiteral("factory.example.invalid"), QStringLiteral("8002"), {});
+    qputenv("VAPORVIEW_CONFIG_FILE", sandboxConfigPath);
+    if (hadExternalSettingsDir)
+    {
+        qputenv("VAPORVIEW_SETTINGS_DIR", inheritedSettingsDir);
+    }
+    else
+    {
+        qunsetenv("VAPORVIEW_SETTINGS_DIR");
+    }
+
+    QByteArray casterRequest;
+    QTcpServer unauthenticatedCaster;
+    require(unauthenticatedCaster.listen(QHostAddress::LocalHost, 0), "test caster listens on loopback");
+    QObject::connect(&unauthenticatedCaster, &QTcpServer::newConnection, [&]() {
+        QTcpSocket *socket = unauthenticatedCaster.nextPendingConnection();
+        QObject::connect(socket, &QTcpSocket::readyRead, socket, [&, socket]() {
+            casterRequest += socket->readAll();
+            if (casterRequest.contains("\r\n\r\n"))
+            {
+                socket->write("HTTP/1.0 200 OK\r\nContent-Length: 16\r\n\r\nENDSOURCETABLE\r\n");
+                socket->disconnectFromHost();
+            }
+        });
+    });
+    for (const bool blockSaveSignals : {false, true})
+    {
+        for (const bool changePort : {false, true})
+        {
+            rtkSettings.clear();
+            rtkSettings.sync();
+            {
+                RtkConfigDialog dialog(nullptr, false);
+                auto *serverEdit = dialog.findChild<QLineEdit *>(QStringLiteral("rtkServerEdit"));
+                auto *portEdit = dialog.findChild<QLineEdit *>(QStringLiteral("rtkPortEdit"));
+                auto *usernameEdit = dialog.findChild<QLineEdit *>(QStringLiteral("rtkUsernameEdit"));
+                auto *passwordEdit = dialog.findChild<QLineEdit *>(QStringLiteral("rtkPasswordEdit"));
+                require(serverEdit && portEdit && usernameEdit && passwordEdit &&
+                            !usernameEdit->text().isEmpty() && !passwordEdit->text().isEmpty(),
+                        "factory credentials start filled at the factory endpoint");
+                auto *endpointEdit = changePort ? portEdit : serverEdit;
+                endpointEdit->blockSignals(blockSaveSignals);
+                endpointEdit->setText(changePort ? QStringLiteral("8003") : QStringLiteral("other.example.com"));
+                if (!blockSaveSignals)
+                {
+                    require(usernameEdit->text().isEmpty() && passwordEdit->text().isEmpty(),
+                            "changing only the host or port immediately clears factory credentials");
+                }
+            }
+            rtkSettings.sync();
+            require(rtkSettings.value(QStringLiteral("username")).toString().isEmpty() &&
+                        rtkSettings.value(QStringLiteral("password")).toString().isEmpty(),
+                    "saving a changed endpoint does not store factory credentials");
+        }
+    }
+    rtkSettings.clear();
+    rtkSettings.sync();
+    {
+        RtkConfigDialog dialog(nullptr, false);
+        auto *serverEdit = dialog.findChild<QLineEdit *>(QStringLiteral("rtkServerEdit"));
+        auto *portEdit = dialog.findChild<QLineEdit *>(QStringLiteral("rtkPortEdit"));
+        auto *usernameEdit = dialog.findChild<QLineEdit *>(QStringLiteral("rtkUsernameEdit"));
+        auto *passwordEdit = dialog.findChild<QLineEdit *>(QStringLiteral("rtkPasswordEdit"));
+        auto *fetchButton = dialog.findChild<QPushButton *>(QStringLiteral("rtkFetchMountpointsButton"));
+        require(serverEdit && portEdit && usernameEdit && passwordEdit && fetchButton,
+                "endpoint and fetch controls exist");
+        {
+            const QSignalBlocker blockServer(serverEdit);
+            const QSignalBlocker blockPort(portEdit);
+            serverEdit->setText(QStringLiteral("127.0.0.1"));
+            portEdit->setText(QString::number(unauthenticatedCaster.serverPort()));
+        }
+        fetchButton->click();
+        require(processEventsUntil(5000, [&]() {
+                    return casterRequest.contains("\r\n\r\n") && !dialog.hasActiveExternalOperation();
+                }),
+                "mountpoint detection reaches the changed endpoint");
+        require(!casterRequest.toLower().contains("authorization:") &&
+                    usernameEdit->text().isEmpty() && passwordEdit->text().isEmpty(),
+                "detection clears factory credentials even when endpoint signals were blocked");
+    }
+    rtkSettings.clear();
+    rtkSettings.sync();
+    {
+        RtkConfigDialog dialog(nullptr, false);
+        auto *serverEdit = dialog.findChild<QLineEdit *>(QStringLiteral("rtkServerEdit"));
+        auto *usernameEdit = dialog.findChild<QLineEdit *>(QStringLiteral("rtkUsernameEdit"));
+        auto *passwordEdit = dialog.findChild<QLineEdit *>(QStringLiteral("rtkPasswordEdit"));
+        require(serverEdit && usernameEdit && passwordEdit, "credential editing controls exist");
+        usernameEdit->selectAll();
+        QKeyEvent manualEdit(QEvent::KeyPress, Qt::Key_X, Qt::NoModifier, QStringLiteral("x"));
+        QApplication::sendEvent(usernameEdit, &manualEdit);
+        serverEdit->setText(QStringLiteral("other.example.com"));
+        require(usernameEdit->text() == QStringLiteral("x") && passwordEdit->text().isEmpty(),
+                "editing the username preserves it without preserving the factory password");
+    }
+    require(QFile::remove(factoryPath), "private test defaults are removed");
+    rtkSettings.clear();
+
     rtkSettings.setValue(QStringLiteral("server"), QStringLiteral("unsaved.normal.caster"));
     rtkSettings.setValue(QStringLiteral("port"), QStringLiteral("8002"));
     rtkSettings.setValue(QStringLiteral("username"), QStringLiteral("saved-user"));
@@ -121,16 +322,7 @@ int main(int argc, char **argv)
     QSettings(QStringLiteral("VaporView"), QStringLiteral("SerialPortHistory"))
         .setValue(QStringLiteral("ports"), QStringList{QStringLiteral("COM77")});
 
-    if (qEnvironmentVariableIsEmpty("QT_QPA_PLATFORM"))
-    {
-#ifdef Q_OS_WIN
-        qputenv("QT_QPA_PLATFORM", QByteArrayLiteral("windows"));
-#else
-        qputenv("QT_QPA_PLATFORM", QByteArrayLiteral("offscreen"));
-#endif
-    }
     qputenv("VAPORVIEW_ENABLE_STARTUP_RTK_MOUNTPOINT_FETCH_IN_TESTS", QByteArrayLiteral("1"));
-    QApplication app(argc, argv);
 
     {
         RtkConfigDialog testResidueDialog(nullptr, false);
@@ -167,7 +359,7 @@ int main(int argc, char **argv)
     rtkSettings.setValue(QStringLiteral("server"), QStringLiteral("127.0.0.1"));
     rtkSettings.setValue(QStringLiteral("port"), QStringLiteral("60844"));
     rtkSettings.setValue(QStringLiteral("mountpoint"), QStringLiteral("AUTO"));
-    rtkSettings.setValue(QStringLiteral("mountpoint_confirmed"), true);
+    rtkSettings.setValue(QStringLiteral("mountpoint_confirmed"), false);
     rtkSettings.sync();
     {
         RtkConfigDialog loopbackResidueDialog(nullptr, false);
@@ -182,9 +374,8 @@ int main(int argc, char **argv)
                     loopbackResiduePort->text() == QStringLiteral("8002"),
                 "saved loopback caster test residue is cleared back to the WGS84 default caster");
         require(loopbackResidueMountpoint &&
-                    loopbackResidueMountpoint->currentText() == QStringLiteral("请先检测") &&
-                    loopbackResidueMountpoint->findText(QStringLiteral("AUTO")) < 0,
-                "saved AUTO mountpoint shows the detect-first prompt until mountpoints are detected");
+                    loopbackResidueMountpoint->currentText() == QStringLiteral("AUTO"),
+                "saved AUTO is retained before mountpoint detection");
     }
 
     {
@@ -218,14 +409,19 @@ int main(int argc, char **argv)
     QTcpServer caster;
     require(caster.listen(QHostAddress::LocalHost, 0), "local sourcetable test server starts");
     int mountpointRequestCount = 0;
-    QObject::connect(&caster, &QTcpServer::newConnection, [&caster, &mountpointRequestCount]() {
+    bool casterListsAuto = true;
+    QObject::connect(&caster, &QTcpServer::newConnection, [&]() {
         while (QTcpSocket *socket = caster.nextPendingConnection())
         {
-            QObject::connect(socket, &QTcpSocket::readyRead, socket, [socket, &mountpointRequestCount]() {
+            QObject::connect(socket, &QTcpSocket::readyRead, socket, [socket, &mountpointRequestCount, &casterListsAuto]() {
                 socket->readAll();
                 ++mountpointRequestCount;
-                const QByteArray body =
-                    "STR;AUTO;Auto mountpoint;RTCM 3;1004(1);2;GPS;NONE;B;N;0;0;VaporView;none;B;N;0;\r\n"
+                QByteArray body;
+                if (casterListsAuto)
+                {
+                    body += "STR;AUTO;Auto mountpoint;RTCM 3;1004(1);2;GPS;NONE;B;N;0;0;VaporView;none;B;N;0;\r\n";
+                }
+                body +=
                     "STR;PERSISTED_MOUNTPOINT;Saved mountpoint;RTCM 3;1004(1);2;GPS;NONE;B;N;0;0;VaporView;none;B;N;0;\r\n"
                     "STR;RTCM32_GPS_LONG_WIDEST;Long mountpoint;RTCM 3;1004(1);2;GPS;NONE;B;N;0;0;VaporView;none;B;N;0;\r\n"
                     "STR;RTCM30_GG;Short mountpoint;RTCM 3;1004(1);2;GPS;NONE;B;N;0;0;VaporView;none;B;N;0;\r\n"
@@ -619,6 +815,24 @@ int main(int argc, char **argv)
                 "mountpoint popup opens without a default selected-row highlight");
     }
     singleLevelMountpointCombo->hidePopup();
+
+    auto *mountpointLog = dialog.findChild<QTextEdit *>(QStringLiteral("rtkServiceLogTextEdit"));
+    require(mountpointLog, "RTK service log exists for mountpoint reporting");
+    mountpointLog->clear();
+    casterListsAuto = false;
+    const int requestCountWithoutAuto = mountpointRequestCount + 1;
+    fetchMountpointsButton->click();
+    require(processEventsUntil(4000, [&]() {
+                return mountpointRequestCount >= requestCountWithoutAuto && !dialog.hasActiveExternalOperation();
+            }),
+            "mountpoint detection completes when the sourcetable omits AUTO");
+    require(mountpointCombo->findText(QStringLiteral("AUTO")) < 0 &&
+                mountpointCombo->currentText() == QStringLiteral("AUTO"),
+            "sourcetable omission retains AUTO as the current mountpoint");
+    require(mountpointLog->toPlainText().contains(QStringLiteral("当前:")) &&
+                mountpointLog->toPlainText().contains(QStringLiteral("AUTO")) &&
+                !mountpointLog->toPlainText().contains(QStringLiteral("请选择一个挂载点")),
+            "mountpoint detection reports AUTO without prompting for another mountpoint");
 
     for (auto *combo : {timeoutCombo, reconnectCombo, outputPortCombo})
     {
