@@ -83,18 +83,31 @@ MotionControlPage::MotionControlPage(QWidget *parent, const QString& sdkDirector
     auto *outer = new QVBoxLayout(this); outer->setContentsMargins(0, 0, 0, 0); outer->setSpacing(0); outer->setAlignment(Qt::AlignTop);
     auto *connectionControls = new QWidget(this);
     connectionControls->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
-    auto *connectionLayout = new QHBoxLayout(connectionControls);
+    auto *rows = new QVBoxLayout(connectionControls);
+    rows->setContentsMargins(0, 0, 0, 0);
+    rows->setSpacing(8);
+    auto *portRow = new QHBoxLayout;
+    portRow->setSpacing(8);
+    rows->addLayout(portRow);
+    auto *connectionLayout = new QHBoxLayout;
+    rows->addLayout(connectionLayout);
     connectionLayout->setContentsMargins(0, 0, 0, 0); connectionLayout->setSpacing(4);
 
     s.connection = new QLabel(connectionControls);
     s.connection->setObjectName(QStringLiteral("emFwc3ConnectionState"));
     s.connection->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
     s.connection->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
+    auto *portLabel = label(connectionControls, "串口", "Port");
+    portLabel->setObjectName(QStringLiteral("emFwc3PortLabel"));
+    portLabel->setWordWrap(false);
+    portRow->addWidget(portLabel);
     s.port = new SingleLevelPopupComboBox(connectionControls); s.port->setEditable(true); s.port->setInsertPolicy(QComboBox::NoInsert);
-    s.port->setObjectName(QStringLiteral("emFwc3Port")); s.port->setFixedWidth(110);
+    s.port->setObjectName(QStringLiteral("emFwc3Port"));
+    portLabel->setBuddy(s.port);
+    s.port->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
     s.port->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
-    s.port->setMinimumContentsLength(8); connectionLayout->addWidget(s.port);
-    s.refreshPorts = button(connectionControls, "emFwc3RefreshPorts", "刷新串口", "Refresh"); connectionLayout->addWidget(s.refreshPorts);
+    s.port->setMinimumContentsLength(8); portRow->addWidget(s.port, 1);
+    s.refreshPorts = button(connectionControls, "emFwc3RefreshPorts", "刷新串口", "Refresh"); portRow->addWidget(s.refreshPorts);
     s.connect = button(connectionControls, "emFwc3Connect", "连接", "Connect"); connectionLayout->addWidget(s.connect);
     s.disconnect = button(connectionControls, "emFwc3Disconnect", "断开", "Disconnect"); connectionLayout->addWidget(s.disconnect);
     connectionLayout->addStretch(1);
@@ -386,7 +399,7 @@ void MotionControlPage::setLanguage(bool english)
 }
 void MotionControlPage::setTheme(bool dark, int fontScalePercent)
 {
-    state_->port->setFixedWidth(qRound(80 * fontScalePercent / 100.0));
+    state_->port->setMinimumWidth(qRound(320 * fontScalePercent / 100.0));
     for (int i = 0; i < 3; ++i) {
         state_->targets[i]->setFixedWidth(qRound(100 * fontScalePercent / 100.0));
         state_->steps[i]->setFixedWidth(qRound(100 * fontScalePercent / 100.0));
