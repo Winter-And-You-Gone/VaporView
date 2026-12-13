@@ -3,6 +3,7 @@
 #include "TelemetryCodec.h"
 #include "ground/devices/RemoteSkyController.h"
 
+#include <QElapsedTimer>
 #include <QMetaObject>
 #include <QPointer>
 
@@ -535,10 +536,25 @@ void EpsilonDeviceSession::dispatchLocal(PendingOperation pending)
         pending.local_device_operation.live_collector.reset();
         pending.local_device_operation.exchange=[call=fpga_call_](const std::string& command,int interval) {
             const auto data=QByteArray::fromStdString(command);
+            QElapsedTimer elapsed;
+            elapsed.start();
             const auto result=call({{"op","epsilon_mailbox"},{"kind",0},{"target",0},
                 {"timeout_ms",qBound(100,interval+500,10000)},{"data",QString::fromLatin1(data.toBase64())}});
             if(!result.value("ok").toBool())throw std::runtime_error(result.value("detail").toString().toStdString());
-            return QByteArray::fromBase64(result.value("data").toString().toLatin1()).toStdString();
+            // The mailbox can finish after only 50 ms of UART silence. Keep the
+            // requested command interval on the EPSILON worker even on fast ACKs.
+            const auto remaining = interval - elapsed.elapsed();
+            if (remaining > 0 && command != "#fdeconfig\r\n")
+                QThread::msleep(static_cast<unsigned long>(remaining));
+            // Map verified stream recovery to the exchange's exit success token.
+            // No parameter or save acknowledgement may be inferred from navigation.
+            if (command == "#fdeconfig\r\n" && result.value("navigation_resumed").toBool())
+                return std::string("*#OK\r\n");
+            auto reply = QByteArray::fromBase64(result.value("data").toString().toLatin1());
+            // The last navigation packet can directly precede the ASCII entry ACK.
+            if (command == "#fconfig\r\n" && reply.trimmed().endsWith("\xfd*#OK") && !reply.contains("*#ERROR"))
+                return std::string("*#OK\r\n");
+            return reply.toStdString();
         };
     }
     if (pending.operation == EpsilonOperation::CalibrateMagnetic2D || pending.operation == EpsilonOperation::CalibrateMagnetic3D)

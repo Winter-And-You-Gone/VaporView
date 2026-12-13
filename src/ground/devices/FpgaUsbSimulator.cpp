@@ -193,7 +193,7 @@ public:
         if(fault=="legacy_extensions")extensions_=1;
         else if(fault=="tec103_lc1_disconnected")tec103Lc1Disconnected_=true;
         else if(fault=="tec103_lc1_reconnected")tec103Lc1Disconnected_=false;
-        else if(fault=="parameter_timeout" || fault=="parameter_mismatch" || fault=="epsilon_error" || fault=="tec103_timeout")fault_=fault;
+        else if(fault=="parameter_timeout" || fault=="parameter_mismatch" || fault=="epsilon_error" || fault=="epsilon_exit_stream" || fault=="epsilon_exit_timeout" || fault=="tec103_timeout")fault_=fault;
         else if (fault == "missing_cycle") missingCycle_ = true;
         else if (fault == "latch_dlia") {
             for (quint32 base : {0x5000u,0x5100u}) regs_[base+12] |= 0x84;
@@ -622,6 +622,11 @@ private:
                 mailboxResponse_="*#ERROR\r\n";
                 if(fault_=="epsilon_error")fault_.clear();
                 else if(command=="#fconfig") {epsilonConfig_=true;mailboxResponse_="*#OK\r\n";}
+                else if(command=="#fdeconfig" && fault_.startsWith("epsilon_exit_")) {
+                    code=1;mailboxResponse_=QByteArray(2048,'\0');
+                    if(fault_=="epsilon_exit_stream") {epsilonConfig_=false;++regs_[0x6220];}
+                    fault_.clear();
+                }
                 else if(command=="#fdeconfig") {epsilonConfig_=false;mailboxResponse_="*#OK\r\n";}
                 else if(epsilonConfig_) {
                     if(command=="#fsave")mailboxResponse_="*#OK\r\n";
