@@ -5,6 +5,8 @@
 
 #include <QtGlobal>
 
+namespace VaporView::FpgaSensor { struct EpsilonDisplayPosition; }
+
 class GnssPanel;
 class Hc2aPanel;
 class ImuPanel;
@@ -60,7 +62,8 @@ public:
     void updateEnvironmentData(const VaporView::EpsilonData& epsilon,
                                const VaporView::PtbData& ptb,
                                const VaporView::Hc2aData& hc2a,
-                               const VaporView::LidarData& lidar);
+                               const VaporView::LidarData& lidar,
+                               const FpgaSensor::EpsilonDisplayPosition *position = nullptr);
     void clearTemperatureHistory();
     void updateTemperatureData(const VaporView::TemperatureControllerData& temperature, double recordedSeconds = -1);
     void updateTemperatureRate(double rateHz);

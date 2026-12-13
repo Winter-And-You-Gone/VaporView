@@ -176,13 +176,36 @@ void FpgaDeviceController::executeExtension(const QJsonObject& request, bool pol
         for(int i=0;i<(data.size()+3)/4;++i) {
             auto word=data.mid(i*4,4).leftJustified(4,'\0');write(0x6268,qFromLittleEndian<quint32>(word.constData()));
         }
-        verify(0x626c,quint32((data.size()+3)/4));write(0x6240,1);
+        verify(0x626c,quint32((data.size()+3)/4));
+        const bool exiting = kind == 0 && data == "#fdeconfig\r\n";
+        if (exiting) {
+            read(0x6220);
+            callback([this] { extensionResult_["frames_before_exit"] = double(registers_.value(0x6220)); });
+        }
+        write(0x6240,1);
         waitFor(0x624c,0x30000,0x20000);read(0x6250,4);read(0x627c);
-        callback([this,kind,data] {
+        if (exiting) read(0x6220);
+        callback([this,kind,data,exiting] {
             const quint32 state=registers_.value(0x624c);
             extensionResult_["status"]=double(state);
             const bool counter=registers_.value(0x6254)==quint32(extensionResult_.value("baseline").toDouble())+1u;
             if(state!=0x20000 || !counter || registers_.value(0x6258)!=quint32(extensionResult_.value("failure_baseline").toDouble())) {
+                // Continuous FDILink output prevents the mailbox from observing
+                // 50 ms of silence. Only a fresh, single exit may use frame evidence.
+                if (exiting && state == 0x20001 && registers_.value(0x625c) == 2048 &&
+                    registers_.value(0x6254) == quint32(extensionResult_.value("baseline").toDouble()) &&
+                    registers_.value(0x6258) == quint32(extensionResult_.value("failure_baseline").toDouble()) + 1u &&
+                    registers_.value(0x6220) > quint32(extensionResult_.value("frames_before_exit").toDouble())) {
+                    extensionResult_["navigation_resumed"] = true;
+                    return;
+                }
+                if (kind == 0 && state == 0x20001) {
+                    const auto stage = data == "#fdeconfig\r\n" ? QStringLiteral("退出配置模式") :
+                        data == "#fconfig\r\n" ? QStringLiteral("进入配置模式") : QStringLiteral("命令");
+                    fail(QStringLiteral("EPSILON %1等待回包超时（0x00020001，已接收 %2 字节），未自动重试。")
+                             .arg(stage).arg(registers_.value(0x625c)));
+                    return;
+                }
                 fail(QStringLiteral("EPSILON 邮箱事务失败，状态 0x%1；未自动重试。").arg(state,8,16,QLatin1Char('0')));return;
             }
             extensionResult_["uart_bytes"]=double(registers_.value(0x6250));

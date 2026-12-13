@@ -32,6 +32,13 @@ struct Ai8Sample
     bool setSucceeded = false;
 };
 
+struct EpsilonDisplayPosition
+{
+    double latitude, longitude, height;
+    std::chrono::steady_clock::time_point received;
+    bool rawGnss;
+};
+
 struct AdaptedMeasurements
 {
     Reading reading;
@@ -39,6 +46,7 @@ struct AdaptedMeasurements
     std::optional<EpsilonData> epsilon;
     std::optional<Ai8Sample> ai8;
     std::optional<Ai8TemperatureControllerProtocol::LiveData> ai8Live;
+    std::optional<EpsilonDisplayPosition> epsilonDisplayPosition;
     bool epsilonStatusFresh = false;
     bool orientationInitialized = false;
     bool navigationInitialized = false;
@@ -64,6 +72,7 @@ public:
         rates_.remove(source);
         if(source==0x42) {
             btHeadingTick_.reset();btAltitudeTick_.reset();btUtcTick_.reset();btFixTick_.reset();
+            rawPosition_.reset();fusedPosition_.reset();
             epsilon_={};epsilonStatusTimestamp_.reset();epsilonPosition_={};epsilonVelocity_={};
             for(int id=0;id<256;++id)rates_.remove(quint16(0x4200+id));
         }
@@ -94,6 +103,11 @@ private:
     EpsilonData epsilon_;
     std::optional<quint64> epsilonStatusTimestamp_;
     NavigationSample epsilonPosition_, epsilonVelocity_;
+    struct DisplaySample {
+        quint64 tick;
+        EpsilonDisplayPosition position;
+    };
+    std::optional<DisplaySample> rawPosition_, fusedPosition_;
     quint64 epsilonStatusMaxAgeTicks_;
     int ai8Channel_;
     quint64 ai8ScanMaxAgeTicks_ = 500000000ULL;

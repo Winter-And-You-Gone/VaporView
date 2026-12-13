@@ -203,6 +203,13 @@ int main(int argc,char** argv) {
     result=mailbox(0,"#fconfig\r\n");check(result.value("ok").toBool() && !result.value("verified").toBool(),"mailbox transport completion is not device verification");
     transport->injectFault("epsilon_error");result=mailbox(0,"#fparam get GNSS_L_IMU_ANT1_X\r\n");
     check(result.value("ok").toBool() && QByteArray::fromBase64(result.value("data").toString().toLatin1()).contains("ERROR"),"device ASCII error preserved through transport");
+    transport->injectFault("epsilon_exit_timeout");result=mailbox(0,"#fdeconfig\r\n");
+    check(!result.value("ok").toBool() && result.value("detail").toString().contains("0x00020001"),
+          "a full mailbox without new valid navigation frames cannot confirm exit");
+    transport->injectFault("epsilon_exit_stream");result=mailbox(0,"#fdeconfig\r\n");
+    check(result.value("ok").toBool() && result.value("navigation_resumed").toBool() &&
+          result.value("status").toInt()==0x20001 && !result.value("verified").toBool(),
+          "resumed navigation confirms exit without claiming an ASCII acknowledgement");
     Ground::EpsilonDeviceOperation operation;operation.exchange=[&](const std::string& command,int) {
         const auto r=mailbox(0,QByteArray::fromStdString(command));return QByteArray::fromBase64(r.value("data").toString().toLatin1()).toStdString();
     };
