@@ -269,15 +269,15 @@ void MainWindow::loadModernStyleSheet()
             "TemperatureControllerPanel QStackedWidget#temperatureChannelStack { background-color: transparent; border: none; }"
             "TemperatureControllerPanel QPushButton[temperatureChannelSelector=\"true\"] { background-color: transparent; border: none; border-radius: 6px; color: @vv-text; font-size: 14px; font-weight: 500; min-height: 30px; max-height: 30px; padding: 0px 10px; text-align: center; outline: none; }"
             "TemperatureControllerPanel QPushButton[temperatureChannelSubSelector=\"true\"] { background-color: transparent; border: none; border-radius: 6px; color: @vv-text; font-size: 14px; font-weight: 500; min-height: 30px; max-height: 30px; padding: 0px 8px; text-align: center; outline: none; }"
-            "TemperatureControllerPanel QPushButton[temperatureChannelSelector=\"true\"]:checked { background-color: @vv-surface; color: @vv-primary; font-weight: 600; }"
-            "TemperatureControllerPanel QPushButton[temperatureChannelSelector=\"true\"]:!checked:hover { background-color: @vv-primary-subtle; color: @vv-primary; }"
-            "TemperatureControllerPanel QPushButton[temperatureChannelSubSelector=\"true\"]:checked { background-color: @vv-surface; color: @vv-primary; font-weight: 600; }"
-            "TemperatureControllerPanel QPushButton[temperatureChannelSubSelector=\"true\"]:!checked:hover { background-color: @vv-primary-subtle; color: @vv-primary; }"
+            "TemperatureControllerPanel QPushButton[temperatureChannelSelector=\"true\"]:checked { background-color: transparent; color: @vv-primary-hover; font-weight: 600; }"
+            "TemperatureControllerPanel QPushButton[temperatureChannelSelector=\"true\"]:!checked:hover { background-color: @vv-primary-subtle; color: @vv-primary-hover; }"
+            "TemperatureControllerPanel QPushButton[temperatureChannelSubSelector=\"true\"]:checked { background-color: transparent; color: @vv-primary-hover; font-weight: 600; }"
+            "TemperatureControllerPanel QPushButton[temperatureChannelSubSelector=\"true\"]:!checked:hover { background-color: @vv-primary-subtle; color: @vv-primary-hover; }"
             "TemperatureControllerPanel QPushButton[temperatureOutputEnableSwitch=\"true\"] { background-color: transparent; border: none; padding: 0px; margin: 0px; min-width: 106px; max-width: 106px; min-height: 34px; max-height: 34px; outline: none; }"
             "QWidget#ai8TemperatureControllerPanel QFrame#ai8NavigationBar { background-color: @vv-surface-alt; border: 1px solid @vv-border; border-radius: 8px; }"
             "QWidget#ai8TemperatureControllerPanel QFrame#ai8NavigationBar QPushButton { background-color: transparent; border: none; border-radius: 6px; color: @vv-text; font-size: 14px; font-weight: 500; min-height: 30px; max-height: 30px; padding: 0px 10px; text-align: center; outline: none; }"
-            "QWidget#ai8TemperatureControllerPanel QFrame#ai8NavigationBar QPushButton:checked { background-color: @vv-surface; color: @vv-primary; font-weight: 600; }"
-            "QWidget#ai8TemperatureControllerPanel QFrame#ai8NavigationBar QPushButton:!checked:hover { background-color: @vv-primary-subtle; color: @vv-primary; }"
+            "QWidget#ai8TemperatureControllerPanel QFrame#ai8NavigationBar QPushButton:checked { background-color: transparent; color: @vv-primary-hover; font-weight: 600; }"
+            "QWidget#ai8TemperatureControllerPanel QFrame#ai8NavigationBar QPushButton:!checked:hover { background-color: @vv-primary-subtle; color: @vv-primary-hover; }"
             "QWidget#ai8TemperatureControllerPanel QFrame#ai8MainContentCard { background-color: @vv-surface-raised; border: 1px solid @vv-border; border-radius: 8px; }"
             "QWidget#ai8TemperatureControllerPanel QStackedWidget#ai8ParameterStack, QWidget#ai8TemperatureControllerPanel QStackedWidget#ai8DetailParametersStack { background-color: transparent; border: none; }"
             "QWidget#ai8TemperatureControllerPanel QFrame#ai8DetailParametersCard { background-color: @vv-surface-raised; border: 1px solid @vv-border; border-radius: 8px; }"
@@ -361,7 +361,7 @@ QWidget#waveformChannelHeader QComboBox#waterCalibrationComboBox816 {
     state_->base_style_sheet_.replace("url(lucide/chevron-up-primary.svg)", QString("url(%1)").arg(chevronUpPrimaryIconPath));
 }
 
-QString temperatureControllerConfigStyleSheet()
+QString temperatureControllerConfigStyleSheet(bool dark)
 {
     return QStringLiteral(
         "QWidget#temperatureTitleStatusStrip { background-color: transparent; border: none; }"
@@ -381,10 +381,10 @@ QString temperatureControllerConfigStyleSheet()
         "TemperatureControllerPanel QStackedWidget#temperatureChannelStack { background-color: transparent; border: none; }"
         "TemperatureControllerPanel QPushButton[temperatureChannelSelector=\"true\"] { background-color: transparent; border: none; border-radius: 6px; color: @vv-text; font-size: 14px; font-weight: 500; min-height: 30px; max-height: 30px; padding: 0px 10px; text-align: center; outline: none; }"
         "TemperatureControllerPanel QPushButton[temperatureChannelSubSelector=\"true\"] { background-color: transparent; border: none; border-radius: 6px; color: @vv-text; font-size: 14px; font-weight: 500; min-height: 30px; max-height: 30px; padding: 0px 8px; text-align: center; outline: none; }"
-        "TemperatureControllerPanel QPushButton[temperatureChannelSelector=\"true\"]:checked { background-color: @vv-surface; color: @vv-primary; font-weight: 600; }"
-        "TemperatureControllerPanel QPushButton[temperatureChannelSelector=\"true\"]:!checked:hover { background-color: @vv-primary-subtle; color: @vv-primary; }"
-        "TemperatureControllerPanel QPushButton[temperatureChannelSubSelector=\"true\"]:checked { background-color: @vv-surface; color: @vv-primary; font-weight: 600; }"
-        "TemperatureControllerPanel QPushButton[temperatureChannelSubSelector=\"true\"]:!checked:hover { background-color: @vv-primary-subtle; color: @vv-primary; }"
+        "TemperatureControllerPanel QPushButton[temperatureChannelSelector=\"true\"]:checked { background-color: transparent; color: @navigation-accent; font-weight: 600; }"
+        "TemperatureControllerPanel QPushButton[temperatureChannelSelector=\"true\"]:!checked:hover { background-color: @vv-primary-subtle; color: @navigation-accent; }"
+        "TemperatureControllerPanel QPushButton[temperatureChannelSubSelector=\"true\"]:checked { background-color: transparent; color: @navigation-accent; font-weight: 600; }"
+        "TemperatureControllerPanel QPushButton[temperatureChannelSubSelector=\"true\"]:!checked:hover { background-color: @vv-primary-subtle; color: @navigation-accent; }"
         "TemperatureControllerPanel QPushButton[temperatureOutputEnableSwitch=\"true\"] { background-color: transparent; border: none; padding: 0px; margin: 0px; min-width: 106px; max-width: 106px; min-height: 34px; max-height: 34px; outline: none; }"
         "TemperatureControllerPanel QPushButton#temperatureFactoryResetButton { background-color: transparent; border: 1px solid @vv-border; border-radius: 8px; color: @vv-text; font-size: 14px; font-weight: 600; padding: 0px 12px; text-align: center; }"
         "TemperatureControllerPanel QPushButton#temperatureFactoryResetButton:hover { background-color: @vv-title-hover; }"
@@ -393,8 +393,8 @@ QString temperatureControllerConfigStyleSheet()
         "TemperatureControllerPanel QSpinBox[temperatureMaxOutputWarning=\"true\"] { color: @vv-danger; }"
         "QWidget#ai8TemperatureControllerPanel QFrame#ai8NavigationBar { background-color: @vv-surface-alt; border: 1px solid @vv-border; border-radius: 8px; }"
         "QWidget#ai8TemperatureControllerPanel QFrame#ai8NavigationBar QPushButton { background-color: transparent; border: none; border-radius: 6px; color: @vv-text; font-size: 14px; font-weight: 500; min-height: 30px; max-height: 30px; padding: 0px 10px; text-align: center; outline: none; }"
-        "QWidget#ai8TemperatureControllerPanel QFrame#ai8NavigationBar QPushButton:checked { background-color: @vv-surface; color: @vv-primary; font-weight: 600; }"
-        "QWidget#ai8TemperatureControllerPanel QFrame#ai8NavigationBar QPushButton:!checked:hover { background-color: @vv-primary-subtle; color: @vv-primary; }"
+        "QWidget#ai8TemperatureControllerPanel QFrame#ai8NavigationBar QPushButton:checked { background-color: transparent; color: @navigation-accent; font-weight: 600; }"
+        "QWidget#ai8TemperatureControllerPanel QFrame#ai8NavigationBar QPushButton:!checked:hover { background-color: @vv-primary-subtle; color: @navigation-accent; }"
         "QWidget#ai8TemperatureControllerPanel QFrame#ai8MainContentCard { background-color: @vv-surface-raised; border: 1px solid @vv-border; border-radius: 8px; }"
         "QWidget#ai8TemperatureControllerPanel QStackedWidget#ai8ParameterStack, QWidget#ai8TemperatureControllerPanel QStackedWidget#ai8DetailParametersStack { background-color: transparent; border: none; }"
         "QWidget#ai8TemperatureControllerPanel QFrame#ai8DetailParametersCard { background-color: @vv-surface-raised; border: 1px solid @vv-border; border-radius: 8px; }"
@@ -408,7 +408,8 @@ QString temperatureControllerConfigStyleSheet()
         "QLabel#ai8ProtocolStatus[protocolReady=\"true\"] { color: @vv-success; font-weight: 600; }"
         "QLabel#ai8ProtocolStatus[operationFailed=\"true\"] { color: @vv-danger; font-weight: 600; }"
         "Ai8TemperatureControllerPanel QPushButton#ai8WriteParametersButton[primaryAction=\"true\"] { background-color: @vv-primary; border-color: @vv-primary; color: @vv-white; }"
-        "Ai8TemperatureControllerPanel QPushButton#ai8WriteParametersButton[primaryAction=\"true\"]:disabled { background-color: @vv-surface-alt; border-color: @vv-border; color: @vv-text-muted; }");
+        "Ai8TemperatureControllerPanel QPushButton#ai8WriteParametersButton[primaryAction=\"true\"]:disabled { background-color: @vv-surface-alt; border-color: @vv-border; color: @vv-text-muted; }")
+        .replace("@navigation-accent", dark ? "@vv-primary" : "@vv-primary-hover");
 }
 
 QString MainWindow::themedStyleSheet() const
@@ -467,11 +468,11 @@ QWidget#uiTestReplayWindow QSlider::handle:horizontal { background: @vv-primary;
     const QString motorTabsStyle = applyAppThemeTokens(QStringLiteral(R"(
 QPushButton#h300Read { background: @vv-surface-alt; color: @vv-text; border: 1px solid @vv-border; padding: 3px 15px; }
 QPushButton#h300Read:hover { background: @vv-surface-subtle; }
-QFrame#deviceMotorTabs, QFrame#h300TargetTrack { background: @vv-surface-subtle; border: 1px solid @vv-border; border-radius: 8px; }
-QFrame#deviceMotorTabs QPushButton, QFrame#h300TargetTrack QPushButton { background: transparent; color: @vv-text-secondary; border: none; border-radius: 6px; min-height: 20px; padding: 2px 4px; }
+QFrame#deviceMotorTabs, QFrame#h300TargetTrack { background: @vv-surface-alt; border: 1px solid @vv-border; border-radius: 8px; }
+QFrame#deviceMotorTabs QPushButton, QFrame#h300TargetTrack QPushButton { background: transparent; color: @vv-text; border: none; border-radius: 6px; min-height: 20px; padding: 2px 4px; }
 QFrame#h300TargetTrack QPushButton { padding: 2px 12px; }
-QFrame#deviceMotorTabs QPushButton:hover, QFrame#h300TargetTrack QPushButton:hover { background: @vv-surface-alt; }
-QFrame#deviceMotorTabs QPushButton:checked, QFrame#h300TargetTrack QPushButton:checked { background: %1; color: white; }
+QFrame#deviceMotorTabs QPushButton:!checked:hover, QFrame#h300TargetTrack QPushButton:!checked:hover { background: @vv-primary-subtle; color: %1; }
+QFrame#deviceMotorTabs QPushButton:checked, QFrame#h300TargetTrack QPushButton:checked { background: transparent; color: %1; font-weight: 600; }
 )").arg(state_->dark_theme_enabled_ ? QStringLiteral("@vv-primary") : QStringLiteral("@vv-primary-hover")), state_->dark_theme_enabled_);
     const QString compactEnvironmentStyle = QStringLiteral(R"(
 QGroupBox#sensorGroupBox PtbPanel QLabel#rateLabel,
@@ -487,13 +488,13 @@ QGroupBox#sensorGroupBox PtbPanel QLabel#highlightedValue { font-size: 12px; }
               mainCardsTopLevelCardStyle +
               rtkConfigCardStyle + replayStyle + motorTabsStyle + compactEnvironmentStyle +
               applyAppThemeTokens(customTitleBarStyleSheet(true), true) +
-              applyAppThemeTokens(temperatureControllerConfigStyleSheet(), true)
+              applyAppThemeTokens(temperatureControllerConfigStyleSheet(true), true)
         : baseStyle +
               mainCardsScrollBarStyle +
               mainCardsTopLevelCardStyle +
               rtkConfigCardStyle + replayStyle + motorTabsStyle + compactEnvironmentStyle +
               applyAppThemeTokens(customTitleBarStyleSheet(false), false) +
-              applyAppThemeTokens(temperatureControllerConfigStyleSheet(), false);
+              applyAppThemeTokens(temperatureControllerConfigStyleSheet(false), false);
 }
 
 QString MainWindow::scaledStyleSheet(const QString& styleSheet) const

@@ -8577,6 +8577,7 @@ int main(int argc, char **argv)
         QStringLiteral("ai8ProtocolStatusRow"));
     require(ai8Panel != nullptr && ai8NavigationBar != nullptr &&
                 ai8NavigationBar->testAttribute(Qt::WA_StyledBackground) &&
+                ai8NavigationBar->findChild<QFrame *>("ai8NavigationBarSelectionThumb") &&
                 ai8Stack != nullptr && ai8Stack->count() == 4 &&
                 ai8DetailStack != nullptr && ai8DetailStack->count() == 4 &&
                 ai8MainContentCard != nullptr && ai8TemperaturePlot != nullptr &&
@@ -9695,6 +9696,10 @@ int main(int argc, char **argv)
         temperaturePanel->findChild<QWidget *>(QStringLiteral("temperatureChannelSelectorRow"));
     auto *temperatureChannelTopBar =
         temperaturePanel->findChild<QFrame *>(QStringLiteral("temperatureChannelTopBar"));
+    require(temperaturePanel->findChild<QFrame *>("temperatureChannelTopBarSelectionThumb") &&
+                temperaturePanel->findChildren<QFrame *>("temperatureChannelSubTopBarSelectionThumb").size() == 2 &&
+                temperaturePanel->findChild<QFrame *>("temperatureCommonSettingsSubTopBarSelectionThumb"),
+            "RD105 channel and all three parameter tracks use animated thumbs");
     auto *temperatureChannelTopControlsStack =
         temperaturePanel->findChild<QStackedWidget *>(QStringLiteral("temperatureChannelTopControlsStack"));
     auto *temperatureChannelCommonTopControls1 =

@@ -1,4 +1,5 @@
 #include "StorageManagerDialog.h"
+#include "ground/widgets/NavigationTabs.h"
 #include "CustomTitleBar.h"
 #include "ground/devices/RemoteSkyController.h"
 #include "shared/theme/SingleLevelPopupComboBox.h"
@@ -23,12 +24,13 @@ QString StorageManagerDialog::label(const char* zh, const char* en) const {
     return QString::fromUtf8(english_ ? en : zh);
 }
 StorageManagerDialog::StorageManagerDialog(StorageCatalog::Catalog local, RemoteSkyController* remote, bool english, QWidget* parent)
-    : QDialog(parent), local_(std::move(local)), remote_(remote), english_(english), tabs_(new QTabWidget(this)) {
+    : QDialog(parent), local_(std::move(local)), remote_(remote), english_(english), tabs_(new Ground::Widgets::NavigationTabs(this)) {
     setWindowTitle(label("存储管理", "Storage Manager"));
     resize(1040, 560);
     auto* layout = new QVBoxLayout(this);
     layout->addWidget(tabs_);
     tabs_->setObjectName("storageManagerTabs");
+    tabs_->setStyleSheet("QTabWidget#storageManagerTabs::pane { background: transparent; border: none; }");
     for (int i = 0; i < 2; ++i) {
         auto& p = pages_[i];
         auto* tab = new QWidget;

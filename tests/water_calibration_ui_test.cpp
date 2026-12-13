@@ -16,6 +16,7 @@
 #include <QDateTime>
 #include <QTimer>
 #include <QFrame>
+#include <QVariantAnimation>
 #include <QFileDialog>
 #include <QStackedWidget>
 #include <QToolTip>
@@ -1801,6 +1802,17 @@ int main(int argc,char **argv)
         check(steps[i]->toolTip().contains(expectedInstructions[i]), "each node carries its own detailed instructions");
     auto *tabs=control<QTabWidget>(page,"calibrationWorkspaces");auto *navigation=control<QFrame>(page,"calibrationNavigationBar");
     checkDarkSurfaces(page, tabs);
+    for (auto *track : {navigation, control<QFrame>(page, "calibrationSectionNavigation")}) {
+        auto *thumb = track->findChild<QFrame *>(track->objectName() + "SelectionThumb");
+        auto *motion = track->findChild<QVariantAnimation *>(track->objectName() + "SelectionAnimation");
+        check(thumb && thumb->isVisible() && motion, "both calibration navigation levels show their selection thumb");
+        if (motion->state() == QAbstractAnimation::Running) motion->setCurrentTime(motion->duration());
+        for (auto *button : track->findChildren<QPushButton *>()) {
+            check(track->rect().contains(button->geometry()) && button->width() >= button->fontMetrics().horizontalAdvance(button->text()),
+                  "calibration navigation labels fit their segments");
+            if (button->isChecked()) check(thumb->geometry() == button->geometry(), "calibration selection is aligned");
+        }
+    }
     auto *workspaceCard=control<QFrame>(page,"calibrationWorkspaceCard");
     for(int i=0;i<tabs->count();++i) {
         auto *selector=control<QPushButton>(page,qPrintable(QStringLiteral("calibrationPageSelectorButton%1").arg(i+1)));

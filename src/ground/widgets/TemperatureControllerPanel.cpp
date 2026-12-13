@@ -1,4 +1,5 @@
 #include "ground/widgets/Ai8TemperatureControllerPanel.h"
+#include "ground/widgets/NavigationTabs.h"
 #include "ground/widgets/TemperatureControllerWidgets.h"
 
 #include "SerialBaudRateCapabilities.h"
@@ -1869,6 +1870,7 @@ void TemperatureControllerPanel::setupUi()
     channelTopBarLayout->addWidget(channel_button_1_);
     channelTopBarLayout->addWidget(channel_button_2_);
     channelTopBarLayout->addWidget(common_settings_button_);
+    new VaporView::Ground::Widgets::NavigationThumb(channel_top_bar_);
     device_selector_ = new SegmentedSwitchButton(channelSelectorRow);
     device_selector_->setObjectName(QStringLiteral("tec103DeviceSwitch"));
     device_selector_->hide();
@@ -2217,6 +2219,7 @@ QWidget *TemperatureControllerPanel::createChannelPage(int index)
     barLayout->addWidget(channel.common_params_button, 1);
     barLayout->addWidget(channel.advanced_params_button, 1);
     barLayout->addWidget(channel.sensor_config_button, 1);
+    new VaporView::Ground::Widgets::NavigationThumb(channel.sensor_config_top_bar);
     channel.sensor_config_top_bar->setMinimumWidth(channel.sensor_config_top_bar->sizeHint().width());
 
     auto *subPageRow = new QWidget(page);
@@ -2906,6 +2909,7 @@ QWidget *TemperatureControllerPanel::createCommonSettingsPage()
     subBarLayout->addWidget(common_.common_params_button, 1);
     subBarLayout->addWidget(common_.advanced_params_button, 1);
     subBarLayout->addWidget(common_.sensor_config_button, 1);
+    new VaporView::Ground::Widgets::NavigationThumb(common_.sub_top_bar);
 
     connect(common_.address_spin, &QSpinBox::editingFinished, this, [this]() {
         emit deviceAddressRequested(static_cast<quint16>(common_.address_spin->value()));

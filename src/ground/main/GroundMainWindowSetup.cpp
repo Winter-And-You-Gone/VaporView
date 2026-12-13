@@ -1,4 +1,5 @@
 #include "H300ConfigPanel.h"
+#include "ground/widgets/NavigationTabs.h"
 #include "HomeRadioLinkCard.h"
 #include "SkyHostHistory.h"
 #include "ground/wave/WaterProfileAccumulator.h"
@@ -4072,6 +4073,7 @@ void MainWindow::setupDeviceConfigPage()
     };
     state_->device_config_.attenuator_tab = addTab(QStringLiteral("deviceAttenuatorTab"), 0);
     state_->device_config_.stepper_tab = addTab(QStringLiteral("deviceStepperTab"), 1);
+    new VaporView::Ground::Widgets::NavigationThumb(track);
     state_->device_config_.attenuator_tab->setChecked(true);
     connect(tabs, &QButtonGroup::idClicked, stack, &QStackedWidget::setCurrentIndex);
     stack->setContentsMargins(5, 5, 5, 5);
