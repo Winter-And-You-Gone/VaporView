@@ -2,7 +2,7 @@
 
 #include "ground/navigation/EpsilonConfigPanel.h"
 #include "ground/rtk/RtkConfigDialog.h"
-#include "ground/widgets/SegmentedSwitchMotion.h"
+#include "ground/widgets/NavigationTabs.h"
 #include "shared/theme/AppTheme.h"
 
 #include <QApplication>
@@ -18,7 +18,6 @@
 #include <QPainter>
 #include <QPaintEvent>
 #include <QPen>
-#include <QVariantAnimation>
 #include <QPushButton>
 #include <QScrollArea>
 #include <QSignalBlocker>
@@ -228,31 +227,6 @@ private:
     bool keyboard_focus_indicator_visible_ = false;
 };
 
-class CombinationNavigationSelectionThumb final : public QFrame
-{
-public:
-    using QFrame::QFrame;
-
-protected:
-    void paintEvent(QPaintEvent *event) override
-    {
-        Q_UNUSED(event);
-
-        const QRectF bounds = QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5);
-        if (bounds.width() <= 0.0 || bounds.height() <= 0.0)
-        {
-            return;
-        }
-
-        QPainter painter(this);
-        painter.setRenderHint(QPainter::Antialiasing, true);
-        painter.setPen(Qt::NoPen);
-        painter.setBrush(VaporView::appThemeColor(
-            VaporView::AppThemeColor::SurfaceRaised, VaporView::isDarkThemeEnabled()));
-        painter.drawRoundedRect(bounds, 6, 6);
-    }
-};
-
 } // namespace
 
 QPushButton *createNavigationSectionButton(QWidget *parent)
@@ -306,31 +280,11 @@ CombinationNavigationPage::CombinationNavigationPage(QWidget *differentialPage, 
     navigationTrack->setObjectName(QStringLiteral("combinationNavigationNavigationTrack"));
     navigationTrack->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
     navigation_track_ = navigationTrack;
-    navigationTrack->installEventFilter(this);
     navigationBarLayout->addWidget(navigationTrack);
 
     auto *navigationLayout = new QHBoxLayout(navigationTrack);
     navigationLayout->setContentsMargins(0, 0, 0, 0);
     navigationLayout->setSpacing(4);
-
-    navigation_selection_thumb_ = new CombinationNavigationSelectionThumb(navigationTrack);
-    navigation_selection_thumb_->setObjectName(
-        QStringLiteral("combinationNavigationNavigationSelectionThumb"));
-    navigation_selection_thumb_->setFrameShape(QFrame::NoFrame);
-    navigation_selection_thumb_->setAttribute(Qt::WA_TransparentForMouseEvents);
-    navigation_selection_thumb_->setAttribute(Qt::WA_TranslucentBackground);
-    navigation_selection_thumb_->setAutoFillBackground(false);
-    navigation_selection_animation_ = new QVariantAnimation(this);
-    navigation_selection_animation_->setObjectName(
-        QStringLiteral("combinationNavigationNavigationSelectionAnimation"));
-    navigation_selection_animation_->setDuration(Widgets::kSegmentedSwitchAnimationDurationMs);
-    navigation_selection_animation_->setEasingCurve(QEasingCurve::Linear);
-    connect(navigation_selection_animation_, &QVariantAnimation::valueChanged, this, [this](const QVariant& value) {
-        updateNavigationSelectionFrame(value.toReal());
-    });
-    connect(navigation_selection_animation_, &QVariantAnimation::finished, this, [this]() {
-        syncNavigationSelectionThumb(false);
-    });
 
     section_group_ = new QButtonGroup(this);
     section_group_->setExclusive(true);
@@ -340,7 +294,6 @@ CombinationNavigationPage::CombinationNavigationPage(QWidget *differentialPage, 
         auto *button = createNavigationSectionButton(navigationTrack);
         button->setObjectName(objectName);
         button->setProperty("combinedNavigationEntry", true);
-        button->installEventFilter(this);
         section_group_->addButton(button, static_cast<int>(section));
         navigationLayout->addWidget(button);
         return button;
@@ -350,7 +303,6 @@ CombinationNavigationPage::CombinationNavigationPage(QWidget *differentialPage, 
         QStringLiteral("combinationNavigationStatusButton"), Section::Status);
     differential_button_ = createSectionButton(
         QStringLiteral("combinationNavigationDifferentialButton"), Section::Differential);
-    navigation_selection_thumb_->lower();
     status_button_->raise();
     differential_button_->raise();
     navigationRowLayout->addWidget(navigationBar, 0, Qt::AlignLeft | Qt::AlignVCenter);
@@ -400,7 +352,6 @@ CombinationNavigationPage::CombinationNavigationPage(QWidget *differentialPage, 
         }
 
         button->setProperty("combinedNavigationEntry", true);
-        button->installEventFilter(this);
         if (!epsilon_button_)
             epsilon_button_ = button;
         navigationLayout->addWidget(button);
@@ -410,6 +361,8 @@ CombinationNavigationPage::CombinationNavigationPage(QWidget *differentialPage, 
         }
         button->raise();
     }
+    navigation_selection_thumb_ = new Widgets::NavigationThumb(
+        navigationTrack, QStringLiteral("combinationNavigationNavigation"));
     // Keep the shared capsule structurally stable across all three content pages.
     // The EPSILON entries, including the merged advanced page, remain visible.
     epsilon_config_panel_->setSettingsNavigationVisible(true);
@@ -435,9 +388,6 @@ CombinationNavigationPage::CombinationNavigationPage(QWidget *differentialPage, 
         else
             activateNavigationPage(Section::Epsilon, qobject_cast<QPushButton *>(section_group_->button(id)));
     });
-    connect(section_group_, &QButtonGroup::buttonToggled, this, [this](QAbstractButton *, bool checked) {
-        if (checked) syncNavigationSelectionThumb(true);
-    });
     QWidget::setTabOrder(status_button_, differential_button_);
     QWidget::setTabOrder(differential_button_, epsilon_button_);
 
@@ -452,7 +402,6 @@ CombinationNavigationPage::CombinationNavigationPage(QWidget *differentialPage, 
     updateTexts();
     applyAppearance();
     setStatusSnapshot(StatusSnapshot{});
-    QTimer::singleShot(0, this, [this]() { syncNavigationSelectionThumb(false); });
 }
 
 CombinationNavigationPage::Section CombinationNavigationPage::currentSection() const
@@ -522,7 +471,7 @@ void CombinationNavigationPage::activateNavigationPage(Section section, QPushBut
         const QSignalBlocker blocker(selection);
         selection->setChecked(true);
     }
-    syncNavigationSelectionThumb(true);
+    navigation_selection_thumb_->select(selection);
     if (section == Section::Status || section == Section::Epsilon)
     {
         refreshStatus();
@@ -586,105 +535,6 @@ void CombinationNavigationPage::changeEvent(QEvent *event)
     {
         QTimer::singleShot(0, this, [this]() { applyAppearance(); });
     }
-}
-
-bool CombinationNavigationPage::eventFilter(QObject *watched, QEvent *event)
-{
-    if ((watched == navigation_track_ || (section_group_ && watched == section_group_->checkedButton())) && event &&
-        (event->type() == QEvent::Resize || event->type() == QEvent::LayoutRequest ||
-         event->type() == QEvent::Show))
-    {
-        QTimer::singleShot(0, this, [this]() {
-            if (navigation_selection_animation_ &&
-                navigation_selection_animation_->state() == QAbstractAnimation::Running)
-            {
-                return;
-            }
-            syncNavigationSelectionThumb(false);
-        });
-    }
-    return QWidget::eventFilter(watched, event);
-}
-
-void CombinationNavigationPage::syncNavigationSelectionThumb(bool animated)
-{
-    if (!navigation_selection_thumb_ || !navigation_selection_animation_ || !section_group_ ||
-        !stack_)
-    {
-        return;
-    }
-
-    auto *button = qobject_cast<QPushButton *>(section_group_->checkedButton());
-    if (!button)
-    {
-        return;
-    }
-
-    const QRect targetGeometry = button->geometry();
-    if (targetGeometry.width() <= 0 || targetGeometry.height() <= 0)
-    {
-        QTimer::singleShot(0, this, [this]() { syncNavigationSelectionThumb(false); });
-        return;
-    }
-
-    navigation_selection_thumb_->show();
-    navigation_selection_thumb_->lower();
-    if (!animated || navigation_thumb_rect_.isNull())
-    {
-        navigation_selection_animation_->stop();
-        navigation_thumb_start_rect_ = targetGeometry;
-        navigation_thumb_target_rect_ = targetGeometry;
-        navigation_thumb_start_scale_x_ = navigation_thumb_start_scale_y_ = 1.0;
-        updateNavigationSelectionFrame(1.0);
-        return;
-    }
-
-    if (navigation_thumb_target_rect_ == targetGeometry &&
-        navigation_selection_animation_->state() == QAbstractAnimation::Running)
-        return;
-    if (navigation_thumb_rect_ == targetGeometry && navigation_thumb_scale_x_ == 1.0 &&
-        navigation_thumb_scale_y_ == 1.0)
-    {
-        return;
-    }
-
-    navigation_selection_animation_->stop();
-    navigation_thumb_start_rect_ = navigation_thumb_rect_;
-    const QRectF currentBounds(navigation_selection_thumb_->geometry());
-    navigation_thumb_start_rect_.moveLeft(targetGeometry.left() >= navigation_thumb_rect_.left()
-        ? currentBounds.left() : currentBounds.right() - navigation_thumb_rect_.width());
-    navigation_thumb_target_rect_ = targetGeometry;
-    navigation_thumb_start_scale_x_ = navigation_thumb_scale_x_;
-    navigation_thumb_start_scale_y_ = navigation_thumb_scale_y_;
-    navigation_selection_animation_->setDuration(qApp->property("vaporViewReducedMotion").toBool()
-        ? Widgets::kSegmentedSwitchReducedMotionDurationMs : Widgets::kSegmentedSwitchAnimationDurationMs);
-    navigation_selection_animation_->setStartValue(0.0);
-    navigation_selection_animation_->setEndValue(1.0);
-    navigation_selection_animation_->start();
-}
-
-void CombinationNavigationPage::updateNavigationSelectionFrame(qreal progress)
-{
-    const bool reducedMotion = qApp->property("vaporViewReducedMotion").toBool();
-    const auto motion = Widgets::sampleSegmentedSwitchMotion(
-        progress, navigation_thumb_start_rect_.left(), navigation_thumb_target_rect_.left(),
-        navigation_thumb_start_scale_x_, navigation_thumb_start_scale_y_,
-        std::clamp(navigation_thumb_target_rect_.width() * 2.0 * 0.014, 2.0, 3.5), reducedMotion);
-    navigation_thumb_scale_x_ = motion.scale_x;
-    navigation_thumb_scale_y_ = motion.scale_y;
-    navigation_thumb_rect_ = QRectF(motion.position, navigation_thumb_target_rect_.top(),
-        navigation_thumb_start_rect_.width() +
-            (navigation_thumb_target_rect_.width() - navigation_thumb_start_rect_.width()) * progress,
-        navigation_thumb_target_rect_.height());
-    QRectF bounds = navigation_thumb_rect_;
-    const qreal scaledWidth = bounds.width() * motion.scale_x;
-    if (navigation_thumb_target_rect_.left() >= navigation_thumb_start_rect_.left())
-        bounds.setWidth(scaledWidth);
-    else
-        bounds.setLeft(bounds.right() - scaledWidth);
-    bounds.setTop(navigation_thumb_rect_.center().y() - navigation_thumb_rect_.height() * motion.scale_y / 2.0);
-    bounds.setBottom(navigation_thumb_rect_.center().y() + navigation_thumb_rect_.height() * motion.scale_y / 2.0);
-    navigation_selection_thumb_->setGeometry(bounds.toRect());
 }
 
 QWidget *CombinationNavigationPage::createStatusPage()

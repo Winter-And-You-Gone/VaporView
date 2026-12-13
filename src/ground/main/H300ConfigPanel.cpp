@@ -1,4 +1,5 @@
 #include "H300ConfigPanel.h"
+#include "ground/widgets/NavigationTabs.h"
 #include "RadioBars.h"
 #include "GroundMainWindowSupport.h"
 #include "shared/theme/SingleLevelPopupComboBox.h"
@@ -66,6 +67,7 @@ H300ConfigPanel::H300ConfigPanel(QWidget *parent) : QFrame(parent)
             refresh();
         });
     }
+    new VaporView::Ground::Widgets::NavigationThumb(track);
     auto *body = new QWidget(this);
     auto *grid = new QGridLayout(body);
     grid->setContentsMargins(10, 6, 10, 6);

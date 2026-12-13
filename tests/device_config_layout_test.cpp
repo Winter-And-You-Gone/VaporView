@@ -48,6 +48,7 @@
 #include <QSignalBlocker>
 #include <QSpacerItem>
 #include <QStackedWidget>
+#include <QVariantAnimation>
 #include <QStringList>
 #include <QTcpServer>
 #include <QTcpSocket>
@@ -632,16 +633,19 @@ int main(int argc, char **argv)
                     }
                     auto *selected = targets.last();
                     require(selected->isChecked(), "dual target is selected");
-                    const QImage buttonImage = selected->grab().toImage();
+                    auto *thumb = track->findChild<QFrame *>("h300TargetTrackSelectionThumb");
+                    require(thumb && thumb->geometry() == selected->geometry(), "H300 thumb follows the selected target");
+                    const QImage buttonImage = track->grab(selected->geometry()).toImage();
                     const QColor accent(dark ? "#D97757" : "#236ABD");
-                    int accentPixels = 0, lightTextPixels = 0;
+                    const QColor raised = VaporView::appThemeColor(VaporView::AppThemeColor::SurfaceRaised, dark);
+                    int accentPixels = 0, raisedPixels = 0;
                     for (int y = buttonImage.height() / 4; y < buttonImage.height() * 3 / 4; ++y)
                         for (int x = buttonImage.width() / 6; x < buttonImage.width() * 5 / 6; ++x) {
                             const QColor pixel = buttonImage.pixelColor(x, y);
                             if (pixel == accent) ++accentPixels;
-                            if (pixel.red() >= 245 && pixel.green() >= 245 && pixel.blue() >= 245) ++lightTextPixels;
+                            if (pixel == raised) ++raisedPixels;
                         }
-                    require(accentPixels > 0 && lightTextPixels > 0, "selected target renders white text on the theme accent");
+                    require(accentPixels > 0 && raisedPixels > accentPixels, "selected target renders accent text on a raised thumb");
                     const auto *summaryBody = card->findChild<QWidget *>("homeTelemetrySummaryContainer");
                     auto *dataSection = summaryBody->findChild<QWidget *>("deviceTelemetryLeftColumn")
                         ->findChild<QFrame *>("homeTelemetrySectionCard", Qt::FindDirectChildrenOnly);
@@ -667,7 +671,7 @@ int main(int argc, char **argv)
                             activateLayouts(&window);
                             require(host->isVisible() == remote && port->isVisible() == remote && transport->isHidden(),
                                     "only remote mode shows the TCP endpoint without a transport selector");
-                            require(card->width() <= 540 && card->height() == 209 && panel->size() == QSize(390, 209) &&
+                            require(card->size() == QSize(538, 209) && panel->size() == QSize(390, 209) &&
                                     panel->x() > card->geometry().right() && panel->y() == card->y() &&
                                     bar->y() == card->findChild<QWidget *>("sectionTitleBar")->y(),
                                     "standard local and remote cards align on one row");
@@ -753,6 +757,8 @@ int main(int argc, char **argv)
         auto targets = panel->findChildren<QPushButton *>("h300Target");
         require(targets.size() == 3 && targets[2]->isChecked(), "dual mode is the default");
         targets[1]->click();
+        auto *motion = panel->findChild<QVariantAnimation *>("h300TargetTrackSelectionAnimation");
+        require(motion && motion->state() == QAbstractAnimation::Running, "H300 selection slides between targets");
         require(ack->currentData().toInt() == 80, "STA selection replaces pending edit");
         targets[0]->click();
         require(ack->currentData().toInt() == 77, "AP selection refreshes independently");
@@ -941,6 +947,10 @@ int main(int argc, char **argv)
                                 >= edit->fontMetrics().horizontalAdvance(sample) + 4, "baud editor fits complete baud values");
             }
             fpgaTab->click();
+            auto *slider = motionCard->findChild<QFrame *>("deviceMotorTabsSelectionThumb");
+            require(slider && VaporViewTest::processEventsUntil(1500, [&] {
+                return slider->geometry() == fpgaTab->geometry();
+            }), "motor slider settles on the stepper tab");
             require(!stepper->isEnabled() && motionCard->rect().contains(rectInPage(stepperHost, motionCard)),
                     "offline stepper actions stay disabled inside the embedded card");
             require(fpgaTab->isChecked() && !emTab->isChecked() && stepper->isVisible() && !emFwc3->isVisible(),
