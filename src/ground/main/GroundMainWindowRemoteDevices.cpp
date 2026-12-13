@@ -2867,7 +2867,7 @@ void MainWindow::updateTemperatureControllerTitleText()
     const int titlePortWidth = std::clamp(
         state_->temperature_title_port_combo_->fontMetrics().horizontalAdvance(portDisplay) +
             scalePixels(kTemperatureTitlePortChromeWidth),
-        scalePixels(kTemperatureTitlePortMinimumWidth),
+        scalePixels(144),
         scalePixels(kTemperatureTitlePortMaximumWidth));
     state_->temperature_title_port_combo_->setFixedWidth(titlePortWidth);
     const QString portToolTip = state_->is_english_
