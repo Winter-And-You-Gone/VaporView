@@ -29,6 +29,7 @@
 #include <QPlainTextEdit>
 #include <QTabWidget>
 #include <QTabBar>
+#include <QVariantAnimation>
 #include <cstdio>
 #include <cstdlib>
 #include <cmath>
@@ -843,7 +844,19 @@ int main(int argc,char **argv) {
     auto *channelRail=qobject_cast<QScrollArea*>(outerTabs->currentWidget())->verticalScrollBar();
     require(channelRail->maximum()==0 && !channelRail->isVisible(),"collapsed WMS has no vertical scroll range");
     const int collapsedHeight=parameterTabs->height();
-    parameterTabs->setCurrentIndex(1);app.processEvents();
+    parameterTabs->setCurrentIndex(1);
+    for (auto *bar : {outerTabs->tabBar(), parameterTabs->tabBar()}) {
+        auto *motion = bar->findChild<QVariantAnimation *>(Qt::FindDirectChildrenOnly);
+        require(motion && motion->duration() == 480 && motion->state() == QAbstractAnimation::Running,
+                "both FPGA tab levels animate their selection");
+        motion->setCurrentTime(motion->duration());
+        const auto segment = bar->tabRect(bar->currentIndex());
+        const auto image = bar->grab().toImage();
+        const auto point = QPoint(segment.left() + 7, segment.center().y()) * image.devicePixelRatio();
+        require(image.pixelColor(point) == VaporView::appThemeColor(VaporView::AppThemeColor::SurfaceRaised,
+                    page.property(VaporView::kAppDarkThemeProperty).toBool()), "FPGA uses the raised selection surface");
+    }
+    app.processEvents();
     require(parameterTabs->height()>collapsedHeight+20,"the parameter tabs follow the taller DLIA page");
     parameterTabs->setCurrentIndex(0);app.processEvents();
     require(parameterTabs->height()==collapsedHeight && channelRail->maximum()==0,"returning to WMS removes the DLIA scroll range");
