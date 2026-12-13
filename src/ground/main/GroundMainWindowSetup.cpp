@@ -3805,7 +3805,7 @@ void MainWindow::setupDeviceConfigPage()
         content->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
         contentGrid = new QGridLayout(content);
         contentGrid->setContentsMargins(6, 6, 6, 6);
-        contentGrid->setHorizontalSpacing(20);
+        contentGrid->setHorizontalSpacing(16);
         contentGrid->setVerticalSpacing(4);
         panelLayout->addWidget(content, 1);
         return panel;
