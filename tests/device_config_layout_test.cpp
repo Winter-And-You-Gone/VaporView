@@ -653,12 +653,58 @@ int main(int argc, char **argv)
                     require(signalWidget && !card->geometry().intersects(panel->geometry()) &&
                             !rectInPage(signalWidget, panel).intersects(rectInPage(read, panel)), "top cards do not overlap");
                     if (scale == 100 && !english) {
-                        require(panel->width() >= 380 && panel->width() <= 400 && panel->x() > card->geometry().right() &&
-                                panel->y() == card->y() && panel->height() == card->height() && card->height() <= 209 &&
-                                bar->y() == card->findChild<QWidget *>("sectionTitleBar")->y(),
-                                "standard H300 and telemetry cards align without adding height");
                         require(dataSection && dataSection->property("dataColumns").toInt() == 6 && dataSection->width() <= 540,
                                 "compact telemetry keeps six columns");
+                        auto *mode = window.findChild<QPushButton *>("sourceModeOverviewSwitch");
+                        auto *host = card->findChild<QComboBox *>("deviceSkyTelemetryTcpHostCombo");
+                        auto *port = card->findChild<QSpinBox *>("deviceSkyTelemetryTcpPortSpin");
+                        auto *transport = card->findChild<QComboBox *>("deviceSkyTelemetryTransportCombo");
+                        require(mode && host && port && transport, "device header controls exist");
+                        for (bool remote : {false, true}) {
+                            if (remote) mode->click();
+                            VaporViewTest::processEventsFor(300);
+                            activateLayouts(&window);
+                            require(host->isVisible() == remote && port->isVisible() == remote && transport->isHidden(),
+                                    "only remote mode shows the TCP endpoint without a transport selector");
+                            require(card->width() <= 540 && card->height() == 209 && panel->size() == QSize(390, 209) &&
+                                    panel->x() > card->geometry().right() && panel->y() == card->y() &&
+                                    bar->y() == card->findChild<QWidget *>("sectionTitleBar")->y(),
+                                    "standard local and remote cards align on one row");
+                            for (auto *widget : {card, panel}) {
+                                const auto r = rectInPage(widget, &window);
+                                std::cout << (remote ? "remote" : "local") << (dark ? " dark" : " light")
+                                          << " card " << r.x() << ',' << r.y() << ' ' << r.width() << 'x' << r.height() << '\n';
+                                require(scrollArea->viewport()->rect().contains(rectInPage(widget, scrollArea->viewport())),
+                                        "both cards fit entirely in the viewport");
+                            }
+                            if (remote) {
+                                require(window.testRemoteSkyLinkConfigSnapshot().value("transport").toString() == "tcp",
+                                        "remote mode defaults to TCP");
+                                int right = -1;
+                                auto *row = host->parentWidget();
+                                auto *header = row->parentWidget();
+                                auto *heading = header->findChild<QLabel *>("sectionTitleLabel");
+                                require(heading && heading->width() >= heading->fontMetrics().horizontalAdvance(heading->text()) &&
+                                        rectInPage(heading, header).right() < row->x() && header->rect().contains(row->geometry()),
+                                        "remote title and TCP row fit side by side");
+                                int labels = 0;
+                                for (int i = 0; i < row->layout()->count(); ++i) {
+                                    auto *field = row->layout()->itemAt(i)->widget();
+                                    if (!field || !field->isVisible()) continue;
+                                    require(row->rect().contains(field->geometry()) && field->x() > right &&
+                                            card->rect().contains(rectInPage(field, card)), "remote fields fit without overlap");
+                                    right = field->geometry().right();
+                                    if (auto *label = qobject_cast<QLabel *>(field)) {
+                                        ++labels;
+                                        require(label->width() >= label->fontMetrics().horizontalAdvance(label->text()),
+                                                "remote labels fit");
+                                    }
+                                }
+                                require(labels == 2, "remote header only labels the IP and port");
+                            }
+                        }
+                        mode->click();
+                        VaporViewTest::processEventsFor(300);
                         const auto deviceRect = rectInPage(standard, deviceConfigPage);
                         const auto motorRect = rectInPage(motor, deviceConfigPage);
                         require(deviceRect.right() < motorRect.left() && deviceRect.contains(deviceRect.center().x(), motorRect.center().y()),
@@ -2901,12 +2947,12 @@ int main(int argc, char **argv)
         : nullptr;
     QPushButton *restoredSourceModeSwitch =
         restoredWindow.findChild<QPushButton *>(QStringLiteral("sourceModeOverviewSwitch"));
-    require(restoredSkyLink.value(QStringLiteral("transport")).toString() == QStringLiteral("serial") &&
+    require(restoredSkyLink.value(QStringLiteral("transport")).toString() == QStringLiteral("tcp") &&
                 restoredSkyLink.value(QStringLiteral("serial_port")).toString() == QStringLiteral("COM11") &&
                 restoredSkyLink.value(QStringLiteral("serial_baud")).toInt() == 1000000 &&
                 restoredSkyLink.value(QStringLiteral("tcp_host")).toString() == QStringLiteral("172.20.0.8") &&
                 restoredSkyLink.value(QStringLiteral("tcp_port")).toInt() == 39555 &&
-                restoredTransport && restoredTransport->currentData().toString() == QStringLiteral("serial") &&
+                restoredTransport && restoredTransport->isHidden() && restoredTransport->currentData().toString() == QStringLiteral("tcp") &&
                 restoredPort && restoredPort->currentText() == QStringLiteral("COM11") &&
                 restoredBaud && restoredBaud->currentText() == QStringLiteral("1000000") &&
                 restoredHost && restoredHost->text() == QStringLiteral("172.20.0.8") &&
