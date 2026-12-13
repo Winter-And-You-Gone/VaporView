@@ -452,7 +452,8 @@ static void remotePageRouting()
         require(waitUntil([&] { return commands == 1; }), "acquisition sent once through TCP");
         QJsonObject control;
         require(FpgaRemote::parseControl(lastRequest.payload, control)
-            && control.value("op").toString() == "acquisition" && control.value("enabled").toBool(),
+            && control.value("op").toString() == "acquisition" && control.value("enabled").toBool()
+            && control.value("enableDacs").toBool(),
             "Acq click routes to Sky FPGA acquisition");
         require(!acquisition->isEnabled(), "in-flight final readback locks actions");
         int acknowledgments = 0;
@@ -1195,7 +1196,8 @@ static void remoteHomeActions()
         const int count=requests.size();button->click();
         require(waitUntil([&]{return requests.size()==count+1;}),"monitor sends one typed FPGA operation");
         QJsonObject control;require(FpgaRemote::parseControl(requests.last().payload,control)
-            &&control.value("op")==op&&control.value("enabled").toBool()==enabled,"monitor chooses RAW versus shared acquisition");
+            &&control.value("op")==op&&control.value("enabled").toBool()==enabled
+            && !control.contains("enableDacs"),"RAW and H1/H2 stop leave the DACs unchanged");
         require(!raw->isEnabled()&&!harmonic->isEnabled()&&stack->currentIndex()==0,"monitor actions lock during commands and keep the home page");
     };
     expectRequest(raw,"raw",true);

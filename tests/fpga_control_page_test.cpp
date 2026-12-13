@@ -6,6 +6,7 @@
 #include <QElapsedTimer>
 #include <QThread>
 #include "ground/widgets/FpgaControlPage.h"
+#include "shared/config/ApplicationConfig.h"
 #include "shared/theme/AppTheme.h"
 #include <QApplication>
 #include <QBoxLayout>
@@ -27,6 +28,7 @@
 #include <QSemaphore>
 #include <QPlainTextEdit>
 #include <QTabWidget>
+#include <QTabBar>
 #include <cstdio>
 #include <cstdlib>
 #include <cmath>
@@ -206,6 +208,52 @@ int main(int argc,char **argv) {
 #endif
     VaporView::installButtonFocusStyle();
     VaporView::setAppStyleSheet(VaporView::startupAppThemeStyleSheet(false));
+    {
+        auto settings = VaporView::applicationConfigSettings();
+        const auto key = QStringLiteral("Fpga/linkDacsOnStart");
+        require(!settings.contains(key), "the DAC preference is initially absent");
+        {
+            FpgaControlPage page;
+            auto *link = page.findChild<QCheckBox *>("fpgaLinkDacsOnStart");
+            auto *start = page.findChild<QPushButton *>("fpgaAcquisitionStart");
+            auto *raw = page.findChild<QPushButton *>("fpgaRawStart");
+            require(link && link->isChecked() && page.linkDacsOnStart(), "missing DAC preference defaults to checked");
+            require(!start->isEnabled(), "the checked preference leaves H1/H2 disabled offline");
+            QList<QPair<bool, bool>> acquisitionRequests;
+            int rawStarts = 0;
+            int dacRequests = 0;
+            QObject::connect(&page, &FpgaControlPage::acquisitionRequested, &page,
+                             [&](bool enabled, bool enableDacs) { acquisitionRequests.append({enabled, enableDacs}); });
+            QObject::connect(&page, &FpgaControlPage::rawRequested, &page,
+                             [&](bool enabled) { rawStarts += enabled; });
+            QObject::connect(&page, &FpgaControlPage::dacRequested, &page, [&] { ++dacRequests; });
+            page.setConnectionState(true, false);
+            page.setHardwareValues({{0x4004, 1}, {0x4104, 1}, {0x5004, 1}, {0x5104, 1}});
+            require(raw->isEnabled(), "RAW start is available with H1/H2 running");
+            raw->click();
+            require(rawStarts == 1 && acquisitionRequests.empty() && dacRequests == 0,
+                    "connection and RAW start issue no linked DAC request");
+            page.setConnectionState(true, false);
+            page.setHardwareValues({});
+            start->click();
+            require(acquisitionRequests == QList<QPair<bool, bool>>{{true, true}}, "explicit H1/H2 start links the DACs by default");
+            link->setChecked(false);
+            require(acquisitionRequests.size() == 1 && dacRequests == 0, "editing the preference issues no DAC request");
+        }
+        settings.sync();
+        require(settings.contains(key) && !settings.value(key).toBool(), "unchecking saves false");
+        {
+            FpgaControlPage restored;
+            require(!restored.linkDacsOnStart(), "the next page honors a saved false");
+            bool unlinkedStart = false;
+            QObject::connect(&restored, &FpgaControlPage::acquisitionRequested, &restored,
+                             [&](bool enabled, bool enableDacs) { unlinkedStart = enabled && !enableDacs; });
+            restored.setConnectionState(true, false);
+            restored.findChild<QPushButton *>("fpgaAcquisitionStart")->click();
+            require(unlinkedStart, "H1/H2 start honors a saved false");
+        }
+        settings.remove(key);
+    }
     {
         FpgaControlPage page;
         for (const QString name : {"Sampling", "Common", "Wms", "Dlia", "Sensors", "Advanced"}) {
@@ -800,6 +848,12 @@ int main(int argc,char **argv) {
     parameterTabs->setCurrentIndex(0);app.processEvents();
     require(parameterTabs->height()==collapsedHeight && channelRail->maximum()==0,"returning to WMS removes the DLIA scroll range");
     require(outerTabs->count()==5, "FPGA has five device-control tabs");
+    auto *navigationBar = outerTabs->tabBar();
+    require(navigationBar->objectName() == "fpgaSectionNavigation", "outer tabs have a dedicated segmented style");
+    navigationBar->setFocus();
+    QKeyEvent nextTab(QEvent::KeyPress, Qt::Key_Right, Qt::NoModifier);
+    QApplication::sendEvent(navigationBar, &nextTab);
+    require(outerTabs->currentIndex() == 3, "right arrow still switches FPGA sections");
     auto *management=page.findChild<QScrollArea*>("fpgaManagementScroll");
     require(management && page.findChild<QWidget*>("fpgaConnectionContainer")->isAncestorOf(management), "live status shares the connection row");
     QJsonObject state;
@@ -826,6 +880,25 @@ int main(int argc,char **argv) {
         page.setLanguage(english); page.setTheme(dark,scale);
         QFont font=app.font();font.setPointSizeF(app.font().pointSizeF()*scale/100.0);page.setFont(font);
         auto *tabs=page.findChild<QTabWidget*>();
+        if (scale <= 130) {
+            app.processEvents();
+            const QStringList labels = english
+                ? QStringList{"Sampling", "Common settings", "Channel settings", "Sensors", "Advanced controls"}
+                : QStringList{"采样", "公共参数", "通道参数", "传感器", "高级控制"};
+            require(navigationBar->geometry().left() == qRound(18 * scale / 100.0)
+                        && navigationBar->geometry().right() < tabs->width() - 1,
+                    "segmented navigation is left-aligned and sized to its labels");
+            int lastRight = -1;
+            for (int i = 0; i < labels.size(); ++i) {
+                const QRect segment = navigationBar->tabRect(i);
+                require(navigationBar->tabText(i) == labels[i] && navigationBar->rect().contains(segment)
+                            && segment.left() > lastRight
+                            && segment.width() >= navigationBar->fontMetrics().horizontalAdvance(labels[i]) + 20
+                            && segment.height() >= navigationBar->fontMetrics().height() + 6,
+                        "localized FPGA segments fit without clipping or overlap");
+                lastRight = segment.right();
+            }
+        }
         for(int i=0;i<tabs->count();++i) {
             tabs->setCurrentIndex(i);
             const bool channelSettings=tabs->widget(i)->isAncestorOf(parameterTabs);
@@ -834,6 +907,38 @@ int main(int argc,char **argv) {
                 app.processEvents();
                 auto *scroll=qobject_cast<QScrollArea*>(tabs->widget(i));
                 require(scroll&&scroll->widgetResizable(),"all tabs remain scrollable at large fonts");require(scroll->viewport()->width()>0,"tab viewport remains visible");
+                if (scale <= 130) {
+                    auto checkPair = [&](const char *left, const char *right) {
+                        auto *a=scroll->findChild<QWidget*>(left);
+                        auto *b=scroll->findChild<QWidget*>(right);
+                        require(a && b && a->isVisibleTo(scroll) && b->isVisibleTo(scroll)
+                            && a->parentWidget()==b->parentWidget()
+                            && a->geometry().right()<b->geometry().left()
+                            && qAbs(a->geometry().center().y()-b->geometry().center().y())<=1,
+                            "paired FPGA fields share a row without overlap");
+                        for(auto *widget : {a,b})
+                            require(widget->parentWidget()->rect().contains(widget->geometry())
+                                && widget->width()>=widget->minimumSizeHint().width()
+                                && widget->height()>=widget->minimumSizeHint().height(),
+                                "FPGA controls and readbacks fit at both font sizes");
+                    };
+                    if(i==1) {
+                        checkPair("fpgaAdcRate","fpgaAdcExpected0");
+                        checkPair("fpgaAdcCnvTicks","fpgaAdcExpected1");
+                        checkPair("fpgaTimeEdge","fpgaTimeTimeout");
+                        checkPair("fpgaRegister1004","fpgaRegister100c");
+                        auto *rate=scroll->findChild<QDoubleSpinBox*>("fpgaAdcRate");
+                        require(rate->parentWidget()->parentWidget()->height()<=3*scale,
+                            "ADC settings fit three editor rows plus header and hint");
+                    } else if(i==3) {
+                        checkPair("fpgaAi8Address","fpgaAi8Channel");
+                        checkPair("fpgaAi8Interval","fpgaAi8Timeout");
+                    } else if(i==4) {
+                        checkPair("fpga0SosOrder","fpga0SosHz");
+                        checkPair("fpga1SosOrder","fpga1SosHz");
+                        checkPair("fpgaRegister6800","fpgaRegister6808");
+                    }
+                }
                 if (channelSettings && subtab == 0) {
                     require(applyWms->geometry().right() < restore->geometry().left()
                         && applyWms->geometry().top() == restore->geometry().top()
