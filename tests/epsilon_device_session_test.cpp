@@ -166,6 +166,30 @@ int main(int argc, char **argv)
     session.calibrate(EpsilonMaintenanceAction::Magnetic2D);
     require(waitForResult(app,results) && results.back().outcome==EpsilonOperationOutcome::Unsupported && mailboxCalls==0,
             "FPGA rejects long magnetic calibration before starting an operation it cannot passively receive");
+    results.clear();
+    EpsilonDeviceSession::LocalAdapter fpgaAdapter;
+    fpgaAdapter.readSettings = [](EpsilonSettingsGroup group, const VaporView::Ground::EpsilonDeviceOperation& device) {
+        return VaporView::Ground::EpsilonConfigurationService::readSettings(device, group, {});
+    };
+    EpsilonDeviceSession fpgaSession(std::move(fpgaAdapter), nullptr);
+    QObject::connect(&fpgaSession, &EpsilonDeviceSession::operationFinished, &app,
+                     [&](const EpsilonSessionResult& result) { results.push_back(result); }, Qt::QueuedConnection);
+    QElapsedTimer lastCommand;
+    fpgaSession.setFpgaTransport([&](const QJsonObject& request) {
+        const auto command = QByteArray::fromBase64(request.value("data").toString().toLatin1()).trimmed();
+        require(!lastCommand.isValid() || lastCommand.elapsed() >= 1490,
+                "fast FPGA replies must not shorten the 1500 ms EPSILON command interval");
+        lastCommand.start();
+        ++mailboxCalls;
+        if (command == "#fdeconfig") return QJsonObject{{"ok", true}, {"navigation_resumed", true}};
+        QByteArray response = QByteArray("\x01\x00\xfd*#OK", 7);
+        if (command.startsWith("#fparam get ")) response = command.mid(12) + "=1\r\n";
+        return QJsonObject{{"ok", true}, {"data", QString::fromLatin1(response.toBase64())}};
+    }, true);
+    fpgaSession.readSettings(EpsilonSettingsGroup::ReferencePoint);
+    require(waitForResult(app, results, 10000) && results.back().success() && mailboxCalls == 5 &&
+            results.back().local_result.settings_snapshot.values.size() == 3,
+            "FPGA settings read preserves bare parameter replies and exits configuration once");
     results.clear();session.setFpgaTransport({},false);
     require(session.operationsAvailable(), "Direct restores EPSILON parameter capability");
     const quint64 packetId = session.configurePacketRates(packetRateOperation(), localDevice);
