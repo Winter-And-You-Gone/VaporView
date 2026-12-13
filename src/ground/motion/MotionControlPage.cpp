@@ -107,7 +107,9 @@ MotionControlPage::MotionControlPage(QWidget *parent, const QString& sdkDirector
     s.port->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
     s.port->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
     s.port->setMinimumContentsLength(8); portRow->addWidget(s.port, 1);
-    s.refreshPorts = button(connectionControls, "emFwc3RefreshPorts", "刷新串口", "Refresh"); portRow->addWidget(s.refreshPorts);
+    s.refreshPorts = button(connectionControls, "emFwc3RefreshPorts", "刷新串口", "Refresh");
+    s.refreshPorts->setSizePolicy(QSizePolicy::Minimum, QSizePolicy::Fixed);
+    portRow->addWidget(s.refreshPorts);
     s.connect = button(connectionControls, "emFwc3Connect", "连接", "Connect"); connectionLayout->addWidget(s.connect);
     s.disconnect = button(connectionControls, "emFwc3Disconnect", "断开", "Disconnect"); connectionLayout->addWidget(s.disconnect);
     connectionLayout->addStretch(1);
@@ -202,7 +204,9 @@ MotionControlPage::MotionControlPage(QWidget *parent, const QString& sdkDirector
     s.speed = new QSpinBox(content); s.speed->setObjectName(QStringLiteral("emFwc3Speed"));
     s.speed->setRange(1, std::numeric_limits<int>::max()); s.speed->setValue(50); s.speed->setKeyboardTracking(false); speedRow->addWidget(s.speed);
     auto *apply = button(content, "emFwc3ApplySpeed", "应用速度并读回", "Apply speed and read back"); speedRow->addWidget(apply);
-    s.speedReadback = new QLabel(content); s.speedReadback->setObjectName(QStringLiteral("emFwc3SpeedReadback")); speedRow->addStretch();
+    s.speedReadback = new QLabel(content);
+    s.speedReadback->setWordWrap(true);
+    s.speedReadback->setObjectName(QStringLiteral("emFwc3SpeedReadback")); speedRow->addStretch();
     auto *deviceGroup = new QWidget(content); auto *deviceActions = new QHBoxLayout(deviceGroup);
     deviceActions->setContentsMargins(0, 0, 0, 0); deviceActions->setSpacing(6);
     auto *save = button(content, "emFwc3SavePosition", "保存位置到设备", "Save positions to device"); deviceActions->addWidget(save); deviceActions->addStretch();
@@ -399,7 +403,7 @@ void MotionControlPage::setLanguage(bool english)
 }
 void MotionControlPage::setTheme(bool dark, int fontScalePercent)
 {
-    state_->port->setMinimumWidth(qRound(320 * fontScalePercent / 100.0));
+    state_->port->setMinimumWidth(qRound(180 * fontScalePercent / 100.0));
     for (int i = 0; i < 3; ++i) {
         state_->targets[i]->setFixedWidth(qRound(100 * fontScalePercent / 100.0));
         state_->steps[i]->setFixedWidth(qRound(100 * fontScalePercent / 100.0));
@@ -409,7 +413,7 @@ void MotionControlPage::setTheme(bool dark, int fontScalePercent)
         "QWidget#emFwc3CardBody { background-color: transparent; border: none; }"
         "QLabel { background-color: transparent; color: @vv-text; border: none; }"
         "QStackedWidget, QStackedWidget > QWidget { background-color: transparent; border: none; }"
-        "QPushButton { min-width: 0px; padding: 3px 5px; min-height: %2px; max-height: %2px; }"
+        "QPushButton { padding: 3px 5px; min-height: %2px; max-height: %2px; }"
         "QComboBox, QSpinBox, QDoubleSpinBox { min-height: %2px; max-height: %2px; }"
         "QLabel[emFwc3Error=true] { color: @vv-danger; }"
         "QLabel#emFwc3Position1, QLabel#emFwc3Position2, QLabel#emFwc3Position3 { color: @vv-primary; font-family: Consolas; font-size: %1px; font-weight: 600; }"
