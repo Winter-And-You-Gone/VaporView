@@ -65,6 +65,7 @@ using VaporView::FpgaRemote::MotorMinFrequencyHz;
 constexpr double WmsQ31Scale = 2147483648.0;
 // High-impedance DAC connector full scale for both channels.
 constexpr double WmsOutputFullScaleV = 4.9768690;
+const auto kLinkDacsOnStartSetting = QStringLiteral("Fpga/linkDacsOnStart");
 
 void dispatchSimulationWhenIdle(QPointer<VaporView::Ground::Devices::FpgaDeviceController> controller,
     const std::shared_ptr<std::atomic<quint64>>& generation,quint64 expected,qint64 deadline,
@@ -503,6 +504,11 @@ FpgaControlPage::FpgaControlPage(QWidget *parent, QVBoxLayout *motionLayout, QVB
     connect(connect_,&QAbstractButton::clicked,this,[this]{ lockOperation(); emit connectRequested(locator_->currentData().toString(),backend_->currentData().toString()); });
     connect(disconnect_,&QAbstractButton::clicked,this,[this]{ lockOperation(); emit disconnectRequested(); });
     tabs_=new QTabWidget(this); tabs_->setObjectName(QStringLiteral("fpgaTabs")); root->addWidget(tabs_,1);
+    auto *navigationBar = tabs_->tabBar();
+    navigationBar->setObjectName(QStringLiteral("fpgaSectionNavigation"));
+    navigationBar->setAttribute(Qt::WA_StyledBackground);
+    navigationBar->setDrawBase(false);
+    navigationBar->setExpanding(false);
     auto tab=[this](const QString &zh,const QString &en) {
         auto *scroll=new CardScrollArea(tabs_); scroll->setObjectName(QStringLiteral("mainCardsScrollArea")); scroll->setWidgetResizable(true); scroll->setFrameShape(QFrame::NoFrame);
         scroll->setVerticalScrollBarPolicy(Qt::ScrollBarAsNeeded);
@@ -525,9 +531,15 @@ FpgaControlPage::FpgaControlPage(QWidget *parent, QVBoxLayout *motionLayout, QVB
     action(actions,0,3,"停止原始波形","Stop raw waveform","fpgaRawStop",[this]{emit rawRequested(false);});
     linkDacs_ = new FpgaCheckBox(capture);
     linkDacs_->setObjectName("fpgaLinkDacsOnStart");
+    linkDacs_->setChecked(VaporView::applicationConfigSettings().value(kLinkDacsOnStartSetting, true).toBool());
+    connect(linkDacs_, &QCheckBox::toggled, this, [](bool checked) {
+        auto settings = VaporView::applicationConfigSettings();
+        VaporView::setPersistentSetting(settings, kLinkDacsOnStartSetting, checked);
+    });
     label(linkDacs_, QStringLiteral("开始 H1/H2 时开启双路 DAC"), QStringLiteral("Enable both DACs when starting H1/H2"));
-    captureLayout->addWidget(linkDacs_);
-    captureStatus_=new QLabel(capture); captureStatus_->setObjectName(QStringLiteral("fpgaCaptureStatus")); captureStatus_->setProperty("fpgaSecondaryText",true); captureStatus_->setWordWrap(true); captureLayout->addWidget(captureStatus_);
+    auto *captureOptions=new QHBoxLayout;captureLayout->addLayout(captureOptions);
+    captureOptions->addWidget(linkDacs_);
+    captureStatus_=new QLabel(capture); captureStatus_->setObjectName(QStringLiteral("fpgaCaptureStatus")); captureStatus_->setProperty("fpgaSecondaryText",true); captureStatus_->setWordWrap(true); captureOptions->addWidget(captureStatus_,1);
     auto *hint=new QLabel(capture); label(hint,QStringLiteral("先开始 H1/H2。需要查看原始波形时，再开始原始波形上传。"),QStringLiteral("Start H1/H2 first. To view raw waveforms, start raw waveform upload as well.")); hint->setWordWrap(true); captureLayout->addWidget(hint);
     auto *common=tab(QStringLiteral("公共参数"),QStringLiteral("Common settings"));
     auto *commonLayout=new QVBoxLayout(common);
@@ -536,12 +548,13 @@ FpgaControlPage::FpgaControlPage(QWidget *parent, QVBoxLayout *motionLayout, QVB
                       std::function<double(const FpgaControlConfig&)> read,std::function<void(FpgaControlConfig&,double)> write,int column=0) {
         auto *input=new QDoubleSpinBox(this); input->setObjectName(name); input->setDecimals(decimals); input->setRange(min,max); input->setKeyboardTracking(false);
         input->setAccessibleName(QString::fromUtf8(zh));
-        if(column==0) {
-            auto *title=new QLabel(this);title->setObjectName(name+"Label");title->setWordWrap(true);label(title,QString::fromUtf8(zh),QString::fromUtf8(en));title->setBuddy(input);layout->addWidget(title,row,0);
-        }
+        auto *title=new QLabel(this);title->setObjectName(name+"Label");title->setWordWrap(true);
+        label(title,QString::fromUtf8(zh),QString::fromUtf8(en));title->setBuddy(input);layout->addWidget(title,row,column);
         auto *actual=new QLabel(QStringLiteral("—"),this); actual->setObjectName(name+"Actual"); actual->setProperty("fpgaSecondaryText",true); actual->setWordWrap(true);
         layout->addWidget(input,row,column+1); layout->addWidget(actual,row,column+2);
-        layout->setColumnStretch(column+2,1);
+        layout->setColumnStretch(column+1,2);
+        layout->setColumnStretch(column+2,address ? 1 : 0);
+        if (!address) actual->hide();
         fields_.append({input,read,write}); if (address) hardwareLabels_[address]=actual;
         connect(input,&QDoubleSpinBox::valueChanged,this,[this]{emit configurationChanged(configuration());});
         return input;
@@ -549,13 +562,15 @@ FpgaControlPage::FpgaControlPage(QWidget *parent, QVBoxLayout *motionLayout, QVB
     field(sl,0,"请求采样率 / Hz","Requested sampling / Hz","fpgaAdcRate",0x4014,1,1000000,0,[](const auto &c){return c.adcRateHz;},[](auto &c,double v){c.adcRateHz=quint32(v);});
     field(sl,1,"CNV 脉宽 / 10 ns","CNV width / 10 ns","fpgaAdcCnvTicks",0x4030,2,20,0,[](const auto& c){return c.adcCnvTicks;},[](auto& c,double v){c.adcCnvTicks=quint32(v);});
     field(sl,2,"BUSY 超时 / 10 ns","BUSY timeout / 10 ns","fpgaAdcBusyTimeout",0x4034,40,1000000,0,[](const auto& c){return c.adcBusyTimeoutTicks;},[](auto& c,double v){c.adcBusyTimeoutTicks=quint32(v);});
-    for(int ch=0;ch<2;++ch)field(sl,3+ch,ch?"ADC1 · 816 nm 遥测周期点数 (0 关闭校验)":"ADC0 · 1368 nm 原位周期点数 (0 关闭校验)",ch?"ADC1 · 816 nm remote points (0 disables check)":"ADC0 · 1368 nm in-situ points (0 disables check)",QString("fpgaAdcExpected%1").arg(ch),0x401c+ch*0x100,0,4294967295.0,0,[ch](const auto& c){return c.adcExpectedPoints[ch];},[ch](auto& c,double v){c.adcExpectedPoints[ch]=quint32(v);});
+    for(int ch=0;ch<2;++ch)field(sl,ch,ch?"ADC1 周期点数":"ADC0 周期点数",ch?"ADC1 points/cycle":"ADC0 points/cycle",QString("fpgaAdcExpected%1").arg(ch),0x401c+ch*0x100,0,4294967295.0,0,[ch](const auto& c){return c.adcExpectedPoints[ch];},[ch](auto& c,double v){c.adcExpectedPoints[ch]=quint32(v);},3);
     auto *timingHint=new QLabel(shared);
-    label(timingHint,QStringLiteral("两路 ADC 共用采样率、转换脉宽和超时。周期点数按通道校验。应用后需重新开始采集。"),
-          QStringLiteral("Both ADCs share the sampling rate, conversion pulse width and timeout. Points per cycle are checked per channel. Restart acquisition after applying."));
-    timingHint->setWordWrap(true);timingHint->setProperty("fpgaSecondaryText",true);sl->addWidget(timingHint,5,0,1,3);
-    action(sl,6,0,"应用 ADC 参数","Apply ADC settings","fpgaApply",[this]{emit applyRequested(configuration(),"adc");});
-    refresh_=action(sl,6,1,"刷新读回","Refresh readback","fpgaRefresh",[this]{emit refreshRequested();});
+    label(timingHint,QStringLiteral("ADC0 (1368 nm) 与 ADC1 (816 nm) 共用采样率、脉宽和超时。周期点数设为 0 可关闭该路校验。应用后请重新开始采集。"),
+          QStringLiteral("ADC0 (1368 nm) and ADC1 (816 nm) share rate, pulse width and timeout. Set points to 0 to skip a channel check. Restart after applying."));
+    timingHint->setWordWrap(true);timingHint->setProperty("fpgaSecondaryText",true);sl->addWidget(timingHint,3,0,1,6);
+    auto *adcActions=new QGridLayout;
+    sl->addLayout(adcActions,2,3,1,3);
+    action(adcActions,0,0,"应用 ADC 参数","Apply ADC settings","fpgaApply",[this]{emit applyRequested(configuration(),"adc");});
+    refresh_=action(adcActions,0,1,"刷新读回","Refresh readback","fpgaRefresh",[this]{emit refreshRequested();});
     auto *parameters=tab(QStringLiteral("通道参数"),QStringLiteral("Channel settings"));auto *pl=new QVBoxLayout(parameters);
     auto *parameterTabs=new CurrentTabSizeTabWidget(parameters);parameterTabs->setObjectName("fpgaParameterTabs");pl->addWidget(parameterTabs);
     connect(parameterTabs, &QTabWidget::currentChanged, parameterTabs, &CurrentTabSizeTabWidget::refreshHeight);
@@ -598,7 +613,7 @@ FpgaControlPage::FpgaControlPage(QWidget *parent, QVBoxLayout *motionLayout, QVB
     wmsLayout->addLayout(wmsChannels);
     auto *dliaChannels=new QHBoxLayout;dliaChannels->setObjectName("fpgaDliaChannels");dliaChannels->setSpacing(12);dliaLayout->addLayout(dliaChannels);
     auto readback=[this](QGridLayout *layout,int row,int column,int span,quint32 address,const QString &zh,const QString &en,const QString &module=QString()) {
-        if(column==1) {auto *title=new QLabel(this);title->setWordWrap(true);label(title,zh,en);layout->addWidget(title,row,0);}
+        auto *title=new QLabel(this);title->setWordWrap(true);label(title,zh,en);layout->addWidget(title,row,column-1);
         auto *actual=new QLabel(QStringLiteral("—"),this);actual->setObjectName(QString("fpgaRegister%1").arg(address,4,16,QChar('0')));
         actual->setProperty("fpgaSecondaryText",true);actual->setProperty("fpgaModule",module);actual->setWordWrap(true);
         layout->addWidget(actual,row,column,1,span);hardwareLabels_[address]=actual;
@@ -706,7 +721,7 @@ FpgaControlPage::FpgaControlPage(QWidget *parent, QVBoxLayout *motionLayout, QVB
     pl->addStretch();
     auto *sensors=tab(QStringLiteral("传感器"),QStringLiteral("Sensors")); auto *sensorLayout=new QVBoxLayout(sensors);
     auto *sensorCard=card(sensors,sensorLayout,QStringLiteral("传感器状态"),QStringLiteral("Sensor status"),QStringLiteral("gauge"));
-    auto *sensorGrid=new QGridLayout(sensorCard);sensorGrid->setObjectName("fpgaSensorGrid");sensorGrid->setSpacing(12);sensorGrid->setColumnStretch(1,1);
+    auto *sensorGrid=new QGridLayout(sensorCard);sensorGrid->setObjectName("fpgaSensorGrid");sensorGrid->setColumnStretch(1,1);
     const char *names[]={"PTB210","HC2A","EPSILON / BT982-K2","BMP390","SHT45","SDFM300","TEC103 × 2"}; const quint16 sources[]={0x40,0x41,0x42,0x43,0x44,0x45,0x4a};
     for(int i=0;i<7;++i) {
         const auto source=sources[i]; const auto suffix=QString::number(source,16).rightJustified(4,QChar('0'));
@@ -740,11 +755,11 @@ FpgaControlPage::FpgaControlPage(QWidget *parent, QVBoxLayout *motionLayout, QVB
     action(ai8buttons,1,0,"应用 AI8 参数","Apply AI8 settings","fpgaApplyAi8",[this]{emit applyRequested(configuration(),"ai8");});
     auto *tempGrid=new QGridLayout;ai8controls->addLayout(tempGrid);auto *temperature=new QDoubleSpinBox(ai8config);temperature->setObjectName("fpgaAi8Temperature");temperature->setRange(-999.0,2147.4);temperature->setDecimals(1);temperature->setSingleStep(0.1);temperature->setSuffix(" °C");tempGrid->addWidget(temperature,0,0,1,2);
     field(ai8grid,0,"仪表地址","Instrument address","fpgaAi8Address",0x6614,1,80,0,[](const auto &c){return c.ai8.slaveAddress;},[](auto &c,double v){c.ai8.slaveAddress=quint32(v);});
-    field(ai8grid,1,"仪表通道","Instrument channel","fpgaAi8Channel",0x661c,1,8,0,[](const auto &c){return c.ai8.channel;},[](auto &c,double v){c.ai8.channel=quint32(v);});
-    field(ai8grid,2,"轮询间隔 / ms","Polling interval / ms","fpgaAi8Interval",0x662c,1,3600000,0,[](const auto &c){return c.ai8.pollIntervalMs;},[](auto &c,double v){c.ai8.pollIntervalMs=quint32(v);});
-    field(ai8grid,3,"通信超时 / ms","Communication timeout / ms","fpgaAi8Timeout",0x6660,1,65535,0,[](const auto &c){return c.ai8.timeoutMs;},[](auto &c,double v){c.ai8.timeoutMs=quint32(v);});
-    field(ai8grid,4,"重试上限","Retry limit","fpgaAi8Retry",0x6664,0,3,0,[](const auto &c){return c.ai8.retryLimit;},[](auto &c,double v){c.ai8.retryLimit=quint32(v);});
-    auto *ai8hint=new QLabel(ai8config);label(ai8hint,QStringLiteral("共享总线固定 19200 / 8N1。保留仪表报警与超时；不会自动修改仪表参数。"),QStringLiteral("Shared bus: 19200 / 8N1. Instrument alarms and timeouts are retained; instrument parameters are not automatically changed."));ai8hint->setWordWrap(true);ai8grid->addWidget(ai8hint,5,0,1,3);
+    field(ai8grid,0,"仪表通道","Instrument channel","fpgaAi8Channel",0x661c,1,8,0,[](const auto &c){return c.ai8.channel;},[](auto &c,double v){c.ai8.channel=quint32(v);},3);
+    field(ai8grid,1,"轮询间隔 / ms","Polling interval / ms","fpgaAi8Interval",0x662c,1,3600000,0,[](const auto &c){return c.ai8.pollIntervalMs;},[](auto &c,double v){c.ai8.pollIntervalMs=quint32(v);});
+    field(ai8grid,1,"通信超时 / ms","Timeout / ms","fpgaAi8Timeout",0x6660,1,65535,0,[](const auto &c){return c.ai8.timeoutMs;},[](auto &c,double v){c.ai8.timeoutMs=quint32(v);},3);
+    field(ai8grid,2,"重试上限","Retry limit","fpgaAi8Retry",0x6664,0,3,0,[](const auto &c){return c.ai8.retryLimit;},[](auto &c,double v){c.ai8.retryLimit=quint32(v);});
+    auto *ai8hint=new QLabel(ai8config);label(ai8hint,QStringLiteral("共享总线固定 19200 / 8N1。保留仪表报警与超时；不会自动修改仪表参数。"),QStringLiteral("Shared bus: 19200 / 8N1. Instrument alarms and timeouts are retained; instrument parameters are not automatically changed."));ai8hint->setWordWrap(true);ai8grid->addWidget(ai8hint,3,0,1,6);
     auto* runtimeChannel=new VaporView::SingleLevelPopupComboBox(ai8config);runtimeChannel->setObjectName("fpgaAi8RuntimeChannel");
     for(int i=1;i<=8;++i)runtimeChannel->addItem(QStringLiteral("CH%1").arg(i),i);
     runtimeChannel->setProperty("fpgaExtension",VaporView::FpgaExtensions::Ai8Scan);onlineControls_.append(runtimeChannel);tempGrid->addWidget(runtimeChannel,1,1);
@@ -753,10 +768,11 @@ FpgaControlPage::FpgaControlPage(QWidget *parent, QVBoxLayout *motionLayout, QVB
         else emit setTemperatureRequested(temperature->value());
     });
     auto* cache=action(tempGrid,2,0,"读取通道缓存","Read channel cache","fpgaAi8ReadCache",[this,runtimeChannel]{emit operationRequested({{"op","ai8_cache"},{"channel",runtimeChannel->currentData().toInt()}});});cache->setProperty("fpgaExtension",VaporView::FpgaExtensions::Ai8Scan);
-    readback(ai8grid,7,1,2,0x66a0,QStringLiteral("缓存在线 / 错误状态"),QStringLiteral("Cached online / error status"));
-    readback(ai8grid,8,1,2,0x66a4,QStringLiteral("缓存 PV / SP 原码"),QStringLiteral("Cached PV / SP raw"));
-    readback(ai8grid,9,1,2,0x66a8,QStringLiteral("缓存 OP / SV 原码"),QStringLiteral("Cached OP / SV raw"));
-    readback(ai8grid,10,1,2,0x66ac,QStringLiteral("缓存设备状态"),QStringLiteral("Cached device status"));
+    readback(ai8grid,4,1,2,0x66a0,QStringLiteral("缓存在线 / 错误状态"),QStringLiteral("Cached online / error status"));
+    readback(ai8grid,4,4,2,0x66a4,QStringLiteral("缓存 PV / SP 原码"),QStringLiteral("Cached PV / SP raw"));
+    readback(ai8grid,5,1,2,0x66a8,QStringLiteral("缓存 OP / SV 原码"),QStringLiteral("Cached OP / SV raw"));
+    readback(ai8grid,5,4,2,0x66ac,QStringLiteral("缓存设备状态"),QStringLiteral("Cached device status"));
+    ai8grid->setVerticalSpacing(4);
     ai8controls->addStretch();sensorLayout->addStretch();
     waveformTrigger_ = new FpgaCheckBox(waves);
     waveformTrigger_->setObjectName("fpgaWaveformTrigger");
@@ -778,6 +794,7 @@ FpgaControlPage::FpgaControlPage(QWidget *parent, QVBoxLayout *motionLayout, QVB
                        VaporView::WaterCalibrationUnits::opticalChannel(i, true), QStringLiteral("audio-waveform"));
         auto *l = new QVBoxLayout(g);
         auto *frontend=new QGridLayout; l->addLayout(frontend);
+        frontend->setVerticalSpacing(4);
         field(frontend,0,"电压系数 / V·code⁻¹","Voltage scale / V per code",QString("fpga%1Scale").arg(i),0,0.000000000001,100,12,[i](const auto &c){return c.frontend[i].voltsPerCode;},[i](auto &c,double v){c.frontend[i].voltsPerCode=v;});
         field(frontend,1,"极性 (+1 / -1)","Polarity (+1 / -1)",QString("fpga%1Polarity").arg(i),0,-1,1,0,[i](const auto &c){return c.frontend[i].polarity;},[i](auto &c,double v){c.frontend[i].polarity=v<0?-1:1;});
         auto *cal=new FpgaCheckBox(g); label(cal,QStringLiteral("已确认本路前端校准"),QStringLiteral("Frontend calibration confirmed")); cal->setObjectName(QString("fpga%1Calibrated").arg(i)); l->addWidget(cal);
@@ -814,6 +831,7 @@ FpgaControlPage::FpgaControlPage(QWidget *parent, QVBoxLayout *motionLayout, QVB
         const auto source=sources[index];sensorChoice->addItem(QString::fromLatin1(names[index]),source);
         auto *body=new QWidget(sensorStack);formsLayout->addWidget(body);sensorForms.push_back(body);body->setVisible(index==0);
         auto *grid=new QGridLayout(body);int row=0;
+        grid->setContentsMargins(0,0,0,0);
         if(source==0x4a) {
             auto* hint=new QLabel(body);hint->setWordWrap(true);
             label(hint,QStringLiteral("两台 TEC103 使用 GPIO TTL 38400 / 8N1，分别连接 LC0 和 LC1，每台内部通道均为 TC1。温度、输出与参数请使用激光温控页。"),
@@ -821,22 +839,24 @@ FpgaControlPage::FpgaControlPage(QWidget *parent, QVBoxLayout *motionLayout, QVB
             grid->addWidget(hint,row++,0,1,3);
         }
         for(const auto& spec:VaporView::FpgaRemote::sensorParameters())if(spec.source==source && source!=0x4a) {
-            auto *title=new QLabel(QString::fromUtf8(spec.label),body);title->setWordWrap(true);grid->addWidget(title,row,0);
-            auto *input=new QDoubleSpinBox(body);input->setObjectName(QString("fpgaSensorParameter%1").arg(spec.address,4,16,QChar('0')));input->setDecimals(0);input->setRange(spec.minimum,spec.maximum);input->setValue(spec.fallback);input->setKeyboardTracking(false);grid->addWidget(input,row,1);sensorParameterInputs_[spec.address]=input;
-            auto *actual=new QLabel(body);actual->setWordWrap(true);grid->addWidget(actual,row++,2);hardwareLabels_[spec.address]=actual;
+            const int column=3*(row%2);
+            auto *title=new QLabel(QString::fromUtf8(spec.label),body);title->setWordWrap(true);grid->addWidget(title,row/2,column);
+            auto *input=new QDoubleSpinBox(body);input->setObjectName(QString("fpgaSensorParameter%1").arg(spec.address,4,16,QChar('0')));input->setDecimals(0);input->setRange(spec.minimum,spec.maximum);input->setValue(spec.fallback);input->setKeyboardTracking(false);grid->addWidget(input,row/2,column+1);sensorParameterInputs_[spec.address]=input;
+            auto *actual=new QLabel(body);actual->setWordWrap(true);grid->addWidget(actual,row/2,column+2);
+            ++row;hardwareLabels_[spec.address]=actual;
             connect(input,&QDoubleSpinBox::valueChanged,this,[this,spec](double value){config_.sensorParameters[spec.source][spec.key]=value;emit configurationChanged(configuration());});
         }
-        grid->setColumnStretch(2,1);grid->setRowStretch(row,1);
+        for(int column : {1,4}) { grid->setColumnStretch(column,2); grid->setColumnStretch(column+1,1); }
     }
     connect(sensorChoice,&QComboBox::currentIndexChanged,sensorStack,[sensorStack,sensorForms](int current) {
         for(int i=0;i<sensorForms.size();++i)sensorForms[i]->setVisible(i==current);
         sensorStack->updateGeometry();
     });
     auto number=[this](QGridLayout *grid,int row,const char *title,const char *name,double low,double high,double value,
-                       int decimals=0,const char *englishTitle=nullptr) {
-        auto *caption=new QLabel(QString::fromUtf8(title),this);caption->setWordWrap(true);grid->addWidget(caption,row,0);
+                       int decimals=0,const char *englishTitle=nullptr,int column=0) {
+        auto *caption=new QLabel(QString::fromUtf8(title),this);caption->setWordWrap(true);grid->addWidget(caption,row,column);
         if (englishTitle) label(caption, QString::fromUtf8(title), QString::fromUtf8(englishTitle));
-        auto *spin=new QDoubleSpinBox(this);spin->setObjectName(QString::fromLatin1(name));spin->setRange(low,high);spin->setDecimals(decimals);spin->setValue(value);spin->setKeyboardTracking(false);grid->addWidget(spin,row,1);return spin;
+        auto *spin=new QDoubleSpinBox(this);spin->setObjectName(QString::fromLatin1(name));spin->setRange(low,high);spin->setDecimals(decimals);spin->setValue(value);spin->setKeyboardTracking(false);grid->addWidget(spin,row,column+1);return spin;
     };
     auto operation=[this](QGridLayout *grid,int row,int col,const char *zh,const char *en,const char *name,std::function<QJsonObject()> request) {
         auto *button=new QPushButton(this);label(button,QString::fromUtf8(zh),QString::fromUtf8(en));button->setObjectName(QString::fromLatin1(name));
@@ -851,6 +871,18 @@ FpgaControlPage::FpgaControlPage(QWidget *parent, QVBoxLayout *motionLayout, QVB
     auto readbacks=[&readback](QGridLayout *grid,int row,std::initializer_list<ActualField> fields) {
         for(const auto& field:fields)readback(grid,row++,1,2,field.address,QString::fromUtf8(field.zh),QString::fromUtf8(field.en));
     };
+    auto compactReadbacks=[&readback](QGridLayout *grid,int row,std::initializer_list<ActualField> fields,int columns=2) {
+        auto *values=new QGridLayout;
+        grid->addLayout(values,row,0,1,3);
+        values->setVerticalSpacing(4);
+        values->setHorizontalSpacing(8);
+        for(int i=0;i<columns;++i) values->setColumnStretch(2*i+1,1);
+        int index=0;
+        for(const auto &field:fields) {
+            readback(values,index/columns,1+2*(index%columns),1,field.address,QString::fromUtf8(field.zh),QString::fromUtf8(field.en));
+            ++index;
+        }
+    };
     auto *lanes=card(advanced,advancedLayout,QStringLiteral("分通道采集"),QStringLiteral("Acquisition per channel"),QStringLiteral("audio-lines"));auto *laneGrid=new QGridLayout(lanes);
     for(int channel=0;channel<2;++channel) {
         auto *featureCard=card(advanced,advancedLayout,VaporView::WaterCalibrationUnits::opticalChannel(channel) + QStringLiteral(" · SOS 滤波 / PPS 扫描"),
@@ -861,8 +893,9 @@ FpgaControlPage::FpgaControlPage(QWidget *parent, QVBoxLayout *motionLayout, QVB
             QStringLiteral("Apply stops acquisition; start it manually afterward. SOS uses the actual ADC input rate and survives ordinary parameter commits. Idle level is a signed code, not volts."));
         grid->addWidget(hint,0,0,1,3);
         const auto name=[channel](const char* key){return QString("fpga%1%2").arg(channel).arg(key);};
-        auto *order=number(grid,1,"Butterworth 阶数 (2–8)",qPrintable(name("SosOrder")),2,8,4);
-        auto *hz=number(grid,2,"SOS 截止频率 / Hz",qPrintable(name("SosHz")),1,499999,1000);
+        auto *settings=new QGridLayout;grid->addLayout(settings,1,0,1,3);
+        auto *order=number(settings,0,"Butterworth 阶数 (2–8)",qPrintable(name("SosOrder")),2,8,4,0,"Butterworth order (2–8)");
+        auto *hz=number(settings,0,"SOS 截止频率 / Hz",qPrintable(name("SosHz")),1,499999,1000,0,"SOS cutoff / Hz",2);
         auto *sos=operation(grid,3,0,"应用 SOS 并回读","Apply SOS & verify",qPrintable(name("SosApply")),[channel,order,hz]{
             return QJsonObject{{"op","dlia_sos"},{"channel",channel},{"order",order->value()},{"hz",hz->value()}};
         });
@@ -871,10 +904,10 @@ FpgaControlPage::FpgaControlPage(QWidget *parent, QVBoxLayout *motionLayout, QVB
             return QJsonObject{{"op","dlia_cutoff"},{"channel",channel},{"hz",int(config_.dlia[channel].cutoffHz)}};
         });builtin->setProperty("fpgaExtension",VaporView::FpgaExtensions::DliaCutoff);
         auto *status=new QLabel(featureCard);status->setObjectName(name("SosStatus"));status->setWordWrap(true);grid->addWidget(status,4,0,1,3);
-        auto *modeTitle=new QLabel(featureCard);label(modeTitle,QStringLiteral("扫描触发"),QStringLiteral("Scan trigger"));grid->addWidget(modeTitle,5,0);
+        auto *modeTitle=new QLabel(featureCard);label(modeTitle,QStringLiteral("扫描触发"),QStringLiteral("Scan trigger"));settings->addWidget(modeTitle,1,0);
         auto *mode=new VaporView::SingleLevelPopupComboBox(featureCard);mode->setObjectName(name("TriggerMode"));
-        mode->addItem(QStringLiteral("连续扫描"),0);mode->addItem(QStringLiteral("PPS 单次扫描"),1);grid->addWidget(mode,5,1);
-        auto *idle=number(grid,6,"等待电平 / signed Q1.31",qPrintable(name("IdleLevel")),-2147483648.0,2147483647.0,0);
+        mode->addItem(QStringLiteral("连续扫描"),0);mode->addItem(QStringLiteral("PPS 单次扫描"),1);settings->addWidget(mode,1,1);
+        auto *idle=number(settings,1,"等待电平 / signed Q1.31",qPrintable(name("IdleLevel")),-2147483648.0,2147483647.0,0,0,"Idle / signed Q1.31",2);
         auto *trigger=operation(grid,7,0,"应用触发设置","Apply trigger",qPrintable(name("TriggerApply")),[channel,mode,idle]{
             return QJsonObject{{"op","wms_trigger"},{"channel",channel},{"mode",mode->currentData().toInt()},{"idle",idle->value()}};
         });
@@ -885,16 +918,20 @@ FpgaControlPage::FpgaControlPage(QWidget *parent, QVBoxLayout *motionLayout, QVB
     for(int ch=0;ch<2;++ch)for(int enable=0;enable<2;++enable)operation(laneGrid,ch,enable,(VaporView::WaterCalibrationUnits::opticalChannel(ch) + (enable ? " 开始" : " 停止")).toUtf8().constData(),(VaporView::WaterCalibrationUnits::opticalChannel(ch,true) + (enable ? " Start" : " Stop")).toUtf8().constData(),qPrintable(QString("fpgaChannel%1%2").arg(ch).arg(enable)),[ch,enable]{return QJsonObject{{"op","channel_acquisition"},{"channel",ch},{"enabled",bool(enable)}};});
     auto *time=card(common,commonLayout,QStringLiteral("时间同步"),QStringLiteral("Time synchronization"),QStringLiteral("clock-arrow-up"));auto *tg=new QGridLayout(time);
     commonLayout->addStretch();
-    auto *edge=number(tg,0,"同步沿 (0 上升 / 1 下降)","fpgaTimeEdge",0,1,0);auto *timeout=number(tg,1,"同步超时 / ms","fpgaTimeTimeout",1,3600000,2000);
-    operation(tg,0,2,"设置同步沿","Set edge","fpgaTimeSetEdge",[edge]{return QJsonObject{{"op","time"},{"action",3},{"value",edge->value()}};});
-    operation(tg,1,2,"设置同步超时","Set timeout","fpgaTimeSetTimeout",[timeout]{return QJsonObject{{"op","time"},{"action",4},{"value",timeout->value()}};});
+    auto *syncSettings=new QGridLayout;
+    syncSettings->setHorizontalSpacing(8);
+    tg->addLayout(syncSettings,0,0,1,3);
+    auto *edge=number(syncSettings,0,"同步沿 (0 上升 / 1 下降)","fpgaTimeEdge",0,1,0,0,"Edge (0 rising / 1 falling)");
+    auto *timeout=number(syncSettings,0,"同步超时 / ms","fpgaTimeTimeout",1,3600000,2000,0,"Timeout / ms",3);
+    operation(syncSettings,0,2,"设置同步沿","Set edge","fpgaTimeSetEdge",[edge]{return QJsonObject{{"op","time"},{"action",3},{"value",edge->value()}};});
+    operation(syncSettings,0,5,"设置同步超时","Set timeout","fpgaTimeSetTimeout",[timeout]{return QJsonObject{{"op","time"},{"action",4},{"value",timeout->value()}};});
     operation(tg,2,0,"启用同步","Enable sync","fpgaTimeEnable",[]{return QJsonObject{{"op","time"},{"action",1},{"value",1}};});operation(tg,2,1,"停用同步","Disable sync","fpgaTimeDisable",[]{return QJsonObject{{"op","time"},{"action",1},{"value",0}};});operation(tg,2,2,"重新捕获同步沿","Rearm sync","fpgaTimeRearm",[]{return QJsonObject{{"op","time"},{"action",2},{"value",0}};});
     calibrationStatus_=new QLabel(time);calibrationStatus_->setObjectName("fpgaPpsCalibrationStatus");calibrationStatus_->setWordWrap(true);tg->addWidget(calibrationStatus_,3,0,1,3);
-    readbacks(tg,4,{{0x1004,"同步控制","Sync control"},{0x1008,"同步状态","Sync status"},{0x100c,"同步错误","Sync errors"},
+    compactReadbacks(tg,4,{{0x1004,"同步控制","Sync control"},{0x1008,"同步状态","Sync status"},{0x100c,"同步错误","Sync errors"},
         {0x1010,"当前同步沿","Actual sync edge"},{0x1014,"当前同步超时","Actual sync timeout"},{0x1038,"当前 GNSS 标签低位","Actual GNSS tag low"},
-        {0x103c,"当前 GNSS 标签高位","Actual GNSS tag high"},{0x1040,"串口 GNSS 标签有效（非 UTC 锚点）","Serial GNSS tag valid (not a UTC anchor)"},
+        {0x103c,"当前 GNSS 标签高位","Actual GNSS tag high"},{0x1040,"串口 GNSS 有效 (非 UTC)","Serial GNSS tag valid (not a UTC anchor)"},
         {0x1048,"PPS 实测 tick/s","Measured PPS ticks/s"},{0x104c,"PPS 序号","PPS sequence"},{0x1060,"原子校准状态","Atomic calibration status"},
-        {0x1064,"不合格 PPS 间隔累计数","Rejected PPS interval count"}});
+        {0x1064,"不合格 PPS 间隔数","Rejected PPS interval count"}},3);
     // Snapshot only named form editors in this page, including collapsed parameter groups.
     auto addDefaults = [this](QVBoxLayout *layout, const QString &pageName) {
         auto *page = layout->parentWidget();
@@ -1175,7 +1212,7 @@ FpgaControlPage::FpgaControlPage(QWidget *parent, QVBoxLayout *motionLayout, QVB
     addMotorCard(motionLayout ? motionLayout : advancedLayout, !motionLayout);
     auto *lc=card(advanced,advancedLayout,QStringLiteral("LC 双路 UART 状态"),QStringLiteral("LC UART status"),QStringLiteral("cable"));auto *lcGrid=new QGridLayout(lc);
     lcStatus_=new QLabel(lc);lcStatus_->setObjectName("fpgaLcStatus");lcStatus_->setWordWrap(true);lcGrid->addWidget(lcStatus_,0,0,1,3);
-    readbacks(lcGrid,1,{{0x6800,"LC0 模块 ID","LC0 module ID"},{0x6808,"LC0 UART 状态","LC0 UART status"},{0x6828,"LC0 完成发送字节数","LC0 transmitted byte count"},{0x682c,"LC0 接收字节数","LC0 received byte count"},
+    compactReadbacks(lcGrid,1,{{0x6800,"LC0 模块 ID","LC0 module ID"},{0x6808,"LC0 UART 状态","LC0 UART status"},{0x6828,"LC0 完成发送字节数","LC0 transmitted byte count"},{0x682c,"LC0 接收字节数","LC0 received byte count"},
         {0x6900,"LC1 模块 ID","LC1 module ID"},{0x6908,"LC1 UART 状态","LC1 UART status"},{0x6928,"LC1 完成发送字节数","LC1 transmitted byte count"},{0x692c,"LC1 接收字节数","LC1 received byte count"}});
     auto *maintenance=card(advanced,advancedLayout,QStringLiteral("设备维护与上传"),QStringLiteral("Maintenance and upload"),QStringLiteral("wrench"));auto *maintenanceGrid=new QGridLayout(maintenance);
     auto *module=new VaporView::SingleLevelPopupComboBox(maintenance);module->setObjectName("fpgaMaintenanceModule");maintenanceGrid->addWidget(module,0,0,1,2);
@@ -1187,7 +1224,7 @@ FpgaControlPage::FpgaControlPage(QWidget *parent, QVBoxLayout *motionLayout, QVB
     operation(maintenanceGrid,2,0,"清空所选传感器 FIFO","Clear sensor FIFO","fpgaSensorClearFifo",[module]{return QJsonObject{{"op","sensor_action"},{"source",module->currentData().toInt()},{"action",3},{"value",0}};});
     auto *watchdog=number(maintenanceGrid,5,"看门狗超时 / ms (0 关闭，启用至少 30000)","fpgaWatchdogTimeout",0,3600000,0);operation(maintenanceGrid,5,2,"设置看门狗","Set watchdog","fpgaWatchdogSet",[watchdog]{return QJsonObject{{"op","watchdog"},{"value",watchdog->value()}};});
     auto *arbiter=number(maintenanceGrid,6,"仲裁模式 (0 优先级 / 1 轮转)","fpgaArbiter",0,1,0);auto *highWater=number(maintenanceGrid,7,"上传高水位 / 字节","fpgaHighWater",1,4294967295.0,4096);auto *burst=number(maintenanceGrid,8,"高优先级突发上限","fpgaHighBurst",1,65535,8);operation(maintenanceGrid,8,2,"应用上传参数","Apply stream settings","fpgaStreamConfigure",[=]{return QJsonObject{{"op","stream_config"},{"mode",arbiter->value()},{"high_water",highWater->value()},{"burst",burst->value()}};});
-    readbacks(maintenanceGrid,9,{{0x0040,"当前看门狗超时","Actual watchdog timeout"},{0x6134,"HC2A 探头报警字节","HC2A probe alarm byte"},{0x6140,"HC2A 最近解析报警","HC2A latest parsed alarm"},
+    compactReadbacks(maintenanceGrid,9,{{0x0040,"当前看门狗超时","Actual watchdog timeout"},{0x6134,"HC2A 探头报警字节","HC2A probe alarm byte"},{0x6140,"HC2A 最近解析报警","HC2A latest parsed alarm"},
         {0x6144,"HC2A 成功记录数","HC2A valid record count"},{0x6148,"HC2A 格式错误数","HC2A format error count"},{0x614c,"HC2A HCD2 诊断签名","HC2A HCD2 signature"},{0x615c,"HC2A 最近失败原因","HC2A latest failure reason"},{0x7010,"当前仲裁模式","Actual arbitration mode"},
         {0x7018,"当前高水位","Actual high-water mark"},{0x7034,"当前突发上限","Actual burst limit"}});
     advancedLayout->addStretch();
@@ -1201,6 +1238,17 @@ FpgaControlPage::FpgaControlPage(QWidget *parent, QVBoxLayout *motionLayout, QVB
     status_->setProperty("fpgaSecondaryText",true);
     for (auto *body : findChildren<QWidget*>(QStringLiteral("fpgaCardBody"))) {
         body->layout()->setContentsMargins(12,10,12,12); body->layout()->setSpacing(8);
+    }
+    sensorGrid->setVerticalSpacing(4);
+    tg->setVerticalSpacing(4);
+    sl->setVerticalSpacing(4);
+    for(auto *body : {shared,time}) body->layout()->setContentsMargins(12,7,12,7);
+    for(auto *row : {wmsChannels,dliaChannels,waveChannels}) {
+        for(int i=0;i<row->count();++i) {
+            auto *body=row->itemAt(i)->widget()->findChild<QWidget*>("fpgaCardBody");
+            body->layout()->setSpacing(4);
+            body->layout()->setContentsMargins(12,8,12,8);
+        }
     }
     for (auto *body : {waves,common,parameters,sensors,advanced}) {
         body->layout()->setProperty("fpgaCardOuterMargins",true);
@@ -1633,8 +1681,8 @@ void FpgaControlPage::setHardwareValues(const QMap<quint32,quint32> &v){
     const bool frequencyValid=calibration&1,utcValid=frequencyValid&&(calibration&2);
     const auto ppsTick=(quint64(v.value(0x1054))<<32)|v.value(0x1050);
     const auto utcUs=(quint64(v.value(0x105c))<<32)|v.value(0x1058);
-    calibrationStatus_->setText(text("PPS 沿新鲜：%1 · 频率校准有效：%2 · UTC 锚点确认：%3\nPPS #%4 · tick %5 · UTC / µs：%6\n仅展示下位机状态，不自动建立 UTC 对应关系。",
-        "Recent PPS edge: %1 · Frequency calibrated: %2 · UTC anchor confirmed: %3\nPPS #%4 · tick %5 · UTC / µs: %6\nRead-only firmware status; UTC correspondence is never inferred.")
+    calibrationStatus_->setText(text("PPS 沿新鲜：%1 · 频率校准有效：%2 · UTC 锚点确认：%3 · PPS #%4 · tick %5 · UTC / µs：%6\n仅展示下位机状态，不自动建立 UTC 对应关系。",
+        "Recent PPS edge: %1 · Frequency calibrated: %2 · UTC anchor confirmed: %3 · PPS #%4 · tick %5 · UTC / µs: %6\nRead-only firmware status; UTC correspondence is never inferred.")
         .arg(bool(calibration&4)).arg(frequencyValid).arg(utcValid).arg(v.value(0x104c)).arg(ppsTick).arg(utcValid?QString::number(utcUs):text("未确认","Unconfirmed")));
     const QString motorStatus = text("请求使能 %1 · 实际使能 %2 · 心跳存活 %3 · 故障 %4",
         "Requested enable %1 · Actual enable %2 · Heartbeat alive %3 · Fault %4")
@@ -2061,10 +2109,17 @@ void FpgaControlPage::setTheme(bool dark,int fontScalePercent){
         "QWidget#fpgaControlPage { background-color: @vv-window; }"
         "QWidget#fpgaControlPage QTabWidget::pane { border: none; background-color: @vv-window; }"
         "QWidget#fpgaControlPage QTabWidget#fpgaTabs::tab-bar { left: %5px; }"
-        "QWidget#fpgaControlPage QTabBar::tab { background-color: @vv-surface-alt; color: @vv-text; border: 1px solid transparent; border-radius: 6px; padding: 0 %1px; margin-right: 4px; min-height: %2px; font-weight: 600; }"
-        "QWidget#fpgaControlPage QTabBar::tab:hover { background-color: @vv-primary-subtle; color: @vv-primary; }"
-        "QWidget#fpgaControlPage QTabBar::tab:selected { background-color: @vv-primary; color: @vv-white; }"
-        "QWidget#fpgaControlPage QTabBar::tab:focus { border-color: @vv-focus; }"
+        "QTabBar#fpgaSectionNavigation { background-color: @vv-surface-alt; border: 1px solid @vv-border; border-radius: 8px; }"
+        "QTabBar#fpgaSectionNavigation::tab { background-color: transparent; color: @vv-text; border: 1px solid transparent; border-radius: 6px; margin: 3px 2px; padding: 0 10px; min-height: %6px; font-weight: 600; }"
+        "QTabBar#fpgaSectionNavigation::tab:first { margin-left: 4px; }"
+        "QTabBar#fpgaSectionNavigation::tab:last { margin-right: 4px; }"
+        "QTabBar#fpgaSectionNavigation::tab:!selected:hover { background-color: @vv-primary-subtle; color: %7; }"
+        "QTabBar#fpgaSectionNavigation::tab:selected { background-color: @vv-surface-raised; color: %7; }"
+        "QTabBar#fpgaSectionNavigation::tab:focus { border-color: @vv-focus; }"
+        "QTabWidget#fpgaParameterTabs QTabBar::tab { background-color: @vv-surface-alt; color: @vv-text; border: 1px solid transparent; border-radius: 6px; padding: 0 %1px; margin-right: 4px; min-height: %2px; font-weight: 600; }"
+        "QTabWidget#fpgaParameterTabs QTabBar::tab:hover { background-color: @vv-primary-subtle; color: @vv-primary; }"
+        "QTabWidget#fpgaParameterTabs QTabBar::tab:selected { background-color: @vv-primary; color: @vv-white; }"
+        "QTabWidget#fpgaParameterTabs QTabBar::tab:focus { border-color: @vv-focus; }"
         "QWidget#fpgaControlPage QScrollArea, QWidget#fpgaControlPage QScrollArea > QWidget, QWidget#fpgaControlPage QScrollArea > QWidget > QWidget { background-color: @vv-window; border: none; }"
         "QWidget#fpgaControlPage QScrollArea#mainCardsScrollArea QScrollBar:vertical { width: %4px; }"
         "QWidget#fpgaControlPage QPushButton[fpgaSecondaryAction=\"true\"] { background-color: @vv-surface-alt; color: @vv-text; border: 1px solid @vv-border; }"
@@ -2075,7 +2130,8 @@ void FpgaControlPage::setTheme(bool dark,int fontScalePercent){
         "QWidget#fpgaControlPage QPushButton[fpgaIconOnly=\"true\"]:hover, QWidget#fpgaControlPage QPushButton[fpgaIconOnly=\"true\"]:pressed { background-color: @vv-surface-alt; border-color: transparent; }"
         "QWidget#fpgaControlPage QPushButton[fpgaIconOnly=\"true\"]:focus { border-color: @vv-focus; }"
         "QWidget#fpgaControlPage QPushButton[fpgaIconOnly=\"true\"]:disabled { background-color: transparent; border-color: transparent; }")
-        .arg(pixels(12)).arg(pixels(36)).arg(pixels(40)-2).arg(pixels(8)).arg(pixels(18)),dark));
+        .arg(pixels(12)).arg(pixels(36)).arg(pixels(40)-2).arg(pixels(8)).arg(pixels(18)).arg(pixels(28))
+        .arg(dark ? QStringLiteral("@vv-primary") : QStringLiteral("@vv-primary-hover")),dark));
     locator_->setMinimumWidth(pixels(200)); locator_->setMaximumWidth(QWIDGETSIZE_MAX); locator_->setFixedHeight(pixels(40));
     backend_->setMinimumWidth(pixels(104)); backend_->setMaximumWidth(QWIDGETSIZE_MAX); backend_->setFixedHeight(pixels(40));
     for (auto *button : {discover_,connect_,disconnect_}) {
