@@ -375,6 +375,7 @@ struct MainWindowState
     bool fpga_busy_ = false;
     bool fpga_replaying_ = false;
     bool fpga_epsilon_status_fresh_ = false;
+    std::optional<VaporView::FpgaSensor::EpsilonDisplayPosition> fpga_display_position_;
     bool fpga_position_valid_ = false;
     bool fpga_velocity_valid_ = false;
     std::chrono::steady_clock::time_point fpga_position_time_{};

@@ -39,11 +39,12 @@ void DevicePanelCoordinator::updateEnvironmentData(
     const VaporView::EpsilonData& epsilon,
     const VaporView::PtbData& ptb,
     const VaporView::Hc2aData& hc2a,
-    const VaporView::LidarData& lidar)
+    const VaporView::LidarData& lidar,
+    const FpgaSensor::EpsilonDisplayPosition *position)
 {
     if (bindings_.epsilon)
     {
-        bindings_.epsilon->updateData(epsilon);
+        bindings_.epsilon->updateData(epsilon, position);
     }
     if (bindings_.ptb)
     {

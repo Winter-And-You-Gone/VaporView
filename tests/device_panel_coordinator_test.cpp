@@ -171,6 +171,21 @@ int main(int argc, char **argv)
 
     VaporView::EpsilonData epsilonData;
     const auto baseTimestamp = std::chrono::steady_clock::now();
+    epsilonData.valid = true;
+    epsilonData.gnss_fix_code = 3;
+    epsilonData.gnss_fix_text = "3D";
+    epsilonData.filter_status_bits = 0x0239;
+    epsilonData.system_status_bits = 0x0011;
+    VaporView::FpgaSensor::EpsilonDisplayPosition raw{30.25, 120.15, 42.5, baseTimestamp, true};
+    coordinator.updateEnvironmentData(epsilonData, {}, {}, {}, &raw);
+    const auto shows = [&](const QString& text) { return hasLabelText(epsilon, QStringLiteral("valueLabel"), text); };
+    require(shows("3D / GNSS") && shows("30.25000000") && shows("120.15000000") && shows("42.500")
+        && shows(QStringLiteral("导航未初始化")) && shows(QStringLiteral("气压计故障"))
+        && !shows(QStringLiteral("定位融合中")), "raw GNSS and INS fault are visible together");
+    raw.received -= std::chrono::seconds(3);
+    coordinator.updateEnvironmentData(epsilonData, {}, {}, {}, &raw);
+    require(!shows("30.25000000") && !shows("3D / GNSS"), "stale display clears without new packets");
+    epsilonData = {};
     VaporView::PtbData ptbData;
     ptbData.valid = true;
     ptbData.pressure_hpa = 1001.25678;
