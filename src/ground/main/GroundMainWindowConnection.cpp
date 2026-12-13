@@ -2412,6 +2412,7 @@ void MainWindow::syncExternalSensorRoute()
     if (state_->external_sensor_route_ && *state_->external_sensor_route_ != route) {
         clearFlightMeasurements();
         clearExternalSensorReadings();
+        state_->fpga_display_position_.reset();
         state_->current_epsilon_ = {};
         state_->current_remote_epsilon_validity_flags_ = 0;
         state_->current_temperature_controller_ = {};
@@ -2731,7 +2732,8 @@ void MainWindow::onRefreshTimer()
     if (state_->device_panel_coordinator_)
     {
         state_->device_panel_coordinator_->updateEnvironmentData(
-            state_->current_epsilon_, state_->current_ptb_, state_->current_hc2a_, state_->current_lidar_);
+            state_->current_epsilon_, state_->current_ptb_, state_->current_hc2a_, state_->current_lidar_,
+            isFpgaRelayPath() && state_->fpga_display_position_ ? &*state_->fpga_display_position_ : nullptr);
     }
     if (state_->epsilon_config_panel_)
     {

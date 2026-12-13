@@ -3511,6 +3511,28 @@ static void epsilonMixedPacketPresentation()
         deliver(0x40,QByteArray(56,0));require(hasData(),"IMU packet must not blank EPSILON");
         deliver(0x41,ahrs);require(hasData(),"interleaved AHRS remains visible");
     }
+    QByteArray rawFix(74, 0);
+    qToLittleEndian<double>(0.5, rawFix.data() + 8);
+    qToLittleEndian<double>(1.0, rawFix.data() + 16);
+    qToLittleEndian<double>(42.5, rawFix.data() + 24);
+    rawFix[72] = 3;
+    QByteArray system(102, 0);
+    qToLittleEndian<quint16>(0x0011, system.data());
+    qToLittleEndian<quint16>(0x033f, system.data() + 2);
+    deliver(0x50, system);
+    deliver(0x59, rawFix);
+    deliver(0x5c, QByteArray(32, 0));
+    deliver(0x53, QByteArray::fromHex("11003902"));
+    deliver(0x40, QByteArray(56, 0));
+    const auto visibleValue = [&](const QString& text) {
+        for (auto *label : panel->findChildren<QLabel*>("valueLabel"))
+            if (label->text() == text) return true;
+        return false;
+    };
+    require(visibleValue("28.64788976") && visibleValue("57.29577951") && visibleValue("42.500")
+        && visibleValue("3D / GNSS"), "home panel retains raw fix across faulted INS and IMU packets");
+    deliver(0x59, QByteArray(74, 0));
+    require(!visibleValue("28.64788976"), "loss of GNSS fix clears home coordinates");
     deliver(0x41,ahrs,false);require(!hasData(),"offline reading still clears EPSILON");
     deliver(0x41,ahrs);require(hasData(),"online reading restores EPSILON");
     QMetaObject::invokeMethod(controller,[controller] {

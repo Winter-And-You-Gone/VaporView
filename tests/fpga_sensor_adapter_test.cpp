@@ -97,6 +97,32 @@ int main()
     auto rawPosition=coalesced.accept(eps(0x59,gnss,200001004));
     require(rawPosition.epsilonPositionTime && !rawPosition.epsilonVelocityTime,
         "raw GNSS position without a velocity-valid bit cannot authorize speed");
+    FpgaSensorAdapter display;
+    auto faultState = state;
+    at<quint16>(faultState,0,0x0011); at<quint16>(faultState,2,0x0239);
+    at<double>(faultState,14,0.0);
+    at<quint16>(gnss,72,3); at<double>(gnss,24,42.5);
+    display.accept(eps(0x59,gnss,10));
+    auto fault = display.accept(eps(0x50,faultState,11));
+    require(!fault.epsilonPositionTime && !fault.navigationValid && fault.epsilonDisplayPosition
+        && fault.epsilonDisplayPosition->rawGnss && fault.epsilonDisplayPosition->height==42.5,
+        "faulted INS must not erase independent raw display fix or authorize navigation");
+    display.accept(eps(0x5c,QByteArray(32,0),12));
+    auto shown = display.accept(eps(0x40,QByteArray(56,0),13)).epsilonDisplayPosition;
+    require(shown && shown->received==fault.epsilonDisplayPosition->received
+        && std::abs(shown->latitude-28.64788975654)<1e-8 && shown->longitude < -57,
+        "coalesced geodetic and IMU packets preserve raw coordinates and age");
+    display.accept(eps(0x50,state,14));
+    shown = display.accept(eps(0x59,gnss,15)).epsilonDisplayPosition;
+    require(shown && !shown->rawGnss && shown->height==12.5, "prefer healthy INS");
+    shown = display.accept(eps(0x53,faultState.left(4),16)).epsilonDisplayPosition;
+    require(shown && shown->rawGnss, "status failure falls back to recent GNSS");
+    require(!display.accept(eps(0x50,faultState,200000016)).epsilonDisplayPosition, "raw fix expires");
+    display.accept(eps(0x59,gnss,200000017));
+    require(!display.accept(eps(0x59,QByteArray(74,0),200000018)).epsilonDisplayPosition, "loss of fix clears display");
+    display.accept(eps(0x59,gnss,200000019));
+    display.resetRate(0x42);
+    require(!display.accept(eps(0x50,faultState,200000020)).epsilonDisplayPosition, "restart clears display");
     coalesced.resetRate(0x42);
     require(!coalesced.accept(eps(0x40,QByteArray(56,0),200001005)).epsilonPositionTime,
         "individual EPSILON restart clears old accumulated navigation");
