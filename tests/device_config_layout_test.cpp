@@ -608,6 +608,22 @@ int main(int argc, char **argv)
                     auto *standard = deviceConfigPage->findChild<QPushButton *>("deviceConfigAutoDetectPortsButton");
                     auto *combo = deviceConfigPage->findChild<QComboBox *>("devicePressureBaudCombo");
                     auto *motor = deviceConfigPage->findChild<QPushButton *>("deviceAttenuatorTab");
+                    auto *motorPort = deviceConfigPage->findChild<QComboBox *>("emFwc3Port");
+                    auto *refresh = deviceConfigPage->findChild<QPushButton *>("emFwc3RefreshPorts");
+                    require(motorPort && motorPort->isVisible() && motorPort->lineEdit() && refresh && refresh->isVisible(),
+                            "motor port and refresh button are visible");
+                    auto *editor = motorPort->lineEdit();
+                    const int textWidth = refresh->fontMetrics().horizontalAdvance(refresh->text());
+                    const int available = editor->contentsRect().width() - editor->textMargins().left() - editor->textMargins().right();
+                    std::cout << "motor " << scale << " en=" << english << " dark=" << dark << " combo=" << motorPort->width()
+                              << " available=" << available << " refresh=" << refresh->width() << " text=" << textWidth
+                              << " hint=" << refresh->sizeHint().width() << std::endl;
+                    require(refresh->width() >= textWidth + 12 && refresh->width() >= refresh->sizeHint().width() &&
+                            motorPort->geometry().right() < refresh->x() && refresh->parentWidget()->rect().contains(refresh->geometry()),
+                            "refresh button fits its full label, padding and borders beside the motor port");
+                    require(motorPort->width() >= qRound(180 * scale / 100.0) &&
+                            available >= editor->fontMetrics().horizontalAdvance(QStringLiteral("COM9 (USB-SERIAL CH340)")) + 4,
+                            "motor port fits the complete serial description at 1280x800");
                     auto *read = panel->findChild<QPushButton *>("h300Read");
                     auto *apply = panel->findChild<QPushButton *>("h300Apply");
                     auto *bar = panel->findChild<QWidget *>("sectionTitleBar");
@@ -660,6 +676,22 @@ int main(int argc, char **argv)
                     if (scale == 100 && !english) {
                         require(dataSection && dataSection->property("dataColumns").toInt() == 6 && dataSection->width() <= 540,
                                 "compact telemetry keeps six columns");
+                        auto *path = deviceConfigPage->findChild<QComboBox *>("deviceSensorTransportPathCombo");
+                        require(path, "sensor transport selector exists");
+                        const auto initialPath = path->currentData().toString();
+                        for (const auto &transportPath : {QStringLiteral("fpga_relay"), QStringLiteral("direct_devices")}) {
+                            selectComboData(path, transportPath, "switch transport during device layout checks");
+                            require(QMetaObject::invokeMethod(&window, "onToggleTheme"), "toggle theme after transport switch");
+                            VaporViewTest::processEventsFor(300);
+                            activateLayouts(&window);
+                            const int required = card->minimumSizeHint().width() + card->parentWidget()->layout()->spacing() + 390;
+                            if (required <= card->parentWidget()->width())
+                                require(panel->x() > card->geometry().right() && panel->y() == card->y(),
+                                        "transport and theme changes restore adjacent cards when both fit");
+                            else
+                                require(panel->y() > card->geometry().bottom(), "wide FPGA rate labels keep both cards readable");
+                        }
+                        selectComboData(path, initialPath, "restore sensor transport");
                         auto *mode = window.findChild<QPushButton *>("sourceModeOverviewSwitch");
                         auto *host = card->findChild<QComboBox *>("deviceSkyTelemetryTcpHostCombo");
                         auto *port = card->findChild<QSpinBox *>("deviceSkyTelemetryTcpPortSpin");
@@ -1013,6 +1045,9 @@ int main(int argc, char **argv)
                         require(VaporView::isDarkThemeEnabled() == dark, "motion theme is active");
                         if (port->isVisible()) {
                             const int available = edit->contentsRect().width() - edit->textMargins().left() - edit->textMargins().right();
+                            auto *readback = emFwc3->findChild<QLabel *>("emFwc3SpeedReadback");
+                            require(readback && readback->height() >= readback->heightForWidth(readback->width()),
+                                    "motor speed readback fits when translated text wraps");
                             auto *caption = port->parentWidget()->findChild<QLabel *>("emFwc3PortLabel");
                             require(caption && caption->text() == (english ? QStringLiteral("Port") : QStringLiteral("串口")) &&
                                     caption->geometry().right() < port->x(), "translated port label precedes selector");
