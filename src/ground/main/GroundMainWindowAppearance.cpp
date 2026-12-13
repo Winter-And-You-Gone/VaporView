@@ -2155,14 +2155,8 @@ void MainWindow::loadRememberedInputState()
         }
     }
     auto& skyLink = state_->remote_sky_link_config_;
-    VaporView::TelemetryTransportType transport = skyLink.transport;
-    if (VaporView::parseTelemetryTransport(
-            settings.value(QStringLiteral("telemetry/transport"),
-                           VaporView::telemetryTransportName(transport)).toString(),
-            transport))
-    {
-        skyLink.transport = transport;
-    }
+    // The device header only offers TCP. Keep explicit command-line overrides below.
+    skyLink.transport = VaporView::TelemetryTransportType::Tcp;
     skyLink.serialPort = settings.value(QStringLiteral("telemetry/sky_port"),
                                         skyLink.serialPort).toString().trimmed();
     if (!skyLink.serialPort.isEmpty())
