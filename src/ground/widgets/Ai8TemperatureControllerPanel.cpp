@@ -1,4 +1,5 @@
 #include "ground/widgets/Ai8TemperatureControllerPanel.h"
+#include "ground/widgets/NavigationTabs.h"
 #include "ground/widgets/TemperatureTrendPlotWidget.h"
 #include "ground/widgets/TemperatureControllerWidgets.h"
 #include "Ai8TemperatureControllerProtocol.h"
@@ -350,6 +351,7 @@ void Ai8TemperatureControllerPanel::setupUi()
         navigationLayout->addWidget(button);
         button_bindings_.append({button, pageTexts.at(index).first, pageTexts.at(index).second});
     }
+    new VaporView::Ground::Widgets::NavigationThumb(navigationBar);
     connect(page_button_group_, &QButtonGroup::idClicked, this, [this](int index) {
         selectPage(index);
     });

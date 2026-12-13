@@ -1,4 +1,5 @@
 #include <tuple>
+#include "ground/widgets/NavigationTabs.h"
 #include <optional>
 #include "WaterCalibrationPage.h"
 #include "shared/WaterCalibrationUnits.h"
@@ -776,6 +777,7 @@ WaterCalibrationPage::WaterCalibrationPage(QWidget *parent,const QString& root,s
         sectionNavigationLayout->addWidget(selector);
         sectionButtons->addButton(selector, i);
     }
+    new VaporView::Ground::Widgets::NavigationThumb(sectionNavigation);
     sectionButtons->button(0)->setChecked(true);
     cardBodyLayout->addWidget(sections, 1);
     auto *body = new QWidget(sections);
@@ -795,6 +797,7 @@ WaterCalibrationPage::WaterCalibrationPage(QWidget *parent,const QString& root,s
     auto *pageButtons=new QButtonGroup(this);pageButtons->setExclusive(true);
     const QStringList pageNames{QStringLiteral("任务与采集"),QStringLiteral("审核"),QStringLiteral("拟合"),QStringLiteral("定标文件管理")};
     for(int i=0;i<pageNames.size();++i){auto *selector=new QPushButton(pageNames[i],navigation);selector->setObjectName(QStringLiteral("calibrationPageSelectorButton%1").arg(i+1));selector->setCheckable(true);selector->setCursor(Qt::PointingHandCursor);selector->setFocusPolicy(Qt::TabFocus);navigationLayout->addWidget(selector);pageButtons->addButton(selector,i);}
+    new VaporView::Ground::Widgets::NavigationThumb(navigation);
     layout->addWidget(navigation,0,Qt::AlignLeft);
     auto *workspaceCard=new QFrame(body);workspaceCard->setObjectName("calibrationWorkspaceCard");workspaceCard->setAttribute(Qt::WA_StyledBackground,true);
     auto *workspaceLayout=new QVBoxLayout(workspaceCard);workspaceLayout->setContentsMargins(6,12,6,12);layout->addWidget(workspaceCard,1);
@@ -2643,8 +2646,8 @@ void WaterCalibrationPage::setTheme(bool dark,int percent)
         "QFrame#calibrationPointDetails QPushButton[calAction] { font-size: %13px; min-height: %10px; max-height: %10px; padding: 1px 4px; }"
         "QWidget#waterCalibrationPage QFrame[calibrationNavigation=\"true\"] { background-color: @vv-surface-alt; border: 1px solid @vv-border; border-radius: 8px; }"
         "QWidget#waterCalibrationPage QFrame[calibrationNavigation=\"true\"] QPushButton { background-color: transparent; border: none; border-radius: 6px; color: @vv-text; font-size: %2px; font-weight: 500; min-height: %8px; max-height: %8px; padding: 0px %7px; text-align: center; outline: none; }"
-        "QWidget#waterCalibrationPage QFrame[calibrationNavigation=\"true\"] QPushButton:checked { background-color: @vv-surface; color: @vv-primary; font-weight: 600; }"
-        "QWidget#waterCalibrationPage QFrame[calibrationNavigation=\"true\"] QPushButton:!checked:hover { background-color: @vv-primary-subtle; color: @vv-primary; }"
+        "QWidget#waterCalibrationPage QFrame[calibrationNavigation=\"true\"] QPushButton:checked { background-color: transparent; color: @action-bg; font-weight: 600; }"
+        "QWidget#waterCalibrationPage QFrame[calibrationNavigation=\"true\"] QPushButton:!checked:hover { background-color: @vv-primary-subtle; color: @action-bg; }"
         "QWidget#waterCalibrationPage QFrame#calibrationWorkspaceCard { background-color: @vv-surface-raised; border: 1px solid @vv-border; border-radius: 8px; }"
         "QWidget#waterCalibrationPage QTabWidget#calibrationWorkspaces, QWidget#waterCalibrationPage QTabWidget#calibrationWorkspaces::pane { background-color: transparent; border: none; }"
         "QWidget#waterCalibrationPage QScrollArea#calibrationWorkspaceScroll { background-color: @vv-surface-raised; border: none; }"

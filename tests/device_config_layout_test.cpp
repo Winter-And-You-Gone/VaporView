@@ -48,6 +48,7 @@
 #include <QSignalBlocker>
 #include <QSpacerItem>
 #include <QStackedWidget>
+#include <QVariantAnimation>
 #include <QStringList>
 #include <QTcpServer>
 #include <QTcpSocket>
@@ -607,6 +608,22 @@ int main(int argc, char **argv)
                     auto *standard = deviceConfigPage->findChild<QPushButton *>("deviceConfigAutoDetectPortsButton");
                     auto *combo = deviceConfigPage->findChild<QComboBox *>("devicePressureBaudCombo");
                     auto *motor = deviceConfigPage->findChild<QPushButton *>("deviceAttenuatorTab");
+                    auto *motorPort = deviceConfigPage->findChild<QComboBox *>("emFwc3Port");
+                    auto *refresh = deviceConfigPage->findChild<QPushButton *>("emFwc3RefreshPorts");
+                    require(motorPort && motorPort->isVisible() && motorPort->lineEdit() && refresh && refresh->isVisible(),
+                            "motor port and refresh button are visible");
+                    auto *editor = motorPort->lineEdit();
+                    const int textWidth = refresh->fontMetrics().horizontalAdvance(refresh->text());
+                    const int available = editor->contentsRect().width() - editor->textMargins().left() - editor->textMargins().right();
+                    std::cout << "motor " << scale << " en=" << english << " dark=" << dark << " combo=" << motorPort->width()
+                              << " available=" << available << " refresh=" << refresh->width() << " text=" << textWidth
+                              << " hint=" << refresh->sizeHint().width() << std::endl;
+                    require(refresh->width() >= textWidth + 12 && refresh->width() >= refresh->sizeHint().width() &&
+                            motorPort->geometry().right() < refresh->x() && refresh->parentWidget()->rect().contains(refresh->geometry()),
+                            "refresh button fits its full label, padding and borders beside the motor port");
+                    require(motorPort->width() >= qRound(180 * scale / 100.0) &&
+                            available >= editor->fontMetrics().horizontalAdvance(QStringLiteral("COM9 (USB-SERIAL CH340)")) + 4,
+                            "motor port fits the complete serial description at 1280x800");
                     auto *read = panel->findChild<QPushButton *>("h300Read");
                     auto *apply = panel->findChild<QPushButton *>("h300Apply");
                     auto *bar = panel->findChild<QWidget *>("sectionTitleBar");
@@ -632,16 +649,19 @@ int main(int argc, char **argv)
                     }
                     auto *selected = targets.last();
                     require(selected->isChecked(), "dual target is selected");
-                    const QImage buttonImage = selected->grab().toImage();
+                    auto *thumb = track->findChild<QFrame *>("h300TargetTrackSelectionThumb");
+                    require(thumb && thumb->geometry() == selected->geometry(), "H300 thumb follows the selected target");
+                    const QImage buttonImage = track->grab(selected->geometry()).toImage();
                     const QColor accent(dark ? "#D97757" : "#236ABD");
-                    int accentPixels = 0, lightTextPixels = 0;
+                    const QColor raised = VaporView::appThemeColor(VaporView::AppThemeColor::SurfaceRaised, dark);
+                    int accentPixels = 0, raisedPixels = 0;
                     for (int y = buttonImage.height() / 4; y < buttonImage.height() * 3 / 4; ++y)
                         for (int x = buttonImage.width() / 6; x < buttonImage.width() * 5 / 6; ++x) {
                             const QColor pixel = buttonImage.pixelColor(x, y);
                             if (pixel == accent) ++accentPixels;
-                            if (pixel.red() >= 245 && pixel.green() >= 245 && pixel.blue() >= 245) ++lightTextPixels;
+                            if (pixel == raised) ++raisedPixels;
                         }
-                    require(accentPixels > 0 && lightTextPixels > 0, "selected target renders white text on the theme accent");
+                    require(accentPixels > 0 && raisedPixels > accentPixels, "selected target renders accent text on a raised thumb");
                     const auto *summaryBody = card->findChild<QWidget *>("homeTelemetrySummaryContainer");
                     auto *dataSection = summaryBody->findChild<QWidget *>("deviceTelemetryLeftColumn")
                         ->findChild<QFrame *>("homeTelemetrySectionCard", Qt::FindDirectChildrenOnly);
@@ -656,6 +676,22 @@ int main(int argc, char **argv)
                     if (scale == 100 && !english) {
                         require(dataSection && dataSection->property("dataColumns").toInt() == 6 && dataSection->width() <= 540,
                                 "compact telemetry keeps six columns");
+                        auto *path = deviceConfigPage->findChild<QComboBox *>("deviceSensorTransportPathCombo");
+                        require(path, "sensor transport selector exists");
+                        const auto initialPath = path->currentData().toString();
+                        for (const auto &transportPath : {QStringLiteral("fpga_relay"), QStringLiteral("direct_devices")}) {
+                            selectComboData(path, transportPath, "switch transport during device layout checks");
+                            require(QMetaObject::invokeMethod(&window, "onToggleTheme"), "toggle theme after transport switch");
+                            VaporViewTest::processEventsFor(300);
+                            activateLayouts(&window);
+                            const int required = card->minimumSizeHint().width() + card->parentWidget()->layout()->spacing() + 390;
+                            if (required <= card->parentWidget()->width())
+                                require(panel->x() > card->geometry().right() && panel->y() == card->y(),
+                                        "transport and theme changes restore adjacent cards when both fit");
+                            else
+                                require(panel->y() > card->geometry().bottom(), "wide FPGA rate labels keep both cards readable");
+                        }
+                        selectComboData(path, initialPath, "restore sensor transport");
                         auto *mode = window.findChild<QPushButton *>("sourceModeOverviewSwitch");
                         auto *host = card->findChild<QComboBox *>("deviceSkyTelemetryTcpHostCombo");
                         auto *port = card->findChild<QSpinBox *>("deviceSkyTelemetryTcpPortSpin");
@@ -667,7 +703,7 @@ int main(int argc, char **argv)
                             activateLayouts(&window);
                             require(host->isVisible() == remote && port->isVisible() == remote && transport->isHidden(),
                                     "only remote mode shows the TCP endpoint without a transport selector");
-                            require(card->width() <= 540 && card->height() == 209 && panel->size() == QSize(390, 209) &&
+                            require(card->size() == QSize(538, 209) && panel->size() == QSize(390, 209) &&
                                     panel->x() > card->geometry().right() && panel->y() == card->y() &&
                                     bar->y() == card->findChild<QWidget *>("sectionTitleBar")->y(),
                                     "standard local and remote cards align on one row");
@@ -753,6 +789,8 @@ int main(int argc, char **argv)
         auto targets = panel->findChildren<QPushButton *>("h300Target");
         require(targets.size() == 3 && targets[2]->isChecked(), "dual mode is the default");
         targets[1]->click();
+        auto *motion = panel->findChild<QVariantAnimation *>("h300TargetTrackSelectionAnimation");
+        require(motion && motion->state() == QAbstractAnimation::Running, "H300 selection slides between targets");
         require(ack->currentData().toInt() == 80, "STA selection replaces pending edit");
         targets[0]->click();
         require(ack->currentData().toInt() == 77, "AP selection refreshes independently");
@@ -941,6 +979,10 @@ int main(int argc, char **argv)
                                 >= edit->fontMetrics().horizontalAdvance(sample) + 4, "baud editor fits complete baud values");
             }
             fpgaTab->click();
+            auto *slider = motionCard->findChild<QFrame *>("deviceMotorTabsSelectionThumb");
+            require(slider && VaporViewTest::processEventsUntil(1500, [&] {
+                return slider->geometry() == fpgaTab->geometry();
+            }), "motor slider settles on the stepper tab");
             require(!stepper->isEnabled() && motionCard->rect().contains(rectInPage(stepperHost, motionCard)),
                     "offline stepper actions stay disabled inside the embedded card");
             require(fpgaTab->isChecked() && !emTab->isChecked() && stepper->isVisible() && !emFwc3->isVisible(),
@@ -1003,6 +1045,9 @@ int main(int argc, char **argv)
                         require(VaporView::isDarkThemeEnabled() == dark, "motion theme is active");
                         if (port->isVisible()) {
                             const int available = edit->contentsRect().width() - edit->textMargins().left() - edit->textMargins().right();
+                            auto *readback = emFwc3->findChild<QLabel *>("emFwc3SpeedReadback");
+                            require(readback && readback->height() >= readback->heightForWidth(readback->width()),
+                                    "motor speed readback fits when translated text wraps");
                             auto *caption = port->parentWidget()->findChild<QLabel *>("emFwc3PortLabel");
                             require(caption && caption->text() == (english ? QStringLiteral("Port") : QStringLiteral("串口")) &&
                                     caption->geometry().right() < port->x(), "translated port label precedes selector");

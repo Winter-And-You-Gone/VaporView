@@ -1,4 +1,5 @@
 #include "FpgaControlPage.h"
+#include "ground/widgets/NavigationTabs.h"
 #include "shared/theme/PlotSeriesRenderer.h"
 #include "FpgaParameterStorage.h"
 #include "shared/WaterCalibrationUnits.h"
@@ -96,9 +97,9 @@ protected:
     }
 };
 
-class CurrentTabSizeTabWidget final : public QTabWidget {
+class CurrentTabSizeTabWidget final : public VaporView::Ground::Widgets::NavigationTabs {
 public:
-    using QTabWidget::QTabWidget;
+    explicit CurrentTabSizeTabWidget(QWidget *parent) : NavigationTabs(parent, true) {}
     QSize sizeHint() const override { return currentHint(false); }
     QSize minimumSizeHint() const override { return currentHint(true); }
     bool hasHeightForWidth() const override { return currentWidget() && currentWidget()->hasHeightForWidth(); }
@@ -503,7 +504,7 @@ FpgaControlPage::FpgaControlPage(QWidget *parent, QVBoxLayout *motionLayout, QVB
     });
     connect(connect_,&QAbstractButton::clicked,this,[this]{ lockOperation(); emit connectRequested(locator_->currentData().toString(),backend_->currentData().toString()); });
     connect(disconnect_,&QAbstractButton::clicked,this,[this]{ lockOperation(); emit disconnectRequested(); });
-    tabs_=new QTabWidget(this); tabs_->setObjectName(QStringLiteral("fpgaTabs")); root->addWidget(tabs_,1);
+    tabs_=new VaporView::Ground::Widgets::NavigationTabs(this); tabs_->setObjectName(QStringLiteral("fpgaTabs")); root->addWidget(tabs_,1);
     auto *navigationBar = tabs_->tabBar();
     navigationBar->setObjectName(QStringLiteral("fpgaSectionNavigation"));
     navigationBar->setAttribute(Qt::WA_StyledBackground);
@@ -2108,30 +2109,18 @@ void FpgaControlPage::setTheme(bool dark,int fontScalePercent){
     setStyleSheet(cardStyle + applyAppThemeTokens(QStringLiteral(
         "QWidget#fpgaControlPage { background-color: @vv-window; }"
         "QWidget#fpgaControlPage QTabWidget::pane { border: none; background-color: @vv-window; }"
-        "QWidget#fpgaControlPage QTabWidget#fpgaTabs::tab-bar { left: %5px; }"
-        "QTabBar#fpgaSectionNavigation { background-color: @vv-surface-alt; border: 1px solid @vv-border; border-radius: 8px; }"
-        "QTabBar#fpgaSectionNavigation::tab { background-color: transparent; color: @vv-text; border: 1px solid transparent; border-radius: 6px; margin: 3px 2px; padding: 0 10px; min-height: %6px; font-weight: 600; }"
-        "QTabBar#fpgaSectionNavigation::tab:first { margin-left: 4px; }"
-        "QTabBar#fpgaSectionNavigation::tab:last { margin-right: 4px; }"
-        "QTabBar#fpgaSectionNavigation::tab:!selected:hover { background-color: @vv-primary-subtle; color: %7; }"
-        "QTabBar#fpgaSectionNavigation::tab:selected { background-color: @vv-surface-raised; color: %7; }"
-        "QTabBar#fpgaSectionNavigation::tab:focus { border-color: @vv-focus; }"
-        "QTabWidget#fpgaParameterTabs QTabBar::tab { background-color: @vv-surface-alt; color: @vv-text; border: 1px solid transparent; border-radius: 6px; padding: 0 %1px; margin-right: 4px; min-height: %2px; font-weight: 600; }"
-        "QTabWidget#fpgaParameterTabs QTabBar::tab:hover { background-color: @vv-primary-subtle; color: @vv-primary; }"
-        "QTabWidget#fpgaParameterTabs QTabBar::tab:selected { background-color: @vv-primary; color: @vv-white; }"
-        "QTabWidget#fpgaParameterTabs QTabBar::tab:focus { border-color: @vv-focus; }"
+        "QWidget#fpgaControlPage QTabWidget#fpgaTabs::tab-bar { left: %3px; }"
         "QWidget#fpgaControlPage QScrollArea, QWidget#fpgaControlPage QScrollArea > QWidget, QWidget#fpgaControlPage QScrollArea > QWidget > QWidget { background-color: @vv-window; border: none; }"
-        "QWidget#fpgaControlPage QScrollArea#mainCardsScrollArea QScrollBar:vertical { width: %4px; }"
+        "QWidget#fpgaControlPage QScrollArea#mainCardsScrollArea QScrollBar:vertical { width: %2px; }"
         "QWidget#fpgaControlPage QPushButton[fpgaSecondaryAction=\"true\"] { background-color: @vv-surface-alt; color: @vv-text; border: 1px solid @vv-border; }"
         "QWidget#fpgaControlPage QPushButton[fpgaSecondaryAction=\"true\"]:hover { background-color: @vv-primary-subtle; color: @vv-primary; border-color: @vv-primary; }"
         "QWidget#fpgaControlPage QPushButton[fpgaSecondaryAction=\"true\"]:focus { border-color: @vv-focus; }"
         "QWidget#fpgaControlPage QPushButton[fpgaSecondaryAction=\"true\"]:disabled { background-color: @vv-surface-alt; color: @vv-text-muted; border-color: @vv-border; }"
-        "QWidget#fpgaControlPage QPushButton[fpgaIconOnly=\"true\"] { background-color: transparent; border: 1px solid transparent; border-radius: 7px; padding: 0; min-width: %3px; max-width: %3px; min-height: %3px; max-height: %3px; }"
+        "QWidget#fpgaControlPage QPushButton[fpgaIconOnly=\"true\"] { background-color: transparent; border: 1px solid transparent; border-radius: 7px; padding: 0; min-width: %1px; max-width: %1px; min-height: %1px; max-height: %1px; }"
         "QWidget#fpgaControlPage QPushButton[fpgaIconOnly=\"true\"]:hover, QWidget#fpgaControlPage QPushButton[fpgaIconOnly=\"true\"]:pressed { background-color: @vv-surface-alt; border-color: transparent; }"
         "QWidget#fpgaControlPage QPushButton[fpgaIconOnly=\"true\"]:focus { border-color: @vv-focus; }"
         "QWidget#fpgaControlPage QPushButton[fpgaIconOnly=\"true\"]:disabled { background-color: transparent; border-color: transparent; }")
-        .arg(pixels(12)).arg(pixels(36)).arg(pixels(40)-2).arg(pixels(8)).arg(pixels(18)).arg(pixels(28))
-        .arg(dark ? QStringLiteral("@vv-primary") : QStringLiteral("@vv-primary-hover")),dark));
+        .arg(pixels(40)-2).arg(pixels(8)).arg(pixels(18)),dark));
     locator_->setMinimumWidth(pixels(200)); locator_->setMaximumWidth(QWIDGETSIZE_MAX); locator_->setFixedHeight(pixels(40));
     backend_->setMinimumWidth(pixels(104)); backend_->setMaximumWidth(QWIDGETSIZE_MAX); backend_->setFixedHeight(pixels(40));
     for (auto *button : {discover_,connect_,disconnect_}) {

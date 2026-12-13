@@ -27,6 +27,8 @@
 #include <QPlainTextEdit>
 #include <QTcpServer>
 #include <QTabWidget>
+#include <QTabBar>
+#include <QVariantAnimation>
 #include <QTableWidget>
 #include <QThread>
 
@@ -227,6 +229,12 @@ int main(int argc,char** argv) {
     require(removed["freed_bytes"].toInt()==4 && !root.exists("drafts/a.vcaldraft.parts") && !root.exists("drafts/a.vcaldraft"),"delete draft pair");
     {
         StorageManagerDialog dialog(catalog,nullptr,true);
+        auto *tabs = dialog.findChild<QTabWidget *>("storageManagerTabs");
+        require(tabs && tabs->tabBar()->findChild<QVariantAnimation *>(Qt::FindDirectChildrenOnly),
+                "storage locations share the animated navigation bar");
+        for (int i = 0; i < tabs->count(); ++i)
+            require(tabs->tabBar()->tabRect(i).width() >= tabs->tabBar()->fontMetrics().horizontalAdvance(tabs->tabText(i)) + 20,
+                    "storage labels fit with horizontal padding");
         auto* table = dialog.findChild<QTableWidget*>("localStorageTable");
         until([&]{return table->rowCount()==4;});
         auto* details = dialog.findChild<QPushButton*>("localStorageDetailsButton");
