@@ -1,6 +1,7 @@
 #pragma once
 
 #include "TelemetryTypes.h"
+#include "FpgaSensorAdapter.h"
 #include "ground/widgets/VisualTextLabel.h"
 #include "data_types.h"
 
@@ -141,7 +142,8 @@ public:
         return cardsWidth + margins.left() + margins.right();
     }
 
-    void updateData(const VaporView::EpsilonData& epsilon_data)
+    void updateData(const VaporView::EpsilonData& epsilon_data,
+                    const FpgaSensor::EpsilonDisplayPosition *position = nullptr)
     {
         bool layoutWidthDirty = false;
         auto setValue = [this, &layoutWidthDirty](const QString& key, const QString& value) {
@@ -251,11 +253,16 @@ public:
         geodetic_packet_rate_hz_ = epsilon_data.geodetic_packet_rate_hz;
         ecef_packet_rate_hz_ = epsilon_data.ecef_packet_rate_hz;
         refreshRateLabel();
-        setValue(QStringLiteral("fix"), QString::fromStdString(epsilon_data.gnss_fix_text));
+        const bool showPosition = gnss_fix_valid && (!position ||
+            std::chrono::steady_clock::now() - position->received <= std::chrono::seconds(2));
+        QString fix = QString::fromStdString(epsilon_data.gnss_fix_text);
+        if (position && showPosition)
+            fix += position->rawGnss ? QStringLiteral(" / GNSS") : QStringLiteral(" / INS");
+        setValue(QStringLiteral("fix"), fix);
         setValue(QStringLiteral("sat"), epsilon_data.gnss_satellites > 0 ? QString::number(epsilon_data.gnss_satellites) : QString());
-        setValue(QStringLiteral("lat"), gnss_fix_valid ? scalar(epsilon_data.latitude_deg, 8) : QString());
-        setValue(QStringLiteral("lon"), gnss_fix_valid ? scalar(epsilon_data.longitude_deg, 8) : QString());
-        setValue(QStringLiteral("height"), gnss_fix_valid ? scalar(epsilon_data.height_m, 3) : QString());
+        setValue(QStringLiteral("lat"), showPosition ? scalar(position ? position->latitude : epsilon_data.latitude_deg, 8) : QString());
+        setValue(QStringLiteral("lon"), showPosition ? scalar(position ? position->longitude : epsilon_data.longitude_deg, 8) : QString());
+        setValue(QStringLiteral("height"), showPosition ? scalar(position ? position->height : epsilon_data.height_m, 3) : QString());
         setValue(QStringLiteral("diff_age"), epsilon_data.diff_age_s >= 0.0 && std::isfinite(epsilon_data.diff_age_s)
             ? scalar(epsilon_data.diff_age_s, 1) + QStringLiteral(" s") : QString());
         setValue(QStringLiteral("dop"), epsilon_data.hdop > 0.0 && epsilon_data.vdop > 0.0
@@ -279,7 +286,8 @@ public:
                      : QString());
         setValue(QStringLiteral("heading_valid"), boolText(epsilon_data.heading_valid));
         setValue(QStringLiteral("status_bits"), formatSystemStatus(epsilon_data.system_status_bits));
-        setValue(QStringLiteral("filter_bits"), formatFilterStatus(epsilon_data.filter_status_bits, gnss_fix_valid));
+        setValue(QStringLiteral("filter_bits"), formatFilterStatus(epsilon_data.filter_status_bits,
+            (epsilon_data.update_status_bits & 0x04) && !(epsilon_data.system_status_bits & 1)));
         setValue(QStringLiteral("frames"),
                  is_english_
                      ? QStringLiteral("raw %1 / dropped %2")
@@ -339,6 +347,9 @@ private:
                 ? QStringLiteral("%1 OK").arg(formatHex16(bits))
                 : QStringLiteral("%1 正常").arg(formatHex16(bits));
         }
+        if (bits == 0x0011)
+            return (is_english_ ? QStringLiteral("%1 System / barometer fault")
+                                : QStringLiteral("%1 系统 / 气压计故障")).arg(formatHex16(bits));
         return is_english_
             ? QStringLiteral("%1 Check").arg(formatHex16(bits))
             : QStringLiteral("%1 需检查").arg(formatHex16(bits));
@@ -347,13 +358,13 @@ private:
     QString formatFilterStatus(quint16 bits, bool fusionActive) const
     {
         QStringList states;
-        if (bits == 0)
+        if (!(bits & 0x02))
         {
-            states << (is_english_ ? QStringLiteral("not initialized") : QStringLiteral("未初始化"));
+            states << (is_english_ ? QStringLiteral("Nav not initialized") : QStringLiteral("导航未初始化"));
         }
         else
         {
-            states << (is_english_ ? QStringLiteral("initialized") : QStringLiteral("已初始化"));
+            states << (is_english_ ? QStringLiteral("Nav initialized") : QStringLiteral("导航已初始化"));
             if (fusionActive)
             {
                 states << (is_english_ ? QStringLiteral("position fusion active") : QStringLiteral("定位融合中"));

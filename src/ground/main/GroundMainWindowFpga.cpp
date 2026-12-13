@@ -1573,6 +1573,7 @@ void MainWindow::receiveFpgaMeasurements(const VaporView::FpgaSensor::AdaptedMea
     if (isFpgaRelayPath()) applyExternalFpgaReading(r);
     if (r.kind == VaporView::FpgaSensor::SensorKind::Epsilon || r.kind == VaporView::FpgaSensor::SensorKind::Bt982)
     {
+        state_->fpga_display_position_ = m.epsilonDisplayPosition;
         if (m.epsilon)
         {
             state_->current_epsilon_ = *m.epsilon;
@@ -1723,6 +1724,7 @@ void MainWindow::invalidateFpgaMeasurements()
     state_->home_device_data_state_.clear();
     { const std::lock_guard<std::mutex> lock(state_->fpga_snapshot_mutex_); state_->fpga_recording_snapshot_ = VaporView::Ground::Session::GroundSensorSnapshot{}; }
     state_->fpga_epsilon_status_fresh_=false;
+    state_->fpga_display_position_.reset();
     state_->fpga_position_valid_=false;
     state_->fpga_velocity_valid_=false;
     if (state_->fpga_sources_.contains(0x42)) state_->current_epsilon_ = VaporView::EpsilonData{};

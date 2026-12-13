@@ -61,6 +61,7 @@ void FpgaSensorAdapter::reset()
     btHeadingTick_.reset();btAltitudeTick_.reset();btUtcTick_.reset();btFixTick_.reset();
     rates_.clear();
     bmpCalibration_.clear();
+    rawPosition_.reset();fusedPosition_.reset();
     epsilon_ = EpsilonData{};
     epsilonStatusTimestamp_.reset();
     epsilonPosition_={};epsilonVelocity_={};
@@ -259,6 +260,7 @@ AdaptedMeasurements FpgaSensorAdapter::accept(const Reading &input)
         const quint8 id = *input.epsilonMessageId;
         if (epsilonStatusTimestamp_ && input.timestamp < *epsilonStatusTimestamp_)
         {
+            rawPosition_.reset();fusedPosition_.reset();
             epsilon_ = EpsilonData{};
             epsilonStatusTimestamp_.reset();
             epsilonPosition_={};epsilonVelocity_={};
@@ -310,6 +312,32 @@ AdaptedMeasurements FpgaSensorAdapter::accept(const Reading &input)
         };
         out.epsilonPositionTime=validTime(epsilonPosition_);
         out.epsilonVelocityTime=validTime(epsilonVelocity_);
+        // Select coordinates before the controller coalesces packets. This cache
+        // is for the home panel only, never for flight, recording or map validity.
+        const auto expire = [&](std::optional<DisplaySample>& sample) {
+            if (sample && (input.timestamp < sample->tick ||
+                           input.timestamp - sample->tick > epsilonStatusMaxAgeTicks_))
+                sample.reset();
+        };
+        expire(rawPosition_);
+        expire(fusedPosition_);
+        if (epsilon_.gnss_fix_code < 2 || epsilon_.gnss_fix_code > 9) {
+            rawPosition_.reset();
+            fusedPosition_.reset();
+        } else {
+            if (!out.navigationInitialized || (epsilon_.system_status_bits & 1))
+                fusedPosition_.reset();
+            if (id == 0x50 || id == 0x5c || id == 0x59) {
+                auto& sample = id == 0x59 ? rawPosition_ : fusedPosition_;
+                if (out.navigationValid)
+                    sample = DisplaySample{input.timestamp, {epsilon_.latitude_deg, epsilon_.longitude_deg,
+                        epsilon_.height_m, epsilon_.timestamp, id == 0x59}};
+                else
+                    sample.reset();
+            }
+            if (fusedPosition_) out.epsilonDisplayPosition = fusedPosition_->position;
+            else if (rawPosition_) out.epsilonDisplayPosition = rawPosition_->position;
+        }
         const double rate=updateRate(input,quint16(0x4200+id));
         switch(id) {
         case 0x40: epsilon_.imu_packet_rate_hz=rate;break;
