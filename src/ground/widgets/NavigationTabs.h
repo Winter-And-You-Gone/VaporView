@@ -5,6 +5,8 @@
 
 #include <QApplication>
 #include <QFrame>
+#include <QLayout>
+#include <QStyleOptionButton>
 #include <QPainter>
 #include <QPushButton>
 #include <QTabBar>
@@ -23,12 +25,68 @@ inline bool navigationDarkTheme(const QWidget *widget)
     return isDarkThemeEnabled();
 }
 
-inline void paintNavigationThumb(QPainter &painter, QRectF bounds, bool dark)
+struct NavigationMetrics
+{
+    static constexpr int baseHeight = 36;
+    int percent = 100;
+
+    int px(int value) const { return qRound(value * percent / 100.0); }
+    int height() const { return px(baseHeight); }
+    int thumbHeight() const { return px(28); }
+    int inset() const { return px(4) + px(1); }
+    int top() const { return (height() - thumbHeight()) / 2; }
+    int gap() const { return px(4); }
+    int radius() const { return px(6); }
+    int trackRadius() const { return px(8); }
+
+    QFont font(bool selected) const
+    {
+        QFont label;
+        label.setFamilies({QStringLiteral("Segoe UI"), QStringLiteral("Microsoft YaHei"),
+                           QStringLiteral("PingFang SC"), QStringLiteral("sans-serif")});
+        label.setPixelSize(px(14));
+        label.setWeight(selected ? QFont::DemiBold : QFont::Medium);
+        return label;
+    }
+
+    QSize itemSize(const QString &text) const
+    {
+        return {QFontMetrics(font(true)).horizontalAdvance(text) + 2 * px(12), thumbHeight()};
+    }
+};
+
+class NavigationButton : public QPushButton
+{
+public:
+    using QPushButton::QPushButton;
+    NavigationMetrics metrics;
+    QFont labelFont() const { return metrics.font(isChecked()); }
+    QSize sizeHint() const override { return metrics.itemSize(text()); }
+    QSize minimumSizeHint() const override { return sizeHint(); }
+
+protected:
+    void paintEvent(QPaintEvent *) override
+    {
+        QPainter painter(this);
+        QStyleOptionButton option;
+        initStyleOption(&option);
+        option.text.clear();
+        style()->drawControl(QStyle::CE_PushButton, &option, &painter, this);
+        painter.setFont(labelFont());
+        const bool dark = navigationDarkTheme(this);
+        const auto accent = dark ? AppThemeColor::Primary : AppThemeColor::PrimaryHover;
+        painter.setPen(appThemeColor(!isEnabled() ? AppThemeColor::TextDisabled :
+            (isChecked() || underMouse() ? accent : AppThemeColor::Text), dark));
+        painter.drawText(rect(), Qt::AlignCenter, text());
+    }
+};
+
+inline void paintNavigationThumb(QPainter &painter, QRectF bounds, bool dark, int radius)
 {
     painter.setRenderHint(QPainter::Antialiasing);
     painter.setPen(Qt::NoPen);
     painter.setBrush(appThemeColor(AppThemeColor::SurfaceRaised, dark));
-    painter.drawRoundedRect(bounds.adjusted(0.5, 0.5, -0.5, -0.5), 6, 6);
+    painter.drawRoundedRect(bounds, radius, radius);
 }
 
 // Both button tracks and native tab bars use the same interruptible motion.
@@ -100,6 +158,7 @@ public:
         setAttribute(Qt::WA_TransparentForMouseEvents);
         setAttribute(Qt::WA_TranslucentBackground);
         lower();
+        applyScale(100);
         connect(&motion_, &QVariantAnimation::valueChanged, this, [this] { setGeometry(motion_.bounds()); });
         for (auto *button : track->findChildren<QPushButton *>(Qt::FindDirectChildrenOnly))
         {
@@ -112,6 +171,33 @@ public:
                 if (checked) select(button);
             });
             if (button->isChecked()) select(button);
+        }
+    }
+
+    void applyScale(int percent)
+    {
+        metrics_ = {percent};
+        auto *track = parentWidget();
+        auto *bar = track->property("nestedNavigationTrack").toBool()
+            ? track->parentWidget() : track;
+        bar->setFixedHeight(metrics_.height());
+        const QString corners = QStringLiteral("QFrame#%1 { border-radius: %2px; } "
+                                               "QFrame#%1 QPushButton { border-radius: %3px; }")
+            .arg(bar->objectName()).arg(metrics_.trackRadius()).arg(metrics_.radius());
+        if (bar->styleSheet() != corners) bar->setStyleSheet(corners);
+        const int side = metrics_.inset() - metrics_.px(1);
+        const int top = metrics_.top() - metrics_.px(1);
+        bar->layout()->setContentsMargins(side, top, side,
+            metrics_.height() - metrics_.thumbHeight() - metrics_.top() - metrics_.px(1));
+        track->layout()->setSpacing(metrics_.gap());
+        for (auto *child : track->findChildren<QPushButton *>(Qt::FindDirectChildrenOnly))
+        {
+            auto *button = dynamic_cast<NavigationButton *>(child);
+            if (!button) continue;
+            button->metrics = metrics_;
+            button->setFixedHeight(metrics_.thumbHeight());
+            button->setFont(metrics_.font(false));
+            button->updateGeometry();
         }
     }
 
@@ -137,10 +223,11 @@ protected:
     void paintEvent(QPaintEvent *) override
     {
         QPainter painter(this);
-        paintNavigationThumb(painter, rect(), navigationDarkTheme(this));
+        paintNavigationThumb(painter, rect(), navigationDarkTheme(this), metrics_.radius());
     }
 
 private:
+    NavigationMetrics metrics_;
     NavigationMotion motion_;
     QPushButton *selected_ = nullptr;
 };
@@ -148,10 +235,12 @@ private:
 class NavigationTabBar final : public QTabBar
 {
 public:
-    explicit NavigationTabBar(QWidget *parent, bool compact) : QTabBar(parent), compact_(compact), motion_(this)
+    explicit NavigationTabBar(QWidget *parent) : QTabBar(parent), motion_(this)
     {
         setObjectName(QStringLiteral("qt_tabwidget_tabbar"));
         motion_.setObjectName(QStringLiteral("navigationTabSelectionAnimation"));
+        const int percent = qApp->property("navigationFontScale").toInt();
+        applyScale(percent > 0 ? percent : 100);
         setDrawBase(false);
         setExpanding(false);
         setMouseTracking(true);
@@ -162,15 +251,30 @@ public:
         connect(&motion_, &QVariantAnimation::valueChanged, this, [this] { update(); });
     }
 
+    void applyScale(int percent)
+    {
+        metrics_ = {percent};
+        setFixedHeight(metrics_.height());
+        setFont(metrics_.font(false));
+        updateGeometry();
+    }
+
+    QFont labelFont(int index) const { return metrics_.font(index == currentIndex()); }
+
+    QRect segment(int index) const
+    {
+        const int left = leftInset(index);
+        return QRect(tabRect(index).topLeft() + QPoint(left, metrics_.top()),
+                     QSize(tabRect(index).width() - left - rightInset(index), metrics_.thumbHeight()));
+    }
+
 protected:
     QSize tabSizeHint(int index) const override
     {
-        QFont bold = font();
-        bold.setWeight(QFont::DemiBold);
-        const QFontMetrics metrics(bold);
-        return {metrics.horizontalAdvance(tabText(index)) + (compact_ ? 20 : 28),
-                qMax(36, metrics.height() + 10)};
+        return {metrics_.itemSize(tabText(index)).width() + leftInset(index) + rightInset(index), metrics_.height()};
     }
+
+    QSize minimumTabSizeHint(int index) const override { return tabSizeHint(index); }
 
     void paintEvent(QPaintEvent *) override
     {
@@ -181,22 +285,20 @@ protected:
         painter.setRenderHint(QPainter::Antialiasing);
         painter.setPen(appThemeColor(AppThemeColor::Border, dark));
         painter.setBrush(appThemeColor(AppThemeColor::SurfaceAlt, dark));
-        painter.drawRoundedRect(QRectF(rect()).adjusted(.5, .5, -.5, -.5), 8, 8);
+        painter.drawRoundedRect(QRectF(rect()).adjusted(.5, .5, -.5, -.5), metrics_.trackRadius(), metrics_.trackRadius());
         const int hover = underMouse() ? tabAt(mapFromGlobal(QCursor::pos())) : -1;
         if (hover >= 0 && hover != currentIndex())
         {
             painter.setPen(Qt::NoPen);
             painter.setBrush(appThemeColor(AppThemeColor::PrimarySubtle, dark));
-            painter.drawRoundedRect(segment(hover), 6, 6);
+            painter.drawRoundedRect(segment(hover), metrics_.radius(), metrics_.radius());
         }
-        paintNavigationThumb(painter, motion_.bounds(), dark);
+        paintNavigationThumb(painter, motion_.bounds(), dark, metrics_.radius());
         const auto accent = dark ? AppThemeColor::Primary : AppThemeColor::PrimaryHover;
         for (int i = 0; i < count(); ++i)
         {
             const bool selected = i == currentIndex();
-            QFont label = font();
-            label.setWeight(selected ? QFont::DemiBold : QFont::Medium);
-            painter.setFont(label);
+            painter.setFont(labelFont(i));
             painter.setPen(appThemeColor(!isTabEnabled(i) ? AppThemeColor::TextDisabled :
                 (selected || i == hover ? accent : AppThemeColor::Text), dark));
             painter.drawText(segment(i), Qt::AlignCenter, tabText(i));
@@ -204,28 +306,34 @@ protected:
             {
                 painter.setPen(appThemeColor(AppThemeColor::Focus, dark));
                 painter.setBrush(Qt::NoBrush);
-                painter.drawRoundedRect(segment(i).adjusted(1, 1, -1, -1), 6, 6);
+                painter.drawRoundedRect(segment(i).adjusted(1, 1, -1, -1), metrics_.radius(), metrics_.radius());
             }
         }
     }
 
 private:
-    QRect segment(int index) const
+    int leftInset(int index) const { return index == 0 ? metrics_.inset() : metrics_.gap() / 2; }
+    int rightInset(int index) const
     {
-        const int inset = compact_ ? 2 : 3;
-        return tabRect(index).adjusted(index == 0 ? inset + 1 : 2, inset,
-                                       index == count() - 1 ? -inset - 1 : -2, -inset);
+        return index == count() - 1 ? metrics_.inset() : metrics_.gap() - metrics_.gap() / 2;
     }
-    bool compact_;
+    NavigationMetrics metrics_;
     NavigationMotion motion_;
 };
 
 class NavigationTabs : public QTabWidget
 {
 public:
-    explicit NavigationTabs(QWidget *parent, bool compact = false) : QTabWidget(parent)
+    explicit NavigationTabs(QWidget *parent) : QTabWidget(parent)
     {
-        setTabBar(new NavigationTabBar(this, compact));
+        setTabBar(new NavigationTabBar(this));
     }
 };
+inline void scaleNavigation(QWidget *root, int percent)
+{
+    for (auto *frame : root->findChildren<QFrame *>())
+        if (auto *thumb = dynamic_cast<NavigationThumb *>(frame)) thumb->applyScale(percent);
+    for (auto *bar : root->findChildren<QTabBar *>())
+        if (auto *tabs = dynamic_cast<NavigationTabBar *>(bar)) tabs->applyScale(percent);
+}
 } // namespace VaporView::Ground::Widgets

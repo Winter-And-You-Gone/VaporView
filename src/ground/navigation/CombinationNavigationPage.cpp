@@ -37,7 +37,7 @@ namespace
 constexpr int kPageHorizontalInset = 18;
 constexpr int kPageVerticalInset = 4;
 constexpr int kSectionGap = 12;
-constexpr int kNavigationBarHeight = 36;
+constexpr int kNavigationBarHeight = Widgets::NavigationMetrics::baseHeight;
 constexpr int kNavigationRowHeight = kNavigationBarHeight + (kPageVerticalInset * 2);
 
 void prepareStackPageForShow(QStackedWidget *stack, QWidget *page)
@@ -89,10 +89,10 @@ void prepareStyledBackground(QWidget *widget)
     widget->setAutoFillBackground(true);
 }
 
-class CombinationNavigationSectionButton final : public QPushButton
+class CombinationNavigationSectionButton final : public Widgets::NavigationButton
 {
 public:
-    using QPushButton::QPushButton;
+    using Widgets::NavigationButton::NavigationButton;
 
     QSize sizeHint() const override
     {
@@ -107,6 +107,7 @@ public:
 
     QSize minimumSizeHint() const override
     {
+        if (property("combinedNavigationEntry").toBool()) return metrics.itemSize(text());
         QSize hint = QPushButton::sizeHint();
         hint.setWidth(std::max(92, fontMetrics().horizontalAdvance(text()) + 22));
         return hint;
@@ -132,8 +133,8 @@ protected:
             return;
         }
 
-        const QFontMetricsF metrics(painter.font());
-        const QRectF textBounds = metrics.tightBoundingRect(buttonText);
+        if (property("combinedNavigationEntry").toBool()) painter.setFont(labelFont());
+        const QRectF textBounds = QFontMetricsF(painter.font()).tightBoundingRect(buttonText);
         const QRectF buttonRect(rect());
         const QPointF baseline(buttonRect.center().x() - textBounds.center().x(),
                                buttonRect.center().y() - textBounds.center().y());
@@ -151,7 +152,7 @@ protected:
             painter.setPen(QPen(VaporView::appThemeColor(VaporView::AppThemeColor::Focus, dark), 1.0));
             painter.setBrush(Qt::NoBrush);
             const QRectF focusRect = buttonRect.adjusted(1.5, 1.5, -1.5, -1.5);
-            const qreal radius = combined ? 6.0 : 12.5;
+            const qreal radius = combined ? metrics.radius() : 12.5;
             painter.drawRoundedRect(focusRect, radius, radius);
         }
     }
@@ -273,7 +274,6 @@ CombinationNavigationPage::CombinationNavigationPage(QWidget *differentialPage, 
     navigationBar->setFixedHeight(kNavigationBarHeight);
     navigationBar->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
     auto *navigationBarLayout = new QHBoxLayout(navigationBar);
-    navigationBarLayout->setContentsMargins(4, 3, 4, 3);
     navigationBarLayout->setSpacing(0);
 
     auto *navigationTrack = new QFrame(navigationBar);
@@ -284,7 +284,7 @@ CombinationNavigationPage::CombinationNavigationPage(QWidget *differentialPage, 
 
     auto *navigationLayout = new QHBoxLayout(navigationTrack);
     navigationLayout->setContentsMargins(0, 0, 0, 0);
-    navigationLayout->setSpacing(4);
+    navigationTrack->setProperty("nestedNavigationTrack", true);
 
     section_group_ = new QButtonGroup(this);
     section_group_->setExclusive(true);
@@ -647,7 +647,7 @@ void CombinationNavigationPage::applyAppearance()
         "background-color: @vv-window; border: none; height: 0px; }"
         "QFrame#combinationNavigationNavigationBar { background-color: @vv-surface-alt; border: 1px solid @vv-border; border-radius: 8px; }"
         "QFrame#combinationNavigationNavigationTrack { background-color: transparent; border: none; }"
-        "QFrame#combinationNavigationNavigationTrack QPushButton { background-color: transparent; border: none; border-radius: 6px; color: @vv-text; font-weight: 500; margin: 0; min-height: 0; padding: 0 10px; outline: none; }"
+        "QFrame#combinationNavigationNavigationTrack QPushButton { background-color: transparent; border: none; border-radius: 6px; color: @vv-text; font-weight: 500; margin: 0; min-height: 0; padding: 0; outline: none; }"
         "QFrame#combinationNavigationNavigationTrack QPushButton:checked { font-weight: 600; }"
         "QFrame#combinationNavigationNavigationTrack QPushButton:!checked:hover { background-color: @vv-primary-subtle; }");
     const QString resolvedStyle =

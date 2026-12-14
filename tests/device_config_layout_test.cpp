@@ -1,3 +1,6 @@
+#include "ground/widgets/NavigationTabs.h"
+#include "ground/widgets/StorageManagerDialog.h"
+#include <QButtonGroup>
 #include "ground/main/HomeRadioLinkCard.h"
 #include "ground/main/SkyHostHistory.h"
 #include "ground/main/MainWindow.h"
@@ -442,6 +445,112 @@ void requirePillLabelsFit(QFrame *subCard, const char *message)
     }
 }
 
+void checkNavigation(MainWindow &window, QPushButton *deviceNav, int scale)
+{
+    using namespace VaporView::Ground::Widgets;
+    const auto px = [scale](int n) { return qRound(n * scale / 100.0); };
+    auto checkItem = [&](QWidget *bar, QRect item, QString text, QFont font, bool selected, int &next) {
+        QFont bold = font;
+        bold.setWeight(QFont::DemiBold);
+        const int spare = item.width() - QFontMetrics(bold).horizontalAdvance(text);
+        require(bar->height() == px(36) && item.height() == px(28) &&
+                item.top() == (px(36) - px(28)) / 2 && item.left() == next &&
+                bar->rect().contains(item), "navigation geometry and spacing");
+        const bool fits = font.pixelSize() == px(14) && font.weight() == (selected ? 600 : 500) &&
+                font.families() == QStringList{"Segoe UI", "Microsoft YaHei", "PingFang SC", "sans-serif"} &&
+                (bar->objectName() == "h300TargetTrack" ? spare >= 2 * px(12) : spare == 2 * px(12)) &&
+                QFontMetrics(font).height() <= item.height();
+        if (!fits)
+            std::cerr << bar->objectName().toStdString() << " scale=" << scale << " label=" << text.toStdString()
+                      << " size=" << font.pixelSize() << " weight=" << font.weight() << " spare=" << spare << '\n';
+        require(fits, "navigation text fits with shared weight, size and padding");
+        next = item.right() + 1 + px(4);
+    };
+    auto buttons = [&](const char *name) {
+        const auto tracks = window.findChildren<QFrame *>(name);
+        require(!tracks.isEmpty(), "navigation button track exists");
+        for (auto *track : tracks) {
+            auto *bar = track->property("nestedNavigationTrack").toBool() ? track->parentWidget() : track;
+            int next = px(1) + px(4);
+            require(track->layout()->count() >= 2, "navigation contains multiple entries");
+            if (bar->objectName() == "deviceMotorTabs" || bar->objectName() == "h300TargetTrack") {
+                auto *title = bar->parentWidget();
+                require(title->rect().contains(bar->geometry()) &&
+                        (scale != 100 || (title->height() == 44 && bar->y() == 4)),
+                        "device navigation fits and is centered in its title bar");
+            }
+            for (int i = 0; i < track->layout()->count(); ++i) {
+                auto *button = dynamic_cast<NavigationButton *>(track->layout()->itemAt(i)->widget());
+                require(button, "shared navigation button");
+                checkItem(bar, rectInPage(button, bar), button->text(), button->labelFont(), button->isChecked(), next);
+            }
+            require(next + px(1) == bar->width(), "navigation right inset");
+        }
+    };
+    auto tabs = [&](QWidget *parent, const char *name) {
+        auto *widget = parent->findChild<QTabWidget *>(name);
+        auto *bar = widget ? dynamic_cast<NavigationTabBar *>(widget->tabBar()) : nullptr;
+        require(bar && bar->count() >= 2, "shared navigation tab bar");
+        int next = px(1) + px(4);
+        for (int i = 0; i < bar->count(); ++i)
+            checkItem(bar, bar->segment(i), bar->tabText(i), bar->labelFont(i), i == bar->currentIndex(), next);
+        require(next + px(1) == bar->width(), "tab bar right inset");
+    };
+    auto *stack = window.findChild<QStackedWidget *>("mainPageStack");
+    require(stack && deviceNav->group(), "main page navigation exists");
+    auto showPage = [&](int index) {
+        deviceNav->group()->button(index)->click();
+        stack->setCurrentIndex(index);
+        VaporViewTest::processEventsFor(180);
+        activateLayouts(&window);
+        VaporViewTest::processEventsFor(80);
+    };
+    window.resize(1280, 800);
+    showPage(1);
+    buttons("deviceMotorTabs");
+    buttons("h300TargetTrack");
+    showPage(2);
+    buttons("temperatureChannelTopBar");
+    for (const char *name : {"temperatureChannelSelectorButton1", "temperatureChannelSelectorButton2",
+                             "temperatureCommonSettingsButton"}) {
+        auto *selector = window.findChild<QPushButton *>(name);
+        require(selector, "temperature channel selector exists");
+        selector->click();
+        VaporViewTest::processEventsFor(100);
+        buttons(QString(name).contains("Common") ? "temperatureCommonSettingsSubTopBar" : "temperatureChannelSubTopBar");
+    }
+    window.findChild<QPushButton *>("temperatureChannelSelectorButton1")->click();
+    buttons("ai8NavigationBar");
+    showPage(3);
+    buttons("combinationNavigationNavigationTrack");
+    showPage(4);
+    auto *fpga = window.findChild<QTabWidget *>("fpgaTabs");
+    require(fpga && fpga->count() > 2, "FPGA channel tab exists");
+    const int previous = fpga->currentIndex();
+    for (int index : {1, 2}) {
+        fpga->setCurrentIndex(index);
+        VaporViewTest::processEventsFor(180);
+        if (scale == 100) {
+            auto *scroll = qobject_cast<QScrollArea *>(fpga->currentWidget());
+            require(scroll && scroll->verticalScrollBar()->maximum() == 0,
+                    "FPGA common and channel pages fit without vertical scrolling at 1280x800");
+        }
+    }
+    tabs(&window, "fpgaTabs");
+    tabs(&window, "fpgaParameterTabs");
+    fpga->setCurrentIndex(previous);
+    showPage(5);
+    buttons("calibrationSectionNavigation");
+    buttons("calibrationNavigationBar");
+    VaporView::StorageManagerDialog storage({}, nullptr, false, &window);
+    storage.resize(1280, 800);
+    storage.show();
+    VaporViewTest::processEventsFor(180);
+    tabs(&storage, "storageManagerTabs");
+    storage.hide();
+    showPage(1);
+}
+
 } // namespace
 
 int main(int argc, char **argv)
@@ -591,6 +700,7 @@ int main(int argc, char **argv)
         for (int scale : {100, 130}) {
             for (auto *action : window.findChildren<QAction *>())
                 if (action->data().toInt() == scale) { action->trigger(); break; }
+            checkNavigation(window, deviceConfigNav, scale);
             for (bool english : {false, true}) {
                 if (english) require(QMetaObject::invokeMethod(&window, "onSwitchLanguage"), "toggle H300 language");
                 for (bool dark : {false, true}) {
@@ -636,11 +746,11 @@ int main(int argc, char **argv)
                     require(title && title->width() >= title->fontMetrics().horizontalAdvance(title->text()) &&
                             rectInPage(title, bar).right() < track->x(), "H300 title fits beside the target switch");
                     const auto targets = track->findChildren<QPushButton *>();
-                    require(targets.size() == 3 && (scale != 100 || (track->width() >= 172 && track->width() <= 180)),
+                    require(targets.size() == 3 && (scale != 100 || track->width() == 186),
                             "H300 target track fits three segments at standard width");
                     int previousRight = -1;
                     for (auto *target : targets) {
-                        require(target->size() == QSize(qRound(56 * scale / 100.0), qRound(32 * scale / 100.0)) &&
+                        require(target->size() == QSize(qRound(56 * scale / 100.0), qRound(28 * scale / 100.0)) &&
                                 target->width() >= target->fontMetrics().horizontalAdvance(target->text()) + 2 * qRound(12 * scale / 100.0),
                                 "H300 target segments scale equally with room on both sides of the text");
                         require(track->rect().contains(target->geometry()) && target->x() > previousRight,
