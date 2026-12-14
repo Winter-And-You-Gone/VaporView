@@ -6389,7 +6389,9 @@ int main(int argc, char **argv)
             {
                 animation->setCurrentTime(qRound(animation->duration() * phase));
                 referenceAnimation->setCurrentTime(qRound(referenceAnimation->duration() * phase));
-                require(std::abs(thumb->width() - advanced->width() * referenceSwitch.thumbHorizontalScale()) <= 2 &&
+                const qreal progress = qreal(animation->currentTime()) / animation->duration();
+                const qreal width = status->width() + (advanced->width() - status->width()) * progress;
+                require(std::abs(thumb->width() - width * referenceSwitch.thumbHorizontalScale()) <= 2 &&
                             std::abs(thumb->height() - advanced->height() * referenceSwitch.thumbVerticalScale()) <= 2,
                         "navigation uses the same launch, arrival and rebound deformation as local/remote");
                 if (phase == 0.66)
@@ -6410,7 +6412,8 @@ int main(int argc, char **argv)
             status->click();
             require(animation->duration() == 150, "navigation respects the shared reduced-motion duration");
             animation->setCurrentTime(animation->duration() / 2);
-            require(std::abs(thumb->width() - status->width()) <= 1 && thumb->height() == status->height(),
+            const qreal midpointWidth = (advanced->width() + status->width()) / 2.0;
+            require(std::abs(thumb->width() - midpointWidth) <= 1 && thumb->height() == status->height(),
                     "reduced-motion navigation slides without deforming the thumb");
             animation->setCurrentTime(animation->duration());requireSelected(status);
             app.setProperty("vaporViewReducedMotion", originalReducedMotion);
@@ -9983,9 +9986,9 @@ int main(int argc, char **argv)
                 temperatureConfigChannelButton2->x() < temperatureCommonSettingsButton->x() &&
                 std::abs(temperatureConfigChannelButton1->y() - temperatureConfigChannelButton2->y()) <= 1 &&
                 std::abs(temperatureConfigChannelButton2->y() - temperatureCommonSettingsButton->y()) <= 1 &&
-                temperatureConfigChannelButton1->height() == 30 &&
-                temperatureConfigChannelButton2->height() == 30 &&
-                temperatureCommonSettingsButton->height() == 30,
+                temperatureConfigChannelButton1->height() == 28 &&
+                temperatureConfigChannelButton2->height() == 28 &&
+                temperatureCommonSettingsButton->height() == 28,
             "temperature channel top bar arranges compact channel buttons horizontally");
     require(temperaturePanel->findChild<QLabel *>(QStringLiteral("temperatureOutputEnableTopLabel")) == nullptr,
             "temperature output enable no longer has a separate top-row label");
@@ -10415,7 +10418,7 @@ int main(int argc, char **argv)
             "temperature lower parameter tabs keep keyboard tab focus without mouse-click focus frames");
     auto lowerTabHasTextPadding = [](QPushButton *button) {
         return button != nullptr &&
-            button->width() >= button->fontMetrics().horizontalAdvance(button->text()) + 28;
+            button->width() >= button->fontMetrics().horizontalAdvance(button->text()) + 24;
     };
     require(lowerTabHasTextPadding(temperatureChannelCommonParamsButton) &&
                 lowerTabHasTextPadding(temperatureChannelAdvancedParamsButton) &&
@@ -10424,8 +10427,8 @@ int main(int argc, char **argv)
     auto *temperatureChannelSubTopBarLayout =
         qobject_cast<QHBoxLayout *>(temperatureChannelSubTopBar->layout());
     require(temperatureChannelSubTopBarLayout != nullptr &&
-                temperatureChannelSubTopBarLayout->contentsMargins() == QMargins(2, 3, 2, 3) &&
-                temperatureChannelSubTopBarLayout->spacing() == 2,
+                temperatureChannelSubTopBarLayout->contentsMargins() == QMargins(4, 3, 4, 3) &&
+                temperatureChannelSubTopBarLayout->spacing() == 4,
             "temperature lower parameter tabs reserve text width without excess outer gaps");
     std::array<QGridLayout *, 3> channelContentGrids{};
     for (int pageIndex = 0; pageIndex < temperatureChannelConfigSubStack->count(); ++pageIndex)

@@ -4059,12 +4059,11 @@ void MainWindow::setupDeviceConfigPage()
     auto *track = new QFrame(motionTitleBar);
     track->setObjectName(QStringLiteral("deviceMotorTabs"));
     auto *segments = new QHBoxLayout(track);
-    segments->setContentsMargins(2, 2, 2, 2);
-    segments->setSpacing(2);
+    segments->setSizeConstraint(QLayout::SetFixedSize);
     motionTitleLayout->addWidget(track);
     auto *tabs = new QButtonGroup(track);
     auto addTab = [&](const QString &name, int index) {
-        auto *tab = new QPushButton(track);
+        auto *tab = new VaporView::Ground::Widgets::NavigationButton(track);
         tab->setObjectName(name);
         tab->setCheckable(true);
         tabs->addButton(tab, index);
