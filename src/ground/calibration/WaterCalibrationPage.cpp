@@ -762,14 +762,12 @@ WaterCalibrationPage::WaterCalibrationPage(QWidget *parent,const QString& root,s
     sectionNavigation->setProperty("calibrationNavigation", true);
     sectionNavigation->setAttribute(Qt::WA_StyledBackground, true);
     auto *sectionNavigationLayout = new QHBoxLayout(sectionNavigation);
-    sectionNavigationLayout->setContentsMargins(4, 3, 4, 3);
-    sectionNavigationLayout->setSpacing(4);
     headerLayout->insertWidget(0, sectionNavigation);
     auto *sections = new QStackedWidget(cardBody);
     auto *sectionButtons = new QButtonGroup(sections);
     const QStringList sectionNames{QStringLiteral("水汽定标"), QStringLiteral("温压补偿")};
     for (int i = 0; i < sectionNames.size(); ++i) {
-        auto *selector = new QPushButton(sectionNames[i], sectionNavigation);
+        auto *selector = new VaporView::Ground::Widgets::NavigationButton(sectionNames[i], sectionNavigation);
         selector->setObjectName(QStringLiteral("calibrationSectionButton%1").arg(i + 1));
         selector->setCheckable(true);
         selector->setCursor(Qt::PointingHandCursor);
@@ -793,10 +791,10 @@ WaterCalibrationPage::WaterCalibrationPage(QWidget *parent,const QString& root,s
     for (auto *badge : {s.currentFile, s.compensationBadge, s.connectionBadge})
         headerLayout->addWidget(badge, 0, Qt::AlignVCenter);
     auto *navigation=new QFrame(body);navigation->setObjectName("calibrationNavigationBar");navigation->setProperty("calibrationNavigation", true);navigation->setAttribute(Qt::WA_StyledBackground,true);
-    auto *navigationLayout=new QHBoxLayout(navigation);navigationLayout->setContentsMargins(4,3,4,3);navigationLayout->setSpacing(4);
+    auto *navigationLayout=new QHBoxLayout(navigation);
     auto *pageButtons=new QButtonGroup(this);pageButtons->setExclusive(true);
     const QStringList pageNames{QStringLiteral("任务与采集"),QStringLiteral("审核"),QStringLiteral("拟合"),QStringLiteral("定标文件管理")};
-    for(int i=0;i<pageNames.size();++i){auto *selector=new QPushButton(pageNames[i],navigation);selector->setObjectName(QStringLiteral("calibrationPageSelectorButton%1").arg(i+1));selector->setCheckable(true);selector->setCursor(Qt::PointingHandCursor);selector->setFocusPolicy(Qt::TabFocus);navigationLayout->addWidget(selector);pageButtons->addButton(selector,i);}
+    for(int i=0;i<pageNames.size();++i){auto *selector=new VaporView::Ground::Widgets::NavigationButton(pageNames[i],navigation);selector->setObjectName(QStringLiteral("calibrationPageSelectorButton%1").arg(i+1));selector->setCheckable(true);selector->setCursor(Qt::PointingHandCursor);selector->setFocusPolicy(Qt::TabFocus);navigationLayout->addWidget(selector);pageButtons->addButton(selector,i);}
     new VaporView::Ground::Widgets::NavigationThumb(navigation);
     layout->addWidget(navigation,0,Qt::AlignLeft);
     auto *workspaceCard=new QFrame(body);workspaceCard->setObjectName("calibrationWorkspaceCard");workspaceCard->setAttribute(Qt::WA_StyledBackground,true);
@@ -2517,6 +2515,7 @@ void WaterCalibrationPage::refreshSteps(bool force)
 
 void WaterCalibrationPage::setTheme(bool dark,int percent)
 {
+    VaporView::Ground::Widgets::scaleNavigation(this, qBound(60, percent, 180));
     setProperty(kAppDarkThemeProperty,dark);setPalette(appThemePalette(dark));
     const qreal scale=qBound(60,percent,180)/100.0;
     const auto pixels=[scale](int value){return qRound(value*scale);};
@@ -2645,7 +2644,7 @@ void WaterCalibrationPage::setTheme(bool dark,int percent)
         "QWidget#waterCalibrationPage QPushButton[calAction]:disabled { color: @vv-text-secondary; background: @vv-surface-alt; }"
         "QFrame#calibrationPointDetails QPushButton[calAction] { font-size: %13px; min-height: %10px; max-height: %10px; padding: 1px 4px; }"
         "QWidget#waterCalibrationPage QFrame[calibrationNavigation=\"true\"] { background-color: @vv-surface-alt; border: 1px solid @vv-border; border-radius: 8px; }"
-        "QWidget#waterCalibrationPage QFrame[calibrationNavigation=\"true\"] QPushButton { background-color: transparent; border: none; border-radius: 6px; color: @vv-text; font-size: %2px; font-weight: 500; min-height: %8px; max-height: %8px; padding: 0px %7px; text-align: center; outline: none; }"
+        "QWidget#waterCalibrationPage QFrame[calibrationNavigation=\"true\"] QPushButton { background-color: transparent; border: none; border-radius: 6px; color: @vv-text; padding: 0; text-align: center; outline: none; }"
         "QWidget#waterCalibrationPage QFrame[calibrationNavigation=\"true\"] QPushButton:checked { background-color: transparent; color: @action-bg; font-weight: 600; }"
         "QWidget#waterCalibrationPage QFrame[calibrationNavigation=\"true\"] QPushButton:!checked:hover { background-color: @vv-primary-subtle; color: @action-bg; }"
         "QWidget#waterCalibrationPage QFrame#calibrationWorkspaceCard { background-color: @vv-surface-raised; border: 1px solid @vv-border; border-radius: 8px; }"
@@ -2653,7 +2652,7 @@ void WaterCalibrationPage::setTheme(bool dark,int percent)
         "QWidget#waterCalibrationPage QScrollArea#calibrationWorkspaceScroll { background-color: @vv-surface-raised; border: none; }"
         "QWidget#waterCalibrationPage QScrollArea#calibrationWorkspaceScroll QWidget#calibrationWorkspaceViewport, QWidget#waterCalibrationPage QWidget#calibrationWorkspace { background-color: @vv-surface-raised; }"
     ).arg(pixels(16)).arg(pixels(14)).arg(pixels(16)).arg(pixels(15)).arg(pixels(28))
-        .arg(pixels(26)).arg(pixels(10)).arg(pixels(30)).arg(pixels(76)).arg(pixels(20))
+        .arg(pixels(26)).arg(pixels(30)).arg(pixels(76)).arg(pixels(20))
         .arg(QCoreApplication::applicationDirPath() + QStringLiteral("/resources/lucide"), dark ? QStringLiteral("-dark") : QString()).arg(pixels(12)).arg(pixels(11))
         .replace("@badge-good-bg", dark ? "#193422" : "#E6F6EB")
         .replace("@badge-good", dark ? "#8BF0A8" : "#145F30")

@@ -99,7 +99,7 @@ protected:
 
 class CurrentTabSizeTabWidget final : public VaporView::Ground::Widgets::NavigationTabs {
 public:
-    explicit CurrentTabSizeTabWidget(QWidget *parent) : NavigationTabs(parent, true) {}
+    explicit CurrentTabSizeTabWidget(QWidget *parent) : NavigationTabs(parent) {}
     QSize sizeHint() const override { return currentHint(false); }
     QSize minimumSizeHint() const override { return currentHint(true); }
     bool hasHeightForWidth() const override { return currentWidget() && currentWidget()->hasHeightForWidth(); }
@@ -2067,6 +2067,7 @@ void FpgaControlPage::selectSamplingTab()
 }
 
 void FpgaControlPage::setTheme(bool dark,int fontScalePercent){
+    VaporView::Ground::Widgets::scaleNavigation(this, qBound(60, fontScalePercent, 180));
     using namespace VaporView;setProperty(kAppDarkThemeProperty,dark);setPalette(appThemePalette(dark));
     const qreal scale=qBound(60,fontScalePercent,180)/100.0;
     const auto pixels=[scale](int value){return qRound(value*scale);};
