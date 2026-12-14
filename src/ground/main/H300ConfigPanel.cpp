@@ -51,13 +51,11 @@ H300ConfigPanel::H300ConfigPanel(QWidget *parent) : QFrame(parent)
     auto *track = new QFrame(bar);
     track->setObjectName("h300TargetTrack");
     auto *segments = new QHBoxLayout(track);
-    segments->setContentsMargins(2, 2, 2, 2);
-    segments->setSpacing(2);
     top->addWidget(track);
     for (int i = 0; i < 3; ++i) {
-        auto *button = targets_[i] = new QPushButton(track);
+        auto *button = targets_[i] = new VaporView::Ground::Widgets::NavigationButton(track);
         button->setObjectName("h300Target");
-        button->setFixedWidth(56);
+        button->setMinimumWidth(56);
         button->setCheckable(true);
         button->setAutoExclusive(true);
         button->setChecked(i == 2);

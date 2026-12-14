@@ -82,10 +82,6 @@ constexpr int kTemperatureControllerControlsCardHorizontalPadding = 6;
 constexpr int kTemperatureControllerControlsCardTopPadding = 6;
 constexpr int kTemperatureControllerControlsCardBottomPadding = 4;
 constexpr int kTemperatureControllerFactoryResetButtonWidth = 170;
-constexpr int kTemperatureControllerChannelButtonWidth = 78;
-constexpr int kTemperatureControllerCommonButtonWidth = 88;
-constexpr int kTemperatureControllerSubTabMinimumWidth = 80;
-constexpr int kTemperatureControllerSubTabTextPadding = 28;
 constexpr int kTemperatureControllerTopEnableWidth = 106;
 constexpr int kTemperatureControllerTopEnableHeight = 34;
 constexpr int kTemperatureControllerCompactInputWidth = 112;
@@ -97,10 +93,6 @@ constexpr int kTemperatureControllerPidSideInputWidth = 85;
 constexpr int kTemperatureControllerPidCenterInputWidth = 84;
 constexpr int kTemperatureControllerConfigRowHeight = 38;
 constexpr int kTemperatureControllerTopControlsHeight = 38;
-constexpr int kTemperatureControllerNavigationButtonHeight = 30;
-constexpr int kTemperatureControllerNavigationHorizontalMargin = 2;
-constexpr int kTemperatureControllerNavigationVerticalMargin = 3;
-constexpr int kTemperatureControllerNavigationSpacing = 2;
 constexpr int kTemperatureControllerRowSpacing = 8;
 // The selector is below the left card now, so the stack only needs the three-row page content height.
 constexpr int kTemperatureControllerChannelConfigSubStackHeight = 218;
@@ -1830,22 +1822,15 @@ void TemperatureControllerPanel::setupUi()
     channel_top_bar_->setAttribute(Qt::WA_StyledBackground, true);
     channel_top_bar_->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
     auto *channelTopBarLayout = new QHBoxLayout(channel_top_bar_);
-    channelTopBarLayout->setContentsMargins(kTemperatureControllerNavigationHorizontalMargin,
-                                            kTemperatureControllerNavigationVerticalMargin,
-                                            kTemperatureControllerNavigationHorizontalMargin,
-                                            kTemperatureControllerNavigationVerticalMargin);
-    channelTopBarLayout->setSpacing(kTemperatureControllerNavigationSpacing);
 
     auto createChannelButton = [this](int index) {
-        auto *button = new QPushButton(this);
+        auto *button = new VaporView::Ground::Widgets::NavigationButton(this);
         button->setObjectName(QStringLiteral("temperatureChannelSelectorButton%1").arg(index + 1));
         button->setProperty("temperatureChannelSelector", true);
         button->setCheckable(true);
         button->setCursor(Qt::PointingHandCursor);
         button->setFocusPolicy(Qt::TabFocus);
         button->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
-        button->setFixedSize(kTemperatureControllerChannelButtonWidth,
-                             kTemperatureControllerNavigationButtonHeight);
         button->setText(index == 0 ? QStringLiteral("通道1") : QStringLiteral("通道2"));
         connect(button, &QPushButton::clicked, this, [this, index]() {
             selectChannel(index);
@@ -1854,15 +1839,13 @@ void TemperatureControllerPanel::setupUi()
     };
     channel_button_1_ = createChannelButton(0);
     channel_button_2_ = createChannelButton(1);
-    common_settings_button_ = new QPushButton(this);
+    common_settings_button_ = new VaporView::Ground::Widgets::NavigationButton(this);
     common_settings_button_->setObjectName(QStringLiteral("temperatureCommonSettingsButton"));
     common_settings_button_->setProperty("temperatureChannelSelector", true);
     common_settings_button_->setCheckable(true);
     common_settings_button_->setCursor(Qt::PointingHandCursor);
     common_settings_button_->setFocusPolicy(Qt::TabFocus);
     common_settings_button_->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
-    common_settings_button_->setFixedSize(kTemperatureControllerCommonButtonWidth,
-                                          kTemperatureControllerNavigationButtonHeight);
     common_settings_button_->setText(QStringLiteral("通用设置"));
     connect(common_settings_button_, &QPushButton::clicked, this, [this]() {
         selectChannel(2);
@@ -2179,32 +2162,13 @@ QWidget *TemperatureControllerPanel::createChannelPage(int index)
     channel.sensor_config_top_bar->setObjectName(QStringLiteral("temperatureChannelSubTopBar"));
     channel.sensor_config_top_bar->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
     auto *barLayout = new QHBoxLayout(channel.sensor_config_top_bar);
-    barLayout->setContentsMargins(kTemperatureControllerNavigationHorizontalMargin,
-                                  kTemperatureControllerNavigationVerticalMargin,
-                                  kTemperatureControllerNavigationHorizontalMargin,
-                                  kTemperatureControllerNavigationVerticalMargin);
-    barLayout->setSpacing(kTemperatureControllerNavigationSpacing);
 
-    auto fitSubTabButtonWidth = [](QPushButton *button) {
-        if (!button)
-        {
-            return;
-        }
-        button->ensurePolished();
-        button->setMinimumWidth(std::max(kTemperatureControllerSubTabMinimumWidth,
-                                         button->fontMetrics().horizontalAdvance(button->text()) +
-                                             kTemperatureControllerSubTabTextPadding));
-        button->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
-    };
-    auto makeTabButton = [this, index, bar = channel.sensor_config_top_bar, fitSubTabButtonWidth](const QString& text, int pageIndex) {
-        auto *button = new QPushButton(text, bar);
+    auto makeTabButton = [this, index, bar = channel.sensor_config_top_bar](const QString& text, int pageIndex) {
+        auto *button = new VaporView::Ground::Widgets::NavigationButton(text, bar);
         button->setCheckable(true);
         button->setCursor(Qt::PointingHandCursor);
         button->setFocusPolicy(Qt::TabFocus);
         button->setProperty("temperatureChannelSubSelector", true);
-        button->setMinimumHeight(kTemperatureControllerNavigationButtonHeight);
-        button->setMaximumHeight(kTemperatureControllerNavigationButtonHeight);
-        fitSubTabButtonWidth(button);
         connect(button, &QPushButton::clicked, this, [this, index, pageIndex]() {
             selectChannelSubPage(index, pageIndex);
         });
@@ -2220,7 +2184,7 @@ QWidget *TemperatureControllerPanel::createChannelPage(int index)
     barLayout->addWidget(channel.advanced_params_button, 1);
     barLayout->addWidget(channel.sensor_config_button, 1);
     new VaporView::Ground::Widgets::NavigationThumb(channel.sensor_config_top_bar);
-    channel.sensor_config_top_bar->setMinimumWidth(channel.sensor_config_top_bar->sizeHint().width());
+    barLayout->setSizeConstraint(QLayout::SetFixedSize);
 
     auto *subPageRow = new QWidget(page);
     subPageRow->setObjectName(QStringLiteral("temperatureChannelSubPageRowChannel%1").arg(index + 1));
@@ -2867,31 +2831,12 @@ QWidget *TemperatureControllerPanel::createCommonSettingsPage()
     common_.sub_top_bar->setAttribute(Qt::WA_StyledBackground, true);
     common_.sub_top_bar->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
     auto *subBarLayout = new QHBoxLayout(common_.sub_top_bar);
-    subBarLayout->setContentsMargins(kTemperatureControllerNavigationHorizontalMargin,
-                                     kTemperatureControllerNavigationVerticalMargin,
-                                     kTemperatureControllerNavigationHorizontalMargin,
-                                     kTemperatureControllerNavigationVerticalMargin);
-    subBarLayout->setSpacing(kTemperatureControllerNavigationSpacing);
-    auto fitSubTabButtonWidth = [](QPushButton *button) {
-        if (!button)
-        {
-            return;
-        }
-        button->ensurePolished();
-        button->setMinimumWidth(std::max(kTemperatureControllerSubTabMinimumWidth,
-                                         button->fontMetrics().horizontalAdvance(button->text()) +
-                                             kTemperatureControllerSubTabTextPadding));
-        button->setMinimumHeight(kTemperatureControllerNavigationButtonHeight);
-        button->setMaximumHeight(kTemperatureControllerNavigationButtonHeight);
-        button->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
-    };
-    auto makeCommonSubButton = [this, page, fitSubTabButtonWidth](const QString& text, int subPageIndex) {
-        auto *button = new QPushButton(text, page);
+    auto makeCommonSubButton = [this, page](const QString& text, int subPageIndex) {
+        auto *button = new VaporView::Ground::Widgets::NavigationButton(text, page);
         button->setCheckable(true);
         button->setCursor(Qt::PointingHandCursor);
         button->setFocusPolicy(Qt::TabFocus);
         button->setProperty("temperatureChannelSubSelector", true);
-        fitSubTabButtonWidth(button);
         connect(button, &QPushButton::clicked, this, [this, subPageIndex]() {
             const int channelIndex = std::clamp(selected_channel_index_, 0, 1);
             selectChannel(dual_tec103_ ? 0 : channelIndex);
@@ -2910,6 +2855,7 @@ QWidget *TemperatureControllerPanel::createCommonSettingsPage()
     subBarLayout->addWidget(common_.advanced_params_button, 1);
     subBarLayout->addWidget(common_.sensor_config_button, 1);
     new VaporView::Ground::Widgets::NavigationThumb(common_.sub_top_bar);
+    subBarLayout->setSizeConstraint(QLayout::SetFixedSize);
 
     connect(common_.address_spin, &QSpinBox::editingFinished, this, [this]() {
         emit deviceAddressRequested(static_cast<quint16>(common_.address_spin->value()));
@@ -3064,10 +3010,7 @@ void TemperatureControllerPanel::updateChannelStackMinimumHeight()
 
     if (common_.sub_top_bar)
     {
-        const int commonSubBarHeight = std::max(
-            kTemperatureControllerConfigRowHeight,
-            common_.sub_top_bar->sizeHint().height());
-        common_.sub_top_bar->setFixedHeight(commonSubBarHeight);
+        const int commonSubBarHeight = common_.sub_top_bar->height();
         maximumSubBarHeight = std::max(maximumSubBarHeight, commonSubBarHeight);
     }
 
@@ -3532,31 +3475,17 @@ void TemperatureControllerPanel::updateChannelTexts()
         common_.factory_reset_button->setText(is_english_ ? QStringLiteral("Factory Reset") : QStringLiteral("恢复出厂设置"));
         common_.factory_reset_button->setIcon(VaporView::Ground::Widgets::temperatureActionIcon(QStringLiteral("rotate-ccw")));
     }
-    auto fitCommonSubButtonWidth = [](QPushButton *button) {
-        if (!button)
-        {
-            return;
-        }
-        button->ensurePolished();
-        button->setMinimumWidth(std::max(kTemperatureControllerSubTabMinimumWidth,
-                                         button->fontMetrics().horizontalAdvance(button->text()) +
-                                             kTemperatureControllerSubTabTextPadding));
-        button->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
-    };
     if (common_.common_params_button)
     {
         common_.common_params_button->setText(is_english_ ? QStringLiteral("Common") : QStringLiteral("常用参数"));
-        fitCommonSubButtonWidth(common_.common_params_button);
     }
     if (common_.advanced_params_button)
     {
         common_.advanced_params_button->setText(is_english_ ? QStringLiteral("Advanced") : QStringLiteral("专业参数"));
-        fitCommonSubButtonWidth(common_.advanced_params_button);
     }
     if (common_.sensor_config_button)
     {
         common_.sensor_config_button->setText(is_english_ ? QStringLiteral("Sensor Config") : QStringLiteral("传感器配置"));
-        fitCommonSubButtonWidth(common_.sensor_config_button);
     }
     if (common_.overtemp_output_combo)
     {
@@ -3566,31 +3495,17 @@ void TemperatureControllerPanel::updateChannelTexts()
     }
     for (ChannelWidgets& channel : channels_)
     {
-        auto fitSubTabButtonWidth = [](QPushButton *button) {
-            if (!button)
-            {
-                return;
-            }
-            button->ensurePolished();
-            button->setMinimumWidth(std::max(kTemperatureControllerSubTabMinimumWidth,
-                                             button->fontMetrics().horizontalAdvance(button->text()) +
-                                                 kTemperatureControllerSubTabTextPadding));
-            button->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
-        };
         if (channel.common_params_button)
         {
             channel.common_params_button->setText(is_english_ ? QStringLiteral("Common") : QStringLiteral("常用参数"));
-            fitSubTabButtonWidth(channel.common_params_button);
         }
         if (channel.advanced_params_button)
         {
             channel.advanced_params_button->setText(is_english_ ? QStringLiteral("Advanced") : QStringLiteral("专业参数"));
-            fitSubTabButtonWidth(channel.advanced_params_button);
         }
         if (channel.sensor_config_button)
         {
             channel.sensor_config_button->setText(is_english_ ? QStringLiteral("Sensor Config") : QStringLiteral("传感器配置"));
-            fitSubTabButtonWidth(channel.sensor_config_button);
         }
         if (auto *drawer = static_cast<CalibrationSideDrawer *>(channel.sensor_calibration_drawer))
         {
@@ -3603,16 +3518,6 @@ void TemperatureControllerPanel::updateChannelTexts()
             drawer->setAccessibleName(is_english_
                 ? QStringLiteral("Calibration coefficients A0-A7")
                 : QStringLiteral("校准系数 A0-A7"));
-        }
-        if (channel.sensor_config_top_bar)
-        {
-            channel.sensor_config_top_bar->setMinimumWidth(0);
-            if (QLayout *layout = channel.sensor_config_top_bar->layout())
-            {
-                layout->invalidate();
-                layout->activate();
-            }
-            channel.sensor_config_top_bar->setMinimumWidth(channel.sensor_config_top_bar->sizeHint().width());
         }
         if (channel.target_label_text) channel.target_label_text->setText(is_english_ ? QStringLiteral("Target Temp (°C)") : QStringLiteral("目标温度(°C)"));
         if (channel.enable_label_text) channel.enable_label_text->setText(is_english_ ? QStringLiteral("Output Enable") : QStringLiteral("输出使能"));
