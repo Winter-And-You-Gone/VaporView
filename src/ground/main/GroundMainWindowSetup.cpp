@@ -5366,8 +5366,9 @@ void MainWindow::updateAi8TemperatureTitlePortAppearance()
     combo->ensurePolished();
     const QString displayText = combo->currentText();
     const int titlePortWidth = std::clamp(
-        combo->fontMetrics().horizontalAdvance(displayText) + scalePixels(kTemperatureTitlePortChromeWidth),
-        scalePixels(isFpgaRelayPath() ? kTemperatureTitlePortMinimumWidth : 144),
+        combo->fontMetrics().horizontalAdvance(displayText) +
+            scalePixels(isFpgaRelayPath() ? kSerialPortWideChromeWidth : kTemperatureTitlePortChromeWidth),
+        scalePixels(kTemperatureTitlePortMinimumWidth),
         scalePixels(kTemperatureTitlePortMaximumWidth));
     combo->setFixedWidth(titlePortWidth);
     const QString selectedPort = combo->currentData().toString().trimmed();

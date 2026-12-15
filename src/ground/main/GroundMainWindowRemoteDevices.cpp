@@ -2825,7 +2825,10 @@ void MainWindow::updateTemperatureControllerTitleText()
         combo->clear();
         combo->addItem(QStringLiteral("FPGA"), QString());
         combo->setEnabled(false);
-        combo->setFixedWidth(combo->fontMetrics().horizontalAdvance(combo->currentText()) + scalePixels(kTemperatureTitlePortChromeWidth));
+        combo->ensurePolished();
+        combo->setFixedWidth(std::clamp(
+            combo->fontMetrics().horizontalAdvance(combo->currentText()) + scalePixels(kSerialPortWideChromeWidth),
+            scalePixels(kTemperatureTitlePortMinimumWidth), scalePixels(kTemperatureTitlePortMaximumWidth)));
         combo->setToolTip(state_->is_english_ ? QStringLiteral("TEC103 connected via FPGA relay") : QStringLiteral("TEC103 通过 FPGA 中转连接"));
         combo->setAccessibleName(combo->toolTip());
         return;
@@ -2867,7 +2870,7 @@ void MainWindow::updateTemperatureControllerTitleText()
     const int titlePortWidth = std::clamp(
         state_->temperature_title_port_combo_->fontMetrics().horizontalAdvance(portDisplay) +
             scalePixels(kTemperatureTitlePortChromeWidth),
-        scalePixels(144),
+        scalePixels(kTemperatureTitlePortMinimumWidth),
         scalePixels(kTemperatureTitlePortMaximumWidth));
     state_->temperature_title_port_combo_->setFixedWidth(titlePortWidth);
     const QString portToolTip = state_->is_english_

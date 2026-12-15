@@ -5633,23 +5633,28 @@ void testSessionDataExport()
     qApp->setAttribute(Qt::AA_DontUseNativeDialogs, oldNativeDialogSetting);
 }
 
-void requireTemperaturePortTextFits(QComboBox *combo)
+void requirePortTextFits(QComboBox *combo, const QString &text)
 {
     QStyleOptionComboBox option;
     option.initFrom(combo);
-    option.currentText = combo->currentText();
+    option.currentText = text;
     const QRect field = combo->style()->subControlRect(
         QStyle::CC_ComboBox, &option, QStyle::SC_ComboBoxEditField, combo);
     const QRect arrow = combo->style()->subControlRect(
         QStyle::CC_ComboBox, &option, QStyle::SC_ComboBoxArrow, combo);
     const int available = std::min(field.width(), arrow.left() - field.left());
-    for (const QString &text : {combo->currentText(), QStringLiteral("未选择串口"),
-                                QStringLiteral("Select Port"), QStringLiteral("COM12")})
-        require(available >= combo->fontMetrics().horizontalAdvance(text) + 6,
-                "temperature port text fits the edit field with clearance before the arrow");
+    require(available >= combo->fontMetrics().horizontalAdvance(text) + 6,
+            "serial port text fits the edit field with clearance before the arrow");
 }
 
-void requireTemperatureTitleLayout(QWidget *page, int scale, bool english)
+void requireTemperaturePortTextFits(QComboBox *combo)
+{
+    for (const QString &text : {combo->currentText(), QStringLiteral("未选择串口"),
+                                QStringLiteral("Select Port"), QStringLiteral("COM12")})
+        requirePortTextFits(combo, text);
+}
+
+void requireTemperatureTitleLayout(QWidget *page, int scale, bool english, bool relay = false)
 {
     auto *rd105 = page->findChild<QComboBox *>("temperatureTitlePortCombo");
     auto *ai8 = page->findChild<QComboBox *>("ai8TitlePortCombo");
@@ -5657,7 +5662,18 @@ void requireTemperatureTitleLayout(QWidget *page, int scale, bool english)
             "temperature port selectors share the scaled width");
     for (auto *combo : {rd105, ai8})
     {
-        requireTemperaturePortTextFits(combo);
+        if (relay)
+        {
+            require(!combo->isEnabled() && combo->currentText() == QStringLiteral("FPGA") &&
+                        combo->width() >= combo->fontMetrics().horizontalAdvance(combo->currentText()) +
+                                              qRound(56 * scale / 100.0),
+                    "relay selector displays FPGA with the scaled chrome allowance");
+            requirePortTextFits(combo, combo->currentText());
+        }
+        else
+        {
+            requireTemperaturePortTextFits(combo);
+        }
         auto *bar = combo->parentWidget();
         int right = -1;
         for (int i = 0; i < bar->layout()->count(); ++i)
@@ -5876,11 +5892,16 @@ int main(int argc, char **argv)
         auto *scroll = window.findChild<QScrollArea *>(QStringLiteral("mainCardsScrollArea"));
         auto *position = window.findChild<QWidget *>(QStringLiteral("homeMotionPosition"));
         auto *go = window.findChild<QWidget *>(QStringLiteral("homeMotionGo"));
-        require(motion && motionPanel && epsilon && sensors && overview && content && scroll && position && go,
+        auto *port = window.findChild<QComboBox *>(QStringLiteral("homeMotionPort"));
+        auto *portEditor = window.findChild<QComboBox *>(QStringLiteral("emFwc3Port"));
+        auto *action = window.findChild<QToolButton *>(QStringLiteral("homeMotionActionButton"));
+        auto *status = window.findChild<QLabel *>(QStringLiteral("homeMotionConnectionState"));
+        require(motion && motionPanel && epsilon && sensors && overview && content && scroll &&
+                    position && go && port && portEditor && action && status,
                 "motion width test finds cards and controls");
-        const auto sameRow = [motionPanel](QWidget *left, QWidget *right) {
-            const QRect a(left->mapTo(motionPanel, QPoint()), left->size());
-            const QRect b(right->mapTo(motionPanel, QPoint()), right->size());
+        const auto sameRow = [motion](QWidget *left, QWidget *right) {
+            const QRect a(left->mapTo(motion, QPoint()), left->size());
+            const QRect b(right->mapTo(motion, QPoint()), right->size());
             return a.top() <= b.bottom() && b.top() <= a.bottom();
         };
         bool englishActive = false;
@@ -5897,6 +5918,29 @@ int main(int argc, char **argv)
                 }
                 window.resize(1280, 800);
                 processEventsFor(500);
+                requirePortTextFits(port, QStringLiteral("未选择串口"));
+                for (const QString &selected : {QStringLiteral("COM7"), QStringLiteral("COM12"), QString()})
+                {
+                    portEditor->setEditText(selected);
+                    processEventsFor(50);
+                    require(selected.isEmpty() ? port->currentIndex() == 0 && !port->currentText().isEmpty()
+                                               : port->currentText() == selected,
+                            "home motion selector follows the configured serial port");
+                    require(port->width() >= qRound(120 * scale / 100.0) &&
+                                port->width() <= qRound(220 * scale / 100.0) &&
+                                port->width() >= port->fontMetrics().horizontalAdvance(port->currentText()) +
+                                                     qRound(56 * scale / 100.0),
+                            "home motion selector keeps its scaled width and chrome allowance");
+                    requirePortTextFits(port, port->currentText());
+                    require(port->geometry().right() < action->geometry().left() &&
+                                action->geometry().right() < status->geometry().left() &&
+                                sameRow(port, action) && sameRow(action, status) &&
+                                status->alignment().testFlag(Qt::AlignRight) &&
+                                status->contentsRect().width() >= status->fontMetrics().horizontalAdvance(status->text()),
+                            "home motion selector, connection action and right-aligned status fit on one row");
+                    if (scale == 100)
+                        require(action->size() == QSize(32, 32), "home motion connection action is 32 by 32");
+                }
                 requireHomeSensorColumnLayout(window);
                 auto *display = window.findChild<QToolButton *>(QStringLiteral("tcpWaveDisplayButton"));
                 require(display != nullptr, "home wave display button exists");
@@ -6030,12 +6074,27 @@ int main(int argc, char **argv)
         pages->setCurrentWidget(temperature);
         auto *stack = panel->findChild<QStackedWidget *>(QStringLiteral("ai8ParameterStack"));
         auto *plot = panel->findChild<QWidget *>(QStringLiteral("ai8TemperatureTrendPlot"));
-        require(stack && plot, "AI-8 common parameter stack and plot exist");
+        auto *transport = window.findChild<QComboBox *>(QStringLiteral("deviceSensorTransportPathCombo"));
+        require(stack && plot && transport, "AI-8 parameter stack, plot and transport selector exist");
+        const int direct = transport->findData(QStringLiteral("direct_devices"));
+        const int relay = transport->findData(QStringLiteral("fpga_relay"));
+        require(direct >= 0 && relay >= 0, "both sensor transport paths are available");
+        require(QMetaObject::invokeMethod(&window, "onDataSourceModeChanged", Q_ARG(int, 0)),
+                "AI-8 width test uses the local data source");
+        transport->setCurrentIndex(direct);
         for (int scale : {100, 130, 100}) {
             triggerFontScaleAction(window, scale);
             for (bool english : {false, true}) {
                 if (english) QMetaObject::invokeMethod(&window, "onSwitchLanguage", Qt::DirectConnection);
                 window.resize(1280, 800);
+                processEventsFor(250);
+                activateLayouts(temperature);
+                requireTemperatureTitleLayout(temperature, scale, english);
+                transport->setCurrentIndex(relay);
+                processEventsFor(250);
+                activateLayouts(temperature);
+                requireTemperatureTitleLayout(temperature, scale, english, true);
+                transport->setCurrentIndex(direct);
                 processEventsFor(250);
                 activateLayouts(temperature);
                 requireTemperatureTitleLayout(temperature, scale, english);
