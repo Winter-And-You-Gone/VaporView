@@ -5923,7 +5923,7 @@ int main(int argc, char **argv)
                 {
                     portEditor->setEditText(selected);
                     processEventsFor(50);
-                    require(selected.isEmpty() ? port->currentIndex() == 0 && !port->currentText().isEmpty()
+                    require(selected.isEmpty() ? port->currentData().toString().isEmpty() && !port->placeholderText().isEmpty()
                                                : port->currentText() == selected,
                             "home motion selector follows the configured serial port");
                     require(port->width() >= qRound(120 * scale / 100.0) &&

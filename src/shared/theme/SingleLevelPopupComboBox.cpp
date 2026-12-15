@@ -173,11 +173,20 @@ SingleLevelPopupComboBox::SingleLevelPopupComboBox(QWidget *parent)
 
 void SingleLevelPopupComboBox::showPopup()
 {
+    if (popup_menu_->isVisible())
+    {
+        hidePopup();
+        return;
+    }
+    emit popup_menu_->comboPopupRequested();
     if (count() == 0)
         return;
     const int rowHeight = std::max(33, fontMetrics().height() + 10);
     // Reserve the panel padding, shadow and screen-edge insets before laying out rows.
-    const int visibleRows = std::max(1, std::min(maxVisibleItems(), (screen()->availableGeometry().height() - 50) / rowHeight));
+    const QRect available = screen()->availableGeometry();
+    const int top = mapToGlobal(QPoint()).y();
+    const int space = std::max(top - available.top(), available.bottom() + 1 - top - height());
+    const int visibleRows = std::max(1, std::min(maxVisibleItems(), (space - 50) / rowHeight));
     popup_menu_->clear();
 
     popup_menu_->setFont(font());

@@ -18,6 +18,7 @@
 #include "test_ui_helpers.h"
 #include "shared/theme/SingleLevelPopupMenu.h"
 #include <QMouseEvent>
+#include "ground/motion/MotionControlPage.h"
 #include <QStyleOptionComboBox>
 #include <QListView>
 
@@ -731,9 +732,10 @@ int main(int argc, char **argv)
                     require(refresh->width() >= textWidth + 12 && refresh->width() >= refresh->sizeHint().width() &&
                             motorPort->geometry().right() < refresh->x() && refresh->parentWidget()->rect().contains(refresh->geometry()),
                             "refresh button fits its full label, padding and borders beside the motor port");
-                    require(motorPort->width() >= qRound(180 * scale / 100.0) &&
-                            available >= editor->fontMetrics().horizontalAdvance(QStringLiteral("COM9 (USB-SERIAL CH340)")) + 4,
-                            "motor port fits the complete serial description at 1280x800");
+                    require(motorPort->width() >= qRound(120 * scale / 100.0) &&
+                            motorPort->width() <= qRound(200 * scale / 100.0) &&
+                            available >= editor->fontMetrics().horizontalAdvance(QStringLiteral("未选择串口")) + 4,
+                            "compact motor selector fits its placeholder at 1280x800");
                     auto *read = panel->findChild<QPushButton *>("h300Read");
                     auto *apply = panel->findChild<QPushButton *>("h300Apply");
                     auto *bar = panel->findChild<QWidget *>("sectionTitleBar");
@@ -952,9 +954,11 @@ int main(int argc, char **argv)
         auto *port = motionCard->findChild<QComboBox *>("emFwc3Port");
         auto *baud = serialCard->findChild<QComboBox *>("devicePressureBaudCombo");
         require(port && port->isEditable() && baud && baud->count() >= 3, "actual device selectors exist");
-        port->clear();
-        port->addItem("COM7", "COM7");
-        port->addItem("COM10", "COM10");
+        auto *motor = motionCard->findChild<VaporView::Ground::Motion::MotionControlPage *>();
+        require(motor, "motor configuration page exists");
+        motor->setUiTestMode(true);
+        motor->session()->disconnectDevice();
+        port->addItem("STALE", "STALE");
         auto click = [](QWidget *widget, QPoint point) {
             for (auto type : {QEvent::MouseButtonPress, QEvent::MouseButtonRelease}) {
                 QMouseEvent event(type, point, widget->mapToGlobal(point), Qt::LeftButton,
@@ -976,6 +980,12 @@ int main(int argc, char **argv)
         for (auto *combo : {port, baud, history, rate}) {
             scrollArea->ensureWidgetVisible(combo, 20, 60);
             VaporViewTest::processEventsFor(100);
+            if (combo == port) {
+                click(port, QPoint(port->width() - 12, port->height() / 2));
+                require(port->count() == 1 && port->itemText(0) == "UI-TEST-MOTOR",
+                        "opening the motor selector refreshes stale serial options");
+                port->hidePopup();
+            }
             const QRect fieldGeometry = combo->geometry();
             for (int index : {0, combo->count() / 2, combo->count() - 1}) {
                 combo->setCurrentIndex(index);
@@ -1026,9 +1036,10 @@ int main(int argc, char **argv)
         VaporViewTest::processEventsFor(240);
         require(initial == menu->geometry() && list->mask().isEmpty() && list->verticalScrollBar()->maximum() > 0,
                 "scrollable menu stays in place through reveal");
-        const auto rowY = list->viewport()->mapToGlobal(list->visualRect(list->currentIndex()).center()).y();
-        require(std::abs(rowY - history->mapToGlobal(history->rect().center()).y()) <= 2,
-                "middle port aligns to trigger even near a screen edge");
+        const QRect field(history->mapToGlobal(QPoint()), history->size());
+        const QRect viewport(list->viewport()->mapToGlobal(QPoint()), list->viewport()->size());
+        require(!field.intersects(viewport) && list->viewport()->rect().contains(list->visualRect(list->currentIndex())),
+                "scrollable menu keeps the selected port visible without covering the trigger");
         const int beforeWheel = list->verticalScrollBar()->value();
         const QPoint center = list->viewport()->rect().center();
         QWheelEvent wheel(center, list->viewport()->mapToGlobal(center), {}, QPoint(0, -120), Qt::NoButton,
@@ -1161,8 +1172,8 @@ int main(int argc, char **argv)
                             auto *caption = port->parentWidget()->findChild<QLabel *>("emFwc3PortLabel");
                             require(caption && caption->text() == (english ? QStringLiteral("Port") : QStringLiteral("串口")) &&
                                     caption->geometry().right() < port->x(), "translated port label precedes selector");
-                            for (const auto &sample : {QStringLiteral("COM9"), QStringLiteral("COM9 (USB-SERIAL CH340)")})
-                                require(available >= edit->fontMetrics().horizontalAdvance(sample) + 4, "motor port fits complete serial description");
+                            for (const auto &sample : {QStringLiteral("COM9"), QStringLiteral("COM12"), QStringLiteral("未选择串口"), QStringLiteral("无可用串口")})
+                                require(available >= edit->fontMetrics().horizontalAdvance(sample) + 4, "motor port fits serial names and placeholders");
                         }
                         require(VaporViewTest::processEventsUntil(3000, [&] {
                             QList<QRect> occupied;

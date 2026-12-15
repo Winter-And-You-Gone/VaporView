@@ -3,6 +3,8 @@
 #include "ground/motion/HomeMotionPanel.h"
 #include "ground/motion/MotionControlPage.h"
 #include "shared/config/SettingsWriteBarrier.h"
+#include "shared/theme/SingleLevelPopupMenu.h"
+#include <QMouseEvent>
 #include <QApplication>
 #include <QAction>
 #include <QCheckBox>
@@ -138,6 +140,61 @@ int main(int argc, char **argv)
         auto titleText = find<QLabel>(*homeEmCard, "epsilonSectionLabel")->text();
         check(titleText.remove(QLatin1Char('\n')) == QStringLiteral("衰减片电机"), "the EM subcard uses the attenuator motor title");
         auto *homePort = find<QComboBox>(*homeCard, "homeMotionPort");
+        {
+            auto *editor = find<QComboBox>(*page, "emFwc3Port");
+            page->setUiTestMode(true);
+            page->session()->disconnectDevice();
+            const QString simulated = page->portName();
+            auto refreshAll = [&] {
+                check(QMetaObject::invokeMethod(&window, "onRefreshPortsClicked"), "global refresh is available");
+            };
+            editor->addItem("STALE", "STALE");
+            editor->setEditText("STALE");
+            editor->setEditText(simulated);
+            check(homePort->findData("STALE") >= 0, "home initially mirrors stale port");
+            refreshAll();
+            check(editor->count() == 1 && homePort->count() == 1 && homePort->currentText() == simulated,
+                  "global refresh synchronizes motor ports on both pages");
+            const QPersistentModelIndex stable(homePort->model()->index(0, 0));
+            const QPersistentModelIndex stableEditor(editor->model()->index(0, 0));
+            refreshAll();
+            check(stable.isValid() && stableEditor.isValid(), "unchanged refresh preserves both models");
+            auto *menu = homePort->findChild<VaporView::SingleLevelPopupMenu *>();
+            check(menu, "home motor popup exists");
+            auto *scroll = find<QScrollArea>(window, "mainCardsScrollArea");
+            QApplication::processEvents();
+            scroll->ensureWidgetVisible(homePort, 20, 150);
+            QApplication::processEvents();
+            const auto click = [&](QWidget *target) {
+                const QPoint global = homePort->mapToGlobal(homePort->rect().center());
+                for (auto type : {QEvent::MouseButtonPress, QEvent::MouseButtonRelease}) {
+                    QMouseEvent event(type, target->mapFromGlobal(global), global, Qt::LeftButton,
+                                      type == QEvent::MouseButtonPress ? Qt::LeftButton : Qt::NoButton, Qt::NoModifier);
+                    QApplication::sendEvent(target, &event);
+                }
+                QApplication::processEvents();
+            };
+            for (int i = 0; i < 3; ++i) {
+                editor->addItem("STALE", "STALE");
+                click(homePort);
+                check(menu->isVisible() && menu->rows().size() == 1 && menu->rows().first()->isChecked() &&
+                      editor->count() == 1, "home click refreshes and opens one checked motor port");
+                const int bottom = homePort->mapToGlobal(QPoint(0, homePort->height())).y();
+                check(menu->rows().first()->mapToGlobal(QPoint()).y() >= bottom,
+                      "single port opens below the control");
+                click(menu);
+                check(!menu->isVisible(), "clicking the trigger closes the menu");
+            }
+            click(homePort);
+            page->setUiTestMode(false);
+            refreshAll();
+            check(menu->isVisible() && homePort->currentText() == simulated && homePort->count() == 1,
+                  "background refresh leaves the visible menu intact");
+            click(menu);
+            until("closing the popup mirrors the refreshed list", [&] {
+                return homePort->findData(simulated) < 0 && homePort->currentData().toString() == page->portName();
+            });
+        }
         auto *homeAction = find<QToolButton>(*homeCard, "homeMotionActionButton");
         auto *overview = find<QWidget>(window, "homeOverviewDeviceGrid");
         QToolButton *overviewMotionAction = nullptr;
@@ -209,9 +266,9 @@ int main(int argc, char **argv)
         for (auto *action : panel->findChildren<QPushButton*>())
             check(action->focusPolicy() == Qt::TabFocus && !action->accessibleName().isEmpty(), "independent device actions follow keyboard-focus and accessibility conventions");
         auto *port = find<QComboBox>(*panel, "emFwc3Port");
-        port->addItem(QStringLiteral("FAKE-COM")); port->setEditText(QStringLiteral("FAKE-COM"));
+        port->addItem(QStringLiteral("FAKE-COM"), QStringLiteral("FAKE-COM")); port->setEditText(QStringLiteral("FAKE-COM"));
         check(homePort->currentText() == port->currentText(), "configuration port selection updates the home card");
-        homePort->setCurrentIndex(0);
+        homePort->setCurrentIndex(-1);
         check(!homeAction->isEnabled() && !overviewMotionAction->isEnabled() && !connect->isEnabled(),
               "empty home COM selection disables all connect actions");
         homePort->setCurrentIndex(homePort->findData(QStringLiteral("FAKE-COM")));
@@ -518,7 +575,9 @@ int main(int argc, char **argv)
                 host.resize(width, 1100); QApplication::processEvents();
                 check(host.width() >= width, "window honors the requested width or its content minimum");
                 auto *port = find<QComboBox>(*page, "emFwc3Port");
-                check(port->width() > page->width() / 2, "serial selector fills the available row");
+                check(port->width() >= qRound(120 * scale / 100.0) && port->width() <= qRound(200 * scale / 100.0) &&
+                      port->lineEdit()->contentsRect().width() >= port->fontMetrics().horizontalAdvance(QStringLiteral("未选择串口")) + 4,
+                      "compact selector scales and fits the full port placeholder");
                 const auto bounds = [page](QWidget *widget) {
                     return QRect(widget->mapTo(page, QPoint(0, 0)), widget->size());
                 };
@@ -537,7 +596,8 @@ int main(int argc, char **argv)
                       sameRow(connectButton, disconnectButton) && sameRow(disconnectButton, connection) &&
                       bounds(connectButton).right() < bounds(disconnectButton).left() &&
                       bounds(disconnectButton).right() < bounds(connection).left() &&
-                      bounds(connection).right() == bounds(refresh).right(),
+                      bounds(connection).right() > bounds(refresh).right() &&
+                      refresh->width() >= refresh->sizeHint().width() && bounds(refresh).left() - bounds(port).right() <= 10,
                       "port and refresh sit above connect, disconnect and right-aligned state");
                 for (int channel = 1; channel <= 3; ++channel) {
                     find<QComboBox>(*page, "emFwc3ChannelSelector")->setCurrentIndex(channel - 1);

@@ -3,8 +3,9 @@
 #include "MotionControlPage.h"
 #include "shared/config/SettingsWriteBarrier.h"
 #include "shared/theme/AppTheme.h"
+#include "shared/theme/SingleLevelPopupComboBox.h"
+#include "shared/theme/SingleLevelPopupMenu.h"
 
-#include <QComboBox>
 #include <QDoubleSpinBox>
 #include <QGridLayout>
 #include <QHBoxLayout>
@@ -64,8 +65,11 @@ HomeMotionPanel::HomeMotionPanel(MotionControlPage *motionPage, QComboBox *chann
             session_->execute(EmFwc3Session::Command::StopAll);
     });
     connect(configure_, &QPushButton::clicked, this, &HomeMotionPanel::openConfigurationRequested);
+    auto *port = static_cast<SingleLevelPopupComboBox *>(port_combo_);
+    connect(port->popupMenu(), &SingleLevelPopupMenu::comboPopupRequested, motion_page_, &MotionControlPage::refreshPorts);
+    connect(port->popupMenu(), &QMenu::aboutToHide, this, &HomeMotionPanel::refreshPorts, Qt::QueuedConnection);
     connect(port_combo_, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this](int index) {
-        if (index >= 0) motion_page_->setPortName(port_combo_->itemData(index).toString());
+        motion_page_->setPortName(port_combo_->itemData(index).toString());
     });
     connect(motion_page_, &MotionControlPage::portChanged, this, &HomeMotionPanel::refreshPorts);
     connect(motion_page_, &MotionControlPage::portsChanged, this, &HomeMotionPanel::refreshPorts);
@@ -194,18 +198,23 @@ void HomeMotionPanel::refresh()
 
 void HomeMotionPanel::refreshPorts()
 {
+    if (static_cast<SingleLevelPopupComboBox *>(port_combo_)->popupMenu()->isVisible()) return;
+    const QString selected = motion_page_->portName();
+    QStringList names = motion_page_->portNames();
+    const QString placeholder = names.isEmpty()
+        ? (english_ ? QStringLiteral("No ports") : QStringLiteral("无可用串口"))
+        : (english_ ? QStringLiteral("Select port") : QStringLiteral("未选择串口"));
+    if (!selected.isEmpty() && !names.contains(selected)) names << selected;
     const QSignalBlocker blocker(port_combo_);
-    const QString selectedPort = motion_page_->portName().trimmed();
-    port_combo_->clear();
-    port_combo_->addItem(english_ ? QStringLiteral("Select port") : QStringLiteral("选择串口"), QString());
-    for (const QString& port : motion_page_->portNames())
-    {
-        const QString name = port.trimmed();
-        if (!name.isEmpty() && port_combo_->findData(name) < 0) port_combo_->addItem(name, name);
+    port_combo_->setPlaceholderText(placeholder);
+    if (names.isEmpty()) names << QString();
+    QStringList current;
+    for (int i = 0; i < port_combo_->count(); ++i) current << port_combo_->itemData(i).toString();
+    if (current != names || (names.first().isEmpty() && port_combo_->itemText(0) != placeholder)) {
+        port_combo_->clear();
+        for (const auto& name : names) port_combo_->addItem(name.isEmpty() ? placeholder : name, name);
     }
-    if (!selectedPort.isEmpty() && port_combo_->findData(selectedPort) < 0)
-        port_combo_->addItem(selectedPort, selectedPort);
-    port_combo_->setCurrentIndex(port_combo_->findData(selectedPort));
+    port_combo_->setCurrentIndex(names.indexOf(selected));
     refresh();
 }
 
