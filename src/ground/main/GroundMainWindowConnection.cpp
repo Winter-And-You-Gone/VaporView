@@ -599,8 +599,8 @@ bool MainWindow::updateHomeMotionDeviceControls(qint64 nowMs, bool animationOnly
     if (state_->home_motion_card_)
         if (auto *combo = state_->home_motion_card_->findChild<QComboBox *>(QStringLiteral("homeMotionPort")))
             combo->setFixedWidth(std::clamp(
-                combo->fontMetrics().horizontalAdvance(combo->currentText()) + scalePixels(kTemperatureTitlePortChromeWidth),
-                scalePixels(kTemperatureTitlePortMinimumWidth), scalePixels(kTemperatureTitlePortMaximumWidth)));
+                combo->fontMetrics().horizontalAdvance(combo->currentText()) + scalePixels(kSerialPortWideChromeWidth),
+                scalePixels(kHomeMotionPortMinimumWidth), scalePixels(kTemperatureTitlePortMaximumWidth)));
     return spinnerActive;
 }
 
