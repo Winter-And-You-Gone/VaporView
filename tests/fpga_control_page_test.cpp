@@ -30,6 +30,7 @@
 #include <QTabWidget>
 #include <QTabBar>
 #include <QVariantAnimation>
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <cmath>
@@ -199,9 +200,109 @@ void motorPresets() {
         require(reopened.findChild<QDoubleSpinBox *>(names[i])->value() == edited[i], "both presets survive reopening");
 }
 
+static VaporView::FpgaWave::CompletedStream triggerFrame(int peak, int spike, int width = 1)
+{
+    VaporView::FpgaWave::CompletedStream wave;
+    wave.source = 0x30; wave.message = 0x1001; wave.format = 0; wave.bytesPerPoint = 8;
+    wave.totalPoints = 100; wave.rate = 10000; wave.complete = true;
+    for (int i = 0; i < 100; ++i) {
+        const int distance = std::min(std::abs(i-peak), 100-std::abs(i-peak));
+        const int lobe = peak < 0 ? 0 : std::max(0, 7-distance);
+        const int noise = (i*17+peak*13+107)%11;
+        const bool glitch = spike >= 0 && (i+100-spike)%100 < width;
+        for (qint32 value : {1000 + lobe*40, glitch ? 5000 : 100 + lobe*100 + noise}) {
+            const auto word = qToLittleEndian(value);
+            wave.pointBytes.append(reinterpret_cast<const char *>(&word), 4);
+        }
+    }
+    return wave;
+}
+
+static void testTriggerStability(bool benchmark)
+{
+    FpgaControlPage page;
+    page.setLanguage(true);
+    page.setConnectionState(true,false);
+    auto *trigger = page.findChild<QCheckBox *>("fpgaWaveformTrigger");
+    auto *label = page.findChild<QLabel *>("fpgaWaveSummary48");
+    QVector<QVector<double>> display;
+    QObject::connect(&page,&FpgaControlPage::waveformDisplayUpdated,&page,
+        [&](quint16, const QVector<QVector<double>> &samples) { display = samples; });
+    if (benchmark) {
+        QVector<VaporView::FpgaWave::CompletedStream> frames;
+        for (int i=0; i<100; ++i) frames.append(triggerFrame(i,(i+41)%100,1+i%2));
+        for (bool enabled : {false,true}) {
+            trigger->setChecked(enabled);
+            QVector<qint64> times;
+            qint64 sum=0;
+            int hits=0;
+            for (int i=-100; i<10000; ++i) {
+                auto &frame=frames[(i+100)%100];
+                frame.cycleId=i+100;
+                QElapsedTimer timer;
+                timer.start();
+                page.updateWaveform(frame);
+                const auto ns=timer.nsecsElapsed();
+                if (i<0) continue;
+                times.append(ns); sum+=ns;
+                hits+=display[0][50]==1280 && display[1][91]==5000;
+            }
+            std::sort(times.begin(),times.end());
+            std::printf("updateWaveform enabled=%d mean=%.2f us p99=%.2f us max=%.2f us centered=%d/10000\n",
+                        int(enabled),sum/1e7,times[9899]/1e3,times.last()/1e3,hits);
+        }
+        return;
+    }
+    trigger->setChecked(true);
+    for (int i=0; i<200; ++i) {
+        const int peak=(i+95)%100;
+        auto wave=triggerFrame(peak,(peak+41)%100,1+i%2);
+        wave.cycleId=i+1;
+        page.updateWaveform(wave);
+        require(display[0][50]==1280 && display[1][91]==5000 && display[1][50]==800+(peak*30+107)%11,
+                "track the wide peak through wraparound without filtering the displayed spikes");
+    }
+    // A taller competing lobe and a moving transient must not steal the existing lock.
+    for (int i=0; i<50; ++i) {
+        auto wave=triggerFrame(94,12+i%12,1+i%2);
+        wave.cycleId=201+i;
+        for (int j=-6; j<=6; ++j)
+            qToLittleEndian<qint32>(100+(7-std::abs(j))*150,wave.pointBytes.data()+(45+j)*8+4);
+        page.updateWaveform(wave);
+        require(display[0][50]==1280 && display[1][1]==1150 && display[1][68+i%12]==5000,
+                "a competing lobe and moving transient cannot steal a stable lock");
+    }
+    const auto previous=display;
+    for (int i=0; i<3; ++i) {
+        auto wave=triggerFrame(35,76);
+        wave.cycleId=251+i;
+        page.updateWaveform(wave);
+        if (i==0) {
+            page.setLanguage(false);
+            page.setLanguage(true);
+        }
+        if (i<2) require(display==previous,"a remote candidate needs three confirmations");
+        else require(display[0][50]==1280 && display[1][50]==800+(35*30+107)%11,
+                     "reacquire a persistent phase jump");
+    }
+    page.updateWaveform(triggerFrame(-1,22));
+    require(label->text().contains("showing previous sweep"),"hold on a spike-only cycle");
+    QThread::msleep(510);
+    page.updateWaveform(triggerFrame(-1,22,2));
+    require(label->text().contains("Unlocked") && display[1][22]==5000,"loss of lock restores unshifted samples");
+    page.updateWaveform(triggerFrame(0,58,2));
+    require(display[0][50]==1280 && display[1][8]==5000,"relock on a broad peak spanning the scan boundary");
+    trigger->setChecked(false);
+    require(display[0][0]==1280 && display[1][58]==5000,"disabling alignment preserves the unfiltered scan");
+}
+
+
 int main(int argc,char **argv) {
     QApplication::setAttribute(Qt::AA_DontUseNativeDialogs);
     QApplication app(argc,argv);
+    const bool benchmark = app.arguments().contains("--trigger-benchmark");
+    testTriggerStability(benchmark);
+    if (benchmark) return 0;
 #ifdef Q_OS_WIN
     auto *windowsStyle=QStyleFactory::create("windows11");
     require(windowsStyle,"Windows 11 style is available for font regression");
