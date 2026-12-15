@@ -16,7 +16,6 @@
 #include <QKeyEvent>
 #include <QLabel>
 #include <QListView>
-#include <QScrollBar>
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPainterPath>
@@ -980,23 +979,6 @@ void SingleLevelPopupMenu::popupFrom(QWidget *anchor, SingleLevelPopupAnchor anc
                                                  anchor->height() - margin));
     }
     const QRect available = popupAvailableGeometry(this, anchor);
-    auto *combo = qobject_cast<QComboBox *>(anchor);
-    if (combo && !actions().isEmpty())
-    {
-        // Position the finished list before mapping it. QMenu::popup would also
-        // run the platform menu animation before our selected-row reveal.
-        const QRect row = selectedComboRow(this, combo);
-        popupTopLeft.setY(anchorRect.center().y() - row.center().y());
-        const QPoint position = constrainedPopupTopLeft(this, anchor, popupTopLeft + offset, popupSize);
-        if (auto *list = comboScrollList(this))
-        {
-            auto *bar = list->verticalScrollBar();
-            bar->setValue(bar->value() + position.y() - (popupTopLeft.y() + offset.y()));
-        }
-        setGeometry(QRect(position, popupSize));
-        show();
-        return;
-    }
     if (available.isValid())
     {
         const bool exceedsBottom = popupTopLeft.y() + popupSize.height() > available.bottom() + 1;
@@ -1011,6 +993,12 @@ void SingleLevelPopupMenu::popupFrom(QWidget *anchor, SingleLevelPopupAnchor anc
     }
     popupTopLeft += offset;
     popupTopLeft = constrainedPopupTopLeft(this, anchor, popupTopLeft, popupSize);
+    if (qobject_cast<QComboBox *>(anchor))
+    {
+        setGeometry(QRect(popupTopLeft, popupSize));
+        show();
+        return;
+    }
     popup(popupTopLeft);
     move(popupTopLeft);
     applyRoundedMask();
@@ -1164,6 +1152,19 @@ bool SingleLevelPopupMenu::eventFilter(QObject *object, QEvent *event)
         }
     }
     return QMenu::eventFilter(object, event);
+}
+
+void SingleLevelPopupMenu::mousePressEvent(QMouseEvent *event)
+{
+    // Prevent Qt from replaying the dismissing click on the trigger and reopening it.
+    if (auto *combo = qobject_cast<QComboBox *>(parentWidget());
+        combo && combo->rect().contains(combo->mapFromGlobal(event->globalPosition().toPoint())))
+    {
+        setAttribute(Qt::WA_NoMouseReplay);
+        hide();
+        return;
+    }
+    QMenu::mousePressEvent(event);
 }
 
 void SingleLevelPopupMenu::hideEvent(QHideEvent *event)

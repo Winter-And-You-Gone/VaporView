@@ -2,12 +2,13 @@
 #include "shared/config/SettingsWriteBarrier.h"
 #include "shared/theme/AppTheme.h"
 #include "shared/theme/SingleLevelPopupComboBox.h"
-#include <QComboBox>
+#include "shared/theme/SingleLevelPopupMenu.h"
 #include <QDoubleSpinBox>
 #include <QEvent>
 #include <QGridLayout>
 #include <QFrame>
 #include <QLabel>
+#include <QLineEdit>
 #include <QMessageBox>
 #include <QPushButton>
 #include <QResizeEvent>
@@ -16,6 +17,7 @@
 #include <QSettings>
 #include <QSignalBlocker>
 #include <QSpinBox>
+#include <QStandardItemModel>
 #include <QStyle>
 #include <QTimer>
 #include <QVBoxLayout>
@@ -59,7 +61,8 @@ struct MotionControlPage::State
     QStackedWidget *channels = nullptr;
     std::array<QLabel*, 3> positions{};
     std::array<QDoubleSpinBox*, 3> targets{}, steps{};
-    QComboBox *port = nullptr;
+    SingleLevelPopupComboBox *port = nullptr;
+    bool refreshPending = false;
     QPushButton *connect = nullptr, *disconnect = nullptr, *refreshPorts = nullptr, *stopAll = nullptr;
     QLabel *connection = nullptr, *status = nullptr, *speedReadback = nullptr;
     QSpinBox *speed = nullptr;
@@ -104,12 +107,13 @@ MotionControlPage::MotionControlPage(QWidget *parent, const QString& sdkDirector
     s.port = new SingleLevelPopupComboBox(connectionControls); s.port->setEditable(true); s.port->setInsertPolicy(QComboBox::NoInsert);
     s.port->setObjectName(QStringLiteral("emFwc3Port"));
     portLabel->setBuddy(s.port);
-    s.port->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+    s.port->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
     s.port->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
-    s.port->setMinimumContentsLength(8); portRow->addWidget(s.port, 1);
+    s.port->setMinimumContentsLength(8); portRow->addWidget(s.port);
     s.refreshPorts = button(connectionControls, "emFwc3RefreshPorts", "刷新串口", "Refresh");
     s.refreshPorts->setSizePolicy(QSizePolicy::Minimum, QSizePolicy::Fixed);
     portRow->addWidget(s.refreshPorts);
+    portRow->addStretch(1);
     s.connect = button(connectionControls, "emFwc3Connect", "连接", "Connect"); connectionLayout->addWidget(s.connect);
     s.disconnect = button(connectionControls, "emFwc3Disconnect", "断开", "Disconnect"); connectionLayout->addWidget(s.disconnect);
     connectionLayout->addStretch(1);
@@ -223,6 +227,10 @@ MotionControlPage::MotionControlPage(QWidget *parent, const QString& sdkDirector
     });
     s.status = new QLabel(content); s.status->setObjectName(QStringLiteral("emFwc3Status")); s.status->setWordWrap(true); s.status->hide(); layout->addWidget(s.status);
     outer->addWidget(content);
+    connect(s.port->popupMenu(), &SingleLevelPopupMenu::comboPopupRequested, this, &MotionControlPage::refreshPorts);
+    connect(s.port->popupMenu(), &QMenu::aboutToHide, this, [this] {
+        if (state_->refreshPending) refreshPorts();
+    }, Qt::QueuedConnection);
     connect(s.refreshPorts, &QPushButton::clicked, this, &MotionControlPage::refreshPorts);
     connect(s.connect, &QPushButton::clicked, this, &MotionControlPage::connectDevice);
     connect(s.disconnect, &QPushButton::clicked, s.session, &EmFwc3Session::disconnectDevice);
@@ -261,7 +269,8 @@ QString MotionControlPage::portName() const { return state_->port->currentText()
 QStringList MotionControlPage::portNames() const
 {
     QStringList ports;
-    for (int i = 0; i < state_->port->count(); ++i) ports << state_->port->itemText(i);
+    for (int i = 0; i < state_->port->count(); ++i)
+        if (!state_->port->itemData(i).toString().isEmpty()) ports << state_->port->itemText(i);
     return ports;
 }
 void MotionControlPage::setPortName(const QString& port)
@@ -297,19 +306,48 @@ QString MotionControlPage::text(const char *cn, const char *en) const
 }
 void MotionControlPage::refreshPorts()
 {
-    auto *port = state_->port;
-    if (!port) return;
-    QString previous = port->currentData().isValid() && port->currentText() == port->itemText(port->currentIndex())
-        ? port->currentData().toString() : port->currentText();
-    port->blockSignals(true); port->clear();
-    for (const auto& info : QSerialPortInfo::availablePorts()) {
-        port->addItem(info.portName(), info.portName());
-        port->setItemData(port->count() - 1, info.description(), Qt::ToolTipRole);
+    auto& s = *state_;
+    const auto snapshot = s.session->state();
+    if (snapshot.connected || snapshot.busy) return;
+    auto *port = s.port;
+    s.refreshPending = port->popupMenu()->isVisible();
+    if (s.refreshPending) return;
+
+    QStringList names, descriptions;
+    if (s.session->isUiTestMode()) {
+        names << QStringLiteral("UI-TEST-MOTOR");
+        descriptions << QString();
+    } else {
+        for (const auto& info : QSerialPortInfo::availablePorts()) {
+            names << info.portName();
+            descriptions << info.description();
+        }
     }
-    int index = port->findData(previous);
-    if (index >= 0) port->setCurrentIndex(index);
-    else port->setEditText(previous);
-    port->blockSignals(false); refresh(); emit portsChanged();
+    const QString empty = text("无可用串口", "No ports");
+    port->lineEdit()->setPlaceholderText(names.isEmpty() ? empty : text("未选择串口", "Select port"));
+    if (names.isEmpty() && port->count() == 1 && port->itemText(0) == empty) return;
+    if (!names.isEmpty() && names == portNames() && names.size() == port->count()) {
+        for (int i = 0; i < names.size(); ++i)
+            if (port->itemData(i, Qt::ToolTipRole).toString() != descriptions[i])
+                port->setItemData(i, descriptions[i], Qt::ToolTipRole);
+        return;
+    }
+
+    const QString previous = port->currentText();
+    const QSignalBlocker blocker(port);
+    port->clear();
+    if (names.isEmpty()) {
+        port->addItem(empty, QString());
+        static_cast<QStandardItemModel *>(port->model())->item(0)->setEnabled(false);
+    }
+    for (int i = 0; i < names.size(); ++i) {
+        port->addItem(names[i], names[i]);
+        port->setItemData(i, descriptions[i], Qt::ToolTipRole);
+    }
+    port->setCurrentIndex(previous.isEmpty() ? -1 : port->findData(previous));
+    port->setEditText(previous);
+    refresh();
+    emit portsChanged();
 }
 void MotionControlPage::saveSettings()
 {
@@ -344,6 +382,7 @@ void MotionControlPage::setUiTestMode(bool enabled)
         for (int i = 0; i < 3; ++i) { setTargetAngle(i, s.savedTargets[i]); setStepAngle(i, s.savedSteps[i]); }
         setStatus(s.savedStatus, s.savedStatusError); s.status->setVisible(s.savedStatusVisible);
     }
+    refreshPorts();
     refresh();
 }
 void MotionControlPage::refresh()
@@ -382,7 +421,9 @@ void MotionControlPage::setStatus(const QString& message, bool error)
 }
 void MotionControlPage::setLanguage(bool english)
 {
-    auto& s = *state_; s.english = english;
+    auto& s = *state_;
+    const bool languageChanged = s.english != english;
+    s.english = english;
     const auto translate = [english](QWidget *root) {
         if (!root) return;
         auto objects = root->findChildren<QWidget*>(); objects.prepend(root);
@@ -394,6 +435,7 @@ void MotionControlPage::setLanguage(bool english)
         }
     };
     translate(this);
+    if (languageChanged) refreshPorts();
     s.port->setAccessibleName(text("串口", "COM port"));
     s.channel->setAccessibleName(text("通道", "Channel"));
     for (int i = 0; i < 3; ++i) {
@@ -403,7 +445,7 @@ void MotionControlPage::setLanguage(bool english)
 }
 void MotionControlPage::setTheme(bool dark, int fontScalePercent)
 {
-    state_->port->setMinimumWidth(qRound(180 * fontScalePercent / 100.0));
+    state_->port->setFixedWidth(qRound(144 * fontScalePercent / 100.0));
     for (int i = 0; i < 3; ++i) {
         state_->targets[i]->setFixedWidth(qRound(100 * fontScalePercent / 100.0));
         state_->steps[i]->setFixedWidth(qRound(100 * fontScalePercent / 100.0));
