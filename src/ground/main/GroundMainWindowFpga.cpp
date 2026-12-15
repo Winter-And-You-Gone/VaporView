@@ -1557,8 +1557,10 @@ void MainWindow::receiveFpgaMeasurements(const VaporView::FpgaSensor::AdaptedMea
     const bool visibleMeasurement = m.ai8Live && VaporView::Ground::hasVisibleAi8Measurement(*m.ai8Live);
     if (hiddenChannel && (!m.ai8Live || (!visibleMeasurement && !VaporView::Ground::hasVisibleAi8State(*m.ai8Live))))
         return;
+    const bool visibleStatus = m.ai8Live && m.ai8Live->mainStatusValid &&
+        (r.schema != 3 || visibleMeasurement || VaporView::Ground::hasVisibleAi8State(*m.ai8Live));
     if (r.source == 0x46 && m.ai8Live) {
-        if (m.ai8Live->mainStatusValid || visibleMeasurement) state_->home_online_fpga_sensors_.insert(r.source);
+        if (visibleStatus || visibleMeasurement) state_->home_online_fpga_sensors_.insert(r.source);
         else state_->home_online_fpga_sensors_.remove(r.source);
     } else if (r.source != 0x46 && r.validity.structure && r.validity.crc) {
         if (r.validity.deviceOnline) state_->home_online_fpga_sensors_.insert(r.source);
@@ -1572,7 +1574,7 @@ void MainWindow::receiveFpgaMeasurements(const VaporView::FpgaSensor::AdaptedMea
     // A scan publishes the aggregate once, followed by individual channel updates.
     if (r.kind != VaporView::FpgaSensor::SensorKind::Ai8 || m.ai8Live) {
         const bool ai8Healthy = m.ai8Live && (visibleMeasurement ||
-            (m.ai8Live->mainStatusValid && !(m.ai8Live->mainStatusRaw & 0x100)));
+            (visibleStatus && !(m.ai8Live->mainStatusRaw & 0x100)));
         const bool deviceValid = m.ai8Live ? ai8Healthy : valid;
         if (deviceValid) state_->fpga_sources_.insert(r.source); else state_->fpga_sources_.remove(r.source);
     }
@@ -1614,6 +1616,7 @@ void MainWindow::receiveFpgaMeasurements(const VaporView::FpgaSensor::AdaptedMea
         {
             state_->fpga_ai8_live_ = *m.ai8Live;
             state_->fpga_ai8_live_.valid = visibleMeasurement;
+            state_->fpga_ai8_live_.mainStatusValid = visibleStatus;
             state_->fpga_ai8_ui_dirty_ = true;
         }
     }

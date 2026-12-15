@@ -574,7 +574,14 @@ int main(int argc,char **argv) {
     require(page.findChild<QLabel*>("fpgaAdcRateActual")->text().contains("1000000"),"actual rate independently displayed");
     apply->click();apply->click();require(submitted==1 && requestedSection=="adc" && requested.adcRateHz==500000,"busy state blocks duplicate ADC submission");
     auto *applyAi8=page.findChild<QPushButton*>("fpgaApplyAi8");
-    page.setConnectionState(true,false);page.setHardwareValues({{0x6604,1}});
+    page.setConnectionState(true,false);
+    auto *legacySet = page.findChild<QPushButton*>("fpgaSetTemperature");
+    for (quint32 channel : {0u, 7u, 8u, 6u}) {
+        page.setHardwareValues({{0x6604,1},{0x661c,channel}});
+        require(legacySet && legacySet->isEnabled() == (channel == 6),
+                "legacy setpoint action requires a supported hardware channel");
+    }
+    page.setHardwareValues({{0x6604,1}});
     require(apply->isEnabled()&&!applyAi8->isEnabled(),"active AI8 locks only its own apply button");
     page.setHardwareValues({{0x6604,0}});applyAi8->click();
     require(submitted==2 && requestedSection=="ai8","AI8 submits its own section");

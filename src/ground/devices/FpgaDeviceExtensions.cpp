@@ -305,6 +305,7 @@ void FpgaDeviceController::executeExtension(const QJsonObject& request, bool pol
         const quint32 target=quint32(qint32(std::llround(c*1000000)));
         read(base+0x48);callback([this,base]{extensionResult_["baseline"]=double(registers_.value(base+0x48));});
         if(source==0x46 && request.contains("channel")) {write(0x666c,quint32(request.value("channel").toInt()));verify(0x666c,quint32(request.value("channel").toInt()));}
+        else if (source == 0x46) checkImplicitAi8Target();
         Step s;s.kind=Kind::Sensor;s.address=17;s.source=source;s.expected=target;steps_.push_back(s);
         callback([this,base,target,source] {
             // Completion is the verified device counter, not the VLP write ACK.
