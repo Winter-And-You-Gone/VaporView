@@ -184,6 +184,9 @@ public:
     quint64 sampleStride = 1;
     QString emptyText = QStringLiteral("暂无数据");
     QElapsedTimer lastTrigger;
+    QVector<double> filtered, referenceFiltered;
+    int pendingPeak = 0, pendingCount = 0;
+    quint32 pendingCycle = 0;
     quint32 triggerRate = 0, triggerPoints = 0;
     quint16 triggerFormat = 0;
     explicit SamplePlot(QWidget *parent) : QWidget(parent) { setProperty("fpgaFixedPlot",true); setFixedHeight(100); setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed); }
@@ -321,14 +324,13 @@ int rawScanEdge(const VaporView::FpgaWave::CompletedStream &stream, quint32 modu
 
 // Score circular shifts of both harmonics against the last triggered sweep.
 // Normalize the two components separately so a change in gain cannot choose the trigger.
-int triggerDliaSweep(SamplePlot &h1, SamplePlot &h2, const VaporView::FpgaWave::CompletedStream &stream, bool &held)
+int triggerShortSweep(SamplePlot &h1, SamplePlot &h2, const VaporView::FpgaWave::CompletedStream &stream, bool &held)
 {
     const int n = int(h2.samples.size());
     const bool tracking = h2.triggeredSamples.size() == n && h2.triggerRate == stream.rate &&
         h2.triggerPoints == stream.totalPoints && h2.triggerFormat == stream.format;
     int offset = 0;
     if (tracking) {
-        const int step = std::max(1, (n + 95) / 96);
         int components = 0;
         for (const SamplePlot *plot : {&h1, &h2}) {
             const auto &ref = plot->triggeredSamples;
@@ -341,7 +343,7 @@ int triggerDliaSweep(SamplePlot &h1, SamplePlot &h2, const VaporView::FpgaWave::
                 const auto &current = plot->samples;
                 double xSum=0, ySum=0, xx=0, yy=0, xy=0;
                 int count=0;
-                for (int i=0; i<n; i+=step) {
+                for (int i=0; i<n; ++i) {
                     const double x=ref[(i+plot->displayOffset)%n], y=current[(i+shift)%n];
                     xSum+=x; ySum+=y; xx+=x*x; yy+=y*y; xy+=x*y; ++count;
                 }
@@ -350,20 +352,12 @@ int triggerDliaSweep(SamplePlot &h1, SamplePlot &h2, const VaporView::FpgaWave::
             }
             return result;
         };
-        // Keep the previous phase on ties. Search the full circle at a bounded
-        // resolution, then refine the winning interval down to a single sample.
+        // Keep the previous phase on ties.
         offset = h2.displayOffset;
         double best = score(offset);
-        const auto consider = [&](int shift) {
+        for (int shift=0; shift<n; ++shift) {
             const double candidate = score(shift);
             if (candidate > best + 1e-6) { best = candidate; offset = shift; }
-        };
-        int shiftStep = std::max(1, (n + 1023) / 1024);
-        for (int i=0; i<n; i+=shiftStep) consider(i);
-        while (shiftStep > 1) {
-            const int center = offset, span = shiftStep;
-            shiftStep = std::max(1, shiftStep / 8);
-            for (int d=-span; d<=span; d+=shiftStep) consider((center+d+n)%n);
         }
         if (components && best >= 0.9*components) {
             // Keep the tracked lobe when two peaks are nearly equal, but anchor each
@@ -380,13 +374,118 @@ int triggerDliaSweep(SamplePlot &h1, SamplePlot &h2, const VaporView::FpgaWave::
             }
             return offset;
         }
-        if (h2.lastTrigger.isValid() && h2.lastTrigger.elapsed()<1000) {
+        if (h2.lastTrigger.isValid() && h2.lastTrigger.elapsed()<500) {
             held=true;
             return h2.displayOffset;
         }
     }
     const int peak=int(std::max_element(h2.samples.cbegin(),h2.samples.cend())-h2.samples.cbegin());
     return (peak+n-n/2)%n;
+}
+
+// Compare only plausible peak positions, sampling at most about 50 points per trace.
+double localCorrelation(const QVector<double> &reference, const QVector<double> &current,
+                        int previous, int peak, int radius)
+{
+    const int n = int(current.size());
+    double xSum=0, ySum=0, xx=0, yy=0, xy=0;
+    int count=0;
+    for (int i=-radius; i<=radius; i+=std::max(1, (radius+23)/24)) {
+        const double x=reference[(previous+i+n)%n], y=current[(peak+i+n)%n];
+        xSum+=x; ySum+=y; xx+=x*x; yy+=y*y; xy+=x*y; ++count;
+    }
+    const double energy = std::max(0.0,xx-xSum*xSum/count)*std::max(0.0,yy-ySum*ySum/count);
+    return energy > 0 ? (xy-xSum*ySum/count)/std::sqrt(energy) : 0;
+}
+
+// Return a display offset, or -1 when no peak is credible. Filtering never changes the plots.
+int triggerDliaSweep(SamplePlot &h1, SamplePlot &h2, const VaporView::FpgaWave::CompletedStream &stream,
+                     bool &held, bool rerendering)
+{
+    const int n = int(h2.samples.size());
+    // Very short scans cannot reliably distinguish a narrow line from a single sample.
+    if (n < 32) return triggerShortSweep(h1, h2, stream, held);
+    const bool tracking = h2.triggeredSamples.size()==n && h2.triggerRate==stream.rate
+        && h2.triggerPoints==stream.totalPoints && h2.triggerFormat==stream.format;
+    if (!tracking) h2.pendingCount = 0;
+    const int previous = (h2.displayOffset+n/2)%n;
+    const int radius = n/10;
+    const int minWidth = std::max(3, n/33);
+    const int maxWidth = n/4;
+    // Bound work per candidate on long scans. At 100 points every sample is used.
+    const int stride = std::max(1,n/128);
+    const auto *raw = h2.samples.constData();
+    h2.filtered.resize(n);
+    auto *f = h2.filtered.data();
+    for (int i=0; i<n; ++i) {
+        const double left=raw[i ? i-1 : n-1], right=raw[i+1==n ? 0 : i+1];
+        f[i] = std::clamp(raw[i], std::min(left,right), std::max(left,right));
+    }
+    // Exclude the two steepest edges so a two-sample transient cannot set the noise floor.
+    double variation=0, largest=0, next=0;
+    for (int i=0; i<n; ++i) {
+        const double change = std::abs(f[i]-f[i ? i-1 : n-1]);
+        variation += change;
+        next = std::max(next,std::min(change,largest));
+        largest = std::max(change,largest);
+    }
+    const double noiseFloor = 5*(variation-largest-next)/(n-2);
+    const auto distance = [n](int a,int b) { return std::min(std::abs(a-b),n-std::abs(a-b)); };
+    int best=-1, tracked=-1;
+    double bestScore=0, bestMatch=0;
+    for (int i=0; i<n; ++i) {
+        if (f[i]<=f[i ? i-1 : n-1] || f[i]<f[(i+1)%n]) continue;
+        int end=i;
+        while (end-i<maxWidth && f[(end+1)%n]==f[i]) ++end;
+        if (end-i>=maxWidth || f[(end+1)%n]>f[i]) continue;
+        int peak=(i+end)/2 % n;
+        // A median-filtered apex is often a three-point plateau.
+        if (end-i<=2) {
+            for (int j=i; j<=end; ++j) if (raw[j%n]>raw[peak]) peak=j%n;
+        }
+        const auto base = [&](int direction) {
+            double low=f[peak];
+            for (int d=1; d<=maxWidth; d+=stride) {
+                const double v=f[(peak+n+direction*d)%n];
+                if (v>f[peak]) break;
+                low=std::min(low,v);
+            }
+            return low;
+        };
+        const double prominence=f[peak]-std::max(base(-1),base(1));
+        if (prominence<=noiseFloor) continue;
+        const double half=f[peak]-prominence*0.5;
+        int width=1;
+        for (int direction : {-1,1}) {
+            for (int d=stride; width<=maxWidth && f[(peak+n+direction*d)%n]>=half; d+=stride) width+=stride;
+        }
+        if (width<minWidth || width>maxWidth) continue;
+        const double score=prominence*width;
+        if (score>bestScore) { bestScore=score; best=peak; }
+        if (!tracking || distance(peak,previous)>radius) continue;
+        const double match=localCorrelation(h2.referenceFiltered,h2.filtered,previous,peak,radius);
+        if (match<0.85) continue;
+        const double rank=match+0.25*localCorrelation(h1.triggeredSamples,h1.samples,previous,peak,radius);
+        if (rank>bestMatch) { bestMatch=rank; tracked=peak; }
+    }
+    if (tracked>=0) best=tracked;
+    if (tracking && tracked<0 && h2.lastTrigger.elapsed()<500) {
+        if (best<0) h2.pendingCount=0;
+        else if (!rerendering && (!h2.pendingCount || h2.pendingCycle!=stream.cycleId)) {
+            if (distance(best,h2.pendingPeak)>minWidth) h2.pendingCount=0;
+            h2.pendingPeak=best;
+            h2.pendingCycle=stream.cycleId;
+            ++h2.pendingCount;
+        }
+        if (h2.pendingCount<3) {
+            held=true;
+            return h2.displayOffset;
+        }
+    }
+    h2.pendingCount=0;
+    if (best<0) return -1;
+    h2.referenceFiltered.swap(h2.filtered);
+    return (best+n-n/2)%n;
 }
 
 }
@@ -1959,8 +2058,8 @@ void FpgaControlPage::updateWaveform(const VaporView::FpgaWave::CompletedStream 
         maxNormalizedH2 = VaporView::FpgaWave::normalizedSecondHarmonic(referenceH1.value(), maxH2);
     }
     const bool trigger = waveformTrigger_->isChecked() && !adc && s.format != 1 && !s.preview && second->samples.size() > 2;
-    if (trigger) {
-        const int offset = triggerDliaSweep(*plot, *second, s, heldSweep);
+    const int offset = trigger ? triggerDliaSweep(*plot, *second, s, heldSweep, rerendering_) : -1;
+    if (offset >= 0) {
         if (!heldSweep) {
             plot->triggeredSamples = plot->samples;
             second->triggeredSamples = second->samples;
@@ -1988,7 +2087,9 @@ void FpgaControlPage::updateWaveform(const VaporView::FpgaWave::CompletedStream 
     if (!waveformTrigger_->isChecked())
         l->setText(l->text() + text(" · FPGA 扫描起点", " · FPGA scan origin"));
     if (rawEdge >= 0) l->setText(l->text() + text(" · 跳变沿起点", " · Scan edge aligned"));
-    if (trigger)
+    if (trigger && offset < 0)
+        l->setText(l->text() + text(" · 未锁定，FPGA 扫描起点", " · Unlocked, FPGA scan origin"));
+    else if (trigger)
         l->setText(l->text() + (heldSweep ? text(" · 等待相似周期，显示上次触发", " · Waiting for trigger, showing previous sweep")
                                           : text(" · H1/H2 波形触发", " · H1/H2 waveform trigger")));
     if (replay) l->setText(text("历史回放 · ", "Historical replay · ") + l->text());
