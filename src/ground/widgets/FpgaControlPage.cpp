@@ -178,6 +178,7 @@ public:
     VaporView::AppThemeColor seriesColor = VaporView::AppThemeColor::PlotSeriesWaveBlue;
     QVector<double> samples;
     QVector<double> triggeredSamples;
+    QVector<double> triggeredNormalizedH2;
     QVector<int> sampleIndices;
     int displayOffset = 0;
     quint64 sampleStride = 1;
@@ -1774,6 +1775,7 @@ void FpgaControlPage::clearWaveformDisplay(quint16 source, const QString &zh, co
     for (auto *plot : plots) {
         plot->samples.clear();
         plot->triggeredSamples.clear();
+        plot->triggeredNormalizedH2.clear();
         plot->sampleIndices.clear();
         plot->displayOffset = 0;
         plot->setProperty("sampleCount", 0);
@@ -1823,10 +1825,18 @@ void FpgaControlPage::updateWaveform(const VaporView::FpgaWave::CompletedStream 
         QStringList components = adc ? QStringList{QStringLiteral("ADC")}
             : s.format == 1 ? QStringList{QStringLiteral("I1"), QStringLiteral("Q1"), QStringLiteral("I2"), QStringLiteral("Q2")}
                             : QStringList{QStringLiteral("H1"), QStringLiteral("H2")};
-        for (int i = 0; i < components.size(); ++i) samples.append(activePlots[i]->samples);
+        for (int i = 0; i < components.size(); ++i) {
+            const auto *trace = activePlots[i];
+            samples.append(trace->triggeredSamples.isEmpty() ? trace->samples : trace->triggeredSamples);
+        }
         if (!adc) {
-            samples.append(normalizedH2);
+            samples.append(second->triggeredNormalizedH2.isEmpty() ? normalizedH2 : second->triggeredNormalizedH2);
             components.append(QStringLiteral("H2/mean(H1)"));
+        }
+        // Triggered plots use full-resolution samples and share the same circular offset.
+        if (plot->displayOffset > 0) {
+            for (auto &trace : samples)
+                std::rotate(trace.begin(), trace.begin() + plot->displayOffset, trace.end());
         }
         emit waveformDisplayUpdated(s.source, samples, components, l->text(), s.totalPoints, s.preview, plot->sampleStride, plot->sampleIndices);
         if (!adc && !rerendering_)
@@ -1954,6 +1964,7 @@ void FpgaControlPage::updateWaveform(const VaporView::FpgaWave::CompletedStream 
         if (!heldSweep) {
             plot->triggeredSamples = plot->samples;
             second->triggeredSamples = second->samples;
+            second->triggeredNormalizedH2 = normalizedH2;
             plot->displayOffset = second->displayOffset = offset;
             second->triggerRate = s.rate;
             second->triggerPoints = s.totalPoints;
@@ -1962,6 +1973,7 @@ void FpgaControlPage::updateWaveform(const VaporView::FpgaWave::CompletedStream 
         }
     } else if (second) {
         plot->triggeredSamples.clear(); second->triggeredSamples.clear();
+        second->triggeredNormalizedH2.clear();
         plot->displayOffset = second->displayOffset = 0;
     }
     const bool valid=s.complete&&!s.partial&&!s.overflow&&!s.continuityError;
