@@ -1,6 +1,6 @@
 #pragma once
 
-#include "Ai8DisplayChannels.h"
+#include "ground/devices/Ai8DisplayChannels.h"
 
 #include <QIcon>
 #include <QList>

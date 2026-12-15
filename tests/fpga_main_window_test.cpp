@@ -3473,6 +3473,15 @@ static void remoteAi8FaultMetadata()
     require(state.home_online_fpga_sensors_.contains(0x46) && state.fpga_sensor_rates_.value(0x46) != 777,
             "hidden channel failure cannot replace the displayed scan status or sample rate");
     frame.ai8->channel = 1;
+    auto hiddenOnly = unknown;
+    hiddenOnly.valid = hiddenOnly.mainStatusValid = true;
+    hiddenOnly.detailedChannel = 8;
+    hiddenOnly.measuredC[7] = 28;
+    frame.ai8Live = hiddenOnly;
+    MainWindowRtcmTestAccess::receiveScan(window, frame);
+    require(!state.home_online_fpga_sensors_.contains(0x46) && !state.fpga_sources_.contains(0x46) &&
+            !state.fpga_ai8_live_.mainStatusValid && !state.fpga_ai8_live_.valid,
+            "offline CH1 carrying only a CH8 reply cannot report AI8 online or healthy");
     frame.ai8Live = unknown;
     MainWindowRtcmTestAccess::receiveScan(window, frame);
     require(!state.home_online_fpga_sensors_.contains(0x46) && values[0]->text()=="---" && values[1]->text()=="---",

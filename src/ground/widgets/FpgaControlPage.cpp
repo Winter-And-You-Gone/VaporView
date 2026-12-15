@@ -1,5 +1,5 @@
 #include "FpgaControlPage.h"
-#include "Ai8DisplayChannels.h"
+#include "ground/devices/Ai8DisplayChannels.h"
 #include "ground/widgets/NavigationTabs.h"
 #include "shared/theme/PlotSeriesRenderer.h"
 #include "FpgaParameterStorage.h"
@@ -1529,6 +1529,11 @@ void FpgaControlPage::updateActions(){
             || (hardwareValues_.value(0x6800)==0x00480100 && hardwareValues_.value(0x6900)==0x00490100);
         w->setEnabled((safety?connected_&&(ready_||hardwareValues_.value(0x6700)==0x00470200):ready_&&!busy_)&&(!bit || (extensions_&bit))&&tec103&&api);
     }refresh_->setEnabled(connected_&&!busy_);
+    if (!(extensions_ & VaporView::FpgaExtensions::Ai8Scan)) {
+        const auto channel = hardwareValues_.value(0x661c);
+        if (channel < 1 || channel > VaporView::Ground::kAi8DisplayChannels)
+            if (auto *button = findChild<QPushButton*>("fpgaSetTemperature")) button->setEnabled(false);
+    }
     const bool motorBlocked=motorLocked();
     for (const auto &view : motorViews_) {
         for (const char *name : {"fpgaMotorRun", "fpgaMotorEnable", "fpgaMotorConfigure", "fpgaMotorZero",

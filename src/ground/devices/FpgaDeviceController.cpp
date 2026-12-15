@@ -1,4 +1,5 @@
 #include "FpgaDeviceController.h"
+#include "Ai8DisplayChannels.h"
 #include "shared/WaterCalibrationUnits.h"
 #include "FpgaHarmonics.h"
 #include "FpgaUsbSimulator.h"
@@ -1863,6 +1864,19 @@ void FpgaDeviceController::setRawEnabled(bool enable)
     readAll();if(!enable)steps_.push_back({Kind::FinishRawStop});advance();
 }
 
+void FpgaDeviceController::checkImplicitAi8Target()
+{
+    // The action has no channel field. Read the live selector, never the UI draft.
+    read(0x661c);
+    if (extensions() & FpgaExtensions::Ai8Scan) read(0x666c);
+    callback([this] {
+        const auto overrideChannel = (extensions() & FpgaExtensions::Ai8Scan) ? registers_.value(0x666c) : 0u;
+        const auto channel = overrideChannel ? overrideChannel : registers_.value(0x661c);
+        if (channel < 1 || channel > kAi8DisplayChannels)
+            fail(QStringLiteral("AI8 设温被拒绝：请先将硬件通道配置为 CH1–CH6。"));
+    });
+}
+
 void FpgaDeviceController::setTemperature(double celsius)
 {
     if (busy_ && !backgroundRefresh_) { report(QStringLiteral("设温被拒绝：已有事务正在执行。")); return; }
@@ -1873,6 +1887,7 @@ void FpgaDeviceController::setTemperature(double celsius)
     temperatureTarget_=qint16(std::llround(raw));
     Step baseline; baseline.kind=Kind::Read; baseline.address=0x6648; baseline.label=QStringLiteral("temperature_baseline");
     steps_.push_back(baseline);
+    checkImplicitAi8Target();
     Step s; s.kind=Kind::Sensor; s.address=17; s.source=0x46; s.expected=quint32(qint32(std::llround(celsius*1000000)));
     steps_.push_back(s); read(0x6648,2); read(0x6654);
     steps_.push_back({Kind::CheckTemperature}); readAll(); advance();
@@ -1912,7 +1927,7 @@ void FpgaDeviceController::acceptReading(const FpgaSensor::Reading& reading)
     if(key!=reading.source)latestReadings_[key]=adapted;
     const auto received=QDateTime::currentMSecsSinceEpoch();
     const bool ai8Reply = adapted.ai8 && adapted.ai8->snapshotValid && reading.validity.deviceOnline;
-    if (ai8Reply) {
+    if (ai8Reply && adapted.ai8->channel >= 1 && adapted.ai8->channel <= kAi8DisplayChannels) {
         lastAi8ReplyMs_ = received;
         lastAi8HostStatus_ = adapted.ai8->host;
     }
@@ -1949,6 +1964,12 @@ void FpgaDeviceController::flushPresentation()
         }
         ai8ScanLive->alarmStatusValid=ai8ScanLive->controlStatesValid=allKnown;
         if(!anyKnown)ai8ScanLive->mainStatusValid=ai8ScanLive->setpointsValid=false;
+        // Keep all eight individual readings, but publish an offline snapshot when
+        // the only replies are from channels outside the installed six loops.
+        if (!hasVisibleAi8Measurement(*ai8ScanLive) && !hasVisibleAi8State(*ai8ScanLive)) {
+            *ai8ScanLive = {};
+            ai8ScanLive->measuredC.fill(std::numeric_limits<double>::quiet_NaN());
+        }
     }
     bool ai8ScanLivePublished=false;
     for (auto i=latestReadings_.begin(); i!=latestReadings_.end(); ++i) {
@@ -1983,7 +2004,8 @@ void FpgaDeviceController::flushPresentation()
             ai8ScanLivePublished=true;
         }
         if (isAi8 && value.ai8Live && !replaying_) {
-            value.ai8Live->mainStatusValid = lastAi8ReplyMs_ != 0 && now-lastAi8ReplyMs_ <= ai8ScanWindowMs;
+            value.ai8Live->mainStatusValid = lastAi8ReplyMs_ != 0 && now-lastAi8ReplyMs_ <= ai8ScanWindowMs
+                && (!ai8Scan || hasVisibleAi8Measurement(*value.ai8Live) || hasVisibleAi8State(*value.ai8Live));
             if (value.ai8Live->mainStatusValid) value.ai8Live->mainStatusRaw = lastAi8HostStatus_;
         }
         emit measurementUpdated(value);

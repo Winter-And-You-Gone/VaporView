@@ -646,6 +646,20 @@ void ai8ScanPresentation(){
         reading.ai8SetResult=0;reading.ai8SampleCounter=quint32(timestamp);
         emit session->sensorReadingReceived(reading);
     };
+    feed(1,0,0,0,false);
+    feed(8,280,0,1);
+    waitUntil([&]{return presentations.size()>=2;},"offline CH1 and responding CH8 are both delivered");
+    bool offline=false,rawEight=false;
+    for (const auto& value : presentations) {
+        if (value.ai8Live) {
+            require(!value.ai8Live->valid && !value.ai8Live->mainStatusValid &&
+                    std::isnan(value.ai8Live->measuredC[7]), "hidden reply cannot make a scan online");
+            offline=true;
+        }
+        if (value.ai8 && value.ai8->channel==8 && value.ai8->measuredC==28) rawEight=true;
+    }
+    require(offline && rawEight,"offline presentation preserves the raw eighth channel");
+    presentations.clear();
     feed(8,280,0,1);feed(1,9110,1,2);
     waitUntil([&]{return presentations.size()>=2;},"both scan channels retain their individual presentation events");
     int aggregates=0;
@@ -1057,13 +1071,24 @@ void sensorUploadAndFailure(){
     require(!f.controller.ready()&&f.transport->commands.isEmpty(),"observed disabled USB path removes readiness and forbids blind write recovery");
 }
 void temperature(){
-    Fixture f;f.connect();f.transport->clear();f.controller.setTemperature(40.0);f.finish();
+    Fixture f;f.connect();
+    for (quint32 hidden : {7u,8u}) {
+        f.transport->regs[0x661c]=hidden;
+        f.transport->clear();f.diagnostics.clear();
+        f.controller.setTemperature(40.0);f.finish();
+        require(!f.diagnostics.isEmpty() && f.transport->commands.last().address==0x661c,
+                "legacy AI8 rejects a hidden hardware target after fresh readback");
+        for (const auto& command : f.transport->commands)
+            require(command.message==2,"legacy hidden target permits only register reads");
+    }
+    f.transport->regs[0x661c]=6;
+    f.diagnostics.clear();f.transport->clear();f.controller.setTemperature(40.0);f.finish();
     require(f.diagnostics.isEmpty(),"verified AI8 setpoint completes without diagnostic failure");
     require((f.transport->regs.value(0x6658)>>16)==400,"AI8 actual setpoint confirmed by readback");
     bool result=false,actual=false;for(const auto &c:f.transport->commands){result|=c.message==2&&c.address==0x6648;actual|=c.message==2&&c.address==0x6654;}
     require(result&&actual,"AI8 reads result and actual setpoint after action");
     f.transport->clear();f.transport->failTemperature=true;f.controller.setTemperature(41.0);f.finish();
-    require(f.transport->commands.size()==2&&f.transport->commands.last().message==0xb,"failed AI8 action stops after baseline read and action");
+    require(f.transport->commands.size()==3&&f.transport->commands.last().message==0xb,"failed AI8 action stops after baseline, channel check and action");
     f.transport->failTemperature=false;f.transport->confirmTemperature=false;f.transport->clear();f.diagnostics.clear();f.controller.setTemperature(42.0);f.finish();
     require(!f.diagnostics.isEmpty(),"AI8 ACK without updated confirmation count or equal readback fails");
     f.transport->clear();f.controller.setTemperature(2200.0);f.finish();require(f.transport->commands.isEmpty(),"AI8 microdegree command rejects values beyond signed I32");
@@ -1187,7 +1212,7 @@ int main(int argc,char **argv){
     if(app.arguments().contains("--selective-connection")) {selectiveConnection();std::puts("FPGA selective connection tests passed");return 0;}
     if(app.arguments().contains("--sensor-config")) {sensorConfiguration();std::puts("FPGA sensor configuration tests passed");return 0;}
     if(app.arguments().contains("--startup-grace")) {startupWarningGrace();ptbStartupWarningGrace();std::puts("FPGA startup warning grace tests passed");return 0;}
-    if(app.arguments().contains("--scan-presentation")) {ai8ScanPresentation();std::puts("FPGA scan presentation tests passed");return 0;}
+    if(app.arguments().contains("--scan-presentation")) {temperature();ai8ScanPresentation();std::puts("FPGA scan presentation tests passed");return 0;}
     if(app.arguments().contains("--command-timeout")) {commandTimeoutAttribution();std::puts("FPGA command timeout attribution tests passed");return 0;}
     if(app.arguments().contains("--motor-ownership")) {currentFirmwareSafety();motorPresets();motorRejectionOwnership();std::puts("FPGA motor ownership tests passed");return 0;}
     if(app.arguments().contains("--hardware-probe")) {
