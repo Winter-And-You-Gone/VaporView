@@ -4692,9 +4692,9 @@ void requireHomeTemperatureColumnMinimumHeight(MainWindow &window)
     require(internalEnvironment && internalEnvironment->height() <= internalEnvironment->sizeHint().height() + 1,
             "internal environment pills keep their natural height without stretching into blank space");
     auto *grid = panel ? qobject_cast<QGridLayout *>(panel->layout()) : nullptr;
-    require(grid && grid->rowCount() == 2 && grid->columnCount() == 4,
-            "device temperatures use two equal rows of four wide channels");
-    require(panel->findChildren<QLabel *>(QStringLiteral("ai8TemperatureOverviewTargetLabel")).size() == 8,
+    require(grid && grid->rowCount() == 2 && grid->columnCount() == 3,
+            "device temperatures use two equal rows of three wide channels");
+    require(panel->findChildren<QLabel *>(QStringLiteral("ai8TemperatureOverviewTargetLabel")).size() == 6,
             "every channel exposes its own target temperature row");
     for (QLabel *label : panel->findChildren<QLabel *>())
         for (const QString &line : label->text().split(QLatin1Char('\n')))
@@ -8135,10 +8135,10 @@ int main(int argc, char **argv)
     const QList<QLabel *> ai8TemperatureOverviewValues =
         ai8TemperatureOverviewBody->findChildren<QLabel *>(
             QStringLiteral("ai8TemperatureOverviewValueLabel"));
-    require(ai8TemperatureOverviewValues.size() == 8 &&
+    require(ai8TemperatureOverviewValues.size() == 6 &&
                 ai8TemperatureOverviewBody->findChildren<QWidget *>(
                     QStringLiteral("temperatureTrendPlot")).isEmpty(),
-            "AI-8288 overview shows eight direct temperature values without a trend plot");
+            "AI-8288 overview shows six direct temperature values without a trend plot");
     require(temperatureOverviewCard->height() < temperatureOverviewColumn->height() &&
                 ai8TemperatureOverviewCard->y() > temperatureOverviewCard->geometry().bottom() &&
                 temperatureOverviewCard->minimumHeight() == temperatureOverviewCard->maximumHeight() &&
@@ -8493,14 +8493,14 @@ int main(int argc, char **argv)
     bool hasAi8HomeCapsule = false;
     for (QLabel *capsule : homeDeviceCapsules)
     {
-        if (capsule->text().contains(QStringLiteral("AI-8288八路温控")))
+        if (capsule->text().contains(QStringLiteral("AI-8288六路温控")))
         {
             hasAi8HomeCapsule = true;
             break;
         }
     }
     require(hasAi8HomeCapsule,
-            "home device overview includes the AI-8288 eight-channel temperature controller");
+            "home device overview includes the AI-8288 six-channel temperature controller");
 
     auto *ai8TemperaturePage = window.findChild<QWidget *>(QStringLiteral("temperaturePage"));
     require(ai8TemperaturePage != nullptr, "temperature page exists");
@@ -8784,8 +8784,8 @@ int main(int argc, char **argv)
     auto *ai8BaudCombo = ai8TemperatureCard->findChild<QComboBox *>(
         QStringLiteral("ai8BaudCombo"));
     require(ai8ChannelSpin != nullptr && ai8ChannelSpin->minimum() == 1 &&
-                ai8ChannelSpin->maximum() == 8,
-            "AI-8288 channel selector covers the model's eight loops");
+                ai8ChannelSpin->maximum() == 6,
+            "AI-8288 channel selector covers the model's six loops");
     require(ai8AddressSpin != nullptr && ai8AddressSpin->minimum() == 1 &&
                 ai8AddressSpin->maximum() == 88 && ai8AddressSpin->value() == 1,
             "AI-8288 address control uses the usable Modbus range and default");

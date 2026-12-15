@@ -207,8 +207,18 @@ QRectF TemperatureTrendPlotWidget::plotAreaRect() const
 
 int TemperatureTrendPlotWidget::xAxisTickCount(qreal plotWidth, const QFontMetrics& metrics) const
 {
-    if (!time_axis_enabled_ || property("compactTimeTicks").toBool())
+    if (!time_axis_enabled_)
         return kDefaultXAxisLabelCount;
+    if (property("compactTimeTicks").toBool())
+    {
+        // The first label includes hours. The last is shifted left to fit the widget.
+        const qreal shortWidth = timeAxisLabelWidth(metrics, true);
+        const qreal spacing = shortWidth + kTimeXAxisLabelGap;
+        const qreal available = width() - kXAxisLabelRightInset - timeAxisLabelWidth(metrics);
+        const qreal step = spacing + shortWidth / 2 + kXAxisLabelRightInset;
+        const int intervals = static_cast<int>(std::floor(std::min(available / spacing, plotWidth / step)));
+        return std::clamp(intervals + 1, 1, kDefaultXAxisLabelCount);
+    }
 
     const qreal spacing = timeAxisLabelWidth(metrics, overview_time_axis_) + kTimeXAxisLabelGap;
     const int intervals = static_cast<int>(std::floor(std::max<qreal>(0.0, plotWidth) / spacing));
@@ -555,6 +565,8 @@ std::pair<double, double> TemperatureTrendPlotWidget::visibleTimeRange(double no
     if (overview_time_axis_ && sample_times_.size() == samples_.size() && !sample_times_.isEmpty() &&
         std::isfinite(sample_times_.last()))
         right = sample_times_.last();
+    // Thinning the labels should not shorten the multi-plot history window.
+    if (property("compactTimeTicks").toBool()) intervals = kDefaultXAxisLabelCount - 1;
     return {right - intervals * kTimeAxisSecondsPerInterval, right};
 }
 

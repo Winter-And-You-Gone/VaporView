@@ -516,7 +516,7 @@ QString homeDeviceDisplayName(VaporView::SkyDeviceId device, bool english)
     case VaporView::SkyDeviceId::TemperatureController:
         return english ? QStringLiteral("RD105 Thermal") : QStringLiteral("RD105 激光温控");
     case VaporView::SkyDeviceId::Ai8TemperatureController:
-        return english ? QStringLiteral("AI-8288 8-Channel Thermal") : QStringLiteral("AI-8288八路温控");
+        return english ? QStringLiteral("AI-8288 6-Channel Thermal") : QStringLiteral("AI-8288六路温控");
     case VaporView::SkyDeviceId::WaveTcp:
         return english ? QStringLiteral("Wave Source") : QStringLiteral("波形源");
     case VaporView::SkyDeviceId::All:

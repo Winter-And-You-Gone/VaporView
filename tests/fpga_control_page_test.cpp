@@ -452,6 +452,16 @@ int main(int argc,char **argv) {
     require(c.wms[0].scanMilliHz==100000 && c.wms[1].scanAmplitude==107374182,"WMS units and defaults");
     require(c.dac[0].deviceCtrl==0x312 && c.dac[1].spiClockHz==20000000 && c.ai8.slaveAddress==1 && c.ai8.channel==1,"DAC / AI8 safe defaults");
     require(!page.findChild<QCheckBox*>("fpgaAi8Scan"), "AI8 scanning has no user toggle");
+    auto *ai8Channel = page.findChild<QDoubleSpinBox*>("fpgaAi8Channel");
+    auto *runtimeChannel = page.findChild<QComboBox*>("fpgaAi8RuntimeChannel");
+    require(ai8Channel && ai8Channel->maximum() == 6 && runtimeChannel && runtimeChannel->count() == 6,
+            "AI8 register, setpoint and cache selectors expose six channels");
+    auto legacyConfig = c;
+    legacyConfig.ai8.channel = 8;
+    page.setConfiguration(legacyConfig);
+    require(page.configuration().ai8.channel == 6 && runtimeChannel->currentData().toInt() == 6,
+            "legacy channel eight configuration selects a supported channel");
+    page.setConfiguration(c);
     auto legacyAi8=c.toJson();auto ai8=legacyAi8.value("ai8").toObject();ai8["scan"]=false;legacyAi8["ai8"]=ai8;
     require(FpgaControlConfig::fromJson(legacyAi8).toJson()==c.toJson(),"legacy scan preferences are ignored");
     auto *samplingTabs=page.findChild<QTabWidget*>("fpgaTabs");

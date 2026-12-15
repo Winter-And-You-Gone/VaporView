@@ -581,17 +581,21 @@ void MainWindow::onRemoteTemperatureControllerStatusUpdated(const VaporView::Tem
 void MainWindow::onRemoteAi8TemperatureControllerStatusUpdated(
     const VaporView::Ai8TemperatureControllerProtocol::LiveData& liveData)
 {
+    const bool visibleState = VaporView::Ground::hasVisibleAi8State(liveData);
+    const bool visibleMeasurement = VaporView::Ground::hasVisibleAi8Measurement(liveData);
+    if (!visibleState && !visibleMeasurement &&
+        (liveData.detailedChannel > VaporView::Ground::kAi8DisplayChannels ||
+         std::any_of(liveData.controlStates.begin() + VaporView::Ground::kAi8DisplayChannels,
+                     liveData.controlStates.end(), [](auto state) {
+                         return state != VaporView::Ai8TemperatureControllerProtocol::ChannelControlState::Unknown;
+                     }))) return;
     if (isFpgaRelayPath()) {
-        if (liveData.mainStatusValid || liveData.valid) state_->home_online_fpga_sensors_.insert(0x46);
+        if (liveData.mainStatusValid || visibleMeasurement) state_->home_online_fpga_sensors_.insert(0x46);
         else state_->home_online_fpga_sensors_.remove(0x46);
     }
-    const bool hasChannelOrStatusMetadata = liveData.mainStatusValid || liveData.alarmStatusValid ||
-        liveData.detailedChannel != 0 ||
-        std::any_of(liveData.controlStates.cbegin(), liveData.controlStates.cend(), [](auto state) {
-            return state != VaporView::Ai8TemperatureControllerProtocol::ChannelControlState::Unknown;
-        });
+    const bool hasChannelOrStatusMetadata = liveData.mainStatusValid || liveData.alarmStatusValid || visibleState;
     const bool hasSystemFault = liveData.mainStatusValid && (liveData.mainStatusRaw & 0x100) != 0;
-    state_->remote_ai8_fault_metadata_ = !liveData.valid && hasChannelOrStatusMetadata;
+    state_->remote_ai8_fault_metadata_ = !visibleMeasurement && hasChannelOrStatusMetadata;
     state_->remote_ai8_system_fault_ = hasSystemFault;
     if (!state_->ai8_temperature_controller_panel_ && !state_->ai8_temperature_overview_panel_)
     {
@@ -605,12 +609,12 @@ void MainWindow::onRemoteAi8TemperatureControllerStatusUpdated(
     {
         if (!relay ||
             homeFpgaDeviceState(VaporView::SkyDeviceId::Ai8TemperatureController) == VaporView::DeviceState::Connected ||
-            liveData.valid || hasChannelOrStatusMetadata)
+            visibleMeasurement || hasChannelOrStatusMetadata)
             state_->ai8_temperature_controller_panel_->setBackendConnected(true, detail);
     }
     if (!relay && state_->ai8_device_session_)
     {
-        const bool ai8Communicating = liveData.valid || (hasChannelOrStatusMetadata && !hasSystemFault);
+        const bool ai8Communicating = visibleMeasurement || (hasChannelOrStatusMetadata && !hasSystemFault);
         const bool freshRemote = state_->remote_sky_controller_ && state_->remote_sky_controller_->isOpen() &&
             state_->remote_sky_controller_->deviceDataFresh(
                 VaporView::SkyDeviceId::Ai8TemperatureController, QDateTime::currentMSecsSinceEpoch(), 3000);

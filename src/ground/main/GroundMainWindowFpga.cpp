@@ -1305,6 +1305,7 @@ void MainWindow::setupFpgaControlPage()
     });
     connect(remote, &Remote::fpgaSensorUpdated, this, [this, page](const VaporView::FpgaSensor::Reading& reading) {
         if (state_->session_replay_ || !isRemoteSkyMode() || !state_->remote_sky_controller_->isOpen()) return;
+        if (reading.ai8Channel && *reading.ai8Channel > VaporView::Ground::kAi8DisplayChannels) return;
         if (isFpgaRelayPath() && !state_->fpga_session_.remoteStatus.value("simulation").toBool()) {
             syncExternalSensorRoute();
             applyExternalFpgaReading(reading);
@@ -1550,19 +1551,27 @@ void MainWindow::receiveFpgaMeasurements(const VaporView::FpgaSensor::AdaptedMea
     if (state_->session_replay_ || (isRemoteSkyMode()&&!isUiTestMode()) || (isUiTestMode()&&!isFpgaRelayPath())) return;
     syncExternalSensorRoute();
     const auto &r = m.reading;
+    const bool hiddenChannel = (m.ai8 && m.ai8->channel > VaporView::Ground::kAi8DisplayChannels) ||
+        (r.ai8Channel && *r.ai8Channel > VaporView::Ground::kAi8DisplayChannels);
+    // A hidden channel packet can carry the only aggregate for the entire scan.
+    const bool visibleMeasurement = m.ai8Live && VaporView::Ground::hasVisibleAi8Measurement(*m.ai8Live);
+    if (hiddenChannel && (!m.ai8Live || (!visibleMeasurement && !VaporView::Ground::hasVisibleAi8State(*m.ai8Live))))
+        return;
     if (r.source == 0x46 && m.ai8Live) {
-        if (m.ai8Live->mainStatusValid) state_->home_online_fpga_sensors_.insert(r.source);
+        if (m.ai8Live->mainStatusValid || visibleMeasurement) state_->home_online_fpga_sensors_.insert(r.source);
         else state_->home_online_fpga_sensors_.remove(r.source);
     } else if (r.source != 0x46 && r.validity.structure && r.validity.crc) {
         if (r.validity.deviceOnline) state_->home_online_fpga_sensors_.insert(r.source);
         else state_->home_online_fpga_sensors_.remove(r.source);
     }
-    state_->fpga_sensor_rates_[r.source] = m.sampleRateHz;
-    if(!isUiTestMode())state_->fpga_page_->updateSensor(r);
+    if (!hiddenChannel) {
+        state_->fpga_sensor_rates_[r.source] = m.sampleRateHz;
+        if (!isUiTestMode()) state_->fpga_page_->updateSensor(r);
+    }
     const bool valid = r.validity.structure && r.validity.crc && r.validity.deviceOnline && r.validity.measurement;
     // A scan publishes the aggregate once, followed by individual channel updates.
     if (r.kind != VaporView::FpgaSensor::SensorKind::Ai8 || m.ai8Live) {
-        const bool ai8Healthy = m.ai8Live && (m.ai8Live->valid ||
+        const bool ai8Healthy = m.ai8Live && (visibleMeasurement ||
             (m.ai8Live->mainStatusValid && !(m.ai8Live->mainStatusRaw & 0x100)));
         const bool deviceValid = m.ai8Live ? ai8Healthy : valid;
         if (deviceValid) state_->fpga_sources_.insert(r.source); else state_->fpga_sources_.remove(r.source);
@@ -1601,12 +1610,10 @@ void MainWindow::receiveFpgaMeasurements(const VaporView::FpgaSensor::AdaptedMea
     }
     else if (r.kind == VaporView::FpgaSensor::SensorKind::Ai8)
     {
-        const int channel = m.ai8 ? m.ai8->channel-1 : -1;
-        if (channel >= 0 && channel < VaporView::Ai8TemperatureControllerProtocol::kChannelCount)
+        if (m.ai8Live)
         {
-            if (m.ai8Live) {
-                state_->fpga_ai8_live_ = *m.ai8Live;
-            }
+            state_->fpga_ai8_live_ = *m.ai8Live;
+            state_->fpga_ai8_live_.valid = visibleMeasurement;
             state_->fpga_ai8_ui_dirty_ = true;
         }
     }

@@ -1,6 +1,6 @@
 #pragma once
 
-#include "Ai8TemperatureControllerProtocol.h"
+#include "Ai8DisplayChannels.h"
 
 #include <QIcon>
 #include <QList>
@@ -133,7 +133,7 @@ private:
     QStackedWidget *plot_view_stack_ = nullptr;
     QWidget *multi_plot_view_ = nullptr;
     QToolButton *plot_view_button_ = nullptr;
-    std::array<TemperatureTrendPlotWidget*, 8> channel_plots_{};
+    std::array<TemperatureTrendPlotWidget*, kAi8DisplayChannels> channel_plots_{};
     QLabel *protocol_status_label_ = nullptr;
     QAbstractButton *read_button_ = nullptr;
     QTimer *channel_read_debounce_timer_ = nullptr;
@@ -144,9 +144,9 @@ private:
     QVector<ButtonBinding> button_bindings_;
     QVector<ComboItemBinding> combo_item_bindings_;
     QVector<DetailSectionBinding> detail_section_bindings_;
-    std::array<QVector<double>, Ai8TemperatureControllerProtocol::kChannelCount>
+    std::array<QVector<double>, kAi8DisplayChannels>
         measured_temperature_history_{};
-    std::array<QVector<double>, Ai8TemperatureControllerProtocol::kChannelCount>
+    std::array<QVector<double>, kAi8DisplayChannels>
         measured_temperature_time_history_{};
     Ai8TemperatureControllerProtocol::LiveData latest_live_data_;
     QString backend_detail_;
@@ -158,11 +158,11 @@ private:
     bool fpga_relay_ = false;
     bool fpga_page_read_pending_ = false;
     bool fpga_page_read_requested_ = false;
-    std::array<bool, 8> sp_dirty_{};
-    std::array<bool, 8> sp_known_{};
-    std::array<bool, 8> sp_confirmed_{};
-    std::array<double, 8> sp_draft_{};
-    std::array<double, 8> sp_actual_{};
+    std::array<bool, kAi8DisplayChannels> sp_dirty_{};
+    std::array<bool, kAi8DisplayChannels> sp_known_{};
+    std::array<bool, kAi8DisplayChannels> sp_confirmed_{};
+    std::array<double, kAi8DisplayChannels> sp_draft_{};
+    std::array<double, kAi8DisplayChannels> sp_actual_{};
     QLabel *sp_status_ = nullptr;
     QLabel *device_setpoint_label_ = nullptr;
     bool english_ = false;
@@ -185,14 +185,14 @@ public:
 private:
     void refreshLabels();
 
-    std::array<QLabel *, Ai8TemperatureControllerProtocol::kChannelCount> channel_labels_{};
-    std::array<QLabel *, Ai8TemperatureControllerProtocol::kChannelCount> value_labels_{};
-    std::array<QLabel *, Ai8TemperatureControllerProtocol::kChannelCount> target_labels_{};
-    std::array<QLabel *, Ai8TemperatureControllerProtocol::kChannelCount> target_captions_{};
-    std::array<QLabel *, Ai8TemperatureControllerProtocol::kChannelCount> current_captions_{};
-    std::array<QLabel *, Ai8TemperatureControllerProtocol::kChannelCount> status_labels_{};
-    std::array<Ai8TemperatureControllerProtocol::ChannelControlState, Ai8TemperatureControllerProtocol::kChannelCount> control_states_{};
-    std::array<int, Ai8TemperatureControllerProtocol::kChannelCount> alarm_states_{-1, -1, -1, -1, -1, -1, -1, -1};
+    std::array<QLabel *, kAi8DisplayChannels> channel_labels_{};
+    std::array<QLabel *, kAi8DisplayChannels> value_labels_{};
+    std::array<QLabel *, kAi8DisplayChannels> target_labels_{};
+    std::array<QLabel *, kAi8DisplayChannels> target_captions_{};
+    std::array<QLabel *, kAi8DisplayChannels> current_captions_{};
+    std::array<QLabel *, kAi8DisplayChannels> status_labels_{};
+    std::array<Ai8TemperatureControllerProtocol::ChannelControlState, kAi8DisplayChannels> control_states_{};
+    std::array<int, kAi8DisplayChannels> alarm_states_{-1, -1, -1, -1, -1, -1};
     Ai8TemperatureControllerProtocol::LiveData latest_live_data_;
     bool english_ = false;
 };
