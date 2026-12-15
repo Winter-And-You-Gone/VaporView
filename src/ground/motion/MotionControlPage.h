@@ -19,6 +19,7 @@ public:
     void setStepAngle(int channel, double value);
     void moveToTarget(int channel);
     void moveStep(int channel, int direction);
+    void refreshPorts();
     QString portName() const;
     QStringList portNames() const;
     void setPortName(const QString& port);
@@ -38,7 +39,6 @@ private:
     std::unique_ptr<State> state_;
     QString text(const char *cn, const char *en) const;
     void refresh();
-    void refreshPorts();
     void saveSettings();
     void setStatus(const QString& message, bool error);
     void run(EmFwc3Session::Command command, int channel = 0, double value = 0);
