@@ -4625,7 +4625,7 @@ void MainWindow::updateDeviceConfigTexts()
     if (state_->device_config_.lidar_lbl) state_->device_config_.lidar_lbl->setText(state_->is_english_ ? QStringLiteral("SDFM300\nLiDAR") : QStringLiteral("SDFM300\n激光测距"));
     const QString thermalModel = isFpgaRelayPath() ? QStringLiteral("TEC103") : QStringLiteral("RD105");
     if (state_->device_config_.temperature_lbl) state_->device_config_.temperature_lbl->setText(thermalModel + (state_->is_english_ ? QStringLiteral("\nLaser Thermal Controller") : QStringLiteral("\n激光驱动温控器")));
-    if (state_->device_config_.ai8_temperature_lbl) state_->device_config_.ai8_temperature_lbl->setText(state_->is_english_ ? QStringLiteral("AI-8288D92J0\n8-Channel Thermal") : QStringLiteral("AI-8288D92J0\n八路温控器"));
+    if (state_->device_config_.ai8_temperature_lbl) state_->device_config_.ai8_temperature_lbl->setText(state_->is_english_ ? QStringLiteral("AI-8288D92J0\n6-Channel Thermal") : QStringLiteral("AI-8288D92J0\n六路温控器"));
     if (state_->device_config_.tcp_wave_lbl) state_->device_config_.tcp_wave_lbl->setText(state_->is_english_ ? QStringLiteral("TCP Waveform") : QStringLiteral("TCP 波形"));
     if (state_->device_config_.tcp_wave_host_edit) state_->device_config_.tcp_wave_host_edit->setPlaceholderText(state_->is_english_ ? QStringLiteral("Host address") : QStringLiteral("主机地址"));
     if (state_->device_config_.tcp_wave_transport_hint_lbl) state_->device_config_.tcp_wave_transport_hint_lbl->setText(state_->is_english_ ? QStringLiteral("TCP service") : QStringLiteral("TCP 服务"));

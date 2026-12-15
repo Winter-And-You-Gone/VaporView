@@ -137,9 +137,18 @@ int main(int argc, char **argv)
         auto *pages = panel.findChild<QStackedWidget *>("ai8ParameterStack");
         require(channel && pages && channel->wrapping(), "channel selector wraps");
         channel->stepDown();
-        require(channel->value() == 8, "channel 1 steps down to 8");
+        require(channel->value() == 6, "channel 1 steps down to 6");
+        const auto selected = panel.currentPageData();
+        for (int hidden : {7, 8}) {
+            auto stale = selected;
+            stale.selection.channel = hidden;
+            stale.channel.setpointC = 123.4;
+            panel.applyPageData(stale);
+            require(channel->value() == 6 && panel.currentPageData().channel.setpointC == selected.channel.setpointC,
+                    "an old channel readback cannot overwrite channel six");
+        }
         channel->stepUp();
-        require(channel->value() == 1, "channel 8 steps up to 1");
+        require(channel->value() == 1, "channel 6 steps up to 1");
         panel.setFpgaSetpointMode(relay);
         panel.setBackendConnected(true);
         QVector<int> reads;
@@ -404,34 +413,42 @@ int main(int argc, char **argv)
                     plotStack->parentWidget()->size() == cardSize && panel.size() == panelSize,
                 "view switch preserves plot area, parameter geometry and card size");
         auto *grid = qobject_cast<QGridLayout*>(multi->layout());
-        require(grid && grid->count() == 8, "eight channel cells exist");
+        require(grid && grid->count() == 6 && !panel.findChild<QWidget*>("ai8ChannelPlot7") &&
+                    !panel.findChild<QWidget*>("ai8ChannelPlot8"), "only six channel cells exist");
         require(grid->horizontalSpacing() <= 2, "multi-view columns use a compact gap");
-        for (int i = 0; i < 8; ++i) {
+        for (int i = 0; i < 6; ++i) {
             int row, col, rows, cols;
             grid->getItemPosition(i, &row, &col, &rows, &cols);
-            require(row == i / 4 && col == i % 4, "channel order is two rows of four");
+            require(row == i / 3 && col == i % 3, "channel order is two rows of three");
             auto *plot = panel.findChild<QWidget*>(QStringLiteral("ai8ChannelPlot%1").arg(i + 1));
             require(plot && plot->property("sampleCount").toInt() == 1, "each channel retains its own samples");
         require(plot->property("channelBadge").toInt() == i + 1, "channel label is inside the plot");
             require(!plot->grab().isNull(), "each channel plot renders");
             require(plot->width() - plot->property("plotAreaRight").toDouble() <= 8.0,
                     "each multi-view plot uses its right edge");
-            require(plot->property("xAxisTimeTickLabels").toStringList().size() == 5 &&
-                        plot->property("xAxisTickCount").toInt() == 5,
-                    "eight-channel plots have five time ticks");
+            const int ticks = plot->property("xAxisTickCount").toInt();
+            require(ticks >= 2 && ticks <= 5 &&
+                        plot->property("xAxisTimeTickLabels").toStringList().size() == ticks,
+                    "six-channel plots adapt time ticks to the available width");
         }
+        auto *narrow = panel.findChild<QWidget*>("ai8ChannelPlot1");
+        narrow->resize(150, narrow->height());
+        require(!narrow->grab().isNull() && narrow->property("xAxisTickCount").toInt() < 5 &&
+                    narrow->property("xAxisTickCount").toInt() >= 2 &&
+                    narrow->property("xAxisTimeSpanSeconds").toDouble() == 4.0,
+                "a narrow plot thins labels without losing the four-second time window");
         toggle->click();
         QApplication::processEvents();
         require(multi->isHidden() && parameters->isVisible(), "single view restores parameter editors");
         toggle->click();
-        require(panel.findChild<QWidget*>("ai8ChannelPlot8")->property("sampleCount").toInt() == 1,
+        require(panel.findChild<QWidget*>("ai8ChannelPlot6")->property("sampleCount").toInt() == 1,
                 "view switches retain sample history");
         panel.applyLiveData(data);
-        require(panel.findChild<QWidget*>("ai8ChannelPlot8")->property("sampleCount").toInt()==1,
+        require(panel.findChild<QWidget*>("ai8ChannelPlot6")->property("sampleCount").toInt()==1,
                 "cached scan does not create a new temperature sample");
         ++data.sampleTicks[4];panel.applyLiveData(data);
         require(panel.findChild<QWidget*>("ai8ChannelPlot5")->property("sampleCount").toInt()==2 &&
-                panel.findChild<QWidget*>("ai8ChannelPlot8")->property("sampleCount").toInt()==1,
+                panel.findChild<QWidget*>("ai8ChannelPlot6")->property("sampleCount").toInt()==1,
                 "only the newly sampled channel receives a history point");
         panel.close();
     }
@@ -518,9 +535,9 @@ int main(int argc, char **argv)
     const QList<QFrame *> overviewCells =
         overview.findChildren<QFrame *>(QStringLiteral("ai8TemperatureOverviewCell"));
     auto *overviewLayout = qobject_cast<QGridLayout *>(overview.layout());
-    require(overviewChannelLabels.size() == 8 && overviewValueLabels.size() == 8 && overviewTargets.size() == 8,
-            "AI-8288 overview exposes target and current temperatures for all eight channels");
-    require(overviewCells.size() == 8,
+    require(overviewChannelLabels.size() == 6 && overviewValueLabels.size() == 6 && overviewTargets.size() == 6,
+            "AI-8288 overview exposes target and current temperatures for all six channels");
+    require(overviewCells.size() == 6,
             "AI-8288 overview wraps each channel in its own capsule frame");
     for (QFrame *cell : overviewCells)
     {
@@ -531,18 +548,18 @@ int main(int argc, char **argv)
                 "AI-8288 overview channel capsules use a stable styled frame");
     }
     require(overviewLayout != nullptr && overviewLayout->rowCount() == 2 &&
-                overviewLayout->columnCount() == 4 &&
+                overviewLayout->columnCount() == 3 &&
                 overviewLayout->contentsMargins().top() == 1 &&
                 overviewLayout->contentsMargins().bottom() == 1,
-            "AI-8288 overview widens all eight channels across two rows of four");
+            "AI-8288 overview widens all six channels across two rows of three");
     overview.resize(480, 180);
     QApplication::processEvents();
     for (QFrame *cell : overviewCells)
     {
         const int index = cell->property("channelIndex").toInt();
-        require(overviewLayout->itemAtPosition(index / 4, index % 4)->widget() == cell &&
+        require(overviewLayout->itemAtPosition(index / 3, index % 3)->widget() == cell &&
                     cell->height() > 36 &&
-                    cell->geometry().bottom() >= (index < 4 ? 80 : 175),
+                    cell->geometry().bottom() >= (index < 3 ? 80 : 175),
                 "both rows expand into the available height and keep channels in order");
     }
     for (QLabel *channelLabel : overviewChannelLabels)
@@ -622,7 +639,7 @@ int main(int argc, char **argv)
     overviewLiveData.alarmRaw = 4;
     overview.applyLiveData(overviewLiveData);
     const auto statuses = overview.findChildren<QLabel *>(QStringLiteral("ai8TemperatureOverviewStatusLabel"));
-    require(statuses.size() == 8 && statuses[0]->text() == QStringLiteral("APID调节") &&
+    require(statuses.size() == 6 && statuses[0]->text() == QStringLiteral("APID调节") &&
         statuses[1]->text() == QStringLiteral("告警") && statuses[2]->text() == QStringLiteral("—"),
         "FPGA scans retain each channel state without leaking it to other channels");
     overviewLiveData.controlRaw = 1;
@@ -643,9 +660,9 @@ int main(int argc, char **argv)
     overviewLiveData.controlStates.fill(VaporView::Ai8TemperatureControllerProtocol::ChannelControlState::AutoTuning);
     overviewLiveData.alarmStatusRegisters.fill(0);
     overview.applyLiveData(overviewLiveData);
-    require(statuses[7]->text() == QStringLiteral("自整定"), "Direct all-channel states are shown");
+    require(statuses[5]->text() == QStringLiteral("自整定"), "Direct all-channel states are shown");
     overview.setEnglish(true);
-    require(statuses[7]->text() == QStringLiteral("Auto tuning"), "Channel states follow the selected language");
+    require(statuses[5]->text() == QStringLiteral("Auto tuning"), "Channel states follow the selected language");
     for (QLabel *channelLabel : overviewChannelLabels)
     {
         const int index = channelLabel->property("channelIndex").toInt();
@@ -706,7 +723,7 @@ int main(int argc, char **argv)
             scanned.alarmStatusRegisters[static_cast<size_t>(index / 2)] |=
                 quint16(1) << (index % 2 == 0 ? 8 : 0);
         overview.applyLiveData(scanned);
-        for (int cached = 0; cached <= index; ++cached)
+        for (int cached = 0; cached <= index && cached < 6; ++cached)
         {
             require(statuses[cached]->text() == (cached < 2 ? QStringLiteral("APID control")
                         : QStringLiteral("Input error")) &&
@@ -724,7 +741,7 @@ int main(int argc, char **argv)
     scanned.detailedChannel = 0;
     overview.applyLiveData(scanned);
     require(statuses[0]->text() == QStringLiteral("APID control") &&
-                statuses[7]->text() == QStringLiteral("Input error"),
+                statuses[5]->text() == QStringLiteral("Input error"),
             "Cached per-channel metadata survives a scan with no detailed channel");
     scanned.controlStates[2] = VaporView::Ai8TemperatureControllerProtocol::ChannelControlState::Unknown;
     scanned.alarmStatusRegisters[1] &= 0x00ff;
@@ -809,7 +826,7 @@ int main(int argc, char **argv)
     auto *setpointSpin = panel.findChild<QDoubleSpinBox *>(QStringLiteral("ai8SetpointSpin"));
     auto *addressSpin = panel.findChild<QSpinBox *>(QStringLiteral("ai8DeviceAddressSpin"));
     auto *baudCombo = panel.findChild<QComboBox *>(QStringLiteral("ai8BaudCombo"));
-    require(channelSpin != nullptr && channelSpin->minimum() == 1 && channelSpin->maximum() == 8 &&
+    require(channelSpin != nullptr && channelSpin->minimum() == 1 && channelSpin->maximum() == 6 &&
                 setpointSpin != nullptr,
             "AI-8288 channel range and setpoint control are available");
 

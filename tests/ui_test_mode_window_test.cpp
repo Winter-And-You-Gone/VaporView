@@ -1287,8 +1287,8 @@ int main(int argc, char **argv)
             epsilonPanel, true, "dark UI-test EPSILON values use the orange theme color");
         const QList<QFrame *> overviewCells = window->findChildren<QFrame *>(
             QStringLiteral("ai8TemperatureOverviewCell"));
-        require(overviewCells.size() == 8,
-                "dark UI test mode exposes eight temperature capsules");
+        require(overviewCells.size() == 6,
+                "dark UI test mode exposes six temperature capsules");
         for (QFrame *cell : overviewCells)
         {
             auto *value = cell->findChild<QLabel *>(
@@ -1531,7 +1531,7 @@ int main(int argc, char **argv)
     processEvents();
     const auto overviewCells = window->findChildren<QFrame *>(
         QStringLiteral("ai8TemperatureOverviewCell"));
-    require(overviewCells.size() == 8, "UI test mode exposes eight temperature capsules");
+    require(overviewCells.size() == 6, "UI test mode exposes six temperature capsules");
     const QImage overviewWindowImage = window->grab().toImage();
     const auto imagePoint = [&](const QPoint& point) {
         const qreal ratio = overviewWindowImage.devicePixelRatio();
@@ -1685,10 +1685,10 @@ int main(int argc, char **argv)
         ? ai8HomeTemperatureOverview->findChildren<QLabel *>(
               QStringLiteral("ai8TemperatureOverviewValueLabel"))
         : QList<QLabel *>();
-    require(ai8HomeTemperatureOverview != nullptr && ai8HomeTemperatureValues.size() == 8 &&
+    require(ai8HomeTemperatureOverview != nullptr && ai8HomeTemperatureValues.size() == 6 &&
                 ai8HomeTemperatureOverview->findChildren<QWidget *>(
                     QStringLiteral("temperatureTrendPlot")).isEmpty(),
-            "UI test mode exposes the eight-value AI-8288 home overview without a trend plot");
+            "UI test mode exposes the six-value AI-8288 home overview without a trend plot");
     require(VaporViewTest::processEventsUntil(1500, [ai8HomeTemperatureValues]() {
                 for (QLabel *valueLabel : ai8HomeTemperatureValues)
                 {
@@ -1700,7 +1700,7 @@ int main(int argc, char **argv)
                 }
                 return true;
             }),
-            "UI test mode feeds all eight AI-8288 temperatures into the home overview");
+            "UI test mode feeds all six AI-8288 temperatures into the home overview");
     require(VaporViewTest::processEventsUntil(1500, [temperatureOverviewPlot]() {
                 return temperatureOverviewPlot->property("xAxisTimeMode").toBool() &&
                     temperatureOverviewPlot->property("xAxisTimeLabelFormat").toString() ==
@@ -1982,7 +1982,7 @@ int main(int argc, char **argv)
     QLabel *ai8HomeCapsule = nullptr;
     for (QLabel *capsule : window->findChildren<QLabel *>(QStringLiteral("homeDeviceStatusCapsule")))
     {
-        if (capsule->text().contains(QStringLiteral("AI-8288八路温控")))
+        if (capsule->text().contains(QStringLiteral("AI-8288六路温控")))
         {
             ai8HomeCapsule = capsule;
             break;
@@ -2116,12 +2116,13 @@ int main(int argc, char **argv)
                 ai8TargetGuideLineY > 0.0 &&
                 ai8TargetGuideLineY < ai8Plot->height(),
             "AI-8 trend plot draws the same bright green target-temperature guide line");
-    ai8ChannelSpin->setValue(8);
+    ai8ChannelSpin->setValue(6);
+    require(ai8ChannelSpin->maximum() == 6, "AI-8 UI test selector is limited to six channels");
     processEvents();
     require(ai8MeasuredTemperature->text() != QStringLiteral("---") &&
                 ai8MeasuredTemperature->text().contains(QStringLiteral("°C")) &&
                 ai8Plot->property("sampleCount").toInt() > 0,
-            "AI-8 UI test data follows the selected eighth channel");
+            "AI-8 UI test data follows the selected sixth channel");
     ai8GlobalButton->click();
     processEvents();
     require(ai8ParameterStack->currentIndex() == 3 && ai8GlobalButton->isChecked(),

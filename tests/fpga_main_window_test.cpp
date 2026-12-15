@@ -1380,7 +1380,7 @@ static void simulatorRefreshBudget()
         require(viewUpdates == before + 1, "eight channel packets produce one AI8 view update");
         const auto measured = window.findChildren<QLabel *>("ai8TemperatureOverviewValueLabel");
         const auto targets = window.findChildren<QLabel *>("ai8TemperatureOverviewTargetLabel");
-        require(measured.size() == 8 && targets.size() == 8, "all eight channels remain visible");
+        require(measured.size() == 6 && targets.size() == 6, "only six channels are visible");
         for (auto *label : measured)
             require(label->text().contains(QString::number(-19.0 + label->property("channelIndex").toInt(), 'f', 1)),
                     "coalescing preserves every channel's latest measured temperature");
@@ -1922,14 +1922,14 @@ static void localSimulatorRouting()
     auto *ai8Channel=page->findChild<QDoubleSpinBox*>("fpgaAi8Channel");
     auto *ai8Scan=page->findChild<QCheckBox*>("fpgaAi8Scan");
     auto *apply=page->findChild<QAbstractButton*>("fpgaApplyAi8");
-    QLabel *channel8=nullptr;
+    QLabel *channel6=nullptr;
     for(auto *label:window.findChildren<QLabel*>("ai8TemperatureOverviewValueLabel"))
-        if(label->property("channelIndex").toInt()==7)channel8=label;
-    check(ai8Channel&&!ai8Scan&&apply&&channel8,"AI8 exposes channel selection with automatic scanning");
+        if(label->property("channelIndex").toInt()==5)channel6=label;
+    check(ai8Channel&&!ai8Scan&&apply&&channel6,"AI8 exposes channel selection with automatic scanning");
     const auto allAi8ChannelsShown = [&] {
         const auto measured = window.findChildren<QLabel*>("ai8TemperatureOverviewValueLabel");
         const auto targets = window.findChildren<QLabel*>("ai8TemperatureOverviewTargetLabel");
-        if (lastRegisters.value(0x6668) != 1 || measured.size() != 8 || targets.size() != 8) return false;
+        if (lastRegisters.value(0x6668) != 1 || measured.size() != 6 || targets.size() != 6) return false;
         for (auto *label : measured) if (!label->text().contains("°C")) return false;
         for (auto *label : targets) {
             const int channel = label->property("channelIndex").toInt() + 1;
@@ -1941,16 +1941,16 @@ static void localSimulatorRouting()
     ai8Action->click();
     check(waitUntil([&]{return ai8Action->isEnabled()&&ai8Channel->isEnabled();}),
         "AI8 disconnect unlocks channel selection");
-    ai8Channel->setValue(8);apply->click();
+    ai8Channel->setValue(6);apply->click();
     check(waitUntil([&]{
         for(auto *label:page->findChildren<QLabel*>())
-            if(label->text().contains("0x661c = 8"))return apply->isEnabled();
+            if(label->text().contains("0x661c = 6"))return apply->isEnabled();
         return false;
-    }),"AI8 channel eight configuration is read back");
+    }),"AI8 channel six configuration is read back");
     ai8Action->click();
-    check(waitUntil([&]{return ai8Action->isEnabled()&&channel8->text()!="---";}),
-        "AI8 channel eight traverses simulator, register readback, adapter and home overview");
-    check(waitUntil(allAi8ChannelsShown), "reconnecting the selected AI8 channel restores eight-channel scanning");
+    check(waitUntil([&]{return ai8Action->isEnabled()&&channel6->text()!="---";}),
+        "AI8 channel six traverses simulator, register readback, adapter and home overview");
+    check(waitUntil(allAi8ChannelsShown), "reconnecting the selected AI8 channel restores all six visible channels");
 
     acquisition->click();
     auto *resumedHarmonic=window.findChild<TcpWavePanel*>()->findChild<QAbstractButton*>("fpgaMonitorHarmonicButton");
@@ -3378,7 +3378,7 @@ static void remoteAi8FaultMetadata()
     const auto statuses = overview->findChildren<QLabel *>("ai8TemperatureOverviewStatusLabel");
     const auto values = overview->findChildren<QLabel *>("ai8TemperatureOverviewValueLabel");
     auto *alarm = panel->findChild<QLineEdit *>("ai8ChannelAlarmStatusEdit");
-    require(statuses.size() == 8 && values.size() == 8 && alarm, "AI8 fault labels are available");
+    require(statuses.size() == 6 && values.size() == 6 && alarm, "AI8 fault labels are available");
     TelemetryCodec encoder;
     quint16 sequence = 1;
     auto send = [&](MsgType type, const QByteArray& payload) {
@@ -3466,6 +3466,13 @@ static void remoteAi8FaultMetadata()
     require(state.home_online_fpga_sensors_.contains(0x46) && state.fpga_sources_.contains(0x46) &&
         values[0]->text().contains("25") && values[1]->text().contains("26"),
         "local offline channel frame preserves online scan and temperatures");
+    frame.ai8->channel = 8;
+    frame.sampleRateHz = 777;
+    frame.ai8Live = unknown;
+    MainWindowRtcmTestAccess::receiveScan(window, frame);
+    require(state.home_online_fpga_sensors_.contains(0x46) && state.fpga_sensor_rates_.value(0x46) != 777,
+            "hidden channel failure cannot replace the displayed scan status or sample rate");
+    frame.ai8->channel = 1;
     frame.ai8Live = unknown;
     MainWindowRtcmTestAccess::receiveScan(window, frame);
     require(!state.home_online_fpga_sensors_.contains(0x46) && values[0]->text()=="---" && values[1]->text()=="---",

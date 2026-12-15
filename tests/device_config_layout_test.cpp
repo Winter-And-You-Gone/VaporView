@@ -1517,7 +1517,7 @@ int main(int argc, char **argv)
         QStringLiteral("HC2A\n温湿度计"),
         QStringLiteral("SDFM300\n激光测距"),
         QStringLiteral("RD105\n激光驱动温控器"),
-        QStringLiteral("AI-8288D92J0\n八路温控器"),
+        QStringLiteral("AI-8288D92J0\n六路温控器"),
     };
     for (const QString& labelText : formattedDeviceLabels)
     {
@@ -1704,7 +1704,7 @@ int main(int argc, char **argv)
         serialCard->findChild<QComboBox *>(QStringLiteral("deviceHumidityBaudCombo"));
     auto *lidarBaudCombo =
         serialCard->findChild<QComboBox *>(QStringLiteral("deviceLidarBaudCombo"));
-    auto *ai8DeviceLabel = findExactLabel(serialCard, QStringLiteral("AI-8288D92J0\n八路温控器"));
+    auto *ai8DeviceLabel = findExactLabel(serialCard, QStringLiteral("AI-8288D92J0\n六路温控器"));
     require(tcpWaveDeviceLabel && ai8DeviceLabel &&
                 tcpWaveDeviceLabel->mapTo(serialCard, QPoint(0, 0)).y() >
                     ai8DeviceLabel->mapTo(serialCard, QPoint(0, 0)).y(),
