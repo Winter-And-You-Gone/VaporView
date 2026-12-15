@@ -2874,27 +2874,8 @@ void TcpWavePanel::refreshFpgaChannel(int channel)
     QVector<float> normalized;
     const int normalizedH2 = dlia.components.indexOf(QStringLiteral("H2/mean(H1)"));
     if (normalizedH2 >= 0) normalized = convert(dlia.samples.value(normalizedH2));
-    // Use one display origin for all components of the complete sweep.
-    auto indices = dlia.axisIndices();
-    bool centered = false;
-    if (!dlia.preview && h2.size() > 1) {
-        const auto [low, peak] = std::minmax_element(h2.cbegin(), h2.cend());
-        if (*peak > *low) {
-            const auto count = h2.size();
-            auto offset = (peak - h2.cbegin() + count - count / 2) % count;
-            if (indices.size() == count && dlia.totalPoints > 0) {
-                const int span = int(dlia.totalPoints);
-                const int origin = (indices.at(peak - h2.cbegin()) + span - span / 2) % span;
-                offset = std::lower_bound(indices.cbegin(), indices.cend(), origin) - indices.cbegin();
-                std::rotate(indices.begin(), indices.begin() + offset, indices.end());
-                for (int &index : indices) index = (index - origin + span) % span;
-            }
-            for (auto *trace : {&h1, &h2, &normalized}) {
-                if (trace->size() == count) std::rotate(trace->begin(), trace->begin() + offset, trace->end());
-            }
-            centered = true;
-        }
-    }
+    // The FPGA control page already supplies traces in display order.
+    const auto indices = dlia.axisIndices();
     if (waveform_page_) {
         auto &lane = waveform_page_->lanes[channel];
         const std::array<const QVector<float> *, 3> traces{&h1, &h2, &normalized};
@@ -2921,10 +2902,6 @@ void TcpWavePanel::refreshFpgaChannel(int channel)
     if (!dlia.detail.isEmpty()) home.info[2]->setToolTip(dlia.detail + (is_english_
         ? QStringLiteral("\nH2 divided by the mean H1 magnitude in the received cycle or preview.")
         : QStringLiteral("\nH2 除以本周期或预览内的 H1 平均幅值。")));
-    if (centered) {
-        const auto origin = is_english_ ? QStringLiteral("H2 peak centered") : QStringLiteral("H2 主峰居中");
-        for (auto *label : home.info) label->setToolTip(label->toolTip() + '\n' + origin);
-    }
 }
 
 void TcpWavePanel::refreshFpgaPeak(int channel)

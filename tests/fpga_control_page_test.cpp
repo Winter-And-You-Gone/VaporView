@@ -617,6 +617,11 @@ int main(int argc,char **argv) {
         }
         return false;
     };
+    QVector<QVector<double>> displayed;
+    const auto displayCapture = QObject::connect(&page, &FpgaControlPage::waveformDisplayUpdated, &page,
+        [&](quint16 source, const QVector<QVector<double>> &samples) {
+            if (source == 0x30) displayed = samples;
+        });
     for (int peak : {2, 7}) {
         shifted.pointBytes.clear();
         for (int i=0; i<9; ++i) {
@@ -624,6 +629,12 @@ int main(int argc,char **argv) {
             appendWord(shifted.pointBytes, i==peak ? 12 : 0);
         }
         page.updateWaveform(shifted);
+        require(displayed.size() == 3 && displayed[0][5] == 9 && displayed[1][4] == 12 && displayed[2][4] > 0,
+                "monitor receives the same triggered harmonic positions as the control plots");
+        triggerMode->setChecked(false);
+        require(displayed[0][peak+1] == 9 && displayed[1][peak] == 12 && displayed[2][peak] > 0,
+                "disabling trigger immediately restores the cached scan order on the monitor");
+        triggerMode->setChecked(true);
 
         require(hasTraceAtPeak(secondPlot, 0.5, true) && hasTraceAtPeak(plot, 5.0 / 8, false),
             "DLIA0 centers shifted H2 peaks and keeps the H1 peak one sample later");
@@ -669,10 +680,13 @@ int main(int argc,char **argv) {
         require(hasTraceAtPeak(h2Plot, 0.5, true), "dominant H2 peak at the cycle boundary is centered on either channel");
     }
     const auto triggeredImage=secondPlot->grab().toImage();
+    const auto triggeredDisplay = displayed;
     multi.pointBytes.fill(0);
     page.updateWaveform(multi);
     require(page.findChild<QLabel*>("fpgaWaveSummary48")->text().contains("showing previous sweep")
             && secondPlot->grab().toImage()==triggeredImage,"unmatched cycle explicitly holds the last trigger");
+    require(displayed == triggeredDisplay, "monitor holds all three traces from the same triggered sweep");
+    QObject::disconnect(displayCapture);
     page.updateWaveform(wave);
     const int beforeRerender=peakEvents;page.setLanguage(false);page.setLanguage(true);
     require(peakEvents==beforeRerender,"language rerender does not publish a new peak event");
@@ -704,6 +718,7 @@ int main(int argc,char **argv) {
     require(previewLabel.contains("Sky waveform preview") && previewLabel.contains("2/2048") && !previewLabel.contains("Complete cycle"),
         "preview cannot claim a full cycle or original-length sample buffer");
     page.updateWaveform(wave);
+    triggerMode->setChecked(false);
     auto invalidReference=wave;invalidReference.format=0;invalidReference.bytesPerPoint=8;invalidReference.totalPoints=3;invalidReference.pointBytes.clear();
     for(qint32 value:{0,9999,-1,9999,4,2})appendWord(invalidReference.pointBytes,value);
     QVector<double> normalizedSamples;
@@ -739,7 +754,6 @@ int main(int argc,char **argv) {
         require(captureStatus->text().contains("DAC0 (1368 nm in-situ): awaiting readback"), "reconnection needs fresh DAC state");
     }
     {
-        triggerMode->setChecked(false);
         auto dense = invalidReference;
         dense.totalPoints = 50000;
         dense.pointBytes.clear();
