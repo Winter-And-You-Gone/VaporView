@@ -1384,6 +1384,7 @@ void MainWindow::onRefreshPortsClicked()
         refreshLocalSerialPortComboOptions(combo, ports, localSerialPortComboValue(combo));
     };
 
+    if (state_->motion_page_) state_->motion_page_->refreshPorts();
     updateCombo(state_->device_config_.epsilon_port_combo);
     updateCombo(state_->device_config_.ptb_port_combo);
     updateCombo(state_->device_config_.hc2a_port_combo);

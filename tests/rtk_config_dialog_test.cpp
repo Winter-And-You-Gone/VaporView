@@ -851,8 +851,8 @@ int main(int argc, char **argv)
             auto *menu = qobject_cast<VaporView::SingleLevelPopupMenu *>(popup);
             require(menu && combo->isEditable(), "editable RTK timing presets use the shared reveal");
             auto *selected = menu->rows().at(combo->findText("5000"));
-            require(selected->isChecked() && std::abs(selected->mapToGlobal(selected->rect().center()).y() -
-                    combo->mapToGlobal(combo->rect().center()).y()) <= 1, "5000 ms is aligned to the field");
+            require(selected->isChecked() && !QRect(selected->mapToGlobal(QPoint()), selected->size()).intersects(
+                    QRect(combo->mapToGlobal(QPoint()), combo->size())), "5000 ms is checked outside the field");
         }
         combo->hidePopup();
         combo->setCurrentText(original);
