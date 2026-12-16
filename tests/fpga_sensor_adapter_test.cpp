@@ -97,6 +97,13 @@ int main()
     auto rawPosition=coalesced.accept(eps(0x59,gnss,200001004));
     require(rawPosition.epsilonPositionTime && !rawPosition.epsilonVelocityTime,
         "raw GNSS position without a velocity-valid bit cannot authorize speed");
+    FpgaSensorAdapter horizontal;
+    auto noHeight = gnss;
+    at<double>(noHeight,24,std::numeric_limits<double>::quiet_NaN());
+    const auto fix = horizontal.accept(eps(0x59,noHeight,1));
+    require(fix.epsilonDisplayPosition && fix.epsilonDisplayPosition->rawGnss
+        && !std::isfinite(fix.epsilonDisplayPosition->height) && !fix.navigationValid && !fix.epsilonPositionTime,
+        "horizontal GNSS fix is display-only when height is missing");
     FpgaSensorAdapter display;
     auto faultState = state;
     at<quint16>(faultState,0,0x0011); at<quint16>(faultState,2,0x0239);

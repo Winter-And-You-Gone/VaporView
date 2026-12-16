@@ -186,9 +186,28 @@ void testStateVisibilityAndFormatting()
                 label(panel, "navigationStatusSatellitesValue")->text() == QStringLiteral("24"),
             "overview separates positioning status from the explicit GNSS fix state");
 
-    NavigationStatusSnapshot stale = reliable;
+    auto displayed = reliable;
+    displayed.positionSource = NavigationStatusSnapshot::PositionSource::Ins;
+    panel.setSnapshot(displayed);
+    auto *title = label(panel, "navigationStatusPositionTitle");
+    require(title->text().contains(QStringLiteral("INS 融合定位")), "identify fused position");
+    displayed.positionSource = NavigationStatusSnapshot::PositionSource::RawGnss;
+    displayed.heightM = std::numeric_limits<double>::quiet_NaN();
+    displayed.speedAvailable = false;
+    panel.setSnapshot(displayed);
+    require(title->text().contains(QStringLiteral("GNSS 原始定位")) &&
+            label(panel, "navigationStatusLongitudeValue")->text().endsWith(QStringLiteral("°")) &&
+            label(panel, "navigationStatusLatitudeValue")->text().endsWith(QStringLiteral("°")) &&
+            label(panel, "navigationStatusHeightValue")->text() == QStringLiteral("--") &&
+            label(panel, "navigationStatusSpeedValue")->text() == QStringLiteral("--"),
+            "raw coordinates remain visible without altitude or speed");
+    panel.setEnglish(true);
+    require(title->text().contains(QStringLiteral("Raw GNSS")), "translate position source");
+    panel.setEnglish(false);
+    NavigationStatusSnapshot stale = displayed;
     stale.epsilonDataFresh = false;
     panel.setSnapshot(stale);
+    require(title->text() == QStringLiteral("位置"), "stale source is cleared");
     processEventsFor(30);
     require(label(panel, "navigationStatusEpsilonValue")->text() == QStringLiteral("○ 离线") &&
                 label(panel, "navigationStatusFreshnessValue")->text() == QStringLiteral("--") &&

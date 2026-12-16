@@ -3005,6 +3005,20 @@ void MainWindow::setupCentralWidget()
                         .arg(record.navigationAvailable ? record.gnssFixCode : -1), fields);
             }
         }
+        // Apply the home panel's display-only fix after recording the strict navigation fields.
+        if (!isRemoteSkyMode() && !isUiTestMode() && isFpgaRelayPath() && state_->fpga_ready_) {
+            const auto& position = state_->fpga_display_position_;
+            if (position) {
+                const auto age = std::chrono::steady_clock::now() - position->received;
+                snapshot.positionAvailable = epsilonDataFresh && epsilon.gnss_fix_code >= 2 &&
+                    age >= std::chrono::seconds(0) && age <= std::chrono::seconds(2);
+                snapshot.latitudeDeg = position->latitude;
+                snapshot.longitudeDeg = position->longitude;
+                snapshot.heightM = position->height;
+                using Source = decltype(snapshot)::PositionSource;
+                snapshot.positionSource = position->rawGnss ? Source::RawGnss : Source::Ins;
+            }
+        }
         return snapshot;
     });
     state_->main_page_stack_->addWidget(state_->combination_navigation_page_);
