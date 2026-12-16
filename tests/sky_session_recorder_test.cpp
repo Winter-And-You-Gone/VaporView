@@ -1,4 +1,5 @@
 #include "SkySessionRecorder.h"
+#include "data_collector.h"
 #include "LogService.h"
 #include "FailingRecordingStorage.h"
 #include "geo/CoordinateTransform.h"
@@ -402,6 +403,27 @@ int main(int argc, char *argv[])
     {
         ai8.alarmStatusRegisters[static_cast<size_t>(index)] = static_cast<quint16>(index + 1);
     }
+    VaporView::TemperatureControllerData dual;
+    VaporView::TemperatureControllerCollector collector;
+    collector.setRegisterBackend([](uint16_t, uint16_t count, std::vector<uint16_t>& values) {
+        values.assign(count, 0);
+        return true;
+    }, {});
+    const auto wallTimeUs = [] {
+        return static_cast<quint64>(std::chrono::duration_cast<std::chrono::microseconds>(
+            std::chrono::system_clock::now().time_since_epoch()).count());
+    };
+    const auto startUs = wallTimeUs();
+    for (int i : {0, 1}) {
+        require(collector.refreshTc1(), "collect a complete TEC103 register snapshot");
+        dual.updateTec103(i, collector.getLatestData());
+        const auto stamp = dual.channels[i].sample_time_us;
+        require(stamp >= startUs && stamp <= wallTimeUs(),
+                "each collected TC1 has a wall-clock microsecond timestamp");
+    }
+    dual.endpoints[0] = {true, 19.5, 1};
+    dual.endpoints[1] = {true, 31.5, 8};
+    recorder.recordTemperatureControllerStatus(1250, dual);
     recorder.recordAi8TemperatureControllerStatus(1300, ai8);
     const QByteArray laserResponse = QByteArray::fromHex("01030411223344");
     const QByteArray systemResponse = QByteArray::fromHex("0103080001000200030004");
@@ -509,6 +531,12 @@ int main(int argc, char *argv[])
     require(featureCells.at(11) == QStringLiteral("-0.750000"), "feature min csv precision");
     require(featureCells.at(12) == QStringLiteral("1.250000"), "feature max csv precision");
 
+    QFile laserFile(sessionDir + QStringLiteral("/sensors/laser_temperature_controller.csv"));
+    require(laserFile.open(QIODevice::ReadOnly) &&
+            laserFile.readAll().contains(QByteArray(",11,true,19.500000,1,") +
+                QByteArray::number(dual.channels[0].sample_time_us) + ",12,true,31.500000,8," +
+                QByteArray::number(dual.channels[1].sample_time_us)),
+            "Sky records two independent TEC103 identities, internal temperatures and errors");
     QFile ai8File(sessionDir + QStringLiteral("/sensors/system_temperature_controller.csv"));
     require(ai8File.open(QIODevice::ReadOnly | QIODevice::Text), "open system temperature controller csv");
     const QStringList ai8Lines = QString::fromUtf8(ai8File.readAll()).trimmed().split('\n');

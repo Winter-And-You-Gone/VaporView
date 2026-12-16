@@ -1576,7 +1576,9 @@ MainWindow::RemoteTelemetrySummarySections MainWindow::remoteTelemetrySummarySec
         }
     }
 
-    appendDevice(VaporView::SkyDeviceId::TemperatureController, 3000, QStringLiteral("RD105"));
+    if (isFpgaRelayPath()) appendDevice(VaporView::SkyDeviceId::TemperatureController, 3000, QStringLiteral("TEC103"));
+    else for (const auto device : {VaporView::SkyDeviceId::Tec103InSitu, VaporView::SkyDeviceId::Tec103Remote})
+        appendDevice(device, 3000, homeDeviceDisplayName(device, state_->is_english_));
     appendDevice(VaporView::SkyDeviceId::Ai8TemperatureController, 3000, QStringLiteral("AI-8288"));
     appendDevice(VaporView::SkyDeviceId::Bmp390, 3000, QStringLiteral("BMP390"));
     appendDevice(VaporView::SkyDeviceId::Sht45, 3000, QStringLiteral("SHT45"));
@@ -2599,7 +2601,7 @@ void MainWindow::refreshRemoteSkyDataUi()
         panelRates.hc2aHz = hc2aValid ? basicRate : 0.0;
         panelRates.lidarHz = lidarValid ? basicRate : 0.0;
         panelRates.temperatureHz = remoteDeviceDataValid(
-            VaporView::SkyDeviceId::TemperatureController, 3000)
+            isFpgaRelayPath() ? VaporView::SkyDeviceId::TemperatureController : selectedTemperatureDevice(), 3000)
             ? state_->remote_status_.status_rate_hz
             : 0.0;
         if (currentSensorTransportPath() == VaporView::SensorTransportPath::FpgaRelay)
@@ -2790,6 +2792,7 @@ void MainWindow::setRemoteDeviceButtonsEnabled(bool enabled)
                                 state_->device_config_.hc2a_remote_action_btn,
                                 state_->device_config_.lidar_remote_action_btn,
                                 state_->device_config_.temperature_remote_action_btn,
+                                state_->device_config_.tec_remote_remote_action_btn,
                                 state_->device_config_.ai8_temperature_remote_action_btn,
                                 state_->device_config_.tcp_wave_remote_action_btn})
     {
@@ -2803,6 +2806,7 @@ void MainWindow::setRemoteDeviceButtonsEnabled(bool enabled)
                             state_->device_config_.hc2a_remote_buttons_widget,
                             state_->device_config_.lidar_remote_buttons_widget,
                             state_->device_config_.temperature_remote_buttons_widget,
+                            state_->device_config_.tec_remote_remote_buttons_widget,
                             state_->device_config_.ai8_temperature_remote_buttons_widget,
                             state_->device_config_.tcp_wave_remote_buttons_widget})
     {
@@ -2815,7 +2819,7 @@ void MainWindow::setRemoteDeviceButtonsEnabled(bool enabled)
 
 void MainWindow::updateTemperatureControllerTitleText()
 {
-    if (state_->temperature_overview_inline_title_lbl_ && isFpgaRelayPath())
+    if (state_->temperature_overview_inline_title_lbl_)
         state_->temperature_overview_inline_title_lbl_->setText(state_->is_english_
             ? QStringLiteral("TEC103 Laser Temperature") : QStringLiteral("TEC103 激光温控"));
     else if (state_->temperature_overview_inline_title_lbl_)
@@ -2826,13 +2830,12 @@ void MainWindow::updateTemperatureControllerTitleText()
         return;
     }
 
-    const QString portText = state_->local_device_config_.temperatureController.port;
+    const bool remote = selectedTemperatureDevice() == VaporView::SkyDeviceId::Tec103Remote;
+    auto *source = remote ? state_->device_config_.tec_remote_port_combo : state_->device_config_.temperature_port_combo;
+    const QString portText = isRemoteSkyMode() ? localSerialPortComboValue(source)
+        : (remote ? state_->local_device_config_.tecRemote : state_->local_device_config_.temperatureController).port;
     const bool hasPort = !portText.isEmpty() && !portText.startsWith(QStringLiteral("--"));
-    const QString base = isFpgaRelayPath()?(state_->is_english_
-        ?QStringLiteral("TEC103 Laser Temperature")
-        :QStringLiteral("TEC103 激光温控")):state_->is_english_
-        ? QStringLiteral("RD105 Laser Driver Board Temperature Controller")
-        : QStringLiteral("RD105激光驱动板温控器");
+    const QString base = state_->is_english_ ? QStringLiteral("TEC103 Laser Temperature") : QStringLiteral("TEC103 激光温控");
     const QString portDisplay = hasPort
         ? portText
         : (state_->is_english_ ? QStringLiteral("No serial port") : QStringLiteral("未选择串口"));
@@ -2860,11 +2863,11 @@ void MainWindow::updateTemperatureControllerTitleText()
         return;
     }
     QStringList availablePorts;
-    if (state_->device_config_.temperature_port_combo)
+    if (source)
     {
-        for (int index = 0; index < state_->device_config_.temperature_port_combo->count(); ++index)
+        for (int index = 0; index < source->count(); ++index)
         {
-            const QString candidate = localSerialPortItemValue(state_->device_config_.temperature_port_combo, index);
+            const QString candidate = localSerialPortItemValue(source, index);
             if (!candidate.isEmpty() && !availablePorts.contains(candidate))
             {
                 availablePorts.append(candidate);
@@ -2891,7 +2894,7 @@ void MainWindow::updateTemperatureControllerTitleText()
         : 0;
     state_->temperature_title_port_combo_->setCurrentIndex(selectedIndex >= 0 ? selectedIndex : 0);
     state_->temperature_title_port_combo_->setEnabled(
-        state_->device_config_.temperature_port_combo && state_->device_config_.temperature_port_combo->isEnabled() && !availablePorts.isEmpty());
+        source && source->isEnabled() && !availablePorts.isEmpty());
     state_->temperature_title_port_combo_->ensurePolished();
     const int titlePortWidth = std::clamp(
         state_->temperature_title_port_combo_->fontMetrics().horizontalAdvance(portDisplay) +
@@ -2900,8 +2903,8 @@ void MainWindow::updateTemperatureControllerTitleText()
         scalePixels(kTemperatureTitlePortMaximumWidth));
     state_->temperature_title_port_combo_->setFixedWidth(titlePortWidth);
     const QString portToolTip = state_->is_english_
-        ? QStringLiteral("RD105 serial port: %1. Click to choose another port.").arg(portDisplay)
-        : QStringLiteral("当前 RD105 串口：%1。点击可选择其他串口。").arg(portDisplay);
+        ? QStringLiteral("TEC103 serial port: %1. Click to choose another port.").arg(portDisplay)
+        : QStringLiteral("当前 TEC103 串口：%1。点击可选择其他串口。").arg(portDisplay);
     state_->temperature_title_port_combo_->setToolTip(portToolTip);
     state_->temperature_title_port_combo_->setAccessibleName(portToolTip);
     state_->temperature_title_port_combo_->updateGeometry();
@@ -2928,7 +2931,6 @@ void MainWindow::updateAi8TemperatureTitleStatus()
 VaporView::SkyDeviceId MainWindow::selectedTemperatureDevice() const
 {
     using VaporView::SkyDeviceId;
-    if (!isFpgaRelayPath()) return SkyDeviceId::TemperatureController;
     return state_->temperature_controller_panel_ && state_->temperature_controller_panel_->remoteTec103Selected()
         ? SkyDeviceId::Tec103Remote : SkyDeviceId::Tec103InSitu;
 }
@@ -2967,7 +2969,7 @@ void MainWindow::updateTemperatureTitleButtonsState()
             {
                 enabled = linkOpen;
             }
-            else if (device == VaporView::SkyDeviceId::TemperatureController)
+            else if (device == VaporView::SkyDeviceId::Tec103Remote || device == VaporView::SkyDeviceId::Tec103InSitu)
             {
                 enabled = !connected
                     ? homeDevicePortSelected(device) && !connected && localActionIdle
@@ -3033,6 +3035,15 @@ void MainWindow::updateTemperatureTitleButtonsState()
     };
 
     updateTitleButton(state_->temperature_title_action_btn_, selectedTemperatureDevice());
+    if (!isFpgaRelayPath()) {
+        if (auto *read = findChild<QToolButton*>(QStringLiteral("temperatureFpgaReadParameters"))) {
+            read->show();
+            read->setToolTip(state_->is_english_ ? QStringLiteral("Read TC1 parameters") : QStringLiteral("读取 TC1 参数"));
+            read->setEnabled(homeDeviceConnected(selectedTemperatureDevice()) &&
+                (isUiTestMode() || (state_->rd105_device_session_ &&
+                    state_->rd105_device_session_->operationsAvailable(selectedTemperatureDevice()))));
+        }
+    }
     updateTitleButton(state_->ai8_temperature_title_action_btn_,
                       VaporView::SkyDeviceId::Ai8TemperatureController);
 }
@@ -3041,17 +3052,17 @@ void MainWindow::handleTemperatureTitleButton(VaporView::CommandId command)
 {
     if (isRemoteSkyMode())
     {
-        sendRemoteDeviceCommand(command, VaporView::SkyDeviceId::TemperatureController);
+        sendRemoteDeviceCommand(command, selectedTemperatureDevice());
         return;
     }
 
     switch (command)
     {
     case VaporView::CommandId::ConnectDevice:
-        connectLocalTemperatureController();
+        connectLocalTemperatureController(selectedTemperatureDevice());
         break;
     case VaporView::CommandId::DisconnectDevice:
-        disconnectLocalTemperatureController();
+        disconnectLocalTemperatureController(selectedTemperatureDevice());
         break;
     case VaporView::CommandId::ReconnectDevice:
         reconnectLocalTemperatureController();
@@ -3068,7 +3079,7 @@ void MainWindow::testSetLocalTemperatureCommandObserver(std::function<void(Vapor
 }
 #endif
 
-void MainWindow::connectLocalTemperatureController()
+void MainWindow::connectLocalTemperatureController(VaporView::SkyDeviceId device)
 {
 #ifdef VAPORVIEW_MAIN_WINDOW_TESTING
     if (state_->local_temperature_command_test_observer_)
@@ -3080,21 +3091,23 @@ void MainWindow::connectLocalTemperatureController()
 
     if (isRemoteSkyMode() || state_->connection_attempt_in_progress_ ||
         state_->port_detection_in_progress_ || state_->epsilon_reconfigure_in_progress_ ||
-        homeDeviceConnected(VaporView::SkyDeviceId::TemperatureController))
+        homeDeviceConnected(device))
     {
         return;
     }
 
     updateLocalDeviceConfigFromUi();
-    const QString port = state_->local_device_config_.temperatureController.port;
+    const bool remote = device == VaporView::SkyDeviceId::Tec103Remote;
+    const auto& config = remote ? state_->local_device_config_.tecRemote : state_->local_device_config_.temperatureController;
+    const QString port = config.port;
     const QString selectText = state_->is_english_ ? QStringLiteral("-- Select --") : QStringLiteral("未选择");
     if (port.isEmpty() || port == selectText || port.startsWith(QStringLiteral("--")))
     {
         publishGroundLog(VaporView::LogLevel::Warning,
                          QStringLiteral("device.connection"),
                          QStringLiteral("temperature_controller_connection_rejected_missing_port"),
-                         QStringLiteral("请先选择本地 RD105 串口。"),
-                         {{QStringLiteral("device"), QStringLiteral("RD105")},
+                         QStringLiteral("请先选择本地 TEC103 串口。"),
+                         {{QStringLiteral("device"), QStringLiteral("TEC103")},
                           {QStringLiteral("device_id"), QStringLiteral("temperature_controller")},
                           {QStringLiteral("reason_code"), QStringLiteral("MISSING_ENDPOINT")},
                           {QStringLiteral("ui_dedupe_key"), QStringLiteral("rd105:connect:missing_port")}});
@@ -3102,15 +3115,15 @@ void MainWindow::connectLocalTemperatureController()
         return;
     }
 
-    const QString baudText = state_->local_device_config_.temperatureController.baudText;
+    const QString baudText = config.baudText;
     const auto baud = VaporView::parseSerialBaudRate(baudText);
     if (!baud)
     {
         publishGroundLog(VaporView::LogLevel::Warning,
                          QStringLiteral("device.connection"),
                          QStringLiteral("temperature_controller_connection_rejected_invalid_baud"),
-                         QStringLiteral("RD105 波特率无效。"),
-                         {{QStringLiteral("device"), QStringLiteral("RD105")},
+                         QStringLiteral("TEC103 波特率无效。"),
+                         {{QStringLiteral("device"), QStringLiteral("TEC103")},
                           {QStringLiteral("device_id"), QStringLiteral("temperature_controller")},
                           {QStringLiteral("reason_code"), QStringLiteral("CONFIG_INVALID")},
                           {QStringLiteral("baud_text"), baudText},
@@ -3119,23 +3132,23 @@ void MainWindow::connectLocalTemperatureController()
     }
 
     const bool english = state_->is_english_;
-    const QString rateText = state_->local_device_config_.temperatureRateText;
+    const QString rateText = remote ? state_->local_device_config_.tecRemoteRateText : state_->local_device_config_.temperatureRateText;
     const bool useDefaultRate = isRateUnspecified(rateText);
     const int rate = effectiveRateOrDefault(rateText,
                                             kDefaultTemperatureSampleRateHz,
                                             kMaxTemperatureSampleRateHz);
-    const int slaveAddress = rememberedTemperatureSlaveAddress();
-    state_->temperature_sample_rate_ = rate;
+    const int slaveAddress = rememberedTemperatureSlaveAddress(remote);
+    if (!remote) state_->temperature_sample_rate_ = rate;
     state_->connection_attempt_in_progress_ = true;
     state_->cancel_connection_requested_.store(false);
-    invalidateTemperatureControllerDataUi();
-    startHomeDeviceActionSpinner(VaporView::SkyDeviceId::TemperatureController);
+    state_->current_temperature_controller_.updateTec103(remote, {});
+    startHomeDeviceActionSpinner(device);
     updateConnectionStatus(anyCollectorRunning());
     publishGroundLog(VaporView::LogLevel::Info,
                      QStringLiteral("device.connection"),
                      QStringLiteral("temperature_controller_connection_started"),
-                     QStringLiteral("正在连接本地 RD105 温控器。"),
-                     {{QStringLiteral("device"), QStringLiteral("RD105")},
+                     QStringLiteral("正在连接本地 TEC103 温控器。"),
+                     {{QStringLiteral("device"), QStringLiteral("TEC103")},
                       {QStringLiteral("device_id"), QStringLiteral("temperature_controller")},
                       {QStringLiteral("port"), port},
                       {QStringLiteral("baud"), *baud},
@@ -3143,6 +3156,7 @@ void MainWindow::connectLocalTemperatureController()
                       {QStringLiteral("ui_visibility"), QStringLiteral("details")}});
 
     VaporView::Ground::Devices::LocalTemperatureConnectionRequest request;
+    request.remote = remote;
     request.english = english;
     request.port = port;
     request.baudText = baudText;
@@ -3154,7 +3168,7 @@ void MainWindow::connectLocalTemperatureController()
         std::move(request),
         [this](bool connected, const QString& resultText) {
             QMetaObject::invokeMethod(this, [this, connected, resultText]() {
-                QVariantMap fields{{QStringLiteral("device"), QStringLiteral("RD105")},
+                QVariantMap fields{{QStringLiteral("device"), QStringLiteral("TEC103")},
                                    {QStringLiteral("device_id"), QStringLiteral("temperature_controller")},
                                    {QStringLiteral("ui_visibility"),
                                     connected ? QStringLiteral("details") : QStringLiteral("attention")}};
@@ -3173,7 +3187,7 @@ void MainWindow::connectLocalTemperatureController()
                     publishGroundLog(VaporView::LogLevel::Info,
                                      QStringLiteral("device.connection"),
                                      QStringLiteral("temperature_controller_connected"),
-                                     QStringLiteral("本地 RD105 温控器已连接。"),
+                                     QStringLiteral("本地 TEC103 温控器已连接。"),
                                      fields);
                 }
                 else
@@ -3181,15 +3195,12 @@ void MainWindow::connectLocalTemperatureController()
                     publishGroundLog(VaporView::LogLevel::Error,
                                      QStringLiteral("device.connection"),
                                      QStringLiteral("temperature_controller_connection_failed"),
-                                     QStringLiteral("本地 RD105 温控器连接失败。"),
+                                     QStringLiteral("本地 TEC103 温控器连接失败。"),
                                      fields);
                 }
                 state_->connection_attempt_in_progress_ = false;
                 state_->cancel_connection_requested_.store(false);
-                if (!connected)
-                {
-                    invalidateTemperatureControllerDataUi();
-                }
+                onTemperatureControllerDataReady();
                 updateConnectionStatus(anyCollectorRunning());
                 updateTemperatureTitleButtonsState();
             }, Qt::QueuedConnection);
@@ -3202,14 +3213,14 @@ void MainWindow::connectLocalTemperatureController()
                          QStringLiteral("device.connection"),
                          QStringLiteral("temperature_controller_connection_rejected_busy"),
                          QStringLiteral("另一个本地连接操作正在进行中。"),
-                         {{QStringLiteral("device"), QStringLiteral("RD105")},
+                         {{QStringLiteral("device"), QStringLiteral("TEC103")},
                           {QStringLiteral("device_id"), QStringLiteral("temperature_controller")},
                           {QStringLiteral("reason_code"), QStringLiteral("INVALID_STATE")},
                           {QStringLiteral("ui_dedupe_key"), QStringLiteral("rd105:connect:busy")}});
     }
 }
 
-void MainWindow::disconnectLocalTemperatureController()
+void MainWindow::disconnectLocalTemperatureController(VaporView::SkyDeviceId device)
 {
 #ifdef VAPORVIEW_MAIN_WINDOW_TESTING
     if (state_->local_temperature_command_test_observer_)
@@ -3224,17 +3235,17 @@ void MainWindow::disconnectLocalTemperatureController()
         return;
     }
 
-    if (state_->local_connection_controller_->disconnectTemperatureController())
+    if (state_->local_connection_controller_->disconnectTemperatureController(device == VaporView::SkyDeviceId::Tec103Remote))
     {
         publishGroundLog(VaporView::LogLevel::Info,
                          QStringLiteral("device.connection"),
                          QStringLiteral("temperature_controller_disconnected"),
-                         QStringLiteral("本地 RD105 温控器已断开。"),
-                         {{QStringLiteral("device"), QStringLiteral("RD105")},
+                         QStringLiteral("本地 TEC103 温控器已断开。"),
+                         {{QStringLiteral("device"), QStringLiteral("TEC103")},
                           {QStringLiteral("device_id"), QStringLiteral("temperature_controller")},
                           {QStringLiteral("ui_visibility"), QStringLiteral("details")}});
     }
-    invalidateTemperatureControllerDataUi();
+    onTemperatureControllerDataReady();
     updateConnectionStatus(anyCollectorRunning());
     updateTemperatureTitleButtonsState();
 }
@@ -3255,8 +3266,9 @@ void MainWindow::reconnectLocalTemperatureController()
         return;
     }
 
-    disconnectLocalTemperatureController();
-    QTimer::singleShot(0, this, [this]() { connectLocalTemperatureController(); });
+    const auto device = selectedTemperatureDevice();
+    disconnectLocalTemperatureController(device);
+    QTimer::singleShot(0, this, [this, device]() { connectLocalTemperatureController(device); });
 }
 
 void MainWindow::sendRemoteDeviceCommand(VaporView::CommandId command, VaporView::SkyDeviceId device)
@@ -3361,7 +3373,7 @@ void MainWindow::onRd105SessionOperationStarted(
             temperatureCommandStatusText(command, channel, true));
     }
     QVariantMap fields = temperatureCommandLogFields(command, payload, channel);
-    fields.insert(QStringLiteral("device"), isFpgaRelayPath()?QStringLiteral("TEC103"):QStringLiteral("RD105"));
+    fields.insert(QStringLiteral("device"), homeDeviceDisplayName(channel == 2 ? VaporView::SkyDeviceId::Tec103Remote : VaporView::SkyDeviceId::Tec103InSitu, state_->is_english_));
     if(isFpgaRelayPath()) {fields.insert(QStringLiteral("uart_bridge"),channel==2?QStringLiteral("LC1"):QStringLiteral("LC0"));fields.insert(QStringLiteral("instrument_channel"),1);}
     fields.insert(QStringLiteral("execution_path"),
                   rd105ExecutionPath(state_->rd105_device_session_
@@ -3420,6 +3432,11 @@ void MainWindow::onRd105SessionOperationFinished(
             current.sensor_resistance_ohm=incoming.sensor_resistance_ohm;
             state_->current_temperature_controller_.timestamp=std::max(state_->current_temperature_controller_.timestamp,result.latest_data.timestamp);
         }
+        else if (!isFpgaRelayPath() && result.has_latest_data) {
+            const int index = result.payload.device_id == VaporView::SkyDeviceId::Tec103Remote;
+            if (result.latest_data.timestamp >= state_->current_temperature_controller_.endpoints[index].timestamp)
+                state_->current_temperature_controller_.updateTec103(index, result.latest_data);
+        }
         else if (result.has_latest_data &&
             result.latest_data.timestamp >= state_->current_temperature_controller_.timestamp)
         {
@@ -3447,13 +3464,14 @@ void MainWindow::onRd105SessionOperationFinished(
                     state_->current_temperature_controller_,
                     result.command,
                     result.payload);
-            if(!isFpgaRelayPath())VaporView::Ground::Devices::persistTemperatureSerialSettings(settingsUpdate);
+            const bool remote = result.payload.device_id == VaporView::SkyDeviceId::Tec103Remote;
+            if (!isFpgaRelayPath()) VaporView::Ground::Devices::persistTemperatureSerialSettings(settingsUpdate, remote);
             if (!isFpgaRelayPath() && settingsUpdate.baudRate)
             {
                 const QString baudText = QString::number(*settingsUpdate.baudRate);
-                state_->local_device_config_.temperatureController.baudText = baudText;
+                (remote ? state_->local_device_config_.tecRemote : state_->local_device_config_.temperatureController).baudText = baudText;
                 VaporView::setSerialBaudRateComboText(
-                    state_->device_config_.temperature_baud_combo,
+                    remote ? state_->device_config_.tec_remote_baud_combo : state_->device_config_.temperature_baud_combo,
                     baudText);
             }
         }
@@ -3467,17 +3485,15 @@ void MainWindow::onRd105SessionOperationFinished(
              result.command == VaporView::CommandId::SetTemperatureDeviceAddress &&
              state_->remote_config_session_.loaded)
     {
-        state_->remote_config_session_.desired.temperature_controller.slave_address =
-            static_cast<int>(result.payload.device_address);
-        if (!state_->remote_config_session_.dirty)
-        {
-            state_->remote_config_session_.baseline.temperature_controller.slave_address =
-                state_->remote_config_session_.desired.temperature_controller.slave_address;
-        }
+        const bool remote = result.payload.device_id == VaporView::SkyDeviceId::Tec103Remote;
+        auto& session = state_->remote_config_session_;
+        (remote ? session.desired.tec103_remote : session.desired.temperature_controller).slave_address = result.payload.device_address;
+        if (!session.dirty)
+            (remote ? session.baseline.tec103_remote : session.baseline.temperature_controller).slave_address = result.payload.device_address;
     }
 
     QVariantMap fields = temperatureCommandLogFields(result.command, result.payload, channel);
-    fields.insert(QStringLiteral("device"), isFpgaRelayPath()?QStringLiteral("TEC103"):QStringLiteral("RD105"));
+    fields.insert(QStringLiteral("device"), homeDeviceDisplayName(channel == 2 ? VaporView::SkyDeviceId::Tec103Remote : VaporView::SkyDeviceId::Tec103InSitu, state_->is_english_));
     if(isFpgaRelayPath()) {fields.insert(QStringLiteral("uart_bridge"),channel==2?QStringLiteral("LC1"):QStringLiteral("LC0"));fields.insert(QStringLiteral("instrument_channel"),1);}
     fields.insert(QStringLiteral("execution_path"), rd105ExecutionPath(result.backend));
     fields.insert(QStringLiteral("request_id"), result.request_id);
@@ -3567,10 +3583,10 @@ void MainWindow::sendTemperatureCommand(
         }
         publishUiTestEvent(QStringLiteral("ui_test_temperature_command_applied"),
                            QString(state_->is_english_
-                                       ? "RD105 command applied in memory: %1"
-                                       : "RD105 命令已在内存中应用：%1")
+                                       ? "TEC103 command applied in memory: %1"
+                                       : "TEC103 命令已在内存中应用：%1")
                                .arg(VaporView::commandIdName(command)),
-                           {{QStringLiteral("device"), QStringLiteral("RD105")},
+                           {{QStringLiteral("device"), QStringLiteral("TEC103")},
                             {QStringLiteral("command"), VaporView::commandIdName(command)},
                             {QStringLiteral("channel"), channel}});
         restoreTemperatureCommandUi(command, channel);
@@ -3579,7 +3595,13 @@ void MainWindow::sendTemperatureCommand(
 
     if (state_->rd105_device_session_)
     {
-        state_->rd105_device_session_->sendCommand(command, payload);
+        auto request = payload;
+        if (!isFpgaRelayPath()) {
+            if (isTemperatureCommonCommand(command))
+                request.channel = selectedTemperatureDevice() == VaporView::SkyDeviceId::Tec103Remote ? 2 : 1;
+            request.device_id = request.channel == 2 ? VaporView::SkyDeviceId::Tec103Remote : VaporView::SkyDeviceId::Tec103InSitu;
+        }
+        state_->rd105_device_session_->sendCommand(command, request);
         return;
     }
 
@@ -3591,8 +3613,8 @@ void MainWindow::sendTemperatureCommand(
         : VaporView::Ground::Devices::Rd105Backend::Local;
     result.outcome = VaporView::Ground::Devices::Rd105OperationOutcome::Disconnected;
     result.error_code = VaporView::CommandErrorCode::DeviceNotConnected;
-    result.message = state_->is_english_ ? QStringLiteral("RD105 session is not initialized.")
-                                         : QStringLiteral("RD105 会话尚未初始化。");
+    result.message = state_->is_english_ ? QStringLiteral("TEC103 session is not initialized.")
+                                         : QStringLiteral("TEC103 会话尚未初始化。");
     onRd105SessionOperationFinished(result);
 }
 
@@ -3774,7 +3796,12 @@ void MainWindow::updateDeviceConfigRemoteActionButton(VaporView::SkyDeviceId dev
         button = state_->device_config_.lidar_remote_action_btn;
         break;
     case VaporView::SkyDeviceId::TemperatureController:
+    case VaporView::SkyDeviceId::Tec103InSitu:
+        device = isFpgaRelayPath() ? VaporView::SkyDeviceId::TemperatureController : VaporView::SkyDeviceId::Tec103InSitu;
         button = state_->device_config_.temperature_remote_action_btn;
+        break;
+    case VaporView::SkyDeviceId::Tec103Remote:
+        button = state_->device_config_.tec_remote_remote_action_btn;
         break;
     case VaporView::SkyDeviceId::Ai8TemperatureController:
         button = state_->device_config_.ai8_temperature_remote_action_btn;
@@ -3839,10 +3866,7 @@ void MainWindow::updateDeviceConfigRemoteActionButton(VaporView::SkyDeviceId dev
             ? true
             : remoteMode
                 ? linkOpen
-                : device == VaporView::SkyDeviceId::WaveTcp
-                    ? state_->tcp_wave_panel_ != nullptr
-                    : ((connected && state_->disconnect_btn_ && state_->disconnect_btn_->isEnabled()) ||
-                       (!connected && state_->connect_btn_ && state_->connect_btn_->isEnabled()));
+                : localDeviceActionEnabled(device, connected);
     button->setEnabled(enabled);
 
     const QString actionText = busy

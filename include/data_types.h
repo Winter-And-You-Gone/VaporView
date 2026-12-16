@@ -1,6 +1,7 @@
 #ifndef VaporView_DATA_TYPES_H
 #define VaporView_DATA_TYPES_H
 
+#include <algorithm>
 #include <array>
 #include <chrono>
 #include <cstdint>
@@ -311,6 +312,43 @@ struct TemperatureControllerData
   int device_address = 1;
   int rs485_baud_index = 1;
   int overtemp_output_mode = 1;
+
+  // Direct serial links report independent TC1 snapshots. Legacy and FPGA samples
+  // continue to use the common fields above.
+  struct Endpoint {
+    bool valid = false;
+    double internal = std::numeric_limits<double>::quiet_NaN();
+    uint16_t error = 0;
+    int mode = 0, address = 1, baud = 1, overtemp = 1;
+    std::chrono::steady_clock::time_point timestamp{};
+    std::string error_message;
+  };
+  bool direct = false;
+  std::array<Endpoint, 2> endpoints{};
+
+  void updateTec103(int index, const TemperatureControllerData& sample)
+  {
+    direct = true;
+    endpoints[index] = {sample.valid, sample.internal_temperature_c, sample.error_code,
+        sample.controller_mode, sample.device_address, sample.rs485_baud_index,
+        sample.overtemp_output_mode, sample.timestamp, sample.error_message};
+    channels[index] = sample.valid ? sample.channels[0] : TemperatureControllerChannelData{};
+    valid = endpoints[0].valid || endpoints[1].valid;
+    timestamp = std::max(endpoints[0].timestamp, endpoints[1].timestamp);
+    selectTec103(endpoints[0].valid ? 0 : 1);
+  }
+
+  void selectTec103(int index)
+  {
+    if (!direct) return;
+    const auto& device = endpoints[index];
+    internal_temperature_c = device.internal;
+    error_code = device.error;
+    controller_mode = device.mode;
+    device_address = device.address;
+    rs485_baud_index = device.baud;
+    overtemp_output_mode = device.overtemp;
+  }
 
   std::chrono::steady_clock::time_point timestamp{};
   bool valid = false;

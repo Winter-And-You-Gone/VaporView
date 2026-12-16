@@ -70,7 +70,8 @@ public:
 
     void setLocalAvailable(bool available, const QString& detail = QString());
     void setRemoteAvailable(bool available, const QString& detail = QString());
-    bool operationsAvailable() const;
+    void setRemoteEndpoints(bool inSitu, bool remote, const QString& detail = QString());
+    bool operationsAvailable(SkyDeviceId device = SkyDeviceId::TemperatureController) const;
     bool operationPending() const;
 
     quint64 sendCommand(CommandId command, const TemperatureControllerCommand& payload);
@@ -112,7 +113,7 @@ private:
     Rd105Backend backend_ = Rd105Backend::Local;
     bool english_ = false;
     bool local_available_ = false;
-    bool remote_available_ = false;
+    quint8 remote_endpoints_ = 0;
     QString local_detail_;
     QString remote_detail_;
     quint64 session_generation_ = 1;

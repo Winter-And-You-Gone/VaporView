@@ -1,3 +1,4 @@
+#include "shared/session/Tec103Session.h"
 #include <QScopeGuard>
 #include "SkySessionRecorder.h"
 #include "ppk/PpkProcessor.h"
@@ -1026,7 +1027,7 @@ void SkySessionRecorder::recordTemperatureControllerStatus(quint64 hostTimeUs, c
     }
 
     QStringList row;
-    row.reserve(24);
+    row.reserve(34);
     row << QString::number(hostTimeUs)
         << boolText(data.valid)
         << (std::isfinite(data.internal_temperature_c) ? QString::number(data.internal_temperature_c, 'f', 6) : QString())
@@ -1044,6 +1045,7 @@ void SkySessionRecorder::recordTemperatureControllerStatus(quint64 hostTimeUs, c
             << QString::number(channel.ki)
             << QString::number(channel.kd);
     }
+    VaporView::Session::appendTec103Fields(row, data);
 
     RecordingOutputDevice output(*storage_, temperature_controller_record_file_);
     QTextStream out(&output);

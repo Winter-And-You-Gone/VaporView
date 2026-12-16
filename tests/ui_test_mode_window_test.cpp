@@ -1,6 +1,13 @@
 #include "test_settings_sandbox.h"
 #include "FpgaDeviceController.h"
 #include "ground/main/MainWindow.h"
+#include "ground/main/GroundMainWindowState.h"
+
+struct MainWindowRecordingTestAccess
+{
+    static auto temperature(MainWindow& window) { return window.state_->current_temperature_controller_; }
+};
+
 #include "ground/main/UiTestReplayWindow.h"
 #include <QSlider>
 #include <QElapsedTimer>
@@ -994,6 +1001,14 @@ int main(int argc, char **argv)
             write(name + "/session.json", "{\"recording_origin\":\"ground\"}");
             write(name + "/sensors/sensor_summary.csv", "record_timestamp_us,epsilon_valid,nav_lat_deg,nav_lon_deg,nav_height_m\n1000000,1,"
                 + QByteArray::number(latitude) + ",120,7\n1200000,1," + QByteArray::number(latitude + 1) + ",120,8\n");
+            if (latitude == 30)
+                write(name + "/sensors/laser_temperature_controller.csv",
+                    "host_time_us,valid,ch1_device_id,ch1_valid,ch1_internal_temperature_c,ch1_error_code,"
+                    "ch2_device_id,ch2_valid,ch2_internal_temperature_c,ch2_error_code\n"
+                    "1000000,true,11,true,21.25,2,12,true,33.75,17\n");
+            else
+                write(name + "/sensors/rd105_temperature_controller.csv",
+                    "host_time_us,valid,internal_temperature_c,error_code\n1000000,true,19.5,9\n");
             require(dir.mkpath(name + "/raw"), "create waveform directory");
             namespace Raw = VaporView::SessionRawDat;
             QFile wave(dir.filePath(name + "/raw/waveform.dat"));
@@ -1041,6 +1056,11 @@ int main(int argc, char **argv)
         source->loadSession(first);
         require(loading->isVisible() && loading->value() == 0, "folder load shows progress immediately");
         require(waitForLatitude(31) && slider->value() == slider->maximum(), "session runs through final sample");
+        const auto dual = MainWindowRecordingTestAccess::temperature(*window);
+        require(dual.direct && dual.endpoints[0].valid && dual.endpoints[1].valid &&
+                dual.endpoints[0].internal == 21.25 && dual.endpoints[1].internal == 33.75 &&
+                dual.endpoints[0].error == 2 && dual.endpoints[1].error == 17,
+                "replay restores both independent TEC103 samples");
         require(!loading->isVisible(), "load completion hides loading progress");
         const auto *choose = source->findChild<QPushButton *>("replayChoose");
         require(choose && choose->isVisible() && choose->mapTo(source, QPoint()).y() + choose->height() <=
@@ -1051,6 +1071,9 @@ int main(int argc, char **argv)
         play->click();
         source->loadSession(second);
         require(waitForLatitude(41), "replacing a playing session delivers the new file");
+        const auto legacy = MainWindowRecordingTestAccess::temperature(*window);
+        require(!legacy.direct && legacy.valid && legacy.internal_temperature_c == 19.5 && legacy.error_code == 9,
+                "historical RD105 replay retains its common fields without stale direct endpoints");
         source->loadSession(settingsDirectory.filePath("invalid.json"));
         auto *sourceLabel = source->findChild<QLabel *>("replaySource");
         QElapsedTimer errorTimeout;

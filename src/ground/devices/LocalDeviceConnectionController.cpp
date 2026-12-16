@@ -1,3 +1,4 @@
+#include "shared/session/Tec103Session.h"
 #include "ground/devices/LocalDeviceConnectionController.h"
 
 #include "ground/devices/EpsilonConfigurationService.h"
@@ -133,6 +134,10 @@ public:
         if (collectors.temperature_controller && collectors.temperature_controller->isRunning())
         {
             collectors.temperature_controller->setSampleRate(configuration.temperatureRateHz);
+        }
+        if (collectors.tec103_remote && collectors.tec103_remote->isRunning())
+        {
+            collectors.tec103_remote->setSampleRate(configuration.tecRemoteRateHz);
         }
         if (collectors.ai8_temperature_controller && collectors.ai8_temperature_controller->isRunning())
         {
@@ -285,16 +290,23 @@ public:
         const TemperatureControllerCommand& payload)
     {
         LocalTemperatureCommandResult result;
-        const auto collector = registry.snapshot().temperature_controller;
+        const auto collectors = registry.snapshot();
+        const bool remote = payload.device_id == SkyDeviceId::Tec103Remote;
+        if (payload.channel != (remote ? 2 : 1)) return result;
+        const auto collector = remote ? collectors.tec103_remote : collectors.temperature_controller;
         if (!collector || !collector->isRunning())
         {
             return result;
         }
 
-        const quint8 channel = payload.channel == 0 ? 1 : payload.channel;
+        constexpr quint8 channel = 1;
         bool confirmed = false;
         switch (command)
         {
+        case CommandId::QueryDeviceStatus: {
+            confirmed = collector->refreshTc1();
+            break;
+        }
         case CommandId::SetTemperatureTarget:
             confirmed = collector->setTargetTemperature(channel, payload.target_temperature_c);
             break;
@@ -414,6 +426,16 @@ private:
         }
     }
 
+    void configureTemperatureRecording(TemperatureControllerCollector& collector, bool remote)
+    {
+        collector.setRawFrameCallback(
+            [this, remote](uint64_t timestampUs, uint16_t recordType, const uint8_t *data, size_t size) {
+                if (!callbacks.rawLaserTemperatureControllerResponse) return;
+                recordType = VaporView::Session::tec103RawRecordType(remote, recordType);
+                callbacks.rawLaserTemperatureControllerResponse(timestampUs, recordType, data, size);
+            });
+    }
+
     void runTemperature(
         LocalTemperatureConnectionRequest request,
         std::function<void(bool, const QString&)> completion)
@@ -423,8 +445,8 @@ private:
         {
             postConnectionLog(VaporView::LogLevel::Warning,
                               QStringLiteral("local_temperature_connection_rejected_unsupported_baud"),
-                              QStringLiteral("RD105 主机串口波特率不受设备支持。"),
-                              {{QStringLiteral("device"), QStringLiteral("RD105")},
+                              QStringLiteral("TEC103 主机串口波特率不受设备支持。"),
+                              {{QStringLiteral("device"), QStringLiteral("TEC103")},
                                {QStringLiteral("port"), request.port},
                                {QStringLiteral("configured_baud"), request.baudText},
                                {QStringLiteral("error_code"), QStringLiteral("UNSUPPORTED_BAUD_RATE")},
@@ -435,12 +457,13 @@ private:
             {
                 completion(false,
                            request.english
-                               ? QStringLiteral("[RD105] Invalid host serial baud rate.")
-                               : QStringLiteral("[RD105] 主机串口波特率无效。"));
+                               ? QStringLiteral("[TEC103] Invalid host serial baud rate.")
+                               : QStringLiteral("[TEC103] 主机串口波特率无效。"));
             }
             return;
         }
         auto collector = std::make_shared<TemperatureControllerCollector>();
+        configureTemperatureRecording(*collector, request.remote);
         collector->setEnglish(request.english);
         collector->setSampleRate(request.sampleRateHz);
         collector->setSlaveAddress(static_cast<uint8_t>(request.slaveAddress));
@@ -460,43 +483,43 @@ private:
         if (!opened)
         {
             resultText = QString(request.english
-                    ? "[RD105] Failed to open %1: %2"
-                    : "[RD105] 打开 %1 失败：%2")
+                    ? "[TEC103] Failed to open %1: %2"
+                    : "[TEC103] 打开 %1 失败：%2")
                 .arg(request.port, QString::fromStdString(collector->getLastError()));
         }
         else if (cancel.load())
         {
             resultText = request.english
-                ? QStringLiteral("[RD105] Connection canceled.")
-                : QStringLiteral("[RD105] 已取消连接。");
+                ? QStringLiteral("[TEC103] Connection canceled.")
+                : QStringLiteral("[TEC103] 已取消连接。");
         }
         else if (!collector->checkDeviceResponse())
         {
             resultText = cancel.load()
                 ? (request.english
-                       ? QStringLiteral("[RD105] Connection canceled.")
-                       : QStringLiteral("[RD105] 已取消连接。"))
+                       ? QStringLiteral("[TEC103] Connection canceled.")
+                       : QStringLiteral("[TEC103] 已取消连接。"))
                 : (request.english
-                       ? QStringLiteral("[RD105] Initialization failed; see the preceding log for details.")
-                       : QStringLiteral("[RD105] 初始化失败，请查看上方日志。"));
+                       ? QStringLiteral("[TEC103] Initialization failed; see the preceding log for details.")
+                       : QStringLiteral("[TEC103] 初始化失败，请查看上方日志。"));
         }
         else if (!collector->startStreaming())
         {
             resultText = request.english
-                ? QStringLiteral("[RD105] Failed to start polling.")
-                : QStringLiteral("[RD105] 启动轮询失败。");
+                ? QStringLiteral("[TEC103] Failed to start polling.")
+                : QStringLiteral("[TEC103] 启动轮询失败。");
         }
         else
         {
-            auto previous = registry.replaceTemperatureController(collector, request.english);
+            auto previous = registry.replaceTemperatureController(collector, request.english, request.remote);
             if (previous)
             {
                 previous->stop();
             }
             connected = true;
             resultText = QString(request.english
-                    ? "[RD105] Connected: %1 @ %2, address %3, polling %4 Hz%5"
-                    : "[RD105] 已连接：%1 @ %2，站号 %3，轮询 %4 Hz%5")
+                    ? "[TEC103] Connected: %1 @ %2, address %3, polling %4 Hz%5"
+                    : "[TEC103] 已连接：%1 @ %2，站号 %3，轮询 %4 Hz%5")
                 .arg(request.port, request.baudText)
                 .arg(request.slaveAddress)
                 .arg(request.sampleRateHz)
@@ -541,6 +564,7 @@ private:
         collectors.hc2a->setProtocol(request.humidityProtocol);
         collectors.lidar = std::make_shared<LidarCollector>();
         collectors.temperature_controller = std::make_shared<TemperatureControllerCollector>();
+        collectors.tec103_remote = std::make_shared<TemperatureControllerCollector>();
         collectors.ai8_temperature_controller = std::make_shared<Ai8TemperatureControllerCollector>();
         registry.replaceAll(collectors, useEnglish);
 
@@ -557,6 +581,9 @@ private:
         collectors.temperature_controller->setSampleRate(request.temperatureController.sampleRateHz);
         collectors.temperature_controller->setSlaveAddress(
             static_cast<uint8_t>(request.temperatureSlaveAddress));
+        collectors.tec103_remote->setSampleRate(request.tecRemote.sampleRateHz);
+        collectors.tec103_remote->setSlaveAddress(
+            static_cast<uint8_t>(request.tecRemoteSlaveAddress));
         collectors.ai8_temperature_controller->setSampleRate(
             request.ai8TemperatureController.sampleRateHz);
         collectors.ai8_temperature_controller->setSlaveAddress(
@@ -567,12 +594,14 @@ private:
         collectors.hc2a->setLogCallback(collectorLog);
         collectors.lidar->setLogCallback(collectorLog);
         collectors.temperature_controller->setLogCallback(collectorLog);
+        collectors.tec103_remote->setLogCallback(collectorLog);
         collectors.ai8_temperature_controller->setLogCallback(collectorLog);
         collectors.epsilon->setCancelCallback(cancelRequested);
         collectors.ptb->setCancelCallback(cancelRequested);
         collectors.hc2a->setCancelCallback(cancelRequested);
         collectors.lidar->setCancelCallback(cancelRequested);
         collectors.temperature_controller->setCancelCallback(cancelRequested);
+        collectors.tec103_remote->setCancelCallback(cancelRequested);
         collectors.ai8_temperature_controller->setCancelCallback(cancelRequested);
 
         collectors.epsilon->setRawFrameCallback(
@@ -613,19 +642,8 @@ private:
                                             size);
                 }
             });
-        collectors.temperature_controller->setRawFrameCallback(
-            [this](uint64_t timestampUs,
-                   uint16_t recordType,
-                   const uint8_t *data,
-                   size_t size) {
-                if (callbacks.rawLaserTemperatureControllerResponse)
-                {
-                    callbacks.rawLaserTemperatureControllerResponse(timestampUs,
-                                                                     recordType,
-                                                                     data,
-                                                                     size);
-                }
-            });
+        configureTemperatureRecording(*collectors.temperature_controller, false);
+        configureTemperatureRecording(*collectors.tec103_remote, true);
         collectors.ai8_temperature_controller->setRawFrameCallback(
             [this](uint64_t timestampUs,
                    quint16 recordType,
@@ -757,8 +775,8 @@ private:
                 if (abortIfRequested()) return -1;
                 postConnectionLog(VaporView::LogLevel::Warning,
                         QStringLiteral("local_device_no_response"),
-                        tag == QStringLiteral("RD105")
-                            ? QStringLiteral("RD105 初始化失败，未通过设备响应检测。")
+                        tag == QStringLiteral("TEC103")
+                            ? QStringLiteral("TEC103 初始化失败，未通过设备响应检测。")
                             : QStringLiteral("本地设备无响应，请检查电源和连接线。"),
                         {{QStringLiteral("device"), tag},
                          {QStringLiteral("port"), settings.port},
@@ -951,38 +969,18 @@ private:
             return false;
         }) < 0) return;
 
-        if (connectCollector(QStringLiteral("RD105"),
-                             request.temperatureController,
-                             VaporView::rd105BaudCapabilities(),
-                             collectors.temperature_controller.get(),
-                             [](int baud) { return SerialConfig::N81(baud); },
-                             [&]() {
-            collectors.temperature_controller->setDataCallback(
-                [this]() { notifyData(LocalDeviceKind::TemperatureController); });
-            if (request.temperatureController.skipDeviceRate)
-            {
-                postConnectionLog(VaporView::LogLevel::Info,
-                        QStringLiteral("temperature_polling_rate_defaulted"),
-                        QStringLiteral("RD105 轮询频率保持不设定，使用默认主机轮询频率。"),
-                        {{QStringLiteral("device"), QStringLiteral("RD105")},
-                         {QStringLiteral("effective_rate_hz"), request.temperatureController.sampleRateHz}});
-            }
-            else
-            {
-                postConnectionLog(VaporView::LogLevel::Info,
-                        QStringLiteral("temperature_polling_rate_updated"),
-                        QStringLiteral("RD105 轮询频率已更新。"),
-                        {{QStringLiteral("device"), QStringLiteral("RD105")},
-                         {QStringLiteral("requested_rate_hz"), request.temperatureController.sampleRateHz}});
-            }
-            if (collectors.temperature_controller->startStreaming()) return true;
-            postConnectionLog(VaporView::LogLevel::Error,
-                    QStringLiteral("local_device_stream_start_failed"),
-                    QStringLiteral("本地设备数据流启动失败。"),
-                    {{QStringLiteral("device"), QStringLiteral("RD105")},
-                     {QStringLiteral("error_code"), QStringLiteral("STREAM_START_FAILED")}});
-            return false;
-        }) < 0) return;
+        for (bool remote : {false, true})
+        {
+            auto& controller = remote ? collectors.tec103_remote : collectors.temperature_controller;
+            const auto& settings = remote ? request.tecRemote : request.temperatureController;
+            if (connectCollector(remote ? QStringLiteral("遥测 TEC103") : QStringLiteral("原位 TEC103"),
+                                 settings, VaporView::rd105BaudCapabilities(), controller.get(),
+                                 [](int baud) { return SerialConfig::N81(baud); },
+                                 [&]() {
+                controller->setDataCallback([this]() { notifyData(LocalDeviceKind::TemperatureController); });
+                return controller->startStreaming();
+            }) < 0) return;
+        }
 
         if (connectCollector(QStringLiteral("AI-8288"),
                              request.ai8TemperatureController,
@@ -1164,9 +1162,9 @@ LocalTemperatureCommandResult LocalDeviceConnectionController::sendTemperatureCo
     return impl_->sendTemperatureCommand(command, payload);
 }
 
-bool LocalDeviceConnectionController::disconnectTemperatureController()
+bool LocalDeviceConnectionController::disconnectTemperatureController(bool remote)
 {
-    auto collector = impl_->registry.takeTemperatureController();
+    auto collector = impl_->registry.takeTemperatureController(remote);
     if (!collector)
     {
         return false;

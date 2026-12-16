@@ -117,7 +117,7 @@ TemperatureSerialSettingsUpdate applyConfirmedTemperatureCommand(
     return settingsUpdate;
 }
 
-void persistTemperatureSerialSettings(const TemperatureSerialSettingsUpdate& update)
+void persistTemperatureSerialSettings(const TemperatureSerialSettingsUpdate& update, bool remote)
 {
     if (!update.slaveAddress && !update.baudRate)
     {
@@ -129,13 +129,13 @@ void persistTemperatureSerialSettings(const TemperatureSerialSettingsUpdate& upd
     if (update.slaveAddress)
     {
         VaporView::setPersistentSetting(settings,
-            QStringLiteral("serial/temperature_slave_address"),
+            remote ? QStringLiteral("serial/tec_remote_slave_address") : QStringLiteral("serial/temperature_slave_address"),
             *update.slaveAddress);
     }
     if (update.baudRate)
     {
         VaporView::setPersistentSetting(settings,
-            QStringLiteral("serial/temperature_baud"),
+            remote ? QStringLiteral("serial/tec_remote_baud") : QStringLiteral("serial/temperature_baud"),
             QString::number(*update.baudRate));
     }
 }

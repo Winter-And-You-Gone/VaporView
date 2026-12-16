@@ -136,6 +136,7 @@ VaporView::SkyConfig testConfig()
     config.sht45={true,QStringLiteral("/dev/test-internal-sht"),115200,1.0,{}};
     config.lidar = {true, QStringLiteral("/dev/test-lidar"), 460800, 100.0};
     config.temperature_controller = {true, QStringLiteral("/dev/test-rd105"), 38400, 5.0, 1};
+    config.tec103_remote = {true, QStringLiteral("/dev/test-remote-tec"), 38400, 5.0, 1};
     config.ai8_temperature_controller = {true, QStringLiteral("/dev/test-ai8"), 19200, 5.0, 1};
     config.wave_tcp = {true, QStringLiteral("127.0.0.1"), 9, 10, 0, 0};
     config.telemetry = {10.0, 10.0, 2.0, 2.0, 2.0};
@@ -1177,7 +1178,8 @@ int main(int argc, char **argv)
                        hasConnectedDevice(lastStatus, VaporView::SkyDeviceId::Ptb) &&
                        hasConnectedDevice(lastStatus, VaporView::SkyDeviceId::Hc2a) &&
                        hasConnectedDevice(lastStatus, VaporView::SkyDeviceId::Lidar) &&
-                       hasConnectedDevice(lastStatus, VaporView::SkyDeviceId::TemperatureController) &&
+                       hasConnectedDevice(lastStatus, VaporView::SkyDeviceId::Tec103InSitu) &&
+                       hasConnectedDevice(lastStatus, VaporView::SkyDeviceId::Tec103Remote) &&
                        hasConnectedDevice(lastStatus, VaporView::SkyDeviceId::Ai8TemperatureController) &&
                        hasConnectedDevice(lastStatus, VaporView::SkyDeviceId::WaveTcp);
             }, &process, 10000),
@@ -1219,7 +1221,45 @@ int main(int argc, char **argv)
     require(waitUntil([&]{return acks.contains(seq)&&controller.deviceState(VaporView::SkyDeviceId::Bmp390)==VaporView::DeviceState::Connected;},&process),
         "individual internal bridge reconnect uses its own retained Sky configuration");
 
+    for (int i : {0, 1}) {
+        const auto id = i ? VaporView::SkyDeviceId::Tec103Remote : VaporView::SkyDeviceId::Tec103InSitu;
+        const auto peer = i ? VaporView::SkyDeviceId::Tec103InSitu : VaporView::SkyDeviceId::Tec103Remote;
+        const auto before = lastRd105.channels[1 - i].sample_time_us;
+        seq = controller.sendCommand(VaporView::CommandId::DisconnectDevice,
+            VaporView::TelemetryCodec::serializeDeviceCommand(id));
+        require(waitUntil([&] {
+            return acks.contains(seq) && acks.value(seq).error_code == VaporView::CommandErrorCode::Ok &&
+                controller.deviceState(id) == VaporView::DeviceState::Disconnected &&
+                controller.deviceState(peer) == VaporView::DeviceState::Connected &&
+                lastRd105.direct && !lastRd105.endpoints[i].valid && lastRd105.endpoints[1 - i].valid &&
+                !lastRd105.channels[i].sample_time_us && lastRd105.channels[1 - i].sample_time_us > before &&
+                !controller.lastDeviceDataMs(id);
+        }, &process), "disconnecting either TEC103 clears its sample while its peer continues");
+        seq = controller.sendCommand(VaporView::CommandId::ConnectDevice,
+            VaporView::TelemetryCodec::serializeDeviceCommand(id));
+        require(waitUntil([&] {
+            return acks.contains(seq) && acks.value(seq).error_code == VaporView::CommandErrorCode::Ok &&
+                controller.deviceState(id) == VaporView::DeviceState::Connected &&
+                lastRd105.endpoints[0].valid && lastRd105.endpoints[1].valid &&
+                lastRd105.channels[i].sample_time_us && controller.lastDeviceDataMs(id);
+        }, &process), "both TEC103s can independently rejoin the direct Sky link");
+    }
+
+    for (const auto command : {VaporView::CommandId::DisconnectDevice, VaporView::CommandId::ConnectDevice}) {
+        const bool connected = command == VaporView::CommandId::ConnectDevice;
+        for (const auto id : {VaporView::SkyDeviceId::Tec103InSitu, VaporView::SkyDeviceId::Tec103Remote}) {
+            seq = controller.sendCommand(command, VaporView::TelemetryCodec::serializeDeviceCommand(id));
+            require(waitUntil([&] {
+                return acks.contains(seq) && acks.value(seq).error_code == VaporView::CommandErrorCode::Ok &&
+                    lastRd105.endpoints[id == VaporView::SkyDeviceId::Tec103Remote].valid == connected;
+            }, &process), "each TEC103 transition sends a snapshot even when the last sample is lost");
+        }
+        require(lastRd105.direct && lastRd105.valid == connected,
+                "aggregate validity follows the last disconnect and subsequent recovery");
+    }
+
     VaporView::TemperatureControllerCommand rd105Command;
+    rd105Command.device_id = VaporView::SkyDeviceId::Tec103InSitu;
     rd105Command.channel = 1;
     rd105Command.target_temperature_c = 31.0;
     seq = controller.sendCommand(

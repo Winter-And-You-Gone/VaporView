@@ -1,3 +1,4 @@
+#include "shared/session/Tec103Session.h"
 #include "ground/session/GroundRecordingService.h"
 #include "FailingRecordingStorage.h"
 #include "shared/session/SessionDeviceConfig.h"
@@ -79,6 +80,11 @@ int main(int argc, char **argv)
         require(!recorder.recordTemperatureControllerStatus(2'000'002, temperature),
                 "paused recording rejects semantic temperature status");
         require(recorder.start(options), "resume semantic temperature recording");
+        temperature.direct = true;
+        temperature.endpoints[0] = {true, 21.25, 2};
+        temperature.endpoints[1] = {true, 33.75, 17};
+        temperature.channels[0].sample_time_us = 100;
+        temperature.channels[1].sample_time_us = 200;
         require(recorder.recordTemperatureControllerStatus(2'000'003, temperature),
                 "resumed recording accepts semantic temperature status");
         require(!recorder.stop().writeFailed, "semantic temperature recording stops without errors");
@@ -96,7 +102,13 @@ int main(int argc, char **argv)
                 "ground semantic temperature header exactly matches shared Sky header");
         const auto first = lines[1].split(',');
         const auto second = lines[2].split(',');
-        require(first.size() == 24 && second.size() == 24 &&
+        using VaporView::Session::tec103RawRecordType;
+        require(tec103RawRecordType(false, 3) == 3 && tec103RawRecordType(true, 3) == 0x3003 &&
+                tec103RawRecordType(true, 7) == 0x3007 && tec103RawRecordType(true, 0x1002) == 0x2002,
+                "RAW common registers preserve source independently of channel registers");
+        require(lines[2].endsWith(",11,true,21.250000,2,100,12,true,33.750000,17,200"),
+                "both TEC103 identities, temperatures, errors and sample times are recorded");
+        require(first.size() == 34 && second.size() == 34 &&
                     first[0] == "2000001" && second[0] == "2000003" && first[1] == "true" && first[3] == "2",
                 "semantic temperature host timestamps, validity and error are preserved");
         require(first[4] == "27.300000" && first[5] == "53.408940" && first[6] == "18.000000" &&

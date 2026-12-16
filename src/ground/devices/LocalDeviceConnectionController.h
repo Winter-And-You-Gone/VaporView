@@ -52,6 +52,7 @@ struct LocalDeviceConfig
     LocalSerialDeviceSettings sht45{true, false, {}, QStringLiteral("115200"), 1, false};
     LocalSerialDeviceSettings lidar{true, true, {}, QStringLiteral("460800"), 1, false};
     LocalSerialDeviceSettings temperatureController{true, true, {}, QStringLiteral("38400"), 1, false};
+    LocalSerialDeviceSettings tecRemote{true, true, {}, QStringLiteral("38400"), 1, false};
     LocalSerialDeviceSettings ai8TemperatureController{true, true, {}, QStringLiteral("19200"), 5, false};
     bool waveTcpEnabled = true;
 
@@ -63,6 +64,7 @@ struct LocalDeviceConfig
     QString hc2aRateText = QStringLiteral("1");
     QString lidarRateText = QStringLiteral("1");
     QString temperatureRateText = QStringLiteral("1");
+    QString tecRemoteRateText = QStringLiteral("1");
     QString ai8RateText = QStringLiteral("5");
 
     // PTB/HC2A keep independent port/baud values per source.  The active values
@@ -87,10 +89,12 @@ struct LocalConnectionRequest
     LocalSerialDeviceSettings hc2a;
     LocalSerialDeviceSettings lidar;
     LocalSerialDeviceSettings temperatureController;
+    LocalSerialDeviceSettings tecRemote;
     LocalSerialDeviceSettings ai8TemperatureController;
     PressureSensorProtocol pressureProtocol = PressureSensorProtocol::Ptb210;
     HumiditySensorProtocol humidityProtocol = HumiditySensorProtocol::Hc2aRoAscii;
     int temperatureSlaveAddress = 1;
+    int tecRemoteSlaveAddress = 1;
     int ai8SlaveAddress = 1;
     std::map<uint8_t, int> epsilonPacketRates;
     int epsilonConfiguredRateHz = 100;
@@ -109,6 +113,7 @@ struct LocalTemperatureConnectionRequest
     int sampleRateHz = 1;
     int slaveAddress = 1;
     bool usesDefaultRate = false;
+    bool remote = false;
 };
 
 struct LocalConnectionLogEntry
@@ -144,6 +149,7 @@ struct LocalSampleRateConfiguration
     int lidarRateHz = 1;
     bool applyLidarDeviceRate = true;
     int temperatureRateHz = 1;
+    int tecRemoteRateHz = 1;
     int ai8TemperatureRateHz = 5;
 };
 
@@ -213,7 +219,7 @@ public:
     LocalTemperatureCommandResult sendTemperatureCommand(
         CommandId command,
         const TemperatureControllerCommand& payload);
-    bool disconnectTemperatureController();
+    bool disconnectTemperatureController(bool remote = false);
     LocalAi8OperationResult readAi8Page(
         Ai8TemperatureControllerProtocol::Page page,
         const Ai8TemperatureControllerProtocol::Selection& selection);

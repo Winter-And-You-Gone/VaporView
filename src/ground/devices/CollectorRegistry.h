@@ -18,6 +18,7 @@ struct CollectorSet
     std::shared_ptr<VaporView::Hc2aCollector> hc2a;
     std::shared_ptr<VaporView::LidarCollector> lidar;
     std::shared_ptr<VaporView::TemperatureControllerCollector> temperature_controller;
+    std::shared_ptr<VaporView::TemperatureControllerCollector> tec103_remote;
     std::shared_ptr<VaporView::Ai8TemperatureControllerCollector> ai8_temperature_controller;
 };
 
@@ -28,8 +29,8 @@ public:
     void replaceAll(CollectorSet collectors, bool english);
     std::shared_ptr<VaporView::TemperatureControllerCollector> replaceTemperatureController(
         std::shared_ptr<VaporView::TemperatureControllerCollector> collector,
-        bool english);
-    std::shared_ptr<VaporView::TemperatureControllerCollector> takeTemperatureController();
+        bool english, bool remote = false);
+    std::shared_ptr<VaporView::TemperatureControllerCollector> takeTemperatureController(bool remote = false);
     bool anyRunning() const;
     void setEnglish(bool english);
     void stopAll();

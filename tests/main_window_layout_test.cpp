@@ -1,8 +1,10 @@
+#include "ground/devices/Ai8DisplayChannels.h"
 #include "ground/devices/H300RadioLinkMonitor.h"
 #include "shared/theme/AppTheme.h"
 #include "shared/theme/ComboBoxStyle.h"
 #include "shared/theme/TopLevelCardStyle.h"
 #include "ground/main/MainWindow.h"
+#include "ground/widgets/NavigationTabs.h"
 #include "ground/session/SessionViewerWindow.h"
 #include "ground/main/RecordingStatusView.h"
 #include "ground/main/GroundMainWindowSupport.h"
@@ -360,7 +362,7 @@ void requireAboutDialogLayout(MainWindow *window,
                                      aboutLabels.cend(),
                                      [](QLabel *label) {
                                          return label && (label->text().contains(QStringLiteral("EPSILON")) ||
-                                                          label->text().contains(QStringLiteral("RD105")));
+                                                          label->text().contains(QStringLiteral("原位 TEC103")));
                                      }),
                 "about dialog omits the supported hardware summary");
         require(!logo->pixmap().isNull() && logo->width() == logo->height(),
@@ -856,7 +858,7 @@ void requireTemperatureOverviewHeaderStable(QWidget *window)
     require(panel != nullptr, "RD105 overview exists for header alignment checks");
     const auto values = panel->titleStatusWidget()->findChildren<QLabel *>(
         QStringLiteral("temperatureOverviewValuePill"));
-    require(values.size() == 4, "RD105 header contains both channels' target and current values");
+    require(values.size() == 4, "TEC103 header contains both channels' target and current values");
     auto positions = [&]() {
         activateLayouts(window);
         QVector<QPair<QRect, qreal>> result;
@@ -1288,8 +1290,8 @@ void requireHomeDeviceColumnsAligned(QWidget *scope)
                                                 Qt::FindDirectChildrenOnly);
         capsules.removeIf([](QLabel* w){ return w->isHidden(); });
         actionButtons.removeIf([](QToolButton* w){ return w->isHidden(); });
-        require(capsules.size() == 5 && actionButtons.size() == capsules.size(),
-                "each device column has five capsules and their connection actions");
+        require(capsules.size() == (columnIndex == 0 ? 6 : 5) && actionButtons.size() == capsules.size(),
+                "both columns include independent TEC103 capsules and their connection actions");
         for (int i = 1; i < capsules.size(); ++i)
         {
             require(capsules.at(0)->width() == capsules.at(i)->width(),
@@ -1375,8 +1377,8 @@ void requireHomeDeviceGeometryStableAcrossCardResize(QWidget *scope,
     {
         if (!button->isHidden()) controls.append(button);
     }
-    require(controls.size() == 20,
-            "home device resize check covers ten capsules and ten action icons");
+    require(controls.size() == 22,
+            "home device resize check covers eleven capsules and eleven action icons");
 
     std::vector<std::pair<QWidget *, QRect>> originalGeometries;
     originalGeometries.reserve(static_cast<std::size_t>(controls.size()));
@@ -3214,7 +3216,7 @@ void requireDarkAi8OverviewCapsulesReadable(MainWindow& window)
             "dark AI-8 overview is visible on the home page");
     const QList<QFrame *> cells = overview->findChildren<QFrame *>(
         QStringLiteral("ai8TemperatureOverviewCell"));
-    require(cells.size() == 8, "dark AI-8 overview has all eight temperature capsules");
+    require(cells.size() == VaporView::Ground::kAi8DisplayChannels, "dark AI-8 overview has a capsule for each displayed channel");
 
     const QImage overviewWindowImage = window.grab().toImage();
     const qreal imageRatio = overviewWindowImage.devicePixelRatio();
@@ -6732,6 +6734,7 @@ int main(int argc, char **argv)
         settings.setValue(QStringLiteral("serial/hc2a_baud"), QStringLiteral("19200"));
 #ifdef Q_OS_WIN
         settings.setValue(QStringLiteral("serial/temperature_port"), QStringLiteral("COM9"));
+        settings.setValue(QStringLiteral("serial/tec_remote_port"), QStringLiteral("COM14"));
         QSettings(QSettings::defaultFormat(),
                   QSettings::UserScope,
                   QStringLiteral("VaporView"),
@@ -6739,6 +6742,7 @@ int main(int argc, char **argv)
             .setValue(QStringLiteral("ports"), QStringList{QStringLiteral("COM9")});
 #else
         settings.setValue(QStringLiteral("serial/temperature_port"), QStringLiteral("/dev/ttyRD105"));
+        settings.setValue(QStringLiteral("serial/tec_remote_port"), QStringLiteral("/dev/ttyRemoteTec"));
         QSettings(QSettings::defaultFormat(),
                   QSettings::UserScope,
                   QStringLiteral("VaporView"),
@@ -7186,7 +7190,7 @@ int main(int argc, char **argv)
                 recordingStatusDetail.contains(QStringLiteral("RAW HC2A")) &&
                 recordingStatusDetail.contains(QStringLiteral("SDFM300")) &&
                 recordingStatusDetail.contains(QStringLiteral("RAW WAVE")) &&
-                recordingStatusDetail.contains(QStringLiteral("RAW RD105")) &&
+                recordingStatusDetail.contains(QStringLiteral("RAW TEC103")) &&
                 recordingStatusDetail.contains(QStringLiteral("RAW AI-8288")),
             "recording status uses hardware model names");
     require(!recordingStatusDetail.contains(QStringLiteral("RAW 激光温控")) &&
@@ -8371,8 +8375,8 @@ int main(int argc, char **argv)
 
     const QList<QLabel*> homeDeviceCapsules =
         window.findChildren<QLabel *>(QStringLiteral("homeDeviceStatusCapsule"));
-    require(std::count_if(homeDeviceCapsules.begin(),homeDeviceCapsules.end(),[](QLabel* w){return !w->isHidden();}) == 10,
-            "home device overview includes all ten status capsules");
+    require(std::count_if(homeDeviceCapsules.begin(),homeDeviceCapsules.end(),[](QLabel* w){return !w->isHidden();}) == 11,
+            "home device overview includes all eleven status capsules");
     QStringList homeDeviceNames;
     for (auto *capsule : homeDeviceCapsules)homeDeviceNames.append(capsule->text());
     require(homeDeviceNames.contains(QStringLiteral("BMP390 气压")) &&
@@ -8449,7 +8453,7 @@ int main(int argc, char **argv)
     bool hasTemperatureHomeCapsule = false;
     for (QLabel *capsule : homeDeviceCapsules)
     {
-        if (capsule->text().contains(QStringLiteral("RD105")))
+        if (capsule->text().contains(QStringLiteral("原位 TEC103")))
         {
             hasTemperatureHomeCapsule = true;
             break;
@@ -9625,7 +9629,7 @@ int main(int argc, char **argv)
         temperaturePageForLayout->findChildren<QLabel *>(QStringLiteral("sectionTitleLabel"));
     for (QLabel *label : temperaturePageTitleLabels)
     {
-        if (label->text().contains(QStringLiteral("RD105激光驱动板温控器")))
+        if (label->text().contains(QStringLiteral("TEC103 激光温控")))
         {
             temperatureControllerTitleLabel = label;
             break;
@@ -9851,7 +9855,20 @@ int main(int argc, char **argv)
     const auto boundsInTopRow = [&](QWidget *widget) {
         return QRect(widget->mapTo(temperatureChannelSelectorRow, QPoint()), widget->size());
     };
-    const int wideWidth = std::max(1400, window.width());
+    auto *tecSwitch = temperaturePanel->findChild<QAbstractButton *>("tec103DeviceSwitch");
+    auto *remotePort = window.findChild<QComboBox *>("deviceTecRemotePortCombo");
+    require(tecSwitch && tecSwitch->isVisible() && remotePort && temperatureConfigChannelButton2->isHidden(),
+            "direct TEC103 uses a device selector and a single hardware channel");
+    clickWidgetAt(tecSwitch, QPoint(tecSwitch->width() * 3 / 4, tecSwitch->height() / 2), 200);
+    require(localSerialPortValue(remotePort) != expectedTemperaturePortText &&
+                temperatureTitlePortCombo->currentText() == localSerialPortValue(remotePort),
+            "remote TEC103 title follows its own serial port");
+    clickWidgetAt(tecSwitch, QPoint(tecSwitch->width() / 4, tecSwitch->height() / 2), 200);
+    require(temperatureTitlePortCombo->currentText() == expectedTemperaturePortText,
+            "in situ TEC103 restores its original serial port");
+    // Exercise the legacy two-channel panel layout separately.
+    temperaturePanel->setDualTec103(false);
+    const int wideWidth = std::max(1500, window.width());
     for (int width : {wideWidth, window.minimumWidth(), wideWidth}) {
         window.resize(width, window.height());
         processEventsFor(100);
@@ -11757,6 +11774,7 @@ int main(int argc, char **argv)
     processEventsFor(100);
     activateLayouts(&window);
 
+    temperaturePanel->setDualTec103(true);
     QPushButton *deviceConfigNavButton = nullptr;
     for (QPushButton *button : sidebarButtons)
     {
@@ -11959,9 +11977,9 @@ int main(int argc, char **argv)
             ++localDeviceActionCount;
         }
     }
-    require(localDeviceActionCount == 9,
+    require(localDeviceActionCount == 10,
             "device configuration keeps one local action per device row");
-    require(connectRemoteActionCount == 9 && disconnectRemoteActionCount == 0,
+    require(connectRemoteActionCount == 10 && disconnectRemoteActionCount == 0,
             "device configuration shows one connect action for every disconnected device");
     require(temperatureDeviceActionButton != nullptr,
             "device configuration exposes the RD105 connection action button");

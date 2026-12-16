@@ -36,32 +36,6 @@ CommandErrorCode localErrorCode(LocalTemperatureCommandStatus status)
     return CommandErrorCode::InternalError;
 }
 
-bool isRd105TemperatureCommand(CommandId command)
-{
-    switch (command)
-    {
-    case CommandId::SetTemperatureTarget:
-    case CommandId::SetTemperatureOutputEnabled:
-    case CommandId::SetTemperatureOutputMode:
-    case CommandId::SetTemperatureMaxOutputPercent:
-    case CommandId::SetTemperaturePid:
-    case CommandId::SetTemperatureAutoPid:
-    case CommandId::SetTemperatureControllerMode:
-    case CommandId::SetTemperatureDeviceAddress:
-    case CommandId::SetTemperatureRs485Baud:
-    case CommandId::SetTemperatureOvertempOutputMode:
-    case CommandId::RestoreTemperatureFactoryDefaults:
-    case CommandId::SetTemperatureSensorConfig:
-    case CommandId::SetTemperatureOvertempUpper:
-    case CommandId::SetTemperatureOvertempLower:
-    case CommandId::SetTemperatureSlope:
-    case CommandId::SetTemperatureStartupDelay:
-        return true;
-    default:
-        return false;
-    }
-}
-
 }  // namespace
 
 Rd105DeviceSession::Rd105DeviceSession(LocalAdapter localAdapter,
@@ -78,24 +52,16 @@ Rd105DeviceSession::Rd105DeviceSession(LocalAdapter localAdapter,
 
     connect(remote_controller_, &RemoteSkyController::commandAckReceived,
             this, [this](const CommandAck& ack) {
-                if (!isRd105TemperatureCommand(ack.command_id))
-                {
-                    return;
-                }
-                const quint64 requestId = remote_sequence_to_request_.take(ack.command_seq);
+                const auto requestId = remote_sequence_to_request_.value(ack.command_seq);
                 const auto pendingIt = pending_commands_.find(requestId);
-                if (requestId == 0 || pendingIt == pending_commands_.end())
-                {
+                if (pendingIt == pending_commands_.end() || pendingIt->command != ack.command_id ||
+                    pendingIt->backend != Rd105Backend::Remote ||
+                    pendingIt->session_generation != session_generation_ ||
+                    pendingIt->link_generation != remote_controller_->linkGeneration())
                     return;
-                }
                 const PendingCommand pending = pendingIt.value();
+                remote_sequence_to_request_.remove(ack.command_seq);
                 pending_commands_.erase(pendingIt);
-                if (pending.backend != Rd105Backend::Remote ||
-                    pending.session_generation != session_generation_ ||
-                    pending.link_generation != remote_controller_->linkGeneration())
-                {
-                    return;
-                }
                 const bool ok = ack.result == 0 && ack.error_code == CommandErrorCode::Ok;
                 finishPending(pending,
                               ok ? Rd105OperationOutcome::Success
@@ -105,36 +71,30 @@ Rd105DeviceSession::Rd105DeviceSession(LocalAdapter localAdapter,
             });
     connect(remote_controller_, &RemoteSkyController::commandTimedOut,
             this, [this](CommandId command, quint16 sequence) {
-                if (!isRd105TemperatureCommand(command))
-                {
-                    return;
-                }
-                const quint64 requestId = remote_sequence_to_request_.take(sequence);
+                const auto requestId = remote_sequence_to_request_.value(sequence);
                 const auto pendingIt = pending_commands_.find(requestId);
-                if (requestId == 0 || pendingIt == pending_commands_.end())
-                {
+                if (pendingIt == pending_commands_.end() || pendingIt->command != command ||
+                    pendingIt->backend != Rd105Backend::Remote ||
+                    pendingIt->session_generation != session_generation_ ||
+                    pendingIt->link_generation != remote_controller_->linkGeneration())
                     return;
-                }
                 const PendingCommand pending = pendingIt.value();
+                remote_sequence_to_request_.remove(sequence);
                 pending_commands_.erase(pendingIt);
-                if (pending.session_generation != session_generation_)
-                {
-                    return;
-                }
                 finishPending(pending,
                               Rd105OperationOutcome::Timeout,
                               CommandErrorCode::InternalError,
-                              english_ ? QStringLiteral("Remote Sky RD105 request timed out.")
-                                       : QStringLiteral("天空端 RD105 请求超时。"));
+                              english_ ? QStringLiteral("Remote Sky TEC103 request timed out.")
+                                       : QStringLiteral("天空端 TEC103 请求超时。"));
             });
     connect(remote_controller_, &RemoteSkyController::linkOpenChanged,
             this, [this](bool open) {
                 if (!open)
                 {
-                    remote_available_ = false;
+                    remote_endpoints_ = 0;
                     failActive(Rd105OperationOutcome::Disconnected,
-                               english_ ? QStringLiteral("Remote Sky disconnected during the RD105 command.")
-                                        : QStringLiteral("RD105 命令执行期间天空端链路已断开。"));
+                               english_ ? QStringLiteral("Remote Sky disconnected during the TEC103 command.")
+                                        : QStringLiteral("TEC103 命令执行期间天空端链路已断开。"));
                 }
                 refreshAvailability();
             });
@@ -154,8 +114,8 @@ void Rd105DeviceSession::setBackend(Rd105Backend backend)
         return;
     }
     failActive(Rd105OperationOutcome::Disconnected,
-               english_ ? QStringLiteral("The RD105 backend changed before the command completed.")
-                        : QStringLiteral("RD105 后端已切换，未完成的命令已取消。"));
+               english_ ? QStringLiteral("The TEC103 backend changed before the command completed.")
+                        : QStringLiteral("TEC103 后端已切换，未完成的命令已取消。"));
     ++session_generation_;
     backend_ = backend;
     refreshAvailability();
@@ -173,37 +133,52 @@ void Rd105DeviceSession::setLocalAvailable(bool available, const QString& detail
     if (!available && backend_ == Rd105Backend::Local)
     {
         failActive(Rd105OperationOutcome::Disconnected,
-                   english_ ? QStringLiteral("Local RD105 disconnected during the command.")
-                            : QStringLiteral("命令执行期间本地 RD105 已断开。"));
+                   english_ ? QStringLiteral("Local TEC103 disconnected during the command.")
+                            : QStringLiteral("命令执行期间本地 TEC103 已断开。"));
     }
     refreshAvailability();
 }
 
 void Rd105DeviceSession::setRemoteAvailable(bool available, const QString& detail)
 {
-    remote_available_ = available;
+    setRemoteEndpoints(available, available, detail);
+}
+
+void Rd105DeviceSession::setRemoteEndpoints(bool inSitu, bool remote, const QString& detail)
+{
+    remote_endpoints_ = (inSitu ? 1 : 0) | (remote ? 2 : 0);
     remote_detail_ = detail;
-    if (!available && backend_ == Rd105Backend::Remote)
-    {
-        failActive(Rd105OperationOutcome::Disconnected,
-                   english_ ? QStringLiteral("Remote Sky RD105 is disconnected or stale.")
-                            : QStringLiteral("天空端 RD105 已断开或数据已过期。"));
+    if (backend_ == Rd105Backend::Remote && !fpga_call_) {
+        const auto pending = pending_commands_.values();
+        for (const auto& command : pending) {
+            const auto id = command.payload.device_id;
+            if (id == SkyDeviceId::Tec103Remote ? remote : id == SkyDeviceId::Tec103InSitu ? inSitu : remote_endpoints_ != 0)
+                continue;
+            if (!pending_commands_.remove(command.request_id)) continue;
+            remote_sequence_to_request_.remove(command.remote_sequence);
+            finishPending(command, Rd105OperationOutcome::Disconnected, CommandErrorCode::DeviceNotConnected,
+                          english_ ? QStringLiteral("Remote Sky TEC103 is disconnected or stale.")
+                                   : QStringLiteral("天空端 TEC103 已断开或数据已过期。"));
+        }
     }
     refreshAvailability();
 }
 
-bool Rd105DeviceSession::operationsAvailable() const
+bool Rd105DeviceSession::operationsAvailable(SkyDeviceId device) const
 {
-    if (!pending_commands_.isEmpty())
-    {
-        return false;
+    for (const auto& pending : pending_commands_) {
+        if (fpga_call_ || device == SkyDeviceId::TemperatureController ||
+            pending.payload.device_id == SkyDeviceId::TemperatureController ||
+            pending.payload.device_id == device)
+            return false;
     }
     if(fpga_call_)return fpga_available_;
     if (backend_ == Rd105Backend::Local)
     {
         return local_available_ && local_adapter_.sendCommand;
     }
-    return remote_available_ && remote_controller_ && remote_controller_->isOpen();
+    const int mask = device == SkyDeviceId::Tec103Remote ? 2 : device == SkyDeviceId::Tec103InSitu ? 1 : 3;
+    return (remote_endpoints_ & mask) && remote_controller_ && remote_controller_->isOpen();
 }
 
 bool Rd105DeviceSession::operationPending() const
@@ -222,7 +197,7 @@ quint64 Rd105DeviceSession::sendCommand(
     pending.command = command;
     pending.payload = payload;
 
-    if (!operationsAvailable())
+    if (!operationsAvailable(payload.device_id))
     {
         finishPending(pending,
                       Rd105OperationOutcome::Disconnected,
@@ -336,18 +311,18 @@ QString Rd105DeviceSession::unavailableReason() const
 {
     if (!pending_commands_.isEmpty())
     {
-        return english_ ? QStringLiteral("Waiting for the RD105 command to complete.")
-                        : QStringLiteral("正在等待 RD105 命令完成。");
+        return english_ ? QStringLiteral("Waiting for the TEC103 command to complete.")
+                        : QStringLiteral("正在等待 TEC103 命令完成。");
     }
     if (backend_ == Rd105Backend::Local)
     {
         if (!local_detail_.isEmpty()) return local_detail_;
-        return english_ ? QStringLiteral("Local RD105 is not connected.")
-                        : QStringLiteral("本地 RD105 尚未连接。");
+        return english_ ? QStringLiteral("Local TEC103 is not connected.")
+                        : QStringLiteral("本地 TEC103 尚未连接。");
     }
     if (!remote_detail_.isEmpty()) return remote_detail_;
-    return english_ ? QStringLiteral("Remote Sky RD105 is disconnected or stale.")
-                    : QStringLiteral("天空端 RD105 未连接或数据已过期。");
+    return english_ ? QStringLiteral("Remote Sky TEC103 is disconnected or stale.")
+                    : QStringLiteral("天空端 TEC103 未连接或数据已过期。");
 }
 
 }  // namespace VaporView::Ground::Devices

@@ -365,8 +365,8 @@ int main(int argc, char **argv)
         check(page->session()->state().connected && find<QPushButton>(*panel, "emFwc3Disconnect")->isEnabled(), "USB session stays available in FPGA mode");
         transport->setCurrentIndex(transport->findData(QStringLiteral("direct_devices")));
         QApplication::processEvents(); check(page->session()->state().connected, "returning to Direct preserves USB connection");
-        check(overviewMotionStatus->parentWidget() == columns.last() && overviewMotionAction->parentWidget() == columns.last(),
-              "direct mode packs ten devices into two complete columns");
+        check(overviewMotionStatus->parentWidget() == columns.first() && overviewMotionAction->parentWidget() == columns.first(),
+              "direct mode places the eleventh device in the left column");
         window.resize(1600, 850);
         pages->setCurrentWidget(configuration); QApplication::processEvents();
         check(configuration->isAncestorOf(panel) && pages->indexOf(page) == -1 && pages->count() == 7,

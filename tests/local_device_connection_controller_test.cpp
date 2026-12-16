@@ -124,6 +124,7 @@ int main()
     singleDeviceRequest.hc2a.baudText = QStringLiteral("57600");
     singleDeviceRequest.lidar.requested = false;
     singleDeviceRequest.temperatureController.requested = false;
+    singleDeviceRequest.tecRemote.requested = false;
     singleDeviceRequest.ai8TemperatureController.requested = false;
     require(controller.connectAsync(singleDeviceRequest),
             "start single requested-device connection attempt");
@@ -196,6 +197,7 @@ int main()
     unsupportedAi8Request.hc2a.requested = false;
     unsupportedAi8Request.lidar.requested = false;
     unsupportedAi8Request.temperatureController.requested = false;
+    unsupportedAi8Request.tecRemote.requested = false;
     unsupportedAi8Request.ai8TemperatureController.port = QStringLiteral("__invalid_vaporview_port__");
     unsupportedAi8Request.ai8TemperatureController.baudText = QStringLiteral("256000");
     require(controller.connectAsync(unsupportedAi8Request),
@@ -239,6 +241,7 @@ int main()
     unsupportedLidarRequest.lidar.baudText = QStringLiteral("500000");
     unsupportedLidarRequest.lidar.requested = true;
     unsupportedLidarRequest.temperatureController.requested = false;
+    unsupportedLidarRequest.tecRemote.requested = false;
     unsupportedLidarRequest.ai8TemperatureController.requested = false;
     require(controller.connectAsync(unsupportedLidarRequest),
             "start unsupported SDFM300 baud connection attempt");

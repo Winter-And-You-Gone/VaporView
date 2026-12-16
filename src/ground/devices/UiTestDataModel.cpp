@@ -652,6 +652,12 @@ UiTestSnapshot UiTestDataModel::snapshot(qint64 elapsedMs) const
         channel.output_current_a = channel.output_enabled ? channel.output_percent * 0.012 : 0.0;
         channel.sensor_resistance_ohm = 10000.0 + channel.measured_temperature_c * 18.0;
     }
+    for (int index = 0; index < 2; ++index) {
+        auto sample = result.temperature;
+        sample.valid = !stalled && connected(deviceState(index ? SkyDeviceId::Tec103Remote : SkyDeviceId::Tec103InSitu));
+        sample.channels[0] = sample.channels[index];
+        result.temperature.updateTec103(index, sample);
+    }
     if (!result.temperature.valid)
     {
         result.temperature.error_message = "UI test temperature data stalled";
@@ -737,6 +743,8 @@ int UiTestDataModel::deviceIndex(SkyDeviceId device)
     case SkyDeviceId::Hc2a: return 2;
     case SkyDeviceId::Lidar: return 3;
     case SkyDeviceId::WaveTcp: return 4;
+    case SkyDeviceId::Tec103Remote: return 9;
+    case SkyDeviceId::Tec103InSitu:
     case SkyDeviceId::TemperatureController: return 5;
     case SkyDeviceId::Ai8TemperatureController: return 6;
     case SkyDeviceId::Bmp390: return 7;

@@ -40,6 +40,7 @@ void CollectorRegistry::replaceAll(CollectorSet collectors, bool english)
     applyLanguage(collectors.hc2a, english);
     applyLanguage(collectors.lidar, english);
     applyLanguage(collectors.temperature_controller, english);
+    applyLanguage(collectors.tec103_remote, english);
     applyLanguage(collectors.ai8_temperature_controller, english);
 
     std::lock_guard<std::mutex> lock(mutex_);
@@ -49,21 +50,21 @@ void CollectorRegistry::replaceAll(CollectorSet collectors, bool english)
 std::shared_ptr<VaporView::TemperatureControllerCollector>
 CollectorRegistry::replaceTemperatureController(
     std::shared_ptr<VaporView::TemperatureControllerCollector> collector,
-    bool english)
+    bool english, bool remote)
 {
     applyLanguage(collector, english);
     std::lock_guard<std::mutex> lock(mutex_);
-    std::shared_ptr<VaporView::TemperatureControllerCollector> previous =
-        std::move(collectors_.temperature_controller);
-    collectors_.temperature_controller = std::move(collector);
+    auto& endpoint = remote ? collectors_.tec103_remote : collectors_.temperature_controller;
+    auto previous = std::move(endpoint);
+    endpoint = std::move(collector);
     return previous;
 }
 
 std::shared_ptr<VaporView::TemperatureControllerCollector>
-CollectorRegistry::takeTemperatureController()
+CollectorRegistry::takeTemperatureController(bool remote)
 {
     std::lock_guard<std::mutex> lock(mutex_);
-    return std::move(collectors_.temperature_controller);
+    return std::move(remote ? collectors_.tec103_remote : collectors_.temperature_controller);
 }
 
 bool CollectorRegistry::anyRunning() const
@@ -76,6 +77,7 @@ bool CollectorRegistry::anyRunning() const
            (current.hc2a && current.hc2a->isRunning()) ||
            (current.lidar && current.lidar->isRunning()) ||
            (current.temperature_controller && current.temperature_controller->isRunning()) ||
+           (current.tec103_remote && current.tec103_remote->isRunning()) ||
            (current.ai8_temperature_controller && current.ai8_temperature_controller->isRunning());
 }
 
@@ -89,6 +91,7 @@ void CollectorRegistry::setEnglish(bool english)
     applyLanguage(current.hc2a, english);
     applyLanguage(current.lidar, english);
     applyLanguage(current.temperature_controller, english);
+    applyLanguage(current.tec103_remote, english);
     applyLanguage(current.ai8_temperature_controller, english);
 }
 
@@ -110,6 +113,7 @@ void CollectorRegistry::stopAll()
     stopCollector(current.hc2a);
     stopCollector(current.lidar);
     stopCollector(current.temperature_controller);
+    stopCollector(current.tec103_remote);
     stopCollector(current.ai8_temperature_controller);
 }
 

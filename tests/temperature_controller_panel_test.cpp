@@ -10,6 +10,7 @@
 #include <QApplication>
 #include <QColor>
 #include <QLabel>
+#include <QLineEdit>
 #include <QPushButton>
 #include <QStringList>
 #include <QStackedWidget>
@@ -79,10 +80,50 @@ void testTec103OutputLoss()
             "fresh telemetry restores the confirmed switch");
 }
 
+void testTec103OutputValidity()
+{
+    TemperatureControllerPanel panel;
+    panel.setDualTec103(true);
+    auto *first = panel.findChild<QPushButton *>("temperatureOutputEnableSwitchChannel1");
+    auto *second = panel.findChild<QPushButton *>("temperatureOutputEnableSwitchChannel2");
+    auto *r1 = panel.findChild<QLineEdit *>("temperatureSensorResistanceEditChannel1");
+    auto *r2 = panel.findChild<QLineEdit *>("temperatureSensorResistanceEditChannel2");
+    require(first && second && r1 && r2 && r1->isReadOnly() && r2->isReadOnly() &&
+            !first->isEnabled() && !second->isEnabled(), "outputs wait for valid TEC103 samples");
+
+    VaporView::TemperatureControllerData data;
+    data.direct = data.valid = true;
+    data.endpoints[0].valid = data.endpoints[1].valid = true;
+    data.channels[0].output_enabled = data.channels[1].output_enabled = true;
+    data.channels[0].sensor_resistance_ohm = 101.25;
+    data.channels[1].sensor_resistance_ohm = 202.5;
+    panel.updateData(data);
+    require(first->isEnabled() && first->isChecked() && r1->text() == "101.250000" &&
+            second->isEnabled() && second->isChecked() && r2->text() == "202.500000",
+            "both valid TEC103s show their confirmed output and resistance");
+
+    // Leave stale values in the payload to prove that endpoint validity takes precedence.
+    data.endpoints[0].valid = false;
+    panel.updateData(data);
+    require(!first->isEnabled() && !first->isChecked() && r1->text() == "---" &&
+            second->isEnabled() && second->isChecked() && r2->text() == "202.500000",
+            "losing one TEC103 clears only its own controls");
+    data.valid = data.endpoints[1].valid = false;
+    panel.updateData(data);
+    require(!second->isEnabled() && !second->isChecked() && r2->text() == "---",
+            "losing the last TEC103 clears the output and resistance");
+    data.valid = data.endpoints[1].valid = true;
+    data.channels[1].sensor_resistance_ohm = 303.75;
+    panel.updateData(data);
+    require(second->isEnabled() && second->isChecked() && r2->text() == "303.750000" &&
+            !first->isEnabled() && !first->isChecked() && r1->text() == "---",
+            "recovery restores only the returning TEC103 with its new resistance");
+}
+
 void testTec103PlotViews()
 {
     TemperatureControllerPanel panel;
-    panel.resize(900, 420);
+    panel.resize(1080, 540);
     panel.show();
     QApplication::processEvents();
     auto *plot = findConfigTemperaturePlot(panel);
@@ -120,8 +161,10 @@ void testTec103PlotViews()
     require(viewToggle->isVisible() && !viewToggle->icon().isNull() && remotePlot->isHidden() &&
                 plot->property("sampleCount").toInt() == 2,
             "TEC103 defaults to the in situ device plot");
-    const QRect singleBounds = plot->geometry();
     device->click();
+    QApplication::processEvents();
+    QApplication::processEvents();
+    const QRect singleBounds = plot->geometry();
     require(plot->property("sampleCount").toInt() == 1,
             "TEC103 single view follows the selected device");
     viewToggle->click();
@@ -138,6 +181,21 @@ void testTec103PlotViews()
     require(remotePlot->isHidden() && plot->geometry() == singleBounds &&
                 plot->property("sampleCount").toInt() == 1,
             "Returning to single view restores the selected TEC103 and full width");
+    panel.clearTemperatureHistory();
+    data.direct = true;
+    data.endpoints[0].valid = data.endpoints[1].valid = true;
+    data.channels[0].sample_time_us = 100;
+    data.channels[1].sample_time_us = 200;
+    panel.updateData(data, 12.0);
+    data.timestamp += std::chrono::seconds(1);
+    ++data.channels[0].sample_time_us;
+    panel.updateData(data, 13.0);
+    require(plot->property("sampleCount").toInt() == 1,
+            "in situ updates do not duplicate the selected remote trend");
+    ++data.channels[1].sample_time_us;
+    panel.updateData(data, 14.0);
+    require(plot->property("sampleCount").toInt() == 2,
+            "remote time advances independently of the aggregate timestamp");
     panel.setDualTec103(false);
     require(viewToggle->isHidden() && remotePlot->isHidden(), "RD105 restores its single-plot layout");
 
@@ -153,6 +211,7 @@ static void testCommonEditorHeights(int scale)
     panel.setStyleSheet(QStringLiteral("QWidget { font-size: %1px; } QComboBox, QAbstractSpinBox {"
                                        " min-height: %2px; max-height: %2px; padding: %3px 0; border: 1px solid gray; }")
                             .arg(px(14)).arg(px(26)).arg(px(4)));
+    panel.resize(px(1000), px(520));
     panel.show();
     for (int channel : {1, 2}) {
         const QString suffix = QStringLiteral("Channel%1").arg(channel);
@@ -205,6 +264,7 @@ int main(int argc, char **argv)
     }
     testCommonEditorHeights(100);
     testCommonEditorHeights(130);
+    testTec103OutputValidity();
     testTec103PlotViews();
 
     TemperatureControllerPanel panel;
@@ -214,7 +274,7 @@ int main(int argc, char **argv)
     bindings.temperature = &panel;
     bindings.temperatureOverview = overview.get();
     VaporView::Ground::Widgets::DevicePanelCoordinator coordinator(bindings);
-    panel.resize(900, 420);
+    panel.resize(1080, 540);
     panel.show();
     overview->resize(640, 148);
     overview->show();

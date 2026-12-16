@@ -500,6 +500,15 @@ void MainWindow::onRemoteTelemetryStatusUpdated(const VaporView::TelemetryStatus
                 state_->current_lidar_ = VaporView::LidarData();
                 state_->current_lidar_.error_message = remoteDisconnectedText(state_->is_english_).toStdString();
             }
+            else if (item.device_id == VaporView::SkyDeviceId::Tec103InSitu ||
+                     item.device_id == VaporView::SkyDeviceId::Tec103Remote)
+            {
+                state_->current_temperature_controller_.updateTec103(item.device_id == VaporView::SkyDeviceId::Tec103Remote, {});
+                if (state_->rd105_device_session_)
+                    state_->rd105_device_session_->setRemoteEndpoints(
+                        state_->current_temperature_controller_.endpoints[0].valid,
+                        state_->current_temperature_controller_.endpoints[1].valid);
+            }
             else if (item.device_id == VaporView::SkyDeviceId::TemperatureController)
             {
                 if (state_->rd105_device_session_)
@@ -567,10 +576,10 @@ void MainWindow::onRemoteTemperatureControllerStatusUpdated(const VaporView::Tem
     state_->current_temperature_controller_.timestamp = std::chrono::steady_clock::now();
     if (state_->rd105_device_session_)
     {
-        state_->rd105_device_session_->setRemoteAvailable(
-            controllerData.valid,
-            state_->is_english_ ? QStringLiteral("Remote Sky")
-                                : QStringLiteral("天空端远程"));
+        state_->rd105_device_session_->setRemoteEndpoints(
+            controllerData.direct ? controllerData.endpoints[0].valid : controllerData.valid,
+            controllerData.direct ? controllerData.endpoints[1].valid : controllerData.valid,
+            state_->is_english_ ? QStringLiteral("Remote Sky") : QStringLiteral("天空端远程"));
     }
     if (state_->device_panel_coordinator_)
     {
