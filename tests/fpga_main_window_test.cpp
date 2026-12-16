@@ -91,6 +91,7 @@
 
 struct MainWindowRtcmTestAccess
 {
+    static bool enqueue(MainWindow& window, const QByteArray& bytes) { return window.enqueueFpgaRtcm(bytes); }
     static void applyExternalReading(MainWindow& window, const VaporView::FpgaSensor::Reading& reading)
     { window.applyExternalFpgaReading(reading); }
     static auto summary(MainWindow& window) { return window.remoteTelemetrySummarySections(); }
@@ -106,6 +107,13 @@ struct MainWindowRtcmTestAccess
     { return window.fpgaRtcmCompletion(id); }
 };
 
+class RtkStatusLogTestAccess
+{
+public:
+    static bool config(RtkConfigDialog& dialog, RtkStreamConfig& config)
+    { return dialog.buildRtkStreamConfig(&config, nullptr, nullptr, false); }
+};
+
 struct MainWindowRecordingTestAccess
 {
     static bool startScheduled(MainWindow& window) { return window.tryStartScheduledRecording(); }
@@ -115,6 +123,56 @@ struct MainWindowRecordingTestAccess
 static int fontWarnings=0;
 static void captureFont(QtMsgType,const QMessageLogContext&,const QString &message){if(message.contains("QFont::setPointSize")){++fontWarnings;std::cerr<<message.toStdString()<<'\n';}}
 static void require(bool v,const char *why) { if(!v) {std::cerr<<why<<'\n';std::exit(1);} }
+static void fpgaGgaPosition()
+{
+    MainWindow window;
+    auto& state = MainWindowRtcmTestAccess::state(window);
+    state.local_device_config_.sensorTransportPath = VaporView::SensorTransportPath::FpgaRelay;
+    state.fpga_ready_ = true;
+    state.fpga_extensions_ = VaporView::FpgaExtensions::EpsilonMailbox;
+    state.fpga_registers_[0x6204] = 1;
+    require(MainWindowRtcmTestAccess::enqueue(window, "\r\n") && state.fpga_rtcm_queue_.isEmpty(),
+            "NTRIP header terminator is not a rejected RTCM frame");
+    require(!MainWindowRtcmTestAccess::enqueue(window, "bad"), "non-RTCM bytes are still rejected");
+    auto& dialog = *state.rtk_config_dialog_;
+    dialog.setRtcmCorrectionSink([](const QByteArray&) { return true; }, "FPGA");
+    dialog.findChild<QLineEdit *>("rtkServerEdit")->setText("127.0.0.1");
+    dialog.findChild<QComboBox *>("rtkMountpointCombo")->setEditText("TEST");
+    RtkStreamConfig config;
+    auto sendsGga = [&] {
+        require(RtkStatusLogTestAccess::config(dialog, config), "FPGA GGA config builds");
+        return config.sendNmeaGga && !config.relayBack;
+    };
+    auto& data = state.current_epsilon_;
+    data.valid = true;
+    data.gnss_fix_code = 3;
+    data.timestamp = std::chrono::steady_clock::now();
+    data.latitude_deg = 30.1;
+    data.longitude_deg = 120.1;
+    data.height_m = 12;
+    state.fpga_position_valid_ = true;
+    state.fpga_position_time_ = data.timestamp;
+    require(sendsGga(), "FPGA GGA accepts a fresh fix before the separate satellite packet");
+    state.fpga_position_valid_ = false;
+    data.latitude_deg = std::numeric_limits<double>::quiet_NaN();
+    state.fpga_display_position_ = VaporView::FpgaSensor::EpsilonDisplayPosition{31, 121, 42, data.timestamp, true};
+    require(sendsGga() && config.nmeaLatitudeDeg == 31 && config.nmeaLongitudeDeg == 121 &&
+            config.nmeaHeightM == 42 && std::isnan(data.latitude_deg), "raw GNSS survives invalid INS for GGA only");
+    state.fpga_display_position_->received -= std::chrono::seconds(5);
+    require(!sendsGga(), "fresh IMU cannot revive expired GNSS for GGA");
+    state.fpga_display_position_->received = data.timestamp;
+    data.gnss_fix_code = 1;
+    require(!sendsGga(), "no fix cannot generate GGA");
+    data.gnss_fix_code = 3;
+    data.gnss_satellites = 3;
+    data.hdop = 1;
+    require(!sendsGga(), "reported insufficient satellites cannot generate GGA");
+    data.gnss_satellites = 12;
+    require(sendsGga(), "valid satellite quality restores GGA");
+    state.fpga_display_position_->height = std::numeric_limits<double>::quiet_NaN();
+    require(!sendsGga(), "missing height cannot generate GGA");
+}
+
 static void rtcmCompletionContext()
 {
     QTemporaryDir logs;
@@ -128,6 +186,7 @@ static void rtcmCompletionContext()
     QObject::connect(&service, &VaporView::LogService::recordPublished, &window,
         [&records](const VaporView::LogRecord& record) { records.append(record); }, Qt::DirectConnection);
     rtk->setUiTestMode(true);
+    rtk->setTransportSupported(true);
     require(QMetaObject::invokeMethod(rtk, "onStartClicked", Qt::DirectConnection), "start old stream");
     const QString oldId = rtk->rtcmCorrelationId();
     require(!oldId.isEmpty(), "old stream has an identity");
@@ -4211,7 +4270,7 @@ int main(int argc,char **argv)
     }
     QSettings native("VaporView","MainWindow");
     native.setValue("developer_options_enabled",true);
-    if(app.arguments().contains("--rtcm-context")) { rtcmCompletionContext(); scheduledRecordingCorrelation(); return 0; }
+    if(app.arguments().contains("--rtcm-context")) { fpgaGgaPosition(); rtcmCompletionContext(); scheduledRecordingCorrelation(); return 0; }
     native.setValue("font_scale_percent",100);
     native.setValue("app_sidebar_width",62);
     if(args.contains("--tec103-pid-layout")) { tec103PidLayout(); return 0; }

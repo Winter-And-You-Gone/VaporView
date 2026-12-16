@@ -686,8 +686,12 @@ QString selectedSerialPortText(const QComboBox *combo)
         : text;
 }
 
-bool isUsableEpsilonNmeaPosition(const VaporView::EpsilonData &data)
+bool isUsableEpsilonNmeaPosition(const VaporView::EpsilonData &data, bool fpga)
 {
+    // FPGA position packets can precede the independent 0x5A quality packet.
+    const bool missingQuality = fpga && data.gnss_fix_code >= 3 && data.gnss_fix_code <= 9 &&
+        data.gnss_satellites == 0 && data.hdop == 0.0 && data.satellite_packet_rate_hz == 0.0 &&
+        data.last_packet_id != 0x5a;
     return data.valid &&
         std::isfinite(data.latitude_deg) &&
         std::isfinite(data.longitude_deg) &&
@@ -696,10 +700,8 @@ bool isUsableEpsilonNmeaPosition(const VaporView::EpsilonData &data)
         std::abs(data.latitude_deg) <= 90.0 &&
         std::abs(data.longitude_deg) <= 180.0 &&
         std::abs(data.height_m) <= 20000.0 &&
-        data.gnss_fix_code > 0 &&
-        data.gnss_satellites >= 4 &&
-        data.hdop > 0.0 &&
-        data.hdop <= 50.0 &&
+        (fpga ? data.gnss_fix_code >= 2 && data.gnss_fix_code <= 9 : data.gnss_fix_code > 0) &&
+        (missingQuality || (data.gnss_satellites >= 4 && data.hdop > 0.0 && data.hdop <= 50.0)) &&
         (std::abs(data.latitude_deg) > 1e-9 || std::abs(data.longitude_deg) > 1e-9);
 }
 
@@ -753,17 +755,12 @@ QString ggaTimeFieldFromEpsilon(const VaporView::EpsilonData &data)
 
 QString buildEpsilonGgaSentence(const VaporView::EpsilonData &data)
 {
-    if (!isUsableEpsilonNmeaPosition(data))
-    {
-        return {};
-    }
-
     const QString latitude = formatNmeaCoordinate(data.latitude_deg, 2);
     const QString longitude = formatNmeaCoordinate(data.longitude_deg, 3);
     const QString northSouth = data.latitude_deg < 0.0 ? QStringLiteral("S") : QStringLiteral("N");
     const QString eastWest = data.longitude_deg < 0.0 ? QStringLiteral("W") : QStringLiteral("E");
     const int satellites = std::clamp(data.gnss_satellites, 0, 99);
-    const double hdop = std::isfinite(data.hdop) && data.hdop > 0.0 ? data.hdop : 1.0;
+    const QString hdop = data.hdop > 0.0 ? QString::number(data.hdop, 'f', 1) : QString();
     const double altitude = std::isfinite(data.height_m) ? data.height_m : 0.0;
     const double diffAge = std::isfinite(data.diff_age_s) && data.diff_age_s > 0.0 ? data.diff_age_s : 0.0;
 
@@ -773,8 +770,8 @@ QString buildEpsilonGgaSentence(const VaporView::EpsilonData &data)
              northSouth,
              longitude,
              eastWest)
-        .arg(satellites, 2, 10, QLatin1Char('0'))
-        .arg(QString::number(hdop, 'f', 1),
+        .arg(satellites ? QStringLiteral("%1").arg(satellites, 2, 10, QLatin1Char('0')) : QString())
+        .arg(hdop,
              QString::number(altitude, 'f', 3),
              diffAge > 0.0 ? QString::number(diffAge, 'f', 1) : QString());
 
@@ -3195,7 +3192,7 @@ bool RtkConfigDialog::buildRtkStreamConfig(RtkStreamConfig *config,
     const VaporView::EpsilonData epsilonData = epsilon_data_provider_
         ? epsilon_data_provider_()
         : VaporView::EpsilonData();
-    const bool hasEpsilonPosition = isUsableEpsilonNmeaPosition(epsilonData);
+    const bool hasEpsilonPosition = isUsableEpsilonNmeaPosition(epsilonData, rtcm_correction_sink_label_ == "FPGA");
 
     if (mountpoint.isEmpty())
     {
@@ -3448,7 +3445,7 @@ void RtkConfigDialog::onRtkStatusTimer()
         const VaporView::EpsilonData data = epsilon_data_provider_ ? epsilon_data_provider_() : VaporView::EpsilonData();
         const auto age = std::chrono::steady_clock::now() - data.timestamp;
         const bool fresh = age >= std::chrono::steady_clock::duration::zero() && age <= std::chrono::seconds(3);
-        rtk_service_->updateNmeaPosition(isUsableEpsilonNmeaPosition(data) && fresh,
+        rtk_service_->updateNmeaPosition(isUsableEpsilonNmeaPosition(data, rtcm_correction_sink_label_ == "FPGA") && fresh,
                                         data.latitude_deg, data.longitude_deg, data.height_m);
     }
     pollRtkServiceStatus(false);
@@ -3833,7 +3830,7 @@ void RtkConfigDialog::pollMainGgaSource()
     }
 
     const VaporView::EpsilonData epsilonData = epsilon_data_provider_();
-    if (!isUsableEpsilonNmeaPosition(epsilonData))
+    if (!isUsableEpsilonNmeaPosition(epsilonData, rtcm_correction_sink_label_ == "FPGA"))
     {
         appendGgaWaitingLog(
             textFor("Status: Waiting for valid EPSILON main-port position", "状态: 正在等待有效的 EPSILON 主串口定位"));
@@ -4874,7 +4871,15 @@ void RtkConfigDialog::onStartClicked()
     if (cancelStart()) return;
     appendLog(description);
     if (cancelStart()) return;
-    if (config.sendNmeaGga)
+    if (rtcm_correction_sink_label_ == "FPGA")
+    {
+        appendLog(config.sendNmeaGga
+            ? textFor("Generating NTRIP GGA from the FPGA EPSILON position.",
+                      "正在使用 FPGA 中继的 EPSILON 定位生成 NTRIP GGA。")
+            : textFor("Waiting for a fresh EPSILON fix via FPGA. GGA will start automatically when the position is valid.",
+                      "正在等待 FPGA 中继的有效 EPSILON 定位，定位恢复后将自动发送 GGA。"));
+    }
+    else if (config.sendNmeaGga)
     {
         appendLog(textFor("NTRIP GGA will be generated from the EPSILON main-port position; RTCM is written only to the configured output port.",
                           "将使用 EPSILON 主串口定位生成 NTRIP GGA；RTCM 只写入配置的输出串口。"));
