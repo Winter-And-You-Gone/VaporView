@@ -1,4 +1,5 @@
 #include "ground/widgets/TemperatureTrendPlotWidget.h"
+#include "shared/theme/PlotAxis.h"
 #include "shared/theme/PlotSeriesRenderer.h"
 #include "shared/diagnostics/UiStallTracer.h"
 
@@ -337,7 +338,7 @@ void TemperatureTrendPlotWidget::paintEvent(QPaintEvent *event)
                                    y - axisFm.height() / 2.0,
                                    plotRect.left() - 4.0,
                                    axisFm.height());
-            painter.drawText(labelRect, Qt::AlignRight | Qt::AlignVCenter, label);
+            VaporView::PlotAxis::drawLabel(painter, labelRect, label);
         }
         QStringList timeLabels;
         for (int i = 0; x_axis_visible_ && i < xAxisLabelCount; ++i)

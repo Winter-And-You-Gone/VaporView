@@ -1,4 +1,5 @@
 #include "FpgaControlPage.h"
+#include "shared/theme/PlotAxis.h"
 #include "ground/devices/Ai8DisplayChannels.h"
 #include "ground/widgets/NavigationTabs.h"
 #include "shared/theme/PlotSeriesRenderer.h"
@@ -201,7 +202,7 @@ protected:
         painter.fillRect(rect(), theme.background);
         const auto &trace = triggeredSamples.isEmpty() ? samples : triggeredSamples;
         const auto metrics = painter.fontMetrics();
-        qreal leftMargin = 6;
+        const int leftMargin = VaporView::PlotAxis::labelWidth(metrics) + 6;
         qreal rightMargin = 6;
         int columns = 4;
         QStringList xLabels, yLabels;
@@ -215,17 +216,7 @@ protected:
                 low -= padding;
                 high += padding;
             }
-            const auto makeYLabels = [&](int precision) {
-                QStringList labels;
-                for (int i = 0; i < 4; ++i)
-                    labels.append(QString::number(high - (high - low) * (i / 3.0), 'g', precision));
-                return labels;
-            };
-            yLabels = makeYLabels(6);
-            if (std::adjacent_find(yLabels.cbegin(), yLabels.cend()) != yLabels.cend())
-                yLabels = makeYLabels(12);
-            for (const auto &label : yLabels)
-                leftMargin = std::max(leftMargin, qreal(metrics.horizontalAdvance(label) + 6));
+            yLabels = VaporView::PlotAxis::ticks(low, high, 3, metrics, leftMargin - 4);
 
             // A preview retains the stride of the original capture.
             const quint64 lastIndex = quint64(sampleIndices.isEmpty() ? trace.size() - 1 : sampleIndices.last()) * sampleStride;
@@ -246,6 +237,7 @@ protected:
         setProperty("plotAreaRight", area.right());
         setProperty("plotAreaBottom", area.bottom());
         setProperty("xAxisTickLabels", xLabels);
+        setProperty("yAxisTickLabels", yLabels);
         if (area.width() <= 1 || area.height() <= 1)
             return;
         drawGrid(painter, area, columns, theme);
@@ -271,8 +263,7 @@ protected:
             const qreal y = area.top() + area.height() * i / yIntervals;
             const qreal top = i == 0 ? area.top() - 2
                 : (i == yIntervals ? area.bottom() - metrics.height() + 2 : y - metrics.height() / 2.0);
-            painter.drawText(QRectF(2, top, leftMargin - 4, metrics.height()),
-                             Qt::AlignRight | Qt::AlignVCenter, yLabels.at(i));
+            VaporView::PlotAxis::drawLabel(painter, QRectF(2, top, leftMargin - 4, metrics.height()), yLabels.at(i));
         }
         for (int i = 0; i < xLabels.size(); ++i) {
             const qreal x = area.left() + area.width() * i / columns;

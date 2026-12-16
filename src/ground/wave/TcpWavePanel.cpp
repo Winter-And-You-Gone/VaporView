@@ -1,4 +1,5 @@
 #include "ground/widgets/CustomTitleBar.h"
+#include "shared/theme/PlotAxis.h"
 #include "shared/theme/PlotSeriesRenderer.h"
 #include "LogService.h"
 #include "shared/theme/AppTheme.h"
@@ -109,8 +110,10 @@ constexpr int kPeakPlotMaximumHeight = 190;
 constexpr int kPlotTopMargin = 2;
 constexpr int kPlotRightMargin = 2;
 constexpr int kPlotBottomMarginExtra = 8;
-constexpr int kWavePlotLeftMargin = 72;
-constexpr int kPeakPlotLeftMargin = 72;
+int wavePlotLeftMargin(const QFontMetrics& metrics)
+{
+    return std::max(72, VaporView::PlotAxis::labelWidth(metrics) + 8);
+}
 constexpr int kMinTimeXAxisLabelCount = 2;
 constexpr qint64 kTimeXAxisMsecsPerInterval = 1000;
 constexpr qreal kTimeXAxisLabelGap = 4.0;
@@ -1179,8 +1182,10 @@ void drawTimeAxis(QPainter& painter, int widgetWidth,
     }
 }
 
-int drawYLabels(QPainter &painter, const QRectF &area, int intervals, double minValue, double maxValue, int decimals)
+int drawYLabels(QWidget *widget, QPainter &painter, const QRectF &area, int intervals, double minValue, double maxValue)
 {
+    const auto labels = VaporView::PlotAxis::ticks(minValue, maxValue, intervals, painter.fontMetrics(), int(area.left()) - 6);
+    widget->setProperty("yAxisTickLabels", labels);
     const int height = painter.fontMetrics().height();
     const qreal lastTop = std::max(area.top(), area.bottom() - height + 2);
     int drawn = 0;
@@ -1189,8 +1194,7 @@ int drawYLabels(QPainter &painter, const QRectF &area, int intervals, double min
         const qreal ratio = qreal(tick) / intervals;
         const qreal top = std::clamp(area.top() + area.height() * ratio - height / 2., area.top() - 2, lastTop);
         if (top < previousBottom || (tick > 0 && tick < intervals && top + height > lastTop)) continue;
-        painter.drawText(QRectF(2, top, area.left() - 6, height), Qt::AlignRight | Qt::AlignVCenter,
-                         formatWaveValue(maxValue - (maxValue - minValue) * ratio, decimals));
+        VaporView::PlotAxis::drawLabel(painter, QRectF(2, top, area.left() - 6, height), labels[tick]);
         ++drawn;
         previousBottom = top + height;
     }
@@ -1373,7 +1377,7 @@ protected:
         painter.fillRect(rect(), theme.background);
 
         const QFontMetrics fm = painter.fontMetrics();
-        const int leftMargin = kWavePlotLeftMargin;
+        const int leftMargin = wavePlotLeftMargin(fm);
         const int bottomMargin = fm.height() + kPlotBottomMarginExtra;
         const QRectF plotRect = timeAxisPlotRect(rect(), leftMargin, bottomMargin, fm);
         const TimeAxisState timeAxis = axisState(plotRect.width(), fm);
@@ -1423,7 +1427,7 @@ protected:
         });
 
         painter.setPen(theme.text);
-        setProperty("drawnYTickCount", drawYLabels(painter, plotRect, yIntervals, minValue, maxValue, 3));
+        setProperty("drawnYTickCount", drawYLabels(this, painter, plotRect, yIntervals, minValue, maxValue));
         drawTimeAxis(painter, width(), plotRect, timeAxis, fm, theme.text, sample_axis_ && sample_axis_max_intervals_ > 4);
     }
 
@@ -1446,7 +1450,7 @@ private:
         const QFontMetrics metrics(font());
         const QRectF plotRect = timeAxisPlotRect(
             QRect(0, 0, widgetWidth, std::max(height(), minimumHeight())),
-            kWavePlotLeftMargin,
+            wavePlotLeftMargin(metrics),
             metrics.height() + kPlotBottomMarginExtra,
             metrics);
         setTimeAxisProperties(this, axisState(plotRect.width(), metrics));
@@ -1584,7 +1588,7 @@ protected:
         painter.fillRect(rect(), theme.background);
 
         const QFontMetrics fm = painter.fontMetrics();
-        const int leftMargin = kPeakPlotLeftMargin;
+        const int leftMargin = wavePlotLeftMargin(fm);
         const int bottomMargin = fm.height() + kPlotBottomMarginExtra;
         const QRectF plotRect = timeAxisPlotRect(rect(), leftMargin, bottomMargin, fm);
         const TimeAxisState timeAxis = visibleTimeAxisState(plotRect.width(), fm);
@@ -1665,7 +1669,7 @@ protected:
         }
 
         painter.setPen(theme.text);
-        setProperty("drawnYTickCount", drawYLabels(painter, plotRect, yIntervals, minValue, maxValue, 3));
+        setProperty("drawnYTickCount", drawYLabels(this, painter, plotRect, yIntervals, minValue, maxValue));
         drawTimeAxis(painter, width(), plotRect, timeAxis, fm, theme.text);
     }
 
@@ -1774,7 +1778,7 @@ private:
         const QFontMetrics metrics(font());
         const QRectF plotRect = timeAxisPlotRect(
             QRect(0, 0, widgetWidth, std::max(height(), minimumHeight())),
-            kPeakPlotLeftMargin,
+            wavePlotLeftMargin(metrics),
             metrics.height() + kPlotBottomMarginExtra,
             metrics);
         setTimeAxisProperties(this, visibleTimeAxisState(plotRect.width(), metrics));
@@ -1919,10 +1923,9 @@ protected:
         const auto [yMin, yMax] = bounds(lowY, highY, unbinned() ? 2.0 : std::max(5.0, resolution_ * 2.0), true);
         nodes_.clear();
         const int rightMargin = 5 + metrics.horizontalAdvance(formatWaveValue(xMax, 2)) / 2;
-        const int leftMargin = 8 + std::max({metrics.horizontalAdvance(formatWaveValue(yMin, 2)),
-                                           metrics.horizontalAdvance(formatWaveValue(yMax, 2)),
-                                           metrics.horizontalAdvance(formatWaveValue(xMin, 2)) / 2});
+        const int leftMargin = wavePlotLeftMargin(metrics);
         const QRectF area = QRectF(rect()).adjusted(leftMargin, 4, -rightMargin, -metrics.height() - 8);
+        setProperty("plotAreaLeft", area.left());
         if (area.width() < 2 || area.height() < 2) {
             setProperty("drawnYTickCount", 0);
             return;
@@ -1951,7 +1954,7 @@ protected:
             painter.drawText(QRectF(x - labelWidth / 2.0, area.bottom() + 2, labelWidth, metrics.height()),
                              Qt::AlignCenter, label);
         }
-        setProperty("drawnYTickCount", drawYLabels(painter, area, yIntervals, yMin, yMax, 2));
+        setProperty("drawnYTickCount", drawYLabels(this, painter, area, yIntervals, yMin, yMax));
         const auto position = [&](double value, double height) {
             return QPointF(area.left() + area.width() * ((value - xMin) / (xMax - xMin)),
                           area.bottom() - area.height() * ((height - yMin) / (yMax - yMin)));

@@ -1,4 +1,5 @@
 #include "test_settings_sandbox.h"
+#include "plot_axis_checks.h"
 #include "ground/widgets/DevicePanelCoordinator.h"
 #include "ground/widgets/EpsilonPanel.h"
 #include "ground/widgets/TelemetryPanels.h"
@@ -354,6 +355,35 @@ int main(int argc, char **argv)
         require(upper - lower >= 2.0 - 1e-6 && lower < dataMin && upper > dataMax,
                 "environment values retain a minimum span and clearance from both edges");
     };
+    for (int scale : {100, 130}) {
+        Hc2aPanel sensors;
+        PtbPanel pressure;
+        auto *t = sensors.findChild<QWidget *>("environmentTemperatureTrendPlot");
+        auto *h = sensors.findChild<QWidget *>("environmentHumidityTrendPlot");
+        auto *p = pressure.findChild<QWidget *>("environmentPressureTrendPlot");
+        for (auto *plot : {t, h, p}) {
+            plot->setFixedSize(420, 90);
+            plot->setFont(PlotAxisChecks::scaledFont(*plot, scale));
+        }
+        auto font = t->font();
+        font.setPointSize(std::max(7, font.pointSize() - 3));
+        qreal left = 0;
+        int sample = 0;
+        for (const auto& [low, high] : PlotAxisChecks::ranges) {
+            for (double value : {low, high}) {
+                auto data = hc2aData;
+                auto barometer = ptbData;
+                data.timestamp = barometer.timestamp = baseTimestamp + std::chrono::seconds(++sample);
+                data.temperature = value;
+                data.humidity = 61 + sample;
+                barometer.pressure_hpa = 1010 + sample * .2;
+                sensors.updateData(data);
+                pressure.updateData(barometer);
+            }
+            for (auto *plot : {t, h, p}) PlotAxisChecks::verify(plot, left, QFontMetrics(font), 9);
+        }
+        fprintf(stderr, "environment axes %d %g\n", scale, left);
+    }
     Hc2aPanel steadyHc2a;
     PtbPanel steadyPressure;
     auto *steadyTemperature = steadyHc2a.findChild<QWidget *>(QStringLiteral("environmentTemperatureTrendPlot"));
