@@ -327,6 +327,8 @@ int main(int argc,char **argv) {
             require(controller.tec103PollIntervalMs() == 200, "5 Hz updates the local timer");
             rate->setValue(0.1);
             require(controller.tec103PollIntervalMs() == 10000, "0.1 Hz updates the local timer");
+            rate->setValue(10.1);
+            require(rate->maximum() == 10.0 && controller.tec103PollIntervalMs() == 100, "TEC103 is capped at 10 Hz");
             page.setUsbDiscoveryHost(true, true);
             require(!rate->isEnabled(), "SkyCore does not expose local polling edits");
         }
@@ -334,7 +336,7 @@ int main(int argc,char **argv) {
         FpgaControlPage restored;
         restored.bindLocalTec103Polling(&controller);
         QApplication::processEvents();
-        require(controller.tec103PollIntervalMs() == 10000, "saved polling rate applies on startup");
+        require(controller.tec103PollIntervalMs() == 100, "saved 10 Hz polling rate applies on startup");
         settings.remove(QStringLiteral("Fpga/localTec103PollHz"));
     }
     {

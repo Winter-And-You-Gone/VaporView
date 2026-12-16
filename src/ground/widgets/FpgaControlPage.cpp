@@ -1307,8 +1307,8 @@ FpgaControlPage::FpgaControlPage(QWidget *parent, QVBoxLayout *motionLayout, QVB
     auto *lc=card(advanced,advancedLayout,QStringLiteral("LC 双路 UART 状态"),QStringLiteral("LC UART status"),QStringLiteral("cable"));auto *lcGrid=new QGridLayout(lc);
     lcStatus_=new QLabel(lc);lcStatus_->setObjectName("fpgaLcStatus");lcStatus_->setWordWrap(true);lcGrid->addWidget(lcStatus_,0,0,1,3);
     const double savedHz = VaporView::applicationConfigSettings().value(kTec103PollHzSetting, 1.0).toDouble();
-    tec103PollHz_ = number(lcGrid, 1, "TEC103 本地轮询频率", "fpgaTec103PollHz", 0.1, 5.0,
-                           savedHz >= 0.1 && savedHz <= 5.0 ? savedHz : 1.0, 1, "Local TEC103 poll rate");
+    tec103PollHz_ = number(lcGrid, 1, "TEC103 本地动态温度频率", "fpgaTec103PollHz", 0.1, 10.0,
+                           savedHz >= 0.1 && savedHz <= 10.0 ? savedHz : 1.0, 1, "Local TEC103 temperature rate");
     tec103PollHz_->setSuffix(QStringLiteral(" Hz"));
     tec103PollHz_->setSingleStep(0.1);
     connect(tec103PollHz_, &QDoubleSpinBox::valueChanged, this, [](double hz) {
