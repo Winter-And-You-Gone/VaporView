@@ -888,6 +888,12 @@ QString formatRtkStatusLine(const RtkStreamStats &stats, const QString &fallback
         : QStringLiteral("  输入: %1 B    速率: %2 bps")
               .arg(stats.inputBytes)
               .arg(stats.inputBps));
+    if (!stats.serialPort.isEmpty())
+    {
+        lines << (english ? QStringLiteral("  %1 written: %2 B, %3 bps, pending: %4 B")
+                          : QStringLiteral("  %1 已写入: %2 B，%3 bps，待发送: %4 B"))
+                     .arg(stats.serialPort).arg(stats.outputBytes).arg(stats.outputBps).arg(stats.serialPendingBytes);
+    }
     lines << (english
         ? QStringLiteral("  Status: %1").arg(message)
         : QStringLiteral("  状态: %1").arg(message));
@@ -3298,7 +3304,7 @@ bool RtkConfigDialog::buildRtkStreamConfig(RtkStreamConfig *config,
         config->baudrate = baudrate;
         config->timeoutMs = timeout;
         config->reconnectMs = reconnect;
-        config->relayBack = (hasEpsilonPosition || rtcm_correction_sink_label_ == "FPGA") ? 0 : 1;
+        config->relayBack = rtcm_correction_sink_label_ == "FPGA" ? 0 : 1;
         config->sendNmeaGga = hasEpsilonPosition;
         config->nmeaGgaCycleMs = kGgaSendCycleMs;
         config->nmeaLatitudeDeg = epsilonData.latitude_deg;
@@ -3455,12 +3461,28 @@ void RtkConfigDialog::handleRtkServiceStatus(const RtkStreamStats& stats)
         logRtcmLifecycle(QStringLiteral("rtcm_stream_unexpected_stop"), true, stats.message,
                          VAPORVIEW_LOG_FILE, VAPORVIEW_LOG_FUNCTION, VAPORVIEW_LOG_LINE, &stoppedContext);
         if (rtcm_correlation_id_ == stoppedContext.correlationId) rtcm_correlation_id_.clear();
-        appendLog(textFor("RTK service stopped unexpectedly", "RTK 服务已意外停止"));
+        if (!stats.serialError.isEmpty())
+        {
+            const QString failure = textFor("%1 serial output stopped: %2", "%1 串口发送已停止：%2")
+                                        .arg(stats.serialPort, stats.serialError);
+            setServiceStatus(failure, QStringLiteral("circle"), AppThemeColor::Warning);
+            appendLog(failure);
+        }
+        else appendLog(textFor("RTK service stopped unexpectedly", "RTK 服务已意外停止"));
         return;
     }
 
     if (is_running_)
     {
+        if (!stats.serialPort.isEmpty())
+        {
+            setServiceStatus(textFor("%1: %2 bps in / %3 bps written", "%1：输入 %2 / 写入 %3 bps")
+                                 .arg(stats.serialPort).arg(stats.inputBps).arg(stats.outputBps),
+                             QStringLiteral("link"), AppThemeColor::ToolbarGreen);
+            status_label_->setToolTip(textFor("Written: %1 B, pending: %2 B", "累计写入 %1 B，待发送 %2 B")
+                                          .arg(stats.outputBytes).arg(stats.serialPendingBytes));
+            return;
+        }
         setServiceStatus(
             textFor("Status: Running (%1 bps in / %2 bps out)", "状态: 运行中 (%1 bps 输入 / %2 bps 输出)")
                 .arg(stats.inputBps)

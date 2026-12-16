@@ -1,6 +1,9 @@
 #include "RtkStreamService.h"
 
+#include <QElapsedTimer>
+#include <QSerialPort>
 #include <QStringList>
+#include <QTimer>
 
 #ifdef _WIN32
 #ifndef NOMINMAX
@@ -42,6 +45,7 @@ bool serialPortNamesReferToSamePort(const QString& first, const QString& second)
 
 namespace
 {
+constexpr int kStreamBufferSize = 32768;
 constexpr int kRtcmPeekChunkSize = 4096;
 constexpr int kRtcmFirstBytesLimit = 32;
 
@@ -72,21 +76,10 @@ QString buildNtripPath(const RtkStreamConfig &config)
         .arg(server, port, mountpoint);
 }
 
-QString buildSerialPath(const RtkStreamConfig &config)
-{
-    // RTKLIB STR_SERIAL expects a raw "port:baud:data:parity:stop:flow" path.
-    return QString("%1:%2:8:n:1:off")
-        .arg(sanitizeField(config.outputPort))
-        .arg(config.baudrate);
-}
-
 QString buildOutputPath(const RtkStreamConfig &config)
 {
-    if (!sanitizeField(config.outputPathOverride).isEmpty())
-    {
-        return sanitizeField(config.outputPathOverride);
-    }
-    return buildSerialPath(config);
+    return sanitizeField(config.outputMode == RtkStreamConfig::OutputMode::Serial
+                             ? config.outputPort : config.outputPathOverride);
 }
 
 QString trimRtklibMessage(const char *message)
@@ -167,7 +160,70 @@ QString formatMessageTypes(const std::map<int, int> &messageTypeCounts)
 struct RtkStreamService::Impl
 {
     strsvr_t server{};
-    bool initialized = false;
+    std::unique_ptr<QIODevice> serial;
+    QTimer pump;
+    QElapsedTimer progress;
+    QElapsedTimer rateTimer;
+    qint64 rateBaseline = 0;
+    bool allowRelay = false;
+    bool relay = false;
+    int timeoutMs = 0;
+    RtkStreamStats tx;
+
+    void pumpSerial()
+    {
+        if (!running || !serial || !tx.serialError.isEmpty()) return;
+        // RTKLIB keeps at most buffsize bytes. Drain in one locked read and fail
+        // closed on saturation rather than forwarding a potentially truncated frame.
+        std::array<uint8_t, kStreamBufferSize> data;
+        const int n = strsvrpeek(&server, data.data(), int(data.size()));
+        if (n == int(data.size()) || tx.serialPendingBytes + n > 65536)
+            tx.serialError = QStringLiteral("RTCM buffer full");
+        else if (tx.serialPendingBytes && progress.elapsed() >= timeoutMs)
+            tx.serialError = QStringLiteral("No serial write progress for %1 ms").arg(timeoutMs);
+        else if (n > 0)
+        {
+            appendDiagnosticBytes(data.data(), n);
+            if (!tx.serialPendingBytes) progress.start();
+            tx.serialPendingBytes += n;
+            const qint64 accepted = serial->write(reinterpret_cast<const char *>(data.data()), n);
+            if (accepted != n)
+            {
+                tx.serialPendingBytes -= n - qMax<qint64>(0, accepted);
+                if (tx.serialError.isEmpty())
+                    tx.serialError = QStringLiteral("Serial write %1/%2 B: %3").arg(accepted).arg(n).arg(serial->errorString());
+            }
+        }
+        const auto elapsed = rateTimer.elapsed();
+        if (elapsed >= 1000)
+        {
+            tx.outputBps = int((tx.outputBytes - rateBaseline) * 8000 / elapsed);
+            rateBaseline = tx.outputBytes;
+            rateTimer.restart();
+        }
+    }
+
+    void attachSerial(std::unique_ptr<QIODevice> device, const RtkStreamConfig& config)
+    {
+        serial = std::move(device);
+        tx.serialPort = config.outputPort;
+        timeoutMs = qMax(1000, config.timeoutMs);
+        allowRelay = config.relayBack == 1;
+        relay = allowRelay && !hasValidNmeaPosition(config);
+        rateBaseline = 0;
+        rateTimer.start();
+        QObject::connect(serial.get(), &QIODevice::bytesWritten, serial.get(), [this](qint64 n) {
+            if (n <= 0) return;
+            tx.outputBytes += n;
+            tx.serialPendingBytes -= n;
+            progress.start();
+        });
+        QObject::connect(serial.get(), &QIODevice::readyRead, serial.get(), [this] {
+            auto bytes = serial->readAll();
+            if (running && relay && tx.serialError.isEmpty() && !bytes.isEmpty())
+                strwrite(server.stream, reinterpret_cast<uint8_t *>(bytes.data()), int(bytes.size()));
+        });
+    }
     bool running = false;
     std::vector<uint8_t> rtcmParseBuffer;
     std::vector<uint8_t> firstInputBytes;
@@ -331,11 +387,12 @@ bool validateRtkStreamConfig(const RtkStreamConfig& config, QString *errorMessag
     const QString output = buildOutputPath(config);
     if (config.outputMode == RtkStreamConfig::OutputMode::Serial)
     {
-        // openserial copies the port into 128 bytes and prepends "\\\\.\\"
-        // on Windows; its final sscanf string destination is 64 bytes.
-        if (!bounded(output.section(QLatin1Char(':'), 0, 0), 123, "serial port") ||
-            !bounded(output.section(QLatin1Char(':'), 5), 63, "serial flow control"))
+        if (!bounded(output, 123, "serial port")) return false;
+        if (!config.outputPathOverride.isEmpty())
+        {
+            if (errorMessage) *errorMessage = QStringLiteral("Use outputPort and baudrate for serial output.");
             return false;
+        }
     }
     else
     {
@@ -353,7 +410,10 @@ RtkStreamService::RtkStreamService()
     : impl_(std::make_unique<Impl>())
 {
     strsvrinit(&impl_->server, 1);
-    impl_->initialized = true;
+    QObject::connect(&impl_->pump, &QTimer::timeout, &impl_->pump, [this] {
+        impl_->pumpSerial();
+        if (!impl_->tx.serialError.isEmpty()) stop();
+    });
 }
 
 RtkStreamService::~RtkStreamService()
@@ -375,13 +435,20 @@ void RtkStreamService::updateNmeaPosition(bool valid, double latitudeDeg, double
     lock(&impl_->server.lock);
     for (int index = 0; index < 3; ++index) impl_->server.nmeapos[index] = position[index];
     impl_->server.nmeacycle = valid ? 1000 : 0;
-    impl_->server.relayback = valid ? 0 : 1;
+    impl_->relay = impl_->allowRelay && !valid;
+    impl_->server.relayback = (valid || impl_->serial) ? 0 : 1;
     impl_->server.nmeaupdated = tickget();
     impl_->server.nmeamaxage = 3000;
     unlock(&impl_->server.lock);
 }
 
 bool RtkStreamService::start(const RtkStreamConfig &config, QString *errorMessage)
+{
+    return startWithDevice(config, errorMessage, {});
+}
+
+bool RtkStreamService::startWithDevice(const RtkStreamConfig& config, QString *errorMessage,
+                                       std::unique_ptr<QIODevice> device)
 {
     if (!validateRtkStreamConfig(config, errorMessage))
     {
@@ -404,10 +471,28 @@ bool RtkStreamService::start(const RtkStreamConfig &config, QString *errorMessag
     impl_->resetDiagnostics();
 
     const QString ntripPath = buildNtripPath(config);
-    const int outputStreamType = config.outputMode == RtkStreamConfig::OutputMode::TcpClient
-        ? STR_TCPCLI
-        : STR_SERIAL;
-
+    impl_->tx = {};
+    const bool local = config.outputMode == RtkStreamConfig::OutputMode::Serial;
+    if (local && !device)
+    {
+        auto port = std::make_unique<QSerialPort>();
+        port->setPortName(sanitizeField(config.outputPort));
+        if (!port->setBaudRate(config.baudrate) || !port->setDataBits(QSerialPort::Data8) ||
+            !port->setParity(QSerialPort::NoParity) || !port->setStopBits(QSerialPort::OneStop) ||
+            !port->setFlowControl(QSerialPort::NoFlowControl) || !port->open(QIODevice::ReadWrite) ||
+            !port->setDataTerminalReady(false) || !port->setRequestToSend(false))
+        {
+            if (errorMessage) *errorMessage = config.outputPort + QStringLiteral(": ") + port->errorString();
+            return false;
+        }
+        QObject::connect(port.get(), &QSerialPort::errorOccurred, port.get(), [this, p = port.get()](auto error) {
+            if (error != QSerialPort::NoError && impl_->running && impl_->tx.serialError.isEmpty())
+                impl_->tx.serialError = p->errorString();
+        });
+        device = std::move(port);
+    }
+    // Serial mode uses only the RTKLIB input. TCP sinks keep their native output stream.
+    impl_->server.nstr = local ? 1 : 2;
     std::string inputPathStorage = ntripPath.toUtf8().toStdString();
     std::string outputPathStorage = outputPath.toUtf8().toStdString();
     std::array<char *, 2> paths = {
@@ -421,7 +506,7 @@ bool RtkStreamService::start(const RtkStreamConfig &config, QString *errorMessag
     std::array<strconv_t *, 1> nullConverters = {nullptr};
     std::array<char *, 2> nullCommands = {nullptr, nullptr};
     std::array<char *, 2> nullPeriodicCommands = {nullptr, nullptr};
-    std::array<int, 2> streamTypes = {STR_NTRIPCLI, outputStreamType};
+    std::array<int, 2> streamTypes = {STR_NTRIPCLI, STR_TCPCLI};
     std::array<double, 3> nmeaPos = {};
     const bool sendNmeaGga = hasValidNmeaPosition(config);
     if (sendNmeaGga)
@@ -438,11 +523,11 @@ bool RtkStreamService::start(const RtkStreamConfig &config, QString *errorMessag
         (std::max)(1000, config.timeoutMs),
         (std::max)(100, config.reconnectMs),
         2000,
-        32768,
+        kStreamBufferSize,
         10,
         sendNmeaGga ? (std::max)(1000, config.nmeaGgaCycleMs) : 0,
         30,
-        sendNmeaGga ? 0 : (std::max)(0, config.relayBack),
+        local || sendNmeaGga ? 0 : (std::max)(0, config.relayBack),
     };
 
     if (!strsvrstart(
@@ -466,20 +551,26 @@ bool RtkStreamService::start(const RtkStreamConfig &config, QString *errorMessag
     }
 
     impl_->running = true;
+    if (local)
+    {
+        impl_->attachSerial(std::move(device), config);
+        impl_->pump.start(20);
+    }
     return true;
 }
 
 void RtkStreamService::stop()
 {
-    if (!impl_->initialized || !impl_->server.state)
+    impl_->running = false;
+    if (impl_->serial)
     {
-        impl_->running = false;
-        return;
+        impl_->pump.stop();
+        impl_->serial.reset();
     }
+    if (!impl_->server.state) return;
 
     std::array<char *, 2> nullCommands = {nullptr, nullptr};
     strsvrstop(&impl_->server, nullCommands.data());
-    impl_->running = false;
 }
 
 bool RtkStreamService::isRunning() const
@@ -489,9 +580,10 @@ bool RtkStreamService::isRunning() const
 
 RtkStreamStats RtkStreamService::stats() const
 {
-    RtkStreamStats result;
+    RtkStreamStats result = impl_->tx;
     result.running = isRunning();
-    impl_->collectPeekDiagnostics();
+    const bool local = !result.serialPort.isEmpty();
+    if (!local) impl_->collectPeekDiagnostics();
 
     std::array<int, 2> stat = {};
     std::array<int, 2> logStat = {};
@@ -501,6 +593,7 @@ RtkStreamStats RtkStreamService::stats() const
 
     strsvrstat(&impl_->server, stat.data(), logStat.data(), bytes.data(), bps.data(), message.data());
 
+    if (local) stat[1] = !result.serialError.isEmpty() ? -1 : result.running ? 2 : 0;
     static constexpr std::array<char, 5> kStateChars = {'E', '-', 'W', 'C', 'C'};
     QString mask;
     mask.reserve(5);
@@ -513,9 +606,9 @@ RtkStreamStats RtkStreamService::stats() const
     }
 
     result.inputBytes = bytes[0];
-    result.outputBytes = bytes[1];
+    if (!local) result.outputBytes = bytes[1];
     result.inputBps = bps[0];
-    result.outputBps = bps[1];
+    if (!local) result.outputBps = bps[1];
     result.rtcmDiagnosticBytes = impl_->rtcmDiagnosticBytes;
     result.rtcm3FrameCount = impl_->rtcm3FrameCount;
     result.rtcm3CrcOkCount = impl_->rtcm3CrcOkCount;
@@ -527,5 +620,10 @@ RtkStreamStats RtkStreamService::stats() const
     result.firstInputAscii = bytesToAsciiPreview(impl_->firstInputBytes);
     result.rtcmMessageTypes = formatMessageTypes(impl_->rtcmMessageTypeCounts);
     result.message = trimRtklibMessage(message.data());
+    if (local)
+    {
+        result.message += QStringLiteral(" (1) %1").arg(result.serialPort);
+        if (!result.serialError.isEmpty()) result.message += QStringLiteral(": ") + result.serialError;
+    }
     return result;
 }
