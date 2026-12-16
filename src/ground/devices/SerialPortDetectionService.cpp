@@ -198,9 +198,9 @@ SerialPortDetectionOutcome SerialPortDetectionService::detect(
                                       cancelRequested);
             }};
     };
-    auto makeTemperatureProbe = [&](const QString& baud) {
-        return ProbeSpec{QStringLiteral("temperature"), QStringLiteral("RD105"), baud,
-            [cancelRequested, baud, slaveAddress = request.temperatureSlaveAddress](const QString& port) {
+    auto makeTemperatureProbe = [&](const QString& baud, bool remote = false) {
+        return ProbeSpec{remote ? QStringLiteral("tec_remote") : QStringLiteral("temperature"), remote ? QStringLiteral("遥测 TEC103") : QStringLiteral("原位 TEC103"), baud,
+            [cancelRequested, baud, slaveAddress = remote ? request.tecRemoteSlaveAddress : request.temperatureSlaveAddress](const QString& port) {
                 const auto baudRate = VaporView::parseSerialBaudRate(baud);
                 if (!baudRate)
                 {
@@ -299,12 +299,17 @@ SerialPortDetectionOutcome SerialPortDetectionService::detect(
                                             VaporView::lidarBaudCapabilities())),
                 request.lidar.port);
     addSelected(makeTemperatureProbe(selectedBaud(
-                    QStringLiteral("temperature"),
-                    QStringLiteral("RD105"),
-                    request.temperatureController.baud,
-                    temperatureDefaultBaud,
+                    QStringLiteral("temperature"), QStringLiteral("TEC103"),
+                    request.temperatureController.baud, temperatureDefaultBaud,
                     VaporView::rd105BaudCapabilities())),
                 request.temperatureController.port);
+    addSelected(makeTemperatureProbe(selectedBaud(
+                    QStringLiteral("tec_remote"),
+                    QStringLiteral("遥测 TEC103"),
+                    request.tecRemote.baud,
+                    temperatureDefaultBaud,
+                    VaporView::rd105BaudCapabilities()), true),
+                request.tecRemote.port);
     addSelected(makeAi8TemperatureProbe(selectedBaud(
                     QStringLiteral("ai8"),
                     QStringLiteral("AI-8288"),
@@ -319,6 +324,7 @@ SerialPortDetectionOutcome SerialPortDetectionService::detect(
              << makeHc2aProbe(hc2aDefaultBaud)
              << makeLidarProbe(lidarDefaultBaud)
              << makeTemperatureProbe(temperatureDefaultBaud)
+             << makeTemperatureProbe(temperatureDefaultBaud, true)
              << makeAi8TemperatureProbe(ai8TemperatureDefaultBaud);
 
     SerialPortDetectionOutcome outcome;
@@ -490,7 +496,8 @@ SerialPortDetectionOutcome SerialPortDetectionService::detect(
         {QStringLiteral("ptb"), QStringLiteral("PTB210")},
         {QStringLiteral("hc2a"), QStringLiteral("HC2A")},
         {QStringLiteral("lidar"), QStringLiteral("SDFM300")},
-        {QStringLiteral("temperature"), QStringLiteral("RD105")},
+        {QStringLiteral("temperature"), QStringLiteral("TEC103")},
+        {QStringLiteral("tec_remote"), QStringLiteral("遥测 TEC103")},
         {QStringLiteral("ai8"), QStringLiteral("AI-8288")},
     };
     for (auto it = labels.cbegin(); it != labels.cend(); ++it)

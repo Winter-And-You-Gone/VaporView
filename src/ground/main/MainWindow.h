@@ -606,8 +606,8 @@ private:
     VaporView::SkyDeviceId selectedTemperatureDevice() const;
     void updateTemperatureTitleButtonsState();
     void handleTemperatureTitleButton(VaporView::CommandId command);
-    void connectLocalTemperatureController();
-    void disconnectLocalTemperatureController();
+    void connectLocalTemperatureController(VaporView::SkyDeviceId device);
+    void disconnectLocalTemperatureController(VaporView::SkyDeviceId device);
     void reconnectLocalTemperatureController();
 #ifdef VAPORVIEW_HAS_OSGEARTH
     friend struct VaporView::Ground::Map3DLivePipelineTest;

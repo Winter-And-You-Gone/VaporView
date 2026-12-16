@@ -28,10 +28,12 @@ struct SerialPortDetectionRequest
     SerialPortProbeSelection hc2a;
     SerialPortProbeSelection lidar;
     SerialPortProbeSelection temperatureController;
+    SerialPortProbeSelection tecRemote;
     SerialPortProbeSelection ai8TemperatureController;
     VaporView::PressureSensorProtocol pressureProtocol = VaporView::PressureSensorProtocol::Ptb210;
     VaporView::HumiditySensorProtocol humidityProtocol = VaporView::HumiditySensorProtocol::Hc2aRoAscii;
     int temperatureSlaveAddress = 1;
+    int tecRemoteSlaveAddress = 1;
     int ai8SlaveAddress = 1;
 };
 

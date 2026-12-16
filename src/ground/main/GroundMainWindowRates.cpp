@@ -44,6 +44,7 @@ void MainWindow::onGlobalRateChanged(const QString& text)
     configuration.lidarRateHz = state_->lidar_sample_rate_;
     configuration.applyLidarDeviceRate = !skipLidarDeviceRate;
     configuration.temperatureRateHz = state_->temperature_sample_rate_;
+    configuration.tecRemoteRateHz = state_->local_device_config_.tecRemote.sampleRateHz;
     configuration.ai8TemperatureRateHz = state_->device_config_.ai8_temperature_rate_combo
         ? effectiveRateOrDefault(state_->device_config_.ai8_temperature_rate_combo->currentText(), 5, 20)
         : 5;
@@ -130,8 +131,8 @@ void MainWindow::onGlobalRateChanged(const QString& text)
         publishGroundLog(VaporView::LogLevel::Info,
                          QStringLiteral("device.rate"),
                          QStringLiteral("temperature_polling_rate_capped"),
-                         QStringLiteral("RD105 轮询频率已按设备上限限制。"),
-                         {{QStringLiteral("device"), QStringLiteral("RD105")},
+                         QStringLiteral("TEC103 轮询频率已按设备上限限制。"),
+                         {{QStringLiteral("device"), QStringLiteral("TEC103")},
                           {QStringLiteral("requested_rate_hz"), rate},
                           {QStringLiteral("effective_rate_hz"), state_->temperature_sample_rate_},
                           {QStringLiteral("ui_visibility"), QStringLiteral("details")}});
@@ -320,8 +321,8 @@ void MainWindow::onTemperatureRateChanged(const QString& text)
         publishGroundLog(VaporView::LogLevel::Info,
                          QStringLiteral("device.rate"),
                          QStringLiteral("temperature_polling_rate_defaulted"),
-                         QStringLiteral("RD105 轮询频率保持不设定，使用默认主机轮询频率。"),
-                         {{QStringLiteral("device"), QStringLiteral("RD105")},
+                         QStringLiteral("TEC103 轮询频率保持不设定，使用默认主机轮询频率。"),
+                         {{QStringLiteral("device"), QStringLiteral("TEC103")},
                           {QStringLiteral("effective_rate_hz"), state_->temperature_sample_rate_},
                           {QStringLiteral("ui_visibility"), QStringLiteral("details")}});
     }
@@ -330,8 +331,8 @@ void MainWindow::onTemperatureRateChanged(const QString& text)
         publishGroundLog(VaporView::LogLevel::Info,
                          QStringLiteral("device.rate"),
                          QStringLiteral("temperature_polling_rate_updated"),
-                         QStringLiteral("RD105 轮询频率已更新。"),
-                         {{QStringLiteral("device"), QStringLiteral("RD105")},
+                         QStringLiteral("TEC103 轮询频率已更新。"),
+                         {{QStringLiteral("device"), QStringLiteral("TEC103")},
                           {QStringLiteral("requested_rate_hz"), state_->temperature_sample_rate_},
                           {QStringLiteral("ui_visibility"), QStringLiteral("details")}});
     }
@@ -364,6 +365,7 @@ void MainWindow::applyAllSampleRates()
     configuration.lidarRateHz = lidarRate;
     configuration.applyLidarDeviceRate = !skipLidarDeviceRate;
     configuration.temperatureRateHz = temperatureRate;
+    configuration.tecRemoteRateHz = state_->local_device_config_.tecRemote.sampleRateHz;
     configuration.ai8TemperatureRateHz = state_->device_config_.ai8_temperature_rate_combo
         ? effectiveRateOrDefault(state_->device_config_.ai8_temperature_rate_combo->currentText(), 5, 20)
         : 5;
@@ -472,8 +474,8 @@ void MainWindow::applyAllSampleRates()
         publishGroundLog(VaporView::LogLevel::Info,
                          QStringLiteral("device.rate"),
                          QStringLiteral("temperature_polling_rate_capped"),
-                         QStringLiteral("RD105 轮询频率已按设备上限限制。"),
-                         {{QStringLiteral("device"), QStringLiteral("RD105")},
+                         QStringLiteral("TEC103 轮询频率已按设备上限限制。"),
+                         {{QStringLiteral("device"), QStringLiteral("TEC103")},
                           {QStringLiteral("requested_rate_hz"), rate},
                           {QStringLiteral("effective_rate_hz"), temperatureRate},
                           {QStringLiteral("ui_visibility"), QStringLiteral("details")}});

@@ -493,7 +493,7 @@ void startRemoteDeviceE2e(QApplication& app, MainWindow& window, const QString& 
                 !configAutoLoaded ||
                 !controller->statusFresh(nowMs) ||
                 controller->deviceState(VaporView::SkyDeviceId::Epsilon) != VaporView::DeviceState::Connected ||
-                controller->deviceState(VaporView::SkyDeviceId::TemperatureController) != VaporView::DeviceState::Connected ||
+                controller->deviceState(VaporView::SkyDeviceId::Tec103InSitu) != VaporView::DeviceState::Connected ||
                 controller->deviceState(VaporView::SkyDeviceId::Ai8TemperatureController) != VaporView::DeviceState::Connected)
             {
                 return;
@@ -579,6 +579,7 @@ void startRemoteDeviceE2e(QApplication& app, MainWindow& window, const QString& 
                 return;
             }
             VaporView::TemperatureControllerCommand command;
+            command.device_id = VaporView::SkyDeviceId::Tec103InSitu;
             command.channel = 1;
             command.target_temperature_c = 33.0;
             state->pendingCommandSequence = controller->sendCommand(
@@ -586,7 +587,7 @@ void startRemoteDeviceE2e(QApplication& app, MainWindow& window, const QString& 
                 VaporView::TelemetryCodec::serializeTemperatureControllerCommand(command));
             if (state->pendingCommandSequence == 0)
             {
-                finish(false, QStringLiteral("RD105 target request was not sent"));
+                finish(false, QStringLiteral("TEC103 target request was not sent"));
                 return;
             }
             state->step = 7;
@@ -598,7 +599,7 @@ void startRemoteDeviceE2e(QApplication& app, MainWindow& window, const QString& 
                 state->lastTemperatureController.valid &&
                 std::fabs(state->lastTemperatureController.channels[0].target_temperature_c - 33.0) <= 0.001;
             if (state->commandAcks.contains(state->pendingCommandSequence) &&
-                !requireCommandAck(state->pendingCommandSequence, "RD105 target command"))
+                !requireCommandAck(state->pendingCommandSequence, "TEC103 target command"))
             {
                 return;
             }
@@ -607,6 +608,7 @@ void startRemoteDeviceE2e(QApplication& app, MainWindow& window, const QString& 
                 return;
             }
             VaporView::TemperatureControllerCommand command;
+            command.device_id = VaporView::SkyDeviceId::Tec103InSitu;
             command.channel = 1;
             command.kp = 1200;
             command.ki = 120;
@@ -616,7 +618,7 @@ void startRemoteDeviceE2e(QApplication& app, MainWindow& window, const QString& 
                 VaporView::TelemetryCodec::serializeTemperatureControllerCommand(command));
             if (state->pendingCommandSequence == 0)
             {
-                finish(false, QStringLiteral("RD105 PID request was not sent"));
+                finish(false, QStringLiteral("TEC103 PID request was not sent"));
                 return;
             }
             state->step = 8;
@@ -630,7 +632,7 @@ void startRemoteDeviceE2e(QApplication& app, MainWindow& window, const QString& 
                 state->lastTemperatureController.channels[0].ki == 120 &&
                 state->lastTemperatureController.channels[0].kd == 12;
             if (state->commandAcks.contains(state->pendingCommandSequence) &&
-                !requireCommandAck(state->pendingCommandSequence, "RD105 PID command"))
+                !requireCommandAck(state->pendingCommandSequence, "TEC103 PID command"))
             {
                 return;
             }
@@ -668,7 +670,7 @@ void startRemoteDeviceE2e(QApplication& app, MainWindow& window, const QString& 
                 finish(false, QStringLiteral("AI-8 remote read did not return simulation defaults"));
                 return;
             }
-            finish(true, QStringLiteral("Remote EPSILON, RTCM, RD105, and AI-8 E2E passed"));
+            finish(true, QStringLiteral("Remote EPSILON, RTCM, TEC103, and AI-8 E2E passed"));
         }
     });
     QTimer::singleShot(1200, pollTimer, [pollTimer]() { pollTimer->start(); });

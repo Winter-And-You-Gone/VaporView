@@ -500,6 +500,13 @@ void MainWindow::onRemoteTelemetryStatusUpdated(const VaporView::TelemetryStatus
                 state_->current_lidar_ = VaporView::LidarData();
                 state_->current_lidar_.error_message = remoteDisconnectedText(state_->is_english_).toStdString();
             }
+            else if (item.device_id == VaporView::SkyDeviceId::Tec103InSitu ||
+                     item.device_id == VaporView::SkyDeviceId::Tec103Remote)
+            {
+                state_->current_temperature_controller_.updateTec103(item.device_id == VaporView::SkyDeviceId::Tec103Remote, {});
+                if (state_->rd105_device_session_)
+                    state_->rd105_device_session_->setRemoteAvailable(state_->current_temperature_controller_.valid);
+            }
             else if (item.device_id == VaporView::SkyDeviceId::TemperatureController)
             {
                 if (state_->rd105_device_session_)

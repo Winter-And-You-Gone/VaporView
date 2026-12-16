@@ -334,6 +334,7 @@ public:
                        const std::array<int64_t, 8>& polynomial_mantissas,
                        const std::array<int16_t, 8>& polynomial_exponents);
   bool restoreFactoryDefaults();
+  bool refreshTc1();
   bool readConfiguration(TemperatureControllerData& data, int channels = 1) {channel_count_=channels==2?2:1;return readSnapshot(data);}
 
 protected:

@@ -123,6 +123,8 @@ QString skyDeviceIdName(SkyDeviceId id)
         return QStringLiteral("lidar");
     case SkyDeviceId::WaveTcp:
         return QStringLiteral("wave_tcp");
+    case SkyDeviceId::Tec103InSitu: return QStringLiteral("tec103_in_situ");
+    case SkyDeviceId::Tec103Remote: return QStringLiteral("tec103_remote");
     case SkyDeviceId::TemperatureController:
         return QStringLiteral("temperature_controller");
     case SkyDeviceId::Ai8TemperatureController:
@@ -283,6 +285,8 @@ bool skyDeviceIdFromValue(quint8 value, SkyDeviceId& id)
         return true;
     case 9: id=SkyDeviceId::Bmp390;return true;
     case 10: id=SkyDeviceId::Sht45;return true;
+    case 11: id = SkyDeviceId::Tec103InSitu; return true;
+    case 12: id = SkyDeviceId::Tec103Remote; return true;
     case 255:
         id = SkyDeviceId::All;
         return true;
@@ -1312,11 +1316,41 @@ QByteArray TelemetryCodec::serializeTemperatureControllerStatus(const Temperatur
         appendLe<quint64>(payload, data.channels[1].sample_time_us);
         payload.append("B14T",4);
     }
+    if (data.direct) {
+        for (int i = 0; i < 2; ++i) {
+            const auto& endpoint = data.endpoints[i];
+            payload.append(char(i ? SkyDeviceId::Tec103Remote : SkyDeviceId::Tec103InSitu));
+            payload.append(char(endpoint.valid));
+            appendDoubleLe(payload, endpoint.internal);
+            for (int value : {int(endpoint.error), endpoint.mode, endpoint.address, endpoint.baud, endpoint.overtemp})
+                appendLe<quint16>(payload, quint16(value));
+        }
+        payload.append("TEC1", 4);
+    }
     return payload;
 }
 
 bool TelemetryCodec::parseTemperatureControllerStatus(const QByteArray& payload, TemperatureControllerData& data)
 {
+    if (payload.size() >= 44 && payload.endsWith("TEC1")) {
+        qsizetype pos = payload.size() - 44;
+        if (!parseTemperatureControllerStatus(payload.left(pos), data)) return false;
+        data.direct = true;
+        for (int i = 0; i < 2; ++i) {
+            auto& endpoint = data.endpoints[i];
+            if (payload.at(pos++) != char(i ? SkyDeviceId::Tec103Remote : SkyDeviceId::Tec103InSitu)) return false;
+            endpoint.valid = payload.at(pos++) != 0;
+            readDoubleLe(payload, pos, endpoint.internal);
+            readLe(payload, pos, endpoint.error);
+            for (int *field : {&endpoint.mode, &endpoint.address, &endpoint.baud, &endpoint.overtemp}) {
+                quint16 value = 0;
+                readLe(payload, pos, value);
+                *field = value;
+            }
+            endpoint.timestamp = data.timestamp;
+        }
+        return true;
+    }
     if (payload.size() >= 20 && payload.endsWith("B14T")) {
         qsizetype tail=payload.size()-20;
         if (!parseTemperatureControllerStatus(payload.left(tail), data)) return false;
@@ -1837,7 +1871,7 @@ QByteArray TelemetryCodec::serializeTemperatureControllerCommand(const Temperatu
     appendLe<quint16>(payload, command.output_mode);
     appendDoubleLe(payload, command.target_temperature_c);
     appendLe<quint16>(payload, command.max_output_percent);
-    appendLe<quint16>(payload, 0);
+    appendLe<quint16>(payload, command.device_id == SkyDeviceId::TemperatureController ? 0 : quint16(command.device_id));
     appendLe<quint32>(payload, command.kp);
     appendLe<quint32>(payload, command.ki);
     appendLe<quint32>(payload, command.kd);
@@ -1885,6 +1919,10 @@ bool TelemetryCodec::parseTemperatureControllerCommand(const QByteArray& payload
         !readLe(payload, offset, command.kd))
     {
         return false;
+    }
+    if (reserved != 0) {
+        if (reserved != quint16(SkyDeviceId::Tec103InSitu) && reserved != quint16(SkyDeviceId::Tec103Remote)) return false;
+        command.device_id = SkyDeviceId(reserved);
     }
     quint16 autoPidMode = 0;
     quint16 controllerMode = 0;

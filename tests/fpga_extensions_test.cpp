@@ -160,6 +160,8 @@ int main(int argc,char** argv) {
         FpgaSensor::FpgaSensorAdapter adapter;FpgaSensor::Reading first,second;
         for(const auto& r:readings)if(r.ai8Channel==1)first=r;else if(r.ai8Channel==2)second=r;
         adapter.accept(first);adapter.accept(second);second.ai8DeviceStatus=0;second.validity.deviceOnline=second.validity.measurement=false;
+        const auto transient=adapter.accept(second);
+        check(transient.ai8Live && std::isfinite(transient.ai8Live->measuredC[1]),"a single failed scan preserves the last PV");
         const auto failed=adapter.accept(second);
         check(failed.ai8Live && std::isfinite(failed.ai8Live->measuredC[0]) && std::isnan(failed.ai8Live->measuredC[1]),"failed scan channel invalidates only its own PV");
         auto malformed=first.rawPayload;qToLittleEndian<quint32>(9,malformed.data()+malformed.size()-4);

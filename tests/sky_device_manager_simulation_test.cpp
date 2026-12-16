@@ -294,7 +294,20 @@ int main(int argc, char **argv)
         require(server.listen(QHostAddress::LocalHost, 0), "reentrant wave listener starts");
         SkyDeviceManager manager;
         auto config = SkyConfig::defaults();
-        config.wave_tcp.enabled = true;
+        {
+        auto legacy = config.toJson();
+        legacy.remove("tec103_remote");
+        VaporView::SkyConfig migrated;
+        require(VaporView::SkyConfig::fromJson(legacy, migrated) &&
+                    migrated.temperature_controller == config.temperature_controller &&
+                    !migrated.tec103_remote.enabled,
+                "legacy controller settings migrate to the in situ endpoint only");
+        require(VaporView::SkyConfig::fromJson(config.toJson(), migrated) &&
+                    migrated.tec103_remote == config.tec103_remote &&
+                    migrated.temperature_controller == config.temperature_controller,
+                "both independent TEC103 configurations round trip");
+    }
+    config.wave_tcp.enabled = true;
         config.wave_tcp.host = QStringLiteral("127.0.0.1");
         config.wave_tcp.port = server.serverPort();
         manager.loadConfig(config);
@@ -326,7 +339,20 @@ int main(int argc, char **argv)
         require(server.listen(QHostAddress::LocalHost, 0), "wave completion listener starts");
         SkyDeviceManager manager;
         auto config = SkyConfig::defaults();
-        config.wave_tcp.enabled = true;
+        {
+        auto legacy = config.toJson();
+        legacy.remove("tec103_remote");
+        VaporView::SkyConfig migrated;
+        require(VaporView::SkyConfig::fromJson(legacy, migrated) &&
+                    migrated.temperature_controller == config.temperature_controller &&
+                    !migrated.tec103_remote.enabled,
+                "legacy controller settings migrate to the in situ endpoint only");
+        require(VaporView::SkyConfig::fromJson(config.toJson(), migrated) &&
+                    migrated.tec103_remote == config.tec103_remote &&
+                    migrated.temperature_controller == config.temperature_controller,
+                "both independent TEC103 configurations round trip");
+    }
+    config.wave_tcp.enabled = true;
         config.wave_tcp.host = QStringLiteral("127.0.0.1");
         config.wave_tcp.port = server.serverPort();
         manager.loadConfig(config);
@@ -348,7 +374,20 @@ int main(int argc, char **argv)
         using namespace VaporView;
         auto manager = std::make_unique<SkyDeviceManager>();
         auto config = SkyConfig::defaults();
-        config.wave_tcp.enabled = true;
+        {
+        auto legacy = config.toJson();
+        legacy.remove("tec103_remote");
+        VaporView::SkyConfig migrated;
+        require(VaporView::SkyConfig::fromJson(legacy, migrated) &&
+                    migrated.temperature_controller == config.temperature_controller &&
+                    !migrated.tec103_remote.enabled,
+                "legacy controller settings migrate to the in situ endpoint only");
+        require(VaporView::SkyConfig::fromJson(config.toJson(), migrated) &&
+                    migrated.tec103_remote == config.tec103_remote &&
+                    migrated.temperature_controller == config.temperature_controller,
+                "both independent TEC103 configurations round trip");
+    }
+    config.wave_tcp.enabled = true;
         config.wave_tcp.host = QStringLiteral("127.0.0.1");
         config.wave_tcp.port = 9;
         manager->loadConfig(config);
@@ -366,7 +405,20 @@ int main(int argc, char **argv)
         require(server.listen(QHostAddress::LocalHost, 0), "state reentry wave listener starts");
         SkyDeviceManager manager;
         auto config = SkyConfig::defaults();
-        config.wave_tcp.enabled = true;
+        {
+        auto legacy = config.toJson();
+        legacy.remove("tec103_remote");
+        VaporView::SkyConfig migrated;
+        require(VaporView::SkyConfig::fromJson(legacy, migrated) &&
+                    migrated.temperature_controller == config.temperature_controller &&
+                    !migrated.tec103_remote.enabled,
+                "legacy controller settings migrate to the in situ endpoint only");
+        require(VaporView::SkyConfig::fromJson(config.toJson(), migrated) &&
+                    migrated.tec103_remote == config.tec103_remote &&
+                    migrated.temperature_controller == config.temperature_controller,
+                "both independent TEC103 configurations round trip");
+    }
+    config.wave_tcp.enabled = true;
         config.wave_tcp.host = QStringLiteral("127.0.0.1");
         config.wave_tcp.port = server.serverPort();
         manager.loadConfig(config);
@@ -401,7 +453,20 @@ int main(int argc, char **argv)
         using namespace VaporView;
         auto manager = std::make_unique<SkyDeviceManager>();
         auto config = SkyConfig::defaults();
-        config.wave_tcp.enabled = true;
+        {
+        auto legacy = config.toJson();
+        legacy.remove("tec103_remote");
+        VaporView::SkyConfig migrated;
+        require(VaporView::SkyConfig::fromJson(legacy, migrated) &&
+                    migrated.temperature_controller == config.temperature_controller &&
+                    !migrated.tec103_remote.enabled,
+                "legacy controller settings migrate to the in situ endpoint only");
+        require(VaporView::SkyConfig::fromJson(config.toJson(), migrated) &&
+                    migrated.tec103_remote == config.tec103_remote &&
+                    migrated.temperature_controller == config.temperature_controller,
+                "both independent TEC103 configurations round trip");
+    }
+    config.wave_tcp.enabled = true;
         config.wave_tcp.host = QStringLiteral("127.0.0.1");
         config.wave_tcp.port = 9;
         manager->loadConfig(config);
@@ -515,7 +580,20 @@ int main(int argc, char **argv)
         QVector<VaporView::LogRecord> records;
         QObject::connect(&manager, &VaporView::SkyDeviceManager::logRecord, &manager,
                          [&records](const VaporView::LogRecord& record) { records.push_back(record); });
-        config.wave_tcp.enabled = true;
+        {
+        auto legacy = config.toJson();
+        legacy.remove("tec103_remote");
+        VaporView::SkyConfig migrated;
+        require(VaporView::SkyConfig::fromJson(legacy, migrated) &&
+                    migrated.temperature_controller == config.temperature_controller &&
+                    !migrated.tec103_remote.enabled,
+                "legacy controller settings migrate to the in situ endpoint only");
+        require(VaporView::SkyConfig::fromJson(config.toJson(), migrated) &&
+                    migrated.tec103_remote == config.tec103_remote &&
+                    migrated.temperature_controller == config.temperature_controller,
+                "both independent TEC103 configurations round trip");
+    }
+    config.wave_tcp.enabled = true;
         config.wave_tcp.host = QStringLiteral("127.0.0.1");
         config.wave_tcp.port = port;
         require(manager.applyConfig(config).success, "save the unavailable Wave endpoint");
@@ -546,8 +624,22 @@ int main(int argc, char **argv)
     config.hc2a = {true, QStringLiteral("/dev/test-sht45"), 115200, 20.0};
     config.hc2a.source = QStringLiteral("sht45");
     config.lidar.enabled = true;
+    config.tec103_remote = {true, QStringLiteral("test-remote"), 38400, 5.0, 1};
     config.temperature_controller = {true, QStringLiteral("/dev/test-rd105"), 38400, 5.0, 3};
     config.ai8_temperature_controller = {true, QStringLiteral("/dev/test-ai8"), 19200, 5.0, 5};
+    {
+        auto legacy = config.toJson();
+        legacy.remove("tec103_remote");
+        VaporView::SkyConfig migrated;
+        require(VaporView::SkyConfig::fromJson(legacy, migrated) &&
+                    migrated.temperature_controller == config.temperature_controller &&
+                    !migrated.tec103_remote.enabled,
+                "legacy controller settings migrate to the in situ endpoint only");
+        require(VaporView::SkyConfig::fromJson(config.toJson(), migrated) &&
+                    migrated.tec103_remote == config.tec103_remote &&
+                    migrated.temperature_controller == config.temperature_controller,
+                "both independent TEC103 configurations round trip");
+    }
     config.wave_tcp.enabled = true;
     config.bmp390={true,QStringLiteral("/dev/internal-bmp"),115200,1.0,{}};
     config.sht45={true,QStringLiteral("/dev/internal-sht"),115200,1.0,{}};
@@ -578,14 +670,14 @@ int main(int argc, char **argv)
     generateSimulatedData(manager);
 
     const QVector<VaporView::DeviceStatusItem> statuses = manager.allStatuses();
-    require(statuses.size() == 9 && internalSamples==2, "allStatuses covers independent internal devices and both produce readings");
+    require(statuses.size() == 10 && internalSamples==2, "allStatuses covers independent internal devices and both produce readings");
     requireConnectedWithData(manager,VaporView::SkyDeviceId::Bmp390);
     requireConnectedWithData(manager,VaporView::SkyDeviceId::Sht45);
     for (VaporView::SkyDeviceId id : {VaporView::SkyDeviceId::Epsilon,
                                       VaporView::SkyDeviceId::Ptb,
                                       VaporView::SkyDeviceId::Hc2a,
                                       VaporView::SkyDeviceId::Lidar,
-                                      VaporView::SkyDeviceId::TemperatureController,
+                                      VaporView::SkyDeviceId::Tec103InSitu, VaporView::SkyDeviceId::Tec103Remote,
                                       VaporView::SkyDeviceId::Ai8TemperatureController,
                                       VaporView::SkyDeviceId::WaveTcp})
     {
@@ -620,6 +712,13 @@ int main(int argc, char **argv)
                 error == VaporView::CommandErrorCode::InvalidPayload,
             "RD105 simulated command rejects invalid channel");
     generateSimulatedData(manager);
+    require(manager.setTemperatureTarget(2, 28.5, &error), "remote TEC103 target accepted");
+    generateSimulatedData(manager);
+    require(manager.latestTemperatureController().channels[1].target_temperature_c == 28.5,
+            "remote TC1 maps to second channel");
+    require(manager.disconnectDevice(VaporView::SkyDeviceId::Tec103Remote) &&
+            !manager.latestTemperatureController().endpoints[1].valid &&
+            !manager.setTemperatureTarget(2, 17, &error), "offline remote rejects writes independently");
     const VaporView::TemperatureControllerData rd105 = manager.latestTemperatureController();
     require(std::fabs(rd105.channels[0].target_temperature_c - 31.0) < 0.000001 &&
                 rd105.channels[0].output_enabled,

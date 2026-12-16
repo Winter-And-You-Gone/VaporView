@@ -136,6 +136,7 @@ VaporView::SkyConfig testConfig()
     config.sht45={true,QStringLiteral("/dev/test-internal-sht"),115200,1.0,{}};
     config.lidar = {true, QStringLiteral("/dev/test-lidar"), 460800, 100.0};
     config.temperature_controller = {true, QStringLiteral("/dev/test-rd105"), 38400, 5.0, 1};
+    config.tec103_remote = {true, QStringLiteral("/dev/test-remote-tec"), 38400, 5.0, 1};
     config.ai8_temperature_controller = {true, QStringLiteral("/dev/test-ai8"), 19200, 5.0, 1};
     config.wave_tcp = {true, QStringLiteral("127.0.0.1"), 9, 10, 0, 0};
     config.telemetry = {10.0, 10.0, 2.0, 2.0, 2.0};
@@ -1177,7 +1178,7 @@ int main(int argc, char **argv)
                        hasConnectedDevice(lastStatus, VaporView::SkyDeviceId::Ptb) &&
                        hasConnectedDevice(lastStatus, VaporView::SkyDeviceId::Hc2a) &&
                        hasConnectedDevice(lastStatus, VaporView::SkyDeviceId::Lidar) &&
-                       hasConnectedDevice(lastStatus, VaporView::SkyDeviceId::TemperatureController) &&
+                       hasConnectedDevice(lastStatus, VaporView::SkyDeviceId::Tec103InSitu) &&
                        hasConnectedDevice(lastStatus, VaporView::SkyDeviceId::Ai8TemperatureController) &&
                        hasConnectedDevice(lastStatus, VaporView::SkyDeviceId::WaveTcp);
             }, &process, 10000),
