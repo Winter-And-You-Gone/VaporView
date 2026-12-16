@@ -4505,14 +4505,17 @@ void MainWindow::onSensorTransportPathChanged(int index)
         onDisconnectClicked();
     }
 
+    const bool remoteLinkOpen = state_->remote_sky_controller_ && state_->remote_sky_controller_->isOpen();
+    const bool applyRemote = isRemoteSkyMode() &&
+        (isUiTestMode() || (remoteLinkOpen && state_->remote_config_session_.loaded));
     if (isRemoteSkyMode())
     {
-        if (currentSensorTransportPath() == VaporView::SensorTransportPath::DirectDevices)
+        if (applyRemote && currentSensorTransportPath() == VaporView::SensorTransportPath::DirectDevices)
             state_->remote_config_session_.desired = remoteSkyConfigFromDeviceConfigUi();
         state_->remote_config_session_.desired.sensor_transport_path = path;
         if (path == VaporView::SensorTransportPath::FpgaRelay) state_->remote_config_session_.desired.fpga.enabled = true;
         setRemoteSkyConfigUi(state_->remote_config_session_.desired);
-        if (state_->remote_config_session_.loaded)
+        if (applyRemote)
         {
             markRemoteSkyConfigDirty();
             onRemoteSkyConfigApplyClicked();
@@ -4534,8 +4537,9 @@ void MainWindow::onSensorTransportPathChanged(int index)
     publishGroundLog(VaporView::LogLevel::Info,
                      QStringLiteral("device.configuration"),
                      QStringLiteral("sensor_transport_path_changed"),
-                     isRemoteSkyMode()
+                     applyRemote
                          ? QStringLiteral("已请求切换传感器路径，等待天空端确认。")
+                         : isRemoteSkyMode() ? QStringLiteral("本地预览已切换为 %1。").arg(VaporView::sensorTransportPathToString(path))
                          : path == VaporView::SensorTransportPath::FpgaRelay
                              ? QStringLiteral("传感器路径已切换为 FPGA 中转。")
                              : QStringLiteral("传感器路径已切换为设备直连。"),
@@ -4781,8 +4785,8 @@ void MainWindow::updateDeviceConfigState()
     {
         const bool remoteLinkOpen = isUiTestMode() ||
             (state_->remote_sky_controller_ && state_->remote_sky_controller_->isOpen());
-        const bool remoteConfigEditable = remote && remoteLinkOpen &&
-            (isUiTestMode() || state_->remote_config_session_.loaded) &&
+        const bool remoteConfigEditable = remote &&
+            (!remoteLinkOpen || isUiTestMode() || state_->remote_config_session_.loaded) &&
             !state_->remote_config_session_.reading &&
             !state_->remote_config_session_.applying &&
             !state_->remote_config_session_.saving;

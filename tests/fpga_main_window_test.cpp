@@ -1490,7 +1490,7 @@ static void localSimulatorRouting()
     check(waitUntil([&]{return !sourceSwitch->switchAnimationRunning()&&!pathSwitch->switchAnimationRunning();}),
           "mode capsule appearances settle before connecting");
     const QImage sourceAppearance=sourceSwitch->grab().toImage(),pathAppearance=pathSwitch->grab().toImage();
-    const auto expectLockedPrompt=[&](SegmentedSwitchButton *button,const QString &expectedText){
+    const auto checkSwitchPrompt=[&](SegmentedSwitchButton *button,const QString &expectedText){
         QString message;
         QTimer closePrompt;
         QObject::connect(&closePrompt,&QTimer::timeout,&window,[&]{
@@ -1499,7 +1499,7 @@ static void localSimulatorRouting()
             }
         });
         closePrompt.start(10);button->click();closePrompt.stop();
-        check(message.contains(expectedText),"locked capsule click explains how to unlock switching");
+        check(expectedText.isEmpty() ? message.isNull() : message.contains(expectedText),"locked capsule click explains how to unlock switching");
     };
     auto *stack=window.findChild<QStackedWidget*>("mainPageStack");stack->setCurrentIndex(0);processFor(50);
     auto *pressureAction=homeAction(window,"PTB210");
@@ -1872,8 +1872,8 @@ static void localSimulatorRouting()
           "connected capsules stay clickable and display Local/FPGA while the mode is locked");
     check(sourceSwitch->grab().toImage()==sourceAppearance&&pathSwitch->grab().toImage()==pathAppearance,
           "locking either capsule preserves its rendered colors and selection");
-    expectLockedPrompt(sourceSwitch,QStringLiteral("先断开连接"));
-    expectLockedPrompt(pathSwitch,QStringLiteral("先断开连接"));
+    checkSwitchPrompt(sourceSwitch,QStringLiteral("先断开连接"));
+    checkSwitchPrompt(pathSwitch,QStringLiteral("先断开连接"));
     check(!sourceSwitch->switchChecked()&&pathSwitch->switchChecked()&&path->currentData().toString()=="fpga_relay"&&
           !sourceSwitch->switchAnimationRunning()&&!pathSwitch->switchAnimationRunning()&&acquisition->isEnabled()&&disconnect->isEnabled(),
           "locked requests keep both modes and the active FPGA connection unchanged without selection animation");
@@ -2042,8 +2042,13 @@ static void localSimulatorRouting()
     auto *model=qobject_cast<QStandardItemModel*>(backend->model());
     check(sourceSwitch->switchChecked()&&model&&!model->item(backend->findData("simulator"))->isEnabled(),"unlocked capsule switches to Remote and disables the local simulator option");
     const bool remoteFpgaSelected=pathSwitch->switchChecked();
-    expectLockedPrompt(pathSwitch,QStringLiteral("连接天空端并读取设备配置"));
-    check(pathSwitch->switchChecked()==remoteFpgaSelected,"offline Remote transport keeps its current mode after its prerequisite prompt");
+    for (bool fpga : {!remoteFpgaSelected, remoteFpgaSelected}) {
+        check(path->isEnabled(),"offline Remote transport selector is enabled");
+        checkSwitchPrompt(pathSwitch,QString());
+        check(pathSwitch->switchChecked()==fpga &&
+              path->currentData().toString()==(fpga ? "fpga_relay" : "direct_devices"),
+              "offline Remote transport switch and selector follow the preview");
+    }
     sourceSwitch->click();
     check(!sourceSwitch->switchChecked()&&model->item(backend->findData("simulator"))->isEnabled(),"unlocked capsule returns to Local and restores the simulator option");
     pathSwitch->click();
