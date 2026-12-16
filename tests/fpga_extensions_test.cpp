@@ -197,6 +197,11 @@ int main(int argc,char** argv) {
         && std::isfinite(dualSnapshot.latestData.channels[1].target_temperature_c),"status query preserves both physical channels for either UI selection");
     check(waitFor([&]{return !controller.busy();}),"temperature polling yields before EPSILON action");
     controller.setSensorEnabled(0x42,true);check(waitFor([&]{return !controller.busy();}),"enable EPSILON");
+    QVector<QVariantMap> traces;
+    const auto traceObserver=QObject::connect(&controller,&FpgaDeviceController::logRecordGenerated,&app,
+        [&](const LogRecord& record) {
+            if(record.fields.value("event")=="epsilon_mailbox_trace") traces.append(record.fields);
+        });
     const auto mailbox=[&](int kind,const QByteArray& data,int target=0) {
         bool started = false;
         const auto observer = QObject::connect(&controller, &FpgaDeviceController::connectionChanged, &app,
@@ -219,10 +224,20 @@ int main(int argc,char** argv) {
     check(!result.value("exit_retried").toBool() && !result.value("navigation_resumed").toBool() &&
           QByteArray::fromBase64(result.value("data").toString().toLatin1()).contains("*#ERROR"),
           "an explicit exit rejection is preserved without retry");
+    const auto rejected=traces.value(traces.size()-1);
+    check(rejected.value("command")=="#fdeconfig" && rejected.value("tx_hex")=="23666465636f6e6669670d0a" &&
+          rejected.value("rx_hex")=="2a234552524f520d0a" && rejected.value("tx_delta")==12 &&
+          rejected.value("rx_bytes")==9 && rejected.value("status")==0x20000 &&
+          rejected.value("reply")=="error" && rejected.contains("elapsed_ms") && rejected.contains("ticket"),
+          "EPSILON trace separates successful transport from device error and preserves CRLF");
     transport->injectFault("epsilon_exit_silent");result=mailbox(0,"#fdeconfig\r\n");
     check(result.value("ok").toBool() && result.value("exit_retried").toBool() &&
           QByteArray::fromBase64(result.value("data").toString().toLatin1()).trimmed()=="*#OK",
           "one silent exit recovers with a single exit-only retry");
+    const auto first=traces.value(traces.size()-2),second=traces.value(traces.size()-1);
+    check(first.value("attempt")==1 && first.value("outcome")=="retry" && second.value("attempt")==2 &&
+          second.value("ticket")==first.value("ticket") && second.value("reply")=="ok",
+          "both attempts retain separate EPSILON diagnostics with a common ticket");
     mailbox(0,"#fconfig\r\n");
     transport->injectFault("epsilon_exit_twice");result=mailbox(0,"#fdeconfig\r\n");
     check(!result.value("ok").toBool() && result.value("exit_retried").toBool(),
@@ -247,10 +262,19 @@ int main(int argc,char** argv) {
     check(epsilon.succeeded() && epsilon.settings_snapshot.readback_verified,"EPSILON existing setting parser verifies actual mailbox readback");
     epsilon=Ground::EpsilonConfigurationService::configurePacketRates(operation,50,50,{{0x40,50},{0x5a,10}},QString(),{});
     check(epsilon.succeeded() && epsilon.settings_snapshot.readback_verified && epsilon.settings_snapshot.restart_required,"EPSILON packet rates preserve command case and verify the actual fmsg list");
+    mailbox(0,"#fconfig\r\n");
+    mailbox(0,"#fdgnss get RTCM_TYPE\r\n");
+    const auto hidden=traces.value(traces.size()-1);
+    check(hidden.value("redacted").toBool() && !hidden.contains("rx_hex") && !hidden.contains("rx_text") &&
+          !hidden.contains("tx_hex") && hidden.value("command")=="#fdgnss", "DGNSS diagnostics omit command arguments and response contents");
+    mailbox(0,"#fdeconfig\r\n");
+    const auto beforeRtcm=traces.size();
     const auto frame=rtcm(1023);check(FpgaExtensions::rtcmFrame(frame),"maximum RTCM3 CRC24Q fixture");
     result=mailbox(1,frame);check(result.value("ok").toBool() && result.value("rtcm_bytes").toInt()==1029,"RTCM whole frame mailbox with FDILink fragmentation");
     auto invalid=frame;invalid[9]^=1;check(!FpgaRemote::validateControl({{"op","epsilon_mailbox"},{"kind",1},{"data",QString::fromLatin1(invalid.toBase64())}}),"invalid RTCM rejected before writes");
     result=mailbox(1,frame,1);check(result.value("ok").toBool() && result.value("rtcm_bytes").toInt()==2058,"external RS422 target accepts raw full RTCM");
+    check(traces.size()==beforeRtcm,"RTCM does not flood the ASCII command trace");
+    QObject::disconnect(traceObserver);
     result=call({{"op","dlia_cutoff"},{"channel",0},{"hz",250}});check(result.value("ok").toBool() && controller.hardwareValues().value(0x505c)==250,"DLIA cutoff shadow and active readback");
     check(!FpgaRemote::validateControl({{"op","dlia_cutoff"},{"channel",0},{"hz",123}}),"unsupported cutoff rejected");
     result=param(0x4a,3,0,1,QByteArray::fromHex("0001"));check(!result.value("ok").toBool(),"unsupported factory reset is rejected");

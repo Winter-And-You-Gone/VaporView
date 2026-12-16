@@ -352,6 +352,7 @@ void FpgaDeviceController::disconnectDevice()
         reportConnection(source, QStringLiteral("cancelled"), QStringLiteral("DISCONNECTED"),
             QStringLiteral("设备断开，未完成的连接已取消。"));
     if(!extensionRequest_.isEmpty()) {
+        logEpsilonAttempt(QStringLiteral("disconnected"));
         const auto ticket=extensionRequest_.value("ticket");extensionRequest_={};emit extensionCompleted({{"ticket",ticket},{"ok",false},{"detail",QStringLiteral("FPGA 已断开，未完成事务的执行结果未知。")}});
     }
     ++operationGeneration_;
@@ -507,6 +508,7 @@ void FpgaDeviceController::advance()
         backgroundRefresh_=false;
         if(!extensionRequest_.isEmpty()) {
             extensionResult_["ok"]=true;
+            logEpsilonAttempt(QStringLiteral("completed"));
             extensionRequest_={};emit extensionCompleted(extensionResult_);
         }
         if(!polling)emit snapshot(nowUs(),{{"event","operation_completed"},{"operation",operation_},{"configuration",configuration_.toJson()},{"result",extensionResult_}});
@@ -716,6 +718,7 @@ void FpgaDeviceController::fail(const QString& detail, bool operationScoped, boo
         report(detail, LogLevel::Error, VAPORVIEW_LOG_FILE, VAPORVIEW_LOG_FUNCTION, VAPORVIEW_LOG_LINE, operationScoped);
     if (!polling || !ready_) emit operationFailed(ready_);
     if(!extensionRequest_.isEmpty()) {
+        logEpsilonAttempt(QStringLiteral("failed"));
         extensionRequest_={};extensionResult_["ok"]=false;extensionResult_["detail"]=detail;
         emit extensionCompleted(extensionResult_);
     }

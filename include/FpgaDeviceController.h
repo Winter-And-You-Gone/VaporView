@@ -139,6 +139,8 @@ private:
     void callback(std::function<void()> action);
     void executeExtension(const QJsonObject& request, bool polling = false);
     void queueEpsilonMailbox(const QJsonObject& request, bool retry);
+    void logEpsilonAttempt(const QString& outcome);
+    QElapsedTimer epsilonAttemptTimer_;
     void deferExtensionOperation(const QJsonObject& request,quint64 generation,qint64 deadline);
     void configureTec103(bool enable, quint16 source);
     void queueTec103Configuration(bool enable, quint16 source);
