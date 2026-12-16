@@ -526,6 +526,11 @@ void unidentifiedPortStopsPollingAfterSixFailures()
         waitUntil([&]{return !f.controller.busy();},"FPGA is available before port toggle");
         f.controller.setSensorEnabled(source,enabled);
     };
+    int snapshots = 0;
+    QObject::connect(&f.controller,&FpgaDeviceController::snapshot,&observer,
+        [&](quint64,const QJsonObject& value) {
+            if (value.value("uart_diagnostics").toObject().value("channel").toInt() == 2) ++snapshots;
+        });
     enable(0x48,true);
     waitUntil([&]{return valid("1");},"LC0 connects normally before LC1 absence test");
     f.simulator->injectFault("tec103_lc1_disconnected");
@@ -540,6 +545,10 @@ void unidentifiedPortStopsPollingAfterSixFailures()
         return false;
     };
     waitUntil(hasAutoStopLog,"unidentified LC1 stops polling after 6 consecutive timeouts",30000);
+    int reports = 0;
+    for (const auto& record : logs)
+        if (record.fields.value("uart_diagnostics").toJsonObject().value("channel").toInt() == 2) ++reports;
+    require(snapshots == 6 && reports == 1, "all six UART failures retained with only one repeated error reported");
     require(f.txBytesFor(0x6918)==6*6,"unidentified LC1 sends exactly 6 TEC=?@ queries before auto-stopping");
     require(valid("1") && !ports.value("2").toObject().value("connected").toBool()
         && !ports.value("2").toObject().value("identifying").toBool(),

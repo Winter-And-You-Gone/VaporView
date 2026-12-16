@@ -339,7 +339,7 @@ QVector<quint32> FpgaDeviceSession::writeRepeatedRegister(quint32 address,
         const auto frame = FpgaVlp1::buildWriteReg(sequence, address,
             {quint32(static_cast<unsigned char>(byte))}, 0, source);
         commands.append({sequence, source, kWriteRegister,
-            QByteArray(reinterpret_cast<const char*>(frame.data()), int(frame.size()))});
+            QByteArray(reinterpret_cast<const char*>(frame.data()), int(frame.size())), false});
     }
     return dispatchRepeated(commands);
 }

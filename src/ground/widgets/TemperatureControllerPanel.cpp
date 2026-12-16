@@ -1052,11 +1052,38 @@ public:
 
     void setEnglish(bool english)
     {
-        setSegmentTexts(english ? QStringLiteral("Off") : QStringLiteral("关闭"),
-                        english ? QStringLiteral("On") : QStringLiteral("开启"));
+        english_ = english;
+        if (unknown_) {
+            const auto text = english ? QStringLiteral("Unknown") : QStringLiteral("未知");
+            setSegmentTexts(text, text);
+        } else {
+            setSegmentTexts(english ? QStringLiteral("Off") : QStringLiteral("关闭"),
+                            english ? QStringLiteral("On") : QStringLiteral("开启"));
+        }
         setStateDescription(english ? QStringLiteral("Output Enable") : QStringLiteral("输出使能"),
                             english ? QStringLiteral(": ") : QStringLiteral("："));
     }
+
+    void setOutputKnown(bool known)
+    {
+        setEnabled(known);
+        if (unknown_ != known) return;
+        unknown_ = !known;
+        setEnglish(english_);
+    }
+
+protected:
+    void paintEvent(QPaintEvent *event) override
+    {
+        if (!unknown_) return SegmentedSwitchButton::paintEvent(event);
+        QPainter painter(this);
+        painter.setPen(palette().color(QPalette::Active, QPalette::WindowText));
+        painter.drawText(rect(), Qt::AlignCenter, leftSegmentText());
+    }
+
+private:
+    bool unknown_ = false;
+    bool english_ = false;
 };
 
 class SourceModeOverviewSwitchButtonImpl final : public SourceModeOverviewSwitchButton
@@ -1363,9 +1390,9 @@ private:
                 temperatureOverviewNumberText(available ? channel.measured_temperature_c : std::numeric_limits<double>::quiet_NaN()),
                 is_english_ ? QStringLiteral("°C") : QStringLiteral("℃"), appThemeColor(AppThemeColor::PlotSeriesTemperature, dark));
             auto *button = output_switch_buttons_[index];
-            const bool outputEnabled = available && channel.output_enabled;
-            button->setEnabled(available);
-            button->setSwitchChecked(outputEnabled, button->switchChecked() != outputEnabled);
+            button->setOutputKnown(available);
+            if (available)
+                button->setSwitchChecked(channel.output_enabled, button->switchChecked() != channel.output_enabled);
             plots_[index]->setTargetTemperature(target_temperature_by_channel_[index]);
             plots_[index]->setSamples(measured_temperature_history_[index]);
             plots_[index]->setSampleTimes(measured_temperature_time_history_[index]);
@@ -3618,6 +3645,8 @@ void TemperatureControllerPanel::updateChannelData(int index, const VaporView::T
         QWidget *focus = QApplication::focusWidget();
         return widget && (widget->hasFocus() || (focus && widget->isAncestorOf(focus)));
     };
+    if (channel.enable_switch)
+        static_cast<TemperatureOverviewSwitchButton *>(channel.enable_switch)->setOutputKnown(valid);
     if (valid)
     {
         const QSignalBlocker targetBlocker(channel.target_spin);
@@ -3646,7 +3675,6 @@ void TemperatureControllerPanel::updateChannelData(int index, const VaporView::T
         if (channel.enable_switch)
         {
             auto *enableSwitch = static_cast<TemperatureOverviewSwitchButton *>(channel.enable_switch);
-            enableSwitch->setEnabled(valid);
             enableSwitch->setSwitchChecked(channelData.output_enabled,
                                            enableSwitch->switchChecked() != channelData.output_enabled);
         }
@@ -3930,8 +3958,10 @@ void TemperatureControllerPanel::updateData(const VaporView::TemperatureControll
         }
         last_temperature_timestamp_ = controllerData.timestamp;
     }
-    updateChannelData(0, controllerData.channels[0], controllerData.valid);
-    updateChannelData(1, controllerData.channels[1], controllerData.valid);
+    for (int i = 0; i < 2; ++i) {
+        const auto& channel = controllerData.channels[i];
+        updateChannelData(i, channel, controllerData.valid && (!dual_tec103_ || std::isfinite(channel.measured_temperature_c)));
+    }
     updateTemperaturePlots();
 }
 

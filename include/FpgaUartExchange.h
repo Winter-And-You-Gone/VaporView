@@ -22,7 +22,7 @@ class FpgaUartExchange final : public QObject
 public:
     explicit FpgaUartExchange(FpgaDeviceSession* session, QObject* parent = nullptr);
     ~FpgaUartExchange() override;
-    bool start(const QJsonObject& request);
+    bool start(const QJsonObject& request, bool recoverLateReply = false);
 
 signals:
     void finished(const QJsonObject& result);
@@ -42,6 +42,10 @@ private:
     QElapsedTimer quietTimer_;
     QSet<quint32> pending_;
     QVector<quint32> readValues_;
+    QVector<quint32> lastLevels_;
+    bool recoveryCheck_ = false;
+    int stableRx_ = -1;
+    int discardedRx_ = 0;
     QMap<quint32, quint32> receivedWords_;
     QByteArray transmit_;
     QByteArray received_;

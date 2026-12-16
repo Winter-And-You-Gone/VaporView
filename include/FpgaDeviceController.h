@@ -7,6 +7,7 @@
 #include "EpsilonRawSatellite.h"
 #include "data_types.h"
 
+#include <QElapsedTimer>
 #include <QMap>
 #include <QJsonObject>
 #include <QSet>
@@ -162,6 +163,13 @@ private:
     static quint64 nowUs();
 
     FpgaDeviceSession *session_ = nullptr;
+    struct UartFault {
+        bool lateReplyPossible = false;
+        QString lastError;
+        QElapsedTimer lastReport;
+        int suppressed = 0;
+    };
+    std::array<UartFault, 2> uartFaults_{};
     FpgaUartExchange *uartExchange_ = nullptr;
     std::array<QThread,2> tec103WorkerThreads_;
     std::array<QObject*,2> tec103Workers_{};
