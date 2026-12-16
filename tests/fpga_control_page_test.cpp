@@ -1,4 +1,6 @@
 #include "test_settings_sandbox.h"
+#include "plot_axis_checks.h"
+#include "shared/theme/PlotAxis.h"
 #include "FpgaDeviceController.h"
 #include "FpgaVlp1.h"
 #include "FpgaHarmonics.h"
@@ -699,6 +701,44 @@ int main(int argc,char **argv) {
     require(!page.findChild<QComboBox*>("fpgaWaveComponent48")&&!page.findChild<QComboBox*>("fpgaWaveComponent49")&&secondPlot,"both DLIA channels display their data without component selectors");
     require(plot->property("sampleMaximum").toDouble()==110&&secondPlot->property("sampleMaximum").toDouble()==210,"H1 and H2 are displayed together by default");
     require(std::abs(cyclePeak-210.0/105)<1e-9&&!peakPreview,"format2 publishes cycle peak ratio");
+    qreal previousAxisLeft = 0;
+    for (int scale : {100, 130}) {
+        FpgaControlPage preview;
+        preview.setConnectionState(true, false);
+        preview.setTheme(false, scale);
+        preview.ensurePolished();
+        auto *h1 = preview.findChild<QWidget*>("fpgaWavePlot48");
+        auto *h2 = preview.findChild<QWidget*>("fpgaWaveSecondPlot48");
+        for (auto *trace : {h1, h2}) {
+            trace->setFixedSize(560, 160);
+            trace->setFont(PlotAxisChecks::scaledFont(*trace, scale));
+        }
+        qreal left = 0;
+        for (int amplitude : {49, 20, 1000}) {
+            auto frame = wave;
+            frame.pointBytes.clear();
+            frame.totalPoints = 81;
+            for (int i = 0; i <= 80; ++i) {
+                const int low = amplitude == 49 ? 2 : amplitude == 20 ? 0 : -1000;
+                const int y = low + (amplitude - low) * std::abs(i % 40 - 20) / 20;
+                for (int v : {0, 0, 0, 0, y, 20 - std::abs(i % 40 - 20)}) appendWord(frame.pointBytes, v);
+            }
+            preview.updateWaveform(frame);
+            for (auto *trace : {h1, h2})
+                PlotAxisChecks::verify(trace, left, trace->font(), 4);
+            if (amplitude == 49)
+                require(h1->property("yAxisTickLabels").toStringList() == QStringList{"49","33.3","17.7","2"},
+                        "thirds use compact decimal ticks");
+        }
+        PlotAxisChecks::checkScale(previousAxisLeft, left);
+        fprintf(stderr, "FPGA axes %d %g\n", scale, left);
+        for (const auto& bounds : {qMakePair(1e-18, 9e-18), qMakePair(-1e30, 1e30), qMakePair(-1e308, 1e308), qMakePair(1e9, 1e9 + .01)}) {
+            const auto labels = VaporView::PlotAxis::ticks(bounds.first, bounds.second, 3, h1->fontMetrics(), int(left) - 4);
+            require(labels.size() == 4, "all four ticks survive extreme spans");
+            for (int i = 1; i < labels.size(); ++i)
+                require(labels[i-1].toDouble() > labels[i].toDouble(), "extreme ticks remain distinct");
+        }
+    }
     auto impulse = wave;
     impulse.format=0; impulse.bytesPerPoint=8; impulse.totalPoints=5; impulse.pointBytes.clear();
     for(qint32 value:{1,0,2,0,3,15,4,0,5,0})appendWord(impulse.pointBytes,value);
