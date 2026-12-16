@@ -22,6 +22,7 @@ class H300ConfigPanel;
 #include <utility>
 
 #include "ground/navigation/NavigationStatusPanel.h"
+#include "ground/navigation/SatelliteSignalPanel.h"
 class WaterProfileAccumulator;
 class UiTestReplayWindow;
 class FpgaControlPage;
@@ -208,6 +209,7 @@ struct DeviceConfigPageWidgets
 
 struct MainWindowState
 {
+    Navigation::SatelliteSignalFeed satellite_signals_;
     Devices::RemoteConfigSession remote_config_session_;
     quint16 virtual_fpga_port_ = 0;
     Devices::FpgaControlSession fpga_session_;

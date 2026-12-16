@@ -1109,11 +1109,11 @@ int main(int argc, char **argv)
                     rtcmLoss->text().contains(QLatin1Char('%')),
                 "status page receives simulated RTCM rates and link diagnostics");
         for (const char *name : {"combinationNavigationStatusButton",
-                 "combinationNavigationDifferentialButton", "epsilonSettingsTab_0", "epsilonSettingsTab_1",
+                 "combinationNavigationDifferentialButton", "combinationNavigationSatelliteButton", "epsilonSettingsTab_0", "epsilonSettingsTab_1",
                  "epsilonSettingsTab_2", "epsilonAdvancedFeaturesButton"})
         {
             auto *button = navigation->findChild<QPushButton *>(QString::fromLatin1(name));
-            require(button && button->isVisible(), "all six navigation entries are available in UI test");
+            require(button && button->isVisible(), "all seven navigation entries are available in UI test");
             button->click();processEvents();
             require(button->isChecked(), "each navigation entry opens its simulated page");
         }

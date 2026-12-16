@@ -1,6 +1,7 @@
 #include "ground/navigation/CombinationNavigationPage.h"
 
 #include "ground/navigation/EpsilonConfigPanel.h"
+#include "ground/navigation/SatelliteSignalPanel.h"
 #include "ground/rtk/RtkConfigDialog.h"
 #include "ground/widgets/NavigationTabs.h"
 #include "shared/theme/AppTheme.h"
@@ -303,6 +304,8 @@ CombinationNavigationPage::CombinationNavigationPage(QWidget *differentialPage, 
         QStringLiteral("combinationNavigationStatusButton"), Section::Status);
     differential_button_ = createSectionButton(
         QStringLiteral("combinationNavigationDifferentialButton"), Section::Differential);
+    satellite_button_ = createSectionButton(
+        QStringLiteral("combinationNavigationSatelliteButton"), Section::Satellites);
     status_button_->raise();
     differential_button_->raise();
     navigationRowLayout->addWidget(navigationBar, 0, Qt::AlignLeft | Qt::AlignVCenter);
@@ -343,7 +346,7 @@ CombinationNavigationPage::CombinationNavigationPage(QWidget *differentialPage, 
     epsilon_config_panel_ = new EpsilonConfigPanel(epsilonContent);
     const QVector<QPushButton *> epsilonNavigationButtons =
         epsilon_config_panel_->takeSettingsNavigationButtons(navigationTrack);
-    int settingsButtonId = 3;
+    int settingsButtonId = static_cast<int>(Section::Satellites) + 1;
     for (QPushButton *button : epsilonNavigationButtons)
     {
         if (!button)
@@ -363,7 +366,7 @@ CombinationNavigationPage::CombinationNavigationPage(QWidget *differentialPage, 
     }
     navigation_selection_thumb_ = new Widgets::NavigationThumb(
         navigationTrack, QStringLiteral("combinationNavigationNavigation"));
-    // Keep the shared capsule structurally stable across all three content pages.
+    // Keep the shared capsule structurally stable across all content pages.
     // The EPSILON entries, including the merged advanced page, remain visible.
     epsilon_config_panel_->setSettingsNavigationVisible(true);
     epsilonContentLayout->addWidget(epsilon_config_panel_);
@@ -374,6 +377,17 @@ CombinationNavigationPage::CombinationNavigationPage(QWidget *differentialPage, 
     stack_->addWidget(status_page_);
     stack_->addWidget(epsilon_page_);
     stack_->addWidget(differential_page_);
+    auto *satelliteScroll = new QScrollArea(stack_);
+    satelliteScroll->setObjectName(QStringLiteral("satelliteSignalScrollArea"));
+    satelliteScroll->setFrameShape(QFrame::NoFrame);
+    satelliteScroll->setWidgetResizable(true);
+    satelliteScroll->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Expanding);
+    satelliteScroll->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOn);
+    satellite_panel_ = new SatelliteSignalPanel();
+    satellite_panel_->layout()->setContentsMargins(kPageHorizontalInset, kNavigationRowHeight + kPageVerticalInset,
+                                                   kPageHorizontalInset, kPageVerticalInset);
+    satelliteScroll->setWidget(satellite_panel_);
+    stack_->addWidget(satelliteScroll);
     if (auto *rtkPage = qobject_cast<RtkConfigDialog *>(differential_page_.data()))
     {
         rtkPage->setCombinationNavigationTopInset(kNavigationRowHeight);
@@ -383,13 +397,14 @@ CombinationNavigationPage::CombinationNavigationPage(QWidget *differentialPage, 
     navigationRow->raise();
 
     connect(section_group_, &QButtonGroup::idClicked, this, [this](int id) {
-        if (id < 3)
+        if (id <= static_cast<int>(Section::Satellites))
             setCurrentSection(static_cast<Section>(id));
         else
             activateNavigationPage(Section::Epsilon, qobject_cast<QPushButton *>(section_group_->button(id)));
     });
     QWidget::setTabOrder(status_button_, differential_button_);
-    QWidget::setTabOrder(differential_button_, epsilon_button_);
+    QWidget::setTabOrder(differential_button_, satellite_button_);
+    QWidget::setTabOrder(satellite_button_, epsilon_button_);
 
     status_refresh_timer_ = new QTimer(this);
     status_refresh_timer_->setInterval(1000);
@@ -451,7 +466,7 @@ void CombinationNavigationPage::activateNavigationPage(Section section, QPushBut
     stack_->setCurrentIndex(index);
     if (epsilon_config_panel_)
     {
-        // The unified capsule always exposes the same six primary entries;
+        // The unified capsule always exposes the same primary entries;
         // changing the content page must not resize or collapse the capsule.
         epsilon_config_panel_->setSettingsNavigationVisible(true);
         if (section != Section::Epsilon)
@@ -579,11 +594,13 @@ void CombinationNavigationPage::updateTexts()
         : QStringLiteral("组合导航");
     setAccessibleName(pageName);
 
-    const std::array<std::pair<QPushButton *, QString>, 2> sectionButtons{{
+    const std::array<std::pair<QPushButton *, QString>, 3> sectionButtons{{
         {status_button_, is_english_ ? QStringLiteral("Status") : QStringLiteral("状态")},
         {differential_button_, is_english_ ? QStringLiteral("Differential Positioning")
                                            : QStringLiteral("差分定位")},
+        {satellite_button_, is_english_ ? QStringLiteral("Signals") : QStringLiteral("卫星信号")},
     }};
+    satellite_panel_->setEnglish(is_english_);
     for (const auto& [button, text] : sectionButtons)
     {
         button->setText(text);
@@ -614,33 +631,41 @@ void CombinationNavigationPage::applyAppearance()
         "QWidget#combinationNavigationPage, QWidget#combinationNavigationStatusPage, "
         "QWidget#navigationStatusContent, "
         "QWidget#combinationNavigationEpsilonPage, QWidget#epsilonConfigContent, QWidget#epsilonConfigViewport, "
+        "QScrollArea#satelliteSignalScrollArea, QScrollArea#satelliteSignalScrollArea > QWidget > QWidget, "
         "QStackedWidget#combinationNavigationStack, QScrollArea#navigationStatusScrollArea, "
         "QScrollArea#navigationStatusScrollArea > QWidget > QWidget, QScrollArea#epsilonConfigScrollArea, "
         "QScrollArea#epsilonConfigScrollArea > QWidget > QWidget { "
         "background-color: @vv-window; border: none; }"
         "QWidget#combinationNavigationNavigationRow { background-color: transparent; border: none; }"
         "QScrollArea#navigationStatusScrollArea QScrollBar:vertical, "
+        "QScrollArea#satelliteSignalScrollArea QScrollBar:vertical, "
         "QScrollArea#epsilonConfigScrollArea QScrollBar:vertical, "
         "QScrollArea#rtkConfigScrollArea QScrollBar:vertical { "
         "background-color: @vv-window; width: 8px; border: none; border-radius: 4px; margin: 0px; }"
         "QScrollArea#navigationStatusScrollArea QScrollBar::handle:vertical, "
+        "QScrollArea#satelliteSignalScrollArea QScrollBar::handle:vertical, "
         "QScrollArea#epsilonConfigScrollArea QScrollBar::handle:vertical, "
         "QScrollArea#rtkConfigScrollArea QScrollBar::handle:vertical { "
         "background-color: @vv-scrollbar-handle; min-height: 30px; border: none; border-radius: 4px; margin: 0px; }"
         "QScrollArea#navigationStatusScrollArea QScrollBar::handle:vertical:hover, "
+        "QScrollArea#satelliteSignalScrollArea QScrollBar::handle:vertical:hover, "
         "QScrollArea#epsilonConfigScrollArea QScrollBar::handle:vertical:hover, "
         "QScrollArea#rtkConfigScrollArea QScrollBar::handle:vertical:hover { "
         "background-color: @vv-scrollbar-handle-hover; }"
         "QScrollArea#navigationStatusScrollArea QScrollBar::add-page:vertical, "
         "QScrollArea#navigationStatusScrollArea QScrollBar::sub-page:vertical, "
+        "QScrollArea#satelliteSignalScrollArea QScrollBar::add-page:vertical, "
         "QScrollArea#epsilonConfigScrollArea QScrollBar::add-page:vertical, "
+        "QScrollArea#satelliteSignalScrollArea QScrollBar::sub-page:vertical, "
         "QScrollArea#epsilonConfigScrollArea QScrollBar::sub-page:vertical, "
         "QScrollArea#rtkConfigScrollArea QScrollBar::add-page:vertical, "
         "QScrollArea#rtkConfigScrollArea QScrollBar::sub-page:vertical { "
         "background-color: @vv-window; border-radius: 4px; }"
         "QScrollArea#navigationStatusScrollArea QScrollBar::add-line:vertical, "
         "QScrollArea#navigationStatusScrollArea QScrollBar::sub-line:vertical, "
+        "QScrollArea#satelliteSignalScrollArea QScrollBar::add-line:vertical, "
         "QScrollArea#epsilonConfigScrollArea QScrollBar::add-line:vertical, "
+        "QScrollArea#satelliteSignalScrollArea QScrollBar::sub-line:vertical, "
         "QScrollArea#epsilonConfigScrollArea QScrollBar::sub-line:vertical, "
         "QScrollArea#rtkConfigScrollArea QScrollBar::add-line:vertical, "
         "QScrollArea#rtkConfigScrollArea QScrollBar::sub-line:vertical { "

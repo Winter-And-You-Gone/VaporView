@@ -19,6 +19,7 @@ namespace VaporView::Ground::Navigation
 {
 
 class EpsilonConfigPanel;
+class SatelliteSignalPanel;
 
 QPushButton *createNavigationSectionButton(QWidget *parent);
 
@@ -32,6 +33,7 @@ public:
         Status = 0,
         Epsilon = 1,
         Differential = 2,
+        Satellites = 3,
     };
     Q_ENUM(Section)
 
@@ -44,6 +46,7 @@ public:
     Section currentSection() const;
     QWidget *differentialPage() const;
     EpsilonConfigPanel *epsilonConfigPanel() const;
+    SatelliteSignalPanel *satellitePanel() const { return satellite_panel_; }
     void setCurrentSection(Section section);
     void showStatusPage();
     void showDifferentialPage();
@@ -69,6 +72,8 @@ private:
     QPushButton *status_button_ = nullptr;
     QPushButton *epsilon_button_ = nullptr;
     QPushButton *differential_button_ = nullptr;
+    QPushButton *satellite_button_ = nullptr;
+    SatelliteSignalPanel *satellite_panel_ = nullptr;
     QWidget *navigation_track_ = nullptr;
     Widgets::NavigationThumb *navigation_selection_thumb_ = nullptr;
     QStackedWidget *stack_ = nullptr;

@@ -1124,7 +1124,9 @@ void MainWindow::setupFpgaControlPage()
     });
     connect(controller,&Controller::observationEpochReceived,this,[this](const QByteArray& bytes) {
         VaporView::Ppk::RawSatelliteEpoch epoch;
-        if(VaporView::Ppk::decodeEpoch(bytes,epoch))state_->recording_service_->recordEpsilonObservationEpoch(epoch);
+        if (!VaporView::Ppk::decodeEpoch(bytes, epoch)) return;
+        state_->recording_service_->recordEpsilonObservationEpoch(epoch);
+        state_->satellite_signals_.publish(VaporView::Ground::Navigation::SatelliteSignalFeed::Source::Fpga, epoch);
     },Qt::DirectConnection);
     connect(controller, &Controller::transportConnectionChanged, this, [this](bool connected) {
         const bool wasConnected = state_->fpga_connected_;

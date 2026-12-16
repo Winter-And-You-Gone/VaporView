@@ -2775,6 +2775,19 @@ void MainWindow::setupCentralWidget()
     syncRtkConfigPageState();
     state_->combination_navigation_page_ = new CombinationNavigationPage(
         state_->rtk_config_dialog_, state_->main_page_stack_);
+    state_->combination_navigation_page_->satellitePanel()->setProvider(&state_->satellite_signals_, [this] {
+        using Source = VaporView::Ground::Navigation::SatelliteSignalFeed::Source;
+        if (state_->session_replay_ || state_->fpga_replaying_) return Source::Replay;
+        if (isRemoteSkyMode()) return Source::Remote;
+        if (isFpgaRelayPath()) return state_->fpga_ready_ ? Source::Fpga : Source::Offline;
+        return snapshotCollectors().epsilon ? Source::Direct : Source::Offline;
+    });
+    auto *satelliteScroll = state_->combination_navigation_page_->findChild<QScrollArea *>(
+        QStringLiteral("satelliteSignalScrollArea"));
+    installStableVerticalScrollBarVisibility(satelliteScroll);
+    installScrollAreaRightInsetSynchronizer(
+        satelliteScroll, state_->combination_navigation_page_->satellitePanel()->layout(),
+        [this]() { return topLevelCardShadowSafeRightInset(state_->font_scale_percent_); });
     auto *combinationStatusScrollArea =
         state_->combination_navigation_page_->findChild<QScrollArea *>(
             QStringLiteral("navigationStatusScrollArea"));
