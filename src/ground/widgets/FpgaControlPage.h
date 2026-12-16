@@ -37,6 +37,7 @@ public:
                              QVBoxLayout *homeMotionLayout = nullptr);
     ~FpgaControlPage() override;
     VaporView::Ground::Devices::FpgaDeviceController* uiTestController() const;
+    void bindLocalTec103Polling(VaporView::Ground::Devices::FpgaDeviceController *controller);
     bool linkDacsOnStart() const;
     bool isReady() const { return ready_; }
     bool uiTestReady() const { return isReady(); }
@@ -180,6 +181,7 @@ private:
     QAbstractButton *restoreWms_ = nullptr;
     QAbstractButton *refresh_ = nullptr;
     QLabel *status_ = nullptr, *captureStatus_ = nullptr, *managementStatus_ = nullptr;
+    QDoubleSpinBox *tec103PollHz_ = nullptr;
     QLabel *calibrationStatus_ = nullptr, *lcStatus_ = nullptr;
     QTimer motorHeartbeatTimer_;
     bool motorLeaseRequested_ = false;

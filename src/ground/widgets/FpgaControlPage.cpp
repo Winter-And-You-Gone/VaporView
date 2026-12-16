@@ -68,6 +68,7 @@ using VaporView::FpgaRemote::MotorMinFrequencyHz;
 constexpr double WmsQ31Scale = 2147483648.0;
 // High-impedance DAC connector full scale for both channels.
 constexpr double WmsOutputFullScaleV = 4.9768690;
+const auto kTec103PollHzSetting = QStringLiteral("Fpga/localTec103PollHz");
 const auto kLinkDacsOnStartSetting = QStringLiteral("Fpga/linkDacsOnStart");
 
 void dispatchSimulationWhenIdle(QPointer<VaporView::Ground::Devices::FpgaDeviceController> controller,
@@ -1305,7 +1306,16 @@ FpgaControlPage::FpgaControlPage(QWidget *parent, QVBoxLayout *motionLayout, QVB
     addMotorCard(motionLayout ? motionLayout : advancedLayout, !motionLayout);
     auto *lc=card(advanced,advancedLayout,QStringLiteral("LC 双路 UART 状态"),QStringLiteral("LC UART status"),QStringLiteral("cable"));auto *lcGrid=new QGridLayout(lc);
     lcStatus_=new QLabel(lc);lcStatus_->setObjectName("fpgaLcStatus");lcStatus_->setWordWrap(true);lcGrid->addWidget(lcStatus_,0,0,1,3);
-    compactReadbacks(lcGrid,1,{{0x6800,"LC0 模块 ID","LC0 module ID"},{0x6808,"LC0 UART 状态","LC0 UART status"},{0x6828,"LC0 完成发送字节数","LC0 transmitted byte count"},{0x682c,"LC0 接收字节数","LC0 received byte count"},
+    const double savedHz = VaporView::applicationConfigSettings().value(kTec103PollHzSetting, 1.0).toDouble();
+    tec103PollHz_ = number(lcGrid, 1, "TEC103 本地轮询频率", "fpgaTec103PollHz", 0.1, 5.0,
+                           savedHz >= 0.1 && savedHz <= 5.0 ? savedHz : 1.0, 1, "Local TEC103 poll rate");
+    tec103PollHz_->setSuffix(QStringLiteral(" Hz"));
+    tec103PollHz_->setSingleStep(0.1);
+    connect(tec103PollHz_, &QDoubleSpinBox::valueChanged, this, [](double hz) {
+        auto settings = VaporView::applicationConfigSettings();
+        VaporView::setPersistentSetting(settings, kTec103PollHzSetting, hz);
+    });
+    compactReadbacks(lcGrid,2,{{0x6800,"LC0 模块 ID","LC0 module ID"},{0x6808,"LC0 UART 状态","LC0 UART status"},{0x6828,"LC0 完成发送字节数","LC0 transmitted byte count"},{0x682c,"LC0 接收字节数","LC0 received byte count"},
         {0x6900,"LC1 模块 ID","LC1 module ID"},{0x6908,"LC1 UART 状态","LC1 UART status"},{0x6928,"LC1 完成发送字节数","LC1 transmitted byte count"},{0x692c,"LC1 接收字节数","LC1 received byte count"}});
     auto *maintenance=card(advanced,advancedLayout,QStringLiteral("设备维护与上传"),QStringLiteral("Maintenance and upload"),QStringLiteral("wrench"));auto *maintenanceGrid=new QGridLayout(maintenance);
     auto *module=new VaporView::SingleLevelPopupComboBox(maintenance);module->setObjectName("fpgaMaintenanceModule");maintenanceGrid->addWidget(module,0,0,1,2);
@@ -1601,8 +1611,18 @@ void FpgaControlPage::setVirtualTcpMode()
     rebuildUsbDevices();
 }
 
+void FpgaControlPage::bindLocalTec103Polling(VaporView::Ground::Devices::FpgaDeviceController *controller)
+{
+    connect(tec103PollHz_, &QDoubleSpinBox::valueChanged, controller,
+            &VaporView::Ground::Devices::FpgaDeviceController::setTec103PollHz);
+    QMetaObject::invokeMethod(controller, [controller, hz = tec103PollHz_->value()] {
+        controller->setTec103PollHz(hz);
+    }, Qt::QueuedConnection);
+}
+
 void FpgaControlPage::setUsbDiscoveryHost(bool remote,bool available){
     if(usbRemote_==remote&&usbHostAvailable_==available)return;
+    tec103PollHz_->setEnabled(!remote);
     usbRemote_=remote;usbHostAvailable_=available;usbDiscovering_=false;++usbDiscoveryGeneration_;usbDiscovery_={};
     if(auto *model=qobject_cast<QStandardItemModel*>(backend_->model()))
         model->item(backend_->findData(QStringLiteral("simulator")))->setEnabled(!remote);
