@@ -40,11 +40,14 @@ bool compensate(const QByteArray &b, quint32 rawP, quint32 rawT, double &p, doub
         + raw*raw*(p9 + p10*t) + raw*raw*raw*p11;
     return std::isfinite(p) && std::isfinite(t);
 }
-bool llhFinite(const EpsilonData &d)
+bool horizontalPositionValid(const EpsilonData &d)
 {
     return std::isfinite(d.latitude_deg) && std::abs(d.latitude_deg) <= 90
-        && std::isfinite(d.longitude_deg) && std::abs(d.longitude_deg) <= 180
-        && std::isfinite(d.height_m);
+        && std::isfinite(d.longitude_deg) && std::abs(d.longitude_deg) <= 180;
+}
+bool llhFinite(const EpsilonData &d)
+{
+    return horizontalPositionValid(d) && std::isfinite(d.height_m);
 }
 bool velocityFinite(const EpsilonData &d)
 {
@@ -313,7 +316,7 @@ AdaptedMeasurements FpgaSensorAdapter::accept(const Reading &input)
         out.epsilonPositionTime=validTime(epsilonPosition_);
         out.epsilonVelocityTime=validTime(epsilonVelocity_);
         // Select coordinates before the controller coalesces packets. This cache
-        // is for the home panel only, never for flight, recording or map validity.
+        // is for display only, never for flight, recording or map validity.
         const auto expire = [&](std::optional<DisplaySample>& sample) {
             if (sample && (input.timestamp < sample->tick ||
                            input.timestamp - sample->tick > epsilonStatusMaxAgeTicks_))
@@ -329,7 +332,8 @@ AdaptedMeasurements FpgaSensorAdapter::accept(const Reading &input)
                 fusedPosition_.reset();
             if (id == 0x50 || id == 0x5c || id == 0x59) {
                 auto& sample = id == 0x59 ? rawPosition_ : fusedPosition_;
-                if (out.navigationValid)
+                const bool sourceValid = id == 0x59 || (out.navigationInitialized && !(epsilon_.system_status_bits & 1));
+                if (sourceValid && horizontalPositionValid(epsilon_))
                     sample = DisplaySample{input.timestamp, {epsilon_.latitude_deg, epsilon_.longitude_deg,
                         epsilon_.height_m, epsilon_.timestamp, id == 0x59}};
                 else
