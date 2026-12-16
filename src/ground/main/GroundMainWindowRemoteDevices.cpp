@@ -1579,18 +1579,45 @@ MainWindow::RemoteTelemetrySummarySections MainWindow::remoteTelemetrySummarySec
 
 void MainWindow::reflowDeviceTelemetryData()
 {
-    auto *sectionLayout = state_->device_config_.data_telemetry_device_summary_layout;
+    auto *card = state_->device_config_.data_telemetry_summary_card;
+    auto *panel = state_->device_config_.h300Panel;
+    if (!card || !panel) return;
+    auto *container = card->findChild<QWidget *>(QStringLiteral("homeTelemetrySummaryContainer"));
+    auto *columnsLayout = panel->parentWidget()->layout();
+    if (!container || !columnsLayout) return;
+    const QMargins bodyMargins = container->layout()->contentsMargins();
+    const int otherWidth = bodyMargins.left() + bodyMargins.right();
+    auto *scrollArea = state_->device_config_.page->findChild<QScrollArea *>(QStringLiteral("mainCardsScrollArea"));
+    const auto margins = scrollArea->widget()->layout()->contentsMargins();
+    const int availableWidth = scrollArea->viewport()->width() - margins.left() - margins.right();
+    const int cardPadding = card->layout()->contentsMargins().left() + card->layout()->contentsMargins().right()
+        + 2 * card->frameWidth();
+    const int bodyWidth = availableWidth - cardPadding - otherWidth - columnsLayout->spacing();
+    auto *rate = state_->device_config_.data_telemetry_rate_summary_layout->parentWidget();
+    auto *link = state_->device_config_.data_telemetry_link_summary_layout->parentWidget();
+    auto *topRow = qobject_cast<QBoxLayout *>(rate->parentWidget()->layout());
+    const int rateWidth = rate->property("twoColumnWidth").toInt();
+    const int rowWidth = rateWidth + topRow->spacing() + link->minimumWidth();
+    const int headerWidth = card->layout()->itemAt(0)->minimumSize().width() - otherWidth;
+    const int panelWidth = std::max(panel->minimumSizeHint().width(),
+                                    std::min(scalePixels(390), bodyWidth - std::max(rowWidth, headerWidth)));
+    panel->setFixedWidth(panelWidth);
+    const int leftWidth = bodyWidth - panelWidth;
+    topRow->setDirection(rowWidth <= leftWidth ? QBoxLayout::LeftToRight : QBoxLayout::TopToBottom);
+    reflowDeviceTelemetrySection(state_->device_config_.data_telemetry_rate_summary_layout, leftWidth, true);
+    reflowDeviceTelemetrySection(state_->device_config_.data_telemetry_device_summary_layout, leftWidth, false);
+    container->layout()->invalidate();
+    container->layout()->activate();
+}
+
+void MainWindow::reflowDeviceTelemetrySection(QVBoxLayout *sectionLayout, int leftWidth, bool rates)
+{
     auto *section = sectionLayout ? qobject_cast<QWidget *>(sectionLayout->parent()) : nullptr;
     auto *body = sectionLayout && sectionLayout->count() ? sectionLayout->itemAt(0)->widget() : nullptr;
     auto *bodyLayout = body ? qobject_cast<QHBoxLayout *>(body->layout()) : nullptr;
     auto *lineParent = bodyLayout && bodyLayout->count() > 1 ? bodyLayout->itemAt(1)->widget() : nullptr;
     auto *linesLayout = lineParent ? qobject_cast<QVBoxLayout *>(lineParent->layout()) : nullptr;
-    auto *telemetryColumn = section ? section->parentWidget() : nullptr;
-    auto *container = telemetryColumn ? telemetryColumn->parentWidget() : nullptr;
-    auto *card = state_->device_config_.data_telemetry_summary_card;
-    auto *columnsLayout = card ? qobject_cast<QBoxLayout *>(card->parentWidget()->layout()) : nullptr;
-    if (!linesLayout || !container || !columnsLayout) return;
-
+    if (!linesLayout) return;
     QList<QFrame *> pills = lineParent->findChildren<QFrame *>(QStringLiteral("homeTelemetrySummaryPill"));
     if (pills.isEmpty()) return;
     std::sort(pills.begin(), pills.end(), [](QFrame *a, QFrame *b) {
@@ -1606,31 +1633,18 @@ void MainWindow::reflowDeviceTelemetryData()
         int total = 0; for (int width : widths) total += width; return total;
     };
     const int spacing = scalePixels(2);
-    const QMargins bodyMargins = container->layout()->contentsMargins();
-    const int otherWidth = bodyMargins.left() + bodyMargins.right();
     const QMargins lineMargins = linesLayout->contentsMargins();
     const int overhead = bodyLayout->itemAt(0)->widget()->minimumWidth() + bodyLayout->spacing() +
         lineMargins.left() + lineMargins.right() + scalePixels(2);
-    auto *panel = state_->device_config_.h300Panel;
-    auto *scrollArea = state_->device_config_.page->findChild<QScrollArea *>(QStringLiteral("mainCardsScrollArea"));
-    const auto margins = scrollArea->widget()->layout()->contentsMargins();
-    const int availableWidth = scrollArea->viewport()->width() - margins.left() - margins.right();
-    const int cardPadding = card->layout()->contentsMargins().left() + card->layout()->contentsMargins().right()
-        + 2 * card->frameWidth();
-    const auto fits = [&](int columns) {
-        return availableWidth - cardPadding - otherWidth >= overhead + totalWidth(widthsForColumns(columns)) + (columns - 1) * spacing;
+    const auto sectionWidth = [&](int columns) {
+        return overhead + totalWidth(widthsForColumns(columns)) + (columns - 1) * spacing;
     };
-    const int columns = fits(6) ? 6 : fits(4) ? 4 : 3;
+    const int columns = rates ? (sectionWidth(2) <= leftWidth ? 2 : 1)
+                              : sectionWidth(6) <= leftWidth ? 6 : sectionWidth(4) <= leftWidth ? 4 : 3;
     const auto columnWidths = widthsForColumns(columns);
     const int pillsWidth = totalWidth(columnWidths);
     for (int i = 0; i < pills.size(); ++i) pills[i]->setFixedWidth(columnWidths[i % columns]);
     section->setFixedWidth(overhead + pillsWidth + (columns - 1) * spacing);
-    const int panelWidth = std::max(scalePixels(390), panel->minimumSizeHint().width());
-    const bool parallel = columns == 6 && availableWidth >= card->minimumSizeHint().width() + columnsLayout->spacing() + panelWidth;
-    columnsLayout->setDirection(parallel ? QBoxLayout::LeftToRight : QBoxLayout::TopToBottom);
-    panel->setMinimumWidth(parallel ? panelWidth : 0);
-    panel->setMaximumWidth(parallel ? panelWidth : QWIDGETSIZE_MAX);
-    columnsLayout->setStretch(0, parallel ? 1 : 0);
     const int rowHeight = scalePixels(26);
     const int rows = (pills.size() + columns - 1) / columns;
     const int contentHeight = scalePixels(4) + rows * rowHeight + (rows - 1) * scalePixels(2);
@@ -1666,8 +1680,6 @@ void MainWindow::reflowDeviceTelemetryData()
     section->setProperty("dataColumns", columns);
     section->setProperty("dataPillWidth", pillsWidth);
     sectionLayout->invalidate();
-    container->layout()->invalidate();
-    container->layout()->activate();
     sectionLayout->activate();
     bodyLayout->activate();
     linesLayout->activate();
@@ -2257,6 +2269,7 @@ void MainWindow::renderRemoteTelemetrySummary(const RemoteTelemetrySummarySectio
     }
     if (deviceConfigSummaryNeedsRender && state_->device_config_.data_telemetry_summary_card)
     {
+        state_->device_config_.data_telemetry_rate_summary_layout->parentWidget()->setMaximumWidth(QWIDGETSIZE_MAX);
         if (QWidget *dataSection = qobject_cast<QWidget *>(state_->device_config_.data_telemetry_device_summary_layout->parent())) {
             dataSection->setProperty("dataColumns", 0);
             dataSection->setMaximumWidth(QWIDGETSIZE_MAX);
@@ -2284,6 +2297,8 @@ void MainWindow::renderRemoteTelemetrySummary(const RemoteTelemetrySummarySectio
                              true,
                              true);
         auto *rateSection = state_->device_config_.data_telemetry_rate_summary_layout->parentWidget();
+        rateSection->setProperty("twoColumnWidth", rateSection->minimumWidth());
+        rateSection->setProperty("dataColumns", 0);
         auto *topRow = rateSection->parentWidget();
         topRow->layout()->invalidate();
         topRow->layout()->activate();

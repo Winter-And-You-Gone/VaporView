@@ -796,12 +796,8 @@ int main(int argc, char **argv)
                             require(QMetaObject::invokeMethod(&window, "onToggleTheme"), "toggle theme after transport switch");
                             VaporViewTest::processEventsFor(300);
                             activateLayouts(&window);
-                            const int required = card->minimumSizeHint().width() + card->parentWidget()->layout()->spacing() + 390;
-                            if (required <= card->parentWidget()->width())
-                                require(panel->x() > card->geometry().right() && panel->y() == card->y(),
-                                        "transport and theme changes restore adjacent cards when both fit");
-                            else
-                                require(panel->y() > card->geometry().bottom(), "wide FPGA rate labels keep both cards readable");
+                            require(panel->x() > card->geometry().right() && panel->y() == card->y(),
+                                    "transport and theme changes keep H300 beside telemetry");
                         }
                         selectComboData(path, initialPath, "restore sensor transport");
                         auto *mode = window.findChild<QPushButton *>("sourceModeOverviewSwitch");
@@ -859,7 +855,18 @@ int main(int argc, char **argv)
                         require(deviceRect.right() < motorRect.left() && deviceRect.contains(deviceRect.center().x(), motorRect.center().y()),
                                 "device and motion controls stay side by side");
                     }
-                    if (scale == 130) require(panel->y() > card->geometry().bottom(), "H300 wraps at large scale");
+                    require(panel->x() > card->geometry().right() && panel->y() == card->y(),
+                            "H300 stays beside telemetry at every scale");
+                    if (scale == 130 && !dark) {
+                        for (int width : {1920, 1280}) {
+                            window.resize(width, 800);
+                            VaporViewTest::processEventsFor(250);
+                            activateLayouts(&window);
+                            require(panel->x() > card->geometry().right() && panel->y() == card->y() &&
+                                    !scrollArea->horizontalScrollBar()->maximum(),
+                                    "resizing keeps H300 on the right without horizontal scrolling");
+                        }
+                    }
                     for (auto *label : signalWidget->findChildren<QLabel *>())
                         require(label->width() >= label->fontMetrics().horizontalAdvance(label->text()),
                                 "H300 signal text fits");
@@ -1475,7 +1482,7 @@ int main(int argc, char **argv)
     const bool englishStatusRow =
         firstDataRow.mid(0, 3) == (QStringList() << QStringLiteral("Free Disk") << QStringLiteral("Record") << QStringLiteral("CRC"));
     const int dataColumns = firstDataRow.size();
-    require(dataColumns == 6 &&
+    require((dataColumns == 6 || dataColumns == 4 || dataColumns == 3) &&
                 dataRows.size() == 12 / dataColumns &&
                 std::all_of(dataRows.cbegin(), dataRows.cend(), [dataColumns](const auto& row) { return row.size() == dataColumns; }) &&
                 (chineseStatusRow || englishStatusRow),
@@ -1486,7 +1493,7 @@ int main(int argc, char **argv)
                                      "data subcard uses each column's widest pill");
     requirePillLabelsFit(subCards.at(2),
                          "data subcard pill labels fit without clipping");
-    for (const auto& scenario : {std::pair<int, int>{2400, 6}, {800, 0}, {1280, 6}})
+    for (const auto& scenario : {std::pair<int, int>{2400, 6}, {800, 0}, {1280, dataColumns}})
     {
         window.resize(scenario.first, 760);
         VaporViewTest::processEventsFor(180);
@@ -1507,8 +1514,9 @@ int main(int argc, char **argv)
     const QRect rateRect = rectInPage(subCards.at(0), summaryContainer);
     const QRect linkRateRect = rectInPage(subCards.at(1), summaryContainer);
     const QRect dataRect = rectInPage(subCards.at(2), summaryContainer);
-    require(linkRateRect.left() > rateRect.right() && std::abs(linkRateRect.top() - rateRect.top()) <= 2,
-            "link rate sits to the right of data frequency");
+    require((linkRateRect.left() > rateRect.right() && std::abs(linkRateRect.top() - rateRect.top()) <= 2) ||
+                (linkRateRect.top() > rateRect.bottom() && std::abs(linkRateRect.left() - rateRect.left()) <= 2),
+            "link rate sits beside or directly below data frequency");
     require(dataRect.top() > std::max(rateRect.bottom(), linkRateRect.bottom()) &&
                 std::abs(dataRect.left() - rateRect.left()) <= 2 && std::abs(rateRect.top() - summaryTop) <= 2,
             "data sits directly below both rates");
@@ -1516,7 +1524,7 @@ int main(int argc, char **argv)
     {
         const QRect subRect = rectInPage(subCard, summaryContainer);
         require(summaryContainer->rect().contains(subRect), "summary contains each telemetry subcard");
-        require(subCard == subCards.at(2) ||
+        require(subCard->property("dataColumns").isValid() ? subRect.width() == subCard->minimumWidth() :
                     (subCard->sizePolicy().horizontalPolicy() == QSizePolicy::Fixed &&
                      std::abs(subRect.width() - subCard->sizeHint().width()) <= 2),
                 "link-status subcard width follows its widest content row");
