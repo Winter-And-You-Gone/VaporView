@@ -21,6 +21,6 @@ TemperatureSerialSettingsUpdate applyConfirmedTemperatureCommand(
     CommandId command,
     const TemperatureControllerCommand& payload);
 
-void persistTemperatureSerialSettings(const TemperatureSerialSettingsUpdate& update);
+void persistTemperatureSerialSettings(const TemperatureSerialSettingsUpdate& update, bool remote = false);
 
 }  // namespace VaporView::Ground::Devices

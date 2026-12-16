@@ -106,12 +106,12 @@ public:
     bool setTemperatureOvertempLower(quint8 channel, double celsius, CommandErrorCode *errorCode = nullptr);
     bool setTemperatureSlope(quint8 channel, double celsiusPerSecond, CommandErrorCode *errorCode = nullptr);
     bool setTemperatureStartupDelay(quint8 channel, quint16 seconds, CommandErrorCode *errorCode = nullptr);
-    bool setTemperatureControllerMode(quint16 mode, CommandErrorCode *errorCode = nullptr);
-    bool setTemperatureDeviceAddress(quint16 address, CommandErrorCode *errorCode = nullptr);
-    bool setTemperatureRs485Baud(quint16 baudIndex, CommandErrorCode *errorCode = nullptr);
-    bool setTemperatureOvertempOutputMode(quint16 mode, CommandErrorCode *errorCode = nullptr);
+    bool setTemperatureControllerMode(quint16 mode, CommandErrorCode *errorCode = nullptr, quint8 channel = 1);
+    bool setTemperatureDeviceAddress(quint16 address, CommandErrorCode *errorCode = nullptr, quint8 channel = 1);
+    bool setTemperatureRs485Baud(quint16 baudIndex, CommandErrorCode *errorCode = nullptr, quint8 channel = 1);
+    bool setTemperatureOvertempOutputMode(quint16 mode, CommandErrorCode *errorCode = nullptr, quint8 channel = 1);
     bool setTemperatureSensorConfig(const TemperatureControllerCommand& command, CommandErrorCode *errorCode = nullptr);
-    bool restoreTemperatureFactoryDefaults(CommandErrorCode *errorCode = nullptr);
+    bool restoreTemperatureFactoryDefaults(CommandErrorCode *errorCode = nullptr, quint8 channel = 1);
     std::function<CommandErrorCode()> prepareTemperatureOperation(const CommandMessage& command);
     void completeTemperatureOperation(const CommandMessage& command, CommandErrorCode result);
     using Ai8PageCompletion = std::function<void(CommandErrorCode, QString, Ai8TemperatureControllerProtocol::PageData)>;
@@ -263,6 +263,7 @@ private:
     DeviceStatusItem lidar_status_;
     DeviceStatusItem wave_tcp_status_;
     DeviceStatusItem temperature_controller_status_;
+    DeviceStatusItem tec103_remote_status_;
     DeviceStatusItem ai8_temperature_controller_status_;
 
     std::shared_ptr<EpsilonCollector> epsilon_;
@@ -270,6 +271,7 @@ private:
     std::shared_ptr<Hc2aCollector> hc2a_;
     std::shared_ptr<LidarCollector> lidar_;
     std::shared_ptr<TemperatureControllerCollector> temperature_controller_;
+    std::shared_ptr<TemperatureControllerCollector> tec103_remote_;
     std::shared_ptr<Ai8TemperatureControllerCollector> ai8_temperature_controller_;
     std::array<Ai8TemperatureControllerProtocol::ChannelParameters,
                Ai8TemperatureControllerProtocol::kChannelCount> simulated_ai8_channels_{};
@@ -296,6 +298,7 @@ private:
     Hc2aData latest_hc2a_;
     LidarData latest_lidar_;
     TemperatureControllerData latest_temperature_controller_;
+    std::array<TemperatureControllerData, 2> tec_samples_{};
     Ai8TemperatureControllerProtocol::LiveData latest_ai8_temperature_controller_;
     QVector<float> latest_raw_waveform_;
     QVector<float> latest_waveform_;

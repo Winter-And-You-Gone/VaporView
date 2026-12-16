@@ -74,7 +74,7 @@ QVariantMap temperatureCommandLogFields(VaporView::CommandId command,
                                         quint8 channel)
 {
     QVariantMap fields;
-    fields.insert(QStringLiteral("device"), QStringLiteral("RD105"));
+    fields.insert(QStringLiteral("device"), QStringLiteral("TEC103"));
     fields.insert(QStringLiteral("device_id"), QStringLiteral("temperature_controller"));
     fields.insert(QStringLiteral("command"), VaporView::commandIdName(command));
     fields.insert(QStringLiteral("command_id"), static_cast<quint16>(command));
@@ -178,11 +178,11 @@ VaporView::LogRecord makeTemperatureCommandLogRecord(VaporView::LogLevel level,
     return record;
 }
 
-int rememberedTemperatureSlaveAddress()
+int rememberedTemperatureSlaveAddress(bool remote)
 {
     QSettings settings = VaporView::applicationConfigSettings();
     settings.beginGroup(QStringLiteral("MainWindow"));
-    return std::clamp(settings.value(QStringLiteral("serial/temperature_slave_address"), 1).toInt(), 1, 247);
+    return std::clamp(settings.value(remote ? QStringLiteral("serial/tec_remote_slave_address") : QStringLiteral("serial/temperature_slave_address"), 1).toInt(), 1, 247);
 }
 
 QString formatTemperaturePolynomial(qint64 mantissa, int exponent)
@@ -487,7 +487,7 @@ QString skyDeviceDisplayName(VaporView::SkyDeviceId device)
     case VaporView::SkyDeviceId::Ptb: return QStringLiteral("PTB210");
     case VaporView::SkyDeviceId::Hc2a: return QStringLiteral("HC2A");
     case VaporView::SkyDeviceId::Lidar: return QStringLiteral("SDFM300");
-    case VaporView::SkyDeviceId::TemperatureController: return QStringLiteral("RD105");
+    case VaporView::SkyDeviceId::TemperatureController: return QStringLiteral("TEC103");
     case VaporView::SkyDeviceId::Ai8TemperatureController: return QStringLiteral("AI-8288");
     case VaporView::SkyDeviceId::WaveTcp: return QStringLiteral("Wave TCP");
     case VaporView::SkyDeviceId::All: return QStringLiteral("全部设备");
@@ -514,7 +514,7 @@ QString homeDeviceDisplayName(VaporView::SkyDeviceId device, bool english)
     case VaporView::SkyDeviceId::Lidar:
         return english ? QStringLiteral("SDFM300 LiDAR") : QStringLiteral("SDFM300 激光测距");
     case VaporView::SkyDeviceId::TemperatureController:
-        return english ? QStringLiteral("RD105 Thermal") : QStringLiteral("RD105 激光温控");
+        return english ? QStringLiteral("In situ TEC103") : QStringLiteral("原位 TEC103");
     case VaporView::SkyDeviceId::Ai8TemperatureController:
         return english ? QStringLiteral("AI-8288 6-Channel Thermal") : QStringLiteral("AI-8288六路温控");
     case VaporView::SkyDeviceId::WaveTcp:

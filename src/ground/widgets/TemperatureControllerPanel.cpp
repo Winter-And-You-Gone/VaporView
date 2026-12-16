@@ -107,6 +107,24 @@ constexpr int kTemperatureControllerConfigPlotHeight =
     kTemperatureControllerConfigRowHeight;
 constexpr int kTemperatureControllerHistoryLimit = 240;
 
+bool appendTemperatureSample(const VaporView::TemperatureControllerData& data, int index,
+                             std::array<quint64, 2>& previous)
+{
+    auto& last = previous[index];
+    if (data.direct && !data.endpoints[index].valid) {
+        last = 0;
+        return false;
+    }
+    const auto endpointTime = data.endpoints[index].timestamp;
+    const auto time = data.direct && endpointTime != std::chrono::steady_clock::time_point{}
+        ? endpointTime : data.timestamp;
+    const quint64 marker = data.direct && data.channels[index].sample_time_us
+        ? data.channels[index].sample_time_us : static_cast<quint64>(time.time_since_epoch().count());
+    if (marker && marker == last) return false;
+    last = marker;
+    return true;
+}
+
 double localClockSeconds()
 {
     return static_cast<double>(QDateTime::currentMSecsSinceEpoch()) / 1000.0;
@@ -1278,9 +1296,6 @@ public:
         latest_data_ = sample;
         if (sample.valid)
         {
-            // UI refreshes can redisplay the same cached device sample many times.
-            const bool appendSample = sample.timestamp == std::chrono::steady_clock::time_point{} ||
-                sample.timestamp != last_temperature_timestamp_;
             const auto sampleTimestamp = sample.timestamp == std::chrono::steady_clock::time_point{}
                 ? std::chrono::steady_clock::now()
                 : sample.timestamp;
@@ -1288,6 +1303,7 @@ public:
                 sampleTimestamp < temperature_history_origin_)
             {
                 temperature_history_origin_ = sampleTimestamp;
+                last_temperature_timestamp_ = {};
                 temperature_history_origin_local_seconds_ = localClockSeconds();
                 temperature_history_origin_valid_ = true;
                 for (int i = 0; i < static_cast<int>(measured_temperature_history_.size()); ++i)
@@ -1306,7 +1322,7 @@ public:
                     target_temperature_by_channel_[i] = target;
                 }
                 const double measured = sample.channels[i].measured_temperature_c;
-                if (std::isfinite(measured) && appendSample)
+                if (appendTemperatureSample(sample, i, last_temperature_timestamp_) && std::isfinite(measured))
                 {
                     auto& history = measured_temperature_history_[i];
                     auto& timeHistory = measured_temperature_time_history_[i];
@@ -1319,8 +1335,8 @@ public:
                     }
                 }
             }
-            last_temperature_timestamp_ = sample.timestamp;
         }
+        else if (sample.direct) last_temperature_timestamp_ = {};
         refreshChannelUi();
     }
 
@@ -1420,7 +1436,7 @@ private:
     std::array<double, 2> target_temperature_by_channel_{
         std::numeric_limits<double>::quiet_NaN(), std::numeric_limits<double>::quiet_NaN()};
     std::chrono::steady_clock::time_point temperature_history_origin_{};
-    std::chrono::steady_clock::time_point last_temperature_timestamp_{};
+    std::array<quint64, 2> last_temperature_timestamp_{};
     double temperature_history_origin_local_seconds_ = 0.0;
     std::function<void(quint8, bool)> output_enabled_callback_;
     bool temperature_history_origin_valid_ = false;
@@ -2059,6 +2075,7 @@ QWidget *TemperatureControllerPanel::createChannelTopControlsPage(int index)
     commonLayout->addWidget(channel.common_top_leading_spacer, 0, Qt::AlignVCenter);
 
     channel.enable_switch = new TemperatureOverviewSwitchButton(channel.common_top_controls);
+    channel.enable_switch->setEnabled(false);
     channel.enable_switch->setObjectName(QStringLiteral("temperatureOutputEnableSwitchChannel%1").arg(index + 1));
     channel.enable_switch->setProperty("temperatureOutputEnableSwitch", true);
     channel.enable_switch->setFixedSize(kTemperatureControllerTopEnableWidth, kTemperatureControllerTopEnableHeight);
@@ -3483,8 +3500,8 @@ void TemperatureControllerPanel::updateChannelTexts()
         controller_mode_combo_->setItemText(2, is_english_ ? QStringLiteral("CH2 output follows CH1") : QStringLiteral("通道2跟随输出"));
         controller_mode_combo_->setItemText(3, is_english_ ? QStringLiteral("Combined") : QStringLiteral("温差控制+跟随输出"));
         controller_mode_combo_->setToolTip(is_english_
-            ? QStringLiteral("RD105 CONTMODE. Modes 2 and 3 require a resistor temperature sensor on channel 2.")
-            : QStringLiteral("RD105 CONTMODE。使用模式2和3时，通道2传感器接口应接入电阻温度传感器。"));
+            ? QStringLiteral("TEC103 CONTMODE. Modes 2 and 3 require a resistor temperature sensor on channel 2.")
+            : QStringLiteral("TEC103 CONTMODE。使用模式2和3时，通道2传感器接口应接入电阻温度传感器。"));
         fitControllerModeComboWidth();
     }
     configureTecDeviceSwitch(device_selector_, is_english_);
@@ -3600,8 +3617,8 @@ void TemperatureControllerPanel::updateChannelTexts()
             channel.auto_pid_combo->setItemText(2, is_english_ ? QStringLiteral("Realtime optimize (reserved)") : QStringLiteral("实时优化(预留)"));
             fitTemperatureComboWidth(channel.auto_pid_combo, kTemperatureControllerAutoPidTextWidthReserve);
             channel.auto_pid_combo->setToolTip(is_english_
-                ? QStringLiteral("RD105 AUTOPID: off, PID auto-tune, or reserved realtime optimization.")
-                : QStringLiteral("RD105 AUTOPID：关闭、PID自整定，或预留的实时优化。"));
+                ? QStringLiteral("TEC103 AUTOPID: off, PID auto-tune, or reserved realtime optimization.")
+                : QStringLiteral("TEC103 AUTOPID：关闭、PID自整定，或预留的实时优化。"));
         }
         if (channel.sensor_model_group)
         {
@@ -3612,8 +3629,8 @@ void TemperatureControllerPanel::updateChannelTexts()
                 QStringLiteral("MF501"),
             };
             const QString tooltip = is_english_
-                ? QStringLiteral("RD105 POLYOMIAL register: B-value, PT, Steinhart-Hart, or MF501 model.")
-                : QStringLiteral("RD105 POLYOMIAL 寄存器：B 值、PT、Steinhart-Hart 或 MF501 模型。");
+                ? QStringLiteral("TEC103 POLYOMIAL register: B-value, PT, Steinhart-Hart, or MF501 model.")
+                : QStringLiteral("TEC103 POLYOMIAL 寄存器：B 值、PT、Steinhart-Hart 或 MF501 模型。");
             if (channel.sensor_model_selector)
             {
                 channel.sensor_model_selector->setToolTip(tooltip);
@@ -3628,7 +3645,7 @@ void TemperatureControllerPanel::updateChannelTexts()
             }
         }
     }
-    if (status_label_ && status_label_->text().isEmpty()) setCommandStatus(is_english_ ? QStringLiteral("Writes are confirmed by reading back from RD105.") : QStringLiteral("写入命令会在天空端读回确认后才返回成功。"));
+    if (status_label_ && status_label_->text().isEmpty()) setCommandStatus(is_english_ ? QStringLiteral("Writes are confirmed by reading back from TEC103.") : QStringLiteral("写入命令会在天空端读回确认后才返回成功。"));
     QTimer::singleShot(0, this, [this]() {
         const int channelIndex = std::clamp(selected_channel_index_, 0, 1);
         alignChannelTopControlFields(channelIndex);
@@ -3645,7 +3662,16 @@ void TemperatureControllerPanel::updateChannelData(int index, const VaporView::T
         return widget && (widget->hasFocus() || (focus && widget->isAncestorOf(focus)));
     };
     if (channel.enable_switch)
+    {
         static_cast<TemperatureOverviewSwitchButton *>(channel.enable_switch)->setOutputKnown(valid);
+        setOutputEnabledControl(static_cast<quint8>(index + 1), valid && channelData.output_enabled);
+    }
+    if (channel.sensor_resistance_edit)
+    {
+        channel.sensor_resistance_edit->setText(valid && std::isfinite(channelData.sensor_resistance_ohm)
+            ? QString::number(channelData.sensor_resistance_ohm, 'f', 6)
+            : QStringLiteral("---"));
+    }
     if (valid)
     {
         const QSignalBlocker targetBlocker(channel.target_spin);
@@ -3669,13 +3695,6 @@ void TemperatureControllerPanel::updateChannelData(int index, const VaporView::T
         if (!pending.target_temperature && !hasEditorFocus(channel.target_spin))
         {
             channel.target_spin->setValue(channelData.target_temperature_c);
-        }
-
-        if (channel.enable_switch)
-        {
-            auto *enableSwitch = static_cast<TemperatureOverviewSwitchButton *>(channel.enable_switch);
-            enableSwitch->setSwitchChecked(channelData.output_enabled,
-                                           enableSwitch->switchChecked() != channelData.output_enabled);
         }
 
         if (pending.output_mode && channelData.output_mode == pending.output_mode_value)
@@ -3740,13 +3759,6 @@ void TemperatureControllerPanel::updateChannelData(int index, const VaporView::T
                                                             channel.startup_delay_spin->minimum(),
                                                             channel.startup_delay_spin->maximum()));
         }
-        if (channel.sensor_resistance_edit)
-        {
-            channel.sensor_resistance_edit->setText(std::isfinite(channelData.sensor_resistance_ohm)
-                ? QString::number(channelData.sensor_resistance_ohm, 'f', 6)
-                : QStringLiteral("---"));
-        }
-
         if (pending.max_output_percent && channelData.max_output_percent == pending.max_output_percent_value)
         {
             pending.max_output_percent = false;
@@ -3849,8 +3861,14 @@ void TemperatureControllerPanel::clearTemperatureHistory()
     updateTemperaturePlots();
 }
 
-void TemperatureControllerPanel::updateData(const VaporView::TemperatureControllerData& controllerData, double recordedSeconds)
+void TemperatureControllerPanel::updateData(const VaporView::TemperatureControllerData& sample, double recordedSeconds)
 {
+    auto controllerData = sample;
+    if (sample.direct) {
+        const int index = remoteTec103Selected() ? 1 : 0;
+        controllerData.selectTec103(index);
+        controllerData.valid = sample.endpoints[index].valid;
+    }
     internal_temperature_label_->setText(fixedDecimalWithUnit(controllerData.valid ? controllerData.internal_temperature_c : std::numeric_limits<double>::quiet_NaN(), 2, 8, QStringLiteral("°C")));
     error_code_label_->setText(controllerData.valid ? QStringLiteral("0x%1").arg(controllerData.error_code, 4, 16, QLatin1Char('0')).toUpper() : QStringLiteral("---"));
     if (controller_mode_combo_)
@@ -3878,8 +3896,8 @@ void TemperatureControllerPanel::updateData(const VaporView::TemperatureControll
         error_text_label_ = new QLabel(this);
     }
     error_code_label_->setToolTip(controllerData.valid && controllerData.error_code != 0
-        ? (is_english_ ? QStringLiteral("RD105 reported an error bitmask. Check the controller/manual before enabling output.")
-                       : QStringLiteral("RD105 返回错误位掩码。开启输出前请检查温控器和手册。"))
+        ? (is_english_ ? QStringLiteral("TEC103 reported an error bitmask. Check the controller/manual before enabling output.")
+                       : QStringLiteral("TEC103 返回错误位掩码。开启输出前请检查温控器和手册。"))
         : (is_english_ ? QStringLiteral("No error reported") : QStringLiteral("未报告错误")));
     auto hasEditorFocus = [](QWidget *widget) {
         QWidget *focus = QApplication::focusWidget();
@@ -3928,12 +3946,9 @@ void TemperatureControllerPanel::updateData(const VaporView::TemperatureControll
             ? QString::number(controllerData.internal_temperature_c, 'f', 0)
             : QStringLiteral("---"));
     }
-    if (controllerData.valid)
+    if (sample.valid)
     {
         const double sampleTimeSeconds = recordedSeconds >= 0 ? recordedSeconds : localClockSeconds();
-        // Keep acquisition history independent of the main window refresh rate.
-        const bool appendSample = controllerData.timestamp == std::chrono::steady_clock::time_point{} ||
-            controllerData.timestamp != last_temperature_timestamp_;
         for (int i = 0; i < static_cast<int>(measured_temperature_history_.size()); ++i)
         {
             const double target = controllerData.channels[i].target_temperature_c;
@@ -3942,7 +3957,7 @@ void TemperatureControllerPanel::updateData(const VaporView::TemperatureControll
                 target_temperature_by_channel_[i] = target;
             }
             const double measured = controllerData.channels[i].measured_temperature_c;
-            if (std::isfinite(measured) && appendSample)
+            if (appendTemperatureSample(sample, i, last_temperature_timestamp_) && std::isfinite(measured))
             {
                 auto& history = measured_temperature_history_[i];
                 auto& timeHistory = measured_temperature_time_history_[i];
@@ -3955,11 +3970,13 @@ void TemperatureControllerPanel::updateData(const VaporView::TemperatureControll
                 }
             }
         }
-        last_temperature_timestamp_ = controllerData.timestamp;
     }
+    else if (sample.direct) last_temperature_timestamp_ = {};
     for (int i = 0; i < 2; ++i) {
-        const auto& channel = controllerData.channels[i];
-        updateChannelData(i, channel, controllerData.valid && (!dual_tec103_ || std::isfinite(channel.measured_temperature_c)));
+        const auto& channel = sample.channels[i];
+        const bool valid = sample.direct ? sample.endpoints[i].valid
+            : sample.valid && (!dual_tec103_ || std::isfinite(channel.measured_temperature_c));
+        updateChannelData(i, channel, valid);
     }
     updateTemperaturePlots();
 }

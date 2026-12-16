@@ -1,3 +1,4 @@
+#include "shared/session/Tec103Session.h"
 #include "ground/session/GroundRecordingService.h"
 #include "ground/session/SessionCalibrationPolicy.h"
 #include "ppk/PpkProcessor.h"
@@ -916,7 +917,7 @@ private:
             return std::isfinite(value) ? QString::number(value, 'f', 6) : QString();
         };
         QStringList row;
-        row.reserve(24);
+        row.reserve(34);
         row << QString::number(record.timestampUs) << (data.valid ? QStringLiteral("true") : QStringLiteral("false"))
             << finiteText(data.internal_temperature_c) << QString::number(data.error_code);
         for (const auto& channel : data.channels)
@@ -927,6 +928,7 @@ private:
                 << QString::number(channel.output_mode) << QString::number(channel.max_output_percent)
                 << QString::number(channel.kp) << QString::number(channel.ki) << QString::number(channel.kd);
         }
+        VaporView::Session::appendTec103Fields(row, data);
 
         std::lock_guard<std::mutex> lock(filesMutex);
         if (writeFailed.load() || !temperatureControllerFile || !temperatureControllerFile->isOpen()) return;

@@ -16,14 +16,20 @@ std::function<CommandErrorCode()> SkyDeviceManager::prepareTemperatureOperation(
     if (!TelemetryCodec::parseTemperatureControllerCommand(command.payload, request) ||
         (!common && (request.channel < 1 || request.channel > 2)))
         return [] { return CommandErrorCode::InvalidPayload; };
-    const auto collector = temperature_controller_;
-    if (!collector || temperature_controller_status_.state != DeviceState::Connected)
+    const bool remote = request.device_id == SkyDeviceId::Tec103Remote;
+    if (request.device_id != SkyDeviceId::TemperatureController && request.channel != (remote ? 2 : 1))
+        return [] { return CommandErrorCode::InvalidPayload; };
+    if (!remote && request.channel == 2) return [] { return CommandErrorCode::InvalidPayload; };
+    request.channel = 1;
+    const auto collector = remote ? tec103_remote_ : temperature_controller_;
+    if (!collector || status(request.device_id).state != DeviceState::Connected)
         return [] { return CommandErrorCode::DeviceNotConnected; };
     // Only the collector crosses the thread boundary. It serializes hardware I/O;
     // status, configuration and QObjects remain owned by the Core event loop.
     return [collector, request, id] {
         bool ok = false;
         switch (id) {
+        case CommandId::QueryDeviceStatus: ok = collector->refreshTc1(); break;
         case CommandId::SetTemperatureTarget: ok = collector->setTargetTemperature(request.channel, request.target_temperature_c); break;
         case CommandId::SetTemperatureOutputEnabled: ok = collector->setOutputEnabled(request.channel, request.output_enabled); break;
         case CommandId::SetTemperatureOutputMode: ok = collector->setOutputMode(request.channel, request.output_mode); break;

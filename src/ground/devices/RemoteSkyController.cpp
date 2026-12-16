@@ -81,11 +81,31 @@ RemoteSkyController::RemoteSkyController(QObject *parent)
     connect(&service_, &GroundTelemetryService::temperatureControllerStatusUpdated,
             this, [this](const TemperatureControllerData& data) {
                 const quint64 generation = service_.linkGeneration();
-                QMetaObject::invokeMethod(this, [this, generation, data]() {
+                QMetaObject::invokeMethod(this, [this, generation, data = data]() mutable {
                     if (!isCurrentOpenEvent(generation)) return;
                     const qint64 nowMs = QDateTime::currentMSecsSinceEpoch();
                     state_.notePacket(MsgType::TemperatureControllerStatus, nowMs);
-                    state_.noteDeviceData(SkyDeviceId::TemperatureController, nowMs);
+                    if (data.direct) {
+                        for (int i = 0; i < 2; ++i) {
+                            const auto id = i ? SkyDeviceId::Tec103Remote : SkyDeviceId::Tec103InSitu;
+                            const auto sample = data.channels[i].sample_time_us;
+                            if (!data.endpoints[i].valid) {
+                                state_.clearDeviceData(id);
+                                last_tec_status_.updateTec103(i, {});
+                            } else if (sample && sample <= last_tec_status_.channels[i].sample_time_us) {
+                                data.endpoints[i] = last_tec_status_.endpoints[i];
+                                data.channels[i] = last_tec_status_.channels[i];
+                                if (!state_.deviceDataFresh(id, nowMs, 3000))
+                                    data.updateTec103(i, {});
+                            } else {
+                                data.endpoints[i].timestamp = std::chrono::steady_clock::now();
+                                state_.noteDeviceData(id, nowMs);
+                                last_tec_status_.channels[i] = data.channels[i];
+                                last_tec_status_.endpoints[i] = data.endpoints[i];
+                            }
+                        }
+                        data.selectTec103(data.endpoints[0].valid ? 0 : 1);
+                    } else state_.noteDeviceData(SkyDeviceId::TemperatureController, nowMs);
                     emit temperatureControllerStatusUpdated(data);
                 }, Qt::QueuedConnection);
             }, Qt::DirectConnection);
@@ -495,6 +515,7 @@ GroundTelemetryService *RemoteSkyController::telemetryService()
 void RemoteSkyController::resetState()
 {
     state_.reset();
+    last_tec_status_ = {};
     rtcm_status_.reset();
     rtcm_diagnostics_need_baseline_ = true;
     device_operation_requests_.clear();
@@ -508,6 +529,7 @@ void RemoteSkyController::resetState()
 void RemoteSkyController::markLinkClosed()
 {
     state_.markLinkClosed();
+    last_tec_status_ = {};
     device_operation_requests_.clear();
     device_operation_commands_.clear();
     device_operation_support_ = DeviceOperationSupport::Unknown;
@@ -591,6 +613,8 @@ void RemoteSkyController::noteDeviceData(SkyDeviceId device, qint64 nowMs)
 void RemoteSkyController::clearDeviceData(SkyDeviceId device)
 {
     state_.clearDeviceData(device);
+    if (device == SkyDeviceId::Tec103InSitu || device == SkyDeviceId::Tec103Remote)
+        last_tec_status_.updateTec103(device == SkyDeviceId::Tec103Remote, {});
 }
 
 void RemoteSkyController::noteStatus(qint64 nowMs)
@@ -706,7 +730,7 @@ void RemoteSkyController::updateStatusState(const TelemetryStatus& status)
             item.state == DeviceState::Error;
         if (item.state != DeviceState::Connected && item.device_id != SkyDeviceId::WaveTcp && !ai8Fault)
         {
-            state_.clearDeviceData(item.device_id);
+            clearDeviceData(item.device_id);
         }
     }
 }

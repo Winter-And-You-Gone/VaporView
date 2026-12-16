@@ -1516,7 +1516,7 @@ void SkyTuiApp::drawDeviceOverview(SkyTuiScreenBuffer& output, int top, int bott
                                                 freshnessText(d.ptb_stale, d.ptb.valid))
         << QStringLiteral("激光测距：%1 m  %2").arg(d.lidar.valid ? QString::number(d.lidar.distance_m, 'f', 2) : QStringLiteral("---"),
                                                    freshnessText(d.lidar_stale, d.lidar.valid))
-        << QStringLiteral("RD105：CH1 %1 -> %2 °C  %3")
+        << QStringLiteral("TEC103：CH1 %1 -> %2 °C  %3")
                .arg(d.temperature_controller.valid ? QString::number(d.temperature_controller.channels[0].measured_temperature_c, 'f', 1) : QStringLiteral("---"),
                     d.temperature_controller.valid ? QString::number(d.temperature_controller.channels[0].target_temperature_c, 'f', 1) : QStringLiteral("---"),
                     freshnessText(d.temperature_controller_stale, d.temperature_controller.valid))
@@ -1551,7 +1551,7 @@ void SkyTuiApp::drawDeviceOverview(SkyTuiScreenBuffer& output, int top, int bott
                      d.ptb.valid ? QString::number(d.ptb.pressure_hpa, 'f', 1) : QStringLiteral("---")),
             QStringLiteral("SDFM300: %1 m")
                 .arg(d.lidar.valid ? QString::number(d.lidar.distance_m, 'f', 2) : QStringLiteral("---")),
-            QStringLiteral("温控: RD105 %1 / AI-8 CH1 %2")
+            QStringLiteral("温控: TEC103 %1 / AI-8 CH1 %2")
                 .arg(d.temperature_controller.valid ? QString::number(d.temperature_controller.channels[0].measured_temperature_c, 'f', 1) : QStringLiteral("---"),
                      d.ai8_temperature_controller.valid ? QString::number(d.ai8_temperature_controller.measuredC[0], 'f', 1) : QStringLiteral("---")),
             QStringLiteral("姿态: Roll/Pitch/Yaw %1 / %2 / %3")
@@ -1897,7 +1897,7 @@ QString SkyTuiApp::deviceEndpointText(SkyDeviceId id) const
     case SkyDeviceId::WaveTcp:
         return QStringLiteral("波形源 %1:%2").arg(model_.config.wave_tcp.host).arg(model_.config.wave_tcp.port);
     case SkyDeviceId::TemperatureController:
-        return QStringLiteral("RD105 串口 %1 @ %2 addr %3")
+        return QStringLiteral("TEC103 串口 %1 @ %2 addr %3")
             .arg(model_.config.temperature_controller.port.isEmpty() ? QStringLiteral("-") : model_.config.temperature_controller.port)
             .arg(model_.config.temperature_controller.baud_rate)
             .arg(model_.config.temperature_controller.slave_address);

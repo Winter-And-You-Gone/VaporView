@@ -403,6 +403,7 @@ private:
     void loadLocalDeviceEnabledState();
     void saveLocalDeviceEnabledState() const;
     bool homeDevicePortSelected(VaporView::SkyDeviceId device) const;
+    bool localDeviceActionEnabled(VaporView::SkyDeviceId device, bool connected) const;
     VaporView::DeviceState homeDeviceActionState(VaporView::SkyDeviceId device) const;
     quint16 homeFpgaSensorSource(VaporView::SkyDeviceId device) const;
     QJsonObject homeTec103Port(VaporView::SkyDeviceId device) const;
@@ -607,8 +608,8 @@ private:
     VaporView::SkyDeviceId selectedTemperatureDevice() const;
     void updateTemperatureTitleButtonsState();
     void handleTemperatureTitleButton(VaporView::CommandId command);
-    void connectLocalTemperatureController();
-    void disconnectLocalTemperatureController();
+    void connectLocalTemperatureController(VaporView::SkyDeviceId device);
+    void disconnectLocalTemperatureController(VaporView::SkyDeviceId device);
     void reconnectLocalTemperatureController();
 #ifdef VAPORVIEW_HAS_OSGEARTH
     friend struct VaporView::Ground::Map3DLivePipelineTest;

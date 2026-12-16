@@ -313,6 +313,7 @@ struct PeakSearchRange
 struct TemperatureControllerCommand
 {
     quint8 channel = 1;
+    SkyDeviceId device_id = SkyDeviceId::TemperatureController;
     double target_temperature_c = 0.0;
     bool output_enabled = false;
     quint16 output_mode = 0;

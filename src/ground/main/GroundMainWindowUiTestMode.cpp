@@ -474,7 +474,7 @@ void MainWindow::setUiTestModeEnabled(bool enabled)
             QStringLiteral("UI-TEST-PTB"),
             QStringLiteral("UI-TEST-HC2A"),
             QStringLiteral("UI-TEST-LIDAR"),
-            QStringLiteral("UI-TEST-RD105"),
+            QStringLiteral("UI-TEST-TEC103"),
             QStringLiteral("UI-TEST-SKY"),
             QStringLiteral("UI-TEST-AI8")
         };

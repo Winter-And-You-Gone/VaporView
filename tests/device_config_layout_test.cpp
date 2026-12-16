@@ -1261,7 +1261,7 @@ int main(int argc, char **argv)
             "telemetry row and serial configuration card are siblings");
     require(!findTelemetrySummarySourcePill(linkStatusCard), "device summary title has no duplicate source pill");
     const auto capsules = serialCard->findChildren<QFrame *>(QStringLiteral("deviceConfigDeviceCapsule"));
-    require(capsules.size() == 9, "each device has a status capsule");
+    require(capsules.size() == 10, "each device has a status capsule");
     for (auto *capsule : capsules) {
         auto *label = capsule->findChild<QLabel *>();
         require(label && capsule->property("state").isValid() && capsule->property("state") == label->property("state"),
@@ -1377,7 +1377,7 @@ int main(int argc, char **argv)
     QLabel *lastDeviceLabel = findExactLabel(serialCard, QStringLiteral("SHT45"));
     scaledControlsFit = scaledControlsFit && lastDeviceLabel &&
         serialCard->rect().contains(rectInPage(lastDeviceLabel, serialCard));
-    requireLabelFits(findExactLabel(serialCard, QStringLiteral("RD105\n激光驱动温控器")),
+    requireLabelFits(findExactLabel(serialCard, QStringLiteral("原位 TEC103")),
                      "two-line device label fits at 130 percent font scale");
     if (!scaledCardsAligned || !scaledCardsFit || !scaledControlsFit)
     {
@@ -1483,8 +1483,8 @@ int main(int argc, char **argv)
         firstDataRow.mid(0, 3) == (QStringList() << QStringLiteral("Free Disk") << QStringLiteral("Record") << QStringLiteral("CRC"));
     const int dataColumns = firstDataRow.size();
     require((dataColumns == 6 || dataColumns == 4 || dataColumns == 3) &&
-                dataRows.size() == 12 / dataColumns &&
-                std::all_of(dataRows.cbegin(), dataRows.cend(), [dataColumns](const auto& row) { return row.size() == dataColumns; }) &&
+                dataRows.size() == 12 / dataColumns + 1 && dataRows.last().size() == 1 &&
+                std::all_of(dataRows.cbegin(), dataRows.cend() - 1, [dataColumns](const auto& row) { return row.size() == dataColumns; }) &&
                 (chineseStatusRow || englishStatusRow),
             "data subcard places disk, recording state, and CRC on the first row");
     requireAlignedColumns(subCards.at(2), dataColumns,
@@ -1535,7 +1535,8 @@ int main(int argc, char **argv)
         QStringLiteral("PTB210\n气压计"),
         QStringLiteral("HC2A\n温湿度计"),
         QStringLiteral("SDFM300\n激光测距"),
-        QStringLiteral("RD105\n激光驱动温控器"),
+        QStringLiteral("原位 TEC103"),
+        QStringLiteral("遥测 TEC103"),
         QStringLiteral("AI-8288D92J0\n六路温控器"),
     };
     for (const QString& labelText : formattedDeviceLabels)
@@ -1603,6 +1604,7 @@ int main(int argc, char **argv)
     require(actionHeader != nullptr, "link-action column header exists");
     int centeredActionCount = 0;
     QToolButton *temperatureActionButton = nullptr;
+    QToolButton *remoteTecActionButton = nullptr;
     QToolButton *tcpWaveActionButton = nullptr;
     const QRect actionHeaderRect(actionHeader->mapTo(serialCard, QPoint(0, 0)), actionHeader->size());
     for (QToolButton *button : serialCard->findChildren<QToolButton *>())
@@ -1621,9 +1623,14 @@ int main(int argc, char **argv)
         require(std::abs(buttonRect.center().x() - actionHeaderRect.center().x()) <= 1,
                 "link-action icons are centered under the link-action column header");
         if (button->property("deviceConfigRemoteDevice").toInt() ==
-            static_cast<int>(VaporView::SkyDeviceId::TemperatureController))
+            static_cast<int>(VaporView::SkyDeviceId::Tec103InSitu))
         {
             temperatureActionButton = button;
+        }
+        if (button->property("deviceConfigRemoteDevice").toInt() ==
+            static_cast<int>(VaporView::SkyDeviceId::Tec103Remote))
+        {
+            remoteTecActionButton = button;
         }
         if (button->property("deviceConfigRemoteDevice").toInt() ==
             static_cast<int>(VaporView::SkyDeviceId::WaveTcp))
@@ -1632,10 +1639,10 @@ int main(int argc, char **argv)
         }
         ++centeredActionCount;
     }
-    require(centeredActionCount == 9,
-            "serial configuration exposes nine centered link-action icons including internal sensors");
-    require(temperatureActionButton != nullptr,
-            "serial configuration exposes the RD105 link-action icon");
+    require(centeredActionCount == 10,
+            "serial configuration exposes ten centered link-action icons including internal sensors");
+    require(temperatureActionButton && remoteTecActionButton && temperatureActionButton != remoteTecActionButton,
+            "direct configuration binds distinct link actions to in-situ and remote TEC103 IDs");
     require(tcpWaveActionButton != nullptr,
             "serial configuration exposes the TCP waveform link-action icon");
     auto *pressureSourceCombo =
@@ -2143,12 +2150,12 @@ int main(int argc, char **argv)
                 temperatureEnabledCheck->isChecked(),
             "local mode exposes the same enabled toggle used by remote serial rows");
     require(temperaturePortCombo != nullptr,
-            "local mode exposes the RD105 serial port combo");
+            "local mode exposes the 原位 TEC103 serial port combo");
     selectComboText(temperaturePortCombo, QStringLiteral("COM7"),
-                    "local RD105 serial combo can select a retained port before disabling");
+                    "local 原位 TEC103 serial combo can select a retained port before disabling");
     VaporViewTest::processEventsFor(80);
     require(temperatureActionButton->isEnabled(),
-            "local RD105 action is enabled before the enabled toggle is cleared");
+            "local 原位 TEC103 action is enabled before the enabled toggle is cleared");
     const QString originalTemperaturePort = temperaturePortCombo->currentText();
     const QRect cardBeforeToggle = serialCard->geometry();
     temperatureEnabledCheck->setChecked(false);
@@ -2156,11 +2163,11 @@ int main(int argc, char **argv)
     require(serialCard->geometry() == cardBeforeToggle, "changing the enabled selection preserves card bounds");
     require(!temperatureActionButton->isEnabled() &&
                 temperaturePortCombo->currentText() == originalTemperaturePort,
-            "local enabled toggle disables RD105 connection without clearing the serial selection");
+            "local enabled toggle disables 原位 TEC103 connection without clearing the serial selection");
     temperatureEnabledCheck->setChecked(true);
     VaporViewTest::processEventsFor(80);
     require(temperatureActionButton->isEnabled(),
-            "local enabled toggle restores the RD105 connection action");
+            "local enabled toggle restores the 原位 TEC103 connection action");
 
     selectComboText(epsilonPortCombo, QStringLiteral("COM7"),
                     "local EPSILON port can be set before switching targets");

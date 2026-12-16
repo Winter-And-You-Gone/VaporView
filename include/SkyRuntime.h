@@ -216,6 +216,14 @@ private:
     QElapsedTimer command_clock_;
     QHash<QByteArray, QPair<qint64, SkyCommandResult>> command_results_;
     QHash<QByteArray, QByteArray> command_request_payloads_;
+    struct TemperatureOperation {
+        QByteArray key;
+        QVector<CommandMessage> contexts;
+        QVector<std::function<void(const SkyCommandResult&)>> callbacks;
+        std::thread worker;
+    };
+    std::array<TemperatureOperation, 2> temperature_operations_;
+    bool temperatureBusy(SkyDeviceId device = SkyDeviceId::All) const;
     QByteArray active_command_key_;
     QVector<CommandMessage> active_command_log_contexts_;
     bool epsilon_settings_operation_pending_ = false;

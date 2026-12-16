@@ -262,6 +262,7 @@ int main(int argc, char **argv)
             "connecting transition is retained in memory");
     first.setDeviceState(SkyDeviceId::WaveTcp, DeviceState::Connected);
 
+    first.setDeviceState(SkyDeviceId::Tec103Remote, DeviceState::Connected);
     TemperatureControllerCommand target;
     target.channel = 2;
     target.target_temperature_c = 41.25;
