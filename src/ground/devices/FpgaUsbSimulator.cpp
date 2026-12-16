@@ -193,7 +193,8 @@ public:
         if(fault=="legacy_extensions")extensions_=1;
         else if(fault=="tec103_lc1_disconnected")tec103Lc1Disconnected_=true;
         else if(fault=="tec103_lc1_reconnected")tec103Lc1Disconnected_=false;
-        else if(fault=="parameter_timeout" || fault=="parameter_mismatch" || fault=="epsilon_error" || fault=="epsilon_exit_stream" || fault=="epsilon_exit_timeout" || fault=="tec103_timeout")fault_=fault;
+        else if(fault=="parameter_timeout" || fault=="parameter_mismatch" || fault=="epsilon_error" || fault=="epsilon_exit_stream" || fault=="epsilon_exit_timeout" ||
+                fault=="epsilon_exit_overflow" || fault=="epsilon_exit_short" || fault=="epsilon_exit_silent" || fault=="epsilon_exit_twice" || fault=="tec103_timeout")fault_=fault;
         else if (fault == "missing_cycle") missingCycle_ = true;
         else if (fault == "latch_dlia") {
             for (quint32 base : {0x5000u,0x5100u}) regs_[base+12] |= 0x84;
@@ -624,8 +625,11 @@ private:
                 else if(command=="#fconfig") {epsilonConfig_=true;mailboxResponse_="*#OK\r\n";}
                 else if(command=="#fdeconfig" && fault_.startsWith("epsilon_exit_")) {
                     code=1;mailboxResponse_=QByteArray(2048,'\0');
-                    if(fault_=="epsilon_exit_stream") {epsilonConfig_=false;++regs_[0x6220];}
-                    fault_.clear();
+                    if(fault_=="epsilon_exit_overflow") code=2;
+                    if(fault_=="epsilon_exit_short") mailboxResponse_.resize(128);
+                    if(fault_=="epsilon_exit_stream" || fault_=="epsilon_exit_short" || fault_=="epsilon_exit_overflow") {epsilonConfig_=false;++regs_[0x6220];}
+                    if(fault_=="epsilon_exit_silent" || fault_=="epsilon_exit_twice") mailboxResponse_.clear();
+                    fault_=fault_=="epsilon_exit_twice" ? "epsilon_exit_silent" : "";
                 }
                 else if(command=="#fdeconfig") {epsilonConfig_=false;mailboxResponse_="*#OK\r\n";}
                 else if(epsilonConfig_) {

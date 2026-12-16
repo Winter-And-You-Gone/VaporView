@@ -280,8 +280,21 @@ public:
         attempted_ = false;
         try
         {
-            if (accepted(exchange_("#fdeconfig\r\n", CommandIntervalMs)))
+            const auto response = exchange_("#fdeconfig\r\n", CommandIntervalMs);
+            if (accepted(response))
                 return true;
+            if (response.find("*#ERROR") != std::string::npos)
+            {
+                if (!error_.empty()) error_ += "; ";
+                error_ += "EPSILON rejected configuration mode exit (*#ERROR); reconnect device";
+                return false;
+            }
+        }
+        catch (const std::exception& e)
+        {
+            if (!error_.empty()) error_ += "; ";
+            error_ += std::string("EPSILON configuration mode exit failed: ") + e.what();
+            return false;
         }
         catch (...) {}
         if (!error_.empty())

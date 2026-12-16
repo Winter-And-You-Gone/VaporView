@@ -66,6 +66,93 @@ void FpgaDeviceController::persistParameters(quint32 command)
     });
 }
 
+void FpgaDeviceController::queueEpsilonMailbox(const QJsonObject& request, bool retry)
+{
+    const quint32 kind=quint32(request.value("kind").toInt());
+    const auto data=QByteArray::fromBase64(request.value("data").toString().toLatin1());
+    const bool exiting = kind == 0 && data == "#fdeconfig\r\n";
+    if (exiting) read(0x6250);
+    read(0x6254,2);callback([this,exiting] {
+        if (exiting) extensionResult_["tx_before_exit"] = double(registers_.value(0x6250));
+        extensionResult_["baseline"]=double(registers_.value(0x6254));
+        extensionResult_["failure_baseline"]=double(registers_.value(0x6258));
+    });
+    write(0x6248,kind);write(0x6244,quint32(data.size()));
+    write(0x6274,quint32(request.value("target").toInt()));
+    write(0x6270,quint32(request.value("timeout_ms").toInt(2000)));
+    if(request.contains("baud"))write(0x6278,quint32(request.value("baud").toInt()));
+    for(int i=0;i<(data.size()+3)/4;++i) {
+        auto word=data.mid(i*4,4).leftJustified(4,'\0');write(0x6268,qFromLittleEndian<quint32>(word.constData()));
+    }
+    verify(0x626c,quint32((data.size()+3)/4));
+    if (exiting) {
+        read(0x6220);
+        callback([this] { extensionResult_["frames_before_exit"] = double(registers_.value(0x6220)); });
+    }
+    write(0x6240,1);
+    waitFor(0x624c,0x30000,0x20000);read(0x6250,4);read(0x627c);
+    if (exiting) {
+        // Give late navigation frames a chance to arrive before considering a silent exit lost.
+        callback([this] {
+            if (registers_.value(0x624c) == 0x20001 && !registers_.value(0x625c)) {
+                Step delay; delay.kind=Kind::Delay; delay.expected=250; steps_.push_front(delay);
+            }
+        });
+        read(0x6220);
+    }
+    callback([this,kind,data,exiting,retry] {
+        const quint32 state=registers_.value(0x624c);
+        extensionResult_["status"]=double(state);
+        const bool counter=registers_.value(0x6254)==quint32(extensionResult_.value("baseline").toDouble())+1u;
+        if(state!=0x20000 || !counter || registers_.value(0x6258)!=quint32(extensionResult_.value("failure_baseline").toDouble())) {
+            // A continuous stream can time out or overflow before 50 ms of silence.
+            // Require exactly one completed TX and one new failure on this mailbox.
+            if (exiting && (state == 0x20001 || state == 0x20002) &&
+                registers_.value(0x6250) == quint32(extensionResult_.value("tx_before_exit").toDouble()) + quint32(data.size()) &&
+                registers_.value(0x6254) == quint32(extensionResult_.value("baseline").toDouble()) &&
+                registers_.value(0x6258) == quint32(extensionResult_.value("failure_baseline").toDouble()) + 1u) {
+                const auto before = quint32(extensionResult_.value("frames_before_exit").toDouble());
+                const auto frames = registers_.value(0x6220);
+                if (frames > before) {
+                    extensionResult_["navigation_resumed"] = true;
+                    return;
+                }
+                if (!retry && frames == before && state == 0x20001 && !registers_.value(0x625c) &&
+                    extensionRequest_.value("timeout_ms").toInt(2000) >= 1500) {
+                    extensionResult_["exit_retried"] = true;
+                    queueEpsilonMailbox(extensionRequest_, true);
+                    return;
+                }
+            }
+            if (kind == 0 && state == 0x20001) {
+                const auto stage = data == "#fdeconfig\r\n" ? QStringLiteral("退出配置模式") :
+                    data == "#fconfig\r\n" ? QStringLiteral("进入配置模式") : QStringLiteral("命令");
+                fail(QStringLiteral("EPSILON %1等待回包超时（0x00020001，已接收 %2 字节）。%3")
+                         .arg(stage).arg(registers_.value(0x625c))
+                         .arg(retry ? QStringLiteral("已补发一次退出命令。") : QStringLiteral("未自动重试。")));
+                return;
+            }
+            fail(QStringLiteral("EPSILON 邮箱事务失败，状态 0x%1。%2").arg(state,8,16,QLatin1Char('0'))
+                     .arg(retry ? QStringLiteral("已补发一次退出命令。") : QStringLiteral("未自动重试。")));return;
+        }
+        extensionResult_["uart_bytes"]=double(registers_.value(0x6250));
+        extensionResult_["rtcm_bytes"]=double(registers_.value(0x627c));
+        if(kind==1) {extensionResult_["data"]=QString();extensionResult_["verified"]=false;return;}
+        const quint32 size=registers_.value(0x625c);
+        if(size>2048) {fail(QStringLiteral("EPSILON 响应长度超出协议范围。"));return;}
+        auto response=std::make_shared<QByteArray>();
+        for(quint32 i=0;i<size;i+=4) {
+            write(0x6260,i);read(0x6264);
+            callback([this,response]{char word[4];qToLittleEndian(registers_.value(0x6264),word);response->append(word,4);});
+        }
+        callback([this,response,size] {
+            response->truncate(int(size));extensionResult_["data"]=QString::fromLatin1(response->toBase64());
+            // The existing EPSILON command parser determines device ACK / readback.
+            extensionResult_["verified"]=false;
+        });
+    });
+}
+
 void FpgaDeviceController::executeExtension(const QJsonObject& request, bool polling)
 {
     const auto reject=[this,&request](const QString& detail) {
@@ -166,67 +253,7 @@ void FpgaDeviceController::executeExtension(const QJsonObject& request, bool pol
         });
     } else if(op=="epsilon_mailbox") {
         if(!(registers_.value(0x6204)&1)) {fail(QStringLiteral("EPSILON 命令或 RTCM 转发前请先启用 EPSILON。"));return;}
-        const quint32 kind=quint32(request.value("kind").toInt());
-        const auto data=QByteArray::fromBase64(request.value("data").toString().toLatin1());
-        read(0x6254,2);callback([this] {
-            extensionResult_["baseline"]=double(registers_.value(0x6254));
-            extensionResult_["failure_baseline"]=double(registers_.value(0x6258));
-        });
-        write(0x6248,kind);write(0x6244,quint32(data.size()));
-        write(0x6274,quint32(request.value("target").toInt()));
-        write(0x6270,quint32(request.value("timeout_ms").toInt(2000)));
-        if(request.contains("baud"))write(0x6278,quint32(request.value("baud").toInt()));
-        for(int i=0;i<(data.size()+3)/4;++i) {
-            auto word=data.mid(i*4,4).leftJustified(4,'\0');write(0x6268,qFromLittleEndian<quint32>(word.constData()));
-        }
-        verify(0x626c,quint32((data.size()+3)/4));
-        const bool exiting = kind == 0 && data == "#fdeconfig\r\n";
-        if (exiting) {
-            read(0x6220);
-            callback([this] { extensionResult_["frames_before_exit"] = double(registers_.value(0x6220)); });
-        }
-        write(0x6240,1);
-        waitFor(0x624c,0x30000,0x20000);read(0x6250,4);read(0x627c);
-        if (exiting) read(0x6220);
-        callback([this,kind,data,exiting] {
-            const quint32 state=registers_.value(0x624c);
-            extensionResult_["status"]=double(state);
-            const bool counter=registers_.value(0x6254)==quint32(extensionResult_.value("baseline").toDouble())+1u;
-            if(state!=0x20000 || !counter || registers_.value(0x6258)!=quint32(extensionResult_.value("failure_baseline").toDouble())) {
-                // Continuous FDILink output prevents the mailbox from observing
-                // 50 ms of silence. Only a fresh, single exit may use frame evidence.
-                if (exiting && state == 0x20001 && registers_.value(0x625c) == 2048 &&
-                    registers_.value(0x6254) == quint32(extensionResult_.value("baseline").toDouble()) &&
-                    registers_.value(0x6258) == quint32(extensionResult_.value("failure_baseline").toDouble()) + 1u &&
-                    registers_.value(0x6220) > quint32(extensionResult_.value("frames_before_exit").toDouble())) {
-                    extensionResult_["navigation_resumed"] = true;
-                    return;
-                }
-                if (kind == 0 && state == 0x20001) {
-                    const auto stage = data == "#fdeconfig\r\n" ? QStringLiteral("退出配置模式") :
-                        data == "#fconfig\r\n" ? QStringLiteral("进入配置模式") : QStringLiteral("命令");
-                    fail(QStringLiteral("EPSILON %1等待回包超时（0x00020001，已接收 %2 字节），未自动重试。")
-                             .arg(stage).arg(registers_.value(0x625c)));
-                    return;
-                }
-                fail(QStringLiteral("EPSILON 邮箱事务失败，状态 0x%1；未自动重试。").arg(state,8,16,QLatin1Char('0')));return;
-            }
-            extensionResult_["uart_bytes"]=double(registers_.value(0x6250));
-            extensionResult_["rtcm_bytes"]=double(registers_.value(0x627c));
-            if(kind==1) {extensionResult_["data"]=QString();extensionResult_["verified"]=false;return;}
-            const quint32 size=registers_.value(0x625c);
-            if(size>2048) {fail(QStringLiteral("EPSILON 响应长度超出协议范围。"));return;}
-            auto response=std::make_shared<QByteArray>();
-            for(quint32 i=0;i<size;i+=4) {
-                write(0x6260,i);read(0x6264);
-                callback([this,response]{char word[4];qToLittleEndian(registers_.value(0x6264),word);response->append(word,4);});
-            }
-            callback([this,response,size] {
-                response->truncate(int(size));extensionResult_["data"]=QString::fromLatin1(response->toBase64());
-                // The existing EPSILON command parser determines device ACK / readback.
-                extensionResult_["verified"]=false;
-            });
-        });
+        queueEpsilonMailbox(request, false);
     } else if(op=="ai8_cache") {
         const auto channel=quint32(request.value("channel").toInt());
         write(0x6698,channel);verify(0x6698,channel);read(0x66a0,6);

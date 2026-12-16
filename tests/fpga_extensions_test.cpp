@@ -215,6 +215,26 @@ int main(int argc,char** argv) {
     transport->injectFault("epsilon_exit_timeout");result=mailbox(0,"#fdeconfig\r\n");
     check(!result.value("ok").toBool() && result.value("detail").toString().contains("0x00020001"),
           "a full mailbox without new valid navigation frames cannot confirm exit");
+    transport->injectFault("epsilon_error");result=mailbox(0,"#fdeconfig\r\n");
+    check(!result.value("exit_retried").toBool() && !result.value("navigation_resumed").toBool() &&
+          QByteArray::fromBase64(result.value("data").toString().toLatin1()).contains("*#ERROR"),
+          "an explicit exit rejection is preserved without retry");
+    transport->injectFault("epsilon_exit_silent");result=mailbox(0,"#fdeconfig\r\n");
+    check(result.value("ok").toBool() && result.value("exit_retried").toBool() &&
+          QByteArray::fromBase64(result.value("data").toString().toLatin1()).trimmed()=="*#OK",
+          "one silent exit recovers with a single exit-only retry");
+    mailbox(0,"#fconfig\r\n");
+    transport->injectFault("epsilon_exit_twice");result=mailbox(0,"#fdeconfig\r\n");
+    check(!result.value("ok").toBool() && result.value("exit_retried").toBool(),
+          "two silent exits stop without claiming recovery or a third attempt");
+    transport->injectFault("epsilon_exit_short");result=mailbox(0,"#fdeconfig\r\n");
+    check(result.value("ok").toBool() && result.value("navigation_resumed").toBool() &&
+          !result.value("exit_retried").toBool(),"fresh frames confirm exit before the mailbox fills");
+    mailbox(0,"#fconfig\r\n");
+    transport->injectFault("epsilon_exit_overflow");result=mailbox(0,"#fdeconfig\r\n");
+    check(result.value("ok").toBool() && result.value("navigation_resumed").toBool() &&
+          result.value("status").toInt()==0x20002,"fresh frames confirm exit after RX overflow");
+    mailbox(0,"#fconfig\r\n");
     transport->injectFault("epsilon_exit_stream");result=mailbox(0,"#fdeconfig\r\n");
     check(result.value("ok").toBool() && result.value("navigation_resumed").toBool() &&
           result.value("status").toInt()==0x20001 && !result.value("verified").toBool(),
