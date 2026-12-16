@@ -116,6 +116,7 @@ private:
     void confirmConnection(quint16 source);
     void checkConnectionResults();
     void reportConnection(quint16 source, const QString& result, const QString& reasonCode, const QString& detail, const char *file = VAPORVIEW_LOG_FILE, const char *function = VAPORVIEW_LOG_FUNCTION, int line = VAPORVIEW_LOG_LINE);
+    void checkImplicitAi8Target();
     void read(quint32 address, quint16 count = 1);
     void probe(quint32 address, quint32 api);
     void write(quint32 address, quint32 value);

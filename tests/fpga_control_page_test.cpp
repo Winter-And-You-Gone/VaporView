@@ -452,6 +452,16 @@ int main(int argc,char **argv) {
     require(c.wms[0].scanMilliHz==100000 && c.wms[1].scanAmplitude==107374182,"WMS units and defaults");
     require(c.dac[0].deviceCtrl==0x312 && c.dac[1].spiClockHz==20000000 && c.ai8.slaveAddress==1 && c.ai8.channel==1,"DAC / AI8 safe defaults");
     require(!page.findChild<QCheckBox*>("fpgaAi8Scan"), "AI8 scanning has no user toggle");
+    auto *ai8Channel = page.findChild<QDoubleSpinBox*>("fpgaAi8Channel");
+    auto *runtimeChannel = page.findChild<QComboBox*>("fpgaAi8RuntimeChannel");
+    require(ai8Channel && ai8Channel->maximum() == 6 && runtimeChannel && runtimeChannel->count() == 6,
+            "AI8 register, setpoint and cache selectors expose six channels");
+    auto legacyConfig = c;
+    legacyConfig.ai8.channel = 8;
+    page.setConfiguration(legacyConfig);
+    require(page.configuration().ai8.channel == 6 && runtimeChannel->currentData().toInt() == 6,
+            "legacy channel eight configuration selects a supported channel");
+    page.setConfiguration(c);
     auto legacyAi8=c.toJson();auto ai8=legacyAi8.value("ai8").toObject();ai8["scan"]=false;legacyAi8["ai8"]=ai8;
     require(FpgaControlConfig::fromJson(legacyAi8).toJson()==c.toJson(),"legacy scan preferences are ignored");
     auto *samplingTabs=page.findChild<QTabWidget*>("fpgaTabs");
@@ -564,7 +574,14 @@ int main(int argc,char **argv) {
     require(page.findChild<QLabel*>("fpgaAdcRateActual")->text().contains("1000000"),"actual rate independently displayed");
     apply->click();apply->click();require(submitted==1 && requestedSection=="adc" && requested.adcRateHz==500000,"busy state blocks duplicate ADC submission");
     auto *applyAi8=page.findChild<QPushButton*>("fpgaApplyAi8");
-    page.setConnectionState(true,false);page.setHardwareValues({{0x6604,1}});
+    page.setConnectionState(true,false);
+    auto *legacySet = page.findChild<QPushButton*>("fpgaSetTemperature");
+    for (quint32 channel : {0u, 7u, 8u, 6u}) {
+        page.setHardwareValues({{0x6604,1},{0x661c,channel}});
+        require(legacySet && legacySet->isEnabled() == (channel == 6),
+                "legacy setpoint action requires a supported hardware channel");
+    }
+    page.setHardwareValues({{0x6604,1}});
     require(apply->isEnabled()&&!applyAi8->isEnabled(),"active AI8 locks only its own apply button");
     page.setHardwareValues({{0x6604,0}});applyAi8->click();
     require(submitted==2 && requestedSection=="ai8","AI8 submits its own section");
