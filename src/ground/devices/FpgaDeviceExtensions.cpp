@@ -66,14 +66,69 @@ void FpgaDeviceController::persistParameters(quint32 command)
     });
 }
 
+void FpgaDeviceController::logEpsilonAttempt(const QString& outcome)
+{
+    if (!epsilonAttemptTimer_.isValid()) return;
+    const auto elapsed = epsilonAttemptTimer_.elapsed();
+    epsilonAttemptTimer_.invalidate();
+    const auto tx = QByteArray::fromBase64(extensionRequest_.value("data").toString().toLatin1());
+    const auto rx = QByteArray::fromBase64(extensionResult_.value("data").toString().toLatin1());
+    const bool sensitive = tx.trimmed().toLower().startsWith("#fdgnss");
+    const bool error = rx.contains("*#ERROR");
+    const bool ok = rx.contains("*#OK");
+    const bool bareOk = !ok && rx.contains("#OK");
+    LogRecord record;
+    record.source = QStringLiteral("Ground");
+    record.category = QStringLiteral("device.navigation.command");
+    record.level = LogLevel::Debug;
+    record.message = QStringLiteral("EPSILON FPGA 串口命令收发诊断");
+    record.correlation_id = operationCorrelationId_;
+    record.session_id = operationSessionId_;
+    record.fields = {{"event", "epsilon_mailbox_trace"}, {"ui_visibility", "hidden"},
+        {"ticket", extensionRequest_.value("ticket").toVariant()}, {"operation_id", operationGeneration_},
+        {"attempt", extensionResult_.value("exit_retried").toBool() ? 2 : 1}, {"outcome", outcome},
+        {"elapsed_ms", elapsed}, {"timeout_ms", extensionRequest_.value("timeout_ms").toInt(2000)},
+        {"command", sensitive ? QStringLiteral("#fdgnss") : QString::fromLatin1(tx.trimmed())},
+        {"tx_bytes", tx.size()}, {"rx_read_bytes", rx.size()},
+        {"reply", error ? (ok || bareOk ? "mixed" : "error") : ok ? "ok" : bareOk ? "bare_ok" :
+                  rx.isEmpty() ? "unavailable" : "other"}};
+    if (!sensitive) {
+        record.fields["tx_hex"] = QString::fromLatin1(tx.toHex());
+        record.fields["rx_hex"] = QString::fromLatin1(rx.toHex());
+        record.fields["rx_text"] = QString::fromLatin1(rx.left(256));
+    } else {
+        record.fields["redacted"] = true;
+    }
+    // Only use counter reads belonging to this attempt, never cached values on cancellation.
+    if (extensionResult_.contains("status")) {
+        record.fields["status"] = extensionResult_.value("status").toInt();
+        record.fields["tx_delta"] = registers_.value(0x6250) - quint32(extensionResult_.value("tx_before").toDouble());
+        record.fields["rx_bytes"] = registers_.value(0x625c);
+        record.fields["completed_delta"] = registers_.value(0x6254) - quint32(extensionResult_.value("baseline").toDouble());
+        record.fields["failed_delta"] = registers_.value(0x6258) - quint32(extensionResult_.value("failure_baseline").toDouble());
+        if (extensionResult_.contains("frames_before_exit")) {
+            record.fields["frames_before_exit"] = extensionResult_.value("frames_before_exit").toVariant();
+            record.fields["frames_after_exit"] = registers_.value(0x6220);
+            record.fields["exit_by_frames"] = extensionResult_.value("navigation_resumed").toBool();
+        }
+    }
+    LogService::addCallLocation(record,VAPORVIEW_LOG_FILE,VAPORVIEW_LOG_FUNCTION,VAPORVIEW_LOG_LINE);
+    emit logRecordGenerated(record);
+}
+
 void FpgaDeviceController::queueEpsilonMailbox(const QJsonObject& request, bool retry)
 {
     const quint32 kind=quint32(request.value("kind").toInt());
     const auto data=QByteArray::fromBase64(request.value("data").toString().toLatin1());
     const bool exiting = kind == 0 && data == "#fdeconfig\r\n";
-    if (exiting) read(0x6250);
-    read(0x6254,2);callback([this,exiting] {
-        if (exiting) extensionResult_["tx_before_exit"] = double(registers_.value(0x6250));
+    if (kind == 0) {
+        epsilonAttemptTimer_.start();
+        extensionResult_.remove("status");
+        read(0x6250,3);
+    } else read(0x6254,2);
+    callback([this,kind,exiting] {
+        if (kind == 0) extensionResult_["tx_before"] = double(registers_.value(0x6250));
+        if (exiting) extensionResult_["tx_before_exit"] = extensionResult_.value("tx_before");
         extensionResult_["baseline"]=double(registers_.value(0x6254));
         extensionResult_["failure_baseline"]=double(registers_.value(0x6258));
     });
@@ -119,6 +174,7 @@ void FpgaDeviceController::queueEpsilonMailbox(const QJsonObject& request, bool 
                 }
                 if (!retry && frames == before && state == 0x20001 && !registers_.value(0x625c) &&
                     extensionRequest_.value("timeout_ms").toInt(2000) >= 1500) {
+                    logEpsilonAttempt(QStringLiteral("retry"));
                     extensionResult_["exit_retried"] = true;
                     queueEpsilonMailbox(extensionRequest_, true);
                     return;
