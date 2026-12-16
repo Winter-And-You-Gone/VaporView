@@ -55,6 +55,7 @@ H300ConfigPanel::H300ConfigPanel(QWidget *parent) : QFrame(parent)
     for (int i = 0; i < 3; ++i) {
         auto *button = targets_[i] = new VaporView::Ground::Widgets::NavigationButton(track);
         button->setObjectName("h300Target");
+        button->setFocusPolicy(Qt::TabFocus);
         button->setMinimumWidth(56);
         button->setCheckable(true);
         button->setAutoExclusive(true);
@@ -111,6 +112,8 @@ H300ConfigPanel::H300ConfigPanel(QWidget *parent) : QFrame(parent)
     apply_ = new QPushButton(this);
     read_->setObjectName("h300Read");
     apply_->setObjectName("h300Apply");
+    read_->setFocusPolicy(Qt::TabFocus);
+    apply_->setFocusPolicy(Qt::TabFocus);
     actions->addWidget(read_);
     actions->addWidget(apply_);
     grid->addLayout(actions, 2, 0, 1, 4);

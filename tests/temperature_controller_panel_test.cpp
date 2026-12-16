@@ -115,7 +115,8 @@ void testTec103PlotViews()
     data.timestamp += std::chrono::seconds(1);
     data.channels[1].measured_temperature_c = 26.9;
     panel.updateData(data, 11.0);
-    QApplication::processEvents();
+    // Finish the deferred top-row reflow after switching from RD105 to dual TEC103.
+    QApplication::processEvents(QEventLoop::AllEvents, 100);
     require(viewToggle->isVisible() && !viewToggle->icon().isNull() && remotePlot->isHidden() &&
                 plot->property("sampleCount").toInt() == 2,
             "TEC103 defaults to the in situ device plot");

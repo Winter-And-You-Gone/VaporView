@@ -4080,6 +4080,7 @@ void MainWindow::setupDeviceConfigPage()
     auto addTab = [&](const QString &name, int index) {
         auto *tab = new VaporView::Ground::Widgets::NavigationButton(track);
         tab->setObjectName(name);
+        tab->setFocusPolicy(Qt::TabFocus);
         tab->setCheckable(true);
         tabs->addButton(tab, index);
         segments->addWidget(tab);
