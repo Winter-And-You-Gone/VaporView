@@ -198,7 +198,16 @@ int main(int argc,char** argv) {
     check(waitFor([&]{return !controller.busy();}),"temperature polling yields before EPSILON action");
     controller.setSensorEnabled(0x42,true);check(waitFor([&]{return !controller.busy();}),"enable EPSILON");
     const auto mailbox=[&](int kind,const QByteArray& data,int target=0) {
-        return call(QJsonObject{{"op","epsilon_mailbox"},{"kind",kind},{"target",target},{"data",QString::fromLatin1(data.toBase64())}});
+        bool started = false;
+        const auto observer = QObject::connect(&controller, &FpgaDeviceController::connectionChanged, &app,
+            [&](bool, bool busy, const QString&, bool forwardingRtcm) {
+                if (busy) started = true;
+                check(forwardingRtcm == (busy && kind == 1), "only active RTCM transfers carry the forwarding flag");
+            });
+        auto reply = call(QJsonObject{{"op","epsilon_mailbox"},{"kind",kind},{"target",target},{"data",QString::fromLatin1(data.toBase64())}});
+        QObject::disconnect(observer);
+        check(started, "mailbox keeps the controller busy during transfer");
+        return reply;
     };
     result=mailbox(0,"#fconfig\r\n");check(result.value("ok").toBool() && !result.value("verified").toBool(),"mailbox transport completion is not device verification");
     transport->injectFault("epsilon_error");result=mailbox(0,"#fparam get GNSS_L_IMU_ANT1_X\r\n");

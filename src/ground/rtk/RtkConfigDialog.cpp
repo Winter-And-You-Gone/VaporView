@@ -1249,7 +1249,6 @@ RtkConfigDialog::RtkConfigDialog(QWidget *parent, bool embedded)
     , base_minimum_dialog_size_(kRtkMinimumDialogWidth, kRtkMinimumDialogHeight)
     , rtk_status_timer_(nullptr)
     , gga_poll_timer_(nullptr)
-    , last_rtk_status_message_()
     , gga_status_healthy_(false)
     , gga_last_open_attempt_()
     , gga_last_sentence_time_()
@@ -3374,40 +3373,27 @@ void RtkConfigDialog::updateButtonStates()
     }
 }
 
-void RtkConfigDialog::pollRtkServiceStatus(bool forceLog)
+void RtkConfigDialog::pollRtkServiceStatus()
 {
     if (!rtk_service_)
     {
         return;
     }
 
-    handleRtkServiceStatus(rtk_service_->stats(), forceLog);
+    handleRtkServiceStatus(rtk_service_->stats());
 }
 
-void RtkConfigDialog::handleRtkServiceStatus(const RtkStreamStats& stats, bool forceLog)
+void RtkConfigDialog::handleRtkServiceStatus(const RtkStreamStats& stats)
 {
     const QString statusId = rtcm_correlation_id_;
     updateStreamStatusFields(&stats);
-    const QString message = stats.message.isEmpty()
-        ? textFor("Streaming RTCM data", "正在转发 RTCM 数据")
-        : stats.message;
-
     const QString summaryLine = formatRtkStatusLine(
         stats,
         textFor("Streaming RTCM data", "正在转发 RTCM 数据"),
         is_english_);
 
-    const qint64 nowMs = QDateTime::currentMSecsSinceEpoch();
-    const bool statusChanged = message != last_rtk_status_message_;
-    const bool heartbeatDue = last_rtk_status_log_ms_ <= 0 ||
-        nowMs - last_rtk_status_log_ms_ >= 30000;
-    if ((forceLog || statusChanged || heartbeatDue) && !message.isEmpty())
-    {
-        appendRawLogLine(summaryLine, rtcm_correlation_id_);
-        if (rtcm_correlation_id_ != statusId) return;
-        last_rtk_status_log_ms_ = nowMs;
-    }
-    last_rtk_status_message_ = message;
+    appendRawLogLine(summaryLine, statusId);
+    if (rtcm_correlation_id_ != statusId) return;
 
     if (!stats.running && is_running_)
     {
@@ -3448,7 +3434,7 @@ void RtkConfigDialog::onRtkStatusTimer()
         rtk_service_->updateNmeaPosition(isUsableEpsilonNmeaPosition(data, rtcm_correction_sink_label_ == "FPGA") && fresh,
                                         data.latitude_deg, data.longitude_deg, data.height_m);
     }
-    pollRtkServiceStatus(false);
+    pollRtkServiceStatus();
 }
 
 QString RtkConfigDialog::mainGgaSourceLabel() const
@@ -4899,14 +4885,12 @@ void RtkConfigDialog::onStartClicked()
         is_running_ = true;
         emit rtkRunningChanged(true);
         if (!is_running_ || rtcm_correlation_id_ != startingId) return;
-        last_rtk_status_message_.clear();
-        last_rtk_status_log_ms_ = 0;
         updateButtonStates();
         if (rtk_status_timer_ && !rtk_status_timer_->isActive())
         {
             rtk_status_timer_->start();
         }
-        pollRtkServiceStatus(true);
+        pollRtkServiceStatus();
         if (!is_running_ || rtcm_correlation_id_ != startingId) return;
         logRtcmLifecycle(QStringLiteral("rtcm_stream_started"));
         if (!is_running_ || rtcm_correlation_id_ != startingId) return;
@@ -4977,8 +4961,6 @@ void RtkConfigDialog::onStopClicked()
                              VAPORVIEW_LOG_FILE, VAPORVIEW_LOG_FUNCTION, VAPORVIEW_LOG_LINE, &stoppedContext);
             return;
         }
-        last_rtk_status_message_.clear();
-        last_rtk_status_log_ms_ = 0;
         updateButtonStates();
         logRtcmLifecycle(QStringLiteral("rtcm_stream_stopped"), false, {},
                          VAPORVIEW_LOG_FILE, VAPORVIEW_LOG_FUNCTION, VAPORVIEW_LOG_LINE, &stoppedContext);
