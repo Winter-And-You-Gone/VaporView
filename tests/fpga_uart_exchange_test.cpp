@@ -126,6 +126,7 @@ public:
             require(!fifo.isEmpty(), "RX register is never popped when empty");
             const auto byte = fifo.takeFirst(); return byte | (badRxByte ? 0x100 : 0);
         }
+        case 0x20: return txLevel;
         case 0x24: return quint32(fifo.size());
         case 0x38: return framingCount;
         case 0x3c: return 256;
@@ -136,7 +137,7 @@ public:
     QByteArray incoming, tx;
     QByteArray deviceReply = QByteArray("OK:FPV=4370@\r\n\0", 15), secondReply;
     QVector<quint32> fifo;
-    quint32 lastBase = 0, baud = 38400, framingCount = 0;
+    quint32 txLevel = 0, lastBase = 0, baud = 38400, framingCount = 0;
     qint64 responseCapacityBytes = 0, readChunkBytes = 0;
     qint64 maxQueuedResponseBytes = 0, generatedResponseBytes = 0;
     int popCount = 0, txTransfers = 0, maxTxFrames = 0, motorSafetyWrites = 0, replyDelayMs = 4;
@@ -160,13 +161,13 @@ QJsonObject request(int channel = 1, int timeout = 500)
         {"data", QString::fromLatin1(QByteArray("FPV=?@").toBase64())},
         {"timeout_ms", timeout}, {"max_rx", 4096}};
 }
-QJsonObject run(Fixture& fixture, const QJsonObject& operation)
+QJsonObject run(Fixture& fixture, const QJsonObject& operation, bool recover = false)
 {
     QJsonObject result;
     QEventLoop loop;
     const auto connection = QObject::connect(&fixture.exchange, &FpgaUartExchange::finished,
         &loop, [&](const QJsonObject& value) { result = value; loop.quit(); });
-    require(fixture.exchange.start(operation), "start UART exchange");
+    require(fixture.exchange.start(operation, recover), "start UART exchange");
     // Match the explicit hardware-readonly probe's event pumping, including
     // its yield between processEvents calls instead of a nested exec loop.
     QElapsedTimer deadline;
@@ -264,6 +265,32 @@ void failuresAndRecovery()
     ack.wire->fifo.clear(); ack.wire->dropTxAck = false;
     require(run(ack, request()).value("ok").toBool(), "timed-out burst leaves no lease blocking subsequent traffic");
 }
+void lateReplyRecovery()
+{
+    Fixture f;
+    f.wire->framingCount = 7;
+    f.wire->dropTxAck = true;
+    auto write = request(1, 200);
+    write["data"] = QString::fromLatin1(QByteArray("TC1:ENABLE=1@").toBase64());
+    const auto failure = run(f, write);
+    const auto diag = failure.value("uart_diagnostics").toObject();
+    require(failure.value("unverified").toBool() && diag.value("phase") == "transmit"
+        && diag.value("channel").toInt() == 1 && diag.value("framing").toInt() == 7
+        && diag.value("tx_level").toInt(-1) == 0 && diag.value("rx_level").toInt(-1) == 0,
+        "missing write ACK captures last observed levels and counters");
+    f.wire->dropTxAck = false;
+    require(!run(f, write, true).value("ok").toBool() && !f.wire->popCount,
+        "writes cannot trigger stale RX recovery");
+    f.wire->txLevel = 1;
+    require(!run(f, request(), true).value("ok").toBool() && !f.wire->popCount,
+        "queued TX prevents recovery");
+    f.wire->txLevel = 0;
+    f.wire->deviceReply = "FPV=4370@";
+    const auto result = run(f, request(), true);
+    require(result.value("ok").toBool() && result.value("discarded_rx").toInt() == 15
+        && QByteArray::fromBase64(result.value("data").toString().toLatin1()) == "FPV=4370@"
+        && f.wire->tx == "TC1:ENABLE=1@FPV=?@", "only fresh query response returned without replaying write");
+}
 void safetyTrafficAndReadTimeout()
 {
     Fixture f;
@@ -287,7 +314,7 @@ int main(int argc, char** argv)
 {
     QCoreApplication app(argc, argv);
     exactResponseAndBurst(); longResponse(); rejectsUnsafePreconditions();
-    failuresAndRecovery(); safetyTrafficAndReadTimeout();
+    failuresAndRecovery(); lateReplyRecovery(); safetyTrafficAndReadTimeout();
     std::puts("FPGA UART exchange tests passed");
     return 0;
 }

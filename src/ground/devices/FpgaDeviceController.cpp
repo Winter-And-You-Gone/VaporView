@@ -526,6 +526,13 @@ void FpgaDeviceController::advance()
             const int channel=extensionRequest_.value("channel").toInt();
             if(channel>=1 && channel<=2 && !tx.contains("=?@") && tx!="INQUIRE=1@" && tx!="DATADEMAND=1@")
                 tec103Identified_[size_t(channel-1)]=false;
+            if (channel >= 1 && channel <= 2) {
+                auto& fault = uartFaults_[channel - 1];
+                if (result.value("ok").toBool())
+                    fault.lateReplyPossible = false;
+                else if (result.value("unverified").toBool())
+                    fault.lateReplyPossible = true;
+            }
             current_.reset();pendingSequence_=0;
             if(!result.value("ok").toBool()) {
                 // A device-level UART timeout must not revoke the independent
@@ -535,7 +542,9 @@ void FpgaDeviceController::advance()
             }
             advance();
         });
-        exchange->start(extensionRequest_);return;
+        const int port = extensionRequest_.value("channel").toInt() - 1;
+        const bool recover = tec103PollExchange_ && port >= 0 && port < 2 && uartFaults_[port].lateReplyPossible;
+        exchange->start(extensionRequest_, recover);return;
     }
     if (s.kind==Kind::ConfirmConnection) {
         confirmConnection(s.source); current_.reset(); advance(); return;
@@ -682,7 +691,26 @@ void FpgaDeviceController::fail(const QString& detail, bool operationScoped, boo
     // A confirmed MOVE rejection must not cancel the live owner's in-flight
     // heartbeat or lose its independent acknowledgement/timeout tracking.
     if (session_ && !preserveMotorOwner) session_->cancelQueuedCommands();
-    detail_=detail; report(detail, LogLevel::Error, VAPORVIEW_LOG_FILE, VAPORVIEW_LOG_FUNCTION, VAPORVIEW_LOG_LINE, operationScoped);
+    detail_=detail;
+    bool logFailure = true;
+    const auto diagnostics = extensionResult_.value("uart_diagnostics").toObject();
+    const int port = diagnostics.value("channel").toInt() - 1;
+    if (extensionRequest_.value("op") == "uart_exchange" && port >= 0 && port < 2) {
+        emit snapshot(nowUs(), {{"event","uart_failure"},{"detail",detail},{"uart_diagnostics",diagnostics}});
+        if (polling) {
+            auto& fault = uartFaults_[port];
+            if (fault.lastError == detail && fault.lastReport.isValid() && fault.lastReport.elapsed() < 30000) {
+                ++fault.suppressed;
+                logFailure = false;
+            } else {
+                extensionResult_["suppressed"] = std::exchange(fault.suppressed, 0);
+                fault.lastError = detail;
+                fault.lastReport.start();
+            }
+        }
+    }
+    if (logFailure)
+        report(detail, LogLevel::Error, VAPORVIEW_LOG_FILE, VAPORVIEW_LOG_FUNCTION, VAPORVIEW_LOG_LINE, operationScoped);
     if (!polling || !ready_) emit operationFailed(ready_);
     if(!extensionRequest_.isEmpty()) {
         extensionRequest_={};extensionResult_["ok"]=false;extensionResult_["detail"]=detail;
@@ -700,6 +728,11 @@ void FpgaDeviceController::report(const QString& detail, LogLevel level, const c
     record.message=detail;
     record.fields={{QStringLiteral("event"),QStringLiteral("fpga_operation_diagnostic")},
         {QStringLiteral("operation"),operationScoped?operation_:QString()},{QStringLiteral("ready"),ready_},{QStringLiteral("busy"),busy_}};
+    if (level >= LogLevel::Error && extensionRequest_.value("op") == "uart_exchange" && extensionResult_.contains("uart_diagnostics")) {
+        record.fields["uart_diagnostics"] = extensionResult_.value("uart_diagnostics");
+        record.fields["suppressed"] = extensionResult_.value("suppressed").toInt();
+        record.message = QStringLiteral("LC%1 %2").arg(extensionResult_.value("channel").toInt() - 1).arg(detail);
+    }
     if (level>=LogLevel::Error) record.fields.insert(QStringLiteral("error_code"),QStringLiteral("FPGA_OPERATION_FAILED"));
     if (operationScoped) {
         record.correlation_id = operationCorrelationId_;
@@ -1225,6 +1258,7 @@ void FpgaDeviceController::stopTec103()
     ++tec103Generation_;tec103Timer_.stop();tec103Enabled_=false;tec103PollPending_.fill(false);
     tec103PortEnabled_.fill(false);tec103PortConnected_.fill(false);tec103PortIdentifying_.fill(false);
     tec103Identified_.fill(false);tec103Online_.fill(false);tec103Valid_.fill(false);tec103IdentifyFailures_.fill(0);
+    uartFaults_ = {};
     tec103Data_=TemperatureControllerData{};tec103PortData_={};
     tec103Data_.device_address=tec103Data_.rs485_baud_index=-1;
     tec103Data_.controller_mode=tec103Data_.overtemp_output_mode=-1;
@@ -1291,6 +1325,7 @@ void FpgaDeviceController::queueTec103Configuration(bool enable, quint16 source)
                 tec103BridgeOwned_[i]=enable;
                 emit tec103PortRequested(i,enable);
                 ++tec103Revision_[i];
+                uartFaults_[i] = {};
                 tec103PortEnabled_[i] = tec103PortIdentifying_[i] = enable;
                 tec103PortConnected_[i] = tec103Identified_[i] = tec103Online_[i] = tec103Valid_[i] = false;
                 tec103IdentifyFailures_[i] = 0;
@@ -1456,6 +1491,7 @@ void FpgaDeviceController::pollTec103Port(int i)
             owner->tec103Valid_[size_t(i)]=result.success && result.channelValid[size_t(i)];
             bool autoStopped = false;
             if(result.success) {
+                owner->uartFaults_[i] = {};
                 owner->tec103IdentifyFailures_[size_t(i)]=0;
                 if(!result.channelValid[size_t(i)] && !result.message.isEmpty())
                     errors.append(QStringLiteral("LC%1：%2").arg(i).arg(result.message));
@@ -1509,7 +1545,7 @@ void FpgaDeviceController::pollTec103Port(int i)
             const auto portSummary=[owner,autoStopped,i](int portIndex) {
                 if (owner->tec103Online_[size_t(portIndex)]) return QStringLiteral("已连接 TEC103");
                 if (autoStopped && portIndex == i) return QStringLiteral("未连接或无应答（连续 %1 次失败，已停止轮询）").arg(kTec103MaxUnidentifiedFailures);
-                return QStringLiteral("未连接或无有效应答");
+                return QStringLiteral("通信无有效应答，输出状态未知");
             };
             const auto detail=bothOnline?QStringLiteral("双 TEC103 已连接（LC0/LC1，38400/8N1，各内部 TC1）。"):
                 QStringLiteral("LC0：%1；LC1：%2。%3")

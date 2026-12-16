@@ -13,7 +13,10 @@ FpgaUartExchange::FpgaUartExchange(FpgaDeviceSession* session, QObject* parent)
     });
     connect(&receiveTimer_, &QTimer::timeout, this, [this] {
         ++receiveTimerTimeoutCount_;
-        pollReceive();
+        if (recoveryCheck_)
+            read(base_, 6, Phase::Configuration);
+        else
+            pollReceive();
     });
     if (!session)
         return;
@@ -62,7 +65,7 @@ FpgaUartExchange::~FpgaUartExchange()
     cancelPending();
 }
 
-bool FpgaUartExchange::start(const QJsonObject& request)
+bool FpgaUartExchange::start(const QJsonObject& request, bool recoverLateReply)
 {
     if (active_)
         return false;
@@ -74,6 +77,11 @@ bool FpgaUartExchange::start(const QJsonObject& request)
         QByteArray::AbortOnBase64DecodingErrors);
     active_ = true;
     transmitted_ = false;
+    lastLevels_.clear();
+    recoveryCheck_ = false;
+    stableRx_ = -1;
+    discardedRx_ = 0;
+    transmitterBusy_ = false;
     received_.clear();
     receivedWords_.clear();
     readValues_.clear();
@@ -92,6 +100,9 @@ bool FpgaUartExchange::start(const QJsonObject& request)
         return true;
     }
     transmit_ = decoded.decoded;
+    // Only the controller can authorize cleanup, never the incoming JSON.
+    recoveryCheck_ = recoverLateReply && (transmit_ == "DATADEMAND=1@"
+        || (transmit_.endsWith("=?@") && transmit_.count('@') == 1 && transmit_.count('=') == 1));
     base_ = channel_ == 1 ? 0x6800 : 0x6900;
     expectedId_ = channel_ == 1 ? 0x00480100 : 0x00490100;
     deadlineTimer_.start(timeout);
@@ -115,8 +126,12 @@ void FpgaUartExchange::read(quint32 address, quint16 count, Phase phase)
 
 void FpgaUartExchange::completeRead()
 {
+    if ((phase_ == Phase::InitialLevels || phase_ == Phase::Levels) && readValues_.size() >= 7)
+        lastLevels_ = readValues_;
     switch (phase_) {
     case Phase::Configuration:
+        if (readValues_.size() == 6)
+            transmitterBusy_ = readValues_[2] & (1u << 3);
         if (readValues_.size() != 6 || readValues_[0] != expectedId_
             || !(readValues_[1] & 1) || !(readValues_[2] & 1)
             || (readValues_[2] & (1u << 3))
@@ -127,10 +142,35 @@ void FpgaUartExchange::completeRead()
         read(base_ + 0x20, 8, Phase::InitialLevels);
         return;
     case Phase::InitialLevels: {
-        if (readValues_.size() != 8 || readValues_[0] || readValues_[1]
+        if (readValues_.size() != 8 || readValues_[0] || (!recoveryCheck_ && readValues_[1])
             || readValues_[7] < quint32(transmit_.size())) {
             finish(false, QStringLiteral("UART TX/RX FIFOs must be empty and the request must fit the TX FIFO"));
             return;
+        }
+        if (recoveryCheck_) {
+            // Sample idle TX and stable RX twice, then require an empty quiet
+            // interval after the bounded drain. Never flush or reset the bridge.
+            const auto rx = readValues_[1];
+            if (rx > 256 || (stableRx_ >= 0 && (rx != quint32(stableRx_)
+                || initialDrops_ != readValues_[4] || initialParity_ != readValues_[5]
+                || initialFraming_ != readValues_[6]))) {
+                finish(false, QStringLiteral("UART recovery: RX did not stay quiet"));
+                return;
+            }
+            if (stableRx_ < 0) {
+                stableRx_ = int(rx);
+                initialDrops_ = readValues_[4];
+                initialParity_ = readValues_[5];
+                initialFraming_ = readValues_[6];
+                receiveTimer_.start(quietMs_);
+                return;
+            }
+            if (rx) {
+                remainingRx_ = rx;
+                receiveBytes(quint16(qMin(rx, 32u)));
+                return;
+            }
+            recoveryCheck_ = false;
         }
         // Sticky flags may describe a previously unplugged input. Preserve
         // them and reject new errors by counters and per-byte flags instead.
@@ -181,6 +221,21 @@ void FpgaUartExchange::completeRead()
         receiveTimer_.start(2);
         return;
     case Phase::Receive:
+        if (receivedWords_.size() != qMin(remainingRx_, 32u)) {
+            finish(false, QStringLiteral("UART FIFO read returned incomplete data"));
+            return;
+        }
+        if (recoveryCheck_) {
+            discardedRx_ += int(receivedWords_.size());
+            remainingRx_ -= quint32(receivedWords_.size());
+            if (remainingRx_)
+                receiveBytes(quint16(qMin(remainingRx_, 32u)));
+            else {
+                stableRx_ = 0;
+                receiveTimer_.start(quietMs_);
+            }
+            return;
+        }
         for (quint32 word : receivedWords_) {
             if (word & 0x300) {
                 finish(false, QStringLiteral("UART received a byte with parity or framing error"));
@@ -240,9 +295,18 @@ void FpgaUartExchange::finish(bool ok, const QString& detail)
         {QStringLiteral("data"), QString::fromLatin1(received_.toBase64())},
         {QStringLiteral("detail"), detail},
         {QStringLiteral("unverified"), !ok && transmitted_}};
+    if (discardedRx_)
+        result.insert("discarded_rx", discardedRx_);
     if (!ok) {
         static const char* const phases[] = {"idle", "configuration", "initial_levels", "transmit", "status", "levels", "receive"};
         result.insert(QStringLiteral("uart_diagnostics"), QJsonObject{
+            {"channel", channel_}, {"recovering", recoveryCheck_}, {"discarded_rx", discardedRx_},
+            {"tx_level", lastLevels_.isEmpty() ? -1.0 : double(lastLevels_[0])},
+            {"rx_level", lastLevels_.isEmpty() ? -1.0 : double(lastLevels_[1])},
+            {"drops", lastLevels_.isEmpty() ? -1.0 : double(lastLevels_[4])},
+            {"parity", lastLevels_.isEmpty() ? -1.0 : double(lastLevels_[5])},
+            {"framing", lastLevels_.isEmpty() ? -1.0 : double(lastLevels_[6])},
+            {"tx_busy", transmitterBusy_}, {"received_bytes", received_.size()},
             {QStringLiteral("phase"), QString::fromLatin1(phases[int(phase_)])},
             {QStringLiteral("pending"), pending_.size()},
             {QStringLiteral("quiet_elapsed_ms"), quietTimer_.isValid() ? double(quietTimer_.elapsed()) : -1.0},

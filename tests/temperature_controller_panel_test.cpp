@@ -58,6 +58,26 @@ QWidget *findConfigTemperaturePlot(TemperatureControllerPanel& panel)
     return nullptr;
 }
 
+void testTec103OutputLoss()
+{
+    TemperatureControllerPanel panel;
+    panel.setDualTec103(true);
+    VaporView::TemperatureControllerData data;
+    data.valid = true;
+    data.channels[0].measured_temperature_c = 24.7;
+    data.channels[1].output_enabled = true;
+    data.timestamp = std::chrono::steady_clock::now();
+    panel.updateData(data, 10.0);
+    auto *remoteSwitch = panel.findChild<QPushButton*>("temperatureOutputEnableSwitchChannel2");
+    require(remoteSwitch && !remoteSwitch->isEnabled() && remoteSwitch->accessibleName().contains(QStringLiteral("未知")),
+            "lost TEC103 telemetry shows unknown output even with a valid peer");
+    data.timestamp += std::chrono::seconds(1);
+    data.channels[1].measured_temperature_c = 26.9;
+    panel.updateData(data, 11.0);
+    require(remoteSwitch->isEnabled() && !remoteSwitch->accessibleName().contains(QStringLiteral("未知")),
+            "fresh telemetry restores the confirmed switch");
+}
+
 void testTec103PlotViews()
 {
     TemperatureControllerPanel panel;
@@ -162,6 +182,8 @@ static void testCommonEditorHeights(int scale)
 int main(int argc, char **argv)
 {
     QApplication app(argc, argv);
+    testTec103OutputLoss();
+    if (app.arguments().contains("--tec103-output")) return 0;
     testCommonEditorHeights(100);
     testCommonEditorHeights(130);
     testTec103PlotViews();
