@@ -2408,11 +2408,11 @@ int main(int argc, char **argv)
             "disconnected remote mode disables apply and save operations");
     require(!epsilonPortCombo->isEnabled() &&
                 ai8PortCombo && !ai8PortCombo->isEnabled() &&
-                !sensorTransportPathCombo->isEnabled() &&
+                sensorTransportPathCombo->isEnabled() &&
                 !deviceTcpWaveEnabledCheck->isEnabled() &&
                 !deviceTcpWaveHostEdit->isEnabled() &&
                 !deviceTcpWavePortSpin->isEnabled(),
-            "remote config fields wait for a loaded SkyConfig while the link is disconnected");
+            "offline remote mode enables path preview and disables device configuration fields");
     auto *tcpWaveConnectButton = window.findChild<QPushButton *>(QStringLiteral("compactTcpStartButton"));
     require(tcpWaveHostEdit != nullptr && tcpWavePortEdit != nullptr &&
                 tcpWaveConnectButton != nullptr,

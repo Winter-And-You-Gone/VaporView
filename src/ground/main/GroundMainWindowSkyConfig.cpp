@@ -966,10 +966,12 @@ void MainWindow::updateRemoteSkyConfigControlsState()
         state_->device_config_.ai8_temperature_port_combo,
         state_->device_config_.ai8_temperature_baud_combo,
         state_->device_config_.ai8_temperature_rate_combo,
-        state_->device_config_.sensor_transport_path_combo,
     };
     if (remote)
     {
+        if (auto *path = state_->device_config_.sensor_transport_path_combo)
+            path->setEnabled(state_->developer_options_action_->isChecked() && !pending &&
+                             (!linkOpen || isUiTestMode() || hasConfig));
         for (QWidget *widget : targetWidgets)
         {
             if (widget)
