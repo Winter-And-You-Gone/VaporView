@@ -1,4 +1,5 @@
 #include "test_settings_sandbox.h"
+#include "plot_axis_checks.h"
 #include "ground/wave/TcpWavePanel.h"
 #include "ground/wave/WaterProfileAccumulator.h"
 #include <cmath>
@@ -890,6 +891,23 @@ static void testLiveWaterCards()
         };
         require(hasMarkerAt(time + 5000) && !hasMarkerAt(time + 10000) && hasMarkerAt(time + 15000),
                 "isolated readings render on both sides of a real gap without interpolating it");
+    }
+    auto *profile = page->findChild<QWidget *>("waterProfilePlot");
+    profile->setFixedSize(560, 200);
+    const auto baseFont = profile->font();
+    int frame = 0;
+    for (int scale : {100, 130}) {
+        profile->setFont(PlotAxisChecks::scaledFont(*profile, scale));
+        qreal left = 0;
+        for (const auto& [low, high] : PlotAxisChecks::ranges) {
+            panel.setWaterCalibration(QString::number(++frame), "axis.vcal", "ppmv", false, {});
+            panel.appendWaterSample(0, "low", time, 1, low);
+            panel.appendWaterSample(0, "high", time + 1000, 2, high);
+            panel.testFlushLiveDisplay();
+            PlotAxisChecks::verify(profile, left, profile->fontMetrics(), 6);
+        }
+        fprintf(stderr, "TCP profile axis %d %g\n", scale, left);
+        profile->setFont(baseFont);
     }
     panel.setWaterCalibration("mixed", "mixed.vcal", QStringLiteral("ppmv·m"), false, {}, "ppmv");
     panel.appendWaterSample(0, "legacy in-situ", time + 6000, 1000, missing);

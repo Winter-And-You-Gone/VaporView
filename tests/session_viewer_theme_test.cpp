@@ -2,6 +2,7 @@
 #include "RemoteWaveTestPeer.h"
 #include "ground/devices/RemoteSkyController.h"
 #include "test_settings_sandbox.h"
+#include "plot_axis_checks.h"
 #include "shared/theme/AppTheme.h"
 #include "shared/config/SettingsWriteBarrier.h"
 #include "ground/wave/RawDataParserWindow.h"
@@ -3189,6 +3190,26 @@ int main(int argc, char **argv)
     app.setApplicationName(QStringLiteral("session_viewer_theme_test"));
     app.setProperty(VaporView::kAppDarkThemeProperty, false);
     app.setPalette(VaporView::appThemePalette(false));
+
+    for (int scale : {100, 130}) {
+        using namespace VaporView::Ground::SessionUi;
+        QWidget owner;
+        owner.setFont(PlotAxisChecks::scaledFont(owner, scale));
+        auto *wave = createSessionWavePlotWidget(&owner);
+        auto *peak = createSessionPeakPlotWidget(&owner);
+        auto *trend = createSingleSeriesTrendPlotWidget(Qt::blue, {}, {}, &owner);
+        qreal left = 0;
+        for (const auto& [low, high] : PlotAxisChecks::ranges) {
+            wave->setDoubleSamples({low, high});
+            peak->setPeakValues({float(low), float(high)});
+            trend->setValues({low, high});
+            for (auto *plot : QList<QWidget*>{wave, peak, trend}) {
+                plot->resize(560, plot->height());
+                PlotAxisChecks::verify(plot, left, plot->fontMetrics(), 8);
+            }
+        }
+        fprintf(stderr, "session axes %d %g\n", scale, left);
+    }
 
     QString selectedGroup = QStringLiteral("all");
     const QStringList arguments = QCoreApplication::arguments();

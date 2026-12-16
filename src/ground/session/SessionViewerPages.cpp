@@ -1451,26 +1451,6 @@ void SessionWaveformWidget::setEnvironmentSeries(
     temperature_values_ = temperature;
     humidity_values_ = humidity;
     pressure_values_ = pressure;
-    QString widestValue;
-    for (const QVector<double> *series : {&temperature_values_, &humidity_values_, &pressure_values_})
-    {
-        double minimum = std::numeric_limits<double>::infinity();
-        double maximum = -std::numeric_limits<double>::infinity();
-        for (double value : *series)
-            if (std::isfinite(value))
-            {
-                minimum = std::min(minimum, value);
-                maximum = std::max(maximum, value);
-            }
-        for (double value : {minimum, maximum})
-            if (std::isfinite(value))
-            {
-                const QString text = QString::number(value, 'f', 3);
-                if (text.size() > widestValue.size())
-                    widestValue = text;
-            }
-    }
-    setProperty("sessionViewerPlotWidestValue", widestValue);
     static_cast<SessionFrameSlider *>(frame_slider_)->updateGeometryStyle();
     temperature_plot_->setValues(temperature_values_, timestampsUs);
     humidity_plot_->setValues(humidity_values_, timestampsUs);
