@@ -306,6 +306,21 @@ void testStateVisibilityAndFormatting()
                 label(panel, "navigationStatusRtcmValue")->text() == QStringLiteral("未启用") &&
                 label(panel, "navigationStatusDifferentialAgeValue")->text() == QStringLiteral("--"),
             "differential card supports partial explicit state without inferring missing health");
+    differential.differentialAvailable = false;
+    differential.epsilonDataFresh = true;
+    differential.rtcm.available = true;
+    differential.rtcm.ageMs = 8500;
+    const auto checkAge = [&](double age, const QString& expected) {
+        differential.differentialAgeS = age;
+        panel.setSnapshot(differential);
+        require(label(panel, "navigationStatusDifferentialAgeValue")->text() == expected,
+                "GNSS differential age follows fresh EPSILON data independently of RTCM delivery");
+    };
+    checkAge(0.0, QStringLiteral("0.0 s"));
+    checkAge(1.24, QStringLiteral("1.2 s"));
+    checkAge(-1.0, QStringLiteral("--"));
+    differential.epsilonDataFresh = false;
+    checkAge(1.2, QStringLiteral("--"));
 }
 
 void testRtcmStatus(QApplication& app)

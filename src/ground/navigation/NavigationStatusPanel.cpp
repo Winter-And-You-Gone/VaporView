@@ -362,10 +362,10 @@ void NavigationStatusPanel::setSnapshot(const NavigationStatusSnapshot& snapshot
         std::isfinite(snapshot.horizontalAccuracyM) && snapshot.horizontalAccuracyM >= 0.0;
     const QString ntripText = snapshot.ntripStatusText.trimmed();
     const QString rtcmText = snapshot.rtcmStatusText.trimmed();
-    const bool differentialAgeUsable = snapshot.differentialAvailable &&
+    const bool differentialAgeUsable = realtimeDataFresh &&
         std::isfinite(snapshot.differentialAgeS) && snapshot.differentialAgeS >= 0.0;
-    const bool differentialUsable = snapshot.differentialAvailable &&
-        (!ntripText.isEmpty() || !rtcmText.isEmpty() || differentialAgeUsable);
+    const bool differentialUsable = differentialAgeUsable ||
+        (snapshot.differentialAvailable && (!ntripText.isEmpty() || !rtcmText.isEmpty()));
 
     applyStatusLabel(
         epsilon_status_.value,
