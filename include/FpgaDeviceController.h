@@ -41,7 +41,7 @@ public:
     int tec103PollIntervalMs() const { return tec103Timer_.interval(); }
     void setTec103PollHz(double hz)
     {
-        if (hz >= 0.1 && hz <= 5.0) tec103Timer_.setInterval(qRound(1000.0 / hz));
+        if (hz >= 0.1 && hz <= 10.0) tec103Timer_.setInterval(qRound(1000.0 / hz));
     }
     bool temperatureConnected() const { return tec103Connected_; }
     const QMap<quint32, quint32>& hardwareValues() const { return registers_; }
@@ -185,6 +185,8 @@ private:
     std::array<bool,2> tec103PollPending_{};
     void pollTec103Port(int i);
     QTimer tec103Timer_;
+    std::array<std::chrono::steady_clock::time_point, 2> tec103NextStatus_{};
+    bool tec103PollDeferred_ = false;
     TemperatureControllerData tec103Data_;
     std::array<TemperatureControllerData,2> tec103PortData_;
     static constexpr int kTec103MaxUnidentifiedFailures = 6;

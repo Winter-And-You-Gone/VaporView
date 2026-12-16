@@ -31,6 +31,8 @@ struct Setting {
 // The two logical channels select two physical UARTs. Every instrument uses TC1.
 bool parseValues(const QByteArray& response, Values& values, QString* error = nullptr);
 Result read(const Call& call, int logicalChannel, bool full, const std::function<void()>& onIdentity = {});
+// Periodic reads use the last successful snapshot from this physical port.
+Result poll(const Call& call, int logicalChannel, const TemperatureControllerData& previous, bool refreshStatus);
 inline Result readData(const Call& call, int logicalChannel, bool full) { return read(call, logicalChannel, full); }
 Result writeVerified(const Call& call, int logicalChannel, const QVector<Setting>& settings);
 
