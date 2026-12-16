@@ -36,6 +36,7 @@
 - 每轮首次 GUI 验证前读取 `LOCAL_PITFALLS.md`（若存在）；文件或环境变化、出现相关故障时重读。按其中记录选择验证路径，禁止重试已知不兼容的接口。
 - Windows/MSVC 下执行 `cmake --build`、`ctest` 或任何依赖 MSVC 编译器的验证前，必须先进入 VS/MSVC Developer 环境；不要直接在普通 PowerShell/Codex shell 里跑 Release 构建：即使能找到 `cl.exe`，也可能缺少标准库 `INCLUDE/LIB` 环境，典型失败是 Qt 头间接包含 `<utility>`、`<type_traits>` 等标准库头时出现 `fatal error C1083`。本机专属的 VS 安装路径、代理端口、工具链位置等不要写进本文件，记录到未跟踪的 `LOCAL_PITFALLS.md`。
 - 默认使用 6 个并行任务构建，包括单个 target 的构建：`cmake --build build/Release --config Release --parallel 6`。测试并行度按测试策略单独决定。
+- **运行中的 VaporView 与无停机交付：** 开始链接/部署前检查 `VaporView.exe` 是否仍在运行，以及其映像路径是否在 `build/Release`；Windows 可能锁定正在运行的 EXE 和加载中的 Qt DLL。不得为构建要求用户关闭程序，也不得反复询问。正常先尝试标准 `build/Release` 构建；若链接或 `windeployqt --force` 因运行实例占用文件而失败，保留该实例，不杀进程、不强制替换共享 DLL。继续复用 `build/Release` 中已完成的编译对象，将主程序链接到其子目录 `build/Release/Release/VaporView.exe`（可用仅本次构建的临时 Ninja manifest 调整 `VaporView` 的 `TARGET_FILE` 和部署目标；不要改写或提交生成的 `build.ninja`），并把 Qt 部署目标限定到该发布子目录、禁止 `--force` 覆盖运行实例使用的共享 DLL。检查子目录中的 EXE 与其 DLL/插件/资源齐备，运行本次相关测试，然后报告准确启动路径；不要声称仍在运行的旧实例已自动更新。若发布目录的运行库不齐备，先安全补齐该独立目录，不能动正在使用的共享文件。任务临时 manifest、日志和脚本完成后必须删除。用户退出旧实例后可以自行启动新版；无须等待、自动关闭或替换用户进程。
 - 长任务续接与等待：
   - 仅使用本次会话中工具实际返回、仍有效的句柄：`functions.exec` 的 `cell_id` 用 `functions.wait`；shell 的 `session_id` 用 `write_stdin`。两者不可混用，不猜测句柄。
   - 句柄完成、失效或工具明确禁止继续等待时，立即停止续接。新的命令使用新的 exec，不重复启动尚在执行的任务。
