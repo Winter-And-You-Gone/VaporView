@@ -38,6 +38,11 @@ public:
     bool connected() const { return session_ && session_->isOpen(); }
     bool ready() const { return ready_; }
     bool busy() const { return busy_ && !backgroundRefresh_; }
+    int tec103PollIntervalMs() const { return tec103Timer_.interval(); }
+    void setTec103PollHz(double hz)
+    {
+        if (hz >= 0.1 && hz <= 5.0) tec103Timer_.setInterval(qRound(1000.0 / hz));
+    }
     bool temperatureConnected() const { return tec103Connected_; }
     const QMap<quint32, quint32>& hardwareValues() const { return registers_; }
     quint32 extensions() const { return session_?session_->capabilities().extensions:0; }

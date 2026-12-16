@@ -314,6 +314,31 @@ int main(int argc,char **argv) {
     VaporView::setAppStyleSheet(VaporView::startupAppThemeStyleSheet(false));
     {
         auto settings = VaporView::applicationConfigSettings();
+        VaporView::Ground::Devices::FpgaDeviceController controller;
+        {
+            FpgaControlPage page;
+            page.bindLocalTec103Polling(&controller);
+            QApplication::processEvents();
+            auto *rate = page.findChild<QDoubleSpinBox *>("fpgaTec103PollHz");
+            require(rate && rate->value() == 1.0 && controller.tec103PollIntervalMs() == 1000, "TEC103 defaults to 1 Hz");
+            page.setConnectionState(true, false);
+            require(rate->isEnabled(), "local TEC103 rate remains editable online");
+            rate->setValue(5.0);
+            require(controller.tec103PollIntervalMs() == 200, "5 Hz updates the local timer");
+            rate->setValue(0.1);
+            require(controller.tec103PollIntervalMs() == 10000, "0.1 Hz updates the local timer");
+            page.setUsbDiscoveryHost(true, true);
+            require(!rate->isEnabled(), "SkyCore does not expose local polling edits");
+        }
+        controller.setTec103PollHz(1.0);
+        FpgaControlPage restored;
+        restored.bindLocalTec103Polling(&controller);
+        QApplication::processEvents();
+        require(controller.tec103PollIntervalMs() == 10000, "saved polling rate applies on startup");
+        settings.remove(QStringLiteral("Fpga/localTec103PollHz"));
+    }
+    {
+        auto settings = VaporView::applicationConfigSettings();
         const auto key = QStringLiteral("Fpga/linkDacsOnStart");
         require(!settings.contains(key), "the DAC preference is initially absent");
         {

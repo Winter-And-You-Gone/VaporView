@@ -848,6 +848,7 @@ void MainWindow::setupFpgaControlPage()
     state_->fpga_session_.startWorker(state_->virtual_fpga_port_);
     auto *controller = state_->fpga_session_.controller();
     auto *page = state_->fpga_page_;
+    page->bindLocalTec103Polling(controller);
     connect(page, &FpgaControlPage::openDeviceConfigurationRequested,
             this, [this] { state_->device_config_nav_btn_->click(); state_->device_config_.stepper_tab->click(); });
     connect(page,&FpgaControlPage::simulationStateChanged,this,[this](bool ready,bool busy,const QMap<quint32,quint32>& values,quint16 pressure) {
