@@ -159,7 +159,8 @@ void setTelemetryAvailability(QWidget *widget, bool available)
 bool updateSummarySectionValues(QVBoxLayout *sectionLayout,
                                 const QList<VaporView::Ground::Main::RemoteTelemetrySummarySections::Item>& items,
                                 bool compactAvailabilityValues,
-                                bool english)
+                                bool english,
+                                bool *dataWidthsChanged = nullptr)
 {
     auto *section = sectionLayout ? qobject_cast<QWidget *>(sectionLayout->parent()) : nullptr;
     if (!section)
@@ -200,7 +201,17 @@ bool updateSummarySectionValues(QVBoxLayout *sectionLayout,
         const int availableValueWidth = std::max(
             valueLabel->width(),
             std::max(valueLabel->minimumWidth(), valueLabel->sizeHint().width()));
-        if (!compactWidth && !fixedFrequencyWidth && requiredValueWidth > availableValueWidth + 1)
+        if (dataWidthsChanged && requiredValueWidth > valueLabel->minimumWidth())
+        {
+            // A longer status (e.g. CRC 0 -> 127) only changes the data column width.
+            // Keep the existing pills and reflow once after updating the whole section.
+            const int padding = valueLabel->property("summaryWidthPadding").toInt();
+            const int growth = requiredValueWidth + padding - valueLabel->minimumWidth();
+            valueLabel->setFixedWidth(requiredValueWidth + padding);
+            pill->setProperty("summaryNaturalWidth", pill->property("summaryNaturalWidth").toInt() + growth);
+            *dataWidthsChanged = true;
+        }
+        else if (!compactWidth && !fixedFrequencyWidth && requiredValueWidth > availableValueWidth + 1)
         {
             return false;
         }
@@ -1898,6 +1909,7 @@ void MainWindow::renderRemoteTelemetrySummary(const RemoteTelemetrySummarySectio
     bool deviceConfigSummaryNeedsRender = false;
     if (state_->device_config_.data_telemetry_summary_card)
     {
+        bool dataWidthsChanged = false;
         deviceConfigSummaryNeedsRender =
             state_->device_config_.data_telemetry_summary_card->property(kSummaryStructureKeyProperty).toString() != deviceConfigSummaryStructureKey || !(
             updateSummarySectionValues(state_->device_config_.data_telemetry_rate_summary_layout,
@@ -1911,11 +1923,10 @@ void MainWindow::renderRemoteTelemetrySummary(const RemoteTelemetrySummarySectio
             updateSummarySectionValues(state_->device_config_.data_telemetry_device_summary_layout,
                                        deviceConfigDataItems,
                                        true,
-                                       state_->is_english_));
-        if (!deviceConfigSummaryNeedsRender)
-        {
-            state_->device_config_.data_telemetry_summary_card->setProperty(kSummaryStructureKeyProperty, deviceConfigSummaryStructureKey);
-        }
+                                       state_->is_english_,
+                                       &dataWidthsChanged));
+        if (!deviceConfigSummaryNeedsRender && dataWidthsChanged)
+            reflowDeviceTelemetryData();
     }
 
     if (!homeSummaryNeedsRender && !deviceConfigSummaryNeedsRender)

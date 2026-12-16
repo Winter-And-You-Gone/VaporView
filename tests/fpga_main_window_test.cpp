@@ -1515,10 +1515,46 @@ static void simulatorRefreshBudget()
         const auto measurementConnection = QObject::connect(controller,
             &VaporView::Ground::Devices::FpgaDeviceController::measurementUpdated,
             &window, [&](const auto &) { ++measurements; });
+        auto& demoStart = MainWindowRtcmTestAccess::state(window).ui_test_started_ms_;
+        const auto originalStart = demoStart;
+        const auto showPhase = [&](int elapsedMs) {
+            demoStart = QDateTime::currentMSecsSinceEpoch() - elapsedMs;
+            MainWindowRtcmTestAccess::refreshSummary(window);
+        };
+        if (uiTest) showPhase(200);
         QList<QPointer<QFrame>> summaryPills;
         for (auto *pill : window.findChildren<QFrame *>("homeTelemetrySummaryPill"))
             summaryPills.append(pill);
         require(!summaryPills.isEmpty(), "refresh budget observes visible and hidden summary fields");
+        if (uiTest) {
+            // Cross all demo phases explicitly, independent of simulator startup time.
+            QPointer<QLabel> crc;
+            for (const auto& pill : summaryPills) {
+                if (pill->findChild<QLabel *>("homeTelemetrySummaryNameLabel")->text() == "CRC")
+                    crc = pill->findChild<QLabel *>("homeTelemetrySummaryValueLabel");
+            }
+            require(crc && !crc->isVisible() && crc->text() == "0", "hidden CRC starts at zero");
+            showPhase(6200);
+            require(crc && crc->text() == "127" && crc->property("telemetryError").toBool()
+                    && crc->minimumWidth() >= crc->fontMetrics().horizontalAdvance(crc->text()),
+                    "hidden CRC grows in place and displays the error");
+            auto *stack = state.main_page_stack_;
+            auto *home = stack->currentWidget();
+            QWidget *config = path;
+            while (config && stack->indexOf(config) < 0) config = config->parentWidget();
+            require(config, "device configuration is in the page stack");
+            stack->setCurrentWidget(config);
+            require(waitUntil([&] { return crc && crc->isVisible() && crc->text() == "127"
+                    && crc->parentWidget()->rect().contains(crc->geometry()); }),
+                    "the expanded CRC fits its original pill when opening device configuration");
+            stack->setCurrentWidget(home);
+            showPhase(12200);
+            require(crc && crc->text() == "--" && !crc->property("telemetryError").toBool(),
+                    "hidden CRC clears the error when unavailable");
+            showPhase(200);
+            require(crc && crc->text() == "0", "hidden CRC recovers in place");
+            demoStart = originalStart;
+        }
         QVector<qint64> delays;
         QElapsedTimer clock;
         clock.start();
