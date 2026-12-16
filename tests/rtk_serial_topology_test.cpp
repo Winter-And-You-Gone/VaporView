@@ -109,6 +109,10 @@ int main(int argc, char **argv)
     received.clear();
     require(!awaitCondition([&] { received += peer->readAll(); return received.contains("GGA"); }, 1300),
             "invalid position stops generated GGA");
+    service.updateNmeaPosition(true, 24.0, 116.0, 30.0);
+    received.clear();
+    require(awaitCondition([&] { received += peer->readAll(); return received.contains(",2400.0000000,N,11600.0000000,E,"); }, 2500),
+            "GGA resumes on the existing caster connection after fix recovery");
     service.stop();
     std::cout << "rtk_serial_topology_test passed\n";
     return 0;

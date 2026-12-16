@@ -646,6 +646,28 @@ void MainWindow::syncRtkConfigPageState()
     }
 
     state_->rtk_config_dialog_->setEpsilonDataProvider([this]() {
+        if (isFpgaRelayPath() && !isRemoteSkyMode()) {
+            auto data = state_->current_epsilon_;
+            if (!state_->fpga_ready_ || state_->fpga_replaying_ || state_->session_replay_ || !data.valid)
+                return VaporView::EpsilonData{};
+            // A subsequent invalid INS packet can mask a still-current independent 0x59 fix.
+            // Only use it for the caster request, never to restore navigation validity.
+            const auto& raw = state_->fpga_display_position_;
+            if (state_->fpga_position_valid_) {
+                data.timestamp = state_->fpga_position_time_;
+            } else if (raw && raw->rawGnss) {
+                data.latitude_deg = raw->latitude;
+                data.longitude_deg = raw->longitude;
+                data.height_m = raw->height;
+                data.timestamp = raw->received;
+            } else {
+                return VaporView::EpsilonData{};
+            }
+            const auto age = std::chrono::steady_clock::now() - data.timestamp;
+            if (age < std::chrono::steady_clock::duration::zero() || age > std::chrono::seconds(2))
+                return VaporView::EpsilonData{};
+            return data;
+        }
         const CollectorSnapshot collectors = snapshotCollectors();
         return collectors.epsilon ? collectors.epsilon->getLatestData() : state_->current_epsilon_;
     });
@@ -713,6 +735,8 @@ bool MainWindow::enqueueFpgaRtcm(const QByteArray& bytes)
     if(bytes.size()+state_->fpga_rtcm_buffer_.size()>65536) {state_->fpga_rtcm_buffer_.clear();return false;}
     auto& buffer=state_->fpga_rtcm_buffer_;buffer.append(bytes);bool accepted=true;
     while(!buffer.isEmpty()) {
+        // NTRIP may leave a CRLF between the response header and the first frame.
+        if(buffer[0]=='\r' || buffer[0]=='\n') {buffer.remove(0,1);continue;}
         if(quint8(buffer[0])!=0xd3) {buffer.remove(0,1);accepted=false;continue;}
         if(buffer.size()<3)break;
         if(quint8(buffer[1])&0xfc) {buffer.remove(0,1);accepted=false;continue;}
