@@ -65,6 +65,7 @@
 #include <QSplitter>
 #include <QPointer>
 #include <QPlainTextEdit>
+#include <QTextEdit>
 #include <QStackedWidget>
 #include <QThread>
 #include <QTimer>
@@ -110,6 +111,8 @@ struct MainWindowRtcmTestAccess
 class RtkStatusLogTestAccess
 {
 public:
+    static bool hasGgaRate(const RtkConfigDialog& dialog)
+    { return dialog.gga_frequency_label_->text().section(' ', 0, 0).toDouble() > 0.0; }
     static bool config(RtkConfigDialog& dialog, RtkStreamConfig& config)
     { return dialog.buildRtkStreamConfig(&config, nullptr, nullptr, false); }
 };
@@ -136,7 +139,17 @@ static void fpgaGgaPosition()
             "NTRIP header terminator is not a rejected RTCM frame");
     require(!MainWindowRtcmTestAccess::enqueue(window, "bad"), "non-RTCM bytes are still rejected");
     auto& dialog = *state.rtk_config_dialog_;
+    auto* source = dialog.findChild<QComboBox*>("rtkGgaPortCombo");
+    auto* read = dialog.findChild<QPushButton*>("rtkGgaToggleButton");
+    auto* log = dialog.findChild<QTextEdit*>("rtkGgaTextEdit");
+    require(source && read && log, "GGA monitor controls exist");
+    QSettings("VaporView", "SerialPortHistory").setValue("ports", QStringList{"COM77"});
+    source->addItem("COM77", "COM77");
+    source->setCurrentIndex(source->count() - 1);
     dialog.setRtcmCorrectionSink([](const QByteArray&) { return true; }, "FPGA");
+    require(!source->isEnabled() && source->count() == 1 && source->currentData() == "__epsilon_main__",
+            "FPGA locks GGA to EPSILON even after a serial source was selected");
+    require(read->isEnabled() && !dialog.isRunning(), "FPGA GGA can be read before starting RTK");
     dialog.findChild<QLineEdit *>("rtkServerEdit")->setText("127.0.0.1");
     dialog.findChild<QComboBox *>("rtkMountpointCombo")->setEditText("TEST");
     RtkStreamConfig config;
@@ -154,6 +167,11 @@ static void fpgaGgaPosition()
     state.fpga_position_valid_ = true;
     state.fpga_position_time_ = data.timestamp;
     require(sendsGga(), "FPGA GGA accepts a fresh fix before the separate satellite packet");
+    read->click();
+    require(log->toPlainText().count("$GPGGA,") == 1 && !dialog.isRunning(),
+            "the FPGA monitor generates GGA independently of NTRIP");
+    const auto poll = [&] { return QMetaObject::invokeMethod(&dialog, "onGgaPollTimer", Qt::DirectConnection); };
+    require(poll() && log->toPlainText().count("$GPGGA,") == 1, "an unchanged FPGA position is not replayed");
     state.fpga_position_valid_ = false;
     data.latitude_deg = std::numeric_limits<double>::quiet_NaN();
     state.fpga_display_position_ = VaporView::FpgaSensor::EpsilonDisplayPosition{31, 121, 42, data.timestamp, true};
@@ -161,6 +179,8 @@ static void fpgaGgaPosition()
             config.nmeaHeightM == 42 && std::isnan(data.latitude_deg), "raw GNSS survives invalid INS for GGA only");
     state.fpga_display_position_->received -= std::chrono::seconds(5);
     require(!sendsGga(), "fresh IMU cannot revive expired GNSS for GGA");
+    require(poll() && log->toPlainText().count("$GPGGA,") == 1 && log->toPlainText().contains("FPGA"),
+            "expired FPGA fixes report a wait instead of generating GGA");
     state.fpga_display_position_->received = data.timestamp;
     data.gnss_fix_code = 1;
     require(!sendsGga(), "no fix cannot generate GGA");
@@ -170,8 +190,19 @@ static void fpgaGgaPosition()
     require(!sendsGga(), "reported insufficient satellites cannot generate GGA");
     data.gnss_satellites = 12;
     require(sendsGga(), "valid satellite quality restores GGA");
+    state.fpga_display_position_->received = std::chrono::steady_clock::now();
+    require(poll() && log->toPlainText().count("$GPGGA,") == 2 && log->toPlainText().contains(",42.000,M,") &&
+            RtkStatusLogTestAccess::hasGgaRate(dialog),
+            "the monitor resumes on a new raw GNSS fix without restarting RTK");
+    dialog.setTransportSupported(false);
+    require(!read->isEnabled() && !dialog.hasActiveExternalOperation(), "unsupported FPGA stops GGA monitoring");
+    dialog.setTransportSupported(true);
+    require(read->isEnabled(), "restoring FPGA support enables the monitor again");
     state.fpga_display_position_->height = std::numeric_limits<double>::quiet_NaN();
     require(!sendsGga(), "missing height cannot generate GGA");
+    read->click();
+    dialog.setRtcmCorrectionSink([](const QByteArray&) { return true; }, "Remote Sky");
+    require(!read->isEnabled() && !dialog.hasActiveExternalOperation(), "switching to a remote serial sink stops local GGA");
 }
 
 static void rtcmRecordingActions()
