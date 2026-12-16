@@ -1231,7 +1231,14 @@ int main(int argc, char **argv)
         RtkStreamStats running;
         running.running = true;
         running.message = QStringLiteral("caster retry");
+        running.serialPort = QStringLiteral("TEST-SERIAL");
+        running.outputBytes = 12345;
+        running.outputBps = 7654;
+        running.serialPendingBytes = 789;
         RtkStatusLogTestAccess::handle(isolated, running);
+        const QString report = rawRecords.value(0).fields.value(QStringLiteral("external_raw_text")).toString();
+        require(report.contains("TEST-SERIAL") && report.contains("12345 B") && report.contains("7654 bps") &&
+                    report.contains("789 B"), "serial completions, rate and pending bytes appear in diagnostics");
         isolated.appendRawLogLine(QStringLiteral("independent no-signal task"));
         require(rawRecords.size() == 2 && rawRecords[0].correlation_id == streamId &&
                 rawRecords[1].correlation_id.isEmpty(), "stream status retains identity and independent diagnostics do not inherit it");

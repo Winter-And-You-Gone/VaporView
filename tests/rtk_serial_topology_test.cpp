@@ -1,12 +1,49 @@
 #include "ground/rtk/RtkStreamService.h"
 
 #include <cstdlib>
+#include <cstring>
 #include <iostream>
 #include <QCoreApplication>
 #include <QElapsedTimer>
 #include <QTcpServer>
 #include <QTcpSocket>
 #include <QThread>
+
+class SerialProbe : public QIODevice
+{
+public:
+    SerialProbe() { open(ReadWrite); }
+    QByteArray sent;
+    bool shortWrite = false;
+    void complete(qint64 bytes) { emit bytesWritten(bytes); }
+    void receive(const QByteArray& bytes) { incoming = bytes; emit readyRead(); }
+    bool isSequential() const override { return true; }
+    qint64 bytesAvailable() const override { return incoming.size() + QIODevice::bytesAvailable(); }
+private:
+    QByteArray incoming;
+    qint64 readData(char *data, qint64 size) override
+    {
+        const auto bytes = incoming.left(size);
+        memcpy(data, bytes.constData(), bytes.size());
+        incoming.remove(0, bytes.size());
+        return bytes.size();
+    }
+    qint64 writeData(const char *data, qint64 size) override
+    {
+        if (shortWrite) --size;
+        sent.append(data, size);
+        return size;
+    }
+};
+
+class RtkSerialTestAccess
+{
+public:
+    static bool start(RtkStreamService& service, const RtkStreamConfig& config, SerialProbe *port)
+    {
+        return service.startWithDevice(config, nullptr, std::unique_ptr<QIODevice>(port));
+    }
+};
 
 namespace
 {
@@ -49,10 +86,10 @@ int main(int argc, char **argv)
     }
     config.mountpoint = QStringLiteral("MOUNT");
     config.outputPort = QString(124, QLatin1Char('P'));
-    require(!validateRtkStreamConfig(config), "serial device prefix fits the C destination");
+    require(!validateRtkStreamConfig(config), "serial port name remains bounded");
     config.outputPort = QStringLiteral("COM3");
     config.outputPathOverride = QStringLiteral("COM3:115200:8:n:1:") + QString(64, QLatin1Char('F'));
-    require(!validateRtkStreamConfig(config), "serial flow control cannot overflow sscanf destination");
+    require(!validateRtkStreamConfig(config), "serial output requires an explicit device and baud rate");
     config.outputMode = RtkStreamConfig::OutputMode::TcpClient;
     config.outputPathOverride = QString(1024, QLatin1Char('T'));
     require(!service.start(config, &error), "oversized output path is rejected before C API");
@@ -114,6 +151,49 @@ int main(int argc, char **argv)
     require(awaitCondition([&] { received += peer->readAll(); return received.contains(",2400.0000000,N,11600.0000000,E,"); }, 2500),
             "GGA resumes on the existing caster connection after fix recovery");
     service.stop();
+    config.outputMode = RtkStreamConfig::OutputMode::Serial;
+    config.outputPathOverride.clear();
+    config.outputPort = QStringLiteral("TEST-SERIAL");
+    config.sendNmeaGga = false;
+    config.timeoutMs = 1000;
+    for (int attempt = 0; attempt < 2; ++attempt)
+    {
+        config.relayBack = attempt;
+        auto *serial = new SerialProbe;
+        require(RtkSerialTestAccess::start(service, config, serial), "start local serial route");
+        require(!service.stats().outputBytes && service.stats().serialError.isEmpty(), "serial stats reset on restart");
+        require(awaitCondition([&] { return caster.hasPendingConnections(); }, 3000), "serial route connects");
+        peer = caster.nextPendingConnection();
+        received.clear();
+        require(awaitCondition([&] { received += peer->readAll(); return received.contains("\r\n\r\n"); }, 3000),
+                "serial route sends NTRIP request");
+        const QByteArray payload = QByteArray::fromHex("d300030000ff001234").repeated(150);
+        peer->write("ICY 200 OK\r\n");
+        peer->write(payload);
+        require(awaitCondition([&] { return serial->sent == payload; }, 2000), "raw binary delivered once without conversion");
+        auto stats = service.stats();
+        require(stats.outputBytes == 0 && stats.serialPendingBytes == payload.size(), "queued is not completed");
+        serial->complete(11);
+        stats = service.stats();
+        require(stats.outputBytes == 11 && stats.serialPendingBytes == payload.size() - 11, "partial completion");
+        serial->complete(payload.size() - 11);
+        service.updateNmeaPosition(false, 0, 0, 0);
+        serial->receive("$GPGGA,probe\r\n");
+        received.clear();
+        require(awaitCondition([&] { received += peer->readAll(); return received.contains("$GPGGA,probe"); }, 300) == bool(attempt),
+                "only direct mode permits serial relay after fix loss");
+        stats = service.stats();
+        require(stats.outputBytes == payload.size() && !stats.serialPendingBytes, "all serial completions counted");
+        require(awaitCondition([&] { return service.stats().outputBps > 0; }, 1600), "completed writes drive the output rate");
+        require(service.stats().rtcmDiagnosticBytes == quint64(payload.size()), "serial pump preserves input diagnostics");
+        serial->shortWrite = attempt;
+        peer->write(payload);
+        require(awaitCondition([&] { return !service.stats().serialError.isEmpty(); }, 2500),
+                "missing completions and short writes are reported");
+        require(!service.isRunning() && service.stats().serialError.contains(attempt ? "Serial write" : "progress"),
+                "fault stops forwarding and retains its cause");
+        service.stop();
+    }
     std::cout << "rtk_serial_topology_test passed\n";
     return 0;
 }

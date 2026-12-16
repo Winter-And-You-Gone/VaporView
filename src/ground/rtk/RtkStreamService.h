@@ -7,6 +7,8 @@
 #include <cstdint>
 #include <memory>
 
+class QIODevice;
+
 struct RtkStreamConfig
 {
     enum class OutputMode
@@ -38,7 +40,10 @@ struct RtkStreamStats
 {
     bool running = false;
     int inputBytes = 0;
-    int outputBytes = 0;
+    qint64 outputBytes = 0;
+    QString serialPort;
+    QString serialError;
+    qint64 serialPendingBytes = 0;
     int inputBps = 0;
     int outputBps = 0;
     std::uint64_t rtcmDiagnosticBytes = 0;
@@ -71,6 +76,8 @@ public:
     RtkStreamStats stats() const;
 
 private:
+    friend class RtkSerialTestAccess;
+    bool startWithDevice(const RtkStreamConfig& config, QString *errorMessage, std::unique_ptr<QIODevice> device);
     struct Impl;
     std::unique_ptr<Impl> impl_;
 };
