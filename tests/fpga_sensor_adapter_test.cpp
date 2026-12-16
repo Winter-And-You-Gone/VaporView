@@ -104,6 +104,32 @@ int main()
     require(fix.epsilonDisplayPosition && fix.epsilonDisplayPosition->rawGnss
         && !std::isfinite(fix.epsilonDisplayPosition->height) && !fix.navigationValid && !fix.epsilonPositionTime,
         "horizontal GNSS fix is display-only when height is missing");
+    FpgaSensorAdapter barometer;
+    auto pressureState = state;
+    at<quint16>(pressureState,0,0x0011);
+    at<quint16>(pressureState,2,0x023f);
+    const auto allowed = barometer.accept(eps(0x50,pressureState,1));
+    require(allowed.navigationValid && allowed.epsilonPositionTime && allowed.epsilonVelocityTime
+        && allowed.epsilonDisplayPosition && !allowed.epsilonDisplayPosition->rawGnss
+        && allowed.epsilon->system_status_bits == 0x0011,
+        "unused barometer does not block initialized INS or erase fault bits");
+    barometer.accept(eps(0x59,gnss,2));
+    at<quint16>(pressureState,2,0x123f);
+    const auto blocked = barometer.accept(eps(0x53,pressureState.left(4),3));
+    require(blocked.epsilonDisplayPosition && blocked.epsilonDisplayPosition->rawGnss,
+        "enabling pressure altitude immediately drops cached INS for raw GNSS");
+    require(!barometer.accept(eps(0x50,pressureState,4)).navigationValid,
+        "active pressure aiding requires a healthy barometer");
+    at<quint16>(pressureState,2,0x023f);
+    at<quint16>(pressureState,0,0x0015);
+    const auto combined = barometer.accept(eps(0x50,pressureState,5));
+    require(!combined.navigationValid && !combined.epsilonPositionTime && !combined.epsilonVelocityTime
+        && combined.epsilonDisplayPosition && combined.epsilonDisplayPosition->rawGnss,
+        "additional gyro fault blocks INS");
+    at<quint16>(pressureState,0,0x0011);
+    barometer.accept(eps(0x50,pressureState,6));
+    require(!barometer.accept(eps(0x42,ins,200000007)).navigationValid,
+        "unused barometer exception cannot revive expired filter status");
     FpgaSensorAdapter display;
     auto faultState = state;
     at<quint16>(faultState,0,0x0011); at<quint16>(faultState,2,0x0239);

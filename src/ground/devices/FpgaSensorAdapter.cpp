@@ -292,8 +292,8 @@ AdaptedMeasurements FpgaSensorAdapter::accept(const Reading &input)
             : id == 0x5f ? velocityFinite(epsilon_)
             : id == 0x5d ? std::isfinite(epsilon_.ecef_x_m) && std::isfinite(epsilon_.ecef_y_m) && std::isfinite(epsilon_.ecef_z_m)
             : llhFinite(epsilon_) && (id != 0x50 || velocityFinite(epsilon_));
-        out.navigationValid = navigationPacket && out.navigationInitialized
-            && !(epsilon_.system_status_bits & 1) && finiteNavigation;
+        const bool insUsable = out.navigationInitialized && !EpsilonProtocol::navigationFaultBlocksIns(epsilon_);
+        out.navigationValid = navigationPacket && insUsable && finiteNavigation;
         if (id == 0x59)
             out.navigationValid = epsilon_.gnss_fix_code >= 2 && epsilon_.gnss_fix_code <= 9 && llhFinite(epsilon_);
         out.utcValid = (id == 0x50 || id == 0x51 || id == 0x59)
@@ -309,7 +309,7 @@ AdaptedMeasurements FpgaSensorAdapter::accept(const Reading &input)
             -> std::optional<std::chrono::steady_clock::time_point> {
             if(!sample.valid || !sample.tick || input.timestamp<*sample.tick
                 || input.timestamp-*sample.tick>epsilonStatusMaxAgeTicks_) return std::nullopt;
-            if(sample.requiresStatus ? !out.navigationInitialized || (epsilon_.system_status_bits&1)
+            if(sample.requiresStatus ? !insUsable
                 : epsilon_.gnss_fix_code<2 || epsilon_.gnss_fix_code>9) return std::nullopt;
             return sample.received;
         };
@@ -328,11 +328,11 @@ AdaptedMeasurements FpgaSensorAdapter::accept(const Reading &input)
             rawPosition_.reset();
             fusedPosition_.reset();
         } else {
-            if (!out.navigationInitialized || (epsilon_.system_status_bits & 1))
+            if (!insUsable)
                 fusedPosition_.reset();
             if (id == 0x50 || id == 0x5c || id == 0x59) {
                 auto& sample = id == 0x59 ? rawPosition_ : fusedPosition_;
-                const bool sourceValid = id == 0x59 || (out.navigationInitialized && !(epsilon_.system_status_bits & 1));
+                const bool sourceValid = id == 0x59 || insUsable;
                 if (sourceValid && horizontalPositionValid(epsilon_))
                     sample = DisplaySample{input.timestamp, {epsilon_.latitude_deg, epsilon_.longitude_deg,
                         epsilon_.height_m, epsilon_.timestamp, id == 0x59}};

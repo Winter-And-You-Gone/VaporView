@@ -183,6 +183,16 @@ int main(int argc, char **argv)
     require(shows("3D / GNSS") && shows("30.25000000") && shows("120.15000000") && shows("42.500")
         && shows(QStringLiteral("导航未初始化")) && shows(QStringLiteral("气压计故障"))
         && !shows(QStringLiteral("定位融合中")), "raw GNSS and INS fault are visible together");
+    epsilonData.filter_status_bits = 0x023f;
+    epsilonData.update_status_bits = 4;
+    auto fused = raw;
+    fused.rawGnss = false;
+    coordinator.updateEnvironmentData(epsilonData, {}, {}, {}, &fused);
+    require(shows("3D / INS") && shows(QStringLiteral("气压计故障")) && shows(QStringLiteral("定位融合中")),
+            "active INS preserves the unused barometer warning");
+    epsilonData.filter_status_bits |= 0x1000;
+    coordinator.updateEnvironmentData(epsilonData, {}, {}, {}, &raw);
+    require(!shows(QStringLiteral("定位融合中")), "active pressure fault suppresses fusion indicator");
     raw.received -= std::chrono::seconds(3);
     coordinator.updateEnvironmentData(epsilonData, {}, {}, {}, &raw);
     require(!shows("30.25000000") && !shows("3D / GNSS"), "stale display clears without new packets");

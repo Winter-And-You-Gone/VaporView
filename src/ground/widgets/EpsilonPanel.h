@@ -2,6 +2,7 @@
 
 #include "TelemetryTypes.h"
 #include "FpgaSensorAdapter.h"
+#include "EpsilonProtocol.h"
 #include "ground/widgets/VisualTextLabel.h"
 #include "data_types.h"
 
@@ -287,7 +288,7 @@ public:
         setValue(QStringLiteral("heading_valid"), boolText(epsilon_data.heading_valid));
         setValue(QStringLiteral("status_bits"), formatSystemStatus(epsilon_data.system_status_bits));
         setValue(QStringLiteral("filter_bits"), formatFilterStatus(epsilon_data.filter_status_bits,
-            (epsilon_data.update_status_bits & 0x04) && !(epsilon_data.system_status_bits & 1)));
+            (epsilon_data.update_status_bits & 0x04) && !EpsilonProtocol::navigationFaultBlocksIns(epsilon_data)));
         setValue(QStringLiteral("frames"),
                  is_english_
                      ? QStringLiteral("raw %1 / dropped %2")

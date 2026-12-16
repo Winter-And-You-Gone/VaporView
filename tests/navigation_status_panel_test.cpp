@@ -186,6 +186,12 @@ void testStateVisibilityAndFormatting()
                 label(panel, "navigationStatusSatellitesValue")->text() == QStringLiteral("24"),
             "overview separates positioning status from the explicit GNSS fix state");
 
+    auto pressureFault = reliable;
+    pressureFault.barometerFault = true;
+    panel.setSnapshot(pressureFault);
+    require(label(panel, "navigationStatusInsValue")->text().contains(QStringLiteral("气压计故障")) &&
+            label(panel, "navigationStatusInsValue")->property("navigationStatusKind") == "warning",
+            "navigation overview retains a visible barometer warning");
     auto displayed = reliable;
     displayed.positionSource = NavigationStatusSnapshot::PositionSource::Ins;
     panel.setSnapshot(displayed);
