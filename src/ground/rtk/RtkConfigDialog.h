@@ -104,6 +104,9 @@ private:
     void saveMountpointSetting(const QString& mountpoint);
     bool startRtcmCorrectionSinkServer(RtkStreamConfig *config, QString *errorMessage);
     void stopRtcmCorrectionSinkServer();
+    bool usesCorrectionSink() const;
+    bool outputSupported() const;
+    void updateOutputWidth();
     bool buildRtkStreamConfig(RtkStreamConfig *config,
                               QString *description = nullptr,
                               QString *validationError = nullptr,

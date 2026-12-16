@@ -1791,6 +1791,9 @@ void RtkConfigDialog::setupUi()
     output_port_combo_ = new VaporView::SingleLevelPopupComboBox(this);
     output_port_combo_->setObjectName(QStringLiteral("rtkOutputPortCombo"));
     output_port_combo_->setEditable(true);
+    connect(output_port_combo_, &QComboBox::currentIndexChanged, this, [this]() {
+        if (rtcm_correction_sink_label_ == "FPGA") updateButtonStates();
+    });
     configureComboBoxPopup(output_port_combo_, isDarkThemeEnabled());
     VaporView::installSerialPortPopupDelegate(output_port_combo_);
     addOutputWidget(firstOutputRow.first, firstOutputRow.second, output_port_combo_);
@@ -2510,7 +2513,9 @@ void RtkConfigDialog::applyScaledUiMetrics()
     {
         rtcm_output_status_label_->setAlignment(Qt::AlignLeft | Qt::AlignVCenter);
     }
-    applyComboWidth(output_port_combo_, rtcm_correction_sink_ ? 132 : 96);
+    output_port_combo_->setFixedHeight(scalePixels(kRtkInputHeight));
+    output_port_combo_->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+    updateOutputWidth();
     applyComboWidth(baudrate_combo_, 112);
     if (main_antenna_lever_help_btn_)
     {
@@ -2997,7 +3002,7 @@ void RtkConfigDialog::saveSettings()
     VaporView::setPersistentSetting(settings, QStringLiteral("main_antenna_lever_x_m"), main_antenna_lever_x_edit_->text());
     VaporView::setPersistentSetting(settings, QStringLiteral("main_antenna_lever_y_m"), main_antenna_lever_y_edit_->text());
     VaporView::setPersistentSetting(settings, QStringLiteral("main_antenna_lever_z_m"), main_antenna_lever_z_edit_->text());
-    const QString savedOutputPort = selectedSerialPortText(output_port_combo_);
+    const QString savedOutputPort = usesCorrectionSink() ? QString() : selectedSerialPortText(output_port_combo_);
     VaporView::rememberSerialPort(savedOutputPort);
     VaporView::setPersistentSetting(settings, QStringLiteral("output_port"), savedOutputPort);
     VaporView::setPersistentSetting(settings, QStringLiteral("gga_source"), savedGgaSourceValue());
@@ -3092,6 +3097,12 @@ void RtkConfigDialog::setRtcmCorrectionSink(RtcmCorrectionSink sink, const QStri
         onStopClicked();
     }
     if (gga_monitor_enabled_) stopGgaMonitor();
+    // Never inherit a PC or Sky endpoint when entering FPGA mode.
+    if (label.trimmed() == "FPGA")
+    {
+        const QSignalBlocker blocker(output_port_combo_);
+        output_port_combo_->clear();
+    }
     rtcm_correction_sink_ = std::move(sink);
     rtcm_correction_sink_label_ = label.trimmed();
     refreshPortCombos();
@@ -3107,7 +3118,34 @@ QString RtkConfigDialog::rtcmCorrelationId() const
 {
     return rtcm_correlation_id_;
 }
-int RtkConfigDialog::fpgaRtcmTarget() const {return rtcm_correction_sink_label_=="FPGA"?output_port_combo_->currentData().toInt():0;}
+int RtkConfigDialog::fpgaRtcmTarget() const
+{
+    const QVariant target = output_port_combo_->currentData();
+    return rtcm_correction_sink_label_ == "FPGA" && target.typeId() == QMetaType::Int ? target.toInt() : -1;
+}
+
+bool RtkConfigDialog::usesCorrectionSink() const
+{
+    return rtcm_correction_sink_ && (rtcm_correction_sink_label_ != "FPGA" || fpgaRtcmTarget() >= 0);
+}
+
+bool RtkConfigDialog::outputSupported() const
+{
+    return transport_supported_ || (rtcm_correction_sink_label_ == "FPGA" && !usesCorrectionSink());
+}
+
+void RtkConfigDialog::updateOutputWidth()
+{
+    int width = scalePixels(132);
+    if (rtcm_correction_sink_label_ == "FPGA")
+    {
+        for (int i = 0; i < 2; ++i)
+            width = qMax(width, output_port_combo_->fontMetrics().horizontalAdvance(output_port_combo_->itemText(i))
+                                + scalePixels(56));
+    }
+    output_port_combo_->setFixedWidth(width);
+}
+
 int RtkConfigDialog::fpgaRtcmBaud() const {return currentOutputBaudrate();}
 
 bool RtkConfigDialog::startRtcmCorrectionSinkServer(RtkStreamConfig *config, QString *errorMessage)
@@ -3260,7 +3298,7 @@ bool RtkConfigDialog::buildRtkStreamConfig(RtkStreamConfig *config,
         config->baudrate = baudrate;
         config->timeoutMs = timeout;
         config->reconnectMs = reconnect;
-        config->relayBack = hasEpsilonPosition ? 0 : 1;
+        config->relayBack = (hasEpsilonPosition || rtcm_correction_sink_label_ == "FPGA") ? 0 : 1;
         config->sendNmeaGga = hasEpsilonPosition;
         config->nmeaGgaCycleMs = kGgaSendCycleMs;
         config->nmeaLatitudeDeg = epsilonData.latitude_deg;
@@ -3293,7 +3331,9 @@ bool RtkConfigDialog::buildRtkStreamConfig(RtkStreamConfig *config,
             const QString serialUrl = QString("serial://%1:%2:8:n:1:off")
                 .arg(outputPort)
                 .arg(baudrate);
-            const QString ggaSource = hasEpsilonPosition
+            const QString ggaSource = rtcm_correction_sink_label_ == "FPGA"
+                ? textFor("GGA source: EPSILON via FPGA", "GGA 来源: FPGA 中继的 EPSILON 定位")
+                : hasEpsilonPosition
                 ? textFor("GGA source: EPSILON main-port position [%1, %2, %3 m] at 1 Hz",
                           "GGA 来源: EPSILON 主串口定位 [%1, %2, %3 m]，1Hz")
                       .arg(QString::number(epsilonData.latitude_deg, 'f', 8),
@@ -3321,27 +3361,30 @@ bool RtkConfigDialog::buildRtkStreamConfig(RtkStreamConfig *config,
 void RtkConfigDialog::setTransportSupported(bool supported, const QString& reason)
 {
     transport_supported_ = supported; transport_unavailable_reason_ = reason;
-    if (!supported) {
+    if (!outputSupported()) {
         if (is_running_ || rtcm_starting_) onStopClicked();
         stopGgaMonitor();
     }
-    updateButtonStates();
     refreshPortCombos();
+    updateButtonStates();
 }
 
 void RtkConfigDialog::updateButtonStates()
 {
     const bool busy = isBackgroundTaskRunning();
     const bool usingCorrectionSink = static_cast<bool>(rtcm_correction_sink_);
-    start_btn_->setEnabled(transport_supported_ && !is_running_ && !busy);
-    start_btn_->setToolTip(transport_unavailable_reason_);
+    const bool fpga = rtcm_correction_sink_label_ == "FPGA";
+    const bool canSelectOutput = !is_running_ && !busy && (fpga || !usingCorrectionSink);
+    output_port_combo_->setEnabled(canSelectOutput && (fpga || transport_supported_));
+    start_btn_->setEnabled(outputSupported() && !is_running_ && !busy);
+    start_btn_->setToolTip(outputSupported() ? QString() : transport_unavailable_reason_);
     stop_btn_->setEnabled(is_running_ && !busy);
     test_btn_->setEnabled(transport_supported_ && !is_running_ && !busy);
     apply_main_antenna_lever_btn_->setEnabled(transport_supported_ && !is_running_ && !busy);
     test_btn_->setToolTip(transport_unavailable_reason_);
     apply_main_antenna_lever_btn_->setToolTip(transport_unavailable_reason_);
     fetch_mountpoints_btn_->setEnabled(!busy);
-    refresh_ports_btn_->setEnabled(!busy && !usingCorrectionSink);
+    refresh_ports_btn_->setEnabled(canSelectOutput);
     auto_detect_ports_btn_->setEnabled(transport_supported_ && !busy && !usingCorrectionSink);
     // FPGA generates GGA from EPSILON telemetry without opening a PC serial port.
     gga_toggle_btn_->setEnabled(transport_supported_ && !busy &&
@@ -4411,16 +4454,19 @@ void RtkConfigDialog::onGgaPollTimer()
 void RtkConfigDialog::refreshPortCombos()
 {
     const bool usingCorrectionSink = static_cast<bool>(rtcm_correction_sink_);
-    const QStringList ports = usingCorrectionSink ? QStringList{} : getAvailablePorts();
-    const QString currentOutput = selectedSerialPortText(output_port_combo_);
-    const int previousFpgaTarget=output_port_combo_?output_port_combo_->currentData().toInt():0;
+    const bool fpga = usingCorrectionSink && rtcm_correction_sink_label_ == "FPGA";
+    const QStringList ports = usingCorrectionSink && !fpga ? QStringList{} : getAvailablePorts();
+    const int previousFpgaTarget = fpgaRtcmTarget();
+    const QString currentOutput = output_port_combo_->currentData().typeId() == QMetaType::Int
+        ? QString() : selectedSerialPortText(output_port_combo_);
     const QString currentGga = isMainGgaSourceSelected() ? QString() : ggaPortName();
 
     if (output_port_combo_)
     {
         const QSignalBlocker blocker(output_port_combo_);
         output_port_combo_->clear();
-        if (usingCorrectionSink)
+        output_port_combo_->lineEdit()->setReadOnly(usingCorrectionSink);
+        if (usingCorrectionSink && !fpga)
         {
             const QString sinkLabel = rtcm_correction_sink_label_.isEmpty()
                 ? QStringLiteral("Remote Sky")
@@ -4434,27 +4480,31 @@ void RtkConfigDialog::refreshPortCombos()
                 "Remote mode sends RTCM through the Sky link. Switch the source mode to Local to choose a PC serial port.",
                 "当前为远程模式，RTCM 通过天地链路发送到天空端；切换到“本地”后才能选择本机串口。"));
             output_port_combo_->setAccessibleDescription(output_port_combo_->toolTip());
-            if(sinkLabel=="FPGA") {
-                output_port_combo_->clear();output_port_combo_->addItem(textFor("FPGA MAIN (FDILink)","FPGA MAIN（FDILink 封装）"),0);
-                output_port_combo_->addItem(textFor("FPGA external RS422 (raw RTCM)","FPGA 外接 RS422（原始 RTCM）"),1);
-                output_port_combo_->setCurrentIndex(qBound(0,previousFpgaTarget,1));output_port_combo_->setEnabled(transport_supported_&&!is_running_);
-                output_port_combo_->setToolTip(textFor("External RS422 requires wiring to a free EPSILON RTCM port at the selected baud. Preserve internal GNSS ports.",
-                    "外接 RS422 需要接到 EPSILON 空闲 RTCM 端口并匹配所选波特率；请保留内部 GNSS 端口配置。"));
-            }
         }
         else
         {
-            output_port_combo_->setEnabled(transport_supported_);
-            output_port_combo_->setToolTip(transport_unavailable_reason_);
-            output_port_combo_->setAccessibleDescription(QString());
-            output_port_combo_->addItem(textFor("-- Select --", "未选择"));
+            if (fpga)
+            {
+                output_port_combo_->addItem(QStringLiteral("FPGA MAIN (FDILink)"), 0);
+                output_port_combo_->addItem(QStringLiteral("FPGA RS422 (RTCM)"), 1);
+                output_port_combo_->setToolTip(textFor(
+                    "FPGA MAIN uses FDILink. External RS422 and PC ports send raw RTCM to a free EPSILON RTCM input at the selected baud.",
+                    "FPGA MAIN 使用 FDILink 封装。外接 RS422 和本机串口均发送原始 RTCM，请接到 EPSILON 空闲 RTCM 输入口并匹配波特率。"));
+            }
+            else
+            {
+                output_port_combo_->addItem(textFor("-- Select --", "未选择"));
+                output_port_combo_->setToolTip(transport_unavailable_reason_);
+            }
+            output_port_combo_->setAccessibleDescription(output_port_combo_->toolTip());
+            const int firstPort = output_port_combo_->count();
             for (const QString& port : ports)
             {
                 output_port_combo_->addItem(port, port);
             }
 
             int selectedIndex = -1;
-            for (int index = 1; index < output_port_combo_->count(); ++index)
+            for (int index = firstPort; index < output_port_combo_->count(); ++index)
             {
                 if (VaporView::serialPortNamesMatch(output_port_combo_->itemText(index), currentOutput))
                 {
@@ -4462,7 +4512,8 @@ void RtkConfigDialog::refreshPortCombos()
                     break;
                 }
             }
-            if (selectedIndex < 0 && VaporView::isRememberedSerialPort(currentOutput))
+            if (selectedIndex < 0 && (VaporView::isRememberedSerialPort(currentOutput) ||
+                                      (fpga && is_running_ && !currentOutput.isEmpty())))
             {
                 selectedIndex = output_port_combo_->count();
                 output_port_combo_->addItem(currentOutput, currentOutput);
@@ -4471,8 +4522,9 @@ void RtkConfigDialog::refreshPortCombos()
                     true,
                     VaporView::kSerialPortHistoryItemRole);
             }
-            output_port_combo_->setCurrentIndex(selectedIndex >= 0 ? selectedIndex : 0);
+            output_port_combo_->setCurrentIndex(selectedIndex >= 0 ? selectedIndex : qMax(0, previousFpgaTarget));
         }
+        updateOutputWidth();
     }
 
     if (gga_port_combo_)
@@ -4480,11 +4532,12 @@ void RtkConfigDialog::refreshPortCombos()
         const QSignalBlocker blocker(gga_port_combo_);
         gga_port_combo_->clear();
         gga_port_combo_->addItem(mainGgaSourceLabel(), QString::fromLatin1(kEpsilonMainGgaSourceKey));
-        for (const QString& port : ports)
+        if (!usingCorrectionSink)
         {
-            gga_port_combo_->addItem(port, port);
+            for (const QString& port : ports)
+                gga_port_combo_->addItem(port, port);
+            applySavedGgaSource(currentGga);
         }
-        applySavedGgaSource(currentGga);
         gga_port_combo_->setEnabled(!usingCorrectionSink);
     }
 }
@@ -4515,6 +4568,7 @@ QStringList RtkConfigDialog::getAvailablePorts() const
 void RtkConfigDialog::onRefreshPortsClicked()
 {
     refreshPortCombos();
+    updateButtonStates();
     appendLog(textFor("Ports refreshed: %1 found", "串口已刷新: 发现 %1 个").arg(getAvailablePorts().size()));
 }
 
@@ -4792,7 +4846,7 @@ void RtkConfigDialog::onFetchMountpointsClicked()
 
 void RtkConfigDialog::onStartClicked()
 {
-    if (!transport_supported_ || is_running_ || rtcm_starting_) return;
+    if (!outputSupported() || is_running_ || rtcm_starting_) return;
     QScopedValueRollback<bool> starting(rtcm_starting_, true);
     rtcm_start_cancelled_ = false;
     rtcm_cancel_session_id_.clear();
@@ -4828,7 +4882,7 @@ void RtkConfigDialog::onStartClicked()
     RtkStreamConfig config;
     QString description;
     QString validationError;
-    const bool usingCorrectionSink = static_cast<bool>(rtcm_correction_sink_);
+    const bool usingCorrectionSink = usesCorrectionSink();
     const bool valid = buildRtkStreamConfig(&config, &description, &validationError, !usingCorrectionSink);
     if (cancelStart()) return;
     if (!valid)
