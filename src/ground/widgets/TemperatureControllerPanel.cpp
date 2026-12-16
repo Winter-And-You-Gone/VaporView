@@ -2049,6 +2049,7 @@ QWidget *TemperatureControllerPanel::createChannelTopControlsPage(int index)
     commonLayout->addWidget(channel.common_top_leading_spacer, 0, Qt::AlignVCenter);
 
     channel.enable_switch = new TemperatureOverviewSwitchButton(channel.common_top_controls);
+    channel.enable_switch->setEnabled(false);
     channel.enable_switch->setObjectName(QStringLiteral("temperatureOutputEnableSwitchChannel%1").arg(index + 1));
     channel.enable_switch->setProperty("temperatureOutputEnableSwitch", true);
     channel.enable_switch->setFixedSize(kTemperatureControllerTopEnableWidth, kTemperatureControllerTopEnableHeight);
@@ -3634,6 +3635,17 @@ void TemperatureControllerPanel::updateChannelData(int index, const VaporView::T
         QWidget *focus = QApplication::focusWidget();
         return widget && (widget->hasFocus() || (focus && widget->isAncestorOf(focus)));
     };
+    if (channel.enable_switch)
+    {
+        channel.enable_switch->setEnabled(valid);
+        setOutputEnabledControl(static_cast<quint8>(index + 1), valid && channelData.output_enabled);
+    }
+    if (channel.sensor_resistance_edit)
+    {
+        channel.sensor_resistance_edit->setText(valid && std::isfinite(channelData.sensor_resistance_ohm)
+            ? QString::number(channelData.sensor_resistance_ohm, 'f', 6)
+            : QStringLiteral("---"));
+    }
     if (valid)
     {
         const QSignalBlocker targetBlocker(channel.target_spin);
@@ -3657,14 +3669,6 @@ void TemperatureControllerPanel::updateChannelData(int index, const VaporView::T
         if (!pending.target_temperature && !hasEditorFocus(channel.target_spin))
         {
             channel.target_spin->setValue(channelData.target_temperature_c);
-        }
-
-        if (channel.enable_switch)
-        {
-            auto *enableSwitch = static_cast<TemperatureOverviewSwitchButton *>(channel.enable_switch);
-            enableSwitch->setEnabled(valid);
-            enableSwitch->setSwitchChecked(channelData.output_enabled,
-                                           enableSwitch->switchChecked() != channelData.output_enabled);
         }
 
         if (pending.output_mode && channelData.output_mode == pending.output_mode_value)
@@ -3729,13 +3733,6 @@ void TemperatureControllerPanel::updateChannelData(int index, const VaporView::T
                                                             channel.startup_delay_spin->minimum(),
                                                             channel.startup_delay_spin->maximum()));
         }
-        if (channel.sensor_resistance_edit)
-        {
-            channel.sensor_resistance_edit->setText(std::isfinite(channelData.sensor_resistance_ohm)
-                ? QString::number(channelData.sensor_resistance_ohm, 'f', 6)
-                : QStringLiteral("---"));
-        }
-
         if (pending.max_output_percent && channelData.max_output_percent == pending.max_output_percent_value)
         {
             pending.max_output_percent = false;
