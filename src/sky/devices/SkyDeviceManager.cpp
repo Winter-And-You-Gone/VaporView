@@ -1,3 +1,4 @@
+#include "shared/session/Tec103Session.h"
 #include "SkyDeviceManager.h"
 #include "LogContext.h"
 #include "FpgaUsbSimulator.h"
@@ -3646,7 +3647,7 @@ bool SkyDeviceManager::connectSerialCollector(SkyDeviceId id, const SerialDevice
             event.deviceId = id;
             event.collectorIdentity = collector.get();
             event.timestampUs = static_cast<quint64>(hostTimestampUs);
-            event.metadata = id == SkyDeviceId::Tec103Remote && (recordType >> 12) == 1 ? recordType + 0x1000 : recordType;
+            event.metadata = Session::tec103RawRecordType(id == SkyDeviceId::Tec103Remote, recordType);
             event.payload = QByteArray(reinterpret_cast<const char*>(frameData), static_cast<int>(size));
             self->enqueueRawEvent(std::move(event));
         });

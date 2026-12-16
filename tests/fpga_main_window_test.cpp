@@ -108,6 +108,7 @@ struct MainWindowRtcmTestAccess
 
 struct MainWindowRecordingTestAccess
 {
+    static void checkDirectTec(MainWindow& window);
     static bool startScheduled(MainWindow& window) { return window.tryStartScheduledRecording(); }
     static bool stopScheduled(MainWindow& window) { return window.tryStopScheduledRecording(); }
 };
@@ -4068,6 +4069,38 @@ static void liveVirtualFpgaAcquisition(quint16 port)
     }
 }
 
+void MainWindowRecordingTestAccess::checkDirectTec(MainWindow& window)
+{
+    using Id = VaporView::SkyDeviceId;
+    auto& state = *window.state_;
+    state.local_device_config_.temperatureController.enabled = state.local_device_config_.tecRemote.enabled = true;
+    state.local_device_config_.temperatureController.port = "COM9";
+    state.local_device_config_.tecRemote.port = "COM14";
+    state.connect_btn_->setEnabled(false);
+    window.updateHomeDeviceStatusCapsules();
+    window.updateDeviceConfigRemoteActionButton(Id::TemperatureController);
+    window.updateDeviceConfigRemoteActionButton(Id::Tec103Remote);
+    require(state.home_temperature_action_btn_->isEnabled() && state.home_tec_remote_btn_->isEnabled() &&
+            state.device_config_.temperature_remote_action_btn->isEnabled() &&
+            state.device_config_.tec_remote_remote_action_btn->isEnabled(),
+            "both TEC103 controls remain available when global connect is disabled");
+    auto& sample = state.current_temperature_controller_;
+    sample.direct = sample.valid = true;
+    for (int i = 0; i < 2; ++i) {
+        sample.endpoints[i].valid = true;
+        sample.endpoints[i].timestamp = std::chrono::steady_clock::now();
+        sample.endpoints[i].error = i ? 0x1234 : 0x0042;
+    }
+    const auto now = QDateTime::currentMSecsSinceEpoch();
+    require(window.homeDeviceMeasurementWarning(Id::Tec103InSitu, now).contains("0x0042") &&
+            window.homeDeviceMeasurementWarning(Id::Tec103Remote, now).contains("0x1234"),
+            "each TEC103 reports its own fault code");
+    sample.endpoints[0].error = 0;
+    require(window.homeDeviceMeasurementWarning(Id::Tec103InSitu, now).isEmpty() &&
+            window.homeDeviceMeasurementWarning(Id::Tec103Remote, now).contains("0x1234"),
+            "clearing one TEC103 fault does not clear the other");
+}
+
 static void tec103PidLayout()
 {
     QSettings native("VaporView", "MainWindow");
@@ -4078,6 +4111,8 @@ static void tec103PidLayout()
     auto *transport = window.findChild<QComboBox *>("deviceSensorTransportPathCombo");
     require(stack && page && transport, "TEC103 temperature page and transport selector exist");
     QMetaObject::invokeMethod(&window, "onDataSourceModeChanged", Q_ARG(int, 0));
+    transport->setCurrentIndex(0);
+    MainWindowRecordingTestAccess::checkDirectTec(window);
     const int relayIndex = transport->findData("fpga_relay");
     require(relayIndex >= 0, "FPGA relay transport is available");
     transport->setCurrentIndex(relayIndex);

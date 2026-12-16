@@ -1496,7 +1496,8 @@ void MainWindow::handleRemoteSkyConfigApplyResultReceived(const QJsonObject& res
             state_->fpga_session_.remoteStatus = {};
             state_->fpga_session_.statusTime = {};
             for (const auto device : {VaporView::SkyDeviceId::Epsilon, VaporView::SkyDeviceId::Ptb, VaporView::SkyDeviceId::Hc2a,
-                     VaporView::SkyDeviceId::Lidar, VaporView::SkyDeviceId::TemperatureController, VaporView::SkyDeviceId::Ai8TemperatureController,
+                     VaporView::SkyDeviceId::Lidar, VaporView::SkyDeviceId::TemperatureController, VaporView::SkyDeviceId::Tec103InSitu,
+                     VaporView::SkyDeviceId::Tec103Remote, VaporView::SkyDeviceId::Ai8TemperatureController,
                      VaporView::SkyDeviceId::WaveTcp}) {
                 state_->remote_sky_controller_->clearDeviceData(device);
                 state_->remote_sky_controller_->setDeviceState(device, VaporView::DeviceState::Disconnected);

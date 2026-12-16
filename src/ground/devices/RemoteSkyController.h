@@ -123,6 +123,7 @@ private:
 
     GroundTelemetryService service_;
     RemoteTelemetryState state_;
+    TemperatureControllerData last_tec_status_;
     RtcmStatusModel rtcm_status_;
     QElapsedTimer rtcm_clock_;
     RtcmHealth last_rtcm_health_ = RtcmHealth::Disabled;

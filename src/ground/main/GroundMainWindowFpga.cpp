@@ -135,7 +135,7 @@ void MainWindow::syncFpgaDeviceConfigUi()
     }
     const auto registers = homeFpgaRegisters();
     if(auto* read=findChild<QToolButton*>(QStringLiteral("temperatureFpgaReadParameters"))) {
-        read->show();read->setEnabled( state_->rd105_device_session_ && state_->rd105_device_session_->operationsAvailable());
+        read->show();read->setEnabled( state_->rd105_device_session_ && state_->rd105_device_session_->operationsAvailable(relay ? VaporView::SkyDeviceId::TemperatureController : selectedTemperatureDevice()));
         read->setToolTip(state_->is_english_?QStringLiteral("Read both TEC103 controllers and their parameters")
             :QStringLiteral("分别读取原位与遥测两台 TEC103 的参数"));
     }

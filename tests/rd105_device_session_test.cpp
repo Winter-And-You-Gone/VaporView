@@ -3,6 +3,7 @@
 #include "ground/devices/RemoteSkyController.h"
 
 #include <QCoreApplication>
+#include <QDateTime>
 #include <QElapsedTimer>
 #include <QHostAddress>
 #include <QTcpServer>
@@ -90,8 +91,9 @@ VaporView::TemperatureControllerData confirmedData(double celsius)
 
 bool isRd105TestCommand(VaporView::CommandId command)
 {
-    return command >= VaporView::CommandId::SetTemperatureTarget &&
-           command <= VaporView::CommandId::SetTemperatureStartupDelay;
+    return command == VaporView::CommandId::QueryDeviceStatus ||
+           (command >= VaporView::CommandId::SetTemperatureTarget &&
+            command <= VaporView::CommandId::SetTemperatureStartupDelay);
 }
 
 }  // namespace
@@ -215,6 +217,69 @@ int main(int argc, char **argv)
     }
     require(remoteController.isOpen() && serverSocket != nullptr,
             "RD105 fake Sky TCP link is established");
+
+    TemperatureControllerCommand first, second;
+    first.device_id = SkyDeviceId::Tec103InSitu;
+    first.channel = 1;
+    second.device_id = SkyDeviceId::Tec103Remote;
+    second.channel = 2;
+    remoteSession.setRemoteEndpoints(false, true);
+    require(!remoteSession.operationsAvailable(first.device_id) && remoteSession.operationsAvailable(second.device_id),
+            "a disconnected in-situ unit does not disable the remote TEC103");
+    remoteSession.setRemoteEndpoints(true, true);
+    const auto readId = remoteSession.sendCommand(CommandId::QueryDeviceStatus, first);
+    require(!remoteSession.operationsAvailable(first.device_id) && remoteSession.operationsAvailable(second.device_id),
+            "readback only occupies the addressed TEC103");
+    const auto otherId = remoteSession.sendCommand(CommandId::QueryDeviceStatus, second);
+    QElapsedTimer reads;
+    reads.start();
+    while (remoteResults.size() < 2 && reads.elapsed() < 3000) app.processEvents();
+    require(remoteResults.size() == 2 && remoteResults[0].success() && remoteResults[1].success() &&
+            remoteResults[0].request_id == readId && remoteResults[0].payload.device_id == first.device_id &&
+            remoteResults[1].request_id == otherId && remoteResults[1].payload.device_id == second.device_id &&
+            !remoteSession.operationPending(), "both read ACKs release their own device");
+    remoteResults.clear();
+    acknowledgeCommands = false;
+    remoteSession.sendCommand(CommandId::QueryDeviceStatus, second);
+    require(waitForResult(app, remoteResults, 6000) && remoteResults.back().outcome == Rd105OperationOutcome::Timeout &&
+            remoteResults.back().payload.device_id == second.device_id && !remoteSession.operationPending(),
+            "read timeout releases the TEC103 for subsequent commands");
+    remoteResults.clear();
+    acknowledgeCommands = true;
+
+    TemperatureControllerData status;
+    status.direct = status.valid = true;
+    for (auto& endpoint : status.endpoints) endpoint.valid = true;
+    status.channels[0].sample_time_us = 100;
+    status.channels[1].sample_time_us = 200;
+    TemperatureControllerData received;
+    int count = 0;
+    QObject::connect(&remoteController, &RemoteSkyController::temperatureControllerStatusUpdated, &app,
+        [&](const TemperatureControllerData& data) { received = data; ++count; });
+    const auto publish = [&] {
+        const int before = count;
+        serverSocket->write(outboundCodec.encodeFrame(MsgType::TemperatureControllerStatus,
+            TelemetryCodec::serializeTemperatureControllerStatus(status), outboundSeq++, nowUs()));
+        serverSocket->flush();
+        reads.restart();
+        while (before == count && reads.elapsed() < 2000) app.processEvents();
+        require(count > before, "receive TEC103 snapshot");
+    };
+    publish();
+    const auto time = remoteController.lastDeviceDataMs(first.device_id);
+    const auto stamp = received.endpoints[0].timestamp;
+    while (QDateTime::currentMSecsSinceEpoch() <= time) app.processEvents();
+    status.channels[1].sample_time_us++;
+    status.endpoints[0].error = 99;
+    publish();
+    require(time > 0 && remoteController.lastDeviceDataMs(first.device_id) == time &&
+            remoteController.lastDeviceDataMs(second.device_id) > time &&
+            received.endpoints[0].timestamp == stamp && !received.endpoints[0].error,
+            "remote samples cannot refresh or overwrite the stopped in-situ unit");
+    status.updateTec103(0, {});
+    publish();
+    require(!received.endpoints[0].valid && received.endpoints[1].valid &&
+            !remoteController.lastDeviceDataMs(first.device_id), "expired endpoint clears independently");
 
     const quint64 remoteId =
         remoteSession.sendCommand(CommandId::SetTemperatureTarget, targetCommand(43.0));

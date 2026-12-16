@@ -3629,7 +3629,8 @@ void MainWindow::setupDeviceConfigPage()
                                                   state_->is_english_,
                                                   true);
         connect(actionButton, &QToolButton::clicked, this, [this, device]() {
-            triggerHomeDeviceAction(device);
+            triggerHomeDeviceAction(isFpgaRelayPath() && device == VaporView::SkyDeviceId::Tec103InSitu
+                ? VaporView::SkyDeviceId::TemperatureController : device);
         });
         layout->addWidget(actionButton);
         formLayout->addWidget(buttonsWidget, row + 1, 6, Qt::AlignVCenter | Qt::AlignHCenter);
@@ -3648,7 +3649,7 @@ void MainWindow::setupDeviceConfigPage()
                            VaporView::SkyDeviceId::Lidar);
     addDeviceRemoteButton(4, state_->device_config_.temperature_remote_buttons_widget,
                            state_->device_config_.temperature_remote_action_btn,
-                           VaporView::SkyDeviceId::TemperatureController);
+                           VaporView::SkyDeviceId::Tec103InSitu);
     addDeviceRemoteButton(5, state_->device_config_.tec_remote_remote_buttons_widget,
                            state_->device_config_.tec_remote_remote_action_btn,
                            VaporView::SkyDeviceId::Tec103Remote);
@@ -3688,7 +3689,7 @@ void MainWindow::setupDeviceConfigPage()
     for (const auto &[id, label] : std::initializer_list<std::pair<VaporView::SkyDeviceId, QLabel *>>{
              {VaporView::SkyDeviceId::Epsilon, config.epsilon_lbl}, {VaporView::SkyDeviceId::Ptb, config.ptb_lbl},
              {VaporView::SkyDeviceId::Hc2a, config.hc2a_lbl}, {VaporView::SkyDeviceId::Lidar, config.lidar_lbl},
-             {VaporView::SkyDeviceId::TemperatureController, config.temperature_lbl},
+             {VaporView::SkyDeviceId::Tec103InSitu, config.temperature_lbl},
              {VaporView::SkyDeviceId::Tec103Remote, config.tec_remote_lbl},
              {VaporView::SkyDeviceId::Ai8TemperatureController, config.ai8_temperature_lbl},
              {VaporView::SkyDeviceId::WaveTcp, config.tcp_wave_lbl},
@@ -4781,7 +4782,7 @@ void MainWindow::updateDeviceConfigTexts()
                                           VaporView::SkyDeviceId::Ptb,
                                           VaporView::SkyDeviceId::Hc2a,
                                           VaporView::SkyDeviceId::Lidar,
-                                          VaporView::SkyDeviceId::TemperatureController,
+                                          VaporView::SkyDeviceId::Tec103InSitu,
                                           VaporView::SkyDeviceId::Tec103Remote,
                                           VaporView::SkyDeviceId::Ai8TemperatureController,
                                           VaporView::SkyDeviceId::WaveTcp})
@@ -4925,19 +4926,6 @@ void MainWindow::updateDeviceConfigState()
             widget->setEnabled(sensorInputsEnabled);
         }
     }
-    for (QWidget *widget : {static_cast<QWidget *>(state_->device_config_.temperature_port_combo),
-                            static_cast<QWidget *>(state_->device_config_.temperature_baud_combo),
-                            static_cast<QWidget *>(state_->device_config_.temperature_rate_combo),
-                            static_cast<QWidget *>(state_->device_config_.tec_remote_port_combo),
-                            static_cast<QWidget *>(state_->device_config_.tec_remote_baud_combo),
-                            static_cast<QWidget *>(state_->device_config_.tec_remote_rate_combo)})
-    {
-        if (widget)
-        {
-            widget->setEnabled(remote ? remoteInputsEnabled : localInputsEnabled);
-        }
-    }
-
     if (state_->device_config_.sky_telemetry_transport_combo) state_->device_config_.sky_telemetry_transport_combo->setEnabled(remoteInputsEnabled);
     if (state_->device_config_.sky_telemetry_port_combo) state_->device_config_.sky_telemetry_port_combo->setEnabled(remoteInputsEnabled && !tcpTelemetry);
     if (state_->device_config_.sky_telemetry_baud_combo) state_->device_config_.sky_telemetry_baud_combo->setEnabled(remoteInputsEnabled && !tcpTelemetry);
@@ -4982,6 +4970,17 @@ void MainWindow::updateDeviceConfigState()
             check->setEnabled(remote ? remoteInputsEnabled : localInputsEnabled);
         }
     }
+    const auto setTecInputs = [&](VaporView::SkyDeviceId id, std::initializer_list<QWidget*> widgets) {
+        const bool editable = remote ? remoteInputsEnabled : fpgaRelay ? localInputsEnabled
+            : localDeviceActionEnabled(id, false) && !homeDeviceConnected(id);
+        for (auto* widget : widgets)
+            if (widget) widget->setEnabled(editable);
+    };
+    auto& config = state_->device_config_;
+    setTecInputs(VaporView::SkyDeviceId::Tec103InSitu, {config.temperature_port_combo,
+        config.temperature_baud_combo, config.temperature_rate_combo, config.temperature_enabled_check});
+    setTecInputs(VaporView::SkyDeviceId::Tec103Remote, {config.tec_remote_port_combo,
+        config.tec_remote_baud_combo, config.tec_remote_rate_combo, config.tec_remote_enabled_check});
     const QList<QWidget *> ai8Widgets = {
         state_->device_config_.ai8_temperature_port_combo,
         state_->device_config_.ai8_temperature_baud_combo,
@@ -5048,7 +5047,7 @@ void MainWindow::updateDeviceConfigState()
                                           VaporView::SkyDeviceId::Ptb,
                                           VaporView::SkyDeviceId::Hc2a,
                                           VaporView::SkyDeviceId::Lidar,
-                                          VaporView::SkyDeviceId::TemperatureController,
+                                          VaporView::SkyDeviceId::Tec103InSitu,
                                           VaporView::SkyDeviceId::Tec103Remote,
                                           VaporView::SkyDeviceId::Ai8TemperatureController,
                                           VaporView::SkyDeviceId::WaveTcp})
@@ -5727,8 +5726,7 @@ void MainWindow::setupConfigPanel()
         button->setFixedSize(kHomeDeviceButtonSize, kHomeDeviceButtonSize);
         button->setFocusPolicy(Qt::TabFocus);
         connect(button, &QToolButton::clicked, this, [this, device]() {
-            triggerHomeDeviceAction(device == VaporView::SkyDeviceId::TemperatureController
-                ? VaporView::SkyDeviceId::Tec103InSitu : device, true);
+            triggerHomeDeviceAction(device, true);
         });
         return button;
     };
@@ -5751,7 +5749,7 @@ void MainWindow::setupConfigPanel()
     addHomeDevice(state_->home_ptb_status_lbl_, state_->home_ptb_action_btn_, VaporView::SkyDeviceId::Ptb);
     addHomeDevice(state_->home_hc2a_status_lbl_, state_->home_hc2a_action_btn_, VaporView::SkyDeviceId::Hc2a);
     addHomeDevice(state_->home_lidar_status_lbl_, state_->home_lidar_action_btn_, VaporView::SkyDeviceId::Lidar);
-    addHomeDevice(state_->home_temperature_status_lbl_, state_->home_temperature_action_btn_, VaporView::SkyDeviceId::TemperatureController);
+    addHomeDevice(state_->home_temperature_status_lbl_, state_->home_temperature_action_btn_, VaporView::SkyDeviceId::Tec103InSitu);
     addHomeDevice(state_->home_tec_remote_lbl_, state_->home_tec_remote_btn_, VaporView::SkyDeviceId::Tec103Remote);
     addHomeDevice(state_->home_wave_status_lbl_, state_->home_wave_action_btn_, VaporView::SkyDeviceId::WaveTcp);
     addHomeDevice(state_->home_ai8_temperature_status_lbl_, state_->home_ai8_temperature_action_btn_, VaporView::SkyDeviceId::Ai8TemperatureController);

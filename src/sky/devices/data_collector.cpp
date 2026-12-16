@@ -4736,6 +4736,7 @@ void TemperatureControllerCollector::run()
         std::lock_guard<std::mutex> lock(mutex_);
         if (latest_data_.valid) callback = data_callback_;
         latest_data_ = {};
+        latest_data_.timestamp = std::chrono::steady_clock::now();
         latest_data_.error_message = "TEC103 温控器读取失败";
       }
       if (callback) callback();

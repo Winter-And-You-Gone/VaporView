@@ -264,6 +264,7 @@ void MainWindow::openUiTestSourceWindow()
             }
         } else if (s.stream == Stream::Laser) {
             auto& data = state_->current_temperature_controller_;
+            data = {};
             data.valid = flag(s, "valid");
             data.internal_temperature_c = number(s, "internal_temperature_c");
             data.error_code = s.fields.value("error_code").toUShort();
@@ -280,6 +281,15 @@ void MainWindow::openUiTestSourceWindow()
                 ch.kp = s.fields.value(prefix + "kp").toInt();
                 ch.ki = s.fields.value(prefix + "ki").toInt();
                 ch.kd = s.fields.value(prefix + "kd").toInt();
+                const auto id = i ? VaporView::SkyDeviceId::Tec103Remote : VaporView::SkyDeviceId::Tec103InSitu;
+                if (s.fields.value(prefix + "device_id").toInt() == int(id)) {
+                    data.direct = true;
+                    auto& endpoint = data.endpoints[i];
+                    endpoint.valid = flag(s, prefix + "valid");
+                    endpoint.internal = number(s, prefix + "internal_temperature_c");
+                    endpoint.error = s.fields.value(prefix + "error_code").toUShort();
+                    ch.sample_time_us = s.fields.value(prefix + "sample_time_us").toULongLong();
+                }
             }
             state_->device_panel_coordinator_->updateTemperatureData(data, s.timestamp / 1e6);
         } else if (s.stream == Stream::System) {
