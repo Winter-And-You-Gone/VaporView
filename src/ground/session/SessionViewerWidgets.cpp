@@ -117,6 +117,8 @@ static void drawSessionTicks(QWidget *widget, QPainter& painter, const QRectF& p
             labels = precise;
     }
     widget->setProperty("plotAreaLeft", plot.left());
+    widget->setProperty("plotAreaTop", plot.top());
+    widget->setProperty("plotAreaBottom", plot.bottom());
     widget->setProperty("yAxisTickLabels", labels);
     for (int i = 0; i < 3; ++i) {
         const qreal top = plot.top() - 2 + i * (plot.height() - fm.height() + 4) / 2;
@@ -532,10 +534,9 @@ protected:
         }
 
         const double dx = plotRect.width() / std::max<qsizetype>(1, samples_.size() - 1);
-        const double dy = plotRect.height() / (double(maxValue) - minValue);
         painter.setPen(QPen(appThemeColor(series_color_, theme.dark), 1.5));
         VaporView::PlotSeriesRenderer::drawLine(painter, samples_.size(), plotRect, [&](int i) {
-            return QPointF(plotRect.left() + i * dx, plotRect.bottom() - (double(samples_.at(i)) - minValue) * dy);
+            return QPointF(plotRect.left() + i * dx, plotRect.bottom() - PlotAxis::normalized(samples_.at(i), minValue, maxValue) * plotRect.height());
         });
 
         painter.setPen(theme.text);
@@ -1188,7 +1189,7 @@ private:
 
         const int relativeIndex = current_index_ - cache.start_index;
         const qreal x = cache.plot_rect.left() + (cache.count == 1 ? 0.0 : (static_cast<qreal>(relativeIndex) / static_cast<qreal>(cache.count - 1)) * cache.plot_rect.width());
-        const qreal normalized = (values_.at(current_index_) - cache.min_value) / std::max(1e-9, cache.max_value - cache.min_value);
+        const qreal normalized = PlotAxis::normalized(values_.at(current_index_), cache.min_value, cache.max_value);
         const qreal y = cache.plot_rect.bottom() - normalized * cache.plot_rect.height();
         drawCurrentPointGuides(
             painter,
@@ -1246,9 +1247,9 @@ private:
                     double maxValue)
     {
         const double dx = plotRect.width() / std::max(1, count - 1);
-        const double dy = plotRect.height() / std::max(1e-9, maxValue - minValue);
         const auto pointAt = [&](int i) {
-            return QPointF(plotRect.left() + i * dx, plotRect.bottom() - (values_.at(startIndex + i) - minValue) * dy);
+            const double y = PlotAxis::normalized(values_.at(startIndex + i), minValue, maxValue);
+            return QPointF(plotRect.left() + i * dx, plotRect.bottom() - y * plotRect.height());
         };
         if (plot_mode_ == PlotMode::Scatter) {
             painter.setPen(Qt::NoPen);

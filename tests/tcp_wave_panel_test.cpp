@@ -896,6 +896,7 @@ static void testLiveWaterCards()
     profile->setFixedSize(560, 200);
     const auto baseFont = profile->font();
     int frame = 0;
+    qreal previousAxisLeft = 0;
     for (int scale : {100, 130}) {
         profile->setFont(PlotAxisChecks::scaledFont(*profile, scale));
         qreal left = 0;
@@ -904,8 +905,9 @@ static void testLiveWaterCards()
             panel.appendWaterSample(0, "low", time, 1, low);
             panel.appendWaterSample(0, "high", time + 1000, 2, high);
             panel.testFlushLiveDisplay();
-            PlotAxisChecks::verify(profile, left, profile->fontMetrics(), 6);
+            PlotAxisChecks::verify(profile, left, profile->font(), 6);
         }
+        PlotAxisChecks::checkScale(previousAxisLeft, left);
         fprintf(stderr, "TCP profile axis %d %g\n", scale, left);
         profile->setFont(baseFont);
     }
