@@ -1,5 +1,6 @@
 #include <QEvent>
 #include "test_settings_sandbox.h"
+#include "plot_axis_checks.h"
 #include "ground/widgets/TelemetryPanels.h"
 #include "ground/widgets/TemperatureControllerWidgets.h"
 #include "ground/widgets/TemperatureTrendPlotWidget.h"
@@ -184,6 +185,23 @@ int main(int argc, char **argv)
     QApplication app(argc, argv);
     testTec103OutputLoss();
     if (app.arguments().contains("--tec103-output")) return 0;
+    if (app.arguments().contains("--chart-axis")) {
+        qreal previous = 0;
+        for (int scale : {100, 130}) {
+            TemperatureTrendPlotWidget plot;
+            plot.setFont(PlotAxisChecks::scaledFont(plot, scale));
+            plot.resize(600, 240);
+            auto axisFont = plot.font();
+            axisFont.setPointSize(std::max(8, axisFont.pointSize() - 2));
+            qreal left = 0;
+            for (double magnitude : {25., 1e20, 1e308, 25.}) {
+                plot.setSamples({-magnitude, magnitude});
+                PlotAxisChecks::verify(&plot, left, axisFont, 4);
+            }
+            PlotAxisChecks::checkScale(previous, left);
+        }
+        return 0;
+    }
     testCommonEditorHeights(100);
     testCommonEditorHeights(130);
     testTec103PlotViews();

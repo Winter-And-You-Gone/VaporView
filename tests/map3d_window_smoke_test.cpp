@@ -1,4 +1,5 @@
 #include "test_settings_sandbox.h"
+#include "plot_axis_checks.h"
 #include <QPainter>
 #include <QKeyEvent>
 #include <QHelpEvent>
@@ -651,6 +652,40 @@ void checkImageryFallback()
             "zooming beyond source maximum still displays upsampled imagery");
 }
 
+void checkProfileAxis(VaporView::Map3D::Map3DWindow& window)
+{
+    using namespace VaporView::Map3D;
+    auto *plot = window.findChild<QWidget *>("map3DWaterProfilePlot");
+    require(plot && plot->isVisible(), "live profile is visible");
+    quint64 revision = 0;
+    auto ranges = PlotAxisChecks::ranges;
+    ranges.append({1e20, 1e20});
+    ranges.append({-1e308, 1e308});
+    const auto originalFont = plot->font();
+    qreal previousAxisLeft = 0;
+    for (int scale : {100, 130}) {
+        plot->setFont(PlotAxisChecks::scaledFont(*plot, scale));
+        auto tickFont = plot->font();
+        tickFont.setPointSizeF((std::max)(8., tickFont.pointSizeF() - 1));
+        const QFontMetrics fm(tickFont);
+        qreal left = 0;
+        for (const auto& [low, high] : ranges) {
+            window.setWaterProfileProviders([&] { return ++revision; }, [=](int, int) {
+                Map3DWaterProfileSnapshot data;
+                data.channels[0].resolutionM = 1;
+                data.channels[0].totalSamples = 2;
+                data.channels[0].layers = {{0, 0, 1, low, 1., 0, 1}, {1, 1, 2, high, 2., 0, 1}};
+                return data;
+            });
+            PlotAxisChecks::verify(plot, left, tickFont, 10 + fm.horizontalAdvance(" m"));
+            window.setWaterProfileProviders({}, {});
+        }
+        PlotAxisChecks::checkScale(previousAxisLeft, left);
+        fprintf(stderr, "map profile axis %d %g\n", scale, left);
+        plot->setFont(originalFont);
+    }
+}
+
 void checkLiveReadings(VaporView::Map3D::Map3DWindow& window)
 {
     using namespace VaporView::Map3D;
@@ -699,6 +734,9 @@ void checkLiveReadings(VaporView::Map3D::Map3DWindow& window)
         profile.channels[0].layers.push_back({0, 0, r0, r0 * 0.5, 0.000123, 0, revision});
         return profile;
     });
+    require(revisionReads == 1 && snapshots == 1 && lastResolution == 5
+            && plot->accessibleDescription().contains(QStringLiteral("n=1")),
+            "the visible profile fetches and displays its data immediately");
     Map3DLiveTelemetrySnapshot live;
     live.calibrationSelected = live.calibrationValid = true;
     live.calibrationEpoch = 8;
@@ -772,9 +810,6 @@ void checkLiveReadings(VaporView::Map3D::Map3DWindow& window)
         require(displayDialog && !displayDialog->styleSheet().contains(QStringLiteral("@vv-")),
                 "display settings dialog resolves all theme tokens");
     }
-    require(revisionReads == 1 && snapshots == 1 && lastResolution == 5
-            && plot->accessibleDescription().contains(QStringLiteral("n=1")),
-            "the visible profile fetches and displays its data immediately");
     const QImage firstPlot = plot->grab().toImage();
     auto* channel = window.findChild<QComboBox*>(QStringLiteral("map3DProfileChannel"));
     require(channel && channel->count() == 1 && plot->accessibleDescription().contains("1368"),
@@ -798,6 +833,7 @@ void checkLiveReadings(VaporView::Map3D::Map3DWindow& window)
     require(panel->isVisible() && plot->isVisible() && snapshots == 4,
             "reopening the panel shows the profile and consumes the pending revision");
     window.setWaterProfileProviders({}, {});
+    checkProfileAxis(window);
 
     TrajectoryRenderSample point;
     point.navigation.nedNM = point.navigation.nedEM = point.navigation.nedDM = 0;
@@ -1226,6 +1262,13 @@ int main(int argc, char** argv)
 
     QApplication app(argc, argv);
     VaporView::installButtonFocusStyle();
+    if (app.arguments().contains(QStringLiteral("--chart-axis"))) {
+        VaporView::Map3D::Map3DWindow window;
+        window.show();
+        QApplication::processEvents();
+        checkProfileAxis(window);
+        return 0;
+    }
     if (app.arguments().contains(QStringLiteral("--online-resource-editor-only")))
     {
         checkOnlineResourceEditor();

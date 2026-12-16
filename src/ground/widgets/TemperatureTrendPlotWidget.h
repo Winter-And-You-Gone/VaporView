@@ -37,7 +37,6 @@ protected:
     void hideEvent(QHideEvent *event) override;
 
 private:
-    static QString axisTickLabel(double value);
     static QString timeAxisTickLabel(double value);
     static std::pair<double, double> temperatureAxisRange(const QVector<double>& finiteSamples,
                                                            double targetTemperature);

@@ -1,4 +1,5 @@
 #include "MapLanguage.h"
+#include "shared/theme/PlotAxis.h"
 #include "shared/theme/PlotSeriesRenderer.h"
 #include "shared/WaterCalibrationUnits.h"
 #include "map3d/Map3DWindow.h"
@@ -305,13 +306,15 @@ protected:
             minY = (std::min)(minY, point.y());
             maxY = (std::max)(maxY, point.y());
         }
-        if (maxY == minY) { minY -= 0.5; maxY += 0.5; }
-        const double midY = 0.5 * (minY + maxY);
-        const QString bottom = VaporView::Geo::formatHeatValue(minY);
-        const QString middle = VaporView::Geo::formatHeatValue(midY);
-        const QString top = VaporView::Geo::formatHeatValue(maxY) + QStringLiteral(" m");
+        if (maxY == minY) {
+            const double pad = (std::max)(.5, std::abs(minY) * .01);
+            const double limit = (std::numeric_limits<double>::max)();
+            minY = (std::max)(-limit, minY - pad);
+            maxY = (std::min)(limit, maxY + pad);
+        }
         const QFontMetrics fm(tickFont);
-        const int left = (std::max)({fm.horizontalAdvance(top), fm.horizontalAdvance(middle), fm.horizontalAdvance(bottom)}) + 14;
+        const int left = VaporView::PlotAxis::labelWidth(fm) + fm.horizontalAdvance(QStringLiteral(" m")) + 14;
+        auto labels = VaporView::PlotAxis::ticks(minY, maxY, 2, fm, VaporView::PlotAxis::labelWidth(fm));
         const QRectF plot(left, 14, (std::max)(1.0, frameRect.width() - left - 14.0),
                           (std::max)(24.0, frameRect.height() - 44.0));
 
@@ -328,9 +331,13 @@ protected:
 
         // Y-axis ticks (top / middle / bottom altitude).
         p.setPen(mutedText);
-        p.drawText(QRectF(4, plot.top() - 8, left - 10, 18), Qt::AlignRight | Qt::AlignVCenter, top);
-        p.drawText(QRectF(4, plot.center().y() - 9, left - 10, 18), Qt::AlignRight | Qt::AlignVCenter, middle);
-        p.drawText(QRectF(4, plot.bottom() - 10, left - 10, 18), Qt::AlignRight | Qt::AlignVCenter, bottom);
+        setProperty("plotAreaLeft", plot.left());
+        setProperty("yAxisTickLabels", labels);
+        labels[0] += QStringLiteral(" m");
+        for (int i = 0; i <= 2; ++i) {
+            const qreal y = plot.top() + i * plot.height() / 2 - fm.height() / 2.;
+            VaporView::PlotAxis::drawLabel(p, QRectF(4, y, left - 10, fm.height()), labels[i]);
+        }
 
         // X-axis range caption.
         p.setPen(labelText);
@@ -347,9 +354,9 @@ protected:
         QPolygonF profile;
         profile.reserve(points_.size());
         for (const auto& point : points_) {
-            const double x = maxX > minX ? (point.x() - minX) / (maxX - minX) : 0.5;
+            const double x = VaporView::PlotAxis::normalized(point.x(), minX, maxX);
             profile.append(QPointF(plot.left() + x * plot.width(),
-                                   plot.bottom() - (point.y() - minY) / (maxY - minY) * plot.height()));
+                                   plot.bottom() - VaporView::PlotAxis::normalized(point.y(), minY, maxY) * plot.height()));
         }
         if (!unbinned_ && profile.size() >= 2) {
             QPainterPath fill;

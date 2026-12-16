@@ -1,4 +1,5 @@
 #include "TelemetryPanels.h"
+#include "shared/theme/PlotAxis.h"
 #include "EnvironmentValueFormat.h"
 #include "ground/widgets/VisualTextLabel.h"
 #include "shared/theme/AppTheme.h"
@@ -343,12 +344,8 @@ protected:
             const qreal labelTop = std::clamp(y - axisFm.height() / 2.0,
                                               plotRect.top(),
                                               std::max(plotRect.top(), plotRect.bottom() - axisFm.height()));
-            painter.drawText(QRectF(panelRect.left() + 3.0,
-                                    labelTop,
-                                    yAxisWidth - 8.0,
-                                    axisFm.height()),
-                             Qt::AlignRight | Qt::AlignVCenter,
-                             label);
+            VaporView::PlotAxis::drawLabel(painter, QRectF(panelRect.left() + 3.0, labelTop,
+                                                         yAxisWidth - 8.0, axisFm.height()), label);
         };
         drawYAxisTick(axisState.yTopLabel, plotRect.top());
         drawYAxisTick(axisState.yMiddleLabel, plotRect.center().y());
@@ -497,33 +494,6 @@ private:
         }
     }
 
-    static QString trimTrailingZeroes(QString text)
-    {
-        if (!text.contains(QLatin1Char('.')))
-        {
-            return text;
-        }
-        while (text.endsWith(QLatin1Char('0')))
-        {
-            text.chop(1);
-        }
-        if (text.endsWith(QLatin1Char('.')))
-        {
-            text.chop(1);
-        }
-        return text;
-    }
-
-    static QString formatAxisValue(double value, double span)
-    {
-        if (!std::isfinite(value))
-        {
-            return QStringLiteral("--");
-        }
-        const int decimals = span < 1.0 ? 2 : (span < 10.0 ? 1 : 0);
-        return trimTrailingZeroes(QString::number(value, 'f', decimals));
-    }
-
     static QString formatClockLabel(qint64 wallMsecs, bool includeHour)
     {
         if (wallMsecs <= 0)
@@ -534,16 +504,6 @@ private:
             ? QStringLiteral("H:mm:ss")
             : QStringLiteral("mm:ss");
         return QDateTime::fromMSecsSinceEpoch(wallMsecs).toLocalTime().toString(format);
-    }
-
-    static qreal yAxisWidthFor(const AxisState& state, const QFontMetrics& axisFm)
-    {
-        qreal width = 32.0;
-        for (const QString& label : {state.yTopLabel, state.yMiddleLabel, state.yBottomLabel})
-        {
-            width = std::max<qreal>(width, axisFm.horizontalAdvance(label) + 10.0);
-        }
-        return width;
     }
 
     QRectF plotRectFor(qreal yAxisWidth, const QFontMetrics& axisFm) const
@@ -674,10 +634,6 @@ private:
         state.span = std::max(2.0, (*maxIt - *minIt) * 1.25);
         state.minValue = center - state.span / 2.0;
         state.maxValue = center + state.span / 2.0;
-        state.yTopLabel = formatAxisValue(state.maxValue, state.span);
-        state.yMiddleLabel = formatAxisValue((state.minValue + state.maxValue) / 2.0, state.span);
-        state.yBottomLabel = formatAxisValue(state.minValue, state.span);
-
         return state;
     }
 
@@ -686,22 +642,23 @@ private:
                             const QFontMetrics& axisFm) const
     {
         PlotState state;
-        // Wider y labels shorten the time window. Only grow the reserved label
-        // width during layout so a tick-count boundary cannot oscillate.
-        for (;;)
-        {
-            state.rect = plotRectFor(state.yAxisWidth, axisFm);
-            state.xAxis = makeXAxisState(finiteSampleTimes, state.rect.width(), axisFm);
-            state.axis = makeAxisState(finiteSamples, finiteSampleTimes, state.xAxis);
-            const qreal requiredWidth = yAxisWidthFor(state.axis, axisFm);
-            if (requiredWidth <= state.yAxisWidth)
-                return state;
-            state.yAxisWidth = requiredWidth;
+        state.yAxisWidth = axisFm.horizontalAdvance(QStringLiteral("-8888.8")) + 10;
+        state.rect = plotRectFor(state.yAxisWidth, axisFm);
+        state.xAxis = makeXAxisState(finiteSampleTimes, state.rect.width(), axisFm);
+        state.axis = makeAxisState(finiteSamples, finiteSampleTimes, state.xAxis);
+        if (state.axis.span > 0) {
+            const auto labels = VaporView::PlotAxis::ticks(state.axis.minValue, state.axis.maxValue, 2,
+                                                          axisFm, int(state.yAxisWidth) - 8);
+            state.axis.yTopLabel = labels[0];
+            state.axis.yMiddleLabel = labels[1];
+            state.axis.yBottomLabel = labels[2];
         }
+        return state;
     }
 
     void setAxisProperties(const PlotState& state)
     {
+        setProperty("plotAreaLeft", state.rect.left());
         setProperty("yAxisUnitLabel", unit_);
         setProperty("yAxisMin", state.axis.minValue);
         setProperty("yAxisMax", state.axis.maxValue);

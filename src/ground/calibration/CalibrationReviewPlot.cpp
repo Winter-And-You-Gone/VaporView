@@ -1,4 +1,5 @@
 #include "CalibrationReviewPlot.h"
+#include "shared/theme/PlotAxis.h"
 #include "shared/theme/PlotSeriesRenderer.h"
 #include "shared/WaterCalibrationUnits.h"
 #include "ground/wave/WavePlotFrame.h"
@@ -141,23 +142,28 @@ void CalibrationFitPlot::paintEvent(QPaintEvent *)
         low -= margin; high += margin;
     };
     pad(xmin,xmax); pad(ymin,ymax);
-    const auto tick = [](double v){ return QString::number(v,'g',7); };
-    const int yWidth = std::max(fm.horizontalAdvance(tick(ymin)), fm.horizontalAdvance(tick(ymax)));
-    const QRectF box = QRectF(rect()).adjusted(line + yWidth + 18, 2*line+6, -std::max(24,fm.horizontalAdvance(tick(xmax))/2+4), -3*line-12);
+    const int yWidth = PlotAxis::labelWidth(fm);
+    const QRectF box = QRectF(rect()).adjusted(line + yWidth + 18, 2*line+6, -std::max(24,yWidth/2+4), -3*line-12);
     if (box.width()<20 || box.height()<20) return;
     const auto map = [&](double x,double y) {
         return QPointF(box.left()+(x-xmin)/(xmax-xmin)*box.width(),box.bottom()-(y-ymin)/(ymax-ymin)*box.height());
     };
-    const int nx = std::clamp(int(box.width() / (fm.horizontalAdvance(tick(xmax)) + 24)), 1, 6);
+    const int nx = std::clamp(int(box.width() / (yWidth + 24)), 1, 6);
     const int ny = std::clamp(int(box.height() / (2*line)), 1, 5);
     WavePlotFrame::drawGrid(painter, box, nx, theme, ny);
-    for (int i=0; i<=nx; ++i) {
-        const double x = xmin + (xmax-xmin)*i/nx; const auto pos = map(x,ymin);
-        painter.setPen(text); painter.drawText(QRectF(pos.x()-80,box.bottom()+3,160,line),Qt::AlignCenter,tick(x));
+    const auto xLabels = PlotAxis::ticks(xmin, xmax, nx, fm, yWidth);
+    const auto yLabels = PlotAxis::ticks(ymin, ymax, ny, fm, yWidth);
+    setProperty("plotAreaLeft", box.left());
+    setProperty("yAxisTickLabels", yLabels);
+    painter.setPen(text);
+    for (int i = 0; i <= nx; ++i) {
+        const qreal x = box.right() - box.width() * i / nx;
+        const int w = std::min(yWidth, fm.horizontalAdvance(xLabels[i]) + 2);
+        PlotAxis::drawLabel(painter, QRectF(x - w / 2., box.bottom() + 3, w, line), xLabels[i]);
     }
-    for (int i=0; i<=ny; ++i) {
-        const double y = ymin + (ymax-ymin)*i/ny; const auto pos = map(xmin,y);
-        painter.setPen(text); painter.drawText(QRectF(line,pos.y()-line,box.left()-line-5,2*line),Qt::AlignRight|Qt::AlignVCenter,tick(y));
+    for (int i = 0; i <= ny; ++i) {
+        const qreal y = box.top() + box.height() * i / ny;
+        PlotAxis::drawLabel(painter, QRectF(box.left() - yWidth - 5, y - line, yWidth, 2*line), yLabels[i]);
     }
     painter.save(); painter.translate(line,box.center().y()); painter.rotate(-90);
     painter.drawText(QRectF(-box.height()/2,-line/2,box.height(),line),Qt::AlignCenter,QStringLiteral("参考浓度 C (%1)").arg(unit)); painter.restore();

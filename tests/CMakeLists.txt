@@ -358,6 +358,7 @@ target_link_libraries(temperature_controller_panel_test PRIVATE
 )
 add_dependencies(temperature_controller_panel_test VaporViewRuntimeResources)
 vaporview_add_test(NAME temperature_controller_panel_test COMMAND temperature_controller_panel_test)
+vaporview_add_test(NAME temperature_trend_axis_test COMMAND temperature_controller_panel_test --chart-axis)
 
 add_executable(telemetry_codec_test
     ${CMAKE_CURRENT_SOURCE_DIR}/telemetry_codec_test.cpp
@@ -1421,6 +1422,7 @@ if(VAPORVIEW_ENABLE_OSGEARTH)
         vaporview_stage_osgearth_runtime(map3d_window_smoke_test)
     endif()
     vaporview_add_test(NAME map3d_window_smoke_test COMMAND map3d_window_smoke_test)
+    vaporview_add_test(NAME map3d_profile_axis_test COMMAND map3d_window_smoke_test --chart-axis)
 
     add_executable(map3d_frame_pacing_test map3d_frame_pacing_test.cpp)
     target_include_directories(map3d_frame_pacing_test PRIVATE ${CMAKE_SOURCE_DIR}/include ${CMAKE_SOURCE_DIR}/src)

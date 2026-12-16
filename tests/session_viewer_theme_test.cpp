@@ -2,6 +2,7 @@
 #include "RemoteWaveTestPeer.h"
 #include "ground/devices/RemoteSkyController.h"
 #include "test_settings_sandbox.h"
+#include "plot_axis_checks.h"
 #include "shared/theme/AppTheme.h"
 #include "shared/config/SettingsWriteBarrier.h"
 #include "ground/wave/RawDataParserWindow.h"
@@ -3189,6 +3190,48 @@ int main(int argc, char **argv)
     app.setApplicationName(QStringLiteral("session_viewer_theme_test"));
     app.setProperty(VaporView::kAppDarkThemeProperty, false);
     app.setPalette(VaporView::appThemePalette(false));
+
+    qreal previousAxisLeft = 0;
+    for (int scale : {100, 130}) {
+        using namespace VaporView::Ground::SessionUi;
+        QWidget owner;
+        owner.setFont(PlotAxisChecks::scaledFont(owner, scale));
+        auto *wave = createSessionWavePlotWidget(&owner);
+        auto *peak = createSessionPeakPlotWidget(&owner);
+        auto *trend = createSingleSeriesTrendPlotWidget(Qt::blue, {}, {}, &owner);
+        qreal left = 0;
+        for (const auto& [low, high] : PlotAxisChecks::ranges) {
+            wave->setDoubleSamples({low, high});
+            peak->setPeakValues({float(low), float(high)});
+            trend->setValues({low, high});
+            for (auto *plot : QList<QWidget*>{wave, peak, trend}) {
+                plot->resize(560, plot->height());
+                PlotAxisChecks::verify(plot, left, plot->font(), 8);
+            }
+        }
+        for (const auto& bounds : {qMakePair(1e-18, 9e-18), qMakePair(-1e308, 1e308)}) {
+            trend->setCurrentIndex(-1);
+            trend->setValues({bounds.first, bounds.second, bounds.first});
+            PlotAxisChecks::verify(trend, left, trend->font(), 8);
+            const auto labels = trend->property("yAxisTickLabels").toStringList();
+            require(labels.size() == 3 && labels.first().toDouble() == bounds.second &&
+                    labels.last().toDouble() == bounds.first, "extreme ticks retain both endpoints");
+            const auto top = trend->property("plotAreaTop").toInt();
+            const auto image = renderWidget(trend);
+            const auto hasBlue = [&](const QImage& pixels, int y) {
+                for (int x = 0; x < pixels.width(); ++x) {
+                    const auto c = pixels.pixelColor(x, qRound(y * pixels.devicePixelRatio()));
+                    if (c.blue() > c.red() + 100 && c.blue() > c.green() + 100) return true;
+                }
+                return false;
+            };
+            require(hasBlue(image, top + 1), "trend maximum reaches top tick");
+            trend->setCurrentIndex(1);
+            require(hasBlue(renderWidget(trend), top - 1), "cursor is centered on the maximum tick");
+        }
+        PlotAxisChecks::checkScale(previousAxisLeft, left);
+        fprintf(stderr, "session axes %d %g\n", scale, left);
+    }
 
     QString selectedGroup = QStringLiteral("all");
     const QStringList arguments = QCoreApplication::arguments();

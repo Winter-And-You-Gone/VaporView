@@ -1,4 +1,5 @@
 #include "ground/session/SessionViewerWidgets.h"
+#include "shared/theme/PlotAxis.h"
 #include "shared/theme/PlotSeriesRenderer.h"
 #include "ground/wave/WavePlotFrame.h"
 
@@ -100,21 +101,37 @@ QString formatGuideValue(double value, int decimals, const QString& unit = QStri
     return unit.isEmpty() ? number : QStringLiteral("%1 %2").arg(number, unit);
 }
 
-int dataPlotLeftMargin(const QFontMetrics& metrics)
+static void drawSessionTicks(QWidget *widget, QPainter& painter, const QRectF& plot, double low, double high,
+                             bool fractionalWave = false)
 {
-    const int labelWidth = metrics.horizontalAdvance(formatGuideValue(9999.999, 3));
-    return std::max(
-        kSessionViewerPlotLeftMargin,
-        labelWidth + kSessionViewerTrendPlotLeftPadding);
+    const auto fm = painter.fontMetrics();
+    const int width = int(plot.left()) - 8;
+    auto labels = PlotAxis::ticks(low, high, 2, fm, width);
+    if (fractionalWave) {
+        // Keep the viewer's four-place readout when it resolves the waveform.
+        QStringList precise;
+        for (double value : {high, (high + low) * .5, low})
+            precise.append(QString::number(value, 'f', 4));
+        if (precise[0] != precise[1] && precise[1] != precise[2] &&
+            std::all_of(precise.cbegin(), precise.cend(), [&](const QString& s) { return fm.horizontalAdvance(s) <= width; }))
+            labels = precise;
+    }
+    widget->setProperty("plotAreaLeft", plot.left());
+    widget->setProperty("plotAreaTop", plot.top());
+    widget->setProperty("plotAreaBottom", plot.bottom());
+    widget->setProperty("yAxisTickLabels", labels);
+    for (int i = 0; i < 3; ++i) {
+        const qreal top = plot.top() - 2 + i * (plot.height() - fm.height() + 4) / 2;
+        PlotAxis::drawLabel(painter, QRectF(4, top, width, fm.height()), labels[i]);
+    }
 }
 
 QMargins sessionPlotHorizontalMargins(const QWidget *widget)
 {
     const QWidget *owner = widget->parentWidget() ? widget->parentWidget() : widget;
     const QFontMetrics metrics(numericFontFrom(owner->font()));
-    const QString widestValue = owner->property("sessionViewerPlotWidestValue").toString();
-    const int left = std::max({dataPlotLeftMargin(metrics), owner->property("sessionWaveAxisMargin").toInt(),
-                               metrics.horizontalAdvance(widestValue) + kSessionViewerTrendPlotLeftPadding});
+    const int left = std::max(kSessionViewerPlotLeftMargin,
+                              metrics.horizontalAdvance(QStringLiteral("-88888.8888")) + kSessionViewerTrendPlotLeftPadding);
     const int handleHeight = std::max(metrics.height(), owner->fontMetrics().height());
     return QMargins(left, 0, std::max(kSessionViewerPlotRightMargin, handleHeight / 2 + 2), 0);
 }
@@ -475,6 +492,7 @@ public:
             maxValue = std::max(maxValue, value);
             integral = integral && value == std::trunc(value);
         }
+        fractional_ = !integral;
         const bool hasSamples = std::isfinite(minValue);
         if (hasSamples && std::fabs(maxValue - minValue) < 1e-6) {
             const double pad = integral ? std::max(1., std::ceil(std::fabs(maxValue) * .05))
@@ -482,14 +500,6 @@ public:
             minValue -= pad;
             maxValue += pad;
         }
-        const auto tick = [integral, hasSamples](double v) {
-            if (!hasSamples) return QString();
-            return QString::number(v, 'f', integral ? (v == std::trunc(v) ? 0 : 1) : 4);
-        };
-        top_ = tick(maxValue);
-        middle_ = tick((maxValue + minValue) * .5);
-        bottom_ = tick(minValue);
-        emit axisMarginChanged(axisMargin());
         update();
     }
 
@@ -509,7 +519,7 @@ protected:
         painter.fillRect(rect(), theme.background);
         const QFontMetrics fm = painter.fontMetrics();
         const QMargins margins = sessionPlotHorizontalMargins(this);
-        const int leftMargin = std::max(margins.left(), axisMargin());
+        const int leftMargin = margins.left();
         const QRectF plotRect = rect().adjusted(leftMargin, kSessionViewerPlotTopMargin, -margins.right(),
                                                 -std::max(kSessionViewerWaveBottomMargin, fm.height() + 7));
         WavePlotFrame::drawGrid(painter, plotRect, 5, theme, 8);
@@ -524,19 +534,13 @@ protected:
         }
 
         const double dx = plotRect.width() / std::max<qsizetype>(1, samples_.size() - 1);
-        const double dy = plotRect.height() / (double(maxValue) - minValue);
         painter.setPen(QPen(appThemeColor(series_color_, theme.dark), 1.5));
         VaporView::PlotSeriesRenderer::drawLine(painter, samples_.size(), plotRect, [&](int i) {
-            return QPointF(plotRect.left() + i * dx, plotRect.bottom() - (double(samples_.at(i)) - minValue) * dy);
+            return QPointF(plotRect.left() + i * dx, plotRect.bottom() - PlotAxis::normalized(samples_.at(i), minValue, maxValue) * plotRect.height());
         });
 
         painter.setPen(theme.text);
-        const auto drawTick = [&](qreal y, const QString& label) {
-            painter.drawText(QRectF(4, y, leftMargin - 8, fm.height()), Qt::AlignRight | Qt::AlignVCenter, label);
-        };
-        drawTick(plotRect.top() - 2, top_);
-        drawTick(plotRect.center().y() - fm.height() * .5, middle_);
-        drawTick(plotRect.bottom() - fm.height() * .5, bottom_);
+        drawSessionTicks(this, painter, plotRect, minValue, maxValue, fractional_);
         drawXAxisTicks(painter, plotRect, first_sample_index_, first_sample_index_ + std::max<qsizetype>(0, samples_.size() - 1) * sample_step_, 5,
                        theme.text);
     }
@@ -544,13 +548,12 @@ protected:
 private:
     int axisMargin() const
     {
-        const auto fm = fontMetrics();
-        return std::max({fm.horizontalAdvance(top_), fm.horizontalAdvance(middle_), fm.horizontalAdvance(bottom_)}) + 14;
+        return sessionPlotHorizontalMargins(this).left();
     }
 
     double minValue = std::numeric_limits<double>::infinity();
     double maxValue = -std::numeric_limits<double>::infinity();
-    QString top_, middle_, bottom_;
+    bool fractional_ = false;
     bool english_ = false;
     AppThemeColor series_color_ = AppThemeColor::PlotSeriesWaveOrange;
     QVector<double> samples_;
@@ -747,6 +750,7 @@ private:
         cache_background_ = background;
         cache_margins_ = sessionPlotHorizontalMargins(this);
         QPainter cachePainter(&plot_cache_);
+        cachePainter.setFont(font());
         cachePainter.setRenderHint(QPainter::Antialiasing, true);
         renderPlotBase(cachePainter, cached_plot_);
         plot_cache_valid_ = true;
@@ -830,10 +834,7 @@ private:
         }
 
         painter.setPen(theme.text);
-        painter.drawText(QRectF(4, plotRect.top() - 2, leftMargin - 8, 16), Qt::AlignRight | Qt::AlignVCenter, QString::number(maxValue, 'f', 4));
-        painter.drawText(QRectF(4, plotRect.center().y() - 8, leftMargin - 8, 16), Qt::AlignRight | Qt::AlignVCenter,
-                         QString::number((maxValue + minValue) * 0.5, 'f', 4));
-        painter.drawText(QRectF(4, plotRect.bottom() - 8, leftMargin - 8, 16), Qt::AlignRight | Qt::AlignVCenter, QString::number(minValue, 'f', 4));
+        drawSessionTicks(this, painter, plotRect, minValue, maxValue);
         drawXAxisTicks(painter, plotRect, startIndex, startIndex + count, 5, theme.text);
     }
 
@@ -1095,6 +1096,7 @@ private:
         cache_background_ = background;
         cache_margins_ = sessionPlotHorizontalMargins(this);
         QPainter cachePainter(&plot_cache_);
+        cachePainter.setFont(font());
         cachePainter.setRenderHint(QPainter::Antialiasing, true);
         renderPlotBase(cachePainter, cached_plot_);
         plot_cache_valid_ = true;
@@ -1140,10 +1142,6 @@ private:
         }
 
         const bool hasFiniteValues = std::isfinite(minValue) && std::isfinite(maxValue);
-        const QString maxLabel = hasFiniteValues ? formatGuideValue(maxValue, 3) : QStringLiteral("---");
-        const QString midLabel = hasFiniteValues ? formatGuideValue((maxValue + minValue) * 0.5, 3) : QStringLiteral("---");
-        const QString minLabel = hasFiniteValues ? formatGuideValue(minValue, 3) : QStringLiteral("---");
-        const QFontMetrics fm = painter.fontMetrics();
         const QMargins margins = sessionPlotHorizontalMargins(this);
         const int leftMargin = margins.left();
         const QRectF plotRect = rect().adjusted(
@@ -1164,15 +1162,18 @@ private:
             return;
         }
 
+        if (minValue == maxValue) {
+            const double pad = std::max(1e-6, std::abs(minValue) * .05);
+            minValue -= pad;
+            maxValue += pad;
+        }
         cache.min_value = minValue;
         cache.max_value = maxValue;
         cache.has_values = true;
         drawSeries(painter, plotRect, startIndex, count, minValue, maxValue);
 
         painter.setPen(theme.text);
-        painter.drawText(QRectF(4, plotRect.top() - 2, leftMargin - 8, fm.height()), Qt::AlignRight | Qt::AlignVCenter, maxLabel);
-        painter.drawText(QRectF(4, plotRect.center().y() - fm.height() * 0.5, leftMargin - 8, fm.height()), Qt::AlignRight | Qt::AlignVCenter, midLabel);
-        painter.drawText(QRectF(4, plotRect.bottom() - fm.height() + 2, leftMargin - 8, fm.height()), Qt::AlignRight | Qt::AlignVCenter, minLabel);
+        drawSessionTicks(this, painter, plotRect, minValue, maxValue);
         drawXAxisTicks(painter, plotRect, startIndex, startIndex + count, 5, theme.text);
     }
 
@@ -1188,7 +1189,7 @@ private:
 
         const int relativeIndex = current_index_ - cache.start_index;
         const qreal x = cache.plot_rect.left() + (cache.count == 1 ? 0.0 : (static_cast<qreal>(relativeIndex) / static_cast<qreal>(cache.count - 1)) * cache.plot_rect.width());
-        const qreal normalized = (values_.at(current_index_) - cache.min_value) / std::max(1e-9, cache.max_value - cache.min_value);
+        const qreal normalized = PlotAxis::normalized(values_.at(current_index_), cache.min_value, cache.max_value);
         const qreal y = cache.plot_rect.bottom() - normalized * cache.plot_rect.height();
         drawCurrentPointGuides(
             painter,
@@ -1246,9 +1247,9 @@ private:
                     double maxValue)
     {
         const double dx = plotRect.width() / std::max(1, count - 1);
-        const double dy = plotRect.height() / std::max(1e-9, maxValue - minValue);
         const auto pointAt = [&](int i) {
-            return QPointF(plotRect.left() + i * dx, plotRect.bottom() - (values_.at(startIndex + i) - minValue) * dy);
+            const double y = PlotAxis::normalized(values_.at(startIndex + i), minValue, maxValue);
+            return QPointF(plotRect.left() + i * dx, plotRect.bottom() - y * plotRect.height());
         };
         if (plot_mode_ == PlotMode::Scatter) {
             painter.setPen(Qt::NoPen);
