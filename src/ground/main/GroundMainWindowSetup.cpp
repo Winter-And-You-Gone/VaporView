@@ -2930,6 +2930,7 @@ void MainWindow::setupCentralWidget()
         snapshot.filterStatusAvailable = epsilonDataFresh &&
             (snapshot.navigationDataAvailable || snapshot.positionAvailable ||
              epsilon.filter_status_bits != 0 || epsilon.update_status_bits != 0);
+        snapshot.barometerFault = (epsilon.system_status_bits & (1u << 4)) != 0;
         snapshot.filterStatusBits = epsilon.filter_status_bits;
         snapshot.updateStatusBits = epsilon.update_status_bits;
         snapshot.satelliteCount = epsilon.gnss_satellites;
