@@ -435,6 +435,19 @@ void singlePortConnectionAndFailureIsolation()
     enable(0x48,true);
     waitUntil([&]{return valid("1");},"LC0 delivers TC1 independently");
     require(!valid("2") && !(f.controller.hardwareValues().value(0x6904)&1),"LC0 leaves LC1 disabled");
+    f.controller.setTec103PollHz(10.0);
+    const int start=f.commands.size();
+    const int samples=f.updates;
+    waitUntil([&]{return f.updates>=samples+4;},"10 Hz polling delivers multiple LC0 samples",4000);
+    QByteArray tx;
+    for(int j=start;j<f.commands.size();++j) {
+        const auto& frame=f.commands[j];
+        if(frame.header.message==3 && frame.payload.size()>=12 && qFromLittleEndian<quint32>(frame.payload.data())==0x6818)
+            tx.append(char(qFromLittleEndian<quint32>(frame.payload.data()+8)&255));
+    }
+    require(tx.count("DATADEMAND=1@")>=4 && tx.count("TC1:TG=?@")<4 && !tx.contains("PWMDUTY"),
+        "dynamic polling uses batch PWM and does not repeat status on every tick");
+    f.controller.setTec103PollHz(1.0);
     f.simulator->injectFault("tec103_lc1_disconnected");
     enable(0x49,true);
     waitUntil([&]{return !f.controller.busy() && (f.controller.hardwareValues().value(0x6904)&1)
