@@ -1138,9 +1138,10 @@ void MainWindow::setupFpgaControlPage()
         }
         updateConnectionStatus(anyLocalDeviceConnected());
     }, Qt::QueuedConnection);
-    connect(controller, &Controller::connectionChanged, this, [this](bool ready, bool busy, const QString &detail) {
+    connect(controller, &Controller::connectionChanged, this, [this](bool ready, bool busy, const QString &detail, bool forwardingRtcm) {
         const bool wasReady = state_->fpga_ready_;
         state_->fpga_ready_ = ready; state_->fpga_busy_ = busy;
+        state_->fpga_forwarding_rtcm_ = forwardingRtcm;
         if (!isRemoteSkyMode()) {
             if (ready && busy && state_->fpga_home_action_device_!=VaporView::SkyDeviceId::All) state_->fpga_home_action_started_ = true;
             if (!busy && state_->fpga_home_action_started_) {

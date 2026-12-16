@@ -116,6 +116,7 @@ public:
 
 struct MainWindowRecordingTestAccess
 {
+    static QString scheduledBlock(MainWindow& window) { return window.scheduledRecordingStartBlockReason(); }
     static bool startScheduled(MainWindow& window) { return window.tryStartScheduledRecording(); }
     static bool stopScheduled(MainWindow& window) { return window.tryStopScheduledRecording(); }
 };
@@ -171,6 +172,38 @@ static void fpgaGgaPosition()
     require(sendsGga(), "valid satellite quality restores GGA");
     state.fpga_display_position_->height = std::numeric_limits<double>::quiet_NaN();
     require(!sendsGga(), "missing height cannot generate GGA");
+}
+
+static void rtcmRecordingActions()
+{
+    MainWindow window;
+    auto& state = MainWindowRtcmTestAccess::state(window);
+    state.local_device_config_.sensorTransportPath = VaporView::SensorTransportPath::FpgaRelay;
+    auto* controller = window.testFpgaController();
+    const auto notify = [&](bool busy, bool forwardingRtcm) {
+        controller->connectionChanged(true, busy, {}, forwardingRtcm);
+        QCoreApplication::sendPostedEvents(&window, QEvent::MetaCall);
+    };
+    notify(false, false);
+    auto* start = state.start_recording_btn_;
+    require(start->isEnabled(), "ready local FPGA permits recording");
+    int changes = 0;
+    const auto observer = QObject::connect(start, &QAction::enabledChanged, &window, [&] { ++changes; });
+    state.fpga_rtcm_busy_ = true;
+    for (int i = 0; i < 3; ++i) {
+        notify(true, true);
+        require(state.fpga_busy_ && MainWindowRecordingTestAccess::scheduledBlock(window).isEmpty(),
+                "RTCM keeps device operations serialized while allowing scheduled recording");
+        notify(false, false);
+    }
+    QObject::disconnect(observer);
+    require(changes == 0 && start->isEnabled(), "RTCM bursts never toggle the start action");
+    notify(true, false);
+    require(!start->isEnabled() && !MainWindowRecordingTestAccess::scheduledBlock(window).isEmpty(),
+            "a queued RTCM frame cannot mask another FPGA operation");
+    state.fpga_rtcm_busy_ = false;
+    notify(false, false);
+    require(start->isEnabled(), "recording becomes available when the other operation finishes");
 }
 
 static void rtcmCompletionContext()
@@ -4270,7 +4303,7 @@ int main(int argc,char **argv)
     }
     QSettings native("VaporView","MainWindow");
     native.setValue("developer_options_enabled",true);
-    if(app.arguments().contains("--rtcm-context")) { fpgaGgaPosition(); rtcmCompletionContext(); scheduledRecordingCorrelation(); return 0; }
+    if(app.arguments().contains("--rtcm-context")) { fpgaGgaPosition(); rtcmRecordingActions(); rtcmCompletionContext(); scheduledRecordingCorrelation(); return 0; }
     native.setValue("font_scale_percent",100);
     native.setValue("app_sidebar_width",62);
     if(args.contains("--tec103-pid-layout")) { tec103PidLayout(); return 0; }

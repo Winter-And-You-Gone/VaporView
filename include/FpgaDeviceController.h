@@ -70,7 +70,7 @@ signals:
     void extensionCompleted(const QJsonObject& result);
     void transportConnectionChanged(bool connected);
     void operationFailed(bool transportReady);
-    void connectionChanged(bool ready, bool busy, const QString& detail);
+    void connectionChanged(bool ready, bool busy, const QString& detail, bool forwardingRtcm = false);
     void hardwareValuesChanged(const QMap<quint32, quint32>& values);
     void sensorConfigurationApplied(quint16 source, const QMap<quint32, quint32>& values, const QJsonObject& parameters);
     void managementUpdated(const QJsonObject& state);
@@ -107,7 +107,8 @@ private:
         std::function<void()> callback;
     };
     void installSession(std::unique_ptr<FpgaUsbTransport> transport);
-    bool begin(const QString& label, bool background = false, bool notify = true);
+    enum class BusyNotification { Normal, Silent, RtcmForwarding };
+    bool begin(const QString& label, bool background = false, BusyNotification notify = BusyNotification::Normal);
     void advance();
     void completed(quint32 sequence, bool success, quint32 status, bool statusOnlyResponse);
     void fail(const QString& detail, bool operationScoped = true, bool preserveMotorOwner = false);

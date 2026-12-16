@@ -100,7 +100,10 @@ void FpgaDeviceController::executeExtension(const QJsonObject& request, bool pol
         op=="epsilon_mailbox"?QStringLiteral("EPSILON 命令与 RTCM 转发"):op=="ai8_cache"?QStringLiteral("AI8 通道缓存读回"):
         op=="dlia_sos"?QStringLiteral("停止采集并提交 SOS 滤波器"):
         op=="wms_trigger"?QStringLiteral("停止采集并设置 PPS 触发"):op=="pps_snapshot"?QStringLiteral("读取 PPS 扫描快照"):QStringLiteral("DLIA 截止频率配置");
-    if(!begin(label,false,!polling))return;
+    const bool forwardingRtcm = op == "epsilon_mailbox" && request.value("kind").toInt() == 1;
+    const auto notify = polling ? BusyNotification::Silent
+        : forwardingRtcm ? BusyNotification::RtcmForwarding : BusyNotification::Normal;
+    if(!begin(label,false,notify))return;
     tec103PollExchange_=polling;
     extensionRequest_=request;extensionResult_={{"op",op},{"ticket",request.value("ticket")},{"source",source},{"verified",false}};
     if(request.contains("channel"))extensionResult_["channel"]=request.value("channel");

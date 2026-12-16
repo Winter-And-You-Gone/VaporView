@@ -384,7 +384,7 @@ void FpgaDeviceController::disconnectDevice()
     emit connectionChanged(false,false,QStringLiteral("USB 未连接"));
 }
 
-bool FpgaDeviceController::begin(const QString& label, bool background, bool notify)
+bool FpgaDeviceController::begin(const QString& label, bool background, BusyNotification notify)
 {
     if ((busy_ && !backgroundRefresh_) || !session_ || !session_->isOpen()) { report(QStringLiteral("当前无法执行：") + label); return false; }
     // A foreground operation replaces the remaining background reads. The session
@@ -394,7 +394,10 @@ bool FpgaDeviceController::begin(const QString& label, bool background, bool not
     steps_.clear(); current_.reset(); pendingSequence_=0;pendingSensorParameters_={};
     extensionRequest_={};extensionResult_={};tec103PollExchange_=false;
     operationConnections_.clear();
-    if (!background && notify) { detail_=label; emit connectionChanged(ready_,true,label); }
+    if (!background && notify != BusyNotification::Silent) {
+        detail_=label;
+        emit connectionChanged(ready_,true,label,notify == BusyNotification::RtcmForwarding);
+    }
     return true;
 }
 

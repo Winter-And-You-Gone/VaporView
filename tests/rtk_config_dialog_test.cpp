@@ -48,8 +48,9 @@ class RtkStatusLogTestAccess
 public:
     static void handle(RtkConfigDialog& dialog, const RtkStreamStats& stats)
     {
-        dialog.handleRtkServiceStatus(stats, true);
+        dialog.handleRtkServiceStatus(stats);
     }
+    static int statusInterval(const RtkConfigDialog& dialog) { return dialog.rtk_status_timer_->interval(); }
     static bool hasSink(const RtkConfigDialog& dialog)
     {
         return static_cast<bool>(dialog.rtcm_correction_sink_server_);
@@ -1218,7 +1219,9 @@ int main(int argc, char **argv)
         require(rawRecords.last().correlation_id == restartId && rawRecords.last().session_id == recordingSession,
                 "running stream status captures the current session");
         RtkStatusLogTestAccess::handle(isolated, running);
-        require(rawRecords.last().session_id == recordingSession, "paused session remains associated while open");
+        require(RtkStatusLogTestAccess::statusInterval(isolated) == 1000 && rawRecords.size() == 2 &&
+                rawRecords.last().session_id == recordingSession,
+                "each one-second poll logs even unchanged status and retains the paused session");
         recordingSession.clear();
         RtkStatusLogTestAccess::handle(isolated, running);
         require(rawRecords.last().session_id.isEmpty(), "stream status after session stop has no stale session");

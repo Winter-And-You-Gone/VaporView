@@ -135,8 +135,8 @@ private:
     int currentOutputBaudrate() const;
     QString ggaPortName() const;
     void refreshPortCombos();
-    void pollRtkServiceStatus(bool forceLog = false);
-    void handleRtkServiceStatus(const RtkStreamStats& stats, bool forceLog);
+    void pollRtkServiceStatus();
+    void handleRtkServiceStatus(const RtkStreamStats& stats);
     void appendRawLogLine(const QString& line, const QString& correlationId);
     void logRtcmLifecycle(const QString& event, bool failed = false, const QString& reason = {},
                           const char *file = VAPORVIEW_LOG_FILE,
@@ -266,8 +266,6 @@ private:
     bool factory_password_filled_ = false;
     QTimer *rtk_status_timer_;
     QTimer *gga_poll_timer_;
-    QString last_rtk_status_message_;
-    qint64 last_rtk_status_log_ms_ = 0;
     VaporView::SerialPort gga_serial_;
     QString gga_buffer_;
     bool gga_buffer_overflow_logged_ = false;
