@@ -10,6 +10,7 @@
 #include "ground/navigation/EpsilonConfigPanel.h"
 #include "ground/rtk/RtkConfigDialog.h"
 #include "ground/widgets/TelemetryPanels.h"
+#include "ground/widgets/NavigationTabs.h"
 #include "ground/widgets/TemperatureControllerWidgets.h"
 #include "ground/widgets/Ai8TemperatureControllerPanel.h"
 #include "ground/widgets/EpsilonPanel.h"
@@ -3035,57 +3036,14 @@ SkyTelemetryRowWidgets findSkyTelemetryRowWidgets(QWidget *scope)
         return widgets;
     }
 
-    const QList<QComboBox*> combos = scope->findChildren<QComboBox *>();
-    for (QComboBox *combo : combos)
-    {
-        if (combo->findData(QStringLiteral("tcp")) >= 0 &&
-            combo->findData(QStringLiteral("serial")) >= 0)
-        {
-            widgets.transportCombo = combo;
-            break;
-        }
-    }
+    widgets.transportCombo = scope->findChild<QComboBox *>(QStringLiteral("deviceSkyTelemetryTransportCombo"));
     if (!widgets.transportCombo)
-    {
         return widgets;
-    }
-
     widgets.row = widgets.transportCombo->parentWidget();
-    if (!widgets.row)
-    {
-        return widgets;
-    }
-
-    const QList<QLineEdit*> edits =
-        widgets.row->findChildren<QLineEdit *>(QString(), Qt::FindDirectChildrenOnly);
-    if (!edits.isEmpty())
-    {
-        widgets.tcpHostEdit = edits.first();
-    }
-    const QList<QSpinBox*> spinBoxes =
-        widgets.row->findChildren<QSpinBox *>(QString(), Qt::FindDirectChildrenOnly);
-    if (!spinBoxes.isEmpty())
-    {
-        widgets.tcpPortSpin = spinBoxes.first();
-    }
-    const QList<QComboBox*> rowCombos =
-        widgets.row->findChildren<QComboBox *>(QString(), Qt::FindDirectChildrenOnly);
-    for (QComboBox *combo : rowCombos)
-    {
-        if (combo == widgets.transportCombo)
-        {
-            continue;
-        }
-        if (combo->findData(QStringLiteral("__vv_manual_serial_port__")) >= 0)
-        {
-            widgets.serialPortCombo = combo;
-        }
-        else
-        {
-            widgets.serialBaudCombo = combo;
-        }
-    }
-
+    widgets.tcpHostEdit = widgets.row->findChild<QLineEdit *>(QStringLiteral("deviceSkyTelemetryTcpHostEdit"));
+    widgets.tcpPortSpin = widgets.row->findChild<QSpinBox *>(QStringLiteral("deviceSkyTelemetryTcpPortSpin"));
+    widgets.serialPortCombo = widgets.row->findChild<QComboBox *>(QStringLiteral("deviceSkyTelemetryPortCombo"));
+    widgets.serialBaudCombo = widgets.row->findChild<QComboBox *>(QStringLiteral("deviceSkyTelemetryBaudCombo"));
     return widgets;
 }
 
@@ -10476,8 +10434,9 @@ int main(int argc, char **argv)
                 temperatureChannelSensorConfigButton->focusPolicy() == Qt::TabFocus,
             "temperature lower parameter tabs keep keyboard tab focus without mouse-click focus frames");
     auto lowerTabHasTextPadding = [](QPushButton *button) {
-        return button != nullptr &&
-            button->width() >= button->fontMetrics().horizontalAdvance(button->text()) + 24;
+        auto *tab = dynamic_cast<VaporView::Ground::Widgets::NavigationButton *>(button);
+        // NavigationButton paints with its own label font, independent of the application stylesheet.
+        return tab && tab->width() >= QFontMetrics(tab->labelFont()).horizontalAdvance(tab->text()) + 24;
     };
     require(lowerTabHasTextPadding(temperatureChannelCommonParamsButton) &&
                 lowerTabHasTextPadding(temperatureChannelAdvancedParamsButton) &&
@@ -10529,11 +10488,10 @@ int main(int argc, char **argv)
                 channel2ContentGrids[1]->contentsMargins() == QMargins(0, 0, 0, 6) &&
                 channel2ContentGrids[2]->contentsMargins() == QMargins(0, 0, 0, 6),
             "temperature channel sub-pages leave the shared horizontal inset to the parameter card on both channels");
-    require(temperatureChannelConfigSubStack->minimumHeight() == temperatureChannelConfigSubStack->maximumHeight() &&
-                temperatureChannelConfigSubStack->height() == temperatureChannelConfigSubStack->minimumHeight() &&
-                temperatureChannelConfigSubStack->height() >=
-                    temperatureChannelConfigSubStack->currentWidget()->sizeHint().height(),
-            "temperature channel content stack reserves stable height for the tallest screenshot page");
+    const int subPageHeight = temperatureChannelConfigSubStack->height();
+    for (int i = 0; i < temperatureChannelConfigSubStack->count(); ++i)
+        require(subPageHeight >= temperatureChannelConfigSubStack->widget(i)->sizeHint().height(),
+                "temperature channel content stack fits every parameter page");
     auto *temperatureConfigCardLayout = qobject_cast<QVBoxLayout *>(temperatureConfigCard->layout());
     auto *temperatureChannelPageLayout =
         qobject_cast<QVBoxLayout *>(temperatureChannelStack->currentWidget()->layout());
@@ -10575,6 +10533,8 @@ int main(int argc, char **argv)
             "temperature lower selector stays outside the left parameter card with the shared compact bottom inset");
     clickWidget(temperatureChannelAdvancedParamsButton, 150);
     activateLayouts(&window);
+    require(temperatureChannelConfigSubStack->height() == subPageHeight,
+            "temperature content height stays stable when switching parameter pages");
     auto *overtempUpperSpin = temperaturePanel->findChild<QDoubleSpinBox *>(
         QStringLiteral("temperatureOvertempUpperSpinChannel1"));
     auto *overtempLowerSpin = temperaturePanel->findChild<QDoubleSpinBox *>(
@@ -10768,12 +10728,13 @@ int main(int argc, char **argv)
     const QRect maxOutputFieldRectInControlsCard(
         maxOutputSpin->parentWidget()->mapTo(temperatureControllerControlsCard, QPoint(0, 0)),
         maxOutputSpin->parentWidget()->size());
-    require(controlsCardMargins == QMargins(6, 6, 6, 0) &&
+    require(controlsCardMargins == QMargins(6, 6, 6, 4) &&
                 std::abs(pidFieldsRectInControlsCard.left() - 6) <= 1 &&
                 std::abs(temperatureControllerControlsCard->width() - 1 - pidFieldsRectInControlsCard.right() - 6) <= 1 &&
                 std::abs(pidFieldsRectInControlsCard.top() - 6) <= 1 &&
-                std::abs(temperatureControllerControlsCard->height() - 1 - maxOutputFieldRectInControlsCard.bottom() - 6) <= 1,
-            "temperature common parameters keep one visible 6px inset on all four card edges");
+                std::abs(temperatureControllerControlsCard->height() - 1 - maxOutputFieldRectInControlsCard.bottom() -
+                         controlsCardMargins.bottom() - commonParamsMargins.bottom()) <= 1,
+            "temperature common parameters keep their card inset and bottom clearance");
     require(std::abs(kpRowRect.top() - kiRowRect.top()) <= 2 &&
                 std::abs(kiRowRect.top() - kdRowRect.top()) <= 2 &&
                 kpRowRect.right() < kiRowRect.left() &&
@@ -10931,6 +10892,8 @@ int main(int argc, char **argv)
 
     clickWidget(temperatureChannelSensorConfigButton, 150);
     activateLayouts(&window);
+    require(temperatureChannelConfigSubStack->height() == subPageHeight,
+            "temperature content height stays stable when switching parameter pages");
     require(temperatureChannelConfigSubStack->currentWidget() != nullptr &&
                 temperatureChannelConfigSubStack->currentWidget()->objectName() ==
                     QStringLiteral("temperatureChannelSensorConfigPageChannel1") &&
@@ -11360,7 +11323,7 @@ int main(int argc, char **argv)
                 temperatureConfigCard->height() >= temperatureConfigCard->sizeHint().height(),
             "temperature primary sensor card reserves enough total height");
     require(sensorPageBottomUnusedHeight == sensorConfigGrid->horizontalSpacing() &&
-                sensorCardBottomGap <= sensorConfigGrid->horizontalSpacing() + 2 &&
+                std::abs(sensorCardBottomGap - sensorPageBottomUnusedHeight - controlsCardMargins.bottom()) <= 1 &&
                 sensorLowerBarGap == sensorConfigGrid->horizontalSpacing(),
             "temperature sensor card and lower selector keep the shared compact spacing");
     require(sensorConfigGrid->alignment() == (Qt::AlignTop | Qt::AlignLeft) &&
@@ -11781,6 +11744,10 @@ int main(int argc, char **argv)
     require(peakFilterButton->width() >= peakFilterButton->fontMetrics().horizontalAdvance(peakFilterButton->text()) + 48,
             "peak search filter button has enough horizontal room for its label");
 
+    window.resize(priorTemperatureWindowSize);
+    processEventsFor(100);
+    activateLayouts(&window);
+
     QPushButton *deviceConfigNavButton = nullptr;
     for (QPushButton *button : sidebarButtons)
     {
@@ -12181,7 +12148,10 @@ int main(int argc, char **argv)
         int columnSpan = 0;
         deviceSerialGrid->getItemPosition(index, &row, &itemColumn, &rowSpan, &columnSpan);
         QLayoutItem *item = deviceSerialGrid->itemAtPosition(row, column);
-        return item ? qobject_cast<QLabel *>(item->widget()) : nullptr;
+        QWidget *cell = item ? item->widget() : nullptr;
+        if (cell && cell->property("deviceConfigCapsule").toBool())
+            return cell->findChild<QLabel *>(QStringLiteral("fieldLabel"), Qt::FindDirectChildrenOnly);
+        return qobject_cast<QLabel *>(cell);
     };
     QLabel *deviceAi8TemperatureLabel =
         labelInComboRow(deviceAi8TemperaturePortCombo, 0);
@@ -12428,7 +12398,7 @@ int main(int argc, char **argv)
                         "EPSILON summary uses the standard icon title bar");
     requireCardTitleBar(epsilonOutputCard,
                         QStringList{QStringLiteral("报文通信频率"), QStringLiteral("Packet Communication Rates")},
-                        QStringLiteral("activity"),
+                        QStringLiteral("radio"),
                         "EPSILON output uses the standard icon title bar");
     requireCardTitleBar(epsilonDeviceSettingsCard,
                         QStringList{QStringLiteral("设备设置"), QStringLiteral("Device Settings")},
@@ -12637,13 +12607,20 @@ int main(int argc, char **argv)
             "device configuration telemetry summary card can be identified by title text");
     require(deviceTelemetrySummaryCard->isVisible(),
             "device configuration telemetry summary card is visible before source mode changes");
-    require(deviceTelemetrySummaryCard->parentWidget() == serialConfigCard->parentWidget(),
-            "device telemetry summary card is a sibling of the serial configuration card");
+    auto *summaryRow = deviceConfigPage->findChild<QWidget *>(QStringLiteral("deviceTelemetryResponsiveColumns"));
+    require(summaryRow && summaryRow->parentWidget() == serialConfigCard->parentWidget() &&
+                deviceTelemetrySummaryCard->parentWidget() == summaryRow,
+            "the telemetry row is a sibling of the serial configuration card");
+    auto *h300 = summaryRow->findChild<QWidget *>(QStringLiteral("h300ConfigPanel"), Qt::FindDirectChildrenOnly);
+    require(h300 && h300->isVisible() && h300->y() == deviceTelemetrySummaryCard->y() &&
+                h300->x() - deviceTelemetrySummaryCard->geometry().right() - 1 == kExpectedTopLevelCardGap &&
+                h300->geometry().right() == summaryRow->rect().right(),
+            "H300 sits immediately to the right of telemetry and reaches the end of the row");
     require(!serialConfigCard->isAncestorOf(deviceTelemetrySummaryCard),
             "device telemetry summary card is not nested inside the serial configuration card");
     requireCardTitleBar(deviceTelemetrySummaryCard,
                         QStringList{QStringLiteral("数据源与天地链路"), QStringLiteral("Data Source / Sky Link")},
-                        QStringLiteral("satellite"),
+                        QStringLiteral("radio"),
                         "device telemetry summary card uses the standard icon title bar");
     const int titlePaneStyleIndex = appStyleSheet.indexOf(QStringLiteral("QFrame#deviceTelemetrySectionTitlePane"));
     require(titlePaneStyleIndex >= 0 &&
@@ -12694,9 +12671,9 @@ int main(int argc, char **argv)
     {
         QFrame *subCard = telemetrySubCards.at(i);
         const QRect subCardRect = telemetryRect(subCard);
-        require(i == 2 || (subCard->sizePolicy().horizontalPolicy() == QSizePolicy::Fixed &&
-                    std::abs(subCardRect.width() - subCard->sizeHint().width()) <= 2),
-                "device telemetry summary subcard width follows its widest content row");
+        require(std::abs(subCardRect.width() - subCard->minimumWidth()) <= 2 &&
+                    subCardRect.right() < deviceTelemetrySummaryCard->width(),
+                "telemetry sections fit within the available width after reflow");
 
         QFrame *titlePane = subCard->findChild<QFrame *>(QStringLiteral("deviceTelemetrySectionTitlePane"));
         require(titlePane != nullptr,
@@ -12810,8 +12787,8 @@ int main(int argc, char **argv)
                                          deviceTelemetrySummaryCard->size());
     require(std::abs(widgetRectInCentral(deviceTelemetrySummaryCard).left() - homePrimaryCardLeft) <= 1,
             "device telemetry summary card aligns with the home page card left edge");
-    require(std::abs(deviceTelemetrySummaryCard->width() - expectedDeviceConfigCardWidth) <= 4,
-            "device telemetry summary card fills the main content row");
+    require(std::abs(summaryRow->width() - expectedDeviceConfigCardWidth) <= 4,
+            "telemetry and H300 together fill the main content row");
     require(telemetrySummaryPageRect.top() < serialConfigPageRect.top() &&
                 serialConfigPageRect.top() - telemetrySummaryPageRect.bottom() <=
                     kExpectedTopLevelCardGap + 2,
@@ -12944,7 +12921,7 @@ int main(int argc, char **argv)
             "remote-to-local source switch reuses recording status labels without rebuilding the card text");
     require(recordingStatusColumnsHaveContent(),
             "local recording status values and units remain visible after returning from remote mode");
-    require(recordingStatus->statusText().contains(QStringLiteral("记录（本地）：未记录")) &&
+    require(recordingStatus->statusText().startsWith(QStringLiteral("本地 · 尚未录制")) &&
                 !recordingStatus->statusText().contains(QStringLiteral("记录（远程）")),
             "recording status returns to local text after switching back from remote mode");
     const int restoredRecordingStatusBottomGap = recordingStatusBottomGap();

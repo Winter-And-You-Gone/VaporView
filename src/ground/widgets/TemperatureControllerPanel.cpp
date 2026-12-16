@@ -91,7 +91,7 @@ constexpr int kTemperatureControllerAutoPidTextWidthReserve = 36;
 // The 266px common-parameter row is 85 + 6 + 84 + 6 + 85, matching 130 + 6 + 130.
 constexpr int kTemperatureControllerPidSideInputWidth = 85;
 constexpr int kTemperatureControllerPidCenterInputWidth = 84;
-constexpr int kTemperatureControllerConfigRowHeight = 38;
+constexpr int kTemperatureControllerConfigRowHeight = VaporView::Ground::Widgets::NavigationMetrics::baseHeight;
 constexpr int kTemperatureControllerTopControlsHeight = 38;
 constexpr int kTemperatureControllerRowSpacing = 8;
 // The selector is below the left card now, so the stack only needs the three-row page content height.
@@ -1918,7 +1918,6 @@ void TemperatureControllerPanel::setupUi()
     auto *contentRow = new QWidget(configCard);
     contentRow->setObjectName(QStringLiteral("temperatureControllerContentRow"));
     contentRow->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
-    contentRow->setMinimumHeight(kTemperatureControllerConfigPlotHeight);
     auto *contentRowLayout = new QHBoxLayout(contentRow);
     contentRowLayout->setContentsMargins(0, 0, 0, 0);
     contentRowLayout->setSpacing(12);

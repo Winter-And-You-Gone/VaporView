@@ -1550,15 +1550,15 @@ void checkSessionPlotAlignment(SessionViewerWindow& viewer)
                                  "sessionViewerHumidityPlot", "sessionViewerPressurePlot"}) {
             auto *widget = page->findChild<QWidget*>(name);
             const auto image = renderWidget(widget);
-            // The antialiased left border covers the columns on either side of its coordinate.
-            int x = 0;
-            for (; x < image.width()/2; ++x) {
-                int covered = 0;
-                for (int y = image.height()-63; y < image.height()-37; ++y)
-                    if (image.pixel(x,y) != image.pixel(0,0)) ++covered;
-                if (covered == 26) break;
-            }
-            const int plotX = widget->mapTo(page, QPoint(x + 1, 0)).x();
+            // A cached high-DPI plot and a directly painted waveform can cover different
+            // edge pixels. Compare the logical grid origin used to paint the axis ticks.
+            const auto left = widget->property("plotAreaLeft");
+            require(left.isValid(), "plot rendered its left axis");
+            const int x = left.toInt();
+            const int plotX = widget->mapTo(page, QPoint(x, 0)).x();
+            for (int y = image.height()-63; y < image.height()-37; ++y)
+                require(image.pixel(x, y) != image.pixel(0, 0) || image.pixel(x - 1, y) != image.pixel(0, 0),
+                        "left grid border is painted at the axis");
             require(plotX == sliderX, qPrintable(QString("%1 left grid %2 must align with frame handle %3").arg(name).arg(plotX).arg(sliderX)));
         }
     }
