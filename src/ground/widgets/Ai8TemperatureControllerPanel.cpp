@@ -57,7 +57,7 @@ constexpr int kAi8TemperatureHistoryLimit = 240;
 constexpr int kAi8CommonControlGap = 6;
 constexpr int kAi8TemperaturePlotMinimumHeight = 180;
 constexpr int kCommonEditorMinimumWidth = (kEditorMinimumWidth * 4) / 3;
-constexpr int kAi8OverviewColumnCount = 4;
+constexpr int kAi8ColumnCount = 3;
 constexpr int kAi8OverviewCellGap = 2;
 constexpr int kAi8OverviewHorizontalPadding = 8;
 constexpr int kAi8OverviewVerticalPadding = 1;
@@ -458,7 +458,7 @@ void Ai8TemperatureControllerPanel::setupUi()
     plots->setContentsMargins(0, 0, 0, 0);
     plots->setHorizontalSpacing(2);
     plots->setVerticalSpacing(4);
-    for (int i = 0; i < 8; ++i) {
+    for (int i = 0; i < kAi8DisplayChannels; ++i) {
         auto *cell = new QWidget(multi_plot_view_);
         auto *cellLayout = new QVBoxLayout(cell);
         cellLayout->setContentsMargins(0, 0, 0, 0);
@@ -474,9 +474,9 @@ void Ai8TemperatureControllerPanel::setupUi()
         plot->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Ignored);
         channel_plots_[i] = plot;
         cellLayout->addWidget(plot);
-        plots->addWidget(cell, i / 4, i % 4);
-        plots->setColumnStretch(i % 4, 1);
-        plots->setRowStretch(i / 4, 1);
+        plots->addWidget(cell, i / kAi8ColumnCount, i % kAi8ColumnCount);
+        plots->setColumnStretch(i % kAi8ColumnCount, 1);
+        plots->setRowStretch(i / kAi8ColumnCount, 1);
     }
     plot_view_stack_->addWidget(multi_plot_view_);
     rootLayout->addWidget(mainContentCard);
@@ -551,7 +551,7 @@ QWidget *Ai8TemperatureControllerPanel::createChannelPage()
     commonLayout->setHorizontalSpacing(kAi8CommonControlGap);
     commonLayout->setVerticalSpacing(8);
 
-    auto *channelSpin = createSpinBox(page, QStringLiteral("ai8ChannelSpin"), 1, 8, 1);
+    auto *channelSpin = createSpinBox(page, QStringLiteral("ai8ChannelSpin"), 1, kAi8DisplayChannels, 1);
     channelSpin->setWrapping(true);
     connect(channelSpin, qOverload<int>(&QSpinBox::valueChanged), this,
             [this]() {
@@ -1543,14 +1543,14 @@ QString Ai8TemperatureControllerPanel::currentOutputStatusText() const
     auto *channelSpin = findChild<QSpinBox *>(QStringLiteral("ai8ChannelSpin"));
     if (!channelSpin || !backend_connected_ ||
         !channelMetadataKnown(latest_live_data_, std::clamp(channelSpin->value(), 1,
-            Ai8TemperatureControllerProtocol::kChannelCount) - 1))
+            kAi8DisplayChannels) - 1))
     {
         return unknownText;
     }
 
     const int channel = std::clamp(channelSpin->value(),
                                    1,
-                                   Ai8TemperatureControllerProtocol::kChannelCount);
+                                   kAi8DisplayChannels);
     const auto state = latest_live_data_.detailedChannel==channel
         ? Ai8TemperatureControllerProtocol::decodeChannelControlState(quint16(latest_live_data_.controlRaw)<<8,1)
         : latest_live_data_.controlStates[static_cast<size_t>(channel - 1)];
@@ -1662,6 +1662,8 @@ Ai8TemperatureControllerProtocol::PageData Ai8TemperatureControllerPanel::curren
 void Ai8TemperatureControllerPanel::applyPageData(
     const Ai8TemperatureControllerProtocol::PageData& pageData)
 {
+    if (pageData.page == Ai8TemperatureControllerProtocol::Page::Channel &&
+        (pageData.selection.channel < 1 || pageData.selection.channel > kAi8DisplayChannels)) return;
     const auto current = currentPageData();
     if (fpga_relay_ && !Ai8TemperatureControllerProtocol::samePageTarget(pageData, current)) return;
 
@@ -1722,7 +1724,7 @@ void Ai8TemperatureControllerPanel::applyPageData(
     switch (pageData.page)
     {
     case Ai8TemperatureControllerProtocol::Page::Channel:
-        if (fpga_relay_ && pageData.selection.channel >= 1 && pageData.selection.channel <= 8) {
+        if (fpga_relay_) {
             const int i = pageData.selection.channel - 1;
             auto *sp = findChild<QDoubleSpinBox *>("ai8SetpointSpin");
             sp_actual_[i] = pageData.channel.setpointC;
@@ -1825,8 +1827,7 @@ void Ai8TemperatureControllerPanel::applyPageData(
     }
     if (pageData.page == Ai8TemperatureControllerProtocol::Page::Channel)
     {
-        const int channelIndex = std::clamp(
-            pageData.selection.channel, 1, Ai8TemperatureControllerProtocol::kChannelCount) - 1;
+        const int channelIndex = pageData.selection.channel - 1;
         if (std::isfinite(pageData.channel.measuredC))
         {
             const double sampleTimeSeconds =
@@ -1859,7 +1860,7 @@ void Ai8TemperatureControllerPanel::applyLiveData(
 {
     if (fpga_relay_) {
         const auto recordSp = [&](int index, double spValue) {
-            if (index < 0 || index >= 8 || !std::isfinite(spValue)) return;
+            if (index < 0 || index >= kAi8DisplayChannels || !std::isfinite(spValue)) return;
             if (sp_confirmed_[index]) {
                 // Scan telemetry can still carry the SP preceding the page readback.
                 if (std::abs(spValue - sp_actual_[index]) >= 0.05) return;
@@ -1869,9 +1870,9 @@ void Ai8TemperatureControllerPanel::applyLiveData(
             sp_known_[index] = true;
         };
         if (liveData.setpointsValid) {
-            for (int i = 0; i < 8; ++i) recordSp(i, liveData.setpointsC[static_cast<size_t>(i)]);
+            for (int i = 0; i < kAi8DisplayChannels; ++i) recordSp(i, liveData.setpointsC[static_cast<size_t>(i)]);
         }
-        if (liveData.detailedChannel >= 1 && liveData.detailedChannel <= 8) {
+        if (liveData.detailedChannel >= 1 && liveData.detailedChannel <= kAi8DisplayChannels) {
             recordSp(liveData.detailedChannel - 1, liveData.setpointC);
         }
     }
@@ -1882,7 +1883,7 @@ void Ai8TemperatureControllerPanel::applyLiveData(
     if (liveData.valid)
     {
         if (sampleTimeSeconds < 0) sampleTimeSeconds = QDateTime::currentMSecsSinceEpoch() / 1000.0;
-        for (int index = 0; index < Ai8TemperatureControllerProtocol::kChannelCount; ++index)
+        for (int index = 0; index < kAi8DisplayChannels; ++index)
         {
             if(liveData.sampleTicksValid && previousTicksValid &&
                 liveData.sampleTicks[index]==previousTicks[index])continue;
@@ -1931,7 +1932,7 @@ void Ai8TemperatureControllerPanel::updateMeasuredValue()
         return;
     }
     const int index = std::clamp(channelSpin->value(), 1,
-                                 Ai8TemperatureControllerProtocol::kChannelCount) - 1;
+                                 kAi8DisplayChannels) - 1;
     edit->setText(latest_live_data_.valid && !channelInputError(latest_live_data_, index) &&
             !instrumentSystemFault(latest_live_data_) &&
             std::isfinite(latest_live_data_.measuredC[static_cast<size_t>(index)])
@@ -1954,7 +1955,7 @@ void Ai8TemperatureControllerPanel::updateAlarmStatusDisplay()
     }
     if (!latest_live_data_.alarmStatusValid &&
         !channelMetadataKnown(latest_live_data_, std::clamp(channelSpin->value(), 1,
-            Ai8TemperatureControllerProtocol::kChannelCount) - 1))
+            kAi8DisplayChannels) - 1))
     {
         if(latest_live_data_.detailedChannel || latest_live_data_.mainStatusValid)
             edit->setText(QStringLiteral("---"));
@@ -1962,7 +1963,7 @@ void Ai8TemperatureControllerPanel::updateAlarmStatusDisplay()
     }
     const int channel = std::clamp(channelSpin->value(),
                                    1,
-                                   Ai8TemperatureControllerProtocol::kChannelCount);
+                                   kAi8DisplayChannels);
     const int registerIndex = (channel - 1) / 2;
     const quint8 status = Ai8TemperatureControllerProtocol::decodeChannelAlarmStatus(
         latest_live_data_.alarmStatusRegisters[static_cast<size_t>(registerIndex)],
@@ -1976,10 +1977,10 @@ void Ai8TemperatureControllerPanel::updatePlotView()
     const bool multiple = plot_view_button_->isChecked();
     const QString hint = multiple
         ? (english_ ? QStringLiteral("Show selected channel") : QStringLiteral("切换为当前通道单视图"))
-        : (english_ ? QStringLiteral("Show all 8 channels (2 × 4)") : QStringLiteral("切换为八通道多视图（两行四列）"));
+        : (english_ ? QStringLiteral("Show all 6 channels (2 × 3)") : QStringLiteral("切换为六通道多视图（两行三列）"));
     VaporView::Ground::Widgets::updateTemperaturePlotViewButton(plot_view_button_, hint);
     plot_view_stack_->setCurrentIndex(multiple ? 1 : 0);
-    for (int i = 0; i < 8; ++i) {
+    for (int i = 0; i < kAi8DisplayChannels; ++i) {
         channel_plots_[i]->setEnglish(english_);
     }
     updateTemperaturePlot();
@@ -1999,8 +2000,8 @@ void Ai8TemperatureControllerPanel::updateTemperaturePlot()
         return;
     }
     const int channelIndex = std::clamp(
-        channelSpin->value(), 1, Ai8TemperatureControllerProtocol::kChannelCount) - 1;
-    for (int i = 0; i < 8; ++i) {
+        channelSpin->value(), 1, kAi8DisplayChannels) - 1;
+    for (int i = 0; i < kAi8DisplayChannels; ++i) {
         if (!channel_plots_[i]) continue;
         const double target = latest_live_data_.setpointsValid ? latest_live_data_.setpointsC[i]
             : latest_live_data_.detailedChannel == i + 1 ? latest_live_data_.setpointC
@@ -2031,7 +2032,7 @@ Ai8TemperatureOverviewPanel::Ai8TemperatureOverviewPanel(QWidget *parent)
     layout->setHorizontalSpacing(kAi8OverviewCellGap);
     layout->setVerticalSpacing(kAi8OverviewCellGap);
 
-    for (int index = 0; index < Ai8TemperatureControllerProtocol::kChannelCount; ++index)
+    for (int index = 0; index < kAi8DisplayChannels; ++index)
     {
         auto *cell = new QFrame(this);
         cell->setObjectName(QStringLiteral("ai8TemperatureOverviewCell"));
@@ -2088,9 +2089,9 @@ Ai8TemperatureOverviewPanel::Ai8TemperatureOverviewPanel(QWidget *parent)
         target_labels_[static_cast<size_t>(index)] = targetLabel;
         target_captions_[static_cast<size_t>(index)] = targetCaption;
         current_captions_[static_cast<size_t>(index)] = currentCaption;
-        layout->addWidget(cell, index / kAi8OverviewColumnCount, index % kAi8OverviewColumnCount);
+        layout->addWidget(cell, index / kAi8ColumnCount, index % kAi8ColumnCount);
     }
-    for (int column = 0; column < kAi8OverviewColumnCount; ++column)
+    for (int column = 0; column < kAi8ColumnCount; ++column)
     {
         layout->setColumnStretch(column, 1);
     }
@@ -2111,7 +2112,7 @@ void Ai8TemperatureOverviewPanel::applyLiveData(
 {
     latest_live_data_ = liveData;
     using namespace Ai8TemperatureControllerProtocol;
-    for (int index = 0; index < kChannelCount; ++index)
+    for (int index = 0; index < kAi8DisplayChannels; ++index)
     {
         const bool known = channelMetadataKnown(liveData, index);
         if (!known && !liveData.alarmStatusValid &&
@@ -2138,7 +2139,7 @@ void Ai8TemperatureOverviewPanel::refreshLabels()
     const bool systemFault = instrumentSystemFault(latest_live_data_);
     const QString instrumentStatus = instrumentStatusText(latest_live_data_, english_);
     setToolTip(instrumentStatus);
-    for (int index = 0; index < Ai8TemperatureControllerProtocol::kChannelCount; ++index)
+    for (int index = 0; index < kAi8DisplayChannels; ++index)
     {
         QLabel *channelLabel = channel_labels_[static_cast<size_t>(index)];
         QLabel *valueLabel = value_labels_[static_cast<size_t>(index)];

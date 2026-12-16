@@ -1,4 +1,5 @@
 #include "FpgaControlPage.h"
+#include "ground/devices/Ai8DisplayChannels.h"
 #include "ground/widgets/NavigationTabs.h"
 #include "shared/theme/PlotSeriesRenderer.h"
 #include "FpgaParameterStorage.h"
@@ -856,13 +857,13 @@ FpgaControlPage::FpgaControlPage(QWidget *parent, QVBoxLayout *motionLayout, QVB
     action(ai8buttons,1,0,"应用 AI8 参数","Apply AI8 settings","fpgaApplyAi8",[this]{emit applyRequested(configuration(),"ai8");});
     auto *tempGrid=new QGridLayout;ai8controls->addLayout(tempGrid);auto *temperature=new QDoubleSpinBox(ai8config);temperature->setObjectName("fpgaAi8Temperature");temperature->setRange(-999.0,2147.4);temperature->setDecimals(1);temperature->setSingleStep(0.1);temperature->setSuffix(" °C");tempGrid->addWidget(temperature,0,0,1,2);
     field(ai8grid,0,"仪表地址","Instrument address","fpgaAi8Address",0x6614,1,80,0,[](const auto &c){return c.ai8.slaveAddress;},[](auto &c,double v){c.ai8.slaveAddress=quint32(v);});
-    field(ai8grid,0,"仪表通道","Instrument channel","fpgaAi8Channel",0x661c,1,8,0,[](const auto &c){return c.ai8.channel;},[](auto &c,double v){c.ai8.channel=quint32(v);},3);
+    field(ai8grid,0,"仪表通道","Instrument channel","fpgaAi8Channel",0x661c,1,VaporView::Ground::kAi8DisplayChannels,0,[](const auto &c){return c.ai8.channel;},[](auto &c,double v){c.ai8.channel=quint32(v);},3);
     field(ai8grid,1,"轮询间隔 / ms","Polling interval / ms","fpgaAi8Interval",0x662c,1,3600000,0,[](const auto &c){return c.ai8.pollIntervalMs;},[](auto &c,double v){c.ai8.pollIntervalMs=quint32(v);});
     field(ai8grid,1,"通信超时 / ms","Timeout / ms","fpgaAi8Timeout",0x6660,1,65535,0,[](const auto &c){return c.ai8.timeoutMs;},[](auto &c,double v){c.ai8.timeoutMs=quint32(v);},3);
     field(ai8grid,2,"重试上限","Retry limit","fpgaAi8Retry",0x6664,0,3,0,[](const auto &c){return c.ai8.retryLimit;},[](auto &c,double v){c.ai8.retryLimit=quint32(v);});
     auto *ai8hint=new QLabel(ai8config);label(ai8hint,QStringLiteral("共享总线固定 19200 / 8N1。保留仪表报警与超时；不会自动修改仪表参数。"),QStringLiteral("Shared bus: 19200 / 8N1. Instrument alarms and timeouts are retained; instrument parameters are not automatically changed."));ai8hint->setWordWrap(true);ai8grid->addWidget(ai8hint,3,0,1,6);
     auto* runtimeChannel=new VaporView::SingleLevelPopupComboBox(ai8config);runtimeChannel->setObjectName("fpgaAi8RuntimeChannel");
-    for(int i=1;i<=8;++i)runtimeChannel->addItem(QStringLiteral("CH%1").arg(i),i);
+    for(int i=1;i<=VaporView::Ground::kAi8DisplayChannels;++i)runtimeChannel->addItem(QStringLiteral("CH%1").arg(i),i);
     runtimeChannel->setProperty("fpgaExtension",VaporView::FpgaExtensions::Ai8Scan);onlineControls_.append(runtimeChannel);tempGrid->addWidget(runtimeChannel,1,1);
     action(tempGrid,1,0,"设置 AI8 温度并读回","Set AI8 temperature & verify","fpgaSetTemperature",[this,temperature,runtimeChannel]{
         if(extensions_&VaporView::FpgaExtensions::Ai8Scan)emit operationRequested({{"op","device_temperature"},{"source",0x46},{"channel",runtimeChannel->currentData().toInt()},{"celsius",temperature->value()}});
@@ -1385,8 +1386,10 @@ FpgaControlConfig FpgaControlPage::configuration() const {
     auto c=config_; for(const auto &f:fields_)f.write(c,f.input->value());
     c.backend=backend_->currentData().toString();c.pressureSource=0x40; c.recordSensors=true;c.recordDlia=true;c.recordRaw=false;return c;
 }
-void FpgaControlPage::setConfiguration(const FpgaControlConfig &c) {
-    config_=c;
+void FpgaControlPage::setConfiguration(const FpgaControlConfig &inputConfig) {
+    config_=inputConfig;
+    config_.ai8.channel=qBound(1u,config_.ai8.channel,quint32(VaporView::Ground::kAi8DisplayChannels));
+    const auto &c=config_;
     const QSignalBlocker navigationBlock(navigationDevice_);
     navigationDevice_->setCurrentIndex(c.sensorParameters.value(0x42).value("navigationDevice").toInt(hardwareValues_.value(0x6280)));
     for(int i=0;i<2;++i)if(cutoff_[i]) {const QSignalBlocker block(cutoff_[i]);cutoff_[i]->setCurrentIndex(cutoff_[i]->findData(c.dlia[i].cutoffHz));}
@@ -1526,6 +1529,11 @@ void FpgaControlPage::updateActions(){
             || (hardwareValues_.value(0x6800)==0x00480100 && hardwareValues_.value(0x6900)==0x00490100);
         w->setEnabled((safety?connected_&&(ready_||hardwareValues_.value(0x6700)==0x00470200):ready_&&!busy_)&&(!bit || (extensions_&bit))&&tec103&&api);
     }refresh_->setEnabled(connected_&&!busy_);
+    if (!(extensions_ & VaporView::FpgaExtensions::Ai8Scan)) {
+        const auto channel = hardwareValues_.value(0x661c);
+        if (channel < 1 || channel > VaporView::Ground::kAi8DisplayChannels)
+            if (auto *button = findChild<QPushButton*>("fpgaSetTemperature")) button->setEnabled(false);
+    }
     const bool motorBlocked=motorLocked();
     for (const auto &view : motorViews_) {
         for (const char *name : {"fpgaMotorRun", "fpgaMotorEnable", "fpgaMotorConfigure", "fpgaMotorZero",
@@ -1743,7 +1751,10 @@ void FpgaControlPage::setHardwareValues(const QMap<quint32,quint32> &v){
                 const QSignalBlocker block(mode);mode->setCurrentIndex(mode->findData(v.value(w+0x4c)));
             }
         }
-        read(0x6614,next.ai8.slaveAddress);read(0x661c,next.ai8.channel);read(0x662c,next.ai8.pollIntervalMs);
+        read(0x6614,next.ai8.slaveAddress);
+        if (v.value(0x661c) >= 1 && v.value(0x661c) <= VaporView::Ground::kAi8DisplayChannels)
+            read(0x661c,next.ai8.channel);
+        read(0x662c,next.ai8.pollIntervalMs);
         read(0x6660,next.ai8.timeoutMs);read(0x6664,next.ai8.retryLimit);
         for(const auto& spec:VaporView::FpgaRemote::sensorParameters())if(v.contains(spec.address))next.sensorParameters[spec.source][spec.key]=double(v.value(spec.address));
         for(const auto& pair : {qMakePair("fpgaTimeEdge",0x1024),qMakePair("fpgaTimeTimeout",0x1028),qMakePair("fpgaArbiter",0x7010),
@@ -1837,6 +1848,7 @@ void FpgaControlPage::setHardwareValues(const QMap<quint32,quint32> &v){
     }
 }
 void FpgaControlPage::updateSensor(const VaporView::FpgaSensor::Reading &r){
+    if(r.ai8Channel && *r.ai8Channel>VaporView::Ground::kAi8DisplayChannels)return;
     if(r.source==0x4a && hardwareValues_.value(0x6800)==0x00480100)return;
     auto *l=sensorLabels_.value(r.source);if(!l)return;latestReadings_[r.source]=r;if(!rerendering_&&connected_)historicalReadings_.remove(r.source);QStringList parts;
     if (!rerendering_) readingTimes_[r.source] = measurementClock_.elapsed();
