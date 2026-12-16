@@ -46,6 +46,10 @@
 class RtkStatusLogTestAccess
 {
 public:
+    static bool serialOutput(RtkConfigDialog& dialog, RtkStreamConfig& config)
+    {
+        return !dialog.usesCorrectionSink() && dialog.buildRtkStreamConfig(&config, nullptr, nullptr, true);
+    }
     static void handle(RtkConfigDialog& dialog, const RtkStreamStats& stats)
     {
         dialog.handleRtkServiceStatus(stats);
@@ -377,6 +381,40 @@ int main(int argc, char **argv)
         require(loopbackResidueMountpoint &&
                     loopbackResidueMountpoint->currentText() == QStringLiteral("AUTO"),
                 "saved AUTO is retained before mountpoint detection");
+    }
+
+    {
+        RtkConfigDialog fpga(nullptr, false);
+        fpga.setUiTestMode(true);
+        fpga.setRtcmCorrectionSink([](const QByteArray&) { return true; }, QStringLiteral("FPGA"));
+        auto *output = fpga.findChild<QComboBox *>(QStringLiteral("rtkOutputPortCombo"));
+        auto *refresh = fpga.findChild<QPushButton *>(QStringLiteral("rtkRefreshPortsButton"));
+        auto *gga = fpga.findChild<QComboBox *>(QStringLiteral("rtkGgaPortCombo"));
+        require(output && output->isEnabled() && output->findData("UI-TEST-RTK") >= 2 &&
+                    refresh && refresh->isEnabled() && gga && !gga->isEnabled() && gga->count() == 1,
+                "FPGA adds PC outputs without changing the GGA source");
+        RtkStreamConfig config;
+        for (int target : {0, 1})
+        {
+            output->setCurrentIndex(target);
+            refresh->click();
+            require(fpga.fpgaRtcmTarget() == target && !RtkStatusLogTestAccess::serialOutput(fpga, config) &&
+                        output->width() >= output->fontMetrics().horizontalAdvance(output->currentText()) + 40,
+                    "FPGA labels fit and refresh preserves the FPGA route");
+        }
+        output->setCurrentIndex(output->findData("UI-TEST-RTK"));
+        refresh->click();
+        fpga.setEnglish(true);
+        fpga.setTransportSupported(false, QStringLiteral("Mailbox unavailable"));
+        fpga.findChild<QLineEdit *>(QStringLiteral("rtkServerEdit"))->setText(QStringLiteral("localhost"));
+        fpga.findChild<QComboBox *>(QStringLiteral("rtkMountpointCombo"))->setEditText(QStringLiteral("AUTO"));
+        require(RtkStatusLogTestAccess::serialOutput(fpga, config) && config.outputPort == "UI-TEST-RTK" &&
+                    config.relayBack == 0 && fpga.fpgaRtcmTarget() == -1,
+                "local serial RTCM bypasses FPGA mailbox and never relays serial GGA");
+        QMetaObject::invokeMethod(&fpga, "onStartClicked");
+        require(fpga.isRunning() && !output->isEnabled() && !refresh->isEnabled(), "running output is locked");
+        QMetaObject::invokeMethod(&fpga, "onStopClicked");
+        require(output->isEnabled() && refresh->isEnabled(), "stopping unlocks FPGA output selection");
     }
 
     {

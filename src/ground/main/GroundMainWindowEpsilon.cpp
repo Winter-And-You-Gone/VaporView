@@ -674,8 +674,8 @@ void MainWindow::syncRtkConfigPageState()
     const bool fpga = isFpgaRelayPath() || (isRemoteSkyMode() && state_->remote_config_session_.applying &&
         state_->remote_config_session_.desired.sensor_transport_path == VaporView::SensorTransportPath::FpgaRelay);
     state_->rtk_config_dialog_->setTransportSupported(!fpga || ((homeFpgaExtensions()&VaporView::FpgaExtensions::EpsilonMailbox) && homeFpgaRegisters().value(0x6280)!=1), fpga
-        ? (state_->is_english_ ? QStringLiteral("VLP1 does not support RTCM forwarding or EPSILON configuration. No serial fallback is used.")
-                              : QStringLiteral("当前 VLP1 不支持 RTCM 转发或 EPSILON 配置；FPGA 模式不使用旁路串口。")) : QString());
+        ? (state_->is_english_ ? QStringLiteral("VLP1 does not support RTCM forwarding or EPSILON configuration. Select a PC serial port for raw RTCM.")
+                              : QStringLiteral("当前 VLP1 不支持 RTCM 转发或 EPSILON 配置；可选择本机串口输出原始 RTCM。")) : QString());
     state_->rtk_config_dialog_->setEpsilonMainAntennaLeverArmApplier([this](
         double x,
         double y,
