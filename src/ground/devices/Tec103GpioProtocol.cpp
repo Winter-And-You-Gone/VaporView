@@ -178,6 +178,66 @@ bool parseValues(const QByteArray& response, Values& values, QString* error)
     return true;
 }
 
+namespace {
+bool readStatus(const Call& call, int logicalChannel, Result& result)
+{
+    qint64 target = 0, enabled = 0, mode = 0, errors = 0;
+    if (!query(call, logicalChannel, "TC1:TG", target, result.message) ||
+        !query(call, logicalChannel, "TC1:ENABLE", enabled, result.message) ||
+        !query(call, logicalChannel, "TC1:MODE", mode, result.message) ||
+        !query(call, logicalChannel, "ERRORCODE", errors, result.message) ||
+        !inRange(target, -40000000, 100000000, "TC1:TG", result.message) ||
+        !inRange(enabled, 0, 1, "TC1:ENABLE", result.message) ||
+        !inRange(mode, 0, 3, "TC1:MODE", result.message) ||
+        !inRange(errors, 0, 65535, "ERRORCODE", result.message)) return false;
+    auto& channel = result.data.channels[std::size_t(logicalChannel - 1)];
+    channel.target_temperature_c = target / 100000.0;
+    channel.output_enabled = enabled != 0;
+    channel.output_mode = int(mode);
+    result.data.error_code = quint16(errors);
+    return true;
+}
+
+Result readMeasurements(const Call& call, Result result, bool useBatchPwm)
+{
+    const int logicalChannel = result.logicalChannel;
+    Values measurements;
+    if (!exchange(call, logicalChannel, "DATADEMAND=1@", measurements, result.message)) return result;
+    for (const auto key : {"TC1:TCADJTEMP", "TC1:RESISTOR", "SINTERIORTEMP"}) {
+        if (!measurements.contains(key)) {
+            result.message = QStringLiteral("TEC103 测量应答缺少 %1，不使用 TC2 占位值。")
+                .arg(QString::fromLatin1(key));
+            return result;
+        }
+    }
+    if (!inRange(measurements.value("TC1:RESISTOR"), 0, 500000000000LL, "TC1:RESISTOR", result.message) ||
+        !inRange(measurements.value("SINTERIORTEMP"), -20, 120, "SINTERIORTEMP", result.message)) return result;
+    auto& channel = result.data.channels[std::size_t(logicalChannel - 1)];
+    // TEC103/4370 reports hundredths of a percent in DATADEMAND (1800 = 18%).
+    const auto pwm = measurements.constFind("TC1:PWM");
+    if (useBatchPwm && pwm != measurements.cend() && *pwm >= -10000 && *pwm <= 10000) {
+        channel.output_percent = *pwm / 100.0;
+    } else {
+        qint64 duty = 0;
+        if (!query(call, logicalChannel, "TC1:PWMDUTY", duty, result.message) ||
+            !inRange(duty, -2000000, 2000000, "TC1:PWMDUTY", result.message)) return result;
+        channel.output_percent = duty / 20000.0;
+    }
+    const auto actual = measurements.value("TC1:TCADJTEMP");
+    const bool temperatureValid = actual != 999999999 && actual >= -40000000 && actual <= 100000000;
+    channel.measured_temperature_c = temperatureValid ? actual / 100000.0 : std::numeric_limits<double>::quiet_NaN();
+    channel.sensor_resistance_ohm = measurements.value("TC1:RESISTOR") / 1000000.0;
+    result.data.internal_temperature_c = double(measurements.value("SINTERIORTEMP"));
+    result.data.timestamp = std::chrono::steady_clock::now();
+    result.data.valid = temperatureValid;
+    result.channelValid[std::size_t(logicalChannel - 1)] = temperatureValid;
+    result.success = true;
+    if (!temperatureValid) result.message = QStringLiteral("TEC103 返回无效测温值，保留真实输出状态并将该口测量标为无效。");
+    return result;
+}
+
+}
+
 Result read(const Call& call, int logicalChannel, bool full, const std::function<void()>& onIdentity)
 {
     Result result;
@@ -193,45 +253,22 @@ Result read(const Call& call, int logicalChannel, bool full, const std::function
         if (onIdentity) onIdentity();
         if (!fullConfiguration(call, logicalChannel, result.data, result.message)) return result;
     }
-    Values measurements;
-    if (!exchange(call, logicalChannel, "DATADEMAND=1@", measurements, result.message)) return result;
-    for (const auto key : {"TC1:TCADJTEMP", "TC1:RESISTOR", "SINTERIORTEMP"}) {
-        if (!measurements.contains(key)) {
-            result.message = QStringLiteral("TEC103 测量应答缺少 %1，不使用 TC2 占位值。")
-                .arg(QString::fromLatin1(key));
-            return result;
-        }
+    if (!readStatus(call, logicalChannel, result)) return result;
+    return readMeasurements(call, std::move(result), false);
+}
+
+Result poll(const Call& call, int logicalChannel, const TemperatureControllerData& previous, bool refreshStatus)
+{
+    Result result;
+    result.logicalChannel = logicalChannel;
+    if (!call || !validChannel(logicalChannel)) {
+        result.message = QStringLiteral("TEC103 物理通道必须为 1 或 2，且 UART 后端必须可用。");
+        return result;
     }
-    qint64 target = 0, duty = 0, enabled = 0, mode = 0, errors = 0;
-    if (!query(call, logicalChannel, "TC1:TG", target, result.message) ||
-        !query(call, logicalChannel, "TC1:PWMDUTY", duty, result.message) ||
-        !query(call, logicalChannel, "TC1:ENABLE", enabled, result.message) ||
-        !query(call, logicalChannel, "TC1:MODE", mode, result.message) ||
-        !query(call, logicalChannel, "ERRORCODE", errors, result.message)) return result;
-    if (!inRange(target, -40000000, 100000000, "TC1:TG", result.message) ||
-        !inRange(duty, -2000000, 2000000, "TC1:PWMDUTY", result.message) ||
-        !inRange(enabled, 0, 1, "TC1:ENABLE", result.message) ||
-        !inRange(mode, 0, 3, "TC1:MODE", result.message) ||
-        !inRange(errors, 0, 65535, "ERRORCODE", result.message) ||
-        !inRange(measurements.value("TC1:RESISTOR"), 0, 500000000000LL, "TC1:RESISTOR", result.message) ||
-        !inRange(measurements.value("SINTERIORTEMP"), -20, 120, "SINTERIORTEMP", result.message)) return result;
-    auto& channel = result.data.channels[std::size_t(logicalChannel - 1)];
-    const auto actual = measurements.value("TC1:TCADJTEMP");
-    const bool temperatureValid = actual != 999999999 && actual >= -40000000 && actual <= 100000000;
-    channel.target_temperature_c = target / 100000.0;
-    channel.measured_temperature_c = temperatureValid ? actual / 100000.0 : std::numeric_limits<double>::quiet_NaN();
-    channel.sensor_resistance_ohm = measurements.value("TC1:RESISTOR") / 1000000.0;
-    channel.output_percent = duty / 20000.0;
-    channel.output_enabled = enabled != 0;
-    channel.output_mode = int(mode);
-    result.data.internal_temperature_c = double(measurements.value("SINTERIORTEMP"));
-    result.data.error_code = quint16(errors);
-    result.data.timestamp = std::chrono::steady_clock::now();
-    result.data.valid = temperatureValid;
-    result.channelValid[std::size_t(logicalChannel - 1)] = temperatureValid;
-    result.success = true;
-    if (!temperatureValid) result.message = QStringLiteral("TEC103 返回无效测温值，保留真实输出状态并将该口测量标为无效。");
-    return result;
+    result.data = previous;
+    result.data.valid = false;
+    if (refreshStatus && !readStatus(call, logicalChannel, result)) return result;
+    return readMeasurements(call, std::move(result), true);
 }
 
 Result writeVerified(const Call& call, int logicalChannel, const QVector<Setting>& settings)

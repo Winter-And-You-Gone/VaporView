@@ -23,6 +23,7 @@ struct Instrument {
         {"TC1:POLYOMIAL",0},{"TC1:AUTOPID",0},{"TC1:STARTUPDELAY",3},{"CONTMODE",0},{"OVERTTEMP",1}};
     QList<QPair<int,QByteArray>> requests;
     qint64 actual=2512345;
+    QByteArray pwm="TC1:PWM=1800@";
     bool ignoreWrite=false,failWrite=false,badBase64=false,echoWrite=false,errorWrite=false,nackWrite=false;
 
     QJsonObject operator()(const QJsonObject& request)
@@ -35,7 +36,7 @@ struct Instrument {
         requests.append({channel,command});
         QByteArray response;
         if(command=="DATADEMAND=1@") {
-            response="TC1:TCADJTEMP="+QByteArray::number(actual)+"@TC1:RESISTOR=11000000000@TC1:PWM=1800@"
+            response="TC1:TCADJTEMP="+QByteArray::number(actual)+"@TC1:RESISTOR=11000000000@"+pwm+
                 "TC2:TCADJTEMP=0@TC2:RESISTOR=0@TC2:PWM=0@SINTERIORTEMP=34@\r\n";
         } else if(command=="INQUIRE=1@") {
             for(const auto key:{"TEC","TC1:TG","TC1:ENABLE","TC1:LIMITED","TC1:MODE","TC1:KP","TC1:KI","TC1:KD",
@@ -104,6 +105,32 @@ int main(int argc,char** argv)
     instrument.requests.clear();
     auto light=Protocol::read(call,1,false);
     require(light.success && instrument.requests.size()==6 && light.channelValid[0] && !light.channelValid[1],"light poll has a fixed read-only query set");
+    instrument.requests.clear();
+    instrument.values["TC1:TG"]=2700000;
+    instrument.values["ERRORCODE"]=4;
+    instrument.actual=2600000;
+    auto fast=Protocol::poll(call,2,full.data,false);
+    require(fast.success && instrument.requests.size()==1 && instrument.requests.first().second=="DATADEMAND=1@"
+        && fast.data.channels[1].measured_temperature_c==26 && fast.data.channels[1].output_percent==18
+        && fast.data.channels[1].target_temperature_c==27.3 && fast.data.channels[1].kp==200 && fast.data.error_code==0,
+        "one batch refreshes measurements and retains the last confirmed status and PID");
+    instrument.requests.clear();
+    instrument.pwm="TC1:PWM=-1234@";
+    const auto slow=Protocol::poll(call,2,fast.data,true);
+    require(slow.success && instrument.requests.size()==5 && slow.data.channels[1].output_percent==-12.34
+        && slow.data.channels[1].target_temperature_c==27 && slow.data.error_code==4,
+        "slow poll refreshes four status fields and reads signed batch PWM");
+    for(const auto& pwm : {QByteArray(),QByteArray("TC1:PWM=10001@")}) {
+        instrument.pwm=pwm;
+        instrument.requests.clear();
+        fast=Protocol::poll(call,2,slow.data,false);
+        require(fast.success && instrument.requests.size()==2 && instrument.requests.last().second=="TC1:PWMDUTY=?@"
+            && fast.data.channels[1].output_percent==-2 && fast.data.error_code==4,
+            "missing or invalid TC1 PWM falls back to native duty while retaining the alarm");
+    }
+    instrument.pwm="TC1:PWM=1800@";
+    instrument.values["TC1:TG"]=2730000;
+    instrument.values["ERRORCODE"]=0;
     instrument.actual=999999999;
     light=Protocol::read(call,1,false);
     require(light.success && !light.data.valid && !light.channelValid[0] && std::isnan(light.data.channels[0].measured_temperature_c)

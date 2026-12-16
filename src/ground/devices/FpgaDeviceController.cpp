@@ -67,7 +67,7 @@ FpgaDeviceController::FpgaDeviceController(std::unique_ptr<FpgaUsbTransport> tra
     qRegisterMetaType<LogRecord>();
     qRegisterMetaType<TemperatureControllerData>();
     presentationTimer_.setParent(this); statusTimer_.setParent(this);watchdogTimer_.setParent(this);
-    tec103Timer_.setParent(this);tec103Timer_.setInterval(1000);
+    tec103Timer_.setParent(this);tec103Timer_.setTimerType(Qt::PreciseTimer);tec103Timer_.setInterval(1000);
     dropTimer_.setParent(this);dropTimer_.setSingleShot(true);dropTimer_.setInterval(5000);
     connect(&dropTimer_,&QTimer::timeout,this,&FpgaDeviceController::flushDropSummary);
     connect(&tec103Timer_,&QTimer::timeout,this,&FpgaDeviceController::pollTec103);
@@ -512,7 +512,7 @@ void FpgaDeviceController::advance()
             extensionRequest_={};emit extensionCompleted(extensionResult_);
         }
         if(!polling)emit snapshot(nowUs(),{{"event","operation_completed"},{"operation",operation_},{"configuration",configuration_.toJson()},{"result",extensionResult_}});
-        if(wasBackground && ready_ && tec103Enabled_ && !tec103PollPending_[0] && !tec103PollPending_[1])
+        if(wasBackground && ready_ && tec103Enabled_ && std::exchange(tec103PollDeferred_,false))
             QTimer::singleShot(0,this,&FpgaDeviceController::pollTec103);
         return;
     }
@@ -1261,7 +1261,7 @@ void FpgaDeviceController::setSensorEnabled(quint16 source, bool enable)
 
 void FpgaDeviceController::stopTec103()
 {
-    ++tec103Generation_;tec103Timer_.stop();tec103Enabled_=false;tec103PollPending_.fill(false);
+    ++tec103Generation_;tec103PollDeferred_=false;tec103Timer_.stop();tec103Enabled_=false;tec103PollPending_.fill(false);
     tec103PortEnabled_.fill(false);tec103PortConnected_.fill(false);tec103PortIdentifying_.fill(false);
     tec103Identified_.fill(false);tec103Online_.fill(false);tec103Valid_.fill(false);tec103IdentifyFailures_.fill(0);
     uartFaults_ = {};
@@ -1427,7 +1427,9 @@ void FpgaDeviceController::submitTec103Exchange(QJsonObject request,
 
 void FpgaDeviceController::pollTec103()
 {
-    if (!tec103Enabled_ || !ready_ || busy_) return;
+    if (!tec103Enabled_ || !ready_) return;
+    if (backgroundRefresh_ || backgroundStatusDue_) tec103PollDeferred_ = true;
+    if (busy_) return;
     // Let in-flight TEC103 polls finish, then service the overdue register snapshot
     // before starting another poll. Otherwise the timers can repeatedly collide.
     if (backgroundStatusDue_) {
@@ -1470,7 +1472,12 @@ void FpgaDeviceController::pollTec103Port(int i)
         },Qt::QueuedConnection);
         timeout.start(16000);loop.exec();return *result;
     };
-    QMetaObject::invokeMethod(tec103Worker_,[owner,generation,identified,revision,i,call] {
+    const auto previous = tec103PortData_[i];
+    const auto now = std::chrono::steady_clock::now();
+    const bool refreshStatus = !identified || !tec103Online_[i] || tec103Timer_.interval() >= 1000
+        || now >= tec103NextStatus_[i];
+    if (refreshStatus) tec103NextStatus_[i] = now + std::chrono::seconds(1);
+    QMetaObject::invokeMethod(tec103Worker_,[owner,generation,identified,revision,i,call,previous,refreshStatus] {
             const auto onIdentity = [owner,generation,revision,i] {
                 if (owner) QMetaObject::invokeMethod(owner,[owner,generation,revision,i] {
                     if (!owner || generation!=owner->tec103Generation_ || revision!=owner->tec103Revision_[i]) return;
@@ -1484,7 +1491,8 @@ void FpgaDeviceController::pollTec103Port(int i)
                     }
                 },Qt::QueuedConnection);
             };
-        const auto result=Tec103GpioProtocol::read(call,i+1,!identified,onIdentity);
+        const auto result = identified ? Tec103GpioProtocol::poll(call, i+1, previous, refreshStatus)
+                                       : Tec103GpioProtocol::read(call, i+1, true, onIdentity);
         if(owner)QMetaObject::invokeMethod(owner,[owner,generation,identified,revision,i,result] {
             if(!owner || generation!=owner->tec103Generation_)return;
             owner->tec103PollPending_[i]=false;
@@ -1502,8 +1510,8 @@ void FpgaDeviceController::pollTec103Port(int i)
                 if(!result.channelValid[size_t(i)] && !result.message.isEmpty())
                     errors.append(QStringLiteral("LC%1：%2").arg(i).arg(result.message));
                 if(!identified) {
-                    channel=incoming;owner->tec103PortData_[size_t(i)]=result.data;
                     owner->tec103Identified_[size_t(i)]=true;
+                    owner->tec103NextStatus_[i] = std::chrono::steady_clock::now() + std::chrono::seconds(1);
                     LogRecord record;record.source=QStringLiteral("Ground");record.category=QStringLiteral("device.temperature.identity");record.level=LogLevel::Info;
                     record.message=QStringLiteral("LC%1 已识别 TEC103，原始固件号 4370，逻辑通道 %2 对应实体内部 TC1。").arg(i).arg(i+1);
                     record.fields={{"event","tec103_gpio_identified"},{"logical_channel",i+1},{"uart_bridge",QStringLiteral("LC%1").arg(i)},
@@ -1511,14 +1519,8 @@ void FpgaDeviceController::pollTec103Port(int i)
                     LogService::addCallLocation(record,VAPORVIEW_LOG_FILE,VAPORVIEW_LOG_FUNCTION,VAPORVIEW_LOG_LINE);
                     emit owner->logRecordGenerated(record);
                 }
-                else {
-                    channel.target_temperature_c=incoming.target_temperature_c;
-                    channel.measured_temperature_c=incoming.measured_temperature_c;
-                    channel.sensor_resistance_ohm=incoming.sensor_resistance_ohm;
-                    channel.output_percent=incoming.output_percent;
-                    channel.output_enabled=incoming.output_enabled;channel.output_mode=incoming.output_mode;
-                }
-                owner->tec103PortData_[size_t(i)].error_code=result.data.error_code;
+                channel = incoming;
+                owner->tec103PortData_[i] = result.data;
             } else {
                 channel.measured_temperature_c=channel.output_percent=channel.sensor_resistance_ohm=std::numeric_limits<double>::quiet_NaN();
                 errors.append(QStringLiteral("LC%1：%2").arg(i).arg(result.message));
