@@ -437,13 +437,14 @@ int main(int argc,char** argv) {
             && std::isfinite(partialData.channels[0].measured_temperature_c)
             && std::isnan(partialData.channels[1].measured_temperature_c);}),
             "one connected TEC103 remains usable while the second signal wire is absent");
-        check(partialDetail.contains(QStringLiteral("LC0：已连接")) && partialDetail.contains(QStringLiteral("LC1：未连接"))
-            && partialData.device_address==-1 && partialData.controller_mode==-1 && partialData.overtemp_output_mode==-1,
-            "partial connection reports each port and never invents shared metadata");
         check(waitFor([&] {bool partialSucceeded=false;for(const auto& record:partialLogs)
             partialSucceeded|=record.fields.value("reason_code")=="TEC103_PARTIAL_CONNECTION"
                 && record.fields.value("result")=="succeeded";
         return partialSucceeded;}),"the available instrument completes the connection with an explicit partial result");
+        check(partialDetail.contains(QStringLiteral("LC0：已连接 TEC103"))
+            && partialDetail.contains(QStringLiteral("LC1：通信无有效应答，输出状态未知"))
+            && partialData.device_address==-1 && partialData.controller_mode==-1 && partialData.overtemp_output_mode==-1,
+            "partial connection keeps the unresponsive port's output and shared metadata unknown while polling");
         partialTransport->injectFault("tec103_lc1_reconnected");
         check(waitFor([&]{return partial.temperatureConnected() && partialData.valid
             &&std::isfinite(partialData.channels[1].measured_temperature_c)
