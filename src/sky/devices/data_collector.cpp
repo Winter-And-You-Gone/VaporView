@@ -4389,8 +4389,8 @@ bool TemperatureControllerCollector::checkDeviceResponse()
     logStructured(LogLevel::Error,
                   "device.temperature.state",
                   "temperature_controller_model_read_failed",
-                  "RD105 温控器型号读取失败。",
-                  {{"device", "RD105"},
+                  "TEC103 温控器型号读取失败。",
+                  {{"device", "TEC103"},
                    {"command", "TEC"},
                    {"error_code", "COMMAND_VERIFY_FAILED"}});
     return false;
@@ -4404,8 +4404,8 @@ bool TemperatureControllerCollector::checkDeviceResponse()
     logStructured(LogLevel::Error,
                   "device.temperature.state",
                   "temperature_controller_firmware_read_failed",
-                  "RD105 温控器版本号读取失败。",
-                  {{"device", "RD105"},
+                  "TEC103 温控器版本号读取失败。",
+                  {{"device", "TEC103"},
                    {"command", "FPV"},
                    {"error_code", "COMMAND_VERIFY_FAILED"}});
     return false;
@@ -4419,13 +4419,13 @@ bool TemperatureControllerCollector::checkDeviceResponse()
     logStructured(LogLevel::Error,
                   "device.temperature.state",
                   "temperature_controller_parameters_read_failed",
-                  "RD105 温控器参数读取失败。",
-                  {{"device", "RD105"},
+                  "TEC103 温控器参数读取失败。",
+                  {{"device", "TEC103"},
                    {"command", "INQUIRE"},
                    {"error_code", "COMMAND_VERIFY_FAILED"}});
     return false;
   }
-  channel_count_ = response.find("TC2:TG=") == std::string::npos ? 1 : 2;
+  channel_count_ = 1;
   static constexpr const char *kRequiredParameters[] = {
       "TC1:TG=", "TC1:LIMITED=", "TC1:MODE=", "TC1:ENABLE=", "TC1:KP=",
       "TC1:KI=", "TC1:KD=", "TC1:RP=", "TC1:BX=", "TC1:PT1000RP=",
@@ -4443,8 +4443,8 @@ bool TemperatureControllerCollector::checkDeviceResponse()
     logStructured(LogLevel::Error,
                   "device.temperature.state",
                   "temperature_controller_parameters_incomplete",
-                  "RD105 温控器参数读取不完整。",
-                  {{"device", "RD105"},
+                  "TEC103 温控器参数读取不完整。",
+                  {{"device", "TEC103"},
                    {"command", "INQUIRE"},
                    {"error_code", "COMMAND_VERIFY_FAILED"}});
     return false;
@@ -4694,6 +4694,20 @@ bool TemperatureControllerCollector::restoreFactoryDefaults()
                         500);
 }
 
+bool TemperatureControllerCollector::refreshTc1()
+{
+  TemperatureControllerData sample;
+  if (!readSnapshot(sample)) return false;
+  DataCallback callback;
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    latest_data_ = sample;
+    callback = data_callback_;
+  }
+  if (callback) callback();
+  return true;
+}
+
 void TemperatureControllerCollector::run()
 {
   while (running_.load())
@@ -4717,9 +4731,14 @@ void TemperatureControllerCollector::run()
     }
     else
     {
-      std::lock_guard<std::mutex> lock(mutex_);
-      latest_data_.valid = false;
-      latest_data_.error_message = "RD105温控器读取失败";
+      DataCallback callback;
+      {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (latest_data_.valid) callback = data_callback_;
+        latest_data_ = {};
+        latest_data_.error_message = "TEC103 温控器读取失败";
+      }
+      if (callback) callback();
     }
 
     const int interval_ms = std::max(1, 1000 / std::max(1, getSampleRate()));

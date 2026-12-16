@@ -3457,8 +3457,8 @@ void TemperatureControllerPanel::updateChannelTexts()
         controller_mode_combo_->setItemText(2, is_english_ ? QStringLiteral("CH2 output follows CH1") : QStringLiteral("通道2跟随输出"));
         controller_mode_combo_->setItemText(3, is_english_ ? QStringLiteral("Combined") : QStringLiteral("温差控制+跟随输出"));
         controller_mode_combo_->setToolTip(is_english_
-            ? QStringLiteral("RD105 CONTMODE. Modes 2 and 3 require a resistor temperature sensor on channel 2.")
-            : QStringLiteral("RD105 CONTMODE。使用模式2和3时，通道2传感器接口应接入电阻温度传感器。"));
+            ? QStringLiteral("TEC103 CONTMODE. Modes 2 and 3 require a resistor temperature sensor on channel 2.")
+            : QStringLiteral("TEC103 CONTMODE。使用模式2和3时，通道2传感器接口应接入电阻温度传感器。"));
         fitControllerModeComboWidth();
     }
     configureTecDeviceSwitch(device_selector_, is_english_);
@@ -3574,8 +3574,8 @@ void TemperatureControllerPanel::updateChannelTexts()
             channel.auto_pid_combo->setItemText(2, is_english_ ? QStringLiteral("Realtime optimize (reserved)") : QStringLiteral("实时优化(预留)"));
             fitTemperatureComboWidth(channel.auto_pid_combo, kTemperatureControllerAutoPidTextWidthReserve);
             channel.auto_pid_combo->setToolTip(is_english_
-                ? QStringLiteral("RD105 AUTOPID: off, PID auto-tune, or reserved realtime optimization.")
-                : QStringLiteral("RD105 AUTOPID：关闭、PID自整定，或预留的实时优化。"));
+                ? QStringLiteral("TEC103 AUTOPID: off, PID auto-tune, or reserved realtime optimization.")
+                : QStringLiteral("TEC103 AUTOPID：关闭、PID自整定，或预留的实时优化。"));
         }
         if (channel.sensor_model_group)
         {
@@ -3586,8 +3586,8 @@ void TemperatureControllerPanel::updateChannelTexts()
                 QStringLiteral("MF501"),
             };
             const QString tooltip = is_english_
-                ? QStringLiteral("RD105 POLYOMIAL register: B-value, PT, Steinhart-Hart, or MF501 model.")
-                : QStringLiteral("RD105 POLYOMIAL 寄存器：B 值、PT、Steinhart-Hart 或 MF501 模型。");
+                ? QStringLiteral("TEC103 POLYOMIAL register: B-value, PT, Steinhart-Hart, or MF501 model.")
+                : QStringLiteral("TEC103 POLYOMIAL 寄存器：B 值、PT、Steinhart-Hart 或 MF501 模型。");
             if (channel.sensor_model_selector)
             {
                 channel.sensor_model_selector->setToolTip(tooltip);
@@ -3602,7 +3602,7 @@ void TemperatureControllerPanel::updateChannelTexts()
             }
         }
     }
-    if (status_label_ && status_label_->text().isEmpty()) setCommandStatus(is_english_ ? QStringLiteral("Writes are confirmed by reading back from RD105.") : QStringLiteral("写入命令会在天空端读回确认后才返回成功。"));
+    if (status_label_ && status_label_->text().isEmpty()) setCommandStatus(is_english_ ? QStringLiteral("Writes are confirmed by reading back from TEC103.") : QStringLiteral("写入命令会在天空端读回确认后才返回成功。"));
     QTimer::singleShot(0, this, [this]() {
         const int channelIndex = std::clamp(selected_channel_index_, 0, 1);
         alignChannelTopControlFields(channelIndex);
@@ -3822,8 +3822,14 @@ void TemperatureControllerPanel::clearTemperatureHistory()
     updateTemperaturePlots();
 }
 
-void TemperatureControllerPanel::updateData(const VaporView::TemperatureControllerData& controllerData, double recordedSeconds)
+void TemperatureControllerPanel::updateData(const VaporView::TemperatureControllerData& sample, double recordedSeconds)
 {
+    auto controllerData = sample;
+    if (sample.direct) {
+        const int index = remoteTec103Selected() ? 1 : 0;
+        controllerData.selectTec103(index);
+        controllerData.valid = sample.endpoints[index].valid;
+    }
     internal_temperature_label_->setText(fixedDecimalWithUnit(controllerData.valid ? controllerData.internal_temperature_c : std::numeric_limits<double>::quiet_NaN(), 2, 8, QStringLiteral("°C")));
     error_code_label_->setText(controllerData.valid ? QStringLiteral("0x%1").arg(controllerData.error_code, 4, 16, QLatin1Char('0')).toUpper() : QStringLiteral("---"));
     if (controller_mode_combo_)
@@ -3851,8 +3857,8 @@ void TemperatureControllerPanel::updateData(const VaporView::TemperatureControll
         error_text_label_ = new QLabel(this);
     }
     error_code_label_->setToolTip(controllerData.valid && controllerData.error_code != 0
-        ? (is_english_ ? QStringLiteral("RD105 reported an error bitmask. Check the controller/manual before enabling output.")
-                       : QStringLiteral("RD105 返回错误位掩码。开启输出前请检查温控器和手册。"))
+        ? (is_english_ ? QStringLiteral("TEC103 reported an error bitmask. Check the controller/manual before enabling output.")
+                       : QStringLiteral("TEC103 返回错误位掩码。开启输出前请检查温控器和手册。"))
         : (is_english_ ? QStringLiteral("No error reported") : QStringLiteral("未报告错误")));
     auto hasEditorFocus = [](QWidget *widget) {
         QWidget *focus = QApplication::focusWidget();
@@ -3901,7 +3907,7 @@ void TemperatureControllerPanel::updateData(const VaporView::TemperatureControll
             ? QString::number(controllerData.internal_temperature_c, 'f', 0)
             : QStringLiteral("---"));
     }
-    if (controllerData.valid)
+    if (sample.valid)
     {
         const double sampleTimeSeconds = recordedSeconds >= 0 ? recordedSeconds : localClockSeconds();
         // Keep acquisition history independent of the main window refresh rate.
@@ -3930,8 +3936,8 @@ void TemperatureControllerPanel::updateData(const VaporView::TemperatureControll
         }
         last_temperature_timestamp_ = controllerData.timestamp;
     }
-    updateChannelData(0, controllerData.channels[0], controllerData.valid);
-    updateChannelData(1, controllerData.channels[1], controllerData.valid);
+    for (int i = 0; i < 2; ++i)
+        updateChannelData(i, sample.channels[i], sample.direct ? sample.endpoints[i].valid : sample.valid);
     updateTemperaturePlots();
 }
 

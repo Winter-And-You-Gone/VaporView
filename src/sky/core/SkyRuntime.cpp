@@ -1069,7 +1069,8 @@ SkyDashboardSnapshot SkyRuntime::dashboardSnapshot() const
     snapshot.ptb_stale = deviceStale(SkyDeviceId::Ptb, nowUs, 3'000'000ULL);
     snapshot.hc2a_stale = deviceStale(SkyDeviceId::Hc2a, nowUs, 3'000'000ULL);
     snapshot.lidar_stale = deviceStale(SkyDeviceId::Lidar, nowUs, 2'000'000ULL);
-    snapshot.temperature_controller_stale = deviceStale(SkyDeviceId::TemperatureController, nowUs, 3'000'000ULL);
+    snapshot.temperature_controller_stale = deviceStale(SkyDeviceId::TemperatureController, nowUs, 3'000'000ULL) &&
+        deviceStale(SkyDeviceId::Tec103Remote, nowUs, 3'000'000ULL);
     snapshot.ai8_temperature_controller_stale = deviceStale(SkyDeviceId::Ai8TemperatureController, nowUs, 3'000'000ULL);
     snapshot.waveform_stale = deviceStale(SkyDeviceId::WaveTcp, nowUs, 3'000'000ULL);
     return snapshot;
@@ -1451,7 +1452,8 @@ void SkyRuntime::sendTemperatureControllerStatus()
 {
     const DeviceStatusItem status = device_manager_.status(SkyDeviceId::TemperatureController);
     const quint64 nowUs = currentTimestampUs();
-    if (!connectedAndFresh(status, nowUs, 3'000'000ULL))
+    if (!connectedAndFresh(status, nowUs, 3'000'000ULL) &&
+        !connectedAndFresh(device_manager_.status(SkyDeviceId::Tec103Remote), nowUs, 3'000'000ULL))
     {
         return;
     }
@@ -1853,8 +1855,9 @@ void SkyRuntime::submitCommand(const CommandMessage& command,
         }
         return;
     }
-    if (quint16(command.command_id) >= quint16(CommandId::SetTemperatureTarget) &&
-        quint16(command.command_id) <= quint16(CommandId::SetTemperatureStartupDelay))
+    if ((quint16(command.command_id) >= quint16(CommandId::SetTemperatureTarget) &&
+         quint16(command.command_id) <= quint16(CommandId::SetTemperatureStartupDelay)) ||
+        (command.command_id == CommandId::QueryDeviceStatus && !command.payload.isEmpty()))
     {
         auto work = device_manager_.prepareTemperatureOperation(command);
         if (device_command_thread_.joinable()) device_command_thread_.join();
@@ -2072,7 +2075,12 @@ SkyCommandResult SkyRuntime::executeCommand(const CommandMessage& command)
             result.ack = makeAck(command, CommandErrorCode::InvalidPayload);
             return result;
         }
-        if (device_manager_.status(SkyDeviceId::TemperatureController).state != DeviceState::Connected)
+        if (request.device_id != SkyDeviceId::TemperatureController &&
+            request.channel != (request.device_id == SkyDeviceId::Tec103Remote ? 2 : 1)) {
+            result.ack = makeAck(command, CommandErrorCode::InvalidPayload);
+            return result;
+        }
+        if (device_manager_.status(request.device_id).state != DeviceState::Connected)
         {
             result.ack = makeAck(command, CommandErrorCode::DeviceNotConnected);
             return result;
@@ -2481,22 +2489,22 @@ SkyCommandResult SkyRuntime::executeCommand(const CommandMessage& command)
     case CommandId::SetTemperatureControllerMode:
         return temperatureCommand([this](const TemperatureControllerCommand& request) {
             CommandErrorCode error = CommandErrorCode::Ok;
-            return device_manager_.setTemperatureControllerMode(request.controller_mode, &error);
+            return device_manager_.setTemperatureControllerMode(request.controller_mode, &error, request.channel);
         }, false);
     case CommandId::SetTemperatureDeviceAddress:
         return temperatureCommand([this](const TemperatureControllerCommand& request) {
             CommandErrorCode error = CommandErrorCode::Ok;
-            return device_manager_.setTemperatureDeviceAddress(request.device_address, &error);
+            return device_manager_.setTemperatureDeviceAddress(request.device_address, &error, request.channel);
         }, false);
     case CommandId::SetTemperatureRs485Baud:
         return temperatureCommand([this](const TemperatureControllerCommand& request) {
             CommandErrorCode error = CommandErrorCode::Ok;
-            return device_manager_.setTemperatureRs485Baud(request.rs485_baud_index, &error);
+            return device_manager_.setTemperatureRs485Baud(request.rs485_baud_index, &error, request.channel);
         }, false);
     case CommandId::SetTemperatureOvertempOutputMode:
         return temperatureCommand([this](const TemperatureControllerCommand& request) {
             CommandErrorCode error = CommandErrorCode::Ok;
-            return device_manager_.setTemperatureOvertempOutputMode(request.overtemp_output_mode, &error);
+            return device_manager_.setTemperatureOvertempOutputMode(request.overtemp_output_mode, &error, request.channel);
         }, false);
     case CommandId::SetTemperatureSensorConfig:
         return temperatureCommand([this](const TemperatureControllerCommand& request) {
@@ -2504,9 +2512,9 @@ SkyCommandResult SkyRuntime::executeCommand(const CommandMessage& command)
             return device_manager_.setTemperatureSensorConfig(request, &error);
         });
     case CommandId::RestoreTemperatureFactoryDefaults:
-        return temperatureCommand([this](const TemperatureControllerCommand&) {
+        return temperatureCommand([this](const TemperatureControllerCommand& request) {
             CommandErrorCode error = CommandErrorCode::Ok;
-            return device_manager_.restoreTemperatureFactoryDefaults(&error);
+            return device_manager_.restoreTemperatureFactoryDefaults(&error, request.channel);
         }, false);
     case CommandId::EnableWaveformStreaming:
         setWaveformStreamingEnabled(true);
@@ -2648,6 +2656,8 @@ bool SkyRuntime::startSerialPortDetection()
         ? VaporView::HumiditySensorProtocol::Sht45Serial
         : VaporView::HumiditySensorProtocol::Hc2aRoAscii;
     request.temperatureSlaveAddress = config.temperature_controller.slave_address;
+    request.tecRemote = {config.tec103_remote.port, QString::number(config.tec103_remote.baud_rate)};
+    request.tecRemoteSlaveAddress = config.tec103_remote.slave_address;
     request.ai8SlaveAddress = config.ai8_temperature_controller.slave_address;
     serial_port_detection_cancel_requested_.store(false);
     const LogContext operationContext = currentLogContext() ? *currentLogContext() : LogContext{};

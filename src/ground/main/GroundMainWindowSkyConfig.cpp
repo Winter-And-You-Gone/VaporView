@@ -36,6 +36,8 @@ VaporView::SkyConfig unloadedSkyConfig()
     config.lidar.port.clear();
     config.temperature_controller.enabled = false;
     config.temperature_controller.port.clear();
+    config.tec103_remote.enabled = false;
+    config.tec103_remote.port.clear();
     config.ai8_temperature_controller.enabled = false;
     config.ai8_temperature_controller.port.clear();
     return config;
@@ -319,6 +321,7 @@ void MainWindow::refreshRemoteSkySerialPortManualOptionTexts()
                              state_->device_config_.hc2a_port_combo,
                              state_->device_config_.lidar_port_combo,
                              state_->device_config_.temperature_port_combo,
+                             state_->device_config_.tec_remote_port_combo,
                              state_->device_config_.ai8_temperature_port_combo})
     {
         if (!combo || !combo->property(kRemoteSkySerialPortComboProperty).toBool())
@@ -361,6 +364,7 @@ void MainWindow::enterLocalDeviceConfigMode()
                              state_->device_config_.hc2a_port_combo,
                              state_->device_config_.lidar_port_combo,
                              state_->device_config_.temperature_port_combo,
+                             state_->device_config_.tec_remote_port_combo,
                              state_->device_config_.ai8_temperature_port_combo})
     {
         if (combo)
@@ -378,6 +382,7 @@ void MainWindow::enterRemoteSkyDeviceConfigMode()
                              state_->device_config_.hc2a_port_combo,
                              state_->device_config_.lidar_port_combo,
                              state_->device_config_.temperature_port_combo,
+                             state_->device_config_.tec_remote_port_combo,
                              state_->device_config_.ai8_temperature_port_combo})
     {
         if (combo)
@@ -532,6 +537,14 @@ void MainWindow::setRemoteSkyConfigUi(const VaporView::SkyConfig& config)
               config.temperature_controller.port,
               config.temperature_controller.baud_rate,
               config.temperature_controller.frequency_hz);
+    setSerial(state_->device_config_.tec_remote_enabled_check,
+              state_->device_config_.tec_remote_port_combo,
+              state_->device_config_.tec_remote_baud_combo,
+              state_->device_config_.tec_remote_rate_combo,
+              config.tec103_remote.enabled,
+              config.tec103_remote.port,
+              config.tec103_remote.baud_rate,
+              config.tec103_remote.frequency_hz);
     setSerial(state_->device_config_.ai8_temperature_enabled_check,
               state_->device_config_.ai8_temperature_port_combo,
               state_->device_config_.ai8_temperature_baud_combo,
@@ -739,7 +752,7 @@ VaporView::SkyConfig MainWindow::remoteSkyConfigFromDeviceConfigUi(QString *erro
         temperatureSerial.port = config.temperature_controller.port;
         temperatureSerial.baud_rate = config.temperature_controller.baud_rate;
         temperatureSerial.frequency_hz = config.temperature_controller.frequency_hz;
-        if (!readSerial(QStringLiteral("RD105"),
+        if (!readSerial(QStringLiteral("TEC103"),
                         state_->device_config_.temperature_enabled_check,
                         state_->device_config_.temperature_port_combo,
                         state_->device_config_.temperature_baud_combo,
@@ -752,6 +765,24 @@ VaporView::SkyConfig MainWindow::remoteSkyConfigFromDeviceConfigUi(QString *erro
         config.temperature_controller.port = temperatureSerial.port;
         config.temperature_controller.baud_rate = temperatureSerial.baud_rate;
         config.temperature_controller.frequency_hz = temperatureSerial.frequency_hz;
+        VaporView::SerialDeviceConfig tecRemoteSerial;
+        tecRemoteSerial.enabled = config.tec103_remote.enabled;
+        tecRemoteSerial.port = config.tec103_remote.port;
+        tecRemoteSerial.baud_rate = config.tec103_remote.baud_rate;
+        tecRemoteSerial.frequency_hz = config.tec103_remote.frequency_hz;
+        if (!readSerial(QStringLiteral("遥测 TEC103"),
+                        state_->device_config_.tec_remote_enabled_check,
+                        state_->device_config_.tec_remote_port_combo,
+                        state_->device_config_.tec_remote_baud_combo,
+                        state_->device_config_.tec_remote_rate_combo,
+                        tecRemoteSerial))
+        {
+            return config;
+        }
+        config.tec103_remote.enabled = tecRemoteSerial.enabled;
+        config.tec103_remote.port = tecRemoteSerial.port;
+        config.tec103_remote.baud_rate = tecRemoteSerial.baud_rate;
+        config.tec103_remote.frequency_hz = tecRemoteSerial.frequency_hz;
         VaporView::SerialDeviceConfig ai8TemperatureSerial;
         ai8TemperatureSerial.enabled = config.ai8_temperature_controller.enabled;
         ai8TemperatureSerial.port = config.ai8_temperature_controller.port;
@@ -963,6 +994,9 @@ void MainWindow::updateRemoteSkyConfigControlsState()
         state_->device_config_.temperature_port_combo,
         state_->device_config_.temperature_baud_combo,
         state_->device_config_.temperature_rate_combo,
+        state_->device_config_.tec_remote_port_combo,
+        state_->device_config_.tec_remote_baud_combo,
+        state_->device_config_.tec_remote_rate_combo,
         state_->device_config_.ai8_temperature_port_combo,
         state_->device_config_.ai8_temperature_baud_combo,
         state_->device_config_.ai8_temperature_rate_combo,
@@ -986,6 +1020,7 @@ void MainWindow::updateRemoteSkyConfigControlsState()
                                state_->device_config_.hc2a_port_combo,
                                state_->device_config_.lidar_port_combo,
                                state_->device_config_.temperature_port_combo,
+                               state_->device_config_.tec_remote_port_combo,
                                state_->device_config_.ai8_temperature_port_combo})
             if (port) port->setEnabled(false);
     }
@@ -999,6 +1034,7 @@ void MainWindow::updateRemoteSkyConfigControlsState()
                              state_->device_config_.hc2a_enabled_check,
                              state_->device_config_.lidar_enabled_check,
                              state_->device_config_.temperature_enabled_check,
+                             state_->device_config_.tec_remote_enabled_check,
                              state_->device_config_.ai8_temperature_enabled_check,
                              state_->device_config_.tcp_wave_enabled_check})
     {
@@ -1081,7 +1117,9 @@ void MainWindow::requestRemoteSkyConfigIfAvailable(bool force)
         config.hc2a.port = QStringLiteral("UI-TEST-HC2A");
         config.lidar.port = QStringLiteral("UI-TEST-LIDAR");
         config.temperature_controller.enabled = true;
-        config.temperature_controller.port = QStringLiteral("UI-TEST-RD105");
+        config.temperature_controller.port = QStringLiteral("UI-TEST-TEC103");
+        config.tec103_remote.enabled = true;
+        config.tec103_remote.port = QStringLiteral("UI-TEST-遥测 TEC103");
         config.ai8_temperature_controller.enabled = true;
         config.ai8_temperature_controller.port = QStringLiteral("UI-TEST-AI8");
         state_->remote_config_session_.desired = config;

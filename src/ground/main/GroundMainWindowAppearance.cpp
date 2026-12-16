@@ -294,6 +294,18 @@ void MainWindow::loadModernStyleSheet()
     }
 
     state_->base_style_sheet_ += QStringLiteral(R"(
+QComboBox#temperatureOutputModeComboChannel1,
+QComboBox#temperatureOutputModeComboChannel2 {
+    padding-top: 4px;
+    padding-bottom: 4px;
+    min-height: 26px;
+    max-height: 26px;
+}
+QFrame#temperatureChannelTopBar QPushButton[temperatureChannelSelector="true"] {
+    min-height: 28px;
+    max-height: 28px;
+    padding: 0;
+}
 QFrame#waveformPageOuterCard[vaporViewTopLevelCard="true"] > QWidget#sectionTitleBar {
     background-color: @vv-surface-raised;
     border-top-left-radius: 11px;
@@ -1589,6 +1601,7 @@ void MainWindow::syncDeviceConfigNumericColumnFonts()
         state_->device_config_.hc2a_baud_combo,
         state_->device_config_.lidar_baud_combo,
         state_->device_config_.temperature_baud_combo,
+        state_->device_config_.tec_remote_baud_combo,
         state_->device_config_.ai8_temperature_baud_combo,
         state_->device_config_.tcp_wave_port_spin,
     };
@@ -1970,6 +1983,8 @@ void MainWindow::loadLocalDeviceEnabledState()
     loadCheck(state_->device_config_.hc2a_enabled_check, QStringLiteral("local_enabled/hc2a"), config.hc2a.enabled);
     loadCheck(state_->device_config_.lidar_enabled_check, QStringLiteral("local_enabled/lidar"), config.lidar.enabled);
     loadCheck(state_->device_config_.temperature_enabled_check, QStringLiteral("local_enabled/temperature"), config.temperatureController.enabled);
+    loadCheck(state_->device_config_.tec_remote_enabled_check, QStringLiteral("local_enabled/tec_remote"),
+              config.tecRemote.enabled);
     loadCheck(state_->device_config_.ai8_temperature_enabled_check, QStringLiteral("local_enabled/ai8_temperature"), config.ai8TemperatureController.enabled);
     loadCheck(state_->device_config_.tcp_wave_enabled_check, QStringLiteral("local_enabled/wave_tcp"), config.waveTcpEnabled);
     if (isFpgaRelayPath()) syncFpgaDeviceConfigUi();
@@ -1993,6 +2008,7 @@ void MainWindow::saveLocalDeviceEnabledState() const
     saveCheck(QStringLiteral("local_enabled/hc2a"), config.hc2a.enabled);
     saveCheck(QStringLiteral("local_enabled/lidar"), config.lidar.enabled);
     saveCheck(QStringLiteral("local_enabled/temperature"), config.temperatureController.enabled);
+    saveCheck(QStringLiteral("local_enabled/tec_remote"), config.tecRemote.enabled);
     saveCheck(QStringLiteral("local_enabled/ai8_temperature"), config.ai8TemperatureController.enabled);
     saveCheck(QStringLiteral("local_enabled/wave_tcp"), config.waveTcpEnabled);
 }
@@ -2040,6 +2056,8 @@ void MainWindow::loadRememberedInputState()
     loadCombo(state_->device_config_.hc2a_port_combo, QStringLiteral("serial/hc2a_port"));
     loadCombo(state_->device_config_.lidar_port_combo, QStringLiteral("serial/lidar_port"));
     loadCombo(state_->device_config_.temperature_port_combo, QStringLiteral("serial/temperature_port"));
+    loadCombo(state_->device_config_.tec_remote_port_combo, QStringLiteral("serial/tec_remote_port"),
+              QStringLiteral("serial/temperature_remote_port"));
     loadCombo(state_->device_config_.ai8_temperature_port_combo,
               QStringLiteral("serial/ai8_temperature_port"));
     const QString ai8BaudKey = QStringLiteral("serial/ai8_temperature_baud");
@@ -2091,11 +2109,13 @@ void MainWindow::loadRememberedInputState()
                           {QStringLiteral("reason_code"), QStringLiteral("UNSUPPORTED_BAUD_RATE")}});
     }
     loadCombo(state_->device_config_.temperature_baud_combo, QStringLiteral("serial/temperature_baud"));
+    loadCombo(state_->device_config_.tec_remote_baud_combo, QStringLiteral("serial/tec_remote_baud"), QStringLiteral("serial/temperature_remote_baud"));
 
     loadCombo(state_->device_config_.ptb_rate_combo, QStringLiteral("rate/ptb"));
     loadCombo(state_->device_config_.hc2a_rate_combo, QStringLiteral("rate/hc2a"));
     loadCombo(state_->device_config_.lidar_rate_combo, QStringLiteral("rate/lidar"));
     loadCombo(state_->device_config_.temperature_rate_combo, QStringLiteral("rate/temperature"));
+    loadCombo(state_->device_config_.tec_remote_rate_combo, QStringLiteral("rate/tec_remote"), QStringLiteral("rate/temperature_remote"));
     loadLocalDeviceEnabledState();
     QString pressureSource = QStringLiteral("ptb210");
     if (state_->device_config_.ptb_source_combo)
@@ -2290,6 +2310,7 @@ void MainWindow::saveRememberedInputState() const
         saveCombo(QStringLiteral("serial/hc2a_port"), state_->device_config_.hc2a_port_combo);
         saveCombo(QStringLiteral("serial/lidar_port"), state_->device_config_.lidar_port_combo);
         saveCombo(QStringLiteral("serial/temperature_port"), state_->device_config_.temperature_port_combo);
+        saveCombo(QStringLiteral("serial/tec_remote_port"), state_->device_config_.tec_remote_port_combo);
         saveCombo(QStringLiteral("serial/ai8_temperature_port"),
                   state_->device_config_.ai8_temperature_port_combo);
         saveCombo(QStringLiteral("serial/ai8_temperature_baud"),
@@ -2302,6 +2323,7 @@ void MainWindow::saveRememberedInputState() const
         saveCombo(QStringLiteral("serial/hc2a_baud"), state_->device_config_.hc2a_baud_combo);
         saveCombo(QStringLiteral("serial/lidar_baud"), state_->device_config_.lidar_baud_combo);
         saveCombo(QStringLiteral("serial/temperature_baud"), state_->device_config_.temperature_baud_combo);
+        saveCombo(QStringLiteral("serial/tec_remote_baud"), state_->device_config_.tec_remote_baud_combo);
         saveRememberedSensorBaud(
             settings,
             state_->device_config_.ptb_source_combo
@@ -2338,6 +2360,7 @@ void MainWindow::saveRememberedInputState() const
         saveCombo(QStringLiteral("rate/hc2a"), state_->device_config_.hc2a_rate_combo);
         saveCombo(QStringLiteral("rate/lidar"), state_->device_config_.lidar_rate_combo);
         saveCombo(QStringLiteral("rate/temperature"), state_->device_config_.temperature_rate_combo);
+        saveCombo(QStringLiteral("rate/tec_remote"), state_->device_config_.tec_remote_rate_combo);
         saveLocalDeviceEnabledState();
         if (state_->device_config_.ptb_source_combo)
         {
@@ -2390,6 +2413,7 @@ void MainWindow::bindRememberedInputState()
     bindCombo(state_->device_config_.hc2a_port_combo);
     bindCombo(state_->device_config_.lidar_port_combo);
     bindCombo(state_->device_config_.temperature_port_combo);
+    bindCombo(state_->device_config_.tec_remote_port_combo);
     bindCombo(state_->device_config_.ai8_temperature_port_combo);
     bindCombo(state_->device_config_.ai8_temperature_baud_combo);
     bindCombo(state_->device_config_.ai8_temperature_rate_combo);
@@ -2398,10 +2422,12 @@ void MainWindow::bindRememberedInputState()
     bindCombo(state_->device_config_.hc2a_baud_combo);
     bindCombo(state_->device_config_.lidar_baud_combo);
     bindCombo(state_->device_config_.temperature_baud_combo);
+    bindCombo(state_->device_config_.tec_remote_baud_combo);
     bindCombo(state_->device_config_.ptb_rate_combo);
     bindCombo(state_->device_config_.hc2a_rate_combo);
     bindCombo(state_->device_config_.lidar_rate_combo);
     bindCombo(state_->device_config_.temperature_rate_combo);
+    bindCombo(state_->device_config_.tec_remote_rate_combo);
     bindCombo(state_->device_config_.ptb_source_combo);
     bindCombo(state_->device_config_.hc2a_source_combo);
     bindCombo(state_->data_source_mode_combo_);

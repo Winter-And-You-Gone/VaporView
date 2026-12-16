@@ -571,6 +571,29 @@ void testWaveform()
                 parsedCommand.polynomial_exponents[1] == -2,
             "temperature command polynomial values");
 
+    command.device_id = VaporView::SkyDeviceId::Tec103Remote;
+    command.channel = 2;
+    require(VaporView::TelemetryCodec::parseTemperatureControllerCommand(
+                VaporView::TelemetryCodec::serializeTemperatureControllerCommand(command), parsedCommand) &&
+            parsedCommand.device_id == command.device_id && parsedCommand.channel == 2,
+            "direct TEC103 commands carry the explicit device ID");
+    VaporView::TemperatureControllerData pair, tc1;
+    tc1.valid = true;
+    tc1.internal_temperature_c = 26;
+    tc1.channels[0].measured_temperature_c = 22;
+    pair.updateTec103(0, tc1);
+    tc1.internal_temperature_c = 30;
+    tc1.error_code = 12;
+    tc1.channels[0].measured_temperature_c = 27;
+    pair.updateTec103(1, tc1);
+    VaporView::TemperatureControllerData decoded;
+    require(VaporView::TelemetryCodec::parseTemperatureControllerStatus(
+                VaporView::TelemetryCodec::serializeTemperatureControllerStatus(pair), decoded) &&
+            decoded.direct && decoded.channels[0].measured_temperature_c == 22 &&
+            decoded.channels[1].measured_temperature_c == 27 && decoded.endpoints[0].internal == 26 &&
+            decoded.endpoints[1].internal == 30 && decoded.endpoints[1].error == 12,
+            "each TC1 and internal sensor survives telemetry independently");
+
     VaporView::TemperatureControllerData status;
     status.valid = true;
     status.internal_temperature_c = 32.25;

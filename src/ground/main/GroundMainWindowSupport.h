@@ -228,7 +228,7 @@ LogRecord makeTemperatureCommandLogRecord(LogLevel level,
                                           const QString& event,
                                           const QString& message,
                                           QVariantMap fields = {});
-int rememberedTemperatureSlaveAddress();
+int rememberedTemperatureSlaveAddress(bool remote = false);
 QString formatTemperaturePolynomial(qint64 mantissa, int exponent);
 bool parseTemperaturePolynomial(const QString& text, qint64& mantissa, qint16& exponent);
 QString formatTemperatureSensorDecimal(qint64 scaledValue, double scale, int decimals);

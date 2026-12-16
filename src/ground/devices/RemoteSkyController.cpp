@@ -85,7 +85,13 @@ RemoteSkyController::RemoteSkyController(QObject *parent)
                     if (!isCurrentOpenEvent(generation)) return;
                     const qint64 nowMs = QDateTime::currentMSecsSinceEpoch();
                     state_.notePacket(MsgType::TemperatureControllerStatus, nowMs);
-                    state_.noteDeviceData(SkyDeviceId::TemperatureController, nowMs);
+                    if (data.direct) {
+                        for (int i = 0; i < 2; ++i) {
+                            const auto id = i ? SkyDeviceId::Tec103Remote : SkyDeviceId::Tec103InSitu;
+                            if (data.endpoints[i].valid) state_.noteDeviceData(id, nowMs);
+                            else state_.clearDeviceData(id);
+                        }
+                    } else state_.noteDeviceData(SkyDeviceId::TemperatureController, nowMs);
                     emit temperatureControllerStatusUpdated(data);
                 }, Qt::QueuedConnection);
             }, Qt::DirectConnection);

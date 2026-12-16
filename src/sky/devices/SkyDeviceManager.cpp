@@ -159,6 +159,8 @@ bool deviceEnabled(const SkyConfig& config, SkyDeviceId id)
     case SkyDeviceId::Bmp390: return config.bmp390.enabled;
     case SkyDeviceId::Sht45: return config.sht45.enabled;
     case SkyDeviceId::Lidar: return config.lidar.enabled;
+    case SkyDeviceId::Tec103Remote: return config.tec103_remote.enabled;
+    case SkyDeviceId::Tec103InSitu:
     case SkyDeviceId::TemperatureController: return config.temperature_controller.enabled;
     case SkyDeviceId::Ai8TemperatureController: return config.ai8_temperature_controller.enabled;
     case SkyDeviceId::WaveTcp: return config.wave_tcp.enabled;
@@ -617,8 +619,10 @@ void SkyDeviceManager::drainRawEvents()
                 emit lidarRawFrameReceived(event.timestampUs, event.metadata, event.payload);
             }
             break;
+        case SkyDeviceId::Tec103Remote:
+        case SkyDeviceId::Tec103InSitu:
         case SkyDeviceId::TemperatureController:
-            if (temperature_controller_.get() == event.collectorIdentity)
+            if ((event.deviceId == SkyDeviceId::Tec103Remote ? tec103_remote_ : temperature_controller_).get() == event.collectorIdentity)
             {
                 emit laserTemperatureControllerRawResponseReceived(event.timestampUs,
                                                                    event.metadata,
@@ -683,7 +687,7 @@ void SkyDeviceManager::loadConfig(const SkyConfig& config)
     config_ = config;
     config_.normalizeEnvironmentalDevices();
     for (const auto id : {SkyDeviceId::Fpga, SkyDeviceId::Epsilon, SkyDeviceId::Ptb,
-                         SkyDeviceId::Hc2a, SkyDeviceId::Lidar, SkyDeviceId::TemperatureController,
+                         SkyDeviceId::Hc2a, SkyDeviceId::Lidar, SkyDeviceId::TemperatureController, SkyDeviceId::Tec103Remote,
                          SkyDeviceId::Ai8TemperatureController, SkyDeviceId::WaveTcp,
                          SkyDeviceId::Bmp390, SkyDeviceId::Sht45}) {
         mutableStatus(id) = {id, deviceEnabled(config_, id) ? DeviceState::Disconnected : DeviceState::Disabled};
@@ -932,7 +936,9 @@ bool SkyDeviceManager::connectDevice(SkyDeviceId id, CommandErrorCode *errorCode
         return connectWaveTcp(errorCode);
     }
 
-    if (id == SkyDeviceId::TemperatureController)
+    if (id == SkyDeviceId::Tec103Remote)
+        return connectSerialCollector(id, serialConfigFromTemperatureConfig(config_.tec103_remote), errorCode);
+    if (id == SkyDeviceId::TemperatureController || id == SkyDeviceId::Tec103InSitu)
     {
         return connectSerialCollector(id, serialConfigFromTemperatureConfig(config_.temperature_controller), errorCode);
     }
@@ -992,6 +998,10 @@ bool SkyDeviceManager::disconnectDeviceInternal(SkyDeviceId id,
     case SkyDeviceId::Lidar:
         stopCollector(lidar_);
         break;
+    case SkyDeviceId::Tec103Remote:
+        stopCollector(tec103_remote_);
+        break;
+    case SkyDeviceId::Tec103InSitu:
     case SkyDeviceId::TemperatureController:
         stopCollector(temperature_controller_);
         break;
@@ -1050,7 +1060,7 @@ void SkyDeviceManager::connectAll(const QString& correlationId, const QString& s
         connectDevice(SkyDeviceId::Fpga, nullptr, correlationId, sessionId);
         return;
     }
-    for (SkyDeviceId id : {SkyDeviceId::Epsilon, SkyDeviceId::Ptb, SkyDeviceId::Hc2a, SkyDeviceId::Lidar, SkyDeviceId::TemperatureController, SkyDeviceId::Ai8TemperatureController, SkyDeviceId::WaveTcp, SkyDeviceId::Bmp390, SkyDeviceId::Sht45})
+    for (SkyDeviceId id : {SkyDeviceId::Epsilon, SkyDeviceId::Ptb, SkyDeviceId::Hc2a, SkyDeviceId::Lidar, SkyDeviceId::TemperatureController, SkyDeviceId::Tec103Remote, SkyDeviceId::Ai8TemperatureController, SkyDeviceId::WaveTcp, SkyDeviceId::Bmp390, SkyDeviceId::Sht45})
     {
         if (deviceEnabled(config_, id))
         {
@@ -1069,7 +1079,7 @@ void SkyDeviceManager::disconnectAll(bool publishLogs)
     if (fpga_backend_) disconnectDeviceInternal(SkyDeviceId::Fpga, nullptr, publishLogs);
     disconnectDeviceInternal(SkyDeviceId::Bmp390,nullptr,publishLogs);
     disconnectDeviceInternal(SkyDeviceId::Sht45,nullptr,publishLogs);
-    for (SkyDeviceId id : {SkyDeviceId::Epsilon, SkyDeviceId::Ptb, SkyDeviceId::Hc2a, SkyDeviceId::Lidar, SkyDeviceId::TemperatureController, SkyDeviceId::Ai8TemperatureController, SkyDeviceId::WaveTcp})
+    for (SkyDeviceId id : {SkyDeviceId::Epsilon, SkyDeviceId::Ptb, SkyDeviceId::Hc2a, SkyDeviceId::Lidar, SkyDeviceId::TemperatureController, SkyDeviceId::Tec103Remote, SkyDeviceId::Ai8TemperatureController, SkyDeviceId::WaveTcp})
     {
         disconnectDeviceInternal(id, nullptr, publishLogs);
     }
@@ -1109,6 +1119,8 @@ DeviceStatusItem SkyDeviceManager::status(SkyDeviceId id) const
         return hc2a_status_;
     case SkyDeviceId::Lidar:
         return lidar_status_;
+    case SkyDeviceId::Tec103Remote: return tec103_remote_status_;
+    case SkyDeviceId::Tec103InSitu:
     case SkyDeviceId::TemperatureController:
         return temperature_controller_status_;
     case SkyDeviceId::Ai8TemperatureController:
@@ -1127,7 +1139,9 @@ QVector<DeviceStatusItem> SkyDeviceManager::allStatuses() const
     {
         return {fpga_status_,epsilon_status_,ptb_status_,hc2a_status_,lidar_status_,temperature_controller_status_,ai8_temperature_controller_status_,wave_tcp_status_};
     }
-    return {epsilon_status_, ptb_status_, hc2a_status_, lidar_status_, temperature_controller_status_, ai8_temperature_controller_status_, wave_tcp_status_,bmp390_status_,sht45_status_};
+    auto inSitu = temperature_controller_status_;
+    inSitu.device_id = SkyDeviceId::Tec103InSitu;
+    return {epsilon_status_, ptb_status_, hc2a_status_, lidar_status_, inSitu, tec103_remote_status_, ai8_temperature_controller_status_, wave_tcp_status_,bmp390_status_,sht45_status_};
 }
 
 ApplyConfigResult SkyDeviceManager::applyConfig(const SkyConfig& requestedConfig, const QString& correlationId, const QString& sessionId)
@@ -1170,7 +1184,7 @@ ApplyConfigResult SkyDeviceManager::applyConfig(const SkyConfig& requestedConfig
         (newConfig.sensor_transport_path == SensorTransportPath::FpgaRelay && !connectionActive(fpga_status_.state)))
     {
         for (const auto id : {SkyDeviceId::Epsilon, SkyDeviceId::Ptb, SkyDeviceId::Hc2a,
-                              SkyDeviceId::Lidar, SkyDeviceId::TemperatureController,
+                              SkyDeviceId::Lidar, SkyDeviceId::TemperatureController, SkyDeviceId::Tec103Remote,
                               SkyDeviceId::Ai8TemperatureController, SkyDeviceId::WaveTcp,
                               SkyDeviceId::Bmp390, SkyDeviceId::Sht45})
         {
@@ -1224,6 +1238,7 @@ ApplyConfigResult SkyDeviceManager::applyConfig(const SkyConfig& requestedConfig
     reconfigureDevice(SkyDeviceId::Sht45, diff.sht45_changed);
     const bool lidarReconfigured = reconfigureDevice(SkyDeviceId::Lidar, diff.lidar_changed);
     const bool temperatureControllerReconfigured = reconfigureDevice(SkyDeviceId::TemperatureController, diff.temperature_controller_changed);
+    const bool remoteTecReconfigured = reconfigureDevice(SkyDeviceId::Tec103Remote, diff.tec103_remote_changed);
     const bool ai8TemperatureControllerReconfigured = reconfigureDevice(SkyDeviceId::Ai8TemperatureController, diff.ai8_temperature_controller_changed);
     const bool waveEndpointChanged = oldConfig.wave_tcp.enabled != newConfig.wave_tcp.enabled ||
         oldConfig.wave_tcp.host != newConfig.wave_tcp.host || oldConfig.wave_tcp.port != newConfig.wave_tcp.port;
@@ -1291,6 +1306,7 @@ ApplyConfigResult SkyDeviceManager::applyConfig(const SkyConfig& requestedConfig
     devices["hc2a"] = resultItem(diff.hc2a_changed, hc2aReconfigured, hc2a_status_);
     devices["lidar"] = resultItem(diff.lidar_changed, lidarReconfigured, lidar_status_);
     devices["temperature_controller"] = resultItem(diff.temperature_controller_changed, temperatureControllerReconfigured, temperature_controller_status_);
+    devices["tec103_remote"] = resultItem(diff.tec103_remote_changed, remoteTecReconfigured, tec103_remote_status_);
     devices["ai8_temperature_controller"] = resultItem(diff.ai8_temperature_controller_changed, ai8TemperatureControllerReconfigured, ai8_temperature_controller_status_);
     devices["wave_tcp"] = resultItem(diff.wave_tcp_changed, waveReconfigured, wave_tcp_status_);
 
@@ -2017,89 +2033,124 @@ void SkyDeviceManager::rtcmWriterLoop(QString port, int baudRate, quint64 genera
 
 bool SkyDeviceManager::setTemperatureTarget(quint8 channel, double celsius, CommandErrorCode *errorCode)
 {
-    if (simulate_data_ && temperature_controller_status_.state == DeviceState::Connected)
+    if (channel < 1 || channel > 2) {
+        if (errorCode) *errorCode = CommandErrorCode::InvalidPayload;
+        return false;
+    }
+    const auto endpointState = channel == 2 ? tec103_remote_status_.state : temperature_controller_status_.state;
+    const auto& collector = channel == 2 ? tec103_remote_ : temperature_controller_;
+    auto& sample = tec_samples_[channel - 1];
+    if (simulate_data_ && endpointState == DeviceState::Connected)
     {
-        TemperatureControllerChannelData *simulated = simulatedTemperatureChannel(latest_temperature_controller_, channel);
+        TemperatureControllerChannelData *simulated = simulatedTemperatureChannel(sample, 1);
         const bool ok = simulated && std::isfinite(celsius) && celsius >= -40.0 && celsius <= 100.0;
         if (ok) simulated->target_temperature_c = celsius;
         if (errorCode) *errorCode = ok ? CommandErrorCode::Ok : CommandErrorCode::InvalidPayload;
         return ok;
     }
-    if (!temperature_controller_ || temperature_controller_status_.state != DeviceState::Connected)
+    if (!collector || endpointState != DeviceState::Connected)
     {
         if (errorCode) *errorCode = CommandErrorCode::DeviceNotConnected;
         return false;
     }
-    const bool ok = temperature_controller_->setTargetTemperature(channel, celsius);
+    const bool ok = collector->setTargetTemperature(1, celsius);
     if (errorCode) *errorCode = ok ? CommandErrorCode::Ok : CommandErrorCode::ConfigApplyFailed;
     return ok;
 }
 
 bool SkyDeviceManager::setTemperatureOutputEnabled(quint8 channel, bool enabled, CommandErrorCode *errorCode)
 {
-    if (simulate_data_ && temperature_controller_status_.state == DeviceState::Connected)
+    if (channel < 1 || channel > 2) {
+        if (errorCode) *errorCode = CommandErrorCode::InvalidPayload;
+        return false;
+    }
+    const auto endpointState = channel == 2 ? tec103_remote_status_.state : temperature_controller_status_.state;
+    const auto& collector = channel == 2 ? tec103_remote_ : temperature_controller_;
+    auto& sample = tec_samples_[channel - 1];
+    if (simulate_data_ && endpointState == DeviceState::Connected)
     {
-        TemperatureControllerChannelData *simulated = simulatedTemperatureChannel(latest_temperature_controller_, channel);
+        TemperatureControllerChannelData *simulated = simulatedTemperatureChannel(sample, 1);
         const bool ok = simulated != nullptr;
         if (ok) simulated->output_enabled = enabled;
         if (errorCode) *errorCode = ok ? CommandErrorCode::Ok : CommandErrorCode::InvalidPayload;
         return ok;
     }
-    if (!temperature_controller_ || temperature_controller_status_.state != DeviceState::Connected)
+    if (!collector || endpointState != DeviceState::Connected)
     {
         if (errorCode) *errorCode = CommandErrorCode::DeviceNotConnected;
         return false;
     }
-    const bool ok = temperature_controller_->setOutputEnabled(channel, enabled);
+    const bool ok = collector->setOutputEnabled(1, enabled);
     if (errorCode) *errorCode = ok ? CommandErrorCode::Ok : CommandErrorCode::ConfigApplyFailed;
     return ok;
 }
 
 bool SkyDeviceManager::setTemperatureOutputMode(quint8 channel, quint16 mode, CommandErrorCode *errorCode)
 {
-    if (simulate_data_ && temperature_controller_status_.state == DeviceState::Connected)
+    if (channel < 1 || channel > 2) {
+        if (errorCode) *errorCode = CommandErrorCode::InvalidPayload;
+        return false;
+    }
+    const auto endpointState = channel == 2 ? tec103_remote_status_.state : temperature_controller_status_.state;
+    const auto& collector = channel == 2 ? tec103_remote_ : temperature_controller_;
+    auto& sample = tec_samples_[channel - 1];
+    if (simulate_data_ && endpointState == DeviceState::Connected)
     {
-        TemperatureControllerChannelData *simulated = simulatedTemperatureChannel(latest_temperature_controller_, channel);
+        TemperatureControllerChannelData *simulated = simulatedTemperatureChannel(sample, 1);
         const bool ok = simulated && mode <= 3;
         if (ok) simulated->output_mode = mode;
         if (errorCode) *errorCode = ok ? CommandErrorCode::Ok : CommandErrorCode::InvalidPayload;
         return ok;
     }
-    if (!temperature_controller_ || temperature_controller_status_.state != DeviceState::Connected)
+    if (!collector || endpointState != DeviceState::Connected)
     {
         if (errorCode) *errorCode = CommandErrorCode::DeviceNotConnected;
         return false;
     }
-    const bool ok = temperature_controller_->setOutputMode(channel, mode);
+    const bool ok = collector->setOutputMode(1, mode);
     if (errorCode) *errorCode = ok ? CommandErrorCode::Ok : CommandErrorCode::ConfigApplyFailed;
     return ok;
 }
 
 bool SkyDeviceManager::setTemperatureMaxOutputPercent(quint8 channel, quint16 percent, CommandErrorCode *errorCode)
 {
-    if (simulate_data_ && temperature_controller_status_.state == DeviceState::Connected)
+    if (channel < 1 || channel > 2) {
+        if (errorCode) *errorCode = CommandErrorCode::InvalidPayload;
+        return false;
+    }
+    const auto endpointState = channel == 2 ? tec103_remote_status_.state : temperature_controller_status_.state;
+    const auto& collector = channel == 2 ? tec103_remote_ : temperature_controller_;
+    auto& sample = tec_samples_[channel - 1];
+    if (simulate_data_ && endpointState == DeviceState::Connected)
     {
-        TemperatureControllerChannelData *simulated = simulatedTemperatureChannel(latest_temperature_controller_, channel);
+        TemperatureControllerChannelData *simulated = simulatedTemperatureChannel(sample, 1);
         const bool ok = simulated && percent <= 100;
         if (ok) simulated->max_output_percent = percent;
         if (errorCode) *errorCode = ok ? CommandErrorCode::Ok : CommandErrorCode::InvalidPayload;
         return ok;
     }
-    if (!temperature_controller_ || temperature_controller_status_.state != DeviceState::Connected)
+    if (!collector || endpointState != DeviceState::Connected)
     {
         if (errorCode) *errorCode = CommandErrorCode::DeviceNotConnected;
         return false;
     }
-    const bool ok = temperature_controller_->setMaxOutputPercent(channel, percent);
+    const bool ok = collector->setMaxOutputPercent(1, percent);
     if (errorCode) *errorCode = ok ? CommandErrorCode::Ok : CommandErrorCode::ConfigApplyFailed;
     return ok;
 }
 
 bool SkyDeviceManager::setTemperaturePid(quint8 channel, quint32 kp, quint32 ki, quint32 kd, CommandErrorCode *errorCode)
 {
-    if (simulate_data_ && temperature_controller_status_.state == DeviceState::Connected)
+    if (channel < 1 || channel > 2) {
+        if (errorCode) *errorCode = CommandErrorCode::InvalidPayload;
+        return false;
+    }
+    const auto endpointState = channel == 2 ? tec103_remote_status_.state : temperature_controller_status_.state;
+    const auto& collector = channel == 2 ? tec103_remote_ : temperature_controller_;
+    auto& sample = tec_samples_[channel - 1];
+    if (simulate_data_ && endpointState == DeviceState::Connected)
     {
-        TemperatureControllerChannelData *simulated = simulatedTemperatureChannel(latest_temperature_controller_, channel);
+        TemperatureControllerChannelData *simulated = simulatedTemperatureChannel(sample, 1);
         const bool ok = simulated && kp <= 999999 && ki <= 999999 && kd <= 999999;
         if (ok)
         {
@@ -2110,217 +2161,288 @@ bool SkyDeviceManager::setTemperaturePid(quint8 channel, quint32 kp, quint32 ki,
         if (errorCode) *errorCode = ok ? CommandErrorCode::Ok : CommandErrorCode::InvalidPayload;
         return ok;
     }
-    if (!temperature_controller_ || temperature_controller_status_.state != DeviceState::Connected)
+    if (!collector || endpointState != DeviceState::Connected)
     {
         if (errorCode) *errorCode = CommandErrorCode::DeviceNotConnected;
         return false;
     }
-    const bool ok = temperature_controller_->setPid(channel, kp, ki, kd);
+    const bool ok = collector->setPid(1, kp, ki, kd);
     if (errorCode) *errorCode = ok ? CommandErrorCode::Ok : CommandErrorCode::ConfigApplyFailed;
     return ok;
 }
 
 bool SkyDeviceManager::setTemperatureAutoPid(quint8 channel, quint16 mode, CommandErrorCode *errorCode)
 {
-    if (simulate_data_ && temperature_controller_status_.state == DeviceState::Connected)
+    if (channel < 1 || channel > 2) {
+        if (errorCode) *errorCode = CommandErrorCode::InvalidPayload;
+        return false;
+    }
+    const auto endpointState = channel == 2 ? tec103_remote_status_.state : temperature_controller_status_.state;
+    const auto& collector = channel == 2 ? tec103_remote_ : temperature_controller_;
+    auto& sample = tec_samples_[channel - 1];
+    if (simulate_data_ && endpointState == DeviceState::Connected)
     {
-        TemperatureControllerChannelData *simulated = simulatedTemperatureChannel(latest_temperature_controller_, channel);
+        TemperatureControllerChannelData *simulated = simulatedTemperatureChannel(sample, 1);
         const bool ok = simulated && mode <= 2;
         if (ok) simulated->auto_pid_mode = mode;
         if (errorCode) *errorCode = ok ? CommandErrorCode::Ok : CommandErrorCode::InvalidPayload;
         return ok;
     }
-    if (!temperature_controller_ || temperature_controller_status_.state != DeviceState::Connected)
+    if (!collector || endpointState != DeviceState::Connected)
     {
         if (errorCode) *errorCode = CommandErrorCode::DeviceNotConnected;
         return false;
     }
-    const bool ok = temperature_controller_->setAutoPid(channel, mode);
+    const bool ok = collector->setAutoPid(1, mode);
     if (errorCode) *errorCode = ok ? CommandErrorCode::Ok : CommandErrorCode::ConfigApplyFailed;
     return ok;
 }
 
 bool SkyDeviceManager::setTemperatureOvertempUpper(quint8 channel, double celsius, CommandErrorCode *errorCode)
 {
-    if (simulate_data_ && temperature_controller_status_.state == DeviceState::Connected)
+    if (channel < 1 || channel > 2) {
+        if (errorCode) *errorCode = CommandErrorCode::InvalidPayload;
+        return false;
+    }
+    const auto endpointState = channel == 2 ? tec103_remote_status_.state : temperature_controller_status_.state;
+    const auto& collector = channel == 2 ? tec103_remote_ : temperature_controller_;
+    auto& sample = tec_samples_[channel - 1];
+    if (simulate_data_ && endpointState == DeviceState::Connected)
     {
-        TemperatureControllerChannelData *simulated = simulatedTemperatureChannel(latest_temperature_controller_, channel);
+        TemperatureControllerChannelData *simulated = simulatedTemperatureChannel(sample, 1);
         const bool ok = simulated && std::isfinite(celsius);
         if (ok) simulated->overtemp_upper_c = celsius;
         if (errorCode) *errorCode = ok ? CommandErrorCode::Ok : CommandErrorCode::InvalidPayload;
         return ok;
     }
-    if (!temperature_controller_ || temperature_controller_status_.state != DeviceState::Connected)
+    if (!collector || endpointState != DeviceState::Connected)
     {
         if (errorCode) *errorCode = CommandErrorCode::DeviceNotConnected;
         return false;
     }
-    const bool ok = temperature_controller_->setOvertempUpper(channel, celsius);
+    const bool ok = collector->setOvertempUpper(1, celsius);
     if (errorCode) *errorCode = ok ? CommandErrorCode::Ok : CommandErrorCode::ConfigApplyFailed;
     return ok;
 }
 
 bool SkyDeviceManager::setTemperatureOvertempLower(quint8 channel, double celsius, CommandErrorCode *errorCode)
 {
-    if (simulate_data_ && temperature_controller_status_.state == DeviceState::Connected)
+    if (channel < 1 || channel > 2) {
+        if (errorCode) *errorCode = CommandErrorCode::InvalidPayload;
+        return false;
+    }
+    const auto endpointState = channel == 2 ? tec103_remote_status_.state : temperature_controller_status_.state;
+    const auto& collector = channel == 2 ? tec103_remote_ : temperature_controller_;
+    auto& sample = tec_samples_[channel - 1];
+    if (simulate_data_ && endpointState == DeviceState::Connected)
     {
-        TemperatureControllerChannelData *simulated = simulatedTemperatureChannel(latest_temperature_controller_, channel);
+        TemperatureControllerChannelData *simulated = simulatedTemperatureChannel(sample, 1);
         const bool ok = simulated && std::isfinite(celsius);
         if (ok) simulated->overtemp_lower_c = celsius;
         if (errorCode) *errorCode = ok ? CommandErrorCode::Ok : CommandErrorCode::InvalidPayload;
         return ok;
     }
-    if (!temperature_controller_ || temperature_controller_status_.state != DeviceState::Connected)
+    if (!collector || endpointState != DeviceState::Connected)
     {
         if (errorCode) *errorCode = CommandErrorCode::DeviceNotConnected;
         return false;
     }
-    const bool ok = temperature_controller_->setOvertempLower(channel, celsius);
+    const bool ok = collector->setOvertempLower(1, celsius);
     if (errorCode) *errorCode = ok ? CommandErrorCode::Ok : CommandErrorCode::ConfigApplyFailed;
     return ok;
 }
 
 bool SkyDeviceManager::setTemperatureSlope(quint8 channel, double celsiusPerSecond, CommandErrorCode *errorCode)
 {
-    if (simulate_data_ && temperature_controller_status_.state == DeviceState::Connected)
+    if (channel < 1 || channel > 2) {
+        if (errorCode) *errorCode = CommandErrorCode::InvalidPayload;
+        return false;
+    }
+    const auto endpointState = channel == 2 ? tec103_remote_status_.state : temperature_controller_status_.state;
+    const auto& collector = channel == 2 ? tec103_remote_ : temperature_controller_;
+    auto& sample = tec_samples_[channel - 1];
+    if (simulate_data_ && endpointState == DeviceState::Connected)
     {
-        TemperatureControllerChannelData *simulated = simulatedTemperatureChannel(latest_temperature_controller_, channel);
+        TemperatureControllerChannelData *simulated = simulatedTemperatureChannel(sample, 1);
         const bool ok = simulated && std::isfinite(celsiusPerSecond) && celsiusPerSecond >= 0.0;
         if (ok) simulated->temperature_slope_c_per_s = celsiusPerSecond;
         if (errorCode) *errorCode = ok ? CommandErrorCode::Ok : CommandErrorCode::InvalidPayload;
         return ok;
     }
-    if (!temperature_controller_ || temperature_controller_status_.state != DeviceState::Connected)
+    if (!collector || endpointState != DeviceState::Connected)
     {
         if (errorCode) *errorCode = CommandErrorCode::DeviceNotConnected;
         return false;
     }
-    const bool ok = temperature_controller_->setTemperatureSlope(channel, celsiusPerSecond);
+    const bool ok = collector->setTemperatureSlope(1, celsiusPerSecond);
     if (errorCode) *errorCode = ok ? CommandErrorCode::Ok : CommandErrorCode::ConfigApplyFailed;
     return ok;
 }
 
 bool SkyDeviceManager::setTemperatureStartupDelay(quint8 channel, quint16 seconds, CommandErrorCode *errorCode)
 {
-    if (simulate_data_ && temperature_controller_status_.state == DeviceState::Connected)
+    if (channel < 1 || channel > 2) {
+        if (errorCode) *errorCode = CommandErrorCode::InvalidPayload;
+        return false;
+    }
+    const auto endpointState = channel == 2 ? tec103_remote_status_.state : temperature_controller_status_.state;
+    const auto& collector = channel == 2 ? tec103_remote_ : temperature_controller_;
+    auto& sample = tec_samples_[channel - 1];
+    if (simulate_data_ && endpointState == DeviceState::Connected)
     {
-        TemperatureControllerChannelData *simulated = simulatedTemperatureChannel(latest_temperature_controller_, channel);
+        TemperatureControllerChannelData *simulated = simulatedTemperatureChannel(sample, 1);
         const bool ok = simulated != nullptr;
         if (ok) simulated->startup_delay_s = seconds;
         if (errorCode) *errorCode = ok ? CommandErrorCode::Ok : CommandErrorCode::InvalidPayload;
         return ok;
     }
-    if (!temperature_controller_ || temperature_controller_status_.state != DeviceState::Connected)
+    if (!collector || endpointState != DeviceState::Connected)
     {
         if (errorCode) *errorCode = CommandErrorCode::DeviceNotConnected;
         return false;
     }
-    const bool ok = temperature_controller_->setStartupDelay(channel, seconds);
+    const bool ok = collector->setStartupDelay(1, seconds);
     if (errorCode) *errorCode = ok ? CommandErrorCode::Ok : CommandErrorCode::ConfigApplyFailed;
     return ok;
 }
 
-bool SkyDeviceManager::setTemperatureControllerMode(quint16 mode, CommandErrorCode *errorCode)
+bool SkyDeviceManager::setTemperatureControllerMode(quint16 mode, CommandErrorCode *errorCode, quint8 channel)
 {
-    if (simulate_data_ && temperature_controller_status_.state == DeviceState::Connected)
+    if (channel < 1 || channel > 2) {
+        if (errorCode) *errorCode = CommandErrorCode::InvalidPayload;
+        return false;
+    }
+    const auto endpointState = channel == 2 ? tec103_remote_status_.state : temperature_controller_status_.state;
+    const auto& collector = channel == 2 ? tec103_remote_ : temperature_controller_;
+    auto& sample = tec_samples_[channel - 1];
+    if (simulate_data_ && endpointState == DeviceState::Connected)
     {
         const bool ok = mode <= 2;
-        initializeSimulatedTemperatureController(latest_temperature_controller_);
-        if (ok) latest_temperature_controller_.controller_mode = mode;
+        initializeSimulatedTemperatureController(sample);
+        if (ok) sample.controller_mode = mode;
         if (errorCode) *errorCode = ok ? CommandErrorCode::Ok : CommandErrorCode::InvalidPayload;
         return ok;
     }
-    if (!temperature_controller_ || temperature_controller_status_.state != DeviceState::Connected)
+    if (!collector || endpointState != DeviceState::Connected)
     {
         if (errorCode) *errorCode = CommandErrorCode::DeviceNotConnected;
         return false;
     }
-    const bool ok = temperature_controller_->setControllerMode(mode);
+    const bool ok = collector->setControllerMode(mode);
     if (errorCode) *errorCode = ok ? CommandErrorCode::Ok : CommandErrorCode::ConfigApplyFailed;
     return ok;
 }
 
-bool SkyDeviceManager::setTemperatureDeviceAddress(quint16 address, CommandErrorCode *errorCode)
+bool SkyDeviceManager::setTemperatureDeviceAddress(quint16 address, CommandErrorCode *errorCode, quint8 channel)
 {
-    if (simulate_data_ && temperature_controller_status_.state == DeviceState::Connected)
+    if (channel < 1 || channel > 2) {
+        if (errorCode) *errorCode = CommandErrorCode::InvalidPayload;
+        return false;
+    }
+    const auto endpointState = channel == 2 ? tec103_remote_status_.state : temperature_controller_status_.state;
+    const auto& collector = channel == 2 ? tec103_remote_ : temperature_controller_;
+    auto& sample = tec_samples_[channel - 1];
+    if (simulate_data_ && endpointState == DeviceState::Connected)
     {
         const bool ok = address >= 1 && address <= 247;
-        initializeSimulatedTemperatureController(latest_temperature_controller_);
+        initializeSimulatedTemperatureController(sample);
         if (ok)
         {
-            latest_temperature_controller_.device_address = address;
-            config_.temperature_controller.slave_address = address;
+            sample.device_address = address;
+            (channel == 2 ? config_.tec103_remote : config_.temperature_controller).slave_address = address;
         }
         if (errorCode) *errorCode = ok ? CommandErrorCode::Ok : CommandErrorCode::InvalidPayload;
         return ok;
     }
-    if (!temperature_controller_ || temperature_controller_status_.state != DeviceState::Connected)
+    if (!collector || endpointState != DeviceState::Connected)
     {
         if (errorCode) *errorCode = CommandErrorCode::DeviceNotConnected;
         return false;
     }
-    const bool ok = temperature_controller_->setDeviceAddress(address);
+    const bool ok = collector->setDeviceAddress(address);
     if (ok)
     {
-        config_.temperature_controller.slave_address = static_cast<int>(address);
+        (channel == 2 ? config_.tec103_remote : config_.temperature_controller).slave_address = static_cast<int>(address);
     }
     if (errorCode) *errorCode = ok ? CommandErrorCode::Ok : CommandErrorCode::ConfigApplyFailed;
     return ok;
 }
 
-bool SkyDeviceManager::setTemperatureRs485Baud(quint16 baudIndex, CommandErrorCode *errorCode)
+bool SkyDeviceManager::setTemperatureRs485Baud(quint16 baudIndex, CommandErrorCode *errorCode, quint8 channel)
 {
-    if (simulate_data_ && temperature_controller_status_.state == DeviceState::Connected)
+    if (channel < 1 || channel > 2) {
+        if (errorCode) *errorCode = CommandErrorCode::InvalidPayload;
+        return false;
+    }
+    const auto endpointState = channel == 2 ? tec103_remote_status_.state : temperature_controller_status_.state;
+    const auto& collector = channel == 2 ? tec103_remote_ : temperature_controller_;
+    auto& sample = tec_samples_[channel - 1];
+    if (simulate_data_ && endpointState == DeviceState::Connected)
     {
         const bool ok = baudIndex <= 7;
-        initializeSimulatedTemperatureController(latest_temperature_controller_);
+        initializeSimulatedTemperatureController(sample);
         if (ok)
         {
-            latest_temperature_controller_.rs485_baud_index = baudIndex;
-            config_.temperature_controller.baud_rate = temperatureRs485BaudRateForIndex(baudIndex);
+            sample.rs485_baud_index = baudIndex;
+            (channel == 2 ? config_.tec103_remote : config_.temperature_controller).baud_rate = temperatureRs485BaudRateForIndex(baudIndex);
         }
         if (errorCode) *errorCode = ok ? CommandErrorCode::Ok : CommandErrorCode::InvalidPayload;
         return ok;
     }
-    if (!temperature_controller_ || temperature_controller_status_.state != DeviceState::Connected)
+    if (!collector || endpointState != DeviceState::Connected)
     {
         if (errorCode) *errorCode = CommandErrorCode::DeviceNotConnected;
         return false;
     }
-    const bool ok = temperature_controller_->setRs485BaudIndex(baudIndex);
+    const bool ok = collector->setRs485BaudIndex(baudIndex);
     if (ok)
     {
-        config_.temperature_controller.baud_rate = temperatureRs485BaudRateForIndex(baudIndex);
+        (channel == 2 ? config_.tec103_remote : config_.temperature_controller).baud_rate = temperatureRs485BaudRateForIndex(baudIndex);
     }
     if (errorCode) *errorCode = ok ? CommandErrorCode::Ok : CommandErrorCode::ConfigApplyFailed;
     return ok;
 }
 
-bool SkyDeviceManager::setTemperatureOvertempOutputMode(quint16 mode, CommandErrorCode *errorCode)
+bool SkyDeviceManager::setTemperatureOvertempOutputMode(quint16 mode, CommandErrorCode *errorCode, quint8 channel)
 {
-    if (simulate_data_ && temperature_controller_status_.state == DeviceState::Connected)
+    if (channel < 1 || channel > 2) {
+        if (errorCode) *errorCode = CommandErrorCode::InvalidPayload;
+        return false;
+    }
+    const auto endpointState = channel == 2 ? tec103_remote_status_.state : temperature_controller_status_.state;
+    const auto& collector = channel == 2 ? tec103_remote_ : temperature_controller_;
+    auto& sample = tec_samples_[channel - 1];
+    if (simulate_data_ && endpointState == DeviceState::Connected)
     {
         const bool ok = mode <= 1;
-        initializeSimulatedTemperatureController(latest_temperature_controller_);
-        if (ok) latest_temperature_controller_.overtemp_output_mode = mode;
+        initializeSimulatedTemperatureController(sample);
+        if (ok) sample.overtemp_output_mode = mode;
         if (errorCode) *errorCode = ok ? CommandErrorCode::Ok : CommandErrorCode::InvalidPayload;
         return ok;
     }
-    if (!temperature_controller_ || temperature_controller_status_.state != DeviceState::Connected)
+    if (!collector || endpointState != DeviceState::Connected)
     {
         if (errorCode) *errorCode = CommandErrorCode::DeviceNotConnected;
         return false;
     }
-    const bool ok = temperature_controller_->setOvertempOutputMode(mode);
+    const bool ok = collector->setOvertempOutputMode(mode);
     if (errorCode) *errorCode = ok ? CommandErrorCode::Ok : CommandErrorCode::ConfigApplyFailed;
     return ok;
 }
 
 bool SkyDeviceManager::setTemperatureSensorConfig(const TemperatureControllerCommand& command, CommandErrorCode *errorCode)
 {
-    if (simulate_data_ && temperature_controller_status_.state == DeviceState::Connected)
+    const auto channel = command.channel;
+    if (channel < 1 || channel > 2) {
+        if (errorCode) *errorCode = CommandErrorCode::InvalidPayload;
+        return false;
+    }
+    const auto endpointState = channel == 2 ? tec103_remote_status_.state : temperature_controller_status_.state;
+    const auto& collector = channel == 2 ? tec103_remote_ : temperature_controller_;
+    auto& sample = tec_samples_[channel - 1];
+    if (simulate_data_ && endpointState == DeviceState::Connected)
     {
-        TemperatureControllerChannelData *simulated = simulatedTemperatureChannel(latest_temperature_controller_, command.channel);
+        TemperatureControllerChannelData *simulated = simulatedTemperatureChannel(sample, 1);
         const bool ok = simulated != nullptr;
         if (ok)
         {
@@ -2340,12 +2462,12 @@ bool SkyDeviceManager::setTemperatureSensorConfig(const TemperatureControllerCom
         if (errorCode) *errorCode = ok ? CommandErrorCode::Ok : CommandErrorCode::InvalidPayload;
         return ok;
     }
-    if (!temperature_controller_ || temperature_controller_status_.state != DeviceState::Connected)
+    if (!collector || endpointState != DeviceState::Connected)
     {
         if (errorCode) *errorCode = CommandErrorCode::DeviceNotConnected;
         return false;
     }
-    const bool ok = temperature_controller_->setSensorConfig(command.channel,
+    const bool ok = collector->setSensorConfig(1,
                                                             command.sensor_model,
                                                             command.ntc_b,
                                                             command.ntc_r0,
@@ -2364,38 +2486,45 @@ void SkyDeviceManager::completeTemperatureOperation(const CommandMessage& comman
     if (result != CommandErrorCode::Ok) return;
     TemperatureControllerCommand request;
     if (!TelemetryCodec::parseTemperatureControllerCommand(command.payload, request)) return;
-    if (command.command_id == CommandId::SetTemperatureDeviceAddress)
-        config_.temperature_controller.slave_address = request.device_address;
+    auto& config = request.device_id == SkyDeviceId::Tec103Remote ? config_.tec103_remote : config_.temperature_controller;
+    if (command.command_id == CommandId::SetTemperatureDeviceAddress) config.slave_address = request.device_address;
     else if (command.command_id == CommandId::SetTemperatureRs485Baud)
-        config_.temperature_controller.baud_rate = temperatureRs485BaudRateForIndex(request.rs485_baud_index);
+        config.baud_rate = temperatureRs485BaudRateForIndex(request.rs485_baud_index);
     else if (command.command_id == CommandId::RestoreTemperatureFactoryDefaults) {
-        config_.temperature_controller.slave_address = 1;
-        config_.temperature_controller.baud_rate = 9600;
+        config.slave_address = 1;
+        config.baud_rate = 9600;
     }
 }
 
-bool SkyDeviceManager::restoreTemperatureFactoryDefaults(CommandErrorCode *errorCode)
+bool SkyDeviceManager::restoreTemperatureFactoryDefaults(CommandErrorCode *errorCode, quint8 channel)
 {
-    if (simulate_data_ && temperature_controller_status_.state == DeviceState::Connected)
+    if (channel < 1 || channel > 2) {
+        if (errorCode) *errorCode = CommandErrorCode::InvalidPayload;
+        return false;
+    }
+    const auto endpointState = channel == 2 ? tec103_remote_status_.state : temperature_controller_status_.state;
+    const auto& collector = channel == 2 ? tec103_remote_ : temperature_controller_;
+    auto& sample = tec_samples_[channel - 1];
+    if (simulate_data_ && endpointState == DeviceState::Connected)
     {
-        latest_temperature_controller_ = TemperatureControllerData();
-        initializeSimulatedTemperatureController(latest_temperature_controller_);
-        config_.temperature_controller.slave_address = 1;
-        config_.temperature_controller.baud_rate = 9600;
+        sample = TemperatureControllerData();
+        initializeSimulatedTemperatureController(sample);
+        (channel == 2 ? config_.tec103_remote : config_.temperature_controller).slave_address = 1;
+        (channel == 2 ? config_.tec103_remote : config_.temperature_controller).baud_rate = 9600;
         if (errorCode) *errorCode = CommandErrorCode::Ok;
         return true;
     }
-    if (!temperature_controller_ || temperature_controller_status_.state != DeviceState::Connected)
+    if (!collector || endpointState != DeviceState::Connected)
     {
         if (errorCode) *errorCode = CommandErrorCode::DeviceNotConnected;
         return false;
     }
-    const bool ok = temperature_controller_->restoreFactoryDefaults();
+    const bool ok = collector->restoreFactoryDefaults();
     if (ok)
     {
-        config_.temperature_controller.slave_address = 1;
-        config_.temperature_controller.baud_rate = 9600;
-        temperature_controller_->setSlaveAddress(1);
+        (channel == 2 ? config_.tec103_remote : config_.temperature_controller).slave_address = 1;
+        (channel == 2 ? config_.tec103_remote : config_.temperature_controller).baud_rate = 9600;
+        collector->setSlaveAddress(1);
     }
     if (errorCode) *errorCode = ok ? CommandErrorCode::Ok : CommandErrorCode::ConfigApplyFailed;
     return ok;
@@ -2929,16 +3058,20 @@ void SkyDeviceManager::generateSimulatedData()
         const auto crc=TemperatureControllerProtocol::modbusCrc16(frame);
         return frame.append(char(crc)).append(char(crc>>8));
     };
-    if (temperature_controller_status_.state == DeviceState::Connected)
+    for (int i = 0; i < 2; ++i)
     {
-        initializeSimulatedTemperatureController(latest_temperature_controller_);
-        latest_temperature_controller_.timestamp = timestamp;
-        latest_temperature_controller_.valid = true;
-        latest_temperature_controller_.internal_temperature_c =
+        auto& endpoint = i ? tec103_remote_status_ : temperature_controller_status_;
+        if (endpoint.state != DeviceState::Connected) continue;
+        auto& sample = tec_samples_[i];
+        const auto& config = i ? config_.tec103_remote : config_.temperature_controller;
+        initializeSimulatedTemperatureController(sample);
+        sample.timestamp = timestamp;
+        sample.valid = true;
+        sample.internal_temperature_c =
             air.cabinC + 1.5;
-        latest_temperature_controller_.device_address = config_.temperature_controller.slave_address;
-        for (TemperatureControllerChannelData& channel : latest_temperature_controller_.channels)
+        sample.device_address = config.slave_address;
         {
+            auto& channel = sample.channels[0];
             if (!std::isfinite(channel.measured_temperature_c))
             {
                 channel.measured_temperature_c = std::isfinite(channel.target_temperature_c)
@@ -2962,15 +3095,16 @@ void SkyDeviceManager::generateSimulatedData()
                 channel.output_current_a = 0.0;
             }
         }
-        for (int i=0;i<2;++i) {
-            const auto value=qint32(std::lround(latest_temperature_controller_.channels[i].measured_temperature_c*100000));
+        {
+            const auto value=qint32(std::lround(sample.channels[0].measured_temperature_c*100000));
             QByteArray words;
             for(int shift : {24,16,8,0}) words.append(char(quint32(value)>>shift));
             emit laserTemperatureControllerRawResponseReceived(t,quint16((i+1)*0x1000+2),
-                modbusResponse(config_.temperature_controller.slave_address,words));
+                modbusResponse(config.slave_address,words));
         }
-        temperature_controller_status_.rx_count++;
-        temperature_controller_status_.last_data_time_us = t;
+        endpoint.rx_count++;
+        endpoint.last_data_time_us = t;
+        latest_temperature_controller_.updateTec103(i, sample);
         emit temperatureControllerDataUpdated(latest_temperature_controller_);
     }
 
@@ -3087,6 +3221,7 @@ void SkyDeviceManager::initializeStatuses()
     lidar_status_.device_id = SkyDeviceId::Lidar;
     wave_tcp_status_.device_id = SkyDeviceId::WaveTcp;
     temperature_controller_status_.device_id = SkyDeviceId::TemperatureController;
+    tec103_remote_status_.device_id = SkyDeviceId::Tec103Remote;
     ai8_temperature_controller_status_.device_id = SkyDeviceId::Ai8TemperatureController;
 }
 
@@ -3118,6 +3253,8 @@ DeviceStatusItem& SkyDeviceManager::mutableStatus(SkyDeviceId id)
         return hc2a_status_;
     case SkyDeviceId::Lidar:
         return lidar_status_;
+    case SkyDeviceId::Tec103Remote: return tec103_remote_status_;
+    case SkyDeviceId::Tec103InSitu:
     case SkyDeviceId::TemperatureController:
         return temperature_controller_status_;
     case SkyDeviceId::Ai8TemperatureController:
@@ -3142,6 +3279,8 @@ SerialDeviceConfig SkyDeviceManager::serialConfigFor(SkyDeviceId id) const
         return config_.hc2a;
     case SkyDeviceId::Lidar:
         return config_.lidar;
+    case SkyDeviceId::Tec103Remote:
+    case SkyDeviceId::Tec103InSitu:
     case SkyDeviceId::TemperatureController:
     case SkyDeviceId::Ai8TemperatureController:
     case SkyDeviceId::WaveTcp:
@@ -3181,6 +3320,10 @@ bool SkyDeviceManager::connectSerialCollector(SkyDeviceId id, const SerialDevice
         case SkyDeviceId::Lidar:
             stop(lidar_);
             break;
+        case SkyDeviceId::Tec103Remote:
+            stop(tec103_remote_);
+            break;
+        case SkyDeviceId::Tec103InSitu:
         case SkyDeviceId::TemperatureController:
             stop(temperature_controller_);
             break;
@@ -3450,13 +3593,17 @@ bool SkyDeviceManager::connectSerialCollector(SkyDeviceId id, const SerialDevice
         lidar_->setDeviceSampleRate(static_cast<int>(config.frequency_hz));
         if (!lidar_->startStreaming()) return fail(CommandErrorCode::DeviceConnectFailed);
         break;
-    case SkyDeviceId::TemperatureController:
-        temperature_controller_ = std::make_shared<TemperatureControllerCollector>();
-        temperature_controller_->setLogCallback(logCallback);
-        temperature_controller_->setLocatedStructuredLogCallback(structuredLogCallback);
-        temperature_controller_->setSampleRate(static_cast<int>(config.frequency_hz));
-        temperature_controller_->setSlaveAddress(static_cast<uint8_t>(std::clamp(config_.temperature_controller.slave_address, 1, 247)));
-        temperature_controller_->setDataCallback([self = QPointer<SkyDeviceManager>(this), weakCollector = std::weak_ptr<TemperatureControllerCollector>(temperature_controller_)]() {
+    case SkyDeviceId::Tec103InSitu:
+    case SkyDeviceId::Tec103Remote:
+    case SkyDeviceId::TemperatureController: {
+        const bool remote = id == SkyDeviceId::Tec103Remote;
+        auto& endpoint = remote ? tec103_remote_ : temperature_controller_;
+        endpoint = std::make_shared<TemperatureControllerCollector>();
+        endpoint->setLogCallback(logCallback);
+        endpoint->setLocatedStructuredLogCallback(structuredLogCallback);
+        endpoint->setSampleRate(static_cast<int>(config.frequency_hz));
+        endpoint->setSlaveAddress(static_cast<uint8_t>(std::clamp((remote ? config_.tec103_remote : config_.temperature_controller).slave_address, 1, 247)));
+        endpoint->setDataCallback([id, self = QPointer<SkyDeviceManager>(this), weakCollector = std::weak_ptr<TemperatureControllerCollector>(endpoint)]() {
             if (!self)
             {
                 return;
@@ -3467,17 +3614,21 @@ bool SkyDeviceManager::connectSerialCollector(SkyDeviceId id, const SerialDevice
                 return;
             }
             const TemperatureControllerData data = collector->getLatestData();
-            QMetaObject::invokeMethod(self.data(), [self, collector, data]() {
-                if (!self || self->temperature_controller_ != collector)
+            QMetaObject::invokeMethod(self.data(), [self, id, collector, data]() {
+                if (!self || (id == SkyDeviceId::Tec103Remote ? self->tec103_remote_ : self->temperature_controller_) != collector)
                 {
                     return;
                 }
-                self->handleTemperatureControllerData(data);
+                auto& status = self->mutableStatus(id);
+                status.last_data_time_us = data.valid ? nowUs() : 0;
+                if (data.valid) ++status.rx_count;
+                self->latest_temperature_controller_.updateTec103(id == SkyDeviceId::Tec103Remote, data);
+                emit self->temperatureControllerDataUpdated(self->latest_temperature_controller_);
             }, Qt::QueuedConnection);
         });
-        temperature_controller_->setRawFrameCallback(
-            [self = QPointer<SkyDeviceManager>(this),
-             weakCollector = std::weak_ptr<TemperatureControllerCollector>(temperature_controller_)](
+        endpoint->setRawFrameCallback(
+            [id, self = QPointer<SkyDeviceManager>(this),
+             weakCollector = std::weak_ptr<TemperatureControllerCollector>(endpoint)](
                 uint64_t hostTimestampUs,
                 uint16_t recordType,
                 const uint8_t* frameData,
@@ -3492,17 +3643,18 @@ bool SkyDeviceManager::connectSerialCollector(SkyDeviceId id, const SerialDevice
                 return;
             }
             PendingRawEvent event;
-            event.deviceId = SkyDeviceId::TemperatureController;
+            event.deviceId = id;
             event.collectorIdentity = collector.get();
             event.timestampUs = static_cast<quint64>(hostTimestampUs);
-            event.metadata = recordType;
+            event.metadata = id == SkyDeviceId::Tec103Remote && (recordType >> 12) == 1 ? recordType + 0x1000 : recordType;
             event.payload = QByteArray(reinterpret_cast<const char*>(frameData), static_cast<int>(size));
             self->enqueueRawEvent(std::move(event));
         });
-        if (!temperature_controller_->start(config.port.toStdString(), SerialConfig::N81(config.baud_rate))) return fail(CommandErrorCode::DeviceConnectFailed);
-        if (!temperature_controller_->checkDeviceResponse()) return fail(CommandErrorCode::DeviceConnectFailed);
-        if (!temperature_controller_->startStreaming()) return fail(CommandErrorCode::DeviceConnectFailed);
+        if (!endpoint->start(config.port.toStdString(), SerialConfig::N81(config.baud_rate))) return fail(CommandErrorCode::DeviceConnectFailed);
+        if (!endpoint->checkDeviceResponse()) return fail(CommandErrorCode::DeviceConnectFailed);
+        if (!endpoint->startStreaming()) return fail(CommandErrorCode::DeviceConnectFailed);
         break;
+    }
     case SkyDeviceId::Ai8TemperatureController:
         ai8_temperature_controller_ = std::make_shared<Ai8TemperatureControllerCollector>();
         ai8_temperature_controller_->setLogCallback(logCallback);
@@ -3977,10 +4129,18 @@ void SkyDeviceManager::invalidateDeviceData(SkyDeviceId id)
         latest_lidar_ = LidarData();
         lidar_status_.last_data_time_us = 0;
         break;
-    case SkyDeviceId::TemperatureController:
-        latest_temperature_controller_ = TemperatureControllerData();
-        temperature_controller_status_.last_data_time_us = 0;
+    case SkyDeviceId::Tec103Remote:
+    case SkyDeviceId::Tec103InSitu:
+    case SkyDeviceId::TemperatureController: {
+        const int index = id == SkyDeviceId::Tec103Remote;
+        tec_samples_[index] = {};
+        if (config_.sensor_transport_path == SensorTransportPath::FpgaRelay)
+            latest_temperature_controller_ = {};
+        else
+            latest_temperature_controller_.updateTec103(index, {});
+        mutableStatus(id).last_data_time_us = 0;
         break;
+    }
     case SkyDeviceId::Ai8TemperatureController:
         latest_ai8_temperature_controller_ = Ai8TemperatureControllerProtocol::LiveData();
         ai8_temperature_controller_status_.last_data_time_us = 0;
@@ -4002,6 +4162,7 @@ void SkyDeviceManager::invalidateDeviceData(SkyDeviceId id)
         invalidateDeviceData(SkyDeviceId::Hc2a);
         invalidateDeviceData(SkyDeviceId::Lidar);
         invalidateDeviceData(SkyDeviceId::TemperatureController);
+        invalidateDeviceData(SkyDeviceId::Tec103Remote);
         invalidateDeviceData(SkyDeviceId::Ai8TemperatureController);
         invalidateDeviceData(SkyDeviceId::WaveTcp);
         break;

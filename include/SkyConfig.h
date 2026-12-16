@@ -130,6 +130,7 @@ struct SkyConfigDiff
     bool sht45_changed = false;
     bool lidar_changed = false;
     bool temperature_controller_changed = false;
+    bool tec103_remote_changed = false;
     bool ai8_temperature_controller_changed = false;
     bool wave_tcp_changed = false;
     bool telemetry_changed = false;
@@ -153,6 +154,7 @@ struct SkyConfig
     SerialDeviceConfig hc2a;
     SerialDeviceConfig lidar;
     TemperatureControllerConfig temperature_controller;
+    TemperatureControllerConfig tec103_remote;
     TemperatureControllerConfig ai8_temperature_controller;
     WaveTcpConfig wave_tcp;
     TelemetryRateConfig telemetry;
