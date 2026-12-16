@@ -232,6 +232,7 @@ void MainWindow::openUiTestSourceWindow()
             nav.gnssFixText = QString::fromStdString(e.gnss_fix_text);
             nav.satelliteCount = e.gnss_satellites;
             nav.horizontalAccuracyM = e.hacc_m;
+            nav.differentialAgeS = e.diff_age_s;
 #ifdef VAPORVIEW_HAS_OSGEARTH
             if (e.valid) maybeForwardMap3DSample(e, s.timestamp, MapSampleSource::SessionReplay);
 #endif

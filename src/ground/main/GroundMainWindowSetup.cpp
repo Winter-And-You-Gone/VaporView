@@ -2871,6 +2871,7 @@ void MainWindow::setupCentralWidget()
         }
         snapshot.epsilonOnline = epsilonLinkOnline && epsilonDataFresh;
         snapshot.epsilonDataFresh = epsilonDataFresh;
+        snapshot.differentialAgeS = epsilon.diff_age_s;
 
         const auto remoteHasFlag = [this](quint32 flag) {
             return (state_->current_remote_epsilon_validity_flags_ & flag) != 0;
@@ -2959,7 +2960,6 @@ void MainWindow::setupCentralWidget()
             snapshot.rtcm = state_->ui_test_model_->rtcmStatus(
                 QDateTime::currentMSecsSinceEpoch() - state_->ui_test_started_ms_, isRemoteSkyMode());
             snapshot.differentialAvailable = true;
-            snapshot.differentialAgeS = snapshot.rtcm.ageMs / 1000.0;
             snapshot.ntripStatusText = state_->ui_test_model_->scenario() == VaporView::Ground::Devices::UiTestScenario::DataStalled
                 ? (state_->is_english_ ? QStringLiteral("Simulated interruption") : QStringLiteral("模拟中断"))
                 : (state_->is_english_ ? QStringLiteral("Simulated connection") : QStringLiteral("模拟已连接"));

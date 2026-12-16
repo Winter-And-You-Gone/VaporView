@@ -1092,9 +1092,11 @@ static void remoteHomeActions()
         send(MsgType::TelemetryStatus,TelemetryCodec::serializeTelemetryStatus(telemetryStatus));
         TelemetryBasic basic;basic.validity_flags=BasicHasEpsilonTime|BasicHasGnssQuality;
         basic.epsilon_time_us=1;basic.gnss_fix_code=6;basic.gnss_satellites=18;
+        basic.diff_age_s=1.25f;
         send(MsgType::TelemetryBasic,TelemetryCodec::serializeBasicTelemetry(basic));
         require(waitUntil([&]{navigation->refreshStatus();return navigationPanel->snapshot().navigationDataAvailable
             &&navigationPanel->snapshot().gnssFixCode==6;}),"fresh remote navigation baseline is available");
+        require(navigationPanel->snapshot().differentialAgeS==1.25,"navigation uses the EPSILON differential age");
     };
     send(MsgType::FpgaStatus, FpgaRemote::encodeStatus(status));
     FpgaSensor::Reading previousPressure; previousPressure.source = 0x40;
