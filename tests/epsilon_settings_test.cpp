@@ -94,6 +94,17 @@ struct Device
 int main()
 {
     {
+        EpsilonSettingsSnapshot snapshot;
+        std::string error;
+        const auto exchange = [](const std::string& command, int) -> std::string {
+            if (command == "#fdeconfig\r\n") throw std::runtime_error("mailbox 0x00020001");
+            return "*#OK\r\n";
+        };
+        require(!readEpsilonSettings(EpsilonSettingsGroup::Communication, exchange, snapshot, error) &&
+                error.find("No EPSILON settings") != std::string::npos && error.find("0x00020001") != std::string::npos,
+                "preserve both the read error and the exit transport failure");
+    }
+    {
         std::string value, error;
         require(parseEpsilonDgnssResponse("NTRIP_PASSWORD：failed-error-password\r\n", "NTRIP_PASSWORD", value) && value == "failed-error-password",
                 "DGNSS values may contain ordinary error words and fullwidth delimiter");
