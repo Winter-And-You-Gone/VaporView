@@ -355,6 +355,7 @@ int main(int argc, char **argv)
         require(upper - lower >= 2.0 - 1e-6 && lower < dataMin && upper > dataMax,
                 "environment values retain a minimum span and clearance from both edges");
     };
+    qreal previousAxisLeft = 0;
     for (int scale : {100, 130}) {
         Hc2aPanel sensors;
         PtbPanel pressure;
@@ -380,8 +381,9 @@ int main(int argc, char **argv)
                 sensors.updateData(data);
                 pressure.updateData(barometer);
             }
-            for (auto *plot : {t, h, p}) PlotAxisChecks::verify(plot, left, QFontMetrics(font), 9);
+            for (auto *plot : {t, h, p}) PlotAxisChecks::verify(plot, left, font, 9);
         }
+        PlotAxisChecks::checkScale(previousAxisLeft, left);
         fprintf(stderr, "environment axes %d %g\n", scale, left);
     }
     Hc2aPanel steadyHc2a;

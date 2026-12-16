@@ -1375,6 +1375,7 @@ int main(int argc,char **argv)
         std::cout<<"Qt primary screen DPI scale="<<app.primaryScreen()->devicePixelRatio()<<std::endl;
         check(std::abs(app.primaryScreen()->devicePixelRatio()-app.arguments().value(2).toDouble())<0.01,"Qt renders at the requested process DPI scale");
     }
+    qreal previousAxisLeft = 0;
     for (int scale : {100, 130}) {
         CalibrationFitPlot fit;
         fit.setFont(PlotAxisChecks::scaledFont(fit, scale));
@@ -1383,8 +1384,9 @@ int main(int argc,char **argv)
         qreal left = 0;
         for (const auto& [low, high] : PlotAxisChecks::ranges) {
             fit.points = {{0, low}, {1, high}};
-            PlotAxisChecks::verify(&fit, left, fit.fontMetrics(), fit.fontMetrics().height() + 18);
+            PlotAxisChecks::verify(&fit, left, fit.font(), fit.fontMetrics().height() + 18);
         }
+        PlotAxisChecks::checkScale(previousAxisLeft, left);
         fprintf(stderr, "fit axis %d %g\n", scale, left);
     }
     acquisitionStageColumns();

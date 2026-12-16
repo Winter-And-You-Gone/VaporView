@@ -701,6 +701,7 @@ int main(int argc,char **argv) {
     require(!page.findChild<QComboBox*>("fpgaWaveComponent48")&&!page.findChild<QComboBox*>("fpgaWaveComponent49")&&secondPlot,"both DLIA channels display their data without component selectors");
     require(plot->property("sampleMaximum").toDouble()==110&&secondPlot->property("sampleMaximum").toDouble()==210,"H1 and H2 are displayed together by default");
     require(std::abs(cyclePeak-210.0/105)<1e-9&&!peakPreview,"format2 publishes cycle peak ratio");
+    qreal previousAxisLeft = 0;
     for (int scale : {100, 130}) {
         FpgaControlPage preview;
         preview.setConnectionState(true, false);
@@ -724,14 +725,16 @@ int main(int argc,char **argv) {
             }
             preview.updateWaveform(frame);
             for (auto *trace : {h1, h2})
-                PlotAxisChecks::verify(trace, left, trace->fontMetrics(), 4);
+                PlotAxisChecks::verify(trace, left, trace->font(), 4);
             if (amplitude == 49)
                 require(h1->property("yAxisTickLabels").toStringList() == QStringList{"49","33.3","17.7","2"},
                         "thirds use compact decimal ticks");
         }
+        PlotAxisChecks::checkScale(previousAxisLeft, left);
         fprintf(stderr, "FPGA axes %d %g\n", scale, left);
-        for (const auto& bounds : {qMakePair(1e-18, 9e-18), qMakePair(-1e30, 1e30), qMakePair(1e9, 1e9 + .01)}) {
+        for (const auto& bounds : {qMakePair(1e-18, 9e-18), qMakePair(-1e30, 1e30), qMakePair(-1e308, 1e308), qMakePair(1e9, 1e9 + .01)}) {
             const auto labels = VaporView::PlotAxis::ticks(bounds.first, bounds.second, 3, h1->fontMetrics(), int(left) - 4);
+            require(labels.size() == 4, "all four ticks survive extreme spans");
             for (int i = 1; i < labels.size(); ++i)
                 require(labels[i-1].toDouble() > labels[i].toDouble(), "extreme ticks remain distinct");
         }

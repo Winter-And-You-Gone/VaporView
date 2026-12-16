@@ -329,11 +329,12 @@ void TemperatureTrendPlotWidget::paintEvent(QPaintEvent *event)
 
         painter.setFont(axisFont);
         painter.setPen(muted);
+        const auto labels = VaporView::PlotAxis::ticks(minValue, maxValue, kYAxisTicks, axisFm, int(plotRect.left()) - 4);
+        setProperty("yAxisTickLabels", labels);
         for (int i = 0; i <= kYAxisTicks; ++i)
         {
-            const double value = maxValue - (maxValue - minValue) * i / static_cast<double>(kYAxisTicks);
             const qreal y = plotRect.top() + plotRect.height() * i / static_cast<qreal>(kYAxisTicks);
-            const QString label = axisTickLabel(value);
+            const QString& label = labels[i];
             const QRectF labelRect(0.0,
                                    y - axisFm.height() / 2.0,
                                    plotRect.left() - 4.0,
@@ -398,8 +399,7 @@ void TemperatureTrendPlotWidget::paintEvent(QPaintEvent *event)
             return;
         }
 
-        const double normalized = (target_temperature_c_ - minValue) /
-            std::max(1e-6, maxValue - minValue);
+        const double normalized = VaporView::PlotAxis::normalized(target_temperature_c_, minValue, maxValue);
         const qreal y = plotRect.bottom() -
             normalized * plotRect.height();
         setProperty("targetGuideLineY", y);
@@ -498,7 +498,7 @@ void TemperatureTrendPlotWidget::paintEvent(QPaintEvent *event)
             ? finiteSampleTimes.at(i)
             : static_cast<double>(i);
         const double ratio = (xValue - (useTimeCoordinates ? xMin : 0.0)) / xSpan;
-        const double normalized = (finiteSamples.at(i) - minValue) / std::max(1e-6, maxValue - minValue);
+        const double normalized = VaporView::PlotAxis::normalized(finiteSamples.at(i), minValue, maxValue);
         return QPointF(plotRect.left() + ratio * plotRect.width(),
                                 plotRect.bottom() - normalized * plotRect.height());
     };
@@ -516,13 +516,6 @@ void TemperatureTrendPlotWidget::paintEvent(QPaintEvent *event)
     setProperty("latestSampleX", latest.x());
     painter.restore();
     drawCornerBadge();
-}
-
-QString TemperatureTrendPlotWidget::axisTickLabel(double value)
-{
-    return std::abs(value - std::round(value)) < 0.05
-        ? QString::number(qRound(value))
-        : QString::number(value, 'f', 1);
 }
 
 QString TemperatureTrendPlotWidget::timeAxisTickLabel(double value)

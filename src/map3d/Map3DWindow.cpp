@@ -306,7 +306,12 @@ protected:
             minY = (std::min)(minY, point.y());
             maxY = (std::max)(maxY, point.y());
         }
-        if (maxY == minY) { minY -= 0.5; maxY += 0.5; }
+        if (maxY == minY) {
+            const double pad = (std::max)(.5, std::abs(minY) * .01);
+            const double limit = (std::numeric_limits<double>::max)();
+            minY = (std::max)(-limit, minY - pad);
+            maxY = (std::min)(limit, maxY + pad);
+        }
         const QFontMetrics fm(tickFont);
         const int left = VaporView::PlotAxis::labelWidth(fm) + fm.horizontalAdvance(QStringLiteral(" m")) + 14;
         auto labels = VaporView::PlotAxis::ticks(minY, maxY, 2, fm, VaporView::PlotAxis::labelWidth(fm));
@@ -349,9 +354,9 @@ protected:
         QPolygonF profile;
         profile.reserve(points_.size());
         for (const auto& point : points_) {
-            const double x = maxX > minX ? (point.x() - minX) / (maxX - minX) : 0.5;
+            const double x = VaporView::PlotAxis::normalized(point.x(), minX, maxX);
             profile.append(QPointF(plot.left() + x * plot.width(),
-                                   plot.bottom() - (point.y() - minY) / (maxY - minY) * plot.height()));
+                                   plot.bottom() - VaporView::PlotAxis::normalized(point.y(), minY, maxY) * plot.height()));
         }
         if (!unbinned_ && profile.size() >= 2) {
             QPainterPath fill;

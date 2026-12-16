@@ -652,6 +652,40 @@ void checkImageryFallback()
             "zooming beyond source maximum still displays upsampled imagery");
 }
 
+void checkProfileAxis(VaporView::Map3D::Map3DWindow& window)
+{
+    using namespace VaporView::Map3D;
+    auto *plot = window.findChild<QWidget *>("map3DWaterProfilePlot");
+    require(plot && plot->isVisible(), "live profile is visible");
+    quint64 revision = 0;
+    auto ranges = PlotAxisChecks::ranges;
+    ranges.append({1e20, 1e20});
+    ranges.append({-1e308, 1e308});
+    const auto originalFont = plot->font();
+    qreal previousAxisLeft = 0;
+    for (int scale : {100, 130}) {
+        plot->setFont(PlotAxisChecks::scaledFont(*plot, scale));
+        auto tickFont = plot->font();
+        tickFont.setPointSizeF((std::max)(8., tickFont.pointSizeF() - 1));
+        const QFontMetrics fm(tickFont);
+        qreal left = 0;
+        for (const auto& [low, high] : ranges) {
+            window.setWaterProfileProviders([&] { return ++revision; }, [=](int, int) {
+                Map3DWaterProfileSnapshot data;
+                data.channels[0].resolutionM = 1;
+                data.channels[0].totalSamples = 2;
+                data.channels[0].layers = {{0, 0, 1, low, 1., 0, 1}, {1, 1, 2, high, 2., 0, 1}};
+                return data;
+            });
+            PlotAxisChecks::verify(plot, left, tickFont, 10 + fm.horizontalAdvance(" m"));
+            window.setWaterProfileProviders({}, {});
+        }
+        PlotAxisChecks::checkScale(previousAxisLeft, left);
+        fprintf(stderr, "map profile axis %d %g\n", scale, left);
+        plot->setFont(originalFont);
+    }
+}
+
 void checkLiveReadings(VaporView::Map3D::Map3DWindow& window)
 {
     using namespace VaporView::Map3D;
@@ -799,27 +833,7 @@ void checkLiveReadings(VaporView::Map3D::Map3DWindow& window)
     require(panel->isVisible() && plot->isVisible() && snapshots == 4,
             "reopening the panel shows the profile and consumes the pending revision");
     window.setWaterProfileProviders({}, {});
-    const auto originalFont = plot->font();
-    for (int scale : {100, 130}) {
-        plot->setFont(PlotAxisChecks::scaledFont(*plot, scale));
-        auto tickFont = plot->font();
-        tickFont.setPointSizeF((std::max)(8., tickFont.pointSizeF() - 1));
-        const QFontMetrics fm(tickFont);
-        qreal left = 0;
-        for (const auto& [low, high] : PlotAxisChecks::ranges) {
-            window.setWaterProfileProviders([&] { return ++revision; }, [=](int, int) {
-                Map3DWaterProfileSnapshot data;
-                data.channels[0].resolutionM = 1;
-                data.channels[0].totalSamples = 2;
-                data.channels[0].layers = {{0, 0, 1, low, 1., 0, 1}, {1, 1, 2, high, 2., 0, 1}};
-                return data;
-            });
-            PlotAxisChecks::verify(plot, left, fm, 10 + fm.horizontalAdvance(" m"));
-            window.setWaterProfileProviders({}, {});
-        }
-        fprintf(stderr, "map profile axis %d %g\n", scale, left);
-        plot->setFont(originalFont);
-    }
+    checkProfileAxis(window);
 
     TrajectoryRenderSample point;
     point.navigation.nedNM = point.navigation.nedEM = point.navigation.nedDM = 0;
@@ -1248,6 +1262,13 @@ int main(int argc, char** argv)
 
     QApplication app(argc, argv);
     VaporView::installButtonFocusStyle();
+    if (app.arguments().contains(QStringLiteral("--chart-axis"))) {
+        VaporView::Map3D::Map3DWindow window;
+        window.show();
+        QApplication::processEvents();
+        checkProfileAxis(window);
+        return 0;
+    }
     if (app.arguments().contains(QStringLiteral("--online-resource-editor-only")))
     {
         checkOnlineResourceEditor();
