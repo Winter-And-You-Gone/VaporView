@@ -562,6 +562,7 @@ private:
     void updateHomeDeviceOverviewMinimumWidth();
     void updateConfigCardHeightForSourceMode();
     void reflowDeviceTelemetryData();
+    void reflowDeviceTelemetrySection(QVBoxLayout *sectionLayout, int leftWidth, bool rates);
     void syncDeviceConfigTcpWaveEndpointFromPanel();
     void applyDeviceConfigTcpWaveEndpoint();
     void updateDeviceConfigTexts();
