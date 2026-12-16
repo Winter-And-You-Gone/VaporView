@@ -1,3 +1,4 @@
+#include "shared/session/Tec103Session.h"
 #include "ground/devices/LocalDeviceConnectionController.h"
 
 #include "ground/devices/EpsilonConfigurationService.h"
@@ -430,7 +431,7 @@ private:
         collector.setRawFrameCallback(
             [this, remote](uint64_t timestampUs, uint16_t recordType, const uint8_t *data, size_t size) {
                 if (!callbacks.rawLaserTemperatureControllerResponse) return;
-                if (remote && (recordType >> 12) == 1) recordType += 0x1000;
+                recordType = VaporView::Session::tec103RawRecordType(remote, recordType);
                 callbacks.rawLaserTemperatureControllerResponse(timestampUs, recordType, data, size);
             });
     }

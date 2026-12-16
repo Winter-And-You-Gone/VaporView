@@ -1133,6 +1133,7 @@ target_include_directories(ui_test_mode_window_test PRIVATE
     ${CMAKE_SOURCE_DIR}/include
     ${CMAKE_SOURCE_DIR}/src
 )
+target_compile_definitions(ui_test_mode_window_test PRIVATE VAPORVIEW_MAIN_WINDOW_TESTING=1)
 target_link_libraries(ui_test_mode_window_test PRIVATE vaporview_main_window Qt6::Network)
 add_dependencies(ui_test_mode_window_test VaporViewRuntimeResources)
 vaporview_add_test(NAME ui_test_mode_window_test COMMAND ui_test_mode_window_test)

@@ -180,7 +180,9 @@ QString laserTemperatureControllerCsvHeader()
         "ch1_target_c,ch1_measured_c,ch1_output_percent,ch1_output_current_a,ch1_enabled,"
         "ch1_mode,ch1_max_output_percent,ch1_kp,ch1_ki,ch1_kd,"
         "ch2_target_c,ch2_measured_c,ch2_output_percent,ch2_output_current_a,ch2_enabled,"
-        "ch2_mode,ch2_max_output_percent,ch2_kp,ch2_ki,ch2_kd\n");
+        "ch2_mode,ch2_max_output_percent,ch2_kp,ch2_ki,ch2_kd,"
+        "ch1_device_id,ch1_valid,ch1_internal_temperature_c,ch1_error_code,ch1_sample_time_us,"
+        "ch2_device_id,ch2_valid,ch2_internal_temperature_c,ch2_error_code,ch2_sample_time_us\n");
 }
 
 QString systemTemperatureControllerCsvHeader()

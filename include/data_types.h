@@ -1,6 +1,7 @@
 #ifndef VaporView_DATA_TYPES_H
 #define VaporView_DATA_TYPES_H
 
+#include <algorithm>
 #include <array>
 #include <chrono>
 #include <cstdint>
@@ -320,6 +321,7 @@ struct TemperatureControllerData
     uint16_t error = 0;
     int mode = 0, address = 1, baud = 1, overtemp = 1;
     std::chrono::steady_clock::time_point timestamp{};
+    std::string error_message;
   };
   bool direct = false;
   std::array<Endpoint, 2> endpoints{};
@@ -329,10 +331,10 @@ struct TemperatureControllerData
     direct = true;
     endpoints[index] = {sample.valid, sample.internal_temperature_c, sample.error_code,
         sample.controller_mode, sample.device_address, sample.rs485_baud_index,
-        sample.overtemp_output_mode, sample.timestamp};
+        sample.overtemp_output_mode, sample.timestamp, sample.error_message};
     channels[index] = sample.valid ? sample.channels[0] : TemperatureControllerChannelData{};
     valid = endpoints[0].valid || endpoints[1].valid;
-    timestamp = sample.timestamp;
+    timestamp = std::max(endpoints[0].timestamp, endpoints[1].timestamp);
     selectTec103(endpoints[0].valid ? 0 : 1);
   }
 

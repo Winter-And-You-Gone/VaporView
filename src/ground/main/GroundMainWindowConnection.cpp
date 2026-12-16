@@ -267,6 +267,17 @@ bool MainWindow::homeDevicePortSelected(VaporView::SkyDeviceId device) const
     return false;
 }
 
+bool MainWindow::localDeviceActionEnabled(VaporView::SkyDeviceId device, bool connected) const
+{
+    using VaporView::SkyDeviceId;
+    if (device == SkyDeviceId::WaveTcp) return state_->tcp_wave_panel_ != nullptr;
+    if (device == SkyDeviceId::Tec103InSitu || device == SkyDeviceId::Tec103Remote)
+        return !state_->connection_attempt_in_progress_ && !state_->port_detection_in_progress_ &&
+               !state_->epsilon_reconfigure_in_progress_ && !state_->fpga_busy_ && !state_->fpga_replaying_;
+    const auto button = connected ? state_->disconnect_btn_ : state_->connect_btn_;
+    return button && button->isEnabled();
+}
+
 VaporView::DeviceState MainWindow::homeDeviceActionState(VaporView::SkyDeviceId device) const
 {
     if (isRemoteSkyMode() && (state_->remote_config_session_.applying || state_->remote_config_session_.reading)) return VaporView::DeviceState::Disabled;
@@ -640,7 +651,7 @@ bool MainWindow::localDeviceDataFresh(VaporView::SkyDeviceId device, qint64 time
     case VaporView::SkyDeviceId::Tec103InSitu:
     case VaporView::SkyDeviceId::Tec103Remote: {
         const auto& endpoint = state_->current_temperature_controller_.endpoints[device == VaporView::SkyDeviceId::Tec103Remote];
-        return endpoint.valid && std::chrono::steady_clock::now() - endpoint.timestamp < std::chrono::seconds(3);
+        return fresh(endpoint);
     }
     case VaporView::SkyDeviceId::TemperatureController: return fresh(state_->current_temperature_controller_);
     case VaporView::SkyDeviceId::Ai8TemperatureController: {
@@ -747,6 +758,10 @@ QString MainWindow::homeDeviceMeasurementWarning(VaporView::SkyDeviceId device, 
         case SkyDeviceId::Ptb: fault = sampleFault(state_->current_ptb_); break;
         case SkyDeviceId::Hc2a: fault = sampleFault(state_->current_hc2a_); break;
         case SkyDeviceId::Lidar: fault = sampleFault(state_->current_lidar_); break;
+        case SkyDeviceId::Tec103InSitu:
+        case SkyDeviceId::Tec103Remote:
+            fault = sampleFault(state_->current_temperature_controller_.endpoints[device == SkyDeviceId::Tec103Remote]);
+            break;
         case SkyDeviceId::TemperatureController: fault = sampleFault(state_->current_temperature_controller_); break;
         case SkyDeviceId::Ai8TemperatureController:
         {
@@ -768,9 +783,12 @@ QString MainWindow::homeDeviceMeasurementWarning(VaporView::SkyDeviceId device, 
     {
         history.receivedData = true;
         const auto &rd105 = state_->current_temperature_controller_;
-        if (device == SkyDeviceId::TemperatureController && rd105.error_code != 0)
+        const auto error = device == SkyDeviceId::Tec103InSitu ? rd105.endpoints[0].error
+            : device == SkyDeviceId::Tec103Remote ? rd105.endpoints[1].error
+            : device == SkyDeviceId::TemperatureController ? rd105.error_code : 0;
+        if (error != 0)
         {
-            const QString code = QString::number(rd105.error_code, 16).rightJustified(4, QLatin1Char('0')).toUpper();
+            const QString code = QString::number(error, 16).rightJustified(4, QLatin1Char('0')).toUpper();
             fault = (english ? QStringLiteral("Controller fault 0x%1") : QStringLiteral("温控仪故障 0x%1")).arg(code);
         }
     }
@@ -903,8 +921,7 @@ void MainWindow::updateHomeDeviceStatusCapsules()
         }
         if (channelEnabled && connecting) displayState = QStringLiteral("connecting");
         syncConfigCapsule(device, displayState, displayConnected);
-        if (!isFpgaRelayPath() && device == VaporView::SkyDeviceId::Tec103InSitu)
-            syncConfigCapsule(VaporView::SkyDeviceId::TemperatureController, displayState, displayConnected);
+
         const QString deviceName = homeDeviceDisplayName(device, state_->is_english_);
         QString connectionState = displayState;
         if (channelEnabled) {
@@ -951,10 +968,7 @@ void MainWindow::updateHomeDeviceStatusCapsules()
                 ? true
                 : remoteMode
                     ? linkOpen
-                    : (device == VaporView::SkyDeviceId::WaveTcp
-                        ? state_->tcp_wave_panel_ != nullptr
-                        : ((connected && state_->disconnect_btn_ && state_->disconnect_btn_->isEnabled()) ||
-                           (!connected && state_->connect_btn_ && state_->connect_btn_->isEnabled())));
+                    : localDeviceActionEnabled(device, connected);
         const QString actionText = [&]() {
             if (spinnerActive)
             {
@@ -1084,7 +1098,7 @@ void MainWindow::updateHomeDeviceStatusCapsules()
             : a == "connecting" || b == "connecting" ? QStringLiteral("connecting")
             : a == "connected" && b == "connected" ? QStringLiteral("connected")
             : connected ? QStringLiteral("warning") : QStringLiteral("disconnected");
-        syncConfigCapsule(Id::TemperatureController, status, selected && connected);
+        syncConfigCapsule(Id::Tec103InSitu, status, selected && connected);
     }
     updateCapsule(state_->home_wave_status_lbl_, state_->home_wave_action_btn_, VaporView::SkyDeviceId::WaveTcp);
     updateHomeFpgaWaveActions();
@@ -1149,6 +1163,7 @@ void MainWindow::updateHomeDeviceActionSpinnerIcons()
     updateButton(state_->home_ptb_action_btn_, VaporView::SkyDeviceId::Ptb);
     updateButton(state_->home_hc2a_action_btn_, VaporView::SkyDeviceId::Hc2a);
     updateButton(state_->home_lidar_action_btn_, VaporView::SkyDeviceId::Lidar);
+    const auto primaryTec = isFpgaRelayPath() ? VaporView::SkyDeviceId::TemperatureController : VaporView::SkyDeviceId::Tec103InSitu;
     updateButton(state_->home_temperature_action_btn_, VaporView::SkyDeviceId::Tec103InSitu);
     updateButton(state_->home_tec_remote_btn_, VaporView::SkyDeviceId::Tec103Remote);
     updateButton(state_->home_wave_action_btn_, VaporView::SkyDeviceId::WaveTcp);
@@ -1159,8 +1174,7 @@ void MainWindow::updateHomeDeviceActionSpinnerIcons()
     updateButton(state_->device_config_.ptb_remote_action_btn, VaporView::SkyDeviceId::Ptb);
     updateButton(state_->device_config_.hc2a_remote_action_btn, VaporView::SkyDeviceId::Hc2a);
     updateButton(state_->device_config_.lidar_remote_action_btn, VaporView::SkyDeviceId::Lidar);
-    updateButton(state_->device_config_.temperature_remote_action_btn,
-                 VaporView::SkyDeviceId::TemperatureController);
+    updateButton(state_->device_config_.temperature_remote_action_btn, primaryTec);
     updateButton(state_->device_config_.tec_remote_remote_action_btn,
                  VaporView::SkyDeviceId::Tec103Remote);
     updateButton(state_->device_config_.ai8_temperature_remote_action_btn,
@@ -1177,7 +1191,7 @@ void MainWindow::updateHomeDeviceActionSpinnerIcons()
         updateTemperatureTitleButtonsState();
         for (auto device : {VaporView::SkyDeviceId::Epsilon, VaporView::SkyDeviceId::Ptb,
                  VaporView::SkyDeviceId::Hc2a, VaporView::SkyDeviceId::Lidar,
-                 VaporView::SkyDeviceId::TemperatureController, VaporView::SkyDeviceId::Ai8TemperatureController,
+                 primaryTec, VaporView::SkyDeviceId::Tec103Remote, VaporView::SkyDeviceId::Ai8TemperatureController,
                  VaporView::SkyDeviceId::WaveTcp}) updateDeviceConfigRemoteActionButton(device);
         return;
     }

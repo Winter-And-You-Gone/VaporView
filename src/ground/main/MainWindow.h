@@ -403,6 +403,7 @@ private:
     void loadLocalDeviceEnabledState();
     void saveLocalDeviceEnabledState() const;
     bool homeDevicePortSelected(VaporView::SkyDeviceId device) const;
+    bool localDeviceActionEnabled(VaporView::SkyDeviceId device, bool connected) const;
     VaporView::DeviceState homeDeviceActionState(VaporView::SkyDeviceId device) const;
     quint16 homeFpgaSensorSource(VaporView::SkyDeviceId device) const;
     QJsonObject homeTec103Port(VaporView::SkyDeviceId device) const;

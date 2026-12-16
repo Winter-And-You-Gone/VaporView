@@ -1595,6 +1595,7 @@ int main(int argc, char **argv)
     require(actionHeader != nullptr, "link-action column header exists");
     int centeredActionCount = 0;
     QToolButton *temperatureActionButton = nullptr;
+    QToolButton *remoteTecActionButton = nullptr;
     QToolButton *tcpWaveActionButton = nullptr;
     const QRect actionHeaderRect(actionHeader->mapTo(serialCard, QPoint(0, 0)), actionHeader->size());
     for (QToolButton *button : serialCard->findChildren<QToolButton *>())
@@ -1613,9 +1614,14 @@ int main(int argc, char **argv)
         require(std::abs(buttonRect.center().x() - actionHeaderRect.center().x()) <= 1,
                 "link-action icons are centered under the link-action column header");
         if (button->property("deviceConfigRemoteDevice").toInt() ==
-            static_cast<int>(VaporView::SkyDeviceId::TemperatureController))
+            static_cast<int>(VaporView::SkyDeviceId::Tec103InSitu))
         {
             temperatureActionButton = button;
+        }
+        if (button->property("deviceConfigRemoteDevice").toInt() ==
+            static_cast<int>(VaporView::SkyDeviceId::Tec103Remote))
+        {
+            remoteTecActionButton = button;
         }
         if (button->property("deviceConfigRemoteDevice").toInt() ==
             static_cast<int>(VaporView::SkyDeviceId::WaveTcp))
@@ -1625,9 +1631,9 @@ int main(int argc, char **argv)
         ++centeredActionCount;
     }
     require(centeredActionCount == 10,
-            "serial configuration exposes nine centered link-action icons including internal sensors");
-    require(temperatureActionButton != nullptr,
-            "serial configuration exposes the RD105 link-action icon");
+            "serial configuration exposes ten centered link-action icons including internal sensors");
+    require(temperatureActionButton && remoteTecActionButton && temperatureActionButton != remoteTecActionButton,
+            "direct configuration binds distinct link actions to in-situ and remote TEC103 IDs");
     require(tcpWaveActionButton != nullptr,
             "serial configuration exposes the TCP waveform link-action icon");
     auto *pressureSourceCombo =

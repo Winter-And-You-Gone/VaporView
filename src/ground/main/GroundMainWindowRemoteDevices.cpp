@@ -3013,7 +3013,9 @@ void MainWindow::updateTemperatureTitleButtonsState()
         if (auto *read = findChild<QToolButton*>(QStringLiteral("temperatureFpgaReadParameters"))) {
             read->show();
             read->setToolTip(state_->is_english_ ? QStringLiteral("Read TC1 parameters") : QStringLiteral("读取 TC1 参数"));
-            read->setEnabled(homeDeviceConnected(selectedTemperatureDevice()));
+            read->setEnabled(homeDeviceConnected(selectedTemperatureDevice()) &&
+                (isUiTestMode() || (state_->rd105_device_session_ &&
+                    state_->rd105_device_session_->operationsAvailable(selectedTemperatureDevice()))));
         }
     }
     updateTitleButton(state_->ai8_temperature_title_action_btn_,
@@ -3768,6 +3770,8 @@ void MainWindow::updateDeviceConfigRemoteActionButton(VaporView::SkyDeviceId dev
         button = state_->device_config_.lidar_remote_action_btn;
         break;
     case VaporView::SkyDeviceId::TemperatureController:
+    case VaporView::SkyDeviceId::Tec103InSitu:
+        device = isFpgaRelayPath() ? VaporView::SkyDeviceId::TemperatureController : VaporView::SkyDeviceId::Tec103InSitu;
         button = state_->device_config_.temperature_remote_action_btn;
         break;
     case VaporView::SkyDeviceId::Tec103Remote:
@@ -3836,10 +3840,7 @@ void MainWindow::updateDeviceConfigRemoteActionButton(VaporView::SkyDeviceId dev
             ? true
             : remoteMode
                 ? linkOpen
-                : device == VaporView::SkyDeviceId::WaveTcp
-                    ? state_->tcp_wave_panel_ != nullptr
-                    : ((connected && state_->disconnect_btn_ && state_->disconnect_btn_->isEnabled()) ||
-                       (!connected && state_->connect_btn_ && state_->connect_btn_->isEnabled()));
+                : localDeviceActionEnabled(device, connected);
     button->setEnabled(enabled);
 
     const QString actionText = busy

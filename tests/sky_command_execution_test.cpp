@@ -753,13 +753,27 @@ int main(int argc, char **argv)
         temperatureCompleted = true;
     });
     require(!temperatureCompleted, "temperature control yields the Core event loop");
+    auto remoteRead = temperatureCommand;
+    remoteRead.command_id = VaporView::CommandId::QueryDeviceStatus;
+    remoteRead.command_seq = 111;
+    temperature.device_id = VaporView::SkyDeviceId::Tec103Remote;
+    temperature.channel = 2;
+    remoteRead.payload = VaporView::TelemetryCodec::serializeTemperatureControllerCommand(temperature);
+    int readCompletions = 0;
+    for (int retry = 0; retry < 2; ++retry)
+        runtime.submitCommand(remoteRead, [&](const VaporView::SkyCommandResult& result) {
+            require(result.ack.command_seq == 111 && result.ack.error_code == VaporView::CommandErrorCode::Ok,
+                    "remote read completes independently of in-situ write");
+            ++readCompletions;
+        });
     statusCompleted = false;
     runtime.submitCommand(status, [&](const VaporView::SkyCommandResult& result) {
         statusCompleted = result.ack.error_code == VaporView::CommandErrorCode::Ok;
     });
     require(statusCompleted, "status remains available during temperature control");
     deadline.restart();
-    while (!temperatureCompleted && deadline.elapsed() < 3000) QCoreApplication::processEvents();
+    while ((!temperatureCompleted || readCompletions != 2) && deadline.elapsed() < 3000) QCoreApplication::processEvents();
+    require(readCompletions == 2, "duplicate read gets both acknowledgements");
     require(temperatureCompleted, "temperature completion returns on the Core event loop");
 
     VaporView::CommandMessage staleSession;
