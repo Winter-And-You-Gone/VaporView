@@ -9,6 +9,7 @@
 #include <QApplication>
 #include <QColor>
 #include <QLabel>
+#include <QLineEdit>
 #include <QPushButton>
 #include <QStringList>
 #include <QStackedWidget>
@@ -56,6 +57,46 @@ QWidget *findConfigTemperaturePlot(TemperatureControllerPanel& panel)
         }
     }
     return nullptr;
+}
+
+void testTec103OutputValidity()
+{
+    TemperatureControllerPanel panel;
+    panel.setDualTec103(true);
+    auto *first = panel.findChild<QPushButton *>("temperatureOutputEnableSwitchChannel1");
+    auto *second = panel.findChild<QPushButton *>("temperatureOutputEnableSwitchChannel2");
+    auto *r1 = panel.findChild<QLineEdit *>("temperatureSensorResistanceEditChannel1");
+    auto *r2 = panel.findChild<QLineEdit *>("temperatureSensorResistanceEditChannel2");
+    require(first && second && r1 && r2 && r1->isReadOnly() && r2->isReadOnly() &&
+            !first->isEnabled() && !second->isEnabled(), "outputs wait for valid TEC103 samples");
+
+    VaporView::TemperatureControllerData data;
+    data.direct = data.valid = true;
+    data.endpoints[0].valid = data.endpoints[1].valid = true;
+    data.channels[0].output_enabled = data.channels[1].output_enabled = true;
+    data.channels[0].sensor_resistance_ohm = 101.25;
+    data.channels[1].sensor_resistance_ohm = 202.5;
+    panel.updateData(data);
+    require(first->isEnabled() && first->isChecked() && r1->text() == "101.250000" &&
+            second->isEnabled() && second->isChecked() && r2->text() == "202.500000",
+            "both valid TEC103s show their confirmed output and resistance");
+
+    // Leave stale values in the payload to prove that endpoint validity takes precedence.
+    data.endpoints[0].valid = false;
+    panel.updateData(data);
+    require(!first->isEnabled() && !first->isChecked() && r1->text() == "---" &&
+            second->isEnabled() && second->isChecked() && r2->text() == "202.500000",
+            "losing one TEC103 clears only its own controls");
+    data.valid = data.endpoints[1].valid = false;
+    panel.updateData(data);
+    require(!second->isEnabled() && !second->isChecked() && r2->text() == "---",
+            "losing the last TEC103 clears the output and resistance");
+    data.valid = data.endpoints[1].valid = true;
+    data.channels[1].sensor_resistance_ohm = 303.75;
+    panel.updateData(data);
+    require(second->isEnabled() && second->isChecked() && r2->text() == "303.750000" &&
+            !first->isEnabled() && !first->isChecked() && r1->text() == "---",
+            "recovery restores only the returning TEC103 with its new resistance");
 }
 
 void testTec103PlotViews()
@@ -182,6 +223,7 @@ int main(int argc, char **argv)
     QApplication app(argc, argv);
     testCommonEditorHeights(100);
     testCommonEditorHeights(130);
+    testTec103OutputValidity();
     testTec103PlotViews();
 
     TemperatureControllerPanel panel;
