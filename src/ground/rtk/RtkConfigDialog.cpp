@@ -3091,6 +3091,7 @@ void RtkConfigDialog::setRtcmCorrectionSink(RtcmCorrectionSink sink, const QStri
     {
         onStopClicked();
     }
+    if (gga_monitor_enabled_) stopGgaMonitor();
     rtcm_correction_sink_ = std::move(sink);
     rtcm_correction_sink_label_ = label.trimmed();
     refreshPortCombos();
@@ -3342,7 +3343,9 @@ void RtkConfigDialog::updateButtonStates()
     fetch_mountpoints_btn_->setEnabled(!busy);
     refresh_ports_btn_->setEnabled(!busy && !usingCorrectionSink);
     auto_detect_ports_btn_->setEnabled(transport_supported_ && !busy && !usingCorrectionSink);
-    gga_toggle_btn_->setEnabled(transport_supported_ && !busy && !usingCorrectionSink);
+    // FPGA generates GGA from EPSILON telemetry without opening a PC serial port.
+    gga_toggle_btn_->setEnabled(transport_supported_ && !busy &&
+                                (!usingCorrectionSink || rtcm_correction_sink_label_ == "FPGA"));
     if (!is_running_)
     {
         updateStreamStatusFields();
@@ -3478,7 +3481,7 @@ void RtkConfigDialog::applySavedGgaSource(const QString& source)
     }
 
     const QString trimmed = source.trimmed();
-    if (trimmed.isEmpty() ||
+    if (rtcm_correction_sink_ || trimmed.isEmpty() ||
         trimmed == QString::fromLatin1(kEpsilonMainGgaSourceKey) ||
         trimmed == mainGgaSourceLabel() ||
         (trimmed.contains(QStringLiteral("EPSILON"), Qt::CaseInsensitive) &&
@@ -3663,7 +3666,6 @@ void RtkConfigDialog::updateGgaMonitorButton()
         ? textFor("Stop", "停止")
         : textFor("Read", "读取"));
     gga_toggle_btn_->setAccessibleName(gga_toggle_btn_->text());
-    gga_toggle_btn_->setEnabled(true);
 }
 
 void RtkConfigDialog::updateGgaMonitorText()
@@ -3816,10 +3818,12 @@ void RtkConfigDialog::pollMainGgaSource()
     }
 
     const VaporView::EpsilonData epsilonData = epsilon_data_provider_();
-    if (!isUsableEpsilonNmeaPosition(epsilonData, rtcm_correction_sink_label_ == "FPGA"))
+    const bool fpga = rtcm_correction_sink_label_ == "FPGA";
+    if (!isUsableEpsilonNmeaPosition(epsilonData, fpga))
     {
-        appendGgaWaitingLog(
-            textFor("Status: Waiting for valid EPSILON main-port position", "状态: 正在等待有效的 EPSILON 主串口定位"));
+        appendGgaWaitingLog(fpga
+            ? textFor("Status: Waiting for a fresh, valid EPSILON position via FPGA", "状态: 正在等待 FPGA 中继的有效 EPSILON 定位")
+            : textFor("Status: Waiting for valid EPSILON main-port position", "状态: 正在等待有效的 EPSILON 主串口定位"));
         return;
     }
 
@@ -3842,9 +3846,6 @@ void RtkConfigDialog::pollMainGgaSource()
     gga_last_epsilon_sample_time_ = epsilonData.timestamp;
     gga_last_epsilon_device_timestamp_us_ = epsilonData.device_timestamp_us;
     handleGgaSentence(sentence);
-    appendGgaStatusLog(
-        textFor("Status: Reading generated GGA from EPSILON main port", "状态: 正在读取 EPSILON 主串口生成的 GGA"),
-        true);
 }
 
 void RtkConfigDialog::onGgaToggleClicked()
@@ -4234,7 +4235,9 @@ void RtkConfigDialog::handleGgaSentence(const QString& sentence)
 
     gga_has_sentence_time_ = true;
     gga_last_sentence_time_ = now;
-    appendGgaStatusLog(textFor("Status: Receiving GGA data", "状态: 正在接收 GGA 数据"), true);
+    appendGgaStatusLog(!ui_test_mode_ && isMainGgaSourceSelected()
+        ? textFor("Status: Generating GGA from EPSILON position", "状态: 正在使用 EPSILON 定位生成 GGA")
+        : textFor("Status: Receiving GGA data", "状态: 正在接收 GGA 数据"), true);
 
     if (gga_text_edit_)
     {
@@ -4324,7 +4327,9 @@ void RtkConfigDialog::onGgaPollTimer()
             {
                 gga_recent_intervals_sec_.clear();
                 updateGgaFrequency(0.0);
-                appendGgaWaitingLog(textFor("Status: Waiting for next EPSILON main-port position", "状态: 正在等待下一帧 EPSILON 主串口定位"));
+                appendGgaWaitingLog(gga_waiting_reason_.isEmpty()
+                    ? textFor("Status: Waiting for next EPSILON position", "状态: 正在等待下一帧 EPSILON 定位")
+                    : gga_waiting_reason_);
             }
         }
         return;
