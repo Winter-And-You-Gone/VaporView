@@ -4137,8 +4137,10 @@ void SkyDeviceManager::invalidateDeviceData(SkyDeviceId id)
         tec_samples_[index] = {};
         if (config_.sensor_transport_path == SensorTransportPath::FpgaRelay)
             latest_temperature_controller_ = {};
-        else
+        else if (latest_temperature_controller_.endpoints[index].valid) {
             latest_temperature_controller_.updateTec103(index, {});
+            emit temperatureControllerDataUpdated(latest_temperature_controller_);
+        }
         mutableStatus(id).last_data_time_us = 0;
         break;
     }

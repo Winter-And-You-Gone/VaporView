@@ -4342,6 +4342,9 @@ bool TemperatureControllerCollector::readSnapshot(TemperatureControllerData& sam
   sample.controller_mode = static_cast<int>(decodeInt16(QVector<uint16_t>(registers.cbegin(), registers.cend())));
   sample.valid = true;
   sample.timestamp = std::chrono::steady_clock::now();
+  const auto sampleTimeUs = systemTimestampUs();
+  for (int i = 0; i < channel_count_; ++i)
+    sample.channels[i].sample_time_us = sampleTimeUs;
   sample.error_message.clear();
   return true;
 }

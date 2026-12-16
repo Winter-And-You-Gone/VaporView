@@ -1245,6 +1245,19 @@ int main(int argc, char **argv)
         }, &process), "both TEC103s can independently rejoin the direct Sky link");
     }
 
+    for (const auto command : {VaporView::CommandId::DisconnectDevice, VaporView::CommandId::ConnectDevice}) {
+        const bool connected = command == VaporView::CommandId::ConnectDevice;
+        for (const auto id : {VaporView::SkyDeviceId::Tec103InSitu, VaporView::SkyDeviceId::Tec103Remote}) {
+            seq = controller.sendCommand(command, VaporView::TelemetryCodec::serializeDeviceCommand(id));
+            require(waitUntil([&] {
+                return acks.contains(seq) && acks.value(seq).error_code == VaporView::CommandErrorCode::Ok &&
+                    lastRd105.endpoints[id == VaporView::SkyDeviceId::Tec103Remote].valid == connected;
+            }, &process), "each TEC103 transition sends a snapshot even when the last sample is lost");
+        }
+        require(lastRd105.direct && lastRd105.valid == connected,
+                "aggregate validity follows the last disconnect and subsequent recovery");
+    }
+
     VaporView::TemperatureControllerCommand rd105Command;
     rd105Command.device_id = VaporView::SkyDeviceId::Tec103InSitu;
     rd105Command.channel = 1;

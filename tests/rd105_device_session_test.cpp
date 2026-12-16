@@ -281,6 +281,16 @@ int main(int argc, char **argv)
     require(!received.endpoints[0].valid && received.endpoints[1].valid &&
             !remoteController.lastDeviceDataMs(first.device_id), "expired endpoint clears independently");
 
+    remoteSession.setRemoteEndpoints(received.endpoints[0].valid, received.endpoints[1].valid);
+    require(remoteSession.operationsAvailable(second.device_id), "last valid TEC103 remains usable");
+    status.updateTec103(1, {});
+    publish();
+    remoteSession.setRemoteEndpoints(received.endpoints[0].valid, received.endpoints[1].valid);
+    require(received.direct && !received.valid && !remoteController.lastDeviceDataMs(second.device_id) &&
+            !remoteSession.operationsAvailable(first.device_id) && !remoteSession.operationsAvailable(second.device_id),
+            "last failed read clears both operation masks on an open link");
+    remoteSession.setRemoteAvailable(true);
+
     const quint64 remoteId =
         remoteSession.sendCommand(CommandId::SetTemperatureTarget, targetCommand(43.0));
     require(remoteId != 0 && waitForResult(app, remoteResults, 3000) &&
