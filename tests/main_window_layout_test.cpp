@@ -1922,6 +1922,7 @@ void requireRtkSidebarPage(
         QStringLiteral("epsilonSettingsTab_0"));
     auto *differentialButton = combinationPage->findChild<QPushButton *>(
         QStringLiteral("combinationNavigationDifferentialButton"));
+    auto *satelliteButton = combinationPage->findChild<QPushButton *>(QStringLiteral("combinationNavigationSatelliteButton"));
     auto *epsilonCommunicationTab = combinationPage->findChild<QPushButton *>(
         QStringLiteral("epsilonSettingsTab_0"));
     auto *epsilonAdvancedFeatures = combinationPage->findChild<QPushButton *>(
@@ -1946,14 +1947,14 @@ void requireRtkSidebarPage(
                 combinationNavigationTrack != nullptr && combinationNavigationTrack->layout() != nullptr &&
                 combinationNavigationSelectionThumb != nullptr &&
                 combinationNavigationSelectionAnimation != nullptr &&
-                combinationStack != nullptr && combinationStack->count() == 3 &&
+                combinationStack != nullptr && combinationStack->count() == 4 && satelliteButton != nullptr &&
                 statusButton != nullptr && epsilonButton != nullptr && differentialButton != nullptr &&
                 epsilonCommunicationTab != nullptr && epsilonAdvancedFeatures != nullptr &&
                 epsilonSettingsTabs != nullptr &&
                 statusPage != nullptr && epsilonPage != nullptr &&
                 statusScrollArea != nullptr && statusContent != nullptr && statusContent->layout() != nullptr &&
                 epsilonScrollArea != nullptr && epsilonContent != nullptr && epsilonContent->layout() != nullptr,
-            "combination navigation exposes three real buttons and three stacked pages");
+            "combination navigation exposes four section buttons and four stacked pages");
     require(combinationNavigationBar->height() == 36 &&
                 combinationNavigationTrack->parentWidget() == combinationNavigationBar &&
                 statusButton->parentWidget() == combinationNavigationTrack &&
@@ -1967,7 +1968,7 @@ void requireRtkSidebarPage(
             "combination navigation clears the embedded EPSILON selection at startup");
     require(epsilonCommunicationTab->isVisible() && epsilonAdvancedFeatures->isVisible() &&
                 !epsilonSettingsTabs->isVisible(),
-            "combination navigation keeps one shared six-entry capsule track visible");
+            "combination navigation keeps one shared seven-entry capsule track visible");
     require(combinationNavigationRow->mapTo(combinationPage, QPoint()).x() == 0 &&
                 combinationNavigationBar->x() == combinationNavigationRow->layout()->contentsMargins().left(),
             "combination navigation starts at the left page inset");
@@ -2008,10 +2009,11 @@ void requireRtkSidebarPage(
     require(combinationStack->currentWidget() == statusPage && statusButton->isChecked() &&
                 !epsilonButton->isChecked() && !differentialButton->isChecked(),
             "combination navigation opens on the status page by default");
-    const std::array<std::pair<QPushButton *, QString>, 3> combinationButtons{{
+    const std::array<std::pair<QPushButton *, QString>, 4> combinationButtons{{
         {statusButton, QStringLiteral("状态")},
         {epsilonButton, QStringLiteral("通信输出")},
         {differentialButton, QStringLiteral("差分定位")},
+        {satelliteButton, QStringLiteral("卫星信号")},
     }};
     for (const auto& [button, expectedText] : combinationButtons)
     {
@@ -6174,7 +6176,7 @@ int main(int argc, char **argv)
                 const auto trackColor = VaporView::appThemeColor(VaporView::AppThemeColor::SurfaceAlt, dark);
                 require(pixel(bar->width() / 2, 2) == trackColor, "navigation uses a neutral track");
                 const auto entries = track->findChildren<QPushButton *>(QString(), Qt::FindDirectChildrenOnly);
-                require(entries.size() == 6, "navigation exposes six entries");
+                require(entries.size() == 7, "navigation exposes seven entries");
                 for (auto *entry : entries)
                 {
                     if (!entry->isChecked()) continue;
@@ -6198,7 +6200,7 @@ int main(int argc, char **argv)
                                     page->rect().contains(QRect(entry->mapTo(page, QPoint()), entry->size())) &&
                                     entry->width() >= entry->fontMetrics().horizontalAdvance(entry->text()) + 4 &&
                                     entry->height() >= entry->fontMetrics().tightBoundingRect(entry->text()).height(),
-                                "all six labels fit on one line inside the window in both languages");
+                                "all seven labels fit on one line inside the window in both languages");
                     }
                 }
             }
@@ -6362,9 +6364,9 @@ int main(int argc, char **argv)
             auto *differential=navigation->findChild<QPushButton*>(QStringLiteral("combinationNavigationDifferentialButton"));
             require(track&&thumb&&animation&&pages&&advanced&&advanced->isCheckable()&&pages->count()==4,"advanced features is a regular merged page entry");
             const auto entries=track->findChildren<QPushButton*>(QString(),Qt::FindDirectChildrenOnly);
-            require(entries.size()==6 && !navigation->findChild<QPushButton *>(
+            require(entries.size()==7 && !navigation->findChild<QPushButton *>(
                         QStringLiteral("combinationNavigationEpsilonButton")),
-                    "unified navigation has six distinct entries without a duplicate EPSILON entry");
+                    "unified navigation has seven distinct entries without a duplicate EPSILON entry");
             QVector<QRect> entryRects;
             for(auto *button:entries)entryRects.append(button->geometry());
             const auto requireSelected=[&](QPushButton *expected) {
@@ -6386,6 +6388,13 @@ int main(int argc, char **argv)
                             actions->parentWidget()->rect().contains(QRect(actions->mapToParent(QPoint()), actions->size())),
                         "shared parameter header fully contains its outlined restart button");
             };
+            auto *satellites = navigation->findChild<QPushButton *>(QStringLiteral("combinationNavigationSatelliteButton"));
+            require(satellites && satellites->isVisible(), "satellite signal entry is visible");
+            clickWidget(satellites, 0);
+            requireSelected(satellites);
+            auto *signalPanel = navigation->findChild<QWidget *>(QStringLiteral("satelliteSignalPanel"));
+            require(navigation->currentSection() == VaporView::Ground::Navigation::CombinationNavigationPage::Section::Satellites &&
+                        signalPanel && signalPanel->isVisible(), "satellite entry opens the live signal panel");
             clickWidget(advanced, 0);requireSelected(advanced);
             requireHeaderButtons();
             navigation->setCurrentSection(VaporView::Ground::Navigation::CombinationNavigationPage::Section::Epsilon);

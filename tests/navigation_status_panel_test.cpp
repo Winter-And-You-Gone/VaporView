@@ -1,10 +1,13 @@
 #include "test_settings_sandbox.h"
 #include "ground/navigation/NavigationStatusPanel.h"
+#include "ground/navigation/SatelliteSignalPanel.h"
 #include "shared/theme/AppTheme.h"
 #include "shared/theme/TopLevelCardStyle.h"
 
 #include <QAbstractButton>
 #include <QApplication>
+#include <QComboBox>
+#include <QTableWidget>
 #include <QDir>
 #include <QElapsedTimer>
 #include <QEventLoop>
@@ -451,6 +454,83 @@ void testGrabs(QApplication& app)
     applyTheme(app, false);
 }
 
+void testSatelliteSignals(QApplication& app)
+{
+    using namespace VaporView::Ground::Navigation;
+    using Source = SatelliteSignalFeed::Source;
+    SatelliteSignalFeed feed;
+    auto source = Source::Direct;
+    VaporView::Ppk::RawSatelliteEpoch epoch;
+    epoch.receiver = 1;
+    epoch.unixSeconds = 1700000000;
+    epoch.observations = {
+        {1, 8, 50, 105, 0, 0, 0, 0, 0, 32},
+        {1, 2, 28, 30, 0, 0xab, 1234.125, 23786123.25, -35.5f, 36},
+        {1, 2, 28, 30, 1, 0, 0, 0, 0, 42},
+        {1, 2, 28, 30, 4, 0, 0, 0, 0, 31},
+        {1, 8, 50, 105, 7, 0, 0, 0, 0, 0},
+        {3, 9, 70, 198, 0, 0, 0, 0, 0, 44},
+        {3, 9, 70, 198, 4, 0, 0, 0, 0, 38},
+        {3, 9, 70, 198, 7, 0, 0, 0, 0, 35},
+        {4, 3, 45, 260, 99, 0, 0, 0, 0, 32},
+    };
+    feed.publish(source, epoch);
+    epoch.receiver = 2;
+    epoch.observations = {{4, 5, 45, 130, 8, 0, 0, 0, 0, 45}};
+    feed.publish(source, epoch);
+    epoch.observations[0].frequency = 7;
+    feed.publish(Source::Fpga, epoch);
+    SatelliteSignalPanel panel;
+    panel.setProvider(&feed, [&] { return source; });
+    panel.resize(1100, 720);
+    panel.show();
+    processEventsFor(60);
+    auto *counts = panel.findChild<QLabel *>("satelliteCounts");
+    auto *hint = panel.findChild<QLabel *>("satelliteHint");
+    auto *receivers = panel.findChild<QComboBox *>("satelliteReceiver");
+    auto *bands = panel.findChild<QTableWidget *>("satelliteBands");
+    auto *details = panel.findChild<QTableWidget *>("satelliteDetails");
+    require(counts && hint && receivers && bands && details && receivers->count() == 2,
+            "satellite panel distinguishes both receivers");
+    require(counts->text() == QStringLiteral("已识别卫星 3    单频 1    双频 1    三频及以上 1"),
+            "count physical bands per satellite, excluding zero SNR and unknown IDs");
+    require(bands->rowCount() == 5 && bands->item(0, 0)->text() == "GPS" && bands->item(0, 1)->text() == "L1" &&
+                bands->item(0, 2)->text() == "2" && bands->item(0, 3)->text() == "37.0" &&
+                bands->item(4, 1)->text() == "B3I", "average the strongest signal per satellite and carrier");
+    require(details->rowCount() == 9 && details->item(0, 0)->text() == "G02" &&
+                details->item(0, 6)->text() == "0xAB" && details->item(0, 7)->text() == "1234.125" &&
+                details->item(0, 8)->text() == "23786123.250" && details->item(0, 9)->text() == "-35.50" &&
+                details->item(8, 1)->text() == "#99" && details->item(8, 2)->text() == "99",
+            "preserve raw values and unmapped observations");
+    auto *title = panel.findChild<QLabel *>("satelliteSource");
+    require(title && title->width() >= title->fontMetrics().horizontalAdvance(title->text()) &&
+                details->item(0, 3)->data(Qt::UserRole) != details->item(2, 3)->data(Qt::UserRole),
+            "use the full title row and distinguish L1 and L2 by color");
+    applyTheme(app, true);
+    panel.setEnglish(true);
+    panel.resize(780, 600);
+    processEventsFor(50);
+    require(!panel.grab().isNull() && counts->text().contains("Dual 1"), "draw narrow dark satellite view in English");
+    receivers->setCurrentIndex(1);
+    require(details->rowCount() == 1 && details->item(0, 1)->text() == "E5b", "receiver selection updates immediately");
+    source = Source::Fpga;
+    panel.refresh();
+    require(receivers->count() == 1 && details->item(0, 1)->text() == "E5a", "FPGA uses a separate observation stream");
+    for (const auto unavailable : {Source::Remote, Source::Replay, Source::Offline}) {
+        source = unavailable;
+        panel.refresh();
+        require(!counts->isVisible() && hint->isVisible() && !hint->text().isEmpty() &&
+                    details->rowCount() == 0 && bands->rowCount() == 0, "unavailable sources clear previous results");
+    }
+    source = Source::Fpga;
+    panel.refresh();
+    feed.publish(source, epoch, SatelliteSignalFeed::Clock::now() - std::chrono::seconds(4));
+    processEventsFor(650);
+    require(details->rowCount() == 0 && hint->text().contains("0x77"), "timer clears stale signals and explains how to resume");
+    panel.hide();
+    applyTheme(app, false);
+}
+
 } // namespace
 
 int main(int argc, char **argv)
@@ -465,6 +545,7 @@ int main(int argc, char **argv)
     testRtcmStatus(app);
     testResponsiveGeometry();
     testGrabs(app);
+    testSatelliteSignals(app);
 
     std::cout << "navigation_status_panel_test passed\n";
     return 0;

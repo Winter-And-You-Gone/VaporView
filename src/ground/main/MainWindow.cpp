@@ -325,6 +325,7 @@ MainWindow::MainWindow(QWidget *parent, std::shared_ptr<VaporView::Ground::Calib
     };
     connectionCallbacks.epsilonObservationEpoch = [this](const VaporView::Ppk::RawSatelliteEpoch& epoch) {
         state_->recording_service_->recordEpsilonObservationEpoch(epoch);
+        state_->satellite_signals_.publish(VaporView::Ground::Navigation::SatelliteSignalFeed::Source::Direct, epoch);
     };
     connectionCallbacks.rawPtbResponse = [this](quint64 timestampUs, const void *payload, size_t size) {
         state_->recording_service_->recordRawPtbResponse(timestampUs, payload, size);

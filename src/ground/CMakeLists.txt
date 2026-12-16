@@ -47,6 +47,7 @@ set(NAV_WINDOW_SOURCES
     ${CMAKE_SOURCE_DIR}/src/ground/main/GatewaySettingsDialog.h
     ${CMAKE_SOURCE_DIR}/src/ground/navigation/CombinationNavigationPage.cpp
     ${CMAKE_SOURCE_DIR}/src/ground/navigation/NavigationStatusPanel.cpp
+    ${CMAKE_SOURCE_DIR}/src/ground/navigation/SatelliteSignalPanel.cpp
     ${CMAKE_SOURCE_DIR}/src/ground/navigation/EpsilonConfigPanel.cpp
     ${CMAKE_SOURCE_DIR}/src/ground/main/MainWindow.cpp
     ${CMAKE_SOURCE_DIR}/src/ground/main/GroundMainWindowAppearance.cpp
@@ -80,6 +81,7 @@ set(NAV_HEADERS
     ${CMAKE_SOURCE_DIR}/src/shared/theme/SingleLevelPopupMenu.h
     ${CMAKE_SOURCE_DIR}/src/ground/navigation/CombinationNavigationPage.h
     ${CMAKE_SOURCE_DIR}/src/ground/navigation/NavigationStatusPanel.h
+    ${CMAKE_SOURCE_DIR}/src/ground/navigation/SatelliteSignalPanel.h
     ${CMAKE_SOURCE_DIR}/src/ground/navigation/EpsilonConfigPanel.h
     ${CMAKE_SOURCE_DIR}/src/ground/main/MainWindow.h
     ${CMAKE_SOURCE_DIR}/src/ground/devices/RemoteSkyLinkConfig.h
