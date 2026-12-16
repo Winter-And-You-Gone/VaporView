@@ -164,7 +164,7 @@ void MainWindow::syncFpgaDeviceConfigUi()
     const bool busy = state_->fpga_home_action_device_ != VaporView::SkyDeviceId::All || (isUiTestMode()
         ? state_->ui_test_connection_in_progress_ || state_->fpga_sim_busy_ : isRemoteSkyMode()
         ? state_->fpga_session_.requestId || state_->fpga_session_.remoteStatus.value("busy").toBool() || state_->remote_config_session_.applying
-        : state_->fpga_busy_ || state_->fpga_replaying_);
+        : state_->fpgaUiBusy() || state_->fpga_replaying_);
     const bool usbConnected = isUiTestMode() ? state_->fpga_sim_ready_ : isRemoteSkyMode()
         ? state_->remote_sky_controller_ && state_->remote_sky_controller_->isOpen() && state_->fpga_session_.remoteStatus.value("connected").toBool()
         : state_->fpga_connected_;
@@ -956,7 +956,7 @@ void MainWindow::setupFpgaControlPage()
         if (state_->fpga_connected_ || state_->fpga_busy_ || state_->fpga_replaying_ || isUiTestMode() || isRemoteSkyMode() || anyCollectorRunning() || state_->connection_attempt_in_progress_
             || (state_->tcp_wave_panel_ && (state_->tcp_wave_panel_->isConnected() || state_->tcp_wave_panel_->isConnecting())))
         {
-            state_->fpga_page_->setConnectionState(state_->fpga_ready_, state_->fpga_busy_, state_->is_english_
+            state_->fpga_page_->setConnectionState(state_->fpga_ready_, state_->fpgaUiBusy(), state_->is_english_
                 ? QStringLiteral("Switch to Local and disconnect serial/TCP sources before connecting FPGA.")
                 : QStringLiteral("请切换到本地模式并断开串口/TCP数据源后再连接 FPGA。"));
             return;
@@ -1140,8 +1140,15 @@ void MainWindow::setupFpgaControlPage()
     }, Qt::QueuedConnection);
     connect(controller, &Controller::connectionChanged, this, [this](bool ready, bool busy, const QString &detail, bool forwardingRtcm) {
         const bool wasReady = state_->fpga_ready_;
+        const bool finishingRtcm = state_->fpga_forwarding_rtcm_ && !busy;
         state_->fpga_ready_ = ready; state_->fpga_busy_ = busy;
         state_->fpga_forwarding_rtcm_ = forwardingRtcm;
+        // Track transport busy for serialization, but neither edge of a background frame
+        // owns the page's operation lock or the pending home action.
+        if (wasReady && ready && (forwardingRtcm || finishingRtcm)) {
+            if (finishingRtcm) connectNextHomeFpgaDevice();
+            return;
+        }
         if (!isRemoteSkyMode()) {
             if (ready && busy && state_->fpga_home_action_device_!=VaporView::SkyDeviceId::All) state_->fpga_home_action_started_ = true;
             if (!busy && state_->fpga_home_action_started_) {
@@ -1150,7 +1157,7 @@ void MainWindow::setupFpgaControlPage()
                 finishHomeFpgaRawStart();
             }
         }
-        if (!isRemoteSkyMode()) state_->fpga_page_->setConnectionState(ready,busy,detail);
+        if (!isRemoteSkyMode()) state_->fpga_page_->setConnectionState(ready, state_->fpgaUiBusy(), detail);
         if (wasReady && !ready)
         {
             invalidateFpgaMeasurements();
@@ -1185,6 +1192,8 @@ void MainWindow::setupFpgaControlPage()
         syncFpgaDeviceConfigUi();
     },Qt::QueuedConnection);
     connect(controller, &Controller::operationFailed, this, [this](bool transportReady) {
+        // The RTCM completion reports the failure. Keep unrelated queued work if still ready.
+        if (transportReady && state_->fpga_forwarding_rtcm_) return;
         if (!isRemoteSkyMode()) handleHomeFpgaFailure(transportReady);
     }, Qt::QueuedConnection);
     const auto publishFpgaLog = [this](const VaporView::LogRecord &record) {
@@ -1693,7 +1702,7 @@ void MainWindow::updateFpgaPageBackend()
         const QString localTransport = state_->virtual_fpga_port_
             ? QStringLiteral("127.0.0.1:%1").arg(state_->virtual_fpga_port_)
             : (state_->is_english_ ? QStringLiteral("Local USB (bench mode)") : QStringLiteral("本机 USB（调试模式）"));
-        state_->fpga_page_->setConnectionState(state_->fpga_ready_, state_->fpga_busy_, routeDetail + localTransport);
+        state_->fpga_page_->setConnectionState(state_->fpga_ready_, state_->fpgaUiBusy(), routeDetail + localTransport);
         return;
     }
     const bool link = state_->remote_sky_controller_ && state_->remote_sky_controller_->isOpen();

@@ -205,19 +205,34 @@ static void fpgaGgaPosition()
     require(!read->isEnabled() && !dialog.hasActiveExternalOperation(), "switching to a remote serial sink stops local GGA");
 }
 
-static void rtcmRecordingActions()
+static void rtcmUiActions()
 {
     MainWindow window;
     auto& state = MainWindowRtcmTestAccess::state(window);
     state.local_device_config_.sensorTransportPath = VaporView::SensorTransportPath::FpgaRelay;
     auto* controller = window.testFpgaController();
     const auto notify = [&](bool busy, bool forwardingRtcm) {
-        controller->connectionChanged(true, busy, {}, forwardingRtcm);
+        controller->connectionChanged(true, busy, busy ? "EPSILON" : "done", forwardingRtcm);
         QCoreApplication::sendPostedEvents(&window, QEvent::MetaCall);
     };
     notify(false, false);
     auto* start = state.start_recording_btn_;
     require(start->isEnabled(), "ready local FPGA permits recording");
+    auto *page = state.fpga_page_;
+    auto *status = page->findChild<QLabel*>("fpgaConnectionStatus");
+    const auto idleStatus = status->text();
+    struct : QObject {
+        int changes = 0;
+        bool eventFilter(QObject*, QEvent *event) override {
+            if (event->type() == QEvent::EnabledChange) ++changes;
+            return false;
+        }
+    } controls;
+    for (const char *name : {"fpgaAcquisitionStart", "fpgaRawStart", "fpgaRefresh", "fpgaDisconnect"}) {
+        auto *button = page->findChild<QAbstractButton*>(name);
+        require(button && button->isEnabled(), "ready FPGA controls are available");
+        button->installEventFilter(&controls);
+    }
     int changes = 0;
     const auto observer = QObject::connect(start, &QAction::enabledChanged, &window, [&] { ++changes; });
     state.fpga_rtcm_busy_ = true;
@@ -225,16 +240,37 @@ static void rtcmRecordingActions()
         notify(true, true);
         require(state.fpga_busy_ && MainWindowRecordingTestAccess::scheduledBlock(window).isEmpty(),
                 "RTCM keeps device operations serialized while allowing scheduled recording");
+        require(status->text() == idleStatus, "RTCM does not overwrite the FPGA connection status");
         notify(false, false);
     }
     QObject::disconnect(observer);
     require(changes == 0 && start->isEnabled(), "RTCM bursts never toggle the start action");
+    require(controls.changes == 0, "RTCM bursts never toggle acquisition, raw, refresh or disconnect");
+    auto *acquire = page->findChild<QAbstractButton*>("fpgaAcquisitionStart");
+    auto *raw = page->findChild<QAbstractButton*>("fpgaRawStart");
+    notify(true, true);
+    const auto generation = state.fpga_local_dispatch_generation_->load();
+    {
+        const QSignalBlocker block(page); // Simulate the wait for dispatch without opening a device.
+        acquire->click();
+    }
+    require(!acquire->isEnabled() && !raw->isEnabled(), "a click during RTCM locks pending acquisition");
+    controller->operationFailed(true);
+    notify(false, false);
+    require(state.fpga_local_dispatch_generation_->load() == generation && !acquire->isEnabled(),
+            "a recoverable RTCM failure cannot cancel or unlock pending acquisition");
     notify(true, false);
     require(!start->isEnabled() && !MainWindowRecordingTestAccess::scheduledBlock(window).isEmpty(),
             "a queued RTCM frame cannot mask another FPGA operation");
+    require(!raw->isEnabled() && status->text().contains("EPSILON"), "foreground FPGA operations still block controls");
     state.fpga_rtcm_busy_ = false;
     notify(false, false);
-    require(start->isEnabled(), "recording becomes available when the other operation finishes");
+    require(start->isEnabled() && acquire->isEnabled() && raw->isEnabled(), "foreground completion unlocks controls");
+    notify(true, true);
+    controller->connectionChanged(false, false, "offline");
+    QCoreApplication::sendPostedEvents(&window, QEvent::MetaCall);
+    require(!acquire->isEnabled() && !raw->isEnabled() && status->text().contains("offline"),
+            "disconnect during RTCM immediately disables acquisition");
 }
 
 static void rtcmCompletionContext()
@@ -306,6 +342,32 @@ template<typename Predicate> static bool waitUntil(Predicate predicate, int time
         QThread::msleep(1);
     }
     return predicate();
+}
+static void rtcmAcquisitionDispatch()
+{
+    MainWindow window;
+    auto& state = MainWindowRtcmTestAccess::state(window);
+    state.local_device_config_.sensorTransportPath = VaporView::SensorTransportPath::FpgaRelay;
+    auto *page = state.fpga_page_;
+    auto *controller = window.testFpgaController();
+    page->connectRequested("simulation://fpga", "simulator");
+    require(waitUntil([&] { return state.fpga_ready_ && !state.fpga_busy_; }, 10000), "RTCM simulator ready");
+    QMetaObject::invokeMethod(controller, [controller] { controller->setSensorEnabled(0x42, true); }, Qt::QueuedConnection);
+    require(waitUntil([&] { return (state.fpga_registers_.value(0x6204) & 1) && !state.fpga_busy_; }), "simulated EPSILON enabled");
+    auto *acquire = page->findChild<QAbstractButton*>("fpgaAcquisitionStart");
+    bool clicked = false;
+    const auto observer = QObject::connect(controller, &VaporView::Ground::Devices::FpgaDeviceController::connectionChanged,
+        &window, [&](bool, bool, const QString&, bool forwarding) {
+            if (!forwarding) return;
+            require(state.fpga_busy_ && acquire->isEnabled(), "start remains clickable during mailbox transfer");
+            acquire->click();
+            clicked = true;
+        }, Qt::QueuedConnection);
+    require(MainWindowRtcmTestAccess::enqueue(window, QByteArray::fromHex("d300033ed0007a79fe")), "enqueue CRC-valid RTCM");
+    require(waitUntil([&] { return clicked && !state.fpga_rtcm_busy_ && acquire->isEnabled()
+        && (state.fpga_registers_.value(0x5004) & 1) && (state.fpga_registers_.value(0x5104) & 1); }, 10000),
+        "both H1/H2 channels start after a click during RTCM");
+    QObject::disconnect(observer);
 }
 static void processFor(int milliseconds)
 {
@@ -4334,7 +4396,7 @@ int main(int argc,char **argv)
     }
     QSettings native("VaporView","MainWindow");
     native.setValue("developer_options_enabled",true);
-    if(app.arguments().contains("--rtcm-context")) { fpgaGgaPosition(); rtcmRecordingActions(); rtcmCompletionContext(); scheduledRecordingCorrelation(); return 0; }
+    if(app.arguments().contains("--rtcm-context")) { fpgaGgaPosition(); rtcmUiActions(); rtcmAcquisitionDispatch(); rtcmCompletionContext(); scheduledRecordingCorrelation(); return 0; }
     native.setValue("font_scale_percent",100);
     native.setValue("app_sidebar_width",62);
     if(args.contains("--tec103-pid-layout")) { tec103PidLayout(); return 0; }

@@ -1484,7 +1484,7 @@ QString MainWindow::scheduledRecordingStartBlockReason() const
             ? QStringLiteral("No local recording source is connected.")
             : QStringLiteral("本地记录源未连接。");
     }
-    if (state_->fpgaBlocksRecording())
+    if (state_->fpgaUiBusy())
         return state_->is_english_ ? QStringLiteral("Wait for the FPGA operation to finish.") : QStringLiteral("请等待 FPGA 当前操作完成。");
     if (state_->connection_attempt_in_progress_)
     {
@@ -2139,7 +2139,7 @@ void MainWindow::onStartRecordingClicked()
                 state_->recording_service_->isPaused() != resuming ||
                 !(state_->is_connected_ || state_->fpga_ready_ ||
                   (state_->tcp_wave_panel_ && state_->tcp_wave_panel_->isConnected())) ||
-                state_->fpgaBlocksRecording() || state_->connection_attempt_in_progress_ ||
+                state_->fpgaUiBusy() || state_->connection_attempt_in_progress_ ||
                 state_->port_detection_in_progress_ || state_->epsilon_reconfigure_in_progress_)
                 return stateChanged;
             if (startRecordingSession()) return {};
@@ -2350,7 +2350,7 @@ void MainWindow::updateRecordingActionStates()
     const bool sessionOpen = state_->recording_service_->isSessionOpen();
     const bool recordingPaused = state_->recording_service_->isPaused();
     const bool recordingActive = state_->recording_service_->isActive();
-    const bool uiBusy = state_->fpgaBlocksRecording() || state_->connection_attempt_in_progress_ || state_->port_detection_in_progress_ || state_->epsilon_reconfigure_in_progress_;
+    const bool uiBusy = state_->fpgaUiBusy() || state_->connection_attempt_in_progress_ || state_->port_detection_in_progress_ || state_->epsilon_reconfigure_in_progress_;
     const bool canStart = recordingSourceAvailable && !uiBusy && !starting && (!sessionOpen || recordingPaused);
     const bool canPause = !uiBusy && recordingActive;
     const bool canStop = sessionOpen && !uiBusy;
