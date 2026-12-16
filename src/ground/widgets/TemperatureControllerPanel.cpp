@@ -107,6 +107,24 @@ constexpr int kTemperatureControllerConfigPlotHeight =
     kTemperatureControllerConfigRowHeight;
 constexpr int kTemperatureControllerHistoryLimit = 240;
 
+bool appendTemperatureSample(const VaporView::TemperatureControllerData& data, int index,
+                             std::array<quint64, 2>& previous)
+{
+    auto& last = previous[index];
+    if (data.direct && !data.endpoints[index].valid) {
+        last = 0;
+        return false;
+    }
+    const auto endpointTime = data.endpoints[index].timestamp;
+    const auto time = data.direct && endpointTime != std::chrono::steady_clock::time_point{}
+        ? endpointTime : data.timestamp;
+    const quint64 marker = data.direct && data.channels[index].sample_time_us
+        ? data.channels[index].sample_time_us : static_cast<quint64>(time.time_since_epoch().count());
+    if (marker && marker == last) return false;
+    last = marker;
+    return true;
+}
+
 double localClockSeconds()
 {
     return static_cast<double>(QDateTime::currentMSecsSinceEpoch()) / 1000.0;
@@ -1251,9 +1269,6 @@ public:
         latest_data_ = sample;
         if (sample.valid)
         {
-            // UI refreshes can redisplay the same cached device sample many times.
-            const bool appendSample = sample.timestamp == std::chrono::steady_clock::time_point{} ||
-                sample.timestamp != last_temperature_timestamp_;
             const auto sampleTimestamp = sample.timestamp == std::chrono::steady_clock::time_point{}
                 ? std::chrono::steady_clock::now()
                 : sample.timestamp;
@@ -1261,6 +1276,7 @@ public:
                 sampleTimestamp < temperature_history_origin_)
             {
                 temperature_history_origin_ = sampleTimestamp;
+                last_temperature_timestamp_ = {};
                 temperature_history_origin_local_seconds_ = localClockSeconds();
                 temperature_history_origin_valid_ = true;
                 for (int i = 0; i < static_cast<int>(measured_temperature_history_.size()); ++i)
@@ -1279,7 +1295,7 @@ public:
                     target_temperature_by_channel_[i] = target;
                 }
                 const double measured = sample.channels[i].measured_temperature_c;
-                if (std::isfinite(measured) && appendSample)
+                if (appendTemperatureSample(sample, i, last_temperature_timestamp_) && std::isfinite(measured))
                 {
                     auto& history = measured_temperature_history_[i];
                     auto& timeHistory = measured_temperature_time_history_[i];
@@ -1292,8 +1308,8 @@ public:
                     }
                 }
             }
-            last_temperature_timestamp_ = sample.timestamp;
         }
+        else if (sample.direct) last_temperature_timestamp_ = {};
         refreshChannelUi();
     }
 
@@ -1393,7 +1409,7 @@ private:
     std::array<double, 2> target_temperature_by_channel_{
         std::numeric_limits<double>::quiet_NaN(), std::numeric_limits<double>::quiet_NaN()};
     std::chrono::steady_clock::time_point temperature_history_origin_{};
-    std::chrono::steady_clock::time_point last_temperature_timestamp_{};
+    std::array<quint64, 2> last_temperature_timestamp_{};
     double temperature_history_origin_local_seconds_ = 0.0;
     std::function<void(quint8, bool)> output_enabled_callback_;
     bool temperature_history_origin_valid_ = false;
@@ -3910,9 +3926,6 @@ void TemperatureControllerPanel::updateData(const VaporView::TemperatureControll
     if (sample.valid)
     {
         const double sampleTimeSeconds = recordedSeconds >= 0 ? recordedSeconds : localClockSeconds();
-        // Keep acquisition history independent of the main window refresh rate.
-        const bool appendSample = controllerData.timestamp == std::chrono::steady_clock::time_point{} ||
-            controllerData.timestamp != last_temperature_timestamp_;
         for (int i = 0; i < static_cast<int>(measured_temperature_history_.size()); ++i)
         {
             const double target = controllerData.channels[i].target_temperature_c;
@@ -3921,7 +3934,7 @@ void TemperatureControllerPanel::updateData(const VaporView::TemperatureControll
                 target_temperature_by_channel_[i] = target;
             }
             const double measured = controllerData.channels[i].measured_temperature_c;
-            if (std::isfinite(measured) && appendSample)
+            if (appendTemperatureSample(sample, i, last_temperature_timestamp_) && std::isfinite(measured))
             {
                 auto& history = measured_temperature_history_[i];
                 auto& timeHistory = measured_temperature_time_history_[i];
@@ -3934,8 +3947,8 @@ void TemperatureControllerPanel::updateData(const VaporView::TemperatureControll
                 }
             }
         }
-        last_temperature_timestamp_ = controllerData.timestamp;
     }
+    else if (sample.direct) last_temperature_timestamp_ = {};
     for (int i = 0; i < 2; ++i)
         updateChannelData(i, sample.channels[i], sample.direct ? sample.endpoints[i].valid : sample.valid);
     updateTemperaturePlots();

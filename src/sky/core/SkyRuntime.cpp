@@ -1481,7 +1481,8 @@ void SkyRuntime::sendTemperatureControllerStatus()
 {
     const quint64 nowUs = currentTimestampUs();
     const auto data = temperatureSnapshot(device_manager_, nowUs);
-    if (data.direct ? !data.valid :
+    // The final invalid direct sample clears both endpoints even while the serial links stay open.
+    if (!data.direct &&
         !connectedAndFresh(device_manager_.status(SkyDeviceId::TemperatureController), nowUs, 3'000'000ULL))
         return;
     session_recorder_.recordTemperatureControllerStatus(nowUs, data);

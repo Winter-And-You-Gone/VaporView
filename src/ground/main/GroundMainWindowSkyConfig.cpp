@@ -1040,6 +1040,11 @@ void MainWindow::updateRemoteSkyConfigControlsState()
     {
         if (check)
         {
+            // Direct TEC103 inputs are gated per device in updateDeviceConfigState().
+            if (!remote && !isFpgaRelayPath() &&
+                (check == state_->device_config_.temperature_enabled_check ||
+                 check == state_->device_config_.tec_remote_enabled_check))
+                continue;
             check->setEnabled(remote ? fieldsEnabled : localInputsEnabled);
         }
     }

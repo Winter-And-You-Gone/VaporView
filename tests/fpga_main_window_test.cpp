@@ -4084,6 +4084,30 @@ void MainWindowRecordingTestAccess::checkDirectTec(MainWindow& window)
             state.device_config_.temperature_remote_action_btn->isEnabled() &&
             state.device_config_.tec_remote_remote_action_btn->isEnabled(),
             "both TEC103 controls remain available when global connect is disabled");
+    // Make both ports selectable even on a machine with no serial hardware.
+    state.device_config_.temperature_port_combo->addItem("COM9", "COM9");
+    state.device_config_.tec_remote_port_combo->addItem("COM14", "COM14");
+    for (const auto id : {Id::Tec103Remote, Id::Tec103InSitu}) {
+        const bool remote = id == Id::Tec103Remote;
+        state.local_device_config_.temperatureController.enabled = remote;
+        state.local_device_config_.tecRemote.enabled = !remote;
+        window.refreshDeviceConfigUiFromLocalModel();
+        state.is_connected_ = true;
+        window.updateDeviceConfigState();
+        auto* check = remote ? state.device_config_.tec_remote_enabled_check : state.device_config_.temperature_enabled_check;
+        require(check->isEnabled() && !check->isChecked() &&
+                window.homeDeviceActionState(id) == VaporView::DeviceState::Disabled,
+                "a prior local connection leaves the unchecked TEC103 editable");
+        check->click();
+        require(window.localDeviceEnabled(id) && window.homeDevicePortSelected(id),
+                "checkbox updates the selected TEC103 configuration and preserves its port");
+        require(window.homeDeviceActionState(id) == VaporView::DeviceState::Disconnected &&
+                (remote ? state.home_tec_remote_btn_ : state.home_temperature_action_btn_)->isEnabled() &&
+                (remote ? state.device_config_.tec_remote_remote_action_btn :
+                          state.device_config_.temperature_remote_action_btn)->isEnabled(),
+                "enabling the second TEC103 immediately opens both connection actions");
+        state.is_connected_ = false;
+    }
     auto& sample = state.current_temperature_controller_;
     sample.direct = sample.valid = true;
     for (int i = 0; i < 2; ++i) {

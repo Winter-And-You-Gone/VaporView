@@ -118,6 +118,21 @@ void testTec103PlotViews()
     require(remotePlot->isHidden() && plot->geometry() == singleBounds &&
                 plot->property("sampleCount").toInt() == 1,
             "Returning to single view restores the selected TEC103 and full width");
+    panel.clearTemperatureHistory();
+    data.direct = true;
+    data.endpoints[0].valid = data.endpoints[1].valid = true;
+    data.channels[0].sample_time_us = 100;
+    data.channels[1].sample_time_us = 200;
+    panel.updateData(data, 12.0);
+    data.timestamp += std::chrono::seconds(1);
+    ++data.channels[0].sample_time_us;
+    panel.updateData(data, 13.0);
+    require(plot->property("sampleCount").toInt() == 1,
+            "in situ updates do not duplicate the selected remote trend");
+    ++data.channels[1].sample_time_us;
+    panel.updateData(data, 14.0);
+    require(plot->property("sampleCount").toInt() == 2,
+            "remote time advances independently of the aggregate timestamp");
     panel.setDualTec103(false);
     require(viewToggle->isHidden() && remotePlot->isHidden(), "RD105 restores its single-plot layout");
 
