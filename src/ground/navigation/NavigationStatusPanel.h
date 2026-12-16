@@ -35,6 +35,8 @@ struct NavigationStatusSnapshot
     int satelliteCount = -1;
     double horizontalAccuracyM = std::numeric_limits<double>::quiet_NaN();
 
+    enum class PositionSource { Unspecified, Ins, RawGnss };
+    PositionSource positionSource = PositionSource::Unspecified;
     bool positionAvailable = false;
     double longitudeDeg = std::numeric_limits<double>::quiet_NaN();
     double latitudeDeg = std::numeric_limits<double>::quiet_NaN();

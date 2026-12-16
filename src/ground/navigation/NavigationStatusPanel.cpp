@@ -49,7 +49,6 @@ bool usablePosition(const NavigationStatusSnapshot& snapshot)
     return snapshot.positionAvailable &&
         std::isfinite(snapshot.longitudeDeg) &&
         std::isfinite(snapshot.latitudeDeg) &&
-        std::isfinite(snapshot.heightM) &&
         snapshot.longitudeDeg >= -180.0 && snapshot.longitudeDeg <= 180.0 &&
         snapshot.latitudeDeg >= -90.0 && snapshot.latitudeDeg <= 90.0;
 }
@@ -409,13 +408,19 @@ void NavigationStatusPanel::setSnapshot(const NavigationStatusSnapshot& snapshot
             : (is_english_ ? QStringLiteral("○ Stopped") : QStringLiteral("○ 未启动")),
         snapshot.rtkServiceRunning ? QStringLiteral("active") : QStringLiteral("inactive"));
 
+    QString positionTitle = is_english_ ? QStringLiteral("Position") : QStringLiteral("位置");
+    if (positionUsable && snapshot.positionSource == NavigationStatusSnapshot::PositionSource::Ins)
+        positionTitle += is_english_ ? QStringLiteral(" · Fused INS") : QStringLiteral(" · INS 融合定位");
+    else if (positionUsable && snapshot.positionSource == NavigationStatusSnapshot::PositionSource::RawGnss)
+        positionTitle += is_english_ ? QStringLiteral(" · Raw GNSS") : QStringLiteral(" · GNSS 原始定位");
+    position_title_->setText(positionTitle);
     applyValueLabel(longitude_.value, positionUsable
         ? QStringLiteral("%1°").arg(locale.toString(snapshot.longitudeDeg, 'f', 8))
         : unavailableText());
     applyValueLabel(latitude_.value, positionUsable
         ? QStringLiteral("%1°").arg(locale.toString(snapshot.latitudeDeg, 'f', 8))
         : unavailableText());
-    applyValueLabel(height_.value, positionUsable
+    applyValueLabel(height_.value, realtimeDataFresh && snapshot.positionAvailable && std::isfinite(snapshot.heightM)
         ? QStringLiteral("%1 m").arg(locale.toString(snapshot.heightM, 'f', 3))
         : unavailableText());
     applyValueLabel(speed_.value, speedUsable
@@ -598,7 +603,6 @@ void NavigationStatusPanel::updateTexts()
     setAccessibleName(pageName);
 
     summary_title_->setText(is_english_ ? QStringLiteral("Status Overview") : QStringLiteral("状态总览"));
-    position_title_->setText(is_english_ ? QStringLiteral("Position") : QStringLiteral("位置"));
     attitude_title_->setText(is_english_ ? QStringLiteral("Attitude") : QStringLiteral("姿态"));
     gnss_title_->setText(is_english_ ? QStringLiteral("GNSS Quality") : QStringLiteral("GNSS 质量"));
     differential_title_->setText(is_english_ ? QStringLiteral("RTCM Corrections") : QStringLiteral("RTCM 差分"));
