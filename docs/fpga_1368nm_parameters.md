@@ -1,6 +1,6 @@
 # 1368 nm 原位通道参数说明
 
-配置快照取自 2026-12-01 19:41（北京时间）本机 VaporView 保存的 `vaporview.ini`。数据源为本地模式 `local`，通道索引为 `0`。下文的“连接配置”取自 `Fpga/desiredConfiguration`，“页面预设”取自 `Fpga/pageDefaults`，供点击“恢复已存默认参数”时使用。本次核对范围为上位机保存值，板上生效状态需查看在线回读。
+配置快照取自 2026-12-01 19:41（北京时间）本机 VaporView 保存的 `vaporview.ini`。数据源为本地模式 `local`，通道索引为 `0`。下文的“连接配置”取自 `Fpga/desiredConfiguration`，“页面预设”取自 `Fpga/pageDefaults`，供点击“恢复本页默认参数”时使用。本次核对范围为上位机保存值，板上生效状态需查看在线回读。
 
 ## WMS 扫描与 DAC0 输出
 

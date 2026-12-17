@@ -1031,7 +1031,8 @@ FpgaControlPage::FpgaControlPage(QWidget *parent, QVBoxLayout *motionLayout, QVB
         auto *page = layout->parentWidget();
         QList<QPair<QWidget *, QByteArray>> editors;
         for (auto *widget : page->findChildren<QWidget *>()) {
-            if (!widget->objectName().startsWith("fpga")) continue;
+            // This live preference changes polling immediately, even without Apply.
+            if (widget == tec103PollHz_ || !widget->objectName().startsWith("fpga")) continue;
             if (qobject_cast<QDoubleSpinBox *>(widget)) editors.append({widget, "value"});
             else if (qobject_cast<QCheckBox *>(widget)) editors.append({widget, "checked"});
             else if (qobject_cast<QComboBox *>(widget)) editors.append({widget, "currentIndex"});
@@ -1042,9 +1043,9 @@ FpgaControlPage::FpgaControlPage(QWidget *parent, QVBoxLayout *motionLayout, QVB
         save->setObjectName("fpgaSaveDefaults" + pageName);
         restore->setObjectName("fpgaRestoreDefaults" + pageName);
         label(save, QStringLiteral("保存为默认参数"), QStringLiteral("Save as defaults"));
-        label(restore, QStringLiteral("恢复已存默认参数"), QStringLiteral("Restore saved defaults"));
+        label(restore, QStringLiteral("恢复本页默认参数"), QStringLiteral("Restore page defaults"));
         save->setToolTip(text("在线保存全板已生效参数及本机预设。离线只保存本机预设。","Online: save active board settings and local preset. Offline: save local preset."));
-        restore->setToolTip(text("在线恢复全板用户默认参数，需要设备停机。离线恢复本页预设。","Online: restore device defaults while idle. Offline: restore this page preset."));
+        restore->setToolTip(text("只回填本机保存的本页参数，不写入设备，不停止采集。","Load this page’s local preset without writing to the device or stopping acquisition."));
         actions->addWidget(save);
         actions->addWidget(restore);
         actions->addStretch();
@@ -1091,16 +1092,10 @@ FpgaControlPage::FpgaControlPage(QWidget *parent, QVBoxLayout *motionLayout, QVB
             emit operationRequested({{"op","save_device_defaults"}});
         });
         connect(restore, &QPushButton::clicked, this, [=] {
-            if(connected_) {
-                if(!ready_ || busy_ || defaultRequestPending_)return;
-                if(hardwareValues_.value(VaporView::FpgaParameterStorage::ApiAddress)!=VaporView::FpgaParameterStorage::Api) {
-                    status_->setText(text("当前固件不支持恢复设备默认参数。","Firmware does not support restoring device defaults."));return;
-                }
-                defaultRequestPending_=true;emit operationRequested({{"op","restore_device_defaults"}});return;
-            }
+            if (defaultRequestPending_) return;
             const auto values = VaporView::applicationConfigSettings().value(key).toMap();
             if (values.isEmpty()) return;
-            // Let editor bindings update the draft, then publish the complete change once.
+            // Keep connected edits in the form until an explicit action consumes them.
             QSignalBlocker block(this);
             if (pageName == "Wms") {
                 for (int i = 0; i < 2; ++i) {
@@ -1117,7 +1112,8 @@ FpgaControlPage::FpgaControlPage(QWidget *parent, QVBoxLayout *motionLayout, QVB
                 if (it != values.cend()) widget->setProperty(property, it.value());
             }
             block.unblock();
-            emit configurationChanged(configuration());
+            if (!connected_) emit configurationChanged(configuration());
+            status_->setText(text("已回填本页默认参数，未写入设备。", "Page defaults loaded. No device settings written."));
         });
     };
     auto addMotorCard = [&](QVBoxLayout *layout, bool topLevel) {
@@ -1774,10 +1770,6 @@ void FpgaControlPage::setHardwareValues(const QMap<quint32,quint32> &v){
                 const QSignalBlocker block(spin);spin->setValue(v.value(pair.second));
             }
         setConfiguration(next);emit configurationChanged(next);
-    }
-    if(deviceConfig || v.isEmpty())for(auto *b:findChildren<QPushButton*>())if(b->objectName().startsWith("fpgaRestoreDefaults")) {
-        const auto name=b->objectName().mid(QStringLiteral("fpgaRestoreDefaults").size());
-        b->setEnabled(v.value(ApiAddress)==Api || VaporView::applicationConfigSettings().contains("Fpga/pageDefaults/"+name));
     }
     for(int ch=0;ch<2;++ch) {
         const quint32 d=0x5000+ch*0x100,w=0x2000+ch*0x100;

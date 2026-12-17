@@ -416,8 +416,29 @@ int main(int argc,char **argv) {
         QString op;QObject::connect(&page,&FpgaControlPage::operationRequested,&page,[&](const QJsonObject& r){op=r.value("op").toString();});
         page.findChild<QPushButton*>("fpgaSaveDefaultsAdvanced")->click();require(op=="save_device_defaults","online defaults require device transaction");
         page.finishDeviceDefaults({{"ok",false}});
-        page.findChild<QPushButton*>("fpgaRestoreDefaultsAdvanced")->click();require(op=="restore_device_defaults","device defaults available without local preset");
+        auto *restore=page.findChild<QPushButton*>("fpgaRestoreDefaultsAdvanced");
+        require(!restore->isEnabled(),"board NV support alone does not provide a local page preset");
+        page.findChild<QPushButton*>("fpgaSaveDefaultsAdvanced")->click();
         page.finishDeviceDefaults({{"ok",true},{"verified",true}});
+        require(restore->isEnabled(),"verified online save makes the page preset available");
+        order->setValue(4);
+        auto *rate=page.findChild<QDoubleSpinBox*>("fpgaTec103PollHz");
+        rate->setValue(10);
+        auto *scan=page.findChild<QDoubleSpinBox*>("fpga0Scan");
+        scan->setValue(7);
+        op.clear();
+        int changes=0;
+        QObject::connect(&page,&FpgaControlPage::configurationChanged,&page,[&]{++changes;});
+        restore->click();
+        page.setHardwareValues(actual);
+        require(order->value()==7 && scan->value()==7 && rate->value()==10 && op.isEmpty() && changes==0,
+            "online restore edits only this page, preserves live polling and sends no operation or configuration");
+        page.setHardwareValues({});
+        page.findChild<QDoubleSpinBox*>("fpgaAdcRate")->setValue(54321);
+        changes=0;
+        page.findChild<QPushButton*>("fpgaRestoreDefaultsCommon")->click();
+        require(page.configuration().adcRateHz==12345 && op.isEmpty() && changes==0,
+            "online page restore needs no NV API and leaves the draft ready for explicit apply");
     }
     motorQueuedCancellation();
     motorMotionGuard();
