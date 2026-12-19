@@ -12329,8 +12329,8 @@ int main(int argc, char **argv)
     requireTopLevelCardElevation(serialConfigCard,
                                  1.0,
                                  "device serial configuration card uses the shared soft elevation");
-    require(serialConfigCard->sizePolicy().horizontalPolicy() == QSizePolicy::Maximum,
-            "device configuration serial card keeps its content-based width");
+    require(serialConfigCard->sizePolicy().horizontalPolicy() == QSizePolicy::Expanding,
+            "device configuration serial card expands beside the single motion card");
     const QRect serialConfigPageRect(serialConfigCard->mapTo(deviceConfigPage, QPoint(0, 0)),
                                      serialConfigCard->size());
     require(std::abs(widgetRectInCentral(serialConfigCard).left() - homePrimaryCardLeft) <= 1,
@@ -12341,11 +12341,13 @@ int main(int argc, char **argv)
         (deviceConfigPageScrollable
              ? kExpectedHomeShadowSafeRightInset
              : kExpectedNoScrollPageRightInset);
-    require(serialConfigCard->width() <= expectedDeviceConfigCardWidth + 4 &&
-                serialConfigCard->width() <= serialConfigCard->sizeHint().width() + 4,
-            "device configuration serial card fits the content row and follows its contents");
+    auto *deviceMotionCard = deviceConfigPage->findChild<QFrame *>(QStringLiteral("deviceMotionCard"));
+    require(deviceMotionCard && serialConfigCard->width() <= expectedDeviceConfigCardWidth + 4 &&
+                serialConfigCard->width() > serialConfigCard->sizeHint().width() + 20 &&
+                serialConfigCard->geometry().right() < deviceMotionCard->geometry().left(),
+            "device configuration serial card expands beside the single motion card without overflow");
     requireCardTitleBar(serialConfigCard,
-                        QStringList{QStringLiteral("设备配置 [本机]"), QStringLiteral("Device Configuration [Local]")},
+                        QStringList{QStringLiteral("设备配置"), QStringLiteral("Device Configuration")},
                         QStringLiteral("usb"),
                         "device serial configuration card uses the standard icon title bar");
     const QString appStyleSheet = VaporView::appStyleSheet();
