@@ -2568,8 +2568,11 @@ void SkyDeviceManager::submitFpgaAi8Page(const Ai8TemperatureControllerProtocol:
         backend->submit(request, [code, reply = std::move(reply)](CommandErrorCode error, QString detail, QJsonObject status) {
             *code = error;
             if (error == CommandErrorCode::Ok) reply(status.value("operation_result").toObject());
-            else reply({{"ok", false}, {"detail", detail}, {"retryable_read",
-                error == CommandErrorCode::ConfigApplyFailed && status.value("operation_result").toObject().value("retryable_read").toBool()}});
+            else {
+                const auto opResult = status.value("operation_result").toObject();
+                const bool applyFailed = error == CommandErrorCode::ConfigApplyFailed;
+                reply({{"ok", false}, {"detail", detail}, {"retryable_read", applyFailed && opResult.value("retryable_read").toBool()}, {"write_verify_timeout", applyFailed && opResult.value("write_verify_timeout").toBool()}});
+            }
         });
     });
     auto result = std::make_shared<LocalAi8OperationResult>();
@@ -4173,3 +4176,7 @@ void SkyDeviceManager::invalidateDeviceData(SkyDeviceId id)
 }
 
 }  // namespace VaporView
+
+
+
+

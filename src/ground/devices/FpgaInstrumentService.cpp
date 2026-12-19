@@ -8,6 +8,8 @@
 #include <QtEndian>
 #include <cmath>
 #include <limits>
+#include <QHash>
+#include <QSet>
 
 namespace VaporView::Ground::Devices {
 FpgaInstrumentCall makeFpgaInstrumentCall(QObject* owner,FpgaInstrumentSubmit submit)
@@ -37,42 +39,111 @@ QJsonObject parameter(const FpgaInstrumentCall& call,quint16 source,quint16 addr
 {
     return call({{"op","instrument"},{"source",source},{"address",address},{"count",count},{"action",action},{"data",QString::fromLatin1(data.toBase64())}});
 }
-void ai8Backend(Ai8TemperatureControllerCollector& collector,const FpgaInstrumentCall& call,QString& error)
+using RegisterCache = QHash<quint16, quint16>;
+
+bool readSingleRegister(const FpgaInstrumentCall& call, quint16 address, quint16& value, QString& error)
+{
+    auto result = parameter(call, 0x46, address, 1, 1);
+    for (int retry = 0; retry < 3 && result.value("retryable_read").toBool(); ++retry) {
+        if (!QThread::currentThread()->isInterruptionRequested()) QThread::msleep(40);
+        result = parameter(call, 0x46, address, 1, 1);
+    }
+    const auto bytes = QByteArray::fromBase64(result.value("data").toString().toLatin1());
+    if (!result.value("ok").toBool() || !result.value("verified").toBool() || bytes.size() != 2) {
+        error = result.value("detail").toString();
+        return false;
+    }
+    value = qFromBigEndian<quint16>(bytes.constData());
+    return true;
+}
+
+void ai8Backend(Ai8TemperatureControllerCollector& collector, const FpgaInstrumentCall& call,
+                QString& error, RegisterCache& cache, QSet<quint16>& excluded)
 {
     collector.setRegisterBackend(
-        [call,&error](quint16 address,quint16 count,std::vector<quint16>& values) {
+        [call, &error, &cache, &excluded](quint16 address, quint16 count, std::vector<quint16>& values) {
             values.clear();
-            for(quint16 i=0;i<count;++i) {
-                auto result=parameter(call,0x46,quint16(address+i),1,1);
-                for (int retry=0; retry<2 && result.value("retryable_read").toBool(); ++retry)
-                    result=parameter(call,0x46,quint16(address+i),1,1);
-                const auto data=QByteArray::fromBase64(result.value("data").toString().toLatin1());
-                if(!result.value("ok").toBool() || !result.value("verified").toBool() || data.size()!=2) {error=result.value("detail").toString();return false;}
-                values.push_back(qFromBigEndian<quint16>(data.constData()));
+            for (quint16 i = 0; i < count; ++i) {
+                const quint16 current = quint16(address + i);
+                if (!excluded.contains(current) && cache.contains(current)) {
+                    values.push_back(cache.value(current));
+                    continue;
+                }
+                quint16 value = 0;
+                if (!readSingleRegister(call, current, value, error)) return false;
+                values.push_back(value);
             }
             return true;
         },
-        [call](quint16 address,quint16 value,QString* error) {
-            char bytes[2];qToBigEndian(value,bytes);
-            const auto result=parameter(call,0x46,address,1,2,QByteArray(bytes,2));
-            if(error)*error=result.value("detail").toString();
+        [call](quint16 address, quint16 value, QString* error) {
+            char bytes[2];
+            qToBigEndian(value, bytes);
+            const auto result = parameter(call, 0x46, address, 1, 2, QByteArray(bytes, 2));
+            if (!result.value("ok").toBool() && result.value("write_verify_timeout").toBool()) {
+                const QString originalError = result.value("detail").toString();
+                if (!QThread::currentThread()->isInterruptionRequested()) QThread::msleep(150);
+                quint16 readback = 0;
+                QString readError;
+                if (readSingleRegister(call, address, readback, readError) && readback == value) return true;
+                if (error) *error = originalError;
+                return false;
+            }
+            if (error) *error = result.value("detail").toString();
             return result.value("ok").toBool() && result.value("verified").toBool();
         });
 }
+
+void fillAi8Cache(const FpgaInstrumentCall& call, int channel, RegisterCache& cache)
+{
+    if (channel < 1 || channel > 8) return;
+    const auto response = call({{"op", "ai8_cache"}, {"channel", channel}});
+    const quint32 status = quint32(response.value("status").toDouble());
+    if (!response.value("ok").toBool() || !response.value("verified").toBool()
+        || (status & 3u) != 3u || (status & 0x3ffcu) != 0u
+        || !response.contains("pv_sp") || !response.contains("sv_op")
+        || !response.contains("alarm_control_host")) return;
+    const quint16 offset = quint16(channel - 1);
+    const quint32 pvSp = quint32(response.value("pv_sp").toDouble());
+    const quint32 svOp = quint32(response.value("sv_op").toDouble());
+    const quint32 alarm = quint32(response.value("alarm_control_host").toDouble()) & 0xffu;
+    using Register = Ai8TemperatureControllerProtocol::Register;
+    cache.insert(quint16(Register::MeasuredValueBase) + offset, quint16(pvSp));
+    cache.insert(quint16(Register::DisplayedSetpointBase) + offset, quint16(svOp >> 16));
+    cache.insert(quint16(Register::ManualOutputBase) + offset, quint16(svOp));
+    cache.insert(quint16(Register::AlarmStatusBase) + quint16((channel - 1) / 2), quint16(alarm << ((channel % 2) ? 8 : 0)));
 }
-LocalAi8OperationResult readFpgaAi8Page(const FpgaInstrumentCall& call,Ai8TemperatureControllerProtocol::Page page,
+}
+LocalAi8OperationResult readFpgaAi8Page(const FpgaInstrumentCall& call, Ai8TemperatureControllerProtocol::Page page,
     const Ai8TemperatureControllerProtocol::Selection& selection)
 {
-    LocalAi8OperationResult result;Ai8TemperatureControllerCollector collector;
-    ai8Backend(collector,call,result.message);
-    result.success=collector.readPage(page,selection,result.data,&result.message);return result;
+    LocalAi8OperationResult result;
+    Ai8TemperatureControllerCollector collector;
+    RegisterCache cachedRegisters;
+    QSet<quint16> excludedRegisters;
+    if (page == Ai8TemperatureControllerProtocol::Page::Channel)
+        fillAi8Cache(call, selection.channel, cachedRegisters);
+    ai8Backend(collector, call, result.message, cachedRegisters, excludedRegisters);
+    result.success = collector.readPage(page, selection, result.data, &result.message);
+    return result;
 }
-LocalAi8OperationResult writeFpgaAi8Page(const FpgaInstrumentCall& call,const Ai8TemperatureControllerProtocol::PageData& data)
+LocalAi8OperationResult writeFpgaAi8Page(const FpgaInstrumentCall& call, const Ai8TemperatureControllerProtocol::PageData& data)
 {
-    LocalAi8OperationResult result;Ai8TemperatureControllerCollector collector;
-    ai8Backend(collector,call,result.message);
-    result.success=collector.writePage(data,&result.message);
-    if(result.success)result.success=collector.readPage(data.page,data.selection,result.data,&result.message);
+    LocalAi8OperationResult result;
+    Ai8TemperatureControllerCollector collector;
+    RegisterCache cachedRegisters;
+    QSet<quint16> excludedRegisters;
+    ai8Backend(collector, call, result.message, cachedRegisters, excludedRegisters);
+    result.success = collector.writePage(data, &result.message);
+    if (result.success && data.page == Ai8TemperatureControllerProtocol::Page::Channel) {
+        fillAi8Cache(call, data.selection.channel, cachedRegisters);
+        const quint16 offset = quint16(data.selection.channel - 1);
+        using Register = Ai8TemperatureControllerProtocol::Register;
+        if (!data.writeFields || (data.writeFields & Ai8TemperatureControllerProtocol::writeFieldBit(Ai8TemperatureControllerProtocol::WriteField::Setpoint)))
+            excludedRegisters.insert(quint16(Register::DisplayedSetpointBase) + offset);
+        if (!data.writeFields || (data.writeFields & (Ai8TemperatureControllerProtocol::writeFieldBit(Ai8TemperatureControllerProtocol::WriteField::ManualOutput) | Ai8TemperatureControllerProtocol::writeFieldBit(Ai8TemperatureControllerProtocol::WriteField::WorkMode))))
+            excludedRegisters.insert(quint16(Register::ManualOutputBase) + offset);
+    }
+    if (result.success) result.success = collector.readPage(data.page, data.selection, result.data, &result.message);
     return result;
 }
 LocalTemperatureCommandResult readFpgaTec103Data(const FpgaInstrumentCall& call,int logicalChannel,bool full)
@@ -155,3 +226,13 @@ LocalTemperatureCommandResult sendFpgaTemperatureCommand(const FpgaInstrumentCal
     return result;
 }
 }
+
+
+
+
+
+
+
+
+
+
