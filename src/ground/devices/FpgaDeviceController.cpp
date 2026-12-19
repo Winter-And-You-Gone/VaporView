@@ -660,7 +660,7 @@ void FpgaDeviceController::completed(quint32 seq, bool success, quint32 status, 
         (!registers_.contains(current_->address) || (registers_.value(current_->address)&current_->mask)!=current_->expected)) {
         const int timeout=extensionRequest_.value("op")=="epsilon_mailbox"?15000:10000;
         if (waitTimer_.elapsed()>=timeout) { fail(QStringLiteral("读回等待超时，执行结果未知；未重发写命令：")+hex(current_->address)); return; }
-        QTimer::singleShot(50,this,[this] {
+        QTimer::singleShot(extensionRequest_.value("op")=="instrument"?15:50,this,[this] {
             if (current_ && current_->kind==Kind::Wait && busy_)
                 pendingSequence_=session_->readRegisters(current_->address,1);
         }); return;
@@ -2109,3 +2109,4 @@ void FpgaDeviceController::exportSession(const QString& directory, const QString
     report(ok?QStringLiteral("FPGA 会话已导出：")+output:error,ok?LogLevel::Info:LogLevel::Error);
 }
 }
+
