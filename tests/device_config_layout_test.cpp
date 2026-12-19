@@ -2201,8 +2201,8 @@ int main(int argc, char **argv)
                 !scrollArea->horizontalScrollBar()->isVisible(),
             "remote device configuration page has no horizontal overflow");
     require(cardHasAnyLabel(serialCard,
-                            QStringList() << QStringLiteral("设备配置 [远程]")
-                                          << QStringLiteral("Device Configuration [Remote]")),
+                            QStringList() << QStringLiteral("设备配置")
+                                          << QStringLiteral("Device Configuration")),
             "remote mode retitles the shared device configuration card for the Remote target");
     require(skyTelemetryRow->isVisible(),
             "remote mode shows sky-ground link editing controls in the target section");

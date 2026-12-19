@@ -4642,9 +4642,8 @@ void MainWindow::updateDeviceConfigTexts()
     const bool remote = isRemoteSkyMode();
     if (state_->device_config_.serial_title_lbl)
     {
-        state_->device_config_.serial_title_lbl->setText(remote
-            ? (state_->is_english_ ? "Device Configuration [Remote]" : "设备配置 [远程]")
-            : (state_->is_english_ ? "Device Configuration" : "设备配置"));
+        state_->device_config_.serial_title_lbl->setText(
+            state_->is_english_ ? "Device Configuration" : "设备配置");
     }
     if (state_->device_config_.sensor_transport_path_lbl)
     {
