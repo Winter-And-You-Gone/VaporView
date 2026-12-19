@@ -87,10 +87,11 @@ private:
             side_by_side_ = sideBySide;
             layout_->removeWidget(serial_);
             layout_->removeWidget(motion_);
-            serial_->setSizePolicy(QSizePolicy::Maximum, sideBySide ? QSizePolicy::Preferred : QSizePolicy::Fixed);
+            serial_->setSizePolicy(QSizePolicy::Expanding, sideBySide ? QSizePolicy::Preferred : QSizePolicy::Fixed);
             motion_->setSizePolicy(QSizePolicy::Expanding, sideBySide ? QSizePolicy::Preferred : QSizePolicy::Fixed);
             layout_->addWidget(serial_, 0, 0);
             layout_->addWidget(motion_, sideBySide ? 0 : 1, sideBySide ? 1 : 0);
+            layout_->setColumnStretch(0, sideBySide ? 1 : 0);
             layout_->setColumnStretch(1, sideBySide ? 1 : 0);
             layout_->invalidate();
         });
@@ -4643,7 +4644,7 @@ void MainWindow::updateDeviceConfigTexts()
     {
         state_->device_config_.serial_title_lbl->setText(remote
             ? (state_->is_english_ ? "Device Configuration [Remote]" : "设备配置 [远程]")
-            : (state_->is_english_ ? "Device Configuration [Local]" : "设备配置 [本机]"));
+            : (state_->is_english_ ? "Device Configuration" : "设备配置"));
     }
     if (state_->device_config_.sensor_transport_path_lbl)
     {
