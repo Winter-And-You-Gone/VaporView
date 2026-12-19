@@ -10,6 +10,8 @@
 #include <QComboBox>
 #include <QDateTime>
 #include <QDoubleSpinBox>
+#include <QDialog>
+#include <QFormLayout>
 #include <QFrame>
 #include <QGridLayout>
 #include <QHBoxLayout>
@@ -377,6 +379,12 @@ void Ai8TemperatureControllerPanel::setupUi()
                              QStringLiteral("读取当前页"),
                              QStringLiteral("Read Page")});
     statusLayout->addWidget(readButton);
+    auto *calibrate = new QPushButton(statusRow);
+    calibration_button_ = calibrate;
+    calibrate->setObjectName("ai8CalibrationAssistantButton");
+    button_bindings_.append({calibrate, QStringLiteral("单点校准"), QStringLiteral("1-Point Cal")});
+    statusLayout->addWidget(calibrate);
+    connect(calibrate, &QPushButton::clicked, this, &Ai8TemperatureControllerPanel::openCalibrationAssistant);
     channel_read_debounce_timer_ = new QTimer(this);
     channel_read_debounce_timer_->setSingleShot(true);
     channel_read_debounce_timer_->setTimerType(Qt::PreciseTimer);
@@ -1260,6 +1268,7 @@ void Ai8TemperatureControllerPanel::setEnglish(bool english)
 void Ai8TemperatureControllerPanel::setBackendConnected(bool connected, const QString& detail)
 {
     if (!connected) {
+        sc_known_.fill(false);
         channel_read_debounce_timer_->stop();
         fpga_page_read_requested_ = false;
         discardPendingWrites();
@@ -1445,6 +1454,9 @@ void Ai8TemperatureControllerPanel::refreshPageCommandControls()
     }
     if (read_button_)
     {
+        calibration_button_->setEnabled(commandsEnabled);
+        calibration_button_->setToolTip(backendToolTip);
+        emit calibrationStateChanged();
         read_button_->setEnabled(commandsEnabled);
         read_button_->setToolTip(backendToolTip);
     }
@@ -1457,6 +1469,8 @@ void Ai8TemperatureControllerPanel::setFpgaSetpointMode(bool relay)
         channel_read_debounce_timer_->stop();
         discardPendingWrites();
         fpga_page_read_requested_ = false;
+        sc_known_.fill(false);
+        emit calibrationStateChanged();
         sp_dirty_.fill(false);
         sp_known_.fill(false);
         sp_confirmed_.fill(false);
@@ -1659,11 +1673,133 @@ Ai8TemperatureControllerProtocol::PageData Ai8TemperatureControllerPanel::curren
     return pageData;
 }
 
+void Ai8TemperatureControllerPanel::applyMeasurementOffsetReadback(int channel, double offsetC)
+{
+    if (channel < 1 || channel > kAi8DisplayChannels) return;
+    sc_actual_[channel - 1] = offsetC;
+    sc_known_[channel - 1] = true;
+    emit calibrationStateChanged();
+    if (findChild<QSpinBox *>("ai8ChannelSpin")->value() != channel) return;
+    findChild<QLineEdit *>("ai8ChannelMeasurementOffsetEdit")->setText(temperatureText(offsetC));
+    auto *spin = findChild<QDoubleSpinBox *>("ai8MeasurementOffsetSpin");
+    const QSignalBlocker blocker(spin);
+    spin->setValue(offsetC);
+    spin->setProperty("ai8CommittedValue", spin->value());
+}
+
+void Ai8TemperatureControllerPanel::openCalibrationAssistant()
+{
+    using namespace Ai8TemperatureControllerProtocol;
+    const auto selection = currentPageData().selection;
+    const int index = selection.channel - 1;
+    auto *dialog = new QDialog(this);
+    dialog->setAttribute(Qt::WA_DeleteOnClose);
+    dialog->setObjectName("ai8CalibrationAssistantDialog");
+    dialog->setWindowTitle(calibration_button_->text());
+    auto *layout = new QFormLayout(dialog);
+    auto *pvLabel = new QLabel(dialog);
+    auto *scLabel = new QLabel(dialog);
+    layout->addRow(QStringLiteral("CH%1 · PV").arg(selection.channel), pvLabel);
+    layout->addRow(QStringLiteral("Sc"), scLabel);
+    auto *reference = new QDoubleSpinBox(dialog);
+    reference->setObjectName("ai8CalibrationReferenceSpin");
+    reference->setRange(-999.0, 3200.0);
+    reference->setDecimals(1);
+    reference->setSingleStep(0.1);
+    reference->setSuffix(QStringLiteral(" °C"));
+    layout->addRow(english_ ? QStringLiteral("Reference temperature") : QStringLiteral("第三方参考温度"), reference);
+    auto *preview = new QLabel(dialog);
+    preview->setObjectName("ai8CalibrationPreviewLabel");
+    layout->addRow(preview);
+    auto *hint = new QLabel(english_
+        ? QStringLiteral("Writing Sc immediately shifts PV. PID will settle at the corrected temperature.")
+        : QStringLiteral("写入 Sc 后 PV 会立即平移，PID 将按修正后的温度重新稳定。"), dialog);
+    hint->setWordWrap(true);
+    layout->addRow(hint);
+    auto *buttons = new QHBoxLayout;
+    layout->addRow(buttons);
+    auto button = [&](const char *name, const QString& title) {
+        auto *action = new QPushButton(title, dialog);
+        action->setObjectName(name);
+        buttons->addWidget(action);
+        return action;
+    };
+    auto *apply = button("ai8CalibrationApplyButton", english_ ? QStringLiteral("Apply offset") : QStringLiteral("写入补偿"));
+    auto *reset = button("ai8CalibrationResetButton", english_ ? QStringLiteral("Reset Sc to 0") : QStringLiteral("清零补偿 (Sc = 0)"));
+    auto *cancel = button("ai8CalibrationCancelButton", english_ ? QStringLiteral("Cancel") : QStringLiteral("取消"));
+    auto validPv = [this, index] {
+        return latest_live_data_.valid && !channelInputError(latest_live_data_, index)
+            && !instrumentSystemFault(latest_live_data_) && std::isfinite(latest_live_data_.measuredC[index]);
+    };
+    reference->setValue(validPv() ? latest_live_data_.measuredC[index] : 25.0);
+    auto target = [=] {
+        const double delta = reference->value() - latest_live_data_.measuredC[index];
+        return std::round((sc_actual_[index] + delta) * 10.0) / 10.0;
+    };
+    auto refresh = [=] {
+        const double pv = latest_live_data_.measuredC[index];
+        const bool known = sc_known_[index];
+        pvLabel->setText(validPv() ? temperatureText(pv) : QStringLiteral("---"));
+        scLabel->setText(known ? temperatureText(sc_actual_[index])
+            : english_ ? QStringLiteral("Not read") : QStringLiteral("未读取"));
+        const bool available = backend_connected_ && page_commands_enabled_;
+        const bool inRange = known && validPv() && target() >= -999.0 && target() <= 3200.0;
+        apply->setEnabled(available && inRange);
+        reset->setEnabled(available && known && std::abs(sc_actual_[index]) >= 0.05);
+        if (!known) {
+            preview->setText(english_ ? QStringLiteral("Select Read Page on the channel or input page to read Sc.")
+                                      : QStringLiteral("请在通道或输入参数组页点击「读取当前页」获取 Sc。"));
+        } else if (!validPv()) {
+            preview->setText(english_ ? QStringLiteral("Current PV unavailable.") : QStringLiteral("当前 PV 无效。"));
+        } else {
+            const double delta = reference->value() - pv;
+            QString text = QStringLiteral("Δ = %1%2    Sc = %3").arg(delta >= 0 ? "+" : "").arg(temperatureText(delta), temperatureText(target()));
+            if (!inRange) text += english_ ? QStringLiteral(" (out of range)") : QStringLiteral("（超出范围）");
+            preview->setText(text);
+        }
+    };
+    connect(reference, &QDoubleSpinBox::valueChanged, dialog, refresh);
+    connect(this, &Ai8TemperatureControllerPanel::calibrationStateChanged, dialog, refresh);
+    auto write = [=](double value) {
+        PageData changes{};
+        changes.page = Page::InputGroup;
+        changes.selection = selection;
+        changes.input.measurementOffset = value;
+        changes.writeFields = writeFieldBit(WriteField::MeasurementOffset);
+        for (auto it = pending_writes_.begin(); it != pending_writes_.end();) {
+            if (it->selection.channel == selection.channel && (it->writeFields & changes.writeFields)) {
+                it->writeFields &= ~changes.writeFields;
+                if (!it->writeFields) {
+                    it = pending_writes_.erase(it);
+                    continue;
+                }
+            }
+            ++it;
+        }
+        dialog->accept();
+        emit writePageRequested(changes);
+    };
+    connect(apply, &QPushButton::clicked, dialog, [=] { write(target()); });
+    connect(reset, &QPushButton::clicked, dialog, [=] { write(0.0); });
+    connect(cancel, &QPushButton::clicked, dialog, &QDialog::reject);
+    refresh();
+    dialog->open();
+}
+
 void Ai8TemperatureControllerPanel::applyPageData(
     const Ai8TemperatureControllerProtocol::PageData& pageData)
 {
     if (pageData.page == Ai8TemperatureControllerProtocol::Page::Channel &&
         (pageData.selection.channel < 1 || pageData.selection.channel > kAi8DisplayChannels)) return;
+    using Ai8TemperatureControllerProtocol::Page;
+    if (pageData.page == Page::Channel || pageData.page == Page::InputGroup) {
+        const int index = pageData.selection.channel - 1;
+        if (index < 0 || index >= kAi8DisplayChannels) return;
+        sc_actual_[index] = pageData.page == Page::Channel
+            ? pageData.channel.measurementOffset : pageData.input.measurementOffset;
+        sc_known_[index] = true;
+        emit calibrationStateChanged();
+    }
     const auto current = currentPageData();
     if (fpga_relay_ && !Ai8TemperatureControllerProtocol::samePageTarget(pageData, current)) return;
 
@@ -1880,6 +2016,7 @@ void Ai8TemperatureControllerPanel::applyLiveData(
     const auto previousTicks=latest_live_data_.sampleTicks;
     const bool previousTicksValid=latest_live_data_.sampleTicksValid;
     latest_live_data_ = liveData;
+    emit calibrationStateChanged();
     if (liveData.valid)
     {
         if (sampleTimeSeconds < 0) sampleTimeSeconds = QDateTime::currentMSecsSinceEpoch() / 1000.0;

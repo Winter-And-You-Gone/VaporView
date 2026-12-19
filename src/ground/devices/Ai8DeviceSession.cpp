@@ -452,7 +452,18 @@ void Ai8DeviceSession::finishPending(
     if (outcome == Ai8OperationOutcome::Success)
     {
         const QString key = pageKey(data.page, data.selection);
-        activeCache().insert(key, data);
+        using Ai8TemperatureControllerProtocol::Page;
+        auto& cache = activeCache();
+        cache.insert(key, data);
+        if (data.page == Page::Channel || data.page == Page::InputGroup) {
+            for (auto& cached : cache) {
+                if (cached.selection.channel != data.selection.channel) continue;
+                if (cached.page == Page::Channel && data.page == Page::InputGroup)
+                    cached.channel.measurementOffset = data.input.measurementOffset;
+                if (cached.page == Page::InputGroup && data.page == Page::Channel)
+                    cached.input.measurementOffset = data.channel.measurementOffset;
+            }
+        }
         if (key == active_page_key_)
         {
             emit pageDataAvailable(data);
