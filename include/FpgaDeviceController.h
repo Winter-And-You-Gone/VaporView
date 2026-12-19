@@ -207,7 +207,10 @@ private:
     QJsonObject management_, pendingSensorParameters_;
     QTimer dropTimer_;
     quint64 eventDropDelta_ = 0, producerDropDelta_ = 0;
-    QMap<quint32,quint64> sourceDropDeltas_;
+    qint64 dropWarningLastLogMs_ = 0;
+    quint64 suppressedEventDropDelta_ = 0, suppressedProducerDropDelta_ = 0;
+    quint64 suppressedDropIntervals_ = 0;
+    QMap<quint32,quint64> sourceDropDeltas_, suppressedSourceDropDeltas_;
     QJsonObject extensionRequest_, extensionResult_;
     QVector<QJsonObject> pendingManagement_;
     std::optional<quint64> connectionStartTick_;

@@ -31,6 +31,7 @@ namespace VaporView::Ground::Devices
 namespace {
 // The SPI busy bit toggles during normal waveform writes.
 constexpr quint32 kDacReadyMask = 0x86, kDacReady = 0x02;
+constexpr qint64 kDropWarningCooldownMs = 60000;
 constexpr quint32 kBases[] = {0x2000,0x2100,0x3000,0x3100,0x4000,0x4100,0x5000,0x5100,
                               0x6000,0x6100,0x6200,0x6300,0x6400,0x6500,0x6600};
 QString hex(quint32 value) { return QStringLiteral("0x%1").arg(value, 8, 16, QLatin1Char('0')); }
@@ -236,31 +237,52 @@ void FpgaDeviceController::publishManagementEvent(const QJsonObject& event)
 void FpgaDeviceController::flushDropSummary()
 {
     dropTimer_.stop();
-    if (!eventDropDelta_ && !producerDropDelta_ && sourceDropDeltas_.isEmpty()) return;
+    if (!eventDropDelta_ && !producerDropDelta_ && sourceDropDeltas_.isEmpty()
+        && !suppressedEventDropDelta_ && !suppressedProducerDropDelta_ && suppressedSourceDropDeltas_.isEmpty()) return;
+
+    const qint64 nowMs = QDateTime::currentMSecsSinceEpoch();
+    if (dropWarningLastLogMs_ > 0 && nowMs - dropWarningLastLogMs_ < kDropWarningCooldownMs) {
+        suppressedEventDropDelta_ += eventDropDelta_;
+        suppressedProducerDropDelta_ += producerDropDelta_;
+        for (auto it = sourceDropDeltas_.cbegin(); it != sourceDropDeltas_.cend(); ++it)
+            suppressedSourceDropDeltas_[it.key()] += it.value();
+        ++suppressedDropIntervals_;
+        eventDropDelta_ = producerDropDelta_ = 0;
+        sourceDropDeltas_.clear();
+        return;
+    }
+
     const auto event=management_.value("1400").toObject();
     const auto words=event.value("words").toArray();
+    const quint64 eventDelta = eventDropDelta_ + suppressedEventDropDelta_;
+    const quint64 producerDelta = producerDropDelta_ + suppressedProducerDropDelta_;
     QStringList parts;
     QVariantMap sources;
     for (const auto& counter : dropCounters) {
-        const auto delta=sourceDropDeltas_.value(counter.address);
+        const auto delta=sourceDropDeltas_.value(counter.address) + suppressedSourceDropDeltas_.value(counter.address);
         if (!delta) continue;
         parts.append(QString::fromUtf8(counter.label).arg(delta));
         sources.insert(hex(counter.address),delta);
     }
     if (words.size()==7)
         parts.append(QStringLiteral("管理事件新增 %1，累计 %2；生产端合计新增 %3，累计 %4")
-            .arg(eventDropDelta_).arg(words[4].toInteger()).arg(producerDropDelta_).arg(words[5].toInteger()));
+            .arg(eventDelta).arg(words[4].toInteger()).arg(producerDelta).arg(words[5].toInteger()));
+    if (suppressedDropIntervals_ > 0)
+        parts.append(QStringLiteral("期间合并抑制 %1 次重复告警").arg(suppressedDropIntervals_));
     LogRecord record;
     record.source=QStringLiteral("Ground");record.category=QStringLiteral("device.fpga");record.level=LogLevel::Warning;
     record.message=QStringLiteral("FPGA 丢弃计数汇总：%1。").arg(parts.join(QStringLiteral("；")));
     record.fields={{"event","fpga_firmware_event"},{"message_id",0x1400},{"source_id",1},{"tick",event.value("tick").toString()},
         {"payload",event.toVariantMap()},{"ui_visibility","attention"},{"source_deltas",sources},
-        {"event_delta",eventDropDelta_},{"producer_delta",producerDropDelta_}};
+        {"event_delta",eventDelta},{"producer_delta",producerDelta},
+        {"suppressed_intervals",suppressedDropIntervals_},{"suppressed_event_delta",suppressedEventDropDelta_},
+        {"suppressed_producer_delta",suppressedProducerDropDelta_}};
     eventDropDelta_=producerDropDelta_=0;sourceDropDeltas_.clear();
+    suppressedEventDropDelta_=suppressedProducerDropDelta_=0;suppressedSourceDropDeltas_.clear();suppressedDropIntervals_=0;
+    dropWarningLastLogMs_ = nowMs;
     LogService::addCallLocation(record,VAPORVIEW_LOG_FILE,VAPORVIEW_LOG_FUNCTION,VAPORVIEW_LOG_LINE);
     emit logRecordGenerated(record);
 }
-
 void FpgaDeviceController::logManagementEvent(const QJsonObject& event, bool afterStartup, const char *file, const char *function, int line)
 {
     const auto msg=quint16(event.value("message").toInt());
@@ -368,6 +390,10 @@ void FpgaDeviceController::disconnectDevice()
         session_->motorSafetyAction(4);
     closeOwnedTec103Bridges();
     flushDropSummary();
+    dropWarningLastLogMs_ = 0;
+    suppressedEventDropDelta_ = suppressedProducerDropDelta_ = 0;
+    suppressedSourceDropDeltas_.clear();
+    suppressedDropIntervals_ = 0;
     lastAi8ReplyMs_ = 0;
     pendingConnections_.clear(); operationConnections_.clear(); pendingConnectionLogContexts_.clear();
     rawOperation_.reset();
