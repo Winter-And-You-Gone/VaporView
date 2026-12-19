@@ -2685,6 +2685,10 @@ void MainWindow::onAi8SessionOperationFinished(
 
     using Operation = VaporView::Ground::Devices::Ai8Operation;
     using Outcome = VaporView::Ground::Devices::Ai8OperationOutcome;
+    using namespace VaporView::Ai8TemperatureControllerProtocol;
+    const bool offsetWritten = result.success() && result.operation == Operation::Write
+        && result.requested.page == Page::InputGroup
+        && result.requested.writeFields == writeFieldBit(WriteField::MeasurementOffset);
     QString statusText = result.message;
     if (result.success())
     {
@@ -2701,6 +2705,14 @@ void MainWindow::onAi8SessionOperationFinished(
                                          : QStringLiteral("AI-8 操作失败。");
     }
 
+    if (offsetWritten) {
+        const int channel = result.data.selection.channel;
+        const double offset = result.data.input.measurementOffset;
+        state_->ai8_temperature_controller_panel_->applyMeasurementOffsetReadback(channel, offset);
+        statusText = (state_->is_english_ ? QStringLiteral("CH%1 measurement offset Sc written and confirmed: %2 °C")
+                                          : QStringLiteral("CH%1 测量平移 Sc 已写入并回读确认：%2 °C"))
+                         .arg(channel).arg(offset, 0, 'f', 1);
+    }
     state_->ai8_temperature_controller_panel_->setOperationStatus(
         statusText, result.success());
     if (!result.success()) state_->ai8_temperature_controller_panel_->discardPendingWrites();
@@ -2738,6 +2750,7 @@ void MainWindow::onAi8SessionOperationFinished(
                        {QStringLiteral("ui_visibility"), result.success()
                             ? QStringLiteral("details") : QStringLiteral("attention")},
                        {QStringLiteral("details"), statusText}};
+    if (offsetWritten) fields.insert(QStringLiteral("measurement_offset_c"), result.data.input.measurementOffset);
     if (!result.success())
     {
         fields.insert(QStringLiteral("error_code"), QStringLiteral("AI8_OPERATION_FAILED"));

@@ -10,6 +10,7 @@
 #include <QComboBox>
 #include <QColor>
 #include <QDoubleSpinBox>
+#include <QDialog>
 #include <QDateTime>
 #include <QFrame>
 #include <QGridLayout>
@@ -72,6 +73,76 @@ int main(int argc, char **argv)
 {
     require(VaporViewTest::SettingsSandbox::initialized, "isolated native/INI application settings");
     QApplication app(argc, argv);
+
+    {
+        using namespace VaporView::Ai8TemperatureControllerProtocol;
+        using Panel = VaporView::Ground::Widgets::Ai8TemperatureControllerPanel;
+        Panel panel;
+        QVector<PageData> writes;
+        QObject::connect(&panel, &Panel::writePageRequested, [&](const PageData& data) { writes.append(data); });
+        auto *entry = panel.findChild<QPushButton *>("ai8CalibrationAssistantButton");
+        require(entry && !entry->isEnabled() && entry->text() == QStringLiteral("单点校准"), "offline calibration entry");
+        panel.resize(1180, 700);
+        panel.show();
+        const QFont baseFont = panel.font();
+        for (int percent : {100, 130}) {
+            QFont scaled = baseFont;
+            if (baseFont.pixelSize() > 0)
+                scaled.setPixelSize(qRound(baseFont.pixelSize() * percent / 100.0));
+            else
+                scaled.setPointSizeF(baseFont.pointSizeF() * percent / 100.0);
+            panel.setFont(scaled);
+            QApplication::processEvents();
+            const auto *row = panel.findChild<QWidget *>("ai8ProtocolStatusRow");
+            const auto *nav = panel.findChild<QWidget *>("ai8NavigationBar");
+            const int left = row->mapTo(&panel, QPoint()).x();
+            require(left > nav->mapTo(&panel, QPoint(nav->width() - 1, 0)).x() &&
+                    left + row->width() <= panel.width(), "calibration row fits at 100 and 130 percent");
+        }
+        panel.setFont(baseFont);
+        panel.setEnglish(true);
+        panel.setBackendConnected(true);
+        panel.setPageCommandsEnabled(false);
+        require(!entry->isEnabled() && entry->text() == "1-Point Cal", "busy calibration entry in English");
+        panel.setPageCommandsEnabled(true);
+        require(entry->isEnabled(), "connected calibration entry");
+        panel.findChild<QSpinBox *>("ai8ChannelSpin")->setValue(2);
+        entry->click();
+        auto *dialog = panel.findChild<QDialog *>("ai8CalibrationAssistantDialog");
+        require(dialog && dialog->isModal(), "calibration dialog opens");
+        auto *apply = dialog->findChild<QPushButton *>("ai8CalibrationApplyButton");
+        auto *reference = dialog->findChild<QDoubleSpinBox *>("ai8CalibrationReferenceSpin");
+        auto *preview = dialog->findChild<QLabel *>("ai8CalibrationPreviewLabel");
+        require(!apply->isEnabled() && reference->value() == 25 && preview->text().contains("Read Page"),
+                "unknown Sc prompts for readback");
+        panel.applyMeasurementOffsetReadback(2, 1.2);
+        require(!apply->isEnabled() && preview->text().contains("PV unavailable"), "invalid PV blocks compensation");
+        require(panel.currentPageData().page == Page::Channel &&
+                panel.findChild<QLineEdit *>("ai8ChannelMeasurementOffsetEdit")->text() == QStringLiteral("1.2 °C") &&
+                panel.findChild<QDoubleSpinBox *>("ai8MeasurementOffsetSpin")->value() == 1.2,
+                "confirmed offset updates both fields on channel page");
+        waitForAutoApply();
+        require(writes.isEmpty(), "readback never queues auto-apply");
+        LiveData live;
+        live.valid = true;
+        live.measuredC[1] = 20.04;
+        panel.applyLiveData(live);
+        reference->setValue(-999);
+        require(!apply->isEnabled() && preview->text().contains("out of range"), "offset range enforced");
+        reference->setValue(22.3);
+        require(apply->isEnabled() && preview->text().contains("3.5"), "preview rounds accumulated offset");
+        apply->click();
+        require(writes.size() == 1 && writes.back().page == Page::InputGroup &&
+                writes.back().selection.channel == 2 && writes.back().input.measurementOffset == 3.5 &&
+                writes.back().writeFields == writeFieldBit(WriteField::MeasurementOffset), "single-field offset write");
+        QApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+        entry->click();
+        auto *reset = panel.findChild<QPushButton *>("ai8CalibrationResetButton");
+        require(reset && reset->isEnabled(), "confirmed nonzero offset enables reset");
+        reset->click();
+        require(writes.size() == 2 && writes.back().input.measurementOffset == 0 &&
+                writes.back().writeFields == writeFieldBit(WriteField::MeasurementOffset), "reset writes zero");
+    }
 
     {
         using namespace VaporView::Ai8TemperatureControllerProtocol;

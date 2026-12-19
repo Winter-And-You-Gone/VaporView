@@ -107,6 +107,22 @@ int main(int argc, char **argv)
             "local session write returns read-back page data");
     results.clear();
 
+    writeData.page = Page::InputGroup;
+    writeData.input.measurementOffset = -2.3;
+    writeData.writeFields = Ai8TemperatureControllerProtocol::writeFieldBit(
+        Ai8TemperatureControllerProtocol::WriteField::MeasurementOffset);
+    require(session.writePage(writeData) && waitForResult(app, results) && results.back().success(),
+            "input offset write completes");
+    Ai8TemperatureControllerProtocol::PageData cached;
+    auto capture = QObject::connect(&session, &Ai8DeviceSession::pageDataAvailable,
+                                    [&](const auto& data) { cached = data; });
+    session.activatePage(Page::Channel, selection);
+    require(cached.page == Page::Channel && cached.selection.channel == 2 &&
+            cached.channel.measurementOffset == -2.3 && cached.channel.setpointC == 31.5,
+            "returning to channel page preserves confirmed offset and setpoint");
+    QObject::disconnect(capture);
+    results.clear();
+
     const quint64 resetId = session.restoreFactoryDefaults(Page::Channel, selection);
     require(resetId != 0 && waitForResult(app, results) &&
                 results.back().outcome == Ai8OperationOutcome::Unsupported,

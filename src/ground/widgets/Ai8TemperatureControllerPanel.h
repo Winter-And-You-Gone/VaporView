@@ -45,11 +45,13 @@ public:
     void setOperationStatus(const QString& text, bool success);
     QString currentOutputStatusText() const;
     Ai8TemperatureControllerProtocol::PageData currentPageData() const;
+    void applyMeasurementOffsetReadback(int channel, double offsetC);
     void applyPageData(const Ai8TemperatureControllerProtocol::PageData& pageData);
     void clearTemperatureHistory();
     void applyLiveData(const Ai8TemperatureControllerProtocol::LiveData& liveData, double sampleTimeSeconds = -1);
 
 signals:
+    void calibrationStateChanged();
     void readPageRequested();
     void writePageRequested(const Ai8TemperatureControllerProtocol::PageData& changes);
     void outputStatusChanged();
@@ -135,6 +137,10 @@ private:
     QToolButton *plot_view_button_ = nullptr;
     std::array<TemperatureTrendPlotWidget*, kAi8DisplayChannels> channel_plots_{};
     QLabel *protocol_status_label_ = nullptr;
+    void openCalibrationAssistant();
+    std::array<bool, kAi8DisplayChannels> sc_known_{};
+    std::array<double, kAi8DisplayChannels> sc_actual_{};
+    QAbstractButton *calibration_button_ = nullptr;
     QAbstractButton *read_button_ = nullptr;
     QTimer *channel_read_debounce_timer_ = nullptr;
     QTimer *auto_apply_timer_ = nullptr;
