@@ -271,7 +271,7 @@ void MainWindow::syncFpgaDeviceConfigUi()
     field(state_->device_config_.hc2a_rate_combo,0x41,"poll_ms",0x611c);
     field(state_->device_config_.ai8_temperature_rate_combo,0x46,"poll_ms",0x662c);
     field(state_->device_config_.lidar_rate_combo,0x45,{},0,QStringLiteral("50/1000 Hz"));
-    field(state_->device_config_.temperature_rate_combo,0x4a,{},0,QStringLiteral("1 Hz"));
+    field(state_->device_config_.temperature_rate_combo,0x4a,"poll_ms",0x6a2c);
     if (auto *check=state_->device_config_.fpga_wave_enabled_check) {
         check->setVisible(relay);
         enabledSelection(check,VaporView::SkyDeviceId::WaveTcp);

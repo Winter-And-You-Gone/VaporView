@@ -1968,6 +1968,7 @@ static void localSimulatorRouting()
             qMakePair("deviceLidarBaudComboFpgaEditor","460800"),
             qMakePair("deviceAi8TemperatureBaudComboFpgaReadback","19200"),
             qMakePair("devicePressureRateComboFpgaEditor","1"),
+            qMakePair("deviceTemperatureRateComboFpgaEditor","1"),
             qMakePair("deviceInternalRateSHT45FpgaEditor","1")}) {
         auto *label=window.findChild<QLabel*>(entry.first);auto *editor=window.findChild<QComboBox*>(entry.first);
         check((label?label->text():editor?editor->currentText():QString())==QString::fromUtf8(entry.second),
