@@ -158,7 +158,7 @@ bool readable(quint32 a, bool ai8Parameters, bool hcd2Scan, bool rd105)
     if (base == 0x6100) return true;
     if (base == 0x6700) return offset <= 0x48;
     if (base == 0x7000) return offset <= 12 || offset == 0x10 || offset == 0x14 || offset == 0x18 || offset == 0x34 ||
-        (offset >= 0x1c && offset <= 0x30) || (offset >= 0x38 && offset <= 0x44);
+        (offset >= 0x1c && offset <= 0x30) || (offset >= 0x38 && offset <= 0x5c);
     return base == 0x8000 && offset <= 0x3c;
 }
 
@@ -320,7 +320,7 @@ private:
         extensions_ = ai8Parameters_ ? 0x3f : rd105_ ? 0x3b : hcd2Scan_ ? 0x2b : 0x29;
         regs_ = {{0x4000,0x00200101},{0x4100,0x00210101},{0x4018,0x00011800},{0x4118,0x00011800},
             {0x5000,0x00300101},{0x5100,0x00310101},{0x5024,0x00040101},{0x5124,0x00040101},
-            {0x6600,0x00460200},{0x0004,0},{0x7004,1},{0x8004,1},{0x002c,0xffffffff},{0x0030,0xffffffff},
+            {0x6600,0x00460200},{0x0004,0},{0x7000,0x00500102},{0x7004,1},{0x8004,1},{0x002c,0xffffffff},{0x0030,0xffffffff},
             {0x6610,19200},{0x6614,1},{0x661c,1},{0x662c,1000},{0x6660,200},{0x6664,1},{0x6310,0x77}};
         if(rd105_) {
             regs_[0x6a00]=0x004a0103;regs_[0x6a10]=19200;regs_[0x6a14]=2;regs_[0x6a1c]=1;regs_[0x6a2c]=1000;
@@ -697,6 +697,7 @@ private:
     }
     quint32 sensorWriteStatus(quint32 address, quint32 value) const
     {
+        if(address==0x7000 || (address>=0x7048 && address<=0x705c))return 6;
         const auto base=address&~255u;
         const auto offset=address&255u;
         const bool enabled=regs_.value(base+4)&1;

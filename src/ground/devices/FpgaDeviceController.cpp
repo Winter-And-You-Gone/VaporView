@@ -40,7 +40,11 @@ constexpr DropCounter dropCounters[] = {
     {0x6830,"LC0 接收缓冲区溢出 %1 字节"}, {0x6930,"LC1 接收缓冲区溢出 %1 字节"},
     {0x4024,"ADC0 丢弃 %1 个采样点"}, {0x4124,"ADC1 丢弃 %1 个采样点"},
     {0x5048,"DLIA0 周期容量丢弃计数 +%1"}, {0x5148,"DLIA1 周期容量丢弃计数 +%1"},
-    {0x663c,"AI8 丢弃计数 +%1"}
+    {0x663c,"AI8 丢弃计数 +%1"},
+    {0x7048,"FPGA gate 丢弃汇总 +%1"}, {0x704c,"FPGA forced-clear +%1"},
+    {0x7050,"packetizer 格式错误 +%1"},
+    {0x7054,"RAW0 组帧丢弃 %1 个采样点"}, {0x7058,"RAW1 组帧丢弃 %1 个采样点"},
+    {0x705c,"设备 FIFO 丢弃合计（含 AI8）+%1"}
 };
 qint64 startupWarningGraceMs(quint16 source,const QMap<quint32,quint32>& registers)
 {
