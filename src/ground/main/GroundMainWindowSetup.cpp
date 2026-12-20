@@ -81,7 +81,9 @@ private:
             const int available = scroll_->viewport()->width() - margins.left() - margins.right();
             const int serialWidth = std::max(serial_->minimumSizeHint().width(), serial_->sizeHint().width());
             const int motionWidth = motion_->minimumSizeHint().width();
-            const bool sideBySide = available >= serialWidth + layout_->horizontalSpacing() + motionWidth;
+            constexpr int kSideBySideMinimumAvailableWidth = 1200;
+            const bool sideBySide = available >= kSideBySideMinimumAvailableWidth &&
+                                    available >= serialWidth + layout_->horizontalSpacing() + motionWidth;
             if (sideBySide == side_by_side_ && initialized_) return;
             initialized_ = true;
             side_by_side_ = sideBySide;
@@ -4160,7 +4162,7 @@ void MainWindow::setupDeviceConfigPage()
     deviceCardsLayout->setContentsMargins(0, 0, 0, 0);
     deviceCardsLayout->setVerticalSpacing(contentLayout->spacing());
     deviceCardsLayout->setHorizontalSpacing(6);
-    deviceCardsLayout->addWidget(serialCard, 0, 0, Qt::AlignLeft);
+    deviceCardsLayout->addWidget(serialCard, 0, 0);
     deviceCardsLayout->addWidget(motionCard, 1, 0);
     contentLayout->addLayout(deviceCardsLayout);
     new DeviceCardsLayoutController(scrollArea, deviceCardsLayout, serialCard, motionCard);

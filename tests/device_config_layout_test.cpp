@@ -1291,9 +1291,8 @@ int main(int argc, char **argv)
             "device configuration cards share the same left edge");
     require(std::abs(summaryRow->width() - expectedCardWidth) <= 4,
             "telemetry row fills the main content width");
-    require(serialCard->width() <= expectedCardWidth + 4 &&
-                serialCard->width() <= serialCard->sizeHint().width() + 4,
-            "serial configuration card follows its content width");
+    require(serialCard->width() <= expectedCardWidth + 4,
+            "serial configuration card stays within the available width");
 
     for (const auto& scenario : {std::pair<int, bool>{2400, true}, {window.minimumWidth(), false}, {2400, true}})
     {
@@ -1408,9 +1407,8 @@ int main(int argc, char **argv)
     window.resize(1200, 760);
     VaporViewTest::processEventsFor(180);
     activateLayouts(&window);
-    require(serialCard->width() <= scrollArea->viewport()->width() - margins.left() - margins.right() + 4 &&
-                serialCard->width() <= serialCard->sizeHint().width() + 4,
-            "serial configuration card remains content-sized in a narrower window");
+    require(serialCard->width() <= scrollArea->viewport()->width() - margins.left() - margins.right() + 4,
+            "serial configuration card stays within the narrower viewport");
     window.resize(1280, 760);
     VaporViewTest::processEventsFor(180);
     activateLayouts(&window);

@@ -11961,7 +11961,7 @@ int main(int argc, char **argv)
                 require(false, "device configuration remote actions only expose connect and disconnect commands");
             }
             if (button->property("deviceConfigRemoteDevice").toInt() ==
-                static_cast<int>(VaporView::SkyDeviceId::TemperatureController))
+                static_cast<int>(VaporView::SkyDeviceId::Tec103InSitu))
             {
                 temperatureDeviceActionButton = button;
             }
@@ -11982,7 +11982,7 @@ int main(int argc, char **argv)
     require(connectRemoteActionCount == 10 && disconnectRemoteActionCount == 0,
             "device configuration shows one connect action for every disconnected device");
     require(temperatureDeviceActionButton != nullptr,
-            "device configuration exposes the RD105 connection action button");
+            "device configuration exposes the in-situ TEC103 connection action button");
     require(ai8TemperatureDeviceActionButton != nullptr,
             "device configuration exposes the AI-8288 connection action button");
     require(tcpWaveDeviceActionButton != nullptr,
@@ -12038,7 +12038,7 @@ int main(int argc, char **argv)
         {QStringLiteral("devicePressurePortCombo"), "device PTB local serial combo uses select-plus-manual behavior"},
         {QStringLiteral("deviceHumidityPortCombo"), "device HC2A local serial combo uses select-plus-manual behavior"},
         {QStringLiteral("deviceLidarPortCombo"), "device Lidar local serial combo uses select-plus-manual behavior"},
-        {QStringLiteral("deviceTemperaturePortCombo"), "device RD105 local serial combo uses select-plus-manual behavior"},
+        {QStringLiteral("deviceTemperaturePortCombo"), "device in-situ TEC103 local serial combo uses select-plus-manual behavior"},
         {QStringLiteral("deviceAi8TemperaturePortCombo"), "device AI-8288 local serial combo uses select-plus-manual behavior"}};
     for (const auto& comboSpec : deviceLocalSerialCombos)
     {
@@ -12195,7 +12195,7 @@ int main(int argc, char **argv)
                 deviceAi8TemperatureLabel->objectName() == QStringLiteral("fieldLabel") &&
                 deviceTemperatureLabel->objectName() == QStringLiteral("fieldLabel") &&
                 deviceAi8TemperatureLabel->font().weight() == deviceTemperatureLabel->font().weight(),
-            "device configuration AI-8288 label matches the RD105 field-label typography");
+            "device configuration AI-8288 label matches the in-situ TEC103 field-label typography");
     require(deviceAi8TemperatureBaudCombo != nullptr &&
                 !deviceAi8TemperatureBaudCombo->isEditable() &&
                 deviceAi8TemperatureBaudCombo->count() == 6 &&
@@ -12217,12 +12217,12 @@ int main(int argc, char **argv)
     require(deviceAi8TemperaturePortCombo != nullptr &&
                 deviceAi8TemperaturePortPosition.y() > deviceTemperaturePortPosition.y() &&
                 std::abs(deviceAi8TemperaturePortPosition.x() - deviceTemperaturePortPosition.x()) <= 1,
-            "device configuration places the AI-8288 serial selector directly below RD105");
+            "device configuration places the AI-8288 serial selector below in-situ TEC103");
     require(std::abs(deviceAi8TemperatureBaudCombo->mapTo(deviceConfigPage, QPoint(0, 0)).x() -
                      deviceTemperatureBaudCombo->mapTo(deviceConfigPage, QPoint(0, 0)).x()) <= 1 &&
                 deviceAi8TemperatureRateCombo->mapTo(deviceConfigPage, QPoint(0, 0)).x() >
                     deviceAi8TemperatureBaudCombo->mapTo(deviceConfigPage, QPoint(0, 0)).x(),
-            "device configuration aligns all AI-8288 serial controls with the RD105 row");
+            "device configuration aligns all AI-8288 serial controls with the in-situ TEC103 row");
     deviceAi8TemperatureBaudCombo->setCurrentText(QStringLiteral("256000"));
     processEventsFor(20);
     require(deviceAi8TemperatureBaudCombo->currentText() == QStringLiteral("19200") &&
@@ -12281,10 +12281,10 @@ int main(int argc, char **argv)
     require(localSerialPortValue(homePortCombo) == syntheticPort,
             "device configuration serial selection mirrors back to the home combo");
     require(temperatureTitlePortCombo->currentText() == syntheticPort,
-            "temperature title serial selector follows the canonical RD105 port selection");
+            "temperature title serial selector follows the canonical in-situ TEC103 port selection");
     requireTemperaturePortTextFits(temperatureTitlePortCombo);
     require(temperatureTitlePortCombo->width() == ai8TitlePortCombo->width(),
-            "temperature selectors stay equally wide after RD105 port selection");
+            "temperature selectors stay equally wide after in-situ TEC103 port selection");
     temperatureTitlePortCombo->showPopup();
     processEventsFor(120);
     VaporView::SingleLevelPopupMenuRow *syntheticPortRow = nullptr;
@@ -12306,7 +12306,7 @@ int main(int argc, char **argv)
     processEventsFor(40);
     const int originalTitlePortIndex = temperatureTitlePortCombo->findText(expectedTemperaturePortText);
     require(originalTitlePortIndex >= 0,
-            "temperature title serial selector retains the original RD105 port option");
+            "temperature title serial selector retains the original in-situ TEC103 port option");
     temperatureTitlePortCombo->setCurrentIndex(originalTitlePortIndex);
     processEventsFor(50);
     activateLayouts(&window);
@@ -12321,7 +12321,7 @@ int main(int argc, char **argv)
     activateLayouts(&window);
     require(localSerialPortValue(homePortCombo) == syntheticPort &&
                 localSerialPortValue(deviceTemperaturePortCombo) == syntheticPort,
-            "temperature title serial selector can restore the refreshed RD105 port");
+            "temperature title serial selector can restore the refreshed in-situ TEC103 port");
 
     QGroupBox *serialConfigCard = qobject_cast<QGroupBox *>(sensorGroupAncestor(devicePortCombo));
     require(serialConfigCard != nullptr,
