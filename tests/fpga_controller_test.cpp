@@ -42,7 +42,7 @@ bool readable(quint32 address){
     if(base==0x6100)return offset<=0x5c;
     if(base==0x6700)return offset<=0x48;
     if(base==0x6800||base==0x6900)return offset<=0x14||(offset>=0x20&&offset<=0x3c);
-    if(base==0x7000)return offset<=12||offset==0x10||offset==0x14||offset==0x18||offset==0x34||(offset>=0x1c&&offset<=0x30)||(offset>=0x38&&offset<=0x44);
+    if(base==0x7000)return offset<=12||offset==0x10||offset==0x14||offset==0x18||offset==0x34||(offset>=0x1c&&offset<=0x30)||(offset>=0x38&&offset<=0x5c);
     if(base==0x8000)return offset<=0x3c;
     return false;
 }
@@ -69,7 +69,7 @@ public:
             {0x6010,4800},{0x6018,500},{0x6210,460800},{0x6510,115200},{0x6314,250},{0x6414,2000}};
         regs[0x8004]=1;regs[0x8014]=1;regs[0x7004]=1;regs[0x2c]=regs[0x30]=0xffffffff;
         regs[0]=0x00010101;
-        regs[0x701c]=9;regs[0x802c]=7;regs[0x8034]=3;
+        regs[0x7000]=0x00500102;regs[0x701c]=9;regs[0x802c]=7;regs[0x8034]=3;
         regs[0x6100]=0x00410106;regs[0x614c]=0x48434432;regs[0x6110]=19200;regs[0x6114]=99;regs[0x6118]=0;
         regs[0x1000]=0x00020200;regs[0x6700]=0x00470200;regs[0x6730]=4;regs[0x6744]=2000;
         regs[0x6800]=0x00480100;regs[0x6900]=0x00490100;
@@ -151,6 +151,7 @@ struct Fixture {
 bool inPage(quint32 a,quint32 base){return a>=base&&a<base+0x200;}
 void connectionEventTimeFilter(){
     Fixture f;
+    for(quint32 a=0x7048;a<=0x705c;a+=4)f.transport->regs[a]=100;
     f.transport->regs[0x6604]=0; // Time filtering is independent of enabled-sensor startup grace.
     const auto event=[](quint16 message,quint64 tick,quint32 count=4) {
         std::vector<std::uint8_t> payload;
@@ -172,16 +173,27 @@ void connectionEventTimeFilter(){
     waitUntil([&]{return count()>=2;},"current error after handshake remains visible");
     require(count()==2,"late old event and first historical drop total produce no warnings");
     f.transport->regs[0x6930]=244;
+    f.transport->regs[0x7048]+=5; f.transport->regs[0x704c]+=2; f.transport->regs[0x7050]+=1;
+    f.transport->regs[0x7054]+=10000; f.transport->regs[0x7058]+=20000; f.transport->regs[0x705c]+=3;
     f.controller.refresh(); f.finish();
-    f.transport->incoming.append(event(0x1400,currentTick+2,4020000100u)+event(0x1400,currentTick+3,4020000244u));
+    f.transport->incoming.append(event(0x1400,currentTick+2,4020000100u)+event(0x1400,currentTick+3,4020030255u));
     waitUntil([&]{return count()>=3;},"new drop increment produces warning");
     require(count()==3,"several increments coalesce into one warning");
     const auto summary=std::find_if(f.records.cbegin(),f.records.cend(),[](const LogRecord& r){return r.fields.contains("producer_delta");});
-    require(summary!=f.records.cend() && summary->fields.value("producer_delta").toUInt()==244
+    require(summary!=f.records.cend() && summary->fields.value("producer_delta").toUInt()==30255
         && summary->message.contains(QStringLiteral("LC1 接收缓冲区溢出 244 字节"))
-        && summary->message.contains(QStringLiteral("4020000244")),"source delta and full integer totals are retained");
+        && summary->message.contains(QStringLiteral("FPGA gate 丢弃汇总 +5"))
+        && summary->message.contains(QStringLiteral("FPGA forced-clear +2"))
+        && summary->message.contains(QStringLiteral("packetizer 格式错误 +1"))
+        && summary->message.contains(QStringLiteral("RAW0 组帧丢弃 10000 个采样点"))
+        && summary->message.contains(QStringLiteral("RAW1 组帧丢弃 20000 个采样点"))
+        && summary->fields.value("source_deltas").toMap().value("0x0000705c").toUInt()==3
+        && summary->message.contains(QStringLiteral("4020030255")),"source delta and full integer totals are retained");
     f.controller.disconnectDevice();
-    f.transport->responseTick=0;f.connect();
+    f.transport->responseTick=0;f.transport->clear();f.transport->regs[0x7000]=0x00500101;f.connect();
+    for(const auto& cmd:f.transport->commands)
+        require(cmd.message!=2 || cmd.address>0x705c || cmd.address+cmd.count*4<=0x7048,"legacy STREAM skips extended drop registers");
+    require(!f.controller.hardwareValues().contains(0x7048),"legacy connection has no stale gate total");
     f.transport->incoming.append(event(0x1400,5,200)+event(0x1402,6));
     waitUntil([&]{return count()>=4;},"reconnect accepts new device clock epoch");
     require(count()==4,"reconnect resets cumulative drop baseline");

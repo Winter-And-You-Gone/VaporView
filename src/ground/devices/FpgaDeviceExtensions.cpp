@@ -33,6 +33,8 @@ void FpgaDeviceController::readExtensions()
     // Capabilities arrive during the handshake, after readAll was queued.
     auto remaining=std::move(steps_);steps_.clear();
     const auto bits=extensions();emit capabilitiesUpdated(bits);
+    // STREAM 1.01 ends at 0x7044; a read across an unmapped word fails the entire request.
+    if(registers_.value(0x7000)==0x00500102)read(0x7048,6);
     if(registers_.value(0x6200)==FpgaRemote::NavigationSelectorApi)read(FpgaRemote::NavigationSelector);
     if(bits&FpgaExtensions::Ai8Scan) {read(0x6668,2);read(0x6698);read(0x66a0,6);read(0x66fc);}
     if(bits&FpgaExtensions::Ai8Parameters)read(0x6684,5);
