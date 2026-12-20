@@ -35,7 +35,10 @@ protected:
         if (label && event->type() == QEvent::KeyPress)
         {
             auto *keyEvent = static_cast<QKeyEvent *>(event);
-            if (keyEvent->matches(QKeySequence::Copy) && label->hasSelectedText())
+            if ((keyEvent->matches(QKeySequence::Copy) ||
+                 (keyEvent->key() == Qt::Key_C &&
+                  keyEvent->modifiers().testFlag(Qt::ControlModifier))) &&
+                label->hasSelectedText())
             {
                 if (QClipboard *clipboard = QGuiApplication::clipboard())
                 {
