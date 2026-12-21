@@ -14,6 +14,7 @@
 #include "shared/session/UnifiedRawDat.h"
 #include "shared/session/RecordingStorage.h"
 #include "shared/session/HarmonicWaveform.h"
+#include "shared/session/FpgaRecordingContinuity.h"
 #include "FpgaHarmonics.h"
 #include <QJsonDocument>
 #include "shared/concurrency/BoundedByteQueue.h"
@@ -457,7 +458,7 @@ public:
     {
         std::lock_guard<std::mutex> admission(harmonicAdmissionMutex);
         if (!workerRunning.load() || paused.load() || writeFailed.load()) return false;
-        if (snapshot.value("event") != "firmware_event") {
+        if (VaporView::Session::startsFpgaSegment(snapshot)) {
             ++fpgaSegment; fpgaSegmentStartUs.store(VaporView::Session::harmonicReceptionTimeUs());
         }
         snapshot.insert("segment_id", QString::number(fpgaSegment.load()));
@@ -586,6 +587,7 @@ public:
         result.rawSystemTemperatureControllerRecords = rawSystemTemperatureControllerRecordCount.load();
         result.fpgaStatistics = {{"format", "harmonics_v1"}, {"waveform_frames", QString::number(harmonicWaveCount.load())},
             {"adc_frames", QString::number(adcWaveCount.load())},
+            {"continuity", fpgaContinuity.statistics()},
             {"waveform_points", int(waveformPointsPerFrame.load())},
             {"normalized_features", QString::number(harmonicFrameCount.load())}};
         return result;
@@ -1271,6 +1273,7 @@ private:
         manifest.counts.errorRows = errorRows.load();
         if (fpgaSeen.load() || !options.fpgaConfiguration.isEmpty()) {
             manifest.waveformProcessing = VaporView::Session::harmonicProcessingMetadata();
+            manifest.waveformProcessing.insert("continuity", fpgaContinuity.statistics());
             manifest.waveformValueType = QStringLiteral("per_record_int32_or_float64");
             manifest.waveformPointsPerFrame = 0; // The record carries each channel's actual length.
             manifest.capture.telemetryTransport = QStringLiteral("fpga_harmonics");
@@ -1342,6 +1345,7 @@ private:
         harmonicFrameCount.store(0);
         harmonicWaveCount.store(0);
         adcWaveCount.store(0);
+        fpgaContinuity.reset();
         fpgaSegment.store(1);
         fpgaSegmentStartUs.store(VaporView::Session::harmonicReceptionTimeUs());
         fpgaSeen.store(false);
@@ -1390,6 +1394,7 @@ public:
     quint64 recordingElapsedMs = 0;
 
     std::atomic<quint64> harmonicFrameCount{0}, harmonicWaveCount{0}, adcWaveCount{0};
+    VaporView::Session::FpgaRecordingContinuity fpgaContinuity;
     std::atomic<quint64> fpgaSegment{1};
     std::shared_ptr<SessionCalibrationPolicy> calibrationPolicy;
     std::unique_ptr<QFile> concentrationFile;
@@ -1662,21 +1667,22 @@ bool GroundRecordingService::recordTcpWaveFrame(quint64 hostTimestampUs,
 bool GroundRecordingService::recordFpgaAdc(quint64 timestamp, const FpgaWave::CompletedStream& stream)
 {
     std::lock_guard<std::mutex> admission(impl_->harmonicAdmissionMutex);
-    if (!impl_->workerRunning.load() || impl_->paused.load() || impl_->writeFailed.load() ||
-        (stream.firstHostTimeUs && stream.firstHostTimeUs < impl_->fpgaSegmentStartUs.load())) return false;
+    if (!impl_->workerRunning.load() || impl_->paused.load() || impl_->writeFailed.load()) return false;
+    if (impl_->fpgaContinuity.crossesBoundary(stream, impl_->fpgaSegmentStartUs.load())) return false;
     TcpRawRecord record;
     record.timestampUs = timestamp;
     record.recordType = SessionRawDat::kRecordTypeAdc;
     record.payload = VaporView::Session::encodeAdc(stream, impl_->fpgaSegment.load());
     if (record.payload.isEmpty() || !impl_->enqueueTcpRawRecord(std::move(record))) { impl_->markWriteFailure(); return false; }
     impl_->fpgaSeen.store(true);
+    impl_->fpgaContinuity.admitted(stream, impl_->fpgaSegment.load());
     return true;
 }
 bool GroundRecordingService::recordFpgaHarmonics(quint64 timestamp, const FpgaWave::CompletedStream& stream)
 {
     std::lock_guard<std::mutex> admission(impl_->harmonicAdmissionMutex);
     if (!impl_->workerRunning.load() || impl_->paused.load() || impl_->writeFailed.load()) return false;
-    if (stream.firstHostTimeUs && stream.firstHostTimeUs < impl_->fpgaSegmentStartUs.load()) return false;
+    if (impl_->fpgaContinuity.crossesBoundary(stream, impl_->fpgaSegmentStartUs.load())) return false;
     TcpRawRecord record;
     record.timestampUs = timestamp;
     record.recordType = SessionRawDat::kRecordTypeHarmonicPair;
@@ -1685,6 +1691,7 @@ bool GroundRecordingService::recordFpgaHarmonics(quint64 timestamp, const FpgaWa
     if (record.payload.isEmpty()) return false;
     impl_->fpgaSeen.store(true);
     if (!impl_->enqueueTcpRawRecord(std::move(record))) { impl_->markWriteFailure(); return false; }
+    impl_->fpgaContinuity.admitted(stream, impl_->fpgaSegment.load());
     return true;
 }
 bool GroundRecordingService::recordFpgaSnapshot(quint64 timestamp, const QJsonObject& snapshot)
