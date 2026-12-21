@@ -44,7 +44,10 @@ constexpr DropCounter dropCounters[] = {
     {0x7048,"FPGA gate 丢弃汇总 +%1"}, {0x704c,"FPGA forced-clear +%1"},
     {0x7050,"packetizer 格式错误 +%1"},
     {0x7054,"RAW0 组帧丢弃 %1 个采样点"}, {0x7058,"RAW1 组帧丢弃 %1 个采样点"},
-    {0x705c,"设备 FIFO 丢弃合计（含 AI8）+%1"}
+    {0x705c,"设备 FIFO 丢弃合计（含 AI8）+%1"},
+    {0x7064,"P0 错误队列丢弃 +%1"}, {0x7068,"P1 同步队列丢弃 +%1"}, {0x706c,"P2 状态队列丢弃 +%1"},
+    {0x7070,"同步通知限流 +%1（不计入生产端合计）"},
+    {0x7078,"RAW0 整周期丢弃 +%1"}, {0x707c,"RAW1 整周期丢弃 +%1"}
 };
 qint64 startupWarningGraceMs(quint16 source,const QMap<quint32,quint32>& registers)
 {
@@ -123,6 +126,17 @@ void FpgaDeviceController::installSession(std::unique_ptr<FpgaUsbTransport> tran
                 }
             }
             for (int i=0; i<values.size(); ++i) registers_[address + quint32(4*i)] = values[i];
+            if(address==0x7064 && values.size()==38 && registers_.value(0x7060)==0x00010001) {
+                // A different drop during the multiword read invalidates only the frozen window.
+                const bool stable=registers_.value(0x7080)==registers_.value(0x70f8);
+                QJsonObject upload;
+                for(quint32 a=address;a<=0x70f8;a+=4) {
+                    if(!stable && a>=0x7080 && a<=0x70bc) registers_.remove(a);
+                    else upload[hex(a)]=double(registers_.value(a));
+                }
+                if(!replaying_)emit snapshot(nowUs(),{{"event","upload_monitor"},{"registers",upload},
+                    {"snapshot_valid",stable && registers_.value(0x7080)!=0}});
+            }
             if (registers_.contains(0x661c)) adapter_.setAi8Channel(int(registers_.value(0x661c)));
             if (registers_.contains(0x662c)) adapter_.setAi8PollIntervalMs(registers_.value(0x662c));
         });
@@ -235,7 +249,14 @@ void FpgaDeviceController::publishManagementEvent(const QJsonObject& event)
             startupWarnings_[source]=event;
         else logManagementEvent(event);
     }
-    if(!replaying_)emit snapshot(nowUs(),{{"event","firmware_event"},{"data",event}});
+    if(!replaying_) {
+        QJsonObject item{{"event","firmware_event"},{"data",event}};
+        if(msg==0x1400 && session_) {
+            const auto timing=session_->transport()->diagnostic().fields.value("bulk_in_timing").toMap();
+            if(!timing.isEmpty())item["bulk_in_timing"]=QJsonObject::fromVariantMap(timing);
+        }
+        emit snapshot(nowUs(),item);
+    }
 }
 
 void FpgaDeviceController::flushDropSummary()
@@ -281,6 +302,16 @@ void FpgaDeviceController::flushDropSummary()
         {"event_delta",eventDelta},{"producer_delta",producerDelta},
         {"suppressed_intervals",suppressedDropIntervals_},{"suppressed_event_delta",suppressedEventDropDelta_},
         {"suppressed_producer_delta",suppressedProducerDropDelta_}};
+    if(registers_.value(0x7060)==0x00010001) {
+        QVariantMap monitor;
+        for(auto i=registers_.lowerBound(0x7064);i!=registers_.cend() && i.key()<=0x70f8;++i)
+            monitor.insert(hex(i.key()),i.value());
+        record.fields.insert("upload_monitor_cache",monitor);
+    }
+    if(session_) {
+        const auto timing=session_->transport()->diagnostic().fields.value("bulk_in_timing").toMap();
+        if(!timing.isEmpty())record.fields.insert("bulk_in_timing",timing);
+    }
     eventDropDelta_=producerDropDelta_=0;sourceDropDeltas_.clear();
     suppressedEventDropDelta_=suppressedProducerDropDelta_=0;suppressedSourceDropDeltas_.clear();suppressedDropIntervals_=0;
     dropWarningLastLogMs_ = nowMs;

@@ -34,7 +34,17 @@ void FpgaDeviceController::readExtensions()
     auto remaining=std::move(steps_);steps_.clear();
     const auto bits=extensions();emit capabilitiesUpdated(bits);
     // STREAM 1.01 ends at 0x7044; a read across an unmapped word fails the entire request.
-    if(registers_.value(0x7000)==0x00500102)read(0x7048,6);
+    if(registers_.value(0x7000)==0x00500102) {
+        read(0x7048,6);
+        // The optional upload monitor keeps the original STREAM version.
+        read(0x7060);steps_.back().label=QStringLiteral("optional_api");
+        callback([this] {
+            if(registers_.value(0x7060)!=0x00010001)return;
+            auto tail=std::move(steps_);steps_.clear();
+            read(0x7064,38); // through 70f8, the second snapshot sequence
+            for(auto& step:tail)steps_.push_back(std::move(step));
+        });
+    }
     if(registers_.value(0x6200)==FpgaRemote::NavigationSelectorApi)read(FpgaRemote::NavigationSelector);
     if(bits&FpgaExtensions::Ai8Scan) {read(0x6668,2);read(0x6698);read(0x66a0,6);read(0x66fc);}
     if(bits&FpgaExtensions::Ai8Parameters)read(0x6684,5);
