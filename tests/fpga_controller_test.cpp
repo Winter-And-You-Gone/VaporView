@@ -174,11 +174,22 @@ void connectionEventTimeFilter(){
     waitUntil([&]{return count()>=2;},"current error after handshake remains visible");
     require(count()==2,"late old event and first historical drop total produce no warnings");
     require(!f.controller.hardwareValues().contains(0x7060),"old STREAM 1.02 handles absent optional monitor");
+    f.transport->regs[0x706c]=2065;f.transport->regs[0x70c8]=17;
     f.transport->regs[0x7060]=0x10001;f.transport->regs[0x7080]=5;f.transport->regs[0x70f8]=6;
     f.controller.refresh();f.finish();
     require(!f.controller.hardwareValues().contains(0x7080) && f.controller.hardwareValues().contains(0x7078),"exclude torn snapshot only");
+    require(f.records.last().fields.value("event")=="fpga_drop_baseline"
+        && f.records.last().fields.value("upload_monitor_cache").toMap().value("0x0000706c").toUInt()==2065
+        && f.records.last().level==LogLevel::Info && count()==2,"first P2 count logged as baseline only");
+    f.transport->regs[0x7070]=9;f.transport->regs[0x1030]=2;
+    f.controller.refresh();f.finish();
+    require(f.records.last().fields.value("event")=="fpga_sync_throttled"
+        && f.records.last().fields.value("suppressed_delta").toUInt()==9
+        && f.records.last().fields.value("time_cache").toMap().value("0x00001030").toUInt()==2
+        && f.records.last().level==LogLevel::Info && count()==2,"sync throttling is not a loss warning");
+    f.transport->regs[0x70c8]+=2;f.transport->regs[0x70d4]=1;
     f.transport->regs[0x7080]=6;f.transport->regs[0x70b0]=450000;f.transport->regs[0x7078]=1;
-    f.transport->regs[0x7068]=4;f.transport->regs[0x7070]=9;
+    f.transport->regs[0x7068]=4;f.transport->regs[0x7070]=12;
     f.transport->regs[0x6930]=244;
     f.transport->regs[0x7048]+=5; f.transport->regs[0x704c]+=2; f.transport->regs[0x7050]+=1;
     f.transport->regs[0x7054]+=10000; f.transport->regs[0x7058]+=20000; f.transport->regs[0x705c]+=3;
@@ -196,9 +207,13 @@ void connectionEventTimeFilter(){
         && summary->message.contains(QStringLiteral("RAW0 组帧丢弃 10000 个采样点"))
         && summary->message.contains(QStringLiteral("RAW1 组帧丢弃 20000 个采样点"))
         && summary->fields.value("source_deltas").toMap().value("0x0000705c").toUInt()==3
+        && summary->fields.value("source_deltas").toMap().value("0x000070c8").toUInt()==2
+        && summary->fields.value("source_deltas").toMap().value("0x000070d4").toUInt()==1
+        && summary->message.contains(QStringLiteral("EPSILON/BT982 FIFO +2"))
         && summary->fields.value("upload_monitor_cache").toMap().value("0x000070b0").toUInt()==450000
         && summary->fields.value("source_deltas").toMap().value("0x00007068").toUInt()==4
-        && summary->fields.value("source_deltas").toMap().value("0x00007070").toUInt()==9
+        && !summary->fields.value("source_deltas").toMap().contains("0x00007070")
+        && summary->fields.value("upload_monitor_cache").toMap().value("0x00007070").toUInt()==12
         && summary->fields.value("source_deltas").toMap().value("0x00007078").toUInt()==1
         && summary->message.contains(QStringLiteral("4020030255")),"source delta and full integer totals are retained");
     f.controller.disconnectDevice();
