@@ -998,8 +998,12 @@ private:
 
     void stopWorkers()
     {
-        std::lock_guard<std::mutex> admission(harmonicAdmissionMutex);
-        workerRunning.store(false);
+        // Close admission after in-flight enqueues, then let the USB thread
+        // reject new records immediately while the writers finish draining.
+        {
+            std::lock_guard<std::mutex> admission(harmonicAdmissionMutex);
+            workerRunning.store(false);
+        }
         if (sensorThread.joinable())
         {
             sensorThread.join();
@@ -1532,6 +1536,7 @@ bool GroundRecordingService::isPaused() const
 
 bool GroundRecordingService::recordEpsilonObservationEpoch(const Ppk::RawSatelliteEpoch& epoch)
 {
+    std::lock_guard<std::mutex> admission(impl_->harmonicAdmissionMutex);
     if (!impl_->workerRunning.load() || impl_->writeFailed.load() || impl_->paused.load()) return false;
     DeviceRawRecord record;
     record.timestampUs = epoch.hostTimestampUs;
