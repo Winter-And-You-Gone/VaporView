@@ -7,6 +7,61 @@
 #include <iostream>
 using namespace VaporView::Ground::Devices;
 static void require(bool v,const char *why) { if(!v) { std::cerr<<why<<'\n'; std::exit(1); } }
+#if defined(Q_OS_WIN) && defined(VAPORVIEW_HAS_CYAPI)
+#include "../src/ground/devices/FpgaCyReadQueue.h"
+#include <algorithm>
+#include <cstring>
+#include <deque>
+struct FakeIn {
+    DWORD LastError=ERROR_IO_PENDING, TimeOut=0, NtStatus=0, UsbdStatus=0;
+    struct Transfer { PUCHAR data; OVERLAPPED* ov; LONG size; };
+    std::deque<Transfer> posted;
+    int submitted=0, finished=0, aborted=0, reject=-1;
+    bool cancel=false;
+    PUCHAR BeginDataXfer(PUCHAR data,LONG size,OVERLAPPED* ov) {
+        if (submitted==reject) return nullptr;
+        require(WaitForSingleObject(ov->hEvent,0)==WAIT_TIMEOUT,"recycled event reset");
+        posted.push_back({data,ov,size});
+        memset(data,++submitted,size);
+        return data;
+    }
+    bool FinishDataXfer(PUCHAR data,LONG& length,OVERLAPPED* ov,PUCHAR context) {
+        auto it=std::find_if(posted.begin(),posted.end(),[&](auto x){return x.ov==ov;});
+        require(it!=posted.end() && data==it->data && context==data && length==it->size,"stable transfer ownership");
+        require(aborted || it==posted.begin(),"finish in USB order");
+        posted.erase(it);++finished;
+        if (cancel) { length=0; NtStatus=0xc0000120UL; UsbdStatus=0xc0010000UL; return false; }
+        return true;
+    }
+    void Abort() { ++aborted; for (auto x:posted) SetEvent(x.ov->hEvent); }
+};
+static void pipelinedReads() {
+    FakeIn ep;
+    FpgaCyReadQueue<FakeIn> q;
+    QByteArray data;QString error;
+    require(q.read(ep,data,12,error) && data.isEmpty() && ep.submitted==q.Depth,"queue posted once on timeout");
+    SetEvent(ep.posted[1].ov->hEvent);
+    require(q.read(ep,data,12,error) && data.isEmpty() && !ep.finished,"later signal cannot skip head");
+    SetEvent(ep.posted.front().ov->hEvent);
+    require(q.read(ep,data,5,error) && data==QByteArray(5,1) && ep.posted.size()==q.Depth,"armed before return");
+    require(q.read(ep,data,12,error) && data==QByteArray(7,1),"smaller read retains remainder");
+    for(int i=2;i<=2*q.Depth+3;++i) {
+        SetEvent(ep.posted.front().ov->hEvent);
+        require(q.read(ep,data,12,error) && data==QByteArray(12,char(i)),"queued data in order across wrap");
+    }
+    ep.cancel=true;
+    for(int i=0;i<4;++i) {
+        SetEvent(ep.posted.front().ov->hEvent);
+        require(q.read(ep,data,12,error)==(i<3) && data.isEmpty(),"bounded empty cancellation retries");
+    }
+    q.close(ep);
+    require(ep.aborted==1 && ep.submitted==ep.finished && ep.posted.empty(),"close drains each outstanding request once");
+    ep={};ep.reject=3;
+    require(!q.read(ep,data,12,error),"partial queue startup fails");
+    q.close(ep);
+    require(ep.aborted==1 && ep.finished==3 && ep.posted.empty(),"close after partial startup");
+}
+#endif
 int main(int argc,char **argv)
 {
     QCoreApplication app(argc,argv);
@@ -27,6 +82,9 @@ int main(int argc,char **argv)
         hardware->close();require(!hardware->isOpen(),"hardware probe releases USB");
         return 0;
     }
+#if defined(Q_OS_WIN) && defined(VAPORVIEW_HAS_CYAPI)
+    pipelinedReads();
+#endif
     auto replay=makeFpgaUsbReplayTransport(QByteArray::fromHex("0102030405060708"));
     QByteArray b;
     require(replay->read(b,4)==-1,"closed replay read");
