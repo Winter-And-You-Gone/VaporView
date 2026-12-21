@@ -420,7 +420,7 @@ bool FpgaDeviceController::begin(const QString& label, bool background, BusyNoti
     if ((busy_ && !backgroundRefresh_) || !session_ || !session_->isOpen()) { report(QStringLiteral("当前无法执行：") + label); return false; }
     // A foreground operation replaces the remaining background reads. The session
     // still serializes it behind any read already on the wire.
-    busy_=true; backgroundRefresh_=background; operation_=label;
+    busy_=true; backgroundRefresh_=background; statusRefresh_=false; operation_=label;
     ++operationGeneration_;
     steps_.clear(); current_.reset(); pendingSequence_=0;pendingSensorParameters_={};
     extensionRequest_={};extensionResult_={};tec103PollExchange_=false;
@@ -522,6 +522,7 @@ void FpgaDeviceController::advance()
     if (steps_.empty()) {
         const bool polling=std::exchange(tec103PollExchange_,false);
         const bool wasBackground=backgroundRefresh_;
+        const bool statusRefresh=std::exchange(statusRefresh_,false);
         if (drainWaveforms_) { session_->flushWaveforms(); flushPresentation(); drainWaveforms_ = false; }
         if(recoveringConnection_) {
             recoveringConnection_=false;
@@ -541,7 +542,7 @@ void FpgaDeviceController::advance()
             logEpsilonAttempt(QStringLiteral("completed"));
             extensionRequest_={};emit extensionCompleted(extensionResult_);
         }
-        if(!polling)emit snapshot(nowUs(),{{"event","operation_completed"},{"operation",operation_},{"configuration",configuration_.toJson()},{"result",extensionResult_}});
+        if(!polling)emit snapshot(nowUs(),{{"event","operation_completed"},{"status_refresh",statusRefresh},{"operation",operation_},{"configuration",configuration_.toJson()},{"result",extensionResult_}});
         if(wasBackground && ready_ && tec103Enabled_ && std::exchange(tec103PollDeferred_,false))
             QTimer::singleShot(0,this,&FpgaDeviceController::pollTec103);
         return;
@@ -718,6 +719,7 @@ void FpgaDeviceController::completed(quint32 seq, bool success, quint32 status, 
 void FpgaDeviceController::fail(const QString& detail, bool operationScoped, bool preserveMotorOwner)
 {
     const bool polling=std::exchange(tec103PollExchange_,false);
+    const bool statusRefresh=std::exchange(statusRefresh_,false);
     if(uartExchange_) {
         extensionResult_["unverified"]=true;
         auto *exchange=std::exchange(uartExchange_,nullptr);exchange->deleteLater();
@@ -768,7 +770,7 @@ void FpgaDeviceController::fail(const QString& detail, bool operationScoped, boo
     }
     if (!polling || !ready_) emit hardwareValuesChanged(registers_);
     if(!polling || !ready_)emit connectionChanged(ready_,false,detail);
-    if(!polling)emit snapshot(nowUs(),{{"event","operation_failed"},{"detail",detail},{"interrupted_by_motor_stop",interruptingForMotorStop_}});
+    if(!polling)emit snapshot(nowUs(),{{"event","operation_failed"},{"status_refresh",statusRefresh},{"detail",detail},{"interrupted_by_motor_stop",interruptingForMotorStop_}});
 }
 
 void FpgaDeviceController::report(const QString& detail, LogLevel level, const char *file, const char *function, int line, bool operationScoped)
@@ -977,14 +979,19 @@ void FpgaDeviceController::snapshotConfiguration()
 void FpgaDeviceController::tryRefreshBackgroundStatus()
 {
     if (!backgroundStatusDue_ || !ready_ || busy_ || tec103PollPending_[0] || tec103PollPending_[1]) return;
-    if (!begin(QStringLiteral("读取实际状态"), true)) return;
-    backgroundStatusDue_ = false;
-    readAll(); steps_.push_back({Kind::CheckVersions}); advance();
+    startStatusRefresh(true);
 }
 
 void FpgaDeviceController::refresh()
 {
-    if (!begin(QStringLiteral("读取实际状态"))) return;
+    startStatusRefresh(false);
+}
+
+void FpgaDeviceController::startStatusRefresh(bool background)
+{
+    if (!begin(QStringLiteral("读取实际状态"), background)) return;
+    if (background) backgroundStatusDue_ = false;
+    statusRefresh_ = true;
     readAll(); steps_.push_back({Kind::CheckVersions}); advance();
 }
 

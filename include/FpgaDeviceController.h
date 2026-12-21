@@ -149,6 +149,7 @@ private:
     void publishTec103Ports();
     void pollTec103();
     void tryRefreshBackgroundStatus();
+    void startStatusRefresh(bool background);
     void submitTec103Exchange(QJsonObject request, std::function<void(const QJsonObject&)> reply,
                               quint64 generation, quint64 revision, qint64 deadline);
     void stopTec103();
@@ -243,6 +244,7 @@ private:
     bool injected_ = false, ready_ = false, busy_ = false, replaying_ = false;
     bool wmsApplied_ = false;
     bool drainWaveforms_ = false, backgroundRefresh_ = false, recoveringConnection_ = false, connectionRecoveryFailed_ = false;
+    bool statusRefresh_ = false;
     QString operation_, detail_, installedBackend_;
     bool recordingRawRequired_ = false, recordingOwnsRaw_ = false, recordingRawRetry_ = false;
     std::optional<bool> rawOperation_;
