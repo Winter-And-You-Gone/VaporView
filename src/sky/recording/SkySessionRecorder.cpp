@@ -9,6 +9,7 @@
 #include "shared/session/SessionSensorCsv.h"
 #include "shared/session/UnifiedRawDat.h"
 #include "shared/session/HarmonicWaveform.h"
+#include "shared/session/FpgaRecordingContinuity.h"
 #include "shared/session/CalibrationRuntime.h"
 #include "FpgaHarmonics.h"
 #include <QJsonDocument>
@@ -187,6 +188,7 @@ QString applicationSoftwareVersion()
 struct SkySessionRecorder::HarmonicWriter
 {
     struct Record { quint64 timestamp; quint16 kind; QByteArray bytes; std::optional<FpgaWave::NormalizedFeature> feature; };
+    Session::FpgaRecordingContinuity continuity;
     static constexpr qsizetype kQueueBudget = 16 * 1024 * 1024;
     std::function<bool(const Record&)> write;
     std::atomic_bool failed{false};
@@ -316,6 +318,7 @@ QJsonObject SkySessionRecorder::fpgaRecordingStatistics() const
     std::lock_guard<std::recursive_mutex> recordingLock(recording_mutex_);
     return harmonic_writer_ ? QJsonObject{{"format", "harmonics_v1"}, {"waveform_frames", QString::number(harmonic_writer_->featureCount.load())},
         {"waveform_points", int(harmonic_writer_->points.load())},
+        {"continuity", harmonic_writer_->continuity.statistics()},
         {"normalized_features", QString::number(harmonic_writer_->featureCount.load())}} : QJsonObject{};
 }
 
@@ -330,23 +333,27 @@ bool SkySessionRecorder::enqueueFpga(quint64 timestamp, quint16 kind, const QByt
 bool SkySessionRecorder::recordFpgaAdc(quint64 timestamp, const FpgaWave::CompletedStream& stream)
 {
     std::lock_guard<std::recursive_mutex> lock(recording_mutex_);
-    if (!isRecording() || !isTimestampInsideRecordingWindow(timestamp, recording_start_time_us_, recording_end_time_us_) ||
-        (stream.firstHostTimeUs && stream.firstHostTimeUs < fpga_segment_start_us_)) return false;
+    if (!isRecording() || !isTimestampInsideRecordingWindow(timestamp, recording_start_time_us_, recording_end_time_us_)) return false;
+    if (harmonic_writer_->continuity.crossesBoundary(stream, fpga_segment_start_us_)) return false;
     const auto bytes = Session::encodeAdc(stream, fpga_segment_);
     if (bytes.isEmpty()) { markStorageFailure(); return false; }
     fpga_recording_enabled_ = true;
-    return enqueueFpga(timestamp, SessionRawDat::kRecordTypeAdc, bytes);
+    if (!enqueueFpga(timestamp, SessionRawDat::kRecordTypeAdc, bytes)) return false;
+    harmonic_writer_->continuity.admitted(stream, fpga_segment_);
+    return true;
 }
 bool SkySessionRecorder::recordFpgaHarmonics(quint64 timestamp, const FpgaWave::CompletedStream& stream)
 {
     std::lock_guard<std::recursive_mutex> recordingLock(recording_mutex_);
     if (!isRecording() || !isTimestampInsideRecordingWindow(timestamp, recording_start_time_us_, recording_end_time_us_)) return false;
-    if (stream.firstHostTimeUs && stream.firstHostTimeUs < fpga_segment_start_us_) return false;
+    if (harmonic_writer_->continuity.crossesBoundary(stream, fpga_segment_start_us_)) return false;
     const auto payload = Session::encodeHarmonics(stream, fpga_segment_);
     if (payload.isEmpty()) return false;
     fpga_recording_enabled_ = true;
-    return enqueueFpga(timestamp, SessionRawDat::kRecordTypeHarmonicPair, payload,
-        stream.normalizedFeature ? stream.normalizedFeature : std::optional(FpgaWave::normalizedCycleFeature(stream)));
+    if (!enqueueFpga(timestamp, SessionRawDat::kRecordTypeHarmonicPair, payload,
+        stream.normalizedFeature ? stream.normalizedFeature : std::optional(FpgaWave::normalizedCycleFeature(stream)))) return false;
+    harmonic_writer_->continuity.admitted(stream, fpga_segment_);
+    return true;
 }
 bool SkySessionRecorder::recordFpgaSnapshot(quint64 timestamp, const QJsonObject& snapshot)
 {
@@ -354,7 +361,7 @@ bool SkySessionRecorder::recordFpgaSnapshot(quint64 timestamp, const QJsonObject
     fpga_snapshot_ = snapshot;
     if (!isRecording()) return false;
     auto document = snapshot;
-    if (snapshot.value("event") != "firmware_event") {
+    if (Session::startsFpgaSegment(snapshot)) {
         ++fpga_segment_; fpga_segment_start_us_ = Session::harmonicReceptionTimeUs();
     }
     document.insert("segment_id", QString::number(fpga_segment_));
@@ -1407,6 +1414,7 @@ bool SkySessionRecorder::writeSessionMetadata(const QString& endTimeUtc, QString
     manifest.waveformFileCount = harmonicCount ? 1 : waveform_file_count_;
     if (fpga_recording_enabled_) {
         manifest.waveformProcessing = Session::harmonicProcessingMetadata();
+        if (harmonic_writer_) manifest.waveformProcessing.insert("continuity", harmonic_writer_->continuity.statistics());
         manifest.waveformValueType = QStringLiteral("per_record_int32_or_float64");
         manifest.waveformPointsPerFrame = 0;
     }

@@ -15,6 +15,7 @@
 #include <QDoubleValidator>
 #include <QIntValidator>
 #include "FpgaTelemetry.h"
+#include "shared/session/FpgaRecordingContinuity.h"
 #include "FpgaExtensions.h"
 #include "ground/devices/FpgaInstrumentService.h"
 #include "ppk/ObservationStore.h"
@@ -1290,7 +1291,7 @@ void MainWindow::setupFpgaControlPage()
             if (o["backend"] == "simulator" || o["simulation"].toBool() || o["locator"] == "simulation://fpga" ||
                 o["usb"].toObject()["mode"] == "simulation") calibration->ensureSimulationFile();
         }
-        else if(o.value("event")!="firmware_event")peakBus->boundary();
+        else if(VaporView::Session::startsFpgaSegment(o))peakBus->boundary();
     },Qt::DirectConnection);
     connect(controller,&Controller::harmonicCycleReady,this,[recorder](quint64 t,const auto& s){recorder->recordFpgaHarmonics(t,s);},Qt::DirectConnection);
     connect(controller,&Controller::snapshot,this,[recorder](quint64 t,const QJsonObject &o){recorder->recordFpgaSnapshot(t,o);},Qt::DirectConnection);
