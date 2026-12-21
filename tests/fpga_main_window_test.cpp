@@ -2483,7 +2483,8 @@ static void simulatedMonitorActions()
     };
     require(waitUntil([&]{return outputPercent(2)<0;}), "Remote TC1 displays its own PWM");
     output = outputs[0];
-    require(outputPercent(1)>0, "In situ TC1 displays its own PWM");
+    // Both simulated setpoints are below cabin temperature, so both TC1 outputs cool.
+    require(output->isChecked() && outputPercent(1)<0, "In situ TC1 stays enabled while Remote TC1 starts");
     output->click();
     require(waitUntil([&]{return !output->isChecked() && !confirmedOutputs.value(1,true);},6000), "In situ TC1 stops");
     output = outputs[1];
