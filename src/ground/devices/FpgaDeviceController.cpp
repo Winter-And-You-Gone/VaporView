@@ -46,8 +46,12 @@ constexpr DropCounter dropCounters[] = {
     {0x7054,"RAW0 组帧丢弃 %1 个采样点"}, {0x7058,"RAW1 组帧丢弃 %1 个采样点"},
     {0x705c,"设备 FIFO 丢弃合计（含 AI8）+%1"},
     {0x7064,"P0 错误队列丢弃 +%1"}, {0x7068,"P1 同步队列丢弃 +%1"}, {0x706c,"P2 状态队列丢弃 +%1"},
-    {0x7070,"同步通知限流 +%1（不计入生产端合计）"},
-    {0x7078,"RAW0 整周期丢弃 +%1"}, {0x707c,"RAW1 整周期丢弃 +%1"}
+    {0x7078,"RAW0 整周期丢弃 +%1"}, {0x707c,"RAW1 整周期丢弃 +%1"},
+    // Breakdown of 705c, not additional producer losses.
+    {0x70c0,"其中 PTB FIFO +%1"}, {0x70c4,"其中 HC2A/HMP FIFO +%1"},
+    {0x70c8,"其中 EPSILON/BT982 FIFO +%1"}, {0x70cc,"其中 BMP390 FIFO +%1"},
+    {0x70d0,"其中 SHT45 FIFO +%1"}, {0x70d4,"其中 SDFM300 FIFO +%1"},
+    {0x70d8,"其中 AI8 FIFO +%1"}, {0x70dc,"其中 RD105 FIFO +%1"}
 };
 qint64 startupWarningGraceMs(quint16 source,const QMap<quint32,quint32>& registers)
 {
@@ -115,7 +119,9 @@ void FpgaDeviceController::installSession(std::unique_ptr<FpgaUsbTransport> tran
     delete session_;
     session_ = new FpgaDeviceSession(std::move(transport), this);
     connect(session_, &FpgaDeviceSession::registerReadCompleted, this,
-        [this](quint32, quint32 address, const QVector<quint32>& values) {
+        [this,syncBase=quint32(0),syncLog=QElapsedTimer{}](quint32, quint32 address, const QVector<quint32>& values) mutable {
+            const bool firstMonitor = !registers_.contains(0x7070);
+            const quint32 previousSync = registers_.value(0x7070);
             for (const auto& counter : dropCounters) {
                 if (counter.address < address || counter.address >= address + 4*values.size()) continue;
                 const auto previous=registers_.constFind(counter.address);
@@ -133,6 +139,39 @@ void FpgaDeviceController::installSession(std::unique_ptr<FpgaUsbTransport> tran
                 for(quint32 a=address;a<=0x70f8;a+=4) {
                     if(!stable && a>=0x7080 && a<=0x70bc) registers_.remove(a);
                     else upload[hex(a)]=double(registers_.value(a));
+                }
+                // 7070 counts notifications suppressed before P1, never producer drops.
+                // Keep its reporting window independent of the real loss warning cooldown.
+                const auto suppressed=registers_.value(0x7070);
+                if (firstMonitor || suppressed<previousSync) {
+                    syncBase=suppressed;
+                    syncLog.invalidate();
+                } else if (!replaying_ && suppressed>syncBase && (!syncLog.isValid() || syncLog.elapsed()>=kDropWarningCooldownMs)) {
+                    LogRecord info;
+                    info.source="Ground";info.category="device.fpga";info.level=LogLevel::Info;
+                    info.message=QStringLiteral("FPGA 同步通知限流 +%1（非生产端丢弃），请检查 SYNC_IN 信号及 PPS 接线。")
+                        .arg(suppressed-syncBase);
+                    QVariantMap timeCache;
+                    for (quint32 a : {0x1020u,0x102cu,0x1030u,0x1034u,0x1044u,0x1048u,0x104cu,0x1064u})
+                        if (registers_.contains(a)) timeCache.insert(hex(a),registers_.value(a));
+                    info.fields={{"event","fpga_sync_throttled"},{"ui_visibility","details"},
+                        {"suppressed_delta",suppressed-syncBase},{"suppressed_total",suppressed},{"time_cache",timeCache}};
+                    syncBase=suppressed;
+                    syncLog.start();
+                    LogService::addCallLocation(info,VAPORVIEW_LOG_FILE,VAPORVIEW_LOG_FUNCTION,VAPORVIEW_LOG_LINE);
+                    emit logRecordGenerated(info);
+                }
+                if (firstMonitor && !replaying_) {
+                    LogRecord baseline;
+                    baseline.source="Ground";baseline.category="device.fpga";baseline.level=LogLevel::Info;
+                    baseline.message=QStringLiteral("FPGA 首读累计基线（非本次新增）：管理队列 P0/P1/P2 %1/%2/%3，设备 FIFO %4，RAW 整周期 %5/%6。")
+                        .arg(registers_.value(0x7064)).arg(registers_.value(0x7068)).arg(registers_.value(0x706c))
+                        .arg(registers_.value(0x705c)).arg(registers_.value(0x7078)).arg(registers_.value(0x707c));
+                    baseline.fields={{"event","fpga_drop_baseline"},{"ui_visibility","details"},
+                        {"upload_monitor_cache",upload.toVariantMap()},{"device_fifo_total",registers_.value(0x705c)},
+                        {"stream_drop_total",registers_.value(0x701c)}};
+                    LogService::addCallLocation(baseline,VAPORVIEW_LOG_FILE,VAPORVIEW_LOG_FUNCTION,VAPORVIEW_LOG_LINE);
+                    emit logRecordGenerated(baseline);
                 }
                 if(!replaying_)emit snapshot(nowUs(),{{"event","upload_monitor"},{"registers",upload},
                     {"snapshot_valid",stable && registers_.value(0x7080)!=0}});
