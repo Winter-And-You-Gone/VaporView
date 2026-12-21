@@ -562,6 +562,20 @@ void FpgaDeviceController::advance()
             if(channel>=1 && channel<=2 && !tx.contains("=?@") && tx!="INQUIRE=1@" && tx!="DATADEMAND=1@")
                 tec103Identified_[size_t(channel-1)]=false;
             if (channel >= 1 && channel <= 2) {
+                // The other UART can publish the combined snapshot before this port's
+                // post-write poll completes. Trust the independent ENABLE read, not the ACK.
+                if (!tec103PollExchange_ && tx == "TC1:ENABLE=?@" && result.value("ok").toBool()) {
+                    Tec103GpioProtocol::Values values;
+                    const auto reply = QByteArray::fromBase64(result.value("data").toString().toLatin1(),
+                                                              QByteArray::AbortOnBase64DecodingErrors);
+                    const auto enabled = Tec103GpioProtocol::parseValues(reply, values)
+                        ? values.value("TC1:ENABLE", -1) : -1;
+                    if (enabled == 0 || enabled == 1) {
+                        const auto port = size_t(channel - 1);
+                        tec103PortData_[port].channels[port].output_enabled = enabled != 0;
+                        tec103Data_.channels[port].output_enabled = enabled != 0;
+                    }
+                }
                 auto& fault = uartFaults_[channel - 1];
                 if (result.value("ok").toBool())
                     fault.lateReplyPossible = false;

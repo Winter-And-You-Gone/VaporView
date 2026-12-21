@@ -495,6 +495,11 @@ void controllerLifecycleAndIndependentPhysicalPorts()
         {{"TC1:TG",2810000},{"TC1:KP",321},{"TC1:KI",123},{"TC1:KD",7},{"TC1:ENABLE",1}});
     if(!changed.success || changed.unverified)std::fprintf(stderr,"TEC103 write failure: %s\n",changed.message.toUtf8().constData());
     require(changed.success && !changed.unverified,"target/PID/enable use native commands and independent readback");
+    const auto outputObserver = QObject::connect(&f.controller, &FpgaDeviceController::temperatureDataUpdated,
+        [](const TemperatureControllerData& sample) {
+            require(sample.channels[1].output_enabled && !sample.channels[0].output_enabled,
+                "neither port's poll rolls back the confirmed TC1 enable");
+        });
     waitUntil([&]{return f.data.channels[1].kp==321 && f.data.channels[1].ki==123
         && f.data.channels[1].kd==7;},"parameter write invalidates polling cache and refreshes confirmed PID",10000);
     const int changedUpdates=f.updates;
@@ -509,6 +514,7 @@ void controllerLifecycleAndIndependentPhysicalPorts()
     const auto untouched=Tec103GpioProtocol::read(call,1,false);
     require(untouched.success && std::abs(untouched.data.channels[0].target_temperature_c-25.0)<0.0001
         && !untouched.data.channels[0].output_enabled,"physical channel 1 remains independent");
+    QObject::disconnect(outputObserver);
     require(Tec103GpioProtocol::writeVerified(call,2,{{"TC1:ENABLE",0}}).success,
         "test restores simulated instrument output before disconnect");
     waitUntil([&]{return !f.controller.busy();},"controller is idle before disconnect");
