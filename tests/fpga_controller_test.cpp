@@ -844,6 +844,11 @@ void backgroundRefresh(){
     require(statusTimer,"periodic status timer exists");
     int stateChanges=0,readbacks=0;
     bool uiBusy=false;
+    QJsonObject lastOperation;
+    QObject::connect(&f.controller,&FpgaDeviceController::snapshot,&f.controller,
+        [&](quint64,const QJsonObject& event){
+            if(event["event"]=="operation_completed" || event["event"]=="operation_failed") lastOperation=event;
+        });
     QObject::connect(&f.controller,&FpgaDeviceController::connectionChanged,&f.controller,
         [&](bool,bool busy,const QString&){++stateChanges;uiBusy=busy;});
     QObject::connect(&f.controller,&FpgaDeviceController::hardwareValuesChanged,&f.controller,
@@ -853,6 +858,7 @@ void backgroundRefresh(){
         f.transport->regs[0x6010]=4800+cycle*1200;
         QMetaObject::invokeMethod(statusTimer,"timeout",Qt::DirectConnection);
         waitUntil([&]{return readbacks==cycle+1;},"background read completes");
+        require(lastOperation["status_refresh"].toBool(),"background refresh keeps the recording segment");
         require(stateChanges==0&&!uiBusy,"automatic refresh never toggles page busy state or completion text");
         require(readbacks==cycle+1&&f.controller.hardwareValues().value(0x701c)==quint32(20+cycle),"silent refresh still publishes fresh hardware values");
         require(f.controller.hardwareValues().value(0x6010)==quint32(4800+cycle*1200),"periodic refresh reads changed sensor baud rather than cached presets");
@@ -865,13 +871,16 @@ void backgroundRefresh(){
     require(f.transport->commands.size()==1,"foreground command waits for in-flight read response");
     f.transport->holdResponses=false;f.finish();
     require(!uiBusy&&stateChanges==2&&f.transport->regs.value(0x3104)==1,"user operation completes rather than being rejected by polling");
+    require(lastOperation["status_refresh"]==false,"foreground write does not inherit interrupted refresh marker");
     require(f.diagnostics.isEmpty(),"background overlap generates no rejection");
     stateChanges=0;f.controller.refresh();
     require(uiBusy,"manual refresh retains visible progress");f.finish();
+    require(lastOperation["status_refresh"].toBool(),"manual readback keeps the recording segment");
     require(stateChanges==2&&!uiBusy,"manual refresh retains completion notification");
     f.transport->regs[0x5024]=0;
     QMetaObject::invokeMethod(statusTimer,"timeout",Qt::DirectConnection);
     waitUntil([&]{return !f.controller.ready();},"background version failure completes");
+    require(lastOperation["event"]=="operation_failed" && lastOperation["status_refresh"].toBool(),"failed readback remains identifiable");
     require(!f.controller.ready()&&stateChanges==3&&!f.diagnostics.isEmpty(),"background version failure remains visible and disables writes");
 }
 void commandTimeoutAttribution(){

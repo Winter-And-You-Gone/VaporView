@@ -802,6 +802,18 @@ void MainWindow::updateRecordingStatusLabel()
         text.replace(start, (end < 0 ? text.size() : end) - start, counts);
         return text;
     };
+    const auto continuityDetails = [this](const QJsonObject& statistics) {
+        const auto lanes = statistics.value("continuity").toObject();
+        if (lanes.isEmpty()) return QString{};
+        QString text = state_->is_english_ ? QStringLiteral("\nCycle ID gaps / boundary rejects:")
+                                           : QStringLiteral("\n段内缺失周期 / 跨段拒收：");
+        for (auto it=lanes.begin(); it!=lanes.end(); ++it) {
+            const auto lane = it.value().toObject();
+            text += QStringLiteral("\n%1: %2 / %3").arg(it.key().toUpper(), lane["missing_cycles"].toString(),
+                                                      lane["boundary_rejects"].toString());
+        }
+        return text;
+    };
     if (state_->recording_status_title_lbl_)
     {
         state_->recording_status_title_lbl_->setText(
@@ -1051,6 +1063,7 @@ void MainWindow::updateRecordingStatusLabel()
                   .arg(displayStatus.raw_laser_temperature_controller_record_count)
                   .arg(displayStatus.raw_system_temperature_controller_record_count + fpgaCount(fpgaStatistics,QStringLiteral("70")))
                   .arg(rawTotal);
+        if (isFpgaRelayPath()) state_->recording_status_view_->setToolTip(continuityDetails(fpgaStatistics).trimmed());
         const QString detailWithSchedule = appendScheduledLine(appendFpgaCounts(withFpgaStatistics(detail, fpgaStatistics),fpgaStatistics,fpgaTotal));
         if (state_->remote_recording_state_ == 1)
         {
@@ -1111,7 +1124,7 @@ void MainWindow::updateRecordingStatusLabel()
     if (localFpga) {
         const bool en = state_->is_english_;
         const auto &stats = recordingStatus.fpgaStatistics;
-        state_->recording_status_view_->setToolTip(detail);
+        state_->recording_status_view_->setToolTip(detail + continuityDetails(stats));
         state_->recording_channel_details_->setEnabled(!recordingStatus.sessionOpen && !recordingStatus.sessionDirectory.isEmpty());
         const auto adc = stats.value("adc_frames").toString().toLongLong();
         const auto harmonic = stats.value("waveform_frames").toString().toLongLong();

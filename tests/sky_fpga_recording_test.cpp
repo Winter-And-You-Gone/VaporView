@@ -67,6 +67,58 @@ void checkPackage(const QString& directory, int count) {
     require(manifest.value("waveform_processing").toObject().value("algorithm_version").toInt()==2,"normalization rule is traceable");
     require(read(QDir(directory).filePath("sensors/waveform_features.csv")).trimmed().split('\n').size()==count+1,"feature csv includes every cycle");
 }
+void statusRefreshDuringCapture() {
+    QTemporaryDir root;
+    Ground::Session::GroundRecordingService ground;
+    Ground::Session::GroundRecordingOptions options;
+    options.baseDirectory = root.filePath("ground");
+    SkySessionRecorder sky;
+    QString error;
+    require(ground.start(options) && sky.start(root.filePath("sky"),"",0,&error), "start refresh test");
+    const auto snapshot = [&](const QJsonObject& event) {
+        require(ground.recordFpgaSnapshot(nowUs(),event) && sky.recordFpgaSnapshot(nowUs(),event), "record snapshot");
+    };
+    const auto adc = [&](const auto& s) {
+        require(ground.recordFpgaAdc(nowUs(),s) && sky.recordFpgaAdc(nowUs(),s), "admit ADC across status refresh");
+    };
+    FpgaWave::Assembler assembler;
+    auto h = wave();
+    h.firstHostTimeUs = Session::harmonicReceptionTimeUs();
+    // Same 10,000 samples in five USB fragments as the 1 MHz / 100 Hz capture.
+    std::optional<FpgaWave::CompletedStream> result;
+    for (quint32 i=0; i<5; ++i) {
+        const quint32 first = i*2040, count = qMin(2040u,10000u-first);
+        QByteArray bytes(32+4*count,0);
+        const quint32 header[] = {2u|(24u<<16),1000000,10000,0,i|(5u<<16),first,count,0};
+        for (int j=0;j<8;++j) qToLittleEndian(header[j],bytes.data()+4*j);
+        result = assembler.accept({0x20,0x1000,3,0xffffffffu,100,bytes,Session::harmonicReceptionTimeUs()});
+        if (!i) {
+            QThread::msleep(2);
+            snapshot({{"event","operation_completed"},{"status_refresh",true}});
+        }
+    }
+    require(result && result->complete,"assembled all five ADC fragments");
+    adc(*result);
+    require(ground.recordFpgaHarmonics(nowUs(),h) && sky.recordFpgaHarmonics(nowUs(),h),"admit H1/H2 across refresh");
+    result->cycleId = 0; adc(*result);
+    snapshot({{"event","firmware_event"}});
+    result->cycleId = 3; adc(*result);
+    result->source = 0x21; adc(*result);
+    snapshot({{"event","operation_completed"},{"operation","apply"}});
+    require(!ground.recordFpgaAdc(nowUs(),*result) && !sky.recordFpgaAdc(nowUs(),*result),"reject ADC across real boundary");
+    result->firstHostTimeUs = Session::harmonicReceptionTimeUs();
+    result->cycleId = 50; adc(*result);
+    const auto directory = ground.status().sessionDirectory;
+    require(!ground.stop().writeFailed && sky.stop(&error),"drain refresh test");
+    for (const auto& path : {directory,sky.sessionDirectory()}) {
+        require(scan(path).records.size()==6,"only the real boundary discards a cycle");
+        require(read(path+"/logs/event_log.csv").contains("status_refresh"),"refresh still archived");
+        const auto stats = QJsonDocument::fromJson(read(path+"/session.json")).object()["waveform_processing"].toObject()["continuity"].toObject();
+        require(stats["adc0"].toObject()["missing_cycles"]=="2" && stats["adc1"].toObject()["missing_cycles"]=="0",
+                "per-source gaps ignore rollover and segment changes");
+        require(stats["adc1"].toObject()["boundary_rejects"]=="1", "cross-boundary rejection is not silent");
+    }
+}
 void adcRoundTrip() {
     QTemporaryDir root;
     Ground::Session::GroundRecordingService ground;
@@ -285,7 +337,7 @@ void concurrentLifecycle() {
 }
 int main(int argc,char **argv) {
     QCoreApplication application(argc,argv);
-    if (application.arguments().contains("--adc")) { adcRoundTrip(); return 0; }
+    if (application.arguments().contains("--adc")) { statusRefreshDuringCapture(); adcRoundTrip(); return 0; }
     commonFormatAndPreview(); groundRoundTrip(); recordingPrecedesPresentationCoalescing(); skyRoundTripAndFailures(); concurrentLifecycle();
     std::cout<<"Unified FPGA harmonic recording passed; physical USB not exercised\n";
 }
