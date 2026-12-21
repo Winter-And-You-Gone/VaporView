@@ -18,6 +18,7 @@
 #include <atomic>
 #include <cstring>
 #include <cstdlib>
+#include <future>
 #include <iostream>
 #include <thread>
 
@@ -586,6 +587,38 @@ int main(int argc, char **argv)
                  .value(QStringLiteral("system_temperature_controller")).toObject()
                  .value(QStringLiteral("records")).toString() == QStringLiteral("4"),
             "metadata system temperature raw count");
+
+    {
+        // Hold a worker in its final sample. Closing admission must not make
+        // a direct FPGA callback wait for that worker (or for file I/O).
+        using namespace std::chrono_literals;
+        using namespace VaporView::Ground::Session;
+        QTemporaryDir directory;
+        GroundRecordingService draining;
+        GroundRecordingOptions opts;
+        opts.baseDirectory = directory.path();
+        std::promise<void> sampling, release;
+        auto gate = release.get_future().share();
+        draining.setSensorSnapshotProvider([&] {
+            sampling.set_value();
+            gate.wait();
+            return GroundSensorSnapshot{};
+        });
+        require(draining.start(opts), "start blocked sensor sample");
+        require(sampling.get_future().wait_for(2s) == std::future_status::ready, "sensor worker entered");
+        require(draining.recordFpgaSnapshot(123, {{"event", "before_stop"}}), "accept snapshot before stop");
+        auto stop = std::async(std::launch::async, [&] { return draining.stop(); });
+        const auto deadline = std::chrono::steady_clock::now() + 2s;
+        while (draining.isActive() && std::chrono::steady_clock::now() < deadline) std::this_thread::yield();
+        auto callback = std::async(std::launch::async, [&] { return draining.recordFpgaSnapshot(124, {}); });
+        const auto result = callback.wait_for(1s);
+        release.set_value();
+        const auto summary = stop.get();
+        require(result == std::future_status::ready && !callback.get(), "FPGA callback rejected without waiting for drain");
+        QFile events(QDir(summary.sessionDirectory).filePath("logs/event_log.csv"));
+        require(!summary.writeFailed && events.open(QIODevice::ReadOnly) && events.readAll().contains("before_stop"),
+                "accepted FPGA snapshot drained before close");
+    }
 
     QTemporaryDir concurrentDirectory;
     require(concurrentDirectory.isValid(), "concurrent recording temporary directory");
