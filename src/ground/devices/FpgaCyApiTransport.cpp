@@ -2,6 +2,7 @@
 
 #include <QStringList>
 #include <limits>
+#include <chrono>
 #if defined(Q_OS_WIN) && defined(VAPORVIEW_HAS_CYAPI)
 #  ifndef NOMINMAX
 #    define NOMINMAX
@@ -23,6 +24,27 @@ struct FpgaCyApiTransport::Impl
     PUCHAR readContext = nullptr;
     ULONG readBeginError = ERROR_SUCCESS;
     unsigned cancelledReads = 0;
+    // One outstanding request. Separate time with no IN submitted (including
+    // parsing and event-loop delays) from submit-to-finish wall time. The
+    // latter also includes scheduling and is not a USB bus latency measure.
+    struct ReadTiming {
+        using Clock = std::chrono::steady_clock;
+        Clock::time_point submitted{}, completed{};
+        qint64 rearmNs=0, pendingNs=0, maxRearmNs=0, maxPendingNs=0, reads=0, bytes=0;
+        void begin() {
+            submitted=Clock::now();
+            if(reads) {
+                const auto gap=std::chrono::duration_cast<std::chrono::nanoseconds>(submitted-completed).count();
+                rearmNs+=gap;maxRearmNs=qMax<qint64>(maxRearmNs,gap);
+            }
+        }
+        void finish(LONG length) {
+            completed=Clock::now();
+            const auto duration=std::chrono::duration_cast<std::chrono::nanoseconds>(completed-submitted).count();
+            pendingNs+=duration;maxPendingNs=qMax<qint64>(maxPendingNs,duration);
+            ++reads;bytes+=length;
+        }
+    } timing;
 
     void cancelRead()
     {
@@ -123,6 +145,7 @@ void FpgaCyApiTransport::close()
 #if defined(Q_OS_WIN) && defined(VAPORVIEW_HAS_CYAPI)
     impl_->cancelRead();
     impl_->cancelledReads = 0;
+    impl_->timing = {};
     if (impl_->device) impl_->device->Close();
     impl_->device.reset();
     impl_->in = nullptr;
@@ -156,6 +179,7 @@ qint64 FpgaCyApiTransport::read(QByteArray &destination, qint64 maxBytes)
             fail(QStringLiteral("Cypress bulk IN event creation failed (%1)").arg(GetLastError()));
             return -1;
         }
+        impl_->timing.begin();
         SetLastError(ERROR_SUCCESS);
         impl_->readContext = endpoint->BeginDataXfer(reinterpret_cast<PUCHAR>(impl_->readBuffer.data()),
                                                    LONG(maxBytes), &impl_->readOverlapped);
@@ -185,6 +209,7 @@ qint64 FpgaCyApiTransport::read(QByteArray &destination, qint64 maxBytes)
         // and partial transfers must still fail rather than hide data loss.
         if (length == 0 && endpoint->NtStatus == 0xc0000120UL
             && endpoint->UsbdStatus == 0xc0010000UL && ++impl_->cancelledReads <= 3) {
+            impl_->timing.finish(0);
             const auto key = QStringLiteral("cancelled_read_retries");
             diagnostic_.fields.insert(key, diagnostic_.fields.value(key).toULongLong() + 1);
             impl_->readBuffer.clear();
@@ -198,6 +223,7 @@ qint64 FpgaCyApiTransport::read(QByteArray &destination, qint64 maxBytes)
     if (length < 0 || length > impl_->readBuffer.size() || length > maxBytes) {
         fail(QStringLiteral("Cypress invalid read length")); return -1;
     }
+    impl_->timing.finish(length);
     if (length) impl_->cancelledReads = 0;
     destination = impl_->readBuffer.left(length);
     impl_->readBuffer.clear();
@@ -236,7 +262,17 @@ qint64 FpgaCyApiTransport::write(const QByteArray &source)
     return -1;
 #endif
 }
-FpgaUsbDiagnostic FpgaCyApiTransport::diagnostic() const { return diagnostic_; }
+FpgaUsbDiagnostic FpgaCyApiTransport::diagnostic() const
+{
+    auto result=diagnostic_;
+#if defined(Q_OS_WIN) && defined(VAPORVIEW_HAS_CYAPI)
+    const auto &t=impl_->timing;
+    if(t.reads)result.fields.insert(QStringLiteral("bulk_in_timing"), QVariantMap{
+        {"reads",t.reads},{"bytes",t.bytes},{"rearm_us",t.rearmNs/1000},{"pending_us",t.pendingNs/1000},
+        {"max_rearm_us",t.maxRearmNs/1000},{"max_pending_us",t.maxPendingNs/1000}});
+#endif
+    return result;
+}
 bool FpgaCyApiTransport::readDiagnostic(quint8 request, QByteArray &response)
 {
     response.clear();

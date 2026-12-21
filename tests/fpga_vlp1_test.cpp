@@ -6,6 +6,9 @@ using namespace VaporView::FpgaVlp1;
 static void check(bool x,const char *m){if(!x){std::cerr<<"FAIL: "<<m<<'\n';std::exit(1);}}
 int main(){
     check(crc32(reinterpret_cast<const std::uint8_t*>("123456789"),9)==0xcbf43926u,"CRC vector");
+    std::vector<std::uint8_t> raw(8232);
+    for(std::size_t i=0;i<raw.size();++i)raw[i]=static_cast<std::uint8_t>(i);
+    check(crc32(raw)==0x71fe7a73u && crc32(nullptr,0)==0,"full-sized RAW fragment and empty CRC");
     auto ping=buildPing(1,{ 'P','I','N','G' });
     check(ping.size()==48 && ping[8]==48 && ping[40]=='P' && ping[43]=='G',"PING layout and padding");
     auto read=buildReadReg(2,0,5); check(read.size()==52 && read[18]==2 && read[40]==0 && read[44]==5,"READ layout");
