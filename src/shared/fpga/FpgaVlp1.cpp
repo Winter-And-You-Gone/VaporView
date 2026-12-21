@@ -1,5 +1,6 @@
 #include "FpgaVlp1.h"
 #include <algorithm>
+#include <array>
 #include <cstring>
 #include <limits>
 #include <stdexcept>
@@ -22,9 +23,20 @@ void checkReg(std::uint32_t address, std::size_t count) {
 }
 
 std::uint32_t crc32(const std::uint8_t *data, std::size_t size) {
-    std::uint32_t crc = 0xffffffffu;
-    for (std::size_t n=0;n<size;++n) { crc ^= data[n]; for(int i=0;i<8;++i) crc = (crc >> 1) ^ ((crc & 1u) ? 0xedb88320u : 0u); }
-    return crc ^ 0xffffffffu;
+    // Parsing runs before the next Cypress IN request is submitted. Fold a
+    // byte per iteration using the same reflected IEEE polynomial.
+    static constexpr auto table=[] {
+        std::array<std::uint32_t,256> t{};
+        for(std::uint32_t i=0;i<256;++i) {
+            auto c=i;
+            for(int b=0;b<8;++b)c=(c>>1)^((c&1u)?0xedb88320u:0u);
+            t[i]=c;
+        }
+        return t;
+    }();
+    std::uint32_t crc=0xffffffffu;
+    for(std::size_t n=0;n<size;++n)crc=(crc>>8)^table[(crc^data[n])&255u];
+    return crc^0xffffffffu;
 }
 
 std::vector<std::uint8_t> buildFrame(FrameType type, std::uint32_t sequence, std::uint16_t source,

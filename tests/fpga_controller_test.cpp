@@ -89,7 +89,8 @@ public:
         else if(command.message==0xb||command.message==0xc){command.address=word(f.payload,0);command.value=word(f.payload,4);}
         commands.append(command);
         quint32 status=0;
-        if(command.message==2&&strict){for(int i=0;i<command.count;++i)if(!readable(command.address+4*i))status=5;}
+        if(command.message==2&&strict){for(int i=0;i<command.count;++i)if(!readable(command.address+4*i)
+            && !(regs.contains(0x7060) && command.address>=0x7060 && command.address+4*i<=0x70f8))status=5;}
         if(command.message==3&&command.address==failWriteAddress&&(failWriteValue==0xffffffff||command.value==failWriteValue))status=7;
         if(command.message==3 && (command.address==0x6010 || command.address==0x6210 || command.address==0x6414 || command.address==0x662c)
             && (regs.value((command.address&~255u)+4)&1))status=7;
@@ -172,6 +173,12 @@ void connectionEventTimeFilter(){
     f.transport->incoming.append(event(0x1402,2)+event(0x1400,currentTick,4020000000u)+event(0x1402,currentTick+1));
     waitUntil([&]{return count()>=2;},"current error after handshake remains visible");
     require(count()==2,"late old event and first historical drop total produce no warnings");
+    require(!f.controller.hardwareValues().contains(0x7060),"old STREAM 1.02 handles absent optional monitor");
+    f.transport->regs[0x7060]=0x10001;f.transport->regs[0x7080]=5;f.transport->regs[0x70f8]=6;
+    f.controller.refresh();f.finish();
+    require(!f.controller.hardwareValues().contains(0x7080) && f.controller.hardwareValues().contains(0x7078),"exclude torn snapshot only");
+    f.transport->regs[0x7080]=6;f.transport->regs[0x70b0]=450000;f.transport->regs[0x7078]=1;
+    f.transport->regs[0x7068]=4;f.transport->regs[0x7070]=9;
     f.transport->regs[0x6930]=244;
     f.transport->regs[0x7048]+=5; f.transport->regs[0x704c]+=2; f.transport->regs[0x7050]+=1;
     f.transport->regs[0x7054]+=10000; f.transport->regs[0x7058]+=20000; f.transport->regs[0x705c]+=3;
@@ -179,6 +186,7 @@ void connectionEventTimeFilter(){
     f.transport->incoming.append(event(0x1400,currentTick+2,4020000100u)+event(0x1400,currentTick+3,4020030255u));
     waitUntil([&]{return count()>=3;},"new drop increment produces warning");
     require(count()==3,"several increments coalesce into one warning");
+    require(f.controller.hardwareValues().value(0x70b0)==450000,"stable FLAG A snapshot retained");
     const auto summary=std::find_if(f.records.cbegin(),f.records.cend(),[](const LogRecord& r){return r.fields.contains("producer_delta");});
     require(summary!=f.records.cend() && summary->fields.value("producer_delta").toUInt()==30255
         && summary->message.contains(QStringLiteral("LC1 接收缓冲区溢出 244 字节"))
@@ -188,6 +196,10 @@ void connectionEventTimeFilter(){
         && summary->message.contains(QStringLiteral("RAW0 组帧丢弃 10000 个采样点"))
         && summary->message.contains(QStringLiteral("RAW1 组帧丢弃 20000 个采样点"))
         && summary->fields.value("source_deltas").toMap().value("0x0000705c").toUInt()==3
+        && summary->fields.value("upload_monitor_cache").toMap().value("0x000070b0").toUInt()==450000
+        && summary->fields.value("source_deltas").toMap().value("0x00007068").toUInt()==4
+        && summary->fields.value("source_deltas").toMap().value("0x00007070").toUInt()==9
+        && summary->fields.value("source_deltas").toMap().value("0x00007078").toUInt()==1
         && summary->message.contains(QStringLiteral("4020030255")),"source delta and full integer totals are retained");
     f.controller.disconnectDevice();
     f.transport->responseTick=0;f.transport->clear();f.transport->regs[0x7000]=0x00500101;f.connect();
