@@ -313,8 +313,7 @@ struct TemperatureControllerData
   int rs485_baud_index = 1;
   int overtemp_output_mode = 1;
 
-  // Direct serial links report independent TC1 snapshots. Legacy and FPGA samples
-  // continue to use the common fields above.
+  // Direct serial and FPGA links keep independent TC1 snapshots.
   struct Endpoint {
     bool valid = false;
     double internal = std::numeric_limits<double>::quiet_NaN();
@@ -322,16 +321,27 @@ struct TemperatureControllerData
     int mode = 0, address = 1, baud = 1, overtemp = 1;
     std::chrono::steady_clock::time_point timestamp{};
     std::string error_message;
+    double measured_hz = 0;
   };
   bool direct = false;
   std::array<Endpoint, 2> endpoints{};
 
+  void updateTec103Endpoint(int index, const TemperatureControllerData& sample)
+  {
+    auto& endpoint = endpoints[index];
+    const double seconds = std::chrono::duration<double>(sample.timestamp - endpoint.timestamp).count();
+    double hz = 0;
+    if (sample.valid && endpoint.valid && endpoint.timestamp != std::chrono::steady_clock::time_point{})
+      hz = seconds > 0 ? 1.0 / seconds : (seconds == 0 ? endpoint.measured_hz : 0);
+    endpoint = {sample.valid, sample.internal_temperature_c, sample.error_code,
+        sample.controller_mode, sample.device_address, sample.rs485_baud_index,
+        sample.overtemp_output_mode, sample.timestamp, sample.error_message, hz};
+  }
+
   void updateTec103(int index, const TemperatureControllerData& sample)
   {
     direct = true;
-    endpoints[index] = {sample.valid, sample.internal_temperature_c, sample.error_code,
-        sample.controller_mode, sample.device_address, sample.rs485_baud_index,
-        sample.overtemp_output_mode, sample.timestamp, sample.error_message};
+    updateTec103Endpoint(index, sample);
     channels[index] = sample.valid ? sample.channels[0] : TemperatureControllerChannelData{};
     valid = endpoints[0].valid || endpoints[1].valid;
     timestamp = std::max(endpoints[0].timestamp, endpoints[1].timestamp);

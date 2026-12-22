@@ -1457,6 +1457,7 @@ void FpgaDeviceController::queueTec103Configuration(bool enable, quint16 source)
                 tec103PortConnected_[i] = tec103Identified_[i] = tec103Online_[i] = tec103Valid_[i] = false;
                 tec103IdentifyFailures_[i] = 0;
                 tec103PortData_[i] = {};
+                tec103Data_.endpoints[i] = {};
                 tec103Data_.channels[i] = TemperatureControllerChannelData{};
                 tec103Data_.channels[i].measured_temperature_c = std::numeric_limits<double>::quiet_NaN();
             }
@@ -1684,6 +1685,10 @@ void FpgaDeviceController::pollTec103Port(int i)
                 emit owner->temperatureConnectionChanged(connected,detail);
             }
             owner->tec103Data_.valid=owner->tec103Valid_[0] || owner->tec103Valid_[1];
+            if (owner->tec103Valid_[i])
+                owner->tec103Data_.updateTec103Endpoint(i, result.data);
+            else
+                owner->tec103Data_.endpoints[i] = {};
             // The public format has one set of global fields. Do not present
             // the second instrument's state as a shared physical value.
             owner->tec103Data_.internal_temperature_c=std::numeric_limits<double>::quiet_NaN();

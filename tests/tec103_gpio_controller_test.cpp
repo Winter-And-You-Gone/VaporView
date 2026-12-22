@@ -439,6 +439,9 @@ void singlePortConnectionAndFailureIsolation()
     const int start=f.commands.size();
     const int samples=f.updates;
     waitUntil([&]{return f.updates>=samples+4;},"10 Hz polling delivers multiple LC0 samples",4000);
+    require(!f.data.direct && f.data.endpoints[0].valid && std::isfinite(f.data.endpoints[0].internal)
+        && f.data.endpoints[0].measured_hz > 0 && !f.data.endpoints[1].valid,
+        "FPGA reports LC0 temperature and measured rate independently");
     QByteArray tx;
     for(int j=start;j<f.commands.size();++j) {
         const auto& frame=f.commands[j];
@@ -458,6 +461,8 @@ void singlePortConnectionAndFailureIsolation()
     waitUntil([&]{return valid("1") && valid("2");},"both individual sessions deliver TC1");
     f.simulator->injectFault("tec103_lc1_disconnected");
     waitUntil([&]{return !valid("2");},"missing LC1 readings clear only its measurement",15000);
+    require(f.data.endpoints[0].valid && !f.data.endpoints[1].valid && f.data.endpoints[1].measured_hz == 0,
+        "missing LC1 clears only its header snapshot");
     require(valid("1") && ports.value("2").toObject().value("connected").toBool(),"previously identified LC1 remains connected while LC0 remains healthy");
     enable(0x49,false);
     waitUntil([&]{return !f.controller.busy() && !(f.controller.hardwareValues().value(0x6904)&1);},"LC1 disconnect completes");
