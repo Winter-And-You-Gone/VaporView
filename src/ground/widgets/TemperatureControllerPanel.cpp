@@ -3280,6 +3280,7 @@ void TemperatureControllerPanel::refreshTopControlsLayout()
 
 void TemperatureControllerPanel::updateRate(double hz)
 {
+    if (endpoint_rate_hz_ >= 0) hz = endpoint_rate_hz_;
     if (rate_label_)
     {
         rate_label_->setText((hz > 0.0 && std::isfinite(hz))
@@ -3864,13 +3865,21 @@ void TemperatureControllerPanel::clearTemperatureHistory()
 void TemperatureControllerPanel::updateData(const VaporView::TemperatureControllerData& sample, double recordedSeconds)
 {
     auto controllerData = sample;
+    const bool independent = sample.direct || sample.endpoints[0].valid || sample.endpoints[1].valid;
+    const int index = remoteTec103Selected() ? 1 : 0;
+    const auto& endpoint = sample.endpoints[index];
     if (sample.direct) {
-        const int index = remoteTec103Selected() ? 1 : 0;
         controllerData.selectTec103(index);
-        controllerData.valid = sample.endpoints[index].valid;
+        controllerData.valid = endpoint.valid;
     }
+    if (independent) {
+        controllerData.internal_temperature_c = endpoint.valid ? endpoint.internal : std::numeric_limits<double>::quiet_NaN();
+        controllerData.error_code = endpoint.error;
+    }
+    endpoint_rate_hz_ = independent ? (endpoint.valid ? endpoint.measured_hz : 0) : -1;
+    if (independent || !sample.valid) updateRate(0);
     internal_temperature_label_->setText(fixedDecimalWithUnit(controllerData.valid ? controllerData.internal_temperature_c : std::numeric_limits<double>::quiet_NaN(), 2, 8, QStringLiteral("°C")));
-    error_code_label_->setText(controllerData.valid ? QStringLiteral("0x%1").arg(controllerData.error_code, 4, 16, QLatin1Char('0')).toUpper() : QStringLiteral("---"));
+    error_code_label_->setText((independent ? endpoint.valid : controllerData.valid) ? QStringLiteral("0x%1").arg(controllerData.error_code, 4, 16, QLatin1Char('0')).toUpper() : QStringLiteral("---"));
     if (controller_mode_combo_)
     {
         const QSignalBlocker blocker(controller_mode_combo_);
