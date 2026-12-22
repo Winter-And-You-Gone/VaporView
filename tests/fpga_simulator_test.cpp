@@ -361,6 +361,14 @@ void controls()
     controller.connectDevice("simulation://fpga","simulator");
     const auto idle=[&]{check(failure.isEmpty(),qPrintable(failure));return controller.ready()&&!controller.busy();};
     wait(idle,"real controller handshake and connection recovery complete");
+    const auto lidarCommand=[&](quint32 status,quint32 count) {
+        const auto values=controller.hardwareValues();
+        check(values.value(0x6564)==status && values.value(0x6568)==count,"SDFM300 command direction and completed frame count");
+    };
+    lidarCommand(2,1);
+    controller.setSensorEnabled(0x45,true);wait(idle,"SDFM300 starts");lidarCommand(6,2);
+    controller.setSensorEnabled(0x45,false);wait(idle,"SDFM300 stops");lidarCommand(2,3);
+    check(!(controller.hardwareValues().value(0x6504)&1),"stop gates SDFM300 receiver");
     for(quint16 source:{0x40,0x41,0x42,0x43,0x44,0x45,0x46}) {
         controller.connectSensor({{"op","sensor"},{"source",source},{"enabled",true}});wait(idle,"explicit sensor startup");
     }
@@ -394,7 +402,20 @@ void controls()
     check(controller.hardwareValues().value(0x6004)==0,"sensor control changes actual enable register");
     controller.setAcquisition(false);wait(idle,"stop and drain succeeds");events(300);const auto stopped=waveCount;
     events(300);check(waveCount==stopped,"stopped ADC and DLIA no longer emit new waves");
+    QVector<quint32> shutdownWrites;
+    const auto capture=QObject::connect(&controller,&FpgaDeviceController::rawCommand,&observer,
+        [&](quint64,const QByteArray& bytes) {
+            FpgaVlp1::StreamParser parser;
+            for (const auto& frame:parser.feed(reinterpret_cast<const std::uint8_t*>(bytes.constData()),size_t(bytes.size()))) {
+                if (frame.header.message!=3 || frame.payload.size()!=12) continue;
+                const auto address=qFromLittleEndian<quint32>(frame.payload.data());
+                if ((address==0x6560 || address==0x6504) && !qFromLittleEndian<quint32>(frame.payload.data()+8))
+                    shutdownWrites.append(address);
+            }
+        });
     controller.disconnectDevice();check(!controller.ready(),"disconnect clears readiness");
+    QObject::disconnect(capture);
+    check(shutdownWrites==QVector<quint32>{0x6560,0x6504},"USB shutdown sends SDFM300 stop before disabling reception");
     controller.connectDevice("simulation://fpga","simulator");wait(idle,"simulator reconnect performs a fresh handshake");
     controller.disconnectDevice();
 }

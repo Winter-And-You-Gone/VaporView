@@ -193,7 +193,7 @@ SerialPortDetectionOutcome SerialPortDetectionService::detect(
                     return false;
                 }
                 return probeCollector(port,
-                                      std::make_unique<LidarCollector>(),
+                                      std::make_unique<LidarCollector>(LidarCollector::Mode::PassiveProbe),
                                       SerialConfig::N81(*baudRate),
                                       cancelRequested);
             }};

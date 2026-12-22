@@ -278,6 +278,9 @@ public:
                                              const uint8_t* frame,
                                              size_t size)>;
 
+  enum class Mode { Control, PassiveProbe };
+  explicit LidarCollector(Mode mode = Mode::Control) : mode_(mode) {}
+  ~LidarCollector() override { stop(); }
   LidarData getLatestData();
   bool setDeviceSampleRate(int hz) override;
   bool checkDeviceResponse() override;
@@ -288,6 +291,7 @@ protected:
   void cleanup() override;
 
 private:
+  const Mode mode_;
   LidarData latest_data_;
   RawFrameCallback raw_frame_callback_;
 

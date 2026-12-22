@@ -431,6 +431,12 @@ void FpgaDeviceController::connectDevice(const QString& locator, const QString& 
     begin(QStringLiteral("核验协议和模块版本"));
     steps_.push_back({Kind::Ping}); steps_.push_back({Kind::Capabilities});
     readAll(); steps_.push_back({Kind::CheckVersions});
+    read(0x65fc);steps_.back().label=QStringLiteral("optional_api");
+    callback([this] {
+        if (registers_.value(0x65fc)!=0x53444601)
+            report(QStringLiteral("当前 FPGA 不支持 SDFM300 启停，仅控制接收；断开后测距仪可能仍在工作。"),LogLevel::Warning);
+        else if (!(registers_.value(0x6504)&1)) appendLidarCommand(false);
+    });
     // A device-row action opens the shared transport without restarting other
     // sensors or acquisition. Explicit full connections retain recovery.
     if (mode == ConnectMode::RecoverEnabledModules) {
@@ -462,7 +468,7 @@ void FpgaDeviceController::disconnectDevice()
     if (session_) session_->cancelQueuedCommands();
     if (session_ && session_->isOpen() && registers_.value(0x6700)==0x00470200)
         session_->motorSafetyAction(4);
-    closeOwnedTec103Bridges();
+    shutdownSerialDevices();
     flushDropSummary();
     dropWarningLastLogMs_ = 0;
     suppressedEventDropDelta_ = suppressedProducerDropDelta_ = 0;
@@ -1128,7 +1134,7 @@ void FpgaDeviceController::recoverConnection(std::optional<int> tec103StartupPor
         if(saved.value(b+4)&1) {
             Step start;start.kind=Kind::Sensor;start.address=1;start.source=quint16(0x40+(b-0x6000)/0x100);start.expected=1;
             steps_.push_back(start);verify(b+4,1);
-            if(b==0x6500)waitFor(b+8,13,1);
+            if(b==0x6500) {waitFor(b+8,13,1);appendLidarCommand(true);}
             Step confirmed;confirmed.kind=Kind::ConfirmConnection;confirmed.source=start.source;steps_.push_back(confirmed);
         }
     }
@@ -1478,13 +1484,28 @@ void FpgaDeviceController::queueTec103Configuration(bool enable, quint16 source)
     });
 }
 
-void FpgaDeviceController::closeOwnedTec103Bridges()
+void FpgaDeviceController::appendLidarCommand(bool start)
+{
+    if (registers_.value(0x65fc)!=0x53444601) return;
+    waitFor(0x6564,1,0);
+    read(0x6568);
+    const auto expected=std::make_shared<quint32>();
+    callback([this,expected] { *expected=registers_.value(0x6568)+1u; });
+    write(0x6560,start?2:0);
+    waitFor(0x6564,7,start?6:2);
+    read(0x6568);
+    callback([this,expected] {
+        if (registers_.value(0x6568)!=*expected)
+            fail(QStringLiteral("SDFM300 启停指令发送计数不匹配，测距状态未知。"));
+    });
+}
+
+void FpgaDeviceController::shutdownSerialDevices()
 {
     // The worker's event loop stops immediately after disconnect returns. Pump
     // only USB replies here, without admitting a new operation during shutdown.
-    for (int i=0;i<2;++i) {
-        if (!std::exchange(tec103BridgeOwned_[i],false) || !connected()) continue;
-        const quint32 address=0x6804+i*0x100;
+    if (!connected() || replaying_) return;
+    const auto sendAndWait=[this](auto operation) {
         QElapsedTimer deadline;deadline.start();
         quint32 pending=0;
         bool done=false,ok=false;
@@ -1501,10 +1522,34 @@ void FpgaDeviceController::closeOwnedTec103Bridges()
             if (!done && pending) session_->cancelCommands({pending});
             return done && ok;
         };
-        const bool written=awaitReply(session_->writeRegisters(address,{0}));
-        const bool verified=connected() && awaitReply(session_->readRegisters(address,1)) && registers_.value(address)==0;
+        const bool success=operation(awaitReply);
         QObject::disconnect(observer);
-        if (!written || !verified) report(QStringLiteral("断开时未能确认 LC%1 串口桥已关闭。").arg(i));
+        return success;
+    };
+    if (registers_.value(0x6500)==0x00450200 && registers_.value(0x65fc)==0x53444601) {
+        const bool stopped=sendAndWait([this](auto awaitReply) {
+            do {
+                if (!awaitReply(session_->readRegisters(0x6564,1))) return false;
+            } while (registers_.value(0x6564)&1);
+            if (!awaitReply(session_->readRegisters(0x6568,1))) return false;
+            const quint32 expected=registers_.value(0x6568)+1u;
+            if (!awaitReply(session_->writeRegisters(0x6560,{0}))) return false;
+            do {
+                if (!awaitReply(session_->readRegisters(0x6564,1))) return false;
+            } while (registers_.value(0x6564)&1);
+            return (registers_.value(0x6564)&7)==2 && awaitReply(session_->readRegisters(0x6568,1))
+                && registers_.value(0x6568)==expected && awaitReply(session_->writeRegisters(0x6504,{0}))
+                && awaitReply(session_->readRegisters(0x6504,1)) && !(registers_.value(0x6504)&1);
+        });
+        if (!stopped) report(QStringLiteral("断开时未确认 SDFM300 停止指令发送或接收关闭，测距状态未知。"));
+    }
+    for (int i=0;i<2;++i) {
+        if (!std::exchange(tec103BridgeOwned_[i],false) || !connected()) continue;
+        const quint32 address=0x6804+i*0x100;
+        if (!sendAndWait([this,address](auto awaitReply) {
+            return awaitReply(session_->writeRegisters(address,{0})) && connected()
+                && awaitReply(session_->readRegisters(address,1)) && registers_.value(address)==0;
+        })) report(QStringLiteral("断开时未能确认 LC%1 串口桥已关闭。").arg(i));
     }
 }
 
@@ -1747,9 +1792,11 @@ bool FpgaDeviceController::appendSensorEnable(quint16 source, bool enable)
     }
     adapter_.resetRate(source);
     if (latestReadings_.contains(source)) latestReadings_[source].sampleRateHz=0.0;
+    if (source==0x45 && !enable) appendLidarCommand(false);
     Step s; s.kind=Kind::Sensor; s.address=1; s.source=source; s.expected=enable?1:0; steps_.push_back(s);
     verify(0x6004+(source-0x40)*0x100,enable?1:0);
     if(enable) {
+        if (source==0x45) appendLidarCommand(true);
         // Release the command queue after this channel's readback. First-sample
         // confirmation runs independently for every enabled source.
         read(0x6008+(source-0x40)*0x100,2);

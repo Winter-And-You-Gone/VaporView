@@ -4770,12 +4770,19 @@ void LidarCollector::setRawFrameCallback(RawFrameCallback callback)
 bool LidarCollector::initialize()
 {
   serial_.setNonBlocking(true);
-  return true;
+  if (mode_ == Mode::PassiveProbe) return true;
+  constexpr uint8_t start[] = {0x5a, 0x0a, 0x02, 0x02, 0x00, 0xf1};
+  return serial_.write(start, sizeof(start)) == sizeof(start);
 }
 
 void LidarCollector::cleanup()
 {
-  // SDFM300 streams on power-up; closing the host never sends legacy commands.
+  if (mode_ == Mode::PassiveProbe || !serial_.isOpen()) return;
+  constexpr uint8_t stop[] = {0x5a, 0x0a, 0x02, 0x00, 0x00, 0xf3};
+  if (serial_.write(stop, sizeof(stop)) != sizeof(stop))
+    log("SDFM300: 停止指令发送失败，测距状态未知。");
+  else
+    sleepMs(10);  // Allow six 8N1 bytes at the minimum 9600 baud before close.
 }
 
 bool LidarCollector::setDeviceSampleRate(int hz)

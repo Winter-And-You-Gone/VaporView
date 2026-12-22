@@ -145,7 +145,8 @@ private:
     void configureTec103(bool enable, quint16 source);
     void queueTec103Configuration(bool enable, quint16 source);
     void closeUnidentifiedPort(int port, quint64 generation, quint64 revision);
-    void closeOwnedTec103Bridges();
+    void appendLidarCommand(bool start);
+    void shutdownSerialDevices();
     void publishTec103Ports();
     void pollTec103();
     void tryRefreshBackgroundStatus();
