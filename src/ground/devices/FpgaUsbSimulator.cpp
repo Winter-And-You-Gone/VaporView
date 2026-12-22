@@ -149,7 +149,7 @@ bool readable(quint32 a, bool ai8Parameters, bool hcd2Scan, bool rd105)
     if (base == 0x6400) return offset <= 0x3c;
     if (base == 0x6200) return offset <= 0x7c || (offset==0x80 && (!ai8Parameters || hcd2Scan));
     if (base == 0x6300) return offset <= 0x40;
-    if (base == 0x6500) return offset<=0x10 || offset==0x1c || offset==0x20 || (offset>=0x28 && offset<=0x40) || offset==0x48 || offset==0x5c;
+    if (base == 0x6500) return offset<=0x10 || offset==0x1c || offset==0x20 || (offset>=0x28 && offset<=0x40) || offset==0x48 || offset==0x5c || offset==0x60 || offset==0x64 || offset==0x68 || offset==0xfc;
     if (base == 0x6600) return offset <= 0x64 ||
         (ai8Parameters && (offset == 0x68 || offset == 0x6c || (offset>=0x80 && offset<=0xb4) || offset==0xfc)) ||
         (hcd2Scan && (offset == 0x68 || offset == 0x6c || offset == 0x98 || (offset>=0xa0 && offset<=0xbc) || offset==0xfc));
@@ -395,7 +395,7 @@ private:
         regs_[0x1000]=0x00020200;regs_[0x1028]=2000;regs_[0x1068]=100000000;
         regs_[0x6100]=0x00410106;regs_[0x6110]=19200;regs_[0x6114]=99;regs_[0x6118]=0;
         regs_[0x611c]=1000;regs_[0x6120]=3;regs_[0x614c]=0x48434432;
-        regs_[0x6010] = 9600; regs_[0x6018] = 1000; regs_[0x6500] = 0x00450200;
+        regs_[0x6010] = 9600; regs_[0x6018] = 1000; regs_[0x6500] = 0x00450200; regs_[0x65fc] = 0x53444601;
         regs_[0x6200] = (ai8Parameters_ && !hcd2Scan_) ? 0x00420101 : FpgaRemote::NavigationSelectorApi;
         regs_[0x6210] = 921600; regs_[0x6510] = 460800;
         regs_[0x6314] = regs_[0x6414] = 1000;
@@ -494,6 +494,11 @@ private:
             if(address==0x1004)timeEnabledMs_=value&1?clock_.elapsed():-1;
         }
         if(address==4 && !(value&1)) {regs_[0x6704]=0;motorBusy_=motorDone_=false;}
+        if(address==0x6560) {
+            regs_[0x6564]=value?6:2;
+            ++regs_[0x6568];
+            return;
+        }
         if(address==0x6504) {
             regs_[address]=value&1;regs_[0x6508]=(value&1)|2;
             if(value&2) {regs_[0x650c]=0;regs_[0x651c]=regs_[0x6520]=0;}
@@ -702,6 +707,7 @@ private:
         const auto offset=address&255u;
         const bool enabled=regs_.value(base+4)&1;
         if(base==0x6500) {
+            if(offset==0x60)return value==0 || value==2?0:7;
             if(offset==4)return value&~11u?7:0;
             if(offset==12)return 0;
             if(offset==0x10) {
@@ -1078,7 +1084,7 @@ private:
         }
         if(enabled(0x44)) {QByteArray p;put16(p,1);put16(p,3);tlv(p,0x10,7,scalar(quint32(std::lround(1000*air.cabinC))));
             tlv(p,0x11,3,scalar(quint32(std::lround(1000*air.cabinHumidityPct))));tlv(p,1,3,scalar(0));data(0x44,0x1100,p,ticks);}
-        if(enabled(0x45)) {QByteArray p;put16(p,1);put16(p,1);tlv(p,0x13,3,scalar(quint32(std::lround(1000*air.heightM))));data(0x45,0x1100,p,ticks);}
+        if(enabled(0x45) && regs_.value(0x6564)!=2) {QByteArray p;put16(p,1);put16(p,1);tlv(p,0x13,3,scalar(quint32(std::lround(1000*air.heightM))));data(0x45,0x1100,p,ticks);}
         if(enabled(0x41)) {
             if(regs_[0x6114]==99)regs_[0x6114]=0;
             QByteArray p;put16(p,1);put16(p,quint16(1+((regs_[0x6120]&1)?1:0)+((regs_[0x6120]&2)?1:0)));

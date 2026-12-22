@@ -142,7 +142,9 @@ struct Fixture {
     QVector<LogRecord> records;
     Fixture():transport(new ScriptedTransport),controller(std::unique_ptr<FpgaUsbTransport>(transport)){
         QObject::connect(&controller,&FpgaDeviceController::logRecordGenerated,&controller,[this](const LogRecord &r){
-            if(r.fields.value("event")=="fpga_operation_diagnostic")diagnostics.append(r.message);
+            if(r.fields.value("event")=="fpga_operation_diagnostic" &&
+                !(r.level==LogLevel::Warning && r.message.contains(QStringLiteral("不支持 SDFM300 启停"))))
+                diagnostics.append(r.message);
             records.append(r);
         });
     }
@@ -865,6 +867,12 @@ void selectiveConnection(){
 }
 void backgroundRefresh(){
     Fixture f;f.connect();
+    const auto legacyWarnings=[&] {
+        return std::count_if(f.records.cbegin(),f.records.cend(),[](const LogRecord& r) {
+            return r.level==LogLevel::Warning && r.message.contains(QStringLiteral("不支持 SDFM300 启停"));
+        });
+    };
+    require(legacyWarnings()==1,"legacy firmware warns that receiver control cannot stop the rangefinder");
     QTimer *statusTimer=nullptr;
     for(auto *timer:f.controller.findChildren<QTimer*>())
         if(timer->interval()==2000)statusTimer=timer;
@@ -899,6 +907,7 @@ void backgroundRefresh(){
     f.transport->holdResponses=false;f.finish();
     require(!uiBusy&&stateChanges==2&&f.transport->regs.value(0x3104)==1,"user operation completes rather than being rejected by polling");
     require(lastOperation["status_refresh"]==false,"foreground write does not inherit interrupted refresh marker");
+    require(legacyWarnings()==1,"background reads do not repeat the legacy SDFM300 warning");
     require(f.diagnostics.isEmpty(),"background overlap generates no rejection");
     stateChanges=0;f.controller.refresh();
     require(uiBusy,"manual refresh retains visible progress");f.finish();
