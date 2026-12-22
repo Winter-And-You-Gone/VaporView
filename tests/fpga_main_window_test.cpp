@@ -4372,6 +4372,45 @@ static void tec103PidLayout()
     stack->setCurrentWidget(page);
     QApplication::setActiveWindow(&window);
 
+    auto& state = MainWindowRtcmTestAccess::state(window);
+    auto& data = state.current_temperature_controller_;
+    const auto saved = data;
+    data = {};
+    data.valid = true;
+    for (int i = 0; i < 2; ++i) {
+        VaporView::TemperatureControllerData port;
+        port.valid = true;
+        port.internal_temperature_c = i ? 32.5 : 21.25;
+        port.error_code = i ? 0x1234 : 0x0042;
+        port.timestamp = std::chrono::steady_clock::now();
+        data.updateTec103Endpoint(i, port);
+        port.timestamp += std::chrono::milliseconds(i ? 500 : 100);
+        data.updateTec103Endpoint(i, port);
+    }
+    const auto header = [&](const char *property) {
+        for (auto *label : page->findChildren<QLabel *>())
+            if (label->property(property).toBool()) return label->text().simplified();
+        return QString{};
+    };
+    const auto checkHeader = [&](const char *temp, const char *error, const char *rate) {
+        state.temperature_controller_panel_->updateRate(99);
+        require(header("temperatureControllerInternalTemperatureValue").contains(temp) &&
+                header("temperatureControllerErrorCodeValue").contains(error) &&
+                header("temperatureControllerRateValue").contains(rate),
+                "TEC103 header follows only the selected instrument, not the aggregate rate");
+    };
+    state.temperature_controller_panel_->updateData(data);
+    checkHeader("21.25", "0042", "10.0");
+    device->click();
+    checkHeader("32.50", "1234", "2.0");
+    data.endpoints[1] = {};
+    state.temperature_controller_panel_->updateData(data);
+    checkHeader("--", "---", "--");
+    device->click();
+    checkHeader("21.25", "0042", "10.0");
+    data = saved;
+    state.temperature_controller_panel_->updateData(data);
+
     const auto checkPidEditors = [&](int deviceIndex) {
         QCoreApplication::processEvents();
         require(device->isVisible() && pages->currentIndex() == deviceIndex, "Expected TEC103 device page is visible");
