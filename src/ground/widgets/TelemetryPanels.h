@@ -397,6 +397,7 @@ private:
 
     QFrame *channel_top_bar_ = nullptr;
     bool dual_tec103_ = false;
+    double endpoint_rate_hz_ = -1; // Negative selects the legacy aggregate rate.
     VaporView::Ground::Widgets::SegmentedSwitchButton *device_selector_ = nullptr;
     QPushButton *channel_button_1_ = nullptr;
     QPushButton *channel_button_2_ = nullptr;
