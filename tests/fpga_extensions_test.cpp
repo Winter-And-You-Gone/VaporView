@@ -4,6 +4,7 @@
 #include "FpgaTelemetry.h"
 #include "FpgaExtensions.h"
 #include "FpgaDliaSos.h"
+#include "FpgaRates.h"
 #include "TelemetryCodec.h"
 #include "ground/devices/EpsilonConfigurationService.h"
 #include "ground/devices/FpgaInstrumentService.h"
@@ -78,8 +79,64 @@ int main(int argc,char** argv) {
         check(result.contains("accepted") && result.contains("completed") && result.contains("aborted_count"),"PPS recording retains coherence counters");
         check(result.value("ok").toBool() && !result.value("window_valid").toBool(),"no-trigger snapshot cannot claim valid scan");
         result=run({{"op","dlia_cutoff"},{"channel",0},{"hz",1000}});
-        check(result.value("ok").toBool() && modern.hardwareValues().value(0x5024)==0x00040102,"explicit builtin restoration");
+        check(result.value("ok").toBool() && modern.hardwareValues().value(0x5024)==0x00040101,"explicit builtin restoration at 1 MS/s");
         modern.disconnectDevice();
+    }
+    {
+        check(!FpgaRates::legacyCapacity(0) && !FpgaRates::legacyCapacity(0x80000000u)
+            && !FpgaRates::spiActual(0,1) && !FpgaRates::spiActual(0xffffffffu,1),"invalid SPI cannot overflow a divisor");
+        FpgaDeviceController fast(makeFpgaUsbSimulator(nullptr,FpgaSimulatorStartup::Idle,FpgaSimulatorFirmware::SosPps));
+        fast.connectDevice({},"simulator",FpgaDeviceController::ConnectMode::PreserveRunningModules);
+        auto idle=[&]{return waitFor([&]{return fast.ready()&&!fast.busy();});};
+        auto reg=[&](quint32 a){return fast.hardwareValues().value(a);};
+        check(idle(),"fast firmware handshake");
+        FpgaControlConfig c;c.adcRateHz=2000000;
+        for(int ch=0;ch<2;++ch) {
+            c.dac[ch].spiClockHz=22222223;c.wms[ch].updateRateHz=884956;
+            c.dlia[ch].cutoffHz=5000;c.dlia[ch].outputRateHz=100000;
+        }
+        fast.applyConfiguration(c);check(idle(),"dual fast configuration completed");
+        for(quint32 o:{0u,256u}) {
+            check(reg(0x4014+o)==1960784 && !reg(0x401c+o) && reg(0x5024+o)==0x40103
+                && reg(0x50fc+o)==1960784 && reg(0x50e8+o)==1960784 && reg(0x505c+o)==5000
+                && reg(0x5050+o)==20 && reg(0x504c+o)==98039,"quantized ADC and DLIA readback");
+            check(reg(0x3024+o)==22222223 && reg(0x303c+o)==22222222 && reg(0x3040+o)==884956
+                && reg(0x2028+o)==884956 && reg(0x202c+o)==884955 && reg(0x2048+o)==113,"DDR transport and WMS readback");
+            check(!reg(0x2004+o) && !reg(0x3004+o) && !reg(0x4004+o) && !reg(0x5004+o),"applying rates never enables outputs or sampling");
+        }
+        check(reg(0x4010)==2000000 && reg(0x4110)==1960784,"shared ADC request and read-only peer");
+        fast.refresh();check(idle(),"fast profile accepted during periodic version check");
+        auto draft=c;draft.adcRateHz=1000000;draft.dlia[1].outputRateHz=12345;
+        fast.applyConfiguration(draft,"adc");
+        check(idle() && reg(0x5024)==0x40101 && reg(0x5124)==0x40101 && reg(0x514c)==100000,"ADC only rebinds both filters without applying draft DLIA edits");
+        fast.applyConfiguration(c,"adc");check(idle() && reg(0x504c)==98039 && reg(0x514c)==98039,"ADC only restores both high-rate decimators");
+        draft=c;draft.wms[0].updateRateHz=884955;draft.wms[1].updateRateHz=500000;
+        fast.applyConfiguration(draft,"wms");check(idle() && reg(0x2048)==114 && reg(0x202c)==877192 && reg(0x313c)==16666666,"round-up divider and low-rate DDR fallback");
+        draft=c;draft.dac[0].spiClockHz=20000000;draft.wms[0].updateRateHz=800000;
+        fast.applyConfiguration(draft,"wms");check(idle() && reg(0x3040)==800000 && reg(0x303c)==20000000,"20 MHz fast serializer");
+        fast.applyConfiguration(c,"wms");check(idle() && reg(0x2048)==113,"restore DDR");
+        int writes=0;
+        QObject::connect(&fast,&FpgaDeviceController::rawCommand,&app,[&](quint64,const QByteArray& bytes) {
+            FpgaVlp1::StreamParser parser;
+            for(const auto& f:parser.feed(reinterpret_cast<const std::uint8_t*>(bytes.constData()),size_t(bytes.size())))
+                if(f.header.message==3 || f.header.message==5)++writes;
+        });
+        draft=c;draft.dac[1].spiClockHz=22222222;fast.applyConfiguration(draft,"wms");
+        draft=c;draft.wms[0].updateRateHz=884957;fast.applyConfiguration(draft,"wms");
+        draft=c;draft.adcRateHz=1500000;fast.applyConfiguration(draft,"adc");
+        draft=c;draft.adcExpectedPoints[0]=20000;fast.applyConfiguration(draft,"adc");
+        draft=c;draft.dlia[0].outputRateHz=245099;fast.applyConfiguration(draft,"dlia");
+        check(idle() && !writes,"unsupported rates, fixed points and builtin intermediate profiles rejected before writes");
+        QSet<quint16> lanes;
+        QObject::connect(&fast,&FpgaDeviceController::adcCycleReady,&app,[&](quint64,const FpgaWave::CompletedStream& wave){
+            if(wave.complete && wave.rate==1960784 && (wave.totalPoints==19607 || wave.totalPoints==19608))lanes.insert(wave.source);
+        });
+        fast.setAcquisition(true,true,c);check(idle() && reg(0x3004)==1,"explicit linked simulator start");
+        fast.setRawEnabled(true);check(waitFor([&]{return lanes.size()==2 && !fast.busy();},5000),"both full 100 Hz RAW cycles exceed 16384 points");
+        fast.setAcquisition(false);check(idle() && reg(0x2004) && reg(0x3004),"sampling stop retains live WMS and DAC");
+        writes=0;fast.applyConfiguration(c,"wms");check(idle() && !writes,"no DDR reinitialization on live outputs");
+        fast.setAcquisition(true,true,c);check(idle() && reg(0x4104) && reg(0x5104),"linked restart reuses the applied DDR settings");
+        fast.disconnectDevice();
         Ai8TemperatureControllerProtocol::LiveData live,parsed;live.sampleTicksValid=true;live.sampleTicks[4]=1234567890123;
         check(TelemetryCodec::parseAi8TemperatureControllerStatus(TelemetryCodec::serializeAi8TemperatureControllerStatus(live),parsed)
             && parsed.sampleTicksValid && parsed.sampleTicks==live.sampleTicks,"AI8 per-channel sample identities survive remote telemetry");

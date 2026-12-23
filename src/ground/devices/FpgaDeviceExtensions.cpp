@@ -3,6 +3,7 @@
 #include "FpgaExtensions.h"
 #include "FpgaTelemetry.h"
 #include "FpgaDliaSos.h"
+#include "FpgaRates.h"
 #include "FpgaParameterStorage.h"
 #include <QJsonArray>
 #include <QtEndian>
@@ -394,7 +395,7 @@ void FpgaDeviceController::executeExtension(const QJsonObject& request, bool pol
     } else if(op=="dlia_cutoff") {
         const quint32 base=0x5000+quint32(request.value("channel").toInt())*0x100;
         const quint32 hz=quint32(request.value("hz").toInt());
-        if(hz!=1000 && registers_.value(0x4014)!=1000000) {fail(QStringLiteral("非默认截止频率要求 ADC 实际采样率为固件编译标称值 1 MHz。"));return;}
+        if(!FpgaRates::builtinSupported(registers_.value(0x4014),hz)) {fail(QStringLiteral("当前 ADC 实际采样率不支持该内置低通档位。"));return;}
         stopAndDrain();write(base+0x58,hz);verify(base+0x58,hz);commit(quint16(0x30+(base-0x5000)/0x100),base);verify(base+0x5c,hz);read(base+0x24);
         callback([this,base,hz]{configuration_.dlia[(base-0x5000)/0x100].cutoffHz=hz;extensionResult_["verified"]=true;});
     } else if(op=="device_temperature") {

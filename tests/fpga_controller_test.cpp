@@ -1007,9 +1007,9 @@ void restartClearsDliaState(){
         const int resetD0=indexOfWrite(commands,0x5004,2),resetD1=indexOfWrite(commands,0x5104,2);
         const int enable=indexOfWrite(commands,0x5004,1);
         require(a0>=0&&a1>a0&&d1>a1&&resetAdc>d1&&resetD0>resetAdc&&resetD1>resetD0&&enable>resetD1,"restart drains producers before resetting and enabling consumers");
-        bool adcCommitted=false,d0Committed=false,d1Committed=false;
-        for(int i=resetD1+1;i<enable;++i)if(commands[i].message==5){adcCommitted|=commands[i].source==0x20;d0Committed|=commands[i].source==0x30;d1Committed|=commands[i].source==0x31;}
-        require(adcCommitted&&d0Committed&&d1Committed,"restart commits retained ADC and both DLIA settings before enabling");
+        bool adcCommitted=false,peerCommitted=false,d0Committed=false,d1Committed=false;
+        for(int i=resetD1+1;i<enable;++i)if(commands[i].message==5){adcCommitted|=commands[i].source==0x20;peerCommitted|=commands[i].source==0x21;d0Committed|=commands[i].source==0x30;d1Committed|=commands[i].source==0x31;}
+        require(adcCommitted&&peerCommitted&&d0Committed&&d1Committed,"restart commits retained ADC and both DLIA settings before enabling");
         require(f.transport->regs[0x500c]==0&&f.transport->regs[0x510c]==0,"restart clears sticky DLIA error state");
         require(f.transport->regs[0x504c]==20000&&f.transport->regs[0x514c]==10000,"restart preserves different per-channel output rates");
         for(const auto &c:f.transport->writes())require(!((c.address>=0x4010&&c.address<=0x403c)||(c.address>=0x4110&&c.address<=0x413c)||(c.address>=0x5010&&c.address<=0x5054)||(c.address>=0x5110&&c.address<=0x5154)),"start never overwrites user sampling or demodulation parameters");
@@ -1021,7 +1021,14 @@ void restartClearsDliaState(){
     require(indexOfWrite(f.transport->commands,0x4004,1)<0&&indexOfWrite(f.transport->commands,0x4104,1)<0,"failed preparation must not enable ADC capture");
 }
 void configurationAndFailure(){
-    Fixture f;f.connect();FpgaControlConfig config;config.adcRateHz=500000;f.transport->clear();f.controller.applyConfiguration(config);f.finish();
+    Fixture f;f.connect();FpgaControlConfig config;
+    f.transport->clear();config.adcRateHz=2000000;f.controller.applyConfiguration(config,"adc");
+    config.dac[0].spiClockHz=22222223;f.controller.applyConfiguration(config,"wms");
+    require(f.transport->writes().isEmpty(),"legacy firmware rejects fast ADC and DDR before writes");
+    config=FpgaControlConfig{};config.adcRateHz=500000;f.transport->clear();f.controller.applyConfiguration(config);f.finish();
+    bool peerCommitted=false;
+    for(const auto& cmd:f.transport->commands)if(cmd.message==5 && cmd.source==0x21)peerCommitted=true;
+    require(peerCommitted,"ADC1 expected cycle count is committed separately from the shared clock");
     int rateWrites=0;for(const auto &c:f.transport->writes()){if(c.address==0x4010){++rateWrites;require(c.value==500000,"shared ADC requested rate");}require(c.address!=0x4110&&c.address!=0x4130&&c.address!=0x4134,"ADC1 common PHY registers remain read only");}
     require(rateWrites==1&&f.controller.hardwareValues().value(0x4114)==500000,"only ADC0 programs shared rate and both actual rates read back");
     int pendingPolls=0;bool shadowRead=false;for(const auto &c:f.transport->commands){if(c.message==2&&c.address==0x2008&&c.count==1)++pendingPolls;if(c.message==2&&c.address==0x2010)shadowRead=true;}
