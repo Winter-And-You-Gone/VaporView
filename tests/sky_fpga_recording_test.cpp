@@ -95,6 +95,8 @@ void statusRefreshDuringCapture() {
         if (!i) {
             QThread::msleep(2);
             snapshot({{"event","operation_completed"},{"status_refresh",true}});
+        } else if (i==2) {
+            snapshot({{"event","upload_monitor"}});
         }
     }
     require(result && result->complete,"assembled all five ADC fragments");
@@ -112,7 +114,8 @@ void statusRefreshDuringCapture() {
     require(!ground.stop().writeFailed && sky.stop(&error),"drain refresh test");
     for (const auto& path : {directory,sky.sessionDirectory()}) {
         require(scan(path).records.size()==6,"only the real boundary discards a cycle");
-        require(read(path+"/logs/event_log.csv").contains("status_refresh"),"refresh still archived");
+        const auto events = read(path+"/logs/event_log.csv");
+        require(events.contains("status_refresh") && events.contains("upload_monitor"),"refresh still archived");
         const auto stats = QJsonDocument::fromJson(read(path+"/session.json")).object()["waveform_processing"].toObject()["continuity"].toObject();
         require(stats["adc0"].toObject()["missing_cycles"]=="2" && stats["adc1"].toObject()["missing_cycles"]=="0",
                 "per-source gaps ignore rollover and segment changes");
