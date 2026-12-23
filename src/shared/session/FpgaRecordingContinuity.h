@@ -9,7 +9,7 @@ namespace VaporView::Session
 inline bool startsFpgaSegment(const QJsonObject& snapshot)
 {
     const auto event = snapshot.value("event");
-    if (event == "firmware_event") return false;
+    if (event == "firmware_event" || event == "upload_monitor") return false;
     // A synthetic pause/resume can copy fields from the preceding snapshot.
     return !((event == "operation_completed" || event == "operation_failed") &&
              snapshot.value("status_refresh").toBool());
