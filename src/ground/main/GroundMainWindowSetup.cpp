@@ -81,9 +81,7 @@ private:
             const int available = scroll_->viewport()->width() - margins.left() - margins.right();
             const int serialWidth = std::max(serial_->minimumSizeHint().width(), serial_->sizeHint().width());
             const int motionWidth = motion_->minimumSizeHint().width();
-            constexpr int kSideBySideMinimumAvailableWidth = 1200;
-            const bool sideBySide = available >= kSideBySideMinimumAvailableWidth &&
-                                    available >= serialWidth + layout_->horizontalSpacing() + motionWidth;
+            const bool sideBySide = available >= serialWidth + layout_->horizontalSpacing() + motionWidth;
             if (sideBySide == side_by_side_ && initialized_) return;
             initialized_ = true;
             side_by_side_ = sideBySide;

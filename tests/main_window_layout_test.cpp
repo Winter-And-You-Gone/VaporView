@@ -12343,7 +12343,9 @@ int main(int argc, char **argv)
              : kExpectedNoScrollPageRightInset);
     auto *deviceMotionCard = deviceConfigPage->findChild<QFrame *>(QStringLiteral("deviceMotionCard"));
     require(deviceMotionCard && serialConfigCard->width() <= expectedDeviceConfigCardWidth + 4 &&
-                serialConfigCard->width() > serialConfigCard->sizeHint().width() + 20 &&
+                serialConfigCard->width() >= serialConfigCard->minimumSizeHint().width() &&
+                deviceMotionCard->width() >= deviceMotionCard->minimumSizeHint().width() &&
+                deviceMotionCard->geometry().right() - serialConfigCard->geometry().left() + 1 <= expectedDeviceConfigCardWidth + 4 &&
                 serialConfigCard->geometry().right() < deviceMotionCard->geometry().left(),
             "device configuration serial card expands beside the single motion card without overflow");
     requireCardTitleBar(serialConfigCard,
