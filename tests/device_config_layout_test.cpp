@@ -1092,6 +1092,8 @@ int main(int argc, char **argv)
                           << " motion minimum=" << motionCard->minimumSizeHint().width() << '\n';
             require(motionBounds.left() > serialBounds.right() && motionBounds.top() == serialBounds.top(),
                     "default FPGA motion card sits alongside serial devices at desktop widths");
+            if (width >= 2000)
+                require(serialCard->width() > serialCard->sizeHint().width() + 20, "serial card expands on wide desktops");
             require(scrollArea->horizontalScrollBar()->maximum() == 0, "both cards fit horizontally");
             auto *emTab = motionCard->findChild<QPushButton *>("deviceAttenuatorTab");
             auto *fpgaTab = motionCard->findChild<QPushButton *>("deviceStepperTab");
@@ -1214,7 +1216,7 @@ int main(int argc, char **argv)
                 "narrow layout stacks motion below devices");
         require(motionCard->minimumWidth() == minimumWidth, "narrow layout preserves motion minimum width");
         const auto contentMargins = scrollArea->widget()->layout()->contentsMargins();
-        const int summaryWidth = linkStatusCard->minimumSizeHint().width() + contentMargins.left() + contentMargins.right();
+        const int summaryWidth = linkStatusCard->parentWidget()->minimumSizeHint().width() + contentMargins.left() + contentMargins.right();
         require(scrollArea->widget()->width() <= std::max(scrollArea->viewport()->width(), summaryWidth) + 2,
                 "stacked cards do not make the page wider than the telemetry summary requires");
         motionCard->findChild<QPushButton *>("deviceStepperTab")->click();
