@@ -618,7 +618,16 @@ int main(int argc,char **argv) {
     int submitted=0;FpgaControlConfig requested;QString requestedSection;
     QObject::connect(&page,&FpgaControlPage::applyRequested,&page,[&](const FpgaControlConfig &v,const QString &section){++submitted;requested=v;requestedSection=section;});
     page.setConnectionState(true,false,"GP01");
-    auto *rate=page.findChild<QDoubleSpinBox*>("fpgaAdcRate");rate->setValue(500000);
+    auto *rate=page.findChild<QDoubleSpinBox*>("fpgaAdcRate");
+    auto *spi=page.findChild<QDoubleSpinBox*>("fpga0DacSpi");
+    auto *updates=page.findChild<QDoubleSpinBox*>("fpga0Update");
+    rate->setValue(2000000);spi->setValue(20000000);spi->stepUp();updates->setValue(884956);
+    page.setHardwareValues({{0x4014,1960784},{0x303c,22222222},{0x202c,884955},{0x3040,884956},{0x2048,113}});
+    require(updates->maximum()==884956 && rate->value()==2000000 && spi->value()==22222223 && updates->value()==884956
+        && page.findChild<QLabel*>("fpga0DacSpiActual")->text().contains("22222222")
+        && page.findChild<QLabel*>("fpga0UpdateActual")->text().contains("884955"),"high rate requests remain distinct from hardware labels");
+    spi->stepDown();require(spi->value()==20000000,"SPI stepping skips the unsupported range");
+    updates->setValue(500000);rate->setValue(500000);
     page.setHardwareValues({{0x4014,1000000}});
     require(rate->value()==500000,"readback must not overwrite user edits");
     require(page.findChild<QLabel*>("fpgaAdcRateActual")->text().contains("1000000"),"actual rate independently displayed");

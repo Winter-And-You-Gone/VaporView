@@ -8,6 +8,7 @@
 #include "FpgaAdvancedParameters.h"
 #include "FpgaExtensions.h"
 #include "FpgaDliaSos.h"
+#include "FpgaRates.h"
 #include "FpgaParameterStorage.h"
 #include "FpgaUartExchange.h"
 #include "Tec103GpioProtocol.h"
@@ -31,6 +32,11 @@ namespace VaporView::Ground::Devices
 namespace {
 // The SPI busy bit toggles during normal waveform writes.
 constexpr quint32 kDacReadyMask = 0x86, kDacReady = 0x02;
+bool dualFast(const QMap<quint32,quint32>& regs)
+{
+    // ADC/DLIA IDs did not change. Require the matching pair of DAC 1.5 IDs.
+    return regs.value(0x3000)==FpgaRates::dacId(0,5) && regs.value(0x3100)==FpgaRates::dacId(1,5);
+}
 constexpr qint64 kDropWarningCooldownMs = 60000;
 constexpr quint32 kBases[] = {0x2000,0x2100,0x3000,0x3100,0x4000,0x4100,0x5000,0x5100,
                               0x6000,0x6100,0x6200,0x6300,0x6400,0x6500,0x6600};
@@ -585,7 +591,7 @@ bool FpgaDeviceController::versionsMatch(QString *detail) const
     for(quint32 base:{0x5000u,0x5100u}) {
         const auto profile=registers_.value(base+0x24);
         const bool custom=profile>=0x80000002u && profile<=0x80000008u;
-        if(profile!=0x00040101 && profile!=0x00040102 && !(custom && registers_.value(base+0xf0)==FpgaDliaSos::Api)) {
+        if(profile!=0x00040101 && profile!=0x00040102 && !(profile==FpgaRates::FastProfile && dualFast(registers_)) && !(custom && registers_.value(base+0xf0)==FpgaDliaSos::Api)) {
             if(detail)*detail=QStringLiteral("DLIA 滤波器版本无法识别：%1。").arg(hex(profile));return false;
         }
     }
@@ -1092,6 +1098,7 @@ void FpgaDeviceController::resetAcquisition()
     // Soft reset preserves shadow settings. Commit those actual settings,
     // rather than replacing the user's parameters with host defaults.
     commit(0x20,0x4000);
+    commit(0x21,0x4100);
     for (quint32 b:{0x4000u,0x4100u}) waitFor(b+8,0x96,0x12);
     for (quint32 b:{0x5000u,0x5100u}) {
         commit(quint16(0x30+(b-0x5000)/0x100),b);
@@ -1160,27 +1167,38 @@ void FpgaDeviceController::applyConfiguration(const FpgaControlConfig& config, c
     const bool ai8=combined || section=="ai8";
     if (!wms && !dlia && !acquisition && !ai8) { fail(QStringLiteral("未知参数分区。")); return; }
     if (wms && !validateWms(config)) return;
-    const quint32 adcRate=acquisition?config.adcRateHz:registers_.value(0x4014);
-    for(int ch=0;ch<2;++ch) {
+    const bool fastFirmware=dualFast(registers_);
+    if(acquisition && (config.adcRateHz<1000 || config.adcRateHz>(fastFirmware?FpgaRates::AdcMaxRequest:1000000u))) {
+        fail(QStringLiteral("当前双 AD4630 固件不支持该采样率；超过 1 MHz 需要双 DAC 1.5 高速固件。"));return;
+    }
+    const quint32 adcRate=acquisition?FpgaRates::adcActual(config.adcRateHz):registers_.value(0x4014);
+    const bool rateChanged=acquisition && adcRate!=registers_.value(0x4014);
+    if(acquisition && adcRate>1000000 && (config.adcExpectedPoints[0] || config.adcExpectedPoints[1])) {
+        fail(QStringLiteral("高速 ADC 周期点数可能交替变化，请将双路周期点数设为 0 后再提交。"));return;
+    }
+    if(rateChanged && fastFirmware && ((registers_.value(0x2004)|registers_.value(0x2104))&1)) {
+        fail(QStringLiteral("请先停止双路扫描，再修改 ADC 采样率。"));return;
+    }
+    // ADC-only changes must re-commit both live DLIA shadows, not unrelated UI drafts.
+    const bool rebind=rateChanged && fastFirmware;
+    if(acquisition || dlia)for(int ch=0;ch<2;++ch) {
         const quint32 base=0x5000+ch*0x100;
-        if((registers_.value(base+0x24)&0x80000000u) && acquisition && adcRate!=registers_.value(base+0xe8)) {
-            fail(QStringLiteral("自定义 SOS 与 ADC 采样率绑定；请先显式切回内置滤波，再修改采样率并重新设计 SOS。"));return;
+        const auto output=dlia?config.dlia[ch].outputRateHz:registers_.value(base+0x1c);
+        if((dlia || rebind) ? (!output || output>adcRate/8) : registers_.value(base+0x4c)>adcRate/8) {
+            fail(QStringLiteral("DLIA 请求输出率须为正且不能超过 ADC 实际采样率的 1/8。"));return;
         }
-    }
-    if(dlia)for(int ch=0;ch<2;++ch) {
-        if(registers_.value(0x5024+ch*0x100)&0x80000000u)continue;
-        const auto& d=config.dlia[ch];
-        if(!FpgaExtensions::cutoff(d.cutoffHz) || (d.cutoffHz!=1000 && (!(extensions()&FpgaExtensions::DliaCutoff) || adcRate!=1000000))) {
-            fail(QStringLiteral("截止频率档位不合法，或非默认档位不满足固件能力及标称 1 MHz 采样率要求。"));return;
+        if(registers_.value(base+0x24)&0x80000000u) {
+            if(adcRate!=registers_.value(base+0xe8)) {
+                fail(QStringLiteral("自定义 SOS 与 ADC 实际采样率绑定；请先显式切回内置滤波，再修改采样率并重新设计 SOS。"));return;
+            }
+            continue;
         }
-    }
-    if ((acquisition && (adcRate<1000 || adcRate>1000000)) ||
-        (dlia && (config.dlia[0].outputRateHz==0 || config.dlia[1].outputRateHz==0 ||
-        config.dlia[0].outputRateHz>adcRate/8 || config.dlia[1].outputRateHz>adcRate/8))) {
-        fail(QStringLiteral("采样率或 DLIA 输出率超出当前双 AD4630 接口范围。")); return;
-    }
-    if (acquisition && !dlia && (registers_.value(0x504c)>adcRate/8 || registers_.value(0x514c)>adcRate/8)) {
-        fail(QStringLiteral("请先降低 DLIA 输出率，再降低 ADC 采样率。")); return;
+        if(!dlia && !rebind)continue;
+        const auto cutoff=dlia?config.dlia[ch].cutoffHz:registers_.value(base+0x58,1000);
+        if(!FpgaExtensions::cutoff(cutoff) || (cutoff!=1000 && !(extensions()&FpgaExtensions::DliaCutoff))
+            || !FpgaRates::builtinSupported(adcRate,cutoff)) {
+            fail(QStringLiteral("ADC 实际率 %1 Hz 不支持当前内置低通档位；中间高速率需要匹配的自定义 SOS。").arg(adcRate));return;
+        }
     }
     if (ai8 && (config.ai8.slaveAddress<1 || config.ai8.slaveAddress>80 || config.ai8.channel<1 || config.ai8.channel>8
         || config.ai8.pollIntervalMs<1 || config.ai8.pollIntervalMs>3600000
@@ -1221,17 +1239,29 @@ void FpgaDeviceController::applyConfiguration(const FpgaControlConfig& config, c
         for(int ch=0;ch<2;++ch) {const quint32 a=0x401c+ch*0x100;write(a,config.adcExpectedPoints[ch]);verify(a,config.adcExpectedPoints[ch]);}
         write(0x4030,config.adcCnvTicks);verify(0x4030,config.adcCnvTicks);
         write(0x4034,config.adcBusyTimeoutTicks);verify(0x4034,config.adcBusyTimeoutTicks);
-        commit(0x20,0x4000); read(0x4014); read(0x4114);
+        commit(0x20,0x4000);
+        // ADC1 shares the clock, but has its own EXPECTED_PER_CYCLE shadow.
+        commit(0x21,0x4100);
+        verify(0x4014,adcRate); verify(0x4114,adcRate);
     }
-    if (dlia) for (int ch=0; ch<2; ++ch) {
+    if (dlia || rebind) for (int ch=0; ch<2; ++ch) {
         const auto &d=config.dlia[ch]; const quint32 b=0x5000+quint32(ch)*0x100;
-        const quint32 vals[]={d.referenceMilliHz,d.phase1,d.phase2,d.outputRateHz,d.mode};
-        for (quint32 i=0;i<5;++i) { write(b+0x10+i*4,vals[i]); verify(b+0x10+i*4,vals[i]); }
-        write(b+0x40,d.fragmentPoints);verify(b+0x40,d.fragmentPoints);
         const bool builtin=!(registers_.value(b+0x24)&0x80000000u);
-        if(builtin && (extensions()&FpgaExtensions::DliaCutoff)) {write(b+0x58,d.cutoffHz);verify(b+0x58,d.cutoffHz);}
-        commit(quint16(0x30+ch),b); read(b+0x4c,2);
-        if(builtin && (extensions()&FpgaExtensions::DliaCutoff))verify(b+0x5c,d.cutoffHz);
+        if(dlia) {
+            const quint32 vals[]={d.referenceMilliHz,d.phase1,d.phase2,d.outputRateHz,d.mode};
+            for (quint32 i=0;i<5;++i) { write(b+0x10+i*4,vals[i]); verify(b+0x10+i*4,vals[i]); }
+            write(b+0x40,d.fragmentPoints);verify(b+0x40,d.fragmentPoints);
+            if(builtin && (extensions()&FpgaExtensions::DliaCutoff)) {write(b+0x58,d.cutoffHz);verify(b+0x58,d.cutoffHz);}
+        }
+        commit(quint16(0x30+ch),b);
+        const auto factor=FpgaRates::ceilDiv(adcRate,dlia?d.outputRateHz:registers_.value(b+0x1c));
+        verify(b+0x50,factor);verify(b+0x4c,adcRate/factor);
+        if(fastFirmware) {
+            verify(b+0xfc,adcRate);
+            verify(b+0xe8,builtin && adcRate<=1000000?1000000:adcRate);
+            if(builtin)verify(b+0x24,adcRate==FpgaRates::AdcFast?FpgaRates::FastProfile:0x00040101);
+        }
+        if(dlia && builtin && (extensions()&FpgaExtensions::DliaCutoff))verify(b+0x5c,d.cutoffHz);
     }
     callback([this, config, section, acquisition, dlia, ai8] {
         if (section == "all") {
@@ -1261,8 +1291,17 @@ bool FpgaDeviceController::validateWms(const FpgaControlConfig& config)
     for (int ch = 0; ch < 2; ++ch) {
         const auto& w = config.wms[ch];
         const auto& dac = config.dac[ch];
+        const auto id=registers_.value(0x3000+ch*0x100);
+        const auto minor=id==FpgaRates::dacId(ch,5)?5u:id==FpgaRates::dacId(ch,4)?4u:3u;
+        const auto maximum=FpgaRates::capacity(dac.spiClockHz,minor);
+        if(!maximum || w.updateRateHz>maximum) {
+            fail(QStringLiteral("DAC%1 不支持该 SPI 或更新率（当前请求组合上限 %2 Hz）。高速档需 DAC 1.5，SPI 请求 22222223 Hz。").arg(ch).arg(maximum),true,true);return false;
+        }
+        if((dac.spiClockHz==FpgaRates::SpiDdrRequest || registers_.value(0x3024+ch*0x100)==FpgaRates::SpiDdrRequest)
+            && ((registers_.value(0x2004)|registers_.value(0x2104)|registers_.value(0x3004)|registers_.value(0x3104))&1)) {
+            fail(QStringLiteral("高速 SPI 切换会重新初始化 DAC，请先停止双路扫描并关闭双路 DAC。"),true,true);return false;
+        }
         if (!w.scanMilliHz || !w.sineMilliHz || !w.updateRateHz || w.phaseMode > 2
-            || !dac.spiClockHz || dac.spiClockHz > 20000000
             || (dac.deviceCtrl > 0x3ff || dac.clearCode > 0xfffff
                 || dac.minCode > dac.maxCode || dac.maxCode > 0xfffff)) {
             fail(QStringLiteral("%1 的波形或 DAC 参数不合法。").arg(VaporView::WaterCalibrationUnits::opticalChannel(ch)), true, true);
@@ -1280,14 +1319,27 @@ void FpgaDeviceController::queueWmsConfiguration(FpgaControlConfig config)
         const QMap<quint32,quint32> dacWords{{0x10,dac.deviceCtrl},{0x14,dac.clearCode},
             {0x18,dac.minCode},{0x1c,dac.maxCode},{0x24,dac.spiClockHz},{0x34,dac.gain},{0x38,quint32(dac.offset)}};
         for (auto i=dacWords.cbegin();i!=dacWords.cend();++i) { write(db+i.key(),i.value()); verify(db+i.key(),i.value()); }
+        const bool ddr=dac.spiClockHz==FpgaRates::SpiDdrRequest || registers_.value(db+0x24)==FpgaRates::SpiDdrRequest;
         const auto &w=config.wms[ch]; const quint32 b=0x2000+quint32(ch)*0x100;
+        if(ddr) {
+            // DAC IDs are not COMMIT_CONFIG sources. Use disabled register commits
+            // to verify capacity before the coordinated WMS/DAC transaction.
+            waitFor(b+8,0x0d,0);waitFor(db+8,0x8f,kDacReady);
+            write(db+4,4);waitFor(db+8,0x8f,kDacReady);
+            verify(db+0x40,FpgaRates::capacity(dac.spiClockHz,5));
+        }
         const quint32 vals[]={w.scanMilliHz,quint32(w.scanAmplitude),quint32(w.bias),w.sineMilliHz,
             quint32(w.sineAmplitude),w.phase,w.updateRateHz};
         for (quint32 i=0;i<7;++i) { write(b+0x10+i*4,vals[i]); verify(b+0x10+i*4,vals[i]); }
         write(b+0x40,w.phaseMode); verify(b+0x40,w.phaseMode);
-        // WMS COMMIT coordinates the DAC and restores the existing WMS enable.
-        commit(quint16(0x10+ch),b); read(b+0x2c,1);
+        commit(quint16(0x10+ch),b); // Commit both modules through the WMS source.
         waitFor(db+8,kDacReadyMask,kDacReady);
+        const auto ticks=FpgaRates::ceilDiv(FpgaRates::Clock,w.updateRateHz);
+        const auto actual=FpgaRates::Clock/ticks;
+        verify(b+0x2c,actual);
+        if(registers_.value(db)==FpgaRates::dacId(ch,5)) {
+            verify(b+0x48,ticks);verify(db+0x3c,FpgaRates::spiActual(dac.spiClockHz,actual));
+        }
     }
     callback([this, config] {
         configuration_.wms = config.wms;
@@ -1301,7 +1353,6 @@ void FpgaDeviceController::setAcquisition(bool enable, bool enableDacs, std::opt
     if (!ready_ || !begin(enable?QStringLiteral("启动采集"):QStringLiteral("停止并排空采集"))) return;
     if (enable) {
         const auto desired = config.value_or(configuration_);
-        if (enableDacs && !validateWms(desired)) return;
         if (!enableUpload()) return;
         queueAcquisitionStart(enableDacs, desired);
     } else {
@@ -1319,14 +1370,16 @@ void FpgaDeviceController::setAcquisition(bool enable, bool enableDacs, std::opt
 
 void FpgaDeviceController::queueAcquisitionStart(bool enableDacs, const FpgaControlConfig& config)
 {
+    const bool deviceWmsReady = registers_.value(FpgaParameterStorage::ApiAddress)==FpgaParameterStorage::Api
+        && registers_.value(0x202c)!=0 && registers_.value(0x212c)!=0;
+    const bool apply=enableDacs && !wmsApplied_ && !deviceWmsReady;
+    if(apply && !validateWms(config))return;
     trackConnection(0);
     // DLIA stop latches cycle_partial; enable alone cannot clear it. Reset
     // only after both ADC producers and DLIA consumers have drained. ADC0
     // reset also reinitializes the shared PHY, so both lanes must be idle.
     stopAndDrain();
-    const bool deviceWmsReady = registers_.value(FpgaParameterStorage::ApiAddress)==FpgaParameterStorage::Api
-        && registers_.value(0x202c)!=0 && registers_.value(0x212c)!=0;
-    if (enableDacs && !wmsApplied_ && !deviceWmsReady) {
+    if (apply) {
         queueWmsConfiguration(config);
         persistParameters(FpgaParameterStorage::saveLast(FpgaParameterStorage::Wms));
         callback([this] { extensionResult_["wms_applied"] = true; });

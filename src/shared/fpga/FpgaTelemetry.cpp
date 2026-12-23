@@ -1,6 +1,7 @@
 #include "SerialBaudRateCapabilities.h"
 #include "FpgaTelemetry.h"
 #include "FpgaControlConfig.h"
+#include "FpgaRates.h"
 #include "FpgaAdvancedParameters.h"
 #include "FpgaExtensions.h"
 #include <QJsonArray>
@@ -176,7 +177,14 @@ bool validateControl(const QJsonObject& control, QString *error)
             keys << "section";
             if (!control.value("section").isString() || !QStringList{"all","wms","dlia","acquisition","adc","ai8"}.contains(control.value("section").toString())) return fail();
         }
-        if (!control.value("configuration").isObject() || !(control.value("section").toString("all")=="all" ? configurationValid(control.value("configuration").toObject()) : configurationShapeValid(control.value("configuration").toObject()))) return fail();
+        const auto section=control.value("section").toString("all");
+        const auto object=control.value("configuration").toObject();
+        if (!(section=="all" ? configurationValid(object) : configurationShapeValid(object))) return fail();
+        const auto config=FpgaControlConfig::fromJson(object);
+        if((section=="all" || section=="adc" || section=="acquisition") &&
+           (config.adcRateHz<1000 || config.adcRateHz>FpgaRates::AdcMaxRequest))return fail();
+        if(section=="all" || section=="wms")for(int ch=0;ch<2;++ch)
+            if(config.wms[ch].updateRateHz>FpgaRates::capacity(config.dac[ch].spiClockHz,5))return fail();
     } else if (op == "acquisition" || op == "wms" || op == "dac" || op == "sensor" || op == "raw") {
         keys << "enabled";
         if (!control.value("enabled").isBool()) return fail();

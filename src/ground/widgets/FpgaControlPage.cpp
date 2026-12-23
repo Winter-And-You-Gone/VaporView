@@ -13,6 +13,7 @@
 #include "FpgaAdvancedParameters.h"
 #include "FpgaExtensions.h"
 #include "FpgaDliaSos.h"
+#include "FpgaRates.h"
 #include "ground/wave/FpgaTrendPeak.h"
 #include "ground/wave/WavePlotFrame.h"
 #include "shared/theme/SingleLevelPopupComboBox.h"
@@ -86,6 +87,22 @@ void dispatchSimulationWhenIdle(QPointer<VaporView::Ground::Devices::FpgaDeviceC
     }
     action();
 }
+class DacSpiInput final : public QDoubleSpinBox {
+public:
+    using QDoubleSpinBox::QDoubleSpinBox;
+    QValidator::State validate(QString& text,int& pos) const override {
+        const auto state=QDoubleSpinBox::validate(text,pos);
+        if(state==QValidator::Acceptable && !VaporView::FpgaRates::validSpi(quint32(valueFromText(text))))return QValidator::Invalid;
+        return state;
+    }
+    void stepBy(int steps) override {
+        using namespace VaporView::FpgaRates;
+        if(steps>0 && value()+steps>SpiDefault)setValue(SpiDdrRequest);
+        else if(steps<0 && value()>SpiDefault)setValue(SpiDefault);
+        else QDoubleSpinBox::stepBy(steps);
+    }
+};
+
 class ConnectionStatusLabel final : public QLabel {
 public:
     explicit ConnectionStatusLabel(QWidget *parent) : QLabel(parent) {
@@ -640,7 +657,7 @@ FpgaControlPage::FpgaControlPage(QWidget *parent, QVBoxLayout *motionLayout, QVB
     auto *shared=card(common,commonLayout,QStringLiteral("双路 ADC 采样设置"),QStringLiteral("Dual ADC sampling settings"),QStringLiteral("timer")); auto *sl=new QGridLayout(shared);
     auto field=[this](QGridLayout *layout,int row,const char *zh,const char *en,const QString &name,quint32 address,double min,double max,int decimals,
                       std::function<double(const FpgaControlConfig&)> read,std::function<void(FpgaControlConfig&,double)> write,int column=0) {
-        auto *input=new QDoubleSpinBox(this); input->setObjectName(name); input->setDecimals(decimals); input->setRange(min,max); input->setKeyboardTracking(false);
+        auto *input=name.endsWith("DacSpi")?new DacSpiInput(this):new QDoubleSpinBox(this); input->setObjectName(name); input->setDecimals(decimals); input->setRange(min,max); input->setKeyboardTracking(false);
         input->setAccessibleName(QString::fromUtf8(zh));
         auto *title=new QLabel(this);title->setObjectName(name+"Label");title->setWordWrap(true);
         label(title,QString::fromUtf8(zh),QString::fromUtf8(en));title->setBuddy(input);layout->addWidget(title,row,column);
@@ -653,13 +670,13 @@ FpgaControlPage::FpgaControlPage(QWidget *parent, QVBoxLayout *motionLayout, QVB
         connect(input,&QDoubleSpinBox::valueChanged,this,[this]{emit configurationChanged(configuration());});
         return input;
     };
-    field(sl,0,"请求采样率 / Hz","Requested sampling / Hz","fpgaAdcRate",0x4014,1,1000000,0,[](const auto &c){return c.adcRateHz;},[](auto &c,double v){c.adcRateHz=quint32(v);});
+    field(sl,0,"请求采样率 / Hz","Requested sampling / Hz","fpgaAdcRate",0x4014,1000,VaporView::FpgaRates::AdcMaxRequest,0,[](const auto &c){return c.adcRateHz;},[](auto &c,double v){c.adcRateHz=quint32(v);});
     field(sl,1,"CNV 脉宽 / 10 ns","CNV width / 10 ns","fpgaAdcCnvTicks",0x4030,2,20,0,[](const auto& c){return c.adcCnvTicks;},[](auto& c,double v){c.adcCnvTicks=quint32(v);});
     field(sl,2,"BUSY 超时 / 10 ns","BUSY timeout / 10 ns","fpgaAdcBusyTimeout",0x4034,40,1000000,0,[](const auto& c){return c.adcBusyTimeoutTicks;},[](auto& c,double v){c.adcBusyTimeoutTicks=quint32(v);});
     for(int ch=0;ch<2;++ch)field(sl,ch,ch?"ADC1 周期点数":"ADC0 周期点数",ch?"ADC1 points/cycle":"ADC0 points/cycle",QString("fpgaAdcExpected%1").arg(ch),0x401c+ch*0x100,0,4294967295.0,0,[ch](const auto& c){return c.adcExpectedPoints[ch];},[ch](auto& c,double v){c.adcExpectedPoints[ch]=quint32(v);},3);
     auto *timingHint=new QLabel(shared);
-    label(timingHint,QStringLiteral("ADC0 (1368 nm) 与 ADC1 (816 nm) 共用采样率、脉宽和超时。周期点数设为 0 可关闭该路校验。应用后请重新开始采集。"),
-          QStringLiteral("ADC0 (1368 nm) and ADC1 (816 nm) share rate, pulse width and timeout. Set points to 0 to skip a channel check. Restart after applying."));
+    label(timingHint,QStringLiteral("ADC0 (1368 nm) 与 ADC1 (816 nm) 共用采样率、脉宽和超时。高速档请求 2000000，实际 1960784 Hz；周期点数请设为 0。改速前停扫，应用后重新开始采集。"),
+          QStringLiteral("ADC0 (1368 nm) and ADC1 (816 nm) share rate, pulse width and timeout. Fast: request 2000000, actual 1960784 Hz. Set points to 0. Stop scans before changing rate; restart after applying."));
     timingHint->setWordWrap(true);timingHint->setProperty("fpgaSecondaryText",true);sl->addWidget(timingHint,3,0,1,6);
     auto *adcActions=new QGridLayout;
     sl->addLayout(adcActions,2,3,1,3);
@@ -738,7 +755,7 @@ FpgaControlPage::FpgaControlPage(QWidget *parent, QVBoxLayout *motionLayout, QVB
         };
         wf("扫描频率 / Hz","Scan / Hz","Scan",0x10,0.001,1000,&FpgaControlConfig::Wms::scanMilliHz,1000);
         wf("调制频率 / Hz","Modulation / Hz","Sine",0x1c,0.001,100000,&FpgaControlConfig::Wms::sineMilliHz,1000);
-        wf("请求更新率 / Hz","Requested update / Hz","Update",0x2c,1,1000000,&FpgaControlConfig::Wms::updateRateHz);
+        wf("请求更新率 / Hz","Requested update / Hz","Update",0x2c,1,VaporView::FpgaRates::DdrCapacity,&FpgaControlConfig::Wms::updateRateHz);
         const double codesPerVolt = WmsQ31Scale / WmsOutputFullScaleV;
         const double maxV = std::numeric_limits<qint32>::max() / codesPerVolt;
         wf("锯齿峰峰值 / Vpp","Sawtooth / Vpp","ScanAmplitude",0x14,-2*WmsOutputFullScaleV,2*maxV,&FpgaControlConfig::Wms::scanAmplitude,codesPerVolt/2);
@@ -788,10 +805,12 @@ FpgaControlPage::FpgaControlPage(QWidget *parent, QVBoxLayout *motionLayout, QVB
         dacf("DAC 清除码","DAC clear code","Clear",0x14,0,1048575,&FpgaControlConfig::Dac::clearCode);
         dacf("DAC 下限码","DAC minimum code","Min",0x18,0,1048575,&FpgaControlConfig::Dac::minCode);
         dacf("DAC 上限码","DAC maximum code","Max",0x1c,0,1048575,&FpgaControlConfig::Dac::maxCode);
-        dacf("请求 SPI 频率 / Hz","Requested SPI clock / Hz","Spi",0x3c,1,20000000,&FpgaControlConfig::Dac::spiClockHz);
+        dacf("请求 SPI / Hz（≤20000000 或 22222223）","SPI request / Hz (≤20000000 or 22222223)","Spi",0x3c,1,VaporView::FpgaRates::SpiDdrRequest,&FpgaControlConfig::Dac::spiClockHz);
         dacf("DAC 增益 / UQ2.30","DAC gain / UQ2.30","Gain",0x34,0,4294967295.0,&FpgaControlConfig::Dac::gain);
         dacf("DAC 偏移码","DAC offset code","Offset",0x38,-2147483648.0,2147483647.0,&FpgaControlConfig::Dac::offset);
         const quint32 dac=0x3000+channel*0x100;
+        readback(grid,row++,1,2,dac+0x40,QStringLiteral("当前更新请求上限 / Hz"),QStringLiteral("Active update request limit / Hz"));
+        readback(grid,row++,1,2,w+0x48,QStringLiteral("更新周期 / 10 ns"),QStringLiteral("Update period / 10 ns"));
         readback(grid,row++,1,2,w+8,QStringLiteral("WMS 状态"),QStringLiteral("WMS status"),"WMS");
         readback(grid,row++,1,2,w+12,QStringLiteral("WMS 错误寄存器"),QStringLiteral("WMS error register"));
         readback(grid,row++,1,2,dac+8,QStringLiteral("DAC 状态"),QStringLiteral("DAC status"),"DAC");
@@ -2419,7 +2438,7 @@ void FpgaControlPage::setUiTestState(bool enabled, bool dataStalled, bool partia
         simulation_.savedUsb=usbDiscovery_;simulation_.savedUsbRemote=usbRemote_;simulation_.savedUsbAvailable=usbHostAvailable_;
         const auto firmware=property("fpgaHistoricalExtensionsFixture").toBool()
             ? VaporView::Ground::Devices::FpgaSimulatorFirmware::HistoricalExtensions
-            : VaporView::Ground::Devices::FpgaSimulatorFirmware::Rd105Integrated;
+            : VaporView::Ground::Devices::FpgaSimulatorFirmware::SosPps;
         auto transport=VaporView::Ground::Devices::makeFpgaUsbSimulator(nullptr,
             VaporView::Ground::Devices::FpgaSimulatorStartup::Idle,firmware);
         const auto discovery=transport->discoverDevices();
