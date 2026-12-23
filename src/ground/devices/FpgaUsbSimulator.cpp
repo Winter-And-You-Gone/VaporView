@@ -3,6 +3,7 @@
 #include "Ai8TemperatureControllerProtocol.h"
 #include "FpgaAdvancedParameters.h"
 #include "FpgaControlConfig.h"
+#include "FpgaRates.h"
 #include "ground/devices/FpgaSimulatorTrajectory.h"
 #include "FpgaVlp1.h"
 #include "FpgaExtensions.h"
@@ -169,7 +170,7 @@ public:
         : FpgaUsbSimulator(parent), startup_(startup), mode_(mode), ai8Parameters_(firmware == FpgaSimulatorFirmware::HistoricalExtensions || firmware == FpgaSimulatorFirmware::SkySimulation),
           hcd2Scan_(firmware == FpgaSimulatorFirmware::SkySimulation || firmware == FpgaSimulatorFirmware::Hcd2Ai8Scan || firmware == FpgaSimulatorFirmware::Rd105Integrated || firmware==FpgaSimulatorFirmware::SosPps),
           rd105_(ai8Parameters_ || firmware == FpgaSimulatorFirmware::Rd105Integrated || firmware==FpgaSimulatorFirmware::SosPps),
-          sosPps_(firmware==FpgaSimulatorFirmware::SosPps)
+          sosPps_(firmware==FpgaSimulatorFirmware::SosPps || firmware==FpgaSimulatorFirmware::SkySimulation)
     { initialize(); clock_.start(); }
     bool open(const QString &) override
     {
@@ -415,6 +416,10 @@ private:
                 quint32(w.sineAmplitude),w.phase,w.updateRateHz};
             for (int i = 0; i < 7; ++i) regs_[0x2010 + offset + i * 4] = values[i];
             regs_[0x2040 + offset] = w.phaseMode; regs_[0x202c + offset] = w.updateRateHz;
+            regs_[0x2048+offset]=FpgaRates::ceilDiv(FpgaRates::Clock,w.updateRateHz);
+            regs_[0x3000+offset]=FpgaRates::dacId(ch,sosPps_?5:3);
+            regs_[0x3040+offset]=FpgaRates::capacity(defaults.dac[ch].spiClockHz,sosPps_?5:3);
+            regs_[0x50e8+offset]=defaults.adcRateHz;
             const auto &dac = defaults.dac[ch];
             regs_[0x3010 + offset] = dac.deviceCtrl; regs_[0x3014 + offset] = dac.clearCode;
             regs_[0x301c + offset] = dac.maxCode; regs_[0x3024 + offset] = dac.spiClockHz;
@@ -509,6 +514,8 @@ private:
             if(value&2) {regs_[0x610c]=0;regs_[0x6144]=regs_[0x6148]=regs_[0x6150]=regs_[0x6154]=0;}
             return;
         }
+        if((address==0x2004 || address==0x2104) && (value&4))commitWms(base);
+        if((address==0x3004 || address==0x3104) && (value&4))commitDac(base);
         if (address >= 0x2000 && address <= 0x5104 && (address & 255) == 4) setControl(base, value);
         else if (address >= 0x6000 && address <= 0x6a0c && (address & 255) == 12) regs_[address] &= ~value;
         else regs_[address] = value;
@@ -665,32 +672,55 @@ private:
             if(code)++regs_[0x6258];else ++regs_[0x6254];
         }
     }
-    void commit(quint16 source)
+    void commitDac(quint32 dac)
     {
-        if (source == 0x20) regs_[0x4014] = regs_[0x4114] = regs_[0x4010];
+        const auto spi=regs_.value(dac+0x24);
+        activeSpi_[(dac-0x3000)/0x100]=spi;
+        regs_[dac+0x40]=FpgaRates::capacity(spi,sosPps_?5:3);
+        regs_[dac+0x3c]=FpgaRates::spiActual(spi,regs_.value(dac-0x1000+0x2c));
+    }
+    void commitWms(quint32 base)
+    {
+        const auto ticks=FpgaRates::ceilDiv(FpgaRates::Clock,regs_.value(base+0x28));
+        regs_[base+0x48]=ticks;
+        regs_[base+0x2c]=FpgaRates::Clock/ticks;
+        regs_[base+0x103c]=FpgaRates::spiActual(activeSpi_[(base-0x2000)/0x100],regs_[base+0x2c]);
+    }
+    quint32 commit(quint16 source)
+    {
+        if (source == 0x20) {
+            adcTicks_=qMax(51u,FpgaRates::ceilDiv(FpgaRates::Clock,regs_[0x4010]));
+            regs_[0x4014]=regs_[0x4110]=regs_[0x4114]=FpgaRates::Clock/adcTicks_;
+        }
         if (source >= 0x30 && source <= 0x31) {
             const auto base = 0x5000 + (source - 0x30) * 0x100;
+            const auto input=regs_.value(0x4014), output=regs_.value(base+0x1c);
+            if(!output || output>input/8)return 7;
             if(sosPps_) {
                 const auto order=regs_.value(base+0x60);
-                if(order && ((regs_.value(base+0xf4)&0x38)!=0x38 || regs_.value(base+0xe0)!=regs_.value(0x4014)))regs_[base+0xc]|=16;
-                else {
-                    regs_[base+0x24]=order?(0x80000000u|order):0x00040102;
-                    regs_[base+0x64]=order;regs_[base+0xe8]=regs_[base+0xe0];regs_[base+0xec]=regs_[base+0xe4];
-                    regs_[base+0xf4]=(regs_[base+0xf4]&~7u)|(order?1:0);++regs_[base+0xf8];
+                if(order && ((regs_.value(base+0xf4)&0x38)!=0x38 || regs_.value(base+0xe0)!=input)) {
+                    regs_[base+0xc]|=16;return 7;
                 }
+                if(!order && !FpgaRates::builtinSupported(input,regs_.value(base+0x58)))return 7;
+                regs_[base+0x24]=order?(0x80000000u|order):(input==FpgaRates::AdcFast?FpgaRates::FastProfile:0x00040101);
+                regs_[base+0x64]=order;
+                regs_[base+0xe8]=order?regs_.value(base+0xe0):qMax(input,1000000u);
+                regs_[base+0xec]=order?regs_.value(base+0xe4):regs_.value(base+0x58);
+                regs_[base+0xf4]=(regs_[base+0xf4]&~7u)|(order?1:0);++regs_[base+0xf8];
             }
-            regs_[base + 0x4c] = regs_[base + 0x1c];
-            regs_[base + 0x50] = regs_[0x4014] / qMax(1u, regs_[base + 0x1c]);
+            regs_[base+0x50]=FpgaRates::ceilDiv(input,output);
+            regs_[base+0x4c]=input/regs_[base+0x50];
             regs_[base+0x5c]=regs_[base+0x58];
         }
         if (source >= 0x10 && source <= 0x11) {
             const auto base = 0x2000 + (source - 0x10) * 0x100;
-            const auto period = (100000000ull + qMax(1u, regs_[base + 0x28]) - 1) / qMax(1u, regs_[base + 0x28]);
-            regs_[base + 0x2c] = quint32(100000000ull / period);
             const auto dac = base + 0x1000;
-            const auto half = (100000000ull + 2ull * qMax(1u, regs_[dac + 0x24]) - 1) / (2ull * qMax(1u, regs_[dac + 0x24]));
-            regs_[dac + 0x3c] = quint32(100000000ull / (2 * half));
+            const auto request=regs_.value(base+0x28);
+            if(!request || request>FpgaRates::capacity(regs_.value(dac+0x24),sosPps_?5:3))return 7;
+            commitDac(dac);
+            commitWms(base);
         }
+        return 0;
     }
     void enqueue(FpgaVlp1::FrameType type, quint32 sequence, quint16 source, quint16 message,
                  const QByteArray &payload, quint64 ticks = 0, quint32 flags = 0, quint32 cycle = 0)
@@ -706,6 +736,16 @@ private:
         const auto base=address&~255u;
         const auto offset=address&255u;
         const bool enabled=regs_.value(base+4)&1;
+        if((address==0x2004 || address==0x2104) && (value&4)) {
+            const auto request=regs_.value(base+0x28);
+            if(!request || request>regs_.value(base+0x1040))return 7;
+        }
+        if(address==0x4110 || address==0x4014 || address==0x4114)return 6;
+        if(address==0x4010 && (value<1000 || value>(sosPps_?FpgaRates::AdcMaxRequest:1000000u)))return 7;
+        if(base==0x3000 || base==0x3100) {
+            if(offset==0x24 && (!FpgaRates::validSpi(value) || (!sosPps_ && value>FpgaRates::SpiDefault)))return 7;
+            if(offset==4 && (value&4) && (regs_.value(base-0x1000+4)&1))return 8;
+        }
         if(base==0x6500) {
             if(offset==0x60)return value==0 || value==2?0:7;
             if(offset==4)return value&~11u?7:0;
@@ -765,7 +805,7 @@ private:
         if(address==0x6a14 && (enabled || value!=2))return 7;
         if(address==0x6a1c && (enabled || value<1 || value>2))return 7;
         if(address==0x5058 || address==0x5158) {
-            if(!FpgaExtensions::cutoff(value) || (value!=1000 && regs_.value(0x4014)!=1000000))return 7;
+            if(!FpgaExtensions::cutoff(value) || !FpgaRates::builtinSupported(regs_.value(0x4014),value))return 7;
         }
         if(address==0x6680 || address==0x6a80) {
             if(!enabled || pendingParameters_.contains(base))return 6;
@@ -846,7 +886,7 @@ private:
             else {
                 const quint64 mask = qFromLittleEndian<quint64>(p.constData());
                 for (quint16 source : {0x10,0x11,0x12,0x13,0x20,0x21,0x30,0x31})
-                    if (mask & (quint64(1) << source)) commit(source);
+                    if (!status && (mask & (quint64(1) << source))) status=commit(source);
             }
         } else if (message == 4) {
             if (p.size() != 12 || !readable(word(p,0),ai8Parameters_,hcd2Scan_,rd105_)) status = 5;
@@ -1002,7 +1042,16 @@ private:
     {
         const quint32 offset = ch*0x100;
         const auto rate = regs_.value((raw ? 0x4014 : 0x504c)+offset);
-        const auto total = quint32(qBound<quint64>(32,quint64(rate)*1000/qMax(1u,regs_[0x2010+offset]),16384));
+        const auto scan=qMax(1u,regs_[0x2010+offset]);
+        quint64 points=quint64(rate)*1000/scan;
+        if(raw && sosPps_) {
+            // Carry fractional samples between cycles; never fabricate a truncated RAW cycle.
+            const quint64 denominator=quint64(scan)*adcTicks_;
+            const auto samples=quint64(FpgaRates::Clock)*1000+rawRemainder_[ch]%denominator;
+            points=samples/denominator;rawRemainder_[ch]=samples%denominator;
+            if(points>20480) {++regs_[0x701c];return;}
+        }
+        const auto total=quint32(qBound<quint64>(32,points,raw && sosPps_?20480:16384));
         const double peak = ch == 0 ? air.inSitu1368/Sounding::kSimulatedInSitu1368Slope : air.column816/Sounding::kSimulatedColumn816Slope;
         const bool random = mode_ == FpgaSimulatorDataMode::Random;
         const double center = 0.5 + (random ? 0.25 * Sounding::noise() : 0);
@@ -1153,6 +1202,9 @@ private:
     const bool rd105_;
     const bool sosPps_;
     quint32 sosWords_[2]{};
+    quint32 adcTicks_=100;
+    quint32 activeSpi_[2]{FpgaRates::SpiDefault,FpgaRates::SpiDefault};
+    quint64 rawRemainder_[2]{};
     bool newRegister(quint32 address) const {
         const auto base=address&~255u,offset=address&255;
         return sosPps_ && !(address%4) && (((base==0x5000 || base==0x5100) && offset>=0x60)

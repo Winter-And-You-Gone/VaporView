@@ -36,6 +36,14 @@ int main(int argc, char **argv)
     const QJsonObject configure{{"op","configure"},{"configuration",FpgaControlConfig{}.toJson()}};
     require(parseControl(encodeControl(configure),parsed),"full configuration round trip");
     require(!configure.value("configuration").toObject().contains("rawWindowSeconds"),"remote configuration does not publish a RAW duration");
+    {
+        FpgaControlConfig fast;fast.adcRateHz=2000000;fast.dac[0].spiClockHz=22222223;fast.wms[0].updateRateHz=884956;
+        auto valid=[&]{return validateControl({{"op","configure"},{"configuration",fast.toJson()}});};
+        require(valid(),"high-speed request accepted by the remote codec");
+        fast.dac[0].spiClockHz=22222222;require(!valid(),"actual DDR clock is not a request");
+        fast.dac[0].spiClockHz=20000000;require(!valid(),"default SPI cannot request DDR throughput");
+        fast.wms[0].updateRateHz=800000;fast.adcRateHz=2000001;require(!valid(),"reject oversized shared ADC rate");
+    }
     auto legacyConfigure=configure;auto legacyConfig=FpgaControlConfig{}.toJson();legacyConfig.insert("rawWindowSeconds",10);
     legacyConfigure.insert("configuration",legacyConfig);
     require(parseControl(encodeControl(legacyConfigure),parsed)&&!FpgaControlConfig::fromJson(parsed.value("configuration").toObject()).toJson().contains("rawWindowSeconds"),"legacy remote RAW duration is accepted and discarded");
