@@ -83,6 +83,28 @@ int main(int argc,char** argv) {
         modern.disconnectDevice();
     }
     {
+        FpgaDeviceController serial(makeFpgaUsbSimulator(nullptr,FpgaSimulatorStartup::Idle,FpgaSimulatorFirmware::SerialDac));
+        serial.connectDevice({},"simulator",FpgaDeviceController::ConnectMode::PreserveRunningModules);
+        auto idle=[&]{return waitFor([&]{return serial.ready()&&!serial.busy();});};
+        auto reg=[&](quint32 a){return serial.hardwareValues().value(a);};
+        check(idle() && reg(0x303c)==16400000,"serial firmware defaults");
+        FpgaControlConfig c;c.adcRateHz=2000000;
+        for(int ch=0;ch<2;++ch) {
+            c.dac[ch].spiClockHz=24600000;c.wms[ch].updateRateHz=1000000;
+            c.dlia[ch].cutoffHz=5000;c.dlia[ch].outputRateHz=100000;
+        }
+        serial.applyConfiguration(c);check(idle(),"serial paired configuration");
+        for(quint32 o:{0u,256u}) {
+            check(reg(0x4014+o)==1960784 && reg(0x504c+o)==98039 && reg(0x2048+o)==100
+                && reg(0x202c+o)==1000000 && reg(0x303c+o)==24600000 && reg(0x3040+o)==1000000
+                && !reg(0x3004+o) && !reg(0x2004+o),"dual 1 MHz readback without enabling outputs");
+        }
+        c.wms[0].updateRateHz=884956;c.dac[1].spiClockHz=10000000;
+        c.wms[1].updateRateHz=300000;
+        serial.applyConfiguration(c,"wms");check(idle() && reg(0x303c)==22222222 && reg(0x313c)==9840000,"serial clock fallback and legacy divisor");
+        serial.disconnectDevice();
+    }
+    {
         check(!FpgaRates::legacyCapacity(0) && !FpgaRates::legacyCapacity(0x80000000u)
             && !FpgaRates::spiActual(0,1) && !FpgaRates::spiActual(0xffffffffu,1),"invalid SPI cannot overflow a divisor");
         FpgaDeviceController fast(makeFpgaUsbSimulator(nullptr,FpgaSimulatorStartup::Idle,FpgaSimulatorFirmware::SosPps));
@@ -121,6 +143,7 @@ int main(int argc,char** argv) {
             for(const auto& f:parser.feed(reinterpret_cast<const std::uint8_t*>(bytes.constData()),size_t(bytes.size())))
                 if(f.header.message==3 || f.header.message==5)++writes;
         });
+        draft=c;draft.dac[1].spiClockHz=24600000;draft.wms[1].updateRateHz=1000000;fast.applyConfiguration(draft,"wms");
         draft=c;draft.dac[1].spiClockHz=22222222;fast.applyConfiguration(draft,"wms");
         draft=c;draft.wms[0].updateRateHz=884957;fast.applyConfiguration(draft,"wms");
         draft=c;draft.adcRateHz=1500000;fast.applyConfiguration(draft,"adc");
