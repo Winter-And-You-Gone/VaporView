@@ -9,6 +9,8 @@ constexpr quint32 AdcFast = Clock / 51;
 constexpr quint32 FastProfile = 0x00040103;
 constexpr quint32 SpiDefault = 20000000;
 constexpr quint32 SpiDdrRequest = 22222223;
+constexpr quint32 SpiSerialRequest = 24600000;
+constexpr quint32 SerialCapacity = 1000000;
 constexpr quint32 DdrCapacity = (Clock + 112) / 113;
 
 constexpr quint32 ceilDiv(quint32 n, quint32 d) { return d ? n / d + (n % d != 0) : 0; }
@@ -22,7 +24,7 @@ constexpr bool builtinSupported(quint32 input, quint32 cutoff)
 }
 constexpr bool validSpi(quint32 request)
 {
-    return (request && request <= SpiDefault) || request == SpiDdrRequest;
+    return (request && request <= SpiDefault) || request == SpiDdrRequest || request == SpiSerialRequest;
 }
 constexpr quint32 dacId(int channel, quint32 minor)
 {
@@ -35,15 +37,20 @@ constexpr quint32 legacyCapacity(quint32 spi)
 }
 constexpr quint32 capacity(quint32 spi, quint32 minor)
 {
-    if (minor == 5 && spi == SpiDdrRequest) return DdrCapacity;
+    if (minor == 6 && spi == SpiSerialRequest) return SerialCapacity;
+    if ((minor == 5 || minor == 6) && spi == SpiDdrRequest) return DdrCapacity;
     if (!spi || spi > SpiDefault) return 0;
     return minor >= 4 && spi == SpiDefault ? Clock / 125 : legacyCapacity(spi);
 }
-constexpr quint32 spiActual(quint32 spi, quint32 update)
+constexpr quint32 spiActual(quint32 spi, quint32 update, quint32 minor = 5)
 {
     if (!validSpi(spi)) return 0;
-    if (spi == SpiDdrRequest && update > Clock / 125) return 22222222;
+    if (spi == SpiSerialRequest && minor != 6) return 0;
+    if (spi == SpiSerialRequest && update > Clock / 113) return SpiSerialRequest;
+    if (spi >= SpiDdrRequest && update > Clock / 125) return 22222222;
     if (spi >= SpiDefault && update > legacyCapacity(spi)) return SpiDefault;
-    return Clock / (2 * ceilDiv(Clock, 2 * spi));
+    const auto half = ceilDiv(Clock, 2 * spi);
+    if (minor == 6) return quint32(246000000 / ((492ull * half + 99) / 100));
+    return Clock / (2 * half);
 }
 }

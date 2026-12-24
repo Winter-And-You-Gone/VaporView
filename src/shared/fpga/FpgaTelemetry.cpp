@@ -184,7 +184,7 @@ bool validateControl(const QJsonObject& control, QString *error)
         if((section=="all" || section=="adc" || section=="acquisition") &&
            (config.adcRateHz<1000 || config.adcRateHz>FpgaRates::AdcMaxRequest))return fail();
         if(section=="all" || section=="wms")for(int ch=0;ch<2;++ch)
-            if(config.wms[ch].updateRateHz>FpgaRates::capacity(config.dac[ch].spiClockHz,5))return fail();
+            if(config.wms[ch].updateRateHz>FpgaRates::capacity(config.dac[ch].spiClockHz,6))return fail();
     } else if (op == "acquisition" || op == "wms" || op == "dac" || op == "sensor" || op == "raw") {
         keys << "enabled";
         if (!control.value("enabled").isBool()) return fail();
