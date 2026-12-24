@@ -36,9 +36,13 @@ bool dualSerial(const QMap<quint32,quint32>& regs)
 {
     return regs.value(0x3000)==FpgaRates::dacId(0,6) && regs.value(0x3100)==FpgaRates::dacId(1,6);
 }
+bool independentAdc(const QMap<quint32,quint32>& regs)
+{
+    return dualSerial(regs) && regs.value(0x4000)==0x00200102 && regs.value(0x4100)==0x00210102;
+}
 bool dualFast(const QMap<quint32,quint32>& regs)
 {
-    // ADC/DLIA IDs did not change. Require a matching pair of known high-rate DAC IDs.
+    // Earlier fast builds retained ADC 1.1 IDs. Require a matching pair of known high-rate DAC IDs.
     if(dualSerial(regs))return true;
     return regs.value(0x3000)==FpgaRates::dacId(0,5) && regs.value(0x3100)==FpgaRates::dacId(1,5);
 }
@@ -577,7 +581,9 @@ bool FpgaDeviceController::enableUpload()
 
 bool FpgaDeviceController::versionsMatch(QString *detail) const
 {
-    const QMap<quint32,quint32> expected{{0x4000,0x00200101},{0x4100,0x00210101},
+    const bool independent=independentAdc(registers_);
+    const QMap<quint32,quint32> expected{{0x4000,independent?0x00200102u:0x00200101u},
+        {0x4100,independent?0x00210102u:0x00210101u},
         {0x4018,0x00011800},{0x4118,0x00011800},{0x5000,0x00300101},{0x5100,0x00310101},
         {0x6600,0x00460200},
         {0x6500,0x00450200},{0x6100,0x00410106},{0x614c,0x48434432},{0x1000,0x00020200},{0x6700,0x00470200}};
@@ -596,7 +602,8 @@ bool FpgaDeviceController::versionsMatch(QString *detail) const
     for(quint32 base:{0x5000u,0x5100u}) {
         const auto profile=registers_.value(base+0x24);
         const bool custom=profile>=0x80000002u && profile<=0x80000008u;
-        if(profile!=0x00040101 && profile!=0x00040102 && !(profile==FpgaRates::FastProfile && dualFast(registers_)) && !(custom && registers_.value(base+0xf0)==FpgaDliaSos::Api)) {
+        if(profile!=0x00040101 && profile!=0x00040102 && !(profile==FpgaRates::FastProfile && dualFast(registers_))
+           && !(profile==FpgaRates::IndependentProfile && independent) && !(custom && registers_.value(base+0xf0)==FpgaDliaSos::Api)) {
             if(detail)*detail=QStringLiteral("DLIA 滤波器版本无法识别：%1。").arg(hex(profile));return false;
         }
     }
@@ -1176,7 +1183,7 @@ void FpgaDeviceController::applyConfiguration(const FpgaControlConfig& config, c
     if(acquisition && (config.adcRateHz<1000 || config.adcRateHz>(fastFirmware?FpgaRates::AdcMaxRequest:1000000u))) {
         fail(QStringLiteral("当前双 AD4630 固件不支持该采样率；超过 1 MHz 需要双 DAC 1.5 或 1.6 高速固件。"));return;
     }
-    const quint32 adcRate=acquisition?FpgaRates::adcActual(config.adcRateHz):registers_.value(0x4014);
+    const quint32 adcRate=acquisition?FpgaRates::adcActual(config.adcRateHz,independentAdc(registers_)):registers_.value(0x4014);
     const bool rateChanged=acquisition && adcRate!=registers_.value(0x4014);
     if(acquisition && adcRate>1000000 && (config.adcExpectedPoints[0] || config.adcExpectedPoints[1])) {
         fail(QStringLiteral("高速 ADC 周期点数可能交替变化，请将双路周期点数设为 0 后再提交。"));return;
@@ -1264,7 +1271,7 @@ void FpgaDeviceController::applyConfiguration(const FpgaControlConfig& config, c
         if(fastFirmware) {
             verify(b+0xfc,adcRate);
             verify(b+0xe8,builtin && adcRate<=1000000?1000000:adcRate);
-            if(builtin)verify(b+0x24,adcRate==FpgaRates::AdcFast?FpgaRates::FastProfile:0x00040101);
+            if(builtin)verify(b+0x24,FpgaRates::builtinProfile(adcRate));
         }
         if(dlia && builtin && (extensions()&FpgaExtensions::DliaCutoff))verify(b+0x5c,d.cutoffHz);
     }
