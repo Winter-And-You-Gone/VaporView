@@ -168,10 +168,11 @@ class Simulator final : public FpgaUsbSimulator
 public:
     Simulator(QObject *parent, FpgaSimulatorStartup startup, FpgaSimulatorFirmware firmware, FpgaSimulatorDataMode mode)
         : FpgaUsbSimulator(parent), startup_(startup), mode_(mode), ai8Parameters_(firmware == FpgaSimulatorFirmware::HistoricalExtensions || firmware == FpgaSimulatorFirmware::SkySimulation),
-          hcd2Scan_(firmware == FpgaSimulatorFirmware::SkySimulation || firmware == FpgaSimulatorFirmware::Hcd2Ai8Scan || firmware == FpgaSimulatorFirmware::Rd105Integrated || firmware==FpgaSimulatorFirmware::SosPps || firmware==FpgaSimulatorFirmware::SerialDac),
-          rd105_(ai8Parameters_ || firmware == FpgaSimulatorFirmware::Rd105Integrated || firmware==FpgaSimulatorFirmware::SosPps || firmware==FpgaSimulatorFirmware::SerialDac),
-          sosPps_(firmware==FpgaSimulatorFirmware::SosPps || firmware==FpgaSimulatorFirmware::SerialDac || firmware==FpgaSimulatorFirmware::SkySimulation),
-          dacMinor_(firmware==FpgaSimulatorFirmware::SerialDac?6u:sosPps_?5u:3u)
+          independentAdc_(firmware==FpgaSimulatorFirmware::IndependentAdc),
+          hcd2Scan_(firmware == FpgaSimulatorFirmware::SkySimulation || firmware == FpgaSimulatorFirmware::Hcd2Ai8Scan || firmware == FpgaSimulatorFirmware::Rd105Integrated || firmware==FpgaSimulatorFirmware::SosPps || independentAdc_ || firmware==FpgaSimulatorFirmware::SerialDac),
+          rd105_(ai8Parameters_ || firmware == FpgaSimulatorFirmware::Rd105Integrated || firmware==FpgaSimulatorFirmware::SosPps || independentAdc_ || firmware==FpgaSimulatorFirmware::SerialDac),
+          sosPps_(firmware==FpgaSimulatorFirmware::SosPps || independentAdc_ || firmware==FpgaSimulatorFirmware::SerialDac || firmware==FpgaSimulatorFirmware::SkySimulation),
+          dacMinor_(independentAdc_ || firmware==FpgaSimulatorFirmware::SerialDac?6u:sosPps_?5u:3u)
     { initialize(); clock_.start(); }
     bool open(const QString &) override
     {
@@ -418,6 +419,7 @@ private:
             for (int i = 0; i < 7; ++i) regs_[0x2010 + offset + i * 4] = values[i];
             regs_[0x2040 + offset] = w.phaseMode; regs_[0x202c + offset] = w.updateRateHz;
             regs_[0x2048+offset]=FpgaRates::ceilDiv(FpgaRates::Clock,w.updateRateHz);
+            if(independentAdc_)regs_[0x4000+offset]=ch?0x00210102:0x00200102;
             regs_[0x3000+offset]=FpgaRates::dacId(ch,dacMinor_);
             regs_[0x3040+offset]=FpgaRates::capacity(defaults.dac[ch].spiClockHz,dacMinor_);
             regs_[0x50e8+offset]=defaults.adcRateHz;
@@ -691,7 +693,9 @@ private:
     {
         if (source == 0x20) {
             adcTicks_=qMax(51u,FpgaRates::ceilDiv(FpgaRates::Clock,regs_[0x4010]));
-            regs_[0x4014]=regs_[0x4110]=regs_[0x4114]=FpgaRates::Clock/adcTicks_;
+            const auto actual=FpgaRates::adcActual(regs_[0x4010],independentAdc_);
+            if(actual!=regs_[0x4014])rawRemainder_[0]=rawRemainder_[1]=0;
+            regs_[0x4014]=regs_[0x4110]=regs_[0x4114]=actual;
         }
         if (source >= 0x30 && source <= 0x31) {
             const auto base = 0x5000 + (source - 0x30) * 0x100;
@@ -703,7 +707,7 @@ private:
                     regs_[base+0xc]|=16;return 7;
                 }
                 if(!order && !FpgaRates::builtinSupported(input,regs_.value(base+0x58)))return 7;
-                regs_[base+0x24]=order?(0x80000000u|order):(input==FpgaRates::AdcFast?FpgaRates::FastProfile:0x00040101);
+                regs_[base+0x24]=order?(0x80000000u|order):FpgaRates::builtinProfile(input);
                 regs_[base+0x64]=order;
                 regs_[base+0xe8]=order?regs_.value(base+0xe0):qMax(input,1000000u);
                 regs_[base+0xec]=order?regs_.value(base+0xe4):regs_.value(base+0x58);
@@ -1047,8 +1051,10 @@ private:
         quint64 points=quint64(rate)*1000/scan;
         if(raw && sosPps_) {
             // Carry fractional samples between cycles; never fabricate a truncated RAW cycle.
-            const quint64 denominator=quint64(scan)*adcTicks_;
-            const auto samples=quint64(FpgaRates::Clock)*1000+rawRemainder_[ch]%denominator;
+            // 767 ADC clocks per 768 SYS ticks; retain the exact fraction across scans.
+            const bool independent=rate==FpgaRates::AdcIndependent;
+            const quint64 denominator=quint64(scan)*(independent?768u*50u:adcTicks_);
+            const auto samples=quint64(FpgaRates::Clock)*1000*(independent?767:1)+rawRemainder_[ch]%denominator;
             points=samples/denominator;rawRemainder_[ch]=samples%denominator;
             if(points>20480) {++regs_[0x701c];return;}
         }
@@ -1199,6 +1205,7 @@ private:
     const FpgaSimulatorDataMode mode_;
     std::array<double,2> rd105MeasuredC_{23.5, 26.25};
     const bool ai8Parameters_;
+    const bool independentAdc_;
     const bool hcd2Scan_;
     const bool rd105_;
     const bool sosPps_;

@@ -675,8 +675,8 @@ FpgaControlPage::FpgaControlPage(QWidget *parent, QVBoxLayout *motionLayout, QVB
     field(sl,2,"BUSY 超时 / 10 ns","BUSY timeout / 10 ns","fpgaAdcBusyTimeout",0x4034,40,1000000,0,[](const auto& c){return c.adcBusyTimeoutTicks;},[](auto& c,double v){c.adcBusyTimeoutTicks=quint32(v);});
     for(int ch=0;ch<2;++ch)field(sl,ch,ch?"ADC1 周期点数":"ADC0 周期点数",ch?"ADC1 points/cycle":"ADC0 points/cycle",QString("fpgaAdcExpected%1").arg(ch),0x401c+ch*0x100,0,4294967295.0,0,[ch](const auto& c){return c.adcExpectedPoints[ch];},[ch](auto& c,double v){c.adcExpectedPoints[ch]=quint32(v);},3);
     auto *timingHint=new QLabel(shared);
-    label(timingHint,QStringLiteral("ADC0 (1368 nm) 与 ADC1 (816 nm) 共用采样率、脉宽和超时。高速档请求 2000000，实际 1960784 Hz；周期点数请设为 0。改速前停扫，应用后重新开始采集。"),
-          QStringLiteral("ADC0 (1368 nm) and ADC1 (816 nm) share rate, pulse width and timeout. Fast: request 2000000, actual 1960784 Hz. Set points to 0. Stop scans before changing rate; restart after applying."));
+    label(timingHint,QStringLiteral("ADC0 (1368 nm) 与 ADC1 (816 nm) 共用采样率、脉宽和超时。请求 2000000 Hz：ADC 1.2 回读 1997395，高速旧版回读 1960784；周期点数请设为 0。改速前停扫，应用后重新开始采集。"),
+          QStringLiteral("ADC0 (1368 nm) and ADC1 (816 nm) share rate, pulse width and timeout. At 2000000 Hz: ADC 1.2 reads 1997395, older fast builds 1960784. Set points to 0. Stop scans before changing rate; restart after applying."));
     timingHint->setWordWrap(true);timingHint->setProperty("fpgaSecondaryText",true);sl->addWidget(timingHint,3,0,1,6);
     auto *adcActions=new QGridLayout;
     sl->addLayout(adcActions,2,3,1,3);
