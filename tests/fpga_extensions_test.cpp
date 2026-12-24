@@ -82,8 +82,9 @@ int main(int argc,char** argv) {
         check(result.value("ok").toBool() && modern.hardwareValues().value(0x5024)==0x00040101,"explicit builtin restoration at 1 MS/s");
         modern.disconnectDevice();
     }
-    {
-        FpgaDeviceController serial(makeFpgaUsbSimulator(nullptr,FpgaSimulatorStartup::Idle,FpgaSimulatorFirmware::SerialDac));
+    for(bool independent:{false,true}) {
+        FpgaDeviceController serial(makeFpgaUsbSimulator(nullptr,FpgaSimulatorStartup::Idle,
+            independent?FpgaSimulatorFirmware::IndependentAdc:FpgaSimulatorFirmware::SerialDac));
         serial.connectDevice({},"simulator",FpgaDeviceController::ConnectMode::PreserveRunningModules);
         auto idle=[&]{return waitFor([&]{return serial.ready()&&!serial.busy();});};
         auto reg=[&](quint32 a){return serial.hardwareValues().value(a);};
@@ -95,13 +96,28 @@ int main(int argc,char** argv) {
         }
         serial.applyConfiguration(c);check(idle(),"serial paired configuration");
         for(quint32 o:{0u,256u}) {
-            check(reg(0x4014+o)==1960784 && reg(0x504c+o)==98039 && reg(0x2048+o)==100
+            check(reg(0x4014+o)==(independent?1997395:1960784) && reg(0x504c+o)==(independent?99869:98039)
+                && reg(0x5024+o)==(independent?0x40104:0x40103) && reg(0x50e8+o)==reg(0x4014+o) && reg(0x2048+o)==100
                 && reg(0x202c+o)==1000000 && reg(0x303c+o)==24600000 && reg(0x3040+o)==1000000
                 && !reg(0x3004+o) && !reg(0x2004+o),"dual 1 MHz readback without enabling outputs");
         }
         c.wms[0].updateRateHz=884956;c.dac[1].spiClockHz=10000000;
         c.wms[1].updateRateHz=300000;
         serial.applyConfiguration(c,"wms");check(idle() && reg(0x303c)==22222222 && reg(0x313c)==9840000,"serial clock fallback and legacy divisor");
+        if(independent) {
+            c.adcRateHz=1997394;serial.applyConfiguration(c,"adc");
+            check(idle() && reg(0x4014)==1960784 && reg(0x5124)==0x40103,"legacy bin below threshold");
+            c.adcRateHz=1997395;serial.applyConfiguration(c,"adc");
+            check(idle() && reg(0x4114)==1997395 && reg(0x5024)==0x40104,"independent bin threshold");
+            serial.refresh();check(idle(),"independent profile accepted on refresh");
+            QSet<quint16> lanes;
+            QObject::connect(&serial,&FpgaDeviceController::adcCycleReady,&app,[&](quint64,const FpgaWave::CompletedStream& wave){
+                if(wave.complete && wave.rate==1997395 && (wave.totalPoints==19973 || wave.totalPoints==19974))lanes.insert(wave.source);
+            });
+            serial.setAcquisition(true,true,c);check(idle(),"start independent simulator");
+            serial.setRawEnabled(true);check(waitFor([&]{return lanes.size()==2 && !serial.busy();},5000),"both independent RAW cycles");
+            serial.setAcquisition(false);check(idle(),"stop independent simulator");
+        }
         serial.disconnectDevice();
     }
     {

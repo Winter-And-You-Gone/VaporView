@@ -626,6 +626,8 @@ int main(int argc,char **argv) {
     require(updates->maximum()==884956 && rate->value()==2000000 && spi->value()==22222223 && updates->value()==884956
         && page.findChild<QLabel*>("fpga0DacSpiActual")->text().contains("22222222")
         && page.findChild<QLabel*>("fpga0UpdateActual")->text().contains("884955"),"high rate requests remain distinct from hardware labels");
+    page.setHardwareValues({{0x4014,1997395}});
+    require(rate->value()==2000000 && page.findChild<QLabel*>("fpgaAdcRateActual")->text().contains("1997395"),"independent rate readback");
     page.setHardwareValues({{0x3000,0x00120106},{0x3100,0x00130105}});
     require(updates->maximum()==884956,"mixed DACs do not enable 1 MHz");
     page.setHardwareValues({{0x3000,0x00120106},{0x3100,0x00130106}});
