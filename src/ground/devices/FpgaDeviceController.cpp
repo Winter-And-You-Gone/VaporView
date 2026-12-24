@@ -32,9 +32,14 @@ namespace VaporView::Ground::Devices
 namespace {
 // The SPI busy bit toggles during normal waveform writes.
 constexpr quint32 kDacReadyMask = 0x86, kDacReady = 0x02;
+bool dualSerial(const QMap<quint32,quint32>& regs)
+{
+    return regs.value(0x3000)==FpgaRates::dacId(0,6) && regs.value(0x3100)==FpgaRates::dacId(1,6);
+}
 bool dualFast(const QMap<quint32,quint32>& regs)
 {
-    // ADC/DLIA IDs did not change. Require the matching pair of DAC 1.5 IDs.
+    // ADC/DLIA IDs did not change. Require a matching pair of known high-rate DAC IDs.
+    if(dualSerial(regs))return true;
     return regs.value(0x3000)==FpgaRates::dacId(0,5) && regs.value(0x3100)==FpgaRates::dacId(1,5);
 }
 constexpr qint64 kDropWarningCooldownMs = 60000;
@@ -1169,7 +1174,7 @@ void FpgaDeviceController::applyConfiguration(const FpgaControlConfig& config, c
     if (wms && !validateWms(config)) return;
     const bool fastFirmware=dualFast(registers_);
     if(acquisition && (config.adcRateHz<1000 || config.adcRateHz>(fastFirmware?FpgaRates::AdcMaxRequest:1000000u))) {
-        fail(QStringLiteral("当前双 AD4630 固件不支持该采样率；超过 1 MHz 需要双 DAC 1.5 高速固件。"));return;
+        fail(QStringLiteral("当前双 AD4630 固件不支持该采样率；超过 1 MHz 需要双 DAC 1.5 或 1.6 高速固件。"));return;
     }
     const quint32 adcRate=acquisition?FpgaRates::adcActual(config.adcRateHz):registers_.value(0x4014);
     const bool rateChanged=acquisition && adcRate!=registers_.value(0x4014);
@@ -1292,12 +1297,12 @@ bool FpgaDeviceController::validateWms(const FpgaControlConfig& config)
         const auto& w = config.wms[ch];
         const auto& dac = config.dac[ch];
         const auto id=registers_.value(0x3000+ch*0x100);
-        const auto minor=id==FpgaRates::dacId(ch,5)?5u:id==FpgaRates::dacId(ch,4)?4u:3u;
+        const auto minor=dualSerial(registers_)?6u:id==FpgaRates::dacId(ch,5)?5u:id==FpgaRates::dacId(ch,4)?4u:3u;
         const auto maximum=FpgaRates::capacity(dac.spiClockHz,minor);
         if(!maximum || w.updateRateHz>maximum) {
-            fail(QStringLiteral("DAC%1 不支持该 SPI 或更新率（当前请求组合上限 %2 Hz）。高速档需 DAC 1.5，SPI 请求 22222223 Hz。").arg(ch).arg(maximum),true,true);return false;
+            fail(QStringLiteral("DAC%1 不支持该 SPI 或更新率（当前请求组合上限 %2 Hz）。1 MHz 更新需双路 DAC 1.6，SPI 请求 24600000 Hz。").arg(ch).arg(maximum),true,true);return false;
         }
-        if((dac.spiClockHz==FpgaRates::SpiDdrRequest || registers_.value(0x3024+ch*0x100)==FpgaRates::SpiDdrRequest)
+        if((dac.spiClockHz>FpgaRates::SpiDefault || registers_.value(0x3024+ch*0x100)>FpgaRates::SpiDefault)
             && ((registers_.value(0x2004)|registers_.value(0x2104)|registers_.value(0x3004)|registers_.value(0x3104))&1)) {
             fail(QStringLiteral("高速 SPI 切换会重新初始化 DAC，请先停止双路扫描并关闭双路 DAC。"),true,true);return false;
         }
@@ -1319,14 +1324,15 @@ void FpgaDeviceController::queueWmsConfiguration(FpgaControlConfig config)
         const QMap<quint32,quint32> dacWords{{0x10,dac.deviceCtrl},{0x14,dac.clearCode},
             {0x18,dac.minCode},{0x1c,dac.maxCode},{0x24,dac.spiClockHz},{0x34,dac.gain},{0x38,quint32(dac.offset)}};
         for (auto i=dacWords.cbegin();i!=dacWords.cend();++i) { write(db+i.key(),i.value()); verify(db+i.key(),i.value()); }
-        const bool ddr=dac.spiClockHz==FpgaRates::SpiDdrRequest || registers_.value(db+0x24)==FpgaRates::SpiDdrRequest;
+        const bool highSpeed=dac.spiClockHz>FpgaRates::SpiDefault || registers_.value(db+0x24)>FpgaRates::SpiDefault;
         const auto &w=config.wms[ch]; const quint32 b=0x2000+quint32(ch)*0x100;
-        if(ddr) {
+        const auto minor=dualSerial(registers_)?6u:5u;
+        if(highSpeed) {
             // DAC IDs are not COMMIT_CONFIG sources. Use disabled register commits
             // to verify capacity before the coordinated WMS/DAC transaction.
             waitFor(b+8,0x0d,0);waitFor(db+8,0x8f,kDacReady);
             write(db+4,4);waitFor(db+8,0x8f,kDacReady);
-            verify(db+0x40,FpgaRates::capacity(dac.spiClockHz,5));
+            verify(db+0x40,FpgaRates::capacity(dac.spiClockHz,minor));
         }
         const quint32 vals[]={w.scanMilliHz,quint32(w.scanAmplitude),quint32(w.bias),w.sineMilliHz,
             quint32(w.sineAmplitude),w.phase,w.updateRateHz};
@@ -1337,8 +1343,8 @@ void FpgaDeviceController::queueWmsConfiguration(FpgaControlConfig config)
         const auto ticks=FpgaRates::ceilDiv(FpgaRates::Clock,w.updateRateHz);
         const auto actual=FpgaRates::Clock/ticks;
         verify(b+0x2c,actual);
-        if(registers_.value(db)==FpgaRates::dacId(ch,5)) {
-            verify(b+0x48,ticks);verify(db+0x3c,FpgaRates::spiActual(dac.spiClockHz,actual));
+        if(registers_.value(db)==FpgaRates::dacId(ch,minor)) {
+            verify(b+0x48,ticks);verify(db+0x3c,FpgaRates::spiActual(dac.spiClockHz,actual,minor));
         }
     }
     callback([this, config] {

@@ -97,8 +97,8 @@ public:
     }
     void stepBy(int steps) override {
         using namespace VaporView::FpgaRates;
-        if(steps>0 && value()+steps>SpiDefault)setValue(SpiDdrRequest);
-        else if(steps<0 && value()>SpiDefault)setValue(SpiDefault);
+        if(steps>0 && value()+steps>SpiDefault)setValue(value()>=SpiDdrRequest ? SpiSerialRequest : SpiDdrRequest);
+        else if(steps<0 && value()>SpiDefault)setValue(value()>SpiDdrRequest ? SpiDdrRequest : SpiDefault);
         else QDoubleSpinBox::stepBy(steps);
     }
 };
@@ -805,7 +805,7 @@ FpgaControlPage::FpgaControlPage(QWidget *parent, QVBoxLayout *motionLayout, QVB
         dacf("DAC 清除码","DAC clear code","Clear",0x14,0,1048575,&FpgaControlConfig::Dac::clearCode);
         dacf("DAC 下限码","DAC minimum code","Min",0x18,0,1048575,&FpgaControlConfig::Dac::minCode);
         dacf("DAC 上限码","DAC maximum code","Max",0x1c,0,1048575,&FpgaControlConfig::Dac::maxCode);
-        dacf("请求 SPI / Hz（≤20000000 或 22222223）","SPI request / Hz (≤20000000 or 22222223)","Spi",0x3c,1,VaporView::FpgaRates::SpiDdrRequest,&FpgaControlConfig::Dac::spiClockHz);
+        dacf("请求 SPI / Hz（≤20000000、22222223、24600000）","SPI request / Hz (≤20000000, 22222223, 24600000)","Spi",0x3c,1,VaporView::FpgaRates::SpiDdrRequest,&FpgaControlConfig::Dac::spiClockHz);
         dacf("DAC 增益 / UQ2.30","DAC gain / UQ2.30","Gain",0x34,0,4294967295.0,&FpgaControlConfig::Dac::gain);
         dacf("DAC 偏移码","DAC offset code","Offset",0x38,-2147483648.0,2147483647.0,&FpgaControlConfig::Dac::offset);
         const quint32 dac=0x3000+channel*0x100;
@@ -1754,6 +1754,18 @@ void FpgaControlPage::setHardwareValues(const QMap<quint32,quint32> &v){
         (hardwareValues_.value(ApiAddress)!=Api || hardwareValues_.value(Command)!=v.value(Command));
     const auto previousValues = hardwareValues_;
     hardwareValues_=v;
+    using namespace VaporView::FpgaRates;
+    const bool serial=v.value(0x3000)==dacId(0,6) && v.value(0x3100)==dacId(1,6);
+    for(int ch=0;ch<2;++ch) {
+        auto limit=[&](const QString& suffix,quint32 maximum) {
+            auto *input=findChild<QDoubleSpinBox*>(QStringLiteral("fpga%1").arg(ch)+suffix);
+            if(!input)return;
+            const QSignalBlocker block(input);
+            input->setMaximum(qMax(input->value(),double(maximum)));
+        };
+        limit("DacSpi",serial?SpiSerialRequest:SpiDdrRequest);
+        limit("Update",serial?SerialCapacity:DdrCapacity);
+    }
     if(deviceConfig) {
         auto next=configuration();
         auto read=[&](quint32 address,auto& dest){if(v.contains(address)) dest=static_cast<std::remove_reference_t<decltype(dest)>>(v.value(address));};

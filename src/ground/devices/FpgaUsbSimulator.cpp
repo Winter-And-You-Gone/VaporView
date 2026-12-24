@@ -168,9 +168,10 @@ class Simulator final : public FpgaUsbSimulator
 public:
     Simulator(QObject *parent, FpgaSimulatorStartup startup, FpgaSimulatorFirmware firmware, FpgaSimulatorDataMode mode)
         : FpgaUsbSimulator(parent), startup_(startup), mode_(mode), ai8Parameters_(firmware == FpgaSimulatorFirmware::HistoricalExtensions || firmware == FpgaSimulatorFirmware::SkySimulation),
-          hcd2Scan_(firmware == FpgaSimulatorFirmware::SkySimulation || firmware == FpgaSimulatorFirmware::Hcd2Ai8Scan || firmware == FpgaSimulatorFirmware::Rd105Integrated || firmware==FpgaSimulatorFirmware::SosPps),
-          rd105_(ai8Parameters_ || firmware == FpgaSimulatorFirmware::Rd105Integrated || firmware==FpgaSimulatorFirmware::SosPps),
-          sosPps_(firmware==FpgaSimulatorFirmware::SosPps || firmware==FpgaSimulatorFirmware::SkySimulation)
+          hcd2Scan_(firmware == FpgaSimulatorFirmware::SkySimulation || firmware == FpgaSimulatorFirmware::Hcd2Ai8Scan || firmware == FpgaSimulatorFirmware::Rd105Integrated || firmware==FpgaSimulatorFirmware::SosPps || firmware==FpgaSimulatorFirmware::SerialDac),
+          rd105_(ai8Parameters_ || firmware == FpgaSimulatorFirmware::Rd105Integrated || firmware==FpgaSimulatorFirmware::SosPps || firmware==FpgaSimulatorFirmware::SerialDac),
+          sosPps_(firmware==FpgaSimulatorFirmware::SosPps || firmware==FpgaSimulatorFirmware::SerialDac || firmware==FpgaSimulatorFirmware::SkySimulation),
+          dacMinor_(firmware==FpgaSimulatorFirmware::SerialDac?6u:sosPps_?5u:3u)
     { initialize(); clock_.start(); }
     bool open(const QString &) override
     {
@@ -417,13 +418,13 @@ private:
             for (int i = 0; i < 7; ++i) regs_[0x2010 + offset + i * 4] = values[i];
             regs_[0x2040 + offset] = w.phaseMode; regs_[0x202c + offset] = w.updateRateHz;
             regs_[0x2048+offset]=FpgaRates::ceilDiv(FpgaRates::Clock,w.updateRateHz);
-            regs_[0x3000+offset]=FpgaRates::dacId(ch,sosPps_?5:3);
-            regs_[0x3040+offset]=FpgaRates::capacity(defaults.dac[ch].spiClockHz,sosPps_?5:3);
+            regs_[0x3000+offset]=FpgaRates::dacId(ch,dacMinor_);
+            regs_[0x3040+offset]=FpgaRates::capacity(defaults.dac[ch].spiClockHz,dacMinor_);
             regs_[0x50e8+offset]=defaults.adcRateHz;
             const auto &dac = defaults.dac[ch];
             regs_[0x3010 + offset] = dac.deviceCtrl; regs_[0x3014 + offset] = dac.clearCode;
             regs_[0x301c + offset] = dac.maxCode; regs_[0x3024 + offset] = dac.spiClockHz;
-            regs_[0x3034 + offset] = dac.gain; regs_[0x303c + offset] = 16666666;
+            regs_[0x3034 + offset] = dac.gain; regs_[0x303c + offset] = FpgaRates::spiActual(dac.spiClockHz,w.updateRateHz,dacMinor_);
             regs_[0x4010 + offset] = regs_[0x4014 + offset] = defaults.adcRateHz;
             regs_[0x5010 + offset] = defaults.dlia[ch].referenceMilliHz;
             regs_[0x501c + offset] = regs_[0x504c + offset] = defaults.dlia[ch].outputRateHz;
@@ -676,15 +677,15 @@ private:
     {
         const auto spi=regs_.value(dac+0x24);
         activeSpi_[(dac-0x3000)/0x100]=spi;
-        regs_[dac+0x40]=FpgaRates::capacity(spi,sosPps_?5:3);
-        regs_[dac+0x3c]=FpgaRates::spiActual(spi,regs_.value(dac-0x1000+0x2c));
+        regs_[dac+0x40]=FpgaRates::capacity(spi,dacMinor_);
+        regs_[dac+0x3c]=FpgaRates::spiActual(spi,regs_.value(dac-0x1000+0x2c),dacMinor_);
     }
     void commitWms(quint32 base)
     {
         const auto ticks=FpgaRates::ceilDiv(FpgaRates::Clock,regs_.value(base+0x28));
         regs_[base+0x48]=ticks;
         regs_[base+0x2c]=FpgaRates::Clock/ticks;
-        regs_[base+0x103c]=FpgaRates::spiActual(activeSpi_[(base-0x2000)/0x100],regs_[base+0x2c]);
+        regs_[base+0x103c]=FpgaRates::spiActual(activeSpi_[(base-0x2000)/0x100],regs_[base+0x2c],dacMinor_);
     }
     quint32 commit(quint16 source)
     {
@@ -716,7 +717,7 @@ private:
             const auto base = 0x2000 + (source - 0x10) * 0x100;
             const auto dac = base + 0x1000;
             const auto request=regs_.value(base+0x28);
-            if(!request || request>FpgaRates::capacity(regs_.value(dac+0x24),sosPps_?5:3))return 7;
+            if(!request || request>FpgaRates::capacity(regs_.value(dac+0x24),dacMinor_))return 7;
             commitDac(dac);
             commitWms(base);
         }
@@ -743,7 +744,7 @@ private:
         if(address==0x4110 || address==0x4014 || address==0x4114)return 6;
         if(address==0x4010 && (value<1000 || value>(sosPps_?FpgaRates::AdcMaxRequest:1000000u)))return 7;
         if(base==0x3000 || base==0x3100) {
-            if(offset==0x24 && (!FpgaRates::validSpi(value) || (!sosPps_ && value>FpgaRates::SpiDefault)))return 7;
+            if(offset==0x24 && (!FpgaRates::validSpi(value) || (value>FpgaRates::SpiDefault && !FpgaRates::capacity(value,dacMinor_))))return 7;
             if(offset==4 && (value&4) && (regs_.value(base-0x1000+4)&1))return 8;
         }
         if(base==0x6500) {
@@ -1201,6 +1202,7 @@ private:
     const bool hcd2Scan_;
     const bool rd105_;
     const bool sosPps_;
+    const quint32 dacMinor_;
     quint32 sosWords_[2]{};
     quint32 adcTicks_=100;
     quint32 activeSpi_[2]{FpgaRates::SpiDefault,FpgaRates::SpiDefault};
