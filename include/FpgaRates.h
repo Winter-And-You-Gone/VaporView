@@ -6,6 +6,8 @@ namespace VaporView::FpgaRates {
 constexpr quint32 Clock = 100000000;
 constexpr quint32 AdcMaxRequest = 2000000;
 constexpr quint32 AdcFast = Clock / 51;
+constexpr quint32 AdcIndependent = 1997395;
+constexpr quint32 IndependentProfile = 0x00040104;
 constexpr quint32 FastProfile = 0x00040103;
 constexpr quint32 SpiDefault = 20000000;
 constexpr quint32 SpiDdrRequest = 22222223;
@@ -14,13 +16,18 @@ constexpr quint32 SerialCapacity = 1000000;
 constexpr quint32 DdrCapacity = (Clock + 112) / 113;
 
 constexpr quint32 ceilDiv(quint32 n, quint32 d) { return d ? n / d + (n % d != 0) : 0; }
-constexpr quint32 adcActual(quint32 request)
+constexpr quint32 adcActual(quint32 request, bool independent)
 {
+    if (independent && request >= AdcIndependent && request <= AdcMaxRequest) return AdcIndependent;
     return request ? Clock / qMax(51u, ceilDiv(Clock, request)) : 0;
+}
+constexpr quint32 builtinProfile(quint32 input)
+{
+    return input == AdcIndependent ? IndependentProfile : input == AdcFast ? FastProfile : 0x00040101;
 }
 constexpr bool builtinSupported(quint32 input, quint32 cutoff)
 {
-    return input == AdcFast || input == 1000000 || (input && input < 1000000 && cutoff == 1000);
+    return input == AdcIndependent || input == AdcFast || input == 1000000 || (input && input < 1000000 && cutoff == 1000);
 }
 constexpr bool validSpi(quint32 request)
 {
