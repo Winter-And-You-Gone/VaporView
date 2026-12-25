@@ -1,7 +1,9 @@
+#include "EpsilonProtocol.h"
 #include "shared/session/Tec103Session.h"
 #include <QScopeGuard>
 #include "SkySessionRecorder.h"
 #include "ppk/PpkProcessor.h"
+#include "EpsilonRawSatellite.h"
 #include "geo/CoordinateTransform.h"
 #include "shared/session/SessionManifest.h"
 #include "shared/session/SessionPackageInitializer.h"
@@ -899,7 +901,7 @@ void SkySessionRecorder::recordBasicTelemetry(const TelemetryBasic& data)
     epsilon.ecef_x_m = data.ecef_x_m;
     epsilon.ecef_y_m = data.ecef_y_m;
     epsilon.ecef_z_m = data.ecef_z_m;
-    epsilon.system_status_bits = data.status_bits;
+    epsilon.system_status_bits = VaporView::EpsilonProtocol::systemStatus(data.status_bits);
     epsilon.filter_status_bits = data.filter_status_bits;
     epsilon.update_status_bits = data.update_status_bits;
     epsilon.gnss_fix_code = data.gnss_fix_code;
@@ -1152,13 +1154,14 @@ void SkySessionRecorder::recordRawEpsilonFrame(quint64 hostTimeUs,
     std::lock_guard<std::recursive_mutex> recordingLock(recording_mutex_);
     if (isRecording() && packetId == 0x50 && !ppk_attitudes_.appendSystemState(session_directory_, hostTimeUs, frame))
         markStorageFailure();
+    const auto filtered = Ppk::filteredStatusFrame(frame.constData(), frame.size());
     writeRawRecord(navigation_raw_file_,
                    raw_navigation_record_count_,
                    SessionRawDat::kSourceNavigation,
                    packetId,
                    serialNumber,
                    hostTimeUs,
-                   frame.constData(),
+                   filtered.empty() ? frame.constData() : reinterpret_cast<const char *>(filtered.data()),
                    frame.size());
 }
 

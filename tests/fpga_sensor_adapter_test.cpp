@@ -111,19 +111,19 @@ int main()
     const auto allowed = barometer.accept(eps(0x50,pressureState,1));
     require(allowed.navigationValid && allowed.epsilonPositionTime && allowed.epsilonVelocityTime
         && allowed.epsilonDisplayPosition && !allowed.epsilonDisplayPosition->rawGnss
-        && allowed.epsilon->system_status_bits == 0x0011,
-        "unused barometer does not block initialized INS or erase fault bits");
+        && allowed.epsilon->system_status_bits == 0,
+        "ignore absent barometer in system state");
     barometer.accept(eps(0x59,gnss,2));
     at<quint16>(pressureState,2,0x123f);
-    const auto blocked = barometer.accept(eps(0x53,pressureState.left(4),3));
-    require(blocked.epsilonDisplayPosition && blocked.epsilonDisplayPosition->rawGnss,
-        "enabling pressure altitude immediately drops cached INS for raw GNSS");
-    require(!barometer.accept(eps(0x50,pressureState,4)).navigationValid,
-        "active pressure aiding requires a healthy barometer");
+    const auto baroStatus = barometer.accept(eps(0x53,pressureState.left(4),3));
+    require(baroStatus.epsilon && !baroStatus.epsilon->system_status_bits && baroStatus.epsilonDisplayPosition
+        && !baroStatus.epsilonDisplayPosition->rawGnss, "status packet retains cached INS");
+    require(barometer.accept(eps(0x50,pressureState,4)).navigationValid,
+        "ignore absent barometer regardless of pressure aiding flag");
     at<quint16>(pressureState,2,0x023f);
     at<quint16>(pressureState,0,0x0015);
     const auto combined = barometer.accept(eps(0x50,pressureState,5));
-    require(!combined.navigationValid && !combined.epsilonPositionTime && !combined.epsilonVelocityTime
+    require(combined.epsilon && combined.epsilon->system_status_bits == 5 && !combined.navigationValid && !combined.epsilonPositionTime && !combined.epsilonVelocityTime
         && combined.epsilonDisplayPosition && combined.epsilonDisplayPosition->rawGnss,
         "additional gyro fault blocks INS");
     at<quint16>(pressureState,0,0x0011);

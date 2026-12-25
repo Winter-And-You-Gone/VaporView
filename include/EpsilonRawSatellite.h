@@ -52,6 +52,8 @@ bool decodeRawSatelliteFrame(const std::uint8_t *frame, std::size_t size, RawSat
                              std::string &reason);
 // Vendor packed records, also used by the simulated device and replay fixtures.
 std::vector<std::uint8_t> encodeRawSatelliteFrame(const RawSatellitePacket &packet, std::uint8_t serial);
+// Returns a replacement only for valid status frames carrying the absent barometer fault.
+std::vector<std::uint8_t> filteredStatusFrame(const void *data, std::size_t size);
 std::vector<std::uint8_t> encodeFdilinkFrame(std::uint8_t packetId, const std::vector<std::uint8_t> &payload,
                                              std::uint8_t serial);
 

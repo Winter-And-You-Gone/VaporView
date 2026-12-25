@@ -12,16 +12,16 @@
 namespace VaporView::EpsilonProtocol
 {
 
-// EPSILON2 sections 11.4.2 and 11.4.3. Keep the original status for diagnostics.
+// This EPSILON has no barometer. Clear the summary only for a pressure-only fault.
+inline constexpr std::uint16_t systemStatus(std::uint16_t bits)
+{
+    constexpr std::uint16_t pressureFailure = 1u << 4;
+    return bits == (1u | pressureFailure) ? 0 : bits & ~pressureFailure;
+}
+
 inline bool navigationFaultBlocksIns(const EpsilonData& data)
 {
-    constexpr std::uint16_t systemFailure = 1u << 0;
-    constexpr std::uint16_t pressureFailure = 1u << 4;
-    constexpr std::uint16_t pressureAltitudeEnabled = 1u << 12;
-    const auto status = data.system_status_bits;
-    if (status == (systemFailure | pressureFailure) || status == pressureFailure)
-        return (data.filter_status_bits & pressureAltitudeEnabled) != 0;
-    return (status & (systemFailure | pressureFailure)) != 0;
+    return (systemStatus(data.system_status_bits) & 1u) != 0;
 }
 
 // Shared by the serial collector and FPGA adapter. Callers set data.timestamp

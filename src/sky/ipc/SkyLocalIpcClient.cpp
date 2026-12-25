@@ -1,3 +1,4 @@
+#include "EpsilonProtocol.h"
 #include "SkyLocalIpcClient.h"
 
 #include "LogService.h"
@@ -874,7 +875,7 @@ void SkyLocalIpcClient::updateFromBasic(const TelemetryBasic& basic)
         dashboard_.epsilon.ecef_packet_rate_hz = basic.ecef_packet_rate_hz;
         dashboard_.epsilon.euler_orien_packet_rate_hz = basic.euler_orien_packet_rate_hz;
         dashboard_.epsilon.quat_orien_packet_rate_hz = basic.quat_orien_packet_rate_hz;
-        dashboard_.epsilon.system_status_bits = basic.status_bits;
+        dashboard_.epsilon.system_status_bits = VaporView::EpsilonProtocol::systemStatus(basic.status_bits);
         dashboard_.epsilon.filter_status_bits = basic.filter_status_bits;
         dashboard_.epsilon.update_status_bits = basic.update_status_bits;
         dashboard_.epsilon_acquisition_rate_hz = basic.imu_packet_rate_hz > 0.0f
