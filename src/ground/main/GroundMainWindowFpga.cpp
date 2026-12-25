@@ -692,6 +692,12 @@ VaporView::DeviceState MainWindow::homeFpgaDeviceState(VaporView::SkyDeviceId de
     if (source) {
         const quint32 control = 0x6004 + (source - 0x40) * 0x100;
         if (!registers.contains(control)) return DeviceState::Disabled;
+        if (source==0x45 && registers.contains(0x656c)) {
+            const auto guard=registers.value(0x656c);
+            if (guard&2) return DeviceState::Connected; // RUNNING, including no echo
+            if (guard&32) return DeviceState::Connecting; // START_TX or WAIT_FRAME
+            return DeviceState::Disconnected;
+        }
         return registers.value(control) & 1 ? DeviceState::Connected : DeviceState::Disconnected;
     }
     for (quint32 control : {0x4004u,0x4104u,0x5004u,0x5104u})

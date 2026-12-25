@@ -237,7 +237,7 @@ void SkyFpgaBackend::shutdown()
 {
     if (!worker_.isRunning()) return;
     if(operationCancelled_)operationCancelled_->store(true,std::memory_order_release);
-    QMetaObject::invokeMethod(controller_, &Ground::Devices::FpgaDeviceController::disconnectDevice, Qt::BlockingQueuedConnection);
+    QMetaObject::invokeMethod(controller_, [this] {controller_->disconnectForShutdown(QStringLiteral("SkyCore"));}, Qt::BlockingQueuedConnection);
     worker_.quit(); worker_.wait(); controller_ = nullptr;
     if (completion_) { auto callback = std::move(completion_); activeRequest_ = 0;
         callback(CommandErrorCode::DeviceDisconnectFailed, QStringLiteral("SkyCore stopped; execution state must be read back."), status_); }
@@ -384,7 +384,11 @@ void SkyFpgaBackend::submit(const QJsonObject& operation, Completion completion,
         if (op == "connect") controller->connectDevice(operation.value("locator").toString(), operation.value("backend").toString("auto"),
             operation.value("recover").toBool(true) ? Ground::Devices::FpgaDeviceController::ConnectMode::RecoverEnabledModules
                                                     : Ground::Devices::FpgaDeviceController::ConnectMode::PreserveRunningModules,tec103StartupPorts);
-        else if (op == "disconnect") { controller->disconnectDevice(); QObject::disconnect(*observer); finish(CommandErrorCode::Ok, {}); }
+        else if (op == "disconnect") {
+            const auto error=controller->disconnectDevice();
+            QObject::disconnect(*observer);
+            finish(error.isEmpty()?CommandErrorCode::Ok:CommandErrorCode::DeviceDisconnectFailed,error);
+        }
         else if (op == "refresh") controller->refresh();
         else if (op == "configure") {
             const auto config = FpgaControlConfig::fromJson(operation.value("configuration").toObject());

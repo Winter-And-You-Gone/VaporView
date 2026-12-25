@@ -50,6 +50,7 @@ class ScriptedTransport final : public FpgaUsbTransport {
 public:
     bool opened=false,closed=false,strict=true;
     bool holdResponses=false;
+    bool rangeStartTimeout=false,rangeStopFailure=false;
     quint64 responseTick=0;
     quint32 failWriteAddress=0xffffffff;
     quint32 failWriteValue=0xffffffff;
@@ -90,6 +91,7 @@ public:
         commands.append(command);
         quint32 status=0;
         if(command.message==2&&strict){for(int i=0;i<command.count;++i)if(!readable(command.address+4*i)
+            && !(regs.contains(0x65fc) && (command.address==0x65fc || (command.address>=0x6560 && command.address+4*i<=0x657c)))
             && !(regs.contains(0x7060) && command.address>=0x7060 && command.address+4*i<=0x70f8))status=5;}
         if(command.message==3&&command.address==failWriteAddress&&(failWriteValue==0xffffffff||command.value==failWriteValue))status=7;
         if(command.message==3 && (command.address==0x6010 || command.address==0x6210 || command.address==0x6414 || command.address==0x662c)
@@ -105,6 +107,18 @@ public:
                 for(int i=0;i<command.count;++i){const auto a=command.address+4*i;quint32 v=regs.value(a);if(pendingReads.value(a)>0){--pendingReads[a];v|=4;}append32(response,v);}
             } else if(command.message==3){
                 for(int i=0;i<command.count;++i){const auto a=command.address+4*i;if(a==ignoreWriteAddress)continue;const auto value=word(f.payload,8+i*4);regs[a]=(a>=0x6000&&a<=0x660c&&(a&255)==12)?regs.value(a)&~value:value;
+                    if(a==0x6560) {
+                        regs[0x6564]=value?6:2;
+                        regs[0x6568]+=2; // a concurrent independent protection STOP
+                        ++regs[0x657c];
+                        if(value) {
+                            ++regs[0x6578];regs[0x656c]=0x62f;
+                            if(rangeStartTimeout) {regs[0x6570]=5;regs[0x656c]=0x348;regs[0x6504]=0;}
+                        } else {
+                            ++regs[0x657c];regs[0x656c]=rangeStopFailure?0x708:0x348;
+                            if(rangeStopFailure)regs[0x6570]=2;
+                        }
+                    }
                     if(a==0x50&&value==0)regs[0x7020]=regs[0x7024]=0;
                     if((a&255)==4&&a>=0x2000&&a<=0x5104){const auto b=a&~255u;regs[b+8]=(value&1)|2;if(b==0x4000||b==0x4100)regs[b+8]|=0x10;
                         if(value&2){regs[b+0xc]=0;regs[b+4]=value&1;}
@@ -152,6 +166,33 @@ struct Fixture {
     void finish(){waitUntil([this]{return !controller.busy();},"operation completes");}
 };
 bool inPage(quint32 a,quint32 base){return a>=base&&a<base+0x200;}
+void guardedRangefinder(){
+    Fixture f;
+    auto& regs=f.transport->regs;
+    regs[0x65fc]=0x53444601;regs[0x656c]=0x348;regs[0x657c]=9;
+    f.connect();
+    require(f.controller.hardwareValues().value(0x657c)==11,"protective STOP does not invalidate command count");
+    regs[0x656c]=0x208;
+    QTimer::singleShot(100,&f.controller,[&] {
+        require(!regs.value(0x6578),"no START before quiet standby");regs[0x656c]=0x349;
+    });
+    f.controller.setSensorEnabled(0x45,true);f.finish();
+    require(f.controller.hardwareValues().value(0x656c)==0x62f && regs.value(0x6578)==1,"one START after guard becomes ready");
+    f.controller.refresh();f.finish();
+    require(regs.value(0x6578)==1 && regs.value(0x657c)==12,"status synchronization sends no command");
+    f.controller.setSensorEnabled(0x45,false);f.finish();
+    require(!regs.value(0x6504) && regs.value(0x657c)==14 && f.controller.hardwareValues().value(0x656c)==0x348,"STOP followed by receive gate and standby");
+    f.transport->rangeStartTimeout=true;
+    f.controller.setSensorEnabled(0x45,true);f.finish();
+    require(regs.value(0x6578)==2 && f.controller.hardwareValues().value(0x6570)==5 && f.diagnostics.last().contains(QStringLiteral("最近错误 5")),"START timeout reported without replay");
+    f.transport->rangeStopFailure=true;
+    require(!f.controller.disconnectDevice().isEmpty() && f.transport->closed,"unconfirmed shutdown fails but releases transport");
+    Fixture reconnect;
+    reconnect.transport->regs[0x65fc]=0x53444601;reconnect.transport->regs[0x656c]=0x349;reconnect.transport->regs[0x6504]=1;
+    reconnect.connect();
+    require(!reconnect.transport->regs.value(0x6578),"reconnect never replays a stale receive enable as START");
+    require(reconnect.controller.disconnectDevice().isEmpty() && !reconnect.transport->regs.value(0x6504),"verified disconnect");
+}
 void connectionEventTimeFilter(){
     Fixture f;
     for(quint32 a=0x7048;a<=0x705c;a+=4)f.transport->regs[a]=100;
@@ -1335,5 +1376,5 @@ int main(int argc,char **argv){
         }
         std::puts("hardware controller connect/idle/reconnect probe passed");return 0;
     }
-    connectionEventTimeFilter();currentFirmwareSafety();motorPresets();motorRejectionOwnership();advancedDataPaths();connectionResultLogs();sensorRates();ai8ScanPresentation();connectionAndVersions();connectionRecovery();backgroundRefresh();commandTimeoutAttribution();independentAndAcquisition();restartClearsDliaState();configurationAndFailure();scopedConfiguration();dacChannelParity();rawAndBusy();temperature();sensorUploadAndFailure();ai8DisabledConfiguration();ptbHistoricalErrorRecovery();threadCleanup();std::puts("FPGA controller tests passed");return 0;
+    guardedRangefinder();connectionEventTimeFilter();currentFirmwareSafety();motorPresets();motorRejectionOwnership();advancedDataPaths();connectionResultLogs();sensorRates();ai8ScanPresentation();connectionAndVersions();connectionRecovery();backgroundRefresh();commandTimeoutAttribution();independentAndAcquisition();restartClearsDliaState();configurationAndFailure();scopedConfiguration();dacChannelParity();rawAndBusy();temperature();sensorUploadAndFailure();ai8DisabledConfiguration();ptbHistoricalErrorRecovery();threadCleanup();std::puts("FPGA controller tests passed");return 0;
 }
