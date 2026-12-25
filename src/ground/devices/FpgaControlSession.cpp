@@ -19,7 +19,7 @@ void FpgaControlSession::shutdown()
 {
     if (!worker_.isRunning()) return;
     worker_.requestInterruption();
-    QMetaObject::invokeMethod(controller_, &FpgaDeviceController::disconnectDevice, Qt::BlockingQueuedConnection);
+    QMetaObject::invokeMethod(controller_, [this] {controller_->disconnectForShutdown(QStringLiteral("Ground"));}, Qt::BlockingQueuedConnection);
     worker_.quit();
     worker_.wait();
     controller_ = nullptr;

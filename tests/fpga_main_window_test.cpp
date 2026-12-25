@@ -1372,6 +1372,16 @@ static void remoteHomeActions()
         }
         require(waitUntil([&]{return epsilon->isEnabled()&&pressure->isEnabled();}),"completed queue releases each selected control");
     }
+    const int beforeRangeSync=requests.size();
+    auto *rangeButton=homeAction(window,"SDFM300");
+    for (const int guard : {0x349,0x62b}) {
+        registers[QString::number(0x656c)]=guard;
+        status["registers"]=registers;
+        send(MsgType::FpgaStatus,FpgaRemote::encodeStatus(status));
+        require(waitUntil([&]{return rangeButton->property("state")==((guard&2)?"connected":"disconnected");}),
+            "Sky running state overrides the RX gate even when there is no echo");
+    }
+    require(requests.size()==beforeRangeSync,"range status synchronization issues no device operations");
     const int beforeFailedQueue=requests.size();
     homeAction(window,"PTB210")->click();
     require(waitUntil([&]{return requests.size()==beforeFailedQueue+1;}),"queue failure fixture starts one transaction");
@@ -1762,8 +1772,10 @@ static void localSimulatorRouting()
         } else if(message==3) {
             check(frame.payload.size()>=4,"complete register write payload");
             const auto address=qFromLittleEndian<quint32>(frame.payload.data());
-            check((address>=0x6000&&address<0x6100)||address==0x2c||address==0x30||address==0x7004||address==0x8004,
-                "home connection writes only the requested sensor and shared upload controls");
+            const bool safetyStop=(address==0x6560 || address==0x6504) && frame.payload.size()==12
+                && qFromLittleEndian<quint32>(frame.payload.data()+8)==0;
+            check(safetyStop||(address>=0x6000&&address<0x6100)||address==0x2c||address==0x30||address==0x7004||address==0x8004,
+                "home connection permits only the requested sensor, shared upload and SDFM300 safety STOP");
         } else check(message==0xfe||message==1||message==2,"other handshake operations are read-only");
     }
     check(targetStarted,"idle simulator actually receives the target start command");

@@ -46,6 +46,22 @@ bool dualFast(const QMap<quint32,quint32>& regs)
     if(dualSerial(regs))return true;
     return regs.value(0x3000)==FpgaRates::dacId(0,5) && regs.value(0x3100)==FpgaRates::dacId(1,5);
 }
+constexpr quint32 kRangeGuard=0x656c, kRangeError=0x6570, kRangeRetries=0x6574;
+constexpr quint32 kStarts=0x6578, kStops=0x657c;
+constexpr quint32 kRunning=2, kValid=4, kRanging=32, kIdle=64;
+constexpr quint32 kStoppedMask=kIdle|kRanging|kValid|kRunning;
+// One protection STOP can race the baseline, followed by up to ten attempts.
+constexpr quint32 kMaxStopDelta=11;
+QString rangeDiagnostic(const QMap<quint32,quint32>& regs)
+{
+    static const QStringList errors={QStringLiteral("无"),QStringLiteral("停止发送失败"),QStringLiteral("停止后仍有数据"),
+        QStringLiteral("停止后接收异常"),QStringLiteral("启动发送失败"),QStringLiteral("启动后无新帧"),
+        QStringLiteral("帧格式或校验错误"),QStringLiteral("测距通信中断"),QStringLiteral("主机会话中断")};
+    const auto error=regs.value(kRangeError);
+    return QStringLiteral("状态 0x%1，最近错误 %2（%3），STOP 重试 %4，START/STOP %5/%6")
+        .arg(regs.value(kRangeGuard),0,16).arg(error).arg(errors.value(error,QStringLiteral("未知"))).arg(regs.value(kRangeRetries))
+        .arg(regs.value(kStarts)).arg(regs.value(kStops));
+}
 constexpr qint64 kDropWarningCooldownMs = 60000;
 constexpr quint32 kBases[] = {0x2000,0x2100,0x3000,0x3100,0x4000,0x4100,0x5000,0x5100,
                               0x6000,0x6100,0x6200,0x6300,0x6400,0x6500,0x6600};
@@ -146,7 +162,12 @@ void FpgaDeviceController::installSession(std::unique_ptr<FpgaUsbTransport> tran
                     if (!dropTimer_.isActive()) dropTimer_.start();
                 }
             }
+            const auto previousGuard=registers_.value(kRangeGuard);
+            const auto previousError=registers_.value(kRangeError);
             for (int i=0; i<values.size(); ++i) registers_[address + quint32(4*i)] = values[i];
+            if (address==kRangeGuard && values.size()==5 && statusRefresh_ && !replaying_
+                && ((previousGuard&kRunning && !(values[0]&kRunning)) || (values[1] && values[1]!=previousError)))
+                report(QStringLiteral("SDFM300 测距状态变化：")+rangeDiagnostic(registers_));
             if(address==0x7064 && values.size()==38 && registers_.value(0x7060)==0x00010001) {
                 // A different drop during the multiword read invalidates only the frozen window.
                 const bool stable=registers_.value(0x7080)==registers_.value(0x70f8);
@@ -447,20 +468,25 @@ void FpgaDeviceController::connectDevice(const QString& locator, const QString& 
     steps_.push_back({Kind::Ping}); steps_.push_back({Kind::Capabilities});
     readAll(); steps_.push_back({Kind::CheckVersions});
     read(0x65fc);steps_.back().label=QStringLiteral("optional_api");
-    callback([this] {
-        if (registers_.value(0x65fc)!=0x53444601)
+    read(kRangeGuard,5);steps_.back().label=QStringLiteral("optional_api");
+    callback([this,mode,tec103StartupPorts] {
+        if (registers_.value(0x65fc)!=0x53444601) {
+            registers_.remove(kRangeGuard);
             report(QStringLiteral("当前 FPGA 不支持 SDFM300 启停，仅控制接收；断开后测距仪可能仍在工作。"),LogLevel::Warning);
-        else if (!(registers_.value(0x6504)&1)) appendLidarCommand(false);
+        } else if (registers_.contains(kRangeGuard) || !(registers_.value(0x6504)&1)) appendLidarCommand(false);
+        // Snapshot only after the handshake STOP has revoked any stale RX authorization.
+        if (mode == ConnectMode::RecoverEnabledModules)
+            callback([this,tec103StartupPorts]{recoverConnection(tec103StartupPorts);});
     });
-    // A device-row action opens the shared transport without restarting other
-    // sensors or acquisition. Explicit full connections retain recovery.
-    if (mode == ConnectMode::RecoverEnabledModules) {
-        callback([this,tec103StartupPorts]{recoverConnection(tec103StartupPorts);});
-    }
     advance();
 }
 
-void FpgaDeviceController::disconnectDevice()
+QString FpgaDeviceController::disconnectDevice()
+{
+    return disconnectForShutdown({});
+}
+
+QString FpgaDeviceController::disconnectForShutdown(const QString& logSource)
 {
     stopTec103();
     if(uartExchange_) {delete uartExchange_;uartExchange_=nullptr;}
@@ -483,7 +509,7 @@ void FpgaDeviceController::disconnectDevice()
     if (session_) session_->cancelQueuedCommands();
     if (session_ && session_->isOpen() && registers_.value(0x6700)==0x00470200)
         session_->motorSafetyAction(4);
-    shutdownSerialDevices();
+    const QString stopError=shutdownSerialDevices(logSource);
     flushDropSummary();
     dropWarningLastLogMs_ = 0;
     suppressedEventDropDelta_ = suppressedProducerDropDelta_ = 0;
@@ -504,6 +530,7 @@ void FpgaDeviceController::disconnectDevice()
     emit snapshot(nowUs(), {{"event","disconnected"}});
     emit hardwareValuesChanged(registers_);
     emit connectionChanged(false,false,QStringLiteral("USB 未连接"));
+    return stopError;
 }
 
 bool FpgaDeviceController::begin(const QString& label, bool background, BusyNotification notify)
@@ -561,6 +588,7 @@ void FpgaDeviceController::readAll()
     read(0x6314);   // BMP polling interval.
     read(0x6414);   // SHT polling interval.
     read(0x6510);   // SDFM300 baud.
+    if (registers_.contains(kRangeGuard)) read(kRangeGuard,5);
     read(0x6610,22);
     callback([this]{readExtensions();});
 }
@@ -783,6 +811,16 @@ void FpgaDeviceController::completed(quint32 seq, bool success, quint32 status, 
         current_.reset();pendingSequence_=0;
         QTimer::singleShot(0,this,&FpgaDeviceController::advance);return;
     }
+    if (!success && current_->kind==Kind::Write && current_->address==0x6560 && registers_.contains(kRangeGuard)) {
+        // Read back a rejection, never replay a START (including BUSY during boot protection).
+        current_.reset(); pendingSequence_=0; steps_.clear();
+        read(0x6504);read(kRangeGuard,5);
+        callback([this,status] {
+            emit hardwareValuesChanged(registers_);
+            fail(QStringLiteral("SDFM300 启停未确认，VLP status=%1，未重发；").arg(status)+rangeDiagnostic(registers_));
+        });
+        QTimer::singleShot(0,this,&FpgaDeviceController::advance);return;
+    }
     if (!success) {
         // MOTOR_CTRL replies contain only status, not the failing microstep.
         // NOT_READY rejects MOVE without accepting a new motion; partial or
@@ -797,11 +835,20 @@ void FpgaDeviceController::completed(quint32 seq, bool success, quint32 status, 
     }
     if (current_->kind==Kind::Wait &&
         (!registers_.contains(current_->address) || (registers_.value(current_->address)&current_->mask)!=current_->expected)) {
+        if (current_->address==kRangeGuard) {
+            const auto guard=registers_.value(kRangeGuard);
+            const bool starting=current_->expected==kRunning;
+            if ((guard>>8 & 7)==7 || (starting && !(guard&kRanging)) || waitTimer_.elapsed()>=(starting?1800:6000)) {
+                emit hardwareValuesChanged(registers_);
+                fail(QStringLiteral("SDFM300 未进入%1，未重发指令；").arg(starting?QStringLiteral("运行状态"):QStringLiteral("停止待机"))+rangeDiagnostic(registers_));
+                return;
+            }
+        }
         const int timeout=extensionRequest_.value("op")=="epsilon_mailbox"?15000:10000;
         if (waitTimer_.elapsed()>=timeout) { fail(QStringLiteral("读回等待超时，执行结果未知；未重发写命令：")+hex(current_->address)); return; }
-        QTimer::singleShot(extensionRequest_.value("op")=="instrument"?15:50,this,[this] {
-            if (current_ && current_->kind==Kind::Wait && busy_)
-                pendingSequence_=session_->readRegisters(current_->address,1);
+        QTimer::singleShot(extensionRequest_.value("op")=="instrument"?15:50,this,[this,generation=operationGeneration_] {
+            if (generation==operationGeneration_ && current_ && current_->kind==Kind::Wait && busy_)
+                pendingSequence_=session_->readRegisters(current_->address,current_->count);
         }); return;
     }
     if (current_->label==QStringLiteral("temperature_baseline"))
@@ -1010,7 +1057,9 @@ void FpgaDeviceController::checkConnectionResults()
                 }
                 continue;
             }
-        } else if(reading.validity.structure && reading.validity.crc && reading.validity.deviceOnline
+        } else if ((i.key()!=0x45 || !registers_.contains(kRangeGuard)
+                    || (registers_.value(kRangeGuard)&(kRunning|kValid))==(kRunning|kValid))
+            && reading.validity.structure && reading.validity.crc && reading.validity.deviceOnline
             && (reading.validity.measurement || reading.kind==FpgaSensor::SensorKind::Bt982)
             && now-lastReadingMs_.value(i.key())<=5000) {
             reportConnection(i.key(),QStringLiteral("succeeded"),QStringLiteral("VALID_SAMPLE"),QStringLiteral("已收到设备有效数据。"));
@@ -1553,24 +1602,43 @@ void FpgaDeviceController::queueTec103Configuration(bool enable, quint16 source)
 void FpgaDeviceController::appendLidarCommand(bool start)
 {
     if (registers_.value(0x65fc)!=0x53444601) return;
+    const bool guarded=registers_.contains(kRangeGuard);
+    const quint32 counter=guarded?(start?kStarts:kStops):0x6568;
+    if (guarded && start) {
+        waitFor(kRangeGuard,kStoppedMask,kIdle);steps_.back().count=5;
+    }
     waitFor(0x6564,1,0);
-    read(0x6568);
-    const auto expected=std::make_shared<quint32>();
-    callback([this,expected] { *expected=registers_.value(0x6568)+1u; });
+    read(counter);
+    const auto baseline=std::make_shared<quint32>();
+    callback([this,baseline,counter,start] {
+        *baseline=registers_.value(counter);
+        if(start) {latestReadings_.remove(0x45);lastReadingMs_.remove(0x45);dirtyReadings_.remove(0x45);}
+    });
     write(0x6560,start?2:0);
-    waitFor(0x6564,7,start?6:2);
-    read(0x6568);
-    callback([this,expected] {
-        if (registers_.value(0x6568)!=*expected)
-            fail(QStringLiteral("SDFM300 启停指令发送计数不匹配，测距状态未知。"));
+    if (guarded) {
+        // Gate immediately after STOP; even a failed quiet check must leave reception off.
+        if (!start) {write(0x6504,0);verify(0x6504,0);}
+        // A first valid frame proves activity, even without a usable distance.
+        waitFor(kRangeGuard,start?kRunning:(kStoppedMask|1),start?kRunning:kIdle);steps_.back().count=5;
+    } else {
+        waitFor(0x6564,7,start?6:2);
+        read(counter);
+    }
+    callback([this,baseline,counter,guarded,start] {
+        const quint32 delta=registers_.value(counter)-*baseline;
+        if ((guarded && !start) ? (delta==0 || delta>kMaxStopDelta) : delta!=1)
+            fail(QStringLiteral("SDFM300 启停指令发送计数不匹配，测距状态未知。")+(guarded?rangeDiagnostic(registers_):QString()));
+        else if (guarded && !start)
+            report(QStringLiteral("SDFM300 已关闭接收，FPGA 停止待机；")+rangeDiagnostic(registers_),LogLevel::Info);
     });
 }
 
-void FpgaDeviceController::shutdownSerialDevices()
+QString FpgaDeviceController::shutdownSerialDevices(const QString& logSource)
 {
     // The worker's event loop stops immediately after disconnect returns. Pump
     // only USB replies here, without admitting a new operation during shutdown.
-    if (!connected() || replaying_) return;
+    if (!connected() || replaying_) return {};
+    QString stopError;
     const auto sendAndWait=[this](auto operation) {
         QElapsedTimer deadline;deadline.start();
         quint32 pending=0;
@@ -1593,21 +1661,42 @@ void FpgaDeviceController::shutdownSerialDevices()
         return success;
     };
     if (registers_.value(0x6500)==0x00450200 && registers_.value(0x65fc)==0x53444601) {
-        const bool stopped=sendAndWait([this](auto awaitReply) {
-            do {
-                if (!awaitReply(session_->readRegisters(0x6564,1))) return false;
-            } while (registers_.value(0x6564)&1);
-            if (!awaitReply(session_->readRegisters(0x6568,1))) return false;
-            const quint32 expected=registers_.value(0x6568)+1u;
-            if (!awaitReply(session_->writeRegisters(0x6560,{0}))) return false;
-            do {
-                if (!awaitReply(session_->readRegisters(0x6564,1))) return false;
-            } while (registers_.value(0x6564)&1);
-            return (registers_.value(0x6564)&7)==2 && awaitReply(session_->readRegisters(0x6568,1))
-                && registers_.value(0x6568)==expected && awaitReply(session_->writeRegisters(0x6504,{0}))
-                && awaitReply(session_->readRegisters(0x6504,1)) && !(registers_.value(0x6504)&1);
+        const bool guarded=registers_.contains(kRangeGuard);
+        const bool stopped=sendAndWait([this,guarded](auto awaitReply) {
+            const auto idleTx=[&] {
+                do {
+                    if (!awaitReply(session_->readRegisters(0x6564,1))) return false;
+                } while (registers_.value(0x6564)&1);
+                return true;
+            };
+            const quint32 counter=guarded?kStops:0x6568;
+            const bool haveBaseline=idleTx() && awaitReply(session_->readRegisters(counter,1));
+            const auto before=registers_.value(counter);
+            const bool sent=connected() && awaitReply(session_->writeRegisters(0x6560,{0})) && idleTx()
+                && (registers_.value(0x6564)&7)==2;
+            // Never short-circuit the receive gate on missing TX confirmation.
+            if (!connected() || !awaitReply(session_->writeRegisters(0x6504,{0}))
+                || !awaitReply(session_->readRegisters(0x6504,1)) || (registers_.value(0x6504)&1)) return false;
+            if (!guarded) return sent && haveBaseline && awaitReply(session_->readRegisters(counter,1))
+                && registers_.value(counter)==before+1u;
+            for (;;) {
+                if (!awaitReply(session_->readRegisters(kRangeGuard,5))) return false;
+                const auto guard=registers_.value(kRangeGuard);
+                if ((guard&(kStoppedMask|1))==kIdle) break;
+                if (((guard>>8)&7)==7) return false;
+                QThread::msleep(10);
+            }
+            const quint32 delta=registers_.value(counter)-before;
+            return sent && haveBaseline && delta>=1 && delta<=kMaxStopDelta;
         });
-        if (!stopped) report(QStringLiteral("断开时未确认 SDFM300 停止指令发送或接收关闭，测距状态未知。"));
+        const auto detail=guarded?rangeDiagnostic(registers_):QStringLiteral("旧版固件，仅核验指令发送和接收关闭");
+        if (!stopped) stopError=QStringLiteral("断开时未确认 SDFM300 停测，测距状态未知。最近读回：")+detail;
+        const auto message=stopped?QStringLiteral("断开时 SDFM300 STOP 已发送、接收已关闭；")+detail:stopError;
+        const auto level=stopped?LogLevel::Info:LogLevel::Warning;
+        // During process exit the owner's event loop may no longer drain queued logs.
+        if (logSource.isEmpty() || !LogService::withCurrentInstance([&](LogService& service) {
+            service.publish(level,logSource,QStringLiteral("device.fpga"),message,{{"event","sdfm300_shutdown"},{"confirmed",stopped}});
+        })) report(message,level);
     }
     for (int i=0;i<2;++i) {
         if (!std::exchange(tec103BridgeOwned_[i],false) || !connected()) continue;
@@ -1617,6 +1706,7 @@ void FpgaDeviceController::shutdownSerialDevices()
                 && awaitReply(session_->readRegisters(address,1)) && registers_.value(address)==0;
         })) report(QStringLiteral("断开时未能确认 LC%1 串口桥已关闭。").arg(i));
     }
+    return stopError;
 }
 
 void FpgaDeviceController::closeUnidentifiedPort(int port, quint64 generation, quint64 revision)
@@ -1858,7 +1948,10 @@ bool FpgaDeviceController::appendSensorEnable(quint16 source, bool enable)
     }
     adapter_.resetRate(source);
     if (latestReadings_.contains(source)) latestReadings_[source].sampleRateHz=0.0;
-    if (source==0x45 && !enable) appendLidarCommand(false);
+    if (source==0x45 && !enable) {
+        appendLidarCommand(false);
+        if (registers_.contains(kRangeGuard) && registers_.value(0x65fc)==0x53444601) return true;
+    }
     Step s; s.kind=Kind::Sensor; s.address=1; s.source=source; s.expected=enable?1:0; steps_.push_back(s);
     verify(0x6004+(source-0x40)*0x100,enable?1:0);
     if(enable) {

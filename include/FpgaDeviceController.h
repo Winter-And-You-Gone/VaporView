@@ -52,7 +52,8 @@ public:
 public slots:
     void connectDevice(const QString& locator, const QString& backend,
                        ConnectMode mode = ConnectMode::RecoverEnabledModules, std::optional<int> tec103StartupPorts = std::nullopt);
-    void disconnectDevice();
+    QString disconnectDevice();
+    QString disconnectForShutdown(const QString& logSource);
     void applyConfiguration(const FpgaControlConfig& config, const QString& section = QStringLiteral("all"));
     void setConfiguration(const FpgaControlConfig& config);
     void refresh();
@@ -146,7 +147,7 @@ private:
     void queueTec103Configuration(bool enable, quint16 source);
     void closeUnidentifiedPort(int port, quint64 generation, quint64 revision);
     void appendLidarCommand(bool start);
-    void shutdownSerialDevices();
+    QString shutdownSerialDevices(const QString& logSource);
     void publishTec103Ports();
     void pollTec103();
     void tryRefreshBackgroundStatus();
