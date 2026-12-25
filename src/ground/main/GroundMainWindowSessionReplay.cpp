@@ -103,7 +103,7 @@ VaporView::EpsilonData navigation(const Sample& s)
     e.utc_microseconds = s.fields.value("epsilon_utc_microseconds").toUInt();
     e.attitude_source_count = s.fields.value("attitude_source_count").toInt();
     e.gnss_satellites = s.fields.value("gnss_satellites").toInt();
-    e.system_status_bits = s.fields.value("system_status_bits").toUShort();
+    e.system_status_bits = VaporView::EpsilonProtocol::systemStatus(s.fields.value("system_status_bits").toUShort());
     e.filter_status_bits = s.fields.value("filter_status_bits").toUShort();
     e.update_status_bits = s.fields.value("update_status_bits").toUShort();
     e.timestamp = std::chrono::steady_clock::now();

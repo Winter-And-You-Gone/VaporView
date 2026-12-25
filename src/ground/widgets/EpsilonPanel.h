@@ -286,7 +286,7 @@ public:
                            .arg(epsilon_data.vacc_m, 0, 'f', 3)
                      : QString());
         setValue(QStringLiteral("heading_valid"), boolText(epsilon_data.heading_valid));
-        setValue(QStringLiteral("status_bits"), formatSystemStatus(epsilon_data.system_status_bits));
+        setValue(QStringLiteral("status_bits"), formatSystemStatus(EpsilonProtocol::systemStatus(epsilon_data.system_status_bits)));
         setValue(QStringLiteral("filter_bits"), formatFilterStatus(epsilon_data.filter_status_bits,
             (epsilon_data.update_status_bits & 0x04) && !EpsilonProtocol::navigationFaultBlocksIns(epsilon_data)));
         setValue(QStringLiteral("frames"),
@@ -348,9 +348,6 @@ private:
                 ? QStringLiteral("%1 OK").arg(formatHex16(bits))
                 : QStringLiteral("%1 正常").arg(formatHex16(bits));
         }
-        if (bits == 0x0011)
-            return (is_english_ ? QStringLiteral("%1 System / barometer fault")
-                                : QStringLiteral("%1 系统 / 气压计故障")).arg(formatHex16(bits));
         return is_english_
             ? QStringLiteral("%1 Check").arg(formatHex16(bits))
             : QStringLiteral("%1 需检查").arg(formatHex16(bits));

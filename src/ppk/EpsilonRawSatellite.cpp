@@ -1,4 +1,5 @@
 #include "EpsilonRawSatellite.h"
+#include "EpsilonProtocol.h"
 
 #include <cmath>
 #include <cstring>
@@ -205,6 +206,22 @@ std::vector<std::uint8_t> encodeRawSatelliteFrame(const RawSatellitePacket &pack
     frame[5] = checksum >> 8;
     frame[6] = checksum & 255;
     return frame;
+}
+
+std::vector<std::uint8_t> filteredStatusFrame(const void *data, std::size_t size)
+{
+    const auto *frame = static_cast<const std::uint8_t *>(data);
+    if (!frame || (size != 110 && size != 12) || frame[0] != 0xFC || frame[size - 1] != 0xFD
+        || frame[1] != (size == 110 ? 0x50 : 0x53) || frame[2] != size - 8)
+        return {};
+    const auto bits = little<std::uint16_t>(frame + 7);
+    const auto filtered = EpsilonProtocol::systemStatus(bits);
+    if (filtered == bits || crc8(frame, 4) != frame[4]
+        || crc16(frame + 7, frame[2]) != ((frame[5] << 8) | frame[6]))
+        return {};
+    std::vector<std::uint8_t> payload(frame + 7, frame + size - 1);
+    payload[0] = static_cast<std::uint8_t>(filtered);
+    return encodeFdilinkFrame(frame[1], payload, frame[3]);
 }
 
 std::vector<std::uint8_t> encodeFdilinkFrame(std::uint8_t id, const std::vector<std::uint8_t> &payload,

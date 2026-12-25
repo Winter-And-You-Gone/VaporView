@@ -378,15 +378,9 @@ void NavigationStatusPanel::setSnapshot(const NavigationStatusSnapshot& snapshot
         fixUsable ? fixText : unavailableText(),
         fixUsable && (snapshot.gnssFixCode < 0 || isUsableGnssFixCode(snapshot.gnssFixCode))
             ? QStringLiteral("healthy") : QStringLiteral("inactive"));
-    if (realtimeDataFresh && snapshot.barometerFault) {
-        applyStatusLabel(ins_status_.value,
-            is_english_ ? QStringLiteral("● Barometer fault") : QStringLiteral("● 气压计故障"),
-            QStringLiteral("warning"));
-    } else {
-        applyStatusLabel(ins_status_.value,
-            attitudeUsable ? (is_english_ ? QStringLiteral("● Available") : QStringLiteral("● 可用")) : unavailableText(),
-            attitudeUsable ? QStringLiteral("healthy") : QStringLiteral("inactive"));
-    }
+    applyStatusLabel(ins_status_.value,
+        attitudeUsable ? (is_english_ ? QStringLiteral("● Available") : QStringLiteral("● 可用")) : unavailableText(),
+        attitudeUsable ? QStringLiteral("healthy") : QStringLiteral("inactive"));
     applyValueLabel(
         positioning_mode_.value,
         positioningStatusText(snapshot, positionUsable, fixUsable, is_english_, unavailableText()));

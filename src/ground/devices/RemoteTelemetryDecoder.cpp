@@ -1,3 +1,4 @@
+#include "EpsilonProtocol.h"
 #include "ground/devices/RemoteTelemetryDecoder.h"
 
 #include "geo/CoordinateTransform.h"
@@ -135,7 +136,7 @@ RemoteEpsilonTelemetry decodeRemoteEpsilonTelemetry(
         resolveEcefFromLlh(result.data);
     }
 
-    result.data.system_status_bits = telemetry.status_bits;
+    result.data.system_status_bits = VaporView::EpsilonProtocol::systemStatus(telemetry.status_bits);
     result.data.filter_status_bits = telemetry.filter_status_bits;
     result.data.update_status_bits = telemetry.update_status_bits;
     result.data.diff_age_s = telemetry.diff_age_s;

@@ -79,6 +79,17 @@ int main(int argc, char **argv)
 {
     QCoreApplication app(argc, argv);
     using namespace VaporView::Ppk;
+    for (const auto id : {0x50, 0x53}) {
+        std::vector<std::uint8_t> state(id == 0x50 ? 102 : 4, 0);
+        state[0] = id == 0x50 ? 0x11 : 0x15;
+        state[2] = 0x39;
+        auto frame = encodeFdilinkFrame(id, state, 42);
+        state[0] = id == 0x50 ? 0 : 5;
+        require(filteredStatusFrame(frame.data(), frame.size()) == encodeFdilinkFrame(id, state, 42),
+                "record status without pressure fault, preserving other fields and checksums");
+        frame[5] ^= 1;
+        require(filteredStatusFrame(frame.data(), frame.size()).empty(), "never repair a corrupt status frame");
+    }
     for (int system : {1, 2, 3, 4, 6})
     {
         for (int count : {1, 2, 3})

@@ -2,6 +2,7 @@
 #include "ground/session/GroundRecordingService.h"
 #include "ground/session/SessionCalibrationPolicy.h"
 #include "ppk/PpkProcessor.h"
+#include "EpsilonRawSatellite.h"
 #include "ppk/ObservationStore.h"
 #include "ppk/AttitudeStore.h"
 
@@ -1555,6 +1556,9 @@ bool GroundRecordingService::recordRawEpsilonFrame(quint64 hostTimestampUs,
                                                    const void *data,
                                                    size_t size)
 {
+    const auto filtered = Ppk::filteredStatusFrame(data, size);
+    if (!filtered.empty())
+        data = filtered.data();
     return impl_->recordRaw(impl_->navigationRawFile,
                             impl_->rawNavigationRecordCount,
                             SessionRawDat::kSourceNavigation,

@@ -1167,7 +1167,7 @@ bool decodeCorePacket(EpsilonData& data,
   }
   if (packetId == kMsgSystemState && payloadSize >= 14)
   {
-    data.system_status_bits = readU16LE(payload + 0);
+    data.system_status_bits = VaporView::EpsilonProtocol::systemStatus(readU16LE(payload + 0));
     data.filter_status_bits = readU16LE(payload + 2);
     data.update_status_bits = readU16LE(payload + 4);
     data.utc_unix_s = readU32LE(payload + 6);
@@ -1224,7 +1224,7 @@ bool decodeCorePacket(EpsilonData& data,
   }
   if (packetId == kMsgStatus && payloadSize >= 4)
   {
-    data.system_status_bits = readU16LE(payload + 0);
+    data.system_status_bits = VaporView::EpsilonProtocol::systemStatus(readU16LE(payload + 0));
     data.filter_status_bits = readU16LE(payload + 2);
     data.gnss_fix_code = static_cast<int>((data.filter_status_bits >> 4) & 0x0F);
     data.gnss_fix_text = epsilonGnssFixName(data.gnss_fix_code);

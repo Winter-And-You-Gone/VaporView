@@ -1,3 +1,4 @@
+#include "EpsilonProtocol.h"
 #include "shared/session/SessionSensorCsv.h"
 
 #include <QStringList>
@@ -133,7 +134,7 @@ QString formatRow(quint64 recordTimestampUs,
             << QString::number(epsilon.height_std_m, 'f', 4)
             << optionalNumber(epsilon.diff_age_s, 4)
             << boolText(epsilon.heading_valid)
-            << QString::number(epsilon.system_status_bits)
+            << QString::number(VaporView::EpsilonProtocol::systemStatus(epsilon.system_status_bits))
             << QString::number(epsilon.filter_status_bits)
             << QString::number(epsilon.update_status_bits)
             << QString::number(epsilon.imu_packet_rate_hz, 'f', 4)
