@@ -57,11 +57,14 @@ public:
     std::vector<Frame> expirePartial();
     std::size_t discardedBytes() const { return discardedBytes_; }
     std::size_t frameCount() const { return frameCount_; }
-    std::size_t pendingBytes() const { return buffer_.size(); }
+    std::size_t pendingBytes() const { return buffer_.size() - readPos_; }
 private:
+    friend struct StreamParserTestAccess;
     std::vector<Frame> drain(bool eof);
     void discard(std::size_t count);
+    void consume(std::size_t count);
     std::vector<std::uint8_t> buffer_;
+    std::size_t readPos_ = 0;
     std::size_t offset_ = 0, discardedBytes_ = 0, frameCount_ = 0, consecutiveDiscarded_ = 0;
     std::size_t maxFrameBytes_, maxResyncBytes_;
 };

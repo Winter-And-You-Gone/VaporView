@@ -1,5 +1,6 @@
 #include "test_settings_sandbox.h"
 #include "plot_axis_checks.h"
+#include "ground/devices/LocalConnectionCoordinator.h"
 #include "ground/wave/TcpWavePanel.h"
 #include "ground/wave/WaterProfileAccumulator.h"
 #include <cmath>
@@ -19,6 +20,7 @@
 #include <QComboBox>
 #include <QByteArray>
 #include <QDateTime>
+#include <QDialog>
 #include <QElapsedTimer>
 #include <QGroupBox>
 #include <QHostAddress>
@@ -26,6 +28,7 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QLayout>
+#include <QPointer>
 #include <QPushButton>
 #include <QPixmap>
 #include <QSettings>
@@ -33,6 +36,7 @@
 #include <QTcpServer>
 #include <QTcpSocket>
 #include <QTemporaryDir>
+#include <QTimer>
 #include <QToolButton>
 #include <QVector>
 #include <QtEndian>
@@ -42,6 +46,7 @@
 #include <cstdlib>
 #include <iostream>
 #include <limits>
+#include <memory>
 #include <vector>
 
 namespace
@@ -265,6 +270,272 @@ void testSocketLifecyclePublishesStructuredLogs()
     require(disconnect->fields.value(QStringLiteral("reason_code")).toString() ==
                 QStringLiteral("REMOTE_DISCONNECTED"),
             "unexpected disconnect reason_code");
+}
+
+void testConnectionButtonAfterModeSwitch()
+{
+    QTcpServer cancelledTarget;
+    QTcpServer replacementTarget;
+    require(cancelledTarget.listen(QHostAddress::LocalHost, 0) && replacementTarget.listen(QHostAddress::LocalHost, 0),
+            "listen for cancelled and replacement connections");
+
+    for (bool remote : {false, true}) {
+        TcpWavePanel panel;
+        panel.setEnglish(true);
+        auto *button = panel.findChild<QPushButton *>("compactTcpStartButton");
+        auto *host = panel.findChild<QLineEdit *>("tcpWaveHostEdit");
+        auto *port = panel.findChild<QLineEdit *>("tcpWavePortEdit");
+        require(button && host && port, "find TCP connection controls");
+        panel.testSetConnectionEndpoint("127.0.0.1", QString::number(cancelledTarget.serverPort()));
+        button->click();
+        require(panel.isConnecting() && !button->isEnabled(), "connection attempt disables the button before the event loop runs");
+        if (remote) {
+            panel.setRemoteSkyMode(true);
+            panel.setRemoteSkyMode(false);
+        } else {
+            panel.setFpgaMode(true);
+            panel.setFpgaMode(false);
+        }
+        require(!panel.isConnecting() && button->isEnabled() && button->text() == "Connect" &&
+                host->isEnabled() && port->isEnabled(), "mode switch restores the controls after cancelling a connection attempt");
+        port->setText(QString::number(replacementTarget.serverPort()));
+        button->click();
+        require(waitUntil([&] { return panel.isConnected() && replacementTarget.hasPendingConnections(); }),
+                "clicking the re-enabled button opens a replacement connection");
+        replacementTarget.nextPendingConnection()->deleteLater();
+    }
+}
+
+void testPeerDisconnectDrainsCompleteFrames()
+{
+    QTcpServer server;
+    require(server.listen(QHostAddress::LocalHost, 0), "listen for peer EOF test");
+    TcpWavePanel panel;
+    panel.testSetConnectionEndpoint("127.0.0.1", QString::number(server.serverPort()));
+    const auto raw = encodeValues(sawtoothRawValues(256), VaporView::TcpFloatEncoding::LittleEndian);
+    const auto harmonic = encodeValues(smoothHarmonicValues(256), VaporView::TcpFloatEncoding::LittleEndian);
+    const auto frame = lengthPrefixedFrame(raw) + lengthPrefixedFrame(harmonic);
+    constexpr int frameCount = 48;
+    int receivedFrames = 0;
+    int framesAtDisconnect = -1;
+    QObject::connect(&panel, &TcpWavePanel::rawWaveFrameReady, &panel,
+                     [&](quint64, const QByteArray& rawPayload, const QByteArray& harmonicPayload) {
+        require(rawPayload == raw && harmonicPayload == harmonic, "received the full raw and harmonic payloads");
+        ++receivedFrames;
+    });
+    QObject::connect(&panel, &TcpWavePanel::connectionStateChanged, &panel, [&](bool connected) {
+        if (!connected) {
+            require(framesAtDisconnect == -1, "peer EOF reports the disconnect once");
+            framesAtDisconnect = receivedFrames;
+        }
+    });
+
+    panel.toggleConnection();
+    require(waitUntil([&] { return panel.isConnected() && server.hasPendingConnections(); }),
+            "connect to EOF test peer");
+    auto *peer = server.nextPendingConnection();
+    const auto burst = frame.repeated(frameCount) + lengthPrefixedFrame(raw) + lengthPrefixedFrame(harmonic).first(19);
+    require(peer->write(burst) == burst.size(), "queue a burst of complete pairs followed by an incomplete pair");
+    peer->disconnectFromHost();
+    while (peer->bytesToWrite() > 0) {
+        require(peer->waitForBytesWritten(3000), "send the queued burst before waiting for EOF");
+    }
+    QTcpSocket *client = nullptr;
+    for (auto *socket : panel.findChildren<QTcpSocket *>(QString(), Qt::FindDirectChildrenOnly)) {
+        if (socket->state() == QAbstractSocket::ConnectedState) {
+            client = socket;
+            break;
+        }
+    }
+    require(client, "find the active EOF test socket");
+    // Drive socket I/O through EOF before the event loop can run the deferred receive timer.
+    require(client->waitForDisconnected(3000), "observe peer EOF before deferred receive processing");
+    require(framesAtDisconnect == frameCount && receivedFrames == frameCount,
+            "peer EOF delivers every complete waveform pair before reporting the disconnect");
+    require(panel.testBufferedByteCount() == 0, "peer EOF clears the incomplete trailing payload");
+}
+
+void testAsyncSocketDisconnectAndReplacement()
+{
+    using namespace VaporView::Ground::Devices;
+    QTcpServer server;
+    QTcpServer replacementServer;
+    require(server.listen(QHostAddress::LocalHost, 0) && replacementServer.listen(QHostAddress::LocalHost, 0),
+            "listen for async disconnect and reconnection");
+    auto panel = std::make_unique<TcpWavePanel>();
+    panel->setEnglish(true);
+    panel->testSetConnectionEndpoint(QStringLiteral("127.0.0.1"), QString::number(server.serverPort()));
+    auto *button = panel->findChild<QPushButton *>("compactTcpStartButton");
+    require(button, "find TCP connection button");
+    std::vector<bool> states;
+    int receivedFrames = 0;
+    std::vector<LocalConnectionResult> connectionResults;
+    LocalConnectionCoordinator coordinator;
+    LocalConnectionCoordinatorHooks hooks;
+    hooks.startSerial = [](LocalConnectionRequest) { return true; };
+    hooks.waveformAvailable = [] { return true; };
+    hooks.waveformConnected = [&] { return panel->isConnected(); };
+    hooks.startWaveform = [&] {
+        panel->toggleConnection();
+        return panel->isConnecting() || panel->isConnected();
+    };
+    hooks.finished = [&](const LocalConnectionResult& result) { connectionResults.push_back(result); };
+    coordinator.setHooks(std::move(hooks));
+    QObject::connect(panel.get(), &TcpWavePanel::connectionStateChanged, panel.get(),
+                     [&](bool connected) {
+        states.push_back(connected);
+        coordinator.waveformStateChanged(connected);
+    });
+    QObject::connect(panel.get(), &TcpWavePanel::rawWaveFrameReady, panel.get(), [&] { ++receivedFrames; });
+
+    const auto connectPeer = [&] {
+        panel->toggleConnection();
+        require(waitUntil([&] { return panel->isConnected() && server.hasPendingConnections(); }), "connect to local TCP peer");
+        auto *peer = server.nextPendingConnection();
+        peer->setReadBufferSize(1);
+        for (auto *client : panel->findChildren<QTcpSocket *>(QString(), Qt::FindDirectChildrenOnly)) {
+            if (client->state() == QAbstractSocket::ConnectedState) return client;
+        }
+        return static_cast<QTcpSocket *>(nullptr);
+    };
+    const QByteArray queuedBytes(8 * 1024 * 1024, '\0');
+    const auto backUpSocket = [&](QTcpSocket *client) {
+        require(client, "find the active TCP socket");
+        client->setSocketOption(QAbstractSocket::SendBufferSizeSocketOption, 4096);
+        require(client->write(queuedBytes) == queuedBytes.size() && client->bytesToWrite() > 0,
+                "queue more data than a non-reading peer can receive");
+        return QPointer<QTcpSocket>(client);
+    };
+    const auto waitForDeletion = [&](const QPointer<QTcpSocket>& retired) {
+        require(waitUntil([&] {
+            if (retired) QCoreApplication::sendPostedEvents(retired.data(), QEvent::DeferredDelete);
+            return retired.isNull();
+        }), "retired socket finishes or times out and is deleted independently");
+    };
+
+    auto old = backUpSocket(connectPeer());
+    const auto raw = lengthPrefixedFrame(encodeValues(sawtoothRawValues(256), VaporView::TcpFloatEncoding::LittleEndian));
+    const auto harmonic = lengthPrefixedFrame(encodeValues(smoothHarmonicValues(256), VaporView::TcpFloatEncoding::LittleEndian));
+    panel->testFeedReadyReadBytes(raw + harmonic.first(20));
+    require(panel->testBufferedByteCount() > 0 && receivedFrames == 0, "old connection holds a partial waveform pair");
+    QElapsedTimer elapsed;
+    elapsed.start();
+    button->click();
+    require(elapsed.elapsed() < 350 && old && old->parent() != panel.get() &&
+            old->state() == QAbstractSocket::ClosingState && !panel->isConnected() &&
+            button->isEnabled() && button->text() == "Connect" && panel->testBufferedByteCount() == 0,
+            "manual disconnect discards the half-frame and leaves the closing socket independently owned");
+    require(states == std::vector<bool>{true, false}, "manual disconnect reports false before the old socket closes");
+    waitForDeletion(old);
+    require(button->isEnabled() && button->text() == "Connect" && receivedFrames == 0 &&
+            states == std::vector<bool>{true, false}, "retired socket emits no late disconnect or partial waveform");
+
+    old = backUpSocket(connectPeer());
+    panel->testFeedReadyReadBytes(raw + harmonic);
+    panel->testFeedReadyReadBytes((raw + harmonic).repeated(96));
+    require(panel->testBufferedByteCount() > 0, "a burst leaves receive work queued for a later event-loop turn");
+    const auto beforeDisconnect = receivedFrames;
+    const auto beforeDisconnectStates = states.size();
+    button->click();
+    require(old && old->state() == QAbstractSocket::ClosingState && panel->testBufferedByteCount() == 0,
+            "closing cancels deferred waveform processing");
+    require(states.size() == beforeDisconnectStates + 1 && !states.back(),
+            "disconnect reports false synchronously while the old peer is still open");
+    panel->testSetConnectionEndpoint("127.0.0.1", QString::number(replacementServer.serverPort()));
+    require(coordinator.begin({}), "begin a coordinated local connection while the old socket is closing");
+    coordinator.serialFinished(false);
+    require(waitUntil([&] {
+        return !connectionResults.empty() && panel->isConnected() && replacementServer.hasPendingConnections();
+    }), "coordinated connection opens the replacement server");
+    require(connectionResults.size() == 1 && connectionResults.front().outcome == LocalConnectionOutcome::Completed &&
+            connectionResults.front().waveformConnected, "the coordinator completes the new waveform connection");
+    waitForDeletion(old);
+    require(panel->isConnected() && button->text() == "Disconnect" && receivedFrames == beforeDisconnect &&
+            states.size() == beforeDisconnectStates + 2 && states.back(),
+            "old socket produces no late status or buffered waveform after reconnection");
+    auto *replacementPeer = replacementServer.nextPendingConnection();
+    require(replacementPeer->write(raw + harmonic) == raw.size() + harmonic.size() &&
+            waitUntil([&] { return receivedFrames > beforeDisconnect; }) && receivedFrames == beforeDisconnect + 1,
+            "replacement server starts with a clean parser and emits its first waveform");
+    button->click();
+    require(waitUntil([&] { return !panel->isConnected(); }), "disconnect the new server before testing mode switches");
+    panel->testSetConnectionEndpoint("127.0.0.1", QString::number(server.serverPort()));
+
+    QTcpSocket *newSocket = nullptr;
+    for (const bool remote : {true, false}) {
+        old = backUpSocket(connectPeer());
+        elapsed.restart();
+        if (remote) panel->setRemoteSkyMode(true);
+        else panel->setFpgaMode(true);
+        require(elapsed.elapsed() < 350 && old && old->parent() != panel.get() && !panel->isConnected(),
+                "changing waveform mode retires the busy socket without waiting");
+        if (remote) panel->setRemoteSkyMode(false);
+        else panel->setFpgaMode(false);
+        newSocket = connectPeer();
+        require(newSocket && newSocket != old.data(), "local reconnection uses a new socket");
+        const auto stateCount = states.size();
+        waitForDeletion(old);
+        require(panel->isConnected() && button->isEnabled() && button->text() == "Disconnect" && states.size() == stateCount,
+                "retired socket cannot overwrite the new connection state or button");
+        if (remote) {
+            panel->toggleConnection();
+            require(waitUntil([&] { return !panel->isConnected(); }), "disconnect the replacement before testing FPGA mode");
+        }
+    }
+
+    old = backUpSocket(newSocket);
+    elapsed.restart();
+    panel.reset();
+    require(elapsed.elapsed() < 350 && old, "panel destruction leaves the closing socket safely owned");
+    waitForDeletion(old);
+}
+
+void testPeakFilterHistoryRebuild()
+{
+    TcpWavePanel panel;
+    panel.setEnglish(true);
+    quint64 timestamp = static_cast<quint64>(QDateTime::currentMSecsSinceEpoch()) * 1000;
+    const float nan = std::numeric_limits<float>::quiet_NaN();
+    for (float peak : {4.0f, 1.0f, nan, 100.0f, 2.0f, 3.0f, 5.0f}) {
+        VaporView::WaveformFeature feature{};
+        feature.host_time_us = timestamp += 1000;
+        feature.peak = peak;
+        panel.injectRemoteWaveformFeature(feature);
+    }
+
+    const auto checkHistory = [&](const QVector<float>& expected) {
+        const auto actual = panel.testPeakValues();
+        require(actual.size() == expected.size(), "peak filtering preserves timestamps and sample count");
+        for (qsizetype i = 0; i < actual.size(); ++i)
+            require(std::isnan(expected[i]) ? std::isnan(actual[i]) : actual[i] == expected[i],
+                    "peak rebuild keeps or masks each value in original time order");
+    };
+    const auto selectFilter = [&](const QString& name, const QString& minimum, const QString& maximum) {
+        QTimer::singleShot(0, &panel, [=] {
+            auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+            require(dialog, "open peak configuration dialog");
+            auto *mode = dialog->findChild<QComboBox *>();
+            require(mode && mode->findText(name) >= 0, "find requested peak filter mode");
+            mode->setCurrentText(name);
+            auto *form = mode->parentWidget();
+            const auto fields = form->findChildren<QLineEdit *>(QString(), Qt::FindDirectChildrenOnly);
+            require(fields.size() == 2, "find peak filter range fields");
+            fields[0]->setText(minimum);
+            fields[1]->setText(maximum);
+            dialog->accept();
+        });
+        require(QMetaObject::invokeMethod(&panel, "onConfigurePeakFilterClicked"), "invoke peak filter configuration");
+    };
+
+    checkHistory({4, 1, nan, 100, 2, 3, 5});
+    selectFilter("IQR Outlier Filter", "0", "0");
+    checkHistory({4, 1, nan, nan, 2, 3, 5});
+    selectFilter("Keep Range", "4", "2");
+    checkHistory({4, nan, nan, nan, 2, 3, nan});
+    selectFilter("Exclude Range", "2", "4");
+    checkHistory({nan, 1, nan, 100, nan, nan, 5});
+    selectFilter("Off", "0", "0");
+    checkHistory({4, 1, nan, 100, 2, 3, 5});
 }
 
 void testSocketErrorPublishesStructuredError()
@@ -1348,6 +1619,10 @@ int main(int argc, char **argv)
     }
     testInvalidPortPublishesStructuredWarning();
     testSocketLifecyclePublishesStructuredLogs();
+    testConnectionButtonAfterModeSwitch();
+    testPeerDisconnectDrainsCompleteFrames();
+    testAsyncSocketDisconnectAndReplacement();
+    testPeakFilterHistoryRebuild();
     testSocketErrorPublishesStructuredError();
     testInvalidStreamAndPayloadCorrectionPublishStructuredLogs();
     testInvalidTcpStreamDoesNotGrowBacklog();

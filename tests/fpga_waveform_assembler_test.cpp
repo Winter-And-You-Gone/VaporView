@@ -1,4 +1,5 @@
 #include "FpgaWaveformAssembler.h"
+#include <chrono>
 #include <cstdlib>
 #include <iostream>
 using namespace VaporView::FpgaWave;
@@ -25,9 +26,64 @@ QByteArray dlia(quint16 format,quint16 index,quint16 fragments,quint32 first,qui
 }
 Fragment adc(const QByteArray& payload,quint32 cycle=5,quint64 tick=100,quint32 flags=3)
 {return {0x20,0x1000,flags,cycle,tick,payload};}
+
+void testHighFragmentCount()
+{
+    constexpr quint16 fragmentCount = 2942;
+    constexpr quint32 pointsPerFragment = 17;
+    constexpr quint32 totalPoints = fragmentCount * pointsPerFragment;
+    QVector<Fragment> fragments;
+    QByteArray expectedBytes;
+    fragments.reserve(fragmentCount);
+    expectedBytes.reserve(totalPoints * 4);
+    for (quint16 index = 0; index < fragmentCount; ++index) {
+        const quint32 first = index * pointsPerFragment;
+        QVector<quint32> samples;
+        for (quint32 point = first; point < first + pointsPerFragment; ++point) samples.push_back(point);
+        const auto payload = raw(2, index, fragmentCount, first, totalPoints, samples);
+        fragments.push_back(adc(payload));
+        expectedBytes.append(payload.sliced(32));
+    }
+    Assembler assembler;
+    const auto start = std::chrono::steady_clock::now();
+    for (auto index = fragmentCount - 1; index > 0; --index)
+        check(!assembler.accept(fragments.at(index)), "reverse-order cycle stays pending until all fragments arrive");
+    const auto stream = assembler.accept(fragments.front());
+    const auto elapsed = std::chrono::steady_clock::now() - start;
+    check(stream && stream->complete && !stream->continuityError, "high-fragment cycle assembles completely");
+    check(stream->pointBytes == expectedBytes && stream->signed32Samples.size() == totalPoints,
+          "high-fragment cycle preserves all point bytes and decodes every point");
+    for (quint16 index = 0; index < fragmentCount; ++index)
+        check(stream->fragmentFirstPoints.at(index) == index * pointsPerFragment &&
+              stream->fragmentPointCounts.at(index) == pointsPerFragment, "high-fragment cycle preserves ordered spans");
+    std::cout << "Assembly of " << fragmentCount << " fragments took "
+              << std::chrono::duration<double, std::milli>(elapsed).count() << " ms\n";
+}
+
+void testOverlappingFragments()
+{
+    const auto a = raw(2, 0, 4, 0, 12, {1, 2, 3, 4});
+    const auto b = raw(2, 1, 4, 0, 12, {5, 6});
+    const auto c = raw(2, 2, 4, 3, 12, {7, 8, 9});
+    const auto d = raw(2, 3, 4, 5, 12, {10, 11, 12});
+    for (const bool flush : {false, true}) {
+        Assembler assembler;
+        check(!assembler.accept(adc(d)) && !assembler.accept(adc(b)) && !assembler.accept(adc(a)),
+              "overlapping indices in an out-of-order cycle stay pending");
+        const auto stream = flush ? assembler.flush().first() : assembler.accept(adc(c)).value();
+        check(!stream.complete && stream.continuityError && stream.partial == flush, "overlaps preserve invalid cycle state");
+        const auto expectedBytes = a.sliced(32) + b.sliced(32) + (flush ? QByteArray{} : c.sliced(32)) + d.sliced(32);
+        check(stream.pointBytes == expectedBytes, "overlap keeps payload bytes in first-point and index order");
+        check(stream.fragmentFirstPoints == (flush ? QVector<quint32>{0, 0, 5} : QVector<quint32>{0, 0, 3, 5}) &&
+              stream.fragmentPointCounts == (flush ? QVector<quint32>{4, 2, 3} : QVector<quint32>{4, 2, 3, 3}),
+              "same-start and partial overlaps preserve every admitted span");
+    }
+}
 }
 int main()
 {
+    testHighFragmentCount();
+    testOverlappingFragments();
     Assembler assembler;
     const auto first=raw(2,0,2,0,4,{10,11});const auto second=raw(2,1,2,2,4,{12,13});
     auto earlyFragment = adc(second); earlyFragment.hostTimeUs = 123456;

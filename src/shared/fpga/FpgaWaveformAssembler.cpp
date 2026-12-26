@@ -1,5 +1,6 @@
 #include "FpgaWaveformAssembler.h"
 #include <algorithm>
+#include <iterator>
 #include <stdexcept>
 #include <vector>
 
@@ -69,6 +70,7 @@ CompletedStream Assembler::finish(const Pending& pending,bool expired)
     result.partial=result.partial || (result.flags & (1u<<5))!=0 || expired;
     if(expired || pending.fragments.size()!=pending.fragmentCount)result.continuityError=true;
     std::vector<quint16> order;
+    order.reserve(pending.fragments.size());
     for(const auto& entry:pending.fragments)order.push_back(entry.first);
     std::sort(order.begin(),order.end(),[&](quint16 a,quint16 b){
         if(pending.firstPoints.at(a)!=pending.firstPoints.at(b))return pending.firstPoints.at(a)<pending.firstPoints.at(b);
@@ -76,6 +78,9 @@ CompletedStream Assembler::finish(const Pending& pending,bool expired)
     });
     quint64 next=0;
     quint16 nextIndex=0;
+    result.fragmentFirstPoints.reserve(pending.fragments.size());
+    result.fragmentPointCounts.reserve(pending.fragments.size());
+    result.pointBytes.reserve(pending.pointByteCount);
     for(quint16 index:order) {
         const quint32 first=pending.firstPoints.at(index),count=pending.pointCounts.at(index);
         if(first!=next || index!=nextIndex)result.continuityError=true;
@@ -93,12 +98,15 @@ CompletedStream Assembler::finish(const Pending& pending,bool expired)
 void decodePointBytes(CompletedStream& result)
 {
     if(rawSource(result.source)) {
+        if(result.format==0)result.signed32Samples.reserve(result.pointBytes.size()/4);
+        else result.unsigned32Samples.reserve(result.pointBytes.size()/4);
         for(qsizetype offset=0;offset<result.pointBytes.size();offset+=4) {
             const auto value=u32(result.pointBytes.constData()+offset);
             if(result.format==0)result.signed32Samples.push_back(qint32(value));
             else result.unsigned32Samples.push_back(value);
         }
-    } else {
+    } else if(result.bytesPerPoint>0) {
+        result.dliaPoints.reserve(result.pointBytes.size()/result.bytesPerPoint);
         for(qsizetype offset=0;offset<result.pointBytes.size();offset+=result.bytesPerPoint) {
             const char *data=result.pointBytes.constData()+offset;
             CompletedStream::DliaPoint point;
@@ -151,6 +159,7 @@ std::optional<CompletedStream> Assembler::accept(const Fragment& fragment)
     if(completed_.count(key)) {
         parsed.stream.continuityError=true;
         parsed.fragments.emplace(index,fragment.payload.mid(headerBytes));
+        parsed.pointByteCount=quint64(points)*bpp;
         parsed.firstPoints.emplace(index,first);parsed.pointCounts.emplace(index,points);
         return finish(parsed,true);
     }
@@ -182,10 +191,22 @@ std::optional<CompletedStream> Assembler::accept(const Fragment& fragment)
         pending.stream.continuityError=true;
         return std::nullopt;
     }
-    for(const auto& span:pending.firstPoints) {
-        const quint64 end=quint64(span.second)+pending.pointCounts.at(span.first);
-        if(quint64(first)<end && quint64(span.second)<quint64(first)+points)pending.stream.continuityError=true;
+    // Track disjoint coverage for overlap checks, retaining the original fragments below.
+    auto& spans = pending.spansByFirst;
+    auto nextSpan = spans.lower_bound(first);
+    quint32 spanFirst = first;
+    quint32 spanEnd = first + points;
+    if (nextSpan != spans.begin()) {
+        const auto previous = std::prev(nextSpan);
+        if (previous->second > first) nextSpan = previous;
     }
+    while (nextSpan != spans.end() && nextSpan->first < spanEnd) {
+        pending.stream.continuityError = true;
+        spanFirst = std::min(spanFirst, nextSpan->first);
+        spanEnd = std::max(spanEnd, nextSpan->second);
+        nextSpan = spans.erase(nextSpan);
+    }
+    spans.emplace_hint(nextSpan, spanFirst, spanEnd);
     pending.fragments.emplace(index,fragment.payload.mid(headerBytes));
     pending.pointByteCount+=incomingBytes;
     pending.firstPoints.emplace(index,first);pending.pointCounts.emplace(index,points);

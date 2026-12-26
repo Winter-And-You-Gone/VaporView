@@ -21,6 +21,7 @@
 #include <future>
 #include <iostream>
 #include <thread>
+#include <utility>
 
 namespace
 {
@@ -43,11 +44,138 @@ QByteArray littleEndianFloat(float value)
     return QByteArray(reinterpret_cast<const char *>(&bits), sizeof(bits));
 }
 
+class BlockingSensorStorage final : public VaporView::RecordingStorage
+{
+public:
+    qint64 write(QFile& file, const char *data, qint64 size) override
+    {
+        if (blockNextWrite.exchange(false)) {
+            entered.set_value();
+            release.wait();
+        }
+        return RecordingStorage::write(file, data, size);
+    }
+
+    std::atomic_bool blockNextWrite{false};
+    std::promise<void> entered;
+    std::shared_future<void> release;
+};
+
+void testLowRateStopAndStatus()
+{
+    using namespace std::chrono_literals;
+    using namespace VaporView::Ground::Session;
+    QTemporaryDir directory;
+    std::promise<void> releaseWrite;
+    std::promise<void> firstRow;
+    std::atomic_bool firstSample{true};
+    std::atomic_bool firstRowReported{false};
+    const auto callerThread = std::this_thread::get_id();
+    auto storage = std::make_shared<BlockingSensorStorage>();
+    auto entered = storage->entered.get_future();
+    storage->release = releaseWrite.get_future().share();
+    GroundRecordingService recorder(storage);
+    GroundRecordingOptions options;
+    options.baseDirectory = directory.path();
+    options.exportRateHz = 1;
+    recorder.setSensorSnapshotProvider([&] {
+        if (firstSample.exchange(false)) storage->blockNextWrite.store(true);
+        return GroundSensorSnapshot{};
+    });
+    recorder.setStatusCallback([&] {
+        if (std::this_thread::get_id() != callerThread && recorder.status().sensorRows == 1 &&
+            !firstRowReported.exchange(true)) firstRow.set_value();
+    });
+    require(recorder.start(options), "start 1 Hz recording");
+    require(entered.wait_for(2s) == std::future_status::ready, "sensor writer reaches the blocked storage write");
+    auto reader = std::async(std::launch::async, [&] { return std::pair{recorder.isSessionOpen(), recorder.status()}; });
+    const bool queryCompletedDuringWrite = reader.wait_for(350ms) == std::future_status::ready;
+    releaseWrite.set_value();
+    const auto [open, live] = reader.get();
+    require(queryCompletedDuringWrite, "status and open flag remain available during blocked storage writes");
+    require(open && live.sessionOpen && live.active && !live.paused && !live.sessionName.isEmpty() &&
+            !live.sessionDirectory.isEmpty() && live.sensorRows == 0, "live snapshot is consistent during the first sensor write");
+    require(firstRow.get_future().wait_for(2s) == std::future_status::ready, "status callback observes the first completed row");
+    std::this_thread::sleep_for(100ms);
+
+    const auto start = std::chrono::steady_clock::now();
+    const auto summary = recorder.stop();
+    const auto elapsed = std::chrono::steady_clock::now() - start;
+    std::cout << "1 Hz recording stop took " << std::chrono::duration<double, std::milli>(elapsed).count() << " ms\n";
+    require(elapsed < 350ms, "stopping a 1 Hz session wakes the idle sensor thread");
+    const auto stopped = recorder.status();
+    require(summary.hadOpenSession && !summary.writeFailed && !recorder.isSessionOpen() &&
+            !stopped.sessionOpen && !stopped.active && !stopped.paused && stopped.sessionName == live.sessionName &&
+            stopped.sessionDirectory == summary.sessionDirectory && stopped.sessionDirectory == live.sessionDirectory &&
+            stopped.sensorRows == summary.sensorRows && stopped.sensorRows == 1 && stopped.recordingElapsedMs >= live.recordingElapsedMs,
+            "stopped snapshot preserves the final session metadata and counters");
+    require(recorder.status().recordingElapsedMs == stopped.recordingElapsedMs, "closed session elapsed time stays frozen");
+    recorder.setStatusCallback({});
+    recorder.setSensorSnapshotProvider({});
+}
+
+void testConcurrentStatusTransitions()
+{
+    using namespace std::chrono_literals;
+    using namespace VaporView::Ground::Session;
+    QTemporaryDir directory;
+    std::promise<void> releaseWrite;
+    auto storage = std::make_shared<BlockingSensorStorage>();
+    auto entered = storage->entered.get_future();
+    storage->release = releaseWrite.get_future().share();
+    GroundRecordingService recorder(storage);
+    GroundRecordingOptions options;
+    options.baseDirectory = directory.path();
+    options.exportRateHz = 1;
+    std::atomic_bool firstSample{true};
+    recorder.setSensorSnapshotProvider([&] {
+        if (firstSample.exchange(false)) storage->blockNextWrite.store(true);
+        return GroundSensorSnapshot{};
+    });
+
+    const auto consistent = [](const GroundRecordingStatus& status) {
+        return !(status.active && status.paused) &&
+               (!status.sessionOpen || status.writeFailed || status.active != status.paused);
+    };
+    std::atomic_bool finishReading{false};
+    std::atomic_bool sawInconsistent{false};
+    std::thread reader([&] {
+        while (!finishReading.load()) {
+            if (!consistent(recorder.status())) sawInconsistent.store(true);
+            std::this_thread::yield();
+        }
+    });
+
+    require(recorder.start(options), "start session while another thread reads status");
+    require(entered.wait_for(2s) == std::future_status::ready, "first sensor write is held during pause");
+    auto pauseResult = std::async(std::launch::async, [&] { return recorder.pause(); });
+    const auto deadline = std::chrono::steady_clock::now() + 2s;
+    while (recorder.isActive() && std::chrono::steady_clock::now() < deadline) std::this_thread::yield();
+    const auto draining = recorder.status();
+    releaseWrite.set_value();
+    require(pauseResult.get(), "pause succeeds after draining the pending write");
+    const auto paused = recorder.status();
+    require(recorder.start(options), "resume while another thread reads status");
+    const auto resumed = recorder.status();
+    const auto summary = recorder.stop();
+    const auto stopped = recorder.status();
+    finishReading.store(true);
+    reader.join();
+
+    require(draining.sessionOpen && draining.paused && !draining.active && draining.recordingElapsedMs == paused.recordingElapsedMs,
+            "pause freezes elapsed time and publishes a paused snapshot before the blocked write drains");
+    require(consistent(paused) && resumed.active && !resumed.paused && resumed.recordingElapsedMs >= paused.recordingElapsedMs &&
+            summary.hadOpenSession && !summary.writeFailed && !stopped.sessionOpen && consistent(stopped) && !sawInconsistent.load(),
+            "concurrent snapshots remain consistent across start, pause, resume and stop");
+}
+
 }  // namespace
 
 int main(int argc, char **argv)
 {
     QCoreApplication application(argc, argv);
+    testLowRateStopAndStatus();
+    testConcurrentStatusTransitions();
     {
         QTemporaryDir directory;
         QTemporaryDir nextDirectory;

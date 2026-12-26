@@ -175,7 +175,9 @@ MainWindow::MainWindow(QWidget *parent, std::shared_ptr<VaporView::Ground::Calib
     connect(state_->calibration_peak_bus_.get(), &VaporView::Ground::Calibration::RealtimePeakBus::deviceChanged,
         state_->calibration_service_.get(), &VaporView::Ground::Calibration::CalibrationService::setDevice, Qt::DirectConnection);
     state_->recording_service_->setStatusCallback([this]() {
+        if (state_->recording_status_update_pending_.exchange(true)) return;
         QMetaObject::invokeMethod(this, [this]() {
+            state_->recording_status_update_pending_.store(false);
             updateRecordingStatusLabel();
         }, Qt::QueuedConnection);
     });
