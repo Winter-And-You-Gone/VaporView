@@ -1,6 +1,7 @@
 #include "FpgaDeviceController.h"
 #include "ppk/ObservationStore.h"
 #include <QCoreApplication>
+#include <QDateTime>
 #include <QElapsedTimer>
 #include <QPointer>
 #include <QThread>
@@ -193,6 +194,37 @@ void guardedRangefinder(){
     require(!reconnect.transport->regs.value(0x6578),"reconnect never replays a stale receive enable as START");
     require(reconnect.controller.disconnectDevice().isEmpty() && !reconnect.transport->regs.value(0x6504),"verified disconnect");
 }
+void dliaFaultEvidence(){
+    Fixture f;
+    constexpr quint64 now=1000000000000ULL;
+    f.transport->responseTick=now;
+    f.connect();
+    auto& regs=f.transport->regs;
+    regs[0x512c]=8010;
+    f.controller.refresh();f.finish();
+    const auto fault=[&](quint64 tick){
+        std::vector<std::uint8_t> payload;
+        for(quint32 value:{1u,0x51u,128u,128u,147u,0u,0u,0u})append32(payload,value);
+        const auto wire=FpgaVlp1::buildFrame(FpgaVlp1::FrameType(0x11),900,0x31,0x1402,payload,true,3,tick);
+        f.transport->incoming.append(reinterpret_cast<const char*>(wire.data()),wire.size());
+        waitUntil([&]{return !f.records.isEmpty() && f.records.last().fields.value("tick")==QString::number(tick);},"DLIA warning arrives before refresh");
+        require(f.records.last().message.contains(QStringLiteral("DLIA1")),"DLIA warning names the channel");
+        f.controller.refresh();f.finish();
+        const auto fields=f.records.last().fields;
+        require(fields.value("event")=="fpga_dlia_readback" && fields.value("error_tick")==QString::number(tick)
+            && fields.value("channel").toInt()==1,"next regular read links to the original fault");
+        return fields.value("deltas").toMap();
+    };
+    regs[0x512c]+=7;regs[0x5134]+=2;regs[0x502c]=100;
+    const auto delta=fault(now+1);
+    require(delta.value("input_sat").toInt()==7 && delta.value("filter_sat").toInt()==2
+        && delta.value("mixer_sat").toInt()==0,"per-channel DLIA increments exclude historical counts");
+    regs[0x512c]=1;
+    require(!fault(now+2).contains("input_sat"),"reset does not fabricate a saturation delta");
+    const auto count=f.records.size();
+    f.controller.refresh();f.finish();
+    require(f.records.size()==count,"sticky history cannot repeat a readback log");
+}
 void connectionEventTimeFilter(){
     Fixture f;
     for(quint32 a=0x7048;a<=0x705c;a+=4)f.transport->regs[a]=100;
@@ -243,6 +275,8 @@ void connectionEventTimeFilter(){
     require(f.controller.hardwareValues().value(0x70b0)==450000,"stable FLAG A snapshot retained");
     const auto summary=std::find_if(f.records.cbegin(),f.records.cend(),[](const LogRecord& r){return r.fields.contains("producer_delta");});
     require(summary!=f.records.cend() && summary->fields.value("producer_delta").toUInt()==30255
+        && summary->fields.value("receive_timing").toMap().value("read_calls").toInt()>0
+        && summary->fields.value("receive_timing").toMap().value("captured_utc_ms").toLongLong()<QDateTime::currentMSecsSinceEpoch()-3000
         && summary->message.contains(QStringLiteral("LC1 接收缓冲区溢出 244 字节"))
         && summary->message.contains(QStringLiteral("FPGA gate 丢弃汇总 +5"))
         && summary->message.contains(QStringLiteral("FPGA forced-clear +2"))
@@ -259,14 +293,18 @@ void connectionEventTimeFilter(){
         && summary->fields.value("upload_monitor_cache").toMap().value("0x00007070").toUInt()==12
         && summary->fields.value("source_deltas").toMap().value("0x00007078").toUInt()==1
         && summary->message.contains(QStringLiteral("4020030255")),"source delta and full integer totals are retained");
+    f.transport->incoming.append(event(0x1400,currentTick+4,4020030256u));
+    waitUntil([&]{return f.transport->incoming.isEmpty();},"second incident arrives during warning cooldown");
     f.controller.disconnectDevice();
+    require(f.records.last().fields.value("producer_delta").toUInt()==1 && f.records.last().fields.contains("receive_timing"),
+        "disconnect preserves the final incident even during cooldown");
     f.transport->responseTick=0;f.transport->clear();f.transport->regs[0x7000]=0x00500101;f.connect();
     for(const auto& cmd:f.transport->commands)
         require(cmd.message!=2 || cmd.address>0x705c || cmd.address+cmd.count*4<=0x7048,"legacy STREAM skips extended drop registers");
     require(!f.controller.hardwareValues().contains(0x7048),"legacy connection has no stale gate total");
     f.transport->incoming.append(event(0x1400,5,200)+event(0x1402,6));
-    waitUntil([&]{return count()>=4;},"reconnect accepts new device clock epoch");
-    require(count()==4,"reconnect resets cumulative drop baseline");
+    waitUntil([&]{return count()>=5;},"reconnect accepts new device clock epoch");
+    require(count()==5,"reconnect resets cumulative drop baseline");
 }
 void startupWarningGrace(){
     for(int scenario=0;scenario<6;++scenario) {
@@ -1376,5 +1414,5 @@ int main(int argc,char **argv){
         }
         std::puts("hardware controller connect/idle/reconnect probe passed");return 0;
     }
-    guardedRangefinder();connectionEventTimeFilter();currentFirmwareSafety();motorPresets();motorRejectionOwnership();advancedDataPaths();connectionResultLogs();sensorRates();ai8ScanPresentation();connectionAndVersions();connectionRecovery();backgroundRefresh();commandTimeoutAttribution();independentAndAcquisition();restartClearsDliaState();configurationAndFailure();scopedConfiguration();dacChannelParity();rawAndBusy();temperature();sensorUploadAndFailure();ai8DisabledConfiguration();ptbHistoricalErrorRecovery();threadCleanup();std::puts("FPGA controller tests passed");return 0;
+    guardedRangefinder();dliaFaultEvidence();connectionEventTimeFilter();currentFirmwareSafety();motorPresets();motorRejectionOwnership();advancedDataPaths();connectionResultLogs();sensorRates();ai8ScanPresentation();connectionAndVersions();connectionRecovery();backgroundRefresh();commandTimeoutAttribution();independentAndAcquisition();restartClearsDliaState();configurationAndFailure();scopedConfiguration();dacChannelParity();rawAndBusy();temperature();sensorUploadAndFailure();ai8DisabledConfiguration();ptbHistoricalErrorRecovery();threadCleanup();std::puts("FPGA controller tests passed");return 0;
 }

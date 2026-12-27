@@ -45,16 +45,20 @@ static void pipelinedReads() {
     SetEvent(ep.posted.front().ov->hEvent);
     require(q.read(ep,data,5,error) && data==QByteArray(5,1) && ep.posted.size()==q.Depth,"armed before return");
     require(q.read(ep,data,12,error) && data==QByteArray(7,1),"smaller read retains remainder");
+    require(q.recentFinishGapUs()==0,"remainder does not count as a second completion");
+    Sleep(5);
     for(int i=2;i<=2*q.Depth+3;++i) {
         SetEvent(ep.posted.front().ov->hEvent);
         require(q.read(ep,data,12,error) && data==QByteArray(12,char(i)),"queued data in order across wrap");
     }
+    require(q.recentFinishGapUs()>=1000,"finish gap includes consumer delay between completions");
     ep.cancel=true;
     for(int i=0;i<4;++i) {
         SetEvent(ep.posted.front().ov->hEvent);
         require(q.read(ep,data,12,error)==(i<3) && data.isEmpty(),"bounded empty cancellation retries");
     }
     q.close(ep);
+    require(q.recentFinishGapUs()==0,"reconnect discards old completion gaps");
     require(ep.aborted==1 && ep.submitted==ep.finished && ep.posted.empty(),"close drains each outstanding request once");
     ep={};ep.reject=3;
     require(!q.read(ep,data,12,error),"partial queue startup fails");

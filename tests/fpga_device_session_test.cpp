@@ -75,14 +75,20 @@ void continuousReceiveScheduling(){
     auto *timer=session.findChild<QTimer*>();
     require(timer&&timer->isActive()&&timer->interval()==0,"busy stream resumes without a timer delay");
     stream->available=false;const int previousReads=stream->reads;
+    QThread::msleep(8);
     session.poll();
     require(stream->reads==previousReads+1&&timer->interval()==1,"empty stream backs off after one read");
+    const auto timing=session.receiveTiming();
+    require(timing.value("max_service_idle_us").toLongLong()>=1000 && timing.value("empty_reads").toInt()==1
+        && timing.value("max_data_gap_us").toLongLong()>=1000 && timing.value("read_calls").toInt()==stream->reads
+        && timing.value("bytes").toLongLong()==previousReads*stream->pressureFrame.size(),"recent receive metrics distinguish a servicing pause from data volume");
     stream->available=true;
     QTimer::singleShot(0,&session,[&]{session.close();});
     QElapsedTimer deadline;deadline.start();
     while(session.isOpen()&&deadline.elapsed()<1000)QCoreApplication::processEvents();
     require(!session.isOpen()&&!timer->isActive(),"continuous input does not starve queued disconnect");
     require(session.open()&&timer->interval()==1,"reopen restores idle polling");
+    require(session.receiveTiming().value("read_calls").toInt()==0,"receive window resets on reconnect");
     QObject::connect(&session,&FpgaDeviceSession::ptbDataUpdated,[&](const PtbData&){session.close();});
     const int beforeClose=stream->reads;session.poll();
     require(stream->reads==beforeClose+1&&!timer->isActive(),"close from a receive callback stops draining and never restarts timer");

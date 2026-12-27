@@ -111,7 +111,8 @@ FpgaDeviceController::FpgaDeviceController(std::unique_ptr<FpgaUsbTransport> tra
     qRegisterMetaType<TemperatureControllerData>();
     presentationTimer_.setParent(this); statusTimer_.setParent(this);watchdogTimer_.setParent(this);
     tec103Timer_.setParent(this);tec103Timer_.setTimerType(Qt::PreciseTimer);tec103Timer_.setInterval(1000);
-    dropTimer_.setParent(this);dropTimer_.setSingleShot(true);dropTimer_.setInterval(5000);
+    dropTimer_.setParent(this);dropTimer_.setSingleShot(true);
+    dropTimer_.setTimerType(Qt::PreciseTimer);
     connect(&dropTimer_,&QTimer::timeout,this,&FpgaDeviceController::flushDropSummary);
     connect(&tec103Timer_,&QTimer::timeout,this,&FpgaDeviceController::pollTec103);
     presentationTimer_.setInterval(50);
@@ -159,9 +160,12 @@ void FpgaDeviceController::installSession(std::unique_ptr<FpgaUsbTransport> tran
                 const auto value=values[(counter.address-address)/4];
                 if (previous!=registers_.cend() && value>*previous && !replaying_) {
                     sourceDropDeltas_[counter.address]+=value-*previous;
-                    if (!dropTimer_.isActive()) dropTimer_.start();
+                    noteDrop();
                 }
             }
+            // Compare against the previous poll before replacing its counters.
+            if (!replaying_ && (address==0x5010 || address==0x5110) && values.size()==18)
+                logDliaReadback(address==0x5110 ? 1 : 0, values);
             const auto previousGuard=registers_.value(kRangeGuard);
             const auto previousError=registers_.value(kRangeError);
             for (int i=0; i<values.size(); ++i) registers_[address + quint32(4*i)] = values[i];
@@ -278,6 +282,14 @@ void FpgaDeviceController::installSession(std::unique_ptr<FpgaUsbTransport> tran
             if (recoveringConnection_) return;
             auto completed = stream;
             if (stream.source == 0x30 || stream.source == 0x31) {
+                if (!replaying_) {
+                    auto& last = dliaDiagnostics_[stream.source-0x30];
+                    last.cycle = stream.cycleId;
+                    last.tick = stream.timestamp;
+                    last.flags = stream.flags;
+                    last.complete = stream.complete;
+                    last.partial = stream.partial;
+                }
                 completed.normalizedFeature = FpgaWave::normalizedCycleFeature(stream);
                 completed.hasFullCyclePeak = true;
                 completed.fullCyclePeak = completed.normalizedFeature->peak;
@@ -317,7 +329,7 @@ void FpgaDeviceController::publishManagementEvent(const QJsonObject& event)
         // A module reset can decrease the aggregate. Start a fresh baseline on decreases.
         eventDropDelta_+=qMax<qint64>(0,words[4].toInteger()-old[4].toInteger());
         producerDropDelta_+=qMax<qint64>(0,words[5].toInteger()-old[5].toInteger());
-        if ((eventDropDelta_ || producerDropDelta_) && !dropTimer_.isActive()) dropTimer_.start();
+        if (eventDropDelta_ || producerDropDelta_) noteDrop();
     }
     if(msg==0x1402 || msg==0x1300) {
         if(!replaying_ && msg==0x1402 && startupWarningDeadlines_.contains(source))
@@ -327,11 +339,50 @@ void FpgaDeviceController::publishManagementEvent(const QJsonObject& event)
     if(!replaying_) {
         QJsonObject item{{"event","firmware_event"},{"data",event}};
         if(msg==0x1400 && session_) {
+            item["receive_timing"]=QJsonObject::fromVariantMap(session_->receiveTiming());
             const auto timing=session_->transport()->diagnostic().fields.value("bulk_in_timing").toMap();
             if(!timing.isEmpty())item["bulk_in_timing"]=QJsonObject::fromVariantMap(timing);
         }
         emit snapshot(nowUs(),item);
     }
+}
+
+void FpgaDeviceController::logDliaReadback(int channel, const QVector<quint32>& values)
+{
+    auto& pending = dliaDiagnostics_[channel].pendingTick;
+    if (pending.isEmpty()) return;
+    const quint32 base = 0x5000 + channel * 0x100;
+    QVariantMap totals, deltas;
+    const auto counter = [&](quint32 offset, const char* name) {
+        const quint32 value = values[(offset-0x10)/4];
+        totals[name] = value;
+        const auto previous = registers_.constFind(base+offset);
+        if (previous==registers_.cend() || value < *previous)
+            return QStringLiteral("累计 %1（无可比基线）").arg(value);
+        deltas[name] = value - *previous;
+        return QStringLiteral("+%1（累计 %2）").arg(value - *previous).arg(value);
+    };
+    LogRecord record;
+    record.source="Ground"; record.category="device.fpga"; record.level=LogLevel::Info;
+    record.message=QStringLiteral("DLIA%1 告警回读：本轮输入饱和 %2，混频饱和 %3，滤波饱和 %4，周期容量丢弃 %5。")
+        .arg(channel).arg(counter(0x2c,"input_sat"),counter(0x30,"mixer_sat"),
+                          counter(0x34,"filter_sat"),counter(0x48,"frame_drops"));
+    record.fields={{"event","fpga_dlia_readback"},{"channel",channel},{"error_tick",std::exchange(pending,QString{})},
+                   {"totals",totals},{"deltas",deltas},{"frame_level",values[(0x3c-0x10)/4]},
+                   {"output_points",values[(0x38-0x10)/4]},{"ui_visibility","attention"}};
+    LogService::addCallLocation(record,VAPORVIEW_LOG_FILE,VAPORVIEW_LOG_FUNCTION,VAPORVIEW_LOG_LINE);
+    emit logRecordGenerated(record);
+}
+
+void FpgaDeviceController::noteDrop()
+{
+    if (dropTimer_.isActive()) return;
+    // Freeze at first detection, not five seconds later when the link may have recovered.
+    if (session_ && !replaying_ && dropReceiveTiming_.isEmpty()) {
+        dropReceiveTiming_ = session_->receiveTiming();
+        dropReceiveTiming_["captured_utc_ms"] = QDateTime::currentMSecsSinceEpoch();
+    }
+    dropTimer_.start(5000);
 }
 
 void FpgaDeviceController::flushDropSummary()
@@ -349,6 +400,7 @@ void FpgaDeviceController::flushDropSummary()
         ++suppressedDropIntervals_;
         eventDropDelta_ = producerDropDelta_ = 0;
         sourceDropDeltas_.clear();
+        if (ready_) dropTimer_.start(int(kDropWarningCooldownMs - qMax<qint64>(0,nowMs - dropWarningLastLogMs_)));
         return;
     }
 
@@ -369,6 +421,13 @@ void FpgaDeviceController::flushDropSummary()
             .arg(eventDelta).arg(words[4].toInteger()).arg(producerDelta).arg(words[5].toInteger()));
     if (suppressedDropIntervals_ > 0)
         parts.append(QStringLiteral("期间合并抑制 %1 次重复告警").arg(suppressedDropIntervals_));
+    if (!dropReceiveTiming_.isEmpty()) {
+        const auto ms = [this](const char* key) { return QString::number(dropReceiveTiming_.value(key).toDouble()/1000, 'f', 2); };
+        parts.append(QStringLiteral("首次检测前主机最大间隔/耗时(ms)：收数 %1，调度 %2，读取 %3，解析分发 %4")
+            .arg(ms("max_data_gap_us"), ms("max_service_idle_us"), ms("max_read_us"), ms("max_ingest_us")));
+        if (dropReceiveTiming_.contains("max_finish_gap_us"))
+            parts.last() += QStringLiteral("，请求回收 %1").arg(ms("max_finish_gap_us"));
+    }
     LogRecord record;
     record.source=QStringLiteral("Ground");record.category=QStringLiteral("device.fpga");record.level=LogLevel::Warning;
     record.message=QStringLiteral("FPGA 丢弃计数汇总：%1。").arg(parts.join(QStringLiteral("；")));
@@ -377,6 +436,7 @@ void FpgaDeviceController::flushDropSummary()
         {"event_delta",eventDelta},{"producer_delta",producerDelta},
         {"suppressed_intervals",suppressedDropIntervals_},{"suppressed_event_delta",suppressedEventDropDelta_},
         {"suppressed_producer_delta",suppressedProducerDropDelta_}};
+    if (!dropReceiveTiming_.isEmpty()) record.fields.insert("receive_timing", std::exchange(dropReceiveTiming_, {}));
     if(registers_.value(0x7060)==0x00010001) {
         QVariantMap monitor;
         for(auto i=registers_.lowerBound(0x7064);i!=registers_.cend() && i.key()<=0x70f8;++i)
@@ -405,6 +465,21 @@ void FpgaDeviceController::logManagementEvent(const QJsonObject& event, bool aft
         :QStringLiteral("FPGA 电机运动 %1 结束：位置 %2，剩余 %3，错误 %4。")
         .arg(words[0].toDouble()).arg(qint32(quint32(words[1].toDouble()))).arg(words[2].toDouble()).arg(hex(quint32(words[3].toDouble())));
     record.fields={{"event","fpga_firmware_event"},{"message_id",msg},{"source_id",source},{"tick",event.value("tick").toString()},{"payload",event.toVariantMap()},{"ui_visibility","attention"}};
+    const auto module = words[0].toInt();
+    if (!replaying_ && msg==0x1402 && module==0x70 && session_)
+        record.fields["receive_timing"] = session_->receiveTiming();
+    if (!replaying_ && msg==0x1402 && (module==0x50 || module==0x51)) {
+        const int channel = module - 0x50;
+        auto& last = dliaDiagnostics_[channel];
+        last.pendingTick = event.value("tick").toString();
+        record.message += QStringLiteral(" DLIA%1：").arg(channel);
+        if (words[2].toInt() & 0x80) record.message += QStringLiteral("输入饱和或样本/参考相位无效；");
+        record.message += QStringLiteral("等待下一次状态回读核对计数。");
+        if (last.tick) {
+            record.fields["last_dlia_cycle"] = QVariantMap{{"id",last.cycle},{"tick",QString::number(last.tick)},
+                {"flags",last.flags},{"complete",last.complete},{"partial",last.partial}};
+        }
+    }
     const auto ai8=source==0x46?latestReadings_.value(source).ai8:std::optional<FpgaSensor::Ai8Sample>{};
     if(ai8 && ai8->snapshotValid) {
         const QString channelState=ai8->inputError?QStringLiteral("本路输入错误/超量程"):
@@ -510,7 +585,11 @@ QString FpgaDeviceController::disconnectForShutdown(const QString& logSource)
     if (session_ && session_->isOpen() && registers_.value(0x6700)==0x00470200)
         session_->motorSafetyAction(4);
     const QString stopError=shutdownSerialDevices(logSource);
+    // Do not leave a suppressed incident waiting on a timer after disconnect.
+    dropWarningLastLogMs_ = 0;
     flushDropSummary();
+    dropReceiveTiming_.clear();
+    dliaDiagnostics_ = {};
     dropWarningLastLogMs_ = 0;
     suppressedEventDropDelta_ = suppressedProducerDropDelta_ = 0;
     suppressedSourceDropDeltas_.clear();
@@ -850,6 +929,12 @@ void FpgaDeviceController::completed(quint32 seq, bool success, quint32 status, 
             if (generation==operationGeneration_ && current_ && current_->kind==Kind::Wait && busy_)
                 pendingSequence_=session_->readRegisters(current_->address,current_->count);
         }); return;
+    }
+    if (current_->kind==Kind::Write && (current_->address==0x5004 || current_->address==0x5104)
+        && (current_->values.value(0) & 2)) {
+        const auto base = current_->address - 4;
+        dliaDiagnostics_[base==0x5100 ? 1 : 0] = {};
+        for (quint32 offset : {0x2cu,0x30u,0x34u,0x48u}) registers_.remove(base+offset);
     }
     if (current_->label==QStringLiteral("temperature_baseline"))
         temperatureBaseline_=registers_.value(0x6648);

@@ -163,6 +163,8 @@ private:
     void resetAcquisition();
     void recoverConnection(std::optional<int> tec103StartupPorts);
     void flushDropSummary();
+    void noteDrop();
+    void logDliaReadback(int channel, const QVector<quint32>& values);
     void publishManagementEvent(const QJsonObject& event);
     void logManagementEvent(const QJsonObject& event, bool afterStartup = false,
                             const char *file = VAPORVIEW_LOG_FILE,
@@ -209,6 +211,14 @@ private:
     Ppk::RawSatelliteAssembler observations_;
     QJsonObject management_, pendingSensorParameters_;
     QTimer dropTimer_;
+    QVariantMap dropReceiveTiming_;
+    struct DliaDiagnostic {
+        QString pendingTick;
+        quint32 cycle = 0, flags = 0;
+        quint64 tick = 0;
+        bool complete = false, partial = false;
+    };
+    std::array<DliaDiagnostic, 2> dliaDiagnostics_{};
     quint64 eventDropDelta_ = 0, producerDropDelta_ = 0;
     qint64 dropWarningLastLogMs_ = 0;
     quint64 suppressedEventDropDelta_ = 0, suppressedProducerDropDelta_ = 0;
