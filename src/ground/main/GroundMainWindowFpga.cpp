@@ -1,3 +1,4 @@
+#include "ground/wave/FpgaTrendPeak.h"
 #include "shared/theme/SingleLevelPopupComboBox.h"
 #include "ground/widgets/EnvironmentValueFormat.h"
 #include "ground/calibration/CalibrationService.h"
@@ -1282,7 +1283,8 @@ void MainWindow::setupFpgaControlPage()
         calibration->recordAdc(t, stream);
     }, Qt::DirectConnection);
     auto *peakBus = state_->calibration_peak_bus_.get();
-    const auto appendTrend = [this](quint16 source, quint32 cycle, quint64 tick, quint64 hostUs, double peak, double raw) {
+    const auto appendTrend = [this](quint16 source, quint32 cycle, quint64 tick, quint64 hostUs, double peak, double raw, quint64 windowKey) {
+        if (windowKey != VaporView::FpgaWave::trendWindowKeys[source & 1].load()) return;
         if (!state_->session_replay_ && state_->tcp_wave_panel_)
             state_->tcp_wave_panel_->setFpgaSecondHarmonicPeak(source, cycle, tick, peak, false, raw, qint64(hostUs / 1000));
     };

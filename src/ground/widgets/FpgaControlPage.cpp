@@ -2490,9 +2490,9 @@ void FpgaControlPage::setUiTestState(bool enabled, bool dataStalled, bool partia
         connect(controller, &VaporView::Ground::Devices::FpgaDeviceController::harmonicCycleReady, receiver,
             [this](quint64 host, const auto& cycle) {
                 const double raw = cycle.normalizedFeature->quality ? qQNaN() : cycle.fullCyclePeak;
-                const double filtered = std::isfinite(raw) ? VaporView::FpgaWave::filteredTrendPeak(cycle) : qQNaN();
+                const auto trend = VaporView::FpgaWave::trendPeak(cycle, raw);
                 emit simulationCycleTrendReady(cycle.source, cycle.cycleId, cycle.timestamp, host,
-                    std::isfinite(filtered) ? filtered : raw, std::isfinite(filtered) ? raw : qQNaN());
+                    trend.peak, trend.unfiltered, trend.key);
             }, Qt::DirectConnection);
         connect(controller,&VaporView::Ground::Devices::FpgaDeviceController::waveformUpdated,receiver,[this](const auto& wave){updateWaveform(wave);emit simulationWaveformUpdated(wave);});
         connect(controller,&VaporView::Ground::Devices::FpgaDeviceController::sensorConfigurationApplied,receiver,[this](quint16 source,const QMap<quint32,quint32>& values) {

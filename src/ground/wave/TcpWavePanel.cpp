@@ -49,6 +49,10 @@
 #include <QPushButton>
 #include <QResizeEvent>
 #include <QSettings>
+#include "FpgaTrendPeak.h"
+#include <QDoubleSpinBox>
+#include <QFormLayout>
+#include <QCheckBox>
 #include <QScrollArea>
 #include <QSignalBlocker>
 #include <QStyledItemDelegate>
@@ -1363,7 +1367,69 @@ public:
         invalidatePlot();
     }
 
+    QPushButton *rangeButton = nullptr;
+    std::function<void(quint64)> commitWindow;
+    using Window = VaporView::FpgaWave::TrendWindow;
+    Window selection;
+    QRectF selectionRect;
+    int dragging = 0;
+    int cycleSize = 0;
+
+    void showWindow(Window window, bool enabled, int count)
+    {
+        rangeButton->setVisible(enabled);
+        if (cycleSize != count || !enabled) dragging = 0;
+        cycleSize = enabled ? count : 0;
+        if (!dragging) selection = window;
+        invalidatePlot();
+    }
+
+    qreal boundary(int point) const
+    {
+        const double fraction = std::clamp((point - 0.5) / std::max(1, cycleSize - 1), 0.0, 1.0);
+        return selectionRect.left() + fraction * selectionRect.width();
+    }
+
+    int handle(QPointF pos) const
+    {
+        if (!cycleSize || !selectionRect.adjusted(-6,0,6,0).contains(pos)) return 0;
+        auto [a,b] = selection.points(cycleSize);
+        const double x = pos.x(), l = std::abs(x-boundary(a)), r = std::abs(x-boundary(b));
+        return std::min(l,r) > 7 ? 0 : l <= r ? 1 : 2;
+    }
+
 protected:
+    void mousePressEvent(QMouseEvent *event) override
+    {
+        if (event->button() == Qt::LeftButton && (dragging = handle(event->position()))) return;
+        CachedWavePlot::mousePressEvent(event);
+    }
+    void mouseMoveEvent(QMouseEvent *event) override
+    {
+        if (!dragging) {
+            if (handle(event->position())) setCursor(Qt::SizeHorCursor);
+            else unsetCursor();
+            return;
+        }
+        const double f = std::clamp((event->position().x()-selectionRect.left()) / selectionRect.width(), 0.0, 1.0);
+        const int n = selection.percent ? 10000 : cycleSize;
+        const int x = qRound(f*n);
+        auto next = selection;
+        if (dragging == 1) next.first = std::min(x, (next.end ? next.end : n)-1);
+        else next.end = x == n ? 0 : std::max(x, next.first+1);
+        auto [a,b] = next.points(cycleSize);
+        if (a < b) selection = next;
+        invalidatePlot();
+    }
+    void mouseReleaseEvent(QMouseEvent *event) override
+    {
+        if (dragging && event->button() == Qt::LeftButton) {
+            dragging = 0;
+            commitWindow(selection.key());
+            return;
+        }
+        CachedWavePlot::mouseReleaseEvent(event);
+    }
     void resizeEvent(QResizeEvent *event) override
     {
         QWidget::resizeEvent(event);
@@ -1417,6 +1483,14 @@ protected:
 
         drawGrid();
 
+        selectionRect = plotRect;
+        if (cycleSize) {
+            const auto [a,b] = selection.points(cycleSize);
+            const double left = boundary(a), right = boundary(b);
+            painter.fillRect(QRectF(left, plotRect.top(), right-left, plotRect.height()), QColor(30,155,220,32));
+            painter.setPen(QPen(QColor(30,155,220), 2));
+            for (double x : {left,right}) painter.drawLine(QPointF(x,plotRect.top()), QPointF(x,plotRect.bottom()));
+        }
         const int span = sample_indices_.isEmpty() ? int(samples_.size()) : int(total_points_);
         const double dx = plotRect.width() / std::max(1, span - 1);
         const double dy = plotRect.height() / (double(maxValue) - minValue);
@@ -2354,6 +2428,7 @@ void TcpWavePanel::setupUi()
             header->addWidget(info, 1);
             const auto color = row == 0 ? AppThemeColor::PlotSeriesWaveBlue : AppThemeColor::PlotSeriesWaveOrange;
             auto *plot = lane.plots[row] = new WavePlotWidget(color, lane.cards[row]);
+            if (row == 2) setupTrendWindow(channel, header, plot);
             plot->setObjectName(names[row] + (channel ? QStringLiteral("1") : QString()));
             static_cast<QVBoxLayout *>(lane.cards[row]->layout())->addWidget(plot, 1);
         }
@@ -2523,6 +2598,13 @@ void TcpWavePanel::loadRememberedInputState()
     QSettings applicationSettings = VaporView::applicationConfigSettings();
     applicationSettings.beginGroup(QStringLiteral("TcpWavePanel"));
     QSettings userSettings("VaporView", "TcpWavePanel");
+    for (int ch = 0; ch < 2; ++ch) {
+        const auto key = userSettings.value(QStringLiteral("fpgaTrend/window%1").arg(ch)).toULongLong();
+        const auto w = VaporView::FpgaWave::TrendWindow::decode(key);
+        const int limit = w.percent ? 10000 : 100000000;
+        VaporView::FpgaWave::trendWindowKeys[ch] = w.first >= 0 && w.first < limit && w.end <= limit &&
+            (!w.end || w.end > w.first) ? key : 0;
+    }
     const QString hostValue = applicationSettings.value("connection/host", host_edit_->text()).toString();
     const QString portValue = applicationSettings.value("connection/port", port_edit_->text()).toString();
     const QString peakFilterMode = userSettings.value("peak_filter/mode", QStringLiteral("none")).toString().trimmed().toLower();
@@ -2693,6 +2775,7 @@ void TcpWavePanel::setEnglish(bool english)
     second_peak_mode_->setStateDescription(english ? "Trend" : "趋势显示", english ? ": " : "：");
     second_peak_plot_->setEmptyText(english ? "No peak data" : "暂无峰值数据");
     if (fpga_mode_) refreshFpgaWaveform();
+    refreshTrendWindows();
     if (waveform_page_) {
         waveform_page_->titleLabel->setText(english ? QStringLiteral("Waveforms") : QStringLiteral("波形"));
         const QStringList labels = english
@@ -2722,6 +2805,7 @@ void TcpWavePanel::setFpgaMode(bool enabled)
 {
     if (fpga_mode_ == enabled) return;
     fpga_mode_ = enabled;
+    refreshTrendWindows();
     live_display_timer_->setInterval(enabled ? 50 : kLiveDisplayRefreshMs);
     peak_plot_->setRollingTimeWindow(!enabled);
     setProperty("fpgaWaveformMode", enabled);
@@ -2780,7 +2864,9 @@ void TcpWavePanel::setFpgaWaveform(quint16 source, const QVector<QVector<double>
                                   const QVector<int> &sampleIndices)
 {
     if (source != 0x20 && source != 0x21 && source != 0x30 && source != 0x31) return;
+    const auto previousCount = fpga_waves_[source].totalPoints;
     fpga_waves_[source] = {samples, components, detail, totalPoints, sampleStride, preview, sampleIndices};
+    if (source >= 0x30 && previousCount != totalPoints) refreshTrendWindows();
     if (fpga_mode_) {
         if (source < 0x30) refreshFpgaAdc(source & 1);
         else refreshFpgaChannel(source & 1);
@@ -3394,6 +3480,7 @@ QWidget *TcpWavePanel::createWaveformPage(QWidget *parent)
                 wave->setMaximumHeight(QWIDGETSIZE_MAX);
                 layout->addWidget(wave, 1);
                 lane.waves[index] = wave;
+                if (index == 3) setupTrendWindow(channel, infoRow, wave);
             } else {
                 lane.stability = addStabilityLabel(infoRow, QStringLiteral("peakStability%1").arg(channel));
                 lane.trend = new PeakTrendPlotWidget(cell, false);
@@ -4735,6 +4822,97 @@ void TcpWavePanel::onPeakPlotModeSelected(bool scatter)
     if (peak_plot_)
     {
         peak_plot_->setPlotMode(peak_plot_scatter_mode_ ? PeakTrendPlotWidget::PlotMode::Scatter : PeakTrendPlotWidget::PlotMode::Polyline);
+    }
+}
+
+void TcpWavePanel::setupTrendWindow(int channel, QHBoxLayout *header, WavePlotWidget *plot)
+{
+    auto *button = plot->rangeButton = new QPushButton(plot->parentWidget());
+    button->setObjectName(QStringLiteral("compactTcpButton"));
+    button->setProperty("trendChannel", channel);
+    button->setFixedHeight(kTcpButtonHeight);
+    header->addWidget(button);
+    plot->setMouseTracking(true);
+    plot->commitWindow = [this, channel](quint64 key) { applyTrendWindow(channel, key); };
+    connect(button, &QPushButton::clicked, this, [this, channel] {
+        using namespace VaporView::FpgaWave;
+        const auto w = TrendWindow::decode(trendWindowKeys[channel].load());
+        const int count = int(fpga_waves_.value(0x30 + channel).totalPoints);
+        QDialog dialog(this);
+        dialog.setWindowTitle(QStringLiteral("DLIA%1 · %2").arg(channel).arg(is_english_ ? "Peak window" : "实时峰值搜索区间"));
+        QFormLayout form(&dialog);
+        QCheckBox percent(is_english_ ? "Percent of cycle" : "按周期百分比设置");
+        percent.setChecked(w.percent);
+        QDoubleSpinBox first, end;
+        form.addRow(&percent);
+        form.addRow(is_english_ ? "Start (included)" : "起点（含）", &first);
+        form.addRow(is_english_ ? "End (excluded)" : "终点（不含）", &end);
+        end.setSpecialValueText(is_english_ ? "Cycle end" : "周期末尾");
+        auto configure = [&](bool pct) {
+            for (auto *spin : {&first, &end}) {
+                spin->setDecimals(pct ? 2 : 0);
+                spin->setRange(0, pct ? 100 : 100000000);
+                spin->setSuffix(pct ? "%" : "");
+            }
+            const auto [a,b] = w.points(count);
+            const double scale = pct ? 100.0 / std::max(1,count) : 1.0;
+            first.setValue(pct == w.percent ? w.first / (pct ? 100.0 : 1.0) : a * scale);
+            end.setValue(pct == w.percent ? w.end / (pct ? 100.0 : 1.0) : w.end ? b * scale : 0);
+        };
+        configure(w.percent);
+        connect(&percent, &QCheckBox::toggled, &dialog, configure);
+        form.addRow(new QLabel(is_english_ ? "Zero-based. Changes clear this live trend only."
+                                           : "下标从 0 开始。修改后仅清空本通道实时趋势。"));
+        QDialogButtonBox buttons(QDialogButtonBox::Ok | QDialogButtonBox::Cancel | QDialogButtonBox::Reset);
+        form.addRow(&buttons);
+        connect(buttons.button(QDialogButtonBox::Reset), &QPushButton::clicked, &dialog, [&] {
+            percent.setChecked(false);
+            first.setValue(0);
+            end.setValue(0);
+        });
+        connect(&buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+        connect(&buttons, &QDialogButtonBox::accepted, &dialog, [&] {
+            const int scale = percent.isChecked() ? 100 : 1;
+            TrendWindow next{qRound(first.value()*scale), qRound(end.value()*scale), percent.isChecked()};
+            if (next.percent && next.end == 10000) next.end = 0;
+            const auto [a,b] = next.points(count);
+            if ((next.end && next.first >= next.end) || (next.percent && next.first >= 10000) || (count && a >= b)) {
+                QMessageBox::warning(&dialog, dialog.windowTitle(), is_english_ ? "Select at least one point." : "区间至少需要包含一个采样点。");
+                return;
+            }
+            applyTrendWindow(channel, next.key());
+            dialog.accept();
+        });
+        dialog.exec();
+    });
+}
+
+void TcpWavePanel::applyTrendWindow(int channel, quint64 key)
+{
+    if (VaporView::FpgaWave::trendWindowKeys[channel].exchange(key) == key) return;
+    QSettings settings("VaporView", "TcpWavePanel");
+    VaporView::setPersistentSetting(settings, QStringLiteral("fpgaTrend/window%1").arg(channel), key);
+    refreshTrendWindows();
+    clearFpgaPeakTrend(channel);
+}
+
+void TcpWavePanel::refreshTrendWindows()
+{
+    using namespace VaporView::FpgaWave;
+    for (int ch = 0; ch < 2; ++ch) {
+        const auto w = TrendWindow::decode(trendWindowKeys[ch].load());
+        const int count = int(fpga_waves_.value(0x30 + ch).totalPoints);
+        auto label = [&](int x) { return w.percent ? QString::number(x/100.0) + "%" : QString::number(x); };
+        const QString text = (is_english_ ? QStringLiteral("Peak: ") : QStringLiteral("取峰：")) +
+            (!w.first && !w.end ? (is_english_ ? QStringLiteral("Full") : QStringLiteral("整帧")) :
+             QStringLiteral("[%1, %2)").arg(label(w.first), w.end ? label(w.end) : label(w.percent ? 10000 : count)));
+        for (auto *plot : {home_harmonics_[ch].plots[2], waveform_page_ ? waveform_page_->lanes[ch].waves[3] : nullptr}) {
+            if (!plot || !plot->rangeButton) continue;
+            plot->rangeButton->setText(text);
+            plot->rangeButton->setToolTip(is_english_ ? "Drag boundaries or click to edit. Custom windows require complete live cycles."
+                                                      : "拖动竖线或点击设置。自定义区间需要完整实时波形，仅收到整帧峰值时无法取峰。");
+            plot->showWindow(w, fpga_mode_, count);
+        }
     }
 }
 

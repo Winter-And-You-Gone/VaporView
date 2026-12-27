@@ -186,6 +186,9 @@ private:
     struct CalibrationControls;
     void createWaterPlots(WaterCards &cards, QWidget *parent, int channel);
     void clearFpgaPeakTrend(int channel);
+    void setupTrendWindow(int channel, QHBoxLayout *header, WavePlotWidget *plot);
+    void applyTrendWindow(int channel, quint64 key);
+    void refreshTrendWindows();
     int waveformPageRowMinimumHeight(int index) const;
     void updateWaveformPageRowMinimumHeights();
     void syncCalibrationControls();
