@@ -13,6 +13,7 @@
 #include <QTimer>
 #include <QVector>
 
+#include <array>
 #include <cstdint>
 #include <memory>
 #include <optional>
@@ -66,6 +67,7 @@ public:
     QString stateDetail() const;
     const FpgaCapabilities& capabilities() const;
     FpgaUsbTransport* transport() const;
+    QVariantMap receiveTiming() const;
 
     // Polling is timer-driven after open(), and remains public for deterministic
     // replay tests and callers that own their event loop.
@@ -153,6 +155,13 @@ private:
     VaporView::FpgaVlp1::StreamParser parser_;
     VaporView::FpgaWave::Assembler waveformAssembler_;
     QTimer pollTimer_;
+    struct ReceiveWindow {
+        qint64 second = -1, bytes = 0, reads = 0, empty = 0;
+        qint64 idle = 0, read = 0, gap = 0, ingest = 0;
+    };
+    std::array<ReceiveWindow, 4> receiveWindows_{};
+    QElapsedTimer receiveClock_;
+    qint64 lastServiceUs_ = -1, lastDataUs_ = -1;
     QQueue<QueuedCommand> commandQueue_;
     std::optional<PendingCommand> pendingCommand_;
     QMap<quint32, PendingCommand> motorSafetyCommands_;

@@ -107,6 +107,9 @@ bool FpgaDeviceSession::open(const QString& locator, QString *errorMessage)
         return false;
     }
 
+    receiveWindows_ = {};
+    lastServiceUs_ = lastDataUs_ = -1;
+    receiveClock_.start();
     setState(FpgaSessionState::Ready, QStringLiteral("FPGA transport open"));
     pollTimer_.start(1);
     return true;
@@ -153,6 +156,33 @@ FpgaUsbTransport* FpgaDeviceSession::transport() const
     return transport_.get();
 }
 
+// Keep the current and previous three seconds. A gap belongs to the second
+// where servicing resumes. These are host observations, not USB bus timings.
+QVariantMap FpgaDeviceSession::receiveTiming() const
+{
+    if (!receiveClock_.isValid()) return {};
+    const qint64 now = receiveClock_.nsecsElapsed() / 1000;
+    const qint64 first = qMax<qint64>(0, now / 1000000 - 3);
+    ReceiveWindow total;
+    for (const auto& w : receiveWindows_) {
+        if (w.second < first) continue;
+        total.bytes += w.bytes;
+        total.reads += w.reads;
+        total.empty += w.empty;
+        total.idle = qMax(total.idle, w.idle);
+        total.read = qMax(total.read, w.read);
+        total.gap = qMax(total.gap, w.gap);
+        total.ingest = qMax(total.ingest, w.ingest);
+    }
+    QVariantMap result{{"window_us", now - first * 1000000}, {"bytes", total.bytes}, {"read_calls", total.reads},
+            {"empty_reads", total.empty}, {"max_service_idle_us", total.idle}, {"max_read_us", total.read},
+            {"max_data_gap_us", qMax(total.gap, now - qMax<qint64>(lastDataUs_, 0))},
+            {"max_ingest_us", total.ingest}};
+    const auto bulk = transport_->diagnostic().fields.value("bulk_in_timing").toMap();
+    if (bulk.contains("recent_max_finish_gap_us")) result["max_finish_gap_us"] = bulk.value("recent_max_finish_gap_us");
+    return result;
+}
+
 void FpgaDeviceSession::poll()
 {
     if (!isOpen())
@@ -166,7 +196,9 @@ void FpgaDeviceSession::poll()
     for (int reads = 0; reads < 64 && isOpen(); ++reads)
     {
         QByteArray bytes;
+        const qint64 start = receiveClock_.nsecsElapsed() / 1000;
         const qint64 count = transport_->read(bytes, 16 * 1024);
+        const qint64 end = receiveClock_.nsecsElapsed() / 1000;
         if (count < 0)
         {
             const auto diagnostic = transport_->diagnostic();
@@ -182,12 +214,26 @@ void FpgaDeviceSession::poll()
             return;
         }
 
+        const auto second = end / 1000000;
+        auto& w = receiveWindows_[second % receiveWindows_.size()];
+        if (w.second != second) w = ReceiveWindow{second};
+        ++w.reads;
+        if (lastServiceUs_ >= 0) w.idle = qMax(w.idle, start - lastServiceUs_);
+        w.read = qMax(w.read, end - start);
+        lastServiceUs_ = end;
         if (bytes.isEmpty())
         {
+            ++w.empty;
             drained = true;
             break;
         }
+        w.bytes += count;
+        w.gap = qMax(w.gap, end - qMax<qint64>(lastDataUs_, 0));
+        lastDataUs_ = end;
         ingestReplayBytes(bytes);
+        // Includes synchronous dispatch to consumers on the USB worker.
+        lastServiceUs_ = receiveClock_.nsecsElapsed() / 1000;
+        w.ingest = qMax(w.ingest, lastServiceUs_ - end);
         if (batchTimer.elapsed() >= 4)
             break;
     }

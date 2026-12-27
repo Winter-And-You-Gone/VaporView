@@ -177,7 +177,8 @@ FpgaUsbDiagnostic FpgaCyApiTransport::diagnostic() const
     if (t.retries) result.fields.insert(QStringLiteral("cancelled_read_retries"),t.retries);
     if(t.reads)result.fields.insert(QStringLiteral("bulk_in_timing"), QVariantMap{
         {"queue_depth",impl_->reads.Depth},{"reads",t.reads},{"bytes",t.bytes},{"rearm_us",t.rearmNs/1000},{"pending_us",t.pendingNs/1000},
-        {"max_rearm_us",t.maxRearmNs/1000},{"max_pending_us",t.maxPendingNs/1000}});
+        {"max_rearm_us",t.maxRearmNs/1000},{"max_pending_us",t.maxPendingNs/1000},
+        {"recent_max_finish_gap_us",impl_->reads.recentFinishGapUs()}});
 #endif
     return result;
 }

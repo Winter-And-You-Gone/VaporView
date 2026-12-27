@@ -34,6 +34,16 @@ public:
         qint64 reads=0, bytes=0, rearmNs=0, pendingNs=0, maxRearmNs=0, maxPendingNs=0, retries=0;
     } timing;
 
+    // Finish-to-finish includes worker scheduling and processing, not just bus time.
+    qint64 recentFinishGapUs() const
+    {
+        const auto now = std::chrono::duration_cast<std::chrono::seconds>(Clock::now().time_since_epoch()).count();
+        qint64 peak = 0;
+        for (const auto& slot : finishGaps)
+            if (now - slot.second < 4) peak = qMax(peak, slot.peakUs);
+        return peak;
+    }
+
     bool read(Endpoint& in, QByteArray& result, LONG limit, QString& error)
     {
         result.clear();
@@ -67,6 +77,13 @@ public:
         const DWORD status = GetLastError();
         req.context = nullptr;
         const auto finished = Clock::now();
+        if (timing.reads) {
+            const auto second = std::chrono::duration_cast<std::chrono::seconds>(finished.time_since_epoch()).count();
+            auto& slot = finishGaps[second % finishGaps.size()];
+            if (slot.second != second) slot = {second, 0};
+            slot.peakUs = qMax<qint64>(slot.peakUs, std::chrono::duration_cast<std::chrono::microseconds>(finished-lastFinish).count());
+        }
+        lastFinish = finished;
         if (!ok) {
             if (length != 0 || in.NtStatus != 0xc0000120UL || in.UsbdStatus != 0xc0010000UL || ++cancelled > 3) {
                 error = QStringLiteral("Cypress bulk IN failed (Win32=%1, NT=0x%2, USBD=0x%3, bytes=%4)")
@@ -113,6 +130,7 @@ public:
         }
         head = cancelled = 0;
         timing = {};
+        finishGaps = {};
         remainder.clear();
     }
 private:
@@ -128,6 +146,9 @@ private:
         req.pending = in.LastError == ERROR_IO_PENDING;
         return req.context && (req.pending || in.LastError == ERROR_SUCCESS);
     }
+    struct FinishGap { qint64 second = 0, peakUs = 0; };
+    std::array<FinishGap, 4> finishGaps{};
+    Clock::time_point lastFinish;
     std::array<Request, Depth> queue;
     int head = 0, cancelled = 0;
     QByteArray remainder;
