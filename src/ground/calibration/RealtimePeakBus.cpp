@@ -56,8 +56,8 @@ void RealtimePeakBus::publish(quint64 host,const FpgaWave::CompletedStream& s,co
     r.rawWave=s.calibrationWave;
     emit peakReady(r);
     const double raw = r.feature.invalidReason().isEmpty() ? r.feature.peak : qQNaN();
-    const double filtered = std::isfinite(raw) ? FpgaWave::filteredTrendPeak(s) : qQNaN();
+    const auto trend = VaporView::FpgaWave::trendPeak(s, raw);
     emit cycleTrendReady(s.source, s.cycleId, s.timestamp, host,
-                         std::isfinite(filtered) ? filtered : raw, std::isfinite(filtered) ? raw : qQNaN());
+        trend.peak, trend.unfiltered, trend.key);
 }
 }

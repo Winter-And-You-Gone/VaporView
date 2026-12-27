@@ -1,3 +1,4 @@
+#include "ground/wave/FpgaTrendPeak.h"
 #include "test_settings_sandbox.h"
 #include "plot_axis_checks.h"
 #include "ground/wave/TcpWavePanel.h"
@@ -608,6 +609,30 @@ void testNormalizedWaveformGapsRender()
     panel.setFpgaWaveform(0x30,{{invalid,1,1,1,1}},{"H2/mean(H1)"},"normalized",5);
     const QRect right(connected.width()*3/4,0,6,connected.height());
     require(plot->grab().toImage().copy(right)==connected.copy(right),"an invalid first reference does not suppress the remaining finite waveform");
+}
+
+void testIndependentTrendWindows()
+{
+    using namespace VaporView::FpgaWave;
+    CompletedStream cycle;
+    cycle.totalPoints = 6;
+    cycle.dliaPoints.resize(6);
+    const int values[] = {90, 6, 6, 12, 12, 90};
+    for (int i = 0; i < 6; ++i) {
+        cycle.dliaPoints[i].h1 = i == 0 ? 7 : 1;
+        cycle.dliaPoints[i].h2 = values[i];
+    }
+    trendWindowKeys[0] = TrendWindow{1,3,false}.key();
+    trendWindowKeys[1] = TrendWindow{5000,8500,true}.key();
+    cycle.source = 0x30;
+    require(trendPeak(cycle,45).peak == 3, "outside spikes excluded; H1 stays full-cycle");
+    cycle.source = 0x31;
+    require(trendPeak(cycle,45).peak == 6, "independent percentage range");
+    cycle.dliaPoints.clear();
+    require(std::isnan(trendPeak(cycle,45).peak), "never substitute full-cycle peak for window");
+    trendWindowKeys[0] = 0;
+    trendWindowKeys[1] = 0;
+    require(trendPeak(cycle,45).peak == 45, "full-cycle remote feature remains usable");
 }
 
 void testFpgaPeakHeaderStaysStable()
@@ -1383,6 +1408,7 @@ int main(int argc, char **argv)
     testRemoteSkyModeKeepsLocalEndpointText();
     testPeakPlotModeSwitch();
     testNormalizedWaveformGapsRender();
+    testIndependentTrendWindows();
     testFpgaPeakHeaderStaysStable();
     testLiveStabilityHeaders();
     testCycleTrendBatch();
