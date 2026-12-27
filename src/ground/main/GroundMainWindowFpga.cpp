@@ -1743,7 +1743,7 @@ void MainWindow::updateFpgaPageBackend()
 void MainWindow::shutdownFpgaWorker()
 {
     cancelFpgaActions();
-    state_->fpga_session_.shutdown();
+    state_->fpga_session_.shutdown(!isRemoteSkyMode());
 }
 
 void MainWindow::invalidateFpgaMeasurements()

@@ -1,5 +1,6 @@
 #include "ground/devices/FpgaControlSession.h"
 #include "FpgaTelemetry.h"
+#include <QStandardPaths>
 
 namespace VaporView::Ground::Devices
 {
@@ -9,17 +10,21 @@ void FpgaControlSession::startWorker(quint16 virtualTcpPort)
 {
     if (worker_.isRunning()) return;
     controller_ = new FpgaDeviceController({}, nullptr, virtualTcpPort);
+    if (!virtualTcpPort) {
+        const auto dir=QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation);
+        if (!dir.isEmpty()) controller_->setLocalHandoffPath(dir+QStringLiteral("/acquisition.resume"));
+    }
     controller_->moveToThread(&worker_);
     QObject::connect(&worker_, &QThread::finished, controller_, &QObject::deleteLater);
     worker_.setObjectName(QStringLiteral("fpgaUsbWorkerThread"));
     worker_.start();
 }
 
-void FpgaControlSession::shutdown()
+void FpgaControlSession::shutdown(bool localExit)
 {
     if (!worker_.isRunning()) return;
     worker_.requestInterruption();
-    QMetaObject::invokeMethod(controller_, [this] {controller_->disconnectForShutdown(QStringLiteral("Ground"));}, Qt::BlockingQueuedConnection);
+    QMetaObject::invokeMethod(controller_, [this,localExit] {controller_->disconnectForShutdown(QStringLiteral("Ground"),localExit);}, Qt::BlockingQueuedConnection);
     worker_.quit();
     worker_.wait();
     controller_ = nullptr;
