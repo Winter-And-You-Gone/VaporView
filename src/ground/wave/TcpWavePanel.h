@@ -64,7 +64,7 @@ public:
     void setFpgaWaveform(quint16 source, const QVector<QVector<double>> &samples,
                          const QStringList &components, const QString &detail, quint32 totalPoints, bool preview = false, quint64 sampleStride = 1,
                          const QVector<int> &sampleIndices = {});
-    void setFpgaSecondHarmonicPeak(quint16 source, quint32 cycleId, quint64 timestamp, double peak, bool preview, double rawPeak = qQNaN(), qint64 hostMs = 0);
+    void setFpgaSecondHarmonicPeak(quint16 source, quint32 cycleId, quint64 timestamp, double peak, bool preview, double rawPeak = qQNaN(), qint64 hostMs = 0, bool liveDemod = false);
     void setWaterCalibrationFiles(const QMap<QString, int>& wavelengths, const std::array<QString, 2>& selected = {});
     void setWaterCalibration(const QString &key, const QString &name, const QString &unit, bool locked, const QString &detail, const QString &inSituUnit = {});
     void clearWaterSamples(); // Concentration time series only.
@@ -186,8 +186,8 @@ private:
     struct CalibrationControls;
     void createWaterPlots(WaterCards &cards, QWidget *parent, int channel);
     void clearFpgaPeakTrend(int channel);
-    void setupTrendWindow(int channel, QHBoxLayout *header, WavePlotWidget *plot);
-    void applyTrendWindow(int channel, quint64 key);
+    void setupTrendWindow(int channel, QHBoxLayout *header, WavePlotWidget *plot, bool reference);
+    void applyTrendWindow(int channel);
     void refreshTrendWindows();
     int waveformPageRowMinimumHeight(int index) const;
     void updateWaveformPageRowMinimumHeights();
@@ -393,6 +393,9 @@ private:
         QVector<qint64> wallMsecs;
         quint32 lastCycleId = 0;
         quint64 lastTimestamp = 0;
+        QVector<float> singles;
+        QVector<double> recent;
+        bool live = false;
         double rawPeak = qQNaN();
         bool hasCycle = false;
         bool preview = false;

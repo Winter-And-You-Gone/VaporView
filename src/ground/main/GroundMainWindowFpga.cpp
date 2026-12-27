@@ -1284,9 +1284,9 @@ void MainWindow::setupFpgaControlPage()
     }, Qt::DirectConnection);
     auto *peakBus = state_->calibration_peak_bus_.get();
     const auto appendTrend = [this](quint16 source, quint32 cycle, quint64 tick, quint64 hostUs, double peak, double raw, quint64 windowKey) {
-        if (windowKey != VaporView::FpgaWave::trendWindowKeys[source & 1].load()) return;
+        if (windowKey != VaporView::FpgaWave::settingsFor(source & 1).revision) return;
         if (!state_->session_replay_ && state_->tcp_wave_panel_)
-            state_->tcp_wave_panel_->setFpgaSecondHarmonicPeak(source, cycle, tick, peak, false, raw, qint64(hostUs / 1000));
+            state_->tcp_wave_panel_->setFpgaSecondHarmonicPeak(source, cycle, tick, peak, false, raw, qint64(hostUs / 1000), true);
     };
     connect(peakBus, &VaporView::Ground::Calibration::RealtimePeakBus::cycleTrendReady, this, appendTrend, Qt::QueuedConnection);
     connect(page, &FpgaControlPage::simulationCycleTrendReady, this, appendTrend, Qt::QueuedConnection);
