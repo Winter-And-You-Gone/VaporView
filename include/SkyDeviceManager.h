@@ -223,7 +223,7 @@ private:
                           const char *file = VAPORVIEW_LOG_FILE,
                           const char *function = VAPORVIEW_LOG_FUNCTION,
                           int line = VAPORVIEW_LOG_LINE);
-    void publishWaveform(const QVector<float>& raw, const QVector<float>& harmonic);
+    void publishWaveform(const QVector<float>& harmonic);
     void handleEpsilonData(const EpsilonData& data);
     void handlePtbData(const PtbData& data);
     void handleHc2aData(const Hc2aData& data);
@@ -300,7 +300,10 @@ private:
     TemperatureControllerData latest_temperature_controller_;
     std::array<TemperatureControllerData, 2> tec_samples_{};
     Ai8TemperatureControllerProtocol::LiveData latest_ai8_temperature_controller_;
-    QVector<float> latest_raw_waveform_;
+    mutable QVector<float> latest_raw_waveform_;
+    mutable QByteArray latest_raw_waveform_payload_;
+    TcpFloatEncoding latest_raw_waveform_encoding_ = TcpFloatEncoding::Unknown;
+    mutable bool latest_raw_waveform_dirty_ = false;
     QVector<float> latest_waveform_;
     WaveformFeature latest_feature_;
 

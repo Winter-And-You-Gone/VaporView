@@ -1,5 +1,6 @@
 #include "ground/devices/FpgaControlSession.h"
 #include "FpgaTelemetry.h"
+#include "shared/concurrency/ThreadPowerPolicy.h"
 
 namespace VaporView::Ground::Devices
 {
@@ -11,6 +12,8 @@ void FpgaControlSession::startWorker(quint16 virtualTcpPort)
     controller_ = new FpgaDeviceController({}, nullptr, virtualTcpPort);
     controller_->moveToThread(&worker_);
     QObject::connect(&worker_, &QThread::finished, controller_, &QObject::deleteLater);
+    QObject::connect(&worker_, &QThread::started, controller_, preferPerformanceCoresForCurrentThread,
+                     Qt::DirectConnection);
     worker_.setObjectName(QStringLiteral("fpgaUsbWorkerThread"));
     worker_.start();
 }

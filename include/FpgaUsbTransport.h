@@ -64,6 +64,7 @@ public:
     virtual void close() = 0;
     virtual bool isOpen() const = 0;
     virtual qint64 read(QByteArray &destination, qint64 maxBytes) = 0;
+    virtual bool supportsInputReadyNotification() const { return false; }
     virtual void waitForInput(int milliseconds);
     virtual qint64 write(const QByteArray &source) = 0;
     virtual FpgaUsbDiagnostic diagnostic() const = 0;
@@ -71,6 +72,7 @@ public:
     virtual bool readDiagnostic(quint8 request, QByteArray &response);
 
 signals:
+    void inputReady();
     void stateChanged(VaporView::Ground::Devices::FpgaUsbTransportState state);
     void bytesReceived(const QByteArray &bytes);
     void errorOccurred(const QString &message);
@@ -93,6 +95,8 @@ public:
     void close() override;
     bool isOpen() const override;
     qint64 read(QByteArray &destination, qint64 maxBytes) override;
+    bool supportsInputReadyNotification() const override { return true; }
+    void waitForInput(int milliseconds) override;
     qint64 write(const QByteArray &source) override;
     FpgaUsbDiagnostic diagnostic() const override;
 

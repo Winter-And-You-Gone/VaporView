@@ -54,7 +54,7 @@ public:
         }
         auto& req = queue[head];
         if (req.pending) {
-            const DWORD wait = WaitForSingleObject(req.ov.hEvent, in.TimeOut);
+            const DWORD wait = WaitForSingleObject(req.ov.hEvent, 0);
             if (wait == WAIT_TIMEOUT) return true; // Leave the entire queue posted.
             if (wait != WAIT_OBJECT_0) {
                 error = QStringLiteral("Cypress bulk IN wait failed (%1)").arg(GetLastError());
@@ -95,6 +95,17 @@ public:
         timing.pendingNs+=pending; timing.maxPendingNs=qMax<qint64>(timing.maxPendingNs,pending);
         timing.rearmNs+=rearm; timing.maxRearmNs=qMax<qint64>(timing.maxRearmNs,rearm);
         return true;
+    }
+
+    HANDLE pendingHeadEvent() const
+    {
+        const auto& req = queue[head];
+        return remainder.isEmpty() && req.context && req.pending ? req.ov.hEvent : nullptr;
+    }
+
+    void waitForHead(DWORD milliseconds) const
+    {
+        if (const auto event = pendingHeadEvent()) WaitForSingleObject(event, milliseconds);
     }
 
     void close(Endpoint& in)

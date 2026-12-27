@@ -1,6 +1,7 @@
 #include "LogService.h"
 #include "logging/BoundedLogRecord.h"
 #include "logging/LogQueuePolicy.h"
+#include "concurrency/ThreadPowerPolicy.h"
 
 #include <QCoreApplication>
 #include <QDate>
@@ -390,6 +391,7 @@ public:
 protected:
     void run() override
     {
+        applyBackgroundEcoQosToCurrentThread();
         while (true)
         {
             std::optional<QueuedRecord> item = std::nullopt;

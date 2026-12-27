@@ -67,9 +67,10 @@ public:
     const FpgaCapabilities& capabilities() const;
     FpgaUsbTransport* transport() const;
 
-    // Polling is timer-driven after open(), and remains public for deterministic
-    // replay tests and callers that own their event loop.
+    // Also available for synchronous drains and deterministic replay tests.
     void poll();
+    void setRawWaveFrameCapture(bool captureRaw0x1000, bool captureDlia0x1001);
+    void setEmitFrameReceivedForDataFrames(bool enabled);
     void cancelQueuedCommands();
     void cancelCommands(const QVector<quint32>& sequences);
     void ingestReplayBytes(const QByteArray& bytes);
@@ -142,6 +143,7 @@ private:
     quint32 enqueue(quint16 source, quint16 message,
                     const std::vector<std::uint8_t>& bytes);
     void dispatchNext();
+    void scheduleCommandTimeoutCheck();
     QVector<quint32> dispatchRepeated(const QVector<QueuedCommand>& commands);
     void processFrame(const VaporView::FpgaVlp1::Frame& frame);
     void setState(FpgaSessionState state, const QString& detail);
@@ -153,6 +155,10 @@ private:
     VaporView::FpgaVlp1::StreamParser parser_;
     VaporView::FpgaWave::Assembler waveformAssembler_;
     QTimer pollTimer_;
+    bool polling_ = false;
+    bool captureRaw0x1000_ = true;
+    bool captureDlia0x1001_ = true;
+    bool emitFrameReceivedForDataFrames_ = true;
     QQueue<QueuedCommand> commandQueue_;
     std::optional<PendingCommand> pendingCommand_;
     QMap<quint32, PendingCommand> motorSafetyCommands_;

@@ -110,7 +110,7 @@ FpgaDeviceController::FpgaDeviceController(std::unique_ptr<FpgaUsbTransport> tra
     qRegisterMetaType<LogRecord>();
     qRegisterMetaType<TemperatureControllerData>();
     presentationTimer_.setParent(this); statusTimer_.setParent(this);watchdogTimer_.setParent(this);
-    tec103Timer_.setParent(this);tec103Timer_.setTimerType(Qt::PreciseTimer);tec103Timer_.setInterval(1000);
+    tec103Timer_.setParent(this);tec103Timer_.setInterval(1000);
     dropTimer_.setParent(this);dropTimer_.setSingleShot(true);dropTimer_.setInterval(5000);
     connect(&dropTimer_,&QTimer::timeout,this,&FpgaDeviceController::flushDropSummary);
     connect(&tec103Timer_,&QTimer::timeout,this,&FpgaDeviceController::pollTec103);
@@ -149,6 +149,8 @@ void FpgaDeviceController::installSession(std::unique_ptr<FpgaUsbTransport> tran
 {
     delete session_;
     session_ = new FpgaDeviceSession(std::move(transport), this);
+    session_->setEmitFrameReceivedForDataFrames(false);
+    session_->setRawWaveFrameCapture(configuration_.recordRaw, configuration_.recordDlia);
     connect(session_, &FpgaDeviceSession::registerReadCompleted, this,
         [this,syncBase=quint32(0),syncLog=QElapsedTimer{}](quint32, quint32 address, const QVector<quint32>& values) mutable {
             const bool firstMonitor = !registers_.contains(0x7070);
@@ -1109,7 +1111,10 @@ void FpgaDeviceController::checkStartupWarnings()
 }
 
 void FpgaDeviceController::setConfiguration(const FpgaControlConfig& config)
-{ configuration_=config; }
+{
+    configuration_ = config;
+    if (session_) session_->setRawWaveFrameCapture(config.recordRaw, config.recordDlia);
+}
 void FpgaDeviceController::snapshotConfiguration()
 {
     QJsonObject actual;
@@ -1327,7 +1332,7 @@ void FpgaDeviceController::applyConfiguration(const FpgaControlConfig& config, c
     callback([this, config, section, acquisition, dlia, ai8] {
         if (section == "all") {
             const auto normalizedDacs = configuration_.dac;
-            configuration_ = config;
+            setConfiguration(config);
             configuration_.dac = normalizedDacs;
         } else {
             if (acquisition) {

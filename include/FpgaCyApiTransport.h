@@ -14,6 +14,8 @@ public:
     void close() override;
     bool isOpen() const override;
     qint64 read(QByteArray &destination, qint64 maxBytes) override;
+    bool supportsInputReadyNotification() const override;
+    void waitForInput(int milliseconds) override;
     qint64 write(const QByteArray &source) override;
     FpgaUsbDiagnostic diagnostic() const override;
     bool readDiagnostic(quint8 request, QByteArray &response) override;

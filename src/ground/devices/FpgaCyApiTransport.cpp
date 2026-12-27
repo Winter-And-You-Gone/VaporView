@@ -9,6 +9,7 @@
 #  include <windows.h>
 #  include <CyAPI.h>
 #  include "FpgaCyReadQueue.h"
+#  include <QWinEventNotifier>
 #endif
 
 namespace VaporView::Ground::Devices
@@ -20,6 +21,8 @@ struct FpgaCyApiTransport::Impl
     CCyUSBEndPoint *in = nullptr;
     CCyUSBEndPoint *out = nullptr;
     FpgaCyReadQueue<CCyUSBEndPoint> reads;
+    std::unique_ptr<QWinEventNotifier> inputNotifier;
+    bool inputKickQueued = false;
 #endif
 };
 
@@ -94,6 +97,11 @@ bool FpgaCyApiTransport::open(const QString &locator)
     diagnostic_.fields.insert(QStringLiteral("diagnostic_b0"), QString::fromLatin1(b0.toHex()));
     diagnostic_.state = FpgaUsbTransportState::Open;
     diagnostic_.detail = QStringLiteral("GP01 FX3 Cypress CyAPI open");
+    impl_->inputNotifier = std::make_unique<QWinEventNotifier>();
+    connect(impl_->inputNotifier.get(), &QWinEventNotifier::activated, this, [this] {
+        impl_->inputNotifier->setEnabled(false);
+        emit inputReady();
+    });
     publishState(diagnostic_.state);
     return true;
 #else
@@ -104,6 +112,9 @@ bool FpgaCyApiTransport::open(const QString &locator)
 void FpgaCyApiTransport::close()
 {
 #if defined(Q_OS_WIN) && defined(VAPORVIEW_HAS_CYAPI)
+    if (impl_->inputNotifier) impl_->inputNotifier->setEnabled(false);
+    impl_->inputNotifier.reset();
+    impl_->inputKickQueued = false;
     if (impl_->in) impl_->reads.close(*impl_->in);
     if (impl_->device) impl_->device->Close();
     impl_->device.reset();
@@ -123,11 +134,28 @@ bool FpgaCyApiTransport::isOpen() const
     return false;
 #endif
 }
+bool FpgaCyApiTransport::supportsInputReadyNotification() const
+{
+    return diagnostic_.hardwareBackendAvailable;
+}
+
+void FpgaCyApiTransport::waitForInput(int milliseconds)
+{
+#if defined(Q_OS_WIN) && defined(VAPORVIEW_HAS_CYAPI)
+    impl_->reads.waitForHead(DWORD(qMax(0, milliseconds)));
+#else
+    Q_UNUSED(milliseconds);
+#endif
+}
+
 qint64 FpgaCyApiTransport::read(QByteArray &destination, qint64 maxBytes)
 {
     destination.clear();
 #if defined(Q_OS_WIN) && defined(VAPORVIEW_HAS_CYAPI)
     if (!isOpen() || maxBytes <= 0 || maxBytes > std::numeric_limits<LONG>::max()) return -1;
+    // A command timeout check or synchronous drain can reach the head first.
+    auto& notifier = *impl_->inputNotifier;
+    if (notifier.isEnabled()) notifier.setEnabled(false);
     QString error;
     if (!impl_->reads.read(*impl_->in, destination, LONG(maxBytes), error)) {
         fail(error);
@@ -135,7 +163,19 @@ qint64 FpgaCyApiTransport::read(QByteArray &destination, qint64 maxBytes)
     }
     const qint64 length = destination.size();
     diagnostic_.bytesRead += quint64(length);
-    if (length) emit bytesReceived(destination);
+    if (length) {
+        emit bytesReceived(destination);
+    } else if (const auto event = impl_->reads.pendingHeadEvent()) {
+        if (notifier.handle() != event) notifier.setHandle(event);
+        notifier.setEnabled(true);
+    } else if (!impl_->inputKickQueued) {
+        // A zero-length completion can leave a synchronously completed head.
+        impl_->inputKickQueued = true;
+        QMetaObject::invokeMethod(&notifier, [this] {
+            impl_->inputKickQueued = false;
+            emit inputReady();
+        }, Qt::QueuedConnection);
+    }
     return length;
 #else
     Q_UNUSED(maxBytes);

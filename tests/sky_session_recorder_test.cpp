@@ -391,6 +391,7 @@ int main(int argc, char *argv[])
     ai8.alarmStatusValid = true;
     ai8.mainStatusValid = true;
     ai8.mainStatusRaw = 0x1234;
+    ai8.errorMessage = QStringLiteral("故障 \"AI8\"");
     for (int index = 0; index < VaporView::Ai8TemperatureControllerProtocol::kChannelCount; ++index)
     {
         ai8.measuredC[static_cast<size_t>(index)] = 20.0 + index;
@@ -530,6 +531,9 @@ int main(int argc, char *argv[])
     require(featureCells.at(8) == QStringLiteral("0.500000"), "feature rms csv precision");
     require(featureCells.at(11) == QStringLiteral("-0.750000"), "feature min csv precision");
     require(featureCells.at(12) == QStringLiteral("1.250000"), "feature max csv precision");
+    require(featureLines.at(1) == QString::number(feature.host_time_us) +
+                QStringLiteral(",900,50000,1000,1250,4,0.125000,0.250000,0.500000,1249.000000,1249.000000,-0.750000,1.250000,0,tcp,harmonic,,,,,"),
+            "direct feature CSV preserves the full row including trailing empty fields");
 
     QFile laserFile(sessionDir + QStringLiteral("/sensors/laser_temperature_controller.csv"));
     require(laserFile.open(QIODevice::ReadOnly) &&
@@ -561,6 +565,8 @@ int main(int argc, char *argv[])
     require(ai8Cells.at(20) == QStringLiteral("1") &&
                 ai8Cells.at(23) == QStringLiteral("4"),
             "system temperature controller alarm registers");
+    require(ai8Cells.at(26) == QStringLiteral("\"故障 \"\"AI8\"\"\""),
+            "system temperature controller CSV preserves UTF-8 and escaping");
 
     QFile peakIndexFile(sessionDir + QStringLiteral("/raw/waveform_peaks.csv"));
     require(peakIndexFile.open(QIODevice::ReadOnly | QIODevice::Text), "open waveform peaks csv");

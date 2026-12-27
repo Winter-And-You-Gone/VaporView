@@ -188,6 +188,7 @@ private:
     qint64 fpga_status_last_sent_ms_ = -1000;
     bool fpga_status_update_pending_ = false;
     QTimer fpga_feature_timer_;
+    std::atomic_bool fpga_feature_timer_scheduled_{false};
     std::mutex fpga_feature_mutex_;
     QThreadPool storage_pool_;
     bool storage_busy_ = false;
@@ -197,7 +198,7 @@ private:
     QString calibration_run_;
     int calibration_channel_ = 0;
     QJsonObject preview_calibration_; // Protected by fpga_feature_mutex_.
-    void queueFpgaFeatureLocked(QJsonObject feature);
+    void queueFpgaFeatureLocked(QJsonObject feature, bool scheduleFlush = true);
     std::array<QJsonObject, 2> latest_fpga_features_;
     int next_feature_channel_ = 0;
     std::deque<QByteArray> fpga_features_;

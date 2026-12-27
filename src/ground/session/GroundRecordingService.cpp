@@ -19,6 +19,7 @@
 #include "FpgaHarmonics.h"
 #include <QJsonDocument>
 #include "shared/concurrency/BoundedByteQueue.h"
+#include "shared/concurrency/ThreadPowerPolicy.h"
 #include "shared/config/SettingsWriteBarrier.h"
 
 #include <QCoreApplication>
@@ -952,6 +953,7 @@ private:
             sessionOpenFlag.store(true);
         }
         sensorThread = std::thread([this, file]() {
+            preferEfficiencyCoresForRecordingThread();
             const auto period = std::chrono::microseconds(1'000'000 / options.exportRateHz);
             auto nextTick = std::chrono::steady_clock::now();
             while (workerRunning.load())
@@ -1024,6 +1026,7 @@ private:
         lastDeviceQueueWarningMs.store(0);
         deviceRawQueue.reset(true);
         deviceRawThread = std::thread([this]() {
+            preferEfficiencyCoresForRecordingThread();
             DeviceRawRecord record;
             while (deviceRawQueue.waitPop(&record))
             {
@@ -1124,6 +1127,7 @@ private:
             tcpWorkerRunning = true;
         }
         tcpThread = std::thread([this]() {
+            preferEfficiencyCoresForRecordingThread();
             while (true)
             {
                 TcpRawRecord record;

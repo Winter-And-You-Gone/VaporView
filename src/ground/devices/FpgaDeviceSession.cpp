@@ -2,6 +2,8 @@
 #include "shared/session/HarmonicWaveform.h"
 
 #include <QDateTime>
+#include <QScopedValueRollback>
+#include <QScopeGuard>
 
 #include <algorithm>
 #include <chrono>
@@ -23,6 +25,7 @@ constexpr quint16 kSensorAction = 0x000B;
 constexpr quint16 kPing = 0x00FE;
 constexpr quint8 kResponse = static_cast<quint8>(FpgaVlp1::FrameType::Response);
 constexpr quint8 kData = static_cast<quint8>(FpgaVlp1::FrameType::Data);
+constexpr int kMotorSafetyTimeoutMs = 500;
 
 void appendU16(QByteArray& bytes, quint16 value)
 {
@@ -63,6 +66,11 @@ FpgaDeviceSession::FpgaDeviceSession(std::unique_ptr<FpgaUsbTransport> transport
     pollTimer_.setParent(this);
     pollTimer_.setInterval(1);
     connect(&pollTimer_, &QTimer::timeout, this, &FpgaDeviceSession::poll);
+    connect(transport_.get(), &FpgaUsbTransport::inputReady, this, [this] {
+        if (isOpen() && transport_->supportsInputReadyNotification()
+            && (!pollTimer_.isActive() || pollTimer_.interval() != 0))
+            pollTimer_.start(0);
+    });
     qRegisterMetaType<FpgaSensor::Reading>();
     qRegisterMetaType<FpgaCapabilities>();
     qRegisterMetaType<FpgaSessionState>();
@@ -108,7 +116,9 @@ bool FpgaDeviceSession::open(const QString& locator, QString *errorMessage)
     }
 
     setState(FpgaSessionState::Ready, QStringLiteral("FPGA transport open"));
-    pollTimer_.start(1);
+    const bool eventDriven = transport_->supportsInputReadyNotification();
+    pollTimer_.setSingleShot(eventDriven);
+    pollTimer_.start(eventDriven ? 0 : 1);
     return true;
 }
 
@@ -155,8 +165,15 @@ FpgaUsbTransport* FpgaDeviceSession::transport() const
 
 void FpgaDeviceSession::poll()
 {
-    if (!isOpen())
+    if (!isOpen() || polling_)
         return;
+
+    const QScopedValueRollback guard(polling_, true);
+    const bool eventDriven = transport_->supportsInputReadyNotification();
+    if (eventDriven) pollTimer_.stop();
+    const auto timeoutCheck = qScopeGuard([&] {
+        if (eventDriven) scheduleCommandTimeoutCheck();
+    });
 
     // Drain consecutive USB completions without a timer delay between packets.
     // Bound each batch so commands and disconnect events still get a turn.
@@ -194,14 +211,15 @@ void FpgaDeviceSession::poll()
 
     if (!isOpen())
         return;
-    // A busy stream resumes on the next event-loop turn, not a 1 ms timer
-    // (which can be much coarser on Windows). Empty reads back off as before.
-    pollTimer_.setInterval(drained ? 1 : 0);
+    if (!eventDriven)
+        pollTimer_.setInterval(drained ? 1 : 0);
+    else if (!drained)
+        pollTimer_.start(0);
 
     const auto safetySequences = motorSafetyCommands_.keys();
     for (quint32 sequence : safetySequences) {
         const auto command = motorSafetyCommands_.constFind(sequence);
-        if (command != motorSafetyCommands_.cend() && command->timer.elapsed() > 500) {
+        if (command != motorSafetyCommands_.cend() && command->timer.elapsed() > kMotorSafetyTimeoutMs) {
             motorSafetyCommands_.remove(sequence);
             emit commandTimedOut(sequence, 12);
         }
@@ -242,12 +260,36 @@ void FpgaDeviceSession::poll()
     }
 }
 
+void FpgaDeviceSession::scheduleCommandTimeoutCheck()
+{
+    if (!isOpen() || !transport_->supportsInputReadyNotification()
+        || (pollTimer_.isActive() && pollTimer_.interval() == 0))
+        return;
+
+    if (!pendingCommand_ && repeatedCommands_.isEmpty() && motorSafetyCommands_.isEmpty()) {
+        pollTimer_.stop();
+        return;
+    }
+
+    qint64 remainingMs = 100;
+    if (pendingCommand_)
+        remainingMs = std::min(remainingMs, commandTimeoutMs_ - pendingCommand_->timer.elapsed());
+    for (const auto& pending : repeatedCommands_)
+        remainingMs = std::min(remainingMs, commandTimeoutMs_ - pending.timer.elapsed());
+    for (const auto& pending : motorSafetyCommands_)
+        remainingMs = std::min(remainingMs, kMotorSafetyTimeoutMs - pending.timer.elapsed());
+    const int interval = int(std::clamp<qint64>(remainingMs + 1, 5, 100));
+    if (!pollTimer_.isActive() || pollTimer_.remainingTime() > interval)
+        pollTimer_.start(interval);
+}
+
 void FpgaDeviceSession::cancelQueuedCommands()
 {
     commandQueue_.clear();
     pendingCommand_.reset();
     motorSafetyCommands_.clear();
     repeatedCommands_.clear();
+    if (!polling_) scheduleCommandTimeoutCheck();
 }
 
 void FpgaDeviceSession::cancelCommands(const QVector<quint32>& sequences)
@@ -261,6 +303,18 @@ void FpgaDeviceSession::cancelCommands(const QVector<quint32>& sequences)
                 commandQueue_.removeAt(i - 1);
     }
     dispatchNext();
+    if (!polling_) scheduleCommandTimeoutCheck();
+}
+
+void FpgaDeviceSession::setRawWaveFrameCapture(bool captureRaw0x1000, bool captureDlia0x1001)
+{
+    captureRaw0x1000_ = captureRaw0x1000;
+    captureDlia0x1001_ = captureDlia0x1001;
+}
+
+void FpgaDeviceSession::setEmitFrameReceivedForDataFrames(bool enabled)
+{
+    emitFrameReceivedForDataFrames_ = enabled;
 }
 
 void FpgaDeviceSession::ingestReplayBytes(const QByteArray& bytes)
@@ -382,7 +436,8 @@ QVector<quint32> FpgaDeviceSession::dispatchRepeated(const QVector<QueuedCommand
         return {};
     }
     emit commandSent(transfer);
-    QMetaObject::invokeMethod(this, &FpgaDeviceSession::poll, Qt::QueuedConnection);
+    if (transport_->supportsInputReadyNotification()) scheduleCommandTimeoutCheck();
+    else QMetaObject::invokeMethod(this, &FpgaDeviceSession::poll, Qt::QueuedConnection);
     return sequences;
 }
 
@@ -474,7 +529,8 @@ quint32 FpgaDeviceSession::motorSafetyAction(quint32 action)
         return 0;
     }
     emit commandSent(bytes);
-    QMetaObject::invokeMethod(this, &FpgaDeviceSession::poll, Qt::QueuedConnection);
+    if (transport_->supportsInputReadyNotification()) scheduleCommandTimeoutCheck();
+    else QMetaObject::invokeMethod(this, &FpgaDeviceSession::poll, Qt::QueuedConnection);
     return sequence;
 }
 
@@ -541,15 +597,16 @@ void FpgaDeviceSession::dispatchNext()
     pending.command = std::move(command);
     pending.timer.start();
     pendingCommand_ = std::move(pending);
-    // A response may already be available after write(). Do not make every
-    // register transaction wait for the idle timer (coarse on hidden Windows
-    // desktops). Yield first to avoid reentering callers; later empty reads
-    // still use the normal timer backoff. Obsolete kicks do no extra USB I/O.
-    const auto sequence = pendingCommand_->command.sequence;
-    QMetaObject::invokeMethod(this, [this, sequence] {
-        if (pendingCommand_ && pendingCommand_->command.sequence == sequence)
-            poll();
-    }, Qt::QueuedConnection);
+    if (transport_->supportsInputReadyNotification()) {
+        scheduleCommandTimeoutCheck();
+    } else {
+        // Let polled transports drain an immediate reply before the idle timer.
+        const auto sequence = pendingCommand_->command.sequence;
+        QMetaObject::invokeMethod(this, [this, sequence] {
+            if (pendingCommand_ && pendingCommand_->command.sequence == sequence)
+                poll();
+        }, Qt::QueuedConnection);
+    }
     emit commandSent(pendingCommand_->command.bytes);
 }
 
@@ -557,15 +614,19 @@ void FpgaDeviceSession::processFrame(const FpgaVlp1::Frame& frame)
 {
     const QByteArray payload(reinterpret_cast<const char *>(frame.payload.data()),
                              static_cast<int>(frame.payload.size()));
-    const QByteArray frameBytes(reinterpret_cast<const char *>(frame.bytes.data()),
-                                static_cast<int>(frame.bytes.size()));
-    emit frameReceived(static_cast<quint8>(frame.header.frameType), frame.header.sequence,
-                       frame.header.source, frame.header.message, frame.header.timestamp,
-                       frame.header.flags, payload);
-    emit rawFrameReceived(frame.header.sequence, frame.header.source, frame.header.message,
-                          frameBytes);
+    const auto frameType = static_cast<quint8>(frame.header.frameType);
+    const auto message = frame.header.message;
+    if (frameType != kData || emitFrameReceivedForDataFrames_)
+        emit frameReceived(frameType, frame.header.sequence, frame.header.source,
+                           message, frame.header.timestamp, frame.header.flags, payload);
+    if (frameType != kData || ((message != 0x1000 || captureRaw0x1000_)
+                             && (message != 0x1001 || captureDlia0x1001_))) {
+        const QByteArray frameBytes(reinterpret_cast<const char *>(frame.bytes.data()),
+                                    static_cast<int>(frame.bytes.size()));
+        emit rawFrameReceived(frame.header.sequence, frame.header.source, message, frameBytes);
+    }
 
-    if (static_cast<quint8>(frame.header.frameType) == kData)
+    if (frameType == kData)
     {
         if (frame.header.source == 0x0020 || frame.header.source == 0x0021
             || frame.header.source == 0x0030 || frame.header.source == 0x0031)
