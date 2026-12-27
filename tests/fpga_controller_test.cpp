@@ -4,6 +4,8 @@
 #include <QDateTime>
 #include <QElapsedTimer>
 #include <QPointer>
+#include <QTemporaryDir>
+#include <QFile>
 #include <QThread>
 #include <QtEndian>
 #include <cmath>
@@ -92,6 +94,7 @@ public:
         commands.append(command);
         quint32 status=0;
         if(command.message==2&&strict){for(int i=0;i<command.count;++i)if(!readable(command.address+4*i)
+            && !(regs.value(0x54)==0x52534d01 && command.address>=0x54 && command.address+4*i<=0x5c)
             && !(regs.contains(0x65fc) && (command.address==0x65fc || (command.address>=0x6560 && command.address+4*i<=0x657c)))
             && !(regs.contains(0x7060) && command.address>=0x7060 && command.address+4*i<=0x70f8))status=5;}
         if(command.message==3&&command.address==failWriteAddress&&(failWriteValue==0xffffffff||command.value==failWriteValue))status=7;
@@ -225,6 +228,41 @@ void dliaFaultEvidence(){
     f.controller.refresh();f.finish();
     require(f.records.size()==count,"sticky history cannot repeat a readback log");
 }
+void localAcquisitionHandoff(){
+    QTemporaryDir dir;
+    require(dir.isValid(),"isolated handoff directory");
+    const auto path=dir.filePath("resume");
+    Fixture old;
+    old.controller.setLocalHandoffPath(path);
+    old.connect();old.transport->regs[0x4104]=1;
+    require(old.controller.disconnectForShutdown("Ground",true).isEmpty() && !old.transport->regs[0x4104]
+        && !QFile::exists(path) && !old.transport->regs.contains(0x58),"legacy firmware stops without writing unsupported registers");
+    Fixture f;
+    auto& regs=f.transport->regs;
+    f.controller.setLocalHandoffPath(path);
+    regs[0x54]=0x52534d01;regs[4]=1;
+    f.connect();
+    const auto arm=[&]{
+        regs[0x4004]=regs[0x5004]=regs[0x403c]=1;regs[0x50]=5;
+        regs[0x2004]=1;regs[0x3004]=0;regs[0x4010]=1997395;
+        require(f.controller.hardwareValues().value(0x54)==0x52534d01,"resume capability");
+        require(f.controller.disconnectForShutdown("Ground",true).isEmpty(),"local shutdown confirmed");
+        require(!regs[0x4004]&&!regs[0x5004]&&!regs[0x403c],"local shutdown stops ADC, DLIA and RAW");
+        require(regs[0x50]==4,"local stop preserves unrelated bits");
+        require(QFile::exists(path),"saved resume ticket");
+    };
+    arm();f.connect();
+    require(!QFile::exists(path)&&regs[0x4004]&&regs[0x5004]&&regs[0x403c]&&regs[0x50]==5
+        &&!regs[0x4104]&&!regs[0x5104]&&!regs[0x413c]&&!regs[0x58]&&!regs[0x5c],"one-shot asymmetric acquisition restore");
+    require(regs[0x2004]&&!regs[0x3004]&&regs[0x4010]==1997395,"no output or rate changes");
+    arm();regs[0x58]=regs[0x5c]=0;f.connect();
+    require(!QFile::exists(path)&&!regs[0x4004]&&!regs[0x5004]&&regs[0x50]==4,"reset or changed board rejected");
+    arm();f.transport->ignoreWriteAddress=0x4004;f.connect();
+    require(!regs[0x5004]&&!regs[0x403c]&&regs[0x50]==4,"partial restore rolled back");
+    regs[0x4104]=1;f.controller.disconnectDevice();
+    require(regs[0x4104]&&!QFile::exists(path),"ordinary disconnect is not local exit");
+}
+
 void connectionEventTimeFilter(){
     Fixture f;
     for(quint32 a=0x7048;a<=0x705c;a+=4)f.transport->regs[a]=100;
@@ -238,11 +276,12 @@ void connectionEventTimeFilter(){
     };
     const auto count=[&] {int n=0;for(const auto& r:f.records)if(r.fields.value("event")=="fpga_firmware_event")++n;return n;};
     constexpr quint64 currentTick=1000000000000ULL;
+    f.transport->regs[0x701c]=4020000000u;
     f.transport->responseTick=currentTick;
     f.transport->holdResponses=true;
     f.controller.connectDevice({},"auto");
     // Backlog and a new handshake-time fault both arrive before the PING reply.
-    f.transport->incoming.prepend(event(0x1402,1)+event(0x1402,currentTick));
+    f.transport->incoming.prepend(event(0x1402,1)+event(0x1402,currentTick)+event(0x1400,currentTick-1,4019982100u));
     f.transport->holdResponses=false;f.finish();
     require(f.controller.ready() && count()==1,"old backlog filtered while new handshake error survives");
     f.transport->incoming.append(event(0x1402,2)+event(0x1400,currentTick,4020000000u)+event(0x1402,currentTick+1));
@@ -1414,5 +1453,5 @@ int main(int argc,char **argv){
         }
         std::puts("hardware controller connect/idle/reconnect probe passed");return 0;
     }
-    guardedRangefinder();dliaFaultEvidence();connectionEventTimeFilter();currentFirmwareSafety();motorPresets();motorRejectionOwnership();advancedDataPaths();connectionResultLogs();sensorRates();ai8ScanPresentation();connectionAndVersions();connectionRecovery();backgroundRefresh();commandTimeoutAttribution();independentAndAcquisition();restartClearsDliaState();configurationAndFailure();scopedConfiguration();dacChannelParity();rawAndBusy();temperature();sensorUploadAndFailure();ai8DisabledConfiguration();ptbHistoricalErrorRecovery();threadCleanup();std::puts("FPGA controller tests passed");return 0;
+    localAcquisitionHandoff();guardedRangefinder();dliaFaultEvidence();connectionEventTimeFilter();currentFirmwareSafety();motorPresets();motorRejectionOwnership();advancedDataPaths();connectionResultLogs();sensorRates();ai8ScanPresentation();connectionAndVersions();connectionRecovery();backgroundRefresh();commandTimeoutAttribution();independentAndAcquisition();restartClearsDliaState();configurationAndFailure();scopedConfiguration();dacChannelParity();rawAndBusy();temperature();sensorUploadAndFailure();ai8DisabledConfiguration();ptbHistoricalErrorRecovery();threadCleanup();std::puts("FPGA controller tests passed");return 0;
 }

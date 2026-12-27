@@ -53,7 +53,8 @@ public slots:
     void connectDevice(const QString& locator, const QString& backend,
                        ConnectMode mode = ConnectMode::RecoverEnabledModules, std::optional<int> tec103StartupPorts = std::nullopt);
     QString disconnectDevice();
-    QString disconnectForShutdown(const QString& logSource);
+    QString disconnectForShutdown(const QString& logSource, bool localExit = false);
+    void setLocalHandoffPath(const QString& path) { handoffPath_ = path; }
     void applyConfiguration(const FpgaControlConfig& config, const QString& section = QStringLiteral("all"));
     void setConfiguration(const FpgaControlConfig& config);
     void refresh();
@@ -147,6 +148,13 @@ private:
     void queueTec103Configuration(bool enable, quint16 source);
     void closeUnidentifiedPort(int port, quint64 generation, quint64 revision);
     void appendLidarCommand(bool start);
+    QString handoffPath_;
+    bool localHardware_ = false;
+    quint32 rawBeforeRecording_ = 0;
+    bool transferAcquisition(bool restore, quint64 cookie = 0);
+    void finishDropBaseline();
+    std::optional<quint64> lastHeartbeatTick_;
+    std::optional<quint32> firstProducerTotal_;
     QString shutdownSerialDevices(const QString& logSource);
     void publishTec103Ports();
     void pollTec103();

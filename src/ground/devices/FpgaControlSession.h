@@ -17,7 +17,7 @@ public:
     FpgaControlSession& operator=(const FpgaControlSession&) = delete;
     FpgaDeviceController* controller() const { return controller_; }
     void startWorker(quint16 virtualTcpPort = 0);
-    void shutdown();
+    void shutdown(bool localExit = false);
     Submission submitRemote(RemoteSkyController& remote, const QJsonObject& request,
                             quint64 discovery, QString *error);
     bool matches(quint32 request, const RemoteSkyController& remote) const;

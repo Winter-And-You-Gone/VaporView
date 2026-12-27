@@ -17,6 +17,9 @@
 
 #include <QDateTime>
 #include <QFileInfo>
+#include <QDir>
+#include <QRandomGenerator>
+#include <QSaveFile>
 #include <QEventLoop>
 #include <QPointer>
 #include <QStringList>
@@ -152,6 +155,8 @@ void FpgaDeviceController::installSession(std::unique_ptr<FpgaUsbTransport> tran
     session_ = new FpgaDeviceSession(std::move(transport), this);
     connect(session_, &FpgaDeviceSession::registerReadCompleted, this,
         [this,syncBase=quint32(0),syncLog=QElapsedTimer{}](quint32, quint32 address, const QVector<quint32>& values) mutable {
+            if (address==0x701c && !values.isEmpty() && !registers_.contains(0x701c) && !replaying_)
+                firstProducerTotal_=values[0];
             const bool firstMonitor = !registers_.contains(0x7070);
             const quint32 previousSync = registers_.value(0x7070);
             for (const auto& counter : dropCounters) {
@@ -322,13 +327,29 @@ void FpgaDeviceController::publishManagementEvent(const QJsonObject& event)
     const auto msg=quint16(event.value("message").toInt());
     const auto source=quint16(event.value("source").toInt());
     const auto key=QString::number(msg,16)+(msg==0x1401||msg==0x1402?QStringLiteral(":")+QString::number(source,16)+QStringLiteral(":")+QString::number(event.value("words").toArray()[0].toInt(),16):QString());
+    if (msg==0x1400 && !replaying_) {
+        if (lastHeartbeatTick_ && tick<=*lastHeartbeatTick_) return;
+        lastHeartbeatTick_=tick;
+    }
     const auto old=management_.value(key).toObject().value("words").toArray();
     const auto words=event.value("words").toArray();
     management_[key]=event;emit managementUpdated(management_);
-    if(msg==0x1400 && old.size()==7) {
+    if (msg==0x1400 && words.size()==7 && old.size()!=7 && firstProducerTotal_ && !replaying_
+        && registers_.value(0x7000)==0x00500102 && words[5].toInteger()>=*firstProducerTotal_) {
+        producerDropDelta_+=words[5].toInteger()-*firstProducerTotal_;
+        firstProducerTotal_.reset();
+        if (producerDropDelta_) noteDrop();
+    }
+    if(msg==0x1400 && old.size()==7 && words.size()==7) {
         // A module reset can decrease the aggregate. Start a fresh baseline on decreases.
         eventDropDelta_+=qMax<qint64>(0,words[4].toInteger()-old[4].toInteger());
-        producerDropDelta_+=qMax<qint64>(0,words[5].toInteger()-old[5].toInteger());
+        const auto previous=old[5].toInteger();
+        const auto total=words[5].toInteger();
+        // A queued heartbeat can trail the first live STREAM read. Never
+        // charge the already-observed backlog again when heartbeat catches up.
+        const auto floor=firstProducerTotal_.value_or(0);
+        producerDropDelta_+=qMax<qint64>(0,total-qMax<qint64>(previous,floor));
+        if (total>=floor || total<previous) firstProducerTotal_.reset();
         if (eventDropDelta_ || producerDropDelta_) noteDrop();
     }
     if(msg==0x1402 || msg==0x1300) {
@@ -374,9 +395,32 @@ void FpgaDeviceController::logDliaReadback(int channel, const QVector<quint32>& 
     emit logRecordGenerated(record);
 }
 
+void FpgaDeviceController::finishDropBaseline()
+{
+    if (replaying_) return;
+    if (firstProducerTotal_ && registers_.contains(0x701c)) {
+        const auto end=registers_.value(0x701c);
+        if (end>*firstProducerTotal_) producerDropDelta_+=end-*firstProducerTotal_;
+        firstProducerTotal_=end;
+    }
+    QVariantMap sources;
+    for (auto i=sourceDropDeltas_.cbegin();i!=sourceDropDeltas_.cend();++i)
+        if (i.value()) sources.insert(hex(i.key()),i.value());
+    LogRecord record;
+    record.level=LogLevel::Info;
+    record.source=QStringLiteral("Ground");record.category=QStringLiteral("device.fpga");
+    record.message=QStringLiteral("FPGA 连接基线：生产累计 %1；连接期间管理 +%2、生产 +%3，运行期另计。")
+        .arg(registers_.value(0x701c)).arg(eventDropDelta_).arg(producerDropDelta_);
+    record.fields={{"event","fpga_connection_drop_baseline"},{"stream_drop_total",registers_.value(0x701c)},
+        {"transition_management",eventDropDelta_},{"transition_producer",producerDropDelta_},{"source_deltas",sources}};
+    emit logRecordGenerated(record);
+    dropTimer_.stop();sourceDropDeltas_.clear();dropReceiveTiming_.clear();
+    eventDropDelta_=producerDropDelta_=0;
+}
+
 void FpgaDeviceController::noteDrop()
 {
-    if (dropTimer_.isActive()) return;
+    if (recoveringConnection_ || dropTimer_.isActive()) return;
     // Freeze at first detection, not five seconds later when the link may have recovered.
     if (session_ && !replaying_ && dropReceiveTiming_.isEmpty()) {
         dropReceiveTiming_ = session_->receiveTiming();
@@ -532,6 +576,7 @@ void FpgaDeviceController::connectDevice(const QString& locator, const QString& 
         installedBackend_ = backend;
     }
     QString error;
+    localHardware_=!handoffPath_.isEmpty() && !virtualTcpPort_ && backend!="simulator";
     connectionClock_.start();
     if (!session_->open(locator, &error)) { fail(error); return; }
     emit transportConnectionChanged(true);
@@ -542,6 +587,9 @@ void FpgaDeviceController::connectDevice(const QString& locator, const QString& 
     begin(QStringLiteral("核验协议和模块版本"));
     steps_.push_back({Kind::Ping}); steps_.push_back({Kind::Capabilities});
     readAll(); steps_.push_back({Kind::CheckVersions});
+    if(localHardware_) {
+        read(0x54);steps_.back().label=QStringLiteral("optional_api");
+    }
     read(0x65fc);steps_.back().label=QStringLiteral("optional_api");
     read(kRangeGuard,5);steps_.back().label=QStringLiteral("optional_api");
     callback([this,mode,tec103StartupPorts] {
@@ -550,7 +598,26 @@ void FpgaDeviceController::connectDevice(const QString& locator, const QString& 
             report(QStringLiteral("当前 FPGA 不支持 SDFM300 启停，仅控制接收；断开后测距仪可能仍在工作。"),LogLevel::Warning);
         } else if (registers_.contains(kRangeGuard) || !(registers_.value(0x6504)&1)) appendLidarCommand(false);
         // Snapshot only after the handshake STOP has revoked any stale RX authorization.
-        if (mode == ConnectMode::RecoverEnabledModules)
+        if (localHardware_ && QFile::exists(handoffPath_)) {
+            callback([this] {
+                QFile file(handoffPath_);
+                bool ok=false;
+                const auto cookie=file.open(QIODevice::ReadOnly)?file.read(32).toULongLong(&ok,16):0;
+                file.close();
+                const bool candidate=file.remove() && ok && (cookie>>8) && (cookie&255)
+                    && registers_.value(0x54)==0x52534d01;
+                if (!candidate) {
+                    report(QStringLiteral("无法核验本地采集恢复标记，未启动采集，请手动开启。"));
+                    return;
+                }
+                // Run the handoff last. Normal recovery resets the ADC, writes
+                // stream masks and can stop PPS WMS; none is safe here.
+                if (!transferAcquisition(true,cookie)) {
+                    report(QStringLiteral("板卡、复位、配置或开关核验未通过，未确认恢复采集，请检查读回状态。"));
+                } else report(QStringLiteral("本地重连：原 ADC、DLIA、RAW 开关已逐路恢复并读回确认。"),LogLevel::Info);
+                readAll();
+            });
+        } else if (mode == ConnectMode::RecoverEnabledModules)
             callback([this,tec103StartupPorts]{recoverConnection(tec103StartupPorts);});
     });
     advance();
@@ -561,7 +628,7 @@ QString FpgaDeviceController::disconnectDevice()
     return disconnectForShutdown({});
 }
 
-QString FpgaDeviceController::disconnectForShutdown(const QString& logSource)
+QString FpgaDeviceController::disconnectForShutdown(const QString& logSource, bool localExit)
 {
     stopTec103();
     if(uartExchange_) {delete uartExchange_;uartExchange_=nullptr;}
@@ -584,7 +651,23 @@ QString FpgaDeviceController::disconnectForShutdown(const QString& logSource)
     if (session_) session_->cancelQueuedCommands();
     if (session_ && session_->isOpen() && registers_.value(0x6700)==0x00470200)
         session_->motorSafetyAction(4);
-    const QString stopError=shutdownSerialDevices(logSource);
+    QString stopError=shutdownSerialDevices(logSource);
+    if(localExit && localHardware_ && ready_ && !replaying_ && !recoveringConnection_) {
+        const bool stopped=transferAcquisition(false);
+        const bool saved=stopped && QFile::exists(handoffPath_);
+        const auto message=!stopped ? QStringLiteral("退出时 ADC、DLIA、RAW 停止或恢复标记未确认，请检查设备。")
+            :saved ? QStringLiteral("本地退出：ADC、DLIA、RAW 已停，已保存同板本次上电的开关。")
+            :QStringLiteral("本地退出：ADC、DLIA、RAW 已停，无恢复标记（已关闭或固件不支持），需要时请手动启动。");
+        if (!stopped) stopError+=message;
+        const auto level=stopped?LogLevel::Info:LogLevel::Warning;
+        if (!LogService::withCurrentInstance([&](LogService& service) {
+            service.publish(level,logSource,QStringLiteral("device.fpga"),message,
+                {{"event","acquisition_shutdown"},{"confirmed",stopped},{"saved",saved}});
+        })) report(message,level);
+    }
+    localHardware_=false;
+    recordingOwnsRaw_=false;rawBeforeRecording_=0;
+    lastHeartbeatTick_.reset();firstProducerTotal_.reset();
     // Do not leave a suppressed incident waiting on a timer after disconnect.
     dropWarningLastLogMs_ = 0;
     flushDropSummary();
@@ -726,6 +809,7 @@ void FpgaDeviceController::advance()
         const bool statusRefresh=std::exchange(statusRefresh_,false);
         if (drainWaveforms_) { session_->flushWaveforms(); flushPresentation(); drainWaveforms_ = false; }
         if(recoveringConnection_) {
+            finishDropBaseline();
             recoveringConnection_=false;
             snapshotConfiguration();
             presentationTimer_.start();statusTimer_.start();
@@ -1718,6 +1802,89 @@ void FpgaDeviceController::appendLidarCommand(bool start)
     });
 }
 
+// Run only in the USB worker, between operations or after cancelling the
+// command queue. Pump transport replies, never the Qt event loop.
+bool FpgaDeviceController::transferAcquisition(bool restore, quint64 cookie)
+{
+    if (!connected()) return false;
+    QElapsedTimer timer;timer.start();
+    const auto awaitReply=[&](quint32 seq) {
+        if (!seq) return false;
+        bool done=false,ok=false;
+        const auto observer=connect(session_,&FpgaDeviceSession::commandCompleted,this,
+            [&](quint32 id,quint16,bool success,quint32,const QByteArray&) {
+                if (id==seq) {done=true;ok=success;}
+            });
+        while (!done && connected() && timer.elapsed()<2500) {
+            session_->poll();
+            if (!done) session_->transport()->waitForInput(1);
+        }
+        QObject::disconnect(observer);
+        if (!done) session_->cancelCommands({seq});
+        return done && ok;
+    };
+    const auto get=[&](quint32 a) {return connected() && timer.elapsed()<2500 && awaitReply(session_->readRegisters(a,1));};
+    const auto put=[&](quint32 a,quint32 v) {
+        return connected() && timer.elapsed()<2500 && awaitReply(session_->writeRegisters(a,{v}))
+            && get(a) && registers_.value(a)==v;
+    };
+    const auto idle=[&](quint32 a,quint32 mask) {
+        while (get(a)) if (!(registers_.value(a)&mask)) return true;
+        return false;
+    };
+    // The low byte stores the per-channel switches; all 64 bits must match
+    // the board. Firmware invalidates the cookie on any configuration write.
+    constexpr quint32 controls[]={0x4004,0x4104,0x5004,0x5104,0x403c,0x413c,0x50};
+    quint32 switches=0;
+    bool snapshotOk=true;
+    for(int i=0;i<7;++i) {
+        if (!get(controls[i])) {snapshotOk=false;continue;}
+        switches|=(registers_.value(controls[i])&(i==6?3u:1u))<<i;
+    }
+    const auto rawOther=registers_.value(0x50)&~3u;
+    const auto stop=[&] {
+        bool ok=true;
+        for (auto a:{0x403cu,0x413cu,0x50u,0x4004u,0x4104u}) ok=put(a,a==0x50?rawOther:0) && ok;
+        for (auto b:{0x4000u,0x4100u}) ok=idle(b+8,13) && idle(b+0x20,~0u) && ok;
+        for (auto a:{0x5004u,0x5104u}) ok=put(a,0) && ok;
+        for (auto b:{0x5000u,0x5100u}) ok=idle(b+8,5) && idle(b+0x3c,~0u) && ok;
+        return ok && idle(0x7020,~0u) && idle(0x7024,~0u);
+    };
+    if (!restore) {
+        QFile::remove(handoffPath_);
+        if (!stop() || !snapshotOk) return false;
+        if (recordingOwnsRaw_) switches=(switches&15)|rawBeforeRecording_;
+        if (!switches || registers_.value(0x54)!=0x52534d01 || (busy_ && !backgroundRefresh_)) return true;
+        cookie=(QRandomGenerator::system()->generate64()&~quint64(255))|switches;
+        if (!put(0x58,quint32(cookie)) || !put(0x5c,quint32(cookie>>32))) return false;
+        QSaveFile file(handoffPath_);
+        const auto bytes=QByteArray::number(cookie,16);
+        return QDir().mkpath(QFileInfo(handoffPath_).absolutePath()) && file.open(QIODevice::WriteOnly)
+            && file.write(bytes)==bytes.size() && file.commit();
+    }
+    if (!snapshotOk || switches || !(registers_.value(4)&1) || !(registers_.value(0x7004)&1)
+        || !(registers_.value(0x8004)&1) || !get(0x58) || !get(0x5c)
+        || registers_.value(0x58)!=quint32(cookie) || registers_.value(0x5c)!=quint32(cookie>>32)
+        || !put(0x58,0) || !put(0x5c,0)) return false;
+    // Drop the stopped partial cycle without resetting or committing any
+    // filter settings. CONTROL.clear_fifo is a self-clearing pulse.
+    for (int i:{2,3}) {
+        if (!(cookie&(1u<<i))) continue;
+        const auto a=controls[i];
+        if (!idle(a+4,5) || !idle(a+0x38,~0u) || !awaitReply(session_->writeRegisters(a,{8}))
+            || !get(a) || (registers_.value(a)&1)) return false;
+    }
+    for (int i:{6,4,5,2,3,0,1}) {
+        const auto value=quint32(cookie>>i)&(i==6?3u:1u);
+        if (value && !put(controls[i],i==6?rawOther|value:value)) {
+            timer.restart();
+            if (!stop()) report(QStringLiteral("恢复失败且未确认采集已停止，请立即检查板卡。"),LogLevel::Error);
+            return false;
+        }
+    }
+    return true;
+}
+
 QString FpgaDeviceController::shutdownSerialDevices(const QString& logSource)
 {
     // The worker's event loop stops immediately after disconnect returns. Pump
@@ -2294,6 +2461,10 @@ void FpgaDeviceController::requestRecordingRaw(bool required)
         return;
     }
     if (required && (registers_.value(0x50) & 3) == 3 && (registers_.value(0x403c) & 1) && (registers_.value(0x413c) & 1)) return;
+    if (required && !recordingOwnsRaw_) {
+        rawBeforeRecording_=((registers_.value(0x50)&3)<<6) | ((registers_.value(0x403c)&1)<<4)
+            | ((registers_.value(0x413c)&1)<<5);
+    }
     recordingOwnsRaw_ = required;
     setRawEnabled(required);
 }
