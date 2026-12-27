@@ -615,24 +615,47 @@ void testIndependentTrendWindows()
 {
     using namespace VaporView::FpgaWave;
     CompletedStream cycle;
-    cycle.totalPoints = 6;
-    cycle.dliaPoints.resize(6);
-    const int values[] = {90, 6, 6, 12, 12, 90};
-    for (int i = 0; i < 6; ++i) {
-        cycle.dliaPoints[i].h1 = i == 0 ? 7 : 1;
-        cycle.dliaPoints[i].h2 = values[i];
+    cycle.complete = true;
+    cycle.totalPoints = 100;
+    cycle.dliaPoints.resize(100);
+    for (int i = 0; i < 100; ++i) {
+        cycle.dliaPoints[i].h1 = i >= 90 ? 4 : 2;
+        cycle.dliaPoints[i].h2 = 3000 - (i-50)*(i-50);
     }
-    trendWindowKeys[0] = TrendWindow{1,3,false}.key();
-    trendWindowKeys[1] = TrendWindow{5000,8500,true}.key();
+    DemodSettings a, b;
+    a.peak = {40,60,false};
+    b.peak = {0,5000,true};
+    b.reference = {0,10,false};
+    b.sg = false;
+    b.average = false;
+    configureChannel(0,a);
+    configureChannel(1,b);
     cycle.source = 0x30;
-    require(trendPeak(cycle,45).peak == 3, "outside spikes excluded; H1 stays full-cycle");
+    require(std::abs(trendPeak(cycle,1).peak-750)<1e-8, "quadratic preserved; last ten reference");
     cycle.source = 0x31;
-    require(trendPeak(cycle,45).peak == 6, "independent percentage range");
+    require(trendPeak(cycle,1).peak == 1499.5, "independent reference and exclusive peak end");
+    cycle.source = 0x30;
+    cycle.dliaPoints[50].h2 += 84;
+    require(std::abs(trendPeak(cycle,1).peak-757)<1e-8, "seven point SG center coefficient is one third");
+    for (int i = 90; i < 100; ++i) cycle.dliaPoints[i].h1 = 0;
+    require(std::isnan(trendPeak(cycle,45).peak), "zero reference rejected");
     cycle.dliaPoints.clear();
     require(std::isnan(trendPeak(cycle,45).peak), "never substitute full-cycle peak for window");
-    trendWindowKeys[0] = 0;
-    trendWindowKeys[1] = 0;
-    require(trendPeak(cycle,45).peak == 45, "full-cycle remote feature remains usable");
+    TcpWavePanel panel;
+    panel.setFpgaMode(true);
+    a.periods = 2;
+    configureChannel(0,a);
+    configureChannel(1,b);
+    for (int i=1; i<=3; ++i) {
+        panel.setFpgaSecondHarmonicPeak(0x30,i,i,2*i,false,qQNaN(),i,true);
+        panel.setFpgaSecondHarmonicPeak(0x31,i,i,i,false,qQNaN(),i,true);
+    }
+    panel.testFlushLiveDisplay();
+    require(panel.testPeakValues(0).last()==5 && panel.testPeakValues(1).last()==3, "independent moving averages");
+    panel.setFpgaSecondHarmonicPeak(0x30,4,4,qQNaN(),false,qQNaN(),4,true);
+    panel.setFpgaSecondHarmonicPeak(0x30,5,5,8,false,qQNaN(),5,true);
+    panel.testFlushLiveDisplay();
+    require(panel.testPeakValues(0).last()==8, "invalid cycle resets average");
 }
 
 void testFpgaPeakHeaderStaysStable()

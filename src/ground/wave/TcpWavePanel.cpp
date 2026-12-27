@@ -1367,6 +1367,8 @@ public:
         invalidatePlot();
     }
 
+    QVector<float> overlay;
+    int marker = -1;
     QPushButton *rangeButton = nullptr;
     std::function<void(quint64)> commitWindow;
     using Window = VaporView::FpgaWave::TrendWindow;
@@ -1464,6 +1466,10 @@ protected:
             minValue = std::min(minValue, value);
             maxValue = std::max(maxValue, value);
         }
+        if (overlay.size() == samples_.size()) for (float v : overlay) {
+            minValue = std::min(minValue, v);
+            maxValue = std::max(maxValue, v);
+        }
         if (!std::isfinite(minValue))
         {
             setProperty("drawnYTickCount", 0);
@@ -1500,6 +1506,16 @@ protected:
             return QPointF(plotRect.left() + index * dx, plotRect.bottom() - (double(samples_.at(i)) - minValue) * dy);
         });
 
+        if (!overlay.isEmpty() && overlay.size() == samples_.size()) {
+            painter.setPen(QPen(QColor(25,160,190), 1.7));
+            VaporView::PlotSeriesRenderer::drawLine(painter, overlay.size(), plotRect, [&](int i) {
+                return QPointF(plotRect.left()+i*dx, plotRect.bottom()-(overlay[i]-minValue)*dy);
+            });
+        }
+        if (marker >= 0 && marker < samples_.size()) {
+            painter.setPen(QPen(QColor(220,65,90), 2));
+            painter.drawEllipse(QPointF(plotRect.left()+marker*dx, plotRect.bottom()-(samples_[marker]-minValue)*dy), 4, 4);
+        }
         painter.setPen(theme.text);
         setProperty("drawnYTickCount", drawYLabels(this, painter, plotRect, yIntervals, minValue, maxValue));
         drawTimeAxis(painter, width(), plotRect, timeAxis, fm, theme.text, sample_axis_ && sample_axis_max_intervals_ > 4);
@@ -1578,6 +1594,7 @@ public:
         invalidatePlot();
     }
 
+    QVector<float> singles;
     void setPeakValues(const QVector<float>& values,
                        const QVector<qint64>& wallMsecs = {})
     {
@@ -1705,6 +1722,11 @@ protected:
             minValue = std::min(minValue, value);
             maxValue = std::max(maxValue, value);
         }
+        const bool showSingles = !singles.isEmpty() && singles.size() == peak_values_.size();
+        if (showSingles) for (int i = startIndex; i < startIndex+count; ++i) {
+            minValue = std::min(minValue, singles[i]);
+            maxValue = std::max(maxValue, singles[i]);
+        }
         setProperty("visiblePeakCount", finiteCount);
         if (finiteCount == 0)
         {
@@ -1731,6 +1753,14 @@ protected:
             return QPointF(plotRect.left() + timeRatio(index, startIndex, count, timeAxis) * plotRect.width(),
                            plotRect.bottom() - (double(visibleValue(index)) - minValue) * dy);
         };
+        if (showSingles) {
+            painter.setPen(QPen(QColor(25,160,190,155), 1));
+            VaporView::PlotSeriesRenderer::drawLine(painter, count, plotRect, [&](int i) {
+                const int j = startIndex+i;
+                return QPointF(plotRect.left()+timeRatio(j,startIndex,count,timeAxis)*plotRect.width(),
+                               plotRect.bottom()-(singles[j]-minValue)*dy);
+            });
+        }
         if (plot_mode_ == PlotMode::Polyline && count >= 2) {
             painter.setPen(QPen(seriesColor, 1.5));
             VaporView::PlotSeriesRenderer::drawLine(painter, count, plotRect, pointAt);
@@ -2428,7 +2458,7 @@ void TcpWavePanel::setupUi()
             header->addWidget(info, 1);
             const auto color = row == 0 ? AppThemeColor::PlotSeriesWaveBlue : AppThemeColor::PlotSeriesWaveOrange;
             auto *plot = lane.plots[row] = new WavePlotWidget(color, lane.cards[row]);
-            if (row == 2) setupTrendWindow(channel, header, plot);
+            if (row != 1) setupTrendWindow(channel, header, plot, row == 0);
             plot->setObjectName(names[row] + (channel ? QStringLiteral("1") : QString()));
             static_cast<QVBoxLayout *>(lane.cards[row]->layout())->addWidget(plot, 1);
         }
@@ -2599,11 +2629,24 @@ void TcpWavePanel::loadRememberedInputState()
     applicationSettings.beginGroup(QStringLiteral("TcpWavePanel"));
     QSettings userSettings("VaporView", "TcpWavePanel");
     for (int ch = 0; ch < 2; ++ch) {
-        const auto key = userSettings.value(QStringLiteral("fpgaTrend/window%1").arg(ch)).toULongLong();
-        const auto w = VaporView::FpgaWave::TrendWindow::decode(key);
-        const int limit = w.percent ? 10000 : 100000000;
-        VaporView::FpgaWave::trendWindowKeys[ch] = w.first >= 0 && w.first < limit && w.end <= limit &&
-            (!w.end || w.end > w.first) ? key : 0;
+        using namespace VaporView::FpgaWave;
+        DemodSettings cfg;
+        auto read = [&](QString name, QVariant fallback) {
+            return userSettings.value("fpgaTrend/" + name + QString::number(ch), fallback);
+        };
+        auto window = [&](QString name, TrendWindow fallback) {
+            const auto w = TrendWindow::decode(read(name, fallback.key()).toULongLong());
+            const int limit = w.percent ? 10000 : 100000000;
+            return w.first >= 0 && w.first < limit && w.end <= limit && (!w.end || w.end > w.first) ? w : fallback;
+        };
+        cfg.peak = window("window", cfg.peak);
+        cfg.reference = window("reference", cfg.reference);
+        cfg.sg = read("sg",true).toBool();
+        cfg.average = read("average",true).toBool();
+        cfg.width = std::clamp(read("width",7).toInt(),5,31) | 1;
+        cfg.order = std::clamp(read("order",2).toInt(),2,std::min(5,cfg.width-1));
+        cfg.periods = std::clamp(read("periods",10).toInt(),1,1000);
+        configureChannel(ch, cfg);
     }
     const QString hostValue = applicationSettings.value("connection/host", host_edit_->text()).toString();
     const QString portValue = applicationSettings.value("connection/port", port_edit_->text()).toString();
@@ -2873,7 +2916,7 @@ void TcpWavePanel::setFpgaWaveform(quint16 source, const QVector<QVector<double>
     }
 }
 
-void TcpWavePanel::setFpgaSecondHarmonicPeak(quint16 source, quint32 cycleId, quint64 timestamp, double peak, bool preview, double rawPeak, qint64 hostMs)
+void TcpWavePanel::setFpgaSecondHarmonicPeak(quint16 source, quint32 cycleId, quint64 timestamp, double peak, bool preview, double rawPeak, qint64 hostMs, bool liveDemod)
 {
     if (!fpga_mode_ || (source != 0x30 && source != 0x31)) return;
     auto &trend = fpga_peaks_[source];
@@ -2883,6 +2926,24 @@ void TcpWavePanel::setFpgaSecondHarmonicPeak(quint16 source, quint32 cycleId, qu
     trend.lastTimestamp = timestamp;
     trend.preview = preview;
     trend.rawPeak = rawPeak;
+    const auto cfg = VaporView::FpgaWave::settingsFor(source & 1);
+    if (trend.live != liveDemod) {
+        trend.values.clear();
+        trend.singles.clear();
+        trend.wallMsecs.clear();
+        trend.stability.clear();
+        trend.recent.clear();
+    }
+    trend.live = liveDemod;
+    trend.singles.append(float(peak));
+    if (liveDemod && cfg.average) {
+        if (!std::isfinite(peak)) trend.recent.clear();
+        else {
+            trend.recent.append(peak);
+            if (trend.recent.size() > cfg.periods) trend.recent.removeFirst();
+            peak = std::accumulate(trend.recent.cbegin(), trend.recent.cend(), 0.0) / trend.recent.size();
+        }
+    }
     trend.values.append(float(peak));
     // FPGA timestamps are device ticks; label the trend with host receipt time.
     trend.wallMsecs.append(hostMs > 0 ? hostMs : QDateTime::currentMSecsSinceEpoch());
@@ -2890,6 +2951,7 @@ void TcpWavePanel::setFpgaSecondHarmonicPeak(quint16 source, quint32 cycleId, qu
     if (trend.values.size() > kPeakTrendFrameWindow) {
         const int count = trend.values.size() - kPeakTrendFrameWindow;
         trend.values.remove(0, count);
+        trend.singles.remove(0, count);
         trend.wallMsecs.remove(0, count);
     }
     peak_dirty_[source & 1] = true;
@@ -2963,6 +3025,29 @@ void TcpWavePanel::refreshFpgaChannel(int channel)
     QVector<float> normalized;
     const int normalizedH2 = dlia.components.indexOf(QStringLiteral("H2/mean(H1)"));
     if (normalizedH2 >= 0) normalized = convert(dlia.samples.value(normalizedH2));
+    const auto cfg = VaporView::FpgaWave::settingsFor(channel);
+    QVector<float> overlay;
+    int marker = -1;
+    QString referenceText;
+    if (fpga_mode_ && !dlia.preview && !h1.isEmpty() && !h2.isEmpty() && (!cfg.sg || h1.size() >= cfg.width)) {
+        normalized.clear();
+        if (!dlia.preview && h1.size() == dlia.totalPoints && h2.size() == h1.size()) {
+            const auto result = VaporView::FpgaWave::demodulate(channel, cfg, int(h1.size()),
+                [&](int i){ return double(h1[i]); }, [&](int i){ return double(h2[i]); });
+            for (double v : result.filtered) normalized.append(float(v/result.reference));
+            if (cfg.sg) overlay = convert(result.filtered);
+            marker = result.index;
+            if (std::isfinite(result.reference)) referenceText = QStringLiteral("1f μ = %1").arg(result.reference,0,'g',7);
+        }
+    }
+    auto decorate = [&](WavePlotWidget *plot, QLabel *info, int row) {
+        plot->overlay = row == 1 ? overlay : QVector<float>{};
+        plot->marker = row == 2 ? marker : -1;
+        if (row == 0 && !referenceText.isEmpty()) info->setText(referenceText);
+        if (row == 1 && !overlay.isEmpty()) info->setText(QStringLiteral("SG %1 / %2").arg(cfg.width).arg(cfg.order));
+        if (row == 2 && marker >= 0) info->setText(QStringLiteral("2f/μ1f  @%1").arg(marker));
+        if (row == 2 && (dlia.preview || (cfg.sg && h1.size() < cfg.width)) && !normalized.isEmpty()) info->setText(is_english_ ? "Original preview" : "原始预览");
+    };
     // The FPGA control page already supplies traces in display order.
     const auto indices = dlia.axisIndices();
     if (waveform_page_) {
@@ -2970,6 +3055,7 @@ void TcpWavePanel::refreshFpgaChannel(int channel)
         const std::array<const QVector<float> *, 3> traces{&h1, &h2, &normalized};
         for (int row = 0; row < 3; ++row) {
             presentFpgaWave(lane.info[row + 1], dlia, traces[row]->isEmpty());
+            decorate(lane.waves[row+1], lane.info[row+1], row);
             lane.waves[row + 1]->setSampleAxis(true, dlia.axisPoints());
             lane.waves[row + 1]->setSamples(*traces[row], 0, indices);
         }
@@ -2985,12 +3071,13 @@ void TcpWavePanel::refreshFpgaChannel(int channel)
     for (int row = 0; row < 3; ++row) {
         const auto &samples = *traces[row];
         presentFpgaWave(home.info[row], dlia, std::none_of(samples.cbegin(), samples.cend(), [](float v) { return std::isfinite(v); }));
+        decorate(home.plots[row], home.info[row], row);
         home.plots[row]->setSampleAxis(true, dlia.axisPoints());
         home.plots[row]->setSamples(samples, 0, indices);
     }
     if (!dlia.detail.isEmpty()) home.info[2]->setToolTip(dlia.detail + (is_english_
-        ? QStringLiteral("\nH2 divided by the mean H1 magnitude in the received cycle or preview.")
-        : QStringLiteral("\nH2 除以本周期或预览内的 H1 平均幅值。")));
+        ? QStringLiteral("\n2f divided by mean 1f in the selected reference range.")
+        : QStringLiteral("\n2f 除以所选参考区间的 1f 均值。")));
 }
 
 void TcpWavePanel::refreshFpgaPeak(int channel)
@@ -3000,7 +3087,13 @@ void TcpWavePanel::refreshFpgaPeak(int channel)
     const QString peakText = trend.values.isEmpty() || !std::isfinite(trend.values.last())
         ? QStringLiteral("—") : QString::number(trend.values.last(), 'g', 7);
     const bool filtered = std::isfinite(trend.rawPeak);
-    const QString trendTip = filtered
+    const auto cfg = VaporView::FpgaWave::settingsFor(channel);
+    const bool averaged = trend.live && cfg.average;
+    const auto singles = averaged ? trend.singles : QVector<float>{};
+    (channel ? second_peak_plot_ : peak_plot_)->singles = singles;
+    if (waveform_page_) waveform_page_->lanes[channel].trend->singles = singles;
+    const QString trendTip = trend.live ? (averaged ? (is_english_ ? QStringLiteral("Blue: single cycle; orange: %1-cycle mean") : QStringLiteral("蓝色：单周期；橙色：%1 周期滑动平均")).arg(cfg.periods)
+        : (is_english_ ? QStringLiteral("Single cycle") : QStringLiteral("单周期峰值"))) : filtered
         ? (is_english_ ? QStringLiteral("3-point mean on H1 and H2 before peak extraction. Raw normalized peak: %1")
                        : QStringLiteral("1f、2f 分别做三点均值滤波后取峰。原始归一化峰值：%1")).arg(trend.rawPeak, 0, 'g', 7)
         : (is_english_ ? QStringLiteral("Unfiltered normalized peak. Previews cover received points only.")
@@ -3008,7 +3101,7 @@ void TcpWavePanel::refreshFpgaPeak(int channel)
     if (waveform_page_) {
         auto &lane = waveform_page_->lanes[channel];
         lane.trend->setPeakValues(trend.values, trend.wallMsecs);
-        const QString latest = filtered ? (is_english_ ? QStringLiteral("Filtered: ") : QStringLiteral("滤波峰值："))
+        const QString latest = averaged ? QStringLiteral("MA%1: ").arg(cfg.periods) : filtered ? (is_english_ ? QStringLiteral("Filtered: ") : QStringLiteral("滤波峰值："))
                                         : (is_english_ ? QStringLiteral("Latest: ") : QStringLiteral("最新："));
         lane.info[4]->setText(latest + peakText);
         lane.info[4]->setToolTip(trendTip);
@@ -3021,7 +3114,7 @@ void TcpWavePanel::refreshFpgaPeak(int channel)
     (channel ? second_peak_plot_ : peak_plot_)->setPeakValues(trend.values, trend.wallMsecs);
     auto *peakInfo = channel ? second_peak_info_ : fpga_peak_info_label_;
     auto *peakValue = channel ? second_peak_value_ : fpga_peak_value_label_;
-    peakInfo->setText(trend.values.isEmpty() ? waiting
+    peakInfo->setText(averaged ? QStringLiteral("MA%1").arg(cfg.periods) : trend.values.isEmpty() ? waiting
         : QString(is_english_ ? "%1 · Latest:" : "%1 · 最新：")
             .arg(trend.preview ? (is_english_ ? QStringLiteral("Preview peaks") : QStringLiteral("预览峰值"))
                                : filtered ? (is_english_ ? QStringLiteral("Filtered peaks") : QStringLiteral("滤波峰值"))
@@ -3480,7 +3573,7 @@ QWidget *TcpWavePanel::createWaveformPage(QWidget *parent)
                 wave->setMaximumHeight(QWIDGETSIZE_MAX);
                 layout->addWidget(wave, 1);
                 lane.waves[index] = wave;
-                if (index == 3) setupTrendWindow(channel, infoRow, wave);
+                if (index == 1 || index == 3) setupTrendWindow(channel, infoRow, wave, index == 1);
             } else {
                 lane.stability = addStabilityLabel(infoRow, QStringLiteral("peakStability%1").arg(channel));
                 lane.trend = new PeakTrendPlotWidget(cell, false);
@@ -4825,7 +4918,7 @@ void TcpWavePanel::onPeakPlotModeSelected(bool scatter)
     }
 }
 
-void TcpWavePanel::setupTrendWindow(int channel, QHBoxLayout *header, WavePlotWidget *plot)
+void TcpWavePanel::setupTrendWindow(int channel, QHBoxLayout *header, WavePlotWidget *plot, bool reference)
 {
     auto *button = plot->rangeButton = new QPushButton(plot->parentWidget());
     button->setObjectName(QStringLiteral("compactTcpButton"));
@@ -4833,14 +4926,46 @@ void TcpWavePanel::setupTrendWindow(int channel, QHBoxLayout *header, WavePlotWi
     button->setFixedHeight(kTcpButtonHeight);
     header->addWidget(button);
     plot->setMouseTracking(true);
-    plot->commitWindow = [this, channel](quint64 key) { applyTrendWindow(channel, key); };
-    connect(button, &QPushButton::clicked, this, [this, channel] {
+    plot->commitWindow = [this, channel, reference](quint64 key) {
         using namespace VaporView::FpgaWave;
-        const auto w = TrendWindow::decode(trendWindowKeys[channel].load());
+        auto cfg = settingsFor(channel);
+        auto &window = reference ? cfg.reference : cfg.peak;
+        if (window.key() == key) return;
+        window = TrendWindow::decode(key);
+        configureChannel(channel, cfg);
+        applyTrendWindow(channel);
+    };
+    connect(button, &QPushButton::clicked, this, [this, channel, reference] {
+        using namespace VaporView::FpgaWave;
+        auto cfg = settingsFor(channel);
+        const auto w = reference ? cfg.reference : cfg.peak;
         const int count = int(fpga_waves_.value(0x30 + channel).totalPoints);
         QDialog dialog(this);
-        dialog.setWindowTitle(QStringLiteral("DLIA%1 · %2").arg(channel).arg(is_english_ ? "Peak window" : "实时峰值搜索区间"));
+        dialog.setWindowTitle(QStringLiteral("DLIA%1 · %2").arg(channel).arg(reference ? (is_english_ ? "1f reference" : "1f 参考区间") : (is_english_ ? "2f peak" : "2f 取峰区间")));
         QFormLayout form(&dialog);
+        QCheckBox sg(is_english_ ? "SG filter (full 2f cycle)" : "SG 滤波（完整 2f 周期）");
+        QCheckBox avg(is_english_ ? "Moving average" : "峰值滑动平均");
+        QSpinBox width, order, periods;
+        width.setRange(5,31);
+        width.setSingleStep(2);
+        width.setValue(cfg.width);
+        order.setRange(2,5);
+        order.setValue(cfg.order);
+        periods.setRange(1,1000);
+        periods.setValue(cfg.periods);
+        form.addRow(&sg);
+        form.addRow(is_english_ ? "Window (odd)" : "窗口点数（奇数）", &width);
+        form.addRow(is_english_ ? "Polynomial order" : "多项式阶数", &order);
+        form.addRow(&avg);
+        form.addRow(is_english_ ? "Cycles" : "平均周期数", &periods);
+        connect(&sg, &QCheckBox::toggled, &width, &QWidget::setEnabled);
+        connect(&sg, &QCheckBox::toggled, &order, &QWidget::setEnabled);
+        connect(&avg, &QCheckBox::toggled, &periods, &QWidget::setEnabled);
+        sg.setChecked(cfg.sg);
+        avg.setChecked(cfg.average);
+        width.setEnabled(cfg.sg);
+        order.setEnabled(cfg.sg);
+        periods.setEnabled(cfg.average);
         QCheckBox percent(is_english_ ? "Percent of cycle" : "按周期百分比设置");
         percent.setChecked(w.percent);
         QDoubleSpinBox first, end;
@@ -4880,38 +5005,65 @@ void TcpWavePanel::setupTrendWindow(int channel, QHBoxLayout *header, WavePlotWi
                 QMessageBox::warning(&dialog, dialog.windowTitle(), is_english_ ? "Select at least one point." : "区间至少需要包含一个采样点。");
                 return;
             }
-            applyTrendWindow(channel, next.key());
+            if (!(width.value()%2) || order.value() >= width.value() || (sg.isChecked() && count && width.value() > count)) {
+                QMessageBox::warning(&dialog, dialog.windowTitle(), is_english_ ? "Use an odd window larger than the order and no longer than the cycle." : "SG 窗口须为奇数、大于阶数且不超过周期点数。");
+                return;
+            }
+            if (next.key() == w.key() && cfg.sg == sg.isChecked() && cfg.average == avg.isChecked() &&
+                cfg.width == width.value() && cfg.order == order.value() && cfg.periods == periods.value()) {
+                dialog.accept();
+                return;
+            }
+            (reference ? cfg.reference : cfg.peak) = next;
+            cfg.sg = sg.isChecked();
+            cfg.average = avg.isChecked();
+            cfg.width = width.value();
+            cfg.order = order.value();
+            cfg.periods = periods.value();
+            configureChannel(channel, cfg);
+            applyTrendWindow(channel);
             dialog.accept();
         });
         dialog.exec();
     });
 }
 
-void TcpWavePanel::applyTrendWindow(int channel, quint64 key)
+void TcpWavePanel::applyTrendWindow(int channel)
 {
-    if (VaporView::FpgaWave::trendWindowKeys[channel].exchange(key) == key) return;
+    const auto cfg = VaporView::FpgaWave::settingsFor(channel);
     QSettings settings("VaporView", "TcpWavePanel");
-    VaporView::setPersistentSetting(settings, QStringLiteral("fpgaTrend/window%1").arg(channel), key);
+    auto save = [&](QString name, QVariant value) {
+        VaporView::setPersistentSetting(settings, "fpgaTrend/" + name + QString::number(channel), value);
+    };
+    save("window", cfg.peak.key());
+    save("reference", cfg.reference.key());
+    save("sg", cfg.sg);
+    save("width", cfg.width);
+    save("order", cfg.order);
+    save("average", cfg.average);
+    save("periods", cfg.periods);
     refreshTrendWindows();
     clearFpgaPeakTrend(channel);
 }
 
 void TcpWavePanel::refreshTrendWindows()
 {
-    using namespace VaporView::FpgaWave;
     for (int ch = 0; ch < 2; ++ch) {
-        const auto w = TrendWindow::decode(trendWindowKeys[ch].load());
+        const auto cfg = VaporView::FpgaWave::settingsFor(ch);
         const int count = int(fpga_waves_.value(0x30 + ch).totalPoints);
-        auto label = [&](int x) { return w.percent ? QString::number(x/100.0) + "%" : QString::number(x); };
-        const QString text = (is_english_ ? QStringLiteral("Peak: ") : QStringLiteral("取峰：")) +
-            (!w.first && !w.end ? (is_english_ ? QStringLiteral("Full") : QStringLiteral("整帧")) :
-             QStringLiteral("[%1, %2)").arg(label(w.first), w.end ? label(w.end) : label(w.percent ? 10000 : count)));
-        for (auto *plot : {home_harmonics_[ch].plots[2], waveform_page_ ? waveform_page_->lanes[ch].waves[3] : nullptr}) {
-            if (!plot || !plot->rangeButton) continue;
-            plot->rangeButton->setText(text);
-            plot->rangeButton->setToolTip(is_english_ ? "Drag boundaries or click to edit. Custom windows require complete live cycles."
-                                                      : "拖动竖线或点击设置。自定义区间需要完整实时波形，仅收到整帧峰值时无法取峰。");
-            plot->showWindow(w, fpga_mode_, count);
+        for (int row : {0,2}) {
+            const auto w = row ? cfg.peak : cfg.reference;
+            auto label = [&](int x) { return w.percent ? QString::number(x/100.0) + "%" : QString::number(x); };
+            const QString text = (row ? (is_english_ ? "Peak " : "取峰 ") : (is_english_ ? "Ref " : "参考 ")) +
+                (!w.first && !w.end ? (is_english_ ? QStringLiteral("Full") : QStringLiteral("整帧")) :
+                 QStringLiteral("[%1,%2)").arg(label(w.first), w.end ? label(w.end) : label(w.percent ? 10000 : count)));
+            for (auto *plot : {home_harmonics_[ch].plots[row], waveform_page_ ? waveform_page_->lanes[ch].waves[row+1] : nullptr}) {
+                if (!plot || !plot->rangeButton) continue;
+                plot->rangeButton->setText(text);
+                plot->rangeButton->setToolTip(is_english_ ? "Drag or click to edit range, SG and averaging. Complete live cycles only."
+                                                          : "拖动竖线或点击设置区间、SG 和周期平均。仅适用于完整实时波形。");
+                plot->showWindow(w, fpga_mode_, count);
+            }
         }
     }
 }
@@ -4920,6 +5072,8 @@ void TcpWavePanel::clearFpgaPeakTrend(int channel)
 {
     auto &trend = fpga_peaks_[0x30 + channel];
     trend.values.clear();
+    trend.singles.clear();
+    trend.recent.clear();
     trend.wallMsecs.clear();
     trend.stability.clear();
     refreshFpgaWaveform(channel);
