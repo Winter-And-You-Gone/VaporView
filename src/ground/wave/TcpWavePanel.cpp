@@ -4942,6 +4942,7 @@ void TcpWavePanel::setupTrendWindow(int channel, QHBoxLayout *header, WavePlotWi
         const int count = int(fpga_waves_.value(0x30 + channel).totalPoints);
         QDialog dialog(this);
         dialog.setWindowTitle(QStringLiteral("DLIA%1 · %2").arg(channel).arg(reference ? (is_english_ ? "1f reference" : "1f 参考区间") : (is_english_ ? "2f peak" : "2f 取峰区间")));
+        dialog.setMinimumWidth(std::max(480, dialog.fontMetrics().horizontalAdvance(dialog.windowTitle()) + 260));
         QFormLayout form(&dialog);
         QCheckBox sg(is_english_ ? "SG filter (full 2f cycle)" : "SG 滤波（完整 2f 周期）");
         QCheckBox avg(is_english_ ? "Moving average" : "峰值滑动平均");
