@@ -1662,7 +1662,6 @@ bool SessionViewerWindow::ensureTrajectoryPeakValuesReady()
     beginSessionLoading(is_english_
         ? QStringLiteral("Preparing trajectory peak values...")
         : QStringLiteral("正在准备轨迹峰值数据..."));
-    cancelBackgroundWaveformPeakSeries(false);
     const bool loaded = loadWaveformPeakSeries(false);
     finishSessionLoading();
     syncPeakSettingsToTrajectoryViewer();
@@ -2073,6 +2072,7 @@ void SessionViewerWindow::applyPeakFilter(int startPercent, int endPercent)
 }
 bool SessionViewerWindow::loadWaveformPeakSeries(bool allowBackground)
 {
+    cancelBackgroundWaveformPeakSeries(false);
     waveform_peak_raw_values_.clear();
     waveform_peak_values_.clear();
     waveform_timestamps_us_.clear();
@@ -2130,7 +2130,6 @@ bool SessionViewerWindow::loadWaveformPeakSeries(bool allowBackground)
 
 void SessionViewerWindow::startBackgroundWaveformPeakSeries()
 {
-    cancelBackgroundWaveformPeakSeries(false);
     const quint64 requestId = ++peak_series_request_id_;
     const QString sessionDirectory = session_directory_;
     const int searchStartIndex = peak_search_start_index_;
@@ -2140,21 +2139,22 @@ void SessionViewerWindow::startBackgroundWaveformPeakSeries()
     auto cancelFlag = std::make_shared<std::atomic_bool>(false);
     peak_series_cancel_flag_ = cancelFlag;
 
-    peak_series_watcher_ =
-        new QFutureWatcher<VaporView::Ground::SessionWaveformPeakSeriesResult>(this);
-    connect(peak_series_watcher_,
+    auto *watcher = new QFutureWatcher<VaporView::Ground::SessionWaveformPeakSeriesResult>(this);
+    peak_series_watcher_ = watcher;
+    connect(watcher,
             &QFutureWatcher<VaporView::Ground::SessionWaveformPeakSeriesResult>::finished,
             this,
-            [this, requestId, sessionDirectory, fullFrameSearch]() {
-        auto *watcher = peak_series_watcher_;
-        if (!watcher)
+            [this, watcher, requestId, sessionDirectory, searchStartIndex, searchEndIndex]() {
+        if (requestId != peak_series_request_id_ || watcher != peak_series_watcher_)
         {
             return;
         }
         const VaporView::Ground::SessionWaveformPeakSeriesResult result = watcher->result();
         peak_series_watcher_ = nullptr;
+        peak_series_cancel_flag_.reset();
         watcher->deleteLater();
-        if (requestId != peak_series_request_id_ || sessionDirectory != session_directory_)
+        if (sessionDirectory != session_directory_ ||
+            searchStartIndex != peak_search_start_index_ || searchEndIndex != peak_search_end_index_)
         {
             return;
         }
@@ -2171,13 +2171,6 @@ void SessionViewerWindow::startBackgroundWaveformPeakSeries()
 
         waveform_timestamps_us_ = result.timestampsUs;
         waveform_peak_raw_values_ = result.peakValues;
-        if (fullFrameSearch)
-        {
-            VaporView::Ground::SessionWaveformRepository::writeCachedPeakSeries(
-                waveform_catalog_,
-                waveform_timestamps_us_,
-                waveform_peak_raw_values_);
-        }
         applyPeakFilter();
         updateSummaryLabels();
         syncPeakSettingsToTrajectoryViewer();
@@ -2186,13 +2179,19 @@ void SessionViewerWindow::startBackgroundWaveformPeakSeries()
             : "已加载会话: %1（波形峰值已就绪）").arg(session_directory_));
     });
 
-    peak_series_watcher_->setFuture(QtConcurrent::run(
-        [catalog, searchStartIndex, searchEndIndex, cancelFlag]() {
-            return VaporView::Ground::SessionWaveformRepository::calculatePeakSeries(
+    watcher->setFuture(QtConcurrent::run(
+        [catalog, searchStartIndex, searchEndIndex, fullFrameSearch, cancelFlag]() {
+            auto result = VaporView::Ground::SessionWaveformRepository::calculatePeakSeries(
                 catalog,
                 searchStartIndex,
                 searchEndIndex,
                 cancelFlag);
+            if (result.success && fullFrameSearch)
+            {
+                VaporView::Ground::SessionWaveformRepository::writeCachedPeakSeries(
+                    catalog, result.timestampsUs, result.peakValues, cancelFlag);
+            }
+            return result;
         }));
 }
 
@@ -2202,7 +2201,7 @@ void SessionViewerWindow::cancelBackgroundWaveformPeakSeries(bool waitForFinishe
     ++peak_series_request_id_;
     if (peak_series_cancel_flag_)
     {
-        peak_series_cancel_flag_->store(true, std::memory_order_relaxed);
+        VaporView::Ground::SessionWaveformRepository::cancelPeakSeriesTask(peak_series_cancel_flag_);
         peak_series_cancel_flag_.reset();
     }
     if (!peak_series_watcher_)

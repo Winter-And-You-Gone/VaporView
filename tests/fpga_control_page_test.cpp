@@ -765,6 +765,28 @@ int main(int argc,char **argv) {
     require(!page.findChild<QComboBox*>("fpgaWaveComponent48")&&!page.findChild<QComboBox*>("fpgaWaveComponent49")&&secondPlot,"both DLIA channels display their data without component selectors");
     require(plot->property("sampleMaximum").toDouble()==110&&secondPlot->property("sampleMaximum").toDouble()==210,"H1 and H2 are displayed together by default");
     require(std::abs(cyclePeak-210.0/105)<1e-9&&!peakPreview,"format2 publishes cycle peak ratio");
+    {
+        FpgaControlPage hiddenPage;
+        hiddenPage.setConnectionState(true, false);
+        hiddenPage.resize(1280, 800);
+        auto *cachedPlot = hiddenPage.findChild<QWidget *>("fpgaWavePlot48");
+        int displayUpdates = 0;
+        int peakUpdates = 0;
+        QObject::connect(&hiddenPage, &FpgaControlPage::waveformDisplayUpdated,
+                         &hiddenPage, [&] { ++displayUpdates; });
+        QObject::connect(&hiddenPage, &FpgaControlPage::secondHarmonicPeakReady,
+                         &hiddenPage, [&] { ++peakUpdates; });
+        hiddenPage.updateWaveform(wave);
+        require(cachedPlot && !cachedPlot->isVisible() &&
+                    cachedPlot->property("sampleMaximum").toDouble() == 110 &&
+                    displayUpdates == 1 && peakUpdates == 1,
+                "a hidden FPGA page caches plot samples and notifies both consumers");
+        hiddenPage.show();
+        app.processEvents();
+        require(cachedPlot->isVisible() && cachedPlot->property("sampleMaximum").toDouble() == 110 &&
+                    displayUpdates == 1 && peakUpdates == 1,
+                "showing the FPGA page keeps the cached plot without publishing the frame again");
+    }
     qreal previousAxisLeft = 0;
     for (int scale : {100, 130}) {
         FpgaControlPage preview;

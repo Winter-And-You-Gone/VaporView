@@ -55,6 +55,12 @@ VaporView::Ground::Devices::FpgaDeviceController *MainWindow::testFpgaController
     return state_->fpga_session_.controller();
 }
 
+void MainWindow::testEmitRealtimePeakTrend(quint16 source, quint32 cycle, quint64 tick,
+                                           quint64 hostUs, double peak, double raw)
+{
+    emit state_->calibration_peak_bus_->cycleTrendReady(source, cycle, tick, hostUs, peak, raw);
+}
+
 VaporView::Ground::Devices::RemoteSkyController *MainWindow::testRemoteSkyController()
 {
     return state_->remote_sky_controller_.get();

@@ -10,6 +10,7 @@
 #include <QJsonArray>
 #include <QSet>
 #include <cmath>
+#include <utility>
 
 namespace VaporView::Ground
 {
@@ -21,50 +22,110 @@ QString recordId(const QString& sessionKey, quint32 channel, quint64 sequence)
         (sessionKey + '|' + QString::number(channel) + '|' + QString::number(sequence)).toUtf8(),
         QCryptographicHash::Sha256).toHex());
 }
-bool decode(HarmonicPeakFeature& r, QString *error)
+struct FeatureColumnIndices
 {
-    if (QSet<QString>(r.headers.begin(), r.headers.end()).size() != r.headers.size()) {
+    qsizetype hostTime;
+    qsizetype epsilonTime;
+    qsizetype channel;
+    qsizetype peak;
+    qsizetype mean;
+    qsizetype rms;
+    qsizetype minimum;
+    qsizetype maximum;
+    qsizetype qualityFlags;
+    qsizetype originalPoints;
+    qsizetype peakIndex;
+    qsizetype peakX;
+    qsizetype source;
+    qsizetype component;
+    qsizetype algorithmVersion;
+    qsizetype cycleId;
+    qsizetype segmentId;
+    qsizetype fpgaTick;
+    qsizetype sequence;
+    qsizetype searchStart;
+    qsizetype searchEnd;
+};
+
+bool compileColumns(const QStringList& headers, FeatureColumnIndices& columns, QString *error)
+{
+    if (QSet<QString>(headers.begin(), headers.end()).size() != headers.size()) {
         *error = QStringLiteral("特征 CSV 存在重复字段名"); return false;
     }
-    const auto field = [&](const char *key) { return SessionCsv::csvValueAt(r.fields, r.headers.indexOf(QLatin1String(key))); };
-    for (const auto *key : {"host_time_us", "epsilon_time_us", "channel_id", "peak", "mean", "rms", "min_value", "max_value",
-                            "quality_flags", "original_point_count", "peak_index", "peak_x", "source", "component",
-                            "algorithm_version", "cycle_id", "segment_id", "fpga_tick", "waveform_sequence",
-                            "search_start_index", "search_end_index"}) {
-        if (!r.headers.contains(QLatin1String(key))) { *error = QStringLiteral("特征 CSV 缺少字段：%1").arg(QLatin1String(key)); return false; }
+    static constexpr std::pair<const char *, qsizetype FeatureColumnIndices::*> required[] = {
+        {"host_time_us", &FeatureColumnIndices::hostTime},
+        {"epsilon_time_us", &FeatureColumnIndices::epsilonTime},
+        {"channel_id", &FeatureColumnIndices::channel},
+        {"peak", &FeatureColumnIndices::peak},
+        {"mean", &FeatureColumnIndices::mean},
+        {"rms", &FeatureColumnIndices::rms},
+        {"min_value", &FeatureColumnIndices::minimum},
+        {"max_value", &FeatureColumnIndices::maximum},
+        {"quality_flags", &FeatureColumnIndices::qualityFlags},
+        {"original_point_count", &FeatureColumnIndices::originalPoints},
+        {"peak_index", &FeatureColumnIndices::peakIndex},
+        {"peak_x", &FeatureColumnIndices::peakX},
+        {"source", &FeatureColumnIndices::source},
+        {"component", &FeatureColumnIndices::component},
+        {"algorithm_version", &FeatureColumnIndices::algorithmVersion},
+        {"cycle_id", &FeatureColumnIndices::cycleId},
+        {"segment_id", &FeatureColumnIndices::segmentId},
+        {"fpga_tick", &FeatureColumnIndices::fpgaTick},
+        {"waveform_sequence", &FeatureColumnIndices::sequence},
+        {"search_start_index", &FeatureColumnIndices::searchStart},
+        {"search_end_index", &FeatureColumnIndices::searchEnd},
+    };
+    for (const auto& [name, member] : required) {
+        const auto index = headers.indexOf(QLatin1String(name));
+        if (index < 0) {
+            *error = QStringLiteral("特征 CSV 缺少字段：%1").arg(QLatin1String(name)); return false;
+        }
+        columns.*member = index;
     }
+    return true;
+}
+
+bool decode(HarmonicPeakFeature& r, const FeatureColumnIndices& columns, QString *error)
+{
+    const auto field = [&](qsizetype index) { return SessionCsv::csvValueAt(r.fields, index); };
     bool ok = true;
-    const auto number = [&](const char *key, quint64 max) {
+    const auto number = [&](qsizetype index, quint64 max) {
         bool parsed = false;
-        const auto v = field(key).toULongLong(&parsed);
+        const auto v = field(index).toULongLong(&parsed);
         ok = ok && parsed && v <= max;
         return v;
     };
-    r.hostTimeUs = number("host_time_us", UINT64_MAX);
-    r.waveformSequence = number("waveform_sequence", UINT64_MAX);
-    r.fpgaTick = number("fpga_tick", UINT64_MAX);
-    r.segmentId = number("segment_id", UINT64_MAX);
-    r.channel = quint32(number("channel_id", UINT32_MAX));
-    r.cycleId = quint32(number("cycle_id", UINT32_MAX));
-    r.qualityFlags = quint32(number("quality_flags", UINT32_MAX));
-    r.originalPoints = quint32(number("original_point_count", UINT32_MAX));
+    r.hostTimeUs = number(columns.hostTime, UINT64_MAX);
+    r.waveformSequence = number(columns.sequence, UINT64_MAX);
+    r.fpgaTick = number(columns.fpgaTick, UINT64_MAX);
+    r.segmentId = number(columns.segmentId, UINT64_MAX);
+    r.channel = quint32(number(columns.channel, UINT32_MAX));
+    r.cycleId = quint32(number(columns.cycleId, UINT32_MAX));
+    r.qualityFlags = quint32(number(columns.qualityFlags, UINT32_MAX));
+    r.originalPoints = quint32(number(columns.originalPoints, UINT32_MAX));
     bool indexOk = false;
-    r.peakIndex = field("peak_index").toLongLong(&indexOk);
+    r.peakIndex = field(columns.peakIndex).toLongLong(&indexOk);
+    const QString peakText = field(columns.peak);
     bool peakOk = false;
-    r.peak = field("peak").isEmpty() ? std::numeric_limits<double>::quiet_NaN() : field("peak").toDouble(&peakOk);
-    if (!ok || !indexOk || (!field("peak").isEmpty() && (!peakOk || !std::isfinite(r.peak)))) {
+    r.peak = peakText.isEmpty() ? std::numeric_limits<double>::quiet_NaN() : peakText.toDouble(&peakOk);
+    if (!ok || !indexOk || (!peakText.isEmpty() && (!peakOk || !std::isfinite(r.peak)))) {
         *error = QStringLiteral("特征记录包含无效数值（第 %1 行）").arg(r.csvLine); return false;
     }
     bool positionOk = false, maximumOk = false;
-    const auto position = field("peak_x").toLongLong(&positionOk);
-    const auto maximum = field("max_value").toDouble(&maximumOk);
+    const QString peakX = field(columns.peakX);
+    const auto position = peakX.toLongLong(&positionOk);
+    const auto maximum = field(columns.maximum).toDouble(&maximumOk);
     if ((r.peakIndex >= 0 && (!positionOk || position != r.peakIndex)) ||
-        (r.peakIndex < 0 && !field("peak_x").isEmpty()) ||
+        (r.peakIndex < 0 && !peakX.isEmpty()) ||
         (peakOk && (!maximumOk || !std::isfinite(maximum) || maximum != r.peak))) {
         *error = QStringLiteral("特征峰值或位置字段不一致（第 %1 行）").arg(r.csvLine); return false;
     }
-    if (field("source") != "fpga" || !((field("component") == "H2/H1" && field("algorithm_version") == "1") || (field("component") == "H2/mean(H1)" && field("algorithm_version") == "2")) ||
-        field("search_start_index") != "0" || field("search_end_index") != "0" ||
+    const QString component = field(columns.component);
+    const QString version = field(columns.algorithmVersion);
+    if (field(columns.source) != "fpga" ||
+        !((component == "H2/H1" && version == "1") ||
+          (component == "H2/mean(H1)" && version == "2")) ||
+        field(columns.searchStart) != "0" || field(columns.searchEnd) != "0" ||
         (r.channel != 0x30 && r.channel != 0x31)) {
         *error = QStringLiteral("只支持 FPGA 谐波归一化算法 v1/v2 的全扫描特征（第 %1 行）").arg(r.csvLine); return false;
     }
@@ -159,7 +220,12 @@ HarmonicPeakFeature HarmonicPeakFeature::fromJson(const QJsonObject& j, QString 
     }
     if (r.sessionKey.isEmpty() || r.sessionDirectory.isEmpty() || r.csvFilename.isEmpty() || r.csvLine < 2 || r.fields.size() != r.headers.size())
         *error = QStringLiteral("特征来源信息不完整");
-    else if (decode(r, error) && r.id != j["id"].toString()) *error = QStringLiteral("特征记录标识不匹配");
+    else {
+        FeatureColumnIndices columns;
+        if (compileColumns(r.headers, columns, error) && decode(r, columns, error) &&
+            r.id != j["id"].toString())
+            *error = QStringLiteral("特征记录标识不匹配");
+    }
     return r;
 }
 
@@ -188,9 +254,8 @@ HarmonicPeakFeaturesResult SessionWaveformFeatures::readFile(const QString& file
     const auto headers = SessionCsv::parseCsvLine(QString::fromUtf8(header).trimmed(), &result.error);
     if (!result.error.isEmpty()) return result;
     // Validate the header even when the file contains no data yet.
-    HarmonicPeakFeature probe; probe.headers = headers; QString headerError;
-    decode(probe, &headerError);
-    if (headerError.startsWith(QStringLiteral("特征 CSV"))) { result.error = headerError; return result; }
+    FeatureColumnIndices columns;
+    if (!compileColumns(headers, columns, &result.error)) return result;
     const auto manifest = context.manifest;
     // The standard manifest has no UUID. Its recording identity survives moving
     // or copying a Session, unlike a directory-only key. Legacy files fall back
@@ -206,6 +271,8 @@ HarmonicPeakFeaturesResult SessionWaveformFeatures::readFile(const QString& file
         sessionKey = sessionKey.toLower();
 #endif
     }
+    const QString normalizedSessionDir = QDir::fromNativeSeparators(QFileInfo(directory).absoluteFilePath());
+    const QString absCsvFilename = QFileInfo(filename).absoluteFilePath();
     int line = 1;
     QSet<QString> ids;
     while (!file.atEnd()) {
@@ -215,17 +282,18 @@ HarmonicPeakFeaturesResult SessionWaveformFeatures::readFile(const QString& file
         if (bytes.trimmed().isEmpty()) continue;
         HarmonicPeakFeature r;
         r.sessionKey = sessionKey;
-        r.sessionDirectory = QDir::fromNativeSeparators(QFileInfo(directory).absoluteFilePath());
-        r.csvFilename = QFileInfo(filename).absoluteFilePath(); r.csvLine = line; r.headers = headers;
+        r.sessionDirectory = normalizedSessionDir;
+        r.csvFilename = absCsvFilename; r.csvLine = line; r.headers = headers;
         r.fields = SessionCsv::parseCsvLine(QString::fromUtf8(bytes).trimmed(), &result.error);
         if (!result.error.isEmpty() || r.fields.size() != headers.size()) {
             result.error = QStringLiteral("特征 CSV 第 %1 行无效：%2").arg(line).arg(
                 result.error.isEmpty() ? QStringLiteral("列数错误") : result.error);
             return result;
         }
-        const int source = headers.indexOf("source"), component = headers.indexOf("component");
-        if (SessionCsv::csvValueAt(r.fields, source) != "fpga" || (SessionCsv::csvValueAt(r.fields, component) != "H2/H1" && SessionCsv::csvValueAt(r.fields, component) != "H2/mean(H1)")) continue;
-        if (!decode(r, &result.error)) {
+        if (SessionCsv::csvValueAt(r.fields, columns.source) != "fpga") continue;
+        const QString component = SessionCsv::csvValueAt(r.fields, columns.component);
+        if (component != "H2/H1" && component != "H2/mean(H1)") continue;
+        if (!decode(r, columns, &result.error)) {
             if (result.error.isEmpty()) result.error = QStringLiteral("特征列数错误（第 %1 行）").arg(line);
             return result;
         }

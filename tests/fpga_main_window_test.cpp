@@ -2629,6 +2629,7 @@ static void harmonicHomeGraphs()
         path->setCurrentIndex(path->findData("fpga_relay"));
         auto *monitor = window.findChild<TcpWavePanel*>();
         auto *page = window.findChild<FpgaControlPage*>();
+        require(monitor && page, "FPGA home trend consumers exist");
         window.findChild<QStackedWidget*>("mainPageStack")->setCurrentIndex(0);
         window.resize(1280, 800);
         window.show();
@@ -3055,6 +3056,34 @@ static void harmonicHomeGraphs()
                     require(plot->height() == plot->minimumHeight(), "live scaling updates the cached row minimum to match plot geometry");
                 }
             }
+        }
+        const int initialPeakCount = monitor->testPeakValues(1).size();
+        int peakCountAtBoundary = -1;
+        std::thread trendProducer([&] {
+            for (int cycle = 0; cycle < 96; ++cycle)
+            {
+                if (cycle == 48)
+                {
+                    QMetaObject::invokeMethod(&window, [&] {
+                        peakCountAtBoundary = monitor->testPeakValues(1).size();
+                    }, Qt::QueuedConnection);
+                }
+                window.testEmitRealtimePeakTrend(0x31, quint32(cycle + 10),
+                    quint64(cycle + 10), quint64(2000000 + cycle), cycle / 10.0, cycle / 10.0);
+            }
+        });
+        trendProducer.join();
+        require(waitUntil([&] { return monitor->testPeakValues(1).size() == initialPeakCount + 96; }),
+                "queued trend delivery preserves all 96 cycle points");
+        require(peakCountAtBoundary == initialPeakCount + 48,
+                "an intervening GUI event runs before the later trend points arrive");
+        const auto burstPeaks = monitor->testPeakValues(1).mid(initialPeakCount);
+        require(burstPeaks.first() == 0.0f && burstPeaks.last() == 9.5f,
+                "queued trend delivery preserves the first and last peak values");
+        for (int cycle = 0; cycle < burstPeaks.size(); ++cycle)
+        {
+            require(burstPeaks.at(cycle) == float(cycle / 10.0),
+                    "queued trend delivery preserves every peak value in arrival order");
         }
         stack->setCurrentIndex(0);
         monitor->setEnglish(false);

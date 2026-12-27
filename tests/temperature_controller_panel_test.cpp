@@ -16,6 +16,7 @@
 #include <QStackedWidget>
 #include <QToolButton>
 #include <QWidget>
+#include <QDynamicPropertyChangeEvent>
 
 #include <cmath>
 #include <chrono>
@@ -47,6 +48,18 @@ void require(bool condition, const char *message)
         std::exit(1);
     }
 }
+
+class PlotPropertyEvents final : public QObject
+{
+public:
+    QStringList names;
+    bool eventFilter(QObject *, QEvent *event) override
+    {
+        if (event->type() == QEvent::DynamicPropertyChange)
+            names.append(static_cast<QDynamicPropertyChangeEvent *>(event)->propertyName());
+        return false;
+    }
+};
 
 QWidget *findConfigTemperaturePlot(TemperatureControllerPanel& panel)
 {
@@ -127,6 +140,21 @@ void testTec103PlotViews()
     panel.show();
     QApplication::processEvents();
     auto *plot = findConfigTemperaturePlot(panel);
+    TemperatureTrendPlotWidget stablePlot;
+    stablePlot.setSamples({20.0, 21.0, 22.0});
+    stablePlot.resize(320, 200);
+    stablePlot.grab();
+    const int firstPaintCount = stablePlot.property("paintCount").toInt();
+    PlotPropertyEvents propertyEvents;
+    stablePlot.installEventFilter(&propertyEvents);
+    stablePlot.grab();
+    require(stablePlot.property("paintCount").toInt() > firstPaintCount,
+            "each temperature plot repaint increments paintCount");
+    require(!propertyEvents.names.contains(QStringLiteral("latestSampleX")) &&
+                !propertyEvents.names.contains(QStringLiteral("plotAreaLeft")),
+            "steady plot geometry and latest sample skip unchanged dynamic-property events");
+    stablePlot.removeEventFilter(&propertyEvents);
+    require(plot != nullptr, "RD105 temperature page exposes the configuration trend plot");
     VaporView::TemperatureControllerData data;
     data.valid = true;
     data.channels[0].measured_temperature_c = 24.7;

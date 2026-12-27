@@ -134,10 +134,12 @@ public:
 
     static SessionWaveformPeakSeriesResult loadCachedPeakSeries(
         const SessionWaveformCatalog& catalog);
+    static void cancelPeakSeriesTask(const std::shared_ptr<std::atomic_bool>& cancelFlag);
     static bool writeCachedPeakSeries(
         const SessionWaveformCatalog& catalog,
         const QVector<quint64>& timestampsUs,
-        const QVector<float>& peakValues);
+        const QVector<float>& peakValues,
+        const std::shared_ptr<std::atomic_bool>& cancelFlag = {});
     static SessionWaveformPeakSeriesResult calculatePeakSeries(
         const SessionWaveformCatalog& catalog,
         int searchStartIndex,

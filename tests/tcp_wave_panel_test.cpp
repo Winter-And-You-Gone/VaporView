@@ -315,7 +315,7 @@ void testPeerDisconnectDrainsCompleteFrames()
     const auto raw = encodeValues(sawtoothRawValues(256), VaporView::TcpFloatEncoding::LittleEndian);
     const auto harmonic = encodeValues(smoothHarmonicValues(256), VaporView::TcpFloatEncoding::LittleEndian);
     const auto frame = lengthPrefixedFrame(raw) + lengthPrefixedFrame(harmonic);
-    constexpr int frameCount = 48;
+    constexpr int frameCount = 80;
     int receivedFrames = 0;
     int framesAtDisconnect = -1;
     QObject::connect(&panel, &TcpWavePanel::rawWaveFrameReady, &panel,
@@ -334,7 +334,14 @@ void testPeerDisconnectDrainsCompleteFrames()
     require(waitUntil([&] { return panel.isConnected() && server.hasPendingConnections(); }),
             "connect to EOF test peer");
     auto *peer = server.nextPendingConnection();
-    const auto burst = frame.repeated(frameCount) + lengthPrefixedFrame(raw) + lengthPrefixedFrame(harmonic).first(19);
+    constexpr int prequeuedFrameCount = 72;
+    panel.testFeedReadyReadBytes(frame.repeated(prequeuedFrameCount));
+    require(receivedFrames > 0 && receivedFrames <= 32 &&
+                panel.testBufferedByteCount() == (prequeuedFrameCount - receivedFrames) * frame.size() &&
+                panel.testBufferedByteCount() > 32 * frame.size(),
+            "the first receive pass leaves more than 32 complete pairs buffered before EOF");
+    const auto burst = frame.repeated(frameCount - prequeuedFrameCount) +
+        lengthPrefixedFrame(raw) + lengthPrefixedFrame(harmonic).first(19);
     require(peer->write(burst) == burst.size(), "queue a burst of complete pairs followed by an incomplete pair");
     peer->disconnectFromHost();
     while (peer->bytesToWrite() > 0) {
