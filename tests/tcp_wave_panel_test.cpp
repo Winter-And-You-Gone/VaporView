@@ -16,6 +16,7 @@
 #include "shared/theme/SingleLevelPopupMenu.h"
 #include "shared/theme/SingleLevelPopupComboBox.h"
 
+#include <QAbstractButton>
 #include <QApplication>
 #include <QAction>
 #include <QComboBox>
@@ -937,12 +938,26 @@ void testIndependentTrendWindows()
         for (int ch = 0; ch < 2; ++ch) {
             auto *plot = page->findChild<QWidget *>(QStringLiteral("wavePage%1Channel%2").arg(row).arg(ch));
             require(plot, "wave page comparison plot exists");
-            auto *before = plot->parentWidget()->findChild<QWidget *>("traceBefore");
-            auto *after = plot->parentWidget()->findChild<QWidget *>("traceAfter");
+            auto *before = plot->parentWidget()->findChild<QAbstractButton *>("traceBefore");
+            auto *after = plot->parentWidget()->findChild<QAbstractButton *>("traceAfter");
             require(before && after && before->isHidden() == (ch == 1) && after->isHidden() == (ch == 1),
                     "each channel shows a legend only for a visible comparison");
-            if (!ch) require(!before->toolTip().isEmpty() && after->toolTip().contains(row == "H2" ? "SG" : "2"),
-                             "comparison swatches explain both series on hover");
+            if (ch) continue;
+            require(!before->toolTip().isEmpty() && after->toolTip().contains(row == "H2" ? "SG" : "2"),
+                    "comparison swatches explain both series on hover");
+            auto *home = panel.findChild<QWidget *>(row == "H2" ? "fpgaWaveH2Plot" : "tcpWavePeakTrendPlot");
+            auto *peer = home->parentWidget()->findChild<QAbstractButton *>("traceBefore");
+            require(peer && before->isChecked() && after->isChecked(), "both series initially visible");
+            plot->resize(480, 160);
+            after->click();
+            const auto blue = plot->grab().toImage();
+            before->click();
+            const auto hidden = plot->grab().toImage();
+            require(!peer->isChecked() && !after->isChecked() && blue != hidden, "hide both without losing the legend");
+            after->click();
+            require(plot->grab().toImage() != hidden, "restore processed series independently");
+            peer->click();
+            require(before->isChecked(), "home and waveform page share visibility");
         }
     }
     require(panel.testPeakValues(0).last()==5 && panel.testPeakValues(1).last()==3, "independent moving averages");

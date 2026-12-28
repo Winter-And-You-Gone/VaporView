@@ -17,7 +17,9 @@
 #include "ground/widgets/SegmentedSwitchButton.h"
 #include "shared/config/SettingsWriteBarrier.h"
 #include "shared/config/ApplicationConfig.h"
+#include <QAbstractButton>
 #include <QAbstractSocket>
+#include <QVariantAnimation>
 #include <QApplication>
 #include <QByteArray>
 #include <QComboBox>
@@ -1223,21 +1225,59 @@ void updateTimeAxisGeometryProperties(QWidget *widget,
 }
 }
 
-class TraceSwatch final : public QWidget
+class TraceSwatch final : public QAbstractButton
 {
 public:
-    explicit TraceSwatch(AppThemeColor color) : color_(color) { setFixedSize(16, 16); }
+    explicit TraceSwatch(AppThemeColor color) : color_(color)
+    {
+        setFixedSize(20, 18);
+        setCheckable(true);
+        setChecked(true);
+        setCursor(Qt::PointingHandCursor);
+        zoom_.setDuration(120);
+        zoom_.setStartValue(0.0);
+        zoom_.setEndValue(1.0);
+        connect(&zoom_, &QVariantAnimation::valueChanged, this, [this] { update(); });
+        tip_.setSingleShot(true);
+        connect(&tip_, &QTimer::timeout, this, [this] {
+            if (isVisible() && underMouse())
+                QToolTip::showText(QCursor::pos(), toolTip(), this, rect());
+        });
+    }
 
 private:
+    bool event(QEvent *event) override
+    {
+        if (event->type() == QEvent::ToolTip) return true; // Use only the local timer.
+        if (event->type() == QEvent::Enter || event->type() == QEvent::Leave || event->type() == QEvent::Hide) {
+            const bool entering = event->type() == QEvent::Enter;
+            if (entering) tip_.start(100);
+            else {
+                tip_.stop();
+                if (QToolTip::isVisible() && QToolTip::text() == toolTip()) QToolTip::hideText();
+            }
+            zoom_.setDirection(entering ? QAbstractAnimation::Forward : QAbstractAnimation::Backward);
+            if (event->type() == QEvent::Hide) {
+                zoom_.stop();
+                zoom_.setCurrentTime(0);
+            } else if (zoom_.state() != QAbstractAnimation::Running) zoom_.start();
+        }
+        return QAbstractButton::event(event);
+    }
+
     void paintEvent(QPaintEvent *) override
     {
         QPainter painter(this);
         painter.setRenderHint(QPainter::Antialiasing);
-        painter.setPen(Qt::NoPen);
-        painter.setBrush(appThemeColor(color_, plotThemeFor(this).dark));
-        painter.drawRoundedRect(rect().adjusted(1, 3, -1, -3), 2, 2);
+        const auto color = appThemeColor(color_, plotThemeFor(this).dark);
+        painter.setPen(QPen(color, 1.5));
+        if (isChecked()) painter.setBrush(color);
+        const qreal inset = 3.5 - 2.0 * zoom_.currentValue().toReal() + (isDown() ? 1 : 0);
+        painter.drawRoundedRect(QRectF(rect()).adjusted(inset, inset+1, -inset, -inset-1), 2, 2);
     }
     AppThemeColor color_;
+    QVariantAnimation zoom_;
+    QTimer tip_;
 };
 
 struct TraceLegend
@@ -1270,6 +1310,21 @@ struct TraceLegend
 // between two acquisition frames. Keep one native-resolution image per shown plot.
 class CachedWavePlot : public QWidget
 {
+public:
+    TraceLegend legend;
+    void attachLegend(QHBoxLayout *header, CachedWavePlot *home = nullptr)
+    {
+        legend.attach(header);
+        for (auto *swatch : {legend.before, legend.after}) {
+            connect(swatch, &QAbstractButton::toggled, this, &CachedWavePlot::invalidatePlot);
+            if (!home) continue;
+            auto *peer = swatch == legend.before ? home->legend.before : home->legend.after;
+            swatch->setChecked(peer->isChecked());
+            connect(peer, &QAbstractButton::toggled, swatch, &QAbstractButton::setChecked);
+            connect(swatch, &QAbstractButton::toggled, peer, &QAbstractButton::setChecked);
+        }
+    }
+
 protected:
     explicit CachedWavePlot(QWidget *parent) : QWidget(parent)
     {
@@ -1410,7 +1465,6 @@ public:
         invalidatePlot();
     }
 
-    TraceLegend legend;
     QVector<float> overlay;
     int marker = -1;
     QPushButton *rangeButton = nullptr;
@@ -1544,13 +1598,15 @@ protected:
         const int span = sample_indices_.isEmpty() ? int(samples_.size()) : int(total_points_);
         const double dx = plotRect.width() / std::max(1, span - 1);
         const double dy = plotRect.height() / (double(maxValue) - minValue);
-        painter.setPen(QPen(appThemeColor(line_color_, theme.dark), overlay.isEmpty() ? 1.5 : 1.0));
-        VaporView::PlotSeriesRenderer::drawLine(painter, samples_.size(), plotRect, [&](int i) {
-            const int index = sample_indices_.isEmpty() ? i : sample_indices_.at(i);
-            return QPointF(plotRect.left() + index * dx, plotRect.bottom() - (double(samples_.at(i)) - minValue) * dy);
-        });
-
-        if (!overlay.isEmpty() && overlay.size() == samples_.size()) {
+        const bool paired = !overlay.isEmpty() && overlay.size() == samples_.size();
+        if (!paired || legend.before->isChecked()) {
+            painter.setPen(QPen(appThemeColor(line_color_, theme.dark), overlay.isEmpty() ? 1.5 : 1.0));
+            VaporView::PlotSeriesRenderer::drawLine(painter, samples_.size(), plotRect, [&](int i) {
+                const int index = sample_indices_.isEmpty() ? i : sample_indices_.at(i);
+                return QPointF(plotRect.left() + index * dx, plotRect.bottom() - (double(samples_.at(i)) - minValue) * dy);
+            });
+        }
+        if (paired && legend.after->isChecked()) {
             painter.setPen(QPen(appThemeColor(AppThemeColor::PlotSeriesWaveOrange, theme.dark), 1.7));
             VaporView::PlotSeriesRenderer::drawLine(painter, overlay.size(), plotRect, [&](int i) {
                 return QPointF(plotRect.left()+i*dx, plotRect.bottom()-(overlay[i]-minValue)*dy);
@@ -1638,7 +1694,6 @@ public:
         invalidatePlot();
     }
 
-    TraceLegend legend;
     bool singleCycleOnly = false;
     QVector<float> singles;
     void setPeakValues(const QVector<float>& values,
@@ -1800,7 +1855,7 @@ protected:
             return QPointF(plotRect.left() + timeRatio(index, startIndex, count, timeAxis) * plotRect.width(),
                            plotRect.bottom() - (double(visibleValue(index)) - minValue) * dy);
         };
-        if (showSingles) {
+        if (showSingles && legend.before->isChecked()) {
             painter.setPen(QPen(appThemeColor(AppThemeColor::PlotSeriesWaveBlue, theme.dark), 1));
             VaporView::PlotSeriesRenderer::drawLine(painter, count, plotRect, [&](int i) {
                 const int j = startIndex+i;
@@ -1808,15 +1863,17 @@ protected:
                                plotRect.bottom()-(singles[j]-minValue)*dy);
             });
         }
-        if (plot_mode_ == PlotMode::Polyline && count >= 2) {
-            painter.setPen(QPen(seriesColor, singleCycleOnly ? 1.0 : 1.5));
-            VaporView::PlotSeriesRenderer::drawLine(painter, count, plotRect, pointAt);
-        } else {
-            painter.setRenderHint(QPainter::Antialiasing, true);
-            painter.setPen(Qt::NoPen);
-            painter.setBrush(seriesColor);
-            VaporView::PlotSeriesRenderer::drawScatter(painter, count, plotRect, 2.5, pointAt);
-            painter.setRenderHint(QPainter::Antialiasing, false);
+        if (!showSingles || legend.after->isChecked()) {
+            if (plot_mode_ == PlotMode::Polyline && count >= 2) {
+                painter.setPen(QPen(seriesColor, singleCycleOnly ? 1.0 : 1.5));
+                VaporView::PlotSeriesRenderer::drawLine(painter, count, plotRect, pointAt);
+            } else {
+                painter.setRenderHint(QPainter::Antialiasing, true);
+                painter.setPen(Qt::NoPen);
+                painter.setBrush(seriesColor);
+                VaporView::PlotSeriesRenderer::drawScatter(painter, count, plotRect, 2.5, pointAt);
+                painter.setRenderHint(QPainter::Antialiasing, false);
+            }
         }
 
         painter.setPen(theme.text);
@@ -2502,7 +2559,7 @@ void TcpWavePanel::setupUi()
             header->addWidget(info, 1);
             const auto color = row < 2 ? AppThemeColor::PlotSeriesWaveBlue : AppThemeColor::PlotSeriesWaveOrange;
             auto *plot = lane.plots[row] = new WavePlotWidget(color, lane.cards[row]);
-            if (row == 1) plot->legend.attach(header);
+            if (row == 1) plot->attachLegend(header);
             else setupTrendWindow(channel, header, plot, row == 0);
             plot->setObjectName(names[row] + (channel ? QStringLiteral("1") : QString()));
             static_cast<QVBoxLayout *>(lane.cards[row]->layout())->addWidget(plot, 1);
@@ -2594,7 +2651,7 @@ void TcpWavePanel::setupUi()
     peakLayout->addWidget(fpga_peak_controls_, 0, Qt::AlignTop);
     fpga_peak_controls_->hide();
     peak_plot_ = new PeakTrendPlotWidget(this);
-    peak_plot_->legend.attach(fpgaPeakControlsLayout);
+    peak_plot_->attachLegend(fpgaPeakControlsLayout);
     peak_plot_->setObjectName(QStringLiteral("tcpWavePeakTrendPlot"));
     peak_plot_->setMaximumHeight(QWIDGETSIZE_MAX);
     peak_plot_->setPlotMode(peak_plot_scatter_mode_ ? PeakTrendPlotWidget::PlotMode::Scatter : PeakTrendPlotWidget::PlotMode::Polyline);
@@ -2626,7 +2683,7 @@ void TcpWavePanel::setupUi()
     auto *secondLayout = static_cast<QVBoxLayout *>(second_peak_card_->layout());
     secondLayout->addLayout(secondStatus);
     second_peak_plot_ = new PeakTrendPlotWidget(second_peak_card_, false);
-    second_peak_plot_->legend.attach(secondStatus);
+    second_peak_plot_->attachLegend(secondStatus);
     second_peak_plot_->setObjectName(QStringLiteral("tcpWavePeakTrendPlot1"));
     second_peak_plot_->setMaximumHeight(QWIDGETSIZE_MAX);
     secondLayout->addWidget(second_peak_plot_, 1);
@@ -3634,11 +3691,11 @@ QWidget *TcpWavePanel::createWaveformPage(QWidget *parent)
                 wave->setMaximumHeight(QWIDGETSIZE_MAX);
                 layout->addWidget(wave, 1);
                 lane.waves[index] = wave;
-                if (index == 2) wave->legend.attach(infoRow);
+                if (index == 2) wave->attachLegend(infoRow, home_harmonics_[channel].plots[1]);
                 if (index == 1 || index == 3) setupTrendWindow(channel, infoRow, wave, index == 1);
             } else {
                 lane.trend = new PeakTrendPlotWidget(cell, false);
-                lane.trend->legend.attach(infoRow);
+                lane.trend->attachLegend(infoRow, channel ? second_peak_plot_ : peak_plot_);
                 lane.stability = addStabilityLabel(infoRow, QStringLiteral("peakStability%1").arg(channel));
                 lane.trend->setObjectName(QStringLiteral("wavePageTrendChannel%1").arg(channel));
                 lane.trend->setProperty("styleSheetManagedHeight", true);
