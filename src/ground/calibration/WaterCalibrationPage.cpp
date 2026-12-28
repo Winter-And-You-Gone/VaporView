@@ -803,7 +803,7 @@ WaterCalibrationPage::WaterCalibrationPage(QWidget *parent,const QString& root,s
     connect(pageButtons,&QButtonGroup::idClicked,s.tabs,&QTabWidget::setCurrentIndex);
     connect(s.tabs,&QTabWidget::currentChanged,this,[pageButtons](int index){if(auto *selector=pageButtons->button(index))selector->setChecked(true);});
     auto *acquisition=new QWidget;auto *a=new QVBoxLayout(acquisition);
-    a->setContentsMargins(4,8,4,8);
+    a->setContentsMargins(2,8,2,8);
     auto *createRow=new QHBoxLayout;createRow->setSpacing(3);s.name=new QLineEdit;s.name->setObjectName("calibrationTaskName");s.name->setPlaceholderText(QStringLiteral("例如：实验室标准定标"));s.name->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Fixed);
     auto *unit = new QLabel(QStringLiteral("ppmv·m"), acquisition);
     unit->setObjectName("calibrationUnit");
@@ -2733,7 +2733,7 @@ void WaterCalibrationPage::setTheme(bool dark,int percent)
     state_->seconds->setMinimumWidth(state_->seconds->sizeHint().width());
     constexpr std::array stageWidths{36,68,52,58,58,80};
     // Keep room for the live plots at normal scale and for the wider readings at larger scales.
-    const int tableShare = qBound(64, 64 + qRound((percent - 100) * 0.3), 73);
+    const int tableShare = qBound(64, 64 + qRound((percent - 100) / 3.0), 74);
     state_->stageRow->setStretch(0, tableShare);
     state_->stageRow->setStretch(1, 100 - tableShare);
     for (int col = 0; col < int(stageWidths.size()); ++col)

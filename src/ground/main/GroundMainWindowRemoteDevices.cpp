@@ -1653,7 +1653,8 @@ void MainWindow::reflowDeviceTelemetrySection(QVBoxLayout *sectionLayout, int le
         return overhead + totalWidth(widthsForColumns(columns)) + (columns - 1) * spacing;
     };
     const int columns = rates ? (sectionWidth(2) <= leftWidth ? 2 : 1)
-                              : sectionWidth(6) <= leftWidth ? 6 : sectionWidth(4) <= leftWidth ? 4 : 3;
+                              : sectionWidth(6) <= leftWidth ? 6 : sectionWidth(4) <= leftWidth ? 4
+                              : sectionWidth(3) <= leftWidth ? 3 : 2;
     const auto columnWidths = widthsForColumns(columns);
     const int pillsWidth = totalWidth(columnWidths);
     for (int i = 0; i < pills.size(); ++i) pills[i]->setFixedWidth(columnWidths[i % columns]);

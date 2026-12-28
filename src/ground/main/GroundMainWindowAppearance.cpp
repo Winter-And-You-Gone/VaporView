@@ -1331,7 +1331,7 @@ void MainWindow::updateResponsiveHomeLayout()
     // Decide wrapping after the viewport width and panel metrics have settled.
     // The previous row geometry can still describe the narrow, stacked layout.
     const QMargins epsilonGroupMargins = state_->epsilon_group_ && state_->epsilon_group_->layout()
-        ? state_->epsilon_group_->layout()->contentsMargins()
+        ? state_->epsilon_group_->layout()->contentsMargins() + state_->epsilon_group_->contentsMargins()
         : QMargins();
     const int compactEpsilonContentWidth = state_->epsilon_panel_
         ? state_->epsilon_panel_->preferredWrappedWidth() + epsilonGroupMargins.left() + epsilonGroupMargins.right()

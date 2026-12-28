@@ -483,6 +483,11 @@ void checkNavigation(MainWindow &window, QPushButton *deviceNav, int scale)
             for (int i = 0; i < track->layout()->count(); ++i) {
                 auto *button = dynamic_cast<NavigationButton *>(track->layout()->itemAt(i)->widget());
                 require(button, "shared navigation button");
+                // Dual TEC103 uses a device selector instead of the RD105 second channel.
+                if (button->isHidden()) {
+                    require(button->objectName() == "temperatureChannelSelectorButton2", "only the unused second channel is hidden");
+                    continue;
+                }
                 checkItem(bar, rectInPage(button, bar), button->text(), button->labelFont(), button->isChecked(), next);
             }
             require(next + px(1) == bar->width(), "navigation right inset");
@@ -516,6 +521,7 @@ void checkNavigation(MainWindow &window, QPushButton *deviceNav, int scale)
                              "temperatureCommonSettingsButton"}) {
         auto *selector = window.findChild<QPushButton *>(name);
         require(selector, "temperature channel selector exists");
+        if (selector->isHidden()) continue;
         selector->click();
         VaporViewTest::processEventsFor(100);
         buttons(QString(name).contains("Common") ? "temperatureCommonSettingsSubTopBar" : "temperatureChannelSubTopBar");
@@ -786,8 +792,20 @@ int main(int argc, char **argv)
                     require(signalWidget && !card->geometry().intersects(panel->geometry()) &&
                             !rectInPage(signalWidget, panel).intersects(rectInPage(read, panel)), "top cards do not overlap");
                     if (scale == 100 && !english) {
-                        require(dataSection && dataSection->property("dataColumns").toInt() == 6 && dataSection->width() <= 540,
-                                "compact telemetry keeps six columns");
+                        // Dual TEC103 labels can require a four-column grid in the compact card.
+                        const int columns = dataSection ? dataSection->property("dataColumns").toInt() : 0;
+                        require((columns == 4 || columns == 6) && dataSection->width() <= 540,
+                                "compact telemetry fits the available card width");
+                        requireAlignedColumns(dataSection, columns, "compact telemetry aligns each column");
+                        requirePillLabelsFit(dataSection, "compact telemetry labels fit");
+                        window.resize(2400, 800);
+                        VaporViewTest::processEventsFor(250);
+                        activateLayouts(&window);
+                        require(dataSection->property("dataColumns").toInt() == 6,
+                                "wide telemetry keeps six columns");
+                        window.resize(1280, 800);
+                        VaporViewTest::processEventsFor(250);
+                        activateLayouts(&window);
                         auto *path = deviceConfigPage->findChild<QComboBox *>("deviceSensorTransportPathCombo");
                         require(path, "sensor transport selector exists");
                         const auto initialPath = path->currentData().toString();
@@ -811,7 +829,8 @@ int main(int argc, char **argv)
                             activateLayouts(&window);
                             require(host->isVisible() == remote && port->isVisible() == remote && transport->isHidden(),
                                     "only remote mode shows the TCP endpoint without a transport selector");
-                            require(card->size() == QSize(538, 209) && panel->size() == QSize(390, 209) &&
+                            require(card->width() == 538 && panel->width() == 390 &&
+                                    card->height() == panel->height() && card->height() >= 209 &&
                                     panel->x() > card->geometry().right() && panel->y() == card->y() &&
                                     bar->y() == card->findChild<QWidget *>("sectionTitleBar")->y(),
                                     "standard local and remote cards align on one row");
@@ -1500,7 +1519,7 @@ int main(int argc, char **argv)
         activateLayouts(&window);
         VaporViewTest::processEventsFor(100);
         const auto rows = pillRows(subCards.at(2));
-        require(!rows.isEmpty() && (scenario.second ? rows.first().size() == scenario.second : rows.first().size() >= 3),
+        require(!rows.isEmpty() && (scenario.second ? rows.first().size() == scenario.second : rows.first().size() >= 2 && rows.first().size() <= dataColumns),
                 "data subcard switches columns when the window width changes");
         requireAlignedColumns(subCards.at(2), rows.first().size(),
                               "data subcard columns remain aligned after resizing");

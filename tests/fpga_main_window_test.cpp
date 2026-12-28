@@ -1965,13 +1965,15 @@ static void localSimulatorRouting()
         }
         auto* readAi=window.findChild<QAbstractButton*>("ai8ReadParametersButton");
         check(aiReads==0,"RD105 configuration reads never access AI8 parameter commands");
-        check(readAi && readAi->isEnabled(),"AI8 parameter extension enables configuration reads");
+        check(readAi && waitUntil([&]{return readAi->isEnabled();}),"AI8 parameter extension enables configuration reads");
         readAi->click();
         check(waitUntil([&]{return aiReads > 0 && readAi->isEnabled();},15000),
             "AI8 parameter read reaches its own mailbox and finishes");
         auto* readEpsilon=window.findChild<QAbstractButton*>("epsilonSettingsReadButton");
-        check(readEpsilon&&readEpsilon->isEnabled(),"EPSILON existing settings page is enabled by extension capabilities");readEpsilon->click();
-        check(waitUntil([&]{return asciiStarts>5&&readEpsilon->isEnabled();},12000),"EPSILON existing parameter page uses the mailbox through its production worker");
+        check(readEpsilon && waitUntil([&]{return readEpsilon->isEnabled();}),"EPSILON existing settings page is enabled by extension capabilities");readEpsilon->click();
+        // Each installation parameter exchange observes the vendor 1500 ms interval.
+        const bool receivedAscii = waitUntil([&]{return asciiStarts>5&&readEpsilon->isEnabled();},35000);
+        check(receivedAscii,"EPSILON existing parameter page uses the mailbox through its production worker");
         auto* packetRates=window.findChild<QAbstractButton*>("deviceEpsilonPacketRatesButton");
         check(packetRates&&packetRates->isEnabled(),"new firmware enables the shared EPSILON packet-rate entry");
         QObject::disconnect(observer);
@@ -2235,7 +2237,7 @@ static void localSimulatorRouting()
     auto *confirmation = recordingCalibrationDialog(window);
     check(confirmation, "local recording asks which calibration to use");
     auto *status = confirmation->findChild<QLabel*>(QStringLiteral("recordingCalibrationStatus"));
-    check(status && !status->isVisible(),
+    check(status && waitUntil([&] { return !status->isVisible(); }),
           "local confirmation accepts the current file without an identity warning");
     confirmRecordingCalibration(window);
     if (!waitUntil([&] { return recording.recording_service_->status().active; })) {

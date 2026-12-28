@@ -965,7 +965,7 @@ bool MainWindow::eventFilter(QObject *watched, QEvent *event)
         state_->epsilon_panel_ && state_->sensor_card_splitter_ && state_->sensor_row_widget_ &&
         state_->epsilon_group_ && state_->home_sensor_column_ && state_->env_group_ && state_->epsilon_group_->layout())
     {
-        const QMargins margins = state_->epsilon_group_->layout()->contentsMargins();
+        const QMargins margins = state_->epsilon_group_->layout()->contentsMargins() + state_->epsilon_group_->contentsMargins();
         const int readableWidth = state_->epsilon_panel_->preferredWrappedWidth() +
             margins.left() + margins.right();
         const bool capped = !state_->sensor_card_splitter_

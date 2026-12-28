@@ -444,7 +444,8 @@ private:
 
     int availableCardWidth() const
     {
-        int availableWidth = contentsRect().width();
+        const QMargins margins = layout()->contentsMargins();
+        int availableWidth = contentsRect().width() - margins.left() - margins.right();
         if (const QWidget *parent = parentWidget())
         {
             const int parentWidth = parent->contentsRect().width() - 4;

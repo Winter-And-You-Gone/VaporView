@@ -71,7 +71,15 @@ bool RemoteConfigSession::completeApply(bool success, quint64 generation)
 
 bool RemoteConfigSession::timeout(CommandId command, quint16 sequence)
 {
-    if (command == CommandId::SetSkyConfig && sequence == applySequence && applying) { applying = false; dirty = true; }
+    if (command == CommandId::GetSkyConfig && sequence == readSequence && reading) {
+        ambiguousReadResultGeneration = readGeneration;
+        reading = readAcknowledged = readContextExpected = false;
+        readSequence = 0;
+        readGeneration = loadedGeneration = 0;
+        readCorrelationId.clear();
+        applyReadbackTarget.reset();
+    }
+    else if (command == CommandId::SetSkyConfig && sequence == applySequence && applying) { applying = false; dirty = true; }
     else if (command == CommandId::SaveSkyConfig && sequence == saveSequence && saving) saving = false;
     else return false;
     return true;

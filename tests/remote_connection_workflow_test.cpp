@@ -372,6 +372,7 @@ static void configApplyWorkflow(bool wave, bool readTimeout, bool invalidRead,
     MainWindow window;
     QMetaObject::invokeMethod(&window, "onDataSourceModeChanged", Q_ARG(int, 1));
     auto& state = MainWindowRtcmTestAccess::state(window);
+    state.developer_options_action_->setChecked(true);
     auto& session = state.remote_config_session_;
     SkyConfig actual = SkyConfig::defaults();
     actual.sensor_transport_path = SensorTransportPath::DirectDevices;

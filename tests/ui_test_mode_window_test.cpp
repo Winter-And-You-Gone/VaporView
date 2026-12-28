@@ -1226,7 +1226,7 @@ int main(int argc, char **argv)
             for (auto *button : sidebarButtons)
             {
                 const QColor expected = button->isChecked() ? QColor(Qt::white)
-                    : VaporView::appThemeColor(VaporView::AppThemeColor::Text, VaporView::isDarkThemeEnabled());
+                    : VaporView::appThemeColor(VaporView::AppThemeColor::Primary, VaporView::isDarkThemeEnabled());
                 const QImage pixels = button->icon().pixmap(QSize(32, 32)).toImage();
                 int opaquePixels = 0;
                 for (int y = 0; y < pixels.height(); ++y)
@@ -1238,7 +1238,7 @@ int main(int argc, char **argv)
                         require(std::abs(pixel.red() - expected.red()) <= 2 &&
                                     std::abs(pixel.green() - expected.green()) <= 2 &&
                                     std::abs(pixel.blue() - expected.blue()) <= 2,
-                                "restored sidebar icons use white for selected and theme text color for unselected");
+                                "restored sidebar icons use white for selected and theme primary color for unselected");
                     }
                 require(opaquePixels > 0, "restored sidebar icon remains visible");
             }
@@ -2585,11 +2585,11 @@ int main(int argc, char **argv)
                     text.contains(QStringLiteral(" 条\nRAW HC2A：")) &&
                     text.contains(QStringLiteral(" 条\nSDFM300：")) &&
                     text.contains(QStringLiteral(" 条\nRAW WAVE：")) &&
-                    text.contains(QStringLiteral(" 条\nRAW RD105：")) &&
+                    text.contains(QStringLiteral(" 条\nRAW TEC103：")) &&
                     text.contains(QStringLiteral(" 条\nRAW AI-8288：")) &&
                     text.contains(QStringLiteral("RAW 记录总数：")) &&
                     text.contains(QStringLiteral(" 条\n文件写入：无（仅内存模拟）")) &&
-                    !text.contains(QStringLiteral("RAW RD105：0 条")) &&
+                    !text.contains(QStringLiteral("RAW TEC103：0 条")) &&
                     !text.contains(QStringLiteral("RAW AI-8288：0 条")) &&
                     !text.contains(QStringLiteral("已记录 RAW")) &&
                     text.contains(QStringLiteral("文件写入：无（仅内存模拟）")) &&

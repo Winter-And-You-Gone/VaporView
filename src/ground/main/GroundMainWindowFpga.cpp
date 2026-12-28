@@ -1192,13 +1192,20 @@ void MainWindow::setupFpgaControlPage()
             updateHomeDeviceStatusCapsules();
             updateTemperatureTitleButtonsState();
             updateRecordingActionStates();
-            scheduleFpgaDeviceConfigUi();
+            // A fast register read can finish before a deferred refresh sees the busy edge.
+            if (busy) syncFpgaDeviceConfigUi();
+            else scheduleFpgaDeviceConfigUi();
         }
     }, Qt::QueuedConnection);
     connect(controller,&Controller::managementUpdated,this,[this,page](const QJsonObject& state){if(!isRemoteSkyMode())page->setManagementState(state);});
     connect(controller,&Controller::capabilitiesUpdated,this,[this,page](quint32 bits){state_->fpga_extensions_=bits;if(!isRemoteSkyMode()&&!isUiTestMode())page->setExtensions(bits);});
     connect(controller, &Controller::hardwareValuesChanged, this, [this, page, noteLocalSettings](const QMap<quint32, quint32>& values) {
-        if (state_->fpga_registers_ == values) return;
+        if (state_->fpga_registers_ == values) {
+            // An unchanged snapshot can arrive before the delayed animation timer.
+            if (!isRemoteSkyMode() && !state_->home_device_action_spinner_until_ms_.isEmpty())
+                updateHomeDeviceStatusCapsules();
+            return;
+        }
         state_->fpga_registers_=values;
         if (!values.isEmpty()) noteLocalSettings();
         if (!isRemoteSkyMode()) {page->setHardwareValues(values);updateHomeDeviceStatusCapsules();scheduleFpgaDeviceConfigUi();}

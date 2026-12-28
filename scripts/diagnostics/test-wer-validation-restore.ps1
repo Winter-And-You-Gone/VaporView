@@ -14,7 +14,18 @@ $originalProvider = 'HKLM:\SOFTWARE\Microsoft\Windows\Windows Error Reporting\Lo
 if (-not $validatorSource.Contains($originalNative) -or -not $validatorSource.Contains($originalProvider) -or -not $configSource.Contains($originalProvider)) { throw 'Refusing test: registry isolation replacement did not match.' }
 New-Item -ItemType Directory -Path $testRoot | Out-Null
 try {
-    $existing = Join-Path $registryRoot 'VaporView.exe'
+    # Scope both the process guard and the executable subkeys to this fixture.
+    # Keep the real validator's live-process check and never use production images.
+    $prefix = "WerFixture_$id"
+    foreach ($image in @('VaporViewSkyCore', 'VaporViewSkyTui', 'VaporView')) {
+        if (-not $validatorSource.Contains("'$image'") -or -not $validatorSource.Contains("'$image.exe'") -or -not $configSource.Contains("'$image.exe'")) {
+            throw 'Refusing test: process and image isolation did not match.'
+        }
+        $fixture = $prefix + $image
+        $validatorSource = $validatorSource.Replace("'$image'", "'$fixture'").Replace("'$image.exe'", "'$fixture.exe'")
+        $configSource = $configSource.Replace("'$image.exe'", "'$fixture.exe'")
+    }
+    $existing = Join-Path $registryRoot ($prefix + 'VaporView.exe')
     $item = New-Item -Path $existing -Force
     $item.SetValue('DumpFolder', '%TEMP%\original', [Microsoft.Win32.RegistryValueKind]::ExpandString)
     $item.SetValue('DumpCount', 7, [Microsoft.Win32.RegistryValueKind]::DWord)
@@ -40,7 +51,7 @@ try {
     $item = Get-Item -LiteralPath $existing
     if ($item.GetValue('DumpFolder', '', [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames) -ne '%TEMP%\original' -or $item.GetValueKind('DumpFolder') -ne [Microsoft.Win32.RegistryValueKind]::ExpandString -or $item.GetValue('DumpCount') -ne 7 -or $item.GetValue('Unrelated') -ne 'keep' -or $item.GetValueNames() -contains 'DumpType') { throw 'Original values were not restored' }
     if (-not (Test-Path -LiteralPath (Join-Path $existing 'Nested')) -or (Get-Item -LiteralPath $existing).GetAccessControl().Sddl -ne $originalAcl) { throw 'Original subkeys or ACL changed' }
-    if ((Test-Path -LiteralPath (Join-Path $registryRoot 'VaporViewSkyCore.exe')) -or (Test-Path -LiteralPath (Join-Path $registryRoot 'VaporViewSkyTui.exe'))) { throw 'Originally absent keys were not removed' }
+    if ((Test-Path -LiteralPath (Join-Path $registryRoot ($prefix + 'VaporViewSkyCore.exe'))) -or (Test-Path -LiteralPath (Join-Path $registryRoot ($prefix + 'VaporViewSkyTui.exe')))) { throw 'Originally absent keys were not removed' }
     $typeWrite = 'New-ItemProperty -LiteralPath $path -Name DumpType -PropertyType DWord -Value $DumpType -Force | Out-Null'
     if (-not $configSource.Contains($typeWrite)) { throw 'Refusing test: partial enable interception did not match.' }
     Set-Content -LiteralPath (Join-Path $testRoot 'configure-vaporview-localdumps.ps1') -Value $configSource.Replace($typeWrite, ($typeWrite + "`n        throw 'injected partial enable failure'")) -Encoding UTF8
