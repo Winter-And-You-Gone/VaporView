@@ -196,6 +196,7 @@ public:
         if(fault=="legacy_extensions")extensions_=1;
         else if(fault=="tec103_lc1_disconnected")tec103Lc1Disconnected_=true;
         else if(fault=="tec103_lc1_reconnected")tec103Lc1Disconnected_=false;
+        else if(fault=="ai8_verify_timeout" || fault=="ai8_verify_crc" || fault=="ai8_verify_frame")fault_=fault;
         else if(fault=="parameter_timeout" || fault=="parameter_mismatch" || fault=="epsilon_error" || fault=="epsilon_exit_stream" || fault=="epsilon_exit_timeout" ||
                 fault=="epsilon_exit_overflow" || fault=="epsilon_exit_short" || fault=="epsilon_exit_silent" || fault=="epsilon_exit_twice" || fault=="tec103_timeout")fault_=fault;
         else if (fault == "missing_cycle") missingCycle_ = true;
@@ -623,6 +624,10 @@ private:
                 for(int i=0;i<8;++i)regs_[base+0xe0+quint32(i*4)]=word(data,i*4);
             } else regs_[base+0x90]=instrument.value(quint16(address));
             regs_[base+0x8c]=0x20000|result|((result==1 || result==2)?0x10:0);
+            if (!rd && op==2 && result==0 && fault_.startsWith("ai8_verify_")) {
+                regs_[base+0x8c] = fault_=="ai8_verify_timeout" ? 0x20012 : fault_=="ai8_verify_crc" ? 0x20022 : 0x20052;
+                regs_[base+0x90] = 0;
+            }
             ++regs_[base+(rd?0x90:0x94)];pendingParameters_.remove(base);
             fault_.clear();
         }

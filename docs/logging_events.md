@@ -17,7 +17,8 @@
 | Ground/SkyCore | device.fpga | acquisition_shutdown | Info/Warning | 本地退出时停止采集并记录是否保存恢复标记。 | confirmed, saved |  |  |
 | Ground/SkyCore | device.fpga | fpga_connection_drop_baseline | Info | 连接前的生产丢弃累计及连接期间的增量。 | stream_drop_total, transition_management, transition_producer, source_deltas |  |  |
 | Ground/SkyCore | device.fpga | fpga_dlia_readback | Info | DLIA 告警后的饱和计数和周期丢弃回读。 | channel, error_tick, totals, deltas, frame_level, output_points | ui_visibility |  |
-| Ground/SkyCore | device.fpga | ai8_register_read_attempt | Info | AI-8 可重试的单次寄存器读取失败，最终结果见参数操作日志。 | address, transport_error | operation, ready, busy, ui_visibility |  |
+| Ground/SkyCore | device.fpga | ai8_register_read_attempt | Info | AI-8 单次读取失败；write_verify 为真时仅补读确认，不重发写入。 | address, transport_error | operation, ready, busy, write_verify, ui_visibility |  |
+| AI-8 | device.fpga | ai8_write_verify_recovered | Info | 写入应答后验证通信异常，同一寄存器补读与目标原始值一致；整页结果另见参数操作日志。 | address, target_raw, actual_raw | ui_visibility |  |
 | Ground | fpga.control | fpga_operation | Info/Warning/Error | 主窗口 FPGA 操作结果与诊断。 |  | error_code | FPGA_OPERATION_FAILED |
 | Ground | device.navigation.command | epsilon_mailbox_trace | Debug | EPSILON 串口命令收发及重试跟踪。 | ticket, operation_id, attempt, outcome, elapsed_ms | timeout_ms, tx_bytes, rx_read_bytes, reply, ui_visibility |  |
 | Ground | protocol.parse | sky_config_context_parse_failed | Warning | 无法解析 SkyConfigContext 遥测载荷。 | payload_bytes |  |  |
@@ -391,6 +392,7 @@
 | Ground | device.rate | temperature_polling_rate_defaulted | Info | RD105 轮询频率保持不设定，使用默认主机轮询频率。 | device, effective_rate_hz | ui_visibility |  |
 | Ground | device.rate | temperature_polling_rate_updated | Info | RD105 轮询频率已更新。 | device, requested_rate_hz | ui_visibility |  |
 | Ground | device.rate | temperature_polling_rate_capped | Info | RD105 轮询频率已按设备上限限制。 | device, requested_rate_hz, effective_rate_hz | ui_visibility |  |
+| Ground | device.temperature.command | ai8_tuning_exit | Info/Warning | AI-8288 退出自整定，报告工作模式及 PID 回读结果或失败原因，不代表整定成功。 | device, channel | ui_visibility |  |
 | Ground | device.temperature.command | ai8_operation_completed | Info | AI-8288 参数操作完成。 | device, device_id, request_id, operation, outcome, page, channel, input_group, output_group, command_error_code, details | ui_visibility |  |
 | Ground | device.temperature.command | ai8_operation_failed | Info/Error | AI-8288 参数操作失败。 | device, device_id, request_id, operation, outcome, page, channel, input_group, output_group, command_error_code, details, error_code | ui_dedupe_key | AI8_OPERATION_FAILED |
 | Ground | device.temperature.command | temperature_command_sent | Info | RD105 温控命令已下发到天空端。 | device, command, command_id, execution_path, command_seq | channel, target, ui_visibility |  |

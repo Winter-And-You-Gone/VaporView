@@ -280,6 +280,63 @@ int main(int argc,char** argv) {
     },Ai8TemperatureControllerProtocol::Page::Channel,selected);
     check(readAttempts==3 && page.success && page.data.channel.setpointC==31.6,
         "AI8 parameter page recovers from two transient register read failures");
+    {
+        using namespace Ai8TemperatureControllerProtocol;
+        int freshSvReads=0;
+        const auto afterWrite=readFpgaAi8Page([&](const QJsonObject& request) {
+            if (request.value("op")=="ai8_cache")
+                return QJsonObject{{"ok",true},{"verified",true},{"status",3},{"pv_sp",280<<16},
+                                   {"sv_op",280<<16},{"alarm_control_host",0}};
+            if (request.value("address").toInt()==0x487) ++freshSvReads;
+            return call(request);
+        },Page::Channel,selected);
+        check(afterWrite.success && freshSvReads==1 && afterWrite.data.channel.displayedSetpointC==31.6,
+              "a stale SP snapshot forces live SV readback for the same channel");
+        PageData change;
+        change.selection.channel=5;
+        change.writeFields=writeFieldBit(WriteField::WorkMode);
+        change.channel.workMode=1;
+        int verifyDiagnostics=0;
+        const auto observer=QObject::connect(&controller,&FpgaDeviceController::logRecordGenerated,&app,
+            [&](const LogRecord& record) {
+                if (record.fields.value("write_verify").toBool() && record.level==LogLevel::Info &&
+                    record.fields.value("address").toInt()==0x304) ++verifyDiagnostics;
+            });
+        for (const QString fault : {"ai8_verify_timeout", "ai8_verify_crc", "ai8_verify_frame",
+                                    "parameter_timeout", "parameter_mismatch"}) {
+            int issued=0, reads=0;
+            transport->injectFault(fault);
+            const auto reply=writeFpgaAi8Page([&](const QJsonObject& request) {
+                if (request.value("action").toInt()==2) ++issued;
+                else if (++reads==1) check(request.value("action").toInt()==1 && request.value("address").toInt()==0x304,
+                    "first recovery request reads the written register directly");
+                return call(request);
+            },change);
+            check(issued==1,"AI8 verification never repeats the auto-tune command");
+            if (fault.startsWith("ai8_verify_"))
+                check(reply.success && reads>0 && reply.data.channel.workMode==1,"AI8 read-only verification recovers");
+            else
+                check(!reply.success && reads==0 && reply.message.contains("CH5 At [0x0304]"),
+                    "write acknowledgement timeout and explicit mismatch are terminal");
+        }
+        QObject::disconnect(observer);
+        check(verifyDiagnostics==3,"each transient write verification is logged as a diagnostic");
+        for (bool mismatch : {true,false}) {
+            int writesIssued=0, reads=0;
+            const auto reply=writeFpgaAi8Page([&](const QJsonObject& request) {
+                if (request.value("action").toInt()==2) {
+                    ++writesIssued;
+                    return QJsonObject{{"ok",false},{"retryable_verify",true},{"detail","0x00020052"}};
+                }
+                ++reads;
+                if (mismatch) return QJsonObject{{"ok",true},{"verified",true},{"data","AAA="}};
+                return QJsonObject{{"ok",false},{"retryable_read",true},{"detail","CRC"}};
+            },change);
+            check(!reply.success && writesIssued==1 && reads==(mismatch?1:4) && reply.message.contains("0x00020052") &&
+                  reply.message.contains(mismatch?QStringLiteral("补读原始值=0"):QStringLiteral("CRC")),
+                  "mismatch or exhausted reads retain the original write context");
+        }
+    }
     const auto snapshot=sendFpgaTemperatureCommand(call,CommandId::QueryDeviceStatus,{});
     check(snapshot.status==LocalTemperatureCommandStatus::Confirmed && snapshot.latestData.valid,"TEC103 full query uses native GPIO protocol");
     check(std::isfinite(snapshot.latestData.channels[0].target_temperature_c)

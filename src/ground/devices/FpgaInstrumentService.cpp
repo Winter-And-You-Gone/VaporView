@@ -1,6 +1,7 @@
 #include "ground/devices/FpgaInstrumentService.h"
 #include "Ai8TemperatureControllerCollector.h"
 #include "Tec103GpioProtocol.h"
+#include "LogService.h"
 #include <QEventLoop>
 #include <QPointer>
 #include <QThread>
@@ -45,7 +46,8 @@ bool readSingleRegister(const FpgaInstrumentCall& call, quint16 address, quint16
 {
     auto result = parameter(call, 0x46, address, 1, 1);
     for (int retry = 0; retry < 3 && result.value("retryable_read").toBool(); ++retry) {
-        if (!QThread::currentThread()->isInterruptionRequested()) QThread::msleep(40);
+        QThread::msleep(40);
+        if (QThread::currentThread()->isInterruptionRequested()) break;
         result = parameter(call, 0x46, address, 1, 1);
     }
     const auto bytes = QByteArray::fromBase64(result.value("data").toString().toLatin1());
@@ -57,6 +59,30 @@ bool readSingleRegister(const FpgaInstrumentCall& call, quint16 address, quint16
     return true;
 }
 
+QString ai8RegisterLabel(quint16 address)
+{
+    // AI-8 channel banks are 0x60 apart; input/output groups occupy four registers each.
+    static const QStringList channels = {"SP", "P", "I", "D", "In", "Sc", "On", "Pn", "At", "OP", "HA", "LA"};
+    static const QStringList groups = {QStringLiteral("输入类型"), QStringLiteral("量程下限"), QStringLiteral("量程上限"),
+        QStringLiteral("滤波"), QStringLiteral("正偏差报警"), QStringLiteral("负偏差报警"), QStringLiteral("报警复位"),
+        QStringLiteral("回差"), QStringLiteral("输出下限"), QStringLiteral("输出上限"), QStringLiteral("输出阈值"),
+        QStringLiteral("控制作用"), QStringLiteral("上升斜率"), QStringLiteral("下降斜率"), QStringLiteral("设定下限"), QStringLiteral("设定上限")};
+    if (address / 0x60 < channels.size() && address % 0x60 < Ai8TemperatureControllerProtocol::kChannelCount)
+        return QStringLiteral("CH%1 %2").arg(address % 0x60 + 1).arg(channels.at(address / 0x60));
+    if (address >= 0x800 && address < 0x840)
+        return QStringLiteral("组%1 %2").arg(address % 4 + 1).arg(groups.at((address - 0x800) / 4));
+    using R = Ai8TemperatureControllerProtocol::Register;
+    switch (R(address)) {
+    case R::ControlChannelCount: return QStringLiteral("控制通道数");
+    case R::RunState: return QStringLiteral("Srun");
+    case R::ControlCycle: return QStringLiteral("控制周期");
+    case R::SampleMode: return QStringLiteral("采样模式");
+    case R::DecimalPoint: return QStringLiteral("小数点");
+    case R::ParameterLock: return QStringLiteral("参数锁");
+    default: return QStringLiteral("参数");
+    }
+}
+
 void ai8Backend(Ai8TemperatureControllerCollector& collector, const FpgaInstrumentCall& call,
                 QString& error, RegisterCache& cache, QSet<quint16>& excluded)
 {
@@ -65,12 +91,17 @@ void ai8Backend(Ai8TemperatureControllerCollector& collector, const FpgaInstrume
             values.clear();
             for (quint16 i = 0; i < count; ++i) {
                 const quint16 current = quint16(address + i);
-                if (!excluded.contains(current) && cache.contains(current)) {
+                // SP is always read from the instrument. A scan made before the SP write
+                // cannot supply a reliable displayed setpoint (SV) for this page.
+                const bool setpoint = current < Ai8TemperatureControllerProtocol::kChannelCount;
+                if (!setpoint && !excluded.contains(current) && cache.contains(current)) {
                     values.push_back(cache.value(current));
                     continue;
                 }
                 quint16 value = 0;
                 if (!readSingleRegister(call, current, value, error)) return false;
+                if (setpoint && cache.contains(current) && cache.value(current) != value)
+                    cache.remove(quint16(Ai8TemperatureControllerProtocol::Register::DisplayedSetpointBase) + current);
                 values.push_back(value);
             }
             return true;
@@ -79,17 +110,35 @@ void ai8Backend(Ai8TemperatureControllerCollector& collector, const FpgaInstrume
             char bytes[2];
             qToBigEndian(value, bytes);
             const auto result = parameter(call, 0x46, address, 1, 2, QByteArray(bytes, 2));
-            if (!result.value("ok").toBool() && result.value("write_verify_timeout").toBool()) {
-                const QString originalError = result.value("detail").toString();
-                if (!QThread::currentThread()->isInterruptionRequested()) QThread::msleep(150);
+            if (result.value("ok").toBool() && result.value("verified").toBool()) return true;
+
+            const QString target = QStringLiteral("AI-8 %1 [0x%2] 目标原始值=%3")
+                .arg(ai8RegisterLabel(address)).arg(address,4,16,QLatin1Char('0')).arg(value);
+            QString detail = target + QStringLiteral("；") + result.value("detail").toString();
+            if (!result.value("ok").toBool() && result.value("retryable_verify").toBool()) {
+                // Do not repeat the write, even for a mode change that may have started auto-tuning.
+                QThread::msleep(150);
                 quint16 readback = 0;
                 QString readError;
-                if (readSingleRegister(call, address, readback, readError) && readback == value) return true;
-                if (error) *error = originalError;
-                return false;
+                if (!QThread::currentThread()->isInterruptionRequested() &&
+                    readSingleRegister(call, address, readback, readError)) {
+                    detail += QStringLiteral("补读原始值=%1。").arg(readback);
+                    if (readback == value) {
+                        LogService::withCurrentInstance([&](LogService& log) {
+                            log.publish(LogLevel::Info, QStringLiteral("AI-8"), QStringLiteral("device.fpga"),
+                                        detail + QStringLiteral("补读确认一致，未重发写入。"),
+                                        {{"event", "ai8_write_verify_recovered"}, {"ui_visibility", "details"},
+                                         {"address", address}, {"target_raw", value}, {"actual_raw", readback}});
+                        });
+                        return true;
+                    }
+                    detail += QStringLiteral("与目标不一致，未重发写入。");
+                } else {
+                    detail += QStringLiteral("补读未确认，实际值未知，未重发写入。") + readError;
+                }
             }
-            if (error) *error = result.value("detail").toString();
-            return result.value("ok").toBool() && result.value("verified").toBool();
+            if (error) *error = detail;
+            return false;
         });
 }
 
@@ -107,6 +156,7 @@ void fillAi8Cache(const FpgaInstrumentCall& call, int channel, RegisterCache& ca
     const quint32 svOp = quint32(response.value("sv_op").toDouble());
     const quint32 alarm = quint32(response.value("alarm_control_host").toDouble()) & 0xffu;
     using Register = Ai8TemperatureControllerProtocol::Register;
+    cache.insert(quint16(Register::SetpointBase) + offset, quint16(pvSp >> 16));
     cache.insert(quint16(Register::MeasuredValueBase) + offset, quint16(pvSp));
     cache.insert(quint16(Register::DisplayedSetpointBase) + offset, quint16(svOp >> 16));
     cache.insert(quint16(Register::ManualOutputBase) + offset, quint16(svOp));

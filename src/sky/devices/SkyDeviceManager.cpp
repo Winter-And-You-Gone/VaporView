@@ -2571,7 +2571,8 @@ void SkyDeviceManager::submitFpgaAi8Page(const Ai8TemperatureControllerProtocol:
             else {
                 const auto opResult = status.value("operation_result").toObject();
                 const bool applyFailed = error == CommandErrorCode::ConfigApplyFailed;
-                reply({{"ok", false}, {"detail", detail}, {"retryable_read", applyFailed && opResult.value("retryable_read").toBool()}, {"write_verify_timeout", applyFailed && opResult.value("write_verify_timeout").toBool()}});
+                reply({{"ok", false}, {"detail", detail}, {"retryable_read", applyFailed && opResult.value("retryable_read").toBool()},
+                       {"retryable_verify", applyFailed && opResult.value("retryable_verify").toBool()}});
             }
         });
     });

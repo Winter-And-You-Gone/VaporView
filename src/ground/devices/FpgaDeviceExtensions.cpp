@@ -302,18 +302,24 @@ void FpgaDeviceController::executeExtension(const QJsonObject& request, bool pol
             const quint32 code=state&0xf;
             extensionResult_["status"]=double(state);extensionResult_["counter"]=double(registers_.value(counter));
             const auto transportError=(state>>4)&0xf;
-            if (!rd && operation==1 && (state&0x30000)==0x20000 && code==2
-                && registers_.value(counter)==quint32(extensionResult_.value("baseline").toDouble())+1u
+            const bool fresh = registers_.value(counter)==quint32(extensionResult_.value("baseline").toDouble())+1u;
+            // Result 2 means the read phase failed. Result 1 (write acknowledgement) is never retried.
+            if (!rd && fresh && (operation==1 || operation==2) && (state&0x3ff0fu)==0x20002u
                 && (transportError==1 || transportError==2 || transportError==5)) {
-                extensionResult_["retryable_read"]=true;
+                const bool verify = operation==2;
+                extensionResult_[verify ? "retryable_verify" : "retryable_read"]=true;
                 const auto reason = transportError==1 ? QStringLiteral("超时") :
                     transportError==2 ? QStringLiteral("CRC 校验失败") : QStringLiteral("帧格式错误");
-                fail(QStringLiteral("AI-8 单次读取寄存器 0x%1 %2（通信码 %3）。")
-                    .arg(extensionRequest_.value("address").toInt(),4,16,QLatin1Char('0')).arg(reason).arg(transportError),true,ready_);return;
+                const auto action = verify ? QStringLiteral("写入应答正常，验证回读") : QStringLiteral("单次读取");
+                fail(QStringLiteral("AI-8 %1寄存器 0x%2 %3（状态 0x%4）。")
+                    .arg(action).arg(extensionRequest_.value("address").toInt(),4,16,QLatin1Char('0'))
+                    .arg(reason).arg(state,8,16,QLatin1Char('0')),true,ready_);return;
             }
-            if(!rd && operation==2 && (state&0x3ffffu)==0x20012u && registers_.value(counter)==quint32(extensionResult_.value("baseline").toDouble())+1u) extensionResult_["write_verify_timeout"]=true;
-            if(registers_.value(counter)!=quint32(extensionResult_.value("baseline").toDouble())+1u
-                || (state&0x3ffff)!=0x20000u || code!=0) {
+            if (!rd && fresh && operation==2 && (state&0x3ffffu)==0x20003u) {
+                fail(QStringLiteral("参数读回值不一致，实际原始值=%1；未重发写入。")
+                    .arg(registers_.value(base+0x90)&0xffffu),true,ready_);return;
+            }
+            if(!fresh || (state&0x3ffff)!=0x20000u || code!=0) {
                 fail(QStringLiteral("设备参数事务未通过：状态 0x%1；执行结果可能未知，未自动重试。").arg(state,8,16,QLatin1Char('0')));return;
             }
             QByteArray actual;

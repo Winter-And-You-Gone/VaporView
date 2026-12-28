@@ -1085,7 +1085,8 @@ void FpgaDeviceController::fail(const QString& detail, bool operationScoped, boo
     }
     // The AI-8 page worker decides the result after bounded read retries.
     // Keep the individual transport attempts for diagnosis, not as failed pages.
-    const bool readAttempt = extensionRequest_.value("op")=="instrument" && extensionResult_.value("retryable_read").toBool();
+    const bool readAttempt = extensionRequest_.value("op")=="instrument" &&
+        (extensionResult_.value("retryable_read").toBool() || extensionResult_.value("retryable_verify").toBool());
     if (logFailure)
         report(detail, readAttempt ? LogLevel::Info : LogLevel::Error, VAPORVIEW_LOG_FILE, VAPORVIEW_LOG_FUNCTION, VAPORVIEW_LOG_LINE, operationScoped);
     if (!polling || !ready_) emit operationFailed(ready_);
@@ -1106,8 +1107,11 @@ void FpgaDeviceController::report(const QString& detail, LogLevel level, const c
     record.message=detail;
     record.fields={{QStringLiteral("event"),QStringLiteral("fpga_operation_diagnostic")},
         {QStringLiteral("operation"),operationScoped?operation_:QString()},{QStringLiteral("ready"),ready_},{QStringLiteral("busy"),busy_}};
-    if (level==LogLevel::Info && extensionRequest_.value("op")=="instrument" && extensionResult_.value("retryable_read").toBool()) {
+    const bool verifyAttempt = extensionResult_.value("retryable_verify").toBool();
+    if (level==LogLevel::Info && extensionRequest_.value("op")=="instrument" &&
+        (verifyAttempt || extensionResult_.value("retryable_read").toBool())) {
         record.fields.insert(QStringLiteral("event"),QStringLiteral("ai8_register_read_attempt"));
+        record.fields["write_verify"] = verifyAttempt;
         record.fields["ui_visibility"] = QStringLiteral("details");
         record.fields["address"] = extensionRequest_.value("address").toInt();
         record.fields["transport_error"] = (extensionResult_.value("status").toInt() >> 4) & 15;
