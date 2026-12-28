@@ -1345,6 +1345,7 @@ int main(int argc, char **argv)
     liveData.measuredC.fill(std::numeric_limits<double>::quiet_NaN());
     liveData.measuredC[0] = 23.4;
     liveData.alarmStatusValid = true;
+    liveData.controlStates[4] = VaporView::Ai8TemperatureControllerProtocol::ChannelControlState::AutoTuning;
     liveData.alarmStatusRegisters[0] = 0x0204;
     panel.applyLiveData(liveData);
     auto *pvEdit = panel.findChild<QLineEdit *>(QStringLiteral("ai8MeasuredTemperatureEdit"));
@@ -1373,6 +1374,21 @@ int main(int argc, char **argv)
     require(panel.currentOutputStatusText() == QStringLiteral("通道1：APID输出"),
             "AI-8 title status reports the selected channel output state");
 
+    require(panel.findChild<QWidget *>("ai8ChannelPlot5")->property("cornerBadgeText").toString() == QStringLiteral("CH5 · 自整定") &&
+            temperaturePlot->property("cornerBadgeText").toString() == QStringLiteral("CH1 · 告警"),
+            "AI-8 plot badges show independent live states with alarm priority");
+    channelButton->click();
+    auto pidRead = panel.currentPageData();
+    pidRead.channel.proportionalBand = 7.5;
+    pidRead.channel.setpointC = 88;
+    pidRead.selection.channel = 5;
+    panel.applyPageData(pidRead, true);
+    require(channelSpin->value() == 1, "background PID read does not change selection");
+    pidRead.selection.channel = 1;
+    panel.applyPageData(pidRead, true);
+    require(panel.currentPageData().channel.proportionalBand == 7.5 && setpointSpin->value() == 23,
+            "PID refresh leaves the setpoint unchanged");
+    globalButton->click();
     liveData.measuredC[1] = 24.1;
     liveData.controlStates[1] =
         VaporView::Ai8TemperatureControllerProtocol::ChannelControlState::Stopped;

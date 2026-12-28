@@ -632,6 +632,7 @@ void MainWindow::onRemoteAi8TemperatureControllerStatusUpdated(
                 (ai8Communicating && freshRemote),
             detail);
     }
+    if (state_->ai8_device_session_) state_->ai8_device_session_->observeControlStates(liveData);
     if (state_->ai8_temperature_controller_panel_)
     {
         state_->ai8_temperature_controller_panel_->applyLiveData(liveData);

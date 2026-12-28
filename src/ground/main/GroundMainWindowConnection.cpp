@@ -2605,6 +2605,7 @@ void MainWindow::onAi8TemperatureControllerDataReady()
     {
         state_->local_ai8_sample_ms_ = QDateTime::currentMSecsSinceEpoch();
         const auto liveData = collectors.ai8_temperature_controller->getLatestData();
+        if (state_->ai8_device_session_) state_->ai8_device_session_->observeControlStates(liveData);
         if (state_->ai8_temperature_controller_panel_)
         {
             state_->ai8_temperature_controller_panel_->applyLiveData(liveData);
@@ -2689,6 +2690,32 @@ void MainWindow::onAi8SessionOperationFinished(
     using Operation = VaporView::Ground::Devices::Ai8Operation;
     using Outcome = VaporView::Ground::Devices::Ai8OperationOutcome;
     using namespace VaporView::Ai8TemperatureControllerProtocol;
+    if (result.tuning.observedMs >= 0) {
+        const int channel = result.requested.selection.channel;
+        const auto& pid = result.data.channel;
+        const bool apid = result.success() && !result.tuning.stopped && pid.workMode == 0;
+        const bool en = state_->is_english_;
+        QString text = (en ? QStringLiteral("AI-8288 CH%1 left auto tuning (observed %2 s). ")
+                           : QStringLiteral("AI-8288 CH%1 已退出自整定（观测 %2 秒）。"))
+                           .arg(channel).arg(result.tuning.observedMs / 1000);
+        if (result.tuning.stopped) text += en ? QStringLiteral("Output stopped. ") : QStringLiteral("停止输出。");
+        if (result.success()) {
+            state_->ai8_temperature_controller_panel_->applyPageData(result.data, true);
+            text += apid ? (en ? QStringLiteral("APID control") : QStringLiteral("APID 调节"))
+                         : (en ? QStringLiteral("Mode At=%1") : QStringLiteral("当前模式 At=%1")).arg(pid.workMode);
+            text += QStringLiteral(" · P=%1, I=%2 s, D=%3 s").arg(pid.proportionalBand).arg(pid.integralTimeS).arg(pid.derivativeTimeS);
+        } else {
+            text += (en ? QStringLiteral("PID readback failed: ") : QStringLiteral("PID 回读失败：")) + (result.message.isEmpty()
+                ? commandErrorCodeIdentifier(result.error_code) : result.message);
+        }
+        state_->ai8_temperature_controller_panel_->setOperationStatus(text, result.success());
+        publishGroundLog(apid ? VaporView::LogLevel::Info : VaporView::LogLevel::Warning,
+                         QStringLiteral("device.temperature.command"), QStringLiteral("ai8_tuning_exit"), text,
+                         {{QStringLiteral("device"), QStringLiteral("AI-8288")},
+                          {QStringLiteral("channel"), channel},
+                          {QStringLiteral("ui_visibility"), QStringLiteral("attention")}});
+        return;
+    }
     const bool offsetWritten = result.success() && result.operation == Operation::Write
         && result.requested.page == Page::InputGroup
         && result.requested.writeFields == writeFieldBit(WriteField::MeasurementOffset);

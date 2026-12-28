@@ -6056,6 +6056,17 @@ int main(int argc, char **argv)
                 processEventsFor(250);
                 activateLayouts(temperature);
                 requireTemperatureTitleLayout(temperature, scale, english, true);
+                auto *scroll = temperature->findChild<QScrollArea *>("mainCardsScrollArea");
+                auto *status = temperature->findChild<QLabel *>("ai8ProtocolStatus");
+                require(scroll && status, "temperature viewport and protocol status exist");
+                const int before = scroll->widget()->minimumWidth();
+                const QString error = QStringLiteral("设备参数事务未通过：状态 0x00020052；执行结果可能未知，未自动重试。").repeated(3);
+                panel->setOperationStatus(error, false);
+                processEventsFor(60);
+                require(scroll->widget()->minimumWidth() <= before && status->toolTip().contains(error) &&
+                        status->width() < status->fontMetrics().horizontalAdvance(error),
+                        "long AI-8 errors preserve card width and remain available in the tooltip");
+                panel->setOperationStatus({}, true);
                 transport->setCurrentIndex(direct);
                 processEventsFor(250);
                 activateLayouts(temperature);

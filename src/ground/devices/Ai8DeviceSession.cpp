@@ -213,6 +213,7 @@ void Ai8DeviceSession::setRemoteAvailable(bool available, const QString& detail)
 void Ai8DeviceSession::setTransportSupported(bool supported, const QString& reason)
 {
     if (transport_supported_ == supported && transport_unavailable_reason_ == reason) return;
+    if (!supported) tuning_ = {};
     transport_supported_ = supported; transport_unavailable_reason_ = reason;
     refreshAvailability();
 }
@@ -221,6 +222,7 @@ void Ai8DeviceSession::setFpgaTransport(FpgaInstrumentCall call,bool available)
 {
     if(bool(call)==bool(fpga_call_) && available==fpga_available_)return;
     if(bool(call)!=bool(fpga_call_)) {++session_generation_;local_cache_.clear();remote_cache_.clear();failActive(Ai8OperationOutcome::Disconnected,QStringLiteral("设备传输路径已切换。"));}
+    if (!available) tuning_ = {};
     fpga_call_=std::move(call);fpga_available_=available;refreshAvailability();
 }
 
@@ -283,9 +285,52 @@ void Ai8DeviceSession::activatePage(
     }
 }
 
+void Ai8DeviceSession::observeControlStates(const Ai8TemperatureControllerProtocol::LiveData& live)
+{
+    using namespace Ai8TemperatureControllerProtocol;
+    if ((!operationPending() && !operationsAvailable()) ||
+        (live.mainStatusValid && (live.mainStatusRaw & 0x100))) {
+        tuning_ = {};
+        return;
+    }
+    for (int i = 0; i < kAi8DisplayChannels; ++i) {
+        auto& watch = tuning_[i];
+        const bool detailed = live.detailedChannel == i + 1;
+        // A scan also carries cached values for the other channels.
+        if (live.sampleTicksValid && live.detailedChannel && !detailed) continue;
+        const auto state = detailed ? decodeChannelControlState(quint16(live.controlRaw) << 8, 1)
+                                    : live.controlStates[i];
+        if (state == ChannelControlState::Unknown) continue;
+        const auto alarm = detailed ? live.alarmRaw : decodeChannelAlarmStatus(live.alarmStatusRegisters[i / 2], i + 1);
+        if (alarm & 1) {
+            watch = {};
+        } else if (state == ChannelControlState::AutoTuning) {
+            if (!watch.started.isValid()) watch.started.start();
+            watch.queued = {};
+        } else if (watch.started.isValid()) {
+            watch.queued = {watch.started.elapsed(), state == ChannelControlState::Stopped};
+            watch.started.invalidate();
+        }
+    }
+    readNextTuningResult();
+}
+
+void Ai8DeviceSession::readNextTuningResult()
+{
+    if (!operationsAvailable()) return;
+    for (int i = 0; i < kAi8DisplayChannels; ++i) {
+        if (tuning_[i].queued.observedMs < 0) continue;
+        Ai8TemperatureControllerProtocol::PageData request;
+        request.page = Ai8TemperatureControllerProtocol::Page::Channel;
+        request.selection.channel = i + 1;
+        beginOperation(Ai8Operation::Read, request, std::exchange(tuning_[i].queued, {}));
+        return;
+    }
+}
+
 quint64 Ai8DeviceSession::beginOperation(
     Ai8Operation operation,
-    const Ai8TemperatureControllerProtocol::PageData& requested)
+    const Ai8TemperatureControllerProtocol::PageData& requested, Ai8TuningExit tuning)
 {
     const quint64 requestId = next_request_id_++;
     PendingOperation pending;
@@ -294,7 +339,8 @@ quint64 Ai8DeviceSession::beginOperation(
     pending.backend = backend_;
     pending.operation = operation;
     pending.requested = requested;
-    active_page_key_ = pageKey(requested.page, requested.selection);
+    pending.tuning = tuning;
+    if (tuning.observedMs < 0) active_page_key_ = pageKey(requested.page, requested.selection);
 
     if (operation == Ai8Operation::FactoryReset && (backend_ == Ai8Backend::Local || fpga_call_))
     {
@@ -442,6 +488,12 @@ void Ai8DeviceSession::finishPending(
     const QString& message)
 {
     Ai8SessionResult result;
+    result.tuning = pending.tuning;
+    if (pending.tuning.observedMs >= 0 && outcome == Ai8OperationOutcome::Success &&
+        !Ai8TemperatureControllerProtocol::samePageTarget(data, pending.requested)) {
+        outcome = Ai8OperationOutcome::Failed;
+        errorCode = CommandErrorCode::InvalidPayload;
+    }
     result.request_id = pending.request_id;
     result.operation = pending.operation;
     result.outcome = outcome;
@@ -464,17 +516,19 @@ void Ai8DeviceSession::finishPending(
                     cached.input.measurementOffset = data.channel.measurementOffset;
             }
         }
-        if (key == active_page_key_)
+        if (pending.tuning.observedMs < 0 && key == active_page_key_)
         {
             emit pageDataAvailable(data);
         }
     }
     emit operationFinished(result);
     refreshAvailability();
+    readNextTuningResult();
 }
 
 void Ai8DeviceSession::failActive(Ai8OperationOutcome outcome, const QString& message)
 {
+    tuning_ = {};
     const auto pending = pending_operations_.values();
     pending_operations_.clear();
     remote_request_to_session_.clear();

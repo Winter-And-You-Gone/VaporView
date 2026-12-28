@@ -46,7 +46,7 @@ public:
     QString currentOutputStatusText() const;
     Ai8TemperatureControllerProtocol::PageData currentPageData() const;
     void applyMeasurementOffsetReadback(int channel, double offsetC);
-    void applyPageData(const Ai8TemperatureControllerProtocol::PageData& pageData);
+    void applyPageData(const Ai8TemperatureControllerProtocol::PageData& pageData, bool tuningOnly = false);
     void clearTemperatureHistory();
     void applyLiveData(const Ai8TemperatureControllerProtocol::LiveData& liveData, double sampleTimeSeconds = -1);
 

@@ -61,6 +61,8 @@ int main(int argc, char **argv)
         result.data.page = page;
         result.data.selection = selection;
         result.data.channel.setpointC = 25.0;
+        result.data.channel.proportionalBand = 7.5;
+        if (selection.channel == 5) result.success = false;
         result.message = QStringLiteral("local read");
         return result;
     };
@@ -93,6 +95,49 @@ int main(int argc, char **argv)
     require(results.back().request_id == readId && results.back().success() &&
                 std::fabs(results.back().data.channel.setpointC - 25.0) < 0.001,
             "local session read returns structured page data");
+    results.clear();
+
+    using State = Ai8TemperatureControllerProtocol::ChannelControlState;
+    Ai8TemperatureControllerProtocol::LiveData live;
+    live.controlStates[4] = live.controlStates[5] = State::AutoTuning;
+    session.observeControlStates(live);
+    session.observeControlStates({});
+    require(!session.operationPending(), "unknown status does not end tuning");
+    session.readPage(Page::Channel, selection);
+    live.controlStates[4] = live.controlStates[5] = State::ApidOutput;
+    session.observeControlStates(live);
+    session.observeControlStates(live);
+    require(waitForResult(app, results) && results.front().tuning.observedMs < 0,
+            "manual operation finishes before queued tuning reads");
+    QElapsedTimer deadline;
+    deadline.start();
+    while (session.operationPending() && deadline.elapsed() < 1500) app.processEvents();
+    require(results.size() == 3 && results[1].requested.selection.channel == 5 && !results[1].success() &&
+            results[1].tuning.observedMs >= 0 && results[2].tuning.observedMs >= 0 && results[2].success() &&
+            results[2].data.selection.channel == 6 && results[2].data.channel.proportionalBand == 7.5,
+            "simultaneous exits read once each and a failed channel does not block the next");
+    results.clear();
+    live.controlStates[4] = State::AutoTuning;
+    session.observeControlStates(live);
+    session.setLocalAvailable(false);
+    session.setLocalAvailable(true);
+    live.controlStates[4] = State::ApidOutput;
+    session.observeControlStates(live);
+    require(!session.operationPending(), "reconnection cannot complete a prior tuning cycle");
+
+    live.sampleTicksValid = true;
+    live.detailedChannel = 6;
+    live.controlRaw = 0;
+    session.observeControlStates(live);
+    live.detailedChannel = 5;
+    live.controlRaw = 1;
+    session.observeControlStates(live);
+    require(!session.operationPending(), "cached APID state is not a fresh exit");
+    live.detailedChannel = 6;
+    live.controlRaw = 2;
+    session.observeControlStates(live);
+    require(waitForResult(app, results) && results.front().tuning.stopped && results.front().data.selection.channel == 6,
+            "stop is distinguished from an APID transition");
     results.clear();
 
     Ai8TemperatureControllerProtocol::PageData writeData = results.isEmpty()

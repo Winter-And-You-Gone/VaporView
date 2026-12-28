@@ -173,6 +173,27 @@ protected:
     }
 };
 
+// A long transaction error must not set the minimum width of both temperature cards.
+class Ai8StatusLabel final : public QLabel
+{
+public:
+    using QLabel::QLabel;
+    QSize minimumSizeHint() const override { return QSize(0, QLabel::minimumSizeHint().height()); }
+
+protected:
+    void paintEvent(QPaintEvent *event) override
+    {
+        if (fontMetrics().horizontalAdvance(text()) <= contentsRect().width()) {
+            QLabel::paintEvent(event);
+            return;
+        }
+        QFrame::paintEvent(event);
+        QPainter painter(this);
+        painter.setPen(palette().color(foregroundRole()));
+        painter.drawText(contentsRect(), alignment(), fontMetrics().elidedText(text(), Qt::ElideRight, contentsRect().width()));
+    }
+};
+
 class InternalEnvironmentValueLabel final : public QLabel
 {
 public:
@@ -6601,13 +6622,12 @@ void MainWindow::setupDataPanels()
     ai8DeviceSetpointLabel->setObjectName(QStringLiteral("ai8DeviceSetpointStatusLabel"));
     ai8DeviceSetpointLabel->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
     ai8TitleLayout->addWidget(ai8DeviceSetpointLabel, 0, Qt::AlignVCenter | Qt::AlignLeft);
-    ai8TitleLayout->addStretch(1);
-    auto *ai8ProtocolStatusLabel = new QLabel(ai8TitleBar);
+    auto *ai8ProtocolStatusLabel = new Ai8StatusLabel(ai8TitleBar);
     ai8ProtocolStatusLabel->setObjectName(QStringLiteral("ai8ProtocolStatus"));
     ai8ProtocolStatusLabel->setProperty("protocolReady", false);
     ai8ProtocolStatusLabel->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
     ai8ProtocolStatusLabel->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
-    ai8TitleLayout->addWidget(ai8ProtocolStatusLabel, 0, Qt::AlignVCenter | Qt::AlignRight);
+    ai8TitleLayout->addWidget(ai8ProtocolStatusLabel, 1);
     ai8Layout->addWidget(ai8TitleBar);
 
     state_->ai8_temperature_controller_panel_ = new Ai8TemperatureControllerPanel(

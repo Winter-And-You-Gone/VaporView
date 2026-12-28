@@ -1666,6 +1666,8 @@ void MainWindow::receiveFpgaMeasurements(const VaporView::FpgaSensor::AdaptedMea
             state_->fpga_ai8_live_ = *m.ai8Live;
             state_->fpga_ai8_live_.valid = visibleMeasurement;
             state_->fpga_ai8_live_.mainStatusValid = visibleStatus;
+            if (state_->ai8_device_session_ && !isUiTestMode())
+                state_->ai8_device_session_->observeControlStates(state_->fpga_ai8_live_);
             state_->fpga_ai8_ui_dirty_ = true;
         }
     }

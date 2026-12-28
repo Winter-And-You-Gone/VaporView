@@ -169,6 +169,25 @@ bool instrumentSystemFault(const Ai8TemperatureControllerProtocol::LiveData& dat
     return data.mainStatusValid && (data.mainStatusRaw & 0x100) != 0;
 }
 
+QString channelStatusText(Ai8TemperatureControllerProtocol::ChannelControlState state, int alarms,
+                          bool systemFault, bool english)
+{
+    using Ai8TemperatureControllerProtocol::ChannelControlState;
+    QString stateText;
+    if (systemFault) stateText = english ? QStringLiteral("System fault") : QStringLiteral("系统故障");
+    else if (alarms & 1)
+        stateText = english ? QStringLiteral("Input error") : QStringLiteral("输入错误");
+    else if (alarms != 0) stateText = english ? QStringLiteral("Alarm") : QStringLiteral("告警");
+    else switch (state)
+    {
+    case ChannelControlState::ApidOutput: stateText = english ? QStringLiteral("APID control") : QStringLiteral("APID调节"); break;
+    case ChannelControlState::AutoTuning: stateText = english ? QStringLiteral("Auto tuning") : QStringLiteral("自整定"); break;
+    case ChannelControlState::Stopped: stateText = english ? QStringLiteral("Output stopped") : QStringLiteral("停止输出"); break;
+    default: stateText = QStringLiteral("—"); break;
+    }
+    return stateText;
+}
+
 QString instrumentStatusText(const Ai8TemperatureControllerProtocol::LiveData& data, bool english)
 {
     if (!data.mainStatusValid)
@@ -1282,6 +1301,10 @@ void Ai8TemperatureControllerPanel::setBackendConnected(bool connected, const QS
         sp_status_->clear();
     }
     backend_connected_ = connected;
+    if (!connected) {
+        latest_live_data_ = {};
+        updateTemperaturePlot();
+    }
     backend_detail_ = detail;
     if (!connected)
     {
@@ -1450,7 +1473,7 @@ void Ai8TemperatureControllerPanel::refreshPageCommandControls()
                       : QStringLiteral("请先选择 AI-8288 串口并执行连接。")));
     if (protocol_status_label_)
     {
-        protocol_status_label_->setToolTip(backendToolTip);
+        protocol_status_label_->setToolTip(operation_status_.isEmpty() ? backendToolTip : operation_status_);
     }
     if (read_button_)
     {
@@ -1604,6 +1627,7 @@ void Ai8TemperatureControllerPanel::updateStatusText()
                         : QStringLiteral("通信后端未连接");
     }
     protocol_status_label_->setText(text);
+    protocol_status_label_->setToolTip(text);
     protocol_status_label_->style()->unpolish(protocol_status_label_);
     protocol_status_label_->style()->polish(protocol_status_label_);
 }
@@ -1787,12 +1811,13 @@ void Ai8TemperatureControllerPanel::openCalibrationAssistant()
 }
 
 void Ai8TemperatureControllerPanel::applyPageData(
-    const Ai8TemperatureControllerProtocol::PageData& pageData)
+    const Ai8TemperatureControllerProtocol::PageData& pageData, bool tuningOnly)
 {
     if (pageData.page == Ai8TemperatureControllerProtocol::Page::Channel &&
         (pageData.selection.channel < 1 || pageData.selection.channel > kAi8DisplayChannels)) return;
     using Ai8TemperatureControllerProtocol::Page;
-    if (pageData.page == Page::Channel || pageData.page == Page::InputGroup) {
+    if (tuningOnly && pageData.page != Page::Channel) return;
+    if (!tuningOnly && (pageData.page == Page::Channel || pageData.page == Page::InputGroup)) {
         const int index = pageData.selection.channel - 1;
         if (index < 0 || index >= kAi8DisplayChannels) return;
         sc_actual_[index] = pageData.page == Page::Channel
@@ -1801,7 +1826,7 @@ void Ai8TemperatureControllerPanel::applyPageData(
         emit calibrationStateChanged();
     }
     const auto current = currentPageData();
-    if (fpga_relay_ && !Ai8TemperatureControllerProtocol::samePageTarget(pageData, current)) return;
+    if ((fpga_relay_ || tuningOnly) && !Ai8TemperatureControllerProtocol::samePageTarget(pageData, current)) return;
 
     quint64 pendingFields = 0;
     for (const PageData& batch : pending_writes_)
@@ -1860,6 +1885,11 @@ void Ai8TemperatureControllerPanel::applyPageData(
     switch (pageData.page)
     {
     case Ai8TemperatureControllerProtocol::Page::Channel:
+        setDouble("ai8ProportionalBandSpin", pageData.channel.proportionalBand);
+        setDouble("ai8IntegralTimeSpin", pageData.channel.integralTimeS);
+        setDouble("ai8DerivativeTimeSpin", pageData.channel.derivativeTimeS);
+        setCombo("ai8WorkModeCombo", pageData.channel.workMode);
+        if (tuningOnly) return;
         if (fpga_relay_) {
             const int i = pageData.selection.channel - 1;
             auto *sp = findChild<QDoubleSpinBox *>("ai8SetpointSpin");
@@ -1875,9 +1905,6 @@ void Ai8TemperatureControllerPanel::applyPageData(
             refreshFpgaSetpoint();
         }
         setDouble("ai8SetpointSpin", pageData.channel.setpointC);
-        setDouble("ai8ProportionalBandSpin", pageData.channel.proportionalBand);
-        setDouble("ai8IntegralTimeSpin", pageData.channel.integralTimeS);
-        setDouble("ai8DerivativeTimeSpin", pageData.channel.derivativeTimeS);
         setText("ai8ChannelInputGroupEdit",
                 QStringLiteral("%1 / entry %2")
                     .arg(pageData.channel.channelInputGroup)
@@ -1885,7 +1912,6 @@ void Ai8TemperatureControllerPanel::applyPageData(
         setText("ai8ChannelMeasurementOffsetEdit", temperatureText(pageData.channel.measurementOffset));
         setSpin("ai8ChannelOutputGroupSpin", pageData.channel.channelOutputGroupRaw);
         setSpin("ai8ProgramNumberSpin", pageData.channel.programNumber);
-        setCombo("ai8WorkModeCombo", pageData.channel.workMode);
         setDouble("ai8ManualOutputSpin", pageData.channel.manualOutputPercent);
         setDouble("ai8HighAlarmSpin", pageData.channel.highAlarmC);
         setDouble("ai8LowAlarmSpin", pageData.channel.lowAlarmC);
@@ -2138,8 +2164,17 @@ void Ai8TemperatureControllerPanel::updateTemperaturePlot()
     }
     const int channelIndex = std::clamp(
         channelSpin->value(), 1, kAi8DisplayChannels) - 1;
+    using namespace Ai8TemperatureControllerProtocol;
     for (int i = 0; i < kAi8DisplayChannels; ++i) {
         if (!channel_plots_[i]) continue;
+        const auto& live = latest_live_data_;
+        const bool detailed = live.detailedChannel == i + 1;
+        const auto state = detailed ? decodeChannelControlState(quint16(live.controlRaw) << 8, 1) : live.controlStates[i];
+        const int alarm = detailed ? live.alarmRaw : decodeChannelAlarmStatus(live.alarmStatusRegisters[i / 2], i + 1);
+        const QString badge = QStringLiteral("CH%1 · %2").arg(i + 1).arg(
+            channelStatusText(state, alarm & 0x1f, instrumentSystemFault(live), english_));
+        channel_plots_[i]->setCornerBadgeText(badge);
+        if (i == channelIndex) temperature_plot_->setCornerBadgeText(badge);
         const double target = latest_live_data_.setpointsValid ? latest_live_data_.setpointsC[i]
             : latest_live_data_.detailedChannel == i + 1 ? latest_live_data_.setpointC
             : sp_known_[i] ? sp_actual_[i] : std::numeric_limits<double>::quiet_NaN();
@@ -2303,21 +2338,10 @@ void Ai8TemperatureOverviewPanel::refreshLabels()
         const bool available = latest_live_data_.valid && std::isfinite(measured) &&
             !channelInputError(latest_live_data_, index) && !systemFault;
         using Ai8TemperatureControllerProtocol::ChannelControlState;
-        QString stateText;
         const bool known = alarm_states_[index] >= 0 || control_states_[index] != ChannelControlState::Unknown;
         // The channel status byte defines alarms in bits 0..4; bits 5..7 are reserved.
         const int alarms = alarm_states_[index] < 0 ? 0 : alarm_states_[index] & 0x1f;
-        if (systemFault && known) stateText = english_ ? QStringLiteral("System fault") : QStringLiteral("系统故障");
-        else if (alarms & 1)
-            stateText = english_ ? QStringLiteral("Input error") : QStringLiteral("输入错误");
-        else if (alarms != 0) stateText = english_ ? QStringLiteral("Alarm") : QStringLiteral("告警");
-        else switch (control_states_[index])
-        {
-        case ChannelControlState::ApidOutput: stateText = english_ ? QStringLiteral("APID control") : QStringLiteral("APID调节"); break;
-        case ChannelControlState::AutoTuning: stateText = english_ ? QStringLiteral("Auto tuning") : QStringLiteral("自整定"); break;
-        case ChannelControlState::Stopped: stateText = english_ ? QStringLiteral("Output stopped") : QStringLiteral("停止输出"); break;
-        default: stateText = QStringLiteral("—"); break;
-        }
+        const QString stateText = channelStatusText(control_states_[index], alarms, systemFault && known, english_);
         status_labels_[index]->setText(stateText);
         QString statusTooltip = QString(english_ ? "Channel %1 status: %2; alarm: %3" : "通道%1状态：%2；告警：%3")
             .arg(index + 1).arg(stateText, alarm_states_[index] < 0 ? QStringLiteral("—")

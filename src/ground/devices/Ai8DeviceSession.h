@@ -1,9 +1,11 @@
 #pragma once
 
 #include "TelemetryTypes.h"
+#include "ground/devices/Ai8DisplayChannels.h"
 #include "ground/devices/LocalDeviceConnectionController.h"
 #include "ground/devices/FpgaInstrumentService.h"
 
+#include <QElapsedTimer>
 #include <QObject>
 #include <QHash>
 #include <QThread>
@@ -37,6 +39,12 @@ enum class Ai8OperationOutcome
     Unsupported,
 };
 
+struct Ai8TuningExit
+{
+    qint64 observedMs = -1;
+    bool stopped = false;
+};
+
 struct Ai8SessionResult
 {
     quint64 request_id = 0;
@@ -46,6 +54,7 @@ struct Ai8SessionResult
     Ai8TemperatureControllerProtocol::PageData requested;
     Ai8TemperatureControllerProtocol::PageData data;
     QString message;
+    Ai8TuningExit tuning;
 
     bool success() const { return outcome == Ai8OperationOutcome::Success; }
 };
@@ -69,6 +78,7 @@ public:
                      QObject *parent = nullptr);
     ~Ai8DeviceSession() override;
 
+    void observeControlStates(const Ai8TemperatureControllerProtocol::LiveData& live);
     void setEnglish(bool english);
     void setBackend(Ai8Backend backend);
     Ai8Backend backend() const;
@@ -101,6 +111,7 @@ private:
     struct PendingOperation
     {
         quint64 request_id = 0;
+        Ai8TuningExit tuning;
         quint32 remote_request_id = 0;
         quint64 session_generation = 0;
         quint64 link_generation = 0;
@@ -109,8 +120,16 @@ private:
         Ai8TemperatureControllerProtocol::PageData requested;
     };
 
+    struct TuneWatch
+    {
+        QElapsedTimer started;
+        Ai8TuningExit queued;
+    };
+    std::array<TuneWatch, kAi8DisplayChannels> tuning_{};
+    void readNextTuningResult();
     quint64 beginOperation(Ai8Operation operation,
-                           const Ai8TemperatureControllerProtocol::PageData& requested);
+                           const Ai8TemperatureControllerProtocol::PageData& requested,
+                           Ai8TuningExit tuning = {});
     void dispatchLocal(PendingOperation pending);
     void dispatchRemote(PendingOperation pending);
     void finishPending(const PendingOperation& pending,
