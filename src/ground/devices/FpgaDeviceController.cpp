@@ -525,7 +525,18 @@ void FpgaDeviceController::logManagementEvent(const QJsonObject& event, bool aft
         }
     }
     const auto ai8=source==0x46?latestReadings_.value(source).ai8:std::optional<FpgaSensor::Ai8Sample>{};
-    if(ai8 && ai8->snapshotValid) {
+    const quint32 ai8New = source==0x46 && msg==0x1402 && module==0x66 && words.size()==7
+        ? quint32(words[2].toDouble()) : 0u;
+    if (ai8New & 3u) {
+        QStringList issues;
+        if (ai8New & 1u) issues << QStringLiteral("通信超时");
+        if (ai8New & 2u) issues << QStringLiteral("通信或应答异常（含 CRC、帧格式等）");
+        record.message = QStringLiteral("AI-8 %1。事件未指明故障通道。新增位 %2，累计位 %3。")
+            .arg(issues.join(QStringLiteral("、")),hex(ai8New),hex(quint32(words[1].toDouble())));
+        record.fields["ai8_timeout"] = bool(ai8New & 1u);
+        record.fields["ai8_response_error"] = bool(ai8New & 2u);
+    }
+    if(ai8 && ai8->snapshotValid && !(ai8New & 3u)) {
         const QString channelState=ai8->inputError?QStringLiteral("本路输入错误/超量程"):
             ai8->systemFault?QStringLiteral("仪表系统故障"):
             ai8->alarm?QStringLiteral("本路阈值/状态报警，测量值仍可用"):QStringLiteral("本路测量正常");
@@ -549,7 +560,7 @@ void FpgaDeviceController::logManagementEvent(const QJsonObject& event, bool aft
     if(afterStartup) {
         const qint64 grace=startupWarningGraceMs(source,registers_);
         const QString seconds=QString::number(grace/1000.0,'g',6);
-        const bool globalOnly=ai8 && ai8->measurementValid && ai8->globalAlarm && !ai8->alarm && !ai8->systemFault;
+        const bool globalOnly=!(ai8New & 3u) && ai8 && ai8->measurementValid && ai8->globalAlarm && !ai8->alarm && !ai8->systemFault;
         record.message=(globalOnly
             ?QStringLiteral("启动等待 %1 秒后，当前通道测量正常，仪表仍有全局报警；启动期间记录：")
             :QStringLiteral("启动等待 %1 秒后仍异常；启动期间记录：")).arg(seconds)+record.message;
@@ -1070,8 +1081,11 @@ void FpgaDeviceController::fail(const QString& detail, bool operationScoped, boo
             }
         }
     }
+    // The AI-8 page worker decides the result after bounded read retries.
+    // Keep the individual transport attempts for diagnosis, not as failed pages.
+    const bool readAttempt = extensionRequest_.value("op")=="instrument" && extensionResult_.value("retryable_read").toBool();
     if (logFailure)
-        report(detail, LogLevel::Error, VAPORVIEW_LOG_FILE, VAPORVIEW_LOG_FUNCTION, VAPORVIEW_LOG_LINE, operationScoped);
+        report(detail, readAttempt ? LogLevel::Info : LogLevel::Error, VAPORVIEW_LOG_FILE, VAPORVIEW_LOG_FUNCTION, VAPORVIEW_LOG_LINE, operationScoped);
     if (!polling || !ready_) emit operationFailed(ready_);
     if(!extensionRequest_.isEmpty()) {
         logEpsilonAttempt(QStringLiteral("failed"));
@@ -1090,6 +1104,12 @@ void FpgaDeviceController::report(const QString& detail, LogLevel level, const c
     record.message=detail;
     record.fields={{QStringLiteral("event"),QStringLiteral("fpga_operation_diagnostic")},
         {QStringLiteral("operation"),operationScoped?operation_:QString()},{QStringLiteral("ready"),ready_},{QStringLiteral("busy"),busy_}};
+    if (level==LogLevel::Info && extensionRequest_.value("op")=="instrument" && extensionResult_.value("retryable_read").toBool()) {
+        record.fields["event"] = QStringLiteral("ai8_register_read_attempt");
+        record.fields["ui_visibility"] = QStringLiteral("details");
+        record.fields["address"] = extensionRequest_.value("address").toInt();
+        record.fields["transport_error"] = (extensionResult_.value("status").toInt() >> 4) & 15;
+    }
     if (level >= LogLevel::Error && extensionRequest_.value("op") == "uart_exchange" && extensionResult_.contains("uart_diagnostics")) {
         record.fields["uart_diagnostics"] = extensionResult_.value("uart_diagnostics");
         record.fields["suppressed"] = extensionResult_.value("suppressed").toInt();

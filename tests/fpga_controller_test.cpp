@@ -866,6 +866,20 @@ void ai8ScanPresentation(){
     require(expiredChannelTwo && lastAggregate && lastAggregate->valid && lastAggregate->measuredC[0]==25
         && std::isnan(lastAggregate->measuredC[1]),
         "CH1 continuous updates remain visible after stopped CH2 expires at five seconds");
+    feed(6,250,0,99);
+    for (quint32 flags : {1u,2u,3u}) {
+        std::vector<std::uint8_t> payload;
+        for (quint32 word : {1u,0x66u,0x40u|flags,flags,3209u,0u,0u,0u}) append32(payload,word);
+        const auto bytes=FpgaVlp1::buildFrame(FpgaVlp1::FrameType::Event,900+flags,0x46,0x1402,payload,true,3,flags+1);
+        const auto before=f.records.size();
+        session->ingestReplayBytes(QByteArray(reinterpret_cast<const char*>(bytes.data()),bytes.size()));
+        waitUntil([&]{return f.records.size()>before;},"AI8 module communication warning");
+        const auto& r=f.records.back();
+        require(r.level==LogLevel::Warning && !r.fields.contains("ai8_channel") && !r.message.contains("CH6")
+            && r.fields.value("ai8_timeout").toBool()==bool(flags&1)
+            && r.fields.value("ai8_response_error").toBool()==bool(flags&2),
+            "AI8 communications must not blame the last healthy channel or decode accumulated bits as new");
+    }
     f.controller.disconnectDevice();
 }
 void connectionAndVersions(){
