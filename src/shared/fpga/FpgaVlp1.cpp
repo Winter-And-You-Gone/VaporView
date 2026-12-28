@@ -1,4 +1,5 @@
 #include "FpgaVlp1.h"
+#include <QScopeGuard>
 #include <algorithm>
 #include <array>
 #include <cstring>
@@ -67,29 +68,55 @@ std::vector<std::uint8_t> buildWriteReg(std::uint32_t s, std::uint32_t a, const 
 StreamParser::StreamParser(std::size_t maxFrameBytes, std::size_t maxResyncBytes) : maxFrameBytes_(maxFrameBytes), maxResyncBytes_(maxResyncBytes) {
     if (maxFrameBytes_ < kFrameOverhead || maxFrameBytes_ > kMaxFrame || maxResyncBytes_ == 0) throw std::invalid_argument("invalid parser limits");
 }
+void StreamParser::consume(std::size_t count) {
+    readPos_ += count;
+    offset_ += count;
+    if (readPos_ == buffer_.size()) {
+        buffer_.clear();
+        readPos_ = 0;
+    }
+}
 void StreamParser::discard(std::size_t count) {
-    count = std::min(count, buffer_.size()); buffer_.erase(buffer_.begin(), buffer_.begin()+count); offset_ += count; discardedBytes_ += count; consecutiveDiscarded_ += count;
+    count = std::min(count, pendingBytes());
+    consume(count);
+    discardedBytes_ += count;
+    consecutiveDiscarded_ += count;
     if (consecutiveDiscarded_ > maxResyncBytes_) throw std::runtime_error("VLP resynchronization limit exceeded");
 }
 std::vector<Frame> StreamParser::drain(bool eof) {
+    const auto compactBuffer = qScopeGuard([this] {
+        if (readPos_ >= 4096 && readPos_ >= buffer_.size() / 2) {
+            buffer_.erase(buffer_.begin(), buffer_.begin() + readPos_);
+            readPos_ = 0;
+        }
+    });
     std::vector<Frame> result;
     for (;;) {
-        if (buffer_.size() < 4) { if(eof && !buffer_.empty()) discard(buffer_.size()); break; }
-        if (std::memcmp(buffer_.data(), "VLP1", 4) != 0) { auto it=std::search(buffer_.begin()+1,buffer_.end(),"VLP1","VLP1"+4); discard(it==buffer_.end() ? buffer_.size()-3 : std::size_t(it-buffer_.begin())); continue; }
-        if (buffer_.size() < kHeaderSize) { if(eof){discard(1); continue;} break; }
-        const auto *p=buffer_.data(); const auto total=get32(p+8), payloadLen=get32(p+36);
+        const auto pending = pendingBytes();
+        if (pending < 4) { if(eof && pending) discard(pending); break; }
+        const auto *p = buffer_.data() + readPos_;
+        if (std::memcmp(p, "VLP1", 4) != 0) {
+            constexpr char magic[] = "VLP1";
+            const auto *end = p + pending;
+            const auto *magicPos = std::search(p+1, end, magic, magic+4);
+            discard(magicPos == end ? pending - 3 : std::size_t(magicPos - p));
+            continue;
+        }
+        if (pending < kHeaderSize) { if(eof){discard(1); continue;} break; }
+        const auto total=get32(p+8), payloadLen=get32(p+36);
         if (p[4]!=1 || p[5]!=0 || p[7]!=10 || total < kFrameOverhead || total > maxFrameBytes_ || total != payloadLen+kFrameOverhead || payloadLen > kMaxPayload) { discard(1); continue; }
-        const std::size_t wire=(total+3u)&~std::size_t(3); if(buffer_.size()<wire){if(eof){discard(1);continue;}break;}
+        const std::size_t wire=(total+3u)&~std::size_t(3); if(pending<wire){if(eof){discard(1);continue;}break;}
         if (crc32(p,total-4) != get32(p+total-4)) { discard(1); continue; }
-        if (std::any_of(buffer_.begin()+total,buffer_.begin()+wire,[](std::uint8_t x){return x!=0;})) { discard(1); continue; }
-        Frame f; f.streamOffset=offset_; f.bytes.assign(buffer_.begin(),buffer_.begin()+total); f.payload.assign(buffer_.begin()+40,buffer_.begin()+40+payloadLen);
+        if (std::any_of(p+total,p+wire,[](std::uint8_t x){return x!=0;})) { discard(1); continue; }
+        Frame f; f.streamOffset=offset_; f.bytes.assign(p,p+total); f.payload.assign(p+kHeaderSize,p+kHeaderSize+payloadLen);
         f.header.versionMajor=p[4]; f.header.versionMinor=p[5]; f.header.frameType=static_cast<FrameType>(p[6]); f.header.totalLength=total; f.header.sequence=get32(p+12); f.header.source=get16(p+16); f.header.message=get16(p+18); f.header.flags=get32(p+20); f.header.timestamp=get64(p+24); f.header.cycleId=get32(p+32); f.header.payloadLength=payloadLen;
-        result.push_back(std::move(f)); buffer_.erase(buffer_.begin(),buffer_.begin()+wire); offset_+=wire; ++frameCount_; consecutiveDiscarded_=0;
-    } return result;
+        result.push_back(std::move(f)); consume(wire); ++frameCount_; consecutiveDiscarded_=0;
+    }
+    return result;
 }
 std::vector<Frame> StreamParser::feed(const std::uint8_t *data, std::size_t size) { if(size) buffer_.insert(buffer_.end(),data,data+size); return drain(false); }
 std::vector<Frame> StreamParser::finish() { return drain(true); }
-std::vector<Frame> StreamParser::expirePartial() { if(!buffer_.empty()) discard(1); return drain(false); }
+std::vector<Frame> StreamParser::expirePartial() { if(pendingBytes()) discard(1); return drain(false); }
 
 bool matchesResponse(const Frame& f, const ResponseMatch& e) { return (f.header.frameType==FrameType::Response || f.header.frameType==FrameType::ProtocolError) && f.header.sequence==e.sequence && f.header.source==e.source && f.header.message==e.message; }
 bool responseSucceeded(const Frame& f, std::uint32_t *status) { if(f.payload.size()<4 || f.header.frameType!=FrameType::Response) return false; const auto s=get32(f.payload.data()); if(status)*status=s; return s==0; }

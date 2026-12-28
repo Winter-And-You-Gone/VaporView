@@ -14,6 +14,13 @@
 | SkyCore | device.fpga | fpga_worker_started | Info | FPGA 工作线程开始执行 {fpga_op}。落盘保留每条开始事件。 | fpga_op | fpga_source, channel, action, enabled, section, address, count, celsius, value |  |
 | SkyCore | device.fpga | fpga_operation_finished | Info/Warning | FPGA 请求已完成 / 失败，包含具体操作和目标。控制台合并重复的成功项，失败逐条显示。 | fpga_op, ack_error_code | fpga_source, channel, action, enabled, section, address, count, celsius, value, detail |  |
 | Ground/SkyCore | device.fpga | sdfm300_shutdown | Info/Warning | 退出时核对 SDFM300 停止发送、接收关闭及新版 FPGA 停止待机状态；非测距仪物理停机应答。 | confirmed | | |
+| Ground/SkyCore | device.fpga | acquisition_shutdown | Info/Warning | 本地退出时停止采集并记录是否保存恢复标记。 | confirmed, saved |  |  |
+| Ground/SkyCore | device.fpga | fpga_connection_drop_baseline | Info | 连接前的生产丢弃累计及连接期间的增量。 | stream_drop_total, transition_management, transition_producer, source_deltas |  |  |
+| Ground/SkyCore | device.fpga | fpga_dlia_readback | Info | DLIA 告警后的饱和计数和周期丢弃回读。 | channel, error_tick, totals, deltas, frame_level, output_points | ui_visibility |  |
+| Ground/SkyCore | device.fpga | ai8_register_read_attempt | Info | AI-8 可重试的单次寄存器读取失败，最终结果见参数操作日志。 | address, transport_error | operation, ready, busy, ui_visibility |  |
+| Ground | fpga.control | fpga_operation | Info/Warning/Error | 主窗口 FPGA 操作结果与诊断。 |  | error_code | FPGA_OPERATION_FAILED |
+| Ground | device.navigation.command | epsilon_mailbox_trace | Debug | EPSILON 串口命令收发及重试跟踪。 | ticket, operation_id, attempt, outcome, elapsed_ms | timeout_ms, tx_bytes, rx_read_bytes, reply, ui_visibility |  |
+| Ground | protocol.parse | sky_config_context_parse_failed | Warning | 无法解析 SkyConfigContext 遥测载荷。 | payload_bytes |  |  |
 | Ground/SkyCore | device.fpga | fpga_operation_diagnostic | Info/Warning/Error | FPGA 操作诊断；具体原因保留在 message。 | operation, ready, busy | error_code | FPGA_OPERATION_FAILED |
 | SkyCore | device.fpga | fpga_async_connection_result | Info/Warning | FPGA 异步连接结果；失败时需核对设备状态。 | result_code, detail | correlation_id, session_id |  |
 | Ground/SkyCore | device.temperature.identity | tec103_gpio_identified | Info | 已通过原生应答确认一台 TEC103 的型号、固件和物理 UART 对应关系。 | logical_channel, uart_bridge, model, firmware_raw, instrument_channel, baud | correlation_id, session_id |  |

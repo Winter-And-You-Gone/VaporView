@@ -443,17 +443,22 @@ bool parseSensor(const QByteArray& payload, FpgaSensor::Reading& reading, quint6
     reading=r; if(hostTimestampUs) *hostTimestampUs=host; return true;
 }
 
-QByteArray encodeCycleFeature(quint64 host,const FpgaWave::CompletedStream& s)
+QJsonObject encodeCycleFeatureObject(quint64 host,const FpgaWave::CompletedStream& s)
 {
     if(!s.normalizedFeature || s.preview || (s.source!=0x30 && s.source!=0x31))return {};
     const auto& f=*s.normalizedFeature;
-    return QJsonDocument(QJsonObject{{"schema",2},{"host_time_us",QString::number(host)},
+    return {{"schema",2},{"host_time_us",QString::number(host)},
         {"channel",s.source},{"cycle",double(s.cycleId)},{"tick",QString::number(s.timestamp)},
         {"points",double(s.totalPoints)},{"quality",double(f.quality)},{"valid_points",double(f.validPoints)},
         {"peak_index",double(f.peakIndex)},{"peak",std::isfinite(f.peak)?QJsonValue(f.peak):QJsonValue(QJsonValue::Null)},
         {"minimum",std::isfinite(f.minimum)?QJsonValue(f.minimum):QJsonValue(QJsonValue::Null)},
         {"mean",std::isfinite(f.mean)?QJsonValue(f.mean):QJsonValue(QJsonValue::Null)},
-        {"rms",std::isfinite(f.rms)?QJsonValue(f.rms):QJsonValue(QJsonValue::Null)}}).toJson(QJsonDocument::Compact);
+        {"rms",std::isfinite(f.rms)?QJsonValue(f.rms):QJsonValue(QJsonValue::Null)}};
+}
+QByteArray encodeCycleFeature(quint64 host,const FpgaWave::CompletedStream& s)
+{
+    const auto object = encodeCycleFeatureObject(host, s);
+    return object.isEmpty() ? QByteArray{} : QJsonDocument(object).toJson(QJsonDocument::Compact);
 }
 bool parseCycleFeature(const QByteArray& bytes,quint64& host,FpgaWave::CompletedStream& s)
 {

@@ -95,6 +95,7 @@ constexpr int kHeaderSize = 4;
 constexpr int kFloatSize = 4;
 constexpr int kMaxPayloadBytes = 16 * 1024 * 1024;
 constexpr int kPreferredPayloadBytes = 200000;
+constexpr int kTcpDisconnectTimeoutMs = 1000;
 constexpr int kTcpControlHeight = 36;
 constexpr int kTcpButtonHeight = kTcpControlHeight;
 constexpr int kTcpCompactButtonTextPadding = 56;
@@ -963,14 +964,13 @@ bool isReasonableWavePayload(const QVector<float>& values, double maxMagnitude, 
     return true;
 }
 
-double percentileValue(QVector<double> values, double percentile)
+double sortedPercentileValue(const QVector<double>& values, double percentile)
 {
     if (values.isEmpty())
     {
         return std::numeric_limits<double>::quiet_NaN();
     }
 
-    std::sort(values.begin(), values.end());
     const double clampedPercentile = std::clamp(percentile, 0.0, 1.0);
     const double scaledIndex = clampedPercentile * static_cast<double>(values.size() - 1);
     const int lowerIndex = static_cast<int>(std::floor(scaledIndex));
@@ -2172,6 +2172,7 @@ TcpWavePanel::TcpWavePanel(QWidget *parent, std::shared_ptr<WaterProfileAccumula
     , water_profile_(profile ? std::move(profile) : std::make_shared<WaterProfileAccumulator>())
     , socket_(nullptr)
     , live_display_timer_(nullptr)
+    , process_buffer_timer_(new QTimer(this))
     , pending_wave1_payload_()
     , peak_raw_history_()
     , pending_wave1_info_text_()
@@ -2195,7 +2196,6 @@ TcpWavePanel::TcpWavePanel(QWidget *parent, std::shared_ptr<WaterProfileAccumula
     , last_backlog_warning_ms_(0)
     , invalid_resync_discarded_bytes_(0)
     , live_display_dirty_(false)
-    , process_buffer_pending_(false)
     , payload_order_auto_correct_logged_(false)
     , user_disconnect_requested_(false)
     , suppress_next_disconnected_log_(false)
@@ -2207,6 +2207,8 @@ TcpWavePanel::TcpWavePanel(QWidget *parent, std::shared_ptr<WaterProfileAccumula
     , last_remote_feature_time_us_(0)
     , remote_expected_feature_interval_us_(0)
 {
+    process_buffer_timer_->setSingleShot(true);
+    connect(process_buffer_timer_, &QTimer::timeout, this, [this] { processBuffer(); });
     setupUi();
     loadRememberedInputState();
     setupSocket();
@@ -2215,13 +2217,8 @@ TcpWavePanel::TcpWavePanel(QWidget *parent, std::shared_ptr<WaterProfileAccumula
 
 TcpWavePanel::~TcpWavePanel()
 {
+    retireSocket();
     saveRememberedInputState();
-    requestGracefulDisconnect();
-    if (socket_)
-    {
-        socket_->deleteLater();
-        socket_ = nullptr;
-    }
 }
 
 void TcpWavePanel::setCompactLayout(bool compact)
@@ -2853,7 +2850,7 @@ void TcpWavePanel::setFpgaMode(bool enabled)
     peak_plot_->setRollingTimeWindow(!enabled);
     setProperty("fpgaWaveformMode", enabled);
     if (enabled && socket_ && socket_->state() != QAbstractSocket::UnconnectedState)
-        requestGracefulDisconnect();
+        recreateSocket();
     const QList<QWidget *> tcpControls = {host_label_, host_edit_, port_label_, port_edit_,
                                          connect_button_, frame_rate_label_};
     for (QWidget *widget : tcpControls)
@@ -4123,24 +4120,21 @@ void TcpWavePanel::rebuildPeakHistory()
     peak_history_.clear();
     peak_history_.reserve(peak_raw_history_.size());
 
-    QVector<double> finiteValues;
-    finiteValues.reserve(peak_raw_history_.size());
-    for (float value : peak_raw_history_)
-    {
-        if (std::isfinite(value))
-        {
-            finiteValues.push_back(static_cast<double>(value));
-        }
-    }
-
     peak_iqr_lower_ = -std::numeric_limits<double>::infinity();
     peak_iqr_upper_ = std::numeric_limits<double>::infinity();
-    if (peak_filter_settings_.mode == PeakFilterMode::IqrOutlier && finiteValues.size() >= 4)
+    if (peak_filter_settings_.mode == PeakFilterMode::IqrOutlier)
     {
-        const double q1 = percentileValue(finiteValues, 0.25);
-        const double q3 = percentileValue(finiteValues, 0.75);
-        if (std::isfinite(q1) && std::isfinite(q3))
+        QVector<double> finiteValues;
+        finiteValues.reserve(peak_raw_history_.size());
+        for (float value : peak_raw_history_)
         {
+            if (std::isfinite(value)) finiteValues.push_back(value);
+        }
+        if (finiteValues.size() >= 4)
+        {
+            std::sort(finiteValues.begin(), finiteValues.end());
+            const double q1 = sortedPercentileValue(finiteValues, 0.25);
+            const double q3 = sortedPercentileValue(finiteValues, 0.75);
             const double iqr = q3 - q1;
             const double padding = std::max(1e-6, iqr * 1.5);
             peak_iqr_lower_ = q1 - padding;
@@ -4419,7 +4413,7 @@ void TcpWavePanel::setRemoteSkyMode(bool enabled)
     updateEndpointEditorState();
     if (enabled && socket_ && socket_->state() != QAbstractSocket::UnconnectedState)
     {
-        requestGracefulDisconnect();
+        recreateSocket();
     }
     if (connect_button_)
     {
@@ -4762,35 +4756,45 @@ void TcpWavePanel::setupSocket()
 
 void TcpWavePanel::recreateSocket()
 {
-    if (socket_)
-    {
-        requestGracefulDisconnect();
-        socket_->deleteLater();
-        socket_ = nullptr;
-    }
+    const auto previousState = socket_ ? socket_->state() : QAbstractSocket::UnconnectedState;
+    retireSocket();
     setupSocket();
+    if (previousState == QAbstractSocket::ConnectedState || previousState == QAbstractSocket::ClosingState)
+        finishSocketDisconnect();
+    else if (previousState != QAbstractSocket::UnconnectedState)
+    {
+        setConnectedUiState(false);
+        setStatusText(is_english_ ? QStringLiteral("Idle") : QStringLiteral("空闲"));
+    }
+}
+
+void TcpWavePanel::retireSocket()
+{
+    auto *oldSocket = std::exchange(socket_, nullptr);
+    if (!oldSocket) return;
+
+    oldSocket->disconnect(this);
+    resetReceiveBuffer();
+    const auto state = oldSocket->state();
+    if (state == QAbstractSocket::ConnectedState || state == QAbstractSocket::ClosingState)
+    {
+        oldSocket->setParent(qApp);
+        connect(oldSocket, &QTcpSocket::disconnected, oldSocket, &QObject::deleteLater);
+        QTimer::singleShot(kTcpDisconnectTimeoutMs, oldSocket, [oldSocket]() {
+            if (oldSocket->state() != QAbstractSocket::UnconnectedState) oldSocket->abort();
+            oldSocket->deleteLater();
+        });
+        if (state == QAbstractSocket::ConnectedState) oldSocket->disconnectFromHost();
+        return;
+    }
+    if (state == QAbstractSocket::ConnectingState || state == QAbstractSocket::HostLookupState)
+        oldSocket->abort();
+    oldSocket->deleteLater();
 }
 
 void TcpWavePanel::requestGracefulDisconnect()
 {
-    if (!socket_)
-    {
-        return;
-    }
-
-    if (socket_->state() == QAbstractSocket::ConnectedState)
-    {
-        socket_->disconnectFromHost();
-        if (socket_->state() != QAbstractSocket::UnconnectedState)
-        {
-            socket_->waitForDisconnected(1000);
-        }
-    }
-    else if (socket_->state() == QAbstractSocket::ConnectingState ||
-             socket_->state() == QAbstractSocket::HostLookupState)
-    {
-        socket_->abort();
-    }
+    recreateSocket();
 }
 
 void TcpWavePanel::onToggleConnectionClicked()
@@ -4830,7 +4834,8 @@ void TcpWavePanel::onToggleConnectionClicked()
         return;
     }
 
-    if (socket_ && socket_->state() != QAbstractSocket::UnconnectedState)
+    if (socket_ && socket_->state() != QAbstractSocket::UnconnectedState &&
+        socket_->state() != QAbstractSocket::ClosingState)
     {
         user_disconnect_requested_ = true;
         publishTcpWaveLog(VaporView::LogLevel::Info,
@@ -4872,7 +4877,6 @@ void TcpWavePanel::onToggleConnectionClicked()
                        {QStringLiteral("port"), targetPort},
                        {QStringLiteral("ui_visibility"), QStringLiteral("details")}});
     recreateSocket();
-    buffer_.clear();
     wave1_history_.clear();
     wave4_history_.clear();
     wave1_wall_msecs_ = 0;
@@ -4882,12 +4886,10 @@ void TcpWavePanel::onToggleConnectionClicked()
     peak_history_.clear();
     peak_wall_msecs_.clear();
     last_remote_feature_time_us_ = 0;
-    pending_wave1_payload_.clear();
     if (peak_plot_)
     {
         peak_plot_->setPeakValues({});
     }
-    resetParserState();
     parse_mode_ = ParseMode::AutoDetect;
     header_byte_order_ = HeaderByteOrder::Unknown;
     float_encoding_ = FloatEncoding::Unknown;
@@ -4895,7 +4897,6 @@ void TcpWavePanel::onToggleConnectionClicked()
     last_live_decode_time_ms_ = 0;
     last_backlog_warning_ms_ = 0;
     invalid_resync_discarded_bytes_ = 0;
-    process_buffer_pending_ = false;
     payload_order_auto_correct_logged_ = false;
     user_disconnect_requested_ = false;
     suppress_next_disconnected_log_ = false;
@@ -5292,13 +5293,27 @@ void TcpWavePanel::onSocketConnected()
 
 void TcpWavePanel::onSocketDisconnected()
 {
+    // Peer EOF can arrive before the deferred receive pass has emitted every complete frame.
+    process_buffer_timer_->stop();
+    if (socket_ && socket_->bytesAvailable() > 0)
+    {
+        buffer_.append(socket_->readAll());
+    }
+    if (!enforceTcpBufferBacklogLimit())
+    {
+        processBuffer(true);
+    }
+    finishSocketDisconnect();
+}
+
+void TcpWavePanel::finishSocketDisconnect()
+{
     const bool suppressLog = suppress_next_disconnected_log_ || socket_error_logged_for_current_connection_;
     const QString reason = socket_ && socket_->error() != QAbstractSocket::UnknownSocketError
         ? socket_->errorString()
         : (is_english_ ? QStringLiteral("connection closed") : QStringLiteral("连接已关闭"));
     const bool userRequested = user_disconnect_requested_;
     setConnectedUiState(false);
-    emit connectionStateChanged(false);
     if (!suppressLog)
     {
         publishTcpWaveLog(userRequested ? VaporView::LogLevel::Info : VaporView::LogLevel::Warning,
@@ -5319,6 +5334,7 @@ void TcpWavePanel::onSocketDisconnected()
                                ? QStringLiteral("details")
                                : QStringLiteral("attention")}});
     }
+    resetReceiveBuffer();
     user_disconnect_requested_ = false;
     suppress_next_disconnected_log_ = false;
     socket_error_logged_for_current_connection_ = false;
@@ -5334,11 +5350,12 @@ void TcpWavePanel::onSocketDisconnected()
     }
     frame_arrival_times_ms_.clear();
     resetFrameRateDisplay();
+    emit connectionStateChanged(false);
 }
 
 void TcpWavePanel::onSocketReadyRead()
 {
-    if (!socket_)
+    if (!socket_ || socket_->bytesAvailable() <= 0)
     {
         return;
     }
@@ -5368,7 +5385,7 @@ void TcpWavePanel::appendIncomingSocketBytes(const QByteArray& bytes, bool publi
                            {QStringLiteral("ui_dedupe_key"), QStringLiteral("tcp_wave:receive_backlog")},
                            {QStringLiteral("ui_visibility"), QStringLiteral("attention")}});
     }
-    if (!process_buffer_pending_)
+    if (!process_buffer_timer_->isActive())
     {
         processBuffer();
     }
@@ -5403,7 +5420,7 @@ void TcpWavePanel::onSocketStateChanged()
         setConnectedUiState(true);
         break;
     case QAbstractSocket::ClosingState:
-        setConnectedUiState(true);
+        setConnectedUiState(false);
         setStatusText(is_english_ ? "Disconnecting..." : "正在断开...");
         break;
     case QAbstractSocket::UnconnectedState:
@@ -5462,14 +5479,8 @@ void TcpWavePanel::setConnectedUiState(bool connected)
         return;
     }
 
-    const bool active = connected && socket_ && socket_->state() != QAbstractSocket::UnconnectedState;
+    const bool active = connected && socket_ && socket_->state() == QAbstractSocket::ConnectedState;
     updateEndpointEditorState();
-    if (socket_ && socket_->state() == QAbstractSocket::ClosingState)
-    {
-        connect_button_->setText(is_english_ ? "Disconnecting..." : "正在断开...");
-        connect_button_->setEnabled(false);
-        return;
-    }
 
     connect_button_->setEnabled(true);
     connect_button_->setText(active ? (is_english_ ? "Disconnect" : "断开") : (is_english_ ? "Connect" : "连接"));
@@ -5480,7 +5491,8 @@ void TcpWavePanel::updateEndpointEditorState()
     const bool localActive =
         !remote_sky_mode_ &&
         socket_ &&
-        socket_->state() != QAbstractSocket::UnconnectedState;
+        socket_->state() != QAbstractSocket::UnconnectedState &&
+        socket_->state() != QAbstractSocket::ClosingState;
     const bool endpointEditable = !fpga_mode_ && (remote_sky_mode_
         ? !remote_wave_tcp_connected_
         : !localActive);
@@ -5552,6 +5564,14 @@ void TcpWavePanel::resetParserState()
     expected_payload_size_ = 0;
 }
 
+void TcpWavePanel::resetReceiveBuffer()
+{
+    process_buffer_timer_->stop();
+    buffer_.clear();
+    pending_wave1_payload_.clear();
+    resetParserState();
+}
+
 void TcpWavePanel::publishTcpWaveLog(VaporView::LogLevel level,
                                      const QString& event,
                                      const QString& message,
@@ -5579,19 +5599,6 @@ void TcpWavePanel::publishTcpWaveLog(VaporView::LogLevel level,
     {
         VaporView::LogService::writeLogFallback(record);
     }
-}
-
-void TcpWavePanel::scheduleDeferredProcessBuffer()
-{
-    if (process_buffer_pending_)
-    {
-        return;
-    }
-
-    process_buffer_pending_ = true;
-    QTimer::singleShot(0, this, [this]() {
-        processBuffer();
-    });
 }
 
 bool TcpWavePanel::enforceTcpBufferBacklogLimit()
@@ -5651,24 +5658,23 @@ void TcpWavePanel::disconnectInvalidTcpStream(const QString& statusText)
                        {QStringLiteral("backlog_threshold"), kTcpBufferMaxBacklogBytes},
                        {QStringLiteral("ui_visibility"), QStringLiteral("attention")},
                        {QStringLiteral("ui_dedupe_key"), QStringLiteral("tcp_wave:invalid_stream_disconnected")}});
-    buffer_.clear();
-    pending_wave1_payload_.clear();
-    resetParserState();
     parse_mode_ = ParseMode::AutoDetect;
     header_byte_order_ = HeaderByteOrder::Unknown;
     invalid_resync_discarded_bytes_ = 0;
-    process_buffer_pending_ = false;
     suppress_next_disconnected_log_ = true;
 
     if (socket_ && socket_->state() != QAbstractSocket::UnconnectedState)
     {
-        socket_->disconnectFromHost();
+        requestGracefulDisconnect();
+    }
+    else
+    {
+        resetReceiveBuffer();
     }
 }
 
-void TcpWavePanel::processBuffer()
+void TcpWavePanel::processBuffer(bool drainAll)
 {
-    process_buffer_pending_ = false;
     const qint64 passStartMs = QDateTime::currentMSecsSinceEpoch();
     int completedFramesThisPass = 0;
 
@@ -5832,12 +5838,12 @@ void TcpWavePanel::processBuffer()
             pending_wave1_payload_.clear();
             resetParserState();
             ++completedFramesThisPass;
-            if (completedFramesThisPass >= kProcessBufferMaxFramesPerPass ||
-                QDateTime::currentMSecsSinceEpoch() - passStartMs >= kProcessBufferBudgetMs)
+            if (!drainAll && (completedFramesThisPass >= kProcessBufferMaxFramesPerPass ||
+                QDateTime::currentMSecsSinceEpoch() - passStartMs >= kProcessBufferBudgetMs))
             {
                 if (!buffer_.isEmpty())
                 {
-                    scheduleDeferredProcessBuffer();
+                    process_buffer_timer_->start(0);
                 }
                 return;
             }

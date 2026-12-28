@@ -78,6 +78,15 @@ int intervalMs(double hz)
     return std::max(1, static_cast<int>(1000.0 / std::max(0.001, hz)));
 }
 
+constexpr int coarseTimerInterval(int interval)
+{
+#ifdef Q_OS_WIN
+    // Qt's Win32 dispatcher uses a multimedia timer even for a 20 ms CoarseTimer.
+    if (interval == 20) return 21;
+#endif
+    return interval;
+}
+
 bool connectedAndFresh(const DeviceStatusItem& status, quint64 nowUs, quint64 timeoutUs)
 {
     return status.state == DeviceState::Connected &&
@@ -380,11 +389,6 @@ SkyRuntime::SkyRuntime(const SkyRuntimeOptions& options, QObject *parent)
     connect(&status_timer_, &QTimer::timeout, this, &SkyRuntime::sendTelemetryStatus);
     navigation_status_timer_.setInterval(1000);
     connect(&navigation_status_timer_, &QTimer::timeout, this, &SkyRuntime::recordNavigationStatus);
-    basic_timer_.setTimerType(Qt::PreciseTimer);
-    feature_timer_.setTimerType(Qt::PreciseTimer);
-    waveform_timer_.setTimerType(Qt::PreciseTimer);
-    heartbeat_timer_.setTimerType(Qt::PreciseTimer);
-    status_timer_.setTimerType(Qt::PreciseTimer);
     connect(&device_manager_, &SkyDeviceManager::fpgaHarmonicCycleReady, this,
         [this](quint64 t, const auto& stream) {
             if (fpga_relay_active_) session_recorder_.recordFpgaHarmonics(t, stream);
@@ -399,16 +403,23 @@ SkyRuntime::SkyRuntime(const SkyRuntimeOptions& options, QObject *parent)
             calibration_run_.clear(); calibration_waves_.close(); emit device_manager_.recordingRawRequested(false);
         }
     }, Qt::DirectConnection);
-    fpga_feature_timer_.setInterval(20);
-    connect(&fpga_feature_timer_,&QTimer::timeout,this,[this]{
+    fpga_feature_timer_.setInterval(coarseTimerInterval(20));
+    connect(&fpga_feature_timer_, &QTimer::timeout, this, [this] {
         std::deque<QByteArray> batch;
-        {std::lock_guard lock(fpga_feature_mutex_);batch.swap(fpga_features_);}
-        for(const auto& payload:batch)sendFrame(MsgType::FpgaCycleFeature,payload);
+        {
+            std::lock_guard lock(fpga_feature_mutex_);
+            batch.swap(fpga_features_);
+        }
+        for (const auto& payload : batch) sendFrame(MsgType::FpgaCycleFeature, payload);
+        std::lock_guard lock(fpga_feature_mutex_);
+        if (fpga_features_.empty()) {
+            fpga_feature_timer_.stop();
+            fpga_feature_timer_scheduled_.store(false, std::memory_order_relaxed);
+        }
     });
-    fpga_feature_timer_.start();
     connect(&device_manager_, &SkyDeviceManager::fpgaHarmonicCycleReady, this,
         [this](quint64 t,const auto& stream){
-            auto j=QJsonDocument::fromJson(FpgaRemote::encodeCycleFeature(t,stream)).object();
+            auto j=FpgaRemote::encodeCycleFeatureObject(t,stream);
             if(j.isEmpty())return;
             std::lock_guard lock(fpga_feature_mutex_);
             if (!calibration_run_.isEmpty() && calibration_lease_.hasExpired(20000)) {
@@ -737,6 +748,13 @@ void SkyRuntime::stop()
     if (stopping_) return;
     stopping_ = true;
     const auto stopGuard = qScopeGuard([this] { stopping_ = false; });
+    fpga_feature_timer_.stop();
+    const auto clearFeatures = qScopeGuard([this] {
+        std::lock_guard lock(fpga_feature_mutex_);
+        latest_fpga_features_ = {};
+        fpga_features_.clear();
+        fpga_feature_timer_scheduled_.store(false, std::memory_order_relaxed);
+    });
     ++device_command_generation_;
     if (maintenance_cancel_) maintenance_cancel_->store(true);
     if (device_command_thread_.joinable()) device_command_thread_.join();
@@ -825,6 +843,23 @@ void SkyRuntime::stop()
     }
 
     device_manager_.shutdown(false);
+    std::deque<QByteArray> pendingFeatures;
+    {
+        std::lock_guard lock(fpga_feature_mutex_);
+        if (usesFpgaRelay(device_manager_.config())) {
+            const int firstChannel = next_feature_channel_;
+            for (int offset = 0; offset < 2; ++offset) {
+                const int channel = (firstChannel + offset) % 2;
+                auto& latest = latest_fpga_features_[channel];
+                if (latest.isEmpty()) continue;
+                queueFpgaFeatureLocked(std::exchange(latest, QJsonObject{}), false);
+                next_feature_channel_ = 1 - channel;
+            }
+        }
+        pendingFeatures.swap(fpga_features_);
+        fpga_feature_timer_scheduled_.store(false, std::memory_order_relaxed);
+    }
+    for (const auto& payload : pendingFeatures) sendFrame(MsgType::FpgaCycleFeature, payload);
     if (link_)
     {
         link_->close();
@@ -1292,12 +1327,23 @@ void SkyRuntime::sendBasicTelemetry()
     sendFrame(MsgType::TelemetryBasic, TelemetryCodec::serializeBasicTelemetry(data));
 }
 
-void SkyRuntime::queueFpgaFeatureLocked(QJsonObject feature)
+void SkyRuntime::queueFpgaFeatureLocked(QJsonObject feature, bool scheduleFlush)
 {
     feature["stream_id"] = fpga_feature_stream_;
     feature["event_sequence"] = QString::number(++fpga_feature_sequence_);
-    if (fpga_features_.size() >= 4096) fpga_features_.pop_front();
+    if (scheduleFlush && fpga_features_.size() >= 4096) fpga_features_.pop_front();
     fpga_features_.push_back(QJsonDocument(feature).toJson(QJsonDocument::Compact));
+    if (!scheduleFlush) return;
+    if (!fpga_feature_timer_scheduled_.exchange(true, std::memory_order_relaxed)) {
+        QMetaObject::invokeMethod(this, [this] {
+            std::lock_guard lock(fpga_feature_mutex_);
+            if (running_ && !stopping_ && !fpga_features_.empty()) {
+                if (!fpga_feature_timer_.isActive()) fpga_feature_timer_.start();
+            } else {
+                fpga_feature_timer_scheduled_.store(false, std::memory_order_relaxed);
+            }
+        }, Qt::QueuedConnection);
+    }
 }
 
 void SkyRuntime::sendWaveformFeature()
@@ -2925,11 +2971,24 @@ bool SkyRuntime::saveSkyConfig()
 void SkyRuntime::updateTimerIntervals()
 {
     const TelemetryRateConfig rates = device_manager_.config().telemetry;
-    basic_timer_.setInterval(intervalMs(rates.basic_rate_hz));
-    feature_timer_.setInterval(intervalMs(rates.feature_rate_hz));
-    waveform_timer_.setInterval(intervalMs(rates.waveform_rate_hz));
-    heartbeat_timer_.setInterval(intervalMs(rates.heartbeat_rate_hz));
-    status_timer_.setInterval(intervalMs(rates.status_rate_hz));
+    const auto setTelemetryInterval = [](QTimer& timer, double rate) {
+        const int interval = intervalMs(rate);
+        const auto type = interval < 20 ? Qt::PreciseTimer : Qt::CoarseTimer;
+        const int timerInterval = type == Qt::CoarseTimer ? coarseTimerInterval(interval) : interval;
+        if (timer.timerType() != type && timer.isActive()) {
+            timer.stop();
+            timer.setTimerType(type);
+            timer.start(timerInterval);
+        } else {
+            timer.setTimerType(type);
+            timer.setInterval(timerInterval);
+        }
+    };
+    setTelemetryInterval(basic_timer_, rates.basic_rate_hz);
+    setTelemetryInterval(feature_timer_, rates.feature_rate_hz);
+    setTelemetryInterval(waveform_timer_, rates.waveform_rate_hz);
+    heartbeat_timer_.setInterval(coarseTimerInterval(intervalMs(rates.heartbeat_rate_hz)));
+    status_timer_.setInterval(coarseTimerInterval(intervalMs(rates.status_rate_hz)));
 }
 
 quint64 SkyRuntime::currentTimestampUs() const

@@ -125,6 +125,8 @@ public:
     void testResetHoverSyncExecutionCount();
     VaporView::Ground::Devices::RemoteSkyController *testRemoteSkyController();
     VaporView::Ground::Devices::FpgaDeviceController *testFpgaController();
+    void testEmitRealtimePeakTrend(quint16 source, quint32 cycle, quint64 tick,
+                                   quint64 hostUs, double peak, double raw);
     void testSetLocalTemperatureCommandObserver(std::function<void(VaporView::CommandId)> observer);
     void testInjectRemoteSkyConfig(const QJsonObject& object);
     void testInjectRemoteSkyApplyResult(const QJsonObject& result);

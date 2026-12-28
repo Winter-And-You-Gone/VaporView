@@ -113,7 +113,7 @@ FpgaDeviceController::FpgaDeviceController(std::unique_ptr<FpgaUsbTransport> tra
     qRegisterMetaType<LogRecord>();
     qRegisterMetaType<TemperatureControllerData>();
     presentationTimer_.setParent(this); statusTimer_.setParent(this);watchdogTimer_.setParent(this);
-    tec103Timer_.setParent(this);tec103Timer_.setTimerType(Qt::PreciseTimer);tec103Timer_.setInterval(1000);
+    tec103Timer_.setParent(this);tec103Timer_.setInterval(1000);
     dropTimer_.setParent(this);dropTimer_.setSingleShot(true);
     dropTimer_.setTimerType(Qt::PreciseTimer);
     connect(&dropTimer_,&QTimer::timeout,this,&FpgaDeviceController::flushDropSummary);
@@ -153,6 +153,8 @@ void FpgaDeviceController::installSession(std::unique_ptr<FpgaUsbTransport> tran
 {
     delete session_;
     session_ = new FpgaDeviceSession(std::move(transport), this);
+    session_->setEmitFrameReceivedForDataFrames(false);
+    session_->setRawWaveFrameCapture(configuration_.recordRaw, configuration_.recordDlia);
     connect(session_, &FpgaDeviceSession::registerReadCompleted, this,
         [this,syncBase=quint32(0),syncLog=QElapsedTimer{}](quint32, quint32 address, const QVector<quint32>& values) mutable {
             if (address==0x701c && !values.isEmpty() && !registers_.contains(0x701c) && !replaying_)
@@ -1105,7 +1107,7 @@ void FpgaDeviceController::report(const QString& detail, LogLevel level, const c
     record.fields={{QStringLiteral("event"),QStringLiteral("fpga_operation_diagnostic")},
         {QStringLiteral("operation"),operationScoped?operation_:QString()},{QStringLiteral("ready"),ready_},{QStringLiteral("busy"),busy_}};
     if (level==LogLevel::Info && extensionRequest_.value("op")=="instrument" && extensionResult_.value("retryable_read").toBool()) {
-        record.fields["event"] = QStringLiteral("ai8_register_read_attempt");
+        record.fields.insert(QStringLiteral("event"),QStringLiteral("ai8_register_read_attempt"));
         record.fields["ui_visibility"] = QStringLiteral("details");
         record.fields["address"] = extensionRequest_.value("address").toInt();
         record.fields["transport_error"] = (extensionResult_.value("status").toInt() >> 4) & 15;
@@ -1298,7 +1300,10 @@ void FpgaDeviceController::checkStartupWarnings()
 }
 
 void FpgaDeviceController::setConfiguration(const FpgaControlConfig& config)
-{ configuration_=config; }
+{
+    configuration_ = config;
+    if (session_) session_->setRawWaveFrameCapture(config.recordRaw, config.recordDlia);
+}
 void FpgaDeviceController::snapshotConfiguration()
 {
     QJsonObject actual;
@@ -1516,7 +1521,7 @@ void FpgaDeviceController::applyConfiguration(const FpgaControlConfig& config, c
     callback([this, config, section, acquisition, dlia, ai8] {
         if (section == "all") {
             const auto normalizedDacs = configuration_.dac;
-            configuration_ = config;
+            setConfiguration(config);
             configuration_.dac = normalizedDacs;
         } else {
             if (acquisition) {

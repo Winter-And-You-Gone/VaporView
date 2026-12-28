@@ -1,10 +1,12 @@
 #include "FpgaUsbTransport.h"
 #include "FpgaUsbSimulator.h"
 #include "FpgaCyApiTransport.h"
+#include "shared/concurrency/ThreadPowerPolicy.h"
 #include <QStringList>
 #include <QJsonArray>
 #include <QUuid>
 #include <QThread>
+#include <QPointer>
 
 #include <QtGlobal>
 
@@ -17,6 +19,7 @@
 #    define NOMINMAX
 #  endif
 #  include <array>
+#  include <chrono>
 #  include <condition_variable>
 #  include <cstring>
 #  include <mutex>
@@ -184,14 +187,33 @@ struct FpgaUsbHardwareTransport::ReadPump
     QByteArray queue = QByteArray(capacity, Qt::Uninitialized);
     int head = 0, used = 0;
     std::mutex mutex;
-    std::condition_variable space;
+    std::condition_variable space, dataReady;
+    bool notificationArmed = false;
     bool stopping = false;
     DWORD error = ERROR_SUCCESS;
     HANDLE stopEvent = nullptr;
     WINUSB_INTERFACE_HANDLE usb;
+    QPointer<FpgaUsbHardwareTransport> owner;
     std::thread worker;
 
-    explicit ReadPump(WINUSB_INTERFACE_HANDLE handle) : usb(handle) {}
+    ReadPump(WINUSB_INTERFACE_HANDLE handle, FpgaUsbHardwareTransport* transport)
+        : usb(handle), owner(transport) {}
+
+    // Called with mutex held. Publish to Qt only after releasing the lock.
+    bool armNotification()
+    {
+        return !std::exchange(notificationArmed, true);
+    }
+
+    void notifyInput(bool notify)
+    {
+        dataReady.notify_all();
+        // The transport joins this thread in close() before QObject destruction.
+        if (notify && owner)
+            QMetaObject::invokeMethod(owner.data(), [transport = owner] {
+                if (transport) emit transport->inputReady();
+            }, Qt::QueuedConnection);
+    }
 
     DWORD submit(Request& request)
     {
@@ -219,14 +241,21 @@ struct FpgaUsbHardwareTransport::ReadPump
         }
         worker = std::thread([this] {
             const DWORD code = run();
-            std::lock_guard lock(mutex);
-            error = code;
+            if (code == ERROR_SUCCESS) return;
+            bool notify;
+            {
+                std::lock_guard lock(mutex);
+                error = code;
+                notify = armNotification();
+            }
+            notifyInput(notify);
         });
         return ERROR_SUCCESS;
     }
 
     DWORD run()
     {
+        preferPerformanceCoresForCurrentThread();
         size_t next = 0;
         for (;;) {
             auto& request = requests[next];
@@ -246,6 +275,9 @@ struct FpgaUsbHardwareTransport::ReadPump
                 std::memcpy(queue.data() + tail, request.bytes, first);
                 std::memcpy(queue.data(), request.bytes + first, count - first);
                 used += int(count);
+                const bool notify = armNotification();
+                lock.unlock();
+                notifyInput(notify);
             }
             if (const DWORD code = submit(request)) return code;
             next = (next + 1) % requests.size();
@@ -263,9 +295,18 @@ struct FpgaUsbHardwareTransport::ReadPump
         std::memcpy(out.data() + first, queue.constData(), count - first);
         head = (head + count) % capacity;
         used -= count;
+        if (!used && error == ERROR_SUCCESS) notificationArmed = false;
         lock.unlock();
         space.notify_one();
         return ERROR_SUCCESS;
+    }
+
+    void waitForInput(int milliseconds)
+    {
+        std::unique_lock lock(mutex);
+        dataReady.wait_for(lock, std::chrono::milliseconds(milliseconds), [this] {
+            return used || error != ERROR_SUCCESS || stopping;
+        });
     }
 
     ~ReadPump()
@@ -275,6 +316,7 @@ struct FpgaUsbHardwareTransport::ReadPump
             stopping = true;
         }
         space.notify_one();
+        dataReady.notify_all();
         if (stopEvent) SetEvent(stopEvent);
         if (worker.joinable()) worker.join();
         WinUsb_AbortPipe(usb, FpgaUsbTransportInfo::BulkInEndpoint);
@@ -422,7 +464,7 @@ bool FpgaUsbHardwareTransport::open(const QString &locator)
         close(); diagnostic_.state = FpgaUsbTransportState::Error;
         publishState(diagnostic_.state); return false;
     }
-    readPump_ = std::make_unique<ReadPump>(usb);
+    readPump_ = std::make_unique<ReadPump>(usb, this);
     if (const DWORD code = readPump_->start()) {
         close();
         diagnostic_.state = FpgaUsbTransportState::Error;
@@ -491,6 +533,15 @@ qint64 FpgaUsbHardwareTransport::read(QByteArray &destination, qint64 maxBytes)
     Q_UNUSED(destination); Q_UNUSED(maxBytes);
     publishError(QStringLiteral("FPGA USB hardware backend unavailable: read rejected"));
     return -1;
+#endif
+}
+
+void FpgaUsbHardwareTransport::waitForInput(int milliseconds)
+{
+#ifdef Q_OS_WIN
+    if (readPump_) readPump_->waitForInput(milliseconds);
+#else
+    Q_UNUSED(milliseconds);
 #endif
 }
 
@@ -688,6 +739,10 @@ public:
         publishState(FpgaUsbTransportState::Offline);
     }
     bool isOpen() const override { return active_ && active_->isOpen(); }
+    bool supportsInputReadyNotification() const override
+    { return active_ && active_->supportsInputReadyNotification(); }
+    void waitForInput(int milliseconds) override
+    { if (active_) active_->waitForInput(milliseconds); }
     qint64 read(QByteArray &destination, qint64 maxBytes) override
     { if (!active_) { destination.clear(); return -1; } return active_->read(destination,maxBytes); }
     qint64 write(const QByteArray &source) override { return active_ ? active_->write(source) : -1; }
@@ -703,6 +758,7 @@ private:
     void adopt(std::unique_ptr<FpgaUsbTransport> transport)
     {
         active_ = std::move(transport);
+        connect(active_.get(), &FpgaUsbTransport::inputReady, this, &FpgaUsbTransport::inputReady);
         connect(active_.get(), &FpgaUsbTransport::stateChanged, this, &FpgaUsbTransport::stateChanged);
         connect(active_.get(), &FpgaUsbTransport::errorOccurred, this, &FpgaUsbTransport::errorOccurred);
         connect(active_.get(), &FpgaUsbTransport::bytesReceived, this, &FpgaUsbTransport::bytesReceived);

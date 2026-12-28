@@ -30,6 +30,7 @@
 #include <cstring>
 #include <future>
 #include <limits>
+#include <mutex>
 #include <utility>
 #include <vector>
 
@@ -66,6 +67,12 @@ using VaporView::Ground::SessionCsv::parseCsvLine;
 constexpr quint64 kTimestampBytes = sizeof(quint64);
 constexpr quint64 kFloatBytes = sizeof(float);
 constexpr qsizetype kPeakPayloadChunkBytes = 32 * 1024 * 1024;
+std::mutex& peakCacheWriteMutex()
+{
+    static std::mutex mutex;
+    return mutex;
+}
+
 struct PeakPayload
 {
     quint64 timestampUs = 0;
@@ -199,13 +206,8 @@ void appendPeakPayloads(const QVector<PeakPayload>& payloads,
     }
 }
 
-double percentile(QVector<double> values, double fraction)
+double sortedPercentile(const QVector<double>& values, double fraction)
 {
-    if (values.isEmpty())
-    {
-        return std::numeric_limits<double>::quiet_NaN();
-    }
-    std::sort(values.begin(), values.end());
     const double scaledIndex = std::clamp(fraction, 0.0, 1.0) * (values.size() - 1);
     const int lower = static_cast<int>(std::floor(scaledIndex));
     const int upper = static_cast<int>(std::ceil(scaledIndex));
@@ -1035,16 +1037,23 @@ SessionWaveformPeakSeriesResult SessionWaveformRepository::loadCachedPeakSeries(
     return result;
 }
 
+void SessionWaveformRepository::cancelPeakSeriesTask(
+    const std::shared_ptr<std::atomic_bool>& cancelFlag)
+{
+    if (cancelFlag)
+    {
+        const std::lock_guard lock(peakCacheWriteMutex());
+        cancelFlag->store(true, std::memory_order_release);
+    }
+}
+
 bool SessionWaveformRepository::writeCachedPeakSeries(
     const SessionWaveformCatalog& catalog,
     const QVector<quint64>& timestampsUs,
-    const QVector<float>& peakValues)
+    const QVector<float>& peakValues,
+    const std::shared_ptr<std::atomic_bool>& cancelFlag)
 {
     if(catalog.fpgaSource)return false;
-    if (VaporView::settingsWritesSuspended())
-    {
-        return false;
-    }
     if (catalog.waveformPeaksCsvFilename.isEmpty() || timestampsUs.isEmpty() ||
         timestampsUs.size() != peakValues.size())
     {
@@ -1055,6 +1064,12 @@ bool SessionWaveformRepository::writeCachedPeakSeries(
     if ((cacheRelative != QStringLiteral("raw/waveform_peaks.csv") &&
          cacheRelative != QStringLiteral("raw/tcp_wave_peaks.csv")) ||
         !VaporView::isContainedWritePath(catalog.sessionDirectory, catalog.waveformPeaksCsvFilename))
+    {
+        return false;
+    }
+    const std::lock_guard lock(peakCacheWriteMutex());
+    if (VaporView::settingsWritesSuspended() ||
+        (cancelFlag && cancelFlag->load(std::memory_order_acquire)))
     {
         return false;
     }
@@ -1079,6 +1094,14 @@ bool SessionWaveformRepository::writeCachedPeakSeries(
             stream << QString::number(static_cast<double>(peakValues.at(index)), 'g', 9);
         }
         stream << ",-1," << catalog.pointsPerFrame << ",0,0\n";
+    }
+    stream.flush();
+    if (stream.status() != QTextStream::Ok ||
+        VaporView::settingsWritesSuspended() ||
+        (cancelFlag && cancelFlag->load(std::memory_order_acquire)))
+    {
+        file.cancelWriting();
+        return false;
     }
     return file.commit();
 }
@@ -1277,25 +1300,28 @@ QVector<float> SessionWaveformRepository::applyPeakFilter(
     const QVector<float>& rawValues,
     const SessionPeakFilterSettings& settings)
 {
-    QVector<double> finiteValues;
-    finiteValues.reserve(rawValues.size());
-    for (float value : rawValues)
-    {
-        if (std::isfinite(value))
-        {
-            finiteValues.push_back(value);
-        }
-    }
-
     double lowerBound = -std::numeric_limits<double>::infinity();
     double upperBound = std::numeric_limits<double>::infinity();
-    if (settings.mode == SessionPeakFilterMode::IqrOutlier && finiteValues.size() >= 4)
+    if (settings.mode == SessionPeakFilterMode::IqrOutlier)
     {
-        const double q1 = percentile(finiteValues, 0.25);
-        const double q3 = percentile(finiteValues, 0.75);
-        const double padding = std::max(1e-6, (q3 - q1) * 1.5);
-        lowerBound = q1 - padding;
-        upperBound = q3 + padding;
+        QVector<double> finiteValues;
+        finiteValues.reserve(rawValues.size());
+        for (float value : rawValues)
+        {
+            if (std::isfinite(value))
+            {
+                finiteValues.push_back(value);
+            }
+        }
+        if (finiteValues.size() >= 4)
+        {
+            std::sort(finiteValues.begin(), finiteValues.end());
+            const double q1 = sortedPercentile(finiteValues, 0.25);
+            const double q3 = sortedPercentile(finiteValues, 0.75);
+            const double padding = std::max(1e-6, (q3 - q1) * 1.5);
+            lowerBound = q1 - padding;
+            upperBound = q3 + padding;
+        }
     }
     const double rangeMin = std::min(settings.minValue, settings.maxValue);
     const double rangeMax = std::max(settings.minValue, settings.maxValue);

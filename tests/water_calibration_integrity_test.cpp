@@ -174,10 +174,21 @@ int main(int argc, char **argv)
     const int peakX = headers.indexOf("peak_x");
     auto missingHeaders = headers, missingFields = fields; missingHeaders.removeAt(peakX); missingFields.removeAt(peakX);
     write(filename, csv(missingHeaders, missingFields));
-    expect(!SessionWaveformFeatures::readFile(filename, first).success, "missing peak position column is rejected");
+    const auto missingResult = SessionWaveformFeatures::readFile(filename, first);
+    expect(!missingResult.success && missingResult.error == QStringLiteral("特征 CSV 缺少字段：peak_x"),
+           "missing peak position column keeps its exact error");
+    auto duplicateHeaders = headers;
+    duplicateHeaders[1] = duplicateHeaders[0];
+    write(filename, csv(duplicateHeaders, fields));
+    const auto duplicateResult = SessionWaveformFeatures::readFile(filename, first);
+    expect(!duplicateResult.success && duplicateResult.error == QStringLiteral("特征 CSV 存在重复字段名"),
+           "duplicate feature header keeps its exact error");
     auto badPosition = fields; badPosition[peakX] = "2";
     write(filename, csv(headers, badPosition));
-    expect(!SessionWaveformFeatures::readFile(filename, first).success, "inconsistent original peak positions are rejected");
+    const auto inconsistentResult = SessionWaveformFeatures::readFile(filename, first);
+    expect(!inconsistentResult.success &&
+               inconsistentResult.error == QStringLiteral("特征峰值或位置字段不一致（第 2 行）"),
+           "inconsistent original peak positions keep their exact error");
     auto quoted = fields; quoted.last() = '"' + quoted.last();
     write(filename, csv(headers, quoted));
     expect(!SessionWaveformFeatures::readFile(filename, first).success, "unterminated CSV quote is rejected");
@@ -188,7 +199,18 @@ int main(int argc, char **argv)
     expect(SessionWaveformFeatures::readFile(filename, first).success, "UTF-8 BOM does not hide host timestamp header");
     auto validQuoted = fields; validQuoted[headers.indexOf("source")] = "\"fpga\"";
     write(filename, csv(headers, validQuoted));
-    expect(SessionWaveformFeatures::readFile(filename, first).success, "valid quoted CSV fields remain compatible");
+    auto secondRow = fields;
+    secondRow[headers.indexOf("waveform_sequence")] =
+        QString::number(fields[headers.indexOf("waveform_sequence")].toULongLong() + 1);
+    QFile multiRow(filename);
+    check(multiRow.open(QIODevice::WriteOnly | QIODevice::Truncate), "open multi-row feature CSV");
+    const QByteArray multiRowCsv = (headers.join(',') + '\n' + validQuoted.join(',') + '\n' +
+                                    secondRow.join(',') + '\n').toUtf8();
+    check(multiRow.write(multiRowCsv) == multiRowCsv.size(), "write two feature rows");
+    multiRow.close();
+    const auto multiRowResult = SessionWaveformFeatures::readFile(filename, first);
+    expect(multiRowResult.success && multiRowResult.records.size() == 2,
+           "multiple valid feature rows are read with their compiled columns");
     QString csvError;
     const auto escaped = SessionCsv::parseCsvLine(QStringLiteral("\"a,b\",\"a\"\"b\","), &csvError);
     expect(csvError.isEmpty() && escaped == QStringList({"a,b", "a\"b", ""}), "quoted commas, escaped quotes and trailing empty field");

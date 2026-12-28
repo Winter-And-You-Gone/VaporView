@@ -5,6 +5,7 @@
 #include <cmath>
 #include <cstring>
 #include <iostream>
+#include <limits>
 #include <vector>
 
 namespace
@@ -172,6 +173,35 @@ bool checkAmbiguousPayloadOrder()
     return true;
 }
 
+bool checkRoughnessWithNonfiniteSamples()
+{
+    using namespace VaporView;
+    const auto encoding = TcpFloatEncoding::BigEndian;
+    const float nan = std::numeric_limits<float>::quiet_NaN();
+    const float inf = std::numeric_limits<float>::infinity();
+    std::vector<float> alternating, ramp;
+    for (int i = 0; i < 64; ++i) {
+        alternating.insert(alternating.end(), {static_cast<float>(i % 2), nan});
+        ramp.insert(ramp.end(), {static_cast<float>(i), inf});
+    }
+    alternating.resize(4096, nan);
+    ramp.resize(4096, inf);
+    alternating.push_back(1.0e8f);
+    ramp.push_back(-1.0e8f);
+    const auto analysis = analyzeTcpWavePayloadOrder(encodeValues(alternating, encoding), encodeValues(ramp, encoding), encoding);
+    const double rampRoughness = 0.25 / (63.0 * (0.95 - 0.05));
+    ramp[126] = nan; // The 4097th sample must not count toward the minimum.
+    const auto belowMinimum = analyzeTcpWavePayloadOrder(encodeValues(alternating, encoding), encodeValues(ramp, encoding), encoding);
+    if (analysis.order != TcpWavePayloadOrder::RawThenHarmonic || analysis.first_roughness != 2.25 ||
+        std::fabs(analysis.second_roughness - rampRoughness) > 1.0e-14 ||
+        std::fabs(analysis.confidence - 2.25 / rampRoughness) > 1.0e-12 ||
+        belowMinimum.order != TcpWavePayloadOrder::Unknown || !std::isnan(belowMinimum.second_roughness)) {
+        std::cerr << "roughness must use finite samples in arrival order within the first 4096 samples\n";
+        return false;
+    }
+    return true;
+}
+
 }  // namespace
 
 int main()
@@ -212,6 +242,7 @@ int main()
     failures += checkPayloadOrder(VaporView::TcpFloatEncoding::BigEndian) ? 0 : 1;
     failures += checkPayloadOrder(VaporView::TcpFloatEncoding::WordSwappedLittleEndian) ? 0 : 1;
     failures += checkAmbiguousPayloadOrder() ? 0 : 1;
+    failures += checkRoughnessWithNonfiniteSamples() ? 0 : 1;
 
     return failures == 0 ? 0 : 1;
 }

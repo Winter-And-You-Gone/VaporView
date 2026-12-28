@@ -540,6 +540,7 @@ struct MainWindowState
     VaporView::Ground::Devices::LocalDeviceConfig local_device_config_;
     VaporView::Ground::Devices::RemoteSkyLinkConfig remote_sky_link_config_;
     std::unique_ptr<VaporView::Ground::Session::GroundRecordingService> recording_service_;
+    std::atomic_bool recording_status_update_pending_{false};
     std::shared_ptr<VaporView::Ground::Calibration::CalibrationService> calibration_service_;
     std::unique_ptr<VaporView::Ground::Calibration::RealtimePeakBus> calibration_peak_bus_;
     std::unique_ptr<VaporView::Ground::Session::RecordingScheduleController> recording_schedule_controller_;

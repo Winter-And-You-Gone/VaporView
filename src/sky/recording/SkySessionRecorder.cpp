@@ -13,6 +13,7 @@
 #include "shared/session/HarmonicWaveform.h"
 #include "shared/session/FpgaRecordingContinuity.h"
 #include "shared/session/CalibrationRuntime.h"
+#include "shared/concurrency/ThreadPowerPolicy.h"
 #include "FpgaHarmonics.h"
 #include <QJsonDocument>
 #include <QSaveFile>
@@ -100,6 +101,17 @@ QString csvEscape(const QString& value)
     return escaped;
 }
 
+QByteArray encodeCsvRow(const QStringList& fields)
+{
+    QString row;
+    for (qsizetype i = 0; i < fields.size(); ++i) {
+        if (i) row += ',';
+        row += csvEscape(fields.at(i));
+    }
+    row += '\n';
+    return row.toUtf8();
+}
+
 QByteArray encodeLittleEndianFloatPayload(const QVector<float>& samples)
 {
     if (samples.size() > std::numeric_limits<int>::max() / static_cast<int>(sizeof(float)))
@@ -139,7 +151,8 @@ TcpWavePeakSummary summarizeTcpWavePeakSamples(const QByteArray& payload, TcpFlo
     const int sampleCount = payload.size() / static_cast<int>(sizeof(float));
     summary.point_count = static_cast<quint32>(sampleCount);
     const TcpFloatEncoding effectiveEncoding = encoding == TcpFloatEncoding::Unknown
-        ? autoDetectTcpFloatEncoding(payload)
+        ? autoDetectTcpFloatEncoding(QByteArray::fromRawData(payload.constData(),
+              std::min<qsizetype>(payload.size(), 1024 * static_cast<qsizetype>(sizeof(float)))))
         : encoding;
 
     bool hasPeak = false;
@@ -232,6 +245,7 @@ struct SkySessionRecorder::HarmonicWriter
         return !failed;
     }
     void run() {
+        preferEfficiencyCoresForRecordingThread();
         for (;;) {
             Record record{};
             bool hasRecord = false, flush = false, finish = false;
@@ -974,9 +988,7 @@ void SkySessionRecorder::recordDeviceSnapshot(quint64 hostTimeUs,
         resolveEpsilonEcefFromLlh(resolvedEpsilon);
     }
 
-    RecordingOutputDevice output(*storage_, basic_record_file_);
-    QTextStream out(&output);
-    out << SessionSensorCsv::formatRow(
+    const QByteArray row = SessionSensorCsv::formatRow(
         hostTimeUs,
         epsilonHostTimeUs,
         resolvedEpsilon,
@@ -986,9 +998,11 @@ void SkySessionRecorder::recordDeviceSnapshot(quint64 hostTimeUs,
         hc2a,
         hasHc2a && hc2a.valid,
         lidar,
-        hasLidar && lidar.valid);
-    out.flush();
-    if (out.status() != QTextStream::Ok) { markStorageFailure(); return; }
+        hasLidar && lidar.valid).toUtf8();
+    if (storage_->write(basic_record_file_, row.constData(), row.size()) != row.size()) {
+        markStorageFailure();
+        return;
+    }
     ++telemetry_row_count_;
 }
 
@@ -1003,25 +1017,22 @@ void SkySessionRecorder::recordWaveformFeature(const WaveformFeature& feature)
     {
         return;
     }
+    const QByteArray row = QByteArray::number(feature.host_time_us) + ','
+        + QByteArray::number(feature.epsilon_time_us) + ','
+        + QByteArray::number(feature.original_point_count) + ','
+        + QByteArray::number(feature.search_start_index) + ','
+        + QByteArray::number(feature.search_end_index) + ','
+        + QByteArray::number(feature.channel_id) + ','
+        + QByteArray::number(feature.peak, 'f', 6) + ','
+        + QByteArray::number(feature.mean, 'f', 6) + ','
+        + QByteArray::number(feature.rms, 'f', 6) + ','
+        + QByteArray::number(feature.peak_index, 'f', 6) + ','
+        + QByteArray::number(feature.peak_x, 'f', 6) + ','
+        + QByteArray::number(feature.min_value, 'f', 6) + ','
+        + QByteArray::number(feature.max_value, 'f', 6) + ','
+        + QByteArray::number(feature.quality_flags) + ",tcp,harmonic,,,,,\n";
     std::unique_lock<std::mutex> filesLock(files_mutex_);
-    RecordingOutputDevice output(*storage_, feature_record_file_);
-    QTextStream out(&output);
-    out << feature.host_time_us << ','
-        << feature.epsilon_time_us << ','
-        << feature.original_point_count << ','
-        << feature.search_start_index << ','
-        << feature.search_end_index << ','
-        << feature.channel_id << ','
-        << QString::number(feature.peak, 'f', 6) << ','
-        << QString::number(feature.mean, 'f', 6) << ','
-        << QString::number(feature.rms, 'f', 6) << ','
-        << QString::number(feature.peak_index, 'f', 6) << ','
-        << QString::number(feature.peak_x, 'f', 6) << ','
-        << QString::number(feature.min_value, 'f', 6) << ','
-        << QString::number(feature.max_value, 'f', 6) << ','
-        << feature.quality_flags << ",tcp,harmonic,,,,,\n";
-    out.flush();
-    const bool failed = out.status() != QTextStream::Ok;
+    const bool failed = storage_->write(feature_record_file_, row.constData(), row.size()) != row.size();
     filesLock.unlock();
     if (failed) { markStorageFailure(); return; }
     ++waveform_feature_count_;
@@ -1056,19 +1067,11 @@ void SkySessionRecorder::recordTemperatureControllerStatus(quint64 hostTimeUs, c
     }
     VaporView::Session::appendTec103Fields(row, data);
 
-    RecordingOutputDevice output(*storage_, temperature_controller_record_file_);
-    QTextStream out(&output);
-    for (int i = 0; i < row.size(); ++i)
-    {
-        if (i > 0)
-        {
-            out << ',';
-        }
-        out << csvEscape(row.at(i));
+    const QByteArray bytes = encodeCsvRow(row);
+    if (storage_->write(temperature_controller_record_file_, bytes.constData(), bytes.size()) != bytes.size()) {
+        markStorageFailure();
+        return;
     }
-    out << '\n';
-    out.flush();
-    if (out.status() != QTextStream::Ok) { markStorageFailure(); return; }
     ++temperature_controller_count_;
 }
 
@@ -1104,19 +1107,11 @@ void SkySessionRecorder::recordAi8TemperatureControllerStatus(
         << QString::number(data.mainStatusRaw)
         << data.errorMessage;
 
-    RecordingOutputDevice output(*storage_, ai8_temperature_controller_record_file_);
-    QTextStream out(&output);
-    for (int i = 0; i < row.size(); ++i)
-    {
-        if (i > 0)
-        {
-            out << ',';
-        }
-        out << csvEscape(row.at(i));
+    const QByteArray bytes = encodeCsvRow(row);
+    if (storage_->write(ai8_temperature_controller_record_file_, bytes.constData(), bytes.size()) != bytes.size()) {
+        markStorageFailure();
+        return;
     }
-    out << '\n';
-    out.flush();
-    if (out.status() != QTextStream::Ok) { markStorageFailure(); return; }
     ++ai8_temperature_controller_count_;
 }
 
@@ -1370,14 +1365,11 @@ void SkySessionRecorder::appendTcpWavePeakIndexLine(quint64 hostTimeUs,
         return;
     }
 
-    RecordingOutputDevice output(*storage_, waveform_peaks_file_);
-    QTextStream out(&output);
-    out << hostTimeUs << ','
-        << peakValueCsvText(summary.value) << ','
-        << summary.index << ','
-        << summary.point_count << ",0,0\n";
-    out.flush();
-    const bool failed = out.status() != QTextStream::Ok;
+    const QByteArray row = QByteArray::number(hostTimeUs) + ','
+        + peakValueCsvText(summary.value).toUtf8() + ','
+        + QByteArray::number(summary.index) + ','
+        + QByteArray::number(summary.point_count) + ",0,0\n";
+    const bool failed = storage_->write(waveform_peaks_file_, row.constData(), row.size()) != row.size();
     lock.unlock();
     if (failed) markStorageFailure();
 }

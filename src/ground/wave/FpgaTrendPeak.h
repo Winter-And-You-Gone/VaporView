@@ -131,6 +131,6 @@ inline TrendResult trendPeak(const CompletedStream& cycle, double fullPeak)
         const auto& p = cycle.dliaPoints[i];
         return cycle.format == 1 ? std::hypot(double(p.i2),double(p.q2)) : double(p.h2);
     });
-    return {cfg.revision, result.peak};
+    return {cfg.revision, result.peak, cfg.sg && std::isfinite(result.peak) ? fullPeak : qQNaN()};
 }
 }

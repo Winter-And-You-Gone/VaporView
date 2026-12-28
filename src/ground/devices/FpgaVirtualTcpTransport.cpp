@@ -20,6 +20,12 @@ public:
     {
         socket_.setProxy(QNetworkProxy::NoProxy);
         socket_.setReadBufferSize(kBufferLimit);
+        const auto notifyIfOpen = [this] {
+            if (isOpen()) emit inputReady();
+        };
+        connect(&socket_, &QTcpSocket::readyRead, this, notifyIfOpen);
+        connect(&socket_, &QTcpSocket::disconnected, this, notifyIfOpen);
+        connect(&socket_, &QTcpSocket::errorOccurred, this, notifyIfOpen);
         diagnostic_.vendorId = diagnostic_.productId = 0;
         diagnostic_.bulkOutEndpoint = diagnostic_.bulkInEndpoint = 0;
         diagnostic_.fields = {{"mode", FpgaVirtualTcpBackend}, {"locator", locator_}};
@@ -31,6 +37,8 @@ public:
             {"label", QStringLiteral("Virtual FPGA (127.0.0.1:%1)").arg(port_)},
             {"driver", "TCP"}, {"backend", FpgaVirtualTcpBackend}, {"available", port_ != 0}}}}};
     }
+
+    bool supportsInputReadyNotification() const override { return true; }
 
     void waitForInput(int milliseconds) override
     {
@@ -59,9 +67,9 @@ public:
 
     void close() override
     {
-        socket_.abort();
         diagnostic_.detail.clear();
         setState(FpgaUsbTransportState::Offline);
+        socket_.abort();
     }
 
     // Keep the session open until read() surfaces the loss after draining the

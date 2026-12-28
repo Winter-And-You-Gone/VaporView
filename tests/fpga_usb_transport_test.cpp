@@ -1,23 +1,30 @@
 #include "FpgaUsbTransport.h"
 #include "FpgaCyApiTransport.h"
+#include "shared/concurrency/ThreadPowerPolicy.h"
 #include <QCoreApplication>
 #include <QJsonDocument>
 #include <QJsonArray>
 #include <cstdlib>
 #include <iostream>
+#include <thread>
 using namespace VaporView::Ground::Devices;
 static void require(bool v,const char *why) { if(!v) { std::cerr<<why<<'\n'; std::exit(1); } }
-#if defined(Q_OS_WIN) && defined(VAPORVIEW_HAS_CYAPI)
+#ifdef Q_OS_WIN
+#include <QElapsedTimer>
+#include <QEventLoop>
+#include <QTimer>
+#include <QWinEventNotifier>
+#include <qt_windows.h>
 #include "../src/ground/devices/FpgaCyReadQueue.h"
 #include <algorithm>
 #include <cstring>
 #include <deque>
 struct FakeIn {
-    DWORD LastError=ERROR_IO_PENDING, TimeOut=0, NtStatus=0, UsbdStatus=0;
+    DWORD LastError=ERROR_IO_PENDING, TimeOut=5000, NtStatus=0, UsbdStatus=0;
     struct Transfer { PUCHAR data; OVERLAPPED* ov; LONG size; };
     std::deque<Transfer> posted;
     int submitted=0, finished=0, aborted=0, reject=-1;
-    bool cancel=false;
+    bool cancel=false, zeroLength=false;
     PUCHAR BeginDataXfer(PUCHAR data,LONG size,OVERLAPPED* ov) {
         if (submitted==reject) return nullptr;
         require(WaitForSingleObject(ov->hEvent,0)==WAIT_TIMEOUT,"recycled event reset");
@@ -31,6 +38,7 @@ struct FakeIn {
         require(aborted || it==posted.begin(),"finish in USB order");
         posted.erase(it);++finished;
         if (cancel) { length=0; NtStatus=0xc0000120UL; UsbdStatus=0xc0010000UL; return false; }
+        if (zeroLength) length=0;
         return true;
     }
     void Abort() { ++aborted; for (auto x:posted) SetEvent(x.ov->hEvent); }
@@ -39,19 +47,53 @@ static void pipelinedReads() {
     FakeIn ep;
     FpgaCyReadQueue<FakeIn> q;
     QByteArray data;QString error;
+    QElapsedTimer elapsed;
+    elapsed.start();
+    require(!q.pendingHeadEvent(), "no event before the queue is posted");
     require(q.read(ep,data,12,error) && data.isEmpty() && ep.submitted==q.Depth,"queue posted once on timeout");
+    require(elapsed.elapsed() < 1000, "idle read does not wait for endpoint TimeOut");
+    require(q.pendingHeadEvent() == ep.posted.front().ov->hEvent, "wait uses the oldest submitted read");
     SetEvent(ep.posted[1].ov->hEvent);
     require(q.read(ep,data,12,error) && data.isEmpty() && !ep.finished,"later signal cannot skip head");
-    SetEvent(ep.posted.front().ov->hEvent);
+    {
+        QEventLoop loop;
+        QWinEventNotifier notifier(q.pendingHeadEvent());
+        bool activated = false;
+        QObject::connect(&notifier, &QWinEventNotifier::activated, &loop, [&] {
+            notifier.setEnabled(false);
+            activated = true;
+            loop.quit();
+        });
+        QTimer::singleShot(0, &loop, [&] { SetEvent(ep.posted.front().ov->hEvent); });
+        QTimer::singleShot(1000, &loop, &QEventLoop::quit);
+        loop.exec();
+        require(activated, "Qt wakes when the oldest completion event signals");
+    }
+    q.waitForHead(1);
     require(q.read(ep,data,5,error) && data==QByteArray(5,1) && ep.posted.size()==q.Depth,"armed before return");
+    require(!q.pendingHeadEvent(), "buffered remainder takes precedence over an event wait");
     require(q.read(ep,data,12,error) && data==QByteArray(7,1),"smaller read retains remainder");
     require(q.recentFinishGapUs()==0,"remainder does not count as a second completion");
     Sleep(5);
     for(int i=2;i<=2*q.Depth+3;++i) {
-        SetEvent(ep.posted.front().ov->hEvent);
+        const HANDLE head = ep.posted.front().ov->hEvent;
+        const HANDLE next = ep.posted[1].ov->hEvent;
+        require(q.pendingHeadEvent() == head, "wait tracks the current queue head");
+        SetEvent(head);
         require(q.read(ep,data,12,error) && data==QByteArray(12,char(i)),"queued data in order across wrap");
+        require(q.pendingHeadEvent() == next, "completion moves the wait to the next queued transfer");
     }
     require(q.recentFinishGapUs()>=1000,"finish gap includes consumer delay between completions");
+    const auto previousBytes = q.timing.bytes;
+    const auto previousReads = q.timing.reads;
+    const HANDLE next = ep.posted[1].ov->hEvent;
+    ep.zeroLength = true;
+    SetEvent(q.pendingHeadEvent());
+    require(q.read(ep,data,12,error) && data.isEmpty() && error.isEmpty()
+        && q.pendingHeadEvent() == next && ep.posted.size() == q.Depth
+        && q.timing.bytes == previousBytes && q.timing.reads == previousReads + 1
+        && q.timing.retries == 0, "successful zero-byte completion advances and refills the queue");
+    ep.zeroLength = false;
     ep.cancel=true;
     for(int i=0;i<4;++i) {
         SetEvent(ep.posted.front().ov->hEvent);
@@ -64,6 +106,52 @@ static void pipelinedReads() {
     require(!q.read(ep,data,12,error),"partial queue startup fails");
     q.close(ep);
     require(ep.aborted==1 && ep.finished==3 && ep.posted.empty(),"close after partial startup");
+}
+
+static void threadPowerPolicy()
+{
+    using namespace VaporView::ThreadPowerPolicy;
+    const std::vector<CpuSet> topology{{1, 2, 0, 0}, {2, 2, 0, 0},
+        {3, 2, 0, 0}, {4, 2, 0, 0}, {5, 1, 0, 0}, {6, 1, 0, 0},
+        {7, 1, 0, 0}, {8, 1, 0, 0}, {9, 1, 0, 0}, {10, 1, 0, 0},
+        {11, 1, 0, 0}, {12, 1, 0, 0}, {13, 0, 1, 0}, {14, 0, 1, 0}};
+    const auto threeClasses = selectCores(topology);
+    require(threeClasses.heterogeneous && threeClasses.performance == std::vector<ULONG>({1, 2, 3, 4})
+        && threeClasses.efficiency == std::vector<ULONG>({5, 6, 7, 8, 9, 10, 11, 12, 13, 14})
+        && threeClasses.recording == std::vector<ULONG>({5, 6, 7, 8, 9, 10, 11, 12}),
+        "three classes use P for acquisition, regular E for recording, and both efficient tiers for logs");
+    auto restricted = topology;
+    for (auto& cpu : restricted) cpu.allowed = cpu.efficiencyClass != 1;
+    const auto noRegularE = selectCores(restricted);
+    require(noRegularE.heterogeneous && noRegularE.performance == threeClasses.performance
+        && noRegularE.efficiency == std::vector<ULONG>({13, 14}) && noRegularE.recording.empty(),
+        "unavailable regular E cores leave no recording candidates");
+    for (auto& cpu : restricted) cpu.allowed = cpu.efficiencyClass != 2;
+    const auto noPerformance = selectCores(restricted);
+    require(noPerformance.heterogeneous && noPerformance.performance.empty()
+        && noPerformance.recording == threeClasses.recording,
+        "unavailable P cores do not promote regular E cores to performance cores");
+    const auto twoClasses = selectCores({{1, 3, 0, 0}, {2, 1, 1, 0}, {3, 1, 1, 0}});
+    require(twoClasses.performance == std::vector<ULONG>({1})
+        && twoClasses.recording == std::vector<ULONG>({2, 3}) && twoClasses.recording == twoClasses.efficiency,
+        "two classes without a shared performance cache use all efficient cores");
+    const auto sharedCache = selectCores({{1, 3, 0, 0}, {2, 1, 0, 0}, {3, 1, 1, 0}, {4, 1, 0, 1}});
+    require(sharedCache.recording == std::vector<ULONG>({2}),
+        "shared cache distinguishes regular E cores when both efficiency tiers have the same class");
+    const auto blockedSharedCache = selectCores({{1, 3, 0, 0}, {2, 1, 0, 0, false}, {3, 1, 1, 0}});
+    require(blockedSharedCache.efficiency == std::vector<ULONG>({3}) && blockedSharedCache.recording.empty(),
+        "unavailable cache-sharing E cores leave no recording candidates in the two-class topology");
+    const auto homogeneous = selectCores({{1, 0, 0, 0}, {2, 0, 0, 0}});
+    require(!homogeneous.heterogeneous && homogeneous.performance.empty()
+        && homogeneous.efficiency.empty() && homogeneous.recording.empty(),
+        "homogeneous CPU leaves thread CPU sets unrestricted");
+
+    std::thread worker([] {
+        VaporView::preferPerformanceCoresForCurrentThread();
+        VaporView::preferEfficiencyCoresForRecordingThread();
+        VaporView::applyBackgroundEcoQosToCurrentThread();
+    });
+    worker.join();
 }
 #endif
 int main(int argc,char **argv)
@@ -86,8 +174,9 @@ int main(int argc,char **argv)
         hardware->close();require(!hardware->isOpen(),"hardware probe releases USB");
         return 0;
     }
-#if defined(Q_OS_WIN) && defined(VAPORVIEW_HAS_CYAPI)
+#ifdef Q_OS_WIN
     pipelinedReads();
+    threadPowerPolicy();
 #endif
     auto replay=makeFpgaUsbReplayTransport(QByteArray::fromHex("0102030405060708"));
     QByteArray b;

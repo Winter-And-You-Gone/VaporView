@@ -56,6 +56,13 @@ VaporView::Ground::Devices::FpgaDeviceController *MainWindow::testFpgaController
     return state_->fpga_session_.controller();
 }
 
+void MainWindow::testEmitRealtimePeakTrend(quint16 source, quint32 cycle, quint64 tick,
+                                           quint64 hostUs, double peak, double raw)
+{
+    emit state_->calibration_peak_bus_->cycleTrendReady(source, cycle, tick, hostUs, peak, raw,
+        VaporView::FpgaWave::settingsFor(source & 1).revision);
+}
+
 VaporView::Ground::Devices::RemoteSkyController *MainWindow::testRemoteSkyController()
 {
     return state_->remote_sky_controller_.get();
@@ -64,7 +71,10 @@ VaporView::Ground::Devices::RemoteSkyController *MainWindow::testRemoteSkyContro
 
 void MainWindow::logFpgaDiagnostic(const QString &message, VaporView::LogLevel level)
 {
-    publishGroundLog(level, QStringLiteral("fpga.control"), QStringLiteral("fpga_operation"), message);
+    QVariantMap fields;
+    if (level >= VaporView::LogLevel::Error)
+        fields.insert(QStringLiteral("error_code"), QStringLiteral("FPGA_OPERATION_FAILED"));
+    publishGroundLog(level, QStringLiteral("fpga.control"), QStringLiteral("fpga_operation"), message, fields);
 }
 
 void MainWindow::scheduleFpgaDeviceConfigUi()

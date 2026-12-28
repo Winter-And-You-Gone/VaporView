@@ -1,3 +1,4 @@
+#include "ground/wave/FpgaTrendPeak.h"
 #include "SimulatorSounding.h"
 #include "ground/widgets/EnvironmentValueFormat.h"
 #include "shared/theme/SingleLevelPopupMenu.h"
@@ -1433,9 +1434,9 @@ static void remoteHomeActions()
     require(raw->text().contains("Start")&&harmonic->text().contains("Start"),"both monitor controls translate");
     monitor->setEnglish(false);
     registers[QString::number(0x6210)]=921600;status["registers"]=registers;
-    send(MsgType::FpgaStatus,FpgaRemote::encodeStatus(status));processFor(50);
+    send(MsgType::FpgaStatus,FpgaRemote::encodeStatus(status));
     auto *baud=window.findChild<QComboBox*>("deviceEpsilonBaudComboFpgaEditor");
-    require(baud&&!baud->isEnabled()&&baud->currentText()=="921600","connected remote device locks its inline baud editor");
+    require(waitUntil([&]{return baud&&!baud->isEnabled()&&baud->currentText()=="921600";}),"connected remote device locks its inline baud editor");
     const auto presets=window.testLocalDeviceConfigSnapshot();
     const int stopCount=requests.size();epsilon->click();
     require(waitUntil([&]{return requests.size()==stopCount+1;}),"disconnect sends one device stop");
@@ -2629,6 +2630,7 @@ static void harmonicHomeGraphs()
         path->setCurrentIndex(path->findData("fpga_relay"));
         auto *monitor = window.findChild<TcpWavePanel*>();
         auto *page = window.findChild<FpgaControlPage*>();
+        require(monitor && page, "FPGA home trend consumers exist");
         window.findChild<QStackedWidget*>("mainPageStack")->setCurrentIndex(0);
         window.resize(1280, 800);
         window.show();
@@ -2870,7 +2872,8 @@ static void harmonicHomeGraphs()
         for (int channel = 0; channel < 2; ++channel) {
             wave.source = 0x30 + channel;
             page->updateWaveform(wave);
-            emit page->simulationCycleTrendReady(wave.source, wave.cycleId, wave.timestamp, 1000000, 0.2, 0.2);
+            emit page->simulationCycleTrendReady(wave.source, wave.cycleId, wave.timestamp, 1000000, 0.2, 0.2,
+                VaporView::FpgaWave::settingsFor(wave.source & 1).revision);
             QVector<double> adc(10 + channel, channel + 1.0);
             monitor->setFpgaWaveform(0x20 + channel, {adc}, {"ADC"}, "preview", 128, true);
             monitor->appendWaterSample(channel, QString::number(channel), 1000, 10 + channel, 5);
@@ -3056,6 +3059,40 @@ static void harmonicHomeGraphs()
                 }
             }
         }
+        // Exercise queue ordering independently of the user-selected rolling average.
+        const auto previousSettings = VaporView::FpgaWave::settingsFor(1);
+        auto singleCycle = previousSettings;
+        singleCycle.average = false;
+        VaporView::FpgaWave::configureChannel(1, singleCycle);
+        const int initialPeakCount = monitor->testPeakValues(1).size();
+        int peakCountAtBoundary = -1;
+        std::thread trendProducer([&] {
+            for (int cycle = 0; cycle < 96; ++cycle)
+            {
+                if (cycle == 48)
+                {
+                    QMetaObject::invokeMethod(&window, [&] {
+                        peakCountAtBoundary = monitor->testPeakValues(1).size();
+                    }, Qt::QueuedConnection);
+                }
+                window.testEmitRealtimePeakTrend(0x31, quint32(cycle + 10),
+                    quint64(cycle + 10), quint64(2000000 + cycle), cycle / 10.0, cycle / 10.0);
+            }
+        });
+        trendProducer.join();
+        require(waitUntil([&] { return monitor->testPeakValues(1).size() == initialPeakCount + 96; }),
+                "queued trend delivery preserves all 96 cycle points");
+        require(peakCountAtBoundary == initialPeakCount + 48,
+                "an intervening GUI event runs before the later trend points arrive");
+        const auto burstPeaks = monitor->testPeakValues(1).mid(initialPeakCount);
+        require(burstPeaks.first() == 0.0f && burstPeaks.last() == 9.5f,
+                "queued trend delivery preserves the first and last peak values");
+        for (int cycle = 0; cycle < burstPeaks.size(); ++cycle)
+        {
+            require(burstPeaks.at(cycle) == float(cycle / 10.0),
+                    "queued trend delivery preserves every peak value in arrival order");
+        }
+        VaporView::FpgaWave::configureChannel(1, previousSettings);
         stack->setCurrentIndex(0);
         monitor->setEnglish(false);
         path->setCurrentIndex(path->findData("direct_devices")); processFor(50);
@@ -3320,6 +3357,12 @@ static void relayConfigurationPresentation()
         "simulated DLIA supplies the additional H2 home graph");
     auto *monitor=window.findChild<TcpWavePanel*>();
     auto *page=window.findChild<FpgaControlPage*>();
+    // Stop the periodic fixture before injecting deterministic cycles into the same panel.
+    simulate({{"op","acquisition"},{"enabled",false}});
+    auto *trigger = page->findChild<QCheckBox*>("fpgaWaveformTrigger");
+    require(trigger, "waveform trigger alignment control exists");
+    trigger->setChecked(false);
+    QApplication::processEvents();
     QMetaObject::invokeMethod(monitor,"onClearPeakPlotClicked");
     VaporView::FpgaWave::CompletedStream full;full.source=0x30;full.format=0;full.bytesPerPoint=8;
     full.totalPoints=2002;full.complete=true;full.cycleId=9001;full.timestamp=900100;
@@ -3327,11 +3370,27 @@ static void relayConfigurationPresentation()
         char word[4];qToLittleEndian<qint32>(i==1?1000:i==3?2:i==5?0:10,reinterpret_cast<uchar*>(word));full.pointBytes.append(word,4);
         qToLittleEndian<qint32>(i==1?1234:i==3?20:i==5?99999:-5,reinterpret_cast<uchar*>(word));full.pointBytes.append(word,4);
     }
+    const auto previousSettings = VaporView::FpgaWave::settingsFor(0);
+    auto singleCycle = previousSettings;
+    singleCycle.sg = singleCycle.average = false;
+    singleCycle.reference = {1, 2, false};
+    VaporView::FpgaWave::configureChannel(0, singleCycle);
+    const auto publishCycle = [page](const VaporView::FpgaWave::CompletedStream& cycle) {
+        const auto peak = VaporView::FpgaWave::trendPeak(cycle, VaporView::FpgaWave::normalizedCyclePeak(cycle));
+        emit page->simulationCycleTrendReady(cycle.source, cycle.cycleId, cycle.timestamp,
+                                             1000000, peak.peak, peak.unfiltered, peak.key);
+    };
+    VaporView::FpgaWave::decodePointBytes(full);
     page->updateWaveform(full);
-    require(monitor->testPeakValues()==QVector<float>({99999.f/1000}),"cycle-normalized peak uses full resolution before display decimation");
-    require(monitor->testHarmonicSamples().size()>3&&monitor->testHarmonicSamples().first()==-0.005f&&monitor->testHarmonicSamples()[3]==-0.005f,
+
+    require(monitor->testHarmonicSamples().size()==2002 && monitor->testHarmonicSamples().first()==-0.005f
+        && monitor->testHarmonicSamples()[3]==0.020f && monitor->testHarmonicSamples()[5]==99999.f/1000,
         "home waveform retains H2 shape across local reference minima");
+    publishCycle(full);
+    require(waitUntil([&]{return monitor->testPeakValues()==QVector<float>({99999.f/1000});}),"cycle-normalized peak uses full resolution before display decimation");
     page->setLanguage(true);page->setLanguage(false);page->updateWaveform(full);
+    publishCycle(full);
+    QApplication::processEvents();
     require(monitor->testPeakValues()==QVector<float>({99999.f/1000}),"FPGA rerender and repeated cycle do not duplicate trend entries");
     const auto h1Before=monitor->testFirstHarmonicSamples();
     const auto h2Before=monitor->testSecondHarmonicSamples();
@@ -3343,7 +3402,9 @@ static void relayConfigurationPresentation()
     require(monitor->testFirstHarmonicSamples().isEmpty()&&monitor->testSecondHarmonicSamples().isEmpty()
         &&window.findChild<QWidget*>("tcpWaveHarmonicPlot")->property("sampleCount").toInt()==0,
         "incomplete DLIA clears all three home harmonic graphs through the shared validated display");
-    require(monitor->testPeakValues().size()==2&&std::isnan(monitor->testPeakValues().last()),"missing DLIA fragments create a trend gap");
+    publishCycle(partial);
+    require(waitUntil([&]{return monitor->testPeakValues().size()==2&&std::isnan(monitor->testPeakValues().last());}),"missing DLIA fragments create a trend gap");
+    VaporView::FpgaWave::configureChannel(0, previousSettings);
     window.findChild<FpgaControlPage*>()->setUiTestState(false);
     stack->setCurrentWidget(configPage);
     require(!window.findChild<QComboBox*>("devicePressureSourceCombo") && !window.findChild<QComboBox*>("deviceHumiditySourceCombo"),

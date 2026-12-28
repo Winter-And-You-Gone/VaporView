@@ -56,7 +56,11 @@ void RealtimePeakBus::publish(quint64 host,const FpgaWave::CompletedStream& s,co
     r.rawWave=s.calibrationWave;
     emit peakReady(r);
     const double raw = r.feature.invalidReason().isEmpty() ? r.feature.peak : qQNaN();
-    const auto trend = VaporView::FpgaWave::trendPeak(s, raw);
+    auto trend = VaporView::FpgaWave::trendPeak(s, raw);
+    // A remote feature packet carries a validated full-cycle maximum, not samples.
+    if (r.remotePreview && s.hasFullCyclePeak && s.normalizedFeature && s.dliaPoints.isEmpty() &&
+        s.complete && !s.partial && !s.preview && !s.overflow && !s.continuityError)
+        trend.peak = raw;
     emit cycleTrendReady(s.source, s.cycleId, s.timestamp, host,
         trend.peak, trend.unfiltered, trend.key);
 }

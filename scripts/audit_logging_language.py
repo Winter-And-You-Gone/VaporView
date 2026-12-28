@@ -461,7 +461,7 @@ def field_values(text: str, key: str) -> List[str]:
 
 
 def looks_like_log_field_pair_context(text: str, offset: int) -> bool:
-    prefix = text[max(0, offset - 180):offset]
+    prefix = text[max(0, offset - 180):offset].rsplit(";", 1)[-1]
     return ".fields" in prefix or bool(LOG_FIELD_CONTEXT_RE.search(prefix))
 
 
@@ -790,6 +790,13 @@ def assert_issue_codes(label: str, fixture: str, expected_present: set[str], exp
 
 
 def run_self_test() -> List[Issue]:
+    # A preceding field lookup must not turn a subsequent enum list into log keys.
+    unrelated = 'auto fix = s.fields.value("fix"); QStringList names{'
+    if looks_like_log_field_pair_context(unrelated, len(unrelated)):
+        raise AssertionError("log field context crossed a statement boundary")
+    direct = "record.fields = {"
+    if not looks_like_log_field_pair_context(direct, len(direct)):
+        raise AssertionError("direct field initializer not recognized")
     bad_fixture = r'''
 void bad(LogService& logService, const QString& message) {
     const bool warning = message.contains(QStringLiteral("failed"), Qt::CaseInsensitive);

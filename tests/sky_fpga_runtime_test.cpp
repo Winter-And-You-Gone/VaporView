@@ -15,8 +15,11 @@
 #include <QDateTime>
 #include <QMutex>
 #include <QMutexLocker>
+#include <QUuid>
 #include <cmath>
+#include <cstring>
 #include <limits>
+#include <thread>
 
 namespace VaporView {
 class SkyRuntimeEpsilonContextTestAccess {
@@ -53,6 +56,26 @@ public:
         runtime.device_manager_.setState(SkyDeviceId::Ai8TemperatureController, DeviceState::Error);
         runtime.device_manager_.ai8_temperature_controller_status_.last_data_time_us = 1;
         runtime.sendAi8TemperatureControllerStatus();
+    }
+    static bool featureBatchActive(const SkyRuntime& runtime) {
+        return runtime.fpga_feature_timer_.isActive();
+    }
+    static bool telemetryTimerTypes(const SkyRuntime& runtime) {
+#ifdef Q_OS_WIN
+        constexpr int coarseInterval = 21;
+#else
+        constexpr int coarseInterval = 20;
+#endif
+        return runtime.basic_timer_.timerType() == Qt::CoarseTimer
+            && runtime.basic_timer_.interval() == coarseInterval
+            && runtime.waveform_timer_.timerType() == Qt::PreciseTimer
+            && runtime.waveform_timer_.interval() == 10
+            && runtime.heartbeat_timer_.timerType() == Qt::CoarseTimer
+            && runtime.status_timer_.timerType() == Qt::CoarseTimer
+            && runtime.fpga_feature_timer_.interval() == coarseInterval;
+    }
+    static bool rawDecodePending(const SkyDeviceManager& manager) {
+        return manager.latest_raw_waveform_dirty_;
     }
 };
 class SkyRuntimeStorageFailureTestAccess {
@@ -783,6 +806,215 @@ static void ppkObservationRoutingTest(SensorTransportPath path, bool directEpsil
     runtime.stop();
 }
 
+static void batchedCalibrationFeaturesTest()
+{
+    QTemporaryDir root;
+    SkyRuntimeOptions options;
+    options.config_path = root.filePath("sky_config.json");
+    options.recording_directory = root.path();
+    options.telemetry_tcp_port = 0;
+    auto config = SkyConfig::defaults();
+    config.telemetry.basic_rate_hz = 50.0;
+    config.telemetry.waveform_rate_hz = 100.0;
+    require(config.saveToFile(options.config_path), "save isolated calibration configuration");
+    SkyRuntime runtime(options);
+    require(runtime.start(), "start calibration batch fixture");
+    require(SkyRuntimeEpsilonContextTestAccess::telemetryTimerTypes(runtime),
+            "only sub-20 ms telemetry uses high precision, including the Win32 20 ms boundary");
+    const auto run = QUuid::createUuid().toString(QUuid::WithoutBraces);
+    DeviceOperationRequest request;
+    request.request_id = 1;
+    request.device_id = SkyDeviceId::Fpga;
+    request.operation = DeviceOperation::FpgaControl;
+    request.payload = FpgaRemote::encodeControl(
+        {{"op", "calibration_waves"}, {"run", run}, {"wavelength", 816}, {"enabled", true}});
+    CommandMessage command;
+    command.command_id = CommandId::DeviceOperation;
+    command.command_seq = 1;
+    command.payload = TelemetryCodec::serializeDeviceOperationRequest(request);
+    bool started = false;
+    runtime.submitCommand(command, [&](const SkyCommandResult& result) {
+        require(result.ack.error_code == CommandErrorCode::Ok, "start calibration evidence via FPGA command");
+        started = true;
+    });
+    waitUntil([&] { return started; }, "calibration acquisition is armed");
+    auto* manager = runtime.findChild<SkyDeviceManager*>();
+    require(manager && !SkyRuntimeEpsilonContextTestAccess::featureBatchActive(runtime),
+            "empty calibration feature batch has no timer");
+
+    FpgaWave::CompletedStream stream;
+    stream.source = 0x31;
+    stream.message = 0x1001;
+    stream.complete = true;
+    stream.totalPoints = 1;
+    stream.timestamp = 1;
+    stream.dliaPoints.resize(1);
+    stream.normalizedFeature.emplace();
+    stream.normalizedFeature->peak = 2.5;
+    stream.normalizedFeature->peakIndex = 0;
+    stream.normalizedFeature->validPoints = 1;
+    constexpr quint64 hostTime = 1700000000000000ULL;
+    const auto feature = FpgaRemote::encodeCycleFeatureObject(hostTime, stream);
+    require(!feature.isEmpty() && QJsonDocument(feature).toJson(QJsonDocument::Compact)
+            == FpgaRemote::encodeCycleFeature(hostTime, stream), "object encoder preserves the cycle feature wire payload");
+
+    const auto deliver = [&](quint32 first, quint32 last) {
+        std::thread producer([&] {
+            for (quint32 cycle = first; cycle <= last; ++cycle) {
+                stream.cycleId = cycle;
+                emit manager->fpgaHarmonicCycleReady(hostTime, stream);
+            }
+        });
+        producer.join();
+    };
+    QVector<quint32> received;
+    QObject::connect(&runtime, &SkyRuntime::telemetryFrameReady, manager, [&](MsgType type, const QByteArray& payload) {
+        if (type != MsgType::FpgaCycleFeature) return;
+        quint64 host = 0;
+        FpgaWave::CompletedStream parsed;
+        require(FpgaRemote::parseCycleFeature(payload, host, parsed) && host == hostTime
+                && parsed.calibrationWave.value("run").toString() == run,
+                "batched calibration feature retains its evidence reference");
+        received.append(parsed.cycleId);
+        require(parsed.featureSequence == quint64(received.size()), "batched feature sequences stay contiguous");
+        if (received.size() == 1) deliver(3, 3);
+    });
+    deliver(1, 2);
+    require(!SkyRuntimeEpsilonContextTestAccess::featureBatchActive(runtime),
+            "worker queues activation on the runtime thread");
+    waitUntil([&] {
+        return received.size() == 3 && !SkyRuntimeEpsilonContextTestAccess::featureBatchActive(runtime);
+    }, "feature pushed during a drain is sent before the timer stops");
+    deliver(4, 4);
+    waitUntil([&] {
+        return received.size() == 4 && !SkyRuntimeEpsilonContextTestAccess::featureBatchActive(runtime);
+    }, "an idle batch wakes and sends the last feature");
+    require(received == QVector<quint32>({1, 2, 3, 4}), "calibration features arrive once and in order");
+    deliver(5, 5);
+    require(received.size() == 4 && !SkyRuntimeEpsilonContextTestAccess::featureBatchActive(runtime),
+            "calibration tail is queued without waiting for the batch timer");
+    runtime.stop();
+    require(received == QVector<quint32>({1, 2, 3, 4, 5}),
+            "stopping synchronously sends the queued calibration tail");
+}
+
+static void relayFeatureTailTest()
+{
+    QTemporaryDir root;
+    SkyRuntimeOptions options;
+    options.config_path = root.filePath("sky_config.json");
+    options.telemetry_host = QStringLiteral("127.0.0.1");
+    options.telemetry_tcp_port = 0;
+    auto config = SkyConfig::defaults();
+    config.sensor_transport_path = SensorTransportPath::FpgaRelay;
+    config.fpga.enabled = true;
+    require(config.saveToFile(options.config_path), "save isolated FPGA relay configuration");
+    SkyRuntime runtime(options);
+    quint16 telemetryPort = 0;
+    bool accepted = false;
+    QObject::connect(&runtime, &SkyRuntime::logRecord, [&](const LogRecord& record) {
+        const auto event = record.fields.value("event").toString();
+        if (event == "telemetry_tcp_server_listening") telemetryPort = record.fields.value("local_port").toUInt();
+        if (event == "telemetry_tcp_client_connected") accepted = true;
+    });
+    require(runtime.start() && telemetryPort, "start FPGA relay with a TCP link");
+    QTcpSocket radio;
+    radio.connectToHost(QHostAddress::LocalHost, telemetryPort);
+    waitUntil([&] { return accepted; }, "connect the FPGA relay tail receiver");
+
+    QVector<QByteArray> sent;
+    QObject::connect(&runtime, &SkyRuntime::telemetryFrameReady, &radio, [&](MsgType type, const QByteArray& payload) {
+        if (type == MsgType::FpgaCycleFeature) sent.append(payload);
+    });
+    auto* manager = runtime.findChild<SkyDeviceManager*>();
+    require(manager, "relay runtime exposes the FPGA source");
+    FpgaWave::CompletedStream stream;
+    stream.totalPoints = 1;
+    stream.timestamp = 1;
+    stream.normalizedFeature.emplace();
+    stream.normalizedFeature->peak = 2.5;
+    stream.normalizedFeature->peakIndex = 0;
+    stream.normalizedFeature->validPoints = 1;
+    constexpr quint64 hostTime = 1700000000000000ULL;
+    for (const quint16 channel : {0x31, 0x30}) {
+        stream.source = channel;
+        stream.cycleId = channel;
+        emit manager->fpgaHarmonicCycleReady(hostTime, stream);
+    }
+    require(sent.isEmpty() && !SkyRuntimeEpsilonContextTestAccess::featureBatchActive(runtime),
+            "both latest channels are waiting for the feature timer");
+    runtime.stop();
+    require(sent.size() == 2, "stopping synchronously sends both latest channels");
+    QString streamId;
+    for (qsizetype i = 0; i < sent.size(); ++i) {
+        FpgaWave::CompletedStream parsed;
+        quint64 host = 0;
+        const bool parsedOk = FpgaRemote::parseCycleFeature(sent.at(i), host, parsed);
+        require(parsedOk && host == hostTime
+                && parsed.source == 0x30 + i && parsed.cycleId == parsed.source
+                && parsed.featureSequence == quint64(i + 1) && !parsed.featureStreamId.isEmpty(),
+                "relay tail uses channel order, contiguous sequences and the original feature fields");
+        if (i == 0) streamId = parsed.featureStreamId;
+        require(parsed.featureStreamId == streamId, "both relay channels keep the same stream ID");
+    }
+    TelemetryCodec codec;
+    QVector<QByteArray> received;
+    waitUntil([&] {
+        for (const auto& frame : codec.feedBytes(radio.readAll())) {
+            if (frame.type == MsgType::FpgaCycleFeature) received.append(frame.payload);
+        }
+        return radio.state() == QAbstractSocket::UnconnectedState;
+    }, "relay TCP link closes after transmitting the shutdown tail");
+    require(received == sent, "TCP peer receives both relay tails in order");
+}
+
+static void lazyTcpWaveformTest()
+{
+    QTcpServer server;
+    require(server.listen(QHostAddress::LocalHost), "listen for Wave TCP fixture");
+    SkyDeviceManager manager;
+    auto config = SkyConfig::defaults();
+    config.sensor_transport_path = SensorTransportPath::DirectDevices;
+    config.wave_tcp.enabled = true;
+    config.wave_tcp.host = QStringLiteral("127.0.0.1");
+    config.wave_tcp.port = server.serverPort();
+    manager.loadConfig(config);
+    require(manager.connectDevice(SkyDeviceId::WaveTcp), "connect Wave TCP fixture");
+    waitUntil([&] {
+        return server.hasPendingConnections() && manager.status(SkyDeviceId::WaveTcp).state == DeviceState::Connected;
+    }, "Wave TCP fixture established");
+    auto* peer = server.nextPendingConnection();
+    const auto payloadWithHeader = [](const QVector<float>& samples) {
+        QByteArray bytes(4 + samples.size() * 4, Qt::Uninitialized);
+        qToLittleEndian<quint32>(quint32(samples.size() * 4), bytes.data());
+        for (qsizetype i = 0; i < samples.size(); ++i) {
+            quint32 bits;
+            std::memcpy(&bits, &samples.at(i), sizeof(bits));
+            qToLittleEndian(bits, bytes.data() + 4 + i * 4);
+        }
+        return bytes;
+    };
+    const QVector<float> harmonic{-0.5f, 0.25f, 1.25f, 2.0f, 1.75f, 0.5f};
+    const auto harmonicBytes = payloadWithHeader(harmonic);
+    const QVector<float> raw{-4.5f, 3.25f, 12.0f};
+    const QVector<float> nextRaw{0.25f, -2.0f, 0.75f, 1.125f};
+    const auto third = payloadWithHeader(nextRaw) + harmonicBytes;
+    const auto batch = payloadWithHeader({1, 2, 3}) + harmonicBytes
+        + payloadWithHeader(raw) + harmonicBytes + third.left(7);
+    require(peer->write(batch) == batch.size(), "send two Wave TCP frames and a partial tail");
+    waitUntil([&] { return manager.status(SkyDeviceId::WaveTcp).rx_count == 2; }, "receive complete frames from TCP batch");
+    require(SkyRuntimeEpsilonContextTestAccess::rawDecodePending(manager) && manager.latestWaveform() == harmonic,
+            "harmonic samples are available while raw samples remain encoded");
+    require(manager.latestRawWaveform() == raw && !SkyRuntimeEpsilonContextTestAccess::rawDecodePending(manager)
+            && manager.latestRawWaveform() == raw, "first raw read decodes the latest frame and caches the result");
+    require(peer->write(third.mid(7)) == third.size() - 7, "finish the buffered third Wave TCP frame");
+    waitUntil([&] { return manager.status(SkyDeviceId::WaveTcp).rx_count == 3; }, "batch compaction preserves the partial frame");
+    require(SkyRuntimeEpsilonContextTestAccess::rawDecodePending(manager) && manager.latestRawWaveform() == nextRaw,
+            "new frame replaces cached samples without changing decoded values");
+    manager.disconnectDevice(SkyDeviceId::WaveTcp);
+    require(manager.latestRawWaveform().isEmpty(), "disconnect invalidates raw waveform cache");
+}
+
 static void airborneWaterPreviewTest()
 {
     QTemporaryDir root;
@@ -1070,6 +1302,9 @@ int main(int argc,char **argv)
         return 0;
     }
     if (!app.arguments().contains("--discovery-only")) {
+        batchedCalibrationFeaturesTest();
+        relayFeatureTailTest();
+        lazyTcpWaveformTest();
         airborneWaterPreviewTest();
         tcpStatusThrottleTest();
         bunchedWaveformPreviewsTest();

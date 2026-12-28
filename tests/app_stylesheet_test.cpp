@@ -75,6 +75,36 @@ void testShadowLayoutUpdates()
     auto *shadow = host->findChild<QWidget *>(
         QString::fromLatin1(VaporView::kTopLevelCardShadowLayerName), Qt::FindDirectChildrenOnly);
     require(shadow && shadow->isVisible(), "card shadow layer is visible");
+    require(shadow->property("vaporViewTopLevelCardShadowCardCount").toInt() == 1 &&
+                shadow->property("vaporViewTopLevelCardShadowColor").isValid(),
+            "shadow layer keeps its public card count and color properties");
+    const auto renderShadow = [shadow](const QRect& source) {
+        QImage image(source.size(), QImage::Format_ARGB32_Premultiplied);
+        image.fill(Qt::transparent);
+        shadow->render(&image, QPoint(), QRegion(source), QWidget::RenderFlags{});
+        return image;
+    };
+    const auto nonTransparentPixels = [](const QImage& image) {
+        int count = 0;
+        for (int y = 0; y < image.height(); ++y)
+        {
+            for (int x = 0; x < image.width(); ++x)
+            {
+                if (qAlpha(image.pixel(x, y)) != 0) ++count;
+            }
+        }
+        return count;
+    };
+    const QRect interior(card->x() + 20, card->y() + 20, 30, 25);
+    require(nonTransparentPixels(renderShadow(interior)) == 0,
+            "a dirty rectangle within the safe card interior leaves every pixel transparent");
+    const QRect edge(card->x() + 20, card->geometry().bottom() - 4, 60, 24);
+    const QImage edgeRender = renderShadow(edge);
+    require(nonTransparentPixels(edgeRender) > 0,
+            "a dirty rectangle crossing the bottom card edge paints the shadow");
+    require(edgeRender == renderShadow(shadow->rect()).copy(edge),
+            "a cross-edge repaint matches the corresponding pixels of the full shadow");
+
     PaintEvents paints;
     shadow->installEventFilter(&paints);
     QEvent layoutRequest(QEvent::LayoutRequest);

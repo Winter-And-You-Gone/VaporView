@@ -658,6 +658,19 @@ void testLegacyWaveformCatalogAndPeakCache()
     require(cached.success && cached.peakValues == fullPeaks.peakValues,
             "waveform peak cache round-trips recorded values");
 
+    QFile cacheFile(metadata.waveformPeaksCsvFilename);
+    require(cacheFile.open(QIODevice::ReadOnly), "open the existing peak cache");
+    const QByteArray originalCache = cacheFile.readAll();
+    cacheFile.close();
+    const auto cancelFlag = std::make_shared<std::atomic_bool>(false);
+    VaporView::Ground::SessionWaveformRepository::cancelPeakSeriesTask(cancelFlag);
+    require(!VaporView::Ground::SessionWaveformRepository::writeCachedPeakSeries(
+                catalogResult.catalog, fullPeaks.timestampsUs, {8.0f, 9.0f}, cancelFlag),
+            "a cancelled peak series cannot write its cache");
+    require(cacheFile.open(QIODevice::ReadOnly) && cacheFile.readAll() == originalCache,
+            "the cancelled write preserves the existing cache byte for byte");
+    cacheFile.close();
+
     QTemporaryDir outside;
     const QString victimPath = outside.filePath(QStringLiteral("victim.txt"));
     QFile victim(victimPath);

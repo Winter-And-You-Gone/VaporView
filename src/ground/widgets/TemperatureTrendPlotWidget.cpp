@@ -15,6 +15,7 @@
 #include <QTimer>
 #include <QShowEvent>
 #include <QHideEvent>
+#include <QVariant>
 
 #include <algorithm>
 #include <cmath>
@@ -36,6 +37,18 @@ constexpr qreal kXAxisTickLength = 4.0;
 constexpr qreal kXAxisLabelGapAfterTick = 2.0;
 constexpr qreal kTargetTemperatureGuideLineWidth = 1.0;
 constexpr double kTimeAxisSecondsPerInterval = 1.0;
+
+void setPropertyIfChanged(QWidget *w, const char *name, const QVariant& value)
+{
+    const QVariant previous = w->property(name);
+    if (previous.isValid() && previous.metaType() == value.metaType() &&
+        (previous == value || (value.metaType().id() == QMetaType::Double &&
+                              std::isnan(previous.toDouble()) && std::isnan(value.toDouble()))))
+    {
+        return;
+    }
+    w->setProperty(name, value);
+}
 
 double localClockSeconds()
 {
@@ -263,19 +276,18 @@ void TemperatureTrendPlotWidget::paintEvent(QPaintEvent *event)
     painter.setPen(text);
     const int kYAxisTicks = yAxisIntervals();
     const QRectF plotRect = plotAreaRect();
-    setProperty("plotAreaLeft", plotRect.left());
-    setProperty("plotAreaTop", plotRect.top());
-    setProperty("plotAreaRight", plotRect.right());
-    setProperty("plotAreaBottom", plotRect.bottom());
-    setProperty("yAxisTickCount", kYAxisTicks + 1);
-    setProperty("latestSampleX", std::numeric_limits<double>::quiet_NaN());
+    setPropertyIfChanged(this, "plotAreaLeft", plotRect.left());
+    setPropertyIfChanged(this, "plotAreaTop", plotRect.top());
+    setPropertyIfChanged(this, "plotAreaRight", plotRect.right());
+    setPropertyIfChanged(this, "plotAreaBottom", plotRect.bottom());
+    setPropertyIfChanged(this, "yAxisTickCount", kYAxisTicks + 1);
     const qreal timeAxisMinimumTickSpacing = timeAxisLabelWidth(axisFm, overview_time_axis_) + kTimeXAxisLabelGap;
     const bool abbreviateTimes = overview_time_axis_ || property("compactTimeTicks").toBool();
     const int xAxisLabelCount = xAxisTickCount(plotRect.width(), axisFm);
     const int xAxisIntervals = std::max(1, xAxisLabelCount - 1);
-    setProperty("xAxisTickCount", xAxisLabelCount);
-    setProperty("xAxisTimeMinimumTickSpacing",
-                time_axis_enabled_ ? timeAxisMinimumTickSpacing : 0.0);
+    setPropertyIfChanged(this, "xAxisTickCount", xAxisLabelCount);
+    setPropertyIfChanged(this, "xAxisTimeMinimumTickSpacing",
+                         time_axis_enabled_ ? timeAxisMinimumTickSpacing : 0.0);
     const double now = localClockSeconds();
     auto xAxisRange = [this, now, xAxisIntervals](int sampleCount) {
         if (!time_axis_enabled_)
@@ -285,27 +297,27 @@ void TemperatureTrendPlotWidget::paintEvent(QPaintEvent *event)
         return visibleTimeRange(now, xAxisIntervals);
     };
     const auto [minValue, maxValue] = visibleTemperatureAxisRange(now);
-    setProperty("yAxisMinC", minValue);
-    setProperty("yAxisMaxC", maxValue);
+    setPropertyIfChanged(this, "yAxisMinC", minValue);
+    setPropertyIfChanged(this, "yAxisMaxC", maxValue);
     auto drawGridAndAxes = [&](double minValue,
                                double maxValue,
                                int sampleCount) {
         const auto [xMin, xMax] = xAxisRange(sampleCount);
         const qreal xAxisLabelTop = plotRect.bottom() +
             kXAxisTickLength + kXAxisLabelGapAfterTick;
-        setProperty("xAxisPlotBottomY", plotRect.bottom());
-        setProperty("xAxisTickLength", kXAxisTickLength);
-        setProperty("xAxisLabelTopY", xAxisLabelTop);
-        setProperty("xAxisLabelGapFromPlot", xAxisLabelTop - plotRect.bottom());
+        setPropertyIfChanged(this, "xAxisPlotBottomY", plotRect.bottom());
+        setPropertyIfChanged(this, "xAxisTickLength", kXAxisTickLength);
+        setPropertyIfChanged(this, "xAxisLabelTopY", xAxisLabelTop);
+        setPropertyIfChanged(this, "xAxisLabelGapFromPlot", xAxisLabelTop - plotRect.bottom());
         if (time_axis_enabled_)
         {
-            setProperty("xAxisTimeMinSeconds", xMin);
-            setProperty("xAxisTimeMaxSeconds", xMax);
-            setProperty("xAxisTimeSpanSeconds", xMax - xMin);
+            setPropertyIfChanged(this, "xAxisTimeMinSeconds", xMin);
+            setPropertyIfChanged(this, "xAxisTimeMaxSeconds", xMax);
+            setPropertyIfChanged(this, "xAxisTimeSpanSeconds", xMax - xMin);
             const QString rightLabel = timeAxisTickLabel(xMax);
-            setProperty("xAxisTimeRightLabel", abbreviateTimes ? rightLabel.mid(3) : rightLabel);
-            setProperty("xAxisTimeFirstTickX", plotRect.left());
-            setProperty("xAxisTimeLastTickX", plotRect.right());
+            setPropertyIfChanged(this, "xAxisTimeRightLabel", abbreviateTimes ? rightLabel.mid(3) : rightLabel);
+            setPropertyIfChanged(this, "xAxisTimeFirstTickX", plotRect.left());
+            setPropertyIfChanged(this, "xAxisTimeLastTickX", plotRect.right());
         }
         painter.setPen(QPen(grid, 1));
         for (int i = 0; i < xAxisLabelCount; ++i)
@@ -330,7 +342,7 @@ void TemperatureTrendPlotWidget::paintEvent(QPaintEvent *event)
         painter.setFont(axisFont);
         painter.setPen(muted);
         const auto labels = VaporView::PlotAxis::ticks(minValue, maxValue, kYAxisTicks, axisFm, int(plotRect.left()) - 4);
-        setProperty("yAxisTickLabels", labels);
+        setPropertyIfChanged(this, "yAxisTickLabels", labels);
         for (int i = 0; i <= kYAxisTicks; ++i)
         {
             const qreal y = plotRect.top() + plotRect.height() * i / static_cast<qreal>(kYAxisTicks);
@@ -373,13 +385,13 @@ void TemperatureTrendPlotWidget::paintEvent(QPaintEvent *event)
             {
                 timeLabels.append(label);
                 if (i == 0)
-                    setProperty("xAxisTimeFirstLabelAnchorX", labelLeft + anchorOffset);
+                    setPropertyIfChanged(this, "xAxisTimeFirstLabelAnchorX", labelLeft + anchorOffset);
                 else if (i == xAxisLabelCount - 1)
-                    setProperty("xAxisTimeLastLabelCenterX", labelRect.center().x());
+                    setPropertyIfChanged(this, "xAxisTimeLastLabelCenterX", labelRect.center().x());
             }
         }
         if (time_axis_enabled_)
-            setProperty("xAxisTimeTickLabels", timeLabels);
+            setPropertyIfChanged(this, "xAxisTimeTickLabels", timeLabels);
         painter.setFont(font());
     };
     auto drawTargetTemperatureGuide = [&](double minValue,
@@ -388,21 +400,21 @@ void TemperatureTrendPlotWidget::paintEvent(QPaintEvent *event)
             maxValue > minValue &&
             target_temperature_c_ >= minValue &&
             target_temperature_c_ <= maxValue;
-        setProperty("targetGuideLineVisible", visible);
-        setProperty("targetGuideLineColor", visible
+        setPropertyIfChanged(this, "targetGuideLineVisible", visible);
+        setPropertyIfChanged(this, "targetGuideLineColor", visible
                         ? targetGuideLine.name(QColor::HexRgb)
                         : QString());
-        setProperty("targetGuideLineWidth", kTargetTemperatureGuideLineWidth);
+        setPropertyIfChanged(this, "targetGuideLineWidth", kTargetTemperatureGuideLineWidth);
         if (!visible)
         {
-            setProperty("targetGuideLineY", std::numeric_limits<double>::quiet_NaN());
+            setPropertyIfChanged(this, "targetGuideLineY", std::numeric_limits<double>::quiet_NaN());
             return;
         }
 
         const double normalized = VaporView::PlotAxis::normalized(target_temperature_c_, minValue, maxValue);
         const qreal y = plotRect.bottom() -
             normalized * plotRect.height();
-        setProperty("targetGuideLineY", y);
+        setPropertyIfChanged(this, "targetGuideLineY", y);
 
         painter.save();
         painter.setClipRect(plotRect);
@@ -436,7 +448,7 @@ void TemperatureTrendPlotWidget::paintEvent(QPaintEvent *event)
             painter.setPen(text);
             painter.drawText(badgeRect, Qt::AlignCenter, corner_badge_text_);
         }
-        setProperty("cornerBadgeRect", badgeRect);
+        setPropertyIfChanged(this, "cornerBadgeRect", badgeRect);
     };
 
     QVector<double> finiteSamples;
@@ -479,6 +491,7 @@ void TemperatureTrendPlotWidget::paintEvent(QPaintEvent *event)
             painter.drawText(textRect, Qt::AlignCenter, emptyText);
         }
         drawCornerBadge();
+        setPropertyIfChanged(this, "latestSampleX", std::numeric_limits<double>::quiet_NaN());
         return;
     }
 
@@ -513,7 +526,7 @@ void TemperatureTrendPlotWidget::paintEvent(QPaintEvent *event)
     painter.setBrush(line);
     painter.setPen(Qt::NoPen);
     painter.drawEllipse(latest, 3.0, 3.0);
-    setProperty("latestSampleX", latest.x());
+    setPropertyIfChanged(this, "latestSampleX", latest.x());
     painter.restore();
     drawCornerBadge();
 }

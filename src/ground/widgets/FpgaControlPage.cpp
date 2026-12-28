@@ -1927,7 +1927,7 @@ void FpgaControlPage::clearWaveformDisplay(quint16 source, const QString &zh, co
         plot->setProperty("sampleMinimum", QVariant());
         plot->setProperty("sampleMaximum", QVariant());
         plot->setProperty("previewStride", 1);
-        plot->update();
+        if (plot->isVisible()) plot->update();
     }
     if (auto *panel = iqPanels_.value(source)) panel->setVisible(false);
     auto *summary = waveLabels_.value(source);
@@ -2142,7 +2142,17 @@ void FpgaControlPage::updateWaveform(const VaporView::FpgaWave::CompletedStream 
     l->setToolTip(l->text());
     for (auto *p : activePlots)
         p->sampleStride = s.preview ? s.previewStride : 1;
-    for(auto *p:activePlots){p->setProperty("sampleCount",p->samples.size());p->setProperty("previewStride",s.preview?s.previewStride:1);if(!p->samples.isEmpty()){const auto mm=std::minmax_element(p->samples.cbegin(),p->samples.cend());p->setProperty("sampleMinimum",*mm.first);p->setProperty("sampleMaximum",*mm.second);}p->update();}
+    for (auto *p : activePlots) {
+        p->setProperty("sampleCount", p->samples.size());
+        p->setProperty("previewStride", s.preview ? s.previewStride : 1);
+        if (!p->samples.isEmpty()) {
+            const auto mm = std::minmax_element(p->samples.cbegin(), p->samples.cend());
+            p->setProperty("sampleMinimum", *mm.first);
+            p->setProperty("sampleMaximum", *mm.second);
+        }
+        // QWidget paints the cached samples when the plot becomes visible.
+        if (p->isVisible()) p->update();
+    }
     publishDisplay();
 }
 void FpgaControlPage::setManagementState(const QJsonObject& state)

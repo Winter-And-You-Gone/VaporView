@@ -19,6 +19,7 @@
 #include "FpgaHarmonics.h"
 #include <QJsonDocument>
 #include "shared/concurrency/BoundedByteQueue.h"
+#include "shared/concurrency/ThreadPowerPolicy.h"
 #include "shared/config/SettingsWriteBarrier.h"
 
 #include <QCoreApplication>
@@ -106,7 +107,7 @@ TcpWavePeakSummary summarizeTcpWavePeakSamples(const char *samples,
         static_cast<quint64>(sampleCount),
         static_cast<quint64>(std::numeric_limits<quint32>::max())));
     const TcpFloatEncoding effectiveEncoding = encoding == TcpFloatEncoding::Unknown
-        ? autoDetectTcpFloatEncoding(QByteArray(samples, byteCount))
+        ? autoDetectTcpFloatEncoding(QByteArray::fromRawData(samples, std::min<qsizetype>(byteCount, 1024 * sizeof(float))))
         : encoding;
 
     bool hasPeak = false;
@@ -251,7 +252,6 @@ public:
             {
                 return true;
             }
-            activeSegmentTimer.start();
             navigationStatusGate.reset();
             startWorkers();
             if (fpgaSeen.load()) enqueueFpgaSnapshot(GroundRecordingService::currentTimestampUs(), {{"event", "resume"}});
@@ -274,7 +274,10 @@ public:
 
         sessionStartTimeUtc = timestampUtc();
         sessionStartTimeUs = GroundRecordingService::currentTimestampUs();
-        activeSegmentTimer.start();
+        {
+            std::lock_guard<std::mutex> lock(statusSnapshotMutex);
+            activeSegmentTimer.start();
+        }
 
         VaporView::Session::SessionPackageInitOptions initOptions;
         initOptions.origin = VaporView::Session::RecordingOrigin::Ground;
@@ -494,14 +497,8 @@ public:
         {
             return false;
         }
-        if (activeSegmentTimer.isValid())
-        {
-            recordingElapsedMs += static_cast<quint64>(activeSegmentTimer.elapsed());
-            activeSegmentTimer.invalidate();
-        }
         if (fpgaSeen.load()) enqueueFpgaSnapshot(GroundRecordingService::currentTimestampUs(), {{"event", "pause"}});
         stopWorkers();
-        paused.store(true);
         if (!writeSessionMetadata())
         {
             warn(GroundRecordingWarning::MetadataUpdateFailed, 0);
@@ -517,36 +514,34 @@ public:
         stopWorkers();
         if (!summary.hadOpenSession)
         {
-            paused.store(false);
             notifyStatus();
             return summary;
         }
 
         summary.sessionDirectory = layout.sessionDirectory;
-        recordingElapsedMs = currentStatus().recordingElapsedMs;
-        activeSegmentTimer.invalidate();
         summary.sensorRows = sensorRows.load();
         summary.waveformFrames = waveformFrames.load();
-        lastStatus = currentStatus();
-        lastStatus.sessionOpen = false;
-        lastStatus.active = false;
-        lastStatus.paused = false;
+        {
+            std::lock_guard<std::mutex> lock(statusSnapshotMutex);
+            lastStatus = currentStatus();
+            lastStatus.sessionOpen = false;
+            lastStatus.active = false;
+            lastStatus.paused = false;
+        }
 
         closeFiles();
+        const bool metadataWritten = writeSessionMetadata(timestampUtc());
+        if (!metadataWritten) markWriteFailure();
         summary.writeFailed = writeFailed.load();
-        lastStatus.writeFailed = summary.writeFailed;
-        if (!writeSessionMetadata(timestampUtc()))
         {
-            markWriteFailure();
-            summary.writeFailed = true;
-            lastStatus.writeFailed = true;
-            warn(GroundRecordingWarning::MetadataUpdateFailed, 0);
+            std::lock_guard<std::mutex> lock(statusSnapshotMutex);
+            lastStatus.writeFailed = summary.writeFailed;
         }
+        if (!metadataWritten) warn(GroundRecordingWarning::MetadataUpdateFailed, 0);
         resetFiles();
         concentrationFile.reset();
         if(calibrationPolicy)calibrationPolicy->finish();
         resetCurrentCounts();
-        paused.store(false);
         {
             std::lock_guard<std::mutex> lock(warningSessionMutex);
             warningSessionDirectory.clear();
@@ -560,23 +555,21 @@ public:
 
     GroundRecordingStatus status() const
     {
+        std::lock_guard<std::mutex> lock(statusSnapshotMutex);
         return isSessionOpen() ? currentStatus() : lastStatus;
     }
 
+    // The caller holds statusSnapshotMutex. Layout is published with sessionOpenFlag.
     GroundRecordingStatus currentStatus() const
     {
         GroundRecordingStatus result;
         result.writeFailed = writeFailed.load();
         result.sessionOpen = isSessionOpen();
-        result.active = workerRunning.load() && !result.writeFailed;
         result.paused = paused.load();
+        result.active = workerRunning.load() && !result.paused && !result.writeFailed;
         result.sessionName = layout.sessionName;
         result.sessionDirectory = layout.sessionDirectory;
-        result.recordingElapsedMs = recordingElapsedMs;
-        if (!result.paused && activeSegmentTimer.isValid())
-        {
-            result.recordingElapsedMs += static_cast<quint64>(activeSegmentTimer.elapsed());
-        }
+        result.recordingElapsedMs = result.paused ? recordingElapsedMs : elapsedRecordingMs();
         result.sensorRows = sensorRows.load();
         result.waveformFrames = waveformFrames.load();
         result.rawNavigationRecords = rawNavigationRecordCount.load();
@@ -596,8 +589,7 @@ public:
 
     bool isSessionOpen() const
     {
-        std::lock_guard<std::mutex> lock(filesMutex);
-        return sensorSummaryFile && sensorSummaryFile->isOpen();
+        return sessionOpenFlag.load();
     }
 
     bool recordRaw(std::unique_ptr<QFile>& file,
@@ -950,12 +942,18 @@ private:
         {
             return;
         }
-        paused.store(false);
         startTcpWorker();
         startDeviceRawWorker();
         QFile *file = sensorSummaryFile.get();
-        workerRunning.store(true);
+        {
+            std::lock_guard<std::mutex> lock(statusSnapshotMutex);
+            if (!activeSegmentTimer.isValid()) activeSegmentTimer.start();
+            paused.store(false);
+            workerRunning.store(true);
+            sessionOpenFlag.store(true);
+        }
         sensorThread = std::thread([this, file]() {
+            preferEfficiencyCoresForRecordingThread();
             const auto period = std::chrono::microseconds(1'000'000 / options.exportRateHz);
             auto nextTick = std::chrono::steady_clock::now();
             while (workerRunning.load())
@@ -992,7 +990,8 @@ private:
                 }
                 notifyStatus();
                 nextTick += period;
-                std::this_thread::sleep_until(nextTick);
+                std::unique_lock<std::mutex> lock(sensorWaitMutex);
+                sensorWaitCv.wait_until(lock, nextTick, [this] { return !workerRunning.load(); });
             }
         });
     }
@@ -1003,8 +1002,16 @@ private:
         // reject new records immediately while the writers finish draining.
         {
             std::lock_guard<std::mutex> admission(harmonicAdmissionMutex);
+            std::lock_guard<std::mutex> statusLock(statusSnapshotMutex);
+            std::lock_guard<std::mutex> lock(sensorWaitMutex);
+            if (workerRunning.load()) {
+                recordingElapsedMs = elapsedRecordingMs();
+                activeSegmentTimer.invalidate();
+                paused.store(true);
+            }
             workerRunning.store(false);
         }
+        sensorWaitCv.notify_one();
         if (sensorThread.joinable())
         {
             sensorThread.join();
@@ -1019,6 +1026,7 @@ private:
         lastDeviceQueueWarningMs.store(0);
         deviceRawQueue.reset(true);
         deviceRawThread = std::thread([this]() {
+            preferEfficiencyCoresForRecordingThread();
             DeviceRawRecord record;
             while (deviceRawQueue.waitPop(&record))
             {
@@ -1119,6 +1127,7 @@ private:
             tcpWorkerRunning = true;
         }
         tcpThread = std::thread([this]() {
+            preferEfficiencyCoresForRecordingThread();
             while (true)
             {
                 TcpRawRecord record;
@@ -1171,7 +1180,7 @@ private:
                     } else if (record.recordType == SessionRawDat::kRecordTypeWaveformPayload) {
                         const auto summary = summarizeTcpWavePeakRecordPayload(record.payload, record.flags);
                         if (summary.pointCount > 0) waveformPointsPerFrame.store(summary.pointCount);
-                        appendTcpPeakIndex(record);
+                        appendTcpPeakIndex(record, summary);
                     }
                     waveformFrames.fetch_add(1);
                     waveformFileCount.store(1);
@@ -1214,9 +1223,8 @@ private:
         }
     }
 
-    void appendTcpPeakIndex(const TcpRawRecord& record)
+    void appendTcpPeakIndex(const TcpRawRecord& record, const TcpWavePeakSummary& summary)
     {
-        const TcpWavePeakSummary summary = summarizeTcpWavePeakRecordPayload(record.payload, record.flags);
         std::lock_guard<std::mutex> lock(filesMutex);
         if (!waveformPeaksFile || !waveformPeaksFile->isOpen())
         {
@@ -1233,6 +1241,13 @@ private:
         if (out.status() != QTextStream::Ok) markWriteFailure();
     }
 
+    // The caller holds statusSnapshotMutex.
+    quint64 elapsedRecordingMs() const
+    {
+        return recordingElapsedMs +
+            (activeSegmentTimer.isValid() ? static_cast<quint64>(activeSegmentTimer.elapsed()) : 0);
+    }
+
     bool writeSessionMetadata(const QString& endTimeUtc = QString(), QString *errorMessage = nullptr) const
     {
         if (layout.sessionMetadataFilename.isEmpty() || layout.sessionDirectory.isEmpty())
@@ -1242,8 +1257,6 @@ private:
         }
 
         const quint64 endUs = endTimeUtc.isEmpty() ? 0 : GroundRecordingService::currentTimestampUs();
-        const quint64 elapsedMs = recordingElapsedMs +
-            (activeSegmentTimer.isValid() ? static_cast<quint64>(activeSegmentTimer.elapsed()) : 0);
 
         VaporView::Session::SessionManifest manifest;
         manifest.recordingOrigin = VaporView::Session::RecordingOrigin::Ground;
@@ -1255,7 +1268,10 @@ private:
         manifest.endTimeUtc = endTimeUtc;
         manifest.startTimeUs = sessionStartTimeUs;
         manifest.endTimeUs = endUs;
-        manifest.elapsedMs = elapsedMs;
+        {
+            std::lock_guard<std::mutex> lock(statusSnapshotMutex);
+            manifest.elapsedMs = elapsedRecordingMs();
+        }
         manifest.softwareVersion = applicationSoftwareVersion();
         manifest.rawDatFormatVersion = static_cast<int>(SessionRawDat::kCurrentFormatVersion);
         manifest.sensorExportRateHz = options.exportRateHz;
@@ -1278,7 +1294,10 @@ private:
         manifest.counts.errorRows = errorRows.load();
         if (fpgaSeen.load() || !options.fpgaConfiguration.isEmpty()) {
             manifest.waveformProcessing = VaporView::Session::harmonicProcessingMetadata();
-            manifest.waveformProcessing.insert("continuity", fpgaContinuity.statistics());
+            {
+                std::lock_guard<std::mutex> lock(statusSnapshotMutex);
+                manifest.waveformProcessing.insert("continuity", fpgaContinuity.statistics());
+            }
             manifest.waveformValueType = QStringLiteral("per_record_int32_or_float64");
             manifest.waveformPointsPerFrame = 0; // The record carries each channel's actual length.
             manifest.capture.telemetryTransport = QStringLiteral("fpga_harmonics");
@@ -1298,6 +1317,11 @@ private:
 
     void closeFiles()
     {
+        {
+            std::lock_guard<std::mutex> lock(statusSnapshotMutex);
+            sessionOpenFlag.store(false);
+            paused.store(false);
+        }
         std::lock_guard<std::mutex> lock(filesMutex);
         fileSessionDirectory.clear();
         for (QFile *file : {navigationRawFile.get(),
@@ -1346,11 +1370,14 @@ private:
 
     void resetCurrentCounts()
     {
-        recordingElapsedMs = 0;
+        {
+            std::lock_guard<std::mutex> lock(statusSnapshotMutex);
+            recordingElapsedMs = 0;
+            fpgaContinuity.reset();
+        }
         harmonicFrameCount.store(0);
         harmonicWaveCount.store(0);
         adcWaveCount.store(0);
-        fpgaContinuity.reset();
         fpgaSegment.store(1);
         fpgaSegmentStartUs.store(VaporView::Session::harmonicReceptionTimeUs());
         fpgaSeen.store(false);
@@ -1380,10 +1407,13 @@ public:
     mutable std::mutex warningSessionMutex;
     QString warningSessionDirectory;
     GroundRecordingOptions options;
+    // Lifecycle code changes the layout only while sessionOpenFlag is false.
     RecordingSessionLayout layout;
     Ppk::ObservationStore ppkObservations;
     Ppk::AttitudeStore ppkAttitudes;
     GroundRecordingStatus lastStatus;
+    mutable std::mutex statusSnapshotMutex;
+    std::atomic_bool sessionOpenFlag{false};
     std::shared_ptr<VaporView::RecordingStorage> storage;
     std::chrono::steady_clock::time_point steadyClockAnchor;
     std::chrono::system_clock::time_point systemClockAnchor;
@@ -1427,6 +1457,8 @@ public:
     mutable std::mutex filesMutex;
     QString fileSessionDirectory;
     std::thread sensorThread;
+    std::mutex sensorWaitMutex;
+    std::condition_variable sensorWaitCv;
     std::atomic<bool> workerRunning{false};
     std::atomic<bool> paused{false};
     std::atomic<qint64> sensorRows{0};

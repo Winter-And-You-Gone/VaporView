@@ -31,14 +31,13 @@ quint32 tcpFloatEncodingCode(TcpFloatEncoding encoding)
     }
 }
 
-double percentileValue(QVector<double> values, double percentile)
+double sortedPercentileValue(const QVector<double>& values, double percentile)
 {
     if (values.isEmpty())
     {
         return std::numeric_limits<double>::quiet_NaN();
     }
 
-    std::sort(values.begin(), values.end());
     const double clampedPercentile = std::clamp(percentile, 0.0, 1.0);
     const double scaledIndex = clampedPercentile * static_cast<double>(values.size() - 1);
     const int lowerIndex = static_cast<int>(std::floor(scaledIndex));
@@ -52,24 +51,9 @@ double percentileValue(QVector<double> values, double percentile)
     return values.at(lowerIndex) * (1.0 - fraction) + values.at(upperIndex) * fraction;
 }
 
-double meanValue(const QVector<double>& values)
-{
-    if (values.isEmpty())
-    {
-        return std::numeric_limits<double>::quiet_NaN();
-    }
-
-    double sum = 0.0;
-    for (double value : values)
-    {
-        sum += value;
-    }
-    return sum / static_cast<double>(values.size());
-}
-
 double payloadRoughness(const QByteArray& payload, TcpFloatEncoding encoding)
 {
-    const int sampleCount = std::min(static_cast<int>(payload.size() / kFloatSize), kPayloadOrderMaxSamples);
+    const int sampleCount = static_cast<int>(std::min<qsizetype>(payload.size() / kFloatSize, kPayloadOrderMaxSamples));
     if (sampleCount < kPayloadOrderMinimumSamples)
     {
         return std::numeric_limits<double>::quiet_NaN();
@@ -77,12 +61,17 @@ double payloadRoughness(const QByteArray& payload, TcpFloatEncoding encoding)
 
     QVector<double> values;
     values.reserve(sampleCount);
+    double firstDiffSum = 0.0;
+    double secondDiffSum = 0.0;
     for (int i = 0; i < sampleCount; ++i)
     {
-        const float decoded = decodeTcpFloatSample(payload.constData() + i * kFloatSize, encoding);
-        if (std::isfinite(decoded))
+        const double value = decodeTcpFloatSample(payload.constData() + i * kFloatSize, encoding);
+        if (std::isfinite(value))
         {
-            values.push_back(static_cast<double>(decoded));
+            const auto count = values.size();
+            if (count >= 1) firstDiffSum += std::fabs(value - values.at(count - 1));
+            if (count >= 2) secondDiffSum += std::fabs(value - 2.0 * values.at(count - 1) + values.at(count - 2));
+            values.push_back(value);
         }
     }
 
@@ -91,28 +80,15 @@ double payloadRoughness(const QByteArray& payload, TcpFloatEncoding encoding)
         return std::numeric_limits<double>::quiet_NaN();
     }
 
-    const double p05 = percentileValue(values, 0.05);
-    const double p95 = percentileValue(values, 0.95);
-    const auto [minIt, maxIt] = std::minmax_element(values.cbegin(), values.cend());
+    std::sort(values.begin(), values.end());
+    const double p05 = sortedPercentileValue(values, 0.05);
+    const double p95 = sortedPercentileValue(values, 0.95);
     const double robustRange = p95 - p05;
-    const double fullRange = *maxIt - *minIt;
+    const double fullRange = values.back() - values.front();
     const double scale = std::max({std::fabs(robustRange), std::fabs(fullRange) * 0.1, 1.0e-6});
 
-    QVector<double> firstDiffs;
-    QVector<double> secondDiffs;
-    firstDiffs.reserve(values.size() - 1);
-    secondDiffs.reserve(values.size() - 2);
-    for (int i = 1; i < values.size(); ++i)
-    {
-        firstDiffs.push_back(std::fabs(values.at(i) - values.at(i - 1)));
-    }
-    for (int i = 2; i < values.size(); ++i)
-    {
-        secondDiffs.push_back(std::fabs(values.at(i) - 2.0 * values.at(i - 1) + values.at(i - 2)));
-    }
-
-    const double meanSecondDiff = meanValue(secondDiffs);
-    const double meanFirstDiff = meanValue(firstDiffs);
+    const double meanSecondDiff = secondDiffSum / static_cast<double>(values.size() - 2);
+    const double meanFirstDiff = firstDiffSum / static_cast<double>(values.size() - 1);
     if (!std::isfinite(meanSecondDiff) || !std::isfinite(meanFirstDiff))
     {
         return std::numeric_limits<double>::quiet_NaN();

@@ -281,14 +281,19 @@ int main(int argc,char **argv)
                 times.append(time); peaks.append(peak); rawPeaks.append(raw);
             });
         auto spike = cycle(1368, 1, 1);
-        spike.dliaPoints[0].h2 = spike.dliaPoints[2].h2 = 0;
-        spike.dliaPoints[1].h2 = 9;
+        // With a flat reference of 2, the default seven-point quadratic SG
+        // filter gives the central impulse a weight of 1/3 (1.5 vs 4.5 raw).
+        spike.totalPoints = 7;
+        const auto center = spike.dliaPoints[1];
+        spike.dliaPoints.fill(center, 7);
+        for (auto& point : spike.dliaPoints) point.h2 = 0;
+        spike.dliaPoints[3].h2 = 9;
         spike.normalizedFeature = FpgaWave::normalizedCycleFeature(spike);
         bus.publish(host, spike);
         bus.publish(host, spike);
         bus.publish(host + 1000, cycle(1368, 1, 2, true));
-        check(times == QVector<quint64>{host, host + 1000} && peaks[0] == 1.5 && rawPeaks[0] == 4.5 && std::isnan(peaks[1]),
-              "trend consumes deduplicated cycles with acquisition times, three-point peak and quality gaps");
+        check(times == QVector<quint64>{host, host + 1000} && std::abs(peaks[0] - 1.5) < 1e-10 && rawPeaks[0] == 4.5 && std::isnan(peaks[1]),
+              "trend consumes deduplicated cycles with acquisition times, SG peak, raw maximum and quality gaps");
     }
     {
         RealtimePeakBus bus;

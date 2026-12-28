@@ -4,20 +4,25 @@
 #include "LogService.h"
 #include "SerialBaudRate.h"
 #include "SkyConsoleDiagnostics.h"
+#include "shared/concurrency/ThreadPowerPolicy.h"
 #include <QElapsedTimer>
 #include <QLocalSocket>
 
 #include <QCommandLineParser>
 #include <QCoreApplication>
 #include <QDir>
+#include <QScopeGuard>
 #include <QStandardPaths>
 #include <QTextStream>
 #include <QTimer>
 #include <algorithm>
 #include <atomic>
 #include <cctype>
+#include <chrono>
+#include <condition_variable>
 #include <csignal>
 #include <iostream>
+#include <mutex>
 #include <string>
 #include <thread>
 
@@ -31,6 +36,35 @@
 namespace
 {
 std::atomic_bool g_shutdownRequested = false;
+std::mutex g_shutdownAppMutex;
+std::condition_variable g_shutdownCompleteCv;
+QCoreApplication* g_shutdownApp = nullptr;
+bool g_shutdownCompleted = false;
+
+void markShutdownCompleted()
+{
+    std::lock_guard lock(g_shutdownAppMutex);
+    g_shutdownApp = nullptr;
+    g_shutdownCompleted = true;
+    g_shutdownCompleteCv.notify_all();
+}
+
+void quitIfRequested()
+{
+    if (g_shutdownRequested.exchange(false, std::memory_order_relaxed))
+    {
+        QTextStream(stdout) << "已收到 SkyCore 停止请求。\n";
+        QCoreApplication::quit();
+    }
+}
+
+void requestShutdown()
+{
+    g_shutdownRequested.store(true, std::memory_order_relaxed);
+    std::lock_guard lock(g_shutdownAppMutex);
+    if (g_shutdownApp)
+        QMetaObject::invokeMethod(g_shutdownApp, quitIfRequested, Qt::QueuedConnection);
+}
 
 void configureConsoleEncoding()
 {
@@ -71,7 +105,7 @@ void startStdinShutdownWatcher()
         {
             if (isShutdownInput(line))
             {
-                g_shutdownRequested.store(true, std::memory_order_relaxed);
+                requestShutdown();
                 return;
             }
         }
@@ -85,11 +119,19 @@ BOOL WINAPI handleConsoleControl(DWORD controlType)
     {
     case CTRL_C_EVENT:
     case CTRL_BREAK_EVENT:
+        requestShutdown();
+        return TRUE;
     case CTRL_CLOSE_EVENT:
     case CTRL_LOGOFF_EVENT:
     case CTRL_SHUTDOWN_EVENT:
-        g_shutdownRequested.store(true, std::memory_order_relaxed);
+    {
+        requestShutdown();
+        std::unique_lock lock(g_shutdownAppMutex);
+        g_shutdownCompleteCv.wait_for(lock, std::chrono::milliseconds(4500), [] {
+            return g_shutdownCompleted;
+        });
         return TRUE;
+    }
     default:
         return FALSE;
     }
@@ -113,8 +155,21 @@ void registerTelemetryMetaTypes()
 int main(int argc, char *argv[])
 {
     configureConsoleEncoding();
+#ifndef VAPORVIEW_FPGA_SIMULATOR
+    VaporView::preferPerformanceCoresForCurrentThread();
+#endif
 
     QCoreApplication app(argc, argv);
+    {
+        std::lock_guard lock(g_shutdownAppMutex);
+        g_shutdownApp = &app;
+    }
+    const auto shutdownAppGuard = qScopeGuard([] {
+        markShutdownCompleted();
+#ifdef Q_OS_WIN
+        SetConsoleCtrlHandler(handleConsoleControl, FALSE);
+#endif
+    });
     std::signal(SIGINT, handleProcessSignal);
     std::signal(SIGTERM, handleProcessSignal);
 #ifdef SIGBREAK
@@ -239,14 +294,9 @@ int main(int argc, char *argv[])
     }
 
     QTimer shutdownTimer;
-    shutdownTimer.setInterval(100);
-    QObject::connect(&shutdownTimer, &QTimer::timeout, &app, [&app]() {
-        if (g_shutdownRequested.exchange(false, std::memory_order_relaxed))
-        {
-            QTextStream(stdout) << "已收到 SkyCore 停止请求。\n";
-            QCoreApplication::quit();
-        }
-    });
+    shutdownTimer.setInterval(500);
+    shutdownTimer.setTimerType(Qt::CoarseTimer);
+    QObject::connect(&shutdownTimer, &QTimer::timeout, &app, quitIfRequested);
     shutdownTimer.start();
     startStdinShutdownWatcher();
 
@@ -306,5 +356,7 @@ int main(int argc, char *argv[])
             return 5;
         }
     }
-    return app.exec();
+    const int result = app.exec();
+    markShutdownCompleted();
+    return result;
 }

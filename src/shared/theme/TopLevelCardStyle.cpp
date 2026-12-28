@@ -4,6 +4,7 @@
 #include <QColor>
 #include <QEvent>
 #include <QHash>
+#include <QPaintEvent>
 #include <QPainter>
 #include <QPainterPath>
 #include <QPointer>
@@ -158,16 +159,9 @@ protected:
         return QWidget::eventFilter(watched, event);
     }
 
-    void paintEvent(QPaintEvent *) override
+    void paintEvent(QPaintEvent *event) override
     {
-        struct CardPaintInfo
-        {
-            QRectF rect;
-        };
-
-        QList<CardPaintInfo> visibleCards;
-        QPainterPath cardSurfaces;
-        cardSurfaces.setFillRule(Qt::WindingFill);
+        QList<QRectF> visibleCards;
 
         QWidget *host = parentWidget();
         for (const QPointer<QWidget>& card : std::as_const(cards_))
@@ -188,12 +182,7 @@ protected:
                 continue;
             }
 
-            visibleCards.append({cardRect});
-            QPainterPath surface;
-            surface.addRoundedRect(cardRect,
-                                   kTopLevelCardCornerRadius,
-                                   kTopLevelCardCornerRadius);
-            cardSurfaces.addPath(surface);
+            visibleCards.append(cardRect);
         }
 
         if (visibleCards.isEmpty())
@@ -201,14 +190,49 @@ protected:
             return;
         }
 
-        QPainter painter(this);
-        painter.setRenderHint(QPainter::Antialiasing, true);
-
         const qreal blurRadius = kTopLevelCardShadowBlurRadius * uiScale_;
         const qreal offsetY = kTopLevelCardShadowOffsetY * uiScale_;
         const int spreadCount = std::max(1, static_cast<int>(std::ceil(blurRadius * 0.6)));
         const qreal verticalSpreadExtra =
             kTopLevelCardShadowVerticalSpreadExtra * uiScale_;
+        const qreal maxH = spreadCount + 2.0;
+        const qreal maxV = spreadCount + verticalSpreadExtra + 2.0;
+        const qreal haloTop = -maxV + std::min<qreal>(0.0, offsetY);
+        const qreal haloBottom = maxV + std::max<qreal>(0.0, offsetY);
+        const qreal safeInset = std::ceil(kTopLevelCardCornerRadius) + 2.0;
+        const QRegion dirtyRegion = event->region().isEmpty() ? QRegion(event->rect()) : event->region();
+        const auto needsShadow = [&](const QRect& dirtyRect) {
+            const QRectF dirty(dirtyRect);
+            bool intersectsHalo = false;
+            for (const QRectF& card : std::as_const(visibleCards))
+            {
+                // The clip excludes every card surface, even where shadows overlap.
+                if (card.width() > 2 * safeInset && card.height() > 2 * safeInset &&
+                    card.adjusted(safeInset, safeInset, -safeInset, -safeInset).contains(dirty))
+                {
+                    return false;
+                }
+                intersectsHalo = intersectsHalo ||
+                    card.adjusted(-maxH, haloTop, maxH, haloBottom).intersects(dirty);
+            }
+            return intersectsHalo;
+        };
+        if (std::none_of(dirtyRegion.begin(), dirtyRegion.end(), needsShadow))
+        {
+            return;
+        }
+
+        QPainterPath cardSurfaces;
+        cardSurfaces.setFillRule(Qt::WindingFill);
+        for (const QRectF& card : std::as_const(visibleCards))
+        {
+            QPainterPath surface;
+            surface.addRoundedRect(card, kTopLevelCardCornerRadius, kTopLevelCardCornerRadius);
+            cardSurfaces.addPath(surface);
+        }
+
+        QPainter painter(this);
+        painter.setRenderHint(QPainter::Antialiasing, true);
 
         qreal weightSum = 0.0;
         for (int spread = spreadCount; spread >= 1; --spread)
@@ -245,13 +269,13 @@ protected:
 
             QPainterPath shadowPath;
             shadowPath.setFillRule(Qt::WindingFill);
-            for (const CardPaintInfo& card : std::as_const(visibleCards))
+            for (const QRectF& card : std::as_const(visibleCards))
             {
                 const qreal verticalSpread = spread + verticalSpreadExtra;
-                QRectF shadowRect = card.rect.adjusted(-spread,
-                                                       -verticalSpread,
-                                                       spread,
-                                                       verticalSpread);
+                QRectF shadowRect = card.adjusted(-spread,
+                                                  -verticalSpread,
+                                                  spread,
+                                                  verticalSpread);
                 shadowRect.translate(0.0, offsetY);
                 shadowPath.addRoundedRect(
                     shadowRect,

@@ -2817,6 +2817,11 @@ Ai8TemperatureControllerProtocol::LiveData SkyDeviceManager::latestAi8Temperatur
 
 QVector<float> SkyDeviceManager::latestRawWaveform() const
 {
+    if (latest_raw_waveform_dirty_) {
+        latest_raw_waveform_ = decodeTcpFloatPayload(latest_raw_waveform_payload_, latest_raw_waveform_encoding_);
+        latest_raw_waveform_payload_.clear();
+        latest_raw_waveform_dirty_ = false;
+    }
     return latest_raw_waveform_;
 }
 
@@ -3146,6 +3151,8 @@ void SkyDeviceManager::generateSimulatedData()
 
     if (wave_tcp_status_.state == DeviceState::Connected)
     {
+        latest_raw_waveform_dirty_ = false;
+        latest_raw_waveform_payload_.clear();
         if (latest_raw_waveform_.isEmpty())
         {
             latest_raw_waveform_.resize(50000);
@@ -3169,7 +3176,7 @@ void SkyDeviceManager::generateSimulatedData()
             QByteArray(reinterpret_cast<const char*>(latest_raw_waveform_.constData()),latest_raw_waveform_.size()*sizeof(float)),
             QByteArray(reinterpret_cast<const char*>(latest_waveform_.constData()),latest_waveform_.size()*sizeof(float)),
             Q_BYTE_ORDER==Q_LITTLE_ENDIAN ? TcpFloatEncoding::LittleEndian : TcpFloatEncoding::BigEndian);
-        publishWaveform(latest_raw_waveform_, latest_waveform_);
+        publishWaveform(latest_waveform_);
     }
 }
 
@@ -3855,6 +3862,10 @@ void SkyDeviceManager::disconnectWaveTcp()
     QTcpSocket *socket = wave_socket_;
     wave_socket_ = nullptr;
     wave_buffer_.clear();
+    latest_raw_waveform_.clear();
+    latest_raw_waveform_payload_.clear();
+    latest_raw_waveform_encoding_ = TcpFloatEncoding::Unknown;
+    latest_raw_waveform_dirty_ = false;
     if (socket)
     {
         socket->disconnectFromHost();
@@ -3888,8 +3899,13 @@ void SkyDeviceManager::finishWaveTcpConnect(const QString& event, bool failed, Q
 
 void SkyDeviceManager::processWaveTcpBuffer()
 {
-    while (wave_buffer_.size() >= kWaveTcpHeaderSize)
+    const auto generation = wave_connection_generation_;
+    const QPointer<SkyDeviceManager> self(this);
+    qsizetype consumedBytes = 0;
+    while (wave_buffer_.size() - consumedBytes >= kWaveTcpHeaderSize)
     {
+        const qsizetype available = wave_buffer_.size() - consumedBytes;
+        const char* unread = wave_buffer_.constData() + consumedBytes;
         bool foundCandidate = false;
         bool frameComplete = false;
         int frameOffset = 0;
@@ -3901,11 +3917,11 @@ void SkyDeviceManager::processWaveTcpBuffer()
             WaveTcpHeaderOrder::LittleEndian,
             WaveTcpHeaderOrder::BigEndian,
         };
-        for (int offset = 0; offset <= wave_buffer_.size() - kWaveTcpHeaderSize && !foundCandidate; ++offset)
+        for (int offset = 0; offset <= available - kWaveTcpHeaderSize && !foundCandidate; ++offset)
         {
             for (WaveTcpHeaderOrder order : orders)
             {
-                const quint32 candidateRawSize = decodeWaveTcpHeader(wave_buffer_.constData() + offset, order);
+                const quint32 candidateRawSize = decodeWaveTcpHeader(unread + offset, order);
                 if (!isValidWaveTcpPayloadSize(candidateRawSize))
                 {
                     continue;
@@ -3913,7 +3929,7 @@ void SkyDeviceManager::processWaveTcpBuffer()
 
                 const qsizetype secondHeaderOffset =
                     static_cast<qsizetype>(offset) + kWaveTcpHeaderSize + static_cast<qsizetype>(candidateRawSize);
-                if (secondHeaderOffset + kWaveTcpHeaderSize > wave_buffer_.size())
+                if (secondHeaderOffset + kWaveTcpHeaderSize > available)
                 {
                     foundCandidate = true;
                     frameOffset = offset;
@@ -3922,7 +3938,7 @@ void SkyDeviceManager::processWaveTcpBuffer()
                     break;
                 }
 
-                const quint32 candidateHarmonicSize = decodeWaveTcpHeader(wave_buffer_.constData() + secondHeaderOffset, order);
+                const quint32 candidateHarmonicSize = decodeWaveTcpHeader(unread + secondHeaderOffset, order);
                 if (!isValidWaveTcpPayloadSize(candidateHarmonicSize))
                 {
                     continue;
@@ -3931,7 +3947,7 @@ void SkyDeviceManager::processWaveTcpBuffer()
                 const qsizetype frameSize =
                     secondHeaderOffset + kWaveTcpHeaderSize + static_cast<qsizetype>(candidateHarmonicSize);
                 foundCandidate = true;
-                frameComplete = frameSize <= wave_buffer_.size();
+                frameComplete = frameSize <= available;
                 frameOffset = offset;
                 rawSize = candidateRawSize;
                 harmonicSize = candidateHarmonicSize;
@@ -3943,10 +3959,10 @@ void SkyDeviceManager::processWaveTcpBuffer()
         if (!foundCandidate)
         {
             const int bytesToDrop = static_cast<int>(
-                std::max<qsizetype>(0, wave_buffer_.size() - (kWaveTcpHeaderSize - 1)));
+                std::max<qsizetype>(0, available - (kWaveTcpHeaderSize - 1)));
             if (bytesToDrop > 0)
             {
-                wave_buffer_.remove(0, bytesToDrop);
+                consumedBytes += bytesToDrop;
                 publishDeviceLog(LogLevel::Warning,
                                  QStringLiteral("device.wave_tcp"),
                                  QStringLiteral("wave_tcp_resync_discarded_bytes"),
@@ -3954,12 +3970,12 @@ void SkyDeviceManager::processWaveTcpBuffer()
                                  {{QStringLiteral("reason_code"), QStringLiteral("WAVE_TCP_FRAME_HEADER_NOT_FOUND")},
                                   {QStringLiteral("dropped_bytes"), bytesToDrop}});
             }
-            return;
+            break;
         }
 
         if (frameOffset > 0)
         {
-            wave_buffer_.remove(0, frameOffset);
+            consumedBytes += frameOffset;
             publishDeviceLog(LogLevel::Warning,
                              QStringLiteral("device.wave_tcp"),
                              QStringLiteral("wave_tcp_resync_skipped_bytes"),
@@ -3967,11 +3983,12 @@ void SkyDeviceManager::processWaveTcpBuffer()
                              {{QStringLiteral("reason_code"), QStringLiteral("WAVE_TCP_FRAME_OFFSET")},
                               {QStringLiteral("skipped_bytes"), frameOffset},
                               {QStringLiteral("header_order"), waveTcpHeaderOrderText(headerOrder)}});
+            if (!self || wave_connection_generation_ != generation) return;
         }
 
         if (!frameComplete)
         {
-            return;
+            break;
         }
 
         const int rawPayloadSize = static_cast<int>(rawSize);
@@ -3980,9 +3997,9 @@ void SkyDeviceManager::processWaveTcpBuffer()
         const int harmonicHeaderOffset = kWaveTcpHeaderSize + rawPayloadSize;
         const int harmonicPayloadOffset = harmonicHeaderOffset + kWaveTcpHeaderSize;
         const int totalFrameSize = harmonicPayloadOffset + harmonicPayloadSize;
-        const QByteArray rawPayload = wave_buffer_.mid(rawPayloadOffset, rawPayloadSize);
-        const QByteArray harmonicPayload = wave_buffer_.mid(harmonicPayloadOffset, harmonicPayloadSize);
-        wave_buffer_.remove(0, totalFrameSize);
+        const QByteArray rawPayload = wave_buffer_.mid(consumedBytes + rawPayloadOffset, rawPayloadSize);
+        const QByteArray harmonicPayload = wave_buffer_.mid(consumedBytes + harmonicPayloadOffset, harmonicPayloadSize);
+        consumedBytes += totalFrameSize;
         if (wave_float_encoding_ == TcpFloatEncoding::Unknown)
         {
             const QByteArray& payloadForDetection = harmonicPayload.isEmpty() ? rawPayload : harmonicPayload;
@@ -3994,24 +4011,32 @@ void SkyDeviceManager::processWaveTcpBuffer()
                              {{QStringLiteral("header_order"), waveTcpHeaderOrderText(headerOrder)},
                               {QStringLiteral("float_encoding"),
                                tcpFloatEncodingLabel(false, wave_float_encoding_)}});
+            if (!self || wave_connection_generation_ != generation) return;
         }
         const quint64 timestampUs = nowUs();
         emit tcpRawWaveFrameReceived(timestampUs, rawPayload, harmonicPayload, wave_float_encoding_);
-        publishWaveform(decodeTcpFloatPayload(rawPayload, wave_float_encoding_),
-                        decodeTcpFloatPayload(harmonicPayload, wave_float_encoding_));
+        if (!self || wave_connection_generation_ != generation) return;
+        if (wave_tcp_status_.state == DeviceState::Connected) {
+            latest_raw_waveform_payload_ = rawPayload;
+            latest_raw_waveform_encoding_ = wave_float_encoding_;
+            latest_raw_waveform_dirty_ = true;
+            publishWaveform(decodeTcpFloatPayload(harmonicPayload, wave_float_encoding_));
+            if (!self || wave_connection_generation_ != generation) return;
+        }
         wave_tcp_status_.rx_count++;
         wave_tcp_status_.last_data_time_us = timestampUs;
     }
+    if (self && consumedBytes && wave_connection_generation_ == generation)
+        wave_buffer_.remove(0, consumedBytes);
 }
 
-void SkyDeviceManager::publishWaveform(const QVector<float>& raw, const QVector<float>& harmonic)
+void SkyDeviceManager::publishWaveform(const QVector<float>& harmonic)
 {
     if (wave_tcp_status_.state != DeviceState::Connected)
     {
         return;
     }
     const quint64 now = nowUs();
-    latest_raw_waveform_ = raw;
     latest_waveform_ = harmonic;
     if (harmonic.isEmpty())
     {
@@ -4153,6 +4178,9 @@ void SkyDeviceManager::invalidateDeviceData(SkyDeviceId id)
         break;
     case SkyDeviceId::WaveTcp:
         latest_raw_waveform_.clear();
+        latest_raw_waveform_payload_.clear();
+        latest_raw_waveform_encoding_ = TcpFloatEncoding::Unknown;
+        latest_raw_waveform_dirty_ = false;
         latest_waveform_.clear();
         latest_feature_ = WaveformFeature();
         wave_float_encoding_ = TcpFloatEncoding::Unknown;

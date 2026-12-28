@@ -117,6 +117,7 @@ private:
         std::map<quint16, QByteArray> fragments;
         std::map<quint16, quint32> firstPoints;
         std::map<quint16, quint32> pointCounts;
+        std::map<quint32, quint32> spansByFirst;
         quint64 arrivalOrder = 0;
         quint64 pointByteCount = 0;
     };

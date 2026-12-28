@@ -1,5 +1,6 @@
 #include "SkyFpgaBackend.h"
 #include "FpgaTelemetry.h"
+#include "shared/concurrency/ThreadPowerPolicy.h"
 #include <QPointer>
 #include <QDateTime>
 #include <QSet>
@@ -209,6 +210,8 @@ SkyFpgaBackend::SkyFpgaBackend(std::unique_ptr<Ground::Devices::FpgaUsbTransport
     connect(controller_, &Ground::Devices::FpgaDeviceController::logRecordGenerated, this, [this](LogRecord record) {
         record.source=QStringLiteral("SkyCore");emit logRecord(record);
     });
+    connect(&worker_, &QThread::started, controller_, preferPerformanceCoresForCurrentThread,
+            Qt::DirectConnection);
     worker_.setObjectName(QStringLiteral("skyFpgaUsbWorker")); worker_.start();
 }
 SkyFpgaBackend::~SkyFpgaBackend() { shutdown(); }

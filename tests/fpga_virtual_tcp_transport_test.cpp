@@ -66,11 +66,12 @@ void exchange(FpgaDeviceSession &session, QTcpSocket &server)
     require(server.readAll() == expected, "wire is exactly VLP1, including existing padding");
 
     const auto reply = wireFrame(FpgaVlp1::FrameType::Response, sequence, 1, 0xfe, QByteArray(4, 0) + "hello");
+    const auto initialBytes = session.transport()->diagnostic().bytesRead;
     require(server.write(reply.left(3)) == 3, "send a split VLP1 magic");
-    waitFor([&] { return session.transport()->diagnostic().bytesRead == 3; }, "consume first partial chunk");
+    waitFor([&] { return session.transport()->diagnostic().bytesRead == initialBytes + 3; }, "consume first partial chunk");
     require(pings == 0 && events == 0, "partial frame does not complete a command");
     require(server.write(reply.mid(3, reply.size() - 4)) == reply.size() - 4, "send partial frame padding");
-    waitFor([&] { return session.transport()->diagnostic().bytesRead == quint64(reply.size() - 1); }, "consume incomplete padding");
+    waitFor([&] { return session.transport()->diagnostic().bytesRead == initialBytes + quint64(reply.size() - 1); }, "consume incomplete padding");
     require(pings == 0, "buffer final padding byte");
     const auto combined = reply.right(1) + wireFrame(FpgaVlp1::FrameType::Event, 90, 0x44, 1, {}) +
         wireFrame(FpgaVlp1::FrameType::Event, 91, 0x44, 2, {});
@@ -102,9 +103,17 @@ int main(int argc, char **argv)
     require(!controller.connected(), "virtual controller rejects a USB locator");
     FpgaDeviceSession session(makeFpgaVirtualTcpTransport(port));
     require(session.open(locator), "open exact loopback locator");
+    require(session.transport()->supportsInputReadyNotification(), "TCP transport supports readiness signals");
     waitFor([&] { return server.hasPendingConnections(); }, "accept local connection");
     auto *peer = server.nextPendingConnection();
     require(peer->peerAddress() == QHostAddress::LocalHost, "IPv4 loopback only");
+    auto* pollTimer = session.findChild<QTimer*>();
+    waitFor([&] { return pollTimer && !pollTimer->isActive(); }, "idle TCP session stops polling");
+    const auto unsolicited = wireFrame(FpgaVlp1::FrameType::Event, 89, 0x44, 1, {});
+    require(peer->write(unsolicited) == unsolicited.size(), "send unsolicited event while session sleeps");
+    waitFor([&] { return session.transport()->diagnostic().bytesRead == quint64(unsolicited.size()); },
+            "socket readiness wakes the idle session");
+    require(!pollTimer->isActive(), "drained unsolicited event returns session to sleep");
     exchange(session, *peer);
 
     QString disconnectError;
@@ -116,6 +125,11 @@ int main(int argc, char **argv)
     require(session.open(), "reconnect with default locator for configured port");
     waitFor([&] { return server.hasPendingConnections(); }, "accept second connection");
     exchange(session, *server.nextPendingConnection());
+    require(!pollTimer->isActive(), "second TCP session is idle before closing");
+    int closeNotifications = 0;
+    QObject::connect(session.transport(), &FpgaUsbTransport::inputReady, &session, [&] { ++closeNotifications; });
+    session.transport()->close();
+    require(!pollTimer->isActive() && closeNotifications == 0, "closing TCP does not wake the idle session");
     session.close();
     server.close();
     QString openError;

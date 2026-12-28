@@ -173,7 +173,10 @@ private:
     std::array<bool, 2> peak_dirty_{}, water_dirty_{};
     void setupSocket();
     void recreateSocket();
+    void retireSocket();
     void requestGracefulDisconnect();
+    void finishSocketDisconnect();
+    void resetReceiveBuffer();
     void updateEndpointEditorState();
     void setConnectedUiState(bool connected);
     void loadRememberedInputState();
@@ -216,8 +219,7 @@ private:
     void clearRemoteWaveformDisplay(const QString& statusText = QString());
     void resetParserState();
     void appendIncomingSocketBytes(const QByteArray& bytes, bool publishBacklogWarning);
-    void scheduleDeferredProcessBuffer();
-    void processBuffer();
+    void processBuffer(bool drainAll = false);
     bool trySynchronizeLengthPrefixedStream();
     bool enforceTcpBufferBacklogLimit();
     bool discardInvalidTcpPrefix(qsizetype bytesToDrop);
@@ -322,6 +324,7 @@ private:
     std::array<std::optional<WaterSample>, 2> latest_valid_water_;
     QTcpSocket *socket_;
     QTimer *live_display_timer_;
+    QTimer *process_buffer_timer_;
 
     QByteArray buffer_;
     QByteArray pending_wave1_payload_;
@@ -355,7 +358,6 @@ private:
     qint64 last_backlog_warning_ms_;
     qsizetype invalid_resync_discarded_bytes_;
     bool live_display_dirty_;
-    bool process_buffer_pending_;
     bool payload_order_auto_correct_logged_;
     bool user_disconnect_requested_;
     bool suppress_next_disconnected_log_;

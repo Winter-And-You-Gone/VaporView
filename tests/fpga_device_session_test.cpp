@@ -116,6 +116,95 @@ void commandResponseDoesNotWaitForIdleTimer(){
     QCoreApplication::sendPostedEvents(&session,QEvent::MetaCall);
     require(completed==1&&!session.isOpen()&&!timer->isActive(),"queued receive kick cannot reopen or publish after close");
 }
+class NotifyingTransport final : public FpgaUsbTransport
+{
+public:
+    bool open(const QString&) override { return opened = true; }
+    void close() override { opened = false; }
+    bool isOpen() const override { return opened; }
+    bool supportsInputReadyNotification() const override { return true; }
+    qint64 read(QByteArray& bytes, qint64 limit) override {
+        ++reads;
+        bytes = incoming.left(limit);
+        incoming.remove(0, bytes.size());
+        return bytes.size();
+    }
+    qint64 write(const QByteArray& bytes) override { return bytes.size(); }
+    FpgaUsbDiagnostic diagnostic() const override { return {}; }
+    void deliver(const QByteArray& bytes) {
+        incoming.append(bytes);
+        emit inputReady();
+    }
+    int reads = 0;
+private:
+    bool opened = false;
+    QByteArray incoming;
+};
+
+void eventDrivenReceiveScheduling()
+{
+    auto transport = std::make_unique<NotifyingTransport>();
+    auto* wire = transport.get();
+    FpgaDeviceSession session(std::move(transport));
+    require(session.open(), "open notifying transport");
+    auto* timer = session.findChild<QTimer*>();
+    QEventLoop loop;
+    const auto runFor = [&](int milliseconds) {
+        QTimer::singleShot(milliseconds, &loop, &QEventLoop::quit);
+        loop.exec();
+    };
+    runFor(50);
+    require(wire->reads == 1 && !timer->isActive(), "idle notifying transport drains only once");
+
+    QVector<quint16> rawMessages, messages;
+    QObject::connect(&session, &FpgaDeviceSession::rawFrameReceived,
+        [&](quint32, quint16, quint16 message, const QByteArray&) { rawMessages.append(message); });
+    QObject::connect(&session, &FpgaDeviceSession::frameReceived,
+        [&](quint8, quint32, quint16, quint16 message, quint64, quint32, const QByteArray&) { messages.append(message); });
+    const QByteArray wave = frame(FpgaVlp1::FrameType::Data, 10, 0x20, 0x1000, firstRawFragment())
+                          + frame(FpgaVlp1::FrameType::Data, 11, 0x30, 0x1001, {});
+    const QByteArray sensor = frame(FpgaVlp1::FrameType::Data, 12, 0x40, 0x1100, pressure());
+    const QByteArray event = frame(FpgaVlp1::FrameType::Event, 13, 0x44, 1, {});
+    session.setRawWaveFrameCapture(false, false);
+    session.setEmitFrameReceivedForDataFrames(false);
+    wire->deliver(wave);
+    wire->deliver(sensor + event);
+    require(timer->isActive() && timer->interval() == 0 && wire->reads == 1,
+            "readiness coalesces without reentering the transport");
+    runFor(50);
+    require(wire->reads == 3 && rawMessages == QVector<quint16>({0x1100, 1})
+            && messages == QVector<quint16>({1}) && !timer->isActive(),
+            "drain skips wave capture and generic data signals but retains sensor and management traffic");
+
+    session.setRawWaveFrameCapture(true, true);
+    session.setEmitFrameReceivedForDataFrames(true);
+    rawMessages.clear();
+    messages.clear();
+    wire->deliver(wave);
+    runFor(50);
+    require(rawMessages == QVector<quint16>({0x1000, 0x1001}) && messages == rawMessages
+            && !timer->isActive(), "explicit capture restores both waveform signals");
+
+    quint32 expired = 0;
+    quint16 expiredMessage = 0;
+    QObject::connect(&session, &FpgaDeviceSession::commandTimedOut, [&](quint32 sequence, quint16 message) {
+        expired = sequence;
+        expiredMessage = message;
+    });
+    QElapsedTimer clock;
+    clock.start();
+    const auto sequence = session.motorSafetyAction(5);
+    require(sequence && timer->isActive() && timer->interval() >= 5,
+            "a command arms timeout checks while input is idle");
+    QTimer watchdog;
+    watchdog.setSingleShot(true);
+    QObject::connect(&watchdog, &QTimer::timeout, &loop, &QEventLoop::quit);
+    QObject::connect(&session, &FpgaDeviceSession::commandTimedOut, &loop, &QEventLoop::quit);
+    watchdog.start(1500);
+    loop.exec();
+    require(expired == sequence && expiredMessage == 12 && clock.elapsed() > 500
+            && watchdog.isActive() && !timer->isActive(), "safety timeout fires without input and returns to sleep");
+}
 void malformedResponse(quint16 message,const QByteArray& payload,const char *description){
     FpgaDeviceSession session(std::make_unique<FpgaUsbReplayTransport>(frame(FpgaVlp1::FrameType::Response,1,1,message,payload)));
     require(session.open("replay"),"open malformed-response fixture");int completed=0,readEvents=0,capEvents=0;
@@ -165,7 +254,14 @@ void boundedReadRetry(){
     auto missingWire=std::make_unique<FpgaUsbReplayTransport>();auto *missing=missingWire.get();
     auto writeWire=std::make_unique<FpgaUsbReplayTransport>();auto *written=writeWire.get();
     FpgaDeviceSession recoverSession(std::move(recoveredWire)),missingSession(std::move(missingWire)),writeSession(std::move(writeWire));
+    FpgaDeviceSession notifyingSession(std::make_unique<NotifyingTransport>());
+    FpgaDeviceSession repeatedSession(std::make_unique<NotifyingTransport>());
     require(recoverSession.open()&&missingSession.open()&&writeSession.open(),"open timeout fixtures");
+    require(notifyingSession.open(), "open notifying timeout fixture");
+    require(repeatedSession.open(), "open notifying repeated timeout fixture");
+    auto* repeatedTimer = repeatedSession.findChild<QTimer*>();
+    repeatedSession.poll();
+    require(repeatedTimer && !repeatedTimer->isActive(), "repeated command fixture starts asleep");
     int completions=0,readTimeouts=0,writeTimeouts=0;
     QObject::connect(&recoverSession,&FpgaDeviceSession::commandCompleted,[&](quint32,quint16,bool ok,quint32,const QByteArray&){require(ok,"retried read is valid");++completions;});
     QObject::connect(&missingSession,&FpgaDeviceSession::commandTimedOut,[&](quint32,quint16){++readTimeouts;});
@@ -173,7 +269,38 @@ void boundedReadRetry(){
     const auto seq=recoverSession.readRegisters(0x6600,1);missingSession.readRegisters(0x6600,1);
     writeSession.writeRegisters(0x2004,{1});
     const auto readBytes=recovered->writtenBytes(),writeBytes=written->writtenBytes();
-    QThread::msleep(10020);
+    QEventLoop loop;
+    QElapsedTimer clock;
+    quint32 expired = 0;
+    quint16 expiredMessage = 0;
+    QVector<quint32> pendingRepeated;
+    const auto quitAfterTimeouts = [&] {
+        if (expired && pendingRepeated.isEmpty()) loop.quit();
+    };
+    QObject::connect(&notifyingSession, &FpgaDeviceSession::commandTimedOut, &loop,
+        [&](quint32 sequence, quint16 message) {
+            expired = sequence;
+            expiredMessage = message;
+            quitAfterTimeouts();
+        });
+    QObject::connect(&repeatedSession, &FpgaDeviceSession::commandTimedOut, &loop,
+        [&](quint32 sequence, quint16 message) {
+            require(message == 2 && pendingRepeated.removeOne(sequence) && clock.elapsed() >= 10000,
+                    "repeated read times out once without incoming data");
+            quitAfterTimeouts();
+        });
+    clock.start();
+    const auto pingSequence = notifyingSession.ping();
+    pendingRepeated = repeatedSession.readRepeatedRegister(0x6600, 2);
+    require(pendingRepeated.size() == 2 && repeatedTimer->isActive() && repeatedTimer->interval() >= 5,
+            "repeated reads arm timeout checks on a sleeping session");
+    QTimer::singleShot(12000, &loop, &QEventLoop::quit);
+    loop.exec();
+    require(expired == pingSequence && expiredMessage == 0xfe && clock.elapsed() >= 10000
+            && !notifyingSession.findChild<QTimer*>()->isActive(),
+            "ordinary command timeout fires on a notifying transport without incoming data");
+    require(pendingRepeated.isEmpty() && !repeatedTimer->isActive(),
+            "all repeated read timeouts settle and return the session to sleep");
     recoverSession.poll();missingSession.poll();writeSession.poll();
     require(recovered->writtenBytes()==readBytes+readBytes,"missing register response repeats only the original read");
     require(written->writtenBytes()==writeBytes&&writeTimeouts==1,"uncertain write reports timeout without replay");
@@ -264,5 +391,5 @@ int main(int argc,char **argv){
         require(completed==3 && session.capabilities().valid,"PING, capabilities and register read complete");
         session.close();std::puts("hardware session probe passed");return 0;
     }
-    validContinuousResponses();continuousReceiveScheduling();commandResponseDoesNotWaitForIdleTimer();semanticRejections();partialWaveformsSurviveClose();expiredWaveformsVisible();transportErrorRetainsDetail();boundedReadRetry();std::puts("fpga_device_session_test passed; software fixtures only");return 0;
+    validContinuousResponses();continuousReceiveScheduling();commandResponseDoesNotWaitForIdleTimer();eventDrivenReceiveScheduling();semanticRejections();partialWaveformsSurviveClose();expiredWaveformsVisible();transportErrorRetainsDetail();boundedReadRetry();std::puts("fpga_device_session_test passed; software fixtures only");return 0;
 }
