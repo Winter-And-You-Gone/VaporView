@@ -732,6 +732,7 @@ void MainWindow::connectNextHomeFpgaDevice()
         || !state_->fpga_action_queue_.isEmpty() || state_->fpga_instrument_reply_
         || state_->fpga_home_action_device_ != VaporView::SkyDeviceId::All
         || (isUiTestMode() ? state_->fpga_sim_busy_ : state_->fpga_busy_)) return;
+    QList<VaporView::SkyDeviceId> batch;
     while (!state_->fpga_home_connect_queue_.isEmpty()) {
         const auto device = state_->fpga_home_connect_queue_.takeFirst();
         if (!homeFpgaDeviceSelected(device)) continue;
@@ -739,9 +740,12 @@ void MainWindow::connectNextHomeFpgaDevice()
         if ((source == 0x48 || source == 0x49) && !homeFpgaRegisters().isEmpty()
             && homeFpgaDeviceState(device) == VaporView::DeviceState::Disabled) continue;
         if (!homeFpgaNeedsConnect(device)) continue;
-        setHomeFpgaDeviceEnabled(device,true);
-        return;
+        batch.append(device);
     }
+    // Submit every selected device in this turn. The FPGA controller still
+    // serializes register transactions on the shared bus, while each device
+    // gets its own pending connection state and spinner immediately.
+    for (const auto device : batch) setHomeFpgaDeviceEnabled(device,true);
     syncFpgaDeviceConfigUi();
 }
 
