@@ -924,11 +924,27 @@ void testIndependentTrendWindows()
     a.periods = 2;
     configureChannel(0,a);
     configureChannel(1,b);
+    QWidget owner;
+    auto *page = panel.createWaveformPage(&owner);
+    for (int ch = 0; ch < 2; ++ch)
+        panel.setFpgaWaveform(0x30+ch, {QVector<double>(100, 2), QVector<double>(100, 4)}, {"H1", "H2"}, "complete", 100);
     for (int i=1; i<=3; ++i) {
         panel.setFpgaSecondHarmonicPeak(0x30,i,i,2*i,false,qQNaN(),i,true);
         panel.setFpgaSecondHarmonicPeak(0x31,i,i,i,false,qQNaN(),i,true);
     }
     panel.testFlushLiveDisplay();
+    for (const QString &row : {QStringLiteral("H2"), QStringLiteral("Trend")}) {
+        for (int ch = 0; ch < 2; ++ch) {
+            auto *plot = page->findChild<QWidget *>(QStringLiteral("wavePage%1Channel%2").arg(row).arg(ch));
+            require(plot, "wave page comparison plot exists");
+            auto *before = plot->parentWidget()->findChild<QWidget *>("traceBefore");
+            auto *after = plot->parentWidget()->findChild<QWidget *>("traceAfter");
+            require(before && after && before->isHidden() == (ch == 1) && after->isHidden() == (ch == 1),
+                    "each channel shows a legend only for a visible comparison");
+            if (!ch) require(!before->toolTip().isEmpty() && after->toolTip().contains(row == "H2" ? "SG" : "2"),
+                             "comparison swatches explain both series on hover");
+        }
+    }
     require(panel.testPeakValues(0).last()==5 && panel.testPeakValues(1).last()==3, "independent moving averages");
     panel.setFpgaSecondHarmonicPeak(0x30,4,4,qQNaN(),false,qQNaN(),4,true);
     panel.setFpgaSecondHarmonicPeak(0x30,5,5,8,false,qQNaN(),5,true);

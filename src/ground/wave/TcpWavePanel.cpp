@@ -1223,6 +1223,49 @@ void updateTimeAxisGeometryProperties(QWidget *widget,
 }
 }
 
+class TraceSwatch final : public QWidget
+{
+public:
+    explicit TraceSwatch(AppThemeColor color) : color_(color) { setFixedSize(16, 16); }
+
+private:
+    void paintEvent(QPaintEvent *) override
+    {
+        QPainter painter(this);
+        painter.setRenderHint(QPainter::Antialiasing);
+        painter.setPen(Qt::NoPen);
+        painter.setBrush(appThemeColor(color_, plotThemeFor(this).dark));
+        painter.drawRoundedRect(rect().adjusted(1, 3, -1, -3), 2, 2);
+    }
+    AppThemeColor color_;
+};
+
+struct TraceLegend
+{
+    void attach(QHBoxLayout *header)
+    {
+        before = new TraceSwatch(AppThemeColor::PlotSeriesWaveBlue);
+        after = new TraceSwatch(AppThemeColor::PlotSeriesWaveOrange);
+        before->setObjectName(QStringLiteral("traceBefore"));
+        after->setObjectName(QStringLiteral("traceAfter"));
+        for (auto *swatch : {before, after}) {
+            header->addWidget(swatch, 0, Qt::AlignVCenter);
+            swatch->hide();
+        }
+    }
+
+    void showPair(bool visible, const QString &input, const QString &output)
+    {
+        before->setVisible(visible);
+        after->setVisible(visible);
+        if (!visible) return;
+        if (before->toolTip() != input) before->setToolTip(input);
+        if (after->toolTip() != output) after->setToolTip(output);
+    }
+
+    TraceSwatch *before = nullptr, *after = nullptr;
+};
+
 // Exposing another strip of a plot while scrolling can repaint it many times
 // between two acquisition frames. Keep one native-resolution image per shown plot.
 class CachedWavePlot : public QWidget
@@ -1367,6 +1410,7 @@ public:
         invalidatePlot();
     }
 
+    TraceLegend legend;
     QVector<float> overlay;
     int marker = -1;
     QPushButton *rangeButton = nullptr;
@@ -1500,14 +1544,14 @@ protected:
         const int span = sample_indices_.isEmpty() ? int(samples_.size()) : int(total_points_);
         const double dx = plotRect.width() / std::max(1, span - 1);
         const double dy = plotRect.height() / (double(maxValue) - minValue);
-        painter.setPen(QPen(appThemeColor(line_color_, theme.dark), 1.5));
+        painter.setPen(QPen(appThemeColor(line_color_, theme.dark), overlay.isEmpty() ? 1.5 : 1.0));
         VaporView::PlotSeriesRenderer::drawLine(painter, samples_.size(), plotRect, [&](int i) {
             const int index = sample_indices_.isEmpty() ? i : sample_indices_.at(i);
             return QPointF(plotRect.left() + index * dx, plotRect.bottom() - (double(samples_.at(i)) - minValue) * dy);
         });
 
         if (!overlay.isEmpty() && overlay.size() == samples_.size()) {
-            painter.setPen(QPen(QColor(25,160,190), 1.7));
+            painter.setPen(QPen(appThemeColor(AppThemeColor::PlotSeriesWaveOrange, theme.dark), 1.7));
             VaporView::PlotSeriesRenderer::drawLine(painter, overlay.size(), plotRect, [&](int i) {
                 return QPointF(plotRect.left()+i*dx, plotRect.bottom()-(overlay[i]-minValue)*dy);
             });
@@ -1594,6 +1638,8 @@ public:
         invalidatePlot();
     }
 
+    TraceLegend legend;
+    bool singleCycleOnly = false;
     QVector<float> singles;
     void setPeakValues(const QVector<float>& values,
                        const QVector<qint64>& wallMsecs = {})
@@ -1746,7 +1792,8 @@ protected:
 
         drawGrid();
 
-        const QColor seriesColor = appThemeColor(AppThemeColor::PlotSeriesWaveOrange, theme.dark);
+        const QColor seriesColor = appThemeColor(singleCycleOnly ? AppThemeColor::PlotSeriesWaveBlue
+                                                              : AppThemeColor::PlotSeriesWaveOrange, theme.dark);
         const double dy = plotRect.height() / (double(maxValue) - minValue);
         const auto pointAt = [&](int i) {
             const int index = startIndex + i;
@@ -1754,7 +1801,7 @@ protected:
                            plotRect.bottom() - (double(visibleValue(index)) - minValue) * dy);
         };
         if (showSingles) {
-            painter.setPen(QPen(QColor(25,160,190,155), 1));
+            painter.setPen(QPen(appThemeColor(AppThemeColor::PlotSeriesWaveBlue, theme.dark), 1));
             VaporView::PlotSeriesRenderer::drawLine(painter, count, plotRect, [&](int i) {
                 const int j = startIndex+i;
                 return QPointF(plotRect.left()+timeRatio(j,startIndex,count,timeAxis)*plotRect.width(),
@@ -1762,7 +1809,7 @@ protected:
             });
         }
         if (plot_mode_ == PlotMode::Polyline && count >= 2) {
-            painter.setPen(QPen(seriesColor, 1.5));
+            painter.setPen(QPen(seriesColor, singleCycleOnly ? 1.0 : 1.5));
             VaporView::PlotSeriesRenderer::drawLine(painter, count, plotRect, pointAt);
         } else {
             painter.setRenderHint(QPainter::Antialiasing, true);
@@ -2453,9 +2500,10 @@ void TcpWavePanel::setupUi()
             info->setTextFormat(Qt::PlainText);
             info->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
             header->addWidget(info, 1);
-            const auto color = row == 0 ? AppThemeColor::PlotSeriesWaveBlue : AppThemeColor::PlotSeriesWaveOrange;
+            const auto color = row < 2 ? AppThemeColor::PlotSeriesWaveBlue : AppThemeColor::PlotSeriesWaveOrange;
             auto *plot = lane.plots[row] = new WavePlotWidget(color, lane.cards[row]);
-            if (row != 1) setupTrendWindow(channel, header, plot, row == 0);
+            if (row == 1) plot->legend.attach(header);
+            else setupTrendWindow(channel, header, plot, row == 0);
             plot->setObjectName(names[row] + (channel ? QStringLiteral("1") : QString()));
             static_cast<QVBoxLayout *>(lane.cards[row]->layout())->addWidget(plot, 1);
         }
@@ -2546,6 +2594,7 @@ void TcpWavePanel::setupUi()
     peakLayout->addWidget(fpga_peak_controls_, 0, Qt::AlignTop);
     fpga_peak_controls_->hide();
     peak_plot_ = new PeakTrendPlotWidget(this);
+    peak_plot_->legend.attach(fpgaPeakControlsLayout);
     peak_plot_->setObjectName(QStringLiteral("tcpWavePeakTrendPlot"));
     peak_plot_->setMaximumHeight(QWIDGETSIZE_MAX);
     peak_plot_->setPlotMode(peak_plot_scatter_mode_ ? PeakTrendPlotWidget::PlotMode::Scatter : PeakTrendPlotWidget::PlotMode::Polyline);
@@ -2577,6 +2626,7 @@ void TcpWavePanel::setupUi()
     auto *secondLayout = static_cast<QVBoxLayout *>(second_peak_card_->layout());
     secondLayout->addLayout(secondStatus);
     second_peak_plot_ = new PeakTrendPlotWidget(second_peak_card_, false);
+    second_peak_plot_->legend.attach(secondStatus);
     second_peak_plot_->setObjectName(QStringLiteral("tcpWavePeakTrendPlot1"));
     second_peak_plot_->setMaximumHeight(QWIDGETSIZE_MAX);
     secondLayout->addWidget(second_peak_plot_, 1);
@@ -2848,6 +2898,10 @@ void TcpWavePanel::setFpgaMode(bool enabled)
     refreshTrendWindows();
     live_display_timer_->setInterval(enabled ? 50 : kLiveDisplayRefreshMs);
     peak_plot_->setRollingTimeWindow(!enabled);
+    if (!enabled) {
+        peak_plot_->singleCycleOnly = false;
+        peak_plot_->singles.clear();
+    }
     setProperty("fpgaWaveformMode", enabled);
     if (enabled && socket_ && socket_->state() != QAbstractSocket::UnconnectedState)
         recreateSocket();
@@ -3039,6 +3093,9 @@ void TcpWavePanel::refreshFpgaChannel(int channel)
     }
     auto decorate = [&](WavePlotWidget *plot, QLabel *info, int row) {
         plot->overlay = row == 1 ? overlay : QVector<float>{};
+        if (row == 1) plot->legend.showPair(!overlay.isEmpty(),
+            is_english_ ? QStringLiteral("Original 2f") : QStringLiteral("原始 2f 波形"),
+            (is_english_ ? QStringLiteral("SG-filtered 2f (%1 points, order %2)") : QStringLiteral("SG 滤波后 2f 波形（%1 点，%2 阶）")).arg(cfg.width).arg(cfg.order));
         plot->marker = row == 2 ? marker : -1;
         if (row == 0 && !referenceText.isEmpty()) info->setText(referenceText);
         if (row == 1 && !overlay.isEmpty()) info->setText(QStringLiteral("SG %1 / %2").arg(cfg.width).arg(cfg.order));
@@ -3087,8 +3144,15 @@ void TcpWavePanel::refreshFpgaPeak(int channel)
     const auto cfg = VaporView::FpgaWave::settingsFor(channel);
     const bool averaged = trend.live && cfg.average;
     const auto singles = averaged ? trend.singles : QVector<float>{};
-    (channel ? second_peak_plot_ : peak_plot_)->singles = singles;
-    if (waveform_page_) waveform_page_->lanes[channel].trend->singles = singles;
+    const auto updatePeakSeries = [&](PeakTrendPlotWidget *plot) {
+        plot->singleCycleOnly = trend.live && !averaged;
+        plot->singles = singles;
+        plot->legend.showPair(!singles.isEmpty(),
+            is_english_ ? QStringLiteral("Single-cycle normalized peak") : QStringLiteral("单周期归一化峰值"),
+            (is_english_ ? QStringLiteral("%1-cycle moving average of normalized peaks") : QStringLiteral("归一化峰值的 %1 周期滑动平均")).arg(cfg.periods));
+    };
+    updatePeakSeries(channel ? second_peak_plot_ : peak_plot_);
+    if (waveform_page_) updatePeakSeries(waveform_page_->lanes[channel].trend);
     const QString trendTip = trend.live ? (averaged ? (is_english_ ? QStringLiteral("Blue: single cycle; orange: %1-cycle mean") : QStringLiteral("蓝色：单周期；橙色：%1 周期滑动平均")).arg(cfg.periods)
         : (is_english_ ? QStringLiteral("Single cycle") : QStringLiteral("单周期峰值"))) : filtered
         ? (is_english_ ? QStringLiteral("3-point mean on H1 and H2 before peak extraction. Raw normalized peak: %1")
@@ -3562,7 +3626,7 @@ QWidget *TcpWavePanel::createWaveformPage(QWidget *parent)
             lane.info[index]->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
             infoRow->addWidget(lane.info[index], 1);
             if (index < 4) {
-                const auto color = index < 2 ? AppThemeColor::PlotSeriesWaveBlue : AppThemeColor::PlotSeriesWaveOrange;
+                const auto color = index < 3 ? AppThemeColor::PlotSeriesWaveBlue : AppThemeColor::PlotSeriesWaveOrange;
                 auto *wave = new WavePlotWidget(color, cell);
                 wave->setObjectName(QStringLiteral("wavePage%1Channel%2").arg(plotNames[index]).arg(channel));
                 wave->setSampleAxisMaxIntervals(12);
@@ -3570,10 +3634,12 @@ QWidget *TcpWavePanel::createWaveformPage(QWidget *parent)
                 wave->setMaximumHeight(QWIDGETSIZE_MAX);
                 layout->addWidget(wave, 1);
                 lane.waves[index] = wave;
+                if (index == 2) wave->legend.attach(infoRow);
                 if (index == 1 || index == 3) setupTrendWindow(channel, infoRow, wave, index == 1);
             } else {
-                lane.stability = addStabilityLabel(infoRow, QStringLiteral("peakStability%1").arg(channel));
                 lane.trend = new PeakTrendPlotWidget(cell, false);
+                lane.trend->legend.attach(infoRow);
+                lane.stability = addStabilityLabel(infoRow, QStringLiteral("peakStability%1").arg(channel));
                 lane.trend->setObjectName(QStringLiteral("wavePageTrendChannel%1").arg(channel));
                 lane.trend->setProperty("styleSheetManagedHeight", true);
                 lane.trend->setMaximumHeight(QWIDGETSIZE_MAX);
