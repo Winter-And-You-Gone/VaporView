@@ -753,7 +753,9 @@ void MainWindow::handleHomeFpgaFailure(bool transportReady)
 {
     const auto device = state_->fpga_home_action_device_;
     const bool singleTec = device == VaporView::SkyDeviceId::Tec103InSitu || device == VaporView::SkyDeviceId::Tec103Remote;
-    const bool continueBatch = transportReady && (singleTec || !state_->fpga_home_connect_queue_.isEmpty());
+    const bool pendingDevices = !state_->fpga_pending_home_actions_.isEmpty();
+    const bool continueBatch = transportReady &&
+        (singleTec || !state_->fpga_home_connect_queue_.isEmpty() || pendingDevices);
     if (!continueBatch) {
         cancelFpgaActions();
         state_->fpga_home_connect_queue_.clear();
@@ -1154,7 +1156,11 @@ void MainWindow::setupFpgaControlPage()
         const bool wasConnected = state_->fpga_connected_;
         state_->fpga_connected_ = connected;
         if (!isRemoteSkyMode()) state_->fpga_page_->setTransportConnected(connected);
-        if (!connected)
+        // connectDevice() closes even an unopened transport before opening USB.
+        // Preserve the queued devices only during that initial home connection.
+        const bool openingFromHome = !wasConnected && !state_->fpga_ready_
+            && state_->fpga_home_action_device_ != VaporView::SkyDeviceId::All;
+        if (!connected && !openingFromHome)
         {
             state_->calibration_service_->noteConfiguration(false, {});
             state_->fpga_ready_ = false;

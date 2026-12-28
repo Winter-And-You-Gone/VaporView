@@ -10,6 +10,7 @@
 #include "IndependentCalibrationFixture.h"
 #include "ground/main/MainWindow.h"
 #include "ground/main/GroundMainWindowState.h"
+#include "ground/motion/MotionControlPage.h"
 #include "ground/widgets/FpgaControlPage.h"
 #include "ground/widgets/Ai8TemperatureControllerPanel.h"
 #include "ground/devices/Ai8DeviceSession.h"
@@ -1491,10 +1492,13 @@ static void simulatorRefreshBudget()
             backend->setCurrentIndex(backend->findData("simulator"));
         }
         window.show();
+        auto *motor = MainWindowRtcmTestAccess::state(window).motion_page_->session();
+        if (uiTest) motor->disconnectDevice();
         require(QMetaObject::invokeMethod(&window, "onConnectClicked", Qt::DirectConnection),
                 "refresh budget connects all simulated devices");
         auto *grid = window.findChild<QWidget *>("homeOverviewDeviceGrid");
         auto actions = grid->findChildren<QToolButton *>("homeDeviceActionButton");
+        if (uiTest) require(motor->state().connected, "connect all also starts the independent simulated motor");
         actions.removeAll(MainWindowRtcmTestAccess::state(window).home_motion_action_btn_);
         require(actions.size() == 10, "refresh budget includes both TEC103 devices");
         const bool connected=waitUntil([&] {

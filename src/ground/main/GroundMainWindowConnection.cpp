@@ -2128,6 +2128,9 @@ void MainWindow::onConnectClicked()
         using VaporView::SkyDeviceId;
         if ((isUiTestMode() && state_->fpga_sim_busy_) || !state_->fpga_home_connect_queue_.isEmpty()
             || state_->fpga_home_action_device_ != SkyDeviceId::All) return;
+        if (state_->motion_page_ && !state_->motion_page_->session()->state().connected &&
+            state_->motion_page_->session()->isUiTestMode() == isUiTestMode())
+            triggerHomeMotionDeviceAction();
         state_->fpga_home_connect_queue_ = {SkyDeviceId::Epsilon, SkyDeviceId::Ptb, SkyDeviceId::Hc2a,
             SkyDeviceId::Lidar, SkyDeviceId::Ai8TemperatureController, SkyDeviceId::Bmp390,
             SkyDeviceId::Sht45, SkyDeviceId::Tec103InSitu, SkyDeviceId::Tec103Remote, SkyDeviceId::WaveTcp};
