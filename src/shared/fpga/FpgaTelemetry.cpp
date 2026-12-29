@@ -331,6 +331,9 @@ bool parseStatus(const QByteArray& payload, QJsonObject& status)
         !decimal(result.value("archived_records"), archived)) return false;
     if (result.contains("recording_state") && !integer(result.value("recording_state"),0,2)) return false;
     if(result.contains("extensions") && !integer(result.value("extensions")))return false;
+    if(result.contains("epsilon_config_paused") && !result.value("epsilon_config_paused").isBool())return false;
+    if(result.contains("pps_matches") && !integer(result.value("pps_matches"),0,3))return false;
+    if(result.contains("pps_residual_us") && !integer(result.value("pps_residual_us"),-500000,500000))return false;
     if(result.contains("operation_result") && (!result.value("operation_result").isObject() || QJsonDocument(result.value("operation_result").toObject()).toJson().size()>32768))return false;
     if(result.contains("tec103_connected") && !result.value("tec103_connected").isBool())return false;
     if (result.contains("session_directory") && !result.value("session_directory").isString()) return false;

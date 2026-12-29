@@ -173,6 +173,11 @@ int main(int argc, char **argv)
     QJsonObject status{{"connected",true},{"ready",true},{"busy",false},{"detail","ready"},{"configuration",FpgaControlConfig{}.toJson()},
         {"registers",QJsonObject{{"4096",4294967295.0}}},{"archived_records","18446744073709551615"}};
     require(parseStatus(encodeStatus(status),parsed),"uint64 archive precision survives status");
+    auto pairing=status;pairing["epsilon_config_paused"]=true;pairing["pps_matches"]=2;pairing["pps_residual_us"]=-1500;
+    require(parseStatus(encodeStatus(pairing),parsed) && parsed["epsilon_config_paused"].toBool() &&
+        parsed["pps_residual_us"].toInt()==-1500,"optional PPS and navigation pause status survive remote telemetry");
+    pairing["pps_matches"]=4;
+    require(!parseStatus(encodeStatus(pairing),parsed),"invalid PPS match count rejected");
     status["recording_statistics"]=QJsonObject{{"data_records",QJsonObject{{"waveform","123"},{"64","42"}}},
         {"waveform_frames","12"},{"waveform_points",100},{"waveform_source",48}};
     require(parseStatus(encodeStatus(status),parsed) && parsed.value("recording_statistics")==status.value("recording_statistics"),

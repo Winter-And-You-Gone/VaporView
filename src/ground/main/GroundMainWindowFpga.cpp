@@ -1206,6 +1206,12 @@ void MainWindow::setupFpgaControlPage()
             else scheduleFpgaDeviceConfigUi();
         }
     }, Qt::QueuedConnection);
+    connect(controller,&Controller::epsilonConfigurationPaused,this,[this](bool paused) {
+        state_->fpga_epsilon_config_paused_=paused;
+    });
+    connect(controller,&Controller::utcPairingProgress,this,[this,page](int matches,qint64 residual) {
+        if (!isRemoteSkyMode()) page->setUtcPairingProgress(matches,residual);
+    });
     connect(controller,&Controller::managementUpdated,this,[this,page](const QJsonObject& state){if(!isRemoteSkyMode())page->setManagementState(state);});
     connect(controller,&Controller::capabilitiesUpdated,this,[this,page](quint32 bits){state_->fpga_extensions_=bits;if(!isRemoteSkyMode()&&!isUiTestMode())page->setExtensions(bits);});
     connect(controller, &Controller::hardwareValuesChanged, this, [this, page, noteLocalSettings](const QMap<quint32, quint32>& values) {
@@ -1522,6 +1528,9 @@ void MainWindow::receiveRemoteFpgaStatus(const QJsonObject& status)
     const auto configuration = status.value("configuration").toObject();
     const bool configurationChanged = configuration != state_->fpga_session_.remoteStatus.value("configuration").toObject();
     state_->fpga_session_.updateRemoteStatus(status);
+    if (isRemoteSkyMode() && status.value("ready").toBool()) {
+        state_->fpga_page_->setUtcPairingProgress(status.value("pps_matches").toInt(),status.value("pps_residual_us").toInt());
+    }
     if(isRemoteSkyMode() && (previousStatus.value("tec103_connected")!=status.value("tec103_connected")
         || previousStatus.value("tec103_detail")!=status.value("tec103_detail"))) {
         state_->fpga_page_->setTemperatureConnectionState(status.value("tec103_connected").toBool(),status.value("tec103_detail").toString(),status.value("tec103_identifying").toBool());
@@ -1783,6 +1792,7 @@ void MainWindow::invalidateFpgaMeasurements()
     state_->home_online_fpga_sensors_.clear();
     state_->home_device_data_state_.clear();
     { const std::lock_guard<std::mutex> lock(state_->fpga_snapshot_mutex_); state_->fpga_recording_snapshot_ = VaporView::Ground::Session::GroundSensorSnapshot{}; }
+    state_->fpga_epsilon_config_paused_=false;
     state_->fpga_epsilon_status_fresh_=false;
     state_->fpga_display_position_.reset();
     state_->fpga_position_valid_=false;

@@ -80,6 +80,8 @@ signals:
     void connectionChanged(bool ready, bool busy, const QString& detail, bool forwardingRtcm = false);
     void hardwareValuesChanged(const QMap<quint32, quint32>& values);
     void sensorConfigurationApplied(quint16 source, const QMap<quint32, quint32>& values, const QJsonObject& parameters);
+    void epsilonConfigurationPaused(bool paused);
+    void utcPairingProgress(int matches, qint64 residualUs);
     void managementUpdated(const QJsonObject& state);
     void observationEpochReceived(const QByteArray& encodedEpoch);
     void measurementUpdated(const VaporView::FpgaSensor::AdaptedMeasurements& measurements);
@@ -143,6 +145,28 @@ private:
     void queueEpsilonMailbox(const QJsonObject& request, bool retry);
     void logEpsilonAttempt(const QString& outcome);
     QElapsedTimer epsilonAttemptTimer_;
+    void resetEpsilonTiming();
+    void trackEpsilonConfiguration();
+    void finishEpsilonPause(bool recovered);
+    QElapsedTimer epsilonPause_, epsilonStreamWatch_, lastEpsilonFrame_;
+    bool awaitingEpsilonFrames_ = false;
+    QJsonObject deferredEpsilonTimeout_;
+    struct UtcSample {
+        quint64 tick = 0, us = 0;
+        QElapsedTimer received;
+    };
+    struct UtcPairing {
+        quint64 tick = 0, sampleTick = 0;
+        quint32 sequence = 0, seconds = 0, rejected = 0;
+        qint64 residualUs = 0;
+        int matches = 0;
+    };
+    UtcSample utcSample_, rawUtcSample_;
+    bool autoAnchor_ = false;
+    UtcPairing utcPairing_;
+    void readPpsSnapshot();
+    void updateUtcAnchor();
+    void revokeUtcAnchor();
     void deferExtensionOperation(const QJsonObject& request,quint64 generation,qint64 deadline);
     void configureTec103(bool enable, quint16 source);
     void queueTec103Configuration(bool enable, quint16 source);

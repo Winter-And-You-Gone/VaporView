@@ -222,6 +222,12 @@ void testStateVisibilityAndFormatting()
                 positionCard->isVisible() && attitudeCard->isVisible() && gnssCard->isVisible(),
             "stale snapshots never render cached navigation values");
 
+    stale.epsilonConfigurationPaused = true;
+    panel.setSnapshot(stale);
+    require(label(panel, "navigationStatusEpsilonValue")->text().contains(QStringLiteral("导航暂停")) &&
+                label(panel, "navigationStatusLongitudeValue")->text() == QStringLiteral("--"),
+            "configuration pause is not a disconnect or a fresh position");
+    stale.epsilonConfigurationPaused = false;
     NavigationStatusSnapshot partial;
     partial.epsilonOnline = true;
     partial.epsilonDataFresh = true;

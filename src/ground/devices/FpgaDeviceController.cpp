@@ -260,6 +260,8 @@ void FpgaDeviceController::installSession(std::unique_ptr<FpgaUsbTransport> tran
         if (!session_->isOpen()) {
             ready_ = false;
             wmsApplied_ = false;
+            resetEpsilonTiming();
+            autoAnchor_=false;
             stopTec103();
             emit transportConnectionChanged(false);
         }
@@ -335,7 +337,13 @@ void FpgaDeviceController::publishManagementEvent(const QJsonObject& event)
     }
     const auto old=management_.value(key).toObject().value("words").toArray();
     const auto words=event.value("words").toArray();
-    management_[key]=event;emit managementUpdated(management_);
+    // Acknowledged ASCII configuration suspends FDILink. Defer only its
+    // isolated timeout; keep the raw event and never hide mixed fault bits.
+    const bool expectedPause = !replaying_ && epsilonPause_.isValid() && msg==0x1402
+        && source==0x42 && words[0].toInt()==0x62 && words[2].toInt()==1
+        && lastEpsilonFrame_.isValid() && lastEpsilonFrame_.elapsed()>=2000;
+    if (expectedPause) deferredEpsilonTimeout_=event;
+    else {management_[key]=event;emit managementUpdated(management_);}
     if (msg==0x1400 && words.size()==7 && old.size()!=7 && firstProducerTotal_ && !replaying_
         && registers_.value(0x7000)==0x00500102 && words[5].toInteger()>=*firstProducerTotal_) {
         producerDropDelta_+=words[5].toInteger()-*firstProducerTotal_;
@@ -354,7 +362,7 @@ void FpgaDeviceController::publishManagementEvent(const QJsonObject& event)
         if (total>=floor || total<previous) firstProducerTotal_.reset();
         if (eventDropDelta_ || producerDropDelta_) noteDrop();
     }
-    if(msg==0x1402 || msg==0x1300) {
+    if(!expectedPause && (msg==0x1402 || msg==0x1300)) {
         if(!replaying_ && msg==0x1402 && startupWarningDeadlines_.contains(source))
             startupWarnings_[source]=event;
         else logManagementEvent(event);
@@ -655,6 +663,8 @@ QString FpgaDeviceController::disconnectForShutdown(const QString& logSource, bo
     }
     ++operationGeneration_;
     connectionStartTick_.reset();pendingManagement_.clear();connectionClock_.invalidate();
+    resetEpsilonTiming();
+    autoAnchor_=false;
     startupWarningDeadlines_.clear();startupWarnings_.clear();startupWarningLogContexts_.clear();
     observations_.flush();
     presentationTimer_.stop(); statusTimer_.stop();watchdogTimer_.stop();
@@ -711,8 +721,8 @@ QString FpgaDeviceController::disconnectForShutdown(const QString& logSource, bo
 bool FpgaDeviceController::begin(const QString& label, bool background, BusyNotification notify)
 {
     if ((busy_ && !backgroundRefresh_) || !session_ || !session_->isOpen()) { report(QStringLiteral("当前无法执行：") + label); return false; }
-    // A foreground operation replaces the remaining background reads. The session
-    // still serializes it behind any read already on the wire.
+    // A foreground operation replaces the remaining background steps. The session
+    // still serializes it behind any command already on the wire.
     busy_=true; backgroundRefresh_=background; statusRefresh_=false; operation_=label;
     ++operationGeneration_;
     steps_.clear(); current_.reset(); pendingSequence_=0;pendingSensorParameters_={};
@@ -743,9 +753,6 @@ void FpgaDeviceController::readAll()
     read(0x0048,3);
     read(0x0110,3);
     read(0x1000,17);
-    // Reading 1044 latches one coherent PPS calibration snapshot. Do not read
-    // that trigger again until every member of this snapshot has been copied.
-    read(0x1044);read(0x1048,9);
     read(0x6110,20); read(0x6710,15); read(0x6700,4);
     // LC identification/status only; RX_DATA at +1c has destructive pop semantics.
     read(0x6800,6);read(0x6820,8);read(0x6900,6);read(0x6920,8);
@@ -766,6 +773,8 @@ void FpgaDeviceController::readAll()
     if (registers_.contains(kRangeGuard)) read(kRangeGuard,5);
     read(0x6610,22);
     callback([this]{readExtensions();});
+    // Latch at the end of the poll, close to a potential UTC commit.
+    readPpsSnapshot();
 }
 
 bool FpgaDeviceController::enableUpload()
@@ -837,6 +846,7 @@ void FpgaDeviceController::advance()
         backgroundRefresh_=false;
         if(!extensionRequest_.isEmpty()) {
             extensionResult_["ok"]=true;
+            if (epsilonAttemptTimer_.isValid()) trackEpsilonConfiguration();
             logEpsilonAttempt(QStringLiteral("completed"));
             extensionRequest_={};emit extensionCompleted(extensionResult_);
         }
@@ -947,6 +957,7 @@ void FpgaDeviceController::advance()
         pendingSequence_=session_->readRegisters(s.address,s.count); break;
     case Kind::Write:
         if (s.label==QStringLiteral("sensor_parameter")) registers_.remove(s.address);
+        if (s.address==0x1078 && backgroundRefresh_ && s.values.first()==1) autoAnchor_=true;
         pendingSequence_=session_->writeRegisters(s.address,s.values); break;
     case Kind::Commit: pendingSequence_=session_->commitConfig(quint64(1)<<(s.source&63),s.source); break;
     case Kind::Ping: pendingSequence_=session_->ping(QByteArrayLiteral("VaporView")); break;
@@ -954,6 +965,7 @@ void FpgaDeviceController::advance()
     case Kind::Sensor:
         if (s.address==1) {
             if (s.source == 0x46) lastAi8ReplyMs_ = 0;
+            if (s.source == 0x42) resetEpsilonTiming();
             latestReadings_.remove(s.source); lastReadingMs_.remove(s.source);
             if (!s.expected && !operationConnections_.contains(s.source)) {
                 if (pendingConnections_.contains(s.source))
@@ -980,6 +992,15 @@ void FpgaDeviceController::completed(quint32 seq, bool success, quint32 status, 
         return;
     }
     if (!current_ || seq!=pendingSequence_) return;
+    // A new edge between the latch and COMMIT rejects the old sequence. Read
+    // the queued snapshot, never retry that write or abort unrelated heartbeats.
+    if (!success && statusOnlyResponse && status==7 && backgroundRefresh_ &&
+        current_->kind==Kind::Write && current_->address==0x1078 && current_->values.first()==1) {
+        autoAnchor_=false;
+        utcPairing_={};
+        current_.reset();pendingSequence_=0;
+        QTimer::singleShot(0,this,&FpgaDeviceController::advance);return;
+    }
     // An optional extension address is absent on old firmware. Only a genuine
     // BAD_ADDRESS response is optional; timeouts/transport failures still fail.
     if (!success && statusOnlyResponse && status==5 && current_->label=="optional_api") {
@@ -1091,6 +1112,9 @@ void FpgaDeviceController::fail(const QString& detail, bool operationScoped, boo
         report(detail, readAttempt ? LogLevel::Info : LogLevel::Error, VAPORVIEW_LOG_FILE, VAPORVIEW_LOG_FUNCTION, VAPORVIEW_LOG_LINE, operationScoped);
     if (!polling || !ready_) emit operationFailed(ready_);
     if(!extensionRequest_.isEmpty()) {
+        if (epsilonPause_.isValid() && epsilonAttemptTimer_.isValid() &&
+            QByteArray::fromBase64(extensionRequest_.value("data").toString().toLatin1())=="#fdeconfig\r\n")
+            finishEpsilonPause(false);
         logEpsilonAttempt(QStringLiteral("failed"));
         extensionRequest_={};extensionResult_["ok"]=false;extensionResult_["detail"]=detail;
         emit extensionCompleted(extensionResult_);
@@ -1266,6 +1290,62 @@ void FpgaDeviceController::checkConnectionResults()
     }
 }
 
+void FpgaDeviceController::resetEpsilonTiming()
+{
+    if (epsilonPause_.isValid()) emit epsilonConfigurationPaused(false);
+    epsilonPause_.invalidate();
+    epsilonStreamWatch_.invalidate();
+    lastEpsilonFrame_.invalidate();
+    awaitingEpsilonFrames_=false;
+    deferredEpsilonTimeout_={};
+    utcSample_=rawUtcSample_={};
+    utcPairing_={};
+}
+
+void FpgaDeviceController::trackEpsilonConfiguration()
+{
+    const auto command=QByteArray::fromBase64(extensionRequest_.value("data").toString().toLatin1()).trimmed();
+    const auto reply=QByteArray::fromBase64(extensionResult_.value("data").toString().toLatin1()).trimmed();
+    const bool ack=(reply=="*#OK" || reply.endsWith("\xfd*#OK") || reply.endsWith("\n*#OK"))
+        && !reply.contains("*#ERROR");
+    if (command=="#fconfig" && ack) {
+        utcSample_=rawUtcSample_={};utcPairing_={};
+        // Never turn a pre-existing offline sensor into an expected pause.
+        if (lastEpsilonFrame_.isValid() && lastEpsilonFrame_.elapsed()<=2000 && (registers_.value(0x6204)&1)) {
+            epsilonPause_.start();
+            emit epsilonConfigurationPaused(true);
+            awaitingEpsilonFrames_=false;
+        }
+    } else if (epsilonPause_.isValid()) {
+        epsilonPause_.restart(); // per-command deadline, not the length of the parameter list
+        if (command=="#fdeconfig") {
+            if (extensionResult_.value("navigation_resumed").toBool()) finishEpsilonPause(true);
+            else if (ack) awaitingEpsilonFrames_=true;
+            else finishEpsilonPause(false);
+        }
+    }
+}
+
+void FpgaDeviceController::finishEpsilonPause(bool recovered)
+{
+    epsilonPause_.invalidate();
+    awaitingEpsilonFrames_=false;
+    emit epsilonConfigurationPaused(false);
+    const auto timeout=std::exchange(deferredEpsilonTimeout_,{});
+    if (!recovered) {
+        epsilonStreamWatch_.invalidate();
+        if (!timeout.isEmpty()) {
+            // Already recorded as a raw firmware event on receipt.
+            management_[QStringLiteral("1402:42:62")]=timeout;
+            emit managementUpdated(management_);
+            logManagementEvent(timeout);
+        }
+        else report(QStringLiteral("EPSILON 配置后未确认导航数据恢复，请检查设备连接。"));
+    } else if (!timeout.isEmpty() || epsilonStreamWatch_.isValid()) {
+        epsilonStreamWatch_.start();
+    }
+}
+
 void FpgaDeviceController::checkStartupWarnings()
 {
     if(replaying_ || recoveringConnection_ || !connectionClock_.isValid())return;
@@ -1273,6 +1353,7 @@ void FpgaDeviceController::checkStartupWarnings()
     for(auto i=deadlines.cbegin();i!=deadlines.cend();++i) {
         if(i.value()<0 || connectionClock_.elapsed()<i.value())continue;
         const auto source=i.key();
+        if (source==0x42 && epsilonPause_.isValid() && !startupWarnings_.contains(source)) continue;
         startupWarningDeadlines_.remove(source);
         const auto event=startupWarnings_.take(source);
         const auto sample=latestReadings_.value(source);
@@ -1328,12 +1409,95 @@ void FpgaDeviceController::refresh()
     startStatusRefresh(false);
 }
 
+void FpgaDeviceController::readPpsSnapshot()
+{
+    // 1044 latches the period, sequence, tick, UTC and status as one unit.
+    read(0x1044);read(0x1048,9);
+}
+
+void FpgaDeviceController::revokeUtcAnchor()
+{
+    utcPairing_={};
+    if (!autoAnchor_) return; // Do not clear a pre-existing third-party anchor.
+    write(0x1078,2);
+    readPpsSnapshot();
+    callback([this] {
+        if (registers_.value(0x1060)&2) {
+            report(QStringLiteral("PPS 的 UTC 锚点撤销未确认，请检查时间源。"),LogLevel::Warning);
+        } else autoAnchor_=false;
+    });
+}
+
+void FpgaDeviceController::updateUtcAnchor()
+{
+    const auto reg64=[this](quint32 a) {
+        return (quint64(registers_.value(a+4))<<32)|registers_.value(a);
+    };
+    const quint32 status=registers_.value(0x1060), period=registers_.value(0x1048);
+    const quint32 seq=registers_.value(0x104c), rejected=registers_.value(0x1064);
+    const quint64 tick=reg64(0x1050);
+    const bool anchored=status&2;
+    if (autoAnchor_ && !anchored) {autoAnchor_=false;utcPairing_={};}
+    const auto distance=[tick](quint64 frame) {return frame>tick ? frame-tick : tick-frame;};
+    // Prefer INS UTC; raw GNSS fixes can have additional receiver latency.
+    const auto fresh=[&](const UtcSample& s) {
+        return s.tick && s.received.isValid() && !s.received.hasExpired(1500) && distance(s.tick)<=period;
+    };
+    const auto& sample=fresh(utcSample_) ? utcSample_ : rawUtcSample_;
+    if ((status&13)!=13 || !(registers_.value(0x1004)&1) || !(registers_.value(0x6204)&1) ||
+        registers_.value(FpgaRemote::NavigationSelector)!=0 || epsilonPause_.isValid() ||
+        registers_.value(0x1068)!=100000000 || period<99000000 || period>101000000 ||
+        !connectionStartTick_ || tick<*connectionStartTick_ || !fresh(sample) ||
+        (anchored && !autoAnchor_)) {
+        emit utcPairingProgress(0,0);
+        revokeUtcAnchor();
+        return;
+    }
+    // Extrapolate from the packet's FPGA first-byte timestamp, NOT the PC
+    // arrival time or the non-atomic latest serial tag. Subtract before scaling.
+    const qint64 offset=qint64((distance(sample.tick)*1000000 + period/2)/period);
+    const qint64 estimate=qint64(sample.us)+(sample.tick>tick ? -offset : offset);
+    const qint64 seconds=(estimate+500000)/1000000;
+    const qint64 residual=estimate-seconds*1000000;
+    const auto& prev=utcPairing_;
+    const quint32 delta=seq-prev.sequence;
+    const bool sameEdge=prev.matches && !delta && tick==prev.tick;
+    const bool consistent=prev.matches && delta<=6 && rejected==prev.rejected &&
+        seconds==qint64(prev.seconds)+delta && std::abs(residual-prev.residualUs)<=20000 &&
+        (sameEdge || (delta && sample.tick>prev.sampleTick && tick>prev.tick &&
+         tick-prev.tick>=99000000ULL*delta && tick-prev.tick<=101000000ULL*delta));
+    if (seconds<946684800 || seconds>0xffffffffLL || std::abs(residual)>100000 ||
+        (anchored && (!consistent || reg64(0x1058)!=quint64(seconds)*1000000))) {
+        emit utcPairingProgress(0,residual);
+        revokeUtcAnchor();
+        return;
+    }
+    const int matches=consistent ? qMin(3,prev.matches+int(!sameEdge)) : 1;
+    utcPairing_={tick,sample.tick,seq,quint32(seconds),rejected,residual,matches};
+    emit utcPairingProgress(matches,residual);
+    if (anchored || matches<3 || sameEdge) return;
+    write(0x1070,quint32(seconds));write(0x1074,seq);write(0x1078,1);
+    readPpsSnapshot();
+    callback([this,reg64,seq,seconds] {
+        const quint32 elapsed=registers_.value(0x104c)-seq;
+        if (!autoAnchor_ || (registers_.value(0x1060)&15)!=15 || elapsed>1 ||
+            reg64(0x1058)!=quint64(seconds+elapsed)*1000000) {
+            emit utcPairingProgress(0,0);
+            if (!(registers_.value(0x1060)&2)) autoAnchor_=false;
+            revokeUtcAnchor();
+        }
+    });
+}
+
 void FpgaDeviceController::startStatusRefresh(bool background)
 {
     if (!begin(QStringLiteral("读取实际状态"), background)) return;
     if (background) backgroundStatusDue_ = false;
     statusRefresh_ = true;
-    readAll(); steps_.push_back({Kind::CheckVersions}); advance();
+    readAll(); steps_.push_back({Kind::CheckVersions});
+    // Explicit reads, handshakes and replay remain read-only.
+    if (background && !replaying_) callback([this] { updateUtcAnchor(); });
+    advance();
 }
 
 void FpgaDeviceController::stopAndDrain()
@@ -2595,6 +2759,26 @@ void FpgaDeviceController::acceptReading(const FpgaSensor::Reading& reading)
     contextual.hostSampleUs=nowUs();
     if(contextual.source==0x4a && !contextual.rd105Channel && registers_.contains(0x6a1c))contextual.rd105Channel=registers_.value(0x6a1c);
     auto adapted=adapter_.accept(contextual);
+    if (!replaying_ && adapted.epsilon && reading.kind==FpgaSensor::SensorKind::Epsilon &&
+        reading.source==0x42 && connectionStartTick_ && reading.timestamp>=*connectionStartTick_) {
+        lastEpsilonFrame_.start();
+        if (awaitingEpsilonFrames_) finishEpsilonPause(true);
+        if (epsilonStreamWatch_.isValid()) epsilonStreamWatch_.restart();
+        // Never pair an accumulated UTC field with an unrelated IMU packet's tick.
+        const auto id=reading.epsilonMessageId;
+        if (!epsilonPause_.isValid() && (id==0x50 || id==0x51 || id==0x59)) {
+            auto& sample=id==0x59 ? rawUtcSample_ : utcSample_;
+            if (reading.timestamp<sample.tick) {
+                utcPairing_={};utcSample_=rawUtcSample_={};
+            }
+            if (adapted.utcValid && (reading.flags & 0x79)==1) {
+                sample.tick=reading.timestamp;
+                sample.us=adapted.epsilon->utc_unix_s*1000000ULL+adapted.epsilon->utc_microseconds;
+                sample.received.start();
+            } else sample={};
+        }
+        if (id==0x53 && !adapted.utcInitialized) utcSample_={};
+    }
     const bool keepHealthyScan=reading.source==0x46 && reading.schema==3 && !adapted.reading.validity.measurement
         && adapted.ai8Live && adapted.ai8Live->valid
         && latestReadings_.contains(reading.source) && latestReadings_.value(reading.source).reading.validity.measurement;
@@ -2615,6 +2799,14 @@ void FpgaDeviceController::acceptReading(const FpgaSensor::Reading& reading)
 
 void FpgaDeviceController::flushPresentation()
 {
+    if (epsilonPause_.isValid() && epsilonPause_.hasExpired(awaitingEpsilonFrames_ ? 3000 : 12000))
+        finishEpsilonPause(false);
+    // The FPGA timeout bit is sticky. After a masked pause a later real
+    // outage may not generate a second edge; watch for that without W1C.
+    if (!epsilonPause_.isValid() && epsilonStreamWatch_.isValid() && epsilonStreamWatch_.hasExpired(3000)) {
+        epsilonStreamWatch_.invalidate();
+        if (ready_ && (registers_.value(0x6204)&1)) report(QStringLiteral("EPSILON 导航数据超时，请检查设备和接线。"));
+    }
     checkStartupWarnings();
     checkConnectionResults();
     const qint64 now=QDateTime::currentMSecsSinceEpoch();

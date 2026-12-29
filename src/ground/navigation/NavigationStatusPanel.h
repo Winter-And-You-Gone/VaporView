@@ -22,6 +22,7 @@ namespace VaporView::Ground::Navigation
 struct NavigationStatusSnapshot
 {
     bool epsilonOnline = false;
+    bool epsilonConfigurationPaused = false;
     bool epsilonDataFresh = false;
     int epsilonDataAgeMs = -1;
 

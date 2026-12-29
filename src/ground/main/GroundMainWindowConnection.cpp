@@ -351,6 +351,10 @@ VaporView::DeviceState MainWindow::homeOverviewState(VaporView::SkyDeviceId devi
     if (!isFpgaRelayPath()) return state;
     if (!homeFpgaDeviceSelected(device)) return DeviceState::Disabled;
     const auto source = homeFpgaSensorSource(device);
+    if (source==0x42 && state==DeviceState::Connected &&
+        (isRemoteSkyMode() ? state_->fpga_session_.remoteStatus.value("epsilon_config_paused").toBool()
+                           : state_->fpga_epsilon_config_paused_))
+        return state; // The transport is connected; FDILink is paused, not a fresh measurement.
     if (state == DeviceState::Connected && source >= 0x40 && source <= 0x46 &&
         !state_->home_online_fpga_sensors_.contains(source)) return DeviceState::Disconnected;
     return state;

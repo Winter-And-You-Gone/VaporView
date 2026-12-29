@@ -82,11 +82,22 @@ SkyFpgaBackend::SkyFpgaBackend(std::unique_ptr<Ground::Devices::FpgaUsbTransport
     connect(&worker_, &QThread::finished, controller_, &QObject::deleteLater);
     connect(controller_, &Ground::Devices::FpgaDeviceController::transportConnectionChanged, this, [this](bool connected) {
         status_.remove("acquisition_cycles");
-        if (!connected) status_["sensor_rates_hz"] = QJsonObject{};
+        if (!connected) {
+            status_["sensor_rates_hz"] = QJsonObject{};
+            status_.remove("epsilon_config_paused");status_.remove("pps_matches");status_.remove("pps_residual_us");
+        }
         status_["connected"] = connected; emit statusChanged(status_);
     });
     connect(controller_, &Ground::Devices::FpgaDeviceController::connectionChanged, this, [this](bool ready, bool busy, const QString& detail) {
         status_["ready"] = ready; status_["busy"] = busy; status_["detail"] = detail; emit statusChanged(status_);
+    });
+    connect(controller_,&Ground::Devices::FpgaDeviceController::epsilonConfigurationPaused,this,[this](bool paused) {
+        status_["epsilon_config_paused"]=paused;
+        emit statusChanged(status_);
+    });
+    connect(controller_,&Ground::Devices::FpgaDeviceController::utcPairingProgress,this,[this](int matches,qint64 residual) {
+        // Delivered with the next register snapshot, not as a second radio update.
+        status_["pps_matches"]=matches;status_["pps_residual_us"]=residual;
     });
     connect(controller_,&Ground::Devices::FpgaDeviceController::managementUpdated,this,[this](const QJsonObject& state) {
         status_["management"]=state;emit statusChanged(status_);

@@ -390,6 +390,16 @@ int main(int argc,char** argv) {
         && std::isfinite(dualSnapshot.latestData.channels[1].target_temperature_c),"status query preserves both physical channels for either UI selection");
     check(waitFor([&]{return !controller.busy();}),"temperature polling yields before EPSILON action");
     controller.setSensorEnabled(0x42,true);check(waitFor([&]{return !controller.busy();}),"enable EPSILON");
+    bool paused=false;int warnings=0;
+    const auto pauseObserver=QObject::connect(&controller,&FpgaDeviceController::epsilonConfigurationPaused,&app,[&](bool active){paused=active;});
+    const auto warningObserver=QObject::connect(&controller,&FpgaDeviceController::logRecordGenerated,&app,[&](const LogRecord& r){
+        if(r.fields.value("message_id").toUInt()==0x1402 && r.fields.value("source_id").toUInt()==0x42) ++warnings;
+    });
+    auto* session=controller.findChild<FpgaDeviceSession*>();
+    const auto fault=[&](quint32 mask){
+        QByteArray payload(32,0);payload[0]=1;payload[4]=0x62;payload[8]=payload[12]=char(mask);
+        emit session->frameReceived(0x11,910,0x42,0x1402,100000000000ULL,1,payload);
+    };
     QVector<QVariantMap> traces;
     const auto traceObserver=QObject::connect(&controller,&FpgaDeviceController::logRecordGenerated,&app,
         [&](const LogRecord& record) {
@@ -407,12 +417,30 @@ int main(int argc,char** argv) {
         check(started, "mailbox keeps the controller busy during transfer");
         return reply;
     };
-    result=mailbox(0,"#fconfig\r\n");check(result.value("ok").toBool() && !result.value("verified").toBool(),"mailbox transport completion is not device verification");
+    controller.executeOperation({{"op","time"},{"action",1},{"value",1}});
+    check(waitFor([&]{return !controller.busy() && (controller.hardwareValues().value(0x1060)&15)==15;},17000),
+          "simulated PPS + FDILink auto-anchor and read back UTC without a manual command");
+    fault(1);check(warnings==1,"timeout outside a confirmed pause remains visible");
+    const auto pauseTimeout=[&] {
+        check(paused,"acknowledged configuration pauses navigation");
+        QElapsedTimer delay;delay.start();waitFor([&]{return delay.elapsed()>2150;});
+        fault(1);
+    };
+    result=mailbox(0,"#fconfig\r\n");pauseTimeout();
+    check(warnings==1,"expected navigation silence does not raise an immediate timeout");
+    fault(3);check(warnings==2,"mixed errors are never suppressed");
+    transport->injectFault("epsilon_exit_stream");result=mailbox(0,"#fdeconfig\r\n");
+    check(!paused && warnings==2,"stream recovery retires the deferred timeout");
+    readings.clear();
+    check(waitFor([&]{for(const auto& reading:readings)if(reading.source==0x42)return true;return false;}),"navigation resumes");
+    result=mailbox(0,"#fconfig\r\n");pauseTimeout();check(result.value("ok").toBool() && !result.value("verified").toBool(),"mailbox transport completion is not device verification");
     transport->injectFault("epsilon_error");result=mailbox(0,"#fparam get GNSS_L_IMU_ANT1_X\r\n");
     check(result.value("ok").toBool() && QByteArray::fromBase64(result.value("data").toString().toLatin1()).contains("ERROR"),"device ASCII error preserved through transport");
     transport->injectFault("epsilon_exit_timeout");result=mailbox(0,"#fdeconfig\r\n");
     check(!result.value("ok").toBool() && result.value("detail").toString().contains("0x00020001"),
           "a full mailbox without new valid navigation frames cannot confirm exit");
+    check(!paused && warnings==3,"failed exit releases the real timeout");
+    QObject::disconnect(pauseObserver);QObject::disconnect(warningObserver);
     transport->injectFault("epsilon_error");result=mailbox(0,"#fdeconfig\r\n");
     check(!result.value("exit_retried").toBool() && !result.value("navigation_resumed").toBool() &&
           QByteArray::fromBase64(result.value("data").toString().toLatin1()).contains("*#ERROR"),

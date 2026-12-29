@@ -387,6 +387,7 @@ struct MainWindowState
     bool fpga_forwarding_rtcm_ = false;
     bool fpgaUiBusy() const { return fpga_busy_ && !fpga_forwarding_rtcm_; }
     bool fpga_replaying_ = false;
+    bool fpga_epsilon_config_paused_ = false;
     bool fpga_epsilon_status_fresh_ = false;
     std::optional<VaporView::FpgaSensor::EpsilonDisplayPosition> fpga_display_position_;
     bool fpga_position_valid_ = false;

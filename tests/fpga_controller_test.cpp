@@ -111,6 +111,12 @@ public:
                 for(int i=0;i<command.count;++i){const auto a=command.address+4*i;quint32 v=regs.value(a);if(pendingReads.value(a)>0){--pendingReads[a];v|=4;}append32(response,v);}
             } else if(command.message==3){
                 for(int i=0;i<command.count;++i){const auto a=command.address+4*i;if(a==ignoreWriteAddress)continue;const auto value=word(f.payload,8+i*4);regs[a]=(a>=0x6000&&a<=0x660c&&(a&255)==12)?regs.value(a)&~value:value;
+                    if(a==0x1078) {
+                        if (value==1) {
+                            const quint64 us=quint64(regs[0x1070])*1000000;
+                            regs[0x1058]=quint32(us);regs[0x105c]=quint32(us>>32);regs[0x1060]|=2;
+                        } else regs[0x1060]&=~2u;
+                    }
                     if(a==0x6560) {
                         regs[0x6564]=value?6:2;
                         regs[0x6568]+=2; // a concurrent independent protection STOP
@@ -997,6 +1003,63 @@ void selectiveConnection(){
     wrong.controller.connectDevice({},"auto",FpgaDeviceController::ConnectMode::PreserveRunningModules);wrong.finish();
     require(!wrong.controller.ready()&&wrong.transport->writes().isEmpty(),"selective handshake cannot bypass version checks");
 }
+void automaticUtcAnchor(){
+    Fixture f;auto& r=f.transport->regs;
+    r[0x1004]=1;r[0x1068]=100000000;r[0x1048]=99999366;r[0x1060]=0x30d;r[0x6204]=1;
+    f.connect();
+    auto* session=f.controller.findChild<FpgaDeviceSession*>();
+    QTimer* timer=nullptr;
+    for(auto* t:f.controller.findChildren<QTimer*>())if(t->interval()==2000)timer=t;
+    require(timer && session,"pairing uses the normal status timer and session");timer->stop();
+    int reads=0;
+    QObject::connect(&f.controller,&FpgaDeviceController::hardwareValuesChanged,&f.controller,[&]{++reads;});
+    const auto poll=[&](quint32 seq,int residual=0, int jump=0,bool sample=true) {
+        const quint64 tick=quint64(seq)*r[0x1048];
+        r[0x1050]=quint32(tick);r[0x1054]=quint32(tick>>32);r[0x104c]=seq;
+        const quint64 utc=quint64(1700000000+seq)*1000000;
+        if(r[0x1060]&2) {r[0x1058]=quint32(utc);r[0x105c]=quint32(utc>>32);}
+        if(sample) {
+            FpgaSensor::Reading packet;packet.kind=FpgaSensor::SensorKind::Epsilon;
+            packet.source=0x42;packet.flags=5;packet.epsilonMessageId=0x50;
+            packet.validity.structure=packet.validity.measurement=true;
+            // Alternate sides of the PPS. Blindly rounding the UTC packet would be wrong.
+            const int sign=(seq%4==0 ? 1 : -1);
+            packet.timestamp=tick+sign*75000000;
+            const quint64 timestamp=utc+sign*750005+residual+jump*1000000;
+            packet.epsilonData=QByteArray(102,0);packet.epsilonData[2]=8;
+            qToLittleEndian<quint32>(timestamp/1000000,packet.epsilonData.data()+6);
+            qToLittleEndian<quint32>(timestamp%1000000,packet.epsilonData.data()+10);
+            emit session->sensorReadingReceived(packet);
+        }
+        f.transport->clear();const auto before=reads;
+        QMetaObject::invokeMethod(timer,"timeout",Qt::DirectConnection);
+        waitUntil([&]{return reads>before;},"auto UTC poll completes");
+        return f.transport->writes();
+    };
+    require(poll(50,300000).isEmpty() && poll(52,300000).isEmpty() && poll(54,300000).isEmpty(),"ambiguous phase never anchors");
+    require(poll(56).isEmpty() && poll(56).isEmpty() && poll(58).isEmpty(),"one edge cannot count twice");
+    auto w=poll(60);
+    require(w.size()==3 && w[0].address==0x1070 && w[0].value==1700000060 && w[1].address==0x1074 && w[1].value==60 &&
+        w[2].address==0x1078 && w[2].value==1 && (f.controller.hardwareValues().value(0x1060)&2),"anchor commit and atomic verification");
+    require(poll(62).isEmpty(),"confirmed anchor is not rewritten");
+    w=poll(64,0,1);require(w.size()==1 && w[0].address==0x1078 && w[0].value==2 && !(r[0x1060]&2),"jump revokes our anchor");
+    require(poll(66).isEmpty() && poll(68).isEmpty(),"fresh samples after a jump");
+    f.transport->failWriteAddress=0x1078;
+    require(poll(70).size()==3 && !(r[0x1060]&2) && f.controller.ready(),"sequence race reads back without retry");
+    f.transport->failWriteAddress=0xffffffff;
+    require(poll(72).isEmpty() && poll(74).isEmpty() && poll(76).size()==3,"requalify after a race");
+    w=poll(78,0,0,false);require(w.size()==1 && w[0].value==2,"stale samples cannot sustain an anchor");
+    r[0x1060]=0x305;
+    require(poll(80).isEmpty() && poll(82).isEmpty() && poll(84).isEmpty(),"stale serial tag blocks commit");
+    r[0x1060]=0x30d;
+    f.transport->ignoreWriteAddress=0x1070; // stale staging register despite a successful write response
+    require(poll(86).isEmpty() && poll(88).isEmpty(),"recovery restarts qualification");
+    w=poll(90);
+    require(w.size()==4 && w.last().address==0x1078 && w.last().value==2 && !(r[0x1060]&2),
+        "wrong UTC readback revokes the commit even when the valid bit was set");
+    r[0x1060]=0x30f;
+    require(poll(92,0,1).isEmpty(),"foreign anchor is not overwritten or revoked");
+}
 void backgroundRefresh(){
     Fixture f;f.connect();
     const auto legacyWarnings=[&] {
@@ -1467,5 +1530,5 @@ int main(int argc,char **argv){
         }
         std::puts("hardware controller connect/idle/reconnect probe passed");return 0;
     }
-    localAcquisitionHandoff();guardedRangefinder();dliaFaultEvidence();connectionEventTimeFilter();currentFirmwareSafety();motorPresets();motorRejectionOwnership();advancedDataPaths();connectionResultLogs();sensorRates();ai8ScanPresentation();connectionAndVersions();connectionRecovery();backgroundRefresh();commandTimeoutAttribution();independentAndAcquisition();restartClearsDliaState();configurationAndFailure();scopedConfiguration();dacChannelParity();rawAndBusy();temperature();sensorUploadAndFailure();ai8DisabledConfiguration();ptbHistoricalErrorRecovery();threadCleanup();std::puts("FPGA controller tests passed");return 0;
+    localAcquisitionHandoff();guardedRangefinder();dliaFaultEvidence();connectionEventTimeFilter();currentFirmwareSafety();motorPresets();motorRejectionOwnership();advancedDataPaths();connectionResultLogs();sensorRates();ai8ScanPresentation();connectionAndVersions();connectionRecovery();automaticUtcAnchor();backgroundRefresh();commandTimeoutAttribution();independentAndAcquisition();restartClearsDliaState();configurationAndFailure();scopedConfiguration();dacChannelParity();rawAndBusy();temperature();sensorUploadAndFailure();ai8DisabledConfiguration();ptbHistoricalErrorRecovery();threadCleanup();std::puts("FPGA controller tests passed");return 0;
 }

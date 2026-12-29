@@ -369,7 +369,9 @@ void NavigationStatusPanel::setSnapshot(const NavigationStatusSnapshot& snapshot
 
     applyStatusLabel(
         epsilon_status_.value,
-        (snapshot.epsilonOnline && realtimeDataFresh)
+        snapshot.epsilonConfigurationPaused
+            ? (is_english_ ? QStringLiteral("Configuring · Paused") : QStringLiteral("配置中 · 导航暂停"))
+            : (snapshot.epsilonOnline && realtimeDataFresh)
             ? (is_english_ ? QStringLiteral("● Online") : QStringLiteral("● 在线"))
             : (is_english_ ? QStringLiteral("○ Offline") : QStringLiteral("○ 离线")),
         (snapshot.epsilonOnline && realtimeDataFresh) ? QStringLiteral("healthy") : QStringLiteral("inactive"));

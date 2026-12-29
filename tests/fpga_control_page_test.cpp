@@ -573,6 +573,27 @@ int main(int argc,char **argv) {
     QJsonObject advancedRequest;QObject::connect(&page,&FpgaControlPage::operationRequested,&page,[&](const QJsonObject& request){advancedRequest=request;});
     page.findChild<QPushButton*>("fpgaTimeRearm")->click();require(advancedRequest.value("op")=="time" && advancedRequest.value("action")==2,"time control emits typed operation");page.setConnectionState(true,false);
     require(!page.findChild<QPushButton*>("fpgaTimeTag")&&!page.findChild<QPushButton*>("fpgaHc2aSetPressure"),"UTC tag writes and historical pressure compensation have no control entry");
+    {
+        const auto value=[&](const char* name){return page.findChild<QLabel*>(name)->text();};
+        const quint64 us=1700000000000000ULL;
+        QMap<quint32,quint32> pps{{0x1004,1},{0x1008,0x113},{0x100c,33},{0x1024,1},{0x1028,2000},
+            {0x1040,1},{0x1048,99999366},{0x104c,54},{0x1060,0x30d},{0x1068,100000000},
+            {0x1058,quint32(us)},{0x105c,quint32(us>>32)},{0x1064,2}};
+        page.setHardwareValues(pps);page.setUtcPairingProgress(2,-4500);
+        require(value("fpgaRegister1048")=="0.99999366 s" && value("fpgaRegister1068")==QStringLiteral("短 6.34 µs") &&
+            page.findChild<QLabel*>("fpgaRegister1068")->toolTip().contains("-6.34 ppm") &&
+            value("fpgaRegister1024")==QStringLiteral("下降沿") && value("fpgaRegister1028")=="2000 ms" &&
+            value("fpgaRegister100c").contains(QStringLiteral("时钟故障")) && value("fpgaRegister104c")=="54" &&
+            value("fpgaPpsCalibrationStatus").contains("2/3") && !value("fpgaPpsCalibrationStatus").contains("2023"),
+            "PPS human units and real control offsets, stale UTC suppressed");
+        page.setUtcPairingProgress(0,230000);
+        require(value("fpgaPpsCalibrationStatus").contains(QStringLiteral("暂不锚定")),"large phase offsets have a clear explanation");
+        pps[0x1060]=0x30f;page.setHardwareValues(pps);
+        require(value("fpgaPpsCalibrationStatus").contains("2023-11-14 22:13:20") &&
+            value("fpgaPpsCalibrationStatus").contains(QStringLiteral("精度未验证")),"verified register UTC is not an accuracy claim");
+        pps[0x1060]=8;page.setHardwareValues(pps);
+        require(!value("fpgaPpsCalibrationStatus").contains("2023") && value("fpgaRegister1048")==QStringLiteral("—"),"PPS loss hides UTC and stale period");
+    }
     auto* hc2aAddress=page.findChild<QDoubleSpinBox*>("fpgaSensorParameter6114");
     require(hc2aAddress && hc2aAddress->minimum()==0 && hc2aAddress->maximum()==99,"HC2A address editor includes discovery and address zero");
     page.setHardwareValues({{0x1060,5},{0x104c,7},{0x1050,123},{0x1058,123456789},{0x6800,0x00480100},{0x6900,0x00490100}});

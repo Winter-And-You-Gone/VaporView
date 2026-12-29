@@ -54,6 +54,7 @@ public:
     void setUsbDiscoveryHost(bool remote, bool available = true);
     void setUsbDiscoveryResult(const QJsonObject &result);
     quint64 usbDiscoveryGeneration() const { return usbDiscoveryGeneration_; }
+    void setUtcPairingProgress(int matches, qint64 residualUs);
     void setHardwareValues(const QMap<quint32, quint32> &values);
     void setTemperatureConnectionState(bool connected, const QString& detail = {}, bool identifying = false);
     void setManagementState(const QJsonObject& state);
@@ -113,6 +114,10 @@ private:
     QString text(const char *zh, const char *en) const;
     void updateActions();
     void updateCaptureStatus();
+    QString ppsFaults(quint32 errors) const;
+    void updatePpsStatus();
+    int pairingMatches_ = 0;
+    qint64 pairingResidualUs_ = 0;
     void lockOperation();
     void refreshMeasurements();
     void clearWaveformDisplay(quint16 source, const QString &zh, const QString &en);

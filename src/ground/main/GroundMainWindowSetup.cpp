@@ -2948,6 +2948,9 @@ void MainWindow::setupCentralWidget()
                 }
             }
         }
+        snapshot.epsilonConfigurationPaused = epsilonLinkOnline && !epsilonDataFresh && isFpgaRelayPath() &&
+            (isRemoteSkyMode() ? state_->fpga_session_.remoteStatus.value("epsilon_config_paused").toBool()
+                               : state_->fpga_epsilon_config_paused_);
         snapshot.epsilonOnline = epsilonLinkOnline && epsilonDataFresh;
         snapshot.epsilonDataFresh = epsilonDataFresh;
         snapshot.differentialAgeS = epsilon.diff_age_s;
@@ -3076,12 +3079,15 @@ void MainWindow::setupCentralWidget()
                 record.rtkServiceRunning || !fields.value(QStringLiteral("baseline_reset")).toBool()))
             {
                 const bool degraded = fields.value(QStringLiteral("rtk_fix_transition")) == QStringLiteral("degraded");
-                publishGroundLog(degraded || snapshot.rtcm.health == VaporView::RtcmHealth::Interrupted
+                const bool paused = snapshot.epsilonConfigurationPaused && !record.navigationAvailable;
+                publishGroundLog((degraded && !paused) || snapshot.rtcm.health == VaporView::RtcmHealth::Interrupted
                     ? VaporView::LogLevel::Warning : VaporView::LogLevel::Info,
                     QStringLiteral("navigation.corrections"), QStringLiteral("navigation_correction_status_changed"),
-                    QStringLiteral("导航与差分状态变化：RTCM %1，GNSS 解 %2。")
-                        .arg(VaporView::Session::rtcmHealthCode(snapshot.rtcm.health))
-                        .arg(record.navigationAvailable ? record.gnssFixCode : -1), fields);
+                    paused ? QStringLiteral("EPSILON 配置中，导航输出暂停；RTCM %1。")
+                                 .arg(VaporView::Session::rtcmHealthCode(snapshot.rtcm.health))
+                           : QStringLiteral("导航与差分状态变化：RTCM %1，GNSS 解 %2。")
+                                 .arg(VaporView::Session::rtcmHealthCode(snapshot.rtcm.health))
+                                 .arg(record.navigationAvailable ? record.gnssFixCode : -1), fields);
             }
         }
         // Apply the home panel's display-only fix after recording the strict navigation fields.

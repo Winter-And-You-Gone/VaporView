@@ -502,7 +502,8 @@ private:
         }
         if(base==0x1000 && (address==0x1004 || address==0x1024 || address==0x1028)) {
             utcAnchored_=false;
-            if(address==0x1004)timeEnabledMs_=value&1?clock_.elapsed():-1;
+            // Virtual PPS and the EPSILON clock share an integral-second epoch.
+            timeEnabledMs_=((address==0x1004 ? value : regs_[0x1004])&1) ? (clock_.elapsed()/1000)*1000 : -1;
         }
         if(address==4 && !(value&1)) {regs_[0x6704]=0;motorBusy_=motorDone_=false;}
         if(address==0x6560) {
@@ -561,9 +562,11 @@ private:
         const auto periods=timeEnabledMs_>=0?quint32((now-timeEnabledMs_)/1000):0u;
         ppsSequence_=periods;
         const bool calibrated=periods>=4;
-        if(!calibrated || !(regs_[0x6204]&1))utcAnchored_=false;
+        const bool serial=(regs_[0x6204]&1) && lastTagMs_>=0 && now-lastTagMs_<regs_[0x1028];
+        if(!calibrated || !serial)utcAnchored_=false;
+        regs_[0x1040]=serial;
         timeStatus_=(calibrated?1u:0u)|(utcAnchored_?2u:0u)|(periods?4u:0u)|
-            ((regs_[0x6204]&1)?8u:0u)|(qMin(3u,periods?periods-1:0u)<<8);
+            (serial?8u:0u)|(qMin(3u,periods?periods-1:0u)<<8);
         regs_[0x1044]=timeStatus_;
     }
     quint32 readRegister(quint32 address)
@@ -992,7 +995,9 @@ private:
     }
     void navigation(double seconds, const Sounding::Observation& air, quint64 ticks)
     {
-        const auto now = QDateTime::currentMSecsSinceEpoch();
+        lastTagMs_=qint64(ticks/100000);
+        const auto now=utcOriginMs_+lastTagMs_;
+        regs_[0x1038]=quint32(now*1000);regs_[0x103c]=quint32((now*1000)>>32);
         const auto position = fpgaSimulatorNavigationAt(seconds);
         const double latitude=position.latitudeRadians, longitude=position.longitudeRadians, height=position.heightM;
         const double north=position.northM, east=position.eastM, down=position.downM;
@@ -1140,7 +1145,7 @@ private:
                 for (char c : sentence) checksum ^= quint8(c);
                 data(0x42,0x1202,"$"+sentence+"*"+QByteArray::number(checksum,16).rightJustified(2,'0').toUpper()+"\r\n",ticks);
             }
-            else navigation(t,air,ticks);
+            else if (!epsilonConfig_) navigation(t,air,ticks);
         }
         if(enabled(0x44)) {QByteArray p;put16(p,1);put16(p,3);tlv(p,0x10,7,scalar(quint32(std::lround(1000*air.cabinC))));
             tlv(p,0x11,3,scalar(quint32(std::lround(1000*air.cabinHumidityPct))));tlv(p,1,3,scalar(0));data(0x44,0x1100,p,ticks);}
@@ -1250,6 +1255,8 @@ private:
     qint64 mailboxDue_=0;
     QMap<QString,QString> epsilonParameters_,epsilonDgnss_;
     QMap<int,int> epsilonRates_;
+    const qint64 utcOriginMs_=QDateTime::currentSecsSinceEpoch()*1000;
+    qint64 lastTagMs_=-1;
     bool epsilonConfig_=false;
     bool opened_ = false;
     bool stalled_ = false, partialFailure_ = false, missingCycle_ = false;
