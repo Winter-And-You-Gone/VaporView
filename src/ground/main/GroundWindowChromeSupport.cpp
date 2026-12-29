@@ -759,6 +759,7 @@ protected:
         const int nextHeight = std::max(effectiveMinimum, target_start_height_ + deltaY);
         if (target_height_ != nextHeight)
         {
+            target_card_->setProperty(kMainCardPreferredHeightProperty, nextHeight);
             target_card_->setProperty(kMainCardUserResizedHeightProperty, true);
             target_height_ = nextHeight;
         }

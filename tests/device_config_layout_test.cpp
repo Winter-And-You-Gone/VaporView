@@ -575,16 +575,14 @@ static void checkFirstFrames(MainWindow &window)
         navigation->showStatusPage();
         window.resize(width, 760);
         processEventsFor(100);
-        stack->setCurrentIndex(0);
-        stable &= stableFirstFrame("home", [&] {
-            auto *home = qobject_cast<QScrollArea *>(stack->currentWidget());
+        auto *home = qobject_cast<QScrollArea *>(stack->widget(0));
+        stable &= stableFirstFrame("home", home->widget(), [&] { stack->setCurrentIndex(0); }, [&] {
             auto *overview = home->findChild<QSplitter *>("homeOverviewSplitter");
             auto metrics = cardGeometry(home, {overview, home->findChild<QWidget *>("homeMotionCard")});
             return metrics << overview->count() << int(overview->orientation());
         });
-        stack->setCurrentIndex(1);
-        stable &= stableFirstFrame("device", [&] {
-            auto *scroll = stack->currentWidget()->findChild<QScrollArea *>("mainCardsScrollArea");
+        auto *device = stack->widget(1)->findChild<QScrollArea *>("mainCardsScrollArea");
+        const auto deviceMetrics = [scroll = device] {
             auto *summary = scroll->findChild<QWidget *>("deviceTelemetryResponsiveColumns");
             auto *serial = scroll->widget()->findChild<QGroupBox *>("sensorGroupBox", Qt::FindDirectChildrenOnly);
             auto *motion = scroll->findChild<QWidget *>("deviceMotionCard");
@@ -593,27 +591,56 @@ static void checkFirstFrames(MainWindow &window)
             for (auto *card : summary->findChildren<QFrame *>("homeTelemetrySectionCard"))
                 metrics << card->property("dataColumns").toInt();
             return metrics;
-        });
-        stack->setCurrentIndex(2);
-        const auto temperature = [&] {
-            auto *scroll = stack->currentWidget()->findChild<QScrollArea *>("mainCardsScrollArea");
+        };
+        stable &= stableFirstFrame("device", device->widget(), [&] { stack->setCurrentIndex(1); }, deviceMetrics);
+        const auto rightInset = [&] { return device->widget()->layout()->contentsMargins().right(); };
+        const int visibleInset = rightInset();
+        require(device->verticalScrollBar()->isVisible(), "device starts with a vertical scrollbar");
+        stable &= stableFirstFrame("device hide scrollbar", device->widget(),
+                                   [&] { window.resize(width, 3000); }, deviceMetrics);
+        require(!device->verticalScrollBar()->isVisible() && rightInset() == visibleInset + 8,
+                "hidden scrollbar reserves its eight pixel rail");
+        stable &= stableFirstFrame("device show scrollbar", device->widget(),
+                                   [&] { window.resize(width, 760); }, deviceMetrics);
+        require(device->verticalScrollBar()->isVisible() && rightInset() == visibleInset,
+                "visible scrollbar releases the reserved rail");
+        auto *temp = stack->widget(2)->findChild<QScrollArea *>("mainCardsScrollArea");
+        const auto temperature = [scroll = temp] {
             auto *row = scroll->findChild<QWidget *>("temperatureChannelSelectorRow");
             auto metrics = cardGeometry(scroll, {row, scroll->findChild<QWidget *>("temperatureChannelStack"),
                                                  scroll->findChild<QWidget *>("ai8PlotViewStack")});
+            for (const char *stackName : {"temperatureChannelConfigSubStackChannel1", "ai8ParameterStack"}) {
+                auto *pages = scroll->findChild<QStackedWidget *>(stackName);
+                metrics << pages->currentIndex();
+                int fields = 0;
+                for (auto *field : pages->currentWidget()->findChildren<QWidget *>()) {
+                    if (field->isVisible() && (field->objectName() == "temperatureConfigFieldColumn" ||
+                                               field->objectName() == "temperatureConfigFieldRow" ||
+                                               field->objectName() == "ai8ParameterField")) {
+                        metrics.append(cardGeometry(scroll, {field}));
+                        ++fields;
+                    }
+                }
+                require(fields > 0, "current temperature tab contains visible parameter fields");
+            }
             return metrics << int(static_cast<QBoxLayout *>(row->layout())->direction());
         };
-        stable &= stableFirstFrame("temperature", temperature);
+        stable &= stableFirstFrame("temperature", temp->widget(), [&] { stack->setCurrentIndex(2); }, temperature);
         for (const char *name : {"temperatureChannelSensorConfigButton1", "temperatureChannelCommonParamsButton1",
                                  "ai8PageSelectorButton2", "ai8PageSelectorButton1"}) {
             auto *button = stack->currentWidget()->findChild<QAbstractButton *>(name);
             require(button && button->isVisible(), "temperature tab exists");
-            button->click();
-            stable &= stableFirstFrame(name, temperature);
+            temp->ensureWidgetVisible(button);
+            processEventsFor(40);
+            require(!button->isChecked(), "temperature test switches to a different page");
+            stable &= stableFirstFrame(name, temp->widget(), [&] { button->click(); }, temperature);
+            require(button->isChecked(), "temperature tab became active");
         }
         stack->setCurrentIndex(3);
-        navigation->setCurrentSection(CombinationNavigationPage::Section::Epsilon);
-        stable &= stableFirstFrame("epsilon", [&] {
-            auto *scroll = navigation->findChild<QScrollArea *>("epsilonConfigScrollArea");
+        auto *scroll = navigation->findChild<QScrollArea *>("epsilonConfigScrollArea");
+        stable &= stableFirstFrame("epsilon", scroll->widget(), [&] {
+            navigation->setCurrentSection(CombinationNavigationPage::Section::Epsilon);
+        }, [&] {
             auto *grid = scroll->findChild<QWidget *>("epsilonPacketGrid");
             auto metrics = cardGeometry(scroll, {grid});
             int columns = 0;

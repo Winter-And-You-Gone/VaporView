@@ -545,12 +545,11 @@ void testRawDataCheckedExport()
                                        1700000000000002ULL, 1700000000000003ULL});
     RawDataParserWindow parser;
     parser.setEnglish(true);
-    parser.show();
     auto *table = parser.findChild<QTableView *>();
     auto *button = parser.findChild<QPushButton *>(QStringLiteral("rawDataExportButton"));
     auto *menu = parser.findChild<VaporView::SingleLevelPopupMenu *>(QStringLiteral("rawDataExportMenu"));
     auto *splitter = parser.findChild<QSplitter *>();
-    require(splitter && splitter->count() == 3 && VaporViewTest::stableFirstFrame("parser", [&] {
+    require(splitter && splitter->count() == 3 && VaporViewTest::stableFirstFrame("parser", &parser, [&] { parser.show(); }, [&] {
         auto metrics = splitter->sizes();
         for (int i = 0; i < table->model()->columnCount(); ++i) metrics << table->columnWidth(i);
         return metrics;

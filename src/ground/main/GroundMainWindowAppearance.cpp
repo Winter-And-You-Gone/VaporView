@@ -1177,7 +1177,6 @@ void MainWindow::updateResponsiveHomeLayout()
     bool environmentRowChanged = false;
     const bool layoutChanged = state_->compact_home_layout_ != compact;
     state_->compact_home_layout_ = compact;
-    const int currentDataCardHeight = state_->data_group_->height();
     const bool dataCardDragging =
         state_->data_group_->property(kMainCardResizeDraggingProperty).toBool();
     const bool preserveDataCardHeight = dataCardDragging ||
@@ -1523,18 +1522,10 @@ void MainWindow::updateResponsiveHomeLayout()
         targetHeight = sensorColumnHeight + envHeight + sensorCardGap;
     }
 
-    bool hadStoredDataMinimumHeight = false;
-    const int storedDataMinimumHeight = state_->data_group_
-        ? state_->data_group_->property(kMainCardMinimumHeightProperty).toInt(&hadStoredDataMinimumHeight)
-        : 0;
-    const int dataMinimumHeight =
-        preserveDataCardHeight && hadStoredDataMinimumHeight
-            ? std::max(0, storedDataMinimumHeight)
-            : targetHeight;
-    const int dataCardHeight =
-        preserveDataCardHeight
-            ? std::max(currentDataCardHeight, dataMinimumHeight)
-            : targetHeight;
+    // Only a drag changes the preference. Stacking may temporarily require more space.
+    const int preferredHeight = preserveDataCardHeight
+        ? state_->data_group_->property(kMainCardPreferredHeightProperty).toInt() : 0;
+    const int dataCardHeight = std::max(preferredHeight, targetHeight);
 
     if (targetHeight > 0)
     {
@@ -1552,9 +1543,8 @@ void MainWindow::updateResponsiveHomeLayout()
                 state_->home_sensor_column_->setFixedHeight(dataCardHeight);
             }
         }
-        state_->sensor_row_widget_->setMinimumHeight(dataMinimumHeight);
-        state_->data_group_->setProperty(kMainCardMinimumHeightProperty, dataMinimumHeight);
-        state_->data_group_->setMinimumHeight(dataMinimumHeight);
+        state_->sensor_row_widget_->setMinimumHeight(targetHeight);
+        state_->data_group_->setProperty(kMainCardMinimumHeightProperty, targetHeight);
         state_->data_group_->setFixedHeight(dataCardHeight);
         if (stackSensorCards && sensorColumnHeight > 0 && envHeight > 0)
         {

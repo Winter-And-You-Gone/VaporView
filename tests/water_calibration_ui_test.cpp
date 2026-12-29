@@ -777,8 +777,8 @@ static void fileWorkspace()
         tabs->setCurrentIndex(0);
         page.setTheme(false, 100);
         page.resize(width, 900);
-        tabs->setCurrentIndex(3);
-        check(VaporViewTest::stableFirstFrame("calibration files", [&] {
+        check(VaporViewTest::stableFirstFrame("calibration files", scroll->widget(),
+                                              [&] { tabs->setCurrentIndex(3); }, [&] {
             auto *metadata = control<QWidget>(page, "calibrationMetadata");
             auto *grid = static_cast<QGridLayout *>(metadata->layout());
             auto metrics = VaporViewTest::cardGeometry(scroll, {metadata, control<QFrame>(page, "calibrationStagePillFrame")});

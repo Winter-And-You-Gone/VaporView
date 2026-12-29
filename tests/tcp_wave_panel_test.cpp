@@ -1758,8 +1758,8 @@ int main(int argc, char **argv)
         std::unique_ptr<QScrollArea> page(qobject_cast<QScrollArea *>(panel.createWaveformPage(nullptr)));
         page->resize(1280, 720);
         page->show();
-        page->resize(650, 720);
-        require(VaporViewTest::stableFirstFrame("wave headers", [&] {
+        require(VaporViewTest::stableFirstFrame("wave headers", page->widget(),
+                                                [&] { page->resize(650, 720); }, [&] {
             const auto rows = page->findChildren<QWidget *>("waveformPageRow");
             require(rows.size() == 8, "all waveform rows exist");
             return VaporViewTest::cardGeometry(page.get(), {rows[5], rows[6], rows[7]});
