@@ -1150,6 +1150,9 @@ void MainWindow::updateResponsiveHomeLayout()
         return;
     }
 
+    if (state_->updating_home_layout_ || (isVisible() && state_->home_page_ && !state_->home_page_->isVisible()))
+        return;
+    QScopedValueRollback guard(state_->updating_home_layout_, true);
     QSplitter *sensorCardSplitter = state_->sensor_card_splitter_;
     const auto setSensorCardSplitterSizes = [sensorCardSplitter](const QList<int>& sizes) {
         if (!sensorCardSplitter || sizes.size() < 2)
@@ -1177,14 +1180,8 @@ void MainWindow::updateResponsiveHomeLayout()
     const int currentDataCardHeight = state_->data_group_->height();
     const bool dataCardDragging =
         state_->data_group_->property(kMainCardResizeDraggingProperty).toBool();
-    const bool preserveDataCardHeight =
-        !layoutChanged &&
-        (dataCardDragging ||
-         state_->data_group_->property(kMainCardUserResizedHeightProperty).toBool());
-    if (layoutChanged)
-    {
-        state_->data_group_->setProperty(kMainCardUserResizedHeightProperty, false);
-    }
+    const bool preserveDataCardHeight = dataCardDragging ||
+        state_->data_group_->property(kMainCardUserResizedHeightProperty).toBool();
 
     if (state_->epsilon_panel_)
     {
@@ -1506,6 +1503,10 @@ void MainWindow::updateResponsiveHomeLayout()
         state_->sensor_layout_->activate();
     }
 
+    // Splitter changes can wrap the child controls without another window resize.
+    VaporView::activateLayoutChain(state_->epsilon_panel_);
+    if (state_->home_motion_panel_) state_->home_motion_panel_->updateControlsLayout();
+    VaporView::activateLayoutChain(state_->home_motion_panel_);
     const int epsilonHeight = contentHeightFor(state_->epsilon_group_);
     state_->epsilon_content_height_ = epsilonHeight;
     const int motionHeight = contentHeightFor(state_->home_motion_card_);
@@ -1600,6 +1601,10 @@ void MainWindow::updateResponsiveHomeLayout()
         }
     }
 
+    // QSplitter owns its children's geometry outside QLayout. Apply the new
+    // column limits before the scroll content consumes the row's size hint.
+    sensorCardSplitter->refresh();
+    VaporView::activateLayoutChain(state_->home_sensor_column_);
     if (compact && layoutChanged)
     {
         queueResponsiveHomeLayoutRefresh();

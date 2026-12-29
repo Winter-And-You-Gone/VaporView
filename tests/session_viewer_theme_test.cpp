@@ -1,3 +1,4 @@
+#include "first_frame_layout.h"
 #include "LegacyFpgaArchiveFixture.h"
 #include "RemoteWaveTestPeer.h"
 #include "ground/devices/RemoteSkyController.h"
@@ -548,6 +549,12 @@ void testRawDataCheckedExport()
     auto *table = parser.findChild<QTableView *>();
     auto *button = parser.findChild<QPushButton *>(QStringLiteral("rawDataExportButton"));
     auto *menu = parser.findChild<VaporView::SingleLevelPopupMenu *>(QStringLiteral("rawDataExportMenu"));
+    auto *splitter = parser.findChild<QSplitter *>();
+    require(splitter && splitter->count() == 3 && VaporViewTest::stableFirstFrame("parser", [&] {
+        auto metrics = splitter->sizes();
+        for (int i = 0; i < table->model()->columnCount(); ++i) metrics << table->columnWidth(i);
+        return metrics;
+    }), "parser panes and columns must settle on show");
     require(parser.openSessionPath(sessionDir.path()), "batch fixture opens");
     require(processEventsUntil(5000, [&] { return table->model()->rowCount() == 4; }), "batch fixture indexed");
     auto *model = table->model();

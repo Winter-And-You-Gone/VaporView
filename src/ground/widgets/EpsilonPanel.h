@@ -94,9 +94,7 @@ public:
             it.value()->setText(formatSectionTitle(text, english));
         }
         updateCardGridLayout(true);
-        QTimer::singleShot(0, this, [this]() {
-            updateCardGridLayout(true);
-        });
+        queueCardGridRefresh();
     }
 
     void setCompactLayout(bool compact)
@@ -105,9 +103,7 @@ public:
         compact_layout_ = compact;
         setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
         updateCardGridLayout(changed);
-        QTimer::singleShot(0, this, [this]() {
-            updateCardGridLayout(true);
-        });
+        queueCardGridRefresh();
         if (layout())
         {
             layout()->invalidate();
@@ -797,6 +793,17 @@ private:
         {
             updateFieldSpacingForCard(i, availableWidth);
         }
+    }
+
+    bool card_grid_pending_ = false;
+    void queueCardGridRefresh()
+    {
+        if (card_grid_pending_) return;
+        card_grid_pending_ = true;
+        QTimer::singleShot(0, this, [this] {
+            card_grid_pending_ = false;
+            if (isVisible()) updateCardGridLayout(true);
+        });
     }
 
     void updateCardGridLayout(bool force = false)

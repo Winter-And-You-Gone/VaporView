@@ -991,6 +991,8 @@ struct RawDataParserWindow::Impl
     QTreeWidget *detail_tree = nullptr;
     QPlainTextEdit *hex_view = nullptr;
     QVector<bool> manual_record_column_widths;
+    QSplitter *splitter = nullptr;
+    bool splitter_initialized = false;
     bool resizing_record_columns = false;
     QTimer *column_resize_timer = nullptr;
 
@@ -1062,6 +1064,17 @@ void RawDataParserWindow::showEvent(QShowEvent *event)
     QMainWindow::showEvent(event);
     if (impl_->filters_pending)
         impl_->applyFilters();
+    if (!impl_->splitter_initialized) {
+        centralWidget()->layout()->activate();
+        auto *splitter = impl_->splitter;
+        const int total = splitter->width() - splitter->handleWidth() * 2;
+        if (total <= 0) return;
+        impl_->splitter_initialized = true;
+        splitter->setSizes({std::max(220, total / 5),
+                            std::max(520, total * 3 / 5),
+                            std::max(360, total * 2 / 5)});
+        impl_->resizeTableColumnsToContents();
+    }
 }
 
 bool RawDataParserWindow::eventFilter(QObject *watched, QEvent *event)
@@ -1244,7 +1257,7 @@ void RawDataParserWindow::Impl::setupUi()
     scan_progress_panel->setVisible(false);
     mainLayout->addWidget(scan_progress_panel);
 
-    auto *splitter = new QSplitter(Qt::Horizontal, owner);
+    splitter = new QSplitter(Qt::Horizontal, owner);
     file_list = new QListWidget(owner);
     file_list->setMinimumWidth(280);
     splitter->addWidget(file_list);
@@ -1312,13 +1325,6 @@ void RawDataParserWindow::Impl::setupUi()
     splitter->setStretchFactor(0, 0);
     splitter->setStretchFactor(1, 5);
     splitter->setStretchFactor(2, 3);
-    QTimer::singleShot(0, splitter, [splitter]() {
-        const int total = splitter->width() - splitter->handleWidth() * 2;
-        if (total > 0)
-            splitter->setSizes({std::max(220, total / 5),
-                                std::max(520, total * 3 / 5),
-                                std::max(360, total * 2 / 5)});
-    });
     mainLayout->addWidget(splitter, 1);
 
     status_label = new QLabel(owner);

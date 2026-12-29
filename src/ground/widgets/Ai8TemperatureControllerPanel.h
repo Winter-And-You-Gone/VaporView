@@ -1,5 +1,6 @@
 #pragma once
 
+#include "ground/widgets/LayoutRefresh.h"
 #include "ground/devices/Ai8DisplayChannels.h"
 
 #include <QIcon>
@@ -58,6 +59,7 @@ signals:
 
 protected:
     void changeEvent(QEvent *event) override;
+    void showEvent(QShowEvent *event) override;
     void resizeEvent(QResizeEvent *event) override;
 
 private:
@@ -124,6 +126,8 @@ private:
     void sendPendingWrite();
     void refreshPageCommandControls();
     void refreshFpgaSetpoint();
+    VaporView::LayoutRefresh plot_refresh_;
+    void refreshPlotLayout();
     void adjustTemperaturePlotHeight();
     void setDetailSectionsExpanded(bool expanded);
     void syncDetailStackHeight();

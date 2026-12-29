@@ -2,6 +2,7 @@
 
 class H300ConfigPanel;
 
+#include "ground/widgets/LayoutRefresh.h"
 #include "LogRecord.h"
 #include "ground/main/FlightMeasurements.h"
 #include "ground/devices/RemoteConfigSession.h"
@@ -617,6 +618,10 @@ struct MainWindowState
     int epsilon_content_height_;
     int home_navigation_motion_content_width_ = 0;
     bool responsive_home_layout_refresh_pending_;
+    bool updating_home_layout_ = false;
+    bool updating_overview_height_ = false;
+    bool overview_height_pending_ = false;
+    bool updating_device_summary_ = false;
     bool log_side_panel_width_initialized_;
     bool log_side_panel_collapsed_;
     int last_log_side_panel_width_;

@@ -1,3 +1,4 @@
+#include <QCoreApplication>
 #include "ground/widgets/Ai8TemperatureControllerPanel.h"
 #include "ground/widgets/NavigationTabs.h"
 #include "ground/widgets/TemperatureTrendPlotWidget.h"
@@ -310,10 +311,16 @@ void Ai8TemperatureControllerPanel::changeEvent(QEvent *event)
     }
 }
 
+void Ai8TemperatureControllerPanel::showEvent(QShowEvent *event)
+{
+    QWidget::showEvent(event);
+    refreshPlotLayout();
+}
+
 void Ai8TemperatureControllerPanel::resizeEvent(QResizeEvent *event)
 {
     QWidget::resizeEvent(event);
-    QTimer::singleShot(0, this, [this]() { adjustTemperaturePlotHeight(); });
+    refreshPlotLayout();
 }
 
 void Ai8TemperatureControllerPanel::setupUi()
@@ -1125,9 +1132,28 @@ void Ai8TemperatureControllerPanel::selectPage(int index)
     {
         button->setChecked(true);
     }
-    QTimer::singleShot(0, this, [this]() {
+    refreshPlotLayout();
+    // A detail page can shrink the scroll content even if the viewport has
+    // not resized. Let its scroll area reclaim the space before painting.
+    if (!isVisible()) return;
+    for (auto *parent = parentWidget(); parent; parent = parent->parentWidget()) {
+        if (auto *scroll = qobject_cast<QAbstractScrollArea *>(parent)) {
+            QEvent request(QEvent::LayoutRequest);
+            QCoreApplication::sendEvent(scroll, &request);
+            break;
+        }
+    }
+}
+
+void Ai8TemperatureControllerPanel::refreshPlotLayout()
+{
+    if (!page_stack_ || !plot_view_stack_) return;
+    plot_refresh_.run(this, [this] {
+        if (detail_stack_) VaporView::activateLayoutChain(detail_stack_->currentWidget());
         syncDetailStackHeight();
+        VaporView::activateLayoutChain(page_stack_->currentWidget());
         adjustTemperaturePlotHeight();
+        VaporView::activateLayoutChain(plot_view_stack_);
     });
 }
 
@@ -1156,7 +1182,7 @@ void Ai8TemperatureControllerPanel::setDetailSectionsExpanded(bool expanded)
     }
 
     syncDetailStackHeight();
-    QTimer::singleShot(0, this, [this]() { syncDetailStackHeight(); });
+    refreshPlotLayout();
 }
 
 void Ai8TemperatureControllerPanel::syncDetailStackHeight()
@@ -1213,6 +1239,7 @@ void Ai8TemperatureControllerPanel::adjustTemperaturePlotHeight()
         currentPage->findChildren<QFrame *>(QStringLiteral("ai8ParameterField"));
     for (QFrame *field : fields)
     {
+        if (field->layout()) field->layout()->activate();
         const QList<QWidget *> children =
             field->findChildren<QWidget *>(QString(), Qt::FindDirectChildrenOnly);
         for (QWidget *child : children)

@@ -942,21 +942,21 @@ bool MainWindow::eventFilter(QObject *watched, QEvent *event)
     }
 
     const QEvent::Type eventType = event->type();
-    if (state_->device_config_.data_telemetry_summary_card && eventType == QEvent::Resize &&
-        (watched == state_->device_config_.data_telemetry_summary_card->findChild<QWidget *>(QStringLiteral("homeTelemetrySummaryContainer")) ||
-         (state_->device_config_.page && state_->device_config_.page->findChild<QScrollArea *>(QStringLiteral("mainCardsScrollArea")) &&
-          watched == state_->device_config_.page->findChild<QScrollArea *>(QStringLiteral("mainCardsScrollArea"))->viewport())) &&
-        static_cast<QResizeEvent *>(event)->size().width() != static_cast<QResizeEvent *>(event)->oldSize().width())
-    {
-        QTimer::singleShot(0, this, [this]() { reflowDeviceTelemetryData(); });
-    }
     const bool widthChanged = eventType == QEvent::Resize &&
         static_cast<QResizeEvent *>(event)->size().width() != static_cast<QResizeEvent *>(event)->oldSize().width();
     if ((widthChanged && state_->data_telemetry_link_summary_layout_ &&
          watched == state_->data_telemetry_link_summary_layout_->parent()) ||
         ((widthChanged || eventType == QEvent::LayoutRequest) && watched->property("homeLaserOverviewTitleBar").toBool()))
     {
-        QTimer::singleShot(0, this, [this]() { updateConfigCardHeightForSourceMode(); });
+        // A resize may be delivered inside the summary layout's setGeometry.
+        // Do not remove its rows while Qt is still iterating over them.
+        if (state_->home_page_ && state_->home_page_->isVisible() && !state_->overview_height_pending_) {
+            state_->overview_height_pending_ = true;
+            QTimer::singleShot(0, this, [this] {
+                if (state_->home_page_->isVisible()) updateConfigCardHeightForSourceMode();
+                state_->overview_height_pending_ = false;
+            });
+        }
     }
     if (eventType == QEvent::LayoutRequest &&
         (watched == state_->epsilon_group_ || watched == state_->home_motion_card_ || watched == state_->env_group_ ||
@@ -1009,12 +1009,8 @@ bool MainWindow::eventFilter(QObject *watched, QEvent *event)
     }
     if (state_->main_cards_scroll_area_ &&
         watched == state_->main_cards_scroll_area_->viewport() &&
-        eventType == QEvent::Resize &&
-        static_cast<QResizeEvent *>(event)->size().width() !=
-            static_cast<QResizeEvent *>(event)->oldSize().width())
+        (widthChanged || eventType == QEvent::Show) && state_->main_cards_scroll_area_->isVisible())
     {
-        // Sidebar and log-panel drags resize the viewport without resizing
-        // the main window. Reflow after the scroll area settles its content.
         queueResponsiveHomeLayoutRefresh();
     }
     if (handleLocalSerialPortManualEntryEvent(watched, event))

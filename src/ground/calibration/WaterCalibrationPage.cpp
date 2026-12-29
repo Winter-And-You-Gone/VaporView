@@ -1,3 +1,4 @@
+#include "ground/widgets/LayoutRefresh.h"
 #include <tuple>
 #include "ground/widgets/NavigationTabs.h"
 #include <optional>
@@ -386,6 +387,7 @@ public:
             grid_->addWidget(fields_[i], i / columns, i % columns);
         }
         for (int i = 0; i < 4; ++i) grid_->setColumnStretch(i, i < columns ? 1 : 0);
+        if (isVisible()) VaporView::activateLayoutChain(this);
     }
 protected:
     void resizeEvent(QResizeEvent *event) override { QWidget::resizeEvent(event); reflow(); }
@@ -483,6 +485,7 @@ struct WaterCalibrationPage::State
     QMap<QString, QString> displayedDraftDates;
     int statisticsRevision = -1;
     QListWidget *fileList = nullptr;
+    VaporView::LayoutRefresh fileLayoutRefresh;
     CalibrationDetailsHeader *fileHeader = nullptr;
     QPushButton *selectFile = nullptr;
     QPushButton *inspectFile, *deleteFile;
@@ -1850,7 +1853,6 @@ void WaterCalibrationPage::refreshFileWorkspace(bool forceInspection, bool annou
         s.fitCard->style()->unpolish(s.fitCard);
         s.fitCard->style()->polish(s.fitCard);
     }
-    s.fileHeader->reflow();
     const auto currentCandidate = pending ? QString() : s.files->currentData().toString();
     const bool rebuild = s.listedPaths != view.files;
     if (rebuild) {
@@ -1979,6 +1981,17 @@ void WaterCalibrationPage::refreshFileWorkspace(bool forceInspection, bool annou
         s.selectionKey = view.selectionKey();
         for (int i = 0; i < s.fileList->count(); ++i) updateRow(s.fileList->item(i));
     } else if (auto *item = s.fileList->currentItem()) updateRow(item);
+    const auto settleLayout = qScopeGuard([this, &s] {
+        s.fileLayoutRefresh.run(s.detailPanel, [this] {
+            auto& s = *state_;
+            s.fileHeader->reflow();
+            VaporView::activateLayoutChain(s.fileHeader);
+            if (s.metadataContainer->isVisible()) {
+                s.metadataContainer->reflow();
+                VaporView::activateLayoutChain(s.metadataContainer);
+            }
+        });
+    });
     if (holdFrame) return;
     if (hasDocument && !digest.isEmpty() && digest == s.displayedDocumentDigest) return;
     const bool updates = s.detailPanel->updatesEnabled();
@@ -1989,6 +2002,8 @@ void WaterCalibrationPage::refreshFileWorkspace(bool forceInspection, bool annou
     s.metadataContainer->setVisible(hasDocument);
     s.stageContainer->setVisible(hasDocument);
     if (!hasDocument) {
+        // Reserve one line while the delayed loading message is blank.
+        s.detailEmpty->setMinimumHeight(s.inspectionRequest.isEmpty() ? 0 : s.detailEmpty->fontMetrics().height());
         s.detailEmpty->setText(currentCandidate.isEmpty() ? QStringLiteral("定标文件库为空")
             : !s.inspectionError.isEmpty() ? s.inspectionError
             : s.loadingDelay->isActive() ? QString() : QStringLiteral("正在读取定标参数…"));

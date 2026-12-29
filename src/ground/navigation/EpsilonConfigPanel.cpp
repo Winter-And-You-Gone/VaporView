@@ -1055,6 +1055,7 @@ void EpsilonConfigPanel::setCurrentSettingsPage(int index)
         widget->updateGeometry();
         if (widget->objectName() == QStringLiteral("epsilonConfigScrollArea")) break;
     }
+    refreshPacketLayout();
     if (restoreUpdates) setUpdatesEnabled(true);
 }
 
@@ -2189,13 +2190,33 @@ void EpsilonConfigPanel::arrangeOverviewCards()
 
 bool EpsilonConfigPanel::eventFilter(QObject *watched, QEvent *event)
 {
-    if (event->type() == QEvent::Resize && watched == packet_grid_->parentWidget())
-    {
-        const auto *resize = static_cast<QResizeEvent *>(event);
-        if (resize->size().width() != resize->oldSize().width())
-            QTimer::singleShot(0, this, [this]() { arrangePacketFields(); });
-    }
+    if (watched == packet_grid_->parentWidget() &&
+        (event->type() == QEvent::Show || (event->type() == QEvent::Resize &&
+         static_cast<QResizeEvent *>(event)->size().width() != static_cast<QResizeEvent *>(event)->oldSize().width())))
+        refreshPacketLayout();
     return QFrame::eventFilter(watched, event);
+}
+
+void EpsilonConfigPanel::refreshOverviewLayout()
+{
+    arrangeOverviewCards();
+    updatePacketLabelWidths();
+    if (overview_grid_) {
+        overview_grid_->invalidate();
+        overview_grid_->activate();
+    }
+    VaporView::activateLayoutChain(overview_grid_ ? overview_grid_->parentWidget() : this);
+}
+
+void EpsilonConfigPanel::refreshPacketLayout()
+{
+    if (!packet_grid_) return;
+    auto *grid = packet_grid_->parentWidget();
+    packet_refresh_.run(grid, [this, grid] {
+        arrangePacketFields();
+        VaporView::activateLayoutChain(grid);
+        arrangeAdvancedFields();
+    });
 }
 
 void EpsilonConfigPanel::arrangePacketFields()
@@ -2370,22 +2391,7 @@ void EpsilonConfigPanel::arrangePacketFields()
     updatePacketLabelWidths();
     packet_grid_->invalidate();
     packet_grid_->activate();
-    QTimer::singleShot(0, this, [this]() {
-        for (QWidget *widget = this; widget; widget = widget->parentWidget())
-        {
-            if (widget->layout())
-            {
-                widget->layout()->invalidate();
-                widget->layout()->activate();
-            }
-            widget->updateGeometry();
-            if (widget->objectName() == QStringLiteral("epsilonConfigScrollArea"))
-            {
-                break;
-            }
-        }
-        arrangeAdvancedFields();
-    });
+    VaporView::activateLayoutChain(packet_grid_->parentWidget());
 }
 
 void EpsilonConfigPanel::updatePacketLabelWidths()

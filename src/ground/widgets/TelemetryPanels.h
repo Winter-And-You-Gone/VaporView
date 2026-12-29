@@ -1,5 +1,6 @@
 #pragma once
 
+#include "ground/widgets/LayoutRefresh.h"
 #include "TelemetryTypes.h"
 #include "data_types.h"
 
@@ -235,6 +236,8 @@ public:
     void updateRate(double hz);
     void setEnglish(bool english);
     void setCommandStatus(const QString& text, bool error = false);
+    VaporView::LayoutRefresh top_refresh_;
+    VaporView::LayoutRefresh drawer_refresh_;
     void refreshTopControlsLayout();
     void setOutputEnabledControl(quint8 channel, bool enabled);
     void markCommandPending(VaporView::CommandId command, const VaporView::TemperatureControllerCommand& payload);
