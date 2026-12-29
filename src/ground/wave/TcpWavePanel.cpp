@@ -100,6 +100,8 @@ constexpr int kPreferredPayloadBytes = 200000;
 constexpr int kTcpDisconnectTimeoutMs = 1000;
 constexpr int kTcpControlHeight = 36;
 constexpr int kTcpButtonHeight = kTcpControlHeight;
+constexpr int kWavePageActionHeight = 28;
+constexpr int kWavePageCardControlHeight = 24;
 constexpr int kTcpCompactButtonTextPadding = 56;
 constexpr int kTcpTitleBarHeight = kTcpControlHeight + 4;
 constexpr int kTcpMainTitleBarHeight = kTcpControlHeight + 8;
@@ -3538,7 +3540,7 @@ QWidget *TcpWavePanel::createWaveformPage(QWidget *parent)
     outerLayout->setSpacing(0);
     auto *bar = new QWidget(outerCard);
     setSurface(bar, QStringLiteral("sectionTitleBar"));
-    bar->setMinimumHeight(kTcpMainTitleBarHeight);
+    bar->setFixedHeight(36);
     bar->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
     auto *controls = new QHBoxLayout(bar);
     controls->setSizeConstraint(QLayout::SetNoConstraint);
@@ -3550,7 +3552,7 @@ QWidget *TcpWavePanel::createWaveformPage(QWidget *parent)
     auto &page = *waveform_page_;
     page.titleLabel = new VaporView::VisualTextLabel(bar);
     page.titleLabel->setObjectName(QStringLiteral("sectionTitleLabel"));
-    controls->addWidget(createSectionTitleCluster(bar, QStringLiteral("chart-line"), page.titleLabel, kTcpButtonHeight),
+    controls->addWidget(createSectionTitleCluster(bar, QStringLiteral("chart-line"), page.titleLabel, kWavePageActionHeight),
                         0, Qt::AlignVCenter | Qt::AlignLeft);
     controls->addSpacing(8);
     for (bool raw : {true, false}) {
@@ -3558,7 +3560,7 @@ QWidget *TcpWavePanel::createWaveformPage(QWidget *parent)
         button->setObjectName(raw ? QStringLiteral("wavePageRawButton") : QStringLiteral("wavePageHarmonicButton"));
         button->setProperty("fpgaWaveAction", true);
         button->setProperty("styleSheetManagedHeight", true);
-        button->setFixedHeight(kTcpButtonHeight);
+        button->setFixedHeight(kWavePageActionHeight);
         controls->addWidget(button, 0, Qt::AlignVCenter);
         auto *homeButton = raw ? fpga_raw_button_ : fpga_harmonic_button_;
         connect(button, &QPushButton::clicked, homeButton, &QPushButton::click);
@@ -3568,7 +3570,7 @@ QWidget *TcpWavePanel::createWaveformPage(QWidget *parent)
     auto *detailedSettings = page.calibration.detailedSettings = new QPushButton(bar);
     detailedSettings->setObjectName(QStringLiteral("wavePageDetailedSettingsButton"));
     detailedSettings->setProperty("styleSheetManagedHeight", true);
-    detailedSettings->setFixedHeight(kTcpButtonHeight);
+    detailedSettings->setFixedHeight(kWavePageActionHeight);
     detailedSettings->setFocusPolicy(Qt::TabFocus);
     detailedSettings->setCursor(Qt::PointingHandCursor);
     connect(detailedSettings, &QPushButton::clicked, this, &TcpWavePanel::fpgaSamplingSettingsRequested);
@@ -3634,11 +3636,13 @@ QWidget *TcpWavePanel::createWaveformPage(QWidget *parent)
     contentLayout->addLayout(headings);
     contentLayout->addSpacing(6);
     const QStringList plotNames{"Raw", "H1", "H2", "Normalized"};
+    // Preserve the previous four-tick row heights so compact headers give the space to the plots.
+    constexpr int rowHeights[] = {136, 149, 136, 149, 186, 186, 186, 173};
     for (int index = 0; index < 8; ++index) {
         auto *row = new QWidget(content);
         page.rows[index] = row;
         setSurface(row, QStringLiteral("waveformPageRow"));
-        const int baseHeight = index < 4 ? 136 : index == 7 ? 154 : 186;
+        const int baseHeight = rowHeights[index];
         row->setProperty("_vv_base_min_height", baseHeight);
         row->setProperty("_vv_base_max_height", baseHeight);
         row->setFixedHeight(baseHeight);
@@ -3662,7 +3666,8 @@ QWidget *TcpWavePanel::createWaveformPage(QWidget *parent)
             cell->setAttribute(Qt::WA_StyledBackground);
             cell->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Expanding);
             auto *layout = new QVBoxLayout(cell);
-            layout->setContentsMargins(8, 6, 8, 6);
+            const int verticalMargin = index == 1 || index == 3 || index == 4 || index == 7 ? 4 : 6;
+            layout->setContentsMargins(8, verticalMargin, 8, verticalMargin);
             layout->setSpacing(0);
             columns->addWidget(cell, 1);
             if (index == 5) { lane.water.concentration = cell; continue; }
@@ -3692,7 +3697,11 @@ QWidget *TcpWavePanel::createWaveformPage(QWidget *parent)
                 layout->addWidget(wave, 1);
                 lane.waves[index] = wave;
                 if (index == 2) wave->attachLegend(infoRow, home_harmonics_[channel].plots[1]);
-                if (index == 1 || index == 3) setupTrendWindow(channel, infoRow, wave, index == 1);
+                if (index == 1 || index == 3) {
+                    setupTrendWindow(channel, infoRow, wave, index == 1);
+                    wave->rangeButton->setProperty("styleSheetManagedHeight", true);
+                    wave->rangeButton->setFixedHeight(kWavePageCardControlHeight);
+                }
             } else {
                 lane.trend = new PeakTrendPlotWidget(cell, false);
                 lane.trend->attachLegend(infoRow, channel ? second_peak_plot_ : peak_plot_);
@@ -3702,7 +3711,8 @@ QWidget *TcpWavePanel::createWaveformPage(QWidget *parent)
                 lane.trend->setMaximumHeight(QWIDGETSIZE_MAX);
                 layout->addWidget(lane.trend, 1);
                 lane.mode = new VaporView::Ground::Widgets::SegmentedSwitchButton(cell);
-                lane.mode->setFixedHeight(kTcpButtonHeight);
+                lane.mode->setProperty("styleSheetManagedHeight", true);
+                lane.mode->setFixedHeight(kWavePageCardControlHeight);
                 lane.mode->setMaximumWidth(112);
                 lane.mode->setMinimumWidth(80);
                 lane.mode->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
@@ -3710,7 +3720,8 @@ QWidget *TcpWavePanel::createWaveformPage(QWidget *parent)
                 lane.mode->setSwitchChecked(true, false);
                 lane.clear = new QPushButton(cell);
                 lane.clear->setObjectName(QStringLiteral("compactTcpButton"));
-                lane.clear->setFixedHeight(kTcpButtonHeight);
+                lane.clear->setProperty("styleSheetManagedHeight", true);
+                lane.clear->setFixedHeight(kWavePageCardControlHeight);
                 lane.clear->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
                 infoRow->addWidget(lane.mode);
                 infoRow->addWidget(lane.clear);
@@ -3915,7 +3926,8 @@ void TcpWavePanel::createWaterPlots(WaterCards &cards, QWidget *parent, int chan
     profileHeader->addWidget(cards.summary, 1);
     cards.resolution = new VaporView::SingleLevelPopupComboBox(cards.profile);
     cards.resolution->setObjectName(QStringLiteral("waterProfileResolution%1").arg(channel));
-    cards.resolution->setFixedHeight(kTcpButtonHeight);
+    if (listCell) cards.resolution->setProperty("styleSheetManagedHeight", true);
+    cards.resolution->setFixedHeight(listCell ? kWavePageCardControlHeight : kTcpButtonHeight);
     cards.resolution->setSelectionCheckIconProvider([] {
         return createMenuCheckIcon(appThemeColor(AppThemeColor::MenuCheckText, isDarkThemeEnabled()));
     });
@@ -3928,7 +3940,8 @@ void TcpWavePanel::createWaterPlots(WaterCards &cards, QWidget *parent, int chan
     });
     cards.clear = new QPushButton(cards.profile);
     cards.clear->setObjectName(QStringLiteral("compactTcpButton"));
-    cards.clear->setFixedHeight(kTcpButtonHeight);
+    if (listCell) cards.clear->setProperty("styleSheetManagedHeight", true);
+    cards.clear->setFixedHeight(listCell ? kWavePageCardControlHeight : kTcpButtonHeight);
     profileHeader->addWidget(cards.clear);
     connect(cards.clear, &QPushButton::clicked, this, [this, channel] {
         excluded_profile_id_[channel] = last_water_id_[channel];

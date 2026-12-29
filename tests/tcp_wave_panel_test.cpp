@@ -1141,6 +1141,11 @@ static void testLiveWaterCards()
     auto *settings = page->findChild<QPushButton *>("wavePageDetailedSettingsButton");
     require(combo && page->findChild<QComboBox *>("waterCalibrationComboBox816"), "wave page exposes both calibration selectors");
     require(settings && settings->text() == QStringLiteral("详细设置"), "wave page provides detailed settings");
+    require(settings->height() == 28, "standalone waveform toolbar uses compact actions");
+    auto *resolution = page->findChild<QComboBox *>("waterProfileResolution0");
+    auto *homeResolution = panel.findChild<QComboBox *>("waterProfileResolution0");
+    require(resolution && resolution->height() == 24 && homeResolution && homeResolution->height() == 36,
+            "only the waveform page reduces profile control height");
     panel.setEnglish(true);
     require(settings->text() == QStringLiteral("Detailed Settings"), "detailed settings follows UI language");
     panel.setEnglish(false);

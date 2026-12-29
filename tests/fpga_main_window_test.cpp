@@ -2674,6 +2674,35 @@ static void harmonicHomeGraphs()
         QApplication::processEvents();
         require(wavePage->findChild<QWidget *>("vaporViewTopLevelCardShadowLayer", Qt::FindDirectChildrenOnly),
                 "waveform scroll area hosts the card shadows");
+        const auto px = [scale](int value) { return qRound(value * scale / 100.0); };
+        require(bar->height() == px(36), "waveform toolbar scales from 36 pixels");
+        auto *homeAction = monitor->findChild<QPushButton *>("compactTcpButton");
+        require(homeAction && homeAction->font().pixelSize() == px(14) && homeAction->height() >= px(36),
+                "home buttons retain the shared TCP style");
+        const auto actions = outer->findChildren<QPushButton *>("compactTcpButton");
+        require(actions.size() == 7, "two reference, peak and trend actions plus profile clear");
+        for (auto *button : actions) {
+            require(button->height() == px(24) && button->font().pixelSize() == px(12) &&
+                    button->fontMetrics().height() <= button->height() - 2 &&
+                    button->fontMetrics().horizontalAdvance(button->text()) + 2 * px(9) <= button->width(),
+                    "waveform card actions fit their labels and padding");
+        }
+        for (int index : {1, 3, 4, 7}) {
+            for (auto *card : rows[index]->findChildren<QFrame *>("waveformPageCard")) {
+                auto *plot = card->layout()->itemAt(1)->widget();
+                auto *action = card->findChild<QPushButton *>("compactTcpButton");
+                // Measured at 100% with the previous 36 px headers and 6 px margins.
+                const int baseline = index == 4 ? 130 : index == 7 ? 95 : 93;
+                require(plot && plot->height() >= px(baseline + 15) && action->geometry().bottom() < plot->y(),
+                        "compact headers leave at least 15 extra pixels for the plot");
+                for (auto *control : card->findChildren<QWidget *>(QString(), Qt::FindDirectChildrenOnly)) {
+                    if (!control->property("segmentedSwitchControl").toBool() && !qobject_cast<QComboBox *>(control)) continue;
+                    require(control->height() == action->height() && control->y() == action->y() &&
+                            control->geometry().right() < action->x() && control->fontMetrics().height() <= control->height(),
+                            "trend switch and profile resolution align with clear without overlap");
+                }
+            }
+        }
         QFrame *previousCard = nullptr;
         for (auto *row : rows) {
             const auto cards = row->findChildren<QFrame *>("waveformPageCard", Qt::FindDirectChildrenOnly);
@@ -2707,6 +2736,10 @@ static void harmonicHomeGraphs()
             QRect previous;
             for (auto *item : headerItems) {
                 require(item && item->isVisibleTo(wavePage), "waveform header item visible");
+                if (auto *button = qobject_cast<QPushButton *>(item))
+                    require(button->height() == px(28) && button->fontMetrics().height() <= button->height() &&
+                            button->fontMetrics().horizontalAdvance(button->text()) <= button->width(),
+                            "waveform toolbar buttons fit their localized text");
                 const QRect bounds(item->mapTo(bar, QPoint()), item->size());
                 require(bar->rect().contains(bounds) && (!previous.isValid() || previous.right() < bounds.left()),
                         "waveform header items fit in order without overlap");
@@ -2763,14 +2796,17 @@ static void harmonicHomeGraphs()
                         require(combo->toolTip().contains(combo->currentData().toString()), "selector exposes the full path");
                     auto *peak = rows[4]->findChild<QWidget *>(QStringLiteral("peakStability%1").arg(channel));
                     auto *line = peak->parentWidget()->layout()->itemAt(0)->layout();
-                    require(line && line->count() == 4, "peak header has reading, RSD, mode and clear controls");
+                    require(line && line->count() == 6 && line->itemAt(1)->widget()->objectName() == "traceBefore" &&
+                            line->itemAt(2)->widget()->objectName() == "traceAfter",
+                            "peak header has reading, two trace swatches, RSD, mode and clear controls");
                     int end = -1;
                     for (int index = 0; index < line->count(); ++index) {
                         auto *control = line->itemAt(index)->widget();
+                        if ((index == 1 || index == 2) && control->isHidden()) continue;
                         require(fits(control) && control->parentWidget()->rect().contains(control->geometry()) && control->x() > end, "peak header controls fit in order");
                         end = control->geometry().right();
                     }
-                    auto *clear = qobject_cast<QPushButton *>(line->itemAt(3)->widget());
+                    auto *clear = qobject_cast<QPushButton *>(line->itemAt(5)->widget());
                     require(clear && clear->text() == (english ? QStringLiteral("Clear Trend") : QStringLiteral("清空趋势")),
                             "peak clear action uses the current language");
                     QStyleOptionButton option;
@@ -2904,7 +2940,7 @@ static void harmonicHomeGraphs()
         QApplication::processEvents();
         QVector<int> initialHeights;
         for (auto *row : rows) initialHeights.append(row->height());
-        QVector<int> expectedHeights{136, 136, 136, 136, 186, 186, 186, 154};
+        QVector<int> expectedHeights{136, 149, 136, 149, 186, 186, 186, 173};
         for (int i = 0; i < expectedHeights.size(); ++i)
             expectedHeights[i] = std::max(qRound(expectedHeights[i] * scale / 100.0), rows[i]->property("waveformRowMinHeight").toInt());
         require(initialHeights == expectedHeights,
@@ -3053,6 +3089,11 @@ static void harmonicHomeGraphs()
             auto &state = MainWindowRtcmTestAccess::state(window);
             for (auto *action : {state.font_extra_large_action_, state.font_normal_action_}) {
                 action->trigger();
+                // Keep both H2 legends visible while measuring the shared row minimum.
+                for (int channel = 0; channel < 2; ++channel) {
+                    wave.source = 0x30 + channel;
+                    page->updateWaveform(wave);
+                }
                 processFor(100);
                 for (int i = 0; i < rows.size(); ++i) {
                     auto *row = rows[i];

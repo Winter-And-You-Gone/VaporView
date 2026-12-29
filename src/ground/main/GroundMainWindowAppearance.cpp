@@ -493,19 +493,45 @@ QGroupBox#sensorGroupBox Hc2aPanel QLabel#rateLabel,
 QGroupBox#sensorGroupBox LidarPanel QLabel#rateLabel { font-size: 11px; }
 QGroupBox#sensorGroupBox PtbPanel QLabel#highlightedValue { font-size: 12px; }
 )");
+    const bool dark = state_->dark_theme_enabled_;
+    const QString waveformControls = QStringLiteral(R"(
+QFrame#waveformPageOuterCard > QWidget#sectionTitleBar > QPushButton {
+    min-height: 28px; max-height: 28px; padding: 0px 12px; font-size: 14px;
+}
+QFrame#waveformPageCard QPushButton#compactTcpButton {
+    min-height: 22px; max-height: 22px; padding: 0px 9px;
+    font-size: 12px; font-weight: 500; border-radius: 6px;
+    background-color: %1; border: 1px solid %2; color: %3;
+}
+QFrame#waveformPageCard QPushButton#compactTcpButton:hover:enabled {
+    background-color: %4; border-color: %5;
+}
+QFrame#waveformPageCard QPushButton#compactTcpButton:pressed:enabled { background-color: %6; }
+QFrame#waveformPageCard QPushButton#compactTcpButton:disabled {
+    background-color: %7; border-color: %8; color: %9;
+}
+QFrame#waveformPageCard QPushButton[segmentedSwitchControl="true"] {
+    min-height: 24px; max-height: 24px; padding: 0px; border: none; background: transparent;
+}
+QFrame#waveformPageCard QComboBox#waterProfileResolution0 {
+    min-height: 22px; max-height: 22px; padding: 0px 8px; font-size: 12px; border-radius: 6px;
+}
+)").arg(dark ? "#2F2019" : "#EAF2FC", dark ? "#6A3D29" : "#BFD8F7", dark ? "#E88B68" : "#1E5FAF",
+        dark ? "#3B271E" : "#DCEBFA", dark ? "#8F5238" : "#8AB8F0", dark ? "#462E22" : "#CEE2F8",
+        dark ? "#282220" : "#F2F5F9", dark ? "#503B32" : "#D6E2F0", dark ? "#BB9180" : "#677F9D");
     return state_->dark_theme_enabled_
         ? baseStyle +
               darkStyle +
               applyAppThemeTokens(darkOverviewStyleSheet(), true) +
               mainCardsScrollBarStyle +
               mainCardsTopLevelCardStyle +
-              rtkConfigCardStyle + replayStyle + motorTabsStyle + compactEnvironmentStyle +
+              rtkConfigCardStyle + replayStyle + motorTabsStyle + compactEnvironmentStyle + waveformControls +
               applyAppThemeTokens(customTitleBarStyleSheet(true), true) +
               applyAppThemeTokens(temperatureControllerConfigStyleSheet(true), true)
         : baseStyle +
               mainCardsScrollBarStyle +
               mainCardsTopLevelCardStyle +
-              rtkConfigCardStyle + replayStyle + motorTabsStyle + compactEnvironmentStyle +
+              rtkConfigCardStyle + replayStyle + motorTabsStyle + compactEnvironmentStyle + waveformControls +
               applyAppThemeTokens(customTitleBarStyleSheet(false), false) +
               applyAppThemeTokens(temperatureControllerConfigStyleSheet(false), false);
 }
