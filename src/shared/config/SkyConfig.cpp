@@ -447,37 +447,6 @@ bool temperatureControllerFromJson(const QJsonObject& object, TemperatureControl
     return true;
 }
 
-bool ai8TemperatureControllerFromJson(const QJsonObject& object, TemperatureControllerConfig& config, QString *errorMessage)
-{
-    TemperatureControllerConfig next = config;
-    const QString section = QStringLiteral("ai8_temperature_controller");
-    if (!readBoolField(object, section, QStringLiteral("enabled"), next.enabled, errorMessage) ||
-        !readStringField(object, section, QStringLiteral("port"), next.port, errorMessage) ||
-        !readIntField(object, section, QStringLiteral("baud"), next.baud_rate, errorMessage) ||
-        !readIntField(object, section, QStringLiteral("baud_rate"), next.baud_rate, errorMessage) ||
-        !readDoubleField(object, section, QStringLiteral("frequency_hz"), next.frequency_hz, errorMessage) ||
-        !readIntField(object, section, QStringLiteral("slave_address"), next.slave_address, errorMessage))
-    {
-        return false;
-    }
-    if (next.enabled && next.port.trimmed().isEmpty())
-    {
-        if (errorMessage) *errorMessage = QStringLiteral("ai8_temperature_controller port is empty");
-        return false;
-    }
-    if (!validateSupportedBaud(section,
-                               next.baud_rate,
-                               ai8TemperatureControllerBaudCapabilities(),
-                               errorMessage) ||
-        next.frequency_hz <= 0.0 || next.slave_address <= 0 || next.slave_address > 88)
-    {
-        if (errorMessage) *errorMessage = QStringLiteral("ai8_temperature_controller baud/frequency/slave_address is invalid");
-        return false;
-    }
-    config = next;
-    return true;
-}
-
 QJsonObject waveToJson(const WaveTcpConfig& config)
 {
     QJsonObject object;
@@ -675,7 +644,7 @@ SkyConfig SkyConfig::defaults()
     config.ptb.source = QStringLiteral("ptb210");
     config.hc2a = {true, QStringLiteral("COM6"), 19200, 1.0};
     config.hc2a.source = QStringLiteral("hc2a");
-    config.lidar = {true, QStringLiteral("COM7"), 460800, 100.0};
+    config.lidar = {false, QStringLiteral("COM7"), 460800, 100.0};
     config.temperature_controller = {false, QStringLiteral("COM9"), 38400, 5.0, 1};
     config.tec103_remote = {false, QStringLiteral("COM11"), 38400, 5.0, 1};
     config.ai8_temperature_controller = {false, QStringLiteral("COM10"), 19200, 5.0, 1};
@@ -686,7 +655,7 @@ SkyConfig SkyConfig::defaults()
     config.ptb.source = QStringLiteral("ptb210");
     config.hc2a = {true, QStringLiteral("/dev/ttyHC2A"), 19200, 1.0};
     config.hc2a.source = QStringLiteral("hc2a");
-    config.lidar = {true, QStringLiteral("/dev/ttyLidar"), 460800, 100.0};
+    config.lidar = {false, QStringLiteral("/dev/ttyLidar"), 460800, 100.0};
     config.temperature_controller = {false, QStringLiteral("/dev/ttyRD105"), 38400, 5.0, 1};
     config.tec103_remote = {false, QStringLiteral("/dev/ttyTEC103Remote"), 38400, 5.0, 1};
     config.ai8_temperature_controller = {false, QStringLiteral("/dev/ttyAI8"), 19200, 5.0, 1};
@@ -732,6 +701,11 @@ void SkyConfig::normalizeEnvironmentalDevices()
     ptb.source = QStringLiteral("ptb210");
     hc2a.source = QStringLiteral("hc2a");
     fpga.configuration.pressureSource = 0x40;
+    // Improve is an in-situ product: legacy remote/telemetry devices never re-enable from old config.
+    lidar.enabled = false;
+    tec103_remote.enabled = false;
+    ai8_temperature_controller.enabled = false;
+    fpga.tec103StartupPorts &= 1;
 }
 
 bool SkyConfig::fromJson(const QJsonObject& object, SkyConfig& config, QString *errorMessage)
@@ -808,18 +782,9 @@ bool SkyConfig::fromJson(const QJsonObject& object, SkyConfig& config, QString *
             if(errorMessage)*errorMessage=name+QStringLiteral(" receive frequency must be an integer in 1..20 Hz");return false;
         }
     }
-    if (object.contains("lidar") &&
-        (!readSectionObject(object, QStringLiteral("lidar"), section, errorMessage) ||
-         !serialFromJson(section, next.lidar, QStringLiteral("lidar"), errorMessage))) return false;
     if (object.contains("temperature_controller") &&
         (!readSectionObject(object, QStringLiteral("temperature_controller"), section, errorMessage) ||
          !temperatureControllerFromJson(section, next.temperature_controller, errorMessage))) return false;
-    if (object.contains("tec103_remote") &&
-        (!readSectionObject(object, QStringLiteral("tec103_remote"), section, errorMessage) ||
-         !temperatureControllerFromJson(section, next.tec103_remote, errorMessage))) return false;
-    if (object.contains("ai8_temperature_controller") &&
-        (!readSectionObject(object, QStringLiteral("ai8_temperature_controller"), section, errorMessage) ||
-         !ai8TemperatureControllerFromJson(section, next.ai8_temperature_controller, errorMessage))) return false;
     if (object.contains("wave_tcp") &&
         (!readSectionObject(object, QStringLiteral("wave_tcp"), section, errorMessage) ||
          !waveFromJson(section, next.wave_tcp, errorMessage))) return false;
@@ -840,7 +805,7 @@ QJsonObject SkyConfig::toJson() const
     QJsonObject root;
     root[QStringLiteral("sensor_transport_path")] = sensorTransportPathToString(sensor_transport_path);
     root["fpga"] = QJsonObject{{"enabled", fpga.enabled}, {"locator", fpga.locator},
-        {"tec103_startup_ports",fpga.tec103StartupPorts},{"configuration", fpga.configuration.toJson()}};
+        {"tec103_startup_ports",fpga.tec103StartupPorts & 1},{"configuration", fpga.configuration.toJson()}};
     QJsonObject epsilonObject = epsilonToJson(epsilon);
     epsilonObject["rtcm"] = epsilonRtcmToJson(epsilon_rtcm);
     root["epsilon"] = epsilonObject;
@@ -848,10 +813,7 @@ QJsonObject SkyConfig::toJson() const
     root["hc2a"] = serialToJson(hc2a);
     root["bmp390"] = serialToJson(bmp390);
     root["sht45"] = serialToJson(sht45);
-    root["lidar"] = serialToJson(lidar);
     root["temperature_controller"] = temperatureControllerToJson(temperature_controller);
-    root["tec103_remote"] = temperatureControllerToJson(tec103_remote);
-    root["ai8_temperature_controller"] = temperatureControllerToJson(ai8_temperature_controller);
     root["wave_tcp"] = waveToJson(wave_tcp);
     root["telemetry"] = telemetryToJson(telemetry);
     return root;
@@ -897,10 +859,6 @@ bool SkyConfig::validate(QString *errorMessage) const
                                  hc2a.baud_rate,
                                  humiditySensorBaudCapabilities(humiditySource),
                                  errorMessage) &&
-           validateSupportedBaud(QStringLiteral("lidar"),
-                                 lidar.baud_rate,
-                                 lidarBaudCapabilities(),
-                                 errorMessage) &&
            epsilonFromJson(epsilonToJson(epsilon), copy.epsilon, errorMessage) &&
            epsilonRtcmFromJson(epsilonRtcmToJson(epsilon_rtcm), copy.epsilon_rtcm, errorMessage) &&
            serialFromJson(serialToJson(ptb), copy.ptb, QStringLiteral("ptb"), errorMessage) &&
@@ -909,10 +867,7 @@ bool SkyConfig::validate(QString *errorMessage) const
            serialFromJson(serialToJson(sht45), copy.sht45, QStringLiteral("sht45"), errorMessage) &&
            std::isfinite(bmp390.frequency_hz) && bmp390.frequency_hz>=1 && bmp390.frequency_hz<=20 && std::floor(bmp390.frequency_hz)==bmp390.frequency_hz &&
            std::isfinite(sht45.frequency_hz) && sht45.frequency_hz>=1 && sht45.frequency_hz<=20 && std::floor(sht45.frequency_hz)==sht45.frequency_hz &&
-           serialFromJson(serialToJson(lidar), copy.lidar, QStringLiteral("lidar"), errorMessage) &&
            temperatureControllerFromJson(temperatureControllerToJson(temperature_controller), copy.temperature_controller, errorMessage) &&
-            temperatureControllerFromJson(temperatureControllerToJson(tec103_remote), copy.tec103_remote, errorMessage) &&
-           ai8TemperatureControllerFromJson(temperatureControllerToJson(ai8_temperature_controller), copy.ai8_temperature_controller, errorMessage) &&
            waveFromJson(waveToJson(wave_tcp), copy.wave_tcp, errorMessage) &&
            telemetryFromJson(telemetryToJson(telemetry), copy.telemetry, errorMessage);
 }
@@ -931,10 +886,7 @@ SkyConfigDiff SkyConfig::diff(const SkyConfig& other) const
     result.hc2a_changed = hc2a != other.hc2a;
     result.bmp390_changed = bmp390 != other.bmp390;
     result.sht45_changed = sht45 != other.sht45;
-    result.lidar_changed = lidar != other.lidar;
     result.temperature_controller_changed = temperature_controller != other.temperature_controller;
-    result.tec103_remote_changed = tec103_remote != other.tec103_remote;
-    result.ai8_temperature_controller_changed = ai8_temperature_controller != other.ai8_temperature_controller;
     result.wave_tcp_changed = wave_tcp != other.wave_tcp;
     result.telemetry_changed = telemetry != other.telemetry;
     result.sensor_transport_path_changed = sensor_transport_path != other.sensor_transport_path;

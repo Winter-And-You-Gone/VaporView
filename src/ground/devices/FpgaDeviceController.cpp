@@ -37,37 +37,20 @@ namespace {
 constexpr quint32 kDacReadyMask = 0x86, kDacReady = 0x02;
 bool dualSerial(const QMap<quint32,quint32>& regs)
 {
-    return regs.value(0x3000)==FpgaRates::dacId(0,6) && regs.value(0x3100)==FpgaRates::dacId(1,6);
+    return regs.value(0x3000)==FpgaRates::dacId(0,6);
 }
 bool independentAdc(const QMap<quint32,quint32>& regs)
 {
-    return dualSerial(regs) && regs.value(0x4000)==0x00200102 && regs.value(0x4100)==0x00210102;
+    return dualSerial(regs) && regs.value(0x4000)==0x00200102;
 }
 bool dualFast(const QMap<quint32,quint32>& regs)
 {
-    // Earlier fast builds retained ADC 1.1 IDs. Require a matching pair of known high-rate DAC IDs.
+    // Earlier fast builds retained ADC 1.1 IDs. Use the active DAC ID.
     if(dualSerial(regs))return true;
-    return regs.value(0x3000)==FpgaRates::dacId(0,5) && regs.value(0x3100)==FpgaRates::dacId(1,5);
-}
-constexpr quint32 kRangeGuard=0x656c, kRangeError=0x6570, kRangeRetries=0x6574;
-constexpr quint32 kStarts=0x6578, kStops=0x657c;
-constexpr quint32 kRunning=2, kValid=4, kRanging=32, kIdle=64;
-constexpr quint32 kStoppedMask=kIdle|kRanging|kValid|kRunning;
-// One protection STOP can race the baseline, followed by up to ten attempts.
-constexpr quint32 kMaxStopDelta=11;
-QString rangeDiagnostic(const QMap<quint32,quint32>& regs)
-{
-    static const QStringList errors={QStringLiteral("无"),QStringLiteral("停止发送失败"),QStringLiteral("停止后仍有数据"),
-        QStringLiteral("停止后接收异常"),QStringLiteral("启动发送失败"),QStringLiteral("启动后无新帧"),
-        QStringLiteral("帧格式或校验错误"),QStringLiteral("测距通信中断"),QStringLiteral("主机会话中断")};
-    const auto error=regs.value(kRangeError);
-    return QStringLiteral("状态 0x%1，最近错误 %2（%3），STOP 重试 %4，START/STOP %5/%6")
-        .arg(regs.value(kRangeGuard),0,16).arg(error).arg(errors.value(error,QStringLiteral("未知"))).arg(regs.value(kRangeRetries))
-        .arg(regs.value(kStarts)).arg(regs.value(kStops));
+    return regs.value(0x3000)==FpgaRates::dacId(0,5);
 }
 constexpr qint64 kDropWarningCooldownMs = 60000;
-constexpr quint32 kBases[] = {0x2000,0x2100,0x3000,0x3100,0x4000,0x4100,0x5000,0x5100,
-                              0x6000,0x6100,0x6200,0x6300,0x6400,0x6500,0x6600};
+constexpr quint32 kBases[] = {0x2000,0x3000,0x4000,0x5000,0x6000,0x6100,0x6200,0x6300,0x6400};
 QString hex(quint32 value) { return QStringLiteral("0x%1").arg(value, 8, 16, QLatin1Char('0')); }
 struct DropCounter { quint32 address; const char *label; };
 constexpr DropCounter dropCounters[] = {
@@ -173,12 +156,7 @@ void FpgaDeviceController::installSession(std::unique_ptr<FpgaUsbTransport> tran
             // Compare against the previous poll before replacing its counters.
             if (!replaying_ && (address==0x5010 || address==0x5110) && values.size()==18)
                 logDliaReadback(address==0x5110 ? 1 : 0, values);
-            const auto previousGuard=registers_.value(kRangeGuard);
-            const auto previousError=registers_.value(kRangeError);
             for (int i=0; i<values.size(); ++i) registers_[address + quint32(4*i)] = values[i];
-            if (address==kRangeGuard && values.size()==5 && statusRefresh_ && !replaying_
-                && ((previousGuard&kRunning && !(values[0]&kRunning)) || (values[1] && values[1]!=previousError)))
-                report(QStringLiteral("SDFM300 测距状态变化：")+rangeDiagnostic(registers_));
             if(address==0x7064 && values.size()==38 && registers_.value(0x7060)==0x00010001) {
                 // A different drop during the multiword read invalidates only the frozen window.
                 const bool stable=registers_.value(0x7080)==registers_.value(0x70f8);
@@ -288,9 +266,9 @@ void FpgaDeviceController::installSession(std::unique_ptr<FpgaUsbTransport> tran
     connect(session_, &FpgaDeviceSession::sensorReadingReceived, this, &FpgaDeviceController::acceptReading);
     connect(session_, &FpgaDeviceSession::waveformCompleted, this,
         [this](const FpgaWave::CompletedStream& stream) {
-            if (recoveringConnection_) return;
+            if (recoveringConnection_ || (stream.source != 0x20 && stream.source != 0x30)) return;
             auto completed = stream;
-            if (stream.source == 0x30 || stream.source == 0x31) {
+            if (stream.source == 0x30) {
                 if (!replaying_) {
                     auto& last = dliaDiagnostics_[stream.source-0x30];
                     last.cycle = stream.cycleId;
@@ -304,7 +282,7 @@ void FpgaDeviceController::installSession(std::unique_ptr<FpgaUsbTransport> tran
                 completed.fullCyclePeak = completed.normalizedFeature->peak;
                 if (!replaying_) emit harmonicCycleReady(nowUs(), completed);
             }
-            if (!replaying_ && (stream.source == 0x20 || stream.source == 0x21)) emit adcCycleReady(nowUs(), completed);
+            if (!replaying_ && stream.source == 0x20) emit adcCycleReady(nowUs(), completed);
             latestWaves_[stream.source] = std::move(completed);
             if (!stream.complete) report(QStringLiteral("source %1 cycle %2：周期不完整，本周期特征标记为无效。")
                 .arg(hex(stream.source)).arg(stream.cycleId), LogLevel::Warning,
@@ -611,14 +589,7 @@ void FpgaDeviceController::connectDevice(const QString& locator, const QString& 
     if(localHardware_) {
         read(0x54);steps_.back().label=QStringLiteral("optional_api");
     }
-    read(0x65fc);steps_.back().label=QStringLiteral("optional_api");
-    read(kRangeGuard,5);steps_.back().label=QStringLiteral("optional_api");
     callback([this,mode,tec103StartupPorts] {
-        if (registers_.value(0x65fc)!=0x53444601) {
-            registers_.remove(kRangeGuard);
-            report(QStringLiteral("当前 FPGA 不支持 SDFM300 启停，仅控制接收；断开后测距仪可能仍在工作。"),LogLevel::Warning);
-        } else if (registers_.contains(kRangeGuard) || !(registers_.value(0x6504)&1)) appendLidarCommand(false);
-        // Snapshot only after the handshake STOP has revoked any stale RX authorization.
         if (localHardware_ && QFile::exists(handoffPath_)) {
             callback([this] {
                 QFile file(handoffPath_);
@@ -753,25 +724,23 @@ void FpgaDeviceController::readAll()
     read(0x0048,3);
     read(0x0110,3);
     read(0x1000,17);
-    read(0x6110,20); read(0x6710,15); read(0x6700,4);
+    read(0x6110,20);
+    read(0x6700);steps_.back().label=QStringLiteral("optional_api"); // Safety STOP only.
     // LC identification/status only; RX_DATA at +1c has destructive pop semantics.
-    read(0x6800,6);read(0x6820,8);read(0x6900,6);read(0x6920,8);
+    read(0x6800,6);read(0x6820,8);
     read(0x7000,4); read(0x7014); read(0x701c,6); read(0x7038,4);
     read(0x8000,4); read(0x8010,12);
     for (quint32 base : kBases) read(base,4);
-    for (quint32 base : {0x2000u,0x2100u}) { read(base+0x10,15); }
-    for (quint32 base : {0x3000u,0x3100u}) { read(base+0x10,14); }
-    for (quint32 base : {0x4000u,0x4100u}) { read(base+0x10,12); }
-    for (quint32 base : {0x5000u,0x5100u}) { read(base+0x10,18); }
-    for(const auto& spec:FpgaRemote::sensorParameters())if(spec.source!=0x4a || (extensions()&FpgaExtensions::Rd105))read(spec.address);
+    read(0x2010,15);
+    read(0x3010,14);
+    read(0x4010,12);
+    read(0x5010,18);
+    for(const auto& spec:FpgaRemote::sensorParameters())read(spec.address);
     read(0x0040);read(0x7010);read(0x7018);read(0x7034);
     read(0x6010,3); // PTB baud, serial format and polling interval.
-    read(0x6210);   // EPSILON baud.
+    read(0x6210);   // Navigation UART baud.
     read(0x6314);   // BMP polling interval.
     read(0x6414);   // SHT polling interval.
-    read(0x6510);   // SDFM300 baud.
-    if (registers_.contains(kRangeGuard)) read(kRangeGuard,5);
-    read(0x6610,22);
     callback([this]{readExtensions();});
     // Latch at the end of the poll, close to a potential UTC commit.
     readPpsSnapshot();
@@ -786,7 +755,8 @@ bool FpgaDeviceController::enableUpload()
         fail(QStringLiteral("USB 上传通路未启用；无法安全确认恢复，未自动写入或重试。请恢复下位机 USB 通路后重新连接。"));
         return false;
     }
-    for (quint32 address : {0x002cu,0x0030u}) { write(address,0xffffffffu); verify(address,0xffffffffu); }
+    write(0x002c,FpgaExtensions::StreamLow); verify(0x002c,FpgaExtensions::StreamLow);
+    write(0x0030,FpgaExtensions::StreamHigh); verify(0x0030,FpgaExtensions::StreamHigh);
     for (quint32 address : {0x7004u,0x8004u}) { write(address,1); verify(address,1); }
     return true;
 }
@@ -795,10 +765,8 @@ bool FpgaDeviceController::versionsMatch(QString *detail) const
 {
     const bool independent=independentAdc(registers_);
     const QMap<quint32,quint32> expected{{0x4000,independent?0x00200102u:0x00200101u},
-        {0x4100,independent?0x00210102u:0x00210101u},
-        {0x4018,0x00011800},{0x4118,0x00011800},{0x5000,0x00300101},{0x5100,0x00310101},
-        {0x6600,0x00460200},
-        {0x6500,0x00450200},{0x6100,0x00410106},{0x614c,0x48434432},{0x1000,0x00020200},{0x6700,0x00470200}};
+        {0x4018,0x00011800},{0x5000,0x00300101},
+        {0x6100,0x00410106},{0x614c,0x48434432},{0x1000,0x00020200}};
     const auto cap = session_->capabilities();
     if (!registers_.contains(0x8004) || !(registers_.value(0x8004)&1)) {
         if(detail)*detail=QStringLiteral("USB 上传通路未启用，保留只读诊断并禁止写操作；不能盲目写入恢复。请恢复下位机通路后重新连接。");
@@ -811,7 +779,7 @@ bool FpgaDeviceController::versionsMatch(QString *detail) const
         if (detail) *detail=QStringLiteral("模块版本不匹配：%1 实际 %2，期望 %3；已禁用写操作。")
             .arg(hex(i.key()),hex(registers_.value(i.key())),hex(i.value())); return false;
     }
-    for(quint32 base:{0x5000u,0x5100u}) {
+    for(quint32 base:{0x5000u}) {
         const auto profile=registers_.value(base+0x24);
         const bool custom=profile>=0x80000002u && profile<=0x80000008u;
         if(profile!=0x00040101 && profile!=0x00040102 && !(profile==FpgaRates::FastProfile && dualFast(registers_))
@@ -918,7 +886,6 @@ void FpgaDeviceController::advance()
         }); return;
     }
     if(s.kind==Kind::FinishSensorConfig) {
-        if(s.source==0x46)configuration_.ai8.pollIntervalMs=registers_.value(0x662c);
         for(auto it=pendingSensorParameters_.begin();it!=pendingSensorParameters_.end();++it)configuration_.sensorParameters[s.source][it.key()]=it.value();
         emit sensorConfigurationApplied(s.source,registers_,pendingSensorParameters_);
         snapshotConfiguration();
@@ -931,7 +898,7 @@ void FpgaDeviceController::advance()
         current_.reset(); advance(); return;
     }
     if (s.kind==Kind::FinishRawStop) {
-        session_->flushWaveforms(0x20);session_->flushWaveforms(0x21);flushPresentation();
+        session_->flushWaveforms(0x20);flushPresentation();
         report(QStringLiteral("RAW 已停止上传；实时波形显示已清空，ADC/DLIA 采集状态未改变。"),LogLevel::Info);
         current_.reset();advance();return;
     }
@@ -1008,16 +975,6 @@ void FpgaDeviceController::completed(quint32 seq, bool success, quint32 status, 
         current_.reset();pendingSequence_=0;
         QTimer::singleShot(0,this,&FpgaDeviceController::advance);return;
     }
-    if (!success && current_->kind==Kind::Write && current_->address==0x6560 && registers_.contains(kRangeGuard)) {
-        // Read back a rejection, never replay a START (including BUSY during boot protection).
-        current_.reset(); pendingSequence_=0; steps_.clear();
-        read(0x6504);read(kRangeGuard,5);
-        callback([this,status] {
-            emit hardwareValuesChanged(registers_);
-            fail(QStringLiteral("SDFM300 启停未确认，VLP status=%1，未重发；").arg(status)+rangeDiagnostic(registers_));
-        });
-        QTimer::singleShot(0,this,&FpgaDeviceController::advance);return;
-    }
     if (!success) {
         // MOTOR_CTRL replies contain only status, not the failing microstep.
         // NOT_READY rejects MOVE without accepting a new motion; partial or
@@ -1032,15 +989,6 @@ void FpgaDeviceController::completed(quint32 seq, bool success, quint32 status, 
     }
     if (current_->kind==Kind::Wait &&
         (!registers_.contains(current_->address) || (registers_.value(current_->address)&current_->mask)!=current_->expected)) {
-        if (current_->address==kRangeGuard) {
-            const auto guard=registers_.value(kRangeGuard);
-            const bool starting=current_->expected==kRunning;
-            if ((guard>>8 & 7)==7 || (starting && !(guard&kRanging)) || waitTimer_.elapsed()>=(starting?1800:6000)) {
-                emit hardwareValuesChanged(registers_);
-                fail(QStringLiteral("SDFM300 未进入%1，未重发指令；").arg(starting?QStringLiteral("运行状态"):QStringLiteral("停止待机"))+rangeDiagnostic(registers_));
-                return;
-            }
-        }
         const int timeout=extensionRequest_.value("op")=="epsilon_mailbox"?15000:10000;
         if (waitTimer_.elapsed()>=timeout) { fail(QStringLiteral("读回等待超时，执行结果未知；未重发写命令：")+hex(current_->address)); return; }
         QTimer::singleShot(extensionRequest_.value("op")=="instrument"?15:50,this,[this,generation=operationGeneration_] {
@@ -1194,8 +1142,8 @@ void FpgaDeviceController::trackConnection(quint16 source)
 void FpgaDeviceController::reportConnection(quint16 source, const QString& result, const QString& reasonCode, const QString& detail, const char *file, const char *function, int line)
 {
     const QMap<quint16,QString> names{{0,QStringLiteral("ADC / DLIA")},{0x40,QStringLiteral("PTB210")},
-        {0x41,QStringLiteral("HC2A")},{0x42,QStringLiteral("EPSILON")},{0x43,QStringLiteral("BMP390")},{0x44,QStringLiteral("SHT45")},
-        {0x48,QStringLiteral("原位 TEC103")},{0x49,QStringLiteral("遥测 TEC103")},{0x45,QStringLiteral("SDFM300")},{0x46,QStringLiteral("AI-8288D92J0")},{0x4a,QStringLiteral("TEC103 GPIO 双温控")}};
+        {0x41,QStringLiteral("HC2A")},{0x42,QStringLiteral("组合导航")},{0x43,QStringLiteral("BMP390")},{0x44,QStringLiteral("SHT45")},
+        {0x48,QStringLiteral("原位 TEC103")},{0x4a,QStringLiteral("原位 TEC103")}};
     LogRecord record; record.source=QStringLiteral("Ground"); record.category=QStringLiteral("device.fpga");
     record.level=(result==QStringLiteral("failed") || result==QStringLiteral("warning"))?LogLevel::Warning:LogLevel::Info;
     record.message=names.value(source)+QStringLiteral(" 经 FPGA ")+
@@ -1251,8 +1199,7 @@ void FpgaDeviceController::confirmConnection(quint16 source)
     const qint64 timeout=qMax<qint64>(8000,3*qint64(pollAddress?registers_.value(pollAddress):0)+5000);
     pendingConnections_[source]=QDateTime::currentMSecsSinceEpoch()+timeout;
     startupWarningDeadlines_[source]=connectionClock_.elapsed()+startupWarningGraceMs(source,registers_);
-    reportConnection(source,QStringLiteral("waiting"),QStringLiteral("CHANNEL_ENABLED"),source == 0x46
-        ? QStringLiteral("读回确认，正在等待 AI-8 通信应答。") : QStringLiteral("读回确认，等待设备有效数据。"));
+    reportConnection(source,QStringLiteral("waiting"),QStringLiteral("CHANNEL_ENABLED"),QStringLiteral("读回确认，等待设备有效数据。"));
 }
 
 void FpgaDeviceController::checkConnectionResults()
@@ -1264,21 +1211,7 @@ void FpgaDeviceController::checkConnectionResults()
         if(!i.value())continue;
         const auto measurements=latestReadings_.value(i.key());
         const auto& reading=measurements.reading;
-        if (i.key() == 0x46) {
-            if (lastAi8ReplyMs_ != 0) {
-                reportConnection(i.key(), QStringLiteral("succeeded"), QStringLiteral("AI8_REPLY"),
-                    QStringLiteral("已收到 AI-8 通信应答。"));
-            } else {
-                if (i.value() > 0 && now >= i.value()) {
-                    reportConnection(i.key(), QStringLiteral("warning"), QStringLiteral("AI8_WAITING_FOR_REPLY"),
-                        QStringLiteral("尚未收到 AI-8 有效应答，正在继续轮询，收到应答后将自动连接。"));
-                    pendingConnections_[i.key()] = -1;
-                }
-                continue;
-            }
-        } else if ((i.key()!=0x45 || !registers_.contains(kRangeGuard)
-                    || (registers_.value(kRangeGuard)&(kRunning|kValid))==(kRunning|kValid))
-            && reading.validity.structure && reading.validity.crc && reading.validity.deviceOnline
+        if (reading.validity.structure && reading.validity.crc && reading.validity.deviceOnline
             && (reading.validity.measurement || reading.kind==FpgaSensor::SensorKind::Bt982)
             && now-lastReadingMs_.value(i.key())<=5000) {
             reportConnection(i.key(),QStringLiteral("succeeded"),QStringLiteral("VALID_SAMPLE"),QStringLiteral("已收到设备有效数据。"));
@@ -1400,7 +1333,7 @@ void FpgaDeviceController::snapshotConfiguration()
 
 void FpgaDeviceController::tryRefreshBackgroundStatus()
 {
-    if (!backgroundStatusDue_ || !ready_ || busy_ || tec103PollPending_[0] || tec103PollPending_[1]) return;
+    if (!backgroundStatusDue_ || !ready_ || busy_ || tec103PollPending_[0]) return;
     startStatusRefresh(true);
 }
 
@@ -1504,29 +1437,23 @@ void FpgaDeviceController::stopAndDrain()
 {
     drainWaveforms_ = true;
     // PPS must finish its DAC idle transaction and DLIA tail before stopping ADC.
-    for(quint32 base:{0x2000u,0x2100u})if(registers_.value(base+0x84)==FpgaDliaSos::PpsApi && registers_.value(base+0x4c)==1) {
+    for(quint32 base:{0x2000u})if(registers_.value(base+0x84)==FpgaDliaSos::PpsApi && registers_.value(base+0x4c)==1) {
         write(base+4,0);verify(base+4,0);waitFor(base+0x54,2,0);
     }
-    for (quint32 b : {0x4000u,0x4100u}) write(b+4,0);
-    for (quint32 b : {0x4000u,0x4100u}) { waitFor(b+8,0xd,0); waitFor(b+0x20,0xffffffff,0); }
-    for (quint32 b : {0x5000u,0x5100u}) write(b+4,0);
-    for (quint32 b : {0x5000u,0x5100u}) { waitFor(b+8,5,0); waitFor(b+0x3c,0xffffffff,0); }
+    write(0x4004,0); waitFor(0x4008,0xd,0); waitFor(0x4020,0xffffffff,0);
+    write(0x5004,0); waitFor(0x5008,5,0); waitFor(0x503c,0xffffffff,0);
 }
 
 void FpgaDeviceController::resetAcquisition()
 {
     write(0x4004,2); waitFor(0x4008,0x92,0x12);
-    write(0x4104,2);
-    for (quint32 b:{0x5000u,0x5100u}) write(b+4,2);
+    write(0x5004,2);
     // Soft reset preserves shadow settings. Commit those actual settings,
     // rather than replacing the user's parameters with host defaults.
     commit(0x20,0x4000);
-    commit(0x21,0x4100);
-    for (quint32 b:{0x4000u,0x4100u}) waitFor(b+8,0x96,0x12);
-    for (quint32 b:{0x5000u,0x5100u}) {
-        commit(quint16(0x30+(b-0x5000)/0x100),b);
-        verify(b+0xc,0);
-    }
+    waitFor(0x4008,0x96,0x12);
+    commit(0x30,0x5000);
+    verify(0x500c,0);
 }
 
 void FpgaDeviceController::recoverConnection(std::optional<int> tec103StartupPorts)
@@ -1537,45 +1464,57 @@ void FpgaDeviceController::recoverConnection(std::optional<int> tec103StartupPor
     operation_=QStringLiteral("连接后恢复采集与传感器");
     emit connectionChanged(false,true,operation_);
     snapshotConfiguration();
-    for(quint16 source:{0x40,0x41,0x42,0x43,0x44,0x45,0x46})
+    for(quint16 source:{0x40,0x41,0x42,0x43,0x44})
         if(saved.value(0x6004+(source-0x40)*0x100)&1)trackConnection(source);
-    for(quint32 control:{0x4004u,0x4104u,0x5004u,0x5104u})
+    for(quint32 control:{0x4004u,0x5004u})
         if(saved.value(control)&1) {trackConnection(0);break;}
     if(!enableUpload())return;
-    for (int i=0;tec103StartupPorts && i<2;++i) {
+    for (int i=0;tec103StartupPorts && i<1;++i) {
         const quint32 base=0x6800+i*0x100;
         if (saved.value(base)==(0x00480100u+(i<<16)) && (saved.value(base+4)&1)) {
             write(base+4,0);verify(base+4,0);waitFor(base+8,9,0);
         }
     }
     stopAndDrain();resetAcquisition();
-    for(quint32 b:{0x6000u,0x6100u,0x6200u,0x6300u,0x6400u,0x6500u,0x6600u}) {
+    for(quint32 b:{0x6000u,0x6100u,0x6200u,0x6300u,0x6400u}) {
         if(saved.value(b+4)&1) {
             Step stop;stop.kind=Kind::Sensor;stop.address=1;stop.source=quint16(0x40+(b-0x6000)/0x100);stop.expected=0;
             steps_.push_back(stop);verify(b+4,0);
-            // PTB reports BUSY even in ST_DISABLED. SDFM300 only gates reception.
-            const quint32 stoppedMask=b==0x6500?13:(b==0x6300||b==0x6400)?9:1;
+            const quint32 stoppedMask=(b==0x6300||b==0x6400)?9:1;
             waitFor(b+8,stoppedMask,0);
         }
         if(saved.value(b+0xc)) {
             report(QStringLiteral("连接恢复：模块 %1 清除已记录的历史错误 %2。").arg(hex(b),hex(saved.value(b+0xc))),LogLevel::Info);
             write(b+0xc,saved.value(b+0xc));read(b+0xc);
         }
+        if(b==0x6200 && (saved.value(b+4)&1)) {
+            const auto selected=quint32(configuration_.navigationDevice());
+            if(saved.value(b)==FpgaRemote::NavigationSelectorApi) {
+                if(saved.value(FpgaRemote::NavigationSelector)!=selected) {
+                    write(FpgaRemote::NavigationSelector,selected);
+                    verify(FpgaRemote::NavigationSelector,selected);
+                    verify(0x6210,selected?115200u:921600u);
+                }
+            } else if(selected) {
+                reportConnection(0x42,"failed","UNSUPPORTED_NAVIGATION",QStringLiteral("当前 FPGA 固件不支持 BT982-K2，未恢复组合导航。"));
+                pendingConnections_.remove(0x42);operationConnections_.remove(0x42);pendingConnectionLogContexts_.remove(0x42);
+                continue;
+            }
+        }
         if(saved.value(b+4)&1) {
             Step start;start.kind=Kind::Sensor;start.address=1;start.source=quint16(0x40+(b-0x6000)/0x100);start.expected=1;
             steps_.push_back(start);verify(b+4,1);
-            if(b==0x6500) {waitFor(b+8,13,1);appendLidarCommand(true);}
             Step confirmed;confirmed.kind=Kind::ConfirmConnection;confirmed.source=start.source;steps_.push_back(confirmed);
         }
     }
-    for(quint32 b:{0x4000u,0x4100u}) {write(b+0x3c,saved.value(b+0x3c));verify(b+0x3c,saved.value(b+0x3c));}
-    for(quint32 b:{0x5000u,0x5100u,0x4000u,0x4100u}) {
+    write(0x0050,saved.value(0x50)&~2u);verify(0x0050,saved.value(0x50)&~2u);
+    write(0x403c,saved.value(0x403c)&1);verify(0x403c,saved.value(0x403c)&1);
+    for(quint32 b:{0x5000u,0x4000u}) {
         write(b+4,saved.value(b+4));verify(b+4,saved.value(b+4));
     }
     readAll();steps_.push_back({Kind::CheckVersions});
     if(pendingConnections_.contains(0)) {Step confirmed;confirmed.kind=Kind::ConfirmConnection;confirmed.source=0;steps_.push_back(confirmed);}
-    if (tec103StartupPorts.value_or(0)>0)
-        queueTec103Configuration(true,tec103StartupPorts==3?0x4a:tec103StartupPorts==2?0x49:0x48);
+    if (tec103StartupPorts.value_or(0)&1) queueTec103Configuration(true,0x48);
 }
 
 void FpgaDeviceController::applyConfiguration(const FpgaControlConfig& config, const QString& section)
@@ -1584,11 +1523,8 @@ void FpgaDeviceController::applyConfiguration(const FpgaControlConfig& config, c
     if (!ready_) { report(QStringLiteral("请先连接并通过模块版本核验。")); return; }
     const bool wms=section=="all" || section=="wms";
     const bool dlia=section=="all" || section=="dlia";
-    // Older clients use "acquisition" to submit ADC and AI8 together.
-    const bool combined=section=="all" || section=="acquisition";
-    const bool acquisition=combined || section=="adc";
-    const bool ai8=combined || section=="ai8";
-    if (!wms && !dlia && !acquisition && !ai8) { fail(QStringLiteral("未知参数分区。")); return; }
+    const bool acquisition=section=="all" || section=="acquisition" || section=="adc";
+    if (!wms && !dlia && !acquisition) { fail(QStringLiteral("未知参数分区。")); return; }
     if (wms && !validateWms(config)) return;
     const bool fastFirmware=dualFast(registers_);
     if(acquisition && (config.adcRateHz<1000 || config.adcRateHz>(fastFirmware?FpgaRates::AdcMaxRequest:1000000u))) {
@@ -1596,15 +1532,15 @@ void FpgaDeviceController::applyConfiguration(const FpgaControlConfig& config, c
     }
     const quint32 adcRate=acquisition?FpgaRates::adcActual(config.adcRateHz,independentAdc(registers_)):registers_.value(0x4014);
     const bool rateChanged=acquisition && adcRate!=registers_.value(0x4014);
-    if(acquisition && adcRate>1000000 && (config.adcExpectedPoints[0] || config.adcExpectedPoints[1])) {
-        fail(QStringLiteral("高速 ADC 周期点数可能交替变化，请将双路周期点数设为 0 后再提交。"));return;
+    if(acquisition && adcRate>1000000 && (config.adcExpectedPoints[0])) {
+        fail(QStringLiteral("高速 ADC 周期点数可能交替变化，请将周期点数设为 0 后再提交。"));return;
     }
-    if(rateChanged && fastFirmware && ((registers_.value(0x2004)|registers_.value(0x2104))&1)) {
-        fail(QStringLiteral("请先停止双路扫描，再修改 ADC 采样率。"));return;
+    if(rateChanged && fastFirmware && ((registers_.value(0x2004))&1)) {
+        fail(QStringLiteral("请先停止扫描，再修改 ADC 采样率。"));return;
     }
-    // ADC-only changes must re-commit both live DLIA shadows, not unrelated UI drafts.
+    // ADC-only changes must re-commit the live DLIA0 shadow, not unrelated UI drafts.
     const bool rebind=rateChanged && fastFirmware;
-    if(acquisition || dlia || wms)for(int ch=0;ch<2;++ch) {
+    if(acquisition || dlia || wms)for(int ch=0;ch<1;++ch) {
         const quint32 base=0x5000+ch*0x100;
         const auto output=dlia?config.dlia[ch].outputRateHz:registers_.value(base+0x1c);
         if(!output && (dlia || rebind || (extensions()&FpgaExtensions::DliaNative))) {
@@ -1637,12 +1573,7 @@ void FpgaDeviceController::applyConfiguration(const FpgaControlConfig& config, c
             fail(QStringLiteral("ADC 实际率 %1 Hz 不支持当前内置低通档位；中间高速率需要匹配的自定义 SOS。").arg(adcRate));return;
         }
     }
-    if (ai8 && (config.ai8.slaveAddress<1 || config.ai8.slaveAddress>80 || config.ai8.channel<1 || config.ai8.channel>8
-        || config.ai8.pollIntervalMs<1 || config.ai8.pollIntervalMs>3600000
-        || config.ai8.timeoutMs<1 || config.ai8.timeoutMs>65535 || config.ai8.retryLimit>3)) {
-        fail(QStringLiteral("AI8 地址、通道、轮询、超时或重试参数超出协议范围。")); return;
-    }
-    for (int ch=0; ch<2; ++ch) {
+    for (int ch=0; ch<1; ++ch) {
         const auto& d=config.dlia[ch]; const auto& f=config.frontend[ch];
         if ((dlia && (!d.referenceMilliHz || d.mode>7 || !(d.mode&2) || d.fragmentPoints<1 || d.fragmentPoints>256))
             || (acquisition && (!std::isfinite(f.voltsPerCode) || f.voltsPerCode<=0 || (f.polarity!=1 && f.polarity!=-1)))) {
@@ -1652,36 +1583,18 @@ void FpgaDeviceController::applyConfiguration(const FpgaControlConfig& config, c
     if(acquisition && (config.adcCnvTicks<2 || config.adcCnvTicks>20 || config.adcBusyTimeoutTicks<40 || config.adcBusyTimeoutTicks>1000000)) {
         fail(QStringLiteral("ADC CNV 脉宽或 BUSY 超时超出范围。"));return;
     }
-    const bool ai8Changed=ai8 && (registers_.value(0x6614)!=config.ai8.slaveAddress ||
-        registers_.value(0x661c)!=config.ai8.channel || registers_.value(0x662c)!=config.ai8.pollIntervalMs
-        || registers_.value(0x6660)!=config.ai8.timeoutMs || registers_.value(0x6664)!=config.ai8.retryLimit
-        || ((extensions()&FpgaExtensions::Ai8Scan) && registers_.value(0x6668)!=1));
-    if (ai8Changed && (registers_.value(0x6604)&1)) {
-        fail(QStringLiteral("AI8 地址、通道或轮询配置只能在禁用时修改；请先禁用 AI8。")); return;
-    }
     if (!begin(QStringLiteral("提交并核对配置"))) return;
-    if (section!="ai8") stopAndDrain();
+    stopAndDrain();
     if (wms) queueWmsConfiguration(config);
-    if (ai8Changed) {
-        write(0x6610,19200); write(0x6618,0);
-        write(0x6614,config.ai8.slaveAddress); verify(0x6614,config.ai8.slaveAddress);
-        write(0x661c,config.ai8.channel); verify(0x661c,config.ai8.channel);
-        write(0x662c,config.ai8.pollIntervalMs); verify(0x662c,config.ai8.pollIntervalMs);
-        write(0x6660,config.ai8.timeoutMs); verify(0x6660,config.ai8.timeoutMs);
-        write(0x6664,config.ai8.retryLimit); verify(0x6664,config.ai8.retryLimit);
-        if(extensions()&FpgaExtensions::Ai8Scan) {write(0x6668,1);verify(0x6668,1);}
-    }
     if (acquisition) {
         write(0x4010,config.adcRateHz); verify(0x4010,config.adcRateHz);
-        for(int ch=0;ch<2;++ch) {const quint32 a=0x401c+ch*0x100;write(a,config.adcExpectedPoints[ch]);verify(a,config.adcExpectedPoints[ch]);}
+        for(int ch=0;ch<1;++ch) {const quint32 a=0x401c+ch*0x100;write(a,config.adcExpectedPoints[ch]);verify(a,config.adcExpectedPoints[ch]);}
         write(0x4030,config.adcCnvTicks);verify(0x4030,config.adcCnvTicks);
         write(0x4034,config.adcBusyTimeoutTicks);verify(0x4034,config.adcBusyTimeoutTicks);
         commit(0x20,0x4000);
-        // ADC1 shares the clock, but has its own EXPECTED_PER_CYCLE shadow.
-        commit(0x21,0x4100);
-        verify(0x4014,adcRate); verify(0x4114,adcRate);
+        verify(0x4014,adcRate);
     }
-    if (dlia || rebind) for (int ch=0; ch<2; ++ch) {
+    if (dlia || rebind) for (int ch=0; ch<1; ++ch) {
         const auto &d=config.dlia[ch]; const quint32 b=0x5000+quint32(ch)*0x100;
         const bool builtin=!(registers_.value(b+0x24)&0x80000000u);
         if(dlia) {
@@ -1701,7 +1614,7 @@ void FpgaDeviceController::applyConfiguration(const FpgaControlConfig& config, c
         }
         if(dlia && builtin && (extensions()&FpgaExtensions::DliaCutoff))verify(b+0x5c,d.cutoffHz);
     }
-    callback([this, config, section, acquisition, dlia, ai8] {
+    callback([this, config, section, acquisition, dlia] {
         if (section == "all") {
             const auto normalizedDacs = configuration_.dac;
             setConfiguration(config);
@@ -1715,29 +1628,28 @@ void FpgaDeviceController::applyConfiguration(const FpgaControlConfig& config, c
                 configuration_.frontend = config.frontend;
             }
             if (dlia) configuration_.dlia = config.dlia;
-            if (ai8) configuration_.ai8 = config.ai8;
         }
     });
     const quint32 groups=(acquisition ? FpgaParameterStorage::Adc : 0u) | (wms ? FpgaParameterStorage::Wms : 0u)
-        | (dlia ? FpgaParameterStorage::Dlia0|FpgaParameterStorage::Dlia1 : 0u) | (ai8 ? FpgaParameterStorage::sensor(0x46) : 0u);
+        | (dlia ? FpgaParameterStorage::Dlia0 : 0u);
     persistParameters(FpgaParameterStorage::saveLast(groups));
     readAll(); advance();
 }
 
 bool FpgaDeviceController::validateWms(const FpgaControlConfig& config)
 {
-    for (int ch = 0; ch < 2; ++ch) {
+    for (int ch = 0; ch < 1; ++ch) {
         const auto& w = config.wms[ch];
         const auto& dac = config.dac[ch];
         const auto id=registers_.value(0x3000+ch*0x100);
         const auto minor=dualSerial(registers_)?6u:id==FpgaRates::dacId(ch,5)?5u:id==FpgaRates::dacId(ch,4)?4u:3u;
         const auto maximum=FpgaRates::capacity(dac.spiClockHz,minor);
         if(!maximum || w.updateRateHz>maximum) {
-            fail(QStringLiteral("DAC%1 不支持该 SPI 或更新率（当前请求组合上限 %2 Hz）。1 MHz 更新需双路 DAC 1.6，SPI 请求 24600000 Hz。").arg(ch).arg(maximum),true,true);return false;
+            fail(QStringLiteral("DAC%1 不支持该 SPI 或更新率（当前请求组合上限 %2 Hz）。1 MHz 更新需DAC0 1.6，SPI 请求 24600000 Hz。").arg(ch).arg(maximum),true,true);return false;
         }
         if((dac.spiClockHz>FpgaRates::SpiDefault || registers_.value(0x3024+ch*0x100)>FpgaRates::SpiDefault)
-            && ((registers_.value(0x2004)|registers_.value(0x2104)|registers_.value(0x3004)|registers_.value(0x3104))&1)) {
-            fail(QStringLiteral("高速 SPI 切换会重新初始化 DAC，请先停止双路扫描并关闭双路 DAC。"),true,true);return false;
+            && ((registers_.value(0x2004)|registers_.value(0x3004))&1)) {
+            fail(QStringLiteral("高速 SPI 切换会重新初始化 DAC，请先停止扫描并关闭DAC0。"),true,true);return false;
         }
         if (!w.scanMilliHz || !w.sineMilliHz || !w.updateRateHz || w.phaseMode > 2
             || (dac.deviceCtrl > 0x3ff || dac.clearCode > 0xfffff
@@ -1752,7 +1664,7 @@ bool FpgaDeviceController::validateWms(const FpgaControlConfig& config)
 void FpgaDeviceController::queueWmsConfiguration(FpgaControlConfig config)
 {
     wmsApplied_ = false;
-    for (int ch=0; ch<2; ++ch) {
+    for (int ch=0; ch<1; ++ch) {
         const auto &dac=config.dac[ch]; const quint32 db=0x3000+quint32(ch)*0x100;
         const QMap<quint32,quint32> dacWords{{0x10,dac.deviceCtrl},{0x14,dac.clearCode},
             {0x18,dac.minCode},{0x1c,dac.maxCode},{0x24,dac.spiClockHz},{0x34,dac.gain},{0x38,quint32(dac.offset)}};
@@ -1801,7 +1713,7 @@ void FpgaDeviceController::setAcquisition(bool enable, bool enableDacs, std::opt
         pendingConnections_.remove(0);
         pendingConnectionLogContexts_.remove(0);
         stopAndDrain();
-        write(0x403c,0); write(0x413c,0); write(0x0050,0);
+        write(0x403c,0); write(0x0050,0);
         readAll();
     }
     advance();
@@ -1810,7 +1722,7 @@ void FpgaDeviceController::setAcquisition(bool enable, bool enableDacs, std::opt
 void FpgaDeviceController::queueAcquisitionStart(bool enableDacs, const FpgaControlConfig& config)
 {
     const bool deviceWmsReady = registers_.value(FpgaParameterStorage::ApiAddress)==FpgaParameterStorage::Api
-        && registers_.value(0x202c)!=0 && registers_.value(0x212c)!=0;
+        && registers_.value(0x202c)!=0;
     const bool apply=enableDacs && !wmsApplied_ && !deviceWmsReady;
     if(apply && !validateWms(config))return;
     trackConnection(0);
@@ -1824,12 +1736,12 @@ void FpgaDeviceController::queueAcquisitionStart(bool enableDacs, const FpgaCont
         callback([this] { extensionResult_["wms_applied"] = true; });
     }
     if (enableDacs)
-        for (const quint32 base : {0x3000u, 0x3100u}) waitFor(base+8, kDacReadyMask, kDacReady);
+        for (const quint32 base : {0x3000u}) waitFor(base+8, kDacReadyMask, kDacReady);
     resetAcquisition();
     // WMS supplies cycle labels even with independent DLIA references.
     write(0x0004,registers_.value(4)|1u);
     if (enableDacs) {
-        for (const quint32 base : {0x3000u, 0x3100u}) {
+        for (const quint32 base : {0x3000u}) {
             read(base + 4);
             callback([this, base] {
                 if (registers_.value(base + 4) & 1) return;
@@ -1842,16 +1754,16 @@ void FpgaDeviceController::queueAcquisitionStart(bool enableDacs, const FpgaCont
             waitFor(base + 8, kDacReadyMask | 1u, kDacReady | 1u);
         }
     }
-    for (quint32 b:{0x2000u,0x2100u}) { write(b+4,1); verify(b+4,1); }
-    for (quint32 b:{0x5000u,0x5100u}) { write(b+4,1); waitFor(b+8,7,3); }
-    for (quint32 b:{0x4000u,0x4100u}) { write(b+4,1); waitFor(b+8,5,1); }
+    write(0x2004,1); verify(0x2004,1);
+    write(0x5004,1); waitFor(0x5008,7,3);
+    write(0x4004,1); waitFor(0x4008,5,1);
     readAll();
     Step confirmed; confirmed.kind=Kind::ConfirmConnection; confirmed.source=0; steps_.push_back(confirmed);
 }
 
 void FpgaDeviceController::setWaveform(int channel, bool enable)
 {
-    if (channel<0 || channel>1 || !ready_ || !begin(QStringLiteral("独立控制 WMS"))) return;
+    if (channel!=0 || !ready_ || !begin(QStringLiteral("独立控制 WMS"))) return;
     const quint32 b=0x2000+quint32(channel)*0x100;
     if (enable) write(4,registers_.value(4)|1u);
     write(b+4,enable?1:0); verify(b+4,enable?1:0); read(b+8,2); advance();
@@ -1859,7 +1771,7 @@ void FpgaDeviceController::setWaveform(int channel, bool enable)
 
 void FpgaDeviceController::setDac(int channel, bool enable)
 {
-    if (channel<0 || channel>1 || !ready_ || !begin(QStringLiteral("独立控制 DAC"))) return;
+    if (channel!=0 || !ready_ || !begin(QStringLiteral("独立控制 DAC"))) return;
     const quint32 b=0x3000+quint32(channel)*0x100;
     if (enable) write(4,registers_.value(4)|1u);
     write(b+4,enable?1:0); verify(b+4,enable?1:0); read(b+8,2); advance();
@@ -1867,8 +1779,12 @@ void FpgaDeviceController::setDac(int channel, bool enable)
 
 void FpgaDeviceController::setSensorEnabled(quint16 source, bool enable)
 {
-    if(source>=0x48 && source<=0x4a) {configureTec103(enable,source);return;}
-    if (!ready_ || !FpgaExtensions::sensor(source) || !begin(QStringLiteral("设置传感器状态"))) return;
+    if(source==0x48 || source==0x4a) {configureTec103(enable,source);return;}
+    if(source==0x42 && enable) {
+        startSensorConfiguration({{"op","sensor_config"},{"source",source},{"parameters",configuration_.sensorParameters.value(source)}},true);
+        return;
+    }
+    if (!ready_ || !FpgaExtensions::liveSensor(source) || !begin(QStringLiteral("设置传感器状态"))) return;
     if(enable)trackConnection(source);
     if (source==0x43 && enable && (registers_.value(0x6304)&1)) {
         fail(QStringLiteral("修改 BMP 地址前请先禁用 BMP390。"));return;
@@ -1896,7 +1812,7 @@ void FpgaDeviceController::stopTec103()
 void FpgaDeviceController::publishTec103Ports()
 {
     QJsonObject ports;
-    for (int i = 0; i < 2; ++i) {
+    for (int i = 0; i < 1; ++i) {
         ports[QString::number(i+1)] = QJsonObject{{"connected",tec103PortConnected_[i]},
             {"identifying",tec103PortIdentifying_[i]}, {"valid",tec103Valid_[i]}, {"error",int(tec103PortData_[i].error_code)}};
     }
@@ -1905,7 +1821,8 @@ void FpgaDeviceController::publishTec103Ports()
 
 void FpgaDeviceController::configureTec103(bool enable, quint16 source)
 {
-    const QString device = source == 0x48 ? QStringLiteral("原位 TEC103") : source == 0x49 ? QStringLiteral("遥测 TEC103") : QStringLiteral("双 TEC103");
+    if(source!=0x48 && source!=0x4a)return;
+    const QString device = QStringLiteral("原位 TEC103");
     if(!ready_ || !begin((enable ? QStringLiteral("连接") : QStringLiteral("断开")) + device)) return;
     queueTec103Configuration(enable,source);
     advance();
@@ -1913,13 +1830,12 @@ void FpgaDeviceController::configureTec103(bool enable, quint16 source)
 
 void FpgaDeviceController::queueTec103Configuration(bool enable, quint16 source)
 {
-    const QVector<quint32> ports = source == 0x4a ? QVector<quint32>{0x6800,0x6900}
-        : QVector<quint32>{source == 0x48 ? 0x6800u : 0x6900u};
+    const QVector<quint32> ports{0x6800};
     if(enable)trackConnection(source);
     for(quint32 base:ports) {read(base,6);read(base+0x20,2);}
     callback([this,enable,ports,source] {
         for (auto base : ports) if(registers_.value(base)!=(base==0x6800 ? 0x00480100u : 0x00490100u)) {
-            fail(QStringLiteral("TEC103 所需的 LC0/LC1 GPIO UART 桥版本不匹配。"));return;
+            fail(QStringLiteral("TEC103 所需的 LC0 GPIO UART 桥版本不匹配。"));return;
         }
         if(enable)for(quint32 base:ports) {
             if((registers_.value(base+8)&8) || registers_.value(base+0x20)) {
@@ -1959,10 +1875,10 @@ void FpgaDeviceController::queueTec103Configuration(bool enable, quint16 source)
                 tec103Data_.channels[i] = TemperatureControllerChannelData{};
                 tec103Data_.channels[i].measured_temperature_c = std::numeric_limits<double>::quiet_NaN();
             }
-            tec103Enabled_ = tec103PortEnabled_[0] || tec103PortEnabled_[1];
-            tec103Connected_ = tec103PortConnected_[0] || tec103PortConnected_[1];
-            tec103Data_.valid = tec103Valid_[0] || tec103Valid_[1];
-            tec103Data_.error_code = tec103PortData_[0].error_code | tec103PortData_[1].error_code;
+            tec103Enabled_ = tec103PortEnabled_[0];
+            tec103Connected_ = tec103PortConnected_[0];
+            tec103Data_.valid = tec103Valid_[0];
+            tec103Data_.error_code = tec103PortData_[0].error_code;
             tec103Detail_ = enable ? QStringLiteral("正在识别 TEC103") : QStringLiteral("指定 TEC103 已断开");
             publishTec103Ports();
             emit temperatureConnectionChanged(tec103Connected_,tec103Detail_,!tec103Connected_ && enable);
@@ -1973,40 +1889,6 @@ void FpgaDeviceController::queueTec103Configuration(bool enable, quint16 source)
             if (enable) reportConnection(source,QStringLiteral("waiting"),QStringLiteral("GPIO_UART_ENABLED"),tec103Detail_);
             else {pendingConnections_.remove(source);operationConnections_.remove(source);pendingConnectionLogContexts_.remove(source);}
         });
-    });
-}
-
-void FpgaDeviceController::appendLidarCommand(bool start)
-{
-    if (registers_.value(0x65fc)!=0x53444601) return;
-    const bool guarded=registers_.contains(kRangeGuard);
-    const quint32 counter=guarded?(start?kStarts:kStops):0x6568;
-    if (guarded && start) {
-        waitFor(kRangeGuard,kStoppedMask,kIdle);steps_.back().count=5;
-    }
-    waitFor(0x6564,1,0);
-    read(counter);
-    const auto baseline=std::make_shared<quint32>();
-    callback([this,baseline,counter,start] {
-        *baseline=registers_.value(counter);
-        if(start) {latestReadings_.remove(0x45);lastReadingMs_.remove(0x45);dirtyReadings_.remove(0x45);}
-    });
-    write(0x6560,start?2:0);
-    if (guarded) {
-        // Gate immediately after STOP; even a failed quiet check must leave reception off.
-        if (!start) {write(0x6504,0);verify(0x6504,0);}
-        // A first valid frame proves activity, even without a usable distance.
-        waitFor(kRangeGuard,start?kRunning:(kStoppedMask|1),start?kRunning:kIdle);steps_.back().count=5;
-    } else {
-        waitFor(0x6564,7,start?6:2);
-        read(counter);
-    }
-    callback([this,baseline,counter,guarded,start] {
-        const quint32 delta=registers_.value(counter)-*baseline;
-        if ((guarded && !start) ? (delta==0 || delta>kMaxStopDelta) : delta!=1)
-            fail(QStringLiteral("SDFM300 启停指令发送计数不匹配，测距状态未知。")+(guarded?rangeDiagnostic(registers_):QString()));
-        else if (guarded && !start)
-            report(QStringLiteral("SDFM300 已关闭接收，FPGA 停止待机；")+rangeDiagnostic(registers_),LogLevel::Info);
     });
 }
 
@@ -2045,18 +1927,18 @@ bool FpgaDeviceController::transferAcquisition(bool restore, quint64 cookie)
     constexpr quint32 controls[]={0x4004,0x4104,0x5004,0x5104,0x403c,0x413c,0x50};
     quint32 switches=0;
     bool snapshotOk=true;
-    for(int i=0;i<7;++i) {
+    for(int i:{0,2,4,6}) {
         if (!get(controls[i])) {snapshotOk=false;continue;}
-        switches|=(registers_.value(controls[i])&(i==6?3u:1u))<<i;
+        switches|=(registers_.value(controls[i])&(1u))<<i;
     }
     const auto rawOther=registers_.value(0x50)&~3u;
     const auto stop=[&] {
         bool ok=true;
-        for (auto a:{0x403cu,0x413cu,0x50u,0x4004u,0x4104u}) ok=put(a,a==0x50?rawOther:0) && ok;
-        for (auto b:{0x4000u,0x4100u}) ok=idle(b+8,13) && idle(b+0x20,~0u) && ok;
-        for (auto a:{0x5004u,0x5104u}) ok=put(a,0) && ok;
-        for (auto b:{0x5000u,0x5100u}) ok=idle(b+8,5) && idle(b+0x3c,~0u) && ok;
-        return ok && idle(0x7020,~0u) && idle(0x7024,~0u);
+        for (auto a:{0x403cu,0x50u,0x4004u}) ok=put(a,a==0x50?rawOther:0) && ok;
+        for (auto b:{0x4000u}) ok=idle(b+8,13) && idle(b+0x20,~0u) && ok;
+        for (auto a:{0x5004u}) ok=put(a,0) && ok;
+        for (auto b:{0x5000u}) ok=idle(b+8,5) && idle(b+0x3c,~0u) && ok;
+        return ok && idle(0x7020,~0u);
     };
     if (!restore) {
         QFile::remove(handoffPath_);
@@ -2070,20 +1952,20 @@ bool FpgaDeviceController::transferAcquisition(bool restore, quint64 cookie)
         return QDir().mkpath(QFileInfo(handoffPath_).absolutePath()) && file.open(QIODevice::WriteOnly)
             && file.write(bytes)==bytes.size() && file.commit();
     }
-    if (!snapshotOk || switches || !(registers_.value(4)&1) || !(registers_.value(0x7004)&1)
+    if ((cookie&0xaa) || !snapshotOk || switches || !(registers_.value(4)&1) || !(registers_.value(0x7004)&1)
         || !(registers_.value(0x8004)&1) || !get(0x58) || !get(0x5c)
         || registers_.value(0x58)!=quint32(cookie) || registers_.value(0x5c)!=quint32(cookie>>32)
         || !put(0x58,0) || !put(0x5c,0)) return false;
     // Drop the stopped partial cycle without resetting or committing any
     // filter settings. CONTROL.clear_fifo is a self-clearing pulse.
-    for (int i:{2,3}) {
+    for (int i:{2}) {
         if (!(cookie&(1u<<i))) continue;
         const auto a=controls[i];
         if (!idle(a+4,5) || !idle(a+0x38,~0u) || !awaitReply(session_->writeRegisters(a,{8}))
             || !get(a) || (registers_.value(a)&1)) return false;
     }
-    for (int i:{6,4,5,2,3,0,1}) {
-        const auto value=quint32(cookie>>i)&(i==6?3u:1u);
+    for (int i:{6,4,2,0}) {
+        const auto value=quint32(cookie>>i)&(1u);
         if (value && !put(controls[i],i==6?rawOther|value:value)) {
             timer.restart();
             if (!stop()) report(QStringLiteral("恢复失败且未确认采集已停止，请立即检查板卡。"),LogLevel::Error);
@@ -2120,45 +2002,7 @@ QString FpgaDeviceController::shutdownSerialDevices(const QString& logSource)
         QObject::disconnect(observer);
         return success;
     };
-    if (registers_.value(0x6500)==0x00450200 && registers_.value(0x65fc)==0x53444601) {
-        const bool guarded=registers_.contains(kRangeGuard);
-        const bool stopped=sendAndWait([this,guarded](auto awaitReply) {
-            const auto idleTx=[&] {
-                do {
-                    if (!awaitReply(session_->readRegisters(0x6564,1))) return false;
-                } while (registers_.value(0x6564)&1);
-                return true;
-            };
-            const quint32 counter=guarded?kStops:0x6568;
-            const bool haveBaseline=idleTx() && awaitReply(session_->readRegisters(counter,1));
-            const auto before=registers_.value(counter);
-            const bool sent=connected() && awaitReply(session_->writeRegisters(0x6560,{0})) && idleTx()
-                && (registers_.value(0x6564)&7)==2;
-            // Never short-circuit the receive gate on missing TX confirmation.
-            if (!connected() || !awaitReply(session_->writeRegisters(0x6504,{0}))
-                || !awaitReply(session_->readRegisters(0x6504,1)) || (registers_.value(0x6504)&1)) return false;
-            if (!guarded) return sent && haveBaseline && awaitReply(session_->readRegisters(counter,1))
-                && registers_.value(counter)==before+1u;
-            for (;;) {
-                if (!awaitReply(session_->readRegisters(kRangeGuard,5))) return false;
-                const auto guard=registers_.value(kRangeGuard);
-                if ((guard&(kStoppedMask|1))==kIdle) break;
-                if (((guard>>8)&7)==7) return false;
-                QThread::msleep(10);
-            }
-            const quint32 delta=registers_.value(counter)-before;
-            return sent && haveBaseline && delta>=1 && delta<=kMaxStopDelta;
-        });
-        const auto detail=guarded?rangeDiagnostic(registers_):QStringLiteral("旧版固件，仅核验指令发送和接收关闭");
-        if (!stopped) stopError=QStringLiteral("断开时未确认 SDFM300 停测，测距状态未知。最近读回：")+detail;
-        const auto message=stopped?QStringLiteral("断开时 SDFM300 STOP 已发送、接收已关闭；")+detail:stopError;
-        const auto level=stopped?LogLevel::Info:LogLevel::Warning;
-        // During process exit the owner's event loop may no longer drain queued logs.
-        if (logSource.isEmpty() || !LogService::withCurrentInstance([&](LogService& service) {
-            service.publish(level,logSource,QStringLiteral("device.fpga"),message,{{"event","sdfm300_shutdown"},{"confirmed",stopped}});
-        })) report(message,level);
-    }
-    for (int i=0;i<2;++i) {
+    for (int i=0;i<1;++i) {
         if (!std::exchange(tec103BridgeOwned_[i],false) || !connected()) continue;
         const quint32 address=0x6804+i*0x100;
         if (!sendAndWait([this,address](auto awaitReply) {
@@ -2187,7 +2031,7 @@ void FpgaDeviceController::submitTec103Exchange(QJsonObject request,
     std::function<void(const QJsonObject&)> reply,quint64 generation,quint64 revision,qint64 deadline)
 {
     const int port = request.value("channel").toInt()-1;
-    if(generation!=tec103Generation_ || revision!=tec103Revision_[port] || !tec103PortEnabled_[port] || !ready_) {
+    if(port!=0 || generation!=tec103Generation_ || revision!=tec103Revision_[port] || !tec103PortEnabled_[port] || !ready_) {
         reply({{"ok",false},{"detail",QStringLiteral("TEC103 读取已取消或连接已断开。")}});return;
     }
     if(busy_) {
@@ -2219,8 +2063,7 @@ void FpgaDeviceController::pollTec103()
         tryRefreshBackgroundStatus();
         return;
     }
-    for (int i=0; i<2; ++i)
-        if (tec103PortEnabled_[i] && !tec103PollPending_[i]) pollTec103Port(i);
+    if (tec103PortEnabled_[0] && !tec103PollPending_[0]) pollTec103Port(0);
 }
 
 void FpgaDeviceController::pollTec103Port(int i)
@@ -2318,7 +2161,7 @@ void FpgaDeviceController::pollTec103Port(int i)
                         owner->tec103Online_[size_t(i)] = false;
                         owner->tec103Valid_[size_t(i)] = false;
                         owner->tec103IdentifyFailures_[size_t(i)] = 0;
-                        owner->tec103Enabled_ = owner->tec103PortEnabled_[0] || owner->tec103PortEnabled_[1];
+                        owner->tec103Enabled_ = owner->tec103PortEnabled_[0];
                         if(!owner->tec103Enabled_) owner->tec103Timer_.stop();
                         emit owner->tec103PortRequested(i,false);
                         owner->closeUnidentifiedPort(i,generation,owner->tec103Revision_[i]);
@@ -2331,37 +2174,29 @@ void FpgaDeviceController::pollTec103Port(int i)
                     }
                 }
             }
-            const bool bothOnline=owner->tec103Online_[0] && owner->tec103Online_[1];
-            const bool connected=owner->tec103Connected_ || owner->tec103Online_[0] || owner->tec103Online_[1];
+            const bool connected=owner->tec103PortConnected_[0];
             const auto portSummary=[owner,autoStopped,i](int portIndex) {
                 if (owner->tec103Online_[size_t(portIndex)]) return QStringLiteral("已连接 TEC103");
                 if (autoStopped && portIndex == i) return QStringLiteral("未连接或无应答（连续 %1 次失败，已停止轮询）").arg(kTec103MaxUnidentifiedFailures);
                 return QStringLiteral("通信无有效应答，输出状态未知");
             };
-            const auto detail=bothOnline?QStringLiteral("双 TEC103 已连接（LC0/LC1，38400/8N1，各内部 TC1）。"):
-                QStringLiteral("LC0：%1；LC1：%2。%3")
-                    .arg(portSummary(0), portSummary(1), errors.join(QStringLiteral("；")));
+            const auto detail=QStringLiteral("LC0：%1。%2").arg(portSummary(0),errors.join(QStringLiteral("；")));
             if(owner->tec103Connected_!=connected || owner->tec103Detail_!=detail) {
                 owner->tec103Connected_=connected;owner->tec103Detail_=detail;
                 emit owner->temperatureConnectionChanged(connected,detail);
             }
-            owner->tec103Data_.valid=owner->tec103Valid_[0] || owner->tec103Valid_[1];
+            owner->tec103Data_.valid=owner->tec103Valid_[0];
             if (owner->tec103Valid_[i])
                 owner->tec103Data_.updateTec103Endpoint(i, result.data);
             else
                 owner->tec103Data_.endpoints[i] = {};
-            // The public format has one set of global fields. Do not present
-            // the second instrument's state as a shared physical value.
-            owner->tec103Data_.internal_temperature_c=std::numeric_limits<double>::quiet_NaN();
-            owner->tec103Data_.error_code=owner->tec103PortData_[0].error_code|owner->tec103PortData_[1].error_code;
-            const auto common=[owner,bothOnline](auto member) {
-                return bothOnline && owner->tec103PortData_[0].*member==owner->tec103PortData_[1].*member
-                    ?owner->tec103PortData_[0].*member:-1;
-            };
-            owner->tec103Data_.device_address=common(&TemperatureControllerData::device_address);
+            const auto& device=owner->tec103PortData_[0];
+            owner->tec103Data_.internal_temperature_c=device.internal_temperature_c;
+            owner->tec103Data_.error_code=device.error_code;
+            owner->tec103Data_.device_address=device.device_address;
             owner->tec103Data_.rs485_baud_index=-1;
-            owner->tec103Data_.controller_mode=common(&TemperatureControllerData::controller_mode);
-            owner->tec103Data_.overtemp_output_mode=common(&TemperatureControllerData::overtemp_output_mode);
+            owner->tec103Data_.controller_mode=device.controller_mode;
+            owner->tec103Data_.overtemp_output_mode=device.overtemp_output_mode;
             owner->tec103Data_.timestamp=std::chrono::steady_clock::now();
             owner->tec103Data_.error_message=errors.join(QStringLiteral("；")).toStdString();
             channel.sample_time_us = owner->tec103Valid_[size_t(i)] ? nowUs() : 0;
@@ -2373,9 +2208,9 @@ void FpgaDeviceController::pollTec103Port(int i)
                 owner->reportConnection(src,ok?"succeeded":"failed",ok?"TEC103_IDENTIFIED":"TEC103_QUERY_FAILED",result.message);
                 owner->pendingConnections_.remove(src);owner->operationConnections_.remove(src);owner->pendingConnectionLogContexts_.remove(src);
             }
-            if(!owner->tec103PortIdentifying_[1-i] && owner->pendingConnections_.contains(0x4a)) {
+            if(owner->pendingConnections_.contains(0x4a)) {
                 owner->reportConnection(0x4a,connected?QStringLiteral("succeeded"):QStringLiteral("failed"),
-                    bothOnline?QStringLiteral("TEC103_IDENTIFIED"):connected?QStringLiteral("TEC103_PARTIAL_CONNECTION"):QStringLiteral("TEC103_QUERY_FAILED"),detail);
+                    connected?QStringLiteral("TEC103_IDENTIFIED"):QStringLiteral("TEC103_QUERY_FAILED"),detail);
                 owner->pendingConnections_.remove(0x4a);owner->operationConnections_.remove(0x4a);owner->pendingConnectionLogContexts_.remove(0x4a);
             }
         },Qt::QueuedConnection);
@@ -2385,14 +2220,6 @@ void FpgaDeviceController::pollTec103Port(int i)
 bool FpgaDeviceController::appendSensorEnable(quint16 source, bool enable)
 {
     if (enable && !enableUpload()) return false;
-    // Apply the polling mode before START, including home/SkyCore connections
-    // that do not submit the acquisition configuration. Legacy firmware has no
-    // scan register and continues to report its selected channel.
-    if (source==0x46 && enable && (extensions()&FpgaExtensions::Ai8Scan)
-        && !(registers_.value(0x6604)&1) && registers_.value(0x6668)!=1) {
-        write(0x6668,1);
-        verify(0x6668,1);
-    }
     if (source==0x40 && enable && registers_.value(0x600c)) {
         // PTB firmware marks every new pressure sample invalid while any old
         // error is latched. Preserve evidence before acknowledging those bits;
@@ -2408,14 +2235,9 @@ bool FpgaDeviceController::appendSensorEnable(quint16 source, bool enable)
     }
     adapter_.resetRate(source);
     if (latestReadings_.contains(source)) latestReadings_[source].sampleRateHz=0.0;
-    if (source==0x45 && !enable) {
-        appendLidarCommand(false);
-        if (registers_.contains(kRangeGuard) && registers_.value(0x65fc)==0x53444601) return true;
-    }
     Step s; s.kind=Kind::Sensor; s.address=1; s.source=source; s.expected=enable?1:0; steps_.push_back(s);
     verify(0x6004+(source-0x40)*0x100,enable?1:0);
     if(enable) {
-        if (source==0x45) appendLidarCommand(true);
         // Release the command queue after this channel's readback. First-sample
         // confirmation runs independently for every enabled source.
         read(0x6008+(source-0x40)*0x100,2);
@@ -2463,10 +2285,11 @@ void FpgaDeviceController::startSensorConfiguration(const QJsonObject& request, 
     if (request.value("op").toString()!=QStringLiteral("sensor_config") || !FpgaRemote::validateControl(request)) {
         fail(QStringLiteral("传感器参数或范围无效。"));return;
     }
-    if(request.value("source").toInt()==0x4a) {configureTec103(false,0x4a);return;}
     if (!ready_ || !begin(QStringLiteral("配置传感器参数并读回"))) return;
     const auto source=quint16(request.value("source").toInt());
     pendingSensorParameters_=request.value("parameters").toObject();
+    if(source==0x42 && !pendingSensorParameters_.contains("navigationDevice"))
+        pendingSensorParameters_["navigationDevice"]=configuration_.navigationDevice();
     if(connectAfter)trackConnection(source);
     const quint32 base=0x6000+(source-0x40)*0x100;
     // Decide from a fresh hardware read, including state-dependent constraints.
@@ -2475,7 +2298,6 @@ void FpgaDeviceController::startSensorConfiguration(const QJsonObject& request, 
     if(source==0x42 && registers_.value(0x6200)==FpgaRemote::NavigationSelectorApi)
         read(FpgaRemote::NavigationSelector);
     if(source==0x44)read(0x6414,3);
-    if(source==0x45)read(0x6510);
     Step prepare;prepare.kind=Kind::PrepareSensorConfig;prepare.source=source;
     prepare.values={quint32(request.value("baud").toInt()),quint32(request.value("poll_ms").toInt()),connectAfter?1u:0u};
     steps_.push_back(prepare);advance();
@@ -2509,7 +2331,7 @@ void FpgaDeviceController::prepareSensorConfiguration(quint16 source, quint32 ba
     // PTB BUSY remains set even in ST_DISABLED. Allow its current UART byte
     // and optional continuous-output stop CR to finish at the old baud.
     if(source==0x40) {Step delay;delay.kind=Kind::Delay;delay.expected=50;steps_.push_back(delay);}
-    else waitFor(base+8,source==0x45?13u:source==0x42?1u:9u,0);
+    else waitFor(base+8,source==0x42?1u:9u,0);
     const auto parameter=[&](quint32 address,quint32 value) {
         Step s;s.kind=Kind::Write;s.address=address;s.values={value};s.label=QStringLiteral("sensor_parameter");steps_.push_back(s);
         verify(address,value);
@@ -2524,16 +2346,14 @@ void FpgaDeviceController::prepareSensorConfiguration(quint16 source, quint32 ba
     }
     if(baud)parameter(base+0x10,baud);
     if(source==0x41)parameter(0x6118,0); // HC2A uses fixed 8N1.
-    if(pollMs)parameter(base+(source==0x40?0x18:source==0x41?0x1c:(source==0x46 || source==0x4a)?0x2c:0x14),pollMs);
+    if(pollMs)parameter(base+(source==0x40?0x18:source==0x41?0x1c:0x14),pollMs);
     for(const auto& spec:FpgaRemote::sensorParameters())if(spec.source==source && pendingSensorParameters_.contains(spec.key))parameter(spec.address,quint32(pendingSensorParameters_.value(spec.key).toDouble()));
     // BMP390 loads its shadow registers on enable. A COMMIT while disabled waits indefinitely for pending to clear.
-    if(source==0x45)waitFor(base+8,13,0);
     if(const auto group=FpgaParameterStorage::sensor(source))persistParameters(FpgaParameterStorage::saveLast(group));
     if(connectAfter) {
         if(!appendSensorEnable(source,true))return;
     } else if(enabled) {
         sensor(true);
-        if(source==0x45)waitFor(base+8,13,1);
     }
     adapter_.resetRate(source);
     if(latestReadings_.contains(source))latestReadings_[source].sampleRateHz=0;
@@ -2560,13 +2380,6 @@ void FpgaDeviceController::executeOperation(const QJsonObject& request)
     const auto requestedOp=request.value("op").toString();
     if(requestedOp=="uart_exchange") {
         deferExtensionOperation(request,tec103Generation_,QDateTime::currentMSecsSinceEpoch()+10000);return;
-    }
-    if(requestedOp=="motor_heartbeat") {
-        if(FpgaRemote::validateControl(request) && ready_ && connected() && motorOwnerEnabled_
-            && registers_.value(0x6700)==0x00470200) {
-            if(const auto sequence=session_->motorSafetyAction(5))motorSafetySequences_.insert(sequence);
-        }
-        return;
     }
     const auto motorAction=request.value("action").toInt();
     if(requestedOp=="motor" && (motorAction==2 || (motorAction==4 && request.value("value").toInt()==0))
@@ -2602,39 +2415,7 @@ void FpgaDeviceController::executeOperation(const QJsonObject& request)
     const quint16 source=quint16(request.value("source").toInt());
     auto command=[&](quint16 message,quint16 target,QVector<quint32> words){Step s;s.kind=Kind::Management;s.address=message;s.source=target;s.values=words;steps_.push_back(s);};
     if(op=="time")command(13,2,{action,value});
-    else if(op=="motor" || op=="motor_config") {
-        if(registers_.value(0x6700)!=0x00470200) {fail(QStringLiteral("DM422 模块版本不匹配。"));return;}
-        const bool presetMove = op=="motor" && request.contains("frequency");
-        if(op=="motor_config" || presetMove) {
-            motorOwnerEnabled_=false;
-            waitFor(0x6708,8,0);write(0x6704,0);verify(0x6704,0);
-            const auto frequency=quint32(request.value("frequency").toDouble());
-            write(0x6714,frequency);
-            // Integer divider reads the actual frequency, rounded down.
-            read(0x6714);verify(0x6730,4);
-            callback([this,frequency] {
-                const quint32 clock=session_->capabilities().timeClockHz;
-                const quint32 halfPeriod=(clock+2*frequency-1)/(2*frequency);
-                if(!halfPeriod || registers_.value(0x6714)!=clock/(2*halfPeriod))
-                    fail(QStringLiteral("DM422 实际频率读回与固定占空比分频结果不符。"));
-            });
-            persistParameters(FpgaParameterStorage::saveLast(FpgaParameterStorage::Common));
-        }
-        if(presetMove || (action==4 && value==1)) {
-            write(0x0004,registers_.value(4)|1u);
-            verify(0x0004,registers_.value(4)|1u);
-            command(12,0x47,{5,0});
-        }
-        if(presetMove) {
-            command(12,0x47,{4,1});
-            verify(0x6704,1);
-            callback([this]{motorOwnerEnabled_=true;});
-        }
-        if(op=="motor") {
-            command(12,0x47,{action,value});
-            if(action==4) {verify(0x6704,value);callback([this,value]{motorOwnerEnabled_=value!=0;});}
-        }
-    } else if(op=="channel_acquisition") {
+    else if(op=="channel_acquisition") {
         const int channel=request.value("channel").toInt();const quint32 mask=1u<<(16+channel);
         if(request.value("enabled").toBool() && !enableUpload())return;
         command(request.value("enabled").toBool()?6:7,1,{0,mask,0,0});
@@ -2668,10 +2449,9 @@ void FpgaDeviceController::requestRecordingRaw(bool required)
         }
         return;
     }
-    if (required && (registers_.value(0x50) & 3) == 3 && (registers_.value(0x403c) & 1) && (registers_.value(0x413c) & 1)) return;
+    if (required && (registers_.value(0x50)&1) && (registers_.value(0x403c)&1)) return;
     if (required && !recordingOwnsRaw_) {
-        rawBeforeRecording_=((registers_.value(0x50)&3)<<6) | ((registers_.value(0x403c)&1)<<4)
-            | ((registers_.value(0x413c)&1)<<5);
+        rawBeforeRecording_=((registers_.value(0x50)&1)<<6) | ((registers_.value(0x403c)&1)<<4);
     }
     recordingOwnsRaw_ = required;
     setRawEnabled(required);
@@ -2693,49 +2473,26 @@ void FpgaDeviceController::setRawEnabled(bool enable)
         return;
     }
     rawOperation_=enable;
-    if(enable) {write(0x0050,3);verify(0x0050,3);}
-    for (quint32 b:{0x4000u,0x4100u}) { write(b+0x3c,enable?1:0); verify(b+0x3c,enable?1:0); }
+    if(enable) {write(0x0050,1);verify(0x0050,1);}
+    for (quint32 b:{0x4000u}) { write(b+0x3c,enable?1:0); verify(b+0x3c,enable?1:0); }
     if(!enable) {
         // Stop RAW producers first. Masking the framer finalizes its partial
         // tail; only then can its buffered-sample count reach zero.
         write(0x0050,0);verify(0x0050,0);
-        for(quint32 a:{0x7020u,0x7024u})waitFor(a,0xffffffff,0);
+        for(quint32 a:{0x7020u})waitFor(a,0xffffffff,0);
     }
     readAll();if(!enable)steps_.push_back({Kind::FinishRawStop});advance();
 }
 
-void FpgaDeviceController::checkImplicitAi8Target()
-{
-    // The action has no channel field. Read the live selector, never the UI draft.
-    read(0x661c);
-    if (extensions() & FpgaExtensions::Ai8Scan) read(0x666c);
-    callback([this] {
-        const auto overrideChannel = (extensions() & FpgaExtensions::Ai8Scan) ? registers_.value(0x666c) : 0u;
-        const auto channel = overrideChannel ? overrideChannel : registers_.value(0x661c);
-        if (channel < 1 || channel > kAi8DisplayChannels)
-            fail(QStringLiteral("AI8 设温被拒绝：请先将硬件通道配置为 CH1–CH6。"));
-    });
-}
-
 void FpgaDeviceController::setTemperature(double celsius)
 {
-    if (busy_ && !backgroundRefresh_) { report(QStringLiteral("设温被拒绝：已有事务正在执行。")); return; }
-    const double raw=celsius*10;
-    if (!std::isfinite(celsius) || celsius < -999 || celsius > 2147.4 ||
-        std::abs(raw-std::round(raw))>1e-6) { fail(QStringLiteral("AI8 温度必须为 0.1℃ 的整数倍，并位于设备允许范围。")); return; }
-    if (!ready_ || !begin(QStringLiteral("AI8 设温与确认"))) return;
-    temperatureTarget_=qint16(std::llround(raw));
-    Step baseline; baseline.kind=Kind::Read; baseline.address=0x6648; baseline.label=QStringLiteral("temperature_baseline");
-    steps_.push_back(baseline);
-    checkImplicitAi8Target();
-    Step s; s.kind=Kind::Sensor; s.address=17; s.source=0x46; s.expected=quint32(qint32(std::llround(celsius*1000000)));
-    steps_.push_back(s); read(0x6648,2); read(0x6654);
-    steps_.push_back({Kind::CheckTemperature}); readAll(); advance();
+    Q_UNUSED(celsius);
+    report(QStringLiteral("原位版仅支持通过 LC0 的 TEC103 TC1 设温。"));
 }
 
 void FpgaDeviceController::acceptReading(const FpgaSensor::Reading& reading)
 {
-    if(!replaying_ && reading.source==0x4a)return; // Live TEC103 data comes from the two GPIO instruments.
+    if(!FpgaExtensions::liveSensor(reading.source))return;
     if(reading.source==0x42 && reading.epsilonMessageId==Ppk::kMsgRawSatellite) {
         Ppk::RawSatellitePacket packet;std::string reason;
         if(!reading.validity.structure || !reading.validity.crc || (reading.flags&0x18) ||
@@ -2909,9 +2666,10 @@ void FpgaDeviceController::replaySession(const QString& directory)
         }, [] { return QThread::currentThread()->isInterruptionRequested(); }, [this](quint64,const QJsonObject& document) {
             if(document.value("event")!="config")return;
             const auto actual=document.value("hardware_registers").toObject();
-            for(auto it=actual.begin();it!=actual.end();++it) {bool ok=false;const auto address=it.key().toUInt(&ok,0);if(ok)registers_[address]=quint32(it.value().toDouble());}
-            if(registers_.contains(0x661c))adapter_.setAi8Channel(int(registers_.value(0x661c)));
-            if(registers_.contains(0x662c))adapter_.setAi8PollIntervalMs(registers_.value(0x662c));
+            for(auto it=actual.begin();it!=actual.end();++it) {
+                bool ok=false;const auto address=it.key().toUInt(&ok,0);
+                if(ok && !FpgaExtensions::retiredRegister(address))registers_[address]=quint32(it.value().toDouble());
+            }
         });
     session_->flushWaveforms(); flushPresentation(); replaying_=false;
     emit connectionChanged(false,false,ok?QStringLiteral("离线会话已载入；USB 未连接"):error);

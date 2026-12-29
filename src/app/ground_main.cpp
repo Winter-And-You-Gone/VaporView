@@ -18,7 +18,6 @@
 #include <QWidget>
 #include <QIcon>
 #include <QDir>
-#include <QDoubleSpinBox>
 #include <QFile>
 #include <QFileInfo>
 #include <QLabel>
@@ -151,7 +150,7 @@ protected:
 
 bool startupDarkThemeEnabled()
 {
-    const QSettings settings(QStringLiteral("VaporView"), QStringLiteral("MainWindow"));
+    const QSettings settings(QStringLiteral("VaporViewImprove"), QStringLiteral("MainWindow"));
     return settings.value(QStringLiteral("dark_theme_enabled"), false).toBool();
 }
 
@@ -217,103 +216,6 @@ void showMainWindow(MainWindow& window, VaporView::StartupSplash *splash)
     }
 
     fadeInMainWindow(window);
-}
-
-void startAi8RemoteE2e(QApplication& app, MainWindow& window, const QString& outputPath)
-{
-    auto *pollTimer = new QTimer(&window);
-    pollTimer->setInterval(50);
-    auto *step = new int(0);
-    auto *startedMs = new qint64(QDateTime::currentMSecsSinceEpoch());
-    auto finish = [&app, outputPath, pollTimer, step, startedMs](bool success, const QString& detail) {
-        QFile output(outputPath);
-        if (output.open(QIODevice::WriteOnly | QIODevice::Truncate))
-        {
-            output.write(success ? QByteArrayLiteral("PASS\n") : QByteArrayLiteral("FAIL\n"));
-            output.write(detail.toUtf8());
-            output.write("\n");
-        }
-        pollTimer->stop();
-        delete step;
-        delete startedMs;
-        QTimer::singleShot(0, &app, [&app, success]() { app.exit(success ? 0 : 1); });
-    };
-    QObject::connect(pollTimer, &QTimer::timeout, &window,
-                     [&app, &window, pollTimer, step, startedMs, finish]() mutable {
-        const qint64 elapsed = QDateTime::currentMSecsSinceEpoch() - *startedMs;
-        if (elapsed > 30000)
-        {
-            const auto *readButton = window.findChild<QPushButton *>(
-                QStringLiteral("ai8ReadParametersButton"));
-            const auto *writeButton = window.findChild<QPushButton *>(
-                QStringLiteral("ai8WriteParametersButton"));
-            const auto *status = window.findChild<QLabel *>(QStringLiteral("ai8ProtocolStatus"));
-            finish(false,
-                   QStringLiteral("AI-8 remote UI E2E timed out at step %1; read=%2; write=%3; status=%4")
-                       .arg(*step)
-                       .arg(readButton && readButton->isEnabled())
-                       .arg(writeButton && writeButton->isEnabled())
-                       .arg(status ? status->text() : QStringLiteral("<missing>")));
-            return;
-        }
-        if (*step == 0)
-        {
-            if (!QMetaObject::invokeMethod(&window, "onTelemetryLinkClicked", Qt::DirectConnection))
-            {
-                finish(false, QStringLiteral("MainWindow connect action is unavailable"));
-                return;
-            }
-            *step = 1;
-            return;
-        }
-        auto *panel = window.findChild<QWidget *>(QStringLiteral("ai8TemperatureControllerPanel"));
-        auto *readButton = window.findChild<QPushButton *>(QStringLiteral("ai8ReadParametersButton"));
-        auto *writeButton = window.findChild<QPushButton *>(QStringLiteral("ai8WriteParametersButton"));
-        auto *status = window.findChild<QLabel *>(QStringLiteral("ai8ProtocolStatus"));
-        if (!panel || !readButton || !writeButton || !status)
-        {
-            finish(false, QStringLiteral("AI-8 parameter page controls are unavailable"));
-            return;
-        }
-        const QString statusText = status->text();
-        if (*step == 1 && readButton->isEnabled())
-        {
-            readButton->click();
-            *step = 2;
-            return;
-        }
-        if (*step == 2 && (statusText.contains(QStringLiteral("读取完成")) ||
-                           statusText.contains(QStringLiteral("Parameters were read"))))
-        {
-            auto *setpoint = panel->findChild<QDoubleSpinBox *>(QStringLiteral("ai8SetpointSpin"));
-            if (!setpoint || std::fabs(setpoint->value() - 25.0) > 0.001)
-            {
-                finish(false, QStringLiteral("AI-8 remote read did not load the simulated default"));
-                return;
-            }
-            setpoint->setValue(36.5);
-            if (!writeButton->isEnabled())
-            {
-                finish(false, QStringLiteral("AI-8 write action stayed disabled after read"));
-                return;
-            }
-            writeButton->click();
-            *step = 3;
-            return;
-        }
-        if (*step == 3 && (statusText.contains(QStringLiteral("回读确认")) ||
-                           statusText.contains(QStringLiteral("confirmed by read-back"))))
-        {
-            auto *setpoint = panel->findChild<QDoubleSpinBox *>(QStringLiteral("ai8SetpointSpin"));
-            if (!setpoint || std::fabs(setpoint->value() - 36.5) > 0.001)
-            {
-                finish(false, QStringLiteral("AI-8 remote write was not confirmed in the shared UI"));
-                return;
-            }
-            finish(true, QStringLiteral("AI-8 remote read/write/read-back passed"));
-        }
-    });
-    QTimer::singleShot(1200, pollTimer, [pollTimer]() { pollTimer->start(); });
 }
 
 struct RemoteDeviceE2eState
@@ -437,12 +339,12 @@ void startRemoteDeviceE2e(QApplication& app, MainWindow& window, const QString& 
             auto *statusLabel = window.findChild<QLabel *>(QStringLiteral("deviceRemoteSkyConfigStatus"));
             auto *epsilonPort = window.findChild<QComboBox *>(QStringLiteral("deviceEpsilonPortCombo"));
             auto *epsilonBaud = window.findChild<QComboBox *>(QStringLiteral("deviceEpsilonBaudCombo"));
-            auto *ai8Port = window.findChild<QComboBox *>(QStringLiteral("deviceAi8TemperaturePortCombo"));
-            auto *ai8Baud = window.findChild<QComboBox *>(QStringLiteral("deviceAi8TemperatureBaudCombo"));
-            auto *ai8Rate = window.findChild<QComboBox *>(QStringLiteral("deviceAi8TemperatureRateCombo"));
+            auto *tecPort = window.findChild<QComboBox *>(QStringLiteral("deviceTemperaturePortCombo"));
+            auto *tecBaud = window.findChild<QComboBox *>(QStringLiteral("deviceTemperatureBaudCombo"));
+            auto *tecRate = window.findChild<QComboBox *>(QStringLiteral("deviceTemperatureRateCombo"));
             if (!pageStack || !deviceConfigPage || !statusLabel ||
                 !epsilonPort || !epsilonBaud ||
-                !ai8Port || !ai8Baud || !ai8Rate)
+                !tecPort || !tecBaud || !tecRate)
             {
                 finish(false, QStringLiteral("Remote Device Config widgets are unavailable"));
                 return;
@@ -450,7 +352,7 @@ void startRemoteDeviceE2e(QApplication& app, MainWindow& window, const QString& 
             pageStack->setCurrentWidget(deviceConfigPage);
             QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
             if (epsilonPort->isEnabled() || epsilonBaud->isEnabled() ||
-                ai8Port->isEnabled() || ai8Baud->isEnabled() || ai8Rate->isEnabled())
+                tecPort->isEnabled() || tecBaud->isEnabled() || tecRate->isEnabled())
             {
                 finish(false, QStringLiteral("Remote Device Config fields were editable before SkyConfig was loaded"));
                 return;
@@ -475,26 +377,25 @@ void startRemoteDeviceE2e(QApplication& app, MainWindow& window, const QString& 
             auto *statusLabel = window.findChild<QLabel *>(QStringLiteral("deviceRemoteSkyConfigStatus"));
             auto *epsilonPort = window.findChild<QComboBox *>(QStringLiteral("deviceEpsilonPortCombo"));
             auto *epsilonBaud = window.findChild<QComboBox *>(QStringLiteral("deviceEpsilonBaudCombo"));
-            auto *ai8Port = window.findChild<QComboBox *>(QStringLiteral("deviceAi8TemperaturePortCombo"));
-            auto *ai8Baud = window.findChild<QComboBox *>(QStringLiteral("deviceAi8TemperatureBaudCombo"));
-            auto *ai8Rate = window.findChild<QComboBox *>(QStringLiteral("deviceAi8TemperatureRateCombo"));
+            auto *tecPort = window.findChild<QComboBox *>(QStringLiteral("deviceTemperaturePortCombo"));
+            auto *tecBaud = window.findChild<QComboBox *>(QStringLiteral("deviceTemperatureBaudCombo"));
+            auto *tecRate = window.findChild<QComboBox *>(QStringLiteral("deviceTemperatureRateCombo"));
             const bool configAutoLoaded =
                 statusLabel &&
                 statusLabel->property("status").toString() == QStringLiteral("success") &&
                 epsilonPort && epsilonPort->isEnabled() &&
                 epsilonBaud && epsilonBaud->isEnabled() &&
-                ai8Port && ai8Port->isEnabled() &&
-                ai8Baud && ai8Baud->isEnabled() &&
-                ai8Rate && ai8Rate->isEnabled() &&
+                tecPort && tecPort->isEnabled() &&
+                tecBaud && tecBaud->isEnabled() &&
+                tecRate && tecRate->isEnabled() &&
                 !epsilonPort->currentText().trimmed().isEmpty() &&
-                !ai8Port->currentText().trimmed().isEmpty();
+                !tecPort->currentText().trimmed().isEmpty();
             state->deviceConfigAutoLoaded = state->deviceConfigAutoLoaded || configAutoLoaded;
             if (!controller->isOpen() ||
                 !configAutoLoaded ||
                 !controller->statusFresh(nowMs) ||
                 controller->deviceState(VaporView::SkyDeviceId::Epsilon) != VaporView::DeviceState::Connected ||
-                controller->deviceState(VaporView::SkyDeviceId::Tec103InSitu) != VaporView::DeviceState::Connected ||
-                controller->deviceState(VaporView::SkyDeviceId::Ai8TemperatureController) != VaporView::DeviceState::Connected)
+                controller->deviceState(VaporView::SkyDeviceId::Tec103InSitu) != VaporView::DeviceState::Connected)
             {
                 return;
             }
@@ -640,37 +541,7 @@ void startRemoteDeviceE2e(QApplication& app, MainWindow& window, const QString& 
             {
                 return;
             }
-            VaporView::Ai8TemperatureControllerProtocol::Selection selection;
-            selection.channel = 3;
-            selection.inputGroup = 2;
-            selection.outputGroup = 2;
-            state->pendingDeviceRequest = controller->readAi8Page(
-                VaporView::Ai8TemperatureControllerProtocol::Page::Channel, selection);
-            if (state->pendingDeviceRequest == 0)
-            {
-                finish(false, QStringLiteral("AI-8 read request was not sent"));
-                return;
-            }
-            state->step = 9;
-            return;
-        }
-        if (state->step == 9)
-        {
-            if (!state->deviceResponses.contains(state->pendingDeviceRequest))
-            {
-                return;
-            }
-            const VaporView::DeviceOperationResponse response =
-                state->deviceResponses.take(state->pendingDeviceRequest);
-            VaporView::Ai8TemperatureControllerProtocol::PageData page;
-            if (response.error_code != VaporView::CommandErrorCode::Ok ||
-                !VaporView::TelemetryCodec::parseAi8PageData(response.payload, page) ||
-                std::fabs(page.channel.setpointC - 26.5) > 0.001)
-            {
-                finish(false, QStringLiteral("AI-8 remote read did not return simulation defaults"));
-                return;
-            }
-            finish(true, QStringLiteral("Remote EPSILON, RTCM, TEC103, and AI-8 E2E passed"));
+            finish(true, QStringLiteral("Remote navigation, RTCM and TEC103 E2E passed"));
         }
     });
     QTimer::singleShot(1200, pollTimer, [pollTimer]() { pollTimer->start(); });
@@ -713,7 +584,7 @@ int runApplication(int argc, char *argv[])
 
     app.setApplicationName("VaporView");
     app.setApplicationVersion("1.0.23");
-    app.setOrganizationName("VaporView");
+    app.setOrganizationName("VaporViewImprove");
     VaporView::LogService logService(QStringLiteral("VaporView"));
     logService.installQtMessageHandler();
     VaporView::writeLifecycleBreadcrumb("logging_initialized");
@@ -740,8 +611,6 @@ int runApplication(int argc, char *argv[])
     qRegisterMetaType<VaporView::DeviceStatusItem>("VaporView::DeviceStatusItem");
     qRegisterMetaType<VaporView::TelemetryStatus>("VaporView::TelemetryStatus");
     qRegisterMetaType<VaporView::TemperatureControllerData>("VaporView::TemperatureControllerData");
-    qRegisterMetaType<VaporView::Ai8TemperatureControllerProtocol::LiveData>(
-        "VaporView::Ai8TemperatureControllerProtocol::LiveData");
     qRegisterMetaType<VaporView::DeviceOperationResponse>("VaporView::DeviceOperationResponse");
     qRegisterMetaType<VaporView::CommandAck>("VaporView::CommandAck");
     qRegisterMetaType<VaporView::CommandId>("VaporView::CommandId");
@@ -762,9 +631,6 @@ int runApplication(int argc, char *argv[])
     QCommandLineOption skySimulateOption(QStringLiteral("sky-simulate-data"), QStringLiteral("Generate simulated sky data"));
     QCommandLineOption skyWaveHostOption(QStringLiteral("sky-wave-host"), QStringLiteral("Sky TCP wave host"), QStringLiteral("host"), QStringLiteral("127.0.0.1"));
     QCommandLineOption skyWavePortOption(QStringLiteral("sky-wave-port"), QStringLiteral("Sky TCP wave port"), QStringLiteral("port"), QStringLiteral("8888"));
-    QCommandLineOption ai8RemoteE2eOption(QStringLiteral("ai8-remote-e2e-output"),
-                                           QStringLiteral("Run the AI-8 remote UI E2E and write a result file"),
-                                           QStringLiteral("path"));
     QCommandLineOption remoteDeviceE2eOption(QStringLiteral("remote-device-e2e-output"),
                                              QStringLiteral("Run the remote device E2E and write a result file"),
                                              QStringLiteral("path"));
@@ -777,7 +643,7 @@ int runApplication(int argc, char *argv[])
                        telemetryTransportOption, telemetryHostOption, telemetryTcpPortOption,
                        skyConfigOption,
                        skySimulateOption, skyWaveHostOption, skyWavePortOption,
-                       ai8RemoteE2eOption, remoteDeviceE2eOption});
+                       remoteDeviceE2eOption});
     VaporView::addSimulatorModeOptions(parser);
     parser.process(app);
 
@@ -787,7 +653,7 @@ int runApplication(int argc, char *argv[])
         virtualFpgaPort = parser.value(virtualFpgaPortOption).toUShort(&validPort);
         if (!parser.isSet(virtualFpgaOption) || !validPort || !virtualFpgaPort ||
             parser.value(modeOption).compare(QStringLiteral("ground"), Qt::CaseInsensitive) != 0 ||
-            parser.isSet(ai8RemoteE2eOption) || parser.isSet(remoteDeviceE2eOption)) {
+            parser.isSet(remoteDeviceE2eOption)) {
             qCritical("虚拟 FPGA 仅支持地面模式，请启用 --virtual-fpga，指定 1 到 65535 的 TCP 端口，并关闭远程设备端到端测试。");
             return requestProcessExit(2, "invalid_virtual_fpga_options");
         }
@@ -803,7 +669,7 @@ int runApplication(int argc, char *argv[])
             logService.publish(VaporView::LogLevel::Critical,
                                QStringLiteral("App"),
                                QStringLiteral("startup.arguments"),
-                               QStringLiteral("启动参数无效：遥测传输方式只能是 tcp 或 serial。"),
+                               QStringLiteral("启动参数无效：数传传输方式只能是 tcp 或 serial。"),
                                {{QStringLiteral("event"), QStringLiteral("startup_argument_invalid")},
                                 {QStringLiteral("error_code"), QStringLiteral("INVALID_TELEMETRY_TRANSPORT")},
                                 {QStringLiteral("argument"), QStringLiteral("--telemetry-transport")},
@@ -816,7 +682,7 @@ int runApplication(int argc, char *argv[])
             logService.publish(VaporView::LogLevel::Info,
                                QStringLiteral("App"),
                                QStringLiteral("startup.arguments"),
-                               QStringLiteral("已按兼容规则选择串口遥测。"),
+                               QStringLiteral("已按兼容规则选择串口数传。"),
                                {{QStringLiteral("event"), QStringLiteral("startup_argument_compatibility_mode")},
                                 {QStringLiteral("argument"), QStringLiteral("--telemetry-port")},
                                 {QStringLiteral("selected_transport"), QStringLiteral("serial")}});
@@ -832,7 +698,7 @@ int runApplication(int argc, char *argv[])
             logService.publish(VaporView::LogLevel::Critical,
                                QStringLiteral("App"),
                                QStringLiteral("startup.arguments"),
-                               QStringLiteral("启动参数无效：串口遥测速率必须为正整数。"),
+                               QStringLiteral("启动参数无效：串口数传速率必须为正整数。"),
                                {{QStringLiteral("event"), QStringLiteral("startup_argument_invalid")},
                                 {QStringLiteral("error_code"), QStringLiteral("INVALID_TELEMETRY_BAUD")},
                                 {QStringLiteral("argument"), QStringLiteral("--telemetry-baud")},
@@ -852,7 +718,7 @@ int runApplication(int argc, char *argv[])
             logService.publish(VaporView::LogLevel::Critical,
                                QStringLiteral("App"),
                                QStringLiteral("startup.arguments"),
-                               QStringLiteral("启动参数无效：串口遥测必须提供串口名称。"),
+                               QStringLiteral("启动参数无效：串口数传必须提供串口名称。"),
                                {{QStringLiteral("event"), QStringLiteral("startup_argument_missing")},
                                 {QStringLiteral("error_code"), QStringLiteral("MISSING_TELEMETRY_PORT")},
                                 {QStringLiteral("argument"), QStringLiteral("--telemetry-port")},
@@ -865,7 +731,7 @@ int runApplication(int argc, char *argv[])
             logService.publish(VaporView::LogLevel::Critical,
                                QStringLiteral("App"),
                                QStringLiteral("startup.arguments"),
-                               QStringLiteral("启动参数无效：TCP 遥测端口必须在 1 到 65535 之间。"),
+                               QStringLiteral("启动参数无效：TCP 数传端口必须在 1 到 65535 之间。"),
                                {{QStringLiteral("event"), QStringLiteral("startup_argument_invalid")},
                                 {QStringLiteral("error_code"), QStringLiteral("INVALID_TELEMETRY_TCP_PORT")},
                                 {QStringLiteral("argument"), QStringLiteral("--telemetry-tcp-port")},
@@ -959,10 +825,6 @@ int runApplication(int argc, char *argv[])
         });
     });
 
-    if (parser.isSet(ai8RemoteE2eOption))
-    {
-        startAi8RemoteE2e(app, mainWindow, parser.value(ai8RemoteE2eOption));
-    }
     if (parser.isSet(remoteDeviceE2eOption))
     {
         startRemoteDeviceE2e(app, mainWindow, parser.value(remoteDeviceE2eOption));

@@ -629,16 +629,23 @@ int main(int argc, char **argv)
     config.ai8_temperature_controller = {true, QStringLiteral("/dev/test-ai8"), 19200, 5.0, 5};
     {
         auto legacy = config.toJson();
-        legacy.remove("tec103_remote");
+        for (const auto* key : {"tec103_remote", "lidar", "ai8_temperature_controller"}) {
+            require(!legacy.contains(key), "retired devices are not persisted");
+            legacy[key] = QJsonObject{{"enabled", true}};
+        }
+        auto fpga = legacy["fpga"].toObject();
+        fpga["tec103_startup_ports"] = 3;
+        legacy["fpga"] = fpga;
         VaporView::SkyConfig migrated;
         require(VaporView::SkyConfig::fromJson(legacy, migrated) &&
                     migrated.temperature_controller == config.temperature_controller &&
-                    !migrated.tec103_remote.enabled,
+                !migrated.tec103_remote.enabled && !migrated.lidar.enabled && !migrated.ai8_temperature_controller.enabled &&
+                migrated.fpga.tec103StartupPorts == 1 && migrated.fpga.configuration.navigationDevice() == 1,
                 "legacy controller settings migrate to the in situ endpoint only");
         require(VaporView::SkyConfig::fromJson(config.toJson(), migrated) &&
-                    migrated.tec103_remote == config.tec103_remote &&
+                !migrated.tec103_remote.enabled &&
                     migrated.temperature_controller == config.temperature_controller,
-                "both independent TEC103 configurations round trip");
+                "only the in-situ TEC103 configuration round trips");
     }
     config.wave_tcp.enabled = true;
     config.bmp390={true,QStringLiteral("/dev/internal-bmp"),115200,1.0,{}};
@@ -670,15 +677,13 @@ int main(int argc, char **argv)
     generateSimulatedData(manager);
 
     const QVector<VaporView::DeviceStatusItem> statuses = manager.allStatuses();
-    require(statuses.size() == 10 && internalSamples==2, "allStatuses covers independent internal devices and both produce readings");
+    require(statuses.size() == 7 && internalSamples==2, "allStatuses covers independent internal devices and both produce readings");
     requireConnectedWithData(manager,VaporView::SkyDeviceId::Bmp390);
     requireConnectedWithData(manager,VaporView::SkyDeviceId::Sht45);
     for (VaporView::SkyDeviceId id : {VaporView::SkyDeviceId::Epsilon,
                                       VaporView::SkyDeviceId::Ptb,
                                       VaporView::SkyDeviceId::Hc2a,
-                                      VaporView::SkyDeviceId::Lidar,
-                                      VaporView::SkyDeviceId::Tec103InSitu, VaporView::SkyDeviceId::Tec103Remote,
-                                      VaporView::SkyDeviceId::Ai8TemperatureController,
+                                      VaporView::SkyDeviceId::Tec103InSitu,
                                       VaporView::SkyDeviceId::WaveTcp})
     {
         require(hasStatus(statuses, id), "allStatuses contains formal device");
@@ -693,13 +698,10 @@ int main(int argc, char **argv)
             "simulated pressure data is valid");
     require(manager.latestHc2a().valid && std::fabs(manager.latestHc2a().humidity) > 1.0,
             "simulated humidity data is valid");
-    require(manager.latestLidar().valid && manager.latestLidar().distance_m > 0.0,
-            "simulated lidar data is valid");
+    require(!manager.latestLidar().valid, "no simulated lidar");
     require(manager.latestTemperatureController().valid,
             "simulated RD105 data is valid");
-    require(manager.latestAi8TemperatureController().valid &&
-                manager.latestAi8TemperatureController().controlStatesValid,
-            "simulated AI-8 data is valid");
+    require(!manager.latestAi8TemperatureController().valid, "no simulated AI-8");
     require(!manager.latestWaveform().isEmpty() && !manager.latestRawWaveform().isEmpty(),
             "simulated Wave TCP data is valid");
 
@@ -712,13 +714,15 @@ int main(int argc, char **argv)
                 error == VaporView::CommandErrorCode::InvalidPayload,
             "RD105 simulated command rejects invalid channel");
     generateSimulatedData(manager);
-    require(manager.setTemperatureTarget(2, 28.5, &error), "remote TEC103 target accepted");
+    require(!manager.setTemperatureTarget(2, 28.5, &error) && !manager.restoreTemperatureFactoryDefaults(&error, 2),
+            "remote TEC103 writes and reset rejected");
     generateSimulatedData(manager);
-    require(manager.latestTemperatureController().channels[1].target_temperature_c == 28.5,
-            "remote TC1 maps to second channel");
-    require(manager.disconnectDevice(VaporView::SkyDeviceId::Tec103Remote) &&
-            !manager.latestTemperatureController().endpoints[1].valid &&
-            !manager.setTemperatureTarget(2, 17, &error), "offline remote rejects writes independently");
+    require(!manager.latestTemperatureController().endpoints[1].valid, "remote sample stays invalid");
+    for (auto id : {VaporView::SkyDeviceId::Lidar, VaporView::SkyDeviceId::Tec103Remote, VaporView::SkyDeviceId::Ai8TemperatureController}) {
+        require(!hasStatus(statuses, id) && !manager.connectDevice(id, &error) && !manager.reconnectDevice(id, &error) &&
+                !manager.disconnectDevice(id, &error) && error == VaporView::CommandErrorCode::InvalidDeviceId,
+                "retired devices reject all connection commands");
+    }
     const VaporView::TemperatureControllerData rd105 = manager.latestTemperatureController();
     require(std::fabs(rd105.channels[0].target_temperature_c - 31.0) < 0.000001 &&
                 rd105.channels[0].output_enabled,
@@ -823,138 +827,32 @@ int main(int argc, char **argv)
     ai8Selection.inputGroup = 2;
     ai8Selection.outputGroup = 2;
     VaporView::Ai8TemperatureControllerProtocol::PageData ai8Page;
-    require(manager.readAi8Page(VaporView::Ai8TemperatureControllerProtocol::Page::Channel,
-                                ai8Selection,
-                                ai8Page,
-                                &error,
-                                &operationMessage) &&
-                error == VaporView::CommandErrorCode::Ok &&
-                std::fabs(ai8Page.channel.setpointC - 30.0) < 0.000001,
-            "AI-8 simulated page read succeeds");
-    ai8Page.channel.setpointC = 37.5;
-    VaporView::Ai8TemperatureControllerProtocol::PageData confirmedAi8Page;
-    require(manager.writeAi8Page(ai8Page, confirmedAi8Page, &error, &operationMessage) &&
-                error == VaporView::CommandErrorCode::Ok &&
-                std::fabs(confirmedAi8Page.channel.setpointC - 37.5) < 0.000001,
-            "AI-8 simulated page write and read-back succeeds");
-    VaporView::Ai8TemperatureControllerProtocol::PageData readBackAi8Page;
-    require(manager.readAi8Page(VaporView::Ai8TemperatureControllerProtocol::Page::Channel,
-                                ai8Selection,
-                                readBackAi8Page,
-                                &error,
-                                &operationMessage) &&
-                std::fabs(readBackAi8Page.channel.setpointC - 37.5) < 0.000001,
-            "AI-8 simulated read reflects written value");
-    {
-        using namespace VaporView::Ai8TemperatureControllerProtocol;
-        PageData changes;
-        changes.selection = ai8Selection;
-        changes.writeFields = writeFieldBit(WriteField::ProportionalBand);
-        changes.channel.proportionalBand = 16.0;
-        require(manager.writeAi8Page(changes, confirmedAi8Page, &error, &operationMessage) &&
-                    confirmedAi8Page.channel.proportionalBand == 16.0 &&
-                    confirmedAi8Page.channel.setpointC == 37.5,
-                "The simulated masked write preserves the unrelated setpoint");
-    }
-    VaporView::Ai8TemperatureControllerProtocol::Selection otherChannel = ai8Selection;
-    otherChannel.channel = 3;
-    require(manager.readAi8Page(VaporView::Ai8TemperatureControllerProtocol::Page::Channel,
-                                otherChannel,
-                                readBackAi8Page,
-                                &error,
-                                &operationMessage) &&
-                std::fabs(readBackAi8Page.channel.setpointC - 26.5) < 0.000001,
-            "AI-8 simulated channel state is isolated by selection");
+    using Page = VaporView::Ai8TemperatureControllerProtocol::Page;
+    VaporView::Ai8TemperatureControllerProtocol::PageData confirmed;
+    require(!manager.readAi8Page(Page::Channel, ai8Selection, ai8Page, &error, &operationMessage) &&
+            !manager.writeAi8Page(ai8Page, confirmed, &error, &operationMessage) &&
+            !manager.restoreAi8FactoryDefaults(Page::Channel, ai8Selection, confirmed, &error, &operationMessage) &&
+            error == VaporView::CommandErrorCode::InvalidDeviceId, "legacy page APIs stay disabled");
 
-    VaporView::Ai8TemperatureControllerProtocol::PageData inputPage;
-    require(manager.readAi8Page(VaporView::Ai8TemperatureControllerProtocol::Page::InputGroup,
-                                ai8Selection,
-                                inputPage,
-                                &error,
-                                &operationMessage),
-            "AI-8 simulated input-group page read succeeds");
-    inputPage.input.filter = 7;
-    require(manager.writeAi8Page(inputPage, confirmedAi8Page, &error, &operationMessage) &&
-                confirmedAi8Page.input.filter == 7,
-            "AI-8 simulated input-group write and read-back succeeds");
-
-    VaporView::Ai8TemperatureControllerProtocol::PageData outputPage;
-    require(manager.readAi8Page(VaporView::Ai8TemperatureControllerProtocol::Page::OutputGroup,
-                                ai8Selection,
-                                outputPage,
-                                &error,
-                                &operationMessage),
-            "AI-8 simulated output-group page read succeeds");
-    outputPage.output.outputHighPercent = 101;
-    require(manager.writeAi8Page(outputPage, confirmedAi8Page, &error, &operationMessage) &&
-                confirmedAi8Page.output.outputHighPercent == 101,
-            "AI-8 simulated output-group write and read-back succeeds");
-
-    VaporView::Ai8TemperatureControllerProtocol::PageData globalPage;
-    require(manager.readAi8Page(VaporView::Ai8TemperatureControllerProtocol::Page::Global,
-                                ai8Selection,
-                                globalPage,
-                                &error,
-                                &operationMessage),
-            "AI-8 simulated global page read succeeds");
-    globalPage.global.address = 7;
-    require(manager.writeAi8Page(globalPage, confirmedAi8Page, &error, &operationMessage) &&
-                confirmedAi8Page.global.address == 7,
-            "AI-8 simulated global write and read-back succeeds");
-
-    auto invalidAi8Page = ai8Page;
-    invalidAi8Page.output.outputHighPercent = 106;
-    require(!manager.writeAi8Page(invalidAi8Page, confirmedAi8Page, &error, &operationMessage) &&
-                error == VaporView::CommandErrorCode::InvalidPayload,
-            "AI-8 simulated write rejects invalid values");
-    require(manager.restoreAi8FactoryDefaults(
-                VaporView::Ai8TemperatureControllerProtocol::Page::Channel,
-                ai8Selection,
-                confirmedAi8Page,
-                &error,
-                &operationMessage) &&
-                error == VaporView::CommandErrorCode::Ok &&
-                std::fabs(confirmedAi8Page.channel.setpointC - 30.0) < 0.000001,
-            "AI-8 simulated factory reset restores defaults");
-
-    int ai8DisconnectLogCount = 0;
+    int disconnectLogCount = 0;
     QObject::connect(&manager, &VaporView::SkyDeviceManager::logRecord,
                      [&](const VaporView::LogRecord& record) {
                          if (record.fields.value(QStringLiteral("event")).toString() ==
                                  QStringLiteral("device_disconnected") &&
                              record.fields.value(QStringLiteral("device_id")).toString() ==
-                                 VaporView::skyDeviceIdName(VaporView::SkyDeviceId::Ai8TemperatureController))
+                    VaporView::skyDeviceIdName(VaporView::SkyDeviceId::Ptb))
                          {
-                             ++ai8DisconnectLogCount;
+                             ++disconnectLogCount;
                          }
                      });
 
-    require(manager.disconnectDevice(VaporView::SkyDeviceId::Ai8TemperatureController, &error) &&
-                error == VaporView::CommandErrorCode::Ok,
-            "AI-8 simulated disconnect succeeds");
-    require(ai8DisconnectLogCount == 1,
-            "AI-8 simulated disconnect publishes one disconnect log");
-    require(manager.disconnectDevice(VaporView::SkyDeviceId::Ai8TemperatureController, &error) &&
-                error == VaporView::CommandErrorCode::Ok,
-            "AI-8 simulated repeated disconnect succeeds");
-    require(ai8DisconnectLogCount == 1,
-            "AI-8 simulated repeated disconnect is log-idempotent");
-    require(manager.status(VaporView::SkyDeviceId::Ai8TemperatureController).state ==
-                VaporView::DeviceState::Disconnected,
-            "AI-8 simulated status is disconnected");
-    require(!manager.latestAi8TemperatureController().valid,
-            "AI-8 simulated data invalidates on disconnect");
+    require(manager.disconnectDevice(VaporView::SkyDeviceId::Ptb, &error) &&
+            manager.disconnectDevice(VaporView::SkyDeviceId::Ptb, &error) && disconnectLogCount == 1,
+            "duplicate disconnect logs only one transition");
+    require(!manager.latestPtb().valid && manager.reconnectDevice(VaporView::SkyDeviceId::Ptb, &error),
+            "disconnect invalidates pressure and allows reconnect");
     generateSimulatedData(manager);
-    require(!manager.latestAi8TemperatureController().valid,
-            "AI-8 simulated data stays invalid while disconnected");
-
-    require(manager.reconnectDevice(VaporView::SkyDeviceId::Ai8TemperatureController, &error) &&
-                error == VaporView::CommandErrorCode::Ok,
-            "AI-8 simulated reconnect succeeds");
-    generateSimulatedData(manager);
-    requireConnectedWithData(manager, VaporView::SkyDeviceId::Ai8TemperatureController);
-    require(manager.latestAi8TemperatureController().valid,
-            "AI-8 simulated data resumes after reconnect");
+    requireConnectedWithData(manager, VaporView::SkyDeviceId::Ptb);
     VaporView::DeviceOperationRequest settingsRequest;
     settingsRequest.device_id = VaporView::SkyDeviceId::Epsilon;
     settingsRequest.operation = VaporView::DeviceOperation::ReadEpsilonSettings;
@@ -992,16 +890,16 @@ int main(int argc, char **argv)
     require(manager.prepareEpsilonOperation(settingsRequest, {}, {}, {}, dgnss)() == VaporView::CommandErrorCode::UnknownCommand && dgnss->values.empty(),
             "simulation refuses fabricated D4G account and modem fields");
 
-    const int logCountBeforeShutdown = ai8DisconnectLogCount;
+    const int logCountBeforeShutdown = disconnectLogCount;
     manager.setSimulateData(false);
     manager.shutdown(false);
-    require(ai8DisconnectLogCount == logCountBeforeShutdown,
+    require(disconnectLogCount == logCountBeforeShutdown,
             "silent shutdown suppresses per-device disconnect logs");
 
     VaporView::SkyConfig disabledAi8 = manager.config();
-    disabledAi8.ai8_temperature_controller.enabled = false;
+    disabledAi8.ai8_temperature_controller.enabled = true;
     const VaporView::ApplyConfigResult result = manager.applyConfig(disabledAi8);
-    require(result.success, "simulated apply config succeeds");
+    require(result.success && !manager.config().ai8_temperature_controller.enabled, "apply cannot restore AI-8");
     require(manager.status(VaporView::SkyDeviceId::Ai8TemperatureController).state ==
                 VaporView::DeviceState::Disabled,
             "AI-8 simulated apply disable updates status");

@@ -2,6 +2,7 @@
 #include <QPointer>
 
 #include "TelemetryCodec.h"
+#include "ground/devices/TemperatureCommandState.h"
 #include "ground/devices/RemoteSkyController.h"
 
 #include <utility>
@@ -91,7 +92,7 @@ Rd105DeviceSession::Rd105DeviceSession(LocalAdapter localAdapter,
             this, [this](bool open) {
                 if (!open)
                 {
-                    remote_endpoints_ = 0;
+                    remote_in_situ_available_ = false;
                     failActive(Rd105OperationOutcome::Disconnected,
                                english_ ? QStringLiteral("Remote Sky disconnected during the TEC103 command.")
                                         : QStringLiteral("TEC103 命令执行期间天空端链路已断开。"));
@@ -141,44 +142,32 @@ void Rd105DeviceSession::setLocalAvailable(bool available, const QString& detail
 
 void Rd105DeviceSession::setRemoteAvailable(bool available, const QString& detail)
 {
-    setRemoteEndpoints(available, available, detail);
+    setRemoteEndpoints(available, false, detail);
 }
 
-void Rd105DeviceSession::setRemoteEndpoints(bool inSitu, bool remote, const QString& detail)
+void Rd105DeviceSession::setRemoteEndpoints(bool inSitu, bool /*remote*/, const QString& detail)
 {
-    remote_endpoints_ = (inSitu ? 1 : 0) | (remote ? 2 : 0);
+    remote_in_situ_available_ = inSitu;
     remote_detail_ = detail;
-    if (backend_ == Rd105Backend::Remote && !fpga_call_) {
-        const auto pending = pending_commands_.values();
-        for (const auto& command : pending) {
-            const auto id = command.payload.device_id;
-            if (id == SkyDeviceId::Tec103Remote ? remote : id == SkyDeviceId::Tec103InSitu ? inSitu : remote_endpoints_ != 0)
-                continue;
-            if (!pending_commands_.remove(command.request_id)) continue;
-            remote_sequence_to_request_.remove(command.remote_sequence);
-            finishPending(command, Rd105OperationOutcome::Disconnected, CommandErrorCode::DeviceNotConnected,
-                          english_ ? QStringLiteral("Remote Sky TEC103 is disconnected or stale.")
-                                   : QStringLiteral("天空端 TEC103 已断开或数据已过期。"));
-        }
+    if (!inSitu && backend_ == Rd105Backend::Remote && !fpga_call_)
+    {
+        failActive(Rd105OperationOutcome::Disconnected,
+                   english_ ? QStringLiteral("Remote Sky TEC103 is disconnected or stale.")
+                            : QStringLiteral("天空端 TEC103 已断开或数据已过期。"));
     }
     refreshAvailability();
 }
 
 bool Rd105DeviceSession::operationsAvailable(SkyDeviceId device) const
 {
-    for (const auto& pending : pending_commands_) {
-        if (fpga_call_ || device == SkyDeviceId::TemperatureController ||
-            pending.payload.device_id == SkyDeviceId::TemperatureController ||
-            pending.payload.device_id == device)
-            return false;
-    }
+    if (!isInSituTemperatureDevice(device) || operationPending())
+        return false;
     if(fpga_call_)return fpga_available_;
     if (backend_ == Rd105Backend::Local)
     {
         return local_available_ && local_adapter_.sendCommand;
     }
-    const int mask = device == SkyDeviceId::Tec103Remote ? 2 : device == SkyDeviceId::Tec103InSitu ? 1 : 3;
-    return (remote_endpoints_ & mask) && remote_controller_ && remote_controller_->isOpen();
+    return remote_in_situ_available_ && remote_controller_ && remote_controller_->isOpen();
 }
 
 bool Rd105DeviceSession::operationPending() const
@@ -196,6 +185,16 @@ quint64 Rd105DeviceSession::sendCommand(
     pending.backend = backend_;
     pending.command = command;
     pending.payload = payload;
+
+    if (!isInSituTemperatureCommand(command, payload))
+    {
+        finishPending(pending, Rd105OperationOutcome::Unsupported,
+                      isInSituTemperatureDevice(payload.device_id) ? CommandErrorCode::InvalidPayload
+                                                                   : CommandErrorCode::InvalidDeviceId,
+                      english_ ? QStringLiteral("Only in-situ TEC103 TC1 commands are supported.")
+                               : QStringLiteral("仅支持原位 TEC103 TC1 命令。"));
+        return pending.request_id;
+    }
 
     if (!operationsAvailable(payload.device_id))
     {

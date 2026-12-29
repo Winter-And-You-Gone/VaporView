@@ -185,7 +185,7 @@ int main(int argc, char *argv[])
     app.setApplicationName("VaporViewSkyCore");
 #endif
     app.setApplicationVersion("1.0.23");
-    app.setOrganizationName("VaporView");
+    app.setOrganizationName("VaporViewImprove");
     VaporView::LogService logService(app.applicationName());
     logService.installQtMessageHandler();
     registerTelemetryMetaTypes();
@@ -240,7 +240,7 @@ int main(int argc, char *argv[])
     if (!parser.isSet(telemetryTransportOption) && parser.isSet(telemetryPortOption))
     {
         transport = VaporView::TelemetryTransportType::Serial;
-        QTextStream(stdout) << "兼容模式：未指定 --telemetry-transport 时，--telemetry-port 将选择串口遥测。\n";
+        QTextStream(stdout) << "兼容模式：未指定 --telemetry-transport 时，--telemetry-port 将选择串口数传。\n";
     }
     options.telemetry_transport = transport;
     options.telemetry_host = parser.value(telemetryHostOption);
@@ -283,7 +283,7 @@ int main(int argc, char *argv[])
     if (options.telemetry_transport == VaporView::TelemetryTransportType::Serial &&
         options.telemetry_port.trimmed().isEmpty())
     {
-        QTextStream(stderr) << "串口遥测必须指定 --telemetry-port。\n";
+        QTextStream(stderr) << "串口数传必须指定 --telemetry-port。\n";
         return 2;
     }
     if (options.telemetry_transport == VaporView::TelemetryTransportType::Tcp &&

@@ -56,14 +56,14 @@ void iqWaveformChoices()
     }
     check(!recorder.stop().writeFailed,"IQ choices recording drains");
     const auto metadata=SessionLoader::loadMetadata(directory);auto result=SessionWaveformRepository::loadCatalog(metadata.metadata);
-    check(result.success && result.catalog.fpgaChoices.size()==14,"each DLIA lane exposes normalized H2 plus raw H1/H2 and all four IQ components");
+    check(result.success && result.catalog.fpgaChoices.size()==7,"only DLIA0 exposes normalized H2, raw H1/H2 and all four IQ components");
     check(result.catalog.fpgaComponent==6,"FPGA replay selects normalized H2 by default");
     const float expected[]{13,5,3,4,5,12};
     for(int i=0;i<result.catalog.fpgaChoices.size();++i) {
         check(SessionWaveformRepository::selectFpgaWaveform(result.catalog,i),"IQ choice selects");
         const auto frame=SessionWaveformRepository::readFrame(result.catalog,0);
-        const float offset=result.catalog.fpgaSource==0x31?100:0;
-        const float value=result.catalog.fpgaComponent==6 ? (13+offset)/(5+offset) : expected[result.catalog.fpgaComponent]+offset;
+        check(result.catalog.fpgaSource==0x30,"legacy DLIA1 is not mapped to the in-situ lane");
+        const float value=result.catalog.fpgaComponent==6 ? 13.f/5.f : expected[result.catalog.fpgaComponent];
         check(frame.success && frame.samples==QVector<float>{value},"normalized replay and raw diagnostic components preserve independent lane values");
     }
     auto retained = result.catalog;

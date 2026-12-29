@@ -196,7 +196,7 @@ int main(int argc, char** argv)
     if (hasImageryAndDem)
     {
         QSettings mapSettings(QSettings::defaultFormat(), QSettings::UserScope,
-                              QStringLiteral("VaporView"), QStringLiteral("Map3D"));
+                              QStringLiteral("VaporViewImprove"), QStringLiteral("Map3D"));
         mapSettings.setValue(QStringLiteral("lastEarthFile"), imageryEarthPath);
         mapSettings.sync();
     }
@@ -384,14 +384,14 @@ int main(int argc, char** argv)
                     && openAerialMap->isChecked(), QStringLiteral("OpenAerialMap can be selected without a key"));
         {
             QSettings mapSettings(QSettings::defaultFormat(), QSettings::UserScope,
-                                  QStringLiteral("VaporView"), QStringLiteral("Map3D"));
+                                  QStringLiteral("VaporViewImprove"), QStringLiteral("Map3D"));
             require(mapSettings.value(QStringLiteral("satelliteImagerySource")).toString()
                         == QStringLiteral("online:openaerialmap"),
                     QStringLiteral("the OpenAerialMap choice is persisted"));
         }
         {
             QSettings mapSettings(QSettings::defaultFormat(), QSettings::UserScope,
-                                  QStringLiteral("VaporView"), QStringLiteral("Map3D"));
+                                  QStringLiteral("VaporViewImprove"), QStringLiteral("Map3D"));
             mapSettings.setValue(QStringLiteral("esriApiKey"), QStringLiteral("test-key-not-sent"));
             mapSettings.sync();
         }
@@ -406,7 +406,7 @@ int main(int argc, char** argv)
                 QStringLiteral("Esri attribution stays visible in the status bar during transient messages"));
         {
             QSettings mapSettings(QSettings::defaultFormat(), QSettings::UserScope,
-                                  QStringLiteral("VaporView"), QStringLiteral("Map3D"));
+                                  QStringLiteral("VaporViewImprove"), QStringLiteral("Map3D"));
             require(mapSettings.value(QStringLiteral("satelliteImagerySource")).toString()
                         == QStringLiteral("online:esri"),
                     QStringLiteral("the Esri choice is persisted"));
@@ -437,7 +437,7 @@ int main(int argc, char** argv)
                     && view->layerVisible(VaporView::Map3D::Map3DLayer::DigitalElevation),
                 QStringLiteral("switching imagery keeps the actual DEM open and visible"));
         QSettings mapSettings(QSettings::defaultFormat(), QSettings::UserScope,
-                              QStringLiteral("VaporView"), QStringLiteral("Map3D"));
+                              QStringLiteral("VaporViewImprove"), QStringLiteral("Map3D"));
         require(mapSettings.value(QStringLiteral("satelliteImagerySource")).toString()
                     == QStringLiteral("local:sentinel2"), QStringLiteral("selected source is persisted"));
         {
@@ -653,7 +653,7 @@ int main(int argc, char** argv)
         const auto* esri = restored.findChild<QAction*>(QStringLiteral("map3DOnlineImagery_esri"));
         require(esri && esri->isChecked(), QStringLiteral("a new window remembers the Esri choice"));
         QSettings mapSettings(QSettings::defaultFormat(), QSettings::UserScope,
-                              QStringLiteral("VaporView"), QStringLiteral("Map3D"));
+                              QStringLiteral("VaporViewImprove"), QStringLiteral("Map3D"));
         mapSettings.remove(QStringLiteral("esriApiKey"));
         mapSettings.sync();
     }

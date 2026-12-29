@@ -89,9 +89,9 @@ bool FpgaUartExchange::start(const QJsonObject& request, bool recoverLateReply)
     receivePollCount_ = 0;
     receiveTimerTimeoutCount_ = 0;
     if (request.value(QStringLiteral("op")).toString() != QStringLiteral("uart_exchange")
-        || (channel_ != 1 && channel_ != 2) || timeout < 200 || timeout > 5000
+        || channel_ != 1 || timeout < 200 || timeout > 5000
         || maxRx_ < 1 || maxRx_ > 16384 || quietMs_ < 10 || quietMs_ > 200
-        || quietMs_ >= timeout || !decoded || decoded.decoded.isEmpty() || decoded.decoded.size() > 256) {
+        || quietMs_ >= timeout || !decoded || decoded.decoded.isEmpty() || decoded.decoded.toUpper().contains("TC2:") || decoded.decoded.size() > 256) {
         finish(false, QStringLiteral("Invalid UART exchange request"));
         return true;
     }
@@ -103,8 +103,8 @@ bool FpgaUartExchange::start(const QJsonObject& request, bool recoverLateReply)
     // Only the controller can authorize cleanup, never the incoming JSON.
     recoveryCheck_ = recoverLateReply && (transmit_ == "DATADEMAND=1@"
         || (transmit_.endsWith("=?@") && transmit_.count('@') == 1 && transmit_.count('=') == 1));
-    base_ = channel_ == 1 ? 0x6800 : 0x6900;
-    expectedId_ = channel_ == 1 ? 0x00480100 : 0x00490100;
+    base_ = 0x6800;
+    expectedId_ = 0x00480100;
     deadlineTimer_.start(timeout);
     read(base_, 6, Phase::Configuration);
     return true;

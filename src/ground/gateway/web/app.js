@@ -7,7 +7,7 @@ const trendChannel = element("trend-channel");
 const trendCanvas = element("peak-trend");
 const trendDurationUs = 60_000_000n;
 const trendChannels = new Map();
-const deviceNames = { 1: "EPSILON", 2: "PTB", 3: "HC2A", 4: "激光雷达", 5: "TCP 波形", 8: "FPGA", 9: "BMP390", 10: "SHT45" };
+const deviceNames = { 1: "组合导航", 2: "PTB", 3: "HC2A", 5: "TCP 波形", 8: "FPGA", 9: "BMP390", 10: "SHT45" };
 const telemetryStates = ["disabled", "disconnected", "connecting", "connected", "error", "reconnecting"];
 const deviceStates = {disabled: "未启用", disconnected: "未连接", connecting: "连接中",
   connected: "已连接", error: "故障", warning: "数据异常", reconnecting: "重连中",
@@ -199,7 +199,6 @@ function renderSensors(sensors) {
     ["satellites", sensors?.satellites, 0, "颗"],
     ["hacc", sensors?.horizontalAccuracyM, 2, "m"],
     ["vacc", sensors?.verticalAccuracyM, 2, "m"],
-    ["distance", sensors?.lidarDistanceM, 2, "m"],
   ];
   for (const [id, value, precision, unit, prefix = ""] of readings) {
     const reading = Number.isFinite(value) ? `${value.toFixed(precision)} ${unit}` : "—";
@@ -242,7 +241,6 @@ function resetTrend() {
 function trendChannelLabel(source, channel) {
   if (source !== "fpga-cycle-feature") return `TCP 波形 · 通道 ${channel}`;
   const hex = `0x${channel.toString(16).padStart(2, "0")}`;
-  if (channel === 0x31) return `CH1 · 816 nm 遥测（${hex}）`;
   if (channel === 0x30) return `CH0 · 1368 nm 原位（${hex}）`;
   return `FPGA · 通道 ${hex}`;
 }
@@ -250,6 +248,7 @@ function trendChannelLabel(source, channel) {
 function addTrendPoint(message) {
   const time = parseMicros(message.hostTimeUs ?? message.timeUs);
   if (time === null || time < trendDurationUs || utcTime(String(time)) === "—" ||
+      (message.source === "fpga-cycle-feature" && message.channel !== 0x30) ||
       !Number.isInteger(message.channel) || message.channel < 0 || message.channel > 65535 ||
       !["fpga-cycle-feature", "waveform-feature"].includes(message.source) || message.unit !== "native") return;
 
@@ -665,7 +664,7 @@ async function refreshOperations() {
       " · " + op.lastSession.detail) : "暂无已结束的同步任务");
     if (details) {
       show("out-events", op.events.map(e => [e.time, e.method, e.endpoint, e.code || "连接失败"].join("  ")).join("\n") || "暂无请求");
-      show("out-payload", Object.keys(op.lastTelemetry).length ? JSON.stringify(op.lastTelemetry, null, 2) : "暂无出站遥测");
+      show("out-payload", Object.keys(op.lastTelemetry).length ? JSON.stringify(op.lastTelemetry, null, 2) : "暂无出站数传");
     }
   } catch (error) {
     for (const button of element("home-controls").querySelectorAll("button")) button.dataset.ready = "false";

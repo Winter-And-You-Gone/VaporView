@@ -762,8 +762,8 @@ int main(int argc, char **argv)
     int readCompletions = 0;
     for (int retry = 0; retry < 2; ++retry)
         runtime.submitCommand(remoteRead, [&](const VaporView::SkyCommandResult& result) {
-            require(result.ack.command_seq == 111 && result.ack.error_code == VaporView::CommandErrorCode::Ok,
-                    "remote read completes independently of in-situ write");
+            require(result.ack.command_seq == 111 && result.ack.error_code != VaporView::CommandErrorCode::Ok,
+                    "remote read is rejected during an in-situ write");
             ++readCompletions;
         });
     statusCompleted = false;

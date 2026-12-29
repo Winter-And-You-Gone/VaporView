@@ -188,13 +188,13 @@ int main(int argc,char** argv) {
         put("calibration_drafts","task.vcaldraft",project);
         put("calibration_archive","task.vcal",project);
         put("calibration_evidence","run.jsonl",R"({"event":"begin","wavelength_nm":1368,"concentration":0,"wave_location":"sky"})");
-        put("calibration_evidence","run.waves",QByteArray("\x0d\0\0\0",4) + R"({"source":49})");
+        put("calibration_evidence","run.waves",QByteArray("\x0d\0\0\0",4) + R"({"source":48})");
         const auto scanned = StorageCatalog::scanStorage(formats)["entries"].toArray();
         require(scanned.size()==4,"all calibration formats scanned");
         for (const auto& v : scanned) {
             const auto e=v.toObject();
             const auto summary=e["summary"].toString();
-            if (e["name"]=="run.waves") require(summary.contains("DLIA") && summary.contains("816 nm"),"wave header");
+            if (e["name"]=="run.waves") require(summary.contains("DLIA") && summary.contains("1368 nm"),"wave header");
             else if (e["name"]=="run.jsonl") require(summary.contains("0 ppmv") && summary.contains("天空端"),"journal header");
             else require(summary.contains("1368 nm") && summary.contains("sample") && summary.contains("2 阶段"),"project summary");
         }
@@ -301,7 +301,7 @@ int main(int argc,char** argv) {
         Session::CalibrationWaves archive;
         require(archive.open(root.filePath("calibration_evidence"),waveRun,error),"open evidence");
         FpgaWave::CompletedStream adc;
-        adc.source=0x21; adc.message=0x1000; adc.adcBits=24; adc.rate=1000; adc.totalPoints=10000;
+        adc.source=0x20; adc.message=0x1000; adc.adcBits=24; adc.rate=1000; adc.totalPoints=10000;
         adc.fragmentFirstPoints={0, 513};
         adc.fragmentPointCounts={511, adc.totalPoints - 513};
         for (int i = 0; i < adc.totalPoints; ++i) {
@@ -316,7 +316,7 @@ int main(int argc,char** argv) {
             require(archive.appendAdc(100+i,adc,error),"write ADC frame");
         }
         FpgaWave::CompletedStream dlia;
-        dlia.source=0x31; dlia.format=2; dlia.totalPoints=10000; dlia.cycleId=3922;
+        dlia.source=0x30; dlia.format=2; dlia.totalPoints=10000; dlia.cycleId=3922;
         dlia.fragmentFirstPoints={0,2}; dlia.fragmentPointCounts={1,9998};
         for (int i = 0; i < dlia.totalPoints; ++i) {
             if (i == 1) continue;
@@ -343,7 +343,7 @@ int main(int argc,char** argv) {
         require(contents->toPlainText().contains("session.json"),"remote inspect returns actual Session contents over TCP");
         delete contents->window();
 
-        QSettings("VaporView", "MainWindow").setValue("dark_theme_enabled", false);
+        QSettings("VaporViewImprove", "MainWindow").setValue("dark_theme_enabled", false);
         MainWindow appearance;
         SessionViewerWindow viewer;
         viewer.resize(1280, 800);

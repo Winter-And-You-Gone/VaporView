@@ -23,7 +23,6 @@
 #include <cstring>
 #include <cstdlib>
 #include <iostream>
-#include <optional>
 
 namespace
 {
@@ -459,38 +458,25 @@ void testSensorCsvTrackLidarDistance()
     require(sessionDir.isValid(), "temporary lidar session directory is available");
     VaporView::Ground::SessionMetadata metadata;
     metadata.sensorSummaryCsvFilename = sessionDir.filePath(QStringLiteral("devices.csv"));
-    const auto checkDistance = [&](const QByteArray& headers, const QByteArray& fields,
-                                   std::optional<double> expected, const char *message) {
+    const auto checkIgnored = [&](const QByteArray& headers, const QByteArray& fields) {
         writeBytes(metadata.sensorSummaryCsvFilename,
                    "record_timestamp_us,nav_lat_deg,nav_lon_deg," + headers + "\n1000000,30,120," + fields + '\n');
         const auto result = VaporView::Ground::SessionLoader::loadSensors(metadata);
         require(result.success && result.fileAvailable && result.data.track_points.size() == 1,
-                "lidar fixture loads one navigation point regardless of distance validity");
-        const auto& point = result.data.track_points.first();
-        require(point.has_lidar_distance == expected.has_value() &&
-                    (!expected || point.lidar_distance_m == *expected), message);
+                "legacy distance columns do not prevent navigation replay");
+        require(!result.data.track_points.first().has_lidar_distance, "legacy distance is not reactivated");
     };
-
     const QByteArray sdfm300 = "sdfm300_distance_m,sdfm300_valid";
-    checkDistance(sdfm300, "4.25,1", 4.25, "SDFM300 valid reading is kept in metres");
-    checkDistance(sdfm300, "4.25,0", std::nullopt, "false validity rejects a positive distance");
-    checkDistance(sdfm300, "4.25,", std::nullopt, "empty validity rejects a positive distance");
-    checkDistance(sdfm300, "-1,1", std::nullopt, "negative distance is rejected");
-    checkDistance(sdfm300, ",1", std::nullopt, "empty distance is rejected");
-    checkDistance(sdfm300, "NaN,1", std::nullopt, "NaN distance is rejected");
-    checkDistance(sdfm300, "inf,1", std::nullopt, "infinite distance is rejected");
-    checkDistance("sdfm300_distance_m", "0", 0.0, "zero distance is valid without a flag column");
-
+    for (const auto* fields : {"4.25,1", "4.25,0", "4.25,", "-1,1", ",1", "NaN,1", "inf,1"})
+        checkIgnored(sdfm300, fields);
+    checkIgnored("sdfm300_distance_m", "0");
     const QByteArray legacy = "lidar_distance_m,lidar_valid";
-    checkDistance(legacy, "8.5,true", 8.5, "legacy lidar reading is kept in metres");
-    checkDistance(legacy, "8.5,false", std::nullopt, "legacy validity flag is respected");
-    checkDistance("lidar_distance_m", "8.5", 8.5, "legacy distance is accepted without a flag column");
-    checkDistance(legacy + ',' + sdfm300, "8.5,true,4.25,1", 4.25,
-                  "SDFM300 takes precedence over legacy lidar");
-    checkDistance(legacy + ',' + sdfm300, "8.5,true,4.25,0", std::nullopt,
-                  "legacy lidar cannot override invalid SDFM300");
-    checkDistance(legacy + ",sdfm300_distance_m", "8.5,false,4.25", 4.25,
-                  "legacy validity applies only to the legacy distance");
+    checkIgnored(legacy, "8.5,true");
+    checkIgnored(legacy, "8.5,false");
+    checkIgnored("lidar_distance_m", "8.5");
+    checkIgnored(legacy + ',' + sdfm300, "8.5,true,4.25,1");
+    checkIgnored(legacy + ',' + sdfm300, "8.5,true,4.25,0");
+    checkIgnored(legacy + ",sdfm300_distance_m", "8.5,false,4.25");
 }
 
 void testSessionTrajectoryRenderLoaderUsesCsvRowAlignment()
@@ -529,8 +515,8 @@ void testSessionTrajectoryRenderLoaderUsesCsvRowAlignment()
             "render samples and timestamps both follow accepted track points");
     require(result.sampleRecordTimestampsUs == std::vector<quint64>{1700000002000000, 1700000003000000, 1700000003900000},
             "accepted points use standard row host time, falling back to EPSILON host time when missing");
-    require(result.samples[0].heat.lidarDistanceM == 4.25 && std::isnan(result.samples[1].heat.lidarDistanceM) &&
-                std::isnan(result.samples[2].heat.lidarDistanceM), "only valid SDFM300 measurements enter the heat values");
+    require(std::isnan(result.samples[0].heat.lidarDistanceM) && std::isnan(result.samples[1].heat.lidarDistanceM) &&
+                std::isnan(result.samples[2].heat.lidarDistanceM), "SDFM300 measurements never enter the heat values");
     require(result.sourceCsvRows[0] == 1 && result.sourceCsvRows[1] == 2,
             "render-loader keeps explicit CSV row mapping after rejected rows");
     require(std::abs(result.samples[0].navigation.latDeg - 30.0000100) < 1.0e-9,
@@ -550,9 +536,9 @@ void testSessionTrajectoryRenderLoaderUsesCsvRowAlignment()
     csv.replace("sdfm300_distance_m", "lidar_distance_m");
     writeBytes(csvPath, csv);
     const auto legacy = load();
-    require(legacy.success && legacy.samples.size() == 3 && legacy.samples[0].heat.lidarDistanceM == 4.25 &&
+    require(legacy.success && legacy.samples.size() == 3 && std::isnan(legacy.samples[0].heat.lidarDistanceM) &&
                 std::isnan(legacy.samples[1].heat.lidarDistanceM) && std::isnan(legacy.samples[2].heat.lidarDistanceM),
-            "legacy lidar uses the same rendering and validity rules");
+            "legacy lidar is not restored for rendering");
 
     require(QDir(sessionDir.path()).mkpath(QStringLiteral("ppk")), "PPK fixture directory created");
     VaporView::Ppk::PpkSample fixed;
@@ -570,7 +556,7 @@ void testSessionTrajectoryRenderLoaderUsesCsvRowAlignment()
     require(ppk.success && ppk.samples.size() == 1 && ppk.sourceCsvRows == std::vector<qsizetype>{1} &&
                 ppk.sampleRecordTimestampsUs == std::vector<quint64>{fixed.sessionUs} &&
                 ppk.samples[0].navigation.navigationSource == "PPK" && ppk.samples[0].navigation.latDeg == fixed.latitude &&
-                ppk.samples[0].heat.lidarDistanceM == 4.25, "PPK replaces coordinates while retaining the standard sensor row");
+                std::isnan(ppk.samples[0].heat.lidarDistanceM) && ppk.samples[0].heat.temperatureC == 21.5, "PPK replaces coordinates while retaining the standard sensor row");
 }
 
 void testSessionTrajectoryRenderFallbackTimes()
@@ -595,7 +581,7 @@ void testSessionTrajectoryRenderFallbackTimes()
     writeBytes(session.filePath("archived/devices.csv"),
                "rtk_timestamp_us,nav_lat_deg,nav_lon_deg,nav_height_m,lidar_distance_m\n42,30,120,10,2.5\n");
     const auto deviceOnly = VaporView::Ground::Session::SessionTrajectoryRenderLoader::loadSessionDirectory(session.path());
-    require(deviceOnly.success && deviceOnly.samples.size() == 1 && deviceOnly.samples[0].heat.lidarDistanceM == 2.5 &&
+    require(deviceOnly.success && deviceOnly.samples.size() == 1 && std::isnan(deviceOnly.samples[0].heat.lidarDistanceM) &&
                 deviceOnly.sampleRecordTimestampsUs == std::vector<quint64>{0}, "a device tick alone cannot timestamp a replay match");
 }
 

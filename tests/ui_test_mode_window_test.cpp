@@ -18,7 +18,6 @@ struct MainWindowRecordingTestAccess
 #include "ground/main/UiLogModel.h"
 #include "ground/rtk/RtkConfigDialog.h"
 #include "ground/wave/TcpWavePanel.h"
-#include "ground/widgets/Ai8TemperatureControllerPanel.h"
 #include "ground/widgets/FpgaControlPage.h"
 #include "ground/widgets/SegmentedSwitchButton.h"
 #include "ground/widgets/TelemetryPanels.h"
@@ -158,7 +157,7 @@ using SettingsSnapshot = QMap<QString, QVariant>;
 
 SettingsSnapshot snapshot(const QString& application)
 {
-    QSettings settings(QStringLiteral("VaporView"), application);
+    QSettings settings(QStringLiteral("VaporViewImprove"), application);
     SettingsSnapshot result;
     for (const QString& key : settings.allKeys())
     {
@@ -760,46 +759,6 @@ void requireUiTestEpsilonValueColor(QWidget *epsilonPanel, bool dark, const char
     }
 }
 
-bool uiTestLidarDistanceUsesIntegerDigits(QWidget *root, int integerDigits)
-{
-    const auto *lidarPanel = root ? root->findChild<LidarPanel *>() : nullptr;
-    if (!lidarPanel)
-    {
-        return false;
-    }
-
-    const QList<QLabel *> values =
-        lidarPanel->findChildren<QLabel *>(QStringLiteral("highlightedValue"));
-    for (const QLabel *value : values)
-    {
-        const QString text = value ? value->text().trimmed() : QString();
-        if (!text.endsWith(QStringLiteral(" m")))
-        {
-            continue;
-        }
-
-        const QString number = text.left(text.size() - 2);
-        const int expectedNumberSize = integerDigits + 1 + 2;
-        if (number.size() != expectedNumberSize ||
-            number.at(integerDigits) != QLatin1Char('.') ||
-            number.at(0).isDigit() == false ||
-            number.at(number.size() - 2).isDigit() == false ||
-            number.at(number.size() - 1).isDigit() == false)
-        {
-            continue;
-        }
-        for (int index = 1; index < integerDigits; ++index)
-        {
-            if (!number.at(index).isDigit())
-            {
-                return false;
-            }
-        }
-        return true;
-    }
-    return false;
-}
-
 QList<QFrame *> sortedEpsilonSectionCards(QWidget *epsilonPanel)
 {
     if (!epsilonPanel)
@@ -942,17 +901,17 @@ int main(int argc, char **argv)
         QStringLiteral("--dark-epsilon-layout-only"));
 
     {
-        QSettings mainSettings(QStringLiteral("VaporView"), QStringLiteral("MainWindow"));
+        QSettings mainSettings(QStringLiteral("VaporViewImprove"), QStringLiteral("MainWindow"));
         mainSettings.setValue(QStringLiteral("serial/epsilon_port"), QStringLiteral("NORMAL-COM7"));
         mainSettings.setValue(QStringLiteral("dark_theme_enabled"), darkEpsilonLayoutOnly);
         mainSettings.setValue(QStringLiteral("font_scale_percent"), 100);
         mainSettings.setValue(QStringLiteral("developer_options_enabled"), true);
         mainSettings.setValue(QStringLiteral("recording_directory"), settingsDirectory.filePath(QStringLiteral("business-output")));
         mainSettings.sync();
-        QSettings history(QStringLiteral("VaporView"), QStringLiteral("SerialPortHistory"));
+        QSettings history(QStringLiteral("VaporViewImprove"), QStringLiteral("SerialPortHistory"));
         history.setValue(QStringLiteral("ports"), QStringList{QStringLiteral("NORMAL-COM7")});
         history.sync();
-        QSettings rtkSettings(QStringLiteral("VaporView"), QStringLiteral("RtkConfig"));
+        QSettings rtkSettings(QStringLiteral("VaporViewImprove"), QStringLiteral("RtkConfig"));
         rtkSettings.setValue(QStringLiteral("server"), QStringLiteral("persisted.ui-test.caster"));
         rtkSettings.setValue(QStringLiteral("port"), QStringLiteral("2201"));
         rtkSettings.setValue(QStringLiteral("username"), QStringLiteral("persisted-user"));
@@ -1057,10 +1016,9 @@ int main(int argc, char **argv)
         require(loading->isVisible() && loading->value() == 0, "folder load shows progress immediately");
         require(waitForLatitude(31) && slider->value() == slider->maximum(), "session runs through final sample");
         const auto dual = MainWindowRecordingTestAccess::temperature(*window);
-        require(dual.direct && dual.endpoints[0].valid && dual.endpoints[1].valid &&
-                dual.endpoints[0].internal == 21.25 && dual.endpoints[1].internal == 33.75 &&
-                dual.endpoints[0].error == 2 && dual.endpoints[1].error == 17,
-                "replay restores both independent TEC103 samples");
+        require(dual.direct && dual.valid && dual.endpoints[0].valid && !dual.endpoints[1].valid &&
+                dual.internal_temperature_c == 21.25 && dual.error_code == 2 &&
+                !std::isfinite(dual.endpoints[1].internal), "replay keeps only the in-situ TEC103 sample");
         require(!loading->isVisible(), "load completion hides loading progress");
         const auto *choose = source->findChild<QPushButton *>("replayChoose");
         require(choose && choose->isVisible() && choose->mapTo(source, QPoint()).y() + choose->height() <=
@@ -1308,21 +1266,7 @@ int main(int argc, char **argv)
         requireUiTestEpsilonPanelStatusCardsVisible(epsilonPanel);
         requireUiTestEpsilonValueColor(
             epsilonPanel, true, "dark UI-test EPSILON values use the orange theme color");
-        const QList<QFrame *> overviewCells = window->findChildren<QFrame *>(
-            QStringLiteral("ai8TemperatureOverviewCell"));
-        require(overviewCells.size() == 6,
-                "dark UI test mode exposes six temperature capsules");
-        for (QFrame *cell : overviewCells)
-        {
-            auto *value = cell->findChild<QLabel *>(
-                QStringLiteral("ai8TemperatureOverviewValueLabel"));
-            require(value != nullptr && value->property("temperatureState").toString() ==
-                        QStringLiteral("normal") &&
-                        value->palette().color(QPalette::WindowText) ==
-                            VaporView::appThemeColor(
-                                VaporView::AppThemeColor::HomeDeviceTemperatureNormal, true),
-                    "dark UI test normal temperature values use the orange theme color");
-        }
+        require(!window->findChild<QWidget *>("ai8TemperatureOverviewPanel"), "dark mode omits AI-8");
         window->close();
         require(VaporViewTest::processEventsUntil(1000, [window]() {
                     return !window->isVisible();
@@ -1499,7 +1443,7 @@ int main(int argc, char **argv)
     require(epsilonSettings->exportSettingsJson()==settingsBeforeConnection&&!epsilonSettings->findChild<QAbstractButton*>("epsilonSettingsReadButton")->isEnabled(),
         "disconnected FPGA UI mode cannot fabricate an EPSILON parameter read");
     fpgaOperation({{"op","connect"}});
-    for(quint16 source:{0x40,0x41,0x42,0x43,0x44,0x45,0x46})fpgaOperation({{"op","sensor"},{"source",source},{"enabled",true}});
+    for(quint16 source:{0x40,0x41,0x42,0x43,0x44})fpgaOperation({{"op","sensor"},{"source",source},{"enabled",true}});
     fpgaOperation({{"op","acquisition"},{"enabled",true}});
     require(VaporViewTest::processEventsUntil(3000,[&]{return fpgaPtb->text().contains("Pa");}),"FPGA fixture waits for valid wire measurements");
     const int pageIndexBeforeFpgaLayout = mainPageStack->currentIndex();
@@ -1552,35 +1496,10 @@ int main(int argc, char **argv)
     auto *directFixture=window->findChild<QComboBox*>("deviceSensorTransportPathCombo");
     directFixture->setCurrentIndex(directFixture->findData("direct_devices"));processEvents();
     processEvents();
-    const auto overviewCells = window->findChildren<QFrame *>(
-        QStringLiteral("ai8TemperatureOverviewCell"));
-    require(overviewCells.size() == 6, "UI test mode exposes six temperature capsules");
-    const QImage overviewWindowImage = window->grab().toImage();
-    const auto imagePoint = [&](const QPoint& point) {
-        const qreal ratio = overviewWindowImage.devicePixelRatio();
-        return QPoint(qRound(point.x() * ratio), qRound(point.y() * ratio));
-    };
-    for (QFrame *cell : overviewCells)
-    {
-        require(cell->property("available").toBool(),
-                "UI test mode supplies valid data to each temperature capsule");
-        const QPoint backgroundPixel = cell->mapTo(window, QPoint(3, cell->height() / 2));
-        const QPoint parentBackgroundPixel = cell->parentWidget()->mapTo(window,
-            QPoint(0, cell->geometry().center().y()));
-        require(overviewWindowImage.pixelColor(imagePoint(backgroundPixel)) ==
-                    overviewWindowImage.pixelColor(imagePoint(parentBackgroundPixel)),
-                "UI test temperature capsules preserve the card background using the loaded resource stylesheet");
-        auto *value = cell->findChild<QLabel *>(QStringLiteral("ai8TemperatureOverviewValueLabel"));
-        require(value != nullptr && value->property("temperatureState").toString() ==
-                    QStringLiteral("normal") &&
-                    value->palette().color(QPalette::WindowText) ==
-                        VaporView::appThemeColor(
-                            VaporView::AppThemeColor::HomeDeviceTemperatureNormal, false),
-                "UI test normal temperature values use the light-theme primary color");
-    }
+    for (auto name : {"ai8TemperatureControllerPanel", "ai8TemperatureOverviewPanel", "ai8TitleActionButton",
+                      "deviceAi8TemperaturePortCombo", "deviceLidarPortCombo"})
+        require(!window->findChild<QWidget *>(name), "UI test mode must not recreate retired device controls");
     require(scenarioMenu->isEnabled(), "scenario menu is enabled in UI test mode");
-    require(VaporViewTest::processEventsUntil(3500,[window]{return uiTestLidarDistanceUsesIntegerDigits(window,3);}),
-            "Direct layout fixture reaches the three-digit phase after FPGA protocol checks");
     require(VaporViewTest::processEventsUntil(1500, [homeConfigCard]() {
                 return homeTelemetrySummaryShowsUiTestRates(homeConfigCard);
             }),
@@ -1618,15 +1537,6 @@ int main(int argc, char **argv)
     requireUiTestEpsilonPanelStatusCardsVisible(epsilonPanel);
     requireUiTestEpsilonValueColor(
         epsilonPanel, false, "light UI-test EPSILON values keep the blue theme color");
-    require(VaporViewTest::processEventsUntil(4000, [window]() {
-                return uiTestLidarDistanceUsesIntegerDigits(window, 3);
-            }),
-            "UI test mode keeps SDFM300 distance within three integer digits with two decimals every three seconds");
-    require(VaporViewTest::processEventsUntil(2500, [window]() {
-                return uiTestLidarDistanceUsesIntegerDigits(window, 3);
-            }),
-            "UI test mode returns lidar distance to three integer digits after two seconds");
-
     auto *epsilonProgressRow = window->findChild<QWidget *>(
         QStringLiteral("epsilonReconfigureProgressRow"));
     auto *epsilonProgressLabel = window->findChild<QLabel *>(
@@ -1652,7 +1562,7 @@ int main(int argc, char **argv)
             }),
             "UI test mode shows a determinate 0-100 EPSILON reconfigure progress row");
     const QString initialProgressText = epsilonProgressLabel->text();
-    require(initialProgressText.contains(QStringLiteral("正在重配 EPSILON 输出")),
+    require(initialProgressText.contains(QStringLiteral("正在重配组合导航输出")),
             "UI test mode labels the EPSILON reconfigure progress row");
     require(VaporViewTest::processEventsUntil(1200, [epsilonProgressBar,
                                                        epsilonProgressLabel,
@@ -1702,28 +1612,6 @@ int main(int argc, char **argv)
             "UI test mode exposes the home temperature output percent capsule and switch");
     require(temperatureOverviewPlot != nullptr,
             "UI test mode exposes the home temperature overview trend plot");
-    auto *ai8HomeTemperatureOverview =
-        window->findChild<QWidget *>(QStringLiteral("ai8TemperatureOverviewPanel"));
-    const QList<QLabel *> ai8HomeTemperatureValues = ai8HomeTemperatureOverview
-        ? ai8HomeTemperatureOverview->findChildren<QLabel *>(
-              QStringLiteral("ai8TemperatureOverviewValueLabel"))
-        : QList<QLabel *>();
-    require(ai8HomeTemperatureOverview != nullptr && ai8HomeTemperatureValues.size() == 6 &&
-                ai8HomeTemperatureOverview->findChildren<QWidget *>(
-                    QStringLiteral("temperatureTrendPlot")).isEmpty(),
-            "UI test mode exposes the six-value AI-8288 home overview without a trend plot");
-    require(VaporViewTest::processEventsUntil(1500, [ai8HomeTemperatureValues]() {
-                for (QLabel *valueLabel : ai8HomeTemperatureValues)
-                {
-                    if (!valueLabel || valueLabel->text() == QStringLiteral("---") ||
-                        !valueLabel->text().contains(QStringLiteral("°C")))
-                    {
-                        return false;
-                    }
-                }
-                return true;
-            }),
-            "UI test mode feeds all six AI-8288 temperatures into the home overview");
     require(VaporViewTest::processEventsUntil(1500, [temperatureOverviewPlot]() {
                 return temperatureOverviewPlot->property("xAxisTimeMode").toBool() &&
                     temperatureOverviewPlot->property("xAxisTimeLabelFormat").toString() ==
@@ -1977,7 +1865,7 @@ int main(int argc, char **argv)
     for (QToolButton *button : window->findChildren<QToolButton *>(QStringLiteral("homeDeviceActionButton")))
     {
         if (!button->property("deviceConfigAction").toBool() &&
-            button->toolTip().contains(QStringLiteral("EPSILON")))
+            button->toolTip().contains(QStringLiteral("组合导航")))
         {
             epsilonAction = button;
             break;
@@ -2002,178 +1890,6 @@ int main(int argc, char **argv)
                     epsilonAction->property("state").toString() == QStringLiteral("connected");
             }),
             "UI-test reconnect finishes and restores the connected action style");
-    QLabel *ai8HomeCapsule = nullptr;
-    for (QLabel *capsule : window->findChildren<QLabel *>(QStringLiteral("homeDeviceStatusCapsule")))
-    {
-        if (capsule->text().contains(QStringLiteral("AI-8288六路温控")))
-        {
-            ai8HomeCapsule = capsule;
-            break;
-        }
-    }
-    QToolButton *ai8HomeAction = nullptr;
-    QToolButton *ai8DeviceAction = nullptr;
-    for (QToolButton *button : window->findChildren<QToolButton *>())
-    {
-        if (button->property("deviceConfigAction").toBool() &&
-            button->toolTip().contains(QStringLiteral("AI-8288")))
-        {
-            ai8DeviceAction = button;
-        }
-        if (!button->property("deviceConfigAction").toBool() &&
-            button->objectName() == QStringLiteral("homeDeviceActionButton") &&
-            button->toolTip().contains(QStringLiteral("AI-8288")))
-        {
-            ai8HomeAction = button;
-        }
-    }
-    require(ai8HomeCapsule != nullptr,
-            "AI-8288 home status capsule exists in UI test mode");
-    require(ai8HomeAction != nullptr && ai8HomeAction->isEnabled() &&
-                ai8HomeAction->property("state").toString() == QStringLiteral("connected"),
-            "AI-8288 home connection action starts connected in UI test mode");
-    require(ai8DeviceAction != nullptr && ai8DeviceAction->isEnabled(),
-            "AI-8288 device configuration connection action exists and is enabled");
-    auto *ai8TitleAction = window->findChild<QToolButton *>(QStringLiteral("ai8TitleActionButton"));
-    require(ai8TitleAction != nullptr &&
-                window->findChild<QToolButton *>(QStringLiteral("ai8TitleConnectButton")) == nullptr &&
-                window->findChild<QToolButton *>(QStringLiteral("ai8TitleDisconnectButton")) == nullptr &&
-                ai8TitleAction->property("temperatureTitleCommand").toString() == QStringLiteral("disconnect"),
-            "AI-8288 temperature title uses one connected-state icon action");
-    ai8HomeAction->click();
-    processEvents();
-    require(ai8HomeAction->isEnabled() &&
-                ai8HomeAction->property("state").toString() == QStringLiteral("disconnected"),
-            "AI-8288 home action supports simulated disconnect");
-    require(ai8TitleAction->isEnabled() &&
-                ai8TitleAction->property("temperatureTitleCommand").toString() == QStringLiteral("connect"),
-            "AI-8288 temperature title reuses the same icon action for reconnect");
-    ai8HomeAction->click();
-    require(VaporViewTest::processEventsUntil(900, [ai8HomeAction, ai8DeviceAction, ai8TitleAction]() {
-                return !ai8HomeAction->isEnabled() &&
-                    ai8HomeAction->property("state").toString() == QStringLiteral("connecting") &&
-                    !ai8DeviceAction->isEnabled() &&
-                    ai8DeviceAction->property("state").toString() == QStringLiteral("connecting") &&
-                    !ai8TitleAction->isEnabled() &&
-                    ai8TitleAction->property("state").toString() == QStringLiteral("connecting") &&
-                    ai8TitleAction->property("temperatureTitleCommand").toString() ==
-                        QStringLiteral("disconnect");
-            }),
-            "AI-8288 connection icons keep the spinner state briefly after fast reconnect");
-    require(VaporViewTest::processEventsUntil(2000, [ai8HomeAction, ai8DeviceAction, ai8TitleAction]() {
-                return ai8HomeAction->isEnabled() &&
-                    ai8HomeAction->property("state").toString() == QStringLiteral("connected") &&
-                    ai8DeviceAction->isEnabled() &&
-                    ai8DeviceAction->property("state").toString() == QStringLiteral("connected") &&
-                    ai8TitleAction->isEnabled() &&
-                    ai8TitleAction->property("state").toString() == QStringLiteral("connected") &&
-                    ai8TitleAction->property("temperatureTitleCommand").toString() ==
-                        QStringLiteral("disconnect");
-            }),
-            "AI-8288 home action supports simulated reconnect");
-    require(ai8TitleAction->isEnabled() &&
-                ai8TitleAction->property("temperatureTitleCommand").toString() == QStringLiteral("disconnect"),
-            "AI-8288 temperature title icon action returns to disconnect state after reconnect");
-
-    ai8TitleAction->setEnabled(false);
-    ai8TitleAction->setProperty("state", QStringLiteral("connecting"));
-    ai8TitleAction->setProperty("temperatureTitleCommand", QStringLiteral("connect"));
-    auto *ai8PanelForTitleRefresh =
-        window->findChild<VaporView::Ground::Widgets::Ai8TemperatureControllerPanel *>(
-            QStringLiteral("ai8TemperatureControllerPanel"));
-    require(ai8PanelForTitleRefresh != nullptr,
-            "AI-8 panel is available for title action refresh regression");
-    VaporView::Ai8TemperatureControllerProtocol::LiveData ai8TitleRefreshData;
-    ai8TitleRefreshData.valid = true;
-    ai8TitleRefreshData.controlStatesValid = true;
-    ai8TitleRefreshData.controlStates.fill(
-        VaporView::Ai8TemperatureControllerProtocol::ChannelControlState::ApidOutput);
-    ai8PanelForTitleRefresh->applyLiveData(ai8TitleRefreshData);
-    processEvents();
-    require(ai8TitleAction->isEnabled() &&
-                ai8TitleAction->property("state").toString() == QStringLiteral("connected") &&
-                ai8TitleAction->property("temperatureTitleCommand").toString() == QStringLiteral("disconnect"),
-            "AI-8288 live data refresh restores a stale title action from connecting to disconnect");
-
-    auto *temperaturePage = window->findChild<QWidget *>(QStringLiteral("temperaturePage"));
-    auto *ai8Panel = window->findChild<QWidget *>(QStringLiteral("ai8TemperatureControllerPanel"));
-    auto *ai8Plot = window->findChild<QWidget *>(QStringLiteral("ai8TemperatureTrendPlot"));
-    auto *ai8ParameterStack = window->findChild<QStackedWidget *>(QStringLiteral("ai8ParameterStack"));
-    auto *ai8ProtocolStatus = window->findChild<QLabel *>(QStringLiteral("ai8ProtocolStatus"));
-    auto *ai8ChannelSpin = window->findChild<QSpinBox *>(QStringLiteral("ai8ChannelSpin"));
-    auto *ai8MeasuredTemperature = window->findChild<QLineEdit *>(
-        QStringLiteral("ai8MeasuredTemperatureEdit"));
-    auto *ai8GlobalButton = window->findChild<QPushButton *>(QStringLiteral("ai8PageSelectorButton4"));
-    auto *ai8ChannelButton = window->findChild<QPushButton *>(QStringLiteral("ai8PageSelectorButton1"));
-    require(mainPageStack && temperaturePage && ai8Panel && ai8Plot && ai8ParameterStack &&
-                ai8ProtocolStatus && ai8ChannelSpin && ai8MeasuredTemperature &&
-                ai8GlobalButton && ai8ChannelButton,
-            "UI test mode exposes the AI-8 temperature page and controls");
-    mainPageStack->setCurrentWidget(temperaturePage);
-    require(VaporViewTest::processEventsUntil(1500, [ai8Plot]() {
-                return ai8Plot->isVisible() && ai8Plot->property("sampleCount").toInt() >= 2;
-            }),
-            "UI test mode continuously feeds AI-8 samples into the temperature trend plot");
-    require(ai8Panel->isVisible() && ai8ProtocolStatus->property("protocolReady").toBool() &&
-                ai8ProtocolStatus->text().contains(QStringLiteral("UI-TEST-AI8")),
-            "AI-8 panel receives the simulated connected backend status");
-    require(ai8Plot->property("sampleCount").toInt() >= 2 &&
-                ai8Plot->property("axisLabelsVisible").toBool() &&
-                ai8Plot->property("yAxisTickCount").toInt() == 7 &&
-                ai8Plot->property("xAxisTimeMode").toBool() &&
-                ai8Plot->property("xAxisTimeSampleCount").toInt() ==
-                    ai8Plot->property("sampleCount").toInt() &&
-                ai8Plot->property("xAxisTimeLabelFormat").toString() ==
-                    QStringLiteral("hh:mm:ss") &&
-                ai8Plot->property("xAxisTickCount").toInt() >= 2 &&
-                ai8Plot->property("yAxisMaxC").toDouble() > ai8Plot->property("yAxisMinC").toDouble(),
-            "AI-8 trend plot exposes populated samples and a time axis in UI test mode");
-    ai8Plot->repaint();
-    const double ai8TargetGuideLineY = ai8Plot->property("targetGuideLineY").toDouble();
-    require(ai8Plot->property("targetGuideLineVisible").toBool() &&
-                ai8Plot->property("targetGuideLineColor").toString() ==
-                    VaporView::appThemeColor(VaporView::AppThemeColor::ToolbarGreen,
-                                             VaporView::isDarkThemeEnabled()).name(QColor::HexRgb) &&
-                std::abs(ai8Plot->property("targetGuideLineWidth").toDouble() - 1.0) < 0.001 &&
-                std::isfinite(ai8TargetGuideLineY) &&
-                ai8TargetGuideLineY > 0.0 &&
-                ai8TargetGuideLineY < ai8Plot->height(),
-            "AI-8 trend plot draws the same bright green target-temperature guide line");
-    ai8ChannelSpin->setValue(6);
-    require(ai8ChannelSpin->maximum() == 6, "AI-8 UI test selector is limited to six channels");
-    processEvents();
-    require(ai8MeasuredTemperature->text() != QStringLiteral("---") &&
-                ai8MeasuredTemperature->text().contains(QStringLiteral("°C")) &&
-                ai8Plot->property("sampleCount").toInt() > 0,
-            "AI-8 UI test data follows the selected sixth channel");
-    ai8GlobalButton->click();
-    processEvents();
-    require(ai8ParameterStack->currentIndex() == 3 && ai8GlobalButton->isChecked(),
-            "AI-8 UI test page navigation reaches global parameters");
-    ai8ChannelButton->click();
-    processEvents();
-    require(ai8ParameterStack->currentIndex() == 0 && ai8ChannelButton->isChecked(),
-            "AI-8 UI test page navigation returns to channel parameters");
-    const QImage ai8PlotImage = ai8Plot->grab().toImage().convertToFormat(QImage::Format_ARGB32);
-    const QColor expectedSeriesColor = VaporView::appThemeColor(
-        VaporView::AppThemeColor::PlotSeriesTemperature, VaporView::isDarkThemeEnabled());
-    int seriesPixelCount = 0;
-    for (int y = 0; y < ai8PlotImage.height(); ++y)
-    {
-        for (int x = 0; x < ai8PlotImage.width(); ++x)
-        {
-            const QColor pixel = ai8PlotImage.pixelColor(x, y);
-            if (std::abs(pixel.red() - expectedSeriesColor.red()) <= 8 &&
-                std::abs(pixel.green() - expectedSeriesColor.green()) <= 8 &&
-                std::abs(pixel.blue() - expectedSeriesColor.blue()) <= 8)
-            {
-                ++seriesPixelCount;
-            }
-        }
-    }
-    require(!ai8PlotImage.isNull() && ai8PlotImage.width() > 0 && ai8PlotImage.height() > 0 &&
-                seriesPixelCount > 0,
-            "AI-8 trend plot renders the temperature series in a QWidget snapshot");
     QDialog testCreatedAuxiliary;
     testCreatedAuxiliary.show();
     processEvents();
@@ -2580,17 +2296,15 @@ int main(int argc, char **argv)
                            !text.contains(QStringLiteral("归一化峰值记录：0\n")))
                         : text.contains(QStringLiteral("波形特征：仅远程有效"))) &&
                     text.contains(QStringLiteral(" 帧\n已记录条数\n")) &&
-                    text.contains(QStringLiteral("已记录条数\nRAW EPSILON：")) &&
+                    text.contains(QStringLiteral("已记录条数\nRAW 组合导航：")) &&
                     text.contains(QStringLiteral(" 条\nRAW PTB210：")) &&
                     text.contains(QStringLiteral(" 条\nRAW HC2A：")) &&
-                    text.contains(QStringLiteral(" 条\nSDFM300：")) &&
+                    !text.contains(QStringLiteral("SDFM300")) && !text.contains(QStringLiteral("AI-8288")) &&
                     text.contains(QStringLiteral(" 条\nRAW WAVE：")) &&
                     text.contains(QStringLiteral(" 条\nRAW TEC103：")) &&
-                    text.contains(QStringLiteral(" 条\nRAW AI-8288：")) &&
                     text.contains(QStringLiteral("RAW 记录总数：")) &&
                     text.contains(QStringLiteral(" 条\n文件写入：无（仅内存模拟）")) &&
                     !text.contains(QStringLiteral("RAW TEC103：0 条")) &&
-                    !text.contains(QStringLiteral("RAW AI-8288：0 条")) &&
                     !text.contains(QStringLiteral("已记录 RAW")) &&
                     text.contains(QStringLiteral("文件写入：无（仅内存模拟）")) &&
                     recordingStatusUnitColumnIsStable();
@@ -2862,9 +2576,7 @@ int main(int argc, char **argv)
                  QStringLiteral("deviceEpsilonPortCombo"),
                  QStringLiteral("devicePressurePortCombo"),
                  QStringLiteral("deviceHumidityPortCombo"),
-                 QStringLiteral("deviceLidarPortCombo"),
-                 QStringLiteral("deviceTemperaturePortCombo"),
-                 QStringLiteral("deviceAi8TemperaturePortCombo")})
+                 QStringLiteral("deviceTemperaturePortCombo")})
         {
             if (QComboBox *combo = connectionWindow->findChild<QComboBox *>(objectName))
             {
@@ -2967,9 +2679,7 @@ int main(int argc, char **argv)
                  QStringLiteral("deviceEpsilonPortCombo"),
                  QStringLiteral("devicePressurePortCombo"),
                  QStringLiteral("deviceHumidityPortCombo"),
-                 QStringLiteral("deviceLidarPortCombo"),
-                 QStringLiteral("deviceTemperaturePortCombo"),
-                 QStringLiteral("deviceAi8TemperaturePortCombo")})
+                 QStringLiteral("deviceTemperaturePortCombo")})
         {
             if (QComboBox *combo = failedConnectionWindow->findChild<QComboBox *>(objectName))
             {
@@ -3058,7 +2768,7 @@ int main(int argc, char **argv)
              singleDeviceWindow->findChildren<QToolButton *>(QStringLiteral("homeDeviceActionButton")))
         {
             if (!button->property("deviceConfigAction").toBool() &&
-                button->toolTip().contains(QStringLiteral("EPSILON")))
+                button->toolTip().contains(QStringLiteral("组合导航")))
             {
                 singleDeviceEpsilonAction = button;
                 break;

@@ -459,7 +459,7 @@ void testMainWindowDataViewerOpenCanReopen()
     require(menuRecordingDir.isValid(), "temporary menu recording directory");
 
     {
-        QSettings mainSettings(QStringLiteral("VaporView"), QStringLiteral("MainWindow"));
+        QSettings mainSettings(QStringLiteral("VaporViewImprove"), QStringLiteral("MainWindow"));
         mainSettings.remove(QStringLiteral("recording_directory"));
         SessionViewerWindow viewerWithDefaultDirectory;
         requireSamePath(viewerWithDefaultDirectory.dataSelectionDirectory(),
@@ -483,11 +483,11 @@ void testMainWindowDataViewerOpenCanReopen()
     }
 
     {
-        QSettings settings(QStringLiteral("VaporView"), QStringLiteral("SessionViewer"));
+        QSettings settings(QStringLiteral("VaporViewImprove"), QStringLiteral("SessionViewer"));
         settings.setValue(QStringLiteral("last_session_directory"), sessionDir.path());
     }
 
-    QSettings("VaporView", "MainWindow").setValue("font_scale_percent", 100);
+    QSettings("VaporViewImprove", "MainWindow").setValue("font_scale_percent", 100);
     MainWindow window;
     window.resize(1280, 800);
     window.show();
@@ -517,7 +517,7 @@ void testMainWindowDataViewerOpenCanReopen()
     };
 
     {
-        QSettings settings(QStringLiteral("VaporView"), QStringLiteral("MainWindow"));
+        QSettings settings(QStringLiteral("VaporViewImprove"), QStringLiteral("MainWindow"));
         settings.setValue(QStringLiteral("recording_directory"),
                           menuRecordingDir.filePath(QStringLiteral("missing")));
         settings.sync();

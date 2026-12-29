@@ -143,7 +143,7 @@ struct SkyConfig
     struct FpgaConfig {
         bool enabled = false;
         QString locator;
-        int tec103StartupPorts = 0;
+        int tec103StartupPorts = 1;
         FpgaControlConfig configuration;
     } fpga;
     EpsilonSerialConfig epsilon;
@@ -152,7 +152,7 @@ struct SkyConfig
     SerialDeviceConfig bmp390{false,{},115200,1.0,{}};
     SerialDeviceConfig sht45{false,{},115200,1.0,{}};
     SerialDeviceConfig hc2a;
-    SerialDeviceConfig lidar;
+    SerialDeviceConfig lidar{false};
     TemperatureControllerConfig temperature_controller;
     TemperatureControllerConfig tec103_remote;
     TemperatureControllerConfig ai8_temperature_controller;

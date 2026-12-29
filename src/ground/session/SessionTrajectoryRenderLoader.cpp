@@ -101,10 +101,6 @@ VaporView::Geo::TrajectoryHeatValues heatValuesFromTrackPoint(
     {
         values.pressureHpa = point.pressure_hpa;
     }
-    if (point.has_lidar_distance && std::isfinite(point.lidar_distance_m) && point.lidar_distance_m >= 0.0)
-    {
-        values.lidarDistanceM = point.lidar_distance_m;
-    }
     return values;
 }
 

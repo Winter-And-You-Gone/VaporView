@@ -70,6 +70,20 @@ bool stripLegacyIdentity(QJsonObject& project)
     if (changed) project["stages"] = stages;
     return changed;
 }
+bool isRemoteFile(const QString& path)
+{
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly)) return false;
+    // Compact v1 documents put the catalog before the potentially large sample arrays.
+    const auto header = file.read(4096);
+    const auto end = header.indexOf(",\"created_utc\":");
+    if (end > 0) {
+        const auto catalog = QJsonDocument::fromJson(header.left(end) + '}').object().value("catalog").toObject();
+        if (catalog.contains("wavelength_nm")) return catalog.value("wavelength_nm") == 816;
+    }
+    const auto doc = QJsonDocument::fromJson(header + file.readAll()).object();
+    return doc.value("project").toObject().value("wavelength_nm") == 816;
+}
 QJsonObject documentSummary(QJsonObject document)
 {
     auto project=document["project"].toObject();auto stages=project["stages"].toArray();
@@ -91,11 +105,23 @@ QString CalibrationFileStore::directory() const {return QDir(root_).filePath("ca
 QString CalibrationFileStore::draftsDirectory() const {return QDir(directory()).filePath("drafts");}
 QStringList CalibrationFileStore::files() const
 {
-    QStringList out;for(const auto& f:QDir(directory()).entryList({"*.vcal"},QDir::Files,QDir::Name))out.append(QDir(directory()).filePath(f));return out;
+    QStringList out;
+    const QDir dir(directory());
+    for (const auto& f : dir.entryList({"*.vcal"}, QDir::Files, QDir::Name)) {
+        const auto path = dir.filePath(f);
+        if (!isRemoteFile(path)) out.append(path);
+    }
+    return out;
 }
 QStringList CalibrationFileStore::drafts() const
 {
-    QStringList out;for(const auto& f:QDir(draftsDirectory()).entryList({"*.vcaldraft"},QDir::Files,QDir::Time))out.append(QDir(draftsDirectory()).filePath(f));return out;
+    QStringList out;
+    const QDir dir(draftsDirectory());
+    for (const auto& f : dir.entryList({"*.vcaldraft"}, QDir::Files, QDir::Time)) {
+        const auto path = dir.filePath(f);
+        if (!isRemoteFile(path)) out.append(path);
+    }
+    return out;
 }
 QString CalibrationFileStore::draftCreatedUtc(const QString& filename)
 {
@@ -238,6 +264,7 @@ QString CalibrationFileStore::availableFilename(const QString& requested, int wa
 }
 bool CalibrationFileStore::generate(const CalibrationProject& p,const QString& name,CalibrationFile& out,QString *error) const
 {
+    if (p.wavelengthNm != 1368) { *error=QStringLiteral("仅支持生成 1368 nm 原位定标文件"); return false; }
     *error=p.validate(true);if(!error->isEmpty())return false;
     const auto j=document(p,"vaporview_calibration");
     if(!decode(QJsonDocument(j).toJson(QJsonDocument::Compact),false,error).valid)return false;
@@ -261,6 +288,7 @@ CalibrationFile CalibrationFileStore::decode(QByteArray bytes,bool draft,QString
     if(observer)observer("canonical_sha");
     f.id=j["file_id"].toString();f.createdUtc=j["created_utc"].toString();
     auto project = j["project"].toObject();
+    if (j.value("catalog").toObject().value("wavelength_nm") == 816) { *error=QStringLiteral("定标光路不匹配"); return f; }
     if (stripLegacyIdentity(project)) {
         j["project"] = project;
         j["sha256"] = QString::fromLatin1(calibrationDigest(j));

@@ -335,8 +335,7 @@ QFrame#waveformChannelPill {
     background-color: @vv-surface;
     border-color: @vv-primary;
 }
-QFrame#waveformChannelPill QLabel#waterCalibrationLabel1368,
-QFrame#waveformChannelPill QLabel#waterCalibrationLabel816 {
+QFrame#waveformChannelPill QLabel#waterCalibrationLabel1368 {
     background-color: @vv-primary;
 }
 QFrame#waveformChannelPill QLabel#waveformChannelText {
@@ -673,7 +672,6 @@ QLabel#highlightedValue {
 }
 PtbPanel QLabel#highlightedValue,
 Hc2aPanel QLabel#highlightedValue,
-LidarPanel QLabel#highlightedValue,
 TemperatureControllerPanel QLabel#highlightedValue {
     font-family: "Consolas", "Monaco", "Courier New", monospace;
     font-size: 14px;
@@ -1334,60 +1332,12 @@ QFrame#temperatureOverviewOutputCapsule {
 QLabel#temperatureOverviewOutputLabel {
     color: @vv-text-strong;
 }
-QWidget#ai8TemperatureOverviewPanel {
-    background-color: transparent;
-}
 QFrame#homeInternalEnvironmentPill {
     background-color: transparent;
     border: 1px solid @vv-border;
 }
 QFrame#homeInternalEnvironmentPill QLabel#homeInternalEnvironmentValueLabel {
     color: @vv-primary;
-}
-QFrame#ai8TemperatureOverviewCell {
-    background-color: transparent;
-    border: 1px solid @vv-border;
-    border-radius: 12px;
-}
-QFrame#ai8TemperatureOverviewCell QLabel {
-    background-color: transparent;
-    border: none;
-}
-QFrame#ai8TemperatureOverviewCell QLabel#ai8TemperatureOverviewChannelLabel {
-    background-color: @vv-surface-alt;
-    color: @vv-text-muted;
-    font-size: 11px;
-    font-weight: 600;
-}
-QLabel#ai8TemperatureOverviewCaptionLabel {
-    color: @vv-text-strong;
-    font-size: 11px;
-}
-QFrame#ai8TemperatureOverviewDivider {
-    background-color: @vv-border;
-    border: none;
-    border-radius: 0px;
-}
-QLabel#ai8TemperatureOverviewTargetLabel {
-    color: @vv-hd-ok;
-    font-family: "Consolas", "Monaco", "Courier New", monospace;
-    font-size: 13px;
-    font-weight: 700;
-}
-QLabel#ai8TemperatureOverviewValueLabel {
-    color: @vv-text-strong;
-    font-family: "Consolas", "Monaco", "Courier New", monospace;
-    font-size: 13px;
-    font-weight: 700;
-}
-QLabel#ai8TemperatureOverviewValueLabel[temperatureState="normal"] {
-    color: @vv-hd-temperature-normal;
-}
-QLabel#ai8TemperatureOverviewValueLabel[temperatureState="warm"] {
-    color: @vv-warning;
-}
-QLabel#ai8TemperatureOverviewValueLabel[temperatureState="hot"] {
-    color: @vv-hd-bad;
 }
 QPushButton#temperatureOverviewOutputSwitch {
     background-color: transparent;

@@ -41,7 +41,7 @@ int main(int argc, char *argv[])
     QCoreApplication app(argc, argv);
     app.setApplicationName("VaporViewSkyTui");
     app.setApplicationVersion("1.0.23");
-    app.setOrganizationName("VaporView");
+    app.setOrganizationName("VaporViewImprove");
     VaporView::LogService logService(QStringLiteral("VaporViewSkyTui"));
     logService.installQtMessageHandler();
     registerTelemetryMetaTypes();

@@ -127,7 +127,7 @@ static void restoredReviewSelection()
     rig.task();
     rig.stage(100,2,4,3500);
     auto snapshot = rig.service->view().project;
-    const auto rows = snapshot.stages.first().samples.value(816);
+    const auto rows = snapshot.stages.first().samples.value(1368);
     CalibrationFileStore store(rig.root.path());
     WaterCalibrationPage page(nullptr,rig.root.path(),rig.service);
     page.resize(1280,900);
@@ -140,7 +140,7 @@ static void restoredReviewSelection()
     auto *recordId = control<QLabel>(page,"calibrationPointId");
     auto *recover = control<QPushButton>(page,"calibrationRecoverDraft");
     const auto load = [&](QVector<PeakRecord> samples) {
-        snapshot.stages.first().samples[816] = std::move(samples);
+        snapshot.stages.first().samples[1368] = std::move(samples);
         QString error;
         check(store.saveDraft(snapshot,&error),qPrintable(error));
         recover->click();
@@ -192,8 +192,7 @@ static void restoredReviewSelection()
 
 void largeReview()
 {
-    Rig r;auto file=r.complete();auto project=file.project;project.wavelengthNm=816;
-    for(auto& s:project.stages)s.samples.remove(1368);
+    Rig r;auto file=r.complete();auto project=file.project;project.wavelengthNm=1368;
     project.invalidateFits();project.stages.reserve(20);auto& stage=project.stages[0];
     stage.configuredMs=stage.effectiveMs=stage.wallMs=600000;
     for(int wave:project.wavelengths()) {
@@ -205,29 +204,29 @@ void largeReview()
             f.peak=i==10001?9.0:i==8?7.0:i==0?1.0:i==10002?2.123456789:2.0;rows.append(record);
         }
     }
-    project.stages[1].samples[816].first().feature.qualityFlags |= Session::Overflow;
+    project.stages[1].samples[1368].first().feature.qualityFlags |= Session::Overflow;
     for(int i=3;i<20;++i){auto next=ConcentrationStage::create(100*(i+1));next.note=QStringLiteral("中文长备注：软件模拟阶段，用于滚动和窄窗口验证");project.stages.append(next);}
-    project.name=QStringLiteral("中文长任务名称：双波长软件模拟审核与原始记录完整性检查");
+    project.name=QStringLiteral("中文长任务名称：原位软件模拟审核与原始记录完整性检查");
     check(project.fit().isEmpty(),"large UI fixture has a valid selected fit");
     std::cout<<"Large UI fixture created and fitted."<<std::endl;
-    const double originalA=project.fits[816].parameters.a;
-    CalibrationReviewPlot plot;plot.resize(1000,450);plot.setStage(stage,816);plot.show();QApplication::processEvents();
+    const double originalA=project.fits[1368].parameters.a;
+    CalibrationReviewPlot plot;plot.resize(1000,450);plot.setStage(stage,1368);plot.show();QApplication::processEvents();
     // The unique high peak is at index 10001, omitted by the 3:1 display stride.
     const int line = plot.fontMetrics().height();
     const QRectF area=QRectF(plot.rect()).adjusted(8,2*line+8,-8,-2*line-8);
     const QPoint at(qRound(area.left()+double(10001)/23999*area.width()),
         qRound(area.bottom()-(9.0-0.36)/9.28*area.height()));
-    reviewGesture(plot,at,at);check(plot.selection()==QSet<QString>{stage.samples[816][10001].feature.id},"click selects raw point omitted by display thinning");
+    reviewGesture(plot,at,at);check(plot.selection()==QSet<QString>{stage.samples[1368][10001].feature.id},"click selects raw point omitted by display thinning");
     QElapsedTimer timer;timer.start();reviewGesture(plot,QPoint(1,1),QPoint(plot.width()-1,plot.height()-1));const auto selectMs=timer.elapsed();
     check(plot.selection().size()==24000,"rectangle selects all raw records, including points omitted by display thinning");
     ConcentrationStage unordered;
-    unordered.samples[816]=stage.samples[816].mid(0,3);
-    auto& unorderedRows=unordered.samples[816];
+    unordered.samples[1368]=stage.samples[1368].mid(0,3);
+    auto& unorderedRows=unordered.samples[1368];
     for (int i=0;i<3;++i) unorderedRows[i].feature.peak=2;
     unorderedRows[0].feature.hostTimeUs=100;
     unorderedRows[1].feature.hostTimeUs=99;
     unorderedRows[2].feature.hostTimeUs=110;
-    plot.setStage(unordered,816);
+    plot.setStage(unordered,1368);
     const QPoint earliest(qRound(area.left()),qRound(area.center().y()));
     const auto pixels=plot.grab();
     check(pixels.toImage().pixelColor(earliest*pixels.devicePixelRatio())==QColor("#267fb4"),
@@ -239,7 +238,7 @@ void largeReview()
     unorderedRows[2].feature.hostTimeUs=std::numeric_limits<quint64>::max();
     unorderedRows[0].feature.peak=1;
     unorderedRows[1].feature.peak=3;
-    plot.setStage(unordered,816);
+    plot.setStage(unordered,1368);
     const auto fullSpan=plot.grab();
     const auto image=fullSpan.toImage();
     // 99 and 100 share a pixel column at this scale. Their distinct peaks separate them vertically.
@@ -254,11 +253,11 @@ void largeReview()
         reviewGesture(plot,point-QPoint(4,4),point+QPoint(4,4));
         check(plot.selection()==expected,"full-span timestamp point can be box-selected");
     }
-    const auto id=stage.samples[816][10001].feature.id;QString error;
-    check(project.exclude(stage.id,816,{id},true,QStringLiteral("测试剔除抽稀未绘点"),&error),qPrintable(error));
-    check(stage.statistics(816).raw==24000&&stage.statistics(816).used==23999&&stage.statistics(1368).used==0,"exclusion changes only selected wavelength statistics, never raw count");
-    check(project.exclude(stage.id,816,{id},false,QStringLiteral("测试恢复原始记录"),&error)&&project.fit().isEmpty(),"restore full raw record and refit");
-    check(project.fits[816].parameters.a==originalA,"display thinning and restored selection do not change full-data fit");
+    const auto id=stage.samples[1368][10001].feature.id;QString error;
+    check(project.exclude(stage.id,1368,{id},true,QStringLiteral("测试剔除抽稀未绘点"),&error),qPrintable(error));
+    check(stage.statistics(1368).raw==24000&&stage.statistics(1368).used==23999&&stage.statistics(816).used==0,"exclusion changes only selected wavelength statistics, never raw count");
+    check(project.exclude(stage.id,1368,{id},false,QStringLiteral("测试恢复原始记录"),&error)&&project.fit().isEmpty(),"restore full raw record and refit");
+    check(project.fits[1368].parameters.a==originalA,"display thinning and restored selection do not change full-data fit");
     std::cout<<"Full selection, exclusion and restored fit verified."<<std::endl;
     CalibrationFileStore store(r.root.path());check(store.saveDraft(project,&error),qPrintable(error));
     r.service->openProject(store.drafts().first(),true);r.service->synchronize();
@@ -281,7 +280,7 @@ void largeReview()
     auto *input = control<QLineEdit>(page,"calibrationExclusionReason");
     auto *exclude = control<QPushButton>(page,"calibrationExclude");
     auto *restore = control<QPushButton>(page,"calibrationRestore");
-    const auto& rows = stage.samples[816];
+    const auto& rows = stage.samples[1368];
     check(position->text()=="#1 (1/24000)" && recordId->toolTip()==rows.first().feature.id &&
           !previous->isEnabled() && next->isEnabled(),"first raw sample is focused and selected on load");
     next->click();
@@ -311,7 +310,7 @@ void largeReview()
         (excluded ? exclude : restore)->click();
         r.service->synchronize(); QApplication::processEvents();
         const auto checked = r.service->view().project.stages.first();
-        check(checked.operations.last().reason.isEmpty() && checked.statistics(816).excluded==(excluded ? 2 : 0) &&
+        check(checked.operations.last().reason.isEmpty() && checked.statistics(1368).excluded==(excluded ? 2 : 0) &&
               checked.isExcluded(id)==excluded && checked.isExcluded(rows[8].feature.id)==excluded &&
               status->text()==(excluded ? QStringLiteral("● 人工排除") : QStringLiteral("● 保留")) &&
               reviewPlot->selection()==peaks,"batch review updates the selected IDs, counts and current status");
@@ -392,12 +391,12 @@ void largeReview()
     stagePicker->setCurrentIndex(1);
     check(position->text()=="#1 (1/4)" && status->property("tone")=="invalid" && status->text()==QStringLiteral("● 质量无效") &&
           control<QLabel>(page,"calibrationPointQuality")->text()==QStringLiteral("质量无效") &&
-          reason->toolTip()==project.stages[1].samples[816].first().feature.invalidReason(),
+          reason->toolTip()==project.stages[1].samples[1368].first().feature.invalidReason(),
           "switching stages focuses even a quality-invalid first sample and explains its status");
     for (int i=1; i<4; ++i) next->click();
     check(position->text()=="#4 (4/4)" && !next->isEnabled(),"single navigation stops at the last raw sample");
     stagePicker->setCurrentIndex(0);
-    CalibrationFile longFile;const auto longName=QStringLiteral("中文文件名_双波长定标_用于正式录制前核对_").repeated(4);
+    CalibrationFile longFile;const auto longName=QStringLiteral("中文文件名_原位定标_用于正式录制前核对_").repeated(4);
     check(store.copy(file.filename,longName,longFile,&error),qPrintable(error));
     r.service->refreshFiles();r.service->selectFile(longFile.filename);r.service->synchronize();QApplication::processEvents();
     QJsonObject snapshot;check(r.service->prepare(snapshot,&error),qPrintable(error));QApplication::processEvents();
@@ -407,7 +406,7 @@ void largeReview()
     check(currentLabel->text()==QStringLiteral(".vcal 已就绪") && !currentLabel->wordWrap(),"ready badge stays on one line");
     r.service->finish();r.service->selectFile("missing.vcal");r.service->synchronize();QApplication::processEvents();
     check(r.service->view().error&&!control<QLabel>(page,"calibrationStatus")->text().isEmpty(),"invalid file selection has a visible failure reason");
-    r.service->exclude(stage.id,816,{id},true,QStringLiteral("检查过期拟合提示"));r.service->synchronize();QApplication::processEvents();
+    r.service->exclude(stage.id,1368,{id},true,QStringLiteral("检查过期拟合提示"));r.service->synchronize();QApplication::processEvents();
     check(control<QLabel>(page,"calibrationFitLine")->toolTip().contains(QStringLiteral("尚未生成拟合结果")) &&
           !control<QComboBox>(page,"calibrationFitComparison")->isEnabled(),
           "editing raw review state invalidates the previous fitted revision");
@@ -417,7 +416,7 @@ void largeReview()
     while(!done){QApplication::processEvents(QEventLoop::AllEvents,10);maximumPumpMs=std::max(maximumPumpMs,pump.restart());QThread::msleep(1);}
     producer.join();r.service->synchronize();
     const auto acquired=r.service->view().project.stages[3];
-    check(acquired.samples[816].size()==500&&acquired.samples[1368].isEmpty(),"visible review retains the selected lane only");
+    check(acquired.samples[1368].size()==500&&acquired.samples[816].isEmpty(),"visible review retains the selected lane only");
     std::cout<<"Visible UI acquisition: max_event_pump_ms="<<maximumPumpMs<<" diagnostics="<<QJsonDocument(r.service->diagnostics()).toJson(QJsonDocument::Compact).constData()<<std::endl;
     r.bus.setDevice(false,{});r.service->synchronize();QApplication::processEvents();
     check(!r.service->view().acquiring&&r.service->view().project.stages[3].status=="paused","disconnect visibly pauses a running stage without false completion");
@@ -433,7 +432,7 @@ void largeReview()
 static void restoredStageEditors()
 {
     Rig rig;
-    rig.task(816,QStringLiteral("ppmv·m"),37.5);
+    rig.task(1368,QStringLiteral("ppmv·m"),37.5);
     rig.service->addStage(100,2500,"original");
     rig.service->synchronize();
     const auto draft=CalibrationFileStore(rig.root.path()).drafts().first();
@@ -448,8 +447,8 @@ static void restoredStageEditors()
     check(path->isReadOnly() && path->value()==0.10,"in-situ task uses the fixed optical path");
     rig.service->openProject(draft,true);
     rig.service->synchronize(); QApplication::processEvents();
-    check(wave->currentData().toInt()==816 && !path->isReadOnly() && path->value()==37.5,
-          "restoring a remote-sensing draft overrides the cached path");
+    check(wave->currentData().toInt()==1368 && path->isReadOnly() && path->value()==0.1,
+          "restoring an in-situ draft preserves the fixed path");
     auto *seconds=control<QDoubleSpinBox>(page,"calibrationStageSeconds");
     check(seconds->value()==2.5 && seconds->cleanText()==seconds->locale().toString(2.5,'f',1),
           "restored millisecond duration displays compact fractional seconds");
@@ -466,45 +465,43 @@ static void restoredStageEditors()
     check(drafts->currentData().toString()==draft,"restore targets the active draft on disk");
     control<QPushButton>(page,"calibrationRecoverDraft")->click();
     rig.service->synchronize(); QApplication::processEvents();
-    check(rig.service->view().project.id==draftId && wave->currentData().toInt()==816 &&
-          !path->isReadOnly() && path->value()==37.5,"explicitly restoring the same task reloads its wavelength and path");
-    wave->setCurrentIndex(wave->findData(1368));
-    wave->setCurrentIndex(wave->findData(816));
+    check(rig.service->view().project.id==draftId && wave->currentData().toInt()==1368 &&
+          path->isReadOnly() && path->value()==0.1,"explicitly restoring the same task reloads its wavelength and path");
     control<QPushButton>(page,"calibrationCreateTask")->click();
     rig.service->synchronize();
     const auto created=rig.service->view().project;
-    check(!created.id.isEmpty() && created.id!=draftId && created.wavelengthNm==816 && created.cellPathM==37.5,
+    check(!created.id.isEmpty() && created.id!=draftId && created.wavelengthNm==1368 && created.cellPathM==0.1,
           "new task has a fresh ID and uses the wavelength and path of the explicitly restored draft");
 }
 static void fitGridGeometry()
 {
     Rig rig;
     auto project = rig.complete(QStringLiteral("ppmv·m"), 10).project;
-    project.name = QStringLiteral("双波长定标");
-    constexpr double slope816 = 20000000.0;
-    constexpr double intercept816 = 1e-5;
+    project.name = QStringLiteral("科学计数法原位定标");
+    constexpr double slope1368 = 20000000.0;
+    constexpr double intercept1368 = 1e-5;
     for (int i = 0; i < project.stages.size(); ++i) {
         auto& stage = project.stages[i];
         stage.concentration = 100 + 50 * i;
-        const double peak816 = (project.referenceConcentration(816, stage) - intercept816) / slope816;
-        for (auto& sample : stage.samples[816]) sample.feature.peak = peak816;
-        for (auto& sample : stage.samples[1368]) sample.feature.peak = stage.concentration / 800.0;
+        const double peak1368 = (project.referenceConcentration(1368, stage) - intercept1368) / slope1368;
+        for (auto& sample : stage.samples[1368]) sample.feature.peak = peak1368;
     }
-    check(project.fit().isEmpty(), "fit mixed-length dual-wavelength fixture");
-    check(std::abs(project.fits.value(816).parameters.b - intercept816) < 1e-10,
-          "816 nm fit recovers its explicit small intercept");
-    CalibrationFile dual, single;
+    check(project.fit().isEmpty(), "fit scientific notation fixture");
+    check(std::abs(project.fits.value(1368).parameters.b - intercept1368) < 1e-10,
+          "1368 nm fit recovers its explicit small intercept");
+    CalibrationFile scientific, single;
     CalibrationFileStore store(rig.root.path());
     QString error;
-    if (!store.generate(project, project.name, dual, &error)) check(false, qPrintable(error));
+    if (!store.generate(project, project.name, scientific, &error)) check(false, qPrintable(error));
     project.wavelengthNm = 1368;
     project.name = QStringLiteral("原位定标");
     project.invalidateFits();
-    for (auto& stage : project.stages) stage.samples.remove(816);
+    for (auto& stage : project.stages)
+        for (auto& sample : stage.samples[1368]) sample.feature.peak = stage.concentration / 800.0;
     check(project.fit().isEmpty(), "fit single-wavelength fixture");
     if (!store.generate(project, project.name, single, &error)) check(false, qPrintable(error));
     rig.service->refreshFiles();
-    rig.service->selectFile(dual.filename);
+    rig.service->selectFile(scientific.filename);
     rig.service->synchronize();
 
     WaterCalibrationPage page(nullptr, rig.root.path(), rig.service);
@@ -519,9 +516,9 @@ static void fitGridGeometry()
         page.setFixedSize(width, width == 1280 ? 900 : 1000);
         std::array<QPair<int, int>, 4> columns;
         for (int scene = 0; scene < 3; ++scene) {
-            const bool both = scene < 2;
+            const bool longFormula = scene < 2;
             page.setTheme(scene == 1, width == 1280 ? 100 : 130);
-            files->setCurrentIndex(files->findData(both ? dual.filename : single.filename));
+            files->setCurrentIndex(files->findData(longFormula ? scientific.filename : single.filename));
             QApplication::processEvents();
             rig.service->synchronize();
             for (int i = 0; i < 4; ++i) QApplication::processEvents();
@@ -540,7 +537,7 @@ static void fitGridGeometry()
                 if (col > 0) check(columns[col].first >= columns[col-1].first + columns[col-1].second,
                                    "adjacent fit columns never overlap");
                 const auto cells = card->findChildren<QLabel *>(roles[col]);
-                check(cells.size() == (both ? 2 : 1), "each channel supplies all four fit columns");
+                check(cells.size() == 1, "one in-situ row supplies all four fit columns");
                 for (auto *cell : cells) {
                     check(span(cell) == columns[col], "each channel aligns exactly with its shared header");
                     check(cell->text() == cell->fontMetrics().elidedText(cell->toolTip(), Qt::ElideRight,
@@ -549,9 +546,9 @@ static void fitGridGeometry()
                 }
             }
             const auto formulas = card->findChildren<QLabel *>("calibrationFormula");
-            if (both) {
-                check(formulas.front()->toolTip().contains("e-") && !formulas.back()->toolTip().contains("e-"),
-                      "dual fixture mixes scientific and short formulas");
+            if (longFormula) {
+                check(formulas.size()==1 && formulas.front()->toolTip().contains("e-"),
+                      "scientific formula uses the single in-situ row");
                 if (width == 900) check(formulas.front()->text().endsWith(QChar(0x2026)), "narrow long formula elides");
             }
             check(scroll && scroll->horizontalScrollBar()->maximum() == 0 && scroll->verticalScrollBar()->maximum() == 0,
@@ -623,10 +620,10 @@ static void mainWindowFileHover()
     const QString shortName = QStringLiteral("短");
     const QString longName = QStringLiteral("跨批次连续水汽观测归档").repeated(4);
     for (const auto& name : {shortName, longName})
-        rig.service->generateManualFile(name, 816, "CL = (2R + 1) ppmv·m");
+        rig.service->generateManualFile(name, 1368, "CL = (2R + 1) ppmv·m");
     rig.service->synchronize();
 
-    QSettings("VaporView", "MainWindow").setValue("dark_theme_enabled", false);
+    QSettings("VaporViewImprove", "MainWindow").setValue("dark_theme_enabled", false);
     const auto restoreCursor = qScopeGuard([cursor = QCursor::pos()] { QCursor::setPos(cursor); });
     MainWindow window(nullptr, rig.service);
     window.resize(1280, 900);
@@ -638,7 +635,7 @@ static void mainWindowFileHover()
     for (bool dark : {false, true}) {
         if (dark) check(QMetaObject::invokeMethod(&window, "onToggleTheme"), "main window can switch themes");
         for (const auto& name : {longName, shortName}) {
-            const auto filename = QStringLiteral("816nm_%1.vcal").arg(name);
+            const auto filename = QStringLiteral("1368nm_%1.vcal").arg(name);
             const auto matches = list->model()->match(list->model()->index(0, 0), Qt::AccessibleTextRole, filename, 1, Qt::MatchExactly);
             check(matches.size() == 1, "main window lists the isolated calibration fixture");
             list->setCurrentRow(matches.first().row());
@@ -679,9 +676,9 @@ static void fileWorkspace()
     Rig rig;
     const QString longName = QStringLiteral("现场长光程水汽定标参数_连续观测复核与跨批次重复性验证_十二月归档版本");
     const auto generate = [&](int wave, const QString& name) {
-        rig.service->createProject(name, QStringLiteral("ppmv·m"), wave, wave == 816 ? 100.0 : 0.1);
+        rig.service->createProject(name, QStringLiteral("ppmv·m"), wave, 0.1);
         rig.service->synchronize();
-        const int step = wave == 816 ? 100 : 40;
+        const int step = name == longName ? 40 : 100;
         rig.stage(step, 2, 4);
         rig.stage(2 * step, 4, 8);
         rig.stage(3 * step, 6, 12);
@@ -692,7 +689,7 @@ static void fileWorkspace()
         rig.service->generateFile(name);
         rig.service->synchronize();
     };
-    generate(816, QStringLiteral("实验室标准定标"));
+    generate(1368, QStringLiteral("实验室标准定标"));
     const auto primary = rig.service->view().files.value(0);
     check(!primary.isEmpty(), "measured fixture created");
     generate(1368, longName);
@@ -746,7 +743,7 @@ static void fileWorkspace()
                                                    : QStringList{"100 ppmv","200 ppmv","300 ppmv"};
         check(stages == expectedStages, "candidate chips contain exactly the stages used by its fit");
         check(control<QLabel>(page,"calibrationFormula")->text() ==
-              (scene.longName ? QStringLiteral("C = 1 × R + 0") : QStringLiteral("C = 5000 × R + 0")),
+              (scene.longName ? QStringLiteral("C = 1 × R + 0") : QStringLiteral("C = 2.5 × R + 0")),
               "formula gives the candidate's measured slope and intercept");
         const auto visible = scroll->viewport();
         const auto rect = [&](QWidget *w){ return QRect(w->mapTo(visible,QPoint()),w->size()); };
@@ -790,7 +787,7 @@ static void fileWorkspace()
     combo->setCurrentIndex(1 - first);
     combo->setCurrentIndex(first);
     check(selectFile->isEnabled() && control<QFrame>(page, "calibrationFitCard")->isVisible() &&
-          control<QLabel>(page, "calibrationFormula")->text() == QStringLiteral("C = 5000 × R + 0"),
+          control<QLabel>(page, "calibrationFormula")->text() == QStringLiteral("C = 2.5 × R + 0"),
           "validated cache hit displays and enables the exact candidate synchronously");
     control<QPushButton>(page, "calibrationInspectFile")->click();
     check(!selectFile->isEnabled(), "forced inspection disables selection");
@@ -811,7 +808,7 @@ static void fileWorkspace()
     auto *activeRow = list->itemWidget(list->item(combo->findData(primary)));
     auto *wavePill = control<QLabel>(*activeRow, "calibrationWavelengthPill");
     check(control<QLabel>(*activeRow, "calibrationCurrentPill")->isVisible() &&
-          wavePill->isVisible() && wavePill->text() == "816nm",
+          wavePill->isVisible() && wavePill->text() == "1368nm",
           "discarding an outstanding inspection preserves the active row's verified identity after a list rebuild");
 
     auto *rowName = control<QLabel>(*list->itemWidget(list->currentItem()), "calibrationFileName");
@@ -878,20 +875,20 @@ static void fileWorkspace()
     check(card->isVisible() && !selectFile->isEnabled(), "refresh retains the old frame while verifying new parameters");
     settle();
     auto *row = list->itemWidget(list->currentItem());
-    const auto actualName = QFileInfo(primary).fileName();
+    const auto actualName = QFileInfo(primary).fileName().mid(7);
     const auto channels = card->findChildren<QLabel *>();
     auto *clFormula = control<QLabel>(page, "calibrationFormula");
     check(combo->currentData() == primary && card->isVisible() && clFormula->toolTip() == manual &&
           clFormula->text() == clFormula->fontMetrics().elidedText(manual, Qt::ElideRight, clFormula->contentsRect().width()) &&
           std::any_of(channels.begin(), channels.end(), [](auto *label){ return label->text().contains(QStringLiteral("1368 nm 原位")); }),
           "same-path refresh reads the replacement's actual channel and preserves the exact CL formula");
-    check(!control<QLabel>(*row,"calibrationWavelengthPill")->isVisible() &&
-          !control<QLabel>(page,"calibrationDetailWavelengthPill")->isVisible() &&
+    check(control<QLabel>(*row,"calibrationWavelengthPill")->isVisible() &&
+          control<QLabel>(page,"calibrationDetailWavelengthPill")->isVisible() &&
           !control<QLabel>(*row,"calibrationCurrentPill")->isVisible() &&
           !control<QLabel>(page,"calibrationDetailCurrentPill")->isVisible() &&
-          control<QLabel>(*row,"calibrationFileName")->text().startsWith("816nm_") &&
+          !control<QLabel>(*row,"calibrationFileName")->text().startsWith("1368nm_") &&
           control<QLabel>(page,"calibrationDetailFileName")->text() == control<QLabel>(page,"calibrationDetailFileName")->fontMetrics().elidedText(actualName, Qt::ElideRight, control<QLabel>(page,"calibrationDetailFileName")->contentsRect().width()),
-          "a 1368 nm file named 816nm keeps its full name without a misleading wavelength badge");
+          "replacement shows the verified in-situ badge without repeating its prefix");
     page.resize(900, 1000);
     QApplication::processEvents();
     check(scroll->horizontalScrollBar()->maximum() == 0 && scroll->verticalScrollBar()->maximum() == 0,
@@ -948,7 +945,7 @@ static void fileWorkspace()
     const auto applied = rig.service->view();
     check(!applied.error && applied.selected.filename == primary && applied.selected.sha256 == selectedSha &&
           applied.selected.project.wavelengthNm == 1368 && !applied.companion.valid,
-          "applying the inspected 1368 nm replacement removes the same-path 816 nm companion");
+          "applying the inspected replacement keeps a single in-situ file");
     QJsonObject snapshot;
     QString error;
     check(rig.service->prepare(snapshot, &error), qPrintable(error));
@@ -1045,7 +1042,7 @@ static void checkAccentText(const QImage& image)
 static void pendingFitWorkspace()
 {
     Rig rig;
-    rig.service->createProject(QStringLiteral("实验室标准定标"), WaterCalibrationUnits::integratedColumn, 816, 10);
+    rig.service->createProject(QStringLiteral("实验室标准定标"), WaterCalibrationUnits::integratedColumn, 1368, 10);
     rig.service->synchronize();
     rig.stage(100,2,4);
     rig.stage(200,4,8);
@@ -1056,7 +1053,7 @@ static void pendingFitWorkspace()
     rig.service->synchronize();
     for (int peak : {5,7,5,7}) {
         rig.now += 500;
-        rig.pair(peak,12);
+        rig.pair(peak,2*peak);
     }
     rig.service->confirmReview();
     rig.service->generateManualFile(QStringLiteral("原位参考"),1368,"CL = 2R");
@@ -1083,21 +1080,21 @@ static void pendingFitWorkspace()
     settle();
     for (int i = 0; i < choices->rowCount(); ++i) choices->item(i,0)->setCheckState(Qt::Unchecked);
     control<QPushButton>(page,"calibrationFit")->click();
-    auto noPeak = cycle(816, 1, rig.cycleId++);
+    auto noPeak = cycle(1368, 1, rig.cycleId++);
     for (auto& point : noPeak.dliaPoints) point.h1 = 0;
     noPeak.normalizedFeature = FpgaWave::normalizedCycleFeature(noPeak);
     rig.bus.publish(1700000000000000ULL, noPeak);
     settle();
     auto *hint = control<QLabel>(page, "calibrationStatus");
     check(hint->isVisible() && hint->toolTip().contains(QStringLiteral("至少两个")), "fit validation survives refresh in header");
-    auto *reading = control<QLabel>(page, "calibrationLive816");
-    check(std::isnan(rig.service->view().recentPeaks.value(816)) && reading->text().startsWith(QStringLiteral("R=—")) &&
+    auto *reading = control<QLabel>(page, "calibrationLive1368");
+    check(std::isnan(rig.service->view().recentPeaks.value(1368)) && reading->text().startsWith(QStringLiteral("R=—")) &&
           !reading->text().contains("nan", Qt::CaseInsensitive), "no-peak cycle displays a dash");
     choices->item(0,0)->setCheckState(Qt::Checked);
     choices->item(1,0)->setCheckState(Qt::Checked);
     control<QPushButton>(page,"calibrationFit")->click();
     settle();
-    const auto subset = rig.service->view().project.fits.value(816);
+    const auto subset = rig.service->view().project.fits.value(1368);
     choices->item(2,0)->setCheckState(Qt::Checked);
     control<QPushButton>(page,"calibrationFit")->click();
     settle();
@@ -1107,7 +1104,7 @@ static void pendingFitWorkspace()
     const auto proposed = QStringLiteral("实验室标准定标_") +
         QDateTime::fromString(subset.parameters.createdUtc,Qt::ISODateWithMs).toLocalTime().toString("MMdd-HHmm");
     check(pending->isVisible() && filename->text().isEmpty() && filename->placeholderText()==proposed &&
-          control<QLabel>(page,"calibrationFormula")->toolTip()==QStringLiteral("C = 500 × R + 0") &&
+          control<QLabel>(page,"calibrationFormula")->toolTip()==QStringLiteral("C = 2.5 × R + 0") &&
           control<QLabel>(page,"calibrationCreatedUtc")->toolTip()==QStringLiteral("生成写盘时确定"),
           "pending preview uses the explicitly browsed subset and stable filename hint");
     check(library->count()==files->count() && library->currentRow()==-1 &&
@@ -1146,15 +1143,14 @@ static void pendingFitWorkspace()
             auto *file = control<QLabel>(page, "calibrationCurrentFile");
             auto *compensation = control<QLabel>(page, "calibrationCompensationBadge");
             auto *connection = control<QLabel>(page, "calibrationConnectionBadge");
-            auto *reading = control<QLabel>(page, "calibrationLive816");
-            auto *second = control<QLabel>(page, "calibrationLive1368");
+            auto *reading = control<QLabel>(page, "calibrationLive1368");
+            check(!page.findChild<QLabel *>("calibrationLive816"), "header has no remote readout");
             check(inHeader(file).right() < inHeader(compensation).left() &&
                   inHeader(compensation).right() < inHeader(connection).left() &&
                   header->rect().contains(inHeader(connection)) && !file->wordWrap() &&
                   inHeader(file).bottom() < inHeader(reading).top() &&
-                  inHeader(reading).center().y() == inHeader(second).center().y() &&
-                  reading->text().startsWith("R=") && second->text().contains(QStringLiteral("待定标")),
-                  "compact header fits three badges above two single-line readings");
+                  reading->text().startsWith("R="),
+                  "compact header fits three badges above the in-situ reading");
             if (width==1280 && !dark && i==0) {
                 auto *stages = control<QTableWidget>(page,"calibrationStages");
                 check(control<QDoubleSpinBox>(page,"calibrationCellPathM")->suffix().isEmpty() &&
@@ -1165,7 +1161,7 @@ static void pendingFitWorkspace()
                       "configured and effective stage durations and progress display seconds");
                 check(stages->horizontalScrollBar()->maximum()==0 && stages->item(2,7)->text()=="19.25%" &&
                       stages->item(2,8)->text()==QStringLiteral("重复性复核") &&
-                      stages->horizontalHeaderItem(5)->text()=="816 nm\n周期数",
+                      stages->horizontalHeaderItem(5)->text()=="1368 nm\n周期数",
                       "all nine stage columns keep RSD before the rightmost note column");
             }
             if (width==1280 && !dark && i==2) {
@@ -1208,10 +1204,10 @@ static void pendingFitWorkspace()
     QString error;
     const auto path = files->currentData().toString();
     const auto saved = CalibrationFileStore(rig.root.path()).read(path,false,&error);
-    check(saved.valid && QFileInfo(path).fileName()=="816nm_"+proposed+".vcal" &&
-          saved.project.fits.value(816).stageIds==subset.stageIds &&
-          saved.project.fits.value(816).parameters.a==subset.parameters.a &&
-          saved.project.fits.value(816).parameters.b==subset.parameters.b && saved.project.stages.size()==3 &&
+    check(saved.valid && QFileInfo(path).fileName()=="1368nm_"+proposed+".vcal" &&
+          saved.project.fits.value(1368).stageIds==subset.stageIds &&
+          saved.project.fits.value(1368).parameters.a==subset.parameters.a &&
+          saved.project.fits.value(1368).parameters.b==subset.parameters.b && saved.project.stages.size()==3 &&
           library->currentRow()==files->currentIndex() && !pending->isVisible(),
           "empty-name generation selects the saved file with the exact preview stages and coefficients");
     check(filename->isEnabled() && library->isEnabled() && !generate->isEnabled(),
@@ -1230,17 +1226,17 @@ static void pendingFitWorkspace()
     tabs->setCurrentIndex(3);
     settle();
     check(control<QLabel>(page,"calibrationPendingStatus")->text().endsWith("1 + 2 + 3"),"refit previews all three stages");
-    const QStringList requestedNames{"816nm_X.vcal", "?816nm_X", "? 816nm_X", "816nm_ 816nm_X", "_ 816nm__ 816nm_X"};
+    const QStringList requestedNames{"1368nm_X.vcal", "?1368nm_X", "? 1368nm_X", "1368nm_ 1368nm_X", "_ 1368nm__ 1368nm_X"};
     for (int n=1; n<=requestedNames.size(); ++n) {
         if (n>1) rig.service->fitProject();
         settle();
         filename->setText(requestedNames[n-1]);
-        const auto expected = n==1 ? QStringLiteral("816nm_X.vcal") : QStringLiteral("816nm_X (%1).vcal").arg(n);
+        const auto expected = n==1 ? QStringLiteral("1368nm_X.vcal") : QStringLiteral("1368nm_X (%1).vcal").arg(n);
         check(pending->accessibleName().endsWith(expected),"preview normalizes wavelength prefixes and collisions");
         control<QPushButton>(page,"calibrationGenerate")->click();
         settle();
         const auto refitted = CalibrationFileStore(rig.root.path()).read(files->currentData().toString(),false,&error);
-        check(refitted.valid && refitted.project.fits[816].stageIds.size()==3, "refitted preview writes all three stages");
+        check(refitted.valid && refitted.project.fits[1368].stageIds.size()==3, "refitted preview writes all three stages");
         check(QFileInfo(files->currentData().toString()).fileName()==expected,"custom filename takes priority and collisions are unique");
     }
     rig.service->fitProject();
@@ -1252,7 +1248,7 @@ static void pendingFitWorkspace()
     tabs->setCurrentIndex(2);
     settle();
     check(files->currentData().toString()==previousDisk && tabs->currentIndex()==2 &&
-          QFileInfo::exists(QDir(CalibrationFileStore(rig.root.path()).directory()).filePath("816nm_leave-during-save.vcal")),
+          QFileInfo::exists(QDir(CalibrationFileStore(rig.root.path()).directory()).filePath("1368nm_leave-during-save.vcal")),
           "leaving while writing preserves the disk selection when the request completes");
     rig.service->fitProject();
     tabs->setCurrentIndex(3);
@@ -1268,7 +1264,7 @@ static void sixStageFitLayout()
     Rig rig;
     rig.task();
     const std::array peaks{2, 5, 6, 9, 10, 11};
-    for (int i = 0; i < 6; ++i) rig.stage(100 * (i+1), peaks[i], 4);
+    for (int i = 0; i < 6; ++i) rig.stage(100 * (i+1), peaks[i], peaks[i]);
     rig.service->confirmReview();
     rig.service->synchronize();
     WaterCalibrationPage page(nullptr, rig.root.path(), rig.service);
@@ -1314,10 +1310,10 @@ static void acquisitionStageColumns()
     project.stages[1].note = QStringLiteral("中浓度复测");
     project.stages[2].note = QStringLiteral("高浓度标气，管路稳定后重复采集并核对峰值与阶段重复性");
     project.invalidateFits();
-    for (auto wave : {816, 1368}) {
+    for (auto wave : {1368}) {
         auto& samples = project.stages[1].samples[wave];
-        const double mean = wave == 816 ? 12.34 : 56.78;
-        const double rsd = wave == 816 ? 1.23 : 4.56;
+        const double mean = 56.78;
+        const double rsd = 4.56;
         const double delta = mean * rsd / 100 * std::sqrt(3.0 / 4.0);
         for (int i = 0; i < samples.size(); ++i)
             samples[i].feature.peak = mean + (i % 2 ? delta : -delta);
@@ -1332,7 +1328,7 @@ static void acquisitionStageColumns()
     page.show();
     auto *table = control<QTableWidget>(page, "calibrationStages");
     const QStringList labels{QStringLiteral("阶段"), QStringLiteral("浓度\n(ppmv)"), QStringLiteral("状态"),
-        QStringLiteral("目标\n(秒)"), QStringLiteral("有效\n(秒)"), QStringLiteral("816/1368\n周期数"),
+        QStringLiteral("目标\n(秒)"), QStringLiteral("有效\n(秒)"), QStringLiteral("1368 nm\n周期数"),
         QStringLiteral("峰值\n均值"), QStringLiteral("阶段\nRSD"), QStringLiteral("备注")};
     constexpr std::array widths{36, 68, 52, 58, 58, 80};
     for (int scale : {100, 130}) for (bool dark : {false, true}) {
@@ -1354,16 +1350,16 @@ static void acquisitionStageColumns()
                 check(table->columnWidth(col) == qRound(widths[col] * scale / 100.0), "fixed stage column width");
         }
         const int minimum = qRound(96 * scale / 100.0);
-        check(table->item(0,7)->text() == "0.00% / 0.00%" &&
-              table->item(1,7)->text() == "1.23% / 4.56%" && table->item(1,6)->text() == "12.34 / 56.78",
-              "dual-wavelength rows show both means and both RSDs");
+        check(table->item(0,7)->text() == "0.00%" &&
+              table->item(1,7)->text() == "4.56%" && table->item(1,6)->text() == "56.78",
+              "single in-situ mean and RSD");
         for (int col : {6, 7}) {
             for (int row = 0; row < table->rowCount(); ++row) {
                 auto *item = table->item(row, col);
                 const int textWidth = table->visualItemRect(item).width() - 6 -
                     2 * (table->style()->pixelMetric(QStyle::PM_FocusFrameHMargin, nullptr, table) + 1);
                 check(table->fontMetrics().elidedText(item->text(), table->textElideMode(), textWidth) == item->text(),
-                      "dual-wavelength reading fits inside the delegate and stylesheet margins");
+                      "in-situ reading fits inside the delegate and stylesheet margins");
             }
         }
         check(table->horizontalScrollBar()->maximum() == 0 && header->length() == table->viewport()->width() &&
@@ -1423,7 +1419,7 @@ int main(int argc,char **argv)
             return result.fit;
         };
         QString error;
-        const auto imported = CalibrationProject::importLegacy(legacyFit(816), legacyFit(1368), &error);
+        const auto imported = CalibrationProject::importLegacy(legacyFit(1368), &error);
         CalibrationFileStore store(rig.root.path());
         check(error.isEmpty() && store.saveDraft(imported, &error), qPrintable(error));
         rig.service->openProject(store.draftPath(imported.id), true);
@@ -1462,11 +1458,11 @@ int main(int argc,char **argv)
         auto *stack = control<QStackedWidget>(page, "calibrationFilePages");
         auto *slope = control<QLineEdit>(page, "manualCalibrationSlope");
         auto *intercept = control<QLineEdit>(page, "manualCalibrationIntercept");
-        auto *remote = control<QPushButton>(page, "manualCalibrationWave816");
+        check(!page.findChild<QPushButton *>("manualCalibrationWave816"), "manual calibration exposes no remote pill");
         auto *local = control<QPushButton>(page, "manualCalibrationWave1368");
         filename->setText("ordinary");
         manual->click();
-        check(stack->currentIndex() == 1 && manual->isChecked() && !generate->isEnabled(), "inline manual mode starts without a channel or coefficients");
+        check(stack->currentIndex() == 1 && manual->isChecked() && !generate->isEnabled(), "inline manual mode starts without coefficients");
         filename->setText("discard");
         control<QPushButton>(page, "manualCalibrationCancel")->click();
         check(stack->currentIndex() == 0 && filename->text() == "ordinary" && !generate->isEnabled(), "cancel restores the ordinary filename and keeps generation disabled without a fit");
@@ -1477,11 +1473,9 @@ int main(int argc,char **argv)
         filename->setText(QStringLiteral("手动定标"));
         slope->setText("6895");
         intercept->setText("-1364");
-        check(!generate->isEnabled(), "valid coefficients require explicit wavelength");
-        remote->click();
-        local->click();
+        check(local->isChecked() && generate->isEnabled(), "valid coefficients use the fixed in-situ path");
         slope->setText("bad");
-        check(!remote->isChecked() && !generate->isEnabled(), "wavelengths are exclusive and invalid coefficients disable generation");
+        check(local->isChecked() && !generate->isEnabled(), "invalid coefficients disable generation");
         const auto txt = rig.root.filePath("formula.txt");
         const auto bytes = QStringLiteral("CL = (6895.00000000000000001R − 1364) ppmv·m").toUtf8().leftJustified(4096, ' ');
         const auto loadText = [&](const QByteArray& contents) {
@@ -1515,9 +1509,9 @@ int main(int argc,char **argv)
             page.resize(narrow ? 900 : 1280, narrow ? 1000 : 900);
             page.setTheme(scene == 1, narrow ? 130 : 100);
             QApplication::processEvents();
-            check(remote->y() == local->y() && remote->width() >= remote->sizeHint().width() &&
+            check(local->isChecked() &&
                   local->width() >= local->sizeHint().width() && stack->currentWidget()->rect().contains(local->geometry()),
-                  "both optical path pills fit on a single row without clipping");
+                  "in-situ optical path pill fits without clipping");
             check(scroll->horizontalScrollBar()->maximum() == 0 && scroll->verticalScrollBar()->maximum() == 0,
                   "inline manual workspace has zero outer scrolling");
             check(control<QLabel>(page, "manualCalibrationFormula")->text() == QStringLiteral("CL = (6895R − 1364) ppmv·m") &&
@@ -1531,7 +1525,7 @@ int main(int argc,char **argv)
         check(generate->isEnabled(), "valid inline manual formula can be generated");
         const auto lockedInputs = [&] {
             return !generate->isEnabled() && !filename->isEnabled() && !slope->isEnabled() && !intercept->isEnabled() &&
-                   !local->isEnabled() && !remote->isEnabled() && !control<QPushButton>(page, "manualCalibrationLoad")->isEnabled();
+                   !local->isEnabled() && !control<QPushButton>(page, "manualCalibrationLoad")->isEnabled();
         };
         {
             QLockFile writer(QFileInfo(original).dir().filePath(".write.lock"));
@@ -1541,7 +1535,7 @@ int main(int argc,char **argv)
             generate->click();
             rig.service->synchronize();
             QApplication::processEvents();
-            check(stack->currentIndex() == 1 && generate->isEnabled() && filename->isEnabled() && remote->isEnabled() &&
+            check(stack->currentIndex() == 1 && generate->isEnabled() && filename->isEnabled() &&
                   local->isEnabled() && slope->isEnabled() && intercept->isEnabled() && control<QPushButton>(page, "manualCalibrationLoad")->isEnabled() &&
                   filename->text() == QStringLiteral("手动定标") && slope->text() == "6895" && intercept->text() == "-1364" &&
                   control<QLabel>(page, "calibrationStatus")->text().contains(QStringLiteral("正在写")), "failed generation unlocks and preserves inputs with a visible error");
@@ -1611,19 +1605,19 @@ int main(int argc,char **argv)
     }
     {
         Rig compare;
-        compare.task(816, QStringLiteral("ppmv·m"), 10);
-        compare.stage(100,2,4);
+        compare.task(1368, QStringLiteral("ppmv·m"), 10);
+        compare.stage(100,2,2);
         compare.bus.setDevice(true, "fpga_virtual_tcp"); compare.service->synchronize();
         compare.stage(200,4,4);
         compare.service->addStage(340, 2000); compare.service->synchronize();
-        compare.pair(6, 4);
+        compare.pair(6, 6);
         WaterCalibrationPage review(nullptr,compare.root.path(),compare.service);
         review.resize(1280, 900); review.show();
         compare.service->startStage(2); compare.service->synchronize();
         QApplication::processEvents();
         for (int peak : {5, 7, 5, 7}) {
             compare.now += 500;
-            compare.pair(peak, 4);
+            compare.pair(peak, peak);
         }
         control<QTabWidget>(review,"calibrationWorkspaces")->setCurrentIndex(2); QApplication::processEvents();
         auto *choices = control<QTableWidget>(review,"calibrationStageMetrics");
@@ -1636,8 +1630,8 @@ int main(int argc,char **argv)
             const auto& stage = acquired.stages[row];
             for (int col : {1, 3, 4, 5})
                 check(metrics->item(row,col) && metrics->item(row,col)->text() == QStringLiteral("—"), "unfitted metrics show placeholders");
-            check(metrics->item(row,2) && metrics->item(row,2)->text().toDouble() == acquired.referenceConcentration(816, stage) &&
-                  metrics->item(row,6) && metrics->item(row,6)->text() == QString::number(stage.statistics(816).used),
+            check(metrics->item(row,2) && metrics->item(row,2)->text().toDouble() == acquired.referenceConcentration(1368, stage) &&
+                  metrics->item(row,6) && metrics->item(row,6)->text() == QString::number(stage.statistics(1368).used),
                   "each completed stage immediately shows its reference and effective cycle count");
         }
         auto *progress = control<QProgressBar>(review,"calibrationFitProgress");
@@ -1685,18 +1679,18 @@ int main(int argc,char **argv)
         check(preview->selectedCurve == 0 && preview->activeCurve == 1,
               "previewing a candidate preserves the adopted curve until applied");
         const auto project = compare.service->view().project;
-        const auto& cycles = project.stages[2].samples[816];
+        const auto& cycles = project.stages[2].samples[1368];
         double predictedSum = 0, squaredErrors = 0;
         for (const auto& cycle : cycles) {
-            const double predicted = 500 * cycle.feature.peak;
+            const double predicted = 5 * cycle.feature.peak;
             predictedSum += predicted;
-            squaredErrors += std::pow(3400 - predicted, 2);
+            squaredErrors += std::pow(34 - predicted, 2);
         }
         const double predicted = predictedSum / cycles.size();
         const double rmse = std::sqrt(squaredErrors / cycles.size());
         check(metrics->item(2,0)->text() == QStringLiteral("阶段 3") && metrics->item(2,1)->text() == QStringLiteral("未参") &&
-              metrics->item(2,2)->text().toDouble() == 3400 && metrics->item(2,3)->text().toDouble() == predicted &&
-              metrics->item(2,4)->text().toDouble() == 3400 - predicted &&
+              metrics->item(2,2)->text().toDouble() == 34 && metrics->item(2,3)->text().toDouble() == predicted &&
+              metrics->item(2,4)->text().toDouble() == 34 - predicted &&
               std::abs(metrics->item(2,5)->text().toDouble() - rmse) < 0.001 &&
               metrics->item(2,6)->text().toInt() == cycles.size() && adoptedPrediction != predicted &&
               context->text().contains(QStringLiteral("预览中")),
@@ -1717,7 +1711,7 @@ int main(int argc,char **argv)
         for (const auto& path : priorFiles) files.removeAll(path);
         check(files.size()==1,"selected subset generates a calibration file");
         auto saved=CalibrationFileStore(compare.root.path()).read(files.first(),false,&error);
-        check(saved.valid && saved.project.stages.size()==3 && saved.project.fits[816].stageIds.size()==2,
+        check(saved.valid && saved.project.stages.size()==3 && saved.project.fits[1368].stageIds.size()==2,
               "reopening recomputes the chosen group and preserves the unused stage");
         auto *stages=control<QTableWidget>(review,"calibrationStages");
         check(stages->item(0,6)->text()=="2" && stages->item(0,7)->text()=="0.00%", "stage rows show full-stage mean and RSD");
@@ -1782,7 +1776,7 @@ int main(int argc,char **argv)
         rig.service->generateFile("joint"); rig.service->synchronize(); QString error;
         const auto outputs=rig.service->view().files; check(outputs.size()==1,"joint fit generates one calibration file");
         const auto saved=CalibrationFileStore(rig.root.path()).read(outputs.first(),false,&error);
-        check(saved.valid && saved.project.fits[816].parameters.a==50 && saved.project.stages.first().sourceDraft!=saved.project.stages.last().sourceDraft,
+        check(saved.valid && saved.project.fits[1368].parameters.a==25 && saved.project.stages.first().sourceDraft!=saved.project.stages.last().sourceDraft,
               "joint fit coefficients and provenance survive full file validation");
         rig.service->combineDrafts(merged.drafts); rig.service->synchronize();
         check(rig.service->view().error && rig.service->view().project.id==merged.project.id && rig.service->view().drafts.size()==3,
@@ -1855,14 +1849,14 @@ int main(int argc,char **argv)
     check(compensationSelector->text() == QStringLiteral("温压补偿") && compensationSelector->isChecked() &&
           !tabs->isVisible() && !steps[0]->isVisible(), "compensation switches away from the water-calibration workspace");
     auto *example = control<QCheckBox>(page,"calibrationCompensationExample");
-    auto *compensated816 = control<QLabel>(page,"calibrationCompensated816");
+    check(!page.findChild<QLabel *>("calibrationCompensated816"), "no remote example");
     auto *compensated1368 = control<QLabel>(page,"calibrationCompensated1368");
-    check(compensated816->text() == QStringLiteral("—"), "no compensation without live data or explicitly enabled example");
+    check(compensated1368->text() == QStringLiteral("—"), "no compensation without live data or explicitly enabled example");
     example->click();
-    check(compensated816->text() == QStringLiteral("100 ppmv·m") && compensated1368->text() == QStringLiteral("120 ppmv·m"),
-          "both example channels apply the configured unity compensation");
+    check(compensated1368->text() == QStringLiteral("120 ppmv·m"),
+          "in-situ example applies unity compensation");
     example->click();
-    check(compensated816->text() == QStringLiteral("—"), "disabling example cannot substitute its values into live mode");
+    check(compensated1368->text() == QStringLiteral("—"), "disabling example cannot substitute its values into live mode");
     waterSelector->click();
     tabs->setCurrentIndex(0);QApplication::processEvents();
     check(waterSelector->isChecked() && steps[0]->isVisible(), "returning to water calibration restores the step path");
@@ -1919,11 +1913,9 @@ int main(int argc,char **argv)
     check(track.pixelColor(track.width() / 2, 1) == VaporView::appThemeColor(VaporView::AppThemeColor::SurfaceRaised, true),
           "dark step path paints the card background between nodes");
     page.setTheme(false,100);page.resize(1280,1000);QApplication::processEvents();
-    control<QDoubleSpinBox>(page,"calibrationCellPathM")->setValue(25);
     auto *taskWave=control<QComboBox>(page,"calibrationTaskWave");
-    taskWave->setCurrentIndex(taskWave->findData(1368));
+    check(taskWave->count()==1 && taskWave->currentData().toInt()==1368 && !taskWave->isEnabled(), "fixed in-situ channel");
     check(unit->text()==QStringLiteral("ppmv·m"),"1368 uses the integrated unit");
-    taskWave->setCurrentIndex(taskWave->findData(816));
     check(unit->text() == QStringLiteral("ppmv·m"), "new tasks default to path-integrated column calibration");
     control<QLineEdit>(page,"calibrationTaskName")->setText(QStringLiteral("软件测试独立任务"));
     control<QPushButton>(page,"calibrationCreateTask")->click();r.service->synchronize();QApplication::processEvents();
@@ -2000,7 +1992,7 @@ int main(int argc,char **argv)
     control<QTabWidget>(page,"calibrationWorkspaces")->setCurrentIndex(2);page.hide();
     for(int i=0;i<4;++i){r.now+=500;r.pair(2,4);}check(r.service->view().project.stages[0].status=="complete","page changes and hiding never stop background acquisition");
     page.show();QApplication::processEvents();control<QTabWidget>(page,"calibrationWorkspaces")->setCurrentIndex(1);QApplication::processEvents();
-    check(control<QLabel>(page,"calibrationAcquisitionRsd")->text().contains(QStringLiteral("816 nm · 30 秒 RSD 0.00%")),
+    check(control<QLabel>(page,"calibrationAcquisitionRsd")->text().contains(QStringLiteral("1368 nm · 30 秒 RSD 0.00%")),
           "acquisition scatter reports the selected stage and wavelength stability");
     auto *pointPosition=control<QLabel>(page,"calibrationPointPosition");
     check(pointPosition->text()=="#1 (1/4)","collection focuses the first raw sample");
@@ -2020,7 +2012,7 @@ int main(int argc,char **argv)
         check(maxContrast>=4.5,"rendered confirmation text reaches 4.5:1 contrast");
     }
     control<QLineEdit>(page,"calibrationExclusionReason")->setText(QStringLiteral("软件测试审核"));control<QPushButton>(page,"calibrationExclude")->click();r.service->synchronize();QApplication::processEvents();
-    check(r.service->view().project.stages[0].statistics(816).used==3,"UI exclusion reaches independent model");
+    check(r.service->view().project.stages[0].statistics(1368).used==3,"UI exclusion reaches independent model");
     check(!control<QComboBox>(page,"calibrationReviewWave")->isEnabled(),"review stays on the selected wavelength");
     check(!page.findChild<QWidget*>("calibrationSession")&&!page.findChild<QWidget*>("calibrationImport"),"obsolete Session-import page removed");
     checkSteps({true, true, true, false, false, false});
@@ -2095,8 +2087,8 @@ int main(int argc,char **argv)
     const auto card = control<QFrame>(page,"calibrationFitCard");
     const auto channels = card->findChildren<QLabel *>();
     check(control<QLabel>(page,"calibrationMetadataTask")->toolTip() == view.project.name &&
-          std::any_of(channels.begin(), channels.end(), [](auto *label){ return label->text().contains(QStringLiteral("816 nm 遥测")); }) &&
-          std::none_of(channels.begin(), channels.end(), [](auto *label){ return label->text().contains(QStringLiteral("1368 nm 原位")); }),
+          std::any_of(channels.begin(), channels.end(), [](auto *label){ return label->text().contains(QStringLiteral("1368 nm 原位")); }) &&
+          std::none_of(channels.begin(), channels.end(), [](auto *label){ return label->text().contains(QStringLiteral("816 nm 遥测")); }),
           "file inspection shows the selected task and calibrated channel");
     compensationSelector->click();
     const auto receipt = VaporView::Session::harmonicReceptionTimeUs();
@@ -2108,18 +2100,17 @@ int main(int argc,char **argv)
     r.pair(4, 8);
     QApplication::processEvents();
     auto *environment = control<QLabel>(page,"calibrationCompensationEnvironment");
-    auto *initial816 = control<QLabel>(page,"calibrationInitial816");
     auto *initial1368 = control<QLabel>(page,"calibrationInitial1368");
     check(environment->text().contains(QStringLiteral("950.00 hPa")) &&
-          initial816->text() == QStringLiteral("5000 ppmv·m") && compensated816->text() == initial816->text() &&
-          initial1368->text() == QStringLiteral("—") && compensated1368->text() == QStringLiteral("—"),
+          initial1368->text() == QStringLiteral("20 ppmv·m") && compensated1368->text() == initial1368->text(),
           "live preview uses fresh FPGA readings and preserves the calibrated integral");
     r.service->noteSensor("HC2A", {{"valid", true}, {"temperature_c",30.0},
                                    {"host_received_utc_us",QString::number(receipt - 3000000)}});
     r.now += 500;
     r.pair(4, 8);
     QApplication::processEvents();
-    check(compensated1368->text() == QStringLiteral("—") && initial816->text() == QStringLiteral("5000 ppmv·m"),
+    check(environment->text().contains(QStringLiteral("等待有效温度和气压")) &&
+          compensated1368->text() == QStringLiteral("—") && initial1368->text() == QStringLiteral("20 ppmv·m"),
           "stale temperature suppresses preview without discarding the initial concentration");
     waterSelector->click();
     r.service->addStage(300, 2000);

@@ -11,6 +11,12 @@ namespace VaporView::Ground::Devices
 class RemoteTelemetryState final
 {
 public:
+    static bool supportsDevice(SkyDeviceId device)
+    {
+        return device != SkyDeviceId::Lidar && device != SkyDeviceId::Ai8TemperatureController &&
+               device != SkyDeviceId::Tec103Remote;
+    }
+
     void reset();
     void markLinkClosed();
 

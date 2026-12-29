@@ -43,6 +43,7 @@ def verify(origin, certificate, session_root):
     events = call('stream', '--count', '20')
     assert events[0]['kind'] == 'status' and events[0]['recordingState'] == 1
     observed = [e for e in events if e['kind'] == 'measurement' and e.get('source') == 'fpga-cycle-feature' and e['valid']]
+    assert all(e['channel'] == 0x30 for e in events if e.get('source') == 'fpga-cycle-feature')
     assert observed and len({e['streamId'] for e in events}) == 1
     sequences = [int(e['sequence']) for e in events]
     assert sequences == sorted(set(sequences))
@@ -53,6 +54,7 @@ def verify(origin, certificate, session_root):
     with (folder / 'sensors' / 'waveform_features.csv').open(encoding='utf-8-sig', newline='') as stream:
         features = {(r['host_time_us'], int(r['channel_id']), int(r['cycle_id'])): r
                     for r in csv.DictReader(stream) if r['cycle_id']}
+    assert all(channel == 0x30 for _, channel, _ in features)
     for event in observed:
         row = features[(event['hostTimeUs'], event['channel'], event['cycleId'])]
         assert int(row['quality_flags']) == event['qualityFlags']

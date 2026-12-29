@@ -79,17 +79,17 @@ void testTec103OutputLoss()
     panel.setDualTec103(true);
     VaporView::TemperatureControllerData data;
     data.valid = true;
-    data.channels[0].measured_temperature_c = 24.7;
+    data.channels[1].measured_temperature_c = 24.7;
     data.channels[1].output_enabled = true;
     data.timestamp = std::chrono::steady_clock::now();
     panel.updateData(data, 10.0);
-    auto *remoteSwitch = panel.findChild<QPushButton*>("temperatureOutputEnableSwitchChannel2");
-    require(remoteSwitch && !remoteSwitch->isEnabled() && remoteSwitch->accessibleName().contains(QStringLiteral("未知")),
-            "lost TEC103 telemetry shows unknown output even with a valid peer");
+    auto *output = panel.findChild<QPushButton*>("temperatureOutputEnableSwitchChannel1");
+    require(output && !output->isEnabled() && output->accessibleName().contains(QStringLiteral("未知")),
+            "remote data cannot restore a lost TC1 output");
     data.timestamp += std::chrono::seconds(1);
-    data.channels[1].measured_temperature_c = 26.9;
+    data.channels[0].measured_temperature_c = 26.9;
     panel.updateData(data, 11.0);
-    require(remoteSwitch->isEnabled() && !remoteSwitch->accessibleName().contains(QStringLiteral("未知")),
+    require(output->isEnabled() && !output->accessibleName().contains(QStringLiteral("未知")),
             "fresh telemetry restores the confirmed switch");
 }
 
@@ -101,8 +101,8 @@ void testTec103OutputValidity()
     auto *second = panel.findChild<QPushButton *>("temperatureOutputEnableSwitchChannel2");
     auto *r1 = panel.findChild<QLineEdit *>("temperatureSensorResistanceEditChannel1");
     auto *r2 = panel.findChild<QLineEdit *>("temperatureSensorResistanceEditChannel2");
-    require(first && second && r1 && r2 && r1->isReadOnly() && r2->isReadOnly() &&
-            !first->isEnabled() && !second->isEnabled(), "outputs wait for valid TEC103 samples");
+    require(first && !second && r1 && !r2 && r1->isReadOnly() && !first->isEnabled(),
+            "only TC1 controls are constructed and wait for valid samples");
 
     VaporView::TemperatureControllerData data;
     data.direct = data.valid = true;
@@ -111,26 +111,20 @@ void testTec103OutputValidity()
     data.channels[0].sensor_resistance_ohm = 101.25;
     data.channels[1].sensor_resistance_ohm = 202.5;
     panel.updateData(data);
-    require(first->isEnabled() && first->isChecked() && r1->text() == "101.250000" &&
-            second->isEnabled() && second->isChecked() && r2->text() == "202.500000",
-            "both valid TEC103s show their confirmed output and resistance");
+    panel.setOutputEnabledControl(2, false);
+    require(first->isEnabled() && first->isChecked() && r1->text() == "101.250000",
+            "TC1 readback ignores legacy second-channel commands");
 
     // Leave stale values in the payload to prove that endpoint validity takes precedence.
     data.endpoints[0].valid = false;
     panel.updateData(data);
-    require(!first->isEnabled() && !first->isChecked() && r1->text() == "---" &&
-            second->isEnabled() && second->isChecked() && r2->text() == "202.500000",
-            "losing one TEC103 clears only its own controls");
-    data.valid = data.endpoints[1].valid = false;
+    require(!first->isEnabled() && !first->isChecked() && r1->text() == "---",
+            "a valid remote endpoint cannot keep TC1 controls active");
+    data.endpoints[0].valid = true;
+    data.channels[0].sensor_resistance_ohm = 303.75;
     panel.updateData(data);
-    require(!second->isEnabled() && !second->isChecked() && r2->text() == "---",
-            "losing the last TEC103 clears the output and resistance");
-    data.valid = data.endpoints[1].valid = true;
-    data.channels[1].sensor_resistance_ohm = 303.75;
-    panel.updateData(data);
-    require(second->isEnabled() && second->isChecked() && r2->text() == "303.750000" &&
-            !first->isEnabled() && !first->isChecked() && r1->text() == "---",
-            "recovery restores only the returning TEC103 with its new resistance");
+    require(first->isEnabled() && first->isChecked() && r1->text() == "303.750000",
+            "TC1 recovers with the new resistance");
 }
 
 void testTec103PlotViews()
@@ -154,29 +148,38 @@ void testTec103PlotViews()
                 !propertyEvents.names.contains(QStringLiteral("plotAreaLeft")),
             "steady plot geometry and latest sample skip unchanged dynamic-property events");
     stablePlot.removeEventFilter(&propertyEvents);
-    require(plot != nullptr, "RD105 temperature page exposes the configuration trend plot");
+    require(plot != nullptr, "TEC103 temperature page exposes the configuration trend plot");
     VaporView::TemperatureControllerData data;
     data.valid = true;
     data.channels[0].measured_temperature_c = 24.7;
     data.timestamp = std::chrono::steady_clock::now();
-    auto *viewToggle = panel.findChild<QToolButton*>("tec103PlotViewToggle");
-    auto *device = panel.findChild<QAbstractButton*>("tec103DeviceSwitch");
-    auto *remotePlot = panel.findChild<QWidget*>("tec103RemoteTemperaturePlot");
-    require(viewToggle && device && remotePlot && viewToggle->isHidden() && remotePlot->isHidden(),
-            "RD105 hides the TEC103-specific controls");
     panel.setDualTec103(true);
+    auto *mode = panel.findChild<QComboBox *>("temperatureControllerModeCombo");
+    auto *stack = panel.findChild<QStackedWidget *>("temperatureChannelStack");
+    auto *common = panel.findChild<QPushButton *>("temperatureCommonSettingsButton");
+    auto *tc1 = panel.findChild<QPushButton *>("temperatureChannelSelectorButton1");
+    require(!panel.remoteTec103Selected() && !panel.findChild<QWidget *>("tec103DeviceSwitch") &&
+                !panel.findChild<QWidget *>("tec103PlotViewToggle") && !panel.findChild<QWidget *>("tec103RemoteTemperaturePlot") &&
+                !panel.findChild<QWidget *>("temperatureChannelSelectorButton2") &&
+                !panel.findChild<QWidget *>("temperatureChannelConfigSubStackChannel2") &&
+                mode && mode->count() == 1 && mode->currentData().toInt() == 0,
+            "legacy dual mode cannot create TC2 controls or linked modes");
+    require(stack && common && tc1 && stack->count() == 2, "TC1 and common settings remain");
+    common->click();
+    panel.setDualTec103(false);
+    require(stack->currentIndex() == 1 && common->isChecked(), "legacy setter preserves common settings");
+    tc1->click();
+    require(stack->currentIndex() == 0, "TC1 remains reachable");
     auto *reset = panel.findChild<QPushButton *>("temperatureFactoryResetButton");
     require(reset, "factory reset is present");
     const QVariant previousTheme = qApp->property(VaporView::kAppDarkThemeProperty);
     QEvent paletteChange(QEvent::PaletteChange);
     for (bool dark : {false, true}) {
         qApp->setProperty(VaporView::kAppDarkThemeProperty, dark);
-        QApplication::sendEvent(viewToggle, &paletteChange);
         QApplication::sendEvent(reset, &paletteChange);
-        require(hasPrimaryIcon(viewToggle, dark) && hasPrimaryIcon(reset, dark), "plot and reset icons use the theme primary color");
+        require(hasPrimaryIcon(reset, dark), "reset icon uses the theme primary color");
     }
     qApp->setProperty(VaporView::kAppDarkThemeProperty, previousTheme);
-    QApplication::sendEvent(viewToggle, &paletteChange);
     QApplication::sendEvent(reset, &paletteChange);
     panel.clearTemperatureHistory();
     data.channels[1].measured_temperature_c = std::numeric_limits<double>::quiet_NaN();
@@ -184,31 +187,9 @@ void testTec103PlotViews()
     data.timestamp += std::chrono::seconds(1);
     data.channels[1].measured_temperature_c = 26.9;
     panel.updateData(data, 11.0);
-    // Finish the deferred top-row reflow after switching from RD105 to dual TEC103.
     QApplication::processEvents(QEventLoop::AllEvents, 100);
-    require(viewToggle->isVisible() && !viewToggle->icon().isNull() && remotePlot->isHidden() &&
-                plot->property("sampleCount").toInt() == 2,
-            "TEC103 defaults to the in situ device plot");
-    device->click();
-    QApplication::processEvents();
-    QApplication::processEvents();
-    const QRect singleBounds = plot->geometry();
-    require(plot->property("sampleCount").toInt() == 1,
-            "TEC103 single view follows the selected device");
-    viewToggle->click();
-    QApplication::processEvents();
-    require(remotePlot->isVisible() && plot->geometry().right() < remotePlot->geometry().left() &&
-                std::abs(plot->width() - remotePlot->width()) <= 1 &&
-                plot->geometry().top() == remotePlot->geometry().top() &&
-                plot->height() == remotePlot->height() &&
-                plot->geometry().top() > singleBounds.top() && plot->geometry().bottom() == singleBounds.bottom() &&
-                plot->property("sampleCount").toInt() == 2 && remotePlot->property("sampleCount").toInt() == 1,
-            "TEC103 shows independent in situ (left) and remote (right) histories");
-    viewToggle->click();
-    QApplication::processEvents();
-    require(remotePlot->isHidden() && plot->geometry() == singleBounds &&
-                plot->property("sampleCount").toInt() == 1,
-            "Returning to single view restores the selected TEC103 and full width");
+    require(plot->geometry() == plot->parentWidget()->contentsRect() && plot->property("sampleCount").toInt() == 2,
+            "TC1 fills the configuration plot container");
     panel.clearTemperatureHistory();
     data.direct = true;
     data.endpoints[0].valid = data.endpoints[1].valid = true;
@@ -218,14 +199,12 @@ void testTec103PlotViews()
     data.timestamp += std::chrono::seconds(1);
     ++data.channels[0].sample_time_us;
     panel.updateData(data, 13.0);
-    require(plot->property("sampleCount").toInt() == 1,
-            "in situ updates do not duplicate the selected remote trend");
+    require(plot->property("sampleCount").toInt() == 2,
+            "TC1 updates advance the trend");
     ++data.channels[1].sample_time_us;
     panel.updateData(data, 14.0);
     require(plot->property("sampleCount").toInt() == 2,
-            "remote time advances independently of the aggregate timestamp");
-    panel.setDualTec103(false);
-    require(viewToggle->isHidden() && remotePlot->isHidden(), "RD105 restores its single-plot layout");
+            "remote timestamps do not duplicate TC1 samples");
 
     std::cout << "TEC103 plot view checks passed" << std::endl;
 }
@@ -241,8 +220,8 @@ static void testCommonEditorHeights(int scale)
                             .arg(px(14)).arg(px(26)).arg(px(4)));
     panel.resize(px(1000), px(520));
     panel.show();
-    for (int channel : {1, 2}) {
-        const QString suffix = QStringLiteral("Channel%1").arg(channel);
+    {
+        const QString suffix = QStringLiteral("Channel1");
         auto *stack = panel.findChild<QStackedWidget *>("temperatureChannelConfigSubStack" + suffix);
         require(stack, "channel settings stack exists");
         for (QWidget *child = stack; child->parentWidget(); child = child->parentWidget()) {
@@ -309,9 +288,9 @@ int main(int argc, char **argv)
     QApplication::processEvents();
 
     QWidget *plot = findConfigTemperaturePlot(panel);
-    require(plot != nullptr, "RD105 temperature page exposes the configuration trend plot");
+    require(plot != nullptr, "TEC103 temperature page exposes the configuration trend plot");
     require(plot->property("xAxisTimeMode").toBool(),
-            "RD105 configuration trend plot uses timestamped samples");
+            "TEC103 configuration trend plot uses timestamped samples");
 
     VaporView::TemperatureControllerData data;
     data.valid = true;
@@ -345,108 +324,78 @@ int main(int argc, char **argv)
                                              VaporView::isDarkThemeEnabled()).name(QColor::HexRgb) &&
                 std::abs(plot->property("targetGuideLineWidth").toDouble() - 1.0) < 0.001 &&
                 std::isfinite(targetGuideLineY),
-            "RD105 configuration trend plot exposes timestamped samples and the bright green target guide");
+            "TEC103 configuration trend plot exposes timestamped samples and the bright green target guide");
 
     auto *overviewPlot = overview->findChild<QWidget *>(QStringLiteral("temperatureTrendPlot"));
-    require(overviewPlot != nullptr, "RD105 home overview exposes its temperature trend");
+    require(overviewPlot != nullptr, "TEC103 home overview exposes its temperature trend");
     const auto overviewPlots = overview->findChildren<QWidget *>(QStringLiteral("temperatureTrendPlot"));
     const auto outputs = overview->findChildren<QPushButton *>(QStringLiteral("temperatureOverviewOutputSwitch"));
-    require(overviewPlots.size() == 2 && outputs.size() == 2,
-            "RD105 home overview exposes two simultaneous plots and independent output switches");
-    require(!overview->findChild<QWidget *>(QStringLiteral("temperatureOverviewChannelButton")) &&
-                overviewPlots[0]->geometry().right() < overviewPlots[1]->geometry().left() &&
-                overviewPlots[0]->geometry().top() == overviewPlots[1]->geometry().top() &&
-                std::abs(overviewPlots[0]->width() - overviewPlots[1]->width()) <= 1,
-            "RD105 home overview places channel 1 left of channel 2 at equal width without a selector");
-    require(overview->sizeHint().height() == 164 && overview->height() == 164,
-            "Both RD105 channels fit the enlarged output controls and side-by-side plots");
-    for (auto *homePlot : overviewPlots)homePlot->grab();
-    require(overviewPlots[0]->property("xAxisLabelsVisible").toBool() &&
-                overviewPlots[1]->property("xAxisLabelsVisible").toBool(),
-            "Both side-by-side RD105 plots display their time-axis labels");
-    require(overviewPlots[0]->property("plotAreaLeft") == overviewPlots[1]->property("plotAreaLeft") &&
-                std::abs(overviewPlots[0]->property("plotAreaRight").toDouble() -
-                    overviewPlots[1]->property("plotAreaRight").toDouble()) <= 1.0 &&
-                std::abs((overviewPlots[0]->property("plotAreaBottom").toDouble() - overviewPlots[0]->property("plotAreaTop").toDouble()) -
-                    (overviewPlots[1]->property("plotAreaBottom").toDouble() - overviewPlots[1]->property("plotAreaTop").toDouble())) <= 2.0,
-            "The two compact RD105 plotting areas align and retain balanced drawing heights");
-    require(overviewPlots[0]->property("xAxisTimeSpanSeconds") == overviewPlots[1]->property("xAxisTimeSpanSeconds") &&
-                overviewPlots[0]->height() == 144 && overviewPlots[1]->height() == 144,
-            "The two plots retain the shared time range and original drawing height");
     overview->setDualTec103(true);
-    const QStringList chineseEndpoints{QStringLiteral("原位"), QStringLiteral("遥测")};
-    const QStringList englishEndpoints{QStringLiteral("In situ"), QStringLiteral("Remote")};
-    for (auto *label : overview->findChildren<QLabel *>())
-        require(!chineseEndpoints.contains(label->text()), "endpoint titles occupy no separate label row");
+    require(overviewPlots.size() == 1 && outputs.size() == 1 &&
+                overviewPlot->width() > overview->width() / 2 &&
+                !overview->findChild<QWidget *>(QStringLiteral("temperatureOverviewChannelButton")),
+            "home exposes a single full-width TC1 trend and switch");
+    require(overview->sizeHint().height() == 164 && overview->height() == 164,
+            "TC1 overview retains the original card height");
+    require(overviewPlot->property("xAxisLabelsVisible").toBool(), "TC1 shows time-axis labels");
     for (bool english : {false, true})
     {
         overview->setEnglish(english);
-        const auto& endpoints = english ? englishEndpoints : chineseEndpoints;
-        for (int index = 0; index < 2; ++index)
+        const QString endpoint = english ? QStringLiteral("In situ") : QStringLiteral("原位");
         {
-            auto *homePlot = overviewPlots[index];
+            auto *homePlot = overviewPlot;
             homePlot->grab();
             const QRectF area(QPointF(homePlot->property("plotAreaLeft").toDouble(),
                                       homePlot->property("plotAreaTop").toDouble()),
                               QPointF(homePlot->property("plotAreaRight").toDouble(),
                                       homePlot->property("plotAreaBottom").toDouble()));
             const QRectF badge = homePlot->property("cornerBadgeRect").toRectF();
-            require(homePlot->property("cornerBadgeText").toString() == endpoints[index] &&
-                        homePlot->height() == 144 && !badge.isEmpty() && area.contains(badge) &&
+            require(homePlot->property("cornerBadgeText").toString() == endpoint &&
+                        homePlot->height() >= 144 && !badge.isEmpty() && area.contains(badge) &&
                         badge.left() >= area.center().x() && badge.bottom() <= area.center().y(),
                     "localized endpoint badge fits inside the full-height plot's upper-right quadrant");
         }
     }
     overview->setEnglish(false);
     overview->setDualTec103(false);
-    for (auto *homePlot : overviewPlots)
-    {
-        homePlot->grab();
-        require(homePlot->property("cornerBadgeText").toString().isEmpty() &&
-                    homePlot->property("cornerBadgeRect").toRectF().isEmpty() && homePlot->height() == 144,
-                "single-controller plots clear both endpoint badges and retain full height");
-    }
     require(outputs[0]->property("temperatureChannel").toInt() == 1 && outputs[0]->isChecked() &&
-                outputs[1]->property("temperatureChannel").toInt() == 2 && !outputs[1]->isChecked(),
-            "Both home output switches show their own channel's confirmed state");
+                overview->findChildren<QPushButton *>("temperatureOverviewOutputSwitch").size() == 1 &&
+                overview->findChildren<QWidget *>("temperatureTrendPlot").size() == 1,
+            "legacy calls preserve the confirmed TC1 output and single plot");
     auto *percent = overview->findChild<QLabel *>(QStringLiteral("temperatureOverviewOutputPercentPill"));
-    require(percent && percent->text().contains(QStringLiteral("1: 32.50%")) &&
-                percent->text().contains(QStringLiteral("2: -42.25%")),
-            "Both output percentages are visible with their channel numbers");
+    require(percent && percent->text().contains(QStringLiteral("32.50%")) &&
+                !percent->text().contains(QStringLiteral("-42.25%")) && !percent->property("channel2OutputPercentText").isValid(),
+            "only TC1 output percent is displayed");
     QList<QPair<quint8, bool>> outputRequests;
     auto *errorStatus = overview->titleStatusWidget()->findChild<QLabel *>(QStringLiteral("temperatureOverviewErrorStatusLabel"));
-    require(errorStatus && errorStatus->text() == QStringLiteral("正常"), "Home RD105 header shows confirmed normal status");
+    require(errorStatus && errorStatus->text() == QStringLiteral("正常"), "Home TEC103 header shows confirmed normal status");
     data.error_code = 0x12;
     coordinator.updateTemperatureData(data);
-    require(errorStatus->text().contains(QStringLiteral("0X0012")), "Home RD105 header exposes controller faults");
+    require(errorStatus->text().contains(QStringLiteral("0X0012")), "Home TEC103 header exposes controller faults");
     data.valid = false;
     coordinator.updateTemperatureData(data);
     require(errorStatus->text().contains(QStringLiteral("0X0012")), "A controller fault remains visible when its measurement is invalid");
     data.error_code = 0;
     coordinator.updateTemperatureData(data);
-    require(errorStatus->text().contains(QStringLiteral("—")), "Missing RD105 data does not report normal status");
+    require(errorStatus->text().contains(QStringLiteral("—")), "Missing TEC103 data does not report normal status");
     data.valid = true;
     coordinator.updateTemperatureData(data);
     overview->setOutputEnabledCallback([&](quint8 channel, bool enabled) { outputRequests.append({channel, enabled}); });
     outputs[0]->click();
-    outputs[1]->click();
-    require(outputRequests == QList<QPair<quint8, bool>>{{1, false}, {2, true}} &&
-                outputs[0]->isChecked() && !outputs[1]->isChecked(),
-            "Home switches route each request independently and wait for confirmed readback");
+    require(outputRequests == QList<QPair<quint8, bool>>{{1, false}} && outputs[0]->isChecked(),
+            "home routes requests to TC1 and waits for readback");
     data.channels[0].output_enabled = false;
     data.channels[1].output_enabled = true;
     coordinator.updateTemperatureData(data);
-    require(!outputs[0]->isChecked() && outputs[1]->isChecked(),
-            "Readback updates each channel's switch independently");
+    require(!outputs[0]->isChecked(), "TC1 ignores the second channel output state");
     const double latestSampleTime = plot->property("latestSampleTimeSeconds").toDouble();
     for (int refresh = 0; refresh < 500; ++refresh)
         coordinator.updateTemperatureData(data);
     plot->grab();
     require(plot->property("sampleCount").toInt() == 2 &&
                 overviewPlots[0]->property("sampleCount").toInt() == 2 &&
-                overviewPlots[1]->property("sampleCount").toInt() == 2 &&
                 plot->property("latestSampleTimeSeconds").toDouble() == latestSampleTime,
-            "Cached RD105 refreshes cannot consume history or advance the sample time");
+            "Cached TEC103 refreshes cannot consume history or advance the sample time");
 
     data.timestamp += std::chrono::seconds(1);
     coordinator.updateTemperatureData(data);
@@ -455,20 +404,19 @@ int main(int argc, char **argv)
             "A new timestamp records a sample even when the temperature is unchanged");
     data.valid = false;
     coordinator.updateTemperatureData(data);
-    require(!outputs[0]->isEnabled() && !outputs[1]->isEnabled(),
-            "Unavailable controller data disables both output switches");
+    require(!outputs[0]->isEnabled(), "Unavailable data disables the TC1 switch");
     data.valid = true;
     coordinator.updateTemperatureData(data);
     require(plot->property("sampleCount").toInt() == 3 &&
                 overviewPlot->property("sampleCount").toInt() == 3,
-            "Invalid data and redisplaying the last sample preserve RD105 history");
+            "Invalid data and redisplaying the last sample preserve TEC103 history");
 
     data.timestamp = {};
     coordinator.updateTemperatureData(data);
     coordinator.updateTemperatureData(data);
     require(plot->property("sampleCount").toInt() == 5 &&
                 overviewPlot->property("sampleCount").toInt() == 5,
-            "Untimestamped RD105 samples retain the local-clock fallback");
+            "Untimestamped TEC103 samples retain the local-clock fallback");
 
     // Use a recorded 1 Hz stream to verify that older samples remain visible.
     overview->clearTemperatureHistory();
@@ -504,7 +452,7 @@ int main(int argc, char **argv)
                     timeMax - timeMin == ticks.size() - 1 &&
                     std::abs(homePlot->property("latestSampleX").toDouble() -
                              homePlot->property("xAxisTimeLastTickX").toDouble()) < 0.001,
-                "Both overview plots show one-second ticks ending on the latest recorded temperature sample");
+                "The overview plot shows one-second ticks ending on the latest recorded temperature sample");
     }
     const int compactTickCount = overviewPlot->property("xAxisTickCount").toInt();
     overview->resize(760, 148);

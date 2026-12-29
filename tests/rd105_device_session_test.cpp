@@ -51,7 +51,7 @@ bool waitForResult(QCoreApplication& app,
 VaporView::TemperatureControllerCommand targetCommand(double celsius = 42.5)
 {
     VaporView::TemperatureControllerCommand command;
-    command.channel = 2;
+    command.channel = 1;
     command.target_temperature_c = celsius;
     return command;
 }
@@ -73,7 +73,7 @@ VaporView::TemperatureControllerCommand addressCommand(quint16 address)
 VaporView::TemperatureControllerCommand sensorConfigCommand()
 {
     VaporView::TemperatureControllerCommand command;
-    command.channel = 2;
+    command.channel = 1;
     command.sensor_model = 1;
     command.ntc_r0 = 100000;
     command.ntc_b = 395000;
@@ -85,7 +85,7 @@ VaporView::TemperatureControllerData confirmedData(double celsius)
     VaporView::TemperatureControllerData data;
     data.valid = true;
     data.timestamp = std::chrono::steady_clock::now();
-    data.channels[1].target_temperature_c = celsius;
+    data.channels[0].target_temperature_c = celsius;
     return data;
 }
 
@@ -108,7 +108,7 @@ int main(int argc, char **argv)
     adapter.sendCommand = [](CommandId command, const TemperatureControllerCommand& payload) {
         require(command == CommandId::SetTemperatureTarget,
                 "local RD105 adapter receives command id");
-        require(payload.channel == 2 && payload.target_temperature_c > 40.0,
+        require(payload.channel == 1 && payload.target_temperature_c > 40.0,
                 "local RD105 adapter receives structured payload");
         LocalTemperatureCommandResult result;
         result.status = LocalTemperatureCommandStatus::Confirmed;
@@ -123,6 +123,38 @@ int main(int argc, char **argv)
                      [&results](const Rd105SessionResult& result) {
                          results.push_back(result);
                      });
+
+    const auto checkRejected = [](Rd105DeviceSession& device, QVector<Rd105SessionResult>& replies) {
+        require(!device.operationsAvailable(SkyDeviceId::Tec103Remote) &&
+                !device.operationsAvailable(SkyDeviceId::Ai8TemperatureController), "obsolete endpoints unavailable");
+        auto reject = [&](CommandId command, TemperatureControllerCommand payload) {
+            const auto id = device.sendCommand(command, payload);
+            require(replies.size() == 1 && replies.back().request_id == id &&
+                    replies.back().outcome == Rd105OperationOutcome::Unsupported && !device.operationPending(),
+                    "unsupported requests rejected before dispatch");
+            replies.clear();
+        };
+        auto payload = targetCommand();
+        payload.channel = 2;
+        reject(CommandId::SetTemperatureTarget, payload);
+        payload.device_id = SkyDeviceId::Tec103InSitu;
+        reject(CommandId::QueryDeviceStatus, payload);
+        payload.channel = 1;
+        reject(CommandId::DeviceOperation, payload);
+        for (auto id : {SkyDeviceId::Tec103Remote, SkyDeviceId::Ai8TemperatureController, SkyDeviceId::Lidar})
+        {
+            payload.device_id = id;
+            reject(CommandId::QueryDeviceStatus, payload);
+            reject(CommandId::SetTemperatureDeviceAddress, payload);
+        }
+    };
+    checkRejected(session, results);
+    session.setFpgaTransport([](const QJsonObject&) {
+        require(false, "unsupported request reached FPGA");
+        return QJsonObject{};
+    }, true);
+    checkRejected(session, results);
+    session.setFpgaTransport({}, false);
 
     const quint64 localId = session.sendCommand(CommandId::SetTemperatureTarget, targetCommand());
     require(localId != 0 && waitForResult(app, results) &&
@@ -174,7 +206,7 @@ int main(int argc, char **argv)
                 if (message.command_id == CommandId::SetTemperatureTarget ||
                     message.command_id == CommandId::SetTemperatureSensorConfig)
                 {
-                    require(parsed.channel == 2,
+                    require(parsed.channel == 1,
                             "remote RD105 command preserves channel when required");
                 }
                 if (!acknowledgeCommands)
@@ -224,29 +256,26 @@ int main(int argc, char **argv)
     second.device_id = SkyDeviceId::Tec103Remote;
     second.channel = 2;
     remoteSession.setRemoteEndpoints(false, true);
-    require(!remoteSession.operationsAvailable(first.device_id) && remoteSession.operationsAvailable(second.device_id),
-            "a disconnected in-situ unit does not disable the remote TEC103");
+    require(!remoteSession.operationsAvailable() && !remoteSession.operationsAvailable(first.device_id) &&
+            !remoteSession.operationsAvailable(second.device_id), "second endpoint cannot enable operations");
     remoteSession.setRemoteEndpoints(true, true);
+    checkRejected(remoteSession, remoteResults);
     const auto readId = remoteSession.sendCommand(CommandId::QueryDeviceStatus, first);
-    require(!remoteSession.operationsAvailable(first.device_id) && remoteSession.operationsAvailable(second.device_id),
-            "readback only occupies the addressed TEC103");
-    const auto otherId = remoteSession.sendCommand(CommandId::QueryDeviceStatus, second);
-    QElapsedTimer reads;
-    reads.start();
-    while (remoteResults.size() < 2 && reads.elapsed() < 3000) app.processEvents();
-    require(remoteResults.size() == 2 && remoteResults[0].success() && remoteResults[1].success() &&
-            remoteResults[0].request_id == readId && remoteResults[0].payload.device_id == first.device_id &&
-            remoteResults[1].request_id == otherId && remoteResults[1].payload.device_id == second.device_id &&
-            !remoteSession.operationPending(), "both read ACKs release their own device");
+    require(!remoteSession.operationsAvailable() && !remoteSession.operationsAvailable(first.device_id),
+            "TC1 read occupies both aliases");
+    require(waitForResult(app, remoteResults, 3000) && remoteResults.back().success() &&
+            remoteResults.back().request_id == readId && remoteResults.back().payload.device_id == first.device_id &&
+            !remoteSession.operationPending(), "TC1 read ACK releases the session");
     remoteResults.clear();
     acknowledgeCommands = false;
-    remoteSession.sendCommand(CommandId::QueryDeviceStatus, second);
+    remoteSession.sendCommand(CommandId::QueryDeviceStatus, first);
     require(waitForResult(app, remoteResults, 6000) && remoteResults.back().outcome == Rd105OperationOutcome::Timeout &&
-            remoteResults.back().payload.device_id == second.device_id && !remoteSession.operationPending(),
+            remoteResults.back().payload.device_id == first.device_id && !remoteSession.operationPending(),
             "read timeout releases the TEC103 for subsequent commands");
     remoteResults.clear();
     acknowledgeCommands = true;
 
+    QElapsedTimer reads;
     TemperatureControllerData status;
     status.direct = status.valid = true;
     for (auto& endpoint : status.endpoints) endpoint.valid = true;
@@ -266,29 +295,15 @@ int main(int argc, char **argv)
         require(count > before, "receive TEC103 snapshot");
     };
     publish();
-    const auto time = remoteController.lastDeviceDataMs(first.device_id);
-    const auto stamp = received.endpoints[0].timestamp;
-    while (QDateTime::currentMSecsSinceEpoch() <= time) app.processEvents();
-    status.channels[1].sample_time_us++;
-    status.endpoints[0].error = 99;
-    publish();
-    require(time > 0 && remoteController.lastDeviceDataMs(first.device_id) == time &&
-            remoteController.lastDeviceDataMs(second.device_id) > time &&
-            received.endpoints[0].timestamp == stamp && !received.endpoints[0].error,
-            "remote samples cannot refresh or overwrite the stopped in-situ unit");
+    require(received.valid && received.endpoints[0].valid && !received.endpoints[1].valid &&
+            remoteController.lastDeviceDataMs(first.device_id) > 0 && !remoteController.lastDeviceDataMs(second.device_id),
+            "only TC1 becomes active on a legacy snapshot");
     status.updateTec103(0, {});
     publish();
-    require(!received.endpoints[0].valid && received.endpoints[1].valid &&
-            !remoteController.lastDeviceDataMs(first.device_id), "expired endpoint clears independently");
-
     remoteSession.setRemoteEndpoints(received.endpoints[0].valid, received.endpoints[1].valid);
-    require(remoteSession.operationsAvailable(second.device_id), "last valid TEC103 remains usable");
-    status.updateTec103(1, {});
-    publish();
-    remoteSession.setRemoteEndpoints(received.endpoints[0].valid, received.endpoints[1].valid);
-    require(received.direct && !received.valid && !remoteController.lastDeviceDataMs(second.device_id) &&
-            !remoteSession.operationsAvailable(first.device_id) && !remoteSession.operationsAvailable(second.device_id),
-            "last failed read clears both operation masks on an open link");
+    require(received.direct && !received.valid && !remoteController.lastDeviceDataMs(first.device_id) &&
+            !remoteController.lastDeviceDataMs(second.device_id) && !remoteSession.operationsAvailable(),
+            "stale TC1 disables the session even with legacy TC2 data");
     remoteSession.setRemoteAvailable(true);
 
     const quint64 remoteId =

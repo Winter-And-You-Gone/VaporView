@@ -1,5 +1,6 @@
 #include "shared/theme/SingleLevelPopupComboBox.h"
-#include "Sdfm300Protocol.h"
+#include "FpgaExtensions.h"
+#include <QtEndian>
 #include "shared/session/FpgaSessionArchive.h"
 #include "shared/theme/AppTheme.h"
 #include "shared/theme/CheckedIndicator.h"
@@ -315,14 +316,10 @@ QString sourceName(quint16 sourceId, bool english)
         return english ? QStringLiteral("PTB210") : QStringLiteral("PTB210气压计");
     case VaporView::SessionRawDat::kSourceTemperatureHumidity:
         return english ? QStringLiteral("HC2A") : QStringLiteral("HC2A温湿度");
-    case VaporView::SessionRawDat::kSourceDistance:
-        return english ? QStringLiteral("Lidar") : QStringLiteral("激光测距");
     case VaporView::SessionRawDat::kSourceWaveform:
         return english ? QStringLiteral("Waveform") : QStringLiteral("波形");
     case VaporView::SessionRawDat::kSourceLaserTemperatureController:
-        return QStringLiteral("RD105");
-    case VaporView::SessionRawDat::kSourceSystemTemperatureController:
-        return QStringLiteral("AI-8288");
+        return QStringLiteral("TEC103");
     default:
         return QStringLiteral("source %1").arg(sourceId);
     }
@@ -350,19 +347,6 @@ QString epsilonPacketName(quint16 recordType)
     }
 }
 
-QString lidarProtocolName(quint16 recordType, bool english)
-{
-    switch (recordType)
-    {
-    case 2: return QStringLiteral("TFA1500-L Distance");
-    case 3: return english ? QStringLiteral("TFA1500-L Low Frequency") : QStringLiteral("TFA1500-L 低频");
-    case 4: return english ? QStringLiteral("TFA1500-L High Frequency") : QStringLiteral("TFA1500-L 高频");
-    case 5: return QStringLiteral("AA-B7");
-    case 6: return QStringLiteral("SDFM300 Distance");
-    default: return english ? QStringLiteral("Unknown Lidar") : QStringLiteral("未知激光协议");
-    }
-}
-
 QString recordTypeName(quint16 sourceId, quint16 recordType, bool english)
 {
     switch (sourceId)
@@ -376,36 +360,14 @@ QString recordTypeName(quint16 sourceId, quint16 recordType, bool english)
     case VaporView::SessionRawDat::kSourceTemperatureHumidity:
         return recordType == VaporView::SessionRawDat::kRecordTypeTemperatureHumidityRoAsciiResponse
             ? QStringLiteral("HC2A RDD") : QStringLiteral("Legacy HMP Modbus %1").arg(formatHex(recordType));
-    case VaporView::SessionRawDat::kSourceDistance:
-        return lidarProtocolName(recordType, english);
     case VaporView::SessionRawDat::kSourceWaveform:
         if (recordType == VaporView::SessionRawDat::kRecordTypeAdc) return QStringLiteral("FPGA ADC RAW");
         return recordType == VaporView::SessionRawDat::kRecordTypeHarmonicPair
             ? QStringLiteral("FPGA H1/H2") : QStringLiteral("TCP wave payload");
     case VaporView::SessionRawDat::kSourceLaserTemperatureController:
         return english
-            ? QStringLiteral("RD105 Modbus response @ %1").arg(formatHex(recordType))
-            : QStringLiteral("RD105 Modbus 应答 @ %1").arg(formatHex(recordType));
-    case VaporView::SessionRawDat::kSourceSystemTemperatureController:
-        switch (recordType)
-        {
-        case VaporView::SessionRawDat::kRecordTypeSystemTemperatureMeasuredValues:
-            return english ? QStringLiteral("AI-8288 measured values")
-                           : QStringLiteral("AI-8288 测量值");
-        case VaporView::SessionRawDat::kRecordTypeSystemTemperatureAlarmStatus:
-            return english ? QStringLiteral("AI-8288 alarm status")
-                           : QStringLiteral("AI-8288 报警状态");
-        case VaporView::SessionRawDat::kRecordTypeSystemTemperatureMainStatus:
-            return english ? QStringLiteral("AI-8288 main status")
-                           : QStringLiteral("AI-8288 主状态");
-        case VaporView::SessionRawDat::kRecordTypeSystemTemperatureControlStatus:
-            return english ? QStringLiteral("AI-8288 control status")
-                           : QStringLiteral("AI-8288 控制状态");
-        default:
-            return english
-                ? QStringLiteral("AI-8288 record_type %1").arg(recordType)
-                : QStringLiteral("AI-8288 record_type %1").arg(recordType);
-        }
+            ? QStringLiteral("TEC103 Modbus response @ %1").arg(formatHex(recordType))
+            : QStringLiteral("TEC103 Modbus 应答 @ %1").arg(formatHex(recordType));
     default:
         return QStringLiteral("record_type %1").arg(recordType);
     }
@@ -505,10 +467,29 @@ void scanRawFileIndex(const QString& filename,
                 : QStringLiteral("正常（警告：%1）").arg(scanResult.warning));
     }
 
-    summary.record_count = static_cast<quint64>(scanResult.records.size());
+    summary.record_count = 0;
     result.records.reserve(result.records.size() + scanResult.records.size());
     for (const VaporView::SessionRawDat::RawRecordIndex& rawRecord : scanResult.records)
     {
+        const auto& header = rawRecord.header;
+        if (header.sourceId != expectedSourceId) continue;
+        if (header.sourceId == VaporView::SessionRawDat::kSourceWaveform) {
+            if (header.recordType == VaporView::SessionRawDat::kRecordTypeAdc) {
+                VaporView::Session::AdcLayout layout;
+                if (!file.seek(qint64(rawRecord.payloadOffset)) || !VaporView::Session::parseAdcHeader(
+                        file.read(VaporView::Session::kAdcHeaderSize), header.payloadSize, layout) || layout.channel != 0x20) continue;
+            } else if (header.recordType == VaporView::SessionRawDat::kRecordTypeHarmonicPair) {
+                VaporView::Session::HarmonicLayout layout;
+                if (!file.seek(qint64(rawRecord.payloadOffset)) || !VaporView::Session::parseHarmonicLayout(
+                        file.read(VaporView::Session::kHarmonicHeaderSize), header.payloadSize, layout) || layout.channel != 0x30) continue;
+            }
+        } else if (header.sourceId == VaporView::Session::kFpgaRawSource &&
+                   header.recordType == quint16(VaporView::Session::FpgaArchiveKind::Frame)) {
+            if (header.payloadSize < 18 || !file.seek(qint64(rawRecord.payloadOffset) + 16)) continue;
+            const auto source = file.read(2);
+            if (source.size() != 2 || VaporView::FpgaExtensions::retiredSource(qFromLittleEndian<quint16>(source.constData()))) continue;
+        }
+        ++summary.record_count;
         RawRecordIndex record;
         record.filename = filename;
         record.source_id = rawRecord.header.sourceId;
@@ -550,6 +531,8 @@ RawScanResult scanRawSession(const QString& sessionDirectory,
     for (const VaporView::Session::RawFileDefinition& definition :
          VaporView::Session::standardRawFileDefinitions())
     {
+        if (definition.sourceId == VaporView::SessionRawDat::kSourceDistance ||
+            definition.sourceId == VaporView::SessionRawDat::kSourceSystemTemperatureController) continue;
         const VaporView::Session::SessionPathResolution resolved =
             VaporView::Session::resolveSessionPath(pathContext, definition.kind);
         files.push_back({resolved.absolutePath, definition.sourceId});
@@ -1678,10 +1661,8 @@ void RawDataParserWindow::Impl::refreshDeviceFilter()
     for (quint16 sourceId : {VaporView::Session::kFpgaRawSource, VaporView::SessionRawDat::kSourceNavigation,
                              VaporView::SessionRawDat::kSourcePressure,
                              VaporView::SessionRawDat::kSourceTemperatureHumidity,
-                             VaporView::SessionRawDat::kSourceDistance,
                              VaporView::SessionRawDat::kSourceWaveform,
-                             VaporView::SessionRawDat::kSourceLaserTemperatureController,
-                             VaporView::SessionRawDat::kSourceSystemTemperatureController})
+                             VaporView::SessionRawDat::kSourceLaserTemperatureController})
     {
         device_combo->addItem(sourceName(sourceId, english), sourceId);
     }
@@ -2865,80 +2846,6 @@ void decodeHc2aPayload(RawDecodedRecord& decoded, const QByteArray& payload, qui
     decoded.summary = QStringLiteral("slave=%1 function=%2 crc=%3").arg(slave).arg(formatHex(functionCode), crcOk ? QStringLiteral("OK") : QStringLiteral("BAD"));
 }
 
-void decodeLidarPayload(RawDecodedRecord& decoded, const QByteArray& payload, quint16 recordType, bool english)
-{
-    decoded.title = lidarProtocolName(recordType, english);
-    const auto bytes = reinterpret_cast<const uint8_t*>(payload.constData());
-    if (recordType == VaporView::Sdfm300::kRecordType && payload.size() == 4)
-    {
-        const uint16_t distanceCm = uint16_t(bytes[1]) | (uint16_t(bytes[2]) << 8);
-        VaporView::LidarData sample;
-        const bool frameOk = VaporView::Sdfm300::decodeFrame(bytes, payload.size(), sample);
-        addField(decoded, QStringLiteral("SDFM300"), QStringLiteral("header"), formatHex(bytes[0]), bytes[0] == 0x5C ? QStringLiteral("OK") : QStringLiteral("BAD"), QString(), 0, 1, QString(), bytes[0] != 0x5C);
-        addField(decoded, QStringLiteral("SDFM300"), QStringLiteral("sdfm300_distance_cm"), QString::number(distanceCm), frameOk && sample.valid ? QString::number(sample.distance_m, 'f', 2) : QStringLiteral("---"), QStringLiteral("m"), 1, 2);
-        addField(decoded, QStringLiteral("SDFM300"), QStringLiteral("checksum"), formatHex(bytes[3]), frameOk ? QStringLiteral("OK") : QStringLiteral("BAD"), QString(), 3, 1, QString(), !frameOk);
-        addField(decoded, QStringLiteral("SDFM300"), QStringLiteral("sdfm300_valid"), frameOk && sample.valid ? QStringLiteral("true") : QStringLiteral("false"), QString(), QString(), 1, 2);
-        decoded.summary = frameOk && sample.valid ? QStringLiteral("%1 m").arg(sample.distance_m, 0, 'f', 2)
-            : (english ? QStringLiteral("No target / invalid distance") : QStringLiteral("无目标或距离无效"));
-    }
-    else if ((recordType == 2 || recordType == 4) && payload.size() >= 5)
-    {
-        uint8_t sum = 0;
-        for (int i = 1; i < 4; ++i)
-        {
-            sum = static_cast<uint8_t>(sum + bytes[i]);
-        }
-        const uint8_t checksum = static_cast<uint8_t>(~sum);
-        const bool crcOk = checksum == bytes[4];
-        const uint32_t distanceCm = static_cast<uint32_t>(bytes[1]) | (static_cast<uint32_t>(bytes[2]) << 8) | (static_cast<uint32_t>(bytes[3]) << 16);
-        addField(decoded, QStringLiteral("TFA1500-L"), QStringLiteral("header"), formatHex(bytes[0]), bytes[0] == 0x5C ? QStringLiteral("OK") : QStringLiteral("BAD"), QString(), 0, 1, QString(), bytes[0] != 0x5C);
-        addField(decoded, QStringLiteral("TFA1500-L"), QStringLiteral("distance_raw"), QString::number(distanceCm), QString::number(distanceCm / 100.0, 'f', 3), QStringLiteral("m"), 1, 3);
-        addField(decoded, QStringLiteral("TFA1500-L"), QStringLiteral("checksum"), formatHex(bytes[4]), crcOk ? QStringLiteral("OK") : QStringLiteral("BAD"), QString(), 4, 1, QString(), !crcOk);
-        decoded.summary = QStringLiteral("%1 m").arg(QString::number(distanceCm / 100.0, 'f', 3));
-    }
-    else if (recordType == 3 && payload.size() >= 6)
-    {
-        const uint8_t payloadLen = bytes[2];
-        const int frameLen = 3 + payloadLen + 1;
-        uint8_t checksum = 0;
-        const int checksumByteCount = std::min<int>(frameLen - 1, static_cast<int>(payload.size()));
-        for (int i = 0; i < checksumByteCount; ++i)
-        {
-            checksum ^= bytes[i];
-        }
-        const bool crcOk = frameLen <= payload.size() && checksum == bytes[frameLen - 1];
-        addField(decoded, QStringLiteral("TFA1500-L Low Frequency"), QStringLiteral("header"), formatHex(bytes[0]), bytes[0] == 0x55 ? QStringLiteral("OK") : QStringLiteral("BAD"), QString(), 0, 1, QString(), bytes[0] != 0x55);
-        addField(decoded, QStringLiteral("TFA1500-L Low Frequency"), QStringLiteral("payload_len"), QString::number(payloadLen), QString(), QStringLiteral("bytes"), 2, 1);
-        if (payloadLen >= 7 && payload.size() >= 7)
-        {
-            const uint32_t distanceDm = (static_cast<uint32_t>(bytes[4]) << 16) | (static_cast<uint32_t>(bytes[5]) << 8) | bytes[6];
-            addField(decoded, QStringLiteral("TFA1500-L Low Frequency"), QStringLiteral("distance_raw"), QString::number(distanceDm), QString::number(distanceDm / 10.0, 'f', 3), QStringLiteral("m"), 4, 3);
-            decoded.summary = QStringLiteral("%1 m").arg(QString::number(distanceDm / 10.0, 'f', 3));
-        }
-        addField(decoded, QStringLiteral("TFA1500-L Low Frequency"), QStringLiteral("checksum"), frameLen <= payload.size() ? formatHex(bytes[frameLen - 1]) : QStringLiteral("---"), crcOk ? QStringLiteral("OK") : QStringLiteral("BAD"), QString(), frameLen <= payload.size() ? frameLen - 1 : -1, frameLen <= payload.size() ? 1 : 0, QString(), !crcOk);
-    }
-    else if (recordType == 5 && payload.size() >= 10)
-    {
-        const uint16_t distanceA = static_cast<uint16_t>((bytes[3] << 8) | bytes[4]);
-        const uint16_t distanceB = static_cast<uint16_t>((bytes[5] << 8) | bytes[6]);
-        const bool ok = bytes[0] == 0xAA && bytes[1] == 0xB7 && bytes[2] == 10 && bytes[9] == 0xBB && distanceA == distanceB;
-        addField(decoded, QStringLiteral("AA-B7"), QStringLiteral("header"), QStringLiteral("%1 %2").arg(formatHex(bytes[0]), formatHex(bytes[1])), ok ? QStringLiteral("OK") : QStringLiteral("CHECK"), QString(), 0, 2, QString(), !ok);
-        addField(decoded, QStringLiteral("AA-B7"), QStringLiteral("distance_a"), QString::number(distanceA), QString::number(distanceA / 100.0, 'f', 3), QStringLiteral("m"), 3, 2);
-        addField(decoded, QStringLiteral("AA-B7"), QStringLiteral("distance_b"), QString::number(distanceB), QString::number(distanceB / 100.0, 'f', 3), QStringLiteral("m"), 5, 2, QString(), distanceA != distanceB);
-        addField(decoded, QStringLiteral("AA-B7"), QStringLiteral("signal_strength"), QString::number(bytes[8]), QString(), QString(), 8, 1);
-        decoded.summary = QStringLiteral("%1 m, strength=%2").arg(QString::number(distanceA / 100.0, 'f', 3)).arg(bytes[8]);
-    }
-    else
-    {
-        addField(decoded, QStringLiteral("Lidar"), QStringLiteral("payload"), QString::number(payload.size()), QString(), QStringLiteral("bytes"), 0, payload.size(), QStringLiteral("No matching decoder"), true);
-    }
-    decoded.status = decoded.ok ? (english ? QStringLiteral("OK") : QStringLiteral("正常")) : (english ? QStringLiteral("Issue") : QStringLiteral("异常"));
-    if (decoded.summary.isEmpty())
-    {
-        decoded.summary = lidarProtocolName(recordType, english);
-    }
-}
-
 void decodeTcpWavePayload(RawDecodedRecord& decoded, const QByteArray& payload, quint32 flags, bool english, bool details)
 {
     decoded.title = QStringLiteral("TCP Wave");
@@ -3042,9 +2949,6 @@ RawDecodedRecord decodeRawRecord(const RawRecordIndex& record, const QByteArray&
         break;
     case VaporView::SessionRawDat::kSourceTemperatureHumidity:
         decodeHc2aPayload(decoded, payload, record.record_type, english);
-        break;
-    case VaporView::SessionRawDat::kSourceDistance:
-        decodeLidarPayload(decoded, payload, record.record_type, english);
         break;
     case VaporView::SessionRawDat::kSourceWaveform:
         if (record.record_type == VaporView::SessionRawDat::kRecordTypeHarmonicPair) {

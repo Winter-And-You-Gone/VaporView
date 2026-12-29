@@ -90,38 +90,38 @@ int main(int argc,char** argv) {
         auto reg=[&](quint32 a){return serial.hardwareValues().value(a);};
         check(idle() && reg(0x303c)==16400000,"serial firmware defaults");
         FpgaControlConfig c;c.adcRateHz=2000000;
-        for(int ch=0;ch<2;++ch) {
+        for(int ch=0;ch<1;++ch) {
             c.dac[ch].spiClockHz=24600000;c.wms[ch].updateRateHz=1000000;
             c.dlia[ch].cutoffHz=5000;c.dlia[ch].outputRateHz=100000;
         }
         serial.applyConfiguration(c);check(idle(),"serial paired configuration");
-        for(quint32 o:{0u,256u}) {
+        for(quint32 o:{0u}) {
             check(reg(0x4014+o)==(independent?1997395:1960784) && reg(0x504c+o)==(independent?99869:98039)
                 && reg(0x5024+o)==(independent?0x40104:0x40103) && reg(0x50e8+o)==reg(0x4014+o) && reg(0x2048+o)==100
                 && reg(0x202c+o)==1000000 && reg(0x303c+o)==24600000 && reg(0x3040+o)==1000000
-                && !reg(0x3004+o) && !reg(0x2004+o),"dual 1 MHz readback without enabling outputs");
+                && !reg(0x3004+o) && !reg(0x2004+o),"CH0 1 MHz readback without enabling outputs");
         }
         c.wms[0].updateRateHz=884956;c.dac[1].spiClockHz=10000000;
         c.wms[1].updateRateHz=300000;
-        serial.applyConfiguration(c,"wms");check(idle() && reg(0x303c)==22222222 && reg(0x313c)==9840000,"serial clock fallback and legacy divisor");
+        serial.applyConfiguration(c,"wms");check(idle() && reg(0x303c)==22222222 && !reg(0x313c),"serial clock fallback and legacy divisor");
         if(independent) {
             c.adcRateHz=1997394;serial.applyConfiguration(c,"adc");
-            check(idle() && reg(0x4014)==1960784 && reg(0x5124)==0x40103,"legacy bin below threshold");
+            check(idle() && reg(0x4014)==1960784 && reg(0x5024)==0x40103,"legacy bin below threshold");
             c.adcRateHz=1997395;serial.applyConfiguration(c,"adc");
-            check(idle() && reg(0x4114)==1997395 && reg(0x5024)==0x40104,"independent bin threshold");
+            check(idle() && reg(0x4014)==1997395 && reg(0x5024)==0x40104,"independent bin threshold");
             serial.refresh();check(idle(),"independent profile accepted on refresh");
             check(serial.extensions()&FpgaExtensions::DliaNative,"native firmware advertised");
             c.dlia[0].outputRateHz=c.dlia[1].outputRateHz=0;
             c.dlia[1].fragmentPoints=128;
-            auto bad=c;bad.dlia[1].fragmentPoints=127;
+            auto bad=c;bad.dlia[0].fragmentPoints=127;
             serial.applyConfiguration(bad,"dlia");
             check(idle() && reg(0x501c)==100000,"reject undersized native fragment before applying either lane");
             serial.applyConfiguration(c,"dlia");
-            check(idle() && !reg(0x501c) && reg(0x5050)==1 && reg(0x514c)==1997395,"native commit");
+            check(idle() && !reg(0x501c) && reg(0x5050)==1 && reg(0x504c)==1997395,"native commit");
             c.adcRateHz=1000000;serial.applyConfiguration(c,"adc");
-            check(idle() && reg(0x504c)==1000000 && reg(0x514c)==1000000,"both native rates follow ADC only");
+            check(idle() && reg(0x504c)==1000000,"native rates follow ADC only");
             c.adcRateHz=2000000;serial.applyConfiguration(c,"adc");
-            check(idle() && reg(0x504c)==1997395 && reg(0x5150)==1,"follow actual independent ADC, not request");
+            check(idle() && reg(0x504c)==1997395 && reg(0x5050)==1,"follow actual independent ADC, not request");
             bad=c;bad.wms[0].scanMilliHz=50000;
             serial.applyConfiguration(bad,"wms");
             check(idle() && reg(0x2010)==100000,"reject scans above native frame capacity");
@@ -130,10 +130,10 @@ int main(int argc,char** argv) {
                 QSet<quint16> lanes;QSet<quint32> lengths;
                 QObject receiver;
                 QObject::connect(&serial,&FpgaDeviceController::harmonicCycleReady,&receiver,[&](quint64,const FpgaWave::CompletedStream& wave){
-                    check(wave.complete && wave.rate==rate && wave.dliaPoints.size()==wave.totalPoints
+                    check(wave.source==0x30 && wave.complete && wave.rate==rate && wave.dliaPoints.size()==wave.totalPoints
                         && wave.pointBytes.size()==8*wave.totalPoints
-                        && (rate==1000000 ? wave.totalPoints==(wave.source==0x30?10000:20000) : (wave.totalPoints==19973 || wave.totalPoints==19974))
-                        && wave.fragmentPointCounts.value(0)==(wave.source==0x30?256:128),"full native H1/H2 reassembly");
+                        && (rate==1000000 ? wave.totalPoints==10000 : (wave.totalPoints==19973 || wave.totalPoints==19974))
+                        && wave.fragmentPointCounts.value(0)==256,"full native H1/H2 reassembly");
                     harmonics[(quint64(wave.cycleId)<<1)|(wave.source&1)]=wave.totalPoints;
                 });
                 QObject::connect(&serial,&FpgaDeviceController::adcCycleReady,&receiver,[&](quint64,const FpgaWave::CompletedStream& wave){
@@ -143,16 +143,16 @@ int main(int argc,char** argv) {
                 });
                 serial.setAcquisition(true,false,c);check(idle(),"start independent simulator");
                 check(waitFor([&]{return harmonics.size()>=2;}),"native H1/H2 without RAW upload");
-                serial.setRawEnabled(true);check(waitFor([&]{return lanes.size()==2 && lengths.size()==2 && !serial.busy();},5000),"both native cycle lengths on dual ADC");
+                serial.setRawEnabled(true);check(waitFor([&]{return lanes==QSet<quint16>{0x20} && lengths.size()==(rate==1000000?1:2) && !serial.busy();},5000),"native cycle lengths on ADC0");
                 serial.setAcquisition(false);check(idle(),"stop independent simulator");
             };
             checkNativeCycles(1997395);
-            for(int ch=0;ch<2;++ch) {
+            for(int ch=0;ch<1;++ch) {
                 serial.setWaveform(ch,false);check(idle(),"stop simulated scans before changing WMS");
             }
             c.adcRateHz=1000000;c.wms[1].scanMilliHz=50000;
             serial.applyConfiguration(c);
-            check(idle() && reg(0x504c)==1000000 && reg(0x2110)==50000,"independent 100 and 50 Hz scans");
+            check(idle() && reg(0x504c)==1000000 && !reg(0x2110),"CH1 scan draft ignored");
             checkNativeCycles(1000000);
         }
         serial.disconnectDevice();
@@ -166,12 +166,12 @@ int main(int argc,char** argv) {
         auto reg=[&](quint32 a){return fast.hardwareValues().value(a);};
         check(idle(),"fast firmware handshake");
         FpgaControlConfig c;c.adcRateHz=2000000;
-        for(int ch=0;ch<2;++ch) {
+        for(int ch=0;ch<1;++ch) {
             c.dac[ch].spiClockHz=22222223;c.wms[ch].updateRateHz=884956;
             c.dlia[ch].cutoffHz=5000;c.dlia[ch].outputRateHz=100000;
         }
-        fast.applyConfiguration(c);check(idle(),"dual fast configuration completed");
-        for(quint32 o:{0u,256u}) {
+        fast.applyConfiguration(c);check(idle(),"CH0 fast configuration completed");
+        for(quint32 o:{0u}) {
             check(reg(0x4014+o)==1960784 && !reg(0x401c+o) && reg(0x5024+o)==0x40103
                 && reg(0x50fc+o)==1960784 && reg(0x50e8+o)==1960784 && reg(0x505c+o)==5000
                 && reg(0x5050+o)==20 && reg(0x504c+o)==98039,"quantized ADC and DLIA readback");
@@ -179,14 +179,14 @@ int main(int argc,char** argv) {
                 && reg(0x2028+o)==884956 && reg(0x202c+o)==884955 && reg(0x2048+o)==113,"DDR transport and WMS readback");
             check(!reg(0x2004+o) && !reg(0x3004+o) && !reg(0x4004+o) && !reg(0x5004+o),"applying rates never enables outputs or sampling");
         }
-        check(reg(0x4010)==2000000 && reg(0x4110)==1960784,"shared ADC request and read-only peer");
+        check(reg(0x4010)==2000000 && !reg(0x4110),"shared ADC request and read-only peer");
         fast.refresh();check(idle(),"fast profile accepted during periodic version check");
         auto draft=c;draft.adcRateHz=1000000;draft.dlia[1].outputRateHz=12345;
         fast.applyConfiguration(draft,"adc");
-        check(idle() && reg(0x5024)==0x40101 && reg(0x5124)==0x40101 && reg(0x514c)==100000,"ADC only rebinds both filters without applying draft DLIA edits");
-        fast.applyConfiguration(c,"adc");check(idle() && reg(0x504c)==98039 && reg(0x514c)==98039,"ADC only restores both high-rate decimators");
+        check(idle() && reg(0x5024)==0x40101 && reg(0x504c)==100000,"ADC only rebinds DLIA0 without applying draft DLIA edits");
+        fast.applyConfiguration(c,"adc");check(idle() && reg(0x504c)==98039,"ADC only restores the high-rate decimator");
         draft=c;draft.wms[0].updateRateHz=884955;draft.wms[1].updateRateHz=500000;
-        fast.applyConfiguration(draft,"wms");check(idle() && reg(0x2048)==114 && reg(0x202c)==877192 && reg(0x313c)==16666666,"round-up divider and low-rate DDR fallback");
+        fast.applyConfiguration(draft,"wms");check(idle() && reg(0x2048)==114 && reg(0x202c)==877192 && !reg(0x313c),"round-up divider and low-rate DDR fallback");
         draft=c;draft.dac[0].spiClockHz=20000000;draft.wms[0].updateRateHz=800000;
         fast.applyConfiguration(draft,"wms");check(idle() && reg(0x3040)==800000 && reg(0x303c)==20000000,"20 MHz fast serializer");
         fast.applyConfiguration(c,"wms");check(idle() && reg(0x2048)==113,"restore DDR");
@@ -196,8 +196,8 @@ int main(int argc,char** argv) {
             for(const auto& f:parser.feed(reinterpret_cast<const std::uint8_t*>(bytes.constData()),size_t(bytes.size())))
                 if(f.header.message==3 || f.header.message==5)++writes;
         });
-        draft=c;draft.dac[1].spiClockHz=24600000;draft.wms[1].updateRateHz=1000000;fast.applyConfiguration(draft,"wms");
-        draft=c;draft.dac[1].spiClockHz=22222222;fast.applyConfiguration(draft,"wms");
+        draft=c;draft.dac[0].spiClockHz=24600000;draft.wms[0].updateRateHz=1000000;fast.applyConfiguration(draft,"wms");
+        draft=c;draft.dac[0].spiClockHz=22222222;fast.applyConfiguration(draft,"wms");
         draft=c;draft.wms[0].updateRateHz=884957;fast.applyConfiguration(draft,"wms");
         draft=c;draft.adcRateHz=1500000;fast.applyConfiguration(draft,"adc");
         draft=c;draft.adcExpectedPoints[0]=20000;fast.applyConfiguration(draft,"adc");
@@ -209,10 +209,10 @@ int main(int argc,char** argv) {
             if(wave.complete && wave.rate==1960784 && (wave.totalPoints==19607 || wave.totalPoints==19608))lanes.insert(wave.source);
         });
         fast.setAcquisition(true,true,c);check(idle() && reg(0x3004)==1,"explicit linked simulator start");
-        fast.setRawEnabled(true);check(waitFor([&]{return lanes.size()==2 && !fast.busy();},5000),"both full 100 Hz RAW cycles exceed 16384 points");
+        fast.setRawEnabled(true);check(waitFor([&]{return lanes==QSet<quint16>{0x20} && !fast.busy();},5000),"full 100 Hz RAW cycles exceed 16384 points");
         fast.setAcquisition(false);check(idle() && reg(0x2004) && reg(0x3004),"sampling stop retains live WMS and DAC");
         writes=0;fast.applyConfiguration(c,"wms");check(idle() && !writes,"no DDR reinitialization on live outputs");
-        fast.setAcquisition(true,true,c);check(idle() && reg(0x4104) && reg(0x5104),"linked restart reuses the applied DDR settings");
+        fast.setAcquisition(true,true,c);check(idle() && reg(0x4004) && reg(0x5004),"linked restart reuses the applied DDR settings");
         fast.disconnectDevice();
         Ai8TemperatureControllerProtocol::LiveData live,parsed;live.sampleTicksValid=true;live.sampleTicks[4]=1234567890123;
         check(TelemetryCodec::parseAi8TemperatureControllerStatus(TelemetryCodec::serializeAi8TemperatureControllerStatus(live),parsed)
@@ -231,7 +231,7 @@ int main(int argc,char** argv) {
     QObject::connect(&controller,&FpgaDeviceController::measurementUpdated,&app,[&](const FpgaSensor::AdaptedMeasurements& m){readings.append(m.reading);});
     controller.connectDevice({},"simulator",FpgaDeviceController::ConnectMode::PreserveRunningModules);
     check(waitFor([&]{return controller.ready()&&!controller.busy();}),"new firmware handshake");
-    check(controller.extensions()==0x3f,"GET_CAPABILITIES extension bits");
+    check(controller.extensions()==0x29,"GET_CAPABILITIES extension bits");
     const auto call=[&](const QJsonObject& request) {
         check(waitFor([&]{return !controller.busy();}),"extension waits for the current UART poll");
         static quint64 nextTicket=0;const auto ticket=QString::number(++nextTicket);
@@ -255,12 +255,9 @@ int main(int argc,char** argv) {
     check(!result.value("ok").toBool() && writes()==beforeLegacy,
         "legacy temperature requests send zero register writes");
     controller.setSensorEnabled(0x4a,true);
-    check(waitFor([&]{return controller.temperatureConnected() && temperature.valid && std::isfinite(temperature.channels[0].measured_temperature_c) && std::isfinite(temperature.channels[1].measured_temperature_c);}),"both physical TEC103 instruments identify and deliver typed data");
-    check(temperatureUpdates>0 && std::isfinite(temperature.channels[0].measured_temperature_c)
-        && std::isfinite(temperature.channels[1].measured_temperature_c),"both GPIO channels survive typed temperature delivery");
-    check(std::abs(temperature.channels[0].target_temperature_c-25.0)<1e-8
-        && std::abs(temperature.channels[1].target_temperature_c-26.2)<1e-8,
-        "two physical TC1 targets remain independent");
+    check(waitFor([&]{return controller.temperatureConnected() && temperature.valid && std::isfinite(temperature.channels[0].measured_temperature_c);}),"LC0 identifies and delivers typed data");
+    check(temperatureUpdates>0 && !temperature.endpoints[1].valid && std::abs(temperature.channels[0].target_temperature_c-25.0)<1e-8,
+        "only LC0 TC1 is valid");
     bool legacyReading=false;for(const auto& reading:readings)legacyReading|=reading.source==0x4a;
     check(!legacyReading,"live GPIO temperatures do not fabricate legacy 6A measurement frames");
     check(!(controller.hardwareValues().value(0x6604)&1),"TEC103 GPIO connection does not enable AI8");
@@ -286,110 +283,22 @@ int main(int argc,char** argv) {
             queuedTx.append(char(qFromLittleEndian<quint32>(command.payload.data()+8)));
     }
     check(queuedTx.count("TEC=?@")==1,"local deferred identity request reaches the physical UART exactly once");
-    check(waitFor([&]{return !controller.busy();}),"temperature polling yields before AI8 action");
-    controller.setSensorEnabled(0x46,true);check(waitFor([&]{return !controller.busy();}),"enable AI8");
-    check(controller.hardwareValues().value(0x6668)==1,"AI8 enable applies and verifies eight-channel scanning by default");
-    check(waitFor([&]{QSet<quint32> channels;for(const auto& r:readings)if(r.source==0x46 && r.schema==3 && r.ai8Channel)channels.insert(*r.ai8Channel);return channels.size()==8;}),"all 8 AI8 channels survive presentation coalescing");
-    {
-        FpgaSensor::FpgaSensorAdapter adapter;FpgaSensor::Reading first,second;
-        for(const auto& r:readings)if(r.ai8Channel==1)first=r;else if(r.ai8Channel==2)second=r;
-        adapter.accept(first);adapter.accept(second);second.ai8DeviceStatus=0;second.validity.deviceOnline=second.validity.measurement=false;
-        const auto transient=adapter.accept(second);
-        check(transient.ai8Live && std::isfinite(transient.ai8Live->measuredC[1]),"a single failed scan preserves the last PV");
-        const auto failed=adapter.accept(second);
-        check(failed.ai8Live && std::isfinite(failed.ai8Live->measuredC[0]) && std::isnan(failed.ai8Live->measuredC[1]),"failed scan channel invalidates only its own PV");
-        auto malformed=first.rawPayload;qToLittleEndian<quint32>(9,malformed.data()+malformed.size()-4);
-        check(!FpgaSensor::FpgaSensorDecoder::decode(malformed,0x46).validity.measurement,"out-of-range scan channel cannot become valid");
-        FpgaSensor::Reading remote;const auto json=FpgaRemote::encodeSensor(first,100);
-        check(FpgaRemote::parseSensor(json,remote) && remote.ai8Channel==first.ai8Channel,"schema 3 channel survives remote telemetry");
-    }
-    result=call({{"op","ai8_cache"},{"channel",8}});check(result.value("ok").toBool() && result.value("channel").toInt()==8 && (result.value("status").toInt()&3)==3,"AI8 cached channel quality is read back independently");
-    result=param(0x46,2,7,1,QByteArray::fromHex("013b"));check(result.value("ok").toBool(),"AI8 channel 8 parameter write/readback");
-    result=call({{"op","device_temperature"},{"source",0x46},{"channel",8},{"celsius",31.6}});
-    check(result.value("ok").toBool(),"AI8 targeted setpoint while scanning");
-    result=param(0x46,1,7,1);check(QByteArray::fromBase64(result.value("data").toString().toLatin1())==QByteArray::fromHex("013c"),"AI8 target channel remains channel 8");
-    result=param(0x46,1,0,1);check(QByteArray::fromBase64(result.value("data").toString().toLatin1())==QByteArray::fromHex("0118"),"other AI8 channels are unchanged");
-    Ai8TemperatureControllerProtocol::Selection selected;selected.channel=8;
-    int readAttempts=0;
-    auto page=readFpgaAi8Page([&](const QJsonObject& request) {
-        if (request.value("address").toInt()==7 && ++readAttempts<=2)
-            return QJsonObject{{"ok",false},{"retryable_read",true}};
-        return call(request);
-    },Ai8TemperatureControllerProtocol::Page::Channel,selected);
-    check(readAttempts==3 && page.success && page.data.channel.setpointC==31.6,
-        "AI8 parameter page recovers from two transient register read failures");
-    {
-        using namespace Ai8TemperatureControllerProtocol;
-        int freshSvReads=0;
-        const auto afterWrite=readFpgaAi8Page([&](const QJsonObject& request) {
-            if (request.value("op")=="ai8_cache")
-                return QJsonObject{{"ok",true},{"verified",true},{"status",3},{"pv_sp",280<<16},
-                                   {"sv_op",280<<16},{"alarm_control_host",0}};
-            if (request.value("address").toInt()==0x487) ++freshSvReads;
-            return call(request);
-        },Page::Channel,selected);
-        check(afterWrite.success && freshSvReads==1 && afterWrite.data.channel.displayedSetpointC==31.6,
-              "a stale SP snapshot forces live SV readback for the same channel");
-        PageData change;
-        change.selection.channel=5;
-        change.writeFields=writeFieldBit(WriteField::WorkMode);
-        change.channel.workMode=1;
-        int verifyDiagnostics=0;
-        const auto observer=QObject::connect(&controller,&FpgaDeviceController::logRecordGenerated,&app,
-            [&](const LogRecord& record) {
-                if (record.fields.value("write_verify").toBool() && record.level==LogLevel::Info &&
-                    record.fields.value("address").toInt()==0x304) ++verifyDiagnostics;
-            });
-        for (const QString fault : {"ai8_verify_timeout", "ai8_verify_crc", "ai8_verify_frame",
-                                    "parameter_timeout", "parameter_mismatch"}) {
-            int issued=0, reads=0;
-            transport->injectFault(fault);
-            const auto reply=writeFpgaAi8Page([&](const QJsonObject& request) {
-                if (request.value("action").toInt()==2) ++issued;
-                else if (++reads==1) check(request.value("action").toInt()==1 && request.value("address").toInt()==0x304,
-                    "first recovery request reads the written register directly");
-                return call(request);
-            },change);
-            check(issued==1,"AI8 verification never repeats the auto-tune command");
-            if (fault.startsWith("ai8_verify_"))
-                check(reply.success && reads>0 && reply.data.channel.workMode==1,"AI8 read-only verification recovers");
-            else
-                check(!reply.success && reads==0 && reply.message.contains("CH5 At [0x0304]"),
-                    "write acknowledgement timeout and explicit mismatch are terminal");
-        }
-        QObject::disconnect(observer);
-        check(verifyDiagnostics==3,"each transient write verification is logged as a diagnostic");
-        for (bool mismatch : {true,false}) {
-            int writesIssued=0, reads=0;
-            const auto reply=writeFpgaAi8Page([&](const QJsonObject& request) {
-                if (request.value("action").toInt()==2) {
-                    ++writesIssued;
-                    return QJsonObject{{"ok",false},{"retryable_verify",true},{"detail","0x00020052"}};
-                }
-                ++reads;
-                if (mismatch) return QJsonObject{{"ok",true},{"verified",true},{"data","AAA="}};
-                return QJsonObject{{"ok",false},{"retryable_read",true},{"detail","CRC"}};
-            },change);
-            check(!reply.success && writesIssued==1 && reads==(mismatch?1:4) && reply.message.contains("0x00020052") &&
-                  reply.message.contains(mismatch?QStringLiteral("补读原始值=0"):QStringLiteral("CRC")),
-                  "mismatch or exhausted reads retain the original write context");
-        }
-    }
+    check(!call({{"op","ai8_cache"},{"channel",1}}).value("ok").toBool(),"AI8 cache rejected");
+    check(!param(0x46,2,7,1,QByteArray::fromHex("013b")).value("ok").toBool(),"AI8 register write rejected");
+    check(!call({{"op","dlia_cutoff"},{"channel",1},{"hz",250}}).value("ok").toBool(),"DLIA1 extension rejected");
     const auto snapshot=sendFpgaTemperatureCommand(call,CommandId::QueryDeviceStatus,{});
     check(snapshot.status==LocalTemperatureCommandStatus::Confirmed && snapshot.latestData.valid,"TEC103 full query uses native GPIO protocol");
-    check(std::isfinite(snapshot.latestData.channels[0].target_temperature_c)
-        && std::isfinite(snapshot.latestData.channels[1].target_temperature_c),"status query reads both physical internal TC1 channels");
-    auto signedOutput=snapshot.latestData;signedOutput.channels[1].output_percent=-18.0;
+    check(std::isfinite(snapshot.latestData.channels[0].target_temperature_c),"LC0 status query reads TC1");
+    auto signedOutput=snapshot.latestData;signedOutput.channels[0].output_percent=-18.0;
     TemperatureControllerData remoteTemperature;
     check(TelemetryCodec::parseTemperatureControllerStatus(TelemetryCodec::serializeTemperatureControllerStatus(signedOutput),remoteTemperature)
-        && remoteTemperature.channels[1].output_percent==-18.0,"typed remote temperature telemetry preserves signed output");
+        && remoteTemperature.channels[0].output_percent==-18.0,"typed remote temperature telemetry preserves signed output");
     TemperatureControllerCommand secondChannel;secondChannel.channel=2;
     const auto dualSnapshot=sendFpgaTemperatureCommand(call,CommandId::QueryDeviceStatus,secondChannel);
-    check(dualSnapshot.status==LocalTemperatureCommandStatus::Confirmed
-        && std::isfinite(dualSnapshot.latestData.channels[0].target_temperature_c)
-        && std::isfinite(dualSnapshot.latestData.channels[1].target_temperature_c),"status query preserves both physical channels for either UI selection");
+    check(dualSnapshot.status==LocalTemperatureCommandStatus::Rejected,"second physical channel is rejected");
     check(waitFor([&]{return !controller.busy();}),"temperature polling yields before EPSILON action");
-    controller.setSensorEnabled(0x42,true);check(waitFor([&]{return !controller.busy();}),"enable EPSILON");
+    controller.connectSensor({{"op","sensor"},{"source",0x42},{"enabled",true},{"parameters",QJsonObject{{"navigationDevice",0}}}});
+    check(waitFor([&]{return !controller.busy();}) && !controller.hardwareValues().value(0x6280),"explicit EPSILON selection");
     bool paused=false;int warnings=0;
     const auto pauseObserver=QObject::connect(&controller,&FpgaDeviceController::epsilonConfigurationPaused,&app,[&](bool active){paused=active;});
     const auto warningObserver=QObject::connect(&controller,&FpgaDeviceController::logRecordGenerated,&app,[&](const LogRecord& r){
@@ -500,95 +409,12 @@ int main(int argc,char** argv) {
     check(!FpgaRemote::validateControl({{"op","dlia_cutoff"},{"channel",0},{"hz",123}}),"unsupported cutoff rejected");
     result=param(0x4a,3,0,1,QByteArray::fromHex("0001"));check(!result.value("ok").toBool(),"unsupported factory reset is rejected");
     check(controller.temperatureConnected() && controller.hardwareValues().value(0x6804)==1
-        && controller.hardwareValues().value(0x6904)==1,"rejected factory reset preserves GPIO temperature polling");
+        && controller.hardwareValues().value(0x6904)==0,"rejected factory reset preserves GPIO temperature polling");
     for(const auto& command:commands)if(command.header.message==3 && command.payload.size()>=8) {
         const auto address=qFromLittleEndian<quint32>(command.payload.data());
         check(address<0x6a00 || address>=0x6b00,"field integration never writes the legacy 6A page");
     }
     controller.disconnectDevice();
-    {
-        auto scanSimulator=makeFpgaUsbSimulator(nullptr,FpgaSimulatorStartup::Idle,FpgaSimulatorFirmware::Hcd2Ai8Scan);
-        auto* scanTransport=scanSimulator.get();check(scanTransport->open(),"scan-only HCD2 fixture opens");
-        FpgaVlp1::StreamParser parser;quint32 sequence=10000;
-        const auto wireExchange=[&](const std::vector<std::uint8_t>& request) {
-            const auto expected=qFromLittleEndian<quint32>(request.data()+12);
-            scanTransport->write(QByteArray(reinterpret_cast<const char*>(request.data()),qsizetype(request.size())));
-            std::vector<std::uint8_t> payload;bool received=false;
-            check(waitFor([&] {QByteArray part;scanTransport->read(part,16384);
-                for(const auto& frame:parser.feed(reinterpret_cast<const std::uint8_t*>(part.constData()),part.size()))
-                    if(frame.header.frameType==FpgaVlp1::FrameType::Response&&frame.header.sequence==expected){payload=frame.payload;received=true;}
-                return received;}),"scan-only register request completes");
-            return payload;
-        };
-        const auto wireWord=[&](const std::vector<std::uint8_t>& payload,int offset=0) {
-            check(payload.size()>=std::size_t(offset+4),"scan-only response has a complete word");
-            return payload.size()>=std::size_t(offset+4)?qFromLittleEndian<quint32>(payload.data()+offset):0u;
-        };
-        check(wireWord(wireExchange(FpgaVlp1::buildGetCapabilities(++sequence)),24)==0x2b,
-            "scan-only firmware adds only AI8 scan to the HCD2 capability word");
-        check(wireWord(wireExchange(FpgaVlp1::buildReadReg(++sequence,0x66fc,1)),12)==0x0b,
-            "scan-only cache features exclude generic parameter transactions");
-        check(wireWord(wireExchange(FpgaVlp1::buildReadReg(++sequence,0x6684,1)))==5 &&
-            wireWord(wireExchange(FpgaVlp1::buildWriteReg(++sequence,0x6680,{1})))==5 &&
-            wireWord(wireExchange(FpgaVlp1::buildReadReg(++sequence,0x6a84,1)))==5,
-            "scan-only firmware does not expose withdrawn AI8 or RD105 parameter registers");
-        check(wireWord(wireExchange(FpgaVlp1::buildReadReg(++sequence,0x66b8,2)),12)==0 &&
-            wireWord(wireExchange(FpgaVlp1::buildWriteReg(++sequence,0x66b8,{1})))==6,
-            "new per-channel counters start at zero and are read-only");
-        scanTransport->close();
-        FpgaDeviceController scanController(std::move(scanSimulator));
-        QVector<FpgaSensor::Reading> scanReadings;
-        QObject::connect(&scanController,&FpgaDeviceController::measurementUpdated,&app,
-            [&](const FpgaSensor::AdaptedMeasurements& m){scanReadings.append(m.reading);});
-        scanController.connectDevice({},"simulator",FpgaDeviceController::ConnectMode::PreserveRunningModules);
-        check(waitFor([&]{return scanController.ready()&&!scanController.busy();}),"scan-only HCD2 handshake succeeds");
-        check(scanController.extensions()==0x2b && scanController.hardwareValues().value(0x6800)==0x00480100 &&
-            !scanController.hardwareValues().contains(0x6684) && !scanController.hardwareValues().contains(0x6a84),
-            "scan capability keeps LC identification and avoids unsupported parameter reads");
-        const auto scanCall=[&](const QJsonObject& request) {
-            check(waitFor([&]{return !scanController.busy();}),"scan-only operation waits for the current poll");
-            static quint64 nextTicket=0;const auto ticket=QString::number(++nextTicket);
-            auto operation=request;operation["ticket"]=ticket;
-            bool finished=false;QJsonObject response;
-            const auto observer=QObject::connect(&scanController,&FpgaDeviceController::extensionCompleted,&app,
-                [&](const QJsonObject& value){if(value.value("ticket").toString()==ticket){response=value;finished=true;}});
-            scanController.executeOperation(operation);check(waitFor([&]{return finished;}),"scan-only operation completes");
-            QObject::disconnect(observer);return response;
-        };
-        scanController.setSensorEnabled(0x46,true);
-        check(waitFor([&]{return !scanController.busy();}) && scanController.hardwareValues().value(0x6668)==1,
-            "0x2b firmware configures eight-channel scanning without legacy parameter capabilities");
-        check(waitFor([&]{QSet<quint32> channels;for(const auto& r:scanReadings)
-            if(r.source==0x46&&r.schema==3&&r.ai8Channel&&r.ai8SampleCounter.value_or(0)>0)channels.insert(*r.ai8Channel);
-            return channels.size()==8;}),"scan-only firmware delivers all eight channel-tagged snapshots with counters");
-        check(!scanCall({{"op","instrument"},{"source",0x46},{"action",1},{"address",0},{"count",1},{"data",""}}).value("ok").toBool() &&
-            !scanCall({{"op","instrument"},{"source",0x4a},{"action",1},{"address",0x1000},{"count",1},{"data",""}}).value("ok").toBool(),
-            "scan-only controller rejects withdrawn AI8 parameter transactions and the legacy 6A path");
-        const auto targeted=scanCall({{"op","device_temperature"},{"source",0x46},{"channel",8},{"celsius",31.6}});
-        check(targeted.value("ok").toBool() && targeted.value("verified").toBool(),
-            "scan-only capability permits the existing targeted setpoint with independent confirmation");
-        check(waitFor([&]{for(const auto& r:scanReadings)
-            if(r.ai8Channel==8 && r.ai8SpRaw==316)return true;return false;}),"targeted scan-channel setpoint appears in its own snapshot");
-        const auto cache=scanCall({{"op","ai8_cache"},{"channel",8}});
-        check(cache.value("ok").toBool() && (cache.value("status").toInt()&3)==3 &&
-            (quint32(cache.value("pv_sp").toDouble())>>16)==316,
-            "scan-only cached channel preserves its quality and targeted setpoint");
-        scanController.setSensorEnabled(0x46,false);check(waitFor([&]{return !scanController.busy();}),"scan-only channel disables");
-        scanController.connectSensor({{"op","sensor"},{"source",0x4a},{"enabled",true}});
-        check(waitFor([&]{return scanController.temperatureConnected();}),
-            "0x2b firmware supports TEC103 through raw LC bridges without the legacy RD105 capability");
-        scanController.disconnectDevice();
-        check(scanTransport->open(),"scan-only transport reopens for retained diagnostic counters");
-        parser=FpgaVlp1::StreamParser{};
-        check(wireWord(wireExchange(FpgaVlp1::buildReadReg(++sequence,0x66b8,2)),12)>0 &&
-            wireWord(wireExchange(FpgaVlp1::buildReadReg(++sequence,0x66bc,1)),12)==0,
-            "disabling and reconnecting retain per-channel success and failure counters");
-        std::vector<std::uint8_t> resetPayload(8,0);
-        check(wireWord(wireExchange(FpgaVlp1::buildFrame(FpgaVlp1::FrameType::Command,++sequence,0x46,8,resetPayload)))==0 &&
-            wireWord(wireExchange(FpgaVlp1::buildReadReg(++sequence,0x66b8,2)),12)==0,
-            "AI8 module reset clears the new cached counters");
-        scanTransport->close();
-    }
     {
         FpgaDeviceController production(makeFpgaUsbSimulator());
         TemperatureControllerData productionData;
@@ -596,9 +422,9 @@ int main(int argc,char** argv) {
             [&](const TemperatureControllerData& value){productionData=value;});
         production.connectDevice({},"simulator",FpgaDeviceController::ConnectMode::PreserveRunningModules);
         check(waitFor([&]{return production.ready()&&!production.busy();}),"production profile handshakes");
-        check(production.extensions()==0x3b && production.hardwareValues().value(0x6a00)==0x004a0103
-            && production.hardwareValues().value(0x6800)==0x00480100 && production.hardwareValues().value(0x6900)==0x00490100,
-            "legacy 6A and raw LC bridges retain their distinct FPGA identities");
+        check(production.extensions()==0x29 && !production.hardwareValues().contains(0x6a00)
+            && production.hardwareValues().value(0x6800)==0x00480100 && !production.hardwareValues().contains(0x6900),
+            "only LC0 is probed");
         const auto relayCall=[&](const QJsonObject& request) {
             check(waitFor([&]{return !production.busy();}),"production operation waits for the current GPIO poll");
             static quint64 nextTicket=0;const auto ticket=QString::number(++nextTicket);
@@ -610,20 +436,19 @@ int main(int argc,char** argv) {
             QObject::disconnect(observer);return reply;
         };
         production.connectSensor({{"op","sensor"},{"source",0x4a},{"enabled",true}});
-        check(waitFor([&]{return production.temperatureConnected() && productionData.valid && std::isfinite(productionData.channels[0].measured_temperature_c) && std::isfinite(productionData.channels[1].measured_temperature_c);}),
-            "production GPIO connection identifies both independent TEC103 instruments");
-        check(production.hardwareValues().value(0x6804)==1 && production.hardwareValues().value(0x6904)==1
-            && production.hardwareValues().value(0x6810)==38400 && production.hardwareValues().value(0x6910)==38400
-            && production.hardwareValues().value(0x6a04)==0,"GPIO connection enables only the two native UART bridges");
-        TemperatureControllerCommand target;target.channel=2;target.target_temperature_c=-12.34567;
+        check(waitFor([&]{return production.temperatureConnected() && productionData.valid && std::isfinite(productionData.channels[0].measured_temperature_c) && !productionData.endpoints[1].valid;}),
+            "production GPIO connection identifies the LC0 TEC103");
+        check(production.hardwareValues().value(0x6804)==1 && production.hardwareValues().value(0x6904)==0
+            && production.hardwareValues().value(0x6810)==38400 && production.hardwareValues().value(0x6910)==0
+            && production.hardwareValues().value(0x6a04)==0,"GPIO connection enables only LC0");
+        TemperatureControllerCommand target;target.channel=1;target.target_temperature_c=-12.34567;
         auto command=sendFpgaTemperatureCommand(relayCall,CommandId::SetTemperatureTarget,target);
-        check(command.status==LocalTemperatureCommandStatus::Confirmed,"TEC103 physical channel two negative setpoint is verified");
-        TemperatureControllerCommand query;query.channel=2;
+        check(command.status==LocalTemperatureCommandStatus::Confirmed,"TEC103 physical channel one negative setpoint is verified");
+        TemperatureControllerCommand query;query.channel=1;
         const auto full=sendFpgaTemperatureCommand(relayCall,CommandId::QueryDeviceStatus,query);
-        check(full.status==LocalTemperatureCommandStatus::Confirmed && std::abs(full.latestData.channels[1].target_temperature_c+12.34567)<1e-8
-            && std::abs(full.latestData.channels[0].target_temperature_c-25.0)<1e-8
+        check(full.status==LocalTemperatureCommandStatus::Confirmed && std::abs(full.latestData.channels[0].target_temperature_c+12.34567)<1e-8
             && full.latestData.device_address==1 && full.latestData.rs485_baud_index==-1,
-            "TEC103 query preserves both physical TC1 channels and does not invent shared RS485 settings");
+            "TEC103 query preserves TC1 and does not invent shared RS485 settings");
         int forbiddenCalls=0;
         const auto forbidden=[&](const QJsonObject&){++forbiddenCalls;return QJsonObject{};};
         for(auto id:{CommandId::SetTemperatureDeviceAddress,CommandId::SetTemperatureRs485Baud,CommandId::RestoreTemperatureFactoryDefaults})
@@ -638,84 +463,5 @@ int main(int argc,char** argv) {
     check(legacy.hardwareValues().value(0x6800)==0x00480100 && !legacy.hardwareValues().contains(0x6a84)
         && !legacy.hardwareValues().contains(0x5058),"reduced extension capabilities retain read-only LC identification without accessing RD105 parameters or DLIA cutoff registers");
     legacy.disconnectDevice();
-    {
-        auto partialSimulator=makeFpgaUsbSimulator();auto* partialTransport=partialSimulator.get();
-        FpgaDeviceController partial(std::move(partialSimulator));TemperatureControllerData partialData;
-        QString partialDetail;QVector<LogRecord> partialLogs;
-        QObject::connect(&partial,&FpgaDeviceController::temperatureDataUpdated,&app,
-            [&](const TemperatureControllerData& value){partialData=value;});
-        QObject::connect(&partial,&FpgaDeviceController::temperatureConnectionChanged,&app,
-            [&](bool,const QString& detail){partialDetail=detail;});
-        QObject::connect(&partial,&FpgaDeviceController::logRecordGenerated,&app,
-            [&](const LogRecord& value){partialLogs.append(value);});
-        partial.connectDevice({},"simulator",FpgaDeviceController::ConnectMode::PreserveRunningModules);
-        check(waitFor([&]{return partial.ready()&&!partial.busy();}),"partial-wiring fixture connects");
-        partialTransport->injectFault("tec103_lc1_disconnected");
-        partial.connectSensor({{"op","sensor"},{"source",0x4a},{"enabled",true}});
-        check(waitFor([&]{return partial.temperatureConnected() && partialData.valid
-            && std::isfinite(partialData.channels[0].measured_temperature_c)
-            && std::isnan(partialData.channels[1].measured_temperature_c);}),
-            "one connected TEC103 remains usable while the second signal wire is absent");
-        check(waitFor([&] {bool partialSucceeded=false;for(const auto& record:partialLogs)
-            partialSucceeded|=record.fields.value("reason_code")=="TEC103_PARTIAL_CONNECTION"
-                && record.fields.value("result")=="succeeded";
-        return partialSucceeded;}),"the available instrument completes the connection with an explicit partial result");
-        check(partialDetail.contains(QStringLiteral("LC0：已连接 TEC103"))
-            && partialDetail.contains(QStringLiteral("LC1：通信无有效应答，输出状态未知"))
-            && partialData.device_address==-1 && partialData.controller_mode==-1 && partialData.overtemp_output_mode==-1,
-            "partial connection keeps the unresponsive port's output and shared metadata unknown while polling");
-        partialTransport->injectFault("tec103_lc1_reconnected");
-        check(waitFor([&]{return partial.temperatureConnected() && partialData.valid
-            &&std::isfinite(partialData.channels[1].measured_temperature_c)
-            &&partialDetail.contains(QStringLiteral("双 TEC103 已连接"));}),
-            "reconnecting the missing signal restores both ports without reopening the available instrument");
-        check(partialData.device_address==1 && partialData.controller_mode==0,
-            "shared metadata becomes known only after both instruments reply consistently");
-        partial.disconnectDevice();
-    }
-    {
-        auto motorSimulator=makeFpgaUsbSimulator();auto* motorTransport=motorSimulator.get();
-        FpgaDeviceController motorController(std::move(motorSimulator));QObject receiver;
-        QByteArray tx;int heartbeats=0;bool queryFailed=false;
-        QObject::connect(&motorController,&FpgaDeviceController::rawCommand,&receiver,[&](quint64,const QByteArray& bytes) {
-            FpgaVlp1::StreamParser parser;
-            for(const auto& frame:parser.feed(reinterpret_cast<const std::uint8_t*>(bytes.constData()),size_t(bytes.size()))) {
-                if(frame.header.message==12 && frame.header.source==0x47 && frame.payload.size()>=8
-                    &&qFromLittleEndian<quint32>(frame.payload.data())==5)++heartbeats;
-                if(frame.header.message==3 && frame.payload.size()>=12
-                    &&qFromLittleEndian<quint32>(frame.payload.data())==0x6818)
-                    tx.append(char(qFromLittleEndian<quint32>(frame.payload.data()+8)));
-            }
-        });
-        QObject::connect(&motorController,&FpgaDeviceController::extensionCompleted,&receiver,[&](const QJsonObject& result) {
-            if(result.value("ticket").toString()=="1")queryFailed=!result.value("ok").toBool();
-        });
-        motorController.connectDevice({},"simulator",FpgaDeviceController::ConnectMode::PreserveRunningModules);
-        check(waitFor([&]{return motorController.ready()&&!motorController.busy();}),"motor isolation fixture connects");
-        const auto operate=[&](const QJsonObject& request) {
-            check(waitFor([&]{return !motorController.busy();}),"motor fixture waits before its next action");
-            motorController.executeOperation(request);
-            check(waitFor([&]{return !motorController.busy();}),"motor fixture action completes");
-        };
-        operate({{"op","motor"},{"action",4},{"value",1}});
-        // Configure via the same public sensor path; keep a real owner heartbeat
-        // flowing while the independently identified instrument stops replying.
-        QTimer heartbeat;heartbeat.setInterval(50);
-        QObject::connect(&heartbeat,&QTimer::timeout,&receiver,[&] {
-            motorController.executeOperation({{"op","motor_heartbeat"}});
-        });heartbeat.start();
-        motorController.connectSensor({{"op","sensor"},{"source",0x4a},{"enabled",true}});
-        check(waitFor([&]{return motorController.temperatureConnected();}),"motor fixture identifies both TEC103 instruments");
-        check(waitFor([&]{return !motorController.busy();}),"motor fixture obtains a UART transaction slot");
-        const int beforeTimeout=heartbeats;tx.clear();motorTransport->injectFault("tec103_timeout");
-        motorController.executeOperation({{"op","uart_exchange"},{"channel",1},{"ticket","1"},
-            {"data",QString::fromLatin1(QByteArray("TEC=?@").toBase64())},
-            {"timeout_ms",200},{"max_rx",2048},{"quiet_ms",20}});
-        check(waitFor([&]{return queryFailed;}),"a nonresponding TEC103 query fails without retry");
-        const int afterTimeout=heartbeats;
-        check(waitFor([&]{return heartbeats>afterTimeout+2;}),"owner heartbeats continue after a device-level UART timeout");
-        check(heartbeats>beforeTimeout && tx.count("TEC=?@")==1,"UART timeout neither revokes motor ownership nor retransmits the instrument query");
-        operate({{"op","motor"},{"action",4},{"value",0}});heartbeat.stop();motorController.disconnectDevice();
-    }
     std::cout<<"FPGA extension failures: "<<errors<<std::endl;return errors?1:0;
 }

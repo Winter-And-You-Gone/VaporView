@@ -3,7 +3,6 @@
 
 #include "LogService.h"
 #include "EpsilonSettings.h"
-#include "Ai8TemperatureControllerProtocol.h"
 #include "SkyConfig.h"
 #include "data_collector.h"
 #include "data_types.h"
@@ -67,15 +66,12 @@ class GnssPanel;
 class ImuPanel;
 class PtbPanel;
 class Hc2aPanel;
-class LidarPanel;
 class TemperatureControllerPanel;
 class TemperatureTrendPlotWidget;
 namespace VaporView::FpgaSensor { struct Reading; struct AdaptedMeasurements; }
 namespace VaporView::FpgaWave { struct CompletedStream; }
 namespace VaporView { class SingleLevelPopupMenu; }
 namespace VaporView::Ground::Widgets { class EpsilonPanel; }
-namespace VaporView::Ground::Widgets { class Ai8TemperatureControllerPanel; }
-namespace VaporView::Ground::Widgets { class Ai8TemperatureOverviewPanel; }
 namespace VaporView::Ground::Widgets { class DevicePanelCoordinator; }
 namespace VaporView::Ground::Widgets { class SourceModeOverviewSwitchButton; }
 namespace VaporView::Ground::Widgets { class TemperatureControllerOverviewPanel; }
@@ -91,8 +87,6 @@ namespace VaporView::Ground::Devices { class LocalConnectionCoordinator; }
 namespace VaporView::Ground::Devices { class RemoteSkyController; }
 namespace VaporView::Ground::Devices { class FpgaDeviceController; }
 namespace VaporView::Ground::Devices { struct SerialPortDetectionResult; }
-namespace VaporView::Ground::Devices { class Ai8DeviceSession; }
-namespace VaporView::Ground::Devices { enum class Ai8Operation; struct Ai8SessionResult; }
 namespace VaporView::Ground::Devices { class EpsilonDeviceSession; }
 namespace VaporView::Ground::Devices { enum class EpsilonOperation; struct EpsilonSessionResult; }
 namespace VaporView::Ground::Devices { class Rd105DeviceSession; }
@@ -168,11 +162,7 @@ private slots:
     void onImuDataReady();
     void onPtbDataReady();
     void onHc2aDataReady();
-    void onLidarDataReady();
     void onTemperatureControllerDataReady();
-    void onAi8TemperatureControllerDataReady();
-    void onAi8ReadPageRequested();
-    void onAi8WritePageRequested(const VaporView::Ai8TemperatureControllerProtocol::PageData& changes);
     void onRefreshTimer();
     void onClearLogClicked();
     void onRefreshPortsClicked();
@@ -189,7 +179,6 @@ private slots:
     void onImuRateChanged(const QString& text);
     void onPtbRateChanged(const QString& text);
     void onHc2aRateChanged(const QString& text);
-    void onLidarRateChanged(const QString& text);
     void onTemperatureRateChanged(const QString& text);
     void onRtkConfigClicked();
     void onOpenSessionViewerClicked();
@@ -211,15 +200,6 @@ private slots:
     void onRemoteWaveformFeatureUpdated(const VaporView::WaveformFeature& feature);
     void onRemoteTelemetryStatusUpdated(const VaporView::TelemetryStatus& status);
     void onRemoteTemperatureControllerStatusUpdated(const VaporView::TemperatureControllerData& controllerData);
-    void onRemoteAi8TemperatureControllerStatusUpdated(
-        const VaporView::Ai8TemperatureControllerProtocol::LiveData& data);
-    void onAi8SessionAvailabilityChanged(bool available, const QString& reason);
-    void onAi8SessionOperationStarted(
-        quint64 requestId, VaporView::Ground::Devices::Ai8Operation operation);
-    void onAi8SessionOperationFinished(
-        const VaporView::Ground::Devices::Ai8SessionResult& result);
-    void onAi8SessionPageDataAvailable(
-        const VaporView::Ai8TemperatureControllerProtocol::PageData& data);
     void onEpsilonSessionAvailabilityChanged(bool available, const QString& reason);
     void onEpsilonSessionOperationStarted(
         quint64 requestId, VaporView::Ground::Devices::EpsilonOperation operation);
@@ -587,7 +567,7 @@ private:
     RemoteTelemetrySummarySections remoteTelemetrySummarySections() const;
     void updateRemoteTelemetrySummaryLabel();
     void renderRemoteTelemetrySummary(const RemoteTelemetrySummarySections& sections);
-    void updateEnvironmentStatusIcons(bool lidarValid, bool ptbValid, bool hc2aValid);
+    void updateEnvironmentStatusIcons(bool ptbValid, bool hc2aValid);
     void syncDeviceConfigEpsilonPanelFromSettings();
     std::map<uint8_t, int> legacyRemoteEpsilonPacketRates() const;
     void setDeviceConfigEpsilonPacketRates(const std::map<uint8_t, int>& packetRates);
@@ -604,9 +584,6 @@ private:
     void updateRemoteDeviceButtonText(VaporView::SkyDeviceId device, VaporView::DeviceState state);
     void updateDeviceConfigRemoteActionButton(VaporView::SkyDeviceId device);
     void updateTemperatureControllerTitleText();
-    void refreshAi8TemperatureTitlePortOptions(const QStringList& ports, const QString& preferredText = QString());
-    void updateAi8TemperatureTitlePortAppearance();
-    void updateAi8TemperatureTitleStatus();
     VaporView::SkyDeviceId selectedTemperatureDevice() const;
     void updateTemperatureTitleButtonsState();
     void handleTemperatureTitleButton(VaporView::CommandId command);

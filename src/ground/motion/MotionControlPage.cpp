@@ -128,7 +128,7 @@ MotionControlPage::MotionControlPage(QWidget *parent, const QString& sdkDirector
     s.channels = new QStackedWidget(content); s.channels->setObjectName(QStringLiteral("emFwc3Channels"));
     s.channels->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Maximum);
     connect(s.channel, &QComboBox::currentIndexChanged, s.channels, &QStackedWidget::setCurrentIndex);
-    QSettings settings("VaporView", "EmFwc3");
+    QSettings settings("VaporViewImprove", "EmFwc3");
     for (int i = 0; i < 3; ++i) {
         const auto suffix = QString::number(i + 1);
         auto *card = new QWidget(s.channels); card->setObjectName(QStringLiteral("emFwc3Channel") + suffix);
@@ -353,7 +353,7 @@ void MotionControlPage::saveSettings()
 {
     if (state_->session->isUiTestMode()) return;
     const auto& s = *state_;
-    QSettings settings("VaporView", "EmFwc3");
+    QSettings settings("VaporViewImprove", "EmFwc3");
     const QString port = s.port->currentIndex() >= 0 && s.port->currentText() == s.port->itemText(s.port->currentIndex())
         ? s.port->currentData().toString() : s.port->currentText().trimmed();
     VaporView::setPersistentSetting(settings, QStringLiteral("port"), port);

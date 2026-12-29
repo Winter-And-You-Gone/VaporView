@@ -148,7 +148,7 @@ bool readable(quint32 a, bool ai8Parameters, bool hcd2Scan, bool rd105)
     if (base == 0x5000 || base == 0x5100) return offset <= 0x5c;
     if (base == 0x6000) return offset <= 0x38;
     if (base == 0x6400) return offset <= 0x3c;
-    if (base == 0x6200) return offset <= 0x7c || (offset==0x80 && (!ai8Parameters || hcd2Scan));
+    if (base == 0x6200) return offset <= 0x7c || offset==0x80;
     if (base == 0x6300) return offset <= 0x40;
     if (base == 0x6500) return offset<=0x10 || offset==0x1c || offset==0x20 || (offset>=0x28 && offset<=0x40) || offset==0x48 || offset==0x5c || offset==0x60 || offset==0x64 || offset==0x68 || offset==0xfc;
     if (base == 0x6600) return offset <= 0x64 ||
@@ -301,7 +301,7 @@ private:
     }
     void updateUarts(qint64 now)
     {
-        for(int channel=0;channel<2;++channel) {
+        for(int channel=0;channel<1;++channel) {
             auto& uart=uart_[channel];const quint32 base=0x6800+quint32(channel)*0x100;
             const auto elapsed=qMax<qint64>(0,now-uart.lastFeedMs);uart.lastFeedMs=now;
             if(uart.response.isEmpty()) {uart.byteCredit=0;continue;}
@@ -321,16 +321,16 @@ private:
     {
         regs_.clear();
         uart_ = {};
-        extensions_ = ai8Parameters_ ? 0x3f : rd105_ ? 0x3b : hcd2Scan_ ? 0x2b : 0x29;
+        extensions_ = FpgaExtensions::RawSchema2 | FpgaExtensions::EpsilonMailbox | FpgaExtensions::DliaCutoff;
         if(independentAdc_)extensions_|=FpgaExtensions::DliaNative;
         regs_ = {{0x4000,0x00200101},{0x4100,0x00210101},{0x4018,0x00011800},{0x4118,0x00011800},
             {0x5000,0x00300101},{0x5100,0x00310101},{0x5024,0x00040101},{0x5124,0x00040101},
-            {0x6600,0x00460200},{0x0004,0},{0x7000,0x00500102},{0x7004,1},{0x8004,1},{0x002c,0xffffffff},{0x0030,0xffffffff},
+            {0x6600,0x00460200},{0x0004,0},{0x7000,0x00500102},{0x7004,1},{0x8004,1},{0x002c,FpgaExtensions::StreamLow},{0x0030,FpgaExtensions::StreamHigh},
             {0x6610,19200},{0x6614,1},{0x661c,1},{0x662c,1000},{0x6660,200},{0x6664,1},{0x6310,0x77}};
         if(rd105_) {
             regs_[0x6a00]=0x004a0103;regs_[0x6a10]=19200;regs_[0x6a14]=2;regs_[0x6a1c]=1;regs_[0x6a2c]=1000;
         }
-        for(quint32 base:{0x6800u,0x6900u}) {
+        for(quint32 base:{0x6800u}) {
             regs_[base]=base==0x6800?0x00480100:0x00490100;
             regs_[base+0x10]=115200;regs_[base+0x14]=0x108;regs_[base+0x3c]=256;
             auto& uart = uart_[(base-0x6800)/0x100];
@@ -401,18 +401,17 @@ private:
         regs_[0x6100]=0x00410106;regs_[0x6110]=19200;regs_[0x6114]=99;regs_[0x6118]=0;
         regs_[0x611c]=1000;regs_[0x6120]=3;regs_[0x614c]=0x48434432;
         regs_[0x6010] = 9600; regs_[0x6018] = 1000; regs_[0x6500] = 0x00450200; regs_[0x65fc] = 0x53444601;
-        regs_[0x6200] = (ai8Parameters_ && !hcd2Scan_) ? 0x00420101 : FpgaRemote::NavigationSelectorApi;
-        regs_[0x6210] = 921600; regs_[0x6510] = 460800;
+        regs_[0x6200] = FpgaRemote::NavigationSelectorApi;
+        regs_[FpgaRemote::NavigationSelector]=1;regs_[0x6210]=115200;
         regs_[0x6314] = regs_[0x6414] = 1000;
         target_ = 250; measured_ = 235;
         const quint32 enabled = startup_ == FpgaSimulatorStartup::RunningDemo ? 1 : 0;
         regs_[4] = enabled;
         const FpgaControlConfig defaults;
-        for (quint32 b : {0x6000u,0x6100u,0x6200u,0x6300u,0x6400u,0x6500u,0x6600u}) {
+        for (quint32 b : {0x6000u,0x6100u,0x6200u,0x6300u,0x6400u}) {
             regs_[b + 4] = enabled; regs_[b + 8] = enabled | (b==0x6500?2u:0u);
         }
-        if(rd105_)regs_[0x6a04]=regs_[0x6a08]=enabled;
-        for (int ch = 0; ch < 2; ++ch) {
+        for (int ch = 0; ch < 1; ++ch) {
             const quint32 offset = ch * 0x100;
             for (quint32 b : {0x2000u,0x3000u,0x4000u,0x5000u}) setControl(b + offset, enabled);
             const auto &w = defaults.wms[ch];
@@ -750,6 +749,7 @@ private:
     }
     quint32 sensorWriteStatus(quint32 address, quint32 value) const
     {
+        if(!FpgaExtensions::allowedWrite(address,value))return 6;
         if(address==0x7000 || (address>=0x7048 && address<=0x705c))return 6;
         const auto base=address&~255u;
         const auto offset=address&255u;
@@ -874,7 +874,8 @@ private:
         const QByteArray p(reinterpret_cast<const char *>(f.payload.data()), qsizetype(f.payload.size()));
         quint32 status = 0; QByteArray result;
         const auto message = f.header.message;
-        if (message == 0xfe) result = p;
+        if(FpgaExtensions::retiredSource(f.header.source))status=4;
+        else if (message == 0xfe) result = p;
         else if (message == 1) { for (quint32 v : {0xffffffffu,0x100u,100000000u,8192u,4096u,extensions_}) put32(result,v); }
         else if (message == 2 || message == 3) {
             if (p.size() < 8) status = 2;
@@ -903,7 +904,8 @@ private:
             else if(f.header.source==0x41 || (f.header.source==0x48 || f.header.source==0x49))status=14;
             else {
                 const quint64 mask = qFromLittleEndian<quint64>(p.constData());
-                for (quint16 source : {0x10,0x11,0x12,0x13,0x20,0x21,0x30,0x31})
+                if(!mask || (mask&~FpgaExtensions::AcquisitionMask))status=7;
+                for (quint16 source : {0x10,0x20,0x30})
                     if (!status && (mask & (quint64(1) << source))) status=commit(source);
             }
         } else if (message == 4) {
@@ -912,43 +914,32 @@ private:
                 status=sensorWriteStatus(a,v);if(!status)setRegister(a,v);}
         } else if (message == 0xa) {
             if (p.size() != 16) status = 2;
-            else { regs_[0x2c]=word(p,0);regs_[0x30]=word(p,4);regs_[0x50]=word(p,12)&3;
-                regs_[0x403c]=regs_[0x50]&1;regs_[0x413c]=(regs_[0x50]>>1)&1; }
+            else { regs_[0x2c]=word(p,0)&FpgaExtensions::StreamLow;regs_[0x30]=word(p,4)&FpgaExtensions::StreamHigh;
+                regs_[0x50]=regs_[0x403c]=word(p,12)&1; }
         } else if (message == 6 || message == 7) {
             if (p.size() != 16) status = 2;
             else {
                 const quint64 mask=qFromLittleEndian<quint64>(p.constData());
-                for(int ch=0;ch<2;++ch) if(mask & ((quint64(1)<<(0x10+ch)) |
-                    (quint64(1)<<(0x20+ch)) | (quint64(1)<<(0x30+ch))))
-                    for(quint32 base:{0x2000u,0x4000u,0x5000u})setControl(base+ch*0x100,message==6);
+                if(!mask || (mask&~FpgaExtensions::AcquisitionMask))status=7;
+                else for(quint32 base:{0x2000u,0x4000u,0x5000u})setControl(base,message==6);
             }
         } else if(message==8 || message==9) {
             if(p.size()!=8)status=2;
+            else if(f.header.source==0x47 || f.header.source==0x48)status=4;
             else {const auto source=f.header.source;const quint32 base=source==2?0x1000:source<0x20?0x2000+(source-0x10)*0x100:source<0x30?0x4000+(source-0x20)*0x100:source<0x40?0x5000+(source-0x30)*0x100:0x6000+(source-0x40)*0x100;regs_[base+12]=0;if(message==8)regs_[base+4]=0;
-                if(message==8 && source==0x46 && hcd2Scan_) {
-                    ai8Cache_={};ai8GoodCounts_={};regs_[0x6668]=regs_[0x666c]=0;regs_[0x6698]=1;
-                    for(int i=0;i<8;++i)regs_[0x66a0+quint32(i*4)]=0;
-                }
             }
         } else if(message==12 || message==13) {
             if(p.size()!=8)status=2;
             else {const auto action=word(p,0),value=word(p,4);
                 if(message==13) {if(action==1)setRegister(0x1004,value);else if(action==2){setRegister(0x1004,1);regs_[0x100c]=0;}else if(action==3)setRegister(0x1024,value);else if(action==4)setRegister(0x1028,value);else if(action==5)regs_[0x100c]&=~value;else status=7;}
                 else if(f.header.source!=0x47)status=4;
-                else {
-                    quint32 address=0,setting=0;
-                    if(action==1) {status=sensorWriteStatus(0x6710,value);if(!status) {setRegister(0x6710,value);address=0x672c;setting=1;}}
-                    else if(action==2 || action==3) {address=0x672c;setting=action;}
-                    else if(action==4) {address=0x6704;setting=value;if(value>1)status=7;}
-                    else if(action==5) {address=0x6738;setting=1;if(value)status=7;}
-                    else status=7;
-                    if(!status) {status=sensorWriteStatus(address,setting);if(!status)setRegister(address,setting);}
-                }
+                else if(value!=0 || (action!=2 && action!=4))status=7;
+                else setRegister(action==2?0x672c:0x6704,action==2?2:0);
             }
         } else if (message == 0xb) {
             if (p.size() != 8) status = 2;
             else if(f.header.source==0x48 || f.header.source==0x49)status=4;
-            else if(!FpgaExtensions::sensor(f.header.source))status=2;
+            else if(!FpgaExtensions::liveSensor(f.header.source))status=2;
             else if(!rd105_ && f.header.source==0x4a)status=4;
             else if (word(p,0) == 1 && word(p,4) <= 1) {
                 const auto base = 0x6000 + (f.header.source - 0x40) * 0x100;
@@ -956,22 +947,7 @@ private:
                 if(word(p,4))lastSensorMs_.remove(f.header.source);
             } else if((word(p,0)==16 || word(p,0)==2) && f.header.source==0x41)status=14;
             else if(word(p,0)==3 || word(p,0)==4 || word(p,0)==5) {const auto base=0x6000+(f.header.source-0x40)*0x100;if(word(p,0)==5)regs_[base+12]&=~word(p,4);else if(word(p,0)==4){regs_[base+4]=0;regs_[base+12]=0;}}
-            else if((word(p,0)==32 || word(p,0)==33) && f.header.source==0x45)status=13;
-            else if (word(p,0) == 17 && f.header.source == 0x46 && (regs_[0x6604] & 1)) {
-                const qint32 microC = qint32(word(p,4));
-                if (microC % 100000 || microC < -999000000 || microC > 2147400000) status = 14;
-                else if(ai8Address_!=regs_[0x6614] || ai8Baud_!=19200) {regs_[0x664c]=0x10001;regs_[0x660c]|=0x20;}
-                else {
-                    const int channel=int(regs_.value(0x666c)?regs_.value(0x666c):regs_.value(0x661c));
-                    target_ = qint16(microC / 100000);ai8Registers_[quint16(channel-1)]=ai8Registers_[quint16(0x480+channel-1)]=quint16(target_); ++regs_[0x6648]; regs_[0x664c] = 0x10000;
-                    const auto raw = quint16(target_); regs_[0x6654] = (quint32(raw) << 16) | raw;
-                }
-            } else if(word(p,0)==17 && f.header.source==0x4a && (regs_[0x6a04]&1)) {
-                const qint32 target=qint32(word(p,4));
-                if(target<-400000000 || target>1000000000 || target%10)status=7;
-                else if(rd105Address_!=regs_[0x6a14] || rd105Baud_!=19200)regs_[0x6a0c]|=0x20;
-                else {const quint16 addr=quint16(regs_[0x6a1c]*0x1000);const quint32 raw=quint32(target/10);rd105Registers_[addr]=quint16(raw>>16);rd105Registers_[addr+1]=quint16(raw);regs_[0x6a40]=quint32(target);++regs_[0x6a48];}
-            } else status = 14;
+            else status = 14;
         } else status = 1;
         QByteArray response; put32(response,status); if (!status) response.append(result);
         enqueue(FpgaVlp1::FrameType::Response,f.header.sequence,f.header.source,message,response,quint64(clock_.elapsed())*100000);
@@ -1068,7 +1044,7 @@ private:
         if(exact && (!captured || captured>FpgaRates::NativeCycleCapacity)) {++regs_[0x701c];return;}
         const auto total=exact?quint32(captured):quint32(qBound<quint64>(32,quint64(rate)*1000/scan,16384));
         const auto span=qMax(1u,total-1);
-        const double peak = ch == 0 ? air.inSitu1368/Sounding::kSimulatedInSitu1368Slope : air.column816/Sounding::kSimulatedColumn816Slope;
+        const double peak = air.inSitu1368/Sounding::kSimulatedInSitu1368Slope;
         const bool random = mode_ == FpgaSimulatorDataMode::Random;
         const double center = 0.5 + (random ? 0.25 * Sounding::noise() : 0);
         const double sigma = (0.09 + 0.005*ch)*(0.65 + 0.35*air.pressurePa/101325);
@@ -1149,7 +1125,6 @@ private:
         }
         if(enabled(0x44)) {QByteArray p;put16(p,1);put16(p,3);tlv(p,0x10,7,scalar(quint32(std::lround(1000*air.cabinC))));
             tlv(p,0x11,3,scalar(quint32(std::lround(1000*air.cabinHumidityPct))));tlv(p,1,3,scalar(0));data(0x44,0x1100,p,ticks);}
-        if(enabled(0x45) && regs_.value(0x6564)!=2) {QByteArray p;put16(p,1);put16(p,1);tlv(p,0x13,3,scalar(quint32(std::lround(1000*air.heightM))));data(0x45,0x1100,p,ticks);}
         if(enabled(0x41)) {
             if(regs_[0x6114]==99)regs_[0x6114]=0;
             QByteArray p;put16(p,1);put16(p,quint16(1+((regs_[0x6120]&1)?1:0)+((regs_[0x6120]&2)?1:0)));
@@ -1160,47 +1135,7 @@ private:
             tlv(p,2,3,scalar(0));regs_[0x6108]=0x11;++regs_[0x6144];regs_[0x6150]+=80;
             data(0x41,0x1100,p,ticks);
         }
-        if(enabled(0x46)) {
-          for(int ch=regs_[0x6668]?1:int(regs_[0x661c]);ch<=(regs_[0x6668]?8:int(regs_[0x661c]));++ch) {
-            const quint32 channelCounter=++ai8GoodCounts_[ch-1];
-            target_=qint16(ai8Registers_.value(quint16(ch-1),250));
-            ai8Measured_[ch-1] += (target_-ai8Measured_[ch-1])*0.08;
-            measured_ = ai8Measured_[ch-1] + 0.35*std::sin(t*0.4+ch);
-            ai8Registers_[quint16(0x600+ch-1)]=quint16(std::lround(measured_));
-            QByteArray p;put16(p,regs_[0x6668]?3:2);put16(p,regs_[0x6668]?14:13);
-            const quint16 tags[]={0x460,0x461,0x462,0x463,0x464,0x465,0x466,0x467,1,2,4,0x14,0x15};
-            const quint8 control = Ai8TemperatureControllerProtocol::simulatedControlByte(
-                ai8Registers_.value(0x300 + ch - 1), ai8Registers_.value(0x845));
-            const qint32 values[]={qint32(std::lround(measured_)),target_,target_,500,0,control,0, qint32(regs_[0x664c]),1,0,qint32(hcd2Scan_ && regs_[0x6668]?channelCounter:cycle_),target_*100000,qint32(measured_*100000)};
-            for(int i=0;i<13;++i)tlv(p,tags[i],i<3||i>=11?7:3,scalar(quint32(values[i])));
-            ai8Cache_[ch-1]={{3u,quint32(quint16(values[0]))|(quint32(quint16(target_))<<16),500u|(quint32(quint16(target_))<<16),quint32(control)<<8,quint32(ticks),quint32(ticks>>32),channelCounter,0u}};
-            if(regs_.value(0x6698,1)==quint32(ch))for(int i=0;i<(hcd2Scan_?8:6);++i)regs_[0x66a0+quint32(i*4)]=ai8Cache_[ch-1][i];
-            if(regs_[0x6668])tlv(p,0x468,3,scalar(quint32(ch)));
-            data(0x46,0x1100,p,ticks);
-          }
-        }
-        if(rd105_ && enabled(0x4a)) {
-            for(quint16 channel:{1,2}) {
-                const quint16 address=channel*0x1000;
-                const qint32 target=qint32((quint32(rd105Registers_.value(address))<<16)|rd105Registers_.value(address+1))*10;
-                double &measured = rd105MeasuredC_[channel-1];
-                const bool enabled=rd105Registers_.value(address+0x100)!=0;
-                measured += ((enabled ? target/1e6 : air.cabinC)-measured)*(enabled ? 0.08 : 0.02);
-                const qint32 actual = qint32(std::llround((measured + 0.035*std::sin(t*0.4+channel))*1e6));
-                const quint32 outputEnabled=rd105Registers_.value(address+0x100)!=0;
-                const qint32 duty=outputEnabled?qint32(std::clamp(7*(target/1e6-measured)+2*(target/1e6-air.cabinC),-100.,100.)*20000):0;
-                rd105Registers_[address+2]=quint16((actual/10)>>16);rd105Registers_[address+3]=quint16(actual/10);
-                const quint64 dutyBits=quint64(qint64(duty));
-                for(int i=0;i<4;++i)rd105Registers_[address+0x103+i]=quint16(dutyBits>>(48-16*i));
-                regs_[0x6a24]=quint32(actual);regs_[0x6a4c]=channel;++regs_[0x6a44];
-                // The production RD105 schema carries independent channel and output telemetry.
-                QByteArray p;put16(p,2);put16(p,6);
-                tlv(p,0x14,7,scalar(quint32(target)));tlv(p,0x15,7,scalar(quint32(actual)));tlv(p,2,3,scalar(0));
-                tlv(p,0x480,3,scalar(channel));tlv(p,0x481,7,scalar(quint32(duty)));tlv(p,0x482,3,scalar(outputEnabled));
-                data(0x4a,0x1100,p,ticks);
-            }
-        }
-        for(int ch=0;ch<2;++ch) {
+        for(int ch=0;ch<1;++ch) {
             const quint32 offset=ch*0x100;
             if (!(regs_[4]&1)) continue;
             if((regs_[0x2004+offset]&1)&&(regs_[0x3004+offset]&1))regs_[0x3028+offset]+=regs_[0x202c+offset]/10;

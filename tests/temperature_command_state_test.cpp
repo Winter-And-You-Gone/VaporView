@@ -37,16 +37,33 @@ int main()
     require(!targetUpdate.slaveAddress && !targetUpdate.baudRate, "target has no serial setting update");
 
     TemperatureControllerCommand sensor;
-    sensor.channel = 2;
+    sensor.channel = 1;
+    sensor.device_id = SkyDeviceId::Tec103InSitu;
     sensor.sensor_model = 3;
     sensor.ntc_b = 410000;
     sensor.polynomial_mantissas[3] = 123456;
     sensor.polynomial_exponents[3] = -7;
     applyConfirmedTemperatureCommand(state, CommandId::SetTemperatureSensorConfig, sensor);
-    require(state.channels[1].sensor_model == 3, "sensor model applied to selected channel");
-    require(state.channels[1].ntc_b == 410000, "sensor coefficient applied");
-    require(state.channels[1].polynomial_mantissas[3] == 123456, "polynomial mantissa applied");
-    require(state.channels[1].polynomial_exponents[3] == -7, "polynomial exponent applied");
+    require(state.channels[0].sensor_model == 3, "sensor model applied to selected channel");
+    require(state.channels[0].ntc_b == 410000, "sensor coefficient applied");
+    require(state.channels[0].polynomial_mantissas[3] == 123456, "polynomial mantissa applied");
+    require(state.channels[0].polynomial_exponents[3] == -7, "polynomial exponent applied");
+
+    const auto timestamp = state.timestamp;
+    auto rejected = target;
+    rejected.target_temperature_c = 99.0;
+    rejected.channel = 2;
+    applyConfirmedTemperatureCommand(state, CommandId::SetTemperatureTarget, rejected);
+    const auto ignored = applyConfirmedTemperatureCommand(state, CommandId::RestoreTemperatureFactoryDefaults, rejected);
+    require(!ignored.slaveAddress && !ignored.baudRate && state.timestamp == timestamp &&
+            state.channels[0].target_temperature_c == 42.5, "TC2 cannot change TC1 or reset serial settings");
+    rejected.channel = 1;
+    for (auto device : {SkyDeviceId::Tec103Remote, SkyDeviceId::Ai8TemperatureController, SkyDeviceId::Lidar})
+    {
+        rejected.device_id = device;
+        const auto update = applyConfirmedTemperatureCommand(state, CommandId::SetTemperatureDeviceAddress, rejected);
+        require(!update.slaveAddress && state.timestamp == timestamp, "obsolete devices cannot update serial settings");
+    }
 
     TemperatureControllerCommand baud;
     baud.rs485_baud_index = 5;
@@ -70,7 +87,7 @@ int main()
     require(temperatureRs485BaudRateForIndex(99) == 9600, "invalid baud index uses compatible fallback");
 
     TemperatureControllerCommand logCommand;
-    logCommand.channel = 2;
+    logCommand.channel = 1;
     logCommand.target_temperature_c = 35.5;
     QVariantMap disconnectedFields =
         MainSupport::temperatureCommandLogFields(CommandId::SetTemperatureTarget,
@@ -100,7 +117,7 @@ int main()
             "rd105DisconnectedCommandHasStructuredEvent");
     require(disconnectedRecord.fields.value(QStringLiteral("command")).toString() ==
                 commandIdName(CommandId::SetTemperatureTarget) &&
-                disconnectedRecord.fields.value(QStringLiteral("channel")).toInt() == 2 &&
+                disconnectedRecord.fields.value(QStringLiteral("channel")).toInt() == 1 &&
                 disconnectedRecord.fields.value(QStringLiteral("target")).toDouble() == 35.5,
             "rd105DisconnectedCommandCarriesCommandContext");
 

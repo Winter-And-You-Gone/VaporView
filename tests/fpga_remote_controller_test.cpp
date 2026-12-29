@@ -89,6 +89,7 @@ int main(int argc,char **argv)
         DeviceOperationRequest request;
         request.device_id = SkyDeviceId::Fpga;
         request.operation = DeviceOperation::FpgaControl;
+        request.payload = FpgaRemote::encodeControl({{"op", "refresh"}});
         request.request_id = 9701;
         const quint16 acknowledged = service.sendDeviceOperation(request);
         require(acknowledged != 0, "result timeout operation accepted");
@@ -209,7 +210,7 @@ int main(int argc,char **argv)
     for (int index = 0; index != 2; ++index) {
         DeviceOperationRequest operation;
         operation.request_id = 700 + index;
-        operation.device_id = index == 0 ? SkyDeviceId::Ai8TemperatureController : SkyDeviceId::Epsilon;
+        operation.device_id = SkyDeviceId::Epsilon;
         operation.operation = index == 0 ? DeviceOperation::ReadParameters : DeviceOperation::ConfigureEpsilonRtcmInput;
         const int expectedCommands = commands + 1;
         const auto sequence = controller.telemetryService()->sendCommand(CommandId::DeviceOperation, TelemetryCodec::serializeDeviceOperationRequest(operation));
@@ -230,7 +231,7 @@ int main(int argc,char **argv)
     }
     DeviceOperationRequest awaitingResult;
     awaitingResult.request_id = 702;
-    awaitingResult.device_id = SkyDeviceId::Ai8TemperatureController;
+    awaitingResult.device_id = SkyDeviceId::Epsilon;
     awaitingResult.operation = DeviceOperation::ReadParameters;
     const int expectedCachedCommands = commands + 1;
     const auto cachedSequence = controller.telemetryService()->sendDeviceOperation(awaitingResult);
@@ -285,14 +286,16 @@ int main(int argc,char **argv)
     require(controller.waveformPacketRate(1) == 0, "duplicate cycle does not increment preview frequency");
     wave.source = 0x31; wave.cycleId = 1; wave.dliaPoints[0].h1 = 0;
     write(MsgType::FpgaWaveformPreview, FpgaRemote::encodeWaveformPreview(wave));
-    require(waitUntil([&]{ return waves == beforePreview + 3; }), "second DLIA channel delivered");
-    require(controller.waveformPacketRate(4) == 0, "invalid normalization does not count as an update");
-    require(controller.waveformPacketRate(1, true) == 0.4 && controller.waveformPacketRate(4, true) == 0.2,
-            "five-second totals include both DLIA channels, exclude duplicate and invalid normalized events");
+    // Follow the retired channel with a CH0 duplicate to drain the link in order.
+    wave.source = 0x30; wave.cycleId = 0; wave.dliaPoints[0].h1 = 10;
+    write(MsgType::FpgaWaveformPreview, FpgaRemote::encodeWaveformPreview(wave));
+    require(waitUntil([&]{ return waves >= beforePreview + 3; }), "CH0 preview still delivered");
+    require(waves == beforePreview + 3 && controller.waveformPacketRate(1, true) == 0.2 &&
+            controller.waveformPacketRate(4, true) == 0.2, "legacy DLIA1 is not delivered or counted");
     auto service=controller.telemetryService();
     DeviceOperationRequest duplicateRequest;
     duplicateRequest.request_id = 703;
-    duplicateRequest.device_id = SkyDeviceId::Ai8TemperatureController;
+    duplicateRequest.device_id = SkyDeviceId::Epsilon;
     duplicateRequest.operation = DeviceOperation::ReadParameters;
     bool reentered = false;
     quint16 reentrantResult = 1;
@@ -508,8 +511,9 @@ int main(int argc,char **argv)
         require(service.openTcp("127.0.0.1", peer.localPort()) && waitUntil([&] { return service.isOpen(); }), "reentrant service connects");
         DeviceOperationRequest request;
         request.request_id = 810 + scenario;
-        request.device_id = scenario == 2 ? SkyDeviceId::Ai8TemperatureController : SkyDeviceId::Fpga;
+        request.device_id = scenario == 2 ? SkyDeviceId::Epsilon : SkyDeviceId::Fpga;
         request.operation = scenario == 2 ? DeviceOperation::ReadParameters : DeviceOperation::FpgaControl;
+        if (request.device_id == SkyDeviceId::Fpga) request.payload = FpgaRemote::encodeControl({{"op", "refresh"}});
         const quint16 sequence = service.sendDeviceOperation(request);
         require(sequence && waitUntil([&] { return sent.command_seq == sequence; }), "reentrant operation sent");
         int delivered = 0;
@@ -556,14 +560,14 @@ int main(int argc,char **argv)
             evictedId = record.fields.value(QStringLiteral("request_id")).toUInt();
             DeviceOperationRequest replacement;
             replacement.request_id = evictedId;
-            replacement.device_id = SkyDeviceId::Ai8TemperatureController;
+            replacement.device_id = SkyDeviceId::Epsilon;
             replacement.operation = DeviceOperation::ReadParameters;
             reenteredSequence = service.sendDeviceOperation(replacement);
         }, Qt::DirectConnection);
         for (quint32 id = 1000; id != 1257; ++id) {
             DeviceOperationRequest request;
             request.request_id = id;
-            request.device_id = SkyDeviceId::Ai8TemperatureController;
+            request.device_id = SkyDeviceId::Epsilon;
             request.operation = DeviceOperation::ReadParameters;
             const quint16 sequence = service.sendDeviceOperation(request);
             require(sequence != 0, "capacity test operation accepted");
@@ -582,7 +586,7 @@ int main(int argc,char **argv)
                 "eviction retains the affected request correlation and session");
         DeviceOperationRequest replacement;
         replacement.request_id = evictedId;
-        replacement.device_id = SkyDeviceId::Ai8TemperatureController;
+        replacement.device_id = SkyDeviceId::Epsilon;
         replacement.operation = DeviceOperation::ReadParameters;
         require(service.sendDeviceOperation(replacement) == 0, "reentrant replacement remains pending after eviction logging");
     }
@@ -598,15 +602,17 @@ int main(int argc,char **argv)
             expirations.insert(id, record);
             DeviceOperationRequest replacement;
             replacement.request_id = id;
-            replacement.device_id = id == 1300 ? SkyDeviceId::Ai8TemperatureController : SkyDeviceId::Fpga;
+            replacement.device_id = id == 1300 ? SkyDeviceId::Epsilon : SkyDeviceId::Fpga;
             replacement.operation = id == 1300 ? DeviceOperation::ReadParameters : DeviceOperation::FpgaControl;
+            if (replacement.device_id == SkyDeviceId::Fpga) replacement.payload = FpgaRemote::encodeControl({{"op", "refresh"}});
             replacements.insert(id, service.sendDeviceOperation(replacement));
         }, Qt::DirectConnection);
         for (quint32 id = 1300; id != 1303; ++id) {
             DeviceOperationRequest request;
             request.request_id = id;
-            request.device_id = id == 1300 ? SkyDeviceId::Ai8TemperatureController : SkyDeviceId::Fpga;
+            request.device_id = id == 1300 ? SkyDeviceId::Epsilon : SkyDeviceId::Fpga;
             request.operation = id == 1300 ? DeviceOperation::ReadParameters : DeviceOperation::FpgaControl;
+            if (request.device_id == SkyDeviceId::Fpga) request.payload = FpgaRemote::encodeControl({{"op", "refresh"}});
             const quint16 sequence = service.sendDeviceOperation(request);
             require(sequence != 0, "expiry test operation accepted");
             originalContexts.insert(id, operationLogs.constLast().correlation_id);
@@ -651,6 +657,7 @@ int main(int argc,char **argv)
         DeviceOperationRequest operation;
         operation.request_id = 2500; operation.device_id = SkyDeviceId::Fpga;
         operation.operation = DeviceOperation::FpgaControl;
+        operation.payload = FpgaRemote::encodeControl({{"op", "refresh"}});
         const auto start = [&] {
             const quint16 sequence = service.sendDeviceOperation(operation);
             require(sequence != 0, "context request accepted");
@@ -733,6 +740,7 @@ int main(int argc,char **argv)
         require(delivered.size() == 7 && delivered.last().correlation_id == progressRequest.second,
                 "contextual completion follows progress under the same operation");
         operation.device_id = SkyDeviceId::Fpga; operation.operation = DeviceOperation::FpgaControl;
+        operation.payload = FpgaRemote::encodeControl({{"op", "refresh"}});
         operation.request_id = 2504; const auto concurrentA = start();
         operation.request_id = 2505; const auto concurrentB = start();
         acknowledge(concurrentB.first, concurrentB.second, true);
@@ -855,6 +863,7 @@ int main(int argc,char **argv)
 
         DeviceOperationRequest device; device.request_id = 92101; device.device_id = SkyDeviceId::Fpga;
         device.operation = DeviceOperation::FpgaControl;
+        device.payload = FpgaRemote::encodeControl({{"op", "refresh"}});
         const quint16 deviceSequence = service.sendDeviceOperation(device);
         const QString deviceId = operationLogs.constLast().correlation_id;
         DeviceOperationResponse deviceResult; deviceResult.request_id = device.request_id;
@@ -985,6 +994,7 @@ int main(int argc,char **argv)
 
         DeviceOperationRequest request; request.request_id = 98001; request.device_id = SkyDeviceId::Fpga;
         request.operation = DeviceOperation::FpgaControl;
+        request.payload = FpgaRemote::encodeControl({{"op", "refresh"}});
         const quint16 firstDevice = service.sendDeviceOperation(request);
         const QString firstDeviceId = operationLogs.constLast().correlation_id;
         DeviceOperationResponse response; response.request_id = request.request_id; response.device_id = request.device_id;

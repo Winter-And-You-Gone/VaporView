@@ -39,24 +39,6 @@ public:
     static void deliverFpgaObservation(SkyRuntime& runtime, const Ppk::RawSatelliteEpoch& epoch) {
         emit runtime.device_manager_.fpga_backend_->observationEpochReceived(Ppk::encodeEpoch(epoch));
     }
-    static void deliverAi8(SkyRuntime& runtime, const Ai8TemperatureControllerProtocol::LiveData& data,
-                           DeviceState state) {
-        runtime.device_manager_.setState(SkyDeviceId::Ai8TemperatureController, state);
-        runtime.device_manager_.handleAi8TemperatureControllerData(data);
-    }
-    static void resendRelayAi8(SkyRuntime& runtime, quint64 ageUs) {
-        auto& manager = runtime.device_manager_;
-        manager.config_.sensor_transport_path = SensorTransportPath::FpgaRelay;
-        manager.config_.fpga.enabled = true;
-        manager.config_.fpga.configuration.ai8.pollIntervalMs = 3000;
-        manager.ai8_temperature_controller_status_.last_data_time_us = runtime.currentTimestampUs() - ageUs;
-        runtime.sendAi8TemperatureControllerStatus();
-    }
-    static void resendStaleAi8(SkyRuntime& runtime) {
-        runtime.device_manager_.setState(SkyDeviceId::Ai8TemperatureController, DeviceState::Error);
-        runtime.device_manager_.ai8_temperature_controller_status_.last_data_time_us = 1;
-        runtime.sendAi8TemperatureControllerStatus();
-    }
     static bool featureBatchActive(const SkyRuntime& runtime) {
         return runtime.fpga_feature_timer_.isActive();
     }
@@ -439,96 +421,26 @@ static void fpgaAi8PageTest(FpgaSimulatorFirmware firmware, Ai8Startup startup =
                 "simulated startup leaves devices in standby");
     require(!runtime.currentFpgaStatus().value("connected").toBool(), "simulated startup leaves FPGA disconnected");
     if (directSimulation)
-        require(runtime.connectDevice(SkyDeviceId::Ai8TemperatureController), "connect simulated direct AI-8");
+        require(!runtime.connectDevice(SkyDeviceId::Ai8TemperatureController), "direct simulation rejects AI-8");
     else {
         require(runtime.connectDevice(SkyDeviceId::Fpga), "connect simulated FPGA");
         waitUntil([&] { return runtime.currentFpgaStatus().value("ready").toBool(); }, "FPGA ready for page command");
     }
     quint16 seq = 0;
-    if (options.simulate_fpga || startup == Ai8Startup::SavedRelaySimulation) {
-        require(runtime.currentFpgaStatus().value("extensions").toInt() & FpgaExtensions::Ai8Parameters,
-                "Sky simulator advertises parameter pages");
-        DeviceOperationRequest request{++seq, SkyDeviceId::Fpga, DeviceOperation::FpgaControl,
-            FpgaRemote::encodeControl({{"op","sensor"},{"source",0x46},{"enabled",true},{"poll_ms",500}})};
-        CommandMessage command;
-        command.command_seq = seq;
-        command.command_id = CommandId::DeviceOperation;
-        command.payload = TelemetryCodec::serializeDeviceOperationRequest(request);
-        bool enabled = false;
-        runtime.submitCommand(command, [&](const SkyCommandResult& result) {
-            require(result.ack.error_code == CommandErrorCode::Ok, qPrintable(result.device_operation_response.error_message));
-            enabled = true;
-        });
-        waitUntil([&] { return enabled; }, "enable simulated AI-8");
-    }
-    const auto pageCommand = [&](DeviceOperation op, const PageData& page) {
-        const DeviceOperationRequest request{++seq, SkyDeviceId::Ai8TemperatureController, op, TelemetryCodec::serializeAi8PageData(page)};
+    for (auto op : {DeviceOperation::ReadParameters, DeviceOperation::WriteParameters,
+                    DeviceOperation::WriteAi8ParameterChanges, DeviceOperation::FactoryReset}) {
+        const DeviceOperationRequest request{++seq, SkyDeviceId::Ai8TemperatureController, op, TelemetryCodec::serializeAi8PageData(PageData{})};
         CommandMessage cmd;
-        cmd.command_id = CommandId::DeviceOperation;
         cmd.command_seq = seq;
+        cmd.command_id = CommandId::DeviceOperation;
         cmd.payload = TelemetryCodec::serializeDeviceOperationRequest(request);
-        std::optional<SkyCommandResult> reply;
-        runtime.submitCommand(cmd, [&](const SkyCommandResult& result) { reply = result; });
-        if (firmware == FpgaSimulatorFirmware::HistoricalExtensions) require(!reply.has_value(), "page is asynchronous");
-        waitUntil([&] { return reply.has_value(); }, "single AI-8 page command completes", 30000);
-        const auto& response = reply->device_operation_response;
-        require(reply->send_device_operation_response && response.request_id == seq && response.operation == op,
-                "one correlated AI-8 page response");
-        PageData confirmed;
-        if (firmware == FpgaSimulatorFirmware::Rd105Integrated) {
-            require(response.error_code == CommandErrorCode::UnknownCommand, "0x3B firmware rejects parameter pages");
-        } else {
-            require(response.error_code == CommandErrorCode::Ok, qPrintable(response.error_message));
-            require(TelemetryCodec::parseAi8PageData(response.payload, confirmed), "confirmed page decodes");
-        }
-        return confirmed;
-    };
-    PageData page;
-    page.selection.channel = 3;
-    const auto original = pageCommand(DeviceOperation::ReadParameters, page);
-    page.writeFields = writeFieldBit(WriteField::Setpoint);
-    page.channel.setpointC = 32.1;
-    const auto confirmed = pageCommand(DeviceOperation::WriteAi8ParameterChanges, page);
-    if (firmware == FpgaSimulatorFirmware::HistoricalExtensions) {
-        require(confirmed.selection.channel == 3 && confirmed.channel.setpointC == 32.1 &&
-                confirmed.channel.proportionalBand == original.channel.proportionalBand, "partial SP write preserves PID and reads back CH3");
-    }
-    if (options.simulate_fpga || options.simulate_data) {
-        auto read = [&] {
-            auto request = page;
-            request.writeFields = 0;
-            return pageCommand(DeviceOperation::ReadParameters, request);
-        };
-        auto write = [&] { pageCommand(DeviceOperation::WriteAi8ParameterChanges, page); };
-        require(read().channel.displayedSetpointC == 32.1, "displayed channel setpoint readback");
-        page.page = Page::InputGroup;
-        page.selection.inputGroup = 2;
-        page = read();
-        page.input.filter = 5;
-        page.writeFields = 0;
-        pageCommand(DeviceOperation::WriteParameters, page);
-        require(read().input.filter == 5, "input group filter readback");
-        page.page = Page::OutputGroup;
-        page.selection.outputGroup = 3;
-        page = read();
-        page.output.outputHighPercent = 85;
-        page.writeFields = writeFieldBit(WriteField::OutputHigh);
-        write();
-        require(read().output.outputHighPercent == 85, "output group limit readback");
-        page.page = Page::Global;
-        page = read();
-        require(page.global.baudRate == 19200 && page.global.controlChannelCount == 8, "global simulation defaults");
-        page.global.controlChannelCount = 6;
-        page.global.controlCycleS = 2.5;
-        page.writeFields = writeFieldBit(WriteField::ControlChannelCount) | writeFieldBit(WriteField::ControlCycle);
-        write();
-        const auto global = read().global;
-        require(global.controlChannelCount == 6 && global.controlCycleS == 2.5, "global control settings readback");
-        if (directSimulation) {
-            page.writeFields = 0;
-            const auto reset = pageCommand(DeviceOperation::FactoryReset, page);
-            require(reset.global.controlChannelCount == 8 && reset.global.controlCycleS == 1, "direct factory reset");
-        }
+        bool done = false;
+        runtime.submitCommand(cmd, [&](const SkyCommandResult& result) {
+            require(result.ack.error_code != CommandErrorCode::Ok && result.device_operation_response.payload.isEmpty(),
+                    "retired page operations never return data");
+            done = true;
+        });
+        waitUntil([&] { return done; }, "retired command receives final rejection");
     }
     runtime.stop();
 }
@@ -580,16 +492,10 @@ static void fpgaAutoSaveTest()
         SkyRuntime runtime(options);
         start(runtime);
         auto desired = runtime.currentConfig().fpga.configuration;
-        desired.ai8.pollIntervalMs = 456;
-        desired.wms[1].scanMilliHz = 42000;
-        const auto partial = apply(runtime, {{"op","configure"},{"section","ai8"},{"configuration",desired.toJson()}});
-        require(partial.ai8.pollIntervalMs == 456 && partial.wms[1].scanMilliHz != 42000,
-            "partial configure saves only applied section");
-        desired.ai8.pollIntervalMs = 999;
+        desired.wms[0].scanMilliHz = 42000;
         started = apply(runtime, {{"op","acquisition"},{"enabled",true},{"enableDacs",true},{"configuration",desired.toJson()}});
-        require(started.wms[1].scanMilliHz == 42000 && started.ai8.pollIntervalMs == 456
-            && started.dac[0].minCode == started.dac[1].minCode && started.dac[0].maxCode == started.dac[1].maxCode,
-            "remote start persists actual WMS, shared DAC defaults and previous AI8 settings");
+        require(started.wms[0].scanMilliHz == 42000 && started.toJson()["channels"].toArray().size() == 1,
+                "remote acquisition persists the in-situ waveform only");
         runtime.stop();
     }
     SkyRuntime runtime(options);
@@ -597,10 +503,8 @@ static void fpgaAutoSaveTest()
     require(runtime.currentConfig().fpga.configuration.toJson() == started.toJson(), "restart restores full persisted configuration");
     apply(runtime, {{"op","acquisition"},{"enabled",true},{"enableDacs",true}});
     const auto registers = runtime.currentFpgaStatus().value("registers").toObject();
-    require(registers.value(QString::number(0x2110)).toInt() == 42000 && registers.value(QString::number(0x4104)).toInt() == 1,
+    require(registers.value(QString::number(0x2010)).toInt() == 42000 && registers.value(QString::number(0x4004)).toInt() == 1,
         "legacy acquisition uses saved waveform on new hardware session");
-    const auto sensor = apply(runtime, {{"op","sensor_config"},{"source",0x46},{"poll_ms",543}});
-    require(sensor.ai8.pollIntervalMs == 543, "sensor readback is saved without a separate save command");
     runtime.stop();
 }
 
@@ -610,49 +514,23 @@ static void ai8FaultStatusTest()
     QTemporaryDir directory;
     require(directory.isValid(), "isolated AI8 fault runtime fixture");
     SkyRuntimeOptions options;
-    options.config_path = directory.filePath(QStringLiteral("sky.json"));
-    options.simulate_fpga = true;
+    options.config_path = directory.filePath("sky.json");
+    options.simulate_data = true;
+    options.telemetry_tcp_port = 0;
     SkyRuntime runtime(options);
-    QVector<Ai8::LiveData> received;
-    QObject::connect(&runtime, &SkyRuntime::telemetryFrameReady, [&](MsgType type, const QByteArray& payload) {
-        if (type != MsgType::Ai8TemperatureControllerStatus) return;
-        Ai8::LiveData data;
-        require(TelemetryCodec::parseAi8TemperatureControllerStatus(payload, data), "parse AI8 fault telemetry");
-        received.append(data);
+    int received = 0;
+    QObject::connect(&runtime, &SkyRuntime::telemetryFrameReady, [&](MsgType type, const QByteArray&) {
+        if (type == MsgType::Ai8TemperatureControllerStatus) ++received;
     });
+    require(runtime.start(), "start direct simulation");
+    auto* manager = runtime.findChild<SkyDeviceManager*>();
+    require(manager, "runtime exposes manager");
     Ai8::LiveData fault;
-    fault.measuredC.fill(std::numeric_limits<double>::quiet_NaN());
-    fault.detailedChannel = 1;
-    fault.controlRaw = 1;
-    fault.alarmRaw = 1;
-    fault.mainStatusValid = true;
-    fault.mainStatusRaw = 0x214;
-    SkyRuntimeEpsilonContextTestAccess::deliverAi8(runtime, fault, DeviceState::Error);
-    require(received.size() == 1 && !received.last().valid &&
-                std::isnan(received.last().measuredC[0]) && received.last().detailedChannel == 1 &&
-                received.last().alarmRaw == 1 && received.last().mainStatusValid &&
-                received.last().mainStatusRaw == 0x214,
-            "an input fault is transmitted with confirmed metadata despite having no valid PV");
-    fault.alarmRaw = 0;
-    fault.mainStatusRaw = 0x100;
-    SkyRuntimeEpsilonContextTestAccess::deliverAi8(runtime, fault, DeviceState::Error);
-    require(received.size() == 2 && !received.last().valid && received.last().mainStatusRaw == 0x100,
-            "an instrument system fault reaches remote diagnostics without a valid measurement");
-    Ai8::LiveData unknown;
-    unknown.measuredC.fill(std::numeric_limits<double>::quiet_NaN());
-    SkyRuntimeEpsilonContextTestAccess::deliverAi8(runtime, unknown, DeviceState::Error);
-    require(received.size() == 3 && !received.last().valid && !received.last().mainStatusValid &&
-                !received.last().alarmStatusValid && !received.last().controlStatesValid &&
-                received.last().detailedChannel == 0 &&
-                received.last().controlStates[0] == Ai8::ChannelControlState::Unknown,
-            "a failed unknown poll clears older telemetry without claiming confirmed alarm metadata");
-    SkyRuntimeEpsilonContextTestAccess::deliverAi8(runtime, fault, DeviceState::Disconnected);
-    SkyRuntimeEpsilonContextTestAccess::resendStaleAi8(runtime);
-    require(received.size() == 3, "disconnected or stale AI8 snapshots are not transmitted");
-    SkyRuntimeEpsilonContextTestAccess::resendRelayAi8(runtime, 8000000);
-    require(received.size() == 4, "slow FPGA scan remains fresh for three poll intervals");
-    SkyRuntimeEpsilonContextTestAccess::resendRelayAi8(runtime, 10000000);
-    require(received.size() == 4, "slow FPGA scan expires beyond its configured window");
+    fault.valid = true;
+    emit manager->ai8TemperatureControllerDataUpdated(fault);
+    require(!runtime.dashboardSnapshot().ai8_temperature_controller.valid && received == 0,
+            "retired status cannot reach dashboard or telemetry");
+    runtime.stop();
 }
 
 class FailingFpgaTransport final : public FpgaUsbTransport {
@@ -706,16 +584,14 @@ static QJsonObject calibrationSnapshot()
     const QString fileId = QStringLiteral("11111111-1111-4111-8111-111111111111");
     const QString fileHash(64, QLatin1Char('a'));
     QJsonObject channels;
-    for (int wavelength : {816, 1368}) {
-        channels[QString::number(wavelength)] = QJsonObject{
-            {"wavelength", wavelength}, {"channel", wavelength == 816 ? 0x31 : 0x30},
-            {"model", "linear"}, {"model_version", 1},
-            {"parameter_id", "22222222-2222-4222-8222-222222222222"},
-            {"a", 1.0}, {"b", 0.0}, {"r_min", 0.0}, {"r_max", 10.0},
-            {"c_min", 0.0}, {"c_max", 10.0}, {"r_squared", 1.0}, {"rmse", 0.0},
-            {"sample_count", 2}, {"concentration_count", 2}, {"unit", WaterCalibrationUnits::integratedColumn}};
-    }
-    QJsonObject runtime{{"schema_version", 1}, {"kind", "water_runtime_parameters"},
+    channels["1368"] = QJsonObject{
+        {"wavelength", 1368}, {"channel", 0x30},
+        {"model", "linear"}, {"model_version", 1},
+        {"parameter_id", "22222222-2222-4222-8222-222222222222"},
+        {"a", 1.0}, {"b", 0.0}, {"r_min", 0.0}, {"r_max", 10.0},
+        {"c_min", 0.0}, {"c_max", 10.0}, {"r_squared", 1.0}, {"rmse", 0.0},
+        {"sample_count", 2}, {"concentration_count", 2}, {"unit", WaterCalibrationUnits::integratedColumn}};
+    QJsonObject runtime{{"schema_version", 1}, {"kind", "water_runtime_parameters"}, {"wavelength_nm", 1368},
         {"file_id", fileId}, {"file_sha256", fileHash}, {"peak_algorithm", "h2_over_cycle_mean_h1_v2"},
         {"model", "validation_linear_v1"}, {"compensation", "unconfigured"},
         {"hardware_mapping", QJsonObject{{"816", 0x31}, {"1368", 0x30}}},
@@ -827,7 +703,7 @@ static void batchedCalibrationFeaturesTest()
     request.device_id = SkyDeviceId::Fpga;
     request.operation = DeviceOperation::FpgaControl;
     request.payload = FpgaRemote::encodeControl(
-        {{"op", "calibration_waves"}, {"run", run}, {"wavelength", 816}, {"enabled", true}});
+        {{"op", "calibration_waves"}, {"run", run}, {"wavelength", 1368}, {"enabled", true}});
     CommandMessage command;
     command.command_id = CommandId::DeviceOperation;
     command.command_seq = 1;
@@ -843,7 +719,7 @@ static void batchedCalibrationFeaturesTest()
             "empty calibration feature batch has no timer");
 
     FpgaWave::CompletedStream stream;
-    stream.source = 0x31;
+    stream.source = 0x30;
     stream.message = 0x1001;
     stream.complete = true;
     stream.totalPoints = 1;
@@ -942,9 +818,9 @@ static void relayFeatureTailTest()
         emit manager->fpgaHarmonicCycleReady(hostTime, stream);
     }
     require(sent.isEmpty() && !SkyRuntimeEpsilonContextTestAccess::featureBatchActive(runtime),
-            "both latest channels are waiting for the feature timer");
+            "the latest feature is waiting for the feature timer");
     runtime.stop();
-    require(sent.size() == 2, "stopping synchronously sends both latest channels");
+    require(sent.size() == 1, "stop flushes only the in-situ feature");
     QString streamId;
     for (qsizetype i = 0; i < sent.size(); ++i) {
         FpgaWave::CompletedStream parsed;
@@ -955,7 +831,7 @@ static void relayFeatureTailTest()
                 && parsed.featureSequence == quint64(i + 1) && !parsed.featureStreamId.isEmpty(),
                 "relay tail uses channel order, contiguous sequences and the original feature fields");
         if (i == 0) streamId = parsed.featureStreamId;
-        require(parsed.featureStreamId == streamId, "both relay channels keep the same stream ID");
+        require(parsed.featureStreamId == streamId, "relay features keep the same stream ID");
     }
     TelemetryCodec codec;
     QVector<QByteArray> received;
@@ -965,7 +841,7 @@ static void relayFeatureTailTest()
         }
         return radio.state() == QAbstractSocket::UnconnectedState;
     }, "relay TCP link closes after transmitting the shutdown tail");
-    require(received == sent, "TCP peer receives both relay tails in order");
+    require(received == sent, "TCP peer receives only the in-situ relay tail");
 }
 
 static void lazyTcpWaveformTest()
@@ -1043,16 +919,15 @@ static void airborneWaterPreviewTest()
         run["sha256"] = QString::fromLatin1(Session::runtimeCalibrationDigest(run));
         return run;
     };
-    auto parameters = file(816, 10, 'a');
-    parameters["companion"] = file(1368, 0.25, 'b');
+    auto parameters = file(1368, 0.25, 'b');
     parameters.remove("sha256");
     parameters["sha256"] = QString::fromLatin1(Session::runtimeCalibrationDigest(parameters));
     CommandMessage command;
     command.command_id = CommandId::SetWaterCalibration;
-    auto oldFile = file(816, 1, 'c');
-    auto column = oldFile["channels"].toObject()["816"].toObject();
+    auto oldFile = file(1368, 1, 'c');
+    auto column = oldFile["channels"].toObject()["1368"].toObject();
     column["unit"] = "ppmv";
-    oldFile["channels"] = QJsonObject{{"816", column}};
+    oldFile["channels"] = QJsonObject{{"1368", column}};
     oldFile.remove("sha256");
     oldFile["sha256"] = QString::fromLatin1(Session::runtimeCalibrationDigest(oldFile));
     command.payload = QJsonDocument(oldFile).toJson(QJsonDocument::Compact);
@@ -1066,7 +941,7 @@ static void airborneWaterPreviewTest()
     require(!SkyRuntimeStorageFailureTestAccess::recorder(runtime).setCalibrationSnapshot(legacySnapshot, &legacyError),
             "a legacy column model cannot start a new recording");
     command.payload = QJsonDocument(parameters).toJson(QJsonDocument::Compact);
-    require(runtime.executeCommand(command).ack.error_code==CommandErrorCode::Ok, "Sky accepts paired preview parameters");
+    require(runtime.executeCommand(command).ack.error_code==CommandErrorCode::Ok, "Sky accepts in-situ preview parameters");
     auto* manager=runtime.findChild<SkyDeviceManager*>();
     require(manager, "Sky has a measurement source");
     QMap<int,double> observed;
@@ -1079,7 +954,7 @@ static void airborneWaterPreviewTest()
         quint64 time=0;
         require(FpgaRemote::parseCycleFeature(payload,time,frame) && time==1700000000000000ULL,
                 "preview carries the airborne acquisition time before any navigation fix");
-        require(frame.waterFileSha==QString(64,frame.source==0x31 ? 'a' : 'b'),"preview identifies the channel's own file");
+        require(frame.source == 0x30 && frame.waterFileSha == QString(64, 'b'), "preview uses only in-situ parameters");
         arrivals.append(clock.elapsed());
         require(frame.featureSequence == quint64(arrivals.size()), "published feature sequences are contiguous");
         observed[frame.source]=frame.waterIntegral;
@@ -1097,10 +972,9 @@ static void airborneWaterPreviewTest()
             emit manager->fpgaHarmonicCycleReady(1700000000000000ULL,frame);
         }
     }
-    waitUntil([&]{return observed.size()==2;},"Sky reports both results before recording starts");
-    require(arrivals.size() == 2 && arrivals.last() - arrivals.first() >= 150,
-            "5 Hz is a shared reporting budget across both DLIA channels");
-    require(observed[0x30]==0.5 && observed[0x31]==20, "distinct onboard coefficients produce both integrals");
+    waitUntil([&]{return observed.contains(0x30);},"Sky reports in-situ result before recording starts");
+    require(arrivals.size() == 1 && observed.size() == 1 && observed[0x30] == 0.5,
+            "burst is coalesced and the remote channel cannot overwrite the in-situ integral");
 }
 
 static void sessionLogFailureContextTest()
@@ -1227,7 +1101,7 @@ static void storageFailureContextTest(bool stale, bool writerFailure = false, bo
         QElapsedTimer clock; clock.start();
         while (!recorder.storageFailed() && clock.elapsed() < 10000) QThread::msleep(1);
     } else {
-        WaveformFeature feature; feature.host_time_us = now;
+        WaveformFeature feature; feature.host_time_us = now; feature.channel_id = 4;
         recorder.recordWaveformFeature(feature);
     }
     require(recorder.storageFailed(), "real short write marks storage failure");
@@ -1390,13 +1264,22 @@ int main(int argc,char **argv)
         runtime.stop();return 0;
     }
     require(wire->openCount.load()==1,"explicit connection opens one USB receive loop");
+    QVector<quint32> pollWrites;
+    auto* fpgaManager=runtime.findChild<SkyDeviceManager*>();
+    require(fpgaManager!=nullptr,"runtime exposes FPGA command stream");
+    QObject::connect(fpgaManager,&SkyDeviceManager::fpgaRawCommandReceived,&runtime,[&](quint64,const QByteArray& bytes) {
+        FpgaVlp1::StreamParser parser;
+        for(const auto& frame:parser.feed(reinterpret_cast<const std::uint8_t*>(bytes.constData()),size_t(bytes.size())))
+            if(frame.header.message==3 && frame.payload.size()>=12 && word(frame.payload,0)==0x6018)
+                pollWrites.append(word(frame.payload,8));
+    });
     DeviceOperationRequest operation;operation.request_id=7;operation.device_id=SkyDeviceId::Fpga;operation.operation=DeviceOperation::FpgaControl;
-    operation.payload=FpgaRemote::encodeControl({{"op","temperature"},{"celsius",26.0}});
+    operation.payload=FpgaRemote::encodeControl({{"op","sensor_config"},{"source",0x40},{"poll_ms",260}});
     CommandMessage command;command.command_id=CommandId::DeviceOperation;command.command_seq=12;
     command.payload=TelemetryCodec::serializeDeviceOperationRequest(operation);
     int completions=0;
     auto finished=[&](const SkyCommandResult& result) {
-        require(result.ack.error_code==CommandErrorCode::Ok,"temperature readback succeeds");
+        require(result.ack.error_code==CommandErrorCode::Ok,"PTB polling interval readback succeeds");
         require(result.device_operation_response.request_id==7,"logical request ID retained");++completions;
     };
     runtime.submitCommand(command,finished,"ipc-A");
@@ -1405,7 +1288,7 @@ int main(int argc,char **argv)
         require(result.ack.command_seq==13,"pending retransmission ACK uses its new sequence");finished(result);
     },"ipc-A");
     require(completions==0,"SkyCore ACK follows hardware final result");
-    auto conflicting=operation;conflicting.payload=FpgaRemote::encodeControl({{"op","temperature"},{"celsius",27.0}});
+    auto conflicting=operation;conflicting.payload=FpgaRemote::encodeControl({{"op","sensor_config"},{"source",0x40},{"poll_ms",270}});
     auto conflictCommand=command;conflictCommand.command_seq=14;
     conflictCommand.payload=TelemetryCodec::serializeDeviceOperationRequest(conflicting);
     int conflicts=0;
@@ -1429,7 +1312,7 @@ int main(int argc,char **argv)
         require(result.ack.command_seq==15,"cached retransmission ACK uses latest sequence");finished(result);
     },"ipc-A");require(completions==3,"completed retry with new sequence reuses result cache");
     runtime.submitCommand(conflictCommand,conflict,"ipc-A");require(conflicts==2,"completed request ID cannot be reused with changed payload");
-    require(wire->temperatureWrites.load()==1,"retransmitted requests do not repeat physical writes");
+    require(pollWrites==QVector<quint32>{260},"retransmitted requests do not repeat physical writes");
     waitUntil([&]{return pressureReceived && fpgaSensorReceived && internalReceived;},"FPGA pressure reaches both standardized telemetry and diagnostic sensor message");
     CommandErrorCode error;
     SkyDeviceManager manager;manager.loadConfig(config);
@@ -1442,11 +1325,9 @@ int main(int argc,char **argv)
     waitUntil([&]{return selectionConnected;},"source selection FPGA ready");
     bool settingsApplied=false;
     manager.submitFpgaControl({{"op","sensor"},{"source",0x46},{"enabled",true},{"poll_ms",500}},[&](CommandErrorCode code,QString,QJsonObject) {
-        require(code==CommandErrorCode::Ok&&manager.config().fpga.configuration.ai8.pollIntervalMs==500,
-            "Sky configuration model retains confirmed AI8 polling for later source changes");settingsApplied=true;
+        require(code==CommandErrorCode::InvalidPayload, "AI-8 control rejected");settingsApplied=true;
     });
     waitUntil([&]{return settingsApplied;},"manager sensor configuration synchronized");
-    config.fpga.configuration.ai8.pollIntervalMs=500;
     auto selected=config;selected.fpga.configuration.pressureSource=0x43;
     require(manager.applyConfig(selected).json.value("success").toBool(),"pressure source selection applies");
     require(manager.fpgaStatus().value("ready").toBool()&&selectionWire->openCount.load()==1&&
@@ -1489,31 +1370,31 @@ int main(int argc,char **argv)
     });
     radio.connectToHost("127.0.0.1",telemetryPort);
     waitUntil([&]{return connectedPeers==1;},"radio connection accepted");
-    operation.request_id=1;operation.payload=FpgaRemote::encodeControl({{"op","temperature"},{"celsius",28.0}});
+    operation.request_id=1;operation.payload=FpgaRemote::encodeControl({{"op","sensor_config"},{"source",0x40},{"poll_ms",280}});
     command.command_seq=21;command.payload=TelemetryCodec::serializeDeviceOperationRequest(operation);
-    command.correlation_id = "radio-temperature";
+    command.correlation_id = "radio-ptb-poll";
     TelemetryCodec encoder;
     radio.write(encoder.encodeFrame(MsgType::Command,TelemetryCodec::serializeCommand(command),1,1));
     waitUntil([&]{return acknowledgements==1;},"first radio controller request completes");
     radio.disconnectFromHost();waitUntil([&]{return disconnectedPeers==1;},"radio disconnect resets stream generation");
     radioCodec.reset();radio.connectToHost("127.0.0.1",telemetryPort);
     waitUntil([&]{return connectedPeers==2;},"new radio controller connects");
-    operation.payload=FpgaRemote::encodeControl({{"op","temperature"},{"celsius",29.0}});
+    operation.payload=FpgaRemote::encodeControl({{"op","sensor_config"},{"source",0x40},{"poll_ms",290}});
     command.payload=TelemetryCodec::serializeDeviceOperationRequest(operation);
     radio.write(encoder.encodeFrame(MsgType::Command,TelemetryCodec::serializeCommand(command),1,1));
     waitUntil([&]{return acknowledgements==2;},"new link generation may restart logical request ID at one");
-    require(wire->temperatureWrites.load()==3,"new link generation executes fresh request instead of cached previous controller result");
+    require(pollWrites==QVector<quint32>{260,280,290},"new link generation executes fresh request instead of cached previous controller result");
     operation.request_id=2;operation.payload=FpgaRemote::encodeControl({{"op","connect"},{"backend","auto"},{"locator","mock"}});
     command.payload=TelemetryCodec::serializeDeviceOperationRequest(operation);
     command.correlation_id = "radio-fpga-connect";
     radio.write(encoder.encodeFrame(MsgType::Command,TelemetryCodec::serializeCommand(command),1,1));
     waitUntil([&]{return acknowledgements==3&&radioHandshakeLogged&&radioConnectionSuccesses.contains(0x40)&&radioConnectionSuccesses.contains(0x44);},
         "unified FPGA reconnect sends independent PTB and SHT success logs through actual TCP");
-    operation.request_id=3;operation.payload=FpgaRemote::encodeControl({{"op","sensor"},{"source",0x45},{"enabled",true}});
+    operation.request_id=3;operation.payload=FpgaRemote::encodeControl({{"op","sensor"},{"source",0x41},{"enabled",true}});
     command.payload=TelemetryCodec::serializeDeviceOperationRequest(operation);
     command.correlation_id = "radio-fpga-sensor";
     radio.write(encoder.encodeFrame(MsgType::Command,TelemetryCodec::serializeCommand(command),1,1));
-    waitUntil([&]{return acknowledgements==4&&radioConnectionFailures.contains(0x45);},
+    waitUntil([&]{return acknowledgements==4&&radioConnectionFailures.contains(0x41);},
         "missing sensor data sends a device-specific failure through actual TCP",11000);
     radio.disconnectFromHost();waitUntil([&]{return disconnectedPeers==2;},"test radio socket cleaned up");
     runtime.stop();

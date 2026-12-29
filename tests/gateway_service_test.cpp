@@ -2,6 +2,8 @@
 #include "ground/gateway/GatewayService.h"
 #include "ground/devices/GroundTelemetryService.h"
 #include "TelemetryCodec.h"
+#include "FpgaControlConfig.h"
+#include "FpgaTelemetry.h"
 
 #include "gateway_test_certificate.h"
 #include <QCoreApplication>
@@ -227,6 +229,8 @@ int main(int argc, char **argv)
     config.deviceId = "test-aircraft";
     config.cacheDirectory = temporary.filePath("gateway-cache");
     config.allowRemoteCommands = true;
+    config.allowedCommands.insert(quint16(CommandId::StartRecording));
+    config.allowedCommands.insert(quint16(CommandId::ConnectDevice));  // Stale allowlist must not grant hardware control.
     config.listener.enabled = true;
     config.listener.address = "127.0.0.1";
     config.listener.port = 0;
@@ -244,7 +248,23 @@ int main(int argc, char **argv)
         gateway.configure(config);
         settle(300);
         const QByteArray basic = TelemetryCodec::serializeBasicTelemetry(TelemetryBasic{});
-        peer->write(encoder.encodeFrame(MsgType::TelemetryBasic, basic, 11, 123456789));
+        TelemetryBasic legacy;
+        legacy.validity_flags = BasicHasLidar | BasicHasLegacyLidarStrength;
+        legacy.lidar_distance_m = 33;
+        legacy.legacy_lidar_signal_strength = 8;
+        legacy.lidar_sample_us = 123;
+        peer->write(encoder.encodeFrame(MsgType::TelemetryBasic, TelemetryCodec::serializeBasicTelemetry(legacy), 11, 123456789));
+        TelemetryFrame retired;
+        retired.type = MsgType::Ai8TemperatureControllerStatus;
+        service.frameReceived(retired);
+        FpgaWave::CompletedStream cycle;
+        cycle.source = 0x31;
+        cycle.totalPoints = 32;
+        cycle.normalizedFeature.emplace();
+        cycle.normalizedFeature->validPoints = 32;
+        retired.type = MsgType::FpgaCycleFeature;
+        retired.payload = FpgaRemote::encodeCycleFeature(123, cycle);
+        service.frameReceived(retired);
         peer->write(encoder.encodeFrame(MsgType::SkyConfig,
             QJsonDocument(QJsonObject{{"serialPort", "test-config-only"}}).toJson(QJsonDocument::Compact), 12, 1));
         require(waitUntil([&] { return localUpdates == 1; }), "offline upload never blocks local parsing");
@@ -259,7 +279,11 @@ int main(int argc, char **argv)
             == basic.toBase64(), "expanded preview contains the actual outbound telemetry payload");
     }
     cloud.offline = false;
-    cloud.commands = {command("valid", 10, config.deviceId, 120), command("expired", 10, config.deviceId, -1),
+    auto legacyConnect = command("old-control", int(CommandId::ConnectDevice), config.deviceId, 120);
+    legacyConnect.insert("payloadBase64", QString::fromLatin1(TelemetryCodec::serializeDeviceCommand(SkyDeviceId::Tec103Remote).toBase64()));
+    auto legacyStart = command("old-start", int(CommandId::StartRecording), config.deviceId, 120);
+    legacyStart.insert("payloadBase64", QString::fromLatin1(QByteArray(R"({"runtime":{"wavelength_nm":816}})").toBase64()));
+    cloud.commands = {legacyConnect, legacyStart, command("valid", 10, config.deviceId, 120), command("expired", 10, config.deviceId, -1),
                       command("forbidden", 11, config.deviceId, 120), command("wrong-target", 10, "someone-else", 120)};
     {
         GatewayService gateway;
@@ -267,7 +291,8 @@ int main(int argc, char **argv)
         gateway.configure(config);
         require(waitUntil([&] { return !cloud.telemetry.isEmpty() && hasResult(cloud, "valid", "acknowledged") &&
             hasResult(cloud, "expired", "expired") && hasResult(cloud, "forbidden", "forbidden") &&
-            hasResult(cloud, "wrong-target", "wrong-device"); }, 10000), "backlog restored and commands report validated outcomes");
+            hasResult(cloud, "old-start", "invalid-payload") &&
+            hasResult(cloud, "old-control", "forbidden") && hasResult(cloud, "wrong-target", "wrong-device"); }, 10000), "backlog restored and commands report validated outcomes");
         require(skyCommands == 1 && skyConnections == 1, "one shared Sky socket and one permitted command");
         int forwarded = 0;
         for (const auto& batch : cloud.telemetry)
@@ -361,7 +386,9 @@ int main(int argc, char **argv)
         TelemetryFrame frame;
         frame.type = MsgType::FpgaStatus;
         frame.time_us = 987654321;
-        frame.payload = QByteArray(100000, 'x');
+        frame.payload = FpgaRemote::encodeStatus({{"connected", true}, {"ready", true}, {"busy", false},
+            {"detail", QString(100000, 'x')}, {"configuration", FpgaControlConfig{}.toJson()},
+            {"registers", QJsonObject{}}, {"archived_records", "0"}});
         for (int i = 0; i < 18; ++i) { frame.seq = static_cast<quint16>(i); service.frameReceived(frame); }
     }
     cloud.offline = false;

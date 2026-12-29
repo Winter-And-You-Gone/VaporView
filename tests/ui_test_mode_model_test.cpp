@@ -98,7 +98,13 @@ int main(int argc, char **argv)
     require(firstSnapshot.epsilon.valid, "normal scenario supplies EPSILON data");
     require(firstSnapshot.rawWaveform.size() == 512, "normal scenario supplies raw waveform");
     require(firstSnapshot.harmonicWaveform.size() == 512, "normal scenario supplies harmonic waveform");
-    require(firstSnapshot.ai8Temperature.valid, "normal scenario supplies AI-8 temperature data");
+    require(firstSnapshot.temperature.direct && firstSnapshot.temperature.endpoints[0].valid &&
+                !firstSnapshot.temperature.endpoints[1].valid && firstSnapshot.waveformFeature.channel_id == 0x30,
+            "only LC0 and the in-situ harmonic feature are simulated");
+    for (auto id : {SkyDeviceId::Lidar, SkyDeviceId::Ai8TemperatureController, SkyDeviceId::Tec103Remote}) {
+        first.setDeviceState(id, DeviceState::Connected);
+        require(first.deviceState(id) == DeviceState::Disabled, "removed devices cannot be connected");
+    }
     require(firstSnapshot.epsilon.utc_unix_s > 0 &&
                 firstSnapshot.epsilon.device_timestamp_us > 0,
             "normal scenario supplies EPSILON UTC and device timestamps");
@@ -134,32 +140,10 @@ int main(int argc, char **argv)
                 std::abs(firstSnapshot.imu.quaternion[0]) > 0.1 &&
                 std::isfinite(firstSnapshot.imu.air_pressure),
             "normal scenario supplies representative IMU time/quaternion/environment fields");
-    require(firstSnapshot.lidar.valid &&
-                firstSnapshot.lidar.distance_m >= 100.0 &&
-                firstSnapshot.lidar.distance_m <= 300.0,
-            "UI-test lidar distance uses a three-digit meter range");
-    const UiTestSnapshot beforeWideDistance = first.snapshot(2999);
-    const UiTestSnapshot wideDistance = first.snapshot(3000);
-    const UiTestSnapshot wideDistanceEnd = first.snapshot(4999);
-    const UiTestSnapshot afterWideDistance = first.snapshot(5000);
-    const UiTestSnapshot repeatedWideDistance = first.snapshot(6000);
-    require(beforeWideDistance.lidar.distance_m >= 100.0 &&
-                beforeWideDistance.lidar.distance_m <= 300.0 &&
-                wideDistance.lidar.distance_m >= 290.0 &&
-                wideDistance.lidar.distance_m <= 300.0 &&
-                wideDistanceEnd.lidar.distance_m >= 290.0 &&
-                wideDistanceEnd.lidar.distance_m <= 300.0 &&
-                afterWideDistance.lidar.distance_m >= 100.0 &&
-                afterWideDistance.lidar.distance_m <= 300.0 &&
-                repeatedWideDistance.lidar.distance_m >= 290.0 &&
-                repeatedWideDistance.lidar.distance_m <= 300.0,
-            "UI-test lidar distance alternates between normal and near-maximum SDFM300 distances on the requested cycle");
     require(firstSnapshot.epsilon.latitude_deg == secondSnapshot.epsilon.latitude_deg,
             "same elapsed time produces deterministic navigation data");
     require(firstSnapshot.rawWaveform == secondSnapshot.rawWaveform,
             "same elapsed time produces deterministic waveform data");
-    require(firstSnapshot.ai8Temperature.measuredC == secondSnapshot.ai8Temperature.measuredC,
-            "same elapsed time produces deterministic AI-8 temperature data");
     require(firstSnapshot.receiveBitsPerSecond == secondSnapshot.receiveBitsPerSecond &&
                 firstSnapshot.waveCaptureRateHz == secondSnapshot.waveCaptureRateHz,
             "same elapsed time produces deterministic UI-test telemetry capsule values");
@@ -191,22 +175,6 @@ int main(int argc, char **argv)
                 std::abs(disabledTemperature - pidTargetTemperature) <
                     std::abs(negativePidOvershoot - pidTargetTemperature),
             "disabling UI-test temperature output removes the PID overshoot response");
-    const double initialAi8PidTemperature =
-        pidModel.snapshot(0).ai8Temperature.measuredC[0];
-    const double positiveAi8PidOvershoot =
-        pidModel.snapshot(2327).ai8Temperature.measuredC[0];
-    const double negativeAi8PidOvershoot =
-        pidModel.snapshot(4654).ai8Temperature.measuredC[0];
-    const double settledAi8PidTemperature =
-        pidModel.snapshot(9308).ai8Temperature.measuredC[0];
-    require(initialAi8PidTemperature < pidTargetTemperature &&
-                positiveAi8PidOvershoot > pidTargetTemperature &&
-                negativeAi8PidOvershoot < pidTargetTemperature &&
-                std::abs(negativeAi8PidOvershoot - pidTargetTemperature) <
-                    std::abs(initialAi8PidTemperature - pidTargetTemperature) &&
-                std::abs(settledAi8PidTemperature - pidTargetTemperature) <
-                    std::abs(negativeAi8PidOvershoot - pidTargetTemperature),
-            "enabled UI-test AI-8 temperature simulates damped PID overshoot toward the target");
     const UiTestSnapshot laterSnapshot = first.snapshot(3900);
     require(firstSnapshot.waveformFeatureRateHz != laterSnapshot.waveformFeatureRateHz ||
                 firstSnapshot.rawWaveformRateHz != laterSnapshot.rawWaveformRateHz ||
@@ -240,15 +208,13 @@ int main(int argc, char **argv)
     const UiTestSnapshot partial = first.snapshot(2600);
     require(!partial.ptb.valid, "partial-failure scenario invalidates PTB");
     require(!partial.hc2a.valid, "partial-failure scenario disconnects HC2A");
-    require(partial.temperature.error_code != 0, "partial-failure scenario reports RD105 alarm");
+    require(partial.temperature.error_code != 0, "partial-failure scenario reports TEC103 alarm");
     require(partial.waveformFeature.quality_flags != 0, "partial-failure scenario marks waveform anomaly");
-    require(partial.ai8Temperature.valid, "partial-failure scenario keeps AI-8 data available");
 
     first.setScenario(UiTestScenario::DataStalled, 3000);
     require(first.snapshot(5900).epsilon.valid, "data remains fresh before stall timeout");
     require(first.snapshot(6100).dataStalled, "data-stalled scenario becomes stale after timeout");
     require(!first.snapshot(6100).epsilon.valid, "stalled navigation data becomes invalid");
-    require(!first.snapshot(6100).ai8Temperature.valid, "stalled AI-8 data becomes invalid");
     require(first.snapshot(6100).epsilon.timestamp == first.snapshot(9000).epsilon.timestamp,
             "stalled scenario freezes its sample timestamp");
     first.setScenario(UiTestScenario::Normal, 6200);
@@ -262,13 +228,23 @@ int main(int argc, char **argv)
             "connecting transition is retained in memory");
     first.setDeviceState(SkyDeviceId::WaveTcp, DeviceState::Connected);
 
-    first.setDeviceState(SkyDeviceId::Tec103Remote, DeviceState::Connected);
+    first.reset(7000);
+    first.setDeviceState(SkyDeviceId::Tec103InSitu, DeviceState::Connected);
     TemperatureControllerCommand target;
-    target.channel = 2;
+    target.device_id = SkyDeviceId::Tec103InSitu;
     target.target_temperature_c = 41.25;
     first.applyTemperatureCommand(CommandId::SetTemperatureTarget, target);
-    require(std::abs(first.snapshot(7000).temperature.channels[1].target_temperature_c - 41.25) < 1e-9,
-            "temperature command updates only the simulated RD105 state");
+    target.target_temperature_c = 10;
+    for (int channel : {0, 2, 255}) {
+        target.channel = channel;
+        first.applyTemperatureCommand(CommandId::SetTemperatureTarget, target);
+    }
+    target.channel = 1;
+    target.device_id = SkyDeviceId::Tec103Remote;
+    first.applyTemperatureCommand(CommandId::SetTemperatureTarget, target);
+    const auto temperature = first.snapshot(7000).temperature;
+    require(temperature.channels[0].target_temperature_c == 41.25 && !temperature.endpoints[1].valid,
+            "only the in-situ TC1 command changes simulated temperature");
 
     QTemporaryDir temporaryDirectory;
     require(temporaryDirectory.isValid(), "temporary settings directory created");

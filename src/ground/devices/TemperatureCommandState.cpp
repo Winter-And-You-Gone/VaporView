@@ -24,15 +24,14 @@ TemperatureSerialSettingsUpdate applyConfirmedTemperatureCommand(
     const TemperatureControllerCommand& payload)
 {
     TemperatureSerialSettingsUpdate settingsUpdate;
-    const quint8 channel = payload.channel == 0 ? 1 : payload.channel;
+    if (!isInSituTemperatureCommand(command, payload))
+        return settingsUpdate;
 
     state.valid = true;
     state.timestamp = std::chrono::steady_clock::now();
 
-    const int channelIndex = static_cast<int>(channel - 1);
-    if (channelIndex >= 0 && channelIndex < static_cast<int>(state.channels.size()))
     {
-        auto& channelData = state.channels[static_cast<std::size_t>(channelIndex)];
+        auto& channelData = state.channels[0];
         switch (command)
         {
         case CommandId::SetTemperatureTarget:
@@ -119,7 +118,7 @@ TemperatureSerialSettingsUpdate applyConfirmedTemperatureCommand(
 
 void persistTemperatureSerialSettings(const TemperatureSerialSettingsUpdate& update, bool remote)
 {
-    if (!update.slaveAddress && !update.baudRate)
+    if (remote || (!update.slaveAddress && !update.baudRate))
     {
         return;
     }
@@ -129,13 +128,13 @@ void persistTemperatureSerialSettings(const TemperatureSerialSettingsUpdate& upd
     if (update.slaveAddress)
     {
         VaporView::setPersistentSetting(settings,
-            remote ? QStringLiteral("serial/tec_remote_slave_address") : QStringLiteral("serial/temperature_slave_address"),
+            QStringLiteral("serial/temperature_slave_address"),
             *update.slaveAddress);
     }
     if (update.baudRate)
     {
         VaporView::setPersistentSetting(settings,
-            remote ? QStringLiteral("serial/tec_remote_baud") : QStringLiteral("serial/temperature_baud"),
+            QStringLiteral("serial/temperature_baud"),
             QString::number(*update.baudRate));
     }
 }

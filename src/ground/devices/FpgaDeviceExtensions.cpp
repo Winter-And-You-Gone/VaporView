@@ -47,14 +47,11 @@ void FpgaDeviceController::readExtensions()
         });
     }
     if(registers_.value(0x6200)==FpgaRemote::NavigationSelectorApi)read(FpgaRemote::NavigationSelector);
-    if(bits&FpgaExtensions::Ai8Scan) {read(0x6668,2);read(0x6698);read(0x66a0,6);read(0x66fc);}
-    if(bits&FpgaExtensions::Ai8Parameters)read(0x6684,5);
-    if(bits&FpgaExtensions::Rd105) {read(0x6a00,20);read(0x6a84,4);}
     if(bits&FpgaExtensions::EpsilonMailbox)read(0x6244,7);
-    if(bits&FpgaExtensions::DliaCutoff) {read(0x5058,2);read(0x5158,2);}
+    if(bits&FpgaExtensions::DliaCutoff)read(0x5058,2);
     probe(FpgaParameterStorage::ApiAddress,FpgaParameterStorage::Api);
-    for(quint32 base:{0x5000u,0x5100u})probe(base+0xf0,FpgaDliaSos::Api);
-    for(quint32 base:{0x2000u,0x2100u})probe(base+0x84,FpgaDliaSos::PpsApi);
+    probe(0x50f0,FpgaDliaSos::Api);
+    probe(0x2084,FpgaDliaSos::PpsApi);
     for(auto& step:remaining)steps_.push_back(std::move(step));
 }
 
@@ -232,15 +229,10 @@ void FpgaDeviceController::executeExtension(const QJsonObject& request, bool pol
     if(!ready_ || busy()) {reject(QStringLiteral("FPGA 未就绪或已有事务正在执行。"));return;}
     const auto op=request.value("op").toString();
     const quint16 source=quint16(request.value("source").toInt());
-    if(source==0x4a && (op=="instrument" || op=="device_temperature")) {
-        reject(QStringLiteral("现场 TEC103 使用 LC0/LC1 GPIO UART；旧 6A RS485 温控事务已停用。"));return;
-    }
     const bool defaults=op=="save_device_defaults" || op=="restore_device_defaults";
     if(defaults && registers_.value(FpgaParameterStorage::ApiAddress)!=FpgaParameterStorage::Api) {reject(QStringLiteral("当前固件不支持设备默认参数。"));return;}
-    const quint32 required=(defaults || op=="uart_exchange" || op=="dlia_sos" || op=="wms_trigger" || op=="pps_snapshot")?0:op=="epsilon_mailbox"?FpgaExtensions::EpsilonMailbox:
-        op=="dlia_cutoff"?FpgaExtensions::DliaCutoff:op=="ai8_cache"?FpgaExtensions::Ai8Scan:
-        source==0x4a?FpgaExtensions::Rd105:op=="instrument"?FpgaExtensions::Ai8Parameters:
-        request.value("channel").toInt()?FpgaExtensions::Ai8Scan:0;
+    const quint32 required=op=="epsilon_mailbox"?FpgaExtensions::EpsilonMailbox:
+        op=="dlia_cutoff"?FpgaExtensions::DliaCutoff:0;
     if(required && !(extensions()&required)) {reject(QStringLiteral("当前固件未报告此扩展能力；请更新下位机后重新连接。"));return;}
     if(op=="epsilon_mailbox" && registers_.value(FpgaRemote::NavigationSelector)==1) {
         reject(QStringLiteral("当前组合导航设备为 BT982-K2。"));return;
@@ -251,9 +243,7 @@ void FpgaDeviceController::executeExtension(const QJsonObject& request, bool pol
         reject(QStringLiteral("当前通道未确认 SOS / PPS API；未发送新寄存器写入。"));return;
     }
     const QString label=defaults ? QStringLiteral("设备用户默认参数读写与校验") : op=="uart_exchange"?QStringLiteral("TEC103 GPIO 原生通信"):
-        op=="device_temperature"?(source==0x4a?QStringLiteral("RD105 设温与确认"):QStringLiteral("AI8 设温与确认")):
-        op=="instrument"?(source==0x4a?QStringLiteral("RD105 参数事务与回读"):QStringLiteral("AI8 参数事务与回读")):
-        op=="epsilon_mailbox"?QStringLiteral("EPSILON 命令与 RTCM 转发"):op=="ai8_cache"?QStringLiteral("AI8 通道缓存读回"):
+        op=="epsilon_mailbox"?QStringLiteral("EPSILON 命令与 RTCM 转发"):
         op=="dlia_sos"?QStringLiteral("停止采集并提交 SOS 滤波器"):
         op=="wms_trigger"?QStringLiteral("停止采集并设置 PPS 触发"):op=="pps_snapshot"?QStringLiteral("读取 PPS 扫描快照"):QStringLiteral("DLIA 截止频率配置");
     const bool forwardingRtcm = op == "epsilon_mailbox" && request.value("kind").toInt() == 1;
@@ -276,72 +266,9 @@ void FpgaDeviceController::executeExtension(const QJsonObject& request, bool pol
             }
         }
         steps_.push_back({Kind::UartExchange});
-    } else if(op=="instrument") {
-        const quint32 base=source==0x4a?0x6a00:0x6600;
-        if(!(registers_.value(base+4)&1)) {fail(QStringLiteral("参数操作前请先启用对应设备。"));return;}
-        const bool rd=source==0x4a;
-        const quint32 counter=base+(rd?0x90:0x94),status=base+0x8c;
-        const quint32 operation=quint32(request.value("action").toInt());
-        const quint32 address=quint32(request.value("address").toInt());
-        const auto data=QByteArray::fromBase64(request.value("data").toString().toLatin1());
-        const int count=request.value("count").toInt(1);
-        read(counter);callback([this,counter]{extensionResult_["baseline"]=double(registers_.value(counter));});
-        write(base+0x84,address);
-        if(rd) {
-            write(base+0x88,quint32(count));
-            if(operation!=1)for(int i=0;i<(data.size()+3)/4;++i) {
-                auto word=data.mid(i*4,4).leftJustified(4,'\0');
-                write(base+0xc0+quint32(i*4),qFromLittleEndian<quint32>(word.constData()));
-            }
-        } else if(operation==2)write(base+0x88,quint32(quint8(data[0]))*256+quint8(data[1]));
-        write(base+0x80,operation);
-        waitFor(status,0x30000,0x20000);read(counter);
-        if(rd)read(base+0xe0,8);else read(base+0x90);
-        callback([this,base,counter,status,operation,rd,count,data] {
-            const quint32 state=registers_.value(status);
-            const quint32 code=state&0xf;
-            extensionResult_["status"]=double(state);extensionResult_["counter"]=double(registers_.value(counter));
-            const auto transportError=(state>>4)&0xf;
-            const bool fresh = registers_.value(counter)==quint32(extensionResult_.value("baseline").toDouble())+1u;
-            // Result 2 means the read phase failed. Result 1 (write acknowledgement) is never retried.
-            if (!rd && fresh && (operation==1 || operation==2) && (state&0x3ff0fu)==0x20002u
-                && (transportError==1 || transportError==2 || transportError==5)) {
-                const bool verify = operation==2;
-                extensionResult_[verify ? "retryable_verify" : "retryable_read"]=true;
-                const auto reason = transportError==1 ? QStringLiteral("超时") :
-                    transportError==2 ? QStringLiteral("CRC 校验失败") : QStringLiteral("帧格式错误");
-                const auto action = verify ? QStringLiteral("写入应答正常，验证回读") : QStringLiteral("单次读取");
-                fail(QStringLiteral("AI-8 %1寄存器 0x%2 %3（状态 0x%4）。")
-                    .arg(action).arg(extensionRequest_.value("address").toInt(),4,16,QLatin1Char('0'))
-                    .arg(reason).arg(state,8,16,QLatin1Char('0')),true,ready_);return;
-            }
-            if (!rd && fresh && operation==2 && (state&0x3ffffu)==0x20003u) {
-                fail(QStringLiteral("参数读回值不一致，实际原始值=%1；未重发写入。")
-                    .arg(registers_.value(base+0x90)&0xffffu),true,ready_);return;
-            }
-            if(!fresh || (state&0x3ffff)!=0x20000u || code!=0) {
-                fail(QStringLiteral("设备参数事务未通过：状态 0x%1；执行结果可能未知，未自动重试。").arg(state,8,16,QLatin1Char('0')));return;
-            }
-            QByteArray actual;
-            if(rd)for(int i=0;i<8;++i) {char word[4];qToLittleEndian(registers_.value(base+0xe0+quint32(i*4)),word);actual.append(word,4);}
-            else {const auto raw=registers_.value(base+0x90);actual.append(char(raw>>8));actual.append(char(raw));}
-            actual.truncate(count*2);
-            extensionResult_["data"]=QString::fromLatin1(actual.toBase64());
-            extensionResult_["verified"]=true;
-            if(operation==2 && actual!=data) {fail(QStringLiteral("参数实际读回值与写入值不同。"));return;}
-        });
     } else if(op=="epsilon_mailbox") {
         if(!(registers_.value(0x6204)&1)) {fail(QStringLiteral("EPSILON 命令或 RTCM 转发前请先启用 EPSILON。"));return;}
         queueEpsilonMailbox(request, false);
-    } else if(op=="ai8_cache") {
-        const auto channel=quint32(request.value("channel").toInt());
-        write(0x6698,channel);verify(0x6698,channel);read(0x66a0,6);
-        callback([this,channel] {
-            extensionResult_["channel"]=double(channel);extensionResult_["status"]=double(registers_.value(0x66a0));
-            extensionResult_["pv_sp"]=double(registers_.value(0x66a4));extensionResult_["sv_op"]=double(registers_.value(0x66a8));
-            extensionResult_["alarm_control_host"]=double(registers_.value(0x66ac));
-            extensionResult_["tick"]=QString::number((quint64(registers_.value(0x66b4))<<32)|registers_.value(0x66b0));extensionResult_["verified"]=true;
-        });
     } else if(op=="wms_trigger") {
         const quint32 base=0x2000+channel*0x100;
         write(base+4,0);verify(base+4,0);waitFor(base+0x54,2,0);waitFor(base+8,4,0);
@@ -407,25 +334,6 @@ void FpgaDeviceController::executeExtension(const QJsonObject& request, bool pol
         if(!FpgaRates::builtinSupported(registers_.value(0x4014),hz)) {fail(QStringLiteral("当前 ADC 实际采样率不支持该内置低通档位。"));return;}
         stopAndDrain();write(base+0x58,hz);verify(base+0x58,hz);commit(quint16(0x30+(base-0x5000)/0x100),base);verify(base+0x5c,hz);read(base+0x24);
         callback([this,base,hz]{configuration_.dlia[(base-0x5000)/0x100].cutoffHz=hz;extensionResult_["verified"]=true;});
-    } else if(op=="device_temperature") {
-        const double c=request.value("celsius").toDouble();
-        const quint32 base=source==0x4a?0x6a00:0x6600;
-        if(!(registers_.value(base+4)&1)) {fail(QStringLiteral("设温前请先启用对应设备。"));return;}
-        const quint32 target=quint32(qint32(std::llround(c*1000000)));
-        read(base+0x48);callback([this,base]{extensionResult_["baseline"]=double(registers_.value(base+0x48));});
-        if(source==0x46 && request.contains("channel")) {write(0x666c,quint32(request.value("channel").toInt()));verify(0x666c,quint32(request.value("channel").toInt()));}
-        else if (source == 0x46) checkImplicitAi8Target();
-        Step s;s.kind=Kind::Sensor;s.address=17;s.source=source;s.expected=target;steps_.push_back(s);
-        callback([this,base,target,source] {
-            // Completion is the verified device counter, not the VLP write ACK.
-            waitFor(base+0x48,0xffffffff,quint32(extensionResult_.value("baseline").toDouble())+1u);
-            if(source==0x4a)verify(0x6a40,target);
-            else {read(0x664c);read(0x6654);callback([this,target] {
-                const auto raw=quint16(qint32(target)/100000);
-                if(registers_.value(0x664c)!=0x10000 || registers_.value(0x6654)!=(quint32(raw)<<16|raw))fail(QStringLiteral("AI8 设温回读不匹配。"));
-            });}
-            callback([this]{extensionResult_["verified"]=true;});
-        });
     }
     if(op=="dlia_cutoff")persistParameters(FpgaParameterStorage::saveLast(channel ? FpgaParameterStorage::Dlia1 : FpgaParameterStorage::Dlia0));
     if(op=="wms_trigger")persistParameters(FpgaParameterStorage::saveLast(FpgaParameterStorage::Wms));

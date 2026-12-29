@@ -30,7 +30,10 @@ struct FpgaControlConfig
     struct Ai8 { quint32 slaveAddress = 1, channel = 1, pollIntervalMs = 1000, timeoutMs = 200, retryLimit = 1; };
     quint32 adcRateHz = 1000000, adcCnvTicks = 2, adcBusyTimeoutTicks = 100;
     std::array<quint32,2> adcExpectedPoints{{0,0}};
-    QMap<quint16,QJsonObject> sensorParameters;
+    QMap<quint16,QJsonObject> sensorParameters{{0x42, QJsonObject{{"navigationDevice",1}}}};
+    int navigationDevice() const {
+        return sensorParameters.value(0x42).value("navigationDevice") == 0 ? 0 : 1;
+    }
     QString backend = QStringLiteral("auto");
     std::array<Wms, 2> wms;
     std::array<Dlia, 2> dlia;
@@ -46,9 +49,14 @@ struct FpgaControlConfig
     }
 
     QJsonObject toJson() const {
-        QJsonObject sensors;for(auto it=sensorParameters.begin();it!=sensorParameters.end();++it)sensors[QString::number(it.key())]=it.value();
+        QJsonObject sensors;
+        for(auto it=sensorParameters.begin();it!=sensorParameters.end();++it)
+            if(it.key()>=0x40 && it.key()<=0x44)sensors[QString::number(it.key())]=it.value();
+        auto navigation=sensorParameters.value(0x42);
+        navigation["navigationDevice"]=navigationDevice();
+        sensors[QString::number(0x42)]=navigation;
         QJsonArray channels;
-        for (int i = 0; i < 2; ++i) {
+        for (int i = 0; i < 1; ++i) {
             const auto &w = wms[i]; const auto &d = dlia[i]; const auto &f = frontend[i]; const auto &a = dac[i];
             channels.append(QJsonObject{{"scanMilliHz", double(w.scanMilliHz)}, {"sineMilliHz", double(w.sineMilliHz)},
                 {"updateRateHz", double(w.updateRateHz)}, {"scanAmplitude", w.scanAmplitude}, {"sineAmplitude", w.sineAmplitude},
@@ -61,22 +69,16 @@ struct FpgaControlConfig
                     {"gain",double(a.gain)},{"offset",a.offset}}}});
         }
         return {{"dacConnectorVoltage", true}, {"backend", backend}, {"sensorParameters",sensors}, {"adcRateHz", double(adcRateHz)}, {"adcCnvTicks",double(adcCnvTicks)}, {"adcBusyTimeoutTicks",double(adcBusyTimeoutTicks)}, {"pressureSource", 0x0040},
-            {"recordSensors", recordSensors}, {"recordDlia", recordDlia}, {"recordRaw", recordRaw}, {"channels", channels},
-            {"ai8",QJsonObject{{"slaveAddress",double(ai8.slaveAddress)},{"channel",double(ai8.channel)},{"pollIntervalMs",double(ai8.pollIntervalMs)},
-                {"timeoutMs",double(ai8.timeoutMs)},{"retryLimit",double(ai8.retryLimit)}}}};
+            {"recordSensors", recordSensors}, {"recordDlia", recordDlia}, {"recordRaw", recordRaw}, {"channels", channels}};
     }
     static FpgaControlConfig fromJson(const QJsonObject &o) {
         FpgaControlConfig c;
-        const auto sensors=o.value("sensorParameters").toObject();for(auto it=sensors.begin();it!=sensors.end();++it)c.sensorParameters[quint16(it.key().toUInt())]=it.value().toObject();
-        // Only historical RD105 presets used lane 0x48 in this configuration model.
-        // Migrate saved fields, never live commands or the LC UART register page.
-        const auto rd105Legacy=c.sensorParameters.take(0x48);
-        if(!rd105Legacy.isEmpty()) {
-            auto& rd105=c.sensorParameters[0x4a];
-            if(!rd105.contains("address"))rd105["address"]=2;
-            if(!rd105.contains("channel") && (rd105Legacy.value("channel")==1 || rd105Legacy.value("channel")==2))
-                rd105["channel"]=rd105Legacy.value("channel");
+        const auto sensors=o.value("sensorParameters").toObject();
+        for(auto it=sensors.begin();it!=sensors.end();++it) {
+            const auto source=it.key().toUInt();
+            if(source>=0x40 && source<=0x44)c.sensorParameters[quint16(source)]=it.value().toObject();
         }
+        c.sensorParameters[0x42]["navigationDevice"]=c.navigationDevice();
         // Previous HMP presets share lane 0x41 but their address 240 is not an
         // HC2A address. Never carry that preset into the replacement probe.
         if(c.sensorParameters.contains(0x41)) {
@@ -91,10 +93,8 @@ struct FpgaControlConfig
         c.adcCnvTicks=u(o,"adcCnvTicks",2);c.adcBusyTimeoutTicks=u(o,"adcBusyTimeoutTicks",100);
         c.recordSensors = o.value("recordSensors").toBool(true); c.recordDlia = o.value("recordDlia").toBool(true);
         c.recordRaw = o.value("recordRaw").toBool(false);
-        const auto ai = o.value("ai8").toObject();c.ai8.slaveAddress=u(ai,"slaveAddress",1);c.ai8.channel=u(ai,"channel",1);c.ai8.pollIntervalMs=u(ai,"pollIntervalMs",1000);
-        c.ai8.timeoutMs=u(ai,"timeoutMs",200);c.ai8.retryLimit=u(ai,"retryLimit",1);
         const auto a = o.value("channels").toArray();
-        for (int i = 0; i < qMin(2, int(a.size())); ++i) {
+        for (int i = 0; i < qMin(1, int(a.size())); ++i) {
             const auto v = a[i].toObject(); auto &w = c.wms[i]; auto &d = c.dlia[i]; auto &f = c.frontend[i];
             w.scanMilliHz = u(v,"scanMilliHz",w.scanMilliHz); w.sineMilliHz = u(v,"sineMilliHz",w.sineMilliHz);
             w.updateRateHz = u(v,"updateRateHz",w.updateRateHz); w.scanAmplitude = v.value("scanAmplitude").toInt(w.scanAmplitude);

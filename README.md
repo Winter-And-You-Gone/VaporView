@@ -1,14 +1,16 @@
 # VaporView
 
-`VaporView` 是一个基于 Qt Widgets 的桌面程序。当前主界面面向 EPSILON 组合导航、PTB210/BMP390 气压来源、HC2A/SHT45 温湿度来源、SDFM300 激光测距模块、TEC103 激光温控器、AI-8288 八路温控器和本地 TCP 波形流，提供串口接入、实时数据显示、RTK/NTRIP 转发、会话记录、离线查看和轨迹查看能力。
+**Improve 是独立原位产品，禁止与其他分支（包括 `main`）合并或同步。**
+
+`VaporView` 是基于 Qt Widgets 的 1368 nm 原位水汽测量软件，仅使用 CH0（DAC0 / ADC0 / DLIA0，`0x30`）。支持组合导航、环境监测、RTK/NTRIP 转发、原位机地数传、会话记录、离线查看和轨迹查看。本文中的 `Telemetry` 指机地数据传输，不是光学遥测。
 
 ## 快速开始
 
 主侧栏“水汽定标”支持 FPGA 峰值导入、线性验证模型拟合、参数历史版本和可追溯初始浓度。正式算法及温压补偿待确认事项见[实现与待补全清单](docs/water_calibration.md)。
 
-主侧栏“运动控制”支持 EM-FWC3 三路电机定位、步进、回零、连续运动与停止。设备通过本机 USB 虚拟串口独立连接，FPGA 中转或远端采集模式下仍保持直连；配置入口、可选 SDK 部署与验证说明见 [EM-FWC3 接入说明](docs/emfwc3.md)。
+首页和设备配置中的“运动控制”支持独立衰减片控制器 EM-FWC3 的三路电机定位、步进、回零、连续运动与停止。设备通过本机 USB 虚拟串口独立连接，FPGA 中转或远端采集模式下仍保持直连；配置入口、可选 SDK 部署与验证说明见 [EM-FWC3 接入说明](docs/emfwc3.md)。
 
-FPGA 模式支持 HC2A 环境温湿度、SDFM300 测距、AI8 八路扫描、两台 TEC103 温控、新版 DM422 及 PPS/UTC 状态。现场 TEC103 分别使用 LC0/LC1 GPIO TTL、38400/8N1，每台均访问内部 TC1；已读到实体型号和固件。接线、ASCII 协议及本地/远程行为见 [TEC103 双 GPIO 接入说明](docs/tec103_gpio.md)和 [SDFM300 接入说明](docs/sdfm300.md)。此次复用并重新加载已有原始 UART BIT，无需改 RTL 或重新生成镜像；旧 6A RS485 实现与历史验证见 [RD105 历史记录](docs/rd105.md)。
+FPGA 模式默认使用 BT982-K2 组合导航，支持环境采集和 PPS/UTC 状态。激光温控仅接一台 TEC103，使用 LC0 GPIO TTL（38400/8N1），访问内部 TC1。接线与 ASCII 协议见 [TEC103 接入说明](docs/tec103_gpio.md)。
 
 ### 依赖
 
@@ -51,13 +53,13 @@ Windows 安装包默认安装到 `C:\VaporView`，也支持选择带空格或中
 
 - `VaporViewSkyCore`：核心采集进程，负责设备采集、本地记录、天空-地面数传链路和本机 IPC Server。不创建 Qt Widgets 窗口，不依赖 TUI。天空-地面数传默认使用 TCP Server `0.0.0.0:39100`，也可切回串口。
 - `VaporViewSkyTui`：本机调试客户端，通过 `127.0.0.1:39001` 连接 SkyCore。TUI 退出或崩溃不影响 SkyCore 继续采集、落盘和数传；SkyCore 重启后 TUI 会自动重连。
-- `VaporViewSky`：兼容入口，在同一个进程内启动 SkyCore 运行时、本机 IPC 和 TUI，旧命令行仍可用；新现场调试推荐优先使用两个独立进程。
+- `VaporViewSky`：兼容入口，在同一个进程内启动 SkyCore 运行时、本机 IPC 和 TUI，保留原位数传命令行参数；新现场调试推荐优先使用两个独立进程。
 
-SkyCore 启动后开启遥测和本机 IPC，设备保持待命。地面端接入后可在标题栏连接设备，或在首页逐台连接。本机 TUI 可用 `/connect all` 发起连接。模拟设备同样等待连接指令。
+SkyCore 启动后开启数传和本机 IPC，设备保持待命。地面端接入后可在标题栏连接设备，或在首页逐台连接。本机 TUI 可用 `/connect all` 发起连接。模拟设备同样等待连接指令。
 
 保存配置时，待命设备继续等待连接指令。同一路径中已连接或正在连接的设备会按新的连接参数重连，禁用设备会断开。切换设备直连或 FPGA 中转后，在新路径下发起连接。
 
-Sky 端正式设备、遥测、记录和模拟覆盖见 [docs/sky_device_coverage.md](docs/sky_device_coverage.md)。
+Sky 端正式设备、数传、记录和模拟覆盖见 [docs/sky_device_coverage.md](docs/sky_device_coverage.md)。
 
 ```powershell
 # Windows 飞行模式：只启动核心，默认 TCP 数传 0.0.0.0:39100
@@ -112,9 +114,8 @@ Sky 端正式设备、遥测、记录和模拟覆盖见 [docs/sky_device_coverag
 /device overview
 /home
 /connect all
-/reconnect lidar
-/connect rd105
-/connect ai8
+/reconnect bt982-k2
+/connect tec103
 /record start
 /record pause
 /record stop
@@ -131,7 +132,7 @@ Sky 端正式设备、遥测、记录和模拟覆盖见 [docs/sky_device_coverag
 
 频率含义：
 
-- `Acquisition Rate`：天空端真实设备采集频率，例如 EPSILON、气压槽、温湿度槽、SDFM300、RD105、AI-8 和 Wave TCP 的采集/接收频率。
+- `Acquisition Rate`：天空端真实设备采集频率，例如组合导航、气压、温湿度、TEC103 和 Wave TCP 的采集/接收频率。
 - `Recording Rate`：天空端本地 session 写盘频率，例如 CSV 摘要和原始波形记录频率。
 - `Telemetry Rate`：天空端通过数传下发给地面端的频率，例如 `TelemetryBasic`、`WaveformFeature`、`WaveformDownsampled`。
 - `TUI Render Rate`：终端显示刷新频率。TUI 使用 screen buffer diff 局部刷新，布局不变时不会持续 clear screen 全屏重绘。
@@ -170,9 +171,9 @@ H300 网桥使用说明：
 
 - H300 网口可作为透明网桥使用。使用 TCP 数传时，天空端机器运行 `VaporViewSkyCore` 并监听 `0.0.0.0:39100`，地面端机器在天空-地面接收模式下连接天空端 IP，默认 `192.168.1.2:39100`。
 - 电脑和天空端设备需要手动配置到同一网段的静态 IP，例如天空端 `192.168.1.2`、地面端 `192.168.1.5`。H300 不负责替应用层自动分配 VaporView 的 TCP 端点。
-- 串口数传仍可用，但 H300 模块 TTL 串口固定 `115200 bps`。如果通过 H300 TTL 串口做兼容链路，需要同时把天空端和地面端串口遥测波特率改为 `115200`。
+- 串口数传仍可用，但 H300 模块 TTL 串口固定 `115200 bps`。如果通过 H300 TTL 串口做兼容链路，需要同时把天空端和地面端串口数传波特率改为 `115200`。
 
-天空-地面接收模式下，地面端工具栏的“开始记录 / 暂停记录 / 结束记录”会通过数传下发到天空端。天空端收到开始记录命令后在普通模式同一个默认 `data/` 目录下创建 `session_yyyy-MM-dd_HH-mm-ss`，并把 EPSILON、气压槽、温湿度槽、SDFM300 和 TCP 波形的原始数据写入统一 `raw/*.dat`；RD105 和 AI-8288 写入结构化温控 CSV。天空端状态包会同步回传记录状态、时长、遥测行数和各 raw/CSV 文件记录条数，地面端右侧记录状态卡实时显示这些关键计数。
+天空-地面接收模式下，地面端工具栏的“开始记录 / 暂停记录 / 结束记录”会通过数传下发到天空端。天空端收到开始记录命令后在默认 `data/` 目录下创建 `session_yyyy-MM-dd_HH-mm-ss`，按采集路径记录导航、环境、原位波形和 TEC103 温控数据。天空端状态包回传记录状态、时长、数传行数和文件记录条数，地面端右侧记录状态卡显示这些关键计数。
 
 本文档只描述当前仓库中可以直接从代码、构建脚本和随仓库文档确认的内容。对应代码入口主要是：
 
@@ -185,12 +186,12 @@ H300 网桥使用说明：
 
 ## 当前功能
 
-- Qt Widgets 图形界面，应用名和窗口标题为 `VaporView`，应用版本为 `1.0.1`。
+- Qt Widgets 图形界面，应用名为 `VaporView`。
 - 中英文界面切换、F11 全屏、70% / 80% / 90% / 100% / 115% / 130% 字号缩放。
-- 串口刷新、手动端口输入与自动识别；正式设备配置覆盖 EPSILON、PTB210/BMP390、HC2A/SHT45、SDFM300、RD105、AI-8288 和 Wave TCP。
-- EPSILON `FDILink` 组合导航数据解析、包频率配置、RTCM 串口配置、主天线杆臂配置。
-- PTB210/BMP390 气压、HC2A/SHT45 温湿度、SDFM300 距离数据显示与频率统计。
-- RD105 双通道温控与 AI-8288 八路温控数据显示、参数页面和当前产品化控制入口。
+- 串口刷新、手动端口输入与自动识别，支持设备直连或 FPGA 中转。
+- FPGA 默认使用 BT982-K2；保留 EPSILON `FDILink` 解析及直连时的包频率、RTCM 串口和主天线杆臂配置。
+- PTB210/BMP390 气压、HC2A/SHT45 温湿度数据显示与频率统计。
+- 1368 nm 原位波形采集、水汽定标和单台 TEC103 激光温控。
 - TCP 波形监视，默认连接 `127.0.0.1:8888`，显示原始信号、归一化二次谐波和峰值趋势。
 - RTK NTRIP 配置对话框，基于内置 RTKLIB `strsvr` 把 NTRIP 输入转发到串口或 TCP Client 输出。
 - 会话记录：手动开始、暂停、结束，按配置写入 `session_*` 目录。
@@ -393,14 +394,14 @@ Linux:   build/Release/VaporViewSky
 
 ### 入口与主窗口
 
-- `src/app/ground_main.cpp` 创建地面端 `QApplication`，设置应用名 `VaporView`、版本 `1.0.1` 和组织名 `VaporView`。
+- `src/app/ground_main.cpp` 创建地面端 `QApplication`，设置应用名 `VaporView` 和组织名 `VaporView`。
 - `src/ground/main/` 是地面端主窗口的唯一活动实现，负责组合页面与各业务协调模块。
 - `src/ground/session/` 负责会话加载、查看、播放、导出、轨迹和地图协调。
 - `resources/modern_style.qss`、`resources/combo_arrow_down.xpm`、`resources/combo_arrow_up.xpm`、`resources/lucide/` 和 `resources/VaproViewLOGO/` 会在构建后复制到构建目录下的 `resources/`。
 
 ### 串口层
 
-`src/serial_port.cpp` 是仓库自带的跨平台串口封装：
+`src/sky/devices/serial_port.cpp` 是仓库自带的跨平台串口封装：
 
 - Windows：使用 Win32 `CreateFileA`、`ReadFile`、`WriteFile`、`DCB`、`COMMTIMEOUTS`。
 - Linux / 非 Windows：使用 `termios`、`open`、`read`、`write`。
@@ -409,20 +410,23 @@ Qt `SerialPort` 模块当前用于枚举可用串口；实际采集读写使用�
 
 ### 采集层
 
-`include/data_collector.h` 和 `src/data_collector.cpp` 定义采集器：
+`include/data_collector.h` 和 `src/sky/devices/data_collector.cpp` 定义采集器：
 
 - `DataCollector`：串口启停、线程管理、回调、日志、取消检测、采样率和实际接收频率统计。
 - `EpsilonCollector`：EPSILON `FDILink` 采集、校验、解析、包频率配置、RTCM 串口配置、主天线杆臂配置。
 - `PtbCollector`：PTB210 气压采集。
 - `Hc2aCollector`：HC2A RO-ASCII RDD 温湿度采集，校验地址、单位、checksum和报警。
-- `LidarCollector`：SDFM300 激光测距采集。
 - `GnssCollector` 和 `ImuCollector` 仍在源码中保留，但当前主窗口没有独立 GNSS 或 IMU 设备配置行。
 
 ## 设备支持
 
-### EPSILON
+### 组合导航：BT982-K2（默认）
 
-当前主界面默认串口参数：
+FPGA 组合导航使用源地址 `0x42`。`navigationDevice=1` 选择 BT982-K2，也是未指定时的默认值；需要 EPSILON 时显式选择 `navigationDevice=0`。原有 EPSILON 串口直连方式保留。下表中的 `0x42` 是 EPSILON 协议包 ID，不是 FPGA 源地址。
+
+### EPSILON 直连与协议兼容
+
+EPSILON 直连默认串口参数：
 
 - Windows：`COM3 @ 921600 N81`
 - 非 Windows：`/dev/ttyEPSILON @ 921600 N81`
@@ -465,7 +469,7 @@ Qt `SerialPort` 模块当前用于枚举可用串口；实际采集读写使用�
 ECEF 使用策略：
 
 - `raw/navigation.dat` 始终保存设备原始 `0x5D MSG_ECEF_POS` 帧，不改写、不用反算值覆盖；这是排查设备输出和协议问题的第一现场。
-- 程序运行、天空-地面遥测、3D 地图、轨迹重放和新写入的 `sensors/sensor_summary.csv` 使用“resolved ECEF”：如果设备 `0x5D` 的 ECEF 落在合理 WGS84 地球半径壳层内，就直接使用设备 ECEF；如果设备 ECEF 明显异常但同一快照有有效 EPSILON LLH，则用 `0x5C MSG_GEODETIC_POS`/系统状态里的经纬高按 WGS84 椭球反算 ECEF。
+- 程序运行、天空-地面数传、3D 地图、轨迹重放和新写入的 `sensors/sensor_summary.csv` 使用“resolved ECEF”：如果设备 `0x5D` 的 ECEF 落在合理 WGS84 地球半径壳层内，就直接使用设备 ECEF；如果设备 ECEF 明显异常但同一快照有有效 EPSILON LLH，则用 `0x5C MSG_GEODETIC_POS`/系统状态里的经纬高按 WGS84 椭球反算 ECEF。
 - 该 fallback 是当前针对 EPSILON `0x5D` 原始输出异常的保护策略，不代表设备原始 ECEF 已经正常。需要追根因时，应对比 `raw/navigation.dat` 中的 `0x5D` 原始帧和同时间 `0x5C` LLH 反算结果。
 - LLH 反算只在高度参考为 WGS84 ellipsoid 的样本上隐式启用；非 WGS84 高程参考不会被静默转换成 ECEF。
 
@@ -516,21 +520,6 @@ EPSILON RTCM 与杆臂配置：
 - 默认主机轮询为1Hz。UI频率改变主机请求节奏，不改变探头内部测量速率，也不能保证超出应答能力的采样率。
 - 新记录使用HC2A型号和`hc2a_temperature_c` / `hc2a_humidity_rh`列；历史HMP配置与CSV列保留只读迁移兼容。
 
-### SDFM300 激光测距
-
-当前采购型号为 SDFM300。90% 反射率目标量程为 0.05–300 m，10% 反射率目标为 0.05–100 m；300 m 不是任意目标条件下的保证距离。
-
-- 默认串口为 Windows `COM7 @ 460800 8N1`、非 Windows `/dev/ttyLidar @ 460800 8N1`；自动识别也先使用 460800。
-- 仅接受手册规定的 9600、19200、38400、115200、230400、256000、460800；原设备默认 500000 不适用，界面已保存的不支持值会恢复为 460800 并记入日志。选择主机波特率不会自动修改实体模块的波特率。
-- 上电主动输出，接入、探测及断开均不发送旧设备启停、LF/HF 或单次测量命令。模块根据回波自动切换 1000 / 50 Hz；界面“刷新率”只限制主机回调，原始记录保留每一帧。
-- 一帧严格为 `5C distance_cm_low distance_cm_high checksum` 共 4 字节，校验为距离两字节之和取反，不含帧头。例如 `5C 02 11 EC` 为 43.54 m；`5C FF FF 01` 表示测不到。
-- 只把 5–30000 cm 作为有效距离；无回波、低于最小量程或超出 300 m 均清除有效性。解析支持拆包、连包和坏帧后的重新同步。
-- 协议没有信号强度；面板显示距离、型号量程和接收频率。新 CSV 字段为 `sdfm300_distance_m` / `sdfm300_valid`，不生成虚构强度。
-- FPGA 外层保持 `source=0x45 / message=0x1100 / schema=1 / tag=0x0013 / u32 mm`；模块版本要求 `0x00450200`。旧 LF/HF 控制已移除。设备的厘米距离只在下位机乘 10 转为毫米，上位机再除 1000 转为米。
-- 新串口原始记录仍位于 `raw/distance.dat`，`source_id=4 / record_type=6`。历史类型 1–5 仅供读取，不与新 4 字节帧混用。
-
-协议、配置兼容和验证详见 [SDFM300 接入说明](docs/sdfm300.md)。
-
 ## TCP 波形监视
 
 `src/TcpWavePanel.cpp` 实现 TCP 客户端波形面板：
@@ -580,10 +569,10 @@ RTK 功能由 `src/RtkConfigDialog.cpp` 和 `src/RtkStreamService.cpp` 实现。
 
 - 点击“连接”只连接设备，不自动开始记录。
 - 工具栏提供“开始记录”“暂停记录”“结束记录”。
-- 至少一个串口设备在线，或者 TCP 波形链路已经连接成功，才允许开始记录。
+- 本地记录前先连接采集设备或波形源。
 - “开始记录”创建新的 `session_*` 目录；暂停后再次开始会继续写入同一 session。
 - “暂停记录”停止记录线程和波形写盘线程，但保留打开的 session。
-- “结束记录”写入结束时间，刷新并关闭 CSV、EPSILON 原始帧、事件日志、错误日志和波形文件。
+- “结束记录”写入结束时间，刷新并关闭 CSV、设备原始帧、事件日志、错误日志和波形文件。
 - 连接失败或断开时，如果还有未结束的 session，程序会自动结束它。
 
 天空-地面接收模式下，记录控制作用在天空端：
@@ -593,7 +582,7 @@ RTK 功能由 `src/RtkConfigDialog.cpp` 和 `src/RtkStreamService.cpp` 实现。
 - 天空端和地面端使用同一套 session package；数据查看器可按普通 session 打开天空-地面接收模式记录目录。
 - 两端都会创建相同的 CSV、RAW DAT、日志、配置和格式文档文件；没有对应数据的文件仍保留合法表头或零记录 RAW DAT 头。
 - `session.json` 只通过 `recording_origin` 区分 `ground` / `sky`，不再为新记录写入 legacy `mode` 字段。
-- 地面端通过天空端 `TelemetryStatus` 实时显示记录状态、记录时长、遥测行数、raw 总条数和 TCP 波形 raw 条数；记录状态卡的 tooltip 会列出各设备 raw 计数。
+- 地面端通过天空端 `TelemetryStatus` 实时显示记录状态、记录时长、数传行数、raw 总条数和 TCP 波形 raw 条数；记录状态卡的 tooltip 会列出各设备 raw 计数。
 
 默认记录根目录：
 
@@ -611,17 +600,15 @@ data/
     ├── raw_dat_format.md
     ├── sensors/
     │   ├── sensor_summary.csv
+    │   ├── navigation_status.csv
     │   ├── laser_temperature_controller.csv
-    │   ├── system_temperature_controller.csv
     │   └── waveform_features.csv
     ├── raw/
     │   ├── navigation.dat
     │   ├── pressure.dat
     │   ├── temperature_humidity.dat
-    │   ├── distance.dat
     │   ├── waveform.dat
     │   ├── laser_temperature_controller.dat
-    │   ├── system_temperature_controller.dat
     │   └── waveform_peaks.csv
     ├── logs/
     │   ├── event_log.csv
@@ -635,8 +622,8 @@ data/
 | 分类 | 当前行为 |
 | --- | --- |
 | TCP 波形 raw | 每组完整 TCP 原始信号 + 二次谐波 payload 写入 `raw/waveform.dat` |
-| 组合导航原始帧 | 固定保存完整已校验 `FDILink` 帧到 `raw/navigation.dat` |
-| 气压 / 温湿度 / 距离原始响应 | 保存有效原始响应或完整协议帧到语义化 raw DAT |
+| 组合导航原始帧 | 写入 `raw/navigation.dat`；EPSILON 直连保存完整已校验的 `FDILink` 帧 |
+| 气压 / 温湿度原始响应 | 保存有效原始响应或完整协议帧到语义化 raw DAT |
 | CSV 摘要 | `1/2/5/10/20/50/100/200 Hz` |
 
 `session.json` 当前使用统一 manifest schema。顶层包含
@@ -647,24 +634,25 @@ data/
 [docs/session_format.md](docs/session_format.md)。
 
 会话文件名按数据语义命名，而不是按设备型号命名。标准路径为
-`navigation.dat`、`pressure.dat`、`temperature_humidity.dat`、`distance.dat`、
-`waveform.dat`、`waveform_peaks.csv`、`sensor_summary.csv` 和
-`laser_temperature_controller.csv`、`system_temperature_controller.csv`；
+`navigation.dat`、`pressure.dat`、`temperature_humidity.dat`、
+`waveform.dat`、`waveform_peaks.csv`、`sensor_summary.csv`、`navigation_status.csv`、
+`waveform_features.csv`、`laser_temperature_controller.csv` 和 `laser_temperature_controller.dat`；
 具体设备型号、厂家和端口保存在
-`session.json` 或 `config/device_config.json`。Reader 兼容历史路径：
+`session.json` 或 `config/device_config.json`。历史会话可能包含以下旧路径：
 `epsilon.dat`、`ptb.dat`、`hc2a.dat`、`lidar.dat`、`tcp_wave.dat`、
 `tcp_wave_peaks.csv`、`devices.csv`、`temperature_controller.csv`、
 `ai8_temperature_controller.csv`、`rd105_temperature_controller.csv`、
-`rd105.dat`、`ai8.dat` 和 `ai8288.dat`。解析顺序是 manifest 显式路径、新默认
+`rd105.dat`、`ai8.dat`、`ai8288.dat`、`distance.dat`、`system_temperature_controller.csv` 和 `system_temperature_controller.dat`。
+这些旧路径仅供格式兼容，不启用旧设备，也不把历史光学遥测数据当作原位数据。解析顺序是 manifest 显式路径、新默认
 路径、旧路径；历史会话不会被自动迁移或修改。
 
 `device_config.json` 由共享 `SessionDeviceConfig` schema 生成。Ground 和 Sky
 使用完全相同的顶层及嵌套 key：
 
 - 格式版本、`recording_origin`、当前记录目录和 session 目录
-- 遥测 transport / endpoint / port / baud；不适用项保留为 `null`
+- 数传 transport / endpoint / port / baud；不适用项保留为 `null`
 - 波形主机、端口、记录模式、每帧点数和值类型
-- EPSILON、PTB、HC2A、SDFM300、RD105、AI-8288 的串口、波特率、频率文本和从站地址；天空端无法提供的
+- 组合导航、气压、温湿度和激光温控器的连接参数；天空端无法提供的
   逐设备配置保留为 `null`
 
 ## 数据文件格式
@@ -685,9 +673,9 @@ data/
 - 姿态角、四元数、角速度、IMU 加速度、IMU 角速度、磁场
 - GNSS 状态、卫星数、DOP、精度、差分龄期、heading 状态、EPSILON 状态位
 - EPSILON 有效性和错误信息
-- HC2A 温度 / 湿度、PTB 气压、SDFM300 距离 / 有效性
+- 环境温度、湿度和气压
 
-其中 `ecef_x_m`、`ecef_y_m`、`ecef_z_m` 是程序使用的 resolved ECEF 字段：优先为设备可信 `0x5D`，否则为有效 LLH 的 WGS84 反算值。原始设备 `0x5D` 帧只在 `raw/navigation.dat` 中保真保存。
+对 EPSILON，`ecef_x_m`、`ecef_y_m`、`ecef_z_m` 是程序使用的 resolved ECEF 字段：优先为设备可信 `0x5D`，否则为有效 LLH 的 WGS84 反算值。原始设备 `0x5D` 帧只在 `raw/navigation.dat` 中保真保存。
 
 ### `raw/*.dat`
 
@@ -695,11 +683,10 @@ data/
 
 当前写入逻辑：
 
-- `raw/navigation.dat`：完整已校验 EPSILON `FDILink` 帧。
-- `raw/pressure.dat`：有效压力响应原始行字节。
-- `raw/temperature_humidity.dat`：完整HC2A RO-ASCII RDD应答，保留checksum与CR行尾。
-- `raw/distance.dat`：已识别协议且校验通过的完整测距帧。
-- `raw/waveform.dat`：每组 TCP 原始信号 payload 和二次谐波 payload。
+- `raw/navigation.dat`：组合导航数据；EPSILON 直连时保存完整已校验的 `FDILink` 帧。
+- `raw/pressure.dat`：气压数据；PTB210 直连时保存有效压力响应原始行字节。
+- `raw/temperature_humidity.dat`：温湿度数据；HC2A 直连时保存完整 RO-ASCII RDD 应答，保留 checksum 与 CR 行尾。
+- `raw/waveform.dat`：直连 TCP 保存原始信号和二次谐波 payload；FPGA 模式按记录类型保存原位 H1/H2 或 ADC 原始码及分片位置。
 
 新会话不再生成旧型号路径或 `waveform/*.dat`。数据查看器仍保留旧 `raw/epsilon.dat`、`raw/tcp_wave.dat`、`sensors/devices.csv` 和 `waveform/*.dat` 的读取兼容。
 
@@ -719,7 +706,7 @@ data/
 
 `src/ground/trajectory/TrajectoryViewerDialog.cpp` 实现轨迹查看器界面：
 
-- 数据来源为会话 CSV 中的 RTK / EPSILON 坐标字段。
+- 数据来源为会话 CSV 中的 RTK / 组合导航坐标字段。
 - 可把最接近时间的波形峰值关联到轨迹点。
 - 支持 OpenStreetMap、天地图矢量、天地图卫星。
 - 天地图 Key 保存于本机 `QSettings`，界面提供删除保存 Key 的按钮。

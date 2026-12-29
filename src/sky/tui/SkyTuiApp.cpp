@@ -1514,16 +1514,10 @@ void SkyTuiApp::drawDeviceOverview(SkyTuiScreenBuffer& output, int top, int bott
         << QStringLiteral("湿度：%1 %").arg(d.hc2a.valid ? QString::number(d.hc2a.humidity, 'f', 2) : QStringLiteral("---"))
         << QStringLiteral("气压：%1 hPa  %2").arg(d.ptb.valid ? QString::number(d.ptb.pressure_hpa, 'f', 2) : QStringLiteral("---"),
                                                 freshnessText(d.ptb_stale, d.ptb.valid))
-        << QStringLiteral("激光测距：%1 m  %2").arg(d.lidar.valid ? QString::number(d.lidar.distance_m, 'f', 2) : QStringLiteral("---"),
-                                                   freshnessText(d.lidar_stale, d.lidar.valid))
-        << QStringLiteral("TEC103：CH1 %1 -> %2 °C  %3")
+        << QStringLiteral("TEC103：LC0 TC1 %1 -> %2 °C  %3")
                .arg(d.temperature_controller.valid ? QString::number(d.temperature_controller.channels[0].measured_temperature_c, 'f', 1) : QStringLiteral("---"),
                     d.temperature_controller.valid ? QString::number(d.temperature_controller.channels[0].target_temperature_c, 'f', 1) : QStringLiteral("---"),
                     freshnessText(d.temperature_controller_stale, d.temperature_controller.valid))
-        << QStringLiteral("AI-8：CH1 %1 °C / CH8 %2 °C  %3")
-               .arg(d.ai8_temperature_controller.valid ? QString::number(d.ai8_temperature_controller.measuredC[0], 'f', 1) : QStringLiteral("---"),
-                    d.ai8_temperature_controller.valid ? QString::number(d.ai8_temperature_controller.measuredC[7], 'f', 1) : QStringLiteral("---"),
-                    freshnessText(d.ai8_temperature_controller_stale, d.ai8_temperature_controller.valid))
         << QStringLiteral("Roll/Pitch/Yaw: %1 / %2 / %3")
                .arg(d.epsilon.valid ? QString::number(d.epsilon.roll_deg, 'f', 1) : QStringLiteral("---"),
                     d.epsilon.valid ? QString::number(d.epsilon.pitch_deg, 'f', 1) : QStringLiteral("---"),
@@ -1549,11 +1543,9 @@ void SkyTuiApp::drawDeviceOverview(SkyTuiScreenBuffer& output, int top, int bott
                 .arg(d.hc2a.valid ? QString::number(d.hc2a.temperature, 'f', 1) : QStringLiteral("---"),
                      d.hc2a.valid ? QString::number(d.hc2a.humidity, 'f', 1) : QStringLiteral("---"),
                      d.ptb.valid ? QString::number(d.ptb.pressure_hpa, 'f', 1) : QStringLiteral("---")),
-            QStringLiteral("SDFM300: %1 m")
-                .arg(d.lidar.valid ? QString::number(d.lidar.distance_m, 'f', 2) : QStringLiteral("---")),
-            QStringLiteral("温控: TEC103 %1 / AI-8 CH1 %2")
+            QStringLiteral("温控: TEC103 LC0 TC1 %1 -> %2 °C")
                 .arg(d.temperature_controller.valid ? QString::number(d.temperature_controller.channels[0].measured_temperature_c, 'f', 1) : QStringLiteral("---"),
-                     d.ai8_temperature_controller.valid ? QString::number(d.ai8_temperature_controller.measuredC[0], 'f', 1) : QStringLiteral("---")),
+                     d.temperature_controller.valid ? QString::number(d.temperature_controller.channels[0].target_temperature_c, 'f', 1) : QStringLiteral("---")),
             QStringLiteral("姿态: Roll/Pitch/Yaw %1 / %2 / %3")
                 .arg(d.epsilon.valid ? QString::number(d.epsilon.roll_deg, 'f', 1) : QStringLiteral("---"),
                      d.epsilon.valid ? QString::number(d.epsilon.pitch_deg, 'f', 1) : QStringLiteral("---"),
@@ -1571,8 +1563,9 @@ void SkyTuiApp::drawDeviceOverview(SkyTuiScreenBuffer& output, int top, int bott
     {
         drawLinesInBox(output, row, left, row + summaryHeight, right, QStringLiteral("坐标 / 姿态摘要"), nav);
         row += summaryHeight + 1;
-        drawLinesInBox(output, row, left, row + summaryHeight, right, QStringLiteral("环境摘要"), env);
-        row += summaryHeight + 1;
+        const int envHeight = std::min(summaryHeight, static_cast<int>(env.size()) + 1);
+        drawLinesInBox(output, row, left, row + envHeight, right, QStringLiteral("环境摘要"), env);
+        row += envHeight + 1;
     }
 
     const int systemHeight = std::min(8, std::max(5, (bottom - row) / 4));
@@ -1711,11 +1704,10 @@ QStringList SkyTuiApp::dashboardSummaryLines(int width) const
                 .arg(d.uptime_ms / 1000)
                 .arg(d.epsilon.raw_frame_count)
                 .arg(humanBytes(d.telemetry_status.disk_free_bytes)),
-            QStringLiteral("采集：EPSILON %1 / PTB %2 / HC2A %3 / SDFM300 %4 / Wave %5 Hz")
+            QStringLiteral("采集：导航 %1 / PTB %2 / HC2A %3 / Wave %4 Hz")
                 .arg(d.epsilon_acquisition_rate_hz, 0, 'f', 1)
                 .arg(d.ptb_acquisition_rate_hz, 0, 'f', 1)
                 .arg(d.hc2a_acquisition_rate_hz, 0, 'f', 1)
-                .arg(d.lidar_acquisition_rate_hz, 0, 'f', 1)
                 .arg(d.wave_tcp_acquisition_rate_hz, 0, 'f', 1),
             QStringLiteral("记录频率：CSV %1 / Raw Wave %2 Hz")
                 .arg(d.devices_csv_recording_rate_hz, 0, 'f', 1)
@@ -1735,13 +1727,12 @@ QStringList SkyTuiApp::dashboardSummaryLines(int width) const
             .arg(humanBytes(d.telemetry_status.disk_free_bytes))
             .arg(d.telemetry_status.rx_total_frames)
             .arg(d.telemetry_status.crc_error_count),
-        QStringLiteral("采集频率：EPSILON %1Hz | PTB %2Hz | HC2A %3Hz | SDFM300 %4Hz | Wave %5Hz")
+        QStringLiteral("采集频率：导航 %1Hz | PTB %2Hz | HC2A %3Hz | Wave %4Hz")
             .arg(d.epsilon_acquisition_rate_hz, 0, 'f', 1)
             .arg(d.ptb_acquisition_rate_hz, 0, 'f', 1)
             .arg(d.hc2a_acquisition_rate_hz, 0, 'f', 1)
-            .arg(d.lidar_acquisition_rate_hz, 0, 'f', 1)
             .arg(d.wave_tcp_acquisition_rate_hz, 0, 'f', 1),
-        QStringLiteral("记录频率：CSV %1Hz | Raw EPSILON full | Raw Wave %2Hz")
+        QStringLiteral("记录频率：CSV %1Hz | Raw 导航 full | Raw Wave %2Hz")
             .arg(d.devices_csv_recording_rate_hz, 0, 'f', 1)
             .arg(d.raw_wave_recording_rate_hz, 0, 'f', 1),
         QStringLiteral("数传频率：基础 %1Hz | 特征值 %2Hz | 波形 %3Hz | TUI 2Hz")
@@ -1862,7 +1853,7 @@ QStringList SkyTuiApp::statusPanelLines() const
     for (const DeviceStatusItem& item : model_.status.devices)
     {
         lines << QStringLiteral("%1: %2")
-                     .arg(skyDeviceIdName(item.device_id), deviceStateColored(item.state));
+                     .arg(item.device_id == SkyDeviceId::Epsilon ? QStringLiteral("组合导航") : skyDeviceIdName(item.device_id), deviceStateColored(item.state));
         lines << QStringLiteral("  %1").arg(deviceEndpointText(item.device_id));
         lines << QStringLiteral("  接收 %1  错误 %2").arg(item.rx_count).arg(item.error_count);
         lines << QStringLiteral("  最近 %1  错误码 %2").arg(item.last_data_time_us).arg(item.error_code);
@@ -1879,6 +1870,8 @@ QString SkyTuiApp::deviceEndpointText(SkyDeviceId id) const
     switch (id)
     {
     case SkyDeviceId::Epsilon:
+        if (model_.config.sensor_transport_path == SensorTransportPath::FpgaRelay)
+            return model_.config.fpga.configuration.navigationDevice() == 1 ? QStringLiteral("FPGA BT982-K2") : QStringLiteral("FPGA EPSILON");
         return QStringLiteral("串口 %1 @ %2").arg(model_.config.epsilon.port.isEmpty() ? QStringLiteral("-") : model_.config.epsilon.port)
                                            .arg(model_.config.epsilon.baud_rate);
     case SkyDeviceId::Ptb:
@@ -1891,21 +1884,16 @@ QString SkyTuiApp::deviceEndpointText(SkyDeviceId id) const
             .arg(model_.config.hc2a.source.isEmpty() ? QStringLiteral("hc2a") : model_.config.hc2a.source,
                  model_.config.hc2a.port.isEmpty() ? QStringLiteral("-") : model_.config.hc2a.port)
             .arg(model_.config.hc2a.baud_rate);
-    case SkyDeviceId::Lidar:
-        return QStringLiteral("串口 %1 @ %2").arg(model_.config.lidar.port.isEmpty() ? QStringLiteral("-") : model_.config.lidar.port)
-                                           .arg(model_.config.lidar.baud_rate);
     case SkyDeviceId::WaveTcp:
         return QStringLiteral("波形源 %1:%2").arg(model_.config.wave_tcp.host).arg(model_.config.wave_tcp.port);
+    case SkyDeviceId::Tec103InSitu:
     case SkyDeviceId::TemperatureController:
+        if (model_.config.sensor_transport_path == SensorTransportPath::FpgaRelay)
+            return QStringLiteral("FPGA TEC103 LC0 TC1");
         return QStringLiteral("TEC103 串口 %1 @ %2 addr %3")
             .arg(model_.config.temperature_controller.port.isEmpty() ? QStringLiteral("-") : model_.config.temperature_controller.port)
             .arg(model_.config.temperature_controller.baud_rate)
             .arg(model_.config.temperature_controller.slave_address);
-    case SkyDeviceId::Ai8TemperatureController:
-        return QStringLiteral("AI-8 串口 %1 @ %2 addr %3")
-            .arg(model_.config.ai8_temperature_controller.port.isEmpty() ? QStringLiteral("-") : model_.config.ai8_temperature_controller.port)
-            .arg(model_.config.ai8_temperature_controller.baud_rate)
-            .arg(model_.config.ai8_temperature_controller.slave_address);
     default:
         return QStringLiteral("端点 -");
     }

@@ -623,17 +623,6 @@ QString layerDescription(Map3DLayer layer)
     return {};
 }
 
-int heatMetricComboIndex(VaporView::Geo::HeatMetric metric)
-{
-    return static_cast<int>(metric);
-}
-
-VaporView::Geo::HeatMetric heatMetricFromComboIndex(int index)
-{
-    return index >= 0 && index <= static_cast<int>(VaporView::Geo::HeatMetric::LidarDistance)
-        ? static_cast<VaporView::Geo::HeatMetric>(index) : VaporView::Geo::HeatMetric::Peak;
-}
-
 int heatPaletteComboIndex(VaporView::Geo::HeatPalette palette)
 {
     switch (palette)
@@ -1196,7 +1185,6 @@ public:
         auto* waterRow = new QHBoxLayout;
         waterRow->setContentsMargins(0, 0, 0, 0);
         waterRow->setSpacing(6);
-        waterRow->addWidget(makeMetricTile(readingsBody, "map3DLiveColumnWater", "hero", column_), 1);
         waterRow->addWidget(makeMetricTile(readingsBody, "map3DLiveInSituWater", "hero", inSitu_), 1);
         readingsBodyLayout->addLayout(waterRow);
 
@@ -1208,8 +1196,7 @@ public:
         ambientGrid->setVerticalSpacing(6);
         ambientGrid->addWidget(makeMetricTile(readingsBody, "map3DLiveTemperature", "cell", temperature_), 0, 0);
         ambientGrid->addWidget(makeMetricTile(readingsBody, "map3DLiveHumidity", "cell", humidity_), 0, 1);
-        ambientGrid->addWidget(makeMetricTile(readingsBody, "map3DLivePressure", "cell", pressure_), 1, 0);
-        ambientGrid->addWidget(makeMetricTile(readingsBody, "map3DLiveLidar", "cell", lidar_), 1, 1);
+        ambientGrid->addWidget(makeMetricTile(readingsBody, "map3DLivePressure", "cell", pressure_), 1, 0, 1, 2);
         ambientGrid->setColumnStretch(0, 1);
         ambientGrid->setColumnStretch(1, 1);
         readingsBodyLayout->addLayout(ambientGrid);
@@ -1328,7 +1315,7 @@ public:
         session_->setVisible(session);
         heading_->setText(QStringLiteral("<b>%1</b>").arg(liveText("当前实时读数", "Current live readings")));
 
-        const auto water = [&](QLabel* label, int wavelength, const QString& title, bool valid, double number,
+        const auto water = [&](QLabel* label, const QString& title, bool valid, double number,
                                qint64 ms, bool stale, const QString& status) {
             QString calibration;
             if (!s.calibrationSelected) calibration = liveText("未选择定标", "No calibration selected");
@@ -1343,12 +1330,10 @@ public:
                 "<div style='font-family:Cascadia Mono,Consolas,monospace;font-size:13pt;font-weight:700;color:%3;'>%4</div>"
                 "<div style='font-size:11px;color:%5;margin-top:2px;'>%6</div>")
                 .arg(secondary, title.toHtmlEscaped(), valColor,
-                     value(usable, number, wavelength == 1368 && !s.inSituUnit.isEmpty() ? s.inSituUnit : s.waterUnit).toHtmlEscaped(),
+                     value(usable, number, !s.inSituUnit.isEmpty() ? s.inSituUnit : s.waterUnit).toHtmlEscaped(),
                      metaColor, meta.isEmpty() ? QStringLiteral("&nbsp;") : meta.toHtmlEscaped()));
         };
-        water(column_, 816, liveText("水汽柱浓度（816 nm · 遥测）", "Water vapor column (816 nm · remote)"),
-              s.hasColumnWater, s.columnWater, s.columnAgeMs, s.columnStale, s.columnStatus);
-        water(inSitu_, 1368, liveText("原位水汽浓度（1368 nm）", "In-situ water vapor (1368 nm)"),
+        water(inSitu_, liveText("原位水汽浓度（1368 nm）", "In-situ water vapor (1368 nm)"),
               s.hasInSituWater, s.inSituWater, s.inSituAgeMs, s.inSituStale, s.inSituStatus);
 
         const auto degrees = [&](double number) {
@@ -1382,9 +1367,6 @@ public:
                 lines({s.humiditySource, age(s.humidityAgeMs, s.humidityStale)}), s.hasHumidity, s.humidityStale);
         reading(pressure_, liveText("气压", "Pressure"), value(s.hasPressure, s.pressureHpa, QStringLiteral("hPa")),
                 lines({s.pressureSource, age(s.pressureAgeMs, s.pressureStale)}), s.hasPressure, s.pressureStale);
-        const QString lidarLabel = Geo::heatMetricName(Geo::HeatMetric::LidarDistance, qApp->property("vaporViewEnglish").toBool());
-        reading(lidar_, lidarLabel, value(s.hasLidar, s.lidarDistanceM, QStringLiteral("m")),
-                age(s.lidarAgeMs, s.lidarStale), s.hasLidar, s.lidarStale);
         profile_title_->setText(QStringLiteral("<b>%1</b>").arg(liveText("累计水汽廓线", "Accumulated water profile")));
         caption_->setText(liveText("1368 nm · 导航海拔高度", "1368 nm · Navigation altitude"));
         resolution_->setItemText(resolution_->findData(0), liveText("不分层", "Unbinned"));
@@ -1420,7 +1402,7 @@ private:
         plot_->display(profile_, channel_->currentIndex());
     }
 
-    QLabel *session_, *readings_icon_, *heading_, *column_, *inSitu_, *position_, *temperature_, *humidity_, *pressure_, *lidar_, *profile_icon_, *profile_title_, *caption_;
+    QLabel *session_, *readings_icon_, *heading_, *inSitu_, *position_, *temperature_, *humidity_, *pressure_, *profile_icon_, *profile_title_, *caption_;
     QComboBox *channel_, *resolution_;
     WaterProfilePlot* plot_;
     QTimer refreshTimer_;
@@ -1598,7 +1580,7 @@ Map3DWindow::Map3DWindow(QWidget* parent)
     osm_source_ = settings.value(QStringLiteral("osmSource")).toString();
     buildings_source_ = settings.value(QStringLiteral("buildingsSource")).toString();
     max_visible_samples_ = sanitizeMaxVisibleSamples(settings.value(QStringLiteral("maxVisibleSamples"), 200000).toInt());
-    heat_metric_ = heatMetricFromComboIndex(settings.value(QStringLiteral("heatMetric"), 0).toInt());
+    const int savedHeatMetric = settings.value(QStringLiteral("heatMetric"), 0).toInt();
     heat_palette_ = heatPaletteFromComboIndex(settings.value(QStringLiteral("heatPalette"), 0).toInt());
     const bool trackLineVisible =
         settings.value(QStringLiteral("trackLineVisible"), true).toBool();
@@ -1639,16 +1621,22 @@ Map3DWindow::Map3DWindow(QWidget* parent)
     heatMetricCombo->setShowSelectionCheck(false);
     heat_metric_combo_ = heatMetricCombo;
     heat_metric_combo_->setObjectName(QStringLiteral("map3DHeatMetricCombo"));
-    for (int index = 0; index <= heatMetricComboIndex(VaporView::Geo::HeatMetric::LidarDistance); ++index)
-        heat_metric_combo_->addItem(VaporView::Geo::heatMetricName(heatMetricFromComboIndex(index), qApp->property("vaporViewEnglish").toBool()));
-    heat_metric_combo_->setCurrentIndex(heatMetricComboIndex(heat_metric_));
+    // Persist the metric ID, not its row: old ID 4 was not the in-situ channel.
+    for (const auto metric : {Geo::HeatMetric::Peak, Geo::HeatMetric::Humidity,
+                              Geo::HeatMetric::Temperature, Geo::HeatMetric::Pressure,
+                              Geo::HeatMetric::InSituWaterConcentration})
+        heat_metric_combo_->addItem(Geo::heatMetricName(metric, qApp->property("vaporViewEnglish").toBool()),
+                                    static_cast<int>(metric));
+    heat_metric_combo_->setCurrentIndex(std::max(0, heat_metric_combo_->findData(savedHeatMetric)));
+    heat_metric_ = static_cast<Geo::HeatMetric>(heat_metric_combo_->currentData().toInt());
     heat_metric_combo_->setToolTip(mapText(QStringLiteral("3D 轨迹热力指标")));
     heatForm->addRow(mapText(QStringLiteral("热力指标")), heat_metric_combo_);
     connect(heat_metric_combo_, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this](int index) {
-        heat_metric_ = heatMetricFromComboIndex(index);
+        if (index < 0) return;
+        heat_metric_ = static_cast<Geo::HeatMetric>(heat_metric_combo_->itemData(index).toInt());
         applyHeatControlsToView();
         QSettings settings = map3DSettings();
-        VaporView::setPersistentSetting(settings, QStringLiteral("heatMetric"), index);
+        VaporView::setPersistentSetting(settings, QStringLiteral("heatMetric"), static_cast<int>(heat_metric_));
         updateHeatLegend();
         updateStatus(nullptr);
         markDisplaySettingsApplied();
@@ -4697,7 +4685,7 @@ void Map3DWindow::refreshLanguage()
     }
     side_panel_toggle_->setText(liveText("实时数据", "Live data"));
     for (int index = 0; index < heat_metric_combo_->count(); ++index)
-        heat_metric_combo_->setItemText(index, Geo::heatMetricName(heatMetricFromComboIndex(index), english));
+        heat_metric_combo_->setItemText(index, Geo::heatMetricName(static_cast<Geo::HeatMetric>(heat_metric_combo_->itemData(index).toInt()), english));
     if (auto* preview = findChild<QWidget*>(QStringLiteral("map3DHeatPalettePreview")))
         preview->setAccessibleName(mapText(QStringLiteral("配色预览")));
     if (auto* card = findChild<QWidget*>(QStringLiteral("map3DTrajectoryInfoCard"))) {

@@ -49,7 +49,7 @@ QJsonObject memorySnapshot()
 #endif
     return result;
 }
-CalibrationProject syntheticProject(int stages, int rate, int wave=0, const QString& unit=QStringLiteral("ppmv"))
+CalibrationProject syntheticProject(int stages, int rate, int wave=1368, const QString& unit=QStringLiteral("ppmv"))
 {
     auto project = CalibrationProject::create(QStringLiteral("软件模拟容量测试：完整元数据与审核记录"), unit, 0.10);
     project.wavelengthNm=wave;
@@ -83,7 +83,7 @@ CalibrationProject syntheticProject(int stages, int rate, int wave=0, const QStr
                 feature.fpgaTick = sequence * 100000;
                 feature.originalPoints = feature.validPoints = 1024;
                 feature.peakIndex = 512;
-                feature.peak = (stageIndex + 1) * (wavelength == 816 ? 2.0 : 4.0) + (index % 11 - 5) * 0.001;
+                feature.peak = (stageIndex + 1) * 4.0 + (index % 11 - 5) * 0.001;
                 record.environment.temperatureC = 25.123;
                 record.environment.pressureHpa = 1013.25;
                 record.environment.source = "SOFTWARE_TEST_PTB_HC2A";
@@ -102,7 +102,7 @@ CalibrationProject syntheticProject(int stages, int rate, int wave=0, const QStr
         }
         project.stages.append(stage);
     }
-    if (stages > 1) check(project.fit().isEmpty(), "capacity task independently fits both wavelengths");
+    if (stages > 1) check(project.fit().isEmpty(), "capacity task fits CH0");
     const auto error = project.validate(stages > 1);
     check(error.isEmpty(), qPrintable(error));
     return project;
@@ -156,7 +156,7 @@ void memoryLoad(const QString& path,int iterations)
             QString error;auto file=CalibrationFileStore().read(filename,filename.endsWith(".vcaldraft"),&error,observe);
             check(file.valid,qPrintable(error));
             observe("loaded");
-            quint64 raw=0;for(const auto& stage:file.project.stages)for(int wave:{816,1368})raw+=stage.statistics(wave).raw;
+            quint64 raw=0;for(const auto& stage:file.project.stages)for(int wave:{1368})raw+=stage.statistics(wave).raw;
             check(raw>0,"memory load retains all raw samples");
 #ifdef Q_OS_WIN
             check(memorySnapshot()["private_bytes"].toString().toULongLong()<=initialPrivate+2*fileBytes+64ULL*1024*1024,
@@ -197,7 +197,7 @@ bool memoryMatrix()
     for(const auto& sample: {Case{"small",2,1},Case{"medium",5,2},Case{"ten-stage",10,10},
         Case{"twenty-stage",20,1},Case{"near-limit",18,10}}) {
         const auto path=root.filePath(QString::fromLatin1(sample.name)+".vcal");
-        if(!child({"--memory-fixture",path,QString::number(sample.stages),QString::number(sample.rate)}))return false;
+        if(!child({"--memory-fixture",path,QString::number(sample.stages),QString::number(2 * sample.rate)}))return false;
         if(!child({"--memory-load",path,"1"}))return false;
         files.append(path);
     }
@@ -205,17 +205,19 @@ bool memoryMatrix()
     // cumulative retention separately from each case's isolated load peak.
     return child({"--memory-load",files.join('|'),"10"});
 }
-void capacity(int stages, int rate)
+void capacity(int stages, int laneRate)
 {
     QTemporaryDir root;
     check(root.isValid(), "capacity installation root");
+    // Keep the former two-lane record count and >256 MiB coverage on CH0 alone.
+    const int rate = 2 * laneRate;
     QElapsedTimer clock;
     clock.start();
     auto project = syntheticProject(stages, rate);
     const auto createMs = clock.restart();
     quint64 used = 0;
     for (const auto& stage : project.stages)
-        for (int wavelength : {816, 1368}) used += stage.statistics(wavelength).used;
+        for (int wavelength : {1368}) used += stage.statistics(wavelength).used;
     const auto statisticsMs = clock.restart();
     if (stages > 1) project.fit();
     const auto fitMs = clock.restart();
@@ -226,7 +228,7 @@ void capacity(int stages, int rate)
         auto bytes = QJsonDocument(object).toJson(QJsonDocument::Compact);
         projectBytes = bytes.size();
         report({{"phase", "capacity_json"}, {"stages", stages}, {"cycles_per_lane_per_second", rate},
-            {"records", stages * rate * 1200}, {"project_bytes", QString::number(projectBytes)},
+            {"records", stages * rate * 600}, {"project_bytes", QString::number(projectBytes)},
             {"create_ms", createMs}, {"statistics_ms", statisticsMs}, {"fit_ms", fitMs},
             {"json_object_ms", jsonMs}, {"serialize_ms", clock.elapsed()}, {"used", QString::number(used)}});
     }
@@ -238,7 +240,7 @@ void capacity(int stages, int rate)
     check(saved, qPrintable(error));
     const auto filename = store.drafts().first();
     const auto bytes = read(filename);
-    if (stages == 22 && rate == 10) check(bytes.size() > 256LL * 1024 * 1024, "draft exceeds the former file limit");
+    if (stages == 22 && laneRate == 10) check(bytes.size() > 256LL * 1024 * 1024, "draft exceeds the former file limit");
     const auto readMs = clock.restart();
     const auto digest = QCryptographicHash::hash(bytes, QCryptographicHash::Sha256);
     const auto hashMs = clock.restart();
@@ -254,7 +256,7 @@ void capacity(int stages, int rate)
     check(restored.project.stages.size() == stages && digest.size() == 32, "capacity draft reloads without stage loss");
     quint64 restoredUsed = 0;
     for (const auto& stage : restored.project.stages)
-        for (int wavelength : {816, 1368}) restoredUsed += stage.statistics(wavelength).used;
+        for (int wavelength : {1368}) restoredUsed += stage.statistics(wavelength).used;
     check(restoredUsed == used, "all raw statistics survive capacity roundtrip");
     report({{"phase", "capacity_roundtrip"}, {"stages", stages}, {"file_bytes", QString::number(bytes.size())},
         {"save_ms", saveMs}, {"read_ms", readMs}, {"hash_ms", hashMs}, {"parse_ms", parseMs},
@@ -263,9 +265,9 @@ void capacity(int stages, int rate)
     if(stages>1) {
         clock.restart();CalibrationFile generated;
         check(store.generate(project,QStringLiteral("软件容量测试完整定标"),generated,&error),qPrintable(error));
-        if (stages == 22 && rate == 10) check(QFileInfo(generated.filename).size() > 256LL * 1024 * 1024, "vcal exceeds the former file limit");
+        if (stages == 22 && laneRate == 10) check(QFileInfo(generated.filename).size() > 256LL * 1024 * 1024, "vcal exceeds the former file limit");
         quint64 generatedUsed=0;
-        for(const auto& stage:generated.project.stages)for(int wave:{816,1368})generatedUsed+=stage.statistics(wave).used;
+        for(const auto& stage:generated.project.stages)for(int wave:{1368})generatedUsed+=stage.statistics(wave).used;
         check(generatedUsed==used,"generated vcal retains every raw input, exclusion and independent fit");
         report({{"phase","capacity_final_vcal"},{"stages",stages},{"generate_validate_reload_ms",clock.elapsed()},
             {"file_bytes",QString::number(QFileInfo(generated.filename).size())},{"raw_statistics_used",QString::number(generatedUsed)}});
@@ -287,7 +289,7 @@ void throughput(int count)
         const auto before = timer.nsecsElapsed();
         rig.now = 10000 + quint64(i / 100);
         rig.bus.publish(1700000000000000ULL + rig.now * 1000,
-            cycle(i % 2 ? 1368 : 816, i % 2 ? 4 : 2, rig.cycleId++));
+            cycle(1368, 4, rig.cycleId++));
         maximumPublishNs = std::max(maximumPublishNs, timer.nsecsElapsed() - before);
     }
     const auto offerMs = timer.elapsed();
@@ -316,7 +318,7 @@ void start(Rig& rig,quint64 duration=600000)
 }
 void featureContract()
 {
-    const auto base=syntheticProject(1,1).stages.first().samples[816].first().feature;
+    const auto base=syntheticProject(1,1).stages.first().samples[1368].first().feature;
     QVector<Ground::HarmonicPeakFeature> features{base};
     const auto add=[&](auto mutate){auto f=base;mutate(f);features.append(f);};
     add([](auto& f){f.id="wrong";});add([](auto& f){f.hostTimeUs=0;});
@@ -343,9 +345,9 @@ void rates()
         const int cycles=int(duration)*rate/1000;
         for(int i=1;i<=cycles;++i) {
             rig.now=10000+quint64(i)*1000/rate;
-            for(int wave:{816,1368}) {
+            for(int wave:{1368}) {
                 const auto before=timer.nsecsElapsed();
-                rig.bus.publish(1700000000000000ULL+rig.now*1000,cycle(wave,wave==816?2:4,rig.cycleId++));
+                rig.bus.publish(1700000000000000ULL+rig.now*1000,cycle(wave,4,rig.cycleId++));
                 maximumPublishNs=std::max(maximumPublishNs,timer.nsecsElapsed()-before);
             }
             if(i%std::max(1,rate/10)==0)rig.service->synchronize();
@@ -353,7 +355,7 @@ void rates()
         rig.service->synchronize();const auto view=rig.service->view();const auto& stage=view.project.stages.first();
         const auto diagnostics=rig.service->diagnostics();
         check(stage.status=="complete" && stage.effectiveMs==duration,"paced software input completes only the selected valid window");
-        check(stage.samples[816].size()==cycles && stage.samples[1368].isEmpty(),"paced rate retains every selected-lane record");
+        check(stage.samples[1368].size()==cycles && stage.samples[816].isEmpty(),"paced rate retains every selected-lane record");
         check(!counter(diagnostics,"dropped") && !counter(diagnostics,"invalid"),"paced supported software rates lose no records");
         report({{"phase","paced_rate"},{"cycles_per_lane_per_second",rate},{"virtual_duration_ms",QString::number(duration)},
             {"wall_ms",timer.elapsed()},{"maximum_publish_ns",maximumPublishNs},{"service_diagnostics",diagnostics}});
@@ -362,8 +364,8 @@ void rates()
             timer.restart();
             for(int second=1;second<=43200;++second) {
                 rig.now+=1000;
-                for(int wave:{816,1368})rig.bus.publish(1700000000000000ULL+rig.now*1000,
-                    cycle(wave,wave==816?2:4,rig.cycleId++));
+                for(int wave:{1368})rig.bus.publish(1700000000000000ULL+rig.now*1000,
+                    cycle(wave,4,rig.cycleId++));
                 if(second%100==0)rig.service->synchronize();
             }
             rig.service->synchronize();const auto after=rig.service->diagnostics();
@@ -380,7 +382,7 @@ void interruptions()
     Rig rig;start(rig);rig.now+=500;rig.pair(2,4);
     const auto common=rig.service->view().project.stages.first().effectiveMs;
     for(int i=0;i<5;++i) {
-        rig.now+=500;rig.bus.publish(1700000000000000ULL+rig.now*1000,cycle(1368,4,rig.cycleId++));rig.service->synchronize();
+        rig.now+=500;rig.bus.publish(1700000000000000ULL+rig.now*1000,cycle(816,4,rig.cycleId++));rig.service->synchronize();
     }
     auto view=rig.service->view();
     check(view.acquiring && view.project.stages.first().effectiveMs==common,"missing selected lane freezes effective time");
@@ -389,12 +391,12 @@ void interruptions()
     rig.now+=3000;rig.pair(2,4);view=rig.service->view();
     check(view.acquiring && view.project.stages.first().effectiveMs==common+1000,"long gap cannot be credited by later backfill");
     rig.pair(2,4);
-    auto remote=cycle(816,2,rig.cycleId++);remote.featureStreamId=calibrationUuid();remote.featureSequence=10;
+    auto remote=cycle(1368,2,rig.cycleId++);remote.featureStreamId=calibrationUuid();remote.featureSequence=10;
     rig.bus.publish(1700000000000000ULL+rig.now*1000,remote);rig.service->synchronize();
     rig.bus.publish(1700000000000000ULL+rig.now*1000,remote); // Exact transport replay is suppressed by the bus.
     remote.cycleId=rig.cycleId++;remote.featureSequence=9;
     rig.bus.publish(1700000000000000ULL+rig.now*1000,remote);rig.service->synchronize();view=rig.service->view();
-    check(view.acquiring && view.project.stages.first().statistics(816).invalid==1,"isolated remote sequence error is retained without pausing");
+    check(view.acquiring && view.project.stages.first().statistics(1368).invalid==1,"isolated remote sequence error is retained without pausing");
     check(counter(rig.bus.diagnostics(),"duplicate")==1 && counter(rig.bus.diagnostics(),"continuity_errors")==1,
         "bus reports transport replay and sequence discontinuity independently");
     report({{"phase","interruptions_and_order"},{"service_diagnostics",rig.service->diagnostics()},{"bus_diagnostics",rig.bus.diagnostics()}});
@@ -405,10 +407,10 @@ void failuresAndShutdown()
         Rig rig;start(rig);rig.now+=500;rig.pair(2,4);const auto before=rig.service->view();
         QLockFile held(QDir(CalibrationFileStore(rig.root.path()).directory()).filePath(".write.lock"));
         check(held.tryLock(0),"hold draft writer lock");rig.now+=1000;
-        rig.bus.publish(1700000000000000ULL+rig.now*1000,cycle(816,2,rig.cycleId++));rig.service->synchronize();
+        rig.bus.publish(1700000000000000ULL+rig.now*1000,cycle(1368,2,rig.cycleId++));rig.service->synchronize();
         const auto failed=rig.service->view();
         check(!failed.acquiring && failed.error && !failed.message.contains(QStringLiteral("已保存")),"write failure cannot claim success or continue acquiring");
-        check(counter(rig.service->diagnostics(),"save_failures")>0 && failed.project.stages.first().samples[816].size()>=before.project.stages.first().samples[816].size(),
+        check(counter(rig.service->diagnostics(),"save_failures")>0 && failed.project.stages.first().samples[1368].size()>=before.project.stages.first().samples[1368].size(),
             "save failure preserves complete in-memory raw prefix and reports diagnostics");
         held.unlock();rig.service->synchronize();QString error;const auto files=CalibrationFileStore(rig.root.path()).drafts();
         check(CalibrationFileStore(rig.root.path()).read(files.first(),true,&error).valid,qPrintable(error));
@@ -418,13 +420,13 @@ void failuresAndShutdown()
         for(int i=0;i<2000;++i)rig.bus.publish(1700000000000000ULL+rig.now*1000,cycle(i%2?1368:816,i%2?4:2,rig.cycleId++));
         rig.service.reset();QString error;CalibrationFileStore store(rig.root.path());const auto saved=store.read(store.drafts().first(),true,&error);
         check(saved.valid,qPrintable(error));const auto& stage=saved.project.stages.first();
-        check(stage.status=="paused" && stage.samples[816].size()==1000 && stage.samples[1368].isEmpty(),
+        check(stage.status=="paused" && stage.samples[1368].size()==1000 && stage.samples[816].isEmpty(),
             "service destruction drains admitted peaks and checkpoints a paused stage");
     }
 }
 void overloadedCheckpoint()
 {
-    Rig rig;auto project=syntheticProject(2,10,816);
+    Rig rig;auto project=syntheticProject(2,10,1368);
     project.stages.append(ConcentrationStage::create(300));project.invalidateFits();
     CalibrationFileStore store(rig.root.path());QString error;
     check(store.saveDraft(project,&error),qPrintable(error));
@@ -461,11 +463,11 @@ void faultChild(const QString& root,const QString& phase)
     QObject::connect(&bus,&RealtimePeakBus::peakReady,&service,&CalibrationService::offer,Qt::DirectConnection);
     QObject::connect(&bus,&RealtimePeakBus::deviceChanged,&service,&CalibrationService::setDevice,Qt::DirectConnection);
     bus.setDevice(true,"local_fpga");service.openProject(filename,true);service.synchronize();quint32 id=1;
-    const auto pair=[&]{for(int wave:{816,1368})bus.publish(1700000000000000ULL+now*1000,cycle(wave,wave==816?2:4,id++));service.synchronize();};
+    const auto pair=[&]{for(int wave:{1368})bus.publish(1700000000000000ULL+now*1000,cycle(wave,4,id++));service.synchronize();};
     pair();service.startStage(0);service.synchronize();check(service.view().acquiring,"fault child starts isolated acquisition");
     for(;;) {
         now+=100;pair();const auto stage=service.view().project.stages.first();
-        std::cout<<"COMMITTED "<<stage.samples[816].size()<<' '<<stage.effectiveMs<<std::endl;
+        std::cout<<"COMMITTED "<<stage.samples[1368].size()<<' '<<stage.effectiveMs<<std::endl;
         QThread::msleep(50);
     }
 }
@@ -481,7 +483,7 @@ QByteArray awaitChildLine(QProcess& child,const QByteArray& prefix)
 void processFaults()
 {
     QTemporaryDir root(QDir::tempPath()+QStringLiteral("/VaporView_软件恢复_XXXXXX"));check(root.isValid(),"Chinese fault installation root");
-    auto project=syntheticProject(1,1,816);auto& stage=project.stages.first();stage.status="paused";stage.effectiveMs=stage.wallMs=1000;
+    auto project=syntheticProject(1,1,1368);auto& stage=project.stages.first();stage.status="paused";stage.effectiveMs=stage.wallMs=1000;
     CalibrationFileStore store(root.path());QString error;check(store.saveDraft(project,&error),qPrintable(error));
     const auto filename=store.drafts().first();
     QProcess child;child.start(QCoreApplication::applicationFilePath(),{"--fault-child",root.path(),"acquire"});
@@ -489,14 +491,14 @@ void processFaults()
     const auto committed=awaitChildLine(child,"COMMITTED ").split(' ');const int count=committed[1].toInt();const quint64 effective=committed[2].toULongLong();
     const auto acquisitionPid=child.processId();child.kill();check(child.waitForFinished(5000),"terminate and reap owned acquisition child");
     auto restored=store.read(filename,true,&error);check(restored.valid,qPrintable(error));
-    check(restored.project.stages.first().samples[816].size()>=count && restored.project.stages.first().effectiveMs>=effective,
+    check(restored.project.stages.first().samples[1368].size()>=count && restored.project.stages.first().effectiveMs>=effective,
         "forced acquisition termination recovers every acknowledged atomic save");
     {
         quint64 now=30000;CalibrationService recovery(root.path(),[&]{return now;});
         recovery.setDevice(true,"local_fpga");recovery.openProject(filename,true);recovery.synchronize();
         const auto before=recovery.view().project.stages.first();
         check(before.status=="paused" && before.effectiveMs==restored.project.stages.first().effectiveMs,"restart never credits the offline interval");
-        recovery.offer(before.samples[816].first());recovery.synchronize();
+        recovery.offer(before.samples[1368].first());recovery.synchronize();
         check(counter(recovery.diagnostics(),"duplicate")==1,"forced recovery rejects a saved record ID replay");
         recovery.setDevice(true,"fpga_virtual_tcp");recovery.startStage(0);recovery.synchronize();
         check(!recovery.view().acquiring && recovery.view().message.contains(QStringLiteral("近期完整有效周期")),"recovery needs a fresh valid cycle after a kill");
@@ -567,7 +569,7 @@ void journal()
     quint64 sequence=100000;
     QElapsedTimer timer;timer.start();
     for(int batch=0;batch<5;++batch) {
-        for(int wave:{816,1368}) {
+        for(int wave:{1368}) {
             auto record=active.samples[wave].last();auto& feature=record.feature;
             feature.waveformSequence=++sequence;feature.cycleId=quint32(sequence);feature.fpgaTick+=sequence;
             feature.hostTimeUs+=1000000;
@@ -583,7 +585,7 @@ void journal()
     const auto incrementalMs=timer.restart();
     auto restored=store.read(filename,true,&error);
     check(restored.valid,qPrintable(error));
-    check(restored.project.stages.last().samples[816].size()==605 &&
+    check(restored.project.stages.last().samples[1368].size()==605 &&
         restored.project.stages.last().effectiveMs==3500,"committed parts restore records and common effective time exactly once");
     check(restored.project.stages[0].operations.size()==project.stages[0].operations.size(),"incremental recovery retains review audit");
     const auto recoveryMs=timer.restart();
@@ -662,13 +664,13 @@ void deploymentFixture(const QString& root,bool verify)
 {
     CalibrationFileStore store(root);const auto manifestPath=QDir(root).filePath("quality-user-data.json");QString error;
     if(!verify) {
-        auto project=syntheticProject(2,1,0,QStringLiteral("ppmv·m"));CalibrationFile first,second;
+        auto project=syntheticProject(2,1,1368,QStringLiteral("ppmv·m"));CalibrationFile first,second;
         check(store.generate(project,QStringLiteral("中文用户定标一"),first,&error),qPrintable(error));
         check(store.copy(first.filename,QStringLiteral("中文用户定标二"),second,&error),qPrintable(error));
         auto policy=std::make_shared<CalibrationService>(root);policy->setDevice(true,"local_fpga");policy->selectFile(first.filename);policy->synchronize();
         Ground::Session::GroundRecordingService recorder;recorder.setCalibrationPolicy(policy);Ground::Session::GroundRecordingOptions options;
         options.baseDirectory=QDir(root).filePath("data");check(recorder.start(options,nullptr,&error),qPrintable(error));
-        check(recorder.recordFpgaHarmonics(1700000000000000ULL,cycle(816,2,987)),"installed fixture records an actual canonical Session feature");
+        check(recorder.recordFpgaHarmonics(1700000000000000ULL,cycle(1368,2,987)),"installed fixture records an actual canonical Session feature");
         const auto session=recorder.status().sessionDirectory;check(!recorder.stop().writeFailed,"installed history is fully committed");
         auto unfinished=ConcentrationStage::create(300);unfinished.status="paused";unfinished.startedUtc=calibrationUtcNow();
         project.stages.append(unfinished);project.invalidateFits();check(store.saveDraft(project,&error),qPrintable(error));

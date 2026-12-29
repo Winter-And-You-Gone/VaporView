@@ -13,6 +13,7 @@
 #include <QDirIterator>
 #include <QFile>
 #include <QFileInfo>
+#include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QJsonValue>
@@ -499,7 +500,7 @@ void testSensorCsvCompatibility()
         "epsilon_raw_gnss_packet_rate_hz,epsilon_satellite_packet_rate_hz,"
         "epsilon_geodetic_packet_rate_hz,epsilon_ecef_packet_rate_hz,"
         "epsilon_valid,epsilon_error_message,"
-        "hc2a_temperature_c,hc2a_humidity_rh,ptb_pressure_hpa,sdfm300_distance_m,sdfm300_valid\n");
+        "hc2a_temperature_c,hc2a_humidity_rh,ptb_pressure_hpa\n");
     require(VaporView::SessionSensorCsv::header() == expectedHeader,
             "sensor summary uses HC2A column names and preserves field order");
 
@@ -509,8 +510,8 @@ void testSensorCsvCompatibility()
     const VaporView::LidarData lidar;
     const QString emptyRow = VaporView::SessionSensorCsv::formatRow(
         123u, 0u, epsilon, false, ptb, false, hc2a, false, lidar, false);
-    require(emptyRow == QStringLiteral("123") + QString(75, QLatin1Char(',')) + QLatin1Char('\n'),
-            "devices.csv missing-value row is unchanged");
+    require(emptyRow == QStringLiteral("123") + QString(73, QLatin1Char(',')) + QLatin1Char('\n'),
+            "sensor summary preserves blank cells for all retained fields");
     require(VaporView::SessionSensorCsv::escape(QStringLiteral("a,b\"c\n")) ==
                 QStringLiteral("\"a,b\"\"c\n\""),
             "devices.csv escaping is unchanged");
@@ -556,6 +557,9 @@ void testSessionPackageInitializerCreatesIdenticalGroundAndSkyPackages()
     require(skyFiles == expectedFiles, "sky standard file set");
     require(groundFiles == skyFiles, "ground and sky file sets match");
     const QStringList legacyStandardFiles = {
+        QStringLiteral("sensors/system_temperature_controller.csv"),
+        QStringLiteral("raw/system_temperature_controller.dat"),
+        QStringLiteral("raw/distance.dat"),
         QStringLiteral("sensors/devices.csv"),
         QStringLiteral("sensors/temperature_controller.csv"),
         QStringLiteral("sensors/ai8_temperature_controller.csv"),
@@ -585,9 +589,8 @@ void testSessionPackageInitializerCreatesIdenticalGroundAndSkyPackages()
     require(firstTextLine(readFileBytes(sessionPackageFilePath(ground.sessionDirectory, layout.laserTemperatureControllerCsvPath)))
                 == headerLine(laserTemperatureControllerCsvHeader()),
             "standard laser temperature controller header exists");
-    require(firstTextLine(readFileBytes(sessionPackageFilePath(ground.sessionDirectory, layout.systemTemperatureControllerCsvPath)))
-                == headerLine(systemTemperatureControllerCsvHeader()),
-            "standard system temperature controller header exists");
+    require(!laserTemperatureControllerCsvHeader().contains("ch2_") &&
+                laserTemperatureControllerCsvHeader().count(',') == 18, "only TC1 is exported");
     require(firstTextLine(readFileBytes(sessionPackageFilePath(ground.sessionDirectory, layout.waveformFeaturesCsvPath)))
                 == headerLine(waveformFeaturesCsvHeader()),
             "standard waveform features header exists");
@@ -626,6 +629,8 @@ void testSessionPackageInitializerCreatesIdenticalGroundAndSkyPackages()
                 groundTelemetry.value(QStringLiteral("baud")).isNull(),
             "device config unused telemetry fields are explicit nulls");
     const QJsonObject groundSensors = groundDeviceConfig.value(QStringLiteral("sensors")).toObject();
+    require(!groundSensors.contains("lidar") && !groundSensors.contains("system_temperature_controller"),
+            "removed sensors are absent from device configuration");
     const auto hc2aDevice = groundSensors.value(QStringLiteral("hc2a")).toObject();
     require(!groundSensors.contains(QStringLiteral("hmp")) && hc2aDevice.value("model") == "HC2A" &&
                 hc2aDevice.value("protocol") == "RO-ASCII RDD" && hc2aDevice.value("serial_format") == "8N1",
@@ -692,7 +697,6 @@ void testSessionManifestSchemaAndOriginCompatibility()
                       "manifest raw_files key sets match");
     require(groundJson.value(QStringLiteral("paths")).toObject().keys() == QStringList{
                 QStringLiteral("device_config"),
-                QStringLiteral("distance_raw"),
                 QStringLiteral("error_log"),
                 QStringLiteral("event_log"),
                 QStringLiteral("laser_temperature_controller_csv"),
@@ -702,8 +706,6 @@ void testSessionManifestSchemaAndOriginCompatibility()
                 QStringLiteral("pressure_raw"),
                 QStringLiteral("raw_format_document"),
                 QStringLiteral("sensor_summary_csv"),
-                QStringLiteral("system_temperature_controller_csv"),
-                QStringLiteral("system_temperature_controller_raw"),
                 QStringLiteral("temperature_humidity_raw"),
                 QStringLiteral("waveform_features_csv"),
                 QStringLiteral("waveform_peaks_csv"),
@@ -737,13 +739,15 @@ void testSessionManifestSchemaAndOriginCompatibility()
     require(counts.value(QStringLiteral("sensor_rows")).toString() == QStringLiteral("0") &&
                 counts.value(QStringLiteral("navigation_status_rows")).toString() == QStringLiteral("0") &&
                 counts.value(QStringLiteral("laser_temperature_controller_rows")).toString() == QStringLiteral("0") &&
-                counts.value(QStringLiteral("system_temperature_controller_rows")).toString() == QStringLiteral("0") &&
+                !counts.contains(QStringLiteral("system_temperature_controller_rows")) &&
                 counts.value(QStringLiteral("waveform_frames")).toString() == QStringLiteral("0") &&
                 counts.value(QStringLiteral("waveform_feature_rows")).toString() == QStringLiteral("0") &&
                 counts.value(QStringLiteral("event_rows")).toString() == QStringLiteral("0") &&
                 counts.value(QStringLiteral("error_rows")).toString() == QStringLiteral("0"),
             "zero counts remain present as strings");
     const QJsonObject rawFiles = groundJson.value(QStringLiteral("raw_files")).toObject();
+    require(!rawFiles.contains("distance") && !rawFiles.contains("system_temperature_controller"),
+            "removed sources are not advertised");
     for (const RawFileDefinition& definition : standardRawFileDefinitions())
     {
         const QJsonObject raw = rawFiles.value(definition.key).toObject();
@@ -766,12 +770,36 @@ void testSessionManifestSchemaAndOriginCompatibility()
     require(!recordingOriginFromString(QStringLiteral("air")).has_value(),
             "invalid recording origin is rejected");
 
+    SessionDeviceConfig oldConfig;
+    oldConfig.lidar.configured = true;
+    oldConfig.systemTemperatureController.configured = true;
+    oldConfig.fpgaConfiguration = {{"channels", QJsonArray{QJsonObject{{"bias", 17}}, QJsonObject{{"bias", 99}}}},
+                                   {"ai8", QJsonObject{{"channel", 2}}}};
+    const auto saved = sessionDeviceConfigToJson(oldConfig);
+    const auto sensors = saved.value("sensors").toObject();
+    const auto fpga = saved.value("fpga").toObject();
+    const auto channels = fpga.value("channels").toArray();
+    require(!sensors.contains("lidar") && !sensors.contains("system_temperature_controller") &&
+                !fpga.contains("ai8") && channels.size() == 1 && channels.at(0).toObject().value("bias") == 17,
+            "old settings cannot restore retired sensors or overwrite channel zero");
+    require(fpga.value("sensorParameters").toObject().value("66").toObject().value("navigationDevice") == 1,
+            "missing navigation selection defaults to BT982-K2");
+
     QJsonObject legacySky;
+    legacySky["raw_files"] = QJsonObject{{"lidar", QJsonObject{{"records", "2"}}},
+                                         {"ai8288", QJsonObject{{"record_count", "3"}}}};
     legacySky.insert(QStringLiteral("mode"), QStringLiteral("sky"));
     const SessionManifestParseResult legacySkyResult = sessionManifestFromJson(legacySky);
     require(legacySkyResult.success &&
                 legacySkyResult.manifest.recordingOrigin == RecordingOrigin::Sky,
             "legacy mode=sky parses as sky");
+
+    require(legacySkyResult.manifest.rawRecords.distance == 2 &&
+                legacySkyResult.manifest.rawRecords.systemTemperatureController == 3,
+            "legacy raw counts are readable without enabling these sources");
+    const auto rewritten = sessionManifestToJson(legacySkyResult.manifest).value("raw_files").toObject();
+    require(!rewritten.contains("distance") && !rewritten.contains("system_temperature_controller"),
+            "rewriting legacy metadata does not advertise removed sources");
 
     QJsonObject legacyGround;
     legacyGround.insert(QStringLiteral("session_name"), QStringLiteral("legacy_ground"));

@@ -20,9 +20,9 @@ enum class HeatMetric
     Humidity = 1,
     Temperature = 2,
     Pressure = 3,
-    ColumnWaterConcentration = 4, // 816 nm
+    ColumnWaterConcentration = 4, // Retired ID; never reuse as the in-situ metric.
     InSituWaterConcentration = 5, // 1368 nm
-    LidarDistance = 6             // SDFM300
+    LidarDistance = 6             // Retired ID.
 };
 
 enum class HeatPalette

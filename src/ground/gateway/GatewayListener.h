@@ -21,6 +21,9 @@ class QSslSocket;
 namespace VaporView::Ground::Gateway
 {
 
+bool isDesktopTarget(const QString& key);
+bool isGatewayDevice(SkyDeviceId id);
+
 // Shared between the telemetry producer and the network worker.
 struct GatewayListenerIngress
 {

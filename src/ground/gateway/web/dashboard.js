@@ -5,7 +5,7 @@ const dashboard = (() => {
   const byId = (id) => document.getElementById(id);
   const waves = new Map();
   const lastPaint = new WeakMap();
-  const fpgaChannels = [32, 33, 49, 48];
+  const fpgaChannels = [32, 48];
   const source = byId("wave-source");
   const tcp = byId("tcp-channel");
   const internalTimers = new Map();

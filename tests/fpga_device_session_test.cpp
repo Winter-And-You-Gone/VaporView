@@ -46,6 +46,12 @@ void validContinuousResponses(){
     QObject::connect(&session,&FpgaDeviceSession::ptbDataUpdated,[&](const PtbData &p){require(p.valid&&p.pressure_hpa>1014.5&&p.pressure_hpa<1014.7,"PTB millipascal converted to hPa");ptbUpdated=true;});
     require(session.ping("hello")==1,"PING sequence assigned");require(session.requestCapabilities()==2,"capability command queued");require(session.readRegisters(0x6600,2)==3,"READ command queued");
     session.poll();require(completed==3&&capabilitiesDone&&registersDone&&ptbUpdated,"padding and glued frames preserve completions and sensor data");
+    for(quint32 a:{0x2104u,0x3104u,0x4104u,0x5104u,0x6504u,0x6604u,0x6710u,0x6918u})
+        require(!session.writeRegisters(a,{1}) && !session.maskedWrite(a,1,1),"retired register writes never queued");
+    require(!session.sensorAction(1,1,0x45) && !session.sensorAction(1,1,0x46)
+        && !session.managementAction(12,0x47,{1,100}) && !session.motorSafetyAction(5),"retired control paths blocked");
+    require(!session.startAcquisition(1ULL<<49) && !session.commitConfig(1ULL<<33)
+        && !session.writeRegisters(0x50,{3}) && session.writeRepeatedRegister(0x6918,"TEC=?@").isEmpty(),"no CH1 or LC1 escape via low-level APIs");
     require(session.transport()->diagnostic().bytesWritten>0,"command bytes actually sent");session.close();
 }
 void continuousReceiveScheduling(){
@@ -193,7 +199,7 @@ void eventDrivenReceiveScheduling()
     });
     QElapsedTimer clock;
     clock.start();
-    const auto sequence = session.motorSafetyAction(5);
+    const auto sequence = session.motorSafetyAction(2);
     require(sequence && timer->isActive() && timer->interval() >= 5,
             "a command arms timeout checks while input is idle");
     QTimer watchdog;
@@ -230,6 +236,22 @@ void semanticRejections(){
     malformedResponse(0xfe,success()+"hell","PING echo cannot be truncated");
     malformedResponse(1,capability().left(27),"capability cannot omit trailing byte");
     malformedResponse(1,capability()+QByteArray(4,char(0)),"capability must match published layout exactly");
+}
+void replaySourceFiltering(){
+    FpgaDeviceSession session(std::make_unique<FpgaUsbReplayTransport>());
+    QVector<quint16> raw,readings,waves;
+    QObject::connect(&session,&FpgaDeviceSession::rawFrameReceived,[&](quint32,quint16 source,quint16,const QByteArray&){raw.append(source);});
+    QObject::connect(&session,&FpgaDeviceSession::sensorReadingReceived,[&](const FpgaSensor::Reading& reading){readings.append(reading.source);});
+    QObject::connect(&session,&FpgaDeviceSession::waveformCompleted,[&](const FpgaWave::CompletedStream& wave){waves.append(wave.source);});
+    session.setRawWaveFrameCapture(true,true);
+    QByteArray bytes;
+    for(quint16 source:{0x45,0x46,0x49,0x4a,0x40})bytes+=frame(FpgaVlp1::FrameType::Data,source,source,0x1100,pressure());
+    for(quint16 source:{0x21,0x31,0x20})bytes+=frame(FpgaVlp1::FrameType::Data,source,source,source==0x31?0x1001:0x1000,firstRawFragment(),100,7);
+    bytes+=frame(FpgaVlp1::FrameType::Data,100,0x40,0x1000,firstRawFragment());
+    bytes+=frame(FpgaVlp1::FrameType::Data,101,0x30,0x1000,firstRawFragment());
+    session.ingestReplayBytes(bytes);session.flushWaveforms();
+    require(raw==QVector<quint16>({0x40,0x20}) && readings==QVector<quint16>({0x40}) && waves==QVector<quint16>({0x20}),
+        "offline replay only publishes active data sources, including partial-wave evidence");
 }
 void partialWaveformsSurviveClose(){
     auto transport=std::make_unique<FpgaUsbReplayTransport>(frame(FpgaVlp1::FrameType::Data,1,0x20,0x1000,firstRawFragment(),100,7));
@@ -345,30 +367,30 @@ int main(int argc,char **argv){
         bool measuring=false;
         QObject::connect(&session,&FpgaDeviceSession::errorOccurred,[&](const QString &value){error=value;loop.quit();});
         QObject::connect(&session,&FpgaDeviceSession::waveformCompleted,[&](const FpgaWave::CompletedStream &s){
-            if(!measuring||s.source<0x30||s.source>0x31)return;
+            if(!measuring||s.source!=0x30)return;
             const int ch=s.source-0x30;++cycles[ch];partial[ch]+=s.partial;overflow[ch]+=s.overflow;continuity[ch]+=s.continuityError;
         });
         QObject::connect(&session,&FpgaDeviceSession::registerReadCompleted,[&](quint32,quint32 address,const QVector<quint32>& values){
             if(values.isEmpty())return;
-            if(address==0x5048||address==0x5148)drops[(address-0x5048)/0x100].append(values.front());
+            if(address==0x5048)drops[(address-0x5048)/0x100].append(values.front());
             std::printf("register %04x = %u\n",address,values.front());
         });
         require(session.open(),"open exclusive USB stream probe");
-        session.readRegisters(0x5004,1);session.readRegisters(0x5104,1);
+        session.readRegisters(0x5004,1);
         QTimer::singleShot(3000,&loop,[&]{
-            session.readRegisters(0x5048,1);session.readRegisters(0x5148,1);measuring=true;
+            session.readRegisters(0x5048,1);measuring=true;
         });
         QTimer::singleShot(23000,&loop,[&]{
-            measuring=false;session.readRegisters(0x5048,1);session.readRegisters(0x5148,1);
+            measuring=false;session.readRegisters(0x5048,1);
         });
         QTimer::singleShot(25000,&loop,&QEventLoop::quit);
         loop.exec();session.close();
         bool passed=error.isEmpty();
-        for(int ch=0;ch<2;++ch){
+        for(int ch=0;ch<1;++ch){
             const bool valid=drops[ch].size()==2;
             const quint32 delta=valid?drops[ch][1]-drops[ch][0]:0;
             std::printf("channel %d: cycles=%llu partial=%llu overflow=%llu continuity=%llu drops_valid=%d drops_delta=%u\n",
-                ch+1,cycles[ch],partial[ch],overflow[ch],continuity[ch],valid,delta);
+                ch,cycles[ch],partial[ch],overflow[ch],continuity[ch],valid,delta);
             passed=passed&&valid&&cycles[ch]>0&&delta==0&&overflow[ch]==0&&continuity[ch]==0;
         }
         if(!error.isEmpty())std::fprintf(stderr,"%s\n",qPrintable(error));
@@ -391,5 +413,5 @@ int main(int argc,char **argv){
         require(completed==3 && session.capabilities().valid,"PING, capabilities and register read complete");
         session.close();std::puts("hardware session probe passed");return 0;
     }
-    validContinuousResponses();continuousReceiveScheduling();commandResponseDoesNotWaitForIdleTimer();eventDrivenReceiveScheduling();semanticRejections();partialWaveformsSurviveClose();expiredWaveformsVisible();transportErrorRetainsDetail();boundedReadRetry();std::puts("fpga_device_session_test passed; software fixtures only");return 0;
+    validContinuousResponses();continuousReceiveScheduling();commandResponseDoesNotWaitForIdleTimer();eventDrivenReceiveScheduling();semanticRejections();replaySourceFiltering();partialWaveformsSurviveClose();expiredWaveformsVisible();transportErrorRetainsDetail();boundedReadRetry();std::puts("fpga_device_session_test passed; software fixtures only");return 0;
 }

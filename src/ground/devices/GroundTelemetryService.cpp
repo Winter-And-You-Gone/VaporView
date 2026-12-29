@@ -21,6 +21,12 @@ namespace VaporView
 namespace
 {
 constexpr int kCommandMaxRetries = 3;
+
+bool retiredDevice(SkyDeviceId id)
+{
+    return id == SkyDeviceId::Lidar || id == SkyDeviceId::Ai8TemperatureController ||
+           id == SkyDeviceId::Tec103Remote;
+}
 constexpr qint64 kBitRateWindowMs = 5000;
 
 void logCommandContext(const CommandMessage& command, const QString& event, LogLevel level,
@@ -125,7 +131,7 @@ bool GroundTelemetryService::open(const QString& portName, int baudRate)
         publishTelemetryLog(LogLevel::Warning,
                             QStringLiteral("telemetry.serial"),
                             QStringLiteral("ground_telemetry_serial_baud_invalid"),
-                            QStringLiteral("地面端遥测串口波特率必须为正整数。"),
+                            QStringLiteral("地面端数传串口波特率必须为正整数。"),
                             {{QStringLiteral("error_code"), QStringLiteral("INVALID_BAUD_RATE")},
                              {QStringLiteral("port"), portName},
                              {QStringLiteral("configured_baud"), baudRate}});
@@ -138,7 +144,7 @@ bool GroundTelemetryService::open(const QString& portName, int baudRate)
         publishTelemetryLog(LogLevel::Error,
                             QStringLiteral("telemetry.serial"),
                             QStringLiteral("ground_telemetry_serial_open_failed"),
-                            QStringLiteral("无法打开地面端遥测串口。"),
+                            QStringLiteral("无法打开地面端数传串口。"),
                             {{QStringLiteral("error_code"), QStringLiteral("GROUND_TELEMETRY_SERIAL_OPEN_FAILED")},
                              {QStringLiteral("port"), portName},
                              {QStringLiteral("baud"), baudRate}});
@@ -284,8 +290,27 @@ quint16 GroundTelemetryService::sendCommand(CommandId commandId, const QByteArra
     DeviceOperationRequest operation;
     const bool isDeviceOperation = commandId == CommandId::DeviceOperation &&
         TelemetryCodec::parseDeviceOperationRequest(payload, operation);
+    if (commandId == CommandId::DeviceOperation && !isDeviceOperation) return 0;
+    if (commandId == CommandId::ConnectDevice || commandId == CommandId::DisconnectDevice ||
+        commandId == CommandId::ReconnectDevice || commandId == CommandId::RebootDevice ||
+        commandId == CommandId::QueryDeviceStatus)
+    {
+        SkyDeviceId id;
+        if (TelemetryCodec::parseDeviceCommand(payload, id) && retiredDevice(id)) return 0;
+    }
+    if (commandId >= CommandId::SetTemperatureTarget && commandId <= CommandId::SetTemperatureStartupDelay)
+    {
+        TemperatureControllerCommand command;
+        if (!TelemetryCodec::parseTemperatureControllerCommand(payload, command) || command.channel != 1) return 0;
+    }
     if (isDeviceOperation)
     {
+        if (retiredDevice(operation.device_id) || operation.operation == DeviceOperation::WriteAi8ParameterChanges)
+            return 0;
+        if (operation.operation == DeviceOperation::FpgaControl) {
+            QJsonObject control;
+            if (!FpgaRemote::parseControl(operation.payload, control)) return 0;
+        }
         bool duplicate = device_requests_being_sent_.contains(operation.request_id) ||
             recently_rejected_operations_.contains(operation.request_id);
         for (auto it = pending_commands_.cbegin(); !duplicate && it != pending_commands_.cend(); ++it)
@@ -362,9 +387,7 @@ quint16 GroundTelemetryService::sendCommand(CommandId commandId, const QByteArra
             pending.retry_count = kCommandMaxRetries;
         }
     }
-    if (isDeviceOperation &&
-        ((operation.device_id == SkyDeviceId::Fpga && operation.operation == DeviceOperation::FpgaControl) ||
-         (remote_fpga_relay_ && operation.device_id == SkyDeviceId::Ai8TemperatureController && operation.operation != DeviceOperation::FactoryReset)))
+    if (isDeviceOperation && operation.device_id == SkyDeviceId::Fpga && operation.operation == DeviceOperation::FpgaControl)
     {
         pending.retry_interval_ms = 120000;
         pending.retry_count = kCommandMaxRetries; // Never replay hardware writes.
@@ -478,7 +501,7 @@ void GroundTelemetryService::onBytesReceived(const QByteArray& bytes)
         reportProtocolDiagnostic(LogLevel::Warning,
                                  QStringLiteral("protocol.crc"),
                                  QStringLiteral("telemetry_crc_or_version_error"),
-                                 QStringLiteral("遥测解码器拒绝了 CRC 或协议版本错误的数据帧。"),
+                                 QStringLiteral("数传解码器拒绝了 CRC 或协议版本错误的数据帧。"),
                                  {{QStringLiteral("total_errors"), static_cast<qulonglong>(crcErrors)},
                                   {QStringLiteral("delta"), static_cast<qulonglong>(crcErrors - last_logged_crc_errors_)}});
         last_logged_crc_errors_ = crcErrors;
@@ -491,7 +514,7 @@ void GroundTelemetryService::onBytesReceived(const QByteArray& bytes)
         reportProtocolDiagnostic(LogLevel::Warning,
                                  QStringLiteral("protocol.frame"),
                                  QStringLiteral("telemetry_frame_dropped"),
-                                 QStringLiteral("遥测解码器已丢弃过大或格式错误的数据帧。"),
+                                 QStringLiteral("数传解码器已丢弃过大或格式错误的数据帧。"),
                                  {{QStringLiteral("total_dropped"), static_cast<qulonglong>(droppedFrames)},
                                   {QStringLiteral("delta"), static_cast<qulonglong>(droppedFrames - last_logged_dropped_frames_)}});
         last_logged_dropped_frames_ = droppedFrames;
@@ -500,6 +523,7 @@ void GroundTelemetryService::onBytesReceived(const QByteArray& bytes)
     for (const TelemetryFrame& frame : frames)
     {
         if (receiveGeneration != link_generation_) break;
+        if (frame.type == MsgType::Ai8TemperatureControllerStatus) continue;
         emit frameReceived(frame);
         if (!self) return;
         if (receiveGeneration != link_generation_) break;
@@ -571,13 +595,17 @@ void GroundTelemetryService::dispatchFrame(const TelemetryFrame& frame)
         TelemetryBasic data;
         if (TelemetryCodec::parseBasicTelemetry(frame.payload, data))
         {
+            data.validity_flags &= ~(BasicHasLidar | BasicHasLegacyLidarStrength);
+            data.lidar_sample_us = 0;
+            data.lidar_distance_m = 0;
+            data.legacy_lidar_signal_strength = 0;
             emit basicTelemetryUpdated(data);
         }
         else
         {
             reportProtocolDiagnostic(LogLevel::Warning, QStringLiteral("protocol.parse"),
                                      QStringLiteral("telemetry_basic_parse_failed"),
-                                     QStringLiteral("无法解析 TelemetryBasic 遥测载荷。"),
+                                     QStringLiteral("无法解析 TelemetryBasic 数传载荷。"),
                                      {{QStringLiteral("message_type"), static_cast<int>(frame.type)},
                                       {QStringLiteral("payload_bytes"), frame.payload.size()}});
         }
@@ -594,7 +622,7 @@ void GroundTelemetryService::dispatchFrame(const TelemetryFrame& frame)
         {
             reportProtocolDiagnostic(LogLevel::Warning, QStringLiteral("protocol.parse"),
                                      QStringLiteral("waveform_downsampled_parse_failed"),
-                                     QStringLiteral("无法解析 WaveformDownsampled 遥测载荷。"),
+                                     QStringLiteral("无法解析 WaveformDownsampled 数传载荷。"),
                                      {{QStringLiteral("message_type"), static_cast<int>(frame.type)},
                                       {QStringLiteral("payload_bytes"), frame.payload.size()}});
         }
@@ -611,7 +639,7 @@ void GroundTelemetryService::dispatchFrame(const TelemetryFrame& frame)
         {
             reportProtocolDiagnostic(LogLevel::Warning, QStringLiteral("protocol.parse"),
                                      QStringLiteral("waveform_feature_parse_failed"),
-                                     QStringLiteral("无法解析 WaveformFeature 遥测载荷。"),
+                                     QStringLiteral("无法解析 WaveformFeature 数传载荷。"),
                                      {{QStringLiteral("message_type"), static_cast<int>(frame.type)},
                                       {QStringLiteral("payload_bytes"), frame.payload.size()}});
         }
@@ -623,13 +651,17 @@ void GroundTelemetryService::dispatchFrame(const TelemetryFrame& frame)
         if (TelemetryCodec::parseTelemetryStatus(frame.payload, status))
         {
             rtcm_observability_supported_ = status.rtcm_observability_version == 1;
+            status.devices.erase(std::remove_if(status.devices.begin(), status.devices.end(),
+                [](const auto& item) { return retiredDevice(item.device_id); }), status.devices.end());
+            status.raw_distance_record_count = 0;
+            status.raw_system_temperature_controller_record_count = 0;
             emit statusUpdated(status);
         }
         else
         {
             reportProtocolDiagnostic(LogLevel::Warning, QStringLiteral("protocol.parse"),
                                      QStringLiteral("telemetry_status_parse_failed"),
-                                     QStringLiteral("无法解析 TelemetryStatus 遥测载荷。"),
+                                     QStringLiteral("无法解析 TelemetryStatus 数传载荷。"),
                                      {{QStringLiteral("message_type"), static_cast<int>(frame.type)},
                                       {QStringLiteral("payload_bytes"), frame.payload.size()}});
         }
@@ -820,7 +852,7 @@ void GroundTelemetryService::dispatchFrame(const TelemetryFrame& frame)
         {
             reportProtocolDiagnostic(LogLevel::Warning, QStringLiteral("protocol.parse"),
                                      QStringLiteral("command_ack_parse_failed"),
-                                     QStringLiteral("无法解析 CommandAck 遥测载荷。"),
+                                     QStringLiteral("无法解析 CommandAck 数传载荷。"),
                                      {{QStringLiteral("message_type"), static_cast<int>(frame.type)},
                                       {QStringLiteral("payload_bytes"), frame.payload.size()}});
         }
@@ -837,7 +869,7 @@ void GroundTelemetryService::dispatchFrame(const TelemetryFrame& frame)
         {
             reportProtocolDiagnostic(LogLevel::Warning, QStringLiteral("protocol.parse"),
                                      QStringLiteral("sky_config_parse_failed"),
-                                     QStringLiteral("无法解析 SkyConfig JSON 遥测载荷。"),
+                                     QStringLiteral("无法解析 SkyConfig JSON 数传载荷。"),
                                      {{QStringLiteral("message_type"), static_cast<int>(frame.type)},
                                       {QStringLiteral("payload_bytes"), frame.payload.size()}});
         }
@@ -853,7 +885,7 @@ void GroundTelemetryService::dispatchFrame(const TelemetryFrame& frame)
         else
             reportProtocolDiagnostic(LogLevel::Warning, QStringLiteral("protocol.parse"),
                                      QStringLiteral("sky_config_context_parse_failed"),
-                                     QStringLiteral("无法解析 SkyConfigContext 遥测载荷。"),
+                                     QStringLiteral("无法解析 SkyConfigContext 数传载荷。"),
                                      {{QStringLiteral("payload_bytes"), frame.payload.size()}});
         break;
     }
@@ -868,7 +900,7 @@ void GroundTelemetryService::dispatchFrame(const TelemetryFrame& frame)
         {
             reportProtocolDiagnostic(LogLevel::Warning, QStringLiteral("protocol.parse"),
                                      QStringLiteral("sky_config_apply_result_parse_failed"),
-                                     QStringLiteral("无法解析 SkyConfigApplyResult JSON 遥测载荷。"),
+                                     QStringLiteral("无法解析 SkyConfigApplyResult JSON 数传载荷。"),
                                      {{QStringLiteral("message_type"), static_cast<int>(frame.type)},
                                       {QStringLiteral("payload_bytes"), frame.payload.size()}});
         }
@@ -941,7 +973,7 @@ void GroundTelemetryService::dispatchFrame(const TelemetryFrame& frame)
         {
             reportProtocolDiagnostic(LogLevel::Warning, QStringLiteral("protocol.parse"),
                                      QStringLiteral("serial_port_detection_result_parse_failed"),
-                                     QStringLiteral("无法解析串口自动识别结果遥测载荷。"),
+                                     QStringLiteral("无法解析串口自动识别结果数传载荷。"),
                                      {{QStringLiteral("message_type"), static_cast<int>(frame.type)},
                                       {QStringLiteral("payload_bytes"), frame.payload.size()}});
         }
@@ -953,13 +985,19 @@ void GroundTelemetryService::dispatchFrame(const TelemetryFrame& frame)
         if (TelemetryCodec::parseTemperatureControllerStatus(frame.payload, data))
         {
             data.timestamp = std::chrono::steady_clock::now();
+            data.channels[1] = {};
+            data.endpoints[1] = {};
+            if (data.direct) {
+                data.valid = data.endpoints[0].valid;
+                data.selectTec103(0);
+            }
             emit temperatureControllerStatusUpdated(data);
         }
         else
         {
             reportProtocolDiagnostic(LogLevel::Warning, QStringLiteral("protocol.parse"),
                                      QStringLiteral("temperature_controller_status_parse_failed"),
-                                     QStringLiteral("无法解析 TemperatureControllerStatus 遥测载荷。"),
+                                     QStringLiteral("无法解析 TemperatureControllerStatus 数传载荷。"),
                                      {{QStringLiteral("message_type"), static_cast<int>(frame.type)},
                                       {QStringLiteral("payload_bytes"), frame.payload.size()}});
         }
@@ -975,6 +1013,7 @@ void GroundTelemetryService::dispatchFrame(const TelemetryFrame& frame)
         if (contextual ? TelemetryCodec::parseDeviceOperationResponseContext(frame.payload, response, &extendedResult)
                        : TelemetryCodec::parseDeviceOperationResponse(frame.payload, response))
         {
+            if (retiredDevice(response.device_id) || response.operation == DeviceOperation::WriteAi8ParameterChanges) break;
             bool matched = false;
             for (auto it = pending_commands_.begin(); it != pending_commands_.end(); ++it)
             {
@@ -1070,29 +1109,14 @@ void GroundTelemetryService::dispatchFrame(const TelemetryFrame& frame)
         {
             reportProtocolDiagnostic(LogLevel::Warning, QStringLiteral("protocol.parse"),
                                      QStringLiteral("device_operation_response_parse_failed"),
-                                     QStringLiteral("无法解析 DeviceOperationResponse 遥测载荷。"),
+                                     QStringLiteral("无法解析 DeviceOperationResponse 数传载荷。"),
                                      {{QStringLiteral("message_type"), static_cast<int>(frame.type)},
                                       {QStringLiteral("payload_bytes"), frame.payload.size()}});
         }
         break;
     }
     case MsgType::Ai8TemperatureControllerStatus:
-    {
-        Ai8TemperatureControllerProtocol::LiveData data;
-        if (TelemetryCodec::parseAi8TemperatureControllerStatus(frame.payload, data))
-        {
-            emit ai8TemperatureControllerStatusUpdated(data);
-        }
-        else
-        {
-            reportProtocolDiagnostic(LogLevel::Warning, QStringLiteral("protocol.parse"),
-                                     QStringLiteral("ai8_temperature_controller_status_parse_failed"),
-                                     QStringLiteral("无法解析 AI-8288 遥测载荷。"),
-                                     {{QStringLiteral("message_type"), static_cast<int>(frame.type)},
-                                      {QStringLiteral("payload_bytes"), frame.payload.size()}});
-        }
         break;
-    }
     case MsgType::LogEvent:
     {
         LogRecord record;
@@ -1117,7 +1141,7 @@ void GroundTelemetryService::dispatchFrame(const TelemetryFrame& frame)
         {
             reportProtocolDiagnostic(LogLevel::Warning, QStringLiteral("protocol.parse"),
                                      QStringLiteral("log_event_parse_failed"),
-                                     QStringLiteral("无法解析 LogEvent 遥测载荷。"),
+                                     QStringLiteral("无法解析 LogEvent 数传载荷。"),
                                      {{QStringLiteral("message_type"), static_cast<int>(frame.type)},
                                       {QStringLiteral("payload_bytes"), frame.payload.size()}});
         }
@@ -1133,7 +1157,8 @@ void GroundTelemetryService::dispatchFrame(const TelemetryFrame& frame)
     {
         FpgaSensor::Reading reading;
         quint64 sourceHostUs = 0;
-        if (FpgaRemote::parseSensor(frame.payload, reading, &sourceHostUs)) emit fpgaSensorUpdated(reading,sourceHostUs);
+        if (FpgaRemote::parseSensor(frame.payload, reading, &sourceHostUs) &&
+            reading.source >= 0x40 && reading.source <= 0x44) emit fpgaSensorUpdated(reading,sourceHostUs);
         break;
     }
     case MsgType::InternalEnvironment:
@@ -1147,13 +1172,13 @@ void GroundTelemetryService::dispatchFrame(const TelemetryFrame& frame)
     case MsgType::FpgaCycleFeature:
     {
         FpgaWave::CompletedStream stream;quint64 host=0;
-        if(FpgaRemote::parseCycleFeature(frame.payload,host,stream))emit fpgaCycleFeatureUpdated(host,stream);
+        if (FpgaRemote::parseCycleFeature(frame.payload,host,stream) && stream.source == 0x30) emit fpgaCycleFeatureUpdated(host,stream);
         break;
     }
     case MsgType::FpgaWaveformPreview:
     {
         FpgaWave::CompletedStream stream;
-        if (FpgaRemote::parseWaveformPreview(frame.payload, stream)) emit fpgaWaveformUpdated(stream);
+        if (FpgaRemote::parseWaveformPreview(frame.payload, stream) && (stream.source == 0x20 || stream.source == 0x30)) emit fpgaWaveformUpdated(stream);
         break;
     }
     case MsgType::Heartbeat:
@@ -1162,7 +1187,7 @@ void GroundTelemetryService::dispatchFrame(const TelemetryFrame& frame)
     case MsgType::Error:
         reportProtocolDiagnostic(LogLevel::Error, QStringLiteral("protocol.error"),
                                  QStringLiteral("telemetry_error_frame_received"),
-                                 QStringLiteral("已收到遥测 Error 帧。"),
+                                 QStringLiteral("已收到数传 Error 帧。"),
                                  {{QStringLiteral("error_code"), QStringLiteral("TELEMETRY_ERROR_FRAME")},
                                   {QStringLiteral("payload_hex"), QString::fromLatin1(frame.payload.toHex())},
                                   {QStringLiteral("payload_bytes"), frame.payload.size()}});
@@ -1170,7 +1195,7 @@ void GroundTelemetryService::dispatchFrame(const TelemetryFrame& frame)
     default:
         reportProtocolDiagnostic(LogLevel::Warning, QStringLiteral("protocol.unknown"),
                                  QStringLiteral("unknown_telemetry_message_type"),
-                                 QStringLiteral("已收到未知遥测消息类型。"),
+                                 QStringLiteral("已收到未知数传消息类型。"),
                                  {{QStringLiteral("message_type"), static_cast<int>(frame.type)},
                                   {QStringLiteral("payload_bytes"), frame.payload.size()}});
         break;
@@ -1275,7 +1300,7 @@ void GroundTelemetryService::attachLinkSignals()
         publishTelemetryLog(LogLevel::Warning,
                             QStringLiteral("telemetry.link"),
                             QStringLiteral("ground_telemetry_link_error"),
-                            QStringLiteral("地面端遥测链路异常（%1）：%2").arg(endpointDescription(), systemError),
+                            QStringLiteral("地面端数传链路异常（%1）：%2").arg(endpointDescription(), systemError),
                             {{QStringLiteral("reason_code"), QStringLiteral("GROUND_TELEMETRY_LINK_ERROR")},
                              {QStringLiteral("system_error"), systemError}});
     });

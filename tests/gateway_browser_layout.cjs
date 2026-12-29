@@ -9,6 +9,8 @@ async function checkGatewayLayout(browser, origin) {
   await page.route("**/app.js", (route) => route.fulfill({ contentType: "text/javascript", body: "" }));
   try {
     await page.goto(origin);
+    assert.deepEqual(await page.locator("#fpga-plots canvas").evaluateAll(nodes => nodes.map(node => node.id)), ["wave-32", "wave-48"]);
+    assert.equal(await page.locator("#reading-distance").count(), 0);
     await page.evaluate(() => {
       dashboard.waveform({ source: "fpga", channel: 48, valid: true, points: [
         { harmonics: true, h1: 1, h2: 4 }, { harmonics: true, h1: 3, h2: 2 },
@@ -62,7 +64,7 @@ async function checkGatewayLayout(browser, origin) {
           fill("trend-window", "03:29:59–03:30:59 UTC · 60 秒");
           fill("trend-latest-value", "0.20514437364975271");
           fill("trend-latest-quality", "样本无效 · 质量位 4294967295 · 断开前样本");
-          fill("latest-measurement", "通道 49 · 0.20514437364975271 native · 2026-11-20T03:29:59.123456Z · 质量位 4294967295");
+          fill("latest-measurement", "通道 48 · 0.20514437364975271 native · 2026-11-20T03:29:59.123456Z · 质量位 4294967295");
           for (const reading of document.querySelectorAll(".reading-value")) reading.textContent = "−123.456789";
           for (const [id, count] of [["device-rows", 8], ["measurement-rows", 50]]) {
             const table = document.getElementById(id);

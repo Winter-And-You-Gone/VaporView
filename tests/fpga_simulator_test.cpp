@@ -115,22 +115,21 @@ void trajectory()
 }
 void soundingProfile()
 {
-    double previousColumn=0, previousPressure=102000;
+    double previousPressure=102000;
     for(int h=0;h<=200;h+=10) {
         const auto air=Sounding::observeAt(3,30.242,120.135,h,SimulatorDataMode::Realistic);
         const double vapor=Sounding::saturationHpa(air.temperatureC)*air.humidityPct/100;
         check(std::abs(air.concentrationPpmv-vapor*1e8/air.pressurePa)<1e-6,"Buck water mole fraction");
         check(std::abs(air.inSitu1368-0.1*air.concentrationPpmv)<=4,"in-situ optical path");
-        check(air.column816>previousColumn && air.pressurePa<previousPressure,"column increases and pressure decreases");
+        check(air.pressurePa<previousPressure,"pressure decreases");
         check(std::abs(air.cabinHumidityPct*Sounding::saturationHpa(air.cabinC)/100-vapor)<1e-8,"ventilated cabin vapor pressure");
-        previousColumn=air.column816;
         previousPressure=air.pressurePa;
     }
-    check(previousColumn>5.6e6 && previousColumn<6.3e6 && previousPressure>98900 && previousPressure<99200,"causeway summit column and pressure");
+    check(previousPressure>98900 && previousPressure<99200,"causeway summit pressure");
 }
 
 // Compare complete, decoded cycles and their co-timed sensor readings during takeoff.
-// RunningDemo enables both DLIAs and the environmental sensors as on a configured board.
+// RunningDemo enables DLIA0 and the environmental sensors as on a configured board.
 double scanVariance(FpgaSimulatorDataMode mode)
 {
     const bool realistic = mode == FpgaSimulatorDataMode::Realistic;
@@ -141,28 +140,22 @@ double scanVariance(FpgaSimulatorDataMode mode)
     FpgaWave::Assembler assembler;
     FpgaSensor::FpgaSensorAdapter adapter;
     QVector<double> peaks;
-    double firstHeight = 0, lastHeight = 0, firstPressure = 0, lastPressure = 0;
-    bool secondChannel = false;
-    quint64 takeoffTick = 0;
     QThread::msleep(350); // Board clock is already running before the first acquisition.
     wait([&] {
         QByteArray chunk;
         while (transport->read(chunk, 16384)>0) {
             for (const auto &f : parser.feed(reinterpret_cast<const uint8_t*>(chunk.constData()),chunk.size())) {
                 const auto &h = f.header;
-                if (!takeoffTick) takeoffTick=h.timestamp;
-                const double time=h.timestamp/1e8;
-                const double height=6-fpgaSimulatorNavigationAt(time).downM+0.35*std::sin(time/2.7);
-                if (h.source == 0x30 || h.source == 0x31) {
+                check(h.source!=0x31 && h.source!=0x21 && h.source!=0x45 && h.source!=0x46,"no retired streams");
+                if (h.source == 0x30) {
                     const auto wave = assembler.accept({h.source,h.message,h.flags,h.cycleId,h.timestamp,bytes(f.payload)});
                     if (!wave) continue;
                     const auto feature = FpgaWave::normalizedCycleFeature(*wave);
                     check(feature.validPoints==wave->totalPoints && feature.peak>0.003 && feature.peak<0.4,
-                          "all decoded samples are finite and both channels are within calibration");
-                    if (h.source==0x30) peaks.push_back(feature.peak);
-                    else secondChannel = true;
+                          "all decoded samples are finite and CH0 is within calibration");
+                    peaks.push_back(feature.peak);
                     if (realistic) {
-                        check(h.source==0x30 ? feature.peak>0.17 && feature.peak<0.22 : feature.peak>0.008 && feature.peak<0.012,
+                        check(feature.peak>0.17 && feature.peak<0.22,
                               "decoded low-altitude West Lake peaks have wavelength-specific scales");
                         const auto &points = wave->dliaPoints;
                         const int n = int(points.size());
@@ -173,25 +166,16 @@ double scanVariance(FpgaSimulatorDataMode mode)
                             check(a.h2==b.h2, "symmetric normalized 2f scan");
                         }
                     }
-                } else if (h.source==0x40 || h.source==0x43 || h.source==0x45) {
+                } else if (h.source==0x40 || h.source==0x43) {
                     const auto reading = adapter.accept(FpgaSensor::FpgaSensorDecoder::decode(bytes(f.payload),h.source,
                         h.message,h.flags,h.timestamp)).reading;
-                    if (h.source==0x45) {
-                        check(reading.distanceMm.has_value(), "decoded range");
-                        lastHeight = *reading.distanceMm/1000.;
-                        if (!firstHeight) firstHeight=lastHeight;
-                        if (realistic) check(std::abs(lastHeight-height)<0.05, "radar follows sounding within 5 cm");
-                    } else {
-                        check(reading.pressurePa.has_value(), "decoded and compensated pressure");
-                        lastPressure=*reading.pressurePa;
-                        if (!firstPressure) firstPressure=lastPressure;
-                        if (realistic) check(std::abs(lastPressure-(101434+(h.source==0x43 ? 22 : 0)))<12,
-                                             "both barometers follow the pressure-height law");
-                    }
+                    check(reading.pressurePa.has_value(), "decoded and compensated pressure");
+                    if (realistic) check(std::abs(*reading.pressurePa-(101434+(h.source==0x43 ? 22 : 0)))<12,
+                                         "both barometers follow the pressure-height law");
                 }
             }
         }
-        return peaks.size()>=32 && secondChannel;
+        return peaks.size()>=32;
     }, "collect 32 complete sounding cycles");
     double sum=0, squares=0;
     for (double peak : peaks) { sum+=peak; squares+=peak*peak; }
@@ -203,6 +187,12 @@ void protocol()
     auto transport=makeFpgaUsbSimulator(nullptr,FpgaSimulatorStartup::RunningDemo);check(transport->open(),"simulator opens without hardware");
     check(!transport->diagnostic().hardwareBackendAvailable && transport->diagnostic().fields.value("mode")=="simulation",
           "transport truthfully identifies simulation");
+    // Exercise the explicit EPSILON option while other tests cover default BT982.
+    for(quint32 enabled:{0u,1u}) {
+        if(enabled)transport->write(bytes(FpgaVlp1::buildWriteReg(902,0x6280,{0})));
+        transport->write(bytes(FpgaVlp1::buildFrame(FpgaVlp1::FrameType::Command,901+enabled*2,0x42,11,
+            {1,0,0,0,quint8(enabled),0,0,0})));
+    }
     FpgaVlp1::StreamParser parser;FpgaSensor::FpgaSensorAdapter adapter;FpgaWave::Assembler assembler;
     QSet<quint16> sensors,waves;QSet<quint8> epsilonIds;EpsilonData epsilonData;
     bool bmp=false,navigation=false;
@@ -216,7 +206,7 @@ void protocol()
                 check(sample.reading.validity.structure && sample.reading.validity.crc,"valid TLV or FDILink wire payload");
                 if(sample.reading.validity.measurement)sensors.insert(f.header.source);
                 if(f.header.source==0x43)bmp=sample.reading.pressurePa.has_value();
-                if(sample.epsilon) {
+                if(sample.epsilon && sample.reading.epsilonMessageId) {
                     epsilonIds.insert(*sample.reading.epsilonMessageId);epsilonData=*sample.epsilon;
                     navigation|=sample.navigationValid&&sample.utcValid;
                 }
@@ -227,9 +217,9 @@ void protocol()
             }
         }
     };
-    wait([&]{collect();return sensors.size()==8&&sensors.contains(0x41)&&sensors.contains(0x4a)&&!sensors.contains(0x48)&&waves.contains(0x30)&&waves.contains(0x31)&&bmp&&navigation
+    wait([&]{collect();return sensors==QSet<quint16>{0x40,0x41,0x42,0x43,0x44}&&waves==QSet<quint16>{0x30}&&bmp&&navigation
         &&epsilonIds.size()==14&&epsilonData.ecef_packet_rate_hz>0;},
-         "eight production sensors including RD105, HC2A, calibrated BMP and valid EPSILON navigation traverse the actual decoder");
+         "five active sensors including PTB, HC2A, calibrated BMP and valid EPSILON navigation traverse the actual decoder");
     check(epsilonIds==QSet<quint8>({0x39,0x40,0x41,0x42,0x50,0x51,0x53,0x59,0x5a,0x5c,0x5d,0x5f,0x63,0x64}),
         "all supported core EPSILON navigation messages traverse real FDILink frames");
     check(epsilonData.device_info_valid&&epsilonData.hardware_name=="EPSILON2"&&epsilonData.firmware_name=="SIM",
@@ -286,61 +276,32 @@ void currentFirmwareContract()
         return value(exchange(FpgaVlp1::buildFrame(FpgaVlp1::FrameType::Command,++sequence,source,message,p)));
     };
     check(value(exchange(FpgaVlp1::buildGetCapabilities(++sequence)),24)==0x29,"old HCD2 profile retains its original extension word");
-    check(read(0x6500)==0x00450200 && read(0x6510)==460800,"SDFM300 revision and default baud match firmware");
-    check(action(0x45,11,1,0)==0 && read(0x6508)==2,"SDFM300 READY remains set when reception is disabled");
-    for(quint32 rate:{9600u,19200u,38400u,115200u,230400u,256000u,460800u})
-        check(write(0x6510,rate)==0 && read(0x6510)==rate,"SDFM300 accepts every documented baud");
-    check(write(0x6510,500000)==7 && write(0x651c,1)==6 && write(0x6504,4)==7,
-        "SDFM300 rejects old baud, measurement writes and unsupported commit");
-    for(quint32 address:{0x6514u,0x6518u,0x6544u,0x654cu,0x6550u,0x6558u})
-        check(value(exchange(FpgaVlp1::buildReadReg(++sequence,address,1)))==5 && write(address,1)==5,
-            "withdrawn TFA register reads and writes fail");
-    check(action(0x45,11,32)==13 && action(0x45,11,33,1)==13,"legacy TFA actions are unsupported");
-    check(action(0x45,11,1,1)==0 && write(0x6510,115200)==8 && action(0x45,11,1,0)==0,
-        "SDFM300 requires reception disabled before changing baud");
+    for(int src:{0x45,0x46,0x49})check(action(src,11,1,1)!=0,"retired sensors cannot start");
+    for(quint32 a:{0x2104u,0x3104u,0x4104u,0x5104u,0x6504u,0x6604u,0x6904u})
+        check(write(a,1)!=0,"retired register cannot start a simulated module");
     check(read(0x6100)==0x00410106&&read(0x614c)==0x48434432&&read(0x6114)==99&&read(0x6118)==0,"HC2A identity, HCD2 signature and discovery defaults match firmware");
     check(action(0x41,11,16)==14&&action(0x41,11,2)==14&&write(0x6134,0)==6&&write(0x6104,5)==7,
         "HC2A rejects obsolete HMP compensation and commit without changing diagnostics");
     check(write(0x6114,240)==7&&write(0x6118,2)==7,"HC2A rejects HMP address and serial format");
     check(value(exchange(FpgaVlp1::buildReadReg(++sequence,0x6668,1)))==5&&write(0x6680,1)==5,
         "withdrawn AI8 scanning and parameter addresses are absent");
-    check(read(0x6800)==0x00480100&&read(0x6900)==0x00490100&&read(0x683c)==256,
-        "LC pages identify raw UART modules instead of historical RD105");
+    check(read(0x6800)==0x00480100&&read(0x683c)==256,"LC0 identifies raw UART module");
     check(value(exchange(FpgaVlp1::buildReadReg(++sequence,0x681c,1)))==11&&action(0x48,11,18)==4,
         "empty LC receive reads and historical RD105 actions are rejected");
-    check(read(0x6200)==0x00420102 && read(0x6280)==0 && read(0x6210)==921600,"navigation starts in EPSILON mode");
+    check(read(0x6200)==0x00420102 && read(0x6280)==1 && read(0x6210)==115200,"navigation starts in BT982 mode");
     check(write(0x6280,2)==7 && write(0x6280,1)==0 && read(0x6280)==1 && read(0x6210)==115200,"BT982 selection restores its UART baud");
     check(write(0x6280,0)==0 && read(0x6210)==921600,"switching back restores EPSILON baud");
     check(read(0x1000)==0x00020200&&read(0x1044)==0&&read(0x1060)==0&&write(0x1078,1)==7,
         "PPS snapshot starts unqualified and cannot guess a UTC anchor");
-    check(read(0x6700)==0x00470200&&read(0x6714)==100&&read(0x6718)==500000&&read(0x671c)==1000000&&read(0x6730)==4,
-        "DM422 revision and fixed pulse timing match production firmware");
-    for(qint32 pulses:{-10000,10000})check(write(0x6710,quint32(pulses))==0&&qint32(read(0x6710))==pulses,
-        "DM422 target register accepts both signed 10000-pulse bounds");
-    for(qint32 pulses:{0,-10001,10001})check(write(0x6710,quint32(pulses))==7&&read(0x6710)==10000,
-        "DM422 rejects zero and out-of-range targets without changing the accepted target");
-    check(write(0x6714,1000)==0&&read(0x6714)==1000&&read(0x6718)==50000,
-        "1000 Hz produces a 50000-tick half-period at 100 MHz");
-    check(write(0x6714,1001)==7&&read(0x6714)==1000&&write(0x6718,10)==6&&action(0x47,12,1,40)==11,
-        "DM422 rejects out of range configuration, writes to pulse timing and unarmed movement");
-    check(write(4,1)==0&&action(0x47,12,5)==0&&action(0x47,12,4,1)==0&&action(0x47,12,1,40)==0,
-        "real heartbeat and enable arm an explicit finite movement");
-    check(read(0x6708)&8,"finite movement reports busy before completion");events(450);
-    check(read(0x6724)==40&&read(0x6728)==0&&(read(0x673c)&4),"finite movement completes and counts output pulses");
-    events(1700);check((read(0x673c)&8)&&!(read(0x673c)&1),"two seconds without host heartbeat faults and releases DM422");
-    check(action(0x47,12,5)==0&&action(0x47,12,1,40)==11,"a recovered heartbeat cannot replay movement through a latched fault");
-    check(action(0x47,12,4,0)==0&&action(0x47,12,4,1)==0&&(read(0x673c)&1),"explicit disable and enable restore DM422 after watchdog fault");
-    for(qint32 pulses:{-10000,10000}) {
-        check(action(0x47,12,1,quint32(pulses))==0&&qint32(read(0x6710))==pulses&&(read(0x6708)&8),
-            "armed DM422 starts either signed 10000-pulse request");
-        check(action(0x47,12,2)==0&&!(read(0x6708)&8),"STOP can interrupt a 10000-pulse request without waiting for completion");
-    }
+    check(write(0x6710,40)!=0 && action(0x47,12,5)!=0 && action(0x47,12,4,1)!=0 && action(0x47,12,1,40)!=0,
+        "simulated DM422 cannot be armed or moved");
+    check(!action(0x47,12,2) && !action(0x47,12,4,0),"STOP and disable are safe");
     transport->close();
     auto historical=makeFpgaUsbSimulator(nullptr,FpgaSimulatorStartup::Idle,FpgaSimulatorFirmware::HistoricalExtensions);
     check(historical->open(),"historical extension fixture remains explicit and separate");
     historical->write(bytes(FpgaVlp1::buildGetCapabilities(++sequence)));QByteArray part;historical->read(part,16384);
     const auto frames=FpgaVlp1::StreamParser{}.feed(reinterpret_cast<const std::uint8_t*>(part.constData()),part.size());
-    check(frames.size()==1&&value(frames.front().payload,24)==0x3f,"historical extension coverage uses an explicit 0x3f profile");
+    check(frames.size()==1&&value(frames.front().payload,24)==0x29,"historical extension coverage uses the active capability subset");
 }
 void controls()
 {
@@ -361,15 +322,8 @@ void controls()
     controller.connectDevice("simulation://fpga","simulator");
     const auto idle=[&]{check(failure.isEmpty(),qPrintable(failure));return controller.ready()&&!controller.busy();};
     wait(idle,"real controller handshake and connection recovery complete");
-    const auto lidarCommand=[&](quint32 status,quint32 count) {
-        const auto values=controller.hardwareValues();
-        check(values.value(0x6564)==status && values.value(0x6568)==count,"SDFM300 command direction and completed frame count");
-    };
-    lidarCommand(2,1);
-    controller.setSensorEnabled(0x45,true);wait(idle,"SDFM300 starts");lidarCommand(6,2);
-    controller.setSensorEnabled(0x45,false);wait(idle,"SDFM300 stops");lidarCommand(2,3);
-    check(!(controller.hardwareValues().value(0x6504)&1),"stop gates SDFM300 receiver");
-    for(quint16 source:{0x40,0x41,0x42,0x43,0x44,0x45,0x46}) {
+    check(controller.hardwareValues().value(0x6280)==1,"BT982 selected at startup");
+    for(quint16 source:{0x40,0x41,0x42,0x43,0x44}) {
         controller.connectSensor({{"op","sensor"},{"source",source},{"enabled",true}});wait(idle,"explicit sensor startup");
     }
     check(connectionLog.fields.value("file").toString().endsWith("FpgaDeviceController.cpp") &&
@@ -377,12 +331,9 @@ void controls()
           connectionLog.fields.value("line").toInt()>0,
           "FPGA connection result keeps the business call location before signal forwarding");
     controller.applyConfiguration(desired,"wms");wait(idle,"apply WMS configuration before output");
-    for(int ch=0;ch<2;++ch){controller.setDac(ch,true);wait(idle,"explicit DAC startup");}
+    for(int ch=0;ch<1;++ch){controller.setDac(ch,true);wait(idle,"explicit DAC startup");}
     controller.setAcquisition(true);wait(idle,"explicit acquisition startup");
-    wait([&]{return sensors.size()==7&&waves.size()==2;},"controller receives six sensors and both DLIA channels");
-    controller.setTemperature(-2.5);wait(idle,"signed AI8 setpoint transaction completes");
-    check(qint16(controller.hardwareValues().value(0x6654))==-25&&controller.hardwareValues().value(0x6648)==1,
-          "AI8 setpoint confirmation and readback are observable");
+    wait([&]{return sensors.size()==5 && waves==QSet<quint16>{0x30};},"controller receives five sensors and DLIA0 only");
     auto config=FpgaControlConfig{};config.wms[0].scanMilliHz=125000;config.dlia[0].outputRateHz=5000;
     config.backend="simulator";
     config.wms[0].scanAmplitude=0;config.wms[0].sineAmplitude=0;config.wms[0].bias=0x10000000;
@@ -391,12 +342,12 @@ void controls()
           "actual register readbacks reflect applied configuration");
     controller.setAcquisition(true);wait(idle,"acquisition starts through normal controller commands");
     controller.setRawEnabled(true);wait(idle,"RAW upload starts");
-    wait([&]{return waves.contains(0x20)&&waves.contains(0x21);},"multi-fragment RAW cycles complete on both channels");
+    wait([&]{return waves.contains(0x20)&&!waves.contains(0x21);},"multi-fragment RAW cycles complete on ADC0 only");
     check(configuredRaw,"applied scan frequency, amplitudes and DC bias change actual generated ADC bytes");
     controller.setWaveform(0,false);wait(idle,"channel one WMS stops independently");
     controller.setDac(0,false);wait(idle,"channel one DAC stops independently");
-    check(controller.hardwareValues().value(0x2004)==0&&controller.hardwareValues().value(0x2104)==1&&
-          controller.hardwareValues().value(0x3004)==0&&controller.hardwareValues().value(0x3104)==1,
+    check(controller.hardwareValues().value(0x2004)==0&&controller.hardwareValues().value(0x2104)==0&&
+          controller.hardwareValues().value(0x3004)==0&&controller.hardwareValues().value(0x3104)==0,
           "WMS and DAC preserve channel two state");
     controller.setSensorEnabled(0x40,false);wait(idle,"PTB disable commits");
     check(controller.hardwareValues().value(0x6004)==0,"sensor control changes actual enable register");
@@ -415,7 +366,7 @@ void controls()
         });
     controller.disconnectDevice();check(!controller.ready(),"disconnect clears readiness");
     QObject::disconnect(capture);
-    check(shutdownWrites==QVector<quint32>{0x6560,0x6504},"USB shutdown sends SDFM300 stop before disabling reception");
+    check(shutdownWrites.isEmpty(),"shutdown never accesses SDFM300");
     controller.connectDevice("simulation://fpga","simulator");wait(idle,"simulator reconnect performs a fresh handshake");
     controller.disconnectDevice();
 }
@@ -451,7 +402,7 @@ void selectiveControls()
         if(m.reading.source==0x42 && m.epsilonPositionTime)navMessage=m.reading.message;
     });
     for(int device:{1,0}) {
-        controller.connectSensor({{"op","sensor"},{"source",0x42},{"enabled",true},{"baud",device?921600:115200},
+        controller.connectSensor({{"op","sensor"},{"source",0x42},{"enabled",true},{"baud",device?115200:921600},
                                   {"parameters",QJsonObject{{"navigationDevice",device}}}});
         wait(idle,"navigation device selected and enabled");
         wait([&]{return navMessage==(device?0x1202:0x1200);},"selected navigation device supplies position");
@@ -466,37 +417,6 @@ void selectiveControls()
         "opening USB preserves stopped and running sensors instead of power-cycling the board");
     check(pingTicks.size()==2&&pingTicks.last()>pingTicks.first(),"protocol responses preserve the board timebase across host reconnects");
     controller.disconnectDevice();
-}
-
-void controllerMotorWatchdog()
-{
-    FpgaDeviceController controller(makeFpgaUsbSimulator());
-    controller.connectDevice("simulation://fpga","simulator");
-    const auto idle=[&]{return controller.ready()&&!controller.busy();};
-    wait(idle,"motor integration starts from an idle current board");
-    check(!(controller.hardwareValues().value(4)&1),"cold simulated board has its system gate closed");
-    controller.executeOperation({{"op","motor_config"},{"frequency",20}});wait(idle,"motor integration configures a finite low speed move");
-    controller.executeOperation({{"op","motor"},{"action",4},{"value",1}});wait(idle,"explicit motor enable opens the system gate and establishes heartbeat");
-    check((controller.hardwareValues().value(4)&1)&&(controller.hardwareValues().value(0x673c)&1),
-        "cold start enables the actual core through the global system gate");
-    int heartbeats=0;QObject observer;
-    QObject::connect(&controller,&FpgaDeviceController::rawCommand,&observer,[&](quint64,const QByteArray& data) {
-        FpgaVlp1::StreamParser parser;
-        for(const auto& frame:parser.feed(reinterpret_cast<const std::uint8_t*>(data.constData()),data.size()))
-            if(frame.header.message==12&&frame.header.source==0x47&&frame.payload.size()==8&&qFromLittleEndian<quint32>(frame.payload.data())==5)++heartbeats;
-    });
-    QTimer hostHeartbeat,readback;hostHeartbeat.setInterval(200);readback.setInterval(100);
-    QObject::connect(&hostHeartbeat,&QTimer::timeout,&observer,[&]{controller.executeOperation({{"op","motor_heartbeat"}});});
-    QObject::connect(&readback,&QTimer::timeout,&observer,[&]{if(idle())controller.refresh();});
-    hostHeartbeat.start();readback.start();
-    controller.executeOperation({{"op","motor"},{"action",1},{"value",40}});
-    wait([&]{return controller.hardwareValues().value(0x6724)==40&&bool(controller.hardwareValues().value(0x673c)&4);},
-        "real host timer heartbeats keep a move longer than two seconds alive");
-    check(heartbeats>=9&&!(controller.hardwareValues().value(0x673c)&8),"controller forwards real host leases during periodic readbacks");
-    hostHeartbeat.stop();const int sent=heartbeats;
-    wait([&]{return bool(controller.hardwareValues().value(0x673c)&8);},"read-only polling cannot prevent the two second motor watchdog");
-    check(heartbeats==sent&&!(controller.hardwareValues().value(0x673c)&1),"controller never fabricates heartbeat when the host timer stops");
-    readback.stop();controller.disconnectDevice();
 }
 
 struct Child
@@ -522,7 +442,7 @@ quint16 startSimulator(Child& child, const QTemporaryDir& directory, const QStri
     child.process.start(executable, arguments);
     check(child.process.waitForStarted(5000), qPrintable(program + " failed to start"));
     const auto endpoint = QStringLiteral("%1:%2").arg(expectedHost).arg(port);
-    const auto listening = QStringLiteral("TCP 遥测服务端已开始监听：%1。").arg(endpoint).toUtf8();
+    const auto listening = QStringLiteral("TCP 数传服务端已开始监听：%1。").arg(endpoint).toUtf8();
     QByteArray output;
     wait([&] {
         output += child.process.readAll();
@@ -591,17 +511,18 @@ void processTest()
     operation({{"op","connect"},{"backend","auto"},{"locator","simulation://fpga"}});
     wait([&]{return status.value("ready").toBool()&&!status.value("busy").toBool();},
          "standalone simulated board completes its requested handshake");
-    for(quint16 source:{0x40,0x41,0x42,0x43,0x44,0x45,0x46})operation({{"op","sensor"},{"source",source},{"enabled",true}});
+    for(quint16 source:{0x40,0x41,0x43,0x44})operation({{"op","sensor"},{"source",source},{"enabled",true}});
+    operation({{"op","sensor"},{"source",0x42},{"enabled",true},{"parameters",QJsonObject{{"navigationDevice",0}}}});
     operation({{"op","acquisition"},{"enabled",true}});
-    wait([&]{return sensors.size()==7&&waves.size()==2&&basic&&position;},
+    wait([&]{return sensors.size()==5&&waves.size()==1&&basic&&position;},
         "explicit startup yields sensors, waveforms and valid EPSILON position/velocity through SkyCore telemetry");
-    operation({{"op","temperature"},{"celsius",32.5}});
+    operation({{"op","sensor"},{"source",0x4a},{"enabled",true}});
     operation({{"op","raw"},{"enabled",true}});
-    wait([&]{return waves.contains(0x20)&&waves.contains(0x21);},"RAW previews cross process and telemetry boundaries");
+    wait([&]{return waves.contains(0x20)&&!waves.contains(0x21);},"RAW previews cross process and telemetry boundaries");
     remote.requestSkyConfig();
     wait([&] { return !skyConfig.isEmpty(); }, "read live Sky settings");
-    for (auto source : {0x20, 0x21, 0x30, 0x31})
-        check(previews.value(source).previewStride == 10, "all four FPGA sources inherit the common stride");
+    for (auto source : {0x20, 0x30})
+        check(previews.value(source).previewStride == 10, "both active FPGA sources inherit the common stride");
     auto waveConfig = skyConfig["wave_tcp"].toObject();
     waveConfig["downsample_ratio"] = 5;
     skyConfig["wave_tcp"] = waveConfig;
@@ -611,7 +532,7 @@ void processTest()
     skyConfig["telemetry"] = rates;
     remote.sendCommand(CommandId::SetSkyConfig, QJsonDocument(skyConfig).toJson(QJsonDocument::Compact));
     wait([&] {
-        for (auto source : {0x20, 0x21, 0x30, 0x31}) {
+        for (auto source : {0x20, 0x30}) {
             const auto& frame = previews.value(source);
             const int stride = source < 0x30 ? 5 : 3;
             if (frame.previewStride != stride || frame.previewIntervalMs != (source < 0x30 ? 250 : 500) ||
@@ -619,7 +540,7 @@ void processTest()
                 return false;
         }
         return true;
-    }, "running SkyCore applies default ADC and independent DLIA settings through to Ground on both channels");
+    }, "running SkyCore applies default ADC and independent DLIA settings through to Ground on CH0");
     IndependentCalibrationTest::Rig calibration;
     calibration.service->ensureSimulationFile();calibration.service->synchronize();
     QJsonObject calibrationSnapshot;QString calibrationError;
@@ -628,7 +549,7 @@ void processTest()
     remote.sendCommand(CommandId::StartRecording,QJsonDocument(calibrationSnapshot).toJson(QJsonDocument::Compact));
     wait([&]{return status.value("recording_state").toInt()==1;},"recording becomes active");
     sensors.clear();waves.clear();
-    wait([&]{return sensors.size()==7&&waves.size()==4&&fullCyclePeakReceived&&
+    wait([&]{return sensors.size()==5&&waves.size()==2&&fullCyclePeakReceived&&
         status.value("recording_statistics").toObject().value("waveform_frames").toString().toULongLong()>5;},
          "recording saves complete harmonic cycles while bounded previews carry full-cycle peaks");
     const auto session=status.value("session_directory").toString();
@@ -638,9 +559,14 @@ void processTest()
     check(!QFile::exists(session+"/raw/fpga_vlp1.dat") && !QFile::exists(session+"/sensors/fpga_frames.jsonl"),
           "new process recordings do not retain communication archives");
     for (const auto* path : {"session.json","sensors/sensor_summary.csv","sensors/navigation_status.csv",
-        "sensors/waveform_features.csv","sensors/system_temperature_controller.csv","config/device_config.json",
+        "sensors/waveform_features.csv","sensors/laser_temperature_controller.csv","config/device_config.json",
         "logs/event_log.csv","calibration_snapshot.json","calibration_concentrations.jsonl"})
         check(QFileInfo(session+'/'+path).size()>0,path);
+    check(!QFile::exists(session+"/sensors/system_temperature_controller.csv"),"no retired AI8 file is generated");
+    QFile temperature(session+"/sensors/laser_temperature_controller.csv");
+    check(temperature.open(QIODevice::ReadOnly),"laser controller CSV is readable");
+    const auto header=temperature.readLine();
+    check(header.contains("ch1_measured_c") && !header.contains("ch2_"),"recording exposes only the in-situ TEC103");
     QFile rawFile(session+"/raw/waveform.dat");check(rawFile.open(QIODevice::ReadOnly),"common waveform file exists");
     const auto index=SessionRawDat::scan(rawFile);check(index.success()&&index.records.size()>5,"generated harmonic records scan");
     QSet<quint16> savedChannels;
@@ -662,7 +588,7 @@ void processTest()
         savedChannels.insert(layout.channel);
         check(layout.storedPoints==layout.originalPoints&&!Session::harmonicSamples(bytes,6).isEmpty(),"generated full-resolution H1/H2 can normalize on demand");
     }
-    check(savedChannels==QSet<quint16>({0x20,0x21,0x30,0x31}),"Sky records both ADC and both DLIA channels");
+    check(savedChannels==QSet<quint16>({0x20,0x30}),"Sky records ADC0 and DLIA0 only");
     QFile features(session+"/sensors/waveform_features.csv");check(features.open(QIODevice::ReadOnly),"generated feature file exists");
     check(features.readAll().trimmed().split('\n').size()==harmonicFrames+1,"one persisted normalized feature per generated harmonic cycle");
     operation({{"op","disconnect"}});operation({{"op","connect"},{"backend","auto"},{"locator","simulation://fpga"}});
@@ -678,7 +604,7 @@ int main(int argc,char** argv)
     try { if(app.arguments().contains("--process"))processTest();else {trajectory();soundingProfile();
         const double realisticVariance=scanVariance(FpgaSimulatorDataMode::Realistic);
         check(scanVariance(FpgaSimulatorDataMode::Random)>10*realisticVariance, "random peaks have markedly higher variance");
-        protocol();currentFirmwareContract();controls();selectiveControls();controllerMotorWatchdog();}
+        protocol();currentFirmwareContract();controls();selectiveControls();}
         std::cout<<"FPGA simulator test passed\n";return 0; }
     catch(const std::exception& e){std::cerr<<"FAIL: "<<e.what()<<'\n';return 1;}
 }

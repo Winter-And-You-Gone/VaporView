@@ -19,6 +19,7 @@
 #include <QSaveFile>
 #include <QSet>
 #include <QTextStream>
+#include <QTemporaryDir>
 #include <QtEndian>
 
 #include <algorithm>
@@ -88,10 +89,18 @@ QString csvLine(const QStringList& fields)
     return escaped.join(',') + '\n';
 }
 
+bool retiredColumn(const QString& name)
+{
+    const auto key = name.trimmed().toLower();
+    return key.startsWith("lidar_") || key.startsWith("sdfm300_") || key.startsWith("ai8_") ||
+           key.startsWith("ai8288_") || key.startsWith("lc1_") || key.contains("816nm");
+}
+
 QJsonObject csvFields(const QStringList& headers, const QStringList& fields)
 {
     QJsonObject row;
-    for (qsizetype i = 0; i < headers.size(); ++i) row.insert(headers[i], fields[i]);
+    for (qsizetype i = 0; i < headers.size(); ++i)
+        if (!retiredColumn(headers[i])) row.insert(headers[i], fields[i]);
     return row;
 }
 
@@ -149,6 +158,7 @@ Result visitCsv(const QString& path, Category category, Range range, const Reade
         : QStringList{"host_time_us", "epsilon_time_us"});
     if (!error.isEmpty() || timeIndex < 0 || QSet<QString>(headers.begin(), headers.end()).size() != headers.size())
         return corrupt(QStringLiteral("Invalid CSV header: %1").arg(path));
+    const int channelIndex = Csv::findHeaderIndex(headers, {"channel_id", "fpga_channel"});
     const int sequenceIndex = Csv::findHeaderIndex(headers, {"waveform_sequence"});
     quint64 ordinal = 0, selected = 0, lineNumber = 1;
     while (!stream.atEnd()) {
@@ -163,6 +173,11 @@ Result visitCsv(const QString& path, Category category, Range range, const Reade
         if (!error.isEmpty() || fields.size() != headers.size() || !timeOk ||
             (!sequenceText.isEmpty() && !sequenceOk))
             return corrupt(QStringLiteral("Invalid CSV row %1: %2").arg(lineNumber).arg(path));
+        if (channelIndex >= 0) {
+            const auto channel = fields.at(channelIndex).trimmed();
+            const auto id = channel.toUInt(nullptr, 0);
+            if (id == 0x31 || id == 0x21) continue;
+        }
         const auto index = ordinal++;
         if (!contains(range, timestamp)) continue;
         if (!visitor({index, timestamp, sequenceOk ? std::optional<quint64>(sequence) : std::nullopt,
@@ -229,6 +244,7 @@ Result Reader::open(const QString& sessionDirectory)
         {"sensor_rate_hz", md.sensorExportRateHz}, {"waveform_rate_hz", md.waveformExportRateHz},
         {"waveform_mode", md.waveformExportMode}};
     for (const auto& source : sources) {
+        if (source.category == Category::DistanceRaw) continue;
         const auto path = Session::resolveSessionPath(context, source.kind);
         if (!contained(state->directory, path.absolutePath))
             return corrupt(QStringLiteral("Unsafe Session data path: %1").arg(path.relativePath));
@@ -251,6 +267,22 @@ Result Reader::open(const QString& sessionDirectory)
             options.expectedSourceId = Raw::kSourceWaveform;
             state->waveIndex = Raw::scan(file, options);
             state->waveformStatus = inspectRaw(state->waveIndex);
+            // Filter before assigning public ordinals; retain on-disk sequences and offsets.
+            // Leave malformed records for waveform() to report with their original error.
+            state->waveIndex.records.removeIf([&](const Raw::RawRecordIndex& entry) {
+                const auto& h = entry.header;
+                if (h.recordType == Raw::kRecordTypeAdc) {
+                    Session::AdcLayout adc;
+                    return Session::parseAdcHeader(readAt(file, entry.payloadOffset, Session::kAdcHeaderSize),
+                                                   h.payloadSize, adc) && adc.channel != 0x20;
+                }
+                if (h.recordType == Raw::kRecordTypeHarmonicPair) {
+                    Session::HarmonicLayout layout;
+                    return Session::parseHarmonicLayout(readAt(file, entry.payloadOffset, Session::kHarmonicHeaderSize),
+                                                        h.payloadSize, layout) && layout.channel != 0x30;
+                }
+                return false;
+            });
             state->waveCount = quint64(state->waveIndex.records.size());
             tryLegacy = state->waveIndex.status == Raw::RawReadStatus::NotUnifiedFormat ||
                 (state->waveformStatus && state->waveCount == 0);
@@ -369,7 +401,7 @@ Result Reader::State::waveform(quint64 ordinal, Record& record, Waveform* data) 
     if (!file.open(QIODevice::ReadOnly | QIODevice::Unbuffered)) return ioError(file);
     if (h.recordType == Raw::kRecordTypeAdc) {
         Session::AdcLayout adc;
-        if (!Session::parseAdcHeader(readAt(file, index.payloadOffset, Session::kAdcHeaderSize), h.payloadSize, adc))
+        if (!Session::parseAdcHeader(readAt(file, index.payloadOffset, Session::kAdcHeaderSize), h.payloadSize, adc) || adc.channel != 0x20)
             return corrupt(QStringLiteral("Invalid FPGA ADC header"));
         record.fields["encoding"] = adc.format ? "uint32" : "int32";
         record.fields["channel_id"] = adc.channel; record.fields["adc_bits"] = adc.bits;
@@ -388,7 +420,7 @@ Result Reader::State::waveform(quint64 ordinal, Record& record, Waveform* data) 
     if (h.recordType == Raw::kRecordTypeHarmonicPair) {
         Session::HarmonicLayout layout;
         const auto prefix = readAt(file, index.payloadOffset, Session::kHarmonicHeaderSize);
-        if (!Session::parseHarmonicLayout(prefix, h.payloadSize, layout))
+        if (!Session::parseHarmonicLayout(prefix, h.payloadSize, layout) || layout.channel != 0x30)
             return corrupt(QStringLiteral("Invalid FPGA waveform layout at ordinal %1").arg(ordinal));
         record.fields["encoding"] = layout.sampleType == Session::HarmonicSampleType::Int32 ? "int32" : "float64";
         record.fields["channel_id"] = layout.channel;
@@ -475,10 +507,15 @@ Result Reader::visit(Category category, Range range, const Visitor& visitor) con
         return {Status::Ok, state_->waveformStatus.message, selected};
     }
     if (category == Category::Concentrations) {
-        return concentrationResult(Calibration::visitSessionConcentrations(path, [&](quint64 ordinal, const QJsonObject& row) {
-            return visitor({ordinal, row["host_time_us"].toString().toULongLong(),
-                            row["waveform_sequence"].toString().toULongLong(), row});
-        }, range.firstUs, range.lastUs));
+        quint64 ordinal = 0;
+        const auto scan = Calibration::visitSessionConcentrations(path, [&](quint64, const QJsonObject& row) {
+            if (row["fpga_channel"] != 0x30 || row["wavelength_nm"] != 1368) return true;
+            return emitRecord({ordinal++, row["host_time_us"].toString().toULongLong(),
+                               row["waveform_sequence"].toString().toULongLong(), row});
+        });
+        auto result = concentrationResult(scan);
+        result.records = selected;
+        return result;
     }
     if (const auto source = state_->rawSources.value(category); source) {
         QFile file(path);
@@ -522,8 +559,23 @@ Result Reader::exportTo(Category category, Range range, const QString& directory
         const auto index = filename + ".quick.json";
         if (!contained(target, index) || QFileInfo::exists(index))
             return {Status::InvalidArgument, QStringLiteral("Export destination already exists or is unsafe: %1").arg(index)};
-        return concentrationResult(Calibration::exportSessionConcentrations(
-            state_->paths.value(category), filename, range.firstUs, range.lastUs));
+        // Keep the signed calibration snapshot intact. Stage only the selected optical lane
+        // outside the source Session, then use the existing streaming package writer.
+        QTemporaryDir staging;
+        if (!staging.isValid()) return {Status::IoError, staging.errorString()};
+        const auto snapshot = staging.filePath("calibration_snapshot.json");
+        QFile rows(staging.filePath("calibration_concentrations.jsonl"));
+        if (!rows.open(QIODevice::WriteOnly)) return ioError(rows);
+        const auto scanned = visit(category, {}, [&](const Record& record) {
+            const auto bytes = jsonLine(record.fields);
+            return rows.write(bytes) == bytes.size();
+        });
+        if (!rows.flush() || rows.error() != QFileDevice::NoError) return ioError(rows);
+        rows.close();
+        if (!scanned) return scanned;
+        QFile original(state_->paths.value(category));
+        if (!original.copy(snapshot)) return ioError(original);
+        return concentrationResult(Calibration::exportSessionConcentrations(snapshot, filename, range.firstUs, range.lastUs));
     }
     QSaveFile file(filename);
     file.setDirectWriteFallback(false);
@@ -534,6 +586,7 @@ Result Reader::exportTo(Category category, Range range, const QString& directory
         if (!source.open(QIODevice::ReadOnly | QIODevice::Text)) return ioError(source);
         QTextStream stream(&source);
         headers = Csv::parseCsvLine(stream.readLine());
+        headers.removeIf(retiredColumn);
         if (!write(file, csvLine(headers).toUtf8())) return ioError(file);
     }
     Result issue;

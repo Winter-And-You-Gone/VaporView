@@ -15,13 +15,9 @@ namespace
 
 constexpr double kPi = 3.14159265358979323846;
 constexpr int kUiTestGnssCycleIntervalMs = 3000;
-constexpr qint64 kUiTestLidarWideDistanceStartMs = 3000;
-constexpr qint64 kUiTestLidarDistanceCycleIntervalMs = 3000;
-constexpr qint64 kUiTestLidarWideDistanceDurationMs = 2000;
 constexpr double kUiTestTemperaturePidAmplitudeC = 1.25;
 constexpr double kUiTestTemperaturePidAngularRate = 1.35;
 constexpr double kUiTestTemperaturePidDampingPerSecond = 0.125;
-constexpr double kUiTestAi8TemperatureTargetC = 25.0;
 
 struct UiTestGnssStatus
 {
@@ -110,22 +106,8 @@ const UiTestGnssStatus& uiTestGnssStatus(qint64 elapsedMs)
         bucket % static_cast<qint64>(kUiTestGnssCycle.size()))];
 }
 
-bool uiTestLidarUsesWideDistance(qint64 elapsedMs)
-{
-    const qint64 nonNegativeElapsedMs = std::max<qint64>(0, elapsedMs);
-    if (nonNegativeElapsedMs < kUiTestLidarWideDistanceStartMs)
-    {
-        return false;
-    }
-
-    return (nonNegativeElapsedMs - kUiTestLidarWideDistanceStartMs) %
-               kUiTestLidarDistanceCycleIntervalMs <
-        kUiTestLidarWideDistanceDurationMs;
-}
-
 double uiTestTemperatureMeasurement(double target,
                                     double seconds,
-                                    std::size_t channelIndex,
                                     bool outputEnabled)
 {
     if (!std::isfinite(target))
@@ -133,16 +115,15 @@ double uiTestTemperatureMeasurement(double target,
         return target;
     }
 
-    const double channelPhase = static_cast<double>(channelIndex) * 0.35;
     if (!outputEnabled)
     {
-        return target + std::sin(seconds * 0.55 + channelPhase) * 0.35;
+        return target + std::sin(seconds * 0.55) * 0.35;
     }
 
     const double dampedOscillation =
         kUiTestTemperaturePidAmplitudeC *
         std::exp(-kUiTestTemperaturePidDampingPerSecond * seconds) *
-        std::sin(kUiTestTemperaturePidAngularRate * seconds - kPi / 2.0 + channelPhase);
+        std::sin(kUiTestTemperaturePidAngularRate * seconds - kPi / 2.0);
     return target + dampedOscillation;
 }
 
@@ -347,9 +328,9 @@ void UiTestDataModel::applyTemperatureCommand(
     CommandId command,
     const TemperatureControllerCommand& payload)
 {
-    const int channelIndex = std::clamp<int>(payload.channel, 1, 2) - 1;
-    TemperatureControllerChannelData& channel =
-        temperature_state_.channels[static_cast<std::size_t>(channelIndex)];
+    if (payload.channel != 1 || (payload.device_id != SkyDeviceId::Tec103InSitu &&
+                                 payload.device_id != SkyDeviceId::TemperatureController)) return;
+    auto& channel = temperature_state_.channels[0];
     switch (command)
     {
     case CommandId::SetTemperatureTarget:
@@ -627,62 +608,20 @@ UiTestSnapshot UiTestDataModel::snapshot(qint64 elapsedMs) const
             : "UI test data stalled";
     }
 
-    result.lidar.valid = connected(deviceState(SkyDeviceId::Lidar)) && !stalled;
-    result.lidar.timestamp = timestamp;
-    const double lidarDistanceBaseM = uiTestLidarUsesWideDistance(nonNegativeElapsedMs)
-        ? 297.0
-        : 120.0;
-    result.lidar.distance_m = lidarDistanceBaseM + std::sin(seconds * 0.7) * 2.5;
-    if (!result.lidar.valid)
-    {
-        result.lidar.error_message = "UI test data stalled";
-    }
-
-    result.temperature = temperature_state_;
-    result.temperature.valid = connected(deviceState(SkyDeviceId::TemperatureController)) && !stalled;
-    result.temperature.timestamp = timestamp;
-    result.temperature.internal_temperature_c = 31.5 + slow * 0.6;
-    for (std::size_t index = 0; index < result.temperature.channels.size(); ++index)
-    {
-        TemperatureControllerChannelData& channel = result.temperature.channels[index];
-        const double target = channel.target_temperature_c;
-        channel.measured_temperature_c = uiTestTemperatureMeasurement(
-            target, seconds, index, channel.output_enabled);
-        channel.output_percent = channel.output_enabled ? 32.0 + 8.0 * medium : 0.0;
-        channel.output_current_a = channel.output_enabled ? channel.output_percent * 0.012 : 0.0;
-        channel.sensor_resistance_ohm = 10000.0 + channel.measured_temperature_c * 18.0;
-    }
-    for (int index = 0; index < 2; ++index) {
-        auto sample = result.temperature;
-        sample.valid = !stalled && connected(deviceState(index ? SkyDeviceId::Tec103Remote : SkyDeviceId::Tec103InSitu));
-        sample.channels[0] = sample.channels[index];
-        result.temperature.updateTec103(index, sample);
-    }
+    auto sample = temperature_state_;
+    sample.valid = connected(deviceState(SkyDeviceId::Tec103InSitu)) && !stalled;
+    sample.timestamp = timestamp;
+    sample.internal_temperature_c = 31.5 + slow * 0.6;
+    auto& channel = sample.channels[0];
+    channel.measured_temperature_c = uiTestTemperatureMeasurement(
+        channel.target_temperature_c, seconds, channel.output_enabled);
+    channel.output_percent = channel.output_enabled ? 32.0 + 8.0 * medium : 0.0;
+    channel.output_current_a = channel.output_enabled ? channel.output_percent * 0.012 : 0.0;
+    channel.sensor_resistance_ohm = 10000.0 + channel.measured_temperature_c * 18.0;
+    result.temperature.updateTec103(0, sample);
     if (!result.temperature.valid)
     {
         result.temperature.error_message = "UI test temperature data stalled";
-    }
-
-    result.ai8Temperature.valid =
-        connected(deviceState(SkyDeviceId::Ai8TemperatureController)) && !stalled;
-    result.ai8Temperature.controlStatesValid = result.ai8Temperature.valid;
-    result.ai8Temperature.setpointsValid = result.ai8Temperature.valid;
-    result.ai8Temperature.setpointsC.fill(kUiTestAi8TemperatureTargetC);
-    result.ai8Temperature.controlStates.fill(
-        Ai8TemperatureControllerProtocol::ChannelControlState::ApidOutput);
-    for (int index = 0; index < Ai8TemperatureControllerProtocol::kChannelCount; ++index)
-    {
-        result.ai8Temperature.measuredC[static_cast<std::size_t>(index)] =
-            uiTestTemperatureMeasurement(kUiTestAi8TemperatureTargetC,
-                                         seconds,
-                                         static_cast<std::size_t>(index),
-                                         true);
-    }
-    if (!result.ai8Temperature.valid)
-    {
-        result.ai8Temperature.errorMessage = stalled
-            ? QStringLiteral("UI test AI-8 data stalled")
-            : QStringLiteral("UI test AI-8 device disconnected");
     }
 
     result.rawWaveform.reserve(512);
@@ -705,7 +644,7 @@ UiTestSnapshot UiTestDataModel::snapshot(qint64 elapsedMs) const
     result.waveformFeature.original_point_count = 512;
     result.waveformFeature.search_start_index = 80;
     result.waveformFeature.search_end_index = 430;
-    result.waveformFeature.channel_id = 4;
+    result.waveformFeature.channel_id = 0x30;
     result.waveformFeature.peak = static_cast<float>(0.55 + slow * 0.04);
     result.waveformFeature.mean = 0.16f;
     result.waveformFeature.rms = 0.24f;
@@ -722,7 +661,6 @@ UiTestSnapshot UiTestDataModel::snapshot(qint64 elapsedMs) const
     result.imuRateHz = result.imu.valid ? boundedRandom(sampleElapsedMs, 3, 190.0, 240.0) : 0.0;
     result.ptbRateHz = result.ptb.valid ? boundedRandom(sampleElapsedMs, 4, 100.0, 135.0) : 0.0;
     result.hc2aRateHz = result.hc2a.valid ? boundedRandom(sampleElapsedMs, 5, 100.0, 135.0) : 0.0;
-    result.lidarRateHz = result.lidar.valid ? (uiTestLidarUsesWideDistance(nonNegativeElapsedMs) ? 50.0 : 1000.0) : 0.0;
     result.temperatureRateHz = result.temperature.valid ? boundedRandom(sampleElapsedMs, 7, 100.0, 130.0) : 0.0;
     result.waveformFeatureRateHz = waveFresh ? boundedRandom(sampleElapsedMs, 8, 110.0, 160.0) : 0.0;
     result.telemetryStatusRateHz = !stalled ? boundedRandom(sampleElapsedMs, 9, 100.0, 130.0) : 0.0;
@@ -741,17 +679,13 @@ int UiTestDataModel::deviceIndex(SkyDeviceId device)
     case SkyDeviceId::Epsilon: return 0;
     case SkyDeviceId::Ptb: return 1;
     case SkyDeviceId::Hc2a: return 2;
-    case SkyDeviceId::Lidar: return 3;
-    case SkyDeviceId::WaveTcp: return 4;
-    case SkyDeviceId::Tec103Remote: return 9;
+    case SkyDeviceId::WaveTcp: return 3;
     case SkyDeviceId::Tec103InSitu:
-    case SkyDeviceId::TemperatureController: return 5;
-    case SkyDeviceId::Ai8TemperatureController: return 6;
-    case SkyDeviceId::Bmp390: return 7;
-    case SkyDeviceId::Sht45: return 8;
-    case SkyDeviceId::All: return -1;
+    case SkyDeviceId::TemperatureController: return 4;
+    case SkyDeviceId::Bmp390: return 5;
+    case SkyDeviceId::Sht45: return 6;
+    default: return -1;
     }
-    return -1;
 }
 
 void UiTestDataModel::resetTemperatureState(bool outputEnabled)
@@ -762,27 +696,24 @@ void UiTestDataModel::resetTemperatureState(bool outputEnabled)
     temperature_state_.rs485_baud_index = 1;
     temperature_state_.controller_mode = 1;
     temperature_state_.overtemp_output_mode = 1;
-    for (std::size_t index = 0; index < temperature_state_.channels.size(); ++index)
-    {
-        TemperatureControllerChannelData& channel = temperature_state_.channels[index];
-        channel.target_temperature_c = index == 0 ? 25.0 : 27.0;
-        channel.measured_temperature_c = channel.target_temperature_c;
-        channel.output_percent = outputEnabled ? 32.0 : 0.0;
-        channel.output_current_a = outputEnabled ? channel.output_percent * 0.012 : 0.0;
-        channel.output_mode = 1;
-        channel.output_enabled = outputEnabled;
-        channel.max_output_percent = 80;
-        channel.auto_pid_mode = 1;
-        channel.overtemp_upper_c = 45.0;
-        channel.overtemp_lower_c = -10.0;
-        channel.temperature_slope_c_per_s = 0.5;
-        channel.startup_delay_s = 3;
-        channel.sensor_resistance_ohm = 10450.0;
-        channel.kp = 120;
-        channel.ki = 30;
-        channel.kd = 5;
-        channel.sensor_model = 0;
-    }
+    auto& channel = temperature_state_.channels[0];
+    channel.target_temperature_c = 25.0;
+    channel.measured_temperature_c = channel.target_temperature_c;
+    channel.output_percent = outputEnabled ? 32.0 : 0.0;
+    channel.output_current_a = outputEnabled ? channel.output_percent * 0.012 : 0.0;
+    channel.output_mode = 1;
+    channel.output_enabled = outputEnabled;
+    channel.max_output_percent = 80;
+    channel.auto_pid_mode = 1;
+    channel.overtemp_upper_c = 45.0;
+    channel.overtemp_lower_c = -10.0;
+    channel.temperature_slope_c_per_s = 0.5;
+    channel.startup_delay_s = 3;
+    channel.sensor_resistance_ohm = 10450.0;
+    channel.kp = 120;
+    channel.ki = 30;
+    channel.kd = 5;
+    channel.sensor_model = 0;
 }
 
 } // namespace VaporView::Ground::Devices

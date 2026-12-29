@@ -13,7 +13,7 @@ using namespace IndependentCalibrationTest;
 int main(int argc,char **argv)
 {
     QCoreApplication app(argc,argv);
-    for (int wave : {816, 1368}) {
+    for (int wave : {1368}) {
         Rig rig;
         const QString formula = QStringLiteral("CL = (6895R − 1364) ppm·m");
         rig.service->generateManualFile("manual", wave, formula);
@@ -47,7 +47,7 @@ int main(int argc,char **argv)
         check(rig.service->view().error && rig.service->view().files == files, "reject nonlinear input without writing a file");
     }
     {
-        Rig rig;rig.task(816,QStringLiteral("ppmv·m"),37.5);
+        Rig rig;rig.task(1368,QStringLiteral("ppmv·m"),37.5);
         rig.service->addStage(100,500);rig.service->synchronize();rig.pair(2,4);
         const QJsonObject channel{{"polarity", -1}, {"cutoffHz", 250}, {"scanMilliHz", 75000},
                                   {"dac", QJsonObject{{"offset", -12}}}};
@@ -59,7 +59,7 @@ int main(int argc,char **argv)
         check(rig.service->view().project.stages[0].evidenceRuns.isEmpty(), "no recording before stable start");
         rig.service->startStage(0);rig.service->synchronize();
         VaporView::FpgaWave::CompletedStream adc;
-        adc.source = 0x21; adc.message = 0x1000; adc.rate = 1000000; adc.adcBits = 24; adc.totalPoints = 1;
+        adc.source = 0x20; adc.message = 0x1000; adc.rate = 1000000; adc.adcBits = 24; adc.totalPoints = 1;
         adc.complete = true; adc.fragmentFirstPoints = {0}; adc.fragmentPointCounts = {1}; adc.pointBytes = QByteArray(4, 0x12);
         rig.service->recordAdc(1700000000000000ULL, adc);
         registers.insert(QString::number(0x4024), 10); // Drop counter, not a setting.
@@ -72,8 +72,8 @@ int main(int argc,char **argv)
         rig.now+=500;rig.pair(2,4);
         rig.stage(200,4,8,500);rig.service->fitProject();rig.service->generateFile("original");rig.service->synchronize();
         auto view=rig.service->view();check(view.files.size()==1,"original file generated");
-        const auto file=view.files.first();const auto original=read(file);const auto fit=view.project.fits[816].parameters;
-        auto stage=view.project.stages[0];check(stage.samples[816].size()==1,"only the cycle after stable start enters the fit");
+        const auto file=view.files.first();const auto original=read(file);const auto fit=view.project.fits[1368].parameters;
+        auto stage=view.project.stages[0];check(stage.samples[1368].size()==1,"only the cycle after stable start enters the fit");
         const QString dir=rig.root.filePath("calibrations/evidence");
         const QString run=stage.evidenceRuns.first().toString();const auto timeline=read(QDir(dir).filePath(run+".jsonl"));
         check(!timeline.contains("\"device\"") && !timeline.contains("\"backend\"") && timeline.contains("adcRateHz"),
@@ -90,21 +90,21 @@ int main(int argc,char **argv)
         check(stage.adcFiles.contains(run+".waves") && original.contains((run+".waves").toUtf8()) &&
               !QFileInfo::exists(QDir(dir).filePath(run+".adc.dat")) &&
               VaporView::Session::CalibrationWaves::samplePage(QDir(dir).filePath(run+".waves"),0,0,"ADC")["has_dlia"].toBool(), "generated calibration references recorded ADC samples");
-        for(const auto& event:{"sensor","stable_start","collecting","complete","37.5","registers"})
+        for(const auto& event:{"sensor","stable_start","collecting","complete","0.1","registers"})
             check(timeline.contains(event),event);
         rig.bus.setDevice(false,{});rig.service->openProject(file,false);rig.service->synchronize();
         check(rig.service->view().project.stages[0].acquisitionSettings == saved, "reopening file preserves settings history");
         rig.service->replayWaves(dir,0,0);rig.service->fitProject();rig.service->synchronize();view=rig.service->view();
-        check(!view.error && view.project.fits[816].parameters.a==fit.a && view.project.fits[816].parameters.b==fit.b,"full wave replay reproduces offline fit");
+        check(!view.error && view.project.fits[1368].parameters.a==fit.a && view.project.fits[1368].parameters.b==fit.b,"full wave replay reproduces offline fit");
         rig.service->replayWaves(dir,0,1);rig.service->fitProject();rig.service->generateFile("window");rig.service->synchronize();view=rig.service->view();
-        check(view.files.size()==2 && view.project.replayEnd==1 && view.project.fits[816].parameters.a!=fit.a && read(file)==original,"changed peak window generates independent file offline");
+        check(view.files.size()==2 && view.project.replayEnd==1 && view.project.fits[1368].parameters.a!=fit.a && read(file)==original,"changed peak window generates independent file offline");
         const auto window=view.files.first()==file?view.files.last():view.files.first();
         rig.service->selectFile(window);rig.service->synchronize();check(rig.service->view().error,"windowed file rejected by full-cycle runtime");
         const auto rawPath=QDir(dir).filePath(run+".waves");auto damaged=read(rawPath);damaged[damaged.size()-1]^=1;write(rawPath,damaged);
         const auto id=view.project.id;rig.service->replayWaves(dir,0,0);rig.service->synchronize();
         check(rig.service->view().error && rig.service->view().project.id==id,"damaged wave fails without replacing the current task");
         for(int format:{1,2}) {
-            auto iq=cycle(816,4,1);iq.format=format;
+            auto iq=cycle(1368,4,1);iq.format=format;
             for(auto& point:iq.dliaPoints){point.hasIq=true;point.i1=-3;point.q1=4;point.i2=6;point.q2=-8;}
             QString error;Session::CalibrationWaves writer;check(writer.open(dir,calibrationUuid(),error),qPrintable(error));
             const auto ref=writer.append(812,iq,error);writer.close();FpgaWave::CompletedStream decoded;
@@ -113,8 +113,13 @@ int main(int argc,char **argv)
         }
     }
     Rig rig;
-    for (int wave : {816, 1368}) {
-        const int other = wave == 816 ? 1368 : 816;
+    rig.task(816);
+    check(rig.service->view().error && rig.service->view().project.id.isEmpty(), "remote task rejected");
+    rig.service->generateManualFile("unsupported",816,"2R");
+    rig.service->synchronize();
+    check(rig.service->view().error && rig.service->view().files.isEmpty(), "remote manual formula rejected");
+    for (int wave : {1368}) {
+        const int other = 816;
         const auto unit = QStringLiteral("ppmv·m");
         rig.task(wave, unit, 37.5);
         auto publish = [&](int lane, int peak, bool invalid=false) {
@@ -132,11 +137,11 @@ int main(int argc,char **argv)
         }
         rig.service->fitProject();rig.service->generateFile("single");rig.service->synchronize();
         const auto view=rig.service->view();
-        check(view.files.size()==(wave==816 ? 1 : 2) && view.project.fits.keys()==QList<int>{wave},"only selected fit is required");
+        check(view.files.size()==1 && view.project.fits.keys()==QList<int>{wave},"only selected fit is required");
         const auto filename=*std::find_if(view.files.cbegin(),view.files.cend(),[&](const QString& path){return QFileInfo(path).fileName().startsWith(QString::number(wave)+"nm_");});
         check(QFileInfo(filename).fileName().startsWith(QString::number(wave)+"nm_"),"file identifies wavelength");
         rig.service->selectFile(filename);rig.service->synchronize();publish(wave,2);publish(other,2);
-        check(rig.service->view().live.value(wave).valid && (wave==816 ? !rig.service->view().live.contains(other) : rig.service->view().live.value(other).valid),"selecting the second wavelength retains the first live fit");
+        check(rig.service->view().live.value(wave).valid && !rig.service->view().live.contains(other),"only CH0 drives live concentration");
         QJsonObject snapshot;QString error;
         check(rig.service->prepare(snapshot,&error),qPrintable(error));
         check(Session::validateSessionRuntimeSnapshot(snapshot).isEmpty(),"single-channel recording snapshot is valid");
@@ -144,21 +149,21 @@ int main(int argc,char **argv)
             const auto stream=cycle(lane,2,120);Session::HarmonicLayout layout;
             layout.channel=stream.source;layout.originalPoints=3;
             const auto result=Session::calculateRuntimeConcentration(snapshot["runtime"].toObject(),"test",1000,1,layout,*stream.normalizedFeature);
-            if(lane==wave || wave==1368)check(result["valid"].toBool() && result["unit"]==unit &&
+            if(lane==wave)check(result["valid"].toBool() && result["unit"]==unit &&
                 result["vcal_sha256"]==rig.service->view().fileFor(lane).sha256 && result["temperature_pressure_factor"]==1.0 &&
-                std::abs(result["initial_concentration"].toDouble()-(lane==1368 ? 10.0 : 3750.0))<1e-8,"recorded concentration has the correct path length");
-            else check(!result["valid"].toBool() && result["initial_concentration"].isNull(),"uncalibrated lane has no concentration");
+                std::abs(result["initial_concentration"].toDouble()-10.0)<1e-8,"recorded concentration has the correct path length");
+            else check(result.isEmpty(),"unsupported lane has no concentration record");
         }
         rig.service->finish();
     }
     {
         Rig r;r.task();r.service->addStage(100);r.service->synchronize();
         check(r.service->view().project.stages[0].configuredMs==600000,"default stage is ten minutes");
-        r.service->startStage(0);r.service->synchronize();check(!r.service->view().acquiring,"missing dual stream rejected");
+        r.service->startStage(0);r.service->synchronize();check(!r.service->view().acquiring,"missing in-situ stream rejected");
         r.pair(2,4);r.service->startStage(0);r.service->synchronize();r.now+=1000;r.pair(2,4);
-        auto v=r.service->view();check(v.project.stages[0].effectiveMs==1000,"common two-channel effective time");
-        const auto row=v.project.stages[0].samples[816][0];
-        r.service->offer(row);r.service->synchronize();check(r.service->view().project.stages[0].samples[816].size()==1,"duplicate record not admitted twice");
+        auto v=r.service->view();check(v.project.stages[0].effectiveMs==1000,"in-situ effective time");
+        const auto row=v.project.stages[0].samples[1368][0];
+        r.service->offer(row);r.service->synchronize();check(r.service->view().project.stages[0].samples[1368].size()==1,"duplicate record not admitted twice");
         r.now+=5000;r.service->synchronize();v=r.service->view();check(v.acquiring&&v.project.stages[0].effectiveMs==1000,"missing time never credited");
         r.now+=7000;r.service->synchronize();
         check(r.service->view().project.stages[0].wallMs==13000,"wall elapsed includes paused interruption without effective credit");
@@ -180,33 +185,49 @@ int main(int argc,char **argv)
         legacy.service->ensureSimulationFile();
         legacy.service->synchronize();
         const auto selected = legacy.service->view().selected;
-        check(selected.valid && selected.sha256 != file.sha256 && selected.project.outputUnit(816) == QStringLiteral("ppmv·m"),
+        check(selected.valid && selected.sha256 != file.sha256 && selected.project.outputUnit(1368) == QStringLiteral("ppmv·m"),
               "a legacy file does not block creation of an integrated simulator calibration");
     }
     Rig r;const auto f=r.complete();auto p=f.project;
     check(p.origin=="live_acquisition","task acquisition uses the same workflow for every transport");
-    check(std::abs(p.fits[816].parameters.a-5000)<1e-10&&std::abs(p.fits[1368].parameters.a-2500)<1e-10,"independent channel slopes");
-    check(p.fits[816].parameters.sampleCount==3&&p.fits[816].parameters.rmse==0,"stage means have equal weight");
-    check(p.stages[0].samples[816].size()==4&&p.stages[0].samples[1368].size()==4,"same collection window");
-    const auto id=p.stages[0].samples[816][0].feature.id;QString error;
-    check(p.exclude(p.stages[0].id,816,{id},true,QStringLiteral("软件测试人工剔除"),&error),"single-point exclusion");
-    check(p.fits.isEmpty()&&p.stages[0].statistics(816).used==3&&p.stages[0].statistics(1368).used==4,"review invalidates fits and is wavelength independent");
-    check(p.exclude(p.stages[0].id,816,{id},false,QStringLiteral("软件测试恢复"),&error),"restore audit");
-    check(p.stages[0].samples[816].size()==4&&p.stages[0].operations.size()==2,"raw samples and full audit retained");
+    check(p.fits.size()==1 && std::abs(p.fits[1368].parameters.a-2.5)<1e-10,"in-situ slope includes the fixed 0.10 m path");
+    check(p.fits[1368].parameters.sampleCount==3&&p.fits[1368].parameters.rmse==0,"stage means have equal weight");
+    check(p.stages[0].samples[816].isEmpty() && p.stages[0].samples[1368].size()==4,"only CH0 samples collected");
+    const auto id=p.stages[0].samples[1368][0].feature.id;QString error;
+    {
+        auto legacy=p.toJson();legacy.remove("wavelength_nm");
+        auto fits=legacy.value("fits").toObject();
+        fits["816"]=QJsonObject{{"parameters",QJsonObject{{"a",999}}}};
+        legacy["fits"]=fits;
+        const auto inSitu=CalibrationProject::fromJson(legacy,&error);
+        check(error.isEmpty() && inSitu.fits.size()==1 && inSitu.fits[1368].parameters.id==p.fits[1368].parameters.id,
+              "historical dual files retain only the explicitly tagged in-situ fit");
+        fits.remove("1368");legacy["fits"]=fits;
+        CalibrationProject::fromJson(legacy,&error);
+        check(!error.isEmpty(),"remote-only historical fit is never substituted for CH0");
+        legacy["wavelength_nm"]=816;
+        CalibrationProject::fromJson(legacy,&error);
+        check(!error.isEmpty(),"explicit remote file rejected");
+        error.clear();
+    }
+    check(p.exclude(p.stages[0].id,1368,{id},true,QStringLiteral("软件测试人工剔除"),&error),"single-point exclusion");
+    check(p.fits.isEmpty()&&p.stages[0].statistics(1368).used==3,"review invalidates fits and is wavelength independent");
+    check(p.exclude(p.stages[0].id,1368,{id},false,QStringLiteral("软件测试恢复"),&error),"restore audit");
+    check(p.stages[0].samples[1368].size()==4&&p.stages[0].operations.size()==2,"raw samples and full audit retained");
     p.fit();check(p.validate(true).isEmpty(),"refit after review");
     {
         auto audited=f.project;auto& stage=audited.stages[0];
-        for(int i=0;i<4;++i)stage.samples[816][i].feature.peak=i+1;
+        for(int i=0;i<4;++i)stage.samples[1368][i].feature.peak=i+1;
         const auto rawBefore=stage.toJson().value("channels");
-        const QSet<QString> batch{stage.samples[816][0].feature.id,stage.samples[816][1].feature.id};
-        check(audited.exclude(stage.id,816,batch,true,{},&error),"batch exclusion with an optional empty reason");
-        const auto statistics=stage.statistics(816);
+        const QSet<QString> batch{stage.samples[1368][0].feature.id,stage.samples[1368][1].feature.id};
+        check(audited.exclude(stage.id,1368,batch,true,{},&error),"batch exclusion with an optional empty reason");
+        const auto statistics=stage.statistics(1368);
         check(statistics.used==2 && statistics.mean==3.5 && std::abs(statistics.standardDeviation-std::sqrt(0.5))<1e-12,"review recomputes stage mean and sample deviation");
-        check(stage.statistics(1368).used==4 && stage.toJson()["channels"]==rawBefore,"batch review preserves both raw channels");
+        check(stage.statistics(1368).used==2 && stage.toJson()["channels"]==rawBefore,"batch review preserves raw input");
         audited.fit();QTemporaryDir auditRoot;CalibrationFileStore auditStore(auditRoot.path());CalibrationFile saved;
         check(auditStore.generate(audited,QStringLiteral("软件审核往返"),saved,&error),"review audit persists in self-contained file");
         auto restored=auditStore.read(saved.filename,false,&error).project;
-        check(restored.stages[0].operations.size()==2 && restored.stages[0].statistics(816).used==2,"batch audit reload retains exclusions");
+        check(restored.stages[0].operations.size()==2 && restored.stages[0].statistics(1368).used==2,"batch audit reload retains exclusions");
         check(restored.revision==audited.revision,"file round-trip preserves the reviewed project revision");
         for(const auto& operation : restored.stages[0].operations)
             check(operation.excluded && operation.reason.isEmpty(),"file round-trip preserves empty exclusion reasons");
@@ -227,12 +248,12 @@ int main(int argc,char **argv)
             check(reasonError.isEmpty()==(reason.isUndefined() || reason.isString()),
                   "audit reason must be absent or a JSON string");
         }
-        check(restored.exclude(stage.id,816,batch,false,QStringLiteral("软件测试批量恢复"),&error) && restored.fits.isEmpty(),"batch restoration invalidates saved fit revision");
-        check(restored.stages[0].statistics(816).used==4 && restored.stages[0].operations.size()==4 && restored.stages[0].toJson()["channels"]==rawBefore,"batch restoration retains complete raw and audit history");
+        check(restored.exclude(stage.id,1368,batch,false,QStringLiteral("软件测试批量恢复"),&error) && restored.fits.isEmpty(),"batch restoration invalidates saved fit revision");
+        check(restored.stages[0].statistics(1368).used==4 && restored.stages[0].operations.size()==4 && restored.stages[0].toJson()["channels"]==rawBefore,"batch restoration retains complete raw and audit history");
     }
-    auto invalid=p.stages[0].samples[816][0];invalid.feature.qualityFlags|=8;
-    p.stages[0].samples[816][0]=invalid;
-    check(p.stages[0].statistics(816).invalid==1,"manual restoration never overrides hardware quality");
+    auto invalid=p.stages[0].samples[1368][0];invalid.feature.qualityFlags|=8;
+    p.stages[0].samples[1368][0]=invalid;
+    check(p.stages[0].statistics(1368).invalid==1,"manual restoration never overrides hardware quality");
     CalibrationFileStore store(r.root.path());CalibrationFile duplicate;
     {
         auto original=f.document();original["future_optional_metadata"]=QJsonObject{{"note",QStringLiteral("保留未知字段")}};
@@ -242,14 +263,14 @@ int main(int argc,char **argv)
         const auto sourcePath=QDir(r.root.path()).filePath("temporary-source.vcal");write(sourcePath,QJsonDocument(original).toJson());
         verified=store.read(sourcePath,false,&error);check(QFile::remove(sourcePath),"remove original calibration source");
         check(verified.valid && verified.document()==original,"full verified snapshot remains available after source deletion");
-        auto metadata=f.project.stages[0].samples[816][0];
+        auto metadata=f.project.stages[0].samples[1368][0];
         const QJsonObject sensors{{"ptb",QJsonObject{{"temperature",25.1},{"future_field",QJsonArray{1,"raw",true}}}}};
         metadata.setSensorReadings(sensors);
         const auto decoded=PeakRecord::fromJson(metadata.toJson(),&error);
         check(error.isEmpty() && decoded.toJson()==metadata.toJson() && decoded.sensorReadings()==sensors,
             "compact sensor storage preserves all original values and unknown fields");
         const auto stage=verified.summary["project"].toObject()["stages"].toArray().first().toObject();
-        check(stage["channels"].toObject()["816"].toObject()["raw_sample_count"].toInt()==4,
+        check(stage["channels"].toObject()["1368"].toObject()["raw_sample_count"].toInt()==4,
             "light inspection summary retains raw sample counts");
     }
     check(store.generate(f.project,QStringLiteral("中文 软件测试定标"),duplicate,&error)&&duplicate.filename!=f.filename,"Chinese filename collision creates another file");
@@ -257,9 +278,9 @@ int main(int argc,char **argv)
     check(!CalibrationFileStore::decode(bytes,false,&error).valid,"corrupt SHA rejected");
     auto bad=f.document();bad["schema_version"]=99;bad.remove("sha256");bad["sha256"]=QString::fromLatin1(calibrationDigest(bad));
     check(!CalibrationFileStore::decode(QJsonDocument(bad).toJson(),false,&error).valid,"unsupported schema rejected even with correct digest");
-    auto snapshot=f.project.toJson();auto mapping=snapshot["hardware_mapping"].toObject();mapping["816"]=0x30;snapshot["hardware_mapping"]=mapping;
+    auto snapshot=f.project.toJson();auto mapping=snapshot["hardware_mapping"].toObject();mapping["1368"]=0x31;snapshot["hardware_mapping"]=mapping;
     CalibrationProject::fromJson(snapshot,&error);check(!error.isEmpty(),"incompatible mapping rejected");
-    auto wav=cycle(816,7,55);const auto encoded=FpgaRemote::encodeCycleFeature(1700000000000000ULL,wav);
+    auto wav=cycle(1368,7,55);const auto encoded=FpgaRemote::encodeCycleFeature(1700000000000000ULL,wav);
     FpgaWave::CompletedStream decoded;quint64 host=0;check(FpgaRemote::parseCycleFeature(encoded,host,decoded)&&decoded.normalizedFeature->peak==7,"remote full-cycle summary round trip");
     auto payload=VaporView::Session::encodeHarmonics(wav,1);
     VaporView::Session::HarmonicLayout layout;check(VaporView::Session::parseHarmonicLayout(payload,payload.size(),layout),"raw harmonic layout");
@@ -267,7 +288,7 @@ int main(int argc,char **argv)
     {
         RealtimePeakBus remote;remote.setDevice(true,"remote_fpga");QVector<PeakRecord> received;
         QObject::connect(&remote,&RealtimePeakBus::peakReady,&remote,[&](const PeakRecord& row){received.append(row);});
-        auto full=cycle(816,2,100);full.featureStreamId=calibrationUuid();full.featureSequence=1;remote.publish(host,full,"remote_fpga");
+        auto full=cycle(1368,2,100);full.featureStreamId=calibrationUuid();full.featureSequence=1;remote.publish(host,full,"remote_fpga");
         full.cycleId=101;full.featureSequence=3;remote.publish(host+1000,full,"remote_fpga");
         check(received.size()==2 && received[0].feature.invalidReason().isEmpty() && !received[1].feature.invalidReason().isEmpty(),"remote sequence loss becomes explicit continuity quality failure");
     }
@@ -312,16 +333,16 @@ int main(int argc,char **argv)
     int events=0;QObject subscriber;
     auto connection=QObject::connect(&r.bus,&RealtimePeakBus::peakReady,&subscriber,[&](const PeakRecord&){++events;});
     r.bus.publish(host,wav);r.bus.publish(host,wav);check(events==1,"same cycle dispatched once");QObject::disconnect(connection);
-    r.bus.publish(host,cycle(816,7,56));check(events==1,"subscriber disconnected safely");
+    r.bus.publish(host,cycle(1368,7,56));check(events==1,"subscriber disconnected safely");
     {
         auto destroyed=std::make_unique<QObject>();
         QObject::connect(&r.bus,&RealtimePeakBus::peakReady,destroyed.get(),[&](const PeakRecord&){++events;});
-        destroyed.reset();r.bus.publish(host,cycle(816,7,57));check(events==1,"subscriber destruction automatically disconnects");
+        destroyed.reset();r.bus.publish(host,cycle(1368,7,57));check(events==1,"subscriber destruction automatically disconnects");
     }
     {
         Rig recovery;recovery.task();recovery.service->addStage(100,4000);recovery.service->synchronize();recovery.pair(2,4);
         recovery.service->startStage(0);recovery.service->synchronize();recovery.now+=1000;recovery.pair(2,4);
-        const auto savedRow=recovery.service->view().project.stages[0].samples[816][0];
+        const auto savedRow=recovery.service->view().project.stages[0].samples[1368][0];
         recovery.service->pauseStage();recovery.service->synchronize();const auto draft=CalibrationFileStore(recovery.root.path()).drafts().first();
         recovery.service.reset();recovery.now+=50000;
         recovery.service=std::make_shared<CalibrationService>(recovery.root.path(),[&]{return recovery.now.load();});
@@ -330,17 +351,17 @@ int main(int argc,char **argv)
         check(recovery.service->view().project.stages[0].effectiveMs==1000,"restart never credits offline gap");
         recovery.pair(2,4);recovery.service->startStage(0);recovery.service->synchronize();
         recovery.service->offer(savedRow);recovery.service->synchronize();
-        check(recovery.service->view().project.stages[0].samples[816].size()==1,"restored draft rejects previously saved IDs");
+        check(recovery.service->view().project.stages[0].samples[1368].size()==1,"restored draft rejects previously saved IDs");
         for(int i=0;i<6;++i){recovery.now+=500;recovery.pair(2,4);}
         check(recovery.service->view().project.stages[0].status=="complete","restart resumes remaining effective duration");
     }
     {
         Rig repeated;repeated.task();repeated.stage(100,2,4);repeated.stage(200,5,10,4000);repeated.stage(300,6,12);repeated.stage(100,3,6);
         repeated.service->fitProject();repeated.service->synchronize();const auto result=repeated.service->view().project;
-        const auto equal=fitLinearPoints({{2,100},{5,200},{6,300},{3,100}});
-        check(result.fits[816].parameters.a==equal.fit.a && result.fits[816].parameters.b==equal.fit.b && result.fits[816].parameters.sampleCount==4,"repeat stages and unequal cycle counts remain equal-weight fit inputs");
+        const auto equal=fitLinearPoints({{4,100},{10,200},{12,300},{6,100}});
+        check(result.fits[1368].parameters.a==equal.fit.a && result.fits[1368].parameters.b==equal.fit.b && result.fits[1368].parameters.sampleCount==4,"repeat stages and unequal cycle counts remain equal-weight fit inputs");
         auto two=result;two.stages=two.stages.mid(0,2);two.invalidateFits();two.fit();
-        check(!two.fits[816].warning.isEmpty(),"two-level fit has quality warning");
+        check(!two.fits[1368].warning.isEmpty(),"two-level fit has quality warning");
         two.stages[1].concentration=two.stages[0].concentration;two.invalidateFits();
         check(!two.fit().isEmpty(),"one concentration level fails fit");
     }
@@ -383,7 +404,7 @@ int main(int argc,char **argv)
                 for (int i = 0; i < 310; ++i) {
                     backlog.now += 10;
                     backlog.bus.publish(1700000000000000ULL + backlog.now * 1000,
-                                        cycle(816, 2, backlog.cycleId++, i == 3));
+                                        cycle(1368, 2, backlog.cycleId++, i == 3));
                 }
             }, Qt::DirectConnection);
         backlog.service->setExternalSessionOpen(false);
@@ -391,17 +412,17 @@ int main(int argc,char **argv)
         QObject::disconnect(connection);
         backlog.service->synchronize();
         const auto stage = backlog.service->view().project.stages[0];
-        check(stage.status == "complete" && stage.effectiveMs == 3000 && stage.statistics(816).invalid == 1,
+        check(stage.status == "complete" && stage.effectiveMs == 3000 && stage.statistics(1368).invalid == 1,
               "queued valid cycles after a quality gap complete without a watchdog pause");
     }
     {
         Rig quality;quality.task();quality.service->addStage(100,4000);quality.service->synchronize();quality.pair(2,4);
         quality.service->startStage(0);quality.service->synchronize();
-        for(int i=0;i<4;++i){quality.now+=500;quality.pair(2,4,true);}
+        for(int i=0;i<4;++i){quality.now+=500;quality.bus.publish(1700000000000000ULL+quality.now*1000,cycle(1368,4,quality.cycleId++,true));quality.service->synchronize();}
         check(quality.service->view().acquiring,"quality gaps up to the stream timeout keep the stage open");
         ++quality.now;quality.service->synchronize();
         const auto stage=quality.service->view().project.stages[0];
-        check(stage.status=="acquiring" && stage.effectiveMs==0 && stage.statistics(816).invalid==4,
+        check(stage.status=="acquiring" && stage.effectiveMs==0 && stage.statistics(1368).invalid==4,
               "sustained bad cycles keep evidence open while the timer waits");
         check(quality.service->view().message.contains(QStringLiteral("等待恢复")),"watchdog reports waiting");
         quality.now+=3000;quality.pair(2,4);

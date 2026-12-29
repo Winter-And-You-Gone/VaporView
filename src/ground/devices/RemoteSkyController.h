@@ -118,8 +118,6 @@ private:
     quint32 sendDeviceOperation(SkyDeviceId device,
                                 DeviceOperation operation,
                                 const QByteArray& payload);
-    quint32 sendAi8Operation(DeviceOperation operation,
-                             const Ai8TemperatureControllerProtocol::PageData& data);
 
     GroundTelemetryService service_;
     RemoteTelemetryState state_;

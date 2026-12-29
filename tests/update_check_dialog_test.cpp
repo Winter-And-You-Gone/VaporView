@@ -136,7 +136,7 @@ int main(int argc, char **argv)
         QByteArrayLiteral("http://127.0.0.1:") +
         QByteArray::number(server.serverPort()) +
         QByteArrayLiteral("/repository/");
-    qputenv("VAPORVIEW_IFW_REPOSITORY_URL", repositoryUrl);
+    qputenv("VAPORVIEW_IMPROVE_IFW_REPOSITORY_URL", repositoryUrl);
 
     MainWindow window;
     window.resize(1180, 760);

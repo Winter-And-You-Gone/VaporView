@@ -83,10 +83,7 @@ struct DeviceConfigPageWidgets
     QWidget *page = nullptr;
     QLabel *serial_title_lbl = nullptr;
     QFrame *motion_card = nullptr;
-    QPushButton *attenuator_tab = nullptr;
-    QPushButton *stepper_tab = nullptr;
     QLabel *motion_title_lbl = nullptr;
-    QVBoxLayout *motion_subcards_layout = nullptr;
     QLabel *sensor_transport_path_lbl = nullptr;
     QLabel *sky_telemetry_transport_lbl = nullptr;
     QLabel *sky_telemetry_port_lbl = nullptr;
@@ -96,10 +93,7 @@ struct DeviceConfigPageWidgets
     QLabel *epsilon_lbl = nullptr;
     QLabel *ptb_lbl = nullptr;
     QLabel *hc2a_lbl = nullptr;
-    QLabel *lidar_lbl = nullptr;
     QLabel *temperature_lbl = nullptr;
-    QLabel *tec_remote_lbl = nullptr;
-    QLabel *ai8_temperature_lbl = nullptr;
     QLabel *tcp_wave_lbl = nullptr;
     QLineEdit *tcp_wave_host_edit = nullptr;
     QSpinBox *tcp_wave_port_spin = nullptr;
@@ -116,10 +110,7 @@ struct DeviceConfigPageWidgets
     QLabel *epsilon_rate_lbl = nullptr;
     QLabel *ptb_rate_lbl = nullptr;
     QLabel *hc2a_rate_lbl = nullptr;
-    QLabel *lidar_rate_lbl = nullptr;
     QLabel *temperature_rate_lbl = nullptr;
-    QLabel *tec_remote_rate_lbl = nullptr;
-    QLabel *ai8_temperature_rate_lbl = nullptr;
     QWidget *sky_telemetry_row_widget = nullptr;
     QFrame *data_telemetry_summary_card = nullptr;
     H300ConfigPanel *h300Panel = nullptr;
@@ -167,27 +158,15 @@ struct DeviceConfigPageWidgets
     QComboBox *hc2a_port_combo = nullptr;
     QComboBox *hc2a_baud_combo = nullptr;
     QComboBox *hc2a_source_combo = nullptr;
-    QComboBox *lidar_port_combo = nullptr;
-    QComboBox *lidar_baud_combo = nullptr;
     QComboBox *temperature_port_combo = nullptr;
-    QComboBox *tec_remote_port_combo = nullptr;
     QComboBox *temperature_baud_combo = nullptr;
-    QComboBox *tec_remote_baud_combo = nullptr;
-    QComboBox *ai8_temperature_port_combo = nullptr;
-    QComboBox *ai8_temperature_baud_combo = nullptr;
     QComboBox *ptb_rate_combo = nullptr;
     QComboBox *hc2a_rate_combo = nullptr;
-    QComboBox *lidar_rate_combo = nullptr;
     QComboBox *temperature_rate_combo = nullptr;
-    QComboBox *tec_remote_rate_combo = nullptr;
-    QComboBox *ai8_temperature_rate_combo = nullptr;
     QCheckBox *epsilon_enabled_check = nullptr;
     QCheckBox *ptb_enabled_check = nullptr;
     QCheckBox *hc2a_enabled_check = nullptr;
-    QCheckBox *lidar_enabled_check = nullptr;
     QCheckBox *temperature_enabled_check = nullptr;
-    QCheckBox *tec_remote_enabled_check = nullptr;
-    QCheckBox *ai8_temperature_enabled_check = nullptr;
     QSpinBox *remote_sky_wave_downsample_spin = nullptr;
     QDoubleSpinBox *remote_sky_telemetry_basic_spin = nullptr;
     QDoubleSpinBox *remote_sky_telemetry_feature_spin = nullptr;
@@ -204,14 +183,8 @@ struct DeviceConfigPageWidgets
     QWidget *ptb_remote_buttons_widget = nullptr;
     QToolButton *hc2a_remote_action_btn = nullptr;
     QWidget *hc2a_remote_buttons_widget = nullptr;
-    QToolButton *lidar_remote_action_btn = nullptr;
-    QWidget *lidar_remote_buttons_widget = nullptr;
     QToolButton *temperature_remote_action_btn = nullptr;
-    QToolButton *tec_remote_remote_action_btn = nullptr;
     QWidget *temperature_remote_buttons_widget = nullptr;
-    QWidget *tec_remote_remote_buttons_widget = nullptr;
-    QToolButton *ai8_temperature_remote_action_btn = nullptr;
-    QWidget *ai8_temperature_remote_buttons_widget = nullptr;
     QToolButton *tcp_wave_remote_action_btn = nullptr;
     QWidget *tcp_wave_remote_buttons_widget = nullptr;
 };
@@ -269,9 +242,7 @@ struct MainWindowState
     ImuPanel *imu_panel_;
     PtbPanel *ptb_panel_;
     Hc2aPanel *hc2a_panel_;
-    LidarPanel *lidar_panel_;
     TemperatureControllerPanel *temperature_controller_panel_;
-    VaporView::Ground::Widgets::Ai8TemperatureControllerPanel *ai8_temperature_controller_panel_;
     std::unique_ptr<VaporView::Ground::Widgets::DevicePanelCoordinator> device_panel_coordinator_;
 
     QListView *log_list_view_;
@@ -409,8 +380,6 @@ struct MainWindowState
     QSet<quint16> fpga_home_disabled_sources_[2]; // local / remote; source 0 is ADC/DLIA
     std::mutex fpga_snapshot_mutex_;
     VaporView::Ground::Session::GroundSensorSnapshot fpga_recording_snapshot_;
-    VaporView::Ai8TemperatureControllerProtocol::LiveData fpga_ai8_live_;
-    bool fpga_ai8_ui_dirty_ = false;
     bool fpga_rd105_ui_dirty_ = false;
     QStackedWidget *main_page_stack_;
     AppSidebarMode app_sidebar_mode_;
@@ -450,31 +419,23 @@ struct MainWindowState
     QGroupBox *hc2a_group_;
     QGroupBox *env_group_;
     QGroupBox *temperature_overview_group_;
-    QGroupBox *ai8_temperature_overview_group_;
+    QGroupBox *internal_environment_group_;
     QGroupBox *temperature_controller_group_;
-    QGroupBox *ai8_temperature_controller_group_;
-    QGroupBox *lidar_group_;
 
     QLabel *home_epsilon_status_lbl_;
     QLabel *home_ptb_status_lbl_;
     QLabel *home_hc2a_status_lbl_;
-    QLabel *home_lidar_status_lbl_;
     QLabel *home_temperature_status_lbl_;
-    QLabel *home_tec_remote_lbl_ = nullptr;
-    QToolButton *home_tec_remote_btn_ = nullptr;
     QJsonObject local_tec103_ports_;
     QLabel *home_wave_status_lbl_;
-    QLabel *home_ai8_temperature_status_lbl_;
     QLabel *home_bmp390_status_lbl_;
     QLabel *home_sht45_status_lbl_;
     QLabel *home_motion_status_lbl_ = nullptr;
     QToolButton *home_epsilon_action_btn_;
     QToolButton *home_ptb_action_btn_;
     QToolButton *home_hc2a_action_btn_;
-    QToolButton *home_lidar_action_btn_;
     QToolButton *home_temperature_action_btn_;
     QToolButton *home_wave_action_btn_;
-    QToolButton *home_ai8_temperature_action_btn_;
     QToolButton *home_bmp390_action_btn_;
     QToolButton *home_sht45_action_btn_;
     QToolButton *home_motion_action_btn_ = nullptr;
@@ -493,17 +454,15 @@ struct MainWindowState
     QHash<VaporView::SkyDeviceId, HomeDeviceDataState> home_device_data_state_;
     QSet<quint16> home_online_fpga_sensors_;
     QMap<quint16, std::chrono::steady_clock::time_point> fpga_sensor_times_;
-    qint64 local_ai8_sample_ms_ = 0;
     QLabel *log_inline_title_lbl_;
     QLabel *epsilon_inline_title_lbl_;
     QLabel *gnss_inline_title_lbl_;
     QLabel *imu_inline_title_lbl_;
     QLabel *env_inline_title_lbl_;
-    QLabel *env_lidar_status_icon_;
     QLabel *env_ptb_status_icon_;
     QLabel *env_hc2a_status_icon_;
     QLabel *temperature_overview_inline_title_lbl_;
-    QLabel *ai8_temperature_overview_inline_title_lbl_;
+    QLabel *internal_environment_title_lbl_;
     QWidget *internal_environment_row_ = nullptr;
     QLabel *internal_environment_names_[3] = {};
     QLabel *internal_environment_values_[3] = {};
@@ -511,14 +470,9 @@ struct MainWindowState
     QMap<quint16, VaporView::FpgaSensor::Reading> internal_environment_;
     QMap<quint16, std::chrono::steady_clock::time_point> internal_environment_times_;
     QLabel *temperature_controller_inline_title_lbl_;
-    QLabel *ai8_temperature_controller_inline_title_lbl_;
     QComboBox *temperature_title_port_combo_;
-    QComboBox *ai8_temperature_title_port_combo_;
     QToolButton *temperature_title_action_btn_;
-    QToolButton *ai8_temperature_title_action_btn_;
-    QLabel *ai8_temperature_title_status_lbl_;
     VaporView::Ground::Widgets::TemperatureControllerOverviewPanel *temperature_overview_panel_;
-    VaporView::Ground::Widgets::Ai8TemperatureOverviewPanel *ai8_temperature_overview_panel_;
     QLabel *config_inline_title_lbl_;
     VaporView::Ground::Widgets::SourceModeOverviewSwitchButton *source_mode_switch_;
     VaporView::Ground::Widgets::SegmentedSwitchButton *sensor_transport_switch_;
@@ -558,7 +512,6 @@ struct MainWindowState
     // A real remote relay can send raw auxiliary readings between Basic packets.
     bool ptb_from_raw_fpga_ = false;
     bool hc2a_from_raw_fpga_ = false;
-    bool lidar_from_raw_fpga_ = false;
     std::optional<std::pair<bool, VaporView::SensorTransportPath>> external_sensor_route_;
     VaporView::PtbData current_ptb_;
     VaporView::Hc2aData current_hc2a_;
@@ -625,6 +578,7 @@ struct MainWindowState
     bool updating_device_summary_ = false;
     bool log_side_panel_width_initialized_;
     bool log_side_panel_collapsed_;
+    bool log_side_panel_auto_collapsed_ = false;
     int last_log_side_panel_width_;
     bool remote_sky_mode_;
     bool remote_sky_online_;
@@ -651,7 +605,6 @@ struct MainWindowState
     QHash<VaporView::SkyDeviceId, qint64> home_device_action_spinner_started_ms_;
     std::unique_ptr<VaporView::Ground::Devices::RemoteSkyController> remote_sky_controller_;
     std::unique_ptr<VaporView::Ground::Gateway::GatewayService> gateway_service_;
-    std::unique_ptr<VaporView::Ground::Devices::Ai8DeviceSession> ai8_device_session_;
     std::unique_ptr<VaporView::Ground::Devices::EpsilonDeviceSession> epsilon_device_session_;
     QString epsilon_settings_target_;
     std::map<std::string, double> epsilon_settings_device_values_;
@@ -663,8 +616,6 @@ struct MainWindowState
     QString map3d_calibration_sha_, map3d_water_unit_;
 #endif
     VaporView::TelemetryStatus remote_status_;
-    bool remote_ai8_fault_metadata_ = false;
-    bool remote_ai8_system_fault_ = false;
     VaporView::Session::NavigationStatusChangeTracker navigation_status_changes_;
     VaporView::TelemetryStatus last_remote_recording_status_;
     bool has_last_remote_recording_status_;
@@ -683,7 +634,6 @@ struct MainWindowState
     int imu_sample_rate_;
     int ptb_sample_rate_;
     int hc2a_sample_rate_;
-    int lidar_sample_rate_;
     int temperature_sample_rate_;
     int recording_export_rate_hz_;
     int imu_recording_rate_hz_;

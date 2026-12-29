@@ -121,8 +121,7 @@ bool matchesCalibration(const TrajectoryHeatValues& values, HeatMetric metric,
 
 bool isWaterConcentrationMetric(HeatMetric metric)
 {
-    return metric == HeatMetric::ColumnWaterConcentration
-        || metric == HeatMetric::InSituWaterConcentration;
+    return metric == HeatMetric::InSituWaterConcentration;
 }
 
 QString heatMetricName(HeatMetric metric, bool english)
@@ -136,11 +135,10 @@ QString heatMetricName(HeatMetric metric, bool english)
     case HeatMetric::Pressure:
         return english ? QStringLiteral("Pressure") : QStringLiteral("气压");
     case HeatMetric::ColumnWaterConcentration:
-        return english ? QStringLiteral("Column Water Vapor (CH1 · 816 nm remote)") : QStringLiteral("水汽柱浓度（CH1 · 816 nm 遥测）");
+    case HeatMetric::LidarDistance:
+        return {};
     case HeatMetric::InSituWaterConcentration:
         return english ? QStringLiteral("Water Vapor (CH0 · 1368 nm in-situ)") : QStringLiteral("水汽浓度（CH0 · 1368 nm 原位）");
-    case HeatMetric::LidarDistance:
-        return english ? QStringLiteral("Laser ranging height") : QStringLiteral("激光测距高度");
     case HeatMetric::Peak:
     default:
         return english ? QStringLiteral("Peak") : QStringLiteral("峰值");
@@ -176,11 +174,11 @@ QString heatMetricUnit(HeatMetric metric, const QString& waterUnitOverride)
         return QStringLiteral("°C");
     case HeatMetric::Pressure:
         return QStringLiteral("hPa");
-    case HeatMetric::ColumnWaterConcentration:
     case HeatMetric::InSituWaterConcentration:
         return waterUnitOverride.isEmpty() ? QStringLiteral("ppm") : waterUnitOverride;
+    case HeatMetric::ColumnWaterConcentration:
     case HeatMetric::LidarDistance:
-        return QStringLiteral("m");
+        return {};
     case HeatMetric::Peak:
     default:
         return {};
@@ -208,13 +206,10 @@ std::optional<double> metricValue(const TrajectoryHeatValues& values,
         selected = values.pressureHpa;
         break;
     case HeatMetric::ColumnWaterConcentration:
-        selected = values.columnWaterConcentration;
-        break;
+    case HeatMetric::LidarDistance:
+        return std::nullopt;
     case HeatMetric::InSituWaterConcentration:
         selected = values.inSituWaterConcentration;
-        break;
-    case HeatMetric::LidarDistance:
-        selected = values.lidarDistanceM;
         break;
     case HeatMetric::Peak:
     default:

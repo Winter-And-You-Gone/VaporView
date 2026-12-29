@@ -76,7 +76,8 @@ void statusRefreshDuringCapture() {
     QString error;
     require(ground.start(options) && sky.start(root.filePath("sky"),"",0,&error), "start refresh test");
     const auto snapshot = [&](const QJsonObject& event) {
-        require(ground.recordFpgaSnapshot(nowUs(),event) && sky.recordFpgaSnapshot(nowUs(),event), "record snapshot");
+        require(ground.recordFpgaSnapshot(nowUs(),event), "ground records snapshot");
+        require(sky.recordFpgaSnapshot(nowUs(),event), "Sky records snapshot");
     };
     const auto adc = [&](const auto& s) {
         require(ground.recordFpgaAdc(nowUs(),s) && sky.recordFpgaAdc(nowUs(),s), "admit ADC across status refresh");
@@ -105,7 +106,10 @@ void statusRefreshDuringCapture() {
     result->cycleId = 0; adc(*result);
     snapshot({{"event","firmware_event"}});
     result->cycleId = 3; adc(*result);
-    result->source = 0x21; adc(*result);
+    result->source = 0x21;
+    require(!ground.recordFpgaAdc(nowUs(),*result) && !sky.recordFpgaAdc(nowUs(),*result), "ADC1 rejected");
+    require(sky.isRecording() && !sky.storageFailed(), "ignored ADC1 does not latch a storage failure");
+    result->source = 0x20;
     snapshot({{"event","operation_completed"},{"operation","apply"}});
     require(!ground.recordFpgaAdc(nowUs(),*result) && !sky.recordFpgaAdc(nowUs(),*result),"reject ADC across real boundary");
     result->firstHostTimeUs = Session::harmonicReceptionTimeUs();
@@ -113,13 +117,13 @@ void statusRefreshDuringCapture() {
     const auto directory = ground.status().sessionDirectory;
     require(!ground.stop().writeFailed && sky.stop(&error),"drain refresh test");
     for (const auto& path : {directory,sky.sessionDirectory()}) {
-        require(scan(path).records.size()==6,"only the real boundary discards a cycle");
+        require(scan(path).records.size()==5,"only the real boundary discards a cycle");
         const auto events = read(path+"/logs/event_log.csv");
         require(events.contains("status_refresh") && events.contains("upload_monitor"),"refresh still archived");
         const auto stats = QJsonDocument::fromJson(read(path+"/session.json")).object()["waveform_processing"].toObject()["continuity"].toObject();
-        require(stats["adc0"].toObject()["missing_cycles"]=="2" && stats["adc1"].toObject()["missing_cycles"]=="0",
+        require(stats["adc0"].toObject()["missing_cycles"]=="2" && !stats.contains("adc1") && !stats.contains("dlia1"),
                 "per-source gaps ignore rollover and segment changes");
-        require(stats["adc1"].toObject()["boundary_rejects"]=="1", "cross-boundary rejection is not silent");
+        require(stats["adc0"].toObject()["boundary_rejects"]=="1", "cross-boundary rejection is not silent");
     }
 }
 void adcRoundTrip() {
@@ -133,41 +137,44 @@ void adcRoundTrip() {
     Session::CalibrationWaves evidence;
     const auto run = QUuid::createUuid().toString(QUuid::WithoutBraces);
     require(evidence.open(root.path(),run,error), "open calibration evidence");
-    for (int channel = 0; channel < 2; ++channel) {
+    for (int format = 0; format < 2; ++format) {
         FpgaWave::CompletedStream s;
-        s.source = 0x20 + channel; s.message = 0x1000; s.cycleId = 123; s.timestamp = 0xabcdef0123456789ULL;
-        s.rate = 1000000; s.totalPoints = 4; s.format = channel; s.adcBits = 32;
+        s.source = 0x20; s.message = 0x1000; s.cycleId = 123; s.timestamp = 0xabcdef0123456789ULL;
+        s.rate = 1000000; s.totalPoints = 4; s.format = format; s.adcBits = 32;
         s.partial = true; s.continuityError = true; s.fragmentFirstPoints = {0,3}; s.fragmentPointCounts = {2,1};
         for (quint32 word : {0xffffffffu, 0x01000001u, 0x80000000u}) {
             char bytes[4]; qToLittleEndian(word, bytes); s.pointBytes.append(bytes, 4);
         }
         require(ground.recordFpgaAdc(nowUs(),s) && sky.recordFpgaAdc(nowUs(),s) && evidence.appendAdc(nowUs(),s,error), "admit ADC on all writers");
+        s.source = 0x21;
+        require(!evidence.appendAdc(nowUs(),s,error), "remote ADC cannot enter calibration evidence");
     }
     const auto directory = ground.status().sessionDirectory;
     const auto skyDirectory = sky.sessionDirectory();
     require(ground.recordFpgaHarmonics(nowUs(),wave()) && sky.recordFpgaHarmonics(nowUs(),wave()), "interleave DLIA");
     require(!ground.stop().writeFailed && sky.stop(&error), "drain both recorders");
     require(!evidence.append(nowUs(),wave(),error).isEmpty(), "archive DLIA alongside ADC");
+    require(evidence.append(nowUs(),wave(0x31),error).isEmpty(), "remote DLIA cannot enter calibration evidence");
     evidence.close();
     const auto filename = root.filePath(run + ".waves");
     require(!QFileInfo::exists(root.filePath(run + ".adc.dat")), "single evidence file");
-    for (int channel = 0; channel < 2; ++channel) {
-        const auto page = Session::CalibrationWaves::samplePage(filename,channel,0,"ADC");
+    for (int format = 0; format < 2; ++format) {
+        const auto page = Session::CalibrationWaves::samplePage(filename,format,0,"ADC");
         const auto values = page["samples"].toArray();
         require(page["has_dlia"].toBool() && page["cycle"] == 123 && values.size() == 4 &&
-            values[0].toDouble() == (channel ? 4294967295. : -1.) && values[2].isNull(), "embedded lossless ADC");
+            values[0].toDouble() == (format ? 4294967295. : -1.) && values[2].isNull(), "embedded lossless ADC");
     }
     for (const auto& path : {directory + "/raw/waveform.dat", skyDirectory + "/raw/waveform.dat"}) {
         QFile file(path); require(file.open(QIODevice::ReadOnly), "open raw ADC file");
         const auto scan = SessionRawDat::scan(file);
         require(scan.success() && scan.records.size() == 3, "ADC and harmonic indices");
-        for (int channel = 0; channel < 2; ++channel) {
-            const auto& record = scan.records[channel];
+        for (int format = 0; format < 2; ++format) {
+            const auto& record = scan.records[format];
             require(record.header.recordType == SessionRawDat::kRecordTypeAdc && file.seek(record.payloadOffset), "ADC ordinal");
             const auto payload = file.read(record.header.payloadSize);
             QVector<double> samples; Session::AdcLayout adc;
-            require(Session::parseAdcHeader(payload, payload.size(), adc) && adc.channel == 0x20 + channel && adc.cycle == 123 && adc.tick == 0xabcdef0123456789ULL && adc.stored == 3 && adc.rate == 1000000 && adc.quality, "ADC clock and fragment metadata");
-            require(Session::decodeAdc(payload,samples) && samples.size() == 4 && samples[0] == (channel ? 4294967295. : -1.) && samples[1] == 16777217. && std::isnan(samples[2]) && samples[3] == (channel ? 2147483648. : -2147483648.), "lossless ADC codes, signedness and missing position");
+            require(Session::parseAdcHeader(payload, payload.size(), adc) && adc.channel == 0x20 && adc.format == format && adc.cycle == 123 && adc.tick == 0xabcdef0123456789ULL && adc.stored == 3 && adc.rate == 1000000 && adc.quality, "ADC clock and fragment metadata");
+            require(Session::decodeAdc(payload,samples) && samples.size() == 4 && samples[0] == (format ? 4294967295. : -1.) && samples[1] == 16777217. && std::isnan(samples[2]) && samples[3] == (format ? 2147483648. : -2147483648.), "lossless ADC codes, signedness and missing position");
         }
     }
     const auto legacyRun = QUuid::createUuid().toString(QUuid::WithoutBraces);
@@ -184,16 +191,27 @@ void adcRoundTrip() {
     Session::CalibrationWaves companion;
     require(companion.open(root.path(),legacyRun,error) && !companion.append(nowUs(),wave(),error).isEmpty(),"DLIA legacy companion");
     companion.close();
-    for (const auto& path : {legacyPath,root.filePath(legacyRun+".waves")}) {
+    const auto mixedPath = root.filePath(legacyRun + ".waves");
+    const auto inSitu = read(mixedPath);
+    auto remote = inSitu;
+    remote.replace("\"source\":48", "\"source\":49");
+    QFile mixed(mixedPath);
+    require(remote != inSitu && mixed.open(QIODevice::WriteOnly) && mixed.write(remote) == remote.size() &&
+            mixed.write(inSitu) == inSitu.size(), "legacy evidence begins with DLIA1");
+    mixed.close();
+    const auto indexed = Session::CalibrationWaves::scan(mixedPath);
+    require(indexed.valid && indexed.dlia.size() == 1 && indexed.dlia.first().source == 0x30 &&
+            indexed.dlia.first().offset == remote.size(), "legacy DLIA1 skipped before indexing DLIA0");
+    for (const auto& path : {legacyPath,mixedPath}) {
         const auto page = Session::CalibrationWaves::samplePage(path,0,0,"ADC",123);
         require(page["ok"].toBool() && page["samples"].toArray()[0]==-1 &&
             Session::CalibrationWaves::samplePage(path,0,0,"ADC",124)["not_found"].toBool(),"legacy ordinal and exact cycle fallback");
     }
     Ground::SessionMetadata md; md.sessionDirectory = directory; md.waveformRawFilename = directory + "/raw/waveform.dat";
     auto catalog = Ground::SessionWaveformRepository::loadCatalog(md);
-    require(catalog.success && catalog.catalog.fpgaChoices.size() == 5, "viewer lists two ADC channels and three DLIA choices");
-    for (int i=0;i<2;++i) {
-        require(Ground::SessionWaveformRepository::selectFpgaWaveform(catalog.catalog,i), "select ADC channel");
+    require(catalog.success && catalog.catalog.fpgaChoices.size() == 4, "viewer lists ADC0 and three DLIA choices");
+    {
+        require(Ground::SessionWaveformRepository::selectFpgaWaveform(catalog.catalog,0), "select ADC0");
         const auto frame = Ground::SessionWaveformRepository::readFrame(catalog.catalog,0);
         require(frame.success && frame.samples.size()==4 && std::isnan(frame.samples[2]), "viewer preserves ADC gap");
     }
@@ -208,10 +226,10 @@ void commonFormatAndPreview() {
     require(payload.size()==48+4*8,"only H1 and H2 stored, without protocol or normalized samples");
     auto ratio=Session::harmonicSamples(payload,6);
     require(ratio.size()==4 && ratio[2]==float(999999/fixtureMeanH1) && ratio[3]==float(20/fixtureMeanH1),"ratio uses the reference mean across the entire scan");
-    auto iq=Session::encodeHarmonics(wave(0x31,1),10);
+    auto iq=Session::encodeHarmonics(wave(0x30,1),10);
     require(Session::parseHarmonicLayout(iq,quint32(iq.size()),l) && l.sampleType==Session::HarmonicSampleType::Float64,"IQ-only amplitude stored as float64");
     require(std::abs(Session::harmonicSamples(iq,6)[0]-2.6f)<1e-6f,"IQ normalization agrees with amplitude normalization");
-    auto withIq=Session::encodeHarmonics(wave(0x31,2),11);
+    auto withIq=Session::encodeHarmonics(wave(0x30,2),11);
     require(withIq.size()==payload.size(),"combined format does not archive unused IQ words");
     auto bad=payload; qToLittleEndian<quint32>(99,bad.data()+20);
     require(!Session::parseHarmonicLayout(bad,quint32(bad.size()),l),"inconsistent counts rejected");
@@ -231,7 +249,7 @@ void groundRoundTrip() {
     require(recorder.start(options),"ground start"); const auto directory=recorder.status().sessionDirectory;
     require(recorder.recordFpgaSnapshot(nowUs(),{{"event","connected"}}),"ground configuration boundary");
     require(recorder.recordFpgaHarmonics(nowUs(),wave()),"ground H1 H2");
-    require(recorder.recordFpgaHarmonics(nowUs(),wave(0x31,1)),"second lane IQ magnitudes");
+    require(!recorder.recordFpgaHarmonics(nowUs(),wave(0x31,1)),"ground rejects remote IQ magnitudes");
     auto invalid=wave(0x30,0,2); for(auto& p:invalid.dliaPoints) p.h1=0;
     require(recorder.recordFpgaHarmonics(nowUs(),invalid),"all invalid reference cycle admitted");
     auto partial=wave(0x30,0,3); partial.complete=false; partial.partial=true;
@@ -244,7 +262,7 @@ void groundRoundTrip() {
     require(recorder.recordFpgaHarmonics(nowUs(),wave(0x30,2,1,7)),"resumed cycle may reset id and change point count");
     auto adc=wave();adc.source=0x20;require(!recorder.recordFpgaHarmonics(nowUs(),adc),"ADC forwarding is not recorded");
     auto preview=wave();preview.preview=true;require(!recorder.recordFpgaHarmonics(nowUs(),preview),"preview cannot masquerade as complete recording");
-    require(!recorder.stop().writeFailed,"ground stop seals files"); checkPackage(directory,5);
+    require(!recorder.stop().writeFailed,"ground stop seals files"); checkPackage(directory,4);
     require(!recorder.recordFpgaHarmonics(nowUs(),wave()),"sealed ground file rejects later callbacks");
     const auto config=QJsonDocument::fromJson(read(QDir(directory).filePath("config/device_config.json"))).object();
     require(config.contains("fpga") && config.contains("waveform_processing"),"device config captures FPGA settings and algorithm");
@@ -255,7 +273,7 @@ void groundRoundTrip() {
     require(last.segment>first.segment && last.cycle==first.cycle,"segment separates reused cycle ids across pause/resume");
     const auto metadata=Ground::SessionLoader::loadMetadata(directory); require(metadata.success,"common metadata loads");
     auto result=Ground::SessionWaveformRepository::loadCatalog(metadata.metadata);
-    require(result.success && result.catalog.fpgaChoices.size()==6 && !result.catalog.fpgaSampleCache,"catalog indexes H1/H2 without precomputing full normalized history");
+    require(result.success && result.catalog.fpgaChoices.size()==3 && !result.catalog.fpgaSampleCache,"catalog indexes H1/H2 without precomputing full normalized history");
     require(result.catalog.fpgaComponent==6 && result.catalog.frameCount==4,"default normalized view has independent channel timeline");
     auto frame=Ground::SessionWaveformRepository::readFrame(result.catalog,0);
     require(frame.success && frame.samples.size()==4 && frame.samples[2]==float(999999/fixtureMeanH1) && frame.samples[3]==float(20/fixtureMeanH1),"on-demand normalized frame");
@@ -279,7 +297,8 @@ void skyRoundTripAndFailures() {
     auto spanningPause = wave(); spanningPause.firstHostTimeUs = Session::harmonicReceptionTimeUs();
     require(recorder.start(temporary.path(),"",0,&error),"Sky resumes");
     require(!recorder.recordFpgaHarmonics(nowUs(),spanningPause),"Sky rejects cycles started before resume");
-    require(recorder.recordFpgaHarmonics(nowUs(),wave(0x31,1)),"Sky second lane");
+    require(!recorder.recordFpgaHarmonics(nowUs(),wave(0x31,1)),"Sky rejects remote IQ magnitudes");
+    require(recorder.recordFpgaHarmonics(nowUs(),wave(0x30,1)),"Sky in-situ IQ magnitudes");
     QElapsedTimer visibleDeadline;visibleDeadline.start();
     while(visibleDeadline.elapsed()<3000&&read(directory+"/sensors/waveform_features.csv").count('\n')<3)QThread::msleep(10);
     require(read(directory+"/sensors/waveform_features.csv").count('\n')==3,"Sky feature rows visible before recording stops");

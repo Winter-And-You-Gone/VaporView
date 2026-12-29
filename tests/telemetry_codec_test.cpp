@@ -814,13 +814,12 @@ void testSkyConfigDiff()
 
     b.ptb.source = QStringLiteral("bmp390");
     b.hc2a.source = QStringLiteral("sht45");
-    b.ai8_temperature_controller = {true, QStringLiteral("/dev/ttyAI8"), 115200, 12.0, 7};
     b.epsilon_rtcm = {true, 3, QStringLiteral("/dev/ttyRTCM"), 230400};
     const VaporView::SkyConfigDiff sourceDiff = a.diff(b);
     require(sourceDiff.ptb_changed && sourceDiff.hc2a_changed &&
-                sourceDiff.ai8_temperature_controller_changed &&
+                !sourceDiff.ai8_temperature_controller_changed &&
                 sourceDiff.epsilon_rtcm_changed,
-            "sky config diff detects source, AI-8, and EPSILON RTCM changes");
+            "sky config diff detects environmental sources and EPSILON RTCM without retired AI-8");
 
     const QJsonObject json = b.toJson();
     const QJsonObject epsilonJson = json.value(QStringLiteral("epsilon")).toObject();
@@ -839,9 +838,7 @@ void testSkyConfigDiff()
             "sky config EPSILON packet-rate profile round-trip");
     require(parsed.ptb.source == QStringLiteral("ptb210") &&
                 parsed.hc2a.source == QStringLiteral("hc2a") &&
-                parsed.ai8_temperature_controller.enabled &&
-                parsed.ai8_temperature_controller.port == QStringLiteral("/dev/ttyAI8") &&
-                parsed.ai8_temperature_controller.slave_address == 7 &&
+                !parsed.ai8_temperature_controller.enabled &&
                 parsed.epsilon_rtcm.enabled &&
                 parsed.epsilon_rtcm.device_port_index == 3 &&
                 parsed.epsilon_rtcm.forward_port == QStringLiteral("/dev/ttyRTCM") &&
@@ -863,11 +860,16 @@ void testSkyConfigDiff()
     legacy.insert(QStringLiteral("epsilon"), legacyEpsilon);
     legacy.remove(QStringLiteral("epsilon_rtcm"));
     legacy.remove(QStringLiteral("sensor_transport_path"));
+    legacy.insert(QStringLiteral("lidar"), QJsonObject{{QStringLiteral("enabled"), true}});
+    legacy.insert(QStringLiteral("tec103_remote"), QJsonObject{{QStringLiteral("enabled"), true}});
+    legacy.insert(QStringLiteral("ai8_temperature_controller"),
+                  QJsonObject{{QStringLiteral("enabled"), true}, {QStringLiteral("baud"), 256000}});
     error.clear();
     require(VaporView::SkyConfig::fromJson(legacy, parsed, &error), "sky config legacy parse");
     require(parsed.ptb.source == QStringLiteral("ptb210") &&
                 parsed.hc2a.source == QStringLiteral("hc2a") &&
                 !parsed.ai8_temperature_controller.enabled &&
+                !parsed.lidar.enabled && !parsed.tec103_remote.enabled &&
                 !parsed.epsilon_rtcm.enabled &&
                 parsed.epsilon_rtcm.device_port_index == 2 &&
                 parsed.epsilon.packet_rates == VaporView::defaultSkyEpsilonPacketRates() &&
@@ -910,16 +912,13 @@ void testSkyConfigRejectsInvalidJsonTypes()
                 "sky config invalid baud error identifies the affected field");
     }
 
-    QJsonObject unsupportedAi8Baud = VaporView::SkyConfig::defaults().toJson();
-    QJsonObject ai8 = unsupportedAi8Baud.value(
-        QStringLiteral("ai8_temperature_controller")).toObject();
-    ai8.insert(QStringLiteral("baud"), 256000);
-    unsupportedAi8Baud.insert(QStringLiteral("ai8_temperature_controller"), ai8);
+    QJsonObject retiredAi8 = VaporView::SkyConfig::defaults().toJson();
+    retiredAi8.insert(QStringLiteral("ai8_temperature_controller"),
+                      QJsonObject{{QStringLiteral("enabled"), true}, {QStringLiteral("baud"), 256000}});
     error.clear();
-    require(!VaporView::SkyConfig::fromJson(unsupportedAi8Baud, parsed, &error),
-            "sky config rejects unsupported AI-8288 connection baud");
-    require(error.contains(QStringLiteral("ai8_temperature_controller")),
-            "AI-8288 unsupported baud error identifies the affected section");
+    require(VaporView::SkyConfig::fromJson(retiredAi8, parsed, &error) &&
+                !parsed.ai8_temperature_controller.enabled,
+            "sky config ignores retired AI-8288 connection settings");
 
     QJsonObject unsupportedPtbBaud = VaporView::SkyConfig::defaults().toJson();
     QJsonObject ptbFixed = unsupportedPtbBaud.value(QStringLiteral("ptb")).toObject();

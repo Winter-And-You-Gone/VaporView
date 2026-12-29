@@ -38,7 +38,8 @@ class SessionBindingTest(unittest.TestCase):
                 encoding="utf-8")
             waves = struct.pack("<8sIIHH", b"VVRAWDAT", 2, 20, 5, 0)
             waves += dat_record(waveform_payload(48, [(16777217, -100), (2, -101)]), SEQUENCE)
-            waves += dat_record(waveform_payload(49, [(0, 0)], incomplete=True), SEQUENCE + 1)
+            waves += dat_record(waveform_payload(49, [(7, 8)]), SEQUENCE + 1)
+            waves += dat_record(waveform_payload(48, [(0, 0)], incomplete=True), SEQUENCE + 2)
             (source / "raw" / "waveform.dat").write_bytes(waves + b"\x56\x57")
             output = root / "out-导出"
             output.mkdir()
@@ -70,6 +71,7 @@ class SessionBindingTest(unittest.TestCase):
                 self.assertEqual(first.raw, ())
                 self.assertEqual(first.harmonic, ())
                 incomplete = session.read_waveform(1).value
+                self.assertEqual(incomplete.record.sequence, SEQUENCE + 2)
                 self.assertEqual(incomplete.h1, ())
                 self.assertEqual(incomplete.h2, ())
                 result = session.visit("waveforms", lambda record: True)

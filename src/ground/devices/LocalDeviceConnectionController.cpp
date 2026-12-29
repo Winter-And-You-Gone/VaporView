@@ -123,25 +123,9 @@ public:
         {
             collectors.hc2a->setSampleRate(configuration.hc2aRateHz);
         }
-        if (collectors.lidar && collectors.lidar->isRunning())
-        {
-            collectors.lidar->setSampleRate(configuration.lidarRateHz);
-            if (configuration.applyLidarDeviceRate)
-            {
-                collectors.lidar->setDeviceSampleRate(configuration.lidarRateHz);
-            }
-        }
         if (collectors.temperature_controller && collectors.temperature_controller->isRunning())
         {
             collectors.temperature_controller->setSampleRate(configuration.temperatureRateHz);
-        }
-        if (collectors.tec103_remote && collectors.tec103_remote->isRunning())
-        {
-            collectors.tec103_remote->setSampleRate(configuration.tecRemoteRateHz);
-        }
-        if (collectors.ai8_temperature_controller && collectors.ai8_temperature_controller->isRunning())
-        {
-            collectors.ai8_temperature_controller->setSampleRate(configuration.ai8TemperatureRateHz);
         }
         return result;
     }
@@ -191,20 +175,6 @@ public:
         }
     }
 
-    void setLidarSampleRate(int rateHz, bool applyDeviceRate)
-    {
-        const auto collector = registry.snapshot().lidar;
-        if (!collector)
-        {
-            return;
-        }
-        collector->setSampleRate(rateHz);
-        if (collector->isRunning() && applyDeviceRate)
-        {
-            collector->setDeviceSampleRate(rateHz);
-        }
-    }
-
     void setTemperatureSampleRate(int rateHz)
     {
         const auto collector = registry.snapshot().temperature_controller;
@@ -212,63 +182,6 @@ public:
         {
             collector->setSampleRate(rateHz);
         }
-    }
-
-    void setAi8TemperatureSampleRate(int rateHz)
-    {
-        const auto collector = registry.snapshot().ai8_temperature_controller;
-        if (collector)
-        {
-            collector->setSampleRate(rateHz);
-        }
-    }
-
-    LocalAi8OperationResult readAi8Page(
-        Ai8TemperatureControllerProtocol::Page page,
-        const Ai8TemperatureControllerProtocol::Selection& selection)
-    {
-        LocalAi8OperationResult result;
-        const auto collector = registry.snapshot().ai8_temperature_controller;
-        if (!collector || !collector->isRunning())
-        {
-            result.message = english.load()
-                ? QStringLiteral("AI-8288 is not connected.")
-                : QStringLiteral("AI-8288 尚未连接。");
-            return result;
-        }
-        result.success = collector->readPage(page, selection, result.data, &result.message);
-        if (result.success)
-        {
-            result.message = english.load()
-                ? QStringLiteral("Current page was read successfully.")
-                : QStringLiteral("当前页读取成功。");
-        }
-        return result;
-    }
-
-    LocalAi8OperationResult writeAi8Page(
-        const Ai8TemperatureControllerProtocol::PageData& data)
-    {
-        LocalAi8OperationResult result;
-        const auto collector = registry.snapshot().ai8_temperature_controller;
-        if (!collector || !collector->isRunning())
-        {
-            result.message = english.load()
-                ? QStringLiteral("AI-8288 is not connected.")
-                : QStringLiteral("AI-8288 尚未连接。");
-            return result;
-        }
-        result.success = collector->writePage(data, &result.message);
-        if (result.success)
-        {
-            QString readError;
-            if (!collector->readPage(data.page, data.selection, result.data, &readError))
-            {
-                result.success = false;
-                result.message = readError;
-            }
-        }
-        return result;
     }
 
     bool applyImuProfile(const ImuProfileRequest& request)
@@ -291,9 +204,9 @@ public:
     {
         LocalTemperatureCommandResult result;
         const auto collectors = registry.snapshot();
-        const bool remote = payload.device_id == SkyDeviceId::Tec103Remote;
-        if (payload.channel != (remote ? 2 : 1)) return result;
-        const auto collector = remote ? collectors.tec103_remote : collectors.temperature_controller;
+        if (payload.channel != 1 || (payload.device_id != SkyDeviceId::Tec103InSitu &&
+                                     payload.device_id != SkyDeviceId::TemperatureController)) return result;
+        const auto& collector = collectors.temperature_controller;
         if (!collector || !collector->isRunning())
         {
             return result;
@@ -426,12 +339,12 @@ private:
         }
     }
 
-    void configureTemperatureRecording(TemperatureControllerCollector& collector, bool remote)
+    void configureTemperatureRecording(TemperatureControllerCollector& collector)
     {
         collector.setRawFrameCallback(
-            [this, remote](uint64_t timestampUs, uint16_t recordType, const uint8_t *data, size_t size) {
+            [this](uint64_t timestampUs, uint16_t recordType, const uint8_t *data, size_t size) {
                 if (!callbacks.rawLaserTemperatureControllerResponse) return;
-                recordType = VaporView::Session::tec103RawRecordType(remote, recordType);
+                recordType = VaporView::Session::tec103RawRecordType(false, recordType);
                 callbacks.rawLaserTemperatureControllerResponse(timestampUs, recordType, data, size);
             });
     }
@@ -463,7 +376,7 @@ private:
             return;
         }
         auto collector = std::make_shared<TemperatureControllerCollector>();
-        configureTemperatureRecording(*collector, request.remote);
+        configureTemperatureRecording(*collector);
         collector->setEnglish(request.english);
         collector->setSampleRate(request.sampleRateHz);
         collector->setSlaveAddress(static_cast<uint8_t>(request.slaveAddress));
@@ -511,7 +424,7 @@ private:
         }
         else
         {
-            auto previous = registry.replaceTemperatureController(collector, request.english, request.remote);
+            auto previous = registry.replaceTemperatureController(collector, request.english);
             if (previous)
             {
                 previous->stop();
@@ -562,10 +475,7 @@ private:
         collectors.hc2a = std::make_shared<Hc2aCollector>();
         collectors.ptb->setProtocol(request.pressureProtocol);
         collectors.hc2a->setProtocol(request.humidityProtocol);
-        collectors.lidar = std::make_shared<LidarCollector>();
         collectors.temperature_controller = std::make_shared<TemperatureControllerCollector>();
-        collectors.tec103_remote = std::make_shared<TemperatureControllerCollector>();
-        collectors.ai8_temperature_controller = std::make_shared<Ai8TemperatureControllerCollector>();
         registry.replaceAll(collectors, useEnglish);
 
         auto collectorLog = [this](const std::string& message) {
@@ -577,32 +487,18 @@ private:
         collectors.epsilon->setSampleRate(request.epsilon.sampleRateHz);
         collectors.ptb->setSampleRate(request.ptb.sampleRateHz);
         collectors.hc2a->setSampleRate(request.hc2a.sampleRateHz);
-        collectors.lidar->setSampleRate(request.lidar.sampleRateHz);
         collectors.temperature_controller->setSampleRate(request.temperatureController.sampleRateHz);
         collectors.temperature_controller->setSlaveAddress(
             static_cast<uint8_t>(request.temperatureSlaveAddress));
-        collectors.tec103_remote->setSampleRate(request.tecRemote.sampleRateHz);
-        collectors.tec103_remote->setSlaveAddress(
-            static_cast<uint8_t>(request.tecRemoteSlaveAddress));
-        collectors.ai8_temperature_controller->setSampleRate(
-            request.ai8TemperatureController.sampleRateHz);
-        collectors.ai8_temperature_controller->setSlaveAddress(
-            static_cast<uint8_t>(request.ai8SlaveAddress));
 
         collectors.epsilon->setLogCallback(collectorLog);
         collectors.ptb->setLogCallback(collectorLog);
         collectors.hc2a->setLogCallback(collectorLog);
-        collectors.lidar->setLogCallback(collectorLog);
         collectors.temperature_controller->setLogCallback(collectorLog);
-        collectors.tec103_remote->setLogCallback(collectorLog);
-        collectors.ai8_temperature_controller->setLogCallback(collectorLog);
         collectors.epsilon->setCancelCallback(cancelRequested);
         collectors.ptb->setCancelCallback(cancelRequested);
         collectors.hc2a->setCancelCallback(cancelRequested);
-        collectors.lidar->setCancelCallback(cancelRequested);
         collectors.temperature_controller->setCancelCallback(cancelRequested);
-        collectors.tec103_remote->setCancelCallback(cancelRequested);
-        collectors.ai8_temperature_controller->setCancelCallback(cancelRequested);
 
         collectors.epsilon->setRawFrameCallback(
             [this](uint64_t timestampUs,
@@ -632,31 +528,7 @@ private:
                     callbacks.rawHc2aResponse(timestampUs, data, size);
                 }
             });
-        collectors.lidar->setRawFrameCallback(
-            [this](uint64_t timestampUs, LidarProtocol protocol, const uint8_t *data, size_t size) {
-                if (callbacks.rawLidarFrame)
-                {
-                    callbacks.rawLidarFrame(timestampUs,
-                                            static_cast<quint16>(protocol),
-                                            data,
-                                            size);
-                }
-            });
-        configureTemperatureRecording(*collectors.temperature_controller, false);
-        configureTemperatureRecording(*collectors.tec103_remote, true);
-        collectors.ai8_temperature_controller->setRawFrameCallback(
-            [this](uint64_t timestampUs,
-                   quint16 recordType,
-                   const quint8 *data,
-                   size_t size) {
-                if (callbacks.rawSystemTemperatureControllerResponse)
-                {
-                    callbacks.rawSystemTemperatureControllerResponse(timestampUs,
-                                                                      recordType,
-                                                                      data,
-                                                                      size);
-                }
-            });
+        configureTemperatureRecording(*collectors.temperature_controller);
 
         int totalDevices = 0;
         int connectedDevices = 0;
@@ -947,61 +819,13 @@ private:
             return false;
         }) < 0) return;
 
-        if (connectCollector(QStringLiteral("SDFM300"),
-                             request.lidar,
-                             VaporView::lidarBaudCapabilities(),
-                             collectors.lidar.get(),
+        auto& controller = collectors.temperature_controller;
+        if (connectCollector(QStringLiteral("原位 TEC103"), request.temperatureController,
+                             VaporView::rd105BaudCapabilities(), controller.get(),
                              [](int baud) { return SerialConfig::N81(baud); },
                              [&]() {
-            collectors.lidar->setDataCallback([this]() { notifyData(LocalDeviceKind::Lidar); });
-            collectors.lidar->setDeviceSampleRate(request.lidar.sampleRateHz);
-            postConnectionLog(VaporView::LogLevel::Info,
-                    QStringLiteral("sdfm300_host_rate_updated"),
-                    QStringLiteral("SDFM300 主机刷新频率已设置，设备保持自动输出。"),
-                    {{QStringLiteral("device"), QStringLiteral("SDFM300")},
-                     {QStringLiteral("host_rate_hz"), request.lidar.sampleRateHz}});
-            if (collectors.lidar->startStreaming()) return true;
-            postConnectionLog(VaporView::LogLevel::Error,
-                    QStringLiteral("local_device_stream_start_failed"),
-                    QStringLiteral("本地设备数据流启动失败。"),
-                    {{QStringLiteral("device"), QStringLiteral("SDFM300")},
-                     {QStringLiteral("error_code"), QStringLiteral("STREAM_START_FAILED")}});
-            return false;
-        }) < 0) return;
-
-        for (bool remote : {false, true})
-        {
-            auto& controller = remote ? collectors.tec103_remote : collectors.temperature_controller;
-            const auto& settings = remote ? request.tecRemote : request.temperatureController;
-            if (connectCollector(remote ? QStringLiteral("遥测 TEC103") : QStringLiteral("原位 TEC103"),
-                                 settings, VaporView::rd105BaudCapabilities(), controller.get(),
-                                 [](int baud) { return SerialConfig::N81(baud); },
-                                 [&]() {
-                controller->setDataCallback([this]() { notifyData(LocalDeviceKind::TemperatureController); });
-                return controller->startStreaming();
-            }) < 0) return;
-        }
-
-        if (connectCollector(QStringLiteral("AI-8288"),
-                             request.ai8TemperatureController,
-                             VaporView::ai8TemperatureControllerBaudCapabilities(),
-                             collectors.ai8_temperature_controller.get(),
-                             [](int baud) { return SerialConfig::N81(baud); },
-                             [&]() {
-            collectors.ai8_temperature_controller->setDataCallback(
-                [this]() { notifyData(LocalDeviceKind::Ai8TemperatureController); });
-            postConnectionLog(VaporView::LogLevel::Info,
-                    QStringLiteral("ai8_temperature_polling_rate_updated"),
-                    QStringLiteral("AI-8288 主机轮询频率已更新。"),
-                    {{QStringLiteral("device"), QStringLiteral("AI-8288")},
-                     {QStringLiteral("requested_rate_hz"), request.ai8TemperatureController.sampleRateHz}});
-            if (collectors.ai8_temperature_controller->startStreaming()) return true;
-            postConnectionLog(VaporView::LogLevel::Error,
-                    QStringLiteral("local_device_stream_start_failed"),
-                    QStringLiteral("本地设备数据流启动失败。"),
-                    {{QStringLiteral("device"), QStringLiteral("AI-8288")},
-                     {QStringLiteral("error_code"), QStringLiteral("STREAM_START_FAILED")}});
-            return false;
+            controller->setDataCallback([this]() { notifyData(LocalDeviceKind::TemperatureController); });
+            return controller->startStreaming();
         }) < 0) return;
 
         postConnectionLog(VaporView::LogLevel::Info,
@@ -1057,6 +881,11 @@ bool LocalDeviceConnectionController::connectTemperatureAsync(
     LocalTemperatureConnectionRequest request,
     std::function<void(bool, const QString&)> completion)
 {
+    if (request.remote)
+    {
+        if (completion) completion(false, QStringLiteral("Only the in-situ TEC103 is available."));
+        return false;
+    }
     if (VaporView::settingsWritesSuspended())
     {
         if (completion) completion(false, QStringLiteral("UI test mode blocks serial I/O."));
@@ -1127,19 +956,9 @@ void LocalDeviceConnectionController::setHc2aSampleRate(int rateHz)
     impl_->setHc2aSampleRate(rateHz);
 }
 
-void LocalDeviceConnectionController::setLidarSampleRate(int rateHz, bool applyDeviceRate)
-{
-    impl_->setLidarSampleRate(rateHz, applyDeviceRate);
-}
-
 void LocalDeviceConnectionController::setTemperatureSampleRate(int rateHz)
 {
     impl_->setTemperatureSampleRate(rateHz);
-}
-
-void LocalDeviceConnectionController::setAi8TemperatureSampleRate(int rateHz)
-{
-    impl_->setAi8TemperatureSampleRate(rateHz);
 }
 
 bool LocalDeviceConnectionController::applyImuProfile(const ImuProfileRequest& request)
@@ -1171,27 +990,6 @@ bool LocalDeviceConnectionController::disconnectTemperatureController(bool remot
     }
     collector->stop();
     return true;
-}
-
-LocalAi8OperationResult LocalDeviceConnectionController::readAi8Page(
-    Ai8TemperatureControllerProtocol::Page page,
-    const Ai8TemperatureControllerProtocol::Selection& selection)
-{
-    if (VaporView::settingsWritesSuspended())
-    {
-        return {};
-    }
-    return impl_->readAi8Page(page, selection);
-}
-
-LocalAi8OperationResult LocalDeviceConnectionController::writeAi8Page(
-    const Ai8TemperatureControllerProtocol::PageData& data)
-{
-    if (VaporView::settingsWritesSuspended())
-    {
-        return {};
-    }
-    return impl_->writeAi8Page(data);
 }
 
 }  // namespace VaporView::Ground::Devices

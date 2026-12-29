@@ -368,7 +368,7 @@ QSettings map3DTestSettings()
 {
     return QSettings(QSettings::defaultFormat(),
                      QSettings::UserScope,
-                     QStringLiteral("VaporView"),
+                     QStringLiteral("VaporViewImprove"),
                      QStringLiteral("Map3D"));
 }
 
@@ -717,15 +717,19 @@ void checkLiveReadings(VaporView::Map3D::Map3DWindow& window)
     require(plot->isVisible() && !section && !open,
             "the profile starts visible without a fold control or waveform shortcut");
     const int previousMetric = metric->currentIndex();
-    for (int i = 0; i < 7; ++i)
-        require(metric->itemText(i) == VaporView::Geo::heatMetricName(static_cast<VaporView::Geo::HeatMetric>(i), false),
-                "heat metrics retain their persisted indices");
+    require(metric->count() == 5, "only in-situ and shared metrics are offered");
+    for (int i = 0; i < metric->count(); ++i) {
+        const int id = i == 4 ? 5 : i;
+        require(metric->itemData(i).toInt() == id &&
+                metric->itemText(i) == VaporView::Geo::heatMetricName(static_cast<VaporView::Geo::HeatMetric>(id), false),
+                "heat metrics retain their persisted IDs independently of row order");
+    }
 
     int revisionReads = 0, snapshots = 0, lastResolution = 0;
     quint64 revision = 1;
     window.setWaterProfileProviders([&] { ++revisionReads; return revision; }, [&](int r0, int r1) {
         ++snapshots;
-        require(r0 == r1, "height control applies to both channels");
+        require(r0 == r1, "legacy provider receives the in-situ height setting");
         lastResolution = r0;
         Map3DWaterProfileSnapshot profile;
         profile.unit = QStringLiteral("mol/mol");
@@ -761,37 +765,33 @@ void checkLiveReadings(VaporView::Map3D::Map3DWindow& window)
         const auto* label = panel->findChild<QLabel*>(QString::fromLatin1(name));
         return label && label->text().contains(text);
     };
-    require(shows("map3DLiveColumnWater", QStringLiteral("816 nm")) && shows("map3DLiveColumnWater", QStringLiteral("0.000123 mol/mol"))
+    require(!panel->findChild<QLabel*>(QStringLiteral("map3DLiveColumnWater"))
             && shows("map3DLiveInSituWater", QStringLiteral("1368 nm")) && shows("map3DLiveInSituWater", QStringLiteral("0.000456 mol/mol")),
-            "both live water concentrations show their wavelength and calibrated units");
+            "only the in-situ water concentration and its calibrated unit are shown");
     require(shows("map3DLivePosition", QStringLiteral("RTK")) && shows("map3DLivePosition", QStringLiteral("39.900000"))
             && shows("map3DLiveTemperature", QStringLiteral("23.4 °C")) && shows("map3DLiveTemperature", QStringLiteral("SHT"))
             && shows("map3DLiveTemperature", QStringLiteral("已过期")) && shows("map3DLiveHumidity", QStringLiteral("56.7 %RH"))
-            && shows("map3DLivePressure", QStringLiteral("1001.2 hPa")) && shows("map3DLiveLidar", QStringLiteral("18.9 m"))
-            && shows("map3DLiveLidar", QStringLiteral("激光测距高度"))
+            && shows("map3DLivePressure", QStringLiteral("1001.2 hPa"))
+            && !panel->findChild<QLabel*>(QStringLiteral("map3DLiveLidar"))
             && !panel->findChild<QLabel*>(QStringLiteral("map3DLiveThermal")),
-            "sidebar shows position, ambient readings and laser ranging height without thermal controls");
-    require(shows("map3DProfileCaption", QStringLiteral("导航海拔高度"))
-            && metric->itemText(metric->count() - 1) == QStringLiteral("激光测距高度"),
-            "profile navigation altitude is distinct from laser range");
+            "sidebar shows position and ambient readings without ranging or thermal controls");
+    require(shows("map3DProfileCaption", QStringLiteral("导航海拔高度")),
+            "profile uses navigation altitude");
     {
         auto* toolbar = window.findChild<QToolBar*>(QStringLiteral("map3DToolbar"));
         require(toolbar && bar->parentWidget() == toolbar,
                 "main heat legend sits inline inside the top toolbar without an extra full-width row");
-        auto* col = panel->findChild<QLabel*>(QStringLiteral("map3DLiveColumnWater"));
         auto* ins = panel->findChild<QLabel*>(QStringLiteral("map3DLiveInSituWater"));
         auto* temp = panel->findChild<QLabel*>(QStringLiteral("map3DLiveTemperature"));
         auto* hum = panel->findChild<QLabel*>(QStringLiteral("map3DLiveHumidity"));
         auto* pres = panel->findChild<QLabel*>(QStringLiteral("map3DLivePressure"));
-        auto* lid = panel->findChild<QLabel*>(QStringLiteral("map3DLiveLidar"));
-        require(col && ins && temp && hum && pres && lid, "all telemetry labels exist");
-        require(std::abs(col->mapTo(panel, QPoint(0, 0)).y() - ins->mapTo(panel, QPoint(0, 0)).y()) <= 4
-                    && ins->mapTo(panel, QPoint(0, 0)).x() > col->mapTo(panel, QPoint(0, 0)).x(),
-                "water vapor KPI tiles share one horizontal row");
+        require(ins && temp && hum && pres, "in-situ and ambient labels exist");
+        require(ins->parentWidget()->width() > temp->parentWidget()->width(),
+                "in-situ water tile fills the row");
         require(std::abs(temp->mapTo(panel, QPoint(0, 0)).y() - hum->mapTo(panel, QPoint(0, 0)).y()) <= 4
-                    && std::abs(pres->mapTo(panel, QPoint(0, 0)).y() - lid->mapTo(panel, QPoint(0, 0)).y()) <= 4
+                && pres->parentWidget()->width() > temp->parentWidget()->width()
                     && pres->mapTo(panel, QPoint(0, 0)).y() > temp->mapTo(panel, QPoint(0, 0)).y(),
-                "ambient and ranging telemetry tiles form a compact 2x2 grid");
+                "pressure spans the row under the temperature and humidity tiles");
         const QSize previousSize = window.size();
         window.resize(1200, 780);
         QCoreApplication::processEvents();
@@ -846,13 +846,13 @@ void checkLiveReadings(VaporView::Map3D::Map3DWindow& window)
     point.heat.pressureHpa = live.pressureHpa;
     point.heat.lidarDistanceM = live.lidarDistanceM;
     auto other = point;
-    other.heat.columnWaterConcentration = 0.000567;
+    other.heat.inSituWaterConcentration = 0.000567;
     auto previous = point;
-    previous.heat.columnWaterConcentration = 999;
+    previous.heat.inSituWaterConcentration = 999;
     --previous.heat.calibrationEpoch;
     metric->setCurrentIndex(4);
     window.appendRenderSamples({previous, point, other});
-    require(legend->text().contains(QStringLiteral("0.000123 – 0.000567 mol/mol")) && legend->text().contains(QStringLiteral("n=2")),
+    require(legend->text().contains(QStringLiteral("0.000456 – 0.000567 mol/mol")) && legend->text().contains(QStringLiteral("n=2")),
             "main legend preserves small water concentrations and excludes other calibration epochs");
     --live.calibrationEpoch;
     window.setLiveTelemetrySnapshot(live);
@@ -871,12 +871,14 @@ void checkLiveReadings(VaporView::Map3D::Map3DWindow& window)
     auto* details = view.findChild<QLabel*>(QStringLiteral("map3DTrajectoryInfoDetails"));
     require(title && title->text().contains(QStringLiteral("冻结")) && details, "picked card identifies a frozen sample");
     const QString frozen = details->text();
-    for (const auto* text : {"0.000123 mol/mol", "0.000456 mol/mol", "23.4 °C", "56.7 %RH", "1001.2 hPa", "18.9 m"})
+    require(!frozen.contains(QStringLiteral("816 nm")) && !frozen.contains(QStringLiteral("LC1")) &&
+            !frozen.contains(QStringLiteral("18.9 m")) && frozen.contains(QStringLiteral("LC0")),
+            "frozen cards ignore historical remote data");
+    for (const auto* text : {"0.000456 mol/mol", "23.4 °C", "56.7 %RH", "1001.2 hPa"})
         require(frozen.contains(QString::fromUtf8(text)), "card shows each frozen auxiliary and concentration measurement");
-    live.columnWater = 0.123;
-    live.lidarDistanceM = 999;
+    live.inSituWater = 0.123;
     window.setLiveTelemetrySnapshot(live);
-    require(shows("map3DLiveLidar", QStringLiteral("999 m")) && details->text() == frozen, "new live readings preserve the picked values");
+    require(shows("map3DLiveInSituWater", QStringLiteral("0.123 mol/mol")) && details->text() == frozen, "new live readings preserve the picked values");
     metric->setCurrentIndex(previousMetric);
     window.clearTrack();
     window.setLiveTelemetrySnapshot({});
@@ -891,9 +893,9 @@ void checkFrozenMapClick()
     Map3DWindow window;
     Map3DLiveTelemetrySnapshot live;
     live.calibrationEpoch = 4;
-    live.calibrationValid = live.calibrationSelected = live.hasColumnWater = true;
+    live.calibrationValid = live.calibrationSelected = live.hasInSituWater = true;
     live.waterUnit = QStringLiteral("mol/mol");
-    live.columnWater = 0.000123;
+    live.inSituWater = 0.000123;
     window.setLiveTelemetrySnapshot(live);
     VaporView::Geo::TrajectoryRenderSample point;
     point.navigation.latDeg = 30.25;
@@ -901,7 +903,7 @@ void checkFrozenMapClick()
     point.navigation.heightM = 25;
     point.navigation.fixQuality = VaporView::Geo::FixQuality::Fixed;
     point.navigation.heightReference = VaporView::Geo::HeightReference::Wgs84Ellipsoid;
-    point.heat.columnWaterConcentration = live.columnWater;
+    point.heat.inSituWaterConcentration = live.inSituWater;
     point.heat.calibrationEpoch = live.calibrationEpoch;
     window.appendRenderSample(point); // Before deferred GL initialization.
     auto* metric = window.findChild<QComboBox*>(QStringLiteral("map3DHeatMetricCombo"));
@@ -927,9 +929,9 @@ void checkFrozenMapClick()
     require(card && details && card->isVisible() && view->rect().contains(card->geometry())
             && details->text().contains(QStringLiteral("0.000123 mol/mol")), "mouse click opens the frozen card within the map");
     const QString frozen = details->text();
-    live.columnWater = 0.000456;
+    live.inSituWater = 0.000456;
     window.setLiveTelemetrySnapshot(live);
-    const auto* current = window.findChild<QLabel*>(QStringLiteral("map3DLiveColumnWater"));
+    const auto* current = window.findChild<QLabel*>(QStringLiteral("map3DLiveInSituWater"));
     require(current->text().contains(QStringLiteral("0.000456")) && details->text() == frozen,
             "a new live snapshot only changes the live reading in the same window");
     window.close();
@@ -1907,8 +1909,8 @@ int main(int argc, char** argv)
                 || local3DTilesAction->toolTip().contains(QStringLiteral("3D Tiles"))
                 || local3DTilesAction->toolTip().contains(QStringLiteral("建筑瓦片")),
             "local 3D Tiles action explains its available or unavailable state");
-    require(heatMetricCombo != nullptr && heatMetricCombo->count() == 7,
-            "heat metric combo exposes peak, humidity, temperature, pressure, both water channels and lidar");
+    require(heatMetricCombo != nullptr && heatMetricCombo->count() == 5,
+            "heat metric combo exposes peak, humidity, temperature, pressure, and in-situ water");
     require(heatPaletteCombo != nullptr && heatPaletteCombo->count() == 3
                 && heatPaletteCombo->itemText(2) == QStringLiteral("反向光谱"),
             "heat palette combo exposes the three shared palette names");
@@ -2147,8 +2149,8 @@ int main(int argc, char** argv)
     window.setLiveTelemetrySnapshot(replayLive);
     VaporView::Geo::TrajectoryRenderSample liveSample{sample, {}};
     liveSample.heat.calibrationEpoch = replayLive.calibrationEpoch;
-    liveSample.heat.columnWaterConcentration = 0.000321;
-    liveSample.heat.lidarDistanceM = 42.5;
+    liveSample.heat.inSituWaterConcentration = 0.000321;
+    liveSample.heat.humidityRh = 42.5;
     window.appendRenderSamples({liveSample, liveSample});
     window.appendSample(sample);
     require(waitForText(label, QStringLiteral("来源 会话"), 3000),
@@ -2342,9 +2344,9 @@ int main(int argc, char** argv)
     heatMetricCombo->setCurrentIndex(4);
     require(restoredLegend->text().contains(QStringLiteral("0.000321 – 0.000321 mol/mol")) && restoredLegend->text().contains(QStringLiteral("n=2")),
             "return to live restores frozen concentrations, units and live calibration epoch");
-    heatMetricCombo->setCurrentIndex(6);
-    require(restoredLegend->text().contains(QStringLiteral("42.5 – 42.5 m")) && restoredLegend->text().contains(QStringLiteral("n=2")),
-            "return to live preserves auxiliary lidar measurements");
+    heatMetricCombo->setCurrentIndex(1);
+    require(restoredLegend->text().contains(QStringLiteral("42.5 – 42.5 %RH")) && restoredLegend->text().contains(QStringLiteral("n=2")),
+            "return to live preserves auxiliary humidity measurements");
     heatMetricCombo->setCurrentIndex(savedMetric);
     window.appendSample(sample);
     modeButton->click();

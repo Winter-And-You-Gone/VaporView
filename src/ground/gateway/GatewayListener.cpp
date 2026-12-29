@@ -101,6 +101,7 @@ QJsonObject statusFields(const TelemetryStatus& status)
     QJsonArray devices;
     for (const auto& device : status.devices)
     {
+        if (!isGatewayDevice(device.device_id)) continue;
         devices.append(QJsonObject{
             {"device", static_cast<int>(device.device_id)}, {"state", static_cast<int>(device.state)},
             {"errorCode", device.error_code}, {"receivedCount", qint64(device.rx_count)},
@@ -131,7 +132,7 @@ QJsonObject sensorFields(const TelemetryBasic& basic)
             {"humidityPercent", reading(BasicHasHumidity, basic.humidity_percent)},
             {"pressureHpa", reading(BasicHasPressure, basic.pressure_hpa)},
             {"latitudeDeg", position(basic.latitude_deg)}, {"longitudeDeg", position(basic.longitude_deg)},
-            {"heightM", position(basic.height_m)}, {"lidarDistanceM", reading(BasicHasLidar, basic.lidar_distance_m)},
+            {"heightM", position(basic.height_m)},
             {"ecefX", reading(BasicHasEcef, basic.ecef_x_m)}, {"ecefY", reading(BasicHasEcef, basic.ecef_y_m)},
             {"ecefZ", reading(BasicHasEcef, basic.ecef_z_m)}, {"satellites", reading(BasicHasGnssQuality, basic.gnss_satellites)},
             {"horizontalAccuracyM", reading(BasicHasGnssQuality, basic.hacc_m)},
@@ -146,6 +147,19 @@ QByteArray readPem(const QString& path)
     return file.read(maxPemBytes);
 }
 }  // namespace
+
+bool isDesktopTarget(const QString& key)
+{
+    static const QSet<QString> targets{"epsilon", "ptb", "hc2a", "tec-in-situ", "wave", "bmp390", "sht45", "motion"};
+    return targets.contains(key);
+}
+
+bool isGatewayDevice(SkyDeviceId id)
+{
+    return id == SkyDeviceId::Epsilon || id == SkyDeviceId::Ptb || id == SkyDeviceId::Hc2a ||
+        id == SkyDeviceId::WaveTcp || id == SkyDeviceId::Fpga || id == SkyDeviceId::Bmp390 ||
+        id == SkyDeviceId::Sht45 || id == SkyDeviceId::Tec103InSitu;
+}
 
 bool isListenerFpgaCommand(int commandId)
 {
@@ -338,7 +352,7 @@ QHttpServerResponse GatewayListener::submit(const QHttpServerRequest& request)
     if (body.size() != (targeted ? 4 : 3) || !idPattern.match(id).hasMatch() || command < 0 || command > 65535 ||
         !expires.endsWith(QLatin1Char('Z')) || !expiryDate.isValid())
         return errorResponse("invalid-command", HttpStatus::BadRequest);
-    if (!isListenerCommand(command)) return errorResponse("forbidden", HttpStatus::Forbidden);
+    if (!isListenerCommand(command) || (targeted && !isDesktopTarget(target))) return errorResponse("forbidden", HttpStatus::Forbidden);
 
     const auto expiry = expiryDate.toMSecsSinceEpoch();
     const auto now = QDateTime::currentMSecsSinceEpoch();
@@ -505,7 +519,8 @@ void GatewayListener::drain()
             if (frame.type == MsgType::FpgaWaveformPreview)
             {
                 FpgaWave::CompletedStream wave;
-                if (!FpgaRemote::parseWaveformPreview(frame.payload, wave)) continue;
+                if (!FpgaRemote::parseWaveformPreview(frame.payload, wave) ||
+                    (wave.source != 0x20 && wave.source != 0x30)) continue;
                 message.insert("source", "fpga");
                 message.insert("channel", wave.source);
                 message.insert("cycleId", qint64(wave.cycleId));
@@ -576,7 +591,8 @@ void GatewayListener::drain()
         {
             quint64 hostTimeUs = 0;
             FpgaWave::CompletedStream stream;
-            if (!FpgaRemote::parseCycleFeature(frame.payload, hostTimeUs, stream) || !stream.normalizedFeature)
+            if (!FpgaRemote::parseCycleFeature(frame.payload, hostTimeUs, stream) ||
+                stream.source != 0x30 || !stream.normalizedFeature)
                 continue;
             const auto& feature = *stream.normalizedFeature;
             measurement_ = frameFields(frame);

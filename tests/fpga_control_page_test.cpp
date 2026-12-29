@@ -42,165 +42,6 @@ namespace {
 void require(bool value, const char *message) {
     if (!value) { std::fprintf(stderr,"FAIL: %s\n",message); std::exit(1); }
 }
-void motorQueuedCancellation()
-{
-    FpgaControlPage page;page.setUiTestState(true);
-    const auto wait=[](const std::function<bool()>& done,const char* message) {
-        QElapsedTimer timer;timer.start();
-        while(!done() && timer.elapsed()<4000) {QCoreApplication::processEvents();QThread::msleep(1);}
-        require(done(),message);
-    };
-    page.simulateOperation({{"op","connect"}});
-    wait([&]{return page.uiTestReady()&&!page.uiTestBusy();},"queued cancellation fixture connects its isolated protocol simulator");
-    auto* controller=page.uiTestController();auto* progress=page.findChild<QLabel*>("fpgaMotorProgress");
-    int movesSent=0;
-    QObject::connect(controller,&VaporView::Ground::Devices::FpgaDeviceController::rawCommand,&page,
-        [&](quint64,const QByteArray& bytes) {
-            VaporView::FpgaVlp1::StreamParser parser;
-            for(const auto& frame:parser.feed(reinterpret_cast<const std::uint8_t*>(bytes.constData()),size_t(bytes.size())))
-                if(frame.header.message==12 && frame.header.source==0x47 && frame.payload.size()>=4
-                    && qFromLittleEndian<quint32>(frame.payload.data())==1)++movesSent;
-        },Qt::QueuedConnection);
-    const QJsonObject move{{"op","motor"},{"action",1},{"value",40}};
-    const QJsonObject stop{{"op","motor"},{"action",2},{"value",0}};
-    for(bool cancelWithStop:{false,true}) {
-        QSemaphore entered,released;
-        QMetaObject::invokeMethod(controller,[&] {entered.release();released.acquire();},Qt::QueuedConnection);
-        require(entered.tryAcquire(1,1000),"simulated USB worker is held before the unsent MOVE");
-        page.simulateOperation(move);
-        require(progress->text().contains(QStringLiteral("等待指令结果")),"queued MOVE enters the pending UI state");
-        if(cancelWithStop)page.simulateOperation(stop);
-        else page.cancelPendingUiTestOperations();
-        released.release();
-        if(cancelWithStop) {
-            wait([&]{return !page.uiTestBusy()&&progress->text().contains(QStringLiteral("已停止"));},
-                "new STOP finishes without an older cancelled MOVE overwriting its result");
-        } else {
-            wait([&]{return progress->text().contains(QStringLiteral("执行结果未确认"));},
-                "cancelled unsent MOVE receives a terminal result instead of remaining pending forever");
-            page.simulateOperation(stop);
-            wait([&]{return !page.uiTestBusy()&&progress->text().contains(QStringLiteral("已停止"));},
-                "explicit STOP restores controls after a cancelled pending MOVE");
-        }
-        require(movesSent==0,"cancelled unsent MOVEs never reach the FPGA transport");
-    }
-    page.setUiTestState(false);
-}
-void motorMotionGuard() {
-    FpgaControlPage page;page.setConnectionState(true,false);
-    QMap<quint32,quint32> values{{0x6700,0x00470200},{0x6708,0x63},{0x673c,0x21},{0x6734,10},{0x6714,1000},{0x6728,0},{0x670c,0}};
-    page.setHardwareValues(values);
-    auto *run=page.findChild<QPushButton*>("fpgaMotorRun"),*stop=page.findChild<QPushButton*>("fpgaMotorStop"),*disable=page.findChild<QPushButton*>("fpgaMotorDisable");
-    auto *steps=page.findChild<QDoubleSpinBox*>("fpgaMotorSteps"),*frequency=page.findChild<QDoubleSpinBox*>("fpgaMotorFrequency");
-    auto *progress=page.findChild<QLabel*>("fpgaMotorProgress");
-    QVector<QJsonObject> requests;int heartbeats=0;
-    QObject::connect(&page,&FpgaControlPage::operationRequested,&page,[&](const QJsonObject& request){requests.append(request);});
-    QObject::connect(&page,&FpgaControlPage::motorHeartbeatRequested,&page,[&]{++heartbeats;});
-    const auto processFor=[](int ms) {QElapsedTimer clock;clock.start();while(clock.elapsed()<ms){QCoreApplication::processEvents();QThread::msleep(1);}};
-    const auto event=[](quint32 id,quint64 tick) {return QJsonObject{{"1300",QJsonObject{{"message",0x1300},{"source",0x47},{"tick",QString::number(tick)},{"words",QJsonArray{double(id),0,0,0,0,0,0}}}}};};
-    const auto idle=[&](quint32 id) {values[0x6734]=id;values[0x6708]=0x63;values[0x673c]=0x21;values[0x6728]=0;page.setHardwareValues(values);};
-    const auto moving=[&](quint32 id) {values[0x6734]=id;values[0x6708]=0x69;values[0x673c]=0x23;values[0x6728]=50;page.setHardwareValues(values);};
-    page.setManagementState(event(10,100));frequency->setValue(20);steps->setValue(1000);
-    page.findChild<QPushButton*>("fpgaMotorEnable")->click();page.setConnectionState(true,false);
-    run->click();run->click();const auto first=requests.last();
-    require(requests.size()==2&&progress->text().contains("1.0 s"),"MOVE locks immediately and estimates from actual frequency rather than an unapplied edit");
-    page.setConnectionState(true,false);idle(10);page.setManagementState(event(10,100));
-    require(!run->isEnabled()&&!steps->isEnabled()&&!frequency->isEnabled(),"command completion and cached idle/event cannot unlock an unconfirmed move");
-    for(const char *name:{"fpgaMotorRun","fpgaMotorEnable","fpgaMotorConfigure","fpgaMotorZero"})page.findChild<QPushButton*>(QString::fromLatin1(name))->click();
-    require(requests.size()==2&&stop->isEnabled()&&disable->isEnabled(),"movement blocks repeated motor commands while keeping both safety actions available");
-    auto *module=page.findChild<QComboBox*>("fpgaMaintenanceModule");module->setCurrentIndex(module->findData(0x47));
-    page.findChild<QPushButton*>("fpgaModuleReset")->click();
-    require(requests.size()==2&&!page.findChild<QPushButton*>("fpgaModuleClearErrors")->isEnabled(),"maintenance cannot bypass the motor movement guard");
-    module->setCurrentIndex(module->findData(0x40));
-    require(page.findChild<QPushButton*>("fpgaModuleReset")->isEnabled(),"movement does not lock maintenance for other modules");
-    page.finishMotorOperation(first,true);const auto initialProgress=progress->text();const int beforeHeartbeats=heartbeats;
-    processFor(350);
-    require(progress->text()!=initialProgress&&requests.size()==2&&heartbeats>beforeHeartbeats,"local estimated progress advances without querying or sending new operations, while heartbeats continue");
-    page.setLanguage(true);require(progress->text().contains("Estimated")&&!run->isEnabled(),"language change preserves the active movement and translates its estimate");
-    moving(11);processFor(850);
-    require(progress->text().contains("waiting for completion")&&!run->isEnabled(),"zero estimated time cannot confirm completion or permit a second move");
-    idle(10);require(!run->isEnabled(),"a stale pre-move idle snapshot cannot complete the current motion");
-    idle(11);require(run->isEnabled()&&progress->text().contains("Device confirmed"),"matching new motion id and idle readback confirm the move");
-
-    steps->setValue(-100);run->click();const auto rejected=requests.last();page.setConnectionState(true,false);
-    page.finishMotorOperation({{"op","motor"},{"action",3},{"value",0}},true);
-    require(!run->isEnabled(),"an unrelated operation result cannot finish the pending move");
-    page.finishMotorOperation(rejected,false);page.setLanguage(false);page.setLanguage(true);
-    require(progress->text().contains("unconfirmed")&&!run->isEnabled(),"failure and language rerender retain the uncertain execution guard");
-    idle(11);require(!run->isEnabled()&&progress->text().contains("unconfirmed"),"cached idle with the old motion id cannot release an uncertain failed command");
-    stop->click();page.finishMotorOperation(requests.last(),true);page.setConnectionState(true,false);
-    require(run->isEnabled()&&progress->text().contains("Stopped"),"explicit confirmed STOP restores control after an uncertain failed MOVE");
-    run->click();const auto shortMove=requests.last();page.setConnectionState(true,false);
-    page.setManagementState(event(10,100));require(!run->isEnabled(),"cached old completion cannot finish a newer move");
-    page.setManagementState(event(12,300));require(!run->isEnabled(),"a short move completion arriving before its command result remains pending");
-    page.finishMotorOperation(shortMove,true);require(run->isEnabled(),"matching fresh completion evidence is retained until command success");
-
-    idle(12);steps->setValue(1000);run->click();page.finishMotorOperation(requests.last(),true);page.setConnectionState(true,false);moving(13);
-    stop->click();const auto failedStop=requests.last();page.finishMotorOperation(failedStop,false);page.setConnectionState(true,false);
-    require(!run->isEnabled()&&progress->text().contains("unconfirmed"),"failed STOP does not claim motion has completed");
-    stop->click();page.finishMotorOperation(requests.last(),true);page.setConnectionState(true,false);
-    require(progress->text().contains("moving")&&!run->isEnabled(),"a confirmed STOP cannot override hardware that still reports busy");
-    idle(13);require(progress->text().contains("Stopped")&&run->isEnabled(),"STOP is distinct from pulse completion and releases the movement guard after idle");
-    const int holdingHeartbeats=heartbeats;processFor(250);require(heartbeats>holdingHeartbeats,"STOP retains the existing owner's holding heartbeat");
-    run->click();page.finishMotorOperation(requests.last(),true);page.setConnectionState(true,false);
-    disable->click();page.finishMotorOperation(requests.last(),true);page.setConnectionState(true,false);
-    const int disabledHeartbeats=heartbeats;processFor(250);
-    require(progress->text().contains("disabled")&&heartbeats==disabledHeartbeats,"Disable clears the estimate and ends heartbeat ownership");
-    run->click();page.setConnectionState(false,false,"Not ready");
-    require(progress->text().contains("unconfirmed")&&!run->isEnabled(),"loss of readiness stops the estimate without asserting a motion end");
-    page.setTransportConnected(false);page.setConnectionState(true,false);idle(13);
-    require(run->isEnabled()&&!progress->text().contains("Estimated"),"disconnect clears the old local estimate before a fresh connection");
-    moving(14);require(progress->text().contains("progress is unknown")&&!run->isEnabled(),"pre-existing device motion is locked and never given an invented estimate");idle(14);
-}
-}
-void motorPresets() {
-    const std::array<const char *, 4> names{"fpgaMotorInFrequency", "fpgaMotorInSteps",
-                                           "fpgaMotorOutFrequency", "fpgaMotorOutSteps"};
-    const std::array<int, 4> defaults{200, 8000, 200, -8000};
-    const std::array<int, 4> edited{1000, 10000, 800, -10000};
-    {
-        QWidget home;
-        auto *layout = new QVBoxLayout(&home);
-        FpgaControlPage page(nullptr, nullptr, layout);
-        QJsonObject request;
-        int requests = 0;
-        QObject::connect(&page, &FpgaControlPage::operationRequested, &page, [&](const QJsonObject &value) {
-            request = value;
-            ++requests;
-        });
-        for (size_t i = 0; i < names.size(); ++i) {
-            auto *input = page.findChild<QDoubleSpinBox *>(names[i]);
-            require(input && input->value() == defaults[i], "both home presets start with their specified defaults");
-        }
-        page.setConnectionState(true, false);
-        const auto expectMove = [&](const char *name, int frequency, int pulses) {
-            auto *button = home.findChild<QPushButton *>(name);
-            require(button && button->isEnabled(), "home preset available on a ready FPGA");
-            button->click();
-            require(request.value("op") == "motor" && request.value("frequency").toInt() == frequency &&
-                    request.value("value").toInt() == pulses && request.value("action").toInt() == 1,
-                    "home sends the independently configured frequency and signed pulse count");
-            require(!home.findChild<QPushButton *>("fpgaMotorMoveIn")->isEnabled() &&
-                    !home.findChild<QPushButton *>("fpgaMotorMoveOut")->isEnabled(), "pending preset locks both moves");
-            auto *stop = home.findChild<QPushButton *>("fpgaMotorDisable");
-            require(stop && stop->isEnabled(), "home retains explicit stop and disable during a pending move");
-            stop->click();
-            page.finishMotorOperation(request, true);
-            page.setConnectionState(true, false);
-        };
-        expectMove("fpgaMotorMoveIn", defaults[0], defaults[1]);
-        expectMove("fpgaMotorMoveOut", defaults[2], defaults[3]);
-        for (size_t i = 0; i < names.size(); ++i)
-            page.findChild<QDoubleSpinBox *>(names[i])->setValue(edited[i]);
-        require(requests == 4, "editing a preset does not send an FPGA command");
-        expectMove("fpgaMotorMoveIn", edited[0], edited[1]);
-        expectMove("fpgaMotorMoveOut", edited[2], edited[3]);
-        require(requests == 8, "each preset and stop sends exactly one request");
-    }
-    FpgaControlPage reopened;
-    for (size_t i = 0; i < names.size(); ++i)
-        require(reopened.findChild<QDoubleSpinBox *>(names[i])->value() == edited[i], "both presets survive reopening");
-}
 
 static VaporView::FpgaWave::CompletedStream triggerFrame(int peak, int spike, int width = 1)
 {
@@ -298,6 +139,7 @@ static void testTriggerStability(bool benchmark)
     require(display[0][0]==1280 && display[1][58]==5000,"disabling alignment preserves the unfiltered scan");
 }
 
+} // namespace
 
 int main(int argc,char **argv) {
     QApplication::setAttribute(Qt::AA_DontUseNativeDialogs);
@@ -359,7 +201,7 @@ int main(int argc,char **argv) {
                              [&](bool enabled) { rawStarts += enabled; });
             QObject::connect(&page, &FpgaControlPage::dacRequested, &page, [&] { ++dacRequests; });
             page.setConnectionState(true, false);
-            page.setHardwareValues({{0x4004, 1}, {0x4104, 1}, {0x5004, 1}, {0x5104, 1}});
+            page.setHardwareValues({{0x4004, 1}, {0x5004, 1}});
             require(raw->isEnabled(), "RAW start is available with H1/H2 running");
             raw->click();
             require(rawStarts == 1 && acquisitionRequests.empty() && dacRequests == 0,
@@ -440,9 +282,6 @@ int main(int argc,char **argv) {
         require(page.configuration().adcRateHz==12345 && op.isEmpty() && changes==0,
             "online page restore needs no NV API and leaves the draft ready for explicit apply");
     }
-    motorQueuedCancellation();
-    motorMotionGuard();
-    motorPresets();
     {
         FpgaControlPage page;
         page.setConnectionState(true,false);
@@ -498,26 +337,17 @@ int main(int argc,char **argv) {
     page.setUsbDiscoveryHost(false);page.setUsbDiscoveryResult({{"devices",QJsonArray{first}},{"error",""}});
     auto c=page.configuration();
     require(c.pressureSource==0x40 && c.backend=="auto","safe PTB210 / auto defaults");
-    require(c.adcRateHz==1000000 && c.dlia[0].outputRateHz==10000 && c.dlia[1].mode==3,"shared ADC / DLIA defaults");
+    require(c.adcRateHz==1000000 && c.dlia[0].outputRateHz==10000 && c.dlia[0].mode==3,"shared ADC / DLIA defaults");
     auto *outputRate = page.findChild<QDoubleSpinBox*>("fpga0Output");
     require(outputRate && outputRate->minimum()==0, "ADC 1:1 can be selected");
     outputRate->setValue(0);
     require(outputRate->text()=="ADC 1:1" && FpgaControlConfig::fromJson(page.configuration().toJson()).dlia[0].outputRateHz==0,
             "native ADC rate survives configuration round trip");
     page.setConfiguration(c);
-    require(c.wms[0].scanMilliHz==100000 && c.wms[1].scanAmplitude==107374182,"WMS units and defaults");
-    require(c.dac[0].deviceCtrl==0x312 && c.dac[1].spiClockHz==20000000 && c.ai8.slaveAddress==1 && c.ai8.channel==1,"DAC / AI8 safe defaults");
-    require(!page.findChild<QCheckBox*>("fpgaAi8Scan"), "AI8 scanning has no user toggle");
-    auto *ai8Channel = page.findChild<QDoubleSpinBox*>("fpgaAi8Channel");
-    auto *runtimeChannel = page.findChild<QComboBox*>("fpgaAi8RuntimeChannel");
-    require(ai8Channel && ai8Channel->maximum() == 6 && runtimeChannel && runtimeChannel->count() == 6,
-            "AI8 register, setpoint and cache selectors expose six channels");
-    auto legacyConfig = c;
-    legacyConfig.ai8.channel = 8;
-    page.setConfiguration(legacyConfig);
-    require(page.configuration().ai8.channel == 6 && runtimeChannel->currentData().toInt() == 6,
-            "legacy channel eight configuration selects a supported channel");
-    page.setConfiguration(c);
+    require(c.wms[0].scanMilliHz==100000 && c.wms[0].scanAmplitude==107374182,"WMS units and defaults");
+    require(c.dac[0].deviceCtrl==0x312 && c.dac[0].spiClockHz==20000000 && c.navigationDevice()==1,"DAC0 and BT982 defaults");
+    for (auto name : {"fpgaAi8Channel","fpgaAi8RuntimeChannel","fpgaApplyAi8","fpgaSetTemperature","fpgaSensor0045","fpgaSensor0046","fpgaSensor0049","fpgaMotorRun","fpgaMaintenanceModule","fpgaModuleReset","fpgaAdcExpected1","fpga1Scan","fpga1Reference","fpga1Calibrated","fpgaWavePlot33","fpgaWavePlot49","fpgaWaveSummary33","fpgaWaveSummary49","fpgaChannel11"})
+        require(!page.findChild<QWidget*>(name),"removed devices and channel controls are not instantiated");
     auto legacyAi8=c.toJson();auto ai8=legacyAi8.value("ai8").toObject();ai8["scan"]=false;legacyAi8["ai8"]=ai8;
     require(FpgaControlConfig::fromJson(legacyAi8).toJson()==c.toJson(),"legacy scan preferences are ignored");
     auto *samplingTabs=page.findChild<QTabWidget*>("fpgaTabs");
@@ -542,11 +372,12 @@ int main(int argc,char **argv) {
     require(!page.findChild<QDoubleSpinBox*>("fpgaRawSeconds")&&!c.toJson().contains("rawWindowSeconds"),"RAW has no duration setting or persisted timer policy");
     auto legacy=c.toJson();legacy.insert("rawWindowSeconds",1);
     require(FpgaControlConfig::fromJson(legacy).toJson()==c.toJson(),"legacy RAW duration is ignored when restoring configuration");
-    require(!c.frontend[0].calibrated && !c.frontend[1].calibrated,"unconfirmed frontend must retain raw codes");
-    c.wms[1].phase=0xffffffffU;c.frontend[1].polarity=-1;c.frontend[1].calibrated=true;c.backend="winusb";
+    require(!c.frontend[0].calibrated,"unconfirmed frontend must retain raw codes");
+    c.wms[0].phase=0xffffffffU;c.frontend[0].polarity=-1;c.frontend[0].calibrated=true;c.backend="winusb";
     const auto restored=FpgaControlConfig::fromJson(c.toJson());
-    require(restored.wms[1].phase==0xffffffffU && restored.frontend[1].polarity==-1 && restored.backend=="winusb","configuration JSON retains unsigned phase and calibration");
-    page.setConfiguration(c);require(page.configuration().wms[1].phase==0xffffffffU,"editor retains whole-turn unsigned phase");
+    require(restored.wms[0].phase==0xffffffffU && restored.frontend[0].polarity==-1 && restored.backend=="winusb","configuration JSON retains unsigned phase and calibration");
+    c.frontend[0].calibrated=false;c.frontend[0].polarity=1;
+    page.setConfiguration(c);require(page.configuration().wms[0].phase==0xffffffffU,"editor retains whole-turn unsigned phase");
     auto *apply=page.findChild<QPushButton*>("fpgaApply");
     require(apply&&!apply->isEnabled(),"offline cannot control hardware");
     auto *sensor=page.findChild<QLabel*>("fpgaSensor0040");
@@ -558,9 +389,9 @@ int main(int argc,char **argv) {
     page.setConnectionState(true,false);page.setHardwareValues({{0x6304,1},{0x6310,119}});require(!bmpAddress->isEnabled(),"connected sensor parameters locked");
     page.setHardwareValues({{0x6304,0},{0x6310,119}});require(bmpAddress->isEnabled(),"disconnected sensor parameters editable");bmpAddress->setValue(118);require(page.configuration().sensorParameters.value(0x43).value("address")==118,"advanced edit stages desired settings");
     auto *navSelect=page.findChild<QComboBox*>("fpgaNavigationDevice");
-    require(navSelect && !navSelect->isEnabled(),"legacy FPGA keeps EPSILON selection");
+    require(navSelect && !navSelect->isEnabled() && navSelect->currentIndex()==1,"missing navigation readback preserves BT982");
     page.setHardwareValues({{0x6280,0},{0x6204,0}});
-    require(navSelect->isEnabled() && navSelect->currentText()=="EPSILON","disabled navigation UART allows selection");
+    require(navSelect->isEnabled() && navSelect->currentText()=="BT982-K2","disabled navigation UART allows selection");
     navSelect->setCurrentIndex(1);
     require(page.configuration().sensorParameters.value(0x42).value("navigationDevice").toInt()==1,"BT982 choice is staged");
     page.setHardwareValues({{0x6200,0x00420101},{0x6204,0}});
@@ -601,47 +432,22 @@ int main(int argc,char **argv) {
         && !page.findChild<QLabel*>("fpgaPpsCalibrationStatus")->text().contains("123456789"),"qualified PPS without UTC anchor never displays an absolute time");
     auto* lcStatus=page.findChild<QLabel*>("fpgaLcStatus");
     require(lcStatus && lcStatus->text().contains(QStringLiteral("LC0 模块匹配：1"))
-        && lcStatus->text().contains(QStringLiteral("LC1 模块匹配：1"))
+        && !lcStatus->text().contains("LC1")
         && lcStatus->text().contains(QStringLiteral("TEC103"))
         && lcStatus->text().contains(QStringLiteral("CON11 5/7"))
-        && lcStatus->text().contains(QStringLiteral("6/8"))
         && lcStatus->text().contains(QStringLiteral("38400 / 8N1"))
         && lcStatus->text().contains(QStringLiteral("内部 TC1"))
         && lcStatus->text().contains(QStringLiteral("激光温控页")),
-        "LC status maps both real UART bridge IDs to the TEC103 wiring, protocol and temperature page");
+        "LC status maps the LC0 bridge ID to the TEC103 wiring, protocol and temperature page");
     page.setHardwareValues({{0x6800,0x00480100},{0x6900,0}});
     require(lcStatus->text().contains(QStringLiteral("LC0 模块匹配：1"))
-        && lcStatus->text().contains(QStringLiteral("LC1 模块匹配：0")),
-        "LC status reports each bridge ID independently without inventing instrument identity");
+        && !lcStatus->text().contains("LC1"),"LC0 status is independent of LC1");
     require(!page.property("tec103Connected").toBool(),
         "matching raw UART bridge IDs alone never confirm a TEC103 instrument connection");
-    auto* motorFrequency=page.findChild<QDoubleSpinBox*>("fpgaMotorFrequency");auto* motorSteps=page.findChild<QDoubleSpinBox*>("fpgaMotorSteps");
-    require(motorFrequency->minimum()==20 && motorFrequency->maximum()==1000 && motorSteps->minimum()==-10000 && motorSteps->maximum()==10000
-        && motorSteps->value()==40 && motorSteps->decimals()==0
-        && !page.findChild<QDoubleSpinBox*>("fpgaMotorHigh") && !page.findChild<QDoubleSpinBox*>("fpgaMotorPolarity"),"DM422 exposes bounded motion and fixed timing/polarity");
-    for(int pulses:{-10000,10000}) {
-        const quint32 motionId=pulses<0?0:1;
-        page.setHardwareValues({{0x6734,motionId},{0x6714,100},{0x6708,2},{0x673c,0}});
-        motorSteps->setValue(pulses);page.findChild<QPushButton*>("fpgaMotorRun")->click();
-        require(advancedRequest.value("op")=="motor" && advancedRequest.value("action")==1 && advancedRequest.value("value").toInt()==pulses,
-            "DM422 run submits both signed 10000-pulse bounds without clamping");
-        page.finishMotorOperation(advancedRequest,true);page.setHardwareValues({{0x6734,motionId+1},{0x6708,2},{0x673c,0}});page.setConnectionState(true,false);
-    }
-    motorSteps->setValue(40);
-    page.setHardwareValues({{0x6708,0x61},{0x673c,8}});
-    require(page.findChild<QLabel*>("fpgaMotorSafetyStatus")->text() == QStringLiteral("请求使能 1 · 实际使能 1 · 心跳存活 1 · 故障 1"),
-        "motor status reports all four live safety fields");
-    page.setHardwareValues({{0x6708,2},{0x673c,0}});
-    int heartbeats=0;QObject::connect(&page,&FpgaControlPage::motorHeartbeatRequested,&page,[&]{++heartbeats;});
-    page.findChild<QPushButton*>("fpgaMotorEnable")->click();page.setConnectionState(true,true);
-    QElapsedTimer leaseTime;leaseTime.start();while(leaseTime.elapsed()<250){QCoreApplication::processEvents();QThread::msleep(1);}
-    require(heartbeats>0 && page.findChild<QPushButton*>("fpgaMotorStop")->isEnabled(),"live host lease continues while ordinary operations are busy and STOP remains enabled");
-    page.findChild<QPushButton*>("fpgaMotorStop")->click();const int stoppedHeartbeats=heartbeats;
-    leaseTime.restart();while(leaseTime.elapsed()<250){QCoreApplication::processEvents();QThread::msleep(1);}
-    require(heartbeats>stoppedHeartbeats && advancedRequest.value("action")==2,"normal STOP keeps the owner's holding heartbeat");
-    page.findChild<QPushButton*>("fpgaMotorDisable")->click();const int disabledHeartbeats=heartbeats;
-    leaseTime.restart();while(leaseTime.elapsed()<250){QCoreApplication::processEvents();QThread::msleep(1);}
-    require(heartbeats==disabledHeartbeats,"Disable ends host heartbeat ownership immediately");page.setConnectionState(true,false);
+    page.setConnectionState(true,false);
+    require(page.findChild<QPushButton*>("fpgaSensorEnable0048")->isEnabled(),"LC0 alone enables TEC103");
+    page.finishMotorOperation({{"op","motor"}},true);
+    require(advancedRequest.value("op")=="time", "legacy completion has no side effects");
     int submitted=0;FpgaControlConfig requested;QString requestedSection;
     QObject::connect(&page,&FpgaControlPage::applyRequested,&page,[&](const FpgaControlConfig &v,const QString &section){++submitted;requested=v;requestedSection=section;});
     page.setConnectionState(true,false,"GP01");
@@ -656,9 +462,9 @@ int main(int argc,char **argv) {
     page.setHardwareValues({{0x4014,1997395}});
     require(rate->value()==2000000 && page.findChild<QLabel*>("fpgaAdcRateActual")->text().contains("1997395"),"independent rate readback");
     page.setHardwareValues({{0x3000,0x00120106},{0x3100,0x00130105}});
-    require(updates->maximum()==884956,"mixed DACs do not enable 1 MHz");
+    require(updates->maximum()==1000000,"DAC0 alone determines the update limit");
     page.setHardwareValues({{0x3000,0x00120106},{0x3100,0x00130106}});
-    spi->stepUp();require(spi->value()==24600000 && updates->maximum()==1000000,"serial DAC paired capability");
+    spi->stepUp();require(spi->value()==24600000 && updates->maximum()==1000000,"serial DAC0 capability");
     spi->stepDown();require(spi->value()==22222223,"return from serial to DDR request");
     spi->stepDown();require(spi->value()==20000000,"SPI stepping skips the unsupported range");
     updates->setValue(500000);rate->setValue(500000);
@@ -666,18 +472,8 @@ int main(int argc,char **argv) {
     require(rate->value()==500000,"readback must not overwrite user edits");
     require(page.findChild<QLabel*>("fpgaAdcRateActual")->text().contains("1000000"),"actual rate independently displayed");
     apply->click();apply->click();require(submitted==1 && requestedSection=="adc" && requested.adcRateHz==500000,"busy state blocks duplicate ADC submission");
-    auto *applyAi8=page.findChild<QPushButton*>("fpgaApplyAi8");
-    page.setConnectionState(true,false);
-    auto *legacySet = page.findChild<QPushButton*>("fpgaSetTemperature");
-    for (quint32 channel : {0u, 7u, 8u, 6u}) {
-        page.setHardwareValues({{0x6604,1},{0x661c,channel}});
-        require(legacySet && legacySet->isEnabled() == (channel == 6),
-                "legacy setpoint action requires a supported hardware channel");
-    }
     page.setHardwareValues({{0x6604,1}});
-    require(apply->isEnabled()&&!applyAi8->isEnabled(),"active AI8 locks only its own apply button");
-    page.setHardwareValues({{0x6604,0}});applyAi8->click();
-    require(submitted==2 && requestedSection=="ai8","AI8 submits its own section");
+    require(submitted==1 && !page.findChild<QPushButton*>("fpgaApplyAi8"),"legacy readback cannot expose AI8");
     page.setConnectionState(true,false);
     int wmsApplied=0,dliaApplied=0;
     FpgaControlConfig requestedWms;
@@ -688,29 +484,27 @@ int main(int argc,char **argv) {
     QObject::connect(&page,&FpgaControlPage::applyDliaRequested,&page,[&](const FpgaControlConfig &){++dliaApplied;});
     auto *parameterTabs=page.findChild<QTabWidget*>("fpgaParameterTabs");
     auto *amplitude=page.findChild<QDoubleSpinBox*>("fpga0ScanAmplitude");
-    auto *amplitude2=page.findChild<QDoubleSpinBox*>("fpga1ScanAmplitude");
     auto *bias=page.findChild<QDoubleSpinBox*>("fpga0Bias");
     require(parameterTabs&&parameterTabs->count()==2&&parameterTabs->widget(0)->isAncestorOf(amplitude)
         &&parameterTabs->widget(1)->isAncestorOf(page.findChild<QDoubleSpinBox*>("fpga0Reference")),"WMS and DLIA fields occupy separate pages");
-    require(amplitude->value()==0.498&&amplitude2->value()==0.498&&bias->value()==0,"scan and bias defaults use the shared connector calibration");
+    require(amplitude->value()==0.498&&bias->value()==0,"scan and bias defaults use the shared connector calibration");
     auto precise=page.configuration();
     precise.wms[0].bias=123456789;
     precise.wms[0].scanAmplitude=-13579111;
     precise.wms[0].sineAmplitude=3456789;
-    precise.wms[1].bias=-123456789;
     page.setConfiguration(FpgaControlConfig::fromJson(precise.toJson()));
     bias->stepUp(); bias->stepDown();
-    require(page.configuration().wms[0].bias==123456789 && page.configuration().wms[1].bias==-123456789
+    require(page.configuration().wms[0].bias==123456789
         && page.configuration().wms[0].scanAmplitude==-13579111 && page.configuration().wms[0].sineAmplitude==3456789,
         "loading a preset and returning to the same displayed volts preserves its exact signed codes");
     page.setHardwareValues({{0x2018,quint32(-536870912)},{0x2118,quint32(-536870912)},
         {0x2014,215746451},{0x2114,215746451},{0x2020,43149290},{0x2120,43149290}});
-    for (int ch=0;ch<2;++ch) {
+    for (int ch=0;ch<1;++ch) {
         const auto prefix=QString("fpga%1").arg(ch);
         require(page.findChild<QLabel*>(prefix+"BiasActual")->text().contains("-1.244 V")
             && page.findChild<QLabel*>(prefix+"ScanAmplitudeActual")->text().contains("1.000 Vpp")
             && page.findChild<QLabel*>(prefix+"SineAmplitudeActual")->text().contains("0.200 Vpp"),
-            "both channels use the connector calibration for register readback");
+            "CH0 uses the connector calibration for register readback");
         page.findChild<QDoubleSpinBox*>(prefix+"Bias")->setValue(-1.0);
         page.findChild<QDoubleSpinBox*>(prefix+"ScanAmplitude")->setValue(1.0);
         page.findChild<QDoubleSpinBox*>(prefix+"SineAmplitude")->setValue(0.2);
@@ -718,17 +512,17 @@ int main(int argc,char **argv) {
     const int accepted=wmsApplied;
     auto *applyWms=page.findChild<QPushButton*>("fpgaApplyWms");
     applyWms->click();
-    for (const auto &w : requestedWms.wms)
+    for (const auto &w : {requestedWms.wms[0]})
         require(w.bias==-431492902 && w.scanAmplitude==215746451 && w.sineAmplitude==43149290,
-            "identical voltages emit identical signed waveform codes on both channels");
+            "identical voltages emit identical signed waveform codes on CH0");
     page.setConnectionState(true,false);page.findChild<QPushButton*>("fpgaApplyDlia")->click();
-    require(wmsApplied==accepted+1&&dliaApplied==1&&submitted==2,"DLIA has independent apply signal");
+    require(wmsApplied==accepted+1&&dliaApplied==1&&submitted==1,"DLIA has independent apply signal");
     page.setConnectionState(true,false);
     auto *restore = page.findChild<QPushButton*>("fpgaRestoreWmsDefaults");
     require(restore, "WMS restore action exists");
     const auto original = page.configuration();
     auto edited = original;
-    edited.dac[1].offset = -42;
+    edited.dac[0].offset = -42;
     auto expected = edited;
     expected.wms = FpgaControlConfig::factoryDefaults().wms;
     expected.dac = FpgaControlConfig::factoryDefaults().dac;
@@ -742,7 +536,7 @@ int main(int argc,char **argv) {
             dialog->button(QMessageBox::Yes)->click();
         });
         restore->click();
-        require(page.configuration().toJson() == expected.toJson(), "restore replaces both WMS/DAC pairs only");
+        require(page.configuration().toJson() == expected.toJson(), "restore replaces WMS0/DAC0 only");
         require(wmsApplied == before + int(online) && (!online || requestedWms.toJson() == expected.toJson()),
             "restore sends the defaults only while ready");
     }
@@ -752,8 +546,7 @@ int main(int argc,char **argv) {
     QObject::connect(&page,&FpgaControlPage::acquisitionRequested,&page,[&](bool){++acquisitions;});
     QObject::connect(&page,&FpgaControlPage::dacRequested,&page,[&](int,bool){++dacs;});
     page.findChild<QPushButton*>("fpgaAcquisitionStop")->click();require(acquisitions==1&&dacs==0,"stop acquisition never stops DAC");
-    require(page.findChild<QDoubleSpinBox*>("fpga0Scan")->parentWidget()!=page.findChild<QDoubleSpinBox*>("fpga1Scan")->parentWidget(),"independent WMS channel cards");
-    for (int ch=0; ch<2; ++ch) {
+    for (int ch=0; ch<1; ++ch) {
         auto *more=page.findChild<QPushButton*>(QString("fpga%1MoreParameters").arg(ch));
         auto *advanced=page.findChild<QDoubleSpinBox*>(QString("fpga%1Phase").arg(ch))->parentWidget();
         require(more && advanced->isHidden(),"advanced parameters start collapsed");
@@ -761,17 +554,24 @@ int main(int argc,char **argv) {
         more->click();require(advanced->isHidden(),"more parameters collapses the channel");
     }
     const auto beforeChannelEdit=page.configuration();
-    page.findChild<QDoubleSpinBox*>("fpga1Scan")->setValue(123);
-    require(page.configuration().wms[0].scanMilliHz==beforeChannelEdit.wms[0].scanMilliHz&&page.configuration().wms[1].scanMilliHz==123000,"merged editor preserves channel independence");
+    page.findChild<QDoubleSpinBox*>("fpga0Scan")->setValue(123);
+    require(page.configuration().wms[0].scanMilliHz==123000,"CH0 editor updates WMS0");
     page.setConfiguration(beforeChannelEdit);
-    QList<QPair<int,bool>> scanCommands,dacCommands;
-    QObject::connect(&page,&FpgaControlPage::waveformRequested,&page,[&](int channel,bool enabled){scanCommands.append({channel,enabled});});
-    QObject::connect(&page,&FpgaControlPage::dacRequested,&page,[&](int channel,bool enabled){dacCommands.append({channel,enabled});});
-    for(int channel=0;channel<2;++channel)for(const auto *suffix : {"ScanOn","ScanOff","DacOn","DacOff"}) {
-        page.setConnectionState(true,false);page.findChild<QPushButton*>(QString("fpga%1%2").arg(channel).arg(suffix))->click();
+    QList<QPair<int,bool>> scanActions, dacActions;
+    QObject::connect(&page,&FpgaControlPage::waveformRequested,&page,
+                     [&](int channel,bool enabled){scanActions.append({channel,enabled});});
+    QObject::connect(&page,&FpgaControlPage::dacRequested,&page,
+                     [&](int channel,bool enabled){dacActions.append({channel,enabled});});
+    for (const auto *suffix : {"ScanOn","ScanOff","DacOn","DacOff"}) {
+        page.setConnectionState(true,false);
+        auto *button=page.findChild<QPushButton*>(QString("fpga0%1").arg(suffix));
+        require(button && button->isEnabled(),"CH0 retains independent scan and DAC actions");
+        require(!page.findChild<QPushButton*>(QString("fpga1%1").arg(suffix)),"CH1 has no scan or DAC actions");
+        button->click();
     }
-    const QList<QPair<int,bool>> expectedCommands{{0,true},{0,false},{1,true},{1,false}};
-    require(scanCommands==expectedCommands&&dacCommands==expectedCommands,"merged card actions address each channel separately");
+    const QList<QPair<int,bool>> expectedActions{{0,true},{0,false}};
+    require(scanActions==expectedActions && dacActions==expectedActions && acquisitions==1,
+            "independent scan and DAC actions toggle only CH0 without changing acquisition");
     page.setConnectionState(false,false,"Replay");require(!apply->isEnabled(),"offline replay never enables hardware commands");
     VaporView::FpgaSensor::Reading epsilon;epsilon.source=0x42;epsilon.kind=VaporView::FpgaSensor::SensorKind::Epsilon;epsilon.validity.measurement=true;page.updateSensor(epsilon);
     require(page.findChild<QLabel*>("fpgaSensor0042")->text().contains("UTC"),"communication validity never claims valid navigation or UTC");
@@ -789,7 +589,7 @@ int main(int argc,char **argv) {
     page.setConnectionState(true,false);
     page.updateWaveform(wave);auto *plot=page.findChild<QWidget*>("fpgaWavePlot48");
     auto *secondPlot=page.findChild<QWidget*>("fpgaWaveSecondPlot48");
-    require(!page.findChild<QComboBox*>("fpgaWaveComponent48")&&!page.findChild<QComboBox*>("fpgaWaveComponent49")&&secondPlot,"both DLIA channels display their data without component selectors");
+    require(!page.findChild<QComboBox*>("fpgaWaveComponent48")&&!page.findChild<QComboBox*>("fpgaWaveComponent49")&&secondPlot,"DLIA0 displays its data without component selectors");
     require(plot->property("sampleMaximum").toDouble()==110&&secondPlot->property("sampleMaximum").toDouble()==210,"H1 and H2 are displayed together by default");
     require(std::abs(cyclePeak-210.0/105)<1e-9&&!peakPreview,"format2 publishes cycle peak ratio");
     {
@@ -936,8 +736,14 @@ int main(int argc,char **argv) {
         page.updateWaveform(multi);
         require(hasTraceAtPeak(plot, 0.5, false), "switching H2 peak heights keeps the same H1 lobe centered");
     }
+    const int peaksBeforeRejectedReplay=peakEvents;
+    auto rejected=multi; rejected.source=0x31;
+    const auto previousCount=plot->property("sampleCount");
+    page.updateWaveform(rejected,true);
+    require(plot->property("sampleCount")==previousCount && peakEvents==peaksBeforeRejectedReplay,
+            "CH1 replay cannot replace CH0 or publish a peak");
     // A clearly taller lobe becomes the center even while the two traces still correlate.
-    for (quint16 source : {0x30,0x31}) {
+    for (quint16 source : {0x30}) {
         auto boundary=multi; boundary.source=source;
         auto *h2Plot=page.findChild<QWidget*>(QString("fpgaWaveSecondPlot%1").arg(source));
         for (int edgeHeight : {96, 115}) {
@@ -948,7 +754,7 @@ int main(int argc,char **argv) {
             }
             page.updateWaveform(boundary);
         }
-        require(hasTraceAtPeak(h2Plot, 0.5, true), "dominant H2 peak at the cycle boundary is centered on either channel");
+        require(hasTraceAtPeak(h2Plot, 0.5, true), "dominant H2 peak at the cycle boundary is centered on CH0");
     }
     const auto triggeredImage=secondPlot->grab().toImage();
     const auto triggeredDisplay = displayed;
@@ -1015,11 +821,13 @@ int main(int argc,char **argv) {
         dacPage.setConnectionState(true,false);
         auto *captureStatus = dacPage.findChild<QLabel*>("fpgaCaptureStatus");
         dacPage.setHardwareValues({{4,1},{0x3004,1},{0x3008,0x1b},{0x3104,0},{0x3108,0x12}});
-        require(captureStatus->text().contains("DAC0 (1368 nm in-situ): on and ready") && captureStatus->text().contains("DAC1 (816 nm remote): off"),
-                "capture status reports each DAC from its hardware readback");
+        require(captureStatus->text().contains("DAC0 (1368 nm in-situ): on and ready") && !captureStatus->text().contains("DAC1"),
+                "capture status reports only DAC0 from its hardware readback");
         dacPage.setHardwareValues({{4,0},{0x3004,1},{0x3008,0x13},{0x3104,1},{0x3108,0x93}});
-        require(captureStatus->text().contains("DAC0 (1368 nm in-situ): on, not ready") && captureStatus->text().contains("DAC1 (816 nm remote): fault"),
-                "capture status distinguishes global disable and DAC fault");
+        require(captureStatus->text().contains("DAC0 (1368 nm in-situ): on, not ready") && !captureStatus->text().contains("DAC1"),
+                "global disable leaves DAC0 unready and a historical DAC1 fault is ignored");
+        dacPage.setHardwareValues({{4,1},{0x3004,1},{0x3008,0x93}});
+        require(captureStatus->text().contains("DAC0 (1368 nm in-situ): fault"),"DAC0 faults remain visible");
         dacPage.setTransportConnected(false);
         dacPage.setConnectionState(true,false);
         require(captureStatus->text().contains("DAC0 (1368 nm in-situ): awaiting readback"), "reconnection needs fresh DAC state");
@@ -1060,9 +868,9 @@ int main(int argc,char **argv) {
     VaporView::FpgaWave::CompletedStream adc;adc.source=0x20;adc.message=0x1000;adc.bytesPerPoint=4;adc.totalPoints=3;adc.rate=1000000;adc.complete=true;
     for(qint32 value:{0,100,200})appendWord(adc.pointBytes,value);page.updateWaveform(adc);
     auto *adcPlot=page.findChild<QWidget*>("fpgaWavePlot32");require(adcPlot->property("sampleMaximum").toDouble()==0.2,"calibrated subvolt waveform retains physical range");
-    page.setHardwareValues({{0x50,3},{0x403c,1},{0x413c,1}});
+    page.setHardwareValues({{0x50,1},{0x403c,1}});
     // A modulated ramp has a single scan reset. Move it across the frame and across the decimation grid.
-    for (int channel=0; channel<2; ++channel) {
+    for (int channel=0; channel<1; ++channel) {
         auto scan=adc;
         scan.source+=channel; scan.format=channel; scan.totalPoints=10000;
         auto *rawPlot=page.findChild<QWidget*>(QString("fpgaWavePlot%1").arg(scan.source));
@@ -1087,14 +895,14 @@ int main(int argc,char **argv) {
         require(!summary->text().contains("Scan edge aligned"),"repeated carrier edges alone do not trigger a scan");
     }
     triggerMode->click();
-    require(page.findChild<QLabel*>("fpgaWaveSummary33")->text().contains("FPGA scan origin") &&
+    require(page.findChild<QLabel*>("fpgaWaveSummary32")->text().contains("FPGA scan origin") &&
             page.findChild<QLabel*>("fpgaWaveSummary48")->text().contains("FPGA scan origin"),
             "switching back refreshes cached raw and harmonic plots together");
     auto rawTail=adc;rawTail.complete=false;rawTail.partial=true;rawTail.pointBytes.truncate(4);
     page.updateWaveform(rawTail);
     require(adcPlot->property("sampleCount").toInt()==0,"incomplete RAW clears the live plot instead of reusing an older cycle");
     require(page.findChild<QLabel*>("fpgaWaveSummary32")->text().contains("No live waveform"),"incomplete RAW is explicitly shown as unavailable");
-    page.setHardwareValues({{0x50,0},{0x403c,0},{0x413c,0}});
+    page.setHardwareValues({{0x50,0},{0x403c,0}});
     require(page.findChild<QLabel*>("fpgaWaveSummary32")->text().contains("No live waveform"),"stopped RAW is explicitly shown as unavailable");
     page.setLanguage(false);page.setLanguage(true);
     require(adcPlot->property("sampleCount").toInt()==0,"stopped RAW stays cleared after rerender");
@@ -1102,7 +910,7 @@ int main(int argc,char **argv) {
     require(adcPlot->property("sampleCount").toInt()==0,"late RAW after stop stays hidden");
     page.updateWaveform(adc, true);
     require(adcPlot->property("sampleCount").toInt()==3 && page.findChild<QLabel*>("fpgaWaveSummary32")->text().contains("Historical replay"),"explicit replay displays recorded ADC with its origin");
-    page.setHardwareValues({{0x50,3},{0x403c,1},{0x413c,1}});
+    page.setHardwareValues({{0x50,1},{0x403c,1}});
     require(adcPlot->property("sampleCount").toInt()==0,"enabling RAW waits for the next frame");
     auto flat=adc;flat.pointBytes.fill(0);page.updateWaveform(flat);
     require(adcPlot->property("sampleCount").toInt()==3 && adcPlot->property("sampleMaximum").toDouble()==0,"a complete flat signal is displayed");
@@ -1128,7 +936,9 @@ int main(int argc,char **argv) {
         "new sensor sample refreshes only its source while the waveform waits for a new frame");
     quint16 requestedSensor=0;bool requestedEnabled=false;
     QObject::connect(&page,&FpgaControlPage::sensorEnableRequested,&page,[&](quint16 source,bool enabled){requestedSensor=source;requestedEnabled=enabled;});
-    for(quint16 source:{0x40,0x42,0x43,0x44,0x45})for(bool enabled:{true,false}) {
+    page.setHardwareValues({{0x6800,0x00480100}});
+    const QList<quint16> sensorSources{0x40,0x41,0x42,0x43,0x44,0x48};
+    for(quint16 source:sensorSources)for(bool enabled:{true,false}) {
         page.setConnectionState(true,false);
         auto *button=page.findChild<QPushButton*>(QString(enabled?"fpgaSensorEnable%1":"fpgaSensorDisable%1").arg(source,4,16,QChar('0')));
         require(button&&button->isEnabled(),"each merged device row retains its enabled control");button->click();
@@ -1179,12 +989,15 @@ int main(int argc,char **argv) {
         && advancedTabs->widget(0)->isAncestorOf(page.findChild<QWidget*>("fpgaWavePlot32"))
         && advancedTabs->widget(1)->isAncestorOf(rate) && advancedTabs->widget(1)->isAncestorOf(apply)
         && advancedTabs->widget(1)->isAncestorOf(page.findChild<QWidget*>("fpgaTimeSetEdge"))
-        && advancedTabs->widget(3)->isAncestorOf(applyAi8),"sampling, shared settings and AI8 have dedicated locations");
+        && advancedTabs->widget(3)->isAncestorOf(sensor),"sampling, shared settings and sensors have dedicated locations");
+    require(sensorChoice && sensorForms && sensorChoice->count()==sensorSources.size(),"advanced settings list only supported sensors");
+    for(int i=0;i<sensorChoice->count();++i)
+        require(sensorChoice->itemData(i).toUInt()==sensorSources.at(i),"advanced sensor selection matches the device rows");
     sensorChoice->setCurrentIndex(0);app.processEvents();app.processEvents();const int shortForm=sensorForms->parentWidget()->height();
     sensorChoice->setCurrentIndex(3);app.processEvents();app.processEvents();
     require(sensorForms->parentWidget()->height()>shortForm,"advanced sensor card height follows the visible form rather than the longest hidden form");
     sensorChoice->setCurrentIndex(5);app.processEvents();app.processEvents();
-    require(sensorForms->parentWidget()->height()<=shortForm,"SDFM300 receive-only form no longer reserves space for withdrawn TFA controls");
+    require(sensorForms->parentWidget()->height()<=shortForm,"TEC103 informational form fits the compact sensor card");
     sensorChoice->setCurrentIndex(0);advancedTabs->setCurrentIndex(previousTab);app.processEvents();
     for(bool dark : {false,true}) for(bool english : {false,true}) for(int scale : {100,130,150}) {
         page.setLanguage(english); page.setTheme(dark,scale);
@@ -1234,18 +1047,13 @@ int main(int argc,char **argv) {
                     };
                     if(i==1) {
                         checkPair("fpgaAdcRate","fpgaAdcExpected0");
-                        checkPair("fpgaAdcCnvTicks","fpgaAdcExpected1");
                         checkPair("fpgaTimeEdge","fpgaTimeTimeout");
                         checkPair("fpgaRegister1004","fpgaRegister100c");
                         auto *rate=scroll->findChild<QDoubleSpinBox*>("fpgaAdcRate");
                         require(rate->parentWidget()->parentWidget()->height()<=3*scale,
                             "ADC settings fit three editor rows plus header and hint");
-                    } else if(i==3) {
-                        checkPair("fpgaAi8Address","fpgaAi8Channel");
-                        checkPair("fpgaAi8Interval","fpgaAi8Timeout");
                     } else if(i==4) {
                         checkPair("fpga0SosOrder","fpga0SosHz");
-                        checkPair("fpga1SosOrder","fpga1SosHz");
                         checkPair("fpgaRegister6800","fpgaRegister6808");
                     }
                 }
@@ -1256,16 +1064,13 @@ int main(int argc,char **argv) {
                         && restore->width() >= restore->minimumSizeHint().width(),
                         "both WMS actions fit side by side at narrow widths and scaled fonts");
                 }
-                for(const auto *name : {"fpgaDliaChannels","fpgaWaveChannels"}) {
+                for(const auto *name : {"fpgaWmsChannels","fpgaDliaChannels","fpgaWaveChannels"}) {
                     auto *row=page.findChild<QHBoxLayout*>(name);
-                    require(row&&row->count()==2,"each paired row contains two cards");
-                    auto *first=row->itemAt(0)->widget(),*second=row->itemAt(1)->widget();
-                    if(!first->isVisibleTo(&page))continue;
-                    const QRect firstRect(first->mapTo(&page,QPoint()),first->size()),secondRect(second->mapTo(&page,QPoint()),second->size());
-                    require(firstRect.top()==secondRect.top()&&firstRect.bottom()==secondRect.bottom()&&firstRect.right()<secondRect.left(),"paired cards remain side by side with equal heights across themes, languages and font scales");
-                    require(qAbs(firstRect.width()-secondRect.width())<=1,"channel cards retain equal widths across themes, languages and font scales");
+                    require(row&&row->count()==1,"one in-situ card per row");
+                    auto *first=row->itemAt(0)->widget();
+                    if(first->isVisibleTo(&page)) require(first->width()==row->geometry().width(),"in-situ card fills row");
                 }
-                if(i==0)for(int channel=0;channel<2;++channel) {
+                if(i==0)for(int channel=0;channel<1;++channel) {
                     auto *adc=page.findChild<QWidget*>(QString("fpgaWavePlot%1").arg(32+channel));
                     auto *h1=page.findChild<QWidget*>(QString("fpgaWavePlot%1").arg(48+channel));
                     auto *h2=page.findChild<QWidget*>(QString("fpgaWaveSecondPlot%1").arg(48+channel));
@@ -1277,10 +1082,10 @@ int main(int argc,char **argv) {
                     require(!page.findChild<QComboBox*>("fpgaPressureSource") && !page.findChild<QComboBox*>("fpgaHumiditySource"),
                         "independent sensor card has no source selectors");
                     auto *grid=page.findChild<QGridLayout*>("fpgaSensorGrid");
-                    require(grid&&grid->count()==28&&grid->rowCount()==7&&grid->columnCount()==4,"seven ordinary sensors include independent RD105");
+                    require(grid&&grid->count()==24&&grid->rowCount()==6&&grid->columnCount()==4,"five sensors and one TEC103");
                     auto *sensorBody=grid->parentWidget();
                     int previousBottom=-1;
-                    for(int row=0;row<7;++row) {
+                    for(int row=0;row<6;++row) {
                         int previousRight=-1;
                         const auto *reading=qobject_cast<QLabel*>(grid->itemAtPosition(row,1)->widget());
                         require(reading&&reading->parentWidget()==sensorBody&&!reading->wordWrap(),"sensor readings stay on one line in the shared card");
@@ -1293,13 +1098,6 @@ int main(int argc,char **argv) {
                         }
                         previousBottom=grid->itemAtPosition(row,3)->widget()->geometry().bottom();
                     }
-                    auto *ai8Card=page.findChild<QLabel*>("fpgaSensor0046")->parentWidget()->parentWidget();
-                    auto *address=page.findChild<QDoubleSpinBox*>("fpgaAi8Address");
-                    require(address->parentWidget()->parentWidget()==ai8Card&&page.findChild<QPushButton*>("fpgaSetTemperature")->parentWidget()->parentWidget()==ai8Card,"AI8 reading, polling and temperature controls share one card");
-                    const QRect ai8Rect(ai8Card->mapTo(&page,QPoint()),ai8Card->size());
-                    auto *sensorCard=sensorBody->parentWidget();const QRect sensorRect(sensorCard->mapTo(&page,QPoint()),sensorCard->size());
-                    require(ai8Rect.top()>sensorRect.bottom()&&ai8Rect.left()==sensorRect.left()&&ai8Rect.width()==sensorRect.width(),
-                        "AI8 retains its separate full-width card below the combined sensors");
                 }
             }
         }
@@ -1399,29 +1197,16 @@ int main(int argc,char **argv) {
     require(page.uiTestReady(),"UI test completes the real controller handshake");
     FpgaControlConfig wireConfig;wireConfig.backend="simulator";page.setConfiguration(wireConfig);
     operation({{"op","configure"},{"section","all"},{"configuration",wireConfig.toJson()}});
-    for(quint32 base:{0x2000u,0x3000u,0x4000u,0x5000u,0x6000u,0x6100u,0x6200u,0x6300u,0x6400u,0x6500u,0x6600u})
+    for(quint32 base:{0x2000u,0x3000u,0x4000u,0x5000u,0x6000u,0x6100u,0x6200u,0x6300u,0x6400u})
         require(page.uiTestHardwareValues().value(base+4)==0,"opening FPGA does not enable any device");
-    {
-        const auto route=QObject::connect(&page,&FpgaControlPage::operationRequested,&page,[&](const QJsonObject& request){page.simulateOperation(request);});
-        const auto heartbeat=QObject::connect(&page,&FpgaControlPage::motorHeartbeatRequested,&page,[&]{page.simulateOperation({{"op","motor_heartbeat"}});});
-        int moves=0;
-        const auto commands=QObject::connect(simulation,&VaporView::Ground::Devices::FpgaDeviceController::rawCommand,&page,[&](quint64,const QByteArray& bytes) {
-            VaporView::FpgaVlp1::StreamParser parser;
-            for(const auto& frame:parser.feed(reinterpret_cast<const std::uint8_t*>(bytes.constData()),bytes.size()))
-                if(frame.header.source==0x47&&frame.header.message==12&&frame.payload.size()==8&&qFromLittleEndian<quint32>(frame.payload.data())==1)++moves;
-        });
-        operation({{"op","motor_config"},{"frequency",20}});
-        page.findChild<QPushButton*>("fpgaMotorEnable")->click();
-        wait([&]{return !page.uiTestBusy()&&page.uiTestHardwareValues().value(0x6704)==1;},"simulated motor enable completes through actual controller results");
-        motorSteps->setValue(40);auto *run=page.findChild<QPushButton*>("fpgaMotorRun");run->click();run->click();
-        wait([&]{return !page.uiTestBusy()&&page.findChild<QLabel*>("fpgaMotorProgress")->text().contains(QStringLiteral("预计进度"));},"simulated MOVE acknowledgement enters the local running estimate");
-        require(moves==1&&!run->isEnabled(),"UI simulator sends one MOVE and retains the physical movement guard after the command completes");
-        QElapsedTimer clock;clock.start();while(clock.elapsed()<250){app.processEvents();QThread::msleep(1);}
-        require(!page.uiTestBusy(),"simulated heartbeat forwarding does not fabricate a foreground busy transaction");
-        wait([&]{return run->isEnabled();},"natural simulated idle readback confirms completion without a new query",5000);
-        require(moves==1&&!(page.uiTestHardwareValues().value(0x673c)&8),"host heartbeats keep the estimated two-second motion alive without retries");
-        page.findChild<QPushButton*>("fpgaMotorDisable")->click();wait([&]{return !page.uiTestBusy();},"simulated motor is disabled before restoring the test fixture");
-        QObject::disconnect(commands);QObject::disconnect(heartbeat);QObject::disconnect(route);
+    for(quint32 base:{0x2100u,0x3100u,0x4100u,0x5100u,0x6500u,0x6600u,0x6700u,0x6900u,0x6a00u})
+        require(!page.uiTestHardwareValues().contains(base+4),"retired devices have no enable readback");
+    for (const auto &request : {QJsonObject{{"op","motor"},{"action",1}},QJsonObject{{"op","maintenance"},{"source",0x47}},
+                                 QJsonObject{{"op","sensor"},{"source",0x45}},QJsonObject{{"op","sensor"},{"source",0x46}},
+                                 QJsonObject{{"op","dac"},{"channel",1}},QJsonObject{{"op","channel_acquisition"},{"channel",0}},
+                                 QJsonObject{{"op","ai8_cache"},{"channel",1}},QJsonObject{{"op","sensor"},{"source",0x49}}}) {
+        page.simulateOperation(request);
+        require(!page.uiTestBusy(),"retired simulation operations never start a transaction");
     }
     operation({{"op","sensor"},{"source",0x40},{"enabled",true}});
     page.setLanguage(true);

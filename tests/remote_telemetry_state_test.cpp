@@ -24,6 +24,13 @@ int main(int argc, char **argv)
     VaporView::Ground::Devices::RemoteTelemetryState state;
 
     state.setDeviceState(VaporView::SkyDeviceId::Epsilon, VaporView::DeviceState::Connected);
+    for (const auto id : {VaporView::SkyDeviceId::Lidar, VaporView::SkyDeviceId::Ai8TemperatureController,
+                          VaporView::SkyDeviceId::Tec103Remote}) {
+        state.setDeviceState(id, VaporView::DeviceState::Connected);
+        state.noteDeviceData(id, 1100);
+        require(state.deviceState(id) == VaporView::DeviceState::Disconnected && !state.lastDeviceDataMs(id),
+                "legacy status cannot make a retired device available");
+    }
     state.noteStatus(1000);
     state.noteDeviceData(VaporView::SkyDeviceId::Epsilon, 1100);
     require(state.statusFresh(3999), "status remains fresh inside timeout");
@@ -54,12 +61,12 @@ int main(int argc, char **argv)
     state.noteCycleFeature(0x30, 1000);
     state.noteCycleFeature(0x30, 1500);
     state.noteCycleFeature(0x31, 2000);
-    require(state.cycleFeatureRate(0x30, 2000) == 0.4 && state.cycleFeatureRate(0x31, 2000) == 0.2,
-            "cycle feature arrivals are counted independently for each DLIA source");
-    require(state.cycleFeatureRate(0x30, 6501) < 0 && state.cycleFeatureRate(0x31, 6501) == 0.2,
-            "each DLIA rate expires independently");
+    require(state.cycleFeatureRate(0x30, 2000) == 0.4 && state.cycleFeatureRate(0x31, 2000) < 0 &&
+            state.packetRate(VaporView::MsgType::FpgaCycleFeature, 2000) == 0.4,
+            "DLIA1 does not affect the in-situ or aggregate cycle rate");
+    require(state.cycleFeatureRate(0x30, 6501) < 0, "DLIA0 expires despite later DLIA1 traffic");
     state.markLinkClosed();
-    require(state.cycleFeatureRate(0x31, 2000) < 0, "closing the link clears channel rates");
+    require(state.cycleFeatureRate(0x30, 2000) < 0, "closing the link clears channel rates");
     require(state.lastStatusMs() == 0 && state.packetRate(VaporView::MsgType::TelemetryBasic) == 0.0,
             "link close invalidates status and packet rates");
     require(state.deviceState(VaporView::SkyDeviceId::Epsilon) == VaporView::DeviceState::Connected,

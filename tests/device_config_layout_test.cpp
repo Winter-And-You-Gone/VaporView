@@ -476,7 +476,7 @@ void checkNavigation(MainWindow &window, QPushButton *deviceNav, int scale)
             auto *bar = track->property("nestedNavigationTrack").toBool() ? track->parentWidget() : track;
             int next = px(1) + px(4);
             require(track->layout()->count() >= 2, "navigation contains multiple entries");
-            if (bar->objectName() == "deviceMotorTabs" || bar->objectName() == "h300TargetTrack") {
+            if (bar->objectName() == "h300TargetTrack") {
                 auto *title = bar->parentWidget();
                 require(title->rect().contains(bar->geometry()) &&
                         (scale != 100 || (title->height() == 44 && bar->y() == 4)),
@@ -485,11 +485,7 @@ void checkNavigation(MainWindow &window, QPushButton *deviceNav, int scale)
             for (int i = 0; i < track->layout()->count(); ++i) {
                 auto *button = dynamic_cast<NavigationButton *>(track->layout()->itemAt(i)->widget());
                 require(button, "shared navigation button");
-                // Dual TEC103 uses a device selector instead of the RD105 second channel.
-                if (button->isHidden()) {
-                    require(button->objectName() == "temperatureChannelSelectorButton2", "only the unused second channel is hidden");
-                    continue;
-                }
+                require(!button->isHidden(), "each navigation track contains only active entries");
                 checkItem(bar, rectInPage(button, bar), button->text(), button->labelFont(), button->isChecked(), next);
             }
             require(next + px(1) == bar->width(), "navigation right inset");
@@ -515,11 +511,10 @@ void checkNavigation(MainWindow &window, QPushButton *deviceNav, int scale)
     };
     window.resize(1280, 800);
     showPage(1);
-    buttons("deviceMotorTabs");
     buttons("h300TargetTrack");
     showPage(2);
     buttons("temperatureChannelTopBar");
-    for (const char *name : {"temperatureChannelSelectorButton1", "temperatureChannelSelectorButton2",
+    for (const char *name : {"temperatureChannelSelectorButton1",
                              "temperatureCommonSettingsButton"}) {
         auto *selector = window.findChild<QPushButton *>(name);
         require(selector, "temperature channel selector exists");
@@ -529,7 +524,6 @@ void checkNavigation(MainWindow &window, QPushButton *deviceNav, int scale)
         buttons(QString(name).contains("Common") ? "temperatureCommonSettingsSubTopBar" : "temperatureChannelSubTopBar");
     }
     window.findChild<QPushButton *>("temperatureChannelSelectorButton1")->click();
-    buttons("ai8NavigationBar");
     showPage(3);
     buttons("combinationNavigationNavigationTrack");
     showPage(4);
@@ -594,40 +588,39 @@ static void checkFirstFrames(MainWindow &window)
         };
         stable &= stableFirstFrame("device", device->widget(), [&] { stack->setCurrentIndex(1); }, deviceMetrics);
         const auto rightInset = [&] { return device->widget()->layout()->contentsMargins().right(); };
-        const int visibleInset = rightInset();
-        require(device->verticalScrollBar()->isVisible(), "device starts with a vertical scrollbar");
+        const bool initiallyScrollable = device->verticalScrollBar()->isVisible();
+        const int visibleInset = rightInset() - (initiallyScrollable ? 0 : 8);
+        require(initiallyScrollable == (device->verticalScrollBar()->maximum() > 0),
+                "only overflowing device cards need a scrollbar");
         stable &= stableFirstFrame("device hide scrollbar", device->widget(),
                                    [&] { window.resize(width, 3000); }, deviceMetrics);
         require(!device->verticalScrollBar()->isVisible() && rightInset() == visibleInset + 8,
                 "hidden scrollbar reserves its eight pixel rail");
         stable &= stableFirstFrame("device show scrollbar", device->widget(),
                                    [&] { window.resize(width, 760); }, deviceMetrics);
-        require(device->verticalScrollBar()->isVisible() && rightInset() == visibleInset,
-                "visible scrollbar releases the reserved rail");
+        require(device->verticalScrollBar()->isVisible() == initiallyScrollable &&
+                    rightInset() == visibleInset + (initiallyScrollable ? 0 : 8),
+                "device scrollbar and reserved rail return to their original state");
         auto *temp = stack->widget(2)->findChild<QScrollArea *>("mainCardsScrollArea");
         const auto temperature = [scroll = temp] {
             auto *row = scroll->findChild<QWidget *>("temperatureChannelSelectorRow");
-            auto metrics = cardGeometry(scroll, {row, scroll->findChild<QWidget *>("temperatureChannelStack"),
-                                                 scroll->findChild<QWidget *>("ai8PlotViewStack")});
-            for (const char *stackName : {"temperatureChannelConfigSubStackChannel1", "ai8ParameterStack"}) {
-                auto *pages = scroll->findChild<QStackedWidget *>(stackName);
-                metrics << pages->currentIndex();
-                int fields = 0;
-                for (auto *field : pages->currentWidget()->findChildren<QWidget *>()) {
-                    if (field->isVisible() && (field->objectName() == "temperatureConfigFieldColumn" ||
-                                               field->objectName() == "temperatureConfigFieldRow" ||
-                                               field->objectName() == "ai8ParameterField")) {
-                        metrics.append(cardGeometry(scroll, {field}));
-                        ++fields;
-                    }
+            auto metrics = cardGeometry(scroll, {row, scroll->findChild<QWidget *>("temperatureChannelStack")});
+            auto *pages = scroll->findChild<QStackedWidget *>("temperatureChannelConfigSubStackChannel1");
+            require(pages && pages->currentWidget(), "in-situ parameter pages exist");
+            metrics << pages->currentIndex();
+            int fields = 0;
+            for (auto *field : pages->currentWidget()->findChildren<QWidget *>()) {
+                if (field->isVisible() && (field->objectName() == "temperatureConfigFieldColumn" ||
+                                           field->objectName() == "temperatureConfigFieldRow")) {
+                    metrics.append(cardGeometry(scroll, {field}));
+                    ++fields;
                 }
-                require(fields > 0, "current temperature tab contains visible parameter fields");
             }
+            require(fields > 0, "current temperature tab contains visible parameter fields");
             return metrics << int(static_cast<QBoxLayout *>(row->layout())->direction());
         };
         stable &= stableFirstFrame("temperature", temp->widget(), [&] { stack->setCurrentIndex(2); }, temperature);
-        for (const char *name : {"temperatureChannelSensorConfigButton1", "temperatureChannelCommonParamsButton1",
-                                 "ai8PageSelectorButton2", "ai8PageSelectorButton1"}) {
+        for (const char *name : {"temperatureChannelSensorConfigButton1", "temperatureChannelCommonParamsButton1"}) {
             auto *button = stack->currentWidget()->findChild<QAbstractButton *>(name);
             require(button && button->isVisible(), "temperature tab exists");
             temp->ensureWidgetVisible(button);
@@ -680,11 +673,14 @@ int main(int argc, char **argv)
     QSettings::setPath(QSettings::NativeFormat, QSettings::UserScope, settingsDirectory.path());
 
     QApplication app(argc, argv);
+#ifdef Q_OS_WIN
+    require(VaporViewTest::SettingsSandbox::initialized, "isolate native Windows settings");
+#endif
     app.setApplicationName(QStringLiteral("VaporView"));
-    app.setOrganizationName(QStringLiteral("VaporView"));
+    app.setOrganizationName(QStringLiteral("VaporViewImprove"));
     QSettings historySettings(QSettings::defaultFormat(),
                               QSettings::UserScope,
-                              QStringLiteral("VaporView"),
+                              QStringLiteral("VaporViewImprove"),
                               QStringLiteral("SerialPortHistory"));
     historySettings.setValue(QStringLiteral("ports"),
                              QStringList{QStringLiteral("COM7"),
@@ -694,7 +690,7 @@ int main(int argc, char **argv)
     historySettings.sync();
     QSettings legacySettings(QSettings::defaultFormat(),
                              QSettings::UserScope,
-                             QStringLiteral("VaporView"),
+                             QStringLiteral("VaporViewImprove"),
                              QStringLiteral("MainWindow"));
     legacySettings.setValue(QStringLiteral("serial/epsilon_port"), QStringLiteral("COM7"));
     legacySettings.setValue(QStringLiteral("serial/epsilon_baud"), QStringLiteral("460800"));
@@ -703,24 +699,27 @@ int main(int argc, char **argv)
     legacySettings.setValue(QStringLiteral("serial/hc2a_port"), QStringLiteral("COM12"));
     legacySettings.setValue(QStringLiteral("serial/hc2a_baud"), QStringLiteral("19200"));
     legacySettings.setValue(QStringLiteral("serial/lidar_baud"), QStringLiteral("500000"));
+    legacySettings.setValue(QStringLiteral("local_enabled/lidar"), true);
+    legacySettings.setValue(QStringLiteral("local_enabled/tec_remote"), true);
+    legacySettings.setValue(QStringLiteral("local_enabled/ai8_temperature"), true);
     legacySettings.setValue(QStringLiteral("sensor/pressure_source"), QStringLiteral("ptb210"));
     legacySettings.setValue(QStringLiteral("sensor/humidity_source"), QStringLiteral("hc2a"));
     if (app.arguments().contains("--device-popups-only"))
-        QSettings("VaporView", "MainWindow").setValue("dark_theme_enabled", app.arguments().contains("--dark-popups"));
+        QSettings("VaporViewImprove", "MainWindow").setValue("dark_theme_enabled", app.arguments().contains("--dark-popups"));
     legacySettings.sync();
     const bool motionWidthOnly = app.arguments().contains(QStringLiteral("--motion-width-only"));
     if (motionWidthOnly) {
-        QSettings settings("VaporView", "MainWindow");
+        QSettings settings("VaporViewImprove", "MainWindow");
         settings.setValue("dark_theme_enabled", false);
         settings.setValue("font_scale_percent", 100);
         settings.setValue("app_sidebar_width", 62);
     }
     if (!motionWidthOnly)
-        QSettings(QStringLiteral("VaporView"), QStringLiteral("MainWindow"))
+        QSettings(QStringLiteral("VaporViewImprove"), QStringLiteral("MainWindow"))
             .setValue(QStringLiteral("developer_options_enabled"), true);
     const bool h300Layout = app.arguments().contains("--h300-config");
     if (h300Layout) {
-        QSettings settings("VaporView", "MainWindow");
+        QSettings settings("VaporViewImprove", "MainWindow");
         settings.setValue("font_scale_percent", 100);
         settings.setValue("app_sidebar_width", 62);
         settings.setValue("dark_theme_enabled", false);
@@ -821,7 +820,7 @@ int main(int argc, char **argv)
                             panel->property("vaporViewTopLevelCard").toBool(), "H300 is a separate top-level card");
                     auto *standard = deviceConfigPage->findChild<QPushButton *>("deviceConfigAutoDetectPortsButton");
                     auto *combo = deviceConfigPage->findChild<QComboBox *>("devicePressureBaudCombo");
-                    auto *motor = deviceConfigPage->findChild<QPushButton *>("deviceAttenuatorTab");
+                    auto *motor = deviceConfigPage->findChild<QWidget *>("deviceMotionCard");
                     auto *motorPort = deviceConfigPage->findChild<QComboBox *>("emFwc3Port");
                     auto *refresh = deviceConfigPage->findChild<QPushButton *>("emFwc3RefreshPorts");
                     require(motorPort && motorPort->isVisible() && motorPort->lineEdit() && refresh && refresh->isVisible(),
@@ -884,12 +883,11 @@ int main(int argc, char **argv)
                     const auto matches = [](QWidget *a, QWidget *b) {
                         return a && b && a->height() == b->height() && a->font().pixelSize() == b->font().pixelSize();
                     };
-                    require(matches(read, standard) && matches(apply, standard) && matches(selected, motor),
-                            "H300 actions and tabs match standard heights and font sizes");
+                    require(matches(read, standard) && matches(apply, standard) && motor && selected->isVisible(),
+                            "H300 actions match standard heights and font sizes");
                     require(signalWidget && !card->geometry().intersects(panel->geometry()) &&
                             !rectInPage(signalWidget, panel).intersects(rectInPage(read, panel)), "top cards do not overlap");
                     if (scale == 100 && !english) {
-                        // Dual TEC103 labels can require a four-column grid in the compact card.
                         const int columns = dataSection ? dataSection->property("dataColumns").toInt() : 0;
                         require((columns == 4 || columns == 6) && dataSection->width() <= 540,
                                 "compact telemetry fits the available card width");
@@ -968,7 +966,7 @@ int main(int argc, char **argv)
                         VaporViewTest::processEventsFor(300);
                         const auto deviceRect = rectInPage(standard, deviceConfigPage);
                         const auto motorRect = rectInPage(motor, deviceConfigPage);
-                        require(deviceRect.right() < motorRect.left() && deviceRect.contains(deviceRect.center().x(), motorRect.center().y()),
+                        require(deviceRect.right() < motorRect.left() && motorRect.contains(motorRect.center().x(), deviceRect.center().y()),
                                 "device and motion controls stay side by side");
                     }
                     require(panel->x() > card->geometry().right() && panel->y() == card->y(),
@@ -1093,9 +1091,8 @@ int main(int argc, char **argv)
         auto *rate = serialCard->findChild<QComboBox *>("devicePressureRateCombo");
         require(history && history->itemDelegate()->property("vaporViewSerialPortHistoryDelegate").toBool() && rate,
                 "actual device port and frequency selectors exist");
-        auto *lidar = serialCard->findChild<QComboBox *>("deviceLidarRateCombo");
-        require(numericPresets(rate) == commonRates && lidar && numericPresets(lidar) == commonRates + QStringList{"100"},
-                "direct rate presets add only the device-specific refresh default");
+        require(numericPresets(rate) == commonRates,
+                "direct pressure rate presets match the supported rates");
         const QSignalBlocker block(history);
         history->clear();
         history->addItems({"COM7", "COM11", "COM42"});
@@ -1184,14 +1181,17 @@ int main(int argc, char **argv)
         auto *path = deviceConfigPage->findChild<QComboBox *>(QStringLiteral("deviceSensorTransportPathCombo"));
         require(transportSwitch && transportSwitch->isHidden() && path && path->currentData() == QStringLiteral("fpga_relay"),
                 "default FPGA layout keeps developer controls hidden");
+        require(findExactLabel(serialCard, QStringLiteral("BT982-K2\n组合导航")),
+                "FPGA relay defaults to BT982-K2 navigation");
         auto *emFwc3 = motionCard->findChild<QWidget *>(QStringLiteral("emFwc3ConnectionPanel"));
         auto *stepper = motionCard->findChild<QWidget *>(QStringLiteral("fpgaMotorRun"));
         auto *stepperHost = motionCard->findChild<QWidget *>(QStringLiteral("fpgaEmbeddedMotor"));
-        require(emFwc3 && stepper && stepperHost && stepperHost->isAncestorOf(stepper),
-                "motion control owns flat EM-FWC3 and FPGA stepper content");
+        require(emFwc3 && emFwc3->isVisible() && !stepper && !stepperHost &&
+                    !motionCard->findChild<QWidget *>("deviceMotorTabs"),
+                "only the independent EM-FWC3 controls remain, without a motor tab strip");
         auto *fpgaPage = window.findChild<QWidget *>(QStringLiteral("fpgaControlPage"));
         require(fpgaPage && !fpgaPage->findChild<QWidget *>(QStringLiteral("fpgaMotorRun")),
-                "the stepper controls have moved out of the advanced FPGA tab");
+                "the stepper controls are absent from the advanced FPGA tab");
         const int minimumWidth = motionCard->minimumWidth();
         int previousWidth = 0;
         for (const int width : {1280, 1480, 2000, 2400}) {
@@ -1211,10 +1211,6 @@ int main(int argc, char **argv)
             if (width >= 2000)
                 require(serialCard->width() > serialCard->sizeHint().width() + 20, "serial card expands on wide desktops");
             require(scrollArea->horizontalScrollBar()->maximum() == 0, "both cards fit horizontally");
-            auto *emTab = motionCard->findChild<QPushButton *>("deviceAttenuatorTab");
-            auto *fpgaTab = motionCard->findChild<QPushButton *>("deviceStepperTab");
-            require(emTab && fpgaTab && emTab->isChecked() && emFwc3->isVisible() && !stepper->isVisible(),
-                    "attenuator page opens first");
             if (width == 1280) {
                 auto *baud = serialCard->findChild<QComboBox *>("deviceEpsilonBaudComboFpgaEditor");
                 require(baud && baud->lineEdit() && baud->lineEdit()->placeholderText() == QStringLiteral("波特率"),
@@ -1224,17 +1220,6 @@ int main(int argc, char **argv)
                     require(edit->contentsRect().width() - edit->textMargins().left() - edit->textMargins().right()
                                 >= edit->fontMetrics().horizontalAdvance(sample) + 4, "baud editor fits complete baud values");
             }
-            fpgaTab->click();
-            auto *slider = motionCard->findChild<QFrame *>("deviceMotorTabsSelectionThumb");
-            require(slider && VaporViewTest::processEventsUntil(1500, [&] {
-                return slider->geometry() == fpgaTab->geometry();
-            }), "motor slider settles on the stepper tab");
-            require(!stepper->isEnabled() && motionCard->rect().contains(rectInPage(stepperHost, motionCard)),
-                    "offline stepper actions stay disabled inside the embedded card");
-            require(fpgaTab->isChecked() && !emTab->isChecked() && stepper->isVisible() && !emFwc3->isVisible(),
-                    "stepper tab opens its motor controls");
-            emTab->click();
-            require(emFwc3->isVisible() && !stepper->isVisible(), "attenuator tab restores its controls");
             require(std::abs(motionBounds.right() - (scrollArea->widget()->width() - margins.right() - 1)) <= 2,
                     "motion card fills the remaining width");
             require(motionCard->minimumWidth() == minimumWidth, "motion card minimum width is unchanged");
@@ -1248,16 +1233,11 @@ int main(int argc, char **argv)
                         activateLayouts(&window);
                         VaporViewTest::processEventsFor(100);
                     }
-                    require(emTab->text() == (english ? QStringLiteral("EM-FWC3") : QStringLiteral("EM-FWC3 衰减片电机")) &&
-                            fpgaTab->text() == (english ? QStringLiteral("Stepper Motor") : QStringLiteral("步进电机")),
-                            "motor tabs use the complete device names");
-                    require(emTab->icon().isNull() && fpgaTab->icon().isNull(), "both motor tabs use text only");
-                    for (auto *tab : {emTab, fpgaTab})
-                        require(tab->width() >= tab->sizeHint().width() && motionCard->rect().contains(rectInPage(tab, motionCard)),
-                                "both motor tab labels fit inside the motion card");
+                    require(findExactLabel(motionCard, english ? QStringLiteral("Motion control") : QStringLiteral("运动控制")),
+                            "motion card keeps its localized heading");
 
                     require(rectInPage(motionCard, scrollArea->widget()).left() > rectInPage(serialCard, scrollArea->widget()).right() &&
-                                scrollArea->horizontalScrollBar()->maximum() == 0, "both motor tab languages fit the side-by-side layout");
+                                scrollArea->horizontalScrollBar()->maximum() == 0, "both motor control languages fit the side-by-side layout");
                 }
                 require(QMetaObject::invokeMethod(&window, "onSwitchLanguage"), "restore Chinese");
                 VaporViewTest::processEventsFor(100);
@@ -1283,40 +1263,37 @@ int main(int argc, char **argv)
                 auto *edit = port->lineEdit();
                 for (bool dark : {false, true}) {
                     if (dark) require(QMetaObject::invokeMethod(&window, "onToggleTheme"), "toggle motion theme");
-                    for (const char *tab : {"deviceAttenuatorTab", "deviceStepperTab"}) {
-                        motionCard->findChild<QPushButton *>(tab)->click();
-                        VaporViewTest::processEventsFor(120);
-                        activateLayouts(motionCard);
-                        VaporViewTest::processEventsFor(200);
-                        require(VaporView::isDarkThemeEnabled() == dark, "motion theme is active");
-                        if (port->isVisible()) {
-                            const int available = edit->contentsRect().width() - edit->textMargins().left() - edit->textMargins().right();
-                            auto *readback = emFwc3->findChild<QLabel *>("emFwc3SpeedReadback");
-                            require(readback && readback->height() >= readback->heightForWidth(readback->width()),
-                                    "motor speed readback fits when translated text wraps");
-                            auto *caption = port->parentWidget()->findChild<QLabel *>("emFwc3PortLabel");
-                            require(caption && caption->text() == (english ? QStringLiteral("Port") : QStringLiteral("串口")) &&
-                                    caption->geometry().right() < port->x(), "translated port label precedes selector");
-                            for (const auto &sample : {QStringLiteral("COM9"), QStringLiteral("COM12"), QStringLiteral("未选择串口"), QStringLiteral("无可用串口")})
-                                require(available >= edit->fontMetrics().horizontalAdvance(sample) + 4, "motor port fits serial names and placeholders");
-                        }
-                        require(VaporViewTest::processEventsUntil(3000, [&] {
-                            QList<QRect> occupied;
-                            for (auto *button : motionCard->findChildren<QPushButton *>()) {
-                                if (!button->isVisible()) continue;
-                                const QRect bounds = rectInPage(button, motionCard);
-                                const int padding = button->isCheckable() ? 8 : 10;
-                                if (button->width() < button->fontMetrics().horizontalAdvance(button->text()) + padding ||
-                                    button->height() < button->fontMetrics().height() || !motionCard->rect().contains(bounds))
-                                    return false;
-                                for (const auto &other : occupied)
-                                    if (bounds.intersects(other)) return false;
-                                occupied.append(bounds);
-                            }
-                            return true;
-                        }), "motion button labels fit inside the card without overlap");
+                    VaporViewTest::processEventsFor(120);
+                    activateLayouts(motionCard);
+                    VaporViewTest::processEventsFor(200);
+                    require(VaporView::isDarkThemeEnabled() == dark, "motion theme is active");
+                    require(port->isVisible(), "attenuator remains visible after a theme change");
+                    {
+                        const int available = edit->contentsRect().width() - edit->textMargins().left() - edit->textMargins().right();
+                        auto *readback = emFwc3->findChild<QLabel *>("emFwc3SpeedReadback");
+                        require(readback && readback->height() >= readback->heightForWidth(readback->width()),
+                                "motor speed readback fits when translated text wraps");
+                        auto *caption = port->parentWidget()->findChild<QLabel *>("emFwc3PortLabel");
+                        require(caption && caption->text() == (english ? QStringLiteral("Port") : QStringLiteral("串口")) &&
+                                caption->geometry().right() < port->x(), "translated port label precedes selector");
+                        for (const auto &sample : {QStringLiteral("COM9"), QStringLiteral("COM12"), QStringLiteral("未选择串口"), QStringLiteral("无可用串口")})
+                            require(available >= edit->fontMetrics().horizontalAdvance(sample) + 4, "motor port fits serial names and placeholders");
                     }
-                    motionCard->findChild<QPushButton *>("deviceAttenuatorTab")->click();
+                    require(VaporViewTest::processEventsUntil(3000, [&] {
+                        QList<QRect> occupied;
+                        for (auto *button : motionCard->findChildren<QPushButton *>()) {
+                            if (!button->isVisible()) continue;
+                            const QRect bounds = rectInPage(button, motionCard);
+                            const int padding = button->isCheckable() ? 8 : 10;
+                            if (button->width() < button->fontMetrics().horizontalAdvance(button->text()) + padding ||
+                                button->height() < button->fontMetrics().height() || !motionCard->rect().contains(bounds))
+                                return false;
+                            for (const auto &other : occupied)
+                                if (bounds.intersects(other)) return false;
+                            occupied.append(bounds);
+                        }
+                        return true;
+                    }), "motion button labels fit inside the card without overlap");
                 }
                 require(QMetaObject::invokeMethod(&window, "onToggleTheme"), "restore motion theme");
             }
@@ -1335,23 +1312,6 @@ int main(int argc, char **argv)
         const int summaryWidth = linkStatusCard->parentWidget()->minimumSizeHint().width() + contentMargins.left() + contentMargins.right();
         require(scrollArea->widget()->width() <= std::max(scrollArea->viewport()->width(), summaryWidth) + 2,
                 "stacked cards do not make the page wider than the telemetry summary requires");
-        motionCard->findChild<QPushButton *>("deviceStepperTab")->click();
-        require(!stepperHost->findChild<QWidget *>(QStringLiteral("sectionTitleBar")), "embedded stepper has no nested title");
-        auto *showReadbacks = stepperHost->findChild<QPushButton *>(QStringLiteral("fpgaMotorShowReadbacks"));
-        auto *readback = stepperHost->findChild<QLabel *>(QStringLiteral("fpgaRegister6708"));
-        auto *status = stepperHost->findChild<QLabel *>(QStringLiteral("fpgaMotorSafetyStatus"));
-        auto *steps = stepperHost->findChild<QDoubleSpinBox *>(QStringLiteral("fpgaMotorSteps"));
-        require(showReadbacks && showReadbacks->isVisible() && !showReadbacks->isChecked() &&
-                readback && !readback->isVisible() && status && status->isVisible() && steps &&
-                rectInPage(status, stepperHost).right() < rectInPage(showReadbacks, stepperHost).left(),
-                "safety status and register toggle share a row above the motor controls");
-        steps->setValue(-120);
-        showReadbacks->click();
-        require(showReadbacks->isChecked() && readback->isVisible() && !stepper->isVisible() && !steps->isVisible() && status->isVisible(),
-                "register readbacks replace the controls and keep the title bar visible");
-        showReadbacks->click();
-        require(!showReadbacks->isChecked() && !readback->isVisible() && stepper->isVisible() && steps->isVisible() && steps->value() == -120,
-                "returning to the controls preserves edited values");
         window.close();
         VaporView::setSettingsWritesSuspended(false);
         return 0;
@@ -1379,7 +1339,7 @@ int main(int argc, char **argv)
             "telemetry row and serial configuration card are siblings");
     require(!findTelemetrySummarySourcePill(linkStatusCard), "device summary title has no duplicate source pill");
     const auto capsules = serialCard->findChildren<QFrame *>(QStringLiteral("deviceConfigDeviceCapsule"));
-    require(capsules.size() == 10, "each device has a status capsule");
+    require(capsules.size() == 7, "each device has a status capsule");
     for (auto *capsule : capsules) {
         auto *label = capsule->findChild<QLabel *>();
         require(label && capsule->property("state").isValid() && capsule->property("state") == label->property("state"),
@@ -1436,6 +1396,8 @@ int main(int argc, char **argv)
         }
         else
         {
+            require(scrollArea->horizontalScrollBar()->maximum() == 0,
+                    "narrow device summary and motion controls fit the available width");
             require(motionBounds.top() > deviceBounds.bottom(),
                     "narrow page places motion control below device configuration");
         }
@@ -1476,8 +1438,7 @@ int main(int argc, char **argv)
         std::abs(scaledMotion.top() - scaledSerial.top()) <= 2 &&
         std::abs(scaledMotion.height() - scaledSerial.height()) <= 2;
     const int serialMinimumHeight = serialCard->minimumSizeHint().height();
-    // The stepper status wraps. Compare against the required height at the actual column width.
-    const int motionMinimumHeight = motionCard->heightForWidth(motionCard->width());
+        const int motionMinimumHeight = motionCard->minimumSizeHint().height();
     const bool scaledCardsFit = scaledSerial.height() >= serialMinimumHeight &&
         scaledMotion.height() >= motionMinimumHeight;
     bool scaledControlsFit = true;
@@ -1599,7 +1560,8 @@ int main(int argc, char **argv)
         firstDataRow.mid(0, 3) == (QStringList() << QStringLiteral("Free Disk") << QStringLiteral("Record") << QStringLiteral("CRC"));
     const int dataColumns = firstDataRow.size();
     require((dataColumns == 6 || dataColumns == 4 || dataColumns == 3) &&
-                dataRows.size() == 12 / dataColumns + 1 && dataRows.last().size() == 1 &&
+                dataRows.size() == (10 + dataColumns - 1) / dataColumns &&
+                dataRows.last().size() == 10 - (dataRows.size() - 1) * dataColumns &&
                 std::all_of(dataRows.cbegin(), dataRows.cend() - 1, [dataColumns](const auto& row) { return row.size() == dataColumns; }) &&
                 (chineseStatusRow || englishStatusRow),
             "data subcard places disk, recording state, and CRC on the first row");
@@ -1650,10 +1612,7 @@ int main(int argc, char **argv)
         QStringLiteral("EPSILON2-D4G\n组合导航"),
         QStringLiteral("PTB210\n气压计"),
         QStringLiteral("HC2A\n温湿度计"),
-        QStringLiteral("SDFM300\n激光测距"),
         QStringLiteral("原位 TEC103"),
-        QStringLiteral("遥测 TEC103"),
-        QStringLiteral("AI-8288D92J0\n六路温控器"),
     };
     for (const QString& labelText : formattedDeviceLabels)
     {
@@ -1755,10 +1714,10 @@ int main(int argc, char **argv)
         }
         ++centeredActionCount;
     }
-    require(centeredActionCount == 10,
-            "serial configuration exposes ten centered link-action icons including internal sensors");
-    require(temperatureActionButton && remoteTecActionButton && temperatureActionButton != remoteTecActionButton,
-            "direct configuration binds distinct link actions to in-situ and remote TEC103 IDs");
+    require(centeredActionCount == 7,
+            "serial configuration exposes seven centered link-action icons including internal sensors");
+    require(temperatureActionButton && !remoteTecActionButton,
+            "only the in-situ TEC103 has a link action");
     require(tcpWaveActionButton != nullptr,
             "serial configuration exposes the TCP waveform link-action icon");
     auto *pressureSourceCombo =
@@ -1846,11 +1805,11 @@ int main(int argc, char **argv)
         serialCard->findChild<QComboBox *>(QStringLiteral("deviceHumidityBaudCombo"));
     auto *lidarBaudCombo =
         serialCard->findChild<QComboBox *>(QStringLiteral("deviceLidarBaudCombo"));
-    auto *ai8DeviceLabel = findExactLabel(serialCard, QStringLiteral("AI-8288D92J0\n六路温控器"));
-    require(tcpWaveDeviceLabel && ai8DeviceLabel &&
+    auto *tecDeviceLabel = findExactLabel(serialCard, QStringLiteral("原位 TEC103"));
+    require(tcpWaveDeviceLabel && tecDeviceLabel &&
                 tcpWaveDeviceLabel->mapTo(serialCard, QPoint(0, 0)).y() >
-                    ai8DeviceLabel->mapTo(serialCard, QPoint(0, 0)).y(),
-            "TCP waveform row is placed below the AI-8288 row");
+                    tecDeviceLabel->mapTo(serialCard, QPoint(0, 0)).y(),
+            "TCP waveform row is placed below the in-situ TEC103 row");
     auto *remoteCard =
         deviceConfigPage->findChild<QGroupBox *>(QStringLiteral("deviceRemoteSkyConfigCard"));
     auto *remoteStatus =
@@ -1865,18 +1824,10 @@ int main(int argc, char **argv)
         deviceConfigPage->findChild<QPlainTextEdit *>(QStringLiteral("deviceRemoteSkyRawJsonEdit"));
     auto *rd105SlaveSpin =
         deviceConfigPage->findChild<QSpinBox *>(QStringLiteral("deviceRemoteSkyRd105SlaveSpin"));
-    auto *ai8EnabledCheck =
-        serialCard->findChild<QCheckBox *>(QStringLiteral("deviceRemoteAi8TemperatureEnabledCheck"));
     auto *temperatureEnabledCheck =
         serialCard->findChild<QCheckBox *>(QStringLiteral("deviceRemoteTemperatureEnabledCheck"));
     auto *temperaturePortCombo =
         serialCard->findChild<QComboBox *>(QStringLiteral("deviceTemperaturePortCombo"));
-    auto *ai8PortCombo =
-        serialCard->findChild<QComboBox *>(QStringLiteral("deviceAi8TemperaturePortCombo"));
-    auto *ai8BaudCombo =
-        serialCard->findChild<QComboBox *>(QStringLiteral("deviceAi8TemperatureBaudCombo"));
-    auto *ai8RateCombo =
-        serialCard->findChild<QComboBox *>(QStringLiteral("deviceAi8TemperatureRateCombo"));
     auto *sensorTransportPathCombo =
         serialCard->findChild<QComboBox *>(QStringLiteral("deviceSensorTransportPathCombo"));
     auto *skyTelemetryBaudCombo =
@@ -1884,43 +1835,15 @@ int main(int argc, char **argv)
     require(dataSourceModeSwitch && dataSourceModeSegmentedSwitch && titleBar &&
                 epsilonPortCombo && epsilonBaudCombo && epsilonRateCombo &&
                 pressurePortCombo && pressureBaudCombo &&
-                humidityPortCombo && humidityBaudCombo && lidarBaudCombo &&
+                humidityPortCombo && humidityBaudCombo && !lidarBaudCombo &&
                 epsilonPacketRatesButton && sensorTransportPathCombo,
             "shared device config controls exist for target switching");
     require(epsilonPortCombo->currentText() == QStringLiteral("COM7") &&
                 epsilonBaudCombo->currentText() == QStringLiteral("460800"),
             "legacy local serial settings load directly into the visible device page");
-    require(lidarBaudCombo->currentText() == QStringLiteral("460800"),
-            "legacy SDFM300 500000 setting falls back to the legal default");
-    QSettings lidarFallbackSettings = VaporView::applicationConfigSettings();
-    lidarFallbackSettings.beginGroup(QStringLiteral("MainWindow"));
-    require(lidarFallbackSettings.value(QStringLiteral("serial/lidar_baud")).toString() ==
-                QStringLiteral("460800"),
-            "legacy SDFM300 baud setting is replaced by the legal default");
-    lidarFallbackSettings.endGroup();
-    bool foundLidarFallbackWarning = false;
-    for (VaporView::Ground::Main::UiLogModel *model :
-         window.findChildren<VaporView::Ground::Main::UiLogModel *>())
-    {
-        for (int row = 0; row < model->entryCount(); ++row)
-        {
-            const auto *entry = model->entryAt(row);
-            if (entry && entry->record.fields.value(QStringLiteral("event")).toString() ==
-                    QStringLiteral("lidar_persisted_baud_rejected"))
-            {
-                foundLidarFallbackWarning =
-                    entry->record.level == VaporView::LogLevel::Warning &&
-                    entry->record.fields.value(QStringLiteral("device")).toString() ==
-                        QStringLiteral("SDFM300") &&
-                    entry->record.fields.value(QStringLiteral("configured_baud")).toString() ==
-                        QStringLiteral("500000") &&
-                    entry->record.fields.value(QStringLiteral("fallback_baud")).toString() ==
-                        QStringLiteral("460800");
-            }
-        }
-    }
-    require(foundLidarFallbackWarning,
-            "legacy SDFM300 baud fallback emits a structured warning");
+    for (const auto *name : {"deviceAi8TemperaturePortCombo", "deviceTecRemotePortCombo", "deviceLidarPortCombo",
+                             "deviceRemoteAi8TemperatureEnabledCheck", "deviceRemoteTecRemoteEnabledCheck", "deviceRemoteLidarEnabledCheck"})
+        require(!serialCard->findChild<QWidget *>(name), "legacy settings cannot recreate excluded device rows");
     QJsonObject localConfig = window.testLocalDeviceConfigSnapshot();
     require(localConfig.value(QStringLiteral("epsilon")).toObject().value(QStringLiteral("port")).toString() ==
                 QStringLiteral("COM7") &&
@@ -1935,21 +1858,17 @@ int main(int argc, char **argv)
     auto *restore = serialCard->findChild<QPushButton *>(QStringLiteral("deviceConfigRestoreDefaultsButton"));
     auto *restoreHint = serialCard->findChild<QLabel *>(QStringLiteral("deviceConfigRestoreDefaultsHintLabel"));
     auto *tecTitlePort = window.findChild<QComboBox *>(QStringLiteral("temperatureTitlePortCombo"));
-    auto *ai8TitlePort = window.findChild<QComboBox *>(QStringLiteral("ai8TitlePortCombo"));
     require(restore && restore->isVisible() && restore->isEnabled() && restoreHint && restoreHint->isHidden(),
             "disconnected sensors allow restoring defaults");
     auto *portHeader = findExactLabel(serialCard, QStringLiteral("串口/主机"));
     auto *autoDetect = serialCard->findChild<QPushButton *>(QStringLiteral("deviceConfigAutoDetectPortsButton"));
     require(autoDetect && autoDetect->isHidden() && portHeader && portHeader->isHidden() &&
                 sensorTransportPathCombo->isHidden() && epsilonPortCombo->isHidden() &&
-                pressurePortCombo->isHidden() && ai8PortCombo->isHidden(), "FPGA hides direct endpoints and transport selection");
-    for (auto *combo : {tecTitlePort, ai8TitlePort})
-        require(combo && !combo->isEnabled() && combo->currentText() == QStringLiteral("FPGA"), "temperature titles show the relay endpoint");
+                pressurePortCombo->isHidden() && temperaturePortCombo->isHidden(), "FPGA hides direct endpoints and transport selection");
+        require(tecTitlePort && !tecTitlePort->isEnabled() && tecTitlePort->currentText() == QStringLiteral("FPGA"), "temperature title shows the relay endpoint");
     require(!epsilonPortCombo->isEnabled() && !epsilonBaudCombo->isEnabled() &&
                 !pressurePortCombo->isEnabled() && !pressureBaudCombo->isEnabled() &&
                 !humidityPortCombo->isEnabled() && !humidityBaudCombo->isEnabled() &&
-                !lidarBaudCombo->isEnabled() && !ai8PortCombo->isEnabled() &&
-                !ai8BaudCombo->isEnabled() && !ai8RateCombo->isEnabled() &&
                 !temperaturePortCombo->isEnabled() &&
                 sensorTransportPathCombo->isEnabled(),
             "local FPGA relay prevents changes to the saved Direct serial and rate presets");
@@ -1958,8 +1877,8 @@ int main(int argc, char **argv)
                     "local device config restores direct path after relay control check");
     VaporViewTest::processEventsFor(60);
 
-    require(tecTitlePort->currentText() != QStringLiteral("FPGA") && ai8TitlePort->currentText() != QStringLiteral("FPGA"),
-            "direct mode restores both serial port lists");
+    require(tecTitlePort->currentText() != QStringLiteral("FPGA"),
+            "direct mode restores the TEC103 serial port list");
     epsilonBaudCombo->setCurrentText(QStringLiteral("123457"));
     VaporViewTest::processEventsFor(40);
     localConfig = window.testLocalDeviceConfigSnapshot();
@@ -1969,16 +1888,14 @@ int main(int argc, char **argv)
                     QStringLiteral("460800"),
             "EPSILON connection rejects unsupported custom baud without changing the local model");
 
-    const QJsonObject ai8BeforeInvalidDetection =
-        localConfig.value(QStringLiteral("ai8")).toObject();
-    window.testApplyLocalPortDetection(QStringLiteral("ai8"),
-                                       QStringLiteral("COM42"),
-                                       QStringLiteral("256000"));
-    VaporViewTest::processEventsFor(40);
-    localConfig = window.testLocalDeviceConfigSnapshot();
-    require(localConfig.value(QStringLiteral("ai8")).toObject() == ai8BeforeInvalidDetection &&
-                ai8BaudCombo->currentText() == QStringLiteral("19200"),
-            "AI-8288 auto-detect rejects unsupported baud without polluting model or UI");
+    for (const auto &key : {QStringLiteral("ai8"), QStringLiteral("lidar"), QStringLiteral("tec_remote")})
+    {
+        require(!localConfig.contains(key), "removed devices are absent from the local snapshot");
+        window.testApplyLocalPortDetection(key, QStringLiteral("COM42"), QStringLiteral("19200"));
+        VaporViewTest::processEventsFor(40);
+        require(window.testLocalDeviceConfigSnapshot() == localConfig,
+                "a legacy port detection cannot change any in-situ device");
+    }
 
     VaporView::setSettingsWritesSuspended(false);
     selectComboText(pressurePortCombo,QStringLiteral("COM11"),"environmental PTB port remains editable");
@@ -2000,9 +1917,7 @@ int main(int argc, char **argv)
         epsilonBaudCombo,
         pressureBaudCombo,
         humidityBaudCombo,
-        serialCard->findChild<QComboBox *>(QStringLiteral("deviceLidarBaudCombo")),
         serialCard->findChild<QComboBox *>(QStringLiteral("deviceTemperatureBaudCombo")),
-        ai8BaudCombo,
         skyTelemetryBaudCombo,
     };
     for (QComboBox *combo : deviceConnectionBaudCombos)
@@ -2085,47 +2000,6 @@ int main(int argc, char **argv)
     requirePresetOnly(serialCard->findChild<QComboBox *>(QStringLiteral("deviceTemperatureBaudCombo")),
                       expectedRd105Bauds,
                       "RD105 connection uses its documented fixed baud list");
-    const QStringList expectedAi8HostBauds = {
-        QStringLiteral("4800"),
-        QStringLiteral("9600"),
-        QStringLiteral("19200"),
-        QStringLiteral("38400"),
-        QStringLiteral("57600"),
-        QStringLiteral("115200"),
-    };
-    requirePresetOnly(ai8BaudCombo,
-                      expectedAi8HostBauds,
-                      "AI-8 connection keeps the protocol fixed preset set");
-    for (const QString& baud : expectedAi8HostBauds)
-    {
-        require(ai8BaudCombo->findText(baud) >= 0,
-                "AI-8 host serial combo keeps every original preset");
-    }
-    auto *ai8ParameterBaudCombo = window.findChild<QComboBox *>(QStringLiteral("ai8BaudCombo"));
-    require(ai8ParameterBaudCombo &&
-                !ai8ParameterBaudCombo->isEditable() &&
-                ai8ParameterBaudCombo->property("usesSingleLevelPopupMenu").toBool() &&
-                ai8ParameterBaudCombo->count() == expectedAi8HostBauds.size() &&
-                ai8ParameterBaudCombo->currentData().toInt() == 19200,
-            "AI-8 parameter bAud keeps its separate fixed-choice popup implementation");
-    for (const QString& baud : expectedAi8HostBauds)
-    {
-        require(ai8ParameterBaudCombo->findText(baud) >= 0,
-                "AI-8 parameter bAud keeps every documented fixed value");
-    }
-    ai8BaudCombo->setCurrentText(QStringLiteral("115200"));
-    VaporViewTest::processEventsFor(40);
-    localConfig = window.testLocalDeviceConfigSnapshot();
-    require(localConfig.value(QStringLiteral("ai8")).toObject().value(QStringLiteral("baud")).toString() ==
-                    QStringLiteral("115200") &&
-                ai8ParameterBaudCombo->currentData().toInt() == 19200,
-            "AI-8 host serial baud does not overwrite the fixed device bAud parameter");
-    require(!VaporView::setSerialBaudRateComboText(
-                ai8BaudCombo, QStringLiteral("256000")) &&
-                ai8BaudCombo->currentText() == QStringLiteral("115200"),
-            "AI-8 connection helper rejects an unsupported custom baud");
-    ai8BaudCombo->setCurrentText(QStringLiteral("19200"));
-    VaporViewTest::processEventsFor(40);
     auto lineEditForNumericControl = [](QWidget *control) -> QLineEdit * {
         if (auto *combo = qobject_cast<QComboBox *>(control))
         {
@@ -2141,9 +2015,7 @@ int main(int argc, char **argv)
         epsilonBaudCombo,
         serialCard->findChild<QComboBox *>(QStringLiteral("devicePressureBaudCombo")),
         serialCard->findChild<QComboBox *>(QStringLiteral("deviceHumidityBaudCombo")),
-        serialCard->findChild<QComboBox *>(QStringLiteral("deviceLidarBaudCombo")),
         serialCard->findChild<QComboBox *>(QStringLiteral("deviceTemperatureBaudCombo")),
-        ai8BaudCombo,
         deviceTcpWavePortSpin,
     };
     const int localNumericFontHeight = epsilonBaudCombo->fontMetrics().height();
@@ -2297,16 +2169,16 @@ int main(int argc, char **argv)
             "title-bar source switch starts visual feedback before layout stabilization");
     require(serialCard->height() >= serialCard->sizeHint().height() - 1,
             "local-to-remote switch applies the expanded device card geometry before repaint");
-    require(ai8DeviceLabel && ai8DeviceLabel->isVisible() &&
-                ai8DeviceLabel->mapTo(serialCard, QPoint(0, 0)).y() + ai8DeviceLabel->height() <= serialCard->height(),
-            "local-to-remote switch keeps the AI-8288 row inside the device card before repaint");
+    require(tecDeviceLabel && tecDeviceLabel->isVisible() &&
+                tecDeviceLabel->mapTo(serialCard, QPoint(0, 0)).y() + tecDeviceLabel->height() <= serialCard->height(),
+            "local-to-remote switch keeps the in-situ TEC103 row inside the device card before repaint");
     require(!remoteCard->isVisible() ||
                 remoteCard->geometry().top() >= serialCard->geometry().bottom() + 1,
             "local-to-remote switch positions the remote card below all device rows before repaint");
     VaporViewTest::processEventsFor(16);
-    require(ai8DeviceLabel && ai8DeviceLabel->isVisible() &&
-                ai8DeviceLabel->mapTo(serialCard, QPoint(0, 0)).y() + ai8DeviceLabel->height() <= serialCard->height(),
-            "local-to-remote switch keeps the AI-8288 row inside the device card during the first repaint frame");
+    require(tecDeviceLabel && tecDeviceLabel->isVisible() &&
+                tecDeviceLabel->mapTo(serialCard, QPoint(0, 0)).y() + tecDeviceLabel->height() <= serialCard->height(),
+            "local-to-remote switch keeps the in-situ TEC103 row inside the device card during the first repaint frame");
     require(!remoteCard->isVisible() ||
                 remoteCard->geometry().top() >= serialCard->geometry().bottom() + 1,
             "first repaint frame keeps the remote card below the device rows");
@@ -2526,11 +2398,6 @@ int main(int argc, char **argv)
             "disconnected remote mode explains the config state with a disabled status chip");
     require(!pressureSourceCombo && !humiditySourceCombo,
             "remote mode keeps PTB/BMP390 and HC2A/SHT45 source selectors visible");
-    require(ai8EnabledCheck && ai8EnabledCheck->isVisible() &&
-                ai8PortCombo && ai8PortCombo->isVisible() &&
-                ai8BaudCombo && ai8BaudCombo->isVisible() &&
-                ai8RateCombo && ai8RateCombo->isVisible(),
-            "remote mode exposes AI-8 SkyConfig serial fields");
     require(tcpWaveDeviceLabel->isVisible() && tcpWaveActionButton->isVisible(),
             "remote mode keeps the TCP waveform row visible in the device table");
     require(!tcpWaveActionButton->isEnabled(),
@@ -2538,7 +2405,7 @@ int main(int argc, char **argv)
     require(!remoteApplyButton->isEnabled() && !remoteSaveButton->isEnabled(),
             "disconnected remote mode disables apply and save operations");
     require(!epsilonPortCombo->isEnabled() &&
-                ai8PortCombo && !ai8PortCombo->isEnabled() &&
+                !temperaturePortCombo->isEnabled() &&
                 sensorTransportPathCombo->isEnabled() &&
                 !deviceTcpWaveEnabledCheck->isEnabled() &&
                 !deviceTcpWaveHostEdit->isEnabled() &&
@@ -2558,9 +2425,7 @@ int main(int argc, char **argv)
     remoteConfig.ptb.source = QStringLiteral("ptb210");
     remoteConfig.hc2a = {true, QStringLiteral("/dev/ttyHC2A"), 19200, 20.0};
     remoteConfig.hc2a.source = QStringLiteral("hc2a");
-    remoteConfig.lidar = {true, QStringLiteral("/dev/ttyLIDAR"), 460800, 100.0};
     remoteConfig.temperature_controller = {true, QStringLiteral("/dev/ttyRD105"), 38400, 5.0, 9};
-    remoteConfig.ai8_temperature_controller = {true, QStringLiteral("/dev/ttyAI8"), 19200, 5.0, 5};
     remoteConfig.wave_tcp = {true, QStringLiteral("10.0.0.2"), 8899, 12, 0, 0};
     remoteConfig.telemetry = {11.0, 12.0, 2.0, 1.0, 3.0};
 
@@ -2694,14 +2559,10 @@ int main(int argc, char **argv)
                     remoteStatus->property("status").toString() == QStringLiteral("success") &&
                     !epsilonPortCombo->isEnabled() &&
                     !epsilonBaudCombo->isEnabled() &&
-                    !ai8PortCombo->isEnabled() &&
-                    !ai8BaudCombo->isEnabled() &&
-                    !ai8RateCombo->isEnabled() &&
                     sensorTransportPathCombo->isEnabled() &&
                     !deviceTcpWaveHostEdit->isEnabled() &&
                     !deviceTcpWavePortSpin->isVisible() &&
                     epsilonPortCombo->currentText() == QStringLiteral("/dev/ttyEPSILON") &&
-                    ai8PortCombo->currentText() == QStringLiteral("/dev/ttyAI8") &&
                     deviceTcpWaveHostEdit->text() == QStringLiteral("10.0.0.2") &&
                     deviceTcpWavePortSpin->value() == 8899;
             });
@@ -2715,14 +2576,12 @@ int main(int argc, char **argv)
                   << " text=" << remoteStatus->text().toStdString()
                   << " epsilonEnabled=" << epsilonPortCombo->isEnabled()
                   << " epsilonText=" << epsilonPortCombo->currentText().toStdString()
-                  << " ai8Enabled=" << ai8PortCombo->isEnabled()
-                  << " ai8Text=" << ai8PortCombo->currentText().toStdString()
                   << "\n";
     }
     require(remoteConfigAutoLoaded,
             "page-open-before-Sky lifecycle auto-reads relay SkyConfig and locks remote serial fields");
     {
-        auto *label = findExactLabel(deviceConfigPage, QStringLiteral("双路 DLIA 周期特征总 Hz:"));
+        auto *label = findExactLabel(deviceConfigPage, QStringLiteral("DLIA 周期特征 Hz:"));
         require(label && label->toolTip().contains(QStringLiteral("归一化二次谐波峰值")),
                 "feature rate label and tooltip follow the loaded transport before Apply");
     }
@@ -2731,18 +2590,15 @@ int main(int argc, char **argv)
     require(!epsilonPortCombo->isEnabled() && !epsilonBaudCombo->isEnabled() &&
                 !pressurePortCombo->isEnabled() && !pressureBaudCombo->isEnabled() &&
                 !humidityPortCombo->isEnabled() && !humidityBaudCombo->isEnabled() &&
-                !lidarBaudCombo->isEnabled() && !temperaturePortCombo->isEnabled() &&
-                !ai8PortCombo->isEnabled() && !ai8BaudCombo->isEnabled() &&
-                !ai8RateCombo->isEnabled(),
+                !temperaturePortCombo->isEnabled(),
             "remote FPGA exposes source selection and protects Direct baud/rate presets");
-    require(ai8EnabledCheck->isEnabled() && temperatureEnabledCheck->isEnabled() &&
-                ai8EnabledCheck->toolTip().contains(QStringLiteral("批量连接")) &&
+    require(temperatureEnabledCheck->isEnabled() &&
                 temperatureEnabledCheck->toolTip().contains(QStringLiteral("批量连接")),
             "remote FPGA enable checkboxes select bulk-connection membership without starting hardware");
     VaporViewTest::processEventsFor(100);
     activateLayouts(&window);
-    checkRateLanguages({QStringLiteral("基础遥测"), QStringLiteral("原始波形预览（H1/H2）"),
-                        QStringLiteral("遥测状态"), QStringLiteral("归一化二次谐波预览"),
+    checkRateLanguages({QStringLiteral("基础数传"), QStringLiteral("原始波形预览（H1/H2）"),
+                        QStringLiteral("数传状态"), QStringLiteral("归一化二次谐波预览"),
                         QStringLiteral("波形特征值"), QStringLiteral("采集周期频率")},
                        {QStringLiteral("Basic telemetry"), QStringLiteral("H1/H2 preview"),
                         QStringLiteral("Telemetry status"), QStringLiteral("Normalized H2 preview"),
@@ -2779,9 +2635,7 @@ int main(int argc, char **argv)
             "remote SkyConfig updates the same EPSILON port and documented baud controls");
     for (QComboBox *baudCombo : {epsilonBaudCombo,
                                  pressureBaudCombo,
-                                 lidarBaudCombo,
-                                 serialCard->findChild<QComboBox *>(QStringLiteral("deviceTemperatureBaudCombo")),
-                                 ai8BaudCombo})
+                                 serialCard->findChild<QComboBox *>(QStringLiteral("deviceTemperatureBaudCombo"))})
     {
         require(baudCombo && !baudCombo->isEditable() &&
                     baudCombo->property("_vv_serial_baud_rate_combo").toBool(),
@@ -2802,32 +2656,6 @@ int main(int argc, char **argv)
     require(deviceConfigPage->findChild<QSpinBox *>(QStringLiteral("deviceRemoteSkyRd105SlaveSpin")) == nullptr,
             "remote-only RD105 slave address is not duplicated on the unified page");
     require(!pressureSourceCombo && !humiditySourceCombo,"environmental identities remain fixed");
-    require(ai8EnabledCheck->isChecked() &&
-                ai8PortCombo->currentText() == QStringLiteral("/dev/ttyAI8") &&
-                ai8BaudCombo->currentText() == QStringLiteral("19200") &&
-                ai8RateCombo->currentText() == QStringLiteral("5"),
-            "remote SkyConfig restores AI-8 enabled, port, baud, and polling rate");
-    QJsonObject invalidAi8RemoteConfig = remoteConfig.toJson();
-    QJsonObject invalidAi8RemoteSection = invalidAi8RemoteConfig.value(
-        QStringLiteral("ai8_temperature_controller")).toObject();
-    invalidAi8RemoteSection.insert(QStringLiteral("baud"), 256000);
-    invalidAi8RemoteConfig.insert(QStringLiteral("ai8_temperature_controller"), invalidAi8RemoteSection);
-    window.testInjectRemoteSkyConfig(invalidAi8RemoteConfig);
-    VaporViewTest::processEventsFor(80);
-    require(window.testRemoteSkyConfigStatusText().contains(
-                QStringLiteral("ai8_temperature_controller")) &&
-                ai8BaudCombo->currentText() == QStringLiteral("19200"),
-            "remote AI-8288 config read rejects unsupported baud without accepting it into the UI");
-    QJsonObject invalidLidarRemoteConfig = remoteConfig.toJson();
-    QJsonObject invalidLidarRemoteSection = invalidLidarRemoteConfig.value(
-        QStringLiteral("lidar")).toObject();
-    invalidLidarRemoteSection.insert(QStringLiteral("baud"), 500000);
-    invalidLidarRemoteConfig.insert(QStringLiteral("lidar"), invalidLidarRemoteSection);
-    window.testInjectRemoteSkyConfig(invalidLidarRemoteConfig);
-    VaporViewTest::processEventsFor(80);
-    require(window.testRemoteSkyConfigStatusText().contains(QStringLiteral("lidar")) &&
-                lidarBaudCombo->currentText() == QStringLiteral("460800"),
-            "remote SDFM300 config read rejects 500000 without accepting it into the UI");
     window.testInjectRemoteSkyConfig(remoteConfig.toJson());
     VaporViewTest::processEventsFor(80);
     require(rawJsonEdit->isVisible() &&
@@ -2930,13 +2758,13 @@ int main(int argc, char **argv)
     });
     remoteDetections.append(QJsonObject{
         {QStringLiteral("device_key"), QStringLiteral("ai8")},
-        {QStringLiteral("port"), QStringLiteral("/dev/ttyAI8_INVALID")},
-        {QStringLiteral("baud"), QStringLiteral("256000")},
+        {QStringLiteral("port"), QStringLiteral("/dev/ttyAI8_LEGACY")},
+        {QStringLiteral("baud"), QStringLiteral("19200")},
     });
     remoteDetections.append(QJsonObject{
         {QStringLiteral("device_key"), QStringLiteral("lidar")},
-        {QStringLiteral("port"), QStringLiteral("/dev/ttyLIDAR_INVALID")},
-        {QStringLiteral("baud"), QStringLiteral("500000")},
+        {QStringLiteral("port"), QStringLiteral("/dev/ttyLIDAR_LEGACY")},
+        {QStringLiteral("baud"), QStringLiteral("460800")},
     });
     window.testInjectRemoteSerialPortDetectionResult(QJsonObject{
         {QStringLiteral("success"), true},
@@ -2950,36 +2778,11 @@ int main(int argc, char **argv)
     require(remoteDetectionError.isEmpty() &&
                 epsilonPortCombo->currentText() == QStringLiteral("/dev/ttyEPSILON_DETECTED") &&
                 epsilonBaudCombo->currentText() == QStringLiteral("460800") &&
-                ai8PortCombo->currentText() == QStringLiteral("/dev/ttyAI8") &&
-                ai8BaudCombo->currentText() == QStringLiteral("19200") &&
-                lidarBaudCombo->currentText() == QStringLiteral("460800") &&
                 remoteDetectionJson.value(QStringLiteral("epsilon")).toObject().value(QStringLiteral("baud")).toInt() ==
                     460800 &&
-                remoteDetectionJson.value(QStringLiteral("ai8_temperature_controller")).toObject().value(
-                    QStringLiteral("baud")).toInt() == 19200 &&
-                remoteDetectionJson.value(QStringLiteral("lidar")).toObject().value(
-                    QStringLiteral("baud")).toInt() == 460800,
-            "remote serial detection accepts valid fixed baud and rejects invalid AI-8288 and SDFM300 bauds");
-    QJsonArray validLidarDetection;
-    validLidarDetection.append(QJsonObject{
-        {QStringLiteral("device_key"), QStringLiteral("lidar")},
-        {QStringLiteral("port"), QStringLiteral("/dev/ttyLIDAR_CUSTOM")},
-        {QStringLiteral("baud"), QStringLiteral("256000")},
-    });
-    window.testInjectRemoteSerialPortDetectionResult(QJsonObject{
-        {QStringLiteral("success"), true},
-        {QStringLiteral("canceled"), false},
-        {QStringLiteral("detections"), validLidarDetection},
-    });
-    VaporViewTest::processEventsFor(80);
-    QString validLidarDetectionError;
-    const QJsonObject validLidarDetectionJson =
-        window.testRemoteSkyConfigFromDeviceConfigUi(&validLidarDetectionError);
-    require(validLidarDetectionError.isEmpty() &&
-                lidarBaudCombo->currentText() == QStringLiteral("256000") &&
-                validLidarDetectionJson.value(QStringLiteral("lidar")).toObject().value(
-                    QStringLiteral("baud")).toInt() == 256000,
-            "remote serial detection preserves a legal documented SDFM300 baud");
+                !remoteDetectionJson.contains(QStringLiteral("ai8_temperature_controller")) &&
+                !remoteDetectionJson.contains(QStringLiteral("lidar")),
+            "remote detection accepts navigation without restoring excluded devices");
     for (QWidget *control : numericColumnControls)
     {
         require(control &&
@@ -3062,20 +2865,16 @@ int main(int argc, char **argv)
     QApplication::sendEvent(epsilonPortCombo->lineEdit(), &acceptManualPort);
     VaporViewTest::processEventsFor(80);
     epsilonBaudCombo->setCurrentText(QStringLiteral("230400"));
+    require(QJsonDocument::fromJson(rawJsonEdit->toPlainText().toUtf8()).object()["epsilon"].toObject()["baud"].toInt() == 230400,
+            "changing only the navigation baud updates the remote JSON immediately");
     auto *temperatureBaudCombo =
         serialCard->findChild<QComboBox *>(QStringLiteral("deviceTemperatureBaudCombo"));
-    require(lidarBaudCombo && temperatureBaudCombo,
+    require(temperatureBaudCombo,
             "remote configuration exposes every remaining host serial baud control");
-
 
     pressureBaudCombo->setCurrentText(QStringLiteral("19200"));
     humidityBaudCombo->setCurrentText(QStringLiteral("25600"));
-    lidarBaudCombo->setCurrentText(QStringLiteral("230400"));
     temperatureBaudCombo->setCurrentText(QStringLiteral("460800"));
-    selectComboText(ai8PortCombo, QStringLiteral("/dev/ttyAI8_ALT"),
-                    "remote AI-8 port can be edited independently");
-    ai8BaudCombo->setCurrentText(QStringLiteral("57600"));
-    ai8RateCombo->setCurrentText(QStringLiteral("12"));
     VaporViewTest::processEventsFor(120);
     require(remoteStatus->property("status").toString() == QStringLiteral("dirty"),
             "editing remote SkyConfig fields uses the dirty status vocabulary");
@@ -3090,7 +2889,6 @@ int main(int argc, char **argv)
             "remote EPSILON documented baud is serialized into SetSkyConfig JSON");
     require(uiJson.value(QStringLiteral("ptb")).toObject().value(QStringLiteral("baud")).toInt() == 19200 &&
                 uiJson.value(QStringLiteral("hc2a")).toObject().value(QStringLiteral("baud")).toInt() == 25600 &&
-                uiJson.value(QStringLiteral("lidar")).toObject().value(QStringLiteral("baud")).toInt() == 230400 &&
                 uiJson.value(QStringLiteral("temperature_controller")).toObject().value(QStringLiteral("baud")).toInt() == 460800,
             "remote source-specific and host-link baud controls serialize according to capability");
     require(!uiJson.value(QStringLiteral("epsilon")).toObject().contains(QStringLiteral("frequency_hz")),
@@ -3103,19 +2901,13 @@ int main(int argc, char **argv)
     require(uiJson.value(QStringLiteral("hc2a")).toObject().value(QStringLiteral("source")).toString() ==
                 QStringLiteral("hc2a"),
             "remote edited humidity source is serialized into SkyConfig JSON");
-    const QJsonObject ai8Json =
-        uiJson.value(QStringLiteral("ai8_temperature_controller")).toObject();
-    require(ai8Json.value(QStringLiteral("enabled")).toBool(false) &&
-                ai8Json.value(QStringLiteral("port")).toString() == QStringLiteral("/dev/ttyAI8_ALT") &&
-                ai8Json.value(QStringLiteral("baud")).toInt() == 57600 &&
-                std::abs(ai8Json.value(QStringLiteral("frequency_hz")).toDouble() - 12.0) < 0.01,
-            "remote edited AI-8 fields are serialized into SkyConfig JSON");
     require(uiJson.contains(QStringLiteral("wave_tcp")) && uiJson.contains(QStringLiteral("telemetry")),
             "remote-only Wave TCP and telemetry sections are preserved");
-    require(!uiJson.contains(QStringLiteral("ai8")) &&
+    require(!uiJson.contains(QStringLiteral("ai8_temperature_controller")) && !uiJson.contains(QStringLiteral("lidar")) &&
+                !uiJson.contains(QStringLiteral("ai8")) &&
                 !uiJson.contains(QStringLiteral("pressure_source")) &&
                 !uiJson.contains(QStringLiteral("humidity_source")),
-            "remote SkyConfig uses canonical nested source fields and AI-8 section");
+            "remote SkyConfig uses canonical nested source fields without deleted devices");
 
     const int customBaudApplyRequestCount = setSkyConfigRequests;
     remoteApplyButton->click();
@@ -3124,9 +2916,7 @@ int main(int argc, char **argv)
                     remoteConfig.epsilon.baud_rate == 230400 &&
                     remoteConfig.ptb.baud_rate == 19200 &&
                     remoteConfig.hc2a.baud_rate == 25600 &&
-                    remoteConfig.lidar.baud_rate == 230400 &&
                     remoteConfig.temperature_controller.baud_rate == 460800 &&
-                    remoteConfig.ai8_temperature_controller.baud_rate == 57600 &&
                     remoteStatus->property("status").toString() == QStringLiteral("success");
             }),
             "remote apply persists every custom host serial baud through the SkyConfig endpoint");
@@ -3139,9 +2929,7 @@ int main(int argc, char **argv)
                     epsilonBaudCombo->currentText() == QStringLiteral("230400") &&
                     pressureBaudCombo->currentText() == QStringLiteral("19200") &&
                     humidityBaudCombo->currentText() == QStringLiteral("25600") &&
-                    lidarBaudCombo->currentText() == QStringLiteral("230400") &&
                     temperatureBaudCombo->currentText() == QStringLiteral("460800") &&
-                    ai8BaudCombo->currentText() == QStringLiteral("57600") &&
                     remoteStatus->property("status").toString() == QStringLiteral("success");
             });
     require(customBaudReadbackRestored,
@@ -3171,7 +2959,7 @@ int main(int argc, char **argv)
             "remote apply failure uses the error status vocabulary");
     require(remoteApplyButton->isEnabled() &&
                 epsilonPortCombo->isEnabled() &&
-                ai8PortCombo->isEnabled(),
+                temperaturePortCombo->isEnabled(),
             "remote apply failure restores editing controls for dirty retry");
     QString afterFailureError;
     const QJsonObject afterFailureJson = window.testRemoteSkyConfigFromDeviceConfigUi(&afterFailureError);
@@ -3184,7 +2972,7 @@ int main(int argc, char **argv)
                 return !remoteController->isOpen() &&
                     remoteStatus->property("status").toString() == QStringLiteral("disabled") &&
                     !epsilonPortCombo->isEnabled() &&
-                    !ai8PortCombo->isEnabled();
+                    !temperaturePortCombo->isEnabled();
             }),
             "remote link close keeps loaded values visible but makes remote fields non-writable");
 
@@ -3283,7 +3071,7 @@ int main(int argc, char **argv)
                 restoredHost && restoredHost->text() == QStringLiteral("172.20.0.8") &&
                 restoredTcpPort && restoredTcpPort->value() == 39555,
             "custom Sky Link settings load into the model and refresh the device configuration UI");
-    require(restoredSourceModeSwitch && restoredEpsilonBaud && restoredHumidityBaud && restoredAi8Baud &&
+    require(restoredSourceModeSwitch && restoredEpsilonBaud && restoredHumidityBaud && !restoredAi8Baud &&
                 restoredDeviceConfigPage->findChild<QPushButton *>(
                     QStringLiteral("deviceConfigSourceModeOverviewSwitch")) == nullptr,
             "restored device page uses the shared title-bar source switch and local EPSILON baud controls");
@@ -3291,29 +3079,18 @@ int main(int argc, char **argv)
     VaporViewTest::processEventsFor(120);
     require(restoredHumidityBaud->currentText() == QStringLiteral("25600"),
             "HC2A custom baud survives a settings save and a new window instance");
-    require(!restoredAi8Baud->isEditable() &&
-                restoredAi8Baud->currentText() == QStringLiteral("19200"),
-            "legacy invalid AI-8288 setting falls back to the protocol default without a blank combo");
-    QSettings restoredSettings = VaporView::applicationConfigSettings();
-    restoredSettings.beginGroup(QStringLiteral("MainWindow"));
-    require(restoredSettings.value(QStringLiteral("serial/ai8_temperature_baud")).toString() ==
-                QStringLiteral("19200"),
-            "legacy invalid AI-8288 setting is replaced by the supported default");
-    restoredSettings.endGroup();
     auto *restoredPath = restoredDeviceConfigPage->findChild<QComboBox *>(QStringLiteral("deviceSensorTransportPathCombo"));
     selectComboData(restoredPath, QStringLiteral("fpga_relay"), "switch to relay for default reset");
     auto *reset = restoredDeviceConfigPage->findChild<QPushButton *>(QStringLiteral("deviceConfigRestoreDefaultsButton"));
-    auto *relayEnabled = restoredDeviceConfigPage->findChild<QCheckBox *>(QStringLiteral("deviceRemoteAi8TemperatureEnabledCheck"));
+    auto *relayEnabled = restoredDeviceConfigPage->findChild<QCheckBox *>(QStringLiteral("deviceRemoteHumidityEnabledCheck"));
     require(reset && relayEnabled && reset->isEnabled(), "disconnected relay configuration can be reset");
     relayEnabled->setChecked(false);
     auto *baudEditor = restoredDeviceConfigPage->findChild<QComboBox *>(QStringLiteral("deviceHumidityBaudComboFpgaEditor"));
-    auto *pollEditor = restoredDeviceConfigPage->findChild<QComboBox *>(QStringLiteral("deviceAi8TemperatureRateComboFpgaEditor"));
-    require(baudEditor && pollEditor, "relay configuration exposes baud and poll editors");
+        require(baudEditor, "relay configuration exposes the humidity baud editor");
     baudEditor->setCurrentText(QStringLiteral("38400"));
-    pollEditor->setCurrentText(QStringLiteral("5"));
     reset->click();
-    require(relayEnabled->isChecked() && baudEditor->currentText() == QStringLiteral("19200") &&
-                pollEditor->currentText() == QStringLiteral("1"), "restore resets relay selection, HC2A baud and AI8 polling");
+    require(relayEnabled->isChecked() && baudEditor->currentText() == QStringLiteral("19200"),
+                "restore resets relay selection and HC2A baud");
     selectComboData(restoredPath, QStringLiteral("direct_devices"), "switch back to direct after reset");
     require(restoredHumidityBaud->currentText() == QStringLiteral("25600"), "FPGA reset preserves the direct HC2A preset");
     restoredWindow.close();

@@ -1,9 +1,10 @@
+#include "shared/session/FpgaSessionArchive.h"
+#include "FpgaExtensions.h"
 #include "SessionAllanPage.h"
 #include "RemoteCalibrationWaveform.h"
 #include "CalibrationViewerControls.h"
 #include "ground/calibration/CalibrationFile.h"
 #include <QWidgetAction>
-#include "shared/session/FpgaSessionArchive.h"
 #include "SessionViewerWindow.h"
 #include "shared/diagnostics/UiStallTracer.h"
 #include "ground/session/SessionMapCoordinator.h"
@@ -124,7 +125,7 @@ QString normalizedDirectoryPath(const QString& directory)
 
 QString configuredRecordingDirectory()
 {
-    QSettings settings(QStringLiteral("VaporView"), QStringLiteral("MainWindow"));
+    QSettings settings(QStringLiteral("VaporViewImprove"), QStringLiteral("MainWindow"));
     const QString configured = normalizedDirectoryPath(
         settings.value(QStringLiteral("recording_directory")).toString());
     return configured.isEmpty()
@@ -261,7 +262,7 @@ SessionViewerWindow::SessionViewerWindow(QWidget *parent)
     VaporView::centerWindowOnScreen(this, parent);
 
     VaporView::migrateLegacyApplicationConfig();
-    QSettings settings("VaporView", "SessionViewer");
+    QSettings settings("VaporViewImprove", "SessionViewer");
     const QString peakFilterMode = settings.value("peak_filter/mode", QStringLiteral("none")).toString().trimmed().toLower();
     if (peakFilterMode == QStringLiteral("iqr"))
     {
@@ -321,7 +322,7 @@ void SessionViewerWindow::showEvent(QShowEvent *event)
     if (!navigation_shown_)
     {
         navigation_shown_ = true;
-        QSettings settings("VaporView", "SessionViewer");
+        QSettings settings("VaporViewImprove", "SessionViewer");
         const int width = std::clamp(settings.value("sidebar_width", 62).toInt(), 0, 400);
         setSidebarWidth(width);
     }
@@ -405,12 +406,12 @@ void SessionViewerWindow::setupUi()
             session_loading_ || session_directory_.isEmpty()) return;
         const QList<Category> categories{Category::Sensors, Category::Waveforms, Category::CycleFeatures,
             Category::TcpPeaks, Category::NavigationRaw, Category::PressureRaw,
-            Category::TemperatureHumidityRaw, Category::DistanceRaw};
+            Category::TemperatureHumidityRaw};
         QStringList labels = is_english_
             ? QStringList{"Sensor and navigation summary", "Waveform samples", "Cycle features and quality",
-                "TCP peak index", "Raw navigation", "Raw pressure", "Raw temperature and humidity", "Raw distance"}
+                "TCP peak index", "Raw navigation", "Raw pressure", "Raw temperature and humidity"}
             : QStringList{"设备与导航汇总", "波形采样数据", "周期特征与质量标志", "TCP 峰值索引",
-                "原始导航", "原始气压", "原始温湿度", "原始测距"};
+                "原始导航", "原始气压", "原始温湿度"};
         using Archive = VaporView::Session::FpgaSessionArchive;
         const auto source = session_directory_;
         if (QFileInfo::exists(Archive::rawPath(source)))
@@ -449,6 +450,16 @@ void SessionViewerWindow::setupUi()
                 const auto format = suffix == "bin" ? Archive::ExportFormat::Bin :
                     suffix == "json" ? Archive::ExportFormat::Json : Archive::ExportFormat::Csv;
                 Result result;
+                bool mixed = false;
+                const bool scanned = Archive::replay(source, [&](quint64, const auto& frame) {
+                    mixed = VaporView::FpgaExtensions::retiredSource(frame.header.source);
+                    return !mixed;
+                }, &result.message);
+                if (mixed || !scanned) {
+                    result.status = Status::IoError;
+                    if (mixed) result.message = QStringLiteral("混合归档请按数据类别导出原位记录。 / Use category export for mixed archives.");
+                    return result;
+                }
                 if (!Archive::exportTo(source, directory, format, &result.message)) result.status = Status::IoError;
                 return result;
             }
@@ -675,7 +686,7 @@ void SessionViewerWindow::setupNavigation(QWidget *dataPage)
     navigation_splitter_->setCollapsible(1, false);
     navigation_splitter_->setStretchFactor(0, 0);
     navigation_splitter_->setStretchFactor(1, 1);
-    QSettings settings("VaporView", "SessionViewer");
+    QSettings settings("VaporViewImprove", "SessionViewer");
     const int width = std::clamp(settings.value("sidebar_width", 62).toInt(), 0, 400);
     setSidebarWidth(width);
     navigation_splitter_->handle(1)->installEventFilter(this);
@@ -846,7 +857,7 @@ void SessionViewerWindow::saveSidebarWidth()
 {
     if (ui_test_mode_)
         return;
-    QSettings settings("VaporView", "SessionViewer");
+    QSettings settings("VaporViewImprove", "SessionViewer");
     VaporView::setPersistentSetting(settings, QStringLiteral("sidebar_width"), navigation_splitter_->sizes().value(0));
 }
 
@@ -1116,7 +1127,7 @@ bool SessionViewerWindow::applyPeakSettings(int searchStartIndex,
         peak_filter_settings_.maxValue = maxValue;
     }
 
-    QSettings settings("VaporView", "SessionViewer");
+    QSettings settings("VaporViewImprove", "SessionViewer");
     VaporView::setPersistentSetting(settings, QStringLiteral("peak_filter/mode"),
         mode == PeakFilterMode::IqrOutlier
             ? QStringLiteral("iqr")
@@ -1335,9 +1346,10 @@ static VaporView::Ground::Calibration::CalibrationFile readStandaloneWave(const 
     auto stage = ConcentrationStage::create(0);
     QMap<int, QMap<quint32, PeakRecord>> cycles;
     auto add = [&](const Archive::Frame& frame) {
-        const int nm = frame.source == 0x20 || frame.source == 0x30 ? 1368 : 816;
+        if (frame.source != 0x20 && frame.source != 0x30) return;
+        constexpr int nm = 1368;
         auto& f = cycles[nm][frame.cycle].feature;
-        f.channel = nm == 1368 ? 0x30 : 0x31;
+        f.channel = 0x30;
         f.cycleId = frame.cycle;
         f.hostTimeUs = frame.host;
         f.peak = std::numeric_limits<double>::quiet_NaN();
@@ -1345,7 +1357,8 @@ static VaporView::Ground::Calibration::CalibrationFile readStandaloneWave(const 
     for (const auto& frame : index.adc) add(frame);
     for (const auto& frame : index.dlia) add(frame);
     for (auto it = cycles.cbegin(); it != cycles.cend(); ++it) stage.samples[it.key()] = it.value().values();
-    file.project.wavelengthNm = cycles.size() == 1 ? cycles.firstKey() : 0;
+    if (cycles.isEmpty()) { error = QStringLiteral("没有原位波形"); return {}; }
+    file.project.wavelengthNm = 1368;
     file.project.stages.append(stage);
     file.valid = true;
     return file;
@@ -1364,7 +1377,9 @@ static VaporView::Ground::Calibration::CalibrationFile readEvidence(const QStrin
     auto& project = result.project;
     project = CalibrationProject::create(begin["task"].toString() + " · " + run, begin["unit"].toString("ppmv"));
     project.id = begin["task"].toString();
-    project.wavelengthNm = begin["wavelength_nm"].toInt();
+    const int wavelength = begin["wavelength_nm"].toInt();
+    if (wavelength && wavelength != 1368) { error = QStringLiteral("非原位定标记录"); return {}; }
+    project.wavelengthNm = 1368;
     auto stage = ConcentrationStage::create(begin["concentration"].toDouble());
     stage.id = begin["stage"].toString();
     stage.note = begin["stage_note"].toString();
@@ -1378,6 +1393,7 @@ static VaporView::Ground::Calibration::CalibrationFile readEvidence(const QStrin
         if (event["event"] == "sensor") sensors[event["source"].toString()] = event["reading"];
         if (event["event"] == "environment") environment = Environment::fromJson(event["reading"].toObject(), &error);
         if (event["event"] != "cycle") continue;
+        if (event["feature"].toObject()["channel"].toInt() == 0x31) continue;
         PeakRecord record;
         record.feature = decltype(record.feature)::fromJson(event["feature"].toObject(), &error);
         if (!error.isEmpty()) return {};
@@ -1385,7 +1401,8 @@ static VaporView::Ground::Calibration::CalibrationFile readEvidence(const QStrin
         record.setSensorReadings(sensors);
         record.rawWave = event["raw_wave"].toObject();
         if (record.rawWave["run"] != run) record.rawWave = {};
-        stage.samples[record.feature.channel == 0x31 ? 816 : 1368].append(std::move(record));
+        if (record.feature.channel != 0x30) continue;
+        stage.samples[1368].append(std::move(record));
     }
     project.stages.append(std::move(stage));
     result.valid = true;
@@ -1523,7 +1540,7 @@ bool SessionViewerWindow::openSessionPath(const QString& path)
         return false;
     }
 
-    QSettings settings("VaporView", "SessionViewer");
+    QSettings settings("VaporViewImprove", "SessionViewer");
     VaporView::setPersistentSetting(settings, QStringLiteral("last_session_directory"), sessionDirectory);
     return true;
 }
@@ -1564,7 +1581,7 @@ bool SessionViewerWindow::loadCalibrationFile(const QString& path, bool draft, b
         static_cast<QVBoxLayout*>(content->layout())->insertWidget(1, calibration_controls_);
         export_data_->hide();
         calibration_history_->hide();
-        QSettings settings("VaporView", "SessionViewer");
+        QSettings settings("VaporViewImprove", "SessionViewer");
         VaporView::setPersistentSetting(settings, QStringLiteral("last_session_directory"), path);
     }
     setStatusText(file.valid ? (is_english_ ? "Calibration file loaded." : "已加载定标文件。") : error);
@@ -2241,26 +2258,20 @@ void SessionViewerWindow::updateSummaryLabels()
     channel_details_->setVisible(showChannels);
     selected_wave_stats_->setVisible(showChannels);
     if (showChannels) {
-        std::array<quint64, 2> adc{}, harmonic{};
+        quint64 adc = 0, harmonic = 0;
         for (const auto &choice : waveform_catalog_.fpgaChoices) {
             const auto n = quint64(choice.timestampsUs.size());
-            if (choice.source == 0x20 || choice.source == 0x21) adc[choice.source - 0x20] = n;
-            if (choice.source == 0x30 || choice.source == 0x31) {
-                auto &count = harmonic[choice.source - 0x30];
-                count = std::max(count, n);
-            }
+            if (choice.source == 0x20) adc = n;
+            if (choice.source == 0x30) harmonic = std::max(harmonic, n);
         }
-        const auto row = [](QString name, QString a, QString b, QString total) {
-            return QStringLiteral("<tr><td>%1</td><td align='right'>%2</td><td align='right'>%3</td><td align='right'>%4</td></tr>").arg(name, a, b, total);
-        };
-        const auto numbers = [&](QString name, const auto &counts) {
-            return row(name, locale().toString(counts[0]), locale().toString(counts[1]), locale().toString(counts[0]+counts[1]));
+        const auto row = [](QString name, QString value) {
+            return QStringLiteral("<tr><td>%1</td><td align='right'>%2</td></tr>").arg(name, value);
         };
         const QString peaks = is_english_ ? "Normalized peaks (records)" : "归一化峰值（条）";
-        channel_details_->setText("<table cellspacing='5'>" + row(is_english_ ? "Channel details" : "通道明细", "CH0 · 1368 nm", "CH1 · 816 nm", is_english_ ? "Total" : "合计") +
-            numbers(is_english_ ? "ADC raw (frames)" : "ADC 原始波形（帧）", adc) +
-            numbers(is_english_ ? "H1/H2 (frames)" : "H1/H2 波形（帧）", harmonic) +
-            (waveform_catalog_.recordedPeaks ? numbers(peaks, *waveform_catalog_.recordedPeaks) : row(peaks, "—", "—", "—")) + "</table>");
+        channel_details_->setText("<table cellspacing='5'>" + row(is_english_ ? "Channel details" : "通道明细", "CH0 · 1368 nm") +
+            row(is_english_ ? "ADC raw (frames)" : "ADC 原始波形（帧）", locale().toString(adc)) +
+            row(is_english_ ? "H1/H2 (frames)" : "H1/H2 波形（帧）", locale().toString(harmonic)) +
+            (waveform_catalog_.recordedPeaks ? row(peaks, locale().toString(waveform_catalog_.recordedPeaks->at(0))) : row(peaks, "—")) + "</table>");
         selected_wave_stats_->setText(QString(is_english_ ? "Selected waveform: %1 frames · %2" : "当前波形：%1 帧 · %2").arg(locale().toString(total_waveform_frames_), summary.waveformRate));
     }
     summary.waveformFiles = hasSession

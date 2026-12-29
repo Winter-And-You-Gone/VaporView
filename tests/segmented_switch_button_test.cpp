@@ -240,7 +240,7 @@ int main(int argc, char **argv)
         QStringLiteral("temperatureOverviewOutputSwitch"));
     require(overviewOutputCapsule != nullptr &&
                 overviewOutputLabel != nullptr &&
-                overviewOutputSwitch != nullptr && overviewOutputSwitches.size() == 2,
+                overviewOutputSwitch != nullptr && overviewOutputSwitches.size() == 1,
             "temperature overview exposes the output capsule, label, and switch");
     require(overviewOutputLabel->parentWidget() == overviewOutputCapsule &&
                 overviewOutputSwitch->parentWidget() == overviewOutputCapsule &&
@@ -250,7 +250,7 @@ int main(int argc, char **argv)
                 overviewOutputSwitch->height() == 27 &&
                 overviewOutputSwitch->animationDuration() == 480 &&
                 overviewOutputCapsule->height() == 84,
-            "dual-channel temperature overview uses the shared 480 ms switches in the compact capsule");
+            "single-channel temperature overview uses the shared 480 ms switch in the compact capsule");
     temperatureOverview->show();
     QApplication::processEvents();
     auto *overviewOutputPercent =
@@ -262,15 +262,9 @@ int main(int argc, char **argv)
                 overviewOutputCapsule->geometry().top() ==
                     overviewOutputPercent->geometry().bottom() + 1 + overviewSummary->layout()->spacing(),
             "temperature overview places output enable directly below output percent without a stretch gap");
-    require(overviewOutputSwitches[0]->geometry().left() == overviewOutputSwitches[1]->geometry().left() &&
-                overviewOutputSwitches[0]->geometry().width() == overviewOutputSwitches[1]->geometry().width() &&
-                overviewOutputSwitches[0]->geometry().bottom() < overviewOutputSwitches[1]->geometry().top(),
-            "dual output switches align in separate channel rows without overlap");
-    for (int channel = 0; channel < 2; ++channel)
-        require(overviewOutputSwitches[channel]->property("temperatureChannel").toInt() == channel + 1 &&
-                    overviewOutputSwitches[channel]->animationDuration() == 480 &&
-                    overviewOutputCapsule->rect().contains(overviewOutputSwitches[channel]->geometry()),
-                "both shared switches retain their physical channel and fit inside the capsule");
+    require(overviewOutputSwitch->property("temperatureChannel").toInt() == 1 &&
+                overviewOutputCapsule->rect().contains(overviewOutputSwitch->geometry()),
+            "the single output is bound to TC1 and fits in its capsule");
 
     auto *overviewTitleStatus = temperatureOverview->titleStatusWidget();
     const QList<QLabel *> overviewValuePills =
@@ -284,13 +278,13 @@ int main(int argc, char **argv)
             break;
         }
     }
-    require(overviewTitleStatus != nullptr && overviewValuePills.size() == 4 &&
+    require(overviewTitleStatus != nullptr && overviewValuePills.size() == 2 &&
                 overviewPlot != nullptr &&
                 !overviewPlot->isAncestorOf(overviewTitleStatus) &&
                 !temperatureOverview->findChild<QWidget *>(QStringLiteral("temperatureOverviewValueOverlay")),
             "temperature overview exposes title status values without an overlay on the plot");
-    require(overviewPlot->height() == 144,
-            "temperature overview keeps its trend plot at the compact fixed height");
+    require(overviewPlot->minimumHeight() == 144 && overviewPlot->height() >= 144,
+            "temperature overview keeps its trend plot at or above the compact minimum height");
     const QString targetLegendNumberColor = VaporView::appThemeColor(
         VaporView::AppThemeColor::ToolbarGreen,
         VaporView::isDarkThemeEnabled()).name(QColor::HexRgb);
@@ -330,10 +324,7 @@ int main(int argc, char **argv)
                 overviewValuePills.at(1)->text().contains(
                     QStringLiteral("<span style=\"color: %1;\">24.75000</span>").arg(currentLegendNumberColor)),
             "temperature overview value pills format five-decimal values with matching legend colors");
-    require(overviewValuePills[2]->property("displayText").toString() == QStringLiteral("目标 35.00000 ℃") &&
-                overviewValuePills[3]->property("displayText").toString() == QStringLiteral("当前 34.50000 ℃") &&
-                !overviewOutputSwitches[0]->switchChecked() && overviewOutputSwitches[1]->switchChecked(),
-            "each RD105 channel independently displays its own temperature and output readback");
+    require(!overviewOutputSwitch->switchChecked(), "a stale second endpoint cannot change the TC1 readback");
     int requestedChannel = 0;
     bool requestedEnabled = false;
     temperatureOverview->setOutputEnabledCallback([&](quint8 channel, bool enabled) {
@@ -353,21 +344,13 @@ int main(int argc, char **argv)
             for (auto *button : overviewOutputSwitches)
                 require(overviewOutputCapsule->contentsRect().contains(button->geometry()),
                         "output switches fit after language and width changes");
-            require(overviewOutputSwitches[0]->x() == overviewOutputSwitches[1]->x() &&
-                        overviewOutputSwitches[0]->width() == overviewOutputSwitches[1]->width(),
-                    "both endpoint switches share one aligned column");
         }
     }
     require(requestedChannel == 0 && !overviewOutputSwitches[0]->switchChecked() &&
-                overviewOutputSwitches[1]->switchChecked() && overviewPlot->property("sampleCount").toInt() == sampleCount,
+                overviewPlot->property("sampleCount").toInt() == sampleCount,
             "relayout preserves output readbacks and trend samples without issuing an output request");
-    for (int channel = 0; channel < 2; ++channel)
-    {
-        auto *output = overviewOutputSwitches[channel];
-        sendMouseClick(output, QPointF(channel == 0 ? output->width() - 5 : 5, output->height() / 2));
-        require(requestedChannel == channel + 1 && requestedEnabled == (channel == 0),
-                "output requests address the selected channel without changing the other channel");
-    }
+    sendMouseClick(overviewOutputSwitch, QPointF(overviewOutputSwitch->width() - 5, overviewOutputSwitch->height() / 2));
+    require(requestedChannel == 1 && requestedEnabled, "only TC1 receives the output request");
     overviewTitleStatus->adjustSize();
     overviewTitleStatus->layout()->activate();
     require(overviewValuePills.at(0)->geometry().right() < overviewValuePills.at(1)->geometry().left() &&

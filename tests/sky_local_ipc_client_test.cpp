@@ -7,6 +7,7 @@
 #include <QJsonDocument>
 #include <QTcpServer>
 #include <QTcpSocket>
+#include <cmath>
 #include <cstdlib>
 #include <iostream>
 
@@ -131,6 +132,10 @@ void testSequenceWrapAndExhaustion()
     QElapsedTimer startup; startup.start();
     while (startup.elapsed() < 100) QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
     peer->readAll();
+    for (auto id : {SkyDeviceId::Lidar, SkyDeviceId::Ai8TemperatureController, SkyDeviceId::Tec103Remote})
+        require(client.connectDevice(id) == 0 && client.disconnectDevice(id) == 0 && client.reconnectDevice(id) == 0,
+                "connected IPC client refuses retired device operations");
+    require(!waitUntil([&] { return peer->bytesAvailable() > 0; }, 100), "retired device commands send no frames");
     SkyLocalIpcClientTestAccess::reservePending(client, 65535);
     SkyLocalIpcClientTestAccess::reserveResult(client, 1);
     SkyLocalIpcClientTestAccess::setNext(client, 65535);
@@ -249,6 +254,11 @@ int main(int argc, char **argv)
     bool statusReceived = false;
     bool logReceived = false;
     bool dashboardDeviceDataReceived = false;
+    bool basicReceived = false;
+    QObject::connect(&client, &VaporView::SkyLocalIpcClient::basicReceived, [&](const VaporView::TelemetryBasic& basic) {
+        basicReceived = basic.validity_flags == VaporView::BasicHasPressure && basic.lidar_distance_m == 0 &&
+                        basic.lidar_sample_us == 0 && basic.legacy_lidar_signal_strength == 0;
+    });
     bool localStructuredLogReceived = false;
     QObject::connect(&client, &VaporView::SkyLocalIpcClient::connectedChanged, [&](bool value) {
         connected = value;
@@ -276,7 +286,9 @@ int main(int argc, char **argv)
                       ack.error_code == VaporView::CommandErrorCode::Ok;
     });
     QObject::connect(&client, &VaporView::SkyLocalIpcClient::statusReceived, [&](const VaporView::TelemetryStatus& status) {
-        statusReceived = status.session_name == QStringLiteral("ipc-test");
+        statusReceived = status.session_name == QStringLiteral("ipc-test") && status.devices.size() == 1 &&
+                         status.devices.front().device_id == VaporView::SkyDeviceId::Tec103InSitu &&
+                         status.raw_distance_record_count == 0 && status.raw_system_temperature_controller_record_count == 0;
     });
     QObject::connect(&client, &VaporView::SkyLocalIpcClient::logRecordReceived, [&](const VaporView::LogRecord& record) {
         logReceived = record.level == VaporView::LogLevel::Warning &&
@@ -291,8 +303,9 @@ int main(int argc, char **argv)
         dashboardDeviceDataReceived =
             dashboard.temperature_controller.valid &&
             std::abs(dashboard.temperature_controller.channels[0].target_temperature_c - 31.0) < 0.001 &&
-            dashboard.ai8_temperature_controller.valid &&
-            std::abs(dashboard.ai8_temperature_controller.measuredC[7] - 27.5) < 0.001;
+            !dashboard.ai8_temperature_controller.valid && !dashboard.lidar.valid &&
+            !dashboard.temperature_controller.endpoints[1].valid &&
+            std::isnan(dashboard.temperature_controller.channels[1].measured_temperature_c);
     });
 
     require(client.connectDevice(VaporView::SkyDeviceId::Epsilon) == 0, "disconnected business command is not sent");
@@ -355,6 +368,10 @@ int main(int argc, char **argv)
     VaporView::TelemetryStatus status;
     status.session_name = QStringLiteral("ipc-test");
     status.recording_state = 1;
+    status.raw_distance_record_count = 12;
+    status.raw_system_temperature_controller_record_count = 9;
+    status.devices = {{VaporView::SkyDeviceId::Lidar}, {VaporView::SkyDeviceId::Tec103InSitu},
+                      {VaporView::SkyDeviceId::Ai8TemperatureController}, {VaporView::SkyDeviceId::Tec103Remote}};
     socket->write(encoder.encodeFrame(VaporView::MsgType::TelemetryStatus,
                                       VaporView::TelemetryCodec::serializeTelemetryStatus(status),
                                       2,
@@ -372,6 +389,9 @@ int main(int argc, char **argv)
                                       nowUs()));
     VaporView::TemperatureControllerData rd105;
     rd105.valid = true;
+    rd105.direct = true;
+    rd105.endpoints[0].valid = rd105.endpoints[1].valid = true;
+    rd105.channels[1].measured_temperature_c = 48.0;
     rd105.channels[0].target_temperature_c = 31.0;
     rd105.channels[0].measured_temperature_c = 29.5;
     socket->write(encoder.encodeFrame(VaporView::MsgType::TemperatureControllerStatus,
@@ -389,10 +409,38 @@ int main(int argc, char **argv)
                                       VaporView::TelemetryCodec::serializeAi8TemperatureControllerStatus(ai8),
                                       5,
                                       nowUs()));
+    for (quint16 stream : {1, 4, 2})
+    {
+        VaporView::DownsampledWaveform wave;
+        wave.channel_id = stream;
+        wave.samples = {float(stream)};
+        socket->write(encoder.encodeFrame(VaporView::MsgType::WaveformDownsampled,
+            VaporView::TelemetryCodec::serializeDownsampledWaveform(wave), 6, nowUs()));
+        VaporView::WaveformFeature feature;
+        feature.channel_id = stream;
+        feature.peak = float(stream);
+        socket->write(encoder.encodeFrame(VaporView::MsgType::WaveformFeature,
+            VaporView::TelemetryCodec::serializeWaveformFeature(feature), 7, nowUs()));
+    }
+    VaporView::TelemetryBasic basic;
+    basic.validity_flags = VaporView::BasicHasLidar | VaporView::BasicHasLegacyLidarStrength | VaporView::BasicHasPressure;
+    basic.pressure_hpa = 995;
+    basic.lidar_distance_m = 23;
+    basic.lidar_sample_us = nowUs();
+    basic.legacy_lidar_signal_strength = 17;
+    socket->write(encoder.encodeFrame(VaporView::MsgType::TelemetryBasic,
+                                      VaporView::TelemetryCodec::serializeBasicTelemetry(basic), 6, nowUs()));
     socket->flush();
 
-    require(waitUntil([&]() { return ackReceived && statusReceived && logReceived && dashboardDeviceDataReceived; }),
-            "client parses ack, status, log and temperature dashboard frames");
+    require(waitUntil([&]() { return ackReceived && statusReceived && logReceived && dashboardDeviceDataReceived && basicReceived; }),
+            "client keeps in-situ and environment data but excludes retired legacy fields");
+    require(client.currentStatus().devices.size() == 1 && client.dashboardSnapshot().ptb.pressure_hpa == 995,
+            "cached status and dashboard retain only active data");
+
+    const auto snapshot = client.dashboardSnapshot();
+    require(snapshot.latest_raw_waveform_preview == QVector<float>{1.0f} &&
+            snapshot.latest_harmonic_waveform_preview == QVector<float>{4.0f} &&
+            snapshot.peak_trend == QVector<float>{4.0f}, "only raw and harmonic Wave TCP streams reach dashboard");
 
     const quint16 configSeqA = client.setConfig(VaporView::SkyConfig::defaults());
     const quint16 configSeqB = client.setConfig(VaporView::SkyConfig::defaults());

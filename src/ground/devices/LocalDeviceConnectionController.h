@@ -50,10 +50,10 @@ struct LocalDeviceConfig
     LocalSerialDeviceSettings hc2a{true, true, {}, QStringLiteral("19200"), 1, false};
     LocalSerialDeviceSettings bmp390{true, false, {}, QStringLiteral("115200"), 1, false};
     LocalSerialDeviceSettings sht45{true, false, {}, QStringLiteral("115200"), 1, false};
-    LocalSerialDeviceSettings lidar{true, true, {}, QStringLiteral("460800"), 1, false};
+    LocalSerialDeviceSettings lidar{false, false, {}, QStringLiteral("460800"), 1, false};
     LocalSerialDeviceSettings temperatureController{true, true, {}, QStringLiteral("38400"), 1, false};
-    LocalSerialDeviceSettings tecRemote{true, true, {}, QStringLiteral("38400"), 1, false};
-    LocalSerialDeviceSettings ai8TemperatureController{true, true, {}, QStringLiteral("19200"), 5, false};
+    LocalSerialDeviceSettings tecRemote{false, false, {}, QStringLiteral("38400"), 1, false};
+    LocalSerialDeviceSettings ai8TemperatureController{false, false, {}, QStringLiteral("19200"), 5, false};
     bool waveTcpEnabled = true;
 
     PressureSensorProtocol pressureProtocol = PressureSensorProtocol::Ptb210;
@@ -134,9 +134,7 @@ struct LocalConnectionCallbacks
     std::function<void(const Ppk::RawSatelliteEpoch&)> epsilonObservationEpoch;
     std::function<void(quint64, const void *, size_t)> rawPtbResponse;
     std::function<void(quint64, const void *, size_t)> rawHc2aResponse;
-    std::function<void(quint64, quint16, const void *, size_t)> rawLidarFrame;
     std::function<void(quint64, quint16, const void *, size_t)> rawLaserTemperatureControllerResponse;
-    std::function<void(quint64, quint16, const void *, size_t)> rawSystemTemperatureControllerResponse;
 };
 
 struct LocalSampleRateConfiguration
@@ -212,19 +210,12 @@ public:
         const std::map<uint8_t, int>& packetRates);
     LocalSampleRateApplyResult setPtbSampleRate(int rateHz, bool applyDeviceRate);
     void setHc2aSampleRate(int rateHz);
-    void setLidarSampleRate(int rateHz, bool applyDeviceRate);
     void setTemperatureSampleRate(int rateHz);
-    void setAi8TemperatureSampleRate(int rateHz);
     bool applyImuProfile(const ImuProfileRequest& request);
     LocalTemperatureCommandResult sendTemperatureCommand(
         CommandId command,
         const TemperatureControllerCommand& payload);
     bool disconnectTemperatureController(bool remote = false);
-    LocalAi8OperationResult readAi8Page(
-        Ai8TemperatureControllerProtocol::Page page,
-        const Ai8TemperatureControllerProtocol::Selection& selection);
-    LocalAi8OperationResult writeAi8Page(
-        const Ai8TemperatureControllerProtocol::PageData& data);
 
 private:
     class Impl;

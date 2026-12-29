@@ -356,15 +356,13 @@ bool attachRecordedConcentrationsToSamples(
     if (!QFileInfo::exists(path)) return false;
 
     struct Reading { quint64 hostTimeUs; double concentration; };
-    std::vector<Reading> column, inSitu;
+    std::vector<Reading> inSitu;
     const auto recorded = visitSessionConcentrations(path, [&](quint64, const QJsonObject& row) {
         const auto concentration = row["initial_concentration"];
         const quint64 hostTimeUs = row["host_time_us"].toString().toULongLong();
         const int wavelength = row["wavelength_nm"].toInt();
-        if (!hostTimeUs ||
-            (wavelength != 816 && wavelength != 1368)) return true;
-        auto& channel = wavelength == 816 ? column : inSitu;
-        channel.push_back({hostTimeUs, concentration.toDouble(qQNaN())});
+        if (!hostTimeUs || wavelength != 1368 || row["fpga_channel"] != 0x30) return true;
+        inSitu.push_back({hostTimeUs, concentration.toDouble(qQNaN())});
         return true;
     });
     if (recorded.status != ConcentrationStatus::Ok) {
@@ -373,12 +371,10 @@ bool attachRecordedConcentrationsToSamples(
         return false;
     }
 
-    if (column.empty() && inSitu.empty()) return false;
-    for (auto* channel : {&column, &inSitu}) {
-        std::stable_sort(channel->begin(), channel->end(), [](const Reading& a, const Reading& b) {
-            return a.hostTimeUs < b.hostTimeUs;
-        });
-    }
+    if (inSitu.empty()) return false;
+    std::stable_sort(inSitu.begin(), inSitu.end(), [](const Reading& a, const Reading& b) {
+        return a.hostTimeUs < b.hostTimeUs;
+    });
     const auto attach = [maxDeltaUs](const std::vector<Reading>& channel, quint64 time, double& target) {
         auto nearest = std::lower_bound(channel.begin(), channel.end(), time,
             [](const Reading& reading, quint64 t) { return reading.hostTimeUs < t; });
@@ -396,9 +392,8 @@ bool attachRecordedConcentrationsToSamples(
         quint64 time = i < sampleRecordTimestampsUs.size() ? sampleRecordTimestampsUs[i] : 0;
         if (!time && sample.navigation.recordTimestampUs > 0) time = quint64(sample.navigation.recordTimestampUs);
         if (!time) continue;
-        const bool hasColumn = attach(column, time, sample.heat.columnWaterConcentration);
         const bool hasInSitu = attach(inSitu, time, sample.heat.inSituWaterConcentration);
-        if (hasColumn || hasInSitu) {
+        if (hasInSitu) {
             sample.heat.calibrationEpoch = calibrationEpoch;
             matched = true;
         }
@@ -408,7 +403,7 @@ bool attachRecordedConcentrationsToSamples(
         auto channels = runtime["channels"].toObject();
         const auto companion = runtime["companion"].toObject()["channels"].toObject();
         for (auto it=companion.begin(); it!=companion.end(); ++it) channels.insert(it.key(), it.value());
-        waterUnit = channels["816"].toObject()["unit"].toString();
+        waterUnit.clear();
         if (inSituUnit) *inSituUnit = channels["1368"].toObject()["unit"].toString();
     }
     return matched;

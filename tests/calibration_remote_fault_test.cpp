@@ -71,7 +71,7 @@ void exercise() {
             [&](quint64 t,const FpgaWave::CompletedStream& stream){
                 if(stream.calibrationWave.value("run")==run){ref=stream.calibrationWave;host=t;}
             });
-        QJsonObject capture{{"op","calibration_waves"},{"run",run},{"wavelength",816},{"enabled",true}};
+        QJsonObject capture{{"op","calibration_waves"},{"run",run},{"wavelength",1368},{"enabled",true}};
         require(controller.sendFpgaControl(capture)!=0,"remote source accepts evidence operation");
         const auto folder=QDir(base).filePath("calibration_evidence");
         require(waitFor([&]{return QFileInfo::exists(QDir(folder).filePath(run+".waves"));},sky),"Sky creates wave archive at source");
@@ -80,7 +80,7 @@ void exercise() {
         require(waitFor([&]{return !ref.isEmpty();},sky),"remote full-cycle feature links source archive");
         QObject::disconnect(arrival);
         FpgaWave::CompletedStream decoded;require(Session::CalibrationWaves::read(folder,ref,host,decoded,error),qPrintable(error));
-        require(decoded.source==0x31 && !decoded.dliaPoints.isEmpty(),"remote archive retains selected lane samples");
+        require(decoded.source==0x30 && !decoded.dliaPoints.isEmpty(),"remote archive retains selected lane samples");
         capture["enabled"]=false;controller.sendFpgaControl(capture);
     }
     require(command(CommandId::StartRecording)!=CommandErrorCode::Ok,"Sky independently rejects missing calibration while Ground is prepared");
@@ -109,7 +109,7 @@ void exercise() {
     require(!lastAck.correlation_id.isEmpty() && lastAck.session_id == session,
             "pause ACK carries operation correlation and active Sky session");
     auto alternate=remote;auto runtime=alternate["runtime"].toObject();auto channels=runtime["channels"].toObject();
-    auto lane=channels["816"].toObject();lane["a"]=lane["a"].toDouble()*2;channels["816"]=lane;runtime["channels"]=channels;
+    auto lane=channels["1368"].toObject();lane["a"]=lane["a"].toDouble()*2;channels["1368"]=lane;runtime["channels"]=channels;
     runtime.remove("sha256");runtime["sha256"]=QString::fromLatin1(Session::runtimeCalibrationDigest(runtime));alternate["runtime"]=runtime;
     require(command(CommandId::StartRecording,alternate)==CommandErrorCode::InvalidPayload,"paused Sky refuses alternate validly hashed coefficients");
     require(command(CommandId::StartRecording,remote)==CommandErrorCode::Ok,"resume preserves original parameters");

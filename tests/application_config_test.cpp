@@ -25,7 +25,7 @@ QSettings legacySettings(const QString& applicationName)
 {
     return QSettings(QSettings::defaultFormat(),
                      QSettings::UserScope,
-                     QStringLiteral("VaporView"),
+                     QStringLiteral("VaporViewImprove"),
                      applicationName);
 }
 

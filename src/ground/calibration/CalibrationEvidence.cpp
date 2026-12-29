@@ -22,6 +22,7 @@ QJsonObject acquisitionSettings(const QJsonObject& source)
     auto desired = numericSettings(config, {"adcRateHz", "adcCnvTicks", "adcBusyTimeoutTicks", "dacConnectorVoltage"});
     QJsonArray channels;
     for (const auto channel : config.value("channels").toArray()) {
+        if (!channels.isEmpty()) break;
         const auto c = channel.toObject();
         channels.append(QJsonObject{
             {"ADC", numericSettings(c, {"expectedPoints", "voltsPerCode", "polarity", "calibrated"})},
@@ -34,9 +35,8 @@ QJsonObject acquisitionSettings(const QJsonObject& source)
     // Only configuration and active readbacks, excluding FIFO levels, counters and IDs.
     const auto registers = source.value("registers").toObject();
     QJsonObject readback;
-    for (int lane = 0; lane < 2; ++lane) {
+    {
         const auto copy = [&](int address) {
-            address += lane * 0x100;
             const auto value = registers.value(QString::number(address));
             if (value.isDouble()) readback.insert("0x" + QString::number(address, 16), value);
         };
@@ -88,7 +88,7 @@ void CalibrationService::recordAdc(quint64 host, const FpgaWave::CompletedStream
 {
     std::lock_guard lock(mutex_);
     if (evidenceStage_ < 0 || remoteEvidence_ || journalFailed_ ||
-        stream.source != (state_.project.wavelengthNm == 816 ? 0x21 : 0x20)) return;
+        stream.source != 0x20) return;
     QString error;
     if (!waves_.appendAdc(host, stream, error)) {
         evidenceEvent({{"event", "adc_write_error"}, {"reason", error}});

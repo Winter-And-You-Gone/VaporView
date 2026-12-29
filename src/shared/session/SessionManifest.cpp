@@ -66,8 +66,6 @@ QJsonObject countsToJson(const SessionRecordCounts& counts)
     object.insert(QStringLiteral("navigation_status_rows"), numberText(counts.navigationStatusRows));
     object.insert(QStringLiteral("laser_temperature_controller_rows"),
                   numberText(counts.laserTemperatureControllerRows));
-    object.insert(QStringLiteral("system_temperature_controller_rows"),
-                  numberText(counts.systemTemperatureControllerRows));
     object.insert(QStringLiteral("waveform_frames"), numberText(counts.waveformFrames));
     object.insert(QStringLiteral("waveform_feature_rows"), numberText(counts.waveformFeatureRows));
     object.insert(QStringLiteral("event_rows"), numberText(counts.eventRows));
@@ -83,18 +81,13 @@ QJsonObject pathsToJson()
     object.insert(QStringLiteral("navigation_status_csv"), layout.navigationStatusCsvPath);
     object.insert(QStringLiteral("laser_temperature_controller_csv"),
                   layout.laserTemperatureControllerCsvPath);
-    object.insert(QStringLiteral("system_temperature_controller_csv"),
-                  layout.systemTemperatureControllerCsvPath);
     object.insert(QStringLiteral("waveform_features_csv"), layout.waveformFeaturesCsvPath);
     object.insert(QStringLiteral("navigation_raw"), layout.navigationRawPath);
     object.insert(QStringLiteral("pressure_raw"), layout.pressureRawPath);
     object.insert(QStringLiteral("temperature_humidity_raw"), layout.temperatureHumidityRawPath);
-    object.insert(QStringLiteral("distance_raw"), layout.distanceRawPath);
     object.insert(QStringLiteral("waveform_raw"), layout.waveformRawPath);
     object.insert(QStringLiteral("laser_temperature_controller_raw"),
                   layout.laserTemperatureControllerRawPath);
-    object.insert(QStringLiteral("system_temperature_controller_raw"),
-                  layout.systemTemperatureControllerRawPath);
     object.insert(QStringLiteral("waveform_peaks_csv"), layout.waveformPeaksCsvPath);
     object.insert(QStringLiteral("event_log"), layout.eventLogPath);
     object.insert(QStringLiteral("error_log"), layout.errorLogPath);
@@ -108,10 +101,8 @@ quint64 rawRecordCountForKey(const RawFileRecordCounts& counts, const QString& k
     if (key == QLatin1String("navigation")) return counts.navigation;
     if (key == QLatin1String("pressure")) return counts.pressure;
     if (key == QLatin1String("temperature_humidity")) return counts.temperatureHumidity;
-    if (key == QLatin1String("distance")) return counts.distance;
     if (key == QLatin1String("waveform")) return counts.waveform;
     if (key == QLatin1String("laser_temperature_controller")) return counts.laserTemperatureController;
-    if (key == QLatin1String("system_temperature_controller")) return counts.systemTemperatureController;
     return 0;
 }
 
@@ -364,7 +355,14 @@ SessionManifestParseResult sessionManifestFromJson(const QJsonObject& json)
 
     const QJsonObject rawFiles = json.value(QStringLiteral("raw_files")).toObject();
     manifest.fpgaRecords = rawFiles.value(QStringLiteral("fpga_vlp1")).toObject().value(QStringLiteral("records")).toVariant().toULongLong();
-    for (const RawFileDefinition& definition : standardRawFileDefinitions())
+    // Legacy sources remain readable but are never advertised by new packages.
+    auto definitions = standardRawFileDefinitions();
+    definitions.append(RawFileDefinition{QStringLiteral("distance"), {}, SessionFileKind::DistanceRaw,
+                                         SessionRawDat::kSourceDistance});
+    definitions.append(RawFileDefinition{QStringLiteral("system_temperature_controller"), {},
+                                         SessionFileKind::SystemTemperatureControllerRaw,
+                                         SessionRawDat::kSourceSystemTemperatureController});
+    for (const RawFileDefinition& definition : definitions)
     {
         const QJsonObject raw = rawFileObjectCompat(rawFiles, definition);
         const quint64 count = raw.contains(QStringLiteral("records"))

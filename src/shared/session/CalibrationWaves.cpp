@@ -52,6 +52,7 @@ CalibrationWaves::Index CalibrationWaves::scan(const QString& filename)
             const qint64 pos = record.payloadOffset;
             if (record.header.recordType != SessionRawDat::kRecordTypeAdc || !file.seek(pos) ||
                 !parseAdcHeader(file.read(kAdcHeaderSize), record.header.payloadSize, layout)) return {};
+            if (layout.channel != 0x20) continue;
             index.adc.append({filename, pos, pos, pos + record.header.payloadSize, record.header.hostTimestampUs,
                               layout.cycle, layout.channel, -1});
         }
@@ -76,6 +77,7 @@ CalibrationWaves::Index CalibrationWaves::scan(const QString& filename)
             if (adc ? source != 0x20 && source != 0x21 : source != 0x30 && source != 0x31) return {};
             const auto start = file.pos();
             if (size <= 0 || size > maxFrame || size > file.size() - start || !file.seek(start + size)) return {};
+            if (source != (adc ? 0x20 : 0x30)) continue;
             (adc ? index.adc : index.dlia).append({filename, offset, start, start + size,
                 meta["host_us"].toString().toULongLong(), quint32(cycle), meta["source"].toInt(), format});
         }
@@ -103,6 +105,7 @@ const CalibrationWaves::Frame* CalibrationWaves::Index::lookup(int source, quint
 
 bool CalibrationWaves::readAdc(const Frame& frame, QVector<double>& values)
 {
+    if (frame.source != 0x20) return false;
     QFile file(frame.filename);
     const QFileInfo info(file);
     if (!info.isFile() || info.isSymLink() || info.isJunction()) return false;
@@ -250,7 +253,7 @@ QJsonObject CalibrationWaves::append(quint64 host, const FpgaWave::CompletedStre
 {
     error.clear();
     const int stride = 8 * (1 + s.format);
-    if (!file_.isOpen() || s.preview || s.format > 2 || s.dliaPoints.isEmpty() ||
+    if (!file_.isOpen() || s.source != 0x30 || s.preview || s.format > 2 || s.dliaPoints.isEmpty() ||
         s.dliaPoints.size() > maxFrame / stride) {
         error = QStringLiteral("缺少完整来源的 DLIA 周期数据");
         return {};
@@ -309,6 +312,7 @@ static bool decodeDliaFrame(const QByteArray& frame, quint64 host, FpgaWave::Com
 
 bool CalibrationWaves::readDlia(const Frame& record, FpgaWave::CompletedStream& s)
 {
+    if (record.source != 0x30) return false;
     QFile file(record.filename);
     const QFileInfo info(file);
     if (!info.isFile() || info.isSymLink() || info.isJunction()) return false;
@@ -347,7 +351,7 @@ static bool decodeDliaFrame(const QByteArray& frame, quint64 host, FpgaWave::Com
         return false;
     const auto j = QJsonDocument::fromJson(frame.mid(4, n)).object();
     const int format = j["format"].toInt(-1);
-    if (j["version"] != 1 || j["host_us"].toString() != QString::number(host) || format < 0 || format > 2)
+    if (j["source"] != 0x30 || j["version"] != 1 || j["host_us"].toString() != QString::number(host) || format < 0 || format > 2)
         return false;
     const int stride = 8 * (format + 1);
     if ((size - 4 - n) % stride || j["stored_points"].toInteger(-1) != (size - 4 - n) / stride)

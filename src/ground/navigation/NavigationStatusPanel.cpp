@@ -493,7 +493,7 @@ void NavigationStatusPanel::setSnapshot(const NavigationStatusSnapshot& snapshot
     rtcm_link_loss_.value->setToolTip(is_english_
         ? QStringLiteral("Last 10 s; missing RTCM telemetry frames between observed frames. Received: %1; lost: %2.")
             .arg(rtcm.linkFramesReceived).arg(rtcm.linkFramesLost)
-        : QStringLiteral("最近 10 秒；已观测帧之间缺失的 RTCM 遥测帧。已接收：%1；丢失：%2。")
+        : QStringLiteral("最近 10 秒；已观测帧之间缺失的 RTCM 数传帧。已接收：%1；丢失：%2。")
             .arg(rtcm.linkFramesReceived).arg(rtcm.linkFramesLost));
     rtcm_sky_drops_.value->setToolTip(is_english_
         ? QStringLiteral("Sky local forwarding drops: %1 chunks / %2 B. Received: %3 chunks / %4 B.")
@@ -612,7 +612,7 @@ void NavigationStatusPanel::updateTexts()
         ? QStringLiteral("Position, attitude, and GNSS quality stay at -- until their validity and freshness are confirmed.")
         : QStringLiteral("字段有效性与新鲜度确认前，位置、姿态与 GNSS 质量均保持为 --。"));
 
-    epsilon_status_.name->setText(QStringLiteral("EPSILON"));
+    epsilon_status_.name->setText(is_english_ ? QStringLiteral("Navigation") : QStringLiteral("组合导航"));
     gnss_status_.name->setText(QStringLiteral("GNSS"));
     ins_status_.name->setText(QStringLiteral("INS"));
     positioning_mode_.name->setText(is_english_ ? QStringLiteral("Positioning Status") : QStringLiteral("定位状态"));

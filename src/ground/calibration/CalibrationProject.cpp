@@ -164,6 +164,7 @@ CalibrationProject CalibrationProject::create(const QString& n, const QString& u
 }
 CalibrationProject CalibrationProject::fromManualFormula(const QString& name, int wavelength, const QString& formula, QString *error, QPair<QString, QString> *coefficients)
 {
+    if (wavelength != 1368) { *error=QStringLiteral("仅支持 1368 nm 原位定标"); return {}; }
     QString text = formula.trimmed().normalized(QString::NormalizationForm_KC);
     text.replace(QChar(0x2212), '-');
     // Match numeric literals as tokens so embedded whitespace cannot change their value.
@@ -210,7 +211,7 @@ bool CalibrationProject::hasCurrentFitGroup(const QMap<int, StageFit>& group) co
     const auto& ids = group.first().stageIds;
     const bool imported = origin == "legacy_import";
     if (imported) {
-        if (wavelengthNm || !stages.isEmpty() || legacyFits.size() != 2 || !ids.isEmpty()) return false;
+        if (!stages.isEmpty() || legacyFits.size() != 1 || !ids.isEmpty()) return false;
     } else if (ids.isEmpty()) return false;
     for (const int wave : waves) {
         const auto active = fits.constFind(wave);
@@ -224,7 +225,7 @@ bool CalibrationProject::hasCurrentFitGroup(const QMap<int, StageFit>& group) co
 
 QList<int> CalibrationProject::wavelengths() const
 {
-    return wavelengthNm ? QList<int>{wavelengthNm} : QList<int>{816, 1368};
+    return {1368};
 }
 bool CalibrationProject::allStagesCollected() const
 {
@@ -245,6 +246,7 @@ void CalibrationProject::invalidateFits()
 }
 bool CalibrationProject::exclude(const QString& sid,int w,const QSet<QString>& ids,bool excluded,const QString& reason,QString *error)
 {
+    if (w != 1368) { *error=QStringLiteral("仅支持原位通道审核"); return false; }
     for (auto& stage:stages) if(stage.id==sid) {
         QSet<QString> available; for(const auto& r:stage.samples.value(w)) available.insert(r.feature.id);
         if(ids.isEmpty() || !available.contains(ids)) { *error=QStringLiteral("请选择当前波长的有效记录标识"); return false; }
@@ -269,6 +271,7 @@ double CalibrationProject::referenceConcentration(int wavelength, const Concentr
 }
 QMap<int,QString> CalibrationProject::fit(const QSet<QString>& stagesToFit, const std::function<void(int, int)>& progress)
 {
+    if (wavelengthNm != 1368) return {{wavelengthNm, QStringLiteral("仅支持 1368 nm 原位定标")}};
     fileGenerated = false;
     QMap<int,QString> errors;
     int done = 0;
@@ -307,10 +310,10 @@ QString CalibrationProject::validate(bool requireFits) const
 {
     if (origin != "manual_formula" && unit == WaterCalibrationUnits::integratedColumn && (!std::isfinite(cellPathM) || cellPathM <= 0))
         return QStringLiteral("请输入大于零的气室有效光程（m）");
-    if(wavelengthNm && wavelengthNm!=816 && wavelengthNm!=1368) return QStringLiteral("定标波长无效");
+    if (wavelengthNm != 1368) return QStringLiteral("仅支持 1368 nm 原位定标");
     if(QUuid(id).isNull() || name.trimmed().isEmpty() || !date(createdUtc) || revision<1 ||
        (unit!=WaterCalibrationUnits::integratedColumn && unit!="ppmv" && unit!="mol/mol" && unit!="mg/m3")) return QStringLiteral("任务标识、名称、时间、修订或单位无效");
-    if(hardwareMapping!=QJsonObject{{"816",0x31},{"1368",0x30}}) return QStringLiteral("固定光路映射不兼容：816 nm=DLIA1/0x31，1368 nm=DLIA0/0x30");
+    if(hardwareMapping!=QJsonObject{{"816",0x31},{"1368",0x30}}) return QStringLiteral("固定光路映射不兼容：1368 nm=DLIA0/0x30");
     if (origin == "manual_formula") {
         if (!wavelengthNm || unit != WaterCalibrationUnits::integratedColumn || legacyColumnOnly || cellPathM != 0 || replayEnd ||
             !stages.isEmpty() || !legacyFits.isEmpty() || fits.size() != 1 || !fits.contains(wavelengthNm) || manualFormula.isEmpty())
@@ -381,9 +384,10 @@ CalibrationProject CalibrationProject::fromJson(QJsonObject j,QString *error,con
 {
     error->clear();
     CalibrationProject p;
+    const bool historical = !j.contains("wavelength_nm");
     if(j.contains("wavelength_nm")) {
         p.wavelengthNm=j["wavelength_nm"].toInt(-1);
-        if(p.wavelengthNm!=816 && p.wavelengthNm!=1368) { *error=QStringLiteral("定标波长无效");return p; }
+        if(p.wavelengthNm!=1368) { *error=QStringLiteral("定标波长无效");return p; }
     }
     p.id=j["id"].toString();p.name=j["name"].toString();p.unit=j["unit"].toString();p.createdUtc=j["created_utc"].toString();
     p.softwareVersion=j["software_version"].toString();p.origin=j["origin"].toString();p.parentFileId=j["parent_file_id"].toString();
@@ -421,8 +425,18 @@ CalibrationProject CalibrationProject::fromJson(QJsonObject j,QString *error,con
         const auto ms=[&](const char *key) { bool parsed=false;auto n=o[QLatin1String(key)].toString().toULongLong(&parsed);ok&=parsed;return n; };
         s.configuredMs=ms("configured_ms");s.effectiveMs=ms("effective_ms");s.wallMs=ms("wall_ms");
         if(!ok || !finite(o,"concentration") || !o["exclusions"].isArray()) { *error=QStringLiteral("阶段字段类型错误");return p; }
-        for(int w:{816,1368}) {
-            const auto a=o["channels"].toObject()[QString::number(w)];
+        // v1 reserves both keys. Ignore historical CH1 records before decoding live features.
+        QSet<QString> remoteIds;
+        const auto remote = o.value("channels").toObject().value("816");
+        if (!remote.isArray() || (!historical && !remote.toArray().isEmpty())) {
+            *error=QStringLiteral("阶段含有其他波长的样本或通道字段无效"); return p;
+        }
+        if (!o["exclusions"].toArray().isEmpty()) {
+            for (const auto& row : remote.toArray())
+                remoteIds.insert(row.toObject()["feature"].toObject()["id"].toString());
+        }
+        for(int w:p.wavelengths()) {
+            const auto a=o.value("channels").toObject().value(QString::number(w));
             if(!a.isArray() || a.toArray().size()>2000000) { *error=QStringLiteral("样本数组无效或过大");return p; }
             s.samples[w].reserve(a.toArray().size());
             for(const auto& row:a.toArray()) {
@@ -431,21 +445,24 @@ CalibrationProject CalibrationProject::fromJson(QJsonObject j,QString *error,con
             }
         }
         for(const auto& op:o["exclusions"].toArray()) {
+            if (remoteIds.contains(op.toObject()["record_id"].toString())) continue;
             const auto x=op.toObject();if(!x["excluded"].isBool()) { *error=QStringLiteral("排除状态类型错误");return p; }
             if (x.contains("reason") && !x["reason"].isString()) { *error=QStringLiteral("排除原因必须为字符串");return p; }
             s.operations.append({x["record_id"].toString(),x["reason"].toString(),x["utc"].toString(),x["excluded"].toBool(),x["revision"].toInt()});
         }
         if(observer)observer("stage_records");
-        for(int w:{816,1368}) if(o["statistics"].toObject()[QString::number(w)]!=s.statistics(w).toJson()) {
+        for(int w:p.wavelengths()) if(o["statistics"].toObject()[QString::number(w)]!=s.statistics(w).toJson()) {
             *error=QStringLiteral("阶段统计与原始数据不一致");return p;
         }
         p.stages.append(s);
         if(observer)observer("stage_statistics");
     }
     for(const auto& v:j["legacy_fits"].toArray()) {
+        if (historical && v.toObject()["dataset"].toObject()["wavelength_nm"] == 816) continue;
         auto f=Fit::fromJson(v.toObject(),error);if(!error->isEmpty()) return p;p.legacyFits.append(f);
     }
     if (p.origin == "manual_formula") {
+        if (historical) { *error=QStringLiteral("手动定标缺少原位波长"); return p; }
         p.manualFormula = j["manual_formula"].toString();
         auto parsed = fromManualFormula(p.name, p.wavelengthNm, p.manualFormula, error);
         if (!error->isEmpty()) return p;
@@ -461,12 +478,13 @@ CalibrationProject CalibrationProject::fromJson(QJsonObject j,QString *error,con
     }
     CalibrationProject expected=p;
     if(p.origin=="legacy_import") {
-        if(p.legacyFits.size()!=2 || !p.stages.isEmpty()) { *error=QStringLiteral("旧版导入必须保留两路原始 Fit，不得伪造采集阶段");return p; }
-        expected=importLegacy(p.legacyFits[0],p.legacyFits[1],error);if(!error->isEmpty()) return p;
+        if(p.legacyFits.size()!=1 || !p.stages.isEmpty()) { *error=QStringLiteral("旧版导入须保留原位 Fit，不得伪造采集阶段");return p; }
+        expected=importLegacy(p.legacyFits.first(),error);if(!error->isEmpty()) return p;
     }
     QSet<QString> previousStages;
     const auto fits=j["fits"].toObject();
     for(auto i=fits.begin();i!=fits.end();++i) {
+        if (historical && i.key()=="816") continue;
         bool ok=false;const int w=i.key().toInt(&ok);const auto saved=i.value().toObject();const auto param=saved["parameters"].toObject();
         if (p.origin != "legacy_import") {
             QSet<QString> ids;
@@ -488,21 +506,28 @@ CalibrationProject CalibrationProject::fromJson(QJsonObject j,QString *error,con
         p.fits[w]=f;
     }
     if(observer)observer("refit");
-    *error=p.validate(); return p;
+    *error=p.validate();
+    if (!error->isEmpty() || !historical) return p;
+    if ((!fits.isEmpty() && !p.fits.contains(1368)) ||
+        (p.fits.isEmpty() && std::none_of(p.stages.cbegin(), p.stages.cend(), [](const auto& stage) {
+            return !stage.samples.value(1368).isEmpty();
+        }))) {
+        *error=QStringLiteral("旧版文件缺少 1368 nm 原位数据");
+        return p;
+    }
+    return p;
 }
-CalibrationProject CalibrationProject::importLegacy(const Fit& a,const Fit& b,QString *error)
+CalibrationProject CalibrationProject::importLegacy(const Fit& f,QString *error)
 {
     error->clear();
-    auto p=create(a.dataset.name, a.dataset.unit);p.origin="legacy_import";
-    if(a.dataset.wavelengthNm!=816 || b.dataset.wavelengthNm!=1368 || a.dataset.unit!=b.dataset.unit ||
-       !a.dataset.hardwareMappingError().isEmpty() || !b.dataset.hardwareMappingError().isEmpty()) {
-        *error=QStringLiteral("旧版两路参数单位或固定通道不兼容，保留原始库供历史读取");return p;
+    auto p=create(f.dataset.name, f.dataset.unit);p.origin="legacy_import";
+    if(f.dataset.wavelengthNm!=1368 || !f.dataset.hardwareMappingError().isEmpty()) {
+        *error=QStringLiteral("旧版参数与原位固定通道不兼容");return p;
     }
-    for(const auto& f:{a,b}) {
-        QString e; Fit::fromJson(f.toJson(),&e);if(!e.isEmpty()) { *error=e;return p; }
-        p.legacyFits.append(f);StageFit sf;sf.parameters=f;sf.revision=p.revision;
-        sf.warning=QStringLiteral("旧版导入：缺失的原始阶段和采集时长未重建");p.fits[f.dataset.wavelengthNm]=sf;
-    }
+    Fit::fromJson(f.toJson(),error);if(!error->isEmpty()) return p;
+    p.legacyFits.append(f);
+    StageFit sf;sf.parameters=f;sf.revision=p.revision;
+    sf.warning=QStringLiteral("旧版导入：缺失的原始阶段和采集时长未重建");p.fits[f.dataset.wavelengthNm]=sf;
     return p;
 }
 }

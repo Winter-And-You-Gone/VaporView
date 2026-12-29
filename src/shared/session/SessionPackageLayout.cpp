@@ -51,15 +51,12 @@ QStringList standardSessionFiles()
         layout.sensorSummaryCsvPath,
         layout.navigationStatusCsvPath,
         layout.laserTemperatureControllerCsvPath,
-        layout.systemTemperatureControllerCsvPath,
         layout.waveformFeaturesCsvPath,
         layout.navigationRawPath,
         layout.pressureRawPath,
         layout.temperatureHumidityRawPath,
-        layout.distanceRawPath,
         layout.waveformRawPath,
         layout.laserTemperatureControllerRawPath,
-        layout.systemTemperatureControllerRawPath,
         layout.waveformPeaksCsvPath,
         layout.eventLogPath,
         layout.errorLogPath,
@@ -77,16 +74,11 @@ QVector<RawFileDefinition> standardRawFileDefinitions()
          SessionFileKind::PressureRaw, SessionRawDat::kSourcePressure},
         {QStringLiteral("temperature_humidity"), layout.temperatureHumidityRawPath,
          SessionFileKind::TemperatureHumidityRaw, SessionRawDat::kSourceTemperatureHumidity},
-        {QStringLiteral("distance"), layout.distanceRawPath,
-         SessionFileKind::DistanceRaw, SessionRawDat::kSourceDistance},
         {QStringLiteral("waveform"), layout.waveformRawPath,
          SessionFileKind::WaveformRaw, SessionRawDat::kSourceWaveform},
         {QStringLiteral("laser_temperature_controller"), layout.laserTemperatureControllerRawPath,
          SessionFileKind::LaserTemperatureControllerRaw,
-         SessionRawDat::kSourceLaserTemperatureController},
-        {QStringLiteral("system_temperature_controller"), layout.systemTemperatureControllerRawPath,
-         SessionFileKind::SystemTemperatureControllerRaw,
-         SessionRawDat::kSourceSystemTemperatureController}
+         SessionRawDat::kSourceLaserTemperatureController}
     };
 }
 
@@ -179,10 +171,7 @@ QString laserTemperatureControllerCsvHeader()
         "host_time_us,valid,internal_temperature_c,error_code,"
         "ch1_target_c,ch1_measured_c,ch1_output_percent,ch1_output_current_a,ch1_enabled,"
         "ch1_mode,ch1_max_output_percent,ch1_kp,ch1_ki,ch1_kd,"
-        "ch2_target_c,ch2_measured_c,ch2_output_percent,ch2_output_current_a,ch2_enabled,"
-        "ch2_mode,ch2_max_output_percent,ch2_kp,ch2_ki,ch2_kd,"
-        "ch1_device_id,ch1_valid,ch1_internal_temperature_c,ch1_error_code,ch1_sample_time_us,"
-        "ch2_device_id,ch2_valid,ch2_internal_temperature_c,ch2_error_code,ch2_sample_time_us\n");
+        "ch1_device_id,ch1_valid,ch1_internal_temperature_c,ch1_error_code,ch1_sample_time_us\n");
 }
 
 QString systemTemperatureControllerCsvHeader()
@@ -219,7 +208,7 @@ QString rawDatFormatDocumentText()
         "- File header size: 20 bytes\n"
         "- Record header size: 36 bytes\n"
         "- Timestamp unit: microseconds\n"
-        "- Standard sources: navigation=1, pressure=2, temperature_humidity=3, distance=4, waveform=5, laser_temperature_controller=6, system_temperature_controller=7\n"
+        "- Standard sources: navigation=1, pressure=2, temperature_humidity=3, waveform=5, laser_temperature_controller=6\n"
         "- temperature_humidity type 1 stores complete HC2A RO-ASCII RDD responses including CR; type 3 is a legacy HMP Modbus RTU response.\n"
         "  (the historical source ID values are unchanged)\n\n"
         "- raw/waveform.dat source=5: type=1 retains the direct TCP raw/harmonic payload layout; type=2 stores FPGA H1/H2, type=4 stores original FPGA ADC codes and fragment positions.\n"
@@ -233,7 +222,6 @@ QString rawDatFormatDocumentText()
         "  Normalized waveforms are calculated on demand, never stored separately. Configuration/segment snapshots use event_log.csv.\n"
         "- Legacy source=8 raw/fpga_vlp1.dat remains readable, but new sessions do not write USB/VLP1 archives.\n\n"
         "- laser_temperature_controller payloads are complete verified Modbus RTU response frames; record_type is the starting register address.\n"
-        "- system_temperature_controller payloads are complete verified Modbus RTU response frames; record_type 1=MeasuredValues, 2=AlarmStatus, 3=MainStatus, 4=ControlStatus.\n\n"
         "Zero-record files still contain a valid file header for their source. "
         "The byte layout, source IDs, record types and flags are defined by "
         "VaporView::SessionRawDat and are shared by ground and sky recordings.\n");

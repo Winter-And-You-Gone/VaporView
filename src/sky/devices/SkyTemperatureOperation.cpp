@@ -14,14 +14,11 @@ std::function<CommandErrorCode()> SkyDeviceManager::prepareTemperatureOperation(
         id == CommandId::SetTemperatureDeviceAddress || id == CommandId::SetTemperatureRs485Baud ||
         id == CommandId::SetTemperatureOvertempOutputMode || id == CommandId::RestoreTemperatureFactoryDefaults;
     if (!TelemetryCodec::parseTemperatureControllerCommand(command.payload, request) ||
-        (!common && (request.channel < 1 || request.channel > 2)))
+        (request.device_id != SkyDeviceId::TemperatureController && request.device_id != SkyDeviceId::Tec103InSitu) ||
+        request.channel > 1 || (!common && request.channel != 1))
         return [] { return CommandErrorCode::InvalidPayload; };
-    const bool remote = request.device_id == SkyDeviceId::Tec103Remote;
-    if (request.device_id != SkyDeviceId::TemperatureController && request.channel != (remote ? 2 : 1))
-        return [] { return CommandErrorCode::InvalidPayload; };
-    if (!remote && request.channel == 2) return [] { return CommandErrorCode::InvalidPayload; };
     request.channel = 1;
-    const auto collector = remote ? tec103_remote_ : temperature_controller_;
+    const auto collector = temperature_controller_;
     if (!collector || status(request.device_id).state != DeviceState::Connected)
         return [] { return CommandErrorCode::DeviceNotConnected; };
     // Only the collector crosses the thread boundary. It serializes hardware I/O;

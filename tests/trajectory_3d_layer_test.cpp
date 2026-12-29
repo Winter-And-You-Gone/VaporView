@@ -198,14 +198,13 @@ void testHeatCalibration()
     using VaporView::Geo::HeatMetric;
     VaporView::Map3D::Trajectory3DLayer layer;
     layer.setMaxVisibleSamples(4);
-    layer.setHeatMetric(HeatMetric::ColumnWaterConcentration);
+    layer.setHeatMetric(HeatMetric::InSituWaterConcentration);
     layer.setHeatCalibrationEpochFilter(1);
-    auto measurement = [](int index, std::uint32_t epoch, double column) {
+    auto measurement = [](int index, std::uint32_t epoch, double concentration) {
         auto result = heatSample(index, index);
         result.heat.calibrationEpoch = epoch;
-        result.heat.columnWaterConcentration = column;
-        result.heat.inSituWaterConcentration = column * 2;
-        result.heat.lidarDistanceM = index + 1;
+        result.heat.inSituWaterConcentration = concentration;
+        result.heat.pressureHpa = 900 + index;
         return result;
     };
     layer.appendRenderSamples({measurement(0, 0, 900), measurement(1, 0, 800)});
@@ -237,15 +236,13 @@ void testHeatCalibration()
     layer.setHeatCalibrationEpochFilter(0);
     require(layer.heatRange().validCount == 2 && layer.heatRange().minimum == 700 && layer.heatRange().maximum == 800,
             "switching epochs discards the old override and recomputes the range");
-    layer.setHeatMetric(HeatMetric::InSituWaterConcentration);
-    require(layer.heatRange().validCount == 2 && layer.heatRange().maximum == 1600, "in-situ values honor the filter");
     layer.setHeatCalibrationEpochFilter(std::nullopt);
-    require(layer.heatRange().validCount == 4 && layer.heatRange().minimum == 0.0025, "clearing filter restores all epochs");
-    layer.setHeatMetric(HeatMetric::LidarDistance);
+    require(layer.heatRange().validCount == 4 && layer.heatRange().minimum == 0.00125, "clearing filter restores all epochs");
+    layer.setHeatMetric(HeatMetric::Pressure);
     const auto rebuilds = layer.segmentGeometryRebuildCount();
     layer.setHeatCalibrationEpochFilter(99);
-    require(layer.heatRange().validCount == 4 && layer.heatRange().maximum == 5 && rebuilds == layer.segmentGeometryRebuildCount(),
-            "distance values and geometry ignore calibration filters");
+    require(layer.heatRange().validCount == 4 && layer.heatRange().maximum == 904 && rebuilds == layer.segmentGeometryRebuildCount(),
+            "pressure values and geometry ignore calibration filters");
 }
 
 } // namespace

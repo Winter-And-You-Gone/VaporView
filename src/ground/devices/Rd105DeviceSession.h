@@ -113,7 +113,7 @@ private:
     Rd105Backend backend_ = Rd105Backend::Local;
     bool english_ = false;
     bool local_available_ = false;
-    quint8 remote_endpoints_ = 0;
+    bool remote_in_situ_available_ = false;
     QString local_detail_;
     QString remote_detail_;
     quint64 session_generation_ = 1;

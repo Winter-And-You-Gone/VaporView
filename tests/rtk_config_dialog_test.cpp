@@ -108,7 +108,7 @@ int main(int argc, char **argv)
     QSettings rtkSettings(
         QSettings::IniFormat,
         QSettings::UserScope,
-        QStringLiteral("VaporView"),
+        QStringLiteral("VaporViewImprove"),
         QStringLiteral("RtkConfig"));
     require(QFileInfo(rtkSettings.fileName()).absoluteFilePath().startsWith(
                 VaporViewTest::SettingsSandbox::directory->path() + QLatin1Char('/'),
@@ -324,7 +324,7 @@ int main(int argc, char **argv)
     rtkSettings.setValue(QStringLiteral("output_port"), QStringLiteral("__missing_serial_port__"));
     rtkSettings.setValue(QStringLiteral("mountpoint"), QStringLiteral("AUTO"));
     rtkSettings.setValue(QStringLiteral("mountpoint_confirmed"), true);
-    QSettings(QStringLiteral("VaporView"), QStringLiteral("SerialPortHistory"))
+    QSettings(QStringLiteral("VaporViewImprove"), QStringLiteral("SerialPortHistory"))
         .setValue(QStringLiteral("ports"), QStringList{QStringLiteral("COM77")});
 
     qputenv("VAPORVIEW_ENABLE_STARTUP_RTK_MOUNTPOINT_FETCH_IN_TESTS", QByteArrayLiteral("1"));

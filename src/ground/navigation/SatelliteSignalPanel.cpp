@@ -372,7 +372,7 @@ void SatelliteSignalPanel::refresh()
                                    : "等待完整观测。请检查【通信输出】中的【PPK原始观测】是否已开启。";
         if (source == Source::Offline) message = english_ ? "Connect EPSILON to view satellite signals." : "请连接 EPSILON 查看卫星信号。";
         if (source == Source::Remote) message = english_ ? "Remote telemetry reports the rate only. Use a local connection for satellite details."
-                                                       : "远程遥测仅上报观测频率。请使用本地直连或本地 FPGA 中继查看逐星数据。";
+                                                       : "远程数传仅上报观测频率。请使用本地直连或本地 FPGA 中继查看逐星数据。";
         if (source == Source::Replay) message = english_ ? "Live satellite signals are unavailable during replay." : "回放期间不显示实时卫星信号。";
         if (epoch) message = english_ ? "No observations in this epoch." : "当前时刻没有卫星观测。";
         hint_->setText(message);

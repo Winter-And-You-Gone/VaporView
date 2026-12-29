@@ -10,7 +10,7 @@ namespace VaporView::Ground::Calibration
 constexpr int SchemaVersion = 1;
 constexpr int LibrarySchemaVersion = 2;
 constexpr quint64 EnvironmentWindowUs = 2000000;
-// Confirmed optical wiring: CH1 is 816 nm remote; CH0 is 1368 nm in-situ.
+// Keep the historical channel ID for decoding; only CH0 is active.
 constexpr quint32 channelForWavelength(int wavelengthNm)
 {
     return wavelengthNm == 816 ? 0x31 : wavelengthNm == 1368 ? 0x30 : 0;
@@ -38,8 +38,8 @@ struct Sample
 struct Dataset
 {
     QString id, name, unit = QStringLiteral("ppmv"), createdUtc, modifiedUtc, taskId;
-    int wavelengthNm = 816;
-    quint32 channel = channelForWavelength(816);
+    int wavelengthNm = 1368;
+    quint32 channel = channelForWavelength(1368);
     int revision = 0;
     bool archived = false;
     QVector<Sample> samples;
@@ -128,6 +128,7 @@ struct Library
     QVector<Fit> fits;        // Append-only immutable versions.
     QMap<int, QString> active;
     QByteArray diskDigest;   // Optimistic concurrency token; prevents overwriting another editor.
+    bool containsHistoricalChannels = false;
     const Fit *activeFit(int wavelength) const;
 };
 class Store final

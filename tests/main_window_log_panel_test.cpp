@@ -63,7 +63,7 @@ struct MainWindowSettingsBackup
 {
     MainWindowSettingsBackup()
     {
-        QSettings settings(QStringLiteral("VaporView"), QStringLiteral("MainWindow"));
+        QSettings settings(QStringLiteral("VaporViewImprove"), QStringLiteral("MainWindow"));
         hadLogAutoFollow = settings.contains(QStringLiteral("log_auto_follow"));
         logAutoFollow = settings.value(QStringLiteral("log_auto_follow"));
         hadLogViewMode = settings.contains(QStringLiteral("log_view_mode"));
@@ -78,7 +78,7 @@ struct MainWindowSettingsBackup
 
     void restore()
     {
-        QSettings settings(QStringLiteral("VaporView"), QStringLiteral("MainWindow"));
+        QSettings settings(QStringLiteral("VaporViewImprove"), QStringLiteral("MainWindow"));
         if (hadLogAutoFollow)
         {
             settings.setValue(QStringLiteral("log_auto_follow"), logAutoFollow);
@@ -238,7 +238,7 @@ int main(int argc, char **argv)
 
     QApplication app(argc, argv);
     app.setApplicationName(QStringLiteral("VaporView"));
-    app.setOrganizationName(QStringLiteral("VaporView"));
+    app.setOrganizationName(QStringLiteral("VaporViewImprove"));
 
     MainWindowSettingsBackup backup;
     settingsBackup = &backup;

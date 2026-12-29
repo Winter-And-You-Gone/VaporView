@@ -55,7 +55,7 @@ void require(bool ok, const char *reason)
 class ScopedViewerSettings
 {
   public:
-    ScopedViewerSettings() : settings_("VaporView", "SessionViewer"),
+    ScopedViewerSettings() : settings_("VaporViewImprove", "SessionViewer"),
         hadPath_(settings_.contains("last_session_directory")),
         path_(settings_.value("last_session_directory")),
         writesSuspended_(VaporView::settingsWritesSuspended())

@@ -23,7 +23,7 @@ protected:
 private:
     Mode mode_;
     QVector<PeakRecord> rows_;
-    int wavelength_ = 816;
+    int wavelength_ = 1368;
     QSet<QString> selected_;
     int focusRow_ = -1;
     QPoint start_, end_;
@@ -43,7 +43,7 @@ public:
     QVector<double> deviations;
     QString unit;
     static QColor lineColor(int index);
-    int wavelength = 816;
+    int wavelength = 1368;
     int activeCurve = -1, selectedCurve = -1;
     using QWidget::QWidget;
 protected:

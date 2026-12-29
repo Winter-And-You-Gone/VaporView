@@ -157,6 +157,8 @@ try
     const auto page = send(network, request(base, "/"));
     require(page.code == 200 && page.contentType.startsWith("text/html") && page.cacheControl == "no-store" &&
         page.data.contains("/app.js") && page.data.contains("/style.css"), "HTTP returns the browser page");
+    require(page.data.contains("wave-32") && page.data.contains("wave-48") && !page.data.contains("wave-33") &&
+        !page.data.contains("wave-49") && !page.data.contains("reading-distance"), "only in-situ FPGA plots and sensors are present");
     const auto script = send(network, request(base, "/app.js"));
     require(script.code == 200 && script.contentType.startsWith("text/javascript") &&
         script.cacheControl == "no-store" && script.data.contains("/api/v1/stream"),
@@ -229,10 +231,18 @@ try
     raw.totalPoints = 3;
     raw.complete = true;
     raw.signed32Samples = {-100, 0, 50};
+    const auto beforeRetired = events.size();
+    cycle.source = 0x31;
+    raw.source = 0x21;
+    aircraft->write(codec.encodeFrame(MsgType::FpgaCycleFeature, FpgaRemote::encodeCycleFeature(3100, cycle), 39, 3100));
+    aircraft->write(codec.encodeFrame(MsgType::FpgaWaveformPreview, FpgaRemote::encodeWaveformPreview(raw), 40, 3150));
+    raw.source = 0x20;
     preview = previewEvent(MsgType::FpgaWaveformPreview, FpgaRemote::encodeWaveformPreview(raw), 42);
     require(preview.value("source") == "fpga" && preview.value("valid").toBool() &&
             preview.value("points").toArray() == QJsonArray{-100, 0, 50}, "signed ADC preview reaches WS");
 
+    require(events.size() == beforeRetired + 1 && http("/api/v1/measurements/latest").body.value("measurement") == measurement,
+        "legacy CH1 cannot publish previews or overwrite the CH0 measurement");
     FpgaSensor::Reading internal;
     internal.source = 0x43;
     internal.validity = {true, true, true, true};
@@ -271,7 +281,7 @@ try
     require(sensors.value("temperatureC") == QJsonValue(-2.5) && sensors.value("humidityPercent") == QJsonValue(58.25) &&
         sensors.value("pressureHpa") == QJsonValue(1013.25) && sensors.value("latitudeDeg") == QJsonValue(31.125) &&
         sensors.value("longitudeDeg") == QJsonValue(121.25) && sensors.value("heightM") == QJsonValue(10.5) &&
-        sensors.value("lidarDistanceM") == QJsonValue(2.75) && sensors.value("hostTimeUs") == QStringLiteral("1794614400000000"),
+        !sensors.contains("lidarDistanceM") && sensors.value("hostTimeUs") == QStringLiteral("1794614400000000"),
         "valid measurements preserve SkyCore units and host time");
     require(http("/api/v1/status").body.value("sensors").toObject() == sensors,
         "HTTP and WS report the same latest sensor readings");
@@ -296,7 +306,7 @@ try
     require(sensors.value("temperatureC").isNull() && sensors.value("humidityPercent") == QJsonValue(0.0) &&
         sensors.value("pressureHpa").isNull() && sensors.value("latitudeDeg").isNull() &&
         sensors.value("longitudeDeg").isNull() && sensors.value("heightM").isNull() &&
-        sensors.value("lidarDistanceM").isNull(), "invalid, unflagged and missing data clears previous values while valid zero remains");
+        !sensors.contains("lidarDistanceM"), "invalid, unflagged and missing data clears previous values while valid zero remains");
 
     QList<CommandMessage> forwarded;
     TelemetryCodec uplink;
@@ -316,6 +326,7 @@ try
             aircraft->write(codec.encodeFrame(MsgType::CommandAck, TelemetryCodec::serializeCommandAck(ack), 7, 4000));
         }
     });
+    QThread::msleep(1100);  // Start the command checks with a fresh HTTP rate-limit window.
     require(http("/api/v1/commands", command("forbidden", CommandId::PauseRecording)).code == 403,
         "command outside the allowed list is forbidden");
     require(http("/api/v1/commands", command("old", CommandId::RequestStatus, -1)).code == 400,
@@ -372,6 +383,11 @@ try
         "timeout case is accepted for dispatch");
     require(waitForCommandStatus("no-ack", "timeout"),
         "missing acknowledgment results in timeout");
+    for (const auto *key : {"lidar", "tec_remote", "ai8_temperature", "dm422"}) {
+        auto retired = command("retired", CommandId::ConnectDevice);
+        retired.insert("targetDevice", key);
+        require(http("/api/v1/commands", retired).code == 403, "retired desktop target rejected before dispatch");
+    }
 
     // Complete an ordinary WS subscription, then pause reading at the TCP transport.
     QSslSocket slow;
@@ -388,7 +404,7 @@ try
     require(waitUntil([&] { return slow.peek(4096).contains("\r\n\r\n"); }) &&
         slow.readLine().startsWith("HTTP/1.1 101"), "slow subscriber completes WS upgrade");
 
-    for (int id = int(SkyDeviceId::Epsilon); id <= int(SkyDeviceId::Sht45); ++id)
+    for (int id = int(SkyDeviceId::Epsilon); id <= int(SkyDeviceId::Tec103Remote); ++id)
     {
         DeviceStatusItem device;
         device.device_id = SkyDeviceId(id);
@@ -432,6 +448,9 @@ try
         return -1;
     };
     require(fpgaState(events.last()) == int(DeviceState::Connected), "FPGA connection state is available to subscribers");
+    const auto devices = events.last().value("devices").toArray();
+    require(devices.size() == 8 && devices.last().toObject().value("device").toInt() == int(SkyDeviceId::Tec103InSitu),
+        "only supported status rows including LC0 are published");
     const auto beforeFpga = forwarded.size();
     require(http("/api/v1/commands", command("fpga-busy", CommandId::DisconnectDevice)).code == 202,
         "FPGA disconnect request is accepted for validation");

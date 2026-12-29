@@ -31,11 +31,11 @@ bool shouldBroadcastRuntimeFrame(MsgType type)
     case MsgType::SkyConfig:
     case MsgType::SkyConfigApplyResult:
     case MsgType::TemperatureControllerStatus:
-    case MsgType::Ai8TemperatureControllerStatus:
     case MsgType::Heartbeat:
     case MsgType::LogEvent:
     case MsgType::Error:
         return true;
+    case MsgType::Ai8TemperatureControllerStatus:
     case MsgType::Command:
     case MsgType::CommandAck:
     case MsgType::SkyConfigContext:

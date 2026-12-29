@@ -23,7 +23,6 @@
 #include "ground/devices/Rd105DeviceSession.h"
 #include "ground/devices/DeviceRatePolicy.h"
 #include "ground/devices/LocalDeviceConnectionController.h"
-#include "ground/devices/Ai8DeviceSession.h"
 #include "ground/devices/LocalConnectionCoordinator.h"
 #include "ground/devices/RemoteSkyController.h"
 #include "ground/devices/SerialPortDetectionService.h"
@@ -31,7 +30,6 @@
 #include "ground/session/GroundRecordingService.h"
 #include "ground/session/RecordingScheduleController.h"
 #include "ground/session/RecordingSessionLayout.h"
-#include "ground/widgets/Ai8TemperatureControllerPanel.h"
 #include "ground/widgets/EpsilonPanel.h"
 #include "ground/widgets/DevicePanelCoordinator.h"
 #include "ground/widgets/TelemetryPanels.h"
@@ -177,8 +175,6 @@ using VaporView::SingleLevelPopupTextAlignment;
 using VaporView::Ground::Main::kMaxPendingUiLogRecords;
 using VaporView::Ground::Main::kUiLogBatchIntervalMs;
 using VaporView::Ground::Main::RecordingStatusView;
-using VaporView::Ground::Widgets::Ai8TemperatureControllerPanel;
-using VaporView::Ground::Widgets::Ai8TemperatureOverviewPanel;
 using VaporView::Ground::Widgets::EpsilonPanel;
 using VaporView::Ground::Widgets::DevicePanelBindings;
 using VaporView::Ground::Widgets::DevicePanelCoordinator;

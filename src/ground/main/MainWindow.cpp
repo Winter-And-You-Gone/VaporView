@@ -84,7 +84,7 @@ MainWindow::MainWindow(QWidget *parent, std::shared_ptr<VaporView::Ground::Calib
     state_->base_font_point_size_ = currentPointSize > 0.0 ? currentPointSize : 10.0;
 
     VaporView::migrateLegacyApplicationConfig();
-    QSettings userSettings("VaporView", "MainWindow");
+    QSettings userSettings("VaporViewImprove", "MainWindow");
     QSettings applicationSettings = VaporView::applicationConfigSettings();
     applicationSettings.beginGroup(QStringLiteral("MainWindow"));
     state_->font_scale_percent_ = userSettings.value(
@@ -152,11 +152,6 @@ MainWindow::MainWindow(QWidget *parent, std::shared_ptr<VaporView::Ground::Calib
             snapshot.hc2a = collectors.hc2a->getLatestData();
             snapshot.hasHc2a = isFresh(collectors.hc2a.get(), snapshot.hc2a);
         }
-        if (collectors.lidar)
-        {
-            snapshot.lidar = collectors.lidar->getLatestData();
-            snapshot.hasLidar = isFresh(collectors.lidar.get(), snapshot.lidar);
-        }
         VaporView::Ground::Session::GroundSensorSnapshot fpga;
         { const std::lock_guard<std::mutex> lock(state_->fpga_snapshot_mutex_); fpga = state_->fpga_recording_snapshot_; }
         const auto fpgaFresh = [now](const auto &sample) {
@@ -166,7 +161,6 @@ MainWindow::MainWindow(QWidget *parent, std::shared_ptr<VaporView::Ground::Calib
         if (fpga.hasEpsilon && fpgaFresh(fpga.epsilon)) { snapshot.epsilon=fpga.epsilon; snapshot.hasEpsilon=true; }
         if (fpga.hasPtb && fpgaFresh(fpga.ptb)) { snapshot.ptb=fpga.ptb; snapshot.hasPtb=true; }
         if (fpga.hasHc2a && fpgaFresh(fpga.hc2a)) { snapshot.hc2a=fpga.hc2a; snapshot.hasHc2a=true; }
-        if (fpga.hasLidar && fpgaFresh(fpga.lidar)) { snapshot.lidar=fpga.lidar; snapshot.hasLidar=true; }
         return snapshot;
     });
     state_->recording_service_->setCalibrationPolicy(state_->calibration_service_);
@@ -312,9 +306,7 @@ MainWindow::MainWindow(QWidget *parent, std::shared_ptr<VaporView::Ground::Calib
             case Device::Epsilon: onEpsilonDataReady(); break;
             case Device::Ptb: onPtbDataReady(); break;
             case Device::Hc2a: onHc2aDataReady(); break;
-            case Device::Lidar: onLidarDataReady(); break;
             case Device::TemperatureController: onTemperatureControllerDataReady(); break;
-            case Device::Ai8TemperatureController: onAi8TemperatureControllerDataReady(); break;
             }
         }, Qt::QueuedConnection);
     };
@@ -335,29 +327,12 @@ MainWindow::MainWindow(QWidget *parent, std::shared_ptr<VaporView::Ground::Calib
     connectionCallbacks.rawHc2aResponse = [this](quint64 timestampUs, const void *payload, size_t size) {
         state_->recording_service_->recordRawHc2aResponse(timestampUs, payload, size);
     };
-    connectionCallbacks.rawLidarFrame = [this](quint64 timestampUs,
-                                                quint16 protocol,
-                                                const void *payload,
-                                                size_t size) {
-        state_->recording_service_->recordRawLidarFrame(timestampUs, protocol, payload, size);
-    };
     connectionCallbacks.rawLaserTemperatureControllerResponse =
         [this](quint64 timestampUs,
                quint16 recordType,
                const void *payload,
                size_t size) {
         state_->recording_service_->recordRawLaserTemperatureControllerResponse(
-            timestampUs,
-            recordType,
-            payload,
-            size);
-    };
-    connectionCallbacks.rawSystemTemperatureControllerResponse =
-        [this](quint64 timestampUs,
-               quint16 recordType,
-               const void *payload,
-               size_t size) {
-        state_->recording_service_->recordRawSystemTemperatureControllerResponse(
             timestampUs,
             recordType,
             payload,
@@ -415,32 +390,6 @@ MainWindow::MainWindow(QWidget *parent, std::shared_ptr<VaporView::Ground::Calib
     setProperty("remoteSkyController",
                 QVariant::fromValue(static_cast<QObject *>(state_->remote_sky_controller_.get())));
     setupCentralWidget();
-    VaporView::Ground::Devices::Ai8DeviceSession::LocalAdapter ai8LocalAdapter;
-    ai8LocalAdapter.readPage = [controller = state_->local_connection_controller_.get()](
-                                   VaporView::Ai8TemperatureControllerProtocol::Page page,
-                                   const VaporView::Ai8TemperatureControllerProtocol::Selection& selection) {
-        return controller->readAi8Page(page, selection);
-    };
-    ai8LocalAdapter.writePage = [controller = state_->local_connection_controller_.get()](
-                                    const VaporView::Ai8TemperatureControllerProtocol::PageData& pageData) {
-        return controller->writeAi8Page(pageData);
-    };
-    state_->ai8_device_session_ =
-        std::make_unique<VaporView::Ground::Devices::Ai8DeviceSession>(
-            std::move(ai8LocalAdapter), state_->remote_sky_controller_.get());
-    state_->ai8_device_session_->setEnglish(state_->is_english_);
-    connect(state_->ai8_device_session_.get(),
-            &VaporView::Ground::Devices::Ai8DeviceSession::availabilityChanged,
-            this, &MainWindow::onAi8SessionAvailabilityChanged);
-    connect(state_->ai8_device_session_.get(),
-            &VaporView::Ground::Devices::Ai8DeviceSession::operationStarted,
-            this, &MainWindow::onAi8SessionOperationStarted);
-    connect(state_->ai8_device_session_.get(),
-            &VaporView::Ground::Devices::Ai8DeviceSession::operationFinished,
-            this, &MainWindow::onAi8SessionOperationFinished);
-    connect(state_->ai8_device_session_.get(),
-            &VaporView::Ground::Devices::Ai8DeviceSession::pageDataAvailable,
-            this, &MainWindow::onAi8SessionPageDataAvailable);
     VaporView::Ground::Devices::Rd105DeviceSession::LocalAdapter rd105LocalAdapter;
     rd105LocalAdapter.sendCommand =
         [controller = state_->local_connection_controller_.get()](
@@ -573,8 +522,6 @@ MainWindow::MainWindow(QWidget *parent, std::shared_ptr<VaporView::Ground::Calib
     });
     connect(state_->remote_sky_controller_.get(), &RemoteSkyController::temperatureControllerStatusUpdated,
             this, &MainWindow::onRemoteTemperatureControllerStatusUpdated);
-    connect(state_->remote_sky_controller_.get(), &RemoteSkyController::ai8TemperatureControllerStatusUpdated,
-            this, &MainWindow::onRemoteAi8TemperatureControllerStatusUpdated);
     connect(state_->remote_sky_controller_.get(), &RemoteSkyController::commandAckReceived,
             this, &MainWindow::onRemoteCommandAckReceived);
     connect(state_->remote_sky_controller_.get(), &RemoteSkyController::skyConfigReceived,
@@ -1391,6 +1338,17 @@ void MainWindow::changeEvent(QEvent *event)
 void MainWindow::resizeEvent(QResizeEvent *event)
 {
     QMainWindow::resizeEvent(event);
+    // Keep the normal sidebar and the single-channel cards fully accessible.
+    // Only reverse our own automatic fold, never a manual choice.
+    const bool compact = width() < kCompactWorkspaceWidth;
+    if (compact && (event->oldSize().isEmpty() || event->oldSize().width() >= kCompactWorkspaceWidth)
+        && !state_->log_side_panel_collapsed_) {
+        state_->log_side_panel_auto_collapsed_ = true;
+        setLogSidePanelCollapsed(true);
+    } else if (!compact && state_->log_side_panel_auto_collapsed_) {
+        state_->log_side_panel_auto_collapsed_ = false;
+        setLogSidePanelCollapsed(false);
+    }
     if (!isWindowMaximizedForUi())
     {
         rememberNormalWindowGeometry();

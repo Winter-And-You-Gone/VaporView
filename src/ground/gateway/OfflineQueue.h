@@ -19,6 +19,7 @@ public:
         int priority = 0;
         qint64 createdMs = 0;
         qint64 expiresMs = 0;
+        bool restored = false;  // In-memory only; older producers may have queued other channels.
     };
 
     explicit OfflineQueue(QString directory, qint64 maxBytes = 64 * 1024 * 1024);

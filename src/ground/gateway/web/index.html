@@ -81,7 +81,7 @@
       <div class="page-head" id="home">
         <div class="page-head-title">
           <h2 id="page-title">数据首页</h2>
-          <span class="page-subtitle">实时遥测监控 · 逐设备控制 · 网关调试</span>
+          <span class="page-subtitle">实时原位监控 · 逐设备控制 · 网关调试</span>
         </div>
         <time id="reading-time" class="mono reading-badge" tabindex="0">等待测量</time>
       </div>
@@ -129,11 +129,10 @@
                       <div><dt>相对湿度</dt><dd id="reading-humidity" class="reading-value">—</dd></div>
                     </dl>
                   </section>
-                  <section class="instrument env-group-2">
-                    <h3>PTB210 / SDFM300</h3>
+                  <section class="instrument">
+                    <h3>PTB210 · 环境气压</h3>
                     <dl>
                       <div><dt>环境气压</dt><dd id="reading-pressure" class="reading-value">—</dd></div>
-                      <div><dt>激光测距</dt><dd id="reading-distance" class="reading-value">—</dd></div>
                     </dl>
                   </section>
                   <section class="instrument env-group-3">
@@ -157,7 +156,7 @@
                         <path d="M2 12h20"/>
                       </svg>
                     </span>
-                    <h2>EPSILON 三维定位</h2>
+                    <h2>组合导航 · 三维定位</h2>
                   </div>
                   <span class="card-badge">GNSS · INS</span>
                 </div>
@@ -263,16 +262,6 @@
                   <div class="wave-caption" id="info-32">等待预览帧</div>
                 </figure>
                 <figure>
-                  <figcaption>ADC1 · 816 nm 遥测 · 0x21<span id="legend-33"></span></figcaption>
-                  <canvas id="wave-33" role="img" aria-label="ADC1 · 816 nm 遥测 · 0x21波形"></canvas>
-                  <div class="wave-caption" id="info-33">等待预览帧</div>
-                </figure>
-                <figure>
-                  <figcaption>DLIA1 · 816 nm 遥测<span id="legend-49"></span></figcaption>
-                  <canvas id="wave-49" role="img" aria-label="DLIA1 · 816 nm 遥测波形"></canvas>
-                  <div class="wave-caption" id="info-49">等待预览帧</div>
-                </figure>
-                <figure>
                   <figcaption>DLIA0 · 1368 nm 原位<span id="legend-48"></span></figcaption>
                   <canvas id="wave-48" role="img" aria-label="DLIA0 · 1368 nm 原位波形"></canvas>
                   <div class="wave-caption" id="info-48">等待预览帧</div>
@@ -334,10 +323,10 @@
                   <div><dt>上次同步结果</dt><dd id="out-last">—</dd></div>
                 </dl>
                 <details id="transfer-details">
-                  <summary>最近 HTTP 请求与出站遥测载荷</summary>
+                  <summary>最近 HTTP 请求与出站数传载荷</summary>
                   <div class="debug-pre-group">
                     <pre id="out-events">暂无请求</pre>
-                    <pre id="out-payload">暂无出站遥测</pre>
+                    <pre id="out-payload">暂无出站数传</pre>
                   </div>
                 </details>
               </section>

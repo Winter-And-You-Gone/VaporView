@@ -13,7 +13,7 @@ namespace VaporView::Session
 inline double evaluateWaterLinear(double a,double b,double peak) {return std::fma(a,peak,b);}
 inline QByteArray runtimeCalibrationDigest(const QJsonObject& j)
 {return QCryptographicHash::hash(QJsonDocument(j).toJson(QJsonDocument::Compact),QCryptographicHash::Sha256).toHex();}
-inline QString validateRuntimeCalibration(const QJsonObject& document, bool requireIntegratedUnit = false)
+inline QString validateCalibrationDocument(const QJsonObject& document, bool requireIntegratedUnit, bool historical)
 {
     auto j=document;const auto sha=j.take("sha256").toString();
     if(j["schema_version"]!=1 || j["kind"]!="water_runtime_parameters" || sha.toLatin1()!=runtimeCalibrationDigest(j) ||
@@ -31,12 +31,13 @@ inline QString validateRuntimeCalibration(const QJsonObject& document, bool requ
         if (!std::isfinite(path) || path <= 0) return QStringLiteral("气室有效光程无效");
     }
     const int selected=j.contains("wavelength_nm") ? j["wavelength_nm"].toInt(-1) : 0;
+    if (!historical && (selected != 1368 || j.contains("companion"))) return QStringLiteral("仅支持 1368 nm 原位定标");
     if(j.contains("wavelength_nm") && selected!=816 && selected!=1368) return QStringLiteral("定标波长无效");
     if (j.contains("companion")) {
         const auto other = j["companion"].toObject();
         if (!selected || other.contains("companion") || other["wavelength_nm"].toInt() != (selected == 816 ? 1368 : 816))
             return QStringLiteral("双文件的定标光路不匹配");
-        const auto error = validateRuntimeCalibration(other, requireIntegratedUnit);
+        const auto error = validateCalibrationDocument(other, requireIntegratedUnit, historical);
         if (!error.isEmpty()) return error;
     }
     if(j["channels"].toObject().size()!=(selected ? 1 : 2)) return QStringLiteral("定标通道数与波长不符");
@@ -45,7 +46,7 @@ inline QString validateRuntimeCalibration(const QJsonObject& document, bool requ
         if(selected && selected!=w) continue;
         const auto p=j["channels"].toObject()[QString::number(w)].toObject();
         if(p["wavelength"]!=w || p["channel"]!=(w==816?0x31:0x30) || p["model"]!="linear" || p["model_version"]!=1 ||
-           QUuid(p["parameter_id"].toString()).isNull())return QStringLiteral("双波长参数缺失或固定光路不兼容");
+           QUuid(p["parameter_id"].toString()).isNull())return QStringLiteral("定标参数缺失或固定光路不兼容");
         for (const auto *key : {"a", "b"})
             if (!p[QLatin1String(key)].isDouble() || !std::isfinite(p[QLatin1String(key)].toDouble())) return QStringLiteral("线性系数无效");
         if (j["origin"] == "manual_formula") {
@@ -70,9 +71,13 @@ inline QString validateRuntimeCalibration(const QJsonObject& document, bool requ
     }
     return {};
 }
+inline QString validateRuntimeCalibration(const QJsonObject& document, bool requireIntegratedUnit = false)
+{
+    return validateCalibrationDocument(document, requireIntegratedUnit, false);
+}
 inline QString validateSessionRuntimeSnapshot(const QJsonObject& snapshot, bool requireIntegratedUnit = false)
 {
-    const auto runtime=snapshot["runtime"].toObject();const auto error=validateRuntimeCalibration(runtime, requireIntegratedUnit);
+    const auto runtime=snapshot["runtime"].toObject();const auto error=validateCalibrationDocument(runtime, requireIntegratedUnit, !requireIntegratedUnit);
     if(!error.isEmpty())return error;
     if(snapshot["kind"]!="vaporview_session_calibration" || snapshot["schema_version"]!=1 ||
         snapshot["file_id"]!=runtime["file_id"] || snapshot["file_sha256"]!=runtime["file_sha256"])
@@ -98,10 +103,10 @@ inline QString concentrationRecordId(const QString& session, quint32 channel, qu
 inline QJsonObject calculateRuntimeConcentration(const QJsonObject& runtime,const QString& session,
     quint64 host,quint64 sequence,const HarmonicLayout& l,const FpgaWave::NormalizedFeature& f)
 {
-    const int w=l.channel==0x31?816:1368;
-    const auto other=runtime["companion"].toObject();
-    if(other["wavelength_nm"].toInt()==w) return calculateRuntimeConcentration(other,session,host,sequence,l,f);
-    const auto p=runtime["channels"].toObject()[QString::number(w)].toObject();
+    if (l.channel != 0x30 || runtime["wavelength_nm"] != 1368 || runtime.contains("companion")) return {};
+    constexpr int w = 1368;
+    const auto p=runtime["channels"].toObject()["1368"].toObject();
+    if (p["channel"] != 0x30 || p["wavelength"] != w) return {};
     double initial=std::numeric_limits<double>::quiet_NaN();QString status;
     bool valid=(f.quality&~quint32(InvalidReference))==0 && f.validPoints>0 && f.peakIndex>=0 && quint64(f.peakIndex)<l.originalPoints;
     if(p.isEmpty()){valid=false;status=QStringLiteral("该波长未定标");}

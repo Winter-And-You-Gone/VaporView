@@ -382,7 +382,6 @@ private:
     QWidget *createChannelSensorConfigPage(int index);
     QWidget *createCommonSettingsPage();
     void selectChannel(int index);
-    void updateTemperaturePlotView();
     void updateTemperaturePlots();
     void selectChannelSubPage(int channelIndex, int subPageIndex);
     bool eventFilter(QObject *watched, QEvent *event) override;
@@ -399,21 +398,14 @@ private:
     int channelIndex(quint8 channel) const;
 
     QFrame *channel_top_bar_ = nullptr;
-    bool dual_tec103_ = false;
     double endpoint_rate_hz_ = -1; // Negative selects the legacy aggregate rate.
-    VaporView::Ground::Widgets::SegmentedSwitchButton *device_selector_ = nullptr;
     QPushButton *channel_button_1_ = nullptr;
-    QPushButton *channel_button_2_ = nullptr;
     QPushButton *common_settings_button_ = nullptr;
     QStackedWidget *channel_top_controls_stack_ = nullptr;
     QWidget *controller_mode_top_controls_ = nullptr;
     QStackedWidget *channel_stack_ = nullptr;
     QStackedWidget *sub_page_bar_stack_ = nullptr;
     TemperatureTrendPlotWidget *temperature_plot_ = nullptr;
-    TemperatureTrendPlotWidget *remote_temperature_plot_ = nullptr;
-    QToolButton *temperature_plot_view_button_ = nullptr;
-    QLabel *in_situ_plot_label_ = nullptr;
-    QLabel *remote_plot_label_ = nullptr;
     QWidget *temperature_plot_container_ = nullptr;
     QWidget *title_status_strip_ = nullptr;
     QWidget *controller_mode_field_ = nullptr;
@@ -428,18 +420,16 @@ private:
     QLabel *controller_mode_lbl_ = nullptr;
     QComboBox *controller_mode_combo_ = nullptr;
     CommonWidgets common_{};
-    std::array<ChannelWidgets, 2> channels_{};
-    std::array<QVector<double>, 2> measured_temperature_history_{};
-    std::array<QVector<double>, 2> measured_temperature_time_history_{};
-    std::array<quint64, 2> last_temperature_timestamp_{};
-    std::array<double, 2> target_temperature_by_channel_{
-        std::numeric_limits<double>::quiet_NaN(),
+    std::array<ChannelWidgets, 1> channels_{};
+    std::array<QVector<double>, 1> measured_temperature_history_{};
+    std::array<QVector<double>, 1> measured_temperature_time_history_{};
+    std::array<quint64, 1> last_temperature_timestamp_{};
+    std::array<double, 1> target_temperature_by_channel_{
         std::numeric_limits<double>::quiet_NaN()};
-    std::array<PendingChannelEdits, 2> pending_channel_edits_{};
+    std::array<PendingChannelEdits, 1> pending_channel_edits_{};
     PendingCommonEdits pending_common_edits_{};
     bool pending_controller_mode_ = false;
     int pending_controller_mode_value_ = 0;
-    int selected_channel_index_ = 0;
     int selected_config_page_index_ = 0;
     int selected_channel_sub_page_index_ = 0;
     bool is_english_ = false;

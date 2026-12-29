@@ -235,17 +235,16 @@ int main(int argc, char **argv)
         require(tec103RawRecordType(false, 3) == 3 && tec103RawRecordType(true, 3) == 0x3003 &&
                 tec103RawRecordType(true, 7) == 0x3007 && tec103RawRecordType(true, 0x1002) == 0x2002,
                 "RAW common registers preserve source independently of channel registers");
-        require(lines[2].endsWith(",11,true,21.250000,2,100,12,true,33.750000,17,200"),
-                "both TEC103 identities, temperatures, errors and sample times are recorded");
-        require(first.size() == 34 && second.size() == 34 &&
+        require(lines[2].endsWith(",11,true,21.250000,2,100") && !contents.contains("33.750000") && !contents.contains("ch2_"),
+                "only the in-situ endpoint and sample time are recorded");
+        require(first.size() == 19 && second.size() == 19 &&
                     first[0] == "2000001" && second[0] == "2000003" && first[1] == "true" && first[3] == "2",
                 "semantic temperature host timestamps, validity and error are preserved");
         require(first[4] == "27.300000" && first[5] == "53.408940" && first[6] == "18.000000" &&
                     first[8] == "true" && first[11] == "200" && first[12] == "100" &&
-                    first[14] == "26.000000" && first[15] == "22.651180" &&
-                    first[16] == "0.000000" && first[18] == "false",
-                "both physical temperature units retain their own target and measured columns");
-        require(first[2].isEmpty() && first[7].isEmpty() && first[17].isEmpty() && !contents.contains("nan"),
+                    !contents.contains("22.651180"),
+                "only TC1 target, measurement and control parameters are retained");
+        require(first[2].isEmpty() && first[7].isEmpty() && !contents.contains("nan"),
                 "unknown internal temperature and output currents are empty CSV fields");
         csv.close();
 
@@ -463,14 +462,19 @@ int main(int argc, char **argv)
                 laserResponse.constData(),
                 static_cast<size_t>(laserResponse.size())),
             "record raw laser temperature response");
+    require(!recorder.recordRawLaserTemperatureControllerResponse(
+                1'000'060, 0x2002, laserResponse.constData(), laserResponse.size()),
+            "remote TEC registers are rejected during recording");
+    require(!recorder.recordRawLidarFrame(1'000'090, 1, systemResponse.constData(), systemResponse.size()),
+            "retired distance raw frames are rejected during recording");
     for (quint16 recordType = 1; recordType <= 4; ++recordType)
     {
-        require(recorder.recordRawSystemTemperatureControllerResponse(
+        require(!recorder.recordRawSystemTemperatureControllerResponse(
                     1'000'100 + recordType,
                     recordType,
                     systemResponse.constData(),
                     static_cast<size_t>(systemResponse.size())),
-                "record raw system temperature response");
+                "retired system temperature responses are rejected");
     }
     require(recorder.recordTcpWaveFrame(1'000'100,
                                         littleEndianFloat(1.5f),
@@ -516,8 +520,8 @@ int main(int argc, char **argv)
     require(beforeStop.rawWaveformRecords == 1, "raw TCP wave count");
     require(beforeStop.rawLaserTemperatureControllerRecords == 2,
             "raw laser temperature count");
-    require(beforeStop.rawSystemTemperatureControllerRecords == 4,
-            "raw system temperature count");
+    require(beforeStop.rawSystemTemperatureControllerRecords == 0 && beforeStop.rawDistanceRecords == 0,
+            "rejected raw sources do not increase counts");
     const QString sessionDirectory = beforeStop.sessionDirectory;
 
     const auto summary = recorder.stop();
@@ -580,22 +584,21 @@ int main(int argc, char **argv)
     require(paths.value(QStringLiteral("laser_temperature_controller_csv")).toString()
                 == QStringLiteral("sensors/laser_temperature_controller.csv"),
             "metadata laser temperature controller path");
-    require(paths.value(QStringLiteral("system_temperature_controller_csv")).toString()
-                == QStringLiteral("sensors/system_temperature_controller.csv"),
-            "metadata system temperature controller path");
+    require(!paths.contains("system_temperature_controller_csv") && !paths.contains("distance_raw"),
+            "retired devices have no recording paths");
     require(paths.value(QStringLiteral("waveform_features_csv")).toString()
                 == QStringLiteral("sensors/waveform_features.csv"),
             "metadata waveform features path");
     require(QFile::exists(QDir(sessionDirectory).filePath(QStringLiteral("sensors/laser_temperature_controller.csv"))),
             "laser temperature controller csv exists");
-    require(QFile::exists(QDir(sessionDirectory).filePath(QStringLiteral("sensors/system_temperature_controller.csv"))),
-            "system temperature controller csv exists");
+    require(!QFile::exists(QDir(sessionDirectory).filePath(QStringLiteral("sensors/system_temperature_controller.csv"))),
+            "no system temperature CSV is created");
     require(QFile::exists(QDir(sessionDirectory).filePath(QStringLiteral("sensors/waveform_features.csv"))),
             "waveform features csv exists");
     require(QFile::exists(QDir(sessionDirectory).filePath(QStringLiteral("raw/laser_temperature_controller.dat"))),
             "laser temperature controller raw file exists");
-    require(QFile::exists(QDir(sessionDirectory).filePath(QStringLiteral("raw/system_temperature_controller.dat"))),
-            "system temperature controller raw file exists");
+    require(!QFile::exists(QDir(sessionDirectory).filePath(QStringLiteral("raw/system_temperature_controller.dat"))),
+            "no system temperature raw file is created");
 
     QFile deviceConfigFile(QDir(sessionDirectory).filePath(QStringLiteral("config/device_config.json")));
     require(deviceConfigFile.open(QIODevice::ReadOnly), "open ground device config");
@@ -633,9 +636,8 @@ int main(int argc, char **argv)
     require(deviceSensors.value(QStringLiteral("laser_temperature_controller")).toObject()
                 .value(QStringLiteral("port")).isNull(),
             "ground device config missing laser temperature port is null");
-    require(deviceSensors.value(QStringLiteral("system_temperature_controller")).toObject()
-                .value(QStringLiteral("port")).isNull(),
-            "ground device config missing system temperature port is null");
+    require(!deviceSensors.contains("system_temperature_controller") && !deviceSensors.contains("lidar"),
+            "device snapshot excludes retired sensors");
 
     QFile rawFile(QDir(sessionDirectory).filePath(QStringLiteral("raw/navigation.dat")));
     require(rawFile.open(QIODevice::ReadOnly), "open navigation raw file");
@@ -700,21 +702,14 @@ int main(int argc, char **argv)
                 0x0120,
                 2) == laserResponse,
             "laser temperature raw payload remains byte-for-byte equal");
-    require(readRawPayload(
-                QDir(sessionDirectory).filePath(QStringLiteral("raw/system_temperature_controller.dat")),
-                VaporView::SessionRawDat::kSourceSystemTemperatureController,
-                1,
-                4) == systemResponse,
-            "system temperature raw payload remains byte-for-byte equal");
 
     require(root.value(QStringLiteral("raw_files")).toObject()
                  .value(QStringLiteral("laser_temperature_controller")).toObject()
                  .value(QStringLiteral("records")).toString() == QStringLiteral("2"),
             "metadata laser temperature raw count");
-    require(root.value(QStringLiteral("raw_files")).toObject()
-                 .value(QStringLiteral("system_temperature_controller")).toObject()
-                 .value(QStringLiteral("records")).toString() == QStringLiteral("4"),
-            "metadata system temperature raw count");
+    require(!root.value("raw_files").toObject().contains("system_temperature_controller") &&
+                !root.value("raw_files").toObject().contains("distance"),
+            "metadata excludes retired raw streams");
 
     {
         // Hold a worker in its final sample. Closing admission must not make

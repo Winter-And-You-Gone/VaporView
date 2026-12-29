@@ -31,8 +31,8 @@ Result analyze(const QString& directory, int source)
 {
     Result result;
     QVector<Sample> rows;
-    const int channel = source % 2 == 0 ? 0x31 : 0x30;
-    if (source < 2) {
+    constexpr int channel = 0x30;
+    if (source == 0) {
         const auto scan = Calibration::visitSessionConcentrations(QDir(directory).filePath("calibration_snapshot.json"),
             [&](quint64, const QJsonObject& row) {
                 if (row["fpga_channel"].toInt() == channel) {
@@ -157,7 +157,7 @@ SessionAllanPage::SessionAllanPage(QWidget *parent) : QWidget(parent)
     source_ = new VaporView::SingleLevelPopupComboBox;
     source_->setObjectName("allanSource");
     source_->setSizeAdjustPolicy(QComboBox::AdjustToContents);
-    source_->addItems({"816", "1368", "816", "1368"});
+    source_->addItems({"1368", "1368"});
     run_ = new QPushButton;
     run_->setObjectName("allanCalculate");
     actions->addWidget(source_);
@@ -189,9 +189,9 @@ void SessionAllanPage::setEnglish(bool english)
 {
     english_ = english;
     plot_->english = english;
-    for (int i = 0; i < 4; ++i) {
-        const auto quantity = i < 2 ? (english ? "Water concentration" : "水汽浓度") : (english ? "Normalized peak" : "归一化峰值");
-        source_->setItemText(i, QStringLiteral("%1 nm · %2").arg(i%2 ? 1368 : 816).arg(quantity));
+    for (int i = 0; i < 2; ++i) {
+        const auto quantity = i == 0 ? (english ? "Water concentration" : "水汽浓度") : (english ? "Normalized peak" : "归一化峰值");
+        source_->setItemText(i, QStringLiteral("1368 nm · %1").arg(quantity));
     }
     run_->setText(english ? "Calculate Allan deviation" : "计算艾伦偏差");
     const QStringList headers = english ? QStringList{"Averaging time τ (s)", "Samples per mean", "Allan deviation σA", "Overlapping pairs"}

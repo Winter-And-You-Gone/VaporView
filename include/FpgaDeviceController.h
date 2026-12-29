@@ -1,6 +1,7 @@
 #pragma once
 
 #include "FpgaControlConfig.h"
+#include "FpgaExtensions.h"
 #include "FpgaDeviceSession.h"
 #include "FpgaSensorAdapter.h"
 #include "LogService.h"
@@ -45,7 +46,7 @@ public:
     }
     bool temperatureConnected() const { return tec103Connected_; }
     const QMap<quint32, quint32>& hardwareValues() const { return registers_; }
-    quint32 extensions() const { return session_?session_->capabilities().extensions:0; }
+    quint32 extensions() const { return session_?session_->capabilities().extensions & ~(FpgaExtensions::Ai8Scan|FpgaExtensions::Ai8Parameters|FpgaExtensions::Rd105):0; }
     QJsonObject extensionResult() const { return extensionResult_; }
     QJsonObject discoverDevices(const QString& backend = {}) const;
 
@@ -127,7 +128,6 @@ private:
     void confirmConnection(quint16 source);
     void checkConnectionResults();
     void reportConnection(quint16 source, const QString& result, const QString& reasonCode, const QString& detail, const char *file = VAPORVIEW_LOG_FILE, const char *function = VAPORVIEW_LOG_FUNCTION, int line = VAPORVIEW_LOG_LINE);
-    void checkImplicitAi8Target();
     void read(quint32 address, quint16 count = 1);
     void probe(quint32 address, quint32 api);
     void write(quint32 address, quint32 value);
@@ -171,7 +171,6 @@ private:
     void configureTec103(bool enable, quint16 source);
     void queueTec103Configuration(bool enable, quint16 source);
     void closeUnidentifiedPort(int port, quint64 generation, quint64 revision);
-    void appendLidarCommand(bool start);
     QString handoffPath_;
     bool localHardware_ = false;
     quint32 rawBeforeRecording_ = 0;

@@ -169,18 +169,18 @@ struct Map3DLivePipelineTest {
         navOnly.position_sample_us=navOnly.host_time_us;
         emit remote->basicTelemetryUpdated(navOnly);
         advance(window,navOnly.host_time_us+1000001);
-        require(pending().heat.pressureHpa == 900 && pending().heat.lidarDistanceM == 2,
+        require(pending().heat.pressureHpa == 900 && std::isnan(pending().heat.lidarDistanceM),
                 "raw relay readings survive Basic packets without auxiliary flags");
         packet.position_sample_us=packet.pressure_sample_us=packet.lidar_sample_us=packet.host_time_us;
         emit remote->basicTelemetryUpdated(packet);
         advance(window,packet.host_time_us+1000001);
         auto snapshot = window.map3DLiveTelemetrySnapshot();
         require(snapshot.hasTemperature && snapshot.temperatureC == 20 && snapshot.humidityRh == 45 &&
-                snapshot.temperatureSource.contains("HC2A") && snapshot.pressureHpa == 970 && snapshot.lidarDistanceM == 12,
-                "remote sidebar uses external HC2A and same-packet PTB210/SDFM300");
+                snapshot.temperatureSource.contains("HC2A") && snapshot.pressureHpa == 970 && !snapshot.hasLidar,
+                "remote sidebar uses external HC2A and same-packet PTB210 but ignores old distance flags");
         const auto first = pending();
         require(first.heat.temperatureC == 20 && first.heat.humidityRh == 45 && first.heat.pressureHpa == 970 &&
-                first.heat.lidarDistanceM == 12 && std::isnan(first.heat.inSituWaterConcentration) &&
+                std::isnan(first.heat.lidarDistanceM) && std::isnan(first.heat.inSituWaterConcentration) &&
                 std::isnan(first.heat.columnWaterConcentration) && first.heat.calibrationEpoch == 0,
                 "same-packet measurements reach track without a calibration");
 
@@ -208,8 +208,8 @@ struct Map3DLivePipelineTest {
         const auto calibrated=pending();
         const auto close=[](double a,double b){return std::abs(a-b)<1e-7;};
         require(calibrated.heat.calibrationEpoch>0 && close(calibrated.heat.inSituWaterConcentration,10) &&
-                close(calibrated.heat.columnWaterConcentration,25000) && calibrated.heat.temperatureC==22,
-                "nearest airborne times include late reports and both integrated readings");
+                std::isnan(calibrated.heat.columnWaterConcentration) && calibrated.heat.temperatureC==22,
+                "nearest airborne times include late reports and only the in-situ reading");
         const auto profile=map.profile_provider_(0,5);
         require(profile.calibrationSelected && profile.unit==QStringLiteral("ppmv·m") && profile.channels[0].hasLatest &&
                 close(profile.channels[0].latestHeightM,0) && !profile.channels[0].rawPoints.isEmpty() &&
@@ -218,7 +218,7 @@ struct Map3DLivePipelineTest {
         packet.position_sample_us=packet.host_time_us=t+1700000;
         emit remote->basicTelemetryUpdated(packet);
         advance(window,packet.host_time_us+1000001);
-        require(pending().heat.humidityRh==46 && std::isnan(pending().heat.columnWaterConcentration),
+        require(pending().heat.humidityRh==46 && std::isnan(pending().heat.inSituWaterConcentration),
                 "exactly one second is usable and expired water is independent");
         ++packet.position_sample_us; ++packet.host_time_us;
         emit remote->basicTelemetryUpdated(packet);
@@ -226,21 +226,21 @@ struct Map3DLivePipelineTest {
         require(std::isnan(pending().heat.humidityRh),"one microsecond beyond the limit is unavailable");
         packet.gnss_fix_code = 0;
         emit remote->basicTelemetryUpdated(packet);
-        require(std::isnan(pending().heat.columnWaterConcentration) && std::isnan(pending().heat.lidarDistanceM),
+        require(std::isnan(pending().heat.inSituWaterConcentration) && std::isnan(pending().heat.lidarDistanceM),
                 "invalid-fix marker never carries science values");
 
         // No navigation packets are sent while the visible map's real timer runs.
         packet.validity_flags &= ~BasicHasPosition;
         emit remote->basicTelemetryUpdated(packet);
-        state.current_lidar_.timestamp -= std::chrono::milliseconds(2001);
+        state.current_ptb_.timestamp -= std::chrono::milliseconds(3001);
         int calls = 0;
         Map3D::Map3DLiveTelemetrySnapshot delivered;
         auto original = map.telemetry_provider_;
         map.setLiveTelemetryProvider([&] { ++calls; return delivered = original(); });
         int initial = calls;
         processEventsFor(700);
-        require(calls > initial && !delivered.hasPosition && delivered.hasLidar && delivered.lidarStale && !delivered.pressureStale,
-                "visible sidebar advances independently of navigation and marks just the expired distance");
+        require(calls > initial && !delivered.hasPosition && !delivered.hasLidar && delivered.hasPressure && delivered.pressureStale,
+                "visible sidebar advances independently of navigation and marks expired pressure");
         map.setLiveTelemetryProvider(original);
 
         window.openUiTestSourceWindow();
@@ -252,10 +252,10 @@ struct Map3DLivePipelineTest {
         historical.fields = {{"epsilon_valid", "true"}, {"nav_lat_deg", "33"}, {"nav_lon_deg", "115"}, {"nav_height_m", "40"},
                              {"gnss_fix", "RTK_FIXED"}, {"sdfm300_valid", "true"}, {"sdfm300_distance_m", "15"},
                              {"hc2a_temperature_c", "10"}, {"hc2a_humidity_rh", "50"}, {"ptb_pressure_hpa", "950"}};
-        require(rig.service->liveSnapshot().column816.valid, "live concentration still exists while replaying history");
+        require(rig.service->liveSnapshot().inSitu1368.valid, "live concentration still exists while replaying history");
         replay->present(historical);
         const auto history = pending();
-        require(history.navigation.recordTimestampUs == 123000 && history.heat.lidarDistanceM == 15 && history.heat.temperatureC == 10 &&
+        require(history.navigation.recordTimestampUs == 123000 && std::isnan(history.heat.lidarDistanceM) && history.heat.temperatureC == 10 &&
                 history.heat.pressureHpa == 950 && history.heat.calibrationEpoch == 0 && std::isnan(history.heat.columnWaterConcentration) &&
                 std::isnan(history.heat.inSituWaterConcentration), "Session presenter binds only historical measurements");
         replay->resetSource(false);

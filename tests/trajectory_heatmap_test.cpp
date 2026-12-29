@@ -71,22 +71,17 @@ int main()
     require(heatMetricUnit(HeatMetric::Temperature) == QStringLiteral("°C"), "temperature unit");
     require(heatMetricUnit(HeatMetric::Pressure) == QStringLiteral("hPa"), "pressure unit");
 
-    require(heatMetricName(HeatMetric::ColumnWaterConcentration, false) == QStringLiteral("水汽柱浓度（CH1 · 816 nm 遥测）")
-                && heatMetricName(HeatMetric::ColumnWaterConcentration, true) == QStringLiteral("Column Water Vapor (CH1 · 816 nm remote)")
-                && heatMetricName(HeatMetric::InSituWaterConcentration, false) == QStringLiteral("水汽浓度（CH0 · 1368 nm 原位）")
-                && heatMetricName(HeatMetric::InSituWaterConcentration, true) == QStringLiteral("Water Vapor (CH0 · 1368 nm in-situ)")
-                && heatMetricName(HeatMetric::LidarDistance, false) == QStringLiteral("激光测距高度")
-                && heatMetricName(HeatMetric::LidarDistance, true) == QStringLiteral("Laser ranging height"),
-            "new heat metric names");
-    for (const auto metric : {HeatMetric::ColumnWaterConcentration, HeatMetric::InSituWaterConcentration})
-    {
-        require(isWaterConcentrationMetric(metric) && heatMetricUnit(metric) == QStringLiteral("ppm")
-                    && heatMetricUnit(metric, QStringLiteral("mol/mol")) == QStringLiteral("mol/mol"),
-                "calibration overrides concentration units");
-    }
-    require(!isWaterConcentrationMetric(HeatMetric::LidarDistance)
-                && heatMetricUnit(HeatMetric::LidarDistance, QStringLiteral("ppm")) == QStringLiteral("m"),
-            "distance always uses metres");
+    const auto water = HeatMetric::InSituWaterConcentration;
+    require(heatMetricName(water, false) == QStringLiteral("水汽浓度（CH0 · 1368 nm 原位）")
+                && heatMetricName(water, true) == QStringLiteral("Water Vapor (CH0 · 1368 nm in-situ)"),
+            "in-situ metric names");
+    require(isWaterConcentrationMetric(water) && heatMetricUnit(water) == QStringLiteral("ppm")
+                && heatMetricUnit(water, QStringLiteral("mol/mol")) == QStringLiteral("mol/mol"),
+            "calibration overrides concentration units");
+    for (const auto retired : {HeatMetric::ColumnWaterConcentration, HeatMetric::LidarDistance})
+        require(heatMetricName(retired, false).isEmpty() && heatMetricName(retired, true).isEmpty()
+                    && !isWaterConcentrationMetric(retired) && heatMetricUnit(retired).isEmpty(),
+                "retired heat metrics have no labels or units");
     for (const double value : {0.00125, 1.2e-5})
         require(formatHeatValue(value).toDouble() == value, "small concentrations retain precision");
     require(formatHeatValue(std::numeric_limits<double>::infinity()) == QStringLiteral("—")
@@ -141,19 +136,24 @@ int main()
     const std::optional<std::uint32_t> epoch = 1;
     require(!metricValueForEpoch(measurements[0], HeatMetric::ColumnWaterConcentration, epoch)
                 && !metricValueForEpoch(measurements[0], HeatMetric::InSituWaterConcentration, epoch)
-                && metricValueForEpoch(measurements[0], HeatMetric::LidarDistance, epoch) == 3.0
+                && !metricValueForEpoch(measurements[0], HeatMetric::LidarDistance, epoch)
+                && !metricValue(measurements[1], HeatMetric::ColumnWaterConcentration)
                 && metricValueForEpoch(measurements[1], HeatMetric::InSituWaterConcentration, epoch) == 1.2e-5
                 && !metricValue(measurements[2], HeatMetric::LidarDistance)
                 && !metricValue(measurements[2], HeatMetric::InSituWaterConcentration),
             "only finite concentrations from the selected calibration are valid");
-    const auto filtered = calculateHeatRange(measurements, HeatMetric::ColumnWaterConcentration, epoch);
-    const auto filteredPrefix = calculateHeatRange(measurements, HeatMetric::ColumnWaterConcentration, 2, epoch);
+    require(!calculateHeatRange(measurements, HeatMetric::ColumnWaterConcentration, epoch).valid
+                && !calculateHeatRange(measurements, HeatMetric::LidarDistance, std::nullopt).valid,
+            "retired measurements cannot color a trajectory even with historical values");
+    measurements[2].heat.inSituWaterConcentration = 0.0025;
+    const auto filtered = calculateHeatRange(measurements, water, epoch);
+    const auto filteredPrefix = calculateHeatRange(measurements, water, 2, epoch);
     const auto filteredValues = calculateHeatRange(std::vector<TrajectoryHeatValues>{measurements[0].heat, measurements[1].heat},
-                                                   HeatMetric::ColumnWaterConcentration, epoch);
-    require(filteredValues.validCount == 1 && filteredValues.maximum == 0.00125, "standalone heat values honor the epoch");
-    require(filtered.valid && filtered.validCount == 2 && filtered.minimum == 0.00125 && filtered.maximum == 0.0025
-                && filteredPrefix.validCount == 1 && filteredPrefix.maximum == 0.00125
-                && calculateHeatRange(measurements, HeatMetric::ColumnWaterConcentration, std::nullopt).maximum == 1000.0,
+                                                   water, epoch);
+    require(filteredValues.validCount == 1 && filteredValues.maximum == 1.2e-5, "standalone heat values honor the epoch");
+    require(filtered.valid && filtered.validCount == 2 && filtered.minimum == 1.2e-5 && filtered.maximum == 0.0025
+                && filteredPrefix.validCount == 1 && filteredPrefix.maximum == 1.2e-5
+                && calculateHeatRange(measurements, water, std::nullopt).maximum == 950.0,
             "prefix and whole-track ranges honor the epoch independently of the unit scale");
 
     TrajectoryHeatValues first;

@@ -61,36 +61,6 @@ int main(int argc, char **argv)
                 !VaporView::isBaudRateSupported(hc2aCapabilities, 1199),
             "HC2A keeps the RO-ASCII default and rejects out-of-range baud rates");
 
-    const auto& lidarCapabilities = VaporView::lidarBaudCapabilities();
-    require(lidarCapabilities.inputMode == VaporView::BaudRateInputMode::PresetOnly &&
-                lidarCapabilities.presets.size() == 7,
-            "SDFM300 accepts only its seven documented rates");
-    for (int baud : {9600, 19200, 38400, 115200, 230400, 256000, 460800})
-        require(VaporView::isBaudRateSupported(lidarCapabilities, baud), "documented SDFM300 baud accepted");
-    for (int baud : {57600, 500000, 750000, 921600})
-        require(!VaporView::isBaudRateSupported(lidarCapabilities, baud), "unsupported SDFM300 baud rejected");
-
-    VaporView::SkyConfig skyDefaults = VaporView::SkyConfig::defaults();
-    QString skyConfigError;
-    require(skyDefaults.hc2a.baud_rate == 19200 && skyDefaults.lidar.baud_rate == 460800 &&
-                skyDefaults.validate(&skyConfigError),
-            "HC2A 19200 and SDFM300 460800 defaults remain valid");
-    skyDefaults.lidar.baud_rate = 500000;
-    require(!skyDefaults.validate(&skyConfigError) &&
-                skyConfigError == QStringLiteral("lidar baud is unsupported"),
-            "SkyConfig rejects a persisted SDFM300 baud outside the device list");
-    skyDefaults.lidar.baud_rate = 256000;
-    require(skyDefaults.validate(&skyConfigError),
-            "SkyConfig accepts the documented 256000 SDFM300 baud");
-    QJsonObject invalidSkyJson = skyDefaults.toJson();
-    QJsonObject invalidLidar = invalidSkyJson.value(QStringLiteral("lidar")).toObject();
-    invalidLidar[QStringLiteral("baud")] = 500000;
-    invalidSkyJson[QStringLiteral("lidar")] = invalidLidar;
-    VaporView::SkyConfig parsedSkyConfig;
-    require(!VaporView::SkyConfig::fromJson(invalidSkyJson, parsedSkyConfig, &skyConfigError) &&
-                skyConfigError == QStringLiteral("lidar baud is unsupported"),
-            "remote SkyConfig JSON rejects the same unsupported SDFM300 baud");
-
     QComboBox combo;
     VaporView::configureSerialBaudRateCombo(
         &combo,
@@ -137,34 +107,6 @@ int main(int argc, char **argv)
     QApplication::sendEvent(combo.lineEdit(), &escape);
     require(combo.currentText() == QStringLiteral("1000000") && combo.count() == 9,
             "Escape restores the last valid baud without changing presets");
-
-    QComboBox lidarCombo;
-    VaporView::configureSerialBaudRateCombo(&lidarCombo, lidarCapabilities, QStringLiteral("460800"));
-    require(!lidarCombo.isEditable() && lidarCombo.currentText() == QStringLiteral("460800") &&
-                lidarCombo.count() == 7, "SDFM300 baud combo exposes only documented presets");
-    require(!VaporView::setSerialBaudRateComboText(&lidarCombo, QStringLiteral("500000")) &&
-                lidarCombo.currentText() == QStringLiteral("460800") &&
-                VaporView::setSerialBaudRateComboText(&lidarCombo, QStringLiteral("9600")) &&
-                VaporView::setSerialBaudRateComboText(&lidarCombo, QStringLiteral("256000")),
-            "SDFM300 combo rejects old 500000 and accepts documented low and intermediate rates");
-
-    QComboBox ai8Combo;
-    VaporView::configureSerialBaudRateCombo(
-        &ai8Combo,
-        VaporView::ai8TemperatureControllerBaudCapabilities(),
-        QStringLiteral("19200"));
-    require(!ai8Combo.isEditable() && ai8Combo.count() == 6 &&
-                ai8Combo.currentText() == QStringLiteral("19200"),
-            "AI-8288 connection baud is a non-editable documented preset list");
-    require(!VaporView::setSerialBaudRateComboText(&ai8Combo, QStringLiteral("256000")) &&
-                ai8Combo.currentText() == QStringLiteral("19200") &&
-                VaporView::serialBaudRateComboValue(&ai8Combo) == 19200,
-            "AI-8288 connection rejects unsupported custom baud without changing its value");
-    for (const QString& baud : VaporView::ai8TemperatureControllerBaudCapabilities().presets)
-    {
-        require(ai8Combo.findText(baud) >= 0,
-                "AI-8288 connection exposes every protocol-supported baud");
-    }
 
     QComboBox skyLinkCombo;
     VaporView::configureSerialBaudRateCombo(

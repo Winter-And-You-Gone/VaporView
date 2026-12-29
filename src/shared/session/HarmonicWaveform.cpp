@@ -56,7 +56,7 @@ bool parseAdcHeader(QByteArrayView bytes, quint32 size, AdcLayout& a)
 }
 QByteArray encodeAdc(const FpgaWave::CompletedStream& s, quint64 segment)
 {
-    if (s.preview || s.message != 0x1000 || s.pointBytes.isEmpty() || s.pointBytes.size()%4 ||
+    if (s.source != 0x20 || s.preview || s.message != 0x1000 || s.pointBytes.isEmpty() || s.pointBytes.size()%4 ||
         s.fragmentFirstPoints.size() != s.fragmentPointCounts.size()) return {};
     const quint32 quality = ((!s.complete || s.partial) ? IncompleteCycle : 0) |
         (s.overflow ? Overflow : 0) | (s.continuityError ? ContinuityError : 0);
@@ -104,7 +104,7 @@ QJsonObject harmonicProcessingMetadata()
 
 QByteArray encodeHarmonics(const FpgaWave::CompletedStream& s, quint64 segment)
 {
-    if ((s.source != 0x30 && s.source != 0x31) || s.preview || s.format > 2 ||
+    if (s.source != 0x30 || s.preview || s.format > 2 ||
         !s.totalPoints || quint64(s.totalPoints) * 16 + kHarmonicHeaderSize > SessionRawDat::kMaxPayloadSize)
         return {};
     quint32 quality = 0;

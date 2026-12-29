@@ -16,6 +16,11 @@ namespace VaporView
 {
 namespace
 {
+bool retiredDevice(SkyDeviceId id)
+{
+    return id == SkyDeviceId::Lidar || id == SkyDeviceId::Ai8TemperatureController || id == SkyDeviceId::Tec103Remote;
+}
+
 bool isConnectedAndFresh(const DeviceStatusItem& status, quint64 nowUs, quint64 timeoutUs)
 {
     return status.state == DeviceState::Connected &&
@@ -185,18 +190,21 @@ quint16 SkyLocalIpcClient::stopRecording()
 
 quint16 SkyLocalIpcClient::connectDevice(SkyDeviceId id)
 {
+    if (retiredDevice(id)) return 0;
     return id == SkyDeviceId::All ? connectAllDevices()
                                   : sendCommand(CommandId::ConnectDevice, TelemetryCodec::serializeDeviceCommand(id));
 }
 
 quint16 SkyLocalIpcClient::disconnectDevice(SkyDeviceId id)
 {
+    if (retiredDevice(id)) return 0;
     return id == SkyDeviceId::All ? disconnectAllDevices()
                                   : sendCommand(CommandId::DisconnectDevice, TelemetryCodec::serializeDeviceCommand(id));
 }
 
 quint16 SkyLocalIpcClient::reconnectDevice(SkyDeviceId id)
 {
+    if (retiredDevice(id)) return 0;
     return id == SkyDeviceId::All ? reconnectAllDevices()
                                   : sendCommand(CommandId::ReconnectDevice, TelemetryCodec::serializeDeviceCommand(id));
 }
@@ -509,6 +517,10 @@ void SkyLocalIpcClient::dispatchFrame(const TelemetryFrame& frame)
         TelemetryBasic basic;
         if (TelemetryCodec::parseBasicTelemetry(frame.payload, basic))
         {
+            basic.validity_flags &= ~(BasicHasLidar | BasicHasLegacyLidarStrength);
+            basic.lidar_sample_us = 0;
+            basic.lidar_distance_m = 0;
+            basic.legacy_lidar_signal_strength = 0;
             updateFromBasic(basic);
             emit basicReceived(basic);
             emit dashboardUpdated();
@@ -529,6 +541,8 @@ void SkyLocalIpcClient::dispatchFrame(const TelemetryFrame& frame)
         DownsampledWaveform waveform;
         if (TelemetryCodec::parseDownsampledWaveform(frame.payload, waveform))
         {
+            // Wave TCP uses stream IDs 1 (raw) and 4 (harmonic), not optical channel indices.
+            if (waveform.channel_id != 1 && waveform.channel_id != 4) break;
             updateFromWaveform(waveform);
             emit waveformReceived(waveform);
             emit dashboardUpdated();
@@ -549,6 +563,7 @@ void SkyLocalIpcClient::dispatchFrame(const TelemetryFrame& frame)
         WaveformFeature feature;
         if (TelemetryCodec::parseWaveformFeature(frame.payload, feature))
         {
+            if (feature.channel_id != 4) break;
             updateFromFeature(feature);
             emit featureReceived(feature);
             emit dashboardUpdated();
@@ -569,6 +584,9 @@ void SkyLocalIpcClient::dispatchFrame(const TelemetryFrame& frame)
         TelemetryStatus status;
         if (TelemetryCodec::parseTelemetryStatus(frame.payload, status))
         {
+            status.devices.removeIf([](const DeviceStatusItem& item) { return retiredDevice(item.device_id); });
+            status.raw_distance_record_count = 0;
+            status.raw_system_temperature_controller_record_count = 0;
             updateFromStatus(status);
             emit statusReceived(status);
             emit dashboardUpdated();
@@ -589,6 +607,13 @@ void SkyLocalIpcClient::dispatchFrame(const TelemetryFrame& frame)
         TemperatureControllerData data;
         if (TelemetryCodec::parseTemperatureControllerStatus(frame.payload, data))
         {
+            if (data.direct)
+            {
+                data.valid = data.endpoints[0].valid;
+                data.selectTec103(0);
+            }
+            data.channels[1] = {};
+            data.endpoints[1] = {};
             dashboard_.temperature_controller = data;
             emit dashboardUpdated();
         }
@@ -604,24 +629,7 @@ void SkyLocalIpcClient::dispatchFrame(const TelemetryFrame& frame)
         break;
     }
     case MsgType::Ai8TemperatureControllerStatus:
-    {
-        Ai8TemperatureControllerProtocol::LiveData data;
-        if (TelemetryCodec::parseAi8TemperatureControllerStatus(frame.payload, data))
-        {
-            dashboard_.ai8_temperature_controller = data;
-            emit dashboardUpdated();
-        }
-        else
-        {
-            publishClientLog(LogLevel::Warning,
-                             QStringLiteral("ipc.protocol"),
-                             QStringLiteral("sky_ipc_ai8_temperature_controller_status_parse_failed"),
-                             QStringLiteral("无法解析 SkyCore AI-8288 温控状态载荷。"),
-                             {{QStringLiteral("message_type"), static_cast<int>(frame.type)},
-                              {QStringLiteral("payload_bytes"), frame.payload.size()}});
-        }
         break;
-    }
     case MsgType::CommandAck:
     {
         const quint64 generation = connection_generation_;
@@ -882,12 +890,6 @@ void SkyLocalIpcClient::updateFromBasic(const TelemetryBasic& basic)
                                                      ? basic.imu_packet_rate_hz
                                                      : kDefaultEpsilonCallbackRateHz;
     }
-    if ((basic.validity_flags & BasicHasLidar) != 0)
-    {
-        dashboard_.lidar.valid = true;
-        dashboard_.lidar.distance_m = basic.lidar_distance_m;
-        dashboard_.lidar.legacy_signal_strength = basic.legacy_lidar_signal_strength;
-    }
     if ((basic.validity_flags & BasicHasTemperature) != 0 || (basic.validity_flags & BasicHasHumidity) != 0)
     {
         dashboard_.hc2a.valid = true;
@@ -945,7 +947,6 @@ void SkyLocalIpcClient::updateDashboardRates()
 {
     dashboard_.ptb_acquisition_rate_hz = config_.ptb.frequency_hz;
     dashboard_.hc2a_acquisition_rate_hz = config_.hc2a.frequency_hz;
-    dashboard_.lidar_acquisition_rate_hz = config_.lidar.frequency_hz;
     dashboard_.devices_csv_recording_rate_hz = config_.telemetry.basic_rate_hz;
     dashboard_.raw_wave_recording_rate_hz = dashboard_.wave_tcp_acquisition_rate_hz;
     dashboard_.telemetry_basic_rate_hz = config_.telemetry.basic_rate_hz;
@@ -972,12 +973,13 @@ void SkyLocalIpcClient::updateDeviceFreshness()
     const DeviceStatusItem epsilon = findStatus(SkyDeviceId::Epsilon);
     const DeviceStatusItem ptb = findStatus(SkyDeviceId::Ptb);
     const DeviceStatusItem hc2a = findStatus(SkyDeviceId::Hc2a);
-    const DeviceStatusItem lidar = findStatus(SkyDeviceId::Lidar);
     const DeviceStatusItem wave = findStatus(SkyDeviceId::WaveTcp);
     dashboard_.epsilon_stale = !isConnectedAndFresh(epsilon, nowUs, 2'000'000ULL);
     dashboard_.ptb_stale = !isConnectedAndFresh(ptb, nowUs, 3'000'000ULL);
     dashboard_.hc2a_stale = !isConnectedAndFresh(hc2a, nowUs, 3'000'000ULL);
-    dashboard_.lidar_stale = !isConnectedAndFresh(lidar, nowUs, 2'000'000ULL);
+    const auto tec = findStatus(SkyDeviceId::Tec103InSitu);
+    dashboard_.temperature_controller_stale = !isConnectedAndFresh(
+        tec.last_data_time_us ? tec : findStatus(SkyDeviceId::TemperatureController), nowUs, 3'000'000ULL);
     dashboard_.waveform_stale = !isConnectedAndFresh(wave, nowUs, 3'000'000ULL);
 }
 

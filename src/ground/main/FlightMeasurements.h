@@ -30,7 +30,7 @@ struct FlightMeasurements {
         }
     };
     std::array<Series<double>,FieldCount> fields;
-    std::array<Series<VaporView::Geo::TrajectoryHeatValues::TecStatus>,2> tec;
+    std::array<Series<VaporView::Geo::TrajectoryHeatValues::TecStatus>,1> tec;
     double altitude(quint64 time) const {
         const auto& heights=fields[Altitude].values;
         const auto after=heights.lowerBound(time);
@@ -45,7 +45,7 @@ struct FlightMeasurements {
         VaporView::Geo::TrajectoryHeatValues h;
         const auto get=[&](Field f){ return fields[f].nearest(time).value_or(qQNaN()); };
         h.temperatureC=get(Temperature); h.humidityRh=get(Humidity); h.pressureHpa=get(Pressure);
-        h.lidarDistanceM=get(Distance); h.inSituWaterConcentration=get(InSitu); h.columnWaterConcentration=get(Column);
+        h.inSituWaterConcentration=get(InSitu);
         for(size_t i=0;i<tec.size();++i) if(auto value=tec[i].nearest(time)) h.tec[i]=*value;
         return h;
     }

@@ -256,7 +256,7 @@ int main(int argc, char **argv)
     std::atexit(restoreCursorPosition);
     QCursor::setPos(application.primaryScreen()->availableGeometry().bottomRight()-QPoint(1,1));
 
-    QSettings settings(QStringLiteral("VaporView"), QStringLiteral("MainWindow"));
+    QSettings settings(QStringLiteral("VaporViewImprove"), QStringLiteral("MainWindow"));
     settings.setValue(QStringLiteral("dark_theme_enabled"), false);
     settings.setValue(QStringLiteral("font_scale_percent"), 100);
     settings.setValue(QStringLiteral("recording_directory"), settingsDirectory.path());
@@ -543,7 +543,7 @@ int main(int argc, char **argv)
             "Esc closes the title menu and restores focus to titleBarMenuButton");
 
     auto storedFontScalePercent = []() {
-        QSettings storedSettings(QStringLiteral("VaporView"), QStringLiteral("MainWindow"));
+        QSettings storedSettings(QStringLiteral("VaporViewImprove"), QStringLiteral("MainWindow"));
         storedSettings.sync();
         return storedSettings.value(QStringLiteral("font_scale_percent"), 0).toInt();
     };

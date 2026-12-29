@@ -49,7 +49,7 @@ inline bool serialPortListContains(const QStringList& ports, const QString& port
 
 inline QStringList rememberedSerialPortHistory()
 {
-    QSettings settings(QStringLiteral("VaporView"), QStringLiteral("SerialPortHistory"));
+    QSettings settings(QStringLiteral("VaporViewImprove"), QStringLiteral("SerialPortHistory"));
     return settings.value(QStringLiteral("ports")).toStringList();
 }
 
@@ -74,7 +74,7 @@ inline void rememberSerialPort(const QString& port)
         return;
     }
     history.push_back(normalized);
-    QSettings settings(QStringLiteral("VaporView"), QStringLiteral("SerialPortHistory"));
+    QSettings settings(QStringLiteral("VaporViewImprove"), QStringLiteral("SerialPortHistory"));
     setPersistentSetting(settings, QStringLiteral("ports"), history);
 }
 

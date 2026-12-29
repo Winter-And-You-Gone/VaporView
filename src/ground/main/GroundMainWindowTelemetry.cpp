@@ -19,7 +19,7 @@ void MainWindow::clearFlightMeasurements()
 
 void MainWindow::noteFlightTec(const VaporView::TemperatureControllerData& data)
 {
-    for (size_t i=0;i<data.channels.size();++i) {
+    for (size_t i=0;i<state_->flight_measurements_.tec.size();++i) {
         const auto& ch=data.channels[i];
         state_->flight_measurements_.tec[i].add(ch.sample_time_us,
             {float(ch.measured_temperature_c),float(ch.target_temperature_c),float(ch.output_percent),ch.output_enabled});
@@ -63,24 +63,6 @@ void MainWindow::onRemoteBasicTelemetryUpdated(const VaporView::TelemetryBasic& 
             state_->is_english_ ? QStringLiteral("Remote Sky")
                                 : QStringLiteral("天空端远程"));
     }
-    if (hasFlag(VaporView::BasicHasLidar) && std::isfinite(telemetry.lidar_distance_m) && telemetry.lidar_distance_m >= 0)
-    {
-        state_->lidar_from_raw_fpga_ = false;
-        state_->current_lidar_ = {};
-        state_->current_lidar_.valid = true;
-        state_->current_lidar_.timestamp = now;
-        state_->current_lidar_.distance_m = telemetry.lidar_distance_m;
-        if (hasFlag(VaporView::BasicHasLegacyLidarStrength))
-        {
-            state_->current_lidar_.legacy_signal_strength = telemetry.legacy_lidar_signal_strength;
-        }
-    }
-    else if (!realRelay || !state_->lidar_from_raw_fpga_)
-    {
-        state_->current_lidar_ = {};
-        state_->current_lidar_.error_message = remoteNoDataText(state_->is_english_).toStdString();
-    }
-
     if (!realRelay && hasFlag(VaporView::BasicHasTemperature) && hasFlag(VaporView::BasicHasHumidity)
         && std::isfinite(telemetry.temperature_c) && std::isfinite(telemetry.humidity_percent))
     {
@@ -125,7 +107,6 @@ void MainWindow::onRemoteBasicTelemetryUpdated(const VaporView::TelemetryBasic& 
         };
         publishReceipt(VaporView::SkyDeviceId::Hc2a, state_->current_hc2a_);
         if (state_->ptb_from_raw_fpga_) publishReceipt(VaporView::SkyDeviceId::Ptb, state_->current_ptb_);
-        if (state_->lidar_from_raw_fpga_) publishReceipt(VaporView::SkyDeviceId::Lidar, state_->current_lidar_);
     }
     auto& fields=state_->flight_measurements_.fields;
     if (!realRelay) {
@@ -133,7 +114,6 @@ void MainWindow::onRemoteBasicTelemetryUpdated(const VaporView::TelemetryBasic& 
         if (hasFlag(VaporView::BasicHasHumidity)) fields[FlightMeasurements::Humidity].add(telemetry.environment_sample_us,telemetry.humidity_percent);
     }
     if (hasFlag(VaporView::BasicHasPressure)) fields[FlightMeasurements::Pressure].add(telemetry.pressure_sample_us,telemetry.pressure_hpa);
-    if (hasFlag(VaporView::BasicHasLidar)) fields[FlightMeasurements::Distance].add(telemetry.lidar_sample_us,telemetry.lidar_distance_m);
     if (remoteEpsilon.hasPosition && state_->current_epsilon_.gnss_fix_code>0)
         noteFlightAltitude(telemetry.position_sample_us,telemetry.height_m);
 #ifdef VAPORVIEW_HAS_OSGEARTH
@@ -192,7 +172,6 @@ void MainWindow::readMap3DEnvironment(VaporView::Map3D::Map3DLiveTelemetrySnapsh
     const auto now = SteadyClock::now();
     const auto& hc = state_->current_hc2a_;
     const auto& ptb = state_->current_ptb_;
-    const auto& lidar = state_->current_lidar_;
     auto source = [this](QString sensor, bool raw) {
         if (state_->session_replay_) return sensor + QStringLiteral(" / Session");
         if (raw) return sensor + QStringLiteral(" / FPGA");
@@ -213,12 +192,6 @@ void MainWindow::readMap3DEnvironment(VaporView::Map3D::Map3DLiveTelemetrySnapsh
         s.pressureStale = !fresh(s.pressureAgeMs, environmentTtlMs);
         s.hasPressure = true;
         s.pressureHpa = ptb.pressure_hpa;
-    }
-    if (lidar.valid && std::isfinite(lidar.distance_m) && lidar.distance_m >= 0) {
-        s.lidarAgeMs = receptionAgeMs(lidar.timestamp, now);
-        s.lidarStale = !fresh(s.lidarAgeMs, positionTtlMs);
-        s.hasLidar = true;
-        s.lidarDistanceM = lidar.distance_m;
     }
 }
 
@@ -250,7 +223,6 @@ void MainWindow::readMap3DWater(VaporView::Map3D::Map3DLiveTelemetrySnapshot& s)
         status = reading.status;
     };
     copy(water.inSitu1368, s.hasInSituWater, s.inSituWater, s.inSituAgeMs, s.inSituStale, s.inSituHostTimeMs, s.inSituStatus);
-    copy(water.column816, s.hasColumnWater, s.columnWater, s.columnAgeMs, s.columnStale, s.columnHostTimeMs, s.columnStatus);
 }
 
 VaporView::Map3D::Map3DLiveTelemetrySnapshot MainWindow::map3DLiveTelemetrySnapshot()
@@ -326,7 +298,6 @@ void MainWindow::maybeForwardMap3DSample(const VaporView::EpsilonData& data, qui
         if (s.hasTemperature && !s.temperatureStale) heat.temperatureC = s.temperatureC;
         if (s.hasHumidity && !s.humidityStale) heat.humidityRh = s.humidityRh;
         if (s.hasPressure && !s.pressureStale) heat.pressureHpa = s.pressureHpa;
-        if (s.hasLidar && !s.lidarStale) heat.lidarDistanceM = s.lidarDistanceM;
 
     }
     controller->forwardLiveRenderSample(data, recordTimestampUs, heat);
@@ -433,10 +404,9 @@ void MainWindow::onRemoteTelemetryStatusUpdated(const VaporView::TelemetryStatus
         status.raw_navigation_record_count +
         status.raw_pressure_record_count +
         status.raw_temperature_humidity_record_count +
-        status.raw_distance_record_count +
         status.raw_waveform_record_count +
-        status.raw_laser_temperature_controller_record_count +
-        status.raw_system_temperature_controller_record_count;
+        status.raw_laser_temperature_controller_record_count;
+
     if (!status.session_name.isEmpty() ||
         status.telemetry_record_count > 0 ||
         status.waveform_feature_record_count > 0 ||
@@ -495,19 +465,13 @@ void MainWindow::onRemoteTelemetryStatusUpdated(const VaporView::TelemetryStatus
                 state_->current_hc2a_ = VaporView::Hc2aData();
                 state_->current_hc2a_.error_message = remoteDisconnectedText(state_->is_english_).toStdString();
             }
-            else if (item.device_id == VaporView::SkyDeviceId::Lidar)
+            else if (item.device_id == VaporView::SkyDeviceId::Tec103InSitu)
             {
-                state_->current_lidar_ = VaporView::LidarData();
-                state_->current_lidar_.error_message = remoteDisconnectedText(state_->is_english_).toStdString();
-            }
-            else if (item.device_id == VaporView::SkyDeviceId::Tec103InSitu ||
-                     item.device_id == VaporView::SkyDeviceId::Tec103Remote)
-            {
-                state_->current_temperature_controller_.updateTec103(item.device_id == VaporView::SkyDeviceId::Tec103Remote, {});
+                state_->current_temperature_controller_.updateTec103(false, {});
                 if (state_->rd105_device_session_)
                     state_->rd105_device_session_->setRemoteEndpoints(
                         state_->current_temperature_controller_.endpoints[0].valid,
-                        state_->current_temperature_controller_.endpoints[1].valid);
+                        false);
             }
             else if (item.device_id == VaporView::SkyDeviceId::TemperatureController)
             {
@@ -516,36 +480,6 @@ void MainWindow::onRemoteTelemetryStatusUpdated(const VaporView::TelemetryStatus
                     state_->rd105_device_session_->setRemoteAvailable(false);
                 }
                 invalidateTemperatureControllerDataUi();
-            }
-            else if (item.device_id == VaporView::SkyDeviceId::Ai8TemperatureController)
-            {
-                const bool fpgaConnected = isFpgaRelayPath() &&
-                    homeFpgaDeviceState(VaporView::SkyDeviceId::Ai8TemperatureController) == VaporView::DeviceState::Connected;
-                const bool keepFaultMetadata = item.state == VaporView::DeviceState::Error &&
-                    state_->remote_ai8_fault_metadata_ && state_->remote_sky_controller_ &&
-                    state_->remote_sky_controller_->deviceDataFresh(item.device_id,
-                        QDateTime::currentMSecsSinceEpoch(), isFpgaRelayPath()
-                            ? qMax<qint64>(5000, 3LL * state_->fpga_session_.remoteConfig.ai8.pollIntervalMs) : 3000);
-                if (!isFpgaRelayPath() && state_->ai8_device_session_ && !(keepFaultMetadata && !state_->remote_ai8_system_fault_))
-                {
-                    state_->ai8_device_session_->setRemoteAvailable(false);
-                }
-                if (keepFaultMetadata)
-                    continue;
-                if (isFpgaRelayPath()) state_->home_online_fpga_sensors_.remove(0x46);
-                state_->remote_ai8_fault_metadata_ = false;
-                state_->remote_ai8_system_fault_ = false;
-                if (state_->ai8_temperature_controller_panel_)
-                {
-                    if (!(item.state == VaporView::DeviceState::Error && fpgaConnected))
-                        state_->ai8_temperature_controller_panel_->setBackendConnected(false);
-                    state_->ai8_temperature_controller_panel_->applyLiveData({});
-                }
-                if (state_->ai8_temperature_overview_panel_)
-                {
-                    state_->ai8_temperature_overview_panel_->applyLiveData({});
-                }
-                updateAi8TemperatureTitleStatus();
             }
         }
     }
@@ -569,79 +503,29 @@ void MainWindow::onRemoteTelemetryStatusUpdated(const VaporView::TelemetryStatus
 
 void MainWindow::onRemoteTemperatureControllerStatusUpdated(const VaporView::TemperatureControllerData& controllerData)
 {
-    noteFlightTec(controllerData);
+    auto inSitu = controllerData;
+    inSitu.channels[1] = {};
+    inSitu.endpoints[1] = {};
+    if (inSitu.direct) {
+        inSitu.valid = inSitu.endpoints[0].valid;
+        inSitu.selectTec103(0);
+    }
+    noteFlightTec(inSitu);
     state_->recording_service_->recordTemperatureControllerStatus(
-        VaporView::Ground::Session::GroundRecordingService::currentTimestampUs(),controllerData);
-    state_->current_temperature_controller_ = controllerData;
+        VaporView::Ground::Session::GroundRecordingService::currentTimestampUs(),inSitu);
+    state_->current_temperature_controller_ = inSitu;
     state_->current_temperature_controller_.timestamp = std::chrono::steady_clock::now();
     if (state_->rd105_device_session_)
     {
         state_->rd105_device_session_->setRemoteEndpoints(
             controllerData.direct ? controllerData.endpoints[0].valid : controllerData.valid,
-            controllerData.direct ? controllerData.endpoints[1].valid : controllerData.valid,
+            false,
             state_->is_english_ ? QStringLiteral("Remote Sky") : QStringLiteral("天空端远程"));
     }
     if (state_->device_panel_coordinator_)
     {
         state_->device_panel_coordinator_->updateTemperatureData(state_->current_temperature_controller_);
     }
-}
-
-void MainWindow::onRemoteAi8TemperatureControllerStatusUpdated(
-    const VaporView::Ai8TemperatureControllerProtocol::LiveData& liveData)
-{
-    const bool visibleState = VaporView::Ground::hasVisibleAi8State(liveData);
-    const bool visibleMeasurement = VaporView::Ground::hasVisibleAi8Measurement(liveData);
-    if (!visibleState && !visibleMeasurement &&
-        (liveData.detailedChannel > VaporView::Ground::kAi8DisplayChannels ||
-         std::any_of(liveData.controlStates.begin() + VaporView::Ground::kAi8DisplayChannels,
-                     liveData.controlStates.end(), [](auto state) {
-                         return state != VaporView::Ai8TemperatureControllerProtocol::ChannelControlState::Unknown;
-                     }))) return;
-    if (isFpgaRelayPath()) {
-        if (liveData.mainStatusValid || visibleMeasurement) state_->home_online_fpga_sensors_.insert(0x46);
-        else state_->home_online_fpga_sensors_.remove(0x46);
-    }
-    const bool hasChannelOrStatusMetadata = liveData.mainStatusValid || liveData.alarmStatusValid || visibleState;
-    const bool hasSystemFault = liveData.mainStatusValid && (liveData.mainStatusRaw & 0x100) != 0;
-    state_->remote_ai8_fault_metadata_ = !visibleMeasurement && hasChannelOrStatusMetadata;
-    state_->remote_ai8_system_fault_ = hasSystemFault;
-    if (!state_->ai8_temperature_controller_panel_ && !state_->ai8_temperature_overview_panel_)
-    {
-        return;
-    }
-    const bool relay = isFpgaRelayPath();
-    const QString detail = relay
-        ? (state_->is_english_ ? QStringLiteral("FPGA relay") : QStringLiteral("FPGA 中转"))
-        : (state_->is_english_ ? QStringLiteral("Remote Sky") : QStringLiteral("天空端远程"));
-    if (state_->ai8_temperature_controller_panel_)
-    {
-        if (!relay ||
-            homeFpgaDeviceState(VaporView::SkyDeviceId::Ai8TemperatureController) == VaporView::DeviceState::Connected ||
-            visibleMeasurement || hasChannelOrStatusMetadata)
-            state_->ai8_temperature_controller_panel_->setBackendConnected(true, detail);
-    }
-    if (!relay && state_->ai8_device_session_)
-    {
-        const bool ai8Communicating = visibleMeasurement || (hasChannelOrStatusMetadata && !hasSystemFault);
-        const bool freshRemote = state_->remote_sky_controller_ && state_->remote_sky_controller_->isOpen() &&
-            state_->remote_sky_controller_->deviceDataFresh(
-                VaporView::SkyDeviceId::Ai8TemperatureController, QDateTime::currentMSecsSinceEpoch(), 3000);
-        state_->ai8_device_session_->setRemoteAvailable(
-            remoteDeviceDataValid(VaporView::SkyDeviceId::Ai8TemperatureController, 3000) ||
-                (ai8Communicating && freshRemote),
-            detail);
-    }
-    if (state_->ai8_device_session_) state_->ai8_device_session_->observeControlStates(liveData);
-    if (state_->ai8_temperature_controller_panel_)
-    {
-        state_->ai8_temperature_controller_panel_->applyLiveData(liveData);
-    }
-    if (state_->ai8_temperature_overview_panel_)
-    {
-        state_->ai8_temperature_overview_panel_->applyLiveData(liveData);
-    }
-    updateAi8TemperatureTitleStatus();
 }
 
 void MainWindow::onRemoteCommandAckReceived(const VaporView::CommandAck& ack)

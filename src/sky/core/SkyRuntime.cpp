@@ -225,8 +225,8 @@ TemperatureControllerData temperatureSnapshot(const SkyDeviceManager& manager, q
 {
     auto data = manager.latestTemperatureController();
     if (data.direct) {
-        for (int i = 0; i < 2; ++i) {
-            const auto status = manager.status(i ? SkyDeviceId::Tec103Remote : SkyDeviceId::Tec103InSitu);
+        for (int i = 0; i < 1; ++i) {
+            const auto status = manager.status(SkyDeviceId::Tec103InSitu);
             if (!connectedAndFresh(status, nowUs, 3'000'000ULL) || !data.endpoints[i].valid)
                 data.updateTec103(i, {});
             else
@@ -351,21 +351,11 @@ SkyRuntime::SkyRuntime(const SkyRuntimeOptions& options, QObject *parent)
             [this](quint64 timestampUs, const QByteArray& response) {
                 session_recorder_.recordRawHc2aResponse(timestampUs, response);
             });
-    connect(&device_manager_, &SkyDeviceManager::lidarRawFrameReceived, this,
-            [this](quint64 timestampUs, quint16 protocol, const QByteArray& frame) {
-                session_recorder_.recordRawLidarFrame(timestampUs, protocol, frame);
-            });
     connect(&device_manager_, &SkyDeviceManager::laserTemperatureControllerRawResponseReceived, this,
             [this](quint64 timestampUs, quint16 recordType, const QByteArray& response) {
                 session_recorder_.recordRawLaserTemperatureControllerResponse(timestampUs,
                                                                               recordType,
                                                                               response);
-            });
-    connect(&device_manager_, &SkyDeviceManager::systemTemperatureControllerRawResponseReceived, this,
-            [this](quint64 timestampUs, quint16 recordType, const QByteArray& response) {
-                session_recorder_.recordRawSystemTemperatureControllerResponse(timestampUs,
-                                                                               recordType,
-                                                                               response);
             });
     connect(&device_manager_, &SkyDeviceManager::tcpRawWaveFrameReceived, this,
             [this](quint64 timestampUs,
@@ -378,10 +368,6 @@ SkyRuntime::SkyRuntime(const SkyRuntimeOptions& options, QObject *parent)
             [this](const TemperatureControllerData&) {
                 sendTemperatureControllerStatus();
             });
-    connect(&device_manager_, &SkyDeviceManager::ai8TemperatureControllerDataUpdated, this,
-            [this](const Ai8TemperatureControllerProtocol::LiveData&) {
-                sendAi8TemperatureControllerStatus();
-            });
     connect(&basic_timer_, &QTimer::timeout, this, &SkyRuntime::sendBasicTelemetry);
     connect(&feature_timer_, &QTimer::timeout, this, &SkyRuntime::sendWaveformFeature);
     connect(&waveform_timer_, &QTimer::timeout, this, &SkyRuntime::sendDownsampledWaveform);
@@ -391,10 +377,11 @@ SkyRuntime::SkyRuntime(const SkyRuntimeOptions& options, QObject *parent)
     connect(&navigation_status_timer_, &QTimer::timeout, this, &SkyRuntime::recordNavigationStatus);
     connect(&device_manager_, &SkyDeviceManager::fpgaHarmonicCycleReady, this,
         [this](quint64 t, const auto& stream) {
-            if (fpga_relay_active_) session_recorder_.recordFpgaHarmonics(t, stream);
+            if (fpga_relay_active_ && stream.source == 0x30) session_recorder_.recordFpgaHarmonics(t, stream);
         }, Qt::DirectConnection);
     fpga_feature_stream_=QUuid::createUuid().toString(QUuid::WithoutBraces);
     connect(&device_manager_, &SkyDeviceManager::fpgaAdcCycleReady, this, [this](quint64 t, const auto& stream) {
+        if (stream.source != 0x20) return;
         if (fpga_relay_active_) session_recorder_.recordFpgaAdc(t, stream);
         std::lock_guard lock(fpga_feature_mutex_);
         if (calibration_run_.isEmpty() || calibration_lease_.hasExpired(20000) || stream.source + 0x10 != calibration_channel_) return;
@@ -419,6 +406,7 @@ SkyRuntime::SkyRuntime(const SkyRuntimeOptions& options, QObject *parent)
     });
     connect(&device_manager_, &SkyDeviceManager::fpgaHarmonicCycleReady, this,
         [this](quint64 t,const auto& stream){
+            if (stream.source != 0x30) return;
             auto j=FpgaRemote::encodeCycleFeatureObject(t,stream);
             if(j.isEmpty())return;
             std::lock_guard lock(fpga_feature_mutex_);
@@ -443,7 +431,7 @@ SkyRuntime::SkyRuntime(const SkyRuntimeOptions& options, QObject *parent)
                 j["water_file_sha"] = row["vcal_sha256"];
             }
             if (calibration_run_.isEmpty())
-                latest_fpga_features_[stream.source - 0x30] = std::move(j);
+                latest_fpga_features_[0] = std::move(j);
             else
                 queueFpgaFeatureLocked(std::move(j));
         },Qt::DirectConnection);
@@ -473,12 +461,14 @@ SkyRuntime::SkyRuntime(const SkyRuntimeOptions& options, QObject *parent)
         }
     });
     connect(&device_manager_, &SkyDeviceManager::fpgaSensorUpdated, this, [this](const FpgaSensor::Reading& r) {
+        if (r.source < 0x40 || r.source > 0x44) return;
         sendFrame(MsgType::FpgaSensor, FpgaRemote::encodeSensor(r,r.hostSampleUs ? r.hostSampleUs : currentTimestampUs()));
     });
     connect(&device_manager_,&SkyDeviceManager::internalEnvironmentUpdated,this,[this](const FpgaSensor::Reading& r) {
         sendFrame(MsgType::InternalEnvironment,FpgaRemote::encodeSensor(r,currentTimestampUs()));
     });
     connect(&device_manager_, &SkyDeviceManager::fpgaWaveformUpdated, this, [this](const FpgaWave::CompletedStream& stream) {
+        if (stream.source != 0x20 && stream.source != 0x30) return;
         sendFrame(MsgType::FpgaWaveformPreview, FpgaRemote::encodeWaveformPreview(stream));
     });
 }
@@ -581,7 +571,7 @@ bool SkyRuntime::start()
         config = SkyConfig::defaults();
     }
     if (options_.simulate_data && !QFileInfo::exists(configPath))
-        config.ai8_temperature_controller.enabled = true;
+        config.temperature_controller.enabled = true;
     if (!options_.wave_host.isEmpty())
     {
         config.wave_tcp.host = options_.wave_host;
@@ -595,7 +585,6 @@ bool SkyRuntime::start()
         config.fpga.locator = QStringLiteral("simulation://fpga");
         config.epsilon_rtcm.enabled = false;
         config.hc2a.source = QStringLiteral("hc2a");
-        config.ai8_temperature_controller.enabled = true;
         device_manager_.setFpgaSimulationEnabled(true);
     }
     if (!QFileInfo::exists(configPath) && config.sensor_transport_path == SensorTransportPath::FpgaRelay &&
@@ -631,7 +620,7 @@ bool SkyRuntime::start()
             publishRuntimeLog(LogLevel::Warning,
                               QStringLiteral("telemetry.link"),
                               QStringLiteral("telemetry_link_error"),
-                              QStringLiteral("天空端遥测链路异常。"),
+                              QStringLiteral("天空端数传链路异常。"),
                               {{QStringLiteral("reason_code"), QStringLiteral("TELEMETRY_LINK_ERROR")},
                                {QStringLiteral("system_error"), systemError}});
         });
@@ -667,7 +656,7 @@ bool SkyRuntime::start()
             publishRuntimeLog(LogLevel::Error,
                               QStringLiteral("telemetry.serial"),
                               QStringLiteral("telemetry_serial_port_missing"),
-                              QStringLiteral("无法启动串口遥测：串口名称为空。"),
+                              QStringLiteral("无法启动串口数传：串口名称为空。"),
                               {{QStringLiteral("error_code"), QStringLiteral("TELEMETRY_SERIAL_PORT_MISSING")}});
             return false;
         }
@@ -676,7 +665,7 @@ bool SkyRuntime::start()
             publishRuntimeLog(LogLevel::Error,
                               QStringLiteral("telemetry.serial"),
                               QStringLiteral("telemetry_serial_baud_invalid"),
-                              QStringLiteral("无法启动串口遥测：波特率必须为正整数。"),
+                              QStringLiteral("无法启动串口数传：波特率必须为正整数。"),
                               {{QStringLiteral("error_code"), QStringLiteral("INVALID_BAUD_RATE")},
                                {QStringLiteral("port"), options_.telemetry_port},
                                {QStringLiteral("configured_baud"), options_.telemetry_baud}});
@@ -689,7 +678,7 @@ bool SkyRuntime::start()
             publishRuntimeLog(LogLevel::Error,
                               QStringLiteral("telemetry.serial"),
                               QStringLiteral("telemetry_serial_open_failed"),
-                              QStringLiteral("无法打开天空端遥测串口。"),
+                              QStringLiteral("无法打开天空端数传串口。"),
                               {{QStringLiteral("error_code"), QStringLiteral("TELEMETRY_SERIAL_OPEN_FAILED")},
                                {QStringLiteral("port"), options_.telemetry_port},
                                {QStringLiteral("baud"), options_.telemetry_baud}});
@@ -706,7 +695,7 @@ bool SkyRuntime::start()
             publishRuntimeLog(LogLevel::Error,
                               QStringLiteral("telemetry.tcp"),
                               QStringLiteral("telemetry_tcp_listen_failed"),
-                              QStringLiteral("无法监听天空端 TCP 遥测端点。"),
+                              QStringLiteral("无法监听天空端 TCP 数传端点。"),
                               {{QStringLiteral("error_code"), QStringLiteral("TELEMETRY_TCP_LISTEN_FAILED")},
                                {QStringLiteral("host"), options_.telemetry_host},
                                {QStringLiteral("port"), options_.telemetry_tcp_port}});
@@ -847,14 +836,8 @@ void SkyRuntime::stop()
     {
         std::lock_guard lock(fpga_feature_mutex_);
         if (usesFpgaRelay(device_manager_.config())) {
-            const int firstChannel = next_feature_channel_;
-            for (int offset = 0; offset < 2; ++offset) {
-                const int channel = (firstChannel + offset) % 2;
-                auto& latest = latest_fpga_features_[channel];
-                if (latest.isEmpty()) continue;
-                queueFpgaFeatureLocked(std::exchange(latest, QJsonObject{}), false);
-                next_feature_channel_ = 1 - channel;
-            }
+            auto& latest = latest_fpga_features_[0];
+            if (!latest.isEmpty()) queueFpgaFeatureLocked(std::exchange(latest, QJsonObject{}), false);
         }
         pendingFeatures.swap(fpga_features_);
         fpga_feature_timer_scheduled_.store(false, std::memory_order_relaxed);
@@ -882,11 +865,10 @@ bool SkyRuntime::isRunning() const
 
 bool SkyRuntime::temperatureBusy(SkyDeviceId device) const
 {
-    if (device == SkyDeviceId::Tec103Remote) return !temperature_operations_[1].key.isEmpty();
     if (device == SkyDeviceId::Tec103InSitu || device == SkyDeviceId::TemperatureController)
         return !temperature_operations_[0].key.isEmpty();
     return device == SkyDeviceId::All &&
-        (!temperature_operations_[0].key.isEmpty() || !temperature_operations_[1].key.isEmpty());
+        (!temperature_operations_[0].key.isEmpty());
 }
 
 bool SkyRuntime::connectDevice(SkyDeviceId id, CommandErrorCode *error, const QString& correlationId, const QString& sessionId)
@@ -1064,18 +1046,14 @@ TelemetryStatus SkyRuntime::currentStatus() const
     status.telemetry_record_count = session_recorder_.telemetryRecordCount();
     status.waveform_feature_record_count =
         session_recorder_.waveformFeatureRecordCount() +
-        session_recorder_.temperatureControllerRecordCount() +
-        session_recorder_.ai8TemperatureControllerRecordCount();
+        session_recorder_.temperatureControllerRecordCount();
     status.waveform_snapshot_record_count = session_recorder_.waveformSnapshotRecordCount();
     status.raw_navigation_record_count = session_recorder_.rawNavigationRecordCount();
     status.raw_pressure_record_count = session_recorder_.rawPressureRecordCount();
     status.raw_temperature_humidity_record_count = session_recorder_.rawTemperatureHumidityRecordCount();
-    status.raw_distance_record_count = session_recorder_.rawDistanceRecordCount();
     status.raw_waveform_record_count = session_recorder_.rawWaveformRecordCount();
     status.raw_laser_temperature_controller_record_count =
         session_recorder_.rawLaserTemperatureControllerRecordCount();
-    status.raw_system_temperature_controller_record_count =
-        session_recorder_.rawSystemTemperatureControllerRecordCount();
     const RtcmCorrectionStats rtcmStats = device_manager_.rtcmCorrectionStats();
     status.rtcm_correction_bytes_received = rtcmStats.bytes_received;
     status.rtcm_correction_chunks_received = rtcmStats.chunks_received;
@@ -1107,9 +1085,7 @@ SkyDashboardSnapshot SkyRuntime::dashboardSnapshot() const
     snapshot.epsilon = device_manager_.latestEpsilon();
     snapshot.ptb = device_manager_.latestPtb();
     snapshot.hc2a = device_manager_.latestHc2a();
-    snapshot.lidar = device_manager_.latestLidar();
     snapshot.temperature_controller = temperatureSnapshot(device_manager_, nowUs);
-    snapshot.ai8_temperature_controller = device_manager_.latestAi8TemperatureController();
     snapshot.waveform_feature = device_manager_.latestWaveformFeature();
     const QVector<float> rawWaveform = device_manager_.latestRawWaveform();
     const QVector<float> harmonicWaveform = device_manager_.latestWaveform();
@@ -1122,7 +1098,6 @@ SkyDashboardSnapshot SkyRuntime::dashboardSnapshot() const
                                                : kDefaultEpsilonCallbackRateHz;
     snapshot.ptb_acquisition_rate_hz = config.ptb.frequency_hz;
     snapshot.hc2a_acquisition_rate_hz = config.hc2a.frequency_hz;
-    snapshot.lidar_acquisition_rate_hz = config.lidar.frequency_hz;
     snapshot.wave_tcp_acquisition_rate_hz = device_manager_.waveTcpActualRateHz();
     snapshot.devices_csv_recording_rate_hz = config.telemetry.basic_rate_hz;
     snapshot.raw_wave_recording_rate_hz = snapshot.wave_tcp_acquisition_rate_hz;
@@ -1132,10 +1107,7 @@ SkyDashboardSnapshot SkyRuntime::dashboardSnapshot() const
     snapshot.epsilon_stale = deviceStale(SkyDeviceId::Epsilon, nowUs, 2'000'000ULL);
     snapshot.ptb_stale = deviceStale(SkyDeviceId::Ptb, nowUs, 3'000'000ULL);
     snapshot.hc2a_stale = deviceStale(SkyDeviceId::Hc2a, nowUs, 3'000'000ULL);
-    snapshot.lidar_stale = deviceStale(SkyDeviceId::Lidar, nowUs, 2'000'000ULL);
-    snapshot.temperature_controller_stale = deviceStale(SkyDeviceId::TemperatureController, nowUs, 3'000'000ULL) &&
-        deviceStale(SkyDeviceId::Tec103Remote, nowUs, 3'000'000ULL);
-    snapshot.ai8_temperature_controller_stale = deviceStale(SkyDeviceId::Ai8TemperatureController, nowUs, 3'000'000ULL);
+    snapshot.temperature_controller_stale = deviceStale(SkyDeviceId::TemperatureController, nowUs, 3'000'000ULL);
     snapshot.waveform_stale = deviceStale(SkyDeviceId::WaveTcp, nowUs, 3'000'000ULL);
     return snapshot;
 }
@@ -1199,7 +1171,6 @@ void SkyRuntime::sendBasicTelemetry()
     EpsilonData epsilon = device_manager_.latestEpsilon();
     const PtbData ptb = device_manager_.latestPtb();
     const Hc2aData hc2a = device_manager_.latestHc2a();
-    const LidarData lidar = device_manager_.latestLidar();
 
     TelemetryBasic data;
     data.host_time_us = nowUs;
@@ -1215,16 +1186,13 @@ void SkyRuntime::sendBasicTelemetry()
     data.pressure_hpa = std::numeric_limits<float>::quiet_NaN();
 
     const DeviceStatusItem epsilonStatus = device_manager_.status(SkyDeviceId::Epsilon);
-    const DeviceStatusItem lidarStatus = device_manager_.status(SkyDeviceId::Lidar);
     const DeviceStatusItem hc2aStatus = device_manager_.status(SkyDeviceId::Hc2a);
     const DeviceStatusItem ptbStatus = device_manager_.status(SkyDeviceId::Ptb);
     data.position_sample_us = device_manager_.positionSampleTimeUs();
     if (!data.position_sample_us) data.position_sample_us=epsilonStatus.last_data_time_us;
     data.environment_sample_us=hc2aStatus.last_data_time_us;
     data.pressure_sample_us=ptbStatus.last_data_time_us;
-    data.lidar_sample_us=lidarStatus.last_data_time_us;
     const bool hasEpsilon = epsilon.valid && connectedAndFresh(epsilonStatus, nowUs, 2'000'000ULL);
-    const bool hasLidar = lidar.valid && connectedAndFresh(lidarStatus, nowUs, 2'000'000ULL);
     const bool hasHc2a = hc2a.valid && connectedAndFresh(hc2aStatus, nowUs, 3'000'000ULL);
     const bool hasPtb = ptb.valid && connectedAndFresh(ptbStatus, nowUs, 3'000'000ULL);
 
@@ -1295,11 +1263,6 @@ void SkyRuntime::sendBasicTelemetry()
         }
     }
 
-    if (hasLidar)
-    {
-        data.validity_flags |= BasicHasLidar;
-        data.lidar_distance_m = static_cast<float>(lidar.distance_m);
-    }
 
     if (hasHc2a)
     {
@@ -1322,8 +1285,7 @@ void SkyRuntime::sendBasicTelemetry()
                                            hasPtb,
                                            hc2a,
                                            hasHc2a,
-                                           lidar,
-                                           hasLidar);
+                                           {}, false);
     sendFrame(MsgType::TelemetryBasic, TelemetryCodec::serializeBasicTelemetry(data));
 }
 
@@ -1350,14 +1312,8 @@ void SkyRuntime::sendWaveformFeature()
 {
     if (usesFpgaRelay(device_manager_.config())) {
         std::lock_guard lock(fpga_feature_mutex_);
-        for (int offset = 0; offset < 2; ++offset) {
-            const int channel = (next_feature_channel_ + offset) % 2;
-            auto &latest = latest_fpga_features_[channel];
-            if (latest.isEmpty()) continue;
-            queueFpgaFeatureLocked(std::exchange(latest, QJsonObject{}));
-            next_feature_channel_ = 1 - channel;
-            break;
-        }
+        auto& latest = latest_fpga_features_[0];
+        if (!latest.isEmpty()) queueFpgaFeatureLocked(std::exchange(latest, QJsonObject{}));
         return;
     }
     const quint64 nowUs = currentTimestampUs();
@@ -1537,23 +1493,6 @@ void SkyRuntime::sendTemperatureControllerStatus()
 
 void SkyRuntime::sendAi8TemperatureControllerStatus()
 {
-    const DeviceStatusItem status = device_manager_.status(SkyDeviceId::Ai8TemperatureController);
-    const quint64 nowUs = currentTimestampUs();
-    const auto& config = device_manager_.config();
-    const quint64 maxAgeUs = usesFpgaRelay(config)
-        ? qMax<quint64>(5000000, 3000ULL * config.fpga.configuration.ai8.pollIntervalMs) : 3000000;
-    // This message also carries confirmed alarms when no PV is usable. Failed
-    // polls retain their false validity flags so they can clear older metadata.
-    if ((status.state != DeviceState::Connected && status.state != DeviceState::Error) ||
-        status.last_data_time_us == 0 || nowUs < status.last_data_time_us ||
-        nowUs - status.last_data_time_us > maxAgeUs)
-    {
-        return;
-    }
-    const Ai8TemperatureControllerProtocol::LiveData data = device_manager_.latestAi8TemperatureController();
-    session_recorder_.recordAi8TemperatureControllerStatus(nowUs, data);
-    sendFrame(MsgType::Ai8TemperatureControllerStatus,
-              TelemetryCodec::serializeAi8TemperatureControllerStatus(data));
 }
 
 void SkyRuntime::dispatchFrame(const TelemetryFrame& frame)
@@ -1724,31 +1663,6 @@ void SkyRuntime::submitCommand(const CommandMessage& command,
         });
         return;
     }
-    QJsonObject safetyOperation;
-    if (command.command_id == CommandId::DeviceOperation
-        && TelemetryCodec::parseDeviceOperationRequest(command.payload, safetyRequest)
-        && safetyRequest.device_id == SkyDeviceId::Fpga && safetyRequest.operation == DeviceOperation::FpgaControl
-        && FpgaRemote::parseControl(safetyRequest.payload, safetyOperation)) {
-        const auto op = safetyOperation.value("op").toString();
-        const bool heartbeat = op == "motor_heartbeat";
-        const bool stop = op == "motor" && (safetyOperation.value("action").toInt() == 2
-            || (safetyOperation.value("action").toInt() == 4 && safetyOperation.value("value").toInt() == 0));
-        if (heartbeat || stop) {
-            // Neither safety action waits behind another operation or fills the command replay cache.
-            device_manager_.submitFpgaControl(safetyOperation,
-                [this, command, safetyRequest, heartbeat, completion = std::move(completion)]
-                (CommandErrorCode code, QString error, QJsonObject document) {
-                    SkyCommandResult result;
-                    result.ack = makeAck(command, code);
-                    result.send_status = !heartbeat;
-                    result.send_device_operation_response = true;
-                    result.device_operation_response = {safetyRequest.request_id, safetyRequest.device_id,
-                        safetyRequest.operation, code, error, heartbeat ? QByteArray{} : FpgaRemote::encodeStatus(document)};
-                    completion(result);
-                }, logContext.correlation_id, logContext.session_id);
-            return;
-        }
-    }
     DeviceOperationRequest fpgaIdentity;
     const bool hasFpgaIdentity=command.command_id==CommandId::DeviceOperation &&
         TelemetryCodec::parseDeviceOperationRequest(command.payload,fpgaIdentity) && fpgaIdentity.device_id==SkyDeviceId::Fpga;
@@ -1866,12 +1780,7 @@ void SkyRuntime::submitCommand(const CommandMessage& command,
     const bool fpgaDeviceOperation = command.command_id == CommandId::DeviceOperation &&
         TelemetryCodec::parseDeviceOperationRequest(command.payload, request) &&
         request.device_id == SkyDeviceId::Fpga && request.operation == DeviceOperation::FpgaControl;
-    const bool fpgaAi8Page = command.command_id == CommandId::DeviceOperation &&
-        request.device_id == SkyDeviceId::Ai8TemperatureController &&
-        device_manager_.config().sensor_transport_path == SensorTransportPath::FpgaRelay &&
-        (request.operation == DeviceOperation::ReadParameters || request.operation == DeviceOperation::WriteParameters ||
-         request.operation == DeviceOperation::WriteAi8ParameterChanges);
-    if (fpgaDeviceOperation || fpgaAi8Page || !connectionOperation.isEmpty())
+    if (fpgaDeviceOperation || !connectionOperation.isEmpty())
     {
         QJsonObject operation=connectionOperation;
         QString error;
@@ -1885,10 +1794,10 @@ void SkyRuntime::submitCommand(const CommandMessage& command,
         active_command_callbacks_.push_back(std::move(completion));
         command_request_payloads_.insert(key,requestPayload);
         const quint64 generation=device_command_generation_;
-        auto finish = [this, command, request, key, generation, fpgaDeviceOperation, fpgaAi8Page](CommandErrorCode code, QString error, QByteArray payload) {
+        auto finish = [this, command, request, key, generation, fpgaDeviceOperation](CommandErrorCode code, QString error, QByteArray payload) {
             if (generation != device_command_generation_ || active_command_key_ != key) return;
             SkyCommandResult result; result.ack = makeAck(command, code); result.send_status = true;
-            result.send_device_operation_response = fpgaDeviceOperation || fpgaAi8Page;
+            result.send_device_operation_response = fpgaDeviceOperation;
             result.device_operation_response = {request.request_id, request.device_id, request.operation, code, error, payload};
             command_results_.insert(key,qMakePair(command_clock_.elapsed(),result)); active_command_key_.clear();
             active_command_log_contexts_.clear();
@@ -1896,6 +1805,10 @@ void SkyRuntime::submitCommand(const CommandMessage& command,
             for (const auto& callback:callbacks) callback(result);
         };
         if (operation["op"]=="calibration_waves") {
+            if (operation["wavelength"] != 1368) {
+                finish(CommandErrorCode::InvalidPayload, QStringLiteral("Expected 1368 nm"), {});
+                return;
+            }
             const QString run=operation["run"].toString();
             QString error;
             {
@@ -1912,7 +1825,7 @@ void SkyRuntime::submitCommand(const CommandMessage& command,
                     const QString base=recordingDirectory();
                     calibration_run_.clear();
                     if(calibration_waves_.open(QDir(base).filePath("calibration_evidence"),run,error)) {
-                        calibration_channel_=operation["wavelength"]==816 ? 0x31 : 0x30;
+                        calibration_channel_=0x30;
                         latest_fpga_features_ = {};
                         calibration_run_=run;calibration_lease_.start();
                         emit device_manager_.recordingRawRequested(true);
@@ -1920,17 +1833,6 @@ void SkyRuntime::submitCommand(const CommandMessage& command,
                 }
             }
             finish(error.isEmpty()?CommandErrorCode::Ok:CommandErrorCode::ConfigSaveFailed,error,FpgaRemote::encodeStatus(currentFpgaStatus()));
-        } else if (fpgaAi8Page) {
-            Ai8TemperatureControllerProtocol::PageData page;
-            if (!TelemetryCodec::parseAi8PageData(request.payload, page) ||
-                (request.operation == DeviceOperation::WriteAi8ParameterChanges) != (page.writeFields != 0)) {
-                finish(CommandErrorCode::InvalidPayload, QStringLiteral("Invalid AI-8 parameter page payload."), {});
-                return;
-            }
-            device_manager_.submitFpgaAi8Page(page, request.operation != DeviceOperation::ReadParameters,
-                [finish](CommandErrorCode code, QString detail, const Ai8TemperatureControllerProtocol::PageData& data) {
-                    finish(code, detail, code == CommandErrorCode::Ok ? TelemetryCodec::serializeAi8PageData(data) : QByteArray{});
-                });
         } else {
             device_manager_.submitFpgaControl(operation, [this, finish](CommandErrorCode code, QString error, QJsonObject document) {
                 const auto& config = device_manager_.config();
@@ -1945,13 +1847,14 @@ void SkyRuntime::submitCommand(const CommandMessage& command,
     if (temperatureCommand)
     {
         TemperatureControllerCommand target;
-        if (!TelemetryCodec::parseTemperatureControllerCommand(command.payload, target)) {
+        if (!TelemetryCodec::parseTemperatureControllerCommand(command.payload, target) || target.channel != 1 ||
+            (target.device_id != SkyDeviceId::Tec103InSitu && target.device_id != SkyDeviceId::TemperatureController)) {
             SkyCommandResult result;
             result.ack = makeAck(command, CommandErrorCode::InvalidPayload);
             completion(result);
             return;
         }
-        const int index = target.device_id == SkyDeviceId::Tec103Remote ? 1 : 0;
+        const int index = 0;
         auto& operation = temperature_operations_[index];
         if (!operation.key.isEmpty()) { busy(); return; }
         auto work = device_manager_.prepareTemperatureOperation(command);
@@ -2166,13 +2069,13 @@ SkyCommandResult SkyRuntime::executeCommand(const CommandMessage& command)
     auto temperatureCommand = [&](auto method, bool requireChannel = true) {
         TemperatureControllerCommand request;
         if (!TelemetryCodec::parseTemperatureControllerCommand(command.payload, request) ||
-            (requireChannel && (request.channel < 1 || request.channel > 2)))
+            (requireChannel && request.channel != 1))
         {
             result.ack = makeAck(command, CommandErrorCode::InvalidPayload);
             return result;
         }
-        if (request.device_id != SkyDeviceId::TemperatureController &&
-            request.channel != (request.device_id == SkyDeviceId::Tec103Remote ? 2 : 1)) {
+        if (request.channel != 1 || (request.device_id != SkyDeviceId::TemperatureController &&
+            request.device_id != SkyDeviceId::Tec103InSitu)) {
             result.ack = makeAck(command, CommandErrorCode::InvalidPayload);
             return result;
         }
@@ -2459,75 +2362,8 @@ SkyCommandResult SkyRuntime::executeCommand(const CommandMessage& command)
             result.device_operation_response = response;
             break;
         }
-        if (request.device_id != SkyDeviceId::Ai8TemperatureController)
-        {
-            response.error_code = CommandErrorCode::InvalidDeviceId;
-            response.error_message = QStringLiteral("DeviceOperation only supports AI-8 and EPSILON.");
-            result.ack = makeAck(command, response.error_code);
-            result.device_operation_response = response;
-            break;
-        }
-        Ai8TemperatureControllerProtocol::PageData requestData;
-        if (!TelemetryCodec::parseAi8PageData(request.payload, requestData) ||
-            (request.operation == DeviceOperation::WriteAi8ParameterChanges) != (requestData.writeFields != 0))
-        {
-            response.error_code = CommandErrorCode::InvalidPayload;
-            response.error_message = QStringLiteral("AI-8 page payload is invalid.");
-            result.ack = makeAck(command, response.error_code);
-            result.device_operation_response = response;
-            break;
-        }
-        CommandErrorCode error = CommandErrorCode::Ok;
-        QString errorMessage;
-        Ai8TemperatureControllerProtocol::PageData responseData;
-        bool ok = false;
-        switch (request.operation)
-        {
-        case DeviceOperation::ReadParameters:
-            ok = device_manager_.readAi8Page(requestData.page,
-                                              requestData.selection,
-                                              responseData,
-                                              &error,
-                                              &errorMessage);
-            break;
-        case DeviceOperation::WriteParameters:
-        case DeviceOperation::WriteAi8ParameterChanges:
-            ok = device_manager_.writeAi8Page(requestData,
-                                               responseData,
-                                               &error,
-                                               &errorMessage);
-            break;
-        case DeviceOperation::FactoryReset:
-            ok = device_manager_.restoreAi8FactoryDefaults(requestData.page,
-                                                            requestData.selection,
-                                                            responseData,
-                                                            &error,
-                                                            &errorMessage);
-            break;
-        case DeviceOperation::ReadEpsilonSettings:
-        case DeviceOperation::ApplyEpsilonSettings:
-        case DeviceOperation::RestartEpsilonDevice:
-        case DeviceOperation::CalibrateEpsilonLevel:
-        case DeviceOperation::CalibrateEpsilonAccelerometer:
-        case DeviceOperation::CalibrateEpsilonGyroscope:
-        case DeviceOperation::ReadEpsilonDgnss:
-        case DeviceOperation::ApplyEpsilonDgnss:
-        case DeviceOperation::CalibrateEpsilonMagnetic2D:
-        case DeviceOperation::CalibrateEpsilonMagnetic3D:
-        case DeviceOperation::CancelEpsilonMagneticCalibration:
-        case DeviceOperation::ConfigureEpsilonPacketRates:
-        case DeviceOperation::ConfigureEpsilonMainAntennaLeverArm:
-        case DeviceOperation::ConfigureEpsilonRtcmInput:
-            error = CommandErrorCode::InvalidPayload;
-            errorMessage = QStringLiteral("AI-8 does not support EPSILON DeviceOperation values.");
-            break;
-        }
-        response.error_code = ok ? CommandErrorCode::Ok : error;
-        response.error_message = errorMessage;
-        if (ok)
-        {
-            response.payload = TelemetryCodec::serializeAi8PageData(responseData);
-        }
+        response.error_code = CommandErrorCode::InvalidDeviceId;
+        response.error_message = QStringLiteral("Unsupported device");
         result.ack = makeAck(command, response.error_code);
         result.device_operation_response = response;
         break;
@@ -2740,11 +2576,8 @@ bool SkyRuntime::startSerialPortDetection()
     request.epsilon = {config.epsilon.port, QString::number(config.epsilon.baud_rate)};
     request.ptb = {config.ptb.port, QString::number(config.ptb.baud_rate)};
     request.hc2a = {config.hc2a.port, QString::number(config.hc2a.baud_rate)};
-    request.lidar = {config.lidar.port, QString::number(config.lidar.baud_rate)};
     request.temperatureController = {
         config.temperature_controller.port, QString::number(config.temperature_controller.baud_rate)};
-    request.ai8TemperatureController = {
-        config.ai8_temperature_controller.port, QString::number(config.ai8_temperature_controller.baud_rate)};
     request.pressureProtocol = config.ptb.source.trimmed() == QStringLiteral("bmp390")
         ? VaporView::PressureSensorProtocol::Bmp390Serial
         : VaporView::PressureSensorProtocol::Ptb210;
@@ -2752,9 +2585,6 @@ bool SkyRuntime::startSerialPortDetection()
         ? VaporView::HumiditySensorProtocol::Sht45Serial
         : VaporView::HumiditySensorProtocol::Hc2aRoAscii;
     request.temperatureSlaveAddress = config.temperature_controller.slave_address;
-    request.tecRemote = {config.tec103_remote.port, QString::number(config.tec103_remote.baud_rate)};
-    request.tecRemoteSlaveAddress = config.tec103_remote.slave_address;
-    request.ai8SlaveAddress = config.ai8_temperature_controller.slave_address;
     serial_port_detection_cancel_requested_.store(false);
     const LogContext operationContext = currentLogContext() ? *currentLogContext() : LogContext{};
     serial_port_detection_context_ = operationContext;

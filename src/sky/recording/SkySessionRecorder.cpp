@@ -350,6 +350,8 @@ bool SkySessionRecorder::recordFpgaAdc(quint64 timestamp, const FpgaWave::Comple
 {
     std::lock_guard<std::recursive_mutex> lock(recording_mutex_);
     if (!isRecording() || !isTimestampInsideRecordingWindow(timestamp, recording_start_time_us_, recording_end_time_us_)) return false;
+    // A retired lane is not a storage fault and must not stop the active recording.
+    if (stream.source != 0x20) return false;
     if (harmonic_writer_->continuity.crossesBoundary(stream, fpga_segment_start_us_)) return false;
     const auto bytes = Session::encodeAdc(stream, fpga_segment_);
     if (bytes.isEmpty()) { markStorageFailure(); return false; }
@@ -377,6 +379,8 @@ bool SkySessionRecorder::recordFpgaSnapshot(quint64 timestamp, const QJsonObject
     fpga_snapshot_ = snapshot;
     if (!isRecording()) return false;
     auto document = snapshot;
+    if (document.contains("configuration"))
+        document["configuration"] = FpgaControlConfig::fromJson(snapshot.value("configuration").toObject()).toJson();
     if (Session::startsFpgaSegment(snapshot)) {
         ++fpga_segment_; fpga_segment_start_us_ = Session::harmonicReceptionTimeUs();
     }
@@ -514,26 +518,18 @@ bool SkySessionRecorder::start(const QString& baseDirectory,
     temperature_controller_filename_ = VaporView::Session::sessionPackageFilePath(
         session_directory_,
         packageLayout.laserTemperatureControllerCsvPath);
-    ai8_temperature_controller_filename_ = VaporView::Session::sessionPackageFilePath(
-        session_directory_,
-        packageLayout.systemTemperatureControllerCsvPath);
     basic_record_file_.setFileName(sensor_summary_filename_);
     navigation_status_file_.setFileName(VaporView::Session::sessionPackageFilePath(
         session_directory_, packageLayout.navigationStatusCsvPath));
     feature_record_file_.setFileName(feature_filename_);
     temperature_controller_record_file_.setFileName(temperature_controller_filename_);
-    ai8_temperature_controller_record_file_.setFileName(ai8_temperature_controller_filename_);
     navigation_raw_filename_ = VaporView::Session::sessionPackageFilePath(session_directory_, packageLayout.navigationRawPath);
     pressure_raw_filename_ = VaporView::Session::sessionPackageFilePath(session_directory_, packageLayout.pressureRawPath);
     temperature_humidity_raw_filename_ = VaporView::Session::sessionPackageFilePath(session_directory_, packageLayout.temperatureHumidityRawPath);
-    distance_raw_filename_ = VaporView::Session::sessionPackageFilePath(session_directory_, packageLayout.distanceRawPath);
     waveform_raw_filename_ = VaporView::Session::sessionPackageFilePath(session_directory_, packageLayout.waveformRawPath);
     laser_temperature_controller_raw_filename_ = VaporView::Session::sessionPackageFilePath(
         session_directory_,
         packageLayout.laserTemperatureControllerRawPath);
-    system_temperature_controller_raw_filename_ = VaporView::Session::sessionPackageFilePath(
-        session_directory_,
-        packageLayout.systemTemperatureControllerRawPath);
     waveform_peaks_filename_ = VaporView::Session::sessionPackageFilePath(session_directory_, packageLayout.waveformPeaksCsvPath);
     waveform_peaks_file_.setFileName(waveform_peaks_filename_);
     event_log_filename_ = VaporView::Session::sessionPackageFilePath(session_directory_, packageLayout.eventLogPath);
@@ -545,22 +541,16 @@ bool SkySessionRecorder::start(const QString& baseDirectory,
         !basic_record_file_.open(QIODevice::WriteOnly | QIODevice::Text) ||
         !feature_record_file_.open(QIODevice::WriteOnly | QIODevice::Text) ||
         !temperature_controller_record_file_.open(QIODevice::WriteOnly | QIODevice::Text) ||
-        !ai8_temperature_controller_record_file_.open(QIODevice::WriteOnly | QIODevice::Text) ||
         !waveform_peaks_file_.open(QIODevice::WriteOnly | QIODevice::Text | QIODevice::Truncate) ||
         !event_log_file_.open(QIODevice::WriteOnly | QIODevice::Text | QIODevice::Append) ||
         !error_log_file_.open(QIODevice::WriteOnly | QIODevice::Text | QIODevice::Append) ||
         !openRawDatFile(navigation_raw_file_, navigation_raw_filename_, SessionRawDat::kSourceNavigation, errorMessage) ||
         !openRawDatFile(pressure_raw_file_, pressure_raw_filename_, SessionRawDat::kSourcePressure, errorMessage) ||
         !openRawDatFile(temperature_humidity_raw_file_, temperature_humidity_raw_filename_, SessionRawDat::kSourceTemperatureHumidity, errorMessage) ||
-        !openRawDatFile(distance_raw_file_, distance_raw_filename_, SessionRawDat::kSourceDistance, errorMessage) ||
         !openRawDatFile(waveform_raw_file_, waveform_raw_filename_, SessionRawDat::kSourceWaveform, errorMessage) ||
         !openRawDatFile(laser_temperature_controller_raw_file_,
                         laser_temperature_controller_raw_filename_,
                         SessionRawDat::kSourceLaserTemperatureController,
-                        errorMessage) ||
-        !openRawDatFile(system_temperature_controller_raw_file_,
-                        system_temperature_controller_raw_filename_,
-                        SessionRawDat::kSourceSystemTemperatureController,
                         errorMessage))
     {
         if (errorMessage && errorMessage->isEmpty()) *errorMessage = QStringLiteral("cannot open session files");
@@ -580,10 +570,6 @@ bool SkySessionRecorder::start(const QString& baseDirectory,
     QTextStream temperatureOut(&temperatureOutput);
     temperatureOut << VaporView::Session::laserTemperatureControllerCsvHeader();
 
-    RecordingOutputDevice ai8Output(*storage_, ai8_temperature_controller_record_file_);
-    QTextStream ai8TemperatureOut(&ai8Output);
-    ai8TemperatureOut << VaporView::Session::systemTemperatureControllerCsvHeader();
-
     RecordingOutputDevice peakOutput(*storage_, waveform_peaks_file_);
     QTextStream peakIndexOut(&peakOutput);
     peakIndexOut << VaporView::Session::waveformPeaksCsvHeader();
@@ -591,9 +577,8 @@ bool SkySessionRecorder::start(const QString& baseDirectory,
     basicOut.flush();
     featureOut.flush();
     temperatureOut.flush();
-    ai8TemperatureOut.flush();
     if (basicOut.status() != QTextStream::Ok || featureOut.status() != QTextStream::Ok ||
-        temperatureOut.status() != QTextStream::Ok || ai8TemperatureOut.status() != QTextStream::Ok ||
+        temperatureOut.status() != QTextStream::Ok ||
         peakIndexOut.status() != QTextStream::Ok)
     {
         markStorageFailure();
@@ -609,16 +594,13 @@ bool SkySessionRecorder::start(const QString& baseDirectory,
     navigation_status_gate_.reset();
     waveform_feature_count_ = 0;
     temperature_controller_count_ = 0;
-    ai8_temperature_controller_count_ = 0;
     waveform_file_count_ = 0;
     waveform_points_per_frame_ = 0;
     raw_navigation_record_count_ = 0;
     raw_pressure_record_count_ = 0;
     raw_temperature_humidity_record_count_ = 0;
-    raw_distance_record_count_ = 0;
     raw_waveform_record_count_ = 0;
     raw_laser_temperature_controller_record_count_ = 0;
-    raw_system_temperature_controller_record_count_ = 0;
     native_raw_waveform_record_count_ = 0;
     event_row_count_ = 0;
     error_row_count_ = 0;
@@ -779,8 +761,7 @@ quint64 SkySessionRecorder::temperatureControllerRecordCount() const
 
 quint64 SkySessionRecorder::ai8TemperatureControllerRecordCount() const
 {
-    std::lock_guard<std::recursive_mutex> recordingLock(recording_mutex_);
-    return ai8_temperature_controller_count_;
+    return 0;
 }
 
 quint64 SkySessionRecorder::waveformSnapshotRecordCount() const
@@ -809,8 +790,7 @@ quint64 SkySessionRecorder::rawTemperatureHumidityRecordCount() const
 
 quint64 SkySessionRecorder::rawDistanceRecordCount() const
 {
-    std::lock_guard<std::recursive_mutex> recordingLock(recording_mutex_);
-    return raw_distance_record_count_;
+    return 0;
 }
 
 quint64 SkySessionRecorder::rawWaveformRecordCount() const
@@ -827,8 +807,7 @@ quint64 SkySessionRecorder::rawLaserTemperatureControllerRecordCount() const
 
 quint64 SkySessionRecorder::rawSystemTemperatureControllerRecordCount() const
 {
-    std::lock_guard<std::recursive_mutex> recordingLock(recording_mutex_);
-    return raw_system_temperature_controller_record_count_;
+    return 0;
 }
 
 bool SkySessionRecorder::isTimestampInsideRecordingWindow(quint64 timestampUs,
@@ -898,7 +877,6 @@ void SkySessionRecorder::recordBasicTelemetry(const TelemetryBasic& data)
 {
     std::lock_guard<std::recursive_mutex> recordingLock(recording_mutex_);
     const bool hasEpsilon = (data.validity_flags & (BasicHasEpsilonTime | BasicHasPosition | BasicHasEcef)) != 0;
-    const bool hasLidar = (data.validity_flags & BasicHasLidar) != 0;
     const bool hasTemperatureHumidity =
         (data.validity_flags & BasicHasTemperature) != 0 &&
         (data.validity_flags & BasicHasHumidity) != 0;
@@ -930,10 +908,6 @@ void SkySessionRecorder::recordBasicTelemetry(const TelemetryBasic& data)
     hc2a.temperature = data.temperature_c;
     hc2a.humidity = data.humidity_percent;
 
-    LidarData lidar;
-    lidar.valid = hasLidar;
-    lidar.distance_m = data.lidar_distance_m;
-
     recordDeviceSnapshot(data.host_time_us,
                          data.host_time_us,
                          epsilon,
@@ -942,8 +916,8 @@ void SkySessionRecorder::recordBasicTelemetry(const TelemetryBasic& data)
                          hasPressure,
                          hc2a,
                          hasTemperatureHumidity,
-                         lidar,
-                         hasLidar);
+                         {},
+                         false);
 }
 
 bool SkySessionRecorder::recordNavigationStatus(const Session::NavigationStatusRecord& record)
@@ -1010,7 +984,7 @@ void SkySessionRecorder::recordWaveformFeature(const WaveformFeature& feature)
 {
     std::lock_guard<std::recursive_mutex> recordingLock(recording_mutex_);
     if (!isRecording() ||
-        !feature_record_file_.isOpen() ||
+        feature.channel_id != 4 || !feature_record_file_.isOpen() ||
         !isTimestampInsideRecordingWindow(feature.host_time_us,
                                           recording_start_time_us_,
                                           recording_end_time_us_))
@@ -1046,14 +1020,16 @@ void SkySessionRecorder::recordTemperatureControllerStatus(quint64 hostTimeUs, c
         return;
     }
 
+    if (data.direct && !data.endpoints[0].valid && data.endpoints[1].valid) return;
+    const auto internal = data.direct ? data.endpoints[0].internal : data.internal_temperature_c;
     QStringList row;
-    row.reserve(34);
+    row.reserve(19);
     row << QString::number(hostTimeUs)
-        << boolText(data.valid)
-        << (std::isfinite(data.internal_temperature_c) ? QString::number(data.internal_temperature_c, 'f', 6) : QString())
-        << QString::number(data.error_code);
-    for (const TemperatureControllerChannelData& channel : data.channels)
+        << boolText(data.direct ? data.endpoints[0].valid : data.valid)
+        << (std::isfinite(internal) ? QString::number(internal, 'f', 6) : QString())
+        << QString::number(data.direct ? data.endpoints[0].error : data.error_code);
     {
+        const auto& channel = data.channels[0];
         row << (std::isfinite(channel.target_temperature_c) ? QString::number(channel.target_temperature_c, 'f', 6) : QString())
             << (std::isfinite(channel.measured_temperature_c) ? QString::number(channel.measured_temperature_c, 'f', 6) : QString())
             << (std::isfinite(channel.output_percent) ? QString::number(channel.output_percent, 'f', 6) : QString())
@@ -1076,43 +1052,9 @@ void SkySessionRecorder::recordTemperatureControllerStatus(quint64 hostTimeUs, c
 }
 
 void SkySessionRecorder::recordAi8TemperatureControllerStatus(
-    quint64 hostTimeUs,
-    const Ai8TemperatureControllerProtocol::LiveData& data)
+    quint64, const Ai8TemperatureControllerProtocol::LiveData&)
 {
-    std::lock_guard<std::recursive_mutex> recordingLock(recording_mutex_);
-    if (!isRecording() || !ai8_temperature_controller_record_file_.isOpen())
-    {
-        return;
-    }
-
-    QStringList row;
-    row.reserve(27);
-    row << QString::number(hostTimeUs)
-        << boolText(data.valid);
-    for (double measured : data.measuredC)
-    {
-        row << (std::isfinite(measured) ? QString::number(measured, 'f', 6) : QString());
-    }
-    row << boolText(data.controlStatesValid);
-    for (Ai8TemperatureControllerProtocol::ChannelControlState state : data.controlStates)
-    {
-        row << QString::number(static_cast<quint8>(state));
-    }
-    row << boolText(data.alarmStatusValid);
-    for (quint16 alarmRegister : data.alarmStatusRegisters)
-    {
-        row << QString::number(alarmRegister);
-    }
-    row << boolText(data.mainStatusValid)
-        << QString::number(data.mainStatusRaw)
-        << data.errorMessage;
-
-    const QByteArray bytes = encodeCsvRow(row);
-    if (storage_->write(ai8_temperature_controller_record_file_, bytes.constData(), bytes.size()) != bytes.size()) {
-        markStorageFailure();
-        return;
-    }
-    ++ai8_temperature_controller_count_;
+    // Compatibility entry point: this device is not recorded.
 }
 
 void SkySessionRecorder::recordWaveformSnapshot(quint64 hostTimeUs,
@@ -1195,17 +1137,9 @@ void SkySessionRecorder::recordRawHc2aResponse(quint64 hostTimeUs, const QByteAr
                    response.size());
 }
 
-void SkySessionRecorder::recordRawLidarFrame(quint64 hostTimeUs, quint16 protocol, const QByteArray& frame)
+void SkySessionRecorder::recordRawLidarFrame(quint64, quint16, const QByteArray&)
 {
-    std::lock_guard<std::recursive_mutex> recordingLock(recording_mutex_);
-    writeRawRecord(distance_raw_file_,
-                   raw_distance_record_count_,
-                   SessionRawDat::kSourceDistance,
-                   protocol,
-                   0u,
-                   hostTimeUs,
-                   frame.constData(),
-                   frame.size());
+    // Compatibility entry point: this device is not recorded.
 }
 
 void SkySessionRecorder::recordRawLaserTemperatureControllerResponse(quint64 hostTimeUs,
@@ -1213,6 +1147,7 @@ void SkySessionRecorder::recordRawLaserTemperatureControllerResponse(quint64 hos
                                                                      const QByteArray& response)
 {
     std::lock_guard<std::recursive_mutex> recordingLock(recording_mutex_);
+    if (recordType >= 0x2000) return; // Legacy remote TC1 and common registers.
     writeRawRecord(laser_temperature_controller_raw_file_,
                    raw_laser_temperature_controller_record_count_,
                    SessionRawDat::kSourceLaserTemperatureController,
@@ -1223,19 +1158,9 @@ void SkySessionRecorder::recordRawLaserTemperatureControllerResponse(quint64 hos
                    response.size());
 }
 
-void SkySessionRecorder::recordRawSystemTemperatureControllerResponse(quint64 hostTimeUs,
-                                                                      quint16 recordType,
-                                                                      const QByteArray& response)
+void SkySessionRecorder::recordRawSystemTemperatureControllerResponse(quint64, quint16, const QByteArray&)
 {
-    std::lock_guard<std::recursive_mutex> recordingLock(recording_mutex_);
-    writeRawRecord(system_temperature_controller_raw_file_,
-                   raw_system_temperature_controller_record_count_,
-                   SessionRawDat::kSourceSystemTemperatureController,
-                   recordType,
-                   0u,
-                   hostTimeUs,
-                   response.constData(),
-                   response.size());
+    // Compatibility entry point: this device is not recorded.
 }
 
 void SkySessionRecorder::recordRawTcpWaveFrame(quint64 hostTimeUs,
@@ -1420,7 +1345,6 @@ bool SkySessionRecorder::writeSessionMetadata(const QString& endTimeUtc, QString
     manifest.counts.sensorRows = telemetry_row_count_;
     manifest.counts.navigationStatusRows = navigation_status_rows_;
     manifest.counts.laserTemperatureControllerRows = temperature_controller_count_;
-    manifest.counts.systemTemperatureControllerRows = ai8_temperature_controller_count_;
     manifest.counts.waveformFrames = raw_waveform_record_count_ + harmonicCount;
     manifest.counts.waveformFeatureRows = waveform_feature_count_ + (harmonic_writer_ ? harmonic_writer_->featureCount.load() : 0);
     manifest.counts.eventRows = event_row_count_;
@@ -1428,10 +1352,8 @@ bool SkySessionRecorder::writeSessionMetadata(const QString& endTimeUtc, QString
     manifest.rawRecords.navigation = raw_navigation_record_count_;
     manifest.rawRecords.pressure = raw_pressure_record_count_;
     manifest.rawRecords.temperatureHumidity = raw_temperature_humidity_record_count_;
-    manifest.rawRecords.distance = raw_distance_record_count_;
     manifest.rawRecords.waveform = raw_waveform_record_count_ + harmonicCount;
     manifest.rawRecords.laserTemperatureController = raw_laser_temperature_controller_record_count_;
-    manifest.rawRecords.systemTemperatureController = raw_system_temperature_controller_record_count_;
     return VaporView::Session::writeSessionManifestAtomically(session_metadata_filename_,
                                                               manifest,
                                                               errorMessage);
@@ -1450,14 +1372,11 @@ void SkySessionRecorder::closeFiles()
                         &navigation_status_file_,
                         &feature_record_file_,
                         &temperature_controller_record_file_,
-                        &ai8_temperature_controller_record_file_,
                         &navigation_raw_file_,
                         &pressure_raw_file_,
                         &temperature_humidity_raw_file_,
-                        &distance_raw_file_,
                         &waveform_raw_file_,
                         &laser_temperature_controller_raw_file_,
-                        &system_temperature_controller_raw_file_,
                         &waveform_peaks_file_,
                         &event_log_file_,
                         &error_log_file_})

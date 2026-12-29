@@ -27,17 +27,18 @@ struct DemodSettings {
 };
 
 inline std::mutex demodMutex;
-inline DemodSettings channels[2];
+inline DemodSettings inSituSettings;
 inline DemodSettings settingsFor(int ch)
 {
     std::lock_guard lock(demodMutex);
-    return channels[ch];
+    return ch == 0 ? inSituSettings : DemodSettings{};
 }
 inline void configureChannel(int ch, DemodSettings settings)
 {
     std::lock_guard lock(demodMutex);
-    settings.revision = channels[ch].revision + 1;
-    channels[ch] = settings;
+    if (ch != 0) return;
+    settings.revision = inSituSettings.revision + 1;
+    inSituSettings = settings;
 }
 
 // Projection onto an orthonormal polynomial basis. Edge rows evaluate the
@@ -76,6 +77,7 @@ struct DemodResult {
 template<class H1, class H2>
 DemodResult demodulate(int ch, const DemodSettings& cfg, int n, H1 h1, H2 h2)
 {
+    if (ch != 0) return {};
     const auto [a,b] = cfg.reference.points(n);
     const auto [first,end] = cfg.peak.points(n);
     const int w = cfg.width;
@@ -95,8 +97,7 @@ DemodResult demodulate(int ch, const DemodSettings& cfg, int n, H1 h1, H2 h2)
         if (!std::isfinite(input[i])) return {};
     }
     if (cfg.sg) {
-        thread_local SavitzkyGolay cache[2];
-        auto &sg = cache[ch];
+        thread_local SavitzkyGolay sg;
         sg.prepare(w, cfg.order);
         result.filtered.resize(n);
         for (int i = 0; i < n; ++i) {
@@ -120,7 +121,8 @@ struct TrendResult {
 };
 inline TrendResult trendPeak(const CompletedStream& cycle, double fullPeak)
 {
-    const int ch = cycle.source & 1;
+    if (cycle.source != 0x30) return {};
+    constexpr int ch = 0;
     const auto cfg = settingsFor(ch);
     if (!std::isfinite(fullPeak) || cycle.preview || cycle.partial || !cycle.complete || cycle.overflow ||
         cycle.dliaPoints.size() != cycle.totalPoints) return {cfg.revision};

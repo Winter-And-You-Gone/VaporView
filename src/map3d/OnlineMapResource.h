@@ -25,7 +25,7 @@ struct OnlineMapResource
 inline QSettings onlineMapSettings()
 {
     return QSettings(QSettings::defaultFormat(), QSettings::UserScope,
-                     QStringLiteral("VaporView"), QStringLiteral("Map3D"));
+                     QStringLiteral("VaporViewImprove"), QStringLiteral("Map3D"));
 }
 
 inline QString requestUrlSetting(OnlineMapProvider provider)

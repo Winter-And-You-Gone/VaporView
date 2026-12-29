@@ -46,7 +46,7 @@ int main(int argc,char **argv)
     {
         auto dual = f.project;
         const QSet<QString> subset{dual.stages[0].id, dual.stages[1].id};
-        check(dual.fit(subset).isEmpty(), "historical dual-channel subset fits both wavelengths");
+        check(dual.fit(subset).isEmpty(), "subset fits the in-situ channel");
         CalibrationFileStore store(r.root.path());
         QString error;
         check(store.saveDraft(f.project,&error), qPrintable(error));
@@ -57,32 +57,21 @@ int main(int argc,char **argv)
         r.service->synchronize();
         const CalibrationService::FitSelection selected{dual.id,dual.revision,dual.fits};
         auto mismatched = selected;
-        mismatched.fits[1368] = f.project.fits[1368];
+        mismatched.fits[816] = f.project.fits[1368];
         const auto before = r.service->view().files;
         r.service->generateFile("mixed subsets",mismatched);
         r.service->synchronize();
         check(r.service->view().error && r.service->view().files==before,"mixed historical subsets cannot generate a file");
-        auto historical = f.project;
-        historical.fits = mismatched.fits;
-        check(store.saveDraft(historical,&error),qPrintable(error));
-        r.service->openProject(draft,true);
-        r.service->synchronize();
-        check(r.service->view().project.fits[816].stageIds != r.service->view().project.fits[1368].stageIds,
-              "a historical draft with different per-channel stage sets still opens");
-        r.service->generateFile("implicit mixed subsets");
-        r.service->synchronize();
-        check(r.service->view().error && store.files()==before,
-              "implicit generation also refuses mixed historical subsets without writing");
         r.service->generateFile("paired subset",selected);
         r.service->synchronize();
-        const auto saved = store.read(QDir(store.directory()).filePath("paired subset.vcal"),false,&error);
-        check(saved.valid && saved.project.fits[816].stageIds==dual.fits[816].stageIds &&
-              saved.project.fits[1368].stageIds==dual.fits[816].stageIds,
-              "both saved wavelengths use exactly the preview's stages");
+        const auto saved = store.read(QDir(store.directory()).filePath("1368nm_paired subset.vcal"),false,&error);
+        check(saved.valid && !saved.project.fits.contains(816) &&
+              saved.project.fits[1368].stageIds==dual.fits[1368].stageIds,
+              "saved in-situ fit uses exactly the preview's stages");
         r.service->addStage(500);
         r.service->generateFile("stale preview",selected);
         r.service->synchronize();
-        check(r.service->view().error && !QFileInfo::exists(QDir(store.directory()).filePath("stale preview.vcal")),
+        check(r.service->view().error && !QFileInfo::exists(QDir(store.directory()).filePath("1368nm_stale preview.vcal")),
               "a queued generation rechecks the revision after earlier edits");
     }
     {
@@ -94,11 +83,11 @@ int main(int argc,char **argv)
         auto stages = project["stages"].toArray();
         auto stage = stages.at(0).toObject();
         auto channels = stage["channels"].toObject();
-        auto rows = channels["816"].toArray();
+        auto rows = channels["1368"].toArray();
         auto row = rows.at(0).toObject();
         row["device_identity"] = legacyIdentity;
         rows[0] = row;
-        channels["816"] = rows;
+        channels["1368"] = rows;
         stage["channels"] = channels;
         stages[0] = stage;
         project["stages"] = stages;
@@ -137,8 +126,7 @@ int main(int argc,char **argv)
         QString readError;
         const auto restored = CalibrationProject::fromJson(project.toJson(), &readError);
         check(readError.isEmpty() && restored.outputUnit(1368) == "ppmv" &&
-              restored.outputUnit(816) == WaterCalibrationUnits::integratedColumn &&
-              restored.calculationFit(1368).a == 25 && restored.calculationFit(816).a == 5000,
+              restored.calculationFit(1368).a == 25,
               "historical mixed-unit files round-trip with their original slopes and units");
     }
     Ground::Session::GroundRecordingService recorder;recorder.setCalibrationPolicy(r.service);
@@ -178,13 +166,13 @@ int main(int argc,char **argv)
               r.service->view().locked,"a second recorder gets a stop instruction and preserves the first recorder's lock");
     }
     CalibrationFile next;
-    const auto alternate = CalibrationProject::fromManualFormula("next session", 816, "CL = 3R", &error);
+    const auto alternate = CalibrationProject::fromManualFormula("next session", 1368, "CL = 3R", &error);
     check(CalibrationFileStore(r.root.path()).generate(alternate, "next session", next, &error), "create a different calibration for the next recording");
     r.service->selectFile(next.filename); r.service->synchronize();
     check(!r.service->view().error && r.service->view().selected.filename == f.filename &&
           !r.service->view().nextSelectionName.isEmpty(), "next selection does not replace active session parameters");
     r.service->startStage(0);r.service->synchronize();check(!r.service->view().acquiring,"ordinary Session blocks independent acquisition");
-    auto stream=cycle(816,4,888);check(recorder.recordFpgaHarmonics(1700000000000000ULL,stream),"shared canonical feature recorded");
+    auto stream=cycle(1368,4,888);check(recorder.recordFpgaHarmonics(1700000000000000ULL,stream),"shared canonical feature recorded");
     check(recorder.pause()&&r.service->view().locked,"pause retains calibration lock");
     check(recorder.start(options,nullptr,&error)&&r.service->view().locked,"resume uses original locked parameters");
     check(!recorder.stop().writeFailed&&!r.service->view().locked,"stop drains all workers before releasing lock");
@@ -192,12 +180,12 @@ int main(int argc,char **argv)
           "next selection takes effect on stop");
     const auto rows=read(QDir(dir).filePath("calibration_concentrations.jsonl"));
     const auto row=QJsonDocument::fromJson(rows.trimmed()).object();
-    check(row["valid"].toBool()&&row["initial_concentration"].toDouble()==7500&&row["unit"]==WaterCalibrationUnits::integratedColumn&&row["vcal_sha256"]==f.sha256,"recorded initial concentration traces vcal and parameters");
+    check(row["valid"].toBool()&&row["initial_concentration"].toDouble()==10&&row["unit"]==WaterCalibrationUnits::integratedColumn&&row["vcal_sha256"]==f.sha256,"recorded initial concentration traces vcal and parameters");
     check(row["compensated"] == true && row["compensation_status"] == QStringLiteral("默认温压补偿"),"default unity compensation recorded");
     auto historical=QJsonDocument::fromJson(read(QDir(dir).filePath("calibration_snapshot.json"))).object();
     check(QFile::remove(f.filename),"original file can be removed after Session stop");
     auto original=CalibrationFileStore::decode(QJsonDocument(historical["vcal_document"].toObject()).toJson(QJsonDocument::Compact),false,&error);
-    check(original.valid&&original.project.fits[816].parameters.a==1875 && original.project.outputUnit(1368)==WaterCalibrationUnits::integratedColumn && original.project.cellPathM==37.5,"historical Session remains self-contained without original file");
+    check(original.valid&&original.project.fits[1368].parameters.a==2.5 && original.project.outputUnit(1368)==WaterCalibrationUnits::integratedColumn && original.project.cellPathM==0.1,"historical Session remains self-contained without original file");
     const auto history=readRecordedConcentrations(QDir(dir).filePath("calibration_concentrations.jsonl"));
     check(history.success&&history.rows.size()==1,qPrintable(history.error));
     const auto exportFile=QDir(r.root.path()).filePath("historical-export.json");

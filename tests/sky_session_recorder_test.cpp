@@ -381,29 +381,15 @@ int main(int argc, char *argv[])
     feature.min_value = -0.75f;
     feature.max_value = 1.25f;
     recorder.recordWaveformFeature(feature);
+    auto remote = feature;
+    remote.channel_id = 0x31;
+    recorder.recordWaveformFeature(remote);
     recorder.recordWaveformSnapshot(1000,
                                     900,
                                     QVector<float>{10.0f, 11.0f},
                                     QVector<float>{1.0f, 2.0f, 3.0f, 4.0f});
     VaporView::Ai8TemperatureControllerProtocol::LiveData ai8;
     ai8.valid = true;
-    ai8.controlStatesValid = true;
-    ai8.alarmStatusValid = true;
-    ai8.mainStatusValid = true;
-    ai8.mainStatusRaw = 0x1234;
-    ai8.errorMessage = QStringLiteral("故障 \"AI8\"");
-    for (int index = 0; index < VaporView::Ai8TemperatureControllerProtocol::kChannelCount; ++index)
-    {
-        ai8.measuredC[static_cast<size_t>(index)] = 20.0 + index;
-        ai8.controlStates[static_cast<size_t>(index)] =
-            index % 2 == 0
-                ? VaporView::Ai8TemperatureControllerProtocol::ChannelControlState::ApidOutput
-                : VaporView::Ai8TemperatureControllerProtocol::ChannelControlState::Stopped;
-    }
-    for (int index = 0; index < VaporView::Ai8TemperatureControllerProtocol::kAlarmStatusRegisterCount; ++index)
-    {
-        ai8.alarmStatusRegisters[static_cast<size_t>(index)] = static_cast<quint16>(index + 1);
-    }
     VaporView::TemperatureControllerData dual;
     VaporView::TemperatureControllerCollector collector;
     collector.setRegisterBackend([](uint16_t, uint16_t count, std::vector<uint16_t>& values) {
@@ -415,23 +401,27 @@ int main(int argc, char *argv[])
             std::chrono::system_clock::now().time_since_epoch()).count());
     };
     const auto startUs = wallTimeUs();
-    for (int i : {0, 1}) {
-        require(collector.refreshTc1(), "collect a complete TEC103 register snapshot");
-        dual.updateTec103(i, collector.getLatestData());
-        const auto stamp = dual.channels[i].sample_time_us;
-        require(stamp >= startUs && stamp <= wallTimeUs(),
-                "each collected TC1 has a wall-clock microsecond timestamp");
-    }
+    require(collector.refreshTc1(), "collect a complete TEC103 register snapshot");
+    dual.updateTec103(0, collector.getLatestData());
+    const auto stamp = dual.channels[0].sample_time_us;
+    require(stamp >= startUs && stamp <= wallTimeUs(), "TC1 has a wall-clock microsecond timestamp");
     dual.endpoints[0] = {true, 19.5, 1};
     dual.endpoints[1] = {true, 31.5, 8};
     recorder.recordTemperatureControllerStatus(1250, dual);
+    auto remoteOnly = dual;
+    remoteOnly.endpoints[0] = {};
+    remoteOnly.selectTec103(1);
+    recorder.recordTemperatureControllerStatus(1251, remoteOnly);
     recorder.recordAi8TemperatureControllerStatus(1300, ai8);
+    recorder.recordRawLidarFrame(1300, 1, QByteArray("removed"));
     const QByteArray laserResponse = QByteArray::fromHex("01030411223344");
     const QByteArray systemResponse = QByteArray::fromHex("0103080001000200030004");
     recorder.recordRawLaserTemperatureControllerResponse(
         1400,
         0x0120,
         laserResponse);
+    recorder.recordRawLaserTemperatureControllerResponse(1401, 0x2120, laserResponse);
+    recorder.recordRawLaserTemperatureControllerResponse(1402, 0x3120, laserResponse);
     for (quint16 recordType = 1; recordType <= 4; ++recordType)
     {
         recorder.recordRawSystemTemperatureControllerResponse(
@@ -446,8 +436,8 @@ int main(int argc, char *argv[])
     require(QFileInfo::exists(sessionDir + QStringLiteral("/sensors/sensor_summary.csv")), "sensor summary csv");
     require(QFileInfo::exists(sessionDir + QStringLiteral("/sensors/laser_temperature_controller.csv")),
             "laser temperature controller csv");
-    require(QFileInfo::exists(sessionDir + QStringLiteral("/sensors/system_temperature_controller.csv")),
-            "system temperature controller csv");
+    require(!QFileInfo::exists(sessionDir + QStringLiteral("/sensors/system_temperature_controller.csv")),
+            "no system temperature controller file");
     require(QFileInfo::exists(sessionDir + QStringLiteral("/sensors/waveform_features.csv")), "waveform features csv");
     require(!QFileInfo::exists(sessionDir + QStringLiteral("/waveform_index.csv")), "no waveform index csv");
     require(QFileInfo::exists(sessionDir + QStringLiteral("/logs/event_log.csv")), "event log");
@@ -457,8 +447,8 @@ int main(int argc, char *argv[])
     require(QFileInfo::exists(sessionDir + QStringLiteral("/raw/waveform.dat")), "waveform raw dat");
     require(QFileInfo::exists(sessionDir + QStringLiteral("/raw/laser_temperature_controller.dat")),
             "laser temperature controller raw dat");
-    require(QFileInfo::exists(sessionDir + QStringLiteral("/raw/system_temperature_controller.dat")),
-            "system temperature controller raw dat");
+    require(!QFileInfo::exists(sessionDir + QStringLiteral("/raw/system_temperature_controller.dat")),
+            "no system temperature controller file");
     require(QFileInfo::exists(sessionDir + QStringLiteral("/raw/waveform_peaks.csv")), "waveform peaks csv");
 
     recorder.stop();
@@ -471,15 +461,15 @@ int main(int argc, char *argv[])
     require(deviceLines.at(0) + QLatin1Char('\n') == VaporView::SessionSensorCsv::header(),
             "sky sensor summary uses shared header exactly");
     const QStringList deviceHeaders = deviceLines.at(0).split(',');
-    require(deviceHeaders.size() == 76, "devices csv header column count");
+    require(deviceHeaders.size() == 74, "devices csv header column count");
     require(deviceHeaders.contains(QStringLiteral("gnss_satellites")), "devices csv has satellites");
     require(deviceHeaders.contains(QStringLiteral("imu_acc_x_mps2")), "devices csv has imu accel");
     require(deviceHeaders.contains(QStringLiteral("attitude_source_count")), "devices csv has attitude source count");
     require(deviceHeaders.contains(QStringLiteral("attitude_delta_max_deg")), "devices csv has attitude max delta");
     require(deviceHeaders.contains(QStringLiteral("epsilon_imu_packet_rate_hz")), "devices csv has epsilon packet rates");
-    require(deviceHeaders.contains(QStringLiteral("sdfm300_distance_m")) && !deviceHeaders.contains(QStringLiteral("lidar_signal_strength")), "SDFM300 CSV records distance without fabricated strength");
+    require(!deviceHeaders.contains("sdfm300_distance_m") && !deviceHeaders.contains("sdfm300_valid"), "no lidar fields");
     const QStringList deviceCells = deviceLines.at(1).split(',');
-    require(deviceCells.size() == 76, "devices csv column count");
+    require(deviceCells.size() == 74, "devices csv column count");
     require(deviceCells.at(5) == QStringLiteral("31.230412345"), "latitude csv precision");
     require(deviceCells.at(6) == QStringLiteral("121.473712345"), "longitude csv precision");
     require(deviceCells.at(7) == QStringLiteral("1200.123457"), "height csv precision");
@@ -515,8 +505,6 @@ int main(int argc, char *argv[])
     require(deviceCells.at(71) == QStringLiteral("23.500000"), "temperature csv precision");
     require(deviceCells.at(72) == QStringLiteral("45.250000"), "humidity csv precision");
     require(deviceCells.at(73) == QStringLiteral("900.750000"), "pressure csv precision");
-    require(deviceCells.at(74) == QStringLiteral("120.125000"), "lidar csv precision");
-    require(deviceCells.at(75) == QStringLiteral("true"), "SDFM300 validity csv value");
 
     QFile featuresFile(sessionDir + QStringLiteral("/sensors/waveform_features.csv"));
     require(featuresFile.open(QIODevice::ReadOnly | QIODevice::Text), "open waveform features csv");
@@ -536,37 +524,14 @@ int main(int argc, char *argv[])
             "direct feature CSV preserves the full row including trailing empty fields");
 
     QFile laserFile(sessionDir + QStringLiteral("/sensors/laser_temperature_controller.csv"));
-    require(laserFile.open(QIODevice::ReadOnly) &&
-            laserFile.readAll().contains(QByteArray(",11,true,19.500000,1,") +
-                QByteArray::number(dual.channels[0].sample_time_us) + ",12,true,31.500000,8," +
-                QByteArray::number(dual.channels[1].sample_time_us)),
-            "Sky records two independent TEC103 identities, internal temperatures and errors");
-    QFile ai8File(sessionDir + QStringLiteral("/sensors/system_temperature_controller.csv"));
-    require(ai8File.open(QIODevice::ReadOnly | QIODevice::Text), "open system temperature controller csv");
-    const QStringList ai8Lines = QString::fromUtf8(ai8File.readAll()).trimmed().split('\n');
-    require(ai8Lines.size() == 2, "system temperature controller csv row count");
-    require(ai8Lines.at(0) + QLatin1Char('\n') == VaporView::Session::systemTemperatureControllerCsvHeader(),
-            "system temperature controller csv header");
-    const QStringList ai8Cells = ai8Lines.at(1).split(',');
-    require(ai8Cells.size() == 27, "system temperature controller csv column count");
-    require(ai8Cells.at(0) == QStringLiteral("1300") &&
-                ai8Cells.at(1) == QStringLiteral("true") &&
-                ai8Cells.at(10) == QStringLiteral("true") &&
-                ai8Cells.at(19) == QStringLiteral("true") &&
-                ai8Cells.at(24) == QStringLiteral("true") &&
-                ai8Cells.at(25) == QStringLiteral("4660"),
-            "system temperature controller status fields");
-    require(ai8Cells.at(2) == QStringLiteral("20.000000") &&
-                ai8Cells.at(9) == QStringLiteral("27.000000"),
-            "system temperature controller measured channels");
-    require(ai8Cells.at(11) == QStringLiteral("1") &&
-                ai8Cells.at(12) == QStringLiteral("3"),
-            "system temperature controller control state codes");
-    require(ai8Cells.at(20) == QStringLiteral("1") &&
-                ai8Cells.at(23) == QStringLiteral("4"),
-            "system temperature controller alarm registers");
-    require(ai8Cells.at(26) == QStringLiteral("\"故障 \"\"AI8\"\"\""),
-            "system temperature controller CSV preserves UTF-8 and escaping");
+    require(laserFile.open(QIODevice::ReadOnly), "open TC1 status");
+    const auto laserCsv = laserFile.readAll();
+    require(laserCsv.contains(QByteArray(",11,true,19.500000,1,") + QByteArray::number(dual.channels[0].sample_time_us)) &&
+                !laserCsv.contains("ch2_") && !laserCsv.contains("31.500000") && laserCsv.count(',') == 36,
+            "only the in-situ TC1 status and identity are recorded");
+    require(!QFileInfo::exists(sessionDir + "/raw/distance.dat") && recorder.rawDistanceRecordCount() == 0 &&
+                recorder.ai8TemperatureControllerRecordCount() == 0 && recorder.rawSystemTemperatureControllerRecordCount() == 0,
+            "legacy device callbacks are inert");
 
     QFile peakIndexFile(sessionDir + QStringLiteral("/raw/waveform_peaks.csv"));
     require(peakIndexFile.open(QIODevice::ReadOnly | QIODevice::Text), "open waveform peaks csv");
@@ -606,15 +571,12 @@ int main(int argc, char *argv[])
             "waveform frame count");
     require(counts.value(QStringLiteral("waveform_feature_rows")).toString().toULongLong() == 1,
             "waveform feature row count");
-    require(counts.value(QStringLiteral("system_temperature_controller_rows")).toString().toULongLong() == 1,
-            "system temperature controller row count");
+    require(!counts.contains("system_temperature_controller_rows"), "no AI-8 count");
     const QJsonObject rawFiles = root.value(QStringLiteral("raw_files")).toObject();
     require(rawFiles.value(QStringLiteral("laser_temperature_controller"))
                 .toObject().value(QStringLiteral("records")).toString().toULongLong() == 1,
             "laser temperature controller raw record count");
-    require(rawFiles.value(QStringLiteral("system_temperature_controller"))
-                .toObject().value(QStringLiteral("records")).toString().toULongLong() == 4,
-            "system temperature controller raw record count");
+    require(!rawFiles.contains("system_temperature_controller") && !rawFiles.contains("distance"), "no retired raw sources");
     require(root.value(QStringLiteral("waveform_file_count")).toString().toULongLong() == 1,
             "waveform file count");
     require(rawFiles.value(QStringLiteral("waveform")).toObject().value(QStringLiteral("records")).toString().toULongLong() == 1,
@@ -622,9 +584,7 @@ int main(int argc, char *argv[])
     const QJsonObject paths = root.value(QStringLiteral("paths")).toObject();
     require(paths.value(QStringLiteral("waveform_peaks_csv")).toString() == QStringLiteral("raw/waveform_peaks.csv"),
             "metadata waveform peaks path");
-    require(paths.value(QStringLiteral("system_temperature_controller_csv")).toString() ==
-                QStringLiteral("sensors/system_temperature_controller.csv"),
-            "metadata system temperature controller path");
+    require(!paths.contains("system_temperature_controller_csv") && !paths.contains("distance_raw"), "no retired paths");
 
     QFile eventFile(sessionDir + QStringLiteral("/logs/event_log.csv"));
     require(eventFile.open(QIODevice::ReadOnly | QIODevice::Text), "open event log");
@@ -747,11 +707,5 @@ int main(int argc, char *argv[])
         1,
         0x0120,
         laserResponse);
-    verifyTemperatureRaw(
-        sessionDir + QStringLiteral("/raw/system_temperature_controller.dat"),
-        VaporView::SessionRawDat::kSourceSystemTemperatureController,
-        4,
-        VaporView::SessionRawDat::kRecordTypeSystemTemperatureMeasuredValues,
-        systemResponse);
     return 0;
 }

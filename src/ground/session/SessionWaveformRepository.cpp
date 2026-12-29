@@ -384,6 +384,7 @@ UnifiedRawCatalogResult loadUnifiedRawCatalog(
                 result.status = UnifiedRawCatalogStatus::Error;
                 result.error = QStringLiteral("Invalid ADC waveform header"); return result;
             }
+            if (layout.channel != 0x20) continue;
             auto choice = std::find_if(catalog.fpgaChoices.begin(), catalog.fpgaChoices.end(),
                 [&](const auto& c) { return c.source == layout.channel; });
             if (choice == catalog.fpgaChoices.end()) {
@@ -403,6 +404,7 @@ UnifiedRawCatalogResult loadUnifiedRawCatalog(
                 result.error = QStringLiteral("Failed to read harmonic metadata: %1").arg(filename);
                 return result;
             }
+            if (layout.channel != 0x30) continue;
             for (const int component : {6, 0, 1}) {
                 auto choice = std::find_if(catalog.fpgaChoices.begin(), catalog.fpgaChoices.end(),
                     [&](const auto& c) { return c.source == layout.channel && c.component == component; });
@@ -677,7 +679,7 @@ SessionWaveformCatalogResult SessionWaveformRepository::loadCatalog(
                         const auto fields = line.trimmed().split(',');
                         if (fields.size() != headers.size() || fields[source] != "fpga") continue;
                         const int id = fields[channel].toInt();
-                        if (id == 0x30 || id == 0x31) ++counts[id - 0x30];
+                        if (id == 0x30) ++counts[0];
                     }
                     if (csv.error() == QFileDevice::NoError) result.catalog.recordedPeaks = counts;
                 }
@@ -701,6 +703,7 @@ SessionWaveformCatalogResult SessionWaveformRepository::loadCatalog(
         bool cacheWriteFailed = false;
         if (!VaporView::Session::FpgaSessionArchive::waveforms(metadata.sessionDirectory,
             [&](quint64 host,const auto& wave) {
+                if (wave.source != 0x20 && wave.source != 0x30) return true;
                 const QVector<int> components = wave.source < 0x30 ? QVector<int>{0}
                     : wave.format == 0 ? QVector<int>{6,0,1} : QVector<int>{6,0,1,2,3,4,5};
                 for(int component : components) {
@@ -729,7 +732,7 @@ SessionWaveformCatalogResult SessionWaveformRepository::loadCatalog(
         }
         cacheFile.close();
         // Preserve a separate timeline for every available source/component.
-        for (quint16 source:{0x30,0x31,0x20,0x21}) {
+        for (quint16 source:{0x30,0x20}) {
             const QStringList components{"H2","H1","I1","Q1","I2","Q2","H2/mean(H1)"};
             const QVector<int> order = source < 0x30 ? QVector<int>{0} : QVector<int>{6,0,1,2,3,4,5};
             for(int c : order) {
@@ -803,7 +806,9 @@ SessionWaveformCatalogResult SessionWaveformRepository::loadCatalog(
 bool SessionWaveformRepository::selectFpgaWaveform(SessionWaveformCatalog& catalog,int choice)
 {
     if(choice<0 || choice>=catalog.fpgaChoices.size())return false;
-    const auto& c=catalog.fpgaChoices[choice];catalog.fpgaSource=c.source;catalog.fpgaComponent=c.component;
+    const auto& c=catalog.fpgaChoices[choice];
+    if (c.source && c.source != 0x20 && c.source != 0x30) return false;
+    catalog.fpgaSource=c.source;catalog.fpgaComponent=c.component;
     catalog.fpgaTimestampsUs=c.timestampsUs;catalog.pointsPerFrame=c.pointsPerFrame;catalog.frameCount=c.timestampsUs.size();
     catalog.rawTcpFrames = c.sampleFrames;
     return true;

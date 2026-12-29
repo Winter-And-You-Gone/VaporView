@@ -68,7 +68,7 @@ bool configurationShape(const QJsonValue& value, const QJsonValue& model, const 
 {
     if(key=="sensorParameters") {
         if(!value.isObject())return false;const auto sensors=value.toObject();
-        for(auto it=sensors.begin();it!=sensors.end();++it) {bool ok=false;const auto source=it.key().toUInt(&ok);if(!ok || !sensorSource(int(source)) || !it.value().isObject() || !validSensorParameters(quint16(source),it.value().toObject()))return false;}return true;
+        for(auto it=sensors.begin();it!=sensors.end();++it) {bool ok=false;const auto source=it.key().toUInt(&ok);if(!ok || (source<0x40 || source>0x44) || !it.value().isObject() || !validSensorParameters(quint16(source),it.value().toObject()))return false;}return true;
     }
     if (model.isObject()) {
         if (!value.isObject()) return false;
@@ -110,7 +110,6 @@ bool configurationShapeValid(QJsonObject object)
     if(!object.contains("sensorParameters"))object["sensorParameters"]=QJsonObject{};
     if(!object.contains("adcCnvTicks"))object["adcCnvTicks"]=2;
     if(!object.contains("adcBusyTimeoutTicks"))object["adcBusyTimeoutTicks"]=100;
-    if(object.value("ai8").isObject()) {auto ai=object.value("ai8").toObject();ai.remove("scan");object["ai8"]=ai;}
     if(object.value("channels").isArray()) {auto channels=object.value("channels").toArray();for(int i=0;i<channels.size();++i)if(channels[i].isObject()){auto c=channels[i].toObject();if(!c.contains("expectedPoints"))c["expectedPoints"]=0;if(!c.contains("fragmentPoints"))c["fragmentPoints"]=256;if(!c.contains("cutoffHz"))c["cutoffHz"]=1000;channels[i]=c;}object["channels"]=channels;}
     return configurationShape(object, FpgaControlConfig{}.toJson());
 }
@@ -118,7 +117,7 @@ bool configurationValid(const QJsonObject& object)
 {
     if (!configurationShapeValid(object)) return false;
     const auto c = FpgaControlConfig::fromJson(object);
-    for (int i = 0; i < 2; ++i) if (c.dac[i].minCode > c.dac[i].maxCode || c.dlia[i].outputRateHz > c.adcRateHz) return false;
+    for (int i = 0; i < 1; ++i) if (c.dac[i].minCode > c.dac[i].maxCode || c.dlia[i].outputRateHz > c.adcRateHz) return false;
     return true;
 }
 }
@@ -162,7 +161,7 @@ bool validateControl(const QJsonObject& control, QString *error)
         keys << "run" << "wavelength" << "enabled";
         const QString id=control["run"].toString();
         if(QUuid(id).isNull() || QUuid(id).toString(QUuid::WithoutBraces)!=id || !control["enabled"].isBool() ||
-           (control["wavelength"]!=816 && control["wavelength"]!=1368))return fail();
+           control["wavelength"]!=1368)return fail();
     } else if (op == "connect") {
         keys << "locator" << "backend";
         if (control.contains("recover")) {
@@ -175,7 +174,7 @@ bool validateControl(const QJsonObject& control, QString *error)
         keys << "configuration";
         if (control.contains("section")) {
             keys << "section";
-            if (!control.value("section").isString() || !QStringList{"all","wms","dlia","acquisition","adc","ai8"}.contains(control.value("section").toString())) return fail();
+            if (!control.value("section").isString() || !QStringList{"all","wms","dlia","acquisition","adc"}.contains(control.value("section").toString())) return fail();
         }
         const auto section=control.value("section").toString("all");
         const auto object=control.value("configuration").toObject();
@@ -183,7 +182,7 @@ bool validateControl(const QJsonObject& control, QString *error)
         const auto config=FpgaControlConfig::fromJson(object);
         if((section=="all" || section=="adc" || section=="acquisition") &&
            (config.adcRateHz<1000 || config.adcRateHz>FpgaRates::AdcMaxRequest))return fail();
-        if(section=="all" || section=="wms")for(int ch=0;ch<2;++ch)
+        if(section=="all" || section=="wms")for(int ch=0;ch<1;++ch)
             if(config.wms[ch].updateRateHz>FpgaRates::capacity(config.dac[ch].spiClockHz,6))return fail();
     } else if (op == "acquisition" || op == "wms" || op == "dac" || op == "sensor" || op == "raw") {
         keys << "enabled";
@@ -198,12 +197,12 @@ bool validateControl(const QJsonObject& control, QString *error)
         }
         if (op == "wms" || op == "dac") {
             keys << "channel";
-            if (!integer(control.value("channel"), 0, 1)) return fail();
+            if (!integer(control.value("channel"), 0, 0)) return fail();
         }
         if (op == "sensor") {
             keys << "source";
             const int source = control.value("source").toInt();
-            if (!integer(control.value("source"), 0, 65535) || !(sensorSource(source) || source==0x48 || source==0x49)) return fail();
+            if (!integer(control.value("source"), 0, 65535) || !(FpgaExtensions::liveSensor(source) || source==0x48 || source==0x4a)) return fail();
             if (control.contains("baud") || control.contains("poll_ms") || control.contains("parameters")) {
                 if (!control.value("enabled").toBool()) return fail();
                 auto settings=control;settings["op"]="sensor_config";settings.remove("enabled");
@@ -213,69 +212,46 @@ bool validateControl(const QJsonObject& control, QString *error)
         }
     } else if (op == "sensor_config") {
         keys << "source" << "baud" << "poll_ms" << "parameters";
-        if (!integer(control.value("source"), 0, 65535) || !sensorSource(control.value("source").toInt())) return fail();
+        if (!integer(control.value("source"), 0, 65535) || !FpgaExtensions::liveSensor(control.value("source").toInt())) return fail();
         const int source = control.value("source").toInt();
         if (!control.contains("baud") && !control.contains("poll_ms") && !control.contains("parameters")) return fail();
         if(control.contains("parameters") && (!control.value("parameters").isObject() || !validSensorParameters(quint16(source),control.value("parameters").toObject())))return fail();
         if (control.contains("baud")) {
-            if (source != 0x40 && source != 0x41 && source != 0x42 && source != 0x45) return fail();
+            if (source != 0x40 && source != 0x41 && source != 0x42) return fail();
             if (!integer(control.value("baud"), (source == 0x40 || source == 0x41) ? 1200 : 9600,
                          source == 0x40 ? 19200 : source == 0x41 ? 115200 : 6250000)) return fail();
-            if (source == 0x45 && !isBaudRateSupported(lidarBaudCapabilities(), control.value("baud").toInt())) return fail();
+
         }
         if (control.contains("poll_ms") &&
-            ((source != 0x40 && source != 0x41 && source != 0x43 && source != 0x44 && source != 0x46 && source != 0x4a) ||
+            ((source != 0x40 && source != 0x41 && source != 0x43 && source != 0x44) ||
              !integer(control.value("poll_ms"), source==0x41?100:1, 3600000))) return fail();
     } else if(op=="time" || op=="motor" || op=="sensor_action" || op=="maintenance") {
         keys << "action" << "value";
         if(!integer(control.value("action"),1,33) || !integer(control.value("value"),op=="motor"?-2147483648.0:0,op=="motor"?2147483647.0:4294967295.0))return fail();
         const int a=control.value("action").toInt();const double v=control.value("value").toDouble();
         if(op=="time" && !((a==1 || a==3)?v<=1:a==2?v==0:a==4?(v>=1 && v<=3600000):false))return fail();
-        if(op=="motor" && !((a==1 && std::abs(v)>=1 && std::abs(v)<=MotorMaxPulses) || ((a==2 || a==3) && v==0) || (a==4 && v>=0 && v<=1)))return fail();
-        if(op=="motor" && control.contains("frequency")) {
-            keys << "frequency";
-            if(a!=1 || !integer(control.value("frequency"),MotorMinFrequencyHz,MotorMaxFrequencyHz))return fail();
-        }
+        if(op=="motor" && !((a==2 || a==4) && v==0))return fail();
         if(op=="sensor_action" || op=="maintenance") {
             keys << "source";if(!integer(control.value("source"),0,65535))return fail();const int src=control.value("source").toInt();
-            if(op=="sensor_action" && !(sensorSource(src) && (((a==3 || a==4) && v==0) || (a==5 && src!=0x41))))return fail();
-            if(op=="maintenance" && (!(a==8 || a==9) || v!=0 || !(src==2 || sensorSource(src) || src==0x10 || src==0x11 || src==0x20 || src==0x21 || src==0x30 || src==0x31 || src==0x47)))return fail();
+            if(op=="sensor_action" && !(FpgaExtensions::liveSensor(src) && (((a==3 || a==4) && v==0) || (a==5 && src!=0x41))))return fail();
+            if(op=="maintenance" && (!(a==8 || a==9) || v!=0 || !(src==2 || FpgaExtensions::liveSensor(src) || src==0x10 || src==0x20 || src==0x30)))return fail();
         }
-    } else if(op=="motor_heartbeat") {
-        // Receipt of this message is the live controlling host's lease.
-    } else if(op=="motor_config") {
-        keys << "frequency";
-        if(!integer(control.value("frequency"),MotorMinFrequencyHz,MotorMaxFrequencyHz))return fail();
     } else if(op=="channel_acquisition") {
-        keys << "channel" << "enabled";if(!integer(control.value("channel"),0,1) || !control.value("enabled").isBool())return fail();
+        keys << "channel" << "enabled";if(!integer(control.value("channel"),0,0) || !control.value("enabled").isBool())return fail();
     } else if(op=="stream_config") {
         keys << "mode" << "high_water" << "burst";if(!integer(control.value("mode"),0,1) || !integer(control.value("high_water"),1) || !integer(control.value("burst"),1,65535))return fail();
     } else if(op=="watchdog") {
         keys << "value";if(!integer(control.value("value"),0,3600000) || (control.value("value").toInt()!=0 && control.value("value").toInt()<30000))return fail();
     } else if(op=="uart_exchange") {
         keys << "channel" << "data" << "timeout_ms" << "max_rx" << "quiet_ms";
-        if(!integer(control.value("channel"),1,2) || !control.value("data").isString()
+        if(!integer(control.value("channel"),1,1) || !control.value("data").isString()
             || (control.contains("timeout_ms") && !integer(control.value("timeout_ms"),200,5000))
             || (control.contains("max_rx") && !integer(control.value("max_rx"),1,16384))
             || (control.contains("quiet_ms") && !integer(control.value("quiet_ms"),10,200)))return fail();
         const auto encoded=control.value("data").toString().toLatin1(),data=QByteArray::fromBase64(encoded);
         if(data.toBase64()!=encoded || data.isEmpty() || data.size()>256)return fail();
-    } else if(op=="instrument") {
-        keys << "source" << "action" << "address" << "count" << "data";
-        if(!integer(control.value("source"),0,65535) || (control.value("source").toInt()!=0x46 && control.value("source").toInt()!=0x4a)
-            || !integer(control.value("action"),1,3) || !integer(control.value("address"),0,65535)
-            || !integer(control.value("count"),1,16) || !control.value("data").isString())return fail();
-        const int src=control.value("source").toInt(),action=control.value("action").toInt(),address=control.value("address").toInt(),count=control.value("count").toInt();
-        if(address+count>65536)return fail();
-        const auto encoded=control.value("data").toString().toLatin1(),data=QByteArray::fromBase64(encoded);
-        if(data.toBase64()!=encoded || (action==1?!data.isEmpty():data.size()!=count*2))return fail();
-        if(src==0x46 && (count!=1 || action==3 || !((address<=0x4df) || (address>=0x600 && address<=0x6ef) || (address>=0x800 && address<=0x85f))))return fail();
-        if(src==0x46 && action==2 && ((address>=0x480 && address<0x800) || (address>=0x842 && address<=0x843) || address==0x851 || (address>=0x853 && address<=0x855)))return fail();
-        if(src==0x4a) {
-            if(action==3)return fail();
-            if(action==2)for(int word:{0,1,2,3,7,8,9,12})
-                if(address<=word && address+count>word)return fail();
-        }
+        // Only complete single TEC103 requests; do not allow a TC2 prefix split across exchanges.
+        if(!data.endsWith('@') || data.count('@')!=1 || data.contains('\0') || data.toUpper().contains("TC2:"))return fail();
     } else if(op=="epsilon_mailbox") {
         keys << "kind" << "data" << "target" << "baud" << "timeout_ms";
         if(!integer(control.value("kind"),0,1) || !control.value("data").isString()
@@ -286,30 +262,16 @@ bool validateControl(const QJsonObject& control, QString *error)
         if(data.toBase64()!=encoded || data.isEmpty() || data.size()>1029)return fail();
         if(control.value("kind").toInt()==1) {if(!FpgaExtensions::rtcmFrame(data))return fail();}
         else if(control.value("target").toInt()!=0 || data[0]!='#' || !data.endsWith('\n') || data.contains('\0'))return fail();
-    } else if(op=="ai8_cache") {
-        keys << "channel";if(!integer(control.value("channel"),1,8))return fail();
     } else if(op=="dlia_sos") {
         keys << "channel" << "order" << "hz";
-        if(!integer(control.value("channel"),0,1) || !integer(control.value("order"),2,8) || !integer(control.value("hz"),1))return fail();
+        if(!integer(control.value("channel"),0,0) || !integer(control.value("order"),2,8) || !integer(control.value("hz"),1))return fail();
     } else if(op=="wms_trigger") {
         keys << "channel" << "mode" << "idle";
-        if(!integer(control.value("channel"),0,1) || !integer(control.value("mode"),0,1) || !integer(control.value("idle"),-2147483648.0,2147483647.0))return fail();
+        if(!integer(control.value("channel"),0,0) || !integer(control.value("mode"),0,1) || !integer(control.value("idle"),-2147483648.0,2147483647.0))return fail();
     } else if(op=="pps_snapshot") {
-        keys << "channel";if(!integer(control.value("channel"),0,1))return fail();
+        keys << "channel";if(!integer(control.value("channel"),0,0))return fail();
     } else if(op=="dlia_cutoff") {
-        keys << "channel" << "hz";if(!integer(control.value("channel"),0,1) || !integer(control.value("hz")) || !FpgaExtensions::cutoff(quint32(control.value("hz").toDouble())))return fail();
-    } else if (op == "temperature" || op=="device_temperature") {
-        keys << "celsius";
-        if(op=="device_temperature") {
-            keys << "source" << "channel";
-            if(!integer(control.value("source"),0,65535) || (control.value("source").toInt()!=0x46 && control.value("source").toInt()!=0x4a)
-                || (control.contains("channel") && (!integer(control.value("channel"),1,8) || control.value("source").toInt()!=0x46)))return fail();
-        }
-        const auto v = control.value("celsius");
-        const bool rd105=op=="device_temperature" && control.value("source").toInt()==0x4a;
-        const double scale=rd105?100000.0:10.0;
-        if (!v.isDouble() || !std::isfinite(v.toDouble()) || v.toDouble() < (rd105?-400:-999) || v.toDouble() > (rd105?1000:2147.4) ||
-            std::abs(v.toDouble() * scale - std::round(v.toDouble() * scale)) > 1e-6) return fail();
+        keys << "channel" << "hz";if(!integer(control.value("channel"),0,0) || !integer(control.value("hz")) || !FpgaExtensions::cutoff(quint32(control.value("hz").toDouble())))return fail();
     } else if (op != "save_device_defaults" && op != "restore_device_defaults" && op != "disconnect" && op != "refresh" && op != "discover") return fail();
     for (auto it = control.begin(); it != control.end(); ++it) if (!keys.contains(it.key())) return fail();
     return true;

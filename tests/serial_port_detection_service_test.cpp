@@ -62,10 +62,16 @@ int main()
     require(started->fields.value(QStringLiteral("ui_message")).toString().contains(QStringLiteral("正在探测")),
             "per-probe progress has a localized UI message");
 
+    require(std::count_if(logs.cbegin(), logs.cend(), [](const auto& entry) {
+                return entry.event == QStringLiteral("serial_port_detection_probe_started");
+            }) == 4, "only navigation, pressure, humidity and one TEC are probed");
+
     SerialPortDetectionRequest selectedProbeRequest;
-    selectedProbeRequest.english = false;
-    selectedProbeRequest.ai8TemperatureController = {
-        QStringLiteral("VAPORVIEW_TEST_SELECTED_PORT"), QStringLiteral("256000")};
+    selectedProbeRequest.temperatureController = {
+        QStringLiteral("VAPORVIEW_TEST_SELECTED_PORT"), QStringLiteral("38400")};
+    selectedProbeRequest.ai8TemperatureController = {QStringLiteral("OLD_AI8"), QStringLiteral("19200")};
+    selectedProbeRequest.lidar = {QStringLiteral("OLD_LIDAR"), QStringLiteral("460800")};
+    selectedProbeRequest.tecRemote = {QStringLiteral("OLD_TEC"), QStringLiteral("38400")};
     logs.clear();
     SerialPortDetectionService::detect(
         selectedProbeRequest,
@@ -81,63 +87,12 @@ int main()
     require(selectedStarted->fields.value(QStringLiteral("ui_visibility")).toString() ==
                 QStringLiteral("details"),
             "selected per-probe progress enters the details log view");
-    require(selectedStarted->fields.value(QStringLiteral("baud")).toString() ==
-                QStringLiteral("19200"),
-            "AI-8288 selected probe falls back to the documented default baud");
-    const auto rejectedAi8 = std::find_if(logs.cbegin(), logs.cend(), [](const auto& entry) {
-        return entry.event == QStringLiteral("serial_port_detection_rejected_unsupported_baud") &&
-               entry.fields.value(QStringLiteral("device_key")).toString() == QStringLiteral("ai8") &&
-               entry.fields.value(QStringLiteral("configured_baud")).toString() == QStringLiteral("256000") &&
-               entry.fields.value(QStringLiteral("fallback_baud")).toString() == QStringLiteral("19200") &&
-               entry.fields.value(QStringLiteral("reason_code")).toString() ==
-                   QStringLiteral("UNSUPPORTED_BAUD_RATE");
-    });
-    require(rejectedAi8 != logs.cend(),
-            "AI-8288 auto-detect reports an unsupported configured baud before probing");
-
-    SerialPortDetectionRequest invalidLidarRequest;
-    invalidLidarRequest.english = false;
-    invalidLidarRequest.lidar = {
-        QStringLiteral("VAPORVIEW_TEST_LIDAR_PORT"), QStringLiteral("500000")};
-    logs.clear();
-    SerialPortDetectionService::detect(
-        invalidLidarRequest,
-        []() { return false; },
-        [&](const SerialPortDetectionService::LogEntry& entry) { logs.push_back(entry); });
-    const auto rejectedLidar = std::find_if(logs.cbegin(), logs.cend(), [](const auto& entry) {
-        return entry.event == QStringLiteral("serial_port_detection_rejected_unsupported_baud") &&
-               entry.fields.value(QStringLiteral("device_key")).toString() == QStringLiteral("lidar") &&
-               entry.fields.value(QStringLiteral("configured_baud")).toString() == QStringLiteral("500000") &&
-               entry.fields.value(QStringLiteral("fallback_baud")).toString() == QStringLiteral("460800") &&
-               entry.fields.value(QStringLiteral("reason_code")).toString() ==
-                   QStringLiteral("UNSUPPORTED_BAUD_RATE");
-    });
-    const auto lidarFallbackStarted = std::find_if(logs.cbegin(), logs.cend(), [](const auto& entry) {
-        return entry.event == QStringLiteral("serial_port_detection_probe_started") &&
-               entry.fields.value(QStringLiteral("probe_phase")).toString() == QStringLiteral("selected") &&
-               entry.fields.value(QStringLiteral("device_key")).toString() == QStringLiteral("lidar") &&
-               entry.fields.value(QStringLiteral("baud")).toString() == QStringLiteral("460800");
-    });
-    require(rejectedLidar != logs.cend() && lidarFallbackStarted != logs.cend(),
-            "SDFM300 auto-detect rejects 500000 and probes the legal 460800 default");
-
-    SerialPortDetectionRequest customLidarRequest;
-    customLidarRequest.english = false;
-    customLidarRequest.lidar = {
-        QStringLiteral("VAPORVIEW_TEST_LIDAR_PORT"), QStringLiteral("256000")};
-    logs.clear();
-    SerialPortDetectionService::detect(
-        customLidarRequest,
-        []() { return false; },
-        [&](const SerialPortDetectionService::LogEntry& entry) { logs.push_back(entry); });
-    const auto customLidarStarted = std::find_if(logs.cbegin(), logs.cend(), [](const auto& entry) {
-        return entry.event == QStringLiteral("serial_port_detection_probe_started") &&
-               entry.fields.value(QStringLiteral("probe_phase")).toString() == QStringLiteral("selected") &&
-               entry.fields.value(QStringLiteral("device_key")).toString() == QStringLiteral("lidar") &&
-               entry.fields.value(QStringLiteral("baud")).toString() == QStringLiteral("256000");
-    });
-    require(customLidarStarted != logs.cend(),
-            "SDFM300 auto-detect preserves a legal documented 256000 baud");
+    require(selectedStarted->fields.value(QStringLiteral("device_key")).toString() == QStringLiteral("temperature") &&
+                selectedStarted->fields.value(QStringLiteral("baud")).toString() == QStringLiteral("38400"),
+            "selected probe targets the in-situ TEC");
+    require(std::count_if(logs.cbegin(), logs.cend(), [](const auto& entry) {
+                return entry.event == QStringLiteral("serial_port_detection_probe_started");
+            }) == 1, "legacy selected ports are not probed");
 
     SerialPortDetectionRequest customProbeRequest;
     customProbeRequest.english = false;

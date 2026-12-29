@@ -29,11 +29,8 @@ void MainWindow::initializeGateway()
             {"epsilon", state_->home_epsilon_status_lbl_, state_->home_epsilon_action_btn_},
             {"ptb", state_->home_ptb_status_lbl_, state_->home_ptb_action_btn_},
             {"hc2a", state_->home_hc2a_status_lbl_, state_->home_hc2a_action_btn_},
-            {"lidar", state_->home_lidar_status_lbl_, state_->home_lidar_action_btn_},
-            {isFpgaRelayPath() ? "tec-in-situ" : "temperature", state_->home_temperature_status_lbl_, state_->home_temperature_action_btn_},
-            {"tec_remote", state_->home_tec_remote_lbl_, state_->home_tec_remote_btn_},
+            {"tec-in-situ", state_->home_temperature_status_lbl_, state_->home_temperature_action_btn_},
             {"wave", state_->home_wave_status_lbl_, state_->home_wave_action_btn_},
-            {"ai8_temperature", state_->home_ai8_temperature_status_lbl_, state_->home_ai8_temperature_action_btn_},
             {"bmp390", state_->home_bmp390_status_lbl_, state_->home_bmp390_action_btn_},
             {"sht45", state_->home_sht45_status_lbl_, state_->home_sht45_action_btn_},
             {"motion", state_->home_motion_status_lbl_, state_->home_motion_action_btn_}

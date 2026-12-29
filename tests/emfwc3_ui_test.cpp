@@ -73,7 +73,7 @@ int main(int argc, char **argv)
     QTemporaryDir recordingDirectory;
     check(recordingDirectory.isValid(), "create isolated test recording directory");
     {
-        QSettings settings(QStringLiteral("VaporView"), QStringLiteral("MainWindow"));
+        QSettings settings(QStringLiteral("VaporViewImprove"), QStringLiteral("MainWindow"));
         settings.setValue(QStringLiteral("recording_directory"), recordingDirectory.path());
         settings.setValue(QStringLiteral("font_scale_percent"), 100);
         settings.setValue(QStringLiteral("developer_options_enabled"), true);
@@ -92,7 +92,7 @@ int main(int argc, char **argv)
     const auto motions = reinterpret_cast<int(*)()>(fake.resolve("testMotionCount")); check(reset && motions, "test SDK symbols exist"); reset();
     const auto cemFpmCount = reinterpret_cast<int(*)()>(fake.resolve("testCemFpmCount")); check(cemFpmCount, "motor type counter exists");
     {
-        QSettings settings(QStringLiteral("VaporView"), QStringLiteral("EmFwc3"));
+        QSettings settings(QStringLiteral("VaporViewImprove"), QStringLiteral("EmFwc3"));
         for (int i = 0; i < 3; ++i) settings.setValue(QStringLiteral("motor_type_%1").arg(i), QStringLiteral("EM-FPM"));
     }
     {
@@ -109,34 +109,17 @@ int main(int argc, char **argv)
         auto *configPlus = find<QPushButton>(*page, "emFwc3Plus2");
         auto *homeCard = find<QWidget>(window, "homeMotionCard");
         auto *homeEmCard = find<QWidget>(*homeCard, "homeEmMotorCard");
-        auto *homeStepper = find<QWidget>(*homeCard, "homeStepperMotorCard");
+        check(!homeCard->findChild<QWidget *>("homeStepperMotorCard"), "no optical-path motor card");
         auto *homeEmBody = find<QWidget>(*homeEmCard, "homeEmMotorBody");
-        check(homeEmCard->isAncestorOf(homeMotion) && homeEmCard->isVisible() && homeStepper->isVisible() &&
-              homeEmCard->mapTo(homeCard, QPoint(0, homeEmCard->height())).y() <= homeStepper->mapTo(homeCard, QPoint()).y(),
-              "Home stacks separate EM-FWC3 and stepper cards in the motion card");
-        for (auto *subcard : {homeEmCard, homeStepper}) {
+        check(homeEmCard->isAncestorOf(homeMotion) && homeEmCard->isVisible(),
+              "Home retains its independent EM-FWC3 motion card");
+        {
+            auto *subcard = homeEmCard;
             auto *title = find<QLabel>(*subcard, "epsilonSectionLabel");
             check(subcard->property("epsilonSubcard").toBool() && title->text().contains(QLatin1Char('\n')) &&
                   title->geometry().left() < subcard->width() / 2,
                   "motion subcards use the navigation card treatment with multiline titles on the left");
         }
-        check(!find<QPushButton>(*homeStepper, "fpgaMotorMoveIn")->isEnabled() &&
-              !find<QPushButton>(*homeStepper, "fpgaMotorMoveOut")->isEnabled() &&
-              !homeStepper->findChild<QDoubleSpinBox *>(), "offline home presets are disabled and have no inputs");
-        auto *homeStepperBody = find<QWidget>(*homeStepper, "homeStepperMotorBody");
-        auto *moveOut = find<QPushButton>(*homeStepperBody, "fpgaMotorMoveOut");
-        auto *stepperConfigure = find<QPushButton>(*homeStepperBody, "homeStepperConfigure");
-        check(stepperConfigure->isEnabled() && stepperConfigure->text() == QStringLiteral("设备配置") &&
-              stepperConfigure->geometry().left() > moveOut->geometry().right() &&
-              stepperConfigure->geometry().center().y() == moveOut->geometry().center().y(),
-              "stepper settings remains available offline and sits directly to the right of Move out");
-        auto *homeStepperStatus = find<QLabel>(*homeStepperBody, "fpgaMotorSafetyStatus");
-        auto *homeStepperState = find<QLabel>(*homeStepperBody, "homeStepperMotorState");
-        check(homeStepperState->isVisible() && homeStepperState->text() == QStringLiteral("未连接") &&
-              homeStepperStatus->geometry().top() == homeStepperState->geometry().top() &&
-              homeStepperStatus->geometry().right() < homeStepperState->geometry().left() &&
-              !find<QLabel>(*homeStepperBody, "fpgaMotorProgress")->isVisible(),
-              "offline state sits at the right of the safety status without reserving a progress row");
         auto titleText = find<QLabel>(*homeEmCard, "epsilonSectionLabel")->text();
         check(titleText.remove(QLatin1Char('\n')) == QStringLiteral("衰减片电机"), "the EM subcard uses the attenuator motor title");
         auto *homePort = find<QComboBox>(*homeCard, "homeMotionPort");
@@ -213,10 +196,10 @@ int main(int argc, char **argv)
         check(!homeCard->findChild<QToolButton *>(QStringLiteral("homeMotionConnect")) &&
               !homeCard->findChild<QToolButton *>(QStringLiteral("homeMotionDisconnect")),
               "home card exposes only one connection action");
-        auto *ai8Port = find<QComboBox>(window, "ai8TitlePortCombo");
+        auto *tecPort = find<QComboBox>(window, "temperatureTitlePortCombo");
         check(!homePort->isEditable() && homePort->property("usesSingleLevelPopupMenu").toBool() &&
-              homePort->font().weight() == ai8Port->font().weight() && homePort->height() == ai8Port->height(),
-              "home serial selector reuses the AI-8 title dropdown presentation");
+              homePort->font().weight() == tecPort->font().weight() && homePort->height() == tecPort->height(),
+              "home serial selector reuses the TEC103 title dropdown presentation");
         for (auto *button : {homeAction, overviewMotionAction})
             check(button->text().isEmpty() && !button->icon().isNull() && !button->toolTip().isEmpty() &&
                   !button->accessibleName().isEmpty(), "home connection actions use labeled accessible icons without visible text");
@@ -233,25 +216,14 @@ int main(int argc, char **argv)
         auto *pages = find<QStackedWidget>(window, "mainPageStack");
         auto *configuration = find<QWidget>(window, "deviceConfigPage");
         auto *homePage = pages->currentWidget();
-        stepperConfigure->click();
-        check(pages->currentWidget() == configuration, "stepper settings opens device configuration");
-        pages->setCurrentWidget(homePage);
         int configurationRequests = 0;
         QObject::connect(homeMotion, &HomeMotionPanel::openConfigurationRequested, &window, [&] { ++configurationRequests; });
         find<QPushButton>(*homeMotion, "homeMotionConfigure")->click();
         check(configurationRequests == 1, "home configuration action emits one navigation request");
         check(pages->currentWidget() == configuration, "home configuration action opens device configuration");
         auto *panel = find<QWidget>(window, "emFwc3ConnectionPanel");
-        auto *emTab = find<QPushButton>(window, "deviceAttenuatorTab");
-        auto *stepperTab = find<QPushButton>(window, "deviceStepperTab");
-        pages->setCurrentWidget(homePage);
-        find<QPushButton>(window, "homeStepperConfigure")->click();
-        check(pages->currentWidget() == configuration && stepperTab->isChecked() && !panel->isVisible(),
-              "home stepper configuration opens the FPGA page");
-        pages->setCurrentWidget(homePage);
-        find<QPushButton>(*homeMotion, "homeMotionConfigure")->click();
-        check(pages->currentWidget() == configuration && emTab->isChecked() && panel->isVisible(),
-              "home attenuator configuration restores the EM-FWC3 page");
+        check(!window.findChild<QPushButton *>("deviceStepperTab") && !window.findChild<QPushButton *>("deviceAttenuatorTab") && panel->isVisible(),
+              "the independent EM-FWC3 connection panel needs no motor selector");
         window.resize(1920, 900);
         until("wide configuration card settles", [&] {
             auto *serial = configuration->findChild<QWidget *>(QStringLiteral("deviceEpsilonPortCombo"));
@@ -325,12 +297,11 @@ int main(int argc, char **argv)
                 epsBottom = std::max(epsBottom, r.bottom());
             }
             const QRect emRect = homeBounds(homeEmCard);
-            const QRect stepperRect = homeBounds(homeStepper);
             const int epsInnerHeight = epsBottom - epsTop + 1;
-            const int motionInnerHeight = stepperRect.bottom() - emRect.top() + 1;
+            const int motionInnerHeight = emRect.height();
             check(std::abs(epsInnerHeight - motionInnerHeight) <= 4 &&
                   std::abs(emRect.top() - epsTop) <= 2 &&
-                  homeCard->height() - stepperRect.bottom() <= 8 &&
+                  homeCard->height() - emRect.bottom() <= 8 &&
                   epsilonGroup->height() - epsBottom <= 8,
                   "navigation and motion subcards align in total height with no excess bottom whitespace");
         }
@@ -354,10 +325,10 @@ int main(int argc, char **argv)
         auto *summary = find<QWidget>(*body, "homeTelemetrySummaryContainer");
         const auto columns = overview->findChildren<QWidget *>(QStringLiteral("homeDeviceColumn"), Qt::FindDirectChildrenOnly);
         check(columns.size() == 2, "overview has two device columns");
-        until("relay motor occupies the last row on the left and fits above both rate sections", [&] {
-            return overviewMotionStatus->parentWidget() == columns.first() &&
-                   overviewMotionAction->parentWidget() == columns.first() &&
-                   overviewMotionStatus->mapTo(overview, QPoint()).y() >= columns.last()->geometry().bottom() &&
+        until("relay motor occupies the last row on the right and fits above the rate sections", [&] {
+            return overviewMotionStatus->parentWidget() == columns.last() &&
+                overviewMotionAction->parentWidget() == columns.last() &&
+                overviewMotionStatus->geometry().center().y() > columns.last()->height() * 3 / 4 &&
                    overviewMotionStatus->mapTo(body, overviewMotionStatus->rect().bottomLeft()).y() < summary->y() &&
                    summary->geometry().bottom() < body->height() &&
                    summary->mapTo(body->parentWidget(), summary->rect().bottomLeft()).y() < body->parentWidget()->contentsRect().bottom();
@@ -365,8 +336,8 @@ int main(int argc, char **argv)
         check(page->session()->state().connected && find<QPushButton>(*panel, "emFwc3Disconnect")->isEnabled(), "USB session stays available in FPGA mode");
         transport->setCurrentIndex(transport->findData(QStringLiteral("direct_devices")));
         QApplication::processEvents(); check(page->session()->state().connected, "returning to Direct preserves USB connection");
-        check(overviewMotionStatus->parentWidget() == columns.first() && overviewMotionAction->parentWidget() == columns.first(),
-              "direct mode places the eleventh device in the left column");
+        check(overviewMotionStatus->parentWidget() == columns.last() && overviewMotionAction->parentWidget() == columns.last(),
+              "direct mode places the eighth device in the right column");
         window.resize(1600, 850);
         pages->setCurrentWidget(configuration); QApplication::processEvents();
         check(configuration->isAncestorOf(panel) && pages->indexOf(page) == -1 && pages->count() == 7,

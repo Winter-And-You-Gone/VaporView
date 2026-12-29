@@ -56,18 +56,15 @@ void testRecordedConcentrationReplay()
               "record software-test cycle for replay");
     };
     record(150000, 1368, 8, 2); // The first valid row is in-situ.
-    record(300000, 816, 6, 1); // 30000 ppmv·m, written before the older 816 nm cycle
-    record(0, 816, 2, 3); // 10000 ppmv·m
-    record(175000, 816, 9, 4); // extrapolated to 45000 ppmv·m
-    record(750000, 1368, 4, 5); // 10000 ppmv·m
+    record(750000, 1368, 4, 5); // 10 ppmv·m
     check(!recorder.stop().writeFailed, "seal calibrated replay Session");
 
     const double missing = std::numeric_limits<double>::quiet_NaN();
     struct Expected { quint64 time; double column; double inSitu; };
     const std::vector<Expected> expected{
-        {base - 1, 10000, 20}, {base, 10000, 20}, {base + 150000, 45000, 20},
-        {base + 200000, 45000, 20}, {base + 299999, 30000, 20}, {base + 300000, 30000, 20},
-        {base + 500000, 30000, missing}, {base + 500001, missing, missing}, {base + 750000, missing, 10},
+        {base - 1, missing, 20}, {base, missing, 20}, {base + 150000, missing, 20},
+        {base + 200000, missing, 20}, {base + 299999, missing, 20}, {base + 300000, missing, 20},
+        {base + 500000, missing, missing}, {base + 500001, missing, missing}, {base + 750000, missing, 10},
         {0, missing, missing}};
     std::vector<quint64> times;
     std::vector<VaporView::Geo::TrajectoryRenderSample> samples(expected.size());
@@ -79,18 +76,18 @@ void testRecordedConcentrationReplay()
     samples[0].navigation.recordTimestampUs = base; // explicit standard row time has precedence
     samples[6].navigation.recordTimestampUs = times[6];
     times[6] = 0; // use the navigation host time when the explicit timestamp is absent
-    QString unit, warning;
+    QString unit, warning, inSituUnit;
     constexpr quint64 window = 200000;
     constexpr std::uint32_t epoch = 7;
-    check(attachRecordedConcentrationsToSamples(session, times, samples, unit, warning, window, epoch),
+    check(attachRecordedConcentrationsToSamples(session, times, samples, unit, warning, window, epoch, &inSituUnit),
           "validated replay has matches");
-    expect(unit == QStringLiteral("ppmv·m") && warning.isEmpty(), "replay returns the recorded unit on a match");
+    expect(unit.isEmpty() && inSituUnit == QStringLiteral("ppmv·m") && warning.isEmpty(), "replay returns the recorded unit on a match");
     const auto same = [](double actual, double wanted) {
         return std::isnan(wanted) ? std::isnan(actual) : std::abs(actual - wanted) < 1e-9;
     };
     for (std::size_t i = 0; i < samples.size(); ++i) {
         const auto& heat = samples[i].heat;
-        expect(same(heat.columnWaterConcentration, expected[i].column), "816 nm uses the nearest reading, including an extrapolated measurement");
+        expect(same(heat.columnWaterConcentration, expected[i].column), "no remote values are attached to trajectory samples");
         expect(same(heat.inSituWaterConcentration, expected[i].inSitu), "1368 nm has its own host-time series");
         const bool matched = std::isfinite(expected[i].column) || std::isfinite(expected[i].inSitu);
         expect(heat.calibrationEpoch == (matched ? epoch : 0) && heat.peak == 9876,
@@ -112,7 +109,7 @@ void testRecordedConcentrationReplay()
 
     const QString jsonl = QDir(session).filePath("calibration_concentrations.jsonl");
     auto lines = read(jsonl).trimmed().split('\n');
-    check(lines.size() == 5, "five real recorder rows including the quality rejection");
+    check(lines.size() == 2, "only in-situ recorder rows are present");
     auto changed = QJsonDocument::fromJson(lines.last()).object();
     changed["initial_concentration"] = 999;
     lines.last() = QJsonDocument(changed).toJson(QJsonDocument::Compact);
@@ -137,7 +134,7 @@ int main(int argc, char **argv)
     const auto second = recordSession(temp.filePath("second"), 2);
     const auto third = recordSession(temp.filePath("third"), 3);
     const auto repeated = recordSession(temp.filePath("independent_repeat"), 1);
-    auto data = Dataset::create("SOFTWARE TEST ONLY", 816, 0x31, "ppmv");
+    auto data = Dataset::create("SOFTWARE TEST ONLY", 1368, 0x30, "ppmv");
     data.samples = importSession(first, data, 2, true).samples;
     const auto independent = importSession(repeated, data, 2, true);
     expect(independent.success && independent.samples.size() == 1, "independent measurement with identical peak is retained");
@@ -152,22 +149,22 @@ int main(int argc, char **argv)
         "independent OLS coefficients, R squared and RMSE");
     expect(fit.residuals.size() == 3 && std::abs(fit.residuals[1] - 1.0/3) < 1e-12, "residual direction and input order");
     const auto original = data.samples.first();
-    expect(calculate(atPeak(original, fit.rMin), 816, &fit).valid && calculate(atPeak(original, fit.rMax), 816, &fit).valid,
+    expect(calculate(atPeak(original, fit.rMin), 1368, &fit).valid && calculate(atPeak(original, fit.rMax), 1368, &fit).valid,
         "both exact range boundaries are inclusive");
     for (double peak : {std::nextafter(fit.rMin, -INFINITY), std::nextafter(fit.rMax, INFINITY)}) {
-        const auto result = calculate(atPeak(original, peak), 816, &fit);
+        const auto result = calculate(atPeak(original, peak), 1368, &fit);
         expect(result.valid && result.status == QStringLiteral("有效浓度（默认温压补偿）"), "one ULP outside a boundary is a valid extrapolation");
     }
     auto untraceable = original; untraceable.feature.id.clear(); untraceable.feature.sessionDirectory.clear();
-    expect(!calculate(untraceable, 816, &fit).valid, "no valid concentration without original record provenance");
+    expect(!calculate(untraceable, 1368, &fit).valid, "no valid concentration without original record provenance");
     auto inconsistent = original; inconsistent.feature.peak = 1.5;
-    expect(!calculate(inconsistent, 816, &fit).valid, "typed peak must agree with original feature fields");
+    expect(!calculate(inconsistent, 1368, &fit).valid, "typed peak must agree with original feature fields");
     auto unknown = original; unknown.origin = "measured_without_verification";
-    expect(!calculate(unknown, 816, &fit).valid, "unknown provenance cannot produce a valid result");
+    expect(!calculate(unknown, 1368, &fit).valid, "unknown provenance cannot produce a valid result");
     auto untracedEnvironment = original; untracedEnvironment.environment.temperatureC = 20;
-    expect(!calculate(untracedEnvironment, 816, &fit).valid, "available environmental input requires its snapshot source and timestamp");
+    expect(!calculate(untracedEnvironment, 1368, &fit).valid, "available environmental input requires its snapshot source and timestamp");
     auto noVersion = fit; noVersion.id.clear();
-    expect(!calculate(original, 816, &noVersion).valid, "valid result requires a stable calibration version identity");
+    expect(!calculate(original, 1368, &noVersion).valid, "valid result requires a stable calibration version identity");
 
     const auto filename = temp.filePath("features.csv");
     auto headers = original.feature.headers, fields = original.feature.fields;
@@ -240,19 +237,19 @@ int main(int argc, char **argv)
     expect(!Store(temp.filePath("invalid-library.json")).save(invalidLibrary, &error), "reject non-roundtrippable typed dataset before saving");
 
     data.revision = 1; Library library; library.datasets.append(data);
-    auto v1 = model->fit(data); library.fits.append(v1.fit); library.active[816] = v1.fit.id;
+    auto v1 = model->fit(data); library.fits.append(v1.fit); library.active[1368] = v1.fit.id;
     Store store(temp.filePath("library.json")); check(store.save(library, &error), qPrintable(error));
     const auto oldFitJson = library.fits.first().toJson();
     data.revision = 2; data.samples[0].concentration = 3; data.samples[1].excluded = true;
     auto v2 = model->fit(data); check(v2.success, "edit and exclusion leave two usable concentration points");
-    library.datasets.append(data); library.fits.append(v2.fit); library.active[816] = v2.fit.id;
+    library.datasets.append(data); library.fits.append(v2.fit); library.active[1368] = v2.fit.id;
     check(store.save(library, &error), qPrintable(error));
     Library reopened; check(store.load(reopened, &error), qPrintable(error));
-    expect(reopened.fits.first().toJson() == oldFitJson && reopened.activeFit(816)->id == v2.fit.id,
+    expect(reopened.fits.first().toJson() == oldFitJson && reopened.activeFit(1368)->id == v2.fit.id,
         "edited input and switched version never alter historical parameters");
     expect(v2.fit.sampleCount == 2 && v2.fit.concentrationCount == 2, "excluded samples do not contribute to fit statistics");
-    reopened.active[816].clear(); check(store.save(reopened, &error) && store.load(reopened, &error), "persist disable");
-    expect(!calculate(original, 816, reopened.activeFit(816)).valid, "disabled version does not produce a valid result after reopening");
+    reopened.active[1368].clear(); check(store.save(reopened, &error) && store.load(reopened, &error), "persist disable");
+    expect(!calculate(original, 1368, reopened.activeFit(1368)).valid, "disabled version does not produce a valid result after reopening");
     const auto bytes = read(store.filename()); write(store.filename(), "{broken");
     const auto previousCount = reopened.fits.size();
     expect(!store.load(reopened, &error) && reopened.fits.size() == previousCount, "failed load preserves in-memory history");
@@ -265,13 +262,13 @@ int main(int argc, char **argv)
     options.fpgaConfiguration = {{"backend", "simulator"}};
     check(recorder.start(options), "start lifecycle Session");
     const auto lifecyclePath = recorder.status().sessionDirectory;
-    VaporView::FpgaWave::CompletedStream wave; wave.source = 0x31; wave.totalPoints = 1; wave.complete = true;
+    VaporView::FpgaWave::CompletedStream wave; wave.source = 0x30; wave.totalPoints = 1; wave.complete = true;
     wave.format = 0; wave.cycleId = 7;
     VaporView::FpgaWave::CompletedStream::DliaPoint point; point.hasHarmonics = true; point.h1 = point.h2 = 1;
     wave.dliaPoints.append(point);
     const quint64 timestamp = 1700000000000000ULL;
     check(recorder.recordFpgaHarmonics(timestamp, wave) && recorder.pause(), "first cycle is drained on pause");
-    auto lifecycleData = Dataset::create("LIFECYCLE SOFTWARE TEST", 816, 0x31, "ppmv");
+    auto lifecycleData = Dataset::create("LIFECYCLE SOFTWARE TEST", 1368, 0x30, "ppmv");
     auto batch = importSession(lifecyclePath, lifecycleData, 2, true);
     expect(batch.success && batch.samples.size() == 1, "paused Session exposes exactly its completed cycles");
     lifecycleData.samples = batch.samples;

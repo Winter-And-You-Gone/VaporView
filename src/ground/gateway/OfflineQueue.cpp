@@ -107,6 +107,7 @@ bool OfflineQueue::open(QString *error)
             if (!file.remove()) return fail(error, QStringLiteral("Cannot remove invalid Gateway cache record."));
             continue;
         }
+        item.restored = true;
         entries_.append({item, info.size()});
         bytes_ += info.size();
     }

@@ -6,28 +6,23 @@ void MainWindow::onGlobalRateChanged(const QString& text)
     int rate = parseRate(text);
     const bool skipPtbDeviceRate = state_->device_config_.ptb_rate_combo && isRateUnspecified(state_->device_config_.ptb_rate_combo->currentText());
     const bool skipHc2aDeviceRate = state_->device_config_.hc2a_rate_combo && isRateUnspecified(state_->device_config_.hc2a_rate_combo->currentText());
-    const bool skipLidarDeviceRate = state_->device_config_.lidar_rate_combo && isRateUnspecified(state_->device_config_.lidar_rate_combo->currentText());
     const bool skipTemperatureDeviceRate = state_->device_config_.temperature_rate_combo && isRateUnspecified(state_->device_config_.temperature_rate_combo->currentText());
 
     state_->epsilon_sample_rate_ = std::clamp(rate, 20, 200);
     state_->ptb_sample_rate_ = skipPtbDeviceRate ? kDefaultPtbSampleRateHz : clampPtbSampleRate(rate);
     state_->hc2a_sample_rate_ = skipHc2aDeviceRate ? kDefaultHc2aSampleRateHz : rate;
-    state_->lidar_sample_rate_ = skipLidarDeviceRate ? kDefaultLidarSampleRateHz : std::min(rate, 1000);
     state_->temperature_sample_rate_ = skipTemperatureDeviceRate ? kDefaultTemperatureSampleRateHz : std::min(rate, kMaxTemperatureSampleRateHz);
 
     if (state_->device_config_.ptb_rate_combo) state_->device_config_.ptb_rate_combo->blockSignals(true);
     if (state_->device_config_.hc2a_rate_combo) state_->device_config_.hc2a_rate_combo->blockSignals(true);
-    if (state_->device_config_.lidar_rate_combo) state_->device_config_.lidar_rate_combo->blockSignals(true);
     if (state_->device_config_.temperature_rate_combo) state_->device_config_.temperature_rate_combo->blockSignals(true);
 
     if (state_->device_config_.ptb_rate_combo && !skipPtbDeviceRate) state_->device_config_.ptb_rate_combo->setCurrentText(QString::number(state_->ptb_sample_rate_));
     if (state_->device_config_.hc2a_rate_combo && !skipHc2aDeviceRate) state_->device_config_.hc2a_rate_combo->setCurrentText(text);
-    if (state_->device_config_.lidar_rate_combo && !skipLidarDeviceRate) state_->device_config_.lidar_rate_combo->setCurrentText(QString::number(state_->lidar_sample_rate_));
     if (state_->device_config_.temperature_rate_combo && !skipTemperatureDeviceRate) state_->device_config_.temperature_rate_combo->setCurrentText(QString::number(state_->temperature_sample_rate_));
 
     if (state_->device_config_.ptb_rate_combo) state_->device_config_.ptb_rate_combo->blockSignals(false);
     if (state_->device_config_.hc2a_rate_combo) state_->device_config_.hc2a_rate_combo->blockSignals(false);
-    if (state_->device_config_.lidar_rate_combo) state_->device_config_.lidar_rate_combo->blockSignals(false);
     if (state_->device_config_.temperature_rate_combo) state_->device_config_.temperature_rate_combo->blockSignals(false);
 
     QSettings settings = VaporView::applicationConfigSettings();
@@ -41,13 +36,7 @@ void MainWindow::onGlobalRateChanged(const QString& text)
     configuration.ptbRateHz = state_->ptb_sample_rate_;
     configuration.applyPtbDeviceRate = !skipPtbDeviceRate;
     configuration.hc2aRateHz = state_->hc2a_sample_rate_;
-    configuration.lidarRateHz = state_->lidar_sample_rate_;
-    configuration.applyLidarDeviceRate = !skipLidarDeviceRate;
     configuration.temperatureRateHz = state_->temperature_sample_rate_;
-    configuration.tecRemoteRateHz = state_->local_device_config_.tecRemote.sampleRateHz;
-    configuration.ai8TemperatureRateHz = state_->device_config_.ai8_temperature_rate_combo
-        ? effectiveRateOrDefault(state_->device_config_.ai8_temperature_rate_combo->currentText(), 5, 20)
-        : 5;
     const LocalSampleRateApplyResult rateResult =
         state_->local_connection_controller_->applyRunningSampleRates(configuration);
     const bool epsilonDeviceRateFailed =
@@ -59,8 +48,8 @@ void MainWindow::onGlobalRateChanged(const QString& text)
         publishGroundLog(VaporView::LogLevel::Error,
                          QStringLiteral("device.navigation.command"),
                          QStringLiteral("epsilon_output_rate_command_failed"),
-                         QStringLiteral("EPSILON 输出频率下发失败。"),
-                         {{QStringLiteral("device"), QStringLiteral("EPSILON")},
+                         QStringLiteral("组合导航输出频率下发失败。"),
+                         {{QStringLiteral("device"), QStringLiteral("组合导航")},
                           {QStringLiteral("requested_rate_hz"), state_->epsilon_sample_rate_},
                           {QStringLiteral("error_code"), QStringLiteral("COMMAND_VERIFY_FAILED")},
                           {QStringLiteral("ui_dedupe_key"), QStringLiteral("epsilon:output_rate:command_failed")}});
@@ -99,11 +88,10 @@ void MainWindow::onGlobalRateChanged(const QString& text)
                           {QStringLiteral("epsilon_rate_hz"), state_->epsilon_sample_rate_},
                           {QStringLiteral("ptb_rate_hz"), state_->ptb_sample_rate_},
                           {QStringLiteral("hc2a_rate_hz"), state_->hc2a_sample_rate_},
-                          {QStringLiteral("lidar_rate_hz"), state_->lidar_sample_rate_},
                           {QStringLiteral("temperature_rate_hz"), state_->temperature_sample_rate_},
                           {QStringLiteral("ui_visibility"), QStringLiteral("details")}});
     }
-    if (skipPtbDeviceRate || skipHc2aDeviceRate || skipLidarDeviceRate || skipTemperatureDeviceRate)
+    if (skipPtbDeviceRate || skipHc2aDeviceRate || skipTemperatureDeviceRate)
     {
         publishGroundLog(VaporView::LogLevel::Info,
                          QStringLiteral("device.rate"),
@@ -111,7 +99,6 @@ void MainWindow::onGlobalRateChanged(const QString& text)
                          QStringLiteral("已选择“不设定”的设备保持不下发输出频率命令。"),
                          {{QStringLiteral("ptb_skipped"), skipPtbDeviceRate},
                           {QStringLiteral("hc2a_skipped"), skipHc2aDeviceRate},
-                          {QStringLiteral("lidar_skipped"), skipLidarDeviceRate},
                           {QStringLiteral("temperature_skipped"), skipTemperatureDeviceRate},
                           {QStringLiteral("ui_visibility"), QStringLiteral("details")}});
     }
@@ -156,8 +143,8 @@ void MainWindow::onGnssRateChanged(const QString& text)
         publishGroundLog(VaporView::LogLevel::Error,
                          QStringLiteral("device.navigation.command"),
                          QStringLiteral("epsilon_output_rate_command_failed"),
-                         QStringLiteral("EPSILON 输出频率下发失败。"),
-                         {{QStringLiteral("device"), QStringLiteral("EPSILON")},
+                         QStringLiteral("组合导航输出频率下发失败。"),
+                         {{QStringLiteral("device"), QStringLiteral("组合导航")},
                           {QStringLiteral("requested_rate_hz"), state_->epsilon_sample_rate_},
                           {QStringLiteral("error_code"), QStringLiteral("COMMAND_VERIFY_FAILED")},
                           {QStringLiteral("ui_dedupe_key"), QStringLiteral("epsilon:output_rate:command_failed")}});
@@ -167,8 +154,8 @@ void MainWindow::onGnssRateChanged(const QString& text)
         publishGroundLog(VaporView::LogLevel::Info,
                          QStringLiteral("device.navigation.command"),
                          QStringLiteral("epsilon_output_rate_saved_deferred"),
-                         QStringLiteral("EPSILON 输出频率已保存，将在下次连接时应用。"),
-                         {{QStringLiteral("device"), QStringLiteral("EPSILON")},
+                         QStringLiteral("组合导航输出频率已保存，将在下次连接时应用。"),
+                         {{QStringLiteral("device"), QStringLiteral("组合导航")},
                           {QStringLiteral("requested_rate_hz"), state_->epsilon_sample_rate_},
                           {QStringLiteral("ui_visibility"), QStringLiteral("details")}});
     }
@@ -177,8 +164,8 @@ void MainWindow::onGnssRateChanged(const QString& text)
         publishGroundLog(VaporView::LogLevel::Info,
                          QStringLiteral("device.navigation.command"),
                          QStringLiteral("epsilon_output_rate_updated"),
-                         QStringLiteral("EPSILON 输出频率已更新。"),
-                         {{QStringLiteral("device"), QStringLiteral("EPSILON")},
+                         QStringLiteral("组合导航输出频率已更新。"),
+                         {{QStringLiteral("device"), QStringLiteral("组合导航")},
                           {QStringLiteral("requested_rate_hz"), state_->epsilon_sample_rate_},
                           {QStringLiteral("ui_visibility"), QStringLiteral("details")}});
     }
@@ -281,35 +268,6 @@ void MainWindow::onHc2aRateChanged(const QString& text)
     }
 }
 
-void MainWindow::onLidarRateChanged(const QString& text)
-{
-    const bool skipDeviceRate = isRateUnspecified(text);
-    state_->lidar_sample_rate_ = effectiveRateOrDefault(text, kDefaultLidarSampleRateHz, 1000);
-    state_->local_connection_controller_->setLidarSampleRate(
-        state_->lidar_sample_rate_,
-        !skipDeviceRate);
-    if (skipDeviceRate)
-    {
-        publishGroundLog(VaporView::LogLevel::Info,
-                         QStringLiteral("device.lidar.command"),
-                         QStringLiteral("lidar_output_rate_command_disabled"),
-                         QStringLiteral("SDFM300 使用自动输出，主机使用默认刷新频率。"),
-                         {{QStringLiteral("device"), QStringLiteral("SDFM300")},
-                          {QStringLiteral("apply_device_rate"), false},
-                          {QStringLiteral("ui_visibility"), QStringLiteral("details")}});
-    }
-    else
-    {
-        publishGroundLog(VaporView::LogLevel::Info,
-                         QStringLiteral("device.rate"),
-                         QStringLiteral("lidar_sample_rate_updated"),
-                         QStringLiteral("SDFM300 主机刷新频率已更新，设备保持自动输出。"),
-                         {{QStringLiteral("device"), QStringLiteral("SDFM300")},
-                          {QStringLiteral("requested_rate_hz"), state_->lidar_sample_rate_},
-                          {QStringLiteral("ui_visibility"), QStringLiteral("details")}});
-    }
-}
-
 void MainWindow::onTemperatureRateChanged(const QString& text)
 {
     const bool skipDeviceRate = isRateUnspecified(text);
@@ -343,14 +301,12 @@ void MainWindow::applyAllSampleRates()
     const int rate = kDefaultHc2aSampleRateHz;
     const bool skipPtbDeviceRate = state_->device_config_.ptb_rate_combo && isRateUnspecified(state_->device_config_.ptb_rate_combo->currentText());
     const bool skipHc2aDeviceRate = state_->device_config_.hc2a_rate_combo && isRateUnspecified(state_->device_config_.hc2a_rate_combo->currentText());
-    const bool skipLidarDeviceRate = state_->device_config_.lidar_rate_combo && isRateUnspecified(state_->device_config_.lidar_rate_combo->currentText());
     const bool skipTemperatureDeviceRate = state_->device_config_.temperature_rate_combo && isRateUnspecified(state_->device_config_.temperature_rate_combo->currentText());
     QSettings settings = VaporView::applicationConfigSettings();
     settings.beginGroup(QStringLiteral("MainWindow"));
     const int epsilonRate = std::clamp(rate, 20, 200);
     const int ptbRate = skipPtbDeviceRate ? kDefaultPtbSampleRateHz : clampPtbSampleRate(rate);
     const int hc2aRate = skipHc2aDeviceRate ? kDefaultHc2aSampleRateHz : rate;
-    const int lidarRate = skipLidarDeviceRate ? kDefaultLidarSampleRateHz : std::min(rate, 1000);
     const int temperatureRate = skipTemperatureDeviceRate ? kDefaultTemperatureSampleRateHz : std::min(rate, kMaxTemperatureSampleRateHz);
     const std::map<uint8_t, int> epsilonDesiredPacketRates =
         effectiveEpsilonPacketRates(settings);
@@ -362,13 +318,7 @@ void MainWindow::applyAllSampleRates()
     configuration.ptbRateHz = ptbRate;
     configuration.applyPtbDeviceRate = !skipPtbDeviceRate;
     configuration.hc2aRateHz = hc2aRate;
-    configuration.lidarRateHz = lidarRate;
-    configuration.applyLidarDeviceRate = !skipLidarDeviceRate;
     configuration.temperatureRateHz = temperatureRate;
-    configuration.tecRemoteRateHz = state_->local_device_config_.tecRemote.sampleRateHz;
-    configuration.ai8TemperatureRateHz = state_->device_config_.ai8_temperature_rate_combo
-        ? effectiveRateOrDefault(state_->device_config_.ai8_temperature_rate_combo->currentText(), 5, 20)
-        : 5;
     const LocalSampleRateApplyResult rateResult =
         state_->local_connection_controller_->applyRunningSampleRates(configuration);
     const bool epsilonDeviceRateFailed =
@@ -380,8 +330,8 @@ void MainWindow::applyAllSampleRates()
         publishGroundLog(VaporView::LogLevel::Error,
                          QStringLiteral("device.navigation.command"),
                          QStringLiteral("epsilon_output_rate_command_failed"),
-                         QStringLiteral("EPSILON 输出频率下发失败。"),
-                         {{QStringLiteral("device"), QStringLiteral("EPSILON")},
+                         QStringLiteral("组合导航输出频率下发失败。"),
+                         {{QStringLiteral("device"), QStringLiteral("组合导航")},
                           {QStringLiteral("requested_rate_hz"), epsilonRate},
                           {QStringLiteral("error_code"), QStringLiteral("COMMAND_VERIFY_FAILED")},
                           {QStringLiteral("ui_dedupe_key"), QStringLiteral("epsilon:output_rate:command_failed")}});
@@ -400,24 +350,20 @@ void MainWindow::applyAllSampleRates()
 
     if (state_->device_config_.ptb_rate_combo) state_->device_config_.ptb_rate_combo->blockSignals(true);
     if (state_->device_config_.hc2a_rate_combo) state_->device_config_.hc2a_rate_combo->blockSignals(true);
-    if (state_->device_config_.lidar_rate_combo) state_->device_config_.lidar_rate_combo->blockSignals(true);
     if (state_->device_config_.temperature_rate_combo) state_->device_config_.temperature_rate_combo->blockSignals(true);
 
     if (state_->device_config_.ptb_rate_combo && !skipPtbDeviceRate) state_->device_config_.ptb_rate_combo->setCurrentText(QString::number(ptbRate));
     if (state_->device_config_.hc2a_rate_combo && !skipHc2aDeviceRate) state_->device_config_.hc2a_rate_combo->setCurrentText(QString::number(rate));
-    if (state_->device_config_.lidar_rate_combo && !skipLidarDeviceRate) state_->device_config_.lidar_rate_combo->setCurrentText(QString::number(lidarRate));
     if (state_->device_config_.temperature_rate_combo && !skipTemperatureDeviceRate) state_->device_config_.temperature_rate_combo->setCurrentText(QString::number(temperatureRate));
 
     if (state_->device_config_.ptb_rate_combo) state_->device_config_.ptb_rate_combo->blockSignals(false);
     if (state_->device_config_.hc2a_rate_combo) state_->device_config_.hc2a_rate_combo->blockSignals(false);
-    if (state_->device_config_.lidar_rate_combo) state_->device_config_.lidar_rate_combo->blockSignals(false);
     if (state_->device_config_.temperature_rate_combo) state_->device_config_.temperature_rate_combo->blockSignals(false);
 
     state_->gnss_sample_rate_ = rate;
     state_->imu_sample_rate_ = rate;
     state_->ptb_sample_rate_ = ptbRate;
     state_->hc2a_sample_rate_ = hc2aRate;
-    state_->lidar_sample_rate_ = lidarRate;
     state_->temperature_sample_rate_ = temperatureRate;
 
     if (epsilonDeviceRateFailed || ptbDeviceRateFailed)
@@ -442,11 +388,10 @@ void MainWindow::applyAllSampleRates()
                           {QStringLiteral("epsilon_rate_hz"), epsilonRate},
                           {QStringLiteral("ptb_rate_hz"), ptbRate},
                           {QStringLiteral("hc2a_rate_hz"), hc2aRate},
-                          {QStringLiteral("lidar_rate_hz"), lidarRate},
                           {QStringLiteral("temperature_rate_hz"), temperatureRate},
                           {QStringLiteral("ui_visibility"), QStringLiteral("details")}});
     }
-    if (skipPtbDeviceRate || skipHc2aDeviceRate || skipLidarDeviceRate || skipTemperatureDeviceRate)
+    if (skipPtbDeviceRate || skipHc2aDeviceRate || skipTemperatureDeviceRate)
     {
         publishGroundLog(VaporView::LogLevel::Info,
                          QStringLiteral("device.rate"),
@@ -454,7 +399,6 @@ void MainWindow::applyAllSampleRates()
                          QStringLiteral("已选择“不设定”的设备保持不下发输出频率命令。"),
                          {{QStringLiteral("ptb_skipped"), skipPtbDeviceRate},
                           {QStringLiteral("hc2a_skipped"), skipHc2aDeviceRate},
-                          {QStringLiteral("lidar_skipped"), skipLidarDeviceRate},
                           {QStringLiteral("temperature_skipped"), skipTemperatureDeviceRate},
                           {QStringLiteral("ui_visibility"), QStringLiteral("details")}});
     }

@@ -5,7 +5,6 @@
 #include "FpgaHarmonics.h"
 #include "FpgaTelemetry.h"
 #include "EpsilonProtocol.h"
-#include "Sdfm300Protocol.h"
 #ifdef VAPORVIEW_HAS_OSGEARTH
 #include "map3d/Map3DWindow.h"
 #endif
@@ -115,14 +114,14 @@ void showWave(TcpWavePanel& panel, const Sample& s)
     if (s.header.recordType == Raw::kRecordTypeAdc) {
         VaporView::Session::AdcLayout adc;
         QVector<double> samples;
-        if (!VaporView::Session::parseAdcHeader(s.bytes, s.bytes.size(), adc) || !VaporView::Session::decodeAdc(s.bytes, samples)) return;
+        if (!VaporView::Session::parseAdcHeader(s.bytes, s.bytes.size(), adc) || adc.channel != 0x20 || !VaporView::Session::decodeAdc(s.bytes, samples)) return;
         panel.setFpgaMode(true);
         panel.setFpgaWaveform(adc.channel, {samples}, {"ADC RAW"}, "Session", adc.points, false);
         return;
     }
     if (s.header.recordType == Raw::kRecordTypeHarmonicPair) {
         VaporView::Session::HarmonicLayout layout;
-        if (!VaporView::Session::parseHarmonicLayout(s.bytes, s.bytes.size(), layout)) return;
+        if (!VaporView::Session::parseHarmonicLayout(s.bytes, s.bytes.size(), layout) || layout.channel != 0x30) return;
         QVector<double> h1, h2;
         if (!VaporView::Session::harmonicSamplePairs(s.bytes, h1, h2) || h1.isEmpty()) return;
         VaporView::FpgaWave::HarmonicReferenceMean reference;
@@ -136,6 +135,7 @@ void showWave(TcpWavePanel& panel, const Sample& s)
                               "Session", layout.originalPoints, layout.quality & VaporView::Session::IncompleteCycle);
         return;
     }
+    if (s.header.recordType != Raw::kRecordTypeWaveformPayload) return;
     Raw::WaveformPayloadLayout layout;
     if (!Raw::parseWaveformPayloadLayout(s.bytes, s.bytes.size(), &layout)) return;
     const auto raw = s.bytes.mid(layout.rawSignalOffset, layout.rawSignalSize);
@@ -179,13 +179,9 @@ void MainWindow::resetReplayDisplays(bool replay)
     state_->tcp_wave_panel_->setUiTestMode(true);
     state_->tcp_wave_panel_->setFpgaMode(!replay && isFpgaRelayPath());
     state_->device_panel_coordinator_->clearTemperatureHistory();
-    state_->ai8_temperature_controller_panel_->clearTemperatureHistory();
-    state_->ai8_temperature_controller_panel_->setBackendConnected(false);
-    state_->ai8_temperature_controller_panel_->applyLiveData({});
-    state_->ai8_temperature_overview_panel_->applyLiveData({});
     state_->device_panel_coordinator_->updateAllData({}, {}, 0, {}, 0, {}, {}, {}, {});
     state_->device_panel_coordinator_->clearRates();
-    updateEnvironmentStatusIcons(false, false, false);
+    updateEnvironmentStatusIcons(false, false);
     if (state_->combination_navigation_page_) state_->combination_navigation_page_->refreshStatus();
     if (!replay) applyUiTestSnapshot();
 }
@@ -200,9 +196,9 @@ void MainWindow::openUiTestSourceWindow()
     window->refresh = [this, environmentDirty] {
         if (!std::exchange(*environmentDirty, false)) return;
         state_->device_panel_coordinator_->updateEnvironmentData(state_->current_epsilon_, state_->current_ptb_,
-            state_->current_hc2a_, state_->current_lidar_);
+            state_->current_hc2a_, {});
         state_->epsilon_config_panel_->setLivePacketRates(state_->current_epsilon_);
-        updateEnvironmentStatusIcons(state_->current_lidar_.valid, state_->current_ptb_.valid, state_->current_hc2a_.valid);
+        updateEnvironmentStatusIcons(state_->current_ptb_.valid, state_->current_hc2a_.valid);
     };
     window->present = [this, environmentDirty](const Sample& s) {
         auto& nav = state_->replay_navigation_;
@@ -215,10 +211,7 @@ void MainWindow::openUiTestSourceWindow()
             hc.temperature = number(s, s.fields.contains("hc2a_temperature_c") ? "hc2a_temperature_c" : "hmp_temperature_c");
             hc.humidity = number(s, s.fields.contains("hc2a_humidity_rh") ? "hc2a_humidity_rh" : "hmp_humidity_rh");
             hc.valid = std::isfinite(hc.temperature) && std::isfinite(hc.humidity);
-            auto& lidar = state_->current_lidar_;
-            lidar.distance_m = number(s, s.fields.contains("sdfm300_distance_m") ? "sdfm300_distance_m" : "lidar_distance_m");
-            lidar.valid = flag(s, s.fields.contains("sdfm300_valid") ? "sdfm300_valid" : "lidar_valid");
-            lidar.timestamp = hc.timestamp = ptb.timestamp = e.timestamp;
+            hc.timestamp = ptb.timestamp = e.timestamp;
             *environmentDirty = true;
             nav.epsilonOnline = nav.epsilonDataFresh = nav.navigationDataAvailable = e.valid;
             nav.positionAvailable = e.valid && std::isfinite(e.latitude_deg) && std::isfinite(e.longitude_deg);
@@ -266,12 +259,17 @@ void MainWindow::openUiTestSourceWindow()
         } else if (s.stream == Stream::Laser) {
             auto& data = state_->current_temperature_controller_;
             data = {};
+            const auto prefix = QStringLiteral("ch1_");
+            const bool direct = s.fields.contains("ch1_device_id") || s.fields.contains("ch2_device_id");
+            if (direct && s.fields.value("ch1_device_id").toInt() != int(VaporView::SkyDeviceId::Tec103InSitu)) {
+                state_->device_panel_coordinator_->updateTemperatureData(data, s.timestamp / 1e6);
+                return;
+            }
             data.valid = flag(s, "valid");
             data.internal_temperature_c = number(s, "internal_temperature_c");
             data.error_code = s.fields.value("error_code").toUShort();
-            for (int i = 0; i < 2; ++i) {
-                const auto prefix = QStringLiteral("ch%1_").arg(i + 1);
-                auto& ch = data.channels[i];
+            if (!direct || flag(s, prefix + "valid")) {
+                auto& ch = data.channels[0];
                 ch.target_temperature_c = number(s, prefix + "target_c");
                 ch.measured_temperature_c = number(s, prefix + "measured_c");
                 ch.output_current_a = number(s, prefix + "output_current_a");
@@ -282,44 +280,28 @@ void MainWindow::openUiTestSourceWindow()
                 ch.kp = s.fields.value(prefix + "kp").toInt();
                 ch.ki = s.fields.value(prefix + "ki").toInt();
                 ch.kd = s.fields.value(prefix + "kd").toInt();
-                const auto id = i ? VaporView::SkyDeviceId::Tec103Remote : VaporView::SkyDeviceId::Tec103InSitu;
-                if (s.fields.value(prefix + "device_id").toInt() == int(id)) {
-                    data.direct = true;
-                    auto& endpoint = data.endpoints[i];
-                    endpoint.valid = flag(s, prefix + "valid");
-                    endpoint.internal = number(s, prefix + "internal_temperature_c");
-                    endpoint.error = s.fields.value(prefix + "error_code").toUShort();
-                    ch.sample_time_us = s.fields.value(prefix + "sample_time_us").toULongLong();
-                }
+            }
+            if (direct) {
+                data.direct = true;
+                auto& endpoint = data.endpoints[0];
+                data.valid = endpoint.valid = flag(s, prefix + "valid");
+                endpoint.internal = number(s, prefix + "internal_temperature_c");
+                endpoint.error = s.fields.value(prefix + "error_code").toUShort();
+                data.channels[0].sample_time_us = s.fields.value(prefix + "sample_time_us").toULongLong();
+                data.selectTec103(0);
             }
             state_->device_panel_coordinator_->updateTemperatureData(data, s.timestamp / 1e6);
-        } else if (s.stream == Stream::System) {
-            VaporView::Ai8TemperatureControllerProtocol::LiveData data;
-            data.valid = flag(s, "valid");
-            data.errorMessage = s.fields.value("error_message");
-            data.controlStatesValid = flag(s, "control_states_valid");
-            data.alarmStatusValid = flag(s, "alarm_status_valid");
-            data.mainStatusValid = flag(s, "main_status_valid");
-            data.mainStatusRaw = s.fields.value("main_status_raw").toUShort();
-            for (int i = 0; i < 8; ++i) {
-                data.measuredC[i] = number(s, QStringLiteral("ch%1_measured_c").arg(i + 1));
-                data.controlStates[i] = static_cast<VaporView::Ai8TemperatureControllerProtocol::ChannelControlState>(
-                    s.fields.value(QStringLiteral("ch%1_control_state").arg(i + 1)).toInt());
-            }
-            for (int i = 0; i < data.alarmStatusRegisters.size(); ++i)
-                data.alarmStatusRegisters[i] = s.fields.value(QStringLiteral("alarm_status_reg%1").arg(i + 1)).toUShort();
-            state_->ai8_temperature_controller_panel_->setBackendConnected(data.valid, "Session");
-            state_->ai8_temperature_controller_panel_->applyLiveData(data, s.timestamp / 1e6);
-            state_->ai8_temperature_overview_panel_->applyLiveData(data);
         } else if (s.stream == Stream::FpgaWave) {
             VaporView::FpgaWave::CompletedStream wave;
-            if (VaporView::FpgaRemote::parseWaveformPreview(s.bytes, wave)) {
+            if (VaporView::FpgaRemote::parseWaveformPreview(s.bytes, wave) && (wave.source == 0x20 || wave.source == 0x30)) {
                 state_->tcp_wave_panel_->setFpgaMode(true);
                 state_->fpga_page_->updateWaveform(wave, true);
             }
         } else if (s.stream == Stream::FpgaSensor) {
             VaporView::FpgaSensor::Reading reading;
-            if (VaporView::FpgaRemote::parseSensor(s.bytes, reading)) state_->fpga_page_->updateSensor(reading);
+            if (VaporView::FpgaRemote::parseSensor(s.bytes, reading) &&
+                reading.source >= 0x40 && reading.source <= 0x44)
+                state_->fpga_page_->updateSensor(reading);
         } else if (s.stream == Stream::Raw && s.header.sourceId == Raw::kSourceWaveform) {
             showWave(*state_->tcp_wave_panel_, s);
         } else if (s.stream == Stream::Raw) {
@@ -339,12 +321,6 @@ void MainWindow::openUiTestSourceWindow()
                 pressure.pressure_hpa = s.bytes.trimmed().toDouble(&pressure.valid);
                 break;
             }
-            case Raw::kSourceDistance:
-                if (s.header.recordType != VaporView::Sdfm300::kRecordType) return;
-                state_->current_lidar_ = {};
-                VaporView::Sdfm300::decodeFrame(reinterpret_cast<const uint8_t*>(s.bytes.constData()),
-                                                s.bytes.size(), state_->current_lidar_);
-                break;
             case Raw::kSourceTemperatureHumidity: {
                 if (s.header.recordType != Raw::kRecordTypeTemperatureHumidityRoAsciiResponse) return;
                 VaporView::Hc2aProtocol::Reading reading{};
@@ -370,11 +346,12 @@ void MainWindow::openUiTestSourceWindow()
             feature.peak_index = number(s, "peak_index");
             feature.quality_flags = s.fields.value("quality_flags").toUInt();
             const auto channel = s.fields.value("channel_id").toUShort();
-            if (channel == 0x30 || channel == 0x31) {
+            feature.channel_id = channel;
+            if (channel == 0x30) {
                 state_->tcp_wave_panel_->setFpgaMode(true);
                 state_->tcp_wave_panel_->setFpgaSecondHarmonicPeak(channel, s.fields.value("cycle_id").toUInt(),
                     s.timestamp, feature.quality_flags ? qQNaN() : feature.peak, false);
-            } else state_->tcp_wave_panel_->injectRemoteWaveformFeature(feature);
+            } else if (channel == 4) state_->tcp_wave_panel_->injectRemoteWaveformFeature(feature);
         }
     };
     window->show();

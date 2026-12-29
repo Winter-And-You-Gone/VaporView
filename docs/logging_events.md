@@ -13,15 +13,13 @@
 | Ground/SkyCore | device.internal | internal_serial_error | Warning | 内部环境串口桥连接失败。 | device_id, reason, reason_code |  | SERIAL_BRIDGE_CONNECT_FAILED |
 | SkyCore | device.fpga | fpga_worker_started | Info | FPGA 工作线程开始执行 {fpga_op}。落盘保留每条开始事件。 | fpga_op | fpga_source, channel, action, enabled, section, address, count, celsius, value |  |
 | SkyCore | device.fpga | fpga_operation_finished | Info/Warning | FPGA 请求已完成 / 失败，包含具体操作和目标。控制台合并重复的成功项，失败逐条显示。 | fpga_op, ack_error_code | fpga_source, channel, action, enabled, section, address, count, celsius, value, detail |  |
-| Ground/SkyCore | device.fpga | sdfm300_shutdown | Info/Warning | 退出时核对 SDFM300 停止发送、接收关闭及新版 FPGA 停止待机状态；非测距仪物理停机应答。 | confirmed | | |
 | Ground/SkyCore | device.fpga | acquisition_shutdown | Info/Warning | 本地退出时停止采集并记录是否保存恢复标记。 | confirmed, saved |  |  |
 | Ground/SkyCore | device.fpga | fpga_connection_drop_baseline | Info | 连接前的生产丢弃累计及连接期间的增量。 | stream_drop_total, transition_management, transition_producer, source_deltas |  |  |
 | Ground/SkyCore | device.fpga | fpga_dlia_readback | Info | DLIA 告警后的饱和计数和周期丢弃回读。 | channel, error_tick, totals, deltas, frame_level, output_points | ui_visibility |  |
 | Ground/SkyCore | device.fpga | ai8_register_read_attempt | Info | AI-8 单次读取失败；write_verify 为真时仅补读确认，不重发写入。 | address, transport_error | operation, ready, busy, write_verify, ui_visibility |  |
-| AI-8 | device.fpga | ai8_write_verify_recovered | Info | 写入应答后验证通信异常，同一寄存器补读与目标原始值一致；整页结果另见参数操作日志。 | address, target_raw, actual_raw | ui_visibility |  |
 | Ground | fpga.control | fpga_operation | Info/Warning/Error | 主窗口 FPGA 操作结果与诊断。 |  | error_code | FPGA_OPERATION_FAILED |
 | Ground | device.navigation.command | epsilon_mailbox_trace | Debug | EPSILON 串口命令收发及重试跟踪。 | ticket, operation_id, attempt, outcome, elapsed_ms | timeout_ms, tx_bytes, rx_read_bytes, reply, ui_visibility |  |
-| Ground | protocol.parse | sky_config_context_parse_failed | Warning | 无法解析 SkyConfigContext 遥测载荷。 | payload_bytes |  |  |
+| Ground | protocol.parse | sky_config_context_parse_failed | Warning | 无法解析 SkyConfigContext 数传载荷。 | payload_bytes |  |  |
 | Ground/SkyCore | device.fpga | fpga_operation_diagnostic | Info/Warning/Error | FPGA 操作诊断；具体原因保留在 message。 | operation, ready, busy | error_code | FPGA_OPERATION_FAILED |
 | SkyCore | device.fpga | fpga_async_connection_result | Info/Warning | FPGA 异步连接结果；失败时需核对设备状态。 | result_code, detail | correlation_id, session_id |  |
 | Ground/SkyCore | device.temperature.identity | tec103_gpio_identified | Info | 已通过原生应答确认一台 TEC103 的型号、固件和物理 UART 对应关系。 | logical_channel, uart_bridge, model, firmware_raw, instrument_channel, baud | correlation_id, session_id |  |
@@ -68,7 +66,7 @@
 | App | lifecycle | logging_started | Info | 应用日志系统已启动。 | log_directory | fallback_directory |  |
 | App | lifecycle | logging_stopped | Info | 应用日志系统已停止。 |  |  |  |
 | App | startup.arguments | startup_argument_invalid | Critical | 启动参数无效。 | argument, value | transport | INVALID_TELEMETRY_TRANSPORT / INVALID_TELEMETRY_TCP_PORT |
-| App | startup.arguments | startup_argument_compatibility_mode | Info | 已按兼容规则选择串口遥测。 | argument, selected_transport |  |  |
+| App | startup.arguments | startup_argument_compatibility_mode | Info | 已按兼容规则选择串口数传。 | argument, selected_transport |  |  |
 | App | startup.arguments | startup_argument_missing | Critical | 启动参数缺失。 | argument, transport |  | MISSING_TELEMETRY_PORT |
 | App | startup.lifecycle | sky_background_mode_started | Info | 天空端后台模式已启动。 | transport | split_core_executable, split_tui_executable |  |
 | Ground | startup | startup_splash_logo_load_failed | Warning | 启动页标志加载失败。 | path |  | STARTUP_SPLASH_LOGO_LOAD_FAILED |
@@ -84,16 +82,16 @@
 | SkyCore | config.load | sky_config_load_failed | Warning | 天空端配置加载失败，已使用默认配置。 | config_path, system_error |  | SKY_CONFIG_LOAD_FAILED |
 | SkyCore | config.apply | sky_config_apply_rejected | Warning | 天空端配置无效，未应用。 | system_error |  | SKY_CONFIG_INVALID |
 | SkyCore | config.save | sky_config_save_failed | Error | 无法保存天空端配置。 | config_path, system_error |  | SKY_CONFIG_SAVE_FAILED |
-| SkyCore | telemetry.serial | telemetry_serial_port_missing | Error | 无法启动串口遥测：串口名称为空。 |  |  | TELEMETRY_SERIAL_PORT_MISSING |
-| SkyCore | telemetry.serial | telemetry_serial_baud_invalid | Error | 无法启动串口遥测：波特率必须为正整数。 | port, configured_baud, error_code |  | INVALID_BAUD_RATE |
-| SkyCore | telemetry.serial | telemetry_serial_open_failed | Error | 无法打开天空端遥测串口。 | port, baud | system_error | TELEMETRY_SERIAL_OPEN_FAILED |
-| SkyCore | telemetry.tcp | telemetry_tcp_listen_failed | Error | 无法监听天空端 TCP 遥测端点。 | host, port | system_error | TELEMETRY_TCP_LISTEN_FAILED |
-| SkyCore | telemetry.link | telemetry_link_error | Warning | 天空端遥测链路异常。 | system_error |  | TELEMETRY_LINK_ERROR |
-| TelemetryLink | telemetry.link | telemetry_tcp_server_listening | Info | TCP 遥测服务端已开始监听：{host}:{local_port}。 | role, host, requested_port, local_port | ui_visibility |  |
-| TelemetryLink | telemetry.link | telemetry_tcp_connected | Info | TCP 遥测客户端已连接。 | role, host, port | ui_visibility |  |
-| TelemetryLink | telemetry.link | telemetry_tcp_client_replaced | Info | TCP 遥测客户端连接已被新连接替换。 | role, peer_host, peer_port | ui_visibility |  |
-| TelemetryLink | telemetry.link | telemetry_tcp_client_connected | Info | TCP 遥测客户端已接入。 | role, peer_host, peer_port | ui_visibility |  |
-| TelemetryLink | telemetry.link | telemetry_tcp_client_disconnected | Info | TCP 遥测客户端已断开。 | role, peer, reason_code | ui_visibility | REMOTE_DISCONNECTED |
+| SkyCore | telemetry.serial | telemetry_serial_port_missing | Error | 无法启动串口数传：串口名称为空。 |  |  | TELEMETRY_SERIAL_PORT_MISSING |
+| SkyCore | telemetry.serial | telemetry_serial_baud_invalid | Error | 无法启动串口数传：波特率必须为正整数。 | port, configured_baud, error_code |  | INVALID_BAUD_RATE |
+| SkyCore | telemetry.serial | telemetry_serial_open_failed | Error | 无法打开天空端数传串口。 | port, baud | system_error | TELEMETRY_SERIAL_OPEN_FAILED |
+| SkyCore | telemetry.tcp | telemetry_tcp_listen_failed | Error | 无法监听天空端 TCP 数传端点。 | host, port | system_error | TELEMETRY_TCP_LISTEN_FAILED |
+| SkyCore | telemetry.link | telemetry_link_error | Warning | 天空端数传链路异常。 | system_error |  | TELEMETRY_LINK_ERROR |
+| TelemetryLink | telemetry.link | telemetry_tcp_server_listening | Info | TCP 数传服务端已开始监听：{host}:{local_port}。 | role, host, requested_port, local_port | ui_visibility |  |
+| TelemetryLink | telemetry.link | telemetry_tcp_connected | Info | TCP 数传客户端已连接。 | role, host, port | ui_visibility |  |
+| TelemetryLink | telemetry.link | telemetry_tcp_client_replaced | Info | TCP 数传客户端连接已被新连接替换。 | role, peer_host, peer_port | ui_visibility |  |
+| TelemetryLink | telemetry.link | telemetry_tcp_client_connected | Info | TCP 数传客户端已接入。 | role, peer_host, peer_port | ui_visibility |  |
+| TelemetryLink | telemetry.link | telemetry_tcp_client_disconnected | Info | TCP 数传客户端已断开。 | role, peer, reason_code | ui_visibility | REMOTE_DISCONNECTED |
 | SkyCore | session.recording | sky_recording_started | Info | 天空端会话记录已开始。 | session_directory, transport, endpoint |  |  |
 | SkyCore | session.recording | sky_recording_paused | Info | 天空端会话记录已暂停。 | session_directory |  |  |
 | SkyCore | session.recording | sky_recording_stop_requested | Info | 天空端会话记录已请求停止。 | telemetry_rows, waveform_frames | reason_code | APPLICATION_SHUTDOWN |
@@ -148,17 +146,16 @@
 | SkyTui | ipc.protocol | sky_ipc_waveform_feature_parse_failed | Warning | 无法解析 SkyCore WaveformFeature 载荷。 | message_type, payload_bytes |  |  |
 | SkyTui | ipc.protocol | sky_ipc_telemetry_status_parse_failed | Warning | 无法解析 SkyCore TelemetryStatus 载荷。 | message_type, payload_bytes |  |  |
 | SkyTui | ipc.protocol | sky_ipc_temperature_controller_status_parse_failed | Warning | 无法解析 SkyCore RD105 温控状态载荷。 | message_type, payload_bytes |  |  |
-| SkyTui | ipc.protocol | sky_ipc_ai8_temperature_controller_status_parse_failed | Warning | 无法解析 SkyCore AI-8288 温控状态载荷。 | message_type, payload_bytes |  |  |
 | SkyTui | ipc.protocol | sky_ipc_command_ack_parse_failed | Warning | 无法解析 SkyCore CommandAck 载荷。 | message_type, payload_bytes |  |  |
 | SkyTui | ipc.protocol | sky_ipc_config_parse_failed | Warning | 无法解析 SkyCore 返回的配置。 | payload_bytes | system_error | SKY_IPC_CONFIG_PARSE_FAILED |
 | SkyTui | ipc.config | sky_ipc_config_apply_result_received | Info | 已收到 SkyCore 配置应用结果。 | config_apply_result |  |  |
 | SkyTui | ipc.protocol | sky_ipc_log_event_parse_failed | Warning | 无法解析 SkyCore 日志帧。 | message_type, payload_bytes |  |  |
 | SkyTui | ipc.protocol | sky_ipc_error_frame_received | Error | 已收到 SkyCore telemetry Error 帧。 | payload_hex, payload_bytes |  | SKY_IPC_ERROR_FRAME |
 | SkyTui | ui | sky_tui_ui_log | Info | SkyTui 界面日志已更新。 | ui_visibility, ui_visible |  |  |
-| Ground | telemetry.serial | ground_telemetry_serial_open_failed | Error | 无法打开地面端遥测串口。 | port, baud | system_error | GROUND_TELEMETRY_SERIAL_OPEN_FAILED |
-| Ground | telemetry.serial | ground_telemetry_serial_baud_invalid | Warning | 地面端遥测串口波特率必须为正整数。 | port, configured_baud, error_code |  | INVALID_BAUD_RATE |
+| Ground | telemetry.serial | ground_telemetry_serial_open_failed | Error | 无法打开地面端数传串口。 | port, baud | system_error | GROUND_TELEMETRY_SERIAL_OPEN_FAILED |
+| Ground | telemetry.serial | ground_telemetry_serial_baud_invalid | Warning | 地面端数传串口波特率必须为正整数。 | port, configured_baud, error_code |  | INVALID_BAUD_RATE |
 | Ground | telemetry.tcp | ground_telemetry_tcp_connect_failed | Error | 无法连接天空端 TCP 数传端点。 | endpoint, host, port | system_error, ui_message, ui_visibility | GROUND_TELEMETRY_TCP_CONNECT_FAILED |
-| Ground | telemetry.link | ground_telemetry_link_error | Warning | 地面端遥测链路异常。 | system_error |  | GROUND_TELEMETRY_LINK_ERROR |
+| Ground | telemetry.link | ground_telemetry_link_error | Warning | 地面端数传链路异常。 | system_error |  | GROUND_TELEMETRY_LINK_ERROR |
 | Ground | telemetry.command | telemetry_command_ack_timeout | Warning | 天空端命令 ACK 等待超时。 | command_id, command_value, command_seq |  | TELEMETRY_COMMAND_ACK_TIMEOUT |
 | Ground | telemetry.command | telemetry_device_result_timeout | Warning | 天空端设备操作结果等待超时。 | command_id, command_value, command_seq | correlation_id, session_id | TELEMETRY_DEVICE_RESULT_TIMEOUT |
 | Ground | telemetry.command | telemetry_device_request_id_conflict | Warning | 设备请求标识仍在使用，命令未发送。 | request_id |  | DEVICE_REQUEST_ID_IN_USE |
@@ -181,22 +178,21 @@
 | SkyCore | sky.command | sky_device_worker_started | Info | 设备工作线程开始执行操作。 | command_id, command_seq | correlation_id, session_id |  |
 | SkyCore | sky.command | sky_device_worker_finished | Info/Warning | 设备工作线程已完成操作。 | command_id, command_seq | correlation_id, session_id |  |
 | SkyCore | sky.command | sky_device_result_discarded | Warning | 运行时停止，尚未交付的设备操作结果已丢弃；设备实际状态需要确认。 | command_id, command_seq, reason_code | correlation_id, session_id | RUNTIME_STOPPED |
-| Ground | protocol.crc | telemetry_crc_or_version_error | Warning | 遥测解码器拒绝了 CRC 或协议版本错误的数据帧。 | total_errors, delta |  |  |
-| Ground | protocol.frame | telemetry_frame_dropped | Warning | 遥测解码器已丢弃过大或格式错误的数据帧。 | total_dropped, delta |  |  |
-| Ground | protocol.parse | telemetry_basic_parse_failed | Warning | 无法解析 TelemetryBasic 遥测载荷。 | message_type, payload_bytes |  |  |
-| Ground | protocol.parse | waveform_downsampled_parse_failed | Warning | 无法解析 WaveformDownsampled 遥测载荷。 | message_type, payload_bytes |  |  |
-| Ground | protocol.parse | waveform_feature_parse_failed | Warning | 无法解析 WaveformFeature 遥测载荷。 | message_type, payload_bytes |  |  |
-| Ground | protocol.parse | telemetry_status_parse_failed | Warning | 无法解析 TelemetryStatus 遥测载荷。 | message_type, payload_bytes |  |  |
-| Ground | protocol.parse | command_ack_parse_failed | Warning | 无法解析 CommandAck 遥测载荷。 | message_type, payload_bytes |  |  |
-| Ground | protocol.parse | sky_config_parse_failed | Warning | 无法解析 SkyConfig JSON 遥测载荷。 | message_type, payload_bytes |  |  |
-| Ground | protocol.parse | sky_config_apply_result_parse_failed | Warning | 无法解析 SkyConfigApplyResult JSON 遥测载荷。 | message_type, payload_bytes |  |  |
-| Ground | protocol.parse | serial_port_detection_result_parse_failed | Warning | 无法解析串口自动识别结果遥测载荷。 | message_type, payload_bytes |  |  |
-| Ground | protocol.parse | temperature_controller_status_parse_failed | Warning | 无法解析 TemperatureControllerStatus 遥测载荷。 | message_type, payload_bytes |  |  |
-| Ground | protocol.parse | ai8_temperature_controller_status_parse_failed | Warning | 无法解析 AI-8288 遥测载荷。 | message_type, payload_bytes |  |  |
-| Ground | protocol.parse | device_operation_response_parse_failed | Warning | 无法解析 DeviceOperationResponse 遥测载荷。 | message_type, payload_bytes |  |  |
-| Ground | protocol.parse | log_event_parse_failed | Warning | 无法解析 LogEvent 遥测载荷。 | message_type, payload_bytes |  |  |
-| Ground | protocol.error | telemetry_error_frame_received | Error | 已收到遥测 Error 帧。 | payload_hex, payload_bytes |  | TELEMETRY_ERROR_FRAME |
-| Ground | protocol.unknown | unknown_telemetry_message_type | Warning | 已收到未知遥测消息类型。 | message_type, payload_bytes |  |  |
+| Ground | protocol.crc | telemetry_crc_or_version_error | Warning | 数传解码器拒绝了 CRC 或协议版本错误的数据帧。 | total_errors, delta |  |  |
+| Ground | protocol.frame | telemetry_frame_dropped | Warning | 数传解码器已丢弃过大或格式错误的数据帧。 | total_dropped, delta |  |  |
+| Ground | protocol.parse | telemetry_basic_parse_failed | Warning | 无法解析 TelemetryBasic 数传载荷。 | message_type, payload_bytes |  |  |
+| Ground | protocol.parse | waveform_downsampled_parse_failed | Warning | 无法解析 WaveformDownsampled 数传载荷。 | message_type, payload_bytes |  |  |
+| Ground | protocol.parse | waveform_feature_parse_failed | Warning | 无法解析 WaveformFeature 数传载荷。 | message_type, payload_bytes |  |  |
+| Ground | protocol.parse | telemetry_status_parse_failed | Warning | 无法解析 TelemetryStatus 数传载荷。 | message_type, payload_bytes |  |  |
+| Ground | protocol.parse | command_ack_parse_failed | Warning | 无法解析 CommandAck 数传载荷。 | message_type, payload_bytes |  |  |
+| Ground | protocol.parse | sky_config_parse_failed | Warning | 无法解析 SkyConfig JSON 数传载荷。 | message_type, payload_bytes |  |  |
+| Ground | protocol.parse | sky_config_apply_result_parse_failed | Warning | 无法解析 SkyConfigApplyResult JSON 数传载荷。 | message_type, payload_bytes |  |  |
+| Ground | protocol.parse | serial_port_detection_result_parse_failed | Warning | 无法解析串口自动识别结果数传载荷。 | message_type, payload_bytes |  |  |
+| Ground | protocol.parse | temperature_controller_status_parse_failed | Warning | 无法解析 TemperatureControllerStatus 数传载荷。 | message_type, payload_bytes |  |  |
+| Ground | protocol.parse | device_operation_response_parse_failed | Warning | 无法解析 DeviceOperationResponse 数传载荷。 | message_type, payload_bytes |  |  |
+| Ground | protocol.parse | log_event_parse_failed | Warning | 无法解析 LogEvent 数传载荷。 | message_type, payload_bytes |  |  |
+| Ground | protocol.error | telemetry_error_frame_received | Error | 已收到数传 Error 帧。 | payload_hex, payload_bytes |  | TELEMETRY_ERROR_FRAME |
+| Ground | protocol.unknown | unknown_telemetry_message_type | Warning | 已收到未知数传消息类型。 | message_type, payload_bytes |  |  |
 | Ground | session.write | session_event_log_append_failed | Error | 无法从会话日志接收器写入 event_log.csv。 | session_sink_failure, source, category |  | SESSION_EVENT_LOG_APPEND_FAILED |
 | Ground | session.write | session_error_log_append_failed | Error | 无法从会话日志接收器写入 error_log.txt。 | session_sink_failure, source, category |  | SESSION_ERROR_LOG_APPEND_FAILED |
 | Ground | session.write | recording_stop_summary_append_failed | Error | 无法写入记录停止摘要。 |  |  | RECORDING_STOP_SUMMARY_APPEND_FAILED |
@@ -265,7 +261,6 @@
 | Ground | device.connection | epsilon_output_reconfigure_skipped_fdilink_detected | Info | 已检测到 EPSILON FDILink 数据流，跳过默认输出配置下发。 | device, epsilon_packet_profile, reason_code | ui_visibility | FDILINK_STREAM_DETECTED |
 | Ground | device.connection | ptb_sample_rate_command_skipped | Info | 已跳过 PTB210 采样频率下发，使用设备当前输出。 | device, reason_code | ui_visibility | RATE_UNSPECIFIED |
 | Ground | device.connection | ptb_sample_rate_update_failed | Warning | PTB210 采样频率下发失败。 | device, requested_rate_hz, error_code | ui_visibility | SAMPLE_RATE_UPDATE_FAILED |
-| Ground | device.connection | ai8_temperature_polling_rate_updated | Info | AI-8288 主机轮询频率已更新。 | device, requested_rate_hz | ui_visibility |  |
 | Ground | device.connection | local_serial_device_phase_completed | Info | 本地串口设备连接阶段已完成。 | connected_devices, total_devices | ui_visibility |  |
 | Ground | device.connection | local_serial_devices_not_connected | Warning | 没有串口设备连接成功。 | connected_devices, total_devices, reason_code | ui_visibility | NO_DEVICE_CONNECTED |
 | Ground | device.connection | remote_serial_port_detection_rejected_unsupported_baud | Warning | 已忽略天空端自动识别返回的不受支持波特率。 | device_key, port, configured_baud, error_code, reason_code | ui_visibility | UNSUPPORTED_BAUD_RATE |
@@ -371,15 +366,12 @@
 | Ground | configuration.apply | epsilon_packet_profile_saved | Info | 已保存 EPSILON 包频率配置。 | device, packet_rate_profile, packet_rate_summary | ui_visibility |  |
 | Ground | configuration.apply | epsilon_packet_profile_apply_requested | Info | 正在应用刚保存的 EPSILON 包频率配置。 | device, port, packet_rate_summary | ui_visibility |  |
 | Ground | configuration.apply | epsilon_packet_profile_saved_deferred | Info | EPSILON 包频率配置已保存，将在下次连接或重配时生效。 | device, packet_rate_summary | ui_visibility |  |
-| Ground | configuration.apply | ai8_persisted_baud_rejected | Warning | 已忽略 AI-8288 的无效已保存波特率，并恢复默认值。 | device, configured_baud, fallback_baud, error_code, reason_code | ui_visibility | UNSUPPORTED_BAUD_RATE |
-| Ground | configuration.apply | lidar_persisted_baud_rejected | Warning | 已忽略 SDFM300 的无效已保存波特率，并恢复默认值。 | device, configured_baud, fallback_baud, error_code, reason_code | ui_visibility | UNSUPPORTED_BAUD_RATE |
 | Ground | configuration.apply | recording_directory_updated | Info | 记录目录已更新。 | recording_directory | ui_visibility |  |
 | Ground | configuration.apply | recording_csv_rate_updated | Info | 其余设备记录频率已更新。 | recording_rate_hz | ui_visibility |  |
 | Ground | configuration.apply | epsilon_raw_recording_full_frames_enabled | Info | EPSILON 原始记录固定保存完整已校验 FDILink 帧。 | device, recording_mode | ui_visibility |  |
 | Ground | configuration.apply | tcp_wave_raw_recording_full_frames_enabled | Info | TCP 波形原始记录固定保存每组完整 TCP 帧。 | device, recording_mode | ui_visibility |  |
 | Ground | device.pressure.command | ptb_sample_rate_command_disabled | Info | 已禁用 PTB210 采样频率下发，使用设备当前输出。 | device, apply_device_rate | ui_visibility |  |
 | Ground | device.pressure.command | ptb_sample_rate_command_failed | Error | PTB210 采样频率命令下发失败。 | device, requested_rate_hz, error_code | ui_dedupe_key | COMMAND_VERIFY_FAILED |
-| Ground | device.lidar.command | lidar_output_rate_command_disabled | Info | SDFM300 使用自动输出，主机使用默认刷新频率。 | device, apply_device_rate | ui_visibility |  |
 | Ground | device.rate | sample_rate_apply_partial_failure | Warning | 主机侧频率已更新，但一个或多个设备输出频率命令失败。 | requested_rate_hz, epsilon_command_failed, ptb_command_failed, reason_code | ui_dedupe_key | DEPENDENCY_UNAVAILABLE |
 | Ground | device.rate | sample_rates_updated | Info | 所有频率已更新。 | requested_rate_hz, epsilon_rate_hz, ptb_rate_hz, hc2a_rate_hz, lidar_rate_hz, temperature_rate_hz | ui_visibility |  |
 | Ground | device.rate | sample_rate_device_commands_skipped_unspecified | Info | 已选择“不设定”的设备保持不下发输出频率命令。 | ptb_skipped, hc2a_skipped, lidar_skipped, temperature_skipped | ui_visibility |  |
@@ -388,13 +380,9 @@
 | Ground | device.rate | ptb_sample_rate_updated | Info | PTB210 采样频率已更新。 | device, requested_rate_hz | ui_visibility |  |
 | Ground | device.rate | hc2a_polling_rate_defaulted | Info | HC2A 轮询频率保持不设定，使用默认主机轮询频率。 | device, effective_rate_hz | ui_visibility |  |
 | Ground | device.rate | hc2a_sample_rate_updated | Info | HC2A 采样频率已更新。 | device, requested_rate_hz | ui_visibility |  |
-| Ground | device.rate | lidar_sample_rate_updated | Info | SDFM300 主机刷新频率已更新，设备保持自动输出。 | device, requested_rate_hz | ui_visibility |  |
 | Ground | device.rate | temperature_polling_rate_defaulted | Info | RD105 轮询频率保持不设定，使用默认主机轮询频率。 | device, effective_rate_hz | ui_visibility |  |
 | Ground | device.rate | temperature_polling_rate_updated | Info | RD105 轮询频率已更新。 | device, requested_rate_hz | ui_visibility |  |
 | Ground | device.rate | temperature_polling_rate_capped | Info | RD105 轮询频率已按设备上限限制。 | device, requested_rate_hz, effective_rate_hz | ui_visibility |  |
-| Ground | device.temperature.command | ai8_tuning_exit | Info/Warning | AI-8288 退出自整定，报告工作模式及 PID 回读结果或失败原因，不代表整定成功。 | device, channel | ui_visibility |  |
-| Ground | device.temperature.command | ai8_operation_completed | Info | AI-8288 参数操作完成。 | device, device_id, request_id, operation, outcome, page, channel, input_group, output_group, command_error_code, details | ui_visibility |  |
-| Ground | device.temperature.command | ai8_operation_failed | Info/Error | AI-8288 参数操作失败。 | device, device_id, request_id, operation, outcome, page, channel, input_group, output_group, command_error_code, details, error_code | ui_dedupe_key | AI8_OPERATION_FAILED |
 | Ground | device.temperature.command | temperature_command_sent | Info | RD105 温控命令已下发到天空端。 | device, command, command_id, execution_path, command_seq | channel, target, ui_visibility |  |
 | Ground | device.temperature.command | temperature_command_completed | Info | RD105 温控命令执行成功。 | device, command, command_id, execution_path | channel, target, command_seq, ui_visibility |  |
 | Ground | device.temperature.command | temperature_command_rejected_not_connected | Warning | 本地 RD105 温控器未连接，无法下发温控命令。 | device, command, command_id, execution_path, reason_code | channel, target, command_seq, command_error_code, ui_dedupe_key | DEVICE_NOT_CONNECTED |
@@ -434,8 +422,8 @@
 - Ground / telemetry.wave.tcp / `tcp_wave_*` / Debug、Info、Warning、Error / `hidden`、`details` 或 `attention` / 可合并 / 默认键：TcpWavePanel 在知道业务语义的位置直接发布结构化日志，不再通过 MainWindow 字符串桥接。
 - Ground / ui.log / `ui_log_view_cleared` / Info / `hidden` / 可合并 / 默认键：“清空显示”动作可审计，但清空后不能立即生成可见行。
 - Ground / ui.log / `ui_log_pending_queue_dropped` / Info / `hidden` / 可合并 / 默认键：pending 队列过载只写入 JSONL 统计，不进入桌面关注面板。
-- Ground / telemetry helper / Info / `details` / 可合并 / 默认键：普通遥测状态保留在全部视图；Warning 和 Error 按 helper 回退进入关注。
-- Ground / telemetry helper / Warning、Error / `attention` / 可合并 / 默认键：遥测异常需要默认可见，且不依赖 message 文本判断。
+- Ground / telemetry helper / Info / `details` / 可合并 / 默认键：普通数传状态保留在全部视图；Warning 和 Error 按 helper 回退进入关注。
+- Ground / telemetry helper / Warning、Error / `attention` / 可合并 / 默认键：数传异常需要默认可见，且不依赖 message 文本判断。
 - SkyTui / ui / `sky_tui_ui_log` / Info / `details` / 可合并 / 默认键：TUI 本地操作提示为普通状态，不默认占用桌面关注视图。
 - SkyTui / IPC helper / Info / `details` / 可合并 / 默认键：IPC 普通状态进入全部视图；Warning 和 Error 由 helper 标为关注。
 - SkyTui / IPC helper / Warning、Error / `attention` / 可合并 / 默认键：IPC 异常需要默认可见，并保留 source、category 和 event。
@@ -443,5 +431,3 @@
 - RTK / service.raw / `rtk_service_raw_output` / Debug / `hidden` / 可合并 / 默认键：原始 RTK 输出只写文件和 RTK 对话框，不进入桌面主日志。
 
 第一方 Ground `MainWindow::log(QString)` 已删除。仓库内部日志型 QString signal/emit bridge 已清零；`TelemetryLink`、`TcpWavePanel`、SkyRuntime、SkyLocalIpcClient/Server、GroundTelemetry 和 SkyDeviceManager 使用结构化 `LogRecord` / `LogEvent` 或直接 `LogService` 发布。未显式设置 `ui_visibility` 的结构化记录仍由 UI 模型使用回退规则：Warning / Error / Critical -> `attention`，Info -> `details`，Debug -> 调试视图。
-
-| Ground | device.connection | sdfm300_host_rate_updated | Info | SDFM300 主机刷新频率已设置，设备保持自动输出。 | device, host_rate_hz | ui_visibility |  |

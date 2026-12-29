@@ -38,6 +38,7 @@ bool readable(quint32 address){
     if(base==0x4000||base==0x4100)return offset<=0x3c;
     if(base==0x5000||base==0x5100)return offset<=0x54;
     if(base==0x6000)return offset<=0x38;
+    if(address==0x6280)return true;
     if(base==0x6200||base==0x6400)return offset<=0x3c;
     if(base==0x6300)return offset<=0x40;
     if(base==0x6500)return offset<=0x10 || offset==0x1c || offset==0x20 || (offset>=0x28 && offset<=0x40) || offset==0x48 || offset==0x5c;
@@ -75,6 +76,7 @@ public:
         regs[0]=0x00010101;
         regs[0x7000]=0x00500102;regs[0x701c]=9;regs[0x802c]=7;regs[0x8034]=3;
         regs[0x6100]=0x00410106;regs[0x614c]=0x48434432;regs[0x6110]=19200;regs[0x6114]=99;regs[0x6118]=0;
+        regs[0x6200]=0x00420102;regs[0x6280]=1;
         regs[0x1000]=0x00020200;regs[0x6700]=0x00470200;regs[0x6730]=4;regs[0x6744]=2000;
         regs[0x6800]=0x00480100;regs[0x6900]=0x00490100;
         for(quint32 b:{0x2000u,0x2100u,0x3000u,0x3100u,0x4000u,0x4100u,0x5000u,0x5100u})regs[b+8]=2;
@@ -111,6 +113,7 @@ public:
                 for(int i=0;i<command.count;++i){const auto a=command.address+4*i;quint32 v=regs.value(a);if(pendingReads.value(a)>0){--pendingReads[a];v|=4;}append32(response,v);}
             } else if(command.message==3){
                 for(int i=0;i<command.count;++i){const auto a=command.address+4*i;if(a==ignoreWriteAddress)continue;const auto value=word(f.payload,8+i*4);regs[a]=(a>=0x6000&&a<=0x660c&&(a&255)==12)?regs.value(a)&~value:value;
+                    if(a==0x6280)regs[0x6210]=value?115200:921600;
                     if(a==0x1078) {
                         if (value==1) {
                             const quint64 us=quint64(regs[0x1070])*1000000;
@@ -176,32 +179,37 @@ struct Fixture {
     void finish(){waitUntil([this]{return !controller.busy();},"operation completes");}
 };
 bool inPage(quint32 a,quint32 base){return a>=base&&a<base+0x200;}
-void guardedRangefinder(){
-    Fixture f;
-    auto& regs=f.transport->regs;
-    regs[0x65fc]=0x53444601;regs[0x656c]=0x348;regs[0x657c]=9;
-    f.connect();
-    require(f.controller.hardwareValues().value(0x657c)==11,"protective STOP does not invalidate command count");
-    regs[0x656c]=0x208;
-    QTimer::singleShot(100,&f.controller,[&] {
-        require(!regs.value(0x6578),"no START before quiet standby");regs[0x656c]=0x349;
-    });
-    f.controller.setSensorEnabled(0x45,true);f.finish();
-    require(f.controller.hardwareValues().value(0x656c)==0x62f && regs.value(0x6578)==1,"one START after guard becomes ready");
-    f.controller.refresh();f.finish();
-    require(regs.value(0x6578)==1 && regs.value(0x657c)==12,"status synchronization sends no command");
-    f.controller.setSensorEnabled(0x45,false);f.finish();
-    require(!regs.value(0x6504) && regs.value(0x657c)==14 && f.controller.hardwareValues().value(0x656c)==0x348,"STOP followed by receive gate and standby");
-    f.transport->rangeStartTimeout=true;
-    f.controller.setSensorEnabled(0x45,true);f.finish();
-    require(regs.value(0x6578)==2 && f.controller.hardwareValues().value(0x6570)==5 && f.diagnostics.last().contains(QStringLiteral("最近错误 5")),"START timeout reported without replay");
-    f.transport->rangeStopFailure=true;
-    require(!f.controller.disconnectDevice().isEmpty() && f.transport->closed,"unconfirmed shutdown fails but releases transport");
-    Fixture reconnect;
-    reconnect.transport->regs[0x65fc]=0x53444601;reconnect.transport->regs[0x656c]=0x349;reconnect.transport->regs[0x6504]=1;
-    reconnect.connect();
-    require(!reconnect.transport->regs.value(0x6578),"reconnect never replays a stale receive enable as START");
-    require(reconnect.controller.disconnectDevice().isEmpty() && !reconnect.transport->regs.value(0x6504),"verified disconnect");
+void inSituOnly(){
+    for(int selected:{1,0}) {
+        Fixture f;auto& regs=f.transport->regs;
+        regs[0x6280]=1-selected;regs[0x6204]=1;
+        regs[0x6504]=regs[0x6604]=regs[0x6904]=1;
+        FpgaControlConfig config;
+        if(!selected)config.sensorParameters[0x42]["navigationDevice"]=0;
+        f.controller.setConfiguration(config);f.connect();
+        require(regs.value(0x6280)==quint32(selected) && regs.value(0x6210)==(selected?115200u:921600u)
+            && regs.value(0x6204)==1,"recovery selects and verifies the requested receiver before restart");
+        f.controller.setSensorEnabled(0x42,false);f.finish();
+        regs[0x6280]=1-selected;
+        f.controller.connectSensor({{"op","sensor"},{"source",0x42},{"enabled",true},{"parameters",QJsonObject{{"rawForward",1}}}});f.finish();
+        require(regs.value(0x6280)==quint32(selected) && regs.value(0x6204),"partial settings preserve receiver choice");
+        config.dac[1].minCode=0xffffffff;config.wms[1].scanMilliHz=0;config.dlia[1].mode=0;
+        f.controller.applyConfiguration(config);f.finish();
+        f.controller.setAcquisition(true,true,config);f.finish();f.controller.setRawEnabled(true);f.finish();
+        require(regs[0x2004] && regs[0x3004] && regs[0x4004] && regs[0x5004] && regs[0x403c] && regs[0x50]==1,
+            "CH0 linked start and RAW ignore retired draft values");
+        f.controller.setDac(1,true);f.controller.setWaveform(1,true);
+        for(int src:{0x45,0x46,0x49})f.controller.setSensorEnabled(src,true);
+        f.controller.setTemperature(25);f.controller.applyConfiguration(config,"ai8");f.finish();
+        for(const auto& c:f.transport->commands) {
+            if(c.message==3)require(!FpgaExtensions::retiredRegister(c.address),"no retired register writes");
+            if(c.message==5 || c.message==11)require(!FpgaExtensions::retiredSource(c.source),"no retired module commands");
+        }
+    }
+    Fixture mismatch;mismatch.transport->regs[0x6280]=0;mismatch.transport->ignoreWriteAddress=0x6280;
+    mismatch.connect();mismatch.controller.setSensorEnabled(0x42,true);mismatch.finish();
+    require(!mismatch.controller.hardwareValues().value(0x6280) && !mismatch.transport->regs.value(0x6204),
+        "ignored selector write never fabricates BT982 readback or enables receiver");
 }
 void dliaFaultEvidence(){
     Fixture f;
@@ -209,26 +217,26 @@ void dliaFaultEvidence(){
     f.transport->responseTick=now;
     f.connect();
     auto& regs=f.transport->regs;
-    regs[0x512c]=8010;
+    regs[0x502c]=8010;
     f.controller.refresh();f.finish();
     const auto fault=[&](quint64 tick){
         std::vector<std::uint8_t> payload;
-        for(quint32 value:{1u,0x51u,128u,128u,147u,0u,0u,0u})append32(payload,value);
-        const auto wire=FpgaVlp1::buildFrame(FpgaVlp1::FrameType(0x11),900,0x31,0x1402,payload,true,3,tick);
+        for(quint32 value:{1u,0x50u,128u,128u,147u,0u,0u,0u})append32(payload,value);
+        const auto wire=FpgaVlp1::buildFrame(FpgaVlp1::FrameType(0x11),900,0x30,0x1402,payload,true,3,tick);
         f.transport->incoming.append(reinterpret_cast<const char*>(wire.data()),wire.size());
         waitUntil([&]{return !f.records.isEmpty() && f.records.last().fields.value("tick")==QString::number(tick);},"DLIA warning arrives before refresh");
-        require(f.records.last().message.contains(QStringLiteral("DLIA1")),"DLIA warning names the channel");
+        require(f.records.last().message.contains(QStringLiteral("DLIA0")),"DLIA warning names the channel");
         f.controller.refresh();f.finish();
         const auto fields=f.records.last().fields;
         require(fields.value("event")=="fpga_dlia_readback" && fields.value("error_tick")==QString::number(tick)
-            && fields.value("channel").toInt()==1,"next regular read links to the original fault");
+            && fields.value("channel").toInt()==0,"next regular read links to the original fault");
         return fields.value("deltas").toMap();
     };
-    regs[0x512c]+=7;regs[0x5134]+=2;regs[0x502c]=100;
+    regs[0x502c]+=7;regs[0x5034]+=2;
     const auto delta=fault(now+1);
     require(delta.value("input_sat").toInt()==7 && delta.value("filter_sat").toInt()==2
         && delta.value("mixer_sat").toInt()==0,"per-channel DLIA increments exclude historical counts");
-    regs[0x512c]=1;
+    regs[0x502c]=1;
     require(!fault(now+2).contains("input_sat"),"reset does not fabricate a saturation delta");
     const auto count=f.records.size();
     f.controller.refresh();f.finish();
@@ -240,8 +248,8 @@ void localAcquisitionHandoff(){
     const auto path=dir.filePath("resume");
     Fixture old;
     old.controller.setLocalHandoffPath(path);
-    old.connect();old.transport->regs[0x4104]=1;
-    require(old.controller.disconnectForShutdown("Ground",true).isEmpty() && !old.transport->regs[0x4104]
+    old.connect();old.transport->regs[0x4004]=1;
+    require(old.controller.disconnectForShutdown("Ground",true).isEmpty() && !old.transport->regs[0x4004]
         && !QFile::exists(path) && !old.transport->regs.contains(0x58),"legacy firmware stops without writing unsupported registers");
     Fixture f;
     auto& regs=f.transport->regs;
@@ -276,8 +284,8 @@ void connectionEventTimeFilter(){
     const auto event=[](quint16 message,quint64 tick,quint32 count=4) {
         std::vector<std::uint8_t> payload;
         const bool status=message==0x1400;
-        for(quint32 value:std::vector<quint32>{1,status?0u:0x66u,status?0u:0x44u,status?0u:4u,0,0,status?count:0u,0})append32(payload,value);
-        const auto wire=FpgaVlp1::buildFrame(FpgaVlp1::FrameType(status?0x12:0x11),900,status?1:0x46,message,payload,true,3,tick);
+        for(quint32 value:std::vector<quint32>{1,status?0u:0x60u,status?0u:0x44u,status?0u:4u,0,0,status?count:0u,0})append32(payload,value);
+        const auto wire=FpgaVlp1::buildFrame(FpgaVlp1::FrameType(status?0x12:0x11),900,status?1:0x40,message,payload,true,3,tick);
         return QByteArray(reinterpret_cast<const char*>(wire.data()),wire.size());
     };
     const auto count=[&] {int n=0;for(const auto& r:f.records)if(r.fields.value("event")=="fpga_firmware_event")++n;return n;};
@@ -310,7 +318,7 @@ void connectionEventTimeFilter(){
     f.transport->regs[0x70c8]+=2;f.transport->regs[0x70d4]=1;
     f.transport->regs[0x7080]=6;f.transport->regs[0x70b0]=450000;f.transport->regs[0x7078]=1;
     f.transport->regs[0x7068]=4;f.transport->regs[0x7070]=12;
-    f.transport->regs[0x6930]=244;
+    f.transport->regs[0x6830]=244;
     f.transport->regs[0x7048]+=5; f.transport->regs[0x704c]+=2; f.transport->regs[0x7050]+=1;
     f.transport->regs[0x7054]+=10000; f.transport->regs[0x7058]+=20000; f.transport->regs[0x705c]+=3;
     f.controller.refresh(); f.finish();
@@ -322,7 +330,7 @@ void connectionEventTimeFilter(){
     require(summary!=f.records.cend() && summary->fields.value("producer_delta").toUInt()==30255
         && summary->fields.value("receive_timing").toMap().value("read_calls").toInt()>0
         && summary->fields.value("receive_timing").toMap().value("captured_utc_ms").toLongLong()<QDateTime::currentMSecsSinceEpoch()-3000
-        && summary->message.contains(QStringLiteral("LC1 接收缓冲区溢出 244 字节"))
+        && summary->message.contains(QStringLiteral("LC0 接收缓冲区溢出 244 字节"))
         && summary->message.contains(QStringLiteral("FPGA gate 丢弃汇总 +5"))
         && summary->message.contains(QStringLiteral("FPGA forced-clear +2"))
         && summary->message.contains(QStringLiteral("packetizer 格式错误 +1"))
@@ -352,65 +360,7 @@ void connectionEventTimeFilter(){
     require(count()==5,"reconnect resets cumulative drop baseline");
 }
 void startupWarningGrace(){
-    for(int scenario=0;scenario<6;++scenario) {
-        const quint16 source=scenario>=3?0x46:0x45;
-        Fixture f;f.transport->regs[0x6504]=source==0x45;f.transport->regs[0x6604]=source==0x46;
-        f.controller.setOperationLogContext(1,QStringLiteral("startup-operation"),QStringLiteral("startup-session"));
-        f.connect();f.controller.clearOperationLogContext(1);
-        auto* session=f.controller.findChild<FpgaDeviceSession*>();
-        const auto errors=[&] {int n=0;for(const auto& r:f.records)
-            if((r.fields.value("event")=="fpga_firmware_event" && r.fields.value("source_id").toUInt()==source)
-                || (r.fields.value("fpga_source").toUInt()==source && r.fields.value("reason_code")=="STARTUP_UNHEALTHY")) {
-                require(r.level==LogLevel::Warning,"persistent startup problems use warning severity");++n;
-            }return n;};
-        const auto injectError=[&] {
-            std::vector<std::uint8_t> payload;for(quint32 v:{1u,quint32(source+0x20),0x40u,0x40u,0u,0u,0u,0u})append32(payload,v);
-            const auto bytes=FpgaVlp1::buildFrame(FpgaVlp1::FrameType::Event,900,source,0x1402,payload,true,3,1);
-            session->ingestReplayBytes(QByteArray(reinterpret_cast<const char*>(bytes.data()),bytes.size()));
-        };
-        if(scenario!=2)injectError();
-        QTimer samples;samples.setInterval(25);
-        QObject::connect(&samples,&QTimer::timeout,&f.controller,[&] {
-            FpgaSensor::Reading r;r.source=0x45;r.kind=FpgaSensor::SensorKind::Sdfm300;r.timestamp=2;
-            r.validity.structure=true;r.validity.measurement=scenario==0;r.distanceMm=1000;
-            if(scenario>=3) {
-                r.source=source;r.kind=FpgaSensor::SensorKind::Ai8;r.schema=2;r.validity.measurement=true;
-                r.ai8DeviceStatus=1;r.ai8DeviceError=0x40;r.ai8PvRaw=250;r.ai8SpRaw=250;r.ai8SvRaw=250;
-                r.ai8OpRaw=0;r.ai8Alarm=scenario==3?1:0;r.ai8Control=0;
-                r.ai8Host=scenario==4?0x200:scenario==5?0x100:0;r.ai8SetResult=0;r.ai8SampleCounter=1;
-            }
-            emit session->sensorReadingReceived(r);
-        });
-        samples.start();
-        QElapsedTimer elapsed;elapsed.start();
-        while(elapsed.elapsed()<2000){QCoreApplication::processEvents();QThread::msleep(1);}
-        require(errors()==0,"startup errors are quiet during the grace period");
-        while(elapsed.elapsed()<3300){QCoreApplication::processEvents();QThread::msleep(1);}
-        require(errors()==(scenario==0 || scenario==4 ? 0 : 1),"recovered startup is quiet; persistent error or invalid data warns once");
-        if(scenario>=3)for(const auto& record:f.records)if(record.fields.value("source_id").toUInt()==source) {
-            require(record.fields.value("ai8_input_error").toBool()==(scenario==3)
-                && record.fields.value("ai8_global_alarm").toBool()==(scenario==4)
-                && record.fields.value("ai8_system_fault").toBool()==(scenario==5),
-                "startup warning distinguishes channel input, instrument global alarm and system fault");
-
-        }
-        if(scenario!=0)for(const auto& record:f.records)
-            if((record.fields.value("event")=="fpga_firmware_event" && record.fields.value("source_id").toUInt()==source)
-               || (record.fields.value("fpga_source").toUInt()==source && record.fields.value("reason_code")=="STARTUP_UNHEALTHY"))
-            {
-                require(record.correlation_id==QStringLiteral("startup-operation") && record.session_id==QStringLiteral("startup-session"),
-                        "deferred startup warning retains originating operation context");
-                require(record.source_location.file.endsWith(QStringLiteral("FpgaDeviceController.cpp")) &&
-                        record.source_location.function.contains(QStringLiteral("checkStartupWarnings")) && record.source_location.line>0,
-                        "deferred warning identifies its actual emitting call site");
-            }
-        if(scenario==0){injectError();require(errors()==1,"new faults after grace are reported immediately");
-            require(f.records.constLast().correlation_id.isEmpty() && f.records.constLast().session_id.isEmpty(),"independent post-grace fault does not inherit startup context");}
-        const int warningsBeforeDisconnect=errors();
-        samples.stop();f.controller.disconnectDevice();
-        QCoreApplication::processEvents();require(errors()==warningsBeforeDisconnect,"disconnect does not publish deferred startup errors");
-    }
-    Fixture disconnected;disconnected.transport->regs[0x6504]=1;
+    Fixture disconnected;disconnected.transport->regs[0x6404]=1;
     disconnected.controller.setOperationLogContext(10,QStringLiteral("cancelled-start"),QStringLiteral("old-session"));
     disconnected.connect();disconnected.controller.clearOperationLogContext(10);
     disconnected.controller.disconnectDevice();
@@ -422,7 +372,7 @@ void startupWarningGrace(){
     disconnected.connect();disconnected.controller.clearOperationLogContext(11);
     elapsed.restart();while(elapsed.elapsed()<3300){QCoreApplication::processEvents();QThread::msleep(1);}
     bool newWarning=false;
-    for(const auto& record:disconnected.records)if(record.fields.value("fpga_source").toUInt()==0x45 && record.fields.value("reason_code")=="STARTUP_UNHEALTHY") {
+    for(const auto& record:disconnected.records)if(record.fields.value("fpga_source").toUInt()==0x44 && record.fields.value("reason_code")=="STARTUP_UNHEALTHY") {
         newWarning=true;
         require(record.correlation_id==QStringLiteral("new-start") && record.session_id==QStringLiteral("new-session"),"reconnected source uses new context after cancellation");
     }
@@ -493,134 +443,16 @@ void currentFirmwareSafety(){
             require(command.address+4*wordIndex!=0x681c && command.address+4*wordIndex!=0x691c,"readback never pops LC receive FIFOs");
     }
     require(latch>=0 && snapshot==latch+1,"PPS atomic snapshot trigger precedes one complete snapshot read");
-    f.controller.executeOperation({{"op","motor"},{"action",4},{"value",1}});f.finish();
-    require(f.transport->regs.value(0x6704)==1 && f.transport->regs.value(0x6738)==1,"motor enable follows one real heartbeat");
-    const auto initial=f.transport->regs.value(0x6738);
-    QElapsedTimer elapsed;elapsed.start();while(elapsed.elapsed()<650){QCoreApplication::processEvents(QEventLoop::AllEvents,10);QThread::msleep(1);}
-    require(f.transport->regs.value(0x6738)==initial,"worker does not fabricate heartbeats when controlling host is absent");
-    f.transport->holdResponses=true;
-    f.controller.executeOperation({{"op","motor_config"},{"frequency",100}});
-    require(f.controller.busy(),"ordinary motor configuration is waiting for a register read");
-    // Start a new explicit enable after the cancelled configuration, then hold
-    // an unrelated read. Owner heartbeats and STOP bypass the pending read.
-    f.transport->holdResponses=false;f.finish();
-    f.controller.executeOperation({{"op","motor"},{"action",4},{"value",1}});f.finish();
-    f.transport->holdResponses=true;f.controller.refresh();
-    const auto before=f.transport->commands.size();
+    f.transport->clear();
+    f.controller.executeOperation({{"op","motor"},{"action",4},{"value",1}});
+    f.controller.executeOperation({{"op","motor"},{"action",1},{"value",100}});
     f.controller.executeOperation({{"op","motor_heartbeat"}});
-    require(f.transport->commands.size()==before+1 && f.transport->commands.back().message==12 && f.transport->commands.back().address==5,"live owner heartbeat bypasses pending ordinary read");
-    f.controller.executeOperation({{"op","motor"},{"action",2},{"value",0}});
-    require(f.transport->commands.back().message==12 && f.transport->commands.back().address==2,"STOP bypasses pending read without waiting for its timeout");
-    f.transport->holdResponses=false;f.finish();
-    f.transport->clear();f.controller.executeOperation({{"op","motor_heartbeat"}});
-    require(f.transport->commands.size()==1,"normal STOP retains the live owner's holding heartbeat");
-    f.controller.executeOperation({{"op","motor"},{"action",4},{"value",0}});f.finish();
-    f.transport->clear();f.controller.executeOperation({{"op","motor_heartbeat"}});
-    require(f.transport->commands.isEmpty(),"disabled ownership cannot emit late heartbeats");
+    require(f.transport->commands.isEmpty(),"DM422 motion, enable and heartbeat do not reach hardware");
+    f.controller.executeOperation({{"op","motor"},{"action",2},{"value",0}});f.finish();
+    require(!f.transport->commands.isEmpty() && f.transport->commands.first().message==12 && f.transport->commands.first().address==2,"safety STOP remains available");
     Fixture incompatible;incompatible.transport->regs[0x6100]=0x00410101;
     incompatible.controller.connectDevice({},"auto");incompatible.finish();
     require(!incompatible.controller.ready() && incompatible.transport->writes().isEmpty(),"old humidity model is read-only and never receives HC2A configuration");
-}
-void motorPresets(){
-    const auto verifyMove = [](int frequency, int pulses, bool ignoreFrequency) {
-        Fixture f;f.connect();
-        f.transport->clear();
-        if(ignoreFrequency)f.transport->ignoreWriteAddress=0x6714;
-        f.controller.executeOperation({{"op","motor"},{"action",1},{"value",pulses},{"frequency",frequency}});
-        f.finish();
-        int configure=-1, readback=-1, enable=-1, move=-1;
-        for(int i=0;i<f.transport->commands.size();++i) {
-            const auto &command=f.transport->commands[i];
-            if(command.message==3 && command.address==0x6714)configure=i;
-            if(command.message==2 && command.address==0x6714 && readback<0)readback=i;
-            if(command.message==12 && command.source==0x47 && command.address==4 && command.value==1)enable=i;
-            if(command.message==12 && command.source==0x47 && command.address==1) {
-                require(move<0 && qint32(command.value)==pulses,"preset sends the signed pulse count exactly once");
-                move=i;
-            }
-        }
-        require(configure>=0 && configure<readback,"preset writes and reads back its own frequency");
-        if(ignoreFrequency)require(enable<0 && move<0,"frequency mismatch prevents both enable and move");
-        else require(readback<enable && enable<move && int(f.transport->regs.value(0x6714))==frequency,
-                     "preset enables and moves only after its frequency is confirmed");
-    };
-    verifyMove(1000,10000,false);
-    verifyMove(125,-2000,false);
-    verifyMove(250,2000,true);
-}
-void motorRejectionOwnership(){
-    const auto actionCount=[](const Fixture& f,quint32 action) {
-        int count=0;
-        for(const auto& command:f.transport->commands)
-            count+=command.message==12 && command.source==0x47 && command.address==action;
-        return count;
-    };
-    for(quint32 status:{11u,12u}) {
-        Fixture f;f.connect();
-        f.controller.executeOperation({{"op","motor"},{"action",4},{"value",1}});f.finish();
-        f.transport->clear();f.transport->rejectMotorAction=1;f.transport->rejectMotorStatus=status;
-        f.controller.executeOperation({{"op","motor"},{"action",1},{"value",5000}});f.finish();
-        require(actionCount(f,1)==1,"a rejected MOVE is sent once without retry");
-        require(actionCount(f,4)==0 && f.transport->writes().isEmpty(),"rejection never automatically re-enables or rewrites motor configuration");
-        const auto heartbeats=f.transport->regs.value(0x6738);
-        f.controller.executeOperation({{"op","motor_heartbeat"}});
-        require(f.transport->regs.value(0x6738)==heartbeats+(status==11?1u:0u),
-            "confirmed NOT_READY preserves existing ownership; unknown failures revoke it");
-        if(status==11) {
-            require(f.diagnostics.back().contains(QStringLiteral("MOVE（action=1）"))
-                && f.diagnostics.back().contains(QStringLiteral("NOT_READY")),"MOVE rejection identifies its action without guessing the instantaneous cause");
-            waitUntil([&]{return f.transport->incoming.isEmpty();},"preserved owner's heartbeat acknowledgement completes");
-        }
-    }
-    {
-        Fixture f;f.connect();f.transport->holdResponses=true;
-        f.controller.executeOperation({{"op","motor"},{"action",4},{"value",1}});
-        const auto pending=f.transport->commands.size();
-        f.controller.executeOperation({{"op","motor_heartbeat"}});
-        require(f.transport->commands.size()==pending,"unconfirmed enable does not grant heartbeat ownership");
-        f.transport->holdResponses=false;f.finish();
-        f.transport->clear();f.transport->rejectMotorAction=1;
-        f.transport->dropMotorHeartbeatResponse=true;f.transport->holdResponses=true;
-        f.controller.executeOperation({{"op","motor"},{"action",1},{"value",5000}});
-        f.controller.executeOperation({{"op","motor_heartbeat"}});
-        require(actionCount(f,1)==1 && actionCount(f,5)==1,"a real owner heartbeat is already in flight when MOVE is rejected");
-        f.transport->holdResponses=false;f.finish();
-        const auto sent=f.transport->commands.size();
-        f.controller.executeOperation({{"op","motor_heartbeat"}});
-        require(f.transport->commands.size()==sent,"MOVE rejection retains in-flight heartbeat tracking and does not duplicate it");
-        waitUntil([&] {
-            for(const auto& record:f.records)if(record.message.contains(QStringLiteral("DM422 安全命令超时")))return true;
-            return false;
-        },"the preserved heartbeat still expires and reports its own timeout",1500);
-        f.transport->clear();f.controller.executeOperation({{"op","motor_heartbeat"}});
-        require(f.transport->commands.isEmpty(),"timed out in-flight heartbeat revokes the preserved ownership");
-    }
-    {
-        Fixture f;f.connect();f.transport->rejectMotorAction=4;
-        f.controller.executeOperation({{"op","motor"},{"action",4},{"value",1}});f.finish();
-        require(f.transport->regs.value(0x6704)==0,"rejected enable remains disabled");
-        f.transport->clear();f.controller.executeOperation({{"op","motor_heartbeat"}});
-        require(f.transport->commands.isEmpty(),"rejected enable never grants heartbeat ownership");
-    }
-    for(int failure=0;failure<3;++failure) {
-        Fixture f;f.connect();
-        f.controller.executeOperation({{"op","motor"},{"action",4},{"value",1}});f.finish();
-        f.transport->clear();f.transport->holdResponses=true;
-        auto* session=f.controller.findChild<FpgaDeviceSession*>();
-        quint32 sequence=0;
-        const auto sentConnection=QObject::connect(session,&FpgaDeviceSession::commandSent,&f.controller,[&](const QByteArray& bytes) {
-            sequence=qFromLittleEndian<quint32>(bytes.constData()+12);
-        });
-        f.controller.executeOperation({{"op","motor"},{"action",1},{"value",5000}});
-        require(sequence && actionCount(f,1)==1,"uncertain MOVE is on the wire once");
-        if(failure==0)emit session->commandTimedOut(sequence,12);
-        else if(failure==1)emit session->errorOccurred(QStringLiteral("USB transport failed"));
-        else emit session->commandCompleted(sequence,12,false,11,QByteArray(8,'\0'));
-        require(!f.controller.busy(),"uncertain MOVE failure aborts the operation");
-        f.transport->clear();f.controller.executeOperation({{"op","motor_heartbeat"}});
-        require(f.transport->commands.isEmpty(),"timeout, transport error or malformed rejection cannot preserve heartbeat ownership");
-        QObject::disconnect(sentConnection);
-    }
 }
 void advancedDataPaths(){
     Fixture f;f.connect();f.transport->clear();
@@ -629,9 +461,9 @@ void advancedDataPaths(){
     f.transport->regs[0x6140]=0x447d5000;
     f.controller.executeOperation({{"op","sensor_action"},{"source",0x41},{"action",16},{"value",double(0x447d5000)}});f.finish();
     require(f.transport->regs.value(0x6148)==0,"HC2A rejects historical pressure compensation before any write");
-    FpgaControlConfig config;config.dlia[0].mode=6;config.dlia[1].mode=7;config.adcCnvTicks=3;config.adcBusyTimeoutTicks=200;config.adcExpectedPoints[1]=10000;config.dlia[1].fragmentPoints=128;
-    f.controller.applyConfiguration(config,"acquisition");f.finish();require(f.transport->regs.value(0x4030)==3 && f.transport->regs.value(0x4034)==200 && f.transport->regs.value(0x411c)==10000,"ADC timing and cycle checks written");
-    f.controller.applyConfiguration(config,"dlia");f.finish();require(f.transport->regs.value(0x5020)==6 && f.transport->regs.value(0x5120)==7 && f.transport->regs.value(0x5140)==128,"LPF bypass and fragment size applied");
+    FpgaControlConfig config;config.dlia[0].mode=6;config.dlia[1].mode=7;config.adcCnvTicks=3;config.adcBusyTimeoutTicks=200;config.adcExpectedPoints[0]=10000;config.dlia[0].fragmentPoints=128;
+    f.controller.applyConfiguration(config,"acquisition");f.finish();require(f.transport->regs.value(0x4030)==3 && f.transport->regs.value(0x4034)==200 && f.transport->regs.value(0x401c)==10000,"ADC timing and cycle checks written");
+    f.controller.applyConfiguration(config,"dlia");f.finish();require(f.transport->regs.value(0x5020)==6 && f.transport->regs.value(0x5120)==0 && f.transport->regs.value(0x5040)==128,"LPF bypass and fragment size applied");
     int epochs=0;Ppk::RawSatelliteEpoch decoded;
     QObject::connect(&f.controller,&FpgaDeviceController::observationEpochReceived,&f.controller,[&](const QByteArray& bytes){require(Ppk::decodeEpoch(bytes,decoded),"observation epoch encoding valid");++epochs;});
     auto inject=[&](quint8 type,quint16 source,quint16 message,const std::vector<std::uint8_t>& payload) {const auto wire=FpgaVlp1::buildFrame(FpgaVlp1::FrameType(type),100+epochs,source,message,payload,true,3,123);f.transport->incoming.append(reinterpret_cast<const char*>(wire.data()),wire.size());};
@@ -645,20 +477,6 @@ void advancedDataPaths(){
     waitUntil([&]{for(const auto& record:f.records)if(record.fields.value("event")=="fpga_firmware_event")return true;return false;},"firmware error event produces a visible log");
     f.controller.executeOperation({{"op","time_tag"},{"low",4294967295.0},{"high",123}});f.finish();
     require(!f.transport->regs.value(0x1038) && !f.transport->regs.value(0x103c),"PPS status does not allow manual GNSS tag writes");
-    f.controller.executeOperation({{"op","motor_config"},{"frequency",100}});f.finish();
-    require(f.transport->regs.value(0x6704)==0 && f.transport->regs.value(0x6714)==100 && f.transport->regs.value(0x6730)==4,"DM422 frequency configured with fixed polarity and disabled drive");
-    for(qint32 pulses:{-10000,10000}) {
-        f.transport->clear();f.controller.executeOperation({{"op","motor"},{"action",1},{"value",pulses}});f.finish();
-        int moves=0;
-        for(const auto& command:f.transport->commands)if(command.message==12&&command.source==0x47&&command.address==1) {
-            ++moves;require(qint32(command.value)==pulses,"DM422 signed 10000-pulse request reaches VLP unchanged");
-        }
-        require(moves==1,"a finite DM422 move is transmitted once");
-    }
-    for(double pulses:{0.0,-10001.0,10001.0,1.5}) {
-        f.transport->clear();f.controller.executeOperation({{"op","motor"},{"action",1},{"value",pulses}});
-        require(f.transport->commands.isEmpty(),"invalid DM422 pulse counts are rejected before USB transmission");
-    }
     f.controller.executeOperation({{"op","stream_config"},{"mode",1},{"high_water",2048},{"burst",16}});f.finish();
     require(f.transport->regs.value(0x7010)==1 && f.transport->regs.value(0x7018)==2048 && f.transport->regs.value(0x7034)==16,"upload tuning has verified hardware readbacks");
     f.controller.executeOperation({{"op","watchdog"},{"value",30000}});f.finish();f.transport->clear();
@@ -676,58 +494,25 @@ void connectionResultLogs(){
             &&r.fields.value("fpga_source").toUInt()==source&&r.fields.value("result")==result)++n;return n;
     };
     Fixture f;
-    for(quint16 source:{0x40,0x45,0x46})f.transport->regs[0x6004+(source-0x40)*0x100]=1;
+    for(quint16 source:{0x40})f.transport->regs[0x6004+(source-0x40)*0x100]=1;
     f.controller.setOperationLogContext(1, QStringLiteral("connect-original"), QStringLiteral("active-session"));
     f.connect();
     f.controller.clearOperationLogContext(1);
     f.controller.setOperationLogContext(2, QStringLiteral("unrelated-next-operation"), {});
-    for(quint16 source:{0x40,0x45,0x46})require(count(f,source,"waiting")==1,"each recovered sensor logs confirmed enable separately");
-    require(count(f,0x45,"succeeded")==0,"CONTROL readback alone never reports sensor connection success");
+    for(quint16 source:{0x40})require(count(f,source,"waiting")==1,"each recovered sensor logs confirmed enable separately");
+    require(count(f,0x40,"succeeded")==0,"CONTROL readback alone never reports sensor connection success");
     auto *session=f.controller.findChild<FpgaDeviceSession*>();
-    FpgaSensor::Reading ai8;ai8.source=0x46;ai8.kind=FpgaSensor::SensorKind::Ai8;ai8.schema=2;
-    ai8.validity.structure=ai8.validity.crc=ai8.validity.deviceOnline=ai8.validity.measurement=true;
-    ai8.ai8DeviceStatus=3;ai8.ai8DeviceError=0;ai8.ai8PvRaw=250;ai8.ai8SpRaw=250;ai8.ai8SvRaw=250;
-    ai8.ai8OpRaw=0;ai8.ai8Alarm=0;ai8.ai8Control=0;ai8.ai8Host=0;ai8.ai8SetResult=0;ai8.ai8SampleCounter=1;
-    emit session->sensorReadingReceived(ai8);
     const auto feed=[&](quint32 flags) {
-        const auto payload=QByteArray::fromHex("0100010013000304c0d40100");
-        const auto frame=FpgaVlp1::buildFrame(FpgaVlp1::FrameType::Data,1,0x45,0x1100,
+        const auto payload=QByteArray::fromHex("0100010012000704d0fb0b06");
+        const auto frame=FpgaVlp1::buildFrame(FpgaVlp1::FrameType::Data,1,0x40,0x1100,
             std::vector<std::uint8_t>(payload.begin(),payload.end()),true,flags,100000000);
         session->ingestReplayBytes(QByteArray(reinterpret_cast<const char*>(frame.data()),frame.size()));
     };
     feed(1u<<4);QCoreApplication::processEvents();
-    require(count(f,0x45,"succeeded")==0,"invalid sensor data cannot produce success");
-    feed(0);waitUntil([&]{return count(f,0x45,"succeeded")==1;},"first valid sample reports connection success");
-    Fixture unpolled;unpolled.transport->regs[0x6204]=unpolled.transport->regs[0x6504]=1;
-    QElapsedTimer unpolledWait;unpolledWait.start();unpolled.connect();
-    Fixture inputFault;inputFault.transport->regs[0x6604]=1;inputFault.connect();
-    Fixture systemFault;systemFault.transport->regs[0x6604]=1;systemFault.connect();
-    QTimer faultSamples;faultSamples.setInterval(25);
-    QObject::connect(&faultSamples,&QTimer::timeout,&f.controller,[&] {
-        auto reading=ai8;reading.ai8DeviceStatus=1;reading.ai8PvRaw=9110;reading.ai8Alarm=1;reading.ai8Host=0x214;
-        emit inputFault.controller.findChild<FpgaDeviceSession*>()->sensorReadingReceived(reading);
-        reading.ai8Alarm=0;reading.ai8Host=0x100;
-        emit systemFault.controller.findChild<FpgaDeviceSession*>()->sensorReadingReceived(reading);
-    });
-    faultSamples.start();
-    feed(0);waitUntil([&]{return count(f,0x40,"failed")==1
-        &&count(unpolled,0x42,"failed")==1&&count(unpolled,0x45,"failed")==1
-        &&count(inputFault,0x46,"succeeded")==1&&count(systemFault,0x46,"succeeded")==1
-        &&std::any_of(f.records.cbegin(),f.records.cend(),[](const auto& r){return r.fields.value("reason_code")=="AI8_WAITING_FOR_REPLY";});},
-        "silent AI8 keeps polling while communicating instruments connect despite faults",11000);
-    faultSamples.stop();
-    require(unpolledWait.elapsed()>=7800 && unpolledWait.elapsed()<11000,
-        "sensors without polling registers use the eight-second default, not the system identity as milliseconds");
-    require(count(f,0x46,"succeeded")==0,"a transport-error sample cannot confirm AI8 communication");
-    ai8.ai8DeviceStatus=1;emit session->sensorReadingReceived(ai8);
-    waitUntil([&]{return count(f,0x46,"succeeded")==1;},"late AI8 reply confirms the original connection");
-    bool inputReason=false,systemReason=false;
-    for(const auto& record:inputFault.records)inputReason|=record.fields.value("reason_code")=="AI8_REPLY"
-        && record.fields.value("ai8_input_error").toBool() && record.fields.value("ai8_global_alarm").toBool();
-    for(const auto& record:systemFault.records)systemReason|=record.fields.value("reason_code")=="AI8_REPLY"
-        && record.fields.value("ai8_system_fault").toBool();
-    require(inputReason && systemReason,"AI8 connection reports preserve input and system fault diagnostics");
-    require(count(f,0x45,"succeeded")==1&&count(f,0x45,"failed")==0,"continuous samples never spam connection logs");
+    require(count(f,0x40,"succeeded")==0,"invalid sensor data cannot produce success");
+    feed(0);waitUntil([&]{return count(f,0x40,"succeeded")==1;},"first valid sample reports connection success");
+    feed(0);QCoreApplication::processEvents();
+    require(count(f,0x40,"succeeded")==1&&count(f,0x40,"failed")==0,"continuous samples never spam connection logs");
     for (const auto& record : f.records) {
         if (record.fields.value("event") == "fpga_device_connection_result" &&
             (record.fields.value("reason_code") == "VALID_SAMPLE" || record.fields.value("reason_code") == "NO_VALID_SAMPLE"
@@ -737,32 +522,32 @@ void connectionResultLogs(){
     }
     f.controller.clearOperationLogContext(2);
     f.controller.refresh();f.finish();
-    require(count(f,0x40,"failed")==1,"periodic or manual reads do not repeat failed results");
+    require(count(f,0x40,"succeeded")==1,"refresh never repeats success");
     Fixture failed;
-    for(quint16 source:{0x40,0x42,0x43,0x44,0x45,0x46})failed.transport->regs[0x6004+(source-0x40)*0x100]=1;
+    for(quint16 source:{0x40,0x42,0x43,0x44})failed.transport->regs[0x6004+(source-0x40)*0x100]=1;
     failed.transport->failWriteAddress=0x4004;failed.transport->failWriteValue=0;
     failed.controller.connectDevice({},"auto");failed.finish();
-    for(quint16 source:{0x40,0x42,0x43,0x44,0x45,0x46}) {
+    for(quint16 source:{0x40,0x42,0x43,0x44}) {
         require(count(failed,source,"failed")==1&&count(failed,source,"succeeded")==0,"aborted recovery logs every affected device and no false success");
     }
     for (int scenario=0;scenario<5;++scenario) {
         Fixture cancelled;cancelled.connect();
         if (scenario!=4)
             cancelled.controller.setOperationLogContext(10,QStringLiteral("original-connect"),QStringLiteral("original-session"));
-        cancelled.controller.connectSensor({{"op","sensor"},{"source",0x45},{"enabled",true}});cancelled.finish();
-        require(count(cancelled,0x45,"waiting")==1,"sensor waits for a valid sample before cancellation");
+        cancelled.controller.connectSensor({{"op","sensor"},{"source",0x40},{"enabled",true}});cancelled.finish();
+        require(count(cancelled,0x40,"waiting")==1,"sensor waits for a valid sample before cancellation");
         cancelled.controller.clearOperationLogContext(10);
         cancelled.controller.setOperationLogContext(11,QStringLiteral("later-operation"),QStringLiteral("later-session"));
         if (scenario==0 || scenario==4) cancelled.controller.disconnectDevice();
         else if (scenario==1) { cancelled.controller.connectDevice({},"auto");cancelled.finish(); }
-        else if (scenario==2) { cancelled.controller.setSensorEnabled(0x45,false);cancelled.finish(); }
-        else { cancelled.controller.connectSensor({{"op","sensor"},{"source",0x45},{"enabled",true}});cancelled.finish(); }
+        else if (scenario==2) { cancelled.controller.setSensorEnabled(0x40,false);cancelled.finish(); }
+        else { cancelled.controller.connectSensor({{"op","sensor"},{"source",0x40},{"enabled",true}});cancelled.finish(); }
         const QString reason=scenario==2?QStringLiteral("SENSOR_DISABLED"):
             scenario==3?QStringLiteral("SUPERSEDED"):QStringLiteral("DISCONNECTED");
         int cancellations=0;
         for (const auto& record:cancelled.records) {
             if (record.fields.value("event")!="fpga_device_connection_result" ||
-                record.fields.value("fpga_source").toUInt()!=0x45 || record.fields.value("result")!="cancelled") continue;
+                record.fields.value("fpga_source").toUInt()!=0x40 || record.fields.value("result")!="cancelled") continue;
             ++cancellations;
             require(record.fields.value("reason_code")==reason,"connection cancellation identifies its cause");
             require(record.correlation_id==(scenario==4?QString():QStringLiteral("original-connect")) &&
@@ -770,7 +555,7 @@ void connectionResultLogs(){
                     "connection cancellation retains its own context and never inherits the later operation");
         }
         require(cancellations==1,"each interrupted connection has one cancellation result");
-        require(count(cancelled,0x45,"succeeded")==0&&count(cancelled,0x45,"failed")==0,
+        require(count(cancelled,0x40,"succeeded")==0&&count(cancelled,0x40,"failed")==0,
                 "cancellation is not reported as connection success or failure");
         cancelled.controller.clearOperationLogContext(11);
     }
@@ -780,12 +565,12 @@ void sensorRates(){
     Fixture f;f.connect();
     double rate=-1;int presentations=0;
     QObject::connect(&f.controller,&FpgaDeviceController::measurementUpdated,[&](const FpgaSensor::AdaptedMeasurements& m) {
-        if(m.reading.source==0x45){rate=m.sampleRateHz;++presentations;}
+        if(m.reading.source==0x40){rate=m.sampleRateHz;++presentations;}
     });
     QByteArray burst;
-    const auto payload=QByteArray::fromHex("0100010013000304c0d40100");
+    const auto payload=QByteArray::fromHex("0100010012000704d0fb0b06");
     for(int i=0;i<=1000;++i){
-        const auto frame=FpgaVlp1::buildFrame(FpgaVlp1::FrameType::Data,i+1,0x45,0x1100,
+        const auto frame=FpgaVlp1::buildFrame(FpgaVlp1::FrameType::Data,i+1,0x40,0x1100,
             std::vector<std::uint8_t>(payload.begin(),payload.end()),true,1,quint64(i)*100000);
         burst.append(reinterpret_cast<const char*>(frame.data()),frame.size());
     }
@@ -795,105 +580,12 @@ void sensorRates(){
     waitUntil([&]{return rate==0.0;},"stalled sensor data clears the frequency",6500);
     f.controller.disconnectDevice();
 }
-void ai8ScanPresentation(){
-    Fixture f;f.connect();
-    auto* session=f.controller.findChild<FpgaDeviceSession*>();
-    QVector<FpgaSensor::AdaptedMeasurements> presentations;
-    QObject::connect(&f.controller,&FpgaDeviceController::measurementUpdated,&f.controller,
-        [&](const auto& value){if(value.reading.source==0x46)presentations.append(value);});
-    const auto feed=[&](int channel,int pv,quint32 alarm,quint64 timestamp,bool online=true) {
-        FpgaSensor::Reading reading;reading.source=0x46;reading.kind=FpgaSensor::SensorKind::Ai8;reading.schema=3;
-        reading.validity.structure=reading.validity.crc=reading.validity.deviceOnline=reading.validity.measurement=true;
-        reading.validity.deviceOnline=online;
-        reading.timestamp=timestamp;reading.ai8Channel=channel;reading.ai8DeviceStatus=online?1:2;reading.ai8DeviceError=0;
-        reading.ai8PvRaw=pv;reading.ai8SpRaw=300;reading.ai8SvRaw=300;reading.ai8OpRaw=0;
-        reading.ai8Alarm=alarm;reading.ai8Control=0;reading.ai8Host=alarm?0x200:0;
-        reading.ai8SetResult=0;reading.ai8SampleCounter=quint32(timestamp);
-        emit session->sensorReadingReceived(reading);
-    };
-    feed(1,0,0,0,false);
-    feed(8,280,0,1);
-    waitUntil([&]{return presentations.size()>=2;},"offline CH1 and responding CH8 are both delivered");
-    bool offline=false,rawEight=false;
-    for (const auto& value : presentations) {
-        if (value.ai8Live) {
-            require(!value.ai8Live->valid && !value.ai8Live->mainStatusValid &&
-                    std::isnan(value.ai8Live->measuredC[7]), "hidden reply cannot make a scan online");
-            offline=true;
-        }
-        if (value.ai8 && value.ai8->channel==8 && value.ai8->measuredC==28) rawEight=true;
-    }
-    require(offline && rawEight,"offline presentation preserves the raw eighth channel");
-    presentations.clear();
-    feed(8,280,0,1);feed(1,9110,1,2);
-    waitUntil([&]{return presentations.size()>=2;},"both scan channels retain their individual presentation events");
-    int aggregates=0;
-    for(const auto& value:presentations)if(value.ai8Live) {
-        ++aggregates;
-        require(value.ai8Live->measuredC[7]==28 && std::isnan(value.ai8Live->measuredC[0])
-            && value.ai8Live->controlStates[0]!=Ai8TemperatureControllerProtocol::ChannelControlState::Unknown
-            && Ai8TemperatureControllerProtocol::decodeChannelAlarmStatus(value.ai8Live->alarmStatusRegisters[0],1)==1,
-            "reverse channel arrival publishes the newest aggregate without rolling back the latest input alarm");
-    }
-    require(aggregates==1,"one coalescing interval publishes a scan aggregate only once");
-
-    presentations.clear();
-    feed(2,260,0,10);
-    feed(2,0,0,11,false);
-    waitUntil([&] {
-        for (const auto& entry : presentations)
-            if (entry.ai8Live && entry.ai8Live->mainStatusValid && entry.ai8Live->measuredC[1]==26 &&
-                entry.ai8Live->measuredC[7]==28) return true;
-        return false;
-    }, "one offline frame retains both channels in the live presentation");
-    QElapsedTimer streaming;streaming.start();
-    QTimer channelOne;channelOne.setInterval(25);
-    QObject::connect(&channelOne,&QTimer::timeout,&f.controller,[&] {
-        feed(1,250,0,1000+quint64(streaming.elapsed())*100000);
-    });
-    channelOne.start();
-    while(streaming.elapsed()<5300){QCoreApplication::processEvents();QThread::msleep(1);}
-    channelOne.stop();
-    bool expiredChannelTwo=false,activeChannelOne=false;
-    const Ai8TemperatureControllerProtocol::LiveData* lastAggregate=nullptr;
-    for(const auto& value:presentations)if(value.ai8Live) {
-        lastAggregate=&*value.ai8Live;
-        activeChannelOne|=value.ai8Live->measuredC[0]==25;
-        if(!activeChannelOne)continue;
-        require(value.ai8Live->valid && value.ai8Live->measuredC[0]==25,
-            "an expired channel cannot clear or roll back the active scan channel");
-        if(std::isnan(value.ai8Live->measuredC[1])) {
-            expiredChannelTwo=true;
-            require(std::isnan(value.ai8Live->setpointsC[1])
-                && value.ai8Live->controlStates[1]==Ai8TemperatureControllerProtocol::ChannelControlState::Unknown,
-                "channel expiry also clears its target and diagnostic metadata");
-        }
-    }
-    require(expiredChannelTwo && lastAggregate && lastAggregate->valid && lastAggregate->measuredC[0]==25
-        && std::isnan(lastAggregate->measuredC[1]),
-        "CH1 continuous updates remain visible after stopped CH2 expires at five seconds");
-    feed(6,250,0,99);
-    for (quint32 flags : {1u,2u,3u}) {
-        std::vector<std::uint8_t> payload;
-        for (quint32 word : {1u,0x66u,0x40u|flags,flags,3209u,0u,0u,0u}) append32(payload,word);
-        const auto bytes=FpgaVlp1::buildFrame(FpgaVlp1::FrameType::Event,900+flags,0x46,0x1402,payload,true,3,flags+1);
-        const auto before=f.records.size();
-        session->ingestReplayBytes(QByteArray(reinterpret_cast<const char*>(bytes.data()),bytes.size()));
-        waitUntil([&]{return f.records.size()>before;},"AI8 module communication warning");
-        const auto& r=f.records.back();
-        require(r.level==LogLevel::Warning && !r.fields.contains("ai8_channel") && !r.message.contains("CH6")
-            && r.fields.value("ai8_timeout").toBool()==bool(flags&1)
-            && r.fields.value("ai8_response_error").toBool()==bool(flags&2),
-            "AI8 communications must not blame the last healthy channel or decode accumulated bits as new");
-    }
-    f.controller.disconnectDevice();
-}
 void connectionAndVersions(){
     Fixture f;f.transport->regs[0x50]=3;f.transport->regs[0x403c]=f.transport->regs[0x413c]=1;f.connect();for(const auto &c:f.transport->writes())require(c.address<0x2000||c.address>=0x4000,"connection recovery never changes WMS/DAC outputs");
-    require(f.controller.hardwareValues().value(0x50)==3&&f.controller.hardwareValues().value(0x701c)==9&&f.controller.hardwareValues().value(0x802c)==7&&f.controller.hardwareValues().value(0x8034)==3,"connection snapshots existing RAW mask, drop, USB queue and stall evidence");
-    require(f.transport->regs.value(0x50)==3&&f.transport->regs.value(0x403c)==1,"connection never disables preexisting RAW streaming");
-    for(quint32 address:{0x2cu,0x30u,0x34u,0x7004u,0x8004u,0x7020u,0x7024u,0x7028u,0x702cu,0x6104u,0x6704u,0x1004u})require(f.controller.hardwareValues().contains(address),"connection reads all documented upload controls and diagnostic state without starting modules");
-    for(quint32 address:{0x6010u,0x6018u,0x6210u,0x6510u,0x6314u,0x6414u})
+    require(f.controller.hardwareValues().value(0x50)==1&&f.controller.hardwareValues().value(0x701c)==9&&f.controller.hardwareValues().value(0x802c)==7&&f.controller.hardwareValues().value(0x8034)==3,"connection snapshots existing RAW mask, drop, USB queue and stall evidence");
+    require(f.transport->regs.value(0x50)==1&&f.transport->regs.value(0x403c)==1,"connection never disables preexisting RAW streaming");
+    for(quint32 address:{0x2cu,0x30u,0x34u,0x7004u,0x8004u,0x7020u,0x7024u,0x7028u,0x702cu,0x6104u,0x1004u})require(f.controller.hardwareValues().contains(address),"connection reads all documented upload controls and diagnostic state without starting modules");
+    for(quint32 address:{0x6010u,0x6018u,0x6210u,0x6314u,0x6414u})
         require(f.controller.hardwareValues().contains(address)&&f.controller.hardwareValues().value(address)==f.transport->regs.value(address),
             "connection reads actual sensor baud and polling values, including non-default settings");
     f.controller.disconnectDevice();require(f.transport->closed&&!f.controller.ready(),"disconnect closes unique transport");
@@ -907,7 +599,7 @@ void connectionRecovery(){
         Fixture old;
         old.transport->regs[0x6500]=0x00450100;
         old.controller.connectDevice({},"auto");old.finish();
-        require(!old.controller.ready(),"old TFA module version cannot enable new SDFM300 control");
+        require(old.controller.ready(),"retired SDFM300 is not a version requirement");
         for(const auto &command:old.transport->commands)
             require(command.message!=0xb,"model version mismatch prevents sensor commands");
     }
@@ -925,19 +617,13 @@ void connectionRecovery(){
     f.connect();require(evidence,"connection preserves pre-recovery error evidence");
     for(auto it=saved.cbegin();it!=saved.cend();++it)require(f.transport->regs.value(it.key())==it.value(),"recovery preserves device parameters, outputs, RAW and asymmetric enable states");
     require(f.transport->regs.value(0x600c)==0&&f.transport->regs.value(0x630c)==0&&f.transport->regs.value(0x500c)==0,"connection clears sensor history and DLIA partial errors");
-    require(indexOfWrite(f.transport->commands,0x4004,2)>indexOfWrite(f.transport->commands,0x5104,0),"connection drains both channels before shared PHY reset");
+    require(indexOfWrite(f.transport->commands,0x4004,2)>indexOfWrite(f.transport->commands,0x5004,0),"connection drains CH0 before shared PHY reset");
     int ptbStops=0,ptbStarts=0;
     for(const auto &c:f.transport->commands)if(c.message==0xb){
-        require(c.source==0x40||c.source==0x43||c.source==0x44||c.source==0x45,"disabled sensors are never started");
+        require(c.source==0x40||c.source==0x43||c.source==0x44,"disabled sensors are never started");
         if(c.source==0x40){ptbStops+=c.value==0;ptbStarts+=c.value==1;}
     }
-    bool sdfmStopped=false;int sdfmStatusReads=0;
-    for(const auto &c:f.transport->commands){
-        if(c.message==0xb&&c.source==0x45&&c.value==0){sdfmStopped=true;sdfmStatusReads=0;}
-        if(sdfmStopped&&c.message==2&&c.address==0x6508)++sdfmStatusReads;
-        if(c.message==0xb&&c.source==0x45&&c.value==1)
-            require(sdfmStopped&&sdfmStatusReads>=1,"SDFM300 restart verifies the receive gate without serial commands");
-    }
+    for(const auto& c:f.transport->commands)require(c.source!=0x45 && c.source!=0x46,"no retired recovery");
     require(ptbStops==1&&ptbStarts==1,"enabled PTB restarts exactly once per connection");
     f.transport->clear();f.controller.refresh();f.finish();require(f.transport->writes().isEmpty(),"manual refresh never repeats connection reset");
     Fixture failed;failed.transport->failWriteAddress=0x4004;failed.controller.connectDevice({},"auto");failed.finish();
@@ -981,7 +667,7 @@ void selectiveConnection(){
     require(bmpActions==QVector<quint32>{0,1} && f.transport->regs.value(0x6310)==0x76,
         "reattaching to a running BMP390 requests calibration once at its existing address");
     f.transport->clear();
-    f.controller.connectSensor({{"op","sensor"},{"source",0x45},{"enabled",true}});
+    f.controller.connectSensor({{"op","sensor"},{"source",0x40},{"enabled",true}});
     f.finish();
     for(const auto& command:f.transport->commands)
         require(command.message!=2 || command.address!=0x1044,"plain enable also skips the full-board scan");
@@ -990,12 +676,12 @@ void selectiveConnection(){
             return record.fields.value("fpga_source").toInt()==source && record.fields.value("result")==result;
         });
     };
-    const auto payload=QByteArray::fromHex("0100010013000304c0d40100");
-    const auto frame=FpgaVlp1::buildFrame(FpgaVlp1::FrameType::Data,1,0x45,0x1100,
+    const auto payload=QByteArray::fromHex("0100010012000704d0fb0b06");
+    const auto frame=FpgaVlp1::buildFrame(FpgaVlp1::FrameType::Data,1,0x40,0x1100,
         std::vector<std::uint8_t>(payload.begin(),payload.end()),true,0,100000000);
     f.controller.findChild<FpgaDeviceSession*>()->ingestReplayBytes(
         QByteArray(reinterpret_cast<const char*>(frame.data()),frame.size()));
-    waitUntil([&]{return hasResult(0x45,"succeeded");},"later channel comes online while earlier channels have no data");
+    waitUntil([&]{return hasResult(0x40,"succeeded");},"later channel comes online while earlier channels have no data");
     for(int source:{0x42,0x43})
         require(hasResult(source,"waiting") && !hasResult(source,"succeeded") && !hasResult(source,"failed"),
             "each silent channel keeps its independent first-sample deadline");
@@ -1006,7 +692,10 @@ void selectiveConnection(){
 void automaticUtcAnchor(){
     Fixture f;auto& r=f.transport->regs;
     r[0x1004]=1;r[0x1068]=100000000;r[0x1048]=99999366;r[0x1060]=0x30d;r[0x6204]=1;
-    f.connect();
+    FpgaControlConfig epsilon;epsilon.sensorParameters[0x42]["navigationDevice"]=0;
+    f.controller.setConfiguration(epsilon);f.connect();
+    require(f.controller.hardwareValues().value(0x6280,1)==0 && r[0x6210]==921600,
+        "EPSILON PPS pairing uses the verified receiver selection rather than the BT982 default");
     auto* session=f.controller.findChild<FpgaDeviceSession*>();
     QTimer* timer=nullptr;
     for(auto* t:f.controller.findChildren<QTimer*>())if(t->interval()==2000)timer=t;
@@ -1067,7 +756,7 @@ void backgroundRefresh(){
             return r.level==LogLevel::Warning && r.message.contains(QStringLiteral("不支持 SDFM300 启停"));
         });
     };
-    require(legacyWarnings()==1,"legacy firmware warns that receiver control cannot stop the rangefinder");
+    require(legacyWarnings()==0,"retired rangefinder is not probed");
     QTimer *statusTimer=nullptr;
     for(auto *timer:f.controller.findChildren<QTimer*>())
         if(timer->interval()==2000)statusTimer=timer;
@@ -1096,13 +785,13 @@ void backgroundRefresh(){
     f.transport->clear();f.transport->holdResponses=true;
     QMetaObject::invokeMethod(statusTimer,"timeout",Qt::DirectConnection);
     require(!f.controller.busy()&&!uiBusy&&f.transport->commands.size()==1,"background read leaves local and remote controls available");
-    f.controller.setDac(1,true);
+    f.controller.setDac(0,true);
     require(uiBusy&&stateChanges==1,"user operation takes priority over background refresh");
     require(f.transport->commands.size()==1,"foreground command waits for in-flight read response");
     f.transport->holdResponses=false;f.finish();
-    require(!uiBusy&&stateChanges==2&&f.transport->regs.value(0x3104)==1,"user operation completes rather than being rejected by polling");
+    require(!uiBusy&&stateChanges==2&&f.transport->regs.value(0x3004)==1,"user operation completes rather than being rejected by polling");
     require(lastOperation["status_refresh"]==false,"foreground write does not inherit interrupted refresh marker");
-    require(legacyWarnings()==1,"background reads do not repeat the legacy SDFM300 warning");
+    require(legacyWarnings()==0,"background reads do not repeat the legacy SDFM300 warning");
     require(f.diagnostics.isEmpty(),"background overlap generates no rejection");
     stateChanges=0;f.controller.refresh();
     require(uiBusy,"manual refresh retains visible progress");f.finish();
@@ -1137,7 +826,7 @@ void commandTimeoutAttribution(){
         }
         f.controller.setOperationLogContext(90,QStringLiteral("foreground-operation"),QStringLiteral("active-session"));
         if (scenario!=2) {
-            f.controller.setDac(1,true);
+            f.controller.setDac(0,true);
             require(f.controller.busy(),"foreground operation started");
             require(sentSequence && (scenario==0?sentMessage==2:sentMessage==3),"expected command remains on the wire");
         }
@@ -1177,16 +866,16 @@ void commandTimeoutAttribution(){
 void independentAndAcquisition(){
     Fixture f;f.connect();f.transport->clear();f.controller.setWaveform(0,true);f.finish();
     for(const auto &c:f.transport->writes())require(c.address==4||inPage(c.address,0x2000),"independent WMS never writes DAC/ADC/DLIA");
-    f.transport->clear();f.controller.setDac(1,true);f.finish();for(const auto &c:f.transport->writes())require(c.address==4||inPage(c.address,0x3000),"independent DAC never changes upload controls or other modules");
+    f.transport->clear();f.controller.setDac(0,true);f.finish();for(const auto &c:f.transport->writes())require(c.address==4||inPage(c.address,0x3000),"independent DAC never changes upload controls or other modules");
     f.transport->clear();f.controller.setAcquisition(true);f.finish();const auto writes=f.transport->writes();
     const int w0=indexOfWrite(writes,0x2004,1),w1=indexOfWrite(writes,0x2104,1),d0=indexOfWrite(writes,0x5004,1),d1=indexOfWrite(writes,0x5104,1),a0=indexOfWrite(writes,0x4004,1),a1=indexOfWrite(writes,0x4104,1);
-    require(w0>=0&&w1>=0&&d0>w1&&d1>d0&&a0>d1&&a1>a0,"acquisition starts WMS labels before DLIA before both ADCs");
+    require(w0>=0&&w1<0&&d0>w0&&d1<0&&a0>d0&&a1<0,"acquisition starts WMS labels before DLIA before ADC0 only");
     for(const auto &c:writes)require(!inPage(c.address,0x3000),"acquisition never starts DAC");
-    require(indexOfWrite(writes,0x2c,0xffffffff)>=0&&indexOfWrite(writes,0x30,0xffffffff)>=0&&indexOfWrite(writes,0x7004,1)>=0&&indexOfWrite(writes,0x8004,1)>=0,"acquisition restores complete stream masks and enables STREAM/USB without reset pulses");
+    require(indexOfWrite(writes,0x2c,FpgaExtensions::StreamLow)>=0&&indexOfWrite(writes,0x30,FpgaExtensions::StreamHigh)>=0&&indexOfWrite(writes,0x7004,1)>=0&&indexOfWrite(writes,0x8004,1)>=0,"acquisition restores complete stream masks and enables STREAM/USB without reset pulses");
     f.transport->clear();f.controller.setAcquisition(false);f.finish();const auto stop=f.transport->commands;
     const int sa0=indexOfWrite(stop,0x4004,0),sa1=indexOfWrite(stop,0x4104,0),sd0=indexOfWrite(stop,0x5004,0);
-    require(sa0>=0&&sa1>sa0&&sd0>sa1,"stop disables both ADCs before DLIA");
-    bool fifoRead=false;for(int i=sa1+1;i<sd0;++i)if(stop[i].message==2&&stop[i].address==0x4020)fifoRead=true;
+    require(sa0>=0&&sa1<0&&sd0>sa0,"stop disables ADC0 before DLIA");
+    bool fifoRead=false;for(int i=sa0+1;i<sd0;++i)if(stop[i].message==2&&stop[i].address==0x4020)fifoRead=true;
     require(fifoRead,"stop observes drained ADC FIFO before disabling DLIA");
     for(const auto &c:f.transport->writes())require(!inPage(c.address,0x2000)&&!inPage(c.address,0x3000)&&c.address!=4,"stop preserves WMS, DAC and global enable");
 }
@@ -1198,14 +887,14 @@ void restartClearsDliaState(){
         f.transport->clear();f.controller.setAcquisition(true);f.finish();
         const auto commands=f.transport->commands;
         const int a0=indexOfWrite(commands,0x4004,0),a1=indexOfWrite(commands,0x4104,0);
-        const int d1=indexOfWrite(commands,0x5104,0),resetAdc=indexOfWrite(commands,0x4004,2);
+        const int d1=indexOfWrite(commands,0x5004,0),resetAdc=indexOfWrite(commands,0x4004,2);
         const int resetD0=indexOfWrite(commands,0x5004,2),resetD1=indexOfWrite(commands,0x5104,2);
         const int enable=indexOfWrite(commands,0x5004,1);
-        require(a0>=0&&a1>a0&&d1>a1&&resetAdc>d1&&resetD0>resetAdc&&resetD1>resetD0&&enable>resetD1,"restart drains producers before resetting and enabling consumers");
+        require(a0>=0&&a1<0&&d1>a0&&resetAdc>d1&&resetD0>resetAdc&&resetD1<0&&enable>resetD0,"restart drains producers before resetting and enabling consumers");
         bool adcCommitted=false,peerCommitted=false,d0Committed=false,d1Committed=false;
-        for(int i=resetD1+1;i<enable;++i)if(commands[i].message==5){adcCommitted|=commands[i].source==0x20;peerCommitted|=commands[i].source==0x21;d0Committed|=commands[i].source==0x30;d1Committed|=commands[i].source==0x31;}
-        require(adcCommitted&&peerCommitted&&d0Committed&&d1Committed,"restart commits retained ADC and both DLIA settings before enabling");
-        require(f.transport->regs[0x500c]==0&&f.transport->regs[0x510c]==0,"restart clears sticky DLIA error state");
+        for(int i=resetD0+1;i<enable;++i)if(commands[i].message==5){adcCommitted|=commands[i].source==0x20;peerCommitted|=commands[i].source==0x21;d0Committed|=commands[i].source==0x30;d1Committed|=commands[i].source==0x31;}
+        require(adcCommitted&&!peerCommitted&&d0Committed&&!d1Committed,"restart commits retained ADC and only DLIA0 settings before enabling");
+        require(f.transport->regs[0x500c]==0&&f.transport->regs[0x510c]==0x84,"restart clears sticky DLIA error state");
         require(f.transport->regs[0x504c]==20000&&f.transport->regs[0x514c]==10000,"restart preserves different per-channel output rates");
         for(const auto &c:f.transport->writes())require(!((c.address>=0x4010&&c.address<=0x403c)||(c.address>=0x4110&&c.address<=0x413c)||(c.address>=0x5010&&c.address<=0x5054)||(c.address>=0x5110&&c.address<=0x5154)),"start never overwrites user sampling or demodulation parameters");
         require(f.diagnostics.isEmpty(),"restart completes without diagnostics");
@@ -1223,9 +912,9 @@ void configurationAndFailure(){
     config=FpgaControlConfig{};config.adcRateHz=500000;f.transport->clear();f.controller.applyConfiguration(config);f.finish();
     bool peerCommitted=false;
     for(const auto& cmd:f.transport->commands)if(cmd.message==5 && cmd.source==0x21)peerCommitted=true;
-    require(peerCommitted,"ADC1 expected cycle count is committed separately from the shared clock");
+    require(!peerCommitted,"ADC1 is never committed");
     int rateWrites=0;for(const auto &c:f.transport->writes()){if(c.address==0x4010){++rateWrites;require(c.value==500000,"shared ADC requested rate");}require(c.address!=0x4110&&c.address!=0x4130&&c.address!=0x4134,"ADC1 common PHY registers remain read only");}
-    require(rateWrites==1&&f.controller.hardwareValues().value(0x4114)==500000,"only ADC0 programs shared rate and both actual rates read back");
+    require(rateWrites==1&&f.controller.hardwareValues().value(0x4014)==500000,"only ADC0 programs shared rate and actual rate read back");
     int pendingPolls=0;bool shadowRead=false;for(const auto &c:f.transport->commands){if(c.message==2&&c.address==0x2008&&c.count==1)++pendingPolls;if(c.message==2&&c.address==0x2010)shadowRead=true;}
     require(pendingPolls>=3&&shadowRead,"configuration checks shadow and waits pending to clear");
     f.transport->clear();f.transport->failWriteAddress=0x2010;f.controller.applyConfiguration(config);f.finish();
@@ -1256,21 +945,8 @@ void scopedConfiguration(){
     f.transport->clear();f.controller.applyConfiguration(config,"invalid");f.finish();
     require(f.transport->writes().isEmpty(),"unknown section cannot write hardware");
 
-    // AI8-only apply must leave a live ADC/DLIA/RAW acquisition running.
-    f.controller.setAcquisition(true);f.finish();f.controller.setRawEnabled(true);f.finish();
-    config.ai8.channel=2;f.transport->clear();f.diagnostics.clear();
     f.controller.applyConfiguration(config,"ai8");f.finish();
-    require(f.diagnostics.isEmpty() && f.transport->regs.value(0x661c)==2,"AI8 accepts polling changes with an unrelated low draft ADC rate");
-    for(const auto &command:f.transport->writes())
-        require(command.address>=0x6600 && command.address<0x6700,"AI8 only writes its polling registers");
-    require((f.transport->regs.value(0x4004)&1) && (f.transport->regs.value(0x5104)&1) && f.transport->regs.value(0x50)==3,"AI8 apply preserves live sampling and raw upload");
-    f.controller.setSensorEnabled(0x46,true);f.finish();
-    config.adcRateHz=500000;config.ai8.channel=3;f.transport->clear();f.diagnostics.clear();
-    f.controller.applyConfiguration(config,"adc");f.finish();
-    require(f.diagnostics.isEmpty() && f.transport->regs.value(0x4014)==500000 && f.transport->regs.value(0x661c)==2,
-        "ADC apply succeeds while AI8 is active and preserves its channel");
-    for(const auto &command:f.transport->writes())
-        require(command.address<0x6600 || command.address>=0x6700,"ADC never writes AI8 polling registers");
+    require(f.transport->writes().isEmpty(),"removed AI8 scope cannot modify acquisition");
 }
 void dacChannelParity(){
     Fixture f;
@@ -1284,18 +960,18 @@ void dacChannelParity(){
     require(FpgaControlConfig::fromJson(saved).dac[0].minCode==0x1f5e7,"retain newly edited limits");
     saved.remove("dacConnectorVoltage");
     require(FpgaControlConfig::fromJson(saved).toJson()==config.toJson(),"remove obsolete forced DAC1 clamp from legacy presets");
-    for (int ch=0; ch<2; ++ch) {
+    for (int ch=0; ch<1; ++ch) {
         f.controller.setDac(ch,true); f.finish();
-        require(f.transport->regs.value(0x3004+ch*0x100)==1,"independent enable works on both DACs");
+        require(f.transport->regs.value(0x3004+ch*0x100)==1,"independent enable works on DAC0");
         config.wms[ch].bias=-536870912;
         config.dac[ch].minCode=123;
         config.dac[ch].offset=-42;
     }
     f.controller.applyConfiguration(config,"wms"); f.finish();
-    for (int ch=0; ch<2; ++ch) {
+    for (int ch=0; ch<1; ++ch) {
         require(f.transport->regs.value(0x2018+ch*0x100)==quint32(-536870912)
             && f.transport->regs.value(0x3018+ch*0x100)==123
-            && f.transport->regs.value(0x3038+ch*0x100)==quint32(-42),"both DACs retain requested signed bias and DAC settings");
+            && f.transport->regs.value(0x3038+ch*0x100)==quint32(-42),"DAC0 retain requested signed bias and DAC settings");
     }
 }
 void rawAndBusy(){
@@ -1307,59 +983,27 @@ void rawAndBusy(){
     bool maskVerified=false;for(const auto &c:f.transport->commands)if(c.message==2&&c.address==0x50&&c.count==1)maskVerified=true;require(maskVerified,"RAW high mask write is independently verified before proceeding");
     f.transport->clear();QElapsedTimer observation;observation.start();
     waitUntil([&]{return observation.elapsed()>11000;},"observe RAW beyond the former default window",12500);
-    require(f.transport->regs.value(0x50)==3&&f.transport->regs.value(0x403c)==1&&f.transport->regs.value(0x413c)==1,
+    require(f.transport->regs.value(0x50)==1&&f.transport->regs.value(0x403c)==1&&f.transport->regs.value(0x413c)==0,
         "RAW remains enabled beyond ten seconds and ignores a saved legacy window");
     require(f.transport->writes().isEmpty(),"elapsed time never sends a RAW stop command");
     f.transport->regs[0x7020]=f.transport->regs[0x7024]=16; // Framer retains the tail until RAW masking finalizes it.
     f.controller.setRawEnabled(false);f.finish();
     require(f.transport->regs.value(0x403c)==0&&f.transport->regs.value(0x413c)==0,"RAW stop clears both enables");
-    require(indexOfWrite(f.transport->commands,0x50,0)>indexOfWrite(f.transport->commands,0x413c,0),"stop RAW producers before closing upload gate");
+    require(indexOfWrite(f.transport->commands,0x50,0)>indexOfWrite(f.transport->commands,0x403c,0),"stop RAW producers before closing upload gate");
     int drainReads=0;for(const auto &c:f.transport->commands)if(c.message==2&&c.count==1&&(c.address==0x7020||c.address==0x7024))++drainReads;
-    require(drainReads>=2,"RAW stop waits for both finalized RAW frame buffers");
+    require(drainReads>=1,"RAW stop waits for the finalized RAW0 frame buffer");
 }
 void sensorUploadAndFailure(){
     Fixture f;f.transport->regs[0x2c]=0x7d;f.transport->regs[0x30]=0;f.transport->regs[0x7004]=0;f.transport->regs[0x50]=3;f.connect();
     f.transport->clear();f.controller.setSensorEnabled(0x40,true);f.finish();
-    require(f.transport->regs.value(0x2c)==0xffffffff&&f.transport->regs.value(0x30)==0xffffffff&&f.transport->regs.value(0x7004)==1&&f.transport->regs.value(0x8004)==1,"sensor enable restores management/time upload bits and STREAM/USB path");
-    require(f.transport->regs.value(0x50)==3,"sensor enable does not turn off existing RAW upload");
+    require(f.transport->regs.value(0x2c)==FpgaExtensions::StreamLow&&f.transport->regs.value(0x30)==FpgaExtensions::StreamHigh&&f.transport->regs.value(0x7004)==1&&f.transport->regs.value(0x8004)==1,"sensor enable restores management/time upload bits and STREAM/USB path");
+    require(f.transport->regs.value(0x50)==1,"sensor enable does not turn off existing RAW upload");
     for(const auto &c:f.transport->writes())require(c.address!=0x6104&&c.address!=0x6704&&c.address!=0x1004&&c.address!=0x50,"upload preparation never starts HC2A, motor, time or modifies RAW mask");
     f.transport->clear();f.transport->failWriteAddress=0x2c;f.controller.setAcquisition(true);f.finish();
     const auto attemptedWrites=f.transport->writes();
     require(attemptedWrites.size()==1&&attemptedWrites.front().address==0x2c,"upload mask failure aborts before acquisition side effects");
     f.transport->failWriteAddress=0xffffffff;f.transport->regs[0x8004]=0;f.controller.refresh();f.finish();f.transport->clear();f.controller.setAcquisition(true);
     require(!f.controller.ready()&&f.transport->commands.isEmpty(),"observed disabled USB path removes readiness and forbids blind write recovery");
-}
-void temperature(){
-    Fixture f;f.connect();
-    for (quint32 hidden : {7u,8u}) {
-        f.transport->regs[0x661c]=hidden;
-        f.transport->clear();f.diagnostics.clear();
-        f.controller.setTemperature(40.0);f.finish();
-        require(!f.diagnostics.isEmpty() && f.transport->commands.last().address==0x661c,
-                "legacy AI8 rejects a hidden hardware target after fresh readback");
-        for (const auto& command : f.transport->commands)
-            require(command.message==2,"legacy hidden target permits only register reads");
-    }
-    f.transport->regs[0x661c]=6;
-    f.diagnostics.clear();f.transport->clear();f.controller.setTemperature(40.0);f.finish();
-    require(f.diagnostics.isEmpty(),"verified AI8 setpoint completes without diagnostic failure");
-    require((f.transport->regs.value(0x6658)>>16)==400,"AI8 actual setpoint confirmed by readback");
-    bool result=false,actual=false;for(const auto &c:f.transport->commands){result|=c.message==2&&c.address==0x6648;actual|=c.message==2&&c.address==0x6654;}
-    require(result&&actual,"AI8 reads result and actual setpoint after action");
-    f.transport->clear();f.transport->failTemperature=true;f.controller.setTemperature(41.0);f.finish();
-    require(f.transport->commands.size()==3&&f.transport->commands.last().message==0xb,"failed AI8 action stops after baseline, channel check and action");
-    f.transport->failTemperature=false;f.transport->confirmTemperature=false;f.transport->clear();f.diagnostics.clear();f.controller.setTemperature(42.0);f.finish();
-    require(!f.diagnostics.isEmpty(),"AI8 ACK without updated confirmation count or equal readback fails");
-    f.transport->clear();f.controller.setTemperature(2200.0);f.finish();require(f.transport->commands.isEmpty(),"AI8 microdegree command rejects values beyond signed I32");
-}
-void ai8DisabledConfiguration(){
-    Fixture f;f.transport->regs[0x6660]=200;f.transport->regs[0x6664]=1;f.connect();
-    FpgaControlConfig config;config.ai8.channel=2;config.ai8.slaveAddress=7;config.ai8.timeoutMs=250;config.ai8.retryLimit=2;
-    f.transport->clear();f.controller.applyConfiguration(config);f.finish();
-    require(f.transport->regs.value(0x6614)==7&&f.transport->regs.value(0x661c)==2&&f.transport->regs.value(0x6660)==250&&f.transport->regs.value(0x6664)==2,"disabled AI8 applies verified address, channel, timeout and retries");
-    f.controller.setSensorEnabled(0x46,true);f.finish();
-    config.ai8.channel=3;f.transport->clear();f.controller.applyConfiguration(config);f.finish();
-    require(f.transport->writes().isEmpty(),"enabled AI8 configuration changes rejected before any unrelated side effects");
 }
 void ptbHistoricalErrorRecovery(){
     Fixture f;f.connect();f.transport->regs[0x600c]=5;f.controller.refresh();f.finish();f.transport->clear();
@@ -1378,7 +1022,7 @@ void ptbHistoricalErrorRecovery(){
 }
 void sensorConfiguration(){
     Fixture f;f.connect();
-    for(quint16 source:{0x40,0x42,0x43,0x44,0x45,0x46}) {
+    for(quint16 source:{0x40,0x42,0x43,0x44}) {
         const quint32 base=0x6000+(source-0x40)*0x100;
         for(bool enabled:{true,false}) {
             f.controller.setSensorEnabled(source,enabled);f.finish();f.transport->clear();f.diagnostics.clear();
@@ -1427,7 +1071,7 @@ void sensorConfiguration(){
     require(writes==1,"readback mismatch rereads but never repeats write");
 
     Fixture connected;connected.connect();
-    for(quint16 source:{0x40,0x42,0x43,0x44,0x45,0x46}) {
+    for(quint16 source:{0x40,0x42,0x43,0x44}) {
         connected.controller.setSensorEnabled(source,false);connected.finish();
         const auto before=connected.transport->regs;connected.transport->clear();connected.diagnostics.clear();
         QJsonObject request{{"op","sensor"},{"source",source},{"enabled",true}};
@@ -1471,9 +1115,9 @@ int main(int argc,char **argv){
     if(app.arguments().contains("--selective-connection")) {selectiveConnection();std::puts("FPGA selective connection tests passed");return 0;}
     if(app.arguments().contains("--sensor-config")) {sensorConfiguration();std::puts("FPGA sensor configuration tests passed");return 0;}
     if(app.arguments().contains("--startup-grace")) {startupWarningGrace();ptbStartupWarningGrace();std::puts("FPGA startup warning grace tests passed");return 0;}
-    if(app.arguments().contains("--scan-presentation")) {temperature();ai8ScanPresentation();std::puts("FPGA scan presentation tests passed");return 0;}
+    if(app.arguments().contains("--scan-presentation")) {inSituOnly();std::puts("FPGA scan presentation tests passed");return 0;}
     if(app.arguments().contains("--command-timeout")) {commandTimeoutAttribution();std::puts("FPGA command timeout attribution tests passed");return 0;}
-    if(app.arguments().contains("--motor-ownership")) {currentFirmwareSafety();motorPresets();motorRejectionOwnership();std::puts("FPGA motor ownership tests passed");return 0;}
+    if(app.arguments().contains("--motor-ownership")) {currentFirmwareSafety();std::puts("FPGA motor ownership tests passed");return 0;}
     if(app.arguments().contains("--hardware-probe")) {
         FpgaDeviceController controller;
         const int durationIndex=app.arguments().indexOf("--hardware-duration-ms");
@@ -1484,7 +1128,7 @@ int main(int argc,char **argv){
         QObject::connect(&controller,&FpgaDeviceController::snapshot,[&](quint64,const QJsonObject &o){
             if(o.value("event")=="config") {
                 beforeRecovery=o.value("hardware_registers").toObject();
-                for(quint32 b:{0x2000u,0x2100u,0x3000u,0x3100u,0x4000u,0x4100u,0x5000u,0x5100u,0x6000u,0x6200u,0x6300u,0x6400u,0x6500u,0x6600u})
+                for(quint32 b:{0x2000u,0x3000u,0x4000u,0x5000u,0x6000u,0x6200u,0x6300u,0x6400u})
                     std::printf("before recovery control %04x=%u\n",b+4,quint32(beforeRecovery.value(QString("0x%1").arg(b+4,8,16,QChar('0'))).toDouble()));
             }
         });
@@ -1498,7 +1142,7 @@ int main(int argc,char **argv){
             controller.connectDevice({},"auto");
             waitUntil([&]{return !controller.busy();},"hardware connection handshake finishes");
             require(error.isEmpty() && controller.ready(),"real board passes complete UI connection handshake");
-            for(quint32 b:{0x2000u,0x2100u,0x3000u,0x3100u,0x4000u,0x4100u,0x5000u,0x5100u,0x6000u,0x6200u,0x6300u,0x6400u,0x6500u,0x6600u}) {
+            for(quint32 b:{0x2000u,0x3000u,0x4000u,0x5000u,0x6000u,0x6200u,0x6300u,0x6400u}) {
                 const auto key=QString("0x%1").arg(b+4,8,16,QChar('0'));
                 require(beforeRecovery.contains(key)&&controller.hardwareValues().value(b+4)==quint32(beforeRecovery.value(key).toDouble()),"connection preserves existing module enable state");
             }
@@ -1524,11 +1168,11 @@ int main(int argc,char **argv){
             waitUntil([&]{return !controller.busy();},"readback after extended idle finishes");
             require(error.isEmpty() && controller.ready(),"readback still succeeds after extended idle");
             QObject::disconnect(waveConnection);QObject::disconnect(sensorConnection);
-            for(quint16 source:{0x30,0x31})std::printf("source=%04x complete=%d incomplete=%d\n",source,completeCycles.value(source),incompleteCycles.value(source));
-            for(quint16 source:{0x40,0x42,0x43,0x44,0x45,0x46})std::printf("sensor=%04x valid=%d invalid=%d\n",source,validSamples.value(source),invalidSamples.value(source));
+            for(quint16 source:{0x30})std::printf("source=%04x complete=%d incomplete=%d\n",source,completeCycles.value(source),incompleteCycles.value(source));
+            for(quint16 source:{0x40,0x42,0x43,0x44})std::printf("sensor=%04x valid=%d invalid=%d\n",source,validSamples.value(source),invalidSamples.value(source));
             controller.disconnectDevice();
         }
         std::puts("hardware controller connect/idle/reconnect probe passed");return 0;
     }
-    localAcquisitionHandoff();guardedRangefinder();dliaFaultEvidence();connectionEventTimeFilter();currentFirmwareSafety();motorPresets();motorRejectionOwnership();advancedDataPaths();connectionResultLogs();sensorRates();ai8ScanPresentation();connectionAndVersions();connectionRecovery();automaticUtcAnchor();backgroundRefresh();commandTimeoutAttribution();independentAndAcquisition();restartClearsDliaState();configurationAndFailure();scopedConfiguration();dacChannelParity();rawAndBusy();temperature();sensorUploadAndFailure();ai8DisabledConfiguration();ptbHistoricalErrorRecovery();threadCleanup();std::puts("FPGA controller tests passed");return 0;
+    localAcquisitionHandoff();inSituOnly();dliaFaultEvidence();connectionEventTimeFilter();currentFirmwareSafety();advancedDataPaths();connectionResultLogs();sensorRates();connectionAndVersions();connectionRecovery();automaticUtcAnchor();backgroundRefresh();commandTimeoutAttribution();independentAndAcquisition();restartClearsDliaState();configurationAndFailure();scopedConfiguration();dacChannelParity();rawAndBusy();sensorUploadAndFailure();ptbHistoricalErrorRecovery();threadCleanup();std::puts("FPGA controller tests passed");return 0;
 }

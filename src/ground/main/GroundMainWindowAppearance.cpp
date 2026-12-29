@@ -148,17 +148,6 @@ void MainWindow::loadModernStyleSheet()
             "QLabel#homeTelemetrySummaryValueLabel[deviceConfigLink=\"true\"] { color: @vv-text-strong; font-size: 14px; font-weight: 600; }"
             "QLabel#homeTelemetrySummaryTitleLabel[skyTelemetryTitle=\"true\"] { color: @vv-primary; }"
             "QLabel#temperatureOverviewValuePill { background-color: transparent; border: none; color: @vv-text-strong; font-family: \"Consolas\", \"Monaco\", \"Courier New\", monospace; font-size: 13px; font-weight: 700; padding: 0px; margin: 0px; }"
-            "QWidget#ai8TemperatureOverviewPanel { background-color: transparent; }"
-            "QFrame#ai8TemperatureOverviewCell { background-color: transparent; border: 1px solid @vv-border; border-radius: 12px; }"
-            "QFrame#ai8TemperatureOverviewCell QLabel { background-color: transparent; border: none; }"
-            "QFrame#ai8TemperatureOverviewCell QLabel#ai8TemperatureOverviewChannelLabel { background-color: @vv-surface-alt; color: @vv-text-muted; font-size: 11px; font-weight: 600; }"
-            "QLabel#ai8TemperatureOverviewCaptionLabel { color: @vv-black; font-size: 11px; }"
-            "QFrame#ai8TemperatureOverviewDivider { background-color: @vv-border; border: none; border-radius: 0px; }"
-            "QLabel#ai8TemperatureOverviewTargetLabel { color: @vv-hd-ok; font-family: \"Consolas\", \"Monaco\", \"Courier New\", monospace; font-size: 13px; font-weight: 700; }"
-            "QLabel#ai8TemperatureOverviewValueLabel { color: @vv-text-strong; font-family: \"Consolas\", \"Monaco\", \"Courier New\", monospace; font-size: 13px; font-weight: 700; }"
-            "QLabel#ai8TemperatureOverviewValueLabel[temperatureState=\"normal\"] { color: @vv-hd-temperature-normal; }"
-            "QLabel#ai8TemperatureOverviewValueLabel[temperatureState=\"warm\"] { color: @vv-warning; }"
-            "QLabel#ai8TemperatureOverviewValueLabel[temperatureState=\"hot\"] { color: @vv-hd-bad; }"
             "QLabel#temperatureOverviewOutputPercentPill { background-color: @vv-surface; border: 1px solid @vv-border; border-radius: 10px; color: @vv-text-strong; font-family: \"Consolas\", \"Monaco\", \"Courier New\", monospace; font-size: 13px; font-weight: 700; padding: 2px 3px; margin: 0px; }"
             "QPushButton#temperatureOverviewOutputSwitch { background-color: transparent; border: none; padding: 0px; margin: 0px; color: @vv-text; font-size: 14px; font-weight: 700; }"
             "QFrame#homeOverviewDivider { background-color: @vv-border; border: none; min-width: 1px; max-width: 1px; }"
@@ -166,7 +155,7 @@ void MainWindow::loadModernStyleSheet()
             "QLabel#valueLabel, QLabel#fpgaMonitorPeakValue { font-family: \"Consolas\", \"Monaco\", \"Courier New\", monospace; font-size: 14px; font-weight: 600; }"
             "QLabel#fpgaMonitorPeakValue { color: @vv-primary; }"
             "QLabel#highlightedValue { font-family: \"Cascadia Mono\", \"Consolas\", \"Courier New\", monospace; }"
-            "PtbPanel QLabel#highlightedValue, Hc2aPanel QLabel#highlightedValue, LidarPanel QLabel#highlightedValue, TemperatureControllerPanel QLabel#highlightedValue { font-family: \"Consolas\", \"Monaco\", \"Courier New\", monospace; font-size: 14px; font-weight: 600; background-color: transparent; padding: 0px; border-radius: 0px; }"
+            "PtbPanel QLabel#highlightedValue, Hc2aPanel QLabel#highlightedValue, TemperatureControllerPanel QLabel#highlightedValue { font-family: \"Consolas\", \"Monaco\", \"Courier New\", monospace; font-size: 14px; font-weight: 600; background-color: transparent; padding: 0px; border-radius: 0px; }"
             "QComboBox { background-color: @vv-combo-panel; border: 1px solid @vv-combo-border; border-radius: 8px; padding: 0px 10px; min-height: 30px; max-height: 30px; color: @vv-combo-text; font-size: 14px; }"
             "QComboBox:hover { border-color: @vv-border-strong; }"
             "QComboBox:focus { border-color: @vv-primary; border-width: 1px; }"
@@ -275,18 +264,6 @@ void MainWindow::loadModernStyleSheet()
             "TemperatureControllerPanel QPushButton[temperatureChannelSubSelector=\"true\"]:checked { background-color: transparent; color: @vv-primary-hover; font-weight: 600; }"
             "TemperatureControllerPanel QPushButton[temperatureChannelSubSelector=\"true\"]:!checked:hover { background-color: @vv-primary-subtle; color: @vv-primary-hover; }"
             "TemperatureControllerPanel QPushButton[temperatureOutputEnableSwitch=\"true\"] { background-color: transparent; border: none; padding: 0px; margin: 0px; min-width: 106px; max-width: 106px; min-height: 34px; max-height: 34px; outline: none; }"
-            "QWidget#ai8TemperatureControllerPanel QFrame#ai8NavigationBar { background-color: @vv-surface-alt; border: 1px solid @vv-border; border-radius: 8px; }"
-            "QWidget#ai8TemperatureControllerPanel QFrame#ai8NavigationBar QPushButton { background-color: transparent; border: none; border-radius: 6px; color: @vv-text; padding: 0; text-align: center; outline: none; }"
-            "QWidget#ai8TemperatureControllerPanel QFrame#ai8NavigationBar QPushButton:checked { background-color: transparent; color: @vv-primary-hover; font-weight: 600; }"
-            "QWidget#ai8TemperatureControllerPanel QFrame#ai8NavigationBar QPushButton:!checked:hover { background-color: @vv-primary-subtle; color: @vv-primary-hover; }"
-            "QWidget#ai8TemperatureControllerPanel QFrame#ai8MainContentCard { background-color: @vv-surface-raised; border: 1px solid @vv-border; border-radius: 8px; }"
-            "QWidget#ai8TemperatureControllerPanel QStackedWidget#ai8ParameterStack, QWidget#ai8TemperatureControllerPanel QStackedWidget#ai8DetailParametersStack { background-color: transparent; border: none; }"
-            "QWidget#ai8TemperatureControllerPanel QFrame#ai8DetailParametersCard { background-color: @vv-surface-raised; border: 1px solid @vv-border; border-radius: 8px; }"
-            "QWidget#ai8TemperatureControllerPanel QToolButton[ai8DetailToggle=\"true\"] { background-color: transparent; border: 1px solid transparent; border-radius: 6px; color: @vv-text; font-size: 14px; font-weight: 600; min-height: 34px; max-height: 34px; padding: 0px 10px; text-align: left; }"
-            "QWidget#ai8TemperatureControllerPanel QToolButton[ai8DetailToggle=\"true\"]:checked { background-color: transparent; color: @vv-primary; }"
-            "QWidget#ai8TemperatureControllerPanel QToolButton[ai8DetailToggle=\"true\"]:hover, QWidget#ai8TemperatureControllerPanel QToolButton[ai8DetailToggle=\"true\"]:checked:hover { background-color: @vv-title-hover; color: @vv-primary; }"
-            "QWidget#ai8TemperatureControllerPanel QToolButton[ai8DetailToggle=\"true\"]:focus { border-color: @vv-primary; }"
-            "QWidget#ai8TemperatureControllerPanel QWidget[ai8DetailContent=\"true\"] { background-color: transparent; border: none; }"
             "QToolTip { background-color: rgb(45, 45, 45); color: #FFFFFF; border: 1px solid #474747; border-radius: 13px; padding: 8px 16px; font-size: 16px; }"
             "QGroupBox#sensorGroupBox[vaporViewTopLevelCard=\"true\"], QGroupBox#homeMotionCard[vaporViewTopLevelCard=\"true\"], QGroupBox#deviceRemoteSkyConfigCard[vaporViewTopLevelCard=\"true\"], QFrame#epsilonSectionCard[vaporViewTopLevelCard=\"true\"], QFrame#recordingStatusCard[vaporViewTopLevelCard=\"true\"], QFrame#logPanelFrame[vaporViewTopLevelCard=\"true\"], QFrame[vaporViewTopLevelCard=\"true\"] { background-color: @vv-surface-raised; border: 1px solid rgba(0, 0, 0, 0.04); border-radius: 12px; }"
             "QGroupBox#sensorGroupBox[vaporViewTopLevelCard=\"true\"] > QWidget#sectionTitleBar, QGroupBox#homeMotionCard[vaporViewTopLevelCard=\"true\"] > QWidget#sectionTitleBar, QGroupBox#deviceRemoteSkyConfigCard[vaporViewTopLevelCard=\"true\"] > QWidget#sectionTitleBar, QGroupBox#sensorGroupBox[vaporViewTopLevelCard=\"true\"] > QWidget#environmentSectionTitleBar, QGroupBox#sensorGroupBox[vaporViewTopLevelCard=\"true\"] > TcpWavePanel > QWidget#sectionTitleBar, QFrame#epsilonSectionCard[vaporViewTopLevelCard=\"true\"] > QWidget#sectionTitleBar, QFrame#deviceMotionCard[vaporViewTopLevelCard=\"true\"] > QWidget#sectionTitleBar, QFrame#h300ConfigPanel[vaporViewTopLevelCard=\"true\"] > QWidget#sectionTitleBar, QFrame#recordingStatusCard[vaporViewTopLevelCard=\"true\"] > QWidget#sectionTitleBar, QFrame#logPanelFrame[vaporViewTopLevelCard=\"true\"] > QWidget#sectionTitleBar { background-color: @vv-surface-raised; border-top-left-radius: 11px; border-top-right-radius: 11px; }"
@@ -294,8 +271,7 @@ void MainWindow::loadModernStyleSheet()
     }
 
     state_->base_style_sheet_ += QStringLiteral(R"(
-QComboBox#temperatureOutputModeComboChannel1,
-QComboBox#temperatureOutputModeComboChannel2 {
+QComboBox#temperatureOutputModeComboChannel1 {
     padding-top: 4px;
     padding-bottom: 4px;
     min-height: 26px;
@@ -340,8 +316,7 @@ QFrame#waveformChannelPill {
     min-height: 26px;
     max-height: 26px;
 }
-QFrame#waveformChannelPill QLabel#waterCalibrationLabel1368,
-QFrame#waveformChannelPill QLabel#waterCalibrationLabel816 {
+QFrame#waveformChannelPill QLabel#waterCalibrationLabel1368 {
     background-color: @vv-primary-hover;
     color: @vv-white;
     border: none;
@@ -361,8 +336,7 @@ QFrame#waveformChannelPill QLabel#waveformChannelText {
     padding: 0px;
     margin: 0px;
 }
-QWidget#waveformChannelHeader QComboBox#waterCalibrationComboBox1368,
-QWidget#waveformChannelHeader QComboBox#waterCalibrationComboBox816 {
+QWidget#waveformChannelHeader QComboBox#waterCalibrationComboBox1368 {
     min-width: 0px;
 }
 )");
@@ -384,13 +358,13 @@ QString temperatureControllerConfigStyleSheet(bool dark)
         "QWidget#temperatureTitleStatusStrip QLabel#rateLabel[temperatureControllerRateValue=\"true\"] { color: @vv-text; font-family: \"Cascadia Mono\", \"Consolas\", \"Courier New\", monospace; font-size: 15px; font-weight: 700; margin: 0px; padding: 0px; }"
         "TemperatureControllerPanel QFrame#temperatureConfigCard { background-color: @vv-surface-raised; border: 1px solid @vv-border; border-radius: 8px; }"
         "TemperatureControllerPanel QFrame#temperatureControllerControlsCard { background-color: @vv-surface-raised; border: 1px solid @vv-border; border-radius: 8px; }"
-        "TemperatureControllerPanel QComboBox#temperatureOutputModeComboChannel1, TemperatureControllerPanel QComboBox#temperatureOutputModeComboChannel2 { min-height: 26px; max-height: 26px; padding-top: 4px; padding-bottom: 4px; }"
+        "TemperatureControllerPanel QComboBox#temperatureOutputModeComboChannel1 { min-height: 26px; max-height: 26px; padding-top: 4px; padding-bottom: 4px; }"
         "TemperatureControllerPanel QWidget#temperatureConfigPlotContainer { background-color: transparent; border: none; }"
         "TemperatureControllerPanel QWidget#temperatureControllerModeField { background-color: transparent; border: none; }"
         "TemperatureControllerPanel QFrame#temperatureChannelTopBar { background-color: @vv-surface-alt; border: 1px solid @vv-border; border-radius: 8px; }"
         "TemperatureControllerPanel QFrame#temperatureCommonSettingsSubTopBar { background-color: @vv-surface-alt; border: 1px solid @vv-border; border-radius: 8px; }"
         "TemperatureControllerPanel QFrame#temperatureChannelSubTopBar { background-color: @vv-surface-alt; border: 1px solid @vv-border; border-radius: 8px; }"
-        "TemperatureControllerPanel QFrame#temperaturePolynomialFieldsChannel1, TemperatureControllerPanel QFrame#temperaturePolynomialFieldsChannel2 { background-color: @vv-surface; border: 1px solid @vv-border; border-radius: 8px; }"
+        "TemperatureControllerPanel QFrame#temperaturePolynomialFieldsChannel1 { background-color: @vv-surface; border: 1px solid @vv-border; border-radius: 8px; }"
         "TemperatureControllerPanel QWidget[temperatureCalibrationSideDrawer=\"true\"] { background-color: transparent; border: none; }"
         "TemperatureControllerPanel QStackedWidget#temperatureChannelStack { background-color: transparent; border: none; }"
         "TemperatureControllerPanel QPushButton[temperatureChannelSelector=\"true\"] { background-color: transparent; border: none; border-radius: 6px; min-height: 28px; max-height: 28px; color: @vv-text; padding: 0; text-align: center; outline: none; }"
@@ -404,25 +378,7 @@ QString temperatureControllerConfigStyleSheet(bool dark)
         "TemperatureControllerPanel QPushButton#temperatureFactoryResetButton:hover { background-color: @vv-title-hover; }"
         "TemperatureControllerPanel QLabel#fieldLabel[temperatureOvertempWarning=\"true\"] { color: @vv-danger; }"
         "TemperatureControllerPanel QLabel#fieldLabel[temperatureMaxOutputWarning=\"true\"] { color: @vv-danger; }"
-        "TemperatureControllerPanel QSpinBox[temperatureMaxOutputWarning=\"true\"] { color: @vv-danger; }"
-        "QWidget#ai8TemperatureControllerPanel QFrame#ai8NavigationBar { background-color: @vv-surface-alt; border: 1px solid @vv-border; border-radius: 8px; }"
-        "QWidget#ai8TemperatureControllerPanel QFrame#ai8NavigationBar QPushButton { background-color: transparent; border: none; border-radius: 6px; color: @vv-text; padding: 0; text-align: center; outline: none; }"
-        "QWidget#ai8TemperatureControllerPanel QFrame#ai8NavigationBar QPushButton:checked { background-color: transparent; color: @navigation-accent; font-weight: 600; }"
-        "QWidget#ai8TemperatureControllerPanel QFrame#ai8NavigationBar QPushButton:!checked:hover { background-color: @vv-primary-subtle; color: @navigation-accent; }"
-        "QWidget#ai8TemperatureControllerPanel QFrame#ai8MainContentCard { background-color: @vv-surface-raised; border: 1px solid @vv-border; border-radius: 8px; }"
-        "QWidget#ai8TemperatureControllerPanel QStackedWidget#ai8ParameterStack, QWidget#ai8TemperatureControllerPanel QStackedWidget#ai8DetailParametersStack { background-color: transparent; border: none; }"
-        "QWidget#ai8TemperatureControllerPanel QFrame#ai8DetailParametersCard { background-color: @vv-surface-raised; border: 1px solid @vv-border; border-radius: 8px; }"
-        "QWidget#ai8TemperatureControllerPanel QToolButton[ai8DetailToggle=\"true\"] { background-color: transparent; border: 1px solid transparent; border-radius: 6px; color: @vv-text; font-size: 14px; font-weight: 600; min-height: 34px; max-height: 34px; padding: 0px 10px; text-align: left; }"
-        "QWidget#ai8TemperatureControllerPanel QToolButton[ai8DetailToggle=\"true\"]:checked { background-color: transparent; color: @vv-primary; }"
-        "QWidget#ai8TemperatureControllerPanel QToolButton[ai8DetailToggle=\"true\"]:hover, QWidget#ai8TemperatureControllerPanel QToolButton[ai8DetailToggle=\"true\"]:checked:hover { background-color: @vv-title-hover; color: @vv-primary; }"
-        "QWidget#ai8TemperatureControllerPanel QToolButton[ai8DetailToggle=\"true\"]:focus { border-color: @vv-primary; }"
-        "QWidget#ai8TemperatureControllerPanel QWidget[ai8DetailContent=\"true\"] { background-color: transparent; border: none; }"
-        "QWidget#ai8TemperatureControllerPanel QFrame#ai8ParameterField { background-color: transparent; border: none; border-radius: 0px; }"
-        "QLabel#ai8ProtocolStatus[protocolReady=\"false\"] { color: @vv-text-muted; font-weight: 500; }"
-        "QLabel#ai8ProtocolStatus[protocolReady=\"true\"] { color: @vv-success; font-weight: 600; }"
-        "QLabel#ai8ProtocolStatus[operationFailed=\"true\"] { color: @vv-danger; font-weight: 600; }"
-        "Ai8TemperatureControllerPanel QPushButton#ai8WriteParametersButton[primaryAction=\"true\"] { background-color: @vv-primary; border-color: @vv-primary; color: @vv-white; }"
-        "Ai8TemperatureControllerPanel QPushButton#ai8WriteParametersButton[primaryAction=\"true\"]:disabled { background-color: @vv-surface-alt; border-color: @vv-border; color: @vv-text-muted; }")
+        "TemperatureControllerPanel QSpinBox[temperatureMaxOutputWarning=\"true\"] { color: @vv-danger; }")
         .replace("@navigation-accent", dark ? "@vv-primary" : "@vv-primary-hover");
 }
 
@@ -482,15 +438,14 @@ QWidget#uiTestReplayWindow QSlider::handle:horizontal { background: @vv-primary;
     const QString motorTabsStyle = applyAppThemeTokens(QStringLiteral(R"(
 QPushButton#h300Read { background: @vv-surface-alt; color: @vv-text; border: 1px solid @vv-border; padding: 3px 15px; }
 QPushButton#h300Read:hover { background: @vv-surface-subtle; }
-QFrame#deviceMotorTabs, QFrame#h300TargetTrack { background: @vv-surface-alt; border: 1px solid @vv-border; border-radius: 8px; }
-QFrame#deviceMotorTabs QPushButton, QFrame#h300TargetTrack QPushButton { background: transparent; color: @vv-text; border: none; border-radius: 6px; padding: 0; }
-QFrame#deviceMotorTabs QPushButton:!checked:hover, QFrame#h300TargetTrack QPushButton:!checked:hover { background: @vv-primary-subtle; color: %1; }
-QFrame#deviceMotorTabs QPushButton:checked, QFrame#h300TargetTrack QPushButton:checked { background: transparent; color: %1; font-weight: 600; }
+QFrame#h300TargetTrack { background: @vv-surface-alt; border: 1px solid @vv-border; border-radius: 8px; }
+QFrame#h300TargetTrack QPushButton { background: transparent; color: @vv-text; border: none; border-radius: 6px; padding: 0; }
+QFrame#h300TargetTrack QPushButton:!checked:hover { background: @vv-primary-subtle; color: %1; }
+QFrame#h300TargetTrack QPushButton:checked { background: transparent; color: %1; font-weight: 600; }
 )").arg(state_->dark_theme_enabled_ ? QStringLiteral("@vv-primary") : QStringLiteral("@vv-primary-hover")), state_->dark_theme_enabled_);
     const QString compactEnvironmentStyle = QStringLiteral(R"(
 QGroupBox#sensorGroupBox PtbPanel QLabel#rateLabel,
-QGroupBox#sensorGroupBox Hc2aPanel QLabel#rateLabel,
-QGroupBox#sensorGroupBox LidarPanel QLabel#rateLabel { font-size: 11px; }
+QGroupBox#sensorGroupBox Hc2aPanel QLabel#rateLabel { font-size: 11px; }
 QGroupBox#sensorGroupBox PtbPanel QLabel#highlightedValue { font-size: 12px; }
 )");
     const bool dark = state_->dark_theme_enabled_;
@@ -646,7 +601,7 @@ bool MainWindow::isAppSidebarCollapsed() const
 
 void MainWindow::saveAppSidebarWidth() const
 {
-    QSettings settings("VaporView", "MainWindow");
+    QSettings settings("VaporViewImprove", "MainWindow");
     VaporView::setPersistentSetting(settings, QStringLiteral("app_sidebar_width"), currentAppSidebarWidth());
 }
 
@@ -726,11 +681,6 @@ void MainWindow::updateAppSidebarButtonTexts()
                     state_->is_english_ ? QStringLiteral("Waves") : QString());
     applyButtonText(state_->home_nav_btn_, state_->is_english_ ? QStringLiteral("Home") : QStringLiteral("首页"));
     applyButtonText(state_->temperature_nav_btn_, state_->is_english_ ? QStringLiteral("Thermal") : QStringLiteral("温控"));
-    if (state_->device_config_.attenuator_tab) {
-        state_->device_config_.attenuator_tab->setText(state_->is_english_ ? QStringLiteral("EM-FWC3") : QStringLiteral("EM-FWC3 衰减片电机"));
-        state_->device_config_.attenuator_tab->setToolTip(state_->is_english_ ? QStringLiteral("EM-FWC3 Attenuator Motor") : QStringLiteral("EM-FWC3 衰减片电机"));
-        state_->device_config_.stepper_tab->setText(state_->is_english_ ? QStringLiteral("Stepper Motor") : QStringLiteral("步进电机"));
-    }
     if (state_->device_config_.motion_title_lbl)
         state_->device_config_.motion_title_lbl->setText(state_->is_english_
             ? QStringLiteral("Motion control") : QStringLiteral("运动控制"));
@@ -953,6 +903,7 @@ void MainWindow::setLogSidePanelToMinimumWidth()
 
 void MainWindow::toggleLogSidePanel()
 {
+    state_->log_side_panel_auto_collapsed_ = false;
     setLogSidePanelCollapsed(!state_->log_side_panel_collapsed_);
 }
 
@@ -1342,10 +1293,10 @@ void MainWindow::updateResponsiveHomeLayout()
                 state_->home_overview_splitter_->setProperty(kHomeOverviewSplitterInitializedProperty, true);
             }
         }
-        const bool temperatureContentGrew = state_->ai8_temperature_overview_group_ &&
-            state_->ai8_temperature_overview_group_->minimumHeight() <
-                std::max(state_->ai8_temperature_overview_group_->sizeHint().height(),
-                         state_->ai8_temperature_overview_group_->minimumSizeHint().height());
+        const bool temperatureContentGrew = state_->internal_environment_group_ &&
+            state_->internal_environment_group_->minimumHeight() <
+                std::max(state_->internal_environment_group_->sizeHint().height(),
+                         state_->internal_environment_group_->minimumSizeHint().height());
         if (orientationChanged || environmentInOverview || environmentRowChanged || temperatureContentGrew)
             updateConfigCardHeightForSourceMode();
     }
@@ -1432,7 +1383,7 @@ void MainWindow::updateResponsiveHomeLayout()
         {
             // In the automatic layout, keep the navigation card at its readable
             // content width so all additional viewport space goes to the
-            // environment and lidar card.
+            // environment card.
             state_->home_sensor_column_->setMaximumWidth(compactEpsilonTargetWidth);
             state_->home_sensor_column_->setSizePolicy(QSizePolicy::Maximum, QSizePolicy::Preferred);
         }
@@ -1621,10 +1572,7 @@ void MainWindow::syncDeviceConfigNumericColumnFonts()
         state_->device_config_.epsilon_baud_combo,
         state_->device_config_.ptb_baud_combo,
         state_->device_config_.hc2a_baud_combo,
-        state_->device_config_.lidar_baud_combo,
         state_->device_config_.temperature_baud_combo,
-        state_->device_config_.tec_remote_baud_combo,
-        state_->device_config_.ai8_temperature_baud_combo,
         state_->device_config_.tcp_wave_port_spin,
     };
 
@@ -1709,7 +1657,6 @@ void MainWindow::applyStyleConfiguration()
         state_->recording_status_view_->refreshLayoutMetrics();
     }
     updateTemperatureControllerTitleText();
-    updateAi8TemperatureTitlePortAppearance();
     if (state_->temperature_controller_panel_)
     {
         state_->temperature_controller_panel_->refreshTopControlsLayout();
@@ -1832,7 +1779,7 @@ void MainWindow::setFontScale(int percent)
         state_->rtk_config_dialog_->setFontScale(state_->font_scale_percent_);
     }
 
-    QSettings settings("VaporView", "MainWindow");
+    QSettings settings("VaporViewImprove", "MainWindow");
     VaporView::setPersistentSetting(settings, QStringLiteral("font_scale_percent"), state_->font_scale_percent_);
 }
 
@@ -2003,11 +1950,10 @@ void MainWindow::loadLocalDeviceEnabledState()
     loadCheck(state_->device_config_.epsilon_enabled_check, QStringLiteral("local_enabled/epsilon"), config.epsilon.enabled);
     loadCheck(state_->device_config_.ptb_enabled_check, QStringLiteral("local_enabled/ptb"), config.ptb.enabled);
     loadCheck(state_->device_config_.hc2a_enabled_check, QStringLiteral("local_enabled/hc2a"), config.hc2a.enabled);
-    loadCheck(state_->device_config_.lidar_enabled_check, QStringLiteral("local_enabled/lidar"), config.lidar.enabled);
+    config.lidar.enabled = false;
+    config.tecRemote.enabled = false;
+    config.ai8TemperatureController.enabled = false;
     loadCheck(state_->device_config_.temperature_enabled_check, QStringLiteral("local_enabled/temperature"), config.temperatureController.enabled);
-    loadCheck(state_->device_config_.tec_remote_enabled_check, QStringLiteral("local_enabled/tec_remote"),
-              config.tecRemote.enabled);
-    loadCheck(state_->device_config_.ai8_temperature_enabled_check, QStringLiteral("local_enabled/ai8_temperature"), config.ai8TemperatureController.enabled);
     loadCheck(state_->device_config_.tcp_wave_enabled_check, QStringLiteral("local_enabled/wave_tcp"), config.waveTcpEnabled);
     if (isFpgaRelayPath()) syncFpgaDeviceConfigUi();
 }
@@ -2028,10 +1974,7 @@ void MainWindow::saveLocalDeviceEnabledState() const
     saveCheck(QStringLiteral("local_enabled/epsilon"), config.epsilon.enabled);
     saveCheck(QStringLiteral("local_enabled/ptb"), config.ptb.enabled);
     saveCheck(QStringLiteral("local_enabled/hc2a"), config.hc2a.enabled);
-    saveCheck(QStringLiteral("local_enabled/lidar"), config.lidar.enabled);
     saveCheck(QStringLiteral("local_enabled/temperature"), config.temperatureController.enabled);
-    saveCheck(QStringLiteral("local_enabled/tec_remote"), config.tecRemote.enabled);
-    saveCheck(QStringLiteral("local_enabled/ai8_temperature"), config.ai8TemperatureController.enabled);
     saveCheck(QStringLiteral("local_enabled/wave_tcp"), config.waveTcpEnabled);
 }
 
@@ -2076,68 +2019,14 @@ void MainWindow::loadRememberedInputState()
     loadCombo(state_->device_config_.epsilon_port_combo, QStringLiteral("serial/epsilon_port"), QStringLiteral("serial/gnss_port"));
     loadCombo(state_->device_config_.ptb_port_combo, QStringLiteral("serial/ptb_port"));
     loadCombo(state_->device_config_.hc2a_port_combo, QStringLiteral("serial/hc2a_port"));
-    loadCombo(state_->device_config_.lidar_port_combo, QStringLiteral("serial/lidar_port"));
     loadCombo(state_->device_config_.temperature_port_combo, QStringLiteral("serial/temperature_port"));
-    loadCombo(state_->device_config_.tec_remote_port_combo, QStringLiteral("serial/tec_remote_port"),
-              QStringLiteral("serial/temperature_remote_port"));
-    loadCombo(state_->device_config_.ai8_temperature_port_combo,
-              QStringLiteral("serial/ai8_temperature_port"));
-    const QString ai8BaudKey = QStringLiteral("serial/ai8_temperature_baud");
-    const QString ai8FallbackBaud = QString::number(
-        VaporView::Ai8TemperatureControllerProtocol::kDefaultBaudRate);
-    const QString savedAi8Baud = settings.value(ai8BaudKey, ai8FallbackBaud).toString();
-    if (!VaporView::setSerialBaudRateComboText(
-            state_->device_config_.ai8_temperature_baud_combo, savedAi8Baud))
-    {
-        VaporView::setSerialBaudRateComboText(
-            state_->device_config_.ai8_temperature_baud_combo, ai8FallbackBaud);
-        VaporView::setPersistentSetting(settings, ai8BaudKey, ai8FallbackBaud);
-        publishGroundLog(VaporView::LogLevel::Warning,
-                         QStringLiteral("configuration.apply"),
-                         QStringLiteral("ai8_persisted_baud_rejected"),
-                         QStringLiteral("已忽略 AI-8288 的无效已保存波特率，并恢复默认值。"),
-                         {{QStringLiteral("device"), QStringLiteral("AI-8288")},
-                          {QStringLiteral("configured_baud"), savedAi8Baud},
-                          {QStringLiteral("fallback_baud"), ai8FallbackBaud},
-                          {QStringLiteral("error_code"), QStringLiteral("UNSUPPORTED_BAUD_RATE")},
-                          {QStringLiteral("reason_code"), QStringLiteral("UNSUPPORTED_BAUD_RATE")}});
-    }
-    loadCombo(state_->device_config_.ai8_temperature_rate_combo,
-              QStringLiteral("rate/ai8_temperature"));
-    refreshAi8TemperatureTitlePortOptions(
-        getAvailablePorts(),
-        localSerialPortComboValue(state_->device_config_.ai8_temperature_port_combo));
 
     loadCombo(state_->device_config_.epsilon_baud_combo, QStringLiteral("serial/epsilon_baud"), QStringLiteral("serial/gnss_baud"));
-    const QString lidarBaudKey = QStringLiteral("serial/lidar_baud");
-    const QString lidarFallbackBaud = state_->device_config_.lidar_baud_combo
-        ? state_->device_config_.lidar_baud_combo->currentText()
-        : QStringLiteral("460800");
-    const QString savedLidarBaud = settings.value(lidarBaudKey, lidarFallbackBaud).toString();
-    if (!VaporView::setSerialBaudRateComboText(
-            state_->device_config_.lidar_baud_combo, savedLidarBaud))
-    {
-        VaporView::setSerialBaudRateComboText(
-            state_->device_config_.lidar_baud_combo, lidarFallbackBaud);
-        VaporView::setPersistentSetting(settings, lidarBaudKey, lidarFallbackBaud);
-        publishGroundLog(VaporView::LogLevel::Warning,
-                         QStringLiteral("configuration.apply"),
-                         QStringLiteral("lidar_persisted_baud_rejected"),
-                         QStringLiteral("已忽略 SDFM300 的无效已保存波特率，并恢复默认值。"),
-                         {{QStringLiteral("device"), QStringLiteral("SDFM300")},
-                          {QStringLiteral("configured_baud"), savedLidarBaud},
-                          {QStringLiteral("fallback_baud"), lidarFallbackBaud},
-                          {QStringLiteral("error_code"), QStringLiteral("UNSUPPORTED_BAUD_RATE")},
-                          {QStringLiteral("reason_code"), QStringLiteral("UNSUPPORTED_BAUD_RATE")}});
-    }
     loadCombo(state_->device_config_.temperature_baud_combo, QStringLiteral("serial/temperature_baud"));
-    loadCombo(state_->device_config_.tec_remote_baud_combo, QStringLiteral("serial/tec_remote_baud"), QStringLiteral("serial/temperature_remote_baud"));
 
     loadCombo(state_->device_config_.ptb_rate_combo, QStringLiteral("rate/ptb"));
     loadCombo(state_->device_config_.hc2a_rate_combo, QStringLiteral("rate/hc2a"));
-    loadCombo(state_->device_config_.lidar_rate_combo, QStringLiteral("rate/lidar"));
     loadCombo(state_->device_config_.temperature_rate_combo, QStringLiteral("rate/temperature"));
-    loadCombo(state_->device_config_.tec_remote_rate_combo, QStringLiteral("rate/tec_remote"), QStringLiteral("rate/temperature_remote"));
     loadLocalDeviceEnabledState();
     QString pressureSource = QStringLiteral("ptb210");
     if (state_->device_config_.ptb_source_combo)
@@ -2330,22 +2219,12 @@ void MainWindow::saveRememberedInputState() const
         saveCombo(QStringLiteral("serial/epsilon_port"), state_->device_config_.epsilon_port_combo);
         saveCombo(QStringLiteral("serial/ptb_port"), state_->device_config_.ptb_port_combo);
         saveCombo(QStringLiteral("serial/hc2a_port"), state_->device_config_.hc2a_port_combo);
-        saveCombo(QStringLiteral("serial/lidar_port"), state_->device_config_.lidar_port_combo);
         saveCombo(QStringLiteral("serial/temperature_port"), state_->device_config_.temperature_port_combo);
-        saveCombo(QStringLiteral("serial/tec_remote_port"), state_->device_config_.tec_remote_port_combo);
-        saveCombo(QStringLiteral("serial/ai8_temperature_port"),
-                  state_->device_config_.ai8_temperature_port_combo);
-        saveCombo(QStringLiteral("serial/ai8_temperature_baud"),
-                  state_->device_config_.ai8_temperature_baud_combo);
-        saveCombo(QStringLiteral("rate/ai8_temperature"),
-                  state_->device_config_.ai8_temperature_rate_combo);
 
         saveCombo(QStringLiteral("serial/epsilon_baud"), state_->device_config_.epsilon_baud_combo);
         saveCombo(QStringLiteral("serial/ptb_baud"), state_->device_config_.ptb_baud_combo);
         saveCombo(QStringLiteral("serial/hc2a_baud"), state_->device_config_.hc2a_baud_combo);
-        saveCombo(QStringLiteral("serial/lidar_baud"), state_->device_config_.lidar_baud_combo);
         saveCombo(QStringLiteral("serial/temperature_baud"), state_->device_config_.temperature_baud_combo);
-        saveCombo(QStringLiteral("serial/tec_remote_baud"), state_->device_config_.tec_remote_baud_combo);
         saveRememberedSensorBaud(
             settings,
             state_->device_config_.ptb_source_combo
@@ -2380,9 +2259,7 @@ void MainWindow::saveRememberedInputState() const
 
         saveCombo(QStringLiteral("rate/ptb"), state_->device_config_.ptb_rate_combo);
         saveCombo(QStringLiteral("rate/hc2a"), state_->device_config_.hc2a_rate_combo);
-        saveCombo(QStringLiteral("rate/lidar"), state_->device_config_.lidar_rate_combo);
         saveCombo(QStringLiteral("rate/temperature"), state_->device_config_.temperature_rate_combo);
-        saveCombo(QStringLiteral("rate/tec_remote"), state_->device_config_.tec_remote_rate_combo);
         saveLocalDeviceEnabledState();
         if (state_->device_config_.ptb_source_combo)
         {
@@ -2433,23 +2310,14 @@ void MainWindow::bindRememberedInputState()
     bindCombo(state_->device_config_.epsilon_port_combo);
     bindCombo(state_->device_config_.ptb_port_combo);
     bindCombo(state_->device_config_.hc2a_port_combo);
-    bindCombo(state_->device_config_.lidar_port_combo);
     bindCombo(state_->device_config_.temperature_port_combo);
-    bindCombo(state_->device_config_.tec_remote_port_combo);
-    bindCombo(state_->device_config_.ai8_temperature_port_combo);
-    bindCombo(state_->device_config_.ai8_temperature_baud_combo);
-    bindCombo(state_->device_config_.ai8_temperature_rate_combo);
     bindCombo(state_->device_config_.epsilon_baud_combo);
     bindCombo(state_->device_config_.ptb_baud_combo);
     bindCombo(state_->device_config_.hc2a_baud_combo);
-    bindCombo(state_->device_config_.lidar_baud_combo);
     bindCombo(state_->device_config_.temperature_baud_combo);
-    bindCombo(state_->device_config_.tec_remote_baud_combo);
     bindCombo(state_->device_config_.ptb_rate_combo);
     bindCombo(state_->device_config_.hc2a_rate_combo);
-    bindCombo(state_->device_config_.lidar_rate_combo);
     bindCombo(state_->device_config_.temperature_rate_combo);
-    bindCombo(state_->device_config_.tec_remote_rate_combo);
     bindCombo(state_->device_config_.ptb_source_combo);
     bindCombo(state_->device_config_.hc2a_source_combo);
     bindCombo(state_->data_source_mode_combo_);

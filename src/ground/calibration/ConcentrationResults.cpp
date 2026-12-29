@@ -40,7 +40,7 @@ bool decodeResult(const QJsonObject& json, const QMap<QString, Fit>& fits,
     sample.origin = input["origin"].toString(); sample.note = input["note"].toString();
     const int wavelength = json["wavelength_nm"].toInt();
     const QString id = json["calibration_id"].toString();
-    if ((wavelength != 816 && wavelength != 1368) ||
+    if (wavelength != 1368 || sample.feature.channel != 0x30 ||
         !QDateTime::fromString(json["calculated_utc"].toString(), Qt::ISODateWithMs).isValid()) {
         error = QStringLiteral("浓度快照波长或计算时间无效"); return false;
     }
@@ -118,17 +118,21 @@ ConcentrationSnapshot readResults(const QString& filename, const QVector<Fit>& l
             result.error = QStringLiteral("浓度快照摘要不匹配或缺少定标参数"); return result;
         }
         for (const auto& json : root["calibrations"].toArray())
-            if (!addFit(json.toObject(), fits, result.error)) return result;
+            if (json.toObject()["dataset"].toObject()["wavelength_nm"] != 816 && !addFit(json.toObject(), fits, result.error)) return result;
     } else {
         for (const auto& fit : legacyCalibrations)
-            if (!addFit(fit.toJson(), fits, result.error)) return result;
+            if (fit.dataset.wavelengthNm != 816 && !addFit(fit.toJson(), fits, result.error)) return result;
         result.warning = QStringLiteral("读取旧版 v1 快照：参数由当前库的原版本提供，建议重新导出为独立 v2 快照");
     }
     QVector<ConcentrationResult> rows;
     for (const auto& json : root["results"].toArray()) {
+        if (json.toObject()["wavelength_nm"] == 816) continue;
         ConcentrationResult row;
         if (!decodeResult(json.toObject(), fits, version == 1, row, result.error)) return result;
         rows.append(std::move(row));
+    }
+    if (rows.isEmpty() && !root["results"].toArray().isEmpty()) {
+        result.error = QStringLiteral("浓度快照缺少原位数据"); return result;
     }
     result.results = std::move(rows);
     for (const auto& fit : fits) result.calibrations.append(fit);

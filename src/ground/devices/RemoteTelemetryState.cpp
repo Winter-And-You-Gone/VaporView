@@ -27,6 +27,7 @@ void RemoteTelemetryState::markLinkClosed()
 
 void RemoteTelemetryState::setDeviceState(VaporView::SkyDeviceId device, VaporView::DeviceState state)
 {
+    if (!supportsDevice(device)) return;
     device_states_.insert(device, state);
 }
 
@@ -37,6 +38,7 @@ VaporView::DeviceState RemoteTelemetryState::deviceState(VaporView::SkyDeviceId 
 
 void RemoteTelemetryState::noteDeviceData(VaporView::SkyDeviceId device, qint64 nowMs)
 {
+    if (!supportsDevice(device)) return;
     last_data_ms_.insert(device, nowMs);
 }
 
@@ -103,14 +105,15 @@ double RemoteTelemetryState::rateFromArrivals(const QVector<qint64>& arrivals, q
 
 void RemoteTelemetryState::notePacket(VaporView::MsgType type, qint64 nowMs)
 {
+    if (type == MsgType::Ai8TemperatureControllerStatus) return;
     noteArrival(packet_arrivals_ms_[static_cast<int>(type)], nowMs);
 }
 
 void RemoteTelemetryState::noteCycleFeature(quint16 source, qint64 nowMs)
 {
+    if (source != 0x30) return;
     notePacket(MsgType::FpgaCycleFeature, nowMs);
-    if (source == 0x30 || source == 0x31)
-        noteArrival(cycle_feature_arrivals_ms_[source], nowMs);
+    noteArrival(cycle_feature_arrivals_ms_[source], nowMs);
 }
 
 double RemoteTelemetryState::cycleFeatureRate(quint16 source, qint64 nowMs) const

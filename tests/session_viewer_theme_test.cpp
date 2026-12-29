@@ -1040,21 +1040,10 @@ void testRawDataParserSdfm300Distance()
         require(waitForWindowExposed(&parser), "SDFM300 raw viewer exposed");
         require(parser.openSessionPath(sessionDir.path()), "SDFM300 raw session accepted");
         auto *table=parser.findChild<QTableView *>();
-        require(table && processEventsUntil(5000,[table] {
-            return table->model() && table->model()->rowCount()==1 &&
-                table->model()->index(0,4).data().toString().contains(QStringLiteral("SDFM300"));
-        }), "SDFM300 raw type is indexed independently of historical types");
-        auto *tree=parser.findChild<QTreeWidget *>();
-        require(tree && processEventsUntil(5000,[tree] {
-            const auto items=tree->findItems(QStringLiteral("sdfm300_distance_cm"),Qt::MatchExactly|Qt::MatchRecursive,0);
-            return !items.isEmpty();
-        }), "SDFM300 detail decoder exposes the two-byte centimeter field");
-        const auto distances=tree->findItems(QStringLiteral("sdfm300_distance_cm"),Qt::MatchExactly|Qt::MatchRecursive,0);
-        const auto valid=tree->findItems(QStringLiteral("sdfm300_valid"),Qt::MatchExactly|Qt::MatchRecursive,0);
-        const bool measured=payload==QByteArray::fromHex("5c0211ec");
-        require(distances.first()->text(2)==(measured?QStringLiteral("43.54"):QStringLiteral("---")) &&
-                    valid.size()==1 && valid.first()->text(1)==(measured?QStringLiteral("true"):QStringLiteral("false")),
-                "raw viewer never displays no-target or bad-checksum values as a measured distance");
+        auto* devices = parser.findChild<QComboBox*>();
+        require(devices && devices->findData(int(VaporView::SessionRawDat::kSourceDistance)) < 0,
+                "legacy distance source is not selectable");
+        require(table && table->model() && table->model()->rowCount() == 0, "distance is not indexed");
         parser.close();
         processEventsFor(100);
     }
@@ -1089,28 +1078,15 @@ void testRawDataParserUsesHardwareTemperatureSourceNames()
     auto *table = parser.findChild<QTableView *>();
     require(table != nullptr, "raw parser exposes the record table");
     require(processEventsUntil(5000, [table]() {
-                return table->model() && table->model()->rowCount() == 2;
+                return table->model() && table->model()->rowCount() == 1;
             }),
             "temperature raw records are indexed");
 
     auto *deviceCombo = parser.findChild<QComboBox *>();
     require(deviceCombo != nullptr, "raw parser exposes the device filter combo");
-    require(deviceCombo->findText(QStringLiteral("RD105")) >= 0 &&
-                deviceCombo->findText(QStringLiteral("AI-8288")) >= 0,
-            "raw parser lists temperature controller model names");
-
-    const int systemIndex = deviceCombo->findData(
-        static_cast<int>(VaporView::SessionRawDat::kSourceSystemTemperatureController));
-    require(systemIndex >= 0, "system temperature source filter exists");
-    deviceCombo->setCurrentIndex(systemIndex);
-    require(processEventsUntil(1000, [table]() {
-                return table->model() && table->model()->rowCount() == 1;
-            }),
-            "system temperature source filter applies");
-    require(table->model()->index(0, 3).data().toString() == QStringLiteral("AI-8288") &&
-                table->model()->index(0, 4).data().toString() == QStringLiteral("AI-8288 测量值"),
-            "system temperature raw record uses the hardware model name");
-
+    require(deviceCombo->findText(QStringLiteral("TEC103")) >= 0 &&
+                deviceCombo->findData(int(VaporView::SessionRawDat::kSourceSystemTemperatureController)) < 0,
+            "only the laser controller is selectable");
     const int laserIndex = deviceCombo->findData(
         static_cast<int>(VaporView::SessionRawDat::kSourceLaserTemperatureController));
     require(laserIndex >= 0, "laser temperature source filter exists");
@@ -1120,8 +1096,8 @@ void testRawDataParserUsesHardwareTemperatureSourceNames()
             }),
             "laser temperature source filter applies");
     const QString laserType = table->model()->index(0, 4).data().toString();
-    require(table->model()->index(0, 3).data().toString() == QStringLiteral("RD105") &&
-                laserType.contains(QStringLiteral("RD105")),
+    require(table->model()->index(0, 3).data().toString() == QStringLiteral("TEC103") &&
+                laserType.contains(QStringLiteral("TEC103")),
             "laser temperature raw record uses the hardware model name");
 
     parser.close();
@@ -1167,7 +1143,9 @@ void testFpgaWaveformSelector()
     SessionViewerWindow viewer;viewer.resize(1280,800);viewer.show();
     require(viewer.openSessionPath(directory),"viewer opens FPGA waveform archive");
     auto *choice=viewer.findChild<QComboBox*>("sessionFpgaWaveformChoice");
-    require(choice && processEventsUntil(10000,[&]{return choice->count()==8 && choice->isVisible();}),"both ADC lanes, raw harmonics and normalized H2 of each DLIA lane are visible choices");
+    require(choice && processEventsUntil(10000,[&]{return choice->count()==4 && choice->isVisible();}),"legacy mixed archive exposes only four in-situ choices");
+    for (int i = 0; i < choice->count(); ++i)
+        require(!choice->itemText(i).contains("DLIA1") && !choice->itemText(i).contains("ADC1"), "no legacy second lane");
     require(choice->currentText().contains("H2/mean(H1)"),"FPGA viewer opens the normalized waveform by default");
     auto *scrollArea = viewer.findChild<QScrollArea *>(QStringLiteral("sessionViewerScrollArea"));
     require(scrollArea != nullptr, "waveform page has its scroll area");
@@ -1186,10 +1164,10 @@ void testFpgaWaveformSelector()
         FpgaWave::CompletedStream wave;wave.source=source;wave.message=0x1001;wave.schema=2;
         wave.rate=10000;wave.totalPoints=2;wave.bytesPerPoint=8;wave.complete=true;
         for(int i=0;i<2;++i) {FpgaWave::CompletedStream::DliaPoint p;p.h1=i+1;p.h2=(i+1)*10;p.hasHarmonics=true;wave.dliaPoints.append(p);}
-        require(native.recordFpgaHarmonics(Ground::Session::GroundRecordingService::currentTimestampUs(),wave),"native H1/H2 fixture records");
+        require(native.recordFpgaHarmonics(Ground::Session::GroundRecordingService::currentTimestampUs(),wave) == (source == 0x30),"native recording rejects CH1");
     }
     require(!native.stop().writeFailed && viewer.openSessionPath(nativeDirectory),"viewer opens unified harmonic session");
-    require(processEventsUntil(10000,[&]{return choice->count()==6 && choice->currentText().contains("H2/mean(H1)");}),"new records expose two lanes with H1 H2 and on-demand normalized choices");
+    require(processEventsUntil(10000,[&]{return choice->count()==3 && choice->currentText().contains("H2/mean(H1)");}),"new records expose one lane with H1 H2 and on-demand normalized choices");
 
     viewer.close();processEventsFor(100);
 }
@@ -3000,7 +2978,7 @@ void testSessionWorkspaceNavigation()
     // Two four-point ramps separated by a gap and a baseline step. The step must not enter the deviation.
     for (int i = 0; i < 8; ++i) {
         const int value = i < 4 ? i : i + 100;
-        peaks.write(QStringLiteral("%1,0,49,%2,0,0,0,%2,0,4,1,1,fpga,H2/mean(H1),2,%3,1,0,%3,0,0\n")
+        peaks.write(QStringLiteral("%1,0,48,%2,0,0,0,%2,0,4,1,1,fpga,H2/mean(H1),2,%3,1,0,%3,0,0\n")
             .arg((i + 1 + (i >= 4 ? 10 : 0)) * 1000000).arg(value).arg(i+1).toUtf8());
     }
     peaks.close();
@@ -3016,7 +2994,8 @@ void testSessionWorkspaceNavigation()
                     "Allan selector fits each translated source name and its arrow");
     }
     viewer.setEnglish(true);
-    source->setCurrentIndex(2);
+    require(source->count() == 2 && !source->itemText(0).contains("816") && !source->itemText(1).contains("816"), "Allan offers only in-situ sources");
+    source->setCurrentIndex(1);
     run->click();
     require(processEventsUntil(5000, [&]{ return results->rowCount() == 2; }), "Allan results produced from session peaks");
     for (int i = 0; i < 2; ++i) {
@@ -3024,7 +3003,7 @@ void testSessionWorkspaceNavigation()
                 std::abs(results->item(i,2)->text().toDouble() - (i+1)/std::sqrt(2.0)) < 1e-7 &&
                 results->item(i,3)->text().toInt() == (i ? 2 : 6), "Allan ramp deviation and overlapping pair counts match at both scales");
     }
-    source->setCurrentIndex(3);
+    source->setCurrentIndex(0);
     require(results->rowCount() == 0, "changing source clears previous Allan results");
     viewer.setCurrentPage(Page::Data);
     auto *preloadedParser = viewer.findChild<QMainWindow *>("rawDataParserWindow");

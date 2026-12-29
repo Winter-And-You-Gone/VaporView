@@ -12,6 +12,7 @@ namespace VaporView::Ground::Calibration
 {
 CalibrationReviewPlot::CalibrationReviewPlot(Mode mode, QWidget *parent):QWidget(parent), mode_(mode) {setMinimumHeight(230);}
 void CalibrationReviewPlot::setStage(const ConcentrationStage& s,int w) {
+    if (w != 1368) return;
     const auto rows = s.samples.value(w);
     if (rows_.constData() != rows.constData() || rows_.size() != rows.size()) {
         rows_ = rows;
@@ -55,7 +56,7 @@ void CalibrationReviewPlot::paintEvent(QPaintEvent *)
     const auto box=plotRect();p.setPen(theme.border);p.drawRect(box);
     const int line = fontMetrics().height();
     const bool reviewing = mode_ == Mode::Review;
-    const auto channel = WaterCalibrationUnits::opticalChannel(wavelength_ == 816 ? 1 : 0);
+    const auto channel = WaterCalibrationUnits::opticalChannel(0);
     const auto title = reviewing ? QStringLiteral("%1 · 归一化峰值 R · 单击查看，拖动框选").arg(channel)
                                  : QStringLiteral("%1 · 周期峰值 R").arg(channel);
     p.setPen(theme.text);

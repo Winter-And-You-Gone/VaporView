@@ -22,15 +22,13 @@ class FpgaRecordingContinuity
         quint64 segment = 0;
         quint32 last = 0;
         std::atomic<quint64> missing{0}, rejected{0};
-    } lanes_[4];
+    } lanes_[2];
 
     Lane* lane(quint16 source)
     {
         switch (source) {
         case 0x20: return &lanes_[0];
-        case 0x21: return &lanes_[1];
-        case 0x30: return &lanes_[2];
-        case 0x31: return &lanes_[3];
+        case 0x30: return &lanes_[1];
         default: return nullptr;
         }
     }
@@ -66,9 +64,9 @@ public:
 
     QJsonObject statistics() const
     {
-        static constexpr const char* names[] = {"adc0", "adc1", "dlia0", "dlia1"};
+        static constexpr const char* names[] = {"adc0", "dlia0"};
         QJsonObject result;
-        for (int i=0; i<4; ++i) {
+        for (int i=0; i<2; ++i) {
             result.insert(QLatin1String(names[i]), QJsonObject{
                 {"missing_cycles", QString::number(lanes_[i].missing.load())},
                 {"boundary_rejects", QString::number(lanes_[i].rejected.load())}});

@@ -123,12 +123,6 @@ private:
     void clearWaveformDisplay(quint16 source, const QString &zh, const QString &en);
     void clearMeasurements();
     void stopUiTestController();
-    bool motorBusy() const;
-    bool motorLocked() const;
-    bool prepareMotorOperation(const QJsonObject& request);
-    void updateMotorReadback();
-    void updateMotorProgress();
-    void endMotorEstimate(const char *zh, const char *en);
     void label(QWidget *widget, const QString &zh, const QString &en);
     struct Simulation {
         std::unique_ptr<QThread> worker;
@@ -140,21 +134,10 @@ private:
         FpgaControlConfig saved;
         QJsonObject savedUsb;
         bool savedUsbRemote=false, savedUsbAvailable=true;
-        quint64 motorGeneration=0;
         std::shared_ptr<std::atomic<quint64>> dispatchGeneration=std::make_shared<std::atomic<quint64>>(0);
     } simulation_;
     FpgaControlConfig config_;
     QVector<Field> fields_;
-    struct MotorView {
-        QFrame *card;
-        QLabel *status;
-        QLabel *progress;
-        QDoubleSpinBox *frequency;
-        QDoubleSpinBox *steps;
-    };
-    QList<MotorView> motorViews_;
-    QLabel *homeMotorState_ = nullptr;
-    QAbstractButton *homeMotorStop_ = nullptr;
     QVector<QWidget*> onlineControls_;
     QMap<quint32, QLabel*> hardwareLabels_;
     QComboBox *navigationDevice_ = nullptr;
@@ -187,17 +170,6 @@ private:
     QLabel *status_ = nullptr, *captureStatus_ = nullptr, *managementStatus_ = nullptr;
     QDoubleSpinBox *tec103PollHz_ = nullptr;
     QLabel *calibrationStatus_ = nullptr, *lcStatus_ = nullptr;
-    QTimer motorHeartbeatTimer_;
-    bool motorLeaseRequested_ = false;
-    enum class MotorPhase { Idle, Pending, Running, Unconfirmed };
-    MotorPhase motorPhase_ = MotorPhase::Idle;
-    QElapsedTimer motorMoveClock_;
-    qint64 motorEstimatedMs_ = 0;
-    QJsonObject motorPendingOperation_;
-    quint32 motorBaselineId_ = 0;
-    quint64 motorLastEventTick_ = 0, motorStartEventTick_ = 0;
-    bool motorHasBaselineId_ = false, motorSawBusy_ = false, motorCompletionKnown_ = false, motorCompletionFault_ = false;
-    QString motorResultZh_, motorResultEn_;
     QComboBox *backend_ = nullptr;
     std::array<QComboBox*,2> cutoff_{{nullptr,nullptr}};
     QCheckBox *linkDacs_ = nullptr;

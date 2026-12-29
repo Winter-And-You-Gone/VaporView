@@ -41,7 +41,7 @@ struct Rig
         const auto id=cycleId++;const auto host=1700000000000000ULL+now.load()*1000;
         bus.publish(host,cycle(816,a,id,invalid816));bus.publish(host,cycle(1368,b,id));service->synchronize();
     }
-    void task(int wave=816,const QString& unit=QStringLiteral("ppmv"), double pathM=100) {service->createProject(QStringLiteral("软件测试任务"),unit,wave,pathM);service->synchronize();}
+    void task(int wave=1368,const QString& unit=QStringLiteral("ppmv"), double pathM=100) {service->createProject(QStringLiteral("软件测试任务"),unit,wave,pathM);service->synchronize();}
     void stage(double concentration,int a,int b,quint64 duration=2000) {
         service->addStage(concentration,duration);service->synchronize();pair(a,b);
         const int i=int(service->view().project.stages.size())-1;service->startStage(i);service->synchronize();
@@ -50,18 +50,9 @@ struct Rig
         check(service->view().project.stages[i].status=="complete","configured effective duration completes stage");
     }
     CalibrationFile complete(const QString& unit=QStringLiteral("ppmv·m"), double pathM=100) {
-        // Build a historical two-channel fixture from two independent acquisitions.
-        auto acquire=[&](int wave){
-            task(wave,unit,pathM);stage(100,2,4);stage(200,4,8);stage(300,6,12);
-            return service->view().project;
-        };
-        auto project=acquire(816);const auto other=acquire(1368);
-        project.wavelengthNm=0;
-        for(int i=0;i<project.stages.size();++i){
-            auto& stage=project.stages[i];stage.samples[1368]=other.stages[i].samples.value(1368);
-            for(auto& row:stage.samples[1368]){row.taskId=project.id;row.stageId=stage.id;}
-        }
-        check(project.fit().isEmpty(),"legacy fixture fits both lanes");
+        task(1368,unit,pathM);stage(100,2,4);stage(200,4,8);stage(300,6,12);
+        auto project=service->view().project;
+        check(project.fit().isEmpty(),"in-situ fixture fits CH0");
         QString err;CalibrationFile fixture;
         check(CalibrationFileStore(root.path()).generate(project,QStringLiteral("中文 软件测试定标"),fixture,&err),qPrintable(err));
         service->refreshFiles();service->synchronize();

@@ -110,6 +110,8 @@ inline constexpr const char *kHomeSensorSplitterProgrammaticResizeProperty = "_v
 inline constexpr const char *kHomeSensorSplitterUserResizedProperty = "_vv_home_sensor_splitter_user_resized";
 inline constexpr int kTcpWaveCardMinHeight = 430;
 inline constexpr int kCompactTcpWaveCardMinHeight = 560;
+// Below this width the device summary and H300 panel need the log column's space.
+inline constexpr int kCompactWorkspaceWidth = 1152;
 inline constexpr int kAppSidebarIconOnlyBaseWidth = 62;
 inline constexpr int kAppSidebarFullBaseWidth = 122;
 inline constexpr int kAppSidebarVisualPadding = 8;
@@ -229,7 +231,7 @@ LogRecord makeTemperatureCommandLogRecord(LogLevel level,
                                           const QString& event,
                                           const QString& message,
                                           QVariantMap fields = {});
-int rememberedTemperatureSlaveAddress(bool remote = false);
+int rememberedTemperatureSlaveAddress();
 QString formatTemperaturePolynomial(qint64 mantissa, int exponent);
 bool parseTemperaturePolynomial(const QString& text, qint64& mantissa, qint16& exponent);
 QString formatTemperatureSensorDecimal(qint64 scaledValue, double scale, int decimals);

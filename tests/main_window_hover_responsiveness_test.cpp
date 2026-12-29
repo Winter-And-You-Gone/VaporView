@@ -307,7 +307,7 @@ void checkWindow()
 int main(int argc, char **argv)
 {
     QApplication app(argc, argv);
-    QSettings("VaporView", "MainWindow").setValue("font_scale_percent", 100);
+    QSettings("VaporViewImprove", "MainWindow").setValue("font_scale_percent", 100);
     const auto restoreCursor = qScopeGuard([original = QCursor::pos()] { QCursor::setPos(original); });
     try
     {

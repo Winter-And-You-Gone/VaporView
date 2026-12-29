@@ -148,7 +148,7 @@ QJsonObject temperatureDocument(const TemperatureControllerData& data)
 int hardwareReadonly(const QString& locator,const QString& output,int expectedChannel)
 {
     const auto path=QDir::cleanPath(QFileInfo(output).absoluteFilePath());
-    if(expectedChannel<0 || expectedChannel>2 || locator.isEmpty() || output.isEmpty() || !path.startsWith("D:/Project/Test/",Qt::CaseInsensitive)
+    if(expectedChannel!=1 || locator.isEmpty() || output.isEmpty() || !path.startsWith("D:/Project/Test/",Qt::CaseInsensitive)
         || QFileInfo::exists(path)) {
         std::fprintf(stderr,"Hardware mode requires --locator and a new --output file under D:\\Project\\Test.\n");return 2;
     }
@@ -168,7 +168,7 @@ int hardwareReadonly(const QString& locator,const QString& output,int expectedCh
         0x5004,0x5104,0x6004,0x6104,0x6204,0x6304,0x6404,0x6504,0x6604,0x6a04,0x6704};
     QVector<quint32> addresses{4};
     addresses+=otherControls;
-    for(quint32 base:{0x6800u,0x6900u})
+    for(quint32 base:{0x6800u})
         for(quint32 offset:{0u,4u,8u,12u,0x10u,0x14u,0x20u,0x24u,0x28u,0x2cu,0x30u,0x34u,0x38u})addresses.append(base+offset);
     bool preflight=false,sampled=false,configurationRestored=true,expectedChannelsErrorFree=true;
     {
@@ -191,7 +191,7 @@ int hardwareReadonly(const QString& locator,const QString& output,int expectedCh
                     preflight=false;error=QStringLiteral("Global enable is zero but another module control is enabled; no state was changed.");break;
                 }
             }
-            for(quint32 base:{0x6800u,0x6900u}) {
+            for(quint32 base:{0x6800u}) {
                 if(!preflight)break;
                 if(original.value(base)!=(base==0x6800?0x00480100u:0x00490100u)
                     || original.value(base+4)>1 || (original.value(base+8)&8)
@@ -262,7 +262,7 @@ int hardwareReadonly(const QString& locator,const QString& output,int expectedCh
             const auto restoreTrace=traceSession(restoration);
             QString restoreOpenError;
             if(restoration.open(locator,&restoreOpenError)) {
-                for(quint32 base:{0x6800u,0x6900u}) {
+                for(quint32 base:{0x6800u}) {
                     if (!expected(base==0x6800 ? 1 : 2)) continue;
                     QString detail;
                     if(!writeAndRead(restoration,base+4,0,detail)
@@ -281,13 +281,13 @@ int hardwareReadonly(const QString& locator,const QString& output,int expectedCh
                     if(sessionCommand(restoration,address,false,value,detail))restored.insert(address,value);
                     else {configurationRestored=false;error+=' '+detail;}
                 }
-                for(quint32 address:{4u,0x6704u,0x6804u,0x6810u,0x6814u,0x6904u,0x6910u,0x6914u})
+                for(quint32 address:{4u,0x6704u,0x6804u,0x6810u,0x6814u})
                     if(restored.value(address)!=original.value(address))configurationRestored=false;
                 for(quint32 control:otherControls)
                     if(!restored.contains(control) || restored.value(control)!=original.value(control))configurationRestored=false;
                 // A deliberately unconnected UART may have a floating RX pin.
                 // Observe its errors without treating them as configuration.
-                for(quint32 base:{0x6800u,0x6900u})if(expected(base==0x6800?1:2))
+                for(quint32 base:{0x6800u})if(expected(base==0x6800?1:2))
                     for(quint32 offset:{12u,0x30u,0x34u,0x38u})
                         if(restored.value(base+offset)!=original.value(base+offset))expectedChannelsErrorFree=false;
                 document["restore_session_diagnostics"]=sessionTrace(restoration,restoreTrace);
@@ -372,8 +372,8 @@ struct Fixture {
         controller.connectSensor({{"op","sensor"},{"source",0x4a},{"enabled",true}});
         waitUntil([this]{return controller.temperatureConnected() && data.valid
             && isCabinTemperature(data.channels[0].measured_temperature_c)
-            && isCabinTemperature(data.channels[1].measured_temperature_c);},
-            "both simulated physical TEC103 ports complete identity and full protocol reads");
+            && !data.endpoints[1].valid;},
+            "aggregate TEC103 connection completes LC0 identity and full TC1 read");
         QObject::disconnect(observer);
         require(phases.size() >= 2 && phases.front() == 1 && phases[1] == 2 && !phases.contains(0),
             "TEC103 stays connecting until identified and never flashes disconnected before data");
@@ -451,37 +451,31 @@ void singlePortConnectionAndFailureIsolation()
     require(tx.count("DATADEMAND=1@")>=4 && tx.count("TC1:TG=?@")<4 && !tx.contains("PWMDUTY"),
         "dynamic polling uses batch PWM and does not repeat status on every tick");
     f.controller.setTec103PollHz(1.0);
-    f.simulator->injectFault("tec103_lc1_disconnected");
     enable(0x49,true);
-    waitUntil([&]{return !f.controller.busy() && (f.controller.hardwareValues().value(0x6904)&1)
-        && !ports.value("2").toObject().value("identifying").toBool();},"LC1 identification fails separately",15000);
-    require(valid("1") && !ports.value("2").toObject().value("connected").toBool(),"failed LC1 leaves LC0 connected with valid data");
-    f.simulator->injectFault("tec103_lc1_reconnected");
-    enable(0x49,true);
-    waitUntil([&]{return valid("1") && valid("2");},"both individual sessions deliver TC1");
-    f.simulator->injectFault("tec103_lc1_disconnected");
-    waitUntil([&]{return !valid("2");},"missing LC1 readings clear only its measurement",15000);
-    require(f.data.endpoints[0].valid && !f.data.endpoints[1].valid && f.data.endpoints[1].measured_hz == 0,
-        "missing LC1 clears only its header snapshot");
-    require(valid("1") && ports.value("2").toObject().value("connected").toBool(),"previously identified LC1 remains connected while LC0 remains healthy");
-    enable(0x49,false);
-    waitUntil([&]{return !f.controller.busy() && !(f.controller.hardwareValues().value(0x6904)&1);},"LC1 disconnect completes");
-    require(valid("1") && (f.controller.hardwareValues().value(0x6804)&1),"LC1 disconnect preserves LC0");
-    const int updates=f.updates;
-    waitUntil([&]{return f.updates>updates && valid("1");},"LC0 continues polling after LC1 disconnect");
+    require(valid("1") && !valid("2") && !f.txBytesFor(0x6918),"LC1 request cannot open another instrument");
+    waitUntil([&]{return !f.controller.busy();},"wait for LC0 poll");
+    f.commands.clear();
+    f.controller.disconnectDevice();
+    bool disabled=false,verified=false;
+    for(const auto& c:f.commands) {
+        if(c.payload.size()<8 || qFromLittleEndian<quint32>(c.payload.data())!=0x6804)continue;
+        if(c.header.message==3 && c.payload.size()>=12 && !qFromLittleEndian<quint32>(c.payload.data()+8))disabled=true;
+        if(c.header.message==2 && disabled)verified=true;
+    }
+    require(verified,"orderly shutdown disables and reads back LC0");
+    f.controller.connectDevice("simulation://fpga","simulator",FpgaDeviceController::ConnectMode::RecoverEnabledModules,2);
+    waitUntil([&]{return !f.controller.busy();},"legacy LC1 startup selection ignored");
+    require(f.controller.ready() && !f.controller.hardwareValues().value(0x6804) && !f.txBytesFor(0x6918),"no LC1 to LC0 substitution");
+    f.controller.disconnectDevice();
 }
 
-void controllerLifecycleAndIndependentPhysicalPorts()
+void controllerLifecycleAndVerifiedWrites()
 {
     Fixture f;f.connectTemperature();
     require(f.data.valid && isCabinTemperature(f.data.channels[0].measured_temperature_c)
-        && isCabinTemperature(f.data.channels[1].measured_temperature_c),
-        "logical CH1/CH2 come from internal TC1 on independent UARTs and ignore TC2 zero placeholders");
-    require(std::abs(f.data.channels[0].target_temperature_c-25.0)<0.0001
-        && std::abs(f.data.channels[1].target_temperature_c-26.2)<0.0001,
-        "independent instrument targets survive the two-port merge");
-    require(!f.data.channels[0].output_enabled && !f.data.channels[1].output_enabled,
-        "connecting and polling do not enable either instrument output");
+        && !f.data.endpoints[1].valid && !f.txBytesFor(0x6918),"only LC0 TC1 produces samples");
+    require(std::abs(f.data.channels[0].target_temperature_c-25.0)<0.0001 && !f.data.channels[0].output_enabled,
+        "connecting and polling do not enable the instrument output");
     int registerSignals = 0;
     int refreshes = 0;
     const auto snapshotObserver = QObject::connect(&f.controller, &FpgaDeviceController::snapshot,
@@ -496,38 +490,35 @@ void controllerLifecycleAndIndependentPhysicalPorts()
     QObject::disconnect(snapshotObserver);
     require(registerSignals == refreshes, "internal UART exchanges leave register observers idle");
     const Tec103GpioProtocol::Call call=[&](const QJsonObject& request){return f.call(request);};
-    auto changed=Tec103GpioProtocol::writeVerified(call,2,
+    auto changed=Tec103GpioProtocol::writeVerified(call,1,
         {{"TC1:TG",2810000},{"TC1:KP",321},{"TC1:KI",123},{"TC1:KD",7},{"TC1:ENABLE",1}});
     if(!changed.success || changed.unverified)std::fprintf(stderr,"TEC103 write failure: %s\n",changed.message.toUtf8().constData());
     require(changed.success && !changed.unverified,"target/PID/enable use native commands and independent readback");
     const auto outputObserver = QObject::connect(&f.controller, &FpgaDeviceController::temperatureDataUpdated,
         [](const TemperatureControllerData& sample) {
-            require(sample.channels[1].output_enabled && !sample.channels[0].output_enabled,
-                "neither port's poll rolls back the confirmed TC1 enable");
+            require(sample.channels[0].output_enabled,"poll never rolls back confirmed TC1 enable");
         });
-    waitUntil([&]{return f.data.channels[1].kp==321 && f.data.channels[1].ki==123
-        && f.data.channels[1].kd==7;},"parameter write invalidates polling cache and refreshes confirmed PID",10000);
+    waitUntil([&]{return f.data.channels[0].kp==321 && f.data.channels[0].ki==123
+        && f.data.channels[0].kd==7;},"parameter write invalidates polling cache and refreshes confirmed PID",10000);
     const int changedUpdates=f.updates;
     waitUntil([&]{return f.updates>changedUpdates;},"next polling cycle after parameter confirmation",6000);
-    require(f.data.channels[1].kp==321 && f.data.channels[1].ki==123 && f.data.channels[1].kd==7,
+    require(f.data.channels[0].kp==321 && f.data.channels[0].ki==123 && f.data.channels[0].kd==7,
         "the next poll never restores stale PID parameters");
-    const auto readback=Tec103GpioProtocol::read(call,2,true);
-    require(readback.success && std::abs(readback.data.channels[1].target_temperature_c-28.1)<0.0001
-        && readback.data.channels[1].kp==321 && readback.data.channels[1].ki==123
-        && readback.data.channels[1].kd==7 && readback.data.channels[1].output_enabled,
-        "full production read confirms the simulated physical channel 2 changes");
-    const auto untouched=Tec103GpioProtocol::read(call,1,false);
-    require(untouched.success && std::abs(untouched.data.channels[0].target_temperature_c-25.0)<0.0001
-        && !untouched.data.channels[0].output_enabled,"physical channel 1 remains independent");
+    const auto readback=Tec103GpioProtocol::read(call,1,true);
+    require(readback.success && std::abs(readback.data.channels[0].target_temperature_c-28.1)<0.0001
+        && readback.data.channels[0].kp==321 && readback.data.channels[0].ki==123
+        && readback.data.channels[0].kd==7 && readback.data.channels[0].output_enabled,
+        "full production read confirms the simulated TC1 changes");
+    require(!f.txBytesFor(0x6918),"no command used LC1");
     QObject::disconnect(outputObserver);
-    require(Tec103GpioProtocol::writeVerified(call,2,{{"TC1:ENABLE",0}}).success,
+    require(Tec103GpioProtocol::writeVerified(call,1,{{"TC1:ENABLE",0}}).success,
         "test restores simulated instrument output before disconnect");
     waitUntil([&]{return !f.controller.busy();},"controller is idle before disconnect");
     f.controller.setSensorEnabled(0x4a,false);
     waitUntil([&]{return !f.controller.busy();},"GPIO disconnect register sequence completes");
     require(!f.controller.temperatureConnected()
         && !(f.controller.hardwareValues().value(0x6804)&1)
-        && !(f.controller.hardwareValues().value(0x6904)&1),"disconnect disables both raw bridges");
+        && !(f.controller.hardwareValues().value(0x6904)&1),"disconnect disables LC0");
     const int bytesAtStop=f.txBytes();
     QElapsedTimer stopped;stopped.start();
     while(stopped.elapsed()<1300) {QCoreApplication::processEvents(QEventLoop::AllEvents,10);QThread::msleep(1);}
@@ -535,75 +526,6 @@ void controllerLifecycleAndIndependentPhysicalPorts()
     f.assertNoLegacyWrites();f.controller.disconnectDevice();
 }
 
-void unidentifiedPortStopsPollingAfterSixFailures()
-{
-    Fixture f;
-    QJsonObject ports;
-    QVector<LogRecord> logs;
-    QObject observer;
-    QObject::connect(&f.controller,&FpgaDeviceController::temperaturePortsChanged,&observer,
-        [&](const QJsonObject& value){ ports=value; });
-    QObject::connect(&f.controller,&FpgaDeviceController::logRecordGenerated,&observer,
-        [&](const LogRecord& record){ logs.append(record); });
-    const auto valid=[&](const char* port){return ports.value(port).toObject().value("valid").toBool();};
-    const auto enable=[&](int source,bool enabled){
-        waitUntil([&]{return !f.controller.busy();},"FPGA is available before port toggle");
-        f.controller.setSensorEnabled(source,enabled);
-    };
-    int snapshots = 0;
-    QObject::connect(&f.controller,&FpgaDeviceController::snapshot,&observer,
-        [&](quint64,const QJsonObject& value) {
-            if (value.value("uart_diagnostics").toObject().value("channel").toInt() == 2) ++snapshots;
-        });
-    enable(0x48,true);
-    waitUntil([&]{return valid("1");},"LC0 connects normally before LC1 absence test");
-    f.simulator->injectFault("tec103_lc1_disconnected");
-    enable(0x49,true);
-    const auto hasAutoStopLog=[&]{
-        for(const auto& record:logs) {
-            if(record.fields.value("event").toString()=="tec103_gpio_poll_stopped"
-                && record.fields.value("logical_channel").toInt()==2
-                && record.fields.value("consecutive_failures").toInt()==6)
-                return true;
-        }
-        return false;
-    };
-    waitUntil(hasAutoStopLog,"unidentified LC1 stops polling after 6 consecutive timeouts",30000);
-    int reports = 0;
-    for (const auto& record : logs)
-        if (record.fields.value("uart_diagnostics").toJsonObject().value("channel").toInt() == 2) ++reports;
-    require(snapshots == 6 && reports == 1, "all six UART failures retained with only one repeated error reported");
-    require(f.txBytesFor(0x6918)==6*6,"unidentified LC1 sends exactly 6 TEC=?@ queries before auto-stopping");
-    require(valid("1") && !ports.value("2").toObject().value("connected").toBool()
-        && !ports.value("2").toObject().value("identifying").toBool(),
-        "LC1 auto-stop leaves LC0 healthy and marks LC1 disconnected");
-    const int lc1BytesAtAutoStop=f.txBytesFor(0x6918);
-    const int lc0UpdatesAtAutoStop=f.updates;
-    QElapsedTimer quiet;quiet.start();
-    while(quiet.elapsed()<2500) {QCoreApplication::processEvents(QEventLoop::AllEvents,10);QThread::msleep(1);}
-    require(f.txBytesFor(0x6918)==lc1BytesAtAutoStop,"auto-stopped LC1 emits no further UART queries");
-    require(f.controller.hardwareValues().value(0x6904)==0 && f.controller.hardwareValues().value(0x6804)==1,
-        "six failures close and verify only the absent channel");
-    require(f.updates>lc0UpdatesAtAutoStop && valid("1"),"LC0 continues polling after LC1 auto-stops");
-    f.simulator->injectFault("tec103_lc1_reconnected");
-    enable(0x49,true);
-    waitUntil([&]{return valid("1") && valid("2");},"manual reconnect restores auto-stopped LC1 once attached",15000);
-    f.commands.clear();
-    f.controller.disconnectDevice();
-    for (quint32 control:{0x6804u,0x6904u}) {
-        bool written=false,verified=false;
-        for (const auto& c:f.commands) {
-            if(c.payload.size()<8 || qFromLittleEndian<quint32>(c.payload.data())!=control) continue;
-            if(c.header.message==3 && c.payload.size()>=12 && qFromLittleEndian<quint32>(c.payload.data()+8)==0)written=true;
-            if(c.header.message==2 && written)verified=true;
-        }
-        require(verified,"orderly shutdown disables and reads back each owned port");
-    }
-    f.controller.connectDevice("simulation://fpga","simulator",FpgaDeviceController::ConnectMode::RecoverEnabledModules,2);
-    waitUntil([&]{return valid("2");},"selected startup LC1 is identified and polled again",15000);
-    require(f.controller.hardwareValues().value(0x6804)==0 && !valid("1"),"idle LC0 stays off after restart");
-    f.controller.disconnectDevice();
-}
 }
 int main(int argc,char** argv)
 {
@@ -615,12 +537,11 @@ int main(int argc,char** argv)
         };
         const auto expected=argument("--expected-channel");
         bool validExpected=expected.isEmpty();
-        const int channel=expected.isEmpty()?0:expected.toInt(&validExpected);
-        if(!validExpected)return 2;
+        const int channel=expected.isEmpty()?1:expected.toInt(&validExpected);
+        if(!validExpected || channel!=1)return 2;
         return hardwareReadonly(argument("--locator"),argument("--output"),channel);
     }
     singlePortConnectionAndFailureIsolation();
-    controllerLifecycleAndIndependentPhysicalPorts();
-    unidentifiedPortStopsPollingAfterSixFailures();
+    controllerLifecycleAndVerifiedWrites();
     std::puts("TEC103 GPIO controller tests passed");return 0;
 }

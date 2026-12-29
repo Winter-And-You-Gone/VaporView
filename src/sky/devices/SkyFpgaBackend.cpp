@@ -28,7 +28,6 @@ LogRecord fpgaOperationRecord(const QJsonObject& operation, const QString& corre
         const int source = operation.value("source").toInt();
         record.fields.insert(QStringLiteral("fpga_source"), source);
         if (source == 0x48) target.append(QStringLiteral("原位 TEC103 / LC0"));
-        else if (source == 0x49) target.append(QStringLiteral("遥测 TEC103 / LC1"));
         else target.append(QStringLiteral("设备 0x%1").arg(source, 2, 16, QLatin1Char('0')));
     }
     if (operation.contains("channel")) {
@@ -68,6 +67,10 @@ void dispatchWhenIdle(QPointer<Ground::Devices::FpgaDeviceController> controller
 }
 bool SkyFpgaBackend::validateOperation(const QJsonObject& o, QString *error)
 {
+    if (o["op"] == "motor" || o["op"] == "motor_heartbeat") {
+        if (error) *error = QStringLiteral("Unsupported device");
+        return false;
+    }
     return FpgaRemote::validateControl(o, error);
 }
 
@@ -108,10 +111,11 @@ SkyFpgaBackend::SkyFpgaBackend(std::unique_ptr<Ground::Devices::FpgaUsbTransport
     });
     connect(controller_, &Ground::Devices::FpgaDeviceController::sensorConfigurationApplied, this, [this](quint16 source,const QMap<quint32,quint32>& values,const QJsonObject& parameters) {
         auto configuration=FpgaControlConfig::fromJson(status_.value("configuration").toObject());
-        if(source==0x46)configuration.ai8.pollIntervalMs=values.value(0x662c);
+        if ((source < 0x40 || source > 0x44) && source != 0x4a) return;
         for(auto it=parameters.begin();it!=parameters.end();++it)configuration.sensorParameters[source][it.key()]=it.value();status_["configuration"]=configuration.toJson();
     });
     connect(controller_, &Ground::Devices::FpgaDeviceController::measurementUpdated, this, [this](const FpgaSensor::AdaptedMeasurements& m) {
+        if ((m.reading.source < 0x40 || m.reading.source > 0x44) && m.reading.source != 0x4a) return;
         auto rates = status_.value("sensor_rates_hz").toObject();
         rates[QString::number(m.reading.source)] = m.sampleRateHz;
         status_["sensor_rates_hz"] = rates;
@@ -152,7 +156,7 @@ SkyFpgaBackend::SkyFpgaBackend(std::unique_ptr<Ground::Devices::FpgaUsbTransport
     connect(controller_, &Ground::Devices::FpgaDeviceController::harmonicCycleReady, controller_,
         [cycleCount, lastCycles, seenCycles]
         (quint64, const FpgaWave::CompletedStream& stream) mutable {
-            if ((stream.source != 0x30 && stream.source != 0x31) || !stream.complete || stream.partial
+            if ((stream.source != 0x30) || !stream.complete || stream.partial
                 || stream.overflow || stream.continuityError) return;
             const auto index = stream.source - 0x30;
             const auto identity = std::make_pair(stream.cycleId, stream.timestamp);
@@ -173,7 +177,7 @@ SkyFpgaBackend::SkyFpgaBackend(std::unique_ptr<Ground::Devices::FpgaUsbTransport
         if (!status_.value("ready").toBool() || window <= 0) return;
         status_["acquisition_cycles"] = QJsonObject{{"count", QString::number(count)},
             {"window_ms", double(window)}, {"rate_hz", count * 1000.0 / window},
-            {"scope", "dlia0+dlia1"}};
+            {"scope", "dlia0"}};
         emit statusChanged(status_);
     });
     cycleTimer->start();
@@ -183,6 +187,7 @@ SkyFpgaBackend::SkyFpgaBackend(std::unique_ptr<Ground::Devices::FpgaUsbTransport
         [lastPreview](bool) { lastPreview->clear(); });
     connect(controller_, &Ground::Devices::FpgaDeviceController::waveformUpdated, controller_,
         [this, telemetryTransport, previewClock, lastPreview](const FpgaWave::CompletedStream& source) {
+            if (source.source != 0x20 && source.source != 0x30) return;
             const auto& settings = source.source < 0x30 ? adcPreview_ : dliaPreview_;
             const int interval = qMax(telemetryTransport == TelemetryTransportType::Serial ? 500 : 50,
                                       int(std::ceil(1000.0 / settings.rate_hz)));
@@ -203,9 +208,15 @@ SkyFpgaBackend::SkyFpgaBackend(std::unique_ptr<Ground::Devices::FpgaUsbTransport
             QMetaObject::invokeMethod(this,[this,preview=std::move(preview)] { emit waveformUpdated(preview); },Qt::QueuedConnection);
         });
     // Recording admission stays on the USB worker, before UI coalescing and preview thinning.
-    connect(controller_, &Ground::Devices::FpgaDeviceController::harmonicCycleReady, this, &SkyFpgaBackend::harmonicCycleReady, Qt::DirectConnection);
+    connect(controller_, &Ground::Devices::FpgaDeviceController::harmonicCycleReady, this,
+        [this](quint64 t, const FpgaWave::CompletedStream& stream) {
+            if (stream.source == 0x30) emit harmonicCycleReady(t, stream);
+        }, Qt::DirectConnection);
     connect(this, &SkyFpgaBackend::recordingRawRequested, controller_, &Ground::Devices::FpgaDeviceController::requestRecordingRaw, Qt::QueuedConnection);
-    connect(controller_, &Ground::Devices::FpgaDeviceController::adcCycleReady, this, &SkyFpgaBackend::adcCycleReady, Qt::DirectConnection);
+    connect(controller_, &Ground::Devices::FpgaDeviceController::adcCycleReady, this,
+        [this](quint64 t, const FpgaWave::CompletedStream& stream) {
+            if (stream.source == 0x20) emit adcCycleReady(t, stream);
+        }, Qt::DirectConnection);
     connect(controller_, &Ground::Devices::FpgaDeviceController::observationEpochReceived, this, &SkyFpgaBackend::observationEpochReceived);
     connect(controller_, &Ground::Devices::FpgaDeviceController::rawFrame, this, &SkyFpgaBackend::rawFrame, Qt::DirectConnection);
     connect(controller_, &Ground::Devices::FpgaDeviceController::rawCommand, this, &SkyFpgaBackend::rawCommand, Qt::DirectConnection);
@@ -397,7 +408,7 @@ void SkyFpgaBackend::submit(const QJsonObject& operation, Completion completion,
             });
         if (op == "connect") controller->connectDevice(operation.value("locator").toString(), operation.value("backend").toString("auto"),
             operation.value("recover").toBool(true) ? Ground::Devices::FpgaDeviceController::ConnectMode::RecoverEnabledModules
-                                                    : Ground::Devices::FpgaDeviceController::ConnectMode::PreserveRunningModules,tec103StartupPorts);
+                                                    : Ground::Devices::FpgaDeviceController::ConnectMode::PreserveRunningModules,tec103StartupPorts & 1);
         else if (op == "disconnect") {
             const auto error=controller->disconnectDevice();
             QObject::disconnect(*observer);

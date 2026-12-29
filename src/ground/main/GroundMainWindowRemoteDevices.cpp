@@ -500,8 +500,6 @@ void MainWindow::onDataSourceModeChanged(int index)
     }
     if (remoteSkyConfigCardUpdatesEnabled && remoteSkyConfigCard)
     {
-        // Its old geometry still points at the five-row local card. Keep it
-        // from painting over the AI-8288 row until the content layout catches up.
         remoteSkyConfigCard->setUpdatesEnabled(false);
     }
     if (serialCardHeightLocked)
@@ -639,22 +637,6 @@ void MainWindow::onDataSourceModeChanged(int index)
         });
 
     state_->remote_sky_mode_ = index == 1;
-    if (state_->ai8_device_session_)
-    {
-        const auto backend = state_->remote_sky_mode_
-            ? VaporView::Ground::Devices::Ai8Backend::Remote
-            : VaporView::Ground::Devices::Ai8Backend::Local;
-        if (state_->ai8_temperature_controller_panel_ && state_->ai8_device_session_->backend() != backend)
-        {
-            state_->ai8_temperature_controller_panel_->discardPendingWrites();
-        }
-        state_->ai8_device_session_->setBackend(backend);
-        if (state_->ai8_temperature_controller_panel_)
-        {
-            const auto page = state_->ai8_temperature_controller_panel_->currentPageData();
-            state_->ai8_device_session_->activatePage(page.page, page.selection);
-        }
-    }
     if (state_->epsilon_device_session_)
     {
         state_->epsilon_device_session_->setBackend(
@@ -708,12 +690,10 @@ void MainWindow::updateSourceModeUi()
     const QList<QWidget*> localWidgets = {state_->device_config_.epsilon_port_combo, state_->device_config_.epsilon_baud_combo,
                                           state_->device_config_.ptb_port_combo, state_->device_config_.ptb_baud_combo,
                                           state_->device_config_.hc2a_port_combo, state_->device_config_.hc2a_baud_combo,
-                                          state_->device_config_.lidar_port_combo, state_->device_config_.lidar_baud_combo,
                                           state_->device_config_.temperature_port_combo, state_->device_config_.temperature_baud_combo,
                                           state_->device_config_.epsilon_packet_rates_btn,
                                           state_->device_config_.ptb_rate_combo, state_->device_config_.hc2a_rate_combo,
-                                          state_->device_config_.lidar_rate_combo, state_->device_config_.temperature_rate_combo,
-                                          state_->device_config_.ai8_temperature_rate_combo,
+                                          state_->device_config_.temperature_rate_combo,
                                           state_->device_config_.ptb_source_combo,
                                           state_->device_config_.hc2a_source_combo};
     for (QWidget *widget : localWidgets)
@@ -840,14 +820,14 @@ void MainWindow::updateHomeDeviceOverviewMinimumWidth()
                                           layout->totalMinimumSize().width());
         state_->temperature_overview_group_->setMinimumWidth(minimumWidth);
         int columnMinimumWidth = minimumWidth;
-        if (state_->ai8_temperature_overview_group_)
+        if (state_->internal_environment_group_)
         {
-            QLayout *ai8Layout = state_->ai8_temperature_overview_group_->layout();
-            ai8Layout->invalidate();
-            const int ai8MinimumWidth = std::max(kHomeOverviewTemperatureMinWidth,
-                                                ai8Layout->totalMinimumSize().width());
-            state_->ai8_temperature_overview_group_->setMinimumWidth(ai8MinimumWidth);
-            columnMinimumWidth = std::max(columnMinimumWidth, ai8MinimumWidth);
+            QLayout *environmentLayout = state_->internal_environment_group_->layout();
+            environmentLayout->invalidate();
+            const int environmentMinimumWidth = std::max(kHomeOverviewTemperatureMinWidth,
+                                                environmentLayout->totalMinimumSize().width());
+            state_->internal_environment_group_->setMinimumWidth(environmentMinimumWidth);
+            columnMinimumWidth = std::max(columnMinimumWidth, environmentMinimumWidth);
         }
         state_->home_temperature_overview_column_->setMinimumWidth(columnMinimumWidth);
     }
@@ -1003,14 +983,13 @@ void MainWindow::updateConfigCardHeightForSourceMode()
         return card ? std::max(card->minimumSizeHint().height(), card->sizeHint().height()) : 0;
     };
     const int naturalLaserHeight = naturalCardHeight(state_->temperature_overview_group_);
-    const int naturalAi8Height = naturalCardHeight(state_->ai8_temperature_overview_group_);
-    const int overviewGap = naturalLaserHeight > 0 && naturalAi8Height > 0
+    const int internalEnvironmentHeight = naturalCardHeight(state_->internal_environment_group_);
+    const int overviewGap = naturalLaserHeight > 0 && internalEnvironmentHeight > 0
         ? std::max(0, state_->home_temperature_overview_column_->layout()->spacing()) : 0;
     // Match the complete temperature stack (including its gap) to the environment card.
     const int overviewColumnMinimumHeight = std::max({minimumHeight,
-        naturalLaserHeight + overviewGap + naturalAi8Height, naturalCardHeight(state_->env_group_)});
-    const int laserOverviewHeight = naturalLaserHeight;
-    const int ai8OverviewHeight = overviewColumnMinimumHeight - overviewGap - laserOverviewHeight;
+        naturalLaserHeight + overviewGap + internalEnvironmentHeight, naturalCardHeight(state_->env_group_)});
+    const int laserOverviewHeight = overviewColumnMinimumHeight - overviewGap - internalEnvironmentHeight;
     minimumHeight = overviewColumnMinimumHeight;
     state_->config_group_->setProperty(kMainCardMinimumHeightProperty, minimumHeight);
     state_->config_group_->setMinimumHeight(minimumHeight);
@@ -1047,13 +1026,8 @@ void MainWindow::updateConfigCardHeightForSourceMode()
         {
             state_->temperature_overview_group_->setFixedHeight(laserOverviewHeight);
         }
-        if (state_->ai8_temperature_overview_group_ &&
-            (state_->ai8_temperature_overview_group_->minimumHeight() != ai8OverviewHeight ||
-             state_->ai8_temperature_overview_group_->maximumHeight() != targetHeight - overviewGap - laserOverviewHeight))
-        {
-            state_->ai8_temperature_overview_group_->setMinimumHeight(ai8OverviewHeight);
-            state_->ai8_temperature_overview_group_->setMaximumHeight(targetHeight - overviewGap - laserOverviewHeight);
-        }
+        if (state_->internal_environment_group_)
+            state_->internal_environment_group_->setFixedHeight(internalEnvironmentHeight);
         const int splitterHeight = state_->home_overview_splitter_->orientation() == Qt::Vertical
             ? targetHeight + overviewColumnMinimumHeight + state_->home_overview_splitter_->handleWidth()
             : targetHeight;
@@ -1073,10 +1047,6 @@ void MainWindow::updateConfigCardHeightForSourceMode()
 void MainWindow::clearRemoteSkyDataUi()
 {
     state_->remote_sky_controller_->reset();
-    if (state_->ai8_device_session_)
-    {
-        state_->ai8_device_session_->setRemoteAvailable(false);
-    }
     if (state_->epsilon_device_session_)
     {
         state_->epsilon_device_session_->setRemoteAvailable(false);
@@ -1099,24 +1069,13 @@ void MainWindow::clearRemoteSkyDataUi()
     state_->current_imu_ = VaporView::ImuData();
     state_->current_ptb_ = VaporView::PtbData();
     state_->current_hc2a_ = VaporView::Hc2aData();
-    state_->current_lidar_ = VaporView::LidarData();
     state_->current_temperature_controller_ = VaporView::TemperatureControllerData();
 
     state_->current_ptb_.error_message = remoteNoDataText(state_->is_english_).toStdString();
     state_->current_hc2a_.error_message = remoteNoDataText(state_->is_english_).toStdString();
-    state_->current_lidar_.error_message = remoteNoDataText(state_->is_english_).toStdString();
     if (state_->tcp_wave_panel_)
     {
         state_->tcp_wave_panel_->setRemoteWaveTcpState(VaporView::DeviceState::Disconnected);
-    }
-    if (state_->ai8_temperature_controller_panel_)
-    {
-        state_->ai8_temperature_controller_panel_->setBackendConnected(false);
-        state_->ai8_temperature_controller_panel_->applyLiveData({});
-    }
-    if (state_->ai8_temperature_overview_panel_)
-    {
-        state_->ai8_temperature_overview_panel_->applyLiveData({});
     }
 
     if (state_->device_panel_coordinator_)
@@ -1127,7 +1086,7 @@ void MainWindow::clearRemoteSkyDataUi()
             state_->current_imu_, 0, state_->current_ptb_, state_->current_hc2a_,
             state_->current_lidar_, state_->current_temperature_controller_);
     }
-    updateEnvironmentStatusIcons(false, false, false);
+    updateEnvironmentStatusIcons(false, false);
     updateSourceModeUi();
     updateHomeDeviceStatusCapsules();
     updateRecordingStatusLabel();
@@ -1170,10 +1129,6 @@ void MainWindow::markRemoteSkyLinkClosed()
             ? QStringLiteral("Telemetry link closed. Remote Sky config is not loaded.")
             : QStringLiteral("天地数传已断开，尚未读取天空端配置。"));
     }
-    if (state_->ai8_device_session_)
-    {
-        state_->ai8_device_session_->setRemoteAvailable(false);
-    }
     if (state_->epsilon_device_session_)
     {
         state_->epsilon_device_session_->setRemoteAvailable(false);
@@ -1187,15 +1142,6 @@ void MainWindow::markRemoteSkyLinkClosed()
     if (state_->tcp_wave_panel_)
     {
         state_->tcp_wave_panel_->setRemoteWaveTcpState(VaporView::DeviceState::Disconnected);
-    }
-    if (state_->ai8_temperature_controller_panel_)
-    {
-        state_->ai8_temperature_controller_panel_->setBackendConnected(false);
-        state_->ai8_temperature_controller_panel_->applyLiveData({});
-    }
-    if (state_->ai8_temperature_overview_panel_)
-    {
-        state_->ai8_temperature_overview_panel_->applyLiveData({});
     }
     refreshRemoteSkyDataUi();
     updateSourceModeUi();
@@ -1217,8 +1163,8 @@ void MainWindow::maybeConnectRemoteDevices()
     if (isFpgaRelayPath()) {
         using VaporView::SkyDeviceId;
         state_->fpga_home_connect_queue_ = {SkyDeviceId::Epsilon, SkyDeviceId::Ptb, SkyDeviceId::Hc2a,
-            SkyDeviceId::Lidar, SkyDeviceId::Ai8TemperatureController, SkyDeviceId::Bmp390,
-            SkyDeviceId::Sht45, SkyDeviceId::Tec103InSitu, SkyDeviceId::Tec103Remote, SkyDeviceId::WaveTcp};
+            SkyDeviceId::Bmp390,
+            SkyDeviceId::Sht45, SkyDeviceId::Tec103InSitu, SkyDeviceId::WaveTcp};
         connectNextHomeFpgaDevice();
     } else {
         remote->sendCommand(VaporView::CommandId::ConnectAllDevices);
@@ -1345,12 +1291,9 @@ MainWindow::RemoteTelemetrySummarySections MainWindow::remoteTelemetrySummarySec
             return uiTestSnapshot.ptb.valid;
         case VaporView::SkyDeviceId::Hc2a:
             return uiTestSnapshot.hc2a.valid;
-        case VaporView::SkyDeviceId::Lidar:
-            return uiTestSnapshot.lidar.valid;
+        case VaporView::SkyDeviceId::Tec103InSitu:
         case VaporView::SkyDeviceId::TemperatureController:
             return uiTestSnapshot.temperature.valid;
-        case VaporView::SkyDeviceId::Ai8TemperatureController:
-            return uiTestSnapshot.ai8Temperature.valid;
         case VaporView::SkyDeviceId::Bmp390:
         case VaporView::SkyDeviceId::Sht45:
             return state_->internal_environment_.value(device == VaporView::SkyDeviceId::Bmp390 ? 0x43 : 0x44).validity.measurement;
@@ -1485,10 +1428,9 @@ MainWindow::RemoteTelemetrySummarySections MainWindow::remoteTelemetrySummarySec
                                    statusFresh ? QString::number(crcErrorCount) : unavailableText,
                                    statusFresh && crcErrorCount == 0,
                                    QStringLiteral("999999"));
-        appendDevice(VaporView::SkyDeviceId::Epsilon, 2000, QStringLiteral("EPSILON"));
+        appendDevice(VaporView::SkyDeviceId::Epsilon, 2000, QStringLiteral("Navigation"));
         appendDevice(VaporView::SkyDeviceId::Ptb, 3000, QStringLiteral("PTB"));
         appendDevice(VaporView::SkyDeviceId::Hc2a, 3000, QStringLiteral("HC2A"));
-        appendDevice(VaporView::SkyDeviceId::Lidar, 2000, QStringLiteral("SDFM300"));
         appendDevice(VaporView::SkyDeviceId::WaveTcp, 3000, QStringLiteral("Wave"));
     }
     else
@@ -1514,10 +1456,9 @@ MainWindow::RemoteTelemetrySummarySections MainWindow::remoteTelemetrySummarySec
                                    statusFresh ? QString::number(crcErrorCount) : unavailableText,
                                    statusFresh && crcErrorCount == 0,
                                    QStringLiteral("999999"));
-        appendDevice(VaporView::SkyDeviceId::Epsilon, 2000, QStringLiteral("EPSILON"));
+        appendDevice(VaporView::SkyDeviceId::Epsilon, 2000, QStringLiteral("组合导航"));
         appendDevice(VaporView::SkyDeviceId::Ptb, 3000, QStringLiteral("PTB"));
         appendDevice(VaporView::SkyDeviceId::Hc2a, 3000, QStringLiteral("HC2A"));
-        appendDevice(VaporView::SkyDeviceId::Lidar, 2000, QStringLiteral("SDFM300"));
         appendDevice(VaporView::SkyDeviceId::WaveTcp, 3000, QStringLiteral("波形"));
     }
 
@@ -1542,47 +1483,40 @@ MainWindow::RemoteTelemetrySummarySections MainWindow::remoteTelemetrySummarySec
             return state_->remote_sky_controller_->cycleFeatureRate(source);
         };
         const double dlia0 = featureRate(0x30);
-        const double dlia1 = featureRate(0x31);
         const auto cycles = state_->fpga_session_.remoteStatus.value("acquisition_cycles").toObject();
         const double cycleWindow = cycles.value("window_ms").toDouble();
         bool cycleCountValid = false;
         const auto cycleCount = cycles.value("count").toString().toULongLong(&cycleCountValid);
-        const double cycleRate = cycleCountValid && cycleWindow > 0 && cycles.value("scope") == "dlia0+dlia1"
+        const double cycleRate = cycleCountValid && cycleWindow > 0 && cycles.value("scope") == "dlia0"
             ? cycleCount * 1000.0 / cycleWindow : -1.0;
         const double rates[] = {packet(VaporView::MsgType::TelemetryBasic),
             packet(VaporView::MsgType::TelemetryStatus), preview(1), preview(4),
-            std::max(dlia0, dlia1), uiTestMode ? preview(1) : cycleRate};
+            dlia0, uiTestMode ? preview(1) : cycleRate};
         const QStringList labels = state_->is_english_
             ? QStringList{QStringLiteral("Basic telemetry"), QStringLiteral("Telemetry status"), QStringLiteral("H1/H2 preview"), QStringLiteral("Normalized H2 preview"), QStringLiteral("Waveform features"), QStringLiteral("Acquisition cycles")}
-            : QStringList{QStringLiteral("基础遥测"), QStringLiteral("遥测状态"), QStringLiteral("原始波形预览（H1/H2）"), QStringLiteral("归一化二次谐波预览"), QStringLiteral("波形特征值"), QStringLiteral("采集周期频率")};
-        const QStringList explanations = {QStringLiteral("地面端每秒收到的基础遥测消息数，包含导航、环境等设备信息。它不是各传感器的采样频率。"),
+            : QStringList{QStringLiteral("基础数传"), QStringLiteral("数传状态"), QStringLiteral("原始波形预览（H1/H2）"), QStringLiteral("归一化二次谐波预览"), QStringLiteral("波形特征值"), QStringLiteral("采集周期频率")};
+        const QStringList explanations = {QStringLiteral("地面端每秒收到的基础数传消息数，包含导航、环境等设备信息。它不是各传感器的采样频率。"),
             QStringLiteral("地面端每秒收到的天空端状态消息数，用于更新设备连接、记录及系统状态。它不表示波形采集频率。"),
             QStringLiteral("FPGA 输出的 H1/H2 波形预览。为节省远程带宽，预览可抽稀；此处显示地面端每秒收到的完整预览数，不是 ADC 采样率，也不代表传输了全部原始点。"),
             QStringLiteral("由同周期 H1/H2 计算得到的归一化二次谐波形状，为 H2/mean(H1)；仅 IQ 格式使用幅值比。显示每秒有效预览更新次数，横轴为周期内采样位置，不是逐周期峰值趋势。"),
-            QStringLiteral("完整周期特征包含归一化二次谐波峰值。左侧为 DLIA0（1368 nm 原位），右侧为 DLIA1（816 nm 遥测），分别统计最近 5 秒实收频率。日常监测默认合计 10 Hz，双路持续采集时各约 5 Hz。定标采集期间逐周期上传。"),
+            QStringLiteral("1368 nm 原位 DLIA0 完整周期特征，包括归一化二次谐波峰值。统计最近 5 秒实收频率。定标采集期间逐周期上传。"),
             QStringLiteral("天空端每秒实际收到的完整有效 FPGA 波形周期数。它不同于预览接收频率、特征消息接收频率和 ADC 点采样率；不能用配置目标频率或地面接收包数代替。")};
         for (int i = 0; i < 6; ++i) {
             const bool available = connected && (i < 2 || fpgaStatusFresh) && rates[i] >= 0.0;
-            const QString value = i == 4
-                ? QStringLiteral("%1 + %2 Hz").arg(available ? std::max(0.0, dlia0) : 0.0)
-                                               .arg(available ? std::max(0.0, dlia1) : 0.0)
-                : formatFrequencyText(available ? rates[i] : 0.0);
-            const QString widthText = i == 4 ? QStringLiteral("100.0 + 100.0 Hz") : frequencyWidthText;
-            auto item = makeItem(labels[i], value, available, widthText);
+            const QString value = formatFrequencyText(available ? rates[i] : 0.0);
+            auto item = makeItem(labels[i], value, available, frequencyWidthText);
             item.tooltip = explanations[i];
             if (i < 4) item.tooltip += QStringLiteral(" 以最近 5 秒收到的事件数除以 5 秒统计；超过 5 秒无事件显示 0.0 Hz。");
             if (i >= 2 && i <= 3)
-                item.tooltip += QStringLiteral(" 统计口径：DLIA0（1368 nm 原位）与 DLIA1（816 nm 遥测）两路合计，不是单通道频率。预览未收到或过期时请检查采集和预览上传状态。");
+                item.tooltip += QStringLiteral(" 统计口径：DLIA0（1368 nm 原位）。预览未收到或过期时请检查采集和预览上传状态。");
             if (i == 5)
-                item.tooltip += QStringLiteral(" 天空端在预览抽稀前统计实际收到的完整有效 DLIA0/1 周期，以周期数除以实际统计时间窗；双通道合计，不使用目标频率或地面特征接收率。旧天空端未提供该统计时显示 0.0 Hz。");
+                item.tooltip += QStringLiteral(" 按预览抽稀前实际收到的 DLIA0 周期数除以实际时间窗统计。旧天空端未提供该统计时显示 0.0 Hz。");
             rateRows << item;
         }
     }
 
-    if (isFpgaRelayPath()) appendDevice(VaporView::SkyDeviceId::TemperatureController, 3000, QStringLiteral("TEC103"));
-    else for (const auto device : {VaporView::SkyDeviceId::Tec103InSitu, VaporView::SkyDeviceId::Tec103Remote})
-        appendDevice(device, 3000, homeDeviceDisplayName(device, state_->is_english_));
-    appendDevice(VaporView::SkyDeviceId::Ai8TemperatureController, 3000, QStringLiteral("AI-8288"));
+    appendDevice(isFpgaRelayPath() ? VaporView::SkyDeviceId::TemperatureController : VaporView::SkyDeviceId::Tec103InSitu,
+                 3000, QStringLiteral("TEC103"));
     appendDevice(VaporView::SkyDeviceId::Bmp390, 3000, QStringLiteral("BMP390"));
     appendDevice(VaporView::SkyDeviceId::Sht45, 3000, QStringLiteral("SHT45"));
     RemoteTelemetrySummarySections sections;
@@ -1744,13 +1678,18 @@ void MainWindow::renderRemoteTelemetrySummary(const RemoteTelemetrySummarySectio
         ? QStringList{QStringLiteral("Basic telemetry"), QStringLiteral("Waveform features"),
             QStringLiteral("Telemetry status"), QStringLiteral("Raw waveform"),
             QStringLiteral("Harmonic waveform"), QStringLiteral("Waveform capture")}
-        : QStringList{QStringLiteral("基础遥测"), QStringLiteral("波形特征值"),
-            QStringLiteral("遥测状态"), QStringLiteral("原始波形"),
+        : QStringList{QStringLiteral("基础数传"), QStringLiteral("波形特征值"),
+            QStringLiteral("数传状态"), QStringLiteral("原始波形"),
             QStringLiteral("谐波波形"), QStringLiteral("波形采集")};
     const QStringList linkLabels = state_->is_english_
         ? QStringList{QStringLiteral("Sky->Ground"), QStringLiteral("Ground->Sky"), QStringLiteral("Total")}
         : QStringList{QStringLiteral("天→地"), QStringLiteral("地→天"), QStringLiteral("合计")};
-    if (!isFpgaRelayPath())
+    if (isFpgaRelayPath() && homeSections.rateItems.size() == 6)
+    {
+        homeSections.rateItems[3].label = state_->is_english_ ? QStringLiteral("H1/H2 preview") : QStringLiteral("H1/H2 预览");
+        homeSections.rateItems[4].label = state_->is_english_ ? QStringLiteral("Norm. H2") : QStringLiteral("归一化 H2");
+    }
+    else if (!isFpgaRelayPath())
         for (int i = 0; i < homeSections.rateItems.size(); ++i)
             homeSections.rateItems[i].label = rateLabels.at(i);
     for (int i = 0; i < homeSections.linkItems.size(); ++i)
@@ -2539,7 +2478,7 @@ void MainWindow::saveDeviceConfigEpsilonPacketRates(bool applyAfterSave)
     }
 }
 
-void MainWindow::updateEnvironmentStatusIcons(bool lidarValid, bool ptbValid, bool hc2aValid)
+void MainWindow::updateEnvironmentStatusIcons(bool ptbValid, bool hc2aValid)
 {
     auto updateIcon = [this](QLabel *label, bool valid, const QString& zhName, const QString& enName) {
         if (!label)
@@ -2569,7 +2508,6 @@ void MainWindow::updateEnvironmentStatusIcons(bool lidarValid, bool ptbValid, bo
             : QStringLiteral("%1：%2").arg(name, state));
     };
 
-    updateIcon(state_->env_lidar_status_icon_, lidarValid, QStringLiteral("SDFM300"), QStringLiteral("SDFM300"));
     updateIcon(state_->env_ptb_status_icon_, ptbValid, QStringLiteral("PTB"), QStringLiteral("PTB"));
     updateIcon(state_->env_hc2a_status_icon_, hc2aValid, QStringLiteral("HC2A"), QStringLiteral("HC2A"));
 }
@@ -2579,20 +2517,16 @@ void MainWindow::refreshRemoteSkyDataUi()
     VaporView::EpsilonData epsilon = state_->current_epsilon_;
     VaporView::PtbData ptb = state_->current_ptb_;
     VaporView::Hc2aData hc2a = state_->current_hc2a_;
-    VaporView::LidarData lidar = state_->current_lidar_;
 
     const bool epsilonValid = remoteDeviceDataValid(VaporView::SkyDeviceId::Epsilon, 2000);
     const bool ptbValid = remoteDeviceDataValid(VaporView::SkyDeviceId::Ptb, 3000);
     const bool hc2aValid = remoteDeviceDataValid(VaporView::SkyDeviceId::Hc2a, 3000);
-    const bool lidarValid = remoteDeviceDataValid(VaporView::SkyDeviceId::Lidar, 2000);
 
     epsilon.valid = epsilonValid;
     ptb.valid = ptbValid;
     hc2a.valid = hc2aValid;
-    lidar.valid = lidarValid;
     if (!ptbValid) ptb.error_message = remoteDeviceInvalidText(VaporView::SkyDeviceId::Ptb, 3000).toStdString();
     if (!hc2aValid) hc2a.error_message = remoteDeviceInvalidText(VaporView::SkyDeviceId::Hc2a, 3000).toStdString();
-    if (!lidarValid) lidar.error_message = remoteDeviceInvalidText(VaporView::SkyDeviceId::Lidar, 2000).toStdString();
 
     const qint64 nowMs = QDateTime::currentMSecsSinceEpoch();
     const double basicRate = state_->remote_sky_controller_->statusFresh(nowMs)
@@ -2604,7 +2538,6 @@ void MainWindow::refreshRemoteSkyDataUi()
         panelRates.epsilonHz = epsilonValid ? basicRate : 0.0;
         panelRates.ptbHz = ptbValid ? basicRate : 0.0;
         panelRates.hc2aHz = hc2aValid ? basicRate : 0.0;
-        panelRates.lidarHz = lidarValid ? basicRate : 0.0;
         panelRates.temperatureHz = remoteDeviceDataValid(
             isFpgaRelayPath() ? VaporView::SkyDeviceId::TemperatureController : selectedTemperatureDevice(), 3000)
             ? state_->remote_status_.status_rate_hz
@@ -2614,9 +2547,8 @@ void MainWindow::refreshRemoteSkyDataUi()
             panelRates.epsilonHz = homeFpgaSensorRate(VaporView::SkyDeviceId::Epsilon);
             panelRates.ptbHz = homeFpgaSensorRate(VaporView::SkyDeviceId::Ptb);
             panelRates.hc2aHz = homeFpgaSensorRate(VaporView::SkyDeviceId::Hc2a);
-            panelRates.lidarHz = homeFpgaSensorRate(VaporView::SkyDeviceId::Lidar);
         }
-        state_->device_panel_coordinator_->updateEnvironmentData(epsilon, ptb, hc2a, lidar);
+        state_->device_panel_coordinator_->updateEnvironmentData(epsilon, ptb, hc2a, {});
         state_->device_panel_coordinator_->updateTemperatureData(state_->current_temperature_controller_);
         state_->device_panel_coordinator_->updateRates(panelRates);
     }
@@ -2624,7 +2556,7 @@ void MainWindow::refreshRemoteSkyDataUi()
     {
         state_->epsilon_config_panel_->setLivePacketRates(epsilon);
     }
-    updateEnvironmentStatusIcons(lidarValid, ptbValid, hc2aValid);
+    updateEnvironmentStatusIcons(ptbValid, hc2aValid);
     updateRemoteTelemetrySummaryLabel();
     updateHomeDeviceStatusCapsules();
 }
@@ -2795,10 +2727,7 @@ void MainWindow::setRemoteDeviceButtonsEnabled(bool enabled)
     for (QToolButton *button : {state_->device_config_.epsilon_remote_action_btn,
                                 state_->device_config_.ptb_remote_action_btn,
                                 state_->device_config_.hc2a_remote_action_btn,
-                                state_->device_config_.lidar_remote_action_btn,
                                 state_->device_config_.temperature_remote_action_btn,
-                                state_->device_config_.tec_remote_remote_action_btn,
-                                state_->device_config_.ai8_temperature_remote_action_btn,
                                 state_->device_config_.tcp_wave_remote_action_btn})
     {
         if (button)
@@ -2809,10 +2738,7 @@ void MainWindow::setRemoteDeviceButtonsEnabled(bool enabled)
     for (QWidget *widget : {state_->device_config_.epsilon_remote_buttons_widget,
                             state_->device_config_.ptb_remote_buttons_widget,
                             state_->device_config_.hc2a_remote_buttons_widget,
-                            state_->device_config_.lidar_remote_buttons_widget,
                             state_->device_config_.temperature_remote_buttons_widget,
-                            state_->device_config_.tec_remote_remote_buttons_widget,
-                            state_->device_config_.ai8_temperature_remote_buttons_widget,
                             state_->device_config_.tcp_wave_remote_buttons_widget})
     {
         if (widget)
@@ -2827,18 +2753,14 @@ void MainWindow::updateTemperatureControllerTitleText()
     if (state_->temperature_overview_inline_title_lbl_)
         state_->temperature_overview_inline_title_lbl_->setText(state_->is_english_
             ? QStringLiteral("TEC103 Laser Temperature") : QStringLiteral("TEC103 激光温控"));
-    else if (state_->temperature_overview_inline_title_lbl_)
-        state_->temperature_overview_inline_title_lbl_->setText(state_->is_english_
-            ? QStringLiteral("Laser Driver Temperature Overview") : QStringLiteral("激光驱动温控概览"));
     if (!state_->temperature_controller_inline_title_lbl_)
     {
         return;
     }
 
-    const bool remote = selectedTemperatureDevice() == VaporView::SkyDeviceId::Tec103Remote;
-    auto *source = remote ? state_->device_config_.tec_remote_port_combo : state_->device_config_.temperature_port_combo;
+    auto *source = state_->device_config_.temperature_port_combo;
     const QString portText = isRemoteSkyMode() ? localSerialPortComboValue(source)
-        : (remote ? state_->local_device_config_.tecRemote : state_->local_device_config_.temperatureController).port;
+        : state_->local_device_config_.temperatureController.port;
     const bool hasPort = !portText.isEmpty() && !portText.startsWith(QStringLiteral("--"));
     const QString base = state_->is_english_ ? QStringLiteral("TEC103 Laser Temperature") : QStringLiteral("TEC103 激光温控");
     const QString portDisplay = hasPort
@@ -2915,29 +2837,9 @@ void MainWindow::updateTemperatureControllerTitleText()
     state_->temperature_title_port_combo_->updateGeometry();
 }
 
-void MainWindow::updateAi8TemperatureTitleStatus()
-{
-    if (!state_->ai8_temperature_title_status_lbl_)
-    {
-        return;
-    }
-
-    const QString text = state_->ai8_temperature_controller_panel_
-        ? state_->ai8_temperature_controller_panel_->currentOutputStatusText()
-        : (state_->is_english_ ? QStringLiteral("Output: --") : QStringLiteral("输出：--"));
-    state_->ai8_temperature_title_status_lbl_->setText(text);
-    const QString toolTip = state_->is_english_
-        ? QStringLiteral("Current AI-8 output state for the selected channel")
-        : QStringLiteral("当前选中 AI-8 通道的输出状态");
-    state_->ai8_temperature_title_status_lbl_->setToolTip(toolTip);
-    state_->ai8_temperature_title_status_lbl_->setAccessibleName(toolTip);
-}
-
 VaporView::SkyDeviceId MainWindow::selectedTemperatureDevice() const
 {
-    using VaporView::SkyDeviceId;
-    return state_->temperature_controller_panel_ && state_->temperature_controller_panel_->remoteTec103Selected()
-        ? SkyDeviceId::Tec103Remote : SkyDeviceId::Tec103InSitu;
+    return VaporView::SkyDeviceId::Tec103InSitu;
 }
 
 void MainWindow::updateTemperatureTitleButtonsState()
@@ -2974,7 +2876,7 @@ void MainWindow::updateTemperatureTitleButtonsState()
             {
                 enabled = linkOpen;
             }
-            else if (device == VaporView::SkyDeviceId::Tec103Remote || device == VaporView::SkyDeviceId::Tec103InSitu)
+            else if (device == VaporView::SkyDeviceId::Tec103InSitu)
             {
                 enabled = !connected
                     ? homeDevicePortSelected(device) && !connected && localActionIdle
@@ -3049,8 +2951,6 @@ void MainWindow::updateTemperatureTitleButtonsState()
                     state_->rd105_device_session_->operationsAvailable(selectedTemperatureDevice()))));
         }
     }
-    updateTitleButton(state_->ai8_temperature_title_action_btn_,
-                      VaporView::SkyDeviceId::Ai8TemperatureController);
 }
 
 void MainWindow::handleTemperatureTitleButton(VaporView::CommandId command)
@@ -3086,6 +2986,7 @@ void MainWindow::testSetLocalTemperatureCommandObserver(std::function<void(Vapor
 
 void MainWindow::connectLocalTemperatureController(VaporView::SkyDeviceId device)
 {
+    if (device != VaporView::SkyDeviceId::Tec103InSitu && device != VaporView::SkyDeviceId::TemperatureController) return;
 #ifdef VAPORVIEW_MAIN_WINDOW_TESTING
     if (state_->local_temperature_command_test_observer_)
     {
@@ -3102,8 +3003,7 @@ void MainWindow::connectLocalTemperatureController(VaporView::SkyDeviceId device
     }
 
     updateLocalDeviceConfigFromUi();
-    const bool remote = device == VaporView::SkyDeviceId::Tec103Remote;
-    const auto& config = remote ? state_->local_device_config_.tecRemote : state_->local_device_config_.temperatureController;
+    const auto& config = state_->local_device_config_.temperatureController;
     const QString port = config.port;
     const QString selectText = state_->is_english_ ? QStringLiteral("-- Select --") : QStringLiteral("未选择");
     if (port.isEmpty() || port == selectText || port.startsWith(QStringLiteral("--")))
@@ -3137,16 +3037,16 @@ void MainWindow::connectLocalTemperatureController(VaporView::SkyDeviceId device
     }
 
     const bool english = state_->is_english_;
-    const QString rateText = remote ? state_->local_device_config_.tecRemoteRateText : state_->local_device_config_.temperatureRateText;
+    const QString rateText = state_->local_device_config_.temperatureRateText;
     const bool useDefaultRate = isRateUnspecified(rateText);
     const int rate = effectiveRateOrDefault(rateText,
                                             kDefaultTemperatureSampleRateHz,
                                             kMaxTemperatureSampleRateHz);
-    const int slaveAddress = rememberedTemperatureSlaveAddress(remote);
-    if (!remote) state_->temperature_sample_rate_ = rate;
+    const int slaveAddress = rememberedTemperatureSlaveAddress();
+    state_->temperature_sample_rate_ = rate;
     state_->connection_attempt_in_progress_ = true;
     state_->cancel_connection_requested_.store(false);
-    state_->current_temperature_controller_.updateTec103(remote, {});
+    state_->current_temperature_controller_.updateTec103(0, {});
     startHomeDeviceActionSpinner(device);
     updateConnectionStatus(anyCollectorRunning());
     publishGroundLog(VaporView::LogLevel::Info,
@@ -3161,7 +3061,6 @@ void MainWindow::connectLocalTemperatureController(VaporView::SkyDeviceId device
                       {QStringLiteral("ui_visibility"), QStringLiteral("details")}});
 
     VaporView::Ground::Devices::LocalTemperatureConnectionRequest request;
-    request.remote = remote;
     request.english = english;
     request.port = port;
     request.baudText = baudText;
@@ -3227,6 +3126,7 @@ void MainWindow::connectLocalTemperatureController(VaporView::SkyDeviceId device
 
 void MainWindow::disconnectLocalTemperatureController(VaporView::SkyDeviceId device)
 {
+    if (device != VaporView::SkyDeviceId::Tec103InSitu && device != VaporView::SkyDeviceId::TemperatureController) return;
 #ifdef VAPORVIEW_MAIN_WINDOW_TESTING
     if (state_->local_temperature_command_test_observer_)
     {
@@ -3240,7 +3140,7 @@ void MainWindow::disconnectLocalTemperatureController(VaporView::SkyDeviceId dev
         return;
     }
 
-    if (state_->local_connection_controller_->disconnectTemperatureController(device == VaporView::SkyDeviceId::Tec103Remote))
+    if (state_->local_connection_controller_->disconnectTemperatureController())
     {
         publishGroundLog(VaporView::LogLevel::Info,
                          QStringLiteral("device.connection"),
@@ -3378,7 +3278,7 @@ void MainWindow::onRd105SessionOperationStarted(
             temperatureCommandStatusText(command, channel, true));
     }
     QVariantMap fields = temperatureCommandLogFields(command, payload, channel);
-    fields.insert(QStringLiteral("device"), homeDeviceDisplayName(channel == 2 ? VaporView::SkyDeviceId::Tec103Remote : VaporView::SkyDeviceId::Tec103InSitu, state_->is_english_));
+    fields.insert(QStringLiteral("device"), homeDeviceDisplayName(VaporView::SkyDeviceId::Tec103InSitu, state_->is_english_));
     if(isFpgaRelayPath()) {fields.insert(QStringLiteral("uart_bridge"),channel==2?QStringLiteral("LC1"):QStringLiteral("LC0"));fields.insert(QStringLiteral("instrument_channel"),1);}
     fields.insert(QStringLiteral("execution_path"),
                   rd105ExecutionPath(state_->rd105_device_session_
@@ -3396,6 +3296,7 @@ void MainWindow::onRd105SessionOperationStarted(
 void MainWindow::onRd105SessionOperationFinished(
     const VaporView::Ground::Devices::Rd105SessionResult& result)
 {
+    if (result.payload.channel > 1 || result.payload.device_id == VaporView::SkyDeviceId::Tec103Remote) return;
     if (isFpgaRelayPath()) {
         QTimer::singleShot(0, this, [this] {
             processFpgaActions();
@@ -3438,9 +3339,8 @@ void MainWindow::onRd105SessionOperationFinished(
             state_->current_temperature_controller_.timestamp=std::max(state_->current_temperature_controller_.timestamp,result.latest_data.timestamp);
         }
         else if (!isFpgaRelayPath() && result.has_latest_data) {
-            const int index = result.payload.device_id == VaporView::SkyDeviceId::Tec103Remote;
-            if (result.latest_data.timestamp >= state_->current_temperature_controller_.endpoints[index].timestamp)
-                state_->current_temperature_controller_.updateTec103(index, result.latest_data);
+            if (result.latest_data.timestamp >= state_->current_temperature_controller_.endpoints[0].timestamp)
+                state_->current_temperature_controller_.updateTec103(0, result.latest_data);
         }
         else if (result.has_latest_data &&
             result.latest_data.timestamp >= state_->current_temperature_controller_.timestamp)
@@ -3469,14 +3369,13 @@ void MainWindow::onRd105SessionOperationFinished(
                     state_->current_temperature_controller_,
                     result.command,
                     result.payload);
-            const bool remote = result.payload.device_id == VaporView::SkyDeviceId::Tec103Remote;
-            if (!isFpgaRelayPath()) VaporView::Ground::Devices::persistTemperatureSerialSettings(settingsUpdate, remote);
+            if (!isFpgaRelayPath()) VaporView::Ground::Devices::persistTemperatureSerialSettings(settingsUpdate, false);
             if (!isFpgaRelayPath() && settingsUpdate.baudRate)
             {
                 const QString baudText = QString::number(*settingsUpdate.baudRate);
-                (remote ? state_->local_device_config_.tecRemote : state_->local_device_config_.temperatureController).baudText = baudText;
+                state_->local_device_config_.temperatureController.baudText = baudText;
                 VaporView::setSerialBaudRateComboText(
-                    remote ? state_->device_config_.tec_remote_baud_combo : state_->device_config_.temperature_baud_combo,
+                    state_->device_config_.temperature_baud_combo,
                     baudText);
             }
         }
@@ -3490,15 +3389,14 @@ void MainWindow::onRd105SessionOperationFinished(
              result.command == VaporView::CommandId::SetTemperatureDeviceAddress &&
              state_->remote_config_session_.loaded)
     {
-        const bool remote = result.payload.device_id == VaporView::SkyDeviceId::Tec103Remote;
         auto& session = state_->remote_config_session_;
-        (remote ? session.desired.tec103_remote : session.desired.temperature_controller).slave_address = result.payload.device_address;
+        session.desired.temperature_controller.slave_address = result.payload.device_address;
         if (!session.dirty)
-            (remote ? session.baseline.tec103_remote : session.baseline.temperature_controller).slave_address = result.payload.device_address;
+            session.baseline.temperature_controller.slave_address = result.payload.device_address;
     }
 
     QVariantMap fields = temperatureCommandLogFields(result.command, result.payload, channel);
-    fields.insert(QStringLiteral("device"), homeDeviceDisplayName(channel == 2 ? VaporView::SkyDeviceId::Tec103Remote : VaporView::SkyDeviceId::Tec103InSitu, state_->is_english_));
+    fields.insert(QStringLiteral("device"), homeDeviceDisplayName(VaporView::SkyDeviceId::Tec103InSitu, state_->is_english_));
     if(isFpgaRelayPath()) {fields.insert(QStringLiteral("uart_bridge"),channel==2?QStringLiteral("LC1"):QStringLiteral("LC0"));fields.insert(QStringLiteral("instrument_channel"),1);}
     fields.insert(QStringLiteral("execution_path"), rd105ExecutionPath(result.backend));
     fields.insert(QStringLiteral("request_id"), result.request_id);
@@ -3575,6 +3473,8 @@ void MainWindow::sendTemperatureCommand(
     VaporView::CommandId command,
     const VaporView::TemperatureControllerCommand& payload)
 {
+    if (payload.channel > 1 || (payload.device_id != VaporView::SkyDeviceId::TemperatureController &&
+                                payload.device_id != VaporView::SkyDeviceId::Tec103InSitu)) return;
     if (isUiTestMode() && !isFpgaRelayPath())
     {
         state_->ui_test_model_->applyTemperatureCommand(command, payload);
@@ -3603,8 +3503,8 @@ void MainWindow::sendTemperatureCommand(
         auto request = payload;
         if (!isFpgaRelayPath()) {
             if (isTemperatureCommonCommand(command))
-                request.channel = selectedTemperatureDevice() == VaporView::SkyDeviceId::Tec103Remote ? 2 : 1;
-            request.device_id = request.channel == 2 ? VaporView::SkyDeviceId::Tec103Remote : VaporView::SkyDeviceId::Tec103InSitu;
+                request.channel = 1;
+            request.device_id = VaporView::SkyDeviceId::Tec103InSitu;
         }
         state_->rd105_device_session_->sendCommand(command, request);
         return;
@@ -3797,19 +3697,10 @@ void MainWindow::updateDeviceConfigRemoteActionButton(VaporView::SkyDeviceId dev
     case VaporView::SkyDeviceId::Hc2a:
         button = state_->device_config_.hc2a_remote_action_btn;
         break;
-    case VaporView::SkyDeviceId::Lidar:
-        button = state_->device_config_.lidar_remote_action_btn;
-        break;
     case VaporView::SkyDeviceId::TemperatureController:
     case VaporView::SkyDeviceId::Tec103InSitu:
         device = isFpgaRelayPath() ? VaporView::SkyDeviceId::TemperatureController : VaporView::SkyDeviceId::Tec103InSitu;
         button = state_->device_config_.temperature_remote_action_btn;
-        break;
-    case VaporView::SkyDeviceId::Tec103Remote:
-        button = state_->device_config_.tec_remote_remote_action_btn;
-        break;
-    case VaporView::SkyDeviceId::Ai8TemperatureController:
-        button = state_->device_config_.ai8_temperature_remote_action_btn;
         break;
     case VaporView::SkyDeviceId::WaveTcp:
         button = state_->device_config_.tcp_wave_remote_action_btn;

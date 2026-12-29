@@ -28,7 +28,7 @@ struct LiveWaterSnapshot
     bool connected = false, calibrationSelected = false, calibrationValid = false;
     QString calibrationSha256, calibrationName, unit, inSituUnit, warning;
     LiveWaterChannelReading inSitu1368; // DLIA 0 (0x30)
-    LiveWaterChannelReading column816;  // DLIA 1 (0x31)
+    LiveWaterChannelReading column816;  // Inactive compatibility field; never populated.
 };
 struct RecordingCalibrationFile
 {
@@ -40,9 +40,9 @@ struct CalibrationView
     CalibrationProject project;
     CalibrationFile selected, companion;
     const CalibrationFile& fileFor(int wavelength) const {
-        return companion.valid && companion.project.wavelengthNm == wavelength ? companion : selected;
+        return wavelength == 1368 ? selected : companion;
     }
-    QString selectionKey() const { return selected.sha256 + companion.sha256; }
+    QString selectionKey() const { return selected.sha256; }
     QString selectionNames() const;
     QStringList files, drafts;
     QMap<QString, int> measurementWavelengths;
@@ -72,7 +72,7 @@ public:
     QJsonObject diagnostics() const;
     void offer(const PeakRecord&);
     void setDevice(bool connected, const QString& transport);
-    // Seed a valid double-wavelength file for a fresh local FPGA simulator.
+    // Seed an in-situ file for a fresh local FPGA simulator.
     void ensureSimulationFile();
     void setExternalSessionOpen(bool open);
     void setEnvironment(const Environment&, const QString& alignment);
@@ -108,7 +108,7 @@ public:
                               std::function<void(const QString&)> completion);
     void copyFile(const QString& filename, const QString& name);
     void removeFile(const QString& filename, bool archive);
-    void importLegacy(const QString& libraryFilename, const QString& fit816, const QString& fit1368);
+    void importLegacy(const QString& libraryFilename, const QString& fit1368);
     void refreshFiles();
     QString storageDirectory() const { return store_.directory(); }
     QString storageLockReason(const QString& category, const QString& name) const;
@@ -175,7 +175,7 @@ private:
     QJsonObject sensorReadings_;
     QJsonObject sessionSnapshot_;
     VaporView::Session::SessionRecovery recovery_;
-    CalibrationFile nextPrimary_, nextCompanion_;
+    CalibrationFile nextPrimary_;
     void applyNextSelectionWhenIdle();
     quint64 inputCount_ = 0, processedCount_ = 0, droppedCount_ = 0, duplicateCount_ = 0;
     quint64 admittedSerial_ = 0;
@@ -203,7 +203,7 @@ private:
     QMap<QString, QPair<qint64, qint64>> measurementFileStamps_;
     QString selectFileImpl(const QString& filename, const QString& expectedSha256, int wavelength);
     QString applyRecordingFiles(const QMap<int, RecordingCalibrationFile>& choices);
-    QString saveSelection(const CalibrationFile& file, const CalibrationFile& other);
+    QString saveSelection(const CalibrationFile& file);
     bool prepareImpl(QJsonObject&,QString *error);
     template<class Work> auto outsideStateLock(Work work)
     {

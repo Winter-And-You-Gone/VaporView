@@ -58,16 +58,8 @@ private:
 
 QString vaporViewUpdateRepositoryUrl()
 {
-    const QString overrideUrl = qEnvironmentVariable("VAPORVIEW_IFW_REPOSITORY_URL").trimmed();
-    if (!overrideUrl.isEmpty())
-    {
-        return overrideUrl;
-    }
-#ifdef Q_OS_WIN
-    return QStringLiteral("https://winter-and-you-gone.github.io/VaporView/ifw/windows/x64/repository/");
-#else
-    return QStringLiteral("https://winter-and-you-gone.github.io/VaporView/ifw/linux/x64/repository/");
-#endif
+    // The stock VaporView repository distributes another product.
+    return qEnvironmentVariable("VAPORVIEW_IMPROVE_IFW_REPOSITORY_URL").trimmed();
 }
 
 QString vaporViewApplicationVersion()
@@ -83,7 +75,7 @@ QString vaporViewUpdateRepositoryDisplayName(const QString& repositoryUrl, bool 
         return english ? QStringLiteral("GitHub Pages IFW repository")
                        : QStringLiteral("GitHub Pages IFW 更新源");
     }
-    if (!qEnvironmentVariable("VAPORVIEW_IFW_REPOSITORY_URL").trimmed().isEmpty())
+    if (!qEnvironmentVariable("VAPORVIEW_IMPROVE_IFW_REPOSITORY_URL").trimmed().isEmpty())
     {
         return english ? QStringLiteral("Custom IFW repository")
                        : QStringLiteral("自定义 IFW 更新源");
@@ -373,10 +365,6 @@ void MainWindow::setEnglish(bool english)
     };
 
     state_->is_english_ = english;
-    if (state_->ai8_device_session_)
-    {
-        state_->ai8_device_session_->setEnglish(english);
-    }
     if (state_->epsilon_device_session_)
     {
         state_->epsilon_device_session_->setEnglish(english);
@@ -532,10 +520,6 @@ void MainWindow::setEnglish(bool english)
     {
         state_->log_side_panel_->setMinimumWidth(minimumLogSidePanelWidth());
     }
-    if (state_->epsilon_inline_title_lbl_)
-    {
-        state_->epsilon_inline_title_lbl_->setText(english ? "EPSILON Integrated Navigation" : "EPSILON组合导航");
-    }
     if (state_->home_motion_card_)
         if (auto *title = state_->home_motion_card_->findChild<QLabel *>(QStringLiteral("sectionTitleLabel")))
             title->setText(english ? QStringLiteral("Motion Control") : QStringLiteral("运动控制"));
@@ -549,42 +533,26 @@ void MainWindow::setEnglish(bool english)
     }
     if (state_->env_inline_title_lbl_)
     {
-        state_->env_inline_title_lbl_->setText(english ? "Env. & Ranging" : "环境与测距");
+        state_->env_inline_title_lbl_->setText(english ? "Environment" : "环境");
     }
     if (state_->temperature_overview_inline_title_lbl_)
     {
         updateTemperatureControllerTitleText();
     }
+    if (state_->temperature_controller_panel_) state_->temperature_controller_panel_->setEnglish(english);
     if (state_->temperature_overview_panel_)
     {
         state_->temperature_overview_panel_->setEnglish(english);
     }
-    if (state_->ai8_temperature_overview_inline_title_lbl_)
+    if (state_->internal_environment_title_lbl_)
     {
-        state_->ai8_temperature_overview_inline_title_lbl_->setText(
-            english ? QStringLiteral("Device Temperature Overview")
-                    : QStringLiteral("设备温控概览"));
-    }
-    if (state_->ai8_temperature_overview_panel_)
-    {
-        state_->ai8_temperature_overview_panel_->setEnglish(english);
+        state_->internal_environment_title_lbl_->setText(
+            english ? QStringLiteral("Internal Environment") : QStringLiteral("机内环境"));
     }
     if (state_->temperature_controller_inline_title_lbl_)
     {
         updateTemperatureControllerTitleText();
     }
-    if (state_->ai8_temperature_controller_inline_title_lbl_)
-    {
-        state_->ai8_temperature_controller_inline_title_lbl_->setText(
-            english
-                ? QStringLiteral("AI-8 Series Multi-loop Temperature Controller ·")
-                : QStringLiteral("AI-8 系列多回路智能温控器 ·"));
-    }
-    if (state_->ai8_temperature_controller_panel_)
-    {
-        state_->ai8_temperature_controller_panel_->setEnglish(english);
-    }
-    updateAi8TemperatureTitleStatus();
     updateTemperatureTitleButtonsState();
     if (state_->device_config_.epsilon_packet_rates_btn)
     {
@@ -631,8 +599,7 @@ void MainWindow::setEnglish(bool english)
         state_->imu_rate_1000_btn_->setToolTip(english ? "Switch IMU output frequency to 1000 Hz" : "一键切换 IMU 输出频率到 1000 Hz");
     }
     for (QComboBox *combo : {state_->device_config_.ptb_rate_combo, state_->device_config_.hc2a_rate_combo,
-                             state_->device_config_.lidar_rate_combo, state_->device_config_.temperature_rate_combo,
-                             state_->device_config_.ai8_temperature_rate_combo})
+                             state_->device_config_.temperature_rate_combo})
     {
         if (!combo)
         {
@@ -661,7 +628,6 @@ void MainWindow::setEnglish(bool english)
     if (state_->imu_panel_) state_->imu_panel_->setEnglish(english);
     if (state_->ptb_panel_) state_->ptb_panel_->setEnglish(english);
     if (state_->hc2a_panel_) state_->hc2a_panel_->setEnglish(english);
-    if (state_->lidar_panel_) state_->lidar_panel_->setEnglish(english);
     if (state_->tcp_wave_panel_) state_->tcp_wave_panel_->setEnglish(english);
 
     const CollectorSnapshot collectors = snapshotCollectors();
@@ -670,7 +636,6 @@ void MainWindow::setEnglish(bool english)
     if (collectors.imu) collectors.imu->setEnglish(english);
     if (collectors.ptb) collectors.ptb->setEnglish(english);
     if (collectors.hc2a) collectors.hc2a->setEnglish(english);
-    if (collectors.lidar) collectors.lidar->setEnglish(english);
     if (collectors.temperature_controller) collectors.temperature_controller->setEnglish(english);
 
     if (state_->rtk_config_dialog_)
@@ -692,7 +657,7 @@ void MainWindow::setEnglish(bool english)
     }
     else
     {
-        updateEnvironmentStatusIcons(state_->current_lidar_.valid, state_->current_ptb_.valid, state_->current_hc2a_.valid);
+        updateEnvironmentStatusIcons(state_->current_ptb_.valid, state_->current_hc2a_.valid);
     }
     updateSourceModeUi();
     updateHomeDeviceOverviewMinimumWidth();
@@ -805,6 +770,13 @@ void MainWindow::onCheckUpdatesClicked()
     const bool maintenanceToolAvailable = QFileInfo::exists(maintenanceToolPath);
 
     const QString repositoryUrl = vaporViewUpdateRepositoryUrl();
+    if (repositoryUrl.isEmpty())
+    {
+        QMessageBox::information(this, english ? tr("Updates") : QStringLiteral("软件更新"),
+            english ? tr("No update source is configured for VaporView Improve.")
+                    : QStringLiteral("未配置 VaporView Improve 专用更新源。"));
+        return;
+    }
     const QString applicationVersion = vaporViewApplicationVersion();
     const QString repositoryDisplayName = vaporViewUpdateRepositoryDisplayName(repositoryUrl, english);
     const QString compactRepositoryUrl = vaporViewCompactRepositoryUrl(repositoryUrl);
@@ -1572,8 +1544,8 @@ void MainWindow::showAboutDialog()
     QLabel *descriptionLabel = createCenteredLabel(
         QStringLiteral("aboutDialogDescriptionLabel"),
         english
-            ? QStringLiteral("UAV-Borne 3D Water Vapor Lidar Control System")
-            : QStringLiteral("无人机载三维水汽激光雷达控制系统"));
+            ? QStringLiteral("UAV-Borne In-Situ Water Vapor Measurement System")
+            : QStringLiteral("无人机载原位水汽测量系统"));
     QFont descriptionFont = descriptionLabel->font();
     descriptionFont.setPointSizeF(std::max<qreal>(11.0, basePointSize * 1.12));
     descriptionFont.setWeight(QFont::Medium);
@@ -2351,7 +2323,7 @@ void MainWindow::onToggleTheme()
     applyStyleConfiguration();
     updateThemeAction();
 
-    QSettings settings("VaporView", "MainWindow");
+    QSettings settings("VaporViewImprove", "MainWindow");
     VaporView::setPersistentSetting(settings, QStringLiteral("dark_theme_enabled"), state_->dark_theme_enabled_);
 
     publishGroundLog(VaporView::LogLevel::Info,

@@ -126,7 +126,7 @@ bool decode(HarmonicPeakFeature& r, const FeatureColumnIndices& columns, QString
         !((component == "H2/H1" && version == "1") ||
           (component == "H2/mean(H1)" && version == "2")) ||
         field(columns.searchStart) != "0" || field(columns.searchEnd) != "0" ||
-        (r.channel != 0x30 && r.channel != 0x31)) {
+        (r.channel != 0x30)) {
         *error = QStringLiteral("只支持 FPGA 谐波归一化算法 v1/v2 的全扫描特征（第 %1 行）").arg(r.csvLine); return false;
     }
     r.id = recordId(r.sessionKey, r.channel, r.waveformSequence);
@@ -140,7 +140,7 @@ QString HarmonicPeakFeature::sourceError() const
         // The native fields already have integer types. Check the same live
         // contract without allocating and reparsing a JSON document per cycle.
         if (id != recordId(streamIdentity, channel, waveformSequence) || !hostTimeUs ||
-            (channel != 0x30 && channel != 0x31) || peakIndex < -1 || peakIndex > UINT32_MAX ||
+            (channel != 0x30) || peakIndex < -1 || peakIndex > UINT32_MAX ||
             validPoints > originalPoints ||
             (validPoints && (!std::isfinite(peak) || peakIndex < 0 || quint64(peakIndex) >= originalPoints)) ||
             (!validPoints && (!std::isnan(peak) || !(qualityFlags & 2))))
@@ -166,7 +166,7 @@ QString HarmonicPeakFeature::invalidReason() const
     if (qualityFlags & ~quint32(InvalidReference)) return QStringLiteral("周期质量不合格（flags=%1）").arg(qualityFlags);
     if (!hostTimeUs || !originalPoints || peakIndex < 0 || quint64(peakIndex) >= originalPoints || !std::isfinite(peak))
         return QStringLiteral("没有有效的完整周期峰值");
-    if (channel != 0x30 && channel != 0x31) return QStringLiteral("不支持的 FPGA 通道");
+    if (channel != 0x30) return QStringLiteral("不支持的 FPGA 通道");
     return {};
 }
 
@@ -200,7 +200,7 @@ HarmonicPeakFeature HarmonicPeakFeature::fromJson(const QJsonObject& j, QString 
         r.peak=j["peak"].isNull()?std::numeric_limits<double>::quiet_NaN():j["peak"].toDouble(std::numeric_limits<double>::quiet_NaN());
         const auto expected=recordId(r.streamIdentity,r.channel,r.waveformSequence);
         if (!ok || r.streamIdentity.isEmpty() || r.id!=expected || !r.hostTimeUs ||
-            (r.channel!=0x30 && r.channel!=0x31) || !j["peak_index"].isDouble() ||
+            (r.channel != 0x30) || !j["peak_index"].isDouble() ||
             j["peak_index"].toDouble()!=r.peakIndex || r.peakIndex < -1 ||
             r.validPoints>r.originalPoints || (r.validPoints && (!std::isfinite(r.peak) || r.peakIndex<0 || quint64(r.peakIndex)>=r.originalPoints)) ||
             (!r.validPoints && (!j["peak"].isNull() || !(r.qualityFlags & 2))))
@@ -291,6 +291,7 @@ HarmonicPeakFeaturesResult SessionWaveformFeatures::readFile(const QString& file
             return result;
         }
         if (SessionCsv::csvValueAt(r.fields, columns.source) != "fpga") continue;
+        if (SessionCsv::csvValueAt(r.fields, columns.channel).toUInt() == 0x31) continue;
         const QString component = SessionCsv::csvValueAt(r.fields, columns.component);
         if (component != "H2/H1" && component != "H2/mean(H1)") continue;
         if (!decode(r, columns, &result.error)) {

@@ -30,10 +30,6 @@ inline const QVector<SensorParameter>& sensorParameters() {
         {0x43,"power",0x6324,0,51,3,"电源模式码"},
         {0x44,"repeatability",0x6418,0,2,0,"重复精度 (0 高 / 1 中 / 2 低)"},
         {0x44,"heater",0x641c,0,6,0,"加热模式 (0 关闭)"},
-        {0x45,"timeout",0x653c,1,0xffffffff,100000000,"接收超时 / 10 ns"},
-        {0x45,"gap",0x6548,1,0xffffffff,1000000,"接收帧间隔超时 / 10 ns"},
-        {0x4a,"address",0x6a14,2,2,2,"RD105 Modbus 地址 (共用 RS485 固定 2)"},
-        {0x4a,"channel",0x6a1c,1,2,1,"RD105 设温通道 (两通道自动轮询)"}
     };return specs;
 }
 inline bool validSensorParameters(quint16 source,const QJsonObject& values) {

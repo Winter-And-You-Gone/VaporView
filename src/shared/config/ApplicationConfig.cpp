@@ -41,7 +41,7 @@ QString resolveApplicationConfigFilePath()
     QSettings scopedConfig(
         QSettings::IniFormat,
         QSettings::UserScope,
-        QStringLiteral("VaporView"),
+        QStringLiteral("VaporViewImprove"),
         QStringLiteral("VaporView"));
     if (QSettings::defaultFormat() == QSettings::IniFormat)
     {
@@ -132,7 +132,7 @@ void migrateLegacyScope(QSettings& target,
 {
     QSettings source(QSettings::defaultFormat(),
                      QSettings::UserScope,
-                     QStringLiteral("VaporView"),
+                     QStringLiteral("VaporViewImprove"),
                      applicationName);
     if (source.fileName().compare(target.fileName(), Qt::CaseInsensitive) == 0)
     {

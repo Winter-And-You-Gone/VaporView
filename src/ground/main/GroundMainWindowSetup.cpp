@@ -1,5 +1,4 @@
 #include "H300ConfigPanel.h"
-#include "ground/widgets/NavigationTabs.h"
 #include "HomeRadioLinkCard.h"
 #include "SkyHostHistory.h"
 #include "ground/wave/WaterProfileAccumulator.h"
@@ -9,7 +8,6 @@
 #include "ground/main/GroundMainWindowImplementation.h"
 #include "shared/theme/SingleLevelPopupComboBox.h"
 #include "shared/theme/ComboBoxStyle.h"
-#include <QStyleFactory>
 #include "ground/devices/DeviceRatePolicy.h"
 #include "ground/widgets/SerialPortComboSupport.h"
 #include "BaudRateComboSupport.h"
@@ -41,6 +39,41 @@ namespace
 
 constexpr int kMainContentBottomFadeHeight = 36;
 
+// The record/log column stays visible on small screens. Move the status strip
+// below the connection controls when they no longer fit on one line.
+class TemperatureTitleBar final : public QWidget
+{
+public:
+    explicit TemperatureTitleBar(QVBoxLayout *card) : QWidget(card->parentWidget()), card_(card)
+    {
+        setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
+    }
+    QWidget *status = nullptr;
+
+protected:
+    bool event(QEvent *event) override
+    {
+        const bool handled = QWidget::event(event);
+        if (!status || (event->type() != QEvent::Resize && event->type() != QEvent::LayoutRequest &&
+                        event->type() != QEvent::Show)) return handled;
+        auto *row = static_cast<QHBoxLayout *>(layout());
+        const bool inlineStatus = status->parentWidget() == this;
+        const int required = row->minimumSize().width() +
+            (inlineStatus ? 0 : status->minimumSizeHint().width() + row->spacing());
+        if (inlineStatus && required > width()) {
+            card_->insertWidget(1, status, 0, Qt::AlignHCenter);
+            status->show();
+        } else if (!inlineStatus && required <= width()) {
+            row->insertWidget(3, status, 0, Qt::AlignVCenter | Qt::AlignLeft);
+            status->show();
+        }
+        return handled;
+    }
+
+private:
+    QVBoxLayout *card_;
+};
+
 class DeviceCardsLayoutController final : public QObject
 {
 public:
@@ -66,6 +99,7 @@ public:
 protected:
     bool eventFilter(QObject *watched, QEvent *event) override
     {
+        if (event->type() == QEvent::Show) layout_->invalidate();
         if (event->type() == QEvent::Show || (event->type() == QEvent::Resize &&
             static_cast<QResizeEvent *>(event)->size().width() != static_cast<QResizeEvent *>(event)->oldSize().width()))
             refresh();
@@ -91,6 +125,10 @@ private:
         if (running_) return;
         QScopedValueRollback guard(running_, true);
         reflow_summary_();
+        // Resolve the scaled action buttons before the shared row is measured.
+        for (auto *button : serial_->findChildren<QToolButton *>("homeDeviceActionButton"))
+            if (auto *cell = button->parentWidget()->layout()) cell->activate();
+        serial_->layout()->activate();
         arrangeCards();
         scroll_->widget()->layout()->activate();
     }
@@ -108,7 +146,8 @@ private:
         const int available = scroll_->viewport()->width() - margins.left() - margins.right();
         const int serialWidth = std::max(serial_->minimumSizeHint().width(), serial_->sizeHint().width());
         const int motionWidth = motion_->minimumSizeHint().width();
-        const bool sideBySide = available >= serialWidth + layout_->horizontalSpacing() + motionWidth;
+        const bool sideBySide = scroll_->window()->width() >= kCompactWorkspaceWidth &&
+            available >= serialWidth + layout_->horizontalSpacing() + motionWidth;
         if (sideBySide == side_by_side_ && initialized_) return;
         initialized_ = true;
         side_by_side_ = sideBySide;
@@ -202,26 +241,6 @@ protected:
 };
 
 // A long transaction error must not set the minimum width of both temperature cards.
-class Ai8StatusLabel final : public QLabel
-{
-public:
-    using QLabel::QLabel;
-    QSize minimumSizeHint() const override { return QSize(0, QLabel::minimumSizeHint().height()); }
-
-protected:
-    void paintEvent(QPaintEvent *event) override
-    {
-        if (fontMetrics().horizontalAdvance(text()) <= contentsRect().width()) {
-            QLabel::paintEvent(event);
-            return;
-        }
-        QFrame::paintEvent(event);
-        QPainter painter(this);
-        painter.setPen(palette().color(foregroundRole()));
-        painter.drawText(contentsRect(), alignment(), fontMetrics().elidedText(text(), Qt::ElideRight, contentsRect().width()));
-    }
-};
-
 class InternalEnvironmentValueLabel final : public QLabel
 {
 public:
@@ -817,7 +836,7 @@ void MainWindow::setupMenuBar()
     state_->developer_options_action_ = new QAction(this);
     state_->developer_options_action_->setObjectName(QStringLiteral("developerOptionsAction"));
     state_->developer_options_action_->setCheckable(true);
-    QSettings settings(QStringLiteral("VaporView"), QStringLiteral("MainWindow"));
+    QSettings settings(QStringLiteral("VaporViewImprove"), QStringLiteral("MainWindow"));
     state_->developer_options_action_->setEnabled(!state_->virtual_fpga_port_);
     state_->developer_options_action_->setChecked(!state_->virtual_fpga_port_ &&
         settings.value(QStringLiteral("developer_options_enabled"), false).toBool());
@@ -1019,7 +1038,7 @@ void MainWindow::setupToolBar()
     });
     state_->log_filter_recording_action_ = createLogFilterAction(QStringLiteral("logFilterAutoFollowMenuAction"), [this]() {
         state_->log_auto_follow_enabled_ = !state_->log_auto_follow_enabled_;
-        QSettings settings(QStringLiteral("VaporView"), QStringLiteral("MainWindow"));
+        QSettings settings(QStringLiteral("VaporViewImprove"), QStringLiteral("MainWindow"));
         VaporView::setPersistentSetting(settings,
                                         QStringLiteral("log_auto_follow"),
                                         state_->log_auto_follow_enabled_);
@@ -1032,7 +1051,7 @@ void MainWindow::setupToolBar()
     state_->log_filter_source_category_action_ =
         createLogFilterAction(QStringLiteral("logFilterSourceCategoryMenuAction"), [this]() {
             state_->log_hide_source_category_enabled_ = !state_->log_hide_source_category_enabled_;
-            QSettings settings(QStringLiteral("VaporView"), QStringLiteral("MainWindow"));
+            QSettings settings(QStringLiteral("VaporViewImprove"), QStringLiteral("MainWindow"));
             VaporView::setPersistentSetting(settings,
                                             QStringLiteral("log_hide_source_category"),
                                             state_->log_hide_source_category_enabled_);
@@ -1303,7 +1322,7 @@ void MainWindow::onDeveloperOptionsToggled(bool enabled)
         // Revealing the selectors keeps the current Remote FPGA preview.
         state_->remote_config_session_.desired.sensor_transport_path = VaporView::SensorTransportPath::FpgaRelay;
     }
-    QSettings settings(QStringLiteral("VaporView"), QStringLiteral("MainWindow"));
+    QSettings settings(QStringLiteral("VaporViewImprove"), QStringLiteral("MainWindow"));
     settings.setValue(QStringLiteral("developer_options_enabled"), enabled);
     updateDeveloperSwitchVisibility();
     updateDeviceConfigTexts();
@@ -2720,7 +2739,7 @@ void MainWindow::setupCentralWidget()
     state_->app_layout_splitter_->setStretchFactor(0, 0);
     state_->app_layout_splitter_->setStretchFactor(1, 1);
     {
-        QSettings settings("VaporView", "MainWindow");
+        QSettings settings("VaporViewImprove", "MainWindow");
         const int restoredAppSidebarWidth = std::max(0, settings.value(
             QStringLiteral("app_sidebar_width"),
             appSidebarIconOnlyWidth()).toInt());
@@ -2759,7 +2778,7 @@ void MainWindow::setupCentralWidget()
         homeEmMotorCard);
     homeEmMotorCard->findChild<QWidget *>(QStringLiteral("homeEmMotorBody"))->layout()->addWidget(state_->home_motion_panel_);
     connect(state_->home_motion_panel_, &VaporView::Ground::Motion::HomeMotionPanel::openConfigurationRequested,
-            this, [this] { state_->device_config_nav_btn_->click(); state_->device_config_.attenuator_tab->click(); });
+            this, [this] { state_->device_config_nav_btn_->click(); });
     connect(state_->home_motion_panel_, &VaporView::Ground::Motion::HomeMotionPanel::layoutHeightChanged,
             this, &MainWindow::queueResponsiveHomeLayoutRefresh);
     connect(state_->motion_page_->session(), &VaporView::Ground::Motion::EmFwc3Session::stateChanged,
@@ -2801,7 +2820,6 @@ void MainWindow::setupCentralWidget()
                                                  kMainContentBottomShadowSafeInset);
     temperatureContentLayout->setSpacing(kTopLevelCardGap);
     temperatureContentLayout->addWidget(state_->temperature_controller_group_, 1);
-    temperatureContentLayout->addWidget(state_->ai8_temperature_controller_group_, 0);
     temperatureScrollArea->setWidget(temperatureContent);
     installScrollAreaBottomFade(temperatureScrollArea);
     installScrollAreaRightInsetSynchronizer(
@@ -3420,26 +3438,13 @@ void MainWindow::setupDeviceConfigPage()
                state_->device_config_.ptb_rate_lbl, state_->device_config_.ptb_rate_combo, 1);
     addPortRow(state_->device_config_.hc2a_lbl, state_->device_config_.hc2a_port_combo, state_->device_config_.hc2a_baud_combo,
                state_->device_config_.hc2a_rate_lbl, state_->device_config_.hc2a_rate_combo, 2);
-    addPortRow(state_->device_config_.lidar_lbl, state_->device_config_.lidar_port_combo, state_->device_config_.lidar_baud_combo,
-               state_->device_config_.lidar_rate_lbl, state_->device_config_.lidar_rate_combo, 3);
     addPortRow(state_->device_config_.temperature_lbl, state_->device_config_.temperature_port_combo, state_->device_config_.temperature_baud_combo,
-               state_->device_config_.temperature_rate_lbl, state_->device_config_.temperature_rate_combo, 4);
-    addPortRow(state_->device_config_.tec_remote_lbl, state_->device_config_.tec_remote_port_combo, state_->device_config_.tec_remote_baud_combo,
-               state_->device_config_.tec_remote_rate_lbl, state_->device_config_.tec_remote_rate_combo, 5);
-    addPortRow(state_->device_config_.ai8_temperature_lbl,
-               state_->device_config_.ai8_temperature_port_combo,
-               state_->device_config_.ai8_temperature_baud_combo,
-               state_->device_config_.ai8_temperature_rate_lbl,
-               state_->device_config_.ai8_temperature_rate_combo,
-               6);
+               state_->device_config_.temperature_rate_lbl, state_->device_config_.temperature_rate_combo, 3);
     const QStringList availablePorts = getAvailablePorts();
     for (QComboBox *portCombo : {state_->device_config_.epsilon_port_combo,
                                  state_->device_config_.ptb_port_combo,
                                  state_->device_config_.hc2a_port_combo,
-                                 state_->device_config_.lidar_port_combo,
-                                 state_->device_config_.temperature_port_combo,
-
-                                 state_->device_config_.tec_remote_port_combo})
+                                 state_->device_config_.temperature_port_combo})
     {
         refreshLocalSerialPortComboOptions(portCombo, availablePorts);
     }
@@ -3456,15 +3461,7 @@ void MainWindow::setupDeviceConfigPage()
         VaporView::hc2aBaudCapabilities(),
         QStringLiteral("19200"));
     VaporView::configureSerialBaudRateCombo(
-        state_->device_config_.lidar_baud_combo,
-        VaporView::lidarBaudCapabilities(),
-        QStringLiteral("460800"));
-    VaporView::configureSerialBaudRateCombo(
         state_->device_config_.temperature_baud_combo,
-        VaporView::rd105BaudCapabilities(),
-        QStringLiteral("38400"));
-    VaporView::configureSerialBaudRateCombo(
-        state_->device_config_.tec_remote_baud_combo,
         VaporView::rd105BaudCapabilities(),
         QStringLiteral("38400"));
     const auto populateRate = [this](QComboBox *combo, int maximum, int defaultRate) {
@@ -3477,14 +3474,10 @@ void MainWindow::setupDeviceConfigPage()
                  kPtbMaxSampleRateHz,
                  kDefaultPtbSampleRateHz);
     populateRate(state_->device_config_.hc2a_rate_combo, 1000, kDefaultHc2aSampleRateHz);
-    populateRate(state_->device_config_.lidar_rate_combo, 1000, kDefaultLidarSampleRateHz);
     populateRate(state_->device_config_.temperature_rate_combo,
                  kMaxTemperatureSampleRateHz,
                  kDefaultTemperatureSampleRateHz);
-    populateRate(state_->device_config_.tec_remote_rate_combo,
-                 kMaxTemperatureSampleRateHz,
-                 kDefaultTemperatureSampleRateHz);
-    constexpr int kTcpWaveDeviceRow = 7;
+    constexpr int kTcpWaveDeviceRow = 4;
     const int tcpWaveGridRow = kTcpWaveDeviceRow + 1;
     state_->device_config_.tcp_wave_lbl = new QLabel(formWidget);
     state_->device_config_.tcp_wave_lbl->setObjectName(QStringLiteral("fieldLabel"));
@@ -3532,33 +3525,6 @@ void MainWindow::setupDeviceConfigPage()
             QOverload<int>::of(&QSpinBox::valueChanged),
             this,
             [this](int) { applyDeviceConfigTcpWaveEndpoint(); });
-    state_->device_config_.ai8_temperature_port_combo->setObjectName(QStringLiteral("deviceAi8TemperaturePortCombo"));
-    refreshLocalSerialPortComboOptions(state_->device_config_.ai8_temperature_port_combo, getAvailablePorts());
-    state_->device_config_.ai8_temperature_baud_combo->setObjectName(
-        QStringLiteral("deviceAi8TemperatureBaudCombo"));
-    VaporView::configureSerialBaudRateCombo(
-        state_->device_config_.ai8_temperature_baud_combo,
-        VaporView::ai8TemperatureControllerBaudCapabilities(),
-        QString::number(VaporView::Ai8TemperatureControllerProtocol::kDefaultBaudRate));
-    state_->device_config_.ai8_temperature_rate_combo->setObjectName(
-        QStringLiteral("deviceAi8TemperatureRateCombo"));
-    for (int rate : VaporView::Ground::DeviceRates::frequencyPresets(20, 5))
-    {
-        state_->device_config_.ai8_temperature_rate_combo->addItem(QString::number(rate), rate);
-    }
-    state_->device_config_.ai8_temperature_rate_combo->setCurrentText(QStringLiteral("5"));
-    state_->device_config_.ai8_temperature_rate_combo->setValidator(
-        new QIntValidator(1, 20, state_->device_config_.ai8_temperature_rate_combo));
-    connect(state_->device_config_.ai8_temperature_rate_combo,
-            &QComboBox::currentTextChanged,
-            this,
-            [this](const QString& text) {
-                if (state_->local_connection_controller_)
-                {
-                    state_->local_connection_controller_->setAi8TemperatureSampleRate(
-                        effectiveRateOrDefault(text, 5, 20));
-                }
-            });
     state_->device_config_.ptb_baud_combo->setObjectName(QStringLiteral("devicePressureBaudCombo"));
     state_->device_config_.hc2a_baud_combo->setObjectName(QStringLiteral("deviceHumidityBaudCombo"));
     if (state_->device_config_.epsilon_baud_combo)
@@ -3620,18 +3586,6 @@ void MainWindow::setupDeviceConfigPage()
     {
         state_->device_config_.hc2a_rate_combo->setObjectName(QStringLiteral("deviceHumidityRateCombo"));
     }
-    if (state_->device_config_.lidar_port_combo)
-    {
-        state_->device_config_.lidar_port_combo->setObjectName(QStringLiteral("deviceLidarPortCombo"));
-    }
-    if (state_->device_config_.lidar_baud_combo)
-    {
-        state_->device_config_.lidar_baud_combo->setObjectName(QStringLiteral("deviceLidarBaudCombo"));
-    }
-    if (state_->device_config_.lidar_rate_combo)
-    {
-        state_->device_config_.lidar_rate_combo->setObjectName(QStringLiteral("deviceLidarRateCombo"));
-    }
     if (state_->device_config_.temperature_rate_combo)
     {
         state_->device_config_.temperature_rate_combo->setObjectName(QStringLiteral("deviceTemperatureRateCombo"));
@@ -3643,18 +3597,6 @@ void MainWindow::setupDeviceConfigPage()
     if (state_->device_config_.temperature_baud_combo)
     {
         state_->device_config_.temperature_baud_combo->setObjectName(QStringLiteral("deviceTemperatureBaudCombo"));
-    }
-    if (state_->device_config_.tec_remote_rate_combo)
-    {
-        state_->device_config_.tec_remote_rate_combo->setObjectName(QStringLiteral("deviceTecRemoteRateCombo"));
-    }
-    if (state_->device_config_.tec_remote_port_combo)
-    {
-        state_->device_config_.tec_remote_port_combo->setObjectName(QStringLiteral("deviceTecRemotePortCombo"));
-    }
-    if (state_->device_config_.tec_remote_baud_combo)
-    {
-        state_->device_config_.tec_remote_baud_combo->setObjectName(QStringLiteral("deviceTecRemoteBaudCombo"));
     }
 
     auto addDeviceEnabledCheck = [this, formLayout, formWidget](
@@ -3690,14 +3632,8 @@ void MainWindow::setupDeviceConfigPage()
                           QStringLiteral("deviceRemotePressureEnabledCheck"), VaporView::SkyDeviceId::Ptb);
     addDeviceEnabledCheck(state_->device_config_.hc2a_enabled_check, 2,
                           QStringLiteral("deviceRemoteHumidityEnabledCheck"), VaporView::SkyDeviceId::Hc2a);
-    addDeviceEnabledCheck(state_->device_config_.lidar_enabled_check, 3,
-                          QStringLiteral("deviceRemoteLidarEnabledCheck"), VaporView::SkyDeviceId::Lidar);
-    addDeviceEnabledCheck(state_->device_config_.temperature_enabled_check, 4,
+    addDeviceEnabledCheck(state_->device_config_.temperature_enabled_check, 3,
                           QStringLiteral("deviceRemoteTemperatureEnabledCheck"), VaporView::SkyDeviceId::TemperatureController);
-    addDeviceEnabledCheck(state_->device_config_.tec_remote_enabled_check, 5,
-                          QStringLiteral("deviceRemoteTecRemoteEnabledCheck"), VaporView::SkyDeviceId::Tec103Remote);
-    addDeviceEnabledCheck(state_->device_config_.ai8_temperature_enabled_check, 6,
-                          QStringLiteral("deviceRemoteAi8TemperatureEnabledCheck"), VaporView::SkyDeviceId::Ai8TemperatureController);
     addDeviceEnabledCheck(state_->device_config_.tcp_wave_enabled_check, kTcpWaveDeviceRow,
                           QStringLiteral("deviceTcpWaveEnabledCheck"), VaporView::SkyDeviceId::WaveTcp);
     state_->device_config_.fpga_wave_enabled_check = new DeviceEnabledCheckBox(formWidget);
@@ -3743,18 +3679,9 @@ void MainWindow::setupDeviceConfigPage()
     addDeviceRemoteButton(2, state_->device_config_.hc2a_remote_buttons_widget,
                            state_->device_config_.hc2a_remote_action_btn,
                            VaporView::SkyDeviceId::Hc2a);
-    addDeviceRemoteButton(3, state_->device_config_.lidar_remote_buttons_widget,
-                           state_->device_config_.lidar_remote_action_btn,
-                           VaporView::SkyDeviceId::Lidar);
-    addDeviceRemoteButton(4, state_->device_config_.temperature_remote_buttons_widget,
+    addDeviceRemoteButton(3, state_->device_config_.temperature_remote_buttons_widget,
                            state_->device_config_.temperature_remote_action_btn,
                            VaporView::SkyDeviceId::Tec103InSitu);
-    addDeviceRemoteButton(5, state_->device_config_.tec_remote_remote_buttons_widget,
-                           state_->device_config_.tec_remote_remote_action_btn,
-                           VaporView::SkyDeviceId::Tec103Remote);
-    addDeviceRemoteButton(6, state_->device_config_.ai8_temperature_remote_buttons_widget,
-                           state_->device_config_.ai8_temperature_remote_action_btn,
-                           VaporView::SkyDeviceId::Ai8TemperatureController);
     addDeviceRemoteButton(kTcpWaveDeviceRow, state_->device_config_.tcp_wave_remote_buttons_widget,
                            state_->device_config_.tcp_wave_remote_action_btn,
                            VaporView::SkyDeviceId::WaveTcp);
@@ -3763,7 +3690,7 @@ void MainWindow::setupDeviceConfigPage()
         const QString name=source==0x43?QStringLiteral("BMP390"):QStringLiteral("SHT45");
         const auto id=source==0x43?VaporView::SkyDeviceId::Bmp390:VaporView::SkyDeviceId::Sht45;
         QLabel *device=nullptr,*rateLabel=nullptr;QComboBox *port=nullptr,*baud=nullptr,*rate=nullptr;
-        const int row=source==0x43?8:9;
+        const int row = kTcpWaveDeviceRow + (source == 0x43 ? 1 : 2);
         addPortRow(device,port,baud,rateLabel,rate,row);
         device->setText(name);device->setObjectName("deviceInternalName"+name);device->setProperty("internalDeviceName",true);
         port->setObjectName("deviceInternalPort"+name);
@@ -3787,10 +3714,8 @@ void MainWindow::setupDeviceConfigPage()
     }
     for (const auto &[id, label] : std::initializer_list<std::pair<VaporView::SkyDeviceId, QLabel *>>{
              {VaporView::SkyDeviceId::Epsilon, config.epsilon_lbl}, {VaporView::SkyDeviceId::Ptb, config.ptb_lbl},
-             {VaporView::SkyDeviceId::Hc2a, config.hc2a_lbl}, {VaporView::SkyDeviceId::Lidar, config.lidar_lbl},
+             {VaporView::SkyDeviceId::Hc2a, config.hc2a_lbl},
              {VaporView::SkyDeviceId::Tec103InSitu, config.temperature_lbl},
-             {VaporView::SkyDeviceId::Tec103Remote, config.tec_remote_lbl},
-             {VaporView::SkyDeviceId::Ai8TemperatureController, config.ai8_temperature_lbl},
              {VaporView::SkyDeviceId::WaveTcp, config.tcp_wave_lbl},
              {VaporView::SkyDeviceId::Bmp390, qobject_cast<QLabel *>(config.internal_sensor_rows[0x43][0])},
              {VaporView::SkyDeviceId::Sht45, qobject_cast<QLabel *>(config.internal_sensor_rows[0x44][0])}}) {
@@ -4123,6 +4048,11 @@ void MainWindow::setupDeviceConfigPage()
     remoteConfigLayout->addWidget(remoteBody);
 
     const auto markRemoteDirty = [this]() { markRemoteSkyConfigDirty(); };
+    // A direct serial edit must update the JSON even if no port is changed afterwards.
+    for (auto *combo : {config.epsilon_baud_combo, config.ptb_baud_combo, config.hc2a_baud_combo,
+                        config.temperature_baud_combo, config.ptb_rate_combo, config.hc2a_rate_combo,
+                        config.temperature_rate_combo})
+        connect(combo, &QComboBox::currentTextChanged, this, markRemoteDirty);
     for (QSpinBox *spin : {state_->device_config_.remote_sky_wave_downsample_spin,
                            state_->device_config_.adcPreview.ratio, state_->device_config_.dliaPreview.ratio})
     {
@@ -4136,17 +4066,6 @@ void MainWindow::setupDeviceConfigPage()
                                  state_->device_config_.remote_sky_telemetry_status_spin})
     {
         connect(spin, QOverload<double>::of(&QDoubleSpinBox::valueChanged), this, markRemoteDirty);
-    }
-    for (QComboBox *combo : {state_->device_config_.ai8_temperature_port_combo,
-                             state_->device_config_.ai8_temperature_baud_combo,
-                             state_->device_config_.ai8_temperature_rate_combo})
-    {
-        connect(combo, &QComboBox::currentTextChanged, this, [this]() {
-            if (isRemoteSkyMode())
-            {
-                markRemoteSkyConfigDirty();
-            }
-        });
     }
     connect(state_->device_config_.remote_sky_raw_json_edit, &QPlainTextEdit::textChanged, this, [this]() {
         if (state_->remote_sky_config_raw_mode_)
@@ -4184,44 +4103,8 @@ void MainWindow::setupDeviceConfigPage()
     motionTitleLayout->addStretch();
     motionLayout->addWidget(motionTitleBar);
     auto *stack = new QStackedWidget(motionCard);
-    auto *track = new QFrame(motionTitleBar);
-    track->setObjectName(QStringLiteral("deviceMotorTabs"));
-    auto *segments = new QHBoxLayout(track);
-    segments->setSizeConstraint(QLayout::SetFixedSize);
-    motionTitleLayout->addWidget(track);
-    auto *tabs = new QButtonGroup(track);
-    auto addTab = [&](const QString &name, int index) {
-        auto *tab = new VaporView::Ground::Widgets::NavigationButton(track);
-        tab->setObjectName(name);
-        tab->setFocusPolicy(Qt::TabFocus);
-        tab->setCheckable(true);
-        tabs->addButton(tab, index);
-        segments->addWidget(tab);
-        return tab;
-    };
-    state_->device_config_.attenuator_tab = addTab(QStringLiteral("deviceAttenuatorTab"), 0);
-    state_->device_config_.stepper_tab = addTab(QStringLiteral("deviceStepperTab"), 1);
-    new VaporView::Ground::Widgets::NavigationThumb(track);
-    state_->device_config_.attenuator_tab->setChecked(true);
-    connect(tabs, &QButtonGroup::idClicked, stack, &QStackedWidget::setCurrentIndex);
     stack->setContentsMargins(5, 5, 5, 5);
     stack->addWidget(state_->motion_page_);
-    auto *stepperPage = new QWidget(stack);
-    stack->addWidget(stepperPage);
-    // Only the visible motor contributes to the width of the two-card layout.
-    stepperPage->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
-    connect(stack, &QStackedWidget::currentChanged, stack, [stack](int current) {
-        for (int i = 0; i < stack->count(); ++i) {
-            auto *page = stack->widget(i);
-            auto policy = page->sizePolicy();
-            policy.setHorizontalPolicy(i == current ? QSizePolicy::Expanding : QSizePolicy::Ignored);
-            page->setSizePolicy(policy);
-        }
-    });
-    auto *motionSubcards = new QVBoxLayout(stepperPage);
-    state_->device_config_.motion_subcards_layout = motionSubcards;
-    motionSubcards->setContentsMargins(0, 0, 0, 0);
-    motionSubcards->setSpacing(8);
     motionLayout->addWidget(stack);
     motionLayout->addStretch();
 
@@ -4246,22 +4129,6 @@ void MainWindow::setupDeviceConfigPage()
                                                    summaryBodyWidget, [this] { reflowDeviceTelemetryData(); });
     connect(state_->main_page_stack_, &QStackedWidget::currentChanged, cards, [cards] { cards->refresh(); });
     state_->main_page_stack_->addWidget(state_->device_config_.page);
-
-    connect(state_->device_config_.ai8_temperature_port_combo,
-            &QComboBox::currentTextChanged,
-            this,
-            [this](const QString&) {
-                if (!state_->device_config_.ai8_temperature_port_combo ||
-                    isRemoteSkyMode() ||
-                    state_->device_config_.ai8_temperature_port_combo->property(
-                        kLocalSerialPortManualEntryProperty).toBool())
-                {
-                    return;
-                }
-                refreshAi8TemperatureTitlePortOptions(
-                    getAvailablePorts(),
-                    localSerialPortComboValue(state_->device_config_.ai8_temperature_port_combo));
-            });
 
     updateDeviceConfigTexts();
     updateDeviceConfigState();
@@ -4315,10 +4182,7 @@ void MainWindow::updateLocalDeviceConfigFromUi() const
     capture(state_->device_config_.epsilon_port_combo, state_->device_config_.epsilon_baud_combo, state_->local_device_config_.epsilon);
     capture(state_->device_config_.ptb_port_combo, state_->device_config_.ptb_baud_combo, state_->local_device_config_.ptb);
     capture(state_->device_config_.hc2a_port_combo, state_->device_config_.hc2a_baud_combo, state_->local_device_config_.hc2a);
-    capture(state_->device_config_.lidar_port_combo, state_->device_config_.lidar_baud_combo, state_->local_device_config_.lidar);
     capture(state_->device_config_.temperature_port_combo, state_->device_config_.temperature_baud_combo, state_->local_device_config_.temperatureController);
-    capture(state_->device_config_.tec_remote_port_combo, state_->device_config_.tec_remote_baud_combo, state_->local_device_config_.tecRemote);
-    capture(state_->device_config_.ai8_temperature_port_combo, state_->device_config_.ai8_temperature_baud_combo, state_->local_device_config_.ai8TemperatureController);
     for(auto it=state_->device_config_.internal_sensor_rows.begin();it!=state_->device_config_.internal_sensor_rows.end();++it) {
         const auto &row=it.value();auto &config=it.key()==0x43?state_->local_device_config_.bmp390:state_->local_device_config_.sht45;
         capture(qobject_cast<QComboBox*>(row[1]),qobject_cast<QComboBox*>(row[2]),config);
@@ -4337,18 +4201,15 @@ void MainWindow::updateLocalDeviceConfigFromUi() const
     };
     captureRate(state_->device_config_.ptb_rate_combo, state_->local_device_config_.ptbRateText, state_->local_device_config_.ptb.sampleRateHz, state_->local_device_config_.ptb.skipDeviceRate);
     captureRate(state_->device_config_.hc2a_rate_combo, state_->local_device_config_.hc2aRateText, state_->local_device_config_.hc2a.sampleRateHz, state_->local_device_config_.hc2a.skipDeviceRate);
-    captureRate(state_->device_config_.lidar_rate_combo, state_->local_device_config_.lidarRateText, state_->local_device_config_.lidar.sampleRateHz, state_->local_device_config_.lidar.skipDeviceRate);
+    state_->local_device_config_.lidar.enabled = false;
+    state_->local_device_config_.tecRemote.enabled = false;
+    state_->local_device_config_.ai8TemperatureController.enabled = false;
     captureRate(state_->device_config_.temperature_rate_combo, state_->local_device_config_.temperatureRateText, state_->local_device_config_.temperatureController.sampleRateHz, state_->local_device_config_.temperatureController.skipDeviceRate);
-    captureRate(state_->device_config_.tec_remote_rate_combo, state_->local_device_config_.tecRemoteRateText, state_->local_device_config_.tecRemote.sampleRateHz, state_->local_device_config_.tecRemote.skipDeviceRate);
-    captureRate(state_->device_config_.ai8_temperature_rate_combo, state_->local_device_config_.ai8RateText, state_->local_device_config_.ai8TemperatureController.sampleRateHz, state_->local_device_config_.ai8TemperatureController.skipDeviceRate);
     if (!isFpgaRelayPath()) {
         if (state_->device_config_.epsilon_enabled_check) state_->local_device_config_.epsilon.enabled = state_->device_config_.epsilon_enabled_check->isChecked();
         if (state_->device_config_.ptb_enabled_check) state_->local_device_config_.ptb.enabled = state_->device_config_.ptb_enabled_check->isChecked();
         if (state_->device_config_.hc2a_enabled_check) state_->local_device_config_.hc2a.enabled = state_->device_config_.hc2a_enabled_check->isChecked();
-        if (state_->device_config_.lidar_enabled_check) state_->local_device_config_.lidar.enabled = state_->device_config_.lidar_enabled_check->isChecked();
         if (state_->device_config_.temperature_enabled_check) state_->local_device_config_.temperatureController.enabled = state_->device_config_.temperature_enabled_check->isChecked();
-        if (state_->device_config_.tec_remote_enabled_check) state_->local_device_config_.tecRemote.enabled = state_->device_config_.tec_remote_enabled_check->isChecked();
-        if (state_->device_config_.ai8_temperature_enabled_check) state_->local_device_config_.ai8TemperatureController.enabled = state_->device_config_.ai8_temperature_enabled_check->isChecked();
         if (state_->device_config_.tcp_wave_enabled_check) state_->local_device_config_.waveTcpEnabled = state_->device_config_.tcp_wave_enabled_check->isChecked();
     }
     if (!state_->virtual_fpga_port_ && state_->device_config_.sensor_transport_path_combo)
@@ -4371,7 +4232,6 @@ void MainWindow::updateLocalDeviceConfigFromUi() const
     state_->epsilon_sample_rate_ = std::clamp(state_->local_device_config_.epsilon.sampleRateHz, 20, 200);
     state_->ptb_sample_rate_ = state_->local_device_config_.ptb.sampleRateHz;
     state_->hc2a_sample_rate_ = state_->local_device_config_.hc2a.sampleRateHz;
-    state_->lidar_sample_rate_ = state_->local_device_config_.lidar.sampleRateHz;
     state_->temperature_sample_rate_ = state_->local_device_config_.temperatureController.sampleRateHz;
 }
 
@@ -4421,10 +4281,7 @@ void MainWindow::refreshDeviceConfigUiFromLocalModel()
           &pressureCapabilities);
     apply(state_->device_config_.hc2a_port_combo, state_->device_config_.hc2a_baud_combo, c.hc2a,
           &humidityCapabilities);
-    apply(state_->device_config_.lidar_port_combo, state_->device_config_.lidar_baud_combo, c.lidar);
     apply(state_->device_config_.temperature_port_combo, state_->device_config_.temperature_baud_combo, c.temperatureController);
-    apply(state_->device_config_.tec_remote_port_combo, state_->device_config_.tec_remote_baud_combo, c.tecRemote);
-    apply(state_->device_config_.ai8_temperature_port_combo, state_->device_config_.ai8_temperature_baud_combo, c.ai8TemperatureController);
     auto setText = [](QComboBox *combo, const QString& text) {
         if (combo && !text.isEmpty())
         {
@@ -4434,10 +4291,7 @@ void MainWindow::refreshDeviceConfigUiFromLocalModel()
     };
     setText(state_->device_config_.ptb_rate_combo, c.ptbRateText);
     setText(state_->device_config_.hc2a_rate_combo, c.hc2aRateText);
-    setText(state_->device_config_.lidar_rate_combo, c.lidarRateText);
     setText(state_->device_config_.temperature_rate_combo, c.temperatureRateText);
-    setText(state_->device_config_.tec_remote_rate_combo, c.tecRemoteRateText);
-    setText(state_->device_config_.ai8_temperature_rate_combo, c.ai8RateText);
     auto setChecked = [](QCheckBox *check, bool checked) {
         if (check)
         {
@@ -4448,10 +4302,7 @@ void MainWindow::refreshDeviceConfigUiFromLocalModel()
     setChecked(state_->device_config_.epsilon_enabled_check, c.epsilon.enabled);
     setChecked(state_->device_config_.ptb_enabled_check, c.ptb.enabled);
     setChecked(state_->device_config_.hc2a_enabled_check, c.hc2a.enabled);
-    setChecked(state_->device_config_.lidar_enabled_check, c.lidar.enabled);
     setChecked(state_->device_config_.temperature_enabled_check, c.temperatureController.enabled);
-    setChecked(state_->device_config_.tec_remote_enabled_check, c.tecRemote.enabled);
-    setChecked(state_->device_config_.ai8_temperature_enabled_check, c.ai8TemperatureController.enabled);
     setChecked(state_->device_config_.tcp_wave_enabled_check, c.waveTcpEnabled);
     for(auto it=state_->device_config_.internal_sensor_rows.begin();it!=state_->device_config_.internal_sensor_rows.end();++it) {
         const auto &row=it.value();const auto &config=it.key()==0x43?c.bmp390:c.sht45;
@@ -4710,7 +4561,6 @@ void MainWindow::updateDeviceConfigTexts()
 
     refreshLocalSerialPortManualOptionTexts();
     refreshRemoteSkySerialPortManualOptionTexts();
-    const bool remote = isRemoteSkyMode();
     if (state_->device_config_.serial_title_lbl)
     {
         state_->device_config_.serial_title_lbl->setText(
@@ -4738,7 +4588,7 @@ void MainWindow::updateDeviceConfigTexts()
     }
     if (state_->device_config_.sky_telemetry_transport_lbl) state_->device_config_.sky_telemetry_transport_lbl->setText(state_->is_english_ ? "Sky Link:" : "天地链路:");
     updateSkyTelemetryTransportComboTexts(state_->device_config_.sky_telemetry_transport_combo, state_->is_english_);
-    if (state_->device_config_.sky_telemetry_tcp_host_lbl) state_->device_config_.sky_telemetry_tcp_host_lbl->setText(state_->is_english_ ? "Sky IP:" : "天空端IP:");
+    if (state_->device_config_.sky_telemetry_tcp_host_lbl) state_->device_config_.sky_telemetry_tcp_host_lbl->setText(state_->is_english_ ? "IP:" : "天空端IP:");
     if (state_->device_config_.sky_telemetry_tcp_port_lbl) state_->device_config_.sky_telemetry_tcp_port_lbl->setText(state_->is_english_ ? "Port:" : "端口:");
     if (state_->device_config_.sky_telemetry_port_lbl) state_->device_config_.sky_telemetry_port_lbl->setText(state_->is_english_ ? "Serial:" : "串口:");
     if (state_->device_config_.sky_telemetry_baud_lbl) state_->device_config_.sky_telemetry_baud_lbl->setText(state_->is_english_ ? "Baud:" : "波特率:");
@@ -4761,14 +4611,9 @@ void MainWindow::updateDeviceConfigTexts()
             ? QStringLiteral("HC2A\nTemp/Humidity")
             : QStringLiteral("HC2A\n温湿度计"));
     }
-    if (state_->device_config_.epsilon_lbl) state_->device_config_.epsilon_lbl->setText(state_->is_english_ ? QStringLiteral("EPSILON2-D4G\nIntegrated Navigation") : QStringLiteral("EPSILON2-D4G\n组合导航"));
-    if (state_->device_config_.lidar_lbl) state_->device_config_.lidar_lbl->setText(state_->is_english_ ? QStringLiteral("SDFM300\nLiDAR") : QStringLiteral("SDFM300\n激光测距"));
     const QString thermalModel = isFpgaRelayPath() ? QStringLiteral("TEC103")
         : homeDeviceDisplayName(VaporView::SkyDeviceId::Tec103InSitu, state_->is_english_);
     if (state_->device_config_.temperature_lbl) state_->device_config_.temperature_lbl->setText(thermalModel);
-    const auto remoteModel = homeDeviceDisplayName(VaporView::SkyDeviceId::Tec103Remote, state_->is_english_);
-    if (state_->device_config_.tec_remote_lbl) state_->device_config_.tec_remote_lbl->setText(remoteModel);
-    if (state_->device_config_.ai8_temperature_lbl) state_->device_config_.ai8_temperature_lbl->setText(state_->is_english_ ? QStringLiteral("AI-8288D92J0\n6-Channel Thermal") : QStringLiteral("AI-8288D92J0\n六路温控器"));
     if (state_->device_config_.tcp_wave_lbl) state_->device_config_.tcp_wave_lbl->setText(state_->is_english_ ? QStringLiteral("TCP Waveform") : QStringLiteral("TCP 波形"));
     if (state_->device_config_.tcp_wave_host_edit) state_->device_config_.tcp_wave_host_edit->setPlaceholderText(state_->is_english_ ? QStringLiteral("Host address") : QStringLiteral("主机地址"));
     if (state_->device_config_.tcp_wave_transport_hint_lbl) state_->device_config_.tcp_wave_transport_hint_lbl->setText(state_->is_english_ ? QStringLiteral("TCP service") : QStringLiteral("TCP 服务"));
@@ -4802,13 +4647,11 @@ void MainWindow::updateDeviceConfigTexts()
                 ? QStringLiteral("Skip %1 during local connection while keeping its configured settings.").arg(name)
                 : QStringLiteral("本地连接时跳过%1，但保留已配置参数。").arg(name)));
     };
-    updateEnabledCheckPresentation(state_->device_config_.epsilon_enabled_check, QStringLiteral("EPSILON"));
+    updateEnabledCheckPresentation(state_->device_config_.epsilon_enabled_check,
+        state_->is_english_ ? QStringLiteral("Navigation") : QStringLiteral("组合导航"));
     updateEnabledCheckPresentation(state_->device_config_.ptb_enabled_check, state_->is_english_ ? QStringLiteral("Pressure") : QStringLiteral("气压"));
     updateEnabledCheckPresentation(state_->device_config_.hc2a_enabled_check, state_->is_english_ ? QStringLiteral("Humidity") : QStringLiteral("温湿度"));
-    updateEnabledCheckPresentation(state_->device_config_.lidar_enabled_check, QStringLiteral("SDFM300"));
     updateEnabledCheckPresentation(state_->device_config_.temperature_enabled_check, thermalModel);
-    updateEnabledCheckPresentation(state_->device_config_.tec_remote_enabled_check, remoteModel);
-    updateEnabledCheckPresentation(state_->device_config_.ai8_temperature_enabled_check, QStringLiteral("AI-8288"));
     updateEnabledCheckPresentation(state_->device_config_.tcp_wave_enabled_check,
                                    state_->is_english_ ? QStringLiteral("TCP waveform") : QStringLiteral("TCP 波形"));
     if (state_->device_config_.epsilon_rate_lbl) state_->device_config_.epsilon_rate_lbl->setText(QString());
@@ -4825,11 +4668,7 @@ void MainWindow::updateDeviceConfigTexts()
     }
     if (state_->device_config_.ptb_rate_lbl) state_->device_config_.ptb_rate_lbl->setText(state_->is_english_ ? "Rate:" : "频率:");
     if (state_->device_config_.hc2a_rate_lbl) state_->device_config_.hc2a_rate_lbl->setText(state_->is_english_ ? "Rate:" : "频率:");
-    if (state_->device_config_.lidar_rate_lbl) state_->device_config_.lidar_rate_lbl->setText(state_->is_english_ ? "Refresh" : "刷新");
-    if (state_->device_config_.lidar_rate_combo) state_->device_config_.lidar_rate_combo->setToolTip(state_->is_english_ ? QStringLiteral("SDFM300: host refresh limit only. Device output automatically switches between 1000 and 50 Hz.") : QStringLiteral("SDFM300：仅限制主机刷新率；设备根据回波自动切换 1000 / 50 Hz，不下发频率命令。"));
     if (state_->device_config_.temperature_rate_lbl) state_->device_config_.temperature_rate_lbl->setText(state_->is_english_ ? "Poll:" : "轮询:");
-    if (state_->device_config_.tec_remote_rate_lbl) state_->device_config_.tec_remote_rate_lbl->setText(state_->is_english_ ? "Poll:" : "轮询:");
-    if (state_->device_config_.ai8_temperature_rate_lbl) state_->device_config_.ai8_temperature_rate_lbl->setText(state_->is_english_ ? "Poll:" : "轮询:");
     if (state_->epsilon_config_panel_)
     {
         state_->epsilon_config_panel_->setEnglish(state_->is_english_);
@@ -4871,20 +4710,17 @@ void MainWindow::updateDeviceConfigTexts()
     };
     labelPreview(state_->device_config_.adcPreview, QStringLiteral("ADC"));
     labelPreview(state_->device_config_.dliaPreview, QStringLiteral("DLIA"));
-    if (state_->device_config_.remote_sky_telemetry_basic_lbl) state_->device_config_.remote_sky_telemetry_basic_lbl->setText(state_->is_english_ ? "Basic Hz:" : "基础遥测 Hz:");
+    if (state_->device_config_.remote_sky_telemetry_basic_lbl) state_->device_config_.remote_sky_telemetry_basic_lbl->setText(state_->is_english_ ? "Basic Hz:" : "基础数传 Hz:");
     if (state_->device_config_.remote_sky_telemetry_waveform_lbl) state_->device_config_.remote_sky_telemetry_waveform_lbl->setText(state_->is_english_ ? "Default preview Hz:" : "默认预览 Hz:");
     if (state_->device_config_.remote_sky_telemetry_heartbeat_lbl) state_->device_config_.remote_sky_telemetry_heartbeat_lbl->setText(state_->is_english_ ? "Heartbeat Hz:" : "心跳 Hz:");
-    if (state_->device_config_.remote_sky_telemetry_status_lbl) state_->device_config_.remote_sky_telemetry_status_lbl->setText(state_->is_english_ ? "Status Hz:" : "遥测状态 Hz:");
+    if (state_->device_config_.remote_sky_telemetry_status_lbl) state_->device_config_.remote_sky_telemetry_status_lbl->setText(state_->is_english_ ? "Status Hz:" : "数传状态 Hz:");
     if (state_->device_config_.remote_sky_read_btn) state_->device_config_.remote_sky_read_btn->setText(state_->is_english_ ? "Refresh" : "刷新");
     if (state_->device_config_.remote_sky_apply_btn) state_->device_config_.remote_sky_apply_btn->setText(state_->is_english_ ? "Apply Changes" : "应用更改");
     if (state_->device_config_.remote_sky_save_btn) state_->device_config_.remote_sky_save_btn->setText(state_->is_english_ ? "Save to Sky" : "保存到天空端");
     for (VaporView::SkyDeviceId device : {VaporView::SkyDeviceId::Epsilon,
                                           VaporView::SkyDeviceId::Ptb,
                                           VaporView::SkyDeviceId::Hc2a,
-                                          VaporView::SkyDeviceId::Lidar,
                                           VaporView::SkyDeviceId::Tec103InSitu,
-                                          VaporView::SkyDeviceId::Tec103Remote,
-                                          VaporView::SkyDeviceId::Ai8TemperatureController,
                                           VaporView::SkyDeviceId::WaveTcp})
     {
         updateDeviceConfigRemoteActionButton(device);
@@ -4909,13 +4745,13 @@ void MainWindow::updateDeviceConfigState()
     if (state_->device_config_.remote_sky_telemetry_feature_lbl && state_->device_config_.remote_sky_telemetry_feature_spin)
     {
         state_->device_config_.remote_sky_telemetry_feature_lbl->setText(fpgaRelay
-            ? (state_->is_english_ ? "DLIA cycle features (total Hz):" : "双路 DLIA 周期特征总 Hz:")
+            ? (state_->is_english_ ? "DLIA cycle features (Hz):" : "DLIA 周期特征 Hz:")
             : (state_->is_english_ ? "TCP waveform features (Hz):" : "TCP 波形特征 Hz:"));
         const QString featureTip = !fpgaRelay
             ? (state_->is_english_ ? QStringLiteral("TCP waveform feature reports per second.") : QStringLiteral("旧 TCP 波形源每秒上报的波形特征条数。"))
             : state_->is_english_
-            ? QStringLiteral("Full-cycle features include the normalized second-harmonic peak. Default 10 Hz total, about 5 Hz per channel with both active. Calibration capture streams every cycle.")
-            : QStringLiteral("包含完整周期的归一化二次谐波峰值。日常监测默认合计 10 Hz，两路持续采集时轮流发送，每路约 5 Hz。单路采集时可使用全部额度。定标采集期间逐周期上传。");
+            ? QStringLiteral("Full-cycle features include the normalized second-harmonic peak. Default 10 Hz. Calibration capture streams every cycle.")
+            : QStringLiteral("包含完整周期的归一化二次谐波峰值。日常监测默认 10 Hz。定标采集期间逐周期上传。");
         state_->device_config_.remote_sky_telemetry_feature_lbl->setToolTip(featureTip);
         state_->device_config_.remote_sky_telemetry_feature_spin->setToolTip(featureTip);
     }
@@ -4958,11 +4794,13 @@ void MainWindow::updateDeviceConfigState()
     {
         const bool operationPending = isUiTestMode()&&!fpgaRelay ? state_->ui_test_epsilon_operation_pending_
             : state_->epsilon_device_session_ && state_->epsilon_device_session_->operationPending();
-        const bool supported=!fpgaRelay || (homeFpgaExtensions()&VaporView::FpgaExtensions::EpsilonMailbox);
+        const auto &fpga = remote ? state_->fpga_session_.remoteConfig : state_->fpga_config_;
+        const bool supported = !fpgaRelay || (fpga.navigationDevice() == 0 &&
+            (homeFpgaExtensions() & VaporView::FpgaExtensions::EpsilonMailbox));
         state_->epsilon_config_panel_->setAvailable(epsilonConfigEnabled && !operationPending && supported);
         state_->epsilon_config_panel_->setToolTip(!supported
-            ? (state_->is_english_ ? QStringLiteral("VLP1 does not support EPSILON parameter commands. Live navigation remains available.")
-                                  : QStringLiteral("当前 VLP1 不支持 EPSILON 参数命令；导航数据显示不受影响。")) : QString());
+            ? (state_->is_english_ ? QStringLiteral("The selected navigation setup does not support EPSILON parameter commands. Live navigation remains available.")
+                                  : QStringLiteral("当前导航配置 不支持 EPSILON 参数命令；导航数据显示不受影响。")) : QString());
         const QString settingsTarget = fpgaRelay?QStringLiteral("fpga:%1:%2").arg(isUiTestMode()?2:remote?1:0).arg(remote&&state_->remote_sky_controller_?state_->remote_sky_controller_->linkGeneration():0):isUiTestMode() ? QStringLiteral("ui-test") : remote
             ? QStringLiteral("remote:%1:%2:%3")
                   .arg(state_->remote_sky_controller_
@@ -5006,18 +4844,10 @@ void MainWindow::updateDeviceConfigState()
         state_->device_config_.hc2a_port_combo,
         state_->device_config_.hc2a_baud_combo,
         state_->device_config_.hc2a_source_combo,
-        state_->device_config_.lidar_port_combo,
-        state_->device_config_.lidar_baud_combo,
         state_->device_config_.temperature_port_combo,
-        state_->device_config_.tec_remote_port_combo,
         state_->device_config_.temperature_baud_combo,
-        state_->device_config_.tec_remote_baud_combo,
-        state_->device_config_.ai8_temperature_port_combo,
-        state_->device_config_.ai8_temperature_baud_combo,
-        state_->device_config_.ai8_temperature_rate_combo,
         state_->device_config_.ptb_rate_combo,
         state_->device_config_.hc2a_rate_combo,
-        state_->device_config_.lidar_rate_combo
     };
     for (QWidget *widget : directSensorWidgets)
     {
@@ -5058,10 +4888,7 @@ void MainWindow::updateDeviceConfigState()
     for (QCheckBox *check : {state_->device_config_.epsilon_enabled_check,
                              state_->device_config_.ptb_enabled_check,
                              state_->device_config_.hc2a_enabled_check,
-                             state_->device_config_.lidar_enabled_check,
                              state_->device_config_.temperature_enabled_check,
-                             state_->device_config_.tec_remote_enabled_check,
-                             state_->device_config_.ai8_temperature_enabled_check,
                              state_->device_config_.tcp_wave_enabled_check})
     {
         if (check)
@@ -5079,21 +4906,6 @@ void MainWindow::updateDeviceConfigState()
     auto& config = state_->device_config_;
     setTecInputs(VaporView::SkyDeviceId::Tec103InSitu, {config.temperature_port_combo,
         config.temperature_baud_combo, config.temperature_rate_combo, config.temperature_enabled_check});
-    setTecInputs(VaporView::SkyDeviceId::Tec103Remote, {config.tec_remote_port_combo,
-        config.tec_remote_baud_combo, config.tec_remote_rate_combo, config.tec_remote_enabled_check});
-    const QList<QWidget *> ai8Widgets = {
-        state_->device_config_.ai8_temperature_port_combo,
-        state_->device_config_.ai8_temperature_baud_combo,
-        state_->device_config_.ai8_temperature_rate_lbl,
-        state_->device_config_.ai8_temperature_rate_combo
-    };
-    for (QWidget *widget : ai8Widgets)
-    {
-        if (widget)
-        {
-            widget->setVisible(true);
-        }
-    }
     for (QWidget *widget : {static_cast<QWidget *>(state_->device_config_.tcp_wave_lbl),
                             static_cast<QWidget *>(state_->device_config_.tcp_wave_host_edit),
                             static_cast<QWidget *>(state_->device_config_.tcp_wave_port_spin),
@@ -5123,19 +4935,16 @@ void MainWindow::updateDeviceConfigState()
         state_->device_config_.temperature_lbl->setToolTip(
             fpgaRelay && !(homeFpgaExtensions()&VaporView::FpgaExtensions::Rd105)
                 ? (state_->is_english_
-                    ? QStringLiteral("The FPGA relay does not expose the TEC103 ports.")
+                    ? QStringLiteral("The FPGA relay does not expose the TEC103 port.")
                     : QStringLiteral("当前 FPGA 中转未提供 TEC103 接口。"))
-                : fpgaRelay ? (state_->is_english_ ? QStringLiteral("TEC103 #1: in situ (LC0), #2: remote (LC1)")
-                    : QStringLiteral("TEC103 设备1：原位（LC0），设备2：遥测（LC1）")) : QString());
+                : fpgaRelay ? (state_->is_english_ ? QStringLiteral("TEC103: in situ (LC0)")
+                    : QStringLiteral("TEC103：原位（LC0）")) : QString());
     }
 
     for (QWidget *widget : {state_->device_config_.epsilon_remote_buttons_widget,
                             state_->device_config_.ptb_remote_buttons_widget,
                             state_->device_config_.hc2a_remote_buttons_widget,
-                            state_->device_config_.lidar_remote_buttons_widget,
                             state_->device_config_.temperature_remote_buttons_widget,
-                            state_->device_config_.tec_remote_remote_buttons_widget,
-                            state_->device_config_.ai8_temperature_remote_buttons_widget,
                             state_->device_config_.tcp_wave_remote_buttons_widget})
     {
         if (widget)
@@ -5146,10 +4955,7 @@ void MainWindow::updateDeviceConfigState()
     for (VaporView::SkyDeviceId device : {VaporView::SkyDeviceId::Epsilon,
                                           VaporView::SkyDeviceId::Ptb,
                                           VaporView::SkyDeviceId::Hc2a,
-                                          VaporView::SkyDeviceId::Lidar,
                                           VaporView::SkyDeviceId::Tec103InSitu,
-                                          VaporView::SkyDeviceId::Tec103Remote,
-                                          VaporView::SkyDeviceId::Ai8TemperatureController,
                                           VaporView::SkyDeviceId::WaveTcp})
     {
         updateDeviceConfigRemoteActionButton(device);
@@ -5168,10 +4974,7 @@ void MainWindow::updateDeviceConfigState()
     for (QComboBox *port : {state_->device_config_.epsilon_port_combo,
                            state_->device_config_.ptb_port_combo,
                            state_->device_config_.hc2a_port_combo,
-                           state_->device_config_.lidar_port_combo,
-                           state_->device_config_.temperature_port_combo,
-                           state_->device_config_.tec_remote_port_combo,
-                           state_->device_config_.ai8_temperature_port_combo})
+                           state_->device_config_.temperature_port_combo})
         showDirectEndpoint(port);
     showDirectEndpoint(state_->device_config_.tcp_wave_host_edit);
     for(const auto &row:state_->device_config_.internal_sensor_rows)showDirectEndpoint(row[1]);
@@ -5189,12 +4992,6 @@ void MainWindow::updateDeviceConfigState()
             : (state_->is_english_ ? QStringLiteral("TCP service") : QStringLiteral("TCP 服务")));
     if (state_->device_config_.tcp_wave_port_spin) state_->device_config_.tcp_wave_port_spin->setVisible(!fpgaRelay);
     if (state_->device_config_.tcp_wave_enabled_check) state_->device_config_.tcp_wave_enabled_check->setVisible(!fpgaRelay);
-    auto& tec = state_->device_config_;
-    for (QWidget *widget : std::initializer_list<QWidget *>{
-             tec.device_capsules.value(VaporView::SkyDeviceId::Tec103Remote), tec.tec_remote_port_combo,
-             tec.tec_remote_baud_combo, tec.tec_remote_rate_lbl, tec.tec_remote_rate_combo,
-             tec.tec_remote_enabled_check, tec.tec_remote_remote_buttons_widget})
-        if (widget) widget->setVisible(!fpgaRelay);
     if (state_->device_config_.temperature_remote_action_btn && fpgaRelay)
         updateDeviceConfigRemoteActionButton(VaporView::SkyDeviceId::TemperatureController);
     const QString waveHint = fpgaRelay
@@ -5463,86 +5260,6 @@ void MainWindow::setLocalSerialPortComboText(QComboBox *combo, const QString& te
         localSerialPortItemValue(combo, selectedIndex));
 }
 
-void MainWindow::refreshAi8TemperatureTitlePortOptions(const QStringList& ports,
-                                                       const QString& preferredText)
-{
-    if (!state_->ai8_temperature_title_port_combo_)
-    {
-        return;
-    }
-
-    QComboBox *combo = state_->ai8_temperature_title_port_combo_;
-    if (isFpgaRelayPath()) {
-        const QSignalBlocker blocker(combo);
-        combo->clear();
-        combo->addItem(QStringLiteral("FPGA"), QString());
-        combo->setEnabled(false);
-        updateAi8TemperatureTitlePortAppearance();
-        return;
-    }
-    const QString preferredPort = preferredText.isNull()
-        ? combo->currentData().toString().trimmed()
-        : preferredText.trimmed();
-    int selectedIndex = 0;
-    {
-        const QSignalBlocker blocker(combo);
-        combo->clear();
-        combo->addItem(state_->is_english_ ? QStringLiteral("No serial port")
-                                           : QStringLiteral("未选择串口"),
-                       QString());
-        for (const QString& port : ports)
-        {
-            const QString trimmed = port.trimmed();
-            if (trimmed.isEmpty() || combo->findData(trimmed) >= 0)
-            {
-                continue;
-            }
-            combo->addItem(trimmed, trimmed);
-            if (!preferredPort.isEmpty() && VaporView::serialPortNamesMatch(trimmed, preferredPort))
-            {
-                selectedIndex = combo->count() - 1;
-            }
-        }
-        if (!preferredPort.isEmpty() && selectedIndex == 0)
-        {
-            combo->addItem(preferredPort, preferredPort);
-            selectedIndex = combo->count() - 1;
-        }
-        combo->setCurrentIndex(selectedIndex);
-    }
-    combo->setEnabled(combo->count() > 1);
-    updateAi8TemperatureTitlePortAppearance();
-}
-
-void MainWindow::updateAi8TemperatureTitlePortAppearance()
-{
-    QComboBox *combo = state_->ai8_temperature_title_port_combo_;
-    if (!combo)
-    {
-        return;
-    }
-
-    combo->ensurePolished();
-    const QString displayText = combo->currentText();
-    const int titlePortWidth = std::clamp(
-        combo->fontMetrics().horizontalAdvance(displayText) +
-            scalePixels(isFpgaRelayPath() ? kSerialPortWideChromeWidth : kTemperatureTitlePortChromeWidth),
-        scalePixels(kTemperatureTitlePortMinimumWidth),
-        scalePixels(kTemperatureTitlePortMaximumWidth));
-    combo->setFixedWidth(titlePortWidth);
-    const QString selectedPort = combo->currentData().toString().trimmed();
-    const QString toolTip = isFpgaRelayPath()
-        ? (state_->is_english_ ? QStringLiteral("AI-8 connected via FPGA relay") : QStringLiteral("AI-8 通过 FPGA 中转连接"))
-        : selectedPort.isEmpty()
-        ? (state_->is_english_ ? QStringLiteral("Select the AI-8 RS485 serial port")
-                               : QStringLiteral("选择 AI-8 的 RS485 串口"))
-        : (state_->is_english_ ? QStringLiteral("AI-8 RS485 serial port: %1").arg(selectedPort)
-                               : QStringLiteral("AI-8 RS485 串口：%1").arg(selectedPort));
-    combo->setToolTip(toolTip);
-    combo->setAccessibleName(toolTip);
-    combo->updateGeometry();
-}
-
 void MainWindow::beginManualLocalSerialPortEntry(QComboBox *combo)
 {
     if (!combo || !combo->property(kLocalSerialPortComboProperty).toBool() ||
@@ -5656,10 +5373,7 @@ void MainWindow::refreshLocalSerialPortManualOptionTexts()
     for (QComboBox *combo : {state_->device_config_.epsilon_port_combo,
                              state_->device_config_.ptb_port_combo,
                              state_->device_config_.hc2a_port_combo,
-                             state_->device_config_.lidar_port_combo,
                              state_->device_config_.temperature_port_combo,
-                             state_->device_config_.tec_remote_port_combo,
-                             state_->device_config_.ai8_temperature_port_combo,
                              state_->device_config_.sky_telemetry_port_combo})
     {
         if (!combo || !combo->property(kLocalSerialPortComboProperty).toBool())
@@ -5685,15 +5399,6 @@ void MainWindow::refreshLocalSerialPortManualOptionTexts()
         {
             combo->addItem(manualLocalSerialPortOptionText(), QString::fromLatin1(kLocalSerialPortManualOptionData));
         }
-    }
-    if (state_->ai8_temperature_title_port_combo_)
-    {
-        const QSignalBlocker blocker(state_->ai8_temperature_title_port_combo_);
-        state_->ai8_temperature_title_port_combo_->setItemText(
-            0,
-            state_->is_english_ ? QStringLiteral("No serial port")
-                                : QStringLiteral("未选择串口"));
-        updateAi8TemperatureTitlePortAppearance();
     }
 }
 
@@ -5834,8 +5539,7 @@ void MainWindow::setupConfigPanel()
     std::array<int,kHomeDeviceGridColumns> nextRow{};
     int homeDeviceIndex = 0;
     auto addHomeDevice = [&](QLabel *&label, QToolButton *&button, VaporView::SkyDeviceId device) {
-        // The relay-only second TEC occupies an extra row in the right column.
-        const int column = device == VaporView::SkyDeviceId::Tec103Remote ? 1 : homeDeviceIndex++ % kHomeDeviceGridColumns;
+        const int column = homeDeviceIndex++ % kHomeDeviceGridColumns;
         const int row = nextRow[column]++;
         auto *columnLayout = homeDeviceColumnLayouts[static_cast<std::size_t>(column)];
         QWidget *columnWidget = columnLayout->parentWidget();
@@ -5848,11 +5552,8 @@ void MainWindow::setupConfigPanel()
     addHomeDevice(state_->home_epsilon_status_lbl_, state_->home_epsilon_action_btn_, VaporView::SkyDeviceId::Epsilon);
     addHomeDevice(state_->home_ptb_status_lbl_, state_->home_ptb_action_btn_, VaporView::SkyDeviceId::Ptb);
     addHomeDevice(state_->home_hc2a_status_lbl_, state_->home_hc2a_action_btn_, VaporView::SkyDeviceId::Hc2a);
-    addHomeDevice(state_->home_lidar_status_lbl_, state_->home_lidar_action_btn_, VaporView::SkyDeviceId::Lidar);
     addHomeDevice(state_->home_temperature_status_lbl_, state_->home_temperature_action_btn_, VaporView::SkyDeviceId::Tec103InSitu);
-    addHomeDevice(state_->home_tec_remote_lbl_, state_->home_tec_remote_btn_, VaporView::SkyDeviceId::Tec103Remote);
     addHomeDevice(state_->home_wave_status_lbl_, state_->home_wave_action_btn_, VaporView::SkyDeviceId::WaveTcp);
-    addHomeDevice(state_->home_ai8_temperature_status_lbl_, state_->home_ai8_temperature_action_btn_, VaporView::SkyDeviceId::Ai8TemperatureController);
     addHomeDevice(state_->home_bmp390_status_lbl_, state_->home_bmp390_action_btn_, VaporView::SkyDeviceId::Bmp390);
     addHomeDevice(state_->home_sht45_status_lbl_, state_->home_sht45_action_btn_, VaporView::SkyDeviceId::Sht45);
     {
@@ -6079,23 +5780,18 @@ void MainWindow::setupDataPanels()
         label->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
         return label;
     };
-    state_->env_lidar_status_icon_ = createStatusIcon();
     state_->env_ptb_status_icon_ = createStatusIcon();
     state_->env_hc2a_status_icon_ = createStatusIcon();
-    envTitleLayout->addWidget(state_->env_lidar_status_icon_, 0, Qt::AlignVCenter);
     envTitleLayout->addWidget(state_->env_ptb_status_icon_, 0, Qt::AlignVCenter);
     envTitleLayout->addWidget(state_->env_hc2a_status_icon_, 0, Qt::AlignVCenter);
     env_layout->addWidget(envTitleBar);
-
-    state_->lidar_panel_ = new LidarPanel(this);
-    env_layout->addWidget(state_->lidar_panel_);
 
     state_->ptb_panel_ = new PtbPanel(this);
     env_layout->addWidget(state_->ptb_panel_, 1);
 
     state_->hc2a_panel_ = new Hc2aPanel(this);
     env_layout->addWidget(state_->hc2a_panel_, 2);
-    updateEnvironmentStatusIcons(false, false, false);
+    updateEnvironmentStatusIcons(false, false);
 
     const int sensorCardHeight = std::max({
         state_->home_sensor_column_->sizeHint().height(),
@@ -6135,7 +5831,6 @@ void MainWindow::setupDataPanels()
     state_->data_group_->setFixedHeight(dataCardMinHeight);
     state_->env_group_ = env_group;
 
-    state_->lidar_group_ = nullptr;
     state_->ptb_group_ = nullptr;
     state_->hc2a_group_ = nullptr;
 
@@ -6156,7 +5851,7 @@ void MainWindow::setupDataPanels()
     state_->temperature_overview_group_->setProperty("homeLaserTemperatureOverviewCard", true);
     configureTopLevelCard(state_->temperature_overview_group_);
     state_->temperature_overview_group_->setMinimumWidth(kHomeOverviewTemperatureMinWidth);
-    state_->temperature_overview_group_->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+    state_->temperature_overview_group_->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
     auto *temperatureOverviewLayout = new QVBoxLayout(state_->temperature_overview_group_);
     temperatureOverviewLayout->setContentsMargins(kHomeOverviewCardOuterPadding,
                                                  0,
@@ -6214,49 +5909,49 @@ void MainWindow::setupDataPanels()
         command.output_enabled = enabled;
         sendTemperatureCommand(VaporView::CommandId::SetTemperatureOutputEnabled, command);
     });
-    state_->temperature_overview_panel_->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
-    temperatureOverviewLayout->addWidget(state_->temperature_overview_panel_, 0);
+    state_->temperature_overview_panel_->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
+    temperatureOverviewLayout->addWidget(state_->temperature_overview_panel_, 1);
 
-    state_->ai8_temperature_overview_group_ =
+    state_->internal_environment_group_ =
         new QGroupBox(state_->home_temperature_overview_column_);
-    state_->ai8_temperature_overview_group_->setObjectName("sensorGroupBox");
-    state_->ai8_temperature_overview_group_->setProperty("homeAi8TemperatureOverviewCard", true);
-    configureTopLevelCard(state_->ai8_temperature_overview_group_);
-    state_->ai8_temperature_overview_group_->setMinimumWidth(kHomeOverviewTemperatureMinWidth);
-    state_->ai8_temperature_overview_group_->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
-    auto *ai8TemperatureOverviewLayout = new QVBoxLayout(state_->ai8_temperature_overview_group_);
-    ai8TemperatureOverviewLayout->setContentsMargins(kHomeOverviewCardOuterPadding,
+    state_->internal_environment_group_->setObjectName("sensorGroupBox");
+    state_->internal_environment_group_->setProperty("homeInternalEnvironmentCard", true);
+    configureTopLevelCard(state_->internal_environment_group_);
+    state_->internal_environment_group_->setMinimumWidth(kHomeOverviewTemperatureMinWidth);
+    state_->internal_environment_group_->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+    auto *internalEnvironmentLayout = new QVBoxLayout(state_->internal_environment_group_);
+    internalEnvironmentLayout->setContentsMargins(kHomeOverviewCardOuterPadding,
                                                       0,
                                                       kHomeOverviewCardOuterPadding,
                                                       kHomeOverviewCardOuterPadding);
-    ai8TemperatureOverviewLayout->setSpacing(0);
+    internalEnvironmentLayout->setSpacing(0);
 
-    auto *ai8TemperatureOverviewTitleBar = new QWidget(state_->ai8_temperature_overview_group_);
-    ai8TemperatureOverviewTitleBar->setObjectName("sectionTitleBar");
-    ai8TemperatureOverviewTitleBar->setFixedHeight(kMainPageTitleBarHeight);
-    auto *ai8TemperatureOverviewTitleLayout = new QHBoxLayout(ai8TemperatureOverviewTitleBar);
-    ai8TemperatureOverviewTitleLayout->setContentsMargins(8, 2, 8, 2);
-    ai8TemperatureOverviewTitleLayout->setSpacing(8);
-    QWidget *ai8TemperatureOverviewTitleCluster = nullptr;
-    state_->ai8_temperature_overview_inline_title_lbl_ = createSectionTitleCluster(
-        ai8TemperatureOverviewTitleBar,
+    auto *internalEnvironmentTitleBar = new QWidget(state_->internal_environment_group_);
+    internalEnvironmentTitleBar->setObjectName("sectionTitleBar");
+    internalEnvironmentTitleBar->setFixedHeight(kMainPageTitleBarHeight);
+    auto *internalEnvironmentTitleLayout = new QHBoxLayout(internalEnvironmentTitleBar);
+    internalEnvironmentTitleLayout->setContentsMargins(8, 2, 8, 2);
+    internalEnvironmentTitleLayout->setSpacing(8);
+    QWidget *internalEnvironmentTitleCluster = nullptr;
+    state_->internal_environment_title_lbl_ = createSectionTitleCluster(
+        internalEnvironmentTitleBar,
         QStringLiteral("thermometer"),
         kMainPageButtonHeight,
-        &ai8TemperatureOverviewTitleCluster);
-    state_->ai8_temperature_overview_inline_title_lbl_->setText(
-        state_->is_english_ ? QStringLiteral("Device Temperature Overview")
-                            : QStringLiteral("设备温控概览"));
-    ai8TemperatureOverviewTitleLayout->addWidget(
-        ai8TemperatureOverviewTitleCluster, 0, Qt::AlignVCenter | Qt::AlignLeft);
-    ai8TemperatureOverviewTitleLayout->addStretch(1);
-    ai8TemperatureOverviewLayout->addWidget(ai8TemperatureOverviewTitleBar);
+        &internalEnvironmentTitleCluster);
+    state_->internal_environment_title_lbl_->setText(
+        state_->is_english_ ? QStringLiteral("Internal Environment")
+                            : QStringLiteral("机内环境"));
+    internalEnvironmentTitleLayout->addWidget(
+        internalEnvironmentTitleCluster, 0, Qt::AlignVCenter | Qt::AlignLeft);
+    internalEnvironmentTitleLayout->addStretch(1);
+    internalEnvironmentLayout->addWidget(internalEnvironmentTitleBar);
 
-    state_->internal_environment_row_ = new QWidget(state_->ai8_temperature_overview_group_);
+    state_->internal_environment_row_ = new QWidget(state_->internal_environment_group_);
     state_->internal_environment_row_->setObjectName(QStringLiteral("homeInternalEnvironment"));
     state_->internal_environment_row_->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
-    auto *internalEnvironmentLayout = new QHBoxLayout(state_->internal_environment_row_);
-    internalEnvironmentLayout->setContentsMargins(8, 2, 8, 2);
-    internalEnvironmentLayout->setSpacing(4);
+    auto *internalEnvironmentRowLayout = new QHBoxLayout(state_->internal_environment_row_);
+    internalEnvironmentRowLayout->setContentsMargins(8, 2, 8, 2);
+    internalEnvironmentRowLayout->setSpacing(4);
     const QStringList internalEnvironmentReservations{
         QStringLiteral("-9999.99999 hPa"), QStringLiteral("-999.99999 °C"), QStringLiteral("-999.99999 %RH")};
     for (int index = 0; index < 3; ++index)
@@ -6276,19 +5971,13 @@ void MainWindow::setupDataPanels()
         pillLayout->addWidget(value, 1);
         state_->internal_environment_names_[index] = name;
         state_->internal_environment_values_[index] = value;
-        internalEnvironmentLayout->addWidget(pill, 1, Qt::AlignVCenter);
+        internalEnvironmentRowLayout->addWidget(pill, 1, Qt::AlignVCenter);
     }
-    ai8TemperatureOverviewLayout->addWidget(state_->internal_environment_row_, 0);
+    internalEnvironmentLayout->addWidget(state_->internal_environment_row_, 0);
     refreshInternalEnvironment();
 
-    state_->ai8_temperature_overview_panel_ =
-        new Ai8TemperatureOverviewPanel(state_->ai8_temperature_overview_group_);
-    state_->ai8_temperature_overview_panel_->setEnglish(state_->is_english_);
-    state_->ai8_temperature_overview_panel_->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
-    ai8TemperatureOverviewLayout->addWidget(state_->ai8_temperature_overview_panel_, 1);
-
-    temperatureOverviewColumnLayout->addWidget(state_->temperature_overview_group_, 0, Qt::AlignTop);
-    temperatureOverviewColumnLayout->addWidget(state_->ai8_temperature_overview_group_, 1);
+    temperatureOverviewColumnLayout->addWidget(state_->temperature_overview_group_, 1);
+    temperatureOverviewColumnLayout->addWidget(state_->internal_environment_group_, 0);
 
     state_->home_overview_splitter_ = new QSplitter(Qt::Horizontal, this);
     state_->home_overview_splitter_->setObjectName(QStringLiteral("homeOverviewSplitter"));
@@ -6367,7 +6056,7 @@ void MainWindow::setupDataPanels()
         return button;
     };
 
-    auto *temperatureTitleBar = new QWidget(state_->temperature_controller_group_);
+    auto *temperatureTitleBar = new TemperatureTitleBar(temperatureLayout);
     temperatureTitleBar->setObjectName("sectionTitleBar");
     temperatureTitleBar->setFixedHeight(kMainPageTitleBarHeight);
     auto *temperatureTitleLayout = new QHBoxLayout(temperatureTitleBar);
@@ -6394,8 +6083,7 @@ void MainWindow::setupDataPanels()
             QOverload<int>::of(&QComboBox::currentIndexChanged),
             this,
             [this](int index) {
-                auto *source = selectedTemperatureDevice() == VaporView::SkyDeviceId::Tec103Remote
-                    ? state_->device_config_.tec_remote_port_combo : state_->device_config_.temperature_port_combo;
+                auto *source = state_->device_config_.temperature_port_combo;
                 if (!source || !state_->temperature_title_port_combo_ || index < 0)
                 {
                     return;
@@ -6436,22 +6124,19 @@ void MainWindow::setupDataPanels()
                 : VaporView::CommandId::ConnectDevice);
     });
     state_->temperature_controller_panel_ = new TemperatureControllerPanel(this);
-    connect(state_->temperature_controller_panel_, &TemperatureControllerPanel::tec103SelectionChanged, this, [this] {
-        updateTemperatureControllerTitleText();
-        updateTemperatureTitleButtonsState();
-        state_->temperature_controller_panel_->updateData(state_->current_temperature_controller_);
-    });
     temperatureTitleLayout->addWidget(state_->temperature_title_action_btn_, 0, Qt::AlignVCenter | Qt::AlignLeft);
     auto* readFpgaTemperature=createTemperatureTitleActionButton(temperatureTitleBar,QStringLiteral("temperatureFpgaReadParameters"),VaporView::SkyDeviceId::TemperatureController);
     readFpgaTemperature->setIcon(createLucideIcon(QStringLiteral("refresh-cw"),toolbarColor(AppThemeColor::ToolbarBlue)));
-    readFpgaTemperature->setToolTip(QStringLiteral("读取两台 TEC103 的参数"));readFpgaTemperature->hide();
+    readFpgaTemperature->setToolTip(state_->is_english_ ? QStringLiteral("Read TEC103 parameters") : QStringLiteral("读取 TEC103 的参数"));
+    readFpgaTemperature->hide();
     connect(readFpgaTemperature, &QToolButton::clicked, this, [this] {
         VaporView::TemperatureControllerCommand request;
-        request.channel = isFpgaRelayPath() || selectedTemperatureDevice() == VaporView::SkyDeviceId::Tec103Remote ? 2 : 1;
+        request.channel = 1;
         sendTemperatureCommand(VaporView::CommandId::QueryDeviceStatus, request);
     });
     if (QWidget *temperatureTitleStatus = state_->temperature_controller_panel_->titleStatusWidget())
     {
+        temperatureTitleBar->status = temperatureTitleStatus;
         temperatureTitleStatus->setVisible(true);
         temperatureTitleLayout->addWidget(temperatureTitleStatus, 0, Qt::AlignVCenter | Qt::AlignLeft);
     }
@@ -6581,135 +6266,13 @@ void MainWindow::setupDataPanels()
     });
     temperatureLayout->addWidget(state_->temperature_controller_panel_);
 
-    state_->ai8_temperature_controller_group_ = new QGroupBox(this);
-    state_->ai8_temperature_controller_group_->setObjectName(QStringLiteral("sensorGroupBox"));
-    state_->ai8_temperature_controller_group_->setProperty("ai8TemperatureControllerCard", true);
-    configureTopLevelCard(state_->ai8_temperature_controller_group_);
-    state_->ai8_temperature_controller_group_->setMinimumWidth(0);
-    state_->ai8_temperature_controller_group_->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Minimum);
-    auto *ai8Layout = new QVBoxLayout(state_->ai8_temperature_controller_group_);
-    ai8Layout->setContentsMargins(1, 0, 1, 1);
-    ai8Layout->setSpacing(0);
-
-    auto *ai8TitleBar = new QWidget(state_->ai8_temperature_controller_group_);
-    ai8TitleBar->setObjectName(QStringLiteral("sectionTitleBar"));
-    ai8TitleBar->setFixedHeight(kMainPageTitleBarHeight);
-    auto *ai8TitleLayout = new QHBoxLayout(ai8TitleBar);
-    ai8TitleLayout->setContentsMargins(8, 2, 8, 2);
-    ai8TitleLayout->setSpacing(8);
-    QWidget *ai8TitleCluster = nullptr;
-    state_->ai8_temperature_controller_inline_title_lbl_ = createSectionTitleCluster(
-        ai8TitleBar,
-        QStringLiteral("thermometer"),
-        kMainPageButtonHeight,
-        &ai8TitleCluster);
-    const QString ai8Title = state_->is_english_
-        ? QStringLiteral("AI-8 Series Multi-loop Temperature Controller")
-        : QStringLiteral("AI-8 系列多回路智能温控器");
-    state_->ai8_temperature_controller_inline_title_lbl_->setText(
-        QStringLiteral("%1 ·").arg(ai8Title));
-    ai8TitleLayout->addWidget(ai8TitleCluster, 0, Qt::AlignVCenter | Qt::AlignLeft);
-
-    state_->ai8_temperature_title_port_combo_ = createSingleLevelPopupComboBox(ai8TitleBar, false);
-    // Match the application menu's symmetric shadow instead of the extended
-    // bottom shadow used by ordinary single-level popups.
-    auto *ai8Popup = static_cast<VaporView::SingleLevelPopupComboBox *>(state_->ai8_temperature_title_port_combo_)->popupMenu();
-    ai8Popup->setBottomShadowMargin(kFloatingMenuShadowMarginPx);
-    // Windows' menu style adds a hard shadow underneath the custom painting.
-    // Keep only our title-menu shadow, without changing the application style.
-    auto *popupStyle = QStyleFactory::create(QStringLiteral("Fusion"));
-    popupStyle->setParent(ai8Popup);
-    ai8Popup->setStyle(popupStyle);
-    state_->ai8_temperature_title_port_combo_->setObjectName(QStringLiteral("ai8TitlePortCombo"));
-    state_->ai8_temperature_title_port_combo_->setEditable(false);
-    state_->ai8_temperature_title_port_combo_->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
-    state_->ai8_temperature_title_port_combo_->setFixedHeight(kMainPageButtonHeight);
-    state_->ai8_temperature_title_port_combo_->setCursor(Qt::PointingHandCursor);
-    state_->ai8_temperature_title_port_combo_->setFocusPolicy(Qt::TabFocus);
-    connect(state_->ai8_temperature_title_port_combo_,
-            QOverload<int>::of(&QComboBox::currentIndexChanged),
-            this,
-            [this](int index) {
-                updateAi8TemperatureTitlePortAppearance();
-                if (!state_->device_config_.ai8_temperature_port_combo || index < 0)
-                {
-                    return;
-                }
-                const QString selectedPort =
-                    state_->ai8_temperature_title_port_combo_->itemData(index).toString().trimmed();
-                if (localSerialPortComboValue(state_->device_config_.ai8_temperature_port_combo) != selectedPort)
-                {
-                    setLocalSerialPortComboText(
-                        state_->device_config_.ai8_temperature_port_combo,
-                        selectedPort);
-                }
-            });
-    refreshAi8TemperatureTitlePortOptions(
-        getAvailablePorts(),
-        localSerialPortComboValue(state_->device_config_.ai8_temperature_port_combo));
-    ai8TitleLayout->addWidget(state_->ai8_temperature_title_port_combo_, 0, Qt::AlignVCenter | Qt::AlignLeft);
-    state_->ai8_temperature_title_action_btn_ = createTemperatureTitleActionButton(
-        ai8TitleBar,
-        QStringLiteral("ai8TitleActionButton"),
-        VaporView::SkyDeviceId::Ai8TemperatureController);
-    connect(state_->ai8_temperature_title_action_btn_, &QToolButton::clicked, this, [this]() {
-        const VaporView::DeviceState state =
-            homeDeviceActionState(VaporView::SkyDeviceId::Ai8TemperatureController);
-        if (state == VaporView::DeviceState::Connecting ||
-            state == VaporView::DeviceState::Reconnecting ||
-            state == VaporView::DeviceState::Disabled)
-        {
-            return;
-        }
-        triggerHomeDeviceAction(VaporView::SkyDeviceId::Ai8TemperatureController);
-    });
-    ai8TitleLayout->addWidget(state_->ai8_temperature_title_action_btn_, 0, Qt::AlignVCenter | Qt::AlignLeft);
-    state_->ai8_temperature_title_status_lbl_ = new QLabel(ai8TitleBar);
-    state_->ai8_temperature_title_status_lbl_->setObjectName(QStringLiteral("ai8TitleOutputStatusLabel"));
-    state_->ai8_temperature_title_status_lbl_->setAlignment(Qt::AlignLeft | Qt::AlignVCenter);
-    state_->ai8_temperature_title_status_lbl_->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
-    ai8TitleLayout->addWidget(state_->ai8_temperature_title_status_lbl_, 0, Qt::AlignVCenter | Qt::AlignLeft);
-    auto *ai8DeviceSetpointLabel = new QLabel(ai8TitleBar);
-    ai8DeviceSetpointLabel->setObjectName(QStringLiteral("ai8DeviceSetpointStatusLabel"));
-    ai8DeviceSetpointLabel->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
-    ai8TitleLayout->addWidget(ai8DeviceSetpointLabel, 0, Qt::AlignVCenter | Qt::AlignLeft);
-    auto *ai8ProtocolStatusLabel = new Ai8StatusLabel(ai8TitleBar);
-    ai8ProtocolStatusLabel->setObjectName(QStringLiteral("ai8ProtocolStatus"));
-    ai8ProtocolStatusLabel->setProperty("protocolReady", false);
-    ai8ProtocolStatusLabel->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
-    ai8ProtocolStatusLabel->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
-    ai8TitleLayout->addWidget(ai8ProtocolStatusLabel, 1);
-    ai8Layout->addWidget(ai8TitleBar);
-
-    state_->ai8_temperature_controller_panel_ = new Ai8TemperatureControllerPanel(
-        state_->ai8_temperature_controller_group_);
-    state_->ai8_temperature_controller_panel_->setProtocolStatusLabel(ai8ProtocolStatusLabel);
-    state_->ai8_temperature_controller_panel_->setDeviceSetpointLabel(ai8DeviceSetpointLabel);
-    connect(state_->ai8_temperature_controller_panel_,
-            &Ai8TemperatureControllerPanel::readPageRequested,
-            this,
-            &MainWindow::onAi8ReadPageRequested);
-    connect(state_->ai8_temperature_controller_panel_,
-            &Ai8TemperatureControllerPanel::writePageRequested,
-            this,
-            &MainWindow::onAi8WritePageRequested);
-    connect(state_->ai8_temperature_controller_panel_,
-            &Ai8TemperatureControllerPanel::outputStatusChanged,
-            this,
-            [this]() {
-                updateAi8TemperatureTitleStatus();
-                updateTemperatureTitleButtonsState();
-            });
-    updateAi8TemperatureTitleStatus();
-    ai8Layout->addWidget(state_->ai8_temperature_controller_panel_);
-
     state_->device_panel_coordinator_ = std::make_unique<DevicePanelCoordinator>(DevicePanelBindings{
         state_->epsilon_panel_,
         state_->gnss_panel_,
         state_->imu_panel_,
         state_->ptb_panel_,
         state_->hc2a_panel_,
-        state_->lidar_panel_,
+        nullptr,
         state_->temperature_controller_panel_,
         state_->temperature_overview_panel_});
 
@@ -6730,11 +6293,8 @@ void MainWindow::setupDataPanels()
         const auto view = state_->calibration_service_->view();
         auto *panel = state_->tcp_wave_panel_;
         std::array<QString, 2> selected;
-        for (int channel = 0; channel < 2; ++channel) {
-            const int wave = channel == 0 ? 1368 : 816;
-            const auto& file = view.fileFor(wave);
-            if (file.valid && file.project.wavelengths().contains(wave)) selected[channel] = file.filename;
-        }
+        const auto& file = view.fileFor(1368);
+        if (file.valid && file.project.wavelengths().contains(1368)) selected[0] = file.filename;
         panel->setWaterCalibrationFiles(view.measurementWavelengths, selected);
         panel->setWaterCalibration(view.selectionKey(), view.selectionNames(),
                                    view.selected.valid ? VaporView::WaterCalibrationUnits::integratedColumn : QString(),

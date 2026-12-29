@@ -474,12 +474,11 @@ nav a[aria-current] {
   flex-direction: column;
 }
 
-/* Strictly 2 columns on desktop so 12 devices form a balanced 6x2 grid with zero empty void */
 .control-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 6px 8px;
-  height: 266px;
+  max-height: 266px;
   overflow: auto;
   align-content: start;
   padding: 10px 2px 4px 0;
@@ -495,6 +494,10 @@ nav a[aria-current] {
   border-radius: var(--radius-md);
   background: var(--bg-subtle);
   border: 1px solid var(--line);
+}
+
+.control-grid > div:last-child:nth-child(odd) {
+  grid-column: 1 / -1;
 }
 
 .control-grid strong {
@@ -591,7 +594,7 @@ nav a[aria-current] {
 .control-grid [data-state="disabled"],
 .control-grid [data-state="unknown"] { background: var(--disabled-soft); border-color: var(--disabled-border); }
 
-/* Instrument Sub-Cards fill full card height evenly so Environment & EPSILON align cleanly */
+/* Instrument Sub-Cards fill full card height evenly so Environment & Navigation align cleanly */
 .instrument-stack {
   flex: 1;
   display: flex;

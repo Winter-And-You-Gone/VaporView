@@ -484,7 +484,7 @@ QString startupLoadingText(int percent)
     }
     if (percent < 96)
     {
-        return QStringLiteral("正在准备遥测链路与设备面板...");
+        return QStringLiteral("正在准备数传链路与设备面板...");
     }
     return QStringLiteral("正在进入 VaporViewSky TUI...");
 }

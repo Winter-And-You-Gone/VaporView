@@ -301,11 +301,8 @@ public:
         initOptions.deviceConfig.epsilon = sessionDeviceConnectionConfig(options.deviceConfig.epsilon);
         initOptions.deviceConfig.ptb = sessionDeviceConnectionConfig(options.deviceConfig.ptb);
         initOptions.deviceConfig.hc2a = sessionDeviceConnectionConfig(options.deviceConfig.hc2a);
-        initOptions.deviceConfig.lidar = sessionDeviceConnectionConfig(options.deviceConfig.lidar);
         initOptions.deviceConfig.laserTemperatureController =
             sessionDeviceConnectionConfig(options.deviceConfig.laserTemperatureController);
-        initOptions.deviceConfig.systemTemperatureController =
-            sessionDeviceConnectionConfig(options.deviceConfig.systemTemperatureController);
 
         const VaporView::Session::SessionPackageInitResult initResult =
             VaporView::Session::initializeSessionPackage(initOptions);
@@ -341,7 +338,6 @@ public:
         sensorSummaryFile = std::make_unique<QFile>(layout.sensorSummaryFilename);
         navigationStatusFile = std::make_unique<QFile>(layout.navigationStatusFilename);
         temperatureControllerFile = std::make_unique<QFile>(layout.laserTemperatureControllerFilename);
-        ai8TemperatureControllerFile = std::make_unique<QFile>(layout.systemTemperatureControllerFilename);
         waveformFeaturesFile = std::make_unique<QFile>(layout.waveformFeaturesFilename);
         eventLogFile = std::make_unique<QFile>(layout.eventLogFilename);
         errorLogFile = std::make_unique<QFile>(layout.errorLogFilename);
@@ -349,7 +345,6 @@ public:
         if (!navigationStatusFile->open(QIODevice::WriteOnly | QIODevice::Text | QIODevice::Append) ||
             !sensorSummaryFile->open(QIODevice::WriteOnly | QIODevice::Text | QIODevice::Truncate) ||
             !temperatureControllerFile->open(QIODevice::WriteOnly | QIODevice::Text | QIODevice::Truncate) ||
-            !ai8TemperatureControllerFile->open(QIODevice::WriteOnly | QIODevice::Text | QIODevice::Truncate) ||
             !waveformFeaturesFile->open(QIODevice::WriteOnly | QIODevice::Text | QIODevice::Truncate) ||
             !eventLogFile->open(QIODevice::WriteOnly | QIODevice::Text | QIODevice::Truncate) ||
             !errorLogFile->open(QIODevice::WriteOnly | QIODevice::Text | QIODevice::Truncate) ||
@@ -357,14 +352,10 @@ public:
             !openRawFile(navigationRawFile, layout.navigationRawFilename, SessionRawDat::kSourceNavigation) ||
             !openRawFile(pressureRawFile, layout.pressureRawFilename, SessionRawDat::kSourcePressure) ||
             !openRawFile(temperatureHumidityRawFile, layout.temperatureHumidityRawFilename, SessionRawDat::kSourceTemperatureHumidity) ||
-            !openRawFile(distanceRawFile, layout.distanceRawFilename, SessionRawDat::kSourceDistance) ||
             !openRawFile(waveformRawFile, layout.waveformRawFilename, SessionRawDat::kSourceWaveform) ||
             !openRawFile(laserTemperatureControllerRawFile,
                          layout.laserTemperatureControllerRawFilename,
-                         SessionRawDat::kSourceLaserTemperatureController) ||
-            !openRawFile(systemTemperatureControllerRawFile,
-                         layout.systemTemperatureControllerRawFilename,
-                         SessionRawDat::kSourceSystemTemperatureController))
+                         SessionRawDat::kSourceLaserTemperatureController))
         {
             if (startError) *startError = GroundRecordingStartError::OpenSessionFiles;
             if (errorMessage) *errorMessage = QStringLiteral("failed to open session files");
@@ -408,14 +399,6 @@ public:
             QTextStream out(&output);
             out.setEncoding(QStringConverter::Utf8);
             out << VaporView::Session::laserTemperatureControllerCsvHeader();
-            out.flush();
-            if (out.status() != QTextStream::Ok) markWriteFailure();
-        }
-        {
-            VaporView::RecordingOutputDevice output(*storage, *ai8TemperatureControllerFile);
-            QTextStream out(&output);
-            out.setEncoding(QStringConverter::Utf8);
-            out << VaporView::Session::systemTemperatureControllerCsvHeader();
             out.flush();
             if (out.status() != QTextStream::Ok) markWriteFailure();
         }
@@ -628,9 +611,12 @@ public:
     {
         std::lock_guard<std::mutex> admission(harmonicAdmissionMutex);
         if (!workerRunning.load() || paused.load() || writeFailed.load()) return false;
+        if (data.direct && !data.endpoints[0].valid && data.endpoints[1].valid) return false;
         DeviceRawRecord record;
         record.timestampUs = timestampUs;
         record.temperatureController = data;
+        record.temperatureController->channels[1] = {};
+        record.temperatureController->endpoints[1] = {};
         return enqueueDeviceRecord(std::move(record), sizeof(data) + data.error_message.size());
     }
 
@@ -912,11 +898,13 @@ private:
             return std::isfinite(value) ? QString::number(value, 'f', 6) : QString();
         };
         QStringList row;
-        row.reserve(34);
-        row << QString::number(record.timestampUs) << (data.valid ? QStringLiteral("true") : QStringLiteral("false"))
-            << finiteText(data.internal_temperature_c) << QString::number(data.error_code);
-        for (const auto& channel : data.channels)
+        row.reserve(19);
+        row << QString::number(record.timestampUs)
+            << ((data.direct ? data.endpoints[0].valid : data.valid) ? QStringLiteral("true") : QStringLiteral("false"))
+            << finiteText(data.direct ? data.endpoints[0].internal : data.internal_temperature_c)
+            << QString::number(data.direct ? data.endpoints[0].error : data.error_code);
         {
+            const auto& channel = data.channels[0];
             row << finiteText(channel.target_temperature_c) << finiteText(channel.measured_temperature_c)
                 << finiteText(channel.output_percent) << finiteText(channel.output_current_a)
                 << (channel.output_enabled ? QStringLiteral("true") : QStringLiteral("false"))
@@ -973,8 +961,8 @@ private:
                     snapshot.hasPtb,
                     snapshot.hc2a,
                     snapshot.hasHc2a,
-                    snapshot.lidar,
-                    snapshot.hasLidar);
+                    {},
+                    false);
                 {
                     std::lock_guard<std::mutex> lock(filesMutex);
                     if (file && file->isOpen() && !writeFailed.load())
@@ -1063,17 +1051,9 @@ private:
                     file = &temperatureHumidityRawFile;
                     recordCount = &rawTemperatureHumidityRecordCount;
                     break;
-                case SessionRawDat::kSourceDistance:
-                    file = &distanceRawFile;
-                    recordCount = &rawDistanceRecordCount;
-                    break;
                 case SessionRawDat::kSourceLaserTemperatureController:
                     file = &laserTemperatureControllerRawFile;
                     recordCount = &rawLaserTemperatureControllerRecordCount;
-                    break;
-                case SessionRawDat::kSourceSystemTemperatureController:
-                    file = &systemTemperatureControllerRawFile;
-                    recordCount = &rawSystemTemperatureControllerRecordCount;
                     break;
                 default:
                     break;
@@ -1327,15 +1307,12 @@ private:
         for (QFile *file : {navigationRawFile.get(),
                             pressureRawFile.get(),
                             temperatureHumidityRawFile.get(),
-                            distanceRawFile.get(),
                             waveformRawFile.get(),
                             laserTemperatureControllerRawFile.get(),
-                            systemTemperatureControllerRawFile.get(),
                             waveformPeaksFile.get(),
                             sensorSummaryFile.get(),
                             navigationStatusFile.get(),
                             temperatureControllerFile.get(),
-                            ai8TemperatureControllerFile.get(),
                             waveformFeaturesFile.get(),
                             eventLogFile.get(),
                             errorLogFile.get()})
@@ -1354,15 +1331,12 @@ private:
         sensorSummaryFile.reset();
         navigationStatusFile.reset();
         temperatureControllerFile.reset();
-        ai8TemperatureControllerFile.reset();
         waveformFeaturesFile.reset();
         navigationRawFile.reset();
         pressureRawFile.reset();
         temperatureHumidityRawFile.reset();
-        distanceRawFile.reset();
         waveformRawFile.reset();
         laserTemperatureControllerRawFile.reset();
-        systemTemperatureControllerRawFile.reset();
         waveformPeaksFile.reset();
         eventLogFile.reset();
         errorLogFile.reset();
@@ -1443,13 +1417,10 @@ public:
     std::unique_ptr<QFile> navigationRawFile;
     std::unique_ptr<QFile> pressureRawFile;
     std::unique_ptr<QFile> temperatureHumidityRawFile;
-    std::unique_ptr<QFile> distanceRawFile;
     std::unique_ptr<QFile> waveformRawFile;
     std::unique_ptr<QFile> laserTemperatureControllerRawFile;
-    std::unique_ptr<QFile> systemTemperatureControllerRawFile;
     std::unique_ptr<QFile> waveformPeaksFile;
     std::unique_ptr<QFile> temperatureControllerFile;
-    std::unique_ptr<QFile> ai8TemperatureControllerFile;
     std::unique_ptr<QFile> waveformFeaturesFile;
     std::unique_ptr<QFile> eventLogFile;
     std::unique_ptr<QFile> errorLogFile;
@@ -1629,19 +1600,9 @@ bool GroundRecordingService::recordRawHc2aResponse(quint64 hostTimestampUs,
                             size);
 }
 
-bool GroundRecordingService::recordRawLidarFrame(quint64 hostTimestampUs,
-                                                 quint16 protocol,
-                                                 const void *data,
-                                                 size_t size)
+bool GroundRecordingService::recordRawLidarFrame(quint64, quint16, const void *, size_t)
 {
-    return impl_->recordRaw(impl_->distanceRawFile,
-                            impl_->rawDistanceRecordCount,
-                            SessionRawDat::kSourceDistance,
-                            protocol,
-                            0,
-                            hostTimestampUs,
-                            data,
-                            size);
+    return false;
 }
 
 bool GroundRecordingService::recordRawLaserTemperatureControllerResponse(quint64 hostTimestampUs,
@@ -1649,6 +1610,7 @@ bool GroundRecordingService::recordRawLaserTemperatureControllerResponse(quint64
                                                                          const void *data,
                                                                          size_t size)
 {
+    if (recordType >= 0x2000) return false; // Legacy second TEC register ranges.
     return impl_->recordRaw(impl_->laserTemperatureControllerRawFile,
                             impl_->rawLaserTemperatureControllerRecordCount,
                             SessionRawDat::kSourceLaserTemperatureController,
@@ -1665,19 +1627,9 @@ bool GroundRecordingService::recordTemperatureControllerStatus(quint64 hostTimes
     return impl_->recordTemperatureControllerStatus(hostTimestampUs, data);
 }
 
-bool GroundRecordingService::recordRawSystemTemperatureControllerResponse(quint64 hostTimestampUs,
-                                                                          quint16 recordType,
-                                                                          const void *data,
-                                                                          size_t size)
+bool GroundRecordingService::recordRawSystemTemperatureControllerResponse(quint64, quint16, const void *, size_t)
 {
-    return impl_->recordRaw(impl_->systemTemperatureControllerRawFile,
-                            impl_->rawSystemTemperatureControllerRecordCount,
-                            SessionRawDat::kSourceSystemTemperatureController,
-                            recordType,
-                            0,
-                            hostTimestampUs,
-                            data,
-                            size);
+    return false;
 }
 
 bool GroundRecordingService::recordTcpWaveFrame(quint64 hostTimestampUs,
@@ -1707,6 +1659,7 @@ bool GroundRecordingService::recordTcpWaveFrame(quint64 hostTimestampUs,
 
 bool GroundRecordingService::recordFpgaAdc(quint64 timestamp, const FpgaWave::CompletedStream& stream)
 {
+    if (stream.source != 0x20) return false;
     std::lock_guard<std::mutex> admission(impl_->harmonicAdmissionMutex);
     if (!impl_->workerRunning.load() || impl_->paused.load() || impl_->writeFailed.load()) return false;
     if (impl_->fpgaContinuity.crossesBoundary(stream, impl_->fpgaSegmentStartUs.load())) return false;
@@ -1721,6 +1674,7 @@ bool GroundRecordingService::recordFpgaAdc(quint64 timestamp, const FpgaWave::Co
 }
 bool GroundRecordingService::recordFpgaHarmonics(quint64 timestamp, const FpgaWave::CompletedStream& stream)
 {
+    if (stream.source != 0x30) return false;
     std::lock_guard<std::mutex> admission(impl_->harmonicAdmissionMutex);
     if (!impl_->workerRunning.load() || impl_->paused.load() || impl_->writeFailed.load()) return false;
     if (impl_->fpgaContinuity.crossesBoundary(stream, impl_->fpgaSegmentStartUs.load())) return false;

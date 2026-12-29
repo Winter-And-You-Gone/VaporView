@@ -57,7 +57,7 @@ QString header()
         "epsilon_raw_gnss_packet_rate_hz,epsilon_satellite_packet_rate_hz,"
         "epsilon_geodetic_packet_rate_hz,epsilon_ecef_packet_rate_hz,"
         "epsilon_valid,epsilon_error_message,"
-        "hc2a_temperature_c,hc2a_humidity_rh,ptb_pressure_hpa,sdfm300_distance_m,sdfm300_valid\n");
+        "hc2a_temperature_c,hc2a_humidity_rh,ptb_pressure_hpa\n");
 }
 
 QString formatRow(quint64 recordTimestampUs,
@@ -68,11 +68,11 @@ QString formatRow(quint64 recordTimestampUs,
                   bool hasPtb,
                   const Hc2aData& hc2a,
                   bool hasHc2a,
-                  const LidarData& lidar,
-                  bool hasLidar)
+                  const LidarData&,
+                  bool)
 {
     QStringList row;
-    row.reserve(76);
+    row.reserve(74);
     row << QString::number(recordTimestampUs);
 
     if (hasEpsilon)
@@ -170,16 +170,6 @@ QString formatRow(quint64 recordTimestampUs,
     else
     {
         appendEmptyColumns(row, 1);
-    }
-
-    if (hasLidar)
-    {
-        row << QString::number(lidar.distance_m, 'f', 6)
-            << boolText(lidar.valid);
-    }
-    else
-    {
-        appendEmptyColumns(row, 2);
     }
 
     for (QString& value : row)

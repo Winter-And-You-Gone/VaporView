@@ -198,7 +198,6 @@ private:
     void invalidateFpgaMeasurements();
     const TelemetryTransportType telemetry_transport_;
     std::unique_ptr<SkyFpgaBackend> fpga_backend_;
-    std::unique_ptr<QThread> ai8_page_worker_;
     std::unique_ptr<Ground::Devices::FpgaUsbTransport> fpga_test_transport_;
     bool simulate_fpga_ = false;
     DeviceStatusItem fpga_status_;
@@ -227,9 +226,7 @@ private:
     void handleEpsilonData(const EpsilonData& data);
     void handlePtbData(const PtbData& data);
     void handleHc2aData(const Hc2aData& data);
-    void handleLidarData(const LidarData& data);
     void handleTemperatureControllerData(const TemperatureControllerData& data);
-    void handleAi8TemperatureControllerData(const Ai8TemperatureControllerProtocol::LiveData& data);
     struct PendingRawEvent
     {
         bool observationEpoch = false;
@@ -269,18 +266,8 @@ private:
     std::shared_ptr<EpsilonCollector> epsilon_;
     std::shared_ptr<PtbCollector> ptb_;
     std::shared_ptr<Hc2aCollector> hc2a_;
-    std::shared_ptr<LidarCollector> lidar_;
     std::shared_ptr<TemperatureControllerCollector> temperature_controller_;
-    std::shared_ptr<TemperatureControllerCollector> tec103_remote_;
-    std::shared_ptr<Ai8TemperatureControllerCollector> ai8_temperature_controller_;
-    std::array<Ai8TemperatureControllerProtocol::ChannelParameters,
-               Ai8TemperatureControllerProtocol::kChannelCount> simulated_ai8_channels_{};
-    std::array<Ai8TemperatureControllerProtocol::InputParameters,
-               Ai8TemperatureControllerProtocol::kParameterGroupCount> simulated_ai8_inputs_{};
-    std::array<Ai8TemperatureControllerProtocol::OutputParameters,
-               Ai8TemperatureControllerProtocol::kParameterGroupCount> simulated_ai8_outputs_{};
-    Ai8TemperatureControllerProtocol::GlobalParameters simulated_ai8_global_{};
-    bool simulated_ai8_pages_initialized_ = false;
+    const std::shared_ptr<TemperatureControllerCollector> tec103_remote_{}; // Legacy operation adapter only.
 
     QTcpSocket *wave_socket_ = nullptr;
     QString wave_connect_correlation_id_;
@@ -298,7 +285,7 @@ private:
     Hc2aData latest_hc2a_;
     LidarData latest_lidar_;
     TemperatureControllerData latest_temperature_controller_;
-    std::array<TemperatureControllerData, 2> tec_samples_{};
+    TemperatureControllerData tec_sample_{};
     Ai8TemperatureControllerProtocol::LiveData latest_ai8_temperature_controller_;
     mutable QVector<float> latest_raw_waveform_;
     mutable QByteArray latest_raw_waveform_payload_;

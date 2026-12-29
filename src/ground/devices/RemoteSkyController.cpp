@@ -1,12 +1,15 @@
 #include "ground/devices/RemoteSkyController.h"
 #include <QtEndian>
 #include "FpgaHarmonics.h"
+#include "FpgaExtensions.h"
 
 #include "ground/devices/RemoteTelemetryDecoder.h"
 #include "shared/config/SettingsWriteBarrier.h"
 #include "LogService.h"
 
 #include <QDateTime>
+#include <QJsonArray>
+#include <QJsonDocument>
 #include <QMetaObject>
 #include <QRandomGenerator>
 #include <QTimer>
@@ -16,6 +19,35 @@
 
 namespace VaporView::Ground::Devices
 {
+
+namespace {
+// Old peers can advertise hardware which is absent from the in-situ product.
+QJsonObject inSituStatus(QJsonObject status)
+{
+    auto registers = status.value("registers").toObject();
+    for (auto it = registers.begin(); it != registers.end();) {
+        if (FpgaExtensions::retiredRegister(it.key().toUInt())) it = registers.erase(it);
+        else ++it;
+    }
+    status["registers"] = registers;
+    auto ports = status.value("tec103_ports").toObject();
+    if (ports.contains("2")) {
+        ports.remove("2");
+        status["tec103_ports"] = ports;
+        status["tec103_connected"] = ports.value("1").toObject().value("connected").toBool();
+    }
+    if (status.contains("sensor_rates_hz")) {
+        auto rates = status.value("sensor_rates_hz").toObject();
+        for (int source : {0x45, 0x46, 0x49}) rates.remove(QString::number(source));
+        status["sensor_rates_hz"] = rates;
+    }
+    if (status.contains("extensions")) {
+        const auto flags = status.value("extensions").toInteger();
+        status["extensions"] = flags & ~qint64(FpgaExtensions::Ai8Scan | FpgaExtensions::Ai8Parameters);
+    }
+    return status;
+}
+} // namespace
 
 RemoteSkyController::RemoteSkyController(QObject *parent)
     : QObject(parent)
@@ -40,8 +72,11 @@ RemoteSkyController::RemoteSkyController(QObject *parent)
     connect(&service_, &GroundTelemetryService::basicTelemetryUpdated,
             this, [this](const TelemetryBasic& telemetry) {
                 const quint64 generation = service_.linkGeneration();
-                QMetaObject::invokeMethod(this, [this, generation, telemetry]() {
+                QMetaObject::invokeMethod(this, [this, generation, telemetry = telemetry]() mutable {
                     if (!isCurrentOpenEvent(generation)) return;
+                    telemetry.validity_flags &= ~BasicHasLidar;
+                    telemetry.lidar_sample_us = 0;
+                    telemetry.lidar_distance_m = 0;
                     updateBasicState(telemetry);
                     emit basicTelemetryUpdated(telemetry);
                 }, Qt::QueuedConnection);
@@ -72,8 +107,11 @@ RemoteSkyController::RemoteSkyController(QObject *parent)
     connect(&service_, &GroundTelemetryService::statusUpdated,
             this, [this](const TelemetryStatus& status) {
                 const quint64 generation = service_.linkGeneration();
-                QMetaObject::invokeMethod(this, [this, generation, status]() {
+                QMetaObject::invokeMethod(this, [this, generation, status = status]() mutable {
                     if (!isCurrentOpenEvent(generation)) return;
+                    status.devices.removeIf([](const DeviceStatusItem& item) {
+                        return !RemoteTelemetryState::supportsDevice(item.device_id);
+                    });
                     updateStatusState(status);
                     emit statusUpdated(status);
                 }, Qt::QueuedConnection);
@@ -85,45 +123,31 @@ RemoteSkyController::RemoteSkyController(QObject *parent)
                     if (!isCurrentOpenEvent(generation)) return;
                     const qint64 nowMs = QDateTime::currentMSecsSinceEpoch();
                     state_.notePacket(MsgType::TemperatureControllerStatus, nowMs);
+                    data.endpoints[1] = {};
+                    data.channels[1] = {};
                     if (data.direct) {
-                        for (int i = 0; i < 2; ++i) {
-                            const auto id = i ? SkyDeviceId::Tec103Remote : SkyDeviceId::Tec103InSitu;
-                            const auto sample = data.channels[i].sample_time_us;
-                            if (!data.endpoints[i].valid) {
-                                state_.clearDeviceData(id);
-                                last_tec_status_.updateTec103(i, {});
-                            } else if (sample && sample <= last_tec_status_.channels[i].sample_time_us) {
-                                data.endpoints[i] = last_tec_status_.endpoints[i];
-                                data.channels[i] = last_tec_status_.channels[i];
-                                if (!state_.deviceDataFresh(id, nowMs, 3000))
-                                    data.updateTec103(i, {});
-                            } else {
-                                data.endpoints[i].timestamp = std::chrono::steady_clock::now();
-                                state_.noteDeviceData(id, nowMs);
-                                last_tec_status_.channels[i] = data.channels[i];
-                                last_tec_status_.endpoints[i] = data.endpoints[i];
-                            }
+                        // Improve supports only the in situ TEC103 (LC0/TC1).
+                        const int i = 0;
+                        const auto sample = data.channels[i].sample_time_us;
+                        if (!data.endpoints[i].valid) {
+                            state_.clearDeviceData(SkyDeviceId::Tec103InSitu);
+                            last_tec_status_.updateTec103(i, {});
+                        } else if (sample && sample <= last_tec_status_.channels[i].sample_time_us) {
+                            data.endpoints[i] = last_tec_status_.endpoints[i];
+                            data.channels[i] = last_tec_status_.channels[i];
+                            if (!state_.deviceDataFresh(SkyDeviceId::Tec103InSitu, nowMs, 3000))
+                                data.updateTec103(i, {});
+                        } else {
+                            data.endpoints[i].timestamp = std::chrono::steady_clock::now();
+                            state_.noteDeviceData(SkyDeviceId::Tec103InSitu, nowMs);
+                            last_tec_status_.channels[i] = data.channels[i];
+                            last_tec_status_.endpoints[i] = data.endpoints[i];
                         }
-                        data.selectTec103(data.endpoints[0].valid ? 0 : 1);
+                        data.valid = data.endpoints[0].valid;
+                        data.timestamp = data.endpoints[0].timestamp;
+                        data.selectTec103(0);
                     } else state_.noteDeviceData(SkyDeviceId::TemperatureController, nowMs);
                     emit temperatureControllerStatusUpdated(data);
-                }, Qt::QueuedConnection);
-            }, Qt::DirectConnection);
-    connect(&service_, &GroundTelemetryService::ai8TemperatureControllerStatusUpdated,
-            this, [this](const Ai8TemperatureControllerProtocol::LiveData& data) {
-                const quint64 generation = service_.linkGeneration();
-                QMetaObject::invokeMethod(this, [this, generation, data]() {
-                    if (!isCurrentOpenEvent(generation)) return;
-                    const qint64 nowMs = QDateTime::currentMSecsSinceEpoch();
-                    state_.notePacket(MsgType::Ai8TemperatureControllerStatus, nowMs);
-                    if (data.valid || data.mainStatusValid || data.alarmStatusValid || data.detailedChannel ||
-                        std::any_of(data.controlStates.cbegin(), data.controlStates.cend(), [](auto state) {
-                            return state != Ai8TemperatureControllerProtocol::ChannelControlState::Unknown;
-                        }))
-                        state_.noteDeviceData(SkyDeviceId::Ai8TemperatureController, nowMs);
-                    else
-                        state_.clearDeviceData(SkyDeviceId::Ai8TemperatureController);
-                    emit ai8TemperatureControllerStatusUpdated(data);
                 }, Qt::QueuedConnection);
             }, Qt::DirectConnection);
     connect(&service_, &GroundTelemetryService::fpgaStatusUpdated, this, [this](const QJsonObject& status) {
@@ -132,17 +156,18 @@ RemoteSkyController::RemoteSkyController(QObject *parent)
             if (!isCurrentOpenEvent(generation)) return;
             state_.notePacket(MsgType::FpgaStatus, QDateTime::currentMSecsSinceEpoch());
             state_.setDeviceState(SkyDeviceId::Fpga, status.value("connected").toBool() ? DeviceState::Connected : DeviceState::Disconnected);
-            emit fpgaStatusUpdated(status);
+            emit fpgaStatusUpdated(inSituStatus(status));
         }, Qt::QueuedConnection);
     }, Qt::DirectConnection);
     connect(&service_, &GroundTelemetryService::fpgaSensorUpdated, this, [this](const FpgaSensor::Reading& reading) {
+        if (!FpgaExtensions::liveSensor(reading.source)) return;
         const auto generation = service_.linkGeneration();
         QMetaObject::invokeMethod(this, [this, generation, reading] {
             if (!isCurrentOpenEvent(generation)) return;
             const auto now = QDateTime::currentMSecsSinceEpoch();
             state_.notePacket(MsgType::FpgaSensor, now);
             const bool valid = reading.validity.structure && reading.validity.crc &&
-                reading.validity.deviceOnline && (reading.source == 0x46 || reading.validity.measurement);
+                reading.validity.deviceOnline && reading.validity.measurement;
             SkyDeviceId device = SkyDeviceId::All;
             switch (reading.source) {
             case 0x40: device = SkyDeviceId::Ptb; break;
@@ -150,9 +175,6 @@ RemoteSkyController::RemoteSkyController(QObject *parent)
             case 0x42: device = SkyDeviceId::Epsilon; break;
             case 0x43: device = SkyDeviceId::Bmp390; break;
             case 0x44: device = SkyDeviceId::Sht45; break;
-            case 0x45: device = SkyDeviceId::Lidar; break;
-            case 0x46: device = SkyDeviceId::Ai8TemperatureController; break;
-            case 0x4a: device = SkyDeviceId::TemperatureController; break;
             default: break;
             }
             if (valid) state_.noteDeviceData(SkyDeviceId::Fpga, now);
@@ -164,6 +186,7 @@ RemoteSkyController::RemoteSkyController(QObject *parent)
         }, Qt::QueuedConnection);
     }, Qt::DirectConnection);
     connect(&service_,&GroundTelemetryService::internalEnvironmentUpdated,this,[this](const FpgaSensor::Reading& reading) {
+        if (reading.source != 0x43 && reading.source != 0x44) return;
         const auto generation=service_.linkGeneration();
         QMetaObject::invokeMethod(this,[this,generation,reading] {
             if(!isCurrentOpenEvent(generation))return;
@@ -178,6 +201,7 @@ RemoteSkyController::RemoteSkyController(QObject *parent)
     },Qt::DirectConnection);
     connect(&service_, &GroundTelemetryService::fpgaWaveformUpdated, this, [this, last = QHash<quint16, QString>{}](const FpgaWave::CompletedStream& stream) mutable {
         const auto generation = service_.linkGeneration();
+        if (stream.source != 0x20 && stream.source != 0x30) return;
         const QString identity = QStringLiteral("%1/%2/%3").arg(generation).arg(stream.cycleId).arg(stream.timestamp);
         const bool newPreview = last.value(stream.source) != identity;
         last[stream.source] = identity;
@@ -188,8 +212,8 @@ RemoteSkyController::RemoteSkyController(QObject *parent)
             if (stream.complete) {
                 state_.noteDeviceData(SkyDeviceId::Fpga, now);
                 state_.noteDeviceData(SkyDeviceId::WaveTcp, now);
-                // DLIA0 + DLIA1 totals; ADC previews are excluded.
-                if (newPreview && (stream.source == 0x30 || stream.source == 0x31) && !stream.partial &&
+                // DLIA0 totals; ADC previews are excluded.
+                if (newPreview && stream.source == 0x30 && !stream.partial &&
                     !stream.overflow && !stream.continuityError && !stream.dliaPoints.isEmpty()) {
                     state_.noteWaveformPacket(1, now);
                     for (const auto& point : stream.dliaPoints) {
@@ -218,6 +242,7 @@ RemoteSkyController::RemoteSkyController(QObject *parent)
                 const quint64 generation = service_.linkGeneration();
                 QMetaObject::invokeMethod(this, [this, generation, response]() {
                     if (!isCurrentOpenEvent(generation)) return;
+                    if (!RemoteTelemetryState::supportsDevice(response.device_id)) return;
                     if (device_operation_support_ != DeviceOperationSupport::Supported)
                     {
                         device_operation_support_ = DeviceOperationSupport::Supported;
@@ -266,6 +291,15 @@ RemoteSkyController::RemoteSkyController(QObject *parent)
                     if (sequence != 0)
                     {
                         device_operation_requests_.remove(sequence);
+                    }
+                    if (response.operation == DeviceOperation::FpgaControl) {
+                        QJsonObject status;
+                        if (FpgaRemote::parseStatus(response.payload, status)) {
+                            auto filtered = response;
+                            filtered.payload = FpgaRemote::encodeStatus(inSituStatus(status));
+                            emit deviceOperationResponseReceived(filtered);
+                            return;
+                        }
                     }
                     emit deviceOperationResponseReceived(response);
                 }, Qt::QueuedConnection);
@@ -416,36 +450,48 @@ double RemoteSkyController::transmitBitsPerSecond() const
 
 quint16 RemoteSkyController::sendCommand(CommandId command, const QByteArray& payload, QString *correlationId)
 {
-    if (VaporView::settingsWritesSuspended()) {
-        if (correlationId) correlationId->clear();
-        return 0;
+    if (correlationId) correlationId->clear();
+    if (VaporView::settingsWritesSuspended()) return 0;
+    if (command >= CommandId::SetTemperatureTarget && command <= CommandId::SetTemperatureStartupDelay) {
+        TemperatureControllerCommand request;
+        if (!TelemetryCodec::parseTemperatureControllerCommand(payload, request) ||
+            request.channel != 1 || !RemoteTelemetryState::supportsDevice(request.device_id)) return 0;
     }
+    if (command >= CommandId::QueryDeviceStatus && command <= CommandId::ReconnectDevice) {
+        SkyDeviceId device;
+        if (!TelemetryCodec::parseDeviceCommand(payload, device) || !RemoteTelemetryState::supportsDevice(device)) return 0;
+    }
+    if (command == CommandId::SetSkyConfig) {
+        const auto config = QJsonDocument::fromJson(payload).object();
+        for (const auto *key : {"lidar", "ai8_temperature_controller", "tec103_remote"})
+            if (config.value(key).toObject().value("enabled").toBool()) return 0;
+        const auto fpga = config.value("fpga").toObject();
+        const auto settings = fpga.value("configuration").toObject();
+        if ((fpga.value("tec103_startup_ports").toInt() & ~1) || settings.value("channels").toArray().size() > 1)
+            return 0;
+    }
+    // Device operations must use the typed entry points and their validators.
+    if (command == CommandId::DeviceOperation) return 0;
     return service_.sendCommand(command, payload, correlationId);
 }
 
-quint32 RemoteSkyController::readAi8Page(Ai8TemperatureControllerProtocol::Page page,
-                                         const Ai8TemperatureControllerProtocol::Selection& selection)
+// Retain source compatibility without issuing operations to retired hardware.
+quint32 RemoteSkyController::readAi8Page(Ai8TemperatureControllerProtocol::Page,
+                                         const Ai8TemperatureControllerProtocol::Selection&)
 {
-    Ai8TemperatureControllerProtocol::PageData data;
-    data.page = page;
-    data.selection = selection;
-    return sendAi8Operation(DeviceOperation::ReadParameters, data);
+    return 0;
 }
 
-quint32 RemoteSkyController::writeAi8Page(const Ai8TemperatureControllerProtocol::PageData& data)
+quint32 RemoteSkyController::writeAi8Page(const Ai8TemperatureControllerProtocol::PageData&)
 {
-    return sendAi8Operation(data.writeFields ? DeviceOperation::WriteAi8ParameterChanges
-                                             : DeviceOperation::WriteParameters, data);
+    return 0;
 }
 
 quint32 RemoteSkyController::restoreAi8FactoryDefaults(
-    Ai8TemperatureControllerProtocol::Page page,
-    const Ai8TemperatureControllerProtocol::Selection& selection)
+    Ai8TemperatureControllerProtocol::Page,
+    const Ai8TemperatureControllerProtocol::Selection&)
 {
-    Ai8TemperatureControllerProtocol::PageData data;
-    data.page = page;
-    data.selection = selection;
-    return sendAi8Operation(DeviceOperation::FactoryReset, data);
+    return 0;
 }
 
 quint32 RemoteSkyController::configureEpsilonPacketRates(
@@ -486,14 +532,13 @@ bool RemoteSkyController::sendRtcmCorrectionData(const QByteArray& data)
 
 quint16 RemoteSkyController::sendDeviceCommand(CommandId command, SkyDeviceId device)
 {
-    if (VaporView::settingsWritesSuspended()) return 0;
-    return service_.sendDeviceCommand(command, device);
+    if (!RemoteTelemetryState::supportsDevice(device)) return 0;
+    return sendCommand(command, TelemetryCodec::serializeDeviceCommand(device));
 }
 
 quint16 RemoteSkyController::sendRateCommand(CommandId command, quint16 rateHz)
 {
-    if (VaporView::settingsWritesSuspended()) return 0;
-    return service_.sendRateCommand(command, rateHz);
+    return sendCommand(command, TelemetryCodec::serializeRatePayload(rateHz));
 }
 
 quint16 RemoteSkyController::sendPeakSearchRangeCommand(quint32 startIndex, quint32 endIndex)
@@ -613,8 +658,8 @@ void RemoteSkyController::noteDeviceData(SkyDeviceId device, qint64 nowMs)
 void RemoteSkyController::clearDeviceData(SkyDeviceId device)
 {
     state_.clearDeviceData(device);
-    if (device == SkyDeviceId::Tec103InSitu || device == SkyDeviceId::Tec103Remote)
-        last_tec_status_.updateTec103(device == SkyDeviceId::Tec103Remote, {});
+    if (device == SkyDeviceId::Tec103InSitu)
+        last_tec_status_.updateTec103(0, {});
 }
 
 void RemoteSkyController::noteStatus(qint64 nowMs)
@@ -697,9 +742,6 @@ void RemoteSkyController::updateBasicState(const TelemetryBasic& telemetry)
     epsilon.available
         ? state_.noteDeviceData(SkyDeviceId::Epsilon, nowMs)
         : state_.clearDeviceData(SkyDeviceId::Epsilon);
-    hasFlag(BasicHasLidar)
-        ? state_.noteDeviceData(SkyDeviceId::Lidar, nowMs)
-        : state_.clearDeviceData(SkyDeviceId::Lidar);
     (hasFlag(BasicHasTemperature) && hasFlag(BasicHasHumidity))
         ? state_.noteDeviceData(SkyDeviceId::Hc2a, nowMs)
         : state_.clearDeviceData(SkyDeviceId::Hc2a);
@@ -724,11 +766,7 @@ void RemoteSkyController::updateStatusState(const TelemetryStatus& status)
     for (const DeviceStatusItem& item : status.devices)
     {
         state_.setDeviceState(item.device_id, item.state);
-        // FPGA previews and confirmed AI8 fault diagnostics have independent
-        // packet freshness even when their measurement status is not Connected.
-        const bool ai8Fault = item.device_id == SkyDeviceId::Ai8TemperatureController &&
-            item.state == DeviceState::Error;
-        if (item.state != DeviceState::Connected && item.device_id != SkyDeviceId::WaveTcp && !ai8Fault)
+        if (item.state != DeviceState::Connected && item.device_id != SkyDeviceId::WaveTcp)
         {
             clearDeviceData(item.device_id);
         }
@@ -821,15 +859,6 @@ quint32 RemoteSkyController::sendDeviceOperation(
     device_operation_commands_.insert(request.request_id, commandSequence);
     device_operation_types_.insert(request.request_id, operation);
     return request.request_id;
-}
-
-quint32 RemoteSkyController::sendAi8Operation(
-    DeviceOperation operation,
-    const Ai8TemperatureControllerProtocol::PageData& data)
-{
-    return sendDeviceOperation(SkyDeviceId::Ai8TemperatureController,
-                               operation,
-                               TelemetryCodec::serializeAi8PageData(data));
 }
 
 }  // namespace VaporView::Ground::Devices

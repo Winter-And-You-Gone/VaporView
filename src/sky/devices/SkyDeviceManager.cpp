@@ -3,7 +3,6 @@
 #include "LogContext.h"
 #include "FpgaUsbSimulator.h"
 #include "ground/devices/FpgaSimulatorTrajectory.h"
-#include "Sdfm300Protocol.h"
 #include "TemperatureControllerProtocol.h"
 #include "shared/session/UnifiedRawDat.h"
 #include "FpgaExtensions.h"
@@ -159,11 +158,11 @@ bool deviceEnabled(const SkyConfig& config, SkyDeviceId id)
     case SkyDeviceId::Hc2a: return config.hc2a.enabled;
     case SkyDeviceId::Bmp390: return config.bmp390.enabled;
     case SkyDeviceId::Sht45: return config.sht45.enabled;
-    case SkyDeviceId::Lidar: return config.lidar.enabled;
-    case SkyDeviceId::Tec103Remote: return config.tec103_remote.enabled;
+    case SkyDeviceId::Lidar:
+    case SkyDeviceId::Tec103Remote:
+    case SkyDeviceId::Ai8TemperatureController: return false;
     case SkyDeviceId::Tec103InSitu:
     case SkyDeviceId::TemperatureController: return config.temperature_controller.enabled;
-    case SkyDeviceId::Ai8TemperatureController: return config.ai8_temperature_controller.enabled;
     case SkyDeviceId::WaveTcp: return config.wave_tcp.enabled;
     case SkyDeviceId::All: return true;
     }
@@ -223,7 +222,7 @@ void initializeSimulatedTemperatureController(TemperatureControllerData& data)
     data.rs485_baud_index = 3;
     data.overtemp_output_mode = 1;
     data.internal_temperature_c = 32.0;
-    for (int i = 0; i < static_cast<int>(data.channels.size()); ++i)
+    for (int i = 0; i < 1; ++i)
     {
         TemperatureControllerChannelData& channel = data.channels[static_cast<size_t>(i)];
         channel.target_temperature_c = 25.0 + i;
@@ -245,205 +244,6 @@ void initializeSimulatedTemperatureController(TemperatureControllerData& data)
     }
 }
 
-void initializeSimulatedAi8State(
-    std::array<Ai8TemperatureControllerProtocol::ChannelParameters,
-               Ai8TemperatureControllerProtocol::kChannelCount>& channels,
-    std::array<Ai8TemperatureControllerProtocol::InputParameters,
-               Ai8TemperatureControllerProtocol::kParameterGroupCount>& inputs,
-    std::array<Ai8TemperatureControllerProtocol::OutputParameters,
-               Ai8TemperatureControllerProtocol::kParameterGroupCount>& outputs,
-    Ai8TemperatureControllerProtocol::GlobalParameters& global)
-{
-    using namespace Ai8TemperatureControllerProtocol;
-    for (int index = 0; index < kChannelCount; ++index)
-    {
-        auto& channel = channels[static_cast<size_t>(index)];
-        channel = ChannelParameters{};
-        channel.setpointC = Sounding::zoneTargetsC[index];
-        channel.measuredC = channel.setpointC;
-        channel.proportionalBand = 10.0;
-        channel.integralTimeS = 20.0;
-        channel.derivativeTimeS = 5.0;
-        channel.channelInputGroup = 1;
-        channel.channelOutputGroupRaw = 1;
-        channel.highAlarmC = 80.0;
-        channel.lowAlarmC = -20.0;
-        channel.displayedSetpointC = channel.setpointC;
-    }
-    for (int index = 0; index < kParameterGroupCount; ++index)
-    {
-        auto& input = inputs[static_cast<size_t>(index)];
-        input = InputParameters{};
-        input.inputType = 1;
-        input.scaleLow = 0.0;
-        input.scaleHigh = 100.0;
-        input.filter = 1;
-        input.channelInputGroup = 1;
-
-        auto& output = outputs[static_cast<size_t>(index)];
-        output = OutputParameters{};
-        output.controlAction = 0;
-        output.deviationHighAlarm = 80.0;
-        output.deviationLowAlarm = -20.0;
-        output.outputLowPercent = 0;
-        output.outputHighPercent = 100;
-        output.outputHighThreshold = 100.0;
-    }
-    global = GlobalParameters{};
-    global.address = 1;
-    global.baudRate = 19200;
-    global.localInputChannelCount = kChannelCount;
-    global.expansionInputChannelCount = kChannelCount;
-    global.controlChannelCount = kChannelCount;
-    global.controlCycleS = 1.0;
-    global.runStateIsDocumented = true;
-    global.decimalPoint = 1;
-}
-
-Ai8TemperatureControllerProtocol::PageData simulatedAi8Page(
-    Ai8TemperatureControllerProtocol::Page page,
-    const Ai8TemperatureControllerProtocol::Selection& selection,
-    const std::array<Ai8TemperatureControllerProtocol::ChannelParameters,
-                     Ai8TemperatureControllerProtocol::kChannelCount>& channels,
-    const std::array<Ai8TemperatureControllerProtocol::InputParameters,
-                     Ai8TemperatureControllerProtocol::kParameterGroupCount>& inputs,
-    const std::array<Ai8TemperatureControllerProtocol::OutputParameters,
-                     Ai8TemperatureControllerProtocol::kParameterGroupCount>& outputs,
-    const Ai8TemperatureControllerProtocol::GlobalParameters& global)
-{
-    using namespace Ai8TemperatureControllerProtocol;
-    PageData data;
-    data.page = page;
-    data.selection = selection;
-    data.channel = channels[static_cast<size_t>(selection.channel - 1)];
-    data.input = inputs[static_cast<size_t>(selection.inputGroup - 1)];
-    data.output = outputs[static_cast<size_t>(selection.outputGroup - 1)];
-    data.global = global;
-    return data;
-}
-
-bool finiteAi8PageValues(const Ai8TemperatureControllerProtocol::PageData& data)
-{
-    using namespace Ai8TemperatureControllerProtocol;
-    const auto finite = [](double value) { return std::isfinite(value); };
-    return finite(data.channel.setpointC) && finite(data.channel.measuredC) &&
-           finite(data.channel.proportionalBand) && finite(data.channel.integralTimeS) &&
-           finite(data.channel.derivativeTimeS) && finite(data.channel.measurementOffset) &&
-           finite(data.channel.manualOutputPercent) && finite(data.channel.highAlarmC) &&
-           finite(data.channel.lowAlarmC) && finite(data.channel.displayedSetpointC) &&
-           finite(data.input.scaleLow) && finite(data.input.scaleHigh) &&
-           finite(data.input.measurementOffset) && finite(data.output.deviationHighAlarm) &&
-           finite(data.output.deviationLowAlarm) && finite(data.output.hysteresis) &&
-           finite(data.output.outputHighThreshold) && finite(data.output.riseSlope) &&
-           finite(data.output.fallSlope) && finite(data.output.setpointLowLimit) &&
-           finite(data.output.setpointHighLimit);
-}
-
-void applySimulatedAi8Changes(Ai8TemperatureControllerProtocol::PageData& page,
-                             const Ai8TemperatureControllerProtocol::PageData& changes)
-{
-    using namespace Ai8TemperatureControllerProtocol;
-    const auto apply = [&page, &changes](WriteField field, auto group, auto member) {
-        if (changes.writeFields & writeFieldBit(field)) (page.*group).*member = (changes.*group).*member;
-    };
-    apply(WriteField::Setpoint, &PageData::channel, &ChannelParameters::setpointC);
-    apply(WriteField::ProportionalBand, &PageData::channel, &ChannelParameters::proportionalBand);
-    apply(WriteField::IntegralTime, &PageData::channel, &ChannelParameters::integralTimeS);
-    apply(WriteField::DerivativeTime, &PageData::channel, &ChannelParameters::derivativeTimeS);
-    apply(WriteField::ChannelOutputGroup, &PageData::channel, &ChannelParameters::channelOutputGroupRaw);
-    apply(WriteField::ProgramNumber, &PageData::channel, &ChannelParameters::programNumber);
-    apply(WriteField::WorkMode, &PageData::channel, &ChannelParameters::workMode);
-    apply(WriteField::ManualOutput, &PageData::channel, &ChannelParameters::manualOutputPercent);
-    apply(WriteField::HighAlarm, &PageData::channel, &ChannelParameters::highAlarmC);
-    apply(WriteField::LowAlarm, &PageData::channel, &ChannelParameters::lowAlarmC);
-    apply(WriteField::InputType, &PageData::input, &InputParameters::inputType);
-    apply(WriteField::ScaleLow, &PageData::input, &InputParameters::scaleLow);
-    apply(WriteField::ScaleHigh, &PageData::input, &InputParameters::scaleHigh);
-    apply(WriteField::Filter, &PageData::input, &InputParameters::filter);
-    apply(WriteField::ChannelInputGroup, &PageData::input, &InputParameters::channelInputGroup);
-    apply(WriteField::MeasurementOffset, &PageData::input, &InputParameters::measurementOffset);
-    apply(WriteField::CorrectionEntry, &PageData::input, &InputParameters::correctionEntry);
-    apply(WriteField::ControlAction, &PageData::output, &OutputParameters::controlAction);
-    apply(WriteField::DeviationHighAlarm, &PageData::output, &OutputParameters::deviationHighAlarm);
-    apply(WriteField::DeviationLowAlarm, &PageData::output, &OutputParameters::deviationLowAlarm);
-    apply(WriteField::Hysteresis, &PageData::output, &OutputParameters::hysteresis);
-    apply(WriteField::OutputLow, &PageData::output, &OutputParameters::outputLowPercent);
-    apply(WriteField::OutputHigh, &PageData::output, &OutputParameters::outputHighPercent);
-    apply(WriteField::OutputHighThreshold, &PageData::output, &OutputParameters::outputHighThreshold);
-    apply(WriteField::RiseSlope, &PageData::output, &OutputParameters::riseSlope);
-    apply(WriteField::FallSlope, &PageData::output, &OutputParameters::fallSlope);
-    apply(WriteField::SetpointLowLimit, &PageData::output, &OutputParameters::setpointLowLimit);
-    apply(WriteField::SetpointHighLimit, &PageData::output, &OutputParameters::setpointHighLimit);
-    apply(WriteField::AlarmReset, &PageData::output, &OutputParameters::alarmResetFlags);
-    apply(WriteField::ControlChannelCount, &PageData::global, &GlobalParameters::controlChannelCount);
-    apply(WriteField::ControlCycle, &PageData::global, &GlobalParameters::controlCycleS);
-    apply(WriteField::ParameterLock, &PageData::global, &GlobalParameters::parameterLock);
-    apply(WriteField::SampleMode, &PageData::global, &GlobalParameters::sampleMode);
-    apply(WriteField::DecimalPoint, &PageData::global, &GlobalParameters::decimalPoint);
-    if ((changes.writeFields & writeFieldBit(WriteField::RunState)) && changes.global.runStateWriteRequested)
-    {
-        page.global.runStateRaw = changes.global.runStateWriteValue;
-        page.global.runStateIsDocumented = true;
-    }
-}
-
-bool validAi8PageValues(const Ai8TemperatureControllerProtocol::PageData& data)
-{
-    using namespace Ai8TemperatureControllerProtocol;
-    return finiteAi8PageValues(data) &&
-           data.channel.setpointC >= -999.0 && data.channel.setpointC <= 3200.0 &&
-           data.channel.proportionalBand >= 0.0 && data.channel.proportionalBand <= 3200.0 &&
-           data.channel.integralTimeS >= 0.0 && data.channel.integralTimeS <= 3200.0 &&
-           data.channel.derivativeTimeS >= -327.6 && data.channel.derivativeTimeS <= 327.6 &&
-           data.channel.channelInputGroup >= 0 && data.channel.channelInputGroup <= 4 &&
-           data.channel.channelOutputGroupRaw >= 0 && data.channel.channelOutputGroupRaw <= 4 &&
-           data.channel.programNumber >= 0 && data.channel.programNumber <= 9999 &&
-           data.channel.workMode >= 0 && data.channel.workMode <= 5 &&
-           data.channel.manualOutputPercent >= 0.0 && data.channel.manualOutputPercent <= 100.0 &&
-           data.channel.highAlarmC >= -999.0 && data.channel.highAlarmC <= 3200.0 &&
-           data.channel.lowAlarmC >= -999.0 && data.channel.lowAlarmC <= 3200.0 &&
-           data.input.inputType >= 0 && data.input.inputType <= 51 &&
-           data.input.scaleLow >= -999.0 && data.input.scaleLow <= 3200.0 &&
-           data.input.scaleHigh >= -999.0 && data.input.scaleHigh <= 3200.0 &&
-           data.input.filter >= 0 && data.input.filter <= 999 &&
-           data.input.channelInputGroup >= 0 && data.input.channelInputGroup <= 4 &&
-           data.input.measurementOffset >= -999.0 && data.input.measurementOffset <= 3200.0 &&
-           data.input.correctionEntry >= 0 && data.input.correctionEntry <= 999 &&
-           data.output.controlAction >= 0 && data.output.controlAction <= 1 &&
-           data.output.deviationHighAlarm >= -999.0 && data.output.deviationHighAlarm <= 3200.0 &&
-           data.output.deviationLowAlarm >= -999.0 && data.output.deviationLowAlarm <= 3200.0 &&
-           data.output.hysteresis >= -999.0 && data.output.hysteresis <= 3200.0 &&
-           data.output.outputLowPercent >= 0 && data.output.outputLowPercent <= 100 &&
-           data.output.outputHighPercent >= 0 && data.output.outputHighPercent <= 105 &&
-           data.output.outputHighThreshold >= -999.0 && data.output.outputHighThreshold <= 3200.0 &&
-           data.output.riseSlope >= 0.0 && data.output.riseSlope <= 3200.0 &&
-           data.output.fallSlope >= 0.0 && data.output.fallSlope <= 3200.0 &&
-           data.output.setpointLowLimit >= -999.0 && data.output.setpointLowLimit <= 3200.0 &&
-           data.output.setpointHighLimit >= -999.0 && data.output.setpointHighLimit <= 3200.0 &&
-           data.output.alarmResetFlags >= 0 && data.output.alarmResetFlags <= 31 &&
-           data.global.address >= 1 && data.global.address <= 247 &&
-           isSupportedBaudRate(data.global.baudRate) &&
-           data.global.controlChannelCount >= 1 && data.global.controlChannelCount <= kChannelCount &&
-           data.global.controlCycleS >= 0.0 && data.global.controlCycleS <= 50.0 &&
-           data.global.sampleMode >= 0 && data.global.sampleMode <= 3 &&
-           data.global.decimalPoint >= 0 && data.global.decimalPoint <= 3 &&
-           (!data.global.runStateWriteRequested || isDocumentedRunState(data.global.runStateWriteValue));
-}
-
-bool validAi8Selection(const Ai8TemperatureControllerProtocol::Selection& selection)
-{
-    using namespace Ai8TemperatureControllerProtocol;
-    return selection.channel >= 1 && selection.channel <= kChannelCount &&
-           selection.inputGroup >= 1 && selection.inputGroup <= kParameterGroupCount &&
-           selection.outputGroup >= 1 && selection.outputGroup <= kParameterGroupCount;
-}
-
-bool validAi8Page(Ai8TemperatureControllerProtocol::Page page)
-{
-    return static_cast<int>(page) >= static_cast<int>(Ai8TemperatureControllerProtocol::Page::Channel) &&
-           static_cast<int>(page) <= static_cast<int>(Ai8TemperatureControllerProtocol::Page::Global);
-}
-
 void setAi8Error(CommandErrorCode *errorCode, QString *errorMessage,
                  CommandErrorCode code, const QString& message)
 {
@@ -453,7 +253,7 @@ void setAi8Error(CommandErrorCode *errorCode, QString *errorMessage,
 
 bool validTemperatureChannel(quint8 channel)
 {
-    return channel >= 1 && channel <= 2;
+    return channel == 1;
 }
 
 const std::map<uint8_t, std::vector<int>>& supportedRemoteEpsilonPacketRates()
@@ -614,28 +414,13 @@ void SkyDeviceManager::drainRawEvents()
                 emit hc2aRawResponseReceived(event.timestampUs, event.payload);
             }
             break;
-        case SkyDeviceId::Lidar:
-            if (lidar_.get() == event.collectorIdentity)
-            {
-                emit lidarRawFrameReceived(event.timestampUs, event.metadata, event.payload);
-            }
-            break;
-        case SkyDeviceId::Tec103Remote:
         case SkyDeviceId::Tec103InSitu:
         case SkyDeviceId::TemperatureController:
-            if ((event.deviceId == SkyDeviceId::Tec103Remote ? tec103_remote_ : temperature_controller_).get() == event.collectorIdentity)
+            if (temperature_controller_.get() == event.collectorIdentity)
             {
                 emit laserTemperatureControllerRawResponseReceived(event.timestampUs,
                                                                    event.metadata,
                                                                    event.payload);
-            }
-            break;
-        case SkyDeviceId::Ai8TemperatureController:
-            if (ai8_temperature_controller_.get() == event.collectorIdentity)
-            {
-                emit systemTemperatureControllerRawResponseReceived(event.timestampUs,
-                                                                    event.metadata,
-                                                                    event.payload);
             }
             break;
         case SkyDeviceId::WaveTcp:
@@ -688,8 +473,7 @@ void SkyDeviceManager::loadConfig(const SkyConfig& config)
     config_ = config;
     config_.normalizeEnvironmentalDevices();
     for (const auto id : {SkyDeviceId::Fpga, SkyDeviceId::Epsilon, SkyDeviceId::Ptb,
-                         SkyDeviceId::Hc2a, SkyDeviceId::Lidar, SkyDeviceId::TemperatureController, SkyDeviceId::Tec103Remote,
-                         SkyDeviceId::Ai8TemperatureController, SkyDeviceId::WaveTcp,
+                         SkyDeviceId::Hc2a, SkyDeviceId::TemperatureController, SkyDeviceId::WaveTcp,
                          SkyDeviceId::Bmp390, SkyDeviceId::Sht45}) {
         mutableStatus(id) = {id, deviceEnabled(config_, id) ? DeviceState::Disconnected : DeviceState::Disabled};
     }
@@ -738,7 +522,8 @@ void SkyDeviceManager::ensureFpgaBackend()
     fpga_backend_->setPreviewConfiguration(config_);
     fpga_backend_->setConfiguration(config_.fpga.configuration);
     connect(fpga_backend_.get(),&SkyFpgaBackend::tec103PortRequested,this,[this](int port,bool enabled) {
-        const int bit=1<<port;
+        if (port != 0) return;
+        const int bit = 1;
         auto& mask=config_.fpga.tec103StartupPorts;
         if (bool(mask&bit)==enabled) return;
         mask=enabled ? mask|bit : mask&~bit;
@@ -822,11 +607,10 @@ void SkyDeviceManager::invalidateFpgaMeasurements()
 {
     fpga_position_valid_ = fpga_velocity_valid_ = false;
     fpga_position_time_us_ = fpga_velocity_time_us_ = 0;
-    for (auto id : {SkyDeviceId::Epsilon,SkyDeviceId::Ptb,SkyDeviceId::Hc2a,SkyDeviceId::Lidar,SkyDeviceId::TemperatureController,SkyDeviceId::Ai8TemperatureController,SkyDeviceId::WaveTcp}) {
+    for (auto id : {SkyDeviceId::Epsilon,SkyDeviceId::Ptb,SkyDeviceId::Hc2a,SkyDeviceId::TemperatureController,SkyDeviceId::WaveTcp}) {
         invalidateDeviceData(id);
         setState(id, deviceEnabled(config_, id) ? DeviceState::Disconnected : DeviceState::Disabled);
     }
-    latest_ai8_temperature_controller_.measuredC.fill(std::numeric_limits<double>::quiet_NaN());
 }
 
 void SkyDeviceManager::acceptFpgaMeasurement(const FpgaSensor::AdaptedMeasurements& m)
@@ -834,6 +618,7 @@ void SkyDeviceManager::acceptFpgaMeasurement(const FpgaSensor::AdaptedMeasuremen
     if (config_.sensor_transport_path != SensorTransportPath::FpgaRelay ||
         !fpgaStatus().value("ready").toBool()) return;
     const auto& r = m.reading;
+    if (r.source < 0x40 || r.source > 0x44) return;
     const bool valid = r.validity.structure && r.validity.crc && r.validity.deviceOnline && r.validity.measurement;
     const auto timestamp = std::chrono::steady_clock::now();
     if (r.kind == FpgaSensor::SensorKind::Ptb210 && r.source == 0x40) {
@@ -844,9 +629,6 @@ void SkyDeviceManager::acceptFpgaMeasurement(const FpgaSensor::AdaptedMeasuremen
             data.temperature=*r.temperatureC;data.humidity=*r.humidityPct;data.valid=true;data.timestamp=timestamp;
         }
         setState(SkyDeviceId::Hc2a,valid?DeviceState::Connected:DeviceState::Error);handleHc2aData(data);
-    } else if (r.kind == FpgaSensor::SensorKind::Sdfm300) {
-        LidarData data; if (valid && r.distanceMm) { data.distance_m=*r.distanceMm/1000.;data.valid=true;data.timestamp=timestamp; }
-        setState(SkyDeviceId::Lidar, valid ? DeviceState::Connected : DeviceState::Error); handleLidarData(data);
     } else if (r.kind == FpgaSensor::SensorKind::Epsilon || r.kind == FpgaSensor::SensorKind::Bt982) {
         EpsilonData data = m.epsilon.value_or(EpsilonData{});
         fpga_position_valid_=m.epsilonPositionTime.has_value();
@@ -864,11 +646,8 @@ void SkyDeviceManager::acceptFpgaMeasurement(const FpgaSensor::AdaptedMeasuremen
         if (!fpga_position_valid_) data.latitude_deg=data.longitude_deg=data.height_m=std::numeric_limits<double>::quiet_NaN();
         if (!fpga_velocity_valid_) data.vel_n_mps=data.vel_e_mps=data.vel_d_mps=std::numeric_limits<float>::quiet_NaN();
         setState(SkyDeviceId::Epsilon, data.valid ? DeviceState::Connected : DeviceState::Error); handleEpsilonData(data);
-    } else if (r.kind == FpgaSensor::SensorKind::Ai8) {
-        if (m.ai8Live) {
-            setState(SkyDeviceId::Ai8TemperatureController, m.ai8Live->mainStatusValid ? DeviceState::Connected : DeviceState::Error);
-            handleAi8TemperatureControllerData(*m.ai8Live);
-        }
+    } else if (r.source != 0x43 && r.source != 0x44) {
+        return;
     }
     fpga_status_.rx_count++; fpga_status_.last_data_time_us=nowUs();
     emit fpgaSensorUpdated(r);
@@ -877,6 +656,11 @@ void SkyDeviceManager::acceptFpgaMeasurement(const FpgaSensor::AdaptedMeasuremen
 bool SkyDeviceManager::connectDevice(SkyDeviceId id, CommandErrorCode *errorCode, const QString& correlationId, const QString& sessionId)
 {
     ScopedLogContext scope({correlationId, sessionId});
+    if (id == SkyDeviceId::Lidar || id == SkyDeviceId::Tec103Remote ||
+        id == SkyDeviceId::Ai8TemperatureController) {
+        if (errorCode) *errorCode = CommandErrorCode::InvalidDeviceId;
+        return false;
+    }
     if (id == SkyDeviceId::Fpga || config_.sensor_transport_path == SensorTransportPath::FpgaRelay) {
         if (id != SkyDeviceId::Fpga && id != SkyDeviceId::All) {
             if (errorCode) *errorCode = CommandErrorCode::UnknownCommand; return false;
@@ -937,17 +721,11 @@ bool SkyDeviceManager::connectDevice(SkyDeviceId id, CommandErrorCode *errorCode
         return connectWaveTcp(errorCode);
     }
 
-    if (id == SkyDeviceId::Tec103Remote)
-        return connectSerialCollector(id, serialConfigFromTemperatureConfig(config_.tec103_remote), errorCode);
     if (id == SkyDeviceId::TemperatureController || id == SkyDeviceId::Tec103InSitu)
     {
         return connectSerialCollector(id, serialConfigFromTemperatureConfig(config_.temperature_controller), errorCode);
     }
 
-    if (id == SkyDeviceId::Ai8TemperatureController)
-    {
-        return connectSerialCollector(id, serialConfigFromTemperatureConfig(config_.ai8_temperature_controller), errorCode);
-    }
 
     if(id==SkyDeviceId::Bmp390||id==SkyDeviceId::Sht45) {
         internal_serial_->configure(id,id==SkyDeviceId::Bmp390?config_.bmp390:config_.sht45);
@@ -967,6 +745,11 @@ bool SkyDeviceManager::disconnectDeviceInternal(SkyDeviceId id,
                                                 CommandErrorCode *errorCode,
                                                 bool publishLog)
 {
+    if (id == SkyDeviceId::Lidar || id == SkyDeviceId::Tec103Remote ||
+        id == SkyDeviceId::Ai8TemperatureController) {
+        if (errorCode) *errorCode = CommandErrorCode::InvalidDeviceId;
+        return false;
+    }
     if (id == SkyDeviceId::All)
     {
         disconnectAll(publishLog);
@@ -996,18 +779,9 @@ bool SkyDeviceManager::disconnectDeviceInternal(SkyDeviceId id,
     case SkyDeviceId::Hc2a:
         stopCollector(hc2a_);
         break;
-    case SkyDeviceId::Lidar:
-        stopCollector(lidar_);
-        break;
-    case SkyDeviceId::Tec103Remote:
-        stopCollector(tec103_remote_);
-        break;
     case SkyDeviceId::Tec103InSitu:
     case SkyDeviceId::TemperatureController:
         stopCollector(temperature_controller_);
-        break;
-    case SkyDeviceId::Ai8TemperatureController:
-        stopCollector(ai8_temperature_controller_);
         break;
     case SkyDeviceId::WaveTcp:
     {
@@ -1042,6 +816,11 @@ bool SkyDeviceManager::disconnectDeviceInternal(SkyDeviceId id,
 bool SkyDeviceManager::reconnectDevice(SkyDeviceId id, CommandErrorCode *errorCode, const QString& correlationId, const QString& sessionId)
 {
     ScopedLogContext scope({correlationId, sessionId});
+    if (id == SkyDeviceId::Lidar || id == SkyDeviceId::Tec103Remote ||
+        id == SkyDeviceId::Ai8TemperatureController) {
+        if (errorCode) *errorCode = CommandErrorCode::InvalidDeviceId;
+        return false;
+    }
     if (id == SkyDeviceId::All)
     {
         reconnectAll(correlationId,sessionId);
@@ -1061,7 +840,7 @@ void SkyDeviceManager::connectAll(const QString& correlationId, const QString& s
         connectDevice(SkyDeviceId::Fpga, nullptr, correlationId, sessionId);
         return;
     }
-    for (SkyDeviceId id : {SkyDeviceId::Epsilon, SkyDeviceId::Ptb, SkyDeviceId::Hc2a, SkyDeviceId::Lidar, SkyDeviceId::TemperatureController, SkyDeviceId::Tec103Remote, SkyDeviceId::Ai8TemperatureController, SkyDeviceId::WaveTcp, SkyDeviceId::Bmp390, SkyDeviceId::Sht45})
+    for (SkyDeviceId id : {SkyDeviceId::Epsilon, SkyDeviceId::Ptb, SkyDeviceId::Hc2a, SkyDeviceId::TemperatureController, SkyDeviceId::WaveTcp, SkyDeviceId::Bmp390, SkyDeviceId::Sht45})
     {
         if (deviceEnabled(config_, id))
         {
@@ -1080,7 +859,7 @@ void SkyDeviceManager::disconnectAll(bool publishLogs)
     if (fpga_backend_) disconnectDeviceInternal(SkyDeviceId::Fpga, nullptr, publishLogs);
     disconnectDeviceInternal(SkyDeviceId::Bmp390,nullptr,publishLogs);
     disconnectDeviceInternal(SkyDeviceId::Sht45,nullptr,publishLogs);
-    for (SkyDeviceId id : {SkyDeviceId::Epsilon, SkyDeviceId::Ptb, SkyDeviceId::Hc2a, SkyDeviceId::Lidar, SkyDeviceId::TemperatureController, SkyDeviceId::Tec103Remote, SkyDeviceId::Ai8TemperatureController, SkyDeviceId::WaveTcp})
+    for (SkyDeviceId id : {SkyDeviceId::Epsilon, SkyDeviceId::Ptb, SkyDeviceId::Hc2a, SkyDeviceId::TemperatureController, SkyDeviceId::WaveTcp})
     {
         disconnectDeviceInternal(id, nullptr, publishLogs);
     }
@@ -1095,10 +874,6 @@ void SkyDeviceManager::reconnectAll(const QString& correlationId, const QString&
 
 void SkyDeviceManager::shutdown(bool publishLogs)
 {
-    if (ai8_page_worker_) {
-        ai8_page_worker_->requestInterruption();
-        ai8_page_worker_->wait();
-    }
     simulate_timer_.stop();
     simulate_data_ = false;
     disconnectAll(publishLogs);
@@ -1138,11 +913,11 @@ QVector<DeviceStatusItem> SkyDeviceManager::allStatuses() const
 {
     if (config_.sensor_transport_path == SensorTransportPath::FpgaRelay)
     {
-        return {fpga_status_,epsilon_status_,ptb_status_,hc2a_status_,lidar_status_,temperature_controller_status_,ai8_temperature_controller_status_,wave_tcp_status_};
+        return {fpga_status_,epsilon_status_,ptb_status_,hc2a_status_,temperature_controller_status_,wave_tcp_status_};
     }
     auto inSitu = temperature_controller_status_;
     inSitu.device_id = SkyDeviceId::Tec103InSitu;
-    return {epsilon_status_, ptb_status_, hc2a_status_, lidar_status_, inSitu, tec103_remote_status_, ai8_temperature_controller_status_, wave_tcp_status_,bmp390_status_,sht45_status_};
+    return {epsilon_status_, ptb_status_, hc2a_status_, inSitu, wave_tcp_status_,bmp390_status_,sht45_status_};
 }
 
 ApplyConfigResult SkyDeviceManager::applyConfig(const SkyConfig& requestedConfig, const QString& correlationId, const QString& sessionId)
@@ -1185,8 +960,7 @@ ApplyConfigResult SkyDeviceManager::applyConfig(const SkyConfig& requestedConfig
         (newConfig.sensor_transport_path == SensorTransportPath::FpgaRelay && !connectionActive(fpga_status_.state)))
     {
         for (const auto id : {SkyDeviceId::Epsilon, SkyDeviceId::Ptb, SkyDeviceId::Hc2a,
-                              SkyDeviceId::Lidar, SkyDeviceId::TemperatureController, SkyDeviceId::Tec103Remote,
-                              SkyDeviceId::Ai8TemperatureController, SkyDeviceId::WaveTcp,
+                              SkyDeviceId::TemperatureController, SkyDeviceId::WaveTcp,
                               SkyDeviceId::Bmp390, SkyDeviceId::Sht45})
         {
             setState(id, deviceEnabled(config_, id) ? DeviceState::Disconnected : DeviceState::Disabled);
@@ -1237,10 +1011,7 @@ ApplyConfigResult SkyDeviceManager::applyConfig(const SkyConfig& requestedConfig
     const bool hc2aReconfigured = reconfigureDevice(SkyDeviceId::Hc2a, diff.hc2a_changed);
     reconfigureDevice(SkyDeviceId::Bmp390, diff.bmp390_changed);
     reconfigureDevice(SkyDeviceId::Sht45, diff.sht45_changed);
-    const bool lidarReconfigured = reconfigureDevice(SkyDeviceId::Lidar, diff.lidar_changed);
     const bool temperatureControllerReconfigured = reconfigureDevice(SkyDeviceId::TemperatureController, diff.temperature_controller_changed);
-    const bool remoteTecReconfigured = reconfigureDevice(SkyDeviceId::Tec103Remote, diff.tec103_remote_changed);
-    const bool ai8TemperatureControllerReconfigured = reconfigureDevice(SkyDeviceId::Ai8TemperatureController, diff.ai8_temperature_controller_changed);
     const bool waveEndpointChanged = oldConfig.wave_tcp.enabled != newConfig.wave_tcp.enabled ||
         oldConfig.wave_tcp.host != newConfig.wave_tcp.host || oldConfig.wave_tcp.port != newConfig.wave_tcp.port;
     const bool waveReconfigured = reconfigureDevice(SkyDeviceId::WaveTcp, waveEndpointChanged);
@@ -1305,10 +1076,7 @@ ApplyConfigResult SkyDeviceManager::applyConfig(const SkyConfig& requestedConfig
     devices["epsilon"] = resultItem(diff.epsilon_changed, epsilonReconfigured, epsilon_status_);
     devices["ptb"] = resultItem(diff.ptb_changed, ptbReconfigured, ptb_status_);
     devices["hc2a"] = resultItem(diff.hc2a_changed, hc2aReconfigured, hc2a_status_);
-    devices["lidar"] = resultItem(diff.lidar_changed, lidarReconfigured, lidar_status_);
     devices["temperature_controller"] = resultItem(diff.temperature_controller_changed, temperatureControllerReconfigured, temperature_controller_status_);
-    devices["tec103_remote"] = resultItem(diff.tec103_remote_changed, remoteTecReconfigured, tec103_remote_status_);
-    devices["ai8_temperature_controller"] = resultItem(diff.ai8_temperature_controller_changed, ai8TemperatureControllerReconfigured, ai8_temperature_controller_status_);
     devices["wave_tcp"] = resultItem(diff.wave_tcp_changed, waveReconfigured, wave_tcp_status_);
 
     QJsonObject telemetry;
@@ -2034,13 +1802,13 @@ void SkyDeviceManager::rtcmWriterLoop(QString port, int baudRate, quint64 genera
 
 bool SkyDeviceManager::setTemperatureTarget(quint8 channel, double celsius, CommandErrorCode *errorCode)
 {
-    if (channel < 1 || channel > 2) {
+    if (channel != 1) {
         if (errorCode) *errorCode = CommandErrorCode::InvalidPayload;
         return false;
     }
-    const auto endpointState = channel == 2 ? tec103_remote_status_.state : temperature_controller_status_.state;
-    const auto& collector = channel == 2 ? tec103_remote_ : temperature_controller_;
-    auto& sample = tec_samples_[channel - 1];
+    const auto endpointState = temperature_controller_status_.state;
+    const auto& collector = temperature_controller_;
+    auto& sample = tec_sample_;
     if (simulate_data_ && endpointState == DeviceState::Connected)
     {
         TemperatureControllerChannelData *simulated = simulatedTemperatureChannel(sample, 1);
@@ -2061,13 +1829,13 @@ bool SkyDeviceManager::setTemperatureTarget(quint8 channel, double celsius, Comm
 
 bool SkyDeviceManager::setTemperatureOutputEnabled(quint8 channel, bool enabled, CommandErrorCode *errorCode)
 {
-    if (channel < 1 || channel > 2) {
+    if (channel != 1) {
         if (errorCode) *errorCode = CommandErrorCode::InvalidPayload;
         return false;
     }
-    const auto endpointState = channel == 2 ? tec103_remote_status_.state : temperature_controller_status_.state;
-    const auto& collector = channel == 2 ? tec103_remote_ : temperature_controller_;
-    auto& sample = tec_samples_[channel - 1];
+    const auto endpointState = temperature_controller_status_.state;
+    const auto& collector = temperature_controller_;
+    auto& sample = tec_sample_;
     if (simulate_data_ && endpointState == DeviceState::Connected)
     {
         TemperatureControllerChannelData *simulated = simulatedTemperatureChannel(sample, 1);
@@ -2088,13 +1856,13 @@ bool SkyDeviceManager::setTemperatureOutputEnabled(quint8 channel, bool enabled,
 
 bool SkyDeviceManager::setTemperatureOutputMode(quint8 channel, quint16 mode, CommandErrorCode *errorCode)
 {
-    if (channel < 1 || channel > 2) {
+    if (channel != 1) {
         if (errorCode) *errorCode = CommandErrorCode::InvalidPayload;
         return false;
     }
-    const auto endpointState = channel == 2 ? tec103_remote_status_.state : temperature_controller_status_.state;
-    const auto& collector = channel == 2 ? tec103_remote_ : temperature_controller_;
-    auto& sample = tec_samples_[channel - 1];
+    const auto endpointState = temperature_controller_status_.state;
+    const auto& collector = temperature_controller_;
+    auto& sample = tec_sample_;
     if (simulate_data_ && endpointState == DeviceState::Connected)
     {
         TemperatureControllerChannelData *simulated = simulatedTemperatureChannel(sample, 1);
@@ -2115,13 +1883,13 @@ bool SkyDeviceManager::setTemperatureOutputMode(quint8 channel, quint16 mode, Co
 
 bool SkyDeviceManager::setTemperatureMaxOutputPercent(quint8 channel, quint16 percent, CommandErrorCode *errorCode)
 {
-    if (channel < 1 || channel > 2) {
+    if (channel != 1) {
         if (errorCode) *errorCode = CommandErrorCode::InvalidPayload;
         return false;
     }
-    const auto endpointState = channel == 2 ? tec103_remote_status_.state : temperature_controller_status_.state;
-    const auto& collector = channel == 2 ? tec103_remote_ : temperature_controller_;
-    auto& sample = tec_samples_[channel - 1];
+    const auto endpointState = temperature_controller_status_.state;
+    const auto& collector = temperature_controller_;
+    auto& sample = tec_sample_;
     if (simulate_data_ && endpointState == DeviceState::Connected)
     {
         TemperatureControllerChannelData *simulated = simulatedTemperatureChannel(sample, 1);
@@ -2142,13 +1910,13 @@ bool SkyDeviceManager::setTemperatureMaxOutputPercent(quint8 channel, quint16 pe
 
 bool SkyDeviceManager::setTemperaturePid(quint8 channel, quint32 kp, quint32 ki, quint32 kd, CommandErrorCode *errorCode)
 {
-    if (channel < 1 || channel > 2) {
+    if (channel != 1) {
         if (errorCode) *errorCode = CommandErrorCode::InvalidPayload;
         return false;
     }
-    const auto endpointState = channel == 2 ? tec103_remote_status_.state : temperature_controller_status_.state;
-    const auto& collector = channel == 2 ? tec103_remote_ : temperature_controller_;
-    auto& sample = tec_samples_[channel - 1];
+    const auto endpointState = temperature_controller_status_.state;
+    const auto& collector = temperature_controller_;
+    auto& sample = tec_sample_;
     if (simulate_data_ && endpointState == DeviceState::Connected)
     {
         TemperatureControllerChannelData *simulated = simulatedTemperatureChannel(sample, 1);
@@ -2174,13 +1942,13 @@ bool SkyDeviceManager::setTemperaturePid(quint8 channel, quint32 kp, quint32 ki,
 
 bool SkyDeviceManager::setTemperatureAutoPid(quint8 channel, quint16 mode, CommandErrorCode *errorCode)
 {
-    if (channel < 1 || channel > 2) {
+    if (channel != 1) {
         if (errorCode) *errorCode = CommandErrorCode::InvalidPayload;
         return false;
     }
-    const auto endpointState = channel == 2 ? tec103_remote_status_.state : temperature_controller_status_.state;
-    const auto& collector = channel == 2 ? tec103_remote_ : temperature_controller_;
-    auto& sample = tec_samples_[channel - 1];
+    const auto endpointState = temperature_controller_status_.state;
+    const auto& collector = temperature_controller_;
+    auto& sample = tec_sample_;
     if (simulate_data_ && endpointState == DeviceState::Connected)
     {
         TemperatureControllerChannelData *simulated = simulatedTemperatureChannel(sample, 1);
@@ -2201,13 +1969,13 @@ bool SkyDeviceManager::setTemperatureAutoPid(quint8 channel, quint16 mode, Comma
 
 bool SkyDeviceManager::setTemperatureOvertempUpper(quint8 channel, double celsius, CommandErrorCode *errorCode)
 {
-    if (channel < 1 || channel > 2) {
+    if (channel != 1) {
         if (errorCode) *errorCode = CommandErrorCode::InvalidPayload;
         return false;
     }
-    const auto endpointState = channel == 2 ? tec103_remote_status_.state : temperature_controller_status_.state;
-    const auto& collector = channel == 2 ? tec103_remote_ : temperature_controller_;
-    auto& sample = tec_samples_[channel - 1];
+    const auto endpointState = temperature_controller_status_.state;
+    const auto& collector = temperature_controller_;
+    auto& sample = tec_sample_;
     if (simulate_data_ && endpointState == DeviceState::Connected)
     {
         TemperatureControllerChannelData *simulated = simulatedTemperatureChannel(sample, 1);
@@ -2228,13 +1996,13 @@ bool SkyDeviceManager::setTemperatureOvertempUpper(quint8 channel, double celsiu
 
 bool SkyDeviceManager::setTemperatureOvertempLower(quint8 channel, double celsius, CommandErrorCode *errorCode)
 {
-    if (channel < 1 || channel > 2) {
+    if (channel != 1) {
         if (errorCode) *errorCode = CommandErrorCode::InvalidPayload;
         return false;
     }
-    const auto endpointState = channel == 2 ? tec103_remote_status_.state : temperature_controller_status_.state;
-    const auto& collector = channel == 2 ? tec103_remote_ : temperature_controller_;
-    auto& sample = tec_samples_[channel - 1];
+    const auto endpointState = temperature_controller_status_.state;
+    const auto& collector = temperature_controller_;
+    auto& sample = tec_sample_;
     if (simulate_data_ && endpointState == DeviceState::Connected)
     {
         TemperatureControllerChannelData *simulated = simulatedTemperatureChannel(sample, 1);
@@ -2255,13 +2023,13 @@ bool SkyDeviceManager::setTemperatureOvertempLower(quint8 channel, double celsiu
 
 bool SkyDeviceManager::setTemperatureSlope(quint8 channel, double celsiusPerSecond, CommandErrorCode *errorCode)
 {
-    if (channel < 1 || channel > 2) {
+    if (channel != 1) {
         if (errorCode) *errorCode = CommandErrorCode::InvalidPayload;
         return false;
     }
-    const auto endpointState = channel == 2 ? tec103_remote_status_.state : temperature_controller_status_.state;
-    const auto& collector = channel == 2 ? tec103_remote_ : temperature_controller_;
-    auto& sample = tec_samples_[channel - 1];
+    const auto endpointState = temperature_controller_status_.state;
+    const auto& collector = temperature_controller_;
+    auto& sample = tec_sample_;
     if (simulate_data_ && endpointState == DeviceState::Connected)
     {
         TemperatureControllerChannelData *simulated = simulatedTemperatureChannel(sample, 1);
@@ -2282,13 +2050,13 @@ bool SkyDeviceManager::setTemperatureSlope(quint8 channel, double celsiusPerSeco
 
 bool SkyDeviceManager::setTemperatureStartupDelay(quint8 channel, quint16 seconds, CommandErrorCode *errorCode)
 {
-    if (channel < 1 || channel > 2) {
+    if (channel != 1) {
         if (errorCode) *errorCode = CommandErrorCode::InvalidPayload;
         return false;
     }
-    const auto endpointState = channel == 2 ? tec103_remote_status_.state : temperature_controller_status_.state;
-    const auto& collector = channel == 2 ? tec103_remote_ : temperature_controller_;
-    auto& sample = tec_samples_[channel - 1];
+    const auto endpointState = temperature_controller_status_.state;
+    const auto& collector = temperature_controller_;
+    auto& sample = tec_sample_;
     if (simulate_data_ && endpointState == DeviceState::Connected)
     {
         TemperatureControllerChannelData *simulated = simulatedTemperatureChannel(sample, 1);
@@ -2309,13 +2077,13 @@ bool SkyDeviceManager::setTemperatureStartupDelay(quint8 channel, quint16 second
 
 bool SkyDeviceManager::setTemperatureControllerMode(quint16 mode, CommandErrorCode *errorCode, quint8 channel)
 {
-    if (channel < 1 || channel > 2) {
+    if (channel != 1) {
         if (errorCode) *errorCode = CommandErrorCode::InvalidPayload;
         return false;
     }
-    const auto endpointState = channel == 2 ? tec103_remote_status_.state : temperature_controller_status_.state;
-    const auto& collector = channel == 2 ? tec103_remote_ : temperature_controller_;
-    auto& sample = tec_samples_[channel - 1];
+    const auto endpointState = temperature_controller_status_.state;
+    const auto& collector = temperature_controller_;
+    auto& sample = tec_sample_;
     if (simulate_data_ && endpointState == DeviceState::Connected)
     {
         const bool ok = mode <= 2;
@@ -2336,13 +2104,13 @@ bool SkyDeviceManager::setTemperatureControllerMode(quint16 mode, CommandErrorCo
 
 bool SkyDeviceManager::setTemperatureDeviceAddress(quint16 address, CommandErrorCode *errorCode, quint8 channel)
 {
-    if (channel < 1 || channel > 2) {
+    if (channel != 1) {
         if (errorCode) *errorCode = CommandErrorCode::InvalidPayload;
         return false;
     }
-    const auto endpointState = channel == 2 ? tec103_remote_status_.state : temperature_controller_status_.state;
-    const auto& collector = channel == 2 ? tec103_remote_ : temperature_controller_;
-    auto& sample = tec_samples_[channel - 1];
+    const auto endpointState = temperature_controller_status_.state;
+    const auto& collector = temperature_controller_;
+    auto& sample = tec_sample_;
     if (simulate_data_ && endpointState == DeviceState::Connected)
     {
         const bool ok = address >= 1 && address <= 247;
@@ -2350,7 +2118,7 @@ bool SkyDeviceManager::setTemperatureDeviceAddress(quint16 address, CommandError
         if (ok)
         {
             sample.device_address = address;
-            (channel == 2 ? config_.tec103_remote : config_.temperature_controller).slave_address = address;
+            config_.temperature_controller.slave_address = address;
         }
         if (errorCode) *errorCode = ok ? CommandErrorCode::Ok : CommandErrorCode::InvalidPayload;
         return ok;
@@ -2363,7 +2131,7 @@ bool SkyDeviceManager::setTemperatureDeviceAddress(quint16 address, CommandError
     const bool ok = collector->setDeviceAddress(address);
     if (ok)
     {
-        (channel == 2 ? config_.tec103_remote : config_.temperature_controller).slave_address = static_cast<int>(address);
+        config_.temperature_controller.slave_address = static_cast<int>(address);
     }
     if (errorCode) *errorCode = ok ? CommandErrorCode::Ok : CommandErrorCode::ConfigApplyFailed;
     return ok;
@@ -2371,13 +2139,13 @@ bool SkyDeviceManager::setTemperatureDeviceAddress(quint16 address, CommandError
 
 bool SkyDeviceManager::setTemperatureRs485Baud(quint16 baudIndex, CommandErrorCode *errorCode, quint8 channel)
 {
-    if (channel < 1 || channel > 2) {
+    if (channel != 1) {
         if (errorCode) *errorCode = CommandErrorCode::InvalidPayload;
         return false;
     }
-    const auto endpointState = channel == 2 ? tec103_remote_status_.state : temperature_controller_status_.state;
-    const auto& collector = channel == 2 ? tec103_remote_ : temperature_controller_;
-    auto& sample = tec_samples_[channel - 1];
+    const auto endpointState = temperature_controller_status_.state;
+    const auto& collector = temperature_controller_;
+    auto& sample = tec_sample_;
     if (simulate_data_ && endpointState == DeviceState::Connected)
     {
         const bool ok = baudIndex <= 7;
@@ -2385,7 +2153,7 @@ bool SkyDeviceManager::setTemperatureRs485Baud(quint16 baudIndex, CommandErrorCo
         if (ok)
         {
             sample.rs485_baud_index = baudIndex;
-            (channel == 2 ? config_.tec103_remote : config_.temperature_controller).baud_rate = temperatureRs485BaudRateForIndex(baudIndex);
+            config_.temperature_controller.baud_rate = temperatureRs485BaudRateForIndex(baudIndex);
         }
         if (errorCode) *errorCode = ok ? CommandErrorCode::Ok : CommandErrorCode::InvalidPayload;
         return ok;
@@ -2398,7 +2166,7 @@ bool SkyDeviceManager::setTemperatureRs485Baud(quint16 baudIndex, CommandErrorCo
     const bool ok = collector->setRs485BaudIndex(baudIndex);
     if (ok)
     {
-        (channel == 2 ? config_.tec103_remote : config_.temperature_controller).baud_rate = temperatureRs485BaudRateForIndex(baudIndex);
+        config_.temperature_controller.baud_rate = temperatureRs485BaudRateForIndex(baudIndex);
     }
     if (errorCode) *errorCode = ok ? CommandErrorCode::Ok : CommandErrorCode::ConfigApplyFailed;
     return ok;
@@ -2406,13 +2174,13 @@ bool SkyDeviceManager::setTemperatureRs485Baud(quint16 baudIndex, CommandErrorCo
 
 bool SkyDeviceManager::setTemperatureOvertempOutputMode(quint16 mode, CommandErrorCode *errorCode, quint8 channel)
 {
-    if (channel < 1 || channel > 2) {
+    if (channel != 1) {
         if (errorCode) *errorCode = CommandErrorCode::InvalidPayload;
         return false;
     }
-    const auto endpointState = channel == 2 ? tec103_remote_status_.state : temperature_controller_status_.state;
-    const auto& collector = channel == 2 ? tec103_remote_ : temperature_controller_;
-    auto& sample = tec_samples_[channel - 1];
+    const auto endpointState = temperature_controller_status_.state;
+    const auto& collector = temperature_controller_;
+    auto& sample = tec_sample_;
     if (simulate_data_ && endpointState == DeviceState::Connected)
     {
         const bool ok = mode <= 1;
@@ -2433,14 +2201,18 @@ bool SkyDeviceManager::setTemperatureOvertempOutputMode(quint16 mode, CommandErr
 
 bool SkyDeviceManager::setTemperatureSensorConfig(const TemperatureControllerCommand& command, CommandErrorCode *errorCode)
 {
+    if (command.device_id != SkyDeviceId::TemperatureController && command.device_id != SkyDeviceId::Tec103InSitu) {
+        if (errorCode) *errorCode = CommandErrorCode::InvalidDeviceId;
+        return false;
+    }
     const auto channel = command.channel;
-    if (channel < 1 || channel > 2) {
+    if (channel != 1) {
         if (errorCode) *errorCode = CommandErrorCode::InvalidPayload;
         return false;
     }
-    const auto endpointState = channel == 2 ? tec103_remote_status_.state : temperature_controller_status_.state;
-    const auto& collector = channel == 2 ? tec103_remote_ : temperature_controller_;
-    auto& sample = tec_samples_[channel - 1];
+    const auto endpointState = temperature_controller_status_.state;
+    const auto& collector = temperature_controller_;
+    auto& sample = tec_sample_;
     if (simulate_data_ && endpointState == DeviceState::Connected)
     {
         TemperatureControllerChannelData *simulated = simulatedTemperatureChannel(sample, 1);
@@ -2487,7 +2259,9 @@ void SkyDeviceManager::completeTemperatureOperation(const CommandMessage& comman
     if (result != CommandErrorCode::Ok) return;
     TemperatureControllerCommand request;
     if (!TelemetryCodec::parseTemperatureControllerCommand(command.payload, request)) return;
-    auto& config = request.device_id == SkyDeviceId::Tec103Remote ? config_.tec103_remote : config_.temperature_controller;
+    if (request.channel != 1 || (request.device_id != SkyDeviceId::TemperatureController &&
+        request.device_id != SkyDeviceId::Tec103InSitu)) return;
+    auto& config = config_.temperature_controller;
     if (command.command_id == CommandId::SetTemperatureDeviceAddress) config.slave_address = request.device_address;
     else if (command.command_id == CommandId::SetTemperatureRs485Baud)
         config.baud_rate = temperatureRs485BaudRateForIndex(request.rs485_baud_index);
@@ -2499,19 +2273,19 @@ void SkyDeviceManager::completeTemperatureOperation(const CommandMessage& comman
 
 bool SkyDeviceManager::restoreTemperatureFactoryDefaults(CommandErrorCode *errorCode, quint8 channel)
 {
-    if (channel < 1 || channel > 2) {
+    if (channel != 1) {
         if (errorCode) *errorCode = CommandErrorCode::InvalidPayload;
         return false;
     }
-    const auto endpointState = channel == 2 ? tec103_remote_status_.state : temperature_controller_status_.state;
-    const auto& collector = channel == 2 ? tec103_remote_ : temperature_controller_;
-    auto& sample = tec_samples_[channel - 1];
+    const auto endpointState = temperature_controller_status_.state;
+    const auto& collector = temperature_controller_;
+    auto& sample = tec_sample_;
     if (simulate_data_ && endpointState == DeviceState::Connected)
     {
         sample = TemperatureControllerData();
         initializeSimulatedTemperatureController(sample);
-        (channel == 2 ? config_.tec103_remote : config_.temperature_controller).slave_address = 1;
-        (channel == 2 ? config_.tec103_remote : config_.temperature_controller).baud_rate = 9600;
+        config_.temperature_controller.slave_address = 1;
+        config_.temperature_controller.baud_rate = 9600;
         if (errorCode) *errorCode = CommandErrorCode::Ok;
         return true;
     }
@@ -2523,8 +2297,8 @@ bool SkyDeviceManager::restoreTemperatureFactoryDefaults(CommandErrorCode *error
     const bool ok = collector->restoreFactoryDefaults();
     if (ok)
     {
-        (channel == 2 ? config_.tec103_remote : config_.temperature_controller).slave_address = 1;
-        (channel == 2 ? config_.tec103_remote : config_.temperature_controller).baud_rate = 9600;
+        config_.temperature_controller.slave_address = 1;
+        config_.temperature_controller.baud_rate = 9600;
         collector->setSlaveAddress(1);
     }
     if (errorCode) *errorCode = ok ? CommandErrorCode::Ok : CommandErrorCode::ConfigApplyFailed;
@@ -2534,57 +2308,7 @@ bool SkyDeviceManager::restoreTemperatureFactoryDefaults(CommandErrorCode *error
 void SkyDeviceManager::submitFpgaAi8Page(const Ai8TemperatureControllerProtocol::PageData& page,
                                          bool write, Ai8PageCompletion completion)
 {
-    using namespace Ground::Devices;
-    const auto status = fpgaStatus();
-    if (!validAi8Page(page.page) || !validAi8Selection(page.selection) ||
-        (write && (!Ai8TemperatureControllerProtocol::validWriteFields(page) || !validAi8PageValues(page)))) {
-        completion(CommandErrorCode::InvalidPayload, QStringLiteral("Invalid AI-8 parameter page."), {});
-        return;
-    }
-    if (!fpga_backend_ || !status.value("ready").toBool()) {
-        completion(CommandErrorCode::DeviceNotConnected, QStringLiteral("FPGA is not ready."), {});
-        return;
-    }
-    if (!(status.value("extensions").toInt() & FpgaExtensions::Ai8Parameters)) {
-        completion(CommandErrorCode::UnknownCommand, QStringLiteral("FPGA firmware does not support AI-8 parameter pages."), {});
-        return;
-    }
-    if (!(status.value("registers").toObject().value(QString::number(0x6604)).toInt() & 1)) {
-        completion(CommandErrorCode::DeviceNotConnected, QStringLiteral("FPGA AI-8 is disabled."), {});
-        return;
-    }
-    if (ai8_page_worker_ && ai8_page_worker_->isRunning()) {
-        completion(CommandErrorCode::DeviceOperationBusy, QStringLiteral("AI-8 page operation in progress."), {});
-        return;
-    }
-    auto code = std::make_shared<CommandErrorCode>(CommandErrorCode::Ok);
-    QPointer<SkyFpgaBackend> backend(fpga_backend_.get());
-    auto call = makeFpgaInstrumentCall(this, [backend, code](const QJsonObject& request, FpgaInstrumentReply reply) {
-        if (!backend) {
-            *code = CommandErrorCode::DeviceNotConnected;
-            reply({{"ok", false}, {"detail", QStringLiteral("FPGA disconnected during the page operation.")}});
-            return;
-        }
-        backend->submit(request, [code, reply = std::move(reply)](CommandErrorCode error, QString detail, QJsonObject status) {
-            *code = error;
-            if (error == CommandErrorCode::Ok) reply(status.value("operation_result").toObject());
-            else {
-                const auto opResult = status.value("operation_result").toObject();
-                const bool applyFailed = error == CommandErrorCode::ConfigApplyFailed;
-                reply({{"ok", false}, {"detail", detail}, {"retryable_read", applyFailed && opResult.value("retryable_read").toBool()},
-                       {"retryable_verify", applyFailed && opResult.value("retryable_verify").toBool()}});
-            }
-        });
-    });
-    auto result = std::make_shared<LocalAi8OperationResult>();
-    ai8_page_worker_.reset(QThread::create([call, page, write, result] {
-        *result = write ? writeFpgaAi8Page(call, page) : readFpgaAi8Page(call, page.page, page.selection);
-    }));
-    connect(ai8_page_worker_.get(), &QThread::finished, this, [result, code, done = std::move(completion)] {
-        done(result->success ? CommandErrorCode::Ok : (*code == CommandErrorCode::Ok ? CommandErrorCode::ConfigApplyFailed : *code),
-             result->message, result->data);
-    });
-    ai8_page_worker_->start();
+    if (completion) completion(CommandErrorCode::InvalidDeviceId, QStringLiteral("Unsupported device"), {});
 }
 
 bool SkyDeviceManager::readAi8Page(Ai8TemperatureControllerProtocol::Page page,
@@ -2593,52 +2317,8 @@ bool SkyDeviceManager::readAi8Page(Ai8TemperatureControllerProtocol::Page page,
                                    CommandErrorCode *errorCode,
                                    QString *errorMessage)
 {
-    if (config_.sensor_transport_path == SensorTransportPath::FpgaRelay) { setAi8Error(errorCode,errorMessage,CommandErrorCode::UnknownCommand,
-        QStringLiteral("FPGA pages require asynchronous submission."));return false; }
-    if (!validAi8Page(page) || !validAi8Selection(selection))
-    {
-        setAi8Error(errorCode, errorMessage, CommandErrorCode::InvalidPayload,
-                    QStringLiteral("AI-8 page or selection is invalid."));
-        return false;
-    }
-    if (ai8_temperature_controller_status_.state != DeviceState::Connected)
-    {
-        setAi8Error(errorCode, errorMessage, CommandErrorCode::DeviceNotConnected,
-                    QStringLiteral("AI-8 is not connected."));
-        return false;
-    }
-    if (simulate_data_)
-    {
-        if (!simulated_ai8_pages_initialized_)
-        {
-            initializeSimulatedAi8State(simulated_ai8_channels_,
-                                        simulated_ai8_inputs_,
-                                        simulated_ai8_outputs_,
-                                        simulated_ai8_global_);
-            simulated_ai8_pages_initialized_ = true;
-        }
-        data = simulatedAi8Page(page,
-                                selection,
-                                simulated_ai8_channels_,
-                                simulated_ai8_inputs_,
-                                simulated_ai8_outputs_,
-                                simulated_ai8_global_);
-        setAi8Error(errorCode, errorMessage, CommandErrorCode::Ok,
-                    QStringLiteral("AI-8 parameters were read from simulation."));
-        return true;
-    }
-    if (!ai8_temperature_controller_ || !ai8_temperature_controller_->isRunning())
-    {
-        setAi8Error(errorCode, errorMessage, CommandErrorCode::DeviceNotConnected,
-                    QStringLiteral("AI-8 collector is not running."));
-        return false;
-    }
-    QString collectorError;
-    const bool ok = ai8_temperature_controller_->readPage(page, selection, data, &collectorError);
-    setAi8Error(errorCode, errorMessage,
-                ok ? CommandErrorCode::Ok : CommandErrorCode::ConfigApplyFailed,
-                ok ? QStringLiteral("AI-8 parameters were read.") : collectorError);
-    return ok;
+    setAi8Error(errorCode, errorMessage, CommandErrorCode::InvalidDeviceId, QStringLiteral("Unsupported device"));
+    return false;
 }
 
 bool SkyDeviceManager::writeAi8Page(const Ai8TemperatureControllerProtocol::PageData& requested,
@@ -2646,91 +2326,8 @@ bool SkyDeviceManager::writeAi8Page(const Ai8TemperatureControllerProtocol::Page
                                     CommandErrorCode *errorCode,
                                     QString *errorMessage)
 {
-    if (config_.sensor_transport_path == SensorTransportPath::FpgaRelay) { setAi8Error(errorCode,errorMessage,CommandErrorCode::UnknownCommand,
-        QStringLiteral("FPGA pages require asynchronous submission."));return false; }
-    if (!validAi8Page(requested.page) || !validAi8Selection(requested.selection) ||
-        !Ai8TemperatureControllerProtocol::validWriteFields(requested) || !validAi8PageValues(requested))
-    {
-        setAi8Error(errorCode, errorMessage, CommandErrorCode::InvalidPayload,
-                    QStringLiteral("AI-8 page values are invalid."));
-        return false;
-    }
-    if (ai8_temperature_controller_status_.state != DeviceState::Connected)
-    {
-        setAi8Error(errorCode, errorMessage, CommandErrorCode::DeviceNotConnected,
-                    QStringLiteral("AI-8 is not connected."));
-        return false;
-    }
-    if (simulate_data_)
-    {
-        if (!simulated_ai8_pages_initialized_)
-        {
-            initializeSimulatedAi8State(simulated_ai8_channels_,
-                                        simulated_ai8_inputs_,
-                                        simulated_ai8_outputs_,
-                                        simulated_ai8_global_);
-            simulated_ai8_pages_initialized_ = true;
-        }
-        auto effective = requested;
-        if (requested.writeFields)
-        {
-            effective = simulatedAi8Page(requested.page, requested.selection, simulated_ai8_channels_,
-                                         simulated_ai8_inputs_, simulated_ai8_outputs_, simulated_ai8_global_);
-            applySimulatedAi8Changes(effective, requested);
-            using namespace Ai8TemperatureControllerProtocol;
-            if ((requested.writeFields & writeFieldBit(WriteField::ManualOutput)) && effective.channel.workMode != 3)
-            {
-                setAi8Error(errorCode, errorMessage, CommandErrorCode::ConfigApplyFailed,
-                            QStringLiteral("Manual output requires manual work mode."));
-                return false;
-            }
-        }
-        switch (requested.page)
-        {
-        case Ai8TemperatureControllerProtocol::Page::Channel:
-            effective.channel.displayedSetpointC = effective.channel.setpointC;
-            simulated_ai8_channels_[static_cast<size_t>(requested.selection.channel - 1)] = effective.channel;
-            break;
-        case Ai8TemperatureControllerProtocol::Page::InputGroup:
-            simulated_ai8_inputs_[static_cast<size_t>(requested.selection.inputGroup - 1)] = effective.input;
-            break;
-        case Ai8TemperatureControllerProtocol::Page::OutputGroup:
-            simulated_ai8_outputs_[static_cast<size_t>(requested.selection.outputGroup - 1)] = effective.output;
-            break;
-        case Ai8TemperatureControllerProtocol::Page::Global:
-            simulated_ai8_global_ = effective.global;
-            break;
-        }
-        confirmed = simulatedAi8Page(requested.page,
-                                     requested.selection,
-                                     simulated_ai8_channels_,
-                                     simulated_ai8_inputs_,
-                                     simulated_ai8_outputs_,
-                                     simulated_ai8_global_);
-        setAi8Error(errorCode, errorMessage, CommandErrorCode::Ok,
-                    QStringLiteral("AI-8 parameters were written and read back from simulation."));
-        return true;
-    }
-    if (!ai8_temperature_controller_ || !ai8_temperature_controller_->isRunning())
-    {
-        setAi8Error(errorCode, errorMessage, CommandErrorCode::DeviceNotConnected,
-                    QStringLiteral("AI-8 collector is not running."));
-        return false;
-    }
-    QString collectorError;
-    if (!ai8_temperature_controller_->writePage(requested, &collectorError))
-    {
-        setAi8Error(errorCode, errorMessage, CommandErrorCode::ConfigApplyFailed, collectorError);
-        return false;
-    }
-    const bool ok = ai8_temperature_controller_->readPage(requested.page,
-                                                           requested.selection,
-                                                           confirmed,
-                                                           &collectorError);
-    setAi8Error(errorCode, errorMessage,
-                ok ? CommandErrorCode::Ok : CommandErrorCode::ConfigApplyFailed,
-                ok ? QStringLiteral("AI-8 parameters were written and read back.") : collectorError);
-    return ok;
+    setAi8Error(errorCode, errorMessage, CommandErrorCode::InvalidDeviceId, QStringLiteral("Unsupported device"));
+    return false;
 }
 
 bool SkyDeviceManager::restoreAi8FactoryDefaults(Ai8TemperatureControllerProtocol::Page page,
@@ -2739,40 +2336,8 @@ bool SkyDeviceManager::restoreAi8FactoryDefaults(Ai8TemperatureControllerProtoco
                                                  CommandErrorCode *errorCode,
                                                  QString *errorMessage)
 {
-    if (config_.sensor_transport_path == SensorTransportPath::FpgaRelay) { setAi8Error(errorCode,errorMessage,CommandErrorCode::UnknownCommand,
-        QStringLiteral("Unsupported: VLP1 does not expose AI8 factory reset."));return false; }
-    if (!validAi8Page(page) || !validAi8Selection(selection))
-    {
-        setAi8Error(errorCode, errorMessage, CommandErrorCode::InvalidPayload,
-                    QStringLiteral("AI-8 page or selection is invalid."));
-        return false;
-    }
-    if (ai8_temperature_controller_status_.state != DeviceState::Connected)
-    {
-        setAi8Error(errorCode, errorMessage, CommandErrorCode::DeviceNotConnected,
-                    QStringLiteral("AI-8 is not connected."));
-        return false;
-    }
-    if (!simulate_data_)
-    {
-        setAi8Error(errorCode, errorMessage, CommandErrorCode::ConfigApplyFailed,
-                    QStringLiteral("AI-8 factory reset is not supported by the collector."));
-        return false;
-    }
-    initializeSimulatedAi8State(simulated_ai8_channels_,
-                                simulated_ai8_inputs_,
-                                simulated_ai8_outputs_,
-                                simulated_ai8_global_);
-    simulated_ai8_pages_initialized_ = true;
-    data = simulatedAi8Page(page,
-                            selection,
-                            simulated_ai8_channels_,
-                            simulated_ai8_inputs_,
-                            simulated_ai8_outputs_,
-                            simulated_ai8_global_);
-    setAi8Error(errorCode, errorMessage, CommandErrorCode::Ok,
-                QStringLiteral("AI-8 simulation parameters were restored to factory defaults."));
-    return true;
+    setAi8Error(errorCode, errorMessage, CommandErrorCode::InvalidDeviceId, QStringLiteral("Unsupported device"));
+    return false;
 }
 
 EpsilonData SkyDeviceManager::latestEpsilon() const
@@ -3048,19 +2613,6 @@ void SkyDeviceManager::generateSimulatedData()
         emit hc2aDataUpdated(latest_hc2a_);
     }
 
-    if (lidar_status_.state == DeviceState::Connected)
-    {
-        latest_lidar_.valid = true;
-        latest_lidar_.timestamp = timestamp;
-        latest_lidar_.distance_m = air.heightM;
-        lidar_status_.rx_count++;
-        lidar_status_.last_data_time_us = t;
-        const auto cm=quint16(std::lround(air.heightM*100));
-        QByteArray raw;
-        raw.append(char(Sdfm300::kHeader)).append(char(cm)).append(char(cm>>8)).append(char(~((cm&255)+(cm>>8))));
-        emit lidarRawFrameReceived(t,Sdfm300::kRecordType,raw);
-        emit lidarDataUpdated(latest_lidar_);
-    }
 
     const auto modbusResponse=[](int slave,const QByteArray& words) {
         QByteArray frame;
@@ -3068,12 +2620,11 @@ void SkyDeviceManager::generateSimulatedData()
         const auto crc=TemperatureControllerProtocol::modbusCrc16(frame);
         return frame.append(char(crc)).append(char(crc>>8));
     };
-    for (int i = 0; i < 2; ++i)
+    if (temperature_controller_status_.state == DeviceState::Connected)
     {
-        auto& endpoint = i ? tec103_remote_status_ : temperature_controller_status_;
-        if (endpoint.state != DeviceState::Connected) continue;
-        auto& sample = tec_samples_[i];
-        const auto& config = i ? config_.tec103_remote : config_.temperature_controller;
+        auto& endpoint = temperature_controller_status_;
+        auto& sample = tec_sample_;
+        const auto& config = config_.temperature_controller;
         initializeSimulatedTemperatureController(sample);
         sample.timestamp = timestamp;
         sample.valid = true;
@@ -3109,46 +2660,15 @@ void SkyDeviceManager::generateSimulatedData()
             const auto value=qint32(std::lround(sample.channels[0].measured_temperature_c*100000));
             QByteArray words;
             for(int shift : {24,16,8,0}) words.append(char(quint32(value)>>shift));
-            emit laserTemperatureControllerRawResponseReceived(t,quint16((i+1)*0x1000+2),
+            emit laserTemperatureControllerRawResponseReceived(t,quint16(0x1002),
                 modbusResponse(config.slave_address,words));
         }
         endpoint.rx_count++;
         endpoint.last_data_time_us = t;
-        latest_temperature_controller_.updateTec103(i, sample);
+        latest_temperature_controller_.updateTec103(0, sample);
         emit temperatureControllerDataUpdated(latest_temperature_controller_);
     }
 
-    if (ai8_temperature_controller_status_.state == DeviceState::Connected)
-    {
-        latest_ai8_temperature_controller_.valid = true;
-        latest_ai8_temperature_controller_.controlStatesValid = true;
-        latest_ai8_temperature_controller_.alarmStatusValid = true;
-        latest_ai8_temperature_controller_.mainStatusValid = true;
-        latest_ai8_temperature_controller_.mainStatusRaw = 0;
-        latest_ai8_temperature_controller_.errorMessage.clear();
-        for (int i = 0; i < Ai8TemperatureControllerProtocol::kChannelCount; ++i)
-        {
-            auto &measured = latest_ai8_temperature_controller_.measuredC[i];
-            const double target = simulated_ai8_pages_initialized_ ? simulated_ai8_channels_[i].setpointC : Sounding::zoneTargetsC[i];
-            if (!std::isfinite(measured)) measured = target;
-            measured += (target + 0.035 * std::sin(seconds*0.4+i) - measured) * 0.06;
-            latest_ai8_temperature_controller_.controlStates[static_cast<size_t>(i)] =
-                Ai8TemperatureControllerProtocol::decodeChannelControlState(
-                    Ai8TemperatureControllerProtocol::simulatedControlByte(
-                        simulated_ai8_channels_[i].workMode, simulated_ai8_global_.runStateRaw), 2);
-        }
-        latest_ai8_temperature_controller_.alarmStatusRegisters.fill(0);
-        QByteArray words;
-        for (double temperature : latest_ai8_temperature_controller_.measuredC) {
-            const auto value=quint16(std::lround(temperature*10));
-            words.append(char(value>>8)).append(char(value));
-        }
-        emit systemTemperatureControllerRawResponseReceived(t,SessionRawDat::kRecordTypeSystemTemperatureMeasuredValues,
-            modbusResponse(config_.ai8_temperature_controller.slave_address,words));
-        ai8_temperature_controller_status_.rx_count++;
-        ai8_temperature_controller_status_.last_data_time_us = t;
-        emit ai8TemperatureControllerDataUpdated(latest_ai8_temperature_controller_);
-    }
 
     if (wave_tcp_status_.state == DeviceState::Connected)
     {
@@ -3230,11 +2750,11 @@ void SkyDeviceManager::initializeStatuses()
     epsilon_status_.device_id = SkyDeviceId::Epsilon;
     ptb_status_.device_id = SkyDeviceId::Ptb;
     hc2a_status_.device_id = SkyDeviceId::Hc2a;
-    lidar_status_.device_id = SkyDeviceId::Lidar;
+    lidar_status_ = {SkyDeviceId::Lidar, DeviceState::Disabled};
     wave_tcp_status_.device_id = SkyDeviceId::WaveTcp;
     temperature_controller_status_.device_id = SkyDeviceId::TemperatureController;
-    tec103_remote_status_.device_id = SkyDeviceId::Tec103Remote;
-    ai8_temperature_controller_status_.device_id = SkyDeviceId::Ai8TemperatureController;
+    tec103_remote_status_ = {SkyDeviceId::Tec103Remote, DeviceState::Disabled};
+    ai8_temperature_controller_status_ = {SkyDeviceId::Ai8TemperatureController, DeviceState::Disabled};
 }
 
 void SkyDeviceManager::setState(SkyDeviceId id, DeviceState state, quint16 errorCode)
@@ -3329,18 +2849,9 @@ bool SkyDeviceManager::connectSerialCollector(SkyDeviceId id, const SerialDevice
         case SkyDeviceId::Hc2a:
             stop(hc2a_);
             break;
-        case SkyDeviceId::Lidar:
-            stop(lidar_);
-            break;
-        case SkyDeviceId::Tec103Remote:
-            stop(tec103_remote_);
-            break;
         case SkyDeviceId::Tec103InSitu:
         case SkyDeviceId::TemperatureController:
             stop(temperature_controller_);
-            break;
-        case SkyDeviceId::Ai8TemperatureController:
-            stop(ai8_temperature_controller_);
             break;
         case SkyDeviceId::WaveTcp:
         case SkyDeviceId::All:
@@ -3554,67 +3065,14 @@ bool SkyDeviceManager::connectSerialCollector(SkyDeviceId id, const SerialDevice
         if (!hc2a_->checkDeviceResponse()) return fail(CommandErrorCode::DeviceConnectFailed);
         if (!hc2a_->startStreaming()) return fail(CommandErrorCode::DeviceConnectFailed);
         break;
-    case SkyDeviceId::Lidar:
-        lidar_ = std::make_shared<LidarCollector>();
-        lidar_->setLogCallback(logCallback);
-        lidar_->setLocatedStructuredLogCallback(structuredLogCallback);
-        lidar_->setSampleRate(static_cast<int>(config.frequency_hz));
-        lidar_->setDataCallback([self = QPointer<SkyDeviceManager>(this), weakCollector = std::weak_ptr<LidarCollector>(lidar_)]() {
-            if (!self)
-            {
-                return;
-            }
-            const std::shared_ptr<LidarCollector> collector = weakCollector.lock();
-            if (!collector)
-            {
-                return;
-            }
-            const LidarData data = collector->getLatestData();
-            QMetaObject::invokeMethod(self.data(), [self, collector, data]() {
-                if (!self || self->lidar_ != collector)
-                {
-                    return;
-                }
-                self->handleLidarData(data);
-            }, Qt::QueuedConnection);
-        });
-        lidar_->setRawFrameCallback([self = QPointer<SkyDeviceManager>(this), weakCollector = std::weak_ptr<LidarCollector>(lidar_)](
-                                        uint64_t hostTimestampUs,
-                                        LidarProtocol protocol,
-                                        const uint8_t* frameData,
-                                        size_t size) {
-            if (!self || !frameData || size > static_cast<size_t>(std::numeric_limits<int>::max()))
-            {
-                return;
-            }
-            const std::shared_ptr<LidarCollector> collector = weakCollector.lock();
-            if (!collector)
-            {
-                return;
-            }
-            PendingRawEvent event;
-            event.deviceId = SkyDeviceId::Lidar;
-            event.collectorIdentity = collector.get();
-            event.timestampUs = static_cast<quint64>(hostTimestampUs);
-            event.metadata = static_cast<quint16>(protocol);
-            event.payload = QByteArray(reinterpret_cast<const char*>(frameData), static_cast<int>(size));
-            self->enqueueRawEvent(std::move(event));
-        });
-        if (!lidar_->start(config.port.toStdString(), SerialConfig::N81(config.baud_rate))) return fail(CommandErrorCode::DeviceConnectFailed);
-        if (!lidar_->checkDeviceResponse()) return fail(CommandErrorCode::DeviceConnectFailed);
-        lidar_->setDeviceSampleRate(static_cast<int>(config.frequency_hz));
-        if (!lidar_->startStreaming()) return fail(CommandErrorCode::DeviceConnectFailed);
-        break;
     case SkyDeviceId::Tec103InSitu:
-    case SkyDeviceId::Tec103Remote:
     case SkyDeviceId::TemperatureController: {
-        const bool remote = id == SkyDeviceId::Tec103Remote;
-        auto& endpoint = remote ? tec103_remote_ : temperature_controller_;
+        auto& endpoint = temperature_controller_;
         endpoint = std::make_shared<TemperatureControllerCollector>();
         endpoint->setLogCallback(logCallback);
         endpoint->setLocatedStructuredLogCallback(structuredLogCallback);
         endpoint->setSampleRate(static_cast<int>(config.frequency_hz));
-        endpoint->setSlaveAddress(static_cast<uint8_t>(std::clamp((remote ? config_.tec103_remote : config_.temperature_controller).slave_address, 1, 247)));
+        endpoint->setSlaveAddress(static_cast<uint8_t>(std::clamp(config_.temperature_controller.slave_address, 1, 247)));
         endpoint->setDataCallback([id, self = QPointer<SkyDeviceManager>(this), weakCollector = std::weak_ptr<TemperatureControllerCollector>(endpoint)]() {
             if (!self)
             {
@@ -3627,14 +3085,14 @@ bool SkyDeviceManager::connectSerialCollector(SkyDeviceId id, const SerialDevice
             }
             const TemperatureControllerData data = collector->getLatestData();
             QMetaObject::invokeMethod(self.data(), [self, id, collector, data]() {
-                if (!self || (id == SkyDeviceId::Tec103Remote ? self->tec103_remote_ : self->temperature_controller_) != collector)
+                if (!self || self->temperature_controller_ != collector)
                 {
                     return;
                 }
                 auto& status = self->mutableStatus(id);
                 status.last_data_time_us = data.valid ? nowUs() : 0;
                 if (data.valid) ++status.rx_count;
-                self->latest_temperature_controller_.updateTec103(id == SkyDeviceId::Tec103Remote, data);
+                self->latest_temperature_controller_.updateTec103(0, data);
                 emit self->temperatureControllerDataUpdated(self->latest_temperature_controller_);
             }, Qt::QueuedConnection);
         });
@@ -3658,7 +3116,7 @@ bool SkyDeviceManager::connectSerialCollector(SkyDeviceId id, const SerialDevice
             event.deviceId = id;
             event.collectorIdentity = collector.get();
             event.timestampUs = static_cast<quint64>(hostTimestampUs);
-            event.metadata = Session::tec103RawRecordType(id == SkyDeviceId::Tec103Remote, recordType);
+            event.metadata = Session::tec103RawRecordType(false, recordType);
             event.payload = QByteArray(reinterpret_cast<const char*>(frameData), static_cast<int>(size));
             self->enqueueRawEvent(std::move(event));
         });
@@ -3667,60 +3125,9 @@ bool SkyDeviceManager::connectSerialCollector(SkyDeviceId id, const SerialDevice
         if (!endpoint->startStreaming()) return fail(CommandErrorCode::DeviceConnectFailed);
         break;
     }
+    case SkyDeviceId::Lidar:
     case SkyDeviceId::Ai8TemperatureController:
-        ai8_temperature_controller_ = std::make_shared<Ai8TemperatureControllerCollector>();
-        ai8_temperature_controller_->setLogCallback(logCallback);
-        ai8_temperature_controller_->setLocatedStructuredLogCallback(structuredLogCallback);
-        ai8_temperature_controller_->setSampleRate(static_cast<int>(config.frequency_hz));
-        ai8_temperature_controller_->setSlaveAddress(
-            static_cast<uint8_t>(std::clamp(config_.ai8_temperature_controller.slave_address, 1, 88)));
-        ai8_temperature_controller_->setDataCallback([self = QPointer<SkyDeviceManager>(this), weakCollector = std::weak_ptr<Ai8TemperatureControllerCollector>(ai8_temperature_controller_)]() {
-            if (!self)
-            {
-                return;
-            }
-            const std::shared_ptr<Ai8TemperatureControllerCollector> collector = weakCollector.lock();
-            if (!collector)
-            {
-                return;
-            }
-            const Ai8TemperatureControllerProtocol::LiveData data = collector->getLatestData();
-            QMetaObject::invokeMethod(self.data(), [self, collector, data]() {
-                if (!self || self->ai8_temperature_controller_ != collector)
-                {
-                    return;
-                }
-                self->handleAi8TemperatureControllerData(data);
-            }, Qt::QueuedConnection);
-        });
-        ai8_temperature_controller_->setRawFrameCallback(
-            [self = QPointer<SkyDeviceManager>(this),
-             weakCollector = std::weak_ptr<Ai8TemperatureControllerCollector>(ai8_temperature_controller_)](
-                uint64_t hostTimestampUs,
-                uint16_t recordType,
-                const uint8_t* frameData,
-                size_t size) {
-            if (!self || !frameData || size > static_cast<size_t>(std::numeric_limits<int>::max()))
-            {
-                return;
-            }
-            const std::shared_ptr<Ai8TemperatureControllerCollector> collector = weakCollector.lock();
-            if (!collector)
-            {
-                return;
-            }
-            PendingRawEvent event;
-            event.deviceId = SkyDeviceId::Ai8TemperatureController;
-            event.collectorIdentity = collector.get();
-            event.timestampUs = static_cast<quint64>(hostTimestampUs);
-            event.metadata = recordType;
-            event.payload = QByteArray(reinterpret_cast<const char*>(frameData), static_cast<int>(size));
-            self->enqueueRawEvent(std::move(event));
-        });
-        if (!ai8_temperature_controller_->start(config.port.toStdString(), SerialConfig::N81(config.baud_rate))) return fail(CommandErrorCode::DeviceConnectFailed);
-        if (!ai8_temperature_controller_->checkDeviceResponse()) return fail(CommandErrorCode::DeviceConnectFailed);
-        if (!ai8_temperature_controller_->startStreaming()) return fail(CommandErrorCode::DeviceConnectFailed);
-        break;
+    case SkyDeviceId::Tec103Remote:
     case SkyDeviceId::WaveTcp:
     case SkyDeviceId::All:
         return fail(CommandErrorCode::InvalidDeviceId);
@@ -3781,13 +3188,6 @@ void SkyDeviceManager::handleHc2aData(const Hc2aData& data)
     emit hc2aDataUpdated(latest_hc2a_);
 }
 
-void SkyDeviceManager::handleLidarData(const LidarData& data)
-{
-    latest_lidar_ = data;
-    lidar_status_.rx_count++;
-    lidar_status_.last_data_time_us = nowUs();
-    emit lidarDataUpdated(latest_lidar_);
-}
 
 void SkyDeviceManager::handleTemperatureControllerData(const TemperatureControllerData& data)
 {
@@ -3797,13 +3197,6 @@ void SkyDeviceManager::handleTemperatureControllerData(const TemperatureControll
     emit temperatureControllerDataUpdated(latest_temperature_controller_);
 }
 
-void SkyDeviceManager::handleAi8TemperatureControllerData(const Ai8TemperatureControllerProtocol::LiveData& data)
-{
-    latest_ai8_temperature_controller_ = data;
-    ai8_temperature_controller_status_.rx_count++;
-    ai8_temperature_controller_status_.last_data_time_us = nowUs();
-    emit ai8TemperatureControllerDataUpdated(latest_ai8_temperature_controller_);
-}
 
 bool SkyDeviceManager::connectWaveTcp(CommandErrorCode *errorCode)
 {
@@ -4155,15 +3548,10 @@ void SkyDeviceManager::invalidateDeviceData(SkyDeviceId id)
         latest_hc2a_ = Hc2aData();
         hc2a_status_.last_data_time_us = 0;
         break;
-    case SkyDeviceId::Lidar:
-        latest_lidar_ = LidarData();
-        lidar_status_.last_data_time_us = 0;
-        break;
-    case SkyDeviceId::Tec103Remote:
     case SkyDeviceId::Tec103InSitu:
     case SkyDeviceId::TemperatureController: {
-        const int index = id == SkyDeviceId::Tec103Remote;
-        tec_samples_[index] = {};
+        constexpr int index = 0;
+        tec_sample_ = {};
         if (config_.sensor_transport_path == SensorTransportPath::FpgaRelay)
             latest_temperature_controller_ = {};
         else if (latest_temperature_controller_.endpoints[index].valid) {
@@ -4173,10 +3561,6 @@ void SkyDeviceManager::invalidateDeviceData(SkyDeviceId id)
         mutableStatus(id).last_data_time_us = 0;
         break;
     }
-    case SkyDeviceId::Ai8TemperatureController:
-        latest_ai8_temperature_controller_ = Ai8TemperatureControllerProtocol::LiveData();
-        ai8_temperature_controller_status_.last_data_time_us = 0;
-        break;
     case SkyDeviceId::WaveTcp:
         latest_raw_waveform_.clear();
         latest_raw_waveform_payload_.clear();
@@ -4195,17 +3579,10 @@ void SkyDeviceManager::invalidateDeviceData(SkyDeviceId id)
         invalidateDeviceData(SkyDeviceId::Epsilon);
         invalidateDeviceData(SkyDeviceId::Ptb);
         invalidateDeviceData(SkyDeviceId::Hc2a);
-        invalidateDeviceData(SkyDeviceId::Lidar);
         invalidateDeviceData(SkyDeviceId::TemperatureController);
-        invalidateDeviceData(SkyDeviceId::Tec103Remote);
-        invalidateDeviceData(SkyDeviceId::Ai8TemperatureController);
         invalidateDeviceData(SkyDeviceId::WaveTcp);
         break;
     }
 }
 
 }  // namespace VaporView
-
-
-
-

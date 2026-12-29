@@ -17,16 +17,14 @@ constexpr quint16 tec103RawRecordType(bool remote, quint16 reg)
 
 inline void appendTec103Fields(QStringList& row, const TemperatureControllerData& data)
 {
-    for (int i = 0; i < 2; ++i) {
-        if (!data.direct) {
-            row << QString() << QString() << QString() << QString() << QString();
-            continue;
-        }
-        const auto& endpoint = data.endpoints[i];
-        row << QString::number(int(i ? SkyDeviceId::Tec103Remote : SkyDeviceId::Tec103InSitu))
-            << (endpoint.valid ? QStringLiteral("true") : QStringLiteral("false"))
-            << (std::isfinite(endpoint.internal) ? QString::number(endpoint.internal, 'f', 6) : QString())
-            << QString::number(endpoint.error) << QString::number(data.channels[i].sample_time_us);
+    if (!data.direct) {
+        row << QString() << QString() << QString() << QString() << QString();
+        return;
     }
+    const auto& endpoint = data.endpoints[0];
+    row << QString::number(int(SkyDeviceId::Tec103InSitu))
+        << (endpoint.valid ? QStringLiteral("true") : QStringLiteral("false"))
+        << (std::isfinite(endpoint.internal) ? QString::number(endpoint.internal, 'f', 6) : QString())
+        << QString::number(endpoint.error) << QString::number(data.channels[0].sample_time_us);
 }
 }

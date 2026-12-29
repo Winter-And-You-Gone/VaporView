@@ -79,7 +79,7 @@ function sampleUtc(micros) {
 async function verifySensorPanel(page, events, online) {
   const fields = [
     ["temperature", "temperatureC", 2, " °C"], ["humidity", "humidityPercent", 2, " % RH"],
-    ["pressure", "pressureHpa", 2, " hPa"], ["distance", "lidarDistanceM", 2, " m"],
+    ["pressure", "pressureHpa", 2, " hPa"],
     ["latitude", "latitudeDeg", 6, " °"], ["longitude", "longitudeDeg", 6, " °"],
     ["altitude", "heightM", 2, " m"],
   ];
@@ -102,8 +102,8 @@ async function verifySensorPanel(page, events, online) {
 
 async function verifyDeviceTable(page) {
   const names = await page.locator("#device-rows tr td:first-child").allTextContents();
-  for (const name of ["EPSILON", "PTB", "HC2A", "激光雷达", "FPGA"]) assert(names.includes(name), name);
-  const dataDevices = ["EPSILON", "PTB", "HC2A", "激光雷达", "TCP 波形", "FPGA", "BMP390", "SHT45"];
+  for (const name of ["组合导航", "PTB", "HC2A", "FPGA"]) assert(names.includes(name), name);
+  const dataDevices = ["组合导航", "PTB", "HC2A", "TCP 波形", "FPGA", "BMP390", "SHT45"];
   assert(names.every((name) => dataDevices.includes(name)), `unexpected device in ${names}`);
 }
 
@@ -214,7 +214,8 @@ async function verify(rawOrigin, certificate, sessionRoot) {
       const data = await page.evaluate(async () => (await fetch("/api/v1/operations")).json());
       return data.controls.some(row => row.enabled && row.connected) && data.controls;
     });
-    for (const key of ["epsilon", "ptb", "hc2a", "lidar", "wave"]) {
+    assert(!controls.some(row => ["lidar", "tec_remote", "ai8_temperature", "dm422"].includes(row.key)));
+    for (const key of ["epsilon", "ptb", "hc2a", "wave"]) {
       assert(controls.some(row => row.key === key), `desktop control available: ${key}`);
       const selector = `#home-controls [data-key="${key}"]`;
       const row = page.locator(selector);
@@ -266,7 +267,11 @@ async function verify(rawOrigin, certificate, sessionRoot) {
       assert.equal(second.events[i].streamId, second.events[0].streamId);
       assert(BigInt(second.events[i].sequence) > BigInt(second.events[i - 1].sequence));
     }
-    for (const [channel, wavelength] of [[48, "1368 nm"], [49, "816 nm"]]) {
+    assert(second.events.every(e => e.source !== "fpga-cycle-feature" || e.channel === 48));
+    assert(second.events.every(e => e.source !== "fpga" || [32, 48].includes(e.channel)));
+    assert.equal(await page.locator('#trend-channel option[value="fpga-cycle-feature/49"]').count(), 0);
+    {
+      const channel = 48, wavelength = "1368 nm";
       const track = `fpga-cycle-feature/${channel}`;
       await waitText(page, `#trend-channel option[value="${track}"]`, wavelength);
       await page.locator("#trend-channel").selectOption(track);

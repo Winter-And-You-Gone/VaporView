@@ -74,7 +74,7 @@ struct CalibrationProject
     double cellPathM = 0.0;
     int replayFirst = 0, replayEnd = 0; // Half-open point range. End zero means full cycle.
     bool legacyColumnOnly = false; // Original integrated-column files fitted 1368 nm in ppmv.
-    int wavelengthNm = 0; // Absent in historical dual-wavelength documents.
+    int wavelengthNm = 1368;
     QList<int> wavelengths() const;
     int revision = 1;
     bool reviewComplete = false, fileGenerated = false; // Current draft revision and fits only.
@@ -100,7 +100,7 @@ struct CalibrationProject
     QJsonObject toJson() const;
     static CalibrationProject fromJson(QJsonObject, QString *error, const CalibrationReadObserver& observer = {});
     // Legacy stages are deliberately absent; immutable original fits retain provenance.
-    static CalibrationProject importLegacy(const Fit& fit816, const Fit& fit1368, QString *error);
+    static CalibrationProject importLegacy(const Fit& fit1368, QString *error);
 };
 QString calibrationUtcNow();
 QString calibrationUuid();

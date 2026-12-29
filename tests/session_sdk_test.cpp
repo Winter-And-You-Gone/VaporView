@@ -293,9 +293,12 @@ bool verify()
         "1770000000000124,23.4,27.03,30.06,1001.26,1.5\n";
     // Historical alias, no manifest, no concentrations or optional temperature stream.
     VERIFY(write(source.filePath("sensors/devices.csv"), sensors));
+    auto expectedSensors = sensors;
+    expectedSensors.replace(",sdfm300_distance_m", "").replace(",1.3\n", "\n").replace(",1.4\n", "\n").replace(",1.5\n", "\n");
     QByteArray waves = fileHeader(5);
     addRecord(waves, 5, 2, sequence, pairedPayload(48, points, false));
     addRecord(waves, 5, 2, sequence + 1, pairedPayload(49, 8, true));
+    addRecord(waves, 5, 2, sequence + 2, pairedPayload(48, 8, true));
     VERIFY(write(source.filePath("raw/waveform.dat"), waves));
     QByteArray pressure = fileHeader(2);
     addRecord(pressure, 2, 1, 19, "1001.23");
@@ -303,8 +306,10 @@ bool verify()
     const QByteArray features =
         "host_time_us,epsilon_time_us,original_point_count,search_start_index,search_end_index,channel_id,peak,mean,rms,peak_index,peak_x,min_value,max_value,quality_flags,source,component,algorithm_version,cycle_id,segment_id,fpga_tick,waveform_sequence\n"
         "1770000000000123,0,300000,0,0,48,0.25,0.2,0.3,7,7,0.1,0.25,1,fpga,H2/H1,1,77,3,100200300400,9007199254741001\n";
-    VERIFY(write(source.filePath("sensors/waveform_features.csv"), features));
-    VERIFY(verifyCAbi(source, QDir(root.filePath(cOutputName)), sensors, waves));
+    auto retiredFeature = features.mid(features.indexOf('\n') + 1);
+    retiredFeature.replace(",48,", ",49,");
+    VERIFY(write(source.filePath("sensors/waveform_features.csv"), features + retiredFeature));
+    VERIFY(verifyCAbi(source, QDir(root.filePath(cOutputName)), expectedSensors, waves));
 
     Reader reader;
     VERIFY(reader.open(source.absolutePath()));
@@ -312,7 +317,7 @@ bool verify()
     VERIFY(reader.categories().contains(Category::Waveforms) && !reader.categories().contains(Category::Concentrations));
     VERIFY(reader.visit(Category::Concentrations, {}, [](const Record&) { return true; }).status == Status::Missing);
     const auto sensorsResult = reader.visit(Category::Sensors, {timeUs, timeUs}, [](const Record& r) {
-        return r.timestampUs == timeUs && !r.sequence &&
+        return r.timestampUs == timeUs && !r.sequence && !r.fields.contains("sdfm300_distance_m") &&
             r.fields["ptb_pressure_hpa"] == (r.ordinal == 0 ? "1001.23" : "1001.25");
     });
     VERIFY(sensorsResult && sensorsResult.records == 2);
@@ -322,8 +327,8 @@ bool verify()
     });
     VERIFY(pressureResult && pressureResult.records == 1);
     const auto waveResult = reader.visit(Category::Waveforms, {timeUs, timeUs}, [](const Record& r) {
-        return r.timestampUs == timeUs && r.sequence == sequence + r.ordinal &&
-            r.fields["channel_id"] == double(48 + r.ordinal);
+        return r.timestampUs == timeUs && r.sequence == sequence + 2 * r.ordinal &&
+            r.fields["channel_id"] == 48;
     });
     VERIFY(waveResult && waveResult.records == 2);
     Waveform frame;
@@ -344,7 +349,7 @@ bool verify()
     VERIFY(featureExport.open(QIODevice::ReadOnly) && featureExport.readAll() == features);
     VERIFY(reader.exportTo(Category::Sensors, {timeUs, timeUs}, output.absolutePath()));
     QFile sensorExport(output.filePath("sensors.csv"));
-    VERIFY(sensorExport.open(QIODevice::ReadOnly) && sensorExport.readAll() == sensors.left(sensors.lastIndexOf("1770000000000124")));
+    VERIFY(sensorExport.open(QIODevice::ReadOnly) && sensorExport.readAll() == expectedSensors.left(expectedSensors.lastIndexOf("1770000000000124")));
     VERIFY(reader.exportTo(Category::Sensors, {}, source.absolutePath()).status == Status::InvalidArgument);
     VERIFY(reader.exportTo(Category::Sensors, {}, output.absolutePath()).status == Status::InvalidArgument);
     auto exportWaves = reader.exportTo(Category::Waveforms, {}, output.absolutePath());
@@ -355,6 +360,7 @@ bool verify()
     VERIFY(first["sequence"] == "9007199254741001" && first["timestamp_us"] == "1770000000000123");
     auto block = QJsonDocument::fromJson(waveExport.readLine()).object();
     VERIFY(block["component"] == "h1" && block["samples"].toArray()[0] == 16777217);
+    VERIFY(!waveExport.readAll().contains("\"channel_id\":49"));
     const auto old = source.filePath("raw/waveform.dat");
     VERIFY(write(old, waves.chopped(1)));
     VERIFY(reader.open(source.absolutePath()));

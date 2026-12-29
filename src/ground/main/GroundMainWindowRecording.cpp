@@ -63,10 +63,8 @@ QDialog *showRecordingCalibrationDialog(QWidget *parent,
     };
     auto *form = new QFormLayout;
     layout->addLayout(form);
-    for (int wave : {1368, 816}) {
-        const QString label = wave == 1368
-            ? (english ? QStringLiteral("CH0 · 1368 nm in situ") : QStringLiteral("CH0 · 1368 nm 原位"))
-            : (english ? QStringLiteral("CH1 · 816 nm remote") : QStringLiteral("CH1 · 816 nm 遥测"));
+    for (int wave : {1368}) {
+        const QString label = english ? QStringLiteral("CH0 · 1368 nm in situ") : QStringLiteral("CH0 · 1368 nm 原位");
         auto *combo = new VaporView::SingleLevelPopupComboBox(dialog);
         combo->setObjectName(QStringLiteral("recordingCalibrationFile%1").arg(wave));
         combo->setAccessibleName(label);
@@ -93,7 +91,6 @@ QDialog *showRecordingCalibrationDialog(QWidget *parent,
 
     using VaporView::Ground::Calibration::RecordingCalibrationFile;
     constexpr int shaRole = Qt::UserRole + 1;
-    constexpr int dualRole = Qt::UserRole + 2;
     confirm->setEnabled(false);
     status->setText(english ? QStringLiteral("Loading calibration files…") : QStringLiteral("正在读取定标文件…"));
     status->show();
@@ -103,18 +100,15 @@ QDialog *showRecordingCalibrationDialog(QWidget *parent,
         const auto options = watcher->result();
         watcher->deleteLater();
         bool missing = false;
-        for (int wave : {1368, 816}) {
+        for (int wave : {1368}) {
             auto *combo = dialog->selectors[wave];
             const auto& current = shown.fileFor(wave);
             for (const auto& option : options) {
-                if (option.wavelengthNm && option.wavelengthNm != wave) continue;
-                const bool dual = !option.wavelengthNm;
+                if (option.wavelengthNm != wave) continue;
                 QString label = QFileInfo(option.filename).fileName();
-                if (dual) label += english ? QStringLiteral(" (both channels)") : QStringLiteral("（双波长）");
                 combo->addItem(label, option.filename);
                 const int index = combo->count() - 1;
                 combo->setItemData(index, option.sha256, shaRole);
-                combo->setItemData(index, dual, dualRole);
                 if (current.filename == option.filename && current.sha256 == option.sha256)
                     combo->setCurrentIndex(index);
             }
@@ -126,24 +120,15 @@ QDialog *showRecordingCalibrationDialog(QWidget *parent,
                        : QStringLiteral("原选用文件已变化或缺失，请核对后重新选用。"))
             : (english ? QStringLiteral("No compatible calibration files in the library.")
                        : QStringLiteral("文件库中没有可用的定标文件。")));
-        status->setVisible(missing || options.isEmpty());
+        status->setVisible(missing || dialog->selectors[1368]->count() == 1);
         auto updateConfirm = [=] {
-            confirm->setEnabled(dialog->selectors[1368]->currentIndex() > 0 || dialog->selectors[816]->currentIndex() > 0);
+            confirm->setEnabled(dialog->selectors[1368]->currentIndex() > 0);
         };
         updateConfirm();
-        for (int wave : {1368, 816}) {
-            auto *combo = dialog->selectors[wave];
-            auto *other = dialog->selectors[wave == 1368 ? 816 : 1368];
-            QObject::connect(combo, &QComboBox::currentIndexChanged, dialog, [=] {
-                const QSignalBlocker block(other);
-                if (combo->currentData(dualRole).toBool())
-                    other->setCurrentIndex(other->findData(combo->currentData()));
-                else if (other->currentData(dualRole).toBool())
-                    other->setCurrentIndex(0);
-                status->hide();
-                updateConfirm();
-            });
-        }
+        QObject::connect(dialog->selectors[1368], &QComboBox::currentIndexChanged, dialog, [=] {
+            status->hide();
+            updateConfirm();
+        });
     });
     watcher->setFuture(QtConcurrent::run(&CalibrationService::recordingFiles, shown.files));
     QObject::connect(buttons, &QDialogButtonBox::rejected, dialog, &QDialog::reject);
@@ -350,14 +335,14 @@ void MainWindow::updateEpsilonReconfigureProgress()
     state_->epsilon_reconfigure_progress_label_->setText(
         state_->is_english_
             ? (stage.isEmpty()
-                ? QStringLiteral("Configuring EPSILON output (%1%, elapsed %2)")
+                ? QStringLiteral("Configuring navigation output (%1%, elapsed %2)")
                       .arg(percentage).arg(elapsedText)
-                : QStringLiteral("Configuring EPSILON output (%1%, %2, elapsed %3)")
+                : QStringLiteral("Configuring navigation output (%1%, %2, elapsed %3)")
                       .arg(percentage).arg(stage).arg(elapsedText))
             : (stage.isEmpty()
-                ? QStringLiteral("正在重配 EPSILON 输出（%1%，已用时 %2）")
+                ? QStringLiteral("正在重配组合导航输出（%1%，已用时 %2）")
                       .arg(percentage).arg(elapsedText)
-                : QStringLiteral("正在重配 EPSILON 输出（%1%，%2，已用时 %3）")
+                : QStringLiteral("正在重配组合导航输出（%1%，%2，已用时 %3）")
                       .arg(percentage).arg(stage).arg(elapsedText)));
 }
 
@@ -532,7 +517,7 @@ void MainWindow::setLogViewMode(VaporView::Ground::Main::LogUiViewMode mode)
 void MainWindow::setDefaultLogViewMode(VaporView::Ground::Main::LogUiViewMode mode)
 {
     state_->default_log_view_mode_ = mode;
-    QSettings settings(QStringLiteral("VaporView"), QStringLiteral("MainWindow"));
+    QSettings settings(QStringLiteral("VaporViewImprove"), QStringLiteral("MainWindow"));
     VaporView::setPersistentSetting(settings,
                                     QStringLiteral("default_log_view_mode"),
                                     VaporView::Ground::Main::uiLogViewModeToSetting(mode));
@@ -808,6 +793,7 @@ void MainWindow::updateRecordingStatusLabel()
         QString text = state_->is_english_ ? QStringLiteral("\nCycle ID gaps / boundary rejects:")
                                            : QStringLiteral("\n段内缺失周期 / 跨段拒收：");
         for (auto it=lanes.begin(); it!=lanes.end(); ++it) {
+            if (it.key().contains(QStringLiteral("ch1"), Qt::CaseInsensitive) || it.key().contains(QStringLiteral("816"))) continue;
             const auto lane = it.value().toObject();
             text += QStringLiteral("\n%1: %2 / %3").arg(it.key().toUpper(), lane["missing_cycles"].toString(),
                                                       lane["boundary_rejects"].toString());
@@ -851,13 +837,11 @@ void MainWindow::updateRecordingStatusLabel()
         const qulonglong rawNavigation = countAtRate(100);
         const qulonglong rawPressure = countAtRate(10);
         const qulonglong rawTemperatureHumidity = countAtRate(2);
-        const qulonglong rawDistance = countAtRate(20);
         const qulonglong rawWaveform = countAtRate(10);
         const qulonglong rawLaserTemperatureController = countAtRate(4);
-        const qulonglong rawSystemTemperatureController = countAtRate(8);
         const qulonglong rawTotal =
-            rawNavigation + rawPressure + rawTemperatureHumidity + rawDistance +
-            rawWaveform + rawLaserTemperatureController + rawSystemTemperatureController;
+            rawNavigation + rawPressure + rawTemperatureHumidity +
+            rawWaveform + rawLaserTemperatureController;
         const char *visual = state_->ui_test_recording_state_ == 1
             ? "connected" : state_->ui_test_recording_state_ == 2 ? "connecting" : "disconnected";
         const QString stateText = state_->ui_test_recording_state_ == 1
@@ -872,7 +856,7 @@ void MainWindow::updateRecordingStatusLabel()
             ? QStringLiteral("--")
             : QStringLiteral("UI-TEST-SESSION");
         const QString detail = state_->is_english_
-            ? QStringLiteral("Session:\n%1\nElapsed: %2\nExternal device records: %3 rows\nWave features: remote only\nWaveform frames: %4 frames\nRecorded RAW EPSILON: %5 records\nRecorded RAW PTB210: %6 records\nRecorded RAW HC2A: %7 records\nRecorded SDFM300: %8 records\nRecorded RAW WAVE: %9 records\nRecorded RAW TEC103: %10 records\nRecorded RAW AI-8288: %11 records\nRecorded RAW total: %12 records\nFile output: none (memory only)")
+            ? QStringLiteral("Session:\n%1\nElapsed: %2\nExternal device records: %3 rows\nWave features: remote only\nWaveform frames: %4 frames\nRecorded RAW Navigation: %5 records\nRecorded RAW PTB210: %6 records\nRecorded RAW HC2A: %7 records\nRecorded RAW WAVE: %8 records\nRecorded RAW TEC103: %9 records\nRecorded RAW total: %10 records\nFile output: none (memory only)")
                   .arg(session)
                   .arg(formatElapsedCompact(static_cast<quint64>(std::max<qint64>(0, elapsedMs))))
                   .arg(countAtRate(20))
@@ -880,12 +864,10 @@ void MainWindow::updateRecordingStatusLabel()
                   .arg(rawNavigation)
                   .arg(rawPressure)
                   .arg(rawTemperatureHumidity)
-                  .arg(rawDistance)
                   .arg(rawWaveform)
                   .arg(rawLaserTemperatureController)
-                  .arg(rawSystemTemperatureController)
                   .arg(rawTotal)
-            : QStringLiteral("会话：\n%1\n时长：%2\n外部设备记录：%3 行\n波形特征：仅远程有效\n波形帧数：%4 帧\n已记录条数\nRAW EPSILON：%5 条\nRAW PTB210：%6 条\nRAW HC2A：%7 条\nSDFM300：%8 条\nRAW WAVE：%9 条\nRAW TEC103：%10 条\nRAW AI-8288：%11 条\nRAW 记录总数：%12 条\n文件写入：无（仅内存模拟）")
+            : QStringLiteral("会话：\n%1\n时长：%2\n外部设备记录：%3 行\n波形特征：仅远程有效\n波形帧数：%4 帧\n已记录条数\nRAW 组合导航：%5 条\nRAW PTB210：%6 条\nRAW HC2A：%7 条\nRAW WAVE：%8 条\nRAW TEC103：%9 条\nRAW 记录总数：%10 条\n文件写入：无（仅内存模拟）")
                   .arg(session)
                   .arg(formatElapsedCompact(static_cast<quint64>(std::max<qint64>(0, elapsedMs))))
                   .arg(countAtRate(20))
@@ -893,10 +875,8 @@ void MainWindow::updateRecordingStatusLabel()
                   .arg(rawNavigation)
                   .arg(rawPressure)
                   .arg(rawTemperatureHumidity)
-                  .arg(rawDistance)
                   .arg(rawWaveform)
                   .arg(rawLaserTemperatureController)
-                  .arg(rawSystemTemperatureController)
                   .arg(rawTotal);
         QJsonObject simulatedStatistics;
         simulatedStatistics.insert("waveform_frames", QString::number(countAtRate(10)));
@@ -953,13 +933,11 @@ void MainWindow::updateRecordingStatusLabel()
                                   qulonglong rawEpsilon,
                                   qulonglong rawPtb,
                                   qulonglong rawHc2a,
-                                  qulonglong rawLidar,
                                   qulonglong rawWaveform,
                                   qulonglong rawLaserTemperature,
-                                  qulonglong rawSystemTemperature,
                                   qulonglong rawTotal) {
         return state_->is_english_
-            ? QStringLiteral("Session:\n%1\nElapsed: %2\nExternal device records: %3 rows\nWave features: remote only\nWaveform frames: %4 frames\nRecorded RAW EPSILON: %5 records\nRecorded RAW PTB210: %6 records\nRecorded RAW HC2A: %7 records\nRecorded SDFM300: %8 records\nRecorded RAW WAVE: %9 records\nRecorded RAW TEC103: %10 records\nRecorded RAW AI-8288: %11 records\nRecorded RAW total: %12 records")
+            ? QStringLiteral("Session:\n%1\nElapsed: %2\nExternal device records: %3 rows\nWave features: remote only\nWaveform frames: %4 frames\nRecorded RAW Navigation: %5 records\nRecorded RAW PTB210: %6 records\nRecorded RAW HC2A: %7 records\nRecorded RAW WAVE: %8 records\nRecorded RAW TEC103: %9 records\nRecorded RAW total: %10 records")
                   .arg(session)
                   .arg(elapsed)
                   .arg(sensorRows)
@@ -967,12 +945,10 @@ void MainWindow::updateRecordingStatusLabel()
                   .arg(rawEpsilon)
                   .arg(rawPtb)
                   .arg(rawHc2a)
-                  .arg(rawLidar)
                   .arg(rawWaveform)
                   .arg(rawLaserTemperature)
-                  .arg(rawSystemTemperature)
                   .arg(rawTotal)
-            : QStringLiteral("会话：\n%1\n时长：%2\n外部设备记录：%3 行\n波形特征：仅远程有效\n波形帧数：%4 帧\n已记录条数\nRAW EPSILON：%5 条\nRAW PTB210：%6 条\nRAW HC2A：%7 条\nSDFM300：%8 条\nRAW WAVE：%9 条\nRAW TEC103：%10 条\nRAW AI-8288：%11 条\nRAW 记录总数：%12 条")
+            : QStringLiteral("会话：\n%1\n时长：%2\n外部设备记录：%3 行\n波形特征：仅远程有效\n波形帧数：%4 帧\n已记录条数\nRAW 组合导航：%5 条\nRAW PTB210：%6 条\nRAW HC2A：%7 条\nRAW WAVE：%8 条\nRAW TEC103：%9 条\nRAW 记录总数：%10 条")
                   .arg(session)
                   .arg(elapsed)
                   .arg(sensorRows)
@@ -980,10 +956,8 @@ void MainWindow::updateRecordingStatusLabel()
                   .arg(rawEpsilon)
                   .arg(rawPtb)
                   .arg(rawHc2a)
-                  .arg(rawLidar)
                   .arg(rawWaveform)
                   .arg(rawLaserTemperature)
-                  .arg(rawSystemTemperature)
                   .arg(rawTotal);
     };
     auto fpgaCount = [](const QJsonObject& statistics, const QString& source) {
@@ -1026,16 +1000,14 @@ void MainWindow::updateRecordingStatusLabel()
             displayStatus.raw_navigation_record_count +
             displayStatus.raw_pressure_record_count +
             displayStatus.raw_temperature_humidity_record_count +
-            displayStatus.raw_distance_record_count +
             displayStatus.raw_waveform_record_count +
-            displayStatus.raw_laser_temperature_controller_record_count +
-            displayStatus.raw_system_temperature_controller_record_count;
+            displayStatus.raw_laser_temperature_controller_record_count;
         const QString elapsed = formatElapsedCompact(displayStatus.recording_elapsed_ms);
         const QString session = displayStatus.session_name.isEmpty()
             ? QStringLiteral("--")
             : displayStatus.session_name;
         const QString detail = state_->is_english_
-            ? QStringLiteral("Session:\n%1\nElapsed: %2\nExternal device records: %3 rows\nWave features: %4 features\nWaveform frames: %5 frames\nRecorded RAW EPSILON: %6 records\nRecorded RAW PTB210: %7 records\nRecorded RAW HC2A: %8 records\nRecorded SDFM300: %9 records\nRecorded RAW WAVE: %10 records\nRecorded RAW TEC103: %11 records\nRecorded RAW AI-8288: %12 records\nRecorded RAW total: %13 records")
+            ? QStringLiteral("Session:\n%1\nElapsed: %2\nExternal device records: %3 rows\nWave features: %4 features\nWaveform frames: %5 frames\nRecorded RAW Navigation: %6 records\nRecorded RAW PTB210: %7 records\nRecorded RAW HC2A: %8 records\nRecorded RAW WAVE: %9 records\nRecorded RAW TEC103: %10 records\nRecorded RAW total: %11 records")
                   .arg(session)
                   .arg(elapsed)
                   .arg(displayStatus.telemetry_record_count)
@@ -1044,12 +1016,10 @@ void MainWindow::updateRecordingStatusLabel()
                   .arg(displayStatus.raw_navigation_record_count + fpgaCount(fpgaStatistics,QStringLiteral("66")))
                   .arg(displayStatus.raw_pressure_record_count + fpgaCount(fpgaStatistics,QStringLiteral("64")))
                   .arg(displayStatus.raw_temperature_humidity_record_count + fpgaCount(fpgaStatistics,QStringLiteral("65")))
-                  .arg(displayStatus.raw_distance_record_count + fpgaCount(fpgaStatistics,QStringLiteral("69")))
                   .arg(displayStatus.raw_waveform_record_count + fpgaCount(fpgaStatistics,QStringLiteral("waveform")))
                   .arg(displayStatus.raw_laser_temperature_controller_record_count)
-                  .arg(displayStatus.raw_system_temperature_controller_record_count + fpgaCount(fpgaStatistics,QStringLiteral("70")))
                   .arg(rawTotal)
-            : QStringLiteral("会话：\n%1\n时长：%2\n外部设备记录：%3 行\n波形特征：%4 条\n波形帧数：%5 帧\n已记录条数\nRAW EPSILON：%6 条\nRAW PTB210：%7 条\nRAW HC2A：%8 条\nSDFM300：%9 条\nRAW WAVE：%10 条\nRAW TEC103：%11 条\nRAW AI-8288：%12 条\nRAW 记录总数：%13 条")
+            : QStringLiteral("会话：\n%1\n时长：%2\n外部设备记录：%3 行\n波形特征：%4 条\n波形帧数：%5 帧\n已记录条数\nRAW 组合导航：%6 条\nRAW PTB210：%7 条\nRAW HC2A：%8 条\nRAW WAVE：%9 条\nRAW TEC103：%10 条\nRAW 记录总数：%11 条")
                   .arg(session)
                   .arg(elapsed)
                   .arg(displayStatus.telemetry_record_count)
@@ -1058,10 +1028,8 @@ void MainWindow::updateRecordingStatusLabel()
                   .arg(displayStatus.raw_navigation_record_count + fpgaCount(fpgaStatistics,QStringLiteral("66")))
                   .arg(displayStatus.raw_pressure_record_count + fpgaCount(fpgaStatistics,QStringLiteral("64")))
                   .arg(displayStatus.raw_temperature_humidity_record_count + fpgaCount(fpgaStatistics,QStringLiteral("65")))
-                  .arg(displayStatus.raw_distance_record_count + fpgaCount(fpgaStatistics,QStringLiteral("69")))
                   .arg(displayStatus.raw_waveform_record_count + fpgaCount(fpgaStatistics,QStringLiteral("waveform")))
                   .arg(displayStatus.raw_laser_temperature_controller_record_count)
-                  .arg(displayStatus.raw_system_temperature_controller_record_count + fpgaCount(fpgaStatistics,QStringLiteral("70")))
                   .arg(rawTotal);
         if (isFpgaRelayPath()) state_->recording_status_view_->setToolTip(continuityDetails(fpgaStatistics).trimmed());
         const QString detailWithSchedule = appendScheduledLine(appendFpgaCounts(withFpgaStatistics(detail, fpgaStatistics),fpgaStatistics,fpgaTotal));
@@ -1102,10 +1070,8 @@ void MainWindow::updateRecordingStatusLabel()
         recordingStatus.rawNavigationRecords +
         recordingStatus.rawPressureRecords +
         recordingStatus.rawTemperatureHumidityRecords +
-        recordingStatus.rawDistanceRecords +
         recordingStatus.rawWaveformRecords +
         recordingStatus.rawLaserTemperatureControllerRecords +
-        recordingStatus.rawSystemTemperatureControllerRecords +
         recordingStatus.rawFpgaRecords;
     QString detail = localDetailText(
         session,
@@ -1115,10 +1081,8 @@ void MainWindow::updateRecordingStatusLabel()
         static_cast<qulonglong>(recordingStatus.rawNavigationRecords + fpgaCount(recordingStatus.fpgaStatistics,QStringLiteral("66"))),
         static_cast<qulonglong>(recordingStatus.rawPressureRecords + fpgaCount(recordingStatus.fpgaStatistics,QStringLiteral("64"))),
         static_cast<qulonglong>(recordingStatus.rawTemperatureHumidityRecords + fpgaCount(recordingStatus.fpgaStatistics,QStringLiteral("65"))),
-        static_cast<qulonglong>(recordingStatus.rawDistanceRecords + fpgaCount(recordingStatus.fpgaStatistics,QStringLiteral("69"))),
         static_cast<qulonglong>(recordingStatus.rawWaveformRecords + fpgaCount(recordingStatus.fpgaStatistics,QStringLiteral("waveform"))),
         static_cast<qulonglong>(recordingStatus.rawLaserTemperatureControllerRecords),
-        static_cast<qulonglong>(recordingStatus.rawSystemTemperatureControllerRecords + fpgaCount(recordingStatus.fpgaStatistics,QStringLiteral("70"))),
         rawTotal);
     detail=appendFpgaCounts(withFpgaStatistics(detail, recordingStatus.fpgaStatistics),recordingStatus.fpgaStatistics,recordingStatus.rawFpgaRecords);
     if (localFpga) {
@@ -1225,7 +1189,7 @@ QString MainWindow::defaultRecordingDirectory() const
 
 QString MainWindow::configuredRecordingDirectory() const
 {
-    QSettings settings(QStringLiteral("VaporView"), QStringLiteral("MainWindow"));
+    QSettings settings(QStringLiteral("VaporViewImprove"), QStringLiteral("MainWindow"));
     const QString configured = QDir::fromNativeSeparators(
         settings.value(QStringLiteral("recording_directory")).toString().trimmed());
     return configured.isEmpty() || !QFileInfo(configured).isDir()
@@ -1287,17 +1251,10 @@ bool MainWindow::startRecordingSession()
     options.deviceConfig.epsilon = serialConfig(localConfig.epsilon, QString::number(localConfig.epsilon.sampleRateHz));
     options.deviceConfig.ptb = serialConfig(localConfig.ptb, localConfig.ptbRateText);
     options.deviceConfig.hc2a = serialConfig(localConfig.hc2a, localConfig.hc2aRateText);
-    options.deviceConfig.lidar = serialConfig(localConfig.lidar, localConfig.lidarRateText);
     options.deviceConfig.laserTemperatureController =
         serialConfig(localConfig.temperatureController, localConfig.temperatureRateText);
     options.deviceConfig.laserTemperatureController.slaveAddress =
         QString::number(rememberedTemperatureSlaveAddress());
-    options.deviceConfig.systemTemperatureController =
-        serialConfig(localConfig.ai8TemperatureController, localConfig.ai8RateText);
-    options.deviceConfig.systemTemperatureController.slaveAddress =
-        QString::number(state_->ai8_temperature_controller_panel_
-                            ? state_->ai8_temperature_controller_panel_->currentPageData().global.address
-                            : 1);
 
     VaporView::Ground::Session::GroundRecordingStartError startError =
         VaporView::Ground::Session::GroundRecordingStartError::None;
@@ -1407,7 +1364,7 @@ void MainWindow::onChooseRecordingDirectoryClicked()
     }
 
     state_->recording_directory_ = QDir::fromNativeSeparators(selectedDirectory);
-    QSettings settings("VaporView", "MainWindow");
+    QSettings settings("VaporViewImprove", "MainWindow");
     VaporView::setPersistentSetting(settings, QStringLiteral("recording_directory"), state_->recording_directory_);
     publishGroundLog(VaporView::LogLevel::Info,
                      QStringLiteral("configuration.apply"),
@@ -1439,7 +1396,7 @@ QString MainWindow::scheduledRecordingStartBlockReason() const
     if (isUiTestMode())
     {
         const std::array devices{VaporView::SkyDeviceId::Epsilon, VaporView::SkyDeviceId::Ptb,
-                                 VaporView::SkyDeviceId::Hc2a, VaporView::SkyDeviceId::Lidar,
+                                 VaporView::SkyDeviceId::Hc2a,
                                  VaporView::SkyDeviceId::TemperatureController, VaporView::SkyDeviceId::WaveTcp};
         const bool connected = std::any_of(devices.cbegin(), devices.cend(),
             [this](VaporView::SkyDeviceId device) {
@@ -2331,7 +2288,7 @@ void MainWindow::updateRecordingActionStates()
     if (isUiTestMode())
     {
         const std::array devices{VaporView::SkyDeviceId::Epsilon, VaporView::SkyDeviceId::Ptb,
-                                 VaporView::SkyDeviceId::Hc2a, VaporView::SkyDeviceId::Lidar,
+                                 VaporView::SkyDeviceId::Hc2a,
                                  VaporView::SkyDeviceId::TemperatureController, VaporView::SkyDeviceId::WaveTcp};
         const bool anyConnected = std::any_of(devices.cbegin(), devices.cend(),
             [this](VaporView::SkyDeviceId device) {

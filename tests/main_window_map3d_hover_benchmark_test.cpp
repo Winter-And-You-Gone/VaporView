@@ -165,7 +165,7 @@ struct Buttons {
 
 void configureOffline(const QTemporaryDir& temp)
 {
-    QSettings("VaporView", "MainWindow").setValue("font_scale_percent", 100);
+    QSettings("VaporViewImprove", "MainWindow").setValue("font_scale_percent", 100);
     const QString earth = temp.filePath("benchmark.earth");
     const QString vrtPath = QStringLiteral("resources/maps/natural_earth/NE2_50M_SR_W/NE2_50M_SR_W.vrt");
     QFileInfo vrt(QDir(QCoreApplication::applicationDirPath()).filePath(vrtPath));
@@ -180,7 +180,7 @@ void configureOffline(const QTemporaryDir& temp)
                                     "    <interpolation>bilinear</interpolation>\n"
                                     "  </GDALImage>\n"
                                     "</map>\n").arg(url).toUtf8());
-    QSettings map(QSettings::defaultFormat(), QSettings::UserScope, "VaporView", "Map3D");
+    QSettings map(QSettings::defaultFormat(), QSettings::UserScope, "VaporViewImprove", "Map3D");
     map.setValue("lastEarthFile", earth);
     map.setValue("baseMapSource", "local:natural_earth");
     map.setValue("demSource", "local:srtm");

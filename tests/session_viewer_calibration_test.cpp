@@ -35,17 +35,17 @@ int main(int argc, char **argv)
     Rig rig;
     auto project = rig.complete().project;
     // Two different raw frames in one stage, including signed IQ and a gap.
-    auto& rows = project.stages[0].samples[816];
+    auto& rows = project.stages[0].samples[1368];
     const auto dir = rig.root.filePath("calibrations/evidence");
     const auto run = calibrationUuid();
     QString error;
     Session::CalibrationWaves writer;
     check(writer.open(dir, run, error), qPrintable(error));
-    auto stream = cycle(816, 5, rows[1].feature.cycleId);
+    auto stream = cycle(1368, 5, rows[1].feature.cycleId);
     stream.format = 2;
     stream.dliaPoints[1].q2 = -725;
     FpgaWave::CompletedStream adc;
-    adc.source=0x21; adc.message=0x1000; adc.rate=1000; adc.totalPoints=3; adc.adcBits=24;
+    adc.source=0x20; adc.message=0x1000; adc.rate=1000; adc.totalPoints=3; adc.adcBits=24;
     adc.cycleId=stream.cycleId; adc.complete=true; adc.fragmentFirstPoints={0}; adc.fragmentPointCounts={3};
     for (qint32 value : {37,92,12}) {
         char bytes[4];
@@ -59,7 +59,7 @@ int main(int argc, char **argv)
     rows[1].setSensorReadings({{"probe",QJsonObject{{"humidity_percent",64.5},{"pressure_pa",100320}}}});
     rows[1].rawWave = writer.append(rows[1].feature.hostTimeUs, stream, error);
     check(!rows[1].rawWave.isEmpty(), qPrintable(error));
-    auto partial = cycle(816, 7, rows[2].feature.cycleId);
+    auto partial = cycle(1368, 7, rows[2].feature.cycleId);
     partial.dliaPoints.removeAt(1);
     partial.fragmentFirstPoints = {0, 2};
     partial.fragmentPointCounts = {1, 1};
@@ -67,8 +67,8 @@ int main(int argc, char **argv)
     partial.complete = false;
     rows[2].rawWave = writer.append(rows[2].feature.hostTimeUs, partial, error);
     rows[3].rawWave = {};
-    auto& mismatched = project.stages[1].samples[816][0];
-    auto wrongCycle = cycle(816, 20, mismatched.feature.cycleId + 1);
+    auto& mismatched = project.stages[1].samples[1368][0];
+    auto wrongCycle = cycle(1368, 20, mismatched.feature.cycleId + 1);
     mismatched.rawWave = writer.append(mismatched.feature.hostTimeUs, wrongCycle, error);
     writer.close();
     CalibrationFile file;
@@ -100,7 +100,7 @@ int main(int argc, char **argv)
     auto *status = viewer.findChild<QLabel *>("calibrationViewerCycleStatus");
     auto *plot = viewer.findChild<QWidget *>("sessionViewerSecondaryWavePlot");
     auto *page = static_cast<CalibrationViewerControls *>(component->parentWidget());
-    wave->setCurrentIndex(wave->findData(816));
+    check(wave && wave->count() == 1 && wave->findData(816) < 0 && wave->currentData().toInt() == 1368, "only in-situ calibration is selectable");
     auto expectStatus = [&](const QString& value) {
         const bool matched = VaporViewTest::processEventsUntil(5000,[&]{return status->text().contains(value);});
         check(matched,qPrintable(QString("Expected %1, got %2").arg(value,status->text())));
@@ -113,8 +113,8 @@ int main(int argc, char **argv)
         expected->setSamples(values);
         check(plot->grab().toImage() == expected->grab().toImage(), "rendered plot matches the expected raw samples");
     };
-    expectStatus("range 2 … 4");
-    expectPlot({2, 4, 4});
+    expectStatus("range 4 … 8");
+    expectPlot({4, 8, 8});
     cycles->selectRow(1);
     expectStatus("range 5 … 10");
     expectPlot({5, 10, 10});
@@ -150,13 +150,11 @@ int main(int argc, char **argv)
     expectStatus("verification failed");
     expectPlot({});
     stage->setCurrentIndex(0);
-    wave->setCurrentIndex(wave->findData(1368));
     expectStatus("range 4 … 8");
     expectPlot({4, 8, 8});
 
     const auto moved = rig.root.filePath("archive");
     check(QDir().rename(dir, moved), "move external evidence");
-    wave->setCurrentIndex(wave->findData(816));
     cycles->selectRow(1);
     expectStatus("verification failed");
     expectPlot({});
@@ -201,7 +199,7 @@ int main(int argc, char **argv)
         check(trend->grab().toImage()==expected->grab().toImage(),"peak trend displays recorded peaks, times and selected cycle");
     };
     wave = viewer.findChild<QComboBox*>("calibrationViewerWavelength");
-    wave->setCurrentIndex(wave->findData(816));
+    check(wave && wave->currentData().toInt() == 1368, "draft retains in-situ wavelength");
     cycles = viewer.findChild<QTableView*>("sessionViewerCsvTable");
     cycles->selectRow(3);
     expectTrend(rows,3);
@@ -210,7 +208,7 @@ int main(int argc, char **argv)
     }), "peak-only draft row confirms missing waveform after reading");
     const auto journal = QDir(moved).filePath(run + ".jsonl");
     auto jsonLine = [](QJsonObject object){return QJsonDocument(object).toJson(QJsonDocument::Compact) + '\n';};
-    write(journal,jsonLine({{"event","begin"},{"run",run},{"task",project.id},{"wavelength_nm",816},{"concentration",5}}) +
+    write(journal,jsonLine({{"event","begin"},{"run",run},{"task",project.id},{"wavelength_nm",1368},{"concentration",5}}) +
           jsonLine({{"event","sensor"},{"source","probe"},{"reading",QJsonObject{{"humidity_percent",63.25},{"pressure_pa",100310}}}}) +
           jsonLine({{"event","environment"},{"reading",rows[1].environment.toJson()}}) +
           jsonLine({{"event","cycle"},{"feature",rows[1].feature.toJson()},{"raw_wave",rows[1].rawWave}}));
@@ -249,7 +247,7 @@ int main(int argc, char **argv)
         "sessionChannelDetails", "sessionSelectedWaveStats", "sessionFpgaWaveformChoice"};
     QList<bool> visibility;
     for (const auto& name : localSections) visibility.append(viewer.findChild<QWidget*>(name)->isVisible());
-    QSettings settings("VaporView","SessionViewer");
+    QSettings settings("VaporViewImprove","SessionViewer");
     const auto lastLocal = settings.value("last_session_directory");
     VaporViewTest::RemoteWaveTestPeer peer;
     check(peer.listen(QHostAddress::LocalHost), "listen for remote waveform requests");

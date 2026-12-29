@@ -5,7 +5,6 @@
 #include "ground/main/MainWindow.h"
 #include "ground/main/GroundMainWindowState.h"
 #include "ground/devices/RemoteSkyController.h"
-#include "ground/devices/Ai8DeviceSession.h"
 #include "ground/devices/Rd105DeviceSession.h"
 #include "ground/widgets/SegmentedSwitchButton.h"
 #include "ground/calibration/CalibrationService.h"
@@ -80,23 +79,21 @@ static void workflow(bool fpga)
     state.remote_sky_link_config_.transport = TelemetryTransportType::Tcp;
     state.remote_sky_link_config_.tcpHost = "127.0.0.1";
     state.remote_sky_link_config_.tcpPort = server.localPort();
-    state.fpga_home_disabled_sources_[1] = {0x42, 0x45, 0x46};
+    state.fpga_home_disabled_sources_[1] = {0x42};
     SkyConfig config = SkyConfig::defaults();
     config.sensor_transport_path = fpga ? SensorTransportPath::FpgaRelay : SensorTransportPath::DirectDevices;
     QJsonObject registers;
-    for (quint32 control : {0x6004u, 0x6104u, 0x6304u, 0x6404u, 0x4004u, 0x4104u, 0x5004u, 0x5104u})
+    for (quint32 control : {0x6004u, 0x6104u, 0x6304u, 0x6404u, 0x4004u, 0x5004u})
         registers[QString::number(control)] = 0;
     registers[QString::number(0x6100)] = 0x00410106;
     registers[QString::number(0x614c)] = 0x48434432;
     registers[QString::number(0x6800)] = 0x00480100;
-    registers[QString::number(0x6900)] = 0x00490100;
-    registers[QString::number(0x6804)] = 0;registers[QString::number(0x6904)] = 0;
+    registers[QString::number(0x6804)] = 0;
     QJsonObject status{{"version", 1}, {"connected", false}, {"ready", false}, {"busy", false},
         {"detail", "test board"}, {"archived_records", "0"}, {"tec103_connected",false},
         {"extensions", int(FpgaExtensions::RawSchema2 | FpgaExtensions::EpsilonMailbox | FpgaExtensions::DliaCutoff)},
         {"configuration", config.fpga.configuration.toJson()}};
     TelemetryCodec encoder, decoder; quint16 sequence = 1;
-    QVector<DeviceOperation> ai8Requests;
     QVector<int> sensorRequests;
     int bulk = 0, operations = 0, failures = 0, disconnects = 0;
     int configRequests = 0;
@@ -134,16 +131,7 @@ static void workflow(bool fpga)
             if (command.command_id != CommandId::DeviceOperation) continue;
             DeviceOperationRequest request; QJsonObject control;
             require(TelemetryCodec::parseDeviceOperationRequest(command.payload, request), "device request parses");
-            if (request.device_id == SkyDeviceId::Ai8TemperatureController) {
-                Ai8TemperatureControllerProtocol::PageData page;
-                require(TelemetryCodec::parseAi8PageData(request.payload, page), "AI-8 request carries one page");
-                ai8Requests.append(request.operation);
-                page.writeFields = 0;
-                DeviceOperationResponse response{request.request_id, request.device_id, request.operation, CommandErrorCode::Ok, {},
-                                                 TelemetryCodec::serializeAi8PageData(page)};
-                send(MsgType::DeviceOperationResponse, TelemetryCodec::serializeDeviceOperationResponse(response));
-                continue;
-            }
+            require(request.device_id == SkyDeviceId::Fpga, "only FPGA operations reach the peer");
             require(FpgaRemote::parseControl(request.payload, control), "FPGA request parses");
             ++operations;
             const auto op = control.value("op").toString();
@@ -154,20 +142,21 @@ static void workflow(bool fpga)
             else if (op == "sensor") {
                 const auto source = control.value("source").toInt();
                 sensorRequests.append(source);
-                require(source != 0x42 && source != 0x45 && source != 0x46, "unchecked devices are excluded");
+                require(source != 0x42 && source != 0x45 && source != 0x46 && source != 0x49,
+                        "unchecked and retired devices are excluded");
                 if (source == 0x40) {
                     ++failures; response.error_code = CommandErrorCode::ConfigApplyFailed;
                     response.error_message = "test sensor port busy";
-                } else if(source==0x48 || source==0x49) {
-                    const int base = source == 0x48 ? 0x6800 : 0x6900;
+                } else if(source==0x48) {
+                    const int base = 0x6800;
                     registers[QString::number(base+4)]=1;registers[QString::number(base+0x10)]=38400;
                     auto ports=status.value("tec103_ports").toObject();
-                    ports[source==0x48?"1":"2"]=QJsonObject{{"connected",true},{"valid",false}};
+                    ports["1"]=QJsonObject{{"connected",true},{"valid",false}};
                     status["tec103_ports"]=ports;
-                    status["tec103_connected"]=true;status["tec103_detail"]="two identified GPIO TEC103 fixtures; no temperature sample published";
+                    status["tec103_connected"]=true;status["tec103_detail"]="one identified GPIO TEC103 fixture; no temperature sample published";
                 } else registers[QString::number(0x6004 + (source - 0x40) * 0x100)] = 1;
             } else if (op == "acquisition") {
-                for (quint32 address : {0x4004u, 0x4104u, 0x5004u, 0x5104u}) registers[QString::number(address)] = 1;
+                for (quint32 address : {0x4004u, 0x5004u}) registers[QString::number(address)] = 1;
             } else require(false, "bulk connect never starts recording, laser or DAC");
             status["registers"] = registers;
             response.payload = FpgaRemote::encodeStatus(status);
@@ -259,13 +248,16 @@ static void workflow(bool fpga)
     QList<QPointer<QFrame>> pills;
     for (auto *pill : window.findChildren<QFrame*>("homeTelemetrySummaryPill")) pills.append(pill);
     require(!pills.isEmpty(), "summary fields exist before device connection");
+    const auto batchComplete = [&] {
+        return state.fpga_home_connect_queue_.isEmpty() && state.fpga_action_queue_.isEmpty()
+            && state.fpga_pending_home_actions_.isEmpty() && !state.fpga_session_.requestId;
+    };
     state.connect_btn_->trigger();
     const bool completed = waitUntil([&] {
         for (const auto& pill : pills) require(pill, "connecting devices never rebuilds or clears summary fields");
         for (auto *label : state.data_telemetry_summary_card_->findChildren<QLabel*>("homeTelemetrySummaryNameLabel"))
             require(label->isVisible(), "summary labels remain visible during connection");
-        return fpga ? operations >= 6 && state.fpga_home_connect_queue_.isEmpty()
-        && !state.fpga_session_.requestId : bulk == 1; });
+        return fpga ? operations >= 7 && batchComplete() : bulk == 1; });
     if (!completed) std::cerr << "bulk=" << bulk << " operations=" << operations << " pending=" << state.remote_connect_devices_pending_
         << " online=" << state.remote_sky_online_ << " loaded=" << state.remote_config_session_.loaded
         << " generation=" << state.remote_config_session_.loadedGeneration << '/' << window.testRemoteSkyController()->linkGeneration()
@@ -327,33 +319,43 @@ static void workflow(bool fpga)
         && state.remote_sky_online_; }), "reopening reads configuration for the new link");
     const auto previousRequests = sensorRequests.size();
     state.connect_btn_->trigger();
-    require(waitUntil([&] { return fpga ? operations > before && !state.fpga_session_.requestId
-        && state.fpga_home_connect_queue_.isEmpty() : bulk == 2; }),
+    require(waitUntil([&] { return fpga ? operations > before && batchComplete() : bulk == 2; }),
         "explicit reconnect uses fresh configuration");
     if (fpga) {
         const auto retries = sensorRequests.sliced(previousRequests);
         require(retries.contains(0x40) && std::all_of(retries.begin(), retries.end(), [](int source){
             return source == 0x40 || source == 0x43;
-        }), "reconnect retries failed pressure or invalid BMP measurements and preserves both TEC103 sessions");
+        }), "reconnect retries failed pressure or invalid BMP measurements and preserves the in-situ TEC103 session");
     }
     if (fpga) {
-        namespace Ai8 = Ai8TemperatureControllerProtocol;
-        const auto beforeFpga = operations;
+        // A legacy board may still advertise an AI-8 mailbox and a second TEC.
         registers[QString::number(0x6604)] = 1;
+        registers[QString::number(0x6904)] = 1;
         status["extensions"] = 0x3f;
         publishStatus();
-        auto& session = *state.ai8_device_session_;
-        require(waitUntil([&] { return ai8Requests.size() == 1 && session.operationsAvailable(); }), "0x3F enables the initial remote page read");
-        Ai8::PageData page;
-        page.writeFields = Ai8::writeFieldBit(Ai8::WriteField::Setpoint);
-        page.channel.setpointC = 25;
-        session.writePage(page);
-        require(waitUntil([&] { return ai8Requests.size() == 2 && session.operationsAvailable(); }), "partial write receives one remote page reply");
-        require(ai8Requests == QVector<DeviceOperation>{DeviceOperation::ReadParameters, DeviceOperation::WriteAi8ParameterChanges} &&
-                operations == beforeFpga, "read and write each send exactly one device operation frame");
-        status["extensions"] = 0x3b;
-        publishStatus();
-        require(waitUntil([&] { return !session.operationsAvailable(); }), "0x3B disables page commands");
+        auto *remote = window.testRemoteSkyController();
+        require(waitUntil([&] {
+            const auto current = state.fpga_session_.remoteStatus;
+            return current.value("extensions").toInt() == 0x39 &&
+                   !current.value("registers").toObject().contains(QString::number(0x6604)) &&
+                   !current.value("registers").toObject().contains(QString::number(0x6904));
+        }), "legacy AI-8 and LC1 capabilities cannot become active");
+        Ai8TemperatureControllerProtocol::PageData page;
+        require(!remote->readAi8Page(page.page, page.selection) && !remote->writeAi8Page(page) &&
+                !remote->restoreAi8FactoryDefaults(page.page, page.selection), "AI-8 API is inert on a live link");
+        for (auto id : {SkyDeviceId::Lidar, SkyDeviceId::Ai8TemperatureController, SkyDeviceId::Tec103Remote}) {
+            require(!remote->sendDeviceCommand(CommandId::ConnectDevice, id) &&
+                    !remote->sendCommand(CommandId::ReconnectDevice, TelemetryCodec::serializeDeviceCommand(id)),
+                    "retired devices cannot be connected through typed or raw commands");
+        }
+        TemperatureControllerCommand request;
+        request.channel = 2;
+        require(!remote->sendCommand(CommandId::SetTemperatureTarget,
+                    TelemetryCodec::serializeTemperatureControllerCommand(request)), "TC2 command rejected");
+        request.channel = 1;
+        request.device_id = SkyDeviceId::Tec103Remote;
+        require(!remote->sendCommand(CommandId::SetTemperatureTarget,
+                    TelemetryCodec::serializeTemperatureControllerCommand(request)), "LC1 TC1 command rejected");
     }
     require(state.disconnect_btn_->isEnabled(), "title disconnect remains usable with remote devices connected");
     state.disconnect_btn_->trigger();
@@ -799,17 +801,15 @@ static void checkGatewayRecording(MainWindow& window, const QTemporaryDir& direc
 class WavePaintProbe final : public QObject {
 public:
     TcpWavePanel *panel = nullptr;
-    std::array<QWidget *, 2> plots{};
-    std::array<QVector<float>, 2> previous;
-    std::array<QVector<qint64>, 2> paints;
+    QVector<float> previous;
+    QVector<qint64> paints;
     QElapsedTimer clock;
-    bool eventFilter(QObject *object, QEvent *event) override {
+    bool eventFilter(QObject *, QEvent *event) override {
         if (event->type() == QEvent::Paint) {
-            const int channel = object == plots[1] ? 1 : 0;
-            const auto samples = panel->testWavePageFirstHarmonicSamples(channel);
-            if (!samples.isEmpty() && samples != previous[channel]) {
-                paints[channel].append(clock.elapsed());
-                previous[channel] = samples;
+            const auto samples = panel->testWavePageFirstHarmonicSamples(0);
+            if (!samples.isEmpty() && samples != previous) {
+                paints.append(clock.elapsed());
+                previous = samples;
             }
         }
         return false;
@@ -825,11 +825,10 @@ static void measureWavePage(MainWindow& window)
     require(page && page->isVisible(), "normal waveform navigation opens page");
     WavePaintProbe probe;
     probe.panel = window.findChild<TcpWavePanel *>();
-    for (int i = 0; i < 2; ++i) {
-        probe.plots[i] = page->findChild<QWidget *>(QString("wavePageH1Channel%1").arg(i));
-        require(probe.plots[i] && probe.plots[i]->isVisible(), "both H1 plots visible");
-        probe.plots[i]->installEventFilter(&probe);
-    }
+    require(!page->findChild<QWidget *>("wavePageH1Channel1"), "no remote optical waveform plot");
+    auto *plot = page->findChild<QWidget *>("wavePageH1Channel0");
+    require(plot && plot->isVisible(), "in-situ H1 plot visible");
+    plot->installEventFilter(&probe);
     probe.clock.start();
     struct Arrivals {
         std::mutex mutex;
@@ -863,15 +862,15 @@ static void measureWavePage(MainWindow& window)
             << std::count_if(gaps.begin(), gaps.end(), [](auto ms) { return ms > 250; }) << std::endl;
         return std::pair{p95, gaps.last()};
     };
-    bool smooth = true;
-    for (int i = 0; i < 2; ++i) {
+    {
         std::lock_guard lock(arrivals->mutex);
-        summarize("receiver", i, arrivals->times[i]);
-        const auto [p95, longest] = summarize("paint", i, probe.paints[i]);
-        smooth &= p95 < 250 && longest < 500 && probe.paints[i].size() > 48;
+        require(arrivals->times[1].isEmpty(), "no DLIA1 previews transmitted");
+        summarize("receiver", 0, arrivals->times[0]);
     }
+    const auto [p95, longest] = summarize("paint", 0, probe.paints);
+    const bool smooth = p95 < 250 && longest < 500 && probe.paints.size() > 48;
     summarize("GUI heartbeat", 0, pulses);
-    require(smooth, "both visible channels sustain new waveforms through realistic remote TCP");
+    require(smooth, "visible in-situ channel sustains new waveforms through realistic remote TCP");
 }
 
 // Windows can defer timers while the GUI continues dispatching paints. Observe
@@ -1009,48 +1008,12 @@ static void simulatedSkyWorkflow(const QString& gatewayInterpreter = {}, const Q
         require(waitUntil([&] {
             return state.fpga_session_.remoteStatus.value("ready").toBool() &&
                    state.fpga_session_.remoteStatus.value("simulation").toBool() &&
-                   harmonicSources.contains(0x30) && harmonicSources.contains(0x31);
-        }, 15000), "switching back receives both simulated FPGA DLIA channels");
+                   harmonicSources.contains(0x30) && !harmonicSources.contains(0x31);
+        }, 15000), "switching back receives only simulated FPGA DLIA0");
         QObject::disconnect(cycleConnection);
         require(window.testRemoteSkyController()->linkGeneration() == linkGeneration,
                 "transport switches do not reopen the telemetry connection");
-        auto *enable = window.findChild<QAbstractButton*>("fpgaMotorEnable");
-        auto *run = window.findChild<QAbstractButton*>("fpgaMotorRun");
-        auto *disable = window.findChild<QAbstractButton*>("fpgaMotorDisable");
-        auto *steps = window.findChild<QDoubleSpinBox*>("fpgaMotorSteps");
-        auto *progress = window.findChild<QLabel*>("fpgaMotorProgress");
-        require(enable && run && disable && steps && progress, "remote simulator motor controls exist");
-        const auto readMotor = [&](quint32 address) {
-            return quint32(state.fpga_session_.remoteStatus.value("registers").toObject()
-                .value(QString::number(address)).toDouble());
-        };
-        require(waitUntil([&] { return enable->isEnabled() && readMotor(0x6700) == 0x00470200; }, 10000),
-                "simulated motor is ready on the real SkyCore connection");
-        enable->click();
-        require(waitUntil([&] { return run->isEnabled() && readMotor(0x6704) == 1; }, 10000),
-                "SkyCore confirms simulated drive enable");
-        for (const int displacement : {100, -100}) {
-            const auto priorId = readMotor(0x6734);
-            const auto priorPosition = readMotor(0x6724);
-            steps->setValue(displacement);
-            run->click();
-            require(!run->isEnabled(), "Run locks immediately for each move");
-            const bool completed = waitUntil([&] {
-                return run->isEnabled() && progress->text().contains(QStringLiteral("设备已确认运动结束"))
-                    && readMotor(0x6734) == priorId + 1 && readMotor(0x6724) == priorPosition + quint32(displacement);
-            }, 10000);
-            if (!completed) std::cerr << "Motor progress " << progress->text().toUtf8().constData()
-                << " enabled " << run->isEnabled() << " id " << readMotor(0x6734)
-                << " position " << readMotor(0x6724) << " remaining " << readMotor(0x6728)
-                << " status " << readMotor(0x6708) << " error " << readMotor(0x670c) << '\n';
-            require(completed, "SkyCore forwards each natural completion and position so Ground permits the next move");
-            require(readMotor(0x6704) == 1, "natural completion preserves drive enable");
-        }
-        disable->click();
-        require(waitUntil([&] { return run->isEnabled() && readMotor(0x6704) == 0; }, 10000),
-                "remote simulator workflow ends with the drive disabled");
-        std::cout << "Two successive natural relative moves passed through the real SkyCore TCP workflow\n";
-        std::cout << "SkyCore simulation switched FPGA -> direct -> FPGA on one connection\n";
+        std::cout << "SkyCore simulation switched FPGA -> direct -> FPGA on one connection\\n";
         return;
     }
     QElapsedTimer initialLayout; initialLayout.start();
@@ -1058,8 +1021,8 @@ static void simulatedSkyWorkflow(const QString& gatewayInterpreter = {}, const Q
     WindowHeartbeat connectHeartbeat(window);
     QMetaObject::invokeMethod(&window, "onConnectClicked");
     const auto ready = [&] {
-        for (const auto device : {SkyDeviceId::Ptb, SkyDeviceId::Epsilon, SkyDeviceId::Hc2a, SkyDeviceId::Lidar,SkyDeviceId::TemperatureController,
-                 SkyDeviceId::Ai8TemperatureController, SkyDeviceId::Bmp390, SkyDeviceId::Sht45,
+        for (const auto device : {SkyDeviceId::Ptb, SkyDeviceId::Epsilon, SkyDeviceId::Hc2a, SkyDeviceId::TemperatureController,
+                 SkyDeviceId::Bmp390, SkyDeviceId::Sht45,
                  SkyDeviceId::WaveTcp})
             if (!MainWindowRtcmTestAccess::valid(window, device)) return false;
         return state.fpga_home_connect_queue_.isEmpty() && !state.fpga_session_.requestId
@@ -1068,8 +1031,8 @@ static void simulatedSkyWorkflow(const QString& gatewayInterpreter = {}, const Q
     const bool connected = waitUntil(ready, 20000);
     connectHeartbeat.stop();
     if (!connected) {
-        for (auto device : {SkyDeviceId::Ptb, SkyDeviceId::Epsilon, SkyDeviceId::Hc2a, SkyDeviceId::Lidar,
-            SkyDeviceId::Ai8TemperatureController, SkyDeviceId::Bmp390, SkyDeviceId::Sht45, SkyDeviceId::TemperatureController, SkyDeviceId::WaveTcp})
+        for (auto device : {SkyDeviceId::Ptb, SkyDeviceId::Epsilon, SkyDeviceId::Hc2a,
+            SkyDeviceId::Bmp390, SkyDeviceId::Sht45, SkyDeviceId::TemperatureController, SkyDeviceId::WaveTcp})
             std::cerr << "DEVICE " << int(device) << " valid=" << MainWindowRtcmTestAccess::valid(window,device)
                 << " reason=" << MainWindowRtcmTestAccess::invalid(window,device).toStdString() << std::endl;
         std::cerr << "queue=" << state.fpga_home_connect_queue_.size() << " request=" << state.fpga_session_.requestId
@@ -1090,10 +1053,10 @@ static void simulatedSkyWorkflow(const QString& gatewayInterpreter = {}, const Q
     }
     const auto actualRegisters=state.fpga_session_.remoteStatus.value("registers").toObject();
     require(actualRegisters.value(QString::number(0x6800)).toInt()==0x00480100
-            &&actualRegisters.value(QString::number(0x6900)).toInt()==0x00490100
+            &&!state.fpga_session_.remoteStatus.value("tec103_ports").toObject().contains("2")
             &&state.fpga_session_.remoteStatus.value("tec103_connected").toBool() &&
             MainWindowRtcmTestAccess::valid(window, SkyDeviceId::TemperatureController),
-            "default production simulator exposes two identified native TEC103 controllers alongside HC2A");
+            "default production simulator exposes one identified native TEC103 controller alongside HC2A");
     auto &connectDelays = connectHeartbeat.delays;
     require(!connectDelays.isEmpty(), "connection heartbeat samples");
     std::sort(connectDelays.begin(), connectDelays.end());
@@ -1103,20 +1066,20 @@ static void simulatedSkyWorkflow(const QString& gatewayInterpreter = {}, const Q
         "GUI stays responsive throughout connect-all animations");
     require(waitUntil([&]{return state.current_temperature_controller_.valid
         &&std::isfinite(state.current_temperature_controller_.channels[0].measured_temperature_c)
-        &&std::isfinite(state.current_temperature_controller_.channels[1].measured_temperature_c);}),
-        "both physical TEC103 internal TC1 channels reach Ground through a real SkyCore TCP connection");
+        &&!state.current_temperature_controller_.endpoints[1].valid;}),
+        "only LC0 TC1 reaches Ground through a real SkyCore TCP connection");
     bool temperatureConfirmed=false;
     const auto temperatureObserver=QObject::connect(state.rd105_device_session_.get(),
         &VaporView::Ground::Devices::Rd105DeviceSession::operationFinished,&window,
         [&](const VaporView::Ground::Devices::Rd105SessionResult& result) {
-            if(result.command==CommandId::SetTemperatureTarget&&result.payload.channel==2)temperatureConfirmed=result.success();
+            if(result.command==CommandId::SetTemperatureTarget&&result.payload.channel==1)temperatureConfirmed=result.success();
         });
-    MainWindowRtcmTestAccess::setTemperature(window,2,-10.12345);
+    MainWindowRtcmTestAccess::setTemperature(window,1,-10.12345);
     require(waitUntil([&]{return temperatureConfirmed
-        &&std::abs(state.current_temperature_controller_.channels[1].target_temperature_c+10.12345)<1e-8;},10000),
-        "remote TEC103 physical channel two setpoint completes only after native device readback");
-    require(std::abs(state.current_temperature_controller_.channels[0].target_temperature_c-25.0)<1e-8,
-        "remote physical channel two write preserves the first TEC103 target");
+        &&std::abs(state.current_temperature_controller_.channels[0].target_temperature_c+10.12345)<1e-8;},10000),
+        "in-situ TEC103 TC1 setpoint completes only after native device readback");
+    require(!state.current_temperature_controller_.endpoints[1].valid,
+        "TC1 write does not create a second TEC103 endpoint");
     QObject::disconnect(temperatureObserver);
     require(waitUntil([&] { return state.current_hc2a_.valid && state.current_hc2a_.temperature > 17.5
         && state.current_hc2a_.temperature < 21.6 && state.current_hc2a_.humidity > 55.0

@@ -3,6 +3,10 @@
 #include "ground/gateway/OfflineQueue.h"
 #include "ground/devices/GroundTelemetryService.h"
 
+#include "FpgaExtensions.h"
+#include "FpgaTelemetry.h"
+#include "TelemetryCodec.h"
+
 #include <QCryptographicHash>
 #include <QDateTime>
 #include <QDir>
@@ -59,12 +63,87 @@ bool dataFrame(MsgType type)
     {
     case MsgType::TelemetryBasic: case MsgType::WaveformDownsampled: case MsgType::WaveformFeature:
     case MsgType::TelemetryStatus: case MsgType::TemperatureControllerStatus:
-    case MsgType::Ai8TemperatureControllerStatus: case MsgType::FpgaStatus:
+    case MsgType::FpgaStatus:
     case MsgType::FpgaSensor: case MsgType::FpgaWaveformPreview: case MsgType::InternalEnvironment:
     case MsgType::FpgaCycleFeature: case MsgType::Heartbeat: return true;
     default: return false;
     }
 }
+// Apply the live product boundary on the network worker, including pre-upgrade backlog.
+bool inSituPayload(MsgType type, QByteArray& payload)
+{
+    switch (type)
+    {
+    case MsgType::TelemetryBasic: {
+        TelemetryBasic basic;
+        if (!TelemetryCodec::parseBasicTelemetry(payload, basic)) return false;
+        basic.validity_flags &= ~(BasicHasLidar | BasicHasLegacyLidarStrength);
+        basic.lidar_sample_us = 0;
+        basic.legacy_lidar_signal_strength = 0;
+        basic.lidar_distance_m = 0;
+        payload = TelemetryCodec::serializeBasicTelemetry(basic);
+        return true;
+    }
+    case MsgType::TelemetryStatus: {
+        TelemetryStatus status;
+        if (!TelemetryCodec::parseTelemetryStatus(payload, status)) return false;
+        status.devices.removeIf([](const auto& item) { return !isGatewayDevice(item.device_id); });
+        status.raw_distance_record_count = status.raw_system_temperature_controller_record_count = 0;
+        payload = TelemetryCodec::serializeTelemetryStatus(status);
+        return true;
+    }
+    case MsgType::TemperatureControllerStatus: {
+        TemperatureControllerData data;
+        if (!TelemetryCodec::parseTemperatureControllerStatus(payload, data)) return false;
+        data.channels[1] = {};
+        data.endpoints[1] = {};
+        payload = TelemetryCodec::serializeTemperatureControllerStatus(data);
+        return true;
+    }
+    case MsgType::FpgaSensor:
+    case MsgType::InternalEnvironment: {
+        FpgaSensor::Reading reading;
+        return FpgaRemote::parseSensor(payload, reading) && FpgaExtensions::liveSensor(reading.source);
+    }
+    case MsgType::FpgaWaveformPreview: {
+        FpgaWave::CompletedStream wave;
+        return FpgaRemote::parseWaveformPreview(payload, wave) && (wave.source == 0x20 || wave.source == 0x30);
+    }
+    case MsgType::FpgaCycleFeature: {
+        FpgaWave::CompletedStream cycle;
+        quint64 host = 0;
+        return FpgaRemote::parseCycleFeature(payload, host, cycle) && cycle.source == 0x30;
+    }
+    case MsgType::FpgaStatus: {
+        QJsonObject status;
+        if (!FpgaRemote::parseStatus(payload, status)) return false;
+        for (const QString& key : {QStringLiteral("registers"), QStringLiteral("management"), QStringLiteral("sensor_rates_hz")}) {
+            auto values = status.value(key).toObject();
+            for (auto it = values.begin(); it != values.end();) {
+                const bool retired = key == QLatin1String("registers") ? FpgaExtensions::retiredRegister(it.key().toUInt())
+                    : key == QLatin1String("management") ? FpgaExtensions::retiredSource(quint16(it.value().toObject().value("source").toInt()))
+                    : FpgaExtensions::retiredSource(it.key().toUShort());
+                if (retired) it = values.erase(it); else ++it;
+            }
+            if (status.contains(key)) status.insert(key, values);
+        }
+        if (status.contains("tec103_ports")) {
+            auto ports = status.value("tec103_ports").toObject();
+            ports.remove("2");
+            status.insert("tec103_ports", ports);
+        }
+        if (status.contains("extensions")) {
+            const quint32 bits = quint32(status.value("extensions").toDouble());
+            status.insert("extensions", double(bits & ~(FpgaExtensions::Ai8Scan | FpgaExtensions::Ai8Parameters | FpgaExtensions::Rd105)));
+        }
+        if (status.value("acquisition_cycles").toObject().value("scope") != "dlia0") status.remove("acquisition_cycles");
+        payload = FpgaRemote::encodeStatus(status);
+        return true;
+    }
+    default: return dataFrame(type);
+    }
+}
+
 bool saveJson(const QString& path, const QJsonObject& object)
 {
     QSaveFile file(path);
@@ -365,10 +444,13 @@ private:
         if (dropped) report(QStringLiteral("Gateway 输入队列已满，丢弃 %1 帧；本地接收继续").arg(dropped));
         if (frames.isEmpty()) return false;
         QJsonArray array;
-        for (const auto& frame : frames)
+        for (auto& frame : frames) {
+            if (!inSituPayload(frame.type, frame.payload)) continue;
             array.append(QJsonObject{{"type", static_cast<int>(frame.type)}, {"flags", frame.flags},
                                      {"sequence", frame.seq}, {"timeUs", QString::number(frame.time_us)},
                                      {"payloadBase64", QString::fromLatin1(frame.payload.toBase64())}});
+        }
+        if (array.isEmpty()) return true;
         lastTelemetry_ = array.last().toObject();
         OfflineQueue::Item item;
         item.id = uniqueId();
@@ -377,7 +459,7 @@ private:
         item.body = {{"id", item.id}, {"kind", "telemetry"}, {"deviceId", config_.deviceId},
                      {"receivedAt", QDateTime::currentDateTimeUtc().toString(Qt::ISODateWithMs)}, {"frames", array}};
         QString error;
-        if (!queue_->enqueue(item, &error)) report(QStringLiteral("Gateway 遥测缓存失败：") + error);
+        if (!queue_->enqueue(item, &error)) report(QStringLiteral("Gateway 数传缓存失败：") + error);
         return true;
     }
     using Callback = std::function<void(const QJsonObject&)>;
@@ -442,8 +524,29 @@ private:
         const bool results = items.front().priority > 0;
         QJsonArray array;
         QStringList sent;
-        for (const auto& item : items)
-            if ((item.priority > 0) == results) { array.append(item.body); sent.append(item.id); }
+        QStringList obsolete;
+        for (const auto& item : items) {
+            if ((item.priority > 0) != results) continue;
+            auto body = item.body;
+            if (!results && item.restored) {
+                QJsonArray filtered;
+                for (const auto& value : body.value("frames").toArray()) {
+                    auto frame = value.toObject();
+                    const int type = frame.value("type").toInt(-1);
+                    auto payload = QByteArray::fromBase64(frame.value("payloadBase64").toString().toLatin1());
+                    if (type < 0 || type > 255 || !inSituPayload(MsgType(type), payload)) continue;
+                    frame.insert("payloadBase64", QString::fromLatin1(payload.toBase64()));
+                    filtered.append(frame);
+                }
+                if (filtered.isEmpty()) { obsolete.append(item.id); continue; }
+                body.insert("frames", filtered);
+            }
+            array.append(body);
+            sent.append(item.id);
+        }
+        QString cleanupError;
+        if (!obsolete.isEmpty() && !queue_->remove(obsolete, &cleanupError)) report(QStringLiteral("Gateway 缓存清理失败：") + cleanupError);
+        if (array.isEmpty()) return;
         request(results ? "command-results" : "telemetry", {{"deviceId", config_.deviceId}, {"items", array}},
                 [this, sent](const QJsonObject& response) {
             QStringList accepted;
@@ -648,7 +751,9 @@ void GatewayService::updateDesktopControls(const QJsonArray& controls)
 {
     if (!listenerIngress_ || !config_.listener.enabled) return;
     QMutexLocker lock(&listenerIngress_->mutex);
-    listenerIngress_->desktopControls = controls;
+    listenerIngress_->desktopControls = {};
+    for (const auto& control : controls)
+        if (isDesktopTarget(control.toObject().value("key").toString())) listenerIngress_->desktopControls.append(control);
 }
 
 void GatewayService::setListenerCommandPreparation(ListenerCommandPreparation preparation)
@@ -723,6 +828,10 @@ void GatewayService::receiveCommand(const QJsonObject& command, quint64 generati
     const qint64 expires = expiry(command);
     if (listener && command.contains("targetDevice"))
     {
+        if (!isListenerFpgaCommand(commandId) || !isDesktopTarget(command.value("targetDevice").toString())) {
+            postResult(resultFor(id, "forbidden"), true);
+            return;
+        }
         if (expires <= now()) { postResult(resultFor(id, "expired"), true); return; }
         if (!desktopAction_) { postResult(resultFor(id, "device-unavailable"), true); return; }
         if (!activeDesktopCommand_.isEmpty() || std::any_of(pending_.cbegin(), pending_.cend(), [](const Pending& pending) {
@@ -739,7 +848,8 @@ void GatewayService::receiveCommand(const QJsonObject& command, quint64 generati
     }
     QString rejected;
     const bool allowed = listener ? isListenerCommand(commandId)
-        : config_.allowRemoteCommands && commandId >= 0 && config_.allowedCommands.contains(quint16(commandId));
+        : config_.allowRemoteCommands && !command.contains("targetDevice") && isListenerCommand(commandId) &&
+          !isListenerFpgaCommand(commandId) && config_.allowedCommands.contains(quint16(commandId));
     if (!allowed) rejected = "forbidden";
     else if (!activeDesktopCommand_.isEmpty() && (commandId == int(CommandId::StartRecording) || isListenerFpgaCommand(commandId))) rejected = "device-busy";
     else if (!listener && command.value("deviceId").toString() != config_.deviceId) rejected = "wrong-device";
@@ -752,6 +862,10 @@ void GatewayService::receiveCommand(const QJsonObject& command, quint64 generati
     const auto type = static_cast<CommandId>(commandId);
     auto payload = decoded.decoded;
     QString detail;
+    if (rejected.isEmpty() && !listener && type == CommandId::StartRecording && !payload.isEmpty()) {
+        const auto runtime = QJsonDocument::fromJson(payload).object().value("runtime").toObject();
+        if (runtime.value("wavelength_nm").toInt() != 1368 || runtime.contains("companion")) rejected = "invalid-payload";
+    }
     if (rejected.isEmpty() && listener && isListenerFpgaCommand(commandId))
     {
         if (!skyStatus_ || std::none_of(skyStatus_->devices.cbegin(), skyStatus_->devices.cend(), [](const auto& device) {

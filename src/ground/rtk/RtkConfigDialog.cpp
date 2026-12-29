@@ -214,7 +214,7 @@ QString rtkConfigFilePath()
     QSettings scopedProfile(
         QSettings::IniFormat,
         QSettings::UserScope,
-        QStringLiteral("VaporView"),
+        QStringLiteral("VaporViewImprove"),
         QStringLiteral("RtkConfig"));
     if (useScopedRtkConfig())
     {
@@ -251,7 +251,7 @@ QVariantMap rtkFactoryDefaults(const QString& configFilePath)
         {
             const QDir profileDirectory = QFileInfo(configFilePath).absoluteDir();
             if (!configPath.isEmpty() && profileDirectory ==
-                QDir(QFileInfo(configPath).absoluteDir().filePath(QStringLiteral("VaporView"))))
+                QDir(QFileInfo(configPath).absoluteDir().filePath(QStringLiteral("VaporViewImprove"))))
             {
                 directories.append(profileDirectory.absolutePath());
             }
@@ -269,7 +269,7 @@ QVariantMap rtkFactoryDefaults(const QString& configFilePath)
         const QString appData = qEnvironmentVariable("APPDATA");
         if (!appData.isEmpty())
         {
-            directories.append(QDir(appData).filePath(QStringLiteral("VaporView")));
+            directories.append(QDir(appData).filePath(QStringLiteral("VaporViewImprove")));
         }
     }
 
@@ -2847,10 +2847,10 @@ void RtkConfigDialog::loadSettings()
     QSettings scopedProfile(
         QSettings::IniFormat,
         QSettings::UserScope,
-        QStringLiteral("VaporView"),
+        QStringLiteral("VaporViewImprove"),
         QStringLiteral("RtkConfig"));
     migrateMissingSettings(scopedProfile);
-    QSettings legacySettings(QStringLiteral("VaporView"), QStringLiteral("RtkConfig"));
+    QSettings legacySettings(QStringLiteral("VaporViewImprove"), QStringLiteral("RtkConfig"));
     migrateMissingSettings(legacySettings);
 
     QVariantMap defaults = rtkFactoryDefaults(config_file_path_);

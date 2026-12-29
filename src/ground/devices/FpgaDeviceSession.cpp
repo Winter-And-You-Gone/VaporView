@@ -1,4 +1,5 @@
 #include "FpgaDeviceSession.h"
+#include "FpgaExtensions.h"
 #include "shared/session/HarmonicWaveform.h"
 
 #include <QDateTime>
@@ -411,6 +412,8 @@ quint32 FpgaDeviceSession::writeRegisters(quint32 address, const QVector<quint32
                                           quint16 flags, quint16 source)
 {
     const quint32 sequence = nextSequence_++;
+    for(int i=0;i<values.size();++i)
+        if(address+4u*i==0x6818 || !FpgaExtensions::allowedWrite(address+4u*i,values[i]))return 0;
     std::vector<std::uint32_t> words;
     words.reserve(static_cast<std::size_t>(values.size()));
     for (const quint32 value : values)
@@ -431,7 +434,7 @@ QVector<quint32> FpgaDeviceSession::writeRepeatedRegister(quint32 address,
                                                          const QByteArray& bytes,
                                                          quint16 source)
 {
-    if (bytes.isEmpty() || bytes.size() > 256)
+    if (address!=0x6818 || FpgaExtensions::retiredSource(source) || !bytes.endsWith('@') || bytes.count('@')!=1 || bytes.toUpper().contains("TC2:") || bytes.size() > 256)
         return {};
     QVector<QueuedCommand> commands;
     for (char byte : bytes) {
@@ -490,6 +493,7 @@ QVector<quint32> FpgaDeviceSession::dispatchRepeated(const QVector<QueuedCommand
 quint32 FpgaDeviceSession::maskedWrite(quint32 address, quint32 mask, quint32 value,
                                        quint16 source)
 {
+    if(address==0x6818 || !FpgaExtensions::allowedWrite(address,mask&value))return 0;
     QByteArray payload;
     appendU32(payload, address);
     appendU32(payload, mask);
@@ -502,6 +506,7 @@ quint32 FpgaDeviceSession::maskedWrite(quint32 address, quint32 mask, quint32 va
 
 quint32 FpgaDeviceSession::commitConfig(quint64 moduleMask, quint16 source)
 {
+    if(!moduleMask || (moduleMask&~FpgaExtensions::AcquisitionMask))return 0;
     QByteArray payload;
     appendU64(payload, moduleMask);
     const quint32 sequence = nextSequence_++;
@@ -512,6 +517,7 @@ quint32 FpgaDeviceSession::commitConfig(quint64 moduleMask, quint16 source)
 
 quint32 FpgaDeviceSession::startAcquisition(quint64 sourceMask, quint16 source)
 {
+    if(!sourceMask || (sourceMask&~FpgaExtensions::AcquisitionMask))return 0;
     QByteArray payload;
     appendU64(payload, sourceMask);
     appendU32(payload, 0);
@@ -524,6 +530,7 @@ quint32 FpgaDeviceSession::startAcquisition(quint64 sourceMask, quint16 source)
 
 quint32 FpgaDeviceSession::stopAcquisition(quint64 sourceMask, quint16 source)
 {
+    if(!sourceMask || (sourceMask&~FpgaExtensions::AcquisitionMask))return 0;
     QByteArray payload;
     appendU64(payload, sourceMask);
     appendU32(payload, 0);
@@ -537,6 +544,8 @@ quint32 FpgaDeviceSession::stopAcquisition(quint64 sourceMask, quint16 source)
 quint32 FpgaDeviceSession::setStreamMask(quint64 enableMask, quint64 rawEnableMask,
                                          quint16 source)
 {
+    enableMask &= (quint64(FpgaExtensions::StreamHigh)<<32)|FpgaExtensions::StreamLow;
+    rawEnableMask &= 1ULL<<32;
     QByteArray payload;
     appendU64(payload, enableMask);
     appendU64(payload, rawEnableMask);
@@ -548,6 +557,14 @@ quint32 FpgaDeviceSession::setStreamMask(quint64 enableMask, quint64 rawEnableMa
 
 quint32 FpgaDeviceSession::managementAction(quint16 message, quint16 source, const QVector<quint32>& words)
 {
+    if(message==12)return 0; // STOP/disable use the dedicated safety path.
+    if(message==6 || message==7) {
+        if(words.size()!=4 || words[2] || words[3])return 0;
+        const quint64 mask=(quint64(words[1])<<32)|words[0];
+        if(!mask || (mask&~FpgaExtensions::AcquisitionMask))return 0;
+    }
+    if((message==8 || message==9) && (words.size()!=2 || source==0x47 ||
+        ((quint64(words[1])<<32)|words[0])!=(1ULL<<(source&63))))return 0;
     if(message<6 || message>13 || message==10 || message==11)return 0;
     QByteArray payload;for(const auto word:words)appendU32(payload,word);
     const quint32 sequence=nextSequence_++;
@@ -556,11 +573,7 @@ quint32 FpgaDeviceSession::managementAction(quint16 message, quint16 source, con
 
 quint32 FpgaDeviceSession::motorSafetyAction(quint32 action)
 {
-    if (!isOpen() || (action != 2 && action != 4 && action != 5)) return 0;
-    // At most one outstanding heartbeat. Dropping a heartbeat is safer than
-    // replaying stale leases after a delayed USB transaction.
-    if (action == 5) for (const auto& pending : motorSafetyCommands_)
-        if (readU32(pending.command.bytes.constData() + 40) == 5) return 0;
+    if (!isOpen() || (action != 2 && action != 4)) return 0;
     QByteArray payload; appendU32(payload, action); appendU32(payload, 0);
     const quint32 sequence = nextSequence_++;
     const auto wire = FpgaVlp1::buildFrame(FpgaVlp1::FrameType::Command, sequence, 0x47, 12, toBytes(payload));
@@ -582,6 +595,7 @@ quint32 FpgaDeviceSession::motorSafetyAction(quint32 action)
 
 quint32 FpgaDeviceSession::sensorAction(quint32 action, quint32 value, quint16 source)
 {
+    if(!FpgaExtensions::liveSensor(source))return 0;
     QByteArray payload;
     appendU32(payload, action);
     appendU32(payload, value);
@@ -594,6 +608,7 @@ quint32 FpgaDeviceSession::sensorAction(quint32 action, quint32 value, quint16 s
 quint32 FpgaDeviceSession::enqueue(quint16 source, quint16 message,
                                    const std::vector<std::uint8_t>& bytes)
 {
+    if(FpgaExtensions::retiredSource(source) || source==0x47)return 0;
     if (!isOpen())
     {
         emit errorOccurred(QStringLiteral("FPGA command rejected: transport is not open"));
@@ -658,6 +673,16 @@ void FpgaDeviceSession::dispatchNext()
 
 void FpgaDeviceSession::processFrame(const FpgaVlp1::Frame& frame)
 {
+    if(frame.header.frameType!=FpgaVlp1::FrameType::Response &&
+       (FpgaExtensions::retiredSource(frame.header.source) || frame.header.source==0x47))return;
+    // Offline replay enters here with a closed transport. Filter before any capture or presentation signal.
+    if (frame.header.frameType == FpgaVlp1::FrameType::Data) {
+        const auto source = frame.header.source;
+        const auto message = frame.header.message;
+        const bool wave = (source == 0x20 && message == 0x1000) || (source == 0x30 && message == 0x1001);
+        const bool sensor = FpgaExtensions::liveSensor(source) && message != 0x1000 && message != 0x1001;
+        if (!wave && !sensor) return;
+    }
     const QByteArray payload(reinterpret_cast<const char *>(frame.payload.data()),
                              static_cast<int>(frame.payload.size()));
     const auto frameType = static_cast<quint8>(frame.header.frameType);
@@ -674,8 +699,7 @@ void FpgaDeviceSession::processFrame(const FpgaVlp1::Frame& frame)
 
     if (frameType == kData)
     {
-        if (frame.header.source == 0x0020 || frame.header.source == 0x0021
-            || frame.header.source == 0x0030 || frame.header.source == 0x0031)
+        if (frame.header.source == 0x0020 || frame.header.source == 0x0030)
         {
             const auto stream = waveformAssembler_.accept({
                 frame.header.source,
@@ -712,14 +736,6 @@ void FpgaDeviceSession::processFrame(const FpgaVlp1::Frame& frame)
             data.timestamp = now;
             data.valid = reading.validity.measurement;
             emit hc2aDataUpdated(data);
-        }
-        else if (reading.kind == FpgaSensor::SensorKind::Sdfm300 && reading.distanceMm)
-        {
-            LidarData data;
-            data.distance_m = static_cast<double>(*reading.distanceMm) / 1000.0;
-            data.timestamp = now;
-            data.valid = reading.validity.measurement;
-            emit lidarDataUpdated(data);
         }
         return;
     }

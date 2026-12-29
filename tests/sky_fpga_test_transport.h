@@ -36,7 +36,7 @@ bool readable(quint32 address){
     if(base==0x4000||base==0x4100)return offset<=0x3c;
     if(base==0x5000||base==0x5100)return offset<=0x5c;
     if(base==0x6000)return offset<=0x38;
-    if(base==0x6200)return offset<=0x7c;
+    if(base==0x6200)return offset<=0x7c || offset==0x80;
     if(base==0x6400)return offset<=0x3c;
     if(base==0x6300)return offset<=0x40;
     if(base==0x6500)return offset<=0x10 || offset==0x1c || offset==0x20 || (offset>=0x28 && offset<=0x40) || offset==0x48 || offset==0x5c;
@@ -72,7 +72,7 @@ public:
             {0x6010,4800},{0x6018,500},{0x6210,460800},{0x6510,115200},{0x6314,250},{0x6414,2000}};
         regs[0x8004]=1;regs[0x8014]=1;regs[0x7004]=1;regs[0x2c]=regs[0x30]=0xffffffff;
         regs[0x7000]=0x00500102;regs[0x701c]=9;regs[0x802c]=7;regs[0x8034]=3;
-        regs[0x6100]=0x00410106;regs[0x614c]=0x48434432;regs[0x6110]=19200;
+        regs[0x6100]=0x00410106;regs[0x6200]=0x00420102;regs[0x6280]=1;regs[0x614c]=0x48434432;regs[0x6110]=19200;
         regs[0x6114]=99;regs[0x6118]=0;regs[0x611c]=1000;regs[0x6120]=3;
         regs[0x1000]=0x00020200;regs[0x1068]=100000000;
         regs[0x6700]=0x00470200;regs[0x6708]=2;regs[0x6710]=40;regs[0x6714]=100;
@@ -120,6 +120,7 @@ public:
             } else if(command.message==3){
                 for(int i=0;i<command.count;++i){const auto a=command.address+4*i;const auto value=word(f.payload,8+i*4);regs[a]=(a>=0x6000&&a<=0x660c&&(a&255)==12)?regs.value(a)&~value:value;
                     if((a&255)==4&&a>=0x2000&&a<=0x5104){const auto b=a&~255u;regs[b+8]=(value&1)|2;if(b==0x4000||b==0x4100)regs[b+8]|=0x10;if(value&2){regs[b+0xc]=0;regs[b+4]=value&1;}}
+                    if(a==0x6804)regs[0x6808]=(value&regs.value(4)&1u)|2u;
                     if(a==0x6714&&value>=20&&value<=1000){regs[0x6718]=quint32((100000000ull+2ull*value-1)/(2ull*value));regs[a]=100000000u/(2*regs[0x6718]);}
                 }
             } else if(command.message==5){

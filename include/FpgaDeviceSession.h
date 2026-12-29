@@ -92,12 +92,12 @@ public:
     quint32 maskedWrite(quint32 address, quint32 mask, quint32 value,
                         quint16 source = 0x0001);
     quint32 commitConfig(quint64 moduleMask, quint16 source = 0x0001);
-    quint32 startAcquisition(quint64 sourceMask = 0x7D, quint16 source = 0x0001);
-    quint32 stopAcquisition(quint64 sourceMask = 0x7D, quint16 source = 0x0001);
+    quint32 startAcquisition(quint64 sourceMask = (1ULL << 48), quint16 source = 0x0001);
+    quint32 stopAcquisition(quint64 sourceMask = (1ULL << 48), quint16 source = 0x0001);
     quint32 setStreamMask(quint64 enableMask, quint64 rawEnableMask,
                           quint16 source = 0x0001);
     quint32 managementAction(quint16 message, quint16 source, const QVector<quint32>& words);
-    // STOP, disable and real owner heartbeats bypass ordinary queued reads.
+    // STOP and disable bypass ordinary queued reads.
     // Each write has its own acknowledgement and is never automatically retried.
     quint32 motorSafetyAction(quint32 action);
     quint32 sensorAction(quint32 action, quint32 value, quint16 source = 0x0001);

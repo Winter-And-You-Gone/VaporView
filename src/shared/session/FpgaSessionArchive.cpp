@@ -107,9 +107,9 @@ void FpgaRecordingStatistics::record(FpgaArchiveKind kind, QByteArrayView bytes)
     for (const auto& frame:frames) {
         const auto& h=frame.header;
         if (h.frameType!=FpgaVlp1::FrameType::Data) continue;
-        if ((h.message==0x1100 || ((h.message==0x1200 || h.message==0x1202) && h.source==0x42)) && FpgaExtensions::sensor(h.source)) ++records_[h.source];
-        if (!((h.message==0x1000 && (h.source==0x20 || h.source==0x21)) ||
-              (h.message==0x1001 && (h.source==0x30 || h.source==0x31)))) continue;
+        if ((h.message==0x1100 || ((h.message==0x1200 || h.message==0x1202) && h.source==0x42)) && FpgaExtensions::liveSensor(h.source)) ++records_[h.source];
+        if (!((h.message==0x1000 && h.source==0x20) ||
+              (h.message==0x1001 && h.source==0x30))) continue;
         ++records_[h.source];
         const auto wave=assembler_.accept({h.source,h.message,h.flags,h.cycleId,h.timestamp,
             QByteArray(reinterpret_cast<const char*>(frame.payload.data()),frame.payload.size())});
@@ -129,7 +129,7 @@ QJsonObject FpgaRecordingStatistics::status() const
     }
     data["waveform"]=QString::number(waveRecords);
     quint16 source=0;
-    for (quint16 candidate:{0x30,0x31,0x20,0x21})
+    for (quint16 candidate:{0x30,0x20})
         if (cycles_.value(candidate)) {source=candidate;break;}
     return {{"data_records",data},{"waveform_frames",QString::number(cycles_.value(source))},
         {"waveform_points",int(points_.value(source))},{"waveform_source",source}};
@@ -247,7 +247,8 @@ bool FpgaSessionArchive::waveforms(const QString& directory,const WaveformVisito
     bool stopped=false;
     const bool ok=replay(directory,[&](quint64 host,const FpgaVlp1::Frame& frame) {
         const auto& h=frame.header;
-        if (h.frameType!=FpgaVlp1::FrameType::Data || (h.message!=0x1000 && h.message!=0x1001)) return true;
+        if (h.frameType!=FpgaVlp1::FrameType::Data || ((h.message!=0x1000 || h.source!=0x20) &&
+            (h.message!=0x1001 || h.source!=0x30))) return true;
         const auto wave=assembler.accept({h.source,h.message,h.flags,h.cycleId,h.timestamp,
             QByteArray(reinterpret_cast<const char*>(frame.payload.data()),frame.payload.size())});
         assembler.takeExpired();

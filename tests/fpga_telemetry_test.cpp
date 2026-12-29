@@ -55,7 +55,7 @@ int main(int argc, char **argv)
     legacyConfigure.insert("section","wms");require(validateControl(legacyConfigure),"scoped legacy configuration remains compatible");
     legacyConfig.insert("rawWindowSeconds",1.5);legacyConfigure.insert("configuration",legacyConfig);
     require(!validateControl(legacyConfigure),"malformed legacy duration still fails remote validation");
-    for(const QString section:{QString("wms"),QString("dlia"),QString("adc"),QString("ai8"),QString("acquisition"),QString("all")}) {
+    for(const QString section:{QString("wms"),QString("dlia"),QString("adc"),QString("acquisition"),QString("all")}) {
         auto scoped=configure;scoped["section"]=section;
         require(parseControl(encodeControl(scoped),parsed)&&parsed.value("section")==section,"configuration scope survives remote codec");
     }
@@ -65,34 +65,19 @@ int main(int argc, char **argv)
     auto bad=configure;auto config=bad.value("configuration").toObject(); config.insert("adcRateHz",1.5);bad.insert("configuration",config);
     require(!validateControl(bad),"fractional register value rejected before coercion");
     require(validateControl({{"op","sensor"},{"source",0x41},{"enabled",true}}),"HC2A source is supported");
-    require(validateControl({{"op","sensor"},{"source",0x4a},{"enabled",true},{"poll_ms",200},
-        {"parameters",QJsonObject{{"address",2},{"channel",2}}}}),"RD105 uses its independent source and fixed shared-bus address");
-    for (int source : {0x48,0x49}) {
-        require(validateControl({{"op","sensor"},{"source",source},{"enabled",true}}),"individual TEC103 connection supported");
-        require(!validateControl({{"op","sensor"},{"source",source},{"enabled",true},{"poll_ms",200}}),"raw UART rejects historical RD105 configuration");
-    }
-    QJsonObject legacyRd105{{"sensorParameters",QJsonObject{{"72",QJsonObject{{"address",7},{"channel",2}}}}}};
-    const auto migratedRd105=FpgaControlConfig::fromJson(legacyRd105);
-    require(!migratedRd105.sensorParameters.contains(0x48)
-        &&migratedRd105.sensorParameters.value(0x4a)==QJsonObject{{"address",2},{"channel",2}},
-        "legacy RD105 presets migrate to the independent source and fixed shared-bus address");
-    require(validateControl({{"op","configure"},{"configuration",migratedRd105.toJson()}}),
-        "a migrated RD105 preset remains usable by the typed remote configuration contract");
-    legacyRd105["sensorParameters"]=QJsonObject{{"72",QJsonObject{{"address",7},{"channel",2}}},
-        {"74",QJsonObject{{"address",2},{"channel",1}}}};
-    require(FpgaControlConfig::fromJson(legacyRd105).sensorParameters.value(0x4a).value("channel")==1,
-        "an explicit current RD105 preset takes priority over legacy values");
-    require(!validateControl({{"op","sensor_config"},{"source",0x4a},{"parameters",QJsonObject{{"address",1}}}}),"RD105 cannot collide with AI8 address 1");
-    for(int address:{0,1,2,3,7,8,9,12}) {
-        require(!validateControl({{"op","instrument"},{"source",0x4a},{"action",2},{"address",address},{"count",1},{"data","AAE="}}),
-            "RD105 shared-bus and read-only instrument words reject writes");
-        require(validateControl({{"op","instrument"},{"source",0x4a},{"action",1},{"address",address},{"count",1},{"data",""}}),
-            "RD105 instrument words remain readable");
-    }
-    require(!validateControl({{"op","instrument"},{"source",0x4a},{"action",2},{"address",6},{"count",2},{"data","AAEAAQ=="}}),
-        "RD105 bulk writes cannot cross a protected register");
-    require(!validateControl({{"op","instrument"},{"source",0x4a},{"action",3},{"address",0},{"count",1},{"data","AAE="}}),
-        "FPGA rejects unsupported RD105 factory reset");
+    for(int src:{0x48,0x4a})require(validateControl({{"op","sensor"},{"source",src},{"enabled",true}}),"LC0 and aggregate TEC103 connect");
+    for(int src:{0x45,0x46,0x49})require(!validateControl({{"op","sensor"},{"source",src},{"enabled",true}}),"retired source rejected");
+    auto legacy=FpgaControlConfig{}.toJson();
+    auto channels=legacy["channels"].toArray();
+    require(channels.size()==1 && !legacy.contains("ai8"),"only CH0 is persisted");
+    channels.append(QJsonObject{{"scanMilliHz",123}}); legacy["channels"]=channels;
+    legacy["ai8"]=QJsonObject{{"channel",4}};
+    legacy["sensorParameters"]=QJsonObject{{"66",QJsonObject{{"navigationDevice",0}}},{"69",QJsonObject{}},{"70",QJsonObject{}},{"72",QJsonObject{}},{"74",QJsonObject{}}};
+    const auto migrated=FpgaControlConfig::fromJson(legacy);
+    require(migrated.navigationDevice()==0 && migrated.sensorParameters.size()==1 && migrated.toJson()["channels"].toArray().size()==1,"legacy EPSILON retained without other devices");
+    require(FpgaControlConfig::factoryDefaults().navigationDevice()==1 && FpgaControlConfig::fromJson({}).navigationDevice()==1,"factory and absent presets select BT982-K2");
+    require(!validateControl({{"op","configure"},{"configuration",legacy}}),"legacy storage is not a live command");
+    require(validateControl({{"op","configure"},{"configuration",migrated.toJson()}}),"normalized CH0 config accepted");
     require(parseControl(encodeControl({{"op","sensor_config"},{"source",0x40},{"baud",4800},{"poll_ms",250}}),parsed),"typed PTB settings survive remote transport");
     require(parseControl(encodeControl({{"op","sensor"},{"source",0x40},{"enabled",true},{"baud",4800},{"poll_ms",250}}),parsed),
         "sensor connect carries staged parameters through the typed remote contract");
@@ -111,7 +96,7 @@ int main(int argc, char **argv)
         {{"op","sensor_config"},{"source",0x42},{"baud",921600},{"address",0x6210}}})
         require(!validateControl(request),"unsupported, invalid or arbitrary sensor settings rejected");
     for(int baud:{9600,19200,38400,115200,230400,256000,460800})
-        require(validateControl({{"op","sensor_config"},{"source",0x45},{"baud",baud}}),"SDFM300 documented baud accepted by remote contract");
+        require(!validateControl({{"op","sensor_config"},{"source",0x45},{"baud",baud}}),"SDFM300 rejected");
     for(int action:{32,33})
         require(!validateControl({{"op","sensor_action"},{"source",0x45},{"action",action},{"value",1}}),"legacy ranging actions rejected before transmission");
     require(!validateControl({{"op","sensor_config"},{"source",0x45},{"parameters",QJsonObject{{"mode",2}}}}),"legacy ranging mode parameter rejected");
@@ -120,11 +105,11 @@ int main(int argc, char **argv)
     require(!validateControl({{"op","temperature"},{"celsius",25.01}}),"temperature precision rejected");
     require(!validateControl({{"op","refresh"},{"address",42}}),"arbitrary register fields rejected");
     require(encodeControl({{"op","write_register"},{"value",3}}).isEmpty(),"raw register operation rejected");
-    const QJsonObject uart{{"op","uart_exchange"},{"ticket","42"},{"channel",2},
+    const QJsonObject uart{{"op","uart_exchange"},{"ticket","42"},{"channel",1},
         {"data",QString::fromLatin1(QByteArray("TEC=?@").toBase64())},{"timeout_ms",1200},{"max_rx",16384},{"quiet_ms",20}};
-    require(parseControl(encodeControl(uart),parsed) && parsed.value("channel")==2,
+    require(parseControl(encodeControl(uart),parsed) && parsed.value("channel")==1,
         "physical TEC103 UART channel and ticket survive SkyCore control codec");
-    for(const auto& invalid:QVector<QPair<QString,QJsonValue>>{{"channel",0},{"channel",3},{"data","bad base64"},
+    for(const auto& invalid:QVector<QPair<QString,QJsonValue>>{{"channel",0},{"channel",2},{"data",QString::fromLatin1(QByteArray("TC2").toBase64())},{"data",QString::fromLatin1(QByteArray("TC2:ENABLE=1@").toBase64())},{"channel",3},{"data","bad base64"},
         {"data",QString()},{"timeout_ms",199},{"timeout_ms",5001},{"max_rx",16385},{"quiet_ms",0}}) {
         auto bad=uart;bad[invalid.first]=invalid.second;
         require(!validateControl(bad),"invalid raw UART exchange rejected before transmission");
@@ -133,18 +118,21 @@ int main(int argc, char **argv)
         {{"op","sensor"},{"source",0x41},{"enabled",true},{"baud",19200},{"poll_ms",1000},{"parameters",QJsonObject{{"address",99},{"measurements",3}}}},
         {{"op","sensor_config"},{"source",0x41},{"parameters",QJsonObject{{"address",0}}}},
         {{"op","sensor_config"},{"source",0x43},{"parameters",QJsonObject{{"address",118},{"oversampling",45},{"iir",14}}}},
-        {{"op","time"},{"action",2},{"value",0}},{{"op","motor"},{"action",1},{"value",-100}},
-        {{"op","motor_config"},{"frequency",1000}},{{"op","motor_heartbeat"}},
-        {{"op","channel_acquisition"},{"channel",1},{"enabled",true}},
+        {{"op","time"},{"action",2},{"value",0}},{{"op","motor"},{"action",2},{"value",0}},
+        {{"op","channel_acquisition"},{"channel",0},{"enabled",true}},
         {{"op","stream_config"},{"mode",1},{"high_water",4096},{"burst",8}},
         {{"op","watchdog"},{"value",30000}},{{"op","maintenance"},{"source",2},{"action",9},{"value",0}}})
         require(parseControl(encodeControl(operation),parsed),"advanced typed operations roundtrip for Local/SkyCore");
     for(int pulses:{-10000,-1,1,10000}) {
         const QJsonObject operation{{"op","motor"},{"action",1},{"value",pulses},{"frequency",1000}};
-        require(parseControl(encodeControl(operation),parsed)&&parsed.value("value").toInt()==pulses,
-            "signed DM422 pulse bounds survive Local/SkyCore encoding without clamping");
+        require(!validateControl(operation),"motor motion rejected regardless of bounds");
     }
     for(const auto& operation:QVector<QJsonObject>{
+        {{"op","motor_config"},{"frequency",1000}},{{"op","motor_heartbeat"}},
+        {{"op","channel_acquisition"},{"channel",1},{"enabled",true}},
+        {{"op","dlia_cutoff"},{"channel",1},{"hz",250}},{{"op","pps_snapshot"},{"channel",1}},
+        {{"op","dac"},{"channel",1},{"enabled",true}},{{"op","wms"},{"channel",1},{"enabled",true}},
+        {{"op","temperature"},{"celsius",25.0}},{{"op","ai8_cache"},{"channel",1}},
         {{"op","sensor_config"},{"source",0x43},{"parameters",QJsonObject{{"iir",3}}}},
         {{"op","sensor_config"},{"source",0x41},{"parameters",QJsonObject{{"address",240}}}},
         {{"op","sensor_config"},{"source",0x41},{"parameters",QJsonObject{{"address",65}}}},

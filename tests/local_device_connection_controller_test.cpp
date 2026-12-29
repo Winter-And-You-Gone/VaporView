@@ -38,7 +38,7 @@ int main()
     require(requestSettings.sampleRateHz == 100,
             "connection settings use the effective runtime sample rate");
     const std::vector<std::pair<const char *, LocalSerialDeviceSettings *>> customHostSerialSettings = {
-        {"lidar", &config.lidar},
+        {"hc2a", &config.hc2a},
     };
     for (const auto& item : customHostSerialSettings)
     {
@@ -91,20 +91,16 @@ int main()
     {
         std::lock_guard<std::mutex> lock(mutex);
         bool foundSummary = false;
-        bool foundLidarSkip = false;
         for (const LocalConnectionLogEntry& entry : logs)
         {
             foundSummary = foundSummary ||
                 (entry.event == QStringLiteral("local_serial_devices_not_connected") &&
                  entry.level == VaporView::LogLevel::Warning &&
                  entry.fields.value(QStringLiteral("reason_code")).toString() == QStringLiteral("NO_DEVICE_CONNECTED"));
-            foundLidarSkip = foundLidarSkip ||
-                (entry.event == QStringLiteral("local_device_connection_skipped") &&
-                 entry.fields.value(QStringLiteral("device")).toString() == QStringLiteral("SDFM300") &&
-                 entry.fields.value(QStringLiteral("reason_code")).toString() == QStringLiteral("PORT_NOT_SELECTED"));
+            require(entry.fields.value(QStringLiteral("device")).toString() != QStringLiteral("SDFM300"),
+                    "no attempt to connect the removed rangefinder");
         }
         require(foundSummary, "no-port result logged as structured warning");
-        require(foundLidarSkip, "lidar skip log uses structured device field");
     }
 
     controller.disconnect();
@@ -189,108 +185,26 @@ int main()
     }
     finished = false;
     connected = true;
-    LocalConnectionRequest unsupportedAi8Request;
-    unsupportedAi8Request.english = false;
-    unsupportedAi8Request.selectText = QStringLiteral("未选择");
-    unsupportedAi8Request.epsilon.requested = false;
-    unsupportedAi8Request.ptb.requested = false;
-    unsupportedAi8Request.hc2a.requested = false;
-    unsupportedAi8Request.lidar.requested = false;
-    unsupportedAi8Request.temperatureController.requested = false;
-    unsupportedAi8Request.tecRemote.requested = false;
-    unsupportedAi8Request.ai8TemperatureController.port = QStringLiteral("__invalid_vaporview_port__");
-    unsupportedAi8Request.ai8TemperatureController.baudText = QStringLiteral("256000");
-    require(controller.connectAsync(unsupportedAi8Request),
-            "start unsupported AI-8288 baud connection attempt");
+    LocalConnectionRequest legacy;
+    legacy.epsilon.requested = legacy.ptb.requested = legacy.hc2a.requested = false;
+    legacy.temperatureController.requested = false;
+    for (auto *device : {&legacy.lidar, &legacy.tecRemote, &legacy.ai8TemperatureController})
+    {
+        device->port = QStringLiteral("__invalid_vaporview_port__");
+        device->requested = device->enabled = true;
+    }
+    require(controller.connectAsync(legacy), "legacy connection request completes asynchronously");
     controller.wait();
-    require(finished && !connected,
-            "unsupported AI-8288 baud completes without connecting a device");
-    {
-        std::lock_guard<std::mutex> lock(mutex);
-        const bool rejectedUnsupportedAi8Baud = std::any_of(
-            logs.cbegin(), logs.cend(), [](const LocalConnectionLogEntry& entry) {
-                return entry.event == QStringLiteral("local_device_connection_rejected_unsupported_baud") &&
-                    entry.fields.value(QStringLiteral("device")).toString() == QStringLiteral("AI-8288") &&
-                    entry.fields.value(QStringLiteral("configured_baud")).toString() == QStringLiteral("256000") &&
-                    entry.fields.value(QStringLiteral("reason_code")).toString() ==
-                        QStringLiteral("UNSUPPORTED_BAUD_RATE");
-            });
-        const bool openedAi8Port = std::any_of(
-            logs.cbegin(), logs.cend(), [](const LocalConnectionLogEntry& entry) {
-                return entry.event == QStringLiteral("local_device_connection_started") &&
-                    entry.fields.value(QStringLiteral("device")).toString() == QStringLiteral("AI-8288");
-            });
-        require(rejectedUnsupportedAi8Baud && !openedAi8Port,
-                "AI-8288 unsupported baud is rejected before a serial-port open is attempted");
-    }
-
-    controller.disconnect();
-    {
-        std::lock_guard<std::mutex> lock(mutex);
-        logs.clear();
-    }
-    finished = false;
-    connected = true;
-    LocalConnectionRequest unsupportedLidarRequest;
-    unsupportedLidarRequest.english = false;
-    unsupportedLidarRequest.selectText = QStringLiteral("未选择");
-    unsupportedLidarRequest.epsilon.requested = false;
-    unsupportedLidarRequest.ptb.requested = false;
-    unsupportedLidarRequest.hc2a.requested = false;
-    unsupportedLidarRequest.lidar.port = QStringLiteral("__invalid_vaporview_port__");
-    unsupportedLidarRequest.lidar.baudText = QStringLiteral("500000");
-    unsupportedLidarRequest.lidar.requested = true;
-    unsupportedLidarRequest.temperatureController.requested = false;
-    unsupportedLidarRequest.tecRemote.requested = false;
-    unsupportedLidarRequest.ai8TemperatureController.requested = false;
-    require(controller.connectAsync(unsupportedLidarRequest),
-            "start unsupported SDFM300 baud connection attempt");
-    controller.wait();
-    require(finished && !connected,
-            "unsupported SDFM300 baud completes without connecting a device");
-    {
-        std::lock_guard<std::mutex> lock(mutex);
-        const bool rejectedUnsupportedLidarBaud = std::any_of(
-            logs.cbegin(), logs.cend(), [](const LocalConnectionLogEntry& entry) {
-                return entry.event == QStringLiteral("local_device_connection_rejected_unsupported_baud") &&
-                    entry.fields.value(QStringLiteral("device")).toString() == QStringLiteral("SDFM300") &&
-                    entry.fields.value(QStringLiteral("configured_baud")).toString() == QStringLiteral("500000") &&
-                    entry.fields.value(QStringLiteral("reason_code")).toString() ==
-                        QStringLiteral("UNSUPPORTED_BAUD_RATE");
-            });
-        const bool openedLidarPort = std::any_of(
-            logs.cbegin(), logs.cend(), [](const LocalConnectionLogEntry& entry) {
-                return entry.event == QStringLiteral("local_device_connection_started") &&
-                    entry.fields.value(QStringLiteral("device")).toString() == QStringLiteral("SDFM300");
-            });
-        require(rejectedUnsupportedLidarBaud && !openedLidarPort,
-                "SDFM300 500000 is rejected before a serial-port open is attempted");
-    }
-
-    controller.disconnect();
-    {
-        std::lock_guard<std::mutex> lock(mutex);
-        logs.clear();
-    }
-    finished = false;
-    connected = true;
-    unsupportedLidarRequest.lidar.baudText = QStringLiteral("256000");
-    require(controller.connectAsync(unsupportedLidarRequest),
-            "start custom SDFM300 baud connection attempt");
-    controller.wait();
-    require(finished && !connected,
-            "custom SDFM300 baud reaches the serial backend and then fails only on the test port");
-    {
-        std::lock_guard<std::mutex> lock(mutex);
-        const bool attemptedCustomLidar = std::any_of(
-            logs.cbegin(), logs.cend(), [](const LocalConnectionLogEntry& entry) {
-                return entry.event == QStringLiteral("local_device_connection_started") &&
-                    entry.fields.value(QStringLiteral("device")).toString() == QStringLiteral("SDFM300") &&
-                    entry.fields.value(QStringLiteral("baud")).toString() == QStringLiteral("256000");
-            });
-        require(attemptedCustomLidar,
-                "SDFM300 accepts a documented 256000 baud before opening the port");
-    }
+    require(finished && !connected, "legacy ports do not count as connected");
+    const auto collectors = controller.snapshotCollectors();
+    require(!collectors.lidar && !collectors.tec103_remote && !collectors.ai8_temperature_controller,
+            "legacy ports cannot create collectors");
+    require(std::none_of(logs.cbegin(), logs.cend(), [](const auto& entry) {
+                return entry.event == QStringLiteral("local_device_connection_started");
+            }), "no port opened for legacy devices");
+    LocalTemperatureConnectionRequest remote;
+    remote.remote = true;
+    require(!controller.connectTemperatureAsync(remote, {}), "second TEC cannot be connected individually");
 
     LocalSampleRateConfiguration rateConfiguration;
     const LocalSampleRateApplyResult allRateResult =

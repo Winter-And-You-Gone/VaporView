@@ -28,7 +28,7 @@ QJsonObject RealtimePeakBus::diagnostics() const
 }
 void RealtimePeakBus::publish(quint64 host,const FpgaWave::CompletedStream& s,const QString& transport)
 {
-    if(s.preview || (s.source!=0x30 && s.source!=0x31)) return;
+    if(s.preview || s.source!=0x30) return;
     PeakRecord r;
     {
         QMutexLocker lock(&mutex_);++inputCount_;if(!connected_) return;

@@ -759,7 +759,7 @@ void MainWindow::drainFpgaRtcm()
     while(!state_->fpga_rtcm_queue_.isEmpty() && now-state_->fpga_rtcm_queue_.front().first>3000)state_->fpga_rtcm_queue_.removeFirst();
     if(state_->fpga_rtcm_queue_.isEmpty())return;
     const bool pendingDevice=(state_->epsilon_device_session_&&state_->epsilon_device_session_->operationPending())
-        || (state_->ai8_device_session_&&state_->ai8_device_session_->operationPending()) || (state_->rd105_device_session_&&state_->rd105_device_session_->operationPending());
+        || (state_->rd105_device_session_&&state_->rd105_device_session_->operationPending());
     const bool busy=pendingDevice || (isUiTestMode()?state_->fpga_sim_busy_:isRemoteSkyMode()?bool(state_->fpga_session_.requestId)||state_->fpga_session_.remoteStatus.value("busy").toBool():state_->fpga_busy_);
     if(busy) {QTimer::singleShot(50,this,&MainWindow::drainFpgaRtcm);return;}
     const auto request=state_->fpga_rtcm_queue_.takeFirst().second;state_->fpga_rtcm_busy_=true;

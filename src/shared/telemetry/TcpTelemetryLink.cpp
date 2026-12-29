@@ -37,7 +37,7 @@ bool TcpTelemetryLink::listen(const QString& host, quint16 port)
     const quint16 listeningPort = server_.serverPort();
     emitTcpLog(LogLevel::Info,
                QStringLiteral("telemetry_tcp_server_listening"),
-               QStringLiteral("TCP 遥测服务端已开始监听：%1:%2。")
+               QStringLiteral("TCP 数传服务端已开始监听：%1:%2。")
                    .arg(listeningHost)
                    .arg(listeningPort),
                {{QStringLiteral("role"), QStringLiteral("server")},
@@ -71,7 +71,7 @@ bool TcpTelemetryLink::connectToHost(const QString& host, quint16 port)
     }
     emitTcpLog(LogLevel::Info,
                QStringLiteral("telemetry_tcp_connected"),
-               QStringLiteral("TCP 遥测客户端已连接。"),
+               QStringLiteral("TCP 数传客户端已连接。"),
                {{QStringLiteral("role"), QStringLiteral("client")},
                 {QStringLiteral("host"), host_},
                 {QStringLiteral("port"), port_},
@@ -176,7 +176,7 @@ void TcpTelemetryLink::onNewConnection()
         {
             emitTcpLog(LogLevel::Info,
                        QStringLiteral("telemetry_tcp_client_replaced"),
-                       QStringLiteral("TCP 遥测客户端连接已被新连接替换。"),
+                       QStringLiteral("TCP 数传客户端连接已被新连接替换。"),
                        {{QStringLiteral("role"), QStringLiteral("server")},
                         {QStringLiteral("peer_host"), next->peerAddress().toString()},
                         {QStringLiteral("peer_port"), next->peerPort()},
@@ -186,7 +186,7 @@ void TcpTelemetryLink::onNewConnection()
         attachSocket(next);
         emitTcpLog(LogLevel::Info,
                    QStringLiteral("telemetry_tcp_client_connected"),
-                   QStringLiteral("TCP 遥测客户端已接入。"),
+                   QStringLiteral("TCP 数传客户端已接入。"),
                    {{QStringLiteral("role"), QStringLiteral("server")},
                     {QStringLiteral("peer_host"), next->peerAddress().toString()},
                     {QStringLiteral("peer_port"), next->peerPort()},
@@ -221,7 +221,7 @@ void TcpTelemetryLink::onSocketDisconnected()
     emit streamReset();
     emitTcpLog(LogLevel::Info,
                QStringLiteral("telemetry_tcp_client_disconnected"),
-               QStringLiteral("TCP 遥测客户端已断开。"),
+               QStringLiteral("TCP 数传客户端已断开。"),
                {{QStringLiteral("role"), role_ == Role::Server ? QStringLiteral("server") : QStringLiteral("client")},
                 {QStringLiteral("peer"), peer},
                 {QStringLiteral("reason_code"), QStringLiteral("REMOTE_DISCONNECTED")},
@@ -283,7 +283,7 @@ void TcpTelemetryLink::attachSocket(QTcpSocket *socket)
         if (asynchronous) {
             emitTcpLog(LogLevel::Info,
                        QStringLiteral("telemetry_tcp_connected"),
-                       QStringLiteral("TCP 遥测客户端已连接。"),
+                       QStringLiteral("TCP 数传客户端已连接。"),
                        {{QStringLiteral("role"), QStringLiteral("client")},
                         {QStringLiteral("host"), host_}, {QStringLiteral("port"), port_},
                         {QStringLiteral("ui_visibility"), QStringLiteral("details")}});

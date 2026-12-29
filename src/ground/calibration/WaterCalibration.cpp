@@ -136,12 +136,9 @@ QString validateLibrary(const Library& library)
         if (!found) return QStringLiteral("定标参数缺少对应的数据集快照");
     }
     for (auto it = library.active.begin(); it != library.active.end(); ++it) {
-        if (it.key() != 816 && it.key() != 1368) return QStringLiteral("未知波长通道");
+        if (it.key() != 1368) return QStringLiteral("未知波长通道");
         if (!it.value().isEmpty() && !library.activeFit(it.key())) return QStringLiteral("启用的定标版本不存在或波长不匹配");
     }
-    const auto *a = library.activeFit(816), *b = library.activeFit(1368);
-    if (a && b && a->dataset.channel == b->dataset.channel)
-        return QStringLiteral("两个波长不能同时启用同一 DLIA 通道，请核对物理映射");
     return {};
 }
 }
@@ -241,8 +238,8 @@ QString Dataset::validate() const
     if (!taskId.isEmpty() && QUuid(taskId).isNull()) return QStringLiteral("联合定标任务 ID 无效");
     if (QUuid(id).isNull() || name.trimmed().isEmpty() || !dateValid(createdUtc) || !dateValid(modifiedUtc) || revision < 0)
         return QStringLiteral("数据集标识、名称、时间或版本无效");
-    if ((wavelengthNm != 816 && wavelengthNm != 1368) || (channel != 0x30 && channel != 0x31))
-        return QStringLiteral("波长或 DLIA 通道无效");
+    if (wavelengthNm != 1368 || channel != 0x30)
+        return wavelengthNm == 1368 ? hardwareMappingError() : QStringLiteral("仅支持 1368 nm 原位定标");
     if (!unitValid(unit)) return QStringLiteral("浓度单位不支持（ppmv、mol/mol 或 mg/m3；不自动换算）");
     QSet<QString> ids;
     for (const auto& s : samples) {
@@ -291,7 +288,7 @@ Dataset Dataset::fromJson(const QJsonObject& j, QString *error)
 CalibrationTask CalibrationTask::create(const QString& name, const QString& unit)
 {
     CalibrationTask task; task.id = uuid();
-    for (const int wave : {816, 1368}) {
+    for (const int wave : {1368}) {
         auto data = Dataset::create(name, wave, channelForWavelength(wave), unit);
         data.taskId = task.id; task.datasets[wave] = data;
     }
@@ -301,8 +298,8 @@ QString CalibrationTask::validate() const
 {
     if (id.isEmpty()) {
         if (datasets.size() != 1 || !datasets.first().taskId.isEmpty()) return QStringLiteral("历史单波长任务结构无效");
-    } else if (QUuid(id).isNull() || datasets.size() != 2 || !datasets.contains(816) || !datasets.contains(1368))
-        return QStringLiteral("联合任务必须包含两路独立数据集");
+    } else if (QUuid(id).isNull() || !datasets.contains(1368) || datasets.size() != 1)
+        return QStringLiteral("任务缺少原位数据集或包含未知光路");
     for (auto it = datasets.begin(); it != datasets.end(); ++it) {
         const auto error = it->validate(); if (!error.isEmpty()) return error;
         if (it.key() != it->wavelengthNm || it->taskId != id) return QStringLiteral("任务与数据集的波长或任务 ID 不一致");
@@ -351,6 +348,8 @@ TaskImportResult importChannels(const QString& directory, const CalibrationTask&
 {
     TaskImportResult result;
     result.error = task.validate();
+    if (task.datasets.size() != 1 || !task.datasets.contains(1368))
+        result.error = QStringLiteral("仅支持 1368 nm 原位定标");
     for (const auto& data : task.datasets)
         if (result.error.isEmpty()) result.error = data.hardwareMappingError();
     if (!std::isfinite(concentration) || concentration < 0) result.error = QStringLiteral("标气浓度无效");
@@ -371,7 +370,8 @@ TaskImportResult importChannels(const QString& directory, const CalibrationTask&
         for (const auto& sample : it->samples) existing[it.key()][sample.feature.id] = sample.concentration;
     }
     for (const auto& feature : features.records) {
-        const int wave = feature.channel == 0x31 ? 816 : 1368;
+        if (feature.channel != 0x30) continue;
+        constexpr int wave = 1368;
         if (!task.datasets.contains(wave)) continue;
         if (feature.fields.value(feature.headers.indexOf("algorithm_version")) != "2") {
             result.error = QStringLiteral("此 Session 使用旧谐波归一化。请从原始 H1/H2 重新计算后定标。");
@@ -447,7 +447,7 @@ ConcentrationResult calculate(const Sample& sample, int wavelength, const Fit *f
     if (!fit) return fail(QStringLiteral("未启用定标参数"));
     r.calibrationId = fit->id; r.datasetId = fit->dataset.id; r.datasetRevision = fit->dataset.revision; r.unit = fit->dataset.unit;
     for (const auto& s : fit->dataset.samples) if (s.origin == "software_test") r.origin = "software_test";
-    if (wavelength != fit->dataset.wavelengthNm || sample.feature.channel != fit->dataset.channel)
+    if (wavelength != 1368 || sample.feature.channel != 0x30 || wavelength != fit->dataset.wavelengthNm || sample.feature.channel != fit->dataset.channel)
         return fail(QStringLiteral("波长或 DLIA 通道与定标参数不匹配"));
     const auto invalid = sample.feature.invalidReason(); if (!invalid.isEmpty()) return fail(invalid);
     if (QUuid(fit->id).isNull() || QUuid(fit->dataset.id).isNull() || !dateValid(fit->createdUtc) ||
@@ -500,11 +500,18 @@ bool Store::load(Library& target, QString *error) const
         *error = QStringLiteral("定标库损坏、字段缺失或版本不支持；原文件未修改"); return false;
     }
     Library library;
-    for (const auto& j : payload["datasets"].toArray()) { library.datasets.append(Dataset::fromJson(j.toObject(), error)); if (!error->isEmpty()) return false; }
-    for (const auto& j : payload["fits"].toArray()) { library.fits.append(Fit::fromJson(j.toObject(), error)); if (!error->isEmpty()) return false; }
+    for (const auto& j : payload["datasets"].toArray()) {
+        if (j.toObject()["wavelength_nm"] == 816) { library.containsHistoricalChannels = true; continue; }
+        library.datasets.append(Dataset::fromJson(j.toObject(), error)); if (!error->isEmpty()) return false;
+    }
+    for (const auto& j : payload["fits"].toArray()) {
+        if (j.toObject()["dataset"].toObject()["wavelength_nm"] == 816) { library.containsHistoricalChannels = true; continue; }
+        library.fits.append(Fit::fromJson(j.toObject(), error)); if (!error->isEmpty()) return false;
+    }
     const auto active = payload["active"].toObject();
     for (auto it = active.begin(); it != active.end(); ++it) {
         if ((it.key() != "816" && it.key() != "1368") || !it.value().isString()) { *error = QStringLiteral("启用版本映射字段无效"); return false; }
+        if (it.key() == "816") { library.containsHistoricalChannels = true; continue; }
         library.active[it.key().toInt()] = it.value().toString();
     }
     *error = validateLibrary(library); if (!error->isEmpty()) return false;
@@ -518,6 +525,7 @@ bool Store::save(Library& library, QString *error) const
     if (!lock.tryLock(0)) { *error = QStringLiteral("定标库正被其他操作使用，请稍后重新加载"); return false; }
     Library previous;
     if (!load(previous, error)) return false;
+    if (previous.containsHistoricalChannels) { *error = QStringLiteral("含其他光路的历史定标库只读"); return false; }
     if (previous.diskDigest != library.diskDigest) { *error = QStringLiteral("定标库已被其他窗口更新，请重新加载后操作"); return false; }
     if (previous.datasets.size() > library.datasets.size() || previous.fits.size() > library.fits.size()) {
         *error = QStringLiteral("禁止覆盖或删除定标历史版本"); return false;
@@ -540,7 +548,7 @@ TaskSaveResult saveTask(const CalibrationTask& task, const Library& library, con
 {
     TaskSaveResult result; result.task = task; result.library = library;
     result.error = task.validate(); if (!result.error.isEmpty()) return result;
-    if (fitWavelength && !task.datasets.contains(fitWavelength)) {
+    if (task.datasets.size() != 1 || !task.datasets.contains(1368) || (fitWavelength && fitWavelength != 1368)) {
         result.error = QStringLiteral("任务中没有所选波长"); return result;
     }
     for (auto& data : result.task.datasets) {

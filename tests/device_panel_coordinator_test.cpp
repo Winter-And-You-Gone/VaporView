@@ -82,42 +82,6 @@ QLabel *firstLabelExact(QWidget& panel, const QString& objectName, const QString
     return nullptr;
 }
 
-int labelCenterYInPanel(const QLabel *label, QWidget& panel)
-{
-    return label->mapTo(&panel, QPoint(0, label->height() / 2)).y();
-}
-
-int visibleTextLeftInPanel(const QLabel *label, QWidget& panel)
-{
-    const QString text = label->text();
-    int leadingSpaces = 0;
-    while (leadingSpaces < text.size() && text.at(leadingSpaces).isSpace())
-    {
-        ++leadingSpaces;
-    }
-    return label->mapTo(&panel,
-                        QPoint(label->fontMetrics().horizontalAdvance(text.left(leadingSpaces)),
-                               0)).x();
-}
-
-int visibleTextRightInPanel(const QLabel *label, QWidget& panel)
-{
-    return label->mapTo(&panel,
-                        QPoint(label->fontMetrics().horizontalAdvance(label->text().trimmed()),
-                               0)).x();
-}
-
-void requireCompactFieldValueGap(QWidget& panel,
-                                 const QLabel *fieldLabel,
-                                 const QLabel *valueLabel,
-                                 const char *message)
-{
-    require(fieldLabel != nullptr && valueLabel != nullptr, message);
-    const int gap = visibleTextLeftInPanel(valueLabel, panel) -
-                    visibleTextRightInPanel(fieldLabel, panel);
-    require(gap >= 0 && gap <= 16, message);
-}
-
 void requireValueCenteredBetween(QWidget& panel,
                                  const QLabel *leftLabel,
                                  const QLabel *valueLabel,
@@ -143,20 +107,17 @@ int main(int argc, char **argv)
     VaporView::Ground::Widgets::EpsilonPanel epsilon(&epsilonRate);
     PtbPanel ptb;
     Hc2aPanel hc2a;
-    LidarPanel lidar;
 
     VaporView::Ground::Widgets::DevicePanelBindings bindings;
     bindings.epsilon = &epsilon;
     bindings.ptb = &ptb;
     bindings.hc2a = &hc2a;
-    bindings.lidar = &lidar;
     VaporView::Ground::Widgets::DevicePanelCoordinator coordinator(bindings);
 
     VaporView::Ground::Widgets::DevicePanelRates rates;
     rates.epsilonHz = 100.0;
     rates.ptbHz = 12.5;
     rates.hc2aHz = 8.0;
-    rates.lidarHz = 20.0;
     coordinator.updateRates(rates);
 
     require(epsilonRate.text().contains(QStringLiteral("100.0 Hz")),
@@ -167,8 +128,6 @@ int main(int argc, char **argv)
             "HC2A rate is presented through the coordinator");
     require(labelTextCount(hc2a, QStringLiteral("rateLabel"), QStringLiteral("8.0")) == 2,
             "HC2A rate is shown on both the temperature and humidity rows");
-    require(hasLabelText(lidar, QStringLiteral("rateLabel"), QStringLiteral("20.0")),
-            "Lidar rate is presented through the coordinator");
 
     VaporView::EpsilonData epsilonData;
     const auto baseTimestamp = std::chrono::steady_clock::now();
@@ -212,8 +171,7 @@ int main(int argc, char **argv)
     lidarData.legacy_signal_strength = 321;
     coordinator.updateEnvironmentData(epsilonData, ptbData, hc2aData, lidarData);
     for (QWidget *panel : {static_cast<QWidget *>(&ptb),
-                           static_cast<QWidget *>(&hc2a),
-                           static_cast<QWidget *>(&lidar)})
+                           static_cast<QWidget *>(&hc2a)})
     {
         panel->resize(560, std::max(1, panel->sizeHint().height()));
         if (panel->layout())
@@ -226,18 +184,9 @@ int main(int argc, char **argv)
             "PTB data is presented through the coordinator");
     require(hasLabelText(hc2a, QStringLiteral("highlightedValue"), QStringLiteral("21.54321 °C")),
             "HC2A data is presented through the coordinator");
-    require(hasLabelText(lidar, QStringLiteral("highlightedValue"), QStringLiteral("120.75")),
-            "Lidar data is presented through the coordinator");
-    auto *lidarDistanceValue =
-        firstLabelContaining(lidar, QStringLiteral("highlightedValue"), QStringLiteral("120.75"));
-    auto *lidarRateValue =
-        firstLabelContaining(lidar, QStringLiteral("rateLabel"), QStringLiteral("20.0"));
-    require(lidarDistanceValue && lidarRateValue &&
-                lidar.findChildren<QLabel *>(QStringLiteral("highlightedValue")).size() == 1,
-            "Lidar row exposes only distance and rate");
-    require(std::abs(labelCenterYInPanel(lidarDistanceValue, lidar) -
-                     labelCenterYInPanel(lidarRateValue, lidar)) <= 2,
-            "Lidar distance and rate are presented on the same row");
+    require(!hasLabelText(hc2a, QStringLiteral("highlightedValue"), QStringLiteral("120.75")) &&
+                !hasLabelText(ptb, QStringLiteral("highlightedValue"), QStringLiteral("120.75")),
+            "legacy distance samples never populate in-situ environment values");
     auto *pressureField =
         firstLabelExact(ptb, QStringLiteral("fieldLabel"), QStringLiteral("气压:"));
     auto *pressureValue =
@@ -249,12 +198,6 @@ int main(int argc, char **argv)
                                 pressureValue,
                                 pressureRateValue,
                                 "pressure value is centered between its field label and rate");
-    auto *distanceField =
-        firstLabelExact(lidar, QStringLiteral("fieldLabel"), QStringLiteral("距离:"));
-    requireCompactFieldValueGap(lidar,
-                                distanceField,
-                                lidarDistanceValue,
-                                "distance field and value keep a compact readable gap");
     auto *temperatureTrend = hc2a.findChild<QWidget *>(QStringLiteral("environmentTemperatureTrendPlot"));
     auto *humidityTrend = hc2a.findChild<QWidget *>(QStringLiteral("environmentHumidityTrendPlot"));
     auto *pressureTrend = ptb.findChild<QWidget *>(QStringLiteral("environmentPressureTrendPlot"));

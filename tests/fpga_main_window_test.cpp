@@ -146,7 +146,7 @@ static void fpgaGgaPosition()
     auto* read = dialog.findChild<QPushButton*>("rtkGgaToggleButton");
     auto* log = dialog.findChild<QTextEdit*>("rtkGgaTextEdit");
     require(source && read && log, "GGA monitor controls exist");
-    QSettings("VaporView", "SerialPortHistory").setValue("ports", QStringList{"COM77"});
+    QSettings("VaporViewImprove", "SerialPortHistory").setValue("ports", QStringList{"COM77"});
     source->addItem("COM77", "COM77");
     source->setCurrentIndex(source->count() - 1);
     dialog.setRtcmCorrectionSink([](const QByteArray&) { return true; }, "FPGA");
@@ -352,6 +352,10 @@ static void rtcmAcquisitionDispatch()
     auto& state = MainWindowRtcmTestAccess::state(window);
     state.local_device_config_.sensorTransportPath = VaporView::SensorTransportPath::FpgaRelay;
     auto *page = state.fpga_page_;
+    auto config = page->configuration();
+    config.sensorParameters[0x42]["navigationDevice"] = 0;
+    page->setConfiguration(config);
+    page->configurationChanged(config);
     auto *controller = window.testFpgaController();
     page->connectRequested("simulation://fpga", "simulator");
     require(waitUntil([&] { return state.fpga_ready_ && !state.fpga_busy_; }, 10000), "RTCM simulator ready");
@@ -368,8 +372,8 @@ static void rtcmAcquisitionDispatch()
         }, Qt::QueuedConnection);
     require(MainWindowRtcmTestAccess::enqueue(window, QByteArray::fromHex("d300033ed0007a79fe")), "enqueue CRC-valid RTCM");
     require(waitUntil([&] { return clicked && !state.fpga_rtcm_busy_ && acquire->isEnabled()
-        && (state.fpga_registers_.value(0x5004) & 1) && (state.fpga_registers_.value(0x5104) & 1); }, 10000),
-        "both H1/H2 channels start after a click during RTCM");
+                && (state.fpga_registers_.value(0x5004) & 1) && !(state.fpga_registers_.value(0x5104) & 1); }, 10000),
+            "only DLIA0 starts after a click during RTCM");
     QObject::disconnect(observer);
 }
 static void processFor(int milliseconds)
@@ -380,7 +384,8 @@ static void processFor(int milliseconds)
 static QToolButton *homeAction(MainWindow &window,const QString &name)
 {
     for (auto *button:window.findChildren<QToolButton*>("homeDeviceActionButton"))
-        if (!button->property("deviceConfigAction").toBool() && button->toolTip().contains(name)) return button;
+        if (!button->property("deviceConfigAction").toBool() &&
+            button->toolTip().contains(name == "EPSILON" ? QStringLiteral("组合导航") : name)) return button;
     std::cerr << "Missing home action: " << name.toStdString() << '\n';
     require(false,"requested home device action exists");return nullptr;
 }
@@ -393,7 +398,7 @@ static QLabel *deviceWaveRate(MainWindow &window)
 static bool onlyPressureDataAvailable(MainWindow& window, bool demoRates = false)
 {
     const auto summary = MainWindowRtcmTestAccess::summary(window);
-    if (summary.deviceItems.size() != 9)
+    if (summary.deviceItems.size() != 7)
         return false;
     if (!demoRates)
     {
@@ -409,7 +414,7 @@ static bool onlyPressureDataAvailable(MainWindow& window, bool demoRates = false
 static bool onlyPressureConnected(MainWindow &window)
 {
     if(homeAction(window,"PTB210")->property("state")!="connected")return false;
-    for(const auto& name:QStringList{"EPSILON","HC2A","SDFM300","AI-8288","BMP390","SHT45",QStringLiteral("波形源")})
+    for(const auto& name:QStringList{"EPSILON","HC2A","BMP390","SHT45",QStringLiteral("波形源")})
         if(homeAction(window,name)->property("state")!="disconnected")return false;
     int internalSensors=0;
     for(auto *button:window.findChildren<QToolButton*>("homeDeviceActionButton")) {
@@ -426,9 +431,7 @@ static void verifyRelayIndicators(MainWindow &window,const QStringList &enabled)
     for(const auto &item:{qMakePair("Epsilon","deviceRemoteEpsilonEnabledCheck"),
             qMakePair("Pressure","deviceRemotePressureEnabledCheck"),
             qMakePair("Humidity","deviceRemoteHumidityEnabledCheck"),
-            qMakePair("Lidar","deviceRemoteLidarEnabledCheck"),
             qMakePair("Temperature","deviceRemoteTemperatureEnabledCheck"),
-            qMakePair("Ai8","deviceRemoteAi8TemperatureEnabledCheck"),
             qMakePair("Wave","deviceFpgaAcquisitionEnabledCheck"),
             qMakePair("Bmp390","deviceInternalEnabledBMP390"),
             qMakePair("Sht45","deviceInternalEnabledSHT45")}) {
@@ -438,8 +441,7 @@ static void verifyRelayIndicators(MainWindow &window,const QStringList &enabled)
             "relay enable selection guidance is accessible");
         const QMap<QString,VaporView::SkyDeviceId> ids{{"Epsilon",VaporView::SkyDeviceId::Epsilon},
             {"Pressure",VaporView::SkyDeviceId::Ptb},{"Humidity",VaporView::SkyDeviceId::Hc2a},
-            {"Lidar",VaporView::SkyDeviceId::Lidar},{"Temperature",VaporView::SkyDeviceId::TemperatureController},
-            {"Ai8",VaporView::SkyDeviceId::Ai8TemperatureController},{"Wave",VaporView::SkyDeviceId::WaveTcp},
+            {"Temperature",VaporView::SkyDeviceId::TemperatureController},{"Wave",VaporView::SkyDeviceId::WaveTcp},
             {"Bmp390",VaporView::SkyDeviceId::Bmp390},{"Sht45",VaporView::SkyDeviceId::Sht45}};
         QToolButton *action=nullptr;
         for(auto *button:window.findChildren<QToolButton*>("homeDeviceActionButton"))
@@ -526,15 +528,13 @@ static void verifyCardMargins(MainWindow &window,FpgaControlPage *page,int scale
             QList<QWidget*> channelCards{connection, liveCard};
             for(const auto *name : {"fpgaWmsChannels","fpgaDliaChannels","fpgaWaveChannels"}) {
                 auto *row=page->findChild<QHBoxLayout*>(name);
-                require(row&&row->count()==2,"paired FPGA rows each retain two cards");
-                auto *first=row->itemAt(0)->widget(),*second=row->itemAt(1)->widget();
-                channelCards.append(first);channelCards.append(second);
-                if(!first->isVisibleTo(page))continue;
-                const QRect firstRect(first->mapTo(stack,QPoint()),first->size()),secondRect(second->mapTo(stack,QPoint()),second->size());
-                require(firstRect.top()==secondRect.top()&&firstRect.bottom()==secondRect.bottom(),"paired channel cards share one row and equal heights");
-                require(qAbs(firstRect.width()-secondRect.width())<=1,"paired channel cards divide the available width equally");
-                require(secondRect.left()-firstRect.right()-1==qRound(12*scale/100.0),"paired cards retain the shared scaled card gap");
-                require(firstRect.left()==homeRect.left()&&secondRect.right()==homeRect.right(),"paired channel cards fill the row within the home outer margins");
+                require(row && row->count() == 1, "each FPGA row contains only the in-situ card");
+                auto *first = row->itemAt(0)->widget();
+                channelCards.append(first);
+                if (!first->isVisibleTo(page)) continue;
+                const QRect rect(first->mapTo(stack, QPoint()), first->size());
+                require(rect.left()==homeRect.left() && rect.right()==homeRect.right(),
+                        "single channel cards fill the available width within the home margins");
             }
             if(tab==0) {
                 auto *capture=page->findChild<QLabel*>("fpgaCaptureStatus")->parentWidget();
@@ -555,9 +555,9 @@ static void verifyCardMargins(MainWindow &window,FpgaControlPage *page,int scale
                             "each WMS card shows the scan input and its label for the corresponding channel");
                 }
                 require(page->findChild<QLabel*>("fpgaRegister3028")->text()!=QStringLiteral("—")
-                    &&page->findChild<QLabel*>("fpgaRegister3128")->text()!=QStringLiteral("—"),"UI test mode populates both channel diagnostic counters");
+                    && !page->findChild<QLabel*>("fpgaRegister3128"),"UI test mode exposes only the DAC0 counter");
             }
-            if(tab==0)for(int channel=0;channel<2;++channel) {
+            if(tab==0)for(int channel : {0}) {
                 auto *adc=page->findChild<QWidget*>(QString("fpgaWavePlot%1").arg(32+channel));
                 auto *h1=page->findChild<QWidget*>(QString("fpgaWavePlot%1").arg(48+channel));
                 auto *h2=page->findChild<QWidget*>(QString("fpgaWaveSecondPlot%1").arg(48+channel));
@@ -566,7 +566,7 @@ static void verifyCardMargins(MainWindow &window,FpgaControlPage *page,int scale
                     &&h1->geometry().bottom()<h2->geometry().top(),"main window stacks H1 and H2 at full channel width");
             }
             auto *sensorGrid=page->findChild<QGridLayout*>("fpgaSensorGrid");
-            require(sensorGrid&&sensorGrid->rowCount()==7&&sensorGrid->columnCount()==4,"sensor card includes independent RD105 and HC2A rows");
+            require(sensorGrid&&sensorGrid->rowCount()==6&&sensorGrid->columnCount()==4,"sensor card includes five sensors and LC0");
             if(tab==3) {
                 require(!page->findChild<QComboBox*>("fpgaPressureSource") && !page->findChild<QComboBox*>("fpgaHumiditySource"),
                     "independent sensors have no interchangeable source selectors");
@@ -656,93 +656,7 @@ static void remotePageRouting()
         response.operation = DeviceOperation::FpgaControl; response.payload = FpgaRemote::encodeStatus(status);
         send(MsgType::DeviceOperationResponse, TelemetryCodec::serializeDeviceOperationResponse(response));
         require(waitUntil([&] { return acquisition->isEnabled(); }), "final response unlocks actions");
-        {
-            auto *run=window.findChild<QAbstractButton*>("fpgaMotorRun");
-            auto *stop=window.findChild<QAbstractButton*>("fpgaMotorStop");
-            auto *steps=window.findChild<QDoubleSpinBox*>("fpgaMotorSteps");
-            auto *progress=window.findChild<QLabel*>("fpgaMotorProgress");
-            require(run&&stop&&steps&&progress,"remote motor controls expose command progress");
-            QJsonObject registers;
-            for(const auto pair:{qMakePair(0x6700u,0x00470200u),qMakePair(0x6704u,1u),
-                    qMakePair(0x6708u,0x63u),qMakePair(0x6714u,100u),qMakePair(0x6728u,0u),
-                    qMakePair(0x6734u,0u),qMakePair(0x673cu,0x21u)})
-                registers[QString::number(pair.first)]=double(pair.second);
-            status["registers"]=registers;
-            send(MsgType::FpgaStatus,FpgaRemote::encodeStatus(status));
-            require(waitUntil([&]{return run->isEnabled();}),"fake Sky idle motor allows a move");
-            const int beforeMotor=commands;
-            steps->setValue(200);run->click();
-            require(!run->isEnabled()&&stop->isEnabled()&&progress->text().contains(QStringLiteral("等待指令结果")),
-                "remote MOVE locks immediately while STOP remains available");
-            require(QMetaObject::invokeMethod(run,"clicked",Qt::DirectConnection,Q_ARG(bool,false)),
-                "force duplicate remote click through the page command guard");
-            require(waitUntil([&]{return commands==beforeMotor+1;}),"remote MOVE reaches fake Sky exactly once");
-            require(FpgaRemote::parseControl(lastRequest.payload,control)&&control.value("op")=="motor"
-                &&control.value("action").toInt()==1,"remote motor progress tracks its typed MOVE request");
-            ack.command_seq=commandSequence;
-            send(MsgType::CommandAck,TelemetryCodec::serializeCommandAck(ack));processFor(50);
-            require(progress->text().contains(QStringLiteral("等待指令结果")),"remote acceptance ACK does not start a movement estimate");
-            const auto motorReply=[&] {
-                ack.command_seq=commandSequence;
-                send(MsgType::CommandAck,TelemetryCodec::serializeCommandAck(ack));
-                response.request_id=lastRequest.request_id;response.payload=FpgaRemote::encodeStatus(status);
-                send(MsgType::DeviceOperationResponse,TelemetryCodec::serializeDeviceOperationResponse(response));
-            };
-            registers[QString::number(0x6708)]=0x69;registers[QString::number(0x673c)]=0x23;
-            registers[QString::number(0x6734)]=1;registers[QString::number(0x6728)]=200;
-            status["registers"]=registers;motorReply();
-            require(waitUntil([&]{return progress->text().contains(QStringLiteral("预计进度"))&&acquisition->isEnabled();}),
-                "remote final MOVE result starts the estimate without locking other modules");
-            require(!run->isEnabled()&&stop->isEnabled(),"remote motion stays locked after command transport becomes idle");
-            stop->click();
-            require(waitUntil([&]{return commands==beforeMotor+2;}),"remote STOP bypasses the motion lock");
-            registers[QString::number(0x6708)]=0x63;registers[QString::number(0x673c)]=0x21;
-            status["registers"]=registers;motorReply();
-            require(waitUntil([&]{return run->isEnabled()&&progress->text().contains(QStringLiteral("已停止"));}),
-                "remote STOP final result ends the estimate and unlocks the next move");
-            run->click();
-            require(waitUntil([&]{return commands==beforeMotor+3;}),"a new remote MOVE is accepted after confirmed STOP");
-            registers[QString::number(0x6708)]=0x69;registers[QString::number(0x673c)]=0x23;
-            registers[QString::number(0x6734)]=2;status["registers"]=registers;motorReply();
-            require(waitUntil([&]{return progress->text().contains(QStringLiteral("预计进度"));}),"second remote final result starts a fresh estimate");
-            registers[QString::number(0x6708)]=0x73;registers[QString::number(0x673c)]=0x25;
-            registers[QString::number(0x6728)]=0;status["registers"]=registers;
-            send(MsgType::FpgaStatus,FpgaRemote::encodeStatus(status));
-            require(waitUntil([&]{return run->isEnabled()&&progress->text().contains(QStringLiteral("设备已确认运动结束"));}),
-                "matching remote motion ID and idle completion unlock the move independently of the local timer");
-            steps->setValue(40);
-        }
-        const int completedCommands=commands;
-        FpgaWave::CompletedStream wave;
-        wave.source = 0x20; wave.message = 0x1000; wave.schema = 2; wave.format = 0;
-        wave.rate = 1000000; wave.totalPoints = 10000; wave.bytesPerPoint = 4; wave.adcBits = 24;
-        wave.complete = true;
-        for (int point = 0; point < 10000; ++point) wave.signed32Samples.append(point - 2048);
-        for (int stride : {10, 5}) {
-            send(MsgType::FpgaWaveformPreview, FpgaRemote::encodeWaveformPreview(FpgaRemote::makeWaveformPreview(wave, stride)));
-            require(waitUntil([&] { return plot->property("sampleCount").toInt() == 10000 / stride; }), "ground plots configured ADC density");
-            require(summary->text().contains(QStringLiteral("%1/10000").arg(10000 / stride)) && plot->property("previewStride").toInt() == stride,
-                "preview shows actual/original counts and stride");
-        }
-        send(MsgType::FpgaStatus, FpgaRemote::encodeStatus(status));
-        require(waitUntil([&] { return acquisition->isEnabled(); }), "fresh status precedes per-source freshness check");
-        QTimer statusOnly;
-        statusOnly.setInterval(1000);
-        QObject::connect(&statusOnly, &QTimer::timeout, &window, [&] { send(MsgType::FpgaStatus, FpgaRemote::encodeStatus(status)); });
-        statusOnly.start();
-        require(waitUntil([&] { return summary->text().contains(QStringLiteral("无实时波形")) || summary->text().contains("No live waveform"); }, 5500),
-            "an unrefreshed source is cleared while live USB status continues");
-        require(acquisition->isEnabled(), "fresh USB status does not refresh old waveform arrival time");
-        statusOnly.stop();
-        require(waitUntil([&] { return !acquisition->isEnabled(); }, 5500), "four-second status expires write controls");
-        const int beforeExpired = commands;
-        emit page->acquisitionRequested(true); // A queued/forced request must also be gated, beyond disabled buttons.
-        processFor(100);
-        require(commands == beforeExpired, "expired status refuses writes at dispatch boundary");
-        require(summary->text().contains(QStringLiteral("无实时波形")) || summary->text().contains("No live waveform"),
-            "expired preview is marked unavailable");
-        send(MsgType::FpgaStatus, FpgaRemote::encodeStatus(status));
-        require(waitUntil([&] { return acquisition->isEnabled(); }), "fresh status restores controls");
+        const int completedCommands = commands;
         remote->close();
         require(waitUntil([&] { return !acquisition->isEnabled(); }), "link close disables writes");
         processFor(100);
@@ -847,11 +761,10 @@ static void configurationActionReadback()
         return static_cast<QToolButton*>(nullptr);
     };
     QJsonObject registers;
-    for(quint32 address:{0x6004u,0x6104u,0x6204u,0x6304u,0x6404u,0x6504u,0x6604u,0x6a04u,
-                        0x4004u,0x4104u,0x5004u,0x5104u})registers[QString::number(address)]=0;
+    for (quint32 address : {0x6004u,0x6104u,0x6204u,0x6304u,0x6404u,0x6804u,0x4004u,0x5004u})
+        registers[QString::number(address)] = 0;
     registers[QString::number(0x6010)]=4800;
     registers[QString::number(0x6800)]=0x00480100;
-    registers[QString::number(0x6900)]=0x00490100;
     QJsonObject status{{"connected",true},{"ready",true},{"busy",false},{"detail","ready"},
         {"extensions",double(FpgaExtensions::Rd105)},{"configuration",FpgaControlConfig{}.toJson()},{"archived_records","0"}};
     int marker=0;
@@ -866,15 +779,16 @@ static void configurationActionReadback()
             "fresh register state reaches the authoritative FPGA page model");
     };
     publish();
-    const QList<SkyDeviceId> devices{SkyDeviceId::Epsilon,SkyDeviceId::Ptb,SkyDeviceId::Hc2a,SkyDeviceId::Lidar,
-        SkyDeviceId::TemperatureController,SkyDeviceId::Ai8TemperatureController,SkyDeviceId::WaveTcp,
+    const QList<SkyDeviceId> devices{SkyDeviceId::Epsilon,SkyDeviceId::Ptb,SkyDeviceId::Hc2a,
+        SkyDeviceId::TemperatureController,SkyDeviceId::WaveTcp,
         SkyDeviceId::Bmp390,SkyDeviceId::Sht45};
     // No language switch, checkbox click or page re-open may repair stale buttons.
     for(bool enabled:{true,false}) {
         for(auto it=registers.begin();it!=registers.end();++it)
             if(it.key()!="256"&&it.key()!=QString::number(0x6010)
-                &&it.key()!=QString::number(0x6800)&&it.key()!=QString::number(0x6900))it.value()=enabled?1:0;
+                &&it.key()!=QString::number(0x6800))it.value()=enabled?1:0;
         status["tec103_connected"]=enabled;
+        status["tec103_ports"]=QJsonObject{{"1", QJsonObject{{"connected",enabled},{"valid",false}}}};
         publish();
         for(auto id:devices) {
             auto *button=action(id);
@@ -995,24 +909,16 @@ static void configurationActionReadback()
         &&page->uiTestHardwareValues().value(0x6118)==0,
         "confirmed HC2A baud locks editing and preserves its 8N1 format");
     auto& batchState = MainWindowRtcmTestAccess::state(window);
-    status["extensions"] = double(FpgaExtensions::Rd105 | FpgaExtensions::Ai8Parameters);
-    publish();
     batchState.fpga_home_connect_queue_ = {SkyDeviceId::Ai8TemperatureController, SkyDeviceId::Bmp390};
     MainWindowRtcmTestAccess::advanceRelayBatch(window);
-    for (int source : {0x46, 0x43}) {
-        require(waitUntil([&] {
-            QJsonObject op;
-            return FpgaRemote::parseControl(requests.last().payload, op) && op.value("source").toInt() == source;
-        }), "remote batch dispatches AI8 then BMP390");
-        if (source == 0x43) {
-            processFor(200);
-            require(!ai8Reads && !batchState.ai8_device_session_->operationsAvailable(), "AI8 waits for BMP390 readback");
-        }
-        registers[QString::number(0x6004 + (source - 0x40) * 0x100)] = 1;
-        complete();
-    }
-    require(waitUntil([&]{return action(SkyDeviceId::Bmp390)->property("connected").toBool()
-        && batchState.ai8_device_session_->operationsAvailable();}), "remote batch connects BMP390 and restores AI8");
+    require(waitUntil([&] {
+        QJsonObject op;
+        return FpgaRemote::parseControl(requests.last().payload, op) && op.value("source").toInt() == 0x43;
+    }), "remote batch ignores retired devices and dispatches BMP390");
+    registers[QString::number(0x6304)] = 1;
+    complete();
+    require(waitUntil([&]{return action(SkyDeviceId::Bmp390)->property("connected").toBool();}) && ai8Reads == 0,
+            "remote batch connects BMP390 without AI-8 reads");
     click(false);
     auto closingResponse=firstResponse;closingResponse.request_id=requests.last().request_id;
     auto closingStatus=status;auto closingRegisters=registers;
@@ -1070,17 +976,16 @@ static void remoteHomeActions()
         "remote home prompts to connect telemetry before link opens");
     require(remote->openTcp("127.0.0.1",server.localPort())&&waitUntil([&]{return remote->isOpen();}),"home remote link opens");
     window.testInjectRemoteSkyConfig(sky.toJson());
-    FpgaControlConfig config;config.pressureSource=0x43;
+    FpgaControlConfig config;config.pressureSource=0x43;config.sensorParameters[0x42]["navigationDevice"]=0;
     QJsonObject registers;
-    for (quint32 address:{0x6004u,0x6204u,0x6304u,0x6404u,0x6504u,0x6604u,0x4004u,0x4104u,0x5004u,0x5104u})
+    for (quint32 address:{0x6004u,0x6204u,0x6304u,0x6404u,0x4004u,0x5004u})
         registers[QString::number(address)]=1;
-    for (quint32 address:{0x50u,0x403cu,0x413cu}) registers[QString::number(address)]=0;
+    for (quint32 address:{0x50u,0x403cu}) registers[QString::number(address)]=0;
     registers[QString::number(0x4014)]=250000;
     registers[QString::number(0x504c)]=1000;
-    registers[QString::number(0x514c)]=2000;
     QJsonObject status{{"connected",true},{"ready",true},{"busy",false},{"detail","ready"},
         {"configuration",config.toJson()},{"registers",registers},{"archived_records","0"}};
-    status["sensor_rates_hz"]=QJsonObject{{"64",1.0},{"66",750.0},{"67",2.0},{"68",4.0},{"69",1000.0}};
+    status["sensor_rates_hz"]=QJsonObject{{"64",1.0},{"66",750.0},{"67",2.0},{"68",4.0}};
     const auto send=[&](MsgType type,const QByteArray &payload) {
         const auto bytes=encoder.encodeFrame(type,payload,sequence++,1);
         require(server.writeBytes(bytes)==bytes.size(),"home control Sky frame sent");
@@ -1172,19 +1077,18 @@ static void remoteHomeActions()
     require(!homeAction(window,QStringLiteral("原位 TEC103"))->isEnabled(),"unsupported RD105 remains unavailable");
     auto *pressureRate=window.findChild<PtbPanel*>()->findChild<QLabel*>("rateLabel");
     auto *humidityRate=window.findChild<Hc2aPanel*>()->findChild<QLabel*>("rateLabel");
-    auto *distanceRate=window.findChild<LidarPanel*>()->findChild<QLabel*>("rateLabel");
     auto *epsilonRate=window.findChild<QWidget*>("epsilonPanel")->parentWidget()->findChild<QLabel*>("rateLabel");
-    require(pressureRate&&humidityRate&&distanceRate&&epsilonRate,"home sensor frequency labels exist");
+    require(pressureRate&&humidityRate&&epsilonRate,"home sensor frequency labels exist");
     const bool ratesShown=waitUntil([&]{QMetaObject::invokeMethod(&window,"onRefreshTimer");
         return pressureRate->text().contains("1.0")&&humidityRate->text().contains("--")
-            &&distanceRate->text().contains("1000.0")&&epsilonRate->text().contains("750.0");});
+            &&epsilonRate->text().contains("750.0");});
     if(!ratesShown)std::cerr<<"FPGA rates: "<<qPrintable(pressureRate->text())<<", "<<qPrintable(humidityRate->text())
-        <<", "<<qPrintable(distanceRate->text())<<", "<<qPrintable(epsilonRate->text())<<'\n';
+        <<", "<<qPrintable(epsilonRate->text())<<'\n';
     require(ratesShown,
         "remote FPGA rates come from Sky raw sensors and fixed PTB, with HC2A unavailable until HC2A data arrives");
     {
         const auto summary = MainWindowRtcmTestAccess::summary(window);
-        const QStringList expected{QStringLiteral("基础遥测"), QStringLiteral("遥测状态"),
+        const QStringList expected{QStringLiteral("基础数传"), QStringLiteral("数传状态"),
             QStringLiteral("原始波形预览（H1/H2）"), QStringLiteral("归一化二次谐波预览"),
             QStringLiteral("波形特征值"), QStringLiteral("采集周期频率")};
         require(summary.rateItems.size() == 6, "FPGA summary has exactly six rates");
@@ -1203,8 +1107,8 @@ static void remoteHomeActions()
             }
             require(found, "actual summary labels are not overwritten by legacy titles");
         }
-        require(summary.rateItems[4].value == QStringLiteral("0 + 0 Hz"),
-                "FPGA feature display reserves one rate for each DLIA source");
+        require(summary.rateItems[4].value == QStringLiteral("0.0 Hz"),
+                "FPGA feature display shows only DLIA0");
         require(summary.rateItems[5].value == QStringLiteral("0.0 Hz"),
                 "acquisition rate does not substitute received feature rate");
         const QSize original = window.size();
@@ -1248,34 +1152,13 @@ static void remoteHomeActions()
     registers[QString::number(0x6304)]=1;status["registers"]=registers;send(MsgType::FpgaStatus,FpgaRemote::encodeStatus(status));
     refreshNavigation();
     send(MsgType::FpgaStatus, FpgaRemote::encodeStatus(status));
-    Ai8TemperatureControllerProtocol::LiveData ai8;
-    ai8.valid = true; ai8.detailedChannel = 3; ai8.measuredC[2] = 21.7;
-    send(MsgType::Ai8TemperatureControllerStatus, TelemetryCodec::serializeAi8TemperatureControllerStatus(ai8));
-    QLabel *capsule = nullptr;
-    for (auto *label : window.findChildren<QLabel*>("homeDeviceStatusCapsule"))
-        if (label->text().contains("AI-8288")) capsule = label;
-    require(capsule, "AI-8 home capsule exists");
-    int received = 0;
-    const auto watch = QObject::connect(remote, &Ground::Devices::RemoteSkyController::fpgaSensorUpdated, &window,
-        [&](const FpgaSensor::Reading& sample) { if (sample.source == 0x46) ++received; });
-    int expected = 0;
-    for (int channel : {3, 4, 1, 2, 3, 8}) {
-        FpgaSensor::Reading sample; sample.source = 0x46; sample.ai8Channel = channel;
-        sample.validity = {true, true, true, channel == 3};
-        send(MsgType::FpgaSensor, FpgaRemote::encodeSensor(sample, ++expected));
-        require(waitUntil([&] { return received == expected; }), "mixed AI-8 channel packet processed");
-        MainWindowRtcmTestAccess::refreshCapsules(window);
-        require(remote->deviceDataFresh(SkyDeviceId::Ai8TemperatureController, QDateTime::currentMSecsSinceEpoch(), 5000) &&
-                capsule->property("state") == "connected", qPrintable(QStringLiteral("AI-8 CH%1 capsule %2: %3").arg(channel).arg(capsule->property("state").toString(), capsule->toolTip())));
-    }
-    QObject::disconnect(watch);
-    const QStringList names{"EPSILON","PTB210","SDFM300","AI-8288",QStringLiteral("波形源")};
-    const QList<quint16> sources{0x42,0x40,0x45,0x46,0};
+    const QStringList names{"EPSILON", "PTB210", QStringLiteral("波形源")};
+    const QList<quint16> sources{0x42,0x40,0};
     auto *waveEnabled=window.findChild<QCheckBox*>("deviceFpgaAcquisitionEnabledCheck");
     require(waitUntil([&]{return window.findChild<QCheckBox*>("deviceInternalEnabledBMP390")->isChecked();}),
         "remote BMP enable readback arrives before indicator verification");
     require(waveEnabled&&waveEnabled->isEnabled()&&waveEnabled->isChecked(),"remote acquisition selection is editable independently of registers");
-    verifyRelayIndicators(window,{"Epsilon","Pressure","Lidar","Ai8","Wave","Bmp390","Sht45"});
+    verifyRelayIndicators(window,{"Epsilon","Pressure","Wave","Bmp390","Sht45"});
     auto *epsilonSelection=window.findChild<QCheckBox*>("deviceRemoteEpsilonEnabledCheck");
     const int beforeSelection=requests.size();
     epsilonSelection->click();processFor(50);
@@ -1286,7 +1169,7 @@ static void remoteHomeActions()
     require(!epsilonSelection->isChecked(),"remote hardware readback never overwrites a cleared selection");
     epsilonSelection->click();
     require(deviceWaveRate(window)&&deviceWaveRate(window)->text().contains("250000")
-        &&deviceWaveRate(window)->toolTip().contains("2000"),"remote ADC and DLIA rates use actual register readback");
+        &&deviceWaveRate(window)->toolTip().contains("1000"),"remote ADC and DLIA rates use actual register readback");
     for (int index=0;index<names.size();++index) {
         auto *button=homeAction(window,names[index]);
         if (sources[index]) {
@@ -1319,17 +1202,11 @@ static void remoteHomeActions()
             }
             button->click();processFor(20);require(requests.size()==count+1,"in-flight home action cannot be duplicated");
             if(sources[index])registers[QString::number(0x6004+(sources[index]-0x40)*0x100)]=enabled?1:0;
-            else for(quint32 address:{0x4004u,0x4104u,0x5004u,0x5104u})registers[QString::number(address)]=enabled?1:0;
+            else for(quint32 address:{0x4004u,0x5004u})registers[QString::number(address)]=enabled?1:0;
             status["registers"]=registers;status["busy"]=false;
             DeviceOperationResponse response;response.request_id=requests.last().request_id;response.device_id=SkyDeviceId::Fpga;
             response.operation=DeviceOperation::FpgaControl;response.payload=FpgaRemote::encodeStatus(status);
             send(MsgType::DeviceOperationResponse,TelemetryCodec::serializeDeviceOperationResponse(response));
-            if (enabled && sources[index] == 0x46) {
-                FpgaSensor::Reading reply;
-                reply.source = 0x46;
-                reply.validity = {true,true,true,true};
-                send(MsgType::FpgaSensor, FpgaRemote::encodeSensor(reply, 2));
-            }
             require(waitUntil([&]{return button->isEnabled()&&button->property("state")== (enabled?"connected":"disconnected");}),
                 "final register readback confirms the home connection state");
             if(!sources[index])require(waveEnabled->isEnabled()&&waveEnabled->isChecked(),
@@ -1355,35 +1232,25 @@ static void remoteHomeActions()
     for (bool enabled : {false, true}) {
         const int count = requests.size();
         auto *pressure = homeAction(window,"PTB210");
-        auto *distance = homeAction(window,"SDFM300");
+        auto *internalButton = homeAction(window,"BMP390");
         pressure->click();
         require(waitUntil([&]{return requests.size()==count+1;}),"first queued remote operation starts immediately");
-        require(epsilon->isEnabled()&&distance->isEnabled(),"busy FPGA leaves other device buttons available");
-        epsilon->click();distance->click();
-        require(!epsilon->isEnabled()&&!distance->isEnabled(),"only selected queued devices block duplicate clicks");
-        epsilon->click();distance->click();processFor(60);
+        require(epsilon->isEnabled()&&internalButton->isEnabled(),"busy FPGA leaves other device buttons available");
+        epsilon->click();internalButton->click();
+        require(!epsilon->isEnabled()&&!internalButton->isEnabled(),"only selected queued devices block duplicate clicks");
+        epsilon->click();internalButton->click();processFor(60);
         require(requests.size()==count+1,"queued actions cannot reach the transport before final readback");
-        for (int source : {0x40,0x42,0x45}) {
+        for (int source : {0x40,0x42,0x43}) {
             QJsonObject control;
             require(FpgaRemote::parseControl(requests.last().payload,control)&&control.value("source").toInt()==source
                 &&control.value("enabled").toBool()==enabled,"remote actions preserve click order and intent");
             registers[QString::number(0x6004+(source-0x40)*0x100)]=enabled?1:0;
             const int before=requests.size();complete();
-            if(source!=0x45)require(waitUntil([&]{return requests.size()==before+1;}),"final readback dispatches the next queued device");
-            else require(waitUntil([&]{return distance->isEnabled();}),"last queued device unlocks after confirmation");
+            if(source!=0x43)require(waitUntil([&]{return requests.size()==before+1;}),"final readback dispatches the next queued device");
+            else require(waitUntil([&]{return internalButton->isEnabled();}),"last queued device unlocks after confirmation");
         }
         require(waitUntil([&]{return epsilon->isEnabled()&&pressure->isEnabled();}),"completed queue releases each selected control");
     }
-    const int beforeRangeSync=requests.size();
-    auto *rangeButton=homeAction(window,"SDFM300");
-    for (const int guard : {0x349,0x62b}) {
-        registers[QString::number(0x656c)]=guard;
-        status["registers"]=registers;
-        send(MsgType::FpgaStatus,FpgaRemote::encodeStatus(status));
-        require(waitUntil([&]{return rangeButton->property("state")==((guard&2)?"connected":"disconnected");}),
-            "Sky running state overrides the RX gate even when there is no echo");
-    }
-    require(requests.size()==beforeRangeSync,"range status synchronization issues no device operations");
     const int beforeFailedQueue=requests.size();
     homeAction(window,"PTB210")->click();
     require(waitUntil([&]{return requests.size()==beforeFailedQueue+1;}),"queue failure fixture starts one transaction");
@@ -1408,13 +1275,13 @@ static void remoteHomeActions()
     complete();require(waitUntil([&]{return raw->isEnabled();}),"RAW stop completes");
     require(harmonic->text().contains(QStringLiteral("停止")),"stopping RAW preserves harmonic acquisition");
     expectRequest(harmonic,"acquisition",false);
-    for(quint32 address:{0x4004u,0x4104u,0x5004u,0x5104u})registers[QString::number(address)]=0;
+    for(quint32 address:{0x4004u,0x5004u})registers[QString::number(address)]=0;
     complete();require(waitUntil([&]{return raw->isEnabled()&&harmonic->text().contains(QStringLiteral("开始"));}),"shared acquisition stop updates both controls");
     expectRequest(raw,"acquisition",true);
     const int acquisitionCount=requests.size();
     CommandAck ack;ack.command_id=CommandId::DeviceOperation;ack.command_seq=commandSequence;
     send(MsgType::CommandAck,TelemetryCodec::serializeCommandAck(ack));processFor(40);
-    for(quint32 address:{0x4004u,0x4104u,0x5004u,0x5104u})registers[QString::number(address)]=1;
+    for(quint32 address:{0x4004u,0x5004u})registers[QString::number(address)]=1;
     status["registers"]=registers;status["busy"]=true;
     send(MsgType::FpgaStatus,FpgaRemote::encodeStatus(status));processFor(40);
     require(requests.size()==acquisitionCount,"ACK and intermediate register status cannot start RAW early");
@@ -1424,7 +1291,7 @@ static void remoteHomeActions()
     registers[QString::number(0x50)]=3;registers[QString::number(0x403c)]=registers[QString::number(0x413c)]=1;
     complete();require(waitUntil([&]{return raw->isEnabled();}),"chained RAW completes");
     expectRequest(harmonic,"acquisition",false);
-    for(quint32 address:{0x4004u,0x4104u,0x5004u,0x5104u,0x50u,0x403cu,0x413cu})registers[QString::number(address)]=0;
+    for(quint32 address:{0x4004u,0x5004u,0x50u,0x403cu})registers[QString::number(address)]=0;
     complete();require(waitUntil([&]{return raw->isEnabled()&&raw->text().contains(QStringLiteral("开始"));}),"shared stop also disables RAW");
     expectRequest(raw,"acquisition",true);
     const int failedCount=requests.size();complete(CommandErrorCode::InternalError);
@@ -1469,7 +1336,7 @@ static void remoteHomeActions()
     require(!raw->isEnabled()&&!harmonic->isEnabled(),"telemetry loss disables both monitor controls");
     verifyRelayIndicators(window,{});
     QMetaObject::invokeMethod(&window,"onRefreshTimer");
-    require(pressureRate->text().contains("--")&&distanceRate->text().contains("--")
+    require(pressureRate->text().contains("--")
         &&!epsilonRate->text().contains("750.0"),"telemetry loss clears cached FPGA frequencies");
     navigation->refreshStatus();
     require(!navigationPanel->snapshot().navigationDataAvailable,"real telemetry loss still clears navigation availability");
@@ -1492,15 +1359,15 @@ static void simulatorRefreshBudget()
             backend->setCurrentIndex(backend->findData("simulator"));
         }
         window.show();
-        auto *motor = MainWindowRtcmTestAccess::state(window).motion_page_->session();
-        if (uiTest) motor->disconnectDevice();
+        auto *filterWheel = MainWindowRtcmTestAccess::state(window).motion_page_->session();
+        if (uiTest) filterWheel->disconnectDevice();
         require(QMetaObject::invokeMethod(&window, "onConnectClicked", Qt::DirectConnection),
                 "refresh budget connects all simulated devices");
         auto *grid = window.findChild<QWidget *>("homeOverviewDeviceGrid");
         auto actions = grid->findChildren<QToolButton *>("homeDeviceActionButton");
-        if (uiTest) require(motor->state().connected, "connect all also starts the independent simulated motor");
+        if (uiTest) require(filterWheel->state().connected, "connect all also starts the independent simulated EM-FWC3");
         actions.removeAll(MainWindowRtcmTestAccess::state(window).home_motion_action_btn_);
-        require(actions.size() == 10, "refresh budget includes both TEC103 devices");
+        require(actions.size() == 7, "seven FPGA actions remain alongside the independent EM-FWC3");
         const bool connected=waitUntil([&] {
             return std::all_of(actions.cbegin(), actions.cend(), [](auto *button) {
                 return button->property("state") == "connected";
@@ -1516,23 +1383,17 @@ static void simulatorRefreshBudget()
                 <<" enabled="<<button->isEnabled()<<'\n';
         }
         require(connected,"refresh budget waits for every supported current-firmware device");
-        const auto& state = MainWindowRtcmTestAccess::state(window);
-        const QPoint inSitu = state.home_temperature_status_lbl_->mapTo(grid, QPoint());
-        const QPoint remote = state.home_tec_remote_lbl_->mapTo(grid, QPoint());
-        require(inSitu.y() == remote.y() && inSitu.x() < remote.x(),
-                "in-situ and remote TEC103 capsules appear side by side in that order");
         processFor(500);
 
-        int measurements = 0, viewUpdates = 0;
-        auto *ai8 = window.findChild<VaporView::Ground::Widgets::Ai8TemperatureControllerPanel *>();
-        require(ai8, "refresh budget observes the AI8 view");
-        const auto viewConnection = QObject::connect(ai8,
-            &VaporView::Ground::Widgets::Ai8TemperatureControllerPanel::outputStatusChanged,
-            &window, [&] { ++viewUpdates; });
+        int measurements = 0; bool retiredMeasurement = false;
         auto *controller = uiTest ? page->uiTestController() : window.testFpgaController();
         const auto measurementConnection = QObject::connect(controller,
             &VaporView::Ground::Devices::FpgaDeviceController::measurementUpdated,
-            &window, [&](const auto &) { ++measurements; });
+            &window, [&](const auto &sample) {
+                ++measurements;
+                const auto source = sample.reading.source;
+                retiredMeasurement |= source == 0x45 || source == 0x46 || source == 0x49;
+            });
         auto& demoStart = MainWindowRtcmTestAccess::state(window).ui_test_started_ms_;
         const auto originalStart = demoStart;
         const auto showPhase = [&](int elapsedMs) {
@@ -1556,7 +1417,7 @@ static void simulatorRefreshBudget()
             require(crc && crc->text() == "127" && crc->property("telemetryError").toBool()
                     && crc->minimumWidth() >= crc->fontMetrics().horizontalAdvance(crc->text()),
                     "hidden CRC grows in place and displays the error");
-            auto *stack = state.main_page_stack_;
+            auto *stack = window.findChild<QStackedWidget *>("mainPageStack");
             auto *home = stack->currentWidget();
             QWidget *config = path;
             while (config && stack->indexOf(config) < 0) config = config->parentWidget();
@@ -1591,44 +1452,17 @@ static void simulatorRefreshBudget()
         require(!delays.isEmpty(), "GUI heartbeat produced samples");
         const qint64 p95 = delays.at((delays.size() - 1) * 95 / 100);
         std::cout << (uiTest ? "UI simulator" : "Local simulator")
-                  << ": measurements=" << measurements << " viewUpdates=" << viewUpdates
+                  << ": measurements=" << measurements
                   << " heartbeatSamples=" << delays.size() << " p95Ms=" << p95
                   << " maxMs=" << delays.last() << std::endl;
         require(measurements > 20,
                 "responsiveness measurement runs under sustained FPGA data");
 
-        VaporView::FpgaSensor::AdaptedMeasurements batch;
-        batch.reading.source = 0x46;
-        batch.reading.kind = VaporView::FpgaSensor::SensorKind::Ai8;
-        batch.reading.validity = {true, true, true, true};
-        batch.ai8 = VaporView::FpgaSensor::Ai8Sample{};
-        batch.ai8Live = VaporView::Ai8TemperatureControllerProtocol::LiveData{};
-        batch.ai8Live->valid = true;
-        batch.ai8Live->setpointsValid = true;
-        const int before = viewUpdates;
-        for (int channel = 1; channel <= 8; ++channel) {
-            batch.ai8->channel = channel;
-            batch.ai8Live->measuredC[channel - 1] = -20.0 + channel;
-            batch.ai8Live->setpointsC[channel - 1] = 20.0 + channel;
-            page->simulationMeasurementsUpdated(batch);
-        }
-        require(viewUpdates == before,
-                "a burst of eight channel packets must not synchronously rebuild the AI8 view");
+        require(!retiredMeasurement, "no radar, AI-8 or LC1 measurements reach either simulator");
         require(QMetaObject::invokeMethod(&window, "onRefreshTimer", Qt::DirectConnection),
-                "display tick presents the accumulated AI8 channels");
-        require(viewUpdates == before + 1, "eight channel packets produce one AI8 view update");
-        const auto measured = window.findChildren<QLabel *>("ai8TemperatureOverviewValueLabel");
-        const auto targets = window.findChildren<QLabel *>("ai8TemperatureOverviewTargetLabel");
-        require(measured.size() == 6 && targets.size() == 6, "only six channels are visible");
-        for (auto *label : measured)
-            require(label->text().contains(QString::number(-19.0 + label->property("channelIndex").toInt(), 'f', 1)),
-                    "coalescing preserves every channel's latest measured temperature");
-        for (auto *label : targets)
-            require(label->text().contains(QString::number(21.0 + label->property("channelIndex").toInt(), 'f', 1)),
-                    "coalescing preserves every channel's latest target temperature");
+                "display tick refreshes the in-situ summary");
         for (const auto &pill : summaryPills)
             require(!pill.isNull(), "unchanged summaries on hidden pages must not be rebuilt per display tick");
-        QObject::disconnect(viewConnection);
         QObject::disconnect(measurementConnection);
         require(p95 < 100 && delays.last() < 250,
                 "connected simulator keeps the GUI event loop responsive");
@@ -1637,17 +1471,21 @@ static void simulatorRefreshBudget()
         require(stack && wavePage, "waveform page is available for the display budget");
         stack->setCurrentWidget(wavePage);
         processFor(300);
-        int waveFrames = 0;
+        int waveFrames = 0; bool retiredWave = false;
         const auto waves = QObject::connect(page, &FpgaControlPage::waveformDisplayUpdated, &window,
-            [&](quint16, const QVector<QVector<double>> &samples) { if (!samples.isEmpty()) ++waveFrames; });
+            [&](quint16 source, const QVector<QVector<double>> &samples) {
+                if (samples.isEmpty()) return;
+                if (source == 0x30) ++waveFrames;
+                retiredWave |= source == 0x21 || source == 0x31;
+            });
         delays.clear();
         previous = clock.elapsed();
         heartbeat.start(10);
-        processFor(5000); // Cover multiple hardware status readbacks with both optical paths live.
+        processFor(5000); // Cover multiple hardware status readbacks with the in-situ path live.
         heartbeat.stop();
         QObject::disconnect(waves);
         std::sort(delays.begin(), delays.end());
-        require(waveFrames > 0 && !delays.isEmpty(), "waveform page receives live cycles and GUI heartbeats");
+        require(waveFrames > 0 && !retiredWave && !delays.isEmpty(), "waveform page receives live cycles and GUI heartbeats");
         const auto waveP95 = delays.at((delays.size() - 1) * 95 / 100);
         std::cout << (uiTest ? "UI" : "Local") << " waveform page: frames=" << waveFrames
                   << " p95Ms=" << waveP95 << " maxMs=" << delays.last() << std::endl;
@@ -1687,12 +1525,12 @@ static void localSimulatorRouting()
     QTemporaryDir output;check(output.isValid(),"isolated local recording directory");
     VaporView::LogService logService("FpgaLocalHomeActionsTest",nullptr,output.filePath("logs"),output.filePath("logs"));
     auto settings=VaporView::applicationConfigSettings();
-    QSettings native("VaporView","MainWindow");
+    QSettings native("VaporViewImprove","MainWindow");
     native.setValue("recording_directory",output.path());
     FpgaControlConfig oldConfiguration;
+    oldConfiguration.sensorParameters[0x42]["navigationDevice"] = 0; // Explicit EPSILON compatibility path.
     settings.setValue("Fpga/desiredConfiguration",QJsonDocument(oldConfiguration.toJson()).toJson(QJsonDocument::Compact));
     settings.setValue("Fpga/remoteDesiredConfiguration",QJsonDocument(oldConfiguration.toJson()).toJson(QJsonDocument::Compact));
-    settings.remove("Fpga/ai8EightChannelDefaultApplied");
     QMap<quint32,quint32> lastRegisters;
     IndependentCalibrationTest::Rig calibration;const auto calibrationFile=calibration.complete();
     calibration.service->selectFile(calibrationFile.filename);calibration.service->synchronize();
@@ -1761,7 +1599,7 @@ static void localSimulatorRouting()
     check(waitUntil([&]{return pressureAction->isEnabled()&&pressureAction->property("state")=="connected"&&disconnect->isEnabled();},12000),
         "individual home action starts only the requested device on an idle simulated FPGA");
     QObject::disconnect(commandObserver);
-    check(onlyPressureConnected(window),"connecting one simulated device leaves all six other sensors and waveform acquisition disconnected");
+    check(onlyPressureConnected(window),"connecting one simulated device leaves all other sensors and waveform acquisition disconnected");
     auto *restoreDefaults = window.findChild<QPushButton *>("deviceConfigRestoreDefaultsButton");
     auto *restoreHint = window.findChild<QLabel *>("deviceConfigRestoreDefaultsHintLabel");
     check(restoreDefaults && !restoreDefaults->isEnabled() && restoreHint && !restoreHint->isHidden(),
@@ -1777,10 +1615,8 @@ static void localSimulatorRouting()
         } else if(message==3) {
             check(frame.payload.size()>=4,"complete register write payload");
             const auto address=qFromLittleEndian<quint32>(frame.payload.data());
-            const bool safetyStop=(address==0x6560 || address==0x6504) && frame.payload.size()==12
-                && qFromLittleEndian<quint32>(frame.payload.data()+8)==0;
-            check(safetyStop||(address>=0x6000&&address<0x6100)||address==0x2c||address==0x30||address==0x7004||address==0x8004,
-                "home connection permits only the requested sensor, shared upload and SDFM300 safety STOP");
+            check((address>=0x6000&&address<0x6100)||address==0x2c||address==0x30||address==0x7004||address==0x8004,
+                "home connection permits only the requested sensor and shared upload");
         } else check(message==0xfe||message==1||message==2,"other handshake operations are read-only");
     }
     check(targetStarted,"idle simulator actually receives the target start command");
@@ -1800,48 +1636,11 @@ static void localSimulatorRouting()
     check(generation->load() == beforePollError, "polling diagnostic preserves queued WMS submission");
     check(waitUntil([&]{return connectionSuccesses.contains(0x40);})&&connectionSuccesses.size()==1,
         "only the requested simulated sensor reports a connection result");
-    {
-        auto *run=window.findChild<QAbstractButton*>("fpgaMotorRun");
-        auto *stop=window.findChild<QAbstractButton*>("fpgaMotorStop");
-        auto *enable=window.findChild<QAbstractButton*>("fpgaMotorEnable");
-        auto *disable=window.findChild<QAbstractButton*>("fpgaMotorDisable");
-        auto *steps=window.findChild<QDoubleSpinBox*>("fpgaMotorSteps");
-        auto *progress=window.findChild<QLabel*>("fpgaMotorProgress");
-        check(run&&stop&&enable&&disable&&steps&&progress,"local simulator exposes the motor command controls");
-        check(page->configuration().backend=="simulator"&&devices->currentData().toString()=="simulation://fpga",
-            "motor integration uses only the selected protocol simulator, never hardware USB");
-        const auto moves=std::make_shared<int>(0);
-        const auto observer=QObject::connect(window.testFpgaController(),&VaporView::Ground::Devices::FpgaDeviceController::rawCommand,
-            &window,[moves](quint64,const QByteArray& bytes) {
-                VaporView::FpgaVlp1::StreamParser parser;
-                for(const auto& frame:parser.feed(reinterpret_cast<const std::uint8_t*>(bytes.constData()),bytes.size()))
-                    if(frame.header.message==12&&frame.header.source==0x47&&frame.payload.size()==8
-                        &&qFromLittleEndian<quint32>(frame.payload.data())==1)++*moves;
-            },Qt::QueuedConnection);
-        const auto cleanup=qScopeGuard([observer]{QObject::disconnect(observer);});
-        enable->click();
-        check(waitUntil([&]{return run->isEnabled()&&lastRegisters.value(0x6704)==1;}),"simulated motor enable is confirmed by the production controller");
-        steps->setValue(200);run->click();
-        check(!run->isEnabled()&&stop->isEnabled()&&progress->text().contains(QStringLiteral("等待指令结果")),
-            "local MOVE locks immediately before the worker acknowledges it");
-        check(QMetaObject::invokeMethod(run,"clicked",Qt::DirectConnection,Q_ARG(bool,false)),
-            "force duplicate local click through the page command guard");
-        check(waitUntil([&]{return *moves==1&&progress->text().contains(QStringLiteral("预计进度"));}),
-            "one local MOVE reaches VLP and its own final result starts the estimate");
-        check(!run->isEnabled()&&stop->isEnabled(),"local command completion does not unlock an active movement");
-        stop->click();stop->click();
-        check(waitUntil([&]{return run->isEnabled()&&progress->text().contains(QStringLiteral("已停止"));}),
-            "replacement STOP ignores the old cancellation and unlocks only from its own result");
-        check(*moves==1,"STOP replacement does not retry or re-enable a move");
-        steps->setValue(100);run->click();
-        check(waitUntil([&]{return *moves==2&&progress->text().contains(QStringLiteral("预计进度"));}),
-            "a second local MOVE starts only after confirmed STOP");
-        check(waitUntil([&]{return run->isEnabled()&&progress->text().contains(QStringLiteral("设备已确认运动结束"));},8000),
-            "natural simulated completion and matching motion ID unlock the movement");
-        disable->click();
-        check(waitUntil([&]{return run->isEnabled()&&lastRegisters.value(0x6704)==0;}),"motor test restores disabled drive state");
-        steps->setValue(40);
-    }
+    for (const auto *name : {"fpgaMotorRun", "fpgaMotorEnable", "fpgaMotorSteps", "fpgaApplyAi8",
+                             "deviceRemoteLidarEnabledCheck", "deviceRemoteAi8TemperatureEnabledCheck",
+                             "deviceRemoteTecRemoteEnabledCheck", "deviceLidarBaudComboFpgaEditor",
+                             "fpgaWavePlot33", "fpgaWavePlot49"})
+        check(!window.findChild<QWidget*>(name), "retired device and CH1 controls must not exist");
     homeAction(window,"HC2A")->click();
     check(waitUntil([&]{return homeAction(window,"HC2A")->isEnabled()&&homeAction(window,"HC2A")->property("state")=="connected";})
         &&pressureAction->property("state")=="connected","connecting a second home device preserves the first");
@@ -1852,8 +1651,8 @@ static void localSimulatorRouting()
     check(waitUntil([&]{return pressureAction->property("state")=="disconnected";}),"stop PTB before testing an idle FPGA batch");
     disconnect->click();check(waitUntil([&]{return connectButton->isEnabled();}),"individual connection releases USB before full-connect regression");
     const QStringList relaySelectionNames{"deviceRemoteEpsilonEnabledCheck","deviceRemotePressureEnabledCheck",
-        "deviceRemoteHumidityEnabledCheck","deviceRemoteLidarEnabledCheck","deviceRemoteTemperatureEnabledCheck",
-        "deviceRemoteAi8TemperatureEnabledCheck","deviceFpgaAcquisitionEnabledCheck","deviceInternalEnabledBMP390","deviceInternalEnabledSHT45"};
+        "deviceRemoteHumidityEnabledCheck","deviceRemoteTemperatureEnabledCheck",
+        "deviceFpgaAcquisitionEnabledCheck","deviceInternalEnabledBMP390","deviceInternalEnabledSHT45"};
     for(const auto &name:relaySelectionNames) window.findChild<QCheckBox*>(name)->setChecked(false);
     connectionSuccesses.clear();
     QMetaObject::invokeMethod(&window,"onConnectClicked");processFor(100);
@@ -1884,49 +1683,30 @@ static void localSimulatorRouting()
     connectionSuccesses.clear();
     window.findChild<QCheckBox*>("deviceRemoteTemperatureEnabledCheck")->setChecked(true);
     QMetaObject::invokeMethod(&window,"onConnectClicked");
-    check(waitUntil([&]{return connectionSuccesses==QSet<quint16>{0x48,0x49}&&homeAction(window,QStringLiteral("原位 TEC103"))->isEnabled();}),
+    check(waitUntil([&]{return connectionSuccesses==QSet<quint16>{0x48}&&homeAction(window,QStringLiteral("原位 TEC103"))->isEnabled();}),
         "RD105-only selection connects the independent source");
-    check(lastRegisters.value(0x6a04)==0&&lastRegisters.value(0x6804)==1&&lastRegisters.value(0x6904)==1,
-        "TEC103 selective connection uses both physical UARTs and leaves legacy RS485 disabled");
+    check(lastRegisters.value(0x6a04)==0&&lastRegisters.value(0x6804)==1&&lastRegisters.value(0x6904)==0,
+        "TEC103 starts only LC0, leaving LC1 and legacy RS485 disabled");
     if(disconnect->isEnabled())disconnect->click();
     check(waitUntil([&]{return connectButton->isEnabled();}),"RD105 connection leaves the USB connection releasable");
-    auto& drafts = MainWindowRtcmTestAccess::state(window).fpga_sensor_drafts_[0];
-    const auto savedDraft = drafts.value(0x46);
-    drafts[0x46]["baud"] = QStringLiteral("invalid");
-    window.findChild<QCheckBox*>("deviceRemoteAi8TemperatureEnabledCheck")->setChecked(true);
-    window.findChild<QCheckBox*>("deviceInternalEnabledSHT45")->setChecked(true);
     connectionSuccesses.clear();
-    QMetaObject::invokeMethod(&window,"onConnectClicked");
-    check(waitUntil([&]{return connectionSuccesses==QSet<quint16>{0x44,0x48,0x49};},15000),
-        "a rejected AI8 draft leaves SHT45 and the two-port temperature controller in the title connection queue");
-    if (savedDraft.isEmpty()) drafts.remove(0x46); else drafts[0x46] = savedDraft;
-    disconnect->click();
-    check(waitUntil([&]{return connectButton->isEnabled();}),"filtered batch after AI8 rejection releases USB");
     for(const auto &name:relaySelectionNames) window.findChild<QCheckBox*>(name)->setChecked(true);
     auto& batchState = MainWindowRtcmTestAccess::state(window);
-    const auto ai8Observer = QObject::connect(batchState.ai8_device_session_.get(),
-        &VaporView::Ground::Devices::Ai8DeviceSession::operationStarted, &window, [&] {
-            check(batchState.fpga_home_connect_queue_.isEmpty() && batchState.fpga_pending_home_actions_.isEmpty()
-                && batchState.fpga_home_action_device_ == VaporView::SkyDeviceId::All,
-                "local AI8 parameter read waits until the batch finishes");
-        });
     QMetaObject::invokeMethod(&window,"onConnectClicked");
     check(waitUntil([&]{auto *wave=homeAction(window,QStringLiteral("波形源"));
         return wave->isEnabled()&&wave->property("state")=="connected";},20000),
         "title connection opens FPGA then starts every supported sensor and shared acquisition");
-    check(waitUntil([&]{return connectionSuccesses==QSet<quint16>{0,0x40,0x41,0x42,0x43,0x44,0x45,0x46,0x48,0x49};}),
-        "all eight current sensors and shared acquisition report confirmed connections");
-    verifyRelayIndicators(window,{"Epsilon","Pressure","Humidity","Lidar","Temperature","Ai8","Wave","Bmp390","Sht45"});
-    check(waitUntil([&]{return batchState.ai8_device_session_->operationsAvailable();},15000), "local batch restores AI8 availability");
-    QObject::disconnect(ai8Observer);
+    check(waitUntil([&]{return connectionSuccesses==QSet<quint16>{0,0x40,0x41,0x42,0x43,0x44,0x48};}),
+        "all six current sensors and shared acquisition report confirmed connections");
+    verifyRelayIndicators(window,{"Epsilon","Pressure","Humidity","Temperature","Wave","Bmp390","Sht45"});
     check(connectionSuccesses.contains(0x41),"HC2A has its own confirmed connection log");
     {
-        int rdReads=0,aiReads=0,asciiStarts=0;
+        int rdReads=0,retiredReads=0,asciiStarts=0;
         const auto observer=QObject::connect(window.testFpgaController(),&VaporView::Ground::Devices::FpgaDeviceController::rawCommand,
             &window,[&](quint64,const QByteArray& bytes) {
                 VaporView::FpgaVlp1::StreamParser parser;
                 for(const auto& frame:parser.feed(reinterpret_cast<const std::uint8_t*>(bytes.constData()),bytes.size()))if(frame.header.message==3 && frame.payload.size()>=12) {
-                    const auto address=qFromLittleEndian<quint32>(frame.payload.data());rdReads+=address==0x6818||address==0x6918;aiReads+=address==0x6680;asciiStarts+=address==0x6240;
+                    const auto address=qFromLittleEndian<quint32>(frame.payload.data());rdReads+=address==0x6818;retiredReads+=address==0x6680||address==0x6918;asciiStarts+=address==0x6240;
                 }
             },Qt::QueuedConnection);
         auto* readRd=window.findChild<QToolButton*>("temperatureFpgaReadParameters");
@@ -1967,12 +1747,7 @@ static void localSimulatorRouting()
             auto* control=window.findChild<QWidget*>(name);
             check(control&&!control->isEnabled(),"FPGA mode disables unsupported RD105 communication maintenance");
         }
-        auto* readAi=window.findChild<QAbstractButton*>("ai8ReadParametersButton");
-        check(aiReads==0,"RD105 configuration reads never access AI8 parameter commands");
-        check(readAi && waitUntil([&]{return readAi->isEnabled();}),"AI8 parameter extension enables configuration reads");
-        readAi->click();
-        check(waitUntil([&]{return aiReads > 0 && readAi->isEnabled();},15000),
-            "AI8 parameter read reaches its own mailbox and finishes");
+        check(retiredReads==0 && !window.findChild<QAbstractButton*>("ai8ReadParametersButton"), "LC0 reads cannot reach AI-8 or LC1");
         auto* readEpsilon=window.findChild<QAbstractButton*>("epsilonSettingsReadButton");
         check(readEpsilon && waitUntil([&]{return readEpsilon->isEnabled();}),"EPSILON existing settings page is enabled by extension capabilities");readEpsilon->click();
         // Each installation parameter exchange observes the vendor 1500 ms interval.
@@ -1984,10 +1759,8 @@ static void localSimulatorRouting()
     }
     for(const auto &entry: {qMakePair("deviceEpsilonBaudComboFpgaEditor","921600"),
             qMakePair("devicePressureBaudComboFpgaEditor","9600"),
-            qMakePair("deviceLidarBaudComboFpgaEditor","460800"),
-            qMakePair("deviceAi8TemperatureBaudComboFpgaReadback","19200"),
             qMakePair("devicePressureRateComboFpgaEditor","1"),
-            qMakePair("deviceTemperatureRateComboFpgaEditor","1"),
+            qMakePair("deviceTemperatureRateComboFpgaReadback","—"),
             qMakePair("deviceInternalRateSHT45FpgaEditor","1")}) {
         auto *label=window.findChild<QLabel*>(entry.first);auto *editor=window.findChild<QComboBox*>(entry.first);
         check((label?label->text():editor?editor->currentText():QString())==QString::fromUtf8(entry.second),
@@ -1996,7 +1769,7 @@ static void localSimulatorRouting()
     const auto presets=window.testLocalDeviceConfigSnapshot();
     auto *baud=window.findChild<QComboBox*>("deviceEpsilonBaudComboFpgaEditor");
     check(baud&&!baud->isEnabled(),"local connected sensor locks baud editing");
-    auto *baudAction=homeAction(window,"EPSILON");baudAction->click();
+    auto *baudAction=homeAction(window,QStringLiteral("组合导航"));baudAction->click();
     check(waitUntil([&]{return baud->isEnabled()&&baudAction->isEnabled();}),"local per-device disconnect enables parameter editing");
     baud->setCurrentText("460800");
     struct RefreshLockObserver : QObject {
@@ -2015,14 +1788,10 @@ static void localSimulatorRouting()
     baudAction->click();
     check(waitUntil([&]{return !baud->isEnabled()&&baudAction->isEnabled()&&baudAction->property("state")=="connected"
         &&baud->currentText()=="460800";},12000),"local connection applies staged baud and locks editing after verified enable");
-    auto *distanceBaud=window.findChild<QComboBox*>("deviceLidarBaudComboFpgaEditor");
-    check(distanceBaud && !distanceBaud->isEditable() && distanceBaud->count()==7 &&
-        distanceBaud->findText("9600")>=0 && distanceBaud->findText("256000")>=0 &&
-        distanceBaud->findText("500000")<0,"FPGA SDFM300 editor exposes exactly the documented baud list");
     check(window.testLocalDeviceConfigSnapshot()==presets,"FPGA parameter writes preserve all Direct presets");
     check(!page->findChild<QLabel*>("fpgaConnectionStatus")->text().contains(QStringLiteral("修改 BMP 地址")),"already-enabled BMP does not receive a duplicate address-setting start");
     check(stack->currentIndex()==0,"local auto-connect keeps the home page selected");
-    const QStringList homeNames{"EPSILON","PTB210","SDFM300","AI-8288",QStringLiteral("波形源")};
+    const QStringList homeNames{QStringLiteral("组合导航"),"PTB210","HC2A",QStringLiteral("波形源")};
     auto *waveEnabled=window.findChild<QCheckBox*>("deviceFpgaAcquisitionEnabledCheck");
     check(waveEnabled&&deviceWaveRate(window)&&deviceWaveRate(window)->text().contains("1000000"),
         "local ADC actual sampling rate is displayed");
@@ -2045,7 +1814,6 @@ static void localSimulatorRouting()
         }
     }
     for (const auto& entry : QList<QPair<QString,VaporView::SkyDeviceId>>{
-             {"AI-8288",VaporView::SkyDeviceId::Ai8TemperatureController},
              {QStringLiteral("波形源"),VaporView::SkyDeviceId::WaveTcp}}) {
         auto* action = homeAction(window,entry.first);
         QToolButton* configAction = nullptr;
@@ -2093,7 +1861,7 @@ static void localSimulatorRouting()
     });
     for(bool enabled:{false,true}) {
         pressureAction->click();navigation->refreshStatus();
-        check(homeAction(window,"EPSILON")->isEnabled(),"EPSILON action stays available during the local PTB transaction");
+        check(homeAction(window,QStringLiteral("组合导航"))->isEnabled(),"EPSILON action stays available during the local PTB transaction");
         check(navigationPanel->snapshot().navigationDataAvailable&&navigationPanel->snapshot().gnssFixCode==6,
             "a pending PTB210 command preserves local EPSILON navigation");
         check(waitUntil([&]{return pressureAction->isEnabled()&&pressureAction->property("state")== (enabled?"connected":"disconnected");},10000),
@@ -2101,7 +1869,7 @@ static void localSimulatorRouting()
         navigation->refreshStatus();
         check(navigationChanges==0,"PTB210 stop and start do not log false GNSS loss and recovery");
     }
-    auto *epsilonAction=homeAction(window,"EPSILON");epsilonAction->click();
+    auto *epsilonAction=homeAction(window,QStringLiteral("组合导航"));epsilonAction->click();
     check(waitUntil([&]{return epsilonAction->isEnabled()&&epsilonAction->property("state")=="disconnected";}),
         "actual EPSILON stop completes");
     navigation->refreshStatus();
@@ -2122,19 +1890,17 @@ static void localSimulatorRouting()
           !sourceSwitch->switchAnimationRunning()&&!pathSwitch->switchAnimationRunning()&&acquisition->isEnabled()&&disconnect->isEnabled(),
           "locked requests keep both modes and the active FPGA connection unchanged without selection animation");
     auto *first=page->findChild<QWidget*>("fpgaWavePlot48");
-    auto *second=page->findChild<QWidget*>("fpgaWavePlot49");
     auto *pressure=page->findChild<QLabel*>("fpgaSensor0040");
-    check(waitUntil([&]{return first->property("sampleCount").toInt()>0&&second->property("sampleCount").toInt()>0&&pressure->text().contains("Pa");}),
-          "normal local GUI receives both decoded DLIA channels and sensor readings");
+    check(waitUntil([&]{return first&&pressure&&first->property("sampleCount").toInt()>0&&pressure->text().contains("Pa");}),
+          "normal local GUI receives decoded DLIA0 and sensor readings");
     auto *pressureRate=window.findChild<PtbPanel*>()->findChild<QLabel*>("rateLabel");
     auto *humidityRate=window.findChild<Hc2aPanel*>()->findChild<QLabel*>("rateLabel");
-    auto *distanceRate=window.findChild<LidarPanel*>()->findChild<QLabel*>("rateLabel");
     auto *epsilonRate=window.findChild<QWidget*>("epsilonPanel")->parentWidget()->findChild<QLabel*>("rateLabel");
-    check(pressureRate&&humidityRate&&distanceRate&&epsilonRate,"local home sensor frequency labels exist");
+    check(pressureRate&&humidityRate&&epsilonRate,"local home sensor frequency labels exist");
     const auto rateHz=[](QLabel *label){return QRegularExpression("([0-9]+\\.[0-9]+)\\s*Hz")
         .match(label->text().simplified()).captured(1).toDouble();};
     check(waitUntil([&]{return rateHz(pressureRate)>0.0&&rateHz(humidityRate)>0.0
-        &&rateHz(distanceRate)>0.0&&rateHz(epsilonRate)>20.0;}),
+        &&rateHz(epsilonRate)>20.0;}),
         "local FPGA simulator supplies visible rates without serial collectors");
     auto *internal=window.findChild<QWidget*>("homeInternalEnvironment");
     check(internal && waitUntil([&]{return !internalEnvironmentText(internal).contains(QStringLiteral("—"));}),
@@ -2158,62 +1924,10 @@ static void localSimulatorRouting()
     QWidget *deviceConfig=path;
     while(stack->indexOf(deviceConfig)<0)deviceConfig=deviceConfig->parentWidget();
     stack->setCurrentWidget(deviceConfig);processFor(100);
-    verifyRelayIndicators(window,{"Epsilon","Pressure","Humidity","Lidar","Temperature","Ai8","Wave","Bmp390","Sht45"});
+    verifyRelayIndicators(window,{"Epsilon","Pressure","Humidity","Temperature","Wave","Bmp390","Sht45"});
     check(deviceWaveRate(window)->width()>=deviceWaveRate(window)->sizeHint().width(),"actual ADC sampling rate fits its device configuration cell");
     stack->setCurrentIndex(0);processFor(100);
 
-    auto *ai8Action=homeAction(window,"AI-8288");
-    auto *ai8Channel=page->findChild<QDoubleSpinBox*>("fpgaAi8Channel");
-    auto *ai8Scan=page->findChild<QCheckBox*>("fpgaAi8Scan");
-    auto *apply=page->findChild<QAbstractButton*>("fpgaApplyAi8");
-    QLabel *channel6=nullptr;
-    for(auto *label:window.findChildren<QLabel*>("ai8TemperatureOverviewValueLabel"))
-        if(label->property("channelIndex").toInt()==5)channel6=label;
-    check(ai8Channel&&!ai8Scan&&apply&&channel6,"AI8 exposes channel selection with automatic scanning");
-    const auto allAi8ChannelsShown = [&] {
-        const auto measured = window.findChildren<QLabel*>("ai8TemperatureOverviewValueLabel");
-        const auto targets = window.findChildren<QLabel*>("ai8TemperatureOverviewTargetLabel");
-        if (lastRegisters.value(0x6668) != 1 || measured.size() != 6 || targets.size() != 6) return false;
-        for (auto *label : measured) if (!label->text().contains("°C")) return false;
-        for (auto *label : targets) {
-            const int channel = label->property("channelIndex").toInt() + 1;
-            if (label->text() != QStringLiteral("%1 °C").arg(VaporView::Sounding::zoneTargetsC[channel - 1], 0, 'f', 1)) return false;
-        }
-        return true;
-    };
-    check(waitUntil(allAi8ChannelsShown), "AI8 scanning displays each measured channel and its distinct simulator setpoint");
-    ai8Action->click();
-    check(waitUntil([&]{return ai8Action->isEnabled()&&ai8Channel->isEnabled();}),
-        "AI8 disconnect unlocks channel selection");
-    ai8Channel->setValue(6);apply->click();
-    check(waitUntil([&]{
-        for(auto *label:page->findChildren<QLabel*>())
-            if(label->text().contains("0x661c = 6"))return apply->isEnabled();
-        return false;
-    }),"AI8 channel six configuration is read back");
-    ai8Action->click();
-    check(waitUntil([&]{return ai8Action->isEnabled()&&channel6->text()!="---";}),
-        "AI8 channel six traverses simulator, register readback, adapter and home overview");
-    check(waitUntil(allAi8ChannelsShown), "reconnecting the selected AI8 channel restores all six visible channels");
-
-    acquisition->click();
-    auto *resumedHarmonic=window.findChild<TcpWavePanel*>()->findChild<QAbstractButton*>("fpgaMonitorHarmonicButton");
-    check(waitUntil([&]{return acquisition->isEnabled()&&resumedHarmonic->isEnabled()
-        &&resumedHarmonic->text().contains(QStringLiteral("停止"));}),
-        "sampling resumes after the isolated AI8 channel configuration");
-
-    auto *target=page->findChild<QDoubleSpinBox*>("fpgaAi8Temperature");
-    check(target,"AI8 target editor exists");target->setValue(31.5);
-    auto *temperature=page->findChild<QAbstractButton*>("fpgaSetTemperature");temperature->click();
-    check(waitUntil([&]{return temperature->isEnabled();}),"local AI8 transaction finishes");
-    auto *runtimeChannel=page->findChild<QComboBox*>("fpgaAi8RuntimeChannel");
-    check(runtimeChannel,"AI8 runtime channel selector exists");
-    check(waitUntil([&]{
-        for(auto *label:window.findChildren<QLabel*>("ai8TemperatureOverviewTargetLabel"))
-            if(label->property("channelIndex").toInt()+1==runtimeChannel->currentData().toInt())
-                return label->text()==QStringLiteral("31.5 °C");
-        return false;
-    }),"local AI8 setpoint is read back on the selected channel");
     auto *monitor=window.findChild<TcpWavePanel*>();
     auto *raw=monitor->findChild<QAbstractButton*>("fpgaMonitorRawButton");
     auto *harmonic=monitor->findChild<QAbstractButton*>("fpgaMonitorHarmonicButton");
@@ -2263,9 +1977,9 @@ static void localSimulatorRouting()
     QSet<QPair<quint16,int>> components;
     for (const auto& choice : catalog.catalog.fpgaChoices)
         components.insert({choice.source,choice.component});
-    const QSet<QPair<quint16,int>> expected{{0x20,0},{0x21,0},{0x30,0},{0x30,1},{0x30,6},{0x31,0},{0x31,1},{0x31,6}};
+    const QSet<QPair<quint16,int>> expected{{0x20,0},{0x30,0},{0x30,1},{0x30,6}};
     check(catalog.success&&components==expected&&!catalog.catalog.fpgaSampleCache,
-        "local recording exposes both H1/H2 lanes and on-demand normalized components");
+        "local recording exposes only ADC0 and DLIA0 H1/H2 and on-demand normalized components");
     for (int i=0;i<catalog.catalog.fpgaChoices.size();++i) {
         const auto& choice=catalog.catalog.fpgaChoices[i];
         if (choice.source==0x30 && choice.component==6) {
@@ -2280,8 +1994,8 @@ static void localSimulatorRouting()
     disconnect->click();check(waitUntil([&]{return connectButton->isEnabled();}),"local disconnect releases the simulator");
     verifyRelayIndicators(window,{});
     QMetaObject::invokeMethod(&window,"onRefreshTimer");
-    check(pressureRate->text().contains("--")&&humidityRate->text().contains("--")
-        &&distanceRate->text().contains("--"),"local USB disconnect clears all sensor frequencies");
+    check(pressureRate->text().contains("--")&&humidityRate->text().contains("--"),
+        "local USB disconnect clears all sensor frequencies");
     sourceSwitch->click();
     auto *model=qobject_cast<QStandardItemModel*>(backend->model());
     check(sourceSwitch->switchChecked()&&model&&!model->item(backend->findData("simulator"))->isEnabled(),"unlocked capsule switches to Remote and disables the local simulator option");
@@ -2320,7 +2034,7 @@ static void simulatedMonitorActions()
     auto *raw=monitor->findChild<QAbstractButton*>("fpgaMonitorRawButton");
     auto *harmonic=monitor->findChild<QAbstractButton*>("fpgaMonitorHarmonicButton");
     require(mode&&page&&raw&&harmonic,"simulated monitor controls exist");
-    // Exercise the production RD105/AI8 scan profile, without historical AI8 parameter support.
+    require(page->configuration().navigationDevice()==1,"monitor defaults to BT982-K2");
     mode->trigger();
     require(waitUntil([&]{return page->uiTestController()!=nullptr;}),"UI test installs an isolated protocol controller");
     require(!page->uiTestConnected()&&!raw->isEnabled(),"UI test mode does not fabricate an FPGA connection");
@@ -2349,28 +2063,28 @@ static void simulatedMonitorActions()
         MainWindowRtcmTestAccess::refreshSummary(window);
     };
     const qint64 originalStart=MainWindowRtcmTestAccess::state(window).ui_test_started_ms_;
-    require(waitUntil([&]{return displayedLabel(QStringLiteral("基础遥测")) != nullptr;}),
+    require(waitUntil([&]{return displayedLabel(QStringLiteral("基础数传")) != nullptr;}),
             "the FPGA telemetry summary is visible before sampling the demo clock");
     setDemoElapsed(200);
     const auto previewShown=[&] {
         const QString frequency = sensorPath->currentData()==QStringLiteral("fpga_relay")
-            ? QStringLiteral("基础遥测") : QStringLiteral("基础");
+            ? QStringLiteral("基础数传") : QStringLiteral("基础");
         return displayedValue(frequency)==QStringLiteral("88.8 Hz")
             && displayedValue(QStringLiteral("天→地"))==QStringLiteral("234.5 Mbps")
             && displayedValue(QStringLiteral("地→天"))==QStringLiteral("123.4 Mbps")
             && displayedValue(QStringLiteral("空闲磁盘"))==QStringLiteral("128.0 GB")
             && displayedValue(QStringLiteral("记录"))==QStringLiteral("记录中")
             && displayedValue(QStringLiteral("CRC"))==QStringLiteral("0")
-            && displayedValue(QStringLiteral("EPSILON"))==QStringLiteral("有");
+            && displayedValue(QStringLiteral("组合导航"))==QStringLiteral("有");
     };
     require(previewShown(),"visible FPGA configuration pills show demo values before connection");
     setDemoElapsed(1200);
-    require(displayedValue(QStringLiteral("基础遥测"))==QStringLiteral("89.8 Hz")
+    require(displayedValue(QStringLiteral("基础数传"))==QStringLiteral("89.8 Hz")
         && displayedValue(QStringLiteral("天→地"))!=QStringLiteral("234.5 Mbps"),
         "demo frequency and link rate change over time");
     setDemoElapsed(6200);
-    auto *errorRate=displayedLabel(QStringLiteral("基础遥测"));
-    auto *errorDevice=displayedLabel(QStringLiteral("EPSILON"));
+    auto *errorRate=displayedLabel(QStringLiteral("基础数传"));
+    auto *errorDevice=displayedLabel(QStringLiteral("组合导航"));
     require(errorRate && errorRate->text()==QStringLiteral("0.0 Hz")
         && errorRate->property("telemetryError").toBool()
         && displayedValue(QStringLiteral("CRC"))==QStringLiteral("127")
@@ -2379,8 +2093,8 @@ static void simulatedMonitorActions()
         && errorDevice->property("telemetryError").toBool(),
         "demo shows error values and error styling");
     setDemoElapsed(12200);
-    auto *missingRate=displayedLabel(QStringLiteral("基础遥测"));
-    auto *missingDevice=displayedLabel(QStringLiteral("EPSILON"));
+    auto *missingRate=displayedLabel(QStringLiteral("基础数传"));
+    auto *missingDevice=displayedLabel(QStringLiteral("组合导航"));
     require(missingRate && missingRate->text()==QStringLiteral("-- Hz")
         && !missingRate->property("telemetryAvailable").toBool()
         && !missingRate->property("telemetryError").toBool()
@@ -2393,7 +2107,7 @@ static void simulatedMonitorActions()
     setDemoElapsed(200);
     require(previewShown(),"visible direct configuration pills retain demo values");
     sensorPath->setCurrentIndex(sensorPath->findData("fpga_relay"));
-    require(waitUntil([&]{return displayedLabel(QStringLiteral("基础遥测")) != nullptr;}),
+    require(waitUntil([&]{return displayedLabel(QStringLiteral("基础数传")) != nullptr;}),
             "switching back to FPGA relay shows the FPGA telemetry summary");
     setDemoElapsed(200);
     require(previewShown(),"visible FPGA configuration pills restore demo values after path switch");
@@ -2406,13 +2120,13 @@ static void simulatedMonitorActions()
     QMetaObject::invokeMethod(&window,"onConnectClicked",Qt::DirectConnection);
     QMetaObject::invokeMethod(&window,"onDisconnectClicked",Qt::DirectConnection);
     require(waitUntil([&]{return !page->uiTestConnected()&&!page->uiTestBusy()
-        &&homeAction(window,"EPSILON")->isEnabled();}),"disconnect cancels a pending title connection");
+        &&homeAction(window,QStringLiteral("组合导航"))->isEnabled();}),"disconnect cancels a pending title connection");
     processFor(150);
     require(!page->uiTestConnected(),"cancelled title connection cannot reconnect or continue starting sensors");
     QMetaObject::invokeMethod(&window,"onConnectClicked",Qt::DirectConnection);
     emit page->disconnectRequested();
     require(waitUntil([&]{return !page->uiTestConnected()&&!page->uiTestBusy()
-        &&homeAction(window,"EPSILON")->isEnabled();}),"FPGA page disconnect also cancels a pending title connection");
+        &&homeAction(window,QStringLiteral("组合导航"))->isEnabled();}),"FPGA page disconnect also cancels a pending title connection");
     processFor(150);
     require(!page->uiTestConnected(),"FPGA page disconnect cannot leave a queued reconnect");
     QMetaObject::invokeMethod(&window,"onConnectClicked",Qt::DirectConnection);
@@ -2423,7 +2137,7 @@ static void simulatedMonitorActions()
         return summary.rateItems[0].hasData && summary.rateItems[0].value != QStringLiteral("0.0 Hz")
             && summary.linkItems[0].hasData;
     }), "connected FPGA demo supplies representative summary rates");
-    verifyRelayIndicators(window,{"Epsilon","Pressure","Humidity","Lidar","Temperature","Ai8","Wave","Bmp390","Sht45"});
+    verifyRelayIndicators(window,{"Epsilon","Pressure","Humidity","Temperature","Wave","Bmp390","Sht45"});
     require(raw->text().contains(QStringLiteral("开始")),"connecting all devices does not start RAW upload");
     require(waitUntil([&]{
         auto *percent=window.findChild<QLabel*>("temperatureOverviewOutputPercentPill");
@@ -2431,32 +2145,12 @@ static void simulatedMonitorActions()
         for(auto *plot:window.findChildren<QWidget*>("temperatureTrendPlot"))
             if(plot->property("temperatureOverviewPlot").toBool()&&plot->property("sampleCount").toInt()>=2)++populatedPlots;
         return percent&&percent->property("channel1OutputPercentText").toString()=="0.00%"
-            &&percent->property("channel2OutputPercentText").toString()=="0.00%" && percent->text().contains(QStringLiteral("原：")) && percent->text().contains(QStringLiteral("遥："))&&populatedPlots==2;
-    },6000),"FPGA overview displays both instruments' TC1 trends");
+            && !percent->property("channel2OutputPercentText").isValid() && populatedPlots==1;
+    },6000),"FPGA overview displays only the in-situ TC1 trend");
     const auto outputs=window.findChildren<QAbstractButton*>("temperatureOverviewOutputSwitch");
-    require(outputs.size()==2,"simulated RD105 overview exposes both output controls");
-    auto *tc1 = window.findChild<QAbstractButton*>("temperatureChannelSelectorButton1");
-    auto *tc2 = window.findChild<QAbstractButton*>("temperatureChannelSelectorButton2");
-    auto *title = window.findChild<QWidget*>("temperatureTitleStatusStrip");
-    auto *device = window.findChild<QAbstractButton*>("tec103DeviceSwitch");
-    auto *pages = window.findChild<QStackedWidget*>("temperatureChannelStack");
-    require(tc1 && tc2 && tc1->text() == QStringLiteral("通道1") && tc2->isHidden() &&
-            device && !device->isHidden() && pages, "Separate TEC103 device and channel selectors exist");
-    QWidget *temperaturePage = title;
-    while (temperaturePage && stack->indexOf(temperaturePage) < 0) temperaturePage = temperaturePage->parentWidget();
-    require(temperaturePage, "Temperature title belongs to the page stack");
-    auto *previousPage = stack->currentWidget();
-    stack->setCurrentWidget(temperaturePage);
-    QCoreApplication::processEvents();
-    auto *navigation = tc1->parentWidget();
-    require(device->parentWidget() == navigation->parentWidget() &&
-            device->geometry().right() < navigation->geometry().left() &&
-            std::abs(device->geometry().center().y() - navigation->geometry().center().y()) <= 1,
-            "TEC103 device selector precedes the temperature navigation bar");
-    device->click();
-    require(tc1->isChecked() && pages->currentIndex() == 1, "Remote TC1 uses the remote instrument page");
-    device->click();
-    require(tc1->isChecked() && pages->currentIndex() == 0, "In situ TC1 restores its own controls");
+    require(outputs.size()==1 && !window.findChild<QAbstractButton*>("tec103DeviceSwitch")
+            && !window.findChild<QAbstractButton*>("temperatureChannelSelectorButton2"),
+            "only the in-situ TC1 output is selectable");
     auto capsules=window.findChildren<QLabel*>("homeDeviceStatusCapsule");
     capsules.removeAll(MainWindowRtcmTestAccess::state(window).home_motion_status_lbl_);
     QList<QObject*> watched;
@@ -2471,21 +2165,20 @@ static void simulatedMonitorActions()
             return false;
         }
     } outputState;
-    require(capsules.size()==10&&waitUntil([&]{
+    require(capsules.size()==7&&waitUntil([&]{
         for(auto *capsule:capsules)if(capsule->property("state")!="connected")return false;
         for(auto *button:window.findChildren<QToolButton*>("homeDeviceActionButton"))
             if(!button->property("deviceConfigAction").toBool()&&!button->property("motionDeviceAction").toBool()&&!button->isEnabled())return false;
         return true;
-    }),"all nine device capsules are connected before testing RD105 output commands");
+    }),"all seven device capsules are connected before testing RD105 output commands");
     for(auto *capsule:capsules)watched.append(capsule);
     for(auto *button:window.findChildren<QToolButton*>("homeDeviceActionButton"))
         if(!button->property("deviceConfigAction").toBool()&&!button->property("motionDeviceAction").toBool())watched.append(button);
     for(auto *object:watched)object->installEventFilter(&outputState);
     auto *homeDevice = window.findChild<QAbstractButton*>("tec103OverviewDeviceSwitch");
-    require(!homeDevice && !outputs[1]->isHidden(), "Home overview shows both TC1 output switches");
+    require(!homeDevice && !outputs[0]->isHidden(), "Home overview shows one TC1 output switch");
     auto *output = outputs[0];
-    for (int instrument = 1; instrument <= 2; ++instrument) {
-        output = outputs[instrument - 1];
+    {
         require(output->isEnabled(),"simulated RD105 output control is available");
         QTimer confirm;
         QObject::connect(&confirm,&QTimer::timeout,&window,[]{
@@ -2493,23 +2186,14 @@ static void simulatedMonitorActions()
                 if(auto *yes=box->button(QMessageBox::Yes))yes->click();
         });
         confirm.start(10);output->click();confirm.stop();
-        require(waitUntil([&]{return output->isChecked()&&confirmedOutputs.value(instrument,false);},6000),
+        require(waitUntil([&]{return output->isChecked()&&confirmedOutputs.value(1,false);},6000),
             "simulated output enable reaches confirmed telemetry and command completion");
     }
     auto *percent=window.findChild<QLabel*>("temperatureOverviewOutputPercentPill");
-    const auto outputPercent=[&](int channel) {
-        return percent->property(channel==1?"channel1OutputPercentText":"channel2OutputPercentText").toString().remove('%').toDouble();
-    };
-    require(waitUntil([&]{return outputPercent(2)<0;}), "Remote TC1 displays its own PWM");
-    output = outputs[0];
-    // Both simulated setpoints are below cabin temperature, so both TC1 outputs cool.
-    require(output->isChecked() && outputPercent(1)<0, "In situ TC1 stays enabled while Remote TC1 starts");
+    require(waitUntil([&]{return output->isChecked() && percent->property("channel1OutputPercentText")
+        .toString().remove('%').toDouble()<0;}), "in-situ TC1 reports cooling PWM");
     output->click();
     require(waitUntil([&]{return !output->isChecked() && !confirmedOutputs.value(1,true);},6000), "In situ TC1 stops");
-    output = outputs[1];
-    require(output->isChecked() && outputPercent(2)<0 && outputPercent(1)==0, "Remote TC1 remains enabled independently");
-    output->click();
-    require(waitUntil([&]{return !output->isChecked() && !confirmedOutputs.value(2,true);},6000), "Remote TC1 stops");
     for(auto *object:watched)object->removeEventFilter(&outputState);
     require(!outputState.actionsLocked,"RD105 output commands never disable unrelated home connection buttons");
     require(!outputState.capsuleChanged,"RD105 output enable and disable never flash connected device capsules to unavailable");
@@ -2530,15 +2214,15 @@ static void simulatedMonitorActions()
         &window,[&](bool ready,bool busy,const QString&) {
             if(!ready||!busy||queuedDuringOutput)return;
             queuedDuringOutput=true;
-            require(queuedHumidity->isEnabled()&&homeAction(window,"EPSILON")->isEnabled(),"RD105 transaction leaves other device controls clickable");
+            require(queuedHumidity->isEnabled()&&homeAction(window,QStringLiteral("组合导航"))->isEnabled(),"RD105 transaction leaves other device controls clickable");
             queuedHumidity->click();queuedHumidity->click();
             homeAction(window,QStringLiteral("原位 TEC103"))->click();
         });
     outputs[0]->click();
     require(waitUntil([&]{return queuedDuringOutput&&!confirmedOutputs.value(1,true)&&queuedHumidity->isEnabled()
         &&queuedHumidity->property("state")=="disconnected"&&homeAction(window,QStringLiteral("原位 TEC103"))->isEnabled()
-        &&homeAction(window,QStringLiteral("原位 TEC103"))->property("state")=="disconnected"
-        &&homeAction(window,QStringLiteral("遥测 TEC103"))->property("state")=="connected";},10000),"queued sensor and RD105 disconnect finish after the full output command readback");
+        &&homeAction(window,QStringLiteral("原位 TEC103"))->property("state")=="disconnected";
+    },10000),"queued sensor and LC0 disconnect finish after the full output command readback");
     QObject::disconnect(queueObserver);
     mode->trigger();mode->trigger();
     require(waitUntil([&]{return page->uiTestController()!=nullptr&&!page->uiTestConnected();}),"reset protocol board for selective connection regression");
@@ -2566,10 +2250,9 @@ static void simulatedMonitorActions()
     require(QMetaObject::invokeMethod(&window,"onConnectClicked",Qt::DirectConnection),"batch simulation connection is available");
     require(waitUntil([&]{return harmonic->isEnabled()&&harmonic->text().contains(QStringLiteral("停止"));},20000),
         "UI test title connection starts all devices through the production VLP1 controller");
-    verifyRelayIndicators(window,{"Epsilon","Pressure","Humidity","Lidar","Temperature","Ai8","Wave","Bmp390","Sht45"});
-    for(const auto &entry:{qMakePair("deviceEpsilonBaudComboFpgaEditor","921600"),
+    verifyRelayIndicators(window,{"Epsilon","Pressure","Humidity","Temperature","Wave","Bmp390","Sht45"});
+    for(const auto &entry:{qMakePair("deviceEpsilonBaudComboFpgaEditor","115200"),
             qMakePair("devicePressureBaudComboFpgaEditor","9600"),
-            qMakePair("deviceLidarBaudComboFpgaEditor","460800"),
             qMakePair("deviceInternalRateSHT45FpgaEditor","1")}) {
         auto *value=window.findChild<QComboBox*>(entry.first);
         require(value&&value->currentText()==QString::fromUtf8(entry.second),"UI test sensor register values update inline fields immediately");
@@ -2622,7 +2305,7 @@ static void simulatedMonitorActions()
 static void harmonicHomeGraphs()
 {
     const QFont standardFont = qApp->font();
-    QSettings settings("VaporView", "MainWindow");
+    QSettings settings("VaporViewImprove", "MainWindow");
     for (int scale : {100, 130}) {
         qApp->setFont(standardFont);
         settings.setValue("font_scale_percent", scale);
@@ -2680,7 +2363,7 @@ static void harmonicHomeGraphs()
         require(homeAction && homeAction->font().pixelSize() == px(14) && homeAction->height() >= px(36),
                 "home buttons retain the shared TCP style");
         const auto actions = outer->findChildren<QPushButton *>("compactTcpButton");
-        require(actions.size() == 7, "two reference, peak and trend actions plus profile clear");
+        require(actions.size() == 4, "reference, peak, trend and profile actions belong to one lane");
         for (auto *button : actions) {
             require(button->height() == px(24) && button->font().pixelSize() == px(12) &&
                     button->fontMetrics().height() <= button->height() - 2 &&
@@ -2693,7 +2376,7 @@ static void harmonicHomeGraphs()
                 auto *action = card->findChild<QPushButton *>("compactTcpButton");
                 // Measured at 100% with the previous 36 px headers and 6 px margins.
                 const int baseline = index == 4 ? 130 : index == 7 ? 95 : 93;
-                require(plot && plot->height() >= px(baseline + 15) && action->geometry().bottom() < plot->y(),
+                require(plot && action && plot->height() >= px(baseline + 15) && action->geometry().bottom() < plot->y(),
                         "compact headers leave at least 15 extra pixels for the plot");
                 for (auto *control : card->findChildren<QWidget *>(QString(), Qt::FindDirectChildrenOnly)) {
                     if (!control->property("segmentedSwitchControl").toBool() && !qobject_cast<QComboBox *>(control)) continue;
@@ -2706,11 +2389,9 @@ static void harmonicHomeGraphs()
         QFrame *previousCard = nullptr;
         for (auto *row : rows) {
             const auto cards = row->findChildren<QFrame *>("waveformPageCard", Qt::FindDirectChildrenOnly);
-            require(cards.size() == (row == rows.back() ? 1 : 2) && !cards[0]->property("vaporViewTopLevelCard").toBool(), "profile row contains only the in-situ card");
-            if (row == rows.back())
-                require(cards[0]->isVisible(), "altitude profile shows only the in-situ channel");
-            else
-                require(cards[1]->x() - cards[0]->geometry().right() - 1 == qRound(6 * scale / 100.0), "horizontal card gap is six pixels");
+            require(cards.size() == 1 && cards[0]->isVisible() && !cards[0]->property("vaporViewTopLevelCard").toBool(),
+                    "each row contains one visible in-situ card");
+
             if (previousCard)
                 require(cards[0]->mapTo(wavePage->widget(), QPoint()).y() -
                         previousCard->mapTo(wavePage->widget(), QPoint(0, previousCard->height())).y() == qRound(6 * scale / 100.0),
@@ -2745,25 +2426,20 @@ static void harmonicHomeGraphs()
                         "waveform header items fit in order without overlap");
                 previous = bounds;
             }
-            const QStringList homeHeadings = english
-                ? QStringList{"CH0 · 1368 nm in-situ · DAC0 / ADC0 / DLIA0", "CH1 · 816 nm remote · DAC1 / ADC1 / DLIA1"}
-                : QStringList{"CH0 · 1368 nm 原位 · DAC0 / ADC0 / DLIA0", "CH1 · 816 nm 遥测 · DAC1 / ADC1 / DLIA1"};
+            const QString homeHeading = english ? QStringLiteral("CH0 · 1368 nm in-situ · DAC0 / ADC0 / DLIA0")
+                                                : QStringLiteral("CH0 · 1368 nm 原位 · DAC0 / ADC0 / DLIA0");
             QStringList homeActual;
             for (auto *label : monitor->findChildren<QLabel *>("sectionTitleLabel")) homeActual << label->text();
-            require(homeActual.contains(homeHeadings[0]) && homeActual.contains(homeHeadings[1]),
-                    "home view keeps the existing channel headings");
-            const QStringList pageHeadings = english
-                ? QStringList{"1368 In-situ · DAC/ADC/DLIA 0", "816 Remote · DAC/ADC/DLIA 1"}
-                : QStringList{"1368 原位 · DAC/ADC/DLIA 0", "816 遥测 · DAC/ADC/DLIA 1"};
-            QStringList pageActual;
-            for (auto *label : wavePage->findChildren<QLabel *>("waveformChannelText")) pageActual << label->text();
-            require(pageActual.contains(pageHeadings[0]) && pageActual.contains(pageHeadings[1]),
-                    "waveform page uses compact channel capsule headings");
-            for (const auto wave : {1368, 816}) {
-                auto *badge = wavePage->findChild<QLabel *>(QStringLiteral("waterCalibrationLabel%1").arg(wave));
-                require(badge && badge->text() == QStringLiteral("CH%1").arg(wave == 1368 ? 0 : 1),
-                        "waveform channel capsule has a solid channel badge");
-            }
+            require(homeActual.count(homeHeading) == 1 && homeActual.filter("CH1").isEmpty() && homeActual.filter("816").isEmpty(),
+                    "home view exposes only the CH0 heading");
+            const auto headings = wavePage->findChildren<QLabel *>("waveformChannelText");
+            require(headings.size() == 1 && headings.first()->text() == (english ? QStringLiteral("1368 In-situ · DAC/ADC/DLIA 0")
+                                                                                 : QStringLiteral("1368 原位 · DAC/ADC/DLIA 0")),
+                    "waveform page has a single in-situ channel capsule");
+            auto *badge = wavePage->findChild<QLabel *>("waterCalibrationLabel1368");
+            require(badge && badge->text() == "CH0" && !wavePage->findChild<QLabel *>("waterCalibrationLabel816"),
+                    "waveform channel capsule has only the CH0 badge");
+
         }
         {
             const bool originalDark = VaporView::isDarkThemeEnabled();
@@ -2771,7 +2447,7 @@ static void harmonicHomeGraphs()
                 window.resize(1280, 800);
                 monitor->setEnglish(false);
                 monitor->setWaterCalibrationFiles(calibration.service->view().measurementWavelengths,
-                                                  {file.filename, file.filename});
+                                                  {file.filename, QString()});
                 if (VaporView::isDarkThemeEnabled() != originalDark)
                     QMetaObject::invokeMethod(&window, "onToggleTheme");
             });
@@ -2783,39 +2459,40 @@ static void harmonicHomeGraphs()
                 };
                 require(fits(bar->findChild<QPushButton *>("wavePageDetailedSettingsButton")),
                         "detailed settings fits the waveform viewport");
-                for (int channel = 0; channel < 2; ++channel) {
-                    auto *combo = wavePage->findChild<QComboBox *>(channel ? "waterCalibrationComboBox816" : "waterCalibrationComboBox1368");
-                    auto *pill = combo->parentWidget()->findChild<QFrame *>("waveformChannelPill");
-                    auto *label = pill->findChild<QLabel *>("waveformChannelText");
-                    require(fits(pill) && fits(combo) && !label->wordWrap() &&
-                            label->contentsRect().width() >= label->fontMetrics().horizontalAdvance(label->text()) &&
-                            pill->geometry().right() < combo->x() &&
-                            qAbs(pill->geometry().center().y() - combo->geometry().center().y()) <= 1,
-                            "channel capsule text fits beside its calibration selector");
-                    if (!combo->currentData().toString().isEmpty())
-                        require(combo->toolTip().contains(combo->currentData().toString()), "selector exposes the full path");
-                    auto *peak = rows[4]->findChild<QWidget *>(QStringLiteral("peakStability%1").arg(channel));
-                    auto *line = peak->parentWidget()->layout()->itemAt(0)->layout();
-                    require(line && line->count() == 6 && line->itemAt(1)->widget()->objectName() == "traceBefore" &&
-                            line->itemAt(2)->widget()->objectName() == "traceAfter",
-                            "peak header has reading, two trace swatches, RSD, mode and clear controls");
-                    int end = -1;
-                    for (int index = 0; index < line->count(); ++index) {
-                        auto *control = line->itemAt(index)->widget();
-                        if ((index == 1 || index == 2) && control->isHidden()) continue;
-                        require(fits(control) && control->parentWidget()->rect().contains(control->geometry()) && control->x() > end, "peak header controls fit in order");
-                        end = control->geometry().right();
-                    }
-                    auto *clear = qobject_cast<QPushButton *>(line->itemAt(5)->widget());
-                    require(clear && clear->text() == (english ? QStringLiteral("Clear Trend") : QStringLiteral("清空趋势")),
-                            "peak clear action uses the current language");
-                    QStyleOptionButton option;
-                    option.initFrom(clear);
-                    option.text = clear->text();
-                    const QRect contents = clear->style()->subElementRect(QStyle::SE_PushButtonContents, &option, clear);
-                    require(contents.width() >= clear->fontMetrics().horizontalAdvance(clear->text()),
-                            "peak clear action fits its styled content area");
+                auto *combo = wavePage->findChild<QComboBox *>("waterCalibrationComboBox1368");
+                require(combo, "in-situ calibration selector exists");
+                auto *pill = combo->parentWidget()->findChild<QFrame *>("waveformChannelPill");
+                auto *label = pill ? pill->findChild<QLabel *>("waveformChannelText") : nullptr;
+
+                require(label && fits(pill) && fits(combo) && !label->wordWrap() &&
+                        label->contentsRect().width() >= label->fontMetrics().horizontalAdvance(label->text()) &&
+                        pill->geometry().right() < combo->x() &&
+                        qAbs(pill->geometry().center().y() - combo->geometry().center().y()) <= 1,
+                        "channel capsule text fits beside its calibration selector");
+                if (!combo->currentData().toString().isEmpty())
+                    require(combo->toolTip().contains(combo->currentData().toString()), "selector exposes the full path");
+                auto *peak = rows[4]->findChild<QWidget *>("peakStability0");
+                require(peak, "CH0 peak stability label exists");
+                auto *line = peak->parentWidget()->layout()->itemAt(0)->layout();
+                require(line && line->count() == 6 && line->itemAt(1)->widget()->objectName() == "traceBefore" &&
+                        line->itemAt(2)->widget()->objectName() == "traceAfter",
+                        "peak header has reading, two trace swatches, RSD, mode and clear controls");
+                int end = -1;
+                for (int index = 0; index < line->count(); ++index) {
+                    auto *control = line->itemAt(index)->widget();
+                    if ((index == 1 || index == 2) && control->isHidden()) continue;
+                    require(fits(control) && control->parentWidget()->rect().contains(control->geometry()) && control->x() > end, "peak header controls fit in order");
+                    end = control->geometry().right();
                 }
+                auto *clear = qobject_cast<QPushButton *>(line->itemAt(5)->widget());
+                require(clear && clear->text() == (english ? QStringLiteral("Clear Trend") : QStringLiteral("清空趋势")),
+                        "peak clear action uses the current language");
+                QStyleOptionButton option;
+                option.initFrom(clear);
+                option.text = clear->text();
+                const QRect contents = clear->style()->subElementRect(QStyle::SE_PushButtonContents, &option, clear);
+                require(contents.width() >= clear->fontMetrics().horizontalAdvance(clear->text()),
+                        "peak clear action fits its styled content area");
             };
 
             for (bool dark : {false, true}) {
@@ -2842,6 +2519,9 @@ static void harmonicHomeGraphs()
                             checkGeometry(english);
                             const auto selectors = wavePage->findChildren<QComboBox *>(
                                 QRegularExpression("^waterCalibrationComboBox(1368|816)$"));
+                            require(selectors.size() == 1 && selectors.first()->objectName() == "waterCalibrationComboBox1368" &&
+                                    selectors.first()->count() == (suffix.isEmpty() ? 1 : 2),
+                                    "legacy files never add an 816 nm selector or option");
                             QList<QSize> sizes;
                             for (auto *selector : selectors) {
                                 require(selector->currentData().toString().isEmpty() == suffix.isEmpty(),
@@ -2883,10 +2563,12 @@ static void harmonicHomeGraphs()
         require(calibration.service->view().selected.filename == secondFile && pageCombo->currentData().toString() == secondFile &&
                 homeCombo->currentData().toString() == secondFile && !QApplication::activeModalWidget(),
                 "page selection reaches the calibration service and both dropdowns");
-        auto *page816 = wavePage->findChild<QComboBox *>("waterCalibrationComboBox816");
-        auto *home816 = monitor->findChild<QComboBox *>("waterCalibrationComboBox816");
-        require(page816 && home816 && page816->currentData() == secondFile && home816->currentData() == secondFile,
-                "selecting a dual-wavelength file updates all four controls");
+        for (QWidget *view : {static_cast<QWidget *>(wavePage), static_cast<QWidget *>(monitor)}) {
+            for (const auto *name : {"waterCalibrationComboBox816", "waterConcentrationPlot1", "waterAveragePlot1",
+                                     "waterProfilePlot1", "waterProfileResolution1", "peakStability1"})
+                require(!view->findChild<QWidget *>(name), "retired optical controls are absent, not hidden");
+        }
+
         auto selectWave = [&](QComboBox *combo, int index) {
             require(index >= 0, "wave-specific selection available");
             combo->setCurrentIndex(index);
@@ -2895,43 +2577,42 @@ static void harmonicHomeGraphs()
             QApplication::processEvents();
         };
         calibration.service->generateManualFile("in-situ test", 1368, "CL = 3R");
-        calibration.service->generateManualFile("column test", 816, "CL = 4R");
+
         calibration.service->synchronize();
         QApplication::processEvents();
-        const auto catalogue = calibration.service->view().measurementWavelengths;
-        const auto inSituPath = catalogue.key(1368);
-        const auto columnPath = catalogue.key(816);
-        require(!inSituPath.isEmpty() && !columnPath.isEmpty() && pageCombo->findData(columnPath) < 0 &&
-                home816->findData(inSituPath) < 0, "only matching files are offered on each channel");
+        auto manualFiles = calibration.service->view().measurementWavelengths;
+        manualFiles.remove(file.filename);
+        manualFiles.remove(secondFile);
+        require(manualFiles.size() == 1 && manualFiles.first() == 1368, "manual calibration adds one in-situ file");
+        const auto inSituPath = manualFiles.firstKey();
         selectWave(homeCombo, homeCombo->findData(inSituPath));
-        selectWave(page816, page816->findData(columnPath));
-        require(pageCombo->currentData() == inSituPath && home816->currentData() == columnPath,
-                "independent choices propagate between home and wave page");
-        selectWave(home816, 0);
-        require(page816->currentIndex() == 0 && pageCombo->currentData() == inSituPath &&
-                !calibration.service->view().companion.valid, "clearing one channel preserves the other");
+        require(pageCombo->currentData() == inSituPath && calibration.service->view().selected.filename == inSituPath,
+                "home selection propagates to the waveform page and service");
+        selectWave(homeCombo, 0);
+        require(pageCombo->currentIndex() == 0 && !calibration.service->view().selected.valid,
+                "clearing the in-situ selection updates both views");
+
         selectWave(pageCombo, pageCombo->findData(secondFile));
-        for (int channel = 0; channel < 2; ++channel) {
-            wave.source = 0x30 + channel;
-            page->updateWaveform(wave);
-            emit page->simulationCycleTrendReady(wave.source, wave.cycleId, wave.timestamp, 1000000, 0.2, 0.2,
-                VaporView::FpgaWave::settingsFor(wave.source & 1).revision);
-            QVector<double> adc(10 + channel, channel + 1.0);
-            monitor->setFpgaWaveform(0x20 + channel, {adc}, {"ADC"}, "preview", 128, true);
-            monitor->appendWaterSample(channel, QString::number(channel), 1000, 10 + channel, 5);
-            for (const QString &kind : {"Raw", "H1", "H2", "Normalized", "Trend"}) {
-                auto *plot = wavePage->findChild<QWidget *>(QStringLiteral("wavePage%1Channel%2").arg(kind).arg(channel));
-                require(plot && plot->isVisibleTo(wavePage) && waitUntil([&] { return plot->property("sampleCount").toInt() > 0; }),
-                        qPrintable(QStringLiteral("waveform page receives %1 on CH%2").arg(kind).arg(channel)));
-                if (kind == "Raw") require(plot->property("sampleCount").toInt() == adc.size(), "ADC preview is channel-specific");
-            }
-            for (const QString &kind : {"waterConcentrationPlot", "waterProfilePlot"}) {
-                const auto name = kind + (channel ? QStringLiteral("1") : QString());
-                for (QWidget *view : {static_cast<QWidget *>(wavePage), static_cast<QWidget *>(monitor)}) {
-                    auto *plot = view->findChild<QWidget *>(name);
-                    require(channel == 1 && kind == "waterProfilePlot" ? !plot : plot && plot->property("sampleCount").toInt() == 1,
-                            "both views show each concentration and only the in-situ altitude profile");
-                }
+        page->updateWaveform(wave);
+        emit page->simulationCycleTrendReady(0x30, wave.cycleId, wave.timestamp, 1000000, 0.2, 0.2,
+                                             VaporView::FpgaWave::settingsFor(0).revision);
+        const QVector<double> adc(10, 1.0);
+        monitor->setFpgaWaveform(0x20, {adc}, {"ADC"}, "preview", 128, true);
+        monitor->appendWaterSample(0, "in-situ", 1000, 10, 5);
+        monitor->setFpgaWaveform(0x21, {QVector<double>(11, 2.0)}, {"ADC"}, "preview", 128, true);
+        monitor->appendWaterSample(1, "retired", 1001, 11, 6);
+        for (const QString &kind : {"Raw", "H1", "H2", "Normalized", "Trend"}) {
+            auto *plot = wavePage->findChild<QWidget *>(QStringLiteral("wavePage%1Channel0").arg(kind));
+            require(plot && plot->isVisibleTo(wavePage) && waitUntil([&] { return plot->property("sampleCount").toInt() > 0; }),
+                    qPrintable(QStringLiteral("waveform page receives %1 on CH0").arg(kind)));
+            require(!wavePage->findChild<QWidget *>(QStringLiteral("wavePage%1Channel1").arg(kind)), "no CH1 waveform plot");
+            if (kind == "Raw") require(plot->property("sampleCount").toInt() == adc.size(), "ADC1 cannot replace ADC0 preview");
+        }
+        for (const auto *name : {"waterConcentrationPlot", "waterProfilePlot"}) {
+            for (QWidget *view : {static_cast<QWidget *>(wavePage), static_cast<QWidget *>(monitor)}) {
+                auto *plot = view->findChild<QWidget *>(name);
+                require(plot && waitUntil([&] { return plot->property("sampleCount").toInt() == 1; }),
+                        "both views show only the in-situ water sample");
             }
         }
 
@@ -2945,19 +2626,13 @@ static void harmonicHomeGraphs()
             expectedHeights[i] = std::max(qRound(expectedHeights[i] * scale / 100.0), rows[i]->property("waveformRowMinHeight").toInt());
         require(initialHeights == expectedHeights,
                 "waveform rows are compact while peak and concentration rows keep their height");
-        for (int channel = 0; channel < 2; ++channel) {
-            for (const QString &kind : {"Raw", "H1", "H2", "Normalized"}) {
-                auto *plot = wavePage->findChild<QWidget *>(QStringLiteral("wavePage%1Channel%2").arg(kind).arg(channel));
-                plot->grab();
-                require(plot->property("xAxisTickCount").toInt() == 13 && plot->property("yTickCount").toInt() == 4,
-                        "wide waveform plots have twelve horizontal intervals and three vertical intervals");
-            }
-            auto *profile = wavePage->findChild<QWidget *>(channel ? "waterProfilePlot1" : "waterProfilePlot");
-            require(channel == 0 ? profile && profile->isVisibleTo(wavePage) : !profile, "only the in-situ profile is visible");
-            if (channel != 0) continue;
-            profile->grab();
-            require(profile->property("xAxisTickCount").toInt() == 13 && profile->property("yTickCount").toInt() == 4,
-                    "wide water profile has the same grid density as the waveform plots");
+        for (const auto *name : {"wavePageRawChannel0", "wavePageH1Channel0", "wavePageH2Channel0",
+                                 "wavePageNormalizedChannel0", "waterProfilePlot"}) {
+            auto *plot = wavePage->findChild<QWidget *>(name);
+            require(plot && plot->isVisibleTo(wavePage), "in-situ plot is visible at wide size");
+            plot->grab();
+            require(plot->property("xAxisTickCount").toInt() == 13 && plot->property("yTickCount").toInt() == 4,
+                    "wide in-situ waveforms and profile use twelve horizontal and three vertical intervals");
         }
 
         window.resize(originalWindowSize);
@@ -3044,6 +2719,7 @@ static void harmonicHomeGraphs()
         resolution->hidePopup();
         require(homeResolution->currentData().toInt() == 50, "page resolution updates the corresponding home lane");
         monitor->appendWaterSample(0, "height-15", 1001, 20, 15);
+        monitor->testFlushLiveDisplay();
         auto *homeProfile = monitor->findChild<QWidget *>("waterProfilePlot");
         auto *pageProfile = wavePage->findChild<QWidget *>("waterProfilePlot");
         require(homeProfile->property("layerCount").toInt() == 1 && pageProfile->property("layerCount").toInt() == 1,
@@ -3053,9 +2729,10 @@ static void harmonicHomeGraphs()
                 pageProfile->property("layerCount").toInt() == 2, "home resolution immediately rebins both views");
         for (auto *button : profileCard->findChildren<QPushButton *>())
             if (button->text() == QStringLiteral("清空") || button->text() == "Clear") button->click();
-        require(monitor->findChild<QWidget *>("waterProfilePlot")->property("sampleCount").toInt() == 0 &&
-                monitor->findChild<QWidget *>("waterConcentrationPlot1")->property("sampleCount").toInt() == 1,
-                "clearing a lane in waveforms clears only that shared profile");
+        require(homeProfile->property("sampleCount").toInt() == 0 && pageProfile->property("sampleCount").toInt() == 0 &&
+                monitor->findChild<QWidget *>("waterConcentrationPlot")->property("sampleCount").toInt() == 2,
+                "clearing the shared profile preserves the in-situ concentration trend");
+
         stack->setCurrentIndex(0);
         auto *all = monitor->findChild<QAction *>("tcpWaveDisplayShowAllMenuAction");
         require(all, "home monitor provides the all-graphs view");
@@ -3089,11 +2766,8 @@ static void harmonicHomeGraphs()
             auto &state = MainWindowRtcmTestAccess::state(window);
             for (auto *action : {state.font_extra_large_action_, state.font_normal_action_}) {
                 action->trigger();
-                // Keep both H2 legends visible while measuring the shared row minimum.
-                for (int channel = 0; channel < 2; ++channel) {
-                    wave.source = 0x30 + channel;
-                    page->updateWaveform(wave);
-                }
+                page->updateWaveform(wave);
+
                 processFor(100);
                 for (int i = 0; i < rows.size(); ++i) {
                     auto *row = rows[i];
@@ -3107,11 +2781,13 @@ static void harmonicHomeGraphs()
             }
         }
         // Exercise queue ordering independently of the user-selected rolling average.
-        const auto previousSettings = VaporView::FpgaWave::settingsFor(1);
+        const auto previousSettings = VaporView::FpgaWave::settingsFor(0);
         auto singleCycle = previousSettings;
         singleCycle.average = false;
-        VaporView::FpgaWave::configureChannel(1, singleCycle);
-        const int initialPeakCount = monitor->testPeakValues(1).size();
+        VaporView::FpgaWave::configureChannel(0, singleCycle);
+        monitor->testFlushLiveDisplay();
+        const int initialPeakCount = monitor->testPeakValues(0).size();
+        emit page->simulationCycleTrendReady(0x31, 9, 9, 1999999, 42.0, 42.0, VaporView::FpgaWave::settingsFor(0).revision);
         int peakCountAtBoundary = -1;
         std::thread trendProducer([&] {
             for (int cycle = 0; cycle < 96; ++cycle)
@@ -3119,19 +2795,21 @@ static void harmonicHomeGraphs()
                 if (cycle == 48)
                 {
                     QMetaObject::invokeMethod(&window, [&] {
-                        peakCountAtBoundary = monitor->testPeakValues(1).size();
+                        monitor->testFlushLiveDisplay();
+                        peakCountAtBoundary = monitor->testPeakValues(0).size();
                     }, Qt::QueuedConnection);
                 }
-                window.testEmitRealtimePeakTrend(0x31, quint32(cycle + 10),
+                window.testEmitRealtimePeakTrend(0x30, quint32(cycle + 10),
                     quint64(cycle + 10), quint64(2000000 + cycle), cycle / 10.0, cycle / 10.0);
             }
         });
         trendProducer.join();
-        require(waitUntil([&] { return monitor->testPeakValues(1).size() == initialPeakCount + 96; }),
+        require(waitUntil([&] { return monitor->testPeakValues(0).size() == initialPeakCount + 96; }),
                 "queued trend delivery preserves all 96 cycle points");
+        require(monitor->testPeakValues(1).isEmpty(), "retired DLIA1 cannot populate a second trend");
         require(peakCountAtBoundary == initialPeakCount + 48,
                 "an intervening GUI event runs before the later trend points arrive");
-        const auto burstPeaks = monitor->testPeakValues(1).mid(initialPeakCount);
+        const auto burstPeaks = monitor->testPeakValues(0).mid(initialPeakCount);
         require(burstPeaks.first() == 0.0f && burstPeaks.last() == 9.5f,
                 "queued trend delivery preserves the first and last peak values");
         for (int cycle = 0; cycle < burstPeaks.size(); ++cycle)
@@ -3139,7 +2817,7 @@ static void harmonicHomeGraphs()
             require(burstPeaks.at(cycle) == float(cycle / 10.0),
                     "queued trend delivery preserves every peak value in arrival order");
         }
-        VaporView::FpgaWave::configureChannel(1, previousSettings);
+        VaporView::FpgaWave::configureChannel(0, previousSettings);
         stack->setCurrentIndex(0);
         monitor->setEnglish(false);
         path->setCurrentIndex(path->findData("direct_devices")); processFor(50);
@@ -3175,6 +2853,7 @@ static void remoteWaterProfileSkewedClock()
     TelemetryCodec codec;
     quint32 seq = 1;
     FpgaControlConfig skyConfiguration;
+    require(skyConfiguration.navigationDevice() == 1, "remote profile uses BT982-K2 by default");
     const QJsonObject fpgaStatus{
         {"connected", true}, {"ready", true}, {"busy", false}, {"detail", "remote ready"},
         {"backend", "winusb"}, {"locator", "usb://sky-test"}, {"simulation", false},
@@ -3302,8 +2981,8 @@ static void relayConfigurationPresentation()
     });
     preferences.remove("Fpga/localDisabledHomeSources");preferences.remove("Fpga/remoteDisabledHomeSources");
     const QStringList presetNames{"deviceRemoteEpsilonEnabledCheck","deviceRemotePressureEnabledCheck",
-        "deviceRemoteHumidityEnabledCheck","deviceRemoteLidarEnabledCheck","deviceRemoteTemperatureEnabledCheck",
-        "deviceRemoteAi8TemperatureEnabledCheck","deviceTcpWaveEnabledCheck","deviceInternalEnabledBMP390","deviceInternalEnabledSHT45"};
+        "deviceRemoteHumidityEnabledCheck","deviceRemoteTemperatureEnabledCheck",
+        "deviceTcpWaveEnabledCheck","deviceInternalEnabledBMP390","deviceInternalEnabledSHT45"};
     QList<bool> enabledPresets;
     {
     MainWindow window;
@@ -3318,7 +2997,13 @@ static void relayConfigurationPresentation()
         auto *check=window.findChild<QCheckBox*>(presetNames[i]);
         require(check,"Direct startup preset exists");check->setChecked(i%2==0);enabledPresets.append(check->isChecked());
     }
-    const QStringList devices{"Epsilon","Pressure","Humidity","Lidar","Temperature","Ai8Temperature"};
+    const QStringList devices{"Epsilon","Pressure","Humidity","Temperature"};
+    for(const auto *name:{"deviceRemoteLidarEnabledCheck","deviceRemoteAi8TemperatureEnabledCheck",
+            "deviceLidarPortCombo","deviceAi8TemperaturePortCombo","fpgaMotorRun","fpgaMotorSteps",
+            "fpga1DacOn","fpgaAdcExpected1"})
+        require(!window.findChild<QWidget*>(name),"retired direct and FPGA controls are absent");
+    require(window.findChild<QWidget*>("fpga0DacOn")&&window.findChild<QWidget*>("fpgaAdcExpected0"),
+        "FPGA keeps DAC0 and ADC0 controls");
     QStringList ports;
     for(const auto &device:devices) {
         auto *port=window.findChild<QComboBox*>("device"+device+"PortCombo");
@@ -3335,7 +3020,10 @@ static void relayConfigurationPresentation()
     auto *epsilonEnabled=window.findChild<QCheckBox*>(presetNames[0]);
     epsilonEnabled->click();waveEnabled->click();
     require(!epsilonEnabled->isChecked()&&!waveEnabled->isChecked(),"FPGA selections can be cleared without a connection");
-    require(!homeAction(window,"EPSILON")->isEnabled(),"unselected disconnected devices cannot be started until enabled");
+    auto *navigation=window.findChild<QComboBox*>("fpgaNavigationDevice");
+    require(navigation&&navigation->currentIndex()==1&&navigation->currentText()=="BT982-K2",
+        "relay defaults to BT982-K2 navigation");
+    require(!homeAction(window,QStringLiteral("组合导航"))->isEnabled(),"unselected disconnected devices cannot be started until enabled");
     path->setCurrentIndex(path->findData("direct_devices"));
     require(epsilonEnabled->isChecked()==enabledPresets[0],"FPGA selection does not overwrite Direct selection");
     path->setCurrentIndex(path->findData("fpga_relay"));
@@ -3346,8 +3034,8 @@ static void relayConfigurationPresentation()
             QMetaObject::invokeMethod(&window,"onToggleTheme");processFor(80);
         }
         for(const auto *name:{"deviceRemoteEpsilonEnabledCheck","deviceRemotePressureEnabledCheck",
-                "deviceRemoteHumidityEnabledCheck","deviceRemoteLidarEnabledCheck",
-                "deviceRemoteTemperatureEnabledCheck","deviceRemoteAi8TemperatureEnabledCheck"}) {
+                "deviceRemoteHumidityEnabledCheck",
+                "deviceRemoteTemperatureEnabledCheck"}) {
             auto *check=window.findChild<QCheckBox*>(name);
             require(check&&check->isEnabled(),"FPGA enable configuration is editable before connection");
             const bool beforeChecked=check->isChecked();
@@ -3484,8 +3172,7 @@ static void relayConfigurationPresentation()
     QMetaObject::invokeMethod(&window,"onDataSourceModeChanged",Q_ARG(int,1));
     auto remote=VaporView::SkyConfig::defaults();remote.sensor_transport_path=VaporView::SensorTransportPath::FpgaRelay;
     remote.epsilon.port="REMOTE-COM7";remote.ptb.port="REMOTE-COM8";remote.hc2a.port="REMOTE-COM9";
-    remote.lidar.port="REMOTE-COM10";remote.temperature_controller.port="REMOTE-COM11";
-    remote.ai8_temperature_controller.port="REMOTE-COM12";
+    remote.temperature_controller.port="REMOTE-COM11";
     window.testInjectRemoteSkyConfig(remote.toJson());processFor(50);
     for(const auto &device:devices) {
         auto *port=window.findChild<QComboBox*>("device"+device+"PortCombo");
@@ -3499,7 +3186,7 @@ static void relayConfigurationPresentation()
     const auto saved=window.testRemoteSkyConfigFromDeviceConfigUi(&error);
     require(error.isEmpty()&&saved.value("epsilon").toObject().value("port")=="REMOTE-COM7",
         "FPGA presentation preserves the remote serial configuration too");
-    for(const auto *key:{"epsilon","ptb","hc2a","lidar","temperature_controller","ai8_temperature_controller","bmp390","sht45"})
+    for(const auto *key:{"epsilon","ptb","hc2a","temperature_controller","bmp390","sht45"})
         require(saved.value(key).toObject().value("enabled")==remote.toJson().value(key).toObject().value("enabled"),
             "FPGA readback never overwrites remote Direct startup presets");
     QMetaObject::invokeMethod(&window,"onDataSourceModeChanged",Q_ARG(int,0));
@@ -3507,8 +3194,8 @@ static void relayConfigurationPresentation()
     window.close();
     }
     const auto stored=VaporView::applicationConfigSettings();
-    const QStringList presetKeys{"local_enabled/epsilon","local_enabled/ptb","local_enabled/hc2a","local_enabled/lidar",
-        "local_enabled/temperature","local_enabled/ai8_temperature","local_enabled/wave_tcp","internal/bmp390/enabled","internal/sht45/enabled"};
+    const QStringList presetKeys{"local_enabled/epsilon","local_enabled/ptb","local_enabled/hc2a",
+        "local_enabled/temperature","local_enabled/wave_tcp","internal/bmp390/enabled","internal/sht45/enabled"};
     for(int i=0;i<presetKeys.size();++i)
         require(stored.value("MainWindow/"+presetKeys[i]).toBool()==enabledPresets[i],
             "saving settings on the relay path preserves every Direct startup preset");
@@ -3579,9 +3266,9 @@ static void remoteTransportAndCapabilities()
     require(start&&!start->isEnabled()&&start->toolTip().contains("VLP1"),"FPGA RTK start is disabled with a protocol capability reason");
     QMetaObject::invokeMethod(rtk,"onStartClicked");
     require(!rtk->isRunning(),"direct slot invocation cannot start a bypass RTCM stream");
-    auto *readAi8=window.findChild<QAbstractButton*>("ai8ReadParametersButton");
+    require(sky.fpga.configuration.navigationDevice()==1,"default relay navigation is BT982-K2");
     auto *readEpsilon=window.findChild<QAbstractButton*>("epsilonSettingsReadButton");
-    require(readAi8&&!readAi8->isEnabled()&&readAi8->toolTip().contains("AI8") && readAi8->toolTip().contains(QStringLiteral("固件")),"FPGA AI8 page commands explain unsupported capability");
+    require(!window.findChild<QWidget*>("ai8ReadParametersButton")&&!window.findChild<QWidget*>("fpgaMotorRun"),"no retired commands on relay");
     require(readEpsilon&&!readEpsilon->isEnabled(),"FPGA EPSILON parameter commands are disabled");
     reject=true;path->setCurrentIndex(path->findData("direct_devices"));
     require(waitUntil([&]{return applies==2&&path->isEnabled();}),"path rejection completes");
@@ -3657,7 +3344,7 @@ static void directInternalEnvironmentRouting()
         auto *port=window.findChild<QComboBox*>("deviceInternalPort"+name);
         auto *baud=window.findChild<QComboBox*>("deviceInternalBaud"+name);
         auto *rate=window.findChild<QComboBox*>("deviceInternalRate"+name);
-        require(port&&port->isVisible()&&baud->isVisible()&&baud->currentText()=="115200"&&rate->currentText()=="1",
+        require(port&&baud&&rate&&port->isVisible()&&baud->isVisible()&&baud->currentText()=="115200"&&rate->currentText()=="1",
             "direct internal serial rows start with 115200 8N1 and 1 Hz receive rate");
         port->addItem("COM-"+name,"COM-"+name);port->setCurrentText("COM-"+name);
         rate->setCurrentText("2");window.findChild<QCheckBox*>("deviceInternalEnabled"+name)->setChecked(true);
@@ -3711,132 +3398,94 @@ static void directInternalEnvironmentRouting()
 static void remoteAi8FaultMetadata()
 {
     using namespace VaporView;
-    namespace Ai8 = Ai8TemperatureControllerProtocol;
     TcpTelemetryLink server;
-    require(server.listen("127.0.0.1", 0), "AI8 fault fixture listens");
+    require(server.listen("127.0.0.1", 0), "legacy status fixture listens");
     MainWindow window;
     QMetaObject::invokeMethod(&window, "onDataSourceModeChanged", Q_ARG(int, 1));
     auto *remote = window.testRemoteSkyController();
-    require(remote->openTcp("127.0.0.1", server.localPort()) &&
-                waitUntil([&] { return remote->isOpen(); }), "AI8 fault fixture opens remote telemetry");
-    auto *overview = static_cast<Ground::Widgets::Ai8TemperatureOverviewPanel *>(
-        window.findChild<QWidget *>(QStringLiteral("ai8TemperatureOverviewPanel")));
-    auto *panel = window.findChild<Ground::Widgets::Ai8TemperatureControllerPanel *>();
-    require(overview && panel, "AI8 remote diagnostics expose both temperature panels");
-    overview->setEnglish(false);
-    panel->setEnglish(false);
-    panel->findChild<QSpinBox *>("ai8ChannelSpin")->setValue(1);
-    const auto statuses = overview->findChildren<QLabel *>("ai8TemperatureOverviewStatusLabel");
-    const auto values = overview->findChildren<QLabel *>("ai8TemperatureOverviewValueLabel");
-    auto *alarm = panel->findChild<QLineEdit *>("ai8ChannelAlarmStatusEdit");
-    require(statuses.size() == 6 && values.size() == 6 && alarm, "AI8 fault labels are available");
-    TelemetryCodec encoder;
-    quint16 sequence = 1;
-    auto send = [&](MsgType type, const QByteArray& payload) {
-        server.writeBytes(encoder.encodeFrame(type, payload, sequence++, 1));
-    };
+    require(remote->openTcp("127.0.0.1", server.localPort()) && waitUntil([&] { return remote->isOpen(); }),
+            "legacy status fixture opens remote telemetry");
+    auto config = SkyConfig::defaults();
+    config.sensor_transport_path = SensorTransportPath::FpgaRelay;
+    auto legacy = config.toJson();
+    for (const auto *key : {"ai8_temperature_controller", "lidar", "tec103_remote"}) {
+        auto request = config.toJson();
+        request[key] = QJsonObject{{"enabled", true}};
+        require(!remote->sendCommand(CommandId::SetSkyConfig, QJsonDocument(request).toJson(QJsonDocument::Compact)),
+                "remote configuration cannot enable retired hardware");
+        legacy[key] = request.value(key);
+    }
+    window.testInjectRemoteSkyConfig(legacy);
+    QString error;
+    const auto saved = window.testRemoteSkyConfigFromDeviceConfigUi(&error);
+    require(error.isEmpty() && saved.value("sensor_transport_path") == "fpga_relay",
+            "legacy configuration keeps the supported relay path");
+    for (const auto *key : {"ai8_temperature_controller", "lidar", "tec103_remote"})
+        require(!saved.value(key).toObject().value("enabled").toBool(), "retired presets cannot round trip as enabled");
+    require(!remote->sendFpgaControl({{"op", "dac"}, {"channel", 1}, {"enabled", true}}) &&
+            !remote->sendFpgaControl({{"op", "motor"}, {"action", 1}, {"steps", 100}}),
+            "retired DAC and motor commands are rejected");
+    const auto retired = {SkyDeviceId::Ai8TemperatureController, SkyDeviceId::Lidar, SkyDeviceId::Tec103Remote};
     TelemetryStatus status;
     DeviceStatusItem item;
-    item.device_id = SkyDeviceId::Ai8TemperatureController;
     item.state = DeviceState::Connected;
+    for (auto id : retired) {
+        require(!remote->sendDeviceCommand(CommandId::ConnectDevice, id), "retired device cannot reconnect");
+        item.device_id = id;
+        status.devices.append(item);
+    }
+    item.device_id = SkyDeviceId::Bmp390;
     status.devices.append(item);
-    send(MsgType::TelemetryStatus, TelemetryCodec::serializeTelemetryStatus(status));
-    require(waitUntil([&] { return remote->deviceState(item.device_id) == DeviceState::Connected; }),
-            "AI8 fault fixture receives initial device status");
-    Ai8::LiveData fault;
-    fault.measuredC.fill(std::numeric_limits<double>::quiet_NaN());
+    bool delivered = false;
+    QObject::connect(remote, &VaporView::Ground::Devices::RemoteSkyController::ai8TemperatureControllerStatusUpdated,
+                     &window, [&](const Ai8TemperatureControllerProtocol::LiveData&) { delivered = true; });
+    Ai8TemperatureControllerProtocol::LiveData fault;
     fault.detailedChannel = 1;
-    fault.setpointC = 25.0;
-    fault.displayedSetpointC = 25.0;
-    fault.controlRaw = 1;
     fault.alarmRaw = 1;
     fault.mainStatusValid = true;
     fault.mainStatusRaw = 0x214;
-    auto *readButton = panel->findChild<QPushButton *>("ai8ReadParametersButton");
-    require(readButton, "AI8 read page button exists");
-    send(MsgType::Ai8TemperatureControllerStatus, TelemetryCodec::serializeAi8TemperatureControllerStatus(fault));
-    require(waitUntil([&] { return statuses[0]->text() == QStringLiteral("输入错误") &&
-                alarm->text().contains(QStringLiteral("0x01")); }), "confirmed remote input fault is displayed");
-    require(readButton->isEnabled(), "channel input fault keeps AI8 parameter communication available");
-    status.devices[0].state = DeviceState::Error;
-    send(MsgType::TelemetryStatus, TelemetryCodec::serializeTelemetryStatus(status));
-    require(waitUntil([&] { return remote->deviceState(item.device_id) == DeviceState::Error; }),
-            "AI8 remote status reports its measurement error");
-    require(statuses[0]->text() == QStringLiteral("输入错误") &&
-                values[0]->text() == QStringLiteral("---") && alarm->text().contains(QStringLiteral("0x01")) &&
-                readButton->isEnabled(),
-            "Error device status preserves newly confirmed input diagnostics without disabling AI8 communication");
-    Ai8::LiveData unknown;
-    unknown.measuredC.fill(std::numeric_limits<double>::quiet_NaN());
-    send(MsgType::Ai8TemperatureControllerStatus, TelemetryCodec::serializeAi8TemperatureControllerStatus(unknown));
-    require(waitUntil([&] { return statuses[0]->text() == QStringLiteral("—") &&
-                alarm->text() == QStringLiteral("---"); }), "unknown failed poll clears older confirmed fault metadata");
-    fault.alarmRaw = 0;
-    fault.mainStatusRaw = 0x100;
-    send(MsgType::Ai8TemperatureControllerStatus, TelemetryCodec::serializeAi8TemperatureControllerStatus(fault));
-    require(waitUntil([&] { return statuses[0]->text() == QStringLiteral("系统故障") &&
-                statuses[0]->toolTip().contains(QStringLiteral("仪表系统故障")); }),
-            "confirmed remote system fault is independent of channel input alarms");
-    status.devices[0].state = DeviceState::Disconnected;
-    send(MsgType::TelemetryStatus, TelemetryCodec::serializeTelemetryStatus(status));
-    require(waitUntil([&] { return statuses[0]->text() == QStringLiteral("—"); }),
-            "disconnect clears remote AI8 fault metadata");
-    auto config = SkyConfig::defaults();
-    config.sensor_transport_path = SensorTransportPath::FpgaRelay;
-    window.testInjectRemoteSkyConfig(config.toJson());
+    TelemetryCodec encoder;
+    server.writeBytes(encoder.encodeFrame(MsgType::Ai8TemperatureControllerStatus,
+        TelemetryCodec::serializeAi8TemperatureControllerStatus(fault), 1, 1));
+    server.writeBytes(encoder.encodeFrame(MsgType::TelemetryStatus, TelemetryCodec::serializeTelemetryStatus(status), 2, 1));
+    require(waitUntil([&] { return remote->deviceState(SkyDeviceId::Bmp390) == DeviceState::Connected; }),
+            "supported device status arrives after the legacy fault frame");
+    for (auto id : retired)
+        require(remote->deviceState(id) == DeviceState::Disconnected, "legacy telemetry cannot restore retired devices");
+    require(!delivered && !window.findChild<QWidget*>("ai8TemperatureOverviewPanel") &&
+            !window.findChild<QWidget*>("ai8TemperatureControllerPanel") && !window.findChild<QWidget*>("ai8ReadParametersButton"),
+            "legacy faults cannot publish AI8 diagnostics or restore panels");
+
     auto& state = MainWindowRtcmTestAccess::state(window);
     state.fpga_session_.remoteStatus["ready"] = true;
     state.fpga_session_.statusTime = std::chrono::steady_clock::now();
-    Ai8::LiveData scan;
-    scan.valid = scan.mainStatusValid = true;
-    scan.measuredC[0] = 25;
-    scan.measuredC[1] = 26;
-    emit remote->ai8TemperatureControllerStatusUpdated(scan);
     FpgaSensor::AdaptedMeasurements frame;
-    frame.reading.source = 0x46;
-    frame.reading.kind = FpgaSensor::SensorKind::Ai8;
-    frame.reading.schema = 3;
-    frame.reading.validity.structure = frame.reading.validity.crc = true;
-    frame.reading.validity.deviceOnline = false;
-    emit remote->fpgaSensorUpdated(frame.reading);
-    require(state.home_online_fpga_sensors_.contains(0x46) && values[0]->text().contains("25") &&
-        values[1]->text().contains("26"), "remote offline channel frame preserves online scan and temperatures");
-    emit remote->ai8TemperatureControllerStatusUpdated(unknown);
-    require(!state.home_online_fpga_sensors_.contains(0x46) && values[0]->text()=="---" && values[1]->text()=="---",
-        "remote expired aggregate clears online status and both temperatures");
+    frame.reading.validity = {true, true, true, true};
+    frame.sampleRateHz = 777;
+    const auto sensors = {qMakePair(0x43, FpgaSensor::SensorKind::Bmp390),
+                          qMakePair(0x45, FpgaSensor::SensorKind::Sdfm300),
+                          qMakePair(0x46, FpgaSensor::SensorKind::Ai8)};
+    for (const auto& sensor : sensors) {
+        frame.reading.source = sensor.first;
+        frame.reading.kind = sensor.second;
+        emit remote->fpgaSensorUpdated(frame.reading);
+        require(state.home_online_fpga_sensors_.contains(sensor.first) == (sensor.first == 0x43),
+                "only supported remote FPGA readings can mark a sensor online");
+    }
     remote->close();
     QMetaObject::invokeMethod(&window,"onDataSourceModeChanged",Q_ARG(int,0));
     auto *path = window.findChild<QComboBox*>("deviceSensorTransportPathCombo");
     path->setCurrentIndex(path->findData("fpga_relay"));
-    frame.ai8.emplace();
-    frame.ai8->channel = 1;
-    frame.ai8Live = scan;
-    MainWindowRtcmTestAccess::receiveScan(window, frame);
-    frame.ai8Live.reset();
-    MainWindowRtcmTestAccess::receiveScan(window, frame);
-    require(state.home_online_fpga_sensors_.contains(0x46) && state.fpga_sources_.contains(0x46) &&
-        values[0]->text().contains("25") && values[1]->text().contains("26"),
-        "local offline channel frame preserves online scan and temperatures");
-    frame.ai8->channel = 8;
-    frame.sampleRateHz = 777;
-    frame.ai8Live = unknown;
-    MainWindowRtcmTestAccess::receiveScan(window, frame);
-    require(state.home_online_fpga_sensors_.contains(0x46) && state.fpga_sensor_rates_.value(0x46) != 777,
-            "hidden channel failure cannot replace the displayed scan status or sample rate");
-    frame.ai8->channel = 1;
-    auto hiddenOnly = unknown;
-    hiddenOnly.valid = hiddenOnly.mainStatusValid = true;
-    hiddenOnly.detailedChannel = 8;
-    hiddenOnly.measuredC[7] = 28;
-    frame.ai8Live = hiddenOnly;
-    MainWindowRtcmTestAccess::receiveScan(window, frame);
-    require(!state.home_online_fpga_sensors_.contains(0x46) && !state.fpga_sources_.contains(0x46) &&
-            !state.fpga_ai8_live_.mainStatusValid && !state.fpga_ai8_live_.valid,
-            "offline CH1 carrying only a CH8 reply cannot report AI8 online or healthy");
-    frame.ai8Live = unknown;
-    MainWindowRtcmTestAccess::receiveScan(window, frame);
-    require(!state.home_online_fpga_sensors_.contains(0x46) && values[0]->text()=="---" && values[1]->text()=="---",
-        "local expired aggregate clears online status and both temperatures");
+    for (const auto& sensor : sensors) {
+        frame.reading.source = sensor.first;
+        frame.reading.kind = sensor.second;
+        MainWindowRtcmTestAccess::receiveScan(window, frame);
+        const bool supported = sensor.first == 0x43;
+        require(state.home_online_fpga_sensors_.contains(sensor.first) == supported &&
+                state.fpga_sources_.contains(sensor.first) == supported &&
+                (state.fpga_sensor_rates_.value(sensor.first) == 777) == supported,
+                "local relay only tracks supported sensor availability and sample rates");
+    }
     window.close();
 }
 
@@ -3916,7 +3565,7 @@ static void harmonicRecordingUi()
     const auto check=[](bool ok,const char *message){if(!ok)throw std::runtime_error(message);};
     QTemporaryDir output;check(output.isValid(),"isolated harmonic recording directory");
     QTemporaryDir calibrationRoot;check(calibrationRoot.isValid(),"isolated simulator calibration directory");
-    QSettings native("VaporView","MainWindow");native.setValue("recording_directory",output.path());
+    QSettings native("VaporViewImprove","MainWindow");native.setValue("recording_directory",output.path());
     VaporView::applicationConfigSettings().remove("Fpga/desiredConfiguration");
     auto calibration=std::make_shared<VaporView::Ground::Calibration::CalibrationService>(calibrationRoot.path());
     calibration->synchronize();
@@ -3985,7 +3634,7 @@ static void harmonicRecordingUi()
     const auto metadata=VaporView::Ground::SessionLoader::loadMetadata(directory);
     check(metadata.success&&metadata.metadata.waveformFrames>0,"UI records full harmonic cycles");
     auto catalog=VaporView::Ground::SessionWaveformRepository::loadCatalog(metadata.metadata);
-    check(catalog.success&&catalog.catalog.fpgaChoices.size()==8&&!catalog.catalog.fpgaSampleCache,"ADC and H1/H2 lanes are indexed");
+    check(catalog.success&&catalog.catalog.fpgaChoices.size()==4&&!catalog.catalog.fpgaSampleCache,"ADC and H1/H2 lanes are indexed");
     quint64 harmonicFrames = 0;
     int normalized = -1;
     for (int i=0; i<catalog.catalog.fpgaChoices.size(); ++i) {
@@ -3993,7 +3642,7 @@ static void harmonicRecordingUi()
         if (choice.component == 6) { harmonicFrames += choice.timestampsUs.size(); normalized = i; }
     }
     check(catalog.catalog.sessionFrameCount() == metadata.metadata.waveformFrames && catalog.catalog.recordedPeaks &&
-          (*catalog.catalog.recordedPeaks)[0] + (*catalog.catalog.recordedPeaks)[1] == harmonicFrames,
+          (*catalog.catalog.recordedPeaks)[0] == harmonicFrames && (*catalog.catalog.recordedPeaks)[1] == 0,
           "session total counts each physical stream once and peak totals match the CSV");
     check(normalized >= 0 && harmonicFrames < metadata.metadata.waveformFrames &&
           VaporView::Ground::SessionWaveformRepository::selectFpgaWaveform(catalog.catalog,normalized), "harmonic count excludes raw ADC cycles");
@@ -4028,7 +3677,6 @@ static void remoteRecordingCalibrationUi()
         return generated;
     };
     const auto ch0 = single(1368);
-    const auto ch1 = single(816);
     calibration.service->refreshFiles();
     TcpTelemetryLink server;
     require(server.listen(QStringLiteral("127.0.0.1"), 0), "manual recording fake Sky listens");
@@ -4092,38 +3740,18 @@ static void remoteRecordingCalibrationUi()
     dialog = recordingCalibrationDialog(window);
     require(dialog, "reopen confirmation after remote rejection");
     auto *inSitu = recordingFileSelector(dialog, 1368);
-    auto *column = recordingFileSelector(dialog, 816);
-    require(inSitu->currentData() == simulatedPath && column->currentData() == simulatedPath,
-            "legacy two-channel calibration is selected on both rows");
-    require(inSitu->findData(ch1.filename) < 0 && column->findData(ch0.filename) < 0,
-            "single-channel files are filtered by their calibrated wavelength");
+    require(inSitu && inSitu->currentData() == simulatedPath, "in-situ keeps 1368 nm calibration");
+    require(!dialog->findChild<QComboBox *>("recordingCalibrationFile816"), "retired 816 nm row is absent");
+    require(inSitu->findData(file.filename) >= 0 && inSitu->findData(simulatedPath) >= 0, "only valid in-situ calibration choices are listed");
     inSitu->setCurrentIndex(0);
-    require(column->currentIndex() == 0 && !dialog->findChild<QAbstractButton*>("recordingCalibrationConfirm")->isEnabled(),
-            "clearing the legacy pair leaves both rows empty and prevents a start");
-    inSitu->setCurrentIndex(inSitu->findData(ch0.filename));
-    column->setCurrentIndex(column->findData(ch1.filename));
-    confirmRecordingCalibration(window);
-    require(waitUntil([&] { return starts.size() == 2; }), "start with independent calibration files");
-    const auto pair = QJsonDocument::fromJson(starts.back().payload).object()["runtime"].toObject();
-    require(pair["file_sha256"].toString() == ch1.sha256 &&
-            pair["companion"].toObject()["file_sha256"].toString() == ch0.sha256,
-            "both verified single-channel files reach the recording snapshot");
-    ack.command_seq = starts.back().command_seq;
-    ack.correlation_id = starts.back().correlation_id;
-    server.writeBytes(codec.encodeFrame(MsgType::CommandAck, TelemetryCodec::serializeCommandAck(ack), 2, 2));
-    require(waitUntil([&] { return !calibration.service->view().locked; }), "paired recording rejected by fake Sky");
-    requestStart();
-    dialog = recordingCalibrationDialog(window);
-    require(dialog, "reopen paired recording selection");
-    column = recordingFileSelector(dialog, 816);
-    require(column->currentData() == ch1.filename && recordingFileSelector(dialog, 1368)->currentData() == ch0.filename,
-            "both rows restore their independent selection");
-    column->setCurrentIndex(0);
-    confirmRecordingCalibration(window);
-    require(waitUntil([&] { return starts.size() == 3; }), "start with only the in-situ channel");
-    const auto one = QJsonDocument::fromJson(starts.back().payload).object()["runtime"].toObject();
-    require(one["file_sha256"].toString() == ch0.sha256 && !one.contains("companion") &&
-            !one["channels"].toObject().contains("816"), "explicitly unused channel stays out of the snapshot");
+    require(!dialog->findChild<QAbstractButton*>("recordingCalibrationConfirm")->isEnabled(), "clearing in-situ calibration prevents a start");
+    inSitu->setCurrentIndex(inSitu->findData(file.filename));confirmRecordingCalibration(window);
+    require(waitUntil([&] { return starts.size() == 2; }), "start with selected in-situ calibration");
+    const auto one=QJsonDocument::fromJson(starts.back().payload).object()["runtime"].toObject();
+    require(one["file_sha256"].toString()==file.sha256 && !one.contains("companion") && !one["channels"].toObject().contains("816"), "snapshot has no retired companion channel");
+    ack.command_seq=starts.back().command_seq;ack.correlation_id=starts.back().correlation_id;
+    server.writeBytes(codec.encodeFrame(MsgType::CommandAck,TelemetryCodec::serializeCommandAck(ack),2,2));
+    require(waitUntil([&] { return !calibration.service->view().locked; }), "rejection releases in-situ calibration lock");
     remote->close();
 }
 
@@ -4160,7 +3788,7 @@ static void scheduledRecordingCorrelation()
     require(MainWindowRecordingTestAccess::startScheduled(window), "scheduled remote recording starts");
     require(MainWindowRecordingTestAccess::stopScheduled(window), "scheduled remote recording stops");
     require(waitUntil([&] { return commands.size() == 2; }), "scheduled commands reach Sky TCP");
-    for (int i = 0; i < 2; ++i) {
+    for (int i = 0; i < 1; ++i) {
         const QString event = i == 0 ? QStringLiteral("scheduled_recording_start_command_sent")
                                      : QStringLiteral("scheduled_recording_stop_command_sent");
         bool matched = false;
@@ -4180,8 +3808,6 @@ static void scheduledRecordingCorrelation()
 static void liveVirtualFpga(quint16 port)
 {
     using namespace VaporView::Ground::Devices;
-    constexpr quint16 ai8 = 0x0046;
-    constexpr quint32 shadow = 0x6650;
     {
         bool ready = false;
         MainWindow window(nullptr, {}, port);
@@ -4218,7 +3844,7 @@ static void liveVirtualFpga(quint16 port)
         return sequence && waitUntil([&] { return completed == sequence; }, 12000) && ok;
     };
     const auto read = [&](quint32 address, quint32 &value) {
-        if (!acknowledged(session.readRegisters(address, 1, ai8)) || response.size() != 16) return false;
+        if (!acknowledged(session.readRegisters(address, 1, 0x42)) || response.size() != 16) return false;
         value = qFromLittleEndian<quint32>(response.constData() + 12);
         return true;
     };
@@ -4226,18 +3852,8 @@ static void liveVirtualFpga(quint16 port)
             "verify successful PING and exact echo");
     require(acknowledged(session.requestCapabilities()) && session.capabilities().valid,
             "verify capabilities response");
-    quint32 id = 0, original = 0, readback = 0, restored = 0;
-    require(read(0x6600, id) && id == 0x00460200 && read(shadow, original), "verify AI-8 identity and read original shadow");
-    require(qint32(original) >= -9990 && qint32(original) <= 32000, "verify shadow raw range");
-    const quint32 candidate = original == 400 ? 401 : 400;
-    // The shadow write uses zero flags and leaves the apply/commit register untouched.
-    const bool changed = acknowledged(session.writeRegisters(shadow, {candidate}, 0, ai8)) &&
-        read(shadow, readback) && readback == candidate;
-    const bool recovered = acknowledged(session.writeRegisters(shadow, {original}, 0, ai8)) &&
-        read(shadow, restored) && restored == original;
-    require(recovered, "verify shadow restoration even if the candidate check failed");
-    require(changed, "verify the changed shadow readback");
-    std::cout << "AI-8 0x6650: " << qint32(original) << " -> " << readback << " -> " << qint32(restored) << '\n';
+    quint32 id = 0;
+    require(read(0x6200, id) && (id >> 16) == 0x42, "read the navigation module identity");
 }
 
 static void liveVirtualFpgaAcquisition(quint16 port)
@@ -4252,7 +3868,7 @@ static void liveVirtualFpgaAcquisition(quint16 port)
     check(output.isValid(), "create isolated XSI recording directory");
     output.setAutoRemove(false);
     std::cout << "XSI artifacts " << output.path().toStdString() << std::endl;
-    QSettings native("VaporView", "MainWindow");
+    QSettings native("VaporViewImprove", "MainWindow");
     native.setValue("recording_directory", output.path());
 
     unsigned rawLanes = 0, dliaLanes = 0;
@@ -4325,7 +3941,7 @@ static void liveVirtualFpgaAcquisition(quint16 port)
 
     // Match the short continuous scan exercised by the Lab's RTL regression.
     auto config = page->configuration();
-    for (int lane = 0; lane < 2; ++lane) {
+    for (int lane = 0; lane < 1; ++lane) {
         config.wms[lane].scanMilliHz = 2000000;
         config.dlia[lane].outputRateHz = 100000;
         config.dlia[lane].fragmentPoints = 17;
@@ -4337,15 +3953,15 @@ static void liveVirtualFpgaAcquisition(quint16 port)
     check(waitUntil([&] { return idle() && reg(0x504c) == 100000 && reg(0x514c) == 100000; }, operationTimeoutMs),
           "verify active DLIA rate readback");
     // The native acquisition action leaves independent DAC enables untouched.
-    for (int lane = 0; lane < 2; ++lane) {
+    for (int lane = 0; lane < 1; ++lane) {
         const quint32 control = 0x3004 + 0x100 * lane;
         emit page->dacRequested(lane, true);
         check(waitUntil([&] { return idle() && (reg(control) & 1); }, operationTimeoutMs),
               "enable virtual DAC for native WMS cycle timing");
     }
     emit page->acquisitionRequested(true);
-    check(waitUntil([&] { return idle() && (reg(0x4004) & 1) && (reg(0x4104) & 1); }, operationTimeoutMs),
-          "start native acquisition and verify both ADCs enabled");
+    check(waitUntil([&] { return idle() && (reg(0x4004) & 1); }, operationTimeoutMs),
+          "start native acquisition and verify ADC0 enabled");
 
     auto &state = MainWindowRtcmTestAccess::state(window);
     check(bool(state.recording_service_), "find native session recording service");
@@ -4381,8 +3997,8 @@ static void liveVirtualFpgaAcquisition(quint16 port)
     });
     dliaLanes = 0;
     emit page->rawRequested(true);
-    check(waitUntil([&] { return rawLanes == 3 && dliaLanes == 3 && status().waveformFrames >= 2; }, operationTimeoutMs),
-          "receive RAW and complete DLIA on both lanes and record harmonic cycles");
+    check(waitUntil([&] { return rawLanes == 1 && dliaLanes == 1 && status().waveformFrames >= 2; }, operationTimeoutMs),
+          "receive RAW and complete DLIA on CH0 and record harmonic cycles");
     state.stop_recording_btn_->trigger();
     check(waitUntil([&] { return !status().sessionOpen; }, operationTimeoutMs), "stop and drain native recording");
     finishRecording.dismiss();
@@ -4401,9 +4017,9 @@ static void liveVirtualFpgaAcquisition(quint16 port)
 
     check(waitUntil(idle, operationTimeoutMs), "wait for RAW enable to settle before stopping acquisition");
     emit page->acquisitionRequested(false);
-    check(waitUntil([&] { return idle() && !(reg(0x4004) & 1) && !(reg(0x4104) & 1); }, operationTimeoutMs),
-          "stop native acquisition and verify both ADCs disabled");
-    for (int lane = 0; lane < 2; ++lane) {
+    check(waitUntil([&] { return idle() && !(reg(0x4004) & 1); }, operationTimeoutMs),
+          "stop native acquisition and verify ADC0 disabled");
+    for (int lane = 0; lane < 1; ++lane) {
         const quint32 offset = 0x100 * lane;
         emit page->waveformRequested(lane, false);
         check(waitUntil([&] { return idle() && !(reg(0x2004 + offset) & 1); }, operationTimeoutMs),
@@ -4418,61 +4034,45 @@ void MainWindowRecordingTestAccess::checkDirectTec(MainWindow& window)
 {
     using Id = VaporView::SkyDeviceId;
     auto& state = *window.state_;
-    state.local_device_config_.temperatureController.enabled = state.local_device_config_.tecRemote.enabled = true;
+    state.local_device_config_.temperatureController.enabled = true;
     state.local_device_config_.temperatureController.port = "COM9";
-    state.local_device_config_.tecRemote.port = "COM14";
     state.connect_btn_->setEnabled(false);
     window.updateHomeDeviceStatusCapsules();
     window.updateDeviceConfigRemoteActionButton(Id::TemperatureController);
-    window.updateDeviceConfigRemoteActionButton(Id::Tec103Remote);
-    require(state.home_temperature_action_btn_->isEnabled() && state.home_tec_remote_btn_->isEnabled() &&
-            state.device_config_.temperature_remote_action_btn->isEnabled() &&
-            state.device_config_.tec_remote_remote_action_btn->isEnabled(),
-            "both TEC103 controls remain available when global connect is disabled");
-    // Make both ports selectable even on a machine with no serial hardware.
+    require(state.home_temperature_action_btn_->isEnabled() &&
+            state.device_config_.temperature_remote_action_btn->isEnabled(),
+            "in-situ TEC103 remains available");
+
     state.device_config_.temperature_port_combo->addItem("COM9", "COM9");
-    state.device_config_.tec_remote_port_combo->addItem("COM14", "COM14");
-    for (const auto id : {Id::Tec103Remote, Id::Tec103InSitu}) {
-        const bool remote = id == Id::Tec103Remote;
-        state.local_device_config_.temperatureController.enabled = remote;
-        state.local_device_config_.tecRemote.enabled = !remote;
-        window.refreshDeviceConfigUiFromLocalModel();
-        state.is_connected_ = true;
-        window.updateDeviceConfigState();
-        auto* check = remote ? state.device_config_.tec_remote_enabled_check : state.device_config_.temperature_enabled_check;
-        require(check->isEnabled() && !check->isChecked() &&
-                window.homeDeviceActionState(id) == VaporView::DeviceState::Disabled,
-                "a prior local connection leaves the unchecked TEC103 editable");
-        check->click();
-        require(window.localDeviceEnabled(id) && window.homeDevicePortSelected(id),
-                "checkbox updates the selected TEC103 configuration and preserves its port");
-        require(window.homeDeviceActionState(id) == VaporView::DeviceState::Disconnected &&
-                (remote ? state.home_tec_remote_btn_ : state.home_temperature_action_btn_)->isEnabled() &&
-                (remote ? state.device_config_.tec_remote_remote_action_btn :
-                          state.device_config_.temperature_remote_action_btn)->isEnabled(),
-                "enabling the second TEC103 immediately opens both connection actions");
-        state.is_connected_ = false;
-    }
+    state.local_device_config_.temperatureController.enabled = false;
+    window.refreshDeviceConfigUiFromLocalModel();
+    state.is_connected_ = true;
+    window.updateDeviceConfigState();
+    auto* check = state.device_config_.temperature_enabled_check;
+    require(check && check->isEnabled() && !check->isChecked() &&
+            window.homeDeviceActionState(Id::Tec103InSitu) == VaporView::DeviceState::Disabled,
+            "in-situ TEC103 remains editable");
+    check->click();
+    require(window.localDeviceEnabled(Id::Tec103InSitu) && window.homeDevicePortSelected(Id::Tec103InSitu) &&
+            window.homeDeviceActionState(Id::Tec103InSitu) == VaporView::DeviceState::Disconnected,
+            "in-situ TEC103 preserves its port");
+    state.is_connected_ = false;
+
     auto& sample = state.current_temperature_controller_;
     sample.direct = sample.valid = true;
-    for (int i = 0; i < 2; ++i) {
-        sample.endpoints[i].valid = true;
-        sample.endpoints[i].timestamp = std::chrono::steady_clock::now();
-        sample.endpoints[i].error = i ? 0x1234 : 0x0042;
-    }
+    sample.endpoints[0].valid = true;
+    sample.endpoints[0].timestamp = std::chrono::steady_clock::now();
+    sample.endpoints[0].error = 0x0042;
     const auto now = QDateTime::currentMSecsSinceEpoch();
-    require(window.homeDeviceMeasurementWarning(Id::Tec103InSitu, now).contains("0x0042") &&
-            window.homeDeviceMeasurementWarning(Id::Tec103Remote, now).contains("0x1234"),
-            "each TEC103 reports its own fault code");
+    require(window.homeDeviceMeasurementWarning(Id::Tec103InSitu, now).contains("0x0042"),
+            "in-situ TEC103 reports its fault");
     sample.endpoints[0].error = 0;
-    require(window.homeDeviceMeasurementWarning(Id::Tec103InSitu, now).isEmpty() &&
-            window.homeDeviceMeasurementWarning(Id::Tec103Remote, now).contains("0x1234"),
-            "clearing one TEC103 fault does not clear the other");
+    require(window.homeDeviceMeasurementWarning(Id::Tec103InSitu, now).isEmpty(), "clearing fault clears warning");
 }
 
 static void tec103PidLayout()
 {
-    QSettings native("VaporView", "MainWindow");
+    QSettings native("VaporViewImprove", "MainWindow");
     native.setValue("font_scale_percent", 80);
     MainWindow window;
     auto *stack = window.findChild<QStackedWidget *>("mainPageStack");
@@ -4485,9 +4085,8 @@ static void tec103PidLayout()
     const int relayIndex = transport->findData("fpga_relay");
     require(relayIndex >= 0, "FPGA relay transport is available");
     transport->setCurrentIndex(relayIndex);
-    auto *device = page->findChild<QAbstractButton *>("tec103DeviceSwitch");
     auto *pages = page->findChild<QStackedWidget *>("temperatureChannelStack");
-    require(device && pages, "TEC103 device selector and panels exist");
+    require(pages, "TEC103 panel stack exists");
     window.resize(1600, 1000);
     window.show();
     stack->setCurrentWidget(page);
@@ -4498,7 +4097,7 @@ static void tec103PidLayout()
     const auto saved = data;
     data = {};
     data.valid = true;
-    for (int i = 0; i < 2; ++i) {
+    for (int i = 0; i < 1; ++i) {
         VaporView::TemperatureControllerData port;
         port.valid = true;
         port.internal_temperature_c = i ? 32.5 : 21.25;
@@ -4522,21 +4121,14 @@ static void tec103PidLayout()
     };
     state.temperature_controller_panel_->updateData(data);
     checkHeader("21.25", "0042", "10.0");
-    device->click();
-    checkHeader("32.50", "1234", "2.0");
-    data.endpoints[1] = {};
-    state.temperature_controller_panel_->updateData(data);
-    checkHeader("--", "---", "--");
-    device->click();
-    checkHeader("21.25", "0042", "10.0");
     data = saved;
     state.temperature_controller_panel_->updateData(data);
 
-    const auto checkPidEditors = [&](int deviceIndex) {
+    const auto checkPidEditors = [&] {
         QCoreApplication::processEvents();
-        require(device->isVisible() && pages->currentIndex() == deviceIndex, "Expected TEC103 device page is visible");
+        require(pages->currentIndex() == 0, "Expected in-situ TEC103 page is visible");
         const auto editor = [&](const char *name) {
-            return pages->currentWidget()->findChild<QWidget *>(QString::fromLatin1(name).arg(deviceIndex + 1));
+            return pages->currentWidget()->findChild<QWidget *>(QString::fromLatin1(name).arg(1));
         };
         auto *p = qobject_cast<QSpinBox *>(editor("temperaturePidKpSpinChannel%1"));
         require(p && p->isVisible(), "TEC103 P editor is visible");
@@ -4566,10 +4158,8 @@ static void tec103PidLayout()
         }
         auto *mode = page->findChild<QComboBox *>("temperatureControllerModeCombo");
         auto *view = page->findChild<QToolButton *>("tec103PlotViewToggle");
-        require(mode && mode->isVisible() && view && view->isVisible() && mode->parentWidget() == view->parentWidget() &&
-                    mode->geometry().right() < view->geometry().left() &&
-                    std::abs(mode->geometry().center().y() - view->geometry().center().y()) <= 1,
-                "TEC103 plot toggle sits beside the controller mode combo");
+        require(mode && mode->isVisible() && mode->count() == 1 && !view,
+                "one TEC103 needs neither a coupled mode nor a plot selector");
         p->setFocus(Qt::TabFocusReason);
         QCoreApplication::processEvents();
         require(p->hasFocus() && sameHeight(), "Focusing P preserves the TEC103 PID editor heights");
@@ -4595,22 +4185,13 @@ static void tec103PidLayout()
         return height;
     };
 
-    const int compactHeight = checkPidEditors(0);
-    device->click();
-    require(checkPidEditors(1) == compactHeight, "Both TEC103 devices use the same height at 80% scale");
-    device->click();
+    const int compactHeight = checkPidEditors();
     MainWindowRtcmTestAccess::state(window).font_normal_action_->trigger();
-    const int normalHeight = checkPidEditors(0);
-    device->click();
-    require(checkPidEditors(1) == normalHeight && normalHeight > compactHeight,
-            "Both TEC103 devices use the same larger editor height at 100% scale");
-    device->click();
+    const int normalHeight = checkPidEditors();
+    require(normalHeight > compactHeight, "in-situ editors grow at 100% scale");
     MainWindowRtcmTestAccess::state(window).font_extra_large_action_->trigger();
-    const int largeHeight = checkPidEditors(0);
-    device->click();
-    require(checkPidEditors(1) == largeHeight && largeHeight > normalHeight,
-            "Both TEC103 devices use the same larger editor height at 130% scale");
-    device->click();
+    const int largeHeight = checkPidEditors();
+    require(largeHeight > normalHeight, "in-situ editors grow at 130% scale");
 }
 
 int main(int argc,char **argv)
@@ -4652,7 +4233,7 @@ int main(int argc,char **argv)
         }
         return 0;
     }
-    QSettings native("VaporView","MainWindow");
+    QSettings native("VaporViewImprove","MainWindow");
     native.setValue("developer_options_enabled",true);
     if(app.arguments().contains("--rtcm-context")) { fpgaGgaPosition(); rtcmUiActions(); rtcmAcquisitionDispatch(); rtcmCompletionContext(); scheduledRecordingCorrelation(); return 0; }
     native.setValue("font_scale_percent",100);

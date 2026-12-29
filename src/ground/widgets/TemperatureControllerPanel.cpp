@@ -108,7 +108,7 @@ constexpr int kTemperatureControllerConfigPlotHeight =
 constexpr int kTemperatureControllerHistoryLimit = 240;
 
 bool appendTemperatureSample(const VaporView::TemperatureControllerData& data, int index,
-                             std::array<quint64, 2>& previous)
+                             std::array<quint64, 1>& previous)
 {
     auto& last = previous[index];
     if (data.direct && !data.endpoints[index].valid) {
@@ -1027,16 +1027,8 @@ void setTemperatureOverviewPillText(QLabel *label,
     label->style()->polish(label);
 }
 
-void configureTecDeviceSwitch(SegmentedSwitchButton *button, bool english)
-{
-    const QString left = thermalEndpointLabel(true, 1, english);
-    const QString right = thermalEndpointLabel(true, 2, english);
-    button->setSegmentTexts(left, right);
-    button->setFixedSize(128, 36);
-}
-
-void setTemperatureOverviewOutputPercentText(QLabel *label, const QString& title, const QString& first, const QString& second,
-                                            const QString& firstPrefix, const QString& secondPrefix)
+void setTemperatureOverviewOutputPercentText(QLabel *label, const QString& title, const QString& first,
+                                            const QString& firstPrefix)
 {
     if (!label)
     {
@@ -1047,11 +1039,10 @@ void setTemperatureOverviewOutputPercentText(QLabel *label, const QString& title
     label->setText(QStringLiteral(
         "<div align=\"center\" style=\"line-height: 13px; white-space: nowrap;\">"
         "<span style=\"font-size: 12px; font-weight: 700;\">%1</span><br/>"
-        "<span style=\"font-size: 14px; font-weight: 700;\">%2 %3<br/>%4 %5</span>"
+        "<span style=\"font-size: 14px; font-weight: 700;\">%2 %3</span>"
         "</div>")
-        .arg(title.toHtmlEscaped(), firstPrefix, first.toHtmlEscaped(), secondPrefix, second.toHtmlEscaped()));
+        .arg(title.toHtmlEscaped(), firstPrefix, first.toHtmlEscaped()));
     label->setProperty("channel1OutputPercentText", first);
-    label->setProperty("channel2OutputPercentText", second);
     label->setToolTip(title);
     label->setAccessibleName(title);
 }
@@ -1163,7 +1154,7 @@ public:
         output_label_->setFixedHeight(16);
         outputLayout->addWidget(output_label_, 0, 0, 1, 2);
         outputLayout->setColumnStretch(1, 1);
-        for (int index = 0; index < 2; ++index)
+        for (int index = 0; index < static_cast<int>(plots_.size()); ++index)
         {
             auto *number = new QLabel(QStringLiteral("%1:").arg(index + 1), outputCapsule);
             number->setObjectName(QStringLiteral("temperatureOverviewOutputChannelLabel"));
@@ -1193,7 +1184,7 @@ public:
 
         auto *plots = new QHBoxLayout;
         plots->setSpacing(4);
-        for (int index = 0; index < 2; ++index)
+        for (int index = 0; index < static_cast<int>(plots_.size()); ++index)
         {
             auto *plot = new TemperatureTrendPlotWidget(this);
             plot->setProperty("temperatureOverviewPlot", true);
@@ -1202,7 +1193,8 @@ public:
             plot->setCompactMode(true);
             plot->setOverviewTimeAxis(true);
             plot->setTimeAxisEnabled(true);
-            plot->setFixedHeight(144);
+            plot->setMinimumHeight(144);
+        plot->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
             plots_[index] = plot;
             plots->addWidget(plot, 1);
         }
@@ -1224,7 +1216,7 @@ public:
         statusLayout->setContentsMargins(0, 0, 0, 0);
         statusLayout->setSpacing(0);
         statusLayout->setSizeConstraint(QLayout::SetFixedSize);
-        for (int index = 0; index < 2; ++index)
+        for (int index = 0; index < static_cast<int>(plots_.size()); ++index)
         {
             auto *row = new QHBoxLayout;
             row->setSpacing(8);
@@ -1250,12 +1242,7 @@ public:
         updateData(VaporView::TemperatureControllerData(), -1.0);
     }
 
-    void setDualTec103(bool dual) override
-    {
-        if (dual_tec103_ == dual) return;
-        dual_tec103_ = dual;
-        setEnglish(is_english_);
-    }
+    void setDualTec103(bool) override {}
 
     QWidget *titleStatusWidget() const override { return title_status_strip_; }
 
@@ -1263,17 +1250,15 @@ public:
     {
         is_english_ = english;
         output_label_->setText(english ? QStringLiteral("Output Enable") : QStringLiteral("输出使能"));
-        for (int index = 0; index < 2; ++index)
+        for (int index = 0; index < static_cast<int>(plots_.size()); ++index)
         {
             output_switch_buttons_[index]->setEnglish(english);
             plots_[index]->setEnglish(english);
-            const QString endpoint = thermalEndpointLabel(dual_tec103_, index + 1, english);
-            const QString prefix = dual_tec103_ ? (english ? (index == 0 ? QStringLiteral("I:") : QStringLiteral("R:"))
-                                                           : (index == 0 ? QStringLiteral("原：") : QStringLiteral("遥：")))
-                                                : QStringLiteral("%1:").arg(index + 1);
+            const QString endpoint = thermalEndpointLabel(true, 1, english);
+            const QString prefix = english ? QStringLiteral("I:") : QStringLiteral("原：");
             output_numbers_[index]->setText(prefix);
             status_numbers_[index]->setText(prefix);
-            plots_[index]->setCornerBadgeText(dual_tec103_ ? endpoint : QString());
+            plots_[index]->setCornerBadgeText(endpoint);
             plots_[index]->setAccessibleName(endpoint);
             plots_[index]->setToolTip(endpoint);
             output_switch_buttons_[index]->setStateDescription(endpoint + QStringLiteral(" ") + output_label_->text(),
@@ -1294,7 +1279,12 @@ public:
     void updateData(const VaporView::TemperatureControllerData& sample, double recordedSeconds) override
     {
         latest_data_ = sample;
-        if (sample.valid)
+        if (sample.direct || sample.endpoints[0].valid || sample.endpoints[1].valid)
+        {
+            latest_data_.valid = sample.endpoints[0].valid;
+            latest_data_.error_code = sample.endpoints[0].error;
+        }
+        if (latest_data_.valid)
         {
             const auto sampleTimestamp = sample.timestamp == std::chrono::steady_clock::time_point{}
                 ? std::chrono::steady_clock::now()
@@ -1361,7 +1351,7 @@ private:
 
     void updateOverviewValueWidths()
     {
-        for (int index = 0; index < 2; ++index)
+        for (int index = 0; index < static_cast<int>(plots_.size()); ++index)
             for (QLabel *label : {target_temp_values_[index], current_temp_values_[index]})
             {
                 label->ensurePolished();
@@ -1391,10 +1381,10 @@ private:
         if (error_status_label_->styleSheet() != errorStyle)
             error_status_label_->setStyleSheet(errorStyle);
         QStringList outputPercentTexts;
-        for (int index = 0; index < 2; ++index)
+        for (int index = 0; index < static_cast<int>(plots_.size()); ++index)
         {
             const auto &channel = latest_data_.channels[index];
-            const bool available = valid && (!dual_tec103_ || std::isfinite(channel.measured_temperature_c));
+            const bool available = valid && (latest_data_.direct || std::isfinite(channel.measured_temperature_c));
             outputPercentTexts.append(temperatureOverviewOutputPercentText(available
                 ? channel.output_percent : std::numeric_limits<double>::quiet_NaN()));
             setTemperatureOverviewPillText(target_temp_values_[index],
@@ -1415,32 +1405,31 @@ private:
         }
         setTemperatureOverviewOutputPercentText(output_percent_value_,
             is_english_ ? QStringLiteral("Output Percent") : QStringLiteral("输出百分比"),
-            outputPercentTexts[0], outputPercentTexts[1], output_numbers_[0]->text(), output_numbers_[1]->text());
+            outputPercentTexts[0], output_numbers_[0]->text());
         updateOverviewValueWidths();
     }
 
-    std::array<QLabel *, 2> output_numbers_{};
-    std::array<QLabel *, 2> status_numbers_{};
+    std::array<QLabel *, 1> output_numbers_{};
+    std::array<QLabel *, 1> status_numbers_{};
     QWidget *summary_widget_ = nullptr;
     QLabel *output_percent_value_ = nullptr;
     QLabel *output_label_ = nullptr;
-    std::array<QLabel *, 2> target_temp_values_{};
-    std::array<QLabel *, 2> current_temp_values_{};
+    std::array<QLabel *, 1> target_temp_values_{};
+    std::array<QLabel *, 1> current_temp_values_{};
     QWidget *title_status_strip_ = nullptr;
     QLabel *error_status_label_ = nullptr;
-    std::array<TemperatureOverviewSwitchButton *, 2> output_switch_buttons_{};
-    std::array<TemperatureTrendPlotWidget *, 2> plots_{};
+    std::array<TemperatureOverviewSwitchButton *, 1> output_switch_buttons_{};
+    std::array<TemperatureTrendPlotWidget *, 1> plots_{};
     VaporView::TemperatureControllerData latest_data_;
-    std::array<QVector<double>, 2> measured_temperature_history_{};
-    std::array<QVector<double>, 2> measured_temperature_time_history_{};
-    std::array<double, 2> target_temperature_by_channel_{
-        std::numeric_limits<double>::quiet_NaN(), std::numeric_limits<double>::quiet_NaN()};
+    std::array<QVector<double>, 1> measured_temperature_history_{};
+    std::array<QVector<double>, 1> measured_temperature_time_history_{};
+    std::array<double, 1> target_temperature_by_channel_{
+        std::numeric_limits<double>::quiet_NaN()};
     std::chrono::steady_clock::time_point temperature_history_origin_{};
-    std::array<quint64, 2> last_temperature_timestamp_{};
+    std::array<quint64, 1> last_temperature_timestamp_{};
     double temperature_history_origin_local_seconds_ = 0.0;
     std::function<void(quint8, bool)> output_enabled_callback_;
     bool temperature_history_origin_valid_ = false;
-    bool dual_tec103_ = false;
     bool is_english_ = false;
 };
 
@@ -1459,8 +1448,6 @@ bool TemperatureControllerPanel::eventFilter(QObject *watched, QEvent *event)
 {
     if (event->type() == QEvent::PaletteChange || event->type() == QEvent::ApplicationPaletteChange || event->type() == QEvent::StyleChange)
     {
-        if (watched == temperature_plot_view_button_)
-            VaporView::Ground::Widgets::updateTemperaturePlotViewButton(temperature_plot_view_button_, temperature_plot_view_button_->toolTip());
         if (watched == common_.factory_reset_button)
             common_.factory_reset_button->setIcon(VaporView::Ground::Widgets::temperatureActionIcon(QStringLiteral("rotate-ccw")));
     }
@@ -1475,7 +1462,7 @@ bool TemperatureControllerPanel::eventFilter(QObject *watched, QEvent *event)
             (event->type() == QEvent::Show || event->type() == QEvent::Resize))
         {
             drawer_refresh_.run(channels_[channelIndex].sensor_config_page, [this] {
-                alignSensorCalibrationOverlay(std::clamp(selected_channel_index_, 0, 1));
+                alignSensorCalibrationOverlay(0);
             });
             break;
         }
@@ -1566,8 +1553,7 @@ void TemperatureControllerPanel::alignChannelTopControlFields(int channelIndex)
 
     if (!selectorRowLayout || !pageLayout) return;
     constexpr int gap = 8;
-    const int navigationWidth = channel_top_bar_->sizeHint().width() +
-        (device_selector_->isVisible() ? device_selector_->sizeHint().width() + gap : 0);
+    const int navigationWidth = channel_top_bar_->sizeHint().width();
     const int firstFieldsWidth = commonPageActive ? enableFieldWidth + autoPidFieldWidth + gap
         : sensorPageActive ? currentFieldWidth(channel.sensor_model_field) : 0;
     const int controlsWidth = firstFieldsWidth + (firstFieldsWidth ? gap : 0) + controllerModeFieldWidth;
@@ -1618,7 +1604,7 @@ void TemperatureControllerPanel::placeControllerModeFieldInTopControls(int chann
 
     QWidget *target = nullptr;
     QWidget *anchor = nullptr;
-    if (selected_config_page_index_ < 2 &&
+    if (selected_config_page_index_ == 0 &&
         channelIndex >= 0 &&
         channelIndex < static_cast<int>(channels_.size()))
     {
@@ -1700,8 +1686,8 @@ void TemperatureControllerPanel::alignCommonSettingsColumns(int channelIndex)
         return;
     }
 
-    QWidget *commonSettingsPage = channel_stack_->count() > 2
-        ? channel_stack_->widget(2)
+    QWidget *commonSettingsPage = channel_stack_->count() > 1
+        ? channel_stack_->widget(1)
         : nullptr;
     auto *commonSettingsGrid = commonSettingsPage
         ? qobject_cast<QGridLayout *>(commonSettingsPage->layout())
@@ -1773,9 +1759,6 @@ void TemperatureControllerPanel::setupUi()
     controller_mode_combo_->setObjectName(QStringLiteral("temperatureControllerModeCombo"));
     controller_mode_combo_->setSizeAdjustPolicy(QComboBox::AdjustToContents);
     controller_mode_combo_->addItem(QStringLiteral("独立控制"), 0);
-    controller_mode_combo_->addItem(QStringLiteral("通道1温差控制"), 1);
-    controller_mode_combo_->addItem(QStringLiteral("通道2跟随输出"), 2);
-    controller_mode_combo_->addItem(QStringLiteral("温差控制+跟随输出"), 3);
     fitControllerModeComboWidth();
     connect(controller_mode_combo_, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this](int) {
         emit controllerModeRequested(static_cast<quint16>(controller_mode_combo_->currentData().toUInt()));
@@ -1821,13 +1804,6 @@ void TemperatureControllerPanel::setupUi()
     controllerModeLayout->setSpacing(kTemperatureControllerInlineLabelSpacing);
     controllerModeLayout->addWidget(controller_mode_lbl_, 0, Qt::AlignVCenter | Qt::AlignLeft);
     controllerModeLayout->addWidget(controller_mode_combo_, 0, Qt::AlignVCenter | Qt::AlignLeft);
-    temperature_plot_view_button_ = VaporView::Ground::Widgets::createTemperaturePlotViewButton(controller_mode_field_);
-    temperature_plot_view_button_->installEventFilter(this);
-    temperature_plot_view_button_->setObjectName(QStringLiteral("tec103PlotViewToggle"));
-    temperature_plot_view_button_->hide();
-    controllerModeLayout->addWidget(temperature_plot_view_button_, 0, Qt::AlignVCenter);
-    connect(temperature_plot_view_button_, &QToolButton::toggled,
-            this, &TemperatureControllerPanel::updateTemperaturePlotView);
 
     auto *configCard = new QFrame(this);
     configCard->setObjectName(QStringLiteral("temperatureConfigCard"));
@@ -1870,14 +1846,13 @@ void TemperatureControllerPanel::setupUi()
         button->setCursor(Qt::PointingHandCursor);
         button->setFocusPolicy(Qt::TabFocus);
         button->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
-        button->setText(index == 0 ? QStringLiteral("通道1") : QStringLiteral("通道2"));
+        button->setText(QStringLiteral("通道1"));
         connect(button, &QPushButton::clicked, this, [this, index]() {
             selectChannel(index);
         });
         return button;
     };
     channel_button_1_ = createChannelButton(0);
-    channel_button_2_ = createChannelButton(1);
     common_settings_button_ = new VaporView::Ground::Widgets::NavigationButton(this);
     common_settings_button_->setObjectName(QStringLiteral("temperatureCommonSettingsButton"));
     common_settings_button_->setProperty("temperatureChannelSelector", true);
@@ -1887,24 +1862,14 @@ void TemperatureControllerPanel::setupUi()
     common_settings_button_->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
     common_settings_button_->setText(QStringLiteral("通用设置"));
     connect(common_settings_button_, &QPushButton::clicked, this, [this]() {
-        selectChannel(2);
+        selectChannel(1);
     });
     channelTopBarLayout->addWidget(channel_button_1_);
-    channelTopBarLayout->addWidget(channel_button_2_);
     channelTopBarLayout->addWidget(common_settings_button_);
     new VaporView::Ground::Widgets::NavigationThumb(channel_top_bar_);
-    device_selector_ = new SegmentedSwitchButton(channelSelectorRow);
-    device_selector_->setObjectName(QStringLiteral("tec103DeviceSwitch"));
-    device_selector_->hide();
-    device_selector_->setStyleSheet(QStringLiteral("QPushButton#tec103DeviceSwitch { min-height: 36px; max-height: 36px; padding: 0; border: none; }"));
     auto *navigation = new QHBoxLayout;
     navigation->setSpacing(8);
     navigation->setAlignment(Qt::AlignLeft | Qt::AlignVCenter);
-    navigation->addWidget(device_selector_);
-    connect(device_selector_, &SegmentedSwitchButton::selectionRequested, this, [this] {
-        selectChannel(selected_config_page_index_);
-        emit tec103SelectionChanged();
-    });
     navigation->addWidget(channel_top_bar_);
     channelSelectorRowLayout->addLayout(navigation);
 
@@ -1913,7 +1878,6 @@ void TemperatureControllerPanel::setupUi()
     channel_top_controls_stack_->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
     channel_top_controls_stack_->setFixedHeight(kTemperatureControllerTopControlsHeight);
     channel_top_controls_stack_->addWidget(createChannelTopControlsPage(0));
-    channel_top_controls_stack_->addWidget(createChannelTopControlsPage(1));
     controller_mode_top_controls_ = new QWidget(channel_top_controls_stack_);
     controller_mode_top_controls_->setObjectName(QStringLiteral("temperatureControllerModeTopControls"));
     controller_mode_top_controls_->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
@@ -1960,7 +1924,6 @@ void TemperatureControllerPanel::setupUi()
     channel_stack_->setFrameShape(QFrame::NoFrame);
     channel_stack_->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
     channel_stack_->addWidget(createChannelPage(0));
-    channel_stack_->addWidget(createChannelPage(1));
     channel_stack_->addWidget(createCommonSettingsPage());
     controlsCardLayout->addWidget(channel_stack_, 0);
 
@@ -1977,24 +1940,13 @@ void TemperatureControllerPanel::setupUi()
 
     temperature_plot_ = new TemperatureTrendPlotWidget(temperature_plot_container_);
     temperature_plot_->setProperty("temperatureConfigPlot", true);
+    temperature_plot_->setProperty("temperatureChannel", 1);
     temperature_plot_->setCompactMode(true);
     temperature_plot_->setTimeAxisEnabled(true);
     temperature_plot_->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
-    temperaturePlotLayout->addWidget(temperature_plot_, 1, 0);
+    temperaturePlotLayout->addWidget(temperature_plot_, 0, 0);
     temperaturePlotLayout->setColumnStretch(0, 1);
 
-    remote_temperature_plot_ = new TemperatureTrendPlotWidget(temperature_plot_container_);
-    remote_temperature_plot_->setObjectName(QStringLiteral("tec103RemoteTemperaturePlot"));
-    remote_temperature_plot_->setCompactMode(true);
-    remote_temperature_plot_->setTimeAxisEnabled(true);
-    remote_temperature_plot_->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
-    temperaturePlotLayout->addWidget(remote_temperature_plot_, 1, 1);
-    temperaturePlotLayout->setRowStretch(1, 1);
-
-    in_situ_plot_label_ = new QLabel(temperature_plot_container_);
-    remote_plot_label_ = new QLabel(temperature_plot_container_);
-    temperaturePlotLayout->addWidget(in_situ_plot_label_, 0, 0, Qt::AlignCenter);
-    temperaturePlotLayout->addWidget(remote_plot_label_, 0, 1, Qt::AlignCenter);
     contentRowLayout->addWidget(temperature_plot_container_, 1);
 
     configCardLayout->addWidget(contentRow, 1);
@@ -2002,7 +1954,6 @@ void TemperatureControllerPanel::setupUi()
     sub_page_bar_stack_->setObjectName(QStringLiteral("temperatureSubPageBarStack"));
     sub_page_bar_stack_->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
     sub_page_bar_stack_->addWidget(channels_[0].sub_page_row);
-    sub_page_bar_stack_->addWidget(channels_[1].sub_page_row);
     sub_page_bar_stack_->addWidget(common_.sub_top_bar);
     leftConfigColumnLayout->addWidget(sub_page_bar_stack_, 0, Qt::AlignLeft | Qt::AlignTop);
 
@@ -2873,9 +2824,8 @@ QWidget *TemperatureControllerPanel::createCommonSettingsPage()
         button->setFocusPolicy(Qt::TabFocus);
         button->setProperty("temperatureChannelSubSelector", true);
         connect(button, &QPushButton::clicked, this, [this, subPageIndex]() {
-            const int channelIndex = std::clamp(selected_channel_index_, 0, 1);
-            selectChannel(dual_tec103_ ? 0 : channelIndex);
-            selectChannelSubPage(selected_channel_index_, subPageIndex);
+            selectChannel(0);
+            selectChannelSubPage(0, subPageIndex);
         });
         return button;
     };
@@ -2907,24 +2857,14 @@ QWidget *TemperatureControllerPanel::createCommonSettingsPage()
 
 bool TemperatureControllerPanel::remoteTec103Selected() const
 {
-    return device_selector_->switchChecked();
+    return false;
 }
 
 void TemperatureControllerPanel::selectChannel(int index)
 {
-    selected_config_page_index_ = std::clamp(index, 0, 2);
-    // Both FPGA device slots currently carry their instrument's TC1.
-    const int pageIndex = dual_tec103_ && selected_config_page_index_ < 2
-        ? int(device_selector_->switchChecked()) : selected_config_page_index_;
-    if (dual_tec103_)
-    {
-        selected_channel_index_ = int(device_selector_->switchChecked());
-    }
-    else if (pageIndex < 2)
-    {
-        selected_channel_index_ = pageIndex;
-    }
-    const int channelIndex = std::clamp(selected_channel_index_, 0, 1);
+    selected_config_page_index_ = std::clamp(index, 0, 1);
+    const int pageIndex = selected_config_page_index_;
+    constexpr int channelIndex = 0;
     if (channel_stack_)
     {
         updateChannelStackMinimumHeight();
@@ -2938,7 +2878,7 @@ void TemperatureControllerPanel::selectChannel(int index)
     if (channel_top_controls_stack_)
     {
         const int subPageIndex = std::clamp(selected_channel_sub_page_index_, 0, 2);
-        if (pageIndex < 2 && subPageIndex != 1)
+        if (pageIndex == 0 && subPageIndex != 1)
         {
             channel_top_controls_stack_->setCurrentIndex(channelIndex);
             if (channels_[channelIndex].config_sub_stack)
@@ -2948,9 +2888,9 @@ void TemperatureControllerPanel::selectChannel(int index)
         }
         else
         {
-            channel_top_controls_stack_->setCurrentIndex(2);
+            channel_top_controls_stack_->setCurrentIndex(1);
         }
-        if (pageIndex < 2)
+        if (pageIndex == 0)
         {
             if (channels_[channelIndex].common_top_controls)
             {
@@ -2977,8 +2917,7 @@ void TemperatureControllerPanel::selectChannel(int index)
         button->update();
     };
     updateButton(channel_button_1_, 0);
-    updateButton(channel_button_2_, 1);
-    updateButton(common_settings_button_, 2);
+    updateButton(common_settings_button_, 1);
 
     updateTemperaturePlots();
     updateCalibrationDrawerVisibility();
@@ -2986,9 +2925,9 @@ void TemperatureControllerPanel::selectChannel(int index)
 
 void TemperatureControllerPanel::updateCalibrationDrawerVisibility()
 {
-    const bool sensorPageSelected = selected_config_page_index_ < 2 &&
+    const bool sensorPageSelected = selected_config_page_index_ == 0 &&
         selected_channel_sub_page_index_ == 2;
-    const int selectedChannelIndex = std::clamp(selected_channel_index_, 0, 1);
+    const int selectedChannelIndex = 0;
     for (int index = 0; index < static_cast<int>(channels_.size()); ++index)
     {
         auto *drawer = static_cast<CalibrationSideDrawer *>(channels_[index].sensor_calibration_drawer);
@@ -3029,7 +2968,7 @@ void TemperatureControllerPanel::updateChannelStackMinimumHeight()
         }
     }
 
-    if (QWidget *commonPage = channel_stack_->widget(2))
+    if (QWidget *commonPage = channel_stack_->widget(1))
     {
         if (QLayout *commonLayout = commonPage->layout())
         {
@@ -3090,9 +3029,9 @@ void TemperatureControllerPanel::selectChannelSubPage(int channelIndex, int subP
     updateButton(common_.advanced_params_button, 1);
     updateButton(common_.sensor_config_button, 2);
 
-    const int selectedChannelIndex = std::clamp(selected_channel_index_, 0, 1);
+    const int selectedChannelIndex = 0;
     ChannelWidgets& selectedChannel = channels_[selectedChannelIndex];
-    if (channel_top_controls_stack_ && selected_config_page_index_ < 2)
+    if (channel_top_controls_stack_ && selected_config_page_index_ == 0)
     {
         if (selectedChannel.common_top_controls)
         {
@@ -3111,7 +3050,7 @@ void TemperatureControllerPanel::selectChannelSubPage(int channelIndex, int subP
         }
         else
         {
-            channel_top_controls_stack_->setCurrentIndex(2);
+            channel_top_controls_stack_->setCurrentIndex(1);
             placeControllerModeFieldInTopControls(selectedChannelIndex, pageIndex);
             refreshTopControlsLayout();
         }
@@ -3246,14 +3185,14 @@ void TemperatureControllerPanel::refreshTopControlsLayout()
         return;
     }
     top_refresh_.run(this, [this] {
-        const int channelIndex = std::clamp(selected_channel_index_, 0, 1);
+        const int channelIndex = 0;
         auto *top = channel_top_controls_stack_->currentWidget();
         VaporView::activateLayoutChain(top);
         alignChannelTopControlFields(channelIndex);
         alignCommonSettingsColumns(channelIndex);
         VaporView::activateLayoutChain(top);
         if (channel_stack_) VaporView::activateLayoutChain(channel_stack_->currentWidget());
-        if (selected_config_page_index_ < 2 && selected_channel_sub_page_index_ == 2)
+        if (selected_config_page_index_ == 0 && selected_channel_sub_page_index_ == 2)
             alignSensorCalibrationOverlay(channelIndex);
     });
 }
@@ -3269,30 +3208,15 @@ void TemperatureControllerPanel::updateRate(double hz)
     }
 }
 
-void TemperatureControllerPanel::setDualTec103(bool dual)
+void TemperatureControllerPanel::setDualTec103(bool)
 {
-    if (dual_tec103_ == dual) return;
-    dual_tec103_ = dual;
-    device_selector_->setVisible(dual);
-    channel_button_2_->setVisible(!dual);
-    if (!dual)
-    {
-        const QSignalBlocker blocker(temperature_plot_view_button_);
-        temperature_plot_view_button_->setChecked(false);
-    }
-    updateTemperaturePlotView();
-    selectChannel(0);
-    updateChannelTexts();
+    // Legacy calls cannot change the single in-situ topology.
 }
 
 void TemperatureControllerPanel::setEnglish(bool english)
 {
     is_english_ = english;
     temperature_plot_->setEnglish(english);
-    remote_temperature_plot_->setEnglish(english);
-    in_situ_plot_label_->setText(thermalEndpointLabel(true, 1, english));
-    remote_plot_label_->setText(thermalEndpointLabel(true, 2, english));
-    updateTemperaturePlotView();
     updateChannelTexts();
 }
 
@@ -3308,7 +3232,8 @@ int TemperatureControllerPanel::channelIndex(quint8 channel) const
 void TemperatureControllerPanel::markCommandPending(VaporView::CommandId command, const VaporView::TemperatureControllerCommand& payload)
 {
     const int index = channelIndex(payload.channel == 0 ? 1 : payload.channel);
-    PendingChannelEdits *pending = index >= 0 ? &pending_channel_edits_[index] : nullptr;
+    if (index < 0) return;
+    PendingChannelEdits *pending = &pending_channel_edits_[index];
     switch (command)
     {
     case VaporView::CommandId::SetTemperatureTarget:
@@ -3384,6 +3309,7 @@ void TemperatureControllerPanel::markCommandPending(VaporView::CommandId command
         }
         break;
     case VaporView::CommandId::SetTemperatureControllerMode:
+        if (payload.controller_mode != 0) return;
         pending_controller_mode_ = true;
         pending_controller_mode_value_ = static_cast<int>(payload.controller_mode);
         break;
@@ -3410,7 +3336,8 @@ void TemperatureControllerPanel::markCommandPending(VaporView::CommandId command
 void TemperatureControllerPanel::clearCommandPending(VaporView::CommandId command, quint8 channel)
 {
     const int index = channelIndex(channel == 0 ? 1 : channel);
-    PendingChannelEdits *pending = index >= 0 ? &pending_channel_edits_[index] : nullptr;
+    if (index < 0) return;
+    PendingChannelEdits *pending = &pending_channel_edits_[index];
     switch (command)
     {
     case VaporView::CommandId::SetTemperatureTarget:
@@ -3477,18 +3404,9 @@ void TemperatureControllerPanel::updateChannelTexts()
     {
         const QSignalBlocker blocker(controller_mode_combo_);
         controller_mode_combo_->setItemText(0, is_english_ ? QStringLiteral("Independent") : QStringLiteral("独立控制"));
-        controller_mode_combo_->setItemText(1, is_english_ ? QStringLiteral("CH1 target follows CH2 temp") : QStringLiteral("通道1温差控制"));
-        controller_mode_combo_->setItemText(2, is_english_ ? QStringLiteral("CH2 output follows CH1") : QStringLiteral("通道2跟随输出"));
-        controller_mode_combo_->setItemText(3, is_english_ ? QStringLiteral("Combined") : QStringLiteral("温差控制+跟随输出"));
-        controller_mode_combo_->setToolTip(is_english_
-            ? QStringLiteral("TEC103 CONTMODE. Modes 2 and 3 require a resistor temperature sensor on channel 2.")
-            : QStringLiteral("TEC103 CONTMODE。使用模式2和3时，通道2传感器接口应接入电阻温度传感器。"));
         fitControllerModeComboWidth();
     }
-    configureTecDeviceSwitch(device_selector_, is_english_);
-    device_selector_->setStateDescription(is_english_ ? QStringLiteral("Device") : QStringLiteral("设备"), QStringLiteral(" · "));
     if (channel_button_1_) channel_button_1_->setText(thermalEndpointLabel(false, 1, is_english_));
-    if (channel_button_2_) channel_button_2_->setText(thermalEndpointLabel(false, 2, is_english_));
     if (common_settings_button_) common_settings_button_->setText(is_english_ ? QStringLiteral("Common") : QStringLiteral("通用设置"));
     if (common_.address_label_text) common_.address_label_text->setText(is_english_ ? QStringLiteral("RS485 address") : QStringLiteral("设置温控器485站号"));
     if (common_.rs485_baud_label_text) common_.rs485_baud_label_text->setText(is_english_ ? QStringLiteral("RS485 baud") : QStringLiteral("设置485串口波特率"));
@@ -3842,13 +3760,11 @@ void TemperatureControllerPanel::updateData(const VaporView::TemperatureControll
 {
     auto controllerData = sample;
     const bool independent = sample.direct || sample.endpoints[0].valid || sample.endpoints[1].valid;
-    const int index = remoteTec103Selected() ? 1 : 0;
+    const int index = 0;
     const auto& endpoint = sample.endpoints[index];
-    if (sample.direct) {
+    if (independent) {
         controllerData.selectTec103(index);
         controllerData.valid = endpoint.valid;
-    }
-    if (independent) {
         controllerData.internal_temperature_c = endpoint.valid ? endpoint.internal : std::numeric_limits<double>::quiet_NaN();
         controllerData.error_code = endpoint.error;
     }
@@ -3872,7 +3788,7 @@ void TemperatureControllerPanel::updateData(const VaporView::TemperatureControll
         if (!pending_controller_mode_ && !controllerModeHasFocus)
         {
             const int modeIndex = controller_mode_combo_->findData(controllerData.valid ? controllerData.controller_mode : 0);
-            const int selected = controllerData.valid && controllerData.controller_mode<0?-1:modeIndex >= 0 ? modeIndex : 0;
+            const int selected = modeIndex;
             if (controller_mode_combo_->currentIndex() != selected) controller_mode_combo_->setCurrentIndex(selected);
         }
     }
@@ -3931,7 +3847,7 @@ void TemperatureControllerPanel::updateData(const VaporView::TemperatureControll
             ? QString::number(controllerData.internal_temperature_c, 'f', 0)
             : QStringLiteral("---"));
     }
-    if (sample.valid)
+    if (controllerData.valid)
     {
         const double sampleTimeSeconds = recordedSeconds >= 0 ? recordedSeconds : localClockSeconds();
         for (int i = 0; i < static_cast<int>(measured_temperature_history_.size()); ++i)
@@ -3957,44 +3873,17 @@ void TemperatureControllerPanel::updateData(const VaporView::TemperatureControll
         }
     }
     else if (sample.direct) last_temperature_timestamp_ = {};
-    for (int i = 0; i < 2; ++i) {
-        const auto& channel = sample.channels[i];
-        const bool valid = sample.direct ? sample.endpoints[i].valid
-            : sample.valid && (!dual_tec103_ || std::isfinite(channel.measured_temperature_c));
-        updateChannelData(i, channel, valid);
-    }
-    updateTemperaturePlots();
-}
-
-void TemperatureControllerPanel::updateTemperaturePlotView()
-{
-    const bool multiple = dual_tec103_ && temperature_plot_view_button_->isChecked();
-    const QString hint = multiple
-        ? (is_english_ ? QStringLiteral("Show selected TEC103") : QStringLiteral("切换为单设备视图"))
-        : (is_english_ ? QStringLiteral("Show both TEC103 devices") : QStringLiteral("切换为双设备视图"));
-    VaporView::Ground::Widgets::updateTemperaturePlotViewButton(temperature_plot_view_button_, hint);
-    temperature_plot_view_button_->setVisible(dual_tec103_);
-    in_situ_plot_label_->setVisible(multiple);
-    remote_plot_label_->setVisible(multiple);
-    remote_temperature_plot_->setVisible(multiple);
-    static_cast<QGridLayout *>(temperature_plot_container_->layout())->setColumnStretch(1, multiple ? 1 : 0);
+    updateChannelData(0, sample.channels[0], controllerData.valid &&
+        (sample.direct || std::isfinite(sample.channels[0].measured_temperature_c)));
     updateTemperaturePlots();
 }
 
 void TemperatureControllerPanel::updateTemperaturePlots()
 {
-    const bool multiple = dual_tec103_ && temperature_plot_view_button_->isChecked();
-    const auto updatePlot = [this](TemperatureTrendPlotWidget *plot, int channelIndex) {
-        plot->setChannelIndex(channelIndex);
-        plot->setTargetTemperature(target_temperature_by_channel_[channelIndex]);
-        plot->setSamples(measured_temperature_history_[channelIndex]);
-        plot->setSampleTimes(measured_temperature_time_history_[channelIndex]);
-    };
-    updatePlot(temperature_plot_, multiple ? 0 : selected_channel_index_);
-    if (multiple)
-    {
-        updatePlot(remote_temperature_plot_, 1);
-    }
+    temperature_plot_->setChannelIndex(0);
+    temperature_plot_->setTargetTemperature(target_temperature_by_channel_[0]);
+    temperature_plot_->setSamples(measured_temperature_history_[0]);
+    temperature_plot_->setSampleTimes(measured_temperature_time_history_[0]);
 }
 
 void TemperatureControllerPanel::setCommandStatus(const QString& text, bool error)
@@ -4028,10 +3917,9 @@ namespace VaporView::Ground::Widgets
 {
 QString thermalEndpointLabel(bool dualTec103, int channel, bool english)
 {
-    if (!dualTec103)
-        return (english ? QStringLiteral("Channel %1") : QStringLiteral("通道%1")).arg(channel);
-    if (channel == 1) return english ? QStringLiteral("In situ") : QStringLiteral("原位");
-    return english ? QStringLiteral("Remote") : QStringLiteral("遥测");
+    if (channel != 1) return {};
+    if (!dualTec103) return english ? QStringLiteral("Channel 1") : QStringLiteral("通道1");
+    return english ? QStringLiteral("In situ") : QStringLiteral("原位");
 }
 
 

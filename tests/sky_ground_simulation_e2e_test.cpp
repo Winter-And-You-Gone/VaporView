@@ -1050,7 +1050,7 @@ int main(int argc, char **argv)
             require(reading.validity.measurement,"remote internal environment typed reading valid");internalSources.insert(reading.source);
         });
     QHash<quint16, VaporView::CommandAck> acks;
-    QHash<quint32, VaporView::DeviceOperationResponse> ai8Responses;
+    QHash<quint32, VaporView::DeviceOperationResponse> operationResponses;
 
     QObject::connect(&controller, &VaporView::Ground::Devices::RemoteSkyController::linkOpenChanged,
                      [&](bool open) { linkOpen = open; });
@@ -1079,7 +1079,7 @@ int main(int argc, char **argv)
                      });
     QObject::connect(&controller, &VaporView::Ground::Devices::RemoteSkyController::deviceOperationResponseReceived,
                      [&](const VaporView::DeviceOperationResponse& response) {
-                         ai8Responses.insert(response.request_id, response);
+                         operationResponses.insert(response.request_id, response);
                      });
 
     require(waitUntil([&]() {
@@ -1092,9 +1092,9 @@ int main(int argc, char **argv)
             "Ground RemoteSkyController connects to SkyCore TCP");
 
     quint16 seq = controller.requestSkyConfig();
-    require(waitUntil([&]() { return receivedConfig.contains(QStringLiteral("ai8_temperature_controller")); },
-                      &process),
-            "GetSkyConfig returns AI-8 section");
+    require(waitUntil([&]() { return receivedConfig.contains("ptb"); }, &process) &&
+            !receivedConfig.contains("lidar") && !receivedConfig.contains("tec103_remote") &&
+            !receivedConfig.contains("ai8_temperature_controller"), "GetSkyConfig excludes retired devices");
     require(receivedConfig.value(QStringLiteral("ptb")).toObject().value(QStringLiteral("source")).toString() ==
                 QStringLiteral("ptb210"),
             "initial pressure source returned");
@@ -1162,9 +1162,7 @@ int main(int argc, char **argv)
     require(receivedConfig.value(QStringLiteral("ptb")).toObject().value(QStringLiteral("baud")).toInt() == 9600 &&
                 receivedConfig.value(QStringLiteral("hc2a")).toObject().value(QStringLiteral("baud")).toInt() == 19200,
             "legacy internal sensor serial settings do not reach environmental instruments");
-    require(receivedConfig.value(QStringLiteral("ai8_temperature_controller")).toObject()
-                .value(QStringLiteral("slave_address")).toInt() == 7,
-            "GetSkyConfig reflects AI-8 slave address after apply");
+    require(!receivedConfig.contains("ai8_temperature_controller"), "apply ignores AI-8");
     require(!receivedConfig.value(QStringLiteral("epsilon")).toObject().contains(QStringLiteral("frequency_hz")),
             "post-apply GetSkyConfig still omits EPSILON single frequency");
     require(receivedConfig.value(QStringLiteral("epsilon")).toObject()
@@ -1177,10 +1175,10 @@ int main(int argc, char **argv)
                 return hasConnectedDevice(lastStatus, VaporView::SkyDeviceId::Epsilon) &&
                        hasConnectedDevice(lastStatus, VaporView::SkyDeviceId::Ptb) &&
                        hasConnectedDevice(lastStatus, VaporView::SkyDeviceId::Hc2a) &&
-                       hasConnectedDevice(lastStatus, VaporView::SkyDeviceId::Lidar) &&
+               !hasConnectedDevice(lastStatus, VaporView::SkyDeviceId::Lidar) &&
                        hasConnectedDevice(lastStatus, VaporView::SkyDeviceId::Tec103InSitu) &&
-                       hasConnectedDevice(lastStatus, VaporView::SkyDeviceId::Tec103Remote) &&
-                       hasConnectedDevice(lastStatus, VaporView::SkyDeviceId::Ai8TemperatureController) &&
+               !hasConnectedDevice(lastStatus, VaporView::SkyDeviceId::Tec103Remote) &&
+               !hasConnectedDevice(lastStatus, VaporView::SkyDeviceId::Ai8TemperatureController) &&
                        hasConnectedDevice(lastStatus, VaporView::SkyDeviceId::WaveTcp);
             }, &process, 10000),
             "all formal Sky devices report connected simulated data");
@@ -1189,9 +1187,9 @@ int main(int argc, char **argv)
                        (lastBasic.validity_flags & VaporView::BasicHasPressure) &&
                        (lastBasic.validity_flags & VaporView::BasicHasHumidity) &&
                        rd105Count > 0 && lastRd105.valid &&
-                       ai8Count > 0 && lastAi8.valid && lastAi8.controlStatesValid;
+               ai8Count == 0 && !lastAi8.valid && !(lastBasic.validity_flags & VaporView::BasicHasLidar);
             }, &process, 10000),
-            "Ground receives basic, RD105, and AI-8 telemetry");
+            "Ground receives environmental and TEC103 samples only");
     seq=controller.sendCommand(VaporView::CommandId::DisconnectDevice,
         VaporView::TelemetryCodec::serializeDeviceCommand(VaporView::SkyDeviceId::Bmp390));
     require(waitUntil([&]{return acks.contains(seq)&&controller.deviceState(VaporView::SkyDeviceId::Bmp390)==VaporView::DeviceState::Disconnected;},&process),
@@ -1221,37 +1219,18 @@ int main(int argc, char **argv)
     require(waitUntil([&]{return acks.contains(seq)&&controller.deviceState(VaporView::SkyDeviceId::Bmp390)==VaporView::DeviceState::Connected;},&process),
         "individual internal bridge reconnect uses its own retained Sky configuration");
 
-    for (int i : {0, 1}) {
-        const auto id = i ? VaporView::SkyDeviceId::Tec103Remote : VaporView::SkyDeviceId::Tec103InSitu;
-        const auto peer = i ? VaporView::SkyDeviceId::Tec103InSitu : VaporView::SkyDeviceId::Tec103Remote;
-        const auto before = lastRd105.channels[1 - i].sample_time_us;
-        seq = controller.sendCommand(VaporView::CommandId::DisconnectDevice,
-            VaporView::TelemetryCodec::serializeDeviceCommand(id));
-        require(waitUntil([&] {
-            return acks.contains(seq) && acks.value(seq).error_code == VaporView::CommandErrorCode::Ok &&
-                controller.deviceState(id) == VaporView::DeviceState::Disconnected &&
-                controller.deviceState(peer) == VaporView::DeviceState::Connected &&
-                lastRd105.direct && !lastRd105.endpoints[i].valid && lastRd105.endpoints[1 - i].valid &&
-                !lastRd105.channels[i].sample_time_us && lastRd105.channels[1 - i].sample_time_us > before &&
-                !controller.lastDeviceDataMs(id);
-        }, &process), "disconnecting either TEC103 clears its sample while its peer continues");
-        seq = controller.sendCommand(VaporView::CommandId::ConnectDevice,
-            VaporView::TelemetryCodec::serializeDeviceCommand(id));
-        require(waitUntil([&] {
-            return acks.contains(seq) && acks.value(seq).error_code == VaporView::CommandErrorCode::Ok &&
-                controller.deviceState(id) == VaporView::DeviceState::Connected &&
-                lastRd105.endpoints[0].valid && lastRd105.endpoints[1].valid &&
-                lastRd105.channels[i].sample_time_us && controller.lastDeviceDataMs(id);
-        }, &process), "both TEC103s can independently rejoin the direct Sky link");
+    for (auto id : {VaporView::SkyDeviceId::Tec103Remote, VaporView::SkyDeviceId::Lidar, VaporView::SkyDeviceId::Ai8TemperatureController}) {
+        seq = controller.sendCommand(VaporView::CommandId::ConnectDevice, VaporView::TelemetryCodec::serializeDeviceCommand(id));
+        require(seq == 0 && !acks.contains(seq), "retired commands are rejected before TCP transmission");
     }
 
     for (const auto command : {VaporView::CommandId::DisconnectDevice, VaporView::CommandId::ConnectDevice}) {
         const bool connected = command == VaporView::CommandId::ConnectDevice;
-        for (const auto id : {VaporView::SkyDeviceId::Tec103InSitu, VaporView::SkyDeviceId::Tec103Remote}) {
+        for (const auto id : {VaporView::SkyDeviceId::Tec103InSitu}) {
             seq = controller.sendCommand(command, VaporView::TelemetryCodec::serializeDeviceCommand(id));
             require(waitUntil([&] {
                 return acks.contains(seq) && acks.value(seq).error_code == VaporView::CommandErrorCode::Ok &&
-                    lastRd105.endpoints[id == VaporView::SkyDeviceId::Tec103Remote].valid == connected;
+                       lastRd105.endpoints[0].valid == connected && !lastRd105.endpoints[1].valid;
             }, &process), "each TEC103 transition sends a snapshot even when the last sample is lost");
         }
         require(lastRd105.direct && lastRd105.valid == connected,
@@ -1283,9 +1262,9 @@ int main(int argc, char **argv)
     epsilonPacketRates.packet_rate_signature = QStringLiteral("40=250;50=100;5C=10");
     quint32 requestId = controller.configureEpsilonPacketRates(epsilonPacketRates);
     require(requestId != 0 &&
-                waitUntil([&]() { return ai8Responses.contains(requestId); }, &process),
+                waitUntil([&]() { return operationResponses.contains(requestId); }, &process),
             "EPSILON remote packet-rate operation returns response");
-    require(ai8Responses.value(requestId).error_code == VaporView::CommandErrorCode::Ok,
+    require(operationResponses.value(requestId).error_code == VaporView::CommandErrorCode::Ok,
             "EPSILON remote packet-rate operation succeeds");
     require(controller.deviceOperationSupport() ==
                 VaporView::Ground::Devices::DeviceOperationSupport::Supported,
@@ -1297,9 +1276,9 @@ int main(int argc, char **argv)
     leverArm.z_m = 0.75;
     requestId = controller.configureEpsilonMainAntennaLeverArm(leverArm);
     require(requestId != 0 &&
-                waitUntil([&]() { return ai8Responses.contains(requestId); }, &process),
+                waitUntil([&]() { return operationResponses.contains(requestId); }, &process),
             "EPSILON remote lever-arm operation returns response");
-    require(ai8Responses.value(requestId).error_code == VaporView::CommandErrorCode::Ok,
+    require(operationResponses.value(requestId).error_code == VaporView::CommandErrorCode::Ok,
             "EPSILON remote lever-arm operation succeeds");
 
     VaporView::EpsilonRtcmInputOperation rtcmInput;
@@ -1308,9 +1287,9 @@ int main(int argc, char **argv)
     rtcmInput.forward_baud = 230400;
     requestId = controller.configureEpsilonRtcmInput(rtcmInput);
     require(requestId != 0 &&
-                waitUntil([&]() { return ai8Responses.contains(requestId); }, &process),
+                waitUntil([&]() { return operationResponses.contains(requestId); }, &process),
             "EPSILON remote RTCM input operation returns response");
-    require(ai8Responses.value(requestId).error_code == VaporView::CommandErrorCode::Ok,
+    require(operationResponses.value(requestId).error_code == VaporView::CommandErrorCode::Ok,
             "EPSILON remote RTCM input operation succeeds");
 
     const QByteArray rtcmBytes = QByteArray::fromHex("D30000123456");
@@ -1328,130 +1307,7 @@ int main(int argc, char **argv)
             }, &process, 10000),
             "SkyCore receives RTCM correction data over the telemetry link");
 
-    VaporView::Ai8TemperatureControllerProtocol::Selection ai8Selection;
-    ai8Selection.channel = 3;
-    ai8Selection.inputGroup = 2;
-    ai8Selection.outputGroup = 2;
-    requestId = controller.readAi8Page(
-        VaporView::Ai8TemperatureControllerProtocol::Page::Channel, ai8Selection);
-    require(requestId != 0 &&
-                waitUntil([&]() { return ai8Responses.contains(requestId); }, &process),
-            "AI-8 remote page read returns response");
-    require(ai8Responses.value(requestId).error_code == VaporView::CommandErrorCode::Ok,
-            "AI-8 remote page read succeeds");
-    require(controller.deviceOperationSupport() ==
-                VaporView::Ground::Devices::DeviceOperationSupport::Supported,
-            "AI-8 remote operation capability is learned from the response");
-    VaporView::Ai8TemperatureControllerProtocol::PageData ai8Page;
-    require(VaporView::TelemetryCodec::parseAi8PageData(
-                ai8Responses.value(requestId).payload, ai8Page) &&
-                std::fabs(ai8Page.channel.setpointC - 26.5) < 0.001,
-            "AI-8 remote page read returns simulation defaults");
-
-    ai8Page.channel.setpointC = 36.5;
-    requestId = controller.writeAi8Page(ai8Page);
-    require(requestId != 0 &&
-                waitUntil([&]() { return ai8Responses.contains(requestId); }, &process),
-            "AI-8 remote page write returns response");
-    VaporView::Ai8TemperatureControllerProtocol::PageData confirmedAi8Page;
-    require(ai8Responses.value(requestId).error_code == VaporView::CommandErrorCode::Ok &&
-                VaporView::TelemetryCodec::parseAi8PageData(
-                    ai8Responses.value(requestId).payload, confirmedAi8Page) &&
-                std::fabs(confirmedAi8Page.channel.setpointC - 36.5) < 0.001,
-            "AI-8 remote page write is confirmed by read-back");
-
-    requestId = controller.readAi8Page(
-        VaporView::Ai8TemperatureControllerProtocol::Page::Channel, ai8Selection);
-    require(requestId != 0 &&
-                waitUntil([&]() { return ai8Responses.contains(requestId); }, &process),
-            "AI-8 remote read-back returns response");
-    require(VaporView::TelemetryCodec::parseAi8PageData(
-                ai8Responses.value(requestId).payload, confirmedAi8Page) &&
-                std::fabs(confirmedAi8Page.channel.setpointC - 36.5) < 0.001,
-            "AI-8 remote read-back persists written value");
-
-    requestId = controller.readAi8Page(
-        VaporView::Ai8TemperatureControllerProtocol::Page::InputGroup, ai8Selection);
-    require(requestId != 0 &&
-                waitUntil([&]() { return ai8Responses.contains(requestId); }, &process),
-            "AI-8 remote input-group read returns response");
-    VaporView::Ai8TemperatureControllerProtocol::PageData inputPage;
-    require(ai8Responses.value(requestId).error_code == VaporView::CommandErrorCode::Ok &&
-                VaporView::TelemetryCodec::parseAi8PageData(
-                    ai8Responses.value(requestId).payload, inputPage),
-            "AI-8 remote input-group read succeeds");
-    inputPage.input.filter = 7;
-    requestId = controller.writeAi8Page(inputPage);
-    require(requestId != 0 &&
-                waitUntil([&]() { return ai8Responses.contains(requestId); }, &process),
-            "AI-8 remote input-group write returns response");
-    require(ai8Responses.value(requestId).error_code == VaporView::CommandErrorCode::Ok &&
-                VaporView::TelemetryCodec::parseAi8PageData(
-                    ai8Responses.value(requestId).payload, confirmedAi8Page) &&
-                confirmedAi8Page.input.filter == 7,
-            "AI-8 remote input-group write is confirmed by read-back");
-
-    requestId = controller.readAi8Page(
-        VaporView::Ai8TemperatureControllerProtocol::Page::OutputGroup, ai8Selection);
-    require(requestId != 0 &&
-                waitUntil([&]() { return ai8Responses.contains(requestId); }, &process),
-            "AI-8 remote output-group read returns response");
-    VaporView::Ai8TemperatureControllerProtocol::PageData outputPage;
-    require(ai8Responses.value(requestId).error_code == VaporView::CommandErrorCode::Ok &&
-                VaporView::TelemetryCodec::parseAi8PageData(
-                    ai8Responses.value(requestId).payload, outputPage),
-            "AI-8 remote output-group read succeeds");
-    outputPage.output.outputHighPercent = 101;
-    requestId = controller.writeAi8Page(outputPage);
-    require(requestId != 0 &&
-                waitUntil([&]() { return ai8Responses.contains(requestId); }, &process),
-            "AI-8 remote output-group write returns response");
-    require(ai8Responses.value(requestId).error_code == VaporView::CommandErrorCode::Ok &&
-                VaporView::TelemetryCodec::parseAi8PageData(
-                    ai8Responses.value(requestId).payload, confirmedAi8Page) &&
-                confirmedAi8Page.output.outputHighPercent == 101,
-            "AI-8 remote output-group write is confirmed by read-back");
-
-    requestId = controller.readAi8Page(
-        VaporView::Ai8TemperatureControllerProtocol::Page::Global, ai8Selection);
-    require(requestId != 0 &&
-                waitUntil([&]() { return ai8Responses.contains(requestId); }, &process),
-            "AI-8 remote global read returns response");
-    VaporView::Ai8TemperatureControllerProtocol::PageData globalPage;
-    require(ai8Responses.value(requestId).error_code == VaporView::CommandErrorCode::Ok &&
-                VaporView::TelemetryCodec::parseAi8PageData(
-                    ai8Responses.value(requestId).payload, globalPage),
-            "AI-8 remote global read succeeds");
-    globalPage.global.address = 7;
-    requestId = controller.writeAi8Page(globalPage);
-    require(requestId != 0 &&
-                waitUntil([&]() { return ai8Responses.contains(requestId); }, &process),
-            "AI-8 remote global write returns response");
-    require(ai8Responses.value(requestId).error_code == VaporView::CommandErrorCode::Ok &&
-                VaporView::TelemetryCodec::parseAi8PageData(
-                    ai8Responses.value(requestId).payload, confirmedAi8Page) &&
-                confirmedAi8Page.global.address == 7,
-            "AI-8 remote global write is confirmed by read-back");
-
-    auto invalidAi8Page = ai8Page;
-    invalidAi8Page.output.outputHighPercent = 106;
-    requestId = controller.writeAi8Page(invalidAi8Page);
-    require(requestId != 0 &&
-                waitUntil([&]() { return ai8Responses.contains(requestId); }, &process),
-            "AI-8 invalid remote write returns response");
-    require(ai8Responses.value(requestId).error_code == VaporView::CommandErrorCode::InvalidPayload,
-            "AI-8 invalid remote write is rejected");
-
-    requestId = controller.restoreAi8FactoryDefaults(
-        VaporView::Ai8TemperatureControllerProtocol::Page::Channel, ai8Selection);
-    require(requestId != 0 &&
-                waitUntil([&]() { return ai8Responses.contains(requestId); }, &process),
-            "AI-8 simulation factory reset returns response");
-    require(ai8Responses.value(requestId).error_code == VaporView::CommandErrorCode::Ok &&
-                VaporView::TelemetryCodec::parseAi8PageData(
-                    ai8Responses.value(requestId).payload, confirmedAi8Page) &&
-                std::fabs(confirmedAi8Page.channel.setpointC - 26.5) < 0.001,
-            "AI-8 simulation factory reset restores defaults");
+    require(ai8Count == 0, "no AI-8 frames during device operations and RTK forwarding");
 
     controller.close();
     QTemporaryDir groundUiTempDir;
@@ -1508,7 +1364,7 @@ int main(int argc, char **argv)
         }
     }
     require(groundUiResultText.startsWith("PASS\n"),
-            "VaporView Ground UI E2E remote EPSILON, RTCM, RD105, and AI-8 paths pass");
+            "VaporView Ground UI E2E remote EPSILON, RTCM, and TEC103 paths pass");
 
     linkOpen = false;
     require(waitUntil([&]() {
@@ -1552,9 +1408,7 @@ int main(int argc, char **argv)
     require(receivedConfig.value(QStringLiteral("hc2a")).toObject().value(QStringLiteral("source")).toString() ==
                 QStringLiteral("hc2a"),
             "Restarted SkyCore reloads saved humidity source");
-    require(receivedConfig.value(QStringLiteral("ai8_temperature_controller")).toObject()
-                .value(QStringLiteral("port")).toString() == QStringLiteral("/dev/test-ai8-updated"),
-            "Restarted SkyCore reloads saved AI-8 config");
+    require(!receivedConfig.contains("ai8_temperature_controller"), "restart cannot restore AI-8");
     const QJsonObject restartedEpsilon =
         receivedConfig.value(QStringLiteral("epsilon")).toObject();
     const QJsonObject restartedRtcm =

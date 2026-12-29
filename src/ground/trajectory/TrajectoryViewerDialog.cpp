@@ -3418,7 +3418,7 @@ TrajectoryViewerDialog::TrajectoryViewerDialog(QWidget *parent, bool embedded)
         VaporView::migrateLegacyApplicationConfig();
         QSettings applicationSettings = VaporView::applicationConfigSettings();
         applicationSettings.beginGroup(QStringLiteral("TrajectoryViewer"));
-        QSettings userSettings("VaporView", "TrajectoryViewer");
+        QSettings userSettings("VaporViewImprove", "TrajectoryViewer");
         const QString tiandituKey = applicationSettings.value(tiandituKeySettingKey()).toString().trimmed();
         tianditu_key_edit_->setText(tiandituKey);
         mapWidget->setTianDiTuKey(tiandituKey);
@@ -3568,7 +3568,7 @@ void TrajectoryViewerDialog::applyMapSourceSelection(int index)
 
     mapWidget->setTianDiTuKey(tiandituKey);
     mapWidget->setTileProvider(selectedProvider);
-    QSettings userSettings("VaporView", "TrajectoryViewer");
+    QSettings userSettings("VaporViewImprove", "TrajectoryViewer");
     VaporView::setPersistentSetting(userSettings, tileProviderSettingKey(), tileProviderKey(selectedProvider));
 
     if (missingTiandituKey)

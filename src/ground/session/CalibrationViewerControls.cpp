@@ -67,7 +67,7 @@ CalibrationViewerControls::CalibrationViewerControls(QString filename, Calibrati
 {
     const QDir dir = QFileInfo(filename).absoluteDir();
     directories_ = {dir.filePath("evidence"), dir.absolutePath(), QDir(CalibrationFileStore().directory()).filePath("evidence")};
-    const auto lastDirectory = QSettings("VaporView", "SessionViewer").value("calibration_evidence_directory").toString();
+    const auto lastDirectory = QSettings("VaporViewImprove", "SessionViewer").value("calibration_evidence_directory").toString();
     if (!lastDirectory.isEmpty()) directories_.append(lastDirectory);
     directories_.removeDuplicates();
     auto *layout = new QVBoxLayout(this);
@@ -114,7 +114,7 @@ void CalibrationViewerControls::setEvidenceDirectory(const QString& directory)
     directories_.removeAll(directory);
     directories_.prepend(directory);
     indices_.clear();
-    QSettings settings("VaporView", "SessionViewer");
+    QSettings settings("VaporViewImprove", "SessionViewer");
     setPersistentSetting(settings, QStringLiteral("calibration_evidence_directory"), directory);
     selectCycle();
 }
@@ -130,8 +130,8 @@ void CalibrationViewerControls::setEnglish(bool english)
     for (int i = 0; i < project_.stages.size(); ++i)
         stage_->addItem(QString(english ? "Stage %1 · %2 %3" : "阶段 %1 · 标气 %2 %3")
             .arg(i + 1).arg(project_.stages[i].concentration).arg(project_.stageUnit()));
-    for (int nm : project_.wavelengths())
-        wave_->addItem(WaterCalibrationUnits::opticalChannel(nm == 1368 ? 0 : 1, english), nm);
+    if (project_.wavelengths().contains(1368))
+        wave_->addItem(WaterCalibrationUnits::opticalChannel(0, english), 1368);
     stage_->setVisible(stage_->count() > 0);
     stage_->setCurrentIndex(std::max(previousStage, 0));
     wave_->setCurrentIndex(std::max(previousWave, 0));
@@ -155,7 +155,8 @@ void CalibrationViewerControls::selectStage()
     summary_->setText(details.join("   ·   "));
     const int stage = stage_->currentIndex();
     const auto *current = stage >= 0 ? &project_.stages.at(stage) : nullptr;
-    rows_ = current ? current->samples.value(wave) : QVector<PeakRecord>{};
+    rows_ = current && wave == 1368 ? current->samples.value(wave) : QVector<PeakRecord>{};
+    rows_.removeIf([](const PeakRecord& row) { return row.feature.channel != 0x30; });
     QVector<float> peaks;
     QVector<quint64> times;
     QVector<double> temperatures, humidity, pressures;

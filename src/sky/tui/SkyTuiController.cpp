@@ -165,25 +165,19 @@ QList<SkyTuiCommandItem> SkyTuiController::commandPalette() const
         {QStringLiteral("/overview"), QStringLiteral("打开设备总览")},
         {QStringLiteral("/home"), QStringLiteral("返回天空端首页")},
         {QStringLiteral("/status"), QStringLiteral("查看天空端运行状态、记录状态和链路统计")},
-        {QStringLiteral("/devices"), QStringLiteral("查看 EPSILON/PTB/HC2A/SDFM300/TEC103/AI-8/Wave TCP 设备状态")},
-        {QStringLiteral("/connect epsilon"), QStringLiteral("请求天空端连接 EPSILON")},
-        {QStringLiteral("/disconnect epsilon"), QStringLiteral("请求天空端断开 EPSILON")},
-        {QStringLiteral("/reconnect epsilon"), QStringLiteral("请求天空端重连 EPSILON")},
+        {QStringLiteral("/devices"), QStringLiteral("查看 组合导航/PTB/HC2A/TEC103/Wave TCP 设备状态")},
+        {QStringLiteral("/connect bt982-k2"), QStringLiteral("请求天空端连接 组合导航 (BT982-K2/EPSILON)")},
+        {QStringLiteral("/disconnect bt982-k2"), QStringLiteral("请求天空端断开 组合导航 (BT982-K2/EPSILON)")},
+        {QStringLiteral("/reconnect bt982-k2"), QStringLiteral("请求天空端重连 组合导航 (BT982-K2/EPSILON)")},
         {QStringLiteral("/connect ptb"), QStringLiteral("请求天空端连接 PTB 气压计")},
         {QStringLiteral("/disconnect ptb"), QStringLiteral("请求天空端断开 PTB 气压计")},
         {QStringLiteral("/reconnect ptb"), QStringLiteral("请求天空端重连 PTB 气压计")},
         {QStringLiteral("/connect hc2a"), QStringLiteral("请求天空端连接 HC2A 温湿度计")},
         {QStringLiteral("/disconnect hc2a"), QStringLiteral("请求天空端断开 HC2A 温湿度计")},
         {QStringLiteral("/reconnect hc2a"), QStringLiteral("请求天空端重连 HC2A 温湿度计")},
-        {QStringLiteral("/connect lidar"), QStringLiteral("请求天空端连接激光测距模块")},
-        {QStringLiteral("/disconnect lidar"), QStringLiteral("请求天空端断开激光测距模块")},
-        {QStringLiteral("/reconnect lidar"), QStringLiteral("请求天空端重连激光测距模块")},
-        {QStringLiteral("/connect rd105"), QStringLiteral("请求天空端连接 TEC103 温控器")},
-        {QStringLiteral("/disconnect rd105"), QStringLiteral("请求天空端断开 TEC103 温控器")},
-        {QStringLiteral("/reconnect rd105"), QStringLiteral("请求天空端重连 TEC103 温控器")},
-        {QStringLiteral("/connect ai8"), QStringLiteral("请求天空端连接 AI-8288 八路温控器")},
-        {QStringLiteral("/disconnect ai8"), QStringLiteral("请求天空端断开 AI-8288 八路温控器")},
-        {QStringLiteral("/reconnect ai8"), QStringLiteral("请求天空端重连 AI-8288 八路温控器")},
+        {QStringLiteral("/connect tec103"), QStringLiteral("请求天空端连接 TEC103 温控器")},
+        {QStringLiteral("/disconnect tec103"), QStringLiteral("请求天空端断开 TEC103 温控器")},
+        {QStringLiteral("/reconnect tec103"), QStringLiteral("请求天空端重连 TEC103 温控器")},
         {QStringLiteral("/connect wave"), QStringLiteral("请求天空端连接二次谐波 TCP 波形源")},
         {QStringLiteral("/disconnect wave"), QStringLiteral("请求天空端断开二次谐波 TCP 波形源")},
         {QStringLiteral("/reconnect wave"), QStringLiteral("请求天空端重连二次谐波 TCP 波形源")},
@@ -211,7 +205,8 @@ QStringList SkyTuiController::helpLines() const
         QStringLiteral("  devices, /devices              # 查看设备状态"),
         QStringLiteral("  /device overview, /overview    # 打开设备总览页面"),
         QStringLiteral("  /home                          # 返回首页"),
-        QStringLiteral("  connect <device>               # 连接设备：epsilon/ptb/hc2a/lidar/rd105/ai8/wave/all"),
+        QStringLiteral("  connect <device>               # 连接设备：bt982-k2/epsilon/ptb/hc2a/tec103/wave/all"),
+        QStringLiteral("  FPGA 中继使用 all，导航型号由配置指定"),
         QStringLiteral("  disconnect <device>            # 断开设备"),
         QStringLiteral("  reconnect <device>             # 重连设备"),
         QStringLiteral("  record start|pause|stop        # 控制天空端本地记录"),
@@ -227,7 +222,7 @@ QStringList SkyTuiController::helpLines() const
 bool SkyTuiController::parseDeviceName(const QString& name, SkyDeviceId& id) const
 {
     const QString key = name.toLower();
-    if (key == QStringLiteral("epsilon"))
+    if (key == QStringLiteral("bt982-k2") || key == QStringLiteral("bt982") || key == QStringLiteral("epsilon"))
     {
         id = SkyDeviceId::Epsilon;
     }
@@ -239,24 +234,12 @@ bool SkyTuiController::parseDeviceName(const QString& name, SkyDeviceId& id) con
     {
         id = SkyDeviceId::Hc2a;
     }
-    else if (key == QStringLiteral("lidar"))
-    {
-        id = SkyDeviceId::Lidar;
-    }
     else if (key == QStringLiteral("temperature") ||
              key == QStringLiteral("temperature_controller") ||
              key == QStringLiteral("temp") ||
-             key == QStringLiteral("rd105"))
+             key == QStringLiteral("tec103") || key == QStringLiteral("rd105"))
     {
         id = SkyDeviceId::TemperatureController;
-    }
-    else if (key == QStringLiteral("ai8") ||
-             key == QStringLiteral("ai-8") ||
-             key == QStringLiteral("ai8288") ||
-             key == QStringLiteral("ai-8288") ||
-             key == QStringLiteral("ai8_temperature_controller"))
-    {
-        id = SkyDeviceId::Ai8TemperatureController;
     }
     else if (key == QStringLiteral("wave") || key == QStringLiteral("wavetcp") || key == QStringLiteral("tcp"))
     {
@@ -292,7 +275,7 @@ SkyTuiCommandResult SkyTuiController::handleDeviceCommand(const QString& action,
     SkyDeviceId id = SkyDeviceId::All;
     if (!parseDeviceName(deviceName, id))
     {
-        result.messages << QStringLiteral("设备名无效。可用：epsilon、ptb、hc2a、lidar、rd105、ai8、wave、all。");
+        result.messages << QStringLiteral("设备名无效。可用：bt982-k2、epsilon、ptb、hc2a、tec103、wave、all。");
         return result;
     }
 
@@ -311,7 +294,7 @@ SkyTuiCommandResult SkyTuiController::handleDeviceCommand(const QString& action,
     if (action == QStringLiteral("reconnect")) seq = client_->reconnectDevice(id);
 
     result.messages << QStringLiteral("%1 %2: %3")
-                           .arg(action, skyDeviceIdName(id), seq != 0 ? QStringLiteral("已发送") : QStringLiteral("发送失败"));
+                           .arg(action, id == SkyDeviceId::Epsilon ? QStringLiteral("组合导航") : skyDeviceIdName(id), seq != 0 ? QStringLiteral("已发送") : QStringLiteral("发送失败"));
     return result;
 }
 
@@ -391,7 +374,7 @@ QStringList SkyTuiController::statusLines() const
         QStringLiteral("记录状态：%1").arg(recordingStateText(status.recording_state)),
         QStringLiteral("会话：%1").arg(status.session_name.isEmpty() ? QStringLiteral("-") : status.session_name),
         QStringLiteral("剩余磁盘：%1 B").arg(status.disk_free_bytes),
-        QStringLiteral("基础遥测频率：%1 Hz").arg(status.telemetry_basic_rate_hz),
+        QStringLiteral("基础数传频率：%1 Hz").arg(status.telemetry_basic_rate_hz),
         QStringLiteral("特征值频率：%1 Hz").arg(status.feature_rate_hz),
         QStringLiteral("波形频率：%1 Hz").arg(status.waveform_rate_hz),
         QStringLiteral("Wave TCP 实际频率：%1 Hz").arg(status.wave_tcp_actual_rate_hz, 0, 'f', 1),
@@ -414,7 +397,7 @@ QStringList SkyTuiController::deviceLines() const
     for (const DeviceStatusItem& item : status.devices)
     {
         lines << QStringLiteral("%1：%2  接收=%3  错误=%4  最近数据(us)=%5  错误码=%6")
-                     .arg(skyDeviceIdName(item.device_id),
+                     .arg(item.device_id == SkyDeviceId::Epsilon ? QStringLiteral("组合导航") : skyDeviceIdName(item.device_id),
                           deviceStateText(item.state))
                      .arg(item.rx_count)
                      .arg(item.error_count)

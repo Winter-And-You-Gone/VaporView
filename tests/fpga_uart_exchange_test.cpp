@@ -78,6 +78,8 @@ public:
             } else if (command.header.message == 0xfe) {
                 payload.append(reinterpret_cast<const char*>(command.payload.data()), qsizetype(command.payload.size()));
             } else if (command.header.message == 12) {
+                require(command.header.source==0x47 && command.payload.size()==8 && word(command.payload,0)==2
+                    && word(command.payload,4)==0,"only the explicit zero-value STOP bypasses this UART lease");
                 ++motorSafetyWrites;
             }
             replies.append(response(command, payload));
@@ -185,11 +187,11 @@ void exactResponseAndBurst()
     Fixture f;
     f.wire->deviceReply = "OK:FPV=4370@";
     f.wire->secondReply = QByteArray("\r\n\0", 3);
-    const auto result = run(f, request(2));
+    const auto result = run(f, request(1));
     require(result.value("ok").toBool(), "delayed multi-part UART reply succeeds");
     require(QByteArray::fromBase64(result.value("data").toString().toLatin1())
         == QByteArray("OK:FPV=4370@\r\n\0", 15), "raw response retains optional colon, CRLF and trailing NUL");
-    require(f.wire->lastBase == 0x6900 && f.wire->tx == "FPV=?@", "physical channel 2 selects LC1 without editing instrument bytes");
+    require(f.wire->lastBase == 0x6800 && f.wire->tx == "FPV=?@", "physical channel 1 selects LC0 without editing instrument bytes");
     require(f.wire->txTransfers == 1 && f.wire->maxTxFrames == 6, "all TX bytes share a single Bulk OUT before ACKs");
     require(f.wire->popCount == 15, "each response byte is popped exactly once");
 }
@@ -295,9 +297,12 @@ void safetyTrafficAndReadTimeout()
 {
     Fixture f;
     f.wire->dropTxAck = true;
-    QTimer::singleShot(30, &f.session, [&] { require(f.session.motorSafetyAction(5) != 0, "motor heartbeat bypasses UART burst lease"); });
+    QTimer::singleShot(30, &f.session, [&] {
+        require(!f.session.motorSafetyAction(5), "motor heartbeat stays disabled during UART burst");
+        require(f.session.motorSafetyAction(2) != 0, "emergency STOP bypasses UART burst lease");
+    });
     run(f, request(1, 200));
-    require(f.wire->motorSafetyWrites == 1, "motor heartbeat is delivered during an outstanding burst");
+    require(f.wire->motorSafetyWrites == 1, "emergency STOP is delivered during an outstanding burst");
     f.wire->fifo.clear(); f.wire->fifo.append('a'); f.wire->dropPopReply = true;
     int timeouts = 0;
     QObject::connect(&f.session, &FpgaDeviceSession::commandTimedOut,

@@ -27,7 +27,7 @@ inline QString recordSession(const QString& base, int peak, bool faults = false,
     check(recorder.start(options),"start software-test Session"); const auto directory=recorder.status().sessionDirectory;
     const auto initialFeatures=Ground::SessionWaveformFeatures::read(directory);
     check(initialFeatures.success&&initialFeatures.records.isEmpty(),"empty active Session waits for its first cycle without a parse error");
-    for (quint16 channel : {0x30,0x31}) for(int cycle=0;cycle<(faults?4:1);++cycle) {
+    for (quint16 channel : {0x30}) for(int cycle=0;cycle<(faults?4:1);++cycle) {
         const int channelPeak=channel==0x30&&infraredPeak?infraredPeak:peak;
         FpgaWave::CompletedStream wave; wave.source=channel;wave.message=0x1001;wave.schema=2;wave.format=0;
         wave.cycleId=quint32(cycle);wave.rate=10000;wave.totalPoints=3;wave.bytesPerPoint=8;
@@ -42,7 +42,7 @@ inline QString recordSession(const QString& base, int peak, bool faults = false,
     QElapsedTimer wait;wait.start();bool visible=false;
     while(wait.elapsed()<3000){
         const auto features=Ground::SessionWaveformFeatures::read(directory);
-        if(features.success&&features.records.size()==(faults?8:2)){visible=true;break;}
+        if(features.success&&features.records.size()==(faults?4:1)){visible=true;break;}
         QThread::msleep(10);
     }
     check(visible,"complete features visible to live reader before recorder stops");

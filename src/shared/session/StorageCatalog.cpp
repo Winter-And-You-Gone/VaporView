@@ -222,7 +222,6 @@ QString describe(const QFileInfo& f, const QString& category, QStringList& detai
                 const auto meta = QJsonDocument::fromJson(file.read(length)).object();
                 const auto source = meta["source"].toInt();
                 if (source == 0x20 || source == 0x30) wavelengths << "1368 nm";
-                if (source == 0x21 || source == 0x31) wavelengths << "816 nm";
                 wavelengths.removeDuplicates();
                 const bool raw = meta["kind"] == "adc";
                 adc |= raw;
