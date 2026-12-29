@@ -18,6 +18,7 @@ struct FpgaControlConfig
     };
     struct Dlia {
         quint32 referenceMilliHz = 20000000, phase1 = 0, phase2 = 0;
+        // Zero requests one H1/H2 pair per actual ADC sample (DliaNative firmware only).
         quint32 outputRateHz = 10000, mode = 3, fragmentPoints = 256, cutoffHz = 1000;
     };
     struct Frontend { double voltsPerCode = 10.0 / 8388608.0; int polarity = 1; bool calibrated = false; };

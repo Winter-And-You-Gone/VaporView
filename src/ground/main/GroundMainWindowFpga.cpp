@@ -913,10 +913,9 @@ void MainWindow::setupFpgaControlPage()
     connect(page,&FpgaControlPage::simulationWaveformUpdated,this,&MainWindow::receiveFpgaWaveform);
     connect(page, &FpgaControlPage::waveformDisplayUpdated, this,
         [this](quint16 source, const QVector<QVector<double>> &samples,
-               const QStringList &components, const QString &detail, quint32 totalPoints, bool preview, quint64 sampleStride,
-               const QVector<int> &sampleIndices) {
+               const QStringList &components, const QString &detail, quint32 totalPoints, bool preview, quint64 sampleStride) {
             if (state_->tcp_wave_panel_)
-                state_->tcp_wave_panel_->setFpgaWaveform(source, samples, components, detail, totalPoints, preview, sampleStride, sampleIndices);
+                state_->tcp_wave_panel_->setFpgaWaveform(source, samples, components, detail, totalPoints, preview, sampleStride);
         });
     connect(page, &FpgaControlPage::secondHarmonicPeakReady, this,
         [this](quint16 source, quint32 cycleId, quint64 timestamp, double peak, bool preview, double rawPeak) {

@@ -322,6 +322,7 @@ private:
         regs_.clear();
         uart_ = {};
         extensions_ = ai8Parameters_ ? 0x3f : rd105_ ? 0x3b : hcd2Scan_ ? 0x2b : 0x29;
+        if(independentAdc_)extensions_|=FpgaExtensions::DliaNative;
         regs_ = {{0x4000,0x00200101},{0x4100,0x00210101},{0x4018,0x00011800},{0x4118,0x00011800},
             {0x5000,0x00300101},{0x5100,0x00310101},{0x5024,0x00040101},{0x5124,0x00040101},
             {0x6600,0x00460200},{0x0004,0},{0x7000,0x00500102},{0x7004,1},{0x8004,1},{0x002c,0xffffffff},{0x0030,0xffffffff},
@@ -432,6 +433,7 @@ private:
             regs_[0x5010 + offset] = defaults.dlia[ch].referenceMilliHz;
             regs_[0x501c + offset] = regs_[0x504c + offset] = defaults.dlia[ch].outputRateHz;
             regs_[0x5020 + offset] = defaults.dlia[ch].mode; regs_[0x5050 + offset] = 100;
+            regs_[0x5040+offset]=defaults.dlia[ch].fragmentPoints;
             regs_[0x5058+offset]=regs_[0x505c+offset]=1000;
         }
     }
@@ -705,7 +707,9 @@ private:
         if (source >= 0x30 && source <= 0x31) {
             const auto base = 0x5000 + (source - 0x30) * 0x100;
             const auto input=regs_.value(0x4014), output=regs_.value(base+0x1c);
-            if(!output || output>input/8)return 7;
+            const auto fragment=regs_.value(base+0x40);
+            if(!output && (!(extensions_&FpgaExtensions::DliaNative) || fragment<FpgaRates::NativeMinFragment || fragment>256))return 7;
+            if(output>input/8)return 7;
             if(sosPps_) {
                 const auto order=regs_.value(base+0x60);
                 if(order && ((regs_.value(base+0xf4)&0x38)!=0x38 || regs_.value(base+0xe0)!=input)) {
@@ -718,7 +722,8 @@ private:
                 regs_[base+0xec]=order?regs_.value(base+0xe4):regs_.value(base+0x58);
                 regs_[base+0xf4]=(regs_[base+0xf4]&~7u)|(order?1:0);++regs_[base+0xf8];
             }
-            regs_[base+0x50]=FpgaRates::ceilDiv(input,output);
+            if(!output)nativeFragment_[source-0x30]=fragment;
+            regs_[base+0x50]=output?FpgaRates::ceilDiv(input,output):1u;
             regs_[base+0x4c]=input/regs_[base+0x50];
             regs_[base+0x5c]=regs_[base+0x58];
         }
@@ -1048,36 +1053,30 @@ private:
         at<double>(ecef,8,(n+height)*std::cos(latitude)*std::sin(longitude));
         at<double>(ecef,16,(n*(1-0.00669437999014)+height)*std::sin(latitude)); epsilon(0x5d,ecef,ticks);
     }
-    void waveform(int ch, bool raw, const Sounding::Observation& air, quint64 ticks)
+    void waveform(int ch, bool raw, const Sounding::Observation& air, quint64 ticks, quint64 captured)
     {
         const quint32 offset = ch*0x100;
         const auto rate = regs_.value((raw ? 0x4014 : 0x504c)+offset);
         const auto scan=qMax(1u,regs_[0x2010+offset]);
-        quint64 points=quint64(rate)*1000/scan;
-        if(raw && sosPps_) {
-            // Carry fractional samples between cycles; never fabricate a truncated RAW cycle.
-            // 767 ADC clocks per 768 SYS ticks; retain the exact fraction across scans.
-            const bool independent=rate==FpgaRates::AdcIndependent;
-            const quint64 denominator=quint64(scan)*(independent?768u*50u:adcTicks_);
-            const auto samples=quint64(FpgaRates::Clock)*1000*(independent?767:1)+rawRemainder_[ch]%denominator;
-            points=samples/denominator;rawRemainder_[ch]=samples%denominator;
-            if(points>20480) {++regs_[0x701c];return;}
-        }
-        const auto total=quint32(qBound<quint64>(32,points,raw && sosPps_?20480:16384));
+        const bool native=!raw && regs_.value(0x5050+offset)==1;
+        const bool exact=native || (raw && sosPps_);
+        if(exact && (!captured || captured>FpgaRates::NativeCycleCapacity)) {++regs_[0x701c];return;}
+        const auto total=exact?quint32(captured):quint32(qBound<quint64>(32,quint64(rate)*1000/scan,16384));
+        const auto span=qMax(1u,total-1);
         const double peak = ch == 0 ? air.inSitu1368/Sounding::kSimulatedInSitu1368Slope : air.column816/Sounding::kSimulatedColumn816Slope;
         const bool random = mode_ == FpgaSimulatorDataMode::Random;
         const double center = 0.5 + (random ? 0.25 * Sounding::noise() : 0);
         const double sigma = (0.09 + 0.005*ch)*(0.65 + 0.35*air.pressurePa/101325);
         // An even-sized scan samples either side of the mathematical center. Keep the
-        // measured peak calibrated even at the minimum 32 points per scan.
-        const double nearest = std::round(center*(total-1))/(total-1);
+        // measured peak calibrated even for a short scan.
+        const double nearest = std::round(center*span)/span;
         const double sampledPeak = Sounding::secondHarmonic((nearest-center)/sigma);
         const double intensity = (200000 + ch * 8000) * (1 + (random ? 0.25 : 0.0002) * Sounding::noise());
         const double phase = regs_[0x2024+offset] * (2*pi/4294967296.0);
         const double ratio = double(regs_[0x201c+offset]) / qMax(1u,regs_[0x2010+offset]);
         const quint16 format = 0;
         const auto width = raw ? 4u : 8u;
-        const auto perFragment = 8160/width;
+        const auto perFragment = native ? nativeFragment_[ch] : 8160/width;
         const auto fragments = (total+perFragment-1)/perFragment;
         for (quint32 index=0; index<fragments; ++index) {
             if (missingCycle_ && index == 0) continue;
@@ -1087,7 +1086,7 @@ private:
             put16(p,quint16(index)); put16(p,quint16(fragments)); put32(p,first); put32(p,count);
             if (!raw) put32(p,width); put32(p,0);
             for (quint32 i=0;i<count;++i) {
-                const double u = double(first+i) / (total-1);
+                const double u = double(first+i) / span;
                 const double z = (u-center) / sigma;
                 if (raw) {
                     const double scan = 2*u - 1 - peak*Sounding::absorption(z);
@@ -1201,8 +1200,15 @@ private:
             if (!(regs_[4]&1)) continue;
             if((regs_[0x2004+offset]&1)&&(regs_[0x3004+offset]&1))regs_[0x3028+offset]+=regs_[0x202c+offset]/10;
             if(!(regs_[0x4004+offset]&1)||!(regs_[0x2004+offset]&1))continue;
-            if((regs_[0x5004+offset]&1)&&regs_[0x5020+offset]&&streamed(quint16(0x30+ch)))waveform(ch,false,air,ticks);
-            if((regs_[0x403c+offset]&1)&&(regs_[0x50]&(1u<<ch))&&streamed(quint16(0x20+ch)))waveform(ch,true,air,ticks);
+            // Advance the ADC clock once per scan, even if RAW upload is off.
+            const bool independent=regs_.value(0x4014+offset)==FpgaRates::AdcIndependent;
+            const auto scan=qMax(1u,regs_[0x2010+offset]);
+            const quint64 denominator=quint64(scan)*(independent?768u*50u:adcTicks_);
+            const quint64 samples=quint64(FpgaRates::Clock)*1000*(independent?767:1)+rawRemainder_[ch]%denominator;
+            const auto captured=samples/denominator;
+            rawRemainder_[ch]=samples%denominator;
+            if((regs_[0x5004+offset]&1)&&regs_[0x5020+offset]&&streamed(quint16(0x30+ch)))waveform(ch,false,air,ticks,captured);
+            if((regs_[0x403c+offset]&1)&&(regs_[0x50]&(1u<<ch))&&streamed(quint16(0x20+ch)))waveform(ch,true,air,ticks,captured);
         }
         missingCycle_ = false;
     }
@@ -1218,6 +1224,7 @@ private:
     quint32 sosWords_[2]{};
     quint32 adcTicks_=100;
     quint32 activeSpi_[2]{FpgaRates::SpiDefault,FpgaRates::SpiDefault};
+    quint32 nativeFragment_[2]{256,256};
     quint64 rawRemainder_[2]{};
     bool newRegister(quint32 address) const {
         const auto base=address&~255u,offset=address&255;

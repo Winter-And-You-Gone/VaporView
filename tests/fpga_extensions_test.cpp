@@ -13,7 +13,7 @@
 #include <QElapsedTimer>
 #include <QThread>
 #include <QTimer>
-#include <QDebug>
+#include <iostream>
 #include <QtEndian>
 #include <cmath>
 #include <complex>
@@ -32,7 +32,7 @@ QByteArray rtcm(int length) {
 }
 int main(int argc,char** argv) {
     QCoreApplication app(argc,argv);int errors=0;
-    const auto check=[&](bool ok,const char* text){if(!ok){qCritical()<<text;++errors;}};
+    const auto check=[&](bool ok,const char* text){if(!ok){std::cerr<<text<<std::endl;++errors;}};
     {
         const auto words=FpgaDliaSos::design(3,1000000,1250);
         check(words.size()==30 && words[0]==0x406d9806 && words[1]==0x300d0000 && words[2]==0x000080db,
@@ -110,13 +110,50 @@ int main(int argc,char** argv) {
             c.adcRateHz=1997395;serial.applyConfiguration(c,"adc");
             check(idle() && reg(0x4114)==1997395 && reg(0x5024)==0x40104,"independent bin threshold");
             serial.refresh();check(idle(),"independent profile accepted on refresh");
-            QSet<quint16> lanes;
-            QObject::connect(&serial,&FpgaDeviceController::adcCycleReady,&app,[&](quint64,const FpgaWave::CompletedStream& wave){
-                if(wave.complete && wave.rate==1997395 && (wave.totalPoints==19973 || wave.totalPoints==19974))lanes.insert(wave.source);
-            });
-            serial.setAcquisition(true,true,c);check(idle(),"start independent simulator");
-            serial.setRawEnabled(true);check(waitFor([&]{return lanes.size()==2 && !serial.busy();},5000),"both independent RAW cycles");
-            serial.setAcquisition(false);check(idle(),"stop independent simulator");
+            check(serial.extensions()&FpgaExtensions::DliaNative,"native firmware advertised");
+            c.dlia[0].outputRateHz=c.dlia[1].outputRateHz=0;
+            c.dlia[1].fragmentPoints=128;
+            auto bad=c;bad.dlia[1].fragmentPoints=127;
+            serial.applyConfiguration(bad,"dlia");
+            check(idle() && reg(0x501c)==100000,"reject undersized native fragment before applying either lane");
+            serial.applyConfiguration(c,"dlia");
+            check(idle() && !reg(0x501c) && reg(0x5050)==1 && reg(0x514c)==1997395,"native commit");
+            c.adcRateHz=1000000;serial.applyConfiguration(c,"adc");
+            check(idle() && reg(0x504c)==1000000 && reg(0x514c)==1000000,"both native rates follow ADC only");
+            c.adcRateHz=2000000;serial.applyConfiguration(c,"adc");
+            check(idle() && reg(0x504c)==1997395 && reg(0x5150)==1,"follow actual independent ADC, not request");
+            bad=c;bad.wms[0].scanMilliHz=50000;
+            serial.applyConfiguration(bad,"wms");
+            check(idle() && reg(0x2010)==100000,"reject scans above native frame capacity");
+            const auto checkNativeCycles=[&](quint32 rate) {
+                QHash<quint64,quint32> harmonics;
+                QSet<quint16> lanes;QSet<quint32> lengths;
+                QObject receiver;
+                QObject::connect(&serial,&FpgaDeviceController::harmonicCycleReady,&receiver,[&](quint64,const FpgaWave::CompletedStream& wave){
+                    check(wave.complete && wave.rate==rate && wave.dliaPoints.size()==wave.totalPoints
+                        && wave.pointBytes.size()==8*wave.totalPoints
+                        && (rate==1000000 ? wave.totalPoints==(wave.source==0x30?10000:20000) : (wave.totalPoints==19973 || wave.totalPoints==19974))
+                        && wave.fragmentPointCounts.value(0)==(wave.source==0x30?256:128),"full native H1/H2 reassembly");
+                    harmonics[(quint64(wave.cycleId)<<1)|(wave.source&1)]=wave.totalPoints;
+                });
+                QObject::connect(&serial,&FpgaDeviceController::adcCycleReady,&receiver,[&](quint64,const FpgaWave::CompletedStream& wave){
+                    const auto key=(quint64(wave.cycleId)<<1)|(wave.source&1);
+                    check(wave.complete && wave.rate==rate && wave.totalPoints==harmonics.value(key),"same ADC and H1/H2 count by channel and cycle");
+                    lanes.insert(wave.source);lengths.insert(wave.totalPoints);
+                });
+                serial.setAcquisition(true,false,c);check(idle(),"start independent simulator");
+                check(waitFor([&]{return harmonics.size()>=2;}),"native H1/H2 without RAW upload");
+                serial.setRawEnabled(true);check(waitFor([&]{return lanes.size()==2 && lengths.size()==2 && !serial.busy();},5000),"both native cycle lengths on dual ADC");
+                serial.setAcquisition(false);check(idle(),"stop independent simulator");
+            };
+            checkNativeCycles(1997395);
+            for(int ch=0;ch<2;++ch) {
+                serial.setWaveform(ch,false);check(idle(),"stop simulated scans before changing WMS");
+            }
+            c.adcRateHz=1000000;c.wms[1].scanMilliHz=50000;
+            serial.applyConfiguration(c);
+            check(idle() && reg(0x504c)==1000000 && reg(0x2110)==50000,"independent 100 and 50 Hz scans");
+            checkNativeCycles(1000000);
         }
         serial.disconnectDevice();
     }
@@ -164,6 +201,7 @@ int main(int argc,char** argv) {
         draft=c;draft.wms[0].updateRateHz=884957;fast.applyConfiguration(draft,"wms");
         draft=c;draft.adcRateHz=1500000;fast.applyConfiguration(draft,"adc");
         draft=c;draft.adcExpectedPoints[0]=20000;fast.applyConfiguration(draft,"adc");
+        draft=c;draft.dlia[0].outputRateHz=0;fast.applyConfiguration(draft,"dlia");
         draft=c;draft.dlia[0].outputRateHz=245099;fast.applyConfiguration(draft,"dlia");
         check(idle() && !writes,"unsupported rates, fixed points and builtin intermediate profiles rejected before writes");
         QSet<quint16> lanes;
@@ -651,5 +689,5 @@ int main(int argc,char** argv) {
         check(heartbeats>beforeTimeout && tx.count("TEC=?@")==1,"UART timeout neither revokes motor ownership nor retransmits the instrument query");
         operate({{"op","motor"},{"action",4},{"value",0}});heartbeat.stop();motorController.disconnectDevice();
     }
-    qInfo()<<"FPGA extension failures:"<<errors;return errors?1:0;
+    std::cout<<"FPGA extension failures: "<<errors<<std::endl;return errors?1:0;
 }

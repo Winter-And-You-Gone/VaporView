@@ -4,6 +4,8 @@
 
 namespace VaporView::FpgaRates {
 constexpr quint32 Clock = 100000000;
+constexpr quint32 NativeCycleCapacity = 20480;
+constexpr quint32 NativeMinFragment = 128;
 constexpr quint32 AdcMaxRequest = 2000000;
 constexpr quint32 AdcFast = Clock / 51;
 constexpr quint32 AdcIndependent = 1997395;

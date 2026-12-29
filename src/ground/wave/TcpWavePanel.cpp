@@ -1416,10 +1416,9 @@ public:
     const QVector<float> &samples() const { return samples_; }
 #endif
 
-    void setSamples(const QVector<float>& samples, qint64 frameWallMsecs = 0, const QVector<int> &indices = {})
+    void setSamples(const QVector<float>& samples, qint64 frameWallMsecs = 0)
     {
         samples_ = samples;
-        sample_indices_ = indices.size() == samples.size() ? indices : QVector<int>{};
         setProperty("sampleCount", samples_.size());
         if (samples_.isEmpty())
         {
@@ -1597,22 +1596,23 @@ protected:
             painter.setPen(QPen(QColor(30,155,220), 2));
             for (double x : {left,right}) painter.drawLine(QPointF(x,plotRect.top()), QPointF(x,plotRect.bottom()));
         }
-        const int span = sample_indices_.isEmpty() ? int(samples_.size()) : int(total_points_);
+        using VaporView::PlotSeriesRenderer::Sampling;
+        const auto sampling = sample_axis_ ? Sampling::AllPoints : Sampling::PixelExtrema;
+        const int span = int(samples_.size());
         const double dx = plotRect.width() / std::max(1, span - 1);
         const double dy = plotRect.height() / (double(maxValue) - minValue);
         const bool paired = !overlay.isEmpty() && overlay.size() == samples_.size();
         if (!paired || legend.before->isChecked()) {
             painter.setPen(QPen(appThemeColor(line_color_, theme.dark), overlay.isEmpty() ? 1.5 : 1.0));
             VaporView::PlotSeriesRenderer::drawLine(painter, samples_.size(), plotRect, [&](int i) {
-                const int index = sample_indices_.isEmpty() ? i : sample_indices_.at(i);
-                return QPointF(plotRect.left() + index * dx, plotRect.bottom() - (double(samples_.at(i)) - minValue) * dy);
-            });
+                return QPointF(plotRect.left() + i * dx, plotRect.bottom() - (double(samples_.at(i)) - minValue) * dy);
+            }, sampling);
         }
         if (paired && legend.after->isChecked()) {
             painter.setPen(QPen(appThemeColor(AppThemeColor::PlotSeriesWaveOrange, theme.dark), 1.7));
             VaporView::PlotSeriesRenderer::drawLine(painter, overlay.size(), plotRect, [&](int i) {
                 return QPointF(plotRect.left()+i*dx, plotRect.bottom()-(overlay[i]-minValue)*dy);
-            });
+            }, sampling);
         }
         if (marker >= 0 && marker < samples_.size()) {
             painter.setPen(QPen(QColor(220,65,90), 2));
@@ -1651,7 +1651,6 @@ private:
 
     AppThemeColor line_color_;
     QVector<float> samples_;
-    QVector<int> sample_indices_;
     qint64 frame_wall_msecs_ = 0;
     int sample_axis_max_intervals_ = 4;
     bool sample_axis_ = false;
@@ -3013,12 +3012,11 @@ void TcpWavePanel::setFpgaAcquisitionState(bool available, bool busy, bool acqui
 }
 
 void TcpWavePanel::setFpgaWaveform(quint16 source, const QVector<QVector<double>> &samples,
-                                  const QStringList &components, const QString &detail, quint32 totalPoints, bool preview, quint64 sampleStride,
-                                  const QVector<int> &sampleIndices)
+                                  const QStringList &components, const QString &detail, quint32 totalPoints, bool preview, quint64 sampleStride)
 {
     if (source != 0x20 && source != 0x21 && source != 0x30 && source != 0x31) return;
     const auto previousCount = fpga_waves_[source].totalPoints;
-    fpga_waves_[source] = {samples, components, detail, totalPoints, sampleStride, preview, sampleIndices};
+    fpga_waves_[source] = {samples, components, detail, totalPoints, sampleStride, preview};
     if (source >= 0x30 && previousCount != totalPoints) refreshTrendWindows();
     if (fpga_mode_) {
         if (source < 0x30) refreshFpgaAdc(source & 1);
@@ -3107,7 +3105,7 @@ void TcpWavePanel::refreshFpgaAdc(int channel)
     auto &lane = waveform_page_->lanes[channel];
     presentFpgaWave(lane.info[0], raw, adc.isEmpty());
     lane.waves[0]->setSampleAxis(true, raw.axisPoints());
-    lane.waves[0]->setSamples(adc, 0, raw.axisIndices());
+    lane.waves[0]->setSamples(adc);
 }
 
 void TcpWavePanel::refreshFpgaChannel(int channel)
@@ -3162,7 +3160,6 @@ void TcpWavePanel::refreshFpgaChannel(int channel)
         if (row == 2 && (dlia.preview || (cfg.sg && h1.size() < cfg.width)) && !normalized.isEmpty()) info->setText(is_english_ ? "Original preview" : "原始预览");
     };
     // The FPGA control page already supplies traces in display order.
-    const auto indices = dlia.axisIndices();
     if (waveform_page_) {
         auto &lane = waveform_page_->lanes[channel];
         const std::array<const QVector<float> *, 3> traces{&h1, &h2, &normalized};
@@ -3170,7 +3167,7 @@ void TcpWavePanel::refreshFpgaChannel(int channel)
             presentFpgaWave(lane.info[row + 1], dlia, traces[row]->isEmpty());
             decorate(lane.waves[row+1], lane.info[row+1], row);
             lane.waves[row + 1]->setSampleAxis(true, dlia.axisPoints());
-            lane.waves[row + 1]->setSamples(*traces[row], 0, indices);
+            lane.waves[row + 1]->setSamples(*traces[row]);
         }
     }
     if (!fpga_mode_) return;
@@ -3186,7 +3183,7 @@ void TcpWavePanel::refreshFpgaChannel(int channel)
         presentFpgaWave(home.info[row], dlia, std::none_of(samples.cbegin(), samples.cend(), [](float v) { return std::isfinite(v); }));
         decorate(home.plots[row], home.info[row], row);
         home.plots[row]->setSampleAxis(true, dlia.axisPoints());
-        home.plots[row]->setSamples(samples, 0, indices);
+        home.plots[row]->setSamples(samples);
     }
     if (!dlia.detail.isEmpty()) home.info[2]->setToolTip(dlia.detail + (is_english_
         ? QStringLiteral("\n2f divided by mean 1f in the selected reference range.")

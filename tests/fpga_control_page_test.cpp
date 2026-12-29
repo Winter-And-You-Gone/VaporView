@@ -499,6 +499,12 @@ int main(int argc,char **argv) {
     auto c=page.configuration();
     require(c.pressureSource==0x40 && c.backend=="auto","safe PTB210 / auto defaults");
     require(c.adcRateHz==1000000 && c.dlia[0].outputRateHz==10000 && c.dlia[1].mode==3,"shared ADC / DLIA defaults");
+    auto *outputRate = page.findChild<QDoubleSpinBox*>("fpga0Output");
+    require(outputRate && outputRate->minimum()==0, "ADC 1:1 can be selected");
+    outputRate->setValue(0);
+    require(outputRate->text()=="ADC 1:1" && FpgaControlConfig::fromJson(page.configuration().toJson()).dlia[0].outputRateHz==0,
+            "native ADC rate survives configuration round trip");
+    page.setConfiguration(c);
     require(c.wms[0].scanMilliHz==100000 && c.wms[1].scanAmplitude==107374182,"WMS units and defaults");
     require(c.dac[0].deviceCtrl==0x312 && c.dac[1].spiClockHz==20000000 && c.ai8.slaveAddress==1 && c.ai8.channel==1,"DAC / AI8 safe defaults");
     require(!page.findChild<QCheckBox*>("fpgaAi8Scan"), "AI8 scanning has no user toggle");
@@ -1005,16 +1011,28 @@ int main(int argc,char **argv) {
             appendWord(dense.pointBytes, 2);
             appendWord(dense.pointBytes, i == 25001 ? 200 : 4);
         }
-        QVector<int> retained;
+        QVector<QVector<double>> retained;
         const auto capture = QObject::connect(&page, &FpgaControlPage::waveformDisplayUpdated, &page,
-            [&](quint16, const QVector<QVector<double>> &, const QStringList &, const QString &, quint32, bool, quint64,
-                const QVector<int> &indices) { retained = indices; });
+            [&](quint16, const QVector<QVector<double>> &samples) { retained = samples; });
         page.updateWaveform(dense);
+        require(retained.size() == 3 && retained[1].size() == 50000 && retained[1].at(25001) == 200
+                && secondPlot->property("sampleMaximum").toDouble() == 200 && normalizedSamples.at(25001) == 100,
+                "dense FPGA and normalized traces retain every point including a one-sample spike");
+        for (int count : {10000, 19973, 19974, 20000, 20480}) {
+            dense.totalPoints = count;
+            dense.pointBytes.clear();
+            for (int i = 0; i < count; ++i) {
+                appendWord(dense.pointBytes, i + 1);
+                appendWord(dense.pointBytes, count - i);
+            }
+            page.updateWaveform(dense);
+            require(retained.size() == 3 && retained[0].size() == count && retained[1].size() == count
+                    && retained[2].size() == count && secondPlot->property("sampleCount").toInt() == count,
+                    "non-triggered raw and normalized harmonic plots use the received cycle length");
+            for (int i = 0; i < count; ++i)
+                require(retained[0][i] == i + 1 && retained[1][i] == count - i, "all H1/H2 values in capture order");
+        }
         QObject::disconnect(capture);
-        const int spike = retained.indexOf(25001);
-        require(spike >= 0 && retained.first() == 0 && retained.last() == 49999 && retained.size() < 10000
-                && secondPlot->property("sampleMaximum").toDouble() == 200 && normalizedSamples.at(spike) == 100,
-                "dense FPGA and normalized monitor traces preserve a one-sample spike at its capture index");
         triggerMode->setChecked(true);
     }
     auto volts=page.configuration();volts.frontend[0].calibrated=true;volts.frontend[0].voltsPerCode=0.001;page.setConfiguration(volts);

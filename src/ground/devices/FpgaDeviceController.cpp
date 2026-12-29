@@ -1440,11 +1440,25 @@ void FpgaDeviceController::applyConfiguration(const FpgaControlConfig& config, c
     }
     // ADC-only changes must re-commit both live DLIA shadows, not unrelated UI drafts.
     const bool rebind=rateChanged && fastFirmware;
-    if(acquisition || dlia)for(int ch=0;ch<2;++ch) {
+    if(acquisition || dlia || wms)for(int ch=0;ch<2;++ch) {
         const quint32 base=0x5000+ch*0x100;
         const auto output=dlia?config.dlia[ch].outputRateHz:registers_.value(base+0x1c);
-        if((dlia || rebind) ? (!output || output>adcRate/8) : registers_.value(base+0x4c)>adcRate/8) {
-            fail(QStringLiteral("DLIA 请求输出率须为正且不能超过 ADC 实际采样率的 1/8。"));return;
+        if(!output && (dlia || rebind || (extensions()&FpgaExtensions::DliaNative))) {
+            if(!(extensions()&FpgaExtensions::DliaNative)) {
+                fail(QStringLiteral("当前固件不支持 ADC 1:1 原生解调，请升级双 AD4630 固件或使用正的抽取输出率。"));return;
+            }
+            const auto fragment=dlia?config.dlia[ch].fragmentPoints:registers_.value(base+0x40);
+            const auto scan=wms?config.wms[ch].scanMilliHz:registers_.value(0x2010+ch*0x100);
+            if(fragment<FpgaRates::NativeMinFragment || fragment>256) {
+                fail(QStringLiteral("DLIA%1 原生输出需要每片 128–256 点。").arg(ch));return;
+            }
+            if(!adcRate || quint64(adcRate)*1000>quint64(scan)*FpgaRates::NativeCycleCapacity) {
+                fail(QStringLiteral("DLIA%1 原生输出每周期最多 20480 点，请核对 ADC 实际采样率和扫描频率。").arg(ch));return;
+            }
+        }
+        if(!acquisition && !dlia)continue;
+        if(output && ((dlia || rebind) ? output : registers_.value(base+0x4c))>adcRate/8) {
+            fail(QStringLiteral("DLIA 抽取输出率不能超过 ADC 实际采样率的 1/8。"));return;
         }
         if(registers_.value(base+0x24)&0x80000000u) {
             if(adcRate!=registers_.value(base+0xe8)) {
@@ -1513,7 +1527,8 @@ void FpgaDeviceController::applyConfiguration(const FpgaControlConfig& config, c
             if(builtin && (extensions()&FpgaExtensions::DliaCutoff)) {write(b+0x58,d.cutoffHz);verify(b+0x58,d.cutoffHz);}
         }
         commit(quint16(0x30+ch),b);
-        const auto factor=FpgaRates::ceilDiv(adcRate,dlia?d.outputRateHz:registers_.value(b+0x1c));
+        const auto output=dlia?d.outputRateHz:registers_.value(b+0x1c);
+        const auto factor=output?FpgaRates::ceilDiv(adcRate,output):1u;
         verify(b+0x50,factor);verify(b+0x4c,adcRate/factor);
         if(fastFirmware) {
             verify(b+0xfc,adcRate);

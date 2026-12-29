@@ -199,7 +199,6 @@ public:
     QVector<double> samples;
     QVector<double> triggeredSamples;
     QVector<double> triggeredNormalizedH2;
-    QVector<int> sampleIndices;
     int displayOffset = 0;
     quint64 sampleStride = 1;
     QString emptyText = QStringLiteral("暂无数据");
@@ -237,7 +236,7 @@ protected:
             yLabels = VaporView::PlotAxis::ticks(low, high, 3, metrics, leftMargin - 4);
 
             // A preview retains the stride of the original capture.
-            const quint64 lastIndex = quint64(sampleIndices.isEmpty() ? trace.size() - 1 : sampleIndices.last()) * sampleStride;
+            const quint64 lastIndex = quint64(trace.size() - 1) * sampleStride;
             const QString endLabel = QString::number(lastIndex);
             rightMargin = std::max(rightMargin, metrics.horizontalAdvance(endLabel) / 2.0 + 2.0);
             const int labelSpacing = metrics.horizontalAdvance(endLabel + QStringLiteral(".75")) + 6;
@@ -265,15 +264,15 @@ protected:
             return;
         }
 
-        const int lastIndex = sampleIndices.isEmpty() ? int(trace.size() - 1) : sampleIndices.last();
+        const int lastIndex = int(trace.size() - 1);
         const double dx = area.width() / std::max(1, lastIndex);
         const double dy = area.height() / (high - low);
         painter.setPen(QPen(VaporView::appThemeColor(seriesColor, theme.dark), 1.5));
         VaporView::PlotSeriesRenderer::drawLine(painter, trace.size(), area, [&](int i) {
             const int shifted = i + displayOffset;
             const int index = shifted < trace.size() ? shifted : shifted - int(trace.size());
-            return QPointF(area.left() + dx * (sampleIndices.isEmpty() ? i : sampleIndices.at(i)), area.bottom() - dy * (trace.at(index) - low));
-        });
+            return QPointF(area.left() + dx * i, area.bottom() - dy * (trace.at(index) - low));
+        }, VaporView::PlotSeriesRenderer::Sampling::AllPoints);
 
         painter.setPen(theme.text);
         const int yIntervals = int(yLabels.size()) - 1;
@@ -779,14 +778,15 @@ FpgaControlPage::FpgaControlPage(QWidget *parent, QVBoxLayout *motionLayout, QVB
         auto *dliaGroup=card(dliaPage,dliaChannels,QStringLiteral("DLIA%1 · ").arg(channel) + VaporView::WaterCalibrationUnits::opticalChannel(channel),QStringLiteral("DLIA%1 · ").arg(channel) + VaporView::WaterCalibrationUnits::opticalChannel(channel,true),QStringLiteral("chart-spline"));
         auto *dliaGrid=new QGridLayout(dliaGroup);int dliaRow=0;
         auto df=[&,channel](const char *zh,const char *en,const char *name,quint32 offset,double minimum,double maximum,auto member,double scale=1.0) {
-            field(dliaGrid,dliaRow++,zh,en,QString("fpga%1%2").arg(channel).arg(name),d+offset,minimum,maximum,scale==1.0?0:3,
+            return field(dliaGrid,dliaRow++,zh,en,QString("fpga%1%2").arg(channel).arg(name),d+offset,minimum,maximum,scale==1.0?0:3,
                 [channel,member,scale](const auto &c){return double(c.dlia[channel].*member)/scale;},
                 [channel,member,scale](auto &c,double v){c.dlia[channel].*member=static_cast<std::remove_reference_t<decltype(c.dlia[channel].*member)>>(v*scale);});
         };
         df("解调参考 / Hz","Demodulation reference / Hz","Reference",0x10,0.001,100000,&FpgaControlConfig::Dlia::referenceMilliHz,1000);
         df("1f 相位 / 整圈码","1f phase / turn code","Phase1",0x14,0,4294967295.0,&FpgaControlConfig::Dlia::phase1);
         df("2f 相位校正 / 整圈码","2f phase correction / turn code","Phase2",0x18,0,4294967295.0,&FpgaControlConfig::Dlia::phase2);
-        df("解调输出率 / Hz","Demodulation output / Hz","Output",0x4c,1,1000000,&FpgaControlConfig::Dlia::outputRateHz);
+        df("解调输出率 / Hz（0 = ADC 原生）","Output / Hz (0 = native ADC)","Output",0x4c,0,1000000,&FpgaControlConfig::Dlia::outputRateHz)
+            ->setSpecialValueText(QStringLiteral("ADC 1:1"));
         df("解调模式 (2/3；6/7 旁路低通)","Mode (2/3; 6/7 bypass LPF)","Mode",0x20,0,7,&FpgaControlConfig::Dlia::mode);
         df("上传分片点数","Fragment points","FragmentPoints",0x40,1,256,&FpgaControlConfig::Dlia::fragmentPoints);
         auto* cutoffTitle=new QLabel(dliaGroup);label(cutoffTitle,QStringLiteral("内置低通档位 / Hz"),QStringLiteral("Builtin LPF cutoff / Hz"));dliaGrid->addWidget(cutoffTitle,dliaRow,0);
@@ -1921,7 +1921,6 @@ void FpgaControlPage::clearWaveformDisplay(quint16 source, const QString &zh, co
         plot->samples.clear();
         plot->triggeredSamples.clear();
         plot->triggeredNormalizedH2.clear();
-        plot->sampleIndices.clear();
         plot->displayOffset = 0;
         plot->setProperty("sampleCount", 0);
         plot->setProperty("sampleMinimum", QVariant());
@@ -1983,7 +1982,7 @@ void FpgaControlPage::updateWaveform(const VaporView::FpgaWave::CompletedStream 
             for (auto &trace : samples)
                 std::rotate(trace.begin(), trace.begin() + plot->displayOffset, trace.end());
         }
-        emit waveformDisplayUpdated(s.source, samples, components, l->text(), s.totalPoints, s.preview, plot->sampleStride, plot->sampleIndices);
+        emit waveformDisplayUpdated(s.source, samples, components, l->text(), s.totalPoints, s.preview, plot->sampleStride);
         if (!adc && !rerendering_)
             emit secondHarmonicPeakReady(s.source, s.cycleId, s.timestamp,
                 filterTrend ? VaporView::FpgaWave::normalizedSecondHarmonic(filteredReference.value(), filteredMax) : maxNormalizedH2,
@@ -2010,83 +2009,37 @@ void FpgaControlPage::updateWaveform(const VaporView::FpgaWave::CompletedStream 
         if (replay) waveTimes_.remove(s.source);
         else waveTimes_[s.source] = measurementClock_.elapsed();
     }
-    // Keep the original x coordinate of every retained extremum. IQ magnitudes
-    // contribute their own extrema since they need not coincide with I or Q peaks.
+    // One displayed sample per received point; only explicit remote previews have a stride.
     const int count = int(displayPoints);
     const int fields = adc ? 1 : s.format == 1 ? 4 : 2;
-    const int tracks = fields == 4 ? 6 : fields;
-    const int columns = std::max(1, qCeil(window()->width() * devicePixelRatioF()));
-    const int block = waveformTrigger_->isChecked() ? 1 : std::max(1, count / columns);
-    const bool compact = block > 2 * tracks + 2;
-    const int capacity = compact ? (count / block + 1) * (2 * tracks + 2) : count;
-    for (auto *p : activePlots) {
-        p->samples.clear();
-        p->sampleIndices.clear();
-    }
-    for (int i = 0; i < fields; ++i) activePlots[i]->samples.reserve(capacity);
-    if (!adc) normalizedH2.reserve(capacity);
-    QVector<int> indices;
-    if (compact) indices.reserve(capacity);
+    for (auto *p : activePlots) p->samples.clear();
+    for (int i = 0; i < fields; ++i) activePlots[i]->samples.reserve(count);
+    if (!adc) normalizedH2.reserve(count);
     const double adcScale = volts ? c.frontend[channel].voltsPerCode * c.frontend[channel].polarity : 1.0;
-    const auto framePoint = [&](int index) {
-        std::array<double, 6> values{};
-        if (adc) {
-            values[0] = rawSample(s, index) * adcScale;
-        } else {
-            const char *data = s.pointBytes.constData() + qsizetype(index) * expectedBytes + component * 4;
-            for (int j = 0; j < fields; ++j) values[j] = qFromLittleEndian<qint32>(data + j * 4);
-            if (fields == 4) {
-                values[4] = std::hypot(values[0], values[1]);
-                values[5] = std::hypot(values[2], values[3]);
-            }
-        }
-        return values;
-    };
-    const auto append = [&](const std::array<double, 6> &values) {
-        for (int j = 0; j < fields; ++j) activePlots.at(j)->samples.append(values[j]);
-        if (!adc) normalizedH2.append(values[tracks - 1]);
-    };
     VaporView::FpgaWave::HarmonicReferenceMean referenceH1;
-    for (int start = 0; start < count;) {
-        const int end = compact ? std::min(count, start + block) : count;
-        std::array<int, 6> lowIndex{}, highIndex{};
-        lowIndex.fill(start);
-        highIndex.fill(start);
-        std::array<double, 6> low{}, high{};
-        for (int i = start; i < end; ++i) {
-            const auto values = framePoint(i);
-            if (!adc) {
-                const double h1 = values[tracks - 2], h2 = values[tracks - 1];
-                maxH2 = std::isfinite(maxH2) ? std::max(maxH2, h2) : h2;
-                referenceH1.add(h1);
-                if (h1 < 0) filterTrend = false;
-                if (filterTrend) {
-                    const std::pair<double, double> sample{h1, h2};
-                    if (i == 0) left = center = sample;
-                    else filterPoint(sample);
-                }
-            }
-            if (!compact) { append(values); continue; }
-            if (i == start) low = high = values;
-            for (int j = 0; j < tracks; ++j) {
-                if (values[j] < low[j]) { low[j] = values[j]; lowIndex[j] = i; }
-                if (values[j] > high[j]) { high[j] = values[j]; highIndex[j] = i; }
-            }
+    for (int i = 0; i < count; ++i) {
+        if (adc) {
+            plot->samples.append(rawSample(s, i) * adcScale);
+            continue;
         }
-        if (compact) {
-            std::array<int, 14> keep{start, end - 1};
-            auto next = std::copy_n(lowIndex.begin(), tracks, keep.begin() + 2);
-            next = std::copy_n(highIndex.begin(), tracks, next);
-            std::sort(keep.begin(), next);
-            next = std::unique(keep.begin(), next);
-            for (auto it = keep.begin(); it != next; ++it) {
-                indices.append(*it);
-                append(framePoint(*it));
-            }
+        const char *point = s.pointBytes.constData() + qsizetype(i) * expectedBytes + component * 4;
+        std::array<double, 4> values{};
+        for (int j = 0; j < fields; ++j) {
+            values[j] = qFromLittleEndian<qint32>(point + j * 4);
+            activePlots.at(j)->samples.append(values[j]);
         }
-        start = end;
+        const double h1 = fields == 4 ? std::hypot(values[0], values[1]) : values[0];
+        const double h2 = fields == 4 ? std::hypot(values[2], values[3]) : values[1];
+        normalizedH2.append(h2);
+        maxH2 = std::isfinite(maxH2) ? std::max(maxH2, h2) : h2;
+        referenceH1.add(h1);
+        if (h1 < 0) filterTrend = false;
+        if (filterTrend) {
+            const std::pair<double, double> sample{h1, h2};
+            if (i == 0) left = center = sample;
+            else filterPoint(sample);
+        }
     }
-    for (auto *p : activePlots) p->sampleIndices = indices;
     int rawEdge = -1;
     if (adc) {
         plot->triggeredSamples.clear();

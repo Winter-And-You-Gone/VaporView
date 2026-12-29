@@ -77,8 +77,7 @@ signals:
     void simulationStateChanged(bool ready, bool busy, const QMap<quint32, quint32> &registers, quint16 pressureSource);
     void simulationSensorConfigurationApplied(quint16 source, const QMap<quint32, quint32> &registers);
     void waveformDisplayUpdated(quint16 source, const QVector<QVector<double>> &samples,
-                                const QStringList &components, const QString &detail, quint32 totalPoints, bool preview, quint64 sampleStride = 1,
-                         const QVector<int> &sampleIndices = {});
+                                const QStringList &components, const QString &detail, quint32 totalPoints, bool preview, quint64 sampleStride = 1);
     // Maximum H2 divided by cycle mean H1, before display decimation.
     void simulationCycleTrendReady(quint16 source, quint32 cycle, quint64 tick, quint64 hostUs, double peak, double rawPeak, quint64 windowKey);
     void secondHarmonicPeakReady(quint16 source, quint32 cycleId, quint64 timestamp, double peak, bool preview, double rawPeak);

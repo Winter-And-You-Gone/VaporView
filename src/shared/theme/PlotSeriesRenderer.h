@@ -10,20 +10,22 @@
 
 namespace VaporView::PlotSeriesRenderer
 {
+enum class Sampling { PixelExtrema, AllPoints };
+
 // Keep entry, exit and both extrema in acquisition order in each screen column.
 // A non-finite sample always terminates the current stroke.
 template<typename PointAt>
-void drawLine(QPainter &painter, int count, const QRectF &area, PointAt pointAt)
+void drawLine(QPainter &painter, int count, const QRectF &area, PointAt pointAt, Sampling sampling = Sampling::PixelExtrema)
 {
     const double scale = painter.device()->devicePixelRatioF();
     const int columns = std::max(1, int(std::ceil(area.width() * scale)));
-    const bool dense = count > 2 * columns;
+    const bool dense = sampling == Sampling::PixelExtrema && count > 2 * columns;
     const bool splitStroke = count > 128 && painter.testRenderHint(QPainter::Antialiasing) &&
         painter.paintEngine()->type() == QPaintEngine::Raster && painter.pen().style() == Qt::SolidLine &&
         painter.pen().brush().style() == Qt::SolidPattern && painter.pen().color().alpha() == 255 &&
         painter.opacity() == 1.0;
     QPolygonF line;
-    line.reserve(std::min(count, 4 * columns));
+    line.reserve(dense ? std::min(count, 4 * columns) : count);
     int first = -1, low = 0, high = 0, last = 0;
     double column = 0, lowY = 0, highY = 0;
     const auto flushColumn = [&] {

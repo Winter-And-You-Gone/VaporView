@@ -3412,7 +3412,7 @@ static void relayConfigurationPresentation()
     QApplication::processEvents();
     QMetaObject::invokeMethod(monitor,"onClearPeakPlotClicked");
     VaporView::FpgaWave::CompletedStream full;full.source=0x30;full.format=0;full.bytesPerPoint=8;
-    full.totalPoints=2002;full.complete=true;full.cycleId=9001;full.timestamp=900100;
+    full.totalPoints=20000;full.complete=true;full.cycleId=9001;full.timestamp=900100;
     for(quint32 i=0;i<full.totalPoints;++i) {
         char word[4];qToLittleEndian<qint32>(i==1?1000:i==3?2:i==5?0:10,reinterpret_cast<uchar*>(word));full.pointBytes.append(word,4);
         qToLittleEndian<qint32>(i==1?1234:i==3?20:i==5?99999:-5,reinterpret_cast<uchar*>(word));full.pointBytes.append(word,4);
@@ -3430,11 +3430,11 @@ static void relayConfigurationPresentation()
     VaporView::FpgaWave::decodePointBytes(full);
     page->updateWaveform(full);
 
-    require(monitor->testHarmonicSamples().size()==2002 && monitor->testHarmonicSamples().first()==-0.005f
+    require(monitor->testHarmonicSamples().size()==20000 && monitor->testHarmonicSamples().first()==-0.005f
         && monitor->testHarmonicSamples()[3]==0.020f && monitor->testHarmonicSamples()[5]==99999.f/1000,
         "home waveform retains H2 shape across local reference minima");
     publishCycle(full);
-    require(waitUntil([&]{return monitor->testPeakValues()==QVector<float>({99999.f/1000});}),"cycle-normalized peak uses full resolution before display decimation");
+    require(waitUntil([&]{return monitor->testPeakValues()==QVector<float>({99999.f/1000});}),"cycle-normalized peak uses the full native waveform");
     page->setLanguage(true);page->setLanguage(false);page->updateWaveform(full);
     publishCycle(full);
     QApplication::processEvents();

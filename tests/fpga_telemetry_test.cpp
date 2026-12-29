@@ -40,6 +40,8 @@ int main(int argc, char **argv)
         FpgaControlConfig fast;fast.adcRateHz=2000000;fast.dac[0].spiClockHz=22222223;fast.wms[0].updateRateHz=884956;
         auto valid=[&]{return validateControl({{"op","configure"},{"configuration",fast.toJson()}});};
         require(valid(),"high-speed request accepted by the remote codec");
+        fast.dlia[0].outputRateHz=0;
+        require(valid(),"native rate token accepted by the remote codec");
         fast.dac[0].spiClockHz=24600000;fast.wms[0].updateRateHz=1000000;require(valid(),"serial DAC full rate");
         fast.wms[0].updateRateHz=1000001;require(!valid(),"serial DAC over capacity");
         fast.wms[0].updateRateHz=884956;

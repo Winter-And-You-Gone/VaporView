@@ -100,7 +100,7 @@ bool configurationShape(const QJsonValue& value, const QJsonValue& model, const 
     if (key == "slaveAddress") return integer(value, 1, 247);
     if (key == "channel") return integer(value, 1, 8);
     if (key == "minCode" || key == "maxCode" || key == "clearCode") return integer(value, 0, 0xfffff);
-    if (key == "adcRateHz" || key == "updateRateHz" || key == "outputRateHz" || key == "spiClockHz" || key == "timeoutMs" || key == "pollIntervalMs") return integer(value, 1);
+    if (key == "adcRateHz" || key == "updateRateHz" || key == "spiClockHz" || key == "timeoutMs" || key == "pollIntervalMs") return integer(value, 1);
     return true;
 }
 bool configurationShapeValid(QJsonObject object)
