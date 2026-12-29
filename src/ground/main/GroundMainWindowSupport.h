@@ -144,6 +144,7 @@ inline constexpr int kMainContentBottomShadowSafeInset =
     kMainContentBottomShadowGap;
 inline constexpr int kSidePanelSplitterVisualWidth = 0;
 inline constexpr int kTopLevelCardSpacerAfterResizeHandle = kTopLevelCardGap - kMainCardResizeHandleHeight;
+inline constexpr const char *kMainCardPreferredHeightProperty = "_vv_main_card_preferred_height";
 inline constexpr const char *kMainCardUserResizedHeightProperty = "_vv_main_card_user_resized_height";
 inline constexpr const char *kMainCardResizeDraggingProperty = "_vv_main_card_resize_dragging";
 inline constexpr const char *kMainCardResizeTestCursorYProperty = "_vv_main_card_resize_test_cursor_y";

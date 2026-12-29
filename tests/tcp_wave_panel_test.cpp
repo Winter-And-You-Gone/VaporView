@@ -1,3 +1,4 @@
+#include "first_frame_layout.h"
 #include "ground/wave/FpgaTrendPeak.h"
 #include "test_settings_sandbox.h"
 #include "plot_axis_checks.h"
@@ -1751,6 +1752,19 @@ int main(int argc, char **argv)
     testNormalizedWaveformGapsRender();
     testIndependentTrendWindows();
     testFpgaPeakHeaderStaysStable();
+    {
+        TcpWavePanel panel;
+        panel.setFpgaMode(true);
+        std::unique_ptr<QScrollArea> page(qobject_cast<QScrollArea *>(panel.createWaveformPage(nullptr)));
+        page->resize(1280, 720);
+        page->show();
+        require(VaporViewTest::stableFirstFrame("wave headers", page->widget(),
+                                                [&] { page->resize(650, 720); }, [&] {
+            const auto rows = page->findChildren<QWidget *>("waveformPageRow");
+            require(rows.size() == 8, "all waveform rows exist");
+            return VaporViewTest::cardGeometry(page.get(), {rows[5], rows[6], rows[7]});
+        }), "wrapped wave rows must settle on resize");
+    }
     testLiveStabilityHeaders();
     testCycleTrendBatch();
     testLiveWaterCards();

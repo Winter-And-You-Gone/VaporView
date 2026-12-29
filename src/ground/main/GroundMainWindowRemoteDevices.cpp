@@ -934,11 +934,12 @@ void MainWindow::updateHomeDeviceOverviewMinimumWidth()
 
 void MainWindow::updateConfigCardHeightForSourceMode()
 {
-    if (!state_->config_group_)
+    if (state_->updating_overview_height_ || !state_->config_group_)
     {
         return;
     }
 
+    QScopedValueRollback guard(state_->updating_overview_height_, true);
     int minimumHeight = scaledConfiguredHeight(state_->config_group_, kConfigCardMinHeight);
     if (state_->data_telemetry_summary_card_)
     {
@@ -994,6 +995,8 @@ void MainWindow::updateConfigCardHeightForSourceMode()
             titleLayout->spacing() + margins.left() + margins.right();
         titleLayout->setDirection(bar->contentsRect().width() < inlineWidth
             ? QBoxLayout::TopToBottom : QBoxLayout::LeftToRight);
+        titleLayout->activate();
+        state_->temperature_overview_group_->layout()->activate();
     }
 
     const auto naturalCardHeight = [](QWidget *card) {
@@ -1594,7 +1597,8 @@ void MainWindow::reflowDeviceTelemetryData()
 {
     auto *card = state_->device_config_.data_telemetry_summary_card;
     auto *panel = state_->device_config_.h300Panel;
-    if (!card || !panel) return;
+    if (!card || !panel || state_->updating_device_summary_) return;
+    QScopedValueRollback guard(state_->updating_device_summary_, true);
     auto *container = card->findChild<QWidget *>(QStringLiteral("homeTelemetrySummaryContainer"));
     auto *columnsLayout = panel->parentWidget()->layout();
     if (!container || !columnsLayout) return;
@@ -1619,8 +1623,8 @@ void MainWindow::reflowDeviceTelemetryData()
     topRow->setDirection(rowWidth <= leftWidth ? QBoxLayout::LeftToRight : QBoxLayout::TopToBottom);
     reflowDeviceTelemetrySection(state_->device_config_.data_telemetry_rate_summary_layout, leftWidth, true);
     reflowDeviceTelemetrySection(state_->device_config_.data_telemetry_device_summary_layout, leftWidth, false);
-    container->layout()->invalidate();
-    container->layout()->activate();
+    VaporView::activateLayoutChain(rate);
+    VaporView::activateLayoutChain(state_->device_config_.data_telemetry_device_summary_layout->parentWidget());
 }
 
 void MainWindow::reflowDeviceTelemetrySection(QVBoxLayout *sectionLayout, int leftWidth, bool rates)

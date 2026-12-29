@@ -44,20 +44,32 @@ constexpr int kMainContentBottomFadeHeight = 36;
 class DeviceCardsLayoutController final : public QObject
 {
 public:
-    DeviceCardsLayoutController(QScrollArea *scroll, QGridLayout *layout, QWidget *serial, QWidget *motion)
-        : QObject(scroll), scroll_(scroll), layout_(layout), serial_(serial), motion_(motion)
+    DeviceCardsLayoutController(QScrollArea *scroll, QGridLayout *layout, QWidget *serial, QWidget *motion,
+                                QWidget *summaryBody, std::function<void()> reflowSummary)
+        : QObject(scroll), scroll_(scroll), layout_(layout), serial_(serial), motion_(motion),
+          reflow_summary_(std::move(reflowSummary))
     {
         scroll_->viewport()->installEventFilter(this);
+        summaryBody->installEventFilter(this);
+        connect(scroll_->verticalScrollBar(), &QScrollBar::rangeChanged, this, [this] { refresh(); });
         serial_->installEventFilter(this);
         motion_->installEventFilter(this);
+    }
+
+    void refresh()
+    {
+        if (running_ || !scroll_->isVisible()) return;
+        sync();
         schedule();
     }
 
 protected:
     bool eventFilter(QObject *watched, QEvent *event) override
     {
-        if (event->type() == QEvent::Resize || event->type() == QEvent::LayoutRequest ||
-            event->type() == QEvent::Show || event->type() == QEvent::FontChange ||
+        if (event->type() == QEvent::Show || (event->type() == QEvent::Resize &&
+            static_cast<QResizeEvent *>(event)->size().width() != static_cast<QResizeEvent *>(event)->oldSize().width()))
+            refresh();
+        else if (event->type() == QEvent::LayoutRequest || event->type() == QEvent::FontChange ||
             event->type() == QEvent::StyleChange)
             schedule();
         return QObject::eventFilter(watched, event);
@@ -70,36 +82,52 @@ private:
         pending_ = true;
         QTimer::singleShot(0, this, [this] {
             pending_ = false;
-            // Source-mode transitions temporarily fix the serial card's height.
-            // Release that lock once the transition has settled so scaled or
-            // expanded contents can determine the height of the shared row.
-            if (serial_->maximumHeight() != QWIDGETSIZE_MAX)
-                serial_->setMaximumHeight(QWIDGETSIZE_MAX);
-            if (serial_->minimumHeight() != 0)
-                serial_->setMinimumHeight(0);
-            const auto margins = scroll_->widget()->layout()->contentsMargins();
-            const int available = scroll_->viewport()->width() - margins.left() - margins.right();
-            const int serialWidth = std::max(serial_->minimumSizeHint().width(), serial_->sizeHint().width());
-            const int motionWidth = motion_->minimumSizeHint().width();
-            const bool sideBySide = available >= serialWidth + layout_->horizontalSpacing() + motionWidth;
-            if (sideBySide == side_by_side_ && initialized_) return;
-            initialized_ = true;
-            side_by_side_ = sideBySide;
-            layout_->removeWidget(serial_);
-            layout_->removeWidget(motion_);
-            serial_->setSizePolicy(QSizePolicy::Expanding, sideBySide ? QSizePolicy::Preferred : QSizePolicy::Fixed);
-            motion_->setSizePolicy(QSizePolicy::Expanding, sideBySide ? QSizePolicy::Preferred : QSizePolicy::Fixed);
-            layout_->addWidget(serial_, 0, 0);
-            layout_->addWidget(motion_, sideBySide ? 0 : 1, sideBySide ? 1 : 0);
-            layout_->setColumnStretch(0, sideBySide ? 1 : 0);
-            layout_->setColumnStretch(1, sideBySide ? 1 : 0);
-            layout_->invalidate();
+            if (scroll_->isVisible()) sync();
         });
+    }
+
+    void sync()
+    {
+        if (running_) return;
+        QScopedValueRollback guard(running_, true);
+        reflow_summary_();
+        arrangeCards();
+        scroll_->widget()->layout()->activate();
+    }
+
+    void arrangeCards()
+    {
+        // Source-mode transitions temporarily fix the serial card's height.
+        // Release that lock once the transition has settled so scaled or
+        // expanded contents can determine the height of the shared row.
+        if (serial_->maximumHeight() != QWIDGETSIZE_MAX)
+            serial_->setMaximumHeight(QWIDGETSIZE_MAX);
+        if (serial_->minimumHeight() != 0)
+            serial_->setMinimumHeight(0);
+        const auto margins = scroll_->widget()->layout()->contentsMargins();
+        const int available = scroll_->viewport()->width() - margins.left() - margins.right();
+        const int serialWidth = std::max(serial_->minimumSizeHint().width(), serial_->sizeHint().width());
+        const int motionWidth = motion_->minimumSizeHint().width();
+        const bool sideBySide = available >= serialWidth + layout_->horizontalSpacing() + motionWidth;
+        if (sideBySide == side_by_side_ && initialized_) return;
+        initialized_ = true;
+        side_by_side_ = sideBySide;
+        layout_->removeWidget(serial_);
+        layout_->removeWidget(motion_);
+        serial_->setSizePolicy(QSizePolicy::Expanding, sideBySide ? QSizePolicy::Preferred : QSizePolicy::Fixed);
+        motion_->setSizePolicy(QSizePolicy::Expanding, sideBySide ? QSizePolicy::Preferred : QSizePolicy::Fixed);
+        layout_->addWidget(serial_, 0, 0);
+        layout_->addWidget(motion_, sideBySide ? 0 : 1, sideBySide ? 1 : 0);
+        layout_->setColumnStretch(0, sideBySide ? 1 : 0);
+        layout_->setColumnStretch(1, sideBySide ? 1 : 0);
+        layout_->invalidate();
     }
     QScrollArea *scroll_;
     QGridLayout *layout_;
     QWidget *serial_;
     QWidget *motion_;
+    std::function<void()> reflow_summary_;
+    bool running_ = false;
     bool pending_ = false;
     bool initialized_ = false;
     bool side_by_side_ = false;
@@ -431,7 +459,7 @@ public:
         if (vertical_scroll_bar_)
         {
             connect(vertical_scroll_bar_, &QScrollBar::rangeChanged,
-                    this, [this](int, int) { scheduleSync(); });
+                    this, [this](int, int) { sync(); scheduleSync(); });
         }
         // Establish the hidden-scrollbar rail before the page can be shown.
         // Waiting for the queued pass leaves stretchable cards one rail wider
@@ -450,6 +478,7 @@ protected:
              event->type() == QEvent::FontChange ||
              event->type() == QEvent::StyleChange))
         {
+            if (event->type() == QEvent::Show) sync();
             scheduleSync();
         }
         return QObject::eventFilter(watched, event);
@@ -472,11 +501,12 @@ private:
 
     void sync()
     {
-        if (!content_layout_ || !vertical_scroll_bar_ || !scroll_bar_right_inset_)
+        if (syncing_ || !content_layout_ || !vertical_scroll_bar_ || !scroll_bar_right_inset_)
         {
             return;
         }
 
+        QScopedValueRollback guard(syncing_, true);
         const bool reservesVerticalScrollBar =
             scroll_area_ &&
             scroll_area_->verticalScrollBarPolicy() == Qt::ScrollBarAlwaysOn;
@@ -490,6 +520,7 @@ private:
         {
             margins.setRight(targetRightInset);
             content_layout_->setContentsMargins(margins);
+            if (scroll_area_->isVisible()) content_layout_->activate();
         }
     }
 
@@ -498,6 +529,7 @@ private:
     QPointer<QLayout> content_layout_;
     QPointer<QScrollBar> vertical_scroll_bar_;
     std::function<int()> scroll_bar_right_inset_;
+    bool syncing_ = false;
     bool sync_pending_ = false;
 };
 
@@ -2523,6 +2555,18 @@ void MainWindow::setupCentralWidget()
     state_->main_page_stack_->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
     connect(state_->main_page_stack_, &QStackedWidget::currentChanged, this, [this]() {
         updateCustomTitleBarTexts();
+        if (state_->home_page_ && state_->home_page_->isVisible() &&
+            state_->main_page_stack_->currentWidget() == state_->home_page_) {
+            updateResponsiveHomeLayout();
+            updateConfigCardHeightForSourceMode();
+            VaporView::activateLayoutChain(state_->config_group_);
+            QEvent layoutRequest(QEvent::LayoutRequest);
+            QCoreApplication::sendEvent(state_->main_cards_scroll_area_, &layoutRequest);
+            // Remeasure wrapping after the overview has claimed its final width.
+            updateResponsiveHomeLayout();
+            QCoreApplication::sendEvent(state_->main_cards_scroll_area_, &layoutRequest);
+            queueResponsiveHomeLayoutRefresh();
+        }
         if (state_->main_page_stack_ &&
             state_->device_config_.page &&
             state_->main_page_stack_->currentWidget() == state_->device_config_.page)
@@ -3793,7 +3837,6 @@ void MainWindow::setupDeviceConfigPage()
 
     auto *summaryBodyWidget = new QWidget(state_->device_config_.data_telemetry_summary_card);
     summaryBodyWidget->setObjectName(QStringLiteral("homeTelemetrySummaryContainer"));
-    summaryBodyWidget->installEventFilter(this);
     auto *summaryBodyLayout = new QVBoxLayout(summaryBodyWidget);
     summaryBodyLayout->setContentsMargins(4, 6, 4, 6);
     summaryBodyLayout->setSpacing(4);
@@ -4183,7 +4226,6 @@ void MainWindow::setupDeviceConfigPage()
     deviceCardsLayout->addWidget(serialCard, 0, 0);
     deviceCardsLayout->addWidget(motionCard, 1, 0);
     contentLayout->addLayout(deviceCardsLayout);
-    new DeviceCardsLayoutController(scrollArea, deviceCardsLayout, serialCard, motionCard);
     contentLayout->addWidget(remoteConfigCard, 0);
     contentLayout->addStretch(1);
 
@@ -4194,6 +4236,9 @@ void MainWindow::setupDeviceConfigPage()
         contentLayout,
         [this]() { return topLevelCardShadowSafeRightInset(state_->font_scale_percent_); });
     pageLayout->addWidget(scrollArea, 1);
+    auto *cards = new DeviceCardsLayoutController(scrollArea, deviceCardsLayout, serialCard, motionCard,
+                                                   summaryBodyWidget, [this] { reflowDeviceTelemetryData(); });
+    connect(state_->main_page_stack_, &QStackedWidget::currentChanged, cards, [cards] { cards->refresh(); });
     state_->main_page_stack_->addWidget(state_->device_config_.page);
 
     connect(state_->device_config_.ai8_temperature_port_combo,

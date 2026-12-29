@@ -8355,6 +8355,42 @@ int main(int argc, char **argv)
     activateLayouts(&window);
     require(homeDataCard->height() <= dataHeightAfterExpand - 32,
             "home data-card resize handle can shrink the expanded sensor row");
+    const QSize originalHomeSize = window.size();
+    const auto resizeHome = [&](int width) {
+        window.resize(width, originalHomeSize.height());
+        processEventsFor(180);
+        require(homeDataCard->property(VaporView::Ground::MainSupport::kMainCardUserResizedHeightProperty).toBool(),
+                "responsive layout retains the manual height flag");
+        return homeDataCard->property(VaporView::Ground::MainSupport::kMainCardMinimumHeightProperty).toInt();
+    };
+    const auto dragHome = [&](int delta) {
+        const auto drag = beginVerticalDrag(homeDataResizeHandle);
+        moveVerticalDrag(drag, delta);
+        endVerticalDrag(drag, delta);
+        processEventsFor(40);
+        return homeDataCard->height();
+    };
+    const int wideMinimum = resizeHome(1800);
+    dragHome(-2000);
+    const int widePreference = dragHome(32);
+    require(widePreference == wideMinimum + 32 && homeMotionCardForSpacing->y() == homeEpsilonCardForSpacing->y(),
+            "wide home cards share a row and accept a manual height");
+    const int narrowMinimum = resizeHome(1060);
+    require(narrowMinimum > widePreference && homeDataCard->height() == narrowMinimum &&
+                homeMotionCardForSpacing->y() >= homeEpsilonCardForSpacing->geometry().bottom() &&
+                homeMotionCardForSpacing->mapTo(homeDataCard, QPoint(0, homeMotionCardForSpacing->height())).y()
+                    <= homeDataCard->height() &&
+                homeMotionCardForSpacing->height() >= homeMotionCardForSpacing->minimumSizeHint().height() &&
+                homeEpsilonCardForSpacing->height() >= homeEpsilonCardForSpacing->minimumSizeHint().height(),
+            "stacking after a wide drag fits both complete cards");
+    require(resizeHome(1800) == wideMinimum && homeDataCard->height() == widePreference,
+            "automatic growth leaves the wide preference intact");
+    resizeHome(1060);
+    const int narrowPreference = dragHome(48);
+    require(narrowPreference == narrowMinimum + 48 && resizeHome(1800) == wideMinimum &&
+                homeDataCard->height() == narrowPreference && dragHome(-2000) == wideMinimum,
+            "a narrow drag is retained on widening and can shrink to the new content minimum");
+    resizeHome(originalHomeSize.width());
     homeDataCard->setProperty(
         VaporView::Ground::MainSupport::kMainCardUserResizedHeightProperty,
         false);

@@ -1467,19 +1467,15 @@ bool TemperatureControllerPanel::eventFilter(QObject *watched, QEvent *event)
     if (watched->property("temperatureTopControlAlignmentHost").toBool() &&
         (event->type() == QEvent::Show || event->type() == QEvent::Resize))
     {
-        QTimer::singleShot(0, this, [this]() {
-            const int channelIndex = std::clamp(selected_channel_index_, 0, 1);
-            alignChannelTopControlFields(channelIndex);
-            alignCommonSettingsColumns(channelIndex);
-        });
+        refreshTopControlsLayout();
     }
     for (int channelIndex = 0; channelIndex < static_cast<int>(channels_.size()); ++channelIndex)
     {
         if (watched == channels_[channelIndex].sensor_config_page &&
             (event->type() == QEvent::Show || event->type() == QEvent::Resize))
         {
-            QTimer::singleShot(0, this, [this, channelIndex]() {
-                alignSensorCalibrationOverlay(channelIndex);
+            drawer_refresh_.run(channels_[channelIndex].sensor_config_page, [this] {
+                alignSensorCalibrationOverlay(std::clamp(selected_channel_index_, 0, 1));
             });
             break;
         }
@@ -2746,10 +2742,6 @@ QWidget *TemperatureControllerPanel::createChannelSensorConfigPage(int index)
             drawer->setFocus(Qt::OtherFocusReason);
         }
     });
-    QTimer::singleShot(0, this, [this, channelIndex = index]() {
-        alignSensorCalibrationOverlay(channelIndex);
-    });
-
     const int channelIndex = index;
     auto emitConfig = [this, channelIndex]() { emitSensorConfigRequest(channelIndex); };
     for (QLineEdit *edit : {channel.ntc_r0_edit,
@@ -3011,10 +3003,8 @@ void TemperatureControllerPanel::updateCalibrationDrawerVisibility()
             drawer->setVisible(false);
             continue;
         }
+        alignSensorCalibrationOverlay(index);
         drawer->setVisible(true);
-        QTimer::singleShot(0, this, [this, index]() {
-            alignSensorCalibrationOverlay(index);
-        });
     }
 }
 
@@ -3255,27 +3245,17 @@ void TemperatureControllerPanel::refreshTopControlsLayout()
     {
         return;
     }
-    if (QWidget *currentTopControls = channel_top_controls_stack_->currentWidget())
-    {
-        if (QLayout *currentLayout = currentTopControls->layout())
-        {
-            currentLayout->invalidate();
-            currentLayout->activate();
-        }
-        currentTopControls->updateGeometry();
-    }
-    channel_top_controls_stack_->updateGeometry();
-    if (QWidget *parent = channel_top_controls_stack_->parentWidget())
-    {
-        if (QLayout *parentLayout = parent->layout())
-        {
-            parentLayout->invalidate();
-            parentLayout->activate();
-        }
-    }
-    const int channelIndex = std::clamp(selected_channel_index_, 0, 1);
-    alignChannelTopControlFields(channelIndex);
-    alignCommonSettingsColumns(channelIndex);
+    top_refresh_.run(this, [this] {
+        const int channelIndex = std::clamp(selected_channel_index_, 0, 1);
+        auto *top = channel_top_controls_stack_->currentWidget();
+        VaporView::activateLayoutChain(top);
+        alignChannelTopControlFields(channelIndex);
+        alignCommonSettingsColumns(channelIndex);
+        VaporView::activateLayoutChain(top);
+        if (channel_stack_) VaporView::activateLayoutChain(channel_stack_->currentWidget());
+        if (selected_config_page_index_ < 2 && selected_channel_sub_page_index_ == 2)
+            alignSensorCalibrationOverlay(channelIndex);
+    });
 }
 
 void TemperatureControllerPanel::updateRate(double hz)
@@ -3647,11 +3627,7 @@ void TemperatureControllerPanel::updateChannelTexts()
         }
     }
     if (status_label_ && status_label_->text().isEmpty()) setCommandStatus(is_english_ ? QStringLiteral("Writes are confirmed by reading back from TEC103.") : QStringLiteral("写入命令会在天空端读回确认后才返回成功。"));
-    QTimer::singleShot(0, this, [this]() {
-        const int channelIndex = std::clamp(selected_channel_index_, 0, 1);
-        alignChannelTopControlFields(channelIndex);
-        alignCommonSettingsColumns(channelIndex);
-    });
+    refreshTopControlsLayout();
 }
 
 void TemperatureControllerPanel::updateChannelData(int index, const VaporView::TemperatureControllerChannelData& channelData, bool valid)

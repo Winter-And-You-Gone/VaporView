@@ -1,3 +1,4 @@
+#include "first_frame_layout.h"
 #include "test_settings_sandbox.h"
 #include "plot_axis_checks.h"
 #include "IndependentCalibrationFixture.h"
@@ -770,6 +771,19 @@ static void fileWorkspace()
         auto *grid = qobject_cast<QGridLayout *>(control<QWidget>(page,"calibrationMetadata")->layout());
         check(grid && grid->itemAtPosition(narrow || scene.scale == 130 ? 1 : 0, narrow || scene.scale == 130 ? 1 : 3),
               "metadata uses four columns or two rows at compact widths");
+    }
+    // Use the loaded candidate so asynchronous file replacement cannot mask layout shifts.
+    for (int width : {900, 1280}) {
+        tabs->setCurrentIndex(0);
+        page.setTheme(false, 100);
+        page.resize(width, 900);
+        check(VaporViewTest::stableFirstFrame("calibration files", scroll->widget(),
+                                              [&] { tabs->setCurrentIndex(3); }, [&] {
+            auto *metadata = control<QWidget>(page, "calibrationMetadata");
+            auto *grid = static_cast<QGridLayout *>(metadata->layout());
+            auto metrics = VaporViewTest::cardGeometry(scroll, {metadata, control<QFrame>(page, "calibrationStagePillFrame")});
+            return metrics << (grid->itemAtPosition(0, 3) ? 4 : 2);
+        }), "file metadata and stages must settle before display");
     }
     const auto other = combo->itemData(1 - first).toString();
     auto *selectFile = control<QPushButton>(page, "calibrationSelectFile");

@@ -1,3 +1,4 @@
+#include "ground/widgets/LayoutRefresh.h"
 #include "ground/widgets/CustomTitleBar.h"
 #include "shared/theme/PlotAxis.h"
 #include "shared/theme/PlotSeriesRenderer.h"
@@ -2237,6 +2238,7 @@ struct TcpWavePanel::WaveformPage {
     QPushButton *raw, *harmonic;
     QScrollArea *scroll = nullptr;
     std::array<QWidget *, 8> rows{};
+    VaporView::LayoutRefresh rowRefresh;
     std::array<int, 8> preferredRowHeights{};
     std::array<int, 8> appliedRowHeights{};
     std::array<VaporView::Ground::Wave::RowResizeHandle *, 8> handles{};
@@ -3270,6 +3272,14 @@ bool TcpWavePanel::eventFilter(QObject *watched, QEvent *event)
                                   home_calibration_.combos[0]->minimumSizeHint().width() + 5) + 24;
         pairs->setDirection(home_calibration_bar_->width() >= required ? QBoxLayout::LeftToRight : QBoxLayout::TopToBottom);
     }
+    if (waveform_page_ && event->type() == QEvent::Resize &&
+        watched->property("waveformWrappedHeader").toBool() &&
+        static_cast<QResizeEvent *>(event)->size().width() != static_cast<QResizeEvent *>(event)->oldSize().width()) {
+        waveform_page_->rowRefresh.run(waveform_page_->scroll, [this] {
+            updateWaveformPageRowMinimumHeights();
+            VaporView::activateLayoutChain(waveform_page_->rows[5]->parentWidget());
+        });
+    }
     if (waveform_page_ && watched == waveform_page_->scroll && event &&
         (event->type() == QEvent::Show || event->type() == QEvent::FontChange ||
          event->type() == QEvent::StyleChange || event->type() == QEvent::LayoutRequest))
@@ -3871,6 +3881,8 @@ void TcpWavePanel::createWaterPlots(WaterCards &cards, QWidget *parent, int chan
             cell = group;
             return static_cast<QVBoxLayout *>(group->layout());
         }
+        cell->setProperty("waveformWrappedHeader", true);
+        cell->installEventFilter(this);
         auto *header = new QVBoxLayout;
         header->setSpacing(0);
         title = createChannelHeading(cell);

@@ -23,6 +23,7 @@ public:
     void setTheme(bool dark, int fontScalePercent = 100);
     void setLanguage(bool english);
     QSize minimumSizeHint() const override;
+    void updateControlsLayout();
 
 signals:
     void openConfigurationRequested();
@@ -32,7 +33,6 @@ protected:
     void resizeEvent(QResizeEvent *event) override;
 
 private:
-    void updateControlsLayout();
     void refresh();
     void refreshParameters();
     void refreshPorts();

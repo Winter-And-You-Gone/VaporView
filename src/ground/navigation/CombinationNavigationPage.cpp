@@ -487,6 +487,10 @@ void CombinationNavigationPage::activateNavigationPage(Section section, QPushBut
         selection->setChecked(true);
     }
     navigation_selection_thumb_->select(selection);
+    if (section == Section::Epsilon && epsilon_config_panel_) {
+        epsilon_config_panel_->refreshOverviewLayout();
+        epsilon_config_panel_->refreshPacketLayout();
+    }
     if (section == Section::Status || section == Section::Epsilon)
     {
         refreshStatus();

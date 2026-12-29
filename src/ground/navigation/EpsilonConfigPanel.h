@@ -1,6 +1,7 @@
 #ifndef VAPORVIEW_EPSILON_CONFIG_PANEL_H_
 #define VAPORVIEW_EPSILON_CONFIG_PANEL_H_
 
+#include "ground/widgets/LayoutRefresh.h"
 #include <QFrame>
 #include <QVector>
 #include <QByteArray>
@@ -59,6 +60,9 @@ public:
     void setMaintenanceResult(const VaporView::EpsilonMaintenanceResult& result);
     void setRestartResult(bool succeeded);
 
+    void refreshPacketLayout();
+    void refreshOverviewLayout();
+
 signals:
     void recommendedProfileRequested();
     void saveRequested();
@@ -79,6 +83,7 @@ protected:
 
 private:
     void arrangeOverviewCards();
+    VaporView::LayoutRefresh packet_refresh_;
     void arrangePacketFields();
     void applyAppearance();
     void updatePacketLabelWidths();

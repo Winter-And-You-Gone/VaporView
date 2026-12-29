@@ -1,6 +1,8 @@
+#include "first_frame_layout.h"
 #include "ground/widgets/NavigationTabs.h"
 #include "ground/widgets/StorageManagerDialog.h"
 #include <QButtonGroup>
+#include <QSplitter>
 #include "ground/main/HomeRadioLinkCard.h"
 #include "ground/main/SkyHostHistory.h"
 #include "ground/main/MainWindow.h"
@@ -560,6 +562,99 @@ void checkNavigation(MainWindow &window, QPushButton *deviceNav, int scale)
 
 } // namespace
 
+static void checkFirstFrames(MainWindow &window)
+{
+    using namespace VaporViewTest;
+    using VaporView::Ground::Navigation::CombinationNavigationPage;
+    auto *stack = window.findChild<QStackedWidget *>("mainPageStack");
+    auto *navigation = window.findChild<CombinationNavigationPage *>();
+    require(stack && navigation, "responsive pages exist");
+    bool stable = true;
+    for (int width : {1580, 1060}) {
+        stack->setCurrentIndex(3);
+        navigation->showStatusPage();
+        window.resize(width, 760);
+        processEventsFor(100);
+        auto *home = qobject_cast<QScrollArea *>(stack->widget(0));
+        stable &= stableFirstFrame("home", home->widget(), [&] { stack->setCurrentIndex(0); }, [&] {
+            auto *overview = home->findChild<QSplitter *>("homeOverviewSplitter");
+            auto metrics = cardGeometry(home, {overview, home->findChild<QWidget *>("homeMotionCard")});
+            return metrics << overview->count() << int(overview->orientation());
+        });
+        auto *device = stack->widget(1)->findChild<QScrollArea *>("mainCardsScrollArea");
+        const auto deviceMetrics = [scroll = device] {
+            auto *summary = scroll->findChild<QWidget *>("deviceTelemetryResponsiveColumns");
+            auto *serial = scroll->widget()->findChild<QGroupBox *>("sensorGroupBox", Qt::FindDirectChildrenOnly);
+            auto *motion = scroll->findChild<QWidget *>("deviceMotionCard");
+            auto metrics = cardGeometry(scroll, {summary, serial, motion});
+            metrics << int(serial->y() == motion->y()) << scroll->widget()->layout()->contentsMargins().right();
+            for (auto *card : summary->findChildren<QFrame *>("homeTelemetrySectionCard"))
+                metrics << card->property("dataColumns").toInt();
+            return metrics;
+        };
+        stable &= stableFirstFrame("device", device->widget(), [&] { stack->setCurrentIndex(1); }, deviceMetrics);
+        const auto rightInset = [&] { return device->widget()->layout()->contentsMargins().right(); };
+        const int visibleInset = rightInset();
+        require(device->verticalScrollBar()->isVisible(), "device starts with a vertical scrollbar");
+        stable &= stableFirstFrame("device hide scrollbar", device->widget(),
+                                   [&] { window.resize(width, 3000); }, deviceMetrics);
+        require(!device->verticalScrollBar()->isVisible() && rightInset() == visibleInset + 8,
+                "hidden scrollbar reserves its eight pixel rail");
+        stable &= stableFirstFrame("device show scrollbar", device->widget(),
+                                   [&] { window.resize(width, 760); }, deviceMetrics);
+        require(device->verticalScrollBar()->isVisible() && rightInset() == visibleInset,
+                "visible scrollbar releases the reserved rail");
+        auto *temp = stack->widget(2)->findChild<QScrollArea *>("mainCardsScrollArea");
+        const auto temperature = [scroll = temp] {
+            auto *row = scroll->findChild<QWidget *>("temperatureChannelSelectorRow");
+            auto metrics = cardGeometry(scroll, {row, scroll->findChild<QWidget *>("temperatureChannelStack"),
+                                                 scroll->findChild<QWidget *>("ai8PlotViewStack")});
+            for (const char *stackName : {"temperatureChannelConfigSubStackChannel1", "ai8ParameterStack"}) {
+                auto *pages = scroll->findChild<QStackedWidget *>(stackName);
+                metrics << pages->currentIndex();
+                int fields = 0;
+                for (auto *field : pages->currentWidget()->findChildren<QWidget *>()) {
+                    if (field->isVisible() && (field->objectName() == "temperatureConfigFieldColumn" ||
+                                               field->objectName() == "temperatureConfigFieldRow" ||
+                                               field->objectName() == "ai8ParameterField")) {
+                        metrics.append(cardGeometry(scroll, {field}));
+                        ++fields;
+                    }
+                }
+                require(fields > 0, "current temperature tab contains visible parameter fields");
+            }
+            return metrics << int(static_cast<QBoxLayout *>(row->layout())->direction());
+        };
+        stable &= stableFirstFrame("temperature", temp->widget(), [&] { stack->setCurrentIndex(2); }, temperature);
+        for (const char *name : {"temperatureChannelSensorConfigButton1", "temperatureChannelCommonParamsButton1",
+                                 "ai8PageSelectorButton2", "ai8PageSelectorButton1"}) {
+            auto *button = stack->currentWidget()->findChild<QAbstractButton *>(name);
+            require(button && button->isVisible(), "temperature tab exists");
+            temp->ensureWidgetVisible(button);
+            processEventsFor(40);
+            require(!button->isChecked(), "temperature test switches to a different page");
+            stable &= stableFirstFrame(name, temp->widget(), [&] { button->click(); }, temperature);
+            require(button->isChecked(), "temperature tab became active");
+        }
+        stack->setCurrentIndex(3);
+        auto *scroll = navigation->findChild<QScrollArea *>("epsilonConfigScrollArea");
+        stable &= stableFirstFrame("epsilon", scroll->widget(), [&] {
+            navigation->setCurrentSection(CombinationNavigationPage::Section::Epsilon);
+        }, [&] {
+            auto *grid = scroll->findChild<QWidget *>("epsilonPacketGrid");
+            auto metrics = cardGeometry(scroll, {grid});
+            int columns = 0;
+            for (auto *combo : grid->findChildren<QComboBox *>())
+                columns = std::max(columns, combo->property("epsilonPacketGridColumn").toInt() + 1);
+            require(columns > 0, "packet fields exist");
+            return metrics << columns;
+        });
+    }
+    require(stable, "first-frame card geometry, columns and scroll positions must be stable");
+    window.resize(1280, 760);
+    stack->setCurrentIndex(0);
+}
+
 int main(int argc, char **argv)
 {
     const QString frequentHost = QStringLiteral("192.0.2.1");
@@ -643,6 +738,8 @@ int main(int argc, char **argv)
     QPushButton *combinationNavigationNav = findCombinationNavigationNav(window);
     require(combinationNavigationNav != nullptr,
             "combination navigation nav button exists");
+    if (!motionWidthOnly && !h300Layout && !app.arguments().contains("--device-popups-only"))
+        checkFirstFrames(window);
     deviceConfigNav->click();
     VaporViewTest::processEventsFor(180);
     activateLayouts(&window);
