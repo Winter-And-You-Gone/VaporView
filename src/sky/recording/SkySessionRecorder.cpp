@@ -202,13 +202,15 @@ QString applicationSoftwareVersion()
 // Queue overflow fails the session explicitly; complete harmonic cycles are never silently dropped.
 struct SkySessionRecorder::HarmonicWriter
 {
-    struct Record { quint64 timestamp; quint16 kind; QByteArray bytes; std::optional<FpgaWave::NormalizedFeature> feature; };
+    struct Record { quint64 timestamp; quint16 kind; QByteArray bytes; std::optional<FpgaWave::NormalizedFeature> feature; Session::HarmonicLayout layout; };
     Session::FpgaRecordingContinuity continuity;
     static constexpr qsizetype kQueueBudget = 16 * 1024 * 1024;
     std::function<bool(const Record&)> write;
     std::atomic_bool failed{false};
     std::atomic<quint64> count{0};
+    std::atomic<quint64> harmonicCount{0};
     std::atomic<quint64> featureCount{0};
+    quint64 derivedSequence = quint64(1) << 63; // No DAT counterpart: keep IDs distinct from stored frames.
     std::atomic<quint32> points{0};
     std::mutex mutex;
     std::condition_variable changed;
@@ -227,12 +229,13 @@ struct SkySessionRecorder::HarmonicWriter
         worker.join();
         return !failed;
     }
-    bool enqueue(quint64 timestamp, quint16 kind, const QByteArray& bytes, std::optional<FpgaWave::NormalizedFeature> feature = {}) {
+    bool enqueue(quint64 timestamp, quint16 kind, const QByteArray& bytes, std::optional<FpgaWave::NormalizedFeature> feature,
+                 const Session::HarmonicLayout& layout) {
         std::lock_guard<std::mutex> lock(mutex);
         if (failed || stopping) return false;
-        const qsizetype size = bytes.size() + 64;
+        const qsizetype size = bytes.size() + qsizetype(sizeof(Record));
         if (size > kQueueBudget - queuedBytes) { failed = true; changed.notify_all(); return false; }
-        queue.push_back({timestamp, kind, bytes, feature}); queuedBytes += size;
+        queue.push_back({timestamp, kind, bytes, feature, layout}); queuedBytes += size;
         changed.notify_all();
         return true;
     }
@@ -255,16 +258,11 @@ struct SkySessionRecorder::HarmonicWriter
                 busy = true;
                 if (!queue.empty()) {
                     record = std::move(queue.front()); queue.pop_front();
-                    queuedBytes -= record.bytes.size() + 64; hasRecord = true;
+                    queuedBytes -= record.bytes.size() + qsizetype(sizeof(Record)); hasRecord = true;
                 } else { flush = flushRequested || stopping; finish = stopping; }
             }
             if (hasRecord && !failed) {
                 if (!write(record)) failed = true;
-                else if (record.kind == SessionRawDat::kRecordTypeHarmonicPair) {
-                    Session::HarmonicLayout layout;
-                    Session::parseHarmonicLayout(record.bytes, quint32(record.bytes.size()), layout);
-                    points.store(layout.originalPoints);
-                }
             }
             if (flush && !write({0, 0, {}})) failed = true;
             {
@@ -302,6 +300,11 @@ bool SkySessionRecorder::setCalibrationSnapshot(const QJsonObject& snapshot,QStr
 }
 bool SkySessionRecorder::hasCalibrationSnapshot() const
 {std::lock_guard<std::recursive_mutex> lock(recording_mutex_);return !calibration_snapshot_.isEmpty();}
+void SkySessionRecorder::discardPendingCalibration()
+{
+    std::lock_guard<std::recursive_mutex> lock(recording_mutex_);
+    if (!recording_state_) calibration_snapshot_ = {};
+}
 void SkySessionRecorder::recoverInterruptedSession(const QString& baseDirectory)
 {
     const auto marker = QDir(baseDirectory).filePath(".calibration-session-lock.json");
@@ -332,17 +335,18 @@ void SkySessionRecorder::setFpgaConfiguration(const FpgaControlConfig& configura
 QJsonObject SkySessionRecorder::fpgaRecordingStatistics() const
 {
     std::lock_guard<std::recursive_mutex> recordingLock(recording_mutex_);
-    return harmonic_writer_ ? QJsonObject{{"format", "harmonics_v1"}, {"waveform_frames", QString::number(harmonic_writer_->featureCount.load())},
+    return harmonic_writer_ ? QJsonObject{{"format", "harmonics_v1"}, {"waveform_frames", QString::number(harmonic_writer_->harmonicCount.load())},
         {"waveform_points", int(harmonic_writer_->points.load())},
         {"continuity", harmonic_writer_->continuity.statistics()},
         {"normalized_features", QString::number(harmonic_writer_->featureCount.load())}} : QJsonObject{};
 }
 
-bool SkySessionRecorder::enqueueFpga(quint64 timestamp, quint16 kind, const QByteArray& bytes, std::optional<FpgaWave::NormalizedFeature> feature)
+bool SkySessionRecorder::enqueueFpga(quint64 timestamp, quint16 kind, const QByteArray& bytes,
+                                     std::optional<FpgaWave::NormalizedFeature> feature, const Session::HarmonicLayout& layout)
 {
     std::lock_guard<std::recursive_mutex> recordingLock(recording_mutex_);
     if (!isRecording()) return false;
-    if (!harmonic_writer_->enqueue(timestamp, kind, bytes, feature)) { markStorageFailure(); return false; }
+    if (!harmonic_writer_->enqueue(timestamp, kind, bytes, feature, layout)) { markStorageFailure(); return false; }
     return true;
 }
 
@@ -350,6 +354,7 @@ bool SkySessionRecorder::recordFpgaAdc(quint64 timestamp, const FpgaWave::Comple
 {
     std::lock_guard<std::recursive_mutex> lock(recording_mutex_);
     if (!isRecording() || !isTimestampInsideRecordingWindow(timestamp, recording_start_time_us_, recording_end_time_us_)) return false;
+    if ((stream.source == 0x20 && !selection_.adc0) || (stream.source == 0x21 && !selection_.adc1)) return true;
     if (harmonic_writer_->continuity.crossesBoundary(stream, fpga_segment_start_us_)) return false;
     const auto bytes = Session::encodeAdc(stream, fpga_segment_);
     if (bytes.isEmpty()) { markStorageFailure(); return false; }
@@ -362,24 +367,43 @@ bool SkySessionRecorder::recordFpgaHarmonics(quint64 timestamp, const FpgaWave::
 {
     std::lock_guard<std::recursive_mutex> recordingLock(recording_mutex_);
     if (!isRecording() || !isTimestampInsideRecordingWindow(timestamp, recording_start_time_us_, recording_end_time_us_)) return false;
+    if (stream.source != 0x30 && stream.source != 0x31) return false;
+    const bool saveWave = stream.source == 0x30 ? selection_.harmonics0 : selection_.harmonics1;
+    const bool saveFeature = stream.source == 0x30 ? selection_.features0 : selection_.features1;
+    const bool derive = saveFeature || (selection_.concentration && !calibration_snapshot_.isEmpty());
+    if (!saveWave && !derive) return true;
     if (harmonic_writer_->continuity.crossesBoundary(stream, fpga_segment_start_us_)) return false;
-    const auto payload = Session::encodeHarmonics(stream, fpga_segment_);
-    if (payload.isEmpty()) return false;
+    Session::HarmonicLayout layout;
+    QByteArray payload;
+    if (saveWave) {
+        payload = Session::encodeHarmonics(stream, fpga_segment_);
+        if (!Session::parseHarmonicLayout(payload, quint32(payload.size()), layout)) return false;
+    } else {
+        // Peaks and concentrations only need cycle identity, not the H1/H2 buffers.
+        if (stream.preview || stream.format > 2 || !stream.totalPoints) return false;
+        layout.channel = stream.source;
+        layout.cycle = stream.cycleId;
+        layout.originalPoints = stream.totalPoints;
+        layout.fpgaTick = stream.timestamp;
+        layout.segment = fpga_segment_;
+    }
     fpga_recording_enabled_ = true;
-    if (!enqueueFpga(timestamp, SessionRawDat::kRecordTypeHarmonicPair, payload,
-        stream.normalizedFeature ? stream.normalizedFeature : std::optional(FpgaWave::normalizedCycleFeature(stream)))) return false;
+    std::optional<FpgaWave::NormalizedFeature> feature;
+    if (derive) feature = stream.normalizedFeature ? *stream.normalizedFeature : FpgaWave::normalizedCycleFeature(stream);
+    if (!enqueueFpga(timestamp, SessionRawDat::kRecordTypeHarmonicPair, payload, feature, layout)) return false;
     harmonic_writer_->continuity.admitted(stream, fpga_segment_);
     return true;
 }
 bool SkySessionRecorder::recordFpgaSnapshot(quint64 timestamp, const QJsonObject& snapshot)
 {
     std::lock_guard<std::recursive_mutex> recordingLock(recording_mutex_);
-    fpga_snapshot_ = snapshot;
     if (!isRecording()) return false;
-    auto document = snapshot;
     if (Session::startsFpgaSegment(snapshot)) {
         ++fpga_segment_; fpga_segment_start_us_ = Session::harmonicReceptionTimeUs();
     }
+    if (!selection_.fpgaSnapshots) return true;
+    fpga_snapshot_ = snapshot;
+    auto document = snapshot;
     document.insert("segment_id", QString::number(fpga_segment_));
     document.insert("waveform_processing", Session::harmonicProcessingMetadata());
     return enqueueFpga(timestamp, 3, QJsonDocument(document).toJson(QJsonDocument::Compact));
@@ -426,7 +450,8 @@ bool SkySessionRecorder::start(const QString& baseDirectory,
                                int telemetryBaud,
                                QString *errorMessage,
                                const QString& telemetryTransport,
-                               const QString& telemetryEndpoint)
+                               const QString& telemetryEndpoint,
+                               const Session::RecordingSelection& selection)
 {
     std::lock_guard<std::recursive_mutex> recordingLock(recording_mutex_);
     if (recording_state_ == 2 && !session_directory_.isEmpty())
@@ -446,6 +471,8 @@ bool SkySessionRecorder::start(const QString& baseDirectory,
 
     closeFiles();
     harmonic_writer_.reset();
+    selection_ = selection;
+    fpga_snapshot_ = {};
 
     const QString baseSessionName = QStringLiteral("session_%1").arg(timestampForSessionName());
     storage_failed_ = false;
@@ -472,7 +499,7 @@ bool SkySessionRecorder::start(const QString& baseDirectory,
     fpga_segment_ = 1;
     fpga_segment_start_us_ = Session::harmonicReceptionTimeUs();
     if (fpga_recording_enabled_) {
-        initOptions.deviceConfig.fpgaConfiguration = fpga_configuration_.toJson();
+        if (selection_.fpgaSnapshots) initOptions.deviceConfig.fpgaConfiguration = fpga_configuration_.toJson();
         initOptions.deviceConfig.waveformProcessing = Session::harmonicProcessingMetadata();
     }
     initOptions.capture.telemetryTransport = telemetry_transport_;
@@ -502,6 +529,7 @@ bool SkySessionRecorder::start(const QString& baseDirectory,
             if(errorMessage)*errorMessage=QStringLiteral("无法写入 Sky Session 定标快照");return false;
         }
         concentration_file_.setFileName(QDir(session_directory_).filePath("calibration_concentrations.jsonl"));
+        // History opens this companion even when no concentration rows were selected.
         if(!concentration_file_.open(QIODevice::WriteOnly)){if(errorMessage)*errorMessage=concentration_file_.errorString();return false;}
     }
     Ppk::PpkConfig ppkConfig;
@@ -619,7 +647,7 @@ bool SkySessionRecorder::start(const QString& baseDirectory,
     raw_waveform_record_count_ = 0;
     raw_laser_temperature_controller_record_count_ = 0;
     raw_system_temperature_controller_record_count_ = 0;
-    native_raw_waveform_record_count_ = 0;
+    native_tcp_frame_seen_ = false;
     event_row_count_ = 0;
     error_row_count_ = 0;
     recording_state_ = 1;
@@ -638,23 +666,33 @@ bool SkySessionRecorder::start(const QString& baseDirectory,
             if (storage_->write(event_log_file_, row.constData(), row.size()) != row.size()) return false;
             ++event_row_count_; return true;
         }
-        SessionRawDat::RawRecordHeader header;
-        header.hostTimestampUs = record.timestamp; header.sourceId = SessionRawDat::kSourceWaveform;
-        header.recordType = record.kind;
-        header.sequence = raw_waveform_record_count_ + harmonic_writer_->count.load();
-        RecordingOutputDevice output(*storage_, waveform_raw_file_);
-        if (!SessionRawDat::writeRecord(output, header, record.bytes)) return false;
-        ++harmonic_writer_->count;
-        if (record.kind == SessionRawDat::kRecordTypeAdc) return true;
-        Session::HarmonicLayout layout;
-        Session::parseHarmonicLayout(record.bytes,quint32(record.bytes.size()),layout);
-        const auto row = record.feature ? Session::harmonicFeatureCsv(record.timestamp,header.sequence,layout,*record.feature)
-            : Session::harmonicFeatureCsv(record.timestamp, header.sequence, record.bytes);
-        if(!calibration_snapshot_.isEmpty() && record.feature) {
-            const auto value=Session::calculateRuntimeConcentration(calibration_snapshot_["runtime"].toObject(),session_directory_,record.timestamp,header.sequence,layout,*record.feature);
+        const bool adc = record.kind == SessionRawDat::kRecordTypeAdc;
+        const auto& layout = record.layout;
+        quint64 sequence;
+        if (!record.bytes.isEmpty()) {
+            SessionRawDat::RawRecordHeader header;
+            header.hostTimestampUs = record.timestamp; header.sourceId = SessionRawDat::kSourceWaveform;
+            header.recordType = record.kind;
+            sequence = raw_waveform_record_count_ + harmonic_writer_->count.load();
+            header.sequence = sequence;
+            RecordingOutputDevice output(*storage_, waveform_raw_file_);
+            if (!SessionRawDat::writeRecord(output, header, record.bytes)) return false;
+            ++harmonic_writer_->count;
+            if (adc) return true;
+            ++harmonic_writer_->harmonicCount;
+            harmonic_writer_->points.store(layout.originalPoints);
+        } else {
+            sequence = harmonic_writer_->derivedSequence++;
+        }
+        if (!record.feature) return true;
+        if (selection_.concentration && !calibration_snapshot_.isEmpty()) {
+            const auto value = Session::calculateRuntimeConcentration(calibration_snapshot_["runtime"].toObject(),
+                session_directory_, record.timestamp, sequence, layout, *record.feature);
             const auto bytes=QJsonDocument(value).toJson(QJsonDocument::Compact)+'\n';
             if(concentration_file_.write(bytes)!=bytes.size() || !concentration_file_.flush())return false;
         }
+        if (!(layout.channel == 0x30 ? selection_.features0 : selection_.features1)) return true;
+        const auto row = Session::harmonicFeatureCsv(record.timestamp, sequence, layout, *record.feature);
         if (row.isEmpty() || storage_->write(feature_record_file_, row.constData(), row.size()) != row.size() ||
             !storage_->flush(feature_record_file_)) return false;
         ++harmonic_writer_->featureCount;
@@ -662,7 +700,7 @@ bool SkySessionRecorder::start(const QString& baseDirectory,
     });
     recordFpgaBoundary(QStringLiteral("connected"));
     if (!harmonic_writer_->drain()) markStorageFailure();
-    if (!writeSessionMetadata(QString(), errorMessage))
+    if (!writeSessionMetadata(QString(), errorMessage) || storage_failed_)
     {
         recording_state_ = 0;
         closeFiles();
@@ -841,6 +879,7 @@ bool SkySessionRecorder::isTimestampInsideRecordingWindow(quint64 timestampUs,
 bool SkySessionRecorder::appendEvent(const LogRecord& record)
 {
     std::lock_guard<std::recursive_mutex> recordingLock(recording_mutex_);
+    if (!selection_.logs) return true;
     std::lock_guard<std::mutex> lock(files_mutex_);
     if (!record.session_id.isEmpty() && record.session_id != session_directory_)
     {
@@ -949,6 +988,7 @@ void SkySessionRecorder::recordBasicTelemetry(const TelemetryBasic& data)
 bool SkySessionRecorder::recordNavigationStatus(const Session::NavigationStatusRecord& record)
 {
     std::lock_guard<std::recursive_mutex> recordingLock(recording_mutex_);
+    if (!selection_.navigationStatus) return true;
     std::lock_guard<std::mutex> lock(files_mutex_);
     if (!isRecording() || !navigation_status_file_.isOpen() ||
         !isTimestampInsideRecordingWindow(record.timestampUs, recording_start_time_us_, recording_end_time_us_))
@@ -977,6 +1017,7 @@ void SkySessionRecorder::recordDeviceSnapshot(quint64 hostTimeUs,
                                               bool hasLidar)
 {
     std::lock_guard<std::recursive_mutex> recordingLock(recording_mutex_);
+    if (!selection_.sensors) return;
     if (!isRecording() || !basic_record_file_.isOpen())
     {
         return;
@@ -1009,6 +1050,7 @@ void SkySessionRecorder::recordDeviceSnapshot(quint64 hostTimeUs,
 void SkySessionRecorder::recordWaveformFeature(const WaveformFeature& feature)
 {
     std::lock_guard<std::recursive_mutex> recordingLock(recording_mutex_);
+    if (!selection_.tcpPeaks) return;
     if (!isRecording() ||
         !feature_record_file_.isOpen() ||
         !isTimestampInsideRecordingWindow(feature.host_time_us,
@@ -1041,6 +1083,7 @@ void SkySessionRecorder::recordWaveformFeature(const WaveformFeature& feature)
 void SkySessionRecorder::recordTemperatureControllerStatus(quint64 hostTimeUs, const TemperatureControllerData& data)
 {
     std::lock_guard<std::recursive_mutex> recordingLock(recording_mutex_);
+    if (!selection_.laserStatus) return;
     if (!isRecording() || !temperature_controller_record_file_.isOpen())
     {
         return;
@@ -1080,6 +1123,7 @@ void SkySessionRecorder::recordAi8TemperatureControllerStatus(
     const Ai8TemperatureControllerProtocol::LiveData& data)
 {
     std::lock_guard<std::recursive_mutex> recordingLock(recording_mutex_);
+    if (!selection_.ai8Status) return;
     if (!isRecording() || !ai8_temperature_controller_record_file_.isOpen())
     {
         return;
@@ -1122,7 +1166,7 @@ void SkySessionRecorder::recordWaveformSnapshot(quint64 hostTimeUs,
 {
     std::lock_guard<std::recursive_mutex> recordingLock(recording_mutex_);
     Q_UNUSED(epsilonTimeUs);
-    if (!isRecording() || (rawSamples.isEmpty() && harmonicSamples.isEmpty()) || native_raw_waveform_record_count_ > 0)
+    if ((!selection_.tcpWave && !selection_.tcpPeaks) || !isRecording() || (rawSamples.isEmpty() && harmonicSamples.isEmpty()) || native_tcp_frame_seen_)
     {
         return;
     }
@@ -1147,8 +1191,9 @@ void SkySessionRecorder::recordRawEpsilonFrame(quint64 hostTimeUs,
                                                const QByteArray& frame)
 {
     std::lock_guard<std::recursive_mutex> recordingLock(recording_mutex_);
-    if (isRecording() && packetId == 0x50 && !ppk_attitudes_.appendSystemState(session_directory_, hostTimeUs, frame))
+    if (selection_.observations && isRecording() && packetId == 0x50 && !ppk_attitudes_.appendSystemState(session_directory_, hostTimeUs, frame))
         markStorageFailure();
+    if (!selection_.rawEpsilon) return;
     const auto filtered = Ppk::filteredStatusFrame(frame.constData(), frame.size());
     writeRawRecord(navigation_raw_file_,
                    raw_navigation_record_count_,
@@ -1163,6 +1208,7 @@ void SkySessionRecorder::recordRawEpsilonFrame(quint64 hostTimeUs,
 void SkySessionRecorder::recordEpsilonObservationEpoch(const QByteArray& encodedEpoch)
 {
     std::lock_guard<std::recursive_mutex> recordingLock(recording_mutex_);
+    if (!selection_.observations) return;
     if (!isRecording()) return;
     Ppk::RawSatelliteEpoch epoch;
     if (!Ppk::decodeEpoch(encodedEpoch, epoch) || !ppk_observations_.append(session_directory_, epoch))
@@ -1172,6 +1218,7 @@ void SkySessionRecorder::recordEpsilonObservationEpoch(const QByteArray& encoded
 void SkySessionRecorder::recordRawPtbResponse(quint64 hostTimeUs, const QByteArray& response)
 {
     std::lock_guard<std::recursive_mutex> recordingLock(recording_mutex_);
+    if (!selection_.rawPtb) return;
     writeRawRecord(pressure_raw_file_,
                    raw_pressure_record_count_,
                    SessionRawDat::kSourcePressure,
@@ -1185,6 +1232,7 @@ void SkySessionRecorder::recordRawPtbResponse(quint64 hostTimeUs, const QByteArr
 void SkySessionRecorder::recordRawHc2aResponse(quint64 hostTimeUs, const QByteArray& response)
 {
     std::lock_guard<std::recursive_mutex> recordingLock(recording_mutex_);
+    if (!selection_.rawHc2a) return;
     writeRawRecord(temperature_humidity_raw_file_,
                    raw_temperature_humidity_record_count_,
                    SessionRawDat::kSourceTemperatureHumidity,
@@ -1198,6 +1246,7 @@ void SkySessionRecorder::recordRawHc2aResponse(quint64 hostTimeUs, const QByteAr
 void SkySessionRecorder::recordRawLidarFrame(quint64 hostTimeUs, quint16 protocol, const QByteArray& frame)
 {
     std::lock_guard<std::recursive_mutex> recordingLock(recording_mutex_);
+    if (!selection_.rawLidar) return;
     writeRawRecord(distance_raw_file_,
                    raw_distance_record_count_,
                    SessionRawDat::kSourceDistance,
@@ -1213,6 +1262,7 @@ void SkySessionRecorder::recordRawLaserTemperatureControllerResponse(quint64 hos
                                                                      const QByteArray& response)
 {
     std::lock_guard<std::recursive_mutex> recordingLock(recording_mutex_);
+    if (!selection_.rawLaser) return;
     writeRawRecord(laser_temperature_controller_raw_file_,
                    raw_laser_temperature_controller_record_count_,
                    SessionRawDat::kSourceLaserTemperatureController,
@@ -1228,6 +1278,7 @@ void SkySessionRecorder::recordRawSystemTemperatureControllerResponse(quint64 ho
                                                                       const QByteArray& response)
 {
     std::lock_guard<std::recursive_mutex> recordingLock(recording_mutex_);
+    if (!selection_.rawAi8) return;
     writeRawRecord(system_temperature_controller_raw_file_,
                    raw_system_temperature_controller_record_count_,
                    SessionRawDat::kSourceSystemTemperatureController,
@@ -1246,7 +1297,7 @@ void SkySessionRecorder::recordRawTcpWaveFrame(quint64 hostTimeUs,
     std::lock_guard<std::recursive_mutex> recordingLock(recording_mutex_);
     if (writeRawTcpWavePayload(hostTimeUs, rawPayload, harmonicPayload, floatEncoding))
     {
-        ++native_raw_waveform_record_count_;
+        native_tcp_frame_seen_ = true;
     }
 }
 
@@ -1325,6 +1376,10 @@ bool SkySessionRecorder::writeRawTcpWavePayload(quint64 hostTimeUs,
         return false;
     }
 
+    if (!selection_.tcpWave) {
+        if (selection_.tcpPeaks) appendTcpWavePeakIndexLine(hostTimeUs, harmonicPayload, floatEncoding);
+        return selection_.tcpPeaks;
+    }
     QByteArray payload;
     if (!SessionRawDat::encodeWaveformPayload(rawPayload, harmonicPayload, &payload))
     {
@@ -1343,7 +1398,7 @@ bool SkySessionRecorder::writeRawTcpWavePayload(quint64 hostTimeUs,
         return false;
     }
 
-    appendTcpWavePeakIndexLine(hostTimeUs, harmonicPayload, floatEncoding);
+    if (selection_.tcpPeaks) appendTcpWavePeakIndexLine(hostTimeUs, harmonicPayload, floatEncoding);
     waveform_file_count_ = 1;
     if (harmonicPayload.size() > 0 && harmonicPayload.size() % static_cast<int>(sizeof(float)) == 0)
     {
@@ -1405,13 +1460,17 @@ bool SkySessionRecorder::writeSessionMetadata(const QString& endTimeUtc, QString
     manifest.waveformPointsPerFrame = static_cast<int>(std::min<quint64>(
         waveform_points_per_frame_,
         static_cast<quint64>(std::numeric_limits<int>::max())));
-    const quint64 harmonicCount = harmonic_writer_ ? harmonic_writer_->count.load() : 0;
-    manifest.waveformFileCount = harmonicCount ? 1 : waveform_file_count_;
+    const quint64 fpgaFrames = harmonic_writer_ ? harmonic_writer_->count.load() : 0;
+    manifest.waveformFileCount = fpgaFrames ? 1 : waveform_file_count_;
     if (fpga_recording_enabled_) {
         manifest.waveformProcessing = Session::harmonicProcessingMetadata();
         if (harmonic_writer_) manifest.waveformProcessing.insert("continuity", harmonic_writer_->continuity.statistics());
         manifest.waveformValueType = QStringLiteral("per_record_int32_or_float64");
         manifest.waveformPointsPerFrame = 0;
+    }
+    if (!selection_.all()) {
+        manifest.waveformProcessing.insert("recording_selection", selection_.toJson());
+        manifest.waveformProcessing.insert("waveform_sequence_rule", "DAT sequence or 2^63 + zero-based derived-only cycle ordinal");
     }
     manifest.capture.telemetryTransport = telemetry_transport_;
     manifest.capture.telemetryEndpoint = telemetry_endpoint_;
@@ -1421,7 +1480,7 @@ bool SkySessionRecorder::writeSessionMetadata(const QString& endTimeUtc, QString
     manifest.counts.navigationStatusRows = navigation_status_rows_;
     manifest.counts.laserTemperatureControllerRows = temperature_controller_count_;
     manifest.counts.systemTemperatureControllerRows = ai8_temperature_controller_count_;
-    manifest.counts.waveformFrames = raw_waveform_record_count_ + harmonicCount;
+    manifest.counts.waveformFrames = raw_waveform_record_count_ + fpgaFrames;
     manifest.counts.waveformFeatureRows = waveform_feature_count_ + (harmonic_writer_ ? harmonic_writer_->featureCount.load() : 0);
     manifest.counts.eventRows = event_row_count_;
     manifest.counts.errorRows = error_row_count_;
@@ -1429,7 +1488,7 @@ bool SkySessionRecorder::writeSessionMetadata(const QString& endTimeUtc, QString
     manifest.rawRecords.pressure = raw_pressure_record_count_;
     manifest.rawRecords.temperatureHumidity = raw_temperature_humidity_record_count_;
     manifest.rawRecords.distance = raw_distance_record_count_;
-    manifest.rawRecords.waveform = raw_waveform_record_count_ + harmonicCount;
+    manifest.rawRecords.waveform = raw_waveform_record_count_ + fpgaFrames;
     manifest.rawRecords.laserTemperatureController = raw_laser_temperature_controller_record_count_;
     manifest.rawRecords.systemTemperatureController = raw_system_temperature_controller_record_count_;
     return VaporView::Session::writeSessionManifestAtomically(session_metadata_filename_,

@@ -73,6 +73,58 @@ QStringList waveformFeatureLines(const QString& sessionDirectory)
     return QString::fromUtf8(file.readAll()).trimmed().split('\n');
 }
 
+void verifySelectiveRecording()
+{
+    using namespace VaporView;
+    QTemporaryDir root;
+    SkySessionRecorder recorder;
+    Session::RecordingSelection options;
+    options.sensors = options.rawPtb = options.rawEpsilon = options.observations = false;
+    options.tcpWave = options.logs = options.navigationStatus = false;
+    QString error;
+    require(recorder.start(root.path(), "", 0, &error, "serial", "", options), "start selective session");
+    const auto directory = recorder.sessionDirectory();
+    const auto t = recorder.recordingStartTimeUs();
+    recorder.recordBasicTelemetry({});
+    recorder.recordRawPtbResponse(t, "ignored");
+    recorder.recordRawHc2aResponse(t, "saved");
+    recorder.recordRawEpsilonFrame(t, 0x50, 1, "ignored");
+    recorder.recordEpsilonObservationEpoch("ignored");
+    require(recorder.recordNavigationStatus({}) && recorder.appendEvent({}), "skipped writes are successful");
+    LogRecord record;
+    record.message = "retained error";
+    require(recorder.appendError(record), "errors remain enabled");
+    recorder.recordRawTcpWaveFrame(t, {}, QByteArray::fromHex("0000803f00000040"), TcpFloatEncoding::LittleEndian);
+    recorder.recordWaveformSnapshot(t, 0, {}, {3.0f});
+    recorder.recordWaveformFeature(waveformFeatureAt(t));
+    recorder.pause();
+    require(recorder.start(root.path(), "", 0, &error), "resume retains selection");
+    recorder.recordRawPtbResponse(currentTimestampUs(), "still ignored");
+    recorder.recordWaveformSnapshot(currentTimestampUs(), 0, {}, {4.0f});
+    require(recorder.stop(&error) && !recorder.storageFailed(), "selective session complete");
+    require(!recorder.telemetryRecordCount() && !recorder.rawPressureRecordCount() &&
+            !recorder.rawNavigationRecordCount() && recorder.rawTemperatureHumidityRecordCount() == 1,
+            "sensor summary and individual raw sources are independent");
+    require(!recorder.rawWaveformRecordCount() && recorder.waveformFeatureRecordCount() == 1,
+            "TCP features without waveforms");
+    const auto contents = [&](const QString& relative) {
+        QFile file(directory + relative);
+        require(file.open(QIODevice::ReadOnly), "read selective session output");
+        return file.readAll();
+    };
+    const auto peaks = contents("/raw/waveform_peaks.csv").trimmed().split('\n');
+    require(peaks.size() == 2 && peaks.last().contains(",2,1,2,"), "one native TCP peak, no duplicate preview");
+    require(contents("/logs/error_log.txt").contains("retained error"), "error survives log filter");
+    const auto manifest = QJsonDocument::fromJson(contents("/session.json")).object();
+    require(manifest["waveform_processing"].toObject()["recording_selection"].toObject() == options.toJson() &&
+            manifest["counts"].toObject()["event_rows"].toString() == "0", "selection archived without events");
+    require(recorder.start(root.path(), "", 0, &error), "start legacy session");
+    recorder.recordRawPtbResponse(currentTimestampUs(), "saved");
+    recorder.recordWaveformSnapshot(currentTimestampUs(), 0, {}, {1.0f});
+    require(recorder.stop(&error) && recorder.rawPressureRecordCount() == 1 && recorder.rawWaveformRecordCount() == 1,
+            "new session defaults to all sources");
+}
+
 void verifyWaveformFeatureRecordingBoundaries()
 {
     QTemporaryDir tempDir;
@@ -268,6 +320,7 @@ int main(int argc, char *argv[])
     require(recorder.isRecording(), "recorder state");
     require(!recorder.sessionName().isEmpty(), "session name");
 
+    verifySelectiveRecording();
     verifyWaveformFeatureRecordingBoundaries();
     verifyObservationCloseCanAppendSessionLog();
     verifyLongSessionLogIsolation();

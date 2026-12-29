@@ -1,6 +1,7 @@
 #include "SkySessionRecorder.h"
 #include "FailingRecordingStorage.h"
 #include "shared/session/CalibrationWaves.h"
+#include "shared/session/CalibrationRuntime.h"
 #include <QUuid>
 #include "FpgaHarmonics.h"
 #include "FpgaDeviceController.h"
@@ -67,6 +68,91 @@ void checkPackage(const QString& directory, int count) {
     require(manifest.value("waveform_processing").toObject().value("algorithm_version").toInt()==2,"normalization rule is traceable");
     require(read(QDir(directory).filePath("sensors/waveform_features.csv")).trimmed().split('\n').size()==count+1,"feature csv includes every cycle");
 }
+static QJsonObject calibrationSnapshot()
+{
+    const QString fileId = QStringLiteral("11111111-1111-4111-8111-111111111111");
+    const QString fileHash(64, QLatin1Char('a'));
+    QJsonObject channels;
+    for (int wavelength : {816, 1368}) {
+        channels[QString::number(wavelength)] = QJsonObject{
+            {"wavelength", wavelength}, {"channel", wavelength == 816 ? 0x31 : 0x30},
+            {"model", "linear"}, {"model_version", 1},
+            {"parameter_id", "22222222-2222-4222-8222-222222222222"},
+            {"a", 1.0}, {"b", 0.0}, {"r_min", 0.0}, {"r_max", 10.0},
+            {"c_min", 0.0}, {"c_max", 10.0}, {"r_squared", 1.0}, {"rmse", 0.0},
+            {"sample_count", 2}, {"concentration_count", 2}, {"unit", WaterCalibrationUnits::integratedColumn}};
+    }
+    QJsonObject runtime{{"schema_version", 1}, {"kind", "water_runtime_parameters"},
+        {"file_id", fileId}, {"file_sha256", fileHash}, {"peak_algorithm", "h2_over_cycle_mean_h1_v2"},
+        {"model", "validation_linear_v1"}, {"compensation", "unconfigured"},
+        {"hardware_mapping", QJsonObject{{"816", 0x31}, {"1368", 0x30}}},
+        {"task_id", "33333333-3333-4333-8333-333333333333"}, {"task_name", "storage test"},
+        {"created_utc", "2026-01-01T00:00:00.000Z"}, {"channels", channels}};
+    runtime["sha256"] = QString::fromLatin1(Session::runtimeCalibrationDigest(runtime));
+    return {{"kind", "vaporview_session_calibration"}, {"schema_version", 1},
+        {"file_id", fileId}, {"file_sha256", fileHash}, {"runtime", runtime}};
+}
+
+void selectiveSkyRecording() {
+    QTemporaryDir root;
+    SkySessionRecorder sky;
+    Session::RecordingSelection options;
+    options.adc0 = options.harmonics0 = options.features1 = false;
+    options.concentration = options.fpgaSnapshots = false;
+    QString error;
+    const auto snapshot = calibrationSnapshot();
+    require(sky.setCalibrationSnapshot(snapshot, &error) &&
+            sky.start(root.path(), "", 0, &error, "serial", "", options), "start selective FPGA recording");
+    const QDir dir(sky.sessionDirectory());
+    for (int lane : {0, 1}) {
+        auto adc = wave(0x20 + lane);
+        adc.message = 0x1000;
+        adc.adcBits = 32;
+        adc.fragmentFirstPoints = {0};
+        adc.fragmentPointCounts = {4};
+        adc.pointBytes = QByteArray(16, 'a');
+        require(sky.recordFpgaAdc(nowUs(), adc) && sky.recordFpgaHarmonics(nowUs(), wave(0x30 + lane)),
+                "independent ADC, harmonic and peak selection");
+    }
+    sky.pause();
+    require(sky.hasCalibrationSnapshot() && !sky.setCalibrationSnapshot({}, &error), "pause retains calibration lock");
+    require(sky.start(root.path(), "", 0, &error) && sky.recordFpgaHarmonics(nowUs(), wave()),
+            "resume with derived-only channel");
+    require(sky.stop(&error) && !sky.storageFailed(), "seal selective FPGA session");
+    require(QJsonDocument::fromJson(read(dir.filePath("calibration_snapshot.json"))).object() == snapshot &&
+            read(dir.filePath("calibration_concentrations.jsonl")).isEmpty(), "keep calibration and empty result companion");
+    const auto metadata = QJsonDocument::fromJson(read(dir.filePath("session.json"))).object()["waveform_processing"].toObject();
+    require(metadata["waveform_sequence_rule"] == "DAT sequence or 2^63 + zero-based derived-only cycle ordinal" &&
+            metadata["recording_selection"].toObject() == options.toJson(), "archive derived-only sequence convention");
+    const auto stats = sky.fpgaRecordingStatistics();
+    require(sky.rawWaveformRecordCount() == 2 && sky.waveformFeatureRecordCount() == 2 &&
+            stats["waveform_frames"].toString() == "1" && stats["normalized_features"].toString() == "2",
+            "ADC contributes to DAT total, not harmonic frames or features");
+    const auto index = scan(dir.path());
+    const auto dat = read(dir.filePath("raw/waveform.dat"));
+    require(index.success() && index.records.size() == 2 && index.records[0].header.sequence == 0 &&
+            index.records[1].header.sequence == 1, "derived cycles do not consume DAT sequence numbers");
+    const auto& first = index.records.first();
+    const auto& last = index.records.last();
+    Session::AdcLayout adc;
+    Session::HarmonicLayout pair;
+    require(Session::parseAdcHeader(QByteArrayView(dat).sliced(first.payloadOffset), first.header.payloadSize, adc) &&
+            adc.channel == 0x21 && Session::parseHarmonicLayout(QByteArrayView(dat).sliced(last.payloadOffset),
+            last.header.payloadSize, pair) && pair.channel == 0x31, "only selected lanes stored");
+    const auto rows = read(dir.filePath("sensors/waveform_features.csv")).trimmed().split('\n');
+    require(rows.size() == 3 && rows[1].split(',').value(5) == "48" && rows[2].split(',').value(5) == "48" &&
+            rows[1].trimmed().split(',').last() != rows[2].trimmed().split(',').last(), "unique peak IDs across resume");
+    require(!read(dir.filePath("logs/event_log.csv")).contains("fpga.snapshot"), "snapshots suppressed");
+
+    options.concentration = true;
+    options.features0 = options.harmonics1 = false;
+    require(sky.setCalibrationSnapshot(snapshot, &error) && sky.start(root.path(), "", 0, &error, "serial", "", options),
+            "start concentration-only output");
+    require(sky.recordFpgaHarmonics(nowUs(), wave()) && sky.stop(&error), "write concentration without feature or DAT");
+    require(!sky.rawWaveformRecordCount() && !sky.waveformFeatureRecordCount() &&
+            !read(sky.sessionDirectory() + "/calibration_concentrations.jsonl").isEmpty(), "concentration independent of waves");
+}
+
 void statusRefreshDuringCapture() {
     QTemporaryDir root;
     Ground::Session::GroundRecordingService ground;
@@ -341,6 +427,7 @@ void concurrentLifecycle() {
 int main(int argc,char **argv) {
     QCoreApplication application(argc,argv);
     if (application.arguments().contains("--adc")) { statusRefreshDuringCapture(); adcRoundTrip(); return 0; }
+    selectiveSkyRecording();
     commonFormatAndPreview(); groundRoundTrip(); recordingPrecedesPresentationCoalescing(); skyRoundTripAndFailures(); concurrentLifecycle();
     std::cout<<"Unified FPGA harmonic recording passed; physical USB not exercised\n";
 }

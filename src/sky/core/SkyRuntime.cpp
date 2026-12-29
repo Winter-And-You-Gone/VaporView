@@ -925,7 +925,7 @@ void SkyRuntime::reconnectAllDevices(const QString& correlationId, const QString
     device_manager_.reconnectAll(correlationId, sessionId);
 }
 
-bool SkyRuntime::startRecording(QString *error)
+bool SkyRuntime::startRecording(QString *error, const Session::RecordingSelection& selection)
 {
     if (storage_deleting_) {
         if (error) *error = QStringLiteral("正在清理存储，请稍后开始录制");
@@ -961,7 +961,7 @@ bool SkyRuntime::startRecording(QString *error)
         : options_.telemetry_baud;
     session_recorder_.setMainAntennaLeverArm(config.epsilon.imu_to_main_antenna_body_m);
     session_recorder_.setFpgaConfiguration(config.fpga.configuration, fpgaRelay);
-    if (!session_recorder_.start(recordingDirectory(), legacyPort, legacyBaud, error, transport, endpoint))
+    if (!session_recorder_.start(recordingDirectory(), legacyPort, legacyBaud, error, transport, endpoint, selection))
     {
         return false;
     }
@@ -1062,10 +1062,7 @@ TelemetryStatus SkyRuntime::currentStatus() const
     status.recording_start_time_us = session_recorder_.recordingStartTimeUs();
     status.recording_elapsed_ms = session_recorder_.recordingElapsedMs();
     status.telemetry_record_count = session_recorder_.telemetryRecordCount();
-    status.waveform_feature_record_count =
-        session_recorder_.waveformFeatureRecordCount() +
-        session_recorder_.temperatureControllerRecordCount() +
-        session_recorder_.ai8TemperatureControllerRecordCount();
+    status.waveform_feature_record_count = session_recorder_.waveformFeatureRecordCount();
     status.waveform_snapshot_record_count = session_recorder_.waveformSnapshotRecordCount();
     status.raw_navigation_record_count = session_recorder_.rawNavigationRecordCount();
     status.raw_pressure_record_count = session_recorder_.rawPressureRecordCount();
@@ -2218,32 +2215,40 @@ SkyCommandResult SkyRuntime::executeCommand(const CommandMessage& command)
         result.ack = makeAck(command, CommandErrorCode::Ok);
         break;
     }
-    case CommandId::StartRecording:
-        if(!command.payload.isEmpty()) {
-            QString calibrationError;
-            if(!session_recorder_.setCalibrationSnapshot(QJsonDocument::fromJson(command.payload).object(),&calibrationError)) {
-                publishRuntimeLog(LogLevel::Warning,QStringLiteral("session.recording"),QStringLiteral("calibration_snapshot_rejected"),calibrationError);
-                result.ack=makeAck(command,CommandErrorCode::InvalidPayload);break;
-            }
-        }
+    case CommandId::StartRecording: {
         if (epsilon_settings_operation_pending_)
         {
             result.ack = makeAck(command, CommandErrorCode::DeviceOperationBusy);
             break;
-        }
-        if (!command.payload.isEmpty()) {
-            std::lock_guard lock(fpga_feature_mutex_);
-            preview_calibration_ = QJsonDocument::fromJson(command.payload).object()["runtime"].toObject();
         }
         if (session_recorder_.isRecording())
         {
             result.ack = makeAck(command, CommandErrorCode::RecordingAlreadyStarted);
             break;
         }
-    {
         QString error;
-        if (!startRecording(&error))
+        Session::RecordingSelection selection;
+        QJsonObject snapshot;
+        if (!command.payload.isEmpty()) {
+            snapshot = QJsonDocument::fromJson(command.payload).object();
+            if (snapshot.contains("recording_selection")) {
+                const auto options = snapshot.value("recording_selection").toObject();
+                selection = Session::RecordingSelection::fromJson(options);
+                if (!selection.any() || options != selection.toJson()) {
+                    result.ack = makeAck(command, CommandErrorCode::InvalidPayload);
+                    break;
+                }
+                snapshot = snapshot.value("calibration").toObject();
+            }
+            if (!session_recorder_.setCalibrationSnapshot(snapshot, &error)) {
+                publishRuntimeLog(LogLevel::Warning,QStringLiteral("session.recording"),QStringLiteral("calibration_snapshot_rejected"),error);
+                result.ack = makeAck(command, CommandErrorCode::InvalidPayload);
+                break;
+            }
+        }
+        if (!startRecording(&error, selection))
         {
+            if (!snapshot.isEmpty()) session_recorder_.discardPendingCalibration();
             publishRuntimeLog(LogLevel::Error,
                               QStringLiteral("session.recording"),
                               QStringLiteral("sky_recording_start_failed"),
@@ -2252,6 +2257,10 @@ SkyCommandResult SkyRuntime::executeCommand(const CommandMessage& command)
                                {QStringLiteral("system_error"), error}});
             result.ack = makeAck(command, CommandErrorCode::InternalError);
             break;
+        }
+        if (!snapshot.isEmpty()) {
+            std::lock_guard lock(fpga_feature_mutex_);
+            preview_calibration_ = snapshot.value("runtime").toObject();
         }
         result.send_status = true;
         break;

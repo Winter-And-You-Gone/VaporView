@@ -8,6 +8,8 @@
 #include "FailingRecordingStorage.h"
 #include "ppk/ObservationStore.h"
 #include "shared/session/CalibrationRuntime.h"
+#include "shared/session/RecordingSelection.h"
+#include "shared/session/UnifiedRawDat.h"
 #include <QFileInfo>
 #include <QTemporaryDir>
 #include <QTcpServer>
@@ -726,6 +728,72 @@ static QJsonObject calibrationSnapshot()
         {"file_id", fileId}, {"file_sha256", fileHash}, {"runtime", runtime}};
 }
 
+static void remoteRecordingSelectionTest()
+{
+    QTemporaryDir directory;
+    require(directory.isValid(), "isolate remote recording selection");
+    SkyRuntimeOptions options;
+    options.config_path = directory.filePath("sky.json");
+    options.recording_directory = directory.filePath("sessions");
+    options.telemetry_tcp_port = 0;
+    auto config = SkyConfig::defaults();
+    config.sensor_transport_path = SensorTransportPath::DirectDevices;
+    require(config.saveToFile(options.config_path), "save isolated direct recording config");
+    SkyRuntime runtime(options);
+    require(runtime.start(), "start remote recording fixture");
+    auto* manager = runtime.findChild<SkyDeviceManager*>();
+    require(manager, "remote recording has a device manager");
+    auto& recorder = SkyRuntimeStorageFailureTestAccess::recorder(runtime);
+    const auto command = [&](CommandId id, const QByteArray& payload = {}) {
+        CommandMessage message;
+        message.command_id = id;
+        message.payload = payload;
+        return runtime.executeCommand(message).ack.error_code;
+    };
+    Session::RecordingSelection selection;
+    selection.rawPtb = false;
+    const auto snapshot = calibrationSnapshot();
+    QJsonObject request{{"recording_selection", selection.toJson()}};
+    const auto start = [&] {
+        return command(CommandId::StartRecording, QJsonDocument(request).toJson(QJsonDocument::Compact));
+    };
+    require(start() == CommandErrorCode::InvalidPayload && recorder.recordingState() == 0,
+            "selection alone cannot start a session");
+    auto invalid = snapshot;
+    invalid["file_sha256"] = QString(64, QLatin1Char('b'));
+    request["calibration"] = invalid;
+    require(start() == CommandErrorCode::InvalidPayload && recorder.recordingState() == 0,
+            "selection cannot bypass mismatched calibration hashes");
+    request["calibration"] = snapshot;
+    require(start() == CommandErrorCode::Ok && recorder.isRecording(), "accept remote recording selection");
+    const QDir session(recorder.sessionDirectory());
+    const auto sample = [&](const QByteArray& bytes) {
+        const auto now = quint64(QDateTime::currentMSecsSinceEpoch()) * 1000;
+        manager->ptbRawResponseReceived(now, bytes);
+        manager->hc2aRawResponseReceived(now, bytes);
+    };
+    sample("before-pause");
+    require(command(CommandId::PauseRecording) == CommandErrorCode::Ok && recorder.isPaused(), "pause selected session");
+    sample("while-paused");
+    require(command(CommandId::StartRecording) == CommandErrorCode::Ok && recorder.isRecording() &&
+            recorder.sessionDirectory() == session.path(), "empty start resumes the same selected session");
+    sample("after-resume");
+    require(command(CommandId::StopRecording) == CommandErrorCode::Ok && recorder.recordingState() == 0,
+            "stop selected session");
+    QFile calibration(session.filePath("calibration_snapshot.json"));
+    require(calibration.open(QIODevice::ReadOnly) && QJsonDocument::fromJson(calibration.readAll()).object() == snapshot,
+            "save only the original calibration snapshot");
+    require(recorder.rawPressureRecordCount() == 0 &&
+            QFileInfo(session.filePath("raw/pressure.dat")).size() <= SessionRawDat::kFileHeaderSize,
+            "deselected PTB writes no records, including after resume");
+    QFile humidity(session.filePath("raw/temperature_humidity.dat"));
+    require(humidity.open(QIODevice::ReadOnly), "open selected HC2A data");
+    const auto data = humidity.readAll();
+    require(recorder.rawTemperatureHumidityRecordCount() == 2 && data.contains("before-pause") &&
+            data.contains("after-resume") && !data.contains("while-paused"), "HC2A records only active segments");
+    runtime.stop();
+}
+
 static void ppkObservationRoutingTest(SensorTransportPath path, bool directEpsilon)
 {
     const bool relay = path == SensorTransportPath::FpgaRelay;
@@ -1316,6 +1384,7 @@ int main(int argc,char **argv)
         fpgaAutoSaveTest();
         firstStartFpgaTest();
         directStandbyTest();
+        remoteRecordingSelectionTest();
         ppkObservationRoutingTest(SensorTransportPath::DirectDevices, false);
         ppkObservationRoutingTest(SensorTransportPath::FpgaRelay, false);
         ppkObservationRoutingTest(SensorTransportPath::DirectDevices, true);

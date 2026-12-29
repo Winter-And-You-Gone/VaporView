@@ -16,6 +16,7 @@ class H300ConfigPanel;
 #include "FpgaSensorAdapter.h"
 #include "InternalEnvironmentSerialController.h"
 #include "ground/session/GroundRecordingService.h"
+#include "shared/session/RecordingSelection.h"
 #include "ground/main/GatewaySettingsDialog.h"
 #include <QSet>
 #include <atomic>
@@ -546,6 +547,7 @@ struct MainWindowState
     std::shared_ptr<VaporView::Ground::Calibration::CalibrationService> calibration_service_;
     std::unique_ptr<VaporView::Ground::Calibration::RealtimePeakBus> calibration_peak_bus_;
     std::unique_ptr<VaporView::Ground::Session::RecordingScheduleController> recording_schedule_controller_;
+    VaporView::Session::RecordingSelection scheduled_recording_selection_;
 
     QTimer *refresh_timer_;
     QTimer *scheduled_recording_timer_;

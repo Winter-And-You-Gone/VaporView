@@ -19,6 +19,131 @@ namespace
 constexpr auto kRecordingCalibrationDialog = "recordingCalibrationDialog";
 using CalibrationService = VaporView::Ground::Calibration::CalibrationService;
 
+using VaporView::Session::RecordingSelection;
+
+RecordingSelection recordingPreference()
+{
+    QSettings settings(QStringLiteral("VaporView"), QStringLiteral("MainWindow"));
+    const auto json = QJsonDocument::fromJson(settings.value("recording_selection").toByteArray());
+    const auto selection = RecordingSelection::fromJson(json.object());
+    return selection.any() ? selection : RecordingSelection{};
+}
+
+void saveRecordingPreference(const RecordingSelection& selection)
+{
+    QSettings settings(QStringLiteral("VaporView"), QStringLiteral("MainWindow"));
+    settings.setValue("recording_selection", QJsonDocument(selection.toJson()).toJson(QJsonDocument::Compact));
+}
+
+class RecordingSelectionPanel final : public QWidget
+{
+public:
+    RecordingSelectionPanel(QWidget *parent, bool english, const RecordingSelection& initial)
+        : QWidget(parent)
+    {
+        auto *layout = new QVBoxLayout(this);
+        layout->setContentsMargins(0, 0, 0, 0);
+        auto *header = new QHBoxLayout;
+        layout->addLayout(header);
+        header->addWidget(new QLabel(english ? QStringLiteral("Recording content") : QStringLiteral("记录内容"), this));
+        header->addStretch();
+        auto addButton = [&](const QString& text, bool checked) {
+            auto *button = new QPushButton(text, this);
+            button->setObjectName(checked ? "recordingSelectAll" : "recordingClearAll");
+            button->setAutoDefault(false);
+            header->addWidget(button);
+            connect(button, &QPushButton::clicked, this, [this, checked] {
+                for (auto *box : boxes_) box->setChecked(checked);
+            });
+        };
+        addButton(english ? QStringLiteral("Select all") : QStringLiteral("全选"), true);
+        addButton(english ? QStringLiteral("Clear") : QStringLiteral("清空"), false);
+
+        auto *scroll = new QScrollArea(this);
+        scroll->setObjectName("recordingSelectionScroll");
+        scroll->setFrameShape(QFrame::NoFrame);
+        scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+        scroll->setWidgetResizable(true);
+        auto *body = new QWidget;
+        auto *grid = new QGridLayout(body);
+        grid->setVerticalSpacing(4);
+        int row = 0, column = 0;
+        auto group = [&](const QString& title) {
+            if (column) ++row;
+            column = 0;
+            auto *label = new QLabel(title, body);
+            auto font = label->font();
+            font.setBold(true);
+            label->setFont(font);
+            grid->addWidget(label, row++, 0, 1, 2);
+        };
+        const auto values = initial.toJson();
+        auto add = [&](const QString& key, const QString& text) {
+            auto *box = new QCheckBox(text, body);
+            box->setObjectName(QStringLiteral("recordingSelection_") + key);
+            box->setChecked(values.value(key).toBool());
+            boxes_.insert(key, box);
+            grid->addWidget(box, row, column);
+            if (++column == 2) { ++row; column = 0; }
+        };
+        group("FPGA");
+        add("adc0", english ? "1368 nm raw ADC waveform" : "1368 nm ADC 原始波形");
+        add("adc1", english ? "816 nm raw ADC waveform" : "816 nm ADC 原始波形");
+        add("harmonics0", "1368 nm H1/H2");
+        add("harmonics1", "816 nm H1/H2");
+        add("features0", english ? "1368 nm normalized peak" : "1368 nm 归一化峰值");
+        add("features1", english ? "816 nm normalized peak" : "816 nm 归一化峰值");
+        add("concentration", english ? "Calibrated concentration" : "定标浓度结果");
+        add("fpgaSnapshots", english ? "FPGA snapshots" : "FPGA 快照");
+        group(english ? "Direct TCP" : "直连 TCP");
+        add("tcpWave", english ? "Waveforms" : "波形");
+        add("tcpPeaks", english ? "Peaks" : "峰值");
+        group(english ? "Sensors and navigation" : "传感器与导航");
+        add("sensors", english ? "Sensor summary" : "传感器汇总");
+        add("navigationStatus", english ? "Navigation status" : "导航状态");
+        add("observations", english ? "Raw GNSS observations" : "卫星原始观测");
+        group(english ? "Temperature control status" : "温控状态");
+        add("laserStatus", english ? "TEC103 controller" : "TEC103 温控");
+        add("ai8Status", english ? "AI-8 (Sky only)" : "AI-8（天空端）");
+        group(english ? "Raw device frames" : "设备原始帧");
+        add("rawEpsilon", "EPSILON");
+        add("rawPtb", "PTB210");
+        add("rawHc2a", "HC2A");
+        add("rawLidar", english ? "SDFM300 rangefinder" : "SDFM300 测距仪");
+        add("rawLaser", "TEC103");
+        add("rawAi8", "AI-8");
+        group(english ? "Diagnostics" : "诊断");
+        add("logs", english ? "Logs" : "日志");
+        grid->setRowStretch(row + 1, 1);
+        scroll->setWidget(body);
+        scroll->viewport()->setAutoFillBackground(false);
+        body->setAutoFillBackground(false);
+        layout->addWidget(scroll, 1);
+        auto *note = new QLabel(english
+            ? QStringLiteral("Select at least one item and a calibration file. Calibration snapshots, session information and error logs are always saved.")
+            : QStringLiteral("至少选择一项。定标文件为必选项，定标快照、会话信息和错误日志始终保存。"), this);
+        note->setWordWrap(true);
+        layout->addWidget(note);
+    }
+
+    RecordingSelection selection() const
+    {
+        QJsonObject values;
+        for (auto it = boxes_.cbegin(); it != boxes_.cend(); ++it)
+            values.insert(it.key(), it.value()->isChecked());
+        return RecordingSelection::fromJson(values);
+    }
+
+    void validateWith(const std::function<void()>& update)
+    {
+        for (auto *box : boxes_) connect(box, &QCheckBox::toggled, this, update);
+        update();
+    }
+
+private:
+    QMap<QString, QCheckBox*> boxes_;
+};
+
 // Once the user confirms, commit the selection and wait for its result before
 // dismissing the dialog. No Session lock is taken until the start callback runs.
 class RecordingCalibrationDialog final : public QDialog
@@ -43,19 +168,24 @@ RecordingCalibrationDialog *activeRecordingConfirmation(const QWidget *window)
 
 QDialog *showRecordingCalibrationDialog(QWidget *parent,
                                          const std::shared_ptr<CalibrationService>& service,
-                                         bool english, bool dark, std::function<QString()> start)
+                                         bool english, bool dark, std::function<QString(const RecordingSelection&)> start)
 {
     auto *dialog = new RecordingCalibrationDialog(parent);
     dialog->setObjectName(QString::fromLatin1(kRecordingCalibrationDialog));
     dialog->setAttribute(Qt::WA_DeleteOnClose);
-    dialog->setWindowTitle(english ? QStringLiteral("Confirm recording calibration")
-                                   : QStringLiteral("确认记录定标文件"));
+    dialog->setWindowTitle(english ? QStringLiteral("Recording content and calibration")
+                                   : QStringLiteral("记录内容与定标文件"));
     dialog->setMinimumWidth(420);
-    auto *layout = new QVBoxLayout(dialog);
+    // The custom title bar reparents top-level items. Keep the form and stretch inside one widget.
+    auto *outer = new QVBoxLayout(dialog);
+    outer->setContentsMargins(0, 0, 0, 0);
+    auto *body = new QWidget(dialog);
+    outer->addWidget(body);
+    auto *layout = new QVBoxLayout(body);
     layout->setContentsMargins(16, 14, 16, 14);
     layout->setSpacing(10);
-    auto makeLabel = [dialog, layout](const QString& text = QString()) {
-        auto *label = new QLabel(text, dialog);
+    auto makeLabel = [body, layout](const QString& text = QString()) {
+        auto *label = new QLabel(text, body);
         label->setWordWrap(true);
         label->setTextFormat(Qt::PlainText);
         layout->addWidget(label);
@@ -67,7 +197,7 @@ QDialog *showRecordingCalibrationDialog(QWidget *parent,
         const QString label = wave == 1368
             ? (english ? QStringLiteral("CH0 · 1368 nm in situ") : QStringLiteral("CH0 · 1368 nm 原位"))
             : (english ? QStringLiteral("CH1 · 816 nm remote") : QStringLiteral("CH1 · 816 nm 遥测"));
-        auto *combo = new VaporView::SingleLevelPopupComboBox(dialog);
+        auto *combo = new VaporView::SingleLevelPopupComboBox(body);
         combo->setObjectName(QStringLiteral("recordingCalibrationFile%1").arg(wave));
         combo->setAccessibleName(label);
         combo->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
@@ -77,11 +207,13 @@ QDialog *showRecordingCalibrationDialog(QWidget *parent,
         form->addRow(label, combo);
         dialog->selectors.insert(wave, combo);
     }
+    auto *panel = new RecordingSelectionPanel(body, english, recordingPreference());
+    layout->addWidget(panel, 1);
     auto *status = makeLabel();
     status->setObjectName(QStringLiteral("recordingCalibrationStatus"));
     status->setStyleSheet(QStringLiteral("color: %1;").arg(appThemeColorName(AppThemeColor::Warning, dark)));
     status->hide();
-    auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, dialog);
+    auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, body);
     auto *confirm = buttons->button(QDialogButtonBox::Ok);
     auto *cancel = buttons->button(QDialogButtonBox::Cancel);
     confirm->setObjectName(QStringLiteral("recordingCalibrationConfirm"));
@@ -128,9 +260,10 @@ QDialog *showRecordingCalibrationDialog(QWidget *parent,
                        : QStringLiteral("文件库中没有可用的定标文件。")));
         status->setVisible(missing || options.isEmpty());
         auto updateConfirm = [=] {
-            confirm->setEnabled(dialog->selectors[1368]->currentIndex() > 0 || dialog->selectors[816]->currentIndex() > 0);
+            confirm->setEnabled(panel->selection().any() &&
+                (dialog->selectors[1368]->currentIndex() > 0 || dialog->selectors[816]->currentIndex() > 0));
         };
-        updateConfirm();
+        panel->validateWith(updateConfirm);
         for (int wave : {1368, 816}) {
             auto *combo = dialog->selectors[wave];
             auto *other = dialog->selectors[wave == 1368 ? 816 : 1368];
@@ -155,7 +288,9 @@ QDialog *showRecordingCalibrationDialog(QWidget *parent,
             if (combo->currentIndex() > 0)
                 choices.insert(it.key(), {combo->currentData().toString(), combo->currentData(shaRole).toString()});
         }
-        if (choices.isEmpty()) return;
+        const auto selection = panel->selection();
+        if (choices.isEmpty() || !selection.any()) return;
+        panel->setEnabled(false);
         dialog->applying = true;
         confirm->setEnabled(false);
         cancel->setEnabled(false);
@@ -163,16 +298,18 @@ QDialog *showRecordingCalibrationDialog(QWidget *parent,
         status->setText(english ? QStringLiteral("Checking calibration files…") : QStringLiteral("正在校验定标文件…"));
         status->show();
         service->selectRecordingFiles(choices, [context = service.get(), guard = QPointer<RecordingCalibrationDialog>(dialog),
-                                               confirm, cancel, status, start](const QString& error) {
+                                               confirm, cancel, status, start, panel, selection](const QString& error) {
             QMetaObject::invokeMethod(context, [=] {
                 if (!guard) return;
-                const QString failure = error.isEmpty() ? start() : error;
+                const QString failure = error.isEmpty() ? start(selection) : error;
                 if (!guard) return;
                 guard->applying = false;
                 if (failure.isEmpty()) {
+                    saveRecordingPreference(selection);
                     guard->accept();
                     return;
                 }
+                panel->setEnabled(true);
                 confirm->setEnabled(true);
                 cancel->setEnabled(true);
                 for (auto *combo : guard->selectors) combo->setEnabled(true);
@@ -181,12 +318,13 @@ QDialog *showRecordingCalibrationDialog(QWidget *parent,
         });
     });
     VaporView::installCustomTitleBar(dialog, false);
+    dialog->resize(QSize(english ? 620 : 530, 610).boundedTo(parent->screen()->availableGeometry().size() * 0.9));
     dialog->open();
     return dialog;
 }
 
 bool prepareRemoteCalibration(const std::shared_ptr<VaporView::Ground::Calibration::CalibrationService>& service,
-                              bool resuming,QByteArray& payload,QString *error)
+                              bool resuming, const RecordingSelection& selection, QByteArray& payload, QString *error)
 {
     // SkyCore owns the paused session and its snapshot, even after a Ground restart.
     if (resuming) return true;
@@ -195,7 +333,10 @@ bool prepareRemoteCalibration(const std::shared_ptr<VaporView::Ground::Calibrati
     snapshot.remove("companion_document");
     snapshot.remove("companion_filename");
     snapshot.remove("vcal_document"); // The complete numerical snapshot fits a bounded command; raw task data stays in .vcal.
-    payload=QJsonDocument(snapshot).toJson(QJsonDocument::Compact);
+    // Legacy Sky must not mistake a filtered request for an ordinary full recording.
+    const QJsonObject request = selection.all() ? snapshot : QJsonObject{
+        {"recording_selection", selection.toJson()}, {"calibration", snapshot}};
+    payload = QJsonDocument(request).toJson(QJsonDocument::Compact);
     return true;
 }
 
@@ -1233,7 +1374,7 @@ QString MainWindow::configuredRecordingDirectory() const
         : QDir::cleanPath(configured);
 }
 
-bool MainWindow::startRecordingSession()
+bool MainWindow::startRecordingSession(const RecordingSelection& selection, bool scheduled)
 {
     if (isUiTestMode())
     {
@@ -1249,6 +1390,7 @@ bool MainWindow::startRecordingSession()
     const VaporView::LogContext operationContext{operationId, resuming
         ? state_->recording_service_->status().sessionDirectory : QString()};
     VaporView::Ground::Session::GroundRecordingOptions options;
+    if (!resuming) options.selection = selection;
     if(state_->rtk_config_dialog_)
         options.imuToMainAntennaBodyM = state_->rtk_config_dialog_->mainAntennaLeverArm();
     const auto& deviceSettings = state_->epsilon_settings_device_values_;
@@ -1351,7 +1493,7 @@ bool MainWindow::startRecordingSession()
         const QString detail = errorMessage.isEmpty() ? message : message + QLatin1Char('\n') + errorMessage;
         if (auto *dialog = activeRecordingConfirmation(this); dialog && dialog->applying)
             dialog->startError = detail;
-        else
+        else if (!scheduled)
             QMessageBox::warning(this, state_->is_english_ ? QStringLiteral("Error") : QStringLiteral("错误"), detail);
         return false;
     }
@@ -1566,7 +1708,8 @@ bool MainWindow::tryStartScheduledRecording(QString *failureReason)
     if (isRemoteSkyMode())
     {
         QByteArray calibrationPayload;QString calibrationError;
-        if(!prepareRemoteCalibration(state_->calibration_service_,state_->remote_recording_state_==2,calibrationPayload,&calibrationError)) {
+        if (!prepareRemoteCalibration(state_->calibration_service_, state_->remote_recording_state_ == 2,
+                                      state_->scheduled_recording_selection_, calibrationPayload, &calibrationError)) {
             if(failureReason)*failureReason=calibrationError;return false;
         }
         QString correlationId;
@@ -1595,7 +1738,8 @@ bool MainWindow::tryStartScheduledRecording(QString *failureReason)
         return seq != 0;
     }
 
-    const bool started = startRecordingSession() && state_->recording_service_->isActive();
+    const bool started = startRecordingSession(state_->scheduled_recording_selection_, true) &&
+                         state_->recording_service_->isActive();
     if (!started && failureReason)
     {
         *failureReason = state_->is_english_
@@ -1843,6 +1987,7 @@ void MainWindow::onScheduledRecordingClicked()
     auto *immediateCheck = createScheduledToggle(state_->is_english_ ? QStringLiteral("Start first round immediately")
                                                              : QStringLiteral("首次立即开始"),
                                                  intervalPage);
+    immediateCheck->setObjectName("scheduledRecordingImmediate");
     immediateCheck->setChecked(true);
     intervalLayout->addWidget(createScheduledRow(intervalPage, QString(), immediateCheck, false));
 
@@ -1956,7 +2101,13 @@ void MainWindow::onScheduledRecordingClicked()
     QObject::connect(modeCombo, QOverload<int>::of(&QComboBox::currentIndexChanged),
                      stack, &QStackedWidget::setCurrentIndex);
 
+    auto *panel = new RecordingSelectionPanel(bodyWidget, state_->is_english_,
+        state_->recording_schedule_controller_->isActive() ? state_->scheduled_recording_selection_ : recordingPreference());
+    rootLayout->addWidget(panel, 1);
     auto *buttonBox = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, bodyWidget);
+    panel->validateWith([panel, buttonBox] {
+        buttonBox->button(QDialogButtonBox::Ok)->setEnabled(panel->selection().any());
+    });
     if (!state_->is_english_)
     {
         if (auto *okButton = buttonBox->button(QDialogButtonBox::Ok))
@@ -1982,6 +2133,7 @@ void MainWindow::onScheduledRecordingClicked()
     QObject::connect(buttonBox, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
     QObject::connect(buttonBox, &QDialogButtonBox::accepted, &dialog, [this,
                                                                        &dialog,
+                                                                       panel,
                                                                        modeCombo,
                                                                        durationHours,
                                                                        durationMinutes,
@@ -1994,6 +2146,8 @@ void MainWindow::onScheduledRecordingClicked()
                                                                        countSpin,
                                                                        fixedTimeEdit,
                                                                        readDurationValue]() {
+        const auto selection = panel->selection();
+        if (!selection.any()) return;
         const int recordDuration = readDurationValue(durationHours, durationMinutes, durationSeconds);
         if (recordDuration <= 0)
         {
@@ -2005,6 +2159,11 @@ void MainWindow::onScheduledRecordingClicked()
         }
 
         const QDateTime now = QDateTime::currentDateTime();
+        auto configure = [&](const RecordingScheduleController::Configuration& configuration) {
+            state_->scheduled_recording_selection_ = selection;
+            saveRecordingPreference(selection);
+            state_->recording_schedule_controller_->configure(configuration, now);
+        };
         if (modeCombo->currentIndex() == 0)
         {
             const int intervalDuration = readDurationValue(intervalHours, intervalMinutes, intervalSeconds);
@@ -2025,7 +2184,7 @@ void MainWindow::onScheduledRecordingClicked()
             configuration.firstStartTime = immediateCheck && immediateCheck->isChecked()
                 ? now
                 : now.addSecs(intervalDuration);
-            state_->recording_schedule_controller_->configure(configuration, now);
+            configure(configuration);
             state_->recording_schedule_controller_->tick(now);
             dialog.accept();
             return;
@@ -2047,13 +2206,14 @@ void MainWindow::onScheduledRecordingClicked()
         configuration.fixedCountEnabled = true;
         configuration.totalRuns = 1;
         configuration.firstStartTime = startTime;
-        state_->recording_schedule_controller_->configure(configuration, now);
+        configure(configuration);
         dialog.accept();
     });
 
     rootLayout->addWidget(buttonBox);
     VaporView::installCustomTitleBar(&dialog, false);
-    dialog.resize(scalePixels(state_->is_english_ ? 470 : 400), dialog.sizeHint().height());
+    dialog.resize(QSize(scalePixels(state_->is_english_ ? 620 : 530), scalePixels(740))
+                      .boundedTo(screen()->availableGeometry().size() * 0.9));
     dialog.exec();
     updateScheduledRecordingAction();
 }
@@ -2072,7 +2232,7 @@ QString MainWindow::prepareGatewayListenerCommand(VaporView::CommandId command, 
         return QStringLiteral("device-busy");
 
     if (!prepareRemoteCalibration(state_->calibration_service_, state_->remote_recording_state_ == 2,
-                                  payload, &detail))
+                                  recordingPreference(), payload, &detail))
     {
         publishGroundLog(VaporView::LogLevel::Warning, QStringLiteral("session.recording"),
                          QStringLiteral("calibration_start_rejected"), detail);
@@ -2141,7 +2301,7 @@ void MainWindow::onStartRecordingClicked()
         resuming = state_->recording_service_->isSessionOpen();
     }
 
-    auto start = [this, remote, remoteGeneration, resuming]() -> QString {
+    auto start = [this, remote, remoteGeneration, resuming](const RecordingSelection& selection) -> QString {
         const QString stateChanged = state_->is_english_
             ? QStringLiteral("The recording source or session state changed. Check the connection and try again.")
             : QStringLiteral("记录数据源或会话状态已变化，请检查连接后重试。");
@@ -2155,7 +2315,7 @@ void MainWindow::onStartRecordingClicked()
                 state_->fpgaUiBusy() || state_->connection_attempt_in_progress_ ||
                 state_->port_detection_in_progress_ || state_->epsilon_reconfigure_in_progress_)
                 return stateChanged;
-            if (startRecordingSession()) return {};
+            if (startRecordingSession(selection)) return {};
             if (const auto *dialog = activeRecordingConfirmation(this); dialog && !dialog->startError.isEmpty())
                 return dialog->startError;
             return state_->is_english_ ? QStringLiteral("Local recording could not start. See the recording log.")
@@ -2172,7 +2332,7 @@ void MainWindow::onStartRecordingClicked()
 
         QByteArray calibrationPayload;
         QString calibrationError;
-        if (!prepareRemoteCalibration(state_->calibration_service_, resuming, calibrationPayload, &calibrationError))
+        if (!prepareRemoteCalibration(state_->calibration_service_, resuming, selection, calibrationPayload, &calibrationError))
         {
             publishGroundLog(VaporView::LogLevel::Warning, QStringLiteral("session.recording"),
                              QStringLiteral("calibration_start_rejected"), calibrationError);
@@ -2191,7 +2351,7 @@ void MainWindow::onStartRecordingClicked()
 
     if (resuming)
     {
-        const QString error = start();
+        const QString error = start({});
         if (!error.isEmpty())
             publishGroundLog(VaporView::LogLevel::Warning, QStringLiteral("session.recording"),
                              QStringLiteral("calibration_start_rejected"), error);

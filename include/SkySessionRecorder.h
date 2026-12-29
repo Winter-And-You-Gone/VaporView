@@ -11,6 +11,8 @@
 #include "ppk/ObservationStore.h"
 #include "ppk/AttitudeStore.h"
 #include "shared/session/NavigationStatusCsv.h"
+#include "shared/session/RecordingSelection.h"
+#include "shared/session/HarmonicWaveform.h"
 
 #include <QByteArray>
 #include <QFile>
@@ -43,6 +45,7 @@ public:
     bool storageFailed() const;
     bool setCalibrationSnapshot(const QJsonObject&, QString *error);
     bool hasCalibrationSnapshot() const;
+    void discardPendingCalibration();
     void recoverInterruptedSession(const QString& baseDirectory);
     void setFpgaConfiguration(const FpgaControlConfig& configuration, bool enabled = true);
     bool recordFpgaHarmonics(quint64 hostTimeUs, const FpgaWave::CompletedStream& stream);
@@ -59,7 +62,8 @@ public:
                int telemetryBaud,
                QString *errorMessage,
                const QString& telemetryTransport,
-               const QString& telemetryEndpoint = QString());
+               const QString& telemetryEndpoint = QString(),
+               const Session::RecordingSelection& selection = {});
     void pause();
     bool stop(QString *errorMessage = nullptr);
 
@@ -141,8 +145,10 @@ private:
     FpgaControlConfig fpga_configuration_;
     QJsonObject fpga_snapshot_;
     bool enqueueFpga(quint64 hostTimeUs, quint16 kind, const QByteArray& bytes,
-                     std::optional<FpgaWave::NormalizedFeature> feature = {});
+                     std::optional<FpgaWave::NormalizedFeature> feature = {},
+                     const Session::HarmonicLayout& layout = {});
     QJsonObject calibration_snapshot_;
+    Session::RecordingSelection selection_;
     QFile concentration_file_;
     VaporView::Session::SessionRecovery recovery_;
     void recordFpgaBoundary(const QString& event);
@@ -230,7 +236,7 @@ private:
     quint64 raw_waveform_record_count_ = 0;
     quint64 raw_laser_temperature_controller_record_count_ = 0;
     quint64 raw_system_temperature_controller_record_count_ = 0;
-    quint64 native_raw_waveform_record_count_ = 0;
+    bool native_tcp_frame_seen_ = false;
     quint64 event_row_count_ = 0;
     quint64 error_row_count_ = 0;
 };

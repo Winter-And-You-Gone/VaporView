@@ -56,13 +56,29 @@ constexpr qint64 kTcpRawRecordQueueWarningIntervalMs = 5000;
 constexpr quint64 kDeviceRawRecordQueueWarningBytes = 2ULL * 1024ULL * 1024ULL;
 constexpr quint64 kDeviceRawRecordQueueMaxBytes = 8ULL * 1024ULL * 1024ULL;
 constexpr qint64 kDeviceRawRecordQueueWarningIntervalMs = 5000;
+using VaporView::Session::RecordingSelection;
+constexpr quint64 kDerivedSequenceBase = quint64(1) << 63;
+
+struct TcpWavePeakSummary
+{
+    float value = std::numeric_limits<float>::quiet_NaN();
+    int index = -1;
+    quint32 pointCount = 0;
+};
+
 struct TcpRawRecord
 {
+    VaporView::Session::HarmonicLayout harmonic;
+    TcpWavePeakSummary tcpPeak;
+    bool writeWave = true;
+    bool writeFeature = false;
     std::optional<FpgaWave::NormalizedFeature> normalizedFeature;
     quint64 timestampUs = 0;
     quint32 flags = 0;
     quint16 recordType = SessionRawDat::kRecordTypeWaveformPayload;
     QByteArray payload;
+
+    quint64 queuedBytes() const { return sizeof(*this) + payload.size(); }
 };
 
 struct DeviceRawRecord
@@ -73,13 +89,6 @@ struct DeviceRawRecord
     quint32 flags = 0;
     QByteArray payload;
     std::optional<TemperatureControllerData> temperatureController;
-};
-
-struct TcpWavePeakSummary
-{
-    float value = std::numeric_limits<float>::quiet_NaN();
-    int index = -1;
-    quint32 pointCount = 0;
 };
 
 QString timestampUtc()
@@ -254,7 +263,6 @@ public:
             }
             navigationStatusGate.reset();
             startWorkers();
-            if (fpgaSeen.load()) enqueueFpgaSnapshot(GroundRecordingService::currentTimestampUs(), {{"event", "resume"}});
             notifyStatus();
             return true;
         }
@@ -293,7 +301,7 @@ public:
         initOptions.capture.telemetryTransport = QStringLiteral("tcp_wave");
         initOptions.capture.telemetryEndpoint = options.deviceConfig.waveformHost;
         initOptions.capture.telemetryPort = QString::number(options.deviceConfig.waveformPort);
-        initOptions.deviceConfig.fpgaConfiguration = options.fpgaConfiguration;
+        if (options.selection.fpgaSnapshots) initOptions.deviceConfig.fpgaConfiguration = options.fpgaConfiguration;
         if (!options.fpgaConfiguration.isEmpty())
             initOptions.deviceConfig.waveformProcessing = VaporView::Session::harmonicProcessingMetadata();
         initOptions.deviceConfig.waveformHost = options.deviceConfig.waveformHost;
@@ -325,6 +333,7 @@ public:
                 if(errorMessage && errorMessage->isEmpty())*errorMessage=QStringLiteral("无法保存 Session 定标快照");
                 return false;
             }
+            // Snapshot readers open the companion JSONL even when it has zero rows.
             concentrationFile=std::make_unique<QFile>(QDir(layout.sessionDirectory).filePath("calibration_concentrations.jsonl"));
             if(!concentrationFile->open(QIODevice::WriteOnly)) {
                 if(errorMessage)*errorMessage=concentrationFile->errorString();return false;
@@ -374,10 +383,6 @@ public:
             return false;
         }
 
-        {
-            std::lock_guard<std::mutex> lock(filesMutex);
-            fileSessionDirectory = layout.sessionDirectory;
-        }
         resetCurrentCounts();
         {
             VaporView::RecordingOutputDevice output(*storage, *eventLogFile);
@@ -449,6 +454,10 @@ public:
         }
 
         {
+            std::lock_guard<std::mutex> lock(filesMutex);
+            fileSessionDirectory = layout.sessionDirectory;
+        }
+        {
             std::lock_guard<std::mutex> lock(warningSessionMutex);
             warningSessionDirectory = layout.sessionDirectory;
         }
@@ -460,11 +469,19 @@ public:
 
     bool enqueueFpgaSnapshot(quint64 timestamp, QJsonObject snapshot)
     {
-        std::lock_guard<std::mutex> admission(harmonicAdmissionMutex);
+        std::lock_guard<std::mutex> admission(admissionMutex);
         if (!workerRunning.load() || paused.load() || writeFailed.load()) return false;
+        return enqueueFpgaSnapshotLocked(timestamp, std::move(snapshot));
+    }
+
+    bool enqueueFpgaSnapshotLocked(quint64 timestamp, QJsonObject snapshot)
+    {
         if (VaporView::Session::startsFpgaSegment(snapshot)) {
             ++fpgaSegment; fpgaSegmentStartUs.store(VaporView::Session::harmonicReceptionTimeUs());
         }
+        // Snapshots can be omitted, but boundaries still separate cycles.
+        fpgaSeen.store(true);
+        if (!options.selection.fpgaSnapshots) return true;
         snapshot.insert("segment_id", QString::number(fpgaSegment.load()));
         snapshot.insert("waveform_processing", VaporView::Session::harmonicProcessingMetadata());
         DeviceRawRecord record;
@@ -476,7 +493,6 @@ public:
         if (result.status != VaporView::BoundedByteQueue<DeviceRawRecord>::PushStatus::Enqueued) {
             markWriteFailure(); return false;
         }
-        fpgaSeen.store(true);
         return true;
     }
 
@@ -497,8 +513,7 @@ public:
         {
             return false;
         }
-        if (fpgaSeen.load()) enqueueFpgaSnapshot(GroundRecordingService::currentTimestampUs(), {{"event", "pause"}});
-        stopWorkers();
+        stopWorkers(true);
         if (!writeSessionMetadata())
         {
             warn(GroundRecordingWarning::MetadataUpdateFailed, 0);
@@ -592,8 +607,7 @@ public:
         return sessionOpenFlag.load();
     }
 
-    bool recordRaw(std::unique_ptr<QFile>& file,
-                   std::atomic<quint64>& recordCount,
+    bool recordRaw(bool RecordingSelection::*selected,
                    quint16 sourceId,
                    quint16 recordType,
                    quint32 flags,
@@ -601,10 +615,12 @@ public:
                    const void *data,
                    size_t size)
     {
-        Q_UNUSED(file);
-        Q_UNUSED(recordCount);
-        if (!workerRunning.load() || writeFailed.load() ||
-            size > static_cast<size_t>(std::numeric_limits<int>::max()) ||
+        std::lock_guard<std::mutex> admission(admissionMutex);
+        if (!workerRunning.load() || writeFailed.load()) return false;
+        const bool attitude = sourceId == SessionRawDat::kSourceNavigation && recordType == 0x50 &&
+                              options.selection.observations;
+        if (!(options.selection.*selected) && !attitude) return true;
+        if (size > static_cast<size_t>(std::numeric_limits<int>::max()) ||
             size > static_cast<size_t>(std::numeric_limits<quint32>::max()) ||
             (size > 0 && !data))
         {
@@ -626,8 +642,9 @@ public:
 
     bool recordTemperatureControllerStatus(quint64 timestampUs, const TemperatureControllerData& data)
     {
-        std::lock_guard<std::mutex> admission(harmonicAdmissionMutex);
+        std::lock_guard<std::mutex> admission(admissionMutex);
         if (!workerRunning.load() || paused.load() || writeFailed.load()) return false;
+        if (!options.selection.laserStatus) return true;
         DeviceRawRecord record;
         record.timestampUs = timestampUs;
         record.temperatureController = data;
@@ -668,7 +685,7 @@ public:
 
     bool enqueueTcpRawRecord(TcpRawRecord record)
     {
-        const quint64 payloadBytes = static_cast<quint64>(record.payload.size());
+        const quint64 payloadBytes = record.queuedBytes();
         bool enqueued = false;
         GroundRecordingWarning warning = GroundRecordingWarning::TcpQueueBacklog;
         quint64 warningValue = 0;
@@ -728,10 +745,9 @@ public:
 
     bool appendEventUnlocked(const QString& level, const QString& message)
     {
-        if (!eventLogFile || !eventLogFile->isOpen())
-        {
-            return false;
-        }
+        if (fileSessionDirectory.isEmpty()) return false;
+        if (!options.selection.logs) return true;
+        if (!eventLogFile || !eventLogFile->isOpen()) return false;
         QTextStream out(eventLogFile.get());
         out.setEncoding(QStringConverter::Utf8);
         out << SessionSensorCsv::escape(timestampUtc()) << ','
@@ -750,7 +766,9 @@ public:
     bool recordNavigationStatus(const VaporView::Session::NavigationStatusRecord& record)
     {
         std::lock_guard<std::mutex> lock(filesMutex);
-        if (!workerRunning.load() || paused.load() || writeFailed.load() || !navigationStatusFile ||
+        if (!workerRunning.load() || paused.load() || writeFailed.load()) return false;
+        if (!options.selection.navigationStatus) return true;
+        if (!navigationStatusFile ||
             !navigationStatusFile->isOpen() || record.timestampUs < sessionStartTimeUs)
             return false;
         if (!navigationStatusGate.accept(record)) return true;
@@ -773,7 +791,7 @@ public:
 
     bool appendErrorUnlocked(const QString& message)
     {
-        if (!errorLogFile || !errorLogFile->isOpen())
+        if (fileSessionDirectory.isEmpty() || !errorLogFile || !errorLogFile->isOpen())
         {
             return false;
         }
@@ -796,6 +814,10 @@ public:
         GroundLogAppendResult result;
         if (fileSessionDirectory.isEmpty() || (!sessionId.isEmpty() && sessionId != fileSessionDirectory))
         {
+            result.skipped = true;
+            return result;
+        }
+        if (!options.selection.logs && !isError) {
             result.skipped = true;
             return result;
         }
@@ -946,6 +968,11 @@ private:
         startDeviceRawWorker();
         QFile *file = sensorSummaryFile.get();
         {
+            std::lock_guard<std::mutex> admission(admissionMutex);
+            if (paused.load()) {
+                if (fpgaSeen.load()) enqueueFpgaSnapshotLocked(GroundRecordingService::currentTimestampUs(), {{"event", "resume"}});
+                else fpgaSegmentStartUs.store(VaporView::Session::harmonicReceptionTimeUs());
+            }
             std::lock_guard<std::mutex> lock(statusSnapshotMutex);
             if (!activeSegmentTimer.isValid()) activeSegmentTimer.start();
             paused.store(false);
@@ -954,10 +981,7 @@ private:
         }
         sensorThread = std::thread([this, file]() {
             preferEfficiencyCoresForRecordingThread();
-            const auto period = std::chrono::microseconds(1'000'000 / options.exportRateHz);
-            auto nextTick = std::chrono::steady_clock::now();
-            while (workerRunning.load())
-            {
+            const auto writeSample = [this, file] {
                 GroundSensorSnapshot snapshot;
                 if (sensorSnapshotProvider)
                 {
@@ -988,6 +1012,13 @@ private:
                         else markWriteFailure();
                     }
                 }
+            };
+            // Keep elapsed time and storage warnings live without sampling disabled sensors.
+            const auto period = std::chrono::microseconds(1'000'000 / (options.selection.sensors ? options.exportRateHz : 2));
+            auto nextTick = std::chrono::steady_clock::now();
+            while (workerRunning.load())
+            {
+                if (options.selection.sensors) writeSample();
                 notifyStatus();
                 nextTick += period;
                 std::unique_lock<std::mutex> lock(sensorWaitMutex);
@@ -996,12 +1027,14 @@ private:
         });
     }
 
-    void stopWorkers()
+    void stopWorkers(bool pausing = false)
     {
         // Close admission after in-flight enqueues, then let the USB thread
         // reject new records immediately while the writers finish draining.
         {
-            std::lock_guard<std::mutex> admission(harmonicAdmissionMutex);
+            std::lock_guard<std::mutex> admission(admissionMutex);
+            if (pausing && fpgaSeen.load() && !writeFailed.load())
+                enqueueFpgaSnapshotLocked(GroundRecordingService::currentTimestampUs(), {{"event", "pause"}});
             std::lock_guard<std::mutex> statusLock(statusSnapshotMutex);
             std::lock_guard<std::mutex> lock(sensorWaitMutex);
             if (workerRunning.load()) {
@@ -1018,6 +1051,8 @@ private:
         }
         stopDeviceRawWorker();
         stopTcpWorker();
+        // Drain synchronous navigation writes before publishing totals.
+        std::lock_guard<std::mutex> lock(filesMutex);
     }
 
     void startDeviceRawWorker()
@@ -1081,9 +1116,12 @@ private:
 
                 if (file && recordCount)
                 {
-                    if (record.sourceId == SessionRawDat::kSourceNavigation && record.recordType == 0x50 &&
-                        !ppkAttitudes.appendSystemState(layout.sessionDirectory, record.timestampUs, record.payload))
-                        markWriteFailure();
+                    if (record.sourceId == SessionRawDat::kSourceNavigation) {
+                        if (options.selection.observations && record.recordType == 0x50 &&
+                            !ppkAttitudes.appendSystemState(layout.sessionDirectory, record.timestampUs, record.payload))
+                            markWriteFailure();
+                        if (!options.selection.rawEpsilon) continue;
+                    }
                     writeRawRecord(*file,
                                    *recordCount,
                                    record.sourceId,
@@ -1115,6 +1153,26 @@ private:
         }
     }
 
+    void writeHarmonicResults(const TcpRawRecord& record)
+    {
+        // One sequence per cycle shared by both outputs, even across pause/resume.
+        const quint64 sequence = record.writeWave ? rawWaveformRecordCount.load() - 1 : nextDerivedSequence++;
+        const auto& feature = *record.normalizedFeature;
+        if (options.selection.concentration && calibrationPolicy && concentrationFile) {
+            const auto value = calibrationPolicy->concentration(record.timestampUs, sequence, record.harmonic, feature);
+            const auto bytes = QJsonDocument(value).toJson(QJsonDocument::Compact) + '\n';
+            if (concentrationFile->write(bytes) != bytes.size() || !concentrationFile->flush()) markWriteFailure();
+            else ++concentrationRows;
+        }
+        if (!record.writeFeature) return;
+        const auto row = VaporView::Session::harmonicFeatureCsv(record.timestampUs, sequence, record.harmonic, feature);
+        std::lock_guard<std::mutex> lock(filesMutex);
+        // Publish each row for live readers even at low cycle rates.
+        if (row.isEmpty() || storage->write(*waveformFeaturesFile, row.constData(), row.size()) != row.size() ||
+            !storage->flush(*waveformFeaturesFile)) markWriteFailure();
+        else ++harmonicFrameCount;
+    }
+
     void startTcpWorker()
     {
         stopTcpWorker();
@@ -1142,55 +1200,38 @@ private:
                     }
                     record = std::move(tcpQueue.front());
                     tcpQueue.pop_front();
-                    tcpQueueBytes -= static_cast<quint64>(record.payload.size());
+                    tcpQueueBytes -= record.queuedBytes();
                 }
 
-                if (writeRawRecord(waveformRawFile,
-                                   rawWaveformRecordCount,
-                                   SessionRawDat::kSourceWaveform,
-                                   record.recordType,
-                                   record.flags,
-                                   record.timestampUs,
-                                   record.payload.constData(),
-                                   static_cast<size_t>(record.payload.size())))
-                {
-                    if (record.recordType == SessionRawDat::kRecordTypeHarmonicPair) {
-                        ++harmonicWaveCount;
-                        VaporView::Session::HarmonicLayout harmonic;
-                        VaporView::Session::parseHarmonicLayout(record.payload, quint32(record.payload.size()), harmonic);
-                        waveformPointsPerFrame.store(harmonic.originalPoints);
-                        const auto sequence = rawWaveformRecordCount.load() - 1;
-                        const QByteArray row = record.normalizedFeature
-                            ? VaporView::Session::harmonicFeatureCsv(record.timestampUs, sequence, harmonic, *record.normalizedFeature)
-                            : VaporView::Session::harmonicFeatureCsv(record.timestampUs, sequence, record.payload);
-                        if(calibrationPolicy && record.normalizedFeature && concentrationFile) {
-                            const auto value=calibrationPolicy->concentration(record.timestampUs,sequence,harmonic,*record.normalizedFeature);
-                            const auto bytes=QJsonDocument(value).toJson(QJsonDocument::Compact)+'\n';
-                            if(concentrationFile->write(bytes)!=bytes.size() || !concentrationFile->flush())markWriteFailure();
-                        }
-                        std::lock_guard<std::mutex> lock(filesMutex);
-                        // Publish the existing feature row for live readers even
-                        // at low cycle rates, before QFile's buffer fills.
-                        if (row.isEmpty() || storage->write(*waveformFeaturesFile, row.constData(), row.size()) != row.size() ||
-                            !storage->flush(*waveformFeaturesFile))
-                            markWriteFailure();
-                        else ++harmonicFrameCount;
-                    } else if (record.recordType == SessionRawDat::kRecordTypeAdc) {
-                        ++adcWaveCount;
-                    } else if (record.recordType == SessionRawDat::kRecordTypeWaveformPayload) {
-                        const auto summary = summarizeTcpWavePeakRecordPayload(record.payload, record.flags);
-                        if (summary.pointCount > 0) waveformPointsPerFrame.store(summary.pointCount);
-                        appendTcpPeakIndex(record, summary);
-                    }
-                    waveformFrames.fetch_add(1);
+                if (writeFailed.load()) continue;
+                if (record.writeWave) {
+                    if (!writeRawRecord(waveformRawFile, rawWaveformRecordCount, SessionRawDat::kSourceWaveform,
+                                        record.recordType, record.flags, record.timestampUs,
+                                        record.payload.constData(), record.payload.size())) continue;
+                    ++waveformFrames;
                     waveformFileCount.store(1);
-                    const qint64 nowMs = QDateTime::currentMSecsSinceEpoch();
-                    const qint64 lastUpdate = lastTcpStatusUpdateMs.load();
-                    if (lastUpdate <= 0 || nowMs - lastUpdate >= kTcpRecordingStatusRefreshMs)
-                    {
-                        lastTcpStatusUpdateMs.store(nowMs);
-                        notifyStatus();
+                }
+                if (record.recordType == SessionRawDat::kRecordTypeHarmonicPair) {
+                    if (record.writeWave) {
+                        ++harmonicWaveCount;
+                        waveformPointsPerFrame.store(record.harmonic.originalPoints);
                     }
+                    if (record.normalizedFeature) writeHarmonicResults(record);
+                } else if (record.recordType == SessionRawDat::kRecordTypeAdc) {
+                    ++adcWaveCount;
+                } else {
+                    if (record.writeWave && record.tcpPeak.pointCount) waveformPointsPerFrame.store(record.tcpPeak.pointCount);
+                    if (options.selection.tcpPeaks) {
+                        appendTcpPeakIndex(record, record.writeWave
+                            ? summarizeTcpWavePeakRecordPayload(record.payload, record.flags) : record.tcpPeak);
+                    }
+                }
+                const qint64 nowMs = QDateTime::currentMSecsSinceEpoch();
+                const qint64 lastUpdate = lastTcpStatusUpdateMs.load();
+                if (lastUpdate <= 0 || nowMs - lastUpdate >= kTcpRecordingStatusRefreshMs)
+                {
+                    lastTcpStatusUpdateMs.store(nowMs);
+                    notifyStatus();
                 }
             }
         });
@@ -1239,6 +1280,7 @@ private:
             << summary.pointCount << ",0,0\n";
         out.flush();
         if (out.status() != QTextStream::Ok) markWriteFailure();
+        else ++tcpPeakRows;
     }
 
     // The caller holds statusSnapshotMutex.
@@ -1287,7 +1329,7 @@ private:
         manifest.counts.sensorRows = static_cast<quint64>(std::max<qint64>(0, sensorRows.load()));
         manifest.counts.navigationStatusRows = navigationStatusRows.load();
         manifest.counts.laserTemperatureControllerRows = temperatureControllerRows.load();
-        manifest.counts.systemTemperatureControllerRows = 0;
+        manifest.counts.systemTemperatureControllerRows = 0; // Only Sky produces AI-8 status rows.
         manifest.counts.waveformFrames = static_cast<quint64>(std::max<qint64>(0, waveformFrames.load()));
         manifest.counts.waveformFeatureRows = harmonicFrameCount.load();
         manifest.counts.eventRows = eventRows.load();
@@ -1302,6 +1344,12 @@ private:
             manifest.waveformPointsPerFrame = 0; // The record carries each channel's actual length.
             manifest.capture.telemetryTransport = QStringLiteral("fpga_harmonics");
             manifest.capture.telemetryEndpoint.clear(); manifest.capture.telemetryPort.clear();
+        }
+        if (!options.selection.all()) {
+            manifest.waveformProcessing.insert("recording_selection", options.selection.toJson());
+            manifest.waveformProcessing.insert("waveform_sequence_rule", "DAT sequence or 2^63 + zero-based derived-only cycle ordinal");
+            manifest.waveformProcessing.insert("tcp_peak_rows", QString::number(tcpPeakRows));
+            manifest.waveformProcessing.insert("concentration_rows", QString::number(concentrationRows));
         }
         manifest.rawRecords.navigation = rawNavigationRecordCount.load();
         manifest.rawRecords.pressure = rawPressureRecordCount.load();
@@ -1393,6 +1441,8 @@ private:
         rawDistanceRecordCount.store(0);
         rawWaveformRecordCount.store(0);
         rawLaserTemperatureControllerRecordCount.store(0);
+        nextDerivedSequence = kDerivedSequenceBase;
+        tcpPeakRows = concentrationRows = 0;
         temperatureControllerRows.store(0);
         rawSystemTemperatureControllerRecordCount.store(0);
         eventRows.store(0);
@@ -1434,7 +1484,7 @@ public:
     std::shared_ptr<SessionCalibrationPolicy> calibrationPolicy;
     std::unique_ptr<QFile> concentrationFile;
     std::atomic<quint64> fpgaSegmentStartUs{0};
-    std::mutex harmonicAdmissionMutex;
+    std::mutex admissionMutex;
     std::atomic_bool fpgaSeen{false};
     std::unique_ptr<QFile> sensorSummaryFile;
     std::unique_ptr<QFile> navigationStatusFile;
@@ -1471,6 +1521,9 @@ public:
     std::atomic<quint64> rawDistanceRecordCount{0};
     std::atomic<quint64> rawWaveformRecordCount{0};
     std::atomic<quint64> rawLaserTemperatureControllerRecordCount{0};
+    // Waveform writer only; metadata reads these after drain.
+    quint64 nextDerivedSequence = kDerivedSequenceBase;
+    quint64 tcpPeakRows = 0, concentrationRows = 0;
     std::atomic<quint64> temperatureControllerRows{0};
     std::atomic<quint64> rawSystemTemperatureControllerRecordCount{0};
     std::atomic<quint64> eventRows{0};
@@ -1569,8 +1622,9 @@ bool GroundRecordingService::isPaused() const
 
 bool GroundRecordingService::recordEpsilonObservationEpoch(const Ppk::RawSatelliteEpoch& epoch)
 {
-    std::lock_guard<std::mutex> admission(impl_->harmonicAdmissionMutex);
+    std::lock_guard<std::mutex> admission(impl_->admissionMutex);
     if (!impl_->workerRunning.load() || impl_->writeFailed.load() || impl_->paused.load()) return false;
+    if (!impl_->options.selection.observations) return true;
     DeviceRawRecord record;
     record.timestampUs = epoch.hostTimestampUs;
     record.sourceId = Ppk::kMsgRawSatellite;
@@ -1591,8 +1645,7 @@ bool GroundRecordingService::recordRawEpsilonFrame(quint64 hostTimestampUs,
     const auto filtered = Ppk::filteredStatusFrame(data, size);
     if (!filtered.empty())
         data = filtered.data();
-    return impl_->recordRaw(impl_->navigationRawFile,
-                            impl_->rawNavigationRecordCount,
+    return impl_->recordRaw(&RecordingSelection::rawEpsilon,
                             SessionRawDat::kSourceNavigation,
                             packetId,
                             serialNumber,
@@ -1605,8 +1658,7 @@ bool GroundRecordingService::recordRawPtbResponse(quint64 hostTimestampUs,
                                                   const void *data,
                                                   size_t size)
 {
-    return impl_->recordRaw(impl_->pressureRawFile,
-                            impl_->rawPressureRecordCount,
+    return impl_->recordRaw(&RecordingSelection::rawPtb,
                             SessionRawDat::kSourcePressure,
                             SessionRawDat::kRecordTypePressureResponse,
                             0,
@@ -1619,8 +1671,7 @@ bool GroundRecordingService::recordRawHc2aResponse(quint64 hostTimestampUs,
                                                   const void *data,
                                                   size_t size)
 {
-    return impl_->recordRaw(impl_->temperatureHumidityRawFile,
-                            impl_->rawTemperatureHumidityRecordCount,
+    return impl_->recordRaw(&RecordingSelection::rawHc2a,
                             SessionRawDat::kSourceTemperatureHumidity,
                             SessionRawDat::kRecordTypeTemperatureHumidityRoAsciiResponse,
                             0,
@@ -1634,8 +1685,7 @@ bool GroundRecordingService::recordRawLidarFrame(quint64 hostTimestampUs,
                                                  const void *data,
                                                  size_t size)
 {
-    return impl_->recordRaw(impl_->distanceRawFile,
-                            impl_->rawDistanceRecordCount,
+    return impl_->recordRaw(&RecordingSelection::rawLidar,
                             SessionRawDat::kSourceDistance,
                             protocol,
                             0,
@@ -1649,8 +1699,7 @@ bool GroundRecordingService::recordRawLaserTemperatureControllerResponse(quint64
                                                                          const void *data,
                                                                          size_t size)
 {
-    return impl_->recordRaw(impl_->laserTemperatureControllerRawFile,
-                            impl_->rawLaserTemperatureControllerRecordCount,
+    return impl_->recordRaw(&RecordingSelection::rawLaser,
                             SessionRawDat::kSourceLaserTemperatureController,
                             recordType,
                             0,
@@ -1670,8 +1719,7 @@ bool GroundRecordingService::recordRawSystemTemperatureControllerResponse(quint6
                                                                           const void *data,
                                                                           size_t size)
 {
-    return impl_->recordRaw(impl_->systemTemperatureControllerRawFile,
-                            impl_->rawSystemTemperatureControllerRecordCount,
+    return impl_->recordRaw(&RecordingSelection::rawAi8,
                             SessionRawDat::kSourceSystemTemperatureController,
                             recordType,
                             0,
@@ -1685,30 +1733,29 @@ bool GroundRecordingService::recordTcpWaveFrame(quint64 hostTimestampUs,
                                                 const QByteArray& harmonicPayload,
                                                 TcpFloatEncoding floatEncoding)
 {
-    if (!impl_->workerRunning.load() || impl_->writeFailed.load() ||
-        static_cast<quint64>(rawSignalPayload.size()) > std::numeric_limits<quint32>::max() ||
-        static_cast<quint64>(harmonicPayload.size()) > std::numeric_limits<quint32>::max())
-    {
-        return false;
-    }
-
-    QByteArray payload;
-    if (!SessionRawDat::encodeWaveformPayload(rawSignalPayload, harmonicPayload, &payload))
-    {
-        return false;
-    }
-
+    std::lock_guard<std::mutex> admission(impl_->admissionMutex);
+    if (!impl_->workerRunning.load() || impl_->writeFailed.load()) return false;
+    const auto& selection = impl_->options.selection;
+    if (!selection.tcpWave && !selection.tcpPeaks) return true;
     TcpRawRecord record;
     record.timestampUs = hostTimestampUs;
     record.flags = SessionRawDat::kWaveformCombinedPayloadFlag | tcpFloatEncodingToRawDatFlags(floatEncoding);
-    record.payload = std::move(payload);
+    record.writeWave = selection.tcpWave;
+    if (record.writeWave) {
+        if (!SessionRawDat::encodeWaveformPayload(rawSignalPayload, harmonicPayload, &record.payload)) return false;
+        if (harmonicPayload.size() % sizeof(float) == 0) record.tcpPeak.pointCount = quint32(harmonicPayload.size() / sizeof(float));
+    } else {
+        record.tcpPeak = summarizeTcpWavePeakSamples(harmonicPayload.constData(), harmonicPayload.size(), floatEncoding);
+    }
     return impl_->enqueueTcpRawRecord(std::move(record));
 }
 
 bool GroundRecordingService::recordFpgaAdc(quint64 timestamp, const FpgaWave::CompletedStream& stream)
 {
-    std::lock_guard<std::mutex> admission(impl_->harmonicAdmissionMutex);
+    std::lock_guard<std::mutex> admission(impl_->admissionMutex);
     if (!impl_->workerRunning.load() || impl_->paused.load() || impl_->writeFailed.load()) return false;
+    const auto& selection = impl_->options.selection;
+    if ((stream.source == 0x20 && !selection.adc0) || (stream.source == 0x21 && !selection.adc1)) return true;
     if (impl_->fpgaContinuity.crossesBoundary(stream, impl_->fpgaSegmentStartUs.load())) return false;
     TcpRawRecord record;
     record.timestampUs = timestamp;
@@ -1721,15 +1768,36 @@ bool GroundRecordingService::recordFpgaAdc(quint64 timestamp, const FpgaWave::Co
 }
 bool GroundRecordingService::recordFpgaHarmonics(quint64 timestamp, const FpgaWave::CompletedStream& stream)
 {
-    std::lock_guard<std::mutex> admission(impl_->harmonicAdmissionMutex);
+    std::lock_guard<std::mutex> admission(impl_->admissionMutex);
     if (!impl_->workerRunning.load() || impl_->paused.load() || impl_->writeFailed.load()) return false;
-    if (impl_->fpgaContinuity.crossesBoundary(stream, impl_->fpgaSegmentStartUs.load())) return false;
+    if (stream.source != 0x30 && stream.source != 0x31) return false;
+    const auto& selection = impl_->options.selection;
     TcpRawRecord record;
+    record.writeWave = stream.source == 0x30 ? selection.harmonics0 : selection.harmonics1;
+    record.writeFeature = stream.source == 0x30 ? selection.features0 : selection.features1;
+    const bool derive = record.writeFeature || (selection.concentration && impl_->calibrationPolicy);
+    if (!record.writeWave && !derive) return true;
+    if (impl_->fpgaContinuity.crossesBoundary(stream, impl_->fpgaSegmentStartUs.load())) return false;
     record.timestampUs = timestamp;
     record.recordType = SessionRawDat::kRecordTypeHarmonicPair;
-    record.payload = VaporView::Session::encodeHarmonics(stream, impl_->fpgaSegment.load());
-    record.normalizedFeature = stream.normalizedFeature ? stream.normalizedFeature : std::optional(FpgaWave::normalizedCycleFeature(stream));
-    if (record.payload.isEmpty()) return false;
+    const auto segment = impl_->fpgaSegment.load();
+    if (record.writeWave) {
+        record.payload = VaporView::Session::encodeHarmonics(stream, segment);
+        if (record.payload.isEmpty() || !VaporView::Session::parseHarmonicLayout(
+                record.payload, quint32(record.payload.size()), record.harmonic)) return false;
+    } else {
+        // Derived outputs need cycle identity, not an encoded copy of the H1/H2 samples.
+        if (stream.preview || stream.format > 2 || !stream.totalPoints) return false;
+        record.harmonic.channel = stream.source;
+        record.harmonic.cycle = stream.cycleId;
+        record.harmonic.originalPoints = stream.totalPoints;
+        record.harmonic.fpgaTick = stream.timestamp;
+        record.harmonic.segment = segment;
+    }
+    if (derive) {
+        record.normalizedFeature = stream.normalizedFeature ? *stream.normalizedFeature
+                                                            : FpgaWave::normalizedCycleFeature(stream);
+    }
     impl_->fpgaSeen.store(true);
     if (!impl_->enqueueTcpRawRecord(std::move(record))) { impl_->markWriteFailure(); return false; }
     impl_->fpgaContinuity.admitted(stream, impl_->fpgaSegment.load());

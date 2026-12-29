@@ -10,6 +10,8 @@
 #include "IndependentCalibrationFixture.h"
 #include "ground/main/MainWindow.h"
 #include "ground/main/GroundMainWindowState.h"
+#include "ground/session/RecordingScheduleController.h"
+#include <QDialogButtonBox>
 #include "ground/motion/MotionControlPage.h"
 #include "ground/widgets/FpgaControlPage.h"
 #include "ground/widgets/Ai8TemperatureControllerPanel.h"
@@ -121,6 +123,9 @@ public:
 
 struct MainWindowRecordingTestAccess
 {
+    static void configureSchedule(MainWindow& window) { window.onScheduledRecordingClicked(); }
+    static QString prepareGatewayStart(MainWindow& window, QByteArray& payload, QString& detail)
+    { return window.prepareGatewayListenerCommand(VaporView::CommandId::StartRecording, payload, detail); }
     static QString scheduledBlock(MainWindow& window) { return window.scheduledRecordingStartBlockReason(); }
     static void checkDirectTec(MainWindow& window);
     static bool startScheduled(MainWindow& window) { return window.tryStartScheduledRecording(); }
@@ -4011,6 +4016,17 @@ static void harmonicRecordingUi()
 static void remoteRecordingCalibrationUi()
 {
     using namespace VaporView;
+    using VaporView::Session::RecordingSelection;
+    QSettings settings("VaporView", "MainWindow");
+    const auto previous = settings.value("recording_selection");
+    const auto restorePreference = qScopeGuard([&] {
+        if (previous.isValid()) settings.setValue("recording_selection", previous);
+        else settings.remove("recording_selection");
+    });
+    settings.remove("recording_selection");
+    const auto partial = RecordingSelection::fromJson({{"adc0", false}, {"unknown", false}});
+    require(!partial.all() && partial.any() && partial.adc1 && !partial.adc0 && !partial.toJson().contains("unknown"),
+            "unknown selection keys are ignored and missing keys default on");
     IndependentCalibrationTest::Rig calibration;
     calibration.bus.setDevice(true, "fpga_usb");
     const auto file = calibration.complete();
@@ -4068,16 +4084,30 @@ static void remoteRecordingCalibrationUi()
     require(files->findData(simulatedPath) >= 0, "remote recording lists the simulator calibration");
     files->setCurrentIndex(files->findData(simulatedPath));
     require(waitUntil([&] { return !status->isVisible(); }), "simulator file is accepted on hardware");
-    require(!dialog->findChild<QCheckBox*>() && starts.isEmpty() &&
-            !calibration.service->view().selected.valid && !calibration.service->view().locked,
-            "preview needs no checkbox and leaves selection and recording untouched");
+    require(starts.isEmpty() && !calibration.service->view().selected.valid && !calibration.service->view().locked,
+            "preview leaves selection and recording untouched");
+    const auto defaults = RecordingSelection{}.toJson();
+    require(defaults.size() == 22 && dialog->findChild<QScrollArea*>("recordingSelectionScroll"), "scrollable recording content panel");
+    for (const auto& key : defaults.keys()) {
+        auto *box = dialog->findChild<QCheckBox*>("recordingSelection_" + key);
+        require(box && box->isChecked(), "each recording item is selected on first use");
+    }
+    auto *clear = dialog->findChild<QAbstractButton*>("recordingClearAll");
+    auto *selectAll = dialog->findChild<QAbstractButton*>("recordingSelectAll");
+    auto *confirm = dialog->findChild<QAbstractButton*>("recordingCalibrationConfirm");
+    require(clear && selectAll && confirm, "recording content actions available");
+    clear->click();
+    require(!confirm->isEnabled(), "empty selection prevents recording even with a valid file");
+    selectAll->click();
+    require(confirm->isEnabled(), "select all restores confirmation");
     confirmRecordingCalibration(window);
     require(waitUntil([&] { return starts.size() == 1; }), "remote start is sent once after confirmation");
     requestStart();
     require(!recordingCalibrationDialog(window), "remote start in flight cannot open another confirmation");
     const auto command = starts.front();
     const auto payload = QJsonDocument::fromJson(command.payload).object();
-    require(payload.value("file_sha256").toString() == simulated.sha256 && !payload.contains("identity_warning") &&
+    require(!payload.contains("recording_selection") && !payload.contains("calibration") &&
+            payload.value("file_sha256").toString() == simulated.sha256 && !payload.contains("identity_warning") &&
             calibration.service->view().locked,
             "remote StartRecording carries and locks the selected calibration snapshot");
     CommandAck ack;
@@ -4097,6 +4127,7 @@ static void remoteRecordingCalibrationUi()
             "legacy two-channel calibration is selected on both rows");
     require(inSitu->findData(ch1.filename) < 0 && column->findData(ch0.filename) < 0,
             "single-channel files are filtered by their calibrated wavelength");
+    dialog->findChild<QCheckBox*>("recordingSelection_concentration")->setChecked(false);
     inSitu->setCurrentIndex(0);
     require(column->currentIndex() == 0 && !dialog->findChild<QAbstractButton*>("recordingCalibrationConfirm")->isEnabled(),
             "clearing the legacy pair leaves both rows empty and prevents a start");
@@ -4104,7 +4135,12 @@ static void remoteRecordingCalibrationUi()
     column->setCurrentIndex(column->findData(ch1.filename));
     confirmRecordingCalibration(window);
     require(waitUntil([&] { return starts.size() == 2; }), "start with independent calibration files");
-    const auto pair = QJsonDocument::fromJson(starts.back().payload).object()["runtime"].toObject();
+    const auto request = QJsonDocument::fromJson(starts.back().payload).object();
+    RecordingSelection filtered;
+    filtered.concentration = false;
+    require(request.size() == 2 && request["recording_selection"].toObject() == filtered.toJson() &&
+            calibration.service->view().locked, "filtered start wraps a locked calibration even without concentration");
+    const auto pair = request["calibration"].toObject()["runtime"].toObject();
     require(pair["file_sha256"].toString() == ch1.sha256 &&
             pair["companion"].toObject()["file_sha256"].toString() == ch0.sha256,
             "both verified single-channel files reach the recording snapshot");
@@ -4115,6 +4151,46 @@ static void remoteRecordingCalibrationUi()
     requestStart();
     dialog = recordingCalibrationDialog(window);
     require(dialog, "reopen paired recording selection");
+    require(!dialog->findChild<QCheckBox*>("recordingSelection_concentration")->isChecked(),
+            "confirmed content restored on next start");
+    dialog->findChild<QAbstractButton*>("recordingSelectAll")->click();
+    dialog->reject();
+    require(QJsonDocument::fromJson(settings.value("recording_selection").toByteArray()).object() == filtered.toJson(),
+            "cancel does not overwrite confirmed content");
+    QByteArray gatewayPayload;
+    QString detail;
+    require(MainWindowRecordingTestAccess::prepareGatewayStart(window, gatewayPayload, detail).isEmpty() &&
+            QJsonDocument::fromJson(gatewayPayload).object()["recording_selection"].toObject() == filtered.toJson(),
+            "gateway uses confirmed content without a dialog");
+    calibration.service->finish();
+    calibration.service->synchronize();
+
+    QTimer::singleShot(0, &window, [&] {
+        auto *schedule = qobject_cast<QDialog*>(QApplication::activeModalWidget());
+        require(schedule, "schedule configuration opens");
+        auto *title = schedule->findChild<QWidget*>("customTitleBar");
+        auto *scroll = schedule->findChild<QScrollArea*>("recordingSelectionScroll");
+        require(title && title->isVisible() && scroll && scroll->viewport()->height() > 0 &&
+                scroll->mapTo(schedule, QPoint()).y() >= title->mapTo(schedule, QPoint()).y() + title->height(),
+                "schedule content scrolls below the custom title bar");
+        auto *immediate = schedule->findChild<QToolButton*>("scheduledRecordingImmediate");
+        auto *buttons = schedule->findChild<QDialogButtonBox*>();
+        auto *logs = schedule->findChild<QCheckBox*>("recordingSelection_logs");
+        require(immediate && buttons && logs, "schedule includes recording content");
+        immediate->setChecked(false);
+        schedule->findChild<QAbstractButton*>("recordingClearAll")->click();
+        require(!buttons->button(QDialogButtonBox::Ok)->isEnabled(), "empty scheduled selection rejected");
+        logs->setChecked(true);
+        buttons->button(QDialogButtonBox::Ok)->click();
+    });
+    MainWindowRecordingTestAccess::configureSchedule(window);
+    auto& state = MainWindowRtcmTestAccess::state(window);
+    require(state.recording_schedule_controller_->isActive() && starts.size() == 2, "scheduled start deferred");
+    requestStart();
+    dialog = recordingCalibrationDialog(window);
+    require(dialog && !dialog->findChild<QCheckBox*>("recordingSelection_adc0")->isChecked(),
+            "manual dialog reuses confirmed schedule content");
+    dialog->findChild<QAbstractButton*>("recordingSelectAll")->click();
     column = recordingFileSelector(dialog, 816);
     require(column->currentData() == ch1.filename && recordingFileSelector(dialog, 1368)->currentData() == ch0.filename,
             "both rows restore their independent selection");
@@ -4124,6 +4200,11 @@ static void remoteRecordingCalibrationUi()
     const auto one = QJsonDocument::fromJson(starts.back().payload).object()["runtime"].toObject();
     require(one["file_sha256"].toString() == ch0.sha256 && !one.contains("companion") &&
             !one["channels"].toObject().contains("816"), "explicitly unused channel stays out of the snapshot");
+    const auto frozen = state.scheduled_recording_selection_;
+    require(frozen.logs && !frozen.adc0 && !frozen.concentration &&
+            QJsonDocument::fromJson(settings.value("recording_selection").toByteArray()).object() == defaults,
+            "later manual confirmation changes preferences but not the scheduled recording");
+    state.recording_schedule_controller_->cancel(false);
     remote->close();
 }
 

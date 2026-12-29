@@ -87,7 +87,7 @@ public:
     void disconnectAllDevices();
     void reconnectAllDevices(const QString& correlationId = {}, const QString& sessionId = {});
 
-    bool startRecording(QString *error = nullptr);
+    bool startRecording(QString *error = nullptr, const Session::RecordingSelection& selection = {});
     bool pauseRecording(QString *error = nullptr);
     bool stopRecording(QString *error = nullptr);
 

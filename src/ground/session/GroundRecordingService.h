@@ -1,5 +1,6 @@
 #pragma once
 
+#include "shared/session/RecordingSelection.h"
 #include "TcpWaveEncoding.h"
 #include "data_types.h"
 #include "EpsilonRawSatellite.h"
@@ -61,6 +62,7 @@ struct GroundRecordingOptions
     GroundRecordingDeviceConfig deviceConfig;
     QJsonObject fpgaConfiguration;
     std::array<double,3> imuToMainAntennaBodyM{};
+    VaporView::Session::RecordingSelection selection;
 };
 
 struct GroundRecordingStatus

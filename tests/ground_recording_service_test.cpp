@@ -1,5 +1,6 @@
 #include "shared/session/Tec103Session.h"
 #include "ground/session/GroundRecordingService.h"
+#include "ground/session/SessionCalibrationPolicy.h"
 #include "FailingRecordingStorage.h"
 #include "shared/session/SessionDeviceConfig.h"
 #include "shared/session/SessionPackageLayout.h"
@@ -169,11 +170,189 @@ void testConcurrentStatusTransitions()
             "concurrent snapshots remain consistent across start, pause, resume and stop");
 }
 
+VaporView::Session::RecordingSelection noneSelected()
+{
+    auto json = VaporView::Session::RecordingSelection{}.toJson();
+    for (const auto& key : json.keys()) json[key] = false;
+    return VaporView::Session::RecordingSelection::fromJson(json);
+}
+
+QByteArray readFile(const QDir& directory, const QString& name)
+{
+    QFile file(directory.filePath(name));
+    require(file.open(QIODevice::ReadOnly), "open selected recording output");
+    return file.readAll().replace("\r\n", "\n");
+}
+
+VaporView::FpgaWave::CompletedStream harmonic(quint16 channel, quint32 cycle)
+{
+    VaporView::FpgaWave::CompletedStream stream;
+    stream.source = channel;
+    stream.cycleId = cycle;
+    stream.rate = 10000;
+    stream.complete = true;
+    stream.totalPoints = 2;
+    stream.dliaPoints.resize(2);
+    for (auto& point : stream.dliaPoints) {
+        point.hasHarmonics = true;
+        point.h1 = 2;
+        point.h2 = 6;
+    }
+    return stream;
+}
+
+class RecordingPolicy final : public VaporView::Ground::Session::SessionCalibrationPolicy
+{
+public:
+    int prepared = 0, bound = 0, finished = 0;
+    bool prepare(QJsonObject& snapshot, QString*) override { ++prepared; snapshot.insert("fixture", true); return true; }
+    bool bindSession(const QString&, QString*) override { ++bound; return true; }
+    void finish() override { ++finished; }
+    QJsonObject concentration(quint64, quint64 sequence, const VaporView::Session::HarmonicLayout& layout,
+                              const VaporView::FpgaWave::NormalizedFeature& feature) override
+    {
+        return {{"waveform_sequence", QString::number(sequence)}, {"channel", layout.channel}, {"peak", feature.peak}};
+    }
+};
+
+void testDerivedOnly()
+{
+    using namespace VaporView::Ground::Session;
+    for (bool concentrationOnly : {false, true}) {
+        QTemporaryDir root;
+        GroundRecordingService recorder;
+        auto policy = std::make_shared<RecordingPolicy>();
+        recorder.setCalibrationPolicy(policy);
+        GroundRecordingOptions options;
+        options.baseDirectory = root.path();
+        options.fpgaConfiguration = {{"private_setting", 42}};
+        options.selection = noneSelected();
+        options.selection.features1 = options.selection.tcpPeaks = !concentrationOnly;
+        options.selection.concentration = concentrationOnly;
+        require(recorder.start(options), "start derived-only recording");
+        require(recorder.recordFpgaSnapshot(1, {{"event", "boundary"}}), "hidden snapshot still starts a segment");
+        require(recorder.recordFpgaHarmonics(2, harmonic(0x30, 1)) &&
+                recorder.recordFpgaHarmonics(3, harmonic(0x31, 1)), "admit selected derived outputs");
+        require(recorder.recordTcpWaveFrame(4, "unused", littleEndianFloat(2) + littleEndianFloat(7),
+                                            VaporView::TcpFloatEncoding::LittleEndian), "TCP peak without waveform");
+        require(recorder.pause() && recorder.start({}), "resume retains original selection");
+        require(recorder.recordFpgaHarmonics(5, harmonic(0x31, 99)), "derive after resume");
+        const auto summary = recorder.stop();
+        const QDir dir(summary.sessionDirectory);
+        require(!summary.writeFailed && summary.waveformFrames == 0 && recorder.status().rawWaveformRecords == 0 &&
+                readFile(dir, "raw/waveform.dat").size() == VaporView::SessionRawDat::kFileHeaderSize,
+                "derived outputs create no DAT records");
+        require(policy->prepared == 1 && policy->bound == 1 && policy->finished == 1 &&
+                readFile(dir, "calibration_snapshot.json").contains("fixture"), "calibration lifecycle independent of results");
+        const auto metadata = QJsonDocument::fromJson(readFile(dir, "session.json")).object();
+        const auto processing = metadata["waveform_processing"].toObject();
+        const auto config = QJsonDocument::fromJson(readFile(dir, "config/device_config.json")).object();
+        require(processing["recording_selection"].toObject() == options.selection.toJson() &&
+                !config["waveform_processing"].toObject().contains("recording_selection") &&
+                !config.contains("fpga") && !readFile(dir, "logs/event_log.csv").contains("fpga.snapshot"),
+                "selection archived without FPGA snapshots");
+        require(processing["continuity"].toObject()["dlia1"].toObject()["missing_cycles"] == "0",
+                "no false cycle loss across hidden pause/resume boundaries");
+        const auto features = readFile(dir, "sensors/waveform_features.csv").trimmed().split('\n');
+        const auto peaks = readFile(dir, "raw/waveform_peaks.csv");
+        const auto results = readFile(dir, "calibration_concentrations.jsonl");
+        const quint64 base = quint64(1) << 63;
+        if (concentrationOnly) {
+            const auto lines = results.trimmed().split('\n');
+            require(features.size() == 1 && peaks.count('\n') == 1 && lines.size() == 3 &&
+                    processing["concentration_rows"] == "3", "only concentrations from both channels");
+            for (int i = 0; i < 3; ++i) {
+                const auto row = QJsonDocument::fromJson(lines[i]).object();
+                require(row["waveform_sequence"].toString() == QString::number(base + i) && row["peak"].toDouble() == 3,
+                        "concentration-only sequence is decimal and unique across resume");
+            }
+        } else {
+            require(results.isEmpty() && peaks.contains("4,7,1,2,0,0") && processing["tcp_peak_rows"] == "1",
+                    "TCP peak only and empty concentration companion");
+            require(features.size() == 3 && metadata["counts"].toObject()["waveform_feature_rows"] == "2" &&
+                    features[1].split(',').value(5) == "49" && features[1].split(',').value(18) == "2" &&
+                    features[2].split(',').value(18) == "4" && features[1].endsWith(QByteArray::number(base)) &&
+                    features[2].endsWith(QByteArray::number(base + 1)), "selected channel and segment/sequence accounting");
+        }
+    }
+}
+
+void testWaveformsOnly()
+{
+    using namespace VaporView;
+    using namespace VaporView::Ground::Session;
+    QTemporaryDir root;
+    GroundRecordingService recorder;
+    GroundRecordingOptions options;
+    options.baseDirectory = root.path();
+    options.selection = noneSelected();
+    options.selection.adc1 = options.selection.harmonics0 = options.selection.tcpWave = true;
+    require(recorder.start(options), "start waveform-only recording");
+    for (int i = 0; i < 2; ++i) {
+        FpgaWave::CompletedStream adc;
+        adc.source = 0x20 + i;
+        adc.message = 0x1000;
+        adc.adcBits = 32;
+        adc.rate = 10000;
+        adc.complete = true;
+        adc.totalPoints = 1;
+        adc.pointBytes = QByteArray(4, 'a');
+        adc.fragmentFirstPoints = {0};
+        adc.fragmentPointCounts = {1};
+        require(recorder.recordFpgaAdc(10 + i * 2, adc) && recorder.recordFpgaHarmonics(11 + i * 2, harmonic(0x30 + i, 1)),
+                "filtered lanes are not failures");
+    }
+    require(recorder.recordTcpWaveFrame(14, {}, littleEndianFloat(7), TcpFloatEncoding::LittleEndian), "TCP wave only");
+    const auto summary = recorder.stop();
+    const QDir dir(summary.sessionDirectory);
+    QFile file(dir.filePath("raw/waveform.dat"));
+    require(file.open(QIODevice::ReadOnly), "open selected DAT");
+    const auto scan = SessionRawDat::scan(file);
+    require(!summary.writeFailed && summary.waveformFrames == 3 && scan.success() && scan.records.size() == 3 &&
+            scan.records[0].header.hostTimestampUs == 11 && scan.records[1].header.hostTimestampUs == 12 &&
+            scan.records[2].header.sequence == 2 && scan.records[2].header.hostTimestampUs == 14,
+            "only H1/H2 channel 0, ADC channel 1 and TCP have contiguous raw sequences");
+    require(readFile(dir, "raw/waveform_peaks.csv").count('\n') == 1 &&
+            readFile(dir, "sensors/waveform_features.csv").count('\n') == 1, "no peaks in waveform-only recording");
+}
+
+void testSelectedDevicesAndLogs()
+{
+    using namespace VaporView::Ground::Session;
+    QTemporaryDir root;
+    GroundRecordingOptions options;
+    options.baseDirectory = root.path();
+    options.selection = noneSelected();
+    options.selection.rawPtb = options.selection.fpgaSnapshots = true;
+    GroundRecordingService recorder;
+    require(recorder.start(options), "start selected devices");
+    require(recorder.recordRawPtbResponse(1, "ptb", 3) && recorder.recordRawHc2aResponse(2, "hidden", 6) &&
+            recorder.recordRawSystemTemperatureControllerResponse(3, 0, nullptr, 1) &&
+            recorder.recordTemperatureControllerStatus(4, {}) && recorder.recordNavigationStatus({}) &&
+            recorder.recordEpsilonObservationEpoch({}), "disabled inputs bypass validation and queues");
+    require(recorder.recordFpgaSnapshot(5, {{"event", "selected_snapshot"}}) && recorder.appendEvent("info", "hidden") &&
+            recorder.appendLogRecord("info", "hidden", false).skipped && recorder.appendLogRecord("error", "retained", true).errorWritten,
+            "errors and snapshots independent of logs");
+    const auto summary = recorder.stop();
+    const QDir dir(summary.sessionDirectory);
+    const auto events = readFile(dir, "logs/event_log.csv");
+    require(!summary.writeFailed && summary.sensorRows == 0 && events.contains("selected_snapshot") && !events.contains("hidden") &&
+            readFile(dir, "logs/error_log.txt").contains("retained"), "only selected events plus mandatory errors");
+    require(readFile(dir, "raw/pressure.dat").contains("ptb") &&
+            readFile(dir, "raw/temperature_humidity.dat").size() == VaporView::SessionRawDat::kFileHeaderSize &&
+            readFile(dir, "sensors/laser_temperature_controller.csv").count('\n') == 1 &&
+            readFile(dir, "sensors/sensor_summary.csv").count('\n') == 1 && !dir.exists("ppk/rover/observations.bin"),
+            "no filtered device or observation rows");
+}
+
 }  // namespace
 
 int main(int argc, char **argv)
 {
     QCoreApplication application(argc, argv);
+    testDerivedOnly();
+    testWaveformsOnly();
+    testSelectedDevicesAndLogs();
     testLowRateStopAndStatus();
     testConcurrentStatusTransitions();
     {

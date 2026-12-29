@@ -1,6 +1,7 @@
 #ifndef VaporView_MAIN_WINDOW_H_
 #define VaporView_MAIN_WINDOW_H_
 
+#include "shared/session/RecordingSelection.h"
 #include "LogService.h"
 #include "EpsilonSettings.h"
 #include "Ai8TemperatureControllerProtocol.h"
@@ -396,7 +397,7 @@ private:
     bool tryStartScheduledRecording(QString *failureReason = nullptr);
     bool tryStopScheduledRecording();
     void updateScheduledRecordingAction();
-    bool startRecordingSession();
+    bool startRecordingSession(const VaporView::Session::RecordingSelection& selection = {}, bool scheduled = false);
     void pauseRecordingSession(bool announce = true);
     void stopRecording(bool announce = true);
     void updateConnectionStatus(bool connected);
