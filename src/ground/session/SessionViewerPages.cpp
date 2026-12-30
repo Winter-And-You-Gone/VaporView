@@ -955,7 +955,6 @@ SessionWaveformWidget::SessionWaveformWidget(QWidget *parent)
     waveform_peak_plot_title_ = new QLabel(this);
     waveform_peak_plot_title_->setObjectName(QStringLiteral("fieldLabel"));
     peakHeaderLayout->addWidget(waveform_peak_plot_title_, 0, Qt::AlignVCenter | Qt::AlignLeft);
-    peak_legend_.attach(peakHeaderLayout);
     auto *rangeAxis = new RangeSelectionAxisWidget(this);
     range_axis_ = rangeAxis;
     rangeAxis->setCompactMode(true);
@@ -971,11 +970,6 @@ SessionWaveformWidget::SessionWaveformWidget(QWidget *parent)
     peakHeaderLayout->addWidget(waveform_peak_mode_btn_, 0, Qt::AlignVCenter | Qt::AlignRight);
     layout->addLayout(peakHeaderLayout);
     waveform_peak_plot_ = createSessionPeakPlotWidget(this);
-    for (auto *swatch : {peak_legend_.before, peak_legend_.after}) {
-        connect(swatch, &QAbstractButton::toggled, this, [this] {
-            waveform_peak_plot_->setSeriesVisible(peak_legend_.before->isChecked(), peak_legend_.after->isChecked());
-        });
-    }
     waveform_peak_plot_->setObjectName(QStringLiteral("sessionViewerPeakPlot"));
     layout->addWidget(waveform_peak_plot_, 1);
     connect(waveform_peak_plot_, &SessionPeakPlotWidget::frameClicked, this, [this](int i){emit frameSliderChanged(i+1);});
@@ -1158,9 +1152,6 @@ void SessionWaveformWidget::setEnglish(bool english)
     waveform_peak_plot_title_->setText(english ? QStringLiteral("Peak Trend") : QStringLiteral("峰值趋势"));
     waveform_plot_->setEnglish(english);
     waveform_peak_plot_->setEnglish(english);
-    peak_legend_.showPair(!waveform_peak_plot_title_->isHidden(),
-        english ? QStringLiteral("Single-cycle peak") : QStringLiteral("单周期峰值"),
-        english ? QStringLiteral("10-cycle moving average (MA10)") : QStringLiteral("10 周期滑动平均 (MA10)"));
     waveform_peak_mode_btn_->setSegmentTexts(english ? QStringLiteral("Line") : QStringLiteral("折线"),
                                             english ? QStringLiteral("Scatter") : QStringLiteral("散点"));
     waveform_peak_mode_btn_->setStateDescription(english ? QStringLiteral("Trend") : QStringLiteral("趋势显示"),
@@ -1307,7 +1298,7 @@ void SessionWaveformWidget::setFrameDetails(
 void SessionWaveformWidget::setRemoteMode(bool active, bool english)
 {
     for (QWidget *w : QList<QWidget*>{frame_slider_, frame_number_prefix_, frame_spin_, frame_total_label_,
-                                      frame_info_label_, waveform_peak_plot_title_, peak_legend_.before, peak_legend_.after, range_axis_, waveform_frame_filter_btn_,
+                                      frame_info_label_, waveform_peak_plot_title_, range_axis_, waveform_frame_filter_btn_,
                                       waveform_peak_filter_btn_, waveform_peak_mode_btn_, waveform_peak_plot_,
                                       temperature_plot_, humidity_plot_, pressure_plot_, environment_info_label_})
         w->setVisible(!active);

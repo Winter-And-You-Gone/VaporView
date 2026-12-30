@@ -82,7 +82,6 @@ public:
     };
 
     virtual void setEnglish(bool english) = 0;
-    virtual void setSeriesVisible(bool single, bool average) = 0;
     virtual void setPeakValues(const QVector<float>& values, const QVector<quint64>& timestampsUs = {}) = 0;
     virtual void setCurrentFrame(int frameIndex) = 0;
     virtual void setPlotMode(PlotMode mode) = 0;

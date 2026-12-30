@@ -4,7 +4,6 @@
 #include "ground/devices/RemoteSkyController.h"
 #include "test_settings_sandbox.h"
 #include "plot_axis_checks.h"
-#include "peak_plot_checks.h"
 #include "shared/theme/AppTheme.h"
 #include "shared/config/SettingsWriteBarrier.h"
 #include "ground/wave/RawDataParserWindow.h"
@@ -1760,20 +1759,6 @@ void testWaveformSignalColors(bool dark)
     for (bool scatter : {true, false}) {
         page.setPlotMode(scatter);
         checkColor(peak, AppThemeColor::PlotSeriesWaveOrange);
-        checkColor(peak, AppThemeColor::PlotSeriesWaveBlue);
-        const auto both = peak->grab().toImage();
-        auto *single = page.findChild<QAbstractButton *>("traceBefore");
-        auto *average = page.findChild<QAbstractButton *>("traceAfter");
-        require(single && average, "viewer peak legend exposes both traces");
-        single->click();
-        const auto orange = peak->grab().toImage();
-        average->click();
-        const auto blank = peak->grab().toImage();
-        require(PeakPlotChecks::matchesMode(both, blank, scatter),
-                "viewer single peaks and MA10 switch between isolated dots and strokes together");
-        single->click();
-        require(orange != blank && peak->grab().toImage() != blank, "viewer legend toggles each trace independently");
-        average->click();
     }
     auto *adc = page.findChild<Ground::SessionUi::SessionWavePlotWidget*>("sessionViewerAdcPlot");
     auto *secondary = page.findChild<Ground::SessionUi::SessionWavePlotWidget*>("sessionViewerSecondaryWavePlot");

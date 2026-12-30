@@ -1,7 +1,6 @@
 #pragma once
 
 #include "ground/session/SessionWaveformRepository.h"
-#include "ground/wave/TraceLegend.h"
 
 #include <QGroupBox>
 #include <QString>
@@ -214,7 +213,6 @@ private:
     QLabel *waveform_plot_title_;
     SessionWavePlotWidget *waveform_plot_;
     QLabel *waveform_peak_plot_title_;
-    TraceLegend peak_legend_;
     QPushButton *waveform_frame_filter_btn_;
     QPushButton *waveform_peak_filter_btn_;
     VaporView::Ground::Widgets::SegmentedSwitchButton *waveform_peak_mode_btn_;
