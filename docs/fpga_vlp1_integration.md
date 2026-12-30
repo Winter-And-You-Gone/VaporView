@@ -75,6 +75,8 @@ CMD/RESP=`0x01/0x02`，DATA=`0x10`，EVENT/STATUS=`0x11/0x12`，PROTOCOL_ERROR=`
 
 主机时间为 epoch 微秒；FPGA tick 为 100 MHz 本地 uint64 计数，1 tick=10 ns，不能直接当 UTC。画图先做 uint64 tick 差，再换算秒。重连/复位重新建立时间原点，不能把前后两个会话的 tick 拼接为连续测量。
 
+本机及 SkyCore 在后台读回的 `operation_completed` 状态快照中提供可选 `utc_clock`，启用 FPGA 快照记录时随该事件保存；远端状态也携带此对象。`state` 为 `waiting / locked / holdover / reacquiring / expired`，`reason` 说明原因，`tick` 为快照的连续计数。只有中间三种可用状态含 `base_tick`、`base_utc_us`、`hz`、`utc_us`、`age_ms`、`drift_us`。tick 和 UTC 微秒为十进制字符串。快照 UTC = `base_utc_us + round((tick - base_tick) × 10^6 / hz)`，先做整数差。守时和重新同步用冻结的基准，`drift_us` 是从基准到快照的估计新增漂移，不是绝对精度。缺少对象时不能据此推断授时状态。原始帧和主机记录时间不替换。详见[守时与恢复条件](fpga_ui_capabilities.md#pps-与-utc)。
+
 ## 4. 操作顺序与确认条件
 
 ### 4.1 连接、探测和配置

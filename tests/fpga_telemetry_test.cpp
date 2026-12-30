@@ -176,6 +176,16 @@ int main(int argc, char **argv)
     auto pairing=status;pairing["epsilon_config_paused"]=true;pairing["pps_matches"]=2;pairing["pps_residual_us"]=-1500;
     require(parseStatus(encodeStatus(pairing),parsed) && parsed["epsilon_config_paused"].toBool() &&
         parsed["pps_residual_us"].toInt()==-1500,"optional PPS and navigation pause status survive remote telemetry");
+    QJsonObject clock{{"state","holdover"},{"reason","frequency"},{"hz",99999437},
+        {"base_tick","18014398509481985"},{"tick","18014398609481422"},{"base_utc_us","1700000000000000"},
+        {"utc_us","1700000001000000"},{"age_ms",1000},{"drift_us",20}};
+    pairing["utc_clock"]=clock;
+    require(parseStatus(encodeStatus(pairing),parsed) && parsed["utc_clock"]==clock,"remote holdover keeps full precision tick strings");
+    clock["utc_us"]="1700000002000000";pairing["utc_clock"]=clock;
+    require(!parseStatus(encodeStatus(pairing),parsed),"remote UTC must agree with reference and calibrated tick");
+    clock["state"]="expired";pairing["utc_clock"]=clock;
+    require(!parseStatus(encodeStatus(pairing),parsed),"expired telemetry cannot publish UTC");
+    pairing.remove("utc_clock");
     pairing["pps_matches"]=4;
     require(!parseStatus(encodeStatus(pairing),parsed),"invalid PPS match count rejected");
     status["recording_statistics"]=QJsonObject{{"data_records",QJsonObject{{"waveform","123"},{"64","42"}}},

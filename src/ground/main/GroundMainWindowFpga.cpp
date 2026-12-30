@@ -1209,8 +1209,8 @@ void MainWindow::setupFpgaControlPage()
     connect(controller,&Controller::epsilonConfigurationPaused,this,[this](bool paused) {
         state_->fpga_epsilon_config_paused_=paused;
     });
-    connect(controller,&Controller::utcPairingProgress,this,[this,page](int matches,qint64 residual) {
-        if (!isRemoteSkyMode()) page->setUtcPairingProgress(matches,residual);
+    connect(controller,&Controller::utcPairingProgress,this,[this,page](int matches,qint64 residual,const QJsonObject& clock) {
+        if (!isRemoteSkyMode()) page->setUtcPairingProgress(matches,residual,clock);
     });
     connect(controller,&Controller::managementUpdated,this,[this,page](const QJsonObject& state){if(!isRemoteSkyMode())page->setManagementState(state);});
     connect(controller,&Controller::capabilitiesUpdated,this,[this,page](quint32 bits){state_->fpga_extensions_=bits;if(!isRemoteSkyMode()&&!isUiTestMode())page->setExtensions(bits);});
@@ -1537,7 +1537,8 @@ void MainWindow::receiveRemoteFpgaStatus(const QJsonObject& status)
     const bool configurationChanged = configuration != state_->fpga_session_.remoteStatus.value("configuration").toObject();
     state_->fpga_session_.updateRemoteStatus(status);
     if (isRemoteSkyMode() && status.value("ready").toBool()) {
-        state_->fpga_page_->setUtcPairingProgress(status.value("pps_matches").toInt(),status.value("pps_residual_us").toInt());
+        state_->fpga_page_->setUtcPairingProgress(status.value("pps_matches").toInt(),status.value("pps_residual_us").toInt(),
+            status.value("utc_clock").toObject());
     }
     if(isRemoteSkyMode() && (previousStatus.value("tec103_connected")!=status.value("tec103_connected")
         || previousStatus.value("tec103_detail")!=status.value("tec103_detail"))) {

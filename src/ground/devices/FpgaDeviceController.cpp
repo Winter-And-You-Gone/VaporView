@@ -850,7 +850,12 @@ void FpgaDeviceController::advance()
             logEpsilonAttempt(QStringLiteral("completed"));
             extensionRequest_={};emit extensionCompleted(extensionResult_);
         }
-        if(!polling)emit snapshot(nowUs(),{{"event","operation_completed"},{"status_refresh",statusRefresh},{"operation",operation_},{"configuration",configuration_.toJson()},{"result",extensionResult_}});
+        if(!polling) {
+            QJsonObject event{{"event","operation_completed"},{"status_refresh",statusRefresh},{"operation",operation_},
+                {"configuration",configuration_.toJson()},{"result",extensionResult_}};
+            if (statusRefresh && wasBackground && !utcClock_.isEmpty()) event["utc_clock"]=utcClock_;
+            emit snapshot(nowUs(),event);
+        }
         if(wasBackground && ready_ && tec103Enabled_ && std::exchange(tec103PollDeferred_,false))
             QTimer::singleShot(0,this,&FpgaDeviceController::pollTec103);
         return;
@@ -1298,8 +1303,7 @@ void FpgaDeviceController::resetEpsilonTiming()
     lastEpsilonFrame_.invalidate();
     awaitingEpsilonFrames_=false;
     deferredEpsilonTimeout_={};
-    utcSample_=rawUtcSample_={};
-    utcPairing_={};
+    resetUtcClock();
 }
 
 void FpgaDeviceController::trackEpsilonConfiguration()
@@ -1428,6 +1432,41 @@ void FpgaDeviceController::revokeUtcAnchor()
     });
 }
 
+void FpgaDeviceController::resetUtcClock()
+{
+    utcReference_={};utcPairing_={};utcSample_=rawUtcSample_={};
+    clockTick_=satelliteTick_=0;
+    tickProgress_.invalidate();
+    if (!utcClock_.isEmpty()) {
+        utcClock_={};
+        emit utcPairingProgress(0,0,utcClock_);
+    }
+}
+
+void FpgaDeviceController::publishUtcClock(const QString& reason,qint64 residual)
+{
+    const auto& base=utcReference_;
+    QString state=QStringLiteral("waiting");
+    utcClock_={{"tick",QString::number(clockTick_)},{"reason",reason}};
+    if (base.hz) {
+        const qint64 age=base.elapsedUs(clockTick_);
+        const qint64 drift=FpgaUtc::driftUs(age);
+        if (drift>FpgaUtc::MaxDriftUs) state=QStringLiteral("expired");
+        else {
+            state=reason.isEmpty() ? QStringLiteral("locked") :
+                (utcPairing_.matches ? QStringLiteral("reacquiring") : QStringLiteral("holdover"));
+            utcClock_["base_tick"]=QString::number(base.tick);
+            utcClock_["base_utc_us"]=QString::number(base.us);
+            utcClock_["hz"]=base.hz;
+            utcClock_["utc_us"]=QString::number(base.us+age);
+            utcClock_["age_ms"]=age/1000;
+            utcClock_["drift_us"]=drift;
+        }
+    }
+    utcClock_["state"]=state;
+    emit utcPairingProgress(utcPairing_.matches,residual,utcClock_);
+}
+
 void FpgaDeviceController::updateUtcAnchor()
 {
     const auto reg64=[this](quint32 a) {
@@ -1435,26 +1474,41 @@ void FpgaDeviceController::updateUtcAnchor()
     };
     const quint32 status=registers_.value(0x1060), period=registers_.value(0x1048);
     const quint32 seq=registers_.value(0x104c), rejected=registers_.value(0x1064);
-    const quint64 tick=reg64(0x1050);
+    const quint64 tick=reg64(0x1050), now=reg64(0x1010);
     const bool anchored=status&2;
     if (autoAnchor_ && !anchored) {autoAnchor_=false;utcPairing_={};}
+    if (!anchored && utcPairing_.matches==3) utcPairing_={}; // a previously observed external anchor vanished
+    const auto lose=[this](const QString& why,qint64 residual=0) {
+        revokeUtcAnchor(); // only our own hardware anchor, never the last verified software reference
+        publishUtcClock(why,residual);
+    };
+    if (now<clockTick_ || (now==clockTick_ && tickProgress_.isValid() && tickProgress_.hasExpired(3000))) {
+        resetUtcClock();autoAnchor_=false;
+        clockTick_=now;
+        publishUtcClock("counter");return;
+    }
+    if (now!=clockTick_) tickProgress_.start();
+    clockTick_=now;
+    if (!(registers_.value(0x1004)&1) || !(registers_.value(0x6204)&1) ||
+        registers_.value(FpgaRemote::NavigationSelector)!=0 || registers_.value(0x1068)!=FpgaUtc::NominalHz) {
+        utcReference_={};lose("disabled");return;
+    }
+    if ((status&5)!=5 || !connectionStartTick_ || tick<*connectionStartTick_ ||
+        !tick || now<tick || now-tick>150000000) {lose("pulse");return;}
+    if (!utcReference_.acceptsRate(period)) {lose("frequency");return;}
     const auto distance=[tick](quint64 frame) {return frame>tick ? frame-tick : tick-frame;};
     // Prefer INS UTC; raw GNSS fixes can have additional receiver latency.
     const auto fresh=[&](const UtcSample& s) {
         return s.tick && s.received.isValid() && !s.received.hasExpired(1500) && distance(s.tick)<=period;
     };
     const auto& sample=fresh(utcSample_) ? utcSample_ : rawUtcSample_;
-    if ((status&13)!=13 || !(registers_.value(0x1004)&1) || !(registers_.value(0x6204)&1) ||
-        registers_.value(FpgaRemote::NavigationSelector)!=0 || epsilonPause_.isValid() ||
-        registers_.value(0x1068)!=100000000 || period<99000000 || period>101000000 ||
-        !connectionStartTick_ || tick<*connectionStartTick_ || !fresh(sample) ||
-        (anchored && !autoAnchor_)) {
-        emit utcPairingProgress(0,0);
-        revokeUtcAnchor();
-        return;
-    }
-    // Extrapolate from the packet's FPGA first-byte timestamp, NOT the PC
-    // arrival time or the non-atomic latest serial tag. Subtract before scaling.
+    if (!(status&8) || epsilonPause_.isValid() || !fresh(sample)) {lose("serial");return;}
+    // No 3D requirement. When satellite telemetry isn't streamed, require at
+    // least a 2D fix; time_valid/UTC initialized alone survive antenna loss.
+    const bool satellitesFresh=satelliteTick_ && distance(satelliteTick_)<=2*FpgaUtc::NominalHz;
+    if (satellitesFresh ? !satelliteCount_ : (sample.fix<2 || sample.fix>9)) {lose("gnss");return;}
+
+    // Extrapolate from the packet's FPGA first-byte timestamp, NOT PC arrival time.
     const qint64 offset=qint64((distance(sample.tick)*1000000 + period/2)/period);
     const qint64 estimate=qint64(sample.us)+(sample.tick>tick ? -offset : offset);
     const qint64 seconds=(estimate+500000)/1000000;
@@ -1462,30 +1516,48 @@ void FpgaDeviceController::updateUtcAnchor()
     const auto& prev=utcPairing_;
     const quint32 delta=seq-prev.sequence;
     const bool sameEdge=prev.matches && !delta && tick==prev.tick;
-    const bool consistent=prev.matches && delta<=6 && rejected==prev.rejected &&
+    const bool advanced=prev.matches && delta && delta<=6 && tick>prev.tick;
+    const double measured=advanced ? double(tick-prev.tick)/delta : period;
+    if (!utcReference_.acceptsRate(measured)) {lose("frequency");return;}
+    const bool consistent=prev.matches && rejected==prev.rejected &&
         seconds==qint64(prev.seconds)+delta && std::abs(residual-prev.residualUs)<=20000 &&
-        (sameEdge || (delta && sample.tick>prev.sampleTick && tick>prev.tick &&
-         tick-prev.tick>=99000000ULL*delta && tick-prev.tick<=101000000ULL*delta));
+        (sameEdge || (advanced && sample.tick>prev.sampleTick));
+    const qint64 epoch=seconds*1000000;
     if (seconds<946684800 || seconds>0xffffffffLL || std::abs(residual)>100000 ||
-        (anchored && (!consistent || reg64(0x1058)!=quint64(seconds)*1000000))) {
-        emit utcPairingProgress(0,residual);
-        revokeUtcAnchor();
-        return;
+        (anchored && (reg64(0x1058)!=quint64(epoch) || (autoAnchor_ && !consistent)))) {
+        lose("phase",residual);return;
+    }
+    if (utcReference_.hz) {
+        if (tick<utcReference_.tick) {lose("jump",residual);return;}
+        const auto age=utcReference_.elapsedUs(tick);
+        // A restarted PPS must agree with the independent prediction before
+        // it can discipline the clock again. Never step to a different second.
+        if (std::abs(epoch-qint64(utcReference_.us)-age)>qMin(FpgaUtc::MaxDriftUs,2000+FpgaUtc::driftUs(age))) {
+            lose("jump",residual);return;
+        }
     }
     const int matches=consistent ? qMin(3,prev.matches+int(!sameEdge)) : 1;
-    utcPairing_={tick,sample.tick,seq,quint32(seconds),rejected,residual,matches};
-    emit utcPairingProgress(matches,residual);
-    if (anchored || matches<3 || sameEdge) return;
+    // Average the initial intervals, then smooth only trusted frequency observations.
+    const double hz=!consistent ? period : sameEdge ? prev.hz :
+        prev.hz+(measured-prev.hz)/(prev.matches<3 ? matches : 16);
+    utcPairing_={tick,sample.tick,seq,quint32(seconds),rejected,residual,matches,hz};
+    if (matches<3) {publishUtcClock("pairing",residual);return;}
+    const auto lock=[this,tick,epoch,hz,residual] {
+        utcReference_={tick,quint64(epoch),hz};
+        publishUtcClock({},residual);
+    };
+    // Existing anchors are read-only, and also need three independent matches.
+    if (anchored) {lock();return;}
     write(0x1070,quint32(seconds));write(0x1074,seq);write(0x1078,1);
     readPpsSnapshot();
-    callback([this,reg64,seq,seconds] {
+    callback([this,reg64,seq,seconds,lock,lose] {
         const quint32 elapsed=registers_.value(0x104c)-seq;
         if (!autoAnchor_ || (registers_.value(0x1060)&15)!=15 || elapsed>1 ||
             reg64(0x1058)!=quint64(seconds+elapsed)*1000000) {
-            emit utcPairingProgress(0,0);
             if (!(registers_.value(0x1060)&2)) autoAnchor_=false;
-            revokeUtcAnchor();
+            lose("verify");return;
         }
+        lock();
     });
 }
 
@@ -1496,7 +1568,12 @@ void FpgaDeviceController::startStatusRefresh(bool background)
     statusRefresh_ = true;
     readAll(); steps_.push_back({Kind::CheckVersions});
     // Explicit reads, handshakes and replay remain read-only.
-    if (background && !replaying_) callback([this] { updateUtcAnchor(); });
+    if (background && !replaying_) callback([this] {
+        // Refresh the free counter after latching PPS (1010 latches the high word).
+        // The earlier TIME read is also needed by the stream diagnostics.
+        if (registers_.value(0x1004)&1) read(0x1010,2);
+        callback([this] { updateUtcAnchor(); });
+    });
     advance();
 }
 
@@ -2601,7 +2678,7 @@ void FpgaDeviceController::executeOperation(const QJsonObject& request)
     const quint32 action=quint32(request.value("action").toDouble()),value=quint32(qint64(request.value("value").toDouble()));
     const quint16 source=quint16(request.value("source").toInt());
     auto command=[&](quint16 message,quint16 target,QVector<quint32> words){Step s;s.kind=Kind::Management;s.address=message;s.source=target;s.values=words;steps_.push_back(s);};
-    if(op=="time")command(13,2,{action,value});
+    if(op=="time") {resetUtcClock();command(13,2,{action,value});}
     else if(op=="motor" || op=="motor_config") {
         if(registers_.value(0x6700)!=0x00470200) {fail(QStringLiteral("DM422 模块版本不匹配。"));return;}
         const bool presetMove = op=="motor" && request.contains("frequency");
@@ -2766,6 +2843,10 @@ void FpgaDeviceController::acceptReading(const FpgaSensor::Reading& reading)
         if (epsilonStreamWatch_.isValid()) epsilonStreamWatch_.restart();
         // Never pair an accumulated UTC field with an unrelated IMU packet's tick.
         const auto id=reading.epsilonMessageId;
+        if (id==0x5a && (reading.flags & 0x79)==1) {
+            satelliteTick_=reading.timestamp;
+            satelliteCount_=adapted.epsilon->gnss_satellites;
+        }
         if (!epsilonPause_.isValid() && (id==0x50 || id==0x51 || id==0x59)) {
             auto& sample=id==0x59 ? rawUtcSample_ : utcSample_;
             if (reading.timestamp<sample.tick) {
@@ -2773,6 +2854,7 @@ void FpgaDeviceController::acceptReading(const FpgaSensor::Reading& reading)
             }
             if (adapted.utcValid && (reading.flags & 0x79)==1) {
                 sample.tick=reading.timestamp;
+                sample.fix=adapted.epsilon->gnss_fix_code;
                 sample.us=adapted.epsilon->utc_unix_s*1000000ULL+adapted.epsilon->utc_microseconds;
                 sample.received.start();
             } else sample={};

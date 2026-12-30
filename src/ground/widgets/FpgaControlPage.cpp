@@ -518,6 +518,8 @@ void FpgaControlPage::label(QWidget *w, const QString &zh, const QString &en) {
 }
 
 FpgaControlPage::FpgaControlPage(QWidget *parent, QVBoxLayout *motionLayout, QVBoxLayout *homeMotionLayout) : QWidget(parent) {
+    utcExpiry_.setSingleShot(true);
+    connect(&utcExpiry_,&QTimer::timeout,this,&FpgaControlPage::updatePpsStatus);
     motorHeartbeatTimer_.setParent(this);motorHeartbeatTimer_.setInterval(200);
     connect(&motorHeartbeatTimer_,&QTimer::timeout,this,[this] {
         if(motorLeaseRequested_ && connected_ && ready_)emit motorHeartbeatRequested();
@@ -1703,7 +1705,7 @@ void FpgaControlPage::setConnectionState(bool ready,bool busy,const QString &det
     const bool lost=ready_&&!ready;ready_=ready;if(ready_)connected_=true;busy_=busy;connectionDetail_=detail;
     if (changed) emit readyChanged();
     if (!ready_) {
-        pairingMatches_=0;pairingResidualUs_=0;
+        pairingMatches_=0;pairingResidualUs_=0;utcClock_={};utcExpiry_.stop();
         if (lost || !connected_) {
             for (quint32 a=0x1000;a<=0x1068;a+=4) hardwareValues_.remove(a);
         }
@@ -1750,8 +1752,12 @@ void FpgaControlPage::finishDeviceDefaults(const QJsonObject& result) {
     if(save)save();
 }
 
-void FpgaControlPage::setUtcPairingProgress(int matches,qint64 residualUs)
+void FpgaControlPage::setUtcPairingProgress(int matches,qint64 residualUs,const QJsonObject& clock)
 {
+    // A repeated Sky status must not renew an old UTC snapshot.
+    if (clock.isEmpty()) utcExpiry_.stop();
+    else if (clock.value("tick")!=utcClock_.value("tick")) utcExpiry_.start(7000);
+    utcClock_=clock;
     pairingMatches_=matches;
     pairingResidualUs_=residualUs;
     updatePpsStatus();
@@ -1800,24 +1806,55 @@ void FpgaControlPage::updatePpsStatus()
     field(0x1024,v.value(0x1024) ? text("下降沿","Falling") : text("上升沿","Rising"));
     field(0x1028,QString::number(v.value(0x1028))+" ms");
     field(0x1050,recent && nominal && v.contains(0x1054) ? QString::number(double(tick)/nominal,'f',3)+" s" : "—");
-    field(0x1008,qualified ? text("1 Hz 合格","1 Hz OK") : text("连续 %1/3","%1/3 good").arg((status>>8)&3));
-    QString state;
+    field(0x1008,qualified ? text("硬件通过","HW pass") : text("连续 %1/3","%1/3 good").arg((status>>8)&3));
+    const auto mode=utcClock_.value("state").toString();
+    const auto reason=utcClock_.value("reason").toString();
+    QString state,color="#858b94";
+    const bool stale=!mode.isEmpty() && !utcExpiry_.isActive();
     if (!available) state=text("等待读取同步状态","Waiting for sync status");
     else if (!enabled) state=text("同步已停用","Sync disabled");
-    else if (!recent) state=text("等待 PPS，请检查信号和触发沿","Waiting for PPS; check signal and edge");
+    else if (stale || mode=="expired" || reason=="counter") {
+        color="#d94242";
+        state=stale ? text("授时失效 · 状态未更新","Invalid time · Stale snapshot") : reason=="counter" ?
+            text("授时失效 · FPGA 计数中断","Invalid time · FPGA counter interrupted") :
+            text("授时失效 · 守时漂移预算已超过 100 ms","Invalid time · Drift budget exceeded 100 ms");
+    } else if (mode=="locked" || mode=="holdover" || mode=="reacquiring") {
+        const bool locked=mode=="locked", recovering=mode=="reacquiring";
+        color=locked ? "#169d58" : recovering ? "#3486df" : "#d49208";
+        state=locked ? text("已同步","Synchronized") : recovering ?
+            text("重新同步 %1/3","Resynchronizing %1/3").arg(pairingMatches_) : text("守时中","Holdover");
+        const auto ms=utcClock_.value("utc_us").toString().toLongLong()/1000;
+        state+=text(" · 快照 UTC %1"," · Snapshot UTC %1").arg(
+            QDateTime::fromMSecsSinceEpoch(ms,QTimeZone::UTC).toString("yyyy-MM-dd HH:mm:ss.zzz"));
+        if (locked) state+=text(" · 已校频 %1 Hz"," · Calibrated %1 Hz").arg(utcClock_.value("hz").toDouble(),0,'f',1);
+        else state+=text(" · 守时 %1 s · 估计新增漂移 %2 ms"," · Holdover %1 s · Estimated extra drift %2 ms")
+            .arg(utcClock_.value("age_ms").toDouble()/1000,0,'f',1).arg(utcClock_.value("drift_us").toDouble()/1000,0,'f',3);
+    } else if (!recent) state=text("等待 PPS，请检查信号和触发沿","Waiting for PPS; check signal and edge");
     else if (!qualified) state=text("等待连续 3 个合格的 1 秒周期","Waiting for 3 consecutive one-second intervals");
     else if (!serial) state=text("PPS 周期合格，等待串口时间","PPS qualified; waiting for serial time");
-    else if (anchored) state=text("最近脉冲 · UTC %1  已锚定（绝对精度未验证）","Last pulse · UTC %1  Anchored (absolute accuracy unverified)")
+    else if (anchored && mode.isEmpty()) state=text("板端脉冲 · UTC %1  硬件已锚定（绝对精度未验证）","Board pulse · UTC %1  HW anchored (absolute accuracy unverified)")
         .arg(QDateTime::fromSecsSinceEpoch(qint64(utc/1000000),QTimeZone::UTC).toString("yyyy-MM-dd HH:mm:ss"));
     else if (v.value(0x6280)) state=text("自动锚定仅支持 EPSILON","Auto-anchor requires EPSILON");
     else if (std::abs(pairingResidualUs_)>100000) state=text("报文与整秒相差 %1 ms，暂不锚定","Serial offset %1 ms; anchoring suspended")
         .arg(std::abs(pairingResidualUs_)/1000.0,0,'f',2);
     else if (pairingMatches_) state=text("自动配对 %1/3 · 报文偏差 %2 ms","Pairing %1/3 · Serial residual %2 ms")
         .arg(pairingMatches_).arg(pairingResidualUs_/1000.0,0,'f',2);
-    else state=text("PPS 周期合格，等待匹配 EPSILON 时间","PPS qualified; waiting for EPSILON time");
-    calibrationStatus_->setText(anchored && available ? state : state+text(" · UTC 未确认"," · UTC unconfirmed"));
+    else state=text("等待授时","Waiting for time");
+    if (available && enabled && !stale && mode!="expired") {
+        if (reason=="frequency") state+=text(" · PPS 频率异常"," · Abnormal PPS rate");
+        else if (reason=="gnss") state+=text(" · 无可靠卫星授时"," · No reliable satellite time");
+        else if (reason=="jump") state+=text(" · UTC 跳变，拒绝校时"," · UTC jump rejected");
+        else if (reason=="phase" || reason=="verify") state+=text(" · 锚点校验失败"," · Anchor validation failed");
+        else if (reason=="pulse" && mode=="holdover") state+=text(" · PPS 丢失或不稳定"," · PPS missing or unstable");
+        else if (reason=="serial" && serial) state+=text(" · 等待有效报文"," · Waiting for valid tag");
+        else if (reason=="serial" && mode=="holdover") state+=text(" · 时间报文中断"," · Missing serial time");
+    }
+    if (mode.isEmpty() || mode=="waiting") state+=text(" · UTC 未确认"," · UTC unconfirmed");
+    calibrationStatus_->setText(QStringLiteral("<span style='color:%1'>●</span> %2").arg(color,state.toHtmlEscaped()));
     calibrationStatus_->setToolTip(available ? text("周期和捕获时刻按 FPGA 标称频率换算；捕获时刻从板端计时起点算起。串口延时和 PPS 相位需独立验证。",
         "Period and time since FPGA clock start use the nominal rate. Verify serial delay and PPS phase separately.")+
+        text("\n硬件周期通过不代表已授时。守时按 20 ppm 估计新增漂移，不含初始偏差，不保证绝对精度。",
+            "\nHardware qualification is not UTC lock. Extra drift assumes 20 ppm, excluding initial offset; not an accuracy guarantee.")+
         "\n"+raw(0x1060)+"  "+raw(0x1054)+"  "+raw(0x1050)+"\n"+raw(0x105c)+"  "+raw(0x1058) : QString());
 }
 
@@ -2188,7 +2225,7 @@ void FpgaControlPage::setManagementState(const QJsonObject& state)
         const int msg=o.value("message").toInt();
         if(msg==0x1400)lines<<text("系统状态 %1；错误汇总 %2；事件丢失 %3；生产端丢失 %4","Status %1; errors %2; event drops %3; producer drops %4")
             .arg(w[0].toInteger()).arg(w[1].toInteger()).arg(w[4].toInteger()).arg(w[5].toInteger());
-        if(msg==0x1201)lines<<text("PPS #%1 · UTC %2","PPS #%1 · UTC %2").arg(w[0].toInteger())
+        if(msg==0x1201)lines<<text("PPS #%1 · 硬件 UTC %2","PPS #%1 · Hardware UTC %2").arg(w[0].toInteger())
             .arg(w[5].toInt() ? text("已锚定","anchored") : text("未确认","unconfirmed"));
         if(msg==0x1300) {
             lines<<text("电机位置 %1；剩余 %2；错误 %3","Motor position %1; remaining %2; error %3")
@@ -2511,7 +2548,7 @@ void FpgaControlPage::setUiTestState(bool enabled, bool dataStalled, bool partia
             setConnectionState(ready,busy,text("界面测试 · VLP1 协议模拟器 · ","UI test · VLP1 protocol simulator · ")+detail);publish();
         });
         connect(controller,&VaporView::Ground::Devices::FpgaDeviceController::utcPairingProgress,receiver,
-            [this](int matches,qint64 residual){setUtcPairingProgress(matches,residual);});
+            [this](int matches,qint64 residual,const QJsonObject& clock){setUtcPairingProgress(matches,residual,clock);});
         connect(controller,&VaporView::Ground::Devices::FpgaDeviceController::hardwareValuesChanged,receiver,[this,publish](const auto& values) {
             if (hardwareValues_ == values) return;
             setHardwareValues(values);publish();

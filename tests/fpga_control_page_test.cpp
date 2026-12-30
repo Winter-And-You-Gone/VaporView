@@ -593,6 +593,23 @@ int main(int argc,char **argv) {
             value("fpgaPpsCalibrationStatus").contains(QStringLiteral("精度未验证")),"verified register UTC is not an accuracy claim");
         pps[0x1060]=8;page.setHardwareValues(pps);
         require(!value("fpgaPpsCalibrationStatus").contains("2023") && value("fpgaRegister1048")==QStringLiteral("—"),"PPS loss hides UTC and stale period");
+        QJsonObject clock{{"state","holdover"},{"reason","pulse"},{"tick","23400000000"},{"utc_us","1700000210123000"},
+            {"hz",99999437},{"age_ms",210123},{"drift_us",4203}};
+        page.setUtcPairingProgress(0,0,clock);
+        const auto held=value("fpgaPpsCalibrationStatus");
+        require(held.contains(QStringLiteral("守时中")) && held.contains("22:16:50.123") && held.contains("210.1 s") &&
+            held.contains("4.203 ms") && !held.contains(QStringLiteral("已同步")),"holdover uses the software mapping without PPS");
+        pps[0x1060]=0x30f;page.setHardwareValues(pps);
+        clock["state"]="reacquiring";clock["reason"]="pairing";page.setUtcPairingProgress(2,0,clock);
+        require(value("fpgaPpsCalibrationStatus").contains(QStringLiteral("重新同步 2/3")) &&
+            !value("fpgaPpsCalibrationStatus").contains("22:13:20"),"raw hardware anchor does not override recovery");
+        clock["state"]="locked";clock["reason"]="";page.setUtcPairingProgress(3,0,clock);
+        require(value("fpgaPpsCalibrationStatus").contains(QStringLiteral("已同步")) &&
+            value("fpgaPpsCalibrationStatus").contains("99999437.0 Hz"),"verified clock shows its calibration");
+        page.setUtcPairingProgress(0,0,{{"state","expired"},{"tick","23400000001"}});
+        require(value("fpgaPpsCalibrationStatus").contains(QStringLiteral("授时失效")) &&
+            !value("fpgaPpsCalibrationStatus").contains("2023"),"expired holdover hides both UTC values");
+        page.setUtcPairingProgress(0,0);
     }
     auto* hc2aAddress=page.findChild<QDoubleSpinBox*>("fpgaSensorParameter6114");
     require(hc2aAddress && hc2aAddress->minimum()==0 && hc2aAddress->maximum()==99,"HC2A address editor includes discovery and address zero");

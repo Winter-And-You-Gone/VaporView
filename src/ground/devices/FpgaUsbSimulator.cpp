@@ -589,6 +589,11 @@ private:
             }
             if(address==base+0x24)return quint32(uart.receive.size());
         }
+        if(address==0x1010) {
+            const quint64 tick=quint64(clock_.elapsed())*100000;
+            regs_[0x1014]=quint32(tick>>32);
+            return quint32(tick);
+        }
         if(address==0x1044) {
             const quint64 tick=quint64(qMax<qint64>(0,timeEnabledMs_)+qint64(ppsSequence_)*1000)*100000;
             const quint64 utc=utcAnchored_?anchorUtc_+quint64(ppsSequence_-anchorPps_)*1000000:0;

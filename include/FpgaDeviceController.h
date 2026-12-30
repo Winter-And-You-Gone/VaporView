@@ -2,6 +2,7 @@
 
 #include "FpgaControlConfig.h"
 #include "FpgaDeviceSession.h"
+#include "FpgaUtcClock.h"
 #include "FpgaSensorAdapter.h"
 #include "LogService.h"
 #include "EpsilonRawSatellite.h"
@@ -81,7 +82,7 @@ signals:
     void hardwareValuesChanged(const QMap<quint32, quint32>& values);
     void sensorConfigurationApplied(quint16 source, const QMap<quint32, quint32>& values, const QJsonObject& parameters);
     void epsilonConfigurationPaused(bool paused);
-    void utcPairingProgress(int matches, qint64 residualUs);
+    void utcPairingProgress(int matches, qint64 residualUs, const QJsonObject& clock);
     void managementUpdated(const QJsonObject& state);
     void observationEpochReceived(const QByteArray& encodedEpoch);
     void measurementUpdated(const VaporView::FpgaSensor::AdaptedMeasurements& measurements);
@@ -153,6 +154,7 @@ private:
     QJsonObject deferredEpsilonTimeout_;
     struct UtcSample {
         quint64 tick = 0, us = 0;
+        int fix = 0;
         QElapsedTimer received;
     };
     struct UtcPairing {
@@ -160,11 +162,19 @@ private:
         quint32 sequence = 0, seconds = 0, rejected = 0;
         qint64 residualUs = 0;
         int matches = 0;
+        double hz = 0;
     };
+    FpgaUtc::Reference utcReference_;
+    quint64 clockTick_ = 0, satelliteTick_ = 0;
+    int satelliteCount_ = 0;
+    QElapsedTimer tickProgress_;
+    QJsonObject utcClock_;
     UtcSample utcSample_, rawUtcSample_;
     bool autoAnchor_ = false;
     UtcPairing utcPairing_;
     void readPpsSnapshot();
+    void resetUtcClock();
+    void publishUtcClock(const QString& reason, qint64 residual = 0);
     void updateUtcAnchor();
     void revokeUtcAnchor();
     void deferExtensionOperation(const QJsonObject& request,quint64 generation,qint64 deadline);

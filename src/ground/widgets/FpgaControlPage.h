@@ -54,7 +54,7 @@ public:
     void setUsbDiscoveryHost(bool remote, bool available = true);
     void setUsbDiscoveryResult(const QJsonObject &result);
     quint64 usbDiscoveryGeneration() const { return usbDiscoveryGeneration_; }
-    void setUtcPairingProgress(int matches, qint64 residualUs);
+    void setUtcPairingProgress(int matches, qint64 residualUs, const QJsonObject& clock = {});
     void setHardwareValues(const QMap<quint32, quint32> &values);
     void setTemperatureConnectionState(bool connected, const QString& detail = {}, bool identifying = false);
     void setManagementState(const QJsonObject& state);
@@ -116,6 +116,8 @@ private:
     void updateCaptureStatus();
     QString ppsFaults(quint32 errors) const;
     void updatePpsStatus();
+    QJsonObject utcClock_;
+    QTimer utcExpiry_;
     int pairingMatches_ = 0;
     qint64 pairingResidualUs_ = 0;
     void lockOperation();

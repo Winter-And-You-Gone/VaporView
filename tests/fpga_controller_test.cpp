@@ -1015,6 +1015,7 @@ void automaticUtcAnchor(){
     QObject::connect(&f.controller,&FpgaDeviceController::hardwareValuesChanged,&f.controller,[&]{++reads;});
     const auto poll=[&](quint32 seq,int residual=0, int jump=0,bool sample=true) {
         const quint64 tick=quint64(seq)*r[0x1048];
+        r[0x1010]=quint32(tick);r[0x1014]=quint32(tick>>32);
         r[0x1050]=quint32(tick);r[0x1054]=quint32(tick>>32);r[0x104c]=seq;
         const quint64 utc=quint64(1700000000+seq)*1000000;
         if(r[0x1060]&2) {r[0x1058]=quint32(utc);r[0x105c]=quint32(utc>>32);}
@@ -1026,7 +1027,7 @@ void automaticUtcAnchor(){
             const int sign=(seq%4==0 ? 1 : -1);
             packet.timestamp=tick+sign*75000000;
             const quint64 timestamp=utc+sign*750005+residual+jump*1000000;
-            packet.epsilonData=QByteArray(102,0);packet.epsilonData[2]=8;
+            packet.epsilonData=QByteArray(102,0);packet.epsilonData[2]=0x28; // UTC initialized, 2D is sufficient
             qToLittleEndian<quint32>(timestamp/1000000,packet.epsilonData.data()+6);
             qToLittleEndian<quint32>(timestamp%1000000,packet.epsilonData.data()+10);
             emit session->sensorReadingReceived(packet);
@@ -1059,6 +1060,86 @@ void automaticUtcAnchor(){
         "wrong UTC readback revokes the commit even when the valid bit was set");
     r[0x1060]=0x30f;
     require(poll(92,0,1).isEmpty(),"foreign anchor is not overwritten or revoked");
+}
+void utcHoldover(){
+    Fixture f;auto& r=f.transport->regs;
+    r[0x1004]=1;r[0x1068]=100000000;r[0x6204]=1;
+    f.connect();
+    auto* session=f.controller.findChild<FpgaDeviceSession*>();
+    QTimer* timer=nullptr;
+    for(auto* t:f.controller.findChildren<QTimer*>())if(t->interval()==2000)timer=t;
+    require(timer && session,"holdover uses real status polling");timer->stop();
+    QJsonObject clock,recorded;
+    QObject::connect(&f.controller,&FpgaDeviceController::utcPairingProgress,&f.controller,
+        [&](int,qint64,const QJsonObject& value){clock=value;});
+    QObject::connect(&f.controller,&FpgaDeviceController::snapshot,&f.controller,[&](quint64,const QJsonObject& event){
+        if(event["status_refresh"].toBool())recorded=event["utc_clock"].toObject();
+    });
+    constexpr quint64 start=(1ULL<<54)+17, epoch=1700000000000000ULL, hz=99999437;
+    const auto reg64=[&](int addr,quint64 value){r[addr]=quint32(value);r[addr+4]=quint32(value>>32);};
+    const auto poll=[&](int second,quint32 period=99999437,int filter=0x3f,int jump=0,int satellites=-1){
+        const quint64 tick=start+second*hz+(period==100012611 ? (second-10)*13174 : 0);
+        const quint64 utc=epoch+(second+jump)*1000000LL;
+        reg64(0x1010,tick);
+        if (period) {
+            r[0x1060]=0x30d|(r[0x1060]&2);r[0x1048]=period;r[0x104c]=second;
+            reg64(0x1050,tick);reg64(0x1058,utc);
+            FpgaSensor::Reading packet;packet.kind=FpgaSensor::SensorKind::Epsilon;
+            packet.source=0x42;packet.flags=5;packet.epsilonMessageId=0x50;
+            packet.validity.structure=packet.validity.measurement=true;packet.timestamp=tick;
+            packet.epsilonData=QByteArray(102,0);packet.epsilonData[2]=char(filter);
+            qToLittleEndian<quint32>(utc/1000000,packet.epsilonData.data()+6);
+            emit session->sensorReadingReceived(packet);
+            if (filter==0x1d) { // 0x59 time_valid also stayed set after antenna loss
+                packet.epsilonMessageId=0x59;packet.epsilonData=QByteArray(74,0);
+                qToLittleEndian<quint32>(utc/1000000,packet.epsilonData.data());packet.epsilonData[72]=113;
+                emit session->sensorReadingReceived(packet);
+            }
+            if (satellites>=0) {
+                packet.epsilonMessageId=0x5a;packet.epsilonData=QByteArray(9,0);packet.epsilonData[8]=char(satellites);
+                emit session->sensorReadingReceived(packet);
+            }
+        } else r[0x1060]=0;
+        f.transport->clear();recorded={};
+        QMetaObject::invokeMethod(timer,"timeout",Qt::DirectConnection);
+        waitUntil([&]{return !recorded.isEmpty();},"UTC mapping captured in status refresh");
+        require(clock==recorded,"UI and archive use the same clock");
+        return f.transport->writes();
+    };
+    require(poll(0,hz,0x1d).isEmpty() && poll(2,hz,0x1d).isEmpty() && poll(4,hz,0x1d).isEmpty() &&
+        clock["state"]=="waiting" && !clock.contains("utc_us"),"cold start: initialized UTC alone is not satellite time");
+    poll(6,hz,0x1d,0,7);poll(8,hz,0x1d,0,7);poll(10,hz,0x1d,0,7); // satellite time without 3D
+    require(clock["state"]=="locked" && clock["hz"].toDouble()==hz && clock["base_tick"].toString()==QString::number(start+10*hz),
+        "confirmed UTC disciplines the FPGA clock without losing tick precision");
+    auto w=poll(12,100012611); // stale fix still looks good, as does the hardware PPS status
+    require(w.size()==1 && w[0].address==0x1078 && w[0].value==2 && clock["state"]=="holdover" && clock["reason"]=="frequency",
+        "changing only PPS quality retires our hardware anchor");
+    for(int second:{14,16,18,220})require(poll(second,100012611,0x1d).isEmpty(),"bad PPS cannot re-anchor");
+    require(clock["state"]=="holdover" && clock["hz"].toDouble()==hz &&
+        clock["utc_us"].toString().toULongLong()==epoch+220000000+27666,
+        "210 slow pulses do not impose the observed ~28 ms error on UTC");
+    poll(222,0);
+    require(clock["utc_us"].toString().toULongLong()==epoch+222000000 && clock["drift_us"].toInt()==4240,
+        "no pulses or serial tags: advance from the independent counter with frozen calibration");
+    require(poll(224,hz,0x3f,1).isEmpty() && clock["reason"]=="jump" && clock["state"]=="holdover",
+        "do not jump to a different second on return");
+    require(poll(226).isEmpty() && poll(228).isEmpty() && clock["state"]=="reacquiring" && clock.contains("utc_us"),
+        "reacquisition still uses holdover");
+    require(poll(230).size()==3 && clock["state"]=="locked", "third fresh match and readback resume synchronization");
+    poll(232,hz,0x3f,0,0); // fresh zero satellites overrides a lingering fix
+    require(clock["state"]=="holdover" && clock["reason"]=="gnss", "no satellite evidence even with nominal PPS");
+    poll(234,100003000); // within capture window but too far from the calibrated rate
+    require(clock["reason"]=="frequency" && clock["hz"].toDouble()==hz,"tracking gate protects calibration");
+    poll(5231,0);
+    require(clock["state"]=="expired" && !clock.contains("utc_us"),"expired budget never publishes guessed UTC");
+    poll(5232);poll(5234);poll(5236);
+    require(clock["state"]=="locked", "matching satellite time can recover after expiry");
+    poll(1,0);
+    require(clock["state"]=="waiting" && !clock.contains("utc_us"),"counter reset discards the previous epoch");
+    r[0x1060]=0x30f;
+    require(poll(3).isEmpty() && poll(5).isEmpty() && poll(7).isEmpty() && clock["state"]=="locked" &&
+        poll(9,hz,0x1d).isEmpty() && clock["state"]=="holdover", "foreign anchor is qualified but never changed");
+    f.controller.disconnectDevice();require(clock.isEmpty(),"disconnect forgets the clock");
 }
 void backgroundRefresh(){
     Fixture f;f.connect();
@@ -1530,5 +1611,5 @@ int main(int argc,char **argv){
         }
         std::puts("hardware controller connect/idle/reconnect probe passed");return 0;
     }
-    localAcquisitionHandoff();guardedRangefinder();dliaFaultEvidence();connectionEventTimeFilter();currentFirmwareSafety();motorPresets();motorRejectionOwnership();advancedDataPaths();connectionResultLogs();sensorRates();ai8ScanPresentation();connectionAndVersions();connectionRecovery();automaticUtcAnchor();backgroundRefresh();commandTimeoutAttribution();independentAndAcquisition();restartClearsDliaState();configurationAndFailure();scopedConfiguration();dacChannelParity();rawAndBusy();temperature();sensorUploadAndFailure();ai8DisabledConfiguration();ptbHistoricalErrorRecovery();threadCleanup();std::puts("FPGA controller tests passed");return 0;
+    localAcquisitionHandoff();guardedRangefinder();dliaFaultEvidence();connectionEventTimeFilter();currentFirmwareSafety();motorPresets();motorRejectionOwnership();advancedDataPaths();connectionResultLogs();sensorRates();ai8ScanPresentation();connectionAndVersions();connectionRecovery();automaticUtcAnchor();utcHoldover();backgroundRefresh();commandTimeoutAttribution();independentAndAcquisition();restartClearsDliaState();configurationAndFailure();scopedConfiguration();dacChannelParity();rawAndBusy();temperature();sensorUploadAndFailure();ai8DisabledConfiguration();ptbHistoricalErrorRecovery();threadCleanup();std::puts("FPGA controller tests passed");return 0;
 }

@@ -1,5 +1,6 @@
 #include "SerialBaudRateCapabilities.h"
 #include "FpgaTelemetry.h"
+#include "FpgaUtcClock.h"
 #include "FpgaControlConfig.h"
 #include "FpgaRates.h"
 #include "FpgaAdvancedParameters.h"
@@ -29,6 +30,22 @@ bool decimal(const QJsonValue& v, quint64& out)
     bool ok = false;
     out = v.toString().toULongLong(&ok);
     return ok;
+}
+bool validUtcClock(const QJsonObject& clock)
+{
+    quint64 tick,base,epoch,utc;
+    const auto state=clock.value("state").toString();
+    if (!decimal(clock.value("tick"),tick) || !clock.value("reason").isString()) return false;
+    if (state=="waiting" || state=="expired") return !clock.contains("utc_us") && !clock.contains("base_utc_us");
+    if (state!="locked" && state!="holdover" && state!="reacquiring") return false;
+    const auto hz=clock.value("hz").toDouble();
+    if (!decimal(clock.value("base_tick"),base) || !base || tick<base || !decimal(clock.value("base_utc_us"),epoch) ||
+        epoch<946684800000000ULL || epoch>0xffffffffULL*1000000 || epoch%1000000 ||
+        !decimal(clock.value("utc_us"),utc) || !FpgaUtc::Reference{}.acceptsRate(hz)) return false;
+    const auto age=FpgaUtc::Reference{base,epoch,hz}.elapsedUs(tick);
+    const auto drift=FpgaUtc::driftUs(age);
+    return utc==epoch+age && drift<=FpgaUtc::MaxDriftUs && age/1000==clock.value("age_ms").toInteger(-1) &&
+        drift==clock.value("drift_us").toInteger(-1);
 }
 bool document(const QByteArray& payload, QJsonObject& out)
 {
@@ -332,6 +349,7 @@ bool parseStatus(const QByteArray& payload, QJsonObject& status)
     if (result.contains("recording_state") && !integer(result.value("recording_state"),0,2)) return false;
     if(result.contains("extensions") && !integer(result.value("extensions")))return false;
     if(result.contains("epsilon_config_paused") && !result.value("epsilon_config_paused").isBool())return false;
+    if(result.contains("utc_clock") && !validUtcClock(result.value("utc_clock").toObject()))return false;
     if(result.contains("pps_matches") && !integer(result.value("pps_matches"),0,3))return false;
     if(result.contains("pps_residual_us") && !integer(result.value("pps_residual_us"),-500000,500000))return false;
     if(result.contains("operation_result") && (!result.value("operation_result").isObject() || QJsonDocument(result.value("operation_result").toObject()).toJson().size()>32768))return false;
