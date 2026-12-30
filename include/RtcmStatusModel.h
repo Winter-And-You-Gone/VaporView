@@ -8,9 +8,10 @@ namespace VaporView
 // VaporView UI heuristics, not RTCM or EPSILON specification limits.
 struct RtcmHealthPolicy
 {
-    static constexpr qint64 warningMs = 1000;
-    static constexpr qint64 delayedMs = 3000;
-    static constexpr qint64 interruptedMs = 5000;
+    // Allow for 1 Hz RTCM epochs, default 1 Hz TelemetryStatus reports and normal jitter.
+    static constexpr qint64 warningMs = 2500;
+    static constexpr qint64 delayedMs = 4000;
+    static constexpr qint64 interruptedMs = 6000;
     static constexpr qint64 statusTimeoutMs = 3000;
     static constexpr qint64 rateWindowMs = 5000;
     static constexpr qint64 lossWindowMs = 10000;

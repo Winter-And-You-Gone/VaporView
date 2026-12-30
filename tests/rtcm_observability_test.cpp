@@ -59,9 +59,21 @@ static void testModel()
     require(state.health == RtcmHealth::Normal && state.ageMs == 85, "fresh arrival is Normal without synchronized clocks");
     require(std::abs(state.bytesPerSecond - 1600) < 1e-9, "counter delta yields 1.6 kB/s");
     require(state.lossAvailable && state.lossPercent == 0, "continuous RTCM has measured zero loss");
-    for (const auto& test : {std::make_pair(1000, RtcmHealth::Warning),
-                            std::make_pair(3000, RtcmHealth::Delayed),
-                            std::make_pair(5000, RtcmHealth::Interrupted)})
+    RtcmStatusModel oneHz;
+    oneHz.setContext(true, true);
+    oneHz.receiveStatus(status(100, 2050000, 1000000), 0);
+    constexpr qint64 reportAgeMs = 1050;
+    for (qint64 age : {reportAgeMs, qint64{2100}, RtcmHealthPolicy::warningMs - 1})
+    {
+        const auto sample = oneHz.snapshot(true, age - reportAgeMs);
+        require(sample.ageMs == age && sample.health == RtcmHealth::Normal,
+                "1 Hz RTCM and status cadence with jitter stays Normal below the warning threshold");
+    }
+    require(oneHz.snapshot(true, RtcmHealthPolicy::warningMs - reportAgeMs).health == RtcmHealth::Warning,
+            "elapsed time since the report triggers Warning at the exact age threshold");
+    for (const auto& test : {std::make_pair(RtcmHealthPolicy::warningMs, RtcmHealth::Warning),
+                            std::make_pair(RtcmHealthPolicy::delayedMs, RtcmHealth::Delayed),
+                            std::make_pair(RtcmHealthPolicy::interruptedMs, RtcmHealth::Interrupted)})
     {
         current.rtcm_report_time_us = 1915000 + static_cast<quint64>(test.first) * 1000;
         model.receiveStatus(current, 1000 + test.first / 2);
