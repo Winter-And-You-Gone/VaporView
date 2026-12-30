@@ -177,6 +177,7 @@ private:
     QByteArray fpga_link_status_pending_;
     qint64 fpga_link_status_sent_ms_ = -1000;
     QJsonObject fpga_link_control_state_;
+    QHash<quint8, qint64> observation_preview_ms_;
     void resetFpgaLinkStatus();
     FpgaSerialBudget fpga_serial_budget_;
     RtcmStatusModel navigation_rtcm_status_;

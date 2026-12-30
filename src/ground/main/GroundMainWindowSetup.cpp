@@ -2856,6 +2856,15 @@ void MainWindow::setupCentralWidget()
         if (isRemoteSkyMode()) return Source::Remote;
         if (isFpgaRelayPath()) return state_->fpga_ready_ ? Source::Fpga : Source::Offline;
         return snapshotCollectors().epsilon ? Source::Direct : Source::Offline;
+    }, [this]() -> QString {
+        const auto& nav = state_->current_epsilon_;
+        if (!nav.valid || (isRemoteSkyMode() ? !remoteDeviceDataValid(VaporView::SkyDeviceId::Epsilon, 2000)
+                                             : std::chrono::steady_clock::now() - nav.timestamp > std::chrono::seconds(2)))
+            return {};
+        if (!nav.gnss_satellites && !(nav.satellite_packet_rate_hz > 0)) return {};
+        const auto dop = [](double value) { return value > 0 && std::isfinite(value) ? QString::number(value, 'f', 2) : QStringLiteral("—"); };
+        return QString(state_->is_english_ ? "GNSS satellites %1    HDOP %2    VDOP %3" : "GNSS 卫星数 %1    HDOP %2    VDOP %3")
+            .arg(nav.gnss_satellites).arg(dop(nav.hdop), dop(nav.vdop));
     });
     auto *satelliteScroll = state_->combination_navigation_page_->findChild<QScrollArea *>(
         QStringLiteral("satelliteSignalScrollArea"));

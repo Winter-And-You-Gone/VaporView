@@ -1,5 +1,6 @@
 #include "SkyRuntime.h"
 #include "FpgaSensorAdapter.h"
+#include "ppk/ObservationStore.h"
 #include "shared/StorageCatalog.h"
 #include "shared/session/CalibrationWaves.h"
 #include "shared/session/CalibrationRuntime.h"
@@ -408,7 +409,16 @@ SkyRuntime::SkyRuntime(const SkyRuntimeOptions& options, QObject *parent)
                 session_recorder_.recordRawEpsilonFrame(timestampUs, packetId, serialNumber, frame);
             });
     connect(&device_manager_, &SkyDeviceManager::epsilonObservationEpochReceived, this,
-            [this](const QByteArray& bytes) { session_recorder_.recordEpsilonObservationEpoch(bytes); });
+            [this](const QByteArray& bytes) {
+                session_recorder_.recordEpsilonObservationEpoch(bytes);
+                // Keep every epoch in the recording. Limit only the live preview, per receiver.
+                Ppk::RawSatelliteEpoch epoch;
+                if (!Ppk::decodeEpoch(bytes, epoch)) return;
+                const auto now = command_clock_.elapsed();
+                if (now - observation_preview_ms_.value(epoch.receiver, -1000) < 1000) return;
+                observation_preview_ms_.insert(epoch.receiver, now);
+                sendFrame(MsgType::EpsilonObservationEpoch, bytes);
+            });
     connect(&device_manager_, &SkyDeviceManager::ptbRawResponseReceived, this,
             [this](quint64 timestampUs, const QByteArray& response) {
                 session_recorder_.recordRawPtbResponse(timestampUs, response);
@@ -2963,6 +2973,7 @@ void SkyRuntime::sendFrame(MsgType type, const QByteArray& payload)
 
 void SkyRuntime::resetFpgaLinkStatus()
 {
+    observation_preview_ms_.clear();
     fpga_link_status_timer_.stop();
     fpga_link_status_pending_.clear();
     fpga_link_status_sent_ms_ = -1000;
@@ -3007,7 +3018,8 @@ void SkyRuntime::sendLinkFrame(MsgType type, const QByteArray& payload)
     }
     if (serial)
     {
-        if (type==MsgType::FpgaSensor || type==MsgType::FpgaWaveformPreview || type==MsgType::FpgaCycleFeature)
+        if (type==MsgType::FpgaSensor || type==MsgType::FpgaWaveformPreview || type==MsgType::FpgaCycleFeature
+            || type==MsgType::EpsilonObservationEpoch)
         {
             // Never add diagnostic backlog ahead of control results. USB capture
             // and the full-size IPC payload were already handled independently.
@@ -3016,7 +3028,7 @@ void SkyRuntime::sendLinkFrame(MsgType type, const QByteArray& payload)
             if (type==MsgType::FpgaWaveformPreview) {
                 physicalPayload=fpga_serial_budget_.previewPayload(payload);
                 if (physicalPayload.isEmpty()) return;
-            } else if(type!=MsgType::FpgaCycleFeature) {
+            } else if(type==MsgType::FpgaSensor) {
                 const auto value=QJsonDocument::fromJson(payload).object().value("source");
                 if (!value.isDouble()) return;
                 source=value.toInt();

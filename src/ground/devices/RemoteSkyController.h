@@ -98,6 +98,7 @@ signals:
     void ai8TemperatureControllerStatusUpdated(const Ai8TemperatureControllerProtocol::LiveData& data);
     void fpgaStatusUpdated(const QJsonObject& status);
     void fpgaSensorUpdated(const VaporView::FpgaSensor::Reading& reading);
+    void epsilonObservationEpochReceived(const QByteArray& bytes);
     void internalEnvironmentUpdated(const VaporView::FpgaSensor::Reading& reading);
     void fpgaWaveformUpdated(const VaporView::FpgaWave::CompletedStream& stream);
     void deviceOperationResponseReceived(const DeviceOperationResponse& response);

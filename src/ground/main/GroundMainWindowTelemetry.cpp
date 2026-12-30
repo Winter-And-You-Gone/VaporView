@@ -289,7 +289,7 @@ VaporView::Map3D::Map3DLiveTelemetrySnapshot MainWindow::map3DLiveTelemetrySnaps
         llh.latDeg = nav.latitude_deg;
         llh.lonDeg = nav.longitude_deg;
         llh.heightM = nav.height_m;
-        if (hasPositionPacket && llh.hasLlh()) {
+        if (hasPositionPacket && nav.gnss_fix_code > 0 && llh.hasLlh()) {
             s.hasPosition = true;
             s.latDeg = llh.latDeg;
             s.lonDeg = llh.lonDeg;

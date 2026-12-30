@@ -135,6 +135,12 @@ RemoteSkyController::RemoteSkyController(QObject *parent)
             emit fpgaStatusUpdated(status);
         }, Qt::QueuedConnection);
     }, Qt::DirectConnection);
+    connect(&service_, &GroundTelemetryService::epsilonObservationEpochReceived, this, [this](const QByteArray& bytes) {
+        const auto generation = service_.linkGeneration();
+        QMetaObject::invokeMethod(this, [this, generation, bytes] {
+            if (isCurrentOpenEvent(generation)) emit epsilonObservationEpochReceived(bytes);
+        }, Qt::QueuedConnection);
+    }, Qt::DirectConnection);
     connect(&service_, &GroundTelemetryService::fpgaSensorUpdated, this, [this](const FpgaSensor::Reading& reading) {
         const auto generation = service_.linkGeneration();
         QMetaObject::invokeMethod(this, [this, generation, reading] {

@@ -33,6 +33,9 @@
 #include "TelemetryCodec.h"
 #include "FpgaTelemetry.h"
 #include "FpgaDeviceController.h"
+#include "ppk/ObservationStore.h"
+#include "ground/navigation/SatelliteSignalPanel.h"
+#include <QTableWidget>
 #include "FpgaVirtualTcpTransport.h"
 #include "FpgaVlp1.h"
 #include "FpgaExtensions.h"
@@ -148,6 +151,25 @@ struct MainWindowRecordingTestAccess
 static int fontWarnings=0;
 static void captureFont(QtMsgType,const QMessageLogContext&,const QString &message){if(message.contains("QFont::setPointSize")){++fontWarnings;std::cerr<<message.toStdString()<<'\n';}}
 static void require(bool v,const char *why) { if(!v) {std::cerr<<why<<'\n';std::exit(1);} }
+static QByteArray satellitePreview()
+{
+    VaporView::Ppk::RawSatelliteEpoch epoch;
+    epoch.unixSeconds = 1700000000;
+    auto& signal = epoch.observations.emplace_back();
+    signal.system = 1;
+    signal.prn = 7;
+    signal.snrDbHz = 42;
+    return VaporView::Ppk::encodeEpoch(epoch);
+}
+
+static bool hasSatellitePreview(VaporView::Ground::Navigation::SatelliteSignalPanel* panel)
+{
+    panel->refresh();
+    auto* table = panel->findChild<QTableWidget*>("satelliteDetails");
+    return table && table->rowCount() == 1 && table->item(0, 0)->text() == "G07" &&
+           table->item(0, 3)->text() == "42.0";
+}
+
 static void fpgaGgaPosition()
 {
     MainWindow window;
@@ -156,6 +178,9 @@ static void fpgaGgaPosition()
     state.fpga_ready_ = true;
     state.fpga_extensions_ = VaporView::FpgaExtensions::EpsilonMailbox;
     state.fpga_registers_[0x6204] = 1;
+    emit window.testFpgaController()->observationEpochReceived(satellitePreview());
+    require(hasSatellitePreview(state.combination_navigation_page_->satellitePanel()),
+            "local FPGA observations reach the satellite page before recording");
     require(MainWindowRtcmTestAccess::enqueue(window, "\r\n") && state.fpga_rtcm_queue_.isEmpty(),
             "NTRIP header terminator is not a rejected RTCM frame");
     require(!MainWindowRtcmTestAccess::enqueue(window, "bad"), "non-RTCM bytes are still rejected");
@@ -1424,6 +1449,9 @@ static void remoteHomeActions()
     require(waitUntil([&]{return internalEnvironmentText(internal).count(QStringLiteral("—"))==3;}),"disabled BMP cannot retain a live internal value");
     registers[QString::number(0x6304)]=1;status["registers"]=registers;send(MsgType::FpgaStatus,FpgaRemote::encodeStatus(status));
     refreshNavigation();
+    send(MsgType::EpsilonObservationEpoch, satellitePreview());
+    require(waitUntil([&]{ return hasSatellitePreview(navigation->satellitePanel()); }),
+            "remote FPGA observations reach the satellite page over the telemetry link");
     send(MsgType::FpgaStatus, FpgaRemote::encodeStatus(status));
     Ai8TemperatureControllerProtocol::LiveData ai8;
     ai8.valid = true; ai8.detailedChannel = 3; ai8.measuredC[2] = 21.7;

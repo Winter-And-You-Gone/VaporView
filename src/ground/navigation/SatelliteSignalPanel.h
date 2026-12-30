@@ -25,6 +25,7 @@ public:
     using Epoch = std::shared_ptr<const Ppk::RawSatelliteEpoch>;
     using Receivers = std::map<int, Epoch>;
     void publish(Source source, const Ppk::RawSatelliteEpoch& epoch, Clock::time_point now = Clock::now());
+    void clear(Source source);
     Receivers recent(Source source, Clock::time_point now = Clock::now()) const;
 
 private:
@@ -40,7 +41,8 @@ public:
     using Source = SatelliteSignalFeed::Source;
     explicit SatelliteSignalPanel(QWidget *parent = nullptr);
     void setEnglish(bool english);
-    void setProvider(const SatelliteSignalFeed *feed, std::function<Source()> source);
+    void setProvider(const SatelliteSignalFeed *feed, std::function<Source()> source,
+                     std::function<QString()> gnssSummary = {});
     void refresh();
 
 protected:
@@ -53,6 +55,7 @@ private:
     void renderEpoch(const Ppk::RawSatelliteEpoch& epoch);
     const SatelliteSignalFeed *feed_ = nullptr;
     std::function<Source()> source_;
+    std::function<QString()> gnssSummary_;
     SatelliteSignalFeed::Epoch displayed_;
     bool english_ = false;
     QTimer *timer_;

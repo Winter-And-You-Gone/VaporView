@@ -31,6 +31,12 @@ void SatelliteSignalFeed::publish(Source source, const Ppk::RawSatelliteEpoch& e
     samples_[source][epoch.receiver] = {now, std::move(copy)};
 }
 
+void SatelliteSignalFeed::clear(Source source)
+{
+    std::lock_guard lock(mutex_);
+    samples_.erase(source);
+}
+
 SatelliteSignalFeed::Receivers SatelliteSignalFeed::recent(Source source, Clock::time_point now) const
 {
     Receivers result;
@@ -318,10 +324,12 @@ void SatelliteSignalPanel::setEnglish(bool english)
     refresh();
 }
 
-void SatelliteSignalPanel::setProvider(const SatelliteSignalFeed *feed, std::function<Source()> source)
+void SatelliteSignalPanel::setProvider(const SatelliteSignalFeed *feed, std::function<Source()> source,
+                                       std::function<QString()> gnssSummary)
 {
     feed_ = feed;
     source_ = std::move(source);
+    gnssSummary_ = std::move(gnssSummary);
     if (isVisible()) refresh();
 }
 
@@ -361,6 +369,7 @@ void SatelliteSignalPanel::refresh()
     const auto epoch = samples.empty() ? nullptr : samples.at(receiver_->currentData().toInt());
     QString title = QStringLiteral("EPSILON  ·  0x77");
     if (source == Source::Fpga) title += QStringLiteral("  ·  FPGA");
+    if (source == Source::Remote) title += english_ ? "  ·  Remote" : "  ·  远程";
     if (source == Source::Direct) title += english_ ? "  ·  Direct" : "  ·  直连";
     if (epoch) {
         const auto utc = QDateTime::fromMSecsSinceEpoch(epoch->utcNanoseconds() / 1000000, QTimeZone::UTC);
@@ -371,14 +380,16 @@ void SatelliteSignalPanel::refresh()
         QString message = english_ ? "Waiting for a complete epoch. Check Output → PPK Raw Observations (0x77)."
                                    : "等待完整观测。请检查【通信输出】中的【PPK原始观测】是否已开启。";
         if (source == Source::Offline) message = english_ ? "Connect EPSILON to view satellite signals." : "请连接 EPSILON 查看卫星信号。";
-        if (source == Source::Remote) message = english_ ? "Remote telemetry reports the rate only. Use a local connection for satellite details."
-                                                       : "远程遥测仅上报观测频率。请使用本地直连或本地 FPGA 中继查看逐星数据。";
+        if (source == Source::Remote) message += english_ ? " Check that SkyCore supports satellite details."
+                                                        : "请确认天空端 SkyCore 支持逐星数据。";
         if (source == Source::Replay) message = english_ ? "Live satellite signals are unavailable during replay." : "回放期间不显示实时卫星信号。";
         if (epoch) message = english_ ? "No observations in this epoch." : "当前时刻没有卫星观测。";
         hint_->setText(message);
         hint_->show();
-        counts_->hide();
-        counts_->clear();
+        const auto summary = gnssSummary_ && (source == Source::Fpga || source == Source::Remote)
+            ? gnssSummary_() : QString();
+        counts_->setText(summary);
+        counts_->setVisible(!summary.isEmpty());
         displayed_.reset();
         bands_->setRowCount(0);
         details_->setRowCount(0);

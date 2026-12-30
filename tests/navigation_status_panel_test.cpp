@@ -522,8 +522,17 @@ void testSatelliteSignals(QApplication& app)
         require(!counts->isVisible() && hint->isVisible() && !hint->text().isEmpty() &&
                     details->rowCount() == 0 && bands->rowCount() == 0, "unavailable sources clear previous results");
     }
-    source = Source::Fpga;
-    panel.refresh();
+    for (const auto active : {Source::Fpga, Source::Remote}) {
+        source = active;
+        feed.clear(source);
+        panel.setProvider(&feed, [&] { return source; }, [] { return QStringLiteral("GNSS satellites 18"); });
+        require(counts->isVisible() && counts->text().contains("18") && details->rowCount() == 0,
+                "GNSS counts remain available without invented per-satellite data");
+        feed.publish(source, epoch);
+        panel.refresh();
+        require(!hint->isVisible() && details->rowCount() == int(epoch.observations.size()) && bands->rowCount() > 0,
+                "a complete epoch replaces the summary on either link");
+    }
     feed.publish(source, epoch, SatelliteSignalFeed::Clock::now() - std::chrono::seconds(4));
     processEventsFor(650);
     require(details->rowCount() == 0 && hint->text().contains("0x77"), "timer clears stale signals and explains how to resume");

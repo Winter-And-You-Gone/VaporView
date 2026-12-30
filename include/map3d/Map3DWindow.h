@@ -165,6 +165,7 @@ private:
     void refreshDiagnosticsText(bool force = false);
     int currentTrackSampleCount() const;
     bool autoFocusTrack(const QString& note);
+    void focusLivePositionOnOpen(const Geo::NavSample* latest = nullptr);
     void setCameraNote(const QString& note);
     void recordTrackSource(const QString& source,
                            const VaporView::Geo::NavSample* latest,
@@ -191,6 +192,7 @@ private:
     QAction* more_action_ = nullptr;
     QLabel* main_legend_label_ = nullptr;
     Map3DLiveTelemetrySnapshot live_snapshot_;
+    bool live_focus_pending_ = false;
     QString session_water_unit_, session_in_situ_unit_;
     QWidget* render_host_ = nullptr;
     QWidget* headless_view_ = nullptr;

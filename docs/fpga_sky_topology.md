@@ -53,6 +53,11 @@ FPGA 诊断页仍显示 H1/H2/IQ；新 Session 保存完整 H1/H2，回放默认
 界面测试模式会临时把上述路径切换为 `fpga_relay`，并在 FPGA 页面显示“模拟 FPGA”的软件链路；它用于验证布局、状态和路由语义，不创建真实
 Windows USB 设备，也不代表已经完成 GP01 实板或 VLP1 原始字节实测。
 
+### 卫星信号
+
+卫星信号页使用完整的 EPSILON `0x77` 观测历元。SkyCore 通过遥测消息 `0x16` 和本机 IPC 按接收机每秒最多发送一次预览，载荷沿用 ObservationStore 的单历元编码。
+串口预览与 FPGA 诊断共享预算，超限时跳过整帧，记录仍保留所有完整历元。只有 `0x5A` 时可查看 GNSS 卫星数、HDOP 和 VDOP。天空图、频段统计和逐星明细需要在「通信输出」中启用 PPK 原始观测并应用到接收机，远程还需支持该消息的 SkyCore。
+
 ## 配置与启动
 
 直接运行 `VaporViewSkyCore.exe` 时，程序读取同目录的 `sky_config.json`。如需将已保存的直连配置改为 FPGA 中转，可将连接方式保存为 `fpga_relay` 并启用 `fpga.enabled`。启动后在地面端接入并点击 FPGA 页的“连接”，或用本机 TUI 发送连接指令；SkyCore 此时才查找板卡并执行握手。

@@ -882,6 +882,28 @@ static void ppkObservationRoutingTest(SensorTransportPath path, bool directEpsil
     if (relay) connectDevice(SkyDeviceId::Fpga);
     if (directEpsilon) connectDevice(SkyDeviceId::Epsilon);
 
+    if (relay) {
+        QList<int> receivers;
+        const auto connection = QObject::connect(&runtime, &SkyRuntime::telemetryFrameReady,
+            [&](MsgType type, const QByteArray& payload) {
+                if (type != MsgType::EpsilonObservationEpoch) return;
+                Ppk::RawSatelliteEpoch decoded;
+                require(Ppk::decodeEpoch(payload, decoded) && decoded.observations.size() == 1 &&
+                        decoded.observations.front().prn == 14, "satellite preview carries a complete epoch");
+                receivers.append(decoded.receiver);
+            });
+        Ppk::RawSatelliteEpoch preview;
+        preview.unixSeconds = 1700000000;
+        preview.observations.emplace_back().prn = 14;
+        for (int receiver : {1, 1, 2}) {
+            preview.receiver = receiver;
+            SkyRuntimeEpsilonContextTestAccess::deliverFpgaObservation(runtime, preview);
+        }
+        QCoreApplication::processEvents();
+        QObject::disconnect(connection);
+        require(receivers == QList<int>{1, 2}, "preview works without recording and is limited per receiver");
+    }
+
     CommandMessage record;
     record.command_id = CommandId::StartRecording;
     record.payload = QJsonDocument(calibrationSnapshot()).toJson(QJsonDocument::Compact);

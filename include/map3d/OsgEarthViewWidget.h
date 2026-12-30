@@ -217,6 +217,7 @@ public:
     int currentFrameTimerIntervalMs() const;
     quint64 renderUpdateRequestCount() const { return render_update_request_count_; }
     bool flyToAircraft();
+    bool flyToPosition(const Geo::NavSample& sample);
     bool flyToTrack();
     void resetView();
     void shutdown();

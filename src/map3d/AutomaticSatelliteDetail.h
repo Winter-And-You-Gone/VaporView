@@ -44,24 +44,30 @@ public:
     osgEarth::GDALImageLayer* selected = nullptr;
     osg::observer_ptr<osg::StateSet> surface;
     osgEarth::TextureImageUnitReservation unit;
+    osgEarth::GeoExtent publishedExtent;
+    unsigned publishedLevel = 0, pendingLevel = 0;
 
     // REX presents tile coordinates from the southwest. Bind the complete
     // mosaic directly on the terrain surface, below road and building passes.
     void publish(osgEarth::TerrainEngine* engine, osgEarth::GeoImage mosaic)
     {
-        if (!engine || !engine->getResources()->reserveTextureImageUnit(unit, layerName)) return;
+        const bool replacing = surface.valid();
+        if (!engine || (!replacing && !engine->getResources()->reserveTextureImageUnit(unit, layerName))) return;
         surface = engine->getSurfaceStateSet();
         const auto extent = mosaic.getExtent();
+        publishedExtent = extent;
+        publishedLevel = pendingLevel;
         osg::ref_ptr<osg::Texture2D> texture = new osg::Texture2D(mosaic.takeImage());
         texture->setResizeNonPowerOfTwoHint(false);
         texture->setFilter(osg::Texture::MIN_FILTER, osg::Texture::LINEAR);
         texture->setFilter(osg::Texture::MAG_FILTER, osg::Texture::LINEAR);
         surface->setTextureAttributeAndModes(unit.unit(),texture,osg::StateAttribute::ON);
-        surface->addUniform(new osg::Uniform("vv_view_image", unit.unit()));
-        surface->addUniform(new osg::Uniform("vv_local_uid", selected ? int(selected->getUID()) : -1));
-        surface->addUniform(new osg::Uniform("vv_view_rect", osg::Vec4(
+        surface->getOrCreateUniform("vv_local_uid", osg::Uniform::INT)->set(selected ? int(selected->getUID()) : -1);
+        surface->getOrCreateUniform("vv_view_rect", osg::Uniform::FLOAT_VEC4)->set(osg::Vec4(
             (extent.xMin()+180.0)/180.0,(extent.yMin()+90.0)/180.0,
-            180.0/extent.width(),180.0/extent.height())));
+            180.0/extent.width(),180.0/extent.height()));
+        if (replacing) return;
+        surface->addUniform(new osg::Uniform("vv_view_image", unit.unit()));
         auto* program = osgEarth::VirtualProgram::getOrCreate(surface.get());
         program->setFunction("vv_view_coords", R"(
             uniform vec4 oe_tile_key_u, vv_view_rect;
@@ -117,14 +123,21 @@ public:
             source->setVisible(visible && source.get() == selected);
     }
 
-    void reset()
+    // The mosaic is georeferenced. Keep the overlapping pixels on screen while
+    // the camera moves and until the entire replacement is ready.
+    void cameraChanged()
     {
         if (progress) progress->cancel();
         progress = nullptr;
-        unpublish();
         settled.restart();
         delayMs = 500;
         planned = false;
+    }
+
+    void reset()
+    {
+        cameraChanged();
+        unpublish();
     }
 
     ~AutomaticSatelliteDetail() override { if (progress) progress->cancel(); }
@@ -191,14 +204,20 @@ public:
             {
                 const auto target = profile->createTileKey(center, level);
                 const auto best = selected->getBestAvailableTileKey(target);
-                if (best.valid() && target.getLOD() <= best.getLOD()+1) return;
+                if (best.valid() && target.getLOD() <= best.getLOD()+1) {
+                    unpublish();
+                    return;
+                }
             }
+            if (surface.valid() && level == publishedLevel && publishedExtent.contains(footprint)) return;
+            pendingLevel = level;
             progress = new ProgressCallback;
             pending = QtConcurrent::run([nw, se, resource = tianditu, cancel = progress] {
                 return fetch(nw, se, resource, cancel);
             });
             return;
         }
+        unpublish();
     }
 };
 

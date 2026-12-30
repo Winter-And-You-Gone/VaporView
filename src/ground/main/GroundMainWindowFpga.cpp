@@ -1152,6 +1152,7 @@ void MainWindow::setupFpgaControlPage()
         state_->satellite_signals_.publish(VaporView::Ground::Navigation::SatelliteSignalFeed::Source::Fpga, epoch);
     },Qt::DirectConnection);
     connect(controller, &Controller::transportConnectionChanged, this, [this](bool connected) {
+        if (!connected) state_->satellite_signals_.clear(VaporView::Ground::Navigation::SatelliteSignalFeed::Source::Fpga);
         const bool wasConnected = state_->fpga_connected_;
         state_->fpga_connected_ = connected;
         if (!isRemoteSkyMode()) state_->fpga_page_->setTransportConnected(connected);
@@ -1349,6 +1350,12 @@ void MainWindow::setupFpgaControlPage()
     connect(calibration,&VaporView::Ground::Calibration::CalibrationService::remoteWaveControl,remote,
         [remote](const QJsonObject& command){remote->sendFpgaControl(command);},Qt::QueuedConnection);
     connect(remote, &Remote::fpgaStatusUpdated, this, &MainWindow::receiveRemoteFpgaStatus);
+    connect(remote, &Remote::epsilonObservationEpochReceived, this, [this](const QByteArray& bytes) {
+        if (!isRemoteSkyMode() || state_->session_replay_) return;
+        VaporView::Ppk::RawSatelliteEpoch epoch;
+        if (VaporView::Ppk::decodeEpoch(bytes, epoch))
+            state_->satellite_signals_.publish(VaporView::Ground::Navigation::SatelliteSignalFeed::Source::Remote, epoch);
+    });
     connect(remote, &Remote::linkOpenChanged, peakBus, [peakBus](bool open){if(!open)peakBus->setDevice(false,{});});
     connect(remote->telemetryService(),&VaporView::GroundTelemetryService::fpgaCycleFeatureUpdated,peakBus,
         [peakBus](quint64 t,const auto& stream){const QString transport="remote_fpga";peakBus->publish(t,stream,transport);},Qt::DirectConnection);
@@ -1469,6 +1476,7 @@ void MainWindow::setupFpgaControlPage()
     });
     connect(remote, &Remote::linkOpenChanged, this, [this,page](bool open) {
         if (!open) {
+            state_->satellite_signals_.clear(VaporView::Ground::Navigation::SatelliteSignalFeed::Source::Remote);
             if(state_->fpga_session_.requestId)page->finishMotorOperation(state_->fpga_session_.remoteControl,false);
             cancelFpgaActions();
             if(state_->fpga_instrument_reply_) {auto reply=std::move(state_->fpga_instrument_reply_);reply({{"ok",false},{"detail",QStringLiteral("天空端链路已断开，结果未知。")}});}

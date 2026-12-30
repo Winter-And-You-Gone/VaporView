@@ -2954,11 +2954,33 @@ void Map3DWindow::markDisplaySettingsApplied()
         setDisplayRefreshStatus(view_ ? QStringLiteral("已刷新") : QStringLiteral("已设置"));
 }
 
+void Map3DWindow::focusLivePositionOnOpen(const Geo::NavSample* latest)
+{
+    if (!live_focus_pending_ || track_data_mode_ != TrackDataMode::Live || !isVisible()) return;
+    // A position may arrive before the asynchronous Earth load, or after it.
+    if (!headless_view_ && (!view_ || !view_->hasEarthMap())) return;
+    Geo::NavSample target;
+    if (latest) {
+        if (!latest->hasLlh() || latest->fixQuality == Geo::FixQuality::Invalid) return;
+        target = *latest;
+    } else {
+        if (!live_snapshot_.sourceConnected || !live_snapshot_.hasPosition || live_snapshot_.navStale) return;
+        target.latDeg = live_snapshot_.latDeg;
+        target.lonDeg = live_snapshot_.lonDeg;
+        target.heightM = live_snapshot_.heightM;
+        if (!target.hasLlh()) return;
+    }
+    if (view_ && !view_->flyToPosition(target)) return;
+    live_focus_pending_ = false;
+    setCameraNote(mapText(QStringLiteral("飞行器")));
+}
+
 void Map3DWindow::setLiveTelemetrySnapshot(const Map3DLiveTelemetrySnapshot& snapshot)
 {
     const bool changedCalibration = live_snapshot_.calibrationEpoch != snapshot.calibrationEpoch
         || live_snapshot_.waterUnit != snapshot.waterUnit || live_snapshot_.inSituUnit != snapshot.inSituUnit;
     live_snapshot_ = snapshot;
+    focusLivePositionOnOpen();
     const bool live = track_data_mode_ == TrackDataMode::Live;
     if (live_panel_->isVisible()) live_panel_->setReadings(snapshot, !live);
     if (live && changedCalibration) {
@@ -3044,6 +3066,7 @@ void Map3DWindow::updateMapModeUi()
 
 void Map3DWindow::setSessionMapActive(bool active)
 {
+    live_focus_pending_ = false;
     track_data_mode_ = active ? TrackDataMode::Session : TrackDataMode::Live;
     replay_timer_->stop();
     replay_.pause();
@@ -3134,6 +3157,7 @@ void Map3DWindow::appendRenderSamples(const std::vector<VaporView::Geo::Trajecto
         headless_sample_count_ += static_cast<int>(samples.size());
     }
     const auto* latest = samples.empty() ? nullptr : &samples.back().navigation;
+    if (latest) focusLivePositionOnOpen(latest);
     recordTrackSource(mapText(QStringLiteral("实时")), latest,
                       latest ? QString() : mapText(QStringLiteral("实时数据批次为空")));
     updateReplayUi();
@@ -4347,6 +4371,7 @@ void Map3DWindow::flyToAircraft()
 
 void Map3DWindow::flyToTrack()
 {
+    live_focus_pending_ = false;
     const bool ok = view_ ? view_->flyToTrack() : headless_sample_count_ > 0;
     setCameraNote(ok ? mapText(QStringLiteral("轨迹")) : mapText(QStringLiteral("轨迹不可用")));
     updateStatus(nullptr);
@@ -4357,6 +4382,7 @@ void Map3DWindow::flyToTrack()
 
 void Map3DWindow::resetView()
 {
+    live_focus_pending_ = false;
     if (view_)
     {
         view_->resetView();
@@ -4662,6 +4688,8 @@ void Map3DWindow::closeEvent(QCloseEvent* event)
 
 bool Map3DWindow::eventFilter(QObject* watched, QEvent* event)
 {
+    if (watched == view_ && (event->type() == QEvent::MouseButtonPress || event->type() == QEvent::Wheel))
+        live_focus_pending_ = false;
     if (watched == render_placeholder_label_ && event->type() == QEvent::Paint && !view_ && !isMap3DHeadlessTest())
     {
         QTimer::singleShot(0, this, [this]() {
@@ -4684,8 +4712,8 @@ bool Map3DWindow::eventFilter(QObject* watched, QEvent* event)
         && static_cast<QDynamicPropertyChangeEvent*>(event)->propertyName() == "vaporViewEnglish")
         refreshLanguage();
     if (event->type() == QEvent::Show) {
-        auto* widget = qobject_cast<QWidget*>(watched);
-        if (widget && widget->isWindow() && (widget == this || isAncestorOf(widget)))
+        // Native combo popups, menus and tooltips must not rebuild every resource menu.
+        if (auto* dialog = qobject_cast<QDialog*>(watched); dialog && isAncestorOf(dialog))
             QTimer::singleShot(0, this, &Map3DWindow::refreshLanguage);
     }
     return QMainWindow::eventFilter(watched, event);
@@ -4809,6 +4837,10 @@ void Map3DWindow::syncCursorUnderPointer()
 void Map3DWindow::showEvent(QShowEvent* event)
 {
     QMainWindow::showEvent(event);
+    if (!event->spontaneous()) {
+        live_focus_pending_ = track_data_mode_ == TrackDataMode::Live;
+        focusLivePositionOnOpen();
+    }
     updateHeatLegend();
     live_panel_->setReadings(live_snapshot_, track_data_mode_ != TrackDataMode::Live);
     updateMapTraceBucket(*this);
@@ -5078,6 +5110,7 @@ void Map3DWindow::setMapSelection(const MapDataSelection& selection, MapDataScan
     local_tiles_validation_deferred_ = mode == MapDataScanMode::LightweightStartup
         && selection.diagnostics.local3DTilesAvailable;
     map_selection_ = selection;
+    focusLivePositionOnOpen();
     if (view_ && map_data_manager_.isLocalImageryEarthFile(selection.earthFile))
     {
         const EarthLoadDiagnostics loaded = view_->earthLoadDiagnostics();

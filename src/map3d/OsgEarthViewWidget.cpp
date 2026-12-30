@@ -948,7 +948,7 @@ void updateAutomaticImagery(AutomaticSatelliteDetail& detail, osgEarth::MapNode*
     const auto& projection = camera->getProjectionMatrix();
     if (detail.size != size || detail.view != view || detail.projection != projection)
     {
-        detail.reset();
+        detail.cameraChanged();
         detail.view = view;
         detail.projection = projection;
         detail.size = size;
@@ -995,6 +995,7 @@ void updateAutomaticImagery(AutomaticSatelliteDetail& detail, osgEarth::MapNode*
         GeoPoint ground;
         if (!point(x, y, ground))
         {
+            detail.unpublish();
             detail.selected = detail.local.back().get();
             detail.showLocal(true);
             return;
@@ -2896,15 +2897,17 @@ bool OsgEarthViewWidget::isRenderingStarted() const
 bool OsgEarthViewWidget::flyToAircraft()
 {
     const VaporView::Geo::NavSample* latest = latestRawSample();
-    if (shutdown_ || !latest)
-    {
-        return false;
-    }
+    return latest && flyToPosition(*latest);
+}
+
+bool OsgEarthViewWidget::flyToPosition(const Geo::NavSample& sample)
+{
+    if (shutdown_) return false;
     initializeSceneIfNeeded();
     osg::Vec3d center;
     if (earth_node_ && map_node_)
     {
-        if (!sampleWorldFocusPosition(*latest, center))
+        if (!sampleWorldFocusPosition(sample, center))
         {
             return false;
         }
@@ -2912,7 +2915,7 @@ bool OsgEarthViewWidget::flyToAircraft()
     }
     else
     {
-        setLookAt(samplePosition(toDisplaySample(*latest)), 600.0);
+        setLookAt(samplePosition(toDisplaySample(sample)), 600.0);
     }
     requestRenderUpdate();
     return true;

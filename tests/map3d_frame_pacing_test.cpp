@@ -145,7 +145,8 @@ struct Map3DFramePacingTest {
                 "restore restarts timer");
         // Count traversals without asking the headless host for an OpenGL context.
         struct CountingViewer final : osgViewer::Viewer {
-            void frame(double) override { ++frames; }
+            // paintGL updates the imagery between the update and render traversals.
+            void renderingTraversals() override { ++frames; }
             int frames = 0;
         };
         auto viewer = std::make_unique<CountingViewer>();

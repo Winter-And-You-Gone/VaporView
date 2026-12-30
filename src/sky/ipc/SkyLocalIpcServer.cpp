@@ -23,6 +23,7 @@ bool shouldBroadcastRuntimeFrame(MsgType type)
     case MsgType::TelemetryBasic:
     case MsgType::FpgaStatus:
     case MsgType::FpgaSensor:
+    case MsgType::EpsilonObservationEpoch:
     case MsgType::FpgaWaveformPreview:
     case MsgType::FpgaCycleFeature:
     case MsgType::WaveformDownsampled:

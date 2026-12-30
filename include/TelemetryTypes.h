@@ -54,6 +54,7 @@ enum class MsgType : quint8
     DeviceOperationResponseContext = 0x13,
     SkyConfigApplyResultContext = 0x14,
     SkyConfigContext = 0x15,
+    EpsilonObservationEpoch = 0x16, // One complete receiver epoch for live display.
     Heartbeat = 0x20,
     LogEvent = 0x7E,
     Error = 0x7F,

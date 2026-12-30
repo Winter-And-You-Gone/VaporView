@@ -1129,6 +1129,9 @@ void GroundTelemetryService::dispatchFrame(const TelemetryFrame& frame)
         if (FpgaRemote::parseStatus(frame.payload, status)) emit fpgaStatusUpdated(status);
         break;
     }
+    case MsgType::EpsilonObservationEpoch:
+        emit epsilonObservationEpochReceived(frame.payload);
+        break;
     case MsgType::FpgaSensor:
     {
         FpgaSensor::Reading reading;

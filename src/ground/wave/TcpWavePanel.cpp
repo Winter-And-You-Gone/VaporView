@@ -1518,23 +1518,24 @@ protected:
             painter.setPen(QPen(QColor(30,155,220), 2));
             for (double x : {left,right}) painter.drawLine(QPointF(x,plotRect.top()), QPointF(x,plotRect.bottom()));
         }
-        using VaporView::PlotSeriesRenderer::Sampling;
-        const auto sampling = sample_axis_ ? Sampling::AllPoints : Sampling::PixelExtrema;
         const int span = int(samples_.size());
+        // Dense traces keep the entry, exit and both extrema of each physical pixel.
+        // Use Qt's one-pixel raster path for these strokes, including the SG overlay.
+        const bool dense = span > 2 * qCeil(plotRect.width() * painter.device()->devicePixelRatioF());
         const double dx = plotRect.width() / std::max(1, span - 1);
         const double dy = plotRect.height() / (double(maxValue) - minValue);
         const bool paired = !overlay.isEmpty() && overlay.size() == samples_.size();
         if (!paired || legend.before->isChecked()) {
-            painter.setPen(QPen(appThemeColor(line_color_, theme.dark), overlay.isEmpty() ? 1.5 : 1.0));
+            painter.setPen(QPen(appThemeColor(line_color_, theme.dark), dense ? 0.0 : overlay.isEmpty() ? 1.5 : 1.0));
             VaporView::PlotSeriesRenderer::drawLine(painter, samples_.size(), plotRect, [&](int i) {
                 return QPointF(plotRect.left() + i * dx, plotRect.bottom() - (double(samples_.at(i)) - minValue) * dy);
-            }, sampling);
+            });
         }
         if (paired && legend.after->isChecked()) {
-            painter.setPen(QPen(appThemeColor(AppThemeColor::PlotSeriesWaveOrange, theme.dark), 1.7));
+            painter.setPen(QPen(appThemeColor(AppThemeColor::PlotSeriesWaveOrange, theme.dark), dense ? 0.0 : 1.7));
             VaporView::PlotSeriesRenderer::drawLine(painter, overlay.size(), plotRect, [&](int i) {
                 return QPointF(plotRect.left()+i*dx, plotRect.bottom()-(overlay[i]-minValue)*dy);
-            }, sampling);
+            });
         }
         if (marker >= 0 && marker < samples_.size()) {
             painter.setPen(QPen(QColor(220,65,90), 2));

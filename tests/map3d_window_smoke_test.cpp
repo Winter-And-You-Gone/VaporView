@@ -20,6 +20,8 @@
 #include "map3d/EoxSentinel2ImageLayer.h"
 #include "map3d/OnlineOsmLayer.h"
 #include "map3d/MapLayerRemoval.h"
+#include "map3d/AutomaticSatelliteDetail.h"
+#include <osgEarth/MapNode>
 #include <osgEarth/Map>
 #include <osgEarth/TerrainTileModelFactory>
 #include <osgDB/ReadFile>
@@ -145,6 +147,35 @@ void testLanguageObjectLifetime()
                 "translation remains usable after child destruction");
     }
     qApp->setProperty("vaporViewEnglish", originalEnglish);
+}
+
+void testSatellitePan()
+{
+    using namespace osgEarth;
+    using VaporView::Map3D::Detail::AutomaticSatelliteDetail;
+    osg::ref_ptr<MapNode> node = new MapNode;
+    require(node->open() && node->getTerrainEngine(), "open an offline terrain surface");
+    auto* engine = node->getTerrainEngine();
+    AutomaticSatelliteDetail::Sources local{new GDALImageLayer};
+    osg::ref_ptr<AutomaticSatelliteDetail> detail = new AutomaticSatelliteDetail(local, {});
+    auto publish = [&](double west) {
+        osg::ref_ptr<osg::Image> image = new osg::Image;
+        image->allocateImage(4, 4, 1, GL_RGBA, GL_UNSIGNED_BYTE);
+        detail->publish(engine, GeoImage(image, GeoExtent(SpatialReference::get("wgs84"), west, 30, west + 1, 31)));
+    };
+    publish(120);
+    require(detail->surface.valid(), "a complete satellite mosaic binds to the terrain");
+    const auto unit = detail->unit.unit();
+    auto* surface = engine->getSurfaceStateSet();
+    osg::ref_ptr<osg::StateAttribute> texture = surface->getTextureAttribute(unit, osg::StateAttribute::TEXTURE);
+    detail->cameraChanged();
+    require(texture && surface->getTextureAttribute(unit, osg::StateAttribute::TEXTURE) == texture.get(),
+            "camera motion keeps the published satellite texture while a new view settles");
+    publish(120.1);
+    require(detail->unit.unit() == unit && surface->getTextureAttribute(unit, osg::StateAttribute::TEXTURE) != texture.get(),
+            "the complete replacement reuses the terrain texture unit");
+    detail->reset();
+    require(!surface->getTextureAttribute(unit, osg::StateAttribute::TEXTURE), "disabling imagery removes the mosaic");
 }
 
 void testRemovedImageryLifetime()
@@ -1134,6 +1165,64 @@ static void checkOnlineResourceEditor()
 namespace VaporView::Map3D {
 
 struct Map3DWindowSmokeTest {
+    static void testLiveFocus()
+    {
+        Map3DWindow window;
+        window.show();
+        Map3DLiveTelemetrySnapshot live;
+        live.sourceConnected = live.hasPosition = true;
+        live.latDeg = 30.2;
+        live.lonDeg = 120.1;
+        live.heightM = 30;
+        live.navStale = true;
+        window.setLiveTelemetrySnapshot(live);
+        require(window.live_focus_pending_, "stale navigation does not consume the initial camera request");
+        live.navStale = false;
+        window.setLiveTelemetrySnapshot(live);
+        require(!window.live_focus_pending_ && !window.latest_camera_note_.isEmpty() && !window.currentTrackSampleCount(),
+                "a fresh position centers the live map without adding a synthetic track point");
+        window.resetView();
+        const auto manual = window.latest_camera_note_;
+        live.latDeg += 0.1;
+        window.setLiveTelemetrySnapshot(live);
+        require(window.latest_camera_note_ == manual, "subsequent fixes preserve manual navigation");
+        window.hide();
+        window.show();
+        require(!window.live_focus_pending_ && window.latest_camera_note_ != manual, "reopening centers once again");
+        window.setLiveTelemetrySnapshot({});
+    }
+
+    static void testProfilePopup()
+    {
+        Map3DWindow window;
+        window.show();
+        QApplication::processEvents();
+        auto* combo = window.findChild<QComboBox*>("map3DProfileResolution");
+        require(combo && combo->isVisible(), "profile resolution is accessible on the live map");
+        QTemporaryDir root;
+        using Diagnostics::UiStallTracer;
+        const bool wasTracing = UiStallTracer::isEnabled();
+        if (!wasTracing) UiStallTracer::enable(qApp, root.filePath("popup.json"));
+        const auto refreshes = [] {
+            const auto buckets = UiStallTracer::flushAndBuildSummary().value("buckets").toObject();
+            qint64 count = 0;
+            for (const auto& bucket : buckets)
+                count += bucket.toObject().value("spans").toObject().value("Map3D::refreshLanguage")
+                    .toObject().value("count").toInteger();
+            return count;
+        };
+        const auto before = refreshes();
+        QElapsedTimer timer;
+        timer.start();
+        combo->showPopup();
+        QApplication::processEvents();
+        require(QApplication::activePopupWidget(), "profile popup opens");
+        std::cout << "Profile popup and queued events: " << timer.elapsed() << " ms" << std::endl;
+        require(refreshes() == before, "opening a combo does not retranslate the entire map window");
+        combo->hidePopup();
+        if (!wasTracing) UiStallTracer::disableAndFlush();
+    }
+
     static void testTrajectoryCardPlacement()
     {
         OsgEarthViewWidget view(nullptr, true);
@@ -1336,6 +1425,7 @@ int main(int argc, char** argv)
     }
     checkOsmOverlays(false);
     testRemovedImageryLifetime();
+    testSatellitePan();
     if (app.arguments().contains(QStringLiteral("--layer-lifetime-only"))) return 0;
     QCoreApplication::setOrganizationName(QStringLiteral("VaporViewTest"));
     QCoreApplication::setApplicationName(QStringLiteral("map3d_window_smoke_test"));
@@ -1346,6 +1436,8 @@ int main(int argc, char** argv)
     testLanguageObjectLifetime();
     if (app.arguments().contains(QStringLiteral("--language-lifetime-only"))) return 0;
     VaporView::Map3D::Map3DWindowSmokeTest::testSentinel2NegativeProbe();
+    VaporView::Map3D::Map3DWindowSmokeTest::testLiveFocus();
+    VaporView::Map3D::Map3DWindowSmokeTest::testProfilePopup();
     VaporView::Map3D::Map3DWindowSmokeTest::testDeferredBuildingValidation();
 
     const QString expectedProjectData = QDir::cleanPath(
