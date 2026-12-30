@@ -668,14 +668,14 @@ void MainWindow::syncRtkConfigPageState()
                 return VaporView::EpsilonData{};
             return data;
         }
+        if (isRemoteSkyMode() && isFpgaRelayPath()) return state_->current_epsilon_;
         const CollectorSnapshot collectors = snapshotCollectors();
         return collectors.epsilon ? collectors.epsilon->getLatestData() : state_->current_epsilon_;
     });
     const bool fpga = isFpgaRelayPath() || (isRemoteSkyMode() && state_->remote_config_session_.applying &&
         state_->remote_config_session_.desired.sensor_transport_path == VaporView::SensorTransportPath::FpgaRelay);
-    state_->rtk_config_dialog_->setTransportSupported(!fpga || ((homeFpgaExtensions()&VaporView::FpgaExtensions::EpsilonMailbox) && homeFpgaRegisters().value(0x6280)!=1), fpga
-        ? (state_->is_english_ ? QStringLiteral("VLP1 does not support RTCM forwarding or EPSILON configuration. Select a PC serial port for raw RTCM.")
-                              : QStringLiteral("当前 VLP1 不支持 RTCM 转发或 EPSILON 配置；可选择本机串口输出原始 RTCM。")) : QString());
+    auto *dialog = state_->rtk_config_dialog_;
+    const bool remoteFpga = fpga && isRemoteSkyMode();
     state_->rtk_config_dialog_->setEpsilonMainAntennaLeverArmApplier([this](
         double x,
         double y,
@@ -683,7 +683,58 @@ void MainWindow::syncRtkConfigPageState()
         RtkConfigDialog::EpsilonLeverArmCompletion completion) {
         applyEpsilonMainAntennaLeverArm(x, y, z, std::move(completion));
     });
-    if(fpga) {
+    if (remoteFpga) {
+        auto *controller = state_->remote_sky_controller_.get();
+        const bool online = isUiTestMode() || (controller && controller->isOpen());
+        dialog->setRtcmCorrectionSink([controller](const QByteArray& bytes) {
+            return controller && controller->sendRtcmCorrectionData(bytes);
+        }, QStringLiteral("Remote Sky"), true);
+        dialog->setTransportSupported(online, online ? QString() : (state_->is_english_
+            ? QStringLiteral("Connect the Sky telemetry link first.") : QStringLiteral("请先连接天地数传链路。")));
+        dialog->setEpsilonMainPortAndBaud(QStringLiteral("FPGA MAIN"), QString());
+        const auto& rtcm = state_->remote_config_session_.desired.epsilon_rtcm;
+        dialog->setSkyOutputPorts(state_->remote_sky_serial_ports_, online ? rtcm.forward_port.trimmed() : QString(),
+            rtcm.baud_rate > 0 ? rtcm.baud_rate : 115200,
+            [this] { requestRemoteSkyConfigIfAvailable(true); },
+            [this](QString port, int baud, RtkConfigDialog::SkyPortCompletion done) {
+                auto& session = state_->remote_config_session_;
+                auto *remote = state_->remote_sky_controller_.get();
+                if (!isUiTestMode() && (!remote || !remote->isOpen() || session.pending() || !session.loaded ||
+                    session.loadedGeneration != remote->linkGeneration() ||
+                    session.baseline.sensor_transport_path != VaporView::SensorTransportPath::FpgaRelay)) {
+                    done(state_->is_english_ ? QStringLiteral("Refresh Sky configuration and retry.")
+                                             : QStringLiteral("请刷新天空端配置后重试。"));
+                    return;
+                }
+                auto config = session.baseline;
+                config.epsilon_rtcm.enabled = true;
+                config.epsilon_rtcm.forward_port = port;
+                config.epsilon_rtcm.baud_rate = baud;
+                if (isUiTestMode() || config.epsilon_rtcm == session.baseline.epsilon_rtcm) {
+                    session.desired.epsilon_rtcm = session.baseline.epsilon_rtcm = config.epsilon_rtcm;
+                    done({});
+                    return;
+                }
+                const auto draft = session.desired;
+                const bool dirty = session.dirty;
+                if (!beginRemoteSkyConfigApply(config, false)) {
+                    session.desired = draft;
+                    done(state_->is_english_ ? QStringLiteral("Could not send Sky configuration.")
+                                             : QStringLiteral("无法发送天空端配置。"));
+                    return;
+                }
+                state_->remote_rtcm_apply_completion_ = [this, draft, dirty, done = std::move(done)](QString error) {
+                    auto& current = state_->remote_config_session_;
+                    current.desired = draft;
+                    if (error.isEmpty()) current.desired.epsilon_rtcm = current.baseline.epsilon_rtcm;
+                    current.dirty = dirty;
+                    setRemoteSkyConfigUi(current.desired);
+                    updateRemoteSkyConfigControlsState();
+                    done(error);
+                };
+            });
+    }
+    else if(fpga) {
         state_->rtk_config_dialog_->setEpsilonMainPortAndBaud(QStringLiteral("FPGA MAIN"),QString::number(homeFpgaRegisters().value(0x6210)));
         state_->rtk_config_dialog_->setRtcmCorrectionSink([this](const QByteArray& bytes){return enqueueFpgaRtcm(bytes);},QStringLiteral("FPGA"));
     }
@@ -723,6 +774,11 @@ void MainWindow::syncRtkConfigPageState()
         {
             state_->rtk_config_dialog_->setPreferredOutputPortAndBaud(preferredOutputPort, preferredBaud);
         }
+    }
+    if (!remoteFpga) {
+        state_->rtk_config_dialog_->setTransportSupported(!fpga || ((homeFpgaExtensions()&VaporView::FpgaExtensions::EpsilonMailbox) && homeFpgaRegisters().value(0x6280)!=1), fpga
+            ? (state_->is_english_ ? QStringLiteral("VLP1 does not support RTCM forwarding or EPSILON configuration. Select a PC serial port for raw RTCM.")
+                                  : QStringLiteral("当前 VLP1 不支持 RTCM 转发或 EPSILON 配置；可选择本机串口输出原始 RTCM。")) : QString());
     }
     state_->rtk_config_dialog_->setFontScale(state_->font_scale_percent_);
     state_->rtk_config_dialog_->setEnglish(state_->is_english_);
@@ -810,7 +866,9 @@ void MainWindow::onConfigureEpsilonRtcmPortClicked()
         if(!prepareEpsilonSettingsOperation(device))return;
         VaporView::EpsilonRtcmInputOperation operation;
         operation.device_port_index=state_->epsilon_config_panel_?state_->epsilon_config_panel_->rtcmDevicePortIndex():2;
-        operation.forward_baud=state_->rtk_config_dialog_->fpgaRtcmBaud();operation.forward_port=QStringLiteral("FPGA RS422");
+        operation.forward_baud=state_->rtk_config_dialog_->fpgaRtcmBaud();
+        operation.forward_port = isRemoteSkyMode() ? state_->rtk_config_dialog_->selectedOutputPort() : QStringLiteral("FPGA RS422");
+        if (operation.forward_port.isEmpty()) return;
         state_->epsilon_device_session_->configureRtcmInput(operation,device);return;
     }
     if (isUiTestMode())

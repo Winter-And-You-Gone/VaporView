@@ -196,8 +196,13 @@ int main(int argc, char **argv)
         config.epsilon_rtcm.enabled = true;
         config.epsilon_rtcm.forward_port = QStringLiteral("test-rtcm");
         config.epsilon_rtcm.baud_rate = 115200;
+        config.sensor_transport_path = SensorTransportPath::FpgaRelay;
         manager.loadConfig(config);
-        require(manager.receiveRtcmCorrectionData("abcd"), "enqueue first failure before owner runs");
+        require(manager.receiveRtcmCorrectionData("abcd") && SkyRtcmWriterTestAccess::started(manager),
+                "FPGA uses the independent RTCM writer before owner runs");
+        config.epsilon.enabled = !config.epsilon.enabled;
+        require(manager.applyConfig(config).json.value("success").toBool() && SkyRtcmWriterTestAccess::started(manager),
+                "unrelated FPGA configuration preserves the running RTCM writer");
         QElapsedTimer timer; timer.start();
         while (manager.rtcmCorrectionStats().dropped_chunks == 0 && timer.elapsed() < 3000) QThread::msleep(1);
         require(manager.rtcmCorrectionStats().dropped_chunks == 1, "first failure processed");

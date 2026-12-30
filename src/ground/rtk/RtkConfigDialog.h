@@ -66,7 +66,12 @@ public:
     void setEpsilonMainAntennaLeverArmApplier(EpsilonLeverArmApplier applier);
     std::array<double,3> mainAntennaLeverArm() const;
     using RtcmCorrectionSink = std::function<bool(const QByteArray&)>;
-    void setRtcmCorrectionSink(RtcmCorrectionSink sink, const QString& label);
+    void setRtcmCorrectionSink(RtcmCorrectionSink sink, const QString& label, bool remoteFpga = false);
+    using SkyPortCompletion = std::function<void(QString)>;
+    using SkyPortApply = std::function<void(QString, int, SkyPortCompletion)>;
+    void setSkyOutputPorts(QStringList ports, const QString& preferred, int baud,
+                           std::function<void()> refresh, SkyPortApply apply);
+    QString selectedOutputPort() const;
     void setRecordingSessionProvider(std::function<QString()> provider);
     QString rtcmCorrelationId() const;
     int fpgaRtcmTarget() const;
@@ -244,6 +249,16 @@ private:
     int combination_navigation_top_inset_ = 0;
     std::unique_ptr<RtkStreamService> rtk_service_;
     QString rtcm_correlation_id_;
+    void startStream();
+    bool usesFpgaPosition() const;
+    bool remote_fpga_ = false;
+    QStringList sky_ports_;
+    QString sky_preferred_;
+    int sky_baud_ = 0;
+    std::function<void()> refresh_sky_ports_;
+    SkyPortApply apply_sky_port_;
+    quint64 sky_start_generation_ = 0;
+    bool waiting_for_sky_ = false;
     bool rtcm_starting_ = false;
     bool rtcm_start_cancelled_ = false;
     QString rtcm_cancel_session_id_;

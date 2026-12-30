@@ -3008,9 +3008,11 @@ void RtkConfigDialog::saveSettings()
     VaporView::setPersistentSetting(settings, QStringLiteral("main_antenna_lever_x_m"), main_antenna_lever_x_edit_->text());
     VaporView::setPersistentSetting(settings, QStringLiteral("main_antenna_lever_y_m"), main_antenna_lever_y_edit_->text());
     VaporView::setPersistentSetting(settings, QStringLiteral("main_antenna_lever_z_m"), main_antenna_lever_z_edit_->text());
-    const QString savedOutputPort = usesCorrectionSink() ? QString() : selectedSerialPortText(output_port_combo_);
-    VaporView::rememberSerialPort(savedOutputPort);
-    VaporView::setPersistentSetting(settings, QStringLiteral("output_port"), savedOutputPort);
+    if (!remote_fpga_) {
+        const QString savedOutputPort = usesCorrectionSink() ? QString() : selectedOutputPort();
+        VaporView::rememberSerialPort(savedOutputPort);
+        VaporView::setPersistentSetting(settings, QStringLiteral("output_port"), savedOutputPort);
+    }
     VaporView::setPersistentSetting(settings, QStringLiteral("gga_source"), savedGgaSourceValue());
     const QString savedGgaPort = isMainGgaSourceSelected() ? QString() : ggaPortName();
     VaporView::rememberSerialPort(savedGgaPort);
@@ -3045,6 +3047,7 @@ void RtkConfigDialog::saveMountpointSetting(const QString& mountpoint)
 
 void RtkConfigDialog::setPreferredOutputPortAndBaud(const QString& portName, const QString& baudText)
 {
+    if (remote_fpga_) return;
     refreshPortCombos();
     if (output_port_combo_)
     {
@@ -3095,20 +3098,52 @@ void RtkConfigDialog::setEpsilonMainAntennaLeverArmApplier(EpsilonLeverArmApplie
     epsilon_main_antenna_lever_arm_applier_ = std::move(applier);
 }
 
-void RtkConfigDialog::setRtcmCorrectionSink(RtcmCorrectionSink sink, const QString& label)
+QString RtkConfigDialog::selectedOutputPort() const
 {
-    if(bool(sink)==bool(rtcm_correction_sink_) && label.trimmed()==rtcm_correction_sink_label_)return;
-    if (is_running_ || rtcm_starting_)
+    return selectedSerialPortText(output_port_combo_);
+}
+
+bool RtkConfigDialog::usesFpgaPosition() const
+{
+    return remote_fpga_ || rtcm_correction_sink_label_ == "FPGA";
+}
+
+void RtkConfigDialog::setSkyOutputPorts(QStringList ports, const QString& preferred, int baud,
+                                        std::function<void()> refresh, SkyPortApply apply)
+{
+    refresh_sky_ports_ = std::move(refresh);
+    apply_sky_port_ = std::move(apply);
+    sky_ports_ = std::move(ports);
+    if (is_running_ || waiting_for_sky_ || rtcm_starting_) return;
+    if (sky_preferred_ != preferred || sky_baud_ != baud) {
+        sky_preferred_ = preferred;
+        sky_baud_ = baud;
+        output_port_combo_->setEditText(preferred);
+        VaporView::setSerialBaudRateComboText(baudrate_combo_, QString::number(baud));
+    }
+    refreshPortCombos();
+    updateButtonStates();
+}
+
+void RtkConfigDialog::setRtcmCorrectionSink(RtcmCorrectionSink sink, const QString& label, bool remoteFpga)
+{
+    if (remoteFpga == remote_fpga_ && bool(sink) == bool(rtcm_correction_sink_) &&
+        label.trimmed() == rtcm_correction_sink_label_) return;
+    if (is_running_ || rtcm_starting_ || waiting_for_sky_)
     {
         onStopClicked();
     }
     if (gga_monitor_enabled_) stopGgaMonitor();
     // Never inherit a PC or Sky endpoint when entering FPGA mode.
-    if (label.trimmed() == "FPGA")
+    if (remote_fpga_ || remoteFpga || label.trimmed() == "FPGA")
     {
         const QSignalBlocker blocker(output_port_combo_);
         output_port_combo_->clear();
     }
+    remote_fpga_ = remoteFpga;
+    sky_ports_.clear();
+    sky_preferred_.clear();
+    sky_baud_ = 0;
     rtcm_correction_sink_ = std::move(sink);
     rtcm_correction_sink_label_ = label.trimmed();
     refreshPortCombos();
@@ -3236,7 +3271,7 @@ bool RtkConfigDialog::buildRtkStreamConfig(RtkStreamConfig *config,
     const VaporView::EpsilonData epsilonData = epsilon_data_provider_
         ? epsilon_data_provider_()
         : VaporView::EpsilonData();
-    const bool hasEpsilonPosition = isUsableEpsilonNmeaPosition(epsilonData, rtcm_correction_sink_label_ == "FPGA");
+    const bool hasEpsilonPosition = isUsableEpsilonNmeaPosition(epsilonData, usesFpgaPosition());
 
     if (mountpoint.isEmpty())
     {
@@ -3304,7 +3339,7 @@ bool RtkConfigDialog::buildRtkStreamConfig(RtkStreamConfig *config,
         config->baudrate = baudrate;
         config->timeoutMs = timeout;
         config->reconnectMs = reconnect;
-        config->relayBack = rtcm_correction_sink_label_ == "FPGA" ? 0 : 1;
+        config->relayBack = usesFpgaPosition() ? 0 : 1;
         config->sendNmeaGga = hasEpsilonPosition;
         config->nmeaGgaCycleMs = kGgaSendCycleMs;
         config->nmeaLatitudeDeg = epsilonData.latitude_deg;
@@ -3337,7 +3372,7 @@ bool RtkConfigDialog::buildRtkStreamConfig(RtkStreamConfig *config,
             const QString serialUrl = QString("serial://%1:%2:8:n:1:off")
                 .arg(outputPort)
                 .arg(baudrate);
-            const QString ggaSource = rtcm_correction_sink_label_ == "FPGA"
+            const QString ggaSource = usesFpgaPosition()
                 ? textFor("GGA source: EPSILON via FPGA", "GGA 来源: FPGA 中继的 EPSILON 定位")
                 : hasEpsilonPosition
                 ? textFor("GGA source: EPSILON main-port position [%1, %2, %3 m] at 1 Hz",
@@ -3366,9 +3401,13 @@ bool RtkConfigDialog::buildRtkStreamConfig(RtkStreamConfig *config,
 
 void RtkConfigDialog::setTransportSupported(bool supported, const QString& reason)
 {
+    if (remote_fpga_ && transport_supported_ && !supported) {
+        sky_ports_.clear();
+        output_port_combo_->clear();
+    }
     transport_supported_ = supported; transport_unavailable_reason_ = reason;
     if (!outputSupported()) {
-        if (is_running_ || rtcm_starting_) onStopClicked();
+        if (is_running_ || rtcm_starting_ || waiting_for_sky_) onStopClicked();
         stopGgaMonitor();
     }
     refreshPortCombos();
@@ -3380,11 +3419,12 @@ void RtkConfigDialog::updateButtonStates()
     const bool busy = isBackgroundTaskRunning();
     const bool usingCorrectionSink = static_cast<bool>(rtcm_correction_sink_);
     const bool fpga = rtcm_correction_sink_label_ == "FPGA";
-    const bool canSelectOutput = !is_running_ && !busy && (fpga || !usingCorrectionSink);
-    output_port_combo_->setEnabled(canSelectOutput && (fpga || transport_supported_));
-    start_btn_->setEnabled(outputSupported() && !is_running_ && !busy);
+    const bool canSelectOutput = !is_running_ && !waiting_for_sky_ && !busy && (remote_fpga_ || fpga || !usingCorrectionSink);
+    baudrate_combo_->setEnabled(!remote_fpga_ || canSelectOutput);
+    output_port_combo_->setEnabled(canSelectOutput && (remote_fpga_ || fpga || transport_supported_));
+    start_btn_->setEnabled(outputSupported() && !is_running_ && !waiting_for_sky_ && !busy);
     start_btn_->setToolTip(outputSupported() ? QString() : transport_unavailable_reason_);
-    stop_btn_->setEnabled(is_running_ && !busy);
+    stop_btn_->setEnabled(waiting_for_sky_ || (is_running_ && !busy));
     test_btn_->setEnabled(transport_supported_ && !is_running_ && !busy);
     apply_main_antenna_lever_btn_->setEnabled(transport_supported_ && !is_running_ && !busy);
     test_btn_->setToolTip(transport_unavailable_reason_);
@@ -3394,13 +3434,18 @@ void RtkConfigDialog::updateButtonStates()
     auto_detect_ports_btn_->setEnabled(transport_supported_ && !busy && !usingCorrectionSink);
     // FPGA generates GGA from EPSILON telemetry without opening a PC serial port.
     gga_toggle_btn_->setEnabled(transport_supported_ && !busy &&
-                                (!usingCorrectionSink || rtcm_correction_sink_label_ == "FPGA"));
+                                (!usingCorrectionSink || usesFpgaPosition()));
     if (!is_running_)
     {
         updateStreamStatusFields();
     }
 
-    if (busy)
+    if (waiting_for_sky_)
+    {
+        setServiceStatus(textFor("Status: Waiting for Sky RTCM configuration", "状态：等待天空端确认 RTCM 配置"),
+                         QStringLiteral("timer"), AppThemeColor::Warning);
+    }
+    else if (busy)
     {
         const QString busyText = fetch_mountpoints_in_progress_.load()
             ? textFor("Status: Fetching mountpoints", "状态: 正在获取挂载点")
@@ -3499,7 +3544,7 @@ void RtkConfigDialog::onRtkStatusTimer()
         const VaporView::EpsilonData data = epsilon_data_provider_ ? epsilon_data_provider_() : VaporView::EpsilonData();
         const auto age = std::chrono::steady_clock::now() - data.timestamp;
         const bool fresh = age >= std::chrono::steady_clock::duration::zero() && age <= std::chrono::seconds(3);
-        rtk_service_->updateNmeaPosition(isUsableEpsilonNmeaPosition(data, rtcm_correction_sink_label_ == "FPGA") && fresh,
+        rtk_service_->updateNmeaPosition(isUsableEpsilonNmeaPosition(data, usesFpgaPosition()) && fresh,
                                         data.latitude_deg, data.longitude_deg, data.height_m);
     }
     pollRtkServiceStatus();
@@ -3883,7 +3928,7 @@ void RtkConfigDialog::pollMainGgaSource()
     }
 
     const VaporView::EpsilonData epsilonData = epsilon_data_provider_();
-    const bool fpga = rtcm_correction_sink_label_ == "FPGA";
+    const bool fpga = usesFpgaPosition();
     if (!isUsableEpsilonNmeaPosition(epsilonData, fpga))
     {
         appendGgaWaitingLog(fpga
@@ -3941,7 +3986,7 @@ void RtkConfigDialog::onGgaToggleClicked()
 
 bool RtkConfigDialog::sendReceiverCommands(const QStringList& commands, QString *errorMessage)
 {
-    const QString outputPort = selectedSerialPortText(output_port_combo_);
+    const QString outputPort = remote_fpga_ ? QString() : selectedOutputPort();
     if (outputPort.isEmpty())
     {
         if (errorMessage)
@@ -4487,8 +4532,20 @@ void RtkConfigDialog::refreshPortCombos()
     {
         const QSignalBlocker blocker(output_port_combo_);
         output_port_combo_->clear();
-        output_port_combo_->lineEdit()->setReadOnly(usingCorrectionSink);
-        if (usingCorrectionSink && !fpga)
+        output_port_combo_->lineEdit()->setReadOnly(usingCorrectionSink && !remote_fpga_);
+        if (remote_fpga_)
+        {
+            output_port_combo_->addItem(textFor("-- Select --", "未选择"));
+            for (const auto& port : sky_ports_) output_port_combo_->addItem(port, port);
+            if (!currentOutput.isEmpty() && !sky_ports_.contains(currentOutput))
+                output_port_combo_->addItem(currentOutput, currentOutput);
+            output_port_combo_->setCurrentIndex(currentOutput.isEmpty() ? 0 : output_port_combo_->findText(currentOutput));
+            output_port_combo_->setToolTip(textFor(
+                "Remote FPGA: Ground downloads RTCM over NTRIP and sends it via telemetry to Sky. Sky writes it to EPSILON through this industrial PC serial port.",
+                "远程 FPGA 模式：地面端联网拉取 NTRIP RTCM，经天地链路发给天空端，由天空端工控机通过所选串口写入 EPSILON。"));
+            output_port_combo_->setAccessibleDescription(output_port_combo_->toolTip());
+        }
+        else if (usingCorrectionSink && !fpga)
         {
             const QString sinkLabel = rtcm_correction_sink_label_.isEmpty()
                 ? QStringLiteral("Remote Sky")
@@ -4589,6 +4646,11 @@ QStringList RtkConfigDialog::getAvailablePorts() const
 
 void RtkConfigDialog::onRefreshPortsClicked()
 {
+    if (remote_fpga_) {
+        const auto refresh = refresh_sky_ports_;
+        if (refresh) refresh();
+        return;
+    }
     refreshPortCombos();
     updateButtonStates();
     appendLog(textFor("Ports refreshed: %1 found", "串口已刷新: 发现 %1 个").arg(getAvailablePorts().size()));
@@ -4596,7 +4658,7 @@ void RtkConfigDialog::onRefreshPortsClicked()
 
 void RtkConfigDialog::onAutoDetectPortsClicked()
 {
-    if (!transport_supported_) return;
+    if (remote_fpga_ || !transport_supported_) return;
     if (ui_test_mode_)
     {
         refreshPortCombos();
@@ -4868,7 +4930,46 @@ void RtkConfigDialog::onFetchMountpointsClicked()
 
 void RtkConfigDialog::onStartClicked()
 {
-    if (!outputSupported() || is_running_ || rtcm_starting_) return;
+    if (!outputSupported() || is_running_ || rtcm_starting_ || waiting_for_sky_) return;
+    if (!remote_fpga_) {
+        startStream();
+        return;
+    }
+    const auto baud = VaporView::serialBaudRateComboValue(baudrate_combo_);
+    const QString port = selectedOutputPort();
+    if (!baud || *baud <= 0 || port.isEmpty() || !apply_sky_port_) {
+        appendLog(textFor("Select a Sky serial port and enter a positive baud rate.",
+                          "请选择天空端工控机串口并输入正整数波特率。"));
+        return;
+    }
+    QString validationError;
+    if (!ui_test_mode_ && !buildRtkStreamConfig(nullptr, nullptr, &validationError, false)) {
+        appendLog(validationError);
+        return;
+    }
+    waiting_for_sky_ = true;
+    const auto generation = ++sky_start_generation_;
+    updateButtonStates();
+    appendLog(textFor("Waiting for Sky to confirm the RTCM port...", "正在等待天空端确认 RTCM 串口配置…"));
+    auto finish = [guard = QPointer<RtkConfigDialog>(this), generation](QString error) {
+        if (!guard || !guard->waiting_for_sky_ || guard->sky_start_generation_ != generation) return;
+        guard->waiting_for_sky_ = false;
+        guard->updateButtonStates();
+        if (!error.isEmpty()) {
+            guard->appendLog(guard->textFor("Sky RTCM configuration failed: %1", "天空端 RTCM 配置失败：%1").arg(error));
+            return;
+        }
+        guard->startStream();
+    };
+    QTimer::singleShot(32000, this, [this, finish] {
+        finish(textFor("Sky confirmation timed out.", "等待天空端确认超时。"));
+    });
+    const auto apply = apply_sky_port_;
+    apply(port, *baud, std::move(finish));
+}
+
+void RtkConfigDialog::startStream()
+{
     QScopedValueRollback<bool> starting(rtcm_starting_, true);
     rtcm_start_cancelled_ = false;
     rtcm_cancel_session_id_.clear();
@@ -4929,7 +5030,9 @@ void RtkConfigDialog::onStartClicked()
             QMessageBox::warning(this, textFor("Error", "错误"), sinkError);
             return;
         }
-        description = textFor("Embedded RTK stream: NTRIP -> Remote Sky RTCM sink (%1)",
+        description = remote_fpga_
+            ? textFor("NTRIP -> telemetry -> Sky serial port %1 -> EPSILON", "NTRIP → 天地链路 → 天空端串口 %1 → EPSILON").arg(selectedOutputPort())
+            : textFor("Embedded RTK stream: NTRIP -> Remote Sky RTCM sink (%1)",
                               "内嵌 RTK 流服务: NTRIP -> 天空端 RTCM 接收端（%1）")
             .arg(config.outputPort);
     }
@@ -4938,7 +5041,7 @@ void RtkConfigDialog::onStartClicked()
     if (cancelStart()) return;
     appendLog(description);
     if (cancelStart()) return;
-    if (rtcm_correction_sink_label_ == "FPGA")
+    if (usesFpgaPosition())
     {
         appendLog(config.sendNmeaGga
             ? textFor("Generating NTRIP GGA from the FPGA EPSILON position.",
@@ -4990,6 +5093,12 @@ void RtkConfigDialog::onStartClicked()
 
 void RtkConfigDialog::onStopClicked()
 {
+    if (waiting_for_sky_) {
+        waiting_for_sky_ = false;
+        updateButtonStates();
+        appendLog(textFor("RTK startup cancelled.", "已取消启动 RTK。"));
+        return;
+    }
     if (rtcm_starting_ && !is_running_)
     {
         if (!rtcm_start_cancelled_)
@@ -5465,7 +5574,7 @@ bool RtkConfigDialog::isRunning() const
 
 bool RtkConfigDialog::hasActiveExternalOperation() const
 {
-    return is_running_ || gga_monitor_enabled_ || isBackgroundTaskRunning();
+    return is_running_ || waiting_for_sky_ || gga_monitor_enabled_ || isBackgroundTaskRunning();
 }
 
 void RtkConfigDialog::setUiTestMode(bool enabled)

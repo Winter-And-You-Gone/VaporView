@@ -115,6 +115,8 @@ struct MainWindowRtcmTestAccess
 class RtkStatusLogTestAccess
 {
 public:
+    static bool sendCorrection(RtkConfigDialog& dialog, const QByteArray& bytes)
+    { return dialog.rtcm_correction_sink_ && dialog.rtcm_correction_sink_(bytes); }
     static bool hasGgaRate(const RtkConfigDialog& dialog)
     { return dialog.gga_frequency_label_->text().section(' ', 0, 0).toDouble() > 0.0; }
     static bool config(RtkConfigDialog& dialog, RtkStreamConfig& config)
@@ -586,6 +588,73 @@ static void verifyCardMargins(MainWindow &window,FpgaControlPage *page,int scale
     page->setUiTestState(false);
     parameterTabs->setCurrentIndex(originalParameterTab); tabs->setCurrentIndex(originalTab); window.resize(originalSize); processFor(50);
 }
+static void remoteFpgaRtcm()
+{
+    using namespace VaporView;
+    TcpTelemetryLink server;
+    require(server.listen("127.0.0.1", 0), "Sky RTCM fixture listens");
+    MainWindow window;
+    QMetaObject::invokeMethod(&window, "onDataSourceModeChanged", Q_ARG(int, 1));
+    auto& state = MainWindowRtcmTestAccess::state(window);
+    auto *remote = window.testRemoteSkyController();
+    auto *dialog = state.rtk_config_dialog_;
+    auto *output = dialog->findChild<QComboBox *>("rtkOutputPortCombo");
+    auto *refresh = dialog->findChild<QPushButton *>("rtkRefreshPortsButton");
+    auto *start = dialog->findChild<QPushButton *>("rtkStartButton");
+    auto *stop = dialog->findChild<QPushButton *>("rtkStopButton");
+    auto sky = SkyConfig::defaults();
+    sky.sensor_transport_path = SensorTransportPath::FpgaRelay;
+    sky.epsilon_rtcm.forward_port = "SKY-COM1";
+    sky.epsilon_rtcm.baud_rate = 230400;
+    TelemetryCodec decoder, encoder;
+    quint16 sequence = 1;
+    int reads = 0;
+    QByteArray correction;
+    QJsonObject applied;
+    const auto send = [&](MsgType type, const QByteArray& payload) {
+        const auto frame = encoder.encodeFrame(type, payload, sequence++, 1);
+        require(server.writeBytes(frame) == frame.size(), "Sky RTCM fixture sends response");
+    };
+    QObject::connect(&server, &TelemetryLink::bytesReceived, &window, [&](const QByteArray& bytes) {
+        for (const auto& frame : decoder.feedBytes(bytes)) {
+            if (frame.type == MsgType::RtcmCorrectionData)
+                TelemetryCodec::parseRtcmCorrectionData(frame.payload, correction);
+            CommandMessage command;
+            if (frame.type != MsgType::Command || !TelemetryCodec::parseCommand(frame.payload, command)) continue;
+            if (command.command_id == CommandId::SetSkyConfig)
+                applied = QJsonDocument::fromJson(command.payload).object();
+            if (command.command_id != CommandId::GetSkyConfig) continue;
+            ++reads;
+            CommandAck ack;
+            ack.command_id = command.command_id;
+            ack.command_seq = command.command_seq;
+            send(MsgType::CommandAck, TelemetryCodec::serializeCommandAck(ack));
+            auto wire = sky.toJson();
+            wire["available_serial_ports"] = QJsonArray{"SKY-COM1", "SKY-COM2"};
+            send(MsgType::SkyConfig, QJsonDocument(wire).toJson(QJsonDocument::Compact));
+        }
+    });
+    require(remote->openTcp("127.0.0.1", server.localPort()) && waitUntil([&] { return remote->isOpen(); }), "Sky RTCM connected");
+    refresh->click();
+    require(waitUntil([&] { return reads && output->currentText() == "SKY-COM1"; }) &&
+            output->count() == 3 && output->findText("SKY-COM2") > 0 && start->isEnabled(),
+            "Sky port refresh works without mailbox support");
+    dialog->findChild<QLineEdit *>("rtkServerEdit")->setText("localhost");
+    dialog->findChild<QComboBox *>("rtkMountpointCombo")->setEditText("AUTO");
+    output->setCurrentText("SKY-COM2");
+    start->click();
+    sky.epsilon_rtcm.enabled = true;
+    sky.epsilon_rtcm.forward_port = "SKY-COM2";
+    require(waitUntil([&] { return !applied.isEmpty(); }) && applied == sky.toJson() && !dialog->isRunning(),
+            "RTK waits for the Sky configuration with only the RTCM endpoint changed");
+    stop->click();
+    window.testInjectRemoteSkyApplyResult({{"success", true}});
+    require(!dialog->isRunning() && RtkStatusLogTestAccess::sendCorrection(*dialog, "rtcm") &&
+            waitUntil([&] { return correction == "rtcm"; }) && state.fpga_rtcm_queue_.isEmpty(),
+            "remote FPGA sink uses telemetry and never queues a mailbox write");
+    remote->close();
+}
+
 static void remotePageRouting()
 {
     using namespace VaporView;
@@ -4776,6 +4845,7 @@ int main(int argc,char **argv)
     }
     QElapsedTimer phases;phases.start();
     const auto phase=[&](const char *name) { std::cout<<"FPGA_TEST_PHASE elapsed_ms="<<phases.elapsed()<<" phase="<<name<<std::endl; };
+    phase("remote_fpga_rtcm");remoteFpgaRtcm();
     phase("epsilon_packets");epsilonMixedPacketPresentation();
     phase("initial_window");
     const auto standardFont=app.font();

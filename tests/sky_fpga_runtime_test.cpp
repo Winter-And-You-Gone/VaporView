@@ -1521,7 +1521,36 @@ int main(int argc,char **argv)
     require(manager.fpgaStatus().value("ready").toBool()&&selectionWire->openCount.load()==1&&
         manager.config().fpga.configuration.pressureSource==0x40,
         "legacy pressure selection is ignored and preserves the active FPGA USB session");
-    require(!manager.receiveRtcmCorrectionData("rtcm",&error) && error==CommandErrorCode::UnknownCommand,"FPGA topology refuses unsupported independent RTCM serial path");
+    auto rtcmConfig = manager.config();
+    rtcmConfig.epsilon_rtcm.enabled = false;
+    rtcmConfig.epsilon_rtcm.forward_port.clear();
+    require(manager.applyConfig(rtcmConfig).json.value("success").toBool() &&
+            !manager.receiveRtcmCorrectionData("rtcm", &error) && error == CommandErrorCode::ConfigInvalid,
+            "FPGA requires a configured Sky RTCM port");
+    rtcmConfig.epsilon_rtcm.enabled = true;
+    rtcmConfig.epsilon_rtcm.forward_port = "SKY-COM1";
+    rtcmConfig.epsilon_rtcm.baud_rate = 230400;
+    require(manager.applyConfig(rtcmConfig).json.value("success").toBool() &&
+            manager.fpgaStatus().value("ready").toBool() && selectionWire->openCount.load() == 1,
+            "RTCM changes preserve FPGA acquisition");
+    manager.setSimulateData(true);
+    require(manager.receiveRtcmCorrectionData("rtcm", &error) && error == CommandErrorCode::Ok &&
+            manager.rtcmCorrectionStats().chunks_received == 2 && manager.rtcmCorrectionStats().dropped_chunks == 1,
+            "FPGA counts rejected and forwarded Sky RTCM chunks");
+    CommandMessage readPorts;
+    readPorts.command_id = CommandId::GetSkyConfig;
+    readPorts.command_seq = 125;
+    readPorts.correlation_id = "sky-ports";
+    readPorts.config_result_context_requested = true;
+    SkyCommandResult portsResult;
+    runtime.submitCommand(readPorts, [&](const SkyCommandResult& result) { portsResult = result; }, "ipc-A");
+    waitUntil([&] { return portsResult.send_sky_config; }, "GetSkyConfig returns a configuration");
+    QJsonObject wireConfig;
+    QString portCorrelation;
+    quint16 portSequence = 0;
+    require(TelemetryCodec::parseSkyConfigContext(portsResult.sky_config_context, wireConfig, portCorrelation, portSequence) &&
+            wireConfig.take("available_serial_ports").isArray() && wireConfig == runtime.currentConfig().toJson() &&
+            runtime.currentStatus().rtcm_forward_enabled, "Sky reports transient ports without changing configuration equality");
     require(!manager.connectDevice(SkyDeviceId::Epsilon,&error),"FPGA topology blocks direct sensor collector");
     require(telemetryPort!=0,"ephemeral telemetry port reported");
     QTcpSocket radio;TelemetryCodec radioCodec;int acknowledgements=0;

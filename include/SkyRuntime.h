@@ -137,6 +137,7 @@ private:
     void sendFrame(MsgType type, const QByteArray& payload);
     void sendLinkFrame(MsgType type, const QByteArray& payload);
     void sendAck(const CommandAck& ack);
+    QJsonObject skyConfigWireJson() const;
     void sendSkyConfig();
     void sendSkyConfigApplyResult(const QJsonObject& result);
     bool startSerialPortDetection();

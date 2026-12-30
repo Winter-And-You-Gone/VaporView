@@ -1200,7 +1200,7 @@ ApplyConfigResult SkyDeviceManager::applyConfig(const SkyConfig& requestedConfig
         if (oldConfig.fpga.configuration.pressureSource != newConfig.fpga.configuration.pressureSource) {
             latest_ptb_ = {}; invalidateDeviceData(SkyDeviceId::Ptb);
         }
-        stopRtcmWriter();
+        if (diff.epsilon_rtcm_changed || diff.sensor_transport_path_changed) stopRtcmWriter();
         // Persist desired config only; hardware writes require the verified asynchronous FPGA operation.
         result.json = {{"success",true},
                        {"fpga_pending",newConfig.fpga.enabled},
@@ -1798,11 +1798,6 @@ bool SkyDeviceManager::receiveRtcmCorrectionData(
     const QByteArray& data,
     CommandErrorCode *errorCode)
 {
-    if (config_.sensor_transport_path == SensorTransportPath::FpgaRelay) {
-        rtcm_correction_dropped_bytes_.fetch_add(static_cast<quint64>(data.size()));
-        rtcm_correction_dropped_chunks_.fetch_add(1);
-        if (errorCode) *errorCode = CommandErrorCode::UnknownCommand; return false;
-    }
     if (data.isEmpty() || data.size() > kMaxRtcmCorrectionPayloadBytes)
     {
         if (errorCode) *errorCode = CommandErrorCode::InvalidPayload;
@@ -1813,18 +1808,19 @@ bool SkyDeviceManager::receiveRtcmCorrectionData(
     rtcm_correction_bytes_received_.fetch_add(static_cast<quint64>(data.size()));
     rtcm_correction_chunks_received_.fetch_add(1);
     rtcm_correction_last_receive_time_us_.store(nowUs());
-    if (simulate_data_)
-    {
-        if (errorCode) *errorCode = CommandErrorCode::Ok;
-        return true;
-    }
-    if (!config_.epsilon_rtcm.enabled || config_.epsilon_rtcm.forward_port.trimmed().isEmpty() ||
-        config_.epsilon_rtcm.baud_rate <= 0)
+    const bool requirePort = !simulate_data_ || config_.sensor_transport_path == SensorTransportPath::FpgaRelay;
+    if (requirePort && (!config_.epsilon_rtcm.enabled || config_.epsilon_rtcm.forward_port.trimmed().isEmpty() ||
+                        config_.epsilon_rtcm.baud_rate <= 0))
     {
         rtcm_correction_dropped_bytes_.fetch_add(static_cast<quint64>(data.size()));
         rtcm_correction_dropped_chunks_.fetch_add(1);
         if (errorCode) *errorCode = CommandErrorCode::ConfigInvalid;
         return false;
+    }
+    if (simulate_data_)
+    {
+        if (errorCode) *errorCode = CommandErrorCode::Ok;
+        return true;
     }
     if (!rtcm_writer_thread_.joinable()) startRtcmWriter();
     const auto push = pending_rtcm_corrections_.push(data, static_cast<quint64>(data.size()));

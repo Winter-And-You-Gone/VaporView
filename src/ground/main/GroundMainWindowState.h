@@ -221,6 +221,8 @@ struct MainWindowState
 {
     Navigation::SatelliteSignalFeed satellite_signals_;
     Devices::RemoteConfigSession remote_config_session_;
+    QStringList remote_sky_serial_ports_;
+    std::function<void(QString)> remote_rtcm_apply_completion_;
     quint16 virtual_fpga_port_ = 0;
     Devices::FpgaControlSession fpga_session_;
     quint32 fpga_extensions_=0;

@@ -1073,6 +1073,8 @@ void MainWindow::updateConfigCardHeightForSourceMode()
 void MainWindow::clearRemoteSkyDataUi()
 {
     state_->remote_sky_controller_->reset();
+    state_->remote_sky_serial_ports_.clear();
+    if (isRemoteSkyMode()) syncRtkConfigPageState();
     if (state_->ai8_device_session_)
     {
         state_->ai8_device_session_->setRemoteAvailable(false);
@@ -1158,6 +1160,9 @@ void MainWindow::markRemoteSkyLinkClosed()
     state_->remote_config_session_.applyGeneration = 0;
     state_->remote_config_session_.earlyApplyResult.reset();
     state_->remote_config_session_.applyReadbackTarget.reset();
+    state_->remote_sky_serial_ports_.clear();
+    state_->remote_rtcm_apply_completion_ = {};
+    syncRtkConfigPageState();
     if (state_->remote_config_session_.loaded)
     {
         setRemoteSkyConfigStatus(state_->is_english_

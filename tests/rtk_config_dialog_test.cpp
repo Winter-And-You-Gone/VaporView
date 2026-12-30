@@ -418,6 +418,50 @@ int main(int argc, char **argv)
     }
 
     {
+        RtkConfigDialog sky(nullptr, false);
+        sky.setUiTestMode(true);
+        sky.setEnglish(true);
+        sky.setPreferredOutputPortAndBaud("UI-TEST-RTK", "115200");
+        sky.setRtcmCorrectionSink([](const QByteArray&) { return true; }, "Remote Sky", true);
+        auto *output = sky.findChild<QComboBox *>("rtkOutputPortCombo");
+        auto *baud = sky.findChild<QComboBox *>("rtkBaudrateCombo");
+        auto *refresh = sky.findChild<QPushButton *>("rtkRefreshPortsButton");
+        auto *start = sky.findChild<QPushButton *>("rtkStartButton");
+        auto *stop = sky.findChild<QPushButton *>("rtkStopButton");
+        sky.setSkyOutputPorts({}, {}, 115200, {}, {});
+        require(output->count() == 1 && sky.selectedOutputPort().isEmpty() && !output->lineEdit()->isReadOnly(),
+                "legacy Sky without a port list starts with an editable placeholder and no local history");
+        output->setEditText("COM5");
+        require(sky.selectedOutputPort() == "COM5", "legacy Sky port can be entered manually");
+        int reads = 0;
+        RtkConfigDialog::SkyPortCompletion confirm;
+        sky.setSkyOutputPorts({"SKY-COM1", "SKY-COM2"}, "SKY-COM2", 230400, [&] { ++reads; },
+            [&](QString port, int rate, RtkConfigDialog::SkyPortCompletion done) {
+                require(port == "COM5" && rate == 230400, "apply manual Sky port and baud before RTK starts");
+                confirm = std::move(done);
+            });
+        require(output->count() == 3 && output->currentText() == "SKY-COM2" && output->findText("SKY-COM1") > 0 &&
+                output->isEnabled() && !output->lineEdit()->isReadOnly() && baud->currentText() == "230400" &&
+                !sky.findChild<QComboBox *>("rtkGgaPortCombo")->isEnabled(), "only Sky ports and the locked FPGA GGA source appear");
+        refresh->click();
+        require(reads == 1, "refresh requests a Sky read");
+        output->setEditText("COM5");
+        start->click();
+        require(confirm && !sky.isRunning() && stop->isEnabled() && !refresh->isEnabled(), "wait for explicit confirmation");
+        confirm("rejected");
+        require(!sky.isRunning() && start->isEnabled(), "failed sync blocks forwarding");
+        start->click();
+        stop->click();
+        confirm({});
+        require(!sky.isRunning(), "late confirmation cannot start cancelled forwarding");
+        start->click();
+        confirm({});
+        require(sky.isRunning() && !output->isEnabled() && !baud->isEnabled() && !refresh->isEnabled(), "Sky output locked while running");
+        stop->click();
+        require(output->isEnabled() && baud->isEnabled() && refresh->isEnabled(), "Sky output unlocked after stop");
+    }
+
+    {
         RtkConfigDialog remoteSinkDialog(nullptr, false);
         remoteSinkDialog.setRtcmCorrectionSink(
             [](const QByteArray&) { return true; }, QStringLiteral("/dev/ttyRTCM"));

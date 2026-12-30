@@ -20,6 +20,7 @@
 #include <QUuid>
 #include <QFileInfo>
 #include <QJsonArray>
+#include <QSerialPortInfo>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QProcess>
@@ -1082,7 +1083,8 @@ TelemetryStatus SkyRuntime::currentStatus() const
     status.rtcm_observability_version = 1;
     status.rtcm_report_time_us = currentTimestampUs();
     status.rtcm_boot_id = rtcm_boot_id_;
-    status.rtcm_forward_enabled = device_manager_.config().epsilon_rtcm.enabled;
+    const auto& rtcm = device_manager_.config().epsilon_rtcm;
+    status.rtcm_forward_enabled = rtcm.enabled && !rtcm.forward_port.trimmed().isEmpty() && rtcm.baud_rate > 0;
     status.rtcm_link_stream_id = rtcm_link_tracker_.streamId();
     status.rtcm_link_frames_received = rtcm_link_tracker_.received();
     status.rtcm_link_frames_lost = rtcm_link_tracker_.lost();
@@ -1627,7 +1629,7 @@ void SkyRuntime::submitCommand(const CommandMessage& command,
             context.config_result_context_requested && context.config_ack_session_omission_supported;
         if (self && result.send_sky_config && context.config_result_context_requested && !context.correlation_id.isEmpty()) {
             result.sky_config_context = TelemetryCodec::serializeSkyConfigContext(
-                self->currentConfig().toJson(), context.correlation_id, context.command_seq);
+                self->skyConfigWireJson(), context.correlation_id, context.command_seq);
             result.ack.config_result_context_expected = !result.sky_config_context.isEmpty();
         }
         result.device_operation_response.correlation_id = context.correlation_id;
@@ -2949,9 +2951,23 @@ void SkyRuntime::sendAck(const CommandAck& ack)
     sendFrame(MsgType::CommandAck, TelemetryCodec::serializeCommandAck(ack));
 }
 
+QJsonObject SkyRuntime::skyConfigWireJson() const
+{
+    auto object = currentConfig().toJson();
+    QStringList ports;
+    if (!options_.simulate_data && !options_.simulate_fpga) {
+        for (const auto& info : QSerialPortInfo::availablePorts())
+            ports.append(info.portName());
+        ports.removeDuplicates();
+        ports.sort();
+    }
+    object.insert(QStringLiteral("available_serial_ports"), QJsonArray::fromStringList(ports));
+    return object;
+}
+
 void SkyRuntime::sendSkyConfig()
 {
-    sendFrame(MsgType::SkyConfig, QJsonDocument(device_manager_.config().toJson()).toJson(QJsonDocument::Compact));
+    sendFrame(MsgType::SkyConfig, QJsonDocument(skyConfigWireJson()).toJson(QJsonDocument::Compact));
 }
 
 void SkyRuntime::sendSkyConfigApplyResult(const QJsonObject& result)
