@@ -104,6 +104,7 @@ struct MainWindowRtcmTestAccess
     static void applyExternalReading(MainWindow& window, const VaporView::FpgaSensor::Reading& reading)
     { window.applyExternalFpgaReading(reading); }
     static void clearRemote(MainWindow& window) { window.clearRemoteSkyDataUi(); }
+    static void refreshRemote(MainWindow& window) { window.refreshRemoteSkyDataUi(); }
 #ifdef VAPORVIEW_HAS_OSGEARTH
     static bool mapPosition(MainWindow& window) { return window.map3DLiveTelemetrySnapshot().hasPosition; }
 #endif
@@ -649,6 +650,35 @@ static void remoteFpgaRtcm()
             "Sky port refresh works without mailbox support");
     dialog->findChild<QLineEdit *>("rtkServerEdit")->setText("localhost");
     dialog->findChild<QComboBox *>("rtkMountpointCombo")->setEditText("AUTO");
+    send(MsgType::FpgaStatus, FpgaRemote::encodeStatus({{"connected", true}, {"ready", true},
+        {"busy", false}, {"detail", "ready"}, {"configuration", FpgaControlConfig{}.toJson()},
+        {"registers", QJsonObject{{QString::number(0x6204), 1}}}, {"archived_records", "0"}}));
+    TelemetryStatus status;
+    DeviceStatusItem epsilonStatus;
+    epsilonStatus.device_id = SkyDeviceId::Epsilon;
+    epsilonStatus.state = DeviceState::Connected;
+    status.devices.append(epsilonStatus);
+    send(MsgType::TelemetryStatus, TelemetryCodec::serializeTelemetryStatus(status));
+    auto *panel = window.findChild<QWidget *>("epsilonPanel");
+    require(panel, "home EPSILON panel exists");
+    const auto homeValue = [&](const QString& title, const QString& english) -> QLabel * {
+        for (auto *grid : panel->findChildren<QGridLayout *>()) {
+            for (int row = 0; row < grid->rowCount(); ++row) {
+                auto *item = grid->itemAtPosition(row, 0);
+                auto *label = item ? qobject_cast<QLabel *>(item->widget()) : nullptr;
+                if (label && (label->text() == title || label->text() == english)) {
+                    auto *value = grid->itemAtPosition(row, 1);
+                    return value ? qobject_cast<QLabel *>(value->widget()) : nullptr;
+                }
+            }
+        }
+        return nullptr;
+    };
+    auto *fix = homeValue("GNSS状态:", "GNSS Fix:");
+    auto *lat = homeValue("纬度[deg]:", "Latitude [deg]:");
+    auto *lon = homeValue("经度[deg]:", "Longitude [deg]:");
+    auto *height = homeValue("高度[m]:", "Height [m]:");
+    require(fix && lat && lon && height, "home EPSILON position fields exist");
     TelemetryBasic basic;
     basic.validity_flags = BasicHasEpsilonTime | BasicHasGnssQuality | BasicHasRawGnssPosition;
     basic.gnss_fix_code = 3;
@@ -662,6 +692,7 @@ static void remoteFpgaRtcm()
         send(MsgType::TelemetryBasic, TelemetryCodec::serializeBasicTelemetry(basic));
         require(waitUntil([&] { return state.current_remote_epsilon_validity_flags_ == basic.validity_flags; }),
                 "remote relay receives fix flags");
+        MainWindowRtcmTestAccess::refreshRemote(window);
     };
     RtkStreamConfig config;
     const auto sendsGga = [&] {
@@ -669,6 +700,8 @@ static void remoteFpgaRtcm()
         return config.sendNmeaGga;
     };
     sendFix();
+    require(fix->text() == "3D / GNSS" && lat->text() == "31.00000000" &&
+            lon->text() == "121.00000000" && height->text() == "42.000", "home shows remote raw GNSS");
     require(!state.fpga_position_valid_ && sendsGga() && config.nmeaLatitudeDeg == 31 &&
             config.nmeaLongitudeDeg == 121 && config.nmeaHeightM == 42, "remote raw fix enables only GGA and display");
 #ifdef VAPORVIEW_HAS_OSGEARTH
@@ -684,6 +717,16 @@ static void remoteFpgaRtcm()
     basic.validity_flags &= ~BasicHasRawGnssPosition;
     sendFix();
     require(!sendsGga() && !state.fpga_display_position_, "missing remote fix stops GGA");
+    require(fix->text() == "3D" && lat->text() == "--" && lon->text() == "--" && height->text() == "--",
+            "home clears coordinates when only 3D fix quality remains");
+    basic.validity_flags |= BasicHasPosition;
+    basic.latitude_deg = 32;
+    basic.longitude_deg = 122;
+    basic.height_m = 43;
+    sendFix();
+    require(fix->text() == "3D / INS" && lat->text() == "32.00000000" &&
+            lon->text() == "122.00000000" && height->text() == "43.000", "home shows remote INS position");
+    basic.validity_flags &= ~BasicHasPosition;
     basic.validity_flags |= BasicHasRawGnssPosition;
     sendFix();
     output->setCurrentText("SKY-COM2");

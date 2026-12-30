@@ -1150,6 +1150,9 @@ void MainWindow::markRemoteSkyLinkClosed()
     state_->remote_connect_devices_pending_ = false;
     state_->fpga_home_connect_queue_.clear();
     state_->remote_sky_controller_->markLinkClosed();
+    state_->fpga_position_valid_ = false;
+    state_->fpga_position_time_ = {};
+    state_->fpga_display_position_.reset();
     state_->remote_serial_detection_pending_ = false;
     state_->port_detection_in_progress_ = false;
     state_->remote_serial_detection_seq_ = 0;
@@ -2625,7 +2628,9 @@ void MainWindow::refreshRemoteSkyDataUi()
             panelRates.hc2aHz = homeFpgaSensorRate(VaporView::SkyDeviceId::Hc2a);
             panelRates.lidarHz = homeFpgaSensorRate(VaporView::SkyDeviceId::Lidar);
         }
-        state_->device_panel_coordinator_->updateEnvironmentData(epsilon, ptb, hc2a, lidar);
+        state_->device_panel_coordinator_->updateEnvironmentData(
+            epsilon, ptb, hc2a, lidar,
+            isFpgaRelayPath() && state_->fpga_display_position_ ? &*state_->fpga_display_position_ : nullptr);
         state_->device_panel_coordinator_->updateTemperatureData(state_->current_temperature_controller_);
         state_->device_panel_coordinator_->updateRates(panelRates);
     }

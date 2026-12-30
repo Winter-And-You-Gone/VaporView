@@ -75,6 +75,12 @@ RemoteEpsilonTelemetry decodeRemoteEpsilonTelemetry(
     RemoteEpsilonTelemetry result;
     result.data = VaporView::EpsilonData();
     const double unknown = std::numeric_limits<double>::quiet_NaN();
+    result.data.latitude_deg = unknown;
+    result.data.longitude_deg = unknown;
+    result.data.height_m = unknown;
+    result.data.ecef_x_m = unknown;
+    result.data.ecef_y_m = unknown;
+    result.data.ecef_z_m = unknown;
     result.data.vel_n_mps = unknown;
     result.data.vel_e_mps = unknown;
     result.data.vel_d_mps = unknown;

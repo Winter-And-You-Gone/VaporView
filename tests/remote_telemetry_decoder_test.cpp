@@ -83,8 +83,21 @@ int main(int argc, char** argv)
     const auto ecefDecoded = VaporView::Ground::decodeRemoteEpsilonTelemetry(
         ecefOnly, std::chrono::steady_clock::time_point{});
     require(ecefDecoded.available && !ecefDecoded.hasPosition &&
+                std::isnan(ecefDecoded.data.latitude_deg) && std::isnan(ecefDecoded.data.longitude_deg) &&
+                std::isnan(ecefDecoded.data.height_m) &&
                 ecefDecoded.data.ecef_x_m == ecefOnly.ecef_x_m,
             "ECEF-only telemetry remains available without inventing LLH");
+
+    VaporView::TelemetryBasic fixOnly;
+    fixOnly.validity_flags = VaporView::BasicHasEpsilonTime | VaporView::BasicHasGnssQuality;
+    fixOnly.gnss_fix_code = 3;
+    const auto fixDecoded = VaporView::Ground::decodeRemoteEpsilonTelemetry(
+        fixOnly, std::chrono::steady_clock::time_point{});
+    require(fixDecoded.available && !fixDecoded.hasPosition &&
+                std::isnan(fixDecoded.data.latitude_deg) && std::isnan(fixDecoded.data.longitude_deg) &&
+                std::isnan(fixDecoded.data.height_m) && std::isnan(fixDecoded.data.ecef_x_m) &&
+                std::isnan(fixDecoded.data.ecef_y_m) && std::isnan(fixDecoded.data.ecef_z_m),
+            "3D fix quality alone supplies neither LLH nor ECEF");
 
     const auto emptyDecoded = VaporView::Ground::decodeRemoteEpsilonTelemetry(
         VaporView::TelemetryBasic{}, std::chrono::steady_clock::time_point{});
