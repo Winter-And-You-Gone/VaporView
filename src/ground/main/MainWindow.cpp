@@ -696,7 +696,6 @@ MainWindow::~MainWindow()
         state_->port_detection_thread_.join();
     }
     shutdownFpgaWorker();
-    if (state_->motion_page_) state_->motion_page_->shutdown();
     stopRecording(false);
     state_->recording_service_->setStatusCallback({});
     state_->recording_service_->setWarningCallback({});
@@ -906,7 +905,7 @@ bool MainWindow::eventFilter(QObject *watched, QEvent *event)
         }
     }
     if (eventType == QEvent::LayoutRequest &&
-        (watched == state_->epsilon_group_ || watched == state_->home_motion_card_ || watched == state_->env_group_ ||
+        (watched == state_->epsilon_group_ || watched == state_->env_group_ ||
          watched == state_->config_group_ || watched == state_->home_temperature_overview_column_ ||
          watched == state_->home_overview_splitter_ || watched == state_->home_sensor_column_) &&
         state_->epsilon_panel_ && state_->sensor_card_splitter_ && state_->sensor_row_widget_ &&
@@ -918,10 +917,7 @@ bool MainWindow::eventFilter(QObject *watched, QEvent *event)
         const bool capped = !state_->sensor_card_splitter_
             ->property(kHomeSensorSplitterUserResizedProperty).toBool() &&
             readableWidth + scalePixels(16) > state_->home_sensor_column_->maximumWidth();
-        const int motionMinimumWidth = state_->home_motion_card_
-            ? std::max(state_->home_motion_card_->minimumWidth(),
-                       state_->home_motion_card_->minimumSizeHint().width()) : 0;
-        const int rowMinimumWidth = std::max({readableWidth, state_->epsilon_group_->minimumSizeHint().width(), motionMinimumWidth}) +
+        const int rowMinimumWidth = std::max(readableWidth, state_->epsilon_group_->minimumSizeHint().width()) +
             state_->sensor_card_splitter_->handleWidth() +
             std::max(state_->env_group_->minimumWidth(), state_->env_group_->minimumSizeHint().width());
         const bool rowTooNarrow = state_->sensor_card_splitter_->orientation() == Qt::Horizontal &&
@@ -940,18 +936,8 @@ bool MainWindow::eventFilter(QObject *watched, QEvent *event)
         const bool epsilonHeightChanged = (watched == state_->epsilon_group_ || watched == state_->home_sensor_column_) &&
             state_->epsilon_content_height_ != std::max(state_->epsilon_group_->minimumSizeHint().height(),
                                                        state_->epsilon_group_->sizeHint().height());
-        const bool motionHeightChanged = state_->home_motion_card_ &&
-            (watched == state_->home_motion_card_ || watched == state_->home_sensor_column_) &&
-            state_->home_motion_card_->property("homeMotionContentHeight").toInt() !=
-                std::max(state_->home_motion_card_->minimumSizeHint().height(),
-                         state_->home_motion_card_->sizeHint().height());
-        const int navigationMinimumWidth = std::max({readableWidth, state_->epsilon_group_->minimumWidth(),
-                                                     state_->epsilon_group_->minimumSizeHint().width()});
-        const bool navigationMotionWidthChanged =
-            (watched == state_->epsilon_group_ || watched == state_->home_motion_card_) &&
-            state_->home_navigation_motion_content_width_ != navigationMinimumWidth + motionMinimumWidth;
-        if (capped || rowTooNarrow || overviewTooNarrow || columnMinimaChanged || epsilonHeightChanged ||
-            motionHeightChanged || navigationMotionWidthChanged)
+        const bool bt982 = state_->home_bt_summary_ && !state_->home_bt_summary_->isHidden();
+        if (overviewTooNarrow || columnMinimaChanged || (!bt982 && (capped || rowTooNarrow || epsilonHeightChanged)))
             queueResponsiveHomeLayoutRefresh();
     }
     if (state_->main_cards_scroll_area_ &&

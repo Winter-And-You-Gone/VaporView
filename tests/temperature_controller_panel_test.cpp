@@ -155,21 +155,41 @@ void testTec103PlotViews()
     data.timestamp = std::chrono::steady_clock::now();
     panel.setDualTec103(true);
     auto *mode = panel.findChild<QComboBox *>("temperatureControllerModeCombo");
-    auto *stack = panel.findChild<QStackedWidget *>("temperatureChannelStack");
-    auto *common = panel.findChild<QPushButton *>("temperatureCommonSettingsButton");
-    auto *tc1 = panel.findChild<QPushButton *>("temperatureChannelSelectorButton1");
     require(!panel.remoteTec103Selected() && !panel.findChild<QWidget *>("tec103DeviceSwitch") &&
                 !panel.findChild<QWidget *>("tec103PlotViewToggle") && !panel.findChild<QWidget *>("tec103RemoteTemperaturePlot") &&
                 !panel.findChild<QWidget *>("temperatureChannelSelectorButton2") &&
                 !panel.findChild<QWidget *>("temperatureChannelConfigSubStackChannel2") &&
                 mode && mode->count() == 1 && mode->currentData().toInt() == 0,
             "legacy dual mode cannot create TC2 controls or linked modes");
-    require(stack && common && tc1 && stack->count() == 2, "TC1 and common settings remain");
-    common->click();
     panel.setDualTec103(false);
-    require(stack->currentIndex() == 1 && common->isChecked(), "legacy setter preserves common settings");
-    tc1->click();
-    require(stack->currentIndex() == 0, "TC1 remains reachable");
+    auto *grid = panel.findChild<QWidget *>("temperatureParameterGrid");
+    require(grid && !panel.findChild<QStackedWidget *>() &&
+                !panel.findChild<QWidget *>("temperatureCalibrationSideDrawerChannel1") &&
+                !panel.findChild<QPushButton *>("temperatureCommonSettingsButton") &&
+                !panel.findChild<QPushButton *>("temperatureChannelSelectorButton1"),
+            "TC1 parameters use a single layout without tabs or a drawer");
+    const auto cards = grid->findChildren<QFrame *>("temperatureControllerControlsCard");
+    require(cards.size() == 5, "common, advanced, sensor, calibration and general sections exist");
+    for (int width : {1440, 560, 1440}) {
+        panel.resize(width, 760);
+        QApplication::processEvents();
+        for (auto *card : cards) {
+            require(card->isVisible() && grid->rect().contains(card->geometry()) &&
+                        !card->geometry().intersects(plot->parentWidget()->geometry()),
+                    "parameter cards fit the scroll content and do not cover the trend");
+            for (auto *other : cards)
+                require(card == other || !card->geometry().intersects(other->geometry()), "sections do not overlap");
+        }
+        if (width == 1440)
+            require(plot->height() > grid->height() * 0.4 && plot->height() < grid->height() * 0.6,
+                    "wide trend occupies roughly half the parameter area");
+        else
+            require(panel.minimumSizeHint().height() > 760, "narrow panel grows vertically for page scrolling");
+    }
+    for (int i = 0; i < 8; ++i) {
+        auto *edit = grid->findChild<QLineEdit *>(QStringLiteral("temperaturePolynomialA%1EditChannel1").arg(i));
+        require(edit && edit->isVisible() && !edit->isReadOnly(), "A0-A7 are permanently expanded editors");
+    }
     auto *reset = panel.findChild<QPushButton *>("temperatureFactoryResetButton");
     require(reset, "factory reset is present");
     const QVariant previousTheme = qApp->property(VaporView::kAppDarkThemeProperty);
@@ -222,20 +242,11 @@ static void testCommonEditorHeights(int scale)
     panel.show();
     {
         const QString suffix = QStringLiteral("Channel1");
-        auto *stack = panel.findChild<QStackedWidget *>("temperatureChannelConfigSubStack" + suffix);
-        require(stack, "channel settings stack exists");
-        for (QWidget *child = stack; child->parentWidget(); child = child->parentWidget()) {
-            if (auto *parent = qobject_cast<QStackedWidget *>(child->parentWidget()))
-                parent->setCurrentWidget(child);
-        }
-        stack->setCurrentIndex(1);
-        QApplication::processEvents();
-        auto *upper = stack->currentWidget()->findChild<QWidget *>("temperatureOvertempUpperSpin" + suffix);
-        auto *delay = stack->currentWidget()->findChild<QWidget *>("temperatureStartupDelaySpin" + suffix);
-        require(upper && delay && upper->height() == delay->height(), "advanced editor heights agree");
-        stack->setCurrentIndex(0);
-        QApplication::processEvents();
-        auto *common = stack->currentWidget();
+        auto *common = panel.findChild<QWidget *>("temperatureChannelCommonParamsPage" + suffix);
+        auto *upper = panel.findChild<QWidget *>("temperatureOvertempUpperSpin" + suffix);
+        auto *delay = panel.findChild<QWidget *>("temperatureStartupDelaySpin" + suffix);
+        require(common && common->isVisible() && upper && upper->isVisible() && delay && delay->isVisible() &&
+                    upper->height() == delay->height(), "common and advanced editors are shown together");
         for (const char *name : {"temperaturePidKpSpin", "temperaturePidKiSpin", "temperaturePidKdSpin",
                                  "temperatureOutputModeCombo", "temperatureTargetSpin", "temperatureMaxOutputSpin"}) {
             auto *editor = common->findChild<QWidget *>(QString::fromLatin1(name) + suffix);
@@ -343,20 +354,15 @@ int main(int argc, char **argv)
     for (bool english : {false, true})
     {
         overview->setEnglish(english);
-        const QString endpoint = english ? QStringLiteral("In situ") : QStringLiteral("原位");
-        {
-            auto *homePlot = overviewPlot;
-            homePlot->grab();
-            const QRectF area(QPointF(homePlot->property("plotAreaLeft").toDouble(),
-                                      homePlot->property("plotAreaTop").toDouble()),
-                              QPointF(homePlot->property("plotAreaRight").toDouble(),
-                                      homePlot->property("plotAreaBottom").toDouble()));
-            const QRectF badge = homePlot->property("cornerBadgeRect").toRectF();
-            require(homePlot->property("cornerBadgeText").toString() == endpoint &&
-                        homePlot->height() >= 112 && !badge.isEmpty() && area.contains(badge) &&
-                        badge.left() >= area.center().x() && badge.bottom() <= area.center().y(),
-                    "localized endpoint badge fits inside the compact plot's upper-right quadrant");
-        }
+        overviewPlot->grab();
+        require(overviewPlot->property("cornerBadgeText").toString().isEmpty() &&
+                    overviewPlot->height() >= 112 && !overview->findChild<QLabel *>("temperatureOverviewOutputChannelLabel"),
+                "single TC1 needs no endpoint badge or switch prefix");
+        auto *strip = overview->titleStatusWidget();
+        const auto values = strip->findChildren<QLabel *>("temperatureOverviewValuePill");
+        require(values.size() == 2 && strip->findChildren<QLabel *>().size() == 2 &&
+                    !values[0]->wordWrap() && !values[1]->wordWrap() && values[0]->y() == values[1]->y(),
+                "title contains just target and current on one line");
     }
     overview->setEnglish(false);
     overview->setDualTec103(false);
@@ -366,14 +372,18 @@ int main(int argc, char **argv)
             "legacy calls preserve the confirmed TC1 output and single plot");
     auto *percent = overview->findChild<QLabel *>(QStringLiteral("temperatureOverviewOutputPercentPill"));
     require(percent && percent->text().contains(QStringLiteral("32.50%")) &&
+                !percent->text().contains(QStringLiteral("原：")) &&
                 !percent->text().contains(QStringLiteral("-42.25%")) && !percent->property("channel2OutputPercentText").isValid(),
             "only TC1 output percent is displayed");
     QList<QPair<quint8, bool>> outputRequests;
-    auto *errorStatus = overview->titleStatusWidget()->findChild<QLabel *>(QStringLiteral("temperatureOverviewErrorStatusLabel"));
-    require(errorStatus && errorStatus->text() == QStringLiteral("正常"), "Home TEC103 header shows confirmed normal status");
+    auto *summary = overview->findChild<QWidget *>("temperatureOverviewSummary");
+    auto *errorStatus = overview->findChild<QLabel *>("temperatureOverviewErrorStatusLabel");
+    require(summary && errorStatus && errorStatus->parentWidget() == summary && errorStatus->isVisible() &&
+                errorStatus->y() >= outputs[0]->mapTo(summary, QPoint(0, outputs[0]->height())).y() &&
+                errorStatus->text() == QStringLiteral("正常"), "controller status sits below the output switch");
     data.error_code = 0x12;
     coordinator.updateTemperatureData(data);
-    require(errorStatus->text().contains(QStringLiteral("0X0012")), "Home TEC103 header exposes controller faults");
+    require(errorStatus->text().contains(QStringLiteral("0X0012")), "Home TEC103 status exposes controller faults");
     data.valid = false;
     coordinator.updateTemperatureData(data);
     require(errorStatus->text().contains(QStringLiteral("0X0012")), "A controller fault remains visible when its measurement is invalid");

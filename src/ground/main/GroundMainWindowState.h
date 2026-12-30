@@ -30,7 +30,6 @@ class UiTestReplayWindow;
 class FpgaControlPage;
 class QVBoxLayout;
 namespace VaporView::Ground::Calibration { class WaterCalibrationPage; class CalibrationService; class RealtimePeakBus; }
-namespace VaporView::Ground::Motion { class MotionControlPage; class HomeMotionPanel; }
 class QThread;
 class QSystemTrayIcon;
 namespace VaporView::Ground::Devices { class FpgaDeviceController; }
@@ -83,8 +82,6 @@ struct DeviceConfigPageWidgets
     QMap<quint16, QList<QWidget *>> internal_sensor_rows;
     QWidget *page = nullptr;
     QLabel *serial_title_lbl = nullptr;
-    QFrame *motion_card = nullptr;
-    QLabel *motion_title_lbl = nullptr;
     QLabel *sensor_transport_path_lbl = nullptr;
     QLabel *sky_telemetry_transport_lbl = nullptr;
     QLabel *sky_telemetry_port_lbl = nullptr;
@@ -342,9 +339,6 @@ struct MainWindowState
     QPushButton *home_nav_btn_;
     QPushButton *waveform_nav_btn_ = nullptr;
     QPushButton *temperature_nav_btn_;
-    VaporView::Ground::Motion::MotionControlPage *motion_page_ = nullptr;
-    VaporView::Ground::Motion::HomeMotionPanel *home_motion_panel_ = nullptr;
-    QVBoxLayout *home_motion_subcards_layout_ = nullptr;
     QPushButton *rtk_config_nav_btn_;
     QPushButton *device_config_nav_btn_;
     QPushButton *fpga_nav_btn_ = nullptr;
@@ -362,6 +356,14 @@ struct MainWindowState
     bool fpga_epsilon_config_paused_ = false;
     bool fpga_epsilon_status_fresh_ = false;
     std::optional<VaporView::FpgaSensor::EpsilonDisplayPosition> fpga_display_position_;
+    // Basic telemetry has no dated receiver time or ground track. Keep only
+    // fresh, validated BT sentences from this link for those display fields.
+    struct BtSentenceFields {
+        std::optional<qint64> utcMs;
+        std::optional<double> speedMps, courseDeg;
+        std::chrono::steady_clock::time_point utcReceived{}, trackReceived{};
+        quint64 generation = 0;
+    } remote_bt_;
     bool fpga_position_valid_ = false;
     bool fpga_velocity_valid_ = false;
     std::chrono::steady_clock::time_point fpga_position_time_{};
@@ -408,8 +410,8 @@ struct MainWindowState
     QWidget *sensor_row_widget_;
     QWidget *home_sensor_column_;
     QFrame *home_bt_summary_ = nullptr;
-    std::array<QLabel *, 6> home_bt_names_{};
-    std::array<QLabel *, 6> home_bt_values_{};
+    std::array<QLabel *, 8> home_bt_names_{};
+    std::array<QLabel *, 8> home_bt_values_{};
     QWidget *home_data_resize_handle_ = nullptr;
     QHBoxLayout *sensor_layout_;
     QSplitter *sensor_card_splitter_;
@@ -417,7 +419,6 @@ struct MainWindowState
     QFrame *log_group_;
     QGroupBox *tcp_wave_group_;
     QGroupBox *epsilon_group_;
-    QGroupBox *home_motion_card_;
     QGroupBox *gnss_group_;
     QGroupBox *imu_group_;
     QGroupBox *ptb_group_;
@@ -435,7 +436,6 @@ struct MainWindowState
     QLabel *home_wave_status_lbl_;
     QLabel *home_bmp390_status_lbl_;
     QLabel *home_sht45_status_lbl_;
-    QLabel *home_motion_status_lbl_ = nullptr;
     QToolButton *home_epsilon_action_btn_;
     QToolButton *home_ptb_action_btn_;
     QToolButton *home_hc2a_action_btn_;
@@ -443,11 +443,6 @@ struct MainWindowState
     QToolButton *home_wave_action_btn_;
     QToolButton *home_bmp390_action_btn_;
     QToolButton *home_sht45_action_btn_;
-    QToolButton *home_motion_action_btn_ = nullptr;
-    QToolButton *home_motion_title_action_btn_ = nullptr;
-    qint64 home_motion_action_spinner_started_ms_ = 0;
-    qint64 home_motion_action_spinner_until_ms_ = 0;
-    bool home_motion_disconnecting_ = false;
     QWidget *data_telemetry_summary_card_;
     QFrame *data_telemetry_summary_source_pill_;
     QVBoxLayout *data_telemetry_summary_layout_;
@@ -575,7 +570,6 @@ struct MainWindowState
     std::unique_ptr<VaporView::Ground::Devices::UiTestDataModel> ui_test_model_;
     bool compact_home_layout_;
     int epsilon_content_height_;
-    int home_navigation_motion_content_width_ = 0;
     bool responsive_home_layout_refresh_pending_;
     bool updating_home_layout_ = false;
     bool updating_overview_height_ = false;

@@ -249,7 +249,7 @@ int main(int argc, char **argv)
     require(overviewOutputSwitch->property("segmentedSwitchControl").toBool() &&
                 overviewOutputSwitch->height() == 27 &&
                 overviewOutputSwitch->animationDuration() == 480 &&
-                overviewOutputCapsule->height() == 84,
+                overviewOutputCapsule->minimumHeight() == 56,
             "single-channel temperature overview uses the shared 480 ms switch in the compact capsule");
     temperatureOverview->show();
     QApplication::processEvents();
@@ -262,6 +262,10 @@ int main(int argc, char **argv)
                 overviewOutputCapsule->geometry().top() ==
                     overviewOutputPercent->geometry().bottom() + 1 + overviewSummary->layout()->spacing(),
             "temperature overview places output enable directly below output percent without a stretch gap");
+    auto *overviewStatus = overviewSummary->findChild<QLabel *>(QStringLiteral("temperatureOverviewErrorStatusLabel"));
+    require(overviewStatus && overviewStatus->isVisible() && overviewStatus->y() > overviewOutputCapsule->geometry().bottom() &&
+                overviewSummary->rect().contains(overviewStatus->geometry()),
+            "temperature status fits below the output switch without expanding the title bar");
     require(overviewOutputSwitch->property("temperatureChannel").toInt() == 1 &&
                 overviewOutputCapsule->rect().contains(overviewOutputSwitch->geometry()),
             "the single output is bound to TC1 and fits in its capsule");
@@ -283,7 +287,7 @@ int main(int argc, char **argv)
                 !overviewPlot->isAncestorOf(overviewTitleStatus) &&
                 !temperatureOverview->findChild<QWidget *>(QStringLiteral("temperatureOverviewValueOverlay")),
             "temperature overview exposes title status values without an overlay on the plot");
-    require(overviewPlot->minimumHeight() == 144 && overviewPlot->height() >= 144,
+    require(overviewPlot->minimumHeight() == 112 && overviewPlot->height() >= 112,
             "temperature overview keeps its trend plot at or above the compact minimum height");
     const QString targetLegendNumberColor = VaporView::appThemeColor(
         VaporView::AppThemeColor::ToolbarGreen,

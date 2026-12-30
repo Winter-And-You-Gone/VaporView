@@ -166,10 +166,16 @@ public:
     }
     void reflowParameters(int breakpoint) {
         parameterBreakpoint = breakpoint;
+        const bool wide = width() >= breakpoint;
+        const auto direction = wide ? QBoxLayout::LeftToRight : QBoxLayout::TopToBottom;
+        const bool changed = !parameterRows.isEmpty() && parameterRows.first()->direction() != direction;
         for (auto *row : parameterRows) {
-            const bool wide = width() >= breakpoint;
-            row->setDirection(wide ? QBoxLayout::LeftToRight : QBoxLayout::TopToBottom);
+            row->setDirection(direction);
             row->setSpacing(wide ? 18 : 4);
+        }
+        if (changed && widget()) {
+            if (auto *params = widget()->findChild<QTabWidget *>("fpgaParameterTabs"))
+                static_cast<CurrentTabSizeTabWidget *>(params)->refreshHeight();
         }
     }
     QMargins bodyMargins;
@@ -529,7 +535,7 @@ void FpgaControlPage::label(QWidget *w, const QString &zh, const QString &en) {
     }
 }
 
-FpgaControlPage::FpgaControlPage(QWidget *parent, QVBoxLayout *motionLayout, QVBoxLayout *homeMotionLayout) : QWidget(parent) {
+FpgaControlPage::FpgaControlPage(QWidget *parent) : QWidget(parent) {
     measurementClock_.start();
     setObjectName("fpgaControlPage");
     setAttribute(Qt::WA_StyledBackground, true);
@@ -634,7 +640,9 @@ FpgaControlPage::FpgaControlPage(QWidget *parent, QVBoxLayout *motionLayout, QVB
     };
     auto *waves=tab(QStringLiteral("采样"),QStringLiteral("Sampling"));
     auto *waveLayout=new QVBoxLayout(waves);
-    auto *capture=card(waves,waveLayout,QStringLiteral("采集控制"),QStringLiteral("Acquisition control"),QStringLiteral("play"));
+    auto *samplingControls = static_cast<CardScrollArea *>(tabs_->widget(0))->parameterRow();
+    waveLayout->addLayout(samplingControls);
+    auto *capture=card(waves,samplingControls,QStringLiteral("采集控制"),QStringLiteral("Acquisition control"),QStringLiteral("play"));
     auto *captureLayout=new QVBoxLayout(capture);
     auto *actions=new QGridLayout; captureLayout->addLayout(actions);
     auto action=[this](QGridLayout *layout,int row,int col,const char *zh,const char *en,const QString &name,std::function<void()> fn) {
@@ -643,8 +651,8 @@ FpgaControlPage::FpgaControlPage(QWidget *parent, QVBoxLayout *motionLayout, QVB
     };
     action(actions,0,0,"开始 H1/H2","Start H1/H2","fpgaAcquisitionStart",[this]{emit acquisitionRequested(true, linkDacsOnStart());});
     action(actions,0,1,"停止 H1/H2","Stop H1/H2","fpgaAcquisitionStop",[this]{emit acquisitionRequested(false);});
-    action(actions,0,2,"开始原始波形","Start raw waveform","fpgaRawStart",[this]{emit rawRequested(true);});
-    action(actions,0,3,"停止原始波形","Stop raw waveform","fpgaRawStop",[this]{emit rawRequested(false);});
+    action(actions,1,0,"开始原始波形","Start raw waveform","fpgaRawStart",[this]{emit rawRequested(true);});
+    action(actions,1,1,"停止原始波形","Stop raw waveform","fpgaRawStop",[this]{emit rawRequested(false);});
     linkDacs_ = new FpgaCheckBox(capture);
     linkDacs_->setObjectName("fpgaLinkDacsOnStart");
     linkDacs_->setChecked(VaporView::applicationConfigSettings().value(kLinkDacsOnStartSetting, true).toBool());
@@ -653,10 +661,8 @@ FpgaControlPage::FpgaControlPage(QWidget *parent, QVBoxLayout *motionLayout, QVB
         VaporView::setPersistentSetting(settings, kLinkDacsOnStartSetting, checked);
     });
     label(linkDacs_, QStringLiteral("开始 H1/H2 时开启DAC0"), QStringLiteral("Enable DAC0 when starting H1/H2"));
-    auto *captureOptions=new QHBoxLayout;captureLayout->addLayout(captureOptions);
-    captureOptions->addWidget(linkDacs_);
-    captureStatus_=new QLabel(capture); captureStatus_->setObjectName(QStringLiteral("fpgaCaptureStatus")); captureStatus_->setProperty("fpgaSecondaryText",true); captureStatus_->setWordWrap(true); captureOptions->addWidget(captureStatus_,1);
-    auto *hint=new QLabel(capture); label(hint,QStringLiteral("先开始 H1/H2。需要查看原始波形时，再开始原始波形上传。"),QStringLiteral("Start H1/H2 first. To view raw waveforms, start raw waveform upload as well.")); hint->setWordWrap(true); captureLayout->addWidget(hint);
+    captureLayout->addWidget(linkDacs_);
+    captureStatus_=new QLabel(capture); captureStatus_->setObjectName(QStringLiteral("fpgaCaptureStatus")); captureStatus_->setProperty("fpgaSecondaryText",true); captureStatus_->setWordWrap(true); captureLayout->addWidget(captureStatus_);
     auto *common=tab(QStringLiteral("公共参数"),QStringLiteral("Common settings"));
     auto *commonLayout=new QVBoxLayout(common);
     auto *shared=card(common,commonLayout,QStringLiteral("ADC0 采样设置"),QStringLiteral("ADC0 sampling settings"),QStringLiteral("timer")); auto *sl=new QGridLayout(shared);
@@ -695,7 +701,9 @@ FpgaControlPage::FpgaControlPage(QWidget *parent, QVBoxLayout *motionLayout, QVB
     parameterTabs->addTab(wmsPage,"WMS / DAC");parameterTabs->addTab(dliaPage,"DLIA");
     parameterTabs->refreshHeight();
     auto *wmsLayout=new QVBoxLayout(wmsPage),*dliaLayout=new QVBoxLayout(dliaPage);
-    for(auto *layout : {wmsLayout,dliaLayout}) { const auto margins=layout->contentsMargins(); layout->setContentsMargins(0,margins.top(),0,margins.bottom()); }
+    wmsLayout->setContentsMargins(0,4,0,0);
+    wmsLayout->setSpacing(4);
+    dliaLayout->setContentsMargins(0,dliaLayout->contentsMargins().top(),0,dliaLayout->contentsMargins().bottom());
     auto *wmsToolbar = parameterScroll->parameterRow();
     wmsLayout->addLayout(wmsToolbar);
     auto *wmsActions = new QGridLayout;
@@ -727,8 +735,8 @@ FpgaControlPage::FpgaControlPage(QWidget *parent, QVBoxLayout *motionLayout, QVB
     dliaToolbar->addLayout(dliaActions, 1);
     action(dliaActions,0,0,"应用 DLIA 参数","Apply DLIA","fpgaApplyDlia",[this]{emit applyDliaRequested(configuration());});
     auto *voltageHint=new QLabel(wmsPage);voltageHint->setWordWrap(true);
-    label(voltageHint,QStringLiteral("填写 DAC 高阻输出端的目标电压。锯齿和正弦均填峰峰值，负号表示反相。应用后需重新开始采集。"),
-        QStringLiteral("Enter target voltages at the high-impedance DAC output. Enter peak-to-peak amplitudes. A negative sign inverts the component. Restart acquisition after applying."));wmsLayout->addWidget(voltageHint);
+    label(voltageHint,QStringLiteral("填写 DAC 高阻输出端的目标电压。锯齿和正弦均填峰峰值，负号表示反相。SPI 请求 / Hz：≤20000000、22222223 或 24600000。应用后需重新开始采集。"),
+        QStringLiteral("Enter target voltages at the high-impedance DAC output. Use peak-to-peak amplitudes; a negative sign inverts the component. SPI request / Hz: ≤20000000, 22222223 or 24600000. Restart acquisition after applying."));wmsLayout->addWidget(voltageHint);
     auto *dliaHint=new QLabel(dliaPage);dliaHint->setWordWrap(true);label(dliaHint,QStringLiteral("仅提交解调参数，保留 WMS / DAC 设置。应用后需重新开始采集。"),QStringLiteral("Apply demodulation settings only; preserve WMS / DAC. Restart acquisition after applying."));dliaLayout->addWidget(dliaHint);
     auto *wmsChannels = new QHBoxLayout;
     wmsChannels->setObjectName("fpgaWmsChannels");
@@ -749,20 +757,22 @@ FpgaControlPage::FpgaControlPage(QWidget *parent, QVBoxLayout *motionLayout, QVB
         return grid;
     };
     for(int channel=0;channel<1;++channel) {
+        QHBoxLayout *wmsHeader = nullptr;
         auto *group = card(wmsPage, wmsChannels, QStringLiteral("WMS%1 / DAC%1 · ").arg(channel) + VaporView::WaterCalibrationUnits::opticalChannel(channel),
-                           QStringLiteral("WMS%1 / DAC%1 · ").arg(channel) + VaporView::WaterCalibrationUnits::opticalChannel(channel,true), QStringLiteral("audio-waveform"));
+                           QStringLiteral("WMS%1 / DAC%1 · ").arg(channel) + VaporView::WaterCalibrationUnits::opticalChannel(channel,true), QStringLiteral("audio-waveform"), true, &wmsHeader);
         wmsChannels->setStretch(channel, 1);
         auto *wmsBody = new QVBoxLayout(group);
         wmsBody->setAlignment(Qt::AlignTop);
         const quint32 w=0x2000+channel*0x100,d=0x5000+channel*0x100;
-        auto *buttons=new QGridLayout; wmsBody->addLayout(buttons);
+        auto *buttons=new QGridLayout; wmsHeader->addLayout(buttons);
         action(buttons,0,0,"扫描开","Scan on",QString("fpga%1ScanOn").arg(channel),[this,channel]{emit waveformRequested(channel,true);});
         action(buttons,0,1,"扫描关","Scan off",QString("fpga%1ScanOff").arg(channel),[this,channel]{emit waveformRequested(channel,false);});
         action(buttons,0,2,"DAC 开","DAC on",QString("fpga%1DacOn").arg(channel),[this,channel]{emit dacRequested(channel,true);});
         action(buttons,0,3,"DAC 关","DAC off",QString("fpga%1DacOff").arg(channel),[this,channel]{emit dacRequested(channel,false);});
-        auto *basicFields = parameterScroll->parameterRow();
-        wmsBody->addLayout(basicFields);
-        auto *grid = parameterGrid(basicFields, 1);
+        auto *wmsFields = parameterScroll->parameterRow();
+        wmsBody->addLayout(wmsFields);
+        auto *frequencyGrid = parameterGrid(wmsFields, 1);
+        auto *grid = frequencyGrid;
         int row = 0;
         auto wf=[&,channel](const char *zh,const char *en,const char *name,quint32 offset,double minimum,double maximum,auto member,double scale=1.0) {
             field(grid,row++,zh,en,QString("fpga%1%2").arg(channel).arg(name),w+offset,minimum,maximum,scale==1.0?0:3,
@@ -778,30 +788,15 @@ FpgaControlPage::FpgaControlPage(QWidget *parent, QVBoxLayout *motionLayout, QVB
         wf("扫描频率 / Hz","Scan / Hz","Scan",0x10,0.001,1000,&FpgaControlConfig::Wms::scanMilliHz,1000);
         wf("调制频率 / Hz","Modulation / Hz","Sine",0x1c,0.001,100000,&FpgaControlConfig::Wms::sineMilliHz,1000);
         wf("请求更新率 / Hz","Requested update / Hz","Update",0x2c,1,VaporView::FpgaRates::DdrCapacity,&FpgaControlConfig::Wms::updateRateHz);
-        grid = parameterGrid(basicFields, 1);
+        wf("扫描相位 / 整圈码","Scan phase / turn code","Phase",0x24,0,4294967295.0,&FpgaControlConfig::Wms::phase);
+        wf("相位模式","Phase mode","PhaseMode",0x40,0,2,&FpgaControlConfig::Wms::phaseMode);
+        grid = parameterGrid(wmsFields, 1);
         row = 0;
         const double codesPerVolt = WmsQ31Scale / WmsOutputFullScaleV;
         const double maxV = std::numeric_limits<qint32>::max() / codesPerVolt;
         wf("锯齿峰峰值 / Vpp","Sawtooth / Vpp","ScanAmplitude",0x14,-2*WmsOutputFullScaleV,2*maxV,&FpgaControlConfig::Wms::scanAmplitude,codesPerVolt/2);
         wf("正弦峰峰值 / Vpp","Sine / Vpp","SineAmplitude",0x20,-2*WmsOutputFullScaleV,2*maxV,&FpgaControlConfig::Wms::sineAmplitude,codesPerVolt/2);
         wf("直流偏置 / V","DC bias / V","Bias",0x18,-WmsOutputFullScaleV,maxV,&FpgaControlConfig::Wms::bias,codesPerVolt);
-        auto *more = new QPushButton(group);
-        more->setObjectName(QString("fpga%1MoreParameters").arg(channel));
-        label(more, QStringLiteral("更多参数"), QStringLiteral("More parameters"));
-        more->setCheckable(true);
-        wmsBody->addWidget(more);
-        auto *advanced = new QWidget(group);
-        wmsBody->addWidget(advanced);
-        advanced->hide();
-        connect(more, &QPushButton::toggled, advanced, &QWidget::setVisible);
-        connect(more, &QPushButton::toggled, parameterTabs, &CurrentTabSizeTabWidget::refreshHeight);
-        auto *advancedFields = parameterScroll->parameterRow();
-        advanced->setLayout(advancedFields);
-        advancedFields->setContentsMargins(0,0,0,0);
-        grid = parameterGrid(advancedFields, 3);
-        row = 0;
-        wf("扫描相位 / 整圈码","Scan phase / turn code","Phase",0x24,0,4294967295.0,&FpgaControlConfig::Wms::phase);
-        wf("相位模式","Phase mode","PhaseMode",0x40,0,2,&FpgaControlConfig::Wms::phaseMode);
         auto *dliaGroup=card(dliaPage,dliaChannels,QStringLiteral("DLIA%1 · ").arg(channel) + VaporView::WaterCalibrationUnits::opticalChannel(channel),QStringLiteral("DLIA%1 · ").arg(channel) + VaporView::WaterCalibrationUnits::opticalChannel(channel,true),QStringLiteral("chart-spline"));
         auto *dliaFields = parameterScroll->parameterRow();
         dliaGroup->setLayout(dliaFields);
@@ -838,10 +833,15 @@ FpgaControlPage::FpgaControlPage(QWidget *parent, QVBoxLayout *motionLayout, QVB
         dacf("DAC 清除码","DAC clear code","Clear",0x14,0,1048575,&FpgaControlConfig::Dac::clearCode);
         dacf("DAC 下限码","DAC minimum code","Min",0x18,0,1048575,&FpgaControlConfig::Dac::minCode);
         dacf("DAC 上限码","DAC maximum code","Max",0x1c,0,1048575,&FpgaControlConfig::Dac::maxCode);
-        dacf("请求 SPI / Hz（≤20000000、22222223、24600000）","SPI request / Hz (≤20000000, 22222223, 24600000)","Spi",0x3c,1,VaporView::FpgaRates::SpiDdrRequest,&FpgaControlConfig::Dac::spiClockHz);
+        // Share spare width with the voltage estimates and historical readbacks.
+        grid->setColumnStretch(2, 2);
+        grid = frequencyGrid;
+        row = grid->rowCount();
+        dacf("请求 SPI / Hz","SPI request / Hz","Spi",0x3c,1,VaporView::FpgaRates::SpiDdrRequest,&FpgaControlConfig::Dac::spiClockHz);
         dacf("DAC 增益 / UQ2.30","DAC gain / UQ2.30","Gain",0x34,0,4294967295.0,&FpgaControlConfig::Dac::gain);
         dacf("DAC 偏移码","DAC offset code","Offset",0x38,-2147483648.0,2147483647.0,&FpgaControlConfig::Dac::offset);
-        grid = parameterGrid(advancedFields, 2);
+        grid->setColumnStretch(2, 2);
+        grid = parameterGrid(wmsFields, 1);
         grid->setColumnStretch(1, 1);
         row = 0;
         const quint32 dac=0x3000+channel*0x100;
@@ -895,13 +895,18 @@ FpgaControlPage::FpgaControlPage(QWidget *parent, QVBoxLayout *motionLayout, QVB
         if(source==0x48) {enable->setProperty("tec103BridgeControl",true);disable->setProperty("tec103BridgeControl",true);}
     }
     sensorLayout->addStretch();
-    waveformTrigger_ = new FpgaCheckBox(waves);
+    auto *alignment = card(waves, samplingControls, QStringLiteral("波形触发 / 对齐"),
+                           QStringLiteral("Waveform trigger / alignment"), QStringLiteral("audio-waveform"));
+    samplingControls->setStretch(0, 1);
+    samplingControls->setStretch(1, 1);
+    auto *alignmentLayout = new QVBoxLayout(alignment);
+    waveformTrigger_ = new FpgaCheckBox(alignment);
     waveformTrigger_->setObjectName("fpgaWaveformTrigger");
-    label(waveformTrigger_, QStringLiteral("波形触发对齐（关闭时按 FPGA 扫描起点显示）"),
-          QStringLiteral("Align by waveform trigger (off: FPGA scan origin)"));
-    waveLayout->addWidget(waveformTrigger_);
+    label(waveformTrigger_, QStringLiteral("波形触发对齐"), QStringLiteral("Align by waveform trigger"));
+    alignmentLayout->addWidget(waveformTrigger_);
     connect(waveformTrigger_, &QCheckBox::toggled, this, [this] { refreshMeasurements(); });
-    auto *waveHint=new QLabel(waves); label(waveHint,QStringLiteral("横轴为采样点序号。ADC 未确认前端校准时显示原码；解调显示数字幅值，不代表气体浓度。"),QStringLiteral("The horizontal axis shows the sample index. ADC displays raw codes until frontend calibration is confirmed. Demodulation displays digital amplitude, not concentration.")); waveHint->setWordWrap(true); waveLayout->addWidget(waveHint);
+    auto *waveHint=new QLabel(alignment); label(waveHint,QStringLiteral("关闭时按 FPGA 扫描起点显示。横轴为采样点序号。ADC 未确认前端校准时显示原码；解调显示数字幅值，不代表气体浓度。"),QStringLiteral("Off: use the FPGA scan origin. The horizontal axis shows the sample index. ADC displays raw codes until frontend calibration is confirmed. Demodulation displays digital amplitude, not concentration.")); waveHint->setWordWrap(true); alignmentLayout->addWidget(waveHint);
+    auto *hint=new QLabel(alignment); label(hint,QStringLiteral("先开始 H1/H2。需要查看原始波形时，再开始原始波形上传。"),QStringLiteral("Start H1/H2 first. To view raw waveforms, start raw waveform upload as well.")); hint->setWordWrap(true); alignmentLayout->addWidget(hint);
     auto *faults=new QHBoxLayout;waveLayout->addLayout(faults);
     for(const auto &fault:QList<QPair<QString,QString>>{{"missing_cycle",QStringLiteral("模拟单周期丢片")},{"latch_dlia",QStringLiteral("模拟 DLIA 异常锁存")}}) {
         auto *button=new QPushButton(waves);button->setObjectName("fpgaSimulate_"+fault.first);
@@ -1171,7 +1176,8 @@ FpgaControlPage::FpgaControlPage(QWidget *parent, QVBoxLayout *motionLayout, QVB
     sensorGrid->setVerticalSpacing(4);
     tg->setVerticalSpacing(4);
     sl->setVerticalSpacing(4);
-    for(auto *body : {shared,time}) body->layout()->setContentsMargins(12,7,12,7);
+    for (auto *body : {capture,alignment}) body->layout()->setSpacing(4);
+    for(auto *body : {capture,alignment,shared,time}) body->layout()->setContentsMargins(12,7,12,7);
     for(auto *row : {wmsChannels,dliaChannels,waveChannels}) {
         for(int i=0;i<row->count();++i) {
             auto *body=row->itemAt(i)->widget()->findChild<QWidget*>("fpgaCardBody");
@@ -1383,6 +1389,7 @@ void FpgaControlPage::setTransportConnected(bool connected){
             clearWaveformDisplay(source, "无实时波形 · FPGA 连接已断开", "No live waveform · FPGA disconnected");
         }
         for (auto *l : hardwareLabels_) {
+            if (l->property("historicalReadback").toBool() || l->text() == QStringLiteral("—")) continue;
             l->setText(text("历史值 · ","Historical · ") + l->text());
             l->setProperty("historicalReadback", true);
         }

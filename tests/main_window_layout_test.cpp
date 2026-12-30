@@ -848,6 +848,31 @@ void requireCommunicationOverviewTitles(
     require(ready, "communication overview titles finish layout with correct text and full viewport visibility");
 }
 
+QString laserTemperatureTitle(bool english)
+{
+    return english ? QStringLiteral("In-situ laser TEC") : QStringLiteral("原位激光温控");
+}
+
+void requireLaserOverviewTitle(QWidget *window, bool english)
+{
+    auto *strip = window->findChild<QWidget *>("temperatureOverviewTitleStatusStrip");
+    auto *bar = strip ? strip->parentWidget() : nullptr;
+    auto *reference = window->findChild<QWidget *>("environmentSectionTitleBar");
+    require(bar && bar->property("homeLaserOverviewTitleBar").toBool() && reference &&
+                bar->minimumHeight() == bar->maximumHeight() && bar->height() == reference->height(),
+            "laser title bar keeps the same fixed height as the environment title");
+    auto *title = bar->findChild<QLabel *>("sectionTitleLabel");
+    auto *row = qobject_cast<QBoxLayout *>(bar->layout());
+    require(title && title->text() == laserTemperatureTitle(english) && !title->wordWrap() &&
+                row && row->direction() == QBoxLayout::LeftToRight &&
+                bar->rect().contains(strip->geometry()) && title->mapTo(bar, QPoint(title->width(), 0)).x() <= strip->x(),
+            "localized laser title and readings stay on one line without overlap");
+    const auto values = strip->findChildren<QLabel *>();
+    require(values.size() == 2 && values.first()->y() == values.last()->y() &&
+                !values.first()->geometry().intersects(values.last()->geometry()),
+            "only target and current readings share the temperature title strip");
+}
+
 void requireTemperatureOverviewHeaderStable(QWidget *window)
 {
     using VaporView::Ground::Widgets::TemperatureControllerOverviewPanel;
@@ -1190,6 +1215,24 @@ int countPixelsNearColor(const QImage& image,
     return count;
 }
 
+void requireNoFilterMotorUi(MainWindow &window)
+{
+    for (auto *widget : window.findChildren<QWidget *>())
+    {
+        const QString name = widget->objectName();
+        require(!name.startsWith(QStringLiteral("homeMotion")) &&
+                    !name.startsWith(QStringLiteral("homeEmMotor")) &&
+                    !name.startsWith(QStringLiteral("deviceMotion")) &&
+                    !name.startsWith(QStringLiteral("emFwc3")),
+                "no filter motor controls are created, even hidden");
+    }
+    for (auto *capsule : window.findChildren<QLabel *>(QStringLiteral("homeDeviceStatusCapsule")))
+        require(!capsule->text().contains(QStringLiteral("EM-FWC3"), Qt::CaseInsensitive) &&
+                    !capsule->text().contains(QStringLiteral("电机")) &&
+                    !capsule->text().contains(QStringLiteral("motor"), Qt::CaseInsensitive),
+                "home device capsules exclude the filter motor");
+}
+
 void requireHomeDeviceColumnsAligned(QWidget *scope)
 {
     auto *deviceGrid = scope
@@ -1217,8 +1260,8 @@ void requireHomeDeviceColumnsAligned(QWidget *scope)
                                                 Qt::FindDirectChildrenOnly);
         capsules.removeIf([](QLabel* w){ return w->isHidden(); });
         actionButtons.removeIf([](QToolButton* w){ return w->isHidden(); });
-        require(capsules.size() == 4 && actionButtons.size() == capsules.size(),
-                "each column contains four devices with matching connection actions");
+        require(capsules.size() == (columnIndex == 0 ? 4 : 3) && actionButtons.size() == capsules.size(),
+                "seven devices split into four and three with matching connection actions");
         for (int i = 1; i < capsules.size(); ++i)
         {
             require(capsules.at(0)->width() == capsules.at(i)->width(),
@@ -1270,7 +1313,8 @@ void requireHomeDeviceMinimumWidthMatchesControls(QWidget *scope)
         std::max(deviceGrid->minimumSizeHint().width(), deviceGrid->sizeHint().width()));
     auto *telemetrySummary = deviceBody->findChild<QWidget *>(
         QStringLiteral("homeTelemetrySummaryContainer"));
-    require(telemetrySummary && telemetrySummary->width() == controlsWidth &&
+    require(telemetrySummary && deviceGrid->width() >= controlsWidth &&
+                telemetrySummary->width() == deviceGrid->width() &&
                 telemetrySummary->mapTo(deviceBody, QPoint()).x() == deviceGrid->x(),
             "home telemetry summary matches the width and left edge of both equipment columns");
     const QMargins cardMargins = deviceCard->layout()->contentsMargins();
@@ -1304,8 +1348,8 @@ void requireHomeDeviceGeometryStableAcrossCardResize(QWidget *scope,
     {
         if (!button->isHidden()) controls.append(button);
     }
-    require(controls.size() == 16,
-            "home device resize check covers eight capsules and eight action icons");
+    require(controls.size() == 14,
+            "home device resize check covers seven capsules and seven action icons");
 
     std::vector<std::pair<QWidget *, QRect>> originalGeometries;
     originalGeometries.reserve(static_cast<std::size_t>(controls.size()));
@@ -1730,7 +1774,7 @@ void requireRtkSidebarPage(
     require(pageStack != nullptr && pageStack->count() == 7 &&
                 pageStack->widget(4)->objectName() == QStringLiteral("fpgaControlPage") &&
                 pageStack->widget(5)->objectName() == QStringLiteral("waterCalibrationPage"),
-            "main page stack preserves existing indices with motion embedded in device configuration");
+            "main page stack preserves existing indices without a motor page");
     pageStack->setCurrentIndex(5);
     processEventsFor(60);
     auto *guideNode = pageStack->currentWidget()->findChild<QToolButton *>(QStringLiteral("calibrationStep6"));
@@ -3999,10 +4043,7 @@ void requireHomeOverviewLanguageWidthRoundTrip()
         linkNames << pill->findChild<QLabel *>(QStringLiteral("homeTelemetrySummaryNameLabel"))->text();
     require(linkNames == QStringList{QStringLiteral("天→地"), QStringLiteral("地→天"), QStringLiteral("合计")},
             "home link rates preserve receive, transmit, total order with compact Chinese labels");
-    bool hasMotorController = false;
-    for (auto *capsule : languageDeviceOverviewCard->findChildren<QLabel *>(QStringLiteral("homeDeviceStatusCapsule")))
-        hasMotorController |= capsule->text() == QStringLiteral("EM-FWC3电机");
-    require(hasMotorController, "language overview includes the local motor controller");
+    requireNoFilterMotorUi(languageOverviewWindow);
 
     const QList<int> initialHomeOverviewSizes = languageHomeOverviewSplitter->sizes();
     require(initialHomeOverviewSizes.size() == 2,
@@ -4029,6 +4070,7 @@ void requireHomeOverviewLanguageWidthRoundTrip()
                        std::abs(sizes.at(0) - languageDeviceOverviewCard->minimumWidth()) <= 1;
             }),
             "language overview device card settles at its English minimum width");
+    requireLaserOverviewTitle(&languageOverviewWindow, true);
     const QList<int> settledEnglishSizes = languageHomeOverviewSplitter->sizes();
     const int extraTestWidth = 72 - (settledEnglishSizes.at(1) -
         languageHomeOverviewSplitter->widget(1)->minimumWidth());
@@ -4386,67 +4428,24 @@ void requireHomeCardFillsSensorRow(QWidget *card, QWidget *row)
 void requireHomeSensorColumnLayout(MainWindow& window)
 {
     auto *column = window.findChild<QWidget *>(QStringLiteral("homeSensorColumn"));
-    auto *motion = window.findChild<QGroupBox *>(QStringLiteral("homeMotionCard"));
     auto *panel = window.findChild<QWidget *>(QStringLiteral("epsilonPanel"));
     auto *epsilon = panel ? panel->parentWidget() : nullptr;
     auto *environmentTitle = window.findChild<QWidget *>(QStringLiteral("environmentSectionTitleBar"));
     auto *environment = environmentTitle ? environmentTitle->parentWidget() : nullptr;
     auto *splitter = window.findChild<QSplitter *>(QStringLiteral("homeSensorCardSplitter"));
-    require(column && motion && epsilon && environment && splitter &&
-                column->isAncestorOf(epsilon) && column->isAncestorOf(motion),
-            "home sensor column contains the EPSILON and motion cards");
-    require(epsilon->isVisible() && motion->isVisible(),
-            "home EPSILON and motion cards are visible");
-    auto *motionPanel = motion->findChild<QWidget *>(QStringLiteral("homeMotionPanel"));
-    require(motionPanel != nullptr, "home motion controls exist");
-    require(motion->rect().contains(QRect(motionPanel->mapTo(motion, QPoint()), motionPanel->size())),
-            "home motion controls remain inside their card");
-    for (const char *name : {"homeMotionPosition", "homeMotionTarget", "homeMotionGo",
-                             "homeMotionHome", "homeMotionStopAll", "homeMotionConfigure"})
-    {
-        auto *control = motionPanel->findChild<QWidget *>(QString::fromLatin1(name));
-        require(control && control->isVisible(), "home motion channel control is visible");
-    }
-    const auto controls = motionPanel->findChildren<QWidget *>(QString(), Qt::FindDirectChildrenOnly);
-    for (int i = 0; i < controls.size(); ++i)
-    {
-        QWidget *control = controls.at(i);
-        if (!control->isVisible()) continue;
-        require(motionPanel->rect().contains(control->geometry()),
-                "home motion controls stay inside their card");
-        if (auto *label = qobject_cast<QLabel *>(control); label && !label->wordWrap())
-            require(label->contentsRect().width() >= label->fontMetrics().horizontalAdvance(label->text()),
-                    "home motion labels remain readable");
-        for (int j = i + 1; j < controls.size(); ++j)
-            if (controls.at(j)->isVisible() && control->geometry().intersects(controls.at(j)->geometry()))
-            {
-                for (QWidget *w : {control, controls.at(j), motionPanel})
-                    std::cerr << w->metaObject()->className() << ' ' << w->objectName().toStdString() << ' '
-                              << w->x() << ',' << w->y() << ' ' << w->width() << 'x' << w->height() << '\n';
-                require(false, "home motion controls do not overlap");
-            }
-    }
-    const QRect epsilonRect(epsilon->mapTo(column, QPoint()), epsilon->size());
-    const QRect motionRect(motion->mapTo(column, QPoint()), motion->size());
-    require(column->rect().contains(epsilonRect) && column->rect().contains(motionRect),
-            "navigation and motion cards stay inside their shared container");
-    if (motionRect.left() > epsilonRect.right()) {
-        require(splitter->indexOf(environment) < 0 && std::abs(epsilonRect.top() - motionRect.top()) <= 2,
-                "navigation and motion share a row only when environment is in the overview");
-        require(std::abs(epsilonRect.bottom() - motionRect.bottom()) <= 2,
-                "side-by-side navigation and motion cards match in height");
-    } else {
-        require(std::abs(epsilonRect.left() - motionRect.left()) <= 2 &&
-                    std::abs(epsilonRect.right() - motionRect.right()) <= 2 && motionRect.top() > epsilonRect.bottom(),
-                "stacked motion card aligns below the navigation card");
-    }
+    require(column && epsilon && environment && splitter && column->isAncestorOf(epsilon) &&
+                epsilon->isVisible() && panel->isVisible(),
+            "home sensor column contains the visible EPSILON card");
+    requireHomeCardFillsSensorRow(epsilon, column);
+    require(column->rect().contains(QRect(epsilon->mapTo(column, QPoint()), epsilon->size())),
+            "navigation stays inside its sensor column");
     if (splitter->orientation() == Qt::Horizontal && splitter->indexOf(environment) >= 0)
     {
         const QRect columnRect(column->mapTo(&window, QPoint()), column->size());
         const QRect environmentRect(environment->mapTo(&window, QPoint()), environment->size());
         require(std::abs(columnRect.top() - environmentRect.top()) <= 2 &&
                     std::abs(columnRect.bottom() - environmentRect.bottom()) <= 2,
-                "home EPSILON and motion column matches the adjacent environment card height");
+                "home EPSILON column matches the adjacent environment card height");
     }
 }
 
@@ -4532,13 +4531,8 @@ void requireHomeEpsilonHeightAfterMaximize()
     auto *overview = window.findChild<QSplitter *>(QStringLiteral("homeOverviewSplitter"));
     require(panel && card && row && column && maximize && overview,
             "EPSILON height test exposes the card and maximize button");
-    auto *motion = column->findChild<QWidget *>(QStringLiteral("homeMotionCard"));
-    require(motion, "EPSILON height test finds the adjacent motion card");
     const auto expectedCardHeight = [&] {
-        const int navigationHeight = std::max(card->minimumSizeHint().height(), card->sizeHint().height());
-        if (motion->x() <= card->geometry().right()) return navigationHeight;
-        require(epsilonSectionCardsShareRow(panel), "wide navigation card shows both status sections side by side");
-        return std::max({navigationHeight, motion->sizeHint().height(), motion->minimumSizeHint().height()});
+        return std::max(card->minimumSizeHint().height(), card->sizeHint().height());
     };
     for (QTimer *timer : window.findChildren<QTimer *>(QString(), Qt::FindDirectChildrenOnly))
         if (timer->interval() == 100)
@@ -4599,8 +4593,8 @@ void requireHomeEpsilonHeightAfterMaximize()
             {
                 require(overview->count() == 3,
                         "wide EPSILON height test keeps environment in the overview");
-                requireEpsilonSectionCardsFillRows(panel,
-                    "EPSILON sections use the width available beside motion controls");
+                require(epsilonSectionCardsShareRow(panel), "wide EPSILON sections share one row");
+                requireEpsilonSectionCardsFillRows(panel, "EPSILON sections fill the navigation card");
             }
             if (overview->count() == 3)
             {
@@ -4621,6 +4615,14 @@ void requireHomeEpsilonHeightAfterMaximize()
             action->trigger();
             break;
         }
+    processEventsFor(300);
+    const int originalMinimum = card->minimumSizeHint().width();
+    sample.gnss_fix_text = std::string(80, 'W');
+    panel->updateData(sample);
+    require(processEventsUntil(1500, [card, originalMinimum] {
+                return card->minimumSizeHint().width() > originalMinimum;
+            }),
+            "a longer live value increases the EPSILON card minimum");
     window.close();
 }
 
@@ -4636,10 +4638,10 @@ void requireBt982OverviewLayout()
     auto *nav = window.findChild<Page *>();
     auto *overview = window.findChild<QSplitter *>("homeOverviewSplitter");
     auto *summary = window.findChild<QFrame *>("homeBt982Summary");
-    auto *motion = window.findChild<QWidget *>("homeMotionCard");
+    requireNoFilterMotorUi(window);
     auto *internal = window.findChild<QWidget *>("homeInternalEnvironment");
     auto *pages = window.findChild<QStackedWidget *>("mainPageStack");
-    require(path && model && nav && overview && summary && motion && internal && pages, "BT layout controls exist");
+    require(path && model && nav && overview && summary && internal && pages, "BT layout controls exist");
     require(QMetaObject::invokeMethod(&window, "onDataSourceModeChanged", Q_ARG(int, 0)),
             "BT layout test selects local device configuration");
     path->setCurrentIndex(path->findData("fpga_relay"));
@@ -4652,14 +4654,33 @@ void requireBt982OverviewLayout()
         auto *panel = overview->findChild<QWidget *>("temperatureOverviewPanel");
         require(panel && summary->isVisible() && nav->bt982Mode(), "local relay selects BT navigation by default");
         auto *laser = panel->parentWidget();
-        require(laser && laser->height() <= 215 && motion->isVisible() &&
-                    overview->count() == 3 && overview->widget(2)->isAncestorOf(internal) &&
-                    overview->widget(1)->isAncestorOf(summary) && overview->widget(1)->isAncestorOf(motion),
-                "single TEC shares the middle column with BT and motion; internal data joins environment");
-        require(laser->geometry().bottom() < summary->parentWidget()->y() &&
-                    summary->parentWidget()->geometry().bottom() < motion->y() &&
-                    motion->geometry().bottom() < overview->height() && overview->height() < 520,
-                "BT, TEC and motion fit in the first overview row without overlaps");
+        require(overview->count() == 3 && overview->orientation() == Qt::Horizontal,
+                "BT overview has three columns");
+        auto *middle = overview->widget(1);
+        auto *right = overview->widget(2);
+        auto *bt = summary->parentWidget();
+        auto *inside = internal->parentWidget();
+        require(laser && laser->isVisible() && laser->height() <= 215 && internal->isVisible() &&
+                    laser->parentWidget() == middle && bt->parentWidget() == middle &&
+                    inside->parentWidget() == middle && laser->geometry().bottom() < bt->y() &&
+                    bt->geometry().bottom() < inside->y() && inside->geometry().bottom() < middle->height() &&
+                    overview->height() < 520,
+                "single TEC, BT and internal environment fit vertically in the middle column");
+        auto pills = internal->findChildren<QFrame *>("homeInternalEnvironmentPill");
+        require(pills.size() == 3, "BT overview shows three internal environment readings");
+        std::sort(pills.begin(), pills.end(), [](QFrame *a, QFrame *b) { return a->x() < b->x(); });
+        for (int i = 0; i < pills.size(); ++i)
+            require(pills[i]->isVisible() && internal->rect().contains(pills[i]->geometry()) &&
+                        std::abs(pills[i]->y() - pills.first()->y()) <= 1 &&
+                        (i == 0 || pills[i - 1]->geometry().right() < pills[i]->x()),
+                    "internal environment pills fit in one horizontal row without overlap");
+        for (const char *name : {"environmentPressureTrendPlot", "environmentTemperatureTrendPlot",
+                                 "environmentHumidityTrendPlot"})
+        {
+            auto *plot = right->findChild<QWidget *>(QLatin1String(name));
+            require(plot && plot->isVisible() && plot->height() >= plot->minimumSizeHint().height(),
+                    "the right column shows all three readable environment plots");
+        }
     }
     pages->setCurrentWidget(nav);
     auto *signalsButton = nav->findChild<QPushButton *>("combinationNavigationSatelliteButton");
@@ -4673,15 +4694,25 @@ void requireBt982OverviewLayout()
         nav->setCurrentSection(section);
         require(nav->currentSection() == Page::Section::Status, "BT rejects an unsupported section request");
     }
+    auto *status = nav->findChild<QWidget *>("navigationStatusPanel");
+    auto *output = nav->findChild<QComboBox *>("rtkOutputPortCombo");
+    auto *tabs = nav->findChild<QWidget *>("combinationNavigationNavigationBar");
+    const auto requireCombinedPage = [&] {
+        require(nav->currentSection() == Page::Section::Status && (!tabs || !tabs->isVisibleTo(nav)) &&
+                    status && status->isVisibleTo(nav) && output && output->isVisibleTo(nav) &&
+                    lever && !lever->isVisibleTo(nav),
+                "BT shows status and differential controls together without tabs or EPSILON antenna controls");
+    };
+    requireCombinedPage();
     nav->showDifferentialPage();
-    require(nav->currentSection() == Page::Section::Differential && lever && !lever->isVisibleTo(nav),
-            "BT preserves the serial differential page without EPSILON antenna controls");
+    requireCombinedPage();
     model->setCurrentIndex(0);
     nav->setCurrentSection(Page::Section::Satellites);
     require(!nav->bt982Mode() && signalsButton->isVisible() && nav->currentSection() == Page::Section::Satellites,
             "explicit EPSILON selection restores the signal view");
     model->setCurrentIndex(1);
     require(nav->bt982Mode() && nav->currentSection() == Page::Section::Status, "switching to BT leaves the unsupported page");
+    requireCombinedPage();
     path->setCurrentIndex(path->findData("direct_devices"));
     pages->setCurrentIndex(0);
     processEventsFor(350);
@@ -4689,6 +4720,8 @@ void requireBt982OverviewLayout()
     require(!nav->bt982Mode() && summary->isHidden() && epsilon && epsilon->isVisible() &&
                 internal->parentWidget()->property("homeInternalEnvironmentCard").toBool(),
             "returning to Direct restores the existing EPSILON and internal environment cards");
+    requireHomeSensorColumnLayout(window);
+    requireNoFilterMotorUi(window);
 }
 
 void requireHomeThreeColumnLayout()
@@ -5265,7 +5298,7 @@ void requireHomeSensorLayoutAfterSidebarRestore()
                 cards->handleWidth() + std::max(environment->minimumWidth(), environment->minimumSizeHint().width());
             if (cards->parentWidget()->width() < requiredWidth) {
                 require(cards->orientation() == Qt::Vertical,
-                        "sensor cards stack when reserved motor feedback width exceeds the available row");
+                        "sensor cards stack when their combined minimum exceeds the available row");
                 continue;
             }
             require(cards->orientation() == Qt::Horizontal &&
@@ -5518,6 +5551,31 @@ void requireTemperaturePortTextFits(QComboBox *combo)
         requirePortTextFits(combo, text);
 }
 
+void requireExpandedTemperatureLayout(TemperatureControllerPanel *panel)
+{
+    auto *grid = panel->findChild<QWidget *>("temperatureParameterGrid");
+    auto *top = panel->findChild<QWidget *>("temperatureChannelTopControlsPageChannel1");
+    require(grid && top && grid->isVisible() && top->isVisible(), "expanded temperature layout exists");
+    auto checkItems = [](QWidget *host, int expected) {
+        auto *layout = qobject_cast<QGridLayout *>(host->layout());
+        require(layout && layout->count() == expected, "all temperature fields and groups participate in layout");
+        for (int i = 0; i < expected; ++i)
+        {
+            auto *item = layout->itemAt(i)->widget();
+            require(item && item->isVisible() && !item->geometry().isEmpty() && host->rect().contains(item->geometry()),
+                    "expanded temperature groups fit after resize and font scaling");
+            for (int j = 0; j < i; ++j)
+                require(!item->geometry().intersects(layout->itemAt(j)->widget()->geometry()),
+                        "temperature groups and top controls do not overlap");
+        }
+    };
+    checkItems(top, 4);
+    checkItems(grid, 6);
+    require(grid->findChildren<QFrame *>("temperatureControllerControlsCard").size() == 5 &&
+                !panel->findChild<QStackedWidget *>() && !panel->findChild<QWidget *>("temperatureOutputEnableSwitchChannel2"),
+            "only TC1 has controls and all five parameter groups remain expanded");
+}
+
 void requireTemperatureTitleLayout(QWidget *page, int scale, bool english, bool relay = false)
 {
     auto *combo = page->findChild<QComboBox *>("temperatureTitlePortCombo");
@@ -5537,6 +5595,13 @@ void requireTemperatureTitleLayout(QWidget *page, int scale, bool english, bool 
         requireTemperaturePortTextFits(combo);
     }
     auto *bar = combo->parentWidget();
+    auto *title = bar->findChild<QLabel *>("sectionTitleLabel");
+    const QString base = laserTemperatureTitle(english);
+    require(title && !title->wordWrap() && (title->text() == base || title->text() == base + QStringLiteral(" ·")),
+            "temperature settings use the localized in-situ title beside the separate port selector");
+    auto *readParameters = bar->findChild<QToolButton *>("temperatureFpgaReadParameters");
+    require(readParameters && readParameters->isVisible() && !readParameters->icon().isNull(),
+            "TC1 parameter read action remains visible for both transport paths");
     auto *status = page->findChild<QWidget *>("temperatureTitleStatusStrip");
     require(status && status->isVisible(), "TEC status strip remains visible when wrapped");
     if (scale == 100 && !english)
@@ -5740,194 +5805,6 @@ int main(int argc, char **argv)
         return 0;
     }
 
-    if (app.arguments().contains(QStringLiteral("--home-motion-width-only")))
-    {
-        MainWindow window;
-        window.resize(1280, 800);
-        window.show();
-        require(waitForWindowExposed(&window), "motion width window becomes exposed");
-        processEventsFor(500);
-        auto *motion = window.findChild<QWidget *>(QStringLiteral("homeMotionCard"));
-        auto *motionPanel = window.findChild<QWidget *>(QStringLiteral("homeMotionPanel"));
-        auto *panel = static_cast<VaporView::Ground::Widgets::EpsilonPanel *>(
-            window.findChild<QWidget *>(QStringLiteral("epsilonPanel")));
-        auto *epsilon = panel ? panel->parentWidget() : nullptr;
-        auto *sensors = window.findChild<QSplitter *>(QStringLiteral("homeSensorCardSplitter"));
-        auto *overview = window.findChild<QSplitter *>(QStringLiteral("homeOverviewSplitter"));
-        auto *content = window.findChild<QSplitter *>(QStringLiteral("mainContentSplitter"));
-        auto *scroll = window.findChild<QScrollArea *>(QStringLiteral("mainCardsScrollArea"));
-        auto *position = window.findChild<QWidget *>(QStringLiteral("homeMotionPosition"));
-        auto *go = window.findChild<QWidget *>(QStringLiteral("homeMotionGo"));
-        auto *port = window.findChild<QComboBox *>(QStringLiteral("homeMotionPort"));
-        auto *portEditor = window.findChild<QComboBox *>(QStringLiteral("emFwc3Port"));
-        auto *action = window.findChild<QToolButton *>(QStringLiteral("homeMotionActionButton"));
-        auto *status = window.findChild<QLabel *>(QStringLiteral("homeMotionConnectionState"));
-        require(motion && motionPanel && epsilon && sensors && overview && content && scroll &&
-                    position && go && port && portEditor && action && status,
-                "motion width test finds cards and controls");
-        const auto sameRow = [motion](QWidget *left, QWidget *right) {
-            const QRect a(left->mapTo(motion, QPoint()), left->size());
-            const QRect b(right->mapTo(motion, QPoint()), right->size());
-            return a.top() <= b.bottom() && b.top() <= a.bottom();
-        };
-        bool englishActive = false;
-        for (int scale : {100, 130})
-        {
-            triggerFontScaleAction(window, scale);
-            for (bool english : {false, true})
-            {
-                if (englishActive != english)
-                {
-                    require(QMetaObject::invokeMethod(&window, "onSwitchLanguage", Qt::DirectConnection),
-                            "motion width test switches language");
-                    englishActive = english;
-                }
-                window.resize(1280, 800);
-                processEventsFor(500);
-                requirePortTextFits(port, QStringLiteral("未选择串口"));
-                for (const QString &selected : {QStringLiteral("COM7"), QStringLiteral("COM12"), QString()})
-                {
-                    portEditor->setEditText(selected);
-                    processEventsFor(50);
-                    require(selected.isEmpty() ? port->currentData().toString().isEmpty() && !port->placeholderText().isEmpty()
-                                               : port->currentText() == selected,
-                            "home motion selector follows the configured serial port");
-                    require(port->width() >= qRound(120 * scale / 100.0) &&
-                                port->width() <= qRound(220 * scale / 100.0) &&
-                                port->width() >= port->fontMetrics().horizontalAdvance(port->currentText()) +
-                                                     qRound(56 * scale / 100.0),
-                            "home motion selector keeps its scaled width and chrome allowance");
-                    requirePortTextFits(port, port->currentText());
-                    require(port->geometry().right() < action->geometry().left() &&
-                                action->geometry().right() < status->geometry().left() &&
-                                sameRow(port, action) && sameRow(action, status) &&
-                                status->alignment().testFlag(Qt::AlignRight) &&
-                                status->contentsRect().width() >= status->fontMetrics().horizontalAdvance(status->text()),
-                            "home motion selector, connection action and right-aligned status fit on one row");
-                    if (scale == 100)
-                        require(action->size() == QSize(32, 32), "home motion connection action is 32 by 32");
-                }
-                requireHomeSensorColumnLayout(window);
-                auto *display = window.findChild<QToolButton *>(QStringLiteral("tcpWaveDisplayButton"));
-                require(display != nullptr, "home wave display button exists");
-                auto *waveTitleBar = display->parentWidget();
-                auto *waveTitle = waveTitleBar->findChild<QLabel *>(QStringLiteral("sectionTitleLabel"));
-                require(waveTitle != nullptr, "wave title label exists");
-                const int waveTitleInkWidth = waveTitle->fontMetrics().tightBoundingRect(waveTitle->text()).width();
-                require(waveTitle->contentsRect().width() >= waveTitleInkWidth,
-                        qPrintable(QStringLiteral("wave title %1 fits (%2 available, %3 needed, font scale %4)")
-                            .arg(waveTitle->text()).arg(waveTitle->contentsRect().width()).arg(waveTitleInkWidth).arg(scale)));
-                for (auto *cluster : scroll->findChildren<QWidget *>(QStringLiteral("sectionTitleCluster")))
-                {
-                    if (!cluster->isVisible()) continue;
-                    auto *bar = cluster->parentWidget();
-                    auto *icon = cluster->findChild<QLabel *>(QStringLiteral("sectionTitleIcon"));
-                    require(icon != nullptr, "home card title icon exists");
-                    auto *status = bar->findChild<QWidget *>(QStringLiteral("temperatureOverviewTitleStatusStrip"));
-                    const int rowCenter = status && status->y() > cluster->geometry().bottom()
-                        ? cluster->geometry().center().y() : bar->rect().center().y();
-                    require(std::abs(icon->mapTo(bar, icon->rect().center()).y() - rowCenter) <= 1,
-                            "home card title icons are vertically centered in their row");
-                }
-                if (auto *status = scroll->findChild<QWidget *>(QStringLiteral("temperatureOverviewTitleStatusStrip"));
-                    status && status->isVisible())
-                {
-                    auto *bar = status->parentWidget();
-                    require(bar->rect().contains(status->geometry()),
-                            qPrintable(QStringLiteral("TEC103 status row fits inside the title bar (%1x%2, status %3x%4 at %5,%6, font scale %7)")
-                                .arg(bar->width()).arg(bar->height()).arg(status->width()).arg(status->height())
-                                .arg(status->x()).arg(status->y()).arg(scale)));
-                }
-                if (scale == 100 && !english)
-                {
-                    require(sensors->orientation() == Qt::Horizontal,
-                            "default-width environment and EPSILON cards fit side by side");
-                    require(!sameRow(position, go),
-                            "motion controls wrap when the default-width card is narrow");
-                }
-
-                window.resize(3000, 800);
-                content->setSizes({content->width(), content->widget(1)->minimumWidth()});
-                processEventsFor(500);
-                requireHomeSensorColumnLayout(window);
-                require(sameRow(position, go), "motion controls return to one row when wide");
-
-                const QMargins epsilonMargins = epsilon->layout()->contentsMargins();
-                const int navigationMinimumWidth = std::max(epsilon->minimumSizeHint().width(),
-                    panel->preferredWrappedWidth() + epsilonMargins.left() + epsilonMargins.right());
-                const int motionMinimumWidth = std::max(motion->minimumWidth(), motion->minimumSizeHint().width());
-                const int cardGap = motion->parentWidget()->layout()->spacing();
-                const int twoCardWidth = navigationMinimumWidth + cardGap + motionMinimumWidth;
-                require(motionMinimumWidth < navigationMinimumWidth,
-                        "motion uses its own smaller minimum width");
-                const QMargins scrollMargins = scroll->widget()->layout()->contentsMargins();
-                const int contentInset = content->sizes().at(0) - scroll->viewport()->width() +
-                    scrollMargins.left() + scrollMargins.right();
-                const auto resizeHomeRow = [content, contentInset](int width) {
-                    const int left = width + contentInset;
-                    content->setSizes({left, content->width() - content->handleWidth() - left});
-                };
-                const int overviewWidth = overview->minimumSizeHint().width();
-                const int narrowRow = std::max(twoCardWidth, overviewWidth) + 8;
-                require(narrowRow < 2 * navigationMinimumWidth + cardGap,
-                        "the test viewport is narrower than the former two-navigation-card requirement");
-                resizeHomeRow(narrowRow);
-                require(processEventsUntil(1500, [motion, epsilon] {
-                            return motion->x() > epsilon->geometry().right();
-                        }),
-                        "navigation and motion share a row at their combined minimum widths");
-                processEventsFor(150);
-                requireHomeSensorColumnLayout(window);
-
-                resizeHomeRow(twoCardWidth - 24);
-                const bool stacked = processEventsUntil(1500, [motion, epsilon] {
-                    return motion->y() > epsilon->geometry().bottom();
-                });
-                if (!stacked)
-                    std::cerr << "Motion layout at scale " << scale << ", English=" << english
-                              << ": window=" << window.width()
-                              << ", content=" << scroll->viewport()->width() - scrollMargins.left() - scrollMargins.right()
-                              << ", navigation=" << navigationMinimumWidth << ", motion=" << motionMinimumWidth
-                              << ", overview=" << overviewWidth << ", threshold=" << twoCardWidth << '\n';
-                require(stacked, "navigation and motion stack when their own minima no longer fit");
-                processEventsFor(150);
-                resizeHomeRow(narrowRow);
-                require(processEventsUntil(1500, [&] {
-                            return motion->x() > epsilon->geometry().right() &&
-                                epsilonSectionCardsShareRow(panel);
-                        }),
-                        "widening the home row restores both navigation status sections to one line");
-                resizeHomeRow(twoCardWidth - 24);
-                processEventsFor(150);
-                requireHomeSensorColumnLayout(window);
-            }
-        }
-        if (englishActive)
-            require(QMetaObject::invokeMethod(&window, "onSwitchLanguage", Qt::DirectConnection),
-                    "motion width test restores language");
-        triggerFontScaleAction(window, 100);
-        window.resize(3000, 800);
-        content->setSizes({content->width(), content->widget(1)->minimumWidth()});
-        processEventsFor(300);
-        const int originalEpsilonMinimum = epsilon->minimumSizeHint().width();
-        const int originalMotionMinimum = motion->minimumSizeHint().width();
-        VaporView::EpsilonData sample;
-        sample.valid = true;
-        sample.gnss_fix_text = std::string(80, 'W');
-        panel->updateData(sample);
-        require(processEventsUntil(1500, [epsilon, originalEpsilonMinimum] {
-                    return epsilon->minimumSizeHint().width() > originalEpsilonMinimum;
-                }),
-                "a longer live value increases the EPSILON card minimum");
-        require(motion->minimumSizeHint().width() == originalMotionMinimum,
-                "a wider live EPSILON value leaves the motion minimum unchanged");
-        window.close();
-        require(processEventsUntil(1000, [&window] { return !window.isVisible(); }),
-                "motion width test closes its window");
-        std::cout << "home_motion_width_layout_test passed\n";
-        return 0;
-    }
-
     if (app.arguments().contains(QStringLiteral("--temperature-editors-only")))
     {
         MainWindow window;
@@ -5977,6 +5854,7 @@ int main(int argc, char **argv)
                 }
                     activateLayouts(temperature);
                     requireTemperatureTitleLayout(temperature, scale, english);
+                    requireExpandedTemperatureLayout(panel);
                     require(panel->isVisible() && scroll->widget()->rect().contains(
                                 QRect(panel->mapTo(scroll->widget(), QPoint()), panel->size())),
                             "the in-situ controller fits inside its scroll content");
@@ -7374,9 +7252,7 @@ int main(int argc, char **argv)
                                  "home TCP wave card uses the shared soft elevation");
     const QRect epsilonCardRect = widgetRectInCentral(homeEpsilonCardForSpacing);
     const QRect environmentCardRect = widgetRectInCentral(homeEnvironmentCardForSpacing);
-    auto *homeMotionCardForSpacing = window.findChild<QGroupBox *>(QStringLiteral("homeMotionCard"));
-    require(homeMotionCardForSpacing != nullptr, "home motion card exists for spacing checks");
-    const QRect motionCardRect = widgetRectInCentral(homeMotionCardForSpacing);
+    requireHomeSensorColumnLayout(window);
     const QRect homeTcpWaveCardRect = widgetRectInCentral(tcpWaveCardForSpacing);
     auto *homeEpsilonTitleBar = homeEpsilonCardForSpacing->findChild<QWidget *>(
         QStringLiteral("sectionTitleBar"), Qt::FindDirectChildrenOnly);
@@ -7406,8 +7282,7 @@ int main(int argc, char **argv)
                 "home EPSILON and environment cards keep the shared vertical gap");
     }
     require(std::abs((homeTcpWaveCardRect.top() -
-                      std::max({bottomEdge(epsilonCardRect), bottomEdge(motionCardRect),
-                                bottomEdge(environmentCardRect)})) -
+                      std::max(bottomEdge(epsilonCardRect), bottomEdge(environmentCardRect))) -
                      kExpectedTopLevelCardGap) <= 1,
             "home TCP wave card keeps the shared vertical gap");
     const int expectedCardOuterTopGap =
@@ -8265,19 +8140,19 @@ int main(int argc, char **argv)
     const int wideMinimum = resizeHome(1800);
     dragHome(-2000);
     const int widePreference = dragHome(32);
-    require(widePreference == wideMinimum + 32 && homeMotionCardForSpacing->y() == homeEpsilonCardForSpacing->y(),
-            "wide home cards share a row and accept a manual height");
+    require(widePreference == wideMinimum + 32, "wide navigation row accepts a manual height");
+    requireHomeSensorColumnLayout(window);
     const int narrowMinimum = resizeHome(1060);
-    require(narrowMinimum > widePreference && homeDataCard->height() == narrowMinimum &&
-                homeMotionCardForSpacing->y() >= homeEpsilonCardForSpacing->geometry().bottom() &&
-                homeMotionCardForSpacing->mapTo(homeDataCard, QPoint(0, homeMotionCardForSpacing->height())).y()
+    requireHomeSensorColumnLayout(window);
+    require(homeDataCard->height() == std::max(narrowMinimum, widePreference) &&
+                homeEpsilonCardForSpacing->mapTo(homeDataCard, QPoint(0, homeEpsilonCardForSpacing->height())).y()
                     <= homeDataCard->height() &&
-                homeMotionCardForSpacing->height() >= homeMotionCardForSpacing->minimumSizeHint().height() &&
                 homeEpsilonCardForSpacing->height() >= homeEpsilonCardForSpacing->minimumSizeHint().height(),
-            "stacking after a wide drag fits both complete cards");
+            "narrow layout respects the manual preference and fits the complete navigation card");
     require(resizeHome(1800) == wideMinimum && homeDataCard->height() == widePreference,
             "automatic growth leaves the wide preference intact");
     resizeHome(1060);
+    dragHome(-2000);
     const int narrowPreference = dragHome(48);
     require(narrowPreference == narrowMinimum + 48 && resizeHome(1800) == wideMinimum &&
                 homeDataCard->height() == narrowPreference && dragHome(-2000) == wideMinimum,
@@ -8314,20 +8189,19 @@ int main(int argc, char **argv)
 
     const QList<QLabel*> homeDeviceCapsules =
         window.findChildren<QLabel *>(QStringLiteral("homeDeviceStatusCapsule"));
-    require(std::count_if(homeDeviceCapsules.begin(),homeDeviceCapsules.end(),[](QLabel* w){return !w->isHidden();}) == 8,
-            "home device overview includes all eight status capsules");
+    require(std::count_if(homeDeviceCapsules.begin(),homeDeviceCapsules.end(),[](QLabel* w){return !w->isHidden();}) == 7,
+            "home device overview includes all seven status capsules");
     QStringList homeDeviceNames;
     for (auto *capsule : homeDeviceCapsules)homeDeviceNames.append(capsule->text());
     require(homeDeviceNames.contains(QStringLiteral("BMP390 气压")) &&
                 homeDeviceNames.contains(QStringLiteral("SHT45 温湿度")),
             "internal sensors include their model and measurement description");
-    require(homeDeviceNames.contains(QStringLiteral("EM-FWC3电机")),
-            "home device overview includes the local EM-FWC3 motor controller");
+    requireNoFilterMotorUi(window);
     auto *homeGrid = window.findChild<QWidget *>(QStringLiteral("homeOverviewDeviceGrid"));
     require(homeGrid != nullptr, "home device grid exists");
     const auto homeDeviceActionButtons = homeGrid->findChildren<QToolButton *>(QStringLiteral("homeDeviceActionButton"));
-    require(homeDeviceActionButtons.size() == 8,
-            "home device overview includes all eight connection action buttons");
+    require(homeDeviceActionButtons.size() == 7,
+            "home device overview includes all seven connection action buttons");
     requireHomeDeviceColumnsAligned(&window);
     requireHomeDeviceMinimumWidthMatchesControls(&window);
     const bool homeDeviceActionDark =
@@ -8579,6 +8453,15 @@ int main(int argc, char **argv)
             "temperature overview shows the output percentage above its switch");
     processEventsFor(50);
     activateLayouts(&window);
+    auto *overviewError = temperatureOverviewSummary->findChild<QLabel *>("temperatureOverviewErrorStatusLabel");
+    require(overviewError && overviewError->isVisible() && overviewError->parentWidget() == temperatureOverviewSummary &&
+                overviewError->y() > temperatureOutputCapsule->geometry().bottom() &&
+                temperatureOverviewSummary->rect().contains(overviewError->geometry()) &&
+                !temperatureOutputPercentPill->text().contains(QStringLiteral("原：")) &&
+                !window.findChild<QLabel *>("temperatureOverviewOutputChannelLabel") &&
+                !window.findChild<QLabel *>("temperatureOverviewStatusChannelLabel") &&
+                temperatureOverviewPlot->property("cornerBadgeText").toString().isEmpty(),
+            "controller status follows output enable without redundant single-channel labels or badge");
     const int summarySpacing = temperatureOverviewSummary->layout()->spacing();
     require(temperatureOutputCapsule->geometry().top() ==
                 temperatureOutputPercentPill->geometry().bottom() + 1 + summarySpacing,
@@ -8606,7 +8489,12 @@ int main(int argc, char **argv)
             "temperature overview values leave the title clear");
     const auto *temperatureOverviewTitle = temperatureOverviewTitleCluster->findChild<QLabel *>(
         QStringLiteral("sectionTitleLabel"));
-    require(temperatureOverviewTitle && temperatureOverviewTitle->contentsRect().width() >=
+    requireLaserOverviewTitle(&window, false);
+    const QString laserTitle = laserTemperatureTitle(false);
+    requireCardTitleBar(temperatureOverviewCard, {laserTitle}, QStringLiteral("thermometer"),
+                        "home laser temperature uses the standard in-situ title bar");
+    require(temperatureOverviewTitle && temperatureOverviewTitle->text() == laserTitle &&
+                temperatureOverviewTitle->contentsRect().width() >=
                 temperatureOverviewTitle->fontMetrics().tightBoundingRect(temperatureOverviewTitle->text()).width(),
             "temperature overview title stays fully visible beside the readings");
     requireLastStyleRuleContains(VaporView::appStyleSheet(),
@@ -9267,12 +9155,13 @@ int main(int argc, char **argv)
         requireSelectableCardTitle(titleStatusLabel,
                                    "RD105 title-bar status field names remain selectable and copyable");
     }
+    const QStringList temperatureSettingsTitles{laserTitle, laserTitle + QStringLiteral(" ·")};
     QLabel *temperatureControllerTitleLabel = nullptr;
     const QList<QLabel*> temperaturePageTitleLabels =
         temperaturePageForLayout->findChildren<QLabel *>(QStringLiteral("sectionTitleLabel"));
     for (QLabel *label : temperaturePageTitleLabels)
     {
-        if (label->text().contains(QStringLiteral("TEC103 激光温控")))
+        if (temperatureSettingsTitles.contains(label->text()))
         {
             temperatureControllerTitleLabel = label;
             break;
@@ -9285,6 +9174,8 @@ int main(int argc, char **argv)
 #endif
     auto *temperatureTitlePortCombo =
         temperaturePageForLayout->findChild<QComboBox *>(QStringLiteral("temperatureTitlePortCombo"));
+    requireCardTitleBar(temperaturePageForLayout, temperatureSettingsTitles, QStringLiteral("thermometer"),
+                        "temperature settings share the home in-situ title and icon");
     require(temperatureControllerTitleLabel != nullptr &&
                 !temperatureControllerTitleLabel->text().contains(expectedTemperaturePortText) &&
                 !temperatureControllerTitleLabel->text().contains(QStringLiteral("RD105温控器")),
@@ -9339,8 +9230,10 @@ int main(int argc, char **argv)
                 temperatureTitleLayout != nullptr &&
                 temperatureTitleLayout->indexOf(temperatureTitleActionButton) ==
                     temperatureTitleLayout->indexOf(temperatureTitlePortCombo) + 1 &&
-                temperatureTitleLayout->indexOf(temperatureTitleStatusStrip) ==
-                    temperatureTitleLayout->indexOf(temperatureTitleActionButton) + 1 &&
+                (temperatureTitleLayout->indexOf(temperatureTitleStatusStrip) ==
+                     temperatureTitleLayout->indexOf(temperatureTitleActionButton) + 1 ||
+                 (temperatureTitleStatusStrip->parentWidget() == temperatureTitlePortCombo->parentWidget()->parentWidget() &&
+                  temperatureTitleStatusStrip->y() > temperatureTitlePortCombo->parentWidget()->geometry().bottom())) &&
                 temperatureTitleActionButton->property("temperatureTitleAction").toBool() &&
                 temperatureTitleActionButton->property("temperatureTitleCommand").toString() == QStringLiteral("connect") &&
                 temperatureTitleActionButton->text().isEmpty() &&
@@ -9366,42 +9259,12 @@ int main(int argc, char **argv)
 #endif
     auto *temperatureConfigCard =
         temperaturePanel->findChild<QFrame *>(QStringLiteral("temperatureConfigCard"));
-    auto *temperatureChannelTopRow =
-        temperaturePanel->findChild<QWidget *>(QStringLiteral("temperatureChannelTopRow"));
-    auto *temperatureChannelSelectorRow =
-        temperaturePanel->findChild<QWidget *>(QStringLiteral("temperatureChannelSelectorRow"));
-    auto *temperatureChannelTopBar =
-        temperaturePanel->findChild<QFrame *>(QStringLiteral("temperatureChannelTopBar"));
-    require(temperaturePanel->findChild<QFrame *>("temperatureChannelTopBarSelectionThumb") &&
-                temperaturePanel->findChildren<QFrame *>("temperatureChannelSubTopBarSelectionThumb").size() == 1 &&
-                temperaturePanel->findChild<QFrame *>("temperatureCommonSettingsSubTopBarSelectionThumb"),
-            "RD105 channel and both parameter tracks use animated thumbs");
-    auto *temperatureChannelTopControlsStack =
-        temperaturePanel->findChild<QStackedWidget *>(QStringLiteral("temperatureChannelTopControlsStack"));
-    auto *temperatureChannelCommonTopControls1 =
-        temperaturePanel->findChild<QWidget *>(QStringLiteral("temperatureChannelCommonTopControlsChannel1"));
-    auto *temperatureChannelCommonTopControls2 =
-        temperaturePanel->findChild<QWidget *>(QStringLiteral("temperatureChannelCommonTopControlsChannel2"));
-    auto *temperatureControllerModeTopControls =
-        temperaturePanel->findChild<QWidget *>(QStringLiteral("temperatureControllerModeTopControls"));
-    auto *temperatureChannelStack =
-        temperaturePanel->findChild<QStackedWidget *>(QStringLiteral("temperatureChannelStack"));
-    auto *temperatureControllerContentRow =
-        temperaturePanel->findChild<QWidget *>(QStringLiteral("temperatureControllerContentRow"));
-    auto *temperatureControllerLeftConfigColumn =
-        temperaturePanel->findChild<QWidget *>(QStringLiteral("temperatureControllerLeftConfigColumn"));
-    auto *temperatureControllerControlsCard =
-        temperaturePanel->findChild<QFrame *>(QStringLiteral("temperatureControllerControlsCard"));
-    auto *temperatureSubPageBarStack =
-        temperaturePanel->findChild<QStackedWidget *>(QStringLiteral("temperatureSubPageBarStack"));
-    auto *temperatureCommonSettingsPage =
-        temperaturePanel->findChild<QWidget *>(QStringLiteral("temperatureCommonSettingsPage"));
-    auto *temperatureConfigChannelButton1 =
-        temperaturePanel->findChild<QPushButton *>(QStringLiteral("temperatureChannelSelectorButton1"));
-    auto *temperatureConfigChannelButton2 =
-        temperaturePanel->findChild<QPushButton *>(QStringLiteral("temperatureChannelSelectorButton2"));
-    auto *temperatureCommonSettingsButton =
-        temperaturePanel->findChild<QPushButton *>(QStringLiteral("temperatureCommonSettingsButton"));
+    auto *temperatureTopControls = temperaturePanel->findChild<QWidget *>("temperatureChannelTopControlsPageChannel1");
+    auto *parameterGrid = temperaturePanel->findChild<QWidget *>("temperatureParameterGrid");
+    auto *commonParamsPage = temperaturePanel->findChild<QWidget *>("temperatureChannelCommonParamsPageChannel1");
+    auto *advancedParamsPage = temperaturePanel->findChild<QWidget *>("temperatureChannelAdvancedParamsPageChannel1");
+    auto *sensorConfigPage = temperaturePanel->findChild<QWidget *>("temperatureChannelSensorConfigPageChannel1");
+
     auto *temperatureConfigPlotContainer =
         temperaturePanel->findChild<QWidget *>(QStringLiteral("temperatureConfigPlotContainer"));
     auto *temperatureControllerModeField =
@@ -9417,114 +9280,75 @@ int main(int argc, char **argv)
             break;
         }
     }
-    require(temperatureConfigCard != nullptr &&
-                temperatureChannelTopRow != nullptr &&
-                temperatureChannelSelectorRow != nullptr &&
-                temperatureChannelTopBar != nullptr &&
-                temperatureChannelTopControlsStack != nullptr &&
-                temperatureChannelCommonTopControls1 != nullptr &&
-                temperatureChannelCommonTopControls2 == nullptr &&
-                temperatureControllerModeTopControls != nullptr &&
-                temperatureChannelStack != nullptr &&
-                temperatureControllerContentRow != nullptr &&
-                temperatureControllerLeftConfigColumn != nullptr &&
-                temperatureControllerControlsCard != nullptr &&
-                temperatureSubPageBarStack != nullptr &&
-                temperatureCommonSettingsPage != nullptr &&
-                temperatureConfigChannelButton1 != nullptr &&
-                temperatureConfigChannelButton2 == nullptr &&
-                temperatureCommonSettingsButton != nullptr &&
-                temperatureConfigPlotContainer != nullptr &&
-                temperatureControllerModeField != nullptr &&
-                temperatureConfigPlot != nullptr,
-            "temperature controller page exposes a top channel selector and a trend plot with inline mode controls");
+    require(temperatureConfigCard && temperatureTopControls && parameterGrid && commonParamsPage &&
+                advancedParamsPage && sensorConfigPage && temperatureControllerModeField &&
+                temperatureConfigPlotContainer && temperatureConfigPlot && controllerTrendPlots.size() == 1 &&
+                temperatureConfigPlot->parentWidget() == temperatureConfigPlotContainer &&
+                temperatureConfigPlotContainer->parentWidget() == parameterGrid &&
+                temperatureTopControls->isAncestorOf(sensorModelSelector1) &&
+                temperatureTopControls->isAncestorOf(temperatureControllerModeField),
+            "single TEC controller exposes its plot, model, mode and permanent parameter groups");
+    require(!temperaturePanel->findChild<QStackedWidget *>() &&
+                !temperaturePanel->findChild<QWidget *>("temperatureConfigTabs") &&
+                !temperaturePanel->findChild<QWidget *>("temperatureChannelSelectorButton1") &&
+                !temperaturePanel->findChild<QWidget *>("temperatureCommonSettingsButton") &&
+                !temperaturePanel->findChild<QWidget *>("temperatureCalibrationSideDrawerChannel1") &&
+                !temperaturePanel->findChild<QWidget *>("temperatureCalibrationPullButtonChannel1") &&
+                !temperaturePanel->findChild<QWidget *>("temperatureSensorTopPolynomialFieldsChannel1") &&
+                !temperaturePanel->findChild<QWidget *>("temperatureOutputEnableTopLabel") &&
+                !temperaturePanel->findChild<QWidget *>("temperatureChannelCommonTopControlsChannel2") &&
+                !temperaturePanel->findChild<QWidget *>("temperatureChannelTopControlsPageChannel2") &&
+                !temperaturePanel->findChild<QWidget *>("temperatureChannelConfigSubStackChannel2") &&
+                !temperaturePanel->findChild<QWidget *>("temperatureTargetSpinChannel2"),
+            "no subpages, calibration drawer or second channel survive in the expanded controller");
+    auto *temperatureControllerControlsCard = commonParamsPage->parentWidget();
+
     const QSize priorTemperatureWindowSize = window.size();
     auto *temperatureScroll = temperaturePanel->parentWidget();
     while (temperatureScroll && !qobject_cast<QScrollArea *>(temperatureScroll)) temperatureScroll = temperatureScroll->parentWidget();
     auto *scroll = qobject_cast<QScrollArea *>(temperatureScroll);
     require(scroll && scroll->widget(), "temperature configuration is in the page scroll area");
-    const int overflow = scroll->verticalScrollBar()->maximum();
-    const int initialPlotHeight = temperatureConfigPlot->height();
-    window.resize(window.width(), window.height() + overflow + 120);
-    activateLayouts(&window);
-    require(temperatureConfigPlot->height() >= initialPlotHeight + 100, "temperature plot takes extra window height after the cards fit");
-    window.resize(priorTemperatureWindowSize);
-    processEventsFor(100);
-    activateLayouts(&window);
-    require(std::abs(temperatureConfigPlot->height() - initialPlotHeight) <= 1, "temperature plot shrinks with the window");
     require(temperatureConfigPlot->sizePolicy().verticalPolicy() == QSizePolicy::Expanding &&
-                temperatureControllerContentRow->sizePolicy().verticalPolicy() == QSizePolicy::Expanding,
-            "temperature controller config plot and content row expand vertically with the page");
-    require(temperaturePanel->findChild<QWidget *>(QStringLiteral("temperatureConfigTabs")) == nullptr,
-            "temperature controller no longer uses the native tab widget that drew the gray base bar");
-    require(temperatureChannelTopRow->parentWidget() == temperatureConfigCard &&
-                temperatureChannelSelectorRow->parentWidget() == temperatureChannelTopRow &&
-                temperatureChannelTopBar->parentWidget() == temperatureChannelSelectorRow &&
-                temperatureChannelTopControlsStack->parentWidget() == temperatureChannelSelectorRow &&
-                temperatureControllerContentRow->parentWidget() == temperatureConfigCard &&
-                temperatureControllerLeftConfigColumn->parentWidget() == temperatureControllerContentRow &&
-                temperatureSubPageBarStack->parentWidget() == temperatureControllerLeftConfigColumn &&
-                temperatureControllerControlsCard->parentWidget() == temperatureControllerLeftConfigColumn &&
-                temperatureChannelStack->parentWidget() == temperatureControllerControlsCard &&
-                temperatureConfigPlotContainer->parentWidget() == temperatureControllerContentRow &&
-                temperatureConfigPlot->parentWidget() == temperatureConfigPlotContainer &&
-                temperatureControllerModeField->parentWidget() == temperatureChannelTopControlsStack->currentWidget(),
-            "temperature card keeps the controller mode field in the shared top-controls row");
-    require(temperatureConfigChannelButton1->parentWidget() == temperatureChannelTopBar &&
-                temperatureCommonSettingsButton->parentWidget() == temperatureChannelTopBar,
-            "temperature channel and common settings buttons live in the top bar");
-    require(temperatureConfigChannelButton1->property("temperatureChannelSelector").toBool() &&
-                temperatureCommonSettingsButton->property("temperatureChannelSelector").toBool(),
-            "temperature channel buttons use the scoped selector style");
-    require(temperatureConfigChannelButton1->isCheckable() &&
-                temperatureCommonSettingsButton->isCheckable() &&
-                temperatureConfigChannelButton1->focusPolicy() == Qt::TabFocus &&
-                temperatureCommonSettingsButton->focusPolicy() == Qt::TabFocus &&
-                temperatureConfigChannelButton1->isChecked() &&
-                !temperatureCommonSettingsButton->isChecked() &&
-                temperatureChannelTopControlsStack->currentIndex() == 0 &&
-                temperatureChannelStack->currentIndex() == 0,
-            "temperature channel top bar defaults to channel 1 without mouse-click focus frames");
-    require(temperaturePanel->minimumWidth() == 0 &&
-                temperaturePanel->sizePolicy().horizontalPolicy() == QSizePolicy::Ignored &&
-                temperatureConfigCard->minimumWidth() == 0 &&
+                parameterGrid->sizePolicy().verticalPolicy() == QSizePolicy::Expanding &&
                 temperatureConfigCard->sizePolicy().horizontalPolicy() == QSizePolicy::Ignored,
-            "temperature controller card width follows the available page width instead of the active page size hint");
-    const auto boundsInTopRow = [&](QWidget *widget) {
-        return QRect(widget->mapTo(temperatureChannelSelectorRow, QPoint()), widget->size());
-    };
+            "temperature plot and parameter area expand with the available page");
+
     auto *tecSwitch = temperaturePanel->findChild<QAbstractButton *>("tec103DeviceSwitch");
     auto *remotePort = window.findChild<QComboBox *>("deviceTecRemotePortCombo");
-    require(!tecSwitch && !remotePort && !temperatureConfigChannelButton2,
+    require(!tecSwitch && !remotePort && !temperaturePanel->findChild<QWidget *>("temperatureChannelSelectorButton2"),
             "TEC103 has no remote-device switch, second port or second channel");
     require(temperatureTitlePortCombo->currentText() == expectedTemperaturePortText,
             "in situ TEC103 restores its original serial port");
-    const int wideWidth = std::max(1500, window.width());
-    for (int width : {wideWidth, window.minimumWidth(), wideWidth}) {
-        window.resize(width, window.height());
+    const int wideWidth = std::max(1600, window.width());
+    for (int width : {wideWidth, window.minimumWidth(), wideWidth})
+    {
+        window.resize(width, priorTemperatureWindowSize.height());
         processEventsFor(100);
         activateLayouts(&window);
-        const QRect nav = boundsInTopRow(temperatureChannelTopBar);
-        const QRect enable = boundsInTopRow(enableSwitch->parentWidget());
-        const QRect pid = boundsInTopRow(autoPidCombo->parentWidget());
-        const QRect mode = boundsInTopRow(temperatureControllerModeField);
-        for (const auto &field : {enable, pid, mode})
-            require(temperatureChannelSelectorRow->rect().contains(field) && !nav.intersects(field),
-                    "temperature fields fit inside the row and clear navigation at both window widths");
-        require(!enable.intersects(pid) && !mode.intersects(enable) && !mode.intersects(pid),
-                "temperature PID, output and mode fields remain individually accessible after resize");
-        require(nav.center().y() == mode.center().y() || (width != wideWidth && nav.bottom() < pid.top()),
-                "single-channel navigation stays inline when it fits and wraps above the fields otherwise");
+        requireExpandedTemperatureLayout(temperaturePanel);
+        if (width == wideWidth)
+        {
+            const QRect plotBounds = temperatureConfigPlotContainer->geometry();
+            require(temperatureControllerControlsCard->geometry().right() < plotBounds.left() &&
+                        plotBounds.bottom() < sensorConfigPage->parentWidget()->y() &&
+                        plotBounds.height() > parameterGrid->height() * 0.4 &&
+                        plotBounds.height() < parameterGrid->height() * 0.6 &&
+                        temperatureConfigPlot->geometry() == temperatureConfigPlotContainer->contentsRect(),
+                    "wide layout places the full trend beside common controls and above the other parameters");
+        }
+        else
+        {
+            scroll->ensureWidgetVisible(factoryResetButton);
+            processEventsFor(50);
+            require(scroll->viewport()->rect().contains(QRect(factoryResetButton->mapTo(scroll->viewport(), QPoint()),
+                                                              factoryResetButton->size())) &&
+                        scroll->horizontalScrollBar()->maximum() == 0,
+                    "general settings remain reachable by vertical scrolling alone");
+            scroll->verticalScrollBar()->setValue(0);
+        }
     }
-    const QRect controllerModeFieldRect(
-        temperatureControllerModeField->mapTo(temperatureChannelSelectorRow, QPoint(0, 0)),
-        temperatureControllerModeField->size());
-    const QRect topEnableFieldRect(
-        enableSwitch->parentWidget()->mapTo(temperatureChannelSelectorRow, QPoint(0, 0)),
-        enableSwitch->parentWidget()->size());
-    const QRect autoPidFieldRectForMode(
-        autoPidCombo->parentWidget()->mapTo(temperatureChannelSelectorRow, QPoint(0, 0)),
-        autoPidCombo->parentWidget()->size());
+    const QRect controllerModeFieldRect = temperatureControllerModeField->geometry();
+
     const QRect autoPidLabelRect(autoPidLabel->mapTo(autoPidCombo->parentWidget(), QPoint(0, 0)),
                                  autoPidLabel->size());
     const QRect autoPidComboRect(autoPidCombo->mapTo(autoPidCombo->parentWidget(), QPoint(0, 0)),
@@ -9534,7 +9358,7 @@ int main(int argc, char **argv)
     const QRect controllerModeComboRect(controllerModeCombo->mapTo(temperatureControllerModeField, QPoint(0, 0)),
                                         controllerModeCombo->size());
     const QRect controllerModeComboRectInTopRow(
-        controllerModeCombo->mapTo(temperatureChannelSelectorRow, QPoint(0, 0)),
+        controllerModeCombo->mapTo(temperatureTopControls, QPoint(0, 0)),
         controllerModeCombo->size());
     int longestControllerModeTextWidth = 0;
     int longestControllerModeIndex = -1;
@@ -9562,31 +9386,14 @@ int main(int argc, char **argv)
         &controllerModeComboOption,
         QStyle::SC_ComboBoxEditField,
         controllerModeCombo);
-    require(std::abs(controllerModeFieldRect.top() - autoPidFieldRectForMode.top()) <= 2,
-            "temperature controller mode field shares the top row with auto PID");
-    const int enableToAutoGap = autoPidFieldRectForMode.left() - topEnableFieldRect.right() - 1;
-    const int autoToControllerModeGap = controllerModeFieldRect.left() - autoPidFieldRectForMode.right() - 1;
-    require(enableToAutoGap >= 0 && autoToControllerModeGap >= 0,
-            "temperature top fields do not overlap when the mode selector keeps its full width");
-    const QRect topBarRectForMode(
-        temperatureChannelTopBar->mapTo(temperatureChannelSelectorRow, QPoint(0, 0)),
-        temperatureChannelTopBar->size());
-    const int commonTopBarToEnableGap = topEnableFieldRect.left() - topBarRectForMode.right() - 1;
-    require(enableToAutoGap >= 0 && autoToControllerModeGap >= 0,
-            "temperature top fields do not overlap when the mode selector keeps its full width");
-    require(commonTopBarToEnableGap >= 0 &&
-                std::abs(commonTopBarToEnableGap - enableToAutoGap) <= 1 &&
-                std::abs(enableToAutoGap - autoToControllerModeGap) <= 1,
-            "temperature common-page top controls use one evenly distributed gap");
-    require(controllerModeLabelRect.right() < controllerModeComboRect.left(),
-            "temperature controller mode label sits before the combo");
+
     const int autoPidLabelToComboGap = autoPidComboRect.left() - autoPidLabelRect.right() - 1;
     const int controllerModeLabelToComboGap = controllerModeComboRect.left() - controllerModeLabelRect.right() - 1;
     require(autoPidLabelToComboGap >= 4 && autoPidLabelToComboGap <= 8 &&
                 std::abs(controllerModeLabelToComboGap - autoPidLabelToComboGap) <= 1,
             "temperature controller mode label keeps the same few-pixel gap as Auto PID");
     require(controllerModeComboRectInTopRow.right() <= controllerModeFieldRect.right() &&
-                controllerModeComboRectInTopRow.right() < temperatureChannelSelectorRow->width(),
+                controllerModeComboRectInTopRow.right() < temperatureTopControls->width(),
             "temperature controller mode combo stays inside its field and top row without right-edge clipping");
     require(std::abs(controllerModeLabelRect.center().y() - controllerModeComboRect.center().y()) <= 2,
             "temperature controller mode label and combo are vertically centered together");
@@ -9618,72 +9425,10 @@ int main(int argc, char **argv)
     require(autoPidComboEditRect.width() >= longestAutoPidTextWidth + 36,
             "temperature auto PID combo keeps its longest option fully visible");
     controllerModeCombo->setCurrentIndex(initialControllerModeIndex);
-    require(controllerModeFieldRect.right() >= temperatureChannelSelectorRow->width() - 1,
-            "temperature controller mode field and combo are right aligned in the shared top row");
-    const QRect topRowRectInCard(temperatureChannelTopRow->mapTo(temperatureConfigCard, QPoint(0, 0)),
-                                 temperatureChannelTopRow->size());
-    const QRect selectorRowRectInTopRow(temperatureChannelSelectorRow->mapTo(temperatureChannelTopRow, QPoint(0, 0)),
-                                        temperatureChannelSelectorRow->size());
-    const QRect topBarRectInRow(temperatureChannelTopBar->mapTo(temperatureChannelTopRow, QPoint(0, 0)),
-                                temperatureChannelTopBar->size());
-    const QRect stackRectInCard(temperatureChannelStack->mapTo(temperatureConfigCard, QPoint(0, 0)),
-                                 temperatureChannelStack->size());
-    const QRect stackRectInControlsCard(
-        temperatureChannelStack->mapTo(temperatureControllerControlsCard, QPoint(0, 0)),
-        temperatureChannelStack->size());
-    auto *temperatureControllerLeftConfigColumnLayout =
-        qobject_cast<QVBoxLayout *>(temperatureControllerLeftConfigColumn->layout());
-    auto *temperatureControllerControlsCardLayout =
-        qobject_cast<QVBoxLayout *>(temperatureControllerControlsCard->layout());
-    require(temperatureControllerControlsCard->width() <= 280 &&
-                temperatureControllerLeftConfigColumnLayout != nullptr &&
-                temperatureControllerLeftConfigColumnLayout->spacing() == 6 &&
-                temperatureControllerControlsCardLayout != nullptr &&
-                temperatureChannelStack->frameShape() == QFrame::NoFrame &&
-                stackRectInControlsCard.left() <= 8 &&
-                temperatureControllerControlsCard->width() - stackRectInControlsCard.right() - 1 <= 8,
-            "temperature parameter card removes the stacked-page frame and trims the outer horizontal padding");
-    require(topRowRectInCard.bottom() < stackRectInCard.top() &&
-                topRowRectInCard.left() <= stackRectInCard.left() + 1 &&
-                topBarRectInRow.width() < stackRectInCard.width(),
-            "temperature channel selector is a compact top bar above the config stack");
-    require(temperatureChannelTopControlsStack->isVisible() &&
-                temperatureChannelCommonTopControls1->isVisible() &&
-                temperatureChannelTopControlsStack->isAncestorOf(sensorModelSelector1) &&
-                !sensorModelSelector1->parentWidget()->isVisible() &&
-                sensorModelBValueRadio->isChecked() &&
-                !sensorModelPtRadio->isChecked() &&
-                !sensorModelShRadio->isChecked() &&
-                !sensorModelMf501Radio->isChecked(),
-            "temperature common parameters show output controls and hide the four-option sensor model selector");
-    require(temperatureConfigChannelButton1->x() < temperatureCommonSettingsButton->x() &&
-                std::abs(temperatureConfigChannelButton1->y() - temperatureCommonSettingsButton->y()) <= 1 &&
-                temperatureConfigChannelButton1->height() == 28 &&
-                temperatureCommonSettingsButton->height() == 28,
-            "temperature channel top bar arranges compact channel buttons horizontally");
-    require(temperaturePanel->findChild<QLabel *>(QStringLiteral("temperatureOutputEnableTopLabel")) == nullptr,
-            "temperature output enable no longer has a separate top-row label");
-    require(!temperatureChannelStack->isAncestorOf(enableSwitch) &&
-                temperatureChannelSelectorRow->isAncestorOf(enableSwitch) &&
-                temperatureChannelTopControlsStack->isAncestorOf(enableSwitch) &&
-                !temperatureChannelTopBar->isAncestorOf(enableSwitch) &&
-                temperatureChannelStack->isAncestorOf(modeCombo) &&
-                temperatureChannelStack->isAncestorOf(targetSpin) &&
-                !temperatureChannelTopControlsStack->isAncestorOf(modeCombo) &&
-                !temperatureChannelTopControlsStack->isAncestorOf(targetSpin) &&
-                !temperatureChannelTopBar->isAncestorOf(modeCombo) &&
-                !temperatureChannelTopBar->isAncestorOf(targetSpin),
-            "temperature output enable stays beside the selector while mode and target move into common parameters");
-    const QRect topCommonRect(temperatureCommonSettingsButton->mapTo(temperatureChannelTopRow, QPoint(0, 0)),
-                              temperatureCommonSettingsButton->size());
-    require(topCommonRect.right() < stackRectInCard.right(),
-            "temperature common settings selector stays inside the compact top bar");
-    require(temperatureChannelStack->isAncestorOf(factoryResetButton) &&
-                !temperatureChannelSelectorRow->isAncestorOf(factoryResetButton) &&
-                !temperatureChannelTopBar->isAncestorOf(factoryResetButton) &&
-                !factoryResetButton->isVisible() &&
-                !factoryResetButton->icon().isNull(),
-            "temperature factory reset button belongs to the common settings page and starts hidden");
+    require(factoryResetButton->isVisible() && !factoryResetButton->icon().isNull() &&
+                parameterGrid->isAncestorOf(factoryResetButton) && !temperatureTopControls->isAncestorOf(factoryResetButton),
+            "factory reset remains available in the general settings group");
+
     const QColor plotBackgroundColor = VaporView::appThemeColor(VaporView::AppThemeColor::SurfaceRaised, false);
     const QImage plotSnapshot = temperatureConfigPlot->grab().toImage().convertToFormat(QImage::Format_ARGB32);
     const QImage configCardSnapshot = temperatureConfigCard->grab().toImage().convertToFormat(QImage::Format_ARGB32);
@@ -9699,32 +9444,7 @@ int main(int argc, char **argv)
                 enableSwitch->property("segmentedSwitchControl").toBool() &&
                 enableSwitch->focusPolicy() == Qt::TabFocus,
             "temperature output enable uses the shared keyboard-accessible segmented switch");
-    const int channel1StackHeight = temperatureChannelStack->height();
-    const int channel1TopRowHeight = temperatureChannelTopRow->height();
-    const int channel1ConfigCardHeight = temperatureConfigCard->height();
-    clickWidget(temperatureCommonSettingsButton, 150);
-    activateLayouts(&window);
-    const int commonStackHeight = temperatureChannelStack->height();
-    require(temperatureChannelTopControlsStack->isVisible() &&
-                temperatureChannelTopControlsStack->currentWidget() == temperatureControllerModeTopControls &&
-                temperatureControllerModeField->parentWidget() == temperatureControllerModeTopControls &&
-                temperatureChannelStack->currentWidget() == temperatureCommonSettingsPage &&
-                temperatureSubPageBarStack->currentWidget()->isVisible() &&
-                std::abs(commonStackHeight - channel1StackHeight) <= 1 &&
-                std::abs(temperatureChannelTopRow->height() - channel1TopRowHeight) <= 1 &&
-                std::abs(temperatureConfigCard->height() - channel1ConfigCardHeight) <= 1 &&
-                factoryResetButton->isVisible() &&
-                !temperatureConfigChannelButton1->isChecked() &&
-                temperatureCommonSettingsButton->isChecked(),
-            "temperature top bar switches to a compact three-column common settings page");
-    const QRect modeOnlyControllerModeFieldRect(
-        temperatureControllerModeField->mapTo(temperatureControllerModeTopControls, QPoint(0, 0)),
-        temperatureControllerModeField->size());
-    require(modeOnlyControllerModeFieldRect.right() >= temperatureControllerModeTopControls->width() - 1,
-            "temperature controller mode field stays right aligned on the mode-only top row");
-    require(std::abs(temperatureChannelTopBar->mapTo(temperatureConfigCard, QPoint(0, 0)).x() -
-                     temperatureControllerContentRow->mapTo(temperatureConfigCard, QPoint(0, 0)).x()) <= 1,
-            "temperature top navigation stays aligned with the left control card on the common settings page");
+
     auto *commonSettingsFields =
         temperaturePanel->findChild<QWidget *>(QStringLiteral("temperatureCommonSettingsFields"));
     auto *commonSettingsGrid =
@@ -9758,14 +9478,7 @@ int main(int argc, char **argv)
                 commonSettingsPage->width() - 1 - commonSettingsFieldsRectInPage.right() ==
                     commonSettingsPageLayout->contentsMargins().right(),
             "temperature common settings leave the shared 6px inset to the outer parameter card");
-    const QMargins commonSettingsPageMargins = commonSettingsPageLayout->contentsMargins();
-    auto *selectedChannelCommonParamsPage = temperaturePanel->findChild<QWidget *>(
-        QStringLiteral("temperatureChannelCommonParamsPageChannel1"));
-    auto *selectedChannelCommonParamsGrid = selectedChannelCommonParamsPage
-        ? qobject_cast<QGridLayout *>(selectedChannelCommonParamsPage->layout())
-        : nullptr;
-    const QRect selectorBarRectInCard(temperatureChannelTopBar->mapTo(temperatureConfigCard, QPoint(0, 0)),
-                                      temperatureChannelTopBar->size());
+
     const QRect commonAddressRowRect(addressSpin->parentWidget()->mapTo(temperatureConfigCard, QPoint(0, 0)),
                                      addressSpin->parentWidget()->size());
     const QRect commonBaudRowRect(rs485BaudCombo->parentWidget()->mapTo(temperatureConfigCard, QPoint(0, 0)),
@@ -9786,35 +9499,7 @@ int main(int argc, char **argv)
                                               overtempOutputCombo->size());
     const QRect commonInternalInputRectInCard(commonInternalTemperatureEdit->mapTo(temperatureConfigCard, QPoint(0, 0)),
                                               commonInternalTemperatureEdit->size());
-    auto *commonSettingsSubTopBar =
-        temperaturePanel->findChild<QFrame *>(QStringLiteral("temperatureCommonSettingsSubTopBar"));
-    auto *commonSettingsCommonParamsButton =
-        temperaturePanel->findChild<QPushButton *>(QStringLiteral("temperatureCommonSettingsCommonParamsButton"));
-    auto *commonSettingsAdvancedParamsButton =
-        temperaturePanel->findChild<QPushButton *>(QStringLiteral("temperatureCommonSettingsAdvancedParamsButton"));
-    auto *commonSettingsSensorConfigButton =
-        temperaturePanel->findChild<QPushButton *>(QStringLiteral("temperatureCommonSettingsSensorConfigButton"));
-    require(commonSettingsSubTopBar != nullptr &&
-                commonSettingsCommonParamsButton != nullptr &&
-                commonSettingsAdvancedParamsButton != nullptr &&
-                commonSettingsSensorConfigButton != nullptr &&
-                temperatureSubPageBarStack->isAncestorOf(commonSettingsSubTopBar) &&
-                !temperatureControllerControlsCard->isAncestorOf(commonSettingsSubTopBar) &&
-                !temperatureChannelStack->isAncestorOf(commonSettingsSubTopBar) &&
-                commonSettingsCommonParamsButton->isChecked() &&
-                commonSettingsCommonParamsButton->property("temperatureChannelSubSelector").toBool() &&
-                commonSettingsAdvancedParamsButton->property("temperatureChannelSubSelector").toBool() &&
-                commonSettingsSensorConfigButton->property("temperatureChannelSubSelector").toBool(),
-            "temperature common settings page keeps the lower common/professional/sensor selector outside the left card");
-    const QRect commonSubBarRectInCard(commonSettingsSubTopBar->mapTo(temperatureConfigCard, QPoint(0, 0)),
-                                       commonSettingsSubTopBar->size());
-    const QRect controlsCardRectInCard(
-        temperatureControllerControlsCard->mapTo(temperatureConfigCard, QPoint(0, 0)),
-        temperatureControllerControlsCard->size());
-    const QRect contentRowRectInCard(temperatureControllerContentRow->mapTo(temperatureConfigCard, QPoint(0, 0)),
-                                     temperatureControllerContentRow->size());
-    require(commonAddressRowRect.top() > selectorBarRectInCard.bottom() &&
-                commonAddressRowRect.right() < commonBaudRowRect.left() &&
+    require(commonAddressRowRect.right() < commonBaudRowRect.left() &&
                 commonBaudRowRect.left() - commonAddressRowRect.right() - 1 <= 8 &&
                 std::abs(commonAddressRowRect.center().y() - commonBaudRowRect.center().y()) <= 2 &&
                 commonOvertempRowRect.top() > commonAddressRowRect.bottom() &&
@@ -9822,17 +9507,9 @@ int main(int argc, char **argv)
                 commonInternalRowRect.left() - commonOvertempRowRect.right() - 1 <= 8 &&
                 std::abs(commonOvertempRowRect.center().y() - commonInternalRowRect.center().y()) <= 2 &&
                 factoryResetRectInCard.top() > commonOvertempRowRect.bottom() &&
-                commonSubBarRectInCard.top() > controlsCardRectInCard.bottom() &&
-                commonSubBarRectInCard.top() - controlsCardRectInCard.bottom() - 1 ==
-                    commonSettingsGrid->horizontalSpacing() &&
-                std::abs(commonAddressRowRect.left() - commonOvertempRowRect.left()) <= 2 &&
-                factoryResetRectInPage.left() ==
-                    commonSettingsPageMargins.left() +
-                        (commonSettingsPage->width() - commonSettingsPageMargins.left() -
-                         commonSettingsPageMargins.right() - factoryResetButton->width()) /
-                            2 &&
-                std::abs(commonSubBarRectInCard.left() - contentRowRectInCard.left()) <= 2,
-            "temperature common settings center the factory reset action and keep the lower-tab row outside the parameter card");
+                std::abs(factoryResetRectInPage.center().x() - commonSettingsPage->rect().center().x()) <= 1,
+            "general settings align both rows and center reset underneath");
+
     require(std::abs(commonAddressInputRectInCard.left() - commonOvertempInputRectInCard.left()) <= 1 &&
                 std::abs(commonBaudComboRectInCard.left() - commonInternalInputRectInCard.left()) <= 1 &&
                 commonBaudComboRectInCard.left() - commonAddressInputRectInCard.right() - 1 <= 8 &&
@@ -9840,14 +9517,9 @@ int main(int argc, char **argv)
                 addressSpin->width() == overtempOutputCombo->width() &&
                 rs485BaudCombo->width() == commonInternalTemperatureEdit->width(),
             "temperature common settings align equal-width field editors with compact adjacent gaps");
-    require(selectedChannelCommonParamsPage != nullptr && selectedChannelCommonParamsGrid != nullptr,
-            "temperature channel common parameters remain available after switching into common settings");
-    const int controlsCardLeftInCard =
-        temperatureControllerControlsCard->mapTo(temperatureConfigCard, QPoint(0, 0)).x();
-    const int commonBaudRightInset =
-        controlsCardLeftInCard + temperatureControllerControlsCard->width() - 2 - commonBaudComboRectInCard.right();
-    require(commonBaudRightInset == 6,
-            "temperature common RS485 baud combo keeps the shared right inset inside the left control card");
+    scroll->ensureWidgetVisible(overtempOutputCombo);
+    processEventsFor(50);
+
     auto *overtempOutputMenu = overtempOutputCombo->findChild<VaporView::SingleLevelPopupMenu *>(
         QStringLiteral("singleLevelComboPopupMenu"));
     require(overtempOutputMenu != nullptr,
@@ -9871,97 +9543,16 @@ int main(int argc, char **argv)
                 overtempLabels.first()->palette().color(QPalette::WindowText) ==
                     VaporView::appThemeColor(VaporView::AppThemeColor::Danger, false),
             "temperature over-temperature output label is rendered in danger red");
-    const QRect controlsCardRectInContent(
-        temperatureControllerControlsCard->mapTo(temperatureControllerContentRow, QPoint(0, 0)),
-        temperatureControllerControlsCard->size());
-    const QRect plotRectInContent(temperatureConfigPlot->mapTo(temperatureControllerContentRow, QPoint(0, 0)),
-                                  temperatureConfigPlot->size());
-    const QMargins controlsCardMargins = temperatureControllerControlsCardLayout->contentsMargins();
-    const int controlsCardBorderHeight =
-        controlsCardRectInContent.height() -
-        controlsCardMargins.top() -
-        controlsCardMargins.bottom() -
-        temperatureChannelStack->height();
-    require(controlsCardRectInContent.right() < plotRectInContent.left() &&
-                std::abs(controlsCardRectInContent.top() - plotRectInContent.top()) <= 2 &&
-                plotRectInContent.right() <= temperatureControllerContentRow->rect().right() &&
-                controlsCardRectInContent.height() < plotRectInContent.height() &&
-                plotRectInContent.height() >= 268 &&
-                temperatureControllerLeftConfigColumn->height() <= plotRectInContent.height() &&
-                temperatureControllerContentRow->height() == plotRectInContent.height() &&
-                controlsCardBorderHeight >= 0 &&
-                controlsCardBorderHeight <= 2,
-            "temperature common settings keep the lowered trend plot flush with the compact left configuration column");
-    clickWidget(temperatureConfigChannelButton1, 150);
-    activateLayouts(&window);
-    require(temperatureChannelTopControlsStack->currentIndex() == 0 &&
-                temperatureChannelTopControlsStack->isVisible() &&
-                temperatureChannelStack->currentIndex() == 0 &&
-                temperatureSubPageBarStack->currentIndex() == 0 &&
-                std::abs(temperatureChannelStack->height() - channel1StackHeight) <= 1 &&
-                std::abs(temperatureChannelTopRow->height() - channel1TopRowHeight) <= 1 &&
-                std::abs(temperatureConfigCard->height() - channel1ConfigCardHeight) <= 1 &&
-                enableSwitch->isVisible() &&
-                !factoryResetButton->isVisible() &&
-                temperatureConfigChannelButton1->isChecked() &&
-                !temperatureCommonSettingsButton->isChecked(),
-            "temperature channel top bar can switch back to channel 1");
-    const QRect controlsCardRectAfterChannelSwitch(
-        temperatureControllerControlsCard->mapTo(temperatureControllerContentRow, QPoint(0, 0)),
-        temperatureControllerControlsCard->size());
-    const QRect plotRectAfterChannelSwitch(
-        temperatureConfigPlot->mapTo(temperatureControllerContentRow, QPoint(0, 0)),
-        temperatureConfigPlot->size());
-    require(controlsCardRectAfterChannelSwitch.right() < plotRectAfterChannelSwitch.left(),
-            "temperature trend plot is laid out to the right of the channel configuration card");
-    require(std::abs(controlsCardRectAfterChannelSwitch.top() - plotRectAfterChannelSwitch.top()) <= 2 &&
-                plotRectAfterChannelSwitch.right() <= temperatureControllerContentRow->rect().right() &&
-                controlsCardRectAfterChannelSwitch.height() < plotRectAfterChannelSwitch.height() &&
-                plotRectAfterChannelSwitch.height() >= 268 &&
-                temperatureControllerLeftConfigColumn->height() <= plotRectAfterChannelSwitch.height(),
-            "temperature trend plot follows the compact side-by-side layout with the selector below the control card");
-    require(plotRectAfterChannelSwitch.width() > 0 &&
-                plotRectAfterChannelSwitch.right() >= temperatureControllerContentRow->rect().right() - 1,
-            "temperature trend plot expands to the right edge of the remaining controller panel width");
-    require(controlsCardRectAfterChannelSwitch.width() <= 280 &&
-                plotRectAfterChannelSwitch.width() > controlsCardRectAfterChannelSwitch.width(),
-            "temperature controller gives the narrowed parameter card less width than the trend plot");
+
     requireLastStyleRuleContains(VaporView::appStyleSheet(),
                                  QStringLiteral("TemperatureControllerPanel QFrame#temperatureConfigCard {"),
                                  QStringLiteral("border-radius: 8px"),
                                  "temperature channel controls are wrapped in an internal rounded card");
     requireLastStyleRuleContains(VaporView::appStyleSheet(),
-                                 QStringLiteral("TemperatureControllerPanel QFrame#temperatureChannelTopBar {"),
+                                 QStringLiteral("TemperatureControllerPanel QFrame#temperatureControllerControlsCard {"),
                                  QStringLiteral("border-radius: 8px"),
-                                 "temperature channel selector uses a rounded top bar");
-    requireLastStyleRuleContains(VaporView::appStyleSheet(),
-                                 QStringLiteral("TemperatureControllerPanel QPushButton[temperatureChannelSelector=\"true\"] {"),
-                                 QStringLiteral("background-color: transparent"),
-                                 "temperature channel top bar buttons override the global primary button fill");
-    requireLastStyleRuleContains(VaporView::appStyleSheet(),
-                                 QStringLiteral("TemperatureControllerPanel QPushButton[temperatureChannelSelector=\"true\"] {"),
-                                 QStringLiteral("outline: none"),
-                                 "temperature channel top bar buttons suppress native dotted focus outlines");
-    requireLastStyleRuleContains(VaporView::appStyleSheet(),
-                                 QStringLiteral("TemperatureControllerPanel QPushButton[temperatureChannelSelector=\"true\"]:checked {"),
-                                 QStringLiteral("font-weight: 600"),
-                                 "temperature channel top bar marks the selected channel without native tab chrome");
-    requireLastStyleRuleContains(VaporView::appStyleSheet(),
-                                 QStringLiteral("TemperatureControllerPanel QFrame#temperatureChannelSubTopBar {"),
-                                 QStringLiteral("border-radius: 8px"),
-                                 "temperature lower parameter selector uses a rounded segmented bar");
-    requireLastStyleRuleContains(VaporView::appStyleSheet(),
-                                 QStringLiteral("TemperatureControllerPanel QPushButton[temperatureChannelSubSelector=\"true\"] {"),
-                                 QStringLiteral("background-color: transparent"),
-                                 "temperature lower parameter selector buttons override the global primary button fill");
-    requireLastStyleRuleContains(VaporView::appStyleSheet(),
-                                 QStringLiteral("TemperatureControllerPanel QPushButton[temperatureChannelSubSelector=\"true\"] {"),
-                                 QStringLiteral("outline: none"),
-                                 "temperature lower parameter selector buttons suppress native dotted focus outlines");
-    requireLastStyleRuleContains(VaporView::appStyleSheet(),
-                                 QStringLiteral("TemperatureControllerPanel QPushButton[temperatureChannelSubSelector=\"true\"]:checked {"),
-                                 QStringLiteral("font-weight: 600"),
-                                 "temperature lower parameter selector marks the selected page like the top bar");
+                                 "expanded parameter groups retain the rounded card style");
+
     requireLastStyleRuleContains(VaporView::appStyleSheet(),
                                  QStringLiteral("TemperatureControllerPanel QPushButton[temperatureOutputEnableSwitch=\"true\"] {"),
                                  QStringLiteral("min-height: 34px"),
@@ -10033,110 +9624,6 @@ int main(int argc, char **argv)
                 temperatureScrollArea->horizontalScrollBar()->maximum() == 0,
             "temperature configuration page fits horizontally without clipping");
 
-    auto *temperatureChannelAdvancedParamsButton =
-        temperaturePanel->findChild<QPushButton *>(QStringLiteral("temperatureChannelAdvancedParamsButton1"));
-    auto *temperatureChannelSensorConfigButton =
-        temperaturePanel->findChild<QPushButton *>(QStringLiteral("temperatureChannelSensorConfigButton1"));
-    auto *temperatureChannelCommonParamsButton =
-        temperaturePanel->findChild<QPushButton *>(QStringLiteral("temperatureChannelCommonParamsButton1"));
-    auto *temperatureChannelConfigSubStack =
-        temperaturePanel->findChild<QStackedWidget *>(QStringLiteral("temperatureChannelConfigSubStackChannel1"));
-    auto *temperatureChannelSubTopBar =
-        qobject_cast<QFrame *>(temperatureChannelCommonParamsButton->parentWidget());
-    require(temperatureChannelCommonParamsButton != nullptr &&
-                temperatureChannelAdvancedParamsButton != nullptr &&
-                temperatureChannelSensorConfigButton != nullptr &&
-                temperatureChannelConfigSubStack != nullptr &&
-                temperatureChannelSubTopBar != nullptr,
-            "temperature channel exposes lower common, advanced, and sensor config tabs");
-    require(temperatureChannelCommonParamsButton->focusPolicy() == Qt::TabFocus &&
-                temperatureChannelAdvancedParamsButton->focusPolicy() == Qt::TabFocus &&
-                temperatureChannelSensorConfigButton->focusPolicy() == Qt::TabFocus,
-            "temperature lower parameter tabs keep keyboard tab focus without mouse-click focus frames");
-    auto lowerTabHasTextPadding = [](QPushButton *button) {
-        auto *tab = dynamic_cast<VaporView::Ground::Widgets::NavigationButton *>(button);
-        // NavigationButton paints with its own label font, independent of the application stylesheet.
-        return tab && tab->width() >= QFontMetrics(tab->labelFont()).horizontalAdvance(tab->text()) + 24;
-    };
-    require(lowerTabHasTextPadding(temperatureChannelCommonParamsButton) &&
-                lowerTabHasTextPadding(temperatureChannelAdvancedParamsButton) &&
-                lowerTabHasTextPadding(temperatureChannelSensorConfigButton),
-            "temperature lower parameter tabs reserve horizontal padding for their full labels");
-    auto *temperatureChannelSubTopBarLayout =
-        qobject_cast<QHBoxLayout *>(temperatureChannelSubTopBar->layout());
-    require(temperatureChannelSubTopBarLayout != nullptr &&
-                temperatureChannelSubTopBarLayout->contentsMargins() == QMargins(4, 3, 4, 3) &&
-                temperatureChannelSubTopBarLayout->spacing() == 4,
-            "temperature lower parameter tabs reserve text width without excess outer gaps");
-    std::array<QGridLayout *, 3> channelContentGrids{};
-    for (int pageIndex = 0; pageIndex < temperatureChannelConfigSubStack->count(); ++pageIndex)
-    {
-        channelContentGrids[static_cast<size_t>(pageIndex)] =
-            qobject_cast<QGridLayout *>(temperatureChannelConfigSubStack->widget(pageIndex)->layout());
-    }
-    require(channelContentGrids[0] != nullptr &&
-                channelContentGrids[1] != nullptr &&
-                channelContentGrids[2] != nullptr,
-            "temperature channel sub-pages share grid-based screenshot layouts");
-    require(channelContentGrids[0]->alignment() == (Qt::AlignTop | Qt::AlignLeft) &&
-                channelContentGrids[1]->alignment() == (Qt::AlignTop | Qt::AlignLeft) &&
-                channelContentGrids[2]->alignment() == (Qt::AlignTop | Qt::AlignLeft),
-            "temperature channel sub-pages top-align their stacked form controls");
-    require(channelContentGrids[0]->verticalSpacing() == 10 &&
-                channelContentGrids[1]->verticalSpacing() == 10 &&
-                channelContentGrids[2]->verticalSpacing() == 10,
-            "temperature channel sub-pages share the sensor-config vertical rhythm");
-    require(channelContentGrids[0]->contentsMargins() == QMargins(0, 0, 0, 6) &&
-                channelContentGrids[1]->contentsMargins() == QMargins(0, 0, 0, 6) &&
-                channelContentGrids[2]->contentsMargins() == QMargins(0, 0, 0, 6),
-            "temperature channel sub-pages leave the shared horizontal inset to the parameter card");
-    const int subPageHeight = temperatureChannelConfigSubStack->height();
-    for (int i = 0; i < temperatureChannelConfigSubStack->count(); ++i)
-        require(subPageHeight >= temperatureChannelConfigSubStack->widget(i)->sizeHint().height(),
-                "temperature channel content stack fits every parameter page");
-    auto *temperatureConfigCardLayout = qobject_cast<QVBoxLayout *>(temperatureConfigCard->layout());
-    auto *temperatureChannelPageLayout =
-        qobject_cast<QVBoxLayout *>(temperatureChannelStack->currentWidget()->layout());
-    require(temperatureConfigCardLayout != nullptr &&
-                temperatureConfigCardLayout->spacing() == 6 &&
-                temperatureConfigCardLayout->contentsMargins().bottom() == 6 &&
-                contentRowRectInCard.top() - topRowRectInCard.bottom() - 1 ==
-                    temperatureConfigCardLayout->spacing() &&
-                temperatureChannelPageLayout != nullptr &&
-                temperatureChannelPageLayout->count() == 1,
-            "temperature screenshot layout keeps the upper selector and lower card at the shared compact spacing");
-    require(temperatureChannelTopBar->height() == temperatureChannelSubTopBar->height() &&
-                temperatureConfigChannelButton1->height() == temperatureChannelCommonParamsButton->height(),
-            "temperature screenshot layout keeps the upper and lower segmented bars visually matched");
-    require(temperatureChannelConfigSubStack->currentWidget() != nullptr &&
-                temperatureChannelConfigSubStack->currentWidget()->objectName() ==
-                    QStringLiteral("temperatureChannelCommonParamsPageChannel1") &&
-                temperatureChannelCommonParamsButton->isChecked(),
-            "temperature channel defaults to the lower common-params page");
-    const QRect subTopBarRectInCard(
-        temperatureChannelSubTopBar->mapTo(temperatureConfigCard, QPoint(0, 0)),
-        temperatureChannelSubTopBar->size());
-    QWidget *initialChannelSubPageRow = temperatureChannelSubTopBar->parentWidget();
-    require(initialChannelSubPageRow != nullptr &&
-                temperatureSubPageBarStack->isAncestorOf(temperatureChannelSubTopBar) &&
-                !temperatureControllerControlsCard->isAncestorOf(temperatureChannelSubTopBar) &&
-                !temperatureChannelStack->isAncestorOf(temperatureChannelSubTopBar) &&
-                subTopBarRectInCard.top() > controlsCardRectInCard.bottom() &&
-                subTopBarRectInCard.top() - controlsCardRectInCard.bottom() - 1 ==
-                    temperatureControllerLeftConfigColumnLayout->spacing() &&
-                std::abs(subTopBarRectInCard.left() - contentRowRectInCard.left()) <= 2 &&
-                subTopBarRectInCard.bottom() <= contentRowRectInCard.bottom() &&
-                subTopBarRectInCard.bottom() == temperatureControllerLeftConfigColumn->mapTo(
-                    temperatureConfigCard, temperatureControllerLeftConfigColumn->rect().bottomLeft()).y() &&
-                temperatureChannelStack->height() >= temperatureChannelStack->currentWidget()->sizeHint().height() &&
-                temperatureChannelConfigSubStack->height() >=
-                    temperatureChannelConfigSubStack->currentWidget()->sizeHint().height() &&
-                std::abs(temperatureChannelConfigSubStack->height() - temperatureChannelStack->height()) <= 1,
-            "temperature lower selector stays outside the left parameter card with the shared compact bottom inset");
-    clickWidget(temperatureChannelAdvancedParamsButton, 150);
-    activateLayouts(&window);
-    require(temperatureChannelConfigSubStack->height() == subPageHeight,
-            "temperature content height stays stable when switching parameter pages");
     auto *overtempUpperSpin = temperaturePanel->findChild<QDoubleSpinBox *>(
         QStringLiteral("temperatureOvertempUpperSpinChannel1"));
     auto *overtempLowerSpin = temperaturePanel->findChild<QDoubleSpinBox *>(
@@ -10147,25 +9634,13 @@ int main(int argc, char **argv)
         QStringLiteral("temperatureStartupDelaySpinChannel1"));
     auto *sensorResistanceEdit = temperaturePanel->findChild<QLineEdit *>(
         QStringLiteral("temperatureSensorResistanceEditChannel1"));
-    require(temperatureChannelConfigSubStack->currentWidget() != nullptr &&
-                temperatureChannelConfigSubStack->currentWidget()->objectName() ==
-                    QStringLiteral("temperatureChannelAdvancedParamsPageChannel1") &&
-                temperatureChannelAdvancedParamsButton->isChecked() &&
-                temperatureChannelTopControlsStack->isVisible() &&
-                temperatureChannelTopControlsStack->currentWidget() == temperatureControllerModeTopControls &&
-                temperatureControllerModeField->parentWidget() == temperatureControllerModeTopControls &&
-                overtempUpperSpin != nullptr &&
+    require(overtempUpperSpin != nullptr &&
                 overtempLowerSpin != nullptr &&
                 temperatureSlopeSpin != nullptr &&
                 startupDelaySpin != nullptr &&
                 sensorResistanceEdit != nullptr,
-            "temperature lower advanced tab exposes all RD105 professional parameters");
-    const QRect professionalControllerModeFieldRect(
-        temperatureControllerModeField->mapTo(temperatureChannelSelectorRow, QPoint(0, 0)),
-        temperatureControllerModeField->size());
-    require(std::abs(temperatureChannelTopBar->mapTo(temperatureConfigCard, QPoint(0, 0)).x() -
-                     temperatureControllerContentRow->mapTo(temperatureConfigCard, QPoint(0, 0)).x()) <= 1,
-            "temperature top navigation stays aligned with the left control-card region on the professional parameters page");
+            "temperature advanced section exposes all RD105 professional parameters");
+
     require(overtempUpperSpin->minimum() == -3000.0 &&
                 overtempUpperSpin->maximum() == 5000.0 &&
                 overtempUpperSpin->decimals() == 5 &&
@@ -10185,7 +9660,7 @@ int main(int argc, char **argv)
                 startupDelaySpin->value() == 15 &&
                 sensorResistanceEdit->text() == QStringLiteral("11948.492300"),
             "temperature professional controls show values received from the RD105 status frame");
-    QWidget *advancedParamsPage = temperatureChannelConfigSubStack->currentWidget();
+
     auto *advancedParamsGrid = qobject_cast<QGridLayout *>(advancedParamsPage->layout());
     require(advancedParamsGrid != nullptr &&
                 advancedParamsGrid->horizontalSpacing() == 6 &&
@@ -10224,24 +9699,10 @@ int main(int argc, char **argv)
     require(overtempLowerRect.left() - overtempUpperRect.right() - 1 == advancedParamsGrid->horizontalSpacing() &&
                 startupDelayRect.left() - temperatureSlopeRect.right() - 1 == advancedParamsGrid->horizontalSpacing(),
             "temperature professional adjacent inputs keep the compact reference horizontal gap");
-    clickWidget(temperatureChannelCommonParamsButton, 150);
-    activateLayouts(&window);
-    require(temperatureChannelConfigSubStack->currentWidget() != nullptr &&
-                temperatureChannelConfigSubStack->currentWidget()->objectName() ==
-                    QStringLiteral("temperatureChannelCommonParamsPageChannel1") &&
-                temperatureChannelCommonParamsButton->isChecked() &&
-                temperatureChannelTopControlsStack->isVisible() &&
-                temperatureChannelCommonTopControls1->isVisible(),
-            "temperature lower common tab switches back to channel controls");
-    const QRect commonControllerModeFieldRect(
-        temperatureControllerModeField->mapTo(temperatureChannelSelectorRow, QPoint(0, 0)),
-        temperatureControllerModeField->size());
-    require(commonControllerModeFieldRect == professionalControllerModeFieldRect,
-            "temperature common-parameter mode field matches the professional-parameter reference position");
+    auto *commonParamsGrid = qobject_cast<QGridLayout *>(commonParamsPage->layout());
 
-    auto *commonParamsGrid = qobject_cast<QGridLayout *>(temperatureChannelConfigSubStack->currentWidget()->layout());
     require(commonParamsGrid != nullptr,
-            "temperature lower common tab uses a shared grid for cross-row input alignment");
+            "temperature common section uses a shared grid for cross-row input alignment");
     auto *pidFields = temperaturePanel->findChild<QWidget *>(QStringLiteral("temperaturePidFieldsChannel1"));
     auto *outputTargetFields =
         temperaturePanel->findChild<QWidget *>(QStringLiteral("temperatureOutputTargetFieldsChannel1"));
@@ -10257,7 +9718,7 @@ int main(int argc, char **argv)
                 commonParamsGrid->itemAtPosition(1, 0)->widget() == outputTargetFields &&
                 commonParamsGrid->itemAtPosition(2, 0) != nullptr &&
                 commonParamsGrid->itemAtPosition(2, 0)->widget() == maxOutputSpin->parentWidget(),
-            "temperature lower common tab groups adjacent input columns into compact row containers");
+            "temperature common section groups adjacent input columns into compact row containers");
     auto requireStackedChannelFieldLayout = [](QWidget *editor,
                                                const char *message) {
         require(editor != nullptr && editor->parentWidget() != nullptr, message);
@@ -10307,71 +9768,61 @@ int main(int argc, char **argv)
                        "temperature PID spin boxes leave enough unobscured edit area for a three-digit value");
     requirePidTextFits(kdSpin,
                        "temperature PID spin boxes leave enough unobscured edit area for a three-digit value");
-    const QRect modeRowRect(modeCombo->mapTo(temperatureChannelStack, QPoint(0, 0)), modeCombo->size());
-    const QRect targetRowRect(targetSpin->mapTo(temperatureChannelStack, QPoint(0, 0)), targetSpin->size());
-    const QRect maxOutputRowRect(maxOutputSpin->mapTo(temperatureChannelStack, QPoint(0, 0)), maxOutputSpin->size());
-    const QRect kpRowRect(kpSpin->mapTo(temperatureChannelStack, QPoint(0, 0)), kpSpin->size());
-    const QRect kiRowRect(kiSpin->mapTo(temperatureChannelStack, QPoint(0, 0)), kiSpin->size());
-    const QRect kdRowRect(kdSpin->mapTo(temperatureChannelStack, QPoint(0, 0)), kdSpin->size());
-    QWidget *commonParamsPage = temperatureChannelConfigSubStack->currentWidget();
+    const QRect modeRowRect(modeCombo->mapTo(commonParamsPage, QPoint(0, 0)), modeCombo->size());
+    const QRect targetRowRect(targetSpin->mapTo(commonParamsPage, QPoint(0, 0)), targetSpin->size());
+    const QRect maxOutputRowRect(maxOutputSpin->mapTo(commonParamsPage, QPoint(0, 0)), maxOutputSpin->size());
+    const QRect kpRowRect(kpSpin->mapTo(commonParamsPage, QPoint(0, 0)), kpSpin->size());
+    const QRect kiRowRect(kiSpin->mapTo(commonParamsPage, QPoint(0, 0)), kiSpin->size());
+    const QRect kdRowRect(kdSpin->mapTo(commonParamsPage, QPoint(0, 0)), kdSpin->size());
+
     const QRect pidFieldsRectInCommonParamsPage(pidFields->mapTo(commonParamsPage, QPoint(0, 0)), pidFields->size());
     const QRect outputTargetFieldsRectInCommonParamsPage(
         outputTargetFields->mapTo(commonParamsPage, QPoint(0, 0)), outputTargetFields->size());
     const QMargins commonParamsMargins = commonParamsGrid->contentsMargins();
-    const QRect pidFieldsRectInControlsCard(
-        pidFields->mapTo(temperatureControllerControlsCard, QPoint(0, 0)), pidFields->size());
+
     require(kpRowRect.left() == commonParamsMargins.left() &&
                 pidFieldsRectInCommonParamsPage.left() == commonParamsMargins.left() &&
                 outputTargetFieldsRectInCommonParamsPage.left() == commonParamsMargins.left() &&
                 commonParamsPage->width() - 1 - pidFieldsRectInCommonParamsPage.right() == commonParamsMargins.right() &&
                 commonParamsPage->width() - 1 - outputTargetFieldsRectInCommonParamsPage.right() ==
                     commonParamsMargins.right(),
-            "temperature lower common tab fills the parameter area while preserving the shared card inset");
-    const QRect maxOutputFieldRectInControlsCard(
-        maxOutputSpin->parentWidget()->mapTo(temperatureControllerControlsCard, QPoint(0, 0)),
-        maxOutputSpin->parentWidget()->size());
-    require(controlsCardMargins == QMargins(6, 6, 6, 4) &&
-                std::abs(pidFieldsRectInControlsCard.left() - 6) <= 1 &&
-                std::abs(temperatureControllerControlsCard->width() - 1 - pidFieldsRectInControlsCard.right() - 6) <= 1 &&
-                std::abs(pidFieldsRectInControlsCard.top() - 6) <= 1 &&
-                std::abs(temperatureControllerControlsCard->height() - 1 - maxOutputFieldRectInControlsCard.bottom() -
-                         controlsCardMargins.bottom() - commonParamsMargins.bottom()) <= 1,
-            "temperature common parameters keep their card inset and bottom clearance");
+            "temperature common section fills the parameter area while preserving the shared card inset");
+
     require(std::abs(kpRowRect.top() - kiRowRect.top()) <= 2 &&
                 std::abs(kiRowRect.top() - kdRowRect.top()) <= 2 &&
                 kpRowRect.right() < kiRowRect.left() &&
                 kiRowRect.right() < kdRowRect.left() &&
                 kiRowRect.left() - kpRowRect.right() - 1 <= 8 &&
                 kdRowRect.left() - kiRowRect.right() - 1 <= 8,
-            "temperature lower common tab lays P, I, and D on the first row with compact adjacent gaps");
+            "temperature common section lays P, I, and D on the first row with compact adjacent gaps");
     require(modeRowRect.top() > kdRowRect.bottom(),
-            "temperature lower common tab places output mode below the PID row");
+            "temperature common section places output mode below the PID row");
     require(std::abs(modeRowRect.top() - targetRowRect.top()) <= 2,
-            "temperature lower common tab aligns output mode and target on the same row");
+            "temperature common section aligns output mode and target on the same row");
     require(maxOutputRowRect.top() > modeRowRect.bottom(),
-            "temperature lower common tab places max output below the output/target row");
+            "temperature common section places max output below the output/target row");
     require(modeRowRect.right() < targetRowRect.left(),
-            "temperature lower common tab keeps target to the right of output mode");
+            "temperature common section keeps target to the right of output mode");
     require(targetRowRect.left() - modeRowRect.right() - 1 <= 8,
             "temperature output mode and target inputs use the compact reference horizontal gap");
     require(maxOutputRowRect.left() == modeRowRect.left(),
-            "temperature lower common tab keeps max output aligned under output mode");
+            "temperature common section keeps max output aligned under output mode");
     require(std::abs(kpRowRect.left() - modeRowRect.left()) <= 1 &&
                 std::abs(modeRowRect.left() - maxOutputRowRect.left()) <= 1,
             "temperature common-parameter rows align their first input column while keeping row-local compact gaps");
     require(temperaturePanel->findChild<QWidget *>(QStringLiteral("temperaturePidHeadingChannel1")) == nullptr,
             "temperature common parameters omit the redundant PID heading");
-    require(modeRowRect.bottom() <= temperatureChannelStack->rect().bottom() &&
-                targetRowRect.bottom() <= temperatureChannelStack->rect().bottom() &&
-                maxOutputRowRect.bottom() <= temperatureChannelStack->rect().bottom() &&
-                kpRowRect.bottom() <= temperatureChannelStack->rect().bottom() &&
-                kiRowRect.bottom() <= temperatureChannelStack->rect().bottom() &&
-                kdRowRect.bottom() <= temperatureChannelStack->rect().bottom(),
-            "temperature channel fields fit inside the stack without clipping");
+    require(modeRowRect.bottom() <= commonParamsPage->rect().bottom() &&
+                targetRowRect.bottom() <= commonParamsPage->rect().bottom() &&
+                maxOutputRowRect.bottom() <= commonParamsPage->rect().bottom() &&
+                kpRowRect.bottom() <= commonParamsPage->rect().bottom() &&
+                kiRowRect.bottom() <= commonParamsPage->rect().bottom() &&
+                kdRowRect.bottom() <= commonParamsPage->rect().bottom(),
+            "temperature channel fields fit inside the common section without clipping");
     require(maxOutputSpin->property("temperatureMaxOutputWarning").toBool(),
             "temperature max output value carries warning styling");
     QList<QLabel*> maxOutputLabels;
-    for (QLabel *label : temperatureChannelConfigSubStack->currentWidget()->findChildren<QLabel *>(
+    for (QLabel *label : commonParamsPage->findChildren<QLabel *>(
              QStringLiteral("fieldLabel")))
     {
         if (label->property("temperatureMaxOutputWarning").toBool())
@@ -10398,47 +9849,27 @@ int main(int argc, char **argv)
                 kiSpin->width() == 84 &&
                 kdSpin->width() == 85,
             "temperature PID spin boxes divide the widened row across three fields");
-    auto requireTopBarFieldLayout = [temperatureChannelTopControlsStack](QWidget *editor, const char *message) {
+    auto requireTopBarFieldLayout = [temperatureTopControls](QWidget *editor, const char *message) {
         require(editor != nullptr && editor->parentWidget() != nullptr, message);
         QWidget *row = editor->parentWidget();
         require(row->objectName() == QStringLiteral("temperatureTopBarField"), message);
-        require(temperatureChannelTopControlsStack->isAncestorOf(row), message);
+        require(temperatureTopControls->isAncestorOf(row), message);
     };
-    require(!temperatureChannelTopControlsStack->isAncestorOf(modeCombo) &&
-                !temperatureChannelTopControlsStack->isAncestorOf(targetSpin) &&
-                temperatureChannelStack->isAncestorOf(modeCombo) &&
-                temperatureChannelStack->isAncestorOf(targetSpin),
+    require(!temperatureTopControls->isAncestorOf(modeCombo) &&
+                !temperatureTopControls->isAncestorOf(targetSpin) &&
+                commonParamsPage->isAncestorOf(modeCombo) &&
+                commonParamsPage->isAncestorOf(targetSpin),
             "temperature output mode and target temperature live in the lower common-params page");
     requireTopBarFieldLayout(enableSwitch,
-                              "temperature output enable switch lives beside the channel selectors");
+                              "temperature output enable switch lives in the shared top controls");
     requireTopBarFieldLayout(autoPidCombo,
                              "temperature auto PID field lives beside the output enable switch");
-    require(temperatureChannelTopControlsStack->isAncestorOf(temperatureControllerModeField) &&
-                temperatureControllerModeField->parentWidget() == temperatureChannelTopControlsStack->currentWidget(),
-            "temperature controller mode field lives in the shared top-controls row");
-    const QRect enableFieldRect(enableSwitch->parentWidget()->mapTo(temperatureChannelTopControlsStack, QPoint(0, 0)),
-                                enableSwitch->parentWidget()->size());
-    const QRect autoPidFieldRect(autoPidCombo->parentWidget()->mapTo(temperatureChannelTopControlsStack, QPoint(0, 0)),
-                                 autoPidCombo->parentWidget()->size());
-    require(std::abs(enableFieldRect.top() - autoPidFieldRect.top()) <= 2 &&
-                enableFieldRect.right() < autoPidFieldRect.left(),
-            "temperature output enable and auto PID share the channel selector top row");
-    requireTopBarFieldLayout(sensorModelSelector1,
-                             "temperature sensor model radio selector lives in the channel top row");
-    require(addressSpin->parentWidget() != nullptr &&
-                rs485BaudCombo->parentWidget() != nullptr &&
-                addressSpin->parentWidget()->objectName() == QStringLiteral("temperatureCommonFieldRow") &&
-                rs485BaudCombo->parentWidget()->objectName() == QStringLiteral("temperatureCommonFieldRow") &&
-                temperatureChannelStack->isAncestorOf(addressSpin) &&
-                temperatureChannelStack->isAncestorOf(rs485BaudCombo) &&
-                !temperatureChannelTopControlsStack->isAncestorOf(addressSpin) &&
-                !temperatureChannelTopControlsStack->isAncestorOf(rs485BaudCombo),
-            "temperature common RS485 fields live in the common-settings grid");
-    auto requireCommonFieldRowLayout = [temperatureChannelStack](QWidget *editor, const char *message) {
+
+    auto requireCommonFieldRowLayout = [commonSettingsPage](QWidget *editor, const char *message) {
         require(editor != nullptr && editor->parentWidget() != nullptr, message);
         QWidget *row = editor->parentWidget();
         require(row->objectName() == QStringLiteral("temperatureCommonFieldRow"), message);
-        require(temperatureChannelStack->isAncestorOf(row), message);
+        require(commonSettingsPage->isAncestorOf(row), message);
         auto *rowLayout = qobject_cast<QVBoxLayout *>(row->layout());
         const QList<QLabel*> labels =
             row->findChildren<QLabel *>(QStringLiteral("fieldLabel"), Qt::FindDirectChildrenOnly);
@@ -10464,43 +9895,6 @@ int main(int argc, char **argv)
     requireCommonFieldRowLayout(commonInternalTemperatureEdit,
                                 "temperature common internal temperature field uses left label and right value layout");
 
-    clickWidget(temperatureChannelCommonParamsButton, 150);
-    clickWidget(temperatureChannelAdvancedParamsButton, 150);
-    activateLayouts(&window);
-    require(temperatureChannelConfigSubStack->currentWidget() != nullptr &&
-                temperatureChannelConfigSubStack->currentWidget()->objectName() ==
-                    QStringLiteral("temperatureChannelAdvancedParamsPageChannel1") &&
-                temperatureChannelAdvancedParamsButton->isChecked() &&
-                temperatureConfigChannelButton1->isChecked(),
-            "advanced parameters remain on the only channel");
-
-    clickWidget(temperatureChannelSensorConfigButton, 150);
-    activateLayouts(&window);
-    require(temperatureChannelConfigSubStack->height() == subPageHeight,
-            "temperature content height stays stable when switching parameter pages");
-    require(temperatureChannelConfigSubStack->currentWidget() != nullptr &&
-                temperatureChannelConfigSubStack->currentWidget()->objectName() ==
-                    QStringLiteral("temperatureChannelSensorConfigPageChannel1") &&
-                temperatureChannelSensorConfigButton->isChecked() &&
-                temperatureChannelTopControlsStack->isVisible() &&
-                !temperatureChannelCommonTopControls1->isVisible() &&
-                temperatureControllerModeField->parentWidget() == temperatureChannelTopControlsStack->currentWidget() &&
-                sensorModelSelector1->parentWidget()->isVisible(),
-            "temperature sensor config tab switches to the sensor config page");
-    const QRect sensorControllerModeFieldRect(
-        temperatureControllerModeField->mapTo(temperatureChannelSelectorRow, QPoint(0, 0)),
-        temperatureControllerModeField->size());
-    require(sensorControllerModeFieldRect == professionalControllerModeFieldRect,
-            "temperature sensor-config mode field matches the professional-parameter reference position");
-    const QRect sensorModelFieldRect(
-        sensorModelSelector1->parentWidget()->mapTo(temperatureChannelSelectorRow, QPoint(0, 0)),
-        sensorModelSelector1->parentWidget()->size());
-    const int sensorTopBarToModelGap = sensorModelFieldRect.left() - topBarRectForMode.right() - 1;
-    const int sensorModelToModeGap = sensorControllerModeFieldRect.left() - sensorModelFieldRect.right() - 1;
-    require(sensorTopBarToModelGap >= 0 && sensorModelToModeGap >= 0 &&
-                std::abs(sensorTopBarToModelGap - sensorModelToModeGap) <= 1,
-            "temperature sensor-page top controls use one evenly distributed gap");
-
     auto *ntcR0Edit =
         temperaturePanel->findChild<QLineEdit *>(QStringLiteral("temperatureNtcR0EditChannel1"));
     auto *ntcBEdit =
@@ -10515,8 +9909,7 @@ int main(int argc, char **argv)
         temperaturePanel->findChild<QLineEdit *>(QStringLiteral("temperaturePtCEditChannel1"));
     auto *polynomialA0Edit =
         temperaturePanel->findChild<QLineEdit *>(QStringLiteral("temperaturePolynomialA0EditChannel1"));
-    require(temperatureChannelSubTopBar != nullptr &&
-                ntcR0Edit != nullptr &&
+    require(ntcR0Edit != nullptr &&
                 ntcBEdit != nullptr &&
                 ptR0Edit != nullptr &&
                 ptAEdit != nullptr &&
@@ -10524,25 +9917,17 @@ int main(int argc, char **argv)
                 ptCEdit != nullptr &&
                 polynomialA0Edit != nullptr,
             "temperature channel exposes per-channel sensor config controls");
-    require(temperatureChannelSubTopBar->property("temperatureChannelSelector").isValid() == false,
-            "temperature sensor sub-tabs do not reuse the top channel selector identity");
-    require(temperatureChannelSelectorRow->isAncestorOf(sensorModelSelector1) &&
-                !temperatureChannelConfigSubStack->currentWidget()->isAncestorOf(sensorModelSelector1),
-            "temperature sensor model radio selector appears beside the channel selectors only for sensor config");
-    require(temperatureChannelConfigSubStack->currentWidget()->findChildren<QComboBox *>().isEmpty() &&
-                temperatureChannelConfigSubStack->currentWidget()->findChildren<QSpinBox *>().isEmpty() &&
-                temperatureChannelConfigSubStack->currentWidget()->findChildren<QDoubleSpinBox *>().isEmpty(),
+
+    require(sensorConfigPage->findChildren<QComboBox *>().isEmpty() &&
+                sensorConfigPage->findChildren<QSpinBox *>().isEmpty() &&
+                sensorConfigPage->findChildren<QDoubleSpinBox *>().isEmpty(),
             "temperature sensor config page uses text inputs instead of dropdowns or spin boxes");
-    auto *sensorConfigGrid = qobject_cast<QGridLayout *>(temperatureChannelConfigSubStack->currentWidget()->layout());
+    auto *sensorConfigGrid = qobject_cast<QGridLayout *>(sensorConfigPage->layout());
     auto *polynomialFields =
         temperaturePanel->findChild<QWidget *>(QStringLiteral("temperaturePolynomialFieldsChannel1"));
     auto *polynomialFieldsGrid =
         polynomialFields ? qobject_cast<QGridLayout *>(polynomialFields->layout()) : nullptr;
-    auto *temperatureCalibrationDrawer =
-        temperaturePanel->findChild<QWidget *>(QStringLiteral("temperatureCalibrationSideDrawerChannel1"));
-    auto *temperatureCalibrationOverlay =
-        qobject_cast<QFrame *>(temperaturePanel->findChild<QWidget *>(
-            QStringLiteral("temperaturePolynomialFieldsChannel1")));
+
     auto *ntcFields = temperaturePanel->findChild<QWidget *>(QStringLiteral("temperatureNtcFieldsChannel1"));
     auto *ptR0Fields = temperaturePanel->findChild<QWidget *>(QStringLiteral("temperaturePtR0FieldsChannel1"));
     auto *ptBFields = temperaturePanel->findChild<QWidget *>(QStringLiteral("temperaturePtBFieldsChannel1"));
@@ -10569,41 +9954,11 @@ int main(int argc, char **argv)
                 polynomialFieldsGrid->horizontalSpacing() == 6 &&
                 polynomialFieldsGrid->contentsMargins().left() == 6 &&
                 polynomialFieldsGrid->contentsMargins().right() == 6 &&
-                temperatureCalibrationDrawer != nullptr &&
-                temperatureCalibrationOverlay != nullptr &&
-                temperatureCalibrationDrawer->parentWidget() == temperatureControllerControlsCard &&
-                temperatureCalibrationDrawer->focusPolicy() == Qt::TabFocus &&
-                temperatureCalibrationDrawer->width() ==
-                    temperatureCalibrationDrawer->property("temperatureCalibrationHandleWidth").toInt() &&
-                temperatureCalibrationDrawer->height() ==
-                    temperatureCalibrationDrawer->property("temperatureCalibrationHandleHeight").toInt() &&
-                temperatureCalibrationDrawer->property("temperatureCalibrationSideDrawer").toBool() &&
-                temperatureCalibrationDrawer->property("temperatureCalibrationHandleText").toString() ==
-                    QStringLiteral("校\n准\n系\n数\nA0\nA7") &&
-                !temperatureCalibrationDrawer->property("temperatureCalibrationHandleText").toString().contains(
-                    QLatin1Char('-')) &&
-                temperatureCalibrationDrawer->property("temperatureCalibrationHandleChevronIconName").toString() ==
-                    QStringLiteral("chevron-left") &&
-                QFile::exists(QCoreApplication::applicationDirPath() +
-                              QStringLiteral("/resources/lucide/chevron-left.svg")) &&
-                temperaturePanel->findChild<QPushButton *>(
-                    QStringLiteral("temperatureCalibrationPullButtonChannel1")) == nullptr &&
-                temperatureCalibrationOverlay->property("temperatureSensorCalibrationOverlay").toBool() &&
-                !temperatureCalibrationOverlay->isVisible(),
-            "temperature sensor config keeps the six primary fields in the base grid and hides A0-A7 in an edge calibration drawer");
-    temperatureCalibrationDrawer->setFocus(Qt::MouseFocusReason);
-    processEventsFor(20);
-    require(temperatureCalibrationDrawer->hasFocus(),
-            "temperature calibration handle accepts focus after selection");
-    const QImage focusedCalibrationHandleImage =
-        temperatureCalibrationDrawer->grab().toImage().convertToFormat(QImage::Format_ARGB32);
-    require(countPixelsNearColor(
-                focusedCalibrationHandleImage,
-                focusedCalibrationHandleImage.rect(),
-                VaporView::appThemeColor(VaporView::AppThemeColor::Focus,
-                                          VaporView::isDarkThemeEnabled()),
-                0) == 0,
-            "temperature calibration handle does not draw a focus-colored border after selection");
+                sensorConfigGrid->verticalSpacing() == 10 && polynomialFields->isVisible() &&
+                polynomialFields->parentWidget() != sensorConfigPage->parentWidget() &&
+                !polynomialFields->property("temperatureSensorCalibrationOverlay").toBool(),
+            "sensor rows and A0-A7 occupy separate permanent cards");
+
     auto sensorFieldLabel = [](QWidget *editor) -> QLabel * {
         return editor && editor->parentWidget()
             ? editor->parentWidget()->findChild<QLabel *>(QStringLiteral("fieldLabel"), Qt::FindDirectChildrenOnly)
@@ -10686,9 +10041,7 @@ int main(int argc, char **argv)
                 ptBEdit->width() == 110 &&
                 ptCEdit->width() == 110,
             "temperature primary sensor inputs use the narrowed half-width fields");
-    require(temperatureCalibrationOverlay->isAncestorOf(polynomialA0Edit) &&
-                temperatureCalibrationOverlay->isAncestorOf(ntcR0Edit) == false,
-            "temperature calibration coefficients share the overlay without moving the six primary sensor fields");
+
     auto requireCompactHorizontalInputGap = [](QWidget *left,
                                                QWidget *right,
                                                QWidget *host,
@@ -10703,121 +10056,31 @@ int main(int argc, char **argv)
     };
     requireCompactHorizontalInputGap(ntcR0Edit,
                                      ntcBEdit,
-                                     temperatureChannelConfigSubStack->currentWidget(),
+                                     sensorConfigPage,
                                      "temperature NTC adjacent inputs use the compact reference horizontal gap");
     requireCompactHorizontalInputGap(ptR0Edit,
                                      ptAEdit,
-                                     temperatureChannelConfigSubStack->currentWidget(),
+                                     sensorConfigPage,
                                      "temperature PT R0/PT A adjacent inputs use the compact reference horizontal gap");
     requireCompactHorizontalInputGap(ptBEdit,
                                      ptCEdit,
-                                     temperatureChannelConfigSubStack->currentWidget(),
+                                     sensorConfigPage,
                                      "temperature PT B/PT C adjacent inputs use the compact reference horizontal gap");
 
-    const QRect sensorPageRectInControlsCard(
-        temperatureChannelConfigSubStack->currentWidget()->mapTo(temperatureControllerControlsCard, QPoint(0, 0)),
-        temperatureChannelConfigSubStack->currentWidget()->size());
-    const QRect collapsedDrawerRectInControlsCard(
-        temperatureCalibrationDrawer->mapTo(temperatureControllerControlsCard, QPoint(0, 0)),
-        temperatureCalibrationDrawer->size());
-    const int calibrationHandleHeight =
-        temperatureCalibrationDrawer->property("temperatureCalibrationHandleHeight").toInt();
-    require(calibrationHandleHeight > 0 &&
-                calibrationHandleHeight < sensorPageRectInControlsCard.height() &&
-                temperatureCalibrationDrawer->height() == calibrationHandleHeight &&
-                std::abs(collapsedDrawerRectInControlsCard.center().y() -
-                         temperatureControllerControlsCard->rect().center().y()) <= 1 &&
-                collapsedDrawerRectInControlsCard.right() == temperatureControllerControlsCard->width() - 1,
-            "temperature calibration handle fits its seven rows, stays vertically centered, and touches the controls-card edge");
-
-    const int calibrationHandleWidth =
-        temperatureCalibrationDrawer->property("temperatureCalibrationHandleWidth").toInt();
-    auto clickCalibrationHandle = [temperatureCalibrationDrawer, calibrationHandleWidth](int waitMs) {
-        clickWidgetAt(temperatureCalibrationDrawer,
-                      QPoint(calibrationHandleWidth / 2,
-                             temperatureCalibrationDrawer->height() / 2),
-                      waitMs);
-    };
-    auto *calibrationAnimation = temperatureCalibrationDrawer->findChild<QVariantAnimation *>(
-        QStringLiteral("temperatureCalibrationDrawerAnimation"));
-    require(calibrationAnimation != nullptr && calibrationAnimation->duration() == 320,
-            "temperature calibration drawer owns the smooth 320 ms animation");
-    const int collapsedHandleCenterY = collapsedDrawerRectInControlsCard.center().y();
-
-    clickCalibrationHandle(0);
-    activateLayouts(&window);
-    calibrationAnimation->setCurrentTime(qRound(calibrationAnimation->duration() * 0.36));
-    const int expandingWidth = temperatureCalibrationDrawer->width();
-    const QRect expandingDrawerRectInControlsCard(
-        temperatureCalibrationDrawer->mapTo(temperatureControllerControlsCard, QPoint(0, 0)),
-        temperatureCalibrationDrawer->size());
-    require(temperatureCalibrationDrawer->property("expanded").toBool() &&
-                expandingWidth > calibrationHandleWidth &&
-                temperatureCalibrationDrawer->property("temperatureCalibrationHandleChevronIconName").toString() ==
-                    QStringLiteral("chevron-right") &&
-                expandingWidth < temperatureChannelConfigSubStack->currentWidget()->width(),
-            "temperature calibration drawer starts expanding from the handle without occupying the full page immediately");
-    require(std::abs(expandingDrawerRectInControlsCard.center().y() - collapsedHandleCenterY) <= 1,
-            "temperature calibration handle keeps a fixed vertical center during expansion");
-    clickCalibrationHandle(0);
-    calibrationAnimation->setCurrentTime(qRound(calibrationAnimation->duration() * 0.20));
-    const QRect reversingDrawerRectInControlsCard(
-        temperatureCalibrationDrawer->mapTo(temperatureControllerControlsCard, QPoint(0, 0)),
-        temperatureCalibrationDrawer->size());
-    require(!temperatureCalibrationDrawer->property("expanded").toBool() &&
-                temperatureCalibrationDrawer->property("temperatureCalibrationHandleChevronIconName").toString() ==
-                    QStringLiteral("chevron-left") &&
-                temperatureCalibrationDrawer->width() < expandingWidth,
-            "temperature calibration drawer reverses smoothly from its current visual width");
-    require(std::abs(reversingDrawerRectInControlsCard.center().y() - collapsedHandleCenterY) <= 1,
-            "temperature calibration handle keeps a fixed vertical center during reversal");
-    clickCalibrationHandle(0);
-    calibrationAnimation->setCurrentTime(calibrationAnimation->duration());
-    const QRect calibrationDrawerRect(
-        temperatureCalibrationDrawer->mapTo(temperatureControllerControlsCard, QPoint(0, 0)),
-        temperatureCalibrationDrawer->size());
-    require(temperatureCalibrationDrawer->property("expanded").toBool() &&
-                temperatureCalibrationOverlay->isVisible() &&
-                calibrationDrawerRect.width() > calibrationHandleWidth &&
-                calibrationDrawerRect.left() >= 0 &&
-                calibrationDrawerRect.top() == 0 &&
-                calibrationDrawerRect.bottom() == temperatureControllerControlsCard->height() - 1 &&
-                temperatureCalibrationOverlay->geometry().left() == calibrationHandleWidth &&
-                temperatureCalibrationOverlay->geometry().top() == 0 &&
-                temperatureCalibrationOverlay->geometry().bottom() ==
-                    temperatureCalibrationDrawer->height() - 1 &&
-                temperatureCalibrationOverlay->geometry().right() <
-                    temperatureCalibrationDrawer->width() &&
-                calibrationDrawerRect.right() ==
-                    temperatureControllerControlsCard->width() - 1,
-            "temperature calibration drawer expands left inside the sensor-config page while its right edge stays anchored");
-    clickCalibrationHandle(0);
-    calibrationAnimation->setCurrentTime(calibrationAnimation->duration());
-    const QRect collapsedCalibrationDrawerRect(
-        temperatureCalibrationDrawer->mapTo(temperatureControllerControlsCard, QPoint(0, 0)),
-        temperatureCalibrationDrawer->size());
-    require(!temperatureCalibrationDrawer->property("expanded").toBool() &&
-                !temperatureCalibrationOverlay->isVisible() &&
-                collapsedCalibrationDrawerRect.width() == calibrationHandleWidth &&
-                collapsedCalibrationDrawerRect.right() ==
-                    temperatureControllerControlsCard->width() - 1 &&
-                !collapsedCalibrationDrawerRect.contains(
-                    ntcR0Edit->mapTo(temperatureChannelConfigSubStack->currentWidget(),
-                                     ntcR0Edit->rect().center())),
-            "temperature calibration drawer collapses back to its edge handle without blocking primary sensor input");
     std::array<QLineEdit *, 8> polynomialEdits{};
     for (int coefficient = 0; coefficient < 8; ++coefficient)
     {
         auto *edit = temperaturePanel->findChild<QLineEdit *>(
             QStringLiteral("temperaturePolynomialA%1EditChannel1").arg(coefficient));
         polynomialEdits[static_cast<size_t>(coefficient)] = edit;
-        require(edit != nullptr,
-                "temperature polynomial inputs all exist");
+        require(edit && edit->isVisible() && !edit->isReadOnly() && polynomialFields->isAncestorOf(edit),
+                "each calibration coefficient is accessible without opening a drawer");
+
         requirePolynomialFieldLayout(edit,
                                      coefficient / 3,
                                      coefficient % 3,
                                      58,
-                                     "temperature polynomial inputs stay in three compact rows inside the drawer");
+                                     "temperature polynomial inputs stay in three compact rows in the calibration card");
     }
     for (int coefficient = 0; coefficient < 6; ++coefficient)
     {
@@ -10830,90 +10093,10 @@ int main(int argc, char **argv)
         const QRect leftRect(leftCell->mapTo(polynomialFields, QPoint(0, 0)), leftCell->size());
         const QRect rightRect(rightCell->mapTo(polynomialFields, QPoint(0, 0)), rightCell->size());
         require(rightRect.left() - leftRect.right() - 1 <= 8,
-                "temperature polynomial A0-A7 inputs use the compact AI-8-style horizontal gap");
+                "temperature polynomial A0-A7 inputs use the compact horizontal gap");
     }
-    QWidget *temperatureChannelSubPageRow = temperatureChannelSubTopBar->parentWidget();
-    require(temperatureChannelSubPageRow != nullptr &&
-                temperaturePanel->findChild<QWidget *>(
-                    QStringLiteral("temperatureSensorTopPolynomialFieldsChannel1")) == nullptr,
-            "temperature sensor navigation no longer owns a separate A4-A7 top-row container");
-    selectedChannelCommonParamsPage->resize(420, selectedChannelCommonParamsPage->height());
-    selectedChannelCommonParamsGrid->invalidate();
-    selectedChannelCommonParamsGrid->activate();
-    clickWidget(temperatureCommonSettingsButton, 150);
-    activateLayouts(&window);
-    const QRect commonBaudRowAfterSensor(
-        rs485BaudCombo->parentWidget()->mapTo(temperatureConfigCard, QPoint(0, 0)),
-        rs485BaudCombo->parentWidget()->size());
-    const QRect commonInternalRowAfterSensor(
-        commonInternalTemperatureEdit->parentWidget()->mapTo(temperatureConfigCard, QPoint(0, 0)),
-        commonInternalTemperatureEdit->parentWidget()->size());
-    require(std::abs(commonBaudRowAfterSensor.left() - commonBaudRowRect.left()) <= 1 &&
-                std::abs(commonInternalRowAfterSensor.left() - commonInternalRowRect.left()) <= 1 &&
-                commonBaudRowAfterSensor.left() > commonAddressRowRect.right() &&
-                commonInternalRowAfterSensor.left() > commonOvertempRowRect.right(),
-            "TC1 sensor config switches to the same non-overlapping common-settings layout");
-    clickWidget(temperatureConfigChannelButton1, 100);
-    activateLayouts(&window);
-    require(temperatureChannelConfigSubStack->currentWidget() != nullptr &&
-                temperatureChannelConfigSubStack->currentWidget()->objectName() ==
-                    QStringLiteral("temperatureChannelSensorConfigPageChannel1"),
-            "switching back to channel 1 restores the sensor-config subpage");
-    clickWidget(temperatureChannelCommonParamsButton, 100);
-    activateLayouts(&window);
-    for (int coefficient = 4; coefficient < 8; ++coefficient)
-    {
-        require(!polynomialEdits[static_cast<size_t>(coefficient)]->parentWidget()->isVisible(),
-                "temperature polynomial fields hide outside the sensor config tab");
-    }
-    clickWidget(temperatureChannelSensorConfigButton, 100);
-    activateLayouts(&window);
-    require(sensorConfigGrid != nullptr &&
-                sensorConfigGrid->horizontalSpacing() == 6 &&
-                sensorConfigGrid->verticalSpacing() == 10 &&
-                sensorConfigGrid->itemAtPosition(3, 0) == nullptr &&
-                temperatureCalibrationDrawer->isVisible() &&
-                !polynomialFields->isVisible(),
-            "temperature sensor grid keeps the primary rows visible while A0-A7 stays in the collapsed calibration card");
-    QWidget *sensorLastRow = ptCEdit ? ptCEdit->parentWidget() : nullptr;
-    const QRect sensorFirstRowRect(ntcR0Edit->parentWidget()->mapTo(
-                                       temperatureChannelConfigSubStack->currentWidget(), QPoint(0, 0)),
-                                   ntcR0Edit->parentWidget()->size());
-    const QRect sensorLastRowRect = sensorLastRow
-        ? QRect(sensorLastRow->mapTo(temperatureChannelConfigSubStack->currentWidget(), QPoint(0, 0)),
-                sensorLastRow->size())
-        : QRect();
-    const int sensorPageBottomUnusedHeight =
-        temperatureChannelConfigSubStack->currentWidget()->height() - 1 - sensorLastRowRect.bottom();
-    const QRect lowerBarRectForSensor(
-        temperatureChannelSubTopBar->mapTo(temperatureConfigCard, QPoint(0, 0)),
-        temperatureChannelSubTopBar->size());
-    const QRect sensorLastRowRectInControlsCard(
-        sensorLastRow->mapTo(temperatureControllerControlsCard, QPoint(0, 0)),
-        sensorLastRow->size());
-    const int sensorCardBottomGap =
-        temperatureControllerControlsCard->height() - 1 - sensorLastRowRectInControlsCard.bottom();
-    const int sensorLowerBarGap = lowerBarRectForSensor.top() - controlsCardRectInCard.bottom() - 1;
-    require(polynomialEdits[7] != nullptr &&
-                temperatureCalibrationOverlay->isAncestorOf(polynomialEdits[7]),
-            "temperature sensor config retains the final polynomial input in the calibration card");
-    require(temperatureChannelStack->height() >= temperatureChannelStack->currentWidget()->sizeHint().height() &&
-                temperatureConfigCard->height() >= temperatureConfigCard->sizeHint().height(),
-            "temperature primary sensor card reserves enough total height");
-    require(sensorPageBottomUnusedHeight == sensorConfigGrid->horizontalSpacing() &&
-                std::abs(sensorCardBottomGap - sensorPageBottomUnusedHeight - controlsCardMargins.bottom()) <= 1 &&
-                sensorLowerBarGap == sensorConfigGrid->horizontalSpacing(),
-            "temperature sensor card and lower selector keep the shared compact spacing");
-    require(sensorConfigGrid->alignment() == (Qt::AlignTop | Qt::AlignLeft) &&
-                sensorFirstRowRect.top() >= 0 &&
-                sensorFirstRowRect.top() <= 4,
-            "temperature sensor content starts at the shared first content row");
-    require(sensorLastRowRect.bottom() < temperatureChannelConfigSubStack->currentWidget()->height() &&
-                sensorPageBottomUnusedHeight >= 0,
-            "temperature sensor primary rows remain inside the reserved content height");
-    require(temperatureChannelStack->isAncestorOf(factoryResetButton) &&
-                !temperatureChannelSelectorRow->isAncestorOf(factoryResetButton),
-            "temperature factory reset button lives on the last common-settings row");
+    scroll->verticalScrollBar()->setValue(0);
+
     if (checkedSidebarButton && !checkedSidebarButton->isChecked())
     {
         clickWidget(checkedSidebarButton, 150);
@@ -11810,7 +10993,7 @@ int main(int argc, char **argv)
                                  1.0,
                                  "device serial configuration card uses the shared soft elevation");
     require(serialConfigCard->sizePolicy().horizontalPolicy() == QSizePolicy::Expanding,
-            "device configuration serial card expands beside the single motion card");
+            "device configuration serial card expands across the page");
     const QRect serialConfigPageRect(serialConfigCard->mapTo(deviceConfigPage, QPoint(0, 0)),
                                      serialConfigCard->size());
     require(std::abs(widgetRectInCentral(serialConfigCard).left() - homePrimaryCardLeft) <= 1,
@@ -11821,13 +11004,9 @@ int main(int argc, char **argv)
         (deviceConfigPageScrollable
              ? kExpectedHomeShadowSafeRightInset
              : kExpectedNoScrollPageRightInset);
-    auto *deviceMotionCard = deviceConfigPage->findChild<QFrame *>(QStringLiteral("deviceMotionCard"));
-    require(deviceMotionCard && serialConfigCard->width() <= expectedDeviceConfigCardWidth + 4 &&
-                serialConfigCard->width() >= serialConfigCard->minimumSizeHint().width() &&
-                deviceMotionCard->width() >= deviceMotionCard->minimumSizeHint().width() &&
-                deviceMotionCard->geometry().right() - serialConfigCard->geometry().left() + 1 <= expectedDeviceConfigCardWidth + 4 &&
-                serialConfigCard->geometry().right() < deviceMotionCard->geometry().left(),
-            "device configuration serial card expands beside the single motion card without overflow");
+    require(std::abs(serialConfigCard->width() - expectedDeviceConfigCardWidth) <= 4 &&
+                serialConfigCard->width() >= serialConfigCard->minimumSizeHint().width(),
+            "device configuration serial card fills the row without overflow");
     requireCardTitleBar(serialConfigCard,
                         QStringList{QStringLiteral("设备配置"), QStringLiteral("Device Configuration")},
                         QStringLiteral("usb"),
@@ -12305,8 +11484,8 @@ int main(int argc, char **argv)
                     kExpectedTopLevelCardGap + 2,
             "device telemetry summary card sits on the first row above the serial configuration card");
     require(std::abs(telemetrySummaryPageRect.left() - serialConfigPageRect.left()) <= 2 &&
-                serialConfigPageRect.right() <= telemetrySummaryPageRect.right() + 2,
-            "device telemetry summary and serial configuration cards share the left edge");
+                std::abs(serialConfigPageRect.width() - summaryRow->width()) <= 2,
+            "serial configuration spans the complete telemetry and H300 row");
     for (const QFrame *summaryCard : deviceSummaryCards)
     {
         if (!summaryCard->isVisible())
@@ -12761,6 +11940,7 @@ int main(int argc, char **argv)
                     scaledTemperatureOverviewPlot != nullptr,
                 "scaled temperature overview plot and title status exist");
         scaledTemperatureOverviewPlot->repaint();
+        requireLaserOverviewTitle(&scaledWindow, false);
         auto *scaledTemperatureTitleBar = scaledTemperatureOverviewTitleStatus->parentWidget();
         auto *scaledTemperatureTitleCluster = scaledTemperatureTitleBar->findChild<QWidget *>(
             QStringLiteral("sectionTitleCluster"), Qt::FindDirectChildrenOnly);
@@ -12813,27 +11993,14 @@ int main(int argc, char **argv)
             scaledTemperatureCard,
             1.3,
             "top-level card shadow scales with the 130 percent UI setting");
-        auto *scaledCommonParamsStack =
-            scaledTemperaturePanel
-                ? scaledTemperaturePanel->findChild<QStackedWidget *>(QStringLiteral("temperatureChannelConfigSubStackChannel1"))
-                : nullptr;
-        auto *scaledTargetSpin =
-            scaledTemperaturePanel
-                ? scaledTemperaturePanel->findChild<QDoubleSpinBox *>(QStringLiteral("temperatureTargetSpinChannel1"))
-                : nullptr;
-        require(scaledCommonParamsStack != nullptr &&
-                    scaledCommonParamsStack->currentWidget() != nullptr &&
-                    scaledCommonParamsStack->currentWidget()->objectName() ==
-                        QStringLiteral("temperatureChannelCommonParamsPageChannel1") &&
-                    scaledTargetSpin != nullptr,
-                "scaled temperature lower common controls are discoverable");
-        const QRect scaledTargetRect(scaledTargetSpin->mapTo(scaledCommonParamsStack, QPoint(0, 0)),
-                                    scaledTargetSpin->size());
-        require(scaledTargetRect.left() >= scaledCommonParamsStack->contentsRect().left() &&
-                    scaledTargetRect.right() <= scaledCommonParamsStack->contentsRect().right(),
-                "temperature target input is fully visible in the lower common controls on the first scaled opening");
-        auto *scaledCommonSettingsButton =
-            scaledTemperaturePanel->findChild<QPushButton *>(QStringLiteral("temperatureCommonSettingsButton"));
+        require(scaledTemperaturePanel != nullptr, "scaled in-situ temperature panel exists");
+        requireExpandedTemperatureLayout(scaledTemperaturePanel);
+        auto *scaledCommonParams = scaledTemperaturePanel->findChild<QWidget *>("temperatureChannelCommonParamsPageChannel1");
+        auto *scaledTargetSpin = scaledTemperaturePanel->findChild<QDoubleSpinBox *>("temperatureTargetSpinChannel1");
+        require(scaledCommonParams && scaledTargetSpin && scaledTargetSpin->isVisible() &&
+                    scaledCommonParams->isAncestorOf(scaledTargetSpin) && scaledCommonParams->rect().contains(
+                        QRect(scaledTargetSpin->mapTo(scaledCommonParams, QPoint()), scaledTargetSpin->size())),
+                "scaled target editor fits the common section on first opening");
         auto *scaledAddressSpin =
             scaledTemperaturePanel->findChild<QSpinBox *>(QStringLiteral("temperatureDeviceAddressSpin"));
         auto *scaledBaudCombo =
@@ -12843,13 +12010,11 @@ int main(int argc, char **argv)
         auto *scaledInternalTemperatureEdit =
             scaledTemperaturePanel->findChild<QLineEdit *>(
                 QStringLiteral("temperatureCommonInternalTemperatureEdit"));
-        require(scaledCommonSettingsButton != nullptr &&
-                    scaledAddressSpin != nullptr &&
+        require(scaledAddressSpin != nullptr &&
                     scaledBaudCombo != nullptr &&
                     scaledOvertempCombo != nullptr &&
                     scaledInternalTemperatureEdit != nullptr,
                 "scaled temperature common settings controls exist");
-        clickWidget(scaledCommonSettingsButton, 150);
         activateLayouts(&scaledWindow);
         for (QWidget *editor : {static_cast<QWidget *>(scaledAddressSpin),
                                 static_cast<QWidget *>(scaledBaudCombo),

@@ -422,9 +422,6 @@ private:
     QString homeDeviceMeasurementWarning(VaporView::SkyDeviceId device, qint64 nowMs);
     bool localDeviceDataFresh(VaporView::SkyDeviceId device, qint64 timeoutMs) const;
     void updateHomeDeviceActionSpinnerIcons();
-    void triggerHomeMotionDeviceAction();
-    void startHomeMotionDeviceActionSpinner(bool disconnecting);
-    bool updateHomeMotionDeviceControls(qint64 nowMs, bool animationOnly = false);
     bool anyCollectorRunning() const;
     bool anyLocalDeviceConnected() const;
     void configureLocalConnectionCoordinator();

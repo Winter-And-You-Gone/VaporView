@@ -73,7 +73,8 @@ struct Reading
 
     // BT982-K2: fields are present only when their sentence reports a valid solution.
     std::optional<double> latitudeDeg, longitudeDeg, altitudeM, trueHeadingDeg;
-    std::optional<int> ggaQuality;
+    std::optional<int> ggaQuality, gnssSatellites;
+    std::optional<double> hdop, diffAgeS, gnssSpeedMps, gnssCourseDeg;
     std::optional<qint64> gnssUtcMs;
     // EPSILON: validated FDILink envelope and the smallest useful metadata.
     std::optional<quint8> epsilonMessageId;

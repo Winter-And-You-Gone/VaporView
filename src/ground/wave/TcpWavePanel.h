@@ -122,6 +122,7 @@ public:
     using FloatEncoding = VaporView::TcpFloatEncoding;
 
 protected:
+    bool event(QEvent *event) override;
     void resizeEvent(QResizeEvent *event) override;
     void changeEvent(QEvent *event) override;
     bool eventFilter(QObject *watched, QEvent *event) override;
@@ -366,6 +367,7 @@ private:
     bool is_english_;
     bool compact_layout_;
     bool paired_home_plots_ = false;
+    int last_layout_height_ = 0;
     bool remote_sky_mode_;
     bool remote_wave_tcp_connected_;
     bool ui_test_mode_ = false;

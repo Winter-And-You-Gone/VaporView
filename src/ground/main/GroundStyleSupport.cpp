@@ -439,7 +439,6 @@ QDialog#rtkConfigDialog QLabel#sectionTitleLabel {
     padding: 0px;
 }
 QGroupBox#sensorGroupBox,
-QGroupBox#homeMotionCard,
 QGroupBox#deviceRemoteSkyConfigCard {
     background-color: @vv-surface;
     border: 1px solid @vv-border;
@@ -449,7 +448,6 @@ QGroupBox#deviceRemoteSkyConfigCard {
     color: @vv-text;
 }
 QGroupBox#sensorGroupBox::title,
-QGroupBox#homeMotionCard::title,
 QGroupBox#deviceRemoteSkyConfigCard::title {
     color: transparent;
     height: 0px;
@@ -1044,16 +1042,6 @@ QToolButton#homeDeviceActionButton[deviceConfigAction="true"]:hover {
     background-color: @vv-surface-alt;
     border: none;
 }
-QToolButton#homeMotionActionButton {
-    background-color: transparent;
-    border: none;
-    border-radius: 7px;
-    padding: 2px;
-}
-QToolButton#homeMotionActionButton:hover {
-    background-color: @vv-title-hover;
-    border: none;
-}
 QLabel#statusIndicator[status="connected"] {
     background-color: @vv-success-bg;
     color: @vv-success;
@@ -1167,7 +1155,6 @@ QMenu::item:disabled {
     color: @vv-menu-disabled;
 }
 QGroupBox#sensorGroupBox[vaporViewTopLevelCard="true"],
-QGroupBox#homeMotionCard[vaporViewTopLevelCard="true"],
 QGroupBox#deviceRemoteSkyConfigCard[vaporViewTopLevelCard="true"],
 QFrame#epsilonSectionCard[vaporViewTopLevelCard="true"],
 QFrame#recordingStatusCard[vaporViewTopLevelCard="true"],
@@ -1178,7 +1165,6 @@ QFrame[vaporViewTopLevelCard="true"] {
     border-radius: 12px;
 }
 QGroupBox#sensorGroupBox[vaporViewTopLevelCard="true"] > QWidget#sectionTitleBar,
-QGroupBox#homeMotionCard[vaporViewTopLevelCard="true"] > QWidget#sectionTitleBar,
 QGroupBox#deviceRemoteSkyConfigCard[vaporViewTopLevelCard="true"] > QWidget#sectionTitleBar,
 QGroupBox#sensorGroupBox[vaporViewTopLevelCard="true"] > QWidget#environmentSectionTitleBar,
 QGroupBox#sensorGroupBox[vaporViewTopLevelCard="true"] > TcpWavePanel > QWidget#sectionTitleBar,
@@ -1386,7 +1372,6 @@ QString mainCardsTopLevelCardStyleSheet()
 {
     return QStringLiteral(
         "QScrollArea#mainCardsScrollArea QGroupBox#sensorGroupBox[vaporViewTopLevelCard=\"true\"], "
-        "QScrollArea#mainCardsScrollArea QGroupBox#homeMotionCard[vaporViewTopLevelCard=\"true\"], "
         "QScrollArea#mainCardsScrollArea QGroupBox#deviceRemoteSkyConfigCard[vaporViewTopLevelCard=\"true\"], "
         "QScrollArea#mainCardsScrollArea QFrame#epsilonSectionCard[vaporViewTopLevelCard=\"true\"], "
         "QScrollArea#mainCardsScrollArea QFrame#recordingStatusCard[vaporViewTopLevelCard=\"true\"], "

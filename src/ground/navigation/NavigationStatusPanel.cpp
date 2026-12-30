@@ -15,6 +15,7 @@
 #include <QTimer>
 #include <QVBoxLayout>
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 
@@ -227,6 +228,9 @@ NavigationStatusPanel::NavigationStatusPanel(QWidget *parent)
         positionGrid, 2, 0, position_card_, QStringLiteral("navigationStatusHeightValue"));
     speed_ = addField(
         positionGrid, 3, 0, position_card_, QStringLiteral("navigationStatusSpeedValue"));
+    hdop_ = addField(positionGrid, 4, 0, position_card_, QStringLiteral("navigationStatusHdopValue"));
+    hdop_.name->hide();
+    hdop_.value->hide();
     positionLayout->addLayout(positionGrid);
     details_layout_->addWidget(position_card_, 1);
 
@@ -252,6 +256,9 @@ NavigationStatusPanel::NavigationStatusPanel(QWidget *parent)
     utc_ = addField(attitudeGrid, 3, 0, attitude_card_, QStringLiteral("navigationStatusUtcValue"));
     utc_.name->hide();
     utc_.value->hide();
+    course_ = addField(attitudeGrid, 1, 0, attitude_card_, QStringLiteral("navigationStatusCourseValue"));
+    course_.name->hide();
+    course_.value->hide();
     attitudeLayout->addLayout(attitudeGrid);
     details_layout_->addWidget(attitude_card_, 1);
     rootLayout->addWidget(details_row_);
@@ -345,14 +352,52 @@ void NavigationStatusPanel::setBt982Mode(bool enabled)
 {
     if (bt982_mode_ == enabled) return;
     bt982_mode_ = enabled;
-    for (auto *field : {&ins_status_, &positioning_mode_, &speed_, &roll_, &pitch_})
+    // On the combined page the RTK form follows the last status row, not the viewport bottom.
+    setSizePolicy(QSizePolicy::Expanding, enabled ? QSizePolicy::Fixed : QSizePolicy::Preferred);
+    for (auto *field : {&ins_status_, &positioning_mode_, &roll_, &pitch_})
     {
         field->name->setVisible(!enabled);
         field->value->setVisible(!enabled);
     }
-    utc_.name->setVisible(enabled);
-    utc_.value->setVisible(enabled);
+    for (auto *field : {&utc_, &hdop_, &course_})
+    {
+        field->name->setVisible(enabled);
+        field->value->setVisible(enabled);
+    }
     quality_row_->setVisible(!enabled);
+    // Allow the scroll content to shrink past the three-card minimum and trigger a reflow.
+    details_row_->setSizePolicy(enabled ? QSizePolicy::Ignored : QSizePolicy::Preferred, QSizePolicy::Preferred);
+    if (!enabled) details_row_->setMinimumWidth(0);
+
+    // BT uses three short cards in one row. Return the same labels to EPSILON on exit.
+    if (enabled)
+        details_layout_->insertWidget(0, summary_card_, 1);
+    else
+        static_cast<QVBoxLayout *>(layout())->insertWidget(0, summary_card_);
+    summary_card_->show();
+    auto *summary = epsilon_status_.originalGrid;
+    auto *position = longitude_.originalGrid;
+    auto *attitude = heading_.originalGrid;
+    auto place = [enabled](FieldWidgets& field, QGridLayout *btGrid, int btRow, int row, int col = 0) {
+        auto *grid = enabled ? btGrid : field.originalGrid;
+        grid->addWidget(field.name, enabled ? btRow : row, enabled ? 0 : col, Qt::AlignLeft | Qt::AlignVCenter);
+        grid->addWidget(field.value, enabled ? btRow : row, enabled ? 1 : col + 1, Qt::AlignRight | Qt::AlignVCenter);
+    };
+    summary->setColumnStretch(3, enabled ? 0 : 1);
+    place(gnss_status_, summary, 1, 0, 2);
+    place(rtk_status_, summary, 3, 2, 2);
+    place(differential_age_, summary, 4, 2);
+    place(speed_, attitude, 0, 3);
+    place(satellites_, position, 3, 1);
+    for (auto *card : {summary_card_, position_card_, attitude_card_})
+    {
+        card->layout()->setContentsMargins(enabled ? QMargins(12, 8, 12, 8) : QMargins(16, 14, 16, 16));
+        card->layout()->setSpacing(enabled ? 6 : 11);
+    }
+    summary->setVerticalSpacing(enabled ? 5 : 10);
+    position->setVerticalSpacing(enabled ? 5 : 9);
+    attitude->setVerticalSpacing(enabled ? 5 : 9);
+    updateResponsiveLayout();
     updateTexts();
     setSnapshot(snapshot_);
 }
@@ -375,8 +420,12 @@ void NavigationStatusPanel::setSnapshot(const NavigationStatusSnapshot& snapshot
     const QString fixText = snapshot.gnssFixText.trimmed();
     const bool navigationDataUsable = realtimeDataFresh && snapshot.navigationDataAvailable;
     const bool fixUsable = navigationDataUsable && !fixText.isEmpty();
-    const bool satellitesUsable = realtimeDataFresh && snapshot.gnssQualityAvailable &&
-        snapshot.satelliteCount >= 0;
+    const bool satellitesUsable = realtimeDataFresh && (bt982_mode_ || snapshot.gnssQualityAvailable) &&
+        snapshot.satelliteCount >= 0 && (!bt982_mode_ || snapshot.satelliteCount <= 99);
+    const bool hdopUsable = bt982_mode_ && realtimeDataFresh && std::isfinite(snapshot.hdop) &&
+        snapshot.hdop > 0 && snapshot.hdop < 9999;
+    const bool courseUsable = bt982_mode_ && realtimeDataFresh && std::isfinite(snapshot.courseDeg) &&
+        snapshot.courseDeg >= 0 && snapshot.courseDeg < 360;
     const bool accuracyUsable = realtimeDataFresh && snapshot.gnssQualityAvailable &&
         std::isfinite(snapshot.horizontalAccuracyM) && snapshot.horizontalAccuracyM >= 0.0;
     const QString ntripText = snapshot.ntripStatusText.trimmed();
@@ -462,6 +511,9 @@ void NavigationStatusPanel::setSnapshot(const NavigationStatusSnapshot& snapshot
     applyValueLabel(satellites_.value, satellitesUsable
         ? locale.toString(snapshot.satelliteCount)
         : unavailableText());
+    applyValueLabel(hdop_.value, hdopUsable ? locale.toString(snapshot.hdop, 'f', 2) : unavailableText());
+    applyValueLabel(course_.value, courseUsable
+        ? QStringLiteral("%1°").arg(locale.toString(snapshot.courseDeg, 'f', 2)) : unavailableText());
     applyValueLabel(horizontal_accuracy_.value, accuracyUsable
         ? QStringLiteral("%1 m").arg(locale.toString(snapshot.horizontalAccuracyM, 'f', 3))
         : unavailableText());
@@ -527,9 +579,10 @@ void NavigationStatusPanel::setSnapshot(const NavigationStatusSnapshot& snapshot
         : unavailableText());
 
     const bool anyFieldDataUsable = positionUsable || headingUsable || fixUsable ||
-        (bt982_mode_ ? realtimeDataFresh && !snapshot.gnssUtc.isEmpty()
-                     : speedUsable || satellitesUsable || accuracyUsable || differentialUsable);
+        speedUsable || satellitesUsable || hdopUsable || courseUsable || differentialAgeUsable ||
+        (bt982_mode_ ? realtimeDataFresh && !snapshot.gnssUtc.isEmpty() : accuracyUsable || differentialUsable);
     empty_state_->setVisible(!anyFieldDataUsable);
+    if (bt982_mode_) updateResponsiveLayout();
     scheduleShadowUpdate();
 }
 
@@ -578,6 +631,8 @@ QFrame *NavigationStatusPanel::createCard(
     auto *icon = new QLabel(card);
     icon->setObjectName(QStringLiteral("sectionTitleIcon"));
     icon->setProperty("navigationIconName", iconName);
+    // The RTK host refreshes descendant section icons on resize too.
+    icon->setProperty("_vv_section_title_icon_name", iconName);
     icon->setFixedSize(18, 18);
     heading->addWidget(icon);
     title->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
@@ -602,6 +657,7 @@ NavigationStatusPanel::FieldWidgets NavigationStatusPanel::addField(
     const QString& valueObjectName)
 {
     FieldWidgets field;
+    field.originalGrid = layout;
     field.name = new QLabel(parent);
     field.name->setProperty("navigationStatusFieldName", true);
     field.name->setAlignment(Qt::AlignLeft | Qt::AlignVCenter);
@@ -659,6 +715,8 @@ void NavigationStatusPanel::updateTexts()
     rtcm_link_loss_.name->setText(is_english_ ? QStringLiteral("Link loss (10 s)") : QStringLiteral("天地链路丢失"));
     rtcm_sky_drops_.name->setText(is_english_ ? QStringLiteral("Sky local drops") : QStringLiteral("天空端丢弃"));
 
+    hdop_.name->setText(QStringLiteral("HDOP"));
+    course_.name->setText(is_english_ ? QStringLiteral("Course over ground") : QStringLiteral("地面航迹角"));
     utc_.name->setText(QStringLiteral("UTC"));
     if (bt982_mode_)
     {
@@ -667,12 +725,15 @@ void NavigationStatusPanel::updateTexts()
         epsilon_status_.name->setText(QStringLiteral("BT982-K2"));
         gnss_status_.name->setText(is_english_ ? QStringLiteral("GNSS fix") : QStringLiteral("定位解"));
         attitude_title_->setText(is_english_ ? QStringLiteral("Heading and time") : QStringLiteral("航向与时间"));
+        speed_.name->setText(is_english_ ? QStringLiteral("Ground speed") : QStringLiteral("地速"));
+        differential_age_.name->setText(is_english_ ? QStringLiteral("Diff. age") : QStringLiteral("差分龄期"));
         heading_.name->setText(is_english_ ? QStringLiteral("True heading") : QStringLiteral("双天线真航向"));
         empty_state_detail_->setText(is_english_
             ? QStringLiteral("Waiting for GGA / RMC position or THS / HEADINGA true heading.")
             : QStringLiteral("等待 GGA / RMC 定位报文或 THS / HEADINGA 真航向报文。"));
     }
-    const std::array<FieldWidgets *, 24> fields{{
+    const std::array<FieldWidgets *, 26> fields{{
+        &hdop_, &course_,
         &epsilon_status_, &gnss_status_, &ins_status_, &positioning_mode_,
         &data_freshness_, &rtk_status_, &longitude_, &latitude_, &height_, &speed_,
         &utc_, &roll_, &pitch_, &heading_, &gnss_fix_, &satellites_, &horizontal_accuracy_,
@@ -751,8 +812,18 @@ void NavigationStatusPanel::applyValueLabel(QLabel *label, const QString& text)
 
 void NavigationStatusPanel::updateResponsiveLayout()
 {
+    int rowWidth = kCompactWidth;
+    if (bt982_mode_)
+    {
+        const int summary = summary_card_->minimumSizeHint().width();
+        const int position = position_card_->minimumSizeHint().width();
+        const int attitude = attitude_card_->minimumSizeHint().width();
+        const int minimum = std::max({summary, position, attitude});
+        if (details_row_->minimumWidth() != minimum) details_row_->setMinimumWidth(minimum);
+        rowWidth = summary + position + attitude + 2 * kCardGap;
+    }
     const QBoxLayout::Direction direction =
-        width() < kCompactWidth ? QBoxLayout::TopToBottom : QBoxLayout::LeftToRight;
+        width() < rowWidth ? QBoxLayout::TopToBottom : QBoxLayout::LeftToRight;
     if (details_layout_->direction() != direction)
     {
         details_layout_->setDirection(direction);

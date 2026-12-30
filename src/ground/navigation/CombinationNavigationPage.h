@@ -12,7 +12,9 @@ class QButtonGroup;
 class QEvent;
 namespace VaporView::Ground::Widgets { class NavigationThumb; }
 class QPushButton;
+class QScrollArea;
 class QStackedWidget;
+class QVBoxLayout;
 class QTimer;
 
 namespace VaporView::Ground::Navigation
@@ -77,10 +79,14 @@ private:
     QPushButton *differential_button_ = nullptr;
     QPushButton *satellite_button_ = nullptr;
     SatelliteSignalPanel *satellite_panel_ = nullptr;
+    QWidget *navigation_row_ = nullptr;
     QWidget *navigation_track_ = nullptr;
     Widgets::NavigationThumb *navigation_selection_thumb_ = nullptr;
     QStackedWidget *stack_ = nullptr;
     QWidget *status_page_ = nullptr;
+    QScrollArea *status_scroll_ = nullptr;
+    QVBoxLayout *status_layout_ = nullptr;
+    QScrollArea *rtk_scroll_ = nullptr;
     NavigationStatusPanel *status_panel_ = nullptr;
     QWidget *epsilon_page_ = nullptr;
     QPointer<QWidget> differential_page_;

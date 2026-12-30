@@ -1,4 +1,6 @@
-# EM-FWC3 USB motion control
+# EM-FWC3 USB motion control (historical)
+
+> Improve no longer includes this device, its control UI, or the SDK packaging step. The notes below describe the retired implementation.
 
 VaporView controls an LBTEK EM-FWC3 through a USB virtual COM port on the
 computer running the ground application. This session is independent of the

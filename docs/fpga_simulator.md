@@ -118,7 +118,7 @@ EPSILON 定位高度是 WGS84 椭球高，不是直接测得的离地高度。�
 
 模拟器不在 Windows 设备管理器中注册虚拟 USB；连接是在现有 `FpgaUsbTransport` 接口处替换物理后端。真实 USB 枚举、驱动、拔插、吞吐和模拟输出校准仍需实板验证。
 
-远程FPGA当前接入PTB210、HC2A、EPSILON、BMP390、SHT45、SDFM300和单通道AI8，真实路径与默认模拟路径采用同一设备语义。RD105在HCD2不可用，LC只显示UART诊断。独立EM-FWC3、本地串口设备及PPK原始观测不由远程模拟服务替代。
+远程FPGA当前接入PTB210、HC2A、EPSILON、BMP390、SHT45、SDFM300和单通道AI8，真实路径与默认模拟路径采用同一设备语义。RD105在HCD2不可用，LC只显示UART诊断。本地串口设备及PPK原始观测不由远程模拟服务替代。
 
 协议依据 `Vapor_Radar_App_V2/Docs/protocol/FPGA_HOST_PROTOCOL_V1.0.md`、双 AD4630 修订及主机交接文档；未使用旧 VFLP 设计稿。
 

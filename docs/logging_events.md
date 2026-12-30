@@ -6,7 +6,6 @@
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | SkyCore | device.rtcm.output | rtcm_serial_output_failed | Warning | RTCM 串口输出失败，数据已丢弃。 | port, baud, reason_code, system_error, requested_bytes, written_bytes |  | SERIAL_OPEN_FAILED / SERIAL_WRITE_FAILED |
 | SkyCore | device.rtcm.output | rtcm_serial_output_recovered | Info | RTCM 串口输出已恢复。 | port, baud |  |  |
-| Ground | device.motion | emfwc3_operation | Info/Warning | EM-FWC3 操作结果与 SDK 返回码。 | operation, error_code |  |  |
 | water_calibration | calibration | calibration_state | Info/Warning | 独立定标任务状态或操作结果，页面显示具体原因。 | task_id |  |  |
 | Ground | session.recording | calibration_start_rejected | Warning | 正式录制的定标校验未通过，显示具体原因。 |  |  |  |
 | SkyCore | session.recording | calibration_snapshot_rejected | Warning | Session 定标快照无效，显示具体原因。 |  |  |  |

@@ -237,7 +237,6 @@ public:
     void setEnglish(bool english);
     void setCommandStatus(const QString& text, bool error = false);
     VaporView::LayoutRefresh top_refresh_;
-    VaporView::LayoutRefresh drawer_refresh_;
     void refreshTopControlsLayout();
     void setOutputEnabledControl(quint8 channel, bool enabled);
     void markCommandPending(VaporView::CommandId command, const VaporView::TemperatureControllerCommand& payload);
@@ -296,10 +295,6 @@ private:
         QDoubleSpinBox *temperature_slope_spin = nullptr;
         QSpinBox *startup_delay_spin = nullptr;
         QLineEdit *sensor_resistance_edit = nullptr;
-        QWidget *common_top_controls = nullptr;
-        QWidget *common_top_leading_spacer = nullptr;
-        QWidget *common_top_middle_spacer = nullptr;
-        QWidget *common_top_mode_spacer = nullptr;
         QWidget *enable_field = nullptr;
         QWidget *auto_pid_field = nullptr;
         QWidget *sensor_model_field = nullptr;
@@ -313,15 +308,6 @@ private:
         QLineEdit *pt_b_edit = nullptr;
         QLineEdit *pt_c_edit = nullptr;
         std::array<QLineEdit *, 8> polynomial_edits{};
-        QWidget *sensor_config_page = nullptr;
-        QFrame *sensor_calibration_overlay = nullptr;
-        QWidget *sensor_calibration_drawer = nullptr;
-        QFrame *sensor_config_top_bar = nullptr;
-        QPushButton *common_params_button = nullptr;
-        QPushButton *advanced_params_button = nullptr;
-        QPushButton *sensor_config_button = nullptr;
-        QStackedWidget *config_sub_stack = nullptr;
-        QWidget *sub_page_row = nullptr;
     };
     struct PendingChannelEdits
     {
@@ -359,10 +345,6 @@ private:
         QComboBox *overtemp_output_combo = nullptr;
         QLineEdit *internal_temperature_edit = nullptr;
         QPushButton *factory_reset_button = nullptr;
-        QFrame *sub_top_bar = nullptr;
-        QPushButton *common_params_button = nullptr;
-        QPushButton *advanced_params_button = nullptr;
-        QPushButton *sensor_config_button = nullptr;
     };
     struct PendingCommonEdits
     {
@@ -376,35 +358,26 @@ private:
 
     void setupUi();
     QWidget *createChannelTopControlsPage(int index);
-    QWidget *createChannelPage(int index);
     QWidget *createChannelCommonParamsPage(int index);
     QWidget *createChannelAdvancedParamsPage(int index);
     QWidget *createChannelSensorConfigPage(int index);
     QWidget *createCommonSettingsPage();
-    void selectChannel(int index);
     void updateTemperaturePlots();
-    void selectChannelSubPage(int channelIndex, int subPageIndex);
     bool eventFilter(QObject *watched, QEvent *event) override;
-    void alignChannelTopControlFields(int channelIndex);
-    void placeControllerModeFieldInTopControls(int channelIndex, int subPageIndex);
-    void alignCommonSettingsColumns(int channelIndex);
-    void alignSensorCalibrationOverlay(int channelIndex);
-    void updateCalibrationDrawerVisibility();
-    void updateChannelStackMinimumHeight();
     void emitSensorConfigRequest(int index);
     void fitControllerModeComboWidth();
     void updateChannelTexts();
     void updateChannelData(int index, const VaporView::TemperatureControllerChannelData& channel, bool valid);
     int channelIndex(quint8 channel) const;
 
-    QFrame *channel_top_bar_ = nullptr;
     double endpoint_rate_hz_ = -1; // Negative selects the legacy aggregate rate.
-    QPushButton *channel_button_1_ = nullptr;
-    QPushButton *common_settings_button_ = nullptr;
-    QStackedWidget *channel_top_controls_stack_ = nullptr;
-    QWidget *controller_mode_top_controls_ = nullptr;
-    QStackedWidget *channel_stack_ = nullptr;
-    QStackedWidget *sub_page_bar_stack_ = nullptr;
+    QWidget *config_card_ = nullptr;
+    QWidget *top_controls_ = nullptr;
+    QWidget *parameter_grid_ = nullptr;
+    QWidget *polynomial_fields_ = nullptr;
+    std::array<QWidget *, 5> section_cards_{};
+    std::array<QLabel *, 5> section_titles_{};
+    int parameter_columns_ = 0;
     TemperatureTrendPlotWidget *temperature_plot_ = nullptr;
     QWidget *temperature_plot_container_ = nullptr;
     QWidget *title_status_strip_ = nullptr;
@@ -430,7 +403,5 @@ private:
     PendingCommonEdits pending_common_edits_{};
     bool pending_controller_mode_ = false;
     int pending_controller_mode_value_ = 0;
-    int selected_config_page_index_ = 0;
-    int selected_channel_sub_page_index_ = 0;
     bool is_english_ = false;
 };

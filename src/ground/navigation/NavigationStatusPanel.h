@@ -34,6 +34,7 @@ struct NavigationStatusSnapshot
     quint16 updateStatusBits = 0;
     bool gnssQualityAvailable = false;
     int satelliteCount = -1;
+    double hdop = std::numeric_limits<double>::quiet_NaN();
     double horizontalAccuracyM = std::numeric_limits<double>::quiet_NaN();
 
     enum class PositionSource { Unspecified, Ins, RawGnss };
@@ -44,6 +45,7 @@ struct NavigationStatusSnapshot
     double heightM = std::numeric_limits<double>::quiet_NaN();
     bool speedAvailable = false;
     double speedMps = std::numeric_limits<double>::quiet_NaN();
+    double courseDeg = std::numeric_limits<double>::quiet_NaN(); // RMC course over ground.
 
     // The dual-antenna heading is independent of an INS attitude solution.
     bool trueHeadingAvailable = false;
@@ -78,6 +80,7 @@ protected:
 private:
     struct FieldWidgets
     {
+        QGridLayout *originalGrid = nullptr;
         QLabel *name = nullptr;
         QLabel *value = nullptr;
     };
@@ -135,6 +138,8 @@ private:
     FieldWidgets latitude_;
     FieldWidgets height_;
     FieldWidgets speed_;
+    FieldWidgets hdop_;
+    FieldWidgets course_;
     FieldWidgets utc_;
     FieldWidgets roll_;
     FieldWidgets pitch_;

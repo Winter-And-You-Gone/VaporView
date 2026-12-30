@@ -1,4 +1,5 @@
 #include "test_settings_sandbox.h"
+#include "ground/navigation/CombinationNavigationPage.h"
 #include "ground/navigation/NavigationStatusPanel.h"
 #include "ground/navigation/SatelliteSignalPanel.h"
 #include "shared/theme/AppTheme.h"
@@ -14,7 +15,11 @@
 #include <QFrame>
 #include <QImage>
 #include <QLabel>
+#include <QLocale>
 #include <QPixmap>
+#include <QScrollArea>
+#include <QScrollBar>
+#include <QVBoxLayout>
 #include <QSet>
 #include <QSize>
 
@@ -132,6 +137,49 @@ void saveOptionalGrab(const QPixmap& pixmap, const QString& fileName)
     require(pixmap.save(QDir(outputDirectory).filePath(fileName)), "grab image can be saved");
 }
 
+void testBtCombinedPage()
+{
+    using Page = VaporView::Ground::Navigation::CombinationNavigationPage;
+    auto *rtk = new QWidget;
+    auto *outer = new QVBoxLayout(rtk);
+    auto *scroll = new QScrollArea(rtk);
+    scroll->setObjectName(QStringLiteral("rtkConfigScrollArea"));
+    scroll->setWidgetResizable(true);
+    outer->addWidget(scroll);
+    auto *content = new QWidget;
+    auto *rows = new QVBoxLayout(content);
+    auto *controls = new QWidget(content);
+    controls->setMinimumHeight(600);
+    rows->addWidget(controls);
+    scroll->setWidget(content);
+    Page page(rtk);
+    auto *panel = page.findChild<QWidget *>(QStringLiteral("navigationStatusPanel"));
+    auto *tabs = page.findChild<QWidget *>(QStringLiteral("combinationNavigationNavigationRow"));
+    page.resize(620, 420);
+    page.show();
+    for (auto section : {Page::Section::Differential, Page::Section::Satellites})
+    {
+        page.setCurrentSection(section);
+        page.setBt982Mode(true);
+        processEventsFor(60);
+        require(tabs && !tabs->isVisible() && panel && panel->isVisible() && controls->isVisible() &&
+                    rows->count() == 2 && rows->itemAt(0)->widget() == panel &&
+                    page.findChildren<QWidget *>(QStringLiteral("navigationStatusPanel")).size() == 1,
+                "BT reuses one status panel above the original RTK controls without tabs");
+        page.showDifferentialPage();
+        require(page.currentSection() == Page::Section::Status && scroll->verticalScrollBar()->value() > 0,
+                "the differential shortcut scrolls the combined page instead of switching pages");
+        page.showStatusPage();
+        require(scroll->verticalScrollBar()->value() == 0, "the status shortcut scrolls back to the top");
+        page.setBt982Mode(false);
+        require(tabs->isVisible() && rows->count() == 1 && page.differentialPage() == rtk,
+                "EPSILON restores the original controls and navigation");
+        page.showDifferentialPage();
+        require(page.currentSection() == Page::Section::Differential && !panel->isVisible(),
+                "EPSILON differential shortcut still switches pages");
+    }
+}
+
 void testStateVisibilityAndFormatting()
 {
     NavigationStatusPanel panel;
@@ -231,16 +279,60 @@ void testStateVisibilityAndFormatting()
     require(!gnssCard->isVisible() && !differentialCard->isVisible() &&
                 !label(panel, "navigationStatusInsValue")->isVisible() &&
                 !label(panel, "navigationStatusPitchValue")->isVisible() &&
-                !label(panel, "navigationStatusSpeedValue")->isVisible() &&
+                label(panel, "navigationStatusSpeedValue")->text() == "--" &&
                 label(panel, "navigationStatusHeadingValue")->text().endsWith(QStringLiteral("°")) &&
                 label(panel, "navigationStatusUtcValue")->text() == heading.gnssUtc &&
                 !emptyState->isVisible(),
             "BT heading and RMC time need no INS, pitch, satellite or velocity packets");
+    const auto requireBtMetrics = [&](bool available) {
+        for (auto *name : {"navigationStatusSatellitesValue", "navigationStatusHdopValue",
+                           "navigationStatusDifferentialAgeValue", "navigationStatusSpeedValue",
+                           "navigationStatusCourseValue"})
+        {
+            auto *value = label(panel, name);
+            require(value && value->isVisible() && (value->text() != "--") == available,
+                    "BT fields stay visible and only show fresh, valid measurements");
+        }
+    };
+    processEventsFor(30);
+    requireBtMetrics(false);
+    heading.satelliteCount = 18;
+    heading.hdop = 0.85;
+    heading.differentialAgeS = 1.5;
+    heading.speedAvailable = true;
+    heading.speedMps = 2.5;
+    heading.courseDeg = 0;
+    panel.setSnapshot(heading);
+    requireBtMetrics(true);
+    const QLocale locale;
+    require(label(panel, "navigationStatusSatellitesValue")->text() == "18" &&
+                label(panel, "navigationStatusHdopValue")->text() == locale.toString(0.85, 'f', 2) &&
+                label(panel, "navigationStatusDifferentialAgeValue")->text() == locale.toString(1.5, 'f', 1) + " s" &&
+                label(panel, "navigationStatusSpeedValue")->text() == locale.toString(2.5, 'f', 3) + " m/s" &&
+                label(panel, "navigationStatusCourseValue")->text() == locale.toString(0.0, 'f', 2) + QStringLiteral("°") &&
+                label(panel, "navigationStatusHeadingValue")->text() == locale.toString(127.25, 'f', 2) + QStringLiteral("°"),
+            "RMC course and ground speed are distinct from true heading and GGA quality");
+    auto invalidBt = heading;
+    invalidBt.satelliteCount = -1;
+    invalidBt.hdop = 0;
+    invalidBt.differentialAgeS = -1;
+    invalidBt.speedAvailable = false;
+    invalidBt.courseDeg = 360;
+    panel.setSnapshot(invalidBt);
+    requireBtMetrics(false);
     heading.epsilonDataFresh = false;
     panel.setSnapshot(heading);
+    requireBtMetrics(false);
     require(emptyState->isVisible() && label(panel, "navigationStatusHeadingValue")->text() == "--" &&
                 label(panel, "navigationStatusUtcValue")->text() == "--", "stale BT values clear independently");
     panel.setBt982Mode(false);
+    processEventsFor(30);
+    require(!label(panel, "navigationStatusHdopValue")->isVisible() &&
+                !label(panel, "navigationStatusCourseValue")->isVisible() &&
+                gnssCard->isAncestorOf(label(panel, "navigationStatusSatellitesValue")) &&
+                differentialCard->isAncestorOf(label(panel, "navigationStatusDifferentialAgeValue")) &&
+                positionCard->isAncestorOf(label(panel, "navigationStatusSpeedValue")),
+            "switching back restores EPSILON field ownership");
     require(gnssCard->isVisible() && differentialCard->isVisible() && !label(panel, "navigationStatusUtcValue")->isVisible(),
             "EPSILON status cards are restored without retaining BT-only fields");
     stale.epsilonConfigurationPaused = true;
@@ -562,6 +654,7 @@ int main(int argc, char **argv)
     app.setApplicationName(QStringLiteral("navigation_status_panel_test"));
     applyTheme(app, false);
 
+    testBtCombinedPage();
     testStateVisibilityAndFormatting();
     testRtcmStatus(app);
     testResponsiveGeometry();

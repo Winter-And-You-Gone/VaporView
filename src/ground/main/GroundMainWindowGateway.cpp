@@ -32,15 +32,14 @@ void MainWindow::initializeGateway()
             {"tec-in-situ", state_->home_temperature_status_lbl_, state_->home_temperature_action_btn_},
             {"wave", state_->home_wave_status_lbl_, state_->home_wave_action_btn_},
             {"bmp390", state_->home_bmp390_status_lbl_, state_->home_bmp390_action_btn_},
-            {"sht45", state_->home_sht45_status_lbl_, state_->home_sht45_action_btn_},
-            {"motion", state_->home_motion_status_lbl_, state_->home_motion_action_btn_}
+            {"sht45", state_->home_sht45_status_lbl_, state_->home_sht45_action_btn_}
         };
     };
     const auto ready = [this](const Control& control) {
         return !isUiTestMode() && !state_->virtual_fpga_port_ && control.button->isEnabled() &&
             state_->remote_recording_state_ != 1 && state_->remote_recording_state_ != 2 &&
             !state_->recording_service_->status().sessionOpen &&
-            (control.key == "motion" || !isRemoteSkyMode() || state_->remote_sky_controller_->isOpen());
+            (!isRemoteSkyMode() || state_->remote_sky_controller_->isOpen());
     };
     auto *refresh = new QTimer(state_->gateway_service_.get());
     connect(refresh, &QTimer::timeout, this, [this, controls, ready] {
@@ -49,7 +48,7 @@ void MainWindow::initializeGateway()
         for (const auto& control : controls()) {
             if (!control.label || !control.button || control.label->isHidden()) continue;
             rows.append(QJsonObject{{"key", control.key}, {"name", control.label->text()},
-                {"state", control.label->property(control.key == "motion" ? "state" : "connectionState").toString()},
+                {"state", control.label->property("connectionState").toString()},
                 {"connected", control.label->property("connected").toBool()}, {"enabled", ready(control)},
                 {"detail", control.label->accessibleDescription()}});
         }
@@ -63,7 +62,7 @@ void MainWindow::initializeGateway()
             if (control.label->property("connected").toBool() == connectRequested) { complete("state-confirmed"); return; }
             control.button->click();
             auto *poll = new QTimer(state_->gateway_service_.get());
-            const bool remote = isRemoteSkyMode() && key != "motion";
+            const bool remote = isRemoteSkyMode();
             const auto link = state_->remote_sky_controller_->telemetryService()->linkGeneration();
             const QDeadlineTimer deadline(15000);
             connect(poll, &QTimer::timeout, this, [this, poll, control, connectRequested, remote, link, deadline, complete] {

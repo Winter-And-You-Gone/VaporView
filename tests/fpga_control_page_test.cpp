@@ -546,13 +546,7 @@ int main(int argc,char **argv) {
     QObject::connect(&page,&FpgaControlPage::acquisitionRequested,&page,[&](bool){++acquisitions;});
     QObject::connect(&page,&FpgaControlPage::dacRequested,&page,[&](int,bool){++dacs;});
     page.findChild<QPushButton*>("fpgaAcquisitionStop")->click();require(acquisitions==1&&dacs==0,"stop acquisition never stops DAC");
-    for (int ch=0; ch<1; ++ch) {
-        auto *more=page.findChild<QPushButton*>(QString("fpga%1MoreParameters").arg(ch));
-        auto *advanced=page.findChild<QDoubleSpinBox*>(QString("fpga%1Phase").arg(ch))->parentWidget();
-        require(more && advanced->isHidden(),"advanced parameters start collapsed");
-        more->click();require(!advanced->isHidden(),"more parameters expands the channel");
-        more->click();require(advanced->isHidden(),"more parameters collapses the channel");
-    }
+    require(!page.findChild<QWidget *>("fpga0MoreParameters"), "WMS parameters have no disclosure switch");
     const auto beforeChannelEdit=page.configuration();
     page.findChild<QDoubleSpinBox*>("fpga0Scan")->setValue(123);
     require(page.configuration().wms[0].scanMilliHz==123000,"CH0 editor updates WMS0");
@@ -831,6 +825,13 @@ int main(int argc,char **argv) {
         dacPage.setTransportConnected(false);
         dacPage.setConnectionState(true,false);
         require(captureStatus->text().contains("DAC0 (1368 nm in-situ): awaiting readback"), "reconnection needs fresh DAC state");
+        auto *dacStatus = dacPage.findChild<QLabel *>("fpgaRegister3008");
+        auto *spiErrors = dacPage.findChild<QLabel *>("fpgaRegister302c");
+        const auto previousStatus = dacStatus->text();
+        dacPage.setTransportConnected(false);
+        require(previousStatus.startsWith("Historical") && dacStatus->text() == previousStatus
+                    && spiErrors->text() == QStringLiteral("—"),
+                "repeated disconnects mark real readbacks once and leave empty fields compact");
     }
     {
         auto dense = invalidReference;
@@ -947,9 +948,29 @@ int main(int argc,char **argv) {
     page.setConnectionState(true,false);
     page.resize(1280,800);page.show();
     auto *outerTabs=page.findChild<QTabWidget*>("fpgaTabs");
+    page.selectSamplingTab();app.processEvents();
+    auto *captureCard = page.findChild<QWidget *>("fpgaRawStart")->parentWidget()->parentWidget();
+    auto *alignmentCard = triggerMode->parentWidget()->parentWidget();
+    require(captureCard->objectName() == "fpgaSectionCard" && alignmentCard->objectName() == "fpgaSectionCard"
+                && captureCard->parentWidget() == alignmentCard->parentWidget()
+                && captureCard->isVisibleTo(&page) && alignmentCard->isVisibleTo(&page),
+            "sampling controls occupy two visible cards");
+    const auto verifySamplingRow = [&] {
+        const auto a = captureCard->geometry(), b = alignmentCard->geometry();
+        require(a.right() < b.left() && a.top() == b.top() && qAbs(a.width()-b.width()) <= 1,
+                "acquisition and trigger share the sampling row equally");
+    };
+    verifySamplingRow();
+    page.resize(720,540);app.processEvents();app.processEvents();
+    require(captureCard->geometry().bottom() < alignmentCard->geometry().top(), "narrow sampling cards stack in order");
+    page.resize(1280,800);app.processEvents();app.processEvents();
+    verifySamplingRow();
     outerTabs->setCurrentIndex(2);parameterTabs->setCurrentIndex(0);app.processEvents();
-    auto *channelRail=qobject_cast<QScrollArea*>(outerTabs->currentWidget())->verticalScrollBar();
-    require(channelRail->maximum()==0 && !channelRail->isVisible(),"collapsed WMS has no vertical scroll range");
+    // Let the first wide reflow reach the scroll area before reading its range.
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::LayoutRequest);
+    auto *channelScroll = qobject_cast<QScrollArea *>(outerTabs->currentWidget());
+    auto *channelRail=channelScroll->verticalScrollBar();
+    require(channelRail->maximum()==0 && !channelRail->isVisible(),"fully expanded WMS has no vertical scroll range");
     const auto verifyColumns = [&](const char *leftName, const char *rightName, bool wide) {
         auto *left = page.findChild<QWidget *>(leftName);
         auto *right = page.findChild<QWidget *>(rightName);
@@ -961,7 +982,7 @@ int main(int argc,char **argv) {
     };
     verifyColumns("fpga0Scan", "fpga0ScanAmplitude", true);
     verifyColumns("fpgaRestoreDefaultsWms", "fpgaApplyWms", true);
-    const int collapsedHeight=parameterTabs->height();
+    const int wmsHeight=parameterTabs->height();
     parameterTabs->setCurrentIndex(1);
     for (auto *bar : {outerTabs->tabBar(), parameterTabs->tabBar()}) {
         auto *motion = bar->findChild<QVariantAnimation *>(Qt::FindDirectChildrenOnly);
@@ -984,11 +1005,27 @@ int main(int argc,char **argv) {
     page.resize(1280, 800);app.processEvents();app.processEvents();
     verifyColumns("fpga0Reference", "fpgaRegister505c", true);
     parameterTabs->setCurrentIndex(0);app.processEvents();
-    require(parameterTabs->height()==collapsedHeight && channelRail->maximum()==0,"returning to WMS restores compact geometry");
-    auto *moreWms = page.findChild<QPushButton *>("fpga0MoreParameters");
-    moreWms->click();app.processEvents();
-    verifyColumns("fpga0Phase", "fpgaRegister3040", true);
-    moreWms->click();app.processEvents();
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::LayoutRequest);
+    require(parameterTabs->height()==wmsHeight && channelRail->maximum()==0,"returning to WMS restores compact geometry");
+    verifyColumns("fpga0ScanAmplitude", "fpgaRegister3040", true);
+    for (const auto *name : {"fpga0Phase", "fpga0PhaseMode", "fpga0DacSpi", "fpga0DacOffset", "fpgaRegister302c"}) {
+        auto *field = page.findChild<QWidget *>(name);
+        require(field && field->isVisibleTo(&page) && field->parentWidget()->rect().contains(field->geometry()),
+                "WMS/DAC editors and readbacks remain visible after changing tabs");
+    }
+    page.resize(720,540);app.processEvents();app.processEvents();
+    verifyColumns("fpga0DacOffset", "fpga0ScanAmplitude", false);
+    verifyColumns("fpga0DacMax", "fpgaRegister3040", false);
+    page.resize(1280,800);app.processEvents();app.processEvents();
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::LayoutRequest);
+    require(channelRail->maximum()==0 && channelScroll->horizontalScrollBar()->maximum()==0,
+            "expanded WMS fits again after a narrow-to-wide resize");
+    for (const auto *name : {"fpga0ScanOn", "fpga0DacOff", "fpga0DacOffset", "fpga0DacMax", "fpgaRegister302c"}) {
+        auto *field = channelScroll->findChild<QWidget *>(name);
+        auto *viewport = channelScroll->viewport();
+        require(field && field->isVisibleTo(viewport) && viewport->rect().contains(QRect(field->mapTo(viewport, QPoint()), field->size())),
+                "WMS actions, last editors and last readback fit the viewport");
+    }
     require(outerTabs->count()==5, "FPGA has five device-control tabs");
     auto *navigationBar = outerTabs->tabBar();
     require(navigationBar->objectName() == "fpgaSectionNavigation", "outer tabs have a dedicated segmented style");

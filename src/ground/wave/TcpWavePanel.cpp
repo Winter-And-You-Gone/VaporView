@@ -3209,6 +3209,21 @@ void TcpWavePanel::reflowHomePlots()
     emit preferredPanelHeightChanged();
 }
 
+bool TcpWavePanel::event(QEvent *event)
+{
+    const bool handled = QWidget::event(event);
+    // The translated peak toolbar can wrap after the parent has already sized
+    // the card. Notify it once the nested layouts have settled, not on a timer.
+    if (event->type() == QEvent::LayoutRequest && fpga_mode_ && plots_layout_ && isVisible()) {
+        const int required = preferredPanelHeight();
+        if (required != last_layout_height_) {
+            last_layout_height_ = required;
+            emit preferredPanelHeightChanged();
+        }
+    }
+    return handled;
+}
+
 void TcpWavePanel::resizeEvent(QResizeEvent *event)
 {
     QWidget::resizeEvent(event);

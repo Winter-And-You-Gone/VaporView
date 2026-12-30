@@ -102,29 +102,10 @@ void MainWindow::syncFpgaDeviceConfigUi()
     const bool bt982 = usesBt982Navigation();
     if (state_->home_bt_summary_ && state_->internal_environment_row_ && state_->home_bt_summary_->isHidden() == bt982)
     {
+        state_->remote_bt_ = {};
         state_->epsilon_panel_->setVisible(!bt982);
         state_->home_bt_summary_->setVisible(bt982);
-        // In the narrow centre column identify the only motor in the title,
-        // not in an extra vertical strip alongside the controls.
-        if (auto *label = state_->home_motion_card_->findChild<QLabel *>("epsilonSectionLabel"))
-            label->setVisible(!bt982);
-        if (state_->home_motion_panel_)
-        {
-            const int inset = bt982 ? 4 : 8;
-            state_->home_motion_panel_->layout()->setContentsMargins(inset, 4, inset, 6);
-        }
         updateHomeOverviewTitles();
-        // Share the environment column rather than reserving a separate header
-        // and a wide, one-line temperature footer for the three internal sensors.
-        auto *row = state_->internal_environment_row_;
-        static_cast<QBoxLayout *>(row->layout())->setDirection(bt982
-            ? QBoxLayout::TopToBottom : QBoxLayout::LeftToRight);
-        if (bt982)
-            static_cast<QVBoxLayout *>(state_->env_group_->layout())->insertWidget(1, row);
-        else
-            state_->internal_environment_group_->layout()->addWidget(row);
-        state_->internal_environment_group_->setVisible(!bt982);
-        row->show();
         queueResponsiveHomeLayoutRefresh();
     }
     if (state_->combination_navigation_page_)
@@ -1305,6 +1286,30 @@ void MainWindow::setupFpgaControlPage()
         if (isFpgaRelayPath() && !state_->fpga_session_.remoteStatus.value("simulation").toBool()) {
             syncExternalSensorRoute();
             applyExternalFpgaReading(reading);
+            if (reading.source == 0x42 && usesBt982Navigation()) {
+                auto &bt = state_->remote_bt_;
+                const auto generation = state_->remote_sky_controller_->linkGeneration();
+                if (generation != bt.generation) bt = {};
+                if (reading.kind != VaporView::FpgaSensor::SensorKind::Bt982 || !reading.validity.structure ||
+                    !reading.validity.crc || !reading.validity.deviceOnline || (reading.flags & 16)) {
+                    bt = {};
+                } else {
+                    bt.generation = generation;
+                    const auto type = reading.rawPayload.mid(3, 3);
+                    const auto now = std::chrono::steady_clock::now();
+                    if (type == "GGA" && !reading.validity.measurement) {
+                        bt = {};
+                    } else if (type == "RMC") {
+                        bt.utcMs = reading.validity.measurement ? reading.gnssUtcMs : std::nullopt;
+                        bt.utcReceived = now;
+                    }
+                    if (type == "RMC" || type == "VTG") {
+                        bt.speedMps = reading.validity.measurement ? reading.gnssSpeedMps : std::nullopt;
+                        bt.courseDeg = reading.validity.measurement ? reading.gnssCourseDeg : std::nullopt;
+                        bt.trackReceived = now;
+                    }
+                }
+            }
         }
         if (state_->fpga_session_.remoteStatus.value("ready").toBool()
             && std::chrono::steady_clock::now() - state_->fpga_session_.statusTime < std::chrono::seconds(4))
@@ -1405,6 +1410,7 @@ void MainWindow::setupFpgaControlPage()
             if(state_->fpga_instrument_reply_) {auto reply=std::move(state_->fpga_instrument_reply_);reply({{"ok",false},{"detail",QStringLiteral("天空端链路已断开，结果未知。")}});}
             state_->fpga_home_connect_device_ = VaporView::SkyDeviceId::All;
             state_->fpga_home_raw_start_pending_ = false;
+            state_->remote_bt_ = {};
             state_->fpga_session_.resetRemote();
             if (isRemoteSkyMode()) clearExternalSensorReadings();
         }
@@ -1760,9 +1766,7 @@ void MainWindow::refreshInternalEnvironment()
     const auto temperature = value(0x44,&VaporView::FpgaSensor::Reading::temperatureC,1);
     const auto humidity = value(0x44,&VaporView::FpgaSensor::Reading::humidityPct,1);
     const QStringList names = state_->is_english_
-        ? state_->internal_environment_group_->isHidden()
-            ? QStringList{QStringLiteral("Int. pressure"), QStringLiteral("Int. temp."), QStringLiteral("Int. humidity")}
-            : QStringList{QStringLiteral("Pressure"), QStringLiteral("Temperature"), QStringLiteral("Humidity")}
+        ? QStringList{QStringLiteral("Pressure"), QStringLiteral("Temperature"), QStringLiteral("Humidity")}
         : QStringList{QStringLiteral("内部气压"), QStringLiteral("内部温度"), QStringLiteral("内部湿度")};
     const QStringList values{pressure + QStringLiteral(" hPa"), temperature + QStringLiteral(" °C"), humidity + QStringLiteral(" %RH")};
     for (int index = 0; index < 3; ++index)

@@ -35,6 +35,22 @@ std::optional<double> coordinate(const QByteArray &value, const QByteArray &side
     return {};
 }
 
+std::optional<double> nmeaUnsigned(const QByteArray &field)
+{
+    if(field.isEmpty() || field.startsWith('.') || field.endsWith('.'))return {};
+    for(char c:field)if(c!='.' && (c<'0' || c>'9'))return {};
+    bool ok=false;
+    const double value=field.toDouble(&ok);
+    if(!ok || !std::isfinite(value))return {};
+    return value;
+}
+
+void decodeGroundTrack(Reading &out, const QByteArray &knots, const QByteArray &course)
+{
+    if(auto speed=nmeaUnsigned(knots))out.gnssSpeedMps=*speed*(1852.0/3600.0);
+    if(auto angle=nmeaUnsigned(course); angle && *angle<360)out.gnssCourseDeg=angle;
+}
+
 void decodeBt982(Reading &out)
 {
     out.kind=SensorKind::Bt982;
@@ -63,11 +79,19 @@ void decodeBt982(Reading &out)
         out.ggaQuality=fix;
         out.latitudeDeg=coordinate(fields[2],fields[3],true);
         out.longitudeDeg=coordinate(fields[4],fields[5],false);
+        if(out.latitudeDeg && out.longitudeDeg) {
+            if(fields[7].size()<=2 && !fields[7].contains('.') && nmeaUnsigned(fields[7]))
+                out.gnssSatellites=fields[7].toInt();
+            if(auto hdop=nmeaUnsigned(fields[8]); hdop && *hdop>0 && *hdop<9999)out.hdop=hdop;
+            // The BT982-K2 uses 00 when no differential data is available.
+            if(fields.size()>13 && fields[13]!="00")out.diffAgeS=nmeaUnsigned(fields[13]);
+        }
         bool ok=false;const double altitude=fields[9].toDouble(&ok);
         if(ok && std::isfinite(altitude) && fields[10]=="M")out.altitudeM=altitude;
-    } else if(type=="RMC" && fields.size()>=10 && fields[2]=="A") {
+    } else if(type=="RMC" && fields.size()>=10 && fields[2]=="A" && fields.value(12)!="N") {
         out.latitudeDeg=coordinate(fields[3],fields[4],true);
         out.longitudeDeg=coordinate(fields[5],fields[6],false);
+        if(out.latitudeDeg && out.longitudeDeg)decodeGroundTrack(out,fields[7],fields[8]);
         // RMC supplies a dated GNSS time, independently of the FPGA PPS clock.
         const auto time=fields[1].split('.');
         const auto date=fields[9];
@@ -79,6 +103,11 @@ void decodeBt982(Reading &out)
             const auto digits=[](const QByteArray& s){return std::all_of(s.begin(),s.end(),[](char c){return c>='0' && c<='9';});};
             if(day.isValid() && clock.isValid() && digits(date) && digits(fraction))
                 out.gnssUtcMs=QDateTime(day,clock,QTimeZone::UTC).toMSecsSinceEpoch()+fraction.left(3).leftJustified(3,'0').toInt();
+        }
+    } else if(type=="VTG" && fields.size()>=9 && fields.value(9)!="N") {
+        decodeGroundTrack(out,fields[6]=="N"?fields[5]:QByteArray{},fields[2]=="T"?fields[1]:QByteArray{});
+        if(fields[5].isEmpty() && fields[8]=="K") {
+            if(auto kmh=nmeaUnsigned(fields[7]))out.gnssSpeedMps=*kmh/3.6;
         }
     } else {
         QByteArray angle;
@@ -92,7 +121,8 @@ void decodeBt982(Reading &out)
         bool ok=false;const double heading=angle.toDouble(&ok);
         if(ok && heading>=0 && heading<360)out.trueHeadingDeg=heading;
     }
-    out.validity.measurement=(out.latitudeDeg && out.longitudeDeg) || out.trueHeadingDeg.has_value();
+    out.validity.measurement=(out.latitudeDeg && out.longitudeDeg) || out.trueHeadingDeg
+        || out.gnssSpeedMps || out.gnssCourseDeg;
 }
 
 quint8 crc8(const QByteArray &b, int n) { quint8 c=0; for(int i=0;i<n;++i){ c ^= quint8(b[i]); for(int j=0;j<8;++j) c=(c&1)?quint8((c>>1)^0x8c):quint8(c>>1); } return c; }

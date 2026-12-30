@@ -39,10 +39,36 @@ int main()
     const auto navLine=[&](const QByteArray& line,quint64 tick){return adapter.accept(FpgaSensorDecoder::decode(line,0x42,0x1202,4,tick));};
     auto bt=navLine("$GNRMC,073551.00,A,2243.08050950,N,11401.10579872,E,0.009,230.6,190324,3.2,W,A,C*55\r\n",100);
     require(bt.navigationValid && bt.utcValid && bt.epsilon->utc_unix_s==1710833751 && !bt.epsilon->heading_valid,"dated GNSS fix and UTC are independent of heading");
+    require(bt.epsilonVelocityTime && bt.epsilon->gnss_velocity_valid && std::abs(bt.epsilon->gnss_speed_mps-0.00463)<1e-12
+        && bt.epsilon->gnss_course_deg==230.6 && bt.epsilon->gnss_satellites==-1 && std::isnan(bt.epsilon->hdop),"RMC scalar speed without GGA");
+    require(std::isnan(bt.epsilon->vel_n_mps) && std::isnan(bt.epsilon->vel_e_mps) && std::isnan(bt.epsilon->vel_d_mps),"no synthesized NED");
     bt=navLine("$GNTHS,77.25,A*2E\r\n",101);
     require(bt.epsilonPositionTime && bt.epsilon->heading_valid && !bt.attitudeValid,"dual antenna heading preserves recent position without inventing IMU attitude");
     bt=navLine("$GNGGA,073355.00,,,,,0,00,9999.0,,,,,,*4F\r\n",102);
     require(!bt.epsilonPositionTime && !bt.utcValid,"no fix invalidates position and GNSS time");
+    require(!bt.epsilonVelocityTime && !bt.epsilon->gnss_velocity_valid && std::isnan(bt.epsilon->gnss_speed_mps)
+        && std::isnan(bt.epsilon->gnss_course_deg),"no fix clears ground track");
+    const QByteArray differential="$GNGGA,073551.00,2243.08,N,11401.10,E,4,18,0.7,102,M,0,M,1.5,0001*6F\r\n";
+    const QByteArray track="$GNVTG,90,T,,M,18,N,33.336,K,A*25\r\n";
+    bt=navLine(differential,103);
+    require(bt.epsilon->gnss_satellites==18 && bt.epsilon->hdop==0.7 && bt.epsilon->diff_age_s==1.5,"GGA quality fields");
+    bt=navLine("$GNVTG,90,T,,M,,N,,K,A*34\r\n",104);
+    require(bt.epsilonVelocityTime && !bt.epsilon->gnss_velocity_valid && std::isnan(bt.epsilon->gnss_speed_mps)
+        && bt.epsilon->gnss_course_deg==90 && bt.epsilon->yaw_deg==77.25,"course alone is not speed or antenna heading");
+    bt=navLine(track,104);
+    require(bt.epsilonVelocityTime && std::abs(bt.epsilon->gnss_speed_mps-9.26)<1e-12 && bt.epsilon->gnss_course_deg==90
+        && bt.epsilon->yaw_deg==77.25 && bt.epsilon->gnss_satellites==18,"VTG preserves heading and GGA");
+    bt=navLine("$GNVTG,90,T,,M,18,N,33.336,K,N*2A\r\n",105);
+    require(bt.epsilon && !bt.epsilonVelocityTime && std::isnan(bt.epsilon->gnss_course_deg) && bt.navigationValid,"void VTG only clears track");
+    bt=navLine(track,200000104);
+    require(bt.epsilon->gnss_satellites==-1 && std::isnan(bt.epsilon->hdop) && std::isnan(bt.epsilon->diff_age_s)
+        && !bt.navigationValid && bt.epsilonVelocityTime,"VTG cannot refresh expired GGA");
+    bt=navLine(differential,400000105);
+    require(!bt.epsilonVelocityTime && std::isnan(bt.epsilon->gnss_speed_mps) && std::isnan(bt.epsilon->gnss_course_deg),"GGA cannot refresh expired track");
+    navLine(track,400000106);
+    adapter.resetRate(0x42);
+    bt=navLine("$GNTHS,77.25,A*2E\r\n",400000107);
+    require(bt.epsilon->gnss_satellites==-1 && !bt.epsilonVelocityTime && std::isnan(bt.epsilon->gnss_course_deg),"source reset clears quality and track");
     QByteArray raw; put16(raw,1); put16(raw,2);
     record(raw,0x101,3,value32(6461000)); record(raw,0x102,3,value32(8499712));
     auto reading=FpgaSensorDecoder::decode(raw,0x43);

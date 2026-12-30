@@ -20,7 +20,6 @@
 #include "test_ui_helpers.h"
 #include "shared/theme/SingleLevelPopupMenu.h"
 #include <QMouseEvent>
-#include "ground/motion/MotionControlPage.h"
 #include <QStyleOptionComboBox>
 #include <QListView>
 
@@ -265,6 +264,19 @@ void selectComboData(QComboBox *combo, const QString& data, const char *message)
     const int index = combo->findData(data);
     require(index >= 0, message);
     combo->setCurrentIndex(index);
+}
+
+void selectNavigationModel(MainWindow &window, const QString &name)
+{
+    auto *model = window.findChild<QComboBox *>("fpgaNavigationDevice");
+    auto *navigation = window.findChild<VaporView::Ground::Navigation::CombinationNavigationPage *>();
+    require(model && navigation, "navigation model selector and page exist");
+    const int index = model->findText(name);
+    require(index >= 0, "requested navigation model exists");
+    model->setCurrentIndex(index);
+    VaporViewTest::processEventsFor(100);
+    require(model->currentText() == name && navigation->bt982Mode() == (name == QStringLiteral("BT982-K2")),
+            "navigation page follows the selected relay model");
 }
 
 void selectComboText(QComboBox *combo, const QString& text, const char *message)
@@ -513,19 +525,46 @@ void checkNavigation(MainWindow &window, QPushButton *deviceNav, int scale)
     showPage(1);
     buttons("h300TargetTrack");
     showPage(2);
-    buttons("temperatureChannelTopBar");
-    for (const char *name : {"temperatureChannelSelectorButton1",
-                             "temperatureCommonSettingsButton"}) {
-        auto *selector = window.findChild<QPushButton *>(name);
-        require(selector, "temperature channel selector exists");
-        if (selector->isHidden()) continue;
-        selector->click();
-        VaporViewTest::processEventsFor(100);
-        buttons(QString(name).contains("Common") ? "temperatureCommonSettingsSubTopBar" : "temperatureChannelSubTopBar");
+    auto *temperature = stack->currentWidget();
+    auto *grid = temperature->findChild<QWidget *>("temperatureParameterGrid");
+    require(grid && grid->isVisible(), "TC1 parameters are always open");
+    for (const auto *name : {"temperatureChannelStack", "temperatureChannelSelectorButton1",
+                             "temperatureCommonSettingsButton", "temperatureCalibrationSideDrawerChannel1"})
+        require(!temperature->findChild<QWidget *>(name), "TC1 needs neither page selectors nor a calibration drawer");
+    const auto cards = grid->findChildren<QFrame *>("temperatureControllerControlsCard", Qt::FindDirectChildrenOnly);
+    auto *plot = grid->findChild<QWidget *>("temperatureConfigPlotContainer");
+    require(cards.size() == 5 && plot && plot->isVisible(), "five TC1 sections share the grid with the trend");
+    for (auto *card : cards) {
+        require(card->isVisible() && grid->rect().contains(card->geometry()) &&
+                    !card->geometry().intersects(plot->geometry()), "TC1 sections fit alongside the trend");
+        for (auto *other : cards)
+            require(card == other || !card->geometry().intersects(other->geometry()), "TC1 sections do not overlap");
     }
-    window.findChild<QPushButton *>("temperatureChannelSelectorButton1")->click();
     showPage(3);
+    auto *navigation = window.findChild<VaporView::Ground::Navigation::CombinationNavigationPage *>();
+    auto *path = window.findChild<QComboBox *>("deviceSensorTransportPathCombo");
+    require(navigation && path, "navigation and transport selector exist");
+    const auto previousPath = path->currentData().toString();
+    selectComboData(path, "fpga_relay", "select default BT982-K2 relay");
+    VaporViewTest::processEventsFor(180);
+    auto *status = navigation->findChild<QWidget *>("navigationStatusPanel");
+    auto *differential = navigation->differentialPage();
+    require(navigation->bt982Mode() && status && differential && status->isVisible() && differential->isVisible(),
+            "BT982-K2 shows status and differential positioning together");
+    for (const auto *name : {"combinationNavigationDifferentialButton", "combinationNavigationSatelliteButton"}) {
+        auto *button = navigation->findChild<QWidget *>(name);
+        require(!button || !button->isVisible(), "BT982-K2 has no separate differential or satellite tab");
+    }
+    selectNavigationModel(window, QStringLiteral("EPSILON"));
+    require(!navigation->bt982Mode() && status->isVisible() && !differential->isVisible(),
+            "EPSILON retains separate status and differential pages");
     buttons("combinationNavigationNavigationTrack");
+    navigation->showDifferentialPage();
+    VaporViewTest::processEventsFor(100);
+    require(differential->isVisible() && !status->isVisible(), "EPSILON opens differential positioning separately");
+    navigation->showStatusPage();
+    selectNavigationModel(window, QStringLiteral("BT982-K2"));
+    selectComboData(path, previousPath, "restore navigation transport");
     showPage(4);
     auto *fpga = window.findChild<QTabWidget *>("fpgaTabs");
     require(fpga && fpga->count() > 2, "FPGA channel tab exists");
@@ -544,7 +583,7 @@ void checkNavigation(MainWindow &window, QPushButton *deviceNav, int scale)
                 for (int subtab : {0, 1}) {
                     parameters->setCurrentIndex(subtab);
                     VaporViewTest::processEventsFor(180);
-                    auto *last = parameters->findChild<QWidget *>(subtab ? "fpgaRegister5050" : "fpga0MoreParameters");
+                    auto *last = parameters->findChild<QWidget *>(subtab ? "fpgaRegister5050" : "fpgaRegister302c");
                     require(last && last->isVisibleTo(scroll) && !scroll->verticalScrollBar()->maximum()
                                 && !scroll->horizontalScrollBar()->maximum()
                                 && scroll->viewport()->rect().contains(rectInPage(last, scroll->viewport())),
@@ -577,7 +616,10 @@ static void checkFirstFrames(MainWindow &window)
     using VaporView::Ground::Navigation::CombinationNavigationPage;
     auto *stack = window.findChild<QStackedWidget *>("mainPageStack");
     auto *navigation = window.findChild<CombinationNavigationPage *>();
-    require(stack && navigation, "responsive pages exist");
+    auto *path = window.findChild<QComboBox *>("deviceSensorTransportPathCombo");
+    auto *model = window.findChild<QComboBox *>("fpgaNavigationDevice");
+    require(stack && stack->count() > 3 && navigation && path && model, "responsive pages and navigation selectors exist");
+    const auto originalPath = path->currentData().toString();
     bool stable = true;
     for (int width : {1580, 1060}) {
         stack->setCurrentIndex(3);
@@ -585,18 +627,19 @@ static void checkFirstFrames(MainWindow &window)
         window.resize(width, 760);
         processEventsFor(100);
         auto *home = qobject_cast<QScrollArea *>(stack->widget(0));
+        require(home && home->widget(), "home scroll content exists");
         stable &= stableFirstFrame("home", home->widget(), [&] { stack->setCurrentIndex(0); }, [&] {
             auto *overview = home->findChild<QSplitter *>("homeOverviewSplitter");
-            auto metrics = cardGeometry(home, {overview, home->findChild<QWidget *>("homeMotionCard")});
+            auto metrics = cardGeometry(home, {overview, home->findChild<QWidget *>("homeOverviewDeviceGrid")});
             return metrics << overview->count() << int(overview->orientation());
         });
         auto *device = stack->widget(1)->findChild<QScrollArea *>("mainCardsScrollArea");
+        require(device && device->widget() && device->widget()->layout(), "device scroll content exists");
         const auto deviceMetrics = [scroll = device] {
             auto *summary = scroll->findChild<QWidget *>("deviceTelemetryResponsiveColumns");
             auto *serial = scroll->widget()->findChild<QGroupBox *>("sensorGroupBox", Qt::FindDirectChildrenOnly);
-            auto *motion = scroll->findChild<QWidget *>("deviceMotionCard");
-            auto metrics = cardGeometry(scroll, {summary, serial, motion});
-            metrics << int(serial->y() == motion->y()) << scroll->widget()->layout()->contentsMargins().right();
+            auto metrics = cardGeometry(scroll, {summary, serial});
+            metrics << scroll->widget()->layout()->contentsMargins().right();
             for (auto *card : summary->findChildren<QFrame *>("homeTelemetrySectionCard"))
                 metrics << card->property("dataColumns").toInt();
             return metrics;
@@ -617,39 +660,43 @@ static void checkFirstFrames(MainWindow &window)
                     rightInset() == visibleInset + (initiallyScrollable ? 0 : 8),
                 "device scrollbar and reserved rail return to their original state");
         auto *temp = stack->widget(2)->findChild<QScrollArea *>("mainCardsScrollArea");
+        require(temp && temp->widget(), "temperature scroll content exists");
         const auto temperature = [scroll = temp] {
-            auto *row = scroll->findChild<QWidget *>("temperatureChannelSelectorRow");
-            auto metrics = cardGeometry(scroll, {row, scroll->findChild<QWidget *>("temperatureChannelStack")});
-            auto *pages = scroll->findChild<QStackedWidget *>("temperatureChannelConfigSubStackChannel1");
-            require(pages && pages->currentWidget(), "in-situ parameter pages exist");
-            metrics << pages->currentIndex();
+            auto *grid = scroll->findChild<QWidget *>("temperatureParameterGrid");
+            auto *plot = scroll->findChild<QWidget *>("temperatureConfigPlotContainer");
+            require(grid && grid->isVisible() && plot && plot->isVisible(), "TC1 grid and trend are visible on first paint");
+            auto metrics = cardGeometry(scroll, {grid, plot});
+            const auto cards = grid->findChildren<QFrame *>("temperatureControllerControlsCard", Qt::FindDirectChildrenOnly);
+            require(cards.size() == 5, "all TC1 sections exist on first paint");
+            for (auto *card : cards) {
+                metrics.append(cardGeometry(scroll, {card}));
+                metrics << card->x() << card->width();
+            }
             int fields = 0;
-            for (auto *field : pages->currentWidget()->findChildren<QWidget *>()) {
+            for (auto *field : grid->findChildren<QWidget *>()) {
                 if (field->isVisible() && (field->objectName() == "temperatureConfigFieldColumn" ||
                                            field->objectName() == "temperatureConfigFieldRow")) {
                     metrics.append(cardGeometry(scroll, {field}));
                     ++fields;
                 }
             }
-            require(fields > 0, "current temperature tab contains visible parameter fields");
-            return metrics << int(static_cast<QBoxLayout *>(row->layout())->direction());
+            require(fields > 0, "temperature grid contains visible parameter fields");
+            return metrics;
         };
         stable &= stableFirstFrame("temperature", temp->widget(), [&] { stack->setCurrentIndex(2); }, temperature);
-        for (const char *name : {"temperatureChannelSensorConfigButton1", "temperatureChannelCommonParamsButton1"}) {
-            auto *button = stack->currentWidget()->findChild<QAbstractButton *>(name);
-            require(button && button->isVisible(), "temperature tab exists");
-            temp->ensureWidgetVisible(button);
-            processEventsFor(40);
-            require(!button->isChecked(), "temperature test switches to a different page");
-            stable &= stableFirstFrame(name, temp->widget(), [&] { button->click(); }, temperature);
-            require(button->isChecked(), "temperature tab became active");
-        }
+        selectComboData(path, "fpga_relay", "select relay before measuring EPSILON settings");
+        const auto originalModel = model->currentText();
+        selectNavigationModel(window, QStringLiteral("EPSILON"));
         stack->setCurrentIndex(3);
+        navigation->showStatusPage();
         auto *scroll = navigation->findChild<QScrollArea *>("epsilonConfigScrollArea");
+        require(scroll && scroll->widget(), "EPSILON settings scroll content exists");
         stable &= stableFirstFrame("epsilon", scroll->widget(), [&] {
             navigation->setCurrentSection(CombinationNavigationPage::Section::Epsilon);
         }, [&] {
             auto *grid = scroll->findChild<QWidget *>("epsilonPacketGrid");
+            require(navigation->currentSection() == CombinationNavigationPage::Section::Epsilon &&
+                        grid && grid->isVisible(), "EPSILON packet grid is visible before measuring its first frame");
             auto metrics = cardGeometry(scroll, {grid});
             int columns = 0;
             for (auto *combo : grid->findChildren<QComboBox *>())
@@ -657,6 +704,9 @@ static void checkFirstFrames(MainWindow &window)
             require(columns > 0, "packet fields exist");
             return metrics << columns;
         });
+        navigation->showStatusPage();
+        selectNavigationModel(window, originalModel);
+        selectComboData(path, originalPath, "restore transport after EPSILON first-frame check");
     }
     require(stable, "first-frame card geometry, columns and scroll positions must be stable");
     window.resize(1280, 760);
@@ -721,17 +771,9 @@ int main(int argc, char **argv)
     legacySettings.setValue(QStringLiteral("sensor/humidity_source"), QStringLiteral("hc2a"));
     if (app.arguments().contains("--device-popups-only"))
         QSettings("VaporViewImprove", "MainWindow").setValue("dark_theme_enabled", app.arguments().contains("--dark-popups"));
+    QSettings(QStringLiteral("VaporViewImprove"), QStringLiteral("MainWindow"))
+        .setValue(QStringLiteral("developer_options_enabled"), true);
     legacySettings.sync();
-    const bool motionWidthOnly = app.arguments().contains(QStringLiteral("--motion-width-only"));
-    if (motionWidthOnly) {
-        QSettings settings("VaporViewImprove", "MainWindow");
-        settings.setValue("dark_theme_enabled", false);
-        settings.setValue("font_scale_percent", 100);
-        settings.setValue("app_sidebar_width", 62);
-    }
-    if (!motionWidthOnly)
-        QSettings(QStringLiteral("VaporViewImprove"), QStringLiteral("MainWindow"))
-            .setValue(QStringLiteral("developer_options_enabled"), true);
     const bool h300Layout = app.arguments().contains("--h300-config");
     if (h300Layout) {
         QSettings settings("VaporViewImprove", "MainWindow");
@@ -742,7 +784,7 @@ int main(int argc, char **argv)
 
     MainWindow window;
     VaporView::setSettingsWritesSuspended(true);
-    window.resize(motionWidthOnly ? 1480 : 1280, motionWidthOnly ? 920 : 760);
+    window.resize(1280, 760);
     window.show();
     require(VaporViewTest::waitForWindowExposed(&window),
             "main window becomes exposed for device configuration layout test");
@@ -752,7 +794,7 @@ int main(int argc, char **argv)
     QPushButton *combinationNavigationNav = findCombinationNavigationNav(window);
     require(combinationNavigationNav != nullptr,
             "combination navigation nav button exists");
-    if (!motionWidthOnly && !h300Layout && !app.arguments().contains("--device-popups-only"))
+    if (!h300Layout && !app.arguments().contains("--device-popups-only"))
         checkFirstFrames(window);
     deviceConfigNav->click();
     VaporViewTest::processEventsFor(180);
@@ -835,24 +877,8 @@ int main(int argc, char **argv)
                             panel->property("vaporViewTopLevelCard").toBool(), "H300 is a separate top-level card");
                     auto *standard = deviceConfigPage->findChild<QPushButton *>("deviceConfigAutoDetectPortsButton");
                     auto *combo = deviceConfigPage->findChild<QComboBox *>("devicePressureBaudCombo");
-                    auto *motor = deviceConfigPage->findChild<QWidget *>("deviceMotionCard");
-                    auto *motorPort = deviceConfigPage->findChild<QComboBox *>("emFwc3Port");
-                    auto *refresh = deviceConfigPage->findChild<QPushButton *>("emFwc3RefreshPorts");
-                    require(motorPort && motorPort->isVisible() && motorPort->lineEdit() && refresh && refresh->isVisible(),
-                            "motor port and refresh button are visible");
-                    auto *editor = motorPort->lineEdit();
-                    const int textWidth = refresh->fontMetrics().horizontalAdvance(refresh->text());
-                    const int available = editor->contentsRect().width() - editor->textMargins().left() - editor->textMargins().right();
-                    std::cout << "motor " << scale << " en=" << english << " dark=" << dark << " combo=" << motorPort->width()
-                              << " available=" << available << " refresh=" << refresh->width() << " text=" << textWidth
-                              << " hint=" << refresh->sizeHint().width() << std::endl;
-                    require(refresh->width() >= textWidth + 12 && refresh->width() >= refresh->sizeHint().width() &&
-                            motorPort->geometry().right() < refresh->x() && refresh->parentWidget()->rect().contains(refresh->geometry()),
-                            "refresh button fits its full label, padding and borders beside the motor port");
-                    require(motorPort->width() >= qRound(120 * scale / 100.0) &&
-                            motorPort->width() <= qRound(200 * scale / 100.0) &&
-                            available >= editor->fontMetrics().horizontalAdvance(QStringLiteral("未选择串口")) + 4,
-                            "compact motor selector fits its placeholder at 1280x800");
+                    auto *serial = deviceConfigPage->findChild<QGroupBox *>("sensorGroupBox");
+                    require(serial && standard, "serial card and detection action exist");
                     auto *read = panel->findChild<QPushButton *>("h300Read");
                     auto *apply = panel->findChild<QPushButton *>("h300Apply");
                     auto *bar = panel->findChild<QWidget *>("sectionTitleBar");
@@ -898,7 +924,7 @@ int main(int argc, char **argv)
                     const auto matches = [](QWidget *a, QWidget *b) {
                         return a && b && a->height() == b->height() && a->font().pixelSize() == b->font().pixelSize();
                     };
-                    require(matches(read, standard) && matches(apply, standard) && motor && selected->isVisible(),
+                    require(matches(read, standard) && matches(apply, standard) && selected->isVisible(),
                             "H300 actions match standard heights and font sizes");
                     require(signalWidget && !card->geometry().intersects(panel->geometry()) &&
                             !rectInPage(signalWidget, panel).intersects(rectInPage(read, panel)), "top cards do not overlap");
@@ -926,6 +952,10 @@ int main(int argc, char **argv)
                             activateLayouts(&window);
                             require(panel->x() > card->geometry().right() && panel->y() == card->y(),
                                     "transport and theme changes keep H300 beside telemetry");
+                            if (transportPath == QStringLiteral("direct_devices"))
+                                require(standard->isVisible() && serial->rect().contains(rectInPage(standard, serial)) &&
+                                            standard->width() >= standard->fontMetrics().horizontalAdvance(standard->text()),
+                                        "serial detection action fits its translated label");
                         }
                         selectComboData(path, initialPath, "restore sensor transport");
                         auto *mode = window.findChild<QPushButton *>("sourceModeOverviewSwitch");
@@ -979,10 +1009,8 @@ int main(int argc, char **argv)
                         }
                         mode->click();
                         VaporViewTest::processEventsFor(300);
-                        const auto deviceRect = rectInPage(standard, deviceConfigPage);
-                        const auto motorRect = rectInPage(motor, deviceConfigPage);
-                        require(deviceRect.right() < motorRect.left() && motorRect.contains(motorRect.center().x(), deviceRect.center().y()),
-                                "device and motion controls stay side by side");
+                        require(std::abs(serial->width() - card->parentWidget()->width()) <= 4,
+                                "serial controls fill the telemetry row width after source switches");
                     }
                     require(panel->x() > card->geometry().right() && panel->y() == card->y(),
                             "H300 stays beside telemetry at every scale");
@@ -1066,10 +1094,11 @@ int main(int argc, char **argv)
     }
     QFrame *linkStatusCard = findLinkStatusCard(deviceConfigPage);
     QGroupBox *serialCard = deviceConfigPage->findChild<QGroupBox *>(QStringLiteral("sensorGroupBox"));
-    QWidget *motionCard = deviceConfigPage->findChild<QWidget *>(QStringLiteral("deviceMotionCard"));
     require(linkStatusCard != nullptr, "link-status card can be identified");
     require(serialCard != nullptr, "serial configuration card can be identified");
-    require(motionCard != nullptr, "motion control card can be identified");
+    for (const auto *name : {"deviceMotionCard", "homeMotionCard", "motionControlPage", "emFwc3ConnectionPanel",
+                             "emFwc3Port", "deviceMotorTabs", "fpgaEmbeddedMotor", "fpgaMotorRun"})
+        require(!window.findChild<QWidget *>(name), "removed motor controls are not constructed");
     if (app.arguments().contains(QStringLiteral("--device-popups-only")))
     {
         auto *relayRate = serialCard->findChild<QComboBox *>("devicePressureRateComboFpgaEditor");
@@ -1087,14 +1116,20 @@ int main(int argc, char **argv)
         selectComboData(deviceConfigPage->findChild<QComboBox *>("deviceSensorTransportPathCombo"),
                         "direct_devices", "enable local serial selectors");
         require(VaporView::isDarkThemeEnabled() == app.arguments().contains("--dark-popups"), "requested popup theme is active");
-        auto *port = motionCard->findChild<QComboBox *>("emFwc3Port");
+        auto *port = serialCard->findChild<QComboBox *>("deviceHumidityPortCombo");
         auto *baud = serialCard->findChild<QComboBox *>("devicePressureBaudCombo");
-        require(port && port->isEditable() && baud && baud->count() >= 3, "actual device selectors exist");
-        auto *motor = motionCard->findChild<VaporView::Ground::Motion::MotionControlPage *>();
-        require(motor, "motor configuration page exists");
-        motor->setUiTestMode(true);
-        motor->session()->disconnectDevice();
-        port->addItem("STALE", "STALE");
+        require(port && !port->isEditable() && port->isVisible() && baud && baud->count() >= 3,
+                "local port selection starts in list mode");
+        const int manual = std::max(port->findText(QStringLiteral("手动添加")), port->findText(QStringLiteral("Add Port")));
+        require(manual >= 0, "humidity port offers manual input");
+        const int originalPort = port->currentIndex();
+        port->setCurrentIndex(manual);
+        require(port->isEditable() && port->lineEdit(), "manual input enables the actual serial editor");
+        port->setCurrentIndex(originalPort);
+        require(!port->isEditable(), "choosing a listed port restores list mode");
+        const QSignalBlocker blockPort(port);
+        port->clear();
+        port->addItems({"COM12", "COM14", "COM16"});
         auto click = [](QWidget *widget, QPoint point) {
             for (auto type : {QEvent::MouseButtonPress, QEvent::MouseButtonRelease}) {
                 QMouseEvent event(type, point, widget->mapToGlobal(point), Qt::LeftButton,
@@ -1115,12 +1150,6 @@ int main(int argc, char **argv)
         for (auto *combo : {port, baud, history, rate}) {
             scrollArea->ensureWidgetVisible(combo, 20, 60);
             VaporViewTest::processEventsFor(100);
-            if (combo == port) {
-                click(port, QPoint(port->width() - 12, port->height() / 2));
-                require(port->count() == 1 && port->itemText(0) == "UI-TEST-MOTOR",
-                        "opening the motor selector refreshes stale serial options");
-                port->hidePopup();
-            }
             const QRect fieldGeometry = combo->geometry();
             for (int index : {0, combo->count() / 2, combo->count() - 1}) {
                 combo->setCurrentIndex(index);
@@ -1190,147 +1219,11 @@ int main(int argc, char **argv)
         VaporView::setSettingsWritesSuspended(false);
         return 0;
     }
-    if (motionWidthOnly)
-    {
-        auto *transportSwitch = window.findChild<QWidget *>(QStringLiteral("titleSensorTransportSwitch"));
-        auto *path = deviceConfigPage->findChild<QComboBox *>(QStringLiteral("deviceSensorTransportPathCombo"));
-        require(transportSwitch && transportSwitch->isHidden() && path && path->currentData() == QStringLiteral("fpga_relay"),
-                "default FPGA layout keeps developer controls hidden");
-        require(findExactLabel(serialCard, QStringLiteral("BT982-K2\n组合导航")),
-                "FPGA relay defaults to BT982-K2 navigation");
-        auto *emFwc3 = motionCard->findChild<QWidget *>(QStringLiteral("emFwc3ConnectionPanel"));
-        auto *stepper = motionCard->findChild<QWidget *>(QStringLiteral("fpgaMotorRun"));
-        auto *stepperHost = motionCard->findChild<QWidget *>(QStringLiteral("fpgaEmbeddedMotor"));
-        require(emFwc3 && emFwc3->isVisible() && !stepper && !stepperHost &&
-                    !motionCard->findChild<QWidget *>("deviceMotorTabs"),
-                "only the independent EM-FWC3 controls remain, without a motor tab strip");
-        auto *fpgaPage = window.findChild<QWidget *>(QStringLiteral("fpgaControlPage"));
-        require(fpgaPage && !fpgaPage->findChild<QWidget *>(QStringLiteral("fpgaMotorRun")),
-                "the stepper controls are absent from the advanced FPGA tab");
-        const int minimumWidth = motionCard->minimumWidth();
-        int previousWidth = 0;
-        for (const int width : {1280, 1480, 2000, 2400}) {
-            window.resize(width, 800);
-            VaporViewTest::processEventsFor(180);
-            activateLayouts(&window);
-            VaporViewTest::processEventsFor(100);
-            const QRect serialBounds = rectInPage(serialCard, scrollArea->widget());
-            const QRect motionBounds = rectInPage(motionCard, scrollArea->widget());
-            const auto margins = scrollArea->widget()->layout()->contentsMargins();
-            if (motionBounds.left() <= serialBounds.right())
-                std::cerr << "Default FPGA motion layout at " << width << ": viewport=" << scrollArea->viewport()->width()
-                          << " serial=" << serialBounds.width() << "/" << serialCard->sizeHint().width()
-                          << " motion minimum=" << motionCard->minimumSizeHint().width() << '\n';
-            require(motionBounds.left() > serialBounds.right() && motionBounds.top() == serialBounds.top(),
-                    "default FPGA motion card sits alongside serial devices at desktop widths");
-            if (width >= 2000)
-                require(serialCard->width() > serialCard->sizeHint().width() + 20, "serial card expands on wide desktops");
-            require(scrollArea->horizontalScrollBar()->maximum() == 0, "both cards fit horizontally");
-            if (width == 1280) {
-                auto *baud = serialCard->findChild<QComboBox *>("deviceEpsilonBaudComboFpgaEditor");
-                require(baud && baud->lineEdit() && baud->lineEdit()->placeholderText() == QStringLiteral("波特率"),
-                        "baud editor displays the complete placeholder");
-                auto *edit = baud->lineEdit();
-                for (const auto &sample : {QStringLiteral("波特率"), QStringLiteral("921600"), QStringLiteral("460800")})
-                    require(edit->contentsRect().width() - edit->textMargins().left() - edit->textMargins().right()
-                                >= edit->fontMetrics().horizontalAdvance(sample) + 4, "baud editor fits complete baud values");
-            }
-            require(std::abs(motionBounds.right() - (scrollArea->widget()->width() - margins.right() - 1)) <= 2,
-                    "motion card fills the remaining width");
-            require(motionCard->minimumWidth() == minimumWidth, "motion card minimum width is unchanged");
-            require(previousWidth == 0 || motionCard->width() > previousWidth, "motion card grows with the page");
-            previousWidth = motionCard->width();
-            if (width == 1280) {
-                for (bool english : {false, true}) {
-                    if (english) {
-                        require(QMetaObject::invokeMethod(&window, "onSwitchLanguage"), "switch to English");
-                        VaporViewTest::processEventsFor(180);
-                        activateLayouts(&window);
-                        VaporViewTest::processEventsFor(100);
-                    }
-                    require(findExactLabel(motionCard, english ? QStringLiteral("Motion control") : QStringLiteral("运动控制")),
-                            "motion card keeps its localized heading");
-
-                    require(rectInPage(motionCard, scrollArea->widget()).left() > rectInPage(serialCard, scrollArea->widget()).right() &&
-                                scrollArea->horizontalScrollBar()->maximum() == 0, "both motor control languages fit the side-by-side layout");
-                }
-                require(QMetaObject::invokeMethod(&window, "onSwitchLanguage"), "restore Chinese");
-                VaporViewTest::processEventsFor(100);
-            }
-        }
-        for (bool english : {false, true}) {
-            if (english) require(QMetaObject::invokeMethod(&window, "onSwitchLanguage"), "switch motion controls to English");
-            for (int scale : {100, 130}) {
-                auto actions = window.findChildren<QAction *>();
-                auto zoom = std::find_if(actions.begin(), actions.end(), [scale](QAction *action) {
-                    return action->data().toInt() == scale;
-                });
-                require(zoom != actions.end(), "font scale action exists");
-                (*zoom)->trigger();
-                VaporViewTest::processEventsFor(180);
-                activateLayouts(&window);
-                window.resize(1280, 800);
-                VaporViewTest::processEventsFor(120);
-                activateLayouts(&window);
-                require(window.size() == QSize(1280, 800), "motion controls fit the requested window size");
-                auto *port = emFwc3->findChild<QComboBox *>("emFwc3Port");
-                require(port && port->lineEdit(), "motor port has an editable field");
-                auto *edit = port->lineEdit();
-                for (bool dark : {false, true}) {
-                    if (dark) require(QMetaObject::invokeMethod(&window, "onToggleTheme"), "toggle motion theme");
-                    VaporViewTest::processEventsFor(120);
-                    activateLayouts(motionCard);
-                    VaporViewTest::processEventsFor(200);
-                    require(VaporView::isDarkThemeEnabled() == dark, "motion theme is active");
-                    require(port->isVisible(), "attenuator remains visible after a theme change");
-                    {
-                        const int available = edit->contentsRect().width() - edit->textMargins().left() - edit->textMargins().right();
-                        auto *readback = emFwc3->findChild<QLabel *>("emFwc3SpeedReadback");
-                        require(readback && readback->height() >= readback->heightForWidth(readback->width()),
-                                "motor speed readback fits when translated text wraps");
-                        auto *caption = port->parentWidget()->findChild<QLabel *>("emFwc3PortLabel");
-                        require(caption && caption->text() == (english ? QStringLiteral("Port") : QStringLiteral("串口")) &&
-                                caption->geometry().right() < port->x(), "translated port label precedes selector");
-                        for (const auto &sample : {QStringLiteral("COM9"), QStringLiteral("COM12"), QStringLiteral("未选择串口"), QStringLiteral("无可用串口")})
-                            require(available >= edit->fontMetrics().horizontalAdvance(sample) + 4, "motor port fits serial names and placeholders");
-                    }
-                    require(VaporViewTest::processEventsUntil(3000, [&] {
-                        QList<QRect> occupied;
-                        for (auto *button : motionCard->findChildren<QPushButton *>()) {
-                            if (!button->isVisible()) continue;
-                            const QRect bounds = rectInPage(button, motionCard);
-                            const int padding = button->isCheckable() ? 8 : 10;
-                            if (button->width() < button->fontMetrics().horizontalAdvance(button->text()) + padding ||
-                                button->height() < button->fontMetrics().height() || !motionCard->rect().contains(bounds))
-                                return false;
-                            for (const auto &other : occupied)
-                                if (bounds.intersects(other)) return false;
-                            occupied.append(bounds);
-                        }
-                        return true;
-                    }), "motion button labels fit inside the card without overlap");
-                }
-                require(QMetaObject::invokeMethod(&window, "onToggleTheme"), "restore motion theme");
-            }
-        }
-        require(QMetaObject::invokeMethod(&window, "onSwitchLanguage"), "restore Chinese motion controls");
-        for (auto *action : window.findChildren<QAction *>())
-            if (action->data().toInt() == 100) { action->trigger(); break; }
-        window.resize(window.minimumWidth(), 760);
-        VaporViewTest::processEventsFor(180);
-        activateLayouts(&window);
-        VaporViewTest::processEventsFor(100);
-        require(rectInPage(motionCard, scrollArea->widget()).top() > rectInPage(serialCard, scrollArea->widget()).bottom(),
-                "narrow layout stacks motion below devices");
-        require(motionCard->minimumWidth() == minimumWidth, "narrow layout preserves motion minimum width");
-        const auto contentMargins = scrollArea->widget()->layout()->contentsMargins();
-        const int summaryWidth = linkStatusCard->parentWidget()->minimumSizeHint().width() + contentMargins.left() + contentMargins.right();
-        require(scrollArea->widget()->width() <= std::max(scrollArea->viewport()->width(), summaryWidth) + 2,
-                "stacked cards do not make the page wider than the telemetry summary requires");
-        window.close();
-        VaporView::setSettingsWritesSuspended(false);
-        return 0;
-    }
+    const auto fillsSerialRow = [&](const QRect &bounds) {
+        const auto margins = scrollArea->widget()->layout()->contentsMargins();
+        return scrollArea->widget()->rect().contains(bounds) && std::abs(bounds.left() - margins.left()) <= 2 &&
+               std::abs(bounds.right() - (scrollArea->widget()->width() - margins.right() - 1)) <= 2;
+    };
     if (app.arguments().contains(QStringLiteral("--summary-spacing-only")))
     {
         for (const int width : {1280, 2400, 800}) {
@@ -1384,48 +1277,21 @@ int main(int argc, char **argv)
             "device configuration cards share the same left edge");
     require(std::abs(summaryRow->width() - expectedCardWidth) <= 4,
             "telemetry row fills the main content width");
-    require(serialCard->width() <= expectedCardWidth + 4,
-            "serial configuration card stays within the available width");
+    require(std::abs(serialCard->width() - expectedCardWidth) <= 4,
+            "serial configuration fills the available width");
 
-    for (const auto& scenario : {std::pair<int, bool>{2400, true}, {window.minimumWidth(), false}, {2400, true}})
+    for (int width : {2400, window.minimumWidth(), 1480, 2000, 2400})
     {
-        window.resize(scenario.first, 760);
+        window.resize(width, 760);
         VaporViewTest::processEventsFor(180);
         activateLayouts(&window);
         VaporViewTest::processEventsFor(100);
         const QRect deviceBounds = rectInPage(serialCard, scrollArea->widget());
-        const QRect motionBounds = rectInPage(motionCard, scrollArea->widget());
-        require(!deviceBounds.intersects(motionBounds), "device and motion cards do not overlap");
-        require(scrollArea->widget()->rect().contains(deviceBounds) &&
-                    scrollArea->widget()->rect().contains(motionBounds),
-                "device and motion cards stay within the page content");
-        if (scenario.second)
-        {
-            require(motionBounds.left() > deviceBounds.right() &&
-                        std::abs(motionBounds.top() - deviceBounds.top()) <= 2,
-                    "wide page places motion control to the right of device configuration");
-            require(std::abs(motionBounds.height() - deviceBounds.height()) <= 2,
-                    "side-by-side device and motion cards share a height");
-            require(scrollArea->horizontalScrollBar()->maximum() == 0,
-                    "side-by-side cards fit without horizontal overflow");
-        }
-        else
-        {
-            require(scrollArea->horizontalScrollBar()->maximum() == 0,
-                    "narrow device summary and motion controls fit the available width");
-            require(motionBounds.top() > deviceBounds.bottom(),
-                    "narrow page places motion control below device configuration");
-        }
+        require(fillsSerialRow(deviceBounds) && scrollArea->horizontalScrollBar()->maximum() == 0,
+                "serial configuration occupies its entire row without horizontal overflow");
+        if (width >= 2000)
+            require(serialCard->width() > serialCard->sizeHint().width() + 20, "serial card expands on wide desktops");
     }
-    auto *continuousBody = motionCard->findChild<QWidget *>(QStringLiteral("emFwc3ContinuousBody1"));
-    auto *continuousReverse = motionCard->findChild<QPushButton *>(QStringLiteral("emFwc3Reverse1"));
-    auto *continuousForward = motionCard->findChild<QPushButton *>(QStringLiteral("emFwc3Forward1"));
-    require(continuousBody && continuousReverse && continuousForward &&
-                !continuousBody->isHidden() && !continuousReverse->isHidden() && !continuousForward->isHidden() &&
-                motionCard->rect().contains(QRect(continuousBody->mapTo(motionCard, QPoint()), continuousBody->size())),
-            "visible continuous controls stay inside motion card");
-    require(std::abs(serialCard->height() - motionCard->height()) <= 2,
-            "motion and device cards remain aligned in a wide window");
     const auto setFontScale = [&window](int scale) {
         for (QAction *action : window.findChildren<QAction *>())
         {
@@ -1448,31 +1314,19 @@ int main(int argc, char **argv)
     VaporViewTest::processEventsFor(100);
     const qreal scaledFontSize = QApplication::font().pointSizeF();
     const QRect scaledSerial = rectInPage(serialCard, scrollArea->widget());
-    const QRect scaledMotion = rectInPage(motionCard, scrollArea->widget());
-    const bool scaledCardsAligned = scaledMotion.left() > scaledSerial.right() &&
-        std::abs(scaledMotion.top() - scaledSerial.top()) <= 2 &&
-        std::abs(scaledMotion.height() - scaledSerial.height()) <= 2;
     const int serialMinimumHeight = serialCard->minimumSizeHint().height();
-        const int motionMinimumHeight = motionCard->minimumSizeHint().height();
-    const bool scaledCardsFit = scaledSerial.height() >= serialMinimumHeight &&
-        scaledMotion.height() >= motionMinimumHeight;
-    bool scaledControlsFit = true;
-    for (const QString& name : {QStringLiteral("emFwc3Target1"), QStringLiteral("emFwc3Step1"),
-                                 QStringLiteral("emFwc3Speed"), QStringLiteral("emFwc3StopAll")})
-    {
-        QWidget *control = motionCard->findChild<QWidget *>(name);
-        if (!control || !motionCard->rect().contains(rectInPage(control, motionCard)))
-        {
-            scaledControlsFit = false;
-            std::cerr << "130% motion control outside card: " << name.toStdString() << '\n';
-        }
-    }
+    const bool scaledCardsFit = fillsSerialRow(scaledSerial) && scaledSerial.height() >= serialMinimumHeight;
     QLabel *lastDeviceLabel = findExactLabel(serialCard, QStringLiteral("SHT45"));
-    scaledControlsFit = scaledControlsFit && lastDeviceLabel &&
+    const bool scaledControlsFit = lastDeviceLabel &&
         serialCard->rect().contains(rectInPage(lastDeviceLabel, serialCard));
-    requireLabelFits(findExactLabel(serialCard, QStringLiteral("原位 TEC103")),
+    requireLabelFits(findExactLabel(serialCard, QStringLiteral("PTB210\n气压计")),
                      "two-line device label fits at 130 percent font scale");
-    if (!scaledCardsAligned || !scaledCardsFit || !scaledControlsFit)
+    auto *scaledPath = serialCard->findChild<QComboBox *>("deviceSensorTransportPathCombo");
+    require(scaledPath, "transport path exists for the scaled label check");
+    requireLabelFits(findExactLabel(serialCard, scaledPath->currentData() == "fpga_relay"
+        ? QStringLiteral("TEC103") : QStringLiteral("原位 TEC103")),
+        "TEC103 label fits at 130 percent font scale");
+    if (!scaledCardsFit || !scaledControlsFit)
     {
         std::cerr << "130% layout: window=" << window.width() << 'x' << window.height()
                   << " viewport=" << scrollArea->viewport()->width() << 'x' << scrollArea->viewport()->height()
@@ -1481,10 +1335,6 @@ int main(int argc, char **argv)
                   << scaledSerial.width() << ',' << scaledSerial.height()
                   << " serialHint=" << serialCard->sizeHint().width() << 'x' << serialCard->sizeHint().height()
                   << " serialMinHeight=" << serialMinimumHeight
-                  << " motion=" << scaledMotion.x() << ',' << scaledMotion.y() << ','
-                  << scaledMotion.width() << ',' << scaledMotion.height()
-                  << " motionHint=" << motionCard->sizeHint().width() << 'x' << motionCard->sizeHint().height()
-                  << " motionMinHeight=" << motionMinimumHeight
                   << " font=" << standardFontSize << "->" << scaledFontSize << '\n';
     }
     setFontScale(100);
@@ -1492,17 +1342,16 @@ int main(int argc, char **argv)
     require(scaledFontSize > standardFontSize * 1.2 &&
                 std::abs(restoredFontSize - standardFontSize) < 0.1,
             "font scale changes to 130 percent and returns to 100 percent");
-    require(scaledCardsAligned, "wide cards remain aligned at 130 percent font scale");
-    require(scaledCardsFit, "wide cards fit their minimum content height at 130 percent font scale");
-    require(scaledControlsFit, "wide cards keep their controls inside their bounds at 130 percent font scale");
+    require(scaledCardsFit, "serial card fills its row and fits its minimum height at 130 percent font scale");
+    require(scaledControlsFit, "serial card contains its last device at 130 percent font scale");
     window.resize(1280, 760);
     VaporViewTest::processEventsFor(180);
     activateLayouts(&window);
     window.resize(1200, 760);
     VaporViewTest::processEventsFor(180);
     activateLayouts(&window);
-    require(serialCard->width() <= scrollArea->viewport()->width() - margins.left() - margins.right() + 4,
-            "serial configuration card stays within the narrower viewport");
+    require(fillsSerialRow(rectInPage(serialCard, scrollArea->widget())) && !scrollArea->horizontalScrollBar()->maximum(),
+            "serial configuration fills the narrower viewport");
     window.resize(1280, 760);
     VaporViewTest::processEventsFor(180);
     activateLayouts(&window);
@@ -1623,6 +1472,15 @@ int main(int argc, char **argv)
                 "link-status subcard width follows its widest content row");
     }
 
+    auto *sensorTransportPathCombo = serialCard->findChild<QComboBox *>("deviceSensorTransportPathCombo");
+    selectComboData(sensorTransportPathCombo, "fpga_relay", "check default navigation model before serial tests");
+    auto *navigationModel = window.findChild<QComboBox *>("fpgaNavigationDevice");
+    require(navigationModel && navigationModel->currentText() == QStringLiteral("BT982-K2"),
+            "relay defaults to BT982-K2 before switching to EPSILON");
+    selectNavigationModel(window, QStringLiteral("EPSILON"));
+    selectComboData(sensorTransportPathCombo, "direct_devices", "show direct EPSILON serial controls");
+    VaporViewTest::processEventsFor(180);
+    activateLayouts(&window);
     const QStringList formattedDeviceLabels{
         QStringLiteral("EPSILON2-D4G\n组合导航"),
         QStringLiteral("PTB210\n气压计"),
@@ -1670,7 +1528,7 @@ int main(int argc, char **argv)
     }
     auto *epsilonPacketRatesButton =
         serialCard->findChild<QPushButton *>(QStringLiteral("deviceEpsilonPacketRatesButton"));
-    require(epsilonPacketRatesButton && epsilonPacketRatesButton->width() < 194 &&
+    require(epsilonPacketRatesButton && epsilonPacketRatesButton->isVisible() && epsilonPacketRatesButton->width() < 194 &&
                 epsilonPacketRatesButton->width() >= epsilonPacketRatesButton->fontMetrics().horizontalAdvance(epsilonPacketRatesButton->text()) + 16,
             "packet-rate button fits its text without the old oversized minimum width");
     requireHeaderAboveWidget(serialCard,
@@ -1843,15 +1701,13 @@ int main(int argc, char **argv)
         serialCard->findChild<QCheckBox *>(QStringLiteral("deviceRemoteTemperatureEnabledCheck"));
     auto *temperaturePortCombo =
         serialCard->findChild<QComboBox *>(QStringLiteral("deviceTemperaturePortCombo"));
-    auto *sensorTransportPathCombo =
-        serialCard->findChild<QComboBox *>(QStringLiteral("deviceSensorTransportPathCombo"));
     auto *skyTelemetryBaudCombo =
         deviceConfigPage->findChild<QComboBox *>(QStringLiteral("deviceSkyTelemetryBaudCombo"));
     require(dataSourceModeSwitch && dataSourceModeSegmentedSwitch && titleBar &&
                 epsilonPortCombo && epsilonBaudCombo && epsilonRateCombo &&
                 pressurePortCombo && pressureBaudCombo &&
                 humidityPortCombo && humidityBaudCombo && !lidarBaudCombo &&
-                epsilonPacketRatesButton && sensorTransportPathCombo,
+                temperaturePortCombo && epsilonPacketRatesButton && sensorTransportPathCombo,
             "shared device config controls exist for target switching");
     require(epsilonPortCombo->currentText() == QStringLiteral("COM7") &&
                 epsilonBaudCombo->currentText() == QStringLiteral("460800"),
@@ -1869,7 +1725,16 @@ int main(int argc, char **argv)
     selectComboData(sensorTransportPathCombo,
                     QStringLiteral("fpga_relay"),
                     "local device config exposes the FPGA relay path");
-    VaporViewTest::processEventsFor(60);
+    selectNavigationModel(window, QStringLiteral("BT982-K2"));
+    require(findExactLabel(serialCard, QStringLiteral("BT982-K2\n组合导航")) && !epsilonPacketRatesButton->isVisible(),
+            "default relay shows BT982-K2 without EPSILON packet controls");
+    auto *baud = serialCard->findChild<QComboBox *>("deviceEpsilonBaudComboFpgaEditor");
+    require(baud && baud->lineEdit() && baud->lineEdit()->placeholderText() == QStringLiteral("波特率"),
+            "baud editor displays the complete placeholder");
+    auto *edit = baud->lineEdit();
+    for (const auto &sample : {QStringLiteral("波特率"), QStringLiteral("921600"), QStringLiteral("460800")})
+        require(edit->contentsRect().width() - edit->textMargins().left() - edit->textMargins().right()
+                    >= edit->fontMetrics().horizontalAdvance(sample) + 4, "baud editor fits complete baud values");
     auto *restore = serialCard->findChild<QPushButton *>(QStringLiteral("deviceConfigRestoreDefaultsButton"));
     auto *restoreHint = serialCard->findChild<QLabel *>(QStringLiteral("deviceConfigRestoreDefaultsHintLabel"));
     auto *tecTitlePort = window.findChild<QComboBox *>(QStringLiteral("temperatureTitlePortCombo"));
@@ -1887,6 +1752,7 @@ int main(int argc, char **argv)
                 !temperaturePortCombo->isEnabled() &&
                 sensorTransportPathCombo->isEnabled(),
             "local FPGA relay prevents changes to the saved Direct serial and rate presets");
+    selectNavigationModel(window, QStringLiteral("EPSILON"));
     selectComboData(sensorTransportPathCombo,
                     QStringLiteral("direct_devices"),
                     "local device config restores direct path after relay control check");
@@ -2091,7 +1957,7 @@ int main(int argc, char **argv)
         window.findChild<QStackedWidget *>(QStringLiteral("mainPageStack"));
     auto *combinationPageForEpsilonButton =
         window.findChild<VaporView::Ground::Navigation::CombinationNavigationPage *>();
-    require(mainPageStackForEpsilonButton && combinationPageForEpsilonButton,
+    require(mainPageStackForEpsilonButton && combinationPageForEpsilonButton && !combinationPageForEpsilonButton->bt982Mode(),
             "combination navigation page is available for the EPSILON packet-rate jump");
     require(deviceConfigNav->isChecked() && !deviceConfigNav->icon().isNull(),
             "device configuration sidebar button starts selected with an icon");
@@ -2110,6 +1976,7 @@ int main(int argc, char **argv)
                     selectedDeviceConfigIconKey,
             "EPSILON packet-rate jump refreshes the previous device-config sidebar icon");
     mainPageStackForEpsilonButton->setCurrentWidget(deviceConfigPage);
+    navigationModel->setCurrentIndex(navigationModel->findText(QStringLiteral("BT982-K2")));
     VaporViewTest::processEventsFor(80);
     auto *skyTelemetryTransportCombo =
         deviceConfigPage->findChild<QComboBox *>(QStringLiteral("deviceSkyTelemetryTransportCombo"));
@@ -2152,8 +2019,6 @@ int main(int argc, char **argv)
                 temperatureEnabledCheck->isEnabled() &&
                 temperatureEnabledCheck->isChecked(),
             "local mode exposes the same enabled toggle used by remote serial rows");
-    require(temperaturePortCombo != nullptr,
-            "local mode exposes the 原位 TEC103 serial port combo");
     selectComboText(temperaturePortCombo, QStringLiteral("COM7"),
                     "local 原位 TEC103 serial combo can select a retained port before disabling");
     VaporViewTest::processEventsFor(80);
@@ -2276,19 +2141,14 @@ int main(int argc, char **argv)
     VaporViewTest::processEventsFor(180);
     activateLayouts(&window);
     const QRect remoteDeviceBounds = rectInPage(serialCard, scrollArea->widget());
-    const QRect remoteMotionBounds = rectInPage(motionCard, scrollArea->widget());
     const QRect remoteSettingsBounds = rectInPage(remoteCard, scrollArea->widget());
-    require(remoteMotionBounds.left() > remoteDeviceBounds.right() &&
-                std::abs(remoteMotionBounds.top() - remoteDeviceBounds.top()) <= 2 &&
-                std::abs(remoteMotionBounds.height() - remoteDeviceBounds.height()) <= 2,
-            "remote mode keeps motion and device cards aligned side by side");
+    require(fillsSerialRow(remoteDeviceBounds), "remote serial configuration fills its entire row");
     require(serialCard->maximumHeight() == QWIDGETSIZE_MAX && serialCard->minimumHeight() == 0,
             "source switch releases the device card height lock");
     VaporViewTest::processEventsFor(100);
     require(rectInPage(serialCard, scrollArea->widget()) == remoteDeviceBounds &&
-            rectInPage(motionCard, scrollArea->widget()) == remoteMotionBounds, "remote card layout converges");
-    require(remoteSettingsBounds.top() > std::max(remoteDeviceBounds.bottom(), remoteMotionBounds.bottom()),
-            "remote settings card remains below both device and motion cards");
+            rectInPage(remoteCard, scrollArea->widget()) == remoteSettingsBounds, "remote card layout converges");
+    require(remoteSettingsBounds.top() > remoteDeviceBounds.bottom(), "remote settings remain below serial devices");
     window.resize(1280, 760);
     VaporViewTest::processEventsFor(180);
     activateLayouts(&window);

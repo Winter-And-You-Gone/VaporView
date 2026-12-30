@@ -21,6 +21,7 @@
 #include <QPen>
 #include <QPushButton>
 #include <QScrollArea>
+#include <QScrollBar>
 #include <QSignalBlocker>
 #include <QStyleOptionButton>
 #include <QStackedWidget>
@@ -260,6 +261,7 @@ CombinationNavigationPage::CombinationNavigationPage(QWidget *differentialPage, 
     rootLayout->setSpacing(0);
 
     auto *navigationRow = new QWidget(this);
+    navigation_row_ = navigationRow;
     navigationRow->setObjectName(QStringLiteral("combinationNavigationNavigationRow"));
     prepareStyledBackground(navigationRow);
     navigationRow->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
@@ -375,6 +377,7 @@ CombinationNavigationPage::CombinationNavigationPage(QWidget *differentialPage, 
     stack_->addWidget(status_page_);
     stack_->addWidget(epsilon_page_);
     stack_->addWidget(differential_page_);
+    rtk_scroll_ = differential_page_->findChild<QScrollArea *>(QStringLiteral("rtkConfigScrollArea"));
     auto *satelliteScroll = new QScrollArea(stack_);
     satelliteScroll->setObjectName(QStringLiteral("satelliteSignalScrollArea"));
     satelliteScroll->setFrameShape(QFrame::NoFrame);
@@ -419,6 +422,7 @@ CombinationNavigationPage::CombinationNavigationPage(QWidget *differentialPage, 
 
 CombinationNavigationPage::Section CombinationNavigationPage::currentSection() const
 {
+    if (bt982_mode_) return Section::Status;
     return stack_ ? static_cast<Section>(stack_->currentIndex()) : Section::Status;
 }
 
@@ -435,21 +439,64 @@ EpsilonConfigPanel *CombinationNavigationPage::epsilonConfigPanel() const
 void CombinationNavigationPage::setBt982Mode(bool enabled)
 {
     if (bt982_mode_ == enabled) return;
+    const Section previous = currentSection();
     bt982_mode_ = enabled;
+    navigation_row_->setVisible(!enabled);
     satellite_button_->setVisible(!enabled);
     epsilon_config_panel_->setSettingsNavigationVisible(!enabled);
     status_panel_->setBt982Mode(enabled);
-    updateTexts();
-    if (enabled && (currentSection() == Section::Epsilon || currentSection() == Section::Satellites))
-        showStatusPage();
+
+    // Keep RTK controls inside the dialog: its existing scroll area owns the whole BT page.
+    if (auto *rtk = qobject_cast<RtkConfigDialog *>(differential_page_.data()))
+        rtk->setCombinationNavigationTopInset(enabled ? 0 : kNavigationRowHeight);
+    if (rtk_scroll_)
+    {
+        auto *rtkLayout = qobject_cast<QVBoxLayout *>(rtk_scroll_->widget()->layout());
+        Q_ASSERT(rtkLayout);
+        (enabled ? rtkLayout : status_layout_)->insertWidget(0, status_panel_);
+        status_panel_->show();
+        rtk_scroll_->setHorizontalScrollBarPolicy(enabled ? Qt::ScrollBarAsNeeded : Qt::ScrollBarAlwaysOff);
+        rtk_scroll_->verticalScrollBar()->setValue(0);
+    }
     else
-        refreshStatus();
+    {
+        // Plain differential widgets have no scroll area of their own.
+        auto margins = status_layout_->contentsMargins();
+        margins.setTop(kPageVerticalInset + (enabled ? 0 : kNavigationRowHeight));
+        status_layout_->setContentsMargins(margins);
+        if (enabled)
+        {
+            stack_->setCurrentWidget(status_page_);
+            stack_->removeWidget(differential_page_);
+            status_layout_->insertWidget(1, differential_page_);
+            differential_page_->show();
+        }
+        else
+            stack_->insertWidget(static_cast<int>(Section::Differential), differential_page_);
+    }
+    stack_->setCurrentWidget(enabled && rtk_scroll_ ? differential_page_.data() : status_page_);
+    updateTexts();
+    showStatusPage();
+    if (previous != Section::Status) emit currentSectionChanged(Section::Status);
 }
 
 void CombinationNavigationPage::setCurrentSection(Section section)
 {
-    if (bt982_mode_ && (section == Section::Epsilon || section == Section::Satellites))
-        section = Section::Status;
+    if (bt982_mode_)
+    {
+        // Both shortcuts address anchors on the same logical Status section.
+        refreshStatus();
+        auto *scroll = rtk_scroll_ ? rtk_scroll_ : status_scroll_;
+        int top = 0;
+        if (section == Section::Differential)
+        {
+            scroll->widget()->layout()->activate();
+            QCoreApplication::sendPostedEvents(scroll, QEvent::LayoutRequest);
+            top = status_panel_->geometry().bottom() + 1;
+        }
+        scroll->verticalScrollBar()->setValue(top);
+        return;
+    }
     if (section == Section::Epsilon)
     {
         epsilon_button_->click();
@@ -579,6 +626,7 @@ QWidget *CombinationNavigationPage::createStatusPage()
     pageLayout->setSpacing(0);
 
     auto *scrollArea = new QScrollArea(page);
+    status_scroll_ = scrollArea;
     scrollArea->setObjectName(QStringLiteral("navigationStatusScrollArea"));
     scrollArea->setWidgetResizable(true);
     scrollArea->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
@@ -591,6 +639,7 @@ QWidget *CombinationNavigationPage::createStatusPage()
     content->setObjectName(QStringLiteral("navigationStatusContent"));
     prepareStyledBackground(content);
     auto *contentLayout = new QVBoxLayout(content);
+    status_layout_ = contentLayout;
     contentLayout->setContentsMargins(kPageHorizontalInset,
                                       kNavigationRowHeight + kPageVerticalInset,
                                       kPageHorizontalInset,

@@ -1,5 +1,4 @@
 #include "ground/widgets/Ai8TemperatureControllerPanel.h"
-#include "ground/widgets/NavigationTabs.h"
 #include "ground/widgets/TemperatureControllerWidgets.h"
 
 #include "SerialBaudRateCapabilities.h"
@@ -11,7 +10,6 @@
 #include "ground/widgets/TelemetryPanels.h"
 #include "ground/widgets/TemperatureTrendPlotWidget.h"
 
-#include <QAbstractAnimation>
 #include <QApplication>
 #include <QButtonGroup>
 #include <QCoreApplication>
@@ -19,7 +17,6 @@
 #include <QDir>
 #include <QDoubleValidator>
 #include <QEvent>
-#include <QFocusEvent>
 #include <QFile>
 #include <QFileInfo>
 #include <QFontMetrics>
@@ -27,24 +24,18 @@
 #include <QHBoxLayout>
 #include <QIcon>
 #include <QIntValidator>
-#include <QKeyEvent>
 #include <QLocale>
-#include <QMouseEvent>
 #include <QPainter>
 #include <QPaintEvent>
-#include <QPainterPath>
 #include <QPalette>
 #include <QRadioButton>
-#include <QResizeEvent>
 #include <QSignalBlocker>
 #include <QSizePolicy>
-#include <QShortcut>
 #include <QStyle>
 #include <QStyleOptionComboBox>
 #include <QSvgRenderer>
 #include <QTimer>
 #include <QToolButton>
-#include <QVariantAnimation>
 #include <QVBoxLayout>
 
 #include <algorithm>
@@ -74,10 +65,7 @@ constexpr int kTemperatureControllerChannelParameterRowWidth =
     kTemperatureControllerChannelParameterInputWidth * 2 + kTemperatureControllerCompactColumnGap;
 constexpr int kTemperatureControllerStackedFieldSpacing = 6;
 constexpr int kTemperatureControllerChannelSubPageVerticalSpacing = 10;
-constexpr int kTemperatureControllerCalibrationHandleWidth = 38;
-constexpr int kTemperatureControllerCalibrationChevronIconSize = 14;
 constexpr int kTemperatureControllerPolynomialColumnCount = 3;
-constexpr int kTemperatureControllerControlsCardWidth = 280;
 constexpr int kTemperatureControllerControlsCardHorizontalPadding = 6;
 constexpr int kTemperatureControllerControlsCardTopPadding = 6;
 constexpr int kTemperatureControllerControlsCardBottomPadding = 4;
@@ -91,20 +79,7 @@ constexpr int kTemperatureControllerAutoPidTextWidthReserve = 36;
 // The 266px common-parameter row is 85 + 6 + 84 + 6 + 85, matching 130 + 6 + 130.
 constexpr int kTemperatureControllerPidSideInputWidth = 85;
 constexpr int kTemperatureControllerPidCenterInputWidth = 84;
-constexpr int kTemperatureControllerConfigRowHeight = VaporView::Ground::Widgets::NavigationMetrics::baseHeight;
 constexpr int kTemperatureControllerTopControlsHeight = 38;
-constexpr int kTemperatureControllerRowSpacing = 8;
-// The selector is below the left card now, so the stack only needs the three-row page content height.
-constexpr int kTemperatureControllerChannelConfigSubStackHeight = 218;
-constexpr int kTemperatureControllerChannelStackHeight =
-    kTemperatureControllerChannelConfigSubStackHeight;
-constexpr int kTemperatureControllerCommonStackHeight = kTemperatureControllerChannelStackHeight;
-constexpr int kTemperatureControllerConfigPlotHeight =
-    kTemperatureControllerControlsCardTopPadding +
-    kTemperatureControllerChannelConfigSubStackHeight +
-    kTemperatureControllerControlsCardBottomPadding +
-    kTemperatureControllerCompactColumnGap +
-    kTemperatureControllerConfigRowHeight;
 constexpr int kTemperatureControllerHistoryLimit = 240;
 
 bool appendTemperatureSample(const VaporView::TemperatureControllerData& data, int index,
@@ -535,437 +510,6 @@ void setWidgetBooleanProperty(QWidget *widget, const char *propertyName, bool en
     widget->update();
 }
 
-class CalibrationSideDrawer final : public QWidget
-{
-public:
-    explicit CalibrationSideDrawer(QWidget *parent = nullptr)
-        : QWidget(parent)
-        , animation_(new QVariantAnimation(this))
-    {
-        setObjectName(QStringLiteral("temperatureCalibrationSideDrawer"));
-        setMouseTracking(true);
-        setFocusPolicy(Qt::TabFocus);
-        setCursor(Qt::PointingHandCursor);
-        setAttribute(Qt::WA_StyledBackground, false);
-        setProperty("temperatureCalibrationSideDrawer", true);
-        setProperty("temperatureCalibrationHandleWidth", kTemperatureControllerCalibrationHandleWidth);
-        setProperty("expanded", false);
-        setProperty("expansionProgress", 0.0);
-
-        reduced_motion_enabled_ = QCoreApplication::instance() &&
-            QCoreApplication::instance()->property("vaporViewReducedMotion").toBool();
-        setProperty("reducedMotionEnabled", reduced_motion_enabled_);
-        animation_->setObjectName(QStringLiteral("temperatureCalibrationDrawerAnimation"));
-        animation_->setDuration(reduced_motion_enabled_ ? 150 : 320);
-        animation_->setEasingCurve(QEasingCurve::Linear);
-        connect(animation_, &QVariantAnimation::valueChanged, this, [this](const QVariant& value) {
-            const qreal t = std::clamp(value.toReal(), 0.0, 1.0);
-            visual_progress_ = animation_start_progress_ +
-                (animation_target_progress_ - animation_start_progress_) * easeOutCubic(t);
-            updateDrawerGeometry();
-        });
-        connect(animation_, &QVariantAnimation::finished, this, [this]() {
-            visual_progress_ = animation_target_progress_;
-            expansion_progress_ = animation_target_progress_;
-            setProperty("expansionProgress", expansion_progress_);
-            updateDrawerGeometry();
-        });
-        updateHandleText();
-    }
-
-    void setContentWidget(QWidget *widget)
-    {
-        if (content_widget_ == widget)
-        {
-            return;
-        }
-        if (content_widget_)
-        {
-            content_widget_->setParent(nullptr);
-        }
-        content_widget_ = widget;
-        if (content_widget_)
-        {
-            content_widget_->setParent(this);
-            content_widget_->setVisible(false);
-        }
-        updateDrawerGeometry();
-    }
-
-    QWidget *contentWidget() const
-    {
-        return content_widget_;
-    }
-
-    void setHandleText(const QString& text)
-    {
-        handle_text_ = text;
-        handle_text_.replace(QStringLiteral("\n-\n"), QStringLiteral("\n"));
-        setProperty("temperatureCalibrationHandleText", handle_text_);
-        updateHandleText();
-        update();
-    }
-
-    void setHostRect(const QRect& rect, int preferredHeight)
-    {
-        host_rect_ = rect;
-        preferred_height_ = preferredHeight;
-        updateDrawerGeometry();
-    }
-
-    void setHostSize(const QSize& size, int preferredHeight)
-    {
-        setHostRect(QRect(QPoint(0, 0), size), preferredHeight);
-    }
-
-    void setExpanded(bool expanded, bool animated = true)
-    {
-        if (!animated)
-        {
-            animation_->stop();
-            expanded_ = expanded;
-            expansion_progress_ = expanded ? 1.0 : 0.0;
-            visual_progress_ = expansion_progress_;
-            setProperty("expanded", expanded_);
-            setProperty("expansionProgress", expansion_progress_);
-            updateHandleChevronIconProperty();
-            updateDrawerGeometry();
-            return;
-        }
-
-        if (expanded_ == expanded && animation_->state() != QAbstractAnimation::Running)
-        {
-            return;
-        }
-        expanded_ = expanded;
-        setProperty("expanded", expanded_);
-        updateHandleChevronIconProperty();
-        animation_->stop();
-        animation_start_progress_ = visual_progress_;
-        animation_target_progress_ = expanded ? 1.0 : 0.0;
-        expansion_progress_ = animation_start_progress_;
-        setProperty("expansionProgress", expansion_progress_);
-        animation_->setStartValue(0.0);
-        animation_->setEndValue(1.0);
-        animation_->start();
-    }
-
-    void toggle()
-    {
-        setExpanded(!expanded_);
-    }
-
-    bool isExpanded() const
-    {
-        return expanded_;
-    }
-
-    bool isAnimationRunning() const
-    {
-        return animation_->state() == QAbstractAnimation::Running;
-    }
-
-    qreal expansionProgress() const
-    {
-        return expansion_progress_;
-    }
-
-    int handleWidth() const
-    {
-        return kTemperatureControllerCalibrationHandleWidth;
-    }
-
-    int handleHeight() const
-    {
-        QFont handleFont = font();
-        handleFont.setWeight(QFont::DemiBold);
-        const QFontMetrics metrics(handleFont);
-        const QStringList rows = handle_text_.split(QLatin1Char('\n'));
-        const bool hasChevron = hasChevronRow(rows);
-        const int extraGap = rows.size() > 4 ? 3 : 0;
-        constexpr int verticalPadding = 8;
-        return (rows.size() + (hasChevron ? 1 : 0)) * metrics.height() +
-            extraGap + verticalPadding * 2;
-    }
-
-    QSize sizeHint() const override
-    {
-        return QSize(handleWidth(), handleHeight());
-    }
-
-protected:
-    void paintEvent(QPaintEvent *event) override
-    {
-        Q_UNUSED(event);
-        if (width() <= 0 || height() <= 0)
-        {
-            return;
-        }
-
-        const bool dark = VaporView::isDarkThemeEnabled();
-        const bool handleHovered = hovered_handle_ || pressed_;
-        const QColor fill = appThemeColor(
-            handleHovered ? AppThemeColor::TitleBarHover : expanded_ ? AppThemeColor::PrimarySubtle : AppThemeColor::SurfaceAlt,
-            dark);
-        const QColor border = appThemeColor(expanded_ ? AppThemeColor::Primary : AppThemeColor::Border,
-                                            dark);
-        const QColor text = appThemeColor(expanded_ || handleHovered ? AppThemeColor::Primary : AppThemeColor::Text,
-                                          dark);
-        const QRectF handleRect = currentHandleRect();
-        QPainter painter(this);
-        painter.setRenderHint(QPainter::Antialiasing, true);
-        QPainterPath path;
-        const qreal radius = 8.0;
-        path.moveTo(handleRect.right(), handleRect.top());
-        path.lineTo(handleRect.left() + radius, handleRect.top());
-        path.quadTo(handleRect.left(), handleRect.top(), handleRect.left(), handleRect.top() + radius);
-        path.lineTo(handleRect.left(), handleRect.bottom() - radius);
-        path.quadTo(handleRect.left(), handleRect.bottom(), handleRect.left() + radius, handleRect.bottom());
-        path.lineTo(handleRect.right(), handleRect.bottom());
-        path.closeSubpath();
-        painter.setPen(QPen(border, 1.0));
-        painter.setBrush(fill);
-        painter.drawPath(path);
-
-        QFont handleFont = font();
-        handleFont.setWeight(QFont::DemiBold);
-        painter.setFont(handleFont);
-        painter.setPen(text);
-        const QFontMetrics metrics(handleFont);
-        const QStringList rows = handle_text_.split(QLatin1Char('\n'));
-        const bool hasChevron = hasChevronRow(rows);
-        const int lineHeight = metrics.height();
-        const int extraGap = rows.size() > 4 ? 3 : 0;
-        const int totalHeight = (rows.size() + (hasChevron ? 1 : 0)) * lineHeight + extraGap;
-        int y = qRound(handleRect.top()) +
-            std::max(0, qRound((handleRect.height() - totalHeight) / 2.0));
-        const auto drawChevron = [&]() {
-            const QIcon icon = createLucideIcon(expanded_ ? QStringLiteral("chevron-right")
-                                                          : QStringLiteral("chevron-left"),
-                                                appThemeColor(AppThemeColor::Primary, dark));
-            const int iconSize = std::min(kTemperatureControllerCalibrationChevronIconSize,
-                                          std::max(1, lineHeight));
-            const QRect iconRect(qRound(handleRect.left() + (handleRect.width() - iconSize) / 2.0),
-                                 y + std::max(0, (lineHeight - iconSize) / 2),
-                                 iconSize,
-                                 iconSize);
-            const QPixmap pixmap = icon.pixmap(QSize(iconSize, iconSize));
-            if (!pixmap.isNull())
-            {
-                painter.drawPixmap(iconRect, pixmap);
-            }
-            y += lineHeight;
-        };
-        for (int i = 0; i < rows.size(); ++i)
-        {
-            painter.drawText(QRectF(handleRect.left(), y, handleRect.width(), lineHeight),
-                             Qt::AlignCenter,
-                             rows.at(i));
-            y += lineHeight;
-            if (i == 3)
-            {
-                y += extraGap;
-            }
-            if (hasChevron && i == rows.size() - 2)
-            {
-                drawChevron();
-            }
-        }
-    }
-
-    void mouseMoveEvent(QMouseEvent *event) override
-    {
-        const bool inHandle = event && currentHandleRect().contains(event->position());
-        if (inHandle != hovered_handle_)
-        {
-            hovered_handle_ = inHandle;
-            update();
-        }
-        QWidget::mouseMoveEvent(event);
-    }
-
-    void leaveEvent(QEvent *event) override
-    {
-        hovered_handle_ = false;
-        update();
-        QWidget::leaveEvent(event);
-    }
-
-    void mousePressEvent(QMouseEvent *event) override
-    {
-        if (event && event->button() == Qt::LeftButton && isHandlePosition(event->position()))
-        {
-            setFocus(Qt::MouseFocusReason);
-            pressed_ = true;
-            update();
-            event->accept();
-            return;
-        }
-        QWidget::mousePressEvent(event);
-    }
-
-    void mouseReleaseEvent(QMouseEvent *event) override
-    {
-        if (event && event->button() == Qt::LeftButton)
-        {
-            const bool activate = pressed_ && isHandlePosition(event->position());
-            pressed_ = false;
-            update();
-            if (activate)
-            {
-                toggle();
-            }
-            event->accept();
-            return;
-        }
-        QWidget::mouseReleaseEvent(event);
-    }
-
-    void keyPressEvent(QKeyEvent *event) override
-    {
-        if (event && (event->key() == Qt::Key_Return || event->key() == Qt::Key_Enter ||
-                      event->key() == Qt::Key_Space))
-        {
-            toggle();
-            event->accept();
-            return;
-        }
-        if (event && event->key() == Qt::Key_Escape && expanded_)
-        {
-            setExpanded(false);
-            event->accept();
-            return;
-        }
-        QWidget::keyPressEvent(event);
-    }
-
-    void focusInEvent(QFocusEvent *event) override
-    {
-        QWidget::focusInEvent(event);
-        update();
-    }
-
-    void focusOutEvent(QFocusEvent *event) override
-    {
-        QWidget::focusOutEvent(event);
-        update();
-    }
-
-private:
-    static qreal easeOutCubic(qreal value)
-    {
-        const qreal t = 1.0 - std::clamp(value, 0.0, 1.0);
-        return 1.0 - t * t * t;
-    }
-
-    bool isHandlePosition(const QPointF& position) const
-    {
-        return currentHandleRect().contains(position);
-    }
-
-    void updateHandleText()
-    {
-        if (handle_text_.isEmpty())
-        {
-            handle_text_ = QStringLiteral("校\n准\n系\n数\nA0\nA7");
-            setProperty("temperatureCalibrationHandleText", handle_text_);
-        }
-        updateHandleChevronIconProperty();
-        setProperty("temperatureCalibrationHandleHeight", handleHeight());
-        setToolTip(QStringLiteral("展开校准系数 A0-A7"));
-        setAccessibleName(QStringLiteral("校准系数 A0-A7"));
-    }
-
-    bool hasChevronRow(const QStringList& rows) const
-    {
-        return rows.size() >= 2 &&
-            rows.at(rows.size() - 2).contains(QStringLiteral("A0")) &&
-            rows.last().contains(QStringLiteral("A7"));
-    }
-
-    void updateHandleChevronIconProperty()
-    {
-        setProperty("temperatureCalibrationHandleChevronIconName",
-                    expanded_ ? QStringLiteral("chevron-right") : QStringLiteral("chevron-left"));
-    }
-
-    QRectF currentHandleRect() const
-    {
-        const int currentHeight = std::min(height(), handleHeight());
-        const qreal top = (height() - currentHeight) / 2.0;
-        return QRectF(0, top, handleWidth(), currentHeight);
-    }
-
-    int expandedWidthForHost() const
-    {
-        const int hostWidth = std::max(0, host_rect_.width());
-        if (hostWidth <= handleWidth())
-        {
-            return hostWidth;
-        }
-        const int contentMinimum = content_widget_
-            ? std::max(content_widget_->minimumSizeHint().width(), content_widget_->sizeHint().width())
-            : 0;
-        const int minimumExpanded = handleWidth() + std::max(0, contentMinimum);
-        return std::clamp(std::max(minimumExpanded, qRound(hostWidth * 0.46)),
-                          handleWidth(),
-                          hostWidth);
-    }
-
-    void updateDrawerGeometry()
-    {
-        setProperty("temperatureCalibrationHandleHeight", handleHeight());
-        const int hostWidth = std::max(0, host_rect_.width());
-        const int hostHeight = std::max(0, host_rect_.height());
-        if (hostWidth <= 0 || hostHeight <= 0)
-        {
-            return;
-        }
-        const int expandedWidth = expandedWidthForHost();
-        const qreal progress = std::clamp(visual_progress_, 0.0, 1.2);
-        const int currentWidth = std::clamp(
-            qRound(handleWidth() + (expandedWidth - handleWidth()) * progress),
-            handleWidth(),
-            hostWidth);
-        const int contentHeight = std::min(hostHeight, std::max(preferred_height_,
-                                                                content_widget_ ? content_widget_->sizeHint().height() : 0));
-        const bool collapsed = visual_progress_ <= 0.001;
-        const int currentHeight = collapsed ? std::min(hostHeight, handleHeight()) : contentHeight;
-        // Keep the handle's vertical center anchored to the sensor-config host
-        // while the drawer changes width or switches between collapsed and
-        // expanded heights. Only the left edge participates in the animation.
-        const int maxTop = host_rect_.top() + std::max(0, hostHeight - currentHeight);
-        const int centeredTop = host_rect_.top() + std::max(0, (hostHeight - currentHeight) / 2);
-        const int top = std::clamp(centeredTop, host_rect_.top(), maxTop);
-        setGeometry(host_rect_.left() + hostWidth - currentWidth,
-                    top,
-                    currentWidth,
-                    currentHeight);
-        if (content_widget_)
-        {
-            const int contentWidth = std::max(0, currentWidth - handleWidth());
-            content_widget_->setGeometry(handleWidth(), 0, contentWidth, contentHeight);
-            content_widget_->setVisible(currentWidth > handleWidth() + 1 || expanded_);
-            content_widget_->raise();
-        }
-        raise();
-        update();
-    }
-
-    QWidget *content_widget_ = nullptr;
-    QVariantAnimation *animation_ = nullptr;
-    QRect host_rect_;
-    QString handle_text_;
-    qreal expansion_progress_ = 0.0;
-    qreal visual_progress_ = 0.0;
-    qreal animation_start_progress_ = 0.0;
-    qreal animation_target_progress_ = 0.0;
-    int preferred_height_ = 0;
-    bool expanded_ = false;
-    bool reduced_motion_enabled_ = false;
-    bool hovered_handle_ = false;
-    bool pressed_ = false;
-};
 } // namespace
 
 QString temperatureOverviewNumberText(double value)
@@ -1027,8 +571,7 @@ void setTemperatureOverviewPillText(QLabel *label,
     label->style()->polish(label);
 }
 
-void setTemperatureOverviewOutputPercentText(QLabel *label, const QString& title, const QString& first,
-                                            const QString& firstPrefix)
+void setTemperatureOverviewOutputPercentText(QLabel *label, const QString& title, const QString& first)
 {
     if (!label)
     {
@@ -1039,9 +582,9 @@ void setTemperatureOverviewOutputPercentText(QLabel *label, const QString& title
     label->setText(QStringLiteral(
         "<div align=\"center\" style=\"line-height: 13px; white-space: nowrap;\">"
         "<span style=\"font-size: 12px; font-weight: 700;\">%1</span><br/>"
-        "<span style=\"font-size: 14px; font-weight: 700;\">%2 %3</span>"
+        "<span style=\"font-size: 14px; font-weight: 700;\">%2</span>"
         "</div>")
-        .arg(title.toHtmlEscaped(), firstPrefix, first.toHtmlEscaped()));
+        .arg(title.toHtmlEscaped(), first.toHtmlEscaped()));
     label->setProperty("channel1OutputPercentText", first);
     label->setToolTip(title);
     label->setAccessibleName(title);
@@ -1086,7 +629,7 @@ protected:
     {
         if (!unknown_) return SegmentedSwitchButton::paintEvent(event);
         QPainter painter(this);
-        painter.setPen(palette().color(QPalette::Active, QPalette::WindowText));
+        painter.setPen(appThemeColor(AppThemeColor::Text, VaporView::isDarkThemeEnabled()));
         painter.drawText(rect(), Qt::AlignCenter, leftSegmentText());
     }
 
@@ -1135,13 +678,13 @@ public:
         summary_widget_->setMaximumHeight(144);
         auto *summaryLayout = new QVBoxLayout(summary_widget_);
         summaryLayout->setContentsMargins(0, 0, 0, 0);
-        summaryLayout->setSpacing(4);
+        summaryLayout->setSpacing(2);
         output_percent_value_ = new QLabel(summary_widget_);
         output_percent_value_->setObjectName(QStringLiteral("temperatureOverviewOutputPercentPill"));
         output_percent_value_->setAlignment(Qt::AlignCenter);
         output_percent_value_->setWordWrap(false);
         output_percent_value_->setFixedWidth(kOverviewControlWidth);
-        output_percent_value_->setMinimumHeight(48);
+        output_percent_value_->setMinimumHeight(42);
         summaryLayout->addWidget(output_percent_value_, 1);
 
         auto *outputCapsule = new QFrame(summary_widget_);
@@ -1155,15 +698,9 @@ public:
         output_label_->setObjectName(QStringLiteral("temperatureOverviewOutputLabel"));
         output_label_->setAlignment(Qt::AlignCenter);
         output_label_->setFixedHeight(16);
-        outputLayout->addWidget(output_label_, 0, 0, 1, 2);
-        outputLayout->setColumnStretch(1, 1);
+        outputLayout->addWidget(output_label_, 0, 0);
         for (int index = 0; index < static_cast<int>(plots_.size()); ++index)
         {
-            auto *number = new QLabel(QStringLiteral("%1:").arg(index + 1), outputCapsule);
-            number->setObjectName(QStringLiteral("temperatureOverviewOutputChannelLabel"));
-            number->setAlignment(Qt::AlignCenter);
-            output_numbers_[index] = number;
-            outputLayout->addWidget(number, index + 1, 0);
             auto *button = new TemperatureOverviewSwitchButton(outputCapsule);
             button->setProperty("temperatureChannel", index + 1);
             button->setFixedHeight(27);
@@ -1175,9 +712,13 @@ public:
                     output_enabled_callback_(static_cast<quint8>(index + 1), enabled);
             });
             output_switch_buttons_[index] = button;
-            outputLayout->addWidget(button, index + 1, 1);
+            outputLayout->addWidget(button, index + 1, 0);
         }
         summaryLayout->addWidget(outputCapsule, 1);
+        error_status_label_ = new QLabel(summary_widget_);
+        error_status_label_->setObjectName(QStringLiteral("temperatureOverviewErrorStatusLabel"));
+        error_status_label_->setAlignment(Qt::AlignCenter);
+        summaryLayout->addWidget(error_status_label_);
         layout->addWidget(summary_widget_);
         auto *divider = new QFrame(this);
         divider->setObjectName(QStringLiteral("homeOverviewDivider"));
@@ -1208,24 +749,10 @@ public:
         title_status_strip_->hide();
         auto *titleStatusLayout = new QHBoxLayout(title_status_strip_);
         titleStatusLayout->setContentsMargins(0, 0, 0, 0);
-        titleStatusLayout->setSpacing(8);
+        titleStatusLayout->setSpacing(5);
         titleStatusLayout->setSizeConstraint(QLayout::SetFixedSize);
-        error_status_label_ = new QLabel(title_status_strip_);
-        error_status_label_->setObjectName(QStringLiteral("temperatureOverviewErrorStatusLabel"));
-        titleStatusLayout->addWidget(error_status_label_);
-        auto *statusLayout = new QVBoxLayout;
-        titleStatusLayout->addLayout(statusLayout);
-        statusLayout->setContentsMargins(0, 0, 0, 0);
-        statusLayout->setSpacing(0);
-        statusLayout->setSizeConstraint(QLayout::SetFixedSize);
         for (int index = 0; index < static_cast<int>(plots_.size()); ++index)
         {
-            auto *row = new QHBoxLayout;
-            row->setSpacing(8);
-            auto *number = new QLabel(QStringLiteral("%1:").arg(index + 1), title_status_strip_);
-            number->setObjectName(QStringLiteral("temperatureOverviewStatusChannelLabel"));
-            status_numbers_[index] = number;
-            row->addWidget(number);
             for (QLabel **value : {&target_temp_values_[index], &current_temp_values_[index]})
             {
                 *value = new QLabel(title_status_strip_);
@@ -1235,9 +762,8 @@ public:
                 (*value)->setWordWrap(false);
                 (*value)->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Preferred);
                 (*value)->installEventFilter(this);
-                row->addWidget(*value);
+                titleStatusLayout->addWidget(*value);
             }
-            statusLayout->addLayout(row);
         }
         title_status_strip_->installEventFilter(this);
         setEnglish(false);
@@ -1257,10 +783,6 @@ public:
             output_switch_buttons_[index]->setEnglish(english);
             plots_[index]->setEnglish(english);
             const QString endpoint = thermalEndpointLabel(true, 1, english);
-            const QString prefix = english ? QStringLiteral("I:") : QStringLiteral("原：");
-            output_numbers_[index]->setText(prefix);
-            status_numbers_[index]->setText(prefix);
-            plots_[index]->setCornerBadgeText(endpoint);
             plots_[index]->setAccessibleName(endpoint);
             plots_[index]->setToolTip(endpoint);
             output_switch_buttons_[index]->setStateDescription(endpoint + QStringLiteral(" ") + output_label_->text(),
@@ -1407,12 +929,10 @@ private:
         }
         setTemperatureOverviewOutputPercentText(output_percent_value_,
             is_english_ ? QStringLiteral("Output Percent") : QStringLiteral("输出百分比"),
-            outputPercentTexts[0], output_numbers_[0]->text());
+            outputPercentTexts[0]);
         updateOverviewValueWidths();
     }
 
-    std::array<QLabel *, 1> output_numbers_{};
-    std::array<QLabel *, 1> status_numbers_{};
     QWidget *summary_widget_ = nullptr;
     QLabel *output_percent_value_ = nullptr;
     QLabel *output_label_ = nullptr;
@@ -1453,254 +973,14 @@ bool TemperatureControllerPanel::eventFilter(QObject *watched, QEvent *event)
         if (watched == common_.factory_reset_button)
             common_.factory_reset_button->setIcon(VaporView::Ground::Widgets::temperatureActionIcon(QStringLiteral("rotate-ccw")));
     }
-    if (watched->property("temperatureTopControlAlignmentHost").toBool() &&
-        (event->type() == QEvent::Show || event->type() == QEvent::Resize))
-    {
+    if (watched == config_card_ && (event->type() == QEvent::Show || event->type() == QEvent::Resize))
         refreshTopControlsLayout();
-    }
-    for (int channelIndex = 0; channelIndex < static_cast<int>(channels_.size()); ++channelIndex)
-    {
-        if (watched == channels_[channelIndex].sensor_config_page &&
-            (event->type() == QEvent::Show || event->type() == QEvent::Resize))
-        {
-            drawer_refresh_.run(channels_[channelIndex].sensor_config_page, [this] {
-                alignSensorCalibrationOverlay(0);
-            });
-            break;
-        }
-    }
     return QWidget::eventFilter(watched, event);
-}
-
-void TemperatureControllerPanel::alignSensorCalibrationOverlay(int channelIndex)
-{
-    if (channelIndex < 0 || channelIndex >= static_cast<int>(channels_.size()))
-    {
-        return;
-    }
-    ChannelWidgets& channel = channels_[channelIndex];
-    auto *drawer = static_cast<CalibrationSideDrawer *>(channel.sensor_calibration_drawer);
-    if (!channel.sensor_config_page || !channel.sensor_calibration_overlay || !drawer ||
-        channel.sensor_config_page->width() <= 0 ||
-        channel.sensor_config_page->height() <= 0)
-    {
-        return;
-    }
-
-    QWidget *page = channel.sensor_config_page;
-    QWidget *host = drawer->parentWidget();
-    if (!host)
-    {
-        return;
-    }
-    const QRect pageRectInHost(page->mapTo(host, QPoint(0, 0)), page->size());
-    const QRect hostRect(pageRectInHost.left(),
-                         0,
-                         std::max(0, host->width() - pageRectInHost.left()),
-                         host->height());
-    drawer->setHostRect(hostRect, hostRect.height());
-}
-
-void TemperatureControllerPanel::alignChannelTopControlFields(int channelIndex)
-{
-    if (channelIndex < 0 || channelIndex >= static_cast<int>(channels_.size()))
-    {
-        return;
-    }
-    ChannelWidgets& channel = channels_[channelIndex];
-    if (!channel.common_top_controls || !channel.common_top_leading_spacer ||
-        !channel.common_top_middle_spacer || !channel.common_top_mode_spacer ||
-        !channel.enable_field || !channel.auto_pid_field)
-    {
-        return;
-    }
-
-    auto currentFieldWidth = [](QWidget *field) {
-        if (!field)
-        {
-            return 0;
-        }
-        if (QLayout *layout = field->layout())
-        {
-            layout->invalidate();
-            layout->activate();
-        }
-        const int width = field->sizeHint().width();
-        if (width > 0)
-        {
-            field->setFixedWidth(width);
-        }
-        return std::max(0, width);
-    };
-
-    const int enableFieldWidth = currentFieldWidth(channel.enable_field);
-    const int autoPidFieldWidth = currentFieldWidth(channel.auto_pid_field);
-    const int controllerModeFieldWidth = currentFieldWidth(controller_mode_field_);
-    QWidget *page = channel.common_top_controls->parentWidget();
-    QWidget *selectorRow = page && page->parentWidget()
-        ? page->parentWidget()->parentWidget()
-        : nullptr;
-    auto *selectorRowLayout = selectorRow
-        ? qobject_cast<QHBoxLayout *>(selectorRow->layout())
-        : nullptr;
-    auto *pageLayout = page
-        ? qobject_cast<QHBoxLayout *>(page->layout())
-        : nullptr;
-    const bool commonPageActive = selectorRow && pageLayout &&
-        channel.common_top_controls->isVisible() &&
-        controller_mode_field_ && controller_mode_field_->parentWidget() == page;
-    const bool sensorPageActive = selectorRow && pageLayout &&
-        channel.sensor_model_field && channel.sensor_model_field->isVisible() &&
-        controller_mode_field_ && controller_mode_field_->parentWidget() == page;
-
-    if (!selectorRowLayout || !pageLayout) return;
-    constexpr int gap = 8;
-    const int navigationWidth = channel_top_bar_->sizeHint().width();
-    const int firstFieldsWidth = commonPageActive ? enableFieldWidth + autoPidFieldWidth + gap
-        : sensorPageActive ? currentFieldWidth(channel.sensor_model_field) : 0;
-    const int controlsWidth = firstFieldsWidth + (firstFieldsWidth ? gap : 0) + controllerModeFieldWidth;
-    const int rowWidth = selectorRow->contentsRect().width();
-    const bool wrapNavigation = navigationWidth + gap + controlsWidth > rowWidth;
-    const bool wrapMode = firstFieldsWidth && controlsWidth > rowWidth;
-    selectorRowLayout->setDirection(wrapNavigation ? QBoxLayout::TopToBottom : QBoxLayout::LeftToRight);
-    pageLayout->setDirection(wrapMode ? QBoxLayout::TopToBottom : QBoxLayout::LeftToRight);
-    const int pageHeight = kTemperatureControllerTopControlsHeight * (wrapMode ? 2 : 1) + (wrapMode ? gap : 0);
-    page->setFixedHeight(pageHeight);
-    channel_top_controls_stack_->setFixedHeight(pageHeight);
-
-    int rowSpacing = gap;
-    int pageSpacing = gap;
-    int middleGap = commonPageActive ? gap : 0;
-    if (!wrapMode && firstFieldsWidth) {
-        const int freeWidth = rowWidth - (wrapNavigation ? 0 : navigationWidth) - controllerModeFieldWidth -
-                              firstFieldsWidth + middleGap;
-        const int spaces = (wrapNavigation ? 0 : 1) + (commonPageActive ? 2 : 1);
-        pageSpacing = freeWidth / spaces;
-        middleGap = commonPageActive ? (freeWidth + 1) / spaces : 0;
-        if (!wrapNavigation) rowSpacing = freeWidth - pageSpacing - middleGap;
-    }
-    if (commonPageActive) channel.common_top_controls->setFixedWidth(enableFieldWidth + autoPidFieldWidth + middleGap);
-    channel.common_top_leading_spacer->setFixedWidth(0);
-    channel.common_top_middle_spacer->setFixedWidth(middleGap);
-    channel.common_top_mode_spacer->setFixedWidth(0);
-    selectorRowLayout->setSpacing(rowSpacing);
-    pageLayout->setSpacing(pageSpacing);
-    if (QLayout *layout = channel.common_top_controls->layout())
-    {
-        layout->invalidate();
-        layout->activate();
-    }
 }
 
 void TemperatureControllerPanel::fitControllerModeComboWidth()
 {
     fitTemperatureComboWidth(controller_mode_combo_);
-}
-
-void TemperatureControllerPanel::placeControllerModeFieldInTopControls(int channelIndex, int subPageIndex)
-{
-    if (!controller_mode_field_)
-    {
-        return;
-    }
-
-    QWidget *target = nullptr;
-    QWidget *anchor = nullptr;
-    if (selected_config_page_index_ == 0 &&
-        channelIndex >= 0 &&
-        channelIndex < static_cast<int>(channels_.size()))
-    {
-        ChannelWidgets& channel = channels_[channelIndex];
-        if (subPageIndex == 0)
-        {
-            target = channel.common_top_controls->parentWidget();
-            anchor = channel.common_top_controls;
-        }
-        else if (subPageIndex == 2)
-        {
-            target = channel.sensor_model_field->parentWidget();
-            anchor = channel.sensor_model_field;
-        }
-    }
-    if (!target)
-    {
-        target = controller_mode_top_controls_;
-    }
-    if (!target || !anchor)
-    {
-        if (!target)
-        {
-            controller_mode_field_->setVisible(false);
-            return;
-        }
-    }
-
-    auto *targetLayout = qobject_cast<QHBoxLayout *>(target->layout());
-    if (!targetLayout)
-    {
-        controller_mode_field_->setVisible(false);
-        return;
-    }
-
-    if (QWidget *previousParent = controller_mode_field_->parentWidget();
-        previousParent && previousParent != target)
-    {
-        if (QLayout *previousLayout = previousParent->layout())
-        {
-            const int previousIndex = previousLayout->indexOf(controller_mode_field_);
-            if (previousIndex >= 0)
-            {
-                delete previousLayout->takeAt(previousIndex);
-            }
-        }
-    }
-
-    int desiredIndex = anchor ? targetLayout->indexOf(anchor) + 1 : targetLayout->count();
-    if (anchor && desiredIndex <= 0)
-    {
-        desiredIndex = targetLayout->count();
-    }
-
-    const int existingIndex = targetLayout->indexOf(controller_mode_field_);
-    if (existingIndex >= 0)
-    {
-        if (existingIndex == desiredIndex)
-        {
-            controller_mode_field_->setVisible(true);
-            return;
-        }
-        delete targetLayout->takeAt(existingIndex);
-        if (existingIndex < desiredIndex)
-        {
-            --desiredIndex;
-        }
-    }
-
-    targetLayout->insertWidget(desiredIndex, controller_mode_field_, 0, Qt::AlignVCenter | Qt::AlignRight);
-    controller_mode_field_->setVisible(true);
-}
-
-void TemperatureControllerPanel::alignCommonSettingsColumns(int channelIndex)
-{
-    if (!channel_stack_ || channelIndex < 0 ||
-        channelIndex >= static_cast<int>(channels_.size()))
-    {
-        return;
-    }
-
-    QWidget *commonSettingsPage = channel_stack_->count() > 1
-        ? channel_stack_->widget(1)
-        : nullptr;
-    auto *commonSettingsGrid = commonSettingsPage
-        ? qobject_cast<QGridLayout *>(commonSettingsPage->layout())
-        : nullptr;
-    if (!commonSettingsPage || !commonSettingsGrid)
-    {
-        return;
-    }
-
-    commonSettingsGrid->invalidate();
-    commonSettingsGrid->activate();
 }
 
 void TemperatureControllerPanel::setupUi()
@@ -1817,125 +1097,21 @@ void TemperatureControllerPanel::setupUi()
     configCardLayout->setContentsMargins(12, 12, 12, kTemperatureControllerCompactColumnGap);
     configCardLayout->setSpacing(kTemperatureControllerCompactColumnGap);
 
-    auto *channelTopRow = new QWidget(configCard);
-    channelTopRow->setObjectName(QStringLiteral("temperatureChannelTopRow"));
-    channelTopRow->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
-    auto *channelTopRowLayout = new QVBoxLayout(channelTopRow);
-    channelTopRowLayout->setContentsMargins(0, 0, 0, 0);
-    channelTopRowLayout->setSpacing(8);
+    config_card_ = configCard;
+    top_controls_ = createChannelTopControlsPage(0);
+    configCardLayout->addWidget(top_controls_);
 
-    auto *channelSelectorRow = new QWidget(channelTopRow);
-    channelSelectorRow->setObjectName(QStringLiteral("temperatureChannelSelectorRow"));
-    channelSelectorRow->setProperty("temperatureTopControlAlignmentHost", true);
-    channelSelectorRow->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
-    channelSelectorRow->installEventFilter(this);
-    auto *channelSelectorRowLayout = new QHBoxLayout(channelSelectorRow);
-    channelSelectorRowLayout->setContentsMargins(0, 0, 0, 0);
-    channelSelectorRowLayout->setSpacing(12);
-
-    channel_top_bar_ = new QFrame(channelTopRow);
-    channel_top_bar_->setObjectName(QStringLiteral("temperatureChannelTopBar"));
-    channel_top_bar_->setFrameShape(QFrame::NoFrame);
-    channel_top_bar_->setAttribute(Qt::WA_StyledBackground, true);
-    channel_top_bar_->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
-    auto *channelTopBarLayout = new QHBoxLayout(channel_top_bar_);
-
-    auto createChannelButton = [this](int index) {
-        auto *button = new VaporView::Ground::Widgets::NavigationButton(this);
-        button->setObjectName(QStringLiteral("temperatureChannelSelectorButton%1").arg(index + 1));
-        button->setProperty("temperatureChannelSelector", true);
-        button->setCheckable(true);
-        button->setCursor(Qt::PointingHandCursor);
-        button->setFocusPolicy(Qt::TabFocus);
-        button->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
-        button->setText(QStringLiteral("通道1"));
-        connect(button, &QPushButton::clicked, this, [this, index]() {
-            selectChannel(index);
-        });
-        return button;
-    };
-    channel_button_1_ = createChannelButton(0);
-    common_settings_button_ = new VaporView::Ground::Widgets::NavigationButton(this);
-    common_settings_button_->setObjectName(QStringLiteral("temperatureCommonSettingsButton"));
-    common_settings_button_->setProperty("temperatureChannelSelector", true);
-    common_settings_button_->setCheckable(true);
-    common_settings_button_->setCursor(Qt::PointingHandCursor);
-    common_settings_button_->setFocusPolicy(Qt::TabFocus);
-    common_settings_button_->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
-    common_settings_button_->setText(QStringLiteral("通用设置"));
-    connect(common_settings_button_, &QPushButton::clicked, this, [this]() {
-        selectChannel(1);
-    });
-    channelTopBarLayout->addWidget(channel_button_1_);
-    channelTopBarLayout->addWidget(common_settings_button_);
-    new VaporView::Ground::Widgets::NavigationThumb(channel_top_bar_);
-    auto *navigation = new QHBoxLayout;
-    navigation->setSpacing(8);
-    navigation->setAlignment(Qt::AlignLeft | Qt::AlignVCenter);
-    navigation->addWidget(channel_top_bar_);
-    channelSelectorRowLayout->addLayout(navigation);
-
-    channel_top_controls_stack_ = new QStackedWidget(channelSelectorRow);
-    channel_top_controls_stack_->setObjectName(QStringLiteral("temperatureChannelTopControlsStack"));
-    channel_top_controls_stack_->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
-    channel_top_controls_stack_->setFixedHeight(kTemperatureControllerTopControlsHeight);
-    channel_top_controls_stack_->addWidget(createChannelTopControlsPage(0));
-    controller_mode_top_controls_ = new QWidget(channel_top_controls_stack_);
-    controller_mode_top_controls_->setObjectName(QStringLiteral("temperatureControllerModeTopControls"));
-    controller_mode_top_controls_->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
-    controller_mode_top_controls_->setFixedHeight(kTemperatureControllerTopControlsHeight);
-    auto *controllerModeTopLayout = new QHBoxLayout(controller_mode_top_controls_);
-    controllerModeTopLayout->setContentsMargins(0, 0, 0, 0);
-    controllerModeTopLayout->setSpacing(0);
-    controllerModeTopLayout->addStretch(1);
-    channel_top_controls_stack_->addWidget(controller_mode_top_controls_);
-    channelSelectorRowLayout->addWidget(channel_top_controls_stack_, 1, Qt::AlignVCenter);
-    channelTopRowLayout->addWidget(channelSelectorRow);
-    configCardLayout->addWidget(channelTopRow, 0);
-
-    auto *contentRow = new QWidget(configCard);
-    contentRow->setObjectName(QStringLiteral("temperatureControllerContentRow"));
-    contentRow->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
-    auto *contentRowLayout = new QHBoxLayout(contentRow);
-    contentRowLayout->setContentsMargins(0, 0, 0, 0);
-    contentRowLayout->setSpacing(12);
-
-    auto *leftConfigColumn = new QWidget(contentRow);
-    leftConfigColumn->setObjectName(QStringLiteral("temperatureControllerLeftConfigColumn"));
-    leftConfigColumn->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
-    leftConfigColumn->setFixedWidth(kTemperatureControllerControlsCardWidth);
-    auto *leftConfigColumnLayout = new QVBoxLayout(leftConfigColumn);
-    leftConfigColumnLayout->setContentsMargins(0, 0, 0, 0);
-    leftConfigColumnLayout->setSpacing(kTemperatureControllerCompactColumnGap);
-
-    auto *controlsCard = new QFrame(leftConfigColumn);
-    controlsCard->setObjectName(QStringLiteral("temperatureControllerControlsCard"));
-    controlsCard->setFrameShape(QFrame::NoFrame);
-    controlsCard->setAttribute(Qt::WA_StyledBackground, true);
-    controlsCard->setFixedWidth(kTemperatureControllerControlsCardWidth);
-    controlsCard->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
-    auto *controlsCardLayout = new QVBoxLayout(controlsCard);
-    controlsCardLayout->setContentsMargins(kTemperatureControllerControlsCardHorizontalPadding,
-                                           kTemperatureControllerControlsCardTopPadding,
-                                           kTemperatureControllerControlsCardHorizontalPadding,
-                                           kTemperatureControllerControlsCardBottomPadding);
-    controlsCardLayout->setSpacing(0);
-
-    channel_stack_ = new QStackedWidget(controlsCard);
-    channel_stack_->setObjectName(QStringLiteral("temperatureChannelStack"));
-    channel_stack_->setFrameShape(QFrame::NoFrame);
-    channel_stack_->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
-    channel_stack_->addWidget(createChannelPage(0));
-    channel_stack_->addWidget(createCommonSettingsPage());
-    controlsCardLayout->addWidget(channel_stack_, 0);
-
-    leftConfigColumnLayout->addWidget(controlsCard, 0);
-    contentRowLayout->addWidget(leftConfigColumn, 0, Qt::AlignTop);
-
-    temperature_plot_container_ = new QWidget(contentRow);
+    parameter_grid_ = new QWidget(configCard);
+    parameter_grid_->setObjectName(QStringLiteral("temperatureParameterGrid"));
+    parameter_grid_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Expanding);
+    auto *grid = new QGridLayout(parameter_grid_);
+    grid->setContentsMargins(0, 0, 0, 0);
+    grid->setSpacing(kTemperatureControllerCompactColumnGap);
+    configCardLayout->addWidget(parameter_grid_, 1);
+    temperature_plot_container_ = new QWidget(parameter_grid_);
     temperature_plot_container_->setObjectName(QStringLiteral("temperatureConfigPlotContainer"));
     temperature_plot_container_->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
-    temperature_plot_container_->setMinimumHeight(kTemperatureControllerConfigPlotHeight);
+    temperature_plot_container_->setMinimumHeight(190);
     auto *temperaturePlotLayout = new QGridLayout(temperature_plot_container_);
     temperaturePlotLayout->setContentsMargins(0, 0, 0, 0);
     temperaturePlotLayout->setSpacing(0);
@@ -1949,18 +1125,33 @@ void TemperatureControllerPanel::setupUi()
     temperaturePlotLayout->addWidget(temperature_plot_, 0, 0);
     temperaturePlotLayout->setColumnStretch(0, 1);
 
-    contentRowLayout->addWidget(temperature_plot_container_, 1);
-
-    configCardLayout->addWidget(contentRow, 1);
-    sub_page_bar_stack_ = new QStackedWidget(leftConfigColumn);
-    sub_page_bar_stack_->setObjectName(QStringLiteral("temperatureSubPageBarStack"));
-    sub_page_bar_stack_->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
-    sub_page_bar_stack_->addWidget(channels_[0].sub_page_row);
-    sub_page_bar_stack_->addWidget(common_.sub_top_bar);
-    leftConfigColumnLayout->addWidget(sub_page_bar_stack_, 0, Qt::AlignLeft | Qt::AlignTop);
-
-    updateChannelStackMinimumHeight();
-    selectChannel(0);
+    auto addSection = [this](int index, QWidget *fields) {
+        auto *card = new QFrame(parameter_grid_);
+        section_cards_[index] = card;
+        card->setObjectName(QStringLiteral("temperatureControllerControlsCard"));
+        card->setAttribute(Qt::WA_StyledBackground, true);
+        auto *column = new QVBoxLayout(card);
+        column->setContentsMargins(kTemperatureControllerControlsCardHorizontalPadding,
+                                   kTemperatureControllerControlsCardTopPadding,
+                                   kTemperatureControllerControlsCardHorizontalPadding,
+                                   kTemperatureControllerControlsCardBottomPadding);
+        column->setSpacing(kTemperatureControllerCompactColumnGap);
+        section_titles_[index] = new QLabel(card);
+        section_titles_[index]->setObjectName(QStringLiteral("fieldLabel"));
+        column->addWidget(section_titles_[index], 0, Qt::AlignHCenter);
+        column->addWidget(fields, 0, Qt::AlignHCenter | Qt::AlignTop);
+        column->addStretch();
+    };
+    addSection(0, createChannelCommonParamsPage(0));
+    addSection(1, createChannelAdvancedParamsPage(0));
+    addSection(2, createChannelSensorConfigPage(0));
+    addSection(3, polynomial_fields_);
+    addSection(4, createCommonSettingsPage());
+    grid->addWidget(temperature_plot_container_, 0, 1, 1, 3);
+    grid->addWidget(section_cards_[0], 0, 0);
+    for (int i = 1; i < static_cast<int>(section_cards_.size()); ++i)
+        grid->addWidget(section_cards_[i], 1, i - 1);
+    configCard->installEventFilter(this);
     layout->addWidget(configCard, 1);
 
     status_label_ = new QLabel(this);
@@ -1982,26 +1173,18 @@ void TemperatureControllerPanel::setupUi()
 
 QWidget *TemperatureControllerPanel::createChannelTopControlsPage(int index)
 {
-    QWidget *page = new QWidget(channel_top_controls_stack_);
+    QWidget *page = new QWidget(config_card_);
     page->setObjectName(QStringLiteral("temperatureChannelTopControlsPageChannel%1").arg(index + 1));
-    page->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
-    page->setFixedHeight(kTemperatureControllerTopControlsHeight);
-    auto *layout = new QHBoxLayout(page);
+    page->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
+    auto *layout = new QGridLayout(page);
     layout->setContentsMargins(0, 0, 0, 0);
     layout->setSpacing(12);
 
     ChannelWidgets& channel = channels_[index];
     const quint8 channelNumber = static_cast<quint8>(index + 1);
 
-    channel.common_top_controls = new QWidget(page);
-    channel.common_top_controls->setObjectName(QStringLiteral("temperatureChannelCommonTopControlsChannel%1").arg(index + 1));
-    channel.common_top_controls->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
-    channel.common_top_controls->setFixedHeight(kTemperatureControllerTopControlsHeight);
-    auto *commonLayout = new QHBoxLayout(channel.common_top_controls);
-    commonLayout->setContentsMargins(0, 0, 0, 0);
-    commonLayout->setSpacing(0);
-    auto makeCommonTopField = [this](const QString& text, QWidget *editor, QLabel *&label) {
-        auto *field = new QWidget();
+    auto makeCommonTopField = [page](const QString& text, QWidget *editor, QLabel *&label) {
+        auto *field = new QWidget(page);
         field->setObjectName(QStringLiteral("temperatureTopBarField"));
         field->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
         field->setFixedHeight(kTemperatureControllerTopControlsHeight);
@@ -2016,14 +1199,8 @@ QWidget *TemperatureControllerPanel::createChannelTopControlsPage(int index)
         return field;
     };
 
-    channel.common_top_leading_spacer = new QWidget(channel.common_top_controls);
-    channel.common_top_leading_spacer->setObjectName(
-        QStringLiteral("temperatureTopLeadingSpacerChannel%1").arg(index + 1));
-    channel.common_top_leading_spacer->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
-    channel.common_top_leading_spacer->setFixedSize(0, kTemperatureControllerTopControlsHeight);
-    commonLayout->addWidget(channel.common_top_leading_spacer, 0, Qt::AlignVCenter);
 
-    channel.enable_switch = new TemperatureOverviewSwitchButton(channel.common_top_controls);
+    channel.enable_switch = new TemperatureOverviewSwitchButton(page);
     channel.enable_switch->setEnabled(false);
     channel.enable_switch->setObjectName(QStringLiteral("temperatureOutputEnableSwitchChannel%1").arg(index + 1));
     channel.enable_switch->setProperty("temperatureOutputEnableSwitch", true);
@@ -2035,16 +1212,9 @@ QWidget *TemperatureControllerPanel::createChannelTopControlsPage(int index)
     });
     channel.enable_field = makeCommonTopField(
         QStringLiteral("输出使能"), channel.enable_switch, channel.enable_label_text);
-    commonLayout->addWidget(channel.enable_field, 0, Qt::AlignVCenter);
 
-    channel.common_top_middle_spacer = new QWidget(channel.common_top_controls);
-    channel.common_top_middle_spacer->setObjectName(
-        QStringLiteral("temperatureTopMiddleSpacerChannel%1").arg(index + 1));
-    channel.common_top_middle_spacer->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
-    channel.common_top_middle_spacer->setFixedSize(0, kTemperatureControllerTopControlsHeight);
-    commonLayout->addWidget(channel.common_top_middle_spacer, 0, Qt::AlignVCenter);
 
-    auto *autoPidCombo = new SingleLevelPopupComboBox(channel.common_top_controls);
+    auto *autoPidCombo = new SingleLevelPopupComboBox(page);
     configureSingleLevelComboCheckIcon(autoPidCombo);
     autoPidCombo->setShowSelectionCheck(false);
     channel.auto_pid_combo = autoPidCombo;
@@ -2057,20 +1227,12 @@ QWidget *TemperatureControllerPanel::createChannelTopControlsPage(int index)
     fitTemperatureComboWidth(channel.auto_pid_combo, kTemperatureControllerAutoPidTextWidthReserve);
     channel.auto_pid_field = makeCommonTopField(
         QStringLiteral("自动 PID"), channel.auto_pid_combo, channel.auto_pid_label_text);
-    commonLayout->addWidget(channel.auto_pid_field, 0, Qt::AlignVCenter);
-    channel.common_top_mode_spacer = new QWidget(channel.common_top_controls);
-    channel.common_top_mode_spacer->setObjectName(
-        QStringLiteral("temperatureTopModeSpacerChannel%1").arg(index + 1));
-    channel.common_top_mode_spacer->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
-    channel.common_top_mode_spacer->setFixedSize(0, kTemperatureControllerTopControlsHeight);
-    commonLayout->addWidget(channel.common_top_mode_spacer, 0, Qt::AlignVCenter);
     connect(channel.auto_pid_combo,
             QOverload<int>::of(&QComboBox::currentIndexChanged),
             this,
             [this, channelNumber, combo = channel.auto_pid_combo](int) {
                 emit autoPidRequested(channelNumber, static_cast<quint16>(combo->currentData().toUInt()));
             });
-    layout->addWidget(channel.common_top_controls, 1, Qt::AlignVCenter);
 
     channel.sensor_model_field = new QWidget(page);
     channel.sensor_model_field->setObjectName(QStringLiteral("temperatureTopBarField"));
@@ -2084,7 +1246,6 @@ QWidget *TemperatureControllerPanel::createChannelTopControlsPage(int index)
     channel.sensor_model_label_text->setObjectName(QStringLiteral("fieldLabel"));
     channel.sensor_model_label_text->setAlignment(Qt::AlignLeft | Qt::AlignVCenter);
     channel.sensor_model_label_text->setMinimumHeight(22);
-    channel.sensor_model_label_text->setFixedWidth(40);
     fieldLayout->addWidget(channel.sensor_model_label_text, 0, Qt::AlignLeft | Qt::AlignVCenter);
 
     channel.sensor_model_selector = new QWidget(channel.sensor_model_field);
@@ -2126,10 +1287,11 @@ QWidget *TemperatureControllerPanel::createChannelTopControlsPage(int index)
         firstRadio->setChecked(true);
     }
     fieldLayout->addWidget(channel.sensor_model_selector, 0, Qt::AlignLeft | Qt::AlignVCenter);
-    layout->addWidget(channel.sensor_model_field, 0, Qt::AlignVCenter);
-    channel.common_top_controls->setVisible(true);
-    channel.sensor_model_field->setVisible(false);
 
+    layout->addWidget(channel.enable_field, 0, 0, Qt::AlignLeft);
+    layout->addWidget(channel.auto_pid_field, 0, 1, Qt::AlignLeft);
+    layout->addWidget(channel.sensor_model_field, 0, 2, Qt::AlignLeft);
+    layout->addWidget(controller_mode_field_, 0, 3, Qt::AlignLeft);
     const int channelIndex = index;
     connect(channel.sensor_model_group, &QButtonGroup::idToggled, this, [this, channelIndex](int, bool checked) {
         if (checked)
@@ -2140,69 +1302,9 @@ QWidget *TemperatureControllerPanel::createChannelTopControlsPage(int index)
     return page;
 }
 
-QWidget *TemperatureControllerPanel::createChannelPage(int index)
-{
-    QWidget *page = new QWidget(channel_stack_);
-    page->setObjectName(QStringLiteral("temperatureChannelConfigPageChannel%1").arg(index + 1));
-    auto *layout = new QVBoxLayout(page);
-    layout->setContentsMargins(0, 0, 0, 0);
-    layout->setSpacing(kTemperatureControllerRowSpacing);
-    layout->setAlignment(Qt::AlignTop);
-
-    ChannelWidgets& channel = channels_[index];
-    channel.sensor_config_top_bar = new QFrame(page);
-    channel.sensor_config_top_bar->setObjectName(QStringLiteral("temperatureChannelSubTopBar"));
-    channel.sensor_config_top_bar->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
-    auto *barLayout = new QHBoxLayout(channel.sensor_config_top_bar);
-
-    auto makeTabButton = [this, index, bar = channel.sensor_config_top_bar](const QString& text, int pageIndex) {
-        auto *button = new VaporView::Ground::Widgets::NavigationButton(text, bar);
-        button->setCheckable(true);
-        button->setCursor(Qt::PointingHandCursor);
-        button->setFocusPolicy(Qt::TabFocus);
-        button->setProperty("temperatureChannelSubSelector", true);
-        connect(button, &QPushButton::clicked, this, [this, index, pageIndex]() {
-            selectChannelSubPage(index, pageIndex);
-        });
-        return button;
-    };
-    channel.common_params_button = makeTabButton(QStringLiteral("常用参数"), 0);
-    channel.advanced_params_button = makeTabButton(QStringLiteral("专业参数"), 1);
-    channel.sensor_config_button = makeTabButton(QStringLiteral("传感器配置"), 2);
-    channel.common_params_button->setObjectName(QStringLiteral("temperatureChannelCommonParamsButton%1").arg(index + 1));
-    channel.advanced_params_button->setObjectName(QStringLiteral("temperatureChannelAdvancedParamsButton%1").arg(index + 1));
-    channel.sensor_config_button->setObjectName(QStringLiteral("temperatureChannelSensorConfigButton%1").arg(index + 1));
-    barLayout->addWidget(channel.common_params_button, 1);
-    barLayout->addWidget(channel.advanced_params_button, 1);
-    barLayout->addWidget(channel.sensor_config_button, 1);
-    new VaporView::Ground::Widgets::NavigationThumb(channel.sensor_config_top_bar);
-    barLayout->setSizeConstraint(QLayout::SetFixedSize);
-
-    auto *subPageRow = new QWidget(page);
-    subPageRow->setObjectName(QStringLiteral("temperatureChannelSubPageRowChannel%1").arg(index + 1));
-    subPageRow->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
-    auto *subPageRowLayout = new QHBoxLayout(subPageRow);
-    subPageRowLayout->setContentsMargins(0, 0, 0, 0);
-    subPageRowLayout->setSpacing(0);
-    subPageRowLayout->addWidget(channel.sensor_config_top_bar, 1, Qt::AlignLeft | Qt::AlignVCenter);
-    channel.sub_page_row = subPageRow;
-
-    channel.config_sub_stack = new QStackedWidget(page);
-    channel.config_sub_stack->setObjectName(QStringLiteral("temperatureChannelConfigSubStackChannel%1").arg(index + 1));
-    channel.config_sub_stack->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
-    channel.config_sub_stack->setMinimumHeight(kTemperatureControllerChannelConfigSubStackHeight);
-
-    channel.config_sub_stack->addWidget(createChannelCommonParamsPage(index));
-    channel.config_sub_stack->addWidget(createChannelAdvancedParamsPage(index));
-    channel.config_sub_stack->addWidget(createChannelSensorConfigPage(index));
-    layout->addWidget(channel.config_sub_stack, 0);
-    selectChannelSubPage(index, 0);
-    return page;
-}
-
 QWidget *TemperatureControllerPanel::createChannelCommonParamsPage(int index)
 {
-    QWidget *page = new QWidget(channels_[index].config_sub_stack);
+    QWidget *page = new QWidget(parameter_grid_);
     page->setObjectName(QStringLiteral("temperatureChannelCommonParamsPageChannel%1").arg(index + 1));
     auto *layout = new QGridLayout(page);
     layout->setContentsMargins(0, 0, 0, 6);
@@ -2344,7 +1446,7 @@ QWidget *TemperatureControllerPanel::createChannelCommonParamsPage(int index)
 
     layout->addWidget(pidFields, 0, 0, 1, 3, Qt::AlignLeft | Qt::AlignTop);
     layout->addWidget(outputTargetFields, 1, 0, 1, 3, Qt::AlignLeft | Qt::AlignTop);
-    layout->addWidget(maxOutputField, 2, 0, 1, 2, Qt::AlignLeft | Qt::AlignTop);
+    layout->addWidget(maxOutputField, 2, 0, 1, 3, Qt::AlignLeft | Qt::AlignTop);
 
     connect(channel.max_output_spin, &QSpinBox::editingFinished, this, [this, channelNumber, spin = channel.max_output_spin]() {
         emit maxOutputPercentRequested(channelNumber, static_cast<quint16>(spin->value()));
@@ -2365,13 +1467,12 @@ QWidget *TemperatureControllerPanel::createChannelCommonParamsPage(int index)
     QWidget::setTabOrder(channel.kd_spin, channel.mode_combo);
     QWidget::setTabOrder(channel.mode_combo, channel.target_spin);
     QWidget::setTabOrder(channel.target_spin, channel.max_output_spin);
-    QWidget::setTabOrder(channel.max_output_spin, channel.common_params_button);
     return page;
 }
 
 QWidget *TemperatureControllerPanel::createChannelAdvancedParamsPage(int index)
 {
-    QWidget *page = new QWidget(channels_[index].config_sub_stack);
+    QWidget *page = new QWidget(parameter_grid_);
     page->setObjectName(QStringLiteral("temperatureChannelAdvancedParamsPageChannel%1").arg(index + 1));
     auto *layout = new QGridLayout(page);
     layout->setContentsMargins(0, 0, 0, 6);
@@ -2463,10 +1564,8 @@ QWidget *TemperatureControllerPanel::createChannelAdvancedParamsPage(int index)
 
 QWidget *TemperatureControllerPanel::createChannelSensorConfigPage(int index)
 {
-    QWidget *page = new QWidget(channels_[index].config_sub_stack);
+    QWidget *page = new QWidget(parameter_grid_);
     page->setObjectName(QStringLiteral("temperatureChannelSensorConfigPageChannel%1").arg(index + 1));
-    page->setProperty("temperatureSensorCalibrationLayoutHost", true);
-    page->installEventFilter(this);
     auto *layout = new QGridLayout(page);
     layout->setContentsMargins(0, 0, 0, 6);
     layout->setHorizontalSpacing(kTemperatureControllerCompactColumnGap);
@@ -2630,7 +1729,7 @@ QWidget *TemperatureControllerPanel::createChannelSensorConfigPage(int index)
 
     auto *polynomialFields = new QFrame(page);
     polynomialFields->setObjectName(QStringLiteral("temperaturePolynomialFieldsChannel%1").arg(index + 1));
-    polynomialFields->setProperty("temperatureSensorCalibrationOverlay", true);
+    polynomial_fields_ = polynomialFields;
     polynomialFields->setFrameShape(QFrame::NoFrame);
     polynomialFields->setAttribute(Qt::WA_StyledBackground, true);
     polynomialFields->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
@@ -2668,33 +1767,6 @@ QWidget *TemperatureControllerPanel::createChannelSensorConfigPage(int index)
         channel.polynomial_label_text[static_cast<size_t>(i)] = label;
     }
 
-    QWidget *drawerParent = page;
-    if (channel_stack_ && channel_stack_->parentWidget())
-    {
-        drawerParent = channel_stack_->parentWidget();
-    }
-    auto *calibrationDrawer = new CalibrationSideDrawer(drawerParent);
-    calibrationDrawer->setObjectName(QStringLiteral("temperatureCalibrationSideDrawerChannel%1").arg(index + 1));
-    calibrationDrawer->setProperty("temperatureCalibrationSideDrawer", true);
-    calibrationDrawer->setProperty("temperatureCalibrationChannel", index + 1);
-    calibrationDrawer->setHandleText(QStringLiteral("校\n准\n系\n数\nA0\nA7"));
-    calibrationDrawer->setContentWidget(polynomialFields);
-    channel.sensor_config_page = page;
-    channel.sensor_calibration_overlay = polynomialFields;
-    channel.sensor_calibration_drawer = calibrationDrawer;
-    calibrationDrawer->setVisible(false);
-    polynomialFields->setVisible(false);
-    auto *escapeShortcut = new QShortcut(QKeySequence(Qt::Key_Escape), page);
-    escapeShortcut->setContext(Qt::WidgetWithChildrenShortcut);
-    connect(escapeShortcut, &QShortcut::activated, this, [this, channelIndex = index]() {
-        ChannelWidgets& channel = channels_[channelIndex];
-        auto *drawer = static_cast<CalibrationSideDrawer *>(channel.sensor_calibration_drawer);
-        if (drawer && drawer->isExpanded())
-        {
-            drawer->setExpanded(false);
-            drawer->setFocus(Qt::OtherFocusReason);
-        }
-    });
     const int channelIndex = index;
     auto emitConfig = [this, channelIndex]() { emitSensorConfigRequest(channelIndex); };
     for (QLineEdit *edit : {channel.ntc_r0_edit,
@@ -2715,9 +1787,8 @@ QWidget *TemperatureControllerPanel::createChannelSensorConfigPage(int index)
 
 QWidget *TemperatureControllerPanel::createCommonSettingsPage()
 {
-    QWidget *page = new QWidget(channel_stack_);
+    QWidget *page = new QWidget(parameter_grid_);
     page->setObjectName(QStringLiteral("temperatureCommonSettingsPage"));
-    page->setMinimumHeight(kTemperatureControllerCommonStackHeight);
     auto *layout = new QVBoxLayout(page);
     layout->setContentsMargins(0, 0, 0, 6);
     layout->setSpacing(kTemperatureControllerChannelSubPageVerticalSpacing);
@@ -2813,37 +1884,6 @@ QWidget *TemperatureControllerPanel::createCommonSettingsPage()
     });
     layout->addWidget(common_.factory_reset_button, 0, Qt::AlignHCenter | Qt::AlignTop);
 
-    common_.sub_top_bar = new QFrame(page);
-    common_.sub_top_bar->setObjectName(QStringLiteral("temperatureCommonSettingsSubTopBar"));
-    common_.sub_top_bar->setFrameShape(QFrame::NoFrame);
-    common_.sub_top_bar->setAttribute(Qt::WA_StyledBackground, true);
-    common_.sub_top_bar->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
-    auto *subBarLayout = new QHBoxLayout(common_.sub_top_bar);
-    auto makeCommonSubButton = [this, page](const QString& text, int subPageIndex) {
-        auto *button = new VaporView::Ground::Widgets::NavigationButton(text, page);
-        button->setCheckable(true);
-        button->setCursor(Qt::PointingHandCursor);
-        button->setFocusPolicy(Qt::TabFocus);
-        button->setProperty("temperatureChannelSubSelector", true);
-        connect(button, &QPushButton::clicked, this, [this, subPageIndex]() {
-            selectChannel(0);
-            selectChannelSubPage(0, subPageIndex);
-        });
-        return button;
-    };
-    common_.common_params_button = makeCommonSubButton(QStringLiteral("常用参数"), 0);
-    common_.advanced_params_button = makeCommonSubButton(QStringLiteral("专业参数"), 1);
-    common_.sensor_config_button = makeCommonSubButton(QStringLiteral("传感器配置"), 2);
-    common_.common_params_button->setObjectName(QStringLiteral("temperatureCommonSettingsCommonParamsButton"));
-    common_.advanced_params_button->setObjectName(QStringLiteral("temperatureCommonSettingsAdvancedParamsButton"));
-    common_.sensor_config_button->setObjectName(QStringLiteral("temperatureCommonSettingsSensorConfigButton"));
-    common_.common_params_button->setChecked(true);
-    subBarLayout->addWidget(common_.common_params_button, 1);
-    subBarLayout->addWidget(common_.advanced_params_button, 1);
-    subBarLayout->addWidget(common_.sensor_config_button, 1);
-    new VaporView::Ground::Widgets::NavigationThumb(common_.sub_top_bar);
-    subBarLayout->setSizeConstraint(QLayout::SetFixedSize);
-
     connect(common_.address_spin, &QSpinBox::editingFinished, this, [this]() {
         emit deviceAddressRequested(static_cast<quint16>(common_.address_spin->value()));
     });
@@ -2860,204 +1900,6 @@ QWidget *TemperatureControllerPanel::createCommonSettingsPage()
 bool TemperatureControllerPanel::remoteTec103Selected() const
 {
     return false;
-}
-
-void TemperatureControllerPanel::selectChannel(int index)
-{
-    selected_config_page_index_ = std::clamp(index, 0, 1);
-    const int pageIndex = selected_config_page_index_;
-    constexpr int channelIndex = 0;
-    if (channel_stack_)
-    {
-        updateChannelStackMinimumHeight();
-        channel_stack_->setCurrentIndex(pageIndex);
-        channel_stack_->updateGeometry();
-    }
-    if (sub_page_bar_stack_)
-    {
-        sub_page_bar_stack_->setCurrentIndex(pageIndex);
-    }
-    if (channel_top_controls_stack_)
-    {
-        const int subPageIndex = std::clamp(selected_channel_sub_page_index_, 0, 2);
-        if (pageIndex == 0 && subPageIndex != 1)
-        {
-            channel_top_controls_stack_->setCurrentIndex(channelIndex);
-            if (channels_[channelIndex].config_sub_stack)
-            {
-                channels_[channelIndex].config_sub_stack->setCurrentIndex(selected_channel_sub_page_index_);
-            }
-        }
-        else
-        {
-            channel_top_controls_stack_->setCurrentIndex(1);
-        }
-        if (pageIndex == 0)
-        {
-            if (channels_[channelIndex].common_top_controls)
-            {
-                channels_[channelIndex].common_top_controls->setVisible(subPageIndex == 0);
-            }
-            if (channels_[channelIndex].sensor_model_field)
-            {
-                channels_[channelIndex].sensor_model_field->setVisible(subPageIndex == 2);
-            }
-        }
-        channel_top_controls_stack_->setVisible(true);
-        placeControllerModeFieldInTopControls(channelIndex, subPageIndex);
-        refreshTopControlsLayout();
-    }
-    auto updateButton = [this](QPushButton *button, int buttonIndex) {
-        if (!button)
-        {
-            return;
-        }
-        const QSignalBlocker blocker(button);
-        button->setChecked(selected_config_page_index_ == buttonIndex);
-        button->style()->unpolish(button);
-        button->style()->polish(button);
-        button->update();
-    };
-    updateButton(channel_button_1_, 0);
-    updateButton(common_settings_button_, 1);
-
-    updateTemperaturePlots();
-    updateCalibrationDrawerVisibility();
-}
-
-void TemperatureControllerPanel::updateCalibrationDrawerVisibility()
-{
-    const bool sensorPageSelected = selected_config_page_index_ == 0 &&
-        selected_channel_sub_page_index_ == 2;
-    const int selectedChannelIndex = 0;
-    for (int index = 0; index < static_cast<int>(channels_.size()); ++index)
-    {
-        auto *drawer = static_cast<CalibrationSideDrawer *>(channels_[index].sensor_calibration_drawer);
-        if (!drawer)
-        {
-            continue;
-        }
-        const bool active = sensorPageSelected && index == selectedChannelIndex;
-        if (!active)
-        {
-            drawer->setExpanded(false, false);
-            drawer->setVisible(false);
-            continue;
-        }
-        alignSensorCalibrationOverlay(index);
-        drawer->setVisible(true);
-    }
-}
-
-void TemperatureControllerPanel::updateChannelStackMinimumHeight()
-{
-    if (!channel_stack_)
-    {
-        return;
-    }
-
-    int maximumSubBarHeight = 0;
-    for (ChannelWidgets& channel : channels_)
-    {
-        if (channel.sub_page_row)
-        {
-            const int subPageRowHeight = std::max(
-                kTemperatureControllerConfigRowHeight,
-                channel.sensor_config_top_bar ? channel.sensor_config_top_bar->sizeHint().height()
-                                              : kTemperatureControllerConfigRowHeight);
-            channel.sub_page_row->setFixedHeight(subPageRowHeight);
-            maximumSubBarHeight = std::max(maximumSubBarHeight, subPageRowHeight);
-        }
-    }
-
-    if (QWidget *commonPage = channel_stack_->widget(1))
-    {
-        if (QLayout *commonLayout = commonPage->layout())
-        {
-            commonLayout->invalidate();
-            commonLayout->activate();
-        }
-        const int commonHeight = std::max(kTemperatureControllerCommonStackHeight,
-                                          commonPage->sizeHint().height());
-        commonPage->setFixedHeight(commonHeight);
-    }
-
-    if (common_.sub_top_bar)
-    {
-        const int commonSubBarHeight = common_.sub_top_bar->height();
-        maximumSubBarHeight = std::max(maximumSubBarHeight, commonSubBarHeight);
-    }
-
-    channel_stack_->setMinimumHeight(kTemperatureControllerChannelStackHeight);
-    channel_stack_->updateGeometry();
-    if (sub_page_bar_stack_ && maximumSubBarHeight > 0)
-    {
-        sub_page_bar_stack_->setFixedHeight(maximumSubBarHeight);
-        sub_page_bar_stack_->updateGeometry();
-    }
-}
-
-void TemperatureControllerPanel::selectChannelSubPage(int channelIndex, int subPageIndex)
-{
-    if (channelIndex < 0 || channelIndex >= static_cast<int>(channels_.size()))
-    {
-        return;
-    }
-    const int pageIndex = std::clamp(subPageIndex, 0, 2);
-    selected_channel_sub_page_index_ = pageIndex;
-    auto updateButton = [pageIndex](QPushButton *button, int index) {
-        if (!button)
-        {
-            return;
-        }
-        const QSignalBlocker blocker(button);
-        button->setChecked(pageIndex == index);
-        button->style()->unpolish(button);
-        button->style()->polish(button);
-        button->update();
-    };
-    for (int index = 0; index < static_cast<int>(channels_.size()); ++index)
-    {
-        ChannelWidgets& channel = channels_[index];
-        if (channel.config_sub_stack)
-        {
-            channel.config_sub_stack->setCurrentIndex(pageIndex);
-        }
-        updateButton(channel.common_params_button, 0);
-        updateButton(channel.advanced_params_button, 1);
-        updateButton(channel.sensor_config_button, 2);
-    }
-    updateButton(common_.common_params_button, 0);
-    updateButton(common_.advanced_params_button, 1);
-    updateButton(common_.sensor_config_button, 2);
-
-    const int selectedChannelIndex = 0;
-    ChannelWidgets& selectedChannel = channels_[selectedChannelIndex];
-    if (channel_top_controls_stack_ && selected_config_page_index_ == 0)
-    {
-        if (selectedChannel.common_top_controls)
-        {
-            selectedChannel.common_top_controls->setVisible(pageIndex == 0);
-        }
-        if (selectedChannel.sensor_model_field)
-        {
-            selectedChannel.sensor_model_field->setVisible(pageIndex == 2);
-        }
-        channel_top_controls_stack_->setVisible(true);
-        if (pageIndex != 1)
-        {
-            channel_top_controls_stack_->setCurrentIndex(selectedChannelIndex);
-            placeControllerModeFieldInTopControls(selectedChannelIndex, pageIndex);
-            refreshTopControlsLayout();
-        }
-        else
-        {
-            channel_top_controls_stack_->setCurrentIndex(1);
-            placeControllerModeFieldInTopControls(selectedChannelIndex, pageIndex);
-            refreshTopControlsLayout();
-        }
-    }
-    updateCalibrationDrawerVisibility();
 }
 
 void TemperatureControllerPanel::emitSensorConfigRequest(int index)
@@ -3182,20 +2024,57 @@ void TemperatureControllerPanel::emitSensorConfigRequest(int index)
 
 void TemperatureControllerPanel::refreshTopControlsLayout()
 {
-    if (!channel_top_controls_stack_)
-    {
-        return;
-    }
+    // Reflow in place: the existing mainCardsScrollArea owns vertical scrolling.
     top_refresh_.run(this, [this] {
-        const int channelIndex = 0;
-        auto *top = channel_top_controls_stack_->currentWidget();
-        VaporView::activateLayoutChain(top);
-        alignChannelTopControlFields(channelIndex);
-        alignCommonSettingsColumns(channelIndex);
-        VaporView::activateLayoutChain(top);
-        if (channel_stack_) VaporView::activateLayoutChain(channel_stack_->currentWidget());
-        if (selected_config_page_index_ == 0 && selected_channel_sub_page_index_ == 2)
-            alignSensorCalibrationOverlay(channelIndex);
+        const int available = config_card_->layout()->contentsRect().width();
+        auto *top = static_cast<QGridLayout *>(top_controls_->layout());
+        const auto& channel = channels_[0];
+        const std::array<QWidget *, 4> fields = {channel.enable_field, channel.auto_pid_field,
+                                                channel.sensor_model_field, controller_mode_field_};
+        // A wrapped grid shares column widths across rows, including the widest model selector.
+        auto fittingColumns = [available](int gap, const auto& items, int first) {
+            for (int columns = 4; columns > 1; --columns)
+            {
+                int width = gap * (columns - 1);
+                for (int col = 0; col < columns; ++col)
+                {
+                    int widest = 0;
+                    for (int i = first + col; i < static_cast<int>(items.size()); i += columns)
+                        widest = std::max(widest, items[i]->sizeHint().width());
+                    width += widest;
+                }
+                if (width <= available) return columns;
+            }
+            return 1;
+        };
+        const int topColumns = fittingColumns(top->horizontalSpacing(), fields, 0);
+        if (!top->itemAtPosition(0, topColumns - 1) || top->itemAtPosition(0, topColumns))
+        {
+            while (top->count()) delete top->takeAt(0);
+            for (int i = 0; i < static_cast<int>(fields.size()); ++i)
+                top->addWidget(fields[i], i / topColumns, i % topColumns, Qt::AlignLeft | Qt::AlignVCenter);
+        }
+
+        auto *grid = static_cast<QGridLayout *>(parameter_grid_->layout());
+        // Common and advanced share the first column; the plot spans the rest of the first row.
+        const int columns = fittingColumns(grid->horizontalSpacing(), section_cards_, 1);
+        if (columns != parameter_columns_)
+        {
+            parameter_columns_ = columns;
+            while (grid->count()) delete grid->takeAt(0);
+            const bool sideBySide = columns >= 2;
+            grid->addWidget(temperature_plot_container_, 0, sideBySide ? 1 : 0, 1,
+                            sideBySide ? columns - 1 : 1);
+            for (int i = 0; i < static_cast<int>(section_titles_.size()); ++i)
+            {
+                const int cell = sideBySide ? (i == 0 ? 0 : columns + i - 1) : i + 1;
+                grid->addWidget(section_cards_[i], cell / columns, cell % columns);
+            }
+            grid->setRowStretch(0, 1);
+            grid->setRowStretch(1, columns == 4 ? 1 : 0);
+        }
+        VaporView::activateLayoutChain(top_controls_);
+        VaporView::activateLayoutChain(parameter_grid_);
     });
 }
 
@@ -3408,8 +2287,11 @@ void TemperatureControllerPanel::updateChannelTexts()
         controller_mode_combo_->setItemText(0, is_english_ ? QStringLiteral("Independent") : QStringLiteral("独立控制"));
         fitControllerModeComboWidth();
     }
-    if (channel_button_1_) channel_button_1_->setText(thermalEndpointLabel(false, 1, is_english_));
-    if (common_settings_button_) common_settings_button_->setText(is_english_ ? QStringLiteral("Common") : QStringLiteral("通用设置"));
+    section_titles_[0]->setText(is_english_ ? QStringLiteral("Common") : QStringLiteral("常用参数"));
+    section_titles_[1]->setText(is_english_ ? QStringLiteral("Advanced") : QStringLiteral("专业参数"));
+    section_titles_[2]->setText(is_english_ ? QStringLiteral("Sensor Config") : QStringLiteral("传感器配置"));
+    section_titles_[3]->setText(is_english_ ? QStringLiteral("Calibration A0-A7") : QStringLiteral("校准系数 A0-A7"));
+    section_titles_[4]->setText(is_english_ ? QStringLiteral("General") : QStringLiteral("通用设置"));
     if (common_.address_label_text) common_.address_label_text->setText(is_english_ ? QStringLiteral("RS485 address") : QStringLiteral("设置温控器485站号"));
     if (common_.rs485_baud_label_text) common_.rs485_baud_label_text->setText(is_english_ ? QStringLiteral("RS485 baud") : QStringLiteral("设置485串口波特率"));
     if (common_.overtemp_output_label_text) common_.overtemp_output_label_text->setText(is_english_ ? QStringLiteral("Over-temp output") : QStringLiteral("过温输出模式"));
@@ -3419,18 +2301,6 @@ void TemperatureControllerPanel::updateChannelTexts()
         common_.factory_reset_button->setText(is_english_ ? QStringLiteral("Factory Reset") : QStringLiteral("恢复出厂设置"));
         common_.factory_reset_button->setIcon(VaporView::Ground::Widgets::temperatureActionIcon(QStringLiteral("rotate-ccw")));
     }
-    if (common_.common_params_button)
-    {
-        common_.common_params_button->setText(is_english_ ? QStringLiteral("Common") : QStringLiteral("常用参数"));
-    }
-    if (common_.advanced_params_button)
-    {
-        common_.advanced_params_button->setText(is_english_ ? QStringLiteral("Advanced") : QStringLiteral("专业参数"));
-    }
-    if (common_.sensor_config_button)
-    {
-        common_.sensor_config_button->setText(is_english_ ? QStringLiteral("Sensor Config") : QStringLiteral("传感器配置"));
-    }
     if (common_.overtemp_output_combo)
     {
         const QSignalBlocker blocker(common_.overtemp_output_combo);
@@ -3439,30 +2309,6 @@ void TemperatureControllerPanel::updateChannelTexts()
     }
     for (ChannelWidgets& channel : channels_)
     {
-        if (channel.common_params_button)
-        {
-            channel.common_params_button->setText(is_english_ ? QStringLiteral("Common") : QStringLiteral("常用参数"));
-        }
-        if (channel.advanced_params_button)
-        {
-            channel.advanced_params_button->setText(is_english_ ? QStringLiteral("Advanced") : QStringLiteral("专业参数"));
-        }
-        if (channel.sensor_config_button)
-        {
-            channel.sensor_config_button->setText(is_english_ ? QStringLiteral("Sensor Config") : QStringLiteral("传感器配置"));
-        }
-        if (auto *drawer = static_cast<CalibrationSideDrawer *>(channel.sensor_calibration_drawer))
-        {
-            drawer->setHandleText(is_english_
-                ? QStringLiteral("Cal\nA0\nA7")
-                : QStringLiteral("校\n准\n系\n数\nA0\nA7"));
-            drawer->setToolTip(is_english_
-                ? QStringLiteral("Expand calibration coefficients A0-A7")
-                : QStringLiteral("展开校准系数 A0-A7"));
-            drawer->setAccessibleName(is_english_
-                ? QStringLiteral("Calibration coefficients A0-A7")
-                : QStringLiteral("校准系数 A0-A7"));
-        }
         if (channel.target_label_text) channel.target_label_text->setText(is_english_ ? QStringLiteral("Target Temp (°C)") : QStringLiteral("目标温度(°C)"));
         if (channel.enable_label_text) channel.enable_label_text->setText(is_english_ ? QStringLiteral("Output Enable") : QStringLiteral("输出使能"));
         if (channel.mode_label_text) channel.mode_label_text->setText(is_english_ ? QStringLiteral("Output Mode") : QStringLiteral("输出模式"));

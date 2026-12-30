@@ -1036,9 +1036,6 @@ vaporview_add_test(NAME home_three_column_layout_test
 vaporview_add_test(NAME home_epsilon_maximize_test
     COMMAND main_window_layout_test --home-epsilon-maximize-only
 )
-vaporview_add_test(NAME home_motion_width_layout_test
-    COMMAND main_window_layout_test --home-motion-width-only
-)
 vaporview_add_test(NAME input_arrow_style_test
     COMMAND main_window_layout_test --input-arrows-only
 )
@@ -1075,7 +1072,6 @@ target_link_libraries(device_config_layout_test PRIVATE vaporview_main_window Qt
 add_dependencies(device_config_layout_test VaporViewRuntimeResources)
 vaporview_add_test(NAME device_config_layout_test COMMAND device_config_layout_test)
 vaporview_add_test(NAME h300_config_layout_test COMMAND device_config_layout_test --h300-config)
-vaporview_add_test(NAME device_config_motion_layout_test COMMAND device_config_layout_test --motion-width-only)
 vaporview_add_test(NAME device_config_popup_test COMMAND device_config_layout_test --device-popups-only)
 vaporview_add_test(NAME device_config_dark_popup_test COMMAND device_config_layout_test --device-popups-only --dark-popups)
 
@@ -1659,7 +1655,6 @@ set(VAPORVIEW_SLOW_UI_TESTS
     home_appearance_layout_test
     home_maximum_value_widths_test
     home_three_column_layout_test
-    home_motion_width_layout_test
     input_arrow_style_test
     combination_navigation_page_test
     combination_navigation_appearance_test
@@ -1716,7 +1711,6 @@ set_property(TEST home_overview_language_layout_test APPEND PROPERTY LABELS main
 set_property(TEST home_appearance_layout_test APPEND PROPERTY LABELS main-window layout)
 set_property(TEST home_maximum_value_widths_test APPEND PROPERTY LABELS main-window layout)
 set_property(TEST home_three_column_layout_test APPEND PROPERTY LABELS main-window layout)
-set_property(TEST home_motion_width_layout_test APPEND PROPERTY LABELS main-window layout)
 set_property(TEST input_arrow_style_test APPEND PROPERTY LABELS main-window layout)
 set_property(TEST combination_navigation_page_test combination_navigation_appearance_test
     APPEND PROPERTY LABELS main-window layout)
@@ -1840,31 +1834,6 @@ add_executable(water_calibration_joint_test water_calibration_joint_test.cpp)
 target_link_libraries(water_calibration_joint_test PRIVATE vaporview_water_calibration_ui)
 vaporview_add_test(NAME water_calibration_joint_test COMMAND water_calibration_joint_test)
 set_tests_properties(water_calibration_joint_test PROPERTIES LABELS "integration;ui;calibration;e2e;session" TIMEOUT 90)
-
-add_library(emfwc3_fake_sdk SHARED emfwc3_fake_sdk.cpp)
-set_target_properties(emfwc3_fake_sdk PROPERTIES
-    OUTPUT_NAME LB_Control_Library_x64
-    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/emfwc3_test_sdk"
-    LIBRARY_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/emfwc3_test_sdk")
-foreach(config DEBUG RELEASE RELWITHDEBINFO MINSIZEREL)
-    set_target_properties(emfwc3_fake_sdk PROPERTIES
-        RUNTIME_OUTPUT_DIRECTORY_${config} "${CMAKE_CURRENT_BINARY_DIR}/emfwc3_test_sdk")
-endforeach()
-if(WIN32)
-    add_custom_command(TARGET emfwc3_fake_sdk POST_BUILD
-        COMMAND ${CMAKE_COMMAND} -E copy_if_different $<TARGET_FILE:emfwc3_fake_sdk> $<TARGET_FILE_DIR:emfwc3_fake_sdk>/lubonCore.dll
-        COMMAND ${CMAKE_COMMAND} -E copy_if_different $<TARGET_FILE:emfwc3_fake_sdk> $<TARGET_FILE_DIR:emfwc3_fake_sdk>/libusb-1.0.dll)
-endif()
-add_executable(emfwc3_session_test emfwc3_session_test.cpp)
-target_link_libraries(emfwc3_session_test PRIVATE vaporview_ground_motion)
-add_dependencies(emfwc3_session_test emfwc3_fake_sdk)
-vaporview_add_test(NAME emfwc3_session_test COMMAND emfwc3_session_test $<TARGET_FILE_DIR:emfwc3_fake_sdk>)
-set_tests_properties(emfwc3_session_test PROPERTIES LABELS "fast;unit;motion" TIMEOUT 45)
-add_executable(emfwc3_ui_test emfwc3_ui_test.cpp)
-target_link_libraries(emfwc3_ui_test PRIVATE vaporview_main_window vaporview_ground_motion)
-add_dependencies(emfwc3_ui_test emfwc3_fake_sdk VaporViewRuntimeResources)
-vaporview_add_test(NAME emfwc3_ui_test COMMAND emfwc3_ui_test $<TARGET_FILE_DIR:emfwc3_fake_sdk>)
-set_tests_properties(emfwc3_ui_test PROPERTIES LABELS "integration;ui;motion" TIMEOUT 90)
 
 add_executable(gateway_offline_queue_test gateway_offline_queue_test.cpp)
 target_link_libraries(gateway_offline_queue_test PRIVATE vaporview_ground_gateway)

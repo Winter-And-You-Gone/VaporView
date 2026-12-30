@@ -166,7 +166,6 @@ void MainWindow::resetReplayDisplays(bool replay)
             invalidateFpgaMeasurements();
         }
         updateUiTestModeUi();
-        if (replay && state_->motion_page_) state_->motion_page_->session()->setUiTestScenario(true, true);
     }
     if (replay) state_->fpga_page_->setUiTestState(false);
     state_->current_epsilon_ = {};

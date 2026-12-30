@@ -10,7 +10,6 @@
 #include "IndependentCalibrationFixture.h"
 #include "ground/main/MainWindow.h"
 #include "ground/main/GroundMainWindowState.h"
-#include "ground/motion/MotionControlPage.h"
 #include "ground/widgets/FpgaControlPage.h"
 #include "ground/widgets/Ai8TemperatureControllerPanel.h"
 #include "ground/devices/Ai8DeviceSession.h"
@@ -546,6 +545,17 @@ static void verifyCardMargins(MainWindow &window,FpgaControlPage *page,int scale
             }
             if(tab==0) {
                 auto *capture=page->findChild<QLabel*>("fpgaCaptureStatus")->parentWidget();
+                auto *trigger=page->findChild<QCheckBox*>("fpgaWaveformTrigger");
+                require(trigger && trigger->isVisible(), "sampling shows waveform alignment");
+                auto *captureCard=capture->parentWidget();
+                auto *triggerCard=trigger->parentWidget()->parentWidget();
+                const QRect left(captureCard->mapTo(stack,QPoint()),captureCard->size());
+                const QRect right(triggerCard->mapTo(stack,QPoint()),triggerCard->size());
+                require(left.left()==homeRect.left() && right.right()==homeRect.right() &&
+                        left.right()<right.left() && left.top()==right.top(),
+                        "wide sampling places acquisition and trigger side by side within home margins");
+                channelCards.append(captureCard);
+                channelCards.append(triggerCard);
                 for(const auto *name:{"fpgaAcquisitionStart","fpgaAcquisitionStop","fpgaRawStart","fpgaRawStop"}) {
                     auto *button=page->findChild<QAbstractButton*>(name);const QRect rect(button->mapTo(capture,QPoint()),button->size());
                     require(capture->rect().contains(rect),"primary acquisition controls stay together");
@@ -553,6 +563,11 @@ static void verifyCardMargins(MainWindow &window,FpgaControlPage *page,int scale
                 }
             }
             if(channelSettings&&parameterTab==0) {
+                require(!page->findChild<QAbstractButton*>("fpga0MoreParameters"), "WMS has no collapse toggle");
+                for (const auto *name : {"fpga0DacControl", "fpga0DacGain", "fpga0DacOffset", "fpgaRegister302c"}) {
+                    auto *field=page->findChild<QWidget*>(name);
+                    require(field && field->isVisible(), "additional DAC parameters and readbacks stay expanded");
+                }
                 auto *row = page->findChild<QHBoxLayout*>("fpgaWmsChannels");
                 for (int channel = 0; channel < row->count(); ++channel) {
                     auto *card = row->itemAt(channel)->widget();
@@ -1123,20 +1138,17 @@ static void remoteHomeActions()
         const bool wasVisible = window.isVisible();
         window.show();
         auto& state = MainWindowRtcmTestAccess::state(window);
-        auto *columnLayout = qobject_cast<QBoxLayout*>(state.home_sensor_column_->layout());
-        require(columnLayout, "navigation and motion share a responsive layout");
+        require(!window.findChild<QWidget *>("homeMotionCard"), "home has no filter wheel card");
         for (const QSize size : {QSize(2500, 1200), QSize(1100, 850), QSize(2500, 1200)}) {
             window.resize(size); processFor(150);
             const bool environmentOnTop = state.home_overview_splitter_->indexOf(state.env_group_) >= 0;
-            if (size.width() == 2500) {
-                require(environmentOnTop && columnLayout->direction() == QBoxLayout::LeftToRight,
-                        "wide home places navigation and motion on the same row");
-                require(state.epsilon_group_->geometry().right() < state.home_motion_card_->geometry().left(),
-                        "navigation and motion do not overlap");
-            } else {
-                require(columnLayout->direction() == QBoxLayout::TopToBottom,
-                        "narrow home restores navigation and motion stacking");
-            }
+            if (size.width() == 2500)
+                require(environmentOnTop, "wide home places environment in the overview");
+            require(state.epsilon_group_->isVisible() && state.env_group_->isVisible(),
+                    "navigation and environment remain visible after resizing");
+            const QRect nav(state.epsilon_group_->mapTo(&window, QPoint()), state.epsilon_group_->size());
+            const QRect env(state.env_group_->mapTo(&window, QPoint()), state.env_group_->size());
+            require(!nav.intersects(env), "navigation and environment do not overlap");
         }
         window.resize(original);
         if (!wasVisible) window.hide();
@@ -1367,15 +1379,13 @@ static void simulatorRefreshBudget()
             backend->setCurrentIndex(backend->findData("simulator"));
         }
         window.show();
-        auto *filterWheel = MainWindowRtcmTestAccess::state(window).motion_page_->session();
-        if (uiTest) filterWheel->disconnectDevice();
         require(QMetaObject::invokeMethod(&window, "onConnectClicked", Qt::DirectConnection),
                 "refresh budget connects all simulated devices");
         auto *grid = window.findChild<QWidget *>("homeOverviewDeviceGrid");
         auto actions = grid->findChildren<QToolButton *>("homeDeviceActionButton");
-        if (uiTest) require(filterWheel->state().connected, "connect all also starts the independent simulated EM-FWC3");
-        actions.removeAll(MainWindowRtcmTestAccess::state(window).home_motion_action_btn_);
-        require(actions.size() == 7, "seven FPGA actions remain alongside the independent EM-FWC3");
+        require(actions.size() == 7, "connect all exposes exactly seven device actions");
+        for (auto *action : actions)
+            require(!action->property("motionDeviceAction").toBool(), "no motor action in the device grid");
         const bool connected=waitUntil([&] {
             return std::all_of(actions.cbegin(), actions.cend(), [](auto *button) {
                 return button->property("state") == "connected";
@@ -1777,7 +1787,10 @@ static void localSimulatorRouting()
     const auto presets=window.testLocalDeviceConfigSnapshot();
     auto *baud=window.findChild<QComboBox*>("deviceEpsilonBaudComboFpgaEditor");
     check(baud&&!baud->isEnabled(),"local connected sensor locks baud editing");
-    auto *baudAction=homeAction(window,QStringLiteral("组合导航"));baudAction->click();
+    auto *baudAction=homeAction(window,QStringLiteral("组合导航"));
+    check(waitUntil([&]{return baudAction->isEnabled() && baudAction->property("state")=="connected";}),
+        "navigation action is ready after EPSILON parameter readback");
+    baudAction->click();
     check(waitUntil([&]{return baud->isEnabled()&&baudAction->isEnabled();}),"local per-device disconnect enables parameter editing");
     baud->setCurrentText("460800");
     struct RefreshLockObserver : QObject {
@@ -2160,7 +2173,6 @@ static void simulatedMonitorActions()
             && !window.findChild<QAbstractButton*>("temperatureChannelSelectorButton2"),
             "only the in-situ TC1 output is selectable");
     auto capsules=window.findChildren<QLabel*>("homeDeviceStatusCapsule");
-    capsules.removeAll(MainWindowRtcmTestAccess::state(window).home_motion_status_lbl_);
     QList<QObject*> watched;
     struct OutputStateObserver : QObject {
         bool capsuleChanged=false, actionsLocked=false;
@@ -2176,12 +2188,12 @@ static void simulatedMonitorActions()
     require(capsules.size()==7&&waitUntil([&]{
         for(auto *capsule:capsules)if(capsule->property("state")!="connected")return false;
         for(auto *button:window.findChildren<QToolButton*>("homeDeviceActionButton"))
-            if(!button->property("deviceConfigAction").toBool()&&!button->property("motionDeviceAction").toBool()&&!button->isEnabled())return false;
+            if(!button->property("deviceConfigAction").toBool()&&!button->isEnabled())return false;
         return true;
     }),"all seven device capsules are connected before testing RD105 output commands");
     for(auto *capsule:capsules)watched.append(capsule);
     for(auto *button:window.findChildren<QToolButton*>("homeDeviceActionButton"))
-        if(!button->property("deviceConfigAction").toBool()&&!button->property("motionDeviceAction").toBool())watched.append(button);
+        if(!button->property("deviceConfigAction").toBool())watched.append(button);
     for(auto *object:watched)object->installEventFilter(&outputState);
     auto *homeDevice = window.findChild<QAbstractButton*>("tec103OverviewDeviceSwitch");
     require(!homeDevice && !outputs[0]->isHidden(), "Home overview shows one TC1 output switch");
@@ -4187,14 +4199,29 @@ static void tec103PidLayout()
     const int relayIndex = transport->findData("fpga_relay");
     require(relayIndex >= 0, "FPGA relay transport is available");
     transport->setCurrentIndex(relayIndex);
-    auto *pages = page->findChild<QStackedWidget *>("temperatureChannelStack");
-    require(pages, "TEC103 panel stack exists");
+    auto *grid = page->findChild<QWidget *>("temperatureParameterGrid");
+    require(grid && !page->findChild<QWidget *>("temperatureChannelStack") &&
+                !page->findChild<QWidget *>("temperatureCalibrationSideDrawerChannel1"),
+            "TEC103 parameters use one grid without a channel stack or drawer");
     window.resize(1600, 1000);
     window.show();
     stack->setCurrentWidget(page);
     QApplication::setActiveWindow(&window);
 
     auto& state = MainWindowRtcmTestAccess::state(window);
+    const auto checkTitles = [&](const QString &title) {
+        require(waitUntil([&] {
+            return state.temperature_overview_inline_title_lbl_ && state.temperature_controller_inline_title_lbl_ &&
+                    state.temperature_overview_inline_title_lbl_->text() == title &&
+                    state.temperature_controller_inline_title_lbl_->text() == title + QStringLiteral(" ·");
+        }),
+                "overview and parameter page use the same in-situ laser TEC title");
+    };
+    checkTitles(QStringLiteral("原位激光温控"));
+    require(QMetaObject::invokeMethod(&window, "onSwitchLanguage"), "switch TEC titles to English");
+    checkTitles(QStringLiteral("In-situ laser TEC"));
+    require(QMetaObject::invokeMethod(&window, "onSwitchLanguage"), "restore Chinese TEC titles");
+    checkTitles(QStringLiteral("原位激光温控"));
     auto& data = state.current_temperature_controller_;
     const auto saved = data;
     data = {};
@@ -4228,9 +4255,12 @@ static void tec103PidLayout()
 
     const auto checkPidEditors = [&] {
         QCoreApplication::processEvents();
-        require(pages->currentIndex() == 0, "Expected in-situ TEC103 page is visible");
+        const auto cards = grid->findChildren<QFrame *>("temperatureControllerControlsCard", Qt::FindDirectChildrenOnly);
+        require(cards.size() == 5, "TEC103 has five permanent parameter cards");
+        for (auto *card : cards)
+            require(card->isVisible() && grid->rect().contains(card->geometry()), "TEC103 card fits the parameter grid");
         const auto editor = [&](const char *name) {
-            return pages->currentWidget()->findChild<QWidget *>(QString::fromLatin1(name).arg(1));
+            return grid->findChild<QWidget *>(QString::fromLatin1(name).arg(1));
         };
         auto *p = qobject_cast<QSpinBox *>(editor("temperaturePidKpSpinChannel%1"));
         require(p && p->isVisible(), "TEC103 P editor is visible");
@@ -4252,10 +4282,10 @@ static void tec103PidLayout()
         {
             const QRect editorRect(maxOutput->mapTo(ancestor, QPoint()), maxOutput->size());
             const bool controlsCard = ancestor->objectName() == QStringLiteral("temperatureControllerControlsCard");
-            if (controlsCard || ancestor == common || qobject_cast<QStackedWidget *>(ancestor))
+            if (controlsCard || ancestor == common || ancestor == grid)
             {
                 const QRect bounds = controlsCard ? ancestor->rect().adjusted(0, 0, 0, -2) : ancestor->rect();
-                require(bounds.contains(editorRect), "The maximum output editor is fully visible inside the card and stacks");
+                require(bounds.contains(editorRect), "The maximum output editor is fully visible inside the card and grid");
             }
         }
         auto *mode = page->findChild<QComboBox *>("temperatureControllerModeCombo");

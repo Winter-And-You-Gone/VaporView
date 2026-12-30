@@ -81,8 +81,8 @@ void MainWindow::loadModernStyleSheet()
             "QToolBar QToolButton:disabled { color: @vv-text; }"
             "QStatusBar { background-color: @vv-surface; border-top: 1px solid @vv-border; padding: 4px 12px; color: @vv-text; font-size: 14px; }"
             "QGroupBox { background-color: @vv-surface; border: 1px solid @vv-border; border-top: 40px solid @vv-surface; border-radius: 8px; margin-top: 0px; padding: 8px 8px 8px 8px; font-size: 15px; font-weight: bold; color: @vv-text; }"
-            "QGroupBox#sensorGroupBox, QGroupBox#homeMotionCard, QGroupBox#deviceRemoteSkyConfigCard { margin-top: 0px; background-color: @vv-surface; border: 1px solid @vv-border; border-radius: 8px; padding: 0px 0px 0px 0px; }"
-            "QGroupBox#sensorGroupBox::title, QGroupBox#homeMotionCard::title, QGroupBox#deviceRemoteSkyConfigCard::title { color: transparent; height: 0px; margin: 0px; padding: 0px; }"
+            "QGroupBox#sensorGroupBox, QGroupBox#deviceRemoteSkyConfigCard { margin-top: 0px; background-color: @vv-surface; border: 1px solid @vv-border; border-radius: 8px; padding: 0px 0px 0px 0px; }"
+            "QGroupBox#sensorGroupBox::title, QGroupBox#deviceRemoteSkyConfigCard::title { color: transparent; height: 0px; margin: 0px; padding: 0px; }"
             "QWidget#tcpWaveCardOutline { background-color: transparent; border: 1px solid @vv-border; border-radius: 8px; }"
             "QGroupBox#sensorRowContainer { margin-top: 0px; background-color: transparent; border: none; border-radius: 0px; padding: 0px 0px 0px 0px; }"
             "QFrame#logPanelFrame { background-color: @vv-surface; border: 1px solid @vv-border; border-radius: 8px; }"
@@ -266,8 +266,8 @@ void MainWindow::loadModernStyleSheet()
             "TemperatureControllerPanel QPushButton[temperatureChannelSubSelector=\"true\"]:!checked:hover { background-color: @vv-primary-subtle; color: @vv-primary-hover; }"
             "TemperatureControllerPanel QPushButton[temperatureOutputEnableSwitch=\"true\"] { background-color: transparent; border: none; padding: 0px; margin: 0px; min-width: 106px; max-width: 106px; min-height: 34px; max-height: 34px; outline: none; }"
             "QToolTip { background-color: rgb(45, 45, 45); color: #FFFFFF; border: 1px solid #474747; border-radius: 13px; padding: 8px 16px; font-size: 16px; }"
-            "QGroupBox#sensorGroupBox[vaporViewTopLevelCard=\"true\"], QGroupBox#homeMotionCard[vaporViewTopLevelCard=\"true\"], QGroupBox#deviceRemoteSkyConfigCard[vaporViewTopLevelCard=\"true\"], QFrame#epsilonSectionCard[vaporViewTopLevelCard=\"true\"], QFrame#recordingStatusCard[vaporViewTopLevelCard=\"true\"], QFrame#logPanelFrame[vaporViewTopLevelCard=\"true\"], QFrame[vaporViewTopLevelCard=\"true\"] { background-color: @vv-surface-raised; border: 1px solid rgba(0, 0, 0, 0.04); border-radius: 12px; }"
-            "QGroupBox#sensorGroupBox[vaporViewTopLevelCard=\"true\"] > QWidget#sectionTitleBar, QGroupBox#homeMotionCard[vaporViewTopLevelCard=\"true\"] > QWidget#sectionTitleBar, QGroupBox#deviceRemoteSkyConfigCard[vaporViewTopLevelCard=\"true\"] > QWidget#sectionTitleBar, QGroupBox#sensorGroupBox[vaporViewTopLevelCard=\"true\"] > QWidget#environmentSectionTitleBar, QGroupBox#sensorGroupBox[vaporViewTopLevelCard=\"true\"] > TcpWavePanel > QWidget#sectionTitleBar, QFrame#epsilonSectionCard[vaporViewTopLevelCard=\"true\"] > QWidget#sectionTitleBar, QFrame#deviceMotionCard[vaporViewTopLevelCard=\"true\"] > QWidget#sectionTitleBar, QFrame#h300ConfigPanel[vaporViewTopLevelCard=\"true\"] > QWidget#sectionTitleBar, QFrame#recordingStatusCard[vaporViewTopLevelCard=\"true\"] > QWidget#sectionTitleBar, QFrame#logPanelFrame[vaporViewTopLevelCard=\"true\"] > QWidget#sectionTitleBar { background-color: @vv-surface-raised; border-top-left-radius: 11px; border-top-right-radius: 11px; }"
+            "QGroupBox#sensorGroupBox[vaporViewTopLevelCard=\"true\"], QGroupBox#deviceRemoteSkyConfigCard[vaporViewTopLevelCard=\"true\"], QFrame#epsilonSectionCard[vaporViewTopLevelCard=\"true\"], QFrame#recordingStatusCard[vaporViewTopLevelCard=\"true\"], QFrame#logPanelFrame[vaporViewTopLevelCard=\"true\"], QFrame[vaporViewTopLevelCard=\"true\"] { background-color: @vv-surface-raised; border: 1px solid rgba(0, 0, 0, 0.04); border-radius: 12px; }"
+            "QGroupBox#sensorGroupBox[vaporViewTopLevelCard=\"true\"] > QWidget#sectionTitleBar, QGroupBox#deviceRemoteSkyConfigCard[vaporViewTopLevelCard=\"true\"] > QWidget#sectionTitleBar, QGroupBox#sensorGroupBox[vaporViewTopLevelCard=\"true\"] > QWidget#environmentSectionTitleBar, QGroupBox#sensorGroupBox[vaporViewTopLevelCard=\"true\"] > TcpWavePanel > QWidget#sectionTitleBar, QFrame#epsilonSectionCard[vaporViewTopLevelCard=\"true\"] > QWidget#sectionTitleBar, QFrame#h300ConfigPanel[vaporViewTopLevelCard=\"true\"] > QWidget#sectionTitleBar, QFrame#recordingStatusCard[vaporViewTopLevelCard=\"true\"] > QWidget#sectionTitleBar, QFrame#logPanelFrame[vaporViewTopLevelCard=\"true\"] > QWidget#sectionTitleBar { background-color: @vv-surface-raised; border-top-left-radius: 11px; border-top-right-radius: 11px; }"
             "QFrame#recordingStatusCard[vaporViewTopLevelCard=\"true\"] > QWidget#recordingStatusBody { background-color: @vv-surface-raised; border-bottom-left-radius: 11px; border-bottom-right-radius: 11px; }";
     }
 
@@ -682,17 +682,6 @@ void MainWindow::updateAppSidebarButtonTexts()
                     state_->is_english_ ? QStringLiteral("Waves") : QString());
     applyButtonText(state_->home_nav_btn_, state_->is_english_ ? QStringLiteral("Home") : QStringLiteral("首页"));
     applyButtonText(state_->temperature_nav_btn_, state_->is_english_ ? QStringLiteral("Thermal") : QStringLiteral("温控"));
-    if (state_->device_config_.motion_title_lbl)
-        state_->device_config_.motion_title_lbl->setText(state_->is_english_
-            ? QStringLiteral("Motion control") : QStringLiteral("运动控制"));
-    if (state_->motion_page_) state_->motion_page_->setLanguage(state_->is_english_);
-    if (state_->home_motion_panel_) {
-        state_->home_motion_panel_->setLanguage(state_->is_english_);
-        auto *card = state_->home_motion_card_->findChild<QWidget *>(QStringLiteral("homeEmMotorCard"));
-        if (auto *title = card->findChild<QLabel *>(QStringLiteral("epsilonSectionLabel"))) {
-            title->setText(state_->is_english_ ? QStringLiteral("Attenuator\nmotor") : QStringLiteral("衰\n减\n片\n电\n机"));
-        }
-    }
     applyButtonText(state_->rtk_config_nav_btn_, state_->is_english_ ? QStringLiteral("Combination Navigation") : QStringLiteral("组合导航"),
                     state_->is_english_ ? QStringLiteral("Nav") : QString());
     applyButtonText(state_->device_config_nav_btn_, state_->is_english_ ? QStringLiteral("Device") : QStringLiteral("设备配置"));
@@ -1273,8 +1262,9 @@ void MainWindow::updateResponsiveHomeLayout()
                 (sizes.at(0) < leftMinimum || sizes.at(1) < rightMinimum);
             if (environmentInOverview)
             {
-                // Keep the device card compact; share surplus width between the other columns.
-                const int leftWidth = leftMinimum;
+                // A second column of rate pills saves several rows when the viewport permits it.
+                const int leftWidth = bt982 ? std::clamp(availableWidth - rightMinimum - environmentMinimumWidth,
+                    leftMinimum, std::max(leftMinimum, scalePixels(402))) : leftMinimum;
                 const int remainingMinimum = rightMinimum + environmentMinimumWidth;
                 const int rightWidth = qRound((availableWidth - leftWidth) *
                     (double(rightMinimum) / remainingMinimum));
@@ -1300,23 +1290,20 @@ void MainWindow::updateResponsiveHomeLayout()
                 state_->home_overview_splitter_->setProperty(kHomeOverviewSplitterInitializedProperty, true);
             }
         }
-        // On BT the three-row GNSS summary fits below the TEC. When environment
-        // also fits above, bring the wheel controls up and retire the empty row.
+        // BT fits between the TEC and the internal sensors. EPSILON keeps
+        // its full-width diagnostic panel below the overview.
         auto *middle = state_->home_temperature_overview_column_;
-        auto *sensors = static_cast<QBoxLayout *>(state_->home_sensor_column_->layout());
-        const bool moveMotion = bt982 && environmentInOverview;
-        const auto place = [&](QGroupBox *card, bool above, int index) {
-            if ((card->parentWidget() == middle) == above) return;
-            card->setMinimumWidth(0);
-            if (above) middle->layout()->addWidget(card);
-            else sensors->insertWidget(index, card, index);
-            card->show();
+        if ((state_->epsilon_group_->parentWidget() == middle) != bt982)
+        {
+            state_->epsilon_group_->setMinimumWidth(0);
+            if (bt982) static_cast<QVBoxLayout *>(middle->layout())->insertWidget(1, state_->epsilon_group_);
+            else state_->home_sensor_column_->layout()->addWidget(state_->epsilon_group_);
+            state_->epsilon_group_->show();
             environmentRowChanged = true;
-        };
-        place(state_->epsilon_group_, bt982, 0);
-        place(state_->home_motion_card_, moveMotion, 1);
-        state_->data_group_->setVisible(!moveMotion);
-        state_->home_data_resize_handle_->setVisible(!moveMotion);
+        }
+        state_->home_sensor_column_->setVisible(!bt982);
+        state_->data_group_->setVisible(!bt982 || !environmentInOverview);
+        state_->home_data_resize_handle_->setVisible(!bt982 || !environmentInOverview);
         const bool temperatureContentGrew = !bt982 && state_->internal_environment_group_ &&
             state_->internal_environment_group_->minimumHeight() <
                 std::max(state_->internal_environment_group_->sizeHint().height(),
@@ -1334,12 +1321,7 @@ void MainWindow::updateResponsiveHomeLayout()
         ? state_->epsilon_panel_->preferredWrappedWidth() + epsilonGroupMargins.left() + epsilonGroupMargins.right()
         : (state_->epsilon_group_ ? state_->epsilon_group_->minimumSizeHint().width() : 0);
     const int epsilonMinimumWidth = !bt982 && state_->epsilon_group_ ? state_->epsilon_group_->minimumSizeHint().width() : 0;
-    const int motionMinimumWidth = state_->home_motion_card_
-        ? std::max(state_->home_motion_card_->minimumWidth(),
-                   state_->home_motion_card_->minimumSizeHint().width()) : 0;
-    const int navigationMinimumWidth = std::max(compactEpsilonContentWidth, epsilonMinimumWidth);
-    const int compactEpsilonMinimumWidth = std::max(navigationMinimumWidth, motionMinimumWidth);
-    state_->home_navigation_motion_content_width_ = navigationMinimumWidth + motionMinimumWidth;
+    const int compactEpsilonMinimumWidth = std::max(compactEpsilonContentWidth, epsilonMinimumWidth);
     const int compactEpsilonTargetWidth = std::max(compactEpsilonMinimumWidth,
                                                     compactEpsilonContentWidth + scalePixels(16));
     const int environmentMinimumWidth = state_->env_group_
@@ -1365,20 +1347,6 @@ void MainWindow::updateResponsiveHomeLayout()
         sensorAvailableWidth > 0 &&
         sensorAvailableWidth >= compactEpsilonMinimumWidth + sensorCardGap + environmentMinimumWidth;
     const bool stackSensorCards = !environmentInOverview && !compactCardsFitSideBySide;
-    auto *navigationMotionLayout = state_->home_sensor_column_
-        ? qobject_cast<QBoxLayout *>(state_->home_sensor_column_->layout()) : nullptr;
-    const int navigationMotionGap = navigationMotionLayout ? std::max(0, navigationMotionLayout->spacing()) : 0;
-    const bool navigationMotionSideBySide = !bt982 && environmentInOverview &&
-        sensorAvailableWidth >= state_->home_navigation_motion_content_width_ + navigationMotionGap;
-    if (navigationMotionLayout) {
-        // Reserve the two status panels' width before sharing the remaining
-        // space. A previously stacked grid has a narrower minimum size hint.
-        state_->epsilon_group_->setMinimumWidth(navigationMotionSideBySide ? compactEpsilonContentWidth : 0);
-        navigationMotionLayout->setDirection(navigationMotionSideBySide ? QBoxLayout::LeftToRight : QBoxLayout::TopToBottom);
-        navigationMotionLayout->setStretch(0, navigationMotionSideBySide ? 1 : 0);
-        navigationMotionLayout->invalidate();
-    }
-
     const Qt::Orientation sensorOrientation =
         stackSensorCards ? Qt::Vertical : Qt::Horizontal;
     if (sensorCardSplitter->orientation() != sensorOrientation)
@@ -1424,7 +1392,7 @@ void MainWindow::updateResponsiveHomeLayout()
             ? QWIDGETSIZE_MAX : state_->env_group_->minimumHeight());
         state_->env_group_->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
     }
-    if (!environmentInOverview && !stackSensorCards && sensorAvailableWidth > sensorCardGap)
+    if (!bt982 && !environmentInOverview && !stackSensorCards && sensorAvailableWidth > sensorCardGap)
     {
         const bool userResized = sensorCardSplitter
             ->property(kHomeSensorSplitterUserResizedProperty)
@@ -1464,7 +1432,6 @@ void MainWindow::updateResponsiveHomeLayout()
     };
 
     clearFixedHeight(state_->epsilon_group_);
-    clearFixedHeight(state_->home_motion_card_);
     clearFixedHeight(state_->home_sensor_column_);
     clearFixedHeight(state_->sensor_row_widget_);
     if (!preserveDataCardHeight)
@@ -1479,17 +1446,10 @@ void MainWindow::updateResponsiveHomeLayout()
 
     // Splitter changes can wrap the child controls without another window resize.
     VaporView::activateLayoutChain(state_->epsilon_panel_);
-    if (state_->home_motion_panel_) state_->home_motion_panel_->updateControlsLayout();
-    VaporView::activateLayoutChain(state_->home_motion_panel_);
     if (bt982) updateConfigCardHeightForSourceMode();
     const int epsilonHeight = bt982 ? 0 : contentHeightFor(state_->epsilon_group_);
     state_->epsilon_content_height_ = epsilonHeight;
-    const int motionHeight = contentHeightFor(state_->home_motion_card_);
-    if (state_->home_motion_card_)
-        state_->home_motion_card_->setProperty("homeMotionContentHeight", motionHeight);
-    const int sensorColumnHeight = bt982 ? motionHeight : navigationMotionSideBySide ? std::max(epsilonHeight, motionHeight) : epsilonHeight + std::max(0, motionHeight) +
-        (state_->home_sensor_column_ && state_->home_sensor_column_->layout()
-             ? state_->home_sensor_column_->layout()->spacing() : 0);
+    const int sensorColumnHeight = epsilonHeight;
     const int envHeight = !environmentInOverview && state_->env_group_
         ? state_->env_group_->minimumHeight() : 0;
     int targetHeight = std::max(sensorColumnHeight, envHeight);
@@ -1665,8 +1625,6 @@ void MainWindow::applyStyleConfiguration()
 {
     if (state_->fpga_page_) state_->fpga_page_->setTheme(state_->dark_theme_enabled_, state_->font_scale_percent_);
     if (state_->water_calibration_page_) state_->water_calibration_page_->setTheme(state_->dark_theme_enabled_, state_->font_scale_percent_);
-    if (state_->motion_page_) state_->motion_page_->setTheme(state_->dark_theme_enabled_, state_->font_scale_percent_);
-    if (state_->home_motion_panel_) state_->home_motion_panel_->setTheme(state_->dark_theme_enabled_, state_->font_scale_percent_);
     QFont appFont = qApp->font();
     appFont.setPointSizeF(state_->base_font_point_size_ * state_->font_scale_percent_ / 100.0);
     qApp->setPalette(appThemePalette(state_->dark_theme_enabled_));

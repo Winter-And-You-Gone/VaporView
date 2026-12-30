@@ -8,8 +8,6 @@
 
 主侧栏“水汽定标”支持 FPGA 峰值导入、线性验证模型拟合、参数历史版本和可追溯初始浓度。正式算法及温压补偿待确认事项见[实现与待补全清单](docs/water_calibration.md)。
 
-首页和设备配置中的“运动控制”支持独立衰减片控制器 EM-FWC3 的三路电机定位、步进、回零、连续运动与停止。设备通过本机 USB 虚拟串口独立连接，FPGA 中转或远端采集模式下仍保持直连；配置入口、可选 SDK 部署与验证说明见 [EM-FWC3 接入说明](docs/emfwc3.md)。
-
 FPGA 模式默认使用 BT982-K2 组合导航，支持环境采集和 PPS/UTC 状态。激光温控仅接一台 TEC103，使用 LC0 GPIO TTL（38400/8N1），访问内部 TC1。接线与 ASCII 协议见 [TEC103 接入说明](docs/tec103_gpio.md)。
 
 ### 依赖
@@ -422,7 +420,9 @@ Qt `SerialPort` 模块当前用于枚举可用串口；实际采集读写使用�
 
 ### 组合导航：BT982-K2（默认）
 
-FPGA 组合导航使用源地址 `0x42`。`navigationDevice=1` 选择 BT982-K2，也是未指定时的默认值；需要 EPSILON 时显式选择 `navigationDevice=0`。原有 EPSILON 串口直连方式保留。下表中的 `0x42` 是 EPSILON 协议包 ID，不是 FPGA 源地址。
+FPGA 组合导航使用源地址 `0x42`。`navigationDevice=1` 选择 BT982-K2，也是未指定时的默认值；需要 EPSILON 时显式选择 `navigationDevice=0`。原有 EPSILON 串口直连方式保留。BT982-K2 使用单页显示接收机状态与差分服务。首页显示位置、卫星数、定位解、HDOP、真航向和 UTC；导航页还显示差分龄期、地速和地面航迹角。真航向来自双天线，不使用地面航迹角代替。字段缺失或过期时显示 `--`，报文要求见[导航设备说明](docs/fpga_ui_capabilities.md#组合导航设备)。
+
+下表中的 `0x42` 是 EPSILON 协议包 ID，不是 FPGA 源地址。
 
 ### EPSILON 直连与协议兼容
 

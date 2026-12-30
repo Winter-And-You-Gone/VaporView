@@ -166,7 +166,6 @@ inline constexpr int kTemperatureTitlePortChromeWidth = 38;
 inline constexpr int kSerialPortWideChromeWidth = 56;
 inline constexpr int kTemperatureTitlePortMinimumWidth = 144;
 inline constexpr int kTemperatureTitlePortMaximumWidth = 220;
-inline constexpr int kHomeMotionPortMinimumWidth = 120;
 inline constexpr int kTemperatureControllerInputWidth = 112;
 inline constexpr int kTemperatureControllerWideInputWidth = 138;
 inline constexpr int kTemperatureControllerRs485BaudWidth = 100;

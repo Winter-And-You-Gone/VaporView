@@ -670,11 +670,6 @@ void MainWindow::updateHomeOverviewTitles()
     if (state_->data_telemetry_summary_source_pill_)
         if (auto *label = state_->data_telemetry_summary_source_pill_->findChild<QLabel *>("telemetrySummarySourcePillNameLabel"))
             label->setVisible(!compact || !state_->is_english_);
-    if (!state_->home_motion_card_) return;
-    if (auto *title = state_->home_motion_card_->findChild<QLabel *>(QStringLiteral("sectionTitleLabel")))
-        title->setText(compact
-            ? (state_->is_english_ ? QStringLiteral("EM-FWC3 Attenuator") : QStringLiteral("EM-FWC3 衰减片电机"))
-            : (state_->is_english_ ? QStringLiteral("Motion Control") : QStringLiteral("运动控制")));
 }
 
 SessionViewerWindow *MainWindow::ensureSessionViewerWindow()
@@ -1708,7 +1703,6 @@ void MainWindow::updateThemedIcons()
     {
         state_->disconnect_btn_->setIcon(createDisconnectIcon());
     }
-    updateHomeMotionDeviceControls(QDateTime::currentMSecsSinceEpoch());
     if (state_->scheduled_recording_action_)
     {
         state_->scheduled_recording_action_->setIcon(createTimerIcon());

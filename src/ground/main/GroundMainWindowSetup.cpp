@@ -77,16 +77,15 @@ private:
 class DeviceCardsLayoutController final : public QObject
 {
 public:
-    DeviceCardsLayoutController(QScrollArea *scroll, QGridLayout *layout, QWidget *serial, QWidget *motion,
+    DeviceCardsLayoutController(QScrollArea *scroll, QWidget *serial,
                                 QWidget *summaryBody, std::function<void()> reflowSummary)
-        : QObject(scroll), scroll_(scroll), layout_(layout), serial_(serial), motion_(motion),
+        : QObject(scroll), scroll_(scroll), serial_(serial),
           reflow_summary_(std::move(reflowSummary))
     {
         scroll_->viewport()->installEventFilter(this);
         summaryBody->installEventFilter(this);
         connect(scroll_->verticalScrollBar(), &QScrollBar::rangeChanged, this, [this] { refresh(); });
         serial_->installEventFilter(this);
-        motion_->installEventFilter(this);
     }
 
     void refresh()
@@ -99,7 +98,6 @@ public:
 protected:
     bool eventFilter(QObject *watched, QEvent *event) override
     {
-        if (event->type() == QEvent::Show) layout_->invalidate();
         if (event->type() == QEvent::Show || (event->type() == QEvent::Resize &&
             static_cast<QResizeEvent *>(event)->size().width() != static_cast<QResizeEvent *>(event)->oldSize().width()))
             refresh();
@@ -129,47 +127,14 @@ private:
         for (auto *button : serial_->findChildren<QToolButton *>("homeDeviceActionButton"))
             if (auto *cell = button->parentWidget()->layout()) cell->activate();
         serial_->layout()->activate();
-        arrangeCards();
         scroll_->widget()->layout()->activate();
     }
 
-    void arrangeCards()
-    {
-        // Source-mode transitions temporarily fix the serial card's height.
-        // Release that lock once the transition has settled so scaled or
-        // expanded contents can determine the height of the shared row.
-        if (serial_->maximumHeight() != QWIDGETSIZE_MAX)
-            serial_->setMaximumHeight(QWIDGETSIZE_MAX);
-        if (serial_->minimumHeight() != 0)
-            serial_->setMinimumHeight(0);
-        const auto margins = scroll_->widget()->layout()->contentsMargins();
-        const int available = scroll_->viewport()->width() - margins.left() - margins.right();
-        const int serialWidth = std::max(serial_->minimumSizeHint().width(), serial_->sizeHint().width());
-        const int motionWidth = motion_->minimumSizeHint().width();
-        const bool sideBySide = scroll_->window()->width() >= kCompactWorkspaceWidth &&
-            available >= serialWidth + layout_->horizontalSpacing() + motionWidth;
-        if (sideBySide == side_by_side_ && initialized_) return;
-        initialized_ = true;
-        side_by_side_ = sideBySide;
-        layout_->removeWidget(serial_);
-        layout_->removeWidget(motion_);
-        serial_->setSizePolicy(QSizePolicy::Expanding, sideBySide ? QSizePolicy::Preferred : QSizePolicy::Fixed);
-        motion_->setSizePolicy(QSizePolicy::Expanding, sideBySide ? QSizePolicy::Preferred : QSizePolicy::Fixed);
-        layout_->addWidget(serial_, 0, 0);
-        layout_->addWidget(motion_, sideBySide ? 0 : 1, sideBySide ? 1 : 0);
-        layout_->setColumnStretch(0, sideBySide ? 1 : 0);
-        layout_->setColumnStretch(1, sideBySide ? 1 : 0);
-        layout_->invalidate();
-    }
     QScrollArea *scroll_;
-    QGridLayout *layout_;
     QWidget *serial_;
-    QWidget *motion_;
     std::function<void()> reflow_summary_;
     bool running_ = false;
     bool pending_ = false;
-    bool initialized_ = false;
-    bool side_by_side_ = false;
 };
 
 class AppSidebarButton final : public QPushButton
@@ -2767,37 +2732,6 @@ void MainWindow::setupCentralWidget()
 
     state_->home_page_ = state_->main_cards_scroll_area_;
     state_->main_page_stack_->addWidget(state_->home_page_);
-    state_->motion_page_ = new VaporView::Ground::Motion::MotionControlPage(state_->main_page_stack_);
-    if (state_->virtual_fpga_port_) state_->motion_page_->setEnabled(false);
-    auto *homeEmMotorCard = state_->home_motion_card_->findChild<QFrame *>(QStringLiteral("homeEmMotorCard"));
-    state_->home_motion_panel_ = new VaporView::Ground::Motion::HomeMotionPanel(
-        state_->motion_page_,
-        state_->home_motion_card_->findChild<QComboBox *>(QStringLiteral("homeMotionChannelCombo")),
-        state_->home_motion_card_->findChild<QComboBox *>(QStringLiteral("homeMotionPort")),
-        state_->home_motion_card_->findChild<QLabel *>(QStringLiteral("homeMotionConnectionState")),
-        homeEmMotorCard);
-    homeEmMotorCard->findChild<QWidget *>(QStringLiteral("homeEmMotorBody"))->layout()->addWidget(state_->home_motion_panel_);
-    connect(state_->home_motion_panel_, &VaporView::Ground::Motion::HomeMotionPanel::openConfigurationRequested,
-            this, [this] { state_->device_config_nav_btn_->click(); });
-    connect(state_->home_motion_panel_, &VaporView::Ground::Motion::HomeMotionPanel::layoutHeightChanged,
-            this, &MainWindow::queueResponsiveHomeLayoutRefresh);
-    connect(state_->motion_page_->session(), &VaporView::Ground::Motion::EmFwc3Session::stateChanged,
-            this, &MainWindow::updateHomeDeviceStatusCapsules);
-    connect(state_->motion_page_, &VaporView::Ground::Motion::MotionControlPage::portChanged,
-            this, [this] { updateHomeDeviceStatusCapsules(); });
-    for (const auto& entry : {std::pair{"emFwc3Connect", false}, std::pair{"emFwc3Disconnect", true}})
-        connect(state_->motion_page_->findChild<QPushButton *>(QString::fromLatin1(entry.first)),
-                &QPushButton::clicked, this, [this, disconnecting = entry.second] {
-                    startHomeMotionDeviceActionSpinner(disconnecting);
-                });
-    updateHomeDeviceStatusCapsules();
-    connect(state_->motion_page_->session(), &VaporView::Ground::Motion::EmFwc3Session::operationFinished,
-            this, [this](const QString& operation, int code, const QString& detail) {
-        publishGroundLog(code == 0 ? VaporView::LogLevel::Info : VaporView::LogLevel::Warning,
-            QStringLiteral("device.motion"), QStringLiteral("emfwc3_operation"),
-            QStringLiteral("EM-FWC3 操作结果：%1，返回码 %2。%3").arg(operation).arg(code).arg(detail),
-            {{QStringLiteral("operation"), operation}, {QStringLiteral("error_code"), code}});
-    });
     setupDeviceConfigPage();
 
     state_->temperature_page_ = new QWidget(this);
@@ -2828,6 +2762,15 @@ void MainWindow::setupCentralWidget()
         [this]() { return topLevelCardShadowSafeRightInset(state_->font_scale_percent_); });
     temperaturePageLayout->addWidget(temperatureScrollArea, 1);
     state_->main_page_stack_->addWidget(state_->temperature_page_);
+    // A hidden page may still have its previous column count. Commit the new
+    // minimum height before the scroll area paints the first visible frame.
+    connect(state_->main_page_stack_, &QStackedWidget::currentChanged, temperatureScrollArea,
+            [this, temperatureScrollArea](int) {
+        if (state_->main_page_stack_->currentWidget() != state_->temperature_page_) return;
+        state_->temperature_controller_panel_->refreshTopControlsLayout();
+        QEvent request(QEvent::LayoutRequest);
+        QCoreApplication::sendEvent(temperatureScrollArea, &request);
+    });
 
     state_->rtk_config_dialog_ = new RtkConfigDialog(state_->main_page_stack_, true);
     state_->rtk_config_dialog_->setRecordingSessionProvider([this] {
@@ -2928,23 +2871,29 @@ void MainWindow::setupCentralWidget()
     const auto updateBtSummary = [this](const CombinationNavigationPage::StatusSnapshot &snapshot) {
         if (!state_->home_bt_summary_ || state_->home_bt_summary_->isHidden()) return;
         const QStringList names = state_->is_english_
-            ? QStringList{"Latitude", "Longitude", "Altitude", "GNSS", "Heading", "UTC"}
-            : QStringList{"纬度", "经度", "海拔", "定位解", "真航向", "UTC"};
+            ? QStringList{"Latitude", "Longitude", "Altitude", "Satellites", "GNSS", "Heading", "UTC", "HDOP"}
+            : QStringList{"纬度", "经度", "海拔", "卫星数", "定位解", "真航向", "UTC", "HDOP"};
         const auto position = [&](double number, int precision, const QString& unit) {
             return snapshot.epsilonDataFresh && snapshot.positionAvailable && std::isfinite(number)
                 ? QString::number(number, 'f', precision) + unit : QString();
         };
         const QStringList values{position(snapshot.latitudeDeg, 8, "°"), position(snapshot.longitudeDeg, 8, "°"),
             position(snapshot.heightM, 3, " m"),
+            snapshot.epsilonDataFresh && snapshot.satelliteCount > 0 && snapshot.satelliteCount <= 99
+                ? QString::number(snapshot.satelliteCount) : QString(),
             snapshot.navigationDataAvailable ? snapshot.gnssFixText : QString(),
             snapshot.trueHeadingAvailable ? QString::number(snapshot.headingDeg, 'f', 2) + "°" : QString(),
-            snapshot.gnssUtc.mid(11)};
+            snapshot.gnssUtc.mid(11),
+            snapshot.epsilonDataFresh && snapshot.hdop > 0 && snapshot.hdop < 9999
+                ? QString::number(snapshot.hdop, 'f', 2) : QString()};
         for (int i = 0; i < values.size(); ++i)
         {
-            state_->home_bt_names_[i]->setText(names[i]);
+            auto *name = state_->home_bt_names_[i];
+            name->setText(names[i]);
+            name->setMinimumWidth(name->fontMetrics().horizontalAdvance(names[i]) + 2);
             auto *label = state_->home_bt_values_[i];
             label->setText(values[i].isEmpty() ? QStringLiteral("--") : values[i]);
-            label->setToolTip(i == 5 ? snapshot.gnssUtc : label->text());
+            label->setToolTip(i == 6 ? snapshot.gnssUtc : label->text());
         }
     };
     state_->combination_navigation_page_->setStatusProvider([this, updateBtSummary]() {
@@ -3036,7 +2985,8 @@ void MainWindow::setupCentralWidget()
             snapshot.navigationDataAvailable = epsilonDataFresh && state_->fpga_epsilon_status_fresh_;
             snapshot.gnssQualityAvailable = snapshot.navigationDataAvailable;
             snapshot.positionAvailable = epsilonDataFresh && state_->fpga_position_valid_ && fresh(state_->fpga_position_time_);
-            snapshot.speedAvailable = epsilonDataFresh && state_->fpga_velocity_valid_ && fresh(state_->fpga_velocity_time_);
+            snapshot.speedAvailable = epsilonDataFresh && state_->fpga_velocity_valid_ && fresh(state_->fpga_velocity_time_) &&
+                std::isfinite(epsilon.vel_n_mps) && std::isfinite(epsilon.vel_e_mps);
             snapshot.attitudeAvailable = epsilonDataFresh && (epsilon.ahrs_attitude_valid || epsilon.euler_orien_valid || epsilon.quat_orien_valid || epsilon.system_state_attitude_valid);
         }
         else
@@ -3157,10 +3107,38 @@ void MainWindow::setupCentralWidget()
                 default: snapshot.gnssFixText = english ? "Valid fix" : "已定位"; break;
                 }
             }
-            // The remote basic frame carries host time, not the receiver's RMC date.
-            if (!useRemoteFieldValidity && epsilonDataFresh && epsilon.gnss_time_valid && epsilon.utc_unix_s > 0)
-                snapshot.gnssUtc = QDateTime::fromSecsSinceEpoch(epsilon.utc_unix_s, QTimeZone::UTC)
-                    .addMSecs(epsilon.utc_microseconds / 1000).toString(QStringLiteral("yyyy-MM-dd HH:mm:ss.zzz"));
+            constexpr double missing = std::numeric_limits<double>::quiet_NaN();
+            snapshot.gnssQualityAvailable = epsilonDataFresh &&
+                (!useRemoteFieldValidity || remoteHasFlag(VaporView::BasicHasGnssQuality));
+            snapshot.satelliteCount = snapshot.gnssQualityAvailable && epsilon.gnss_satellites > 0
+                ? epsilon.gnss_satellites : -1;
+            snapshot.hdop = snapshot.gnssQualityAvailable && epsilon.hdop > 0 ? epsilon.hdop : missing;
+            snapshot.differentialAgeS = snapshot.gnssQualityAvailable ? epsilon.diff_age_s : missing;
+            snapshot.speedAvailable = false;
+            const auto now = std::chrono::steady_clock::now();
+            const auto fresh = [now](auto received) { return now >= received && now - received <= std::chrono::seconds(2); };
+            std::optional<qint64> utcMs;
+            if (useRemoteFieldValidity) {
+                const auto &bt = state_->remote_bt_;
+                if (bt.generation == state_->remote_sky_controller_->linkGeneration()) {
+                    if (fresh(bt.utcReceived)) utcMs = bt.utcMs;
+                    if (fresh(bt.trackReceived)) {
+                        snapshot.speedAvailable = bt.speedMps.has_value();
+                        snapshot.speedMps = bt.speedMps.value_or(missing);
+                        snapshot.courseDeg = bt.courseDeg.value_or(missing);
+                    }
+                }
+            } else if (epsilonDataFresh) {
+                if (epsilon.gnss_time_valid && epsilon.utc_unix_s > 0)
+                    utcMs = qint64(epsilon.utc_unix_s) * 1000 + epsilon.utc_microseconds / 1000;
+                if (state_->fpga_velocity_valid_ && fresh(state_->fpga_velocity_time_)) {
+                    snapshot.speedAvailable = epsilon.gnss_velocity_valid && std::isfinite(epsilon.gnss_speed_mps);
+                    snapshot.speedMps = epsilon.gnss_speed_mps;
+                    snapshot.courseDeg = epsilon.gnss_course_deg;
+                }
+            }
+            if (utcMs) snapshot.gnssUtc = QDateTime::fromMSecsSinceEpoch(*utcMs, QTimeZone::UTC)
+                .toString(QStringLiteral("yyyy-MM-dd HH:mm:ss.zzz"));
             updateBtSummary(snapshot);
             return snapshot;
         }
@@ -4140,37 +4118,8 @@ void MainWindow::setupDeviceConfigPage()
     summaryColumnsLayout->addWidget(state_->device_config_.h300Panel);
     contentLayout->addWidget(summaryColumns);
 
-    auto *motionCard = new QFrame(content);
-    state_->device_config_.motion_card = motionCard;
-    motionCard->setObjectName(QStringLiteral("deviceMotionCard"));
-    configureTopLevelCard(motionCard);
-    auto *motionLayout = new QVBoxLayout(motionCard);
-    motionLayout->setContentsMargins(1, 0, 1, 1);
-    motionLayout->setSpacing(0);
-    auto *motionTitleBar = new QWidget(motionCard);
-    motionTitleBar->setObjectName(QStringLiteral("sectionTitleBar"));
-    motionTitleBar->setFixedHeight(kMainPageTitleBarHeight);
-    auto *motionTitleLayout = new QHBoxLayout(motionTitleBar);
-    motionTitleLayout->setContentsMargins(8, 2, 8, 2);
-    QWidget *motionTitleCluster = nullptr;
-    state_->device_config_.motion_title_lbl = createSectionTitleCluster(
-        motionTitleBar, QStringLiteral("cog"), kMainPageButtonHeight, &motionTitleCluster);
-    motionTitleLayout->addWidget(motionTitleCluster, 0, Qt::AlignVCenter | Qt::AlignLeft);
-    motionTitleLayout->addStretch();
-    motionLayout->addWidget(motionTitleBar);
-    auto *stack = new QStackedWidget(motionCard);
-    stack->setContentsMargins(5, 5, 5, 5);
-    stack->addWidget(state_->motion_page_);
-    motionLayout->addWidget(stack);
-    motionLayout->addStretch();
-
-    auto *deviceCardsLayout = new QGridLayout;
-    deviceCardsLayout->setContentsMargins(0, 0, 0, 0);
-    deviceCardsLayout->setVerticalSpacing(contentLayout->spacing());
-    deviceCardsLayout->setHorizontalSpacing(6);
-    deviceCardsLayout->addWidget(serialCard, 0, 0);
-    deviceCardsLayout->addWidget(motionCard, 1, 0);
-    contentLayout->addLayout(deviceCardsLayout);
+    serialCard->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+    contentLayout->addWidget(serialCard);
     contentLayout->addWidget(remoteConfigCard, 0);
     contentLayout->addStretch(1);
 
@@ -4181,7 +4130,7 @@ void MainWindow::setupDeviceConfigPage()
         contentLayout,
         [this]() { return topLevelCardShadowSafeRightInset(state_->font_scale_percent_); });
     pageLayout->addWidget(scrollArea, 1);
-    auto *cards = new DeviceCardsLayoutController(scrollArea, deviceCardsLayout, serialCard, motionCard,
+    auto *cards = new DeviceCardsLayoutController(scrollArea, serialCard,
                                                    summaryBodyWidget, [this] { reflowDeviceTelemetryData(); });
     connect(state_->main_page_stack_, &QStackedWidget::currentChanged, cards, [cards] { cards->refresh(); });
     state_->main_page_stack_->addWidget(state_->device_config_.page);
@@ -5611,21 +5560,6 @@ void MainWindow::setupConfigPanel()
     addHomeDevice(state_->home_wave_status_lbl_, state_->home_wave_action_btn_, VaporView::SkyDeviceId::WaveTcp);
     addHomeDevice(state_->home_bmp390_status_lbl_, state_->home_bmp390_action_btn_, VaporView::SkyDeviceId::Bmp390);
     addHomeDevice(state_->home_sht45_status_lbl_, state_->home_sht45_action_btn_, VaporView::SkyDeviceId::Sht45);
-    {
-        auto *columnLayout = homeDeviceColumnLayouts[static_cast<std::size_t>(homeDeviceIndex % kHomeDeviceGridColumns)];
-        state_->home_motion_status_lbl_ = createHomeDeviceCapsule(columnLayout->parentWidget());
-        auto *button = new DeviceActionButton(columnLayout->parentWidget());
-        state_->home_motion_action_btn_ = button;
-        button->setObjectName(QStringLiteral("homeDeviceActionButton"));
-        button->setProperty("motionDeviceAction", true);
-        button->setToolButtonStyle(Qt::ToolButtonIconOnly);
-        button->setIconSize(QSize(kHomeDeviceIconSize, kHomeDeviceIconSize));
-        button->setFixedSize(kHomeDeviceButtonSize, kHomeDeviceButtonSize);
-        button->setFocusPolicy(Qt::TabFocus);
-        connect(button, &QToolButton::clicked, this, &MainWindow::triggerHomeMotionDeviceAction);
-        columnLayout->addWidget(state_->home_motion_status_lbl_, nextRow[homeDeviceIndex % kHomeDeviceGridColumns], 0);
-        columnLayout->addWidget(button, nextRow[homeDeviceIndex % kHomeDeviceGridColumns], 1, Qt::AlignVCenter);
-    }
     state_->home_device_action_spinner_timer_ = new QTimer(this);
     state_->home_device_action_spinner_timer_->setTimerType(Qt::PreciseTimer);
     state_->home_device_action_spinner_timer_->setInterval(kHomeDeviceActionSpinnerIntervalMs);
@@ -5637,7 +5571,7 @@ void MainWindow::setupConfigPanel()
     state_->config_group_->setMinimumWidth(homeDeviceOverviewContentMinimumWidth());
 
     homeBodyLayout->addWidget(homeDevicesWidget, 0, Qt::AlignTop);
-    homeBodyLayout->addWidget(state_->data_telemetry_summary_card_, 0, Qt::AlignLeft | Qt::AlignTop);
+    homeBodyLayout->addWidget(state_->data_telemetry_summary_card_, 0, Qt::AlignTop);
     config_root_layout->addWidget(homeBodyWidget, 0, Qt::AlignTop);
     updateHomeDeviceStatusCapsules();
     updateRemoteTelemetrySummaryLabel();
@@ -5717,7 +5651,7 @@ void MainWindow::setupDataPanels()
     btGrid->setContentsMargins(8, 4, 8, 4);
     btGrid->setHorizontalSpacing(12);
     btGrid->setVerticalSpacing(3);
-    for (int i = 0; i < 6; ++i)
+    for (int i = 0; i < 8; ++i)
     {
         auto *name = state_->home_bt_names_[i] = new QLabel(state_->home_bt_summary_);
         auto *value = state_->home_bt_values_[i] = new QLabel(QStringLiteral("--"), state_->home_bt_summary_);
@@ -5726,99 +5660,15 @@ void MainWindow::setupDataPanels()
         value->setTextInteractionFlags(Qt::TextSelectableByMouse);
         value->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
         value->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
-        const int column = (i / 3) * 2;
-        btGrid->addWidget(name, i % 3, column);
-        btGrid->addWidget(value, i % 3, column + 1);
+        const int column = (i / 4) * 2;
+        btGrid->addWidget(name, i % 4, column);
+        btGrid->addWidget(value, i % 4, column + 1);
     }
     btGrid->setColumnStretch(1, 1);
     btGrid->setColumnStretch(3, 1);
     state_->home_bt_summary_->hide();
     epsilon_layout->addWidget(state_->home_bt_summary_);
     sensorColumnLayout->addWidget(state_->epsilon_group_);
-    state_->home_motion_card_ = new QGroupBox(state_->home_sensor_column_);
-    state_->home_motion_card_->setObjectName(QStringLiteral("homeMotionCard"));
-    configureTopLevelCard(state_->home_motion_card_);
-    state_->home_motion_card_->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
-    auto *motionLayout = new QVBoxLayout(state_->home_motion_card_);
-    motionLayout->setContentsMargins(1, 0, 1, 1);
-    motionLayout->setSpacing(0);
-    auto *motionTitleBar = new QWidget(state_->home_motion_card_);
-    motionTitleBar->setObjectName(QStringLiteral("sectionTitleBar"));
-    motionTitleBar->setFixedHeight(kMainPageTitleBarHeight);
-    auto *motionTitleLayout = new QHBoxLayout(motionTitleBar);
-    motionTitleLayout->setContentsMargins(8, 2, 8, 2);
-    QWidget *motionTitleCluster = nullptr;
-    createSectionTitleCluster(motionTitleBar, QStringLiteral("cog"),
-                              kMainPageButtonHeight, &motionTitleCluster);
-    motionTitleLayout->addWidget(motionTitleCluster, 0, Qt::AlignVCenter | Qt::AlignLeft);
-    motionTitleLayout->addStretch();
-    motionLayout->addWidget(motionTitleBar);
-    auto *subcards = new QVBoxLayout;
-    subcards->setContentsMargins(2, 2, 2, 2);
-    subcards->setSpacing(4);
-    motionLayout->addLayout(subcards, 1);
-    state_->home_motion_subcards_layout_ = subcards;
-
-    auto *emMotorCard = new QFrame(state_->home_motion_card_);
-    emMotorCard->setObjectName(QStringLiteral("homeEmMotorCard"));
-    emMotorCard->setProperty("epsilonSubcard", true);
-    emMotorCard->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
-    auto *emMotorLayout = new QHBoxLayout(emMotorCard);
-    emMotorLayout->setContentsMargins(2, 2, 2, 2);
-    emMotorLayout->setSpacing(2);
-    auto *emMotorTitle = new QLabel(epsilonSideTitleText(QStringLiteral("衰减片电机")), emMotorCard);
-    emMotorTitle->setObjectName(QStringLiteral("epsilonSectionLabel"));
-    emMotorTitle->setAlignment(Qt::AlignCenter);
-    emMotorTitle->setSizePolicy(QSizePolicy::Minimum, QSizePolicy::Expanding);
-    emMotorTitle->setMinimumWidth(kEpsilonSideTitleWidth);
-    emMotorTitle->setContentsMargins(4, 0, 4, 0);
-    emMotorLayout->addWidget(emMotorTitle);
-    auto *emMotorBody = new QWidget(emMotorCard);
-    emMotorBody->setObjectName(QStringLiteral("homeEmMotorBody"));
-    auto *emMotorBodyLayout = new QVBoxLayout(emMotorBody);
-    emMotorBodyLayout->setContentsMargins(0, 0, 0, 0);
-    emMotorBodyLayout->setSpacing(0);
-    emMotorLayout->addWidget(emMotorBody, 1);
-    auto *emMotorConnectionRow = new QWidget(emMotorBody);
-    auto *emMotorConnectionLayout = new QHBoxLayout(emMotorConnectionRow);
-    emMotorConnectionLayout->setContentsMargins(8, 4, 8, 0);
-    emMotorConnectionLayout->setSpacing(8);
-    auto *motionChannelCombo = createSingleLevelPopupComboBox(emMotorConnectionRow, false);
-    motionChannelCombo->setObjectName(QStringLiteral("homeMotionChannelCombo"));
-    motionChannelCombo->setEditable(false);
-    motionChannelCombo->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
-    motionChannelCombo->setFixedHeight(kMainPageButtonHeight);
-    motionChannelCombo->setCursor(Qt::PointingHandCursor);
-    motionChannelCombo->setFocusPolicy(Qt::TabFocus);
-    for (int channel = 1; channel <= 3; ++channel)
-        motionChannelCombo->addItem(QStringLiteral("通道 %1").arg(channel), channel);
-    motionChannelCombo->hide(); // Keep channel routing available internally; use channel 1 in the UI.
-    auto *motionPort = createSingleLevelPopupComboBox(emMotorConnectionRow, true);
-    motionPort->setObjectName(QStringLiteral("homeMotionPort"));
-    motionPort->setEditable(false);
-    motionPort->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
-    motionPort->setFixedHeight(kMainPageButtonHeight);
-    motionPort->setCursor(Qt::PointingHandCursor);
-    motionPort->setFocusPolicy(Qt::TabFocus);
-    emMotorConnectionLayout->addWidget(motionPort, 0, Qt::AlignVCenter | Qt::AlignLeft);
-    auto *motionAction = new DeviceActionButton(emMotorConnectionRow);
-    state_->home_motion_title_action_btn_ = motionAction;
-    motionAction->setObjectName(QStringLiteral("homeMotionActionButton"));
-    motionAction->setToolButtonStyle(Qt::ToolButtonIconOnly);
-    motionAction->setFixedSize(kHomeDeviceButtonSize, kHomeDeviceButtonSize);
-    motionAction->setIconSize(QSize(kHomeDeviceIconSize, kHomeDeviceIconSize));
-    motionAction->setFocusPolicy(Qt::TabFocus);
-    motionAction->setCursor(Qt::PointingHandCursor);
-    connect(motionAction, &QToolButton::clicked, this, &MainWindow::triggerHomeMotionDeviceAction);
-    emMotorConnectionLayout->addWidget(motionAction, 0, Qt::AlignVCenter | Qt::AlignLeft);
-    emMotorConnectionLayout->addStretch(1);
-    auto *motionConnection = new QLabel(emMotorConnectionRow);
-    motionConnection->setObjectName(QStringLiteral("homeMotionConnectionState"));
-    motionConnection->setAlignment(Qt::AlignVCenter | Qt::AlignRight);
-    emMotorConnectionLayout->addWidget(motionConnection, 0, Qt::AlignVCenter | Qt::AlignRight);
-    emMotorBodyLayout->addWidget(emMotorConnectionRow);
-    subcards->addWidget(emMotorCard, 1);
-    sensorColumnLayout->addWidget(state_->home_motion_card_, 1);
     state_->sensor_card_splitter_->addWidget(state_->home_sensor_column_);
 
     state_->gnss_group_ = nullptr;
@@ -5940,11 +5790,11 @@ void MainWindow::setupDataPanels()
 
     auto *temperatureOverviewTitleBar = new QWidget(state_->temperature_overview_group_);
     temperatureOverviewTitleBar->setObjectName("sectionTitleBar");
-    temperatureOverviewTitleBar->setMinimumHeight(kMainPageTitleBarHeight);
+    temperatureOverviewTitleBar->setFixedHeight(kMainPageTitleBarHeight);
     temperatureOverviewTitleBar->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
     temperatureOverviewTitleBar->setProperty("homeLaserOverviewTitleBar", true);
     temperatureOverviewTitleBar->installEventFilter(this);
-    auto *temperatureOverviewTitleLayout = new QBoxLayout(QBoxLayout::LeftToRight, temperatureOverviewTitleBar);
+    auto *temperatureOverviewTitleLayout = new QHBoxLayout(temperatureOverviewTitleBar);
     temperatureOverviewTitleLayout->setContentsMargins(8, 2, 8, 2);
     temperatureOverviewTitleLayout->setSpacing(8);
     QWidget *temperatureOverviewTitleCluster = nullptr;
@@ -5953,8 +5803,7 @@ void MainWindow::setupDataPanels()
                                                                        kMainPageButtonHeight,
                                                                        &temperatureOverviewTitleCluster);
     state_->temperature_overview_inline_title_lbl_->setText(state_->is_english_
-        ? QStringLiteral("Laser Driver Temperature Overview")
-        : QStringLiteral("激光驱动温控概览"));
+        ? QStringLiteral("In-situ laser TEC") : QStringLiteral("原位激光温控"));
     temperatureOverviewTitleCluster->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
     temperatureOverviewTitleLayout->addWidget(temperatureOverviewTitleCluster, 1, Qt::AlignVCenter | Qt::AlignLeft);
     temperatureOverviewLayout->addWidget(temperatureOverviewTitleBar);

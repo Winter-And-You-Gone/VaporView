@@ -150,7 +150,7 @@ QByteArray readPem(const QString& path)
 
 bool isDesktopTarget(const QString& key)
 {
-    static const QSet<QString> targets{"epsilon", "ptb", "hc2a", "tec-in-situ", "wave", "bmp390", "sht45", "motion"};
+    static const QSet<QString> targets{"epsilon", "ptb", "hc2a", "tec-in-situ", "wave", "bmp390", "sht45"};
     return targets.contains(key);
 }
 

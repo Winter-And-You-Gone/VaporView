@@ -33,8 +33,7 @@ class FpgaControlPage final : public QWidget
 {
     Q_OBJECT
 public:
-    explicit FpgaControlPage(QWidget *parent = nullptr, QVBoxLayout *motionLayout = nullptr,
-                             QVBoxLayout *homeMotionLayout = nullptr);
+    explicit FpgaControlPage(QWidget *parent = nullptr);
     ~FpgaControlPage() override;
     VaporView::Ground::Devices::FpgaDeviceController* uiTestController() const;
     void bindLocalTec103Polling(VaporView::Ground::Devices::FpgaDeviceController *controller);

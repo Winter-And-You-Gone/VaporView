@@ -104,6 +104,7 @@ AdaptedMeasurements FpgaSensorAdapter::accept(const Reading &input)
     }
     if (input.kind == SensorKind::Bt982) {
         const auto now=std::chrono::steady_clock::now();
+        constexpr double missing=std::numeric_limits<double>::quiet_NaN();
         const auto type=input.rawPayload.left(6).right(3);
         const auto fresh=[&](const std::optional<quint64>& tick) {
             return tick && input.timestamp>=*tick && input.timestamp-*tick<=epsilonStatusMaxAgeTicks_;
@@ -116,6 +117,9 @@ AdaptedMeasurements FpgaSensorAdapter::accept(const Reading &input)
                     else btAltitudeTick_.reset();
                     static constexpr int fixCodes[]={0,3,4,3,6,5};
                     epsilon_.gnss_fix_code=fixCodes[input.ggaQuality.value_or(0)];
+                    epsilon_.gnss_satellites=input.gnssSatellites.value_or(-1);
+                    epsilon_.hdop=input.hdop.value_or(missing);
+                    epsilon_.diff_age_s=input.diffAgeS.value_or(missing);
                     btFixTick_=input.timestamp;
                 } else if(input.gnssUtcMs) {
                     epsilon_.utc_unix_s=*input.gnssUtcMs/1000;
@@ -126,6 +130,7 @@ AdaptedMeasurements FpgaSensorAdapter::accept(const Reading &input)
                 epsilon_.longitude_deg=*input.longitudeDeg;
                 epsilonPosition_={input.timestamp,now,true,false};
             } else {
+                epsilonVelocity_={};
                 epsilonPosition_={};btAltitudeTick_.reset();btUtcTick_.reset();btFixTick_.reset();
             }
         } else if(type=="THS" || input.rawPayload.startsWith("#HEADINGA,")) {
@@ -134,11 +139,28 @@ AdaptedMeasurements FpgaSensorAdapter::accept(const Reading &input)
                 btHeadingTick_=input.timestamp;
             } else btHeadingTick_.reset();
         }
+        if((type=="RMC" || type=="VTG") && input.validity.deviceOnline && !(input.flags&16)) {
+            epsilon_.gnss_speed_mps=input.gnssSpeedMps.value_or(missing);
+            epsilon_.gnss_course_deg=input.gnssCourseDeg.value_or(missing);
+            epsilonVelocity_={input.timestamp,now,input.gnssSpeedMps || input.gnssCourseDeg,false};
+        }
+        // Ground track is not a NED velocity vector or an antenna heading.
+        epsilon_.vel_n_mps=epsilon_.vel_e_mps=epsilon_.vel_d_mps=missing;
+        if(!fresh(epsilonVelocity_.tick)) {
+            epsilonVelocity_={};
+            epsilon_.gnss_speed_mps=epsilon_.gnss_course_deg=missing;
+        }
+        epsilon_.gnss_velocity_valid=epsilonVelocity_.valid && std::isfinite(epsilon_.gnss_speed_mps);
+        if(epsilonVelocity_.valid)out.epsilonVelocityTime=epsilonVelocity_.received;
         out.navigationValid=fresh(epsilonPosition_.tick);
         if(out.navigationValid)out.epsilonPositionTime=epsilonPosition_.received;
         else epsilon_.latitude_deg=epsilon_.longitude_deg=epsilon_.height_m=std::numeric_limits<double>::quiet_NaN();
         if(!fresh(btAltitudeTick_))epsilon_.height_m=std::numeric_limits<double>::quiet_NaN();
-        if(!fresh(btFixTick_))epsilon_.gnss_fix_code=out.navigationValid?2:0;
+        if(!fresh(btFixTick_)) {
+            epsilon_.gnss_fix_code=out.navigationValid?2:0;
+            epsilon_.gnss_satellites=-1;
+            epsilon_.hdop=epsilon_.diff_age_s=missing;
+        }
         out.utcValid=epsilon_.gnss_time_valid=fresh(btUtcTick_);
         if(!out.utcValid){epsilon_.utc_unix_s=0;epsilon_.utc_microseconds=0;}
         epsilon_.heading_valid=fresh(btHeadingTick_);

@@ -479,7 +479,6 @@ void MainWindow::onDataSourceModeChanged(int index)
     }
     QWidget *serialCard = state_->device_config_.serial_card;
     QWidget *remoteSkyConfigCard = state_->device_config_.remote_sky_config_card;
-    QWidget *motionCard = state_->device_config_.motion_card;
     QWidget *deviceConfigContent = deviceConfigScrollArea
         ? deviceConfigScrollArea->widget()
         : nullptr;
@@ -540,7 +539,7 @@ void MainWindow::onDataSourceModeChanged(int index)
          viewportUpdatesEnabled, disabledDeviceConfigLayouts, serialCard,
          serialCardHeightLocked, serialCardMinimumHeight, serialCardMaximumHeight,
          serialCardUpdatesEnabled, remoteSkyConfigCard, remoteSkyConfigCardUpdatesEnabled,
-         deviceConfigContent, motionCard]() {
+         deviceConfigContent]() {
             for (QLayout *layout : disabledDeviceConfigLayouts)
             {
                 layout->setEnabled(true);
@@ -596,18 +595,23 @@ void MainWindow::onDataSourceModeChanged(int index)
             if (remoteSkyConfigCard && remoteSkyConfigCard->isVisible() &&
                 serialCard && deviceConfigContent)
             {
-                // A fixed-height serial card can change after the content
+                // The serial card can change height after the content
                 // layout's cached item geometry was calculated. Align the
                 // remote card explicitly before either card is repainted.
                 const int spacing = deviceConfigContent->layout()
                     ? deviceConfigContent->layout()->spacing()
                     : 0;
                 QPoint remotePosition = remoteSkyConfigCard->pos();
-                const int bottom = motionCard && motionCard->isVisible()
-                    ? std::max(serialCard->geometry().bottom(), motionCard->geometry().bottom())
-                    : serialCard->geometry().bottom();
+                const int bottom = serialCard->geometry().bottom();
                 remotePosition.setY(bottom + 1 + std::max(0, spacing));
                 remoteSkyConfigCard->move(remotePosition);
+            }
+            if (serialCardHeightLocked && serialCard)
+            {
+                // The parent has positioned both cards. Release the transient height
+                // lock before painting so later resizes can use the natural hint.
+                serialCard->setMinimumHeight(serialCardMinimumHeight);
+                serialCard->setMaximumHeight(serialCardMaximumHeight);
             }
             if (remoteSkyConfigCardUpdatesEnabled && remoteSkyConfigCard)
             {
@@ -779,7 +783,9 @@ void MainWindow::updateHomeDeviceOverviewMinimumWidth()
     if (QWidget *homeDevices =
             state_->config_group_->findChild<QWidget *>(QStringLiteral("homeOverviewDeviceGrid")))
     {
-        homeDevices->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
+        const bool bt = state_->home_bt_summary_ && !state_->home_bt_summary_->isHidden();
+        const auto constraint = bt ? QLayout::SetMinAndMaxSize : QLayout::SetFixedSize;
+        homeDevices->setSizePolicy(bt ? QSizePolicy::Expanding : QSizePolicy::Fixed, QSizePolicy::Fixed);
         const QList<QWidget *> columns =
             homeDevices->findChildren<QWidget *>(QStringLiteral("homeDeviceColumn"),
                                                   Qt::FindDirectChildrenOnly);
@@ -787,20 +793,24 @@ void MainWindow::updateHomeDeviceOverviewMinimumWidth()
         {
             if (QLayout *columnLayout = column->layout())
             {
-                columnLayout->setSizeConstraint(QLayout::SetFixedSize);
+                columnLayout->setAlignment(Qt::AlignTop);
+                columnLayout->setSizeConstraint(constraint);
                 columnLayout->invalidate();
                 columnLayout->activate();
             }
         }
         if (QLayout *deviceLayout = homeDevices->layout())
         {
-            deviceLayout->setSizeConstraint(QLayout::SetFixedSize);
+            deviceLayout->setSizeConstraint(constraint);
             deviceLayout->invalidate();
             deviceLayout->activate();
         }
         if (state_->data_telemetry_summary_card_)
         {
-            state_->data_telemetry_summary_card_->setFixedWidth(homeDevices->minimumWidth());
+            auto *summary = state_->data_telemetry_summary_card_;
+            summary->setMinimumWidth(homeDevices->minimumWidth());
+            summary->setMaximumWidth(bt ? QWIDGETSIZE_MAX : homeDevices->minimumWidth());
+            summary->setSizePolicy(bt ? QSizePolicy::Ignored : QSizePolicy::Fixed, QSizePolicy::Fixed);
         }
     }
 
@@ -817,17 +827,21 @@ void MainWindow::updateHomeDeviceOverviewMinimumWidth()
         QLayout *layout = state_->temperature_overview_group_->layout();
         layout->invalidate();
         const bool compactBt = state_->home_bt_summary_ && !state_->home_bt_summary_->isHidden();
-        const int minimumWidth = std::max(compactBt ? state_->home_motion_card_->minimumSizeHint().width()
-                                                    : kHomeOverviewTemperatureMinWidth,
-                                          layout->totalMinimumSize().width());
+        const int minimumWidth = std::max(kHomeOverviewTemperatureMinWidth, layout->totalMinimumSize().width());
         state_->temperature_overview_group_->setMinimumWidth(minimumWidth);
         int columnMinimumWidth = minimumWidth;
-        if (state_->internal_environment_group_ && !compactBt)
+        if (state_->internal_environment_group_)
         {
+            // Keep the full five-decimal reading and its unit together even at the narrow breakpoint.
+            const bool vertical = compactBt;
+            for (auto *name : state_->internal_environment_names_) {
+                if (name) static_cast<QBoxLayout *>(name->parentWidget()->layout())->setDirection(
+                    vertical ? QBoxLayout::TopToBottom : QBoxLayout::LeftToRight);
+            }
             QLayout *environmentLayout = state_->internal_environment_group_->layout();
             environmentLayout->invalidate();
             const int environmentMinimumWidth = std::max(kHomeOverviewTemperatureMinWidth,
-                                                environmentLayout->totalMinimumSize().width());
+                environmentLayout->totalMinimumSize().width());
             state_->internal_environment_group_->setMinimumWidth(environmentMinimumWidth);
             columnMinimumWidth = std::max(columnMinimumWidth, environmentMinimumWidth);
         }
@@ -966,22 +980,6 @@ void MainWindow::updateConfigCardHeightForSourceMode()
         minimumHeight = std::max(minimumHeight, cardLayout->totalSizeHint().height());
     }
 
-    if (state_->temperature_overview_panel_ && state_->temperature_overview_inline_title_lbl_)
-    {
-        auto *status = state_->temperature_overview_panel_->titleStatusWidget();
-        auto *title = state_->temperature_overview_inline_title_lbl_->parentWidget();
-        auto *bar = title->parentWidget();
-        auto *titleLayout = qobject_cast<QBoxLayout *>(bar->layout());
-        const QMargins margins = titleLayout->contentsMargins();
-        const int inlineWidth = std::max(title->minimumWidth(), title->sizeHint().width()) +
-            std::max(status->minimumWidth(), status->sizeHint().width()) +
-            titleLayout->spacing() + margins.left() + margins.right();
-        titleLayout->setDirection(bar->contentsRect().width() < inlineWidth
-            ? QBoxLayout::TopToBottom : QBoxLayout::LeftToRight);
-        titleLayout->activate();
-        state_->temperature_overview_group_->layout()->activate();
-    }
-
     const auto naturalCardHeight = [](QWidget *card) {
         return card ? std::max(card->minimumSizeHint().height(), card->sizeHint().height()) : 0;
     };
@@ -993,26 +991,26 @@ void MainWindow::updateConfigCardHeightForSourceMode()
         return card && card->parentWidget() == state_->home_temperature_overview_column_;
     };
     int otherCardsHeight = internalEnvironmentHeight > 0 ? overviewGap + internalEnvironmentHeight : 0;
-    for (auto *card : {state_->epsilon_group_, state_->home_motion_card_})
-        if (inMiddle(card)) otherCardsHeight += overviewGap + naturalCardHeight(card);
     const bool compactBt = inMiddle(state_->epsilon_group_);
-    const bool separateEnvironment = compactBt && !inMiddle(state_->home_motion_card_);
+    if (compactBt) otherCardsHeight += overviewGap + naturalCardHeight(state_->epsilon_group_);
+    const bool separateEnvironment = state_->home_overview_splitter_->indexOf(state_->env_group_) < 0;
     const int environmentHeight = naturalCardHeight(state_->env_group_);
     const bool stacked = state_->home_overview_splitter_->orientation() == Qt::Vertical;
     const int overviewColumnMinimumHeight = std::max({compactBt && stacked ? 0 : minimumHeight,
-        naturalLaserHeight + otherCardsHeight, separateEnvironment ? 0 : environmentHeight});
+        naturalLaserHeight + otherCardsHeight, compactBt && separateEnvironment ? 0 : environmentHeight});
     const int laserOverviewHeight = overviewColumnMinimumHeight - otherCardsHeight;
     if (!compactBt || !stacked) minimumHeight = overviewColumnMinimumHeight;
     state_->config_group_->setProperty(kMainCardMinimumHeightProperty, minimumHeight);
     state_->config_group_->setMinimumHeight(minimumHeight);
     if (state_->env_group_)
     {
-        const bool besideMotion = state_->sensor_card_splitter_ &&
+        const bool besideNavigation = !compactBt && state_->sensor_card_splitter_ &&
             state_->sensor_card_splitter_->indexOf(state_->env_group_) >= 0 &&
             state_->sensor_card_splitter_->orientation() == Qt::Horizontal;
-        const int envMinimum = separateEnvironment ? environmentHeight : minimumHeight;
+        const int envMinimum = separateEnvironment && compactBt ? environmentHeight
+            : std::max(minimumHeight, environmentHeight);
         state_->env_group_->setMinimumHeight(envMinimum);
-        state_->env_group_->setMaximumHeight(besideMotion ? QWIDGETSIZE_MAX : envMinimum);
+        state_->env_group_->setMaximumHeight(besideNavigation ? QWIDGETSIZE_MAX : envMinimum);
     }
     if (state_->home_overview_splitter_)
     {
@@ -1949,9 +1947,9 @@ void MainWindow::renderRemoteTelemetrySummary(const RemoteTelemetrySummarySectio
             pill->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
             pill->setMinimumHeight(scalePixels(useSideTitle ? 26 : 28));
             auto *pillLayout = new QHBoxLayout(pill);
-            const int horizontalPadding = scalePixels(useSideTitle ? 2 : 5);
+            const int horizontalPadding = scalePixels(useSideTitle || state_->is_english_ ? 2 : 5);
             pillLayout->setContentsMargins(horizontalPadding, scalePixels(1), horizontalPadding, scalePixels(1));
-            pillLayout->setSpacing(scalePixels(useSideTitle ? 1 : 4));
+            pillLayout->setSpacing(scalePixels(useSideTitle ? 1 : state_->is_english_ ? 2 : 4));
 
             auto *nameLabel = new QLabel(item.label, pill);
             nameLabel->setObjectName(QStringLiteral("homeTelemetrySummaryNameLabel"));
@@ -2765,7 +2763,7 @@ void MainWindow::updateTemperatureControllerTitleText()
 {
     if (state_->temperature_overview_inline_title_lbl_)
         state_->temperature_overview_inline_title_lbl_->setText(state_->is_english_
-            ? QStringLiteral("TEC103 Laser Temperature") : QStringLiteral("TEC103 激光温控"));
+            ? QStringLiteral("In-situ laser TEC") : QStringLiteral("原位激光温控"));
     if (!state_->temperature_controller_inline_title_lbl_)
     {
         return;
@@ -2775,7 +2773,7 @@ void MainWindow::updateTemperatureControllerTitleText()
     const QString portText = isRemoteSkyMode() ? localSerialPortComboValue(source)
         : state_->local_device_config_.temperatureController.port;
     const bool hasPort = !portText.isEmpty() && !portText.startsWith(QStringLiteral("--"));
-    const QString base = state_->is_english_ ? QStringLiteral("TEC103 Laser Temperature") : QStringLiteral("TEC103 激光温控");
+    const QString base = state_->is_english_ ? QStringLiteral("In-situ laser TEC") : QStringLiteral("原位激光温控");
     const QString portDisplay = hasPort
         ? portText
         : (state_->is_english_ ? QStringLiteral("No serial port") : QStringLiteral("未选择串口"));
