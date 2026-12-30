@@ -9,6 +9,10 @@
 #include "test_settings_sandbox.h"
 #include "IndependentCalibrationFixture.h"
 #include "ground/main/MainWindow.h"
+#include "ground/devices/RemoteTelemetryDecoder.h"
+#ifdef VAPORVIEW_HAS_OSGEARTH
+#include "map3d/Map3DLiveSnapshot.h"
+#endif
 #include "ground/main/GroundMainWindowState.h"
 #include "ground/session/RecordingScheduleController.h"
 #include <QDialogButtonBox>
@@ -99,6 +103,10 @@ struct MainWindowRtcmTestAccess
     static bool enqueue(MainWindow& window, const QByteArray& bytes) { return window.enqueueFpgaRtcm(bytes); }
     static void applyExternalReading(MainWindow& window, const VaporView::FpgaSensor::Reading& reading)
     { window.applyExternalFpgaReading(reading); }
+    static void clearRemote(MainWindow& window) { window.clearRemoteSkyDataUi(); }
+#ifdef VAPORVIEW_HAS_OSGEARTH
+    static bool mapPosition(MainWindow& window) { return window.map3DLiveTelemetrySnapshot().hasPosition; }
+#endif
     static auto summary(MainWindow& window) { return window.remoteTelemetrySummarySections(); }
     static void refreshSummary(MainWindow& window) { window.updateRemoteTelemetrySummaryLabel(); }
     static void advanceRelayBatch(MainWindow& window) { window.connectNextHomeFpgaDevice(); }
@@ -641,6 +649,43 @@ static void remoteFpgaRtcm()
             "Sky port refresh works without mailbox support");
     dialog->findChild<QLineEdit *>("rtkServerEdit")->setText("localhost");
     dialog->findChild<QComboBox *>("rtkMountpointCombo")->setEditText("AUTO");
+    TelemetryBasic basic;
+    basic.validity_flags = BasicHasEpsilonTime | BasicHasGnssQuality | BasicHasRawGnssPosition;
+    basic.gnss_fix_code = 3;
+    basic.latitude_deg = 31;
+    basic.longitude_deg = 121;
+    basic.height_m = 42;
+    const auto decoded = Ground::decodeRemoteEpsilonTelemetry(basic, std::chrono::steady_clock::now());
+    require(decoded.available && !decoded.hasPosition && decoded.data.latitude_deg != 31 &&
+            decoded.data.longitude_deg != 121 && decoded.data.height_m != 42, "raw coordinates stay out of navigation");
+    auto sendFix = [&] {
+        send(MsgType::TelemetryBasic, TelemetryCodec::serializeBasicTelemetry(basic));
+        require(waitUntil([&] { return state.current_remote_epsilon_validity_flags_ == basic.validity_flags; }),
+                "remote relay receives fix flags");
+    };
+    RtkStreamConfig config;
+    const auto sendsGga = [&] {
+        require(RtkStatusLogTestAccess::config(*dialog, config), "remote GGA config builds");
+        return config.sendNmeaGga;
+    };
+    sendFix();
+    require(!state.fpga_position_valid_ && sendsGga() && config.nmeaLatitudeDeg == 31 &&
+            config.nmeaLongitudeDeg == 121 && config.nmeaHeightM == 42, "remote raw fix enables only GGA and display");
+#ifdef VAPORVIEW_HAS_OSGEARTH
+    require(!MainWindowRtcmTestAccess::mapPosition(window), "raw fix cannot authorize the 3D map");
+#endif
+    auto *read = dialog->findChild<QPushButton *>("rtkGgaToggleButton");
+    auto *log = dialog->findChild<QTextEdit *>("rtkGgaTextEdit");
+    require(read && log, "remote GGA controls exist");
+    read->click();
+    require(log->toPlainText().contains("$GPGGA,") && log->toPlainText().contains(",42.000,M,"),
+            "remote raw GNSS generates a GGA sentence");
+    read->click();
+    basic.validity_flags &= ~BasicHasRawGnssPosition;
+    sendFix();
+    require(!sendsGga() && !state.fpga_display_position_, "missing remote fix stops GGA");
+    basic.validity_flags |= BasicHasRawGnssPosition;
+    sendFix();
     output->setCurrentText("SKY-COM2");
     start->click();
     sky.epsilon_rtcm.enabled = true;
@@ -652,6 +697,10 @@ static void remoteFpgaRtcm()
     require(!dialog->isRunning() && RtkStatusLogTestAccess::sendCorrection(*dialog, "rtcm") &&
             waitUntil([&] { return correction == "rtcm"; }) && state.fpga_rtcm_queue_.isEmpty(),
             "remote FPGA sink uses telemetry and never queues a mailbox write");
+    require(sendsGga(), "new remote fix restores GGA");
+    MainWindowRtcmTestAccess::clearRemote(window);
+    require(!sendsGga() && !state.fpga_display_position_ && !state.current_remote_epsilon_validity_flags_,
+            "reset clears the remote fix and stops GGA");
     remote->close();
 }
 

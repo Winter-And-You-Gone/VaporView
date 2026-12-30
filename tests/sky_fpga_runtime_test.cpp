@@ -1,4 +1,5 @@
 #include "SkyRuntime.h"
+#include <QtEndian>
 #include "TcpTelemetryLink.h"
 #include "LogService.h"
 #include "FpgaTelemetry.h"
@@ -33,6 +34,48 @@ public:
     }
     static void sendStatus(SkyRuntime& runtime, const QJsonObject& status) {
         runtime.sendLinkFrame(MsgType::FpgaStatus, FpgaRemote::encodeStatus(status));
+    }
+    static void rawGnssFallback(SkyRuntime& runtime) {
+        auto& manager = runtime.device_manager_;
+        FpgaSensor::FpgaSensorAdapter adapter;
+        FpgaSensor::Reading reading;
+        reading.kind = FpgaSensor::SensorKind::Epsilon;
+        reading.source = 0x42;
+        reading.validity.structure = reading.validity.crc = true;
+        reading.validity.deviceOnline = reading.validity.measurement = true;
+        auto deliver = [&](quint8 id, const QByteArray& payload) {
+            reading.epsilonMessageId = id;
+            reading.epsilonData = payload;
+            ++reading.timestamp;
+            manager.acceptFpgaMeasurement(adapter.accept(reading));
+        };
+        QByteArray fix(74, 0);
+        qToLittleEndian<double>(0.5, fix.data() + 8);
+        qToLittleEndian<double>(1.0, fix.data() + 16);
+        qToLittleEndian<double>(42.5, fix.data() + 24);
+        fix[72] = 3;
+        deliver(0x59, fix);
+        QByteArray system(102, 0);
+        system[2] = 0x39; // 3D fix, navigation not initialized
+        deliver(0x50, system);
+        TelemetryBasic basic;
+        const auto watch = QObject::connect(&runtime, &SkyRuntime::telemetryFrameReady,
+            [&](MsgType type, const QByteArray& bytes) {
+                if (type == MsgType::TelemetryBasic)
+                    require(TelemetryCodec::parseBasicTelemetry(bytes, basic), "decode relay basic telemetry");
+            });
+        runtime.sendBasicTelemetry();
+        require((basic.validity_flags & BasicHasRawGnssPosition) &&
+                !(basic.validity_flags & (BasicHasPosition | BasicHasEcef)) &&
+                std::abs(basic.latitude_deg - 28.64788975654) < 1e-8 &&
+                std::abs(basic.longitude_deg - 57.29577951308) < 1e-8 && basic.height_m == 42.5 &&
+                std::isnan(manager.latestEpsilon().latitude_deg), "raw GNSS survives invalid INS only on the wire");
+        manager.fpga_display_position_->received -= std::chrono::seconds(3);
+        runtime.sendBasicTelemetry();
+        QObject::disconnect(watch);
+        require(!(basic.validity_flags & (BasicHasRawGnssPosition | BasicHasPosition | BasicHasEcef)) &&
+                std::isnan(basic.latitude_deg) && std::isnan(basic.longitude_deg) && std::isnan(basic.height_m),
+                "expired raw GNSS clears LLH despite fresh EPSILON packets");
     }
     static void setFpgaTimeout(SkyDeviceManager& manager, int timeoutMs) {
         manager.ensureFpgaBackend();
@@ -1487,6 +1530,7 @@ int main(int argc,char **argv)
         require(!runtime.currentFpgaStatus().contains("usb_discovery"),"device paths are absent from periodic Sky status");
         runtime.stop();return 0;
     }
+    SkyRuntimeEpsilonContextTestAccess::rawGnssFallback(runtime);
     require(wire->openCount.load()==1,"explicit connection opens one USB receive loop");
     DeviceOperationRequest operation;operation.request_id=7;operation.device_id=SkyDeviceId::Fpga;operation.operation=DeviceOperation::FpgaControl;
     operation.payload=FpgaRemote::encodeControl({{"op","temperature"},{"celsius",26.0}});

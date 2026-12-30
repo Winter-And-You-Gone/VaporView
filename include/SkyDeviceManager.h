@@ -132,6 +132,7 @@ public:
                                    QString *errorMessage = nullptr);
 
     EpsilonData latestEpsilon() const;
+    std::optional<FpgaSensor::EpsilonDisplayPosition> latestFpgaDisplayPosition() const { return fpga_display_position_; }
     quint64 positionSampleTimeUs() const { return fpga_position_time_us_; }
     PtbData latestPtb() const;
     Hc2aData latestHc2a() const;
@@ -204,6 +205,7 @@ private:
     DeviceStatusItem fpga_status_;
     DeviceStatusItem bmp390_status_,sht45_status_;
     std::unique_ptr<InternalEnvironmentSerialController> internal_serial_;
+    std::optional<FpgaSensor::EpsilonDisplayPosition> fpga_display_position_;
     bool fpga_position_valid_ = false, fpga_velocity_valid_ = false;
     quint64 fpga_position_time_us_ = 0, fpga_velocity_time_us_ = 0;
     void initializeStatuses();

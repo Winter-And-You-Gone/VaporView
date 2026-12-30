@@ -646,9 +646,12 @@ void MainWindow::syncRtkConfigPageState()
     }
 
     state_->rtk_config_dialog_->setEpsilonDataProvider([this]() {
-        if (isFpgaRelayPath() && !isRemoteSkyMode()) {
+        if (isFpgaRelayPath()) {
             auto data = state_->current_epsilon_;
-            if (!state_->fpga_ready_ || state_->fpga_replaying_ || state_->session_replay_ || !data.valid)
+            const bool ready = isRemoteSkyMode()
+                ? isUiTestMode() || (state_->remote_sky_controller_ && state_->remote_sky_controller_->isOpen())
+                : state_->fpga_ready_ && !state_->fpga_replaying_;
+            if (!ready || state_->session_replay_ || !data.valid)
                 return VaporView::EpsilonData{};
             // A subsequent invalid INS packet can mask a still-current independent 0x59 fix.
             // Only use it for the caster request, never to restore navigation validity.
@@ -668,7 +671,6 @@ void MainWindow::syncRtkConfigPageState()
                 return VaporView::EpsilonData{};
             return data;
         }
-        if (isRemoteSkyMode() && isFpgaRelayPath()) return state_->current_epsilon_;
         const CollectorSnapshot collectors = snapshotCollectors();
         return collectors.epsilon ? collectors.epsilon->getLatestData() : state_->current_epsilon_;
     });

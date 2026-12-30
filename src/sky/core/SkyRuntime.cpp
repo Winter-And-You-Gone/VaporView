@@ -1354,6 +1354,18 @@ void SkyRuntime::sendBasicTelemetry()
         if (usesFpgaRelay(device_manager_.config())) {
             if (!std::isfinite(epsilon.latitude_deg) || !std::isfinite(epsilon.longitude_deg) || !std::isfinite(epsilon.height_m))
                 data.validity_flags &= ~(BasicHasPosition|BasicHasEcef);
+            if (!(data.validity_flags & BasicHasPosition)) {
+                const auto raw = device_manager_.latestFpgaDisplayPosition();
+                if (raw && raw->rawGnss && std::isfinite(raw->latitude) && std::isfinite(raw->longitude)) {
+                    const auto age = std::chrono::steady_clock::now() - raw->received;
+                    if (age >= std::chrono::seconds(0) && age <= std::chrono::seconds(2)) {
+                        data.validity_flags |= BasicHasRawGnssPosition;
+                        data.latitude_deg = raw->latitude;
+                        data.longitude_deg = raw->longitude;
+                        data.height_m = raw->height;
+                    }
+                }
+            }
             if (!std::isfinite(epsilon.vel_n_mps) || !std::isfinite(epsilon.vel_e_mps) || !std::isfinite(epsilon.vel_d_mps))
                 data.validity_flags &= ~BasicHasNedVelocity;
         }

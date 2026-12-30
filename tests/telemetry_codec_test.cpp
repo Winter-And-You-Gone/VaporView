@@ -132,6 +132,17 @@ void testFrameRoundTrip()
                            VaporView::BasicHasEpsilonDiagnostics;
 
     const QByteArray payload = VaporView::TelemetryCodec::serializeBasicTelemetry(basic);
+    auto raw = basic;
+    raw.validity_flags &= ~(VaporView::BasicHasPosition | VaporView::BasicHasEcef);
+    raw.validity_flags |= VaporView::BasicHasRawGnssPosition;
+    const auto rawPayload = VaporView::TelemetryCodec::serializeBasicTelemetry(raw);
+    VaporView::TelemetryBasic rawParsed;
+    require(rawPayload.size() == payload.size() &&
+            VaporView::TelemetryCodec::parseBasicTelemetry(rawPayload, rawParsed) &&
+            rawParsed.validity_flags == raw.validity_flags && rawParsed.latitude_deg == raw.latitude_deg &&
+            rawParsed.longitude_deg == raw.longitude_deg && rawParsed.height_m == raw.height_m,
+            "raw GNSS uses the existing LLH fields and validity word");
+
     VaporView::TelemetryBasic parsedLegacy;
     require(VaporView::TelemetryCodec::parseBasicTelemetry(payload.left(91), parsedLegacy), "parse legacy basic telemetry");
     require(parsedLegacy.gnss_satellites == 0, "legacy basic satellites default");

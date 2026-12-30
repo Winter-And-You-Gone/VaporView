@@ -207,6 +207,9 @@ enum TelemetryBasicValidityFlag : quint32
     BasicHasAttitude = 1u << 10,
     BasicHasLegacyLidarStrength = 1u << 11, // Historical wire flag; SDFM300 never sets it.
     BasicHasEpsilonDiagnostics = 1u << 12,
+    // Without BasicHasPosition, raw LLH is for display and NTRIP GGA only.
+    // Never use it for navigation, recording, gateway or 3D map validity.
+    BasicHasRawGnssPosition = 1u << 13,
 };
 
 struct TelemetryBasic

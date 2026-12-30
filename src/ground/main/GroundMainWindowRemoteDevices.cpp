@@ -1072,6 +1072,10 @@ void MainWindow::updateConfigCardHeightForSourceMode()
 
 void MainWindow::clearRemoteSkyDataUi()
 {
+    state_->fpga_position_valid_ = false;
+    state_->fpga_position_time_ = {};
+    state_->fpga_display_position_.reset();
+    state_->current_remote_epsilon_validity_flags_ = 0;
     state_->remote_sky_controller_->reset();
     state_->remote_sky_serial_ports_.clear();
     if (isRemoteSkyMode()) syncRtkConfigPageState();

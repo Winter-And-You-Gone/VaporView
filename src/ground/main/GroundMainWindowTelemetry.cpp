@@ -57,6 +57,18 @@ void MainWindow::onRemoteBasicTelemetryUpdated(const VaporView::TelemetryBasic& 
         VaporView::Ground::decodeRemoteEpsilonTelemetry(telemetry, now);
     state_->current_epsilon_ = remoteEpsilon.data;
     state_->current_remote_epsilon_validity_flags_ = telemetry.validity_flags;
+    if (isFpgaRelayPath()) {
+        const bool hasCoordinates = remoteEpsilon.available && std::isfinite(telemetry.latitude_deg) &&
+                                    std::isfinite(telemetry.longitude_deg);
+        state_->fpga_position_valid_ = hasCoordinates && remoteEpsilon.hasPosition;
+        if (state_->fpga_position_valid_) state_->fpga_position_time_ = now;
+        if (hasCoordinates && (remoteEpsilon.hasPosition || hasFlag(VaporView::BasicHasRawGnssPosition))) {
+            state_->fpga_display_position_ = VaporView::FpgaSensor::EpsilonDisplayPosition{
+                telemetry.latitude_deg, telemetry.longitude_deg, telemetry.height_m, now, !remoteEpsilon.hasPosition};
+        } else {
+            state_->fpga_display_position_.reset();
+        }
+    }
     if (state_->epsilon_device_session_)
     {
         state_->epsilon_device_session_->setRemoteAvailable(

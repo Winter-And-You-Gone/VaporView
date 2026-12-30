@@ -820,6 +820,7 @@ void SkyDeviceManager::submitFpgaControl(QJsonObject operation, SkyFpgaBackend::
 
 void SkyDeviceManager::invalidateFpgaMeasurements()
 {
+    fpga_display_position_.reset();
     fpga_position_valid_ = fpga_velocity_valid_ = false;
     fpga_position_time_us_ = fpga_velocity_time_us_ = 0;
     for (auto id : {SkyDeviceId::Epsilon,SkyDeviceId::Ptb,SkyDeviceId::Hc2a,SkyDeviceId::Lidar,SkyDeviceId::TemperatureController,SkyDeviceId::Ai8TemperatureController,SkyDeviceId::WaveTcp}) {
@@ -849,6 +850,7 @@ void SkyDeviceManager::acceptFpgaMeasurement(const FpgaSensor::AdaptedMeasuremen
         setState(SkyDeviceId::Lidar, valid ? DeviceState::Connected : DeviceState::Error); handleLidarData(data);
     } else if (r.kind == FpgaSensor::SensorKind::Epsilon || r.kind == FpgaSensor::SensorKind::Bt982) {
         EpsilonData data = m.epsilon.value_or(EpsilonData{});
+        fpga_display_position_ = m.epsilonDisplayPosition;
         fpga_position_valid_=m.epsilonPositionTime.has_value();
         fpga_velocity_valid_=m.epsilonVelocityTime.has_value();
         const auto measurementTimeUs=[&](const auto& time) -> quint64 {
@@ -4141,6 +4143,7 @@ void SkyDeviceManager::invalidateDeviceData(SkyDeviceId id)
     {
     case SkyDeviceId::Epsilon:
         latest_epsilon_ = EpsilonData();
+        fpga_display_position_.reset();
         epsilon_status_.last_data_time_us = 0;
         break;
     case SkyDeviceId::Ptb:
