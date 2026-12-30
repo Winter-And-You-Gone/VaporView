@@ -469,13 +469,13 @@ public:
     {
         if (series_color_ == color) return;
         series_color_ = color;
-        update();
+        cache_.invalidate();
     }
 
     void setEnglish(bool english) override
     {
         english_ = english;
-        update();
+        cache_.invalidate();
     }
 
     void setDoubleSamples(const QVector<double>& samples, int firstSampleIndex, int sampleStep) override
@@ -500,7 +500,7 @@ public:
             minValue -= pad;
             maxValue += pad;
         }
-        update();
+        cache_.invalidate();
     }
 
 protected:
@@ -510,10 +510,15 @@ protected:
         if (event->type() == QEvent::FontChange) emit axisMarginChanged(axisMargin());
     }
 
+    VaporView::WavePlotFrame::FrameCache cache_{this};
+
     void paintEvent(QPaintEvent *event) override
     {
-        QWidget::paintEvent(event);
-        QPainter painter(this);
+        cache_.paint(event, [this](QPainter &painter) { drawPlot(painter); });
+    }
+
+    void drawPlot(QPainter &painter)
+    {
         painter.setRenderHint(QPainter::Antialiasing, true);
         const auto theme = WavePlotFrame::plotThemeFor(isDarkThemeEnabled());
         painter.fillRect(rect(), theme.background);
@@ -702,7 +707,7 @@ protected:
         painter.setRenderHint(QPainter::Antialiasing, true);
         if (ensurePlotCache())
         {
-            painter.drawPixmap(0, 0, plot_cache_);
+            WavePlotFrame::blitFrame(painter, plot_cache_, event);
             const int currentIndex = cached_plot_.has_values && current_frame_index_ >= 0 &&
                 current_frame_index_ < peak_values_.size() && std::isfinite(peak_values_.at(current_frame_index_))
                 ? current_frame_index_ : -1;
@@ -731,7 +736,10 @@ private:
     bool ensurePlotCache()
     {
         const QColor background = appThemeColor(AppThemeColor::Surface, isDarkThemeEnabled());
-        if (plot_cache_valid_ && plot_cache_.size() == size() * devicePixelRatioF() && plot_cache_.devicePixelRatio() == devicePixelRatioF() && cache_background_ == background &&
+        const qreal dpr = devicePixelRatioF();
+        const QSize pixels(qCeil(width() * dpr), qCeil(height() * dpr));
+        if (plot_cache_valid_ && plot_cache_.size() == pixels && plot_cache_.devicePixelRatio() == dpr &&
+            cache_background_ == background &&
             cache_margins_ == sessionPlotHorizontalMargins(this))
         {
             return true;
@@ -744,8 +752,8 @@ private:
             return false;
         }
 
-        plot_cache_ = QPixmap(size() * devicePixelRatioF());
-        plot_cache_.setDevicePixelRatio(devicePixelRatioF());
+        plot_cache_ = QPixmap(pixels);
+        plot_cache_.setDevicePixelRatio(dpr);
         plot_cache_.fill(background);
         cache_background_ = background;
         cache_margins_ = sessionPlotHorizontalMargins(this);
@@ -1048,7 +1056,7 @@ protected:
         painter.setRenderHint(QPainter::Antialiasing, true);
         if (ensurePlotCache())
         {
-            painter.drawPixmap(0, 0, plot_cache_);
+            WavePlotFrame::blitFrame(painter, plot_cache_, event);
             const int currentIndex = cached_plot_.has_values && current_index_ >= 0 &&
                 current_index_ < values_.size() && std::isfinite(values_.at(current_index_))
                 ? current_index_ : -1;
@@ -1077,7 +1085,10 @@ private:
     bool ensurePlotCache()
     {
         const QColor background = appThemeColor(AppThemeColor::Surface, isDarkThemeEnabled());
-        if (plot_cache_valid_ && plot_cache_.size() == size() * devicePixelRatioF() && plot_cache_.devicePixelRatio() == devicePixelRatioF() && cache_background_ == background &&
+        const qreal dpr = devicePixelRatioF();
+        const QSize pixels(qCeil(width() * dpr), qCeil(height() * dpr));
+        if (plot_cache_valid_ && plot_cache_.size() == pixels && plot_cache_.devicePixelRatio() == dpr &&
+            cache_background_ == background &&
             cache_margins_ == sessionPlotHorizontalMargins(this))
         {
             return true;
@@ -1090,8 +1101,8 @@ private:
             return false;
         }
 
-        plot_cache_ = QPixmap(size() * devicePixelRatioF());
-        plot_cache_.setDevicePixelRatio(devicePixelRatioF());
+        plot_cache_ = QPixmap(pixels);
+        plot_cache_.setDevicePixelRatio(dpr);
         plot_cache_.fill(background);
         cache_background_ = background;
         cache_margins_ = sessionPlotHorizontalMargins(this);

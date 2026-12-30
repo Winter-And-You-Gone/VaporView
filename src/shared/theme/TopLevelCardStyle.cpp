@@ -8,8 +8,9 @@
 #include <QPainter>
 #include <QPainterPath>
 #include <QPointer>
+#include <QPixmap>
 #include <QScrollBar>
-#include <QSet>
+#include <QTimer>
 #include <QWidget>
 
 #ifdef Q_OS_WIN
@@ -17,6 +18,7 @@
 #endif
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <utility>
 
@@ -44,7 +46,7 @@ class TopLevelCardShadowLayer final : public QWidget
 {
 public:
     explicit TopLevelCardShadowLayer(QWidget *host)
-        : QWidget(host)
+        : QWidget(host), host_(host)
     {
         setObjectName(QString::fromLatin1(kTopLevelCardShadowLayerName));
         setAttribute(Qt::WA_TransparentForMouseEvents, true);
@@ -57,15 +59,12 @@ public:
 
     void setCards(const QList<QWidget *>& cards, qreal uiScale)
     {
-        for (QObject *object : std::as_const(observedObjects_))
-        {
-            if (object && object != parentWidget())
-            {
-                object->removeEventFilter(this);
-            }
+        for (const auto &object : std::as_const(observedObjects_)) {
+            if (!object) continue;
+            object->removeEventFilter(this);
+            disconnect(object, &QObject::destroyed, this, &TopLevelCardShadowLayer::observedDestroyed);
         }
         observedObjects_.clear();
-        observedObjects_.insert(parentWidget());
 
         cards_.clear();
         for (QWidget *card : cards)
@@ -82,7 +81,8 @@ public:
             {
                 if (!observedObjects_.contains(ancestor))
                 {
-                    observedObjects_.insert(ancestor);
+                    observedObjects_.append(ancestor);
+                    connect(ancestor, &QObject::destroyed, this, &TopLevelCardShadowLayer::observedDestroyed);
                     ancestor->installEventFilter(this);
                 }
             }
@@ -107,7 +107,7 @@ public:
         {
             raiseAboveContent();
         }
-        update();
+        updateHalos();
     }
 
 protected:
@@ -134,24 +134,33 @@ protected:
             if (!cards_.isEmpty() && !hasExpectedStackingOrder())
             {
                 raiseAboveContent();
-                update();
+                updateHalos();
             }
             break;
+        case QEvent::ParentChange: {
+            // Let Qt finish reparenting before replacing filters on the event sender.
+            updateHalos();
+            auto *oldWindow = parentWidget()->window();
+            auto *newWindow = static_cast<QWidget *>(watched)->window();
+            QTimer::singleShot(0, oldWindow, [oldWindow] { updateTopLevelCardShadows(oldWindow); });
+            if (newWindow != oldWindow)
+                QTimer::singleShot(0, newWindow, [newWindow] { updateTopLevelCardShadows(newWindow); });
+            break;
+        }
         case QEvent::Move:
         case QEvent::Resize:
         case QEvent::Show:
         case QEvent::Hide:
-        case QEvent::ParentChange:
         case QEvent::StyleChange:
             if (watched == parentWidget())
             {
                 setGeometry(parentWidget()->rect());
             }
-            if (!cards_.isEmpty())
+            if (!cards_.isEmpty() && !hasExpectedStackingOrder())
             {
                 raiseAboveContent();
             }
-            update();
+            updateHalos();
             break;
         default:
             break;
@@ -161,79 +170,170 @@ protected:
 
     void paintEvent(QPaintEvent *event) override
     {
-        QList<QRectF> visibleCards;
-
-        QWidget *host = parentWidget();
-        for (const QPointer<QWidget>& card : std::as_const(cards_))
-        {
-            if (!card ||
-                card->graphicsEffect() ||
-                !card->isVisibleTo(host) ||
-                card->width() <= 0 ||
-                card->height() <= 0)
-            {
-                continue;
+        const auto cards = visibleCards();
+        QRegion dirty = event->region();
+        if (auto *area = qobject_cast<QAbstractScrollArea *>(parentWidget())) {
+            excludeTrack(area->verticalScrollBar(), dirty);
+            excludeTrack(area->horizontalScrollBar(), dirty);
+        }
+        // The original layers used a winding union. Blending two sprites in a narrow
+        // gap would darken it twice. Keep that union only for shared shadow pixels.
+        QRegion covered, shared;
+        if (cards.size() > 1) {
+            const int h = spreadCount();
+            const int v = h + qCeil(kTopLevelCardShadowVerticalSpreadExtra * uiScale_);
+            const qreal offset = kTopLevelCardShadowOffsetY * uiScale_;
+            for (const QRect &card : cards) {
+                const auto bounds = card.adjusted(-h, qFloor(offset) - v, h, qCeil(offset) + v);
+                const QRegion halo = dirty & bounds & ring(card);
+                shared |= covered & halo;
+                covered |= halo;
             }
-
-            const QPoint topLeft = card->mapTo(host, QPoint(0, 0));
-            const QRectF cardRect(topLeft, card->size());
-            if (!cardRect.intersects(QRectF(rect())))
-            {
-                continue;
-            }
-
-            visibleCards.append(cardRect);
         }
-
-        if (visibleCards.isEmpty())
-        {
-            return;
-        }
-
-        const qreal blurRadius = kTopLevelCardShadowBlurRadius * uiScale_;
-        const qreal offsetY = kTopLevelCardShadowOffsetY * uiScale_;
-        const int spreadCount = std::max(1, static_cast<int>(std::ceil(blurRadius * 0.6)));
-        const qreal verticalSpreadExtra =
-            kTopLevelCardShadowVerticalSpreadExtra * uiScale_;
-        const qreal maxH = spreadCount + 2.0;
-        const qreal maxV = spreadCount + verticalSpreadExtra + 2.0;
-        const qreal haloTop = -maxV + std::min<qreal>(0.0, offsetY);
-        const qreal haloBottom = maxV + std::max<qreal>(0.0, offsetY);
-        const qreal safeInset = std::ceil(kTopLevelCardCornerRadius) + 2.0;
-        const QRegion dirtyRegion = event->region().isEmpty() ? QRegion(event->rect()) : event->region();
-        const auto needsShadow = [&](const QRect& dirtyRect) {
-            const QRectF dirty(dirtyRect);
-            bool intersectsHalo = false;
-            for (const QRectF& card : std::as_const(visibleCards))
-            {
-                // The clip excludes every card surface, even where shadows overlap.
-                if (card.width() > 2 * safeInset && card.height() > 2 * safeInset &&
-                    card.adjusted(safeInset, safeInset, -safeInset, -safeInset).contains(dirty))
-                {
-                    return false;
-                }
-                intersectsHalo = intersectsHalo ||
-                    card.adjusted(-maxH, haloTop, maxH, haloBottom).intersects(dirty);
-            }
-            return intersectsHalo;
-        };
-        if (std::none_of(dirtyRegion.begin(), dirtyRegion.end(), needsShadow))
-        {
-            return;
-        }
-
-        QPainterPath cardSurfaces;
-        cardSurfaces.setFillRule(Qt::WindingFill);
-        for (const QRectF& card : std::as_const(visibleCards))
-        {
-            QPainterPath surface;
-            surface.addRoundedRect(card, kTopLevelCardCornerRadius, kTopLevelCardCornerRadius);
-            cardSurfaces.addPath(surface);
-        }
-
         QPainter painter(this);
-        painter.setRenderHint(QPainter::Antialiasing, true);
+        if (!shared.isEmpty()) {
+            painter.setClipRegion(shared);
+            renderHalo(painter, cards, shared);
+            dirty -= shared;
+        }
+        for (const QRect &card : cards) {
+            const QRegion exposed = ring(card) & dirty;
+            if (exposed.isEmpty()) continue;
+            painter.setClipRegion(exposed);
+            QPainterPath siblings;
+            for (const QRect &other : cards) {
+                if (other != card && exposed.intersects(other))
+                    siblings.addRoundedRect(other, kTopLevelCardCornerRadius, kTopLevelCardCornerRadius);
+            }
+            if (!siblings.isEmpty()) {
+                siblings.setFillRule(Qt::WindingFill);
+                QPainterPath bounds;
+                bounds.addRect(outer(card));
+                painter.setRenderHint(QPainter::Antialiasing);
+                painter.setClipPath(bounds.subtracted(siblings), Qt::IntersectClip);
+            }
+            drawHalo(painter, card);
+        }
+    }
 
+private:
+    int spreadCount() const
+    {
+        return std::max(1, qCeil(kTopLevelCardShadowBlurRadius * uiScale_ * 0.6));
+    }
+
+    QRect outer(const QRect &card) const
+    {
+        const int x = spreadCount() + 2;
+        const int y = x + qCeil(kTopLevelCardShadowVerticalSpreadExtra * uiScale_);
+        const int offset = qCeil(kTopLevelCardShadowOffsetY * uiScale_);
+        return card.adjusted(-x, -y, x, y + offset);
+    }
+
+    QRegion ring(const QRect &card) const
+    {
+        constexpr int inset = kTopLevelCardCornerRadius + 2;
+        return QRegion(outer(card)) - card.adjusted(inset, inset, -inset, -inset);
+    }
+
+    QList<QRect> visibleCards() const
+    {
+        QList<QRect> result;
+        auto *host = parentWidget();
+        for (const auto &card : cards_) {
+            if (!card || card->graphicsEffect() || !host->isAncestorOf(card) ||
+                !card->isVisibleTo(host) || card->size().isEmpty()) continue;
+            const QRect bounds(card->mapTo(host, QPoint()), card->size());
+            if (outer(bounds).intersects(rect())) result.append(bounds);
+        }
+        return result;
+    }
+
+    void observedDestroyed(QObject *object)
+    {
+        if (!host_) return; // The host may already be deleting its children.
+        // A parent emits destroyed before deleting its descendants. Drop the whole
+        // subtree before calculating geometry, including any still-live children.
+        cards_.removeIf([object](const QPointer<QWidget> &card) {
+            if (!card) return true;
+            for (QObject *p = card; p; p = p->parent())
+                if (p == object) return true;
+            return false;
+        });
+        observedObjects_.removeAll(nullptr);
+        setProperty(kShadowCardCountProperty, cards_.size());
+        updateHalos();
+        if (cards_.isEmpty()) hide();
+    }
+
+    void updateHalos()
+    {
+        QRegion next;
+        for (const auto &card : visibleCards()) next |= ring(card);
+        next &= rect();
+        // Qt unions pending updates, including intermediate moves before the next paint.
+        update(lastRing_ | next);
+        lastRing_ = next;
+    }
+
+    void drawHalo(QPainter &painter, const QRect &card)
+    {
+        const qreal dpr = devicePixelRatioF();
+        // Leave a straight strip between the two rounded corners for stretching.
+        const int corner = kTopLevelCardCornerRadius + qCeil(kTopLevelCardShadowOffsetY * uiScale_) + 2;
+        const int side = 2 * corner + 4;
+        const QRect tile(0, 0, side, side);
+        const QRect source = outer(tile);
+        const QRect target = outer(card);
+        if (card.width() < side || card.height() < side) {
+            renderHalo(painter, {card}, outer(card));
+            return;
+        }
+        // Blur, offset and spread are all derived from uiScale_. Radius is constant.
+        if (sprite_.isNull() || spriteScale_ != uiScale_ || sprite_.devicePixelRatio() != dpr) {
+            sprite_ = QPixmap(qCeil(source.width() * dpr), qCeil(source.height() * dpr));
+            sprite_.setDevicePixelRatio(dpr);
+            sprite_.fill(Qt::transparent);
+            spriteScale_ = uiScale_;
+            QPainter image(&sprite_);
+            image.translate(-source.topLeft());
+            renderHalo(image, {tile}, source);
+        }
+        const auto cuts = [corner](int start, int end, int first, int last) {
+            return std::array<int, 4>{start, first + corner, last + 1 - corner, end + 1};
+        };
+        const auto sx = cuts(source.left(), source.right(), tile.left(), tile.right());
+        const auto sy = cuts(source.top(), source.bottom(), tile.top(), tile.bottom());
+        const auto tx = cuts(target.left(), target.right(), card.left(), card.right());
+        const auto ty = cuts(target.top(), target.bottom(), card.top(), card.bottom());
+        for (int y = 0; y < 3; ++y) {
+            for (int x = 0; x < 3; ++x) {
+                if (x == 1 && y == 1) continue;
+                const QRectF dest(tx[x], ty[y], tx[x+1] - tx[x], ty[y+1] - ty[y]);
+                const QRectF src((sx[x] - source.x()) * dpr, (sy[y] - source.y()) * dpr,
+                                 (sx[x+1] - sx[x]) * dpr, (sy[y+1] - sy[y]) * dpr);
+                painter.drawPixmap(dest, sprite_, src);
+            }
+        }
+    }
+
+    void renderHalo(QPainter &painter, const QList<QRect> &cards, const QRegion &region) const
+    {
+        const int spreadCount = this->spreadCount();
+        const qreal offsetY = kTopLevelCardShadowOffsetY * uiScale_;
+        const qreal verticalSpreadExtra = kTopLevelCardShadowVerticalSpreadExtra * uiScale_;
+        QPainterPath clip;
+        clip.addRect(region.boundingRect());
+        QPainterPath surfaces;
+        surfaces.setFillRule(Qt::WindingFill);
+        for (const auto &card : cards) {
+            if (region.intersects(card))
+                surfaces.addRoundedRect(card, kTopLevelCardCornerRadius, kTopLevelCardCornerRadius);
+        }
+        if (!surfaces.isEmpty()) clip = clip.subtracted(surfaces);
+        painter.save();
+        painter.setRenderHint(QPainter::Antialiasing);
+        painter.setClipPath(clip, Qt::IntersectClip);
         qreal weightSum = 0.0;
         for (int spread = spreadCount; spread >= 1; --spread)
         {
@@ -242,19 +342,6 @@ protected:
                 std::max(1, spreadCount - 1);
             weightSum += 0.55 + proximity * 0.9;
         }
-
-        QPainterPath shadowClip;
-        shadowClip.addRect(QRectF(rect()));
-        shadowClip = shadowClip.subtracted(cardSurfaces);
-        if (auto *scrollArea = qobject_cast<QAbstractScrollArea *>(host))
-        {
-            QPainterPath scrollBarTrackClip;
-            addScrollBarTrackClip(scrollArea->verticalScrollBar(), scrollBarTrackClip);
-            addScrollBarTrackClip(scrollArea->horizontalScrollBar(), scrollBarTrackClip);
-            shadowClip = shadowClip.subtracted(scrollBarTrackClip);
-        }
-        painter.save();
-        painter.setClipPath(shadowClip);
 
         for (int spread = spreadCount; spread >= 1; --spread)
         {
@@ -269,8 +356,9 @@ protected:
 
             QPainterPath shadowPath;
             shadowPath.setFillRule(Qt::WindingFill);
-            for (const QRectF& card : std::as_const(visibleCards))
-            {
+            for (const QRect &bounds : cards) {
+                if (!region.intersects(outer(bounds))) continue;
+                const QRectF card(bounds);
                 const qreal verticalSpread = spread + verticalSpreadExtra;
                 QRectF shadowRect = card.adjusted(-spread,
                                                   -verticalSpread,
@@ -289,7 +377,6 @@ protected:
 
     }
 
-private:
     bool hasExpectedStackingOrder() const
     {
         QWidget *host = parentWidget();
@@ -342,7 +429,7 @@ private:
         }
     }
 
-    void addScrollBarTrackClip(QScrollBar *scrollBar, QPainterPath& clip) const
+    void excludeTrack(QScrollBar *scrollBar, QRegion &dirty) const
     {
         if (!scrollBar ||
             !scrollBar->isVisible() ||
@@ -355,11 +442,15 @@ private:
 
         const QRectF hostTrackRect(scrollBar->mapTo(parentWidget(), QPoint(0, 0)),
                                    scrollBar->size());
-        clip.addRect(hostTrackRect.adjusted(-1.0, -1.0, 1.0, 1.0));
+        dirty -= hostTrackRect.adjusted(-1, -1, 1, 1).toRect();
     }
 
     QList<QPointer<QWidget>> cards_;
-    QSet<QObject *> observedObjects_;
+    QPointer<QWidget> host_;
+    QList<QPointer<QObject>> observedObjects_;
+    QRegion lastRing_;
+    QPixmap sprite_;
+    qreal spriteScale_ = 0;
     qreal uiScale_ = 1.0;
 };
 

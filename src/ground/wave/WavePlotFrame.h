@@ -4,6 +4,8 @@
 #include "shared/theme/PlotSeriesRenderer.h"
 
 #include <QPainter>
+#include <QPaintEvent>
+#include <QPixmap>
 #include <QWidget>
 
 #include <algorithm>
@@ -11,6 +13,86 @@
 
 namespace VaporView::WavePlotFrame
 {
+inline void setPlotProperty(QWidget *widget, const char *name, const QVariant &value)
+{
+    if (widget->property(name) != value)
+        widget->setProperty(name, value);
+}
+
+inline void blitFrame(QPainter &painter, const QPixmap &frame, const QPaintEvent *event)
+{
+    const qreal dpr = frame.devicePixelRatio();
+    for (const QRect &strip : event->region()) {
+        const QRectF target(strip);
+        painter.drawPixmap(target, frame, QRectF(target.topLeft() * dpr, target.size() * dpr));
+    }
+}
+
+// The owner invalidates data explicitly. Widget events cover appearance and lifetime.
+class FrameCache final : public QObject
+{
+public:
+    explicit FrameCache(QWidget *owner) : owner_(owner) { owner->installEventFilter(this); }
+
+    void invalidate()
+    {
+        dirty_ = true;
+        if (owner_->isVisible() && !owner_->visibleRegion().isEmpty())
+            owner_->update();
+    }
+
+    template<class Draw>
+    void paint(QPaintEvent *event, Draw draw, bool expired = false)
+    {
+        const qreal dpr = owner_->devicePixelRatioF();
+        const QSize pixels(qCeil(owner_->width() * dpr), qCeil(owner_->height() * dpr));
+        const bool dark = isDarkThemeEnabled();
+        if (frame_.size() != pixels || frame_.devicePixelRatio() != dpr) {
+            frame_ = QPixmap(pixels);
+            frame_.setDevicePixelRatio(dpr);
+            dirty_ = true;
+        }
+        QPainter target(owner_);
+        if (frame_.isNull()) {
+            draw(target);
+            return;
+        }
+        if (dirty_ || expired || dark_ != dark) {
+            dirty_ = false;
+            dark_ = dark;
+            frame_.fill(Qt::transparent);
+            QPainter painter(&frame_);
+            painter.setFont(owner_->font());
+            painter.setLayoutDirection(owner_->layoutDirection());
+            draw(painter);
+        }
+        blitFrame(target, frame_, event);
+    }
+
+private:
+    bool eventFilter(QObject *, QEvent *event) override
+    {
+        switch (event->type()) {
+        case QEvent::Hide:
+            frame_ = {};
+            break;
+        case QEvent::FontChange:
+        case QEvent::PaletteChange:
+        case QEvent::StyleChange:
+        case QEvent::LayoutDirectionChange:
+            dirty_ = true;
+            break;
+        default: break;
+        }
+        return false;
+    }
+
+    QWidget *owner_;
+    QPixmap frame_;
+    bool dirty_ = true;
+    bool dark_ = false;
+};
+
 struct PlotTheme
 {
     bool dark;

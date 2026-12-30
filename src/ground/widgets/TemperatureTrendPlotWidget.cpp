@@ -6,6 +6,7 @@
 #include "shared/theme/AppTheme.h"
 
 #include <QDateTime>
+#include <QDynamicPropertyChangeEvent>
 #include <QFontMetrics>
 #include <QPainter>
 #include <QPaintEvent>
@@ -83,9 +84,11 @@ TemperatureTrendPlotWidget::TemperatureTrendPlotWidget(QWidget *parent)
     applyPlotSizing();
     updateSampleProperties();
     clock_timer_ = new QTimer(this);
-    clock_timer_->setInterval(33);
-    clock_timer_->setTimerType(Qt::PreciseTimer);
-    connect(clock_timer_, &QTimer::timeout, this, [this] { update(); });
+    clock_timer_->setInterval(200);
+    clock_timer_->setTimerType(Qt::CoarseTimer);
+    connect(clock_timer_, &QTimer::timeout, this, [this] {
+        if (isVisible() && !visibleRegion().isEmpty()) update();
+    });
 }
 
 void TemperatureTrendPlotWidget::showEvent(QShowEvent *event)
@@ -105,7 +108,7 @@ void TemperatureTrendPlotWidget::setCornerBadgeText(const QString& text)
 {
     corner_badge_text_ = text;
     setProperty("cornerBadgeText", text);
-    update();
+    cache_.invalidate();
 }
 
 void TemperatureTrendPlotWidget::setCompactMode(bool compact)
@@ -117,26 +120,26 @@ void TemperatureTrendPlotWidget::setCompactMode(bool compact)
     compact_mode_ = compact;
     applyPlotSizing();
     updateGeometry();
-    update();
+    cache_.invalidate();
 }
 
 void TemperatureTrendPlotWidget::setEnglish(bool english)
 {
     is_english_ = english;
-    update();
+    cache_.invalidate();
 }
 
 void TemperatureTrendPlotWidget::setChannelIndex(int channelIndex)
 {
     channel_index_ = std::max(0, channelIndex);
-    update();
+    cache_.invalidate();
 }
 
 void TemperatureTrendPlotWidget::setSamples(const QVector<double>& samples)
 {
     samples_ = samples;
     updateSampleProperties();
-    update();
+    cache_.invalidate();
 }
 
 void TemperatureTrendPlotWidget::setSampleTimes(const QVector<double>& sampleTimes)
@@ -145,7 +148,7 @@ void TemperatureTrendPlotWidget::setSampleTimes(const QVector<double>& sampleTim
     setProperty("latestSampleTimeSeconds", sample_times_.isEmpty()
         ? std::numeric_limits<double>::quiet_NaN() : sample_times_.last());
     updateSampleProperties();
-    update();
+    cache_.invalidate();
 }
 
 void TemperatureTrendPlotWidget::setTimeAxisEnabled(bool enabled)
@@ -158,14 +161,14 @@ void TemperatureTrendPlotWidget::setTimeAxisEnabled(bool enabled)
     if (enabled && isVisible()) clock_timer_->start();
     else clock_timer_->stop();
     updateSampleProperties();
-    update();
+    cache_.invalidate();
 }
 
 void TemperatureTrendPlotWidget::setOverviewTimeAxis(bool enabled)
 {
     overview_time_axis_ = enabled;
     updateSampleProperties();
-    update();
+    cache_.invalidate();
 }
 
 void TemperatureTrendPlotWidget::setTargetTemperature(double celsius)
@@ -174,14 +177,14 @@ void TemperatureTrendPlotWidget::setTargetTemperature(double celsius)
         ? celsius
         : std::numeric_limits<double>::quiet_NaN();
     updateSampleProperties();
-    update();
+    cache_.invalidate();
 }
 
 void TemperatureTrendPlotWidget::setXAxisVisible(bool visible)
 {
     x_axis_visible_ = visible;
     updateSampleProperties();
-    update();
+    cache_.invalidate();
 }
 
 QRectF TemperatureTrendPlotWidget::plotAreaRect() const
@@ -248,13 +251,52 @@ int TemperatureTrendPlotWidget::yAxisIntervals() const
         (QFontMetrics(axisFont).height() + 4)), 2, 6);
 }
 
+bool TemperatureTrendPlotWidget::event(QEvent *event)
+{
+    if (event->type() == QEvent::DynamicPropertyChange) {
+        const auto name = static_cast<QDynamicPropertyChangeEvent *>(event)->propertyName();
+        if (name == "forceWhiteBackground" || name == "compactTimeTicks" || name == "temperatureOverviewPlot")
+            cache_.invalidate();
+    }
+    return QWidget::event(event);
+}
+
 void TemperatureTrendPlotWidget::paintEvent(QPaintEvent *event)
 {
     VV_UI_STALL_SPAN("TempPlot::paintEvent");
     QWidget::paintEvent(event);
     setProperty("paintCount", property("paintCount").toInt() + 1);
 
-    QPainter painter(this);
+    const double now = localClockSeconds();
+    cache_.paint(event, [this, now](QPainter &painter) {
+        cached_clock_seconds_ = now;
+        drawPlot(painter, now);
+    }, time_axis_enabled_ && std::abs(now - cached_clock_seconds_) >= 0.04);
+    if (show_empty_text_) {
+        QPainter painter(this);
+        painter.setRenderHint(QPainter::Antialiasing);
+        painter.setPen(appThemeColor(AppThemeColor::PlotMutedText, VaporView::isDarkThemeEnabled()));
+        const QRectF plotRect = plotAreaRect();
+        QRectF visiblePlotRect = plotRect.intersected(QRectF(visibleRegion().boundingRect()));
+        if (!visiblePlotRect.isValid() || visiblePlotRect.width() <= 1.0 || visiblePlotRect.height() <= 1.0)
+        {
+            visiblePlotRect = plotRect;
+        }
+        const QRectF textRect = visiblePlotRect.adjusted(4, 0, -4, 0);
+        QString emptyText = compact_mode_
+            ? (is_english_ ? QStringLiteral("No data") : QStringLiteral("暂无数据"))
+            : (is_english_ ? QStringLiteral("No measured data") : QStringLiteral("暂无实际温度数据"));
+        emptyText = fontMetrics().elidedText(emptyText, Qt::ElideRight,
+                                  std::max(0, static_cast<int>(textRect.width())));
+        if (!emptyText.isEmpty())
+        {
+            painter.drawText(textRect, Qt::AlignCenter, emptyText);
+        }
+    }
+}
+
+void TemperatureTrendPlotWidget::drawPlot(QPainter &painter, double now)
+{
     painter.setRenderHint(QPainter::Antialiasing, true);
     const bool dark = VaporView::isDarkThemeEnabled();
     const bool forceWhiteBackground = property("forceWhiteBackground").toBool() && !dark;
@@ -271,7 +313,6 @@ void TemperatureTrendPlotWidget::paintEvent(QPaintEvent *event)
     painter.fillRect(rect(), background);
     QFont axisFont = font();
     axisFont.setPointSize(std::max(8, axisFont.pointSize() - 2));
-    const QFontMetrics fm = painter.fontMetrics();
     const QFontMetrics axisFm(axisFont);
     painter.setPen(text);
     const int kYAxisTicks = yAxisIntervals();
@@ -288,7 +329,6 @@ void TemperatureTrendPlotWidget::paintEvent(QPaintEvent *event)
     setPropertyIfChanged(this, "xAxisTickCount", xAxisLabelCount);
     setPropertyIfChanged(this, "xAxisTimeMinimumTickSpacing",
                          time_axis_enabled_ ? timeAxisMinimumTickSpacing : 0.0);
-    const double now = localClockSeconds();
     auto xAxisRange = [this, now, xAxisIntervals](int sampleCount) {
         if (!time_axis_enabled_)
         {
@@ -470,26 +510,11 @@ void TemperatureTrendPlotWidget::paintEvent(QPaintEvent *event)
         }
     }
 
-    if (finiteSamples.isEmpty() || plotRect.width() <= 1.0 || plotRect.height() <= 1.0)
+    show_empty_text_ = finiteSamples.isEmpty() || plotRect.width() <= 1.0 || plotRect.height() <= 1.0;
+    if (show_empty_text_)
     {
         drawGridAndAxes(minValue, maxValue, 0);
         drawTargetTemperatureGuide(minValue, maxValue);
-        painter.setPen(muted);
-        QRectF visiblePlotRect = plotRect.intersected(QRectF(visibleRegion().boundingRect()));
-        if (!visiblePlotRect.isValid() || visiblePlotRect.width() <= 1.0 || visiblePlotRect.height() <= 1.0)
-        {
-            visiblePlotRect = plotRect;
-        }
-        const QRectF textRect = visiblePlotRect.adjusted(4, 0, -4, 0);
-        QString emptyText = compact_mode_
-            ? (is_english_ ? QStringLiteral("No data") : QStringLiteral("暂无数据"))
-            : (is_english_ ? QStringLiteral("No measured data") : QStringLiteral("暂无实际温度数据"));
-        emptyText = fm.elidedText(emptyText, Qt::ElideRight,
-                                  std::max(0, static_cast<int>(textRect.width())));
-        if (!emptyText.isEmpty())
-        {
-            painter.drawText(textRect, Qt::AlignCenter, emptyText);
-        }
         drawCornerBadge();
         setPropertyIfChanged(this, "latestSampleX", std::numeric_limits<double>::quiet_NaN());
         return;

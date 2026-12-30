@@ -209,11 +209,18 @@ public:
     quint32 triggerRate = 0, triggerPoints = 0;
     quint16 triggerFormat = 0;
     explicit SamplePlot(QWidget *parent) : QWidget(parent) { setProperty("fpgaFixedPlot",true); setFixedHeight(100); setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed); }
+    void invalidatePlot() { cache_.invalidate(); }
 protected:
-    void paintEvent(QPaintEvent *) override
+    VaporView::WavePlotFrame::FrameCache cache_{this};
+
+    void paintEvent(QPaintEvent *event) override
+    {
+        cache_.paint(event, [this](QPainter &painter) { drawPlot(painter); });
+    }
+
+    void drawPlot(QPainter &painter)
     {
         using namespace VaporView::WavePlotFrame;
-        QPainter painter(this);
         painter.setRenderHint(QPainter::Antialiasing);
         const auto theme = plotThemeFor(this);
         painter.fillRect(rect(), theme.background);
@@ -249,12 +256,12 @@ protected:
         }
 
         const QRectF area = QRectF(rect()).adjusted(leftMargin, 4, -rightMargin, -metrics.height() - 8);
-        setProperty("plotAreaLeft", area.left());
-        setProperty("plotAreaTop", area.top());
-        setProperty("plotAreaRight", area.right());
-        setProperty("plotAreaBottom", area.bottom());
-        setProperty("xAxisTickLabels", xLabels);
-        setProperty("yAxisTickLabels", yLabels);
+        VaporView::WavePlotFrame::setPlotProperty(this, "plotAreaLeft", area.left());
+        VaporView::WavePlotFrame::setPlotProperty(this, "plotAreaTop", area.top());
+        VaporView::WavePlotFrame::setPlotProperty(this, "plotAreaRight", area.right());
+        VaporView::WavePlotFrame::setPlotProperty(this, "plotAreaBottom", area.bottom());
+        VaporView::WavePlotFrame::setPlotProperty(this, "xAxisTickLabels", xLabels);
+        VaporView::WavePlotFrame::setPlotProperty(this, "yAxisTickLabels", yLabels);
         if (area.width() <= 1 || area.height() <= 1)
             return;
         drawGrid(painter, area, columns, theme);
@@ -272,7 +279,7 @@ protected:
             const int shifted = i + displayOffset;
             const int index = shifted < trace.size() ? shifted : shifted - int(trace.size());
             return QPointF(area.left() + dx * i, area.bottom() - dy * (trace.at(index) - low));
-        }, VaporView::PlotSeriesRenderer::Sampling::AllPoints);
+        }, VaporView::PlotSeriesRenderer::Sampling::PixelExtrema);
 
         painter.setPen(theme.text);
         const int yIntervals = int(yLabels.size()) - 1;
@@ -2035,7 +2042,7 @@ void FpgaControlPage::clearWaveformDisplay(quint16 source, const QString &zh, co
         plot->setProperty("sampleMinimum", QVariant());
         plot->setProperty("sampleMaximum", QVariant());
         plot->setProperty("previewStride", 1);
-        if (plot->isVisible()) plot->update();
+        plot->invalidatePlot();
     }
     if (auto *panel = iqPanels_.value(source)) panel->setVisible(false);
     auto *summary = waveLabels_.value(source);
@@ -2213,7 +2220,7 @@ void FpgaControlPage::updateWaveform(const VaporView::FpgaWave::CompletedStream 
             p->setProperty("sampleMaximum", *mm.second);
         }
         // QWidget paints the cached samples when the plot becomes visible.
-        if (p->isVisible()) p->update();
+        p->invalidatePlot();
     }
     publishDisplay();
 }
@@ -2276,7 +2283,7 @@ void FpgaControlPage::setLanguage(bool en){
     for (auto *widget : findChildren<QWidget *>()) {
         if (widget->property("fpgaFixedPlot").toBool()) {
             static_cast<SamplePlot *>(widget)->emptyText = emptyText;
-            widget->update();
+            static_cast<SamplePlot *>(widget)->invalidatePlot();
         }
     }
     for (const auto &view : motorViews_)

@@ -1396,9 +1396,16 @@ int main(int argc,char **argv)
         fit.resize(640, 340);
         fit.deviations = {0, 0};
         qreal left = 0;
+        QStringList previousX, previousY;
         for (const auto& [low, high] : PlotAxisChecks::ranges) {
-            fit.points = {{0, low}, {1, high}};
+            fit.points = {{low, low}, {high, high}};
             PlotAxisChecks::verify(&fit, left, fit.font(), fit.fontMetrics().height() + 18);
+            const auto x = fit.property("xAxisTickLabels").toStringList();
+            const auto y = fit.property("yAxisTickLabels").toStringList();
+            check(x.size() >= 2 && x != previousX && y != previousY,
+                  "direct fit point replacement redraws both axis ranges");
+            previousX = x;
+            previousY = y;
         }
         PlotAxisChecks::checkScale(previousAxisLeft, left);
         fprintf(stderr, "fit axis %d %g\n", scale, left);

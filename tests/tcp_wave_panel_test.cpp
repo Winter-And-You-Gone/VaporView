@@ -1606,6 +1606,76 @@ void testFpgaWaveDisplaySelection()
     require(acquisitionRequests == 0, "display selections do not send acquisition commands");
 }
 
+static void testScrollDefersLiveDisplay()
+{
+    TcpWavePanel panel;
+    panel.setFpgaMode(true);
+    panel.setWaterCalibration("cal", "test.vcal", QStringLiteral("ppmv·m"), false, {});
+    auto page = std::unique_ptr<QScrollArea>(qobject_cast<QScrollArea *>(panel.createWaveformPage(nullptr)));
+    page->resize(1000, 420);
+    page->show();
+    QApplication::processEvents();
+    auto *peak = panel.findChild<QWidget *>("tcpWavePeakTrendPlot");
+    auto *water = panel.findChild<QWidget *>("waterConcentrationPlot");
+    require(peak && water, "scroll test has both trend plots");
+    auto *viewport = page->viewport();
+    const QPoint pos = viewport->rect().center();
+    const auto wheel = [&](int delta) {
+        const int before = page->verticalScrollBar()->value();
+        QWheelEvent event(pos, viewport->mapToGlobal(pos), {}, QPoint(0, delta),
+                          Qt::NoButton, Qt::NoModifier, Qt::NoScrollPhase, false);
+        QApplication::sendEvent(viewport, &event);
+        require(page->verticalScrollBar()->value() != before, "wheel scrolls the live page");
+    };
+    const auto countIs = [&](int count) {
+        return peak->property("sampleCount").toInt() == count && water->property("sampleCount").toInt() == count;
+    };
+    const auto start = QDateTime::currentMSecsSinceEpoch();
+    for (int i = 0; i < 4; ++i) {
+        wheel(i % 2 ? 120 : -120);
+        panel.setFpgaSecondHarmonicPeak(0x30, i, i, 2 + i, false, qQNaN(), start + i);
+        panel.appendWaterSample(0, QString::number(i), start + i, 4 + i, qQNaN());
+        require(!waitUntil([&] { return !countIs(0); }, 30), "active wheel burst defers both display ticks");
+    }
+    require(waitUntil([&] { return countIs(4); }, 350), "settling flushes all peak and water samples automatically");
+}
+
+static void testOffscreenWaveUpdates()
+{
+    TcpWavePanel panel;
+    panel.setFpgaMode(true);
+    auto page = std::unique_ptr<QScrollArea>(qobject_cast<QScrollArea *>(panel.createWaveformPage(nullptr)));
+    page->resize(1000, 420);
+    page->show();
+    panel.setFpgaWaveform(0x20, {{0, 1, 0}}, {"ADC"}, {}, 3);
+    QApplication::processEvents();
+    auto *plot = page->findChild<QWidget *>("wavePageRawChannel0");
+    require(plot && !plot->visibleRegion().isEmpty(), "raw waveform starts in view");
+    const auto initial = plot->grab().toImage();
+    auto *bar = page->verticalScrollBar();
+    bar->setValue(bar->maximum());
+    QApplication::processEvents();
+    require(plot->visibleRegion().isEmpty(), "raw waveform scrolled out of view");
+    struct Counter final : QObject {
+        int paints = 0;
+        bool eventFilter(QObject *, QEvent *event) override {
+            if (event->type() == QEvent::Paint) ++paints;
+            return false;
+        }
+    } counter;
+    plot->installEventFilter(&counter);
+    panel.setFpgaWaveform(0x20, {{0, 0, 0, 1}}, {"ADC"}, {}, 4);
+    panel.setFpgaWaveform(0x20, {{1, 0, 1, 0, 1}}, {"ADC"}, {}, 5);
+    panel.testFlushLiveDisplay();
+    QApplication::processEvents();
+    require(!counter.paints && plot->property("sampleCount").toInt() == 5,
+            "hidden trace accepts samples without a paint");
+    bar->setValue(bar->minimum());
+    QApplication::processEvents();
+    require(counter.paints > 0 && plot->grab().toImage() != initial &&
+            plot->property("xAxisRightLabel").toString() == "4", "re-exposure paints the latest trace");
+}
+
 static void measureWavePageScrolling(bool stream)
 {
     TcpWavePanel panel;
@@ -1784,6 +1854,8 @@ int main(int argc, char **argv)
         }), "wrapped wave rows must settle on resize");
     }
     testLiveStabilityHeaders();
+    testScrollDefersLiveDisplay();
+    testOffscreenWaveUpdates();
     testCycleTrendBatch();
     testLiveWaterCards();
     testFpgaWaveDisplaySelection();

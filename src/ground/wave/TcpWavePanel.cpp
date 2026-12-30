@@ -45,6 +45,7 @@
 #include <QPainter>
 #include <QPalette>
 #include <QPaintEvent>
+#include <QScrollBar>
 #include <QPen>
 #include <QPixmap>
 #include <QPolygonF>
@@ -89,6 +90,7 @@ using VaporView::SingleLevelPopupAnchor;
 using VaporView::SingleLevelPopupMenu;
 using VaporView::SingleLevelPopupMenuRow;
 using VaporView::SingleLevelPopupTextAlignment;
+using VaporView::WavePlotFrame::setPlotProperty;
 using VaporView::WavePlotFrame::PlotTheme;
 using VaporView::WavePlotFrame::plotThemeFor;
 
@@ -323,9 +325,10 @@ public:
         const QFontMetrics metrics(font());
         // A float displayed with seven significant digits needs up to seven
         // integer digits plus a sign, or ten fractional digits / an exponent.
-        setFixedWidth(metrics.horizontalAdvance(QStringLiteral("-9999999")) +
-                      metrics.horizontalAdvance(QStringLiteral(".0001234567")) + 2);
-        setText(value);
+        const int required = metrics.horizontalAdvance(QStringLiteral("-9999999")) +
+                             metrics.horizontalAdvance(QStringLiteral(".0001234567")) + 2;
+        if (minimumWidth() != required || maximumWidth() != required) setFixedWidth(required);
+        if (text() != value) setText(value);
     }
 
 protected:
@@ -1119,26 +1122,26 @@ void setTimeAxisProperties(QWidget *widget, const TimeAxisState& state)
     {
         return;
     }
-    widget->setProperty("xAxisLabelText", QString());
-    widget->setProperty("xAxisTimeMode", true);
-    widget->setProperty("xAxisTimeLabelFormat", QStringLiteral("hh:mm:ss"));
-    widget->setProperty("xAxisTickCount", state.labels.size());
-    widget->setProperty("xAxisTickLabels", state.labels);
-    widget->setProperty("xAxisLeftLabel", state.labels.isEmpty() ? QString() : state.labels.first());
-    widget->setProperty("xAxisRightLabel", state.labels.isEmpty() ? QString() : state.labels.last());
-    widget->setProperty("xAxisSingleLabel", state.labels.size() <= 1);
-    widget->setProperty("xAxisTimeMinMsecs", state.min_wall_msecs);
-    widget->setProperty("xAxisTimeMaxMsecs", state.max_wall_msecs);
-    widget->setProperty("xAxisTimeMinSeconds",
+    setPlotProperty(widget, "xAxisLabelText", QString());
+    setPlotProperty(widget, "xAxisTimeMode", true);
+    setPlotProperty(widget, "xAxisTimeLabelFormat", QStringLiteral("hh:mm:ss"));
+    setPlotProperty(widget, "xAxisTickCount", state.labels.size());
+    setPlotProperty(widget, "xAxisTickLabels", state.labels);
+    setPlotProperty(widget, "xAxisLeftLabel", state.labels.isEmpty() ? QString() : state.labels.first());
+    setPlotProperty(widget, "xAxisRightLabel", state.labels.isEmpty() ? QString() : state.labels.last());
+    setPlotProperty(widget, "xAxisSingleLabel", state.labels.size() <= 1);
+    setPlotProperty(widget, "xAxisTimeMinMsecs", state.min_wall_msecs);
+    setPlotProperty(widget, "xAxisTimeMaxMsecs", state.max_wall_msecs);
+    setPlotProperty(widget, "xAxisTimeMinSeconds",
                         static_cast<double>(state.min_wall_msecs) / 1000.0);
-    widget->setProperty("xAxisTimeMaxSeconds",
+    setPlotProperty(widget, "xAxisTimeMaxSeconds",
                         static_cast<double>(state.max_wall_msecs) / 1000.0);
-    widget->setProperty("xAxisTimeSpanSeconds",
+    setPlotProperty(widget, "xAxisTimeSpanSeconds",
                         static_cast<double>(std::max<qint64>(0, state.max_wall_msecs - state.min_wall_msecs)) / 1000.0);
     // Keep the old test-facing property names in sync with the new clock labels.
-    widget->setProperty("xAxisStartLabelText", state.labels.isEmpty() ? QString() : state.labels.first());
-    widget->setProperty("xAxisRangeLabelText", QString());
-    widget->setProperty("xAxisEndLabelText", state.labels.isEmpty() ? QString() : state.labels.last());
+    setPlotProperty(widget, "xAxisStartLabelText", state.labels.isEmpty() ? QString() : state.labels.first());
+    setPlotProperty(widget, "xAxisRangeLabelText", QString());
+    setPlotProperty(widget, "xAxisEndLabelText", state.labels.isEmpty() ? QString() : state.labels.last());
 }
 
 QRectF timeAxisPlotRect(const QRect& widgetRect,
@@ -1194,7 +1197,7 @@ void drawTimeAxis(QPainter& painter, int widgetWidth,
 int drawYLabels(QWidget *widget, QPainter &painter, const QRectF &area, int intervals, double minValue, double maxValue)
 {
     const auto labels = VaporView::PlotAxis::ticks(minValue, maxValue, intervals, painter.fontMetrics(), int(area.left()) - 6);
-    widget->setProperty("yAxisTickLabels", labels);
+    setPlotProperty(widget, "yAxisTickLabels", labels);
     const int height = painter.fontMetrics().height();
     const qreal lastTop = std::max(area.top(), area.bottom() - height + 2);
     int drawn = 0;
@@ -1218,13 +1221,13 @@ void updateTimeAxisGeometryProperties(QWidget *widget,
     {
         return;
     }
-    widget->setProperty("plotAreaLeft", plotRect.left());
-    widget->setProperty("plotAreaTop", plotRect.top());
-    widget->setProperty("plotAreaRight", plotRect.right());
-    widget->setProperty("plotAreaBottom", plotRect.bottom());
-    widget->setProperty("xAxisTimeFirstTickX", plotRect.left());
-    widget->setProperty("xAxisTimeLastTickX", plotRect.right());
-    widget->setProperty("xAxisTimeRightLabel", state.labels.isEmpty() ? QString() : state.labels.last());
+    setPlotProperty(widget, "plotAreaLeft", plotRect.left());
+    setPlotProperty(widget, "plotAreaTop", plotRect.top());
+    setPlotProperty(widget, "plotAreaRight", plotRect.right());
+    setPlotProperty(widget, "plotAreaBottom", plotRect.bottom());
+    setPlotProperty(widget, "xAxisTimeFirstTickX", plotRect.left());
+    setPlotProperty(widget, "xAxisTimeLastTickX", plotRect.right());
+    setPlotProperty(widget, "xAxisTimeRightLabel", state.labels.isEmpty() ? QString() : state.labels.last());
 }
 }
 
@@ -1258,7 +1261,7 @@ protected:
     void invalidatePlot()
     {
         dirty_ = true;
-        update();
+        if (isVisible() && !visibleRegion().isEmpty()) update();
     }
 
     void trackClockAxis(const TimeAxisState &axis)
@@ -1284,7 +1287,7 @@ protected:
 private:
     virtual void drawPlot(QPainter &painter) = 0;
 
-    void paintEvent(QPaintEvent *) final
+    void paintEvent(QPaintEvent *event) final
     {
         const qreal ratio = devicePixelRatioF();
         const QSize pixels(qCeil(width() * ratio), qCeil(height() * ratio));
@@ -1305,7 +1308,7 @@ private:
             image.setLayoutDirection(layoutDirection());
             drawPlot(image);
         }
-        target.drawPixmap(QPoint(), frame_);
+        VaporView::WavePlotFrame::blitFrame(target, frame_, event);
     }
 
     QPixmap frame_;
@@ -1330,7 +1333,7 @@ public:
         setMinimumHeight(kWavePlotMinimumHeight);
         setMaximumHeight(kWavePlotMaximumHeight);
         setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
-        setProperty("xAxisBottomMarginExtra", kPlotBottomMarginExtra);
+        setPlotProperty(this, "xAxisBottomMarginExtra", kPlotBottomMarginExtra);
         updateXAxisLabelProperty();
     }
 
@@ -1341,7 +1344,7 @@ public:
     void setSamples(const QVector<float>& samples, qint64 frameWallMsecs = 0)
     {
         samples_ = samples;
-        setProperty("sampleCount", samples_.size());
+        setPlotProperty(this, "sampleCount", samples_.size());
         if (samples_.isEmpty())
         {
             frame_wall_msecs_ = 0;
@@ -1472,10 +1475,10 @@ protected:
         const TimeAxisState timeAxis = axisState(plotRect.width(), fm);
         trackClockAxis(timeAxis);
         setTimeAxisProperties(this, timeAxis);
-        setProperty("xAxisTimeMode", !sample_axis_);
+        setPlotProperty(this, "xAxisTimeMode", !sample_axis_);
         updateTimeAxisGeometryProperties(this, plotRect, timeAxis);
         const int yIntervals = VaporView::WavePlotFrame::adaptiveYIntervals(plotRect.height(), fm.height());
-        setProperty("yTickCount", yIntervals + 1);
+        setPlotProperty(this, "yTickCount", yIntervals + 1);
         const auto drawGrid = [&]() {
             VaporView::WavePlotFrame::drawGrid(painter, plotRect, std::max(1, static_cast<int>(timeAxis.labels.size()) - 1), theme, yIntervals);
         };
@@ -1493,7 +1496,7 @@ protected:
         }
         if (!std::isfinite(minValue))
         {
-            setProperty("drawnYTickCount", 0);
+            setPlotProperty(this, "drawnYTickCount", 0);
             drawGrid();
             drawTimeAxis(painter, width(), plotRect, timeAxis, fm, theme.text, sample_axis_ && sample_axis_max_intervals_ > 4);
             painter.setPen(theme.mutedText);
@@ -1542,7 +1545,7 @@ protected:
             painter.drawEllipse(QPointF(plotRect.left()+marker*dx, plotRect.bottom()-(samples_[marker]-minValue)*dy), 4, 4);
         }
         painter.setPen(theme.text);
-        setProperty("drawnYTickCount", drawYLabels(this, painter, plotRect, yIntervals, minValue, maxValue));
+        setPlotProperty(this, "drawnYTickCount", drawYLabels(this, painter, plotRect, yIntervals, minValue, maxValue));
         drawTimeAxis(painter, width(), plotRect, timeAxis, fm, theme.text, sample_axis_ && sample_axis_max_intervals_ > 4);
     }
 
@@ -1569,7 +1572,7 @@ private:
             metrics.height() + kPlotBottomMarginExtra,
             metrics);
         setTimeAxisProperties(this, axisState(plotRect.width(), metrics));
-        setProperty("xAxisTimeMode", !sample_axis_);
+        setPlotProperty(this, "xAxisTimeMode", !sample_axis_);
     }
 
     AppThemeColor line_color_;
@@ -1607,7 +1610,7 @@ public:
         setMinimumHeight(kPeakPlotMinimumHeight);
         setMaximumHeight(kPeakPlotMaximumHeight);
         setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
-        setProperty("xAxisBottomMarginExtra", kPlotBottomMarginExtra);
+        setPlotProperty(this, "xAxisBottomMarginExtra", kPlotBottomMarginExtra);
         updateXAxisLabelProperty();
     }
 
@@ -1627,7 +1630,7 @@ public:
             view_count_ <= 0 ||
             (view_start_index_ + visibleCount()) >= peak_values_.size();
         peak_values_ = values;
-        setProperty("sampleCount", peak_values_.size());
+        setPlotProperty(this, "sampleCount", peak_values_.size());
         peak_wall_msecs_ = wallMsecs;
         if (peak_wall_msecs_.size() != peak_values_.size())
         {
@@ -1712,15 +1715,15 @@ protected:
         setTimeAxisProperties(this, timeAxis);
         updateTimeAxisGeometryProperties(this, plotRect, timeAxis);
         const int yIntervals = VaporView::WavePlotFrame::adaptiveYIntervals(plotRect.height(), fm.height());
-        setProperty("yTickCount", yIntervals + 1);
+        setPlotProperty(this, "yTickCount", yIntervals + 1);
         const auto drawGrid = [&]() {
             VaporView::WavePlotFrame::drawGrid(painter, plotRect, std::max(1, static_cast<int>(timeAxis.labels.size()) - 1), theme, yIntervals);
         };
 
         if (peak_values_.isEmpty())
         {
-            setProperty("visiblePeakCount", 0);
-            setProperty("drawnYTickCount", 0);
+            setPlotProperty(this, "visiblePeakCount", 0);
+            setPlotProperty(this, "drawnYTickCount", 0);
             drawGrid();
             drawTimeAxis(painter, width(), plotRect, timeAxis, fm, theme.text);
             painter.setPen(theme.mutedText);
@@ -1752,10 +1755,10 @@ protected:
             minValue = std::min(minValue, singles[i]);
             maxValue = std::max(maxValue, singles[i]);
         }
-        setProperty("visiblePeakCount", finiteCount);
+        setPlotProperty(this, "visiblePeakCount", finiteCount);
         if (finiteCount == 0)
         {
-            setProperty("drawnYTickCount", 0);
+            setPlotProperty(this, "drawnYTickCount", 0);
             drawGrid();
             drawTimeAxis(painter, width(), plotRect, timeAxis, fm, theme.text);
             painter.setPen(theme.mutedText);
@@ -1786,7 +1789,7 @@ protected:
             drawSeries(singleCycleOnly, visibleValue);
 
         painter.setPen(theme.text);
-        setProperty("drawnYTickCount", drawYLabels(this, painter, plotRect, yIntervals, minValue, maxValue));
+        setPlotProperty(this, "drawnYTickCount", drawYLabels(this, painter, plotRect, yIntervals, minValue, maxValue));
         drawTimeAxis(painter, width(), plotRect, timeAxis, fm, theme.text);
     }
 
@@ -1940,8 +1943,8 @@ public:
     {
         raw_points_ = std::move(points);
         layers_.clear();
-        setProperty("sampleCount", totalSamples);
-        setProperty("layerCount", raw_points_.size());
+        setPlotProperty(this, "sampleCount", totalSamples);
+        setPlotProperty(this, "layerCount", raw_points_.size());
         configureProfile(latest, WaterProfileAccumulator::unbinnedResolution, unit, english, emptyText);
     }
 
@@ -1952,8 +1955,8 @@ public:
         raw_points_.clear();
         quint64 count = 0;
         for (const auto &layer : layers_) count += layer.sampleCount;
-        setProperty("sampleCount", count);
-        setProperty("layerCount", layers_.size());
+        setPlotProperty(this, "sampleCount", count);
+        setPlotProperty(this, "layerCount", layers_.size());
         configureProfile(latest, resolution, unit, english, emptyText);
     }
 
@@ -1968,10 +1971,10 @@ private:
         empty_text_ = emptyText;
         axes_ = english ? QStringLiteral("X: concentration%1. Y: navigation altitude (m).").arg(unit)
                         : QStringLiteral("横轴：水汽浓度%1。纵轴：导航海拔 (m)。").arg(unit);
-        setToolTip(axes_);
+        if (toolTip() != axes_) setToolTip(axes_);
         nodes_.clear();
         node_raw_indices_.clear();
-        setProperty("renderedPointCount", layers_.size());
+        setPlotProperty(this, "renderedPointCount", layers_.size());
         invalidatePlot();
     }
 
@@ -2001,7 +2004,7 @@ protected:
                 .arg(layer.minHeightM).arg(layer.maxHeightM).arg(layer.centerHeightM).arg(formatWaterConcentration(layer.meanConcentration), unit_,
                     layer.sampleCount >= 2 ? formatWaterConcentration(layer.stdDev) + unit_ : QStringLiteral("—")).arg(layer.sampleCount);
         }
-        setToolTip(message);
+        if (toolTip() != message) setToolTip(message);
         QToolTip::showText(event->globalPosition().toPoint(), message, this);
     }
 
@@ -2035,16 +2038,16 @@ protected:
         }
         const bool empty = unbinned() ? raw_points_.isEmpty() : layers_.isEmpty();
         node_raw_indices_.clear();
-        setProperty("renderedPointCount", 0);
+        setPlotProperty(this, "renderedPointCount", 0);
         const auto [xMin, xMax] = bounds(lowX, highX, std::max(1.0, highX * 0.02));
         const auto [yMin, yMax] = bounds(lowY, highY, unbinned() ? 2.0 : std::max(5.0, resolution_ * 2.0), true);
         nodes_.clear();
         const int rightMargin = 5 + metrics.horizontalAdvance(formatWaveValue(xMax, 2)) / 2;
         const int leftMargin = wavePlotLeftMargin(metrics);
         const QRectF area = QRectF(rect()).adjusted(leftMargin, 4, -rightMargin, -metrics.height() - 8);
-        setProperty("plotAreaLeft", area.left());
+        setPlotProperty(this, "plotAreaLeft", area.left());
         if (area.width() < 2 || area.height() < 2) {
-            setProperty("drawnYTickCount", 0);
+            setPlotProperty(this, "drawnYTickCount", 0);
             return;
         }
         const auto labelAt = [&](int i, int count) {
@@ -2052,12 +2055,12 @@ protected:
         };
         const int columns = max_x_axis_intervals_ == 4 ? (area.width() >= 4 * (rightMargin * 2 + 8) ? 4 : 2)
             : fittingXAxisIntervals(max_x_axis_intervals_, area.width(), metrics, labelAt);
-        setProperty("xAxisTickCount", empty ? 0 : columns + 1);
+        setPlotProperty(this, "xAxisTickCount", empty ? 0 : columns + 1);
         const int yIntervals = VaporView::WavePlotFrame::adaptiveYIntervals(area.height(), metrics.height());
-        setProperty("yTickCount", yIntervals + 1);
+        setPlotProperty(this, "yTickCount", yIntervals + 1);
         VaporView::WavePlotFrame::drawGrid(painter, area, columns, theme, yIntervals);
         if (empty) {
-            setProperty("drawnYTickCount", 0);
+            setPlotProperty(this, "drawnYTickCount", 0);
             painter.setPen(theme.mutedText);
             painter.drawText(area, Qt::AlignCenter | Qt::TextWordWrap, empty_text_);
             return;
@@ -2071,7 +2074,7 @@ protected:
             painter.drawText(QRectF(x - labelWidth / 2.0, area.bottom() + 2, labelWidth, metrics.height()),
                              Qt::AlignCenter, label);
         }
-        setProperty("drawnYTickCount", drawYLabels(this, painter, area, yIntervals, yMin, yMax));
+        setPlotProperty(this, "drawnYTickCount", drawYLabels(this, painter, area, yIntervals, yMin, yMax));
         const auto position = [&](double value, double height) {
             return QPointF(area.left() + area.width() * ((value - xMin) / (xMax - xMin)),
                           area.bottom() - area.height() * ((height - yMin) / (yMax - yMin)));
@@ -2099,7 +2102,7 @@ protected:
                 nodes_.append(node);
             }
         }
-        setProperty("renderedPointCount", nodes_.size());
+        setPlotProperty(this, "renderedPointCount", nodes_.size());
         if (latest_) {
             painter.setPen(QPen(theme.background, 1.5));
             painter.setBrush(appThemeColor(AppThemeColor::PlotSeriesWaveOrange, dark));
@@ -2143,7 +2146,7 @@ struct TcpWavePanel::WaveformPage {
     std::array<VaporView::Ground::Wave::VerticalRowLabel *, 8> labels;
     QLabel *titleLabel;
     QPushButton *raw, *harmonic;
-    QScrollArea *scroll = nullptr;
+    QPointer<QScrollArea> scroll;
     std::array<QWidget *, 8> rows{};
     VaporView::LayoutRefresh rowRefresh;
     std::array<int, 8> preferredRowHeights{};
@@ -2629,7 +2632,14 @@ void TcpWavePanel::setupUi()
     live_display_timer_ = new QTimer(this);
     live_display_timer_->setTimerType(Qt::PreciseTimer);
     live_display_timer_->setInterval(kLiveDisplayRefreshMs);
-    connect(live_display_timer_, &QTimer::timeout, this, &TcpWavePanel::updateLiveDisplay);
+    scroll_settle_timer_ = new QTimer(this);
+    scroll_settle_timer_->setTimerType(Qt::CoarseTimer);
+    scroll_settle_timer_->setSingleShot(true);
+    scroll_settle_timer_->setInterval(90);
+    connect(scroll_settle_timer_, &QTimer::timeout, this, &TcpWavePanel::updateLiveDisplay);
+    connect(live_display_timer_, &QTimer::timeout, this, [this] {
+        if (!scroll_settle_timer_->isActive()) updateLiveDisplay();
+    });
     live_display_timer_->start();
     auto *stabilityTimer = new QTimer(this);
     connect(stabilityTimer, &QTimer::timeout, this, &TcpWavePanel::refreshStability);
@@ -2926,6 +2936,7 @@ void TcpWavePanel::setFpgaWaveform(quint16 source, const QVector<QVector<double>
     if (source != 0x20 && source != 0x21 && source != 0x30 && source != 0x31) return;
     const auto previousCount = fpga_waves_[source].totalPoints;
     fpga_waves_[source] = {samples, components, detail, totalPoints, sampleStride, preview};
+    if (samples.isEmpty() && scroll_settle_timer_->isActive()) updateLiveDisplay();
     if (source >= 0x30 && previousCount != totalPoints) refreshTrendWindows();
     if (fpga_mode_) {
         if (source < 0x30) refreshFpgaAdc(source & 1);
@@ -2986,11 +2997,27 @@ void TcpWavePanel::refreshFpgaWaveform(int changedChannel)
     }
 }
 
-void TcpWavePanel::presentFpgaWave(QLabel *label, const FpgaWaveDisplay &wave, bool empty)
+template<class Widget>
+static void setDisplayText(Widget *widget, const QString &text)
 {
+    if (widget->text() != text) widget->setText(text);
+}
+
+static void setDisplayTip(QWidget *widget, const QString &text)
+{
+    if (widget->toolTip() != text) widget->setToolTip(text);
+}
+
+void TcpWavePanel::presentFpgaWave(QLabel *label, const FpgaWaveDisplay &wave, bool empty,
+                                   const QString &caption, const QString &tipSuffix)
+{
+    setDisplayTip(label, wave.detail + tipSuffix);
+    if (!caption.isEmpty()) {
+        setDisplayText(label, caption);
+        return;
+    }
     if (wave.samples.isEmpty() && !wave.detail.isEmpty()) {
-        label->setText(wave.detail);
-        label->setToolTip(wave.detail);
+        setDisplayText(label, wave.detail);
         return;
     }
     const bool historical = wave.detail.contains(QStringLiteral("历史")) || wave.detail.contains(QStringLiteral("historical"), Qt::CaseInsensitive);
@@ -2998,11 +3025,10 @@ void TcpWavePanel::presentFpgaWave(QLabel *label, const FpgaWaveDisplay &wave, b
         : empty ? (is_english_ ? QStringLiteral("Unavailable") : QStringLiteral("无有效波形"))
                 : wave.preview ? (is_english_ ? QStringLiteral("Preview") : QStringLiteral("预览"))
                                : (is_english_ ? QStringLiteral("Complete") : QStringLiteral("完整周期"));
-    label->setText(wave.samples.isEmpty() ? (is_english_ ? QStringLiteral("Waiting for FPGA waveform") : QStringLiteral("等待 FPGA 波形"))
+    setDisplayText(label, wave.samples.isEmpty() ? (is_english_ ? QStringLiteral("Waiting for FPGA waveform") : QStringLiteral("等待 FPGA 波形"))
         : QString(is_english_ ? "%1 points · %2" : "%1 点 · %2")
             .arg(wave.preview ? QStringLiteral("%1/%2").arg(wave.receivedPoints()).arg(wave.totalPoints)
                               : QString::number(wave.totalPoints)).arg(quality));
-    label->setToolTip(wave.detail);
 }
 
 void TcpWavePanel::refreshFpgaAdc(int channel)
@@ -3057,24 +3083,31 @@ void TcpWavePanel::refreshFpgaChannel(int channel)
             if (std::isfinite(result.reference)) referenceText = QStringLiteral("1f μ = %1").arg(result.reference,0,'g',7);
         }
     }
-    auto decorate = [&](WavePlotWidget *plot, QLabel *info, int row) {
+    auto decorate = [&](WavePlotWidget *plot, QLabel *info, int row, bool empty, bool home) {
         plot->overlay = row == 1 ? overlay : QVector<float>{};
         if (row == 1) plot->legend.showPair(!overlay.isEmpty(),
             is_english_ ? QStringLiteral("Original 2f") : QStringLiteral("原始 2f 波形"),
             (is_english_ ? QStringLiteral("SG-filtered 2f (%1 points, order %2)") : QStringLiteral("SG 滤波后 2f 波形（%1 点，%2 阶）")).arg(cfg.width).arg(cfg.order));
         plot->marker = row == 2 ? marker : -1;
-        if (row == 0 && !referenceText.isEmpty()) info->setText(referenceText);
-        if (row == 1 && !overlay.isEmpty()) info->setText(QStringLiteral("SG %1 / %2").arg(cfg.width).arg(cfg.order));
-        if (row == 2 && marker >= 0) info->setText(QStringLiteral("2f/μ1f  @%1").arg(marker));
-        if (row == 2 && (dlia.preview || (cfg.sg && h1.size() < cfg.width)) && !normalized.isEmpty()) info->setText(is_english_ ? "Original preview" : "原始预览");
+        QString caption, suffix;
+        if (row == 0) caption = referenceText;
+        if (row == 1 && !overlay.isEmpty()) caption = QStringLiteral("SG %1 / %2").arg(cfg.width).arg(cfg.order);
+        if (row == 2) {
+            if ((dlia.preview || (cfg.sg && h1.size() < cfg.width)) && !normalized.isEmpty())
+                caption = is_english_ ? "Original preview" : "原始预览";
+            else if (marker >= 0) caption = QStringLiteral("2f/μ1f  @%1").arg(marker);
+            if (home && !dlia.detail.isEmpty()) suffix = (is_english_
+                ? QStringLiteral("\n2f divided by mean 1f in the selected reference range.")
+                : QStringLiteral("\n2f 除以所选参考区间的 1f 均值。"));
+        }
+        presentFpgaWave(info, dlia, empty, caption, suffix);
     };
     // The FPGA control page already supplies traces in display order.
     if (waveform_page_) {
         auto &lane = waveform_page_->lanes[channel];
         const std::array<const QVector<float> *, 3> traces{&h1, &h2, &normalized};
         for (int row = 0; row < 3; ++row) {
-            presentFpgaWave(lane.info[row + 1], dlia, traces[row]->isEmpty());
-            decorate(lane.waves[row+1], lane.info[row+1], row);
+            decorate(lane.waves[row+1], lane.info[row+1], row, traces[row]->isEmpty(), false);
             lane.waves[row + 1]->setSampleAxis(true, dlia.axisPoints());
             lane.waves[row + 1]->setSamples(*traces[row]);
         }
@@ -3089,14 +3122,11 @@ void TcpWavePanel::refreshFpgaChannel(int channel)
     const std::array<const QVector<float> *, 3> traces{&h1, &h2, &normalized};
     for (int row = 0; row < 3; ++row) {
         const auto &samples = *traces[row];
-        presentFpgaWave(home.info[row], dlia, std::none_of(samples.cbegin(), samples.cend(), [](float v) { return std::isfinite(v); }));
-        decorate(home.plots[row], home.info[row], row);
+        const bool empty = std::none_of(samples.cbegin(), samples.cend(), [](float v) { return std::isfinite(v); });
+        decorate(home.plots[row], home.info[row], row, empty, true);
         home.plots[row]->setSampleAxis(true, dlia.axisPoints());
         home.plots[row]->setSamples(samples);
     }
-    if (!dlia.detail.isEmpty()) home.info[2]->setToolTip(dlia.detail + (is_english_
-        ? QStringLiteral("\n2f divided by mean 1f in the selected reference range.")
-        : QStringLiteral("\n2f 除以所选参考区间的 1f 均值。")));
 }
 
 void TcpWavePanel::refreshFpgaPeak(int channel)
@@ -3129,8 +3159,8 @@ void TcpWavePanel::refreshFpgaPeak(int channel)
         lane.trend->setPeakValues(trend.values, trend.wallMsecs);
         const QString latest = averaged ? QStringLiteral("MA%1: ").arg(cfg.periods) : filtered ? (is_english_ ? QStringLiteral("Filtered: ") : QStringLiteral("滤波峰值："))
                                         : (is_english_ ? QStringLiteral("Latest: ") : QStringLiteral("最新："));
-        lane.info[4]->setText(latest + peakText);
-        lane.info[4]->setToolTip(trendTip);
+        setDisplayText(lane.info[4], latest + peakText);
+        setDisplayTip(lane.info[4], trendTip);
     }
     if (!fpga_mode_) return;
     if (channel == 0) {
@@ -3140,13 +3170,13 @@ void TcpWavePanel::refreshFpgaPeak(int channel)
     (channel ? second_peak_plot_ : peak_plot_)->setPeakValues(trend.values, trend.wallMsecs);
     auto *peakInfo = channel ? second_peak_info_ : fpga_peak_info_label_;
     auto *peakValue = channel ? second_peak_value_ : fpga_peak_value_label_;
-    peakInfo->setText(averaged ? QStringLiteral("MA%1").arg(cfg.periods) : trend.values.isEmpty() ? waiting
+    setDisplayText(peakInfo, averaged ? QStringLiteral("MA%1").arg(cfg.periods) : trend.values.isEmpty() ? waiting
         : QString(is_english_ ? "%1 · Latest:" : "%1 · 最新：")
             .arg(trend.preview ? (is_english_ ? QStringLiteral("Preview peaks") : QStringLiteral("预览峰值"))
                                : filtered ? (is_english_ ? QStringLiteral("Filtered peaks") : QStringLiteral("滤波峰值"))
                                : (is_english_ ? QStringLiteral("Cycle peaks") : QStringLiteral("周期峰值"))));
     static_cast<DecimalAlignedPeakLabel *>(peakValue)->setPeakText(peakText);
-    peakInfo->setToolTip(trendTip);
+    setDisplayTip(peakInfo, trendTip);
 }
 
 void TcpWavePanel::changeEvent(QEvent *event)
@@ -3171,8 +3201,63 @@ void TcpWavePanel::changeEvent(QEvent *event)
     }
 }
 
+void TcpWavePanel::noteScroll()
+{
+    scroll_settle_timer_->start();
+}
+
+void TcpWavePanel::refreshScrollObservers()
+{
+    for (const auto &widget : std::as_const(scroll_observers_))
+        if (widget) widget->removeEventFilter(this);
+    for (const auto &connection : std::as_const(scroll_connections_)) disconnect(connection);
+    scroll_observers_.clear();
+    scroll_connections_.clear();
+
+    const auto observe = [this](QScrollArea *area) {
+        if (scroll_observers_.contains(area->viewport())) return;
+        scroll_observers_.append(area->viewport());
+        area->viewport()->installEventFilter(this);
+        for (auto *bar : {area->verticalScrollBar(), area->horizontalScrollBar()}) {
+            scroll_observers_.append(bar);
+            bar->installEventFilter(this);
+            scroll_connections_.append(connect(bar, &QScrollBar::sliderMoved, this, &TcpWavePanel::noteScroll));
+            scroll_connections_.append(connect(bar, &QScrollBar::sliderReleased, this, &TcpWavePanel::noteScroll));
+        }
+    };
+    if (waveform_page_ && waveform_page_->scroll && waveform_page_->scroll->isVisible())
+        observe(waveform_page_->scroll);
+    if (isVisible()) {
+        for (auto *ancestor = parentWidget(); ancestor; ancestor = ancestor->parentWidget()) {
+            if (auto *area = qobject_cast<QScrollArea *>(ancestor)) observe(area);
+        }
+    }
+}
+
+void TcpWavePanel::hideEvent(QHideEvent *event)
+{
+    QWidget::hideEvent(event);
+    refreshScrollObservers();
+}
+
+void TcpWavePanel::showEvent(QShowEvent *event)
+{
+    QWidget::showEvent(event);
+    refreshScrollObservers();
+    scroll_settle_timer_->stop();
+    updateLiveDisplay();
+}
+
 bool TcpWavePanel::eventFilter(QObject *watched, QEvent *event)
 {
+    if (event->type() == QEvent::Wheel && scroll_observers_.contains(qobject_cast<QWidget *>(watched)))
+        noteScroll();
+    if (waveform_page_ && watched == waveform_page_->scroll &&
+        (event->type() == QEvent::Show || event->type() == QEvent::Hide)) {
+        refreshScrollObservers();
+        scroll_settle_timer_->stop();
+        updateLiveDisplay();
+    }
     if (watched == home_calibration_bar_ && event->type() == QEvent::Resize) {
         auto *pairs = static_cast<QBoxLayout*>(home_calibration_bar_->layout()->itemAt(0)->layout());
         const int required = 2 * (home_calibration_.labels[0]->sizeHint().width() +
@@ -4036,14 +4121,14 @@ void TcpWavePanel::refreshWaterPlots(int changedChannel)
             times.append(sample.timeMs);
         }
         const auto update = [&](WaterCards &cards) {
-            cards.concentrationReading->setText(reading);
-            cards.concentrationReading->setToolTip(reading);
-            cards.concentrationTitle->setText(name + unit + suffix);
-            cards.concentrationTitle->setToolTip(cards.concentrationTitle->text());
+            setDisplayText(cards.concentrationReading, reading);
+            setDisplayTip(cards.concentrationReading, reading);
+            setDisplayText(cards.concentrationTitle, name + unit + suffix);
+            setDisplayTip(cards.concentrationTitle, cards.concentrationTitle->text());
             cards.series->setEmptyText(!invalidStatus.isEmpty() ? invalidStatus : (water_calibration_key_.isEmpty() ? selectText : waiting));
             cards.series->setPeakValues(values, times);
-            cards.averageTitle->setText(averageName + suffix);
-            cards.averageTitle->setToolTip(cards.averageTitle->text());
+            setDisplayText(cards.averageTitle, averageName + suffix);
+            setDisplayTip(cards.averageTitle, cards.averageTitle->text());
             QString averageReading = water_calibration_key_.isEmpty() ? selectText : waiting;
             if (!invalidStatus.isEmpty()) {
                 averageReading = invalidStatus;
@@ -4053,21 +4138,23 @@ void TcpWavePanel::refreshWaterPlots(int changedChannel)
             } else if (channel == 1 && !series.isEmpty() && std::isfinite(series.last().value) && displayUnit == VaporView::WaterCalibrationUnits::integratedColumn) {
                 averageReading = is_english_ ? QStringLiteral("Waiting for valid range") : QStringLiteral("等待有效测距");
             }
-            cards.averageReading->setText(averageReading);
-            cards.averageReading->setToolTip(averageReading);
+            setDisplayText(cards.averageReading, averageReading);
+            setDisplayTip(cards.averageReading, averageReading);
             cards.averageSeries->setEmptyText(averageReading);
             cards.averageSeries->setPeakValues(averages, times);
             if (!cards.profile) return;
-            cards.profileTitle->setText(profile + suffix);
-            cards.profileTitle->setToolTip(cards.profileTitle->text());
-            cards.summary->setText(summary);
-            cards.summary->setToolTip(unbinned && totalSamples > quint64(count)
+            setDisplayText(cards.profileTitle, profile + suffix);
+            setDisplayTip(cards.profileTitle, cards.profileTitle->text());
+            setDisplayText(cards.summary, summary);
+            setDisplayTip(cards.summary, unbinned && totalSamples > quint64(count)
                 ? summary + (is_english_ ? QStringLiteral("\nTotal samples: %1") : QStringLiteral("\n总样本数：%1")).arg(totalSamples) : summary);
             const QSignalBlocker blocker(cards.resolution);
-            cards.resolution->setItemText(cards.resolution->findData(0), profileResolutionText(0, is_english_));
+            const int index = cards.resolution->findData(0);
+            const QString caption = profileResolutionText(0, is_english_);
+            if (cards.resolution->itemText(index) != caption) cards.resolution->setItemText(index, caption);
             cards.resolution->setCurrentIndex(cards.resolution->findData(profile_resolution_m_[channel]));
-            cards.resolution->setToolTip(is_english_ ? QStringLiteral("Height resolution") : QStringLiteral("高度分辨率"));
-            cards.clear->setText(is_english_ ? QStringLiteral("Clear") : QStringLiteral("清空"));
+            setDisplayTip(cards.resolution, is_english_ ? QStringLiteral("Height resolution") : QStringLiteral("高度分辨率"));
+            setDisplayText(cards.clear, is_english_ ? QStringLiteral("Clear") : QStringLiteral("清空"));
             const QString emptyText = water_calibration_name_.isEmpty() ? selectText
                 : (is_english_ ? QStringLiteral("Waiting for concentration and navigation altitude") : QStringLiteral("等待浓度与导航海拔"));
             if (unbinned) cards.layers->setUnbinnedProfile(points, latest, totalSamples, unit, is_english_, emptyText);

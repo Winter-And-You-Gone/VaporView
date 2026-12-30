@@ -7,6 +7,7 @@
 
 #include <QByteArray>
 #include <QMap>
+#include <QPointer>
 #include <array>
 #include <memory>
 #include <optional>
@@ -24,6 +25,7 @@ class QEvent;
 class QPushButton;
 class QGroupBox;
 class QSpinBox;
+class QScrollArea;
 class QTcpSocket;
 class QTimer;
 class QToolButton;
@@ -123,6 +125,10 @@ public:
 
 protected:
     void changeEvent(QEvent *event) override;
+    void showEvent(QShowEvent *event) override;
+    void hideEvent(QHideEvent *event) override;
+    void refreshScrollObservers();
+    void noteScroll();
     bool eventFilter(QObject *watched, QEvent *event) override;
 
 signals:
@@ -323,6 +329,9 @@ private:
     std::array<std::optional<WaterSample>, 2> latest_valid_water_;
     QTcpSocket *socket_;
     QTimer *live_display_timer_;
+    QList<QPointer<QWidget>> scroll_observers_;
+    QList<QMetaObject::Connection> scroll_connections_;
+    QTimer *scroll_settle_timer_ = nullptr;
     QTimer *process_buffer_timer_;
 
     QByteArray buffer_;
@@ -408,7 +417,8 @@ private:
     QPushButton *second_peak_clear_ = nullptr;
     QLabel *fpga_peak_info_label_ = nullptr;
     QLabel *fpga_peak_value_label_ = nullptr;
-    void presentFpgaWave(QLabel *label, const FpgaWaveDisplay &wave, bool empty);
+    void presentFpgaWave(QLabel *label, const FpgaWaveDisplay &wave, bool empty,
+                         const QString &caption = {}, const QString &tipSuffix = {});
     QMap<quint16, FpgaWaveDisplay> fpga_waves_;
     QMap<quint16, FpgaPeakTrend> fpga_peaks_;
     bool ui_test_connected_ = false;

@@ -1,3 +1,4 @@
+#include "ground/wave/WavePlotFrame.h"
 #include "TelemetryPanels.h"
 #include "shared/theme/PlotAxis.h"
 #include "EnvironmentValueFormat.h"
@@ -92,7 +93,10 @@ void setMinimumNumericLabelWidth(QLabel *label, const QStringList& candidates, i
     {
         return;
     }
+    if (label->property("measuredNumericFont").value<QFont>() == label->font() &&
+        label->property("measuredNumericFont").isValid()) return;
     label->setFont(numericFontFrom(label->font()));
+    label->setProperty("measuredNumericFont", label->font());
     QStringList widthCandidates = candidates;
     if (!label->text().isEmpty())
     {
@@ -228,8 +232,8 @@ public:
         setMinimumHeight(kEnvironmentTrendPlotHeight);
         setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
         setAttribute(Qt::WA_OpaquePaintEvent, true);
-        setProperty("sampleCount", 0);
-        setProperty("yAxisUnitLabel", unit_);
+        VaporView::WavePlotFrame::setPlotProperty(this, "sampleCount", 0);
+        VaporView::WavePlotFrame::setPlotProperty(this, "yAxisUnitLabel", unit_);
         updateAxisProperties();
     }
 
@@ -247,7 +251,7 @@ public:
     {
         is_english_ = english;
         updateAxisProperties();
-        update();
+        cache_.invalidate();
     }
 
     void appendSample(double value,
@@ -276,10 +280,10 @@ public:
             samples_.removeFirst();
             sample_wall_msecs_.removeFirst();
         }
-        setProperty("sampleCount", samples_.size());
-        setProperty("latestValue", value);
+        VaporView::WavePlotFrame::setPlotProperty(this, "sampleCount", samples_.size());
+        VaporView::WavePlotFrame::setPlotProperty(this, "latestValue", value);
         updateAxisProperties();
-        update();
+        cache_.invalidate();
     }
 
 protected:
@@ -289,10 +293,20 @@ protected:
         updateAxisProperties();
     }
 
+    VaporView::WavePlotFrame::FrameCache cache_{this};
+    qint64 cached_clock_second_ = -1;
+
     void paintEvent(QPaintEvent *event) override
     {
-        Q_UNUSED(event);
-        QPainter painter(this);
+        const qint64 second = QDateTime::currentSecsSinceEpoch();
+        cache_.paint(event, [this, second](QPainter &painter) {
+            cached_clock_second_ = second;
+            drawPlot(painter);
+        }, samples_.isEmpty() && cached_clock_second_ != second);
+    }
+
+    void drawPlot(QPainter &painter)
+    {
         painter.setRenderHint(QPainter::Antialiasing, true);
 
         const bool dark = VaporView::isDarkThemeEnabled();
@@ -389,14 +403,14 @@ protected:
                 const qreal separatorCenter = renderedLabelLeft +
                     axisFm.horizontalAdvance(label.left(minuteSecondSeparatorIndex)) +
                     axisFm.horizontalAdvance(QStringLiteral(":")) / 2.0;
-                setProperty("xAxisFirstTickX", x);
-                setProperty("xAxisFirstMinuteSecondSeparatorX", separatorCenter);
-                setProperty("xAxisFirstLabelLeftX", renderedLabelLeft);
-                setProperty("xAxisFirstLabelRightX", renderedLabelRight);
+                VaporView::WavePlotFrame::setPlotProperty(this, "xAxisFirstTickX", x);
+                VaporView::WavePlotFrame::setPlotProperty(this, "xAxisFirstMinuteSecondSeparatorX", separatorCenter);
+                VaporView::WavePlotFrame::setPlotProperty(this, "xAxisFirstLabelLeftX", renderedLabelLeft);
+                VaporView::WavePlotFrame::setPlotProperty(this, "xAxisFirstLabelRightX", renderedLabelRight);
             }
             else if (i == 1)
             {
-                setProperty("xAxisSecondLabelLeftX", renderedLabelLeft);
+                VaporView::WavePlotFrame::setPlotProperty(this, "xAxisSecondLabelLeftX", renderedLabelLeft);
             }
             painter.drawText(QRectF(labelLeft,
                                     xAxisLabelTop,
@@ -446,7 +460,7 @@ protected:
         painter.setClipping(false);
         if (!unit_.isEmpty())
         {
-            setProperty("unit", unit_);
+            VaporView::WavePlotFrame::setPlotProperty(this, "unit", unit_);
         }
     }
 
@@ -586,15 +600,15 @@ private:
 
     static void setXAxisProperties(QWidget *widget, const XAxisState& state)
     {
-        widget->setProperty("xAxisLabelText", QString());
-        widget->setProperty("xAxisTickCount", state.labels.size());
-        widget->setProperty("xAxisTickLabels", state.labels);
-        widget->setProperty("xAxisLeftLabel", state.labels.isEmpty() ? QString() : state.labels.first());
-        widget->setProperty("xAxisRightLabel", state.labels.isEmpty() ? QString() : state.labels.last());
-        widget->setProperty("xAxisSingleLabel", state.labels.size() <= 1);
-        widget->setProperty("xAxisTimeMinMsecs", state.minWallMsecs);
-        widget->setProperty("xAxisTimeMaxMsecs", state.maxWallMsecs);
-        widget->setProperty("xAxisTimeSpanSeconds",
+        VaporView::WavePlotFrame::setPlotProperty(widget, "xAxisLabelText", QString());
+        VaporView::WavePlotFrame::setPlotProperty(widget, "xAxisTickCount", state.labels.size());
+        VaporView::WavePlotFrame::setPlotProperty(widget, "xAxisTickLabels", state.labels);
+        VaporView::WavePlotFrame::setPlotProperty(widget, "xAxisLeftLabel", state.labels.isEmpty() ? QString() : state.labels.first());
+        VaporView::WavePlotFrame::setPlotProperty(widget, "xAxisRightLabel", state.labels.isEmpty() ? QString() : state.labels.last());
+        VaporView::WavePlotFrame::setPlotProperty(widget, "xAxisSingleLabel", state.labels.size() <= 1);
+        VaporView::WavePlotFrame::setPlotProperty(widget, "xAxisTimeMinMsecs", state.minWallMsecs);
+        VaporView::WavePlotFrame::setPlotProperty(widget, "xAxisTimeMaxMsecs", state.maxWallMsecs);
+        VaporView::WavePlotFrame::setPlotProperty(widget, "xAxisTimeSpanSeconds",
                             static_cast<double>(
                                 std::max<qint64>(0, state.maxWallMsecs - state.minWallMsecs)) / 1000.0);
     }
@@ -658,13 +672,13 @@ private:
 
     void setAxisProperties(const PlotState& state)
     {
-        setProperty("plotAreaLeft", state.rect.left());
-        setProperty("yAxisUnitLabel", unit_);
-        setProperty("yAxisMin", state.axis.minValue);
-        setProperty("yAxisMax", state.axis.maxValue);
-        setProperty("yAxisTopLabel", state.axis.yTopLabel);
-        setProperty("yAxisMiddleLabel", state.axis.yMiddleLabel);
-        setProperty("yAxisBottomLabel", state.axis.yBottomLabel);
+        VaporView::WavePlotFrame::setPlotProperty(this, "plotAreaLeft", state.rect.left());
+        VaporView::WavePlotFrame::setPlotProperty(this, "yAxisUnitLabel", unit_);
+        VaporView::WavePlotFrame::setPlotProperty(this, "yAxisMin", state.axis.minValue);
+        VaporView::WavePlotFrame::setPlotProperty(this, "yAxisMax", state.axis.maxValue);
+        VaporView::WavePlotFrame::setPlotProperty(this, "yAxisTopLabel", state.axis.yTopLabel);
+        VaporView::WavePlotFrame::setPlotProperty(this, "yAxisMiddleLabel", state.axis.yMiddleLabel);
+        VaporView::WavePlotFrame::setPlotProperty(this, "yAxisBottomLabel", state.axis.yBottomLabel);
         setXAxisProperties(this, state.xAxis);
     }
 

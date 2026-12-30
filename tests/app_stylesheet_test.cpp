@@ -1,3 +1,5 @@
+#include <QMoveEvent>
+#include <QPaintEvent>
 #include "shared/theme/AppTheme.h"
 #include "shared/theme/TopLevelCardStyle.h"
 #include "test_ui_helpers.h"
@@ -39,9 +41,13 @@ class PaintEvents final : public QObject
 {
 public:
     int count = 0;
+    QRegion region;
     bool eventFilter(QObject *, QEvent *event) override
     {
-        if (event->type() == QEvent::Paint) ++count;
+        if (event->type() == QEvent::Paint) {
+            ++count;
+            region |= static_cast<QPaintEvent *>(event)->region();
+        }
         return false;
     }
 };
@@ -78,8 +84,9 @@ void testShadowLayoutUpdates()
     require(shadow->property("vaporViewTopLevelCardShadowCardCount").toInt() == 1 &&
                 shadow->property("vaporViewTopLevelCardShadowColor").isValid(),
             "shadow layer keeps its public card count and color properties");
-    const auto renderShadow = [shadow](const QRect& source) {
-        QImage image(source.size(), QImage::Format_ARGB32_Premultiplied);
+    const auto renderShadow = [shadow](const QRect& source, qreal dpr = 1.0) {
+        QImage image(source.size() * dpr, QImage::Format_ARGB32_Premultiplied);
+        image.setDevicePixelRatio(dpr);
         image.fill(Qt::transparent);
         shadow->render(&image, QPoint(), QRegion(source), QWidget::RenderFlags{});
         return image;
@@ -123,11 +130,35 @@ void testShadowLayoutUpdates()
                 children.indexOf(shadow) < children.indexOf(fade),
             "layout requests restore shadow and fade stacking after a sibling is added");
 
+    const QRect oldHalo(26, 52, 4, 40);
+    require(nonTransparentPixels(renderShadow(oldHalo)) > 0, "old halo has pixels before the move");
     const QImage shadowBeforeMove = shadow->grab().toImage();
+    paints.region = {};
     paints.count = 0;
     card->move(50, 40);
     settle();
     require(paints.count > 0, "moving a card repaints its shadow");
+    require(paints.region.contains(oldHalo) && nonTransparentPixels(renderShadow(oldHalo)) == 0,
+            "move repaints and clears the entire previous left halo");
+    // Isolate the layer's own update from the backing store exposure caused by moving the card.
+    paints.region = {};
+    QMoveEvent moved(card->pos(), QPoint(30, 30));
+    QCoreApplication::sendEvent(card, &moved);
+    settle();
+    const QRect movedEdge = edge.translated(20, 10);
+    require(paints.region.intersects(movedEdge) && !paints.region.intersects(interior.translated(20, 10)),
+            "a move invalidates the halo without scheduling a plot interior repaint");
+    require(renderShadow(movedEdge) == renderShadow(shadow->rect()).copy(movedEdge),
+            "partial shadow pixels still match after moving a card");
+    // Align both source origins to physical pixels so the raster phases match.
+    const QRect corner(36, 28, 48, 40);
+    for (qreal dpr : {1.25, 1.5}) {
+        const QRect pixels(qRound(corner.x() * dpr), qRound(corner.y() * dpr),
+                           qRound(corner.width() * dpr), qRound(corner.height() * dpr));
+        const auto partial = renderShadow(corner, dpr);
+        require(nonTransparentPixels(partial) > 0 && partial == renderShadow(shadow->rect(), dpr).copy(pixels),
+                "fractional DPR corner matches the full shadow");
+    }
     const QImage shadowAfterMove = shadow->grab().toImage();
     require(shadowBeforeMove != shadowAfterMove, "moving a card moves the rendered shadow");
     paints.count = 0;
@@ -136,6 +167,26 @@ void testShadowLayoutUpdates()
     require(paints.count > 0, "resizing a card repaints its shadow");
     require(shadowAfterMove != shadow->grab().toImage(), "resizing a card updates the rendered shadow");
     shadow->removeEventFilter(&paints);
+    const QRect gap(190, 65, 3, 40);
+    const QImage single = renderShadow(gap);
+    auto *neighbor = new QWidget(host);
+    neighbor->setGeometry(193, 40, 90, 100);
+    VaporView::configureTopLevelCard(neighbor);
+    neighbor->show();
+    VaporView::updateTopLevelCardShadows(&window, 1.0);
+    settle();
+    const auto shared = renderShadow(gap);
+    require(nonTransparentPixels(shared) > 0 && shared == renderShadow(shadow->rect()).copy(gap),
+            "shared shadow gap matches a full repaint");
+    require(shared.pixel(1, 20) == single.pixel(1, 20),
+            "equidistant card shadows do not double-darken the gap");
+    require(nonTransparentPixels(renderShadow(QRect(193, 65, 4, 40))) == 0,
+            "overlapping halos cannot paint on a neighboring card");
+    delete neighbor;
+    settle();
+    require(shadow->property("vaporViewTopLevelCardShadowCardCount").toInt() == 1 && renderShadow(gap) == single,
+            "destroying a card restores the remaining halo");
+    VaporView::updateTopLevelCardShadows(&window);
 #ifdef Q_OS_WIN
     if (QGuiApplication::platformName() == QStringLiteral("windows"))
     {
@@ -196,6 +247,32 @@ void testShadowLayoutUpdates()
     settle();
     require(scrollPaints.count == 0, "scrollbar tracks do not trigger redundant shadow stacking");
     scrollShadow->removeEventFilter(&scrollPaints);
+    QWidget otherWindow;
+    otherWindow.resize(320, 220);
+    auto *otherHost = new QWidget(&otherWindow);
+    otherHost->setGeometry(otherWindow.rect());
+    auto *wrapper = new QWidget(otherHost);
+    wrapper->setGeometry(otherHost->rect());
+    otherWindow.show();
+    scrollCard->setParent(wrapper);
+    scrollCard->show();
+    settle();
+    const auto layerName = QString::fromLatin1(VaporView::kTopLevelCardShadowLayerName);
+    auto *otherShadow = otherHost->findChild<QWidget *>(layerName, Qt::FindDirectChildrenOnly);
+    require(scrollShadow->isHidden() && !scrollShadow->property("vaporViewTopLevelCardShadowCardCount").toInt() &&
+            otherShadow && otherShadow->isVisible(), "card reparent moves tracking to the new window");
+    wrapper->setParent(content);
+    wrapper->show();
+    settle();
+    require(otherShadow->isHidden() && scrollShadow->isVisible(), "moving a card ancestor rebinds both layers");
+    const auto before = scrollShadow->grab().toImage();
+    wrapper->move(14, 8);
+    settle();
+    require(before != scrollShadow->grab().toImage(), "the new host observes intermediate ancestor moves");
+    delete wrapper;
+    require(scrollShadow->isHidden() && !scrollShadow->property("vaporViewTopLevelCardShadowCardCount").toInt(),
+            "destroying an ancestor removes the shadow immediately");
+    VaporView::updateTopLevelCardShadows(&scroll);
     scroll.close();
 }
 }

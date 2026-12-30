@@ -2423,7 +2423,7 @@ void WaterCalibrationPage::refreshFitPreview()
     const int row = s.comparison->currentIndex();
     const bool selected = row >= 0 && row < plot->curves.size();
     plot->selectedCurve = selected ? row : -1;
-    plot->update();
+    plot->invalidatePlot();
     s.applyFit->setEnabled(selected && row != plot->activeCurve && !s.view.locked && !s.view.acquiring);
     s.comparison->setEnabled(selected);
     s.previousFit->setEnabled(row > 0);

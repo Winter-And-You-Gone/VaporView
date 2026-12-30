@@ -1,5 +1,6 @@
 #pragma once
 
+#include "ground/wave/WavePlotFrame.h"
 #include <QString>
 #include <QRectF>
 #include <QVector>
@@ -32,6 +33,7 @@ public:
     QRectF plotAreaRect() const;
 
 protected:
+    bool event(QEvent *event) override;
     void paintEvent(QPaintEvent *event) override;
     void showEvent(QShowEvent *event) override;
     void hideEvent(QHideEvent *event) override;
@@ -57,5 +59,9 @@ private:
     bool overview_time_axis_ = false;
     bool x_axis_visible_ = true;
     bool is_english_ = false;
+    VaporView::WavePlotFrame::FrameCache cache_{this};
+    bool show_empty_text_ = false;
+    double cached_clock_seconds_ = 0;
+    void drawPlot(QPainter &painter, double now);
     QTimer *clock_timer_ = nullptr;
 };

@@ -1,6 +1,8 @@
 #pragma once
 #include "CalibrationProject.h"
+#include "ground/wave/WavePlotFrame.h"
 #include <QWidget>
+#include <array>
 #include <functional>
 
 namespace VaporView::Ground::Calibration
@@ -17,6 +19,8 @@ public:
     std::function<void(int)> selectionChanged;
 protected:
     void paintEvent(QPaintEvent *) override;
+    VaporView::WavePlotFrame::FrameCache cache_{this};
+    void drawPlot(QPainter &);
     void mousePressEvent(QMouseEvent *) override;
     void mouseMoveEvent(QMouseEvent *) override;
     void mouseReleaseEvent(QMouseEvent *) override;
@@ -46,7 +50,19 @@ public:
     int wavelength = 816;
     int activeCurve = -1, selectedCurve = -1;
     using QWidget::QWidget;
+    void invalidatePlot() { cache_.invalidate(); }
 protected:
     void paintEvent(QPaintEvent *) override;
+private:
+    // Only the four rendered coefficients are needed from each full calibration dataset.
+    using Line = std::array<double, 4>;
+    static Line lineFor(const StageFit &curve);
+    QVector<Line> cachedLines_;
+    QVector<QPointF> cachedPoints_;
+    QVector<double> cachedDeviations_;
+    QString cachedUnit_;
+    int cachedWavelength_ = 0, cachedSelection_ = -1;
+    VaporView::WavePlotFrame::FrameCache cache_{this};
+    void drawPlot(QPainter &);
 };
 }

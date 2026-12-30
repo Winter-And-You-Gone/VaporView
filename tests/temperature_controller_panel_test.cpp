@@ -1,5 +1,8 @@
 #include <QEvent>
+#include <QTimer>
+#include <QEventLoop>
 #include "test_settings_sandbox.h"
+#include "test_ui_helpers.h"
 #include "plot_axis_checks.h"
 #include "ground/widgets/TelemetryPanels.h"
 #include "ground/widgets/TemperatureControllerWidgets.h"
@@ -9,6 +12,7 @@
 
 #include <QApplication>
 #include <QColor>
+#include <QDateTime>
 #include <QLabel>
 #include <QLineEdit>
 #include <QPushButton>
@@ -133,6 +137,20 @@ void testTec103OutputValidity()
             "recovery restores only the returning TEC103 with its new resistance");
 }
 
+void testEmptyEnvironmentClock()
+{
+    PtbPanel panel;
+    auto *trend = panel.findChild<QWidget *>("environmentPressureTrendPlot");
+    require(trend && !trend->grab().isNull(), "empty environment trend renders");
+    const qint64 second = trend->property("xAxisTimeMaxMsecs").toLongLong() / 1000;
+    require(second > 0 && VaporViewTest::processEventsUntil(1500, [second] {
+        return QDateTime::currentSecsSinceEpoch() > second;
+    }), "wall clock advances to the next second");
+    trend->grab();
+    require(trend->property("xAxisTimeMaxMsecs").toLongLong() / 1000 > second,
+            "empty environment trend follows the clock on re-exposure");
+}
+
 void testTec103PlotViews()
 {
     TemperatureControllerPanel panel;
@@ -154,6 +172,29 @@ void testTec103PlotViews()
                 !propertyEvents.names.contains(QStringLiteral("plotAreaLeft")),
             "steady plot geometry and latest sample skip unchanged dynamic-property events");
     stablePlot.removeEventFilter(&propertyEvents);
+    // A cache hit must not republish geometry, even when the diagnostic value was changed.
+    stablePlot.setProperty("plotAreaLeft", -1);
+    stablePlot.grab();
+    require(stablePlot.property("plotAreaLeft").toInt() == -1, "steady grab reuses the plot frame");
+    for (const char *input : {"forceWhiteBackground", "compactTimeTicks", "temperatureOverviewPlot"}) {
+        stablePlot.setProperty("plotAreaLeft", -1);
+        stablePlot.setProperty(input, true);
+        stablePlot.grab();
+        require(stablePlot.property("plotAreaLeft").toDouble() > 0, "rendering input invalidates the frame");
+    }
+    stablePlot.setTimeAxisEnabled(true);
+    stablePlot.show();
+    QApplication::processEvents();
+    auto *clock = stablePlot.findChild<QTimer *>(QString(), Qt::FindDirectChildrenOnly);
+    require(clock && clock->timerType() == Qt::CoarseTimer && clock->interval() >= 150,
+            "trend clock avoids a 33 ms repaint loop");
+    const int beforeTick = stablePlot.property("paintCount").toInt();
+    const double beforeTime = stablePlot.property("xAxisTimeMaxSeconds").toDouble();
+    require(beforeTime > 0 && VaporViewTest::processEventsUntil(250, [&] {
+        return stablePlot.property("paintCount").toInt() > beforeTick &&
+               stablePlot.property("xAxisTimeMaxSeconds").toDouble() > beforeTime;
+    }), "visible clock advances the cached time axis within 250 ms");
+    stablePlot.hide();
     require(plot != nullptr, "RD105 temperature page exposes the configuration trend plot");
     VaporView::TemperatureControllerData data;
     data.valid = true;
@@ -293,6 +334,7 @@ int main(int argc, char **argv)
     testCommonEditorHeights(100);
     testCommonEditorHeights(130);
     testTec103OutputValidity();
+    testEmptyEnvironmentClock();
     testTec103PlotViews();
 
     TemperatureControllerPanel panel;
