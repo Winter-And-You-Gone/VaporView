@@ -1,6 +1,7 @@
 #include "SkyHostHistory.h"
 #include "ground/widgets/DeviceActionButton.h"
 #include "ground/main/GroundMainWindowImplementation.h"
+#include "FpgaSensorAdapter.h"
 #include "shared/diagnostics/UiStallTracer.h"
 #include "ground/calibration/CalibrationService.h"
 #include "shared/session/HarmonicWaveform.h"
@@ -703,7 +704,11 @@ QString MainWindow::homeDeviceMeasurementWarning(VaporView::SkyDeviceId device, 
         case 0x41: pollAddress = 0x611c; break;
         case 0x43: pollAddress = 0x6314; break;
         case 0x44: pollAddress = 0x6414; break;
-        case 0x46: pollAddress = 0x662c; timeoutMs = 5000; break;
+        case 0x46: {
+            const auto& regs = homeFpgaRegisters();
+            timeoutMs = VaporView::FpgaSensor::ai8ScanWindowMs(regs.value(0x662c), regs.value(0x6660), regs.value(0x6664));
+            break;
+        }
         }
         if (pollAddress)
             timeoutMs = qMax(timeoutMs, qint64(homeFpgaRegisters().value(pollAddress)) * 3);

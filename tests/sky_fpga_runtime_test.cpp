@@ -46,11 +46,14 @@ public:
         runtime.device_manager_.setState(SkyDeviceId::Ai8TemperatureController, state);
         runtime.device_manager_.handleAi8TemperatureControllerData(data);
     }
-    static void resendRelayAi8(SkyRuntime& runtime, quint64 ageUs) {
+    static void resendRelayAi8(SkyRuntime& runtime, quint64 ageUs, quint32 pollMs = 3000, quint32 timeoutMs = 200) {
         auto& manager = runtime.device_manager_;
         manager.config_.sensor_transport_path = SensorTransportPath::FpgaRelay;
         manager.config_.fpga.enabled = true;
-        manager.config_.fpga.configuration.ai8.pollIntervalMs = 3000;
+        auto& ai8 = manager.config_.fpga.configuration.ai8;
+        ai8.pollIntervalMs = pollMs;
+        ai8.timeoutMs = timeoutMs;
+        ai8.retryLimit = 1;
         manager.ai8_temperature_controller_status_.last_data_time_us = runtime.currentTimestampUs() - ageUs;
         runtime.sendAi8TemperatureControllerStatus();
     }
@@ -654,7 +657,14 @@ static void ai8FaultStatusTest()
     SkyRuntimeEpsilonContextTestAccess::resendRelayAi8(runtime, 8000000);
     require(received.size() == 4, "slow FPGA scan remains fresh for three poll intervals");
     SkyRuntimeEpsilonContextTestAccess::resendRelayAi8(runtime, 10000000);
-    require(received.size() == 4, "slow FPGA scan expires beyond its configured window");
+    require(received.size() == 4 && runtime.dashboardSnapshot().ai8_temperature_controller_stale,
+            "slow FPGA scan expires beyond its configured window");
+    SkyRuntimeEpsilonContextTestAccess::resendRelayAi8(runtime, 10000000, 500, 300);
+    require(received.size() == 5 && !runtime.dashboardSnapshot().ai8_temperature_controller_stale,
+            "dashboard and telemetry include all eight AI8 timeouts and retries");
+    SkyRuntimeEpsilonContextTestAccess::resendRelayAi8(runtime, 15000000, 500, 300);
+    require(received.size() == 5 && runtime.dashboardSnapshot().ai8_temperature_controller_stale,
+            "dashboard and telemetry expire after the 14.4-second scan window");
 }
 
 class FailingFpgaTransport final : public FpgaUsbTransport {

@@ -872,6 +872,23 @@ void ai8ScanPresentation(){
     require(expiredChannelTwo && lastAggregate && lastAggregate->valid && lastAggregate->measuredC[0]==25
         && std::isnan(lastAggregate->measuredC[1]),
         "CH1 continuous updates remain visible after stopped CH2 expires at five seconds");
+    presentations.clear();
+    emit session->registerReadCompleted(0, 0x662c, {500});
+    emit session->registerReadCompleted(0, 0x6660, {300, 1});
+    feed(1,250,0,1000000000ULL);
+    feed(2,260,0,2000000000ULL);
+    waitUntil([&] {
+        for (const auto& value : presentations)
+            if (value.ai8Live && value.ai8Live->measuredC[0] == 25 && value.ai8Live->measuredC[1] == 26) return true;
+        return false;
+    }, "AI8 timing readback keeps CH1 through a ten-second gap");
+    presentations.clear();
+    feed(3,270,0,2440100000ULL);
+    waitUntil([&] {
+        for (const auto& value : presentations)
+            if (value.ai8Live && std::isnan(value.ai8Live->measuredC[0]) && value.ai8Live->measuredC[1] == 26) return true;
+        return false;
+    }, "AI8 timing readback expires CH1 beyond 14.4 seconds");
     feed(6,250,0,99);
     for (quint32 flags : {1u,2u,3u}) {
         std::vector<std::uint8_t> payload;

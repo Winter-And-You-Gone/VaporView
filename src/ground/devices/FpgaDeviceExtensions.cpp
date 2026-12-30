@@ -261,6 +261,7 @@ void FpgaDeviceController::executeExtension(const QJsonObject& request, bool pol
         : forwardingRtcm ? BusyNotification::RtcmForwarding : BusyNotification::Normal;
     if(!begin(label,false,notify))return;
     tec103PollExchange_=polling;
+    if (source == 0x46 && (op == "instrument" || op == "device_temperature")) startAi8BusPause();
     extensionRequest_=request;extensionResult_={{"op",op},{"ticket",request.value("ticket")},{"source",source},{"verified",false}};
     if(request.contains("channel"))extensionResult_["channel"]=request.value("channel");
     if(defaults) {

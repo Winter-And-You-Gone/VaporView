@@ -158,7 +158,8 @@ RemoteSkyController::RemoteSkyController(QObject *parent)
             if (valid) state_.noteDeviceData(SkyDeviceId::Fpga, now);
             if (device != SkyDeviceId::All) {
                 if (valid) state_.noteDeviceData(device, now);
-                else state_.clearDeviceData(device);
+                // AI-8 scan frames describe one channel. Aggregate status owns device loss.
+                else if (reading.source != 0x46) state_.clearDeviceData(device);
             }
             emit fpgaSensorUpdated(reading);
         }, Qt::QueuedConnection);

@@ -4,9 +4,16 @@
 #include "data_types.h"
 #include "Ai8TemperatureControllerProtocol.h"
 #include <QMap>
+#include <limits>
 
 namespace VaporView::FpgaSensor
 {
+inline quint64 ai8ScanWindowMs(quint32 pollIntervalMs, quint32 timeoutMs = 0, quint32 retryLimit = 0)
+{
+    const quint64 retryRoundMs = 8ULL * qMin<quint64>(timeoutMs, 2000ULL) * (qMin<quint64>(retryLimit, 3ULL) + 1ULL);
+    return qMax<quint64>(5000ULL, 3ULL * qMax<quint64>(pollIntervalMs, retryRoundMs));
+}
+
 struct Ai8Sample
 {
     int channel = 1;
@@ -81,7 +88,16 @@ public:
     }
     void setAi8Channel(int channel) { ai8Channel_ = channel; }
     void setAi8PollIntervalMs(quint32 pollMs) {
-        ai8ScanMaxAgeTicks_ = qMax<quint64>(500000000ULL, quint64(pollMs) * 300000ULL);
+        setAi8ScanTiming(pollMs);
+    }
+    void setAi8ScanTiming(quint32 pollMs, quint32 timeoutMs = 0, quint32 retryLimit = 0) {
+        ai8ScanMaxAgeTicks_ = ai8ScanWindowMs(pollMs, timeoutMs, retryLimit) * 100000ULL;
+    }
+    void deferAi8ScanExpiry(quint64 pauseTicks) {
+        for (size_t i = 0; i < ai8ScanSnapshots_.size(); ++i) {
+            if (ai8ScanSnapshots_[i])
+                ai8ScanTicks_[i] += qMin(pauseTicks, std::numeric_limits<quint64>::max() - ai8ScanTicks_[i]);
+        }
     }
 
 private:
@@ -113,6 +129,8 @@ private:
     quint64 ai8ScanMaxAgeTicks_ = 500000000ULL;
     std::array<std::optional<Ai8Sample>,8> ai8ScanSnapshots_;
     std::array<quint64,8> ai8ScanTicks_{};
+    // Bus pauses change expiry only. Trend deduplication needs the original FPGA tick.
+    std::array<quint64,8> ai8SampleTicks_{};
     std::array<int,8> ai8ScanConsecutiveFailures_{};
 };
 } // namespace VaporView::FpgaSensor

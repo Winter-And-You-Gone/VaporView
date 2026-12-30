@@ -221,7 +221,9 @@ AdaptedMeasurements FpgaSensorAdapter::accept(const Reading &input)
         if(input.schema==3 && s.channel>=1 && s.channel<=8) {
             live.sampleTicksValid=true;
             for(int i=0;i<8;++i) {
-                if(input.timestamp<ai8ScanTicks_[i] || input.timestamp-ai8ScanTicks_[i]>ai8ScanMaxAgeTicks_) {
+                if (!ai8ScanSnapshots_[i]) continue;
+                if (input.timestamp < ai8SampleTicks_[i] ||
+                    (input.timestamp > ai8ScanTicks_[i] && input.timestamp - ai8ScanTicks_[i] > ai8ScanMaxAgeTicks_)) {
                     ai8ScanSnapshots_[i].reset();
                 }
             }
@@ -231,7 +233,7 @@ AdaptedMeasurements FpgaSensorAdapter::accept(const Reading &input)
                 ai8ScanTicks_ = {};
                 ai8ScanConsecutiveFailures_ = {};
             } else if (s.snapshotValid) {
-                ai8ScanTicks_[index] = input.timestamp;
+                ai8SampleTicks_[index] = ai8ScanTicks_[index] = input.timestamp;
                 ai8ScanSnapshots_[index] = s;
                 ai8ScanConsecutiveFailures_[index] = 0;
             } else if (ai8ScanConsecutiveFailures_[index] < 2 && ++ai8ScanConsecutiveFailures_[index] == 2) {
@@ -243,7 +245,7 @@ AdaptedMeasurements FpgaSensorAdapter::accept(const Reading &input)
                 const auto& cached=ai8ScanSnapshots_[i];
                 allSnapshots&=cached.has_value();
                 if(!cached)continue;
-                live.sampleTicks[i]=ai8ScanTicks_[i];
+                live.sampleTicks[i]=ai8SampleTicks_[i];
                 if(cached->measurementValid)live.measuredC[i]=cached->measuredC;
                 live.setpointsC[i]=cached->setpointC;
                 const int shift=(i+1)%2?8:0;

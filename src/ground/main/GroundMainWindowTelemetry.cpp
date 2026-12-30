@@ -1,5 +1,6 @@
 #include "ground/calibration/CalibrationService.h"
 #include "ground/main/GroundMainWindowImplementation.h"
+#include "FpgaSensorAdapter.h"
 #include "LogContext.h"
 #include "ground/wave/WaterProfileAccumulator.h"
 #include <utility>
@@ -521,11 +522,12 @@ void MainWindow::onRemoteTelemetryStatusUpdated(const VaporView::TelemetryStatus
             {
                 const bool fpgaConnected = isFpgaRelayPath() &&
                     homeFpgaDeviceState(VaporView::SkyDeviceId::Ai8TemperatureController) == VaporView::DeviceState::Connected;
+                const auto& ai8 = state_->fpga_session_.remoteConfig.ai8;
                 const bool keepFaultMetadata = item.state == VaporView::DeviceState::Error &&
                     state_->remote_ai8_fault_metadata_ && state_->remote_sky_controller_ &&
                     state_->remote_sky_controller_->deviceDataFresh(item.device_id,
                         QDateTime::currentMSecsSinceEpoch(), isFpgaRelayPath()
-                            ? qMax<qint64>(5000, 3LL * state_->fpga_session_.remoteConfig.ai8.pollIntervalMs) : 3000);
+                            ? VaporView::FpgaSensor::ai8ScanWindowMs(ai8.pollIntervalMs, ai8.timeoutMs, ai8.retryLimit) : 3000);
                 if (!isFpgaRelayPath() && state_->ai8_device_session_ && !(keepFaultMetadata && !state_->remote_ai8_system_fault_))
                 {
                     state_->ai8_device_session_->setRemoteAvailable(false);

@@ -1333,6 +1333,19 @@ static void remoteHomeActions()
     const auto watch = QObject::connect(remote, &Ground::Devices::RemoteSkyController::fpgaSensorUpdated, &window,
         [&](const FpgaSensor::Reading& sample) { if (sample.source == 0x46) ++received; });
     int expected = 0;
+    FpgaSensor::Reading offline;
+    offline.source = 0x46; offline.schema = 3; offline.ai8Channel = 2;
+    offline.validity = {true, true, false, false};
+    send(MsgType::FpgaSensor, FpgaRemote::encodeSensor(offline, ++expected));
+    require(waitUntil([&] { return received == expected; }), "offline AI8 channel delivered");
+    MainWindowRtcmTestAccess::refreshCapsules(window);
+    require(remote->deviceDataFresh(SkyDeviceId::Ai8TemperatureController, QDateTime::currentMSecsSinceEpoch(), 5000) &&
+            capsule->property("state") == "connected", "one offline channel keeps AI8 connected");
+    send(MsgType::Ai8TemperatureControllerStatus, TelemetryCodec::serializeAi8TemperatureControllerStatus({}));
+    require(waitUntil([&] {
+        return !remote->deviceDataFresh(SkyDeviceId::Ai8TemperatureController, QDateTime::currentMSecsSinceEpoch(), 5000);
+    }), "empty aggregate status clears AI8 freshness");
+    send(MsgType::Ai8TemperatureControllerStatus, TelemetryCodec::serializeAi8TemperatureControllerStatus(ai8));
     for (int channel : {3, 4, 1, 2, 3, 8}) {
         FpgaSensor::Reading sample; sample.source = 0x46; sample.ai8Channel = channel;
         sample.validity = {true, true, true, channel == 3};

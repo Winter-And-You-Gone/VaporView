@@ -276,6 +276,27 @@ int main()
     mixed=mixedScan.accept(healthyScan);
     require(!mixed.ai8Live->valid && std::isnan(mixed.ai8Live->measuredC[0]) && std::isnan(mixed.ai8Live->measuredC[1]),
         "instrument-wide system fault invalidates measurements retained before that fault");
+    require(ai8ScanWindowMs(1000) == 5000 && ai8ScanWindowMs(3000, 200, 1) == 9600 &&
+            ai8ScanWindowMs(500, 300, 1) == 14400 && ai8ScanWindowMs(500, 99999, 99) == 192000,
+            "AI8 window includes bounded retries for all eight channels");
+    FpgaSensorAdapter timed;
+    timed.setAi8ScanTiming(500, 300, 1);
+    auto poll = [&](int channel, quint64 ms) {
+        auto reading = aiReading;
+        reading.schema = 3; reading.ai8Channel = channel; reading.timestamp = ms * 100000ULL;
+        reading.ai8Alarm = 0; reading.ai8Host = 0; reading.ai8PvRaw = 250;
+        return timed.accept(reading);
+    };
+    poll(1, 100);
+    require(poll(2, 10100).ai8Live->measuredC[0] == 25, "AI8 retries allow a ten-second gap");
+    require(std::isnan(poll(3, 14501).ai8Live->measuredC[0]), "AI8 expires after 14.4 seconds");
+    timed.deferAi8ScanExpiry(1500000000ULL);
+    const auto resumed = poll(4, 29500);
+    require(resumed.ai8Live->sampleTicks[2] == 1450100000ULL,
+            "bus deferral does not retimestamp cached samples or drop them on sub-frame jitter");
+    require(std::isnan(resumed.ai8Live->measuredC[0]) && resumed.ai8Live->measuredC[1] == 25 &&
+            resumed.ai8Live->measuredC[2] == 25 && std::isnan(resumed.ai8Live->measuredC[4]),
+            "AI8 pause preserves active channels only");
     FpgaSensorAdapter slowScan;
     slowScan.setAi8PollIntervalMs(3000);
     AdaptedMeasurements slowMixed;

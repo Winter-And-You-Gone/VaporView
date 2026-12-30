@@ -224,7 +224,8 @@ void FpgaDeviceController::installSession(std::unique_ptr<FpgaUsbTransport> tran
                     {"snapshot_valid",stable && registers_.value(0x7080)!=0}});
             }
             if (registers_.contains(0x661c)) adapter_.setAi8Channel(int(registers_.value(0x661c)));
-            if (registers_.contains(0x662c)) adapter_.setAi8PollIntervalMs(registers_.value(0x662c));
+            adapter_.setAi8ScanTiming(registers_.value(0x662c), registers_.value(0x6660), registers_.value(0x6664));
+            if (!(registers_.value(0x6604) & 1)) ai8Pause_ = {};
         });
     connect(session_, &FpgaDeviceSession::commandCompleted, this,
         [this](quint32 seq, quint16, bool success, quint32 status, const QByteArray& payload) {
@@ -651,6 +652,7 @@ QString FpgaDeviceController::disconnectDevice()
 
 QString FpgaDeviceController::disconnectForShutdown(const QString& logSource, bool localExit)
 {
+    ai8Pause_ = {};
     stopTec103();
     if(uartExchange_) {delete uartExchange_;uartExchange_=nullptr;}
     const auto pendingSources = pendingConnections_.keys();
@@ -836,6 +838,7 @@ void FpgaDeviceController::advance()
             snapshotConfiguration();
             presentationTimer_.start();statusTimer_.start();
         }
+        finishAi8BusPause();
         busy_=false;
         if (!polling) emit hardwareValuesChanged(registers_);
         if (rawOperation_) {
@@ -1087,6 +1090,7 @@ void FpgaDeviceController::fail(const QString& detail, bool operationScoped, boo
     }
     operationConnections_.clear();
     if(recoveringConnection_) {ready_=false;recoveringConnection_=false;connectionRecoveryFailed_=true;}
+    finishAi8BusPause();
     steps_.clear(); current_.reset(); pendingSequence_=0; busy_=false; drainWaveforms_=false; backgroundRefresh_=false;
     // A confirmed MOVE rejection must not cancel the live owner's in-flight
     // heartbeat or lose its independent acknowledgement/timeout tracking.
@@ -2483,6 +2487,7 @@ bool FpgaDeviceController::appendSensorEnable(quint16 source, bool enable)
         const auto address=quint32(pendingSensorParameters_.value("address").toDouble(configuration_.sensorParameters.value(source).value("address").toDouble(0x77)));
         write(0x6310,address); verify(0x6310,address);
     }
+    if (source == 0x46) ai8Pause_ = {};
     adapter_.resetRate(source);
     if (latestReadings_.contains(source)) latestReadings_[source].sampleRateHz=0.0;
     if (source==0x45 && !enable) {
@@ -2612,6 +2617,7 @@ void FpgaDeviceController::prepareSensorConfiguration(quint16 source, quint32 ba
         sensor(true);
         if(source==0x45)waitFor(base+8,13,1);
     }
+    if (source == 0x46) ai8Pause_ = {};
     adapter_.resetRate(source);
     if(latestReadings_.contains(source))latestReadings_[source].sampleRateHz=0;
     if (!connectAfter) readAll();
@@ -2801,6 +2807,7 @@ void FpgaDeviceController::setTemperature(double celsius)
     if (!std::isfinite(celsius) || celsius < -999 || celsius > 2147.4 ||
         std::abs(raw-std::round(raw))>1e-6) { fail(QStringLiteral("AI8 温度必须为 0.1℃ 的整数倍，并位于设备允许范围。")); return; }
     if (!ready_ || !begin(QStringLiteral("AI8 设温与确认"))) return;
+    startAi8BusPause();
     temperatureTarget_=qint16(std::llround(raw));
     Step baseline; baseline.kind=Kind::Read; baseline.address=0x6648; baseline.label=QStringLiteral("temperature_baseline");
     steps_.push_back(baseline);
@@ -2835,6 +2842,7 @@ void FpgaDeviceController::acceptReading(const FpgaSensor::Reading& reading)
     auto contextual=reading;
     contextual.hostSampleUs=nowUs();
     if(contextual.source==0x4a && !contextual.rd105Channel && registers_.contains(0x6a1c))contextual.rd105Channel=registers_.value(0x6a1c);
+    if (reading.source == 0x46) deferAi8Expiry(QDateTime::currentMSecsSinceEpoch());
     auto adapted=adapter_.accept(contextual);
     if (!replaying_ && adapted.epsilon && reading.kind==FpgaSensor::SensorKind::Epsilon &&
         reading.source==0x42 && connectionStartTick_ && reading.timestamp>=*connectionStartTick_) {
@@ -2879,6 +2887,51 @@ void FpgaDeviceController::acceptReading(const FpgaSensor::Reading& reading)
     dirtyReadings_.insert(key); expiredReadings_.remove(key);
 }
 
+qint64 FpgaDeviceController::ai8WindowMs() const
+{
+    return FpgaSensor::ai8ScanWindowMs(registers_.value(0x662c), registers_.value(0x6660), registers_.value(0x6664));
+}
+
+void FpgaDeviceController::startAi8BusPause()
+{
+    if (!(registers_.value(0x6604) & 1)) return;
+    const auto now = QDateTime::currentMSecsSinceEpoch();
+    deferAi8Expiry(now);
+    if (!ai8Pause_.anchor) ai8Pause_ = {now, now + 30000, 0};
+    ai8Pause_.gapEnd = 0;
+}
+
+void FpgaDeviceController::finishAi8BusPause()
+{
+    if (!ai8Pause_.anchor || ai8Pause_.gapEnd) return;
+    const auto now = QDateTime::currentMSecsSinceEpoch();
+    deferAi8Expiry(now);
+    ai8Pause_.gapEnd = now + 2000; // Bridge separate register requests in one page transfer.
+}
+
+void FpgaDeviceController::deferAi8Expiry(qint64 now)
+{
+    if (!ai8Pause_.anchor) return;
+    const auto end = qMin(ai8Pause_.deadline, ai8Pause_.gapEnd ? qMin(now, ai8Pause_.gapEnd) : now);
+    const auto delta = end - ai8Pause_.anchor;
+    if (delta > 0) {
+        const auto window = ai8WindowMs();
+        const auto shift = [&](qint64& stamp) {
+            if (stamp && ai8Pause_.anchor - stamp <= window) stamp += delta;
+        };
+        for (int channel = 0; channel <= 8; ++channel) {
+            const quint16 key = channel ? 0x4600 + channel : 0x46;
+            auto it = lastReadingMs_.find(key);
+            if (it != lastReadingMs_.end() && !expiredReadings_.contains(key)) shift(it.value());
+        }
+        shift(lastAi8ReplyMs_);
+        adapter_.deferAi8ScanExpiry(quint64(delta) * 100000ULL);
+        ai8Pause_.anchor = end;
+    }
+    // Keep the exhausted deadline until the burst actually ends.
+    if (ai8Pause_.gapEnd && now > ai8Pause_.gapEnd) ai8Pause_ = {};
+}
+
 void FpgaDeviceController::flushPresentation()
 {
     if (epsilonPause_.isValid() && epsilonPause_.hasExpired(awaitingEpsilonFrames_ ? 3000 : 12000))
@@ -2893,7 +2946,8 @@ void FpgaDeviceController::flushPresentation()
     checkConnectionResults();
     const qint64 now=QDateTime::currentMSecsSinceEpoch();
     auto ai8ScanLive=latestReadings_.value(0x46).ai8Live;
-    const qint64 ai8ScanWindowMs=qMax<qint64>(5000,qint64(registers_.value(0x662c,0))*3);
+    deferAi8Expiry(now);
+    const qint64 ai8ScanWindowMs = ai8WindowMs();
     if(ai8ScanLive && !replaying_) {
         for(int channel=1;channel<=8;++channel) {
             const quint16 key=quint16(0x4600+channel);
@@ -2993,7 +3047,7 @@ void FpgaDeviceController::replaySession(const QString& directory)
             const auto actual=document.value("hardware_registers").toObject();
             for(auto it=actual.begin();it!=actual.end();++it) {bool ok=false;const auto address=it.key().toUInt(&ok,0);if(ok)registers_[address]=quint32(it.value().toDouble());}
             if(registers_.contains(0x661c))adapter_.setAi8Channel(int(registers_.value(0x661c)));
-            if(registers_.contains(0x662c))adapter_.setAi8PollIntervalMs(registers_.value(0x662c));
+            adapter_.setAi8ScanTiming(registers_.value(0x662c), registers_.value(0x6660), registers_.value(0x6664));
         });
     session_->flushWaveforms(); flushPresentation(); replaying_=false;
     emit connectionChanged(false,false,ok?QStringLiteral("离线会话已载入；USB 未连接"):error);
