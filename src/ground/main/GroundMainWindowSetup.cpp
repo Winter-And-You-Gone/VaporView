@@ -2809,6 +2809,15 @@ void MainWindow::setupCentralWidget()
         temperatureContentLayout,
         [this]() { return topLevelCardShadowSafeRightInset(state_->font_scale_percent_); });
     temperaturePageLayout->addWidget(temperatureScrollArea, 1);
+    connect(state_->main_page_stack_, &QStackedWidget::currentChanged, temperatureScrollArea,
+            [this, temperatureScrollArea] {
+        if (!temperatureScrollArea->isVisible()) return;
+        state_->temperature_controller_panel_->refreshTopControlsLayout();
+        VaporView::activateLayoutChain(state_->ai8_temperature_controller_group_);
+        // Reclaim excess content height after the visible controls have wrapped.
+        QEvent request(QEvent::LayoutRequest);
+        QCoreApplication::sendEvent(temperatureScrollArea, &request);
+    });
     state_->main_page_stack_->addWidget(state_->temperature_page_);
 
     state_->rtk_config_dialog_ = new RtkConfigDialog(state_->main_page_stack_, true);
@@ -4244,7 +4253,20 @@ void MainWindow::setupDeviceConfigPage()
     pageLayout->addWidget(scrollArea, 1);
     auto *cards = new DeviceCardsLayoutController(scrollArea, deviceCardsLayout, serialCard, motionCard,
                                                    summaryBodyWidget, [this] { reflowDeviceTelemetryData(); });
-    connect(state_->main_page_stack_, &QStackedWidget::currentChanged, cards, [cards] { cards->refresh(); });
+    connect(state_->main_page_stack_, &QStackedWidget::currentChanged, cards,
+            [cards, scrollArea, formWidget, stack] {
+        if (!scrollArea->isVisible()) return;
+        // Target selection changes row visibility after show. Propagate the new
+        // child hints before the grid measures the shared serial/motor row.
+        for (auto *child : {formWidget, stack->currentWidget()}) {
+            if (auto *layout = child->layout()) layout->invalidate();
+            child->updateGeometry();
+            VaporView::activateLayoutChain(child);
+        }
+        cards->refresh();
+        QEvent request(QEvent::LayoutRequest);
+        QCoreApplication::sendEvent(scrollArea, &request);
+    });
     state_->main_page_stack_->addWidget(state_->device_config_.page);
 
     connect(state_->device_config_.ai8_temperature_port_combo,

@@ -1390,13 +1390,21 @@ void MainWindow::setupFpgaControlPage()
         state_->fpga_home_connect_device_ = VaporView::SkyDeviceId::All;
         state_->fpga_session_.finishRemote();
         const int source = request.value("source").toInt();
-        if (response.error_code != VaporView::CommandErrorCode::Ok && !(request.value("op") == "sensor" && (source == 0x48 || source == 0x49))) cancelFpgaActions();
-        if (response.error_code != VaporView::CommandErrorCode::Ok && request.value("op") == "connect")
-            state_->fpga_home_connect_queue_.clear();
-        if (response.error_code != VaporView::CommandErrorCode::Ok) state_->fpga_home_raw_start_pending_ = false;
         const bool discovery = state_->fpga_session_.operation == "discover";
         QJsonObject status;
         const bool statusParsed = VaporView::FpgaRemote::parseStatus(response.payload, status);
+        if (response.error_code != VaporView::CommandErrorCode::Ok) {
+            // Only a confirmed home sensor failure on a ready board can leave other devices queued.
+            if (request.value("op") == "sensor" && request.value("enabled").toBool()
+                && state_->fpga_home_action_device_ != VaporView::SkyDeviceId::All
+                && homeFpgaSensorSource(state_->fpga_home_action_device_) == source) {
+                handleHomeFpgaFailure(statusParsed && status.value("ready").toBool());
+            } else if (!(request.value("op") == "sensor" && (source == 0x48 || source == 0x49))) {
+                cancelFpgaActions();
+            }
+            if (request.value("op") == "connect") state_->fpga_home_connect_queue_.clear();
+            state_->fpga_home_raw_start_pending_ = false;
+        }
         if (statusParsed) {
             receiveRemoteFpgaStatus(status);
             if(response.error_code==VaporView::CommandErrorCode::Ok && request.value("op")=="sensor"
@@ -1869,7 +1877,7 @@ void MainWindow::refreshInternalEnvironment()
     const auto temperature = value(0x44,&VaporView::FpgaSensor::Reading::temperatureC,1);
     const auto humidity = value(0x44,&VaporView::FpgaSensor::Reading::humidityPct,1);
     const QStringList names = state_->is_english_
-        ? QStringList{QStringLiteral("Internal pressure"), QStringLiteral("Internal temperature"), QStringLiteral("Internal humidity")}
+        ? QStringList{QStringLiteral("Int. pressure"), QStringLiteral("Int. temp."), QStringLiteral("Int. RH")}
         : QStringList{QStringLiteral("内部气压"), QStringLiteral("内部温度"), QStringLiteral("内部湿度")};
     const QStringList values{pressure + QStringLiteral(" hPa"), temperature + QStringLiteral(" °C"), humidity + QStringLiteral(" %RH")};
     for (int index = 0; index < 3; ++index)

@@ -155,7 +155,10 @@ int main(int argc, char **argv)
     config.outputPathOverride.clear();
     config.outputPort = QStringLiteral("TEST-SERIAL");
     config.sendNmeaGga = false;
-    config.timeoutMs = 1000;
+    // RTKLIB checks TCP inactivity before recv(). Keep the original caster peer
+    // alive through the first 1 s rate sample (1600 ms wait below). This same
+    // timeout also drives the serial watchdog, inside the 2500 ms fault budget.
+    config.timeoutMs = 2000;
     for (int attempt = 0; attempt < 2; ++attempt)
     {
         config.relayBack = attempt;
@@ -170,7 +173,7 @@ int main(int argc, char **argv)
         const QByteArray payload = QByteArray::fromHex("d300030000ff001234").repeated(150);
         peer->write("ICY 200 OK\r\n");
         peer->write(payload);
-        require(awaitCondition([&] { return serial->sent == payload; }, 2000), "raw binary delivered once without conversion");
+        require(awaitCondition([&] { return service.isRunning() && serial->sent == payload; }, 2000), "raw binary delivered once without conversion");
         auto stats = service.stats();
         require(stats.outputBytes == 0 && stats.serialPendingBytes == payload.size(), "queued is not completed");
         serial->complete(11);
@@ -186,10 +189,23 @@ int main(int argc, char **argv)
         require(stats.outputBytes == payload.size() && !stats.serialPendingBytes, "all serial completions counted");
         require(awaitCondition([&] { return service.stats().outputBps > 0; }, 1600), "completed writes drive the output rate");
         require(service.stats().rtcmDiagnosticBytes == quint64(payload.size()), "serial pump preserves input diagnostics");
+        require(peer->state() == QAbstractSocket::ConnectedState && !caster.hasPendingConnections(),
+                "original NTRIP peer remains connected before serial fault injection");
         serial->shortWrite = attempt;
-        peer->write(payload);
-        require(awaitCondition([&] { return !service.stats().serialError.isEmpty(); }, 2500),
-                "missing completions and short writes are reported");
+        QElapsedTimer faultTimer;
+        faultTimer.start();
+        require(peer->write(payload) == payload.size(), "caster queues serial fault payload");
+        // stop() destroys the probe on error. Observe retained counters instead.
+        const bool reported = awaitCondition([&] { return !service.stats().serialError.isEmpty(); }, 2500);
+        stats = service.stats();
+        require(stats.rtcmDiagnosticBytes > quint64(payload.size()), "fault payload reached the serial pump");
+        require(reported, attempt ? "short write is reported" : "missing completion is reported");
+        if (!attempt)
+        {
+            require(stats.serialPendingBytes == payload.size() && stats.outputBytes == payload.size(),
+                    "unacknowledged write remains pending without increasing completed bytes");
+            require(faultTimer.elapsed() >= config.timeoutMs, "stall watchdog waits for the new pending write");
+        }
         require(!service.isRunning() && service.stats().serialError.contains(attempt ? "Serial write" : "progress"),
                 "fault stops forwarding and retains its cause");
         service.stop();

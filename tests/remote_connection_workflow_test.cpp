@@ -260,12 +260,18 @@ static void workflow(bool fpga)
     for (auto *pill : window.findChildren<QFrame*>("homeTelemetrySummaryPill")) pills.append(pill);
     require(!pills.isEmpty(), "summary fields exist before device connection");
     state.connect_btn_->trigger();
+    // The initial queue drains into pending actions before any device replies. Opening
+    // the board also queues the first sensor again, behind the other devices.
+    const auto fpgaBatchFinished = [&] {
+        return state.fpga_home_connect_queue_.isEmpty() && state.fpga_pending_home_actions_.isEmpty()
+            && state.fpga_action_queue_.isEmpty() && state.fpga_home_action_device_ == SkyDeviceId::All
+            && !state.fpga_session_.requestId;
+    };
     const bool completed = waitUntil([&] {
         for (const auto& pill : pills) require(pill, "connecting devices never rebuilds or clears summary fields");
         for (auto *label : state.data_telemetry_summary_card_->findChildren<QLabel*>("homeTelemetrySummaryNameLabel"))
             require(label->isVisible(), "summary labels remain visible during connection");
-        return fpga ? operations >= 6 && state.fpga_home_connect_queue_.isEmpty()
-        && !state.fpga_session_.requestId : bulk == 1; });
+        return fpga ? operations >= 6 && fpgaBatchFinished() : bulk == 1; });
     if (!completed) std::cerr << "bulk=" << bulk << " operations=" << operations << " pending=" << state.remote_connect_devices_pending_
         << " online=" << state.remote_sky_online_ << " loaded=" << state.remote_config_session_.loaded
         << " generation=" << state.remote_config_session_.loadedGeneration << '/' << window.testRemoteSkyController()->linkGeneration()
@@ -327,14 +333,13 @@ static void workflow(bool fpga)
         && state.remote_sky_online_; }), "reopening reads configuration for the new link");
     const auto previousRequests = sensorRequests.size();
     state.connect_btn_->trigger();
-    require(waitUntil([&] { return fpga ? operations > before && !state.fpga_session_.requestId
-        && state.fpga_home_connect_queue_.isEmpty() : bulk == 2; }),
+    require(waitUntil([&] { return fpga ? operations > before && fpgaBatchFinished() : bulk == 2; }),
         "explicit reconnect uses fresh configuration");
     if (fpga) {
         const auto retries = sensorRequests.sliced(previousRequests);
-        require(retries.contains(0x40) && std::all_of(retries.begin(), retries.end(), [](int source){
+        require(retries.contains(0x40) && retries.contains(0x43) && std::all_of(retries.begin(), retries.end(), [](int source){
             return source == 0x40 || source == 0x43;
-        }), "reconnect retries failed pressure or invalid BMP measurements and preserves both TEC103 sessions");
+        }), "reconnect retries failed pressure and invalid BMP measurements and preserves both TEC103 sessions");
     }
     if (fpga) {
         namespace Ai8 = Ai8TemperatureControllerProtocol;
@@ -892,6 +897,7 @@ public:
     }
     QElapsedTimer clock;
     QVector<qint64> delays;
+    int paintCount = 0;
 
 private:
     void sample() {
@@ -901,6 +907,7 @@ private:
         previous_ = now;
     }
     bool eventFilter(QObject *, QEvent *event) override {
+        if (event->type() == QEvent::Paint) ++paintCount;
         if (event->type() == QEvent::UpdateRequest) sample();
         return false;
     }
@@ -973,6 +980,11 @@ static void simulatedSkyWorkflow(const QString& gatewayInterpreter = {}, const Q
     state.remote_sky_link_config_.tcpHost = "127.0.0.1";
     state.remote_sky_link_config_.tcpPort = port;
     state.fpga_home_disabled_sources_[1].clear();
+#ifdef Q_OS_WIN
+    // Keep Qt painting, but avoid blocking on GDI presentation to an isolated desktop.
+    if (gatewayInterpreter.isEmpty() && gatewayScript.isEmpty() && !switchTransportOnly && !measureWave)
+        window.setAttribute(Qt::WA_DontShowOnScreen);
+#endif
     window.show();
     QMetaObject::invokeMethod(&window, "onTelemetryLinkClicked");
     require(waitUntil([&] { return state.remote_config_session_.loaded && state.remote_sky_online_; }), "simulator telemetry handshake");
@@ -1141,7 +1153,8 @@ static void simulatedSkyWorkflow(const QString& gatewayInterpreter = {}, const Q
     std::sort(delays.begin(), delays.end());
     const auto p95 = delays[(delays.size() - 1) * 95 / 100];
     std::cout << "Remote simulator: heartbeatSamples=" << delays.size() << " p95Ms=" << p95
-        << " maxMs=" << delays.last() << std::endl;
+        << " maxMs=" << delays.last() << " paintCount=" << liveHeartbeat.paintCount << std::endl;
+    require(liveHeartbeat.paintCount > 1, "main window paints repeatedly during live simulated telemetry");
     require(p95 < 100 && delays.last() < 250, "display event loop stays responsive during live simulated telemetry");
     state.disconnect_btn_->trigger();
     require(state.home_device_disconnecting_.contains(SkyDeviceId::Epsilon)
