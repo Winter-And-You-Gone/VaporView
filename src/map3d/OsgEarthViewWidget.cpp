@@ -233,15 +233,12 @@ public:
         setFocusPolicy(Qt::NoFocus);
         setMouseTracking(true);
         setProperty("billboardMode", QStringLiteral("screen-space"));
-        setProperty("pointerDirection", QStringLiteral("down"));
         setProperty("cardHovered", false);
         setFrameShape(QFrame::NoFrame);
-        setMinimumWidth(kTrajectoryInfoCardWidth + kOuterMargin * 2);
-        setMaximumWidth(kTrajectoryInfoCardWidth + kOuterMargin * 2);
 
         layout_ = new QVBoxLayout(this);
         layout_->setSpacing(10);
-        updateLayoutMargins();
+        layout_->setSizeConstraint(QLayout::SetNoConstraint);
 
         auto* headerLayout = new QHBoxLayout;
         headerLayout->setContentsMargins(0, 0, 0, 0);
@@ -397,18 +394,22 @@ public:
                 measurements+=row(QStringLiteral("TEC103 · LC%1").arg(i),status);
             }
         }
-        details_label_->setText(
-            QStringLiteral("<table cellspacing=\"0\" cellpadding=\"2\">%1</table>")
-                .arg(row(mapText(QStringLiteral("记录时间")), recordTime)
-                     + row(mapText(QStringLiteral("经纬度")), position)
-                     + row(mapText(QStringLiteral("高程")), height)
-                     + row(mapText(QStringLiteral("定位精度")), precision)
-                     + row(mapText(QStringLiteral("三维速度")), velocity)
-                     + row(mapText(QStringLiteral("姿态")), attitude)
-                     + row(QStringLiteral("ECEF"), ecef) + measurements));
-        updateLayoutMargins();
-        last_viewport_height_ = -1;
-        fitDetailsHeight(parentWidget()->height());
+        const QString navigation = row(mapText(QStringLiteral("记录时间")), recordTime)
+            + row(mapText(QStringLiteral("经纬度")), position)
+            + row(mapText(QStringLiteral("高程")), height)
+            + row(mapText(QStringLiteral("定位精度")), precision)
+            + row(mapText(QStringLiteral("三维速度")), velocity)
+            + row(mapText(QStringLiteral("姿态")), attitude)
+            + row(QStringLiteral("ECEF"), ecef);
+        const QString table = QStringLiteral("<table cellspacing='0' cellpadding='2'>%1</table>");
+        portrait_html_ = table.arg(navigation + measurements);
+        landscape_html_ = QStringLiteral("<table width='100%' cellspacing='0' cellpadding='0'><tr>"
+            "<td width='50%' valign='top' style='padding-right:12px'>%1</td>"
+            "<td valign='top'>%2</td></tr></table>").arg(table.arg(navigation), table.arg(measurements));
+        portrait_measure_ = {};
+        landscape_measure_ = {};
+        details_label_->setText(portrait_html_);
+        landscape_ = false;
         setAccessibleDescription(
             QStringLiteral("%1，%2，%3")
                 .arg(title_label_->text(), position, quality_label_->text()));
@@ -420,38 +421,55 @@ public:
 
     void placeAt(const QPointF& anchor, const QSize& viewportSize)
     {
-        fitDetailsHeight(viewportSize.height());
-        const int maxX = (std::max)(kTrajectoryInfoCardScreenMargin,
-                                    viewportSize.width() - width() - kTrajectoryInfoCardScreenMargin);
-        const int x = std::clamp(qRound(anchor.x() - static_cast<qreal>(width()) / 2.0),
-                                 kTrajectoryInfoCardScreenMargin,
-                                 maxX);
-        constexpr int kPointClearance = 10;
-        const bool shouldPlaceBelow =
-            (qRound(anchor.y()) - height() - kPointClearance) < kTrajectoryInfoCardScreenMargin;
-        if (arrow_on_top_ != shouldPlaceBelow)
-        {
-            arrow_on_top_ = shouldPlaceBelow;
-            setProperty("pointerDirection",
-                        arrow_on_top_ ? QStringLiteral("up") : QStringLiteral("down"));
-            updateLayoutMargins();
-            layout_->activate();
-            resize(width(), layout_->sizeHint().height());
+        if (viewportSize.isEmpty()) return;
+        const int vw = viewportSize.width(), vh = viewportSize.height();
+        const QPoint point = anchor.toPoint();
+        const int px = std::clamp(point.x(), 0, vw - 1), py = std::clamp(point.y(), 0, vh - 1);
+        const int below = vh - py - kTrajectoryInfoCardScreenMargin;
+        const int above = py + 1 - kTrajectoryInfoCardScreenMargin;
+        const int left = px + 1 - kTrajectoryInfoCardScreenMargin;
+        const int right = vw - px - kTrajectoryInfoCardScreenMargin;
+        const int availableWidth = std::max(1, vw - 2 * kTrajectoryInfoCardScreenMargin);
+        const int portraitWidth = std::min(kTrajectoryInfoCardWidth + 2 * kOuterMargin, availableWidth);
+        const int header = 2 * kVerticalPadding + layout_->spacing()
+            + std::max(title_label_->sizeHint().height(), quality_label_->sizeHint().height());
+        const int portraitHeight = header + kArrowHeight + detailsHeight(false, portraitWidth);
+
+        Qt::Edge edge = Qt::TopEdge;
+        bool landscape = false;
+        int bodyWidth = portraitWidth;
+        if (portraitHeight > below) {
+            constexpr int minTwoColumnWidth = 580;
+            landscape = availableWidth >= minTwoColumnWidth;
+            bodyWidth = landscape ? std::min(2 * kTrajectoryInfoCardWidth, availableWidth) : portraitWidth;
+            const int sideWidth = std::max(left, right) - kArrowHeight;
+            if (sideWidth >= (landscape ? minTwoColumnWidth : portraitWidth)) {
+                edge = right >= left ? Qt::LeftEdge : Qt::RightEdge;
+                bodyWidth = std::min(bodyWidth, sideWidth);
+            } else {
+                edge = above >= below ? Qt::BottomEdge : Qt::TopEdge;
+            }
         }
-        int y = arrow_on_top_
-            ? (qRound(anchor.y()) + kPointClearance)
-            : (qRound(anchor.y()) - height() - kPointClearance);
-        y = std::clamp(y,
-                       kTrajectoryInfoCardScreenMargin,
-                       (std::max)(kTrajectoryInfoCardScreenMargin,
-                                  viewportSize.height() - height() - kTrajectoryInfoCardScreenMargin));
-        const qreal minArrowX = kOuterMargin + kCornerRadius + kArrowHalfWidth + 2.0;
-        const qreal maxArrowX =
-            (std::max)(minArrowX,
-                       static_cast<qreal>(width()) - kOuterMargin - kCornerRadius - kArrowHalfWidth - 2.0);
-        arrow_x_ = std::clamp(anchor.x() - static_cast<qreal>(x), minArrowX, maxArrowX);
-        setProperty("pointerTipOffsetX", arrow_x_);
-        move(x, y);
+
+        const bool side = edge == Qt::LeftEdge || edge == Qt::RightEdge;
+        const int maxHeight = side ? vh - 2 * kTrajectoryInfoCardScreenMargin
+                                   : (edge == Qt::TopEdge ? below : above);
+        const int cardHeight = std::clamp(header + detailsHeight(landscape, bodyWidth) + (side ? 0 : kArrowHeight),
+                                          1, std::max(1, maxHeight));
+        displayColumns(landscape);
+        edge_ = edge;
+        layout_->setContentsMargins(kHorizontalPadding + (edge == Qt::LeftEdge ? kArrowHeight : 0),
+                                    kVerticalPadding + (edge == Qt::TopEdge ? kArrowHeight : 0),
+                                    kHorizontalPadding + (edge == Qt::RightEdge ? kArrowHeight : 0),
+                                    kVerticalPadding + (edge == Qt::BottomEdge ? kArrowHeight : 0));
+        const int cardWidth = bodyWidth + (side ? kArrowHeight : 0);
+        // Clamp only along the edge. The normal coordinate belongs to the projected point.
+        int x = std::clamp(px - cardWidth / 2, 0, vw - cardWidth);
+        int y = std::clamp(py - cardHeight / 2, 0, vh - cardHeight);
+        if (side) x = edge == Qt::LeftEdge ? px : px - cardWidth + 1;
+        else y = edge == Qt::TopEdge ? py : py - cardHeight + 1;
+        tip_ = QPoint(px - x, py - y);
+        setGeometry(x, y, cardWidth, cardHeight);
         raise();
         update();
     }
@@ -461,6 +479,10 @@ protected:
     {
         QFrame::changeEvent(event);
         if (!event) return;
+        if (event->type() == QEvent::FontChange || event->type() == QEvent::StyleChange) {
+            portrait_measure_ = {};
+            landscape_measure_ = {};
+        }
         if (event->type() == QEvent::LanguageChange) refreshLanguage();
         else if (event->type() == QEvent::PaletteChange
                  || event->type() == QEvent::ApplicationPaletteChange)
@@ -495,38 +517,29 @@ protected:
         const QColor border = VaporView::appThemeColor(VaporView::AppThemeColor::BorderStrong, dark);
         const QColor accent = VaporView::appThemeColor(VaporView::AppThemeColor::Primary, dark);
 
-        const qreal bodyTop = kOuterMargin + (arrow_on_top_ ? kArrowHeight : 0);
-        const qreal bodyHeight = (std::max)(2.0 * kCornerRadius + 2.0,
-                                            static_cast<qreal>(height() - 2 * kOuterMargin - kArrowHeight));
-        const QRectF body(kOuterMargin, bodyTop, width() - 2 * kOuterMargin, bodyHeight);
-        const qreal r = kCornerRadius;
-        const qreal ax = std::clamp(arrow_x_,
-                                    body.left() + r + kArrowHalfWidth + 1.0,
-                                    body.right() - r - kArrowHalfWidth - 1.0);
+        QRectF body = QRectF(rect()).adjusted(kOuterMargin, kOuterMargin, -kOuterMargin, -kOuterMargin);
+        if (edge_ == Qt::TopEdge) body.adjust(0, kArrowHeight, 0, 0);
+        if (edge_ == Qt::BottomEdge) body.adjust(0, 0, 0, -kArrowHeight);
+        if (edge_ == Qt::LeftEdge) body.adjust(kArrowHeight, 0, 0, 0);
+        if (edge_ == Qt::RightEdge) body.adjust(0, 0, -kArrowHeight, 0);
+        if (body.isEmpty()) return;
 
+        const bool side = edge_ == Qt::LeftEdge || edge_ == Qt::RightEdge;
+        const qreal start = side ? body.top() : body.left();
+        const qreal end = side ? body.bottom() : body.right();
+        const qreal inset = std::min(kCornerRadius + kArrowHalfWidth, (end - start) / 2);
+        const qreal center = std::clamp(side ? tip_.y() : tip_.x(), start + inset, end - inset);
+        const QPointF base = side ? QPointF(edge_ == Qt::LeftEdge ? body.left() + 1 : body.right() - 1, center)
+                                  : QPointF(center, edge_ == Qt::TopEdge ? body.top() + 1 : body.bottom() - 1);
+        const QPointF halfBase = side ? QPointF(0, kArrowHalfWidth) : QPointF(kArrowHalfWidth, 0);
+        QPainterPath arrow;
+        arrow.moveTo(base - halfBase);
+        arrow.lineTo(tip_);
+        arrow.lineTo(base + halfBase);
+        arrow.closeSubpath();
         QPainterPath path;
-        path.moveTo(body.left() + r, body.top());
-        if (arrow_on_top_)
-        {
-            path.lineTo(ax - kArrowHalfWidth, body.top());
-            path.lineTo(ax, body.top() - kArrowHeight);
-            path.lineTo(ax + kArrowHalfWidth, body.top());
-        }
-        path.lineTo(body.right() - r, body.top());
-        path.arcTo(QRectF(body.right() - 2.0 * r, body.top(), 2.0 * r, 2.0 * r), 90.0, -90.0);
-        path.lineTo(body.right(), body.bottom() - r);
-        path.arcTo(QRectF(body.right() - 2.0 * r, body.bottom() - 2.0 * r, 2.0 * r, 2.0 * r), 0.0, -90.0);
-        if (!arrow_on_top_)
-        {
-            path.lineTo(ax + kArrowHalfWidth, body.bottom());
-            path.lineTo(ax, body.bottom() + kArrowHeight);
-            path.lineTo(ax - kArrowHalfWidth, body.bottom());
-        }
-        path.lineTo(body.left() + r, body.bottom());
-        path.arcTo(QRectF(body.left(), body.bottom() - 2.0 * r, 2.0 * r, 2.0 * r), -90.0, -90.0);
-        path.lineTo(body.left(), body.top() + r);
-        path.arcTo(QRectF(body.left(), body.top(), 2.0 * r, 2.0 * r), 180.0, -90.0);
-        path.closeSubpath();
+        path.addRoundedRect(body, kCornerRadius, kCornerRadius);
+        path = path.united(arrow);
 
         QPainter painter(this);
         painter.setRenderHint(QPainter::Antialiasing, true);
@@ -548,27 +561,25 @@ protected:
     }
 
 private:
-    void fitDetailsHeight(int viewportHeight)
+    static constexpr int kHorizontalPadding = 16 + kOuterMargin;
+    static constexpr int kVerticalPadding = 14 + kOuterMargin;
+
+    void displayColumns(bool landscape)
     {
-        if (last_viewport_height_ == viewportHeight) return;
-        last_viewport_height_ = viewportHeight;
-        const auto margins = layout_->contentsMargins();
-        const int textWidth = width() - margins.left() - margins.right();
-        const int natural = details_label_->heightForWidth(textWidth);
-        const int available = viewportHeight - 2 * kTrajectoryInfoCardScreenMargin - margins.top()
-            - margins.bottom() - layout_->spacing() - std::max(title_label_->sizeHint().height(), quality_label_->sizeHint().height());
-        const int height = std::clamp(natural, 1, std::max(1, available));
-        if (details_scroll_->minimumHeight() != height) details_scroll_->setFixedHeight(height);
-        layout_->activate();
-        resize(width(), layout_->sizeHint().height());
+        if (landscape_ == landscape) return;
+        landscape_ = landscape;
+        details_label_->setText(landscape ? landscape_html_ : portrait_html_);
     }
 
-    void updateLayoutMargins()
+    int detailsHeight(bool landscape, int bodyWidth)
     {
-        if (!layout_) return;
-        const int top = 14 + kOuterMargin + (arrow_on_top_ ? kArrowHeight : 0);
-        const int bottom = 14 + kOuterMargin + (arrow_on_top_ ? 0 : kArrowHeight);
-        layout_->setContentsMargins(16 + kOuterMargin, top, 16 + kOuterMargin, bottom);
+        const int width = std::max(1, bodyWidth - 2 * kHorizontalPadding);
+        QSize& measure = landscape ? landscape_measure_ : portrait_measure_;
+        if (measure.width() != width) {
+            displayColumns(landscape);
+            measure = QSize(width, details_label_->heightForWidth(width));
+        }
+        return measure.height();
     }
 
     void setHovered(bool hovered)
@@ -580,13 +591,15 @@ private:
         if (on_hover_changed_) on_hover_changed_(hovered_);
     }
 
-    int last_viewport_height_ = -1;
+    QString portrait_html_, landscape_html_;
+    QSize portrait_measure_, landscape_measure_;
+    bool landscape_ = false;
     int sample_index_ = -1;
     VaporView::Geo::TrajectoryRenderSample sample_;
     QString water_unit_, in_situ_unit_;
-    bool arrow_on_top_ = false;
+    Qt::Edge edge_ = Qt::TopEdge;
     bool hovered_ = false;
-    qreal arrow_x_ = kTrajectoryInfoCardWidth * 0.5 + kOuterMargin;
+    QPointF tip_;
     std::function<void(bool)> on_hover_changed_;
 
     void applyTheme(VaporView::Geo::FixQuality quality)
@@ -3953,6 +3966,12 @@ void OsgEarthViewWidget::updateTrajectoryInfoCardPosition()
         card->hide();
         return;
     }
+    placeTrajectoryInfoCard(anchor);
+}
+
+void OsgEarthViewWidget::placeTrajectoryInfoCard(const QPointF& anchor)
+{
+    auto* card = static_cast<TrajectorySampleInfoCard*>(trajectory_info_card_);
     card->placeAt(anchor, size());
     card->show();
 }

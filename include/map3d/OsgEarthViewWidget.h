@@ -257,6 +257,7 @@ protected:
 
 private:
     friend struct Map3DFramePacingTest;
+    friend struct Map3DWindowSmokeTest;
     enum class TrackDataMode {
         LiveNavigation,
         RenderSamples,
@@ -306,6 +307,7 @@ private:
     void clearTrajectorySampleSelection();
     void showTrajectoryInfoCard(int sampleIndex, const VaporView::Geo::TrajectoryRenderSample& sample);
     void updateTrajectoryInfoCardPosition();
+    void placeTrajectoryInfoCard(const QPointF& anchor);
     void releaseGlObjectsForContextDestruction();
 
     bool isHostWindowActive() const;

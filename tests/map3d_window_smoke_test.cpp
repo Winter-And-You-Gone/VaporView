@@ -52,6 +52,7 @@
 #include <QMouseEvent>
 #include <QPlainTextEdit>
 #include <QScrollArea>
+#include <QScrollBar>
 #include <QStatusBar>
 #include <QProgressBar>
 #include <QProgressDialog>
@@ -1133,6 +1134,54 @@ static void checkOnlineResourceEditor()
 namespace VaporView::Map3D {
 
 struct Map3DWindowSmokeTest {
+    static void testTrajectoryCardPlacement()
+    {
+        OsgEarthViewWidget view(nullptr, true);
+        view.resize(1100, 850);
+        Geo::TrajectoryRenderSample point;
+        point.navigation.latDeg = 30.2546272;
+        point.navigation.lonDeg = 120.1413474;
+        point.navigation.heightM = 15;
+        point.navigation.fixQuality = Geo::FixQuality::Fixed;
+        point.heat.columnWaterConcentration = 34099.6;
+        point.heat.inSituWaterConcentration = 33.7837;
+        view.setWaterUnitLabel(QStringLiteral("ppmv·m"));
+        view.trajectoryRenderSampleSelected(370, point);
+        auto* card = view.findChild<QFrame*>(QStringLiteral("map3DTrajectoryInfoCard"));
+        auto* details = view.findChild<QLabel*>(QStringLiteral("map3DTrajectoryInfoDetails"));
+        require(card && details, "selection creates the sample card");
+        const auto check = [&](QPoint anchor, Qt::Edge edge, bool wide) {
+            view.placeTrajectoryInfoCard(anchor);
+            const QRect rect = card->geometry();
+            require(view.rect().contains(rect), "whole card lies inside the viewport");
+            const QPoint tip = anchor - rect.topLeft();
+            const bool onEdge = edge == Qt::TopEdge ? tip.y() == 0
+                : edge == Qt::BottomEdge ? tip.y() == rect.height() - 1
+                : edge == Qt::LeftEdge ? tip.x() == 0 : tip.x() == rect.width() - 1;
+            if (!onEdge) std::cerr << "anchor " << anchor.x() << "," << anchor.y() << " card "
+                << rect.x() << "," << rect.y() << " " << rect.width() << "x" << rect.height() << '\n';
+            require(onEdge, "card opens on the available side of the selected point");
+            require((rect.width() > 500) == wide
+                    && details->text().contains(QStringLiteral("34099.6"))
+                    && details->text().contains(QStringLiteral("33.7837")), "both layouts retain the frozen values");
+            QImage paint(rect.size(), QImage::Format_ARGB32_Premultiplied);
+            paint.fill(Qt::transparent);
+            card->render(&paint, {}, {}, QWidget::RenderFlags{});
+            require(qAlpha(paint.pixel(tip)) > 0, "painted triangle reaches the selected point, including corners");
+        };
+        check({1, 1}, Qt::TopEdge, false);
+        check({1098, 1}, Qt::TopEdge, false);
+        check({550, 845}, Qt::BottomEdge, true);
+        check({1, 848}, Qt::LeftEdge, true);
+        check({1098, 848}, Qt::RightEdge, true);
+        view.setMinimumSize(0, 0);
+        view.resize(360, 265);
+        check({180, 155}, Qt::BottomEdge, false);
+        auto* scroll = card->findChild<QScrollArea*>();
+        require(scroll && scroll->verticalScrollBar()->maximum() > 0,
+                "small viewports keep all measurements accessible by scrolling");
+    }
+
     static void testSentinel2NegativeProbe()
     {
         QTemporaryDir root;
@@ -1262,6 +1311,8 @@ int main(int argc, char** argv)
 
     QApplication app(argc, argv);
     VaporView::installButtonFocusStyle();
+    VaporView::Map3D::Map3DWindowSmokeTest::testTrajectoryCardPlacement();
+    if (app.arguments().contains(QStringLiteral("--sample-card-only"))) return 0;
     if (app.arguments().contains(QStringLiteral("--chart-axis"))) {
         VaporView::Map3D::Map3DWindow window;
         window.show();
