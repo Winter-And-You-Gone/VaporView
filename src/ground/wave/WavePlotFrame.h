@@ -1,6 +1,7 @@
 #pragma once
 
 #include "shared/theme/AppTheme.h"
+#include "shared/theme/PlotSeriesRenderer.h"
 
 #include <QPainter>
 #include <QWidget>
@@ -35,6 +36,25 @@ inline PlotTheme plotThemeFor(bool dark)
 inline PlotTheme plotThemeFor(const QWidget *widget)
 {
     return plotThemeFor(isDarkThemePalette(widget->palette()));
+}
+
+template<typename PointAt>
+void drawPeakSeries(QPainter &painter, const QRectF &area, int count, bool dark, bool single,
+                    bool scatter, PointAt pointAt)
+{
+    const QColor color = appThemeColor(single ? AppThemeColor::PlotSeriesWaveBlue
+                                              : AppThemeColor::PlotSeriesWaveOrange, dark);
+    painter.save();
+    if (scatter || count == 1) {
+        painter.setRenderHint(QPainter::Antialiasing);
+        painter.setPen(Qt::NoPen);
+        painter.setBrush(color);
+        PlotSeriesRenderer::drawScatter(painter, count, area, single ? 2.2 : 2.5, pointAt);
+    } else {
+        painter.setPen(QPen(color, single ? 1.0 : 1.5));
+        PlotSeriesRenderer::drawLine(painter, count, area, pointAt);
+    }
+    painter.restore();
 }
 
 inline int minimumPlotHeightForYTicks(int labelHeight, int tickCount = 4)

@@ -584,12 +584,36 @@ public:
         update();
     }
 
+    void setSeriesVisible(bool single, bool average) override
+    {
+        show_single_ = single;
+        show_average_ = average;
+        invalidatePlotCache();
+        update();
+    }
+
     void setPeakValues(const QVector<float>& values, const QVector<quint64>& timestampsUs) override
     {
         const bool keepTail = peak_values_.isEmpty() ||
             view_count_ <= 0 ||
             (view_start_index_ + visibleCount()) >= peak_values_.size();
         peak_values_ = values;
+        // Compute MA10 before viewport selection so scrolling preserves the leading points.
+        averages_.resize(values.size());
+        double sum = 0;
+        int length = 0;
+        for (int i = 0; i < values.size(); ++i) {
+            if (!std::isfinite(values[i])) {
+                sum = 0;
+                length = 0;
+                averages_[i] = values[i];
+                continue;
+            }
+            if (length == 10) sum -= values[i - 10];
+            else ++length;
+            sum += values[i];
+            averages_[i] = float(sum / length);
+        }
         timestamps_us_ = timestampsUs;
         if (current_frame_index_ >= peak_values_.size())
         {
@@ -790,14 +814,11 @@ private:
         bool hasFiniteValues = false;
         for (int i = 0; i < count; ++i)
         {
-            const float value = peak_values_.at(startIndex + i);
-            if (!std::isfinite(value))
-            {
-                continue;
-            }
+            const int index = startIndex + i;
+            if (!std::isfinite(peak_values_.at(index))) continue;
             hasFiniteValues = true;
-            minValue = std::min(minValue, value);
-            maxValue = std::max(maxValue, value);
+            minValue = std::min({minValue, peak_values_[index], averages_[index]});
+            maxValue = std::max({maxValue, peak_values_[index], averages_[index]});
         }
         if (!hasFiniteValues)
         {
@@ -819,19 +840,15 @@ private:
 
         const double dx = plotRect.width() / std::max(1, count - 1);
         const double dy = plotRect.height() / (double(maxValue) - minValue);
-        const auto pointAt = [&](int i) {
-            return QPointF(count == 1 ? plotRect.center().x() : plotRect.left() + i * dx,
-                           plotRect.bottom() - (double(peak_values_.at(startIndex + i)) - minValue) * dy);
+        const auto drawSeries = [&](const QVector<float> &values, bool single) {
+            WavePlotFrame::drawPeakSeries(painter, plotRect, count, theme.dark, single,
+                plot_mode_ == PlotMode::Scatter, [&](int i) {
+                    return QPointF(count == 1 ? plotRect.center().x() : plotRect.left() + i * dx,
+                                   plotRect.bottom() - (double(values.at(startIndex + i)) - minValue) * dy);
+                });
         };
-        const QColor seriesColor = appThemeColor(AppThemeColor::PlotSeriesWaveOrange, theme.dark);
-        if (plot_mode_ == PlotMode::Polyline && count > 1) {
-            painter.setPen(QPen(seriesColor, 1.5));
-            VaporView::PlotSeriesRenderer::drawLine(painter, count, plotRect, pointAt);
-        } else {
-            painter.setPen(Qt::NoPen);
-            painter.setBrush(seriesColor);
-            VaporView::PlotSeriesRenderer::drawScatter(painter, count, plotRect, 2.5, pointAt);
-        }
+        if (show_single_) drawSeries(peak_values_, true);
+        if (show_average_) drawSeries(averages_, false);
 
         painter.setPen(theme.text);
         drawSessionTicks(this, painter, plotRect, minValue, maxValue);
@@ -853,7 +870,8 @@ private:
             return;
         }
 
-        const float value = peak_values_.at(current_frame_index_);
+        if (!show_single_ && !show_average_) return;
+        const float value = (show_single_ ? peak_values_ : averages_).at(current_frame_index_);
         if (!std::isfinite(value))
         {
             return;
@@ -933,6 +951,9 @@ private:
     }
 
     QVector<float> peak_values_;
+    QVector<float> averages_;
+    bool show_single_ = true;
+    bool show_average_ = true;
     QVector<quint64> timestamps_us_;
     int current_frame_index_;
     PlotMode plot_mode_;

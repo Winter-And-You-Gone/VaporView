@@ -2,6 +2,7 @@
 #include "ground/wave/FpgaTrendPeak.h"
 #include "test_settings_sandbox.h"
 #include "plot_axis_checks.h"
+#include "peak_plot_checks.h"
 #include "ground/devices/LocalConnectionCoordinator.h"
 #include "ground/wave/TcpWavePanel.h"
 #include "ground/wave/WaterProfileAccumulator.h"
@@ -931,7 +932,7 @@ void testIndependentTrendWindows()
     for (int ch = 0; ch < 2; ++ch)
         panel.setFpgaWaveform(0x30+ch, {QVector<double>(100, 2), QVector<double>(100, 4)}, {"H1", "H2"}, "complete", 100);
     for (int i=1; i<=3; ++i) {
-        panel.setFpgaSecondHarmonicPeak(0x30,i,i,2*i,false,qQNaN(),i,true);
+        panel.setFpgaSecondHarmonicPeak(0x30,i,i,2*i,false,qQNaN(),i*10000,true);
         panel.setFpgaSecondHarmonicPeak(0x31,i,i,i,false,qQNaN(),i,true);
     }
     panel.testFlushLiveDisplay();
@@ -950,6 +951,23 @@ void testIndependentTrendWindows()
             auto *peer = home->parentWidget()->findChild<QAbstractButton *>("traceBefore");
             require(peer && before->isChecked() && after->isChecked(), "both series initially visible");
             plot->resize(480, 160);
+            if (row == "Trend") {
+                for (auto *trend : {plot, home}) {
+                    trend->setFixedSize(480, 160);
+                    auto *mode = trend->parentWidget()->findChild<VaporView::Ground::Widgets::SegmentedSwitchButton *>();
+                    before->click();
+                    after->click();
+                    const auto blank = trend->grab().toImage();
+                    before->click();
+                    after->click();
+                    require(mode && mode->switchChecked() && PeakPlotChecks::matchesMode(trend->grab().toImage(), blank, true),
+                            "both peak series have sparse markers without connecting strokes");
+                    mode->click();
+                    require(PeakPlotChecks::matchesMode(trend->grab().toImage(), blank, false),
+                            "both peak series draw connecting strokes in line mode");
+                    mode->click();
+                }
+            }
             after->click();
             const auto blue = plot->grab().toImage();
             before->click();
@@ -962,8 +980,8 @@ void testIndependentTrendWindows()
         }
     }
     require(panel.testPeakValues(0).last()==5 && panel.testPeakValues(1).last()==3, "independent moving averages");
-    panel.setFpgaSecondHarmonicPeak(0x30,4,4,qQNaN(),false,qQNaN(),4,true);
-    panel.setFpgaSecondHarmonicPeak(0x30,5,5,8,false,qQNaN(),5,true);
+    panel.setFpgaSecondHarmonicPeak(0x30,4,4,qQNaN(),false,qQNaN(),40000,true);
+    panel.setFpgaSecondHarmonicPeak(0x30,5,5,8,false,qQNaN(),50000,true);
     panel.testFlushLiveDisplay();
     require(panel.testPeakValues(0).last()==8, "invalid cycle resets average");
 }
