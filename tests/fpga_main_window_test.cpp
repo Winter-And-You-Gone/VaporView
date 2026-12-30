@@ -59,6 +59,8 @@
 #include <QEventLoop>
 #include <QEvent>
 #include <QMouseEvent>
+#include <QHelpEvent>
+#include <QToolTip>
 #include <QJsonDocument>
 #include <QJsonArray>
 #include <QIntValidator>
@@ -2807,6 +2809,73 @@ static void simulatedMonitorActions()
     }
 }
 
+static void checkTraceTooltips(MainWindow &window, TcpWavePanel *monitor, QScrollArea *page, QStackedWidget *stack)
+{
+    const bool initialDark = VaporView::isDarkThemeEnabled();
+    const int initialPage = stack->currentIndex();
+    const int initialScroll = page->verticalScrollBar()->value();
+    const auto restore = qScopeGuard([&] {
+        if (initialDark != VaporView::isDarkThemeEnabled()) QMetaObject::invokeMethod(&window, "onToggleTheme");
+        stack->setCurrentIndex(initialPage);
+        page->verticalScrollBar()->setValue(initialScroll);
+    });
+    monitor->setEnglish(false);
+    for (bool dark : {false, true}) {
+        if (VaporView::isDarkThemeEnabled() != dark) QMetaObject::invokeMethod(&window, "onToggleTheme");
+        processFor(100);
+        monitor->setFpgaWaveform(0x30, {QVector<double>(100, 2), QVector<double>(100, 4)}, {"H1", "H2"}, "complete", 100);
+        monitor->setFpgaSecondHarmonicPeak(0x30, 101 + dark, 101 + dark, 2.0, false, qQNaN(), 1000, true);
+        monitor->testFlushLiveDisplay();
+        for (const auto *name : {"wavePageH2Channel0", "wavePageTrendChannel0", "fpgaWaveH2Plot", "tcpWavePeakTrendPlot"}) {
+            const bool home = !QByteArrayView(name).startsWith("wavePage");
+            if (home) stack->setCurrentIndex(0);
+            else stack->setCurrentWidget(page);
+            auto *plot = window.findChild<QWidget *>(name);
+            require(plot, "comparison plot exists");
+            if (!home) page->ensureWidgetVisible(plot->parentWidget());
+            processFor(80);
+            for (const auto *key : {"traceBefore", "traceAfter"}) {
+                auto *swatch = plot->parentWidget()->findChild<QAbstractButton *>(key);
+                require(swatch && swatch->isVisible() && !swatch->toolTip().isEmpty(), "visible trace has a tooltip");
+                const QPoint local = swatch->rect().center();
+                const QPoint global = swatch->mapToGlobal(local);
+                QEnterEvent enter(local, window.mapFromGlobal(global), global);
+                QApplication::sendEvent(swatch, &enter);
+                processFor(160);
+                require(!QToolTip::isVisible(), "swatch hover never opens a native tooltip before the app card");
+                QHelpEvent help(QEvent::ToolTip, local, global);
+                QApplication::sendEvent(swatch, &help);
+                QApplication::processEvents();
+                QList<QWidget *> tips;
+                for (auto *widget : QApplication::topLevelWidgets())
+                    if (widget->isVisible() && widget->windowType() == Qt::ToolTip) tips.append(widget);
+                require(tips.size() == 1 && tips.first()->objectName() == "appTooltipPopup" && !QToolTip::isVisible(),
+                        "only the themed tooltip is visible");
+                auto *text = tips.first()->findChild<QLabel *>("appTooltipText");
+                const auto image = tips.first()->grab().toImage();
+                require(text && text->text() == swatch->toolTip() && image.pixelColor(0, 0).alpha() == 0 &&
+                        image.pixelColor(qRound(6 * image.devicePixelRatio()), image.height()/2) ==
+                            (dark ? QColor(45, 45, 45) : QColor(253, 253, 252)),
+                        "rounded trace tooltip has the current theme and description");
+                QEvent leave(QEvent::Leave);
+                QApplication::sendEvent(swatch, &leave);
+                require(!tips.first()->isVisible() && !QToolTip::isVisible(), "leaving a trace immediately hides the tooltip");
+                QApplication::sendEvent(swatch, &enter);
+                QApplication::sendEvent(swatch, &leave);
+                processFor(120);
+                require(!tips.first()->isVisible() && !QToolTip::isVisible(), "a quick pass over a trace leaves no delayed tooltip");
+                QApplication::sendEvent(swatch, &enter);
+                QApplication::sendEvent(swatch, &help);
+                require(tips.first()->isVisible(), "trace tooltip reopens before window deactivation");
+                QEvent deactivate(QEvent::WindowDeactivate);
+                QApplication::sendEvent(&window, &deactivate);
+                require(!tips.first()->isVisible() && !QToolTip::isVisible(), "window deactivation immediately hides the trace tooltip");
+                QApplication::sendEvent(swatch, &leave);
+            }
+        }
+    }
+}
+
 static void harmonicHomeGraphs()
 {
     const QFont standardFont = qApp->font();
@@ -3328,6 +3397,7 @@ static void harmonicHomeGraphs()
                     "queued trend delivery preserves every peak value in arrival order");
         }
         VaporView::FpgaWave::configureChannel(1, previousSettings);
+        if (scale == 100) checkTraceTooltips(window, monitor, wavePage, stack);
         stack->setCurrentIndex(0);
         monitor->setEnglish(false);
         path->setCurrentIndex(path->findData("direct_devices")); processFor(50);

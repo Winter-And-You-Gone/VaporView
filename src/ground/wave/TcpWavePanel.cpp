@@ -1,6 +1,7 @@
 #include "ground/widgets/LayoutRefresh.h"
 #include "ground/widgets/CustomTitleBar.h"
 #include "shared/theme/PlotAxis.h"
+#include "TraceLegend.h"
 #include "shared/theme/PlotSeriesRenderer.h"
 #include "LogService.h"
 #include "shared/theme/AppTheme.h"
@@ -20,7 +21,6 @@
 #include "shared/config/ApplicationConfig.h"
 #include <QAbstractButton>
 #include <QAbstractSocket>
-#include <QVariantAnimation>
 #include <QApplication>
 #include <QByteArray>
 #include <QComboBox>
@@ -1228,86 +1228,7 @@ void updateTimeAxisGeometryProperties(QWidget *widget,
 }
 }
 
-class TraceSwatch final : public QAbstractButton
-{
-public:
-    explicit TraceSwatch(AppThemeColor color) : color_(color)
-    {
-        setFixedSize(20, 18);
-        setCheckable(true);
-        setChecked(true);
-        setCursor(Qt::PointingHandCursor);
-        zoom_.setDuration(120);
-        zoom_.setStartValue(0.0);
-        zoom_.setEndValue(1.0);
-        connect(&zoom_, &QVariantAnimation::valueChanged, this, [this] { update(); });
-        tip_.setSingleShot(true);
-        connect(&tip_, &QTimer::timeout, this, [this] {
-            if (isVisible() && underMouse())
-                QToolTip::showText(QCursor::pos(), toolTip(), this, rect());
-        });
-    }
-
-private:
-    bool event(QEvent *event) override
-    {
-        if (event->type() == QEvent::ToolTip) return true; // Use only the local timer.
-        if (event->type() == QEvent::Enter || event->type() == QEvent::Leave || event->type() == QEvent::Hide) {
-            const bool entering = event->type() == QEvent::Enter;
-            if (entering) tip_.start(100);
-            else {
-                tip_.stop();
-                if (QToolTip::isVisible() && QToolTip::text() == toolTip()) QToolTip::hideText();
-            }
-            zoom_.setDirection(entering ? QAbstractAnimation::Forward : QAbstractAnimation::Backward);
-            if (event->type() == QEvent::Hide) {
-                zoom_.stop();
-                zoom_.setCurrentTime(0);
-            } else if (zoom_.state() != QAbstractAnimation::Running) zoom_.start();
-        }
-        return QAbstractButton::event(event);
-    }
-
-    void paintEvent(QPaintEvent *) override
-    {
-        QPainter painter(this);
-        painter.setRenderHint(QPainter::Antialiasing);
-        const auto color = appThemeColor(color_, plotThemeFor(this).dark);
-        painter.setPen(QPen(color, 1.5));
-        if (isChecked()) painter.setBrush(color);
-        const qreal inset = 3.5 - 2.0 * zoom_.currentValue().toReal() + (isDown() ? 1 : 0);
-        painter.drawRoundedRect(QRectF(rect()).adjusted(inset, inset+1, -inset, -inset-1), 2, 2);
-    }
-    AppThemeColor color_;
-    QVariantAnimation zoom_;
-    QTimer tip_;
-};
-
-struct TraceLegend
-{
-    void attach(QHBoxLayout *header)
-    {
-        before = new TraceSwatch(AppThemeColor::PlotSeriesWaveBlue);
-        after = new TraceSwatch(AppThemeColor::PlotSeriesWaveOrange);
-        before->setObjectName(QStringLiteral("traceBefore"));
-        after->setObjectName(QStringLiteral("traceAfter"));
-        for (auto *swatch : {before, after}) {
-            header->addWidget(swatch, 0, Qt::AlignVCenter);
-            swatch->hide();
-        }
-    }
-
-    void showPair(bool visible, const QString &input, const QString &output)
-    {
-        before->setVisible(visible);
-        after->setVisible(visible);
-        if (!visible) return;
-        if (before->toolTip() != input) before->setToolTip(input);
-        if (after->toolTip() != output) after->setToolTip(output);
-    }
-
-    TraceSwatch *before = nullptr, *after = nullptr;
-};
+using VaporView::TraceLegend;
 
 // Exposing another strip of a plot while scrolling can repaint it many times
 // between two acquisition frames. Keep one native-resolution image per shown plot.
@@ -1849,34 +1770,19 @@ protected:
 
         drawGrid();
 
-        const QColor seriesColor = appThemeColor(singleCycleOnly ? AppThemeColor::PlotSeriesWaveBlue
-                                                              : AppThemeColor::PlotSeriesWaveOrange, theme.dark);
         const double dy = plotRect.height() / (double(maxValue) - minValue);
-        const auto pointAt = [&](int i) {
-            const int index = startIndex + i;
-            return QPointF(plotRect.left() + timeRatio(index, startIndex, count, timeAxis) * plotRect.width(),
-                           plotRect.bottom() - (double(visibleValue(index)) - minValue) * dy);
+        const auto drawSeries = [&](bool single, const auto &valueAt) {
+            VaporView::WavePlotFrame::drawPeakSeries(painter, plotRect, count, theme.dark, single,
+                plot_mode_ == PlotMode::Scatter, [&](int i) {
+                    const int index = startIndex + i;
+                    return QPointF(plotRect.left() + timeRatio(index, startIndex, count, timeAxis) * plotRect.width(),
+                                   plotRect.bottom() - (double(valueAt(index)) - minValue) * dy);
+                });
         };
-        if (showSingles && legend.before->isChecked()) {
-            painter.setPen(QPen(appThemeColor(AppThemeColor::PlotSeriesWaveBlue, theme.dark), 1));
-            VaporView::PlotSeriesRenderer::drawLine(painter, count, plotRect, [&](int i) {
-                const int j = startIndex+i;
-                return QPointF(plotRect.left()+timeRatio(j,startIndex,count,timeAxis)*plotRect.width(),
-                               plotRect.bottom()-(singles[j]-minValue)*dy);
-            });
-        }
-        if (!showSingles || legend.after->isChecked()) {
-            if (plot_mode_ == PlotMode::Polyline && count >= 2) {
-                painter.setPen(QPen(seriesColor, singleCycleOnly ? 1.0 : 1.5));
-                VaporView::PlotSeriesRenderer::drawLine(painter, count, plotRect, pointAt);
-            } else {
-                painter.setRenderHint(QPainter::Antialiasing, true);
-                painter.setPen(Qt::NoPen);
-                painter.setBrush(seriesColor);
-                VaporView::PlotSeriesRenderer::drawScatter(painter, count, plotRect, 2.5, pointAt);
-                painter.setRenderHint(QPainter::Antialiasing, false);
-            }
-        }
+        if (showSingles && legend.before->isChecked())
+            drawSeries(true, [&](int index) { return singles.at(index); });
+        if (!showSingles || legend.after->isChecked())
+            drawSeries(singleCycleOnly, visibleValue);
 
         painter.setPen(theme.text);
         setProperty("drawnYTickCount", drawYLabels(this, painter, plotRect, yIntervals, minValue, maxValue));
