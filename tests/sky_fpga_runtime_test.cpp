@@ -65,11 +65,12 @@ public:
                     require(TelemetryCodec::parseBasicTelemetry(bytes, basic), "decode relay basic telemetry");
             });
         runtime.sendBasicTelemetry();
-        require((basic.validity_flags & BasicHasRawGnssPosition) &&
-                !(basic.validity_flags & (BasicHasPosition | BasicHasEcef)) &&
+        constexpr auto positionFlags = BasicHasRawGnssPosition | BasicHasPosition | BasicHasEcef;
+        require((basic.validity_flags & positionFlags) == positionFlags &&
                 std::abs(basic.latitude_deg - 28.64788975654) < 1e-8 &&
                 std::abs(basic.longitude_deg - 57.29577951308) < 1e-8 && basic.height_m == 42.5 &&
-                std::isnan(manager.latestEpsilon().latitude_deg), "raw GNSS survives invalid INS only on the wire");
+                manager.latestEpsilon().latitude_deg == basic.latitude_deg, "raw GNSS survives invalid INS locally and on the wire");
+        manager.fpga_position_time_us_ -= 3000000;
         manager.fpga_display_position_->received -= std::chrono::seconds(3);
         runtime.sendBasicTelemetry();
         QObject::disconnect(watch);

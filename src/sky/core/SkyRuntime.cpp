@@ -1302,6 +1302,23 @@ void SkyRuntime::sendBasicTelemetry()
         data.serial_number = epsilon.serial_number;
         data.validity_flags |= BasicHasEpsilonTime | BasicHasPosition;
         data.epsilon_time_us = epsilon.device_timestamp_us;
+        if (usesFpgaRelay(device_manager_.config())) {
+            const auto display = device_manager_.latestFpgaDisplayPosition();
+            if (display && display->rawGnss) {
+                const auto age = std::chrono::steady_clock::now() - display->received;
+                const bool hasLlh = std::isfinite(epsilon.latitude_deg) && std::isfinite(epsilon.longitude_deg) &&
+                                    std::isfinite(epsilon.height_m);
+                if (age >= std::chrono::seconds(0) && age <= std::chrono::seconds(2) &&
+                    (hasLlh || (std::isfinite(display->latitude) && std::isfinite(display->longitude)))) {
+                    data.validity_flags |= BasicHasRawGnssPosition;
+                    if (!hasLlh) {
+                        epsilon.latitude_deg = display->latitude;
+                        epsilon.longitude_deg = display->longitude;
+                        epsilon.height_m = display->height;
+                    }
+                }
+            }
+        }
         data.latitude_deg = epsilon.latitude_deg;
         data.longitude_deg = epsilon.longitude_deg;
         data.height_m = epsilon.height_m;
@@ -1354,18 +1371,6 @@ void SkyRuntime::sendBasicTelemetry()
         if (usesFpgaRelay(device_manager_.config())) {
             if (!std::isfinite(epsilon.latitude_deg) || !std::isfinite(epsilon.longitude_deg) || !std::isfinite(epsilon.height_m))
                 data.validity_flags &= ~(BasicHasPosition|BasicHasEcef);
-            if (!(data.validity_flags & BasicHasPosition)) {
-                const auto raw = device_manager_.latestFpgaDisplayPosition();
-                if (raw && raw->rawGnss && std::isfinite(raw->latitude) && std::isfinite(raw->longitude)) {
-                    const auto age = std::chrono::steady_clock::now() - raw->received;
-                    if (age >= std::chrono::seconds(0) && age <= std::chrono::seconds(2)) {
-                        data.validity_flags |= BasicHasRawGnssPosition;
-                        data.latitude_deg = raw->latitude;
-                        data.longitude_deg = raw->longitude;
-                        data.height_m = raw->height;
-                    }
-                }
-            }
             if (!std::isfinite(epsilon.vel_n_mps) || !std::isfinite(epsilon.vel_e_mps) || !std::isfinite(epsilon.vel_d_mps))
                 data.validity_flags &= ~BasicHasNedVelocity;
         }

@@ -63,8 +63,9 @@ void MainWindow::onRemoteBasicTelemetryUpdated(const VaporView::TelemetryBasic& 
         state_->fpga_position_valid_ = hasCoordinates && remoteEpsilon.hasPosition;
         if (state_->fpga_position_valid_) state_->fpga_position_time_ = now;
         if (hasCoordinates && (remoteEpsilon.hasPosition || hasFlag(VaporView::BasicHasRawGnssPosition))) {
+            const bool rawSource = hasFlag(VaporView::BasicHasRawGnssPosition) || !hasFlag(VaporView::BasicHasPosition);
             state_->fpga_display_position_ = VaporView::FpgaSensor::EpsilonDisplayPosition{
-                telemetry.latitude_deg, telemetry.longitude_deg, telemetry.height_m, now, !remoteEpsilon.hasPosition};
+                telemetry.latitude_deg, telemetry.longitude_deg, telemetry.height_m, now, rawSource};
         } else {
             state_->fpga_display_position_.reset();
         }
@@ -278,7 +279,8 @@ VaporView::Map3D::Map3DLiveTelemetrySnapshot MainWindow::map3DLiveTelemetrySnaps
     const auto& nav = state_->current_epsilon_;
     const bool localFpga = !remote && relay && !state_->session_replay_;
     const bool hasPositionPacket = state_->session_replay_ || (localFpga ? state_->fpga_position_valid_ :
-        !remote || (state_->current_remote_epsilon_validity_flags_ & VaporView::BasicHasPosition));
+        !remote || (state_->current_remote_epsilon_validity_flags_ &
+                    (VaporView::BasicHasPosition | VaporView::BasicHasRawGnssPosition)));
     const auto now = SteadyClock::now();
     if (nav.valid) {
         s.fixQualityText = QString::fromStdString(nav.gnss_fix_text);

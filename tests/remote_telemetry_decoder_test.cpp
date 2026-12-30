@@ -7,6 +7,7 @@
 #include <cmath>
 #include <cstdlib>
 #include <iostream>
+#include <limits>
 
 namespace
 {
@@ -74,6 +75,19 @@ int main(int argc, char** argv)
     require(decoded.data.gnss_satellites == 15 && decoded.data.vel_e_mps == 2.0 &&
                 decoded.data.yaw_deg == 93.0 && decoded.data.raw_frame_count == 99 && decoded.data.diff_age_s == 1.25,
             "quality, velocity, attitude, and diagnostics fields are copied");
+
+    auto raw = telemetry;
+    raw.validity_flags = VaporView::BasicHasRawGnssPosition;
+    const auto full = VaporView::Ground::decodeRemoteEpsilonTelemetry(raw, {});
+    require(full.available && full.hasPosition && full.data.latitude_deg == raw.latitude_deg &&
+            full.data.longitude_deg == raw.longitude_deg && full.data.height_m == raw.height_m &&
+            VaporView::Geo::isPlausibleEcef(full.data.ecef_x_m, full.data.ecef_y_m, full.data.ecef_z_m),
+            "raw-only 3D GNSS provides LLH and ECEF");
+    raw.height_m = std::numeric_limits<double>::quiet_NaN();
+    const auto horizontal = VaporView::Ground::decodeRemoteEpsilonTelemetry(raw, {});
+    require(horizontal.available && !horizontal.hasPosition && std::isnan(horizontal.data.ecef_x_m) &&
+            std::isnan(horizontal.data.ecef_y_m) && std::isnan(horizontal.data.ecef_z_m),
+            "horizontal GNSS cannot supply 3D coordinates");
 
     VaporView::TelemetryBasic ecefOnly;
     ecefOnly.validity_flags = VaporView::BasicHasEcef;

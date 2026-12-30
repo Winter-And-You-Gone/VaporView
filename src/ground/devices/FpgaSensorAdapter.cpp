@@ -304,7 +304,6 @@ AdaptedMeasurements FpgaSensorAdapter::accept(const Reading &input)
         const auto remember = [&](NavigationSample& sample, bool valid) {
             sample={input.timestamp,epsilon_.timestamp,valid,id!=0x59};
         };
-        if(id==0x50 || id==0x5c || id==0x59) remember(epsilonPosition_,out.navigationValid);
         if(id==0x42 || id==0x50 || id==0x5f || id==0x59)
             remember(epsilonVelocity_,out.navigationValid && (id!=0x59 || epsilon_.gnss_velocity_valid));
         const auto validTime = [&](const NavigationSample& sample)
@@ -315,10 +314,8 @@ AdaptedMeasurements FpgaSensorAdapter::accept(const Reading &input)
                 : epsilon_.gnss_fix_code<2 || epsilon_.gnss_fix_code>9) return std::nullopt;
             return sample.received;
         };
-        out.epsilonPositionTime=validTime(epsilonPosition_);
         out.epsilonVelocityTime=validTime(epsilonVelocity_);
-        // Select coordinates before the controller coalesces packets. This cache
-        // is for display only, never for flight, recording or map validity.
+        // Prefer fresh INS, then raw GNSS. Only full LLH supplies a position time.
         const auto expire = [&](std::optional<DisplaySample>& sample) {
             if (sample && (input.timestamp < sample->tick ||
                            input.timestamp - sample->tick > epsilonStatusMaxAgeTicks_))
@@ -332,17 +329,23 @@ AdaptedMeasurements FpgaSensorAdapter::accept(const Reading &input)
         } else {
             if (!insUsable)
                 fusedPosition_.reset();
-            if (id == 0x50 || id == 0x5c || id == 0x59) {
+            if ((id == 0x59 && horizontalPositionValid(epsilon_)) ||
+                ((id == 0x50 || id == 0x5c) && insUsable && llhFinite(epsilon_))) {
                 auto& sample = id == 0x59 ? rawPosition_ : fusedPosition_;
-                const bool sourceValid = id == 0x59 || insUsable;
-                if (sourceValid && horizontalPositionValid(epsilon_))
-                    sample = DisplaySample{input.timestamp, {epsilon_.latitude_deg, epsilon_.longitude_deg,
-                        epsilon_.height_m, epsilon_.timestamp, id == 0x59}};
-                else
-                    sample.reset();
+                sample = DisplaySample{input.timestamp, {epsilon_.latitude_deg, epsilon_.longitude_deg,
+                    epsilon_.height_m, epsilon_.timestamp, id == 0x59}};
             }
-            if (fusedPosition_) out.epsilonDisplayPosition = fusedPosition_->position;
-            else if (rawPosition_) out.epsilonDisplayPosition = rawPosition_->position;
+            const auto& selected = fusedPosition_ ? fusedPosition_ : rawPosition_;
+            if (selected) {
+                const auto& position = selected->position;
+                out.epsilonDisplayPosition = position;
+                if (std::isfinite(position.height)) {
+                    epsilon_.latitude_deg = position.latitude;
+                    epsilon_.longitude_deg = position.longitude;
+                    epsilon_.height_m = position.height;
+                    out.epsilonPositionTime = position.received;
+                }
+            }
         }
         const double rate=updateRate(input,quint16(0x4200+id));
         switch(id) {

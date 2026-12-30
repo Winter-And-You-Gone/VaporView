@@ -96,10 +96,13 @@ RemoteEpsilonTelemetry decodeRemoteEpsilonTelemetry(
     result.data.hacc_m = unknown;
     result.data.vacc_m = unknown;
 
+    const bool hasRawGnss = hasFlag(telemetry, VaporView::BasicHasRawGnssPosition);
+    const bool hasFullRawGnss = hasRawGnss && std::isfinite(telemetry.latitude_deg) &&
+                                std::isfinite(telemetry.longitude_deg) && std::isfinite(telemetry.height_m);
     result.available = hasFlag(telemetry, VaporView::BasicHasEpsilonTime) ||
                        hasFlag(telemetry, VaporView::BasicHasPosition) ||
-                       hasFlag(telemetry, VaporView::BasicHasEcef);
-    result.hasPosition = hasFlag(telemetry, VaporView::BasicHasPosition);
+                       hasFlag(telemetry, VaporView::BasicHasEcef) || hasRawGnss;
+    result.hasPosition = hasFlag(telemetry, VaporView::BasicHasPosition) || hasFullRawGnss;
     if (!result.available)
     {
         return result;

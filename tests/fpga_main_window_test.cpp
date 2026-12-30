@@ -686,8 +686,8 @@ static void remoteFpgaRtcm()
     basic.longitude_deg = 121;
     basic.height_m = 42;
     const auto decoded = Ground::decodeRemoteEpsilonTelemetry(basic, std::chrono::steady_clock::now());
-    require(decoded.available && !decoded.hasPosition && decoded.data.latitude_deg != 31 &&
-            decoded.data.longitude_deg != 121 && decoded.data.height_m != 42, "raw coordinates stay out of navigation");
+    require(decoded.available && decoded.hasPosition && decoded.data.latitude_deg == 31 &&
+            decoded.data.longitude_deg == 121 && decoded.data.height_m == 42, "raw GNSS supplies navigation coordinates");
     auto sendFix = [&] {
         send(MsgType::TelemetryBasic, TelemetryCodec::serializeBasicTelemetry(basic));
         require(waitUntil([&] { return state.current_remote_epsilon_validity_flags_ == basic.validity_flags; }),
@@ -702,10 +702,10 @@ static void remoteFpgaRtcm()
     sendFix();
     require(fix->text() == "3D / GNSS" && lat->text() == "31.00000000" &&
             lon->text() == "121.00000000" && height->text() == "42.000", "home shows remote raw GNSS");
-    require(!state.fpga_position_valid_ && sendsGga() && config.nmeaLatitudeDeg == 31 &&
-            config.nmeaLongitudeDeg == 121 && config.nmeaHeightM == 42, "remote raw fix enables only GGA and display");
+    require(state.fpga_position_valid_ && sendsGga() && config.nmeaLatitudeDeg == 31 &&
+            config.nmeaLongitudeDeg == 121 && config.nmeaHeightM == 42, "remote raw fix enables navigation and GGA");
 #ifdef VAPORVIEW_HAS_OSGEARTH
-    require(!MainWindowRtcmTestAccess::mapPosition(window), "raw fix cannot authorize the 3D map");
+    require(MainWindowRtcmTestAccess::mapPosition(window), "3D raw GNSS enables the map");
 #endif
     auto *read = dialog->findChild<QPushButton *>("rtkGgaToggleButton");
     auto *log = dialog->findChild<QTextEdit *>("rtkGgaTextEdit");
@@ -714,9 +714,15 @@ static void remoteFpgaRtcm()
     require(log->toPlainText().contains("$GPGGA,") && log->toPlainText().contains(",42.000,M,"),
             "remote raw GNSS generates a GGA sentence");
     read->click();
-    basic.validity_flags &= ~BasicHasRawGnssPosition;
+    basic.validity_flags |= BasicHasPosition;
+    sendFix();
+    require(fix->text() == "3D / GNSS" && state.fpga_position_valid_, "dual flags preserve the GNSS source");
+    basic.validity_flags &= ~(BasicHasRawGnssPosition | BasicHasPosition);
     sendFix();
     require(!sendsGga() && !state.fpga_display_position_, "missing remote fix stops GGA");
+#ifdef VAPORVIEW_HAS_OSGEARTH
+    require(!MainWindowRtcmTestAccess::mapPosition(window), "missing position clears the map");
+#endif
     require(fix->text() == "3D" && lat->text() == "--" && lon->text() == "--" && height->text() == "--",
             "home clears coordinates when only 3D fix quality remains");
     basic.validity_flags |= BasicHasPosition;
@@ -726,6 +732,9 @@ static void remoteFpgaRtcm()
     sendFix();
     require(fix->text() == "3D / INS" && lat->text() == "32.00000000" &&
             lon->text() == "122.00000000" && height->text() == "43.000", "home shows remote INS position");
+#ifdef VAPORVIEW_HAS_OSGEARTH
+    require(MainWindowRtcmTestAccess::mapPosition(window), "INS enables the map");
+#endif
     basic.validity_flags &= ~BasicHasPosition;
     basic.validity_flags |= BasicHasRawGnssPosition;
     sendFix();

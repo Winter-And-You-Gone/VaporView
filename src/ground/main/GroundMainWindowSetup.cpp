@@ -3099,15 +3099,15 @@ void MainWindow::setupCentralWidget()
                                  .arg(record.navigationAvailable ? record.gnssFixCode : -1), fields);
             }
         }
-        // Apply the home panel's display-only fix after recording the strict navigation fields.
+        // Keep the navigation panel source consistent with the home panel.
         const auto& position = state_->fpga_display_position_;
-        const bool remoteRaw = isRemoteSkyMode() && !snapshot.positionAvailable && position && position->rawGnss;
+        const bool remote = isRemoteSkyMode();
         if (!isUiTestMode() && isFpgaRelayPath() && position &&
-            (remoteRaw || (!isRemoteSkyMode() && state_->fpga_ready_))) {
+            (remote || state_->fpga_ready_)) {
             const auto age = std::chrono::steady_clock::now() - position->received;
             const bool fresh = epsilonDataFresh && epsilon.gnss_fix_code >= 2 &&
                                age >= std::chrono::seconds(0) && age <= std::chrono::seconds(2);
-            if (!remoteRaw || fresh) {
+            if (!remote || fresh) {
                 snapshot.positionAvailable = fresh;
                 snapshot.latitudeDeg = position->latitude;
                 snapshot.longitudeDeg = position->longitude;

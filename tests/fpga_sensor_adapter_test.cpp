@@ -123,9 +123,13 @@ int main()
     at<quint16>(pressureState,2,0x023f);
     at<quint16>(pressureState,0,0x0015);
     const auto combined = barometer.accept(eps(0x50,pressureState,5));
-    require(combined.epsilon && combined.epsilon->system_status_bits == 5 && !combined.navigationValid && !combined.epsilonPositionTime && !combined.epsilonVelocityTime
-        && combined.epsilonDisplayPosition && combined.epsilonDisplayPosition->rawGnss,
-        "additional gyro fault blocks INS");
+    require(combined.epsilon && combined.epsilon->system_status_bits == 5 && !combined.navigationValid
+        && combined.epsilonPositionTime && !combined.epsilonVelocityTime
+        && combined.epsilonDisplayPosition && combined.epsilonDisplayPosition->rawGnss
+        && combined.epsilonPositionTime == combined.epsilonDisplayPosition->received
+        && std::abs(combined.epsilon->latitude_deg-28.64788975654)<1e-8
+        && std::abs(combined.epsilon->longitude_deg+57.29577951308)<1e-8 && combined.epsilon->height_m == 0.0,
+        "additional gyro fault blocks INS but retains raw GNSS");
     at<quint16>(pressureState,0,0x0011);
     barometer.accept(eps(0x50,pressureState,6));
     require(!barometer.accept(eps(0x42,ins,200000007)).navigationValid,
@@ -135,11 +139,13 @@ int main()
     at<quint16>(faultState,0,0x0011); at<quint16>(faultState,2,0x0239);
     at<double>(faultState,14,0.0);
     at<quint16>(gnss,72,3); at<double>(gnss,24,42.5);
-    display.accept(eps(0x59,gnss,10));
+    const auto rawFix = display.accept(eps(0x59,gnss,10));
     auto fault = display.accept(eps(0x50,faultState,11));
-    require(!fault.epsilonPositionTime && !fault.navigationValid && fault.epsilonDisplayPosition
-        && fault.epsilonDisplayPosition->rawGnss && fault.epsilonDisplayPosition->height==42.5,
-        "faulted INS must not erase independent raw display fix or authorize navigation");
+    require(fault.epsilonPositionTime && fault.epsilonPositionTime == rawFix.epsilonPositionTime
+        && !fault.navigationValid && !fault.epsilonVelocityTime && fault.epsilonDisplayPosition
+        && fault.epsilonDisplayPosition->rawGnss && fault.epsilon && fault.epsilon->height_m == 42.5
+        && fault.epsilon->latitude_deg == rawFix.epsilon->latitude_deg && fault.epsilon->longitude_deg == rawFix.epsilon->longitude_deg,
+        "uninitialized INS preserves fresh 3D GNSS without authorizing velocity");
     display.accept(eps(0x5c,QByteArray(32,0),12));
     auto shown = display.accept(eps(0x40,QByteArray(56,0),13)).epsilonDisplayPosition;
     require(shown && shown->received==fault.epsilonDisplayPosition->received
