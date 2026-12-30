@@ -376,6 +376,10 @@ public:
         {
             measurements = row(english ? QStringLiteral("Column · CH1 · 816 nm remote") : QStringLiteral("水汽柱浓度 · CH1 · 816 nm 遥测"),
                                measurement(heat.columnWaterConcentration, waterUnit))
+                + row(english ? QStringLiteral("Path-mean · CH1 / 2L") : QStringLiteral("路径平均水汽浓度 · CH1 / 2L"),
+                      measurement(Geo::metricValue(heat, Geo::HeatMetric::PathMeanWaterConcentration)
+                          .value_or(std::numeric_limits<double>::quiet_NaN()),
+                          Geo::heatMetricUnit(Geo::HeatMetric::PathMeanWaterConcentration, waterUnit)))
                 + row(english ? QStringLiteral("In-situ · CH0 · 1368 nm") : QStringLiteral("原位水汽浓度 · CH0 · 1368 nm"),
                       measurement(heat.inSituWaterConcentration, inSituUnit))
                 + row(english ? QStringLiteral("Temp / RH / pressure") : QStringLiteral("温度 / 湿度 / 气压"),
@@ -2730,6 +2734,37 @@ void OsgEarthViewWidget::setWaterUnitLabel(const QString& unit, const QString& i
         card->setWaterUnit(Geo::heatMetricUnit(Geo::HeatMetric::ColumnWaterConcentration, unit), in_situ_unit_);
         updateTrajectoryInfoCardPosition();
     }
+}
+
+void OsgEarthViewWidget::setColumnCurtainMode(ColumnCurtainMode mode)
+{
+    if (!trajectory_layer_ || trajectory_layer_->columnCurtainMode() == mode) return;
+    trajectory_layer_->setColumnCurtainMode(mode);
+    requestRenderUpdate();
+}
+
+ColumnCurtainMode OsgEarthViewWidget::columnCurtainMode() const
+{
+    return trajectory_layer_ ? trajectory_layer_->columnCurtainMode() : ColumnCurtainMode::Auto;
+}
+
+void OsgEarthViewWidget::setColumnCurtainOpacity(float opacity)
+{
+    if (!trajectory_layer_) return;
+    const float previous = trajectory_layer_->columnCurtainOpacity();
+    trajectory_layer_->setColumnCurtainOpacity(opacity);
+    if (previous == trajectory_layer_->columnCurtainOpacity()) return;
+    requestRenderUpdate();
+}
+
+float OsgEarthViewWidget::columnCurtainOpacity() const
+{
+    return trajectory_layer_ ? trajectory_layer_->columnCurtainOpacity() : 0.45f;
+}
+
+Geo::HeatRange OsgEarthViewWidget::columnCurtainHeatRange() const
+{
+    return trajectory_layer_ ? trajectory_layer_->columnCurtainHeatRange() : Geo::HeatRange{};
 }
 
 void OsgEarthViewWidget::setHeatMetric(VaporView::Geo::HeatMetric metric)

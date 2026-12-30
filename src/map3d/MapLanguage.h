@@ -8,6 +8,11 @@
 namespace VaporView::Map3D {
 inline const QHash<QString, QString>& mapLanguageCatalog() {
     static const QHash<QString, QString> catalog{
+        {QStringLiteral("垂幕透明度"), QStringLiteral("Curtain opacity")},
+        {QStringLiteral("路径平均浓度（816 nm / 2L）"), QStringLiteral("Path mean (816 nm / 2L)")},
+        {QStringLiteral("总柱浓度（816 nm）"), QStringLiteral("Total column (816 nm)")},
+        {QStringLiteral("自动（柱浓度时开启）"), QStringLiteral("Auto (column metrics)")},
+        {QStringLiteral("气柱垂幕"), QStringLiteral("Column curtain")},
         {QStringLiteral("在线 OpenStreetMap，按需加载，无需密钥"), QStringLiteral("Online OpenStreetMap, loaded on demand without a key")},
         {QStringLiteral("在线 OpenStreetMap 道路和水系，按视口加载"), QStringLiteral("Online OpenStreetMap roads and water for the visible area")},
         {QStringLiteral("在线矢量"), QStringLiteral("Online vectors")},

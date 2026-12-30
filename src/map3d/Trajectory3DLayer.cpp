@@ -3,6 +3,7 @@
 #include "geo/TrajectoryQuality.h"
 #include "geo/TrajectoryHeatmap.h"
 
+#include <osg/Depth>
 #include <osg/BlendFunc>
 #include <osg/Geometry>
 #include <osg/Geode>
@@ -288,6 +289,232 @@ void appendIcosphere(osg::Vec3dArray& vertices,
 
 } // namespace
 
+ColumnCurtainMode Trajectory3DLayer::columnCurtainMode() const { return curtain_mode_; }
+float Trajectory3DLayer::columnCurtainOpacity() const { return curtain_opacity_; }
+
+void Trajectory3DLayer::setColumnCurtainMode(ColumnCurtainMode mode)
+{
+    if (mode == curtain_mode_) return;
+    curtain_mode_ = mode;
+    rebuildSegments();
+}
+
+void Trajectory3DLayer::setColumnCurtainOpacity(float opacity)
+{
+    curtain_opacity_ = std::clamp(opacity, 0.10f, 0.85f);
+    updateCurtainUniforms();
+}
+
+std::optional<Geo::HeatMetric> Trajectory3DLayer::activeColumnCurtainMetric() const
+{
+    using Geo::HeatMetric;
+    switch (curtain_mode_) {
+    case ColumnCurtainMode::ColumnTotal: return HeatMetric::ColumnWaterConcentration;
+    case ColumnCurtainMode::PathMean: return HeatMetric::PathMeanWaterConcentration;
+    case ColumnCurtainMode::Auto:
+        if (heat_metric_ == HeatMetric::ColumnWaterConcentration
+            || heat_metric_ == HeatMetric::PathMeanWaterConcentration) return heat_metric_;
+        break;
+    case ColumnCurtainMode::Off: break;
+    }
+    return std::nullopt;
+}
+
+bool Trajectory3DLayer::columnCurtainActive() const { return activeColumnCurtainMetric().has_value(); }
+
+Geo::HeatRange Trajectory3DLayer::columnCurtainHeatRange() const
+{
+    if (activeColumnCurtainMetric() == heat_metric_) return resolvedHeatRange();
+    if (curtain_values_.empty()) return {};
+    return {true, *curtain_values_.begin(), *curtain_values_.rbegin(), curtain_values_.size()};
+}
+
+void Trajectory3DLayer::refreshCurtainRange()
+{
+    curtain_values_.clear();
+    if (auto metric = activeColumnCurtainMetric(); metric && *metric != heat_metric_)
+        for (const auto& sample : samples_)
+            if (auto value = Geo::metricValueForEpoch(sample, *metric, heat_calibration_epoch_filter_))
+                curtain_values_.insert(*value);
+}
+
+void Trajectory3DLayer::updateCurtainUniforms()
+{
+    if (!curtain_state_) return;
+    const auto range = columnCurtainHeatRange();
+    curtain_state_->getOrCreateUniform("vvMinimum", osg::Uniform::FLOAT)->set(float(range.minimum));
+    curtain_state_->getOrCreateUniform("vvMaximum", osg::Uniform::FLOAT)->set(float(range.maximum));
+    curtain_state_->getOrCreateUniform("vaporviewCurtainOpacity", osg::Uniform::FLOAT)->set(curtain_opacity_);
+}
+
+bool Trajectory3DLayer::columnEndpoints(int index, osg::Vec3d& top, osg::Vec3d& bottom) const
+{
+    if (!displayPositionForSample(index, top)) return false;
+    const auto& sample = samples_[index];
+    const double distance = sample.heat.lidarDistanceM;
+    if (!std::isfinite(distance) || distance <= 0.05 || distance > 20000.0) return false;
+    const auto& nav = sample.navigation;
+    osg::Vec3d up(0, 0, 1);
+    if (use_world_coordinates_) {
+        if (nav.hasLlh()) {
+            const double lat = osg::DegreesToRadians(nav.latDeg);
+            const double lon = osg::DegreesToRadians(nav.lonDeg);
+            up.set(std::cos(lat)*std::cos(lon), std::cos(lat)*std::sin(lon), std::sin(lat));
+        } else if (nav.hasEcef()) {
+            up.set(nav.ecefXM, nav.ecefYM, nav.ecefZM);
+            if (!up.normalize()) return false;
+        } else return false;
+    }
+    bottom = top - up * distance;
+    return true;
+}
+
+void Trajectory3DLayer::rebuildCurtain(TrajectorySegment& segment)
+{
+    if (!columnCurtainActive()) return;
+    if (!curtain_state_) {
+        curtain_state_ = new osg::StateSet;
+        auto* program = new osg::Program;
+        program->addShader(new osg::Shader(osg::Shader::VERTEX, R"(
+            varying vec3 measurement;
+            void main() {
+                measurement = gl_MultiTexCoord0.xyz;
+                gl_Position = ftransform();
+            })"));
+        program->addShader(new osg::Shader(osg::Shader::FRAGMENT, R"(
+            varying vec3 measurement;
+            uniform sampler1D vaporviewHeatPalette;
+            uniform float vvMinimum, vvMaximum, vaporviewCurtainOpacity;
+            void main() {
+                float span = vvMaximum - vvMinimum;
+                float t = span > 0.000001 ? clamp((measurement.x-vvMinimum)/span,0.0,1.0) : 0.5;
+                vec3 rgb = measurement.z < 0.5 ? vec3(0.5) : texture1D(vaporviewHeatPalette,t).rgb;
+                gl_FragColor = vec4(rgb, vaporviewCurtainOpacity * measurement.y);
+            })"));
+        curtain_state_->setAttributeAndModes(program);
+        curtain_state_->setTextureAttributeAndModes(0, heat_palette_texture_);
+        curtain_state_->addUniform(heat_palette_uniform_);
+        curtain_state_->setMode(GL_LIGHTING, osg::StateAttribute::OFF);
+        curtain_state_->setMode(GL_CULL_FACE, osg::StateAttribute::OFF);
+        curtain_state_->setAttributeAndModes(new osg::BlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA));
+        curtain_state_->setAttributeAndModes(new osg::Depth(osg::Depth::LEQUAL, 0, 1, false));
+        curtain_state_->setRenderBinDetails(950, "RenderBin");
+        updateCurtainUniforms();
+    }
+    if (!segment.curtainGeometry) {
+        segment.curtainGeometry = new osg::Geometry;
+        geode_->addDrawable(segment.curtainGeometry);
+    }
+    auto& geometry = *segment.curtainGeometry;
+    geometry.setUseDisplayList(false);
+    geometry.setUseVertexBufferObjects(true);
+    geometry.setUseVertexArrayObject(true);
+    geometry.setStateSet(curtain_state_);
+    geometry.setVertexArray(new osg::Vec3dArray);
+    geometry.setTexCoordArray(0, new osg::Vec3Array);
+    geometry.removePrimitiveSet(0, geometry.getNumPrimitiveSets());
+    geometry.addPrimitiveSet(new osg::DrawArrays(GL_TRIANGLES, 0, 0));
+    for (int i = segment.firstSampleIndex; i < segment.firstSampleIndex + segment.sampleCount; ++i)
+        appendCurtainEdge(segment, i);
+}
+
+void Trajectory3DLayer::appendCurtainEdge(TrajectorySegment& segment, int index)
+{
+    const auto metric = activeColumnCurtainMetric();
+    if (!metric || !segment.curtainGeometry || segment.curtainGeometry->getNumPrimitiveSets() == 0) return;
+    if (index <= 0 || !isLineSample(index-1) || !isLineSample(index)) return;
+    osg::Vec3d top[2], bottom[2];
+    std::optional<double> values[2];
+    for (int end = 0; end < 2; ++end) {
+        int i = index - 1 + end;
+        if (!columnEndpoints(i, top[end], bottom[end])) return;
+        if (heat_calibration_epoch_filter_ && samples_[i].heat.calibrationEpoch != *heat_calibration_epoch_filter_) return;
+        values[end] = Geo::metricValue(samples_[i], *metric);
+    }
+    auto& geometry = *segment.curtainGeometry;
+    auto& vertices = *static_cast<osg::Vec3dArray*>(geometry.getVertexArray());
+    auto& attributes = *static_cast<osg::Vec3Array*>(geometry.getTexCoordArray(0));
+    for (int corner : {0, 1, 2, 2, 1, 3}) {
+        const int end = corner / 2;
+        vertices.push_back(corner % 2 ? bottom[end] : top[end]);
+        attributes.push_back(osg::Vec3(float(values[end].value_or(0)), corner % 2 ? 1.f : .68f, values[end] ? 1.f : 0.f));
+    }
+    vertices.dirty();
+    attributes.dirty();
+    auto* draw = static_cast<osg::DrawArrays*>(geometry.getPrimitiveSet(0));
+    draw->setCount(static_cast<int>(vertices.size()) - draw->getFirst());
+    geometry.dirtyBound();
+}
+
+int Trajectory3DLayer::curtainQuadCount() const
+{
+    int count = 0;
+    for (const auto& segment : segments_)
+        if (segment.curtainGeometry) count += segment.curtainGeometry->getPrimitiveSet(0)->getNumIndices()/6;
+    return count;
+}
+
+bool Trajectory3DLayer::hasLiveColumnBeam() const { return live_beam_geometry_.valid(); }
+bool Trajectory3DLayer::hasSelectedColumnHighlight() const { return selected_column_geometry_.valid(); }
+
+void Trajectory3DLayer::updateColumnMarker(osg::ref_ptr<osg::Geometry>& geometry, int index, bool selected)
+{
+    if (geometry) geode_->removeDrawable(geometry);
+    geometry = nullptr;
+    osg::Vec3d top, bottom;
+    const auto metric = activeColumnCurtainMetric();
+    if (!metric || !columnEndpoints(index, top, bottom)) return;
+    const auto& sample = samples_[index];
+    if (heat_calibration_epoch_filter_ && sample.heat.calibrationEpoch != *heat_calibration_epoch_filter_) return;
+    auto color = Geo::heatColorForValue(Geo::metricValue(sample, *metric), columnCurtainHeatRange(), heat_palette_);
+    if (selected) color = {0.72f, 0.91f, 1.f, 1.f};
+    osg::Vec3d up = top - bottom;
+    const double distance = up.normalize();
+    osg::Vec3d tangent = up ^ (std::abs(up.z()) < .9 ? osg::Vec3d(0,0,1) : osg::Vec3d(1,0,0));
+    tangent.normalize();
+    const osg::Vec3d other = up ^ tangent;
+    auto offset = [&](int i, int sides, double radius) {
+        const double angle = osg::PI * 2 * i / sides;
+        return tangent * (radius * std::cos(angle)) + other * (radius * std::sin(angle));
+    };
+    geometry = new osg::Geometry;
+    geometry->setUseDisplayList(false);
+    geometry->setUseVertexBufferObjects(true);
+    geometry->setUseVertexArrayObject(true);
+    auto* vertices = new osg::Vec3dArray;
+    auto* colors = new osg::Vec4Array;
+    auto add = [&](const osg::Vec3d& point, float alpha) {
+        vertices->push_back(point);
+        colors->push_back(osg::Vec4(color.r, color.g, color.b, alpha));
+    };
+    if (!selected) {
+        for (int i = 0; i <= 12; ++i) {
+            const auto delta = offset(i, 12, .65);
+            add(top + delta, .22f);
+            add(bottom + delta, .36f);
+        }
+        geometry->addPrimitiveSet(new osg::DrawArrays(GL_TRIANGLE_STRIP, 0, vertices->size()));
+    }
+    int first = vertices->size();
+    add(top, 1.f);
+    add(bottom, 1.f);
+    geometry->addPrimitiveSet(new osg::DrawArrays(GL_LINES, first, 2));
+    first = vertices->size();
+    const double radius = selected ? 1.5 : std::clamp(distance * .035, 1.8, 10.);
+    for (int i = 0; i < 24; ++i) add(bottom + offset(i, 24, radius), 1.f);
+    geometry->addPrimitiveSet(new osg::DrawArrays(GL_LINE_LOOP, first, 24));
+    geometry->setVertexArray(vertices);
+    geometry->setColorArray(colors, osg::Array::BIND_PER_VERTEX);
+    auto* state = geometry->getOrCreateStateSet();
+    state->setMode(GL_LIGHTING, osg::StateAttribute::OFF);
+    state->setMode(GL_CULL_FACE, osg::StateAttribute::OFF);
+    state->setAttributeAndModes(new osg::BlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA));
+    state->setAttributeAndModes(new osg::Depth(osg::Depth::LEQUAL, 0, 1, false));
+    state->setAttributeAndModes(new osg::LineWidth(selected ? 4.f : 2.f));
+    state->setRenderBinDetails(selected ? 970 : 960, "RenderBin");
+    geode_->addDrawable(geometry);
+}
+
 Trajectory3DLayer::Trajectory3DLayer()
     : geode_(new osg::Geode)
     , selected_marker_geometry_(new osg::Geometry)
@@ -296,6 +523,7 @@ Trajectory3DLayer::Trajectory3DLayer()
 
 void Trajectory3DLayer::clear()
 {
+    curtain_values_.clear();
     samples_.clear();
     sample_sequences_.clear();
     line_sample_flags_.clear();
@@ -360,10 +588,6 @@ void Trajectory3DLayer::appendSampleInternal(const VaporView::Geo::TrajectoryRen
         else
             removeOldestSample();
     }
-    if (heat_rendering_enabled_)
-    {
-        updateHeatRenderingState();
-    }
     if (rebuildAll)
     {
         rebuildSegments();
@@ -380,12 +604,18 @@ void Trajectory3DLayer::appendSampleInternal(const VaporView::Geo::TrajectoryRen
     ++segment.sampleCount;
     segment.hasLineDiscontinuity = segment.hasLineDiscontinuity || !lineSample;
     const int tailIndex = sampleCount() - 1;
+    if (auto metric = activeColumnCurtainMetric(); metric && *metric != heat_metric_)
+        if (auto value = Geo::metricValueForEpoch(sample, *metric, heat_calibration_epoch_filter_))
+            curtain_values_.insert(*value);
+    updateHeatRenderingState();
     if (needsNewSegment || !appendLineSampleGeometry(segment, tailIndex)
         || ((heat_rendering_enabled_ || shouldRenderSphereMarker(tailIndex))
             && !appendSphereMarkerGeometry(segment, tailIndex)))
     {
         rebuildSegmentGeometry(segment, resolvedHeatRange());
     }
+    else if (segment.curtainGeometry)
+        appendCurtainEdge(segment, tailIndex);
     applySegmentVisibility();
 }
 
@@ -542,6 +772,7 @@ void Trajectory3DLayer::setHeatCalibrationEpochFilter(std::optional<std::uint32_
         return;
     }
     heat_calibration_epoch_filter_ = epoch;
+    if (!Geo::isWaterConcentrationMetric(heat_metric_) && columnCurtainActive()) rebuildSegments();
     if (VaporView::Geo::isWaterConcentrationMetric(heat_metric_))
     {
         heat_range_override_.reset();
@@ -877,6 +1108,8 @@ const osg::Node* Trajectory3DLayer::node() const
 void Trajectory3DLayer::rebuildSegments()
 {
     ++full_rebuild_count_;
+    refreshCurtainRange();
+    updateHeatRenderingState();
     geode_->removeDrawables(0, geode_->getNumDrawables());
     sphere_marker_stride_ = sphereMarkerStride();
     if (samples_.empty())
@@ -899,9 +1132,11 @@ void Trajectory3DLayer::rebuildSegments()
         {
             segment.hasLineDiscontinuity = segment.hasLineDiscontinuity || !isLineSample(index);
         }
+        segment.geometry = new osg::Geometry;
+        segment.sphereGeometry = new osg::Geometry;
+        geode_->addDrawable(segment.geometry);
+        geode_->addDrawable(segment.sphereGeometry);
         rebuildSegmentGeometry(segment, heatRange);
-        geode_->addDrawable(segment.geometry.get());
-        geode_->addDrawable(segment.sphereGeometry.get());
         segments_.push_back(segment);
     }
     updateSelectedMarkerGeometry();
@@ -913,6 +1148,7 @@ void Trajectory3DLayer::rebuildSegmentGeometry(
     const VaporView::Geo::HeatRange& heatRange)
 {
     ++segment_geometry_rebuild_count_;
+    rebuildCurtain(segment);
     if (!segment.geometry) segment.geometry = new osg::Geometry;
     if (!segment.sphereGeometry) segment.sphereGeometry = new osg::Geometry;
     const int first = segment.firstSampleIndex;
@@ -1306,6 +1542,8 @@ void Trajectory3DLayer::updateSelectedHaloUniforms()
 
 void Trajectory3DLayer::updateSelectedMarkerGeometry()
 {
+    updateColumnMarker(live_beam_geometry_, last_line_sample_index_, false);
+    updateColumnMarker(selected_column_geometry_, selected_sample_index_, true);
     if (!selected_marker_geometry_.valid())
     {
         selected_marker_geometry_ = new osg::Geometry;
@@ -1404,6 +1642,32 @@ void Trajectory3DLayer::evictOldestSampleData()
 void Trajectory3DLayer::removeOldestSample()
 {
     const bool lostSelection = selected_sample_index_ == 0;
+    const auto metric = activeColumnCurtainMetric();
+    if (metric && *metric != heat_metric_) {
+        if (auto value = Geo::metricValueForEpoch(samples_.front(), *metric, heat_calibration_epoch_filter_)) {
+            auto expired = curtain_values_.find(*value);
+            if (expired != curtain_values_.end()) curtain_values_.erase(expired);
+        }
+    }
+    if (metric && sampleCount() >= 2 && !segments_.empty()
+        && (segments_.front().sampleCount > 1 || segments_.size() > 1)
+        && isLineSample(0) && isLineSample(1)) {
+        osg::Vec3d top, bottom;
+        if (columnEndpoints(0, top, bottom) && columnEndpoints(1, top, bottom)
+            && (!heat_calibration_epoch_filter_ || (samples_[0].heat.calibrationEpoch == *heat_calibration_epoch_filter_
+                && samples_[1].heat.calibrationEpoch == *heat_calibration_epoch_filter_))) {
+            auto& owner = segments_.front().sampleCount > 1 ? segments_.front() : segments_[1];
+            if (owner.curtainGeometry && owner.curtainGeometry->getNumPrimitiveSets() > 0) {
+                auto* draw = dynamic_cast<osg::DrawArrays*>(owner.curtainGeometry->getPrimitiveSet(0));
+                if (draw && draw->getCount() >= 6) {
+                    draw->setFirst(draw->getFirst() + 6);
+                    draw->setCount(draw->getCount() - 6);
+                    draw->dirty();
+                    owner.curtainGeometry->dirtyBound();
+                }
+            }
+        }
+    }
     if (heat_rendering_enabled_)
     {
         // Hide expired vertices in O(1). Arrays are released when their fixed-size segment retires.
@@ -1439,6 +1703,7 @@ void Trajectory3DLayer::removeOldestSample()
     }
     if (segments_.front().sampleCount <= 0)
     {
+        if (segments_.front().curtainGeometry) geode_->removeDrawable(segments_.front().curtainGeometry);
         geode_->removeDrawable(segments_.front().geometry.get());
         geode_->removeDrawable(segments_.front().sphereGeometry.get());
         segments_.erase(segments_.begin());
@@ -1449,6 +1714,7 @@ void Trajectory3DLayer::removeOldestSample()
     {
         rebuildSegmentGeometry(segments_.front(), resolvedHeatRange());
     }
+
     if (lostSelection) updateSelectedMarkerGeometry();
 }
 
@@ -1601,6 +1867,7 @@ void Trajectory3DLayer::applySegmentVisibility()
     for (TrajectorySegment& segment : segments_)
     {
         const bool visible = segmentIsVisible(segment);
+        if (segment.curtainGeometry) segment.curtainGeometry->setNodeMask(visible ? ~0u : 0u);
         if (segment.geometry.valid())
         {
             segment.geometry->setNodeMask(visible && track_line_visible_ ? ~0u : 0u);
@@ -1713,7 +1980,12 @@ void Trajectory3DLayer::evictHeatStatistics(std::uint64_t sequence, bool hasVali
 
 void Trajectory3DLayer::updateHeatRenderingState()
 {
-    if (!heat_rendering_enabled_)
+    updateCurtainUniforms();
+    if (columnCurtainActive() && last_line_sample_index_ >= 0)
+        updateColumnMarker(live_beam_geometry_, last_line_sample_index_, false);
+    else if (live_beam_geometry_)
+        updateColumnMarker(live_beam_geometry_, -1, false);
+    if (!heat_rendering_enabled_ && !columnCurtainActive())
     {
         return;
     }

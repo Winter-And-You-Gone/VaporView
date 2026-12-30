@@ -122,13 +122,17 @@ bool matchesCalibration(const TrajectoryHeatValues& values, HeatMetric metric,
 bool isWaterConcentrationMetric(HeatMetric metric)
 {
     return metric == HeatMetric::ColumnWaterConcentration
-        || metric == HeatMetric::InSituWaterConcentration;
+        || metric == HeatMetric::InSituWaterConcentration
+        || metric == HeatMetric::PathMeanWaterConcentration;
 }
 
 QString heatMetricName(HeatMetric metric, bool english)
 {
     switch (metric)
     {
+    case HeatMetric::PathMeanWaterConcentration:
+        return english ? QStringLiteral("Path-Mean Water Vapor (CH1 · 816 nm / 2L)")
+                       : QStringLiteral("路径平均水汽浓度（CH1 · 816 nm / 2L）");
     case HeatMetric::Humidity:
         return english ? QStringLiteral("Humidity") : QStringLiteral("湿度");
     case HeatMetric::Temperature:
@@ -170,6 +174,13 @@ QString heatMetricUnit(HeatMetric metric, const QString& waterUnitOverride)
 {
     switch (metric)
     {
+    case HeatMetric::PathMeanWaterConcentration: {
+        const QString unit = waterUnitOverride.trimmed();
+        if (unit.size() > 2 && (unit.endsWith(QStringLiteral("·m"))
+            || unit.endsWith(QStringLiteral("*m")) || unit.endsWith(QStringLiteral(" m"))))
+            return unit.chopped(2).trimmed();
+        return QStringLiteral("ppmv");
+    }
     case HeatMetric::Humidity:
         return QStringLiteral("%RH");
     case HeatMetric::Temperature:
@@ -198,6 +209,11 @@ std::optional<double> metricValue(const TrajectoryHeatValues& values,
     double selected;
     switch (metric)
     {
+    case HeatMetric::PathMeanWaterConcentration:
+        if (!std::isfinite(values.lidarDistanceM) || values.lidarDistanceM <= 1e-3)
+            return std::nullopt;
+        selected = values.columnWaterConcentration / (2.0 * values.lidarDistanceM);
+        break;
     case HeatMetric::Humidity:
         selected = values.humidityRh;
         break;

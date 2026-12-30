@@ -249,6 +249,8 @@ private:
     QAction* replay_stop_action_ = nullptr;
     QSlider* replay_slider_ = nullptr;
     QComboBox* replay_speed_combo_ = nullptr;
+    QComboBox* curtain_mode_combo_ = nullptr;
+    QSpinBox* curtain_opacity_spin_ = nullptr;
     QComboBox* heat_metric_combo_ = nullptr;
     QComboBox* navigation_source_combo_ = nullptr;
     QString loaded_session_directory_;

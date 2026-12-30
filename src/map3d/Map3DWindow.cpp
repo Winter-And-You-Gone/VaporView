@@ -630,7 +630,7 @@ int heatMetricComboIndex(VaporView::Geo::HeatMetric metric)
 
 VaporView::Geo::HeatMetric heatMetricFromComboIndex(int index)
 {
-    return index >= 0 && index <= static_cast<int>(VaporView::Geo::HeatMetric::LidarDistance)
+    return index >= 0 && index <= static_cast<int>(VaporView::Geo::HeatMetric::PathMeanWaterConcentration)
         ? static_cast<VaporView::Geo::HeatMetric>(index) : VaporView::Geo::HeatMetric::Peak;
 }
 
@@ -1639,7 +1639,7 @@ Map3DWindow::Map3DWindow(QWidget* parent)
     heatMetricCombo->setShowSelectionCheck(false);
     heat_metric_combo_ = heatMetricCombo;
     heat_metric_combo_->setObjectName(QStringLiteral("map3DHeatMetricCombo"));
-    for (int index = 0; index <= heatMetricComboIndex(VaporView::Geo::HeatMetric::LidarDistance); ++index)
+    for (int index = 0; index <= heatMetricComboIndex(VaporView::Geo::HeatMetric::PathMeanWaterConcentration); ++index)
         heat_metric_combo_->addItem(VaporView::Geo::heatMetricName(heatMetricFromComboIndex(index), qApp->property("vaporViewEnglish").toBool()));
     heat_metric_combo_->setCurrentIndex(heatMetricComboIndex(heat_metric_));
     heat_metric_combo_->setToolTip(mapText(QStringLiteral("3D 轨迹热力指标")));
@@ -1739,6 +1739,35 @@ Map3DWindow::Map3DWindow(QWidget* parent)
     addTrackCheckBox(track_points_visible_action_, QStringLiteral("map3DTrackPointsVisibleCheckBox"));
     trackVisibilityLayout->addStretch();
     appearanceForm->addRow(trackVisibilityRow);
+
+    curtain_mode_combo_ = new VaporView::SingleLevelPopupComboBox(appearanceCard);
+    curtain_mode_combo_->setObjectName(QStringLiteral("map3DColumnCurtainModeCombo"));
+    curtain_mode_combo_->addItem(mapText(QStringLiteral("自动（柱浓度时开启）")), int(ColumnCurtainMode::Auto));
+    curtain_mode_combo_->addItem(mapText(QStringLiteral("关闭")), int(ColumnCurtainMode::Off));
+    curtain_mode_combo_->addItem(mapText(QStringLiteral("总柱浓度（816 nm）")), int(ColumnCurtainMode::ColumnTotal));
+    curtain_mode_combo_->addItem(mapText(QStringLiteral("路径平均浓度（816 nm / 2L）")), int(ColumnCurtainMode::PathMean));
+    const int modeIndex = curtain_mode_combo_->findData(settings.value(QStringLiteral("columnCurtainMode"), int(ColumnCurtainMode::Auto)).toInt());
+    curtain_mode_combo_->setCurrentIndex(std::max(0, modeIndex));
+    appearanceForm->addRow(mapText(QStringLiteral("气柱垂幕")), curtain_mode_combo_);
+    curtain_opacity_spin_ = new QSpinBox(appearanceCard);
+    curtain_opacity_spin_->setObjectName(QStringLiteral("map3DColumnCurtainOpacitySpin"));
+    curtain_opacity_spin_->setRange(10, 85);
+    curtain_opacity_spin_->setSingleStep(5);
+    curtain_opacity_spin_->setSuffix(QStringLiteral("%"));
+    curtain_opacity_spin_->setValue(settings.value(QStringLiteral("columnCurtainOpacityPct"), 45).toInt());
+    appearanceForm->addRow(mapText(QStringLiteral("垂幕透明度")), curtain_opacity_spin_);
+    connect(curtain_mode_combo_, &QComboBox::currentIndexChanged, this, [this] {
+        auto settings = map3DSettings();
+        VaporView::setPersistentSetting(settings, QStringLiteral("columnCurtainMode"), curtain_mode_combo_->currentData());
+        applyHeatControlsToView();
+        markDisplaySettingsApplied();
+    });
+    connect(curtain_opacity_spin_, &QSpinBox::valueChanged, this, [this](int value) {
+        auto settings = map3DSettings();
+        VaporView::setPersistentSetting(settings, QStringLiteral("columnCurtainOpacityPct"), value);
+        if (view_) view_->setColumnCurtainOpacity(value / 100.f);
+        markDisplaySettingsApplied();
+    });
 
     track_line_width_spin_ = new QSpinBox(appearanceCard);
     track_line_width_spin_->setObjectName(QStringLiteral("map3DTrackLineWidthSpin"));
@@ -2891,6 +2920,8 @@ void Map3DWindow::applyHeatControlsToView()
     }
     view_->setHeatCalibrationEpochFilter(currentHeatEpoch());
     view_->setHeatMetric(heat_metric_);
+    view_->setColumnCurtainMode(static_cast<ColumnCurtainMode>(curtain_mode_combo_->currentData().toInt()));
+    view_->setColumnCurtainOpacity(curtain_opacity_spin_->value() / 100.f);
     view_->setWaterUnitLabel(currentWaterUnit(), currentWaterUnit(true));
     view_->setHeatPalette(heat_palette_);
     if (track_line_visible_action_)
@@ -2946,7 +2977,9 @@ void Map3DWindow::setWaterProfileProviders(Map3DProfileRevisionProvider revision
 
 std::optional<std::uint32_t> Map3DWindow::currentHeatEpoch() const
 {
-    if (!VaporView::Geo::isWaterConcentrationMetric(heat_metric_)) return std::nullopt;
+    const auto mode = curtain_mode_combo_ ? static_cast<ColumnCurtainMode>(curtain_mode_combo_->currentData().toInt()) : ColumnCurtainMode::Auto;
+    if (!Geo::isWaterConcentrationMetric(heat_metric_) && mode != ColumnCurtainMode::ColumnTotal
+        && mode != ColumnCurtainMode::PathMean) return std::nullopt;
     return track_data_mode_ == TrackDataMode::Live ? live_snapshot_.calibrationEpoch : 1u;
 }
 

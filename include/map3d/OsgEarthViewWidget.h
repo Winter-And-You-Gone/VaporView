@@ -193,6 +193,11 @@ public:
     void setHeatCalibrationEpochFilter(std::optional<std::uint32_t> epoch);
     std::optional<std::uint32_t> heatCalibrationEpochFilter() const;
     void setWaterUnitLabel(const QString& unit, const QString& inSituUnit = {});
+    void setColumnCurtainMode(ColumnCurtainMode mode);
+    ColumnCurtainMode columnCurtainMode() const;
+    void setColumnCurtainOpacity(float opacity);
+    float columnCurtainOpacity() const;
+    VaporView::Geo::HeatRange columnCurtainHeatRange() const;
     void setHeatMetric(VaporView::Geo::HeatMetric metric);
     VaporView::Geo::HeatMetric heatMetric() const;
     void setHeatPalette(VaporView::Geo::HeatPalette palette);

@@ -773,7 +773,7 @@ void checkLiveReadings(VaporView::Map3D::Map3DWindow& window)
             && !panel->findChild<QLabel*>(QStringLiteral("map3DLiveThermal")),
             "sidebar shows position, ambient readings and laser ranging height without thermal controls");
     require(shows("map3DProfileCaption", QStringLiteral("导航海拔高度"))
-            && metric->itemText(metric->count() - 1) == QStringLiteral("激光测距高度"),
+            && metric->itemText(int(VaporView::Geo::HeatMetric::LidarDistance)) == QStringLiteral("激光测距高度"),
             "profile navigation altitude is distinct from laser range");
     {
         auto* toolbar = window.findChild<QToolBar*>(QStringLiteral("map3DToolbar"));
@@ -1958,7 +1958,18 @@ int main(int argc, char** argv)
                 || local3DTilesAction->toolTip().contains(QStringLiteral("3D Tiles"))
                 || local3DTilesAction->toolTip().contains(QStringLiteral("建筑瓦片")),
             "local 3D Tiles action explains its available or unavailable state");
-    require(heatMetricCombo != nullptr && heatMetricCombo->count() == 7,
+    auto* curtain = window.findChild<QComboBox*>(QStringLiteral("map3DColumnCurtainModeCombo"));
+    auto* opacity = window.findChild<QSpinBox*>(QStringLiteral("map3DColumnCurtainOpacitySpin"));
+    require(curtain && opacity && curtain->count() == 4 && opacity->value() == 45, "curtain controls and defaults");
+    curtain->setCurrentIndex(3);
+    opacity->setValue(65);
+    if (auto* view = window.findChild<VaporView::Map3D::OsgEarthViewWidget*>()) {
+        require(view->columnCurtainMode() == VaporView::Map3D::ColumnCurtainMode::PathMean
+                && std::abs(view->columnCurtainOpacity() - .65f) < .001f, "curtain controls reach layer");
+    }
+    curtain->setCurrentIndex(0);
+    opacity->setValue(45);
+    require(heatMetricCombo != nullptr && heatMetricCombo->count() == 8,
             "heat metric combo exposes peak, humidity, temperature, pressure, both water channels and lidar");
     require(heatPaletteCombo != nullptr && heatPaletteCombo->count() == 3
                 && heatPaletteCombo->itemText(2) == QStringLiteral("反向光谱"),
@@ -2420,9 +2431,11 @@ int main(int argc, char** argv)
     require(label->text().contains(QStringLiteral("采样点：2")), "background-loaded Session can be restored");
     qApp->setProperty("vaporViewEnglish", true);
     QCoreApplication::processEvents();
+    require(curtain->itemText(3) == QStringLiteral("Path mean (816 nm / 2L)"), "English curtain controls");
     require(modeButton->text() == QStringLiteral("Back to live map"), "map mode switch translates to English");
     qApp->setProperty("vaporViewEnglish", false);
     QCoreApplication::processEvents();
+    require(curtain->itemText(3) == QStringLiteral("路径平均浓度（816 nm / 2L）"), "Chinese curtain controls");
     window.close();
     window.show();
     require(!modeButton->isEnabled() && !navigationSource->isEnabled(), "closing discards the Session cache");

@@ -252,6 +252,66 @@ void testHeatCalibration()
 
 int main()
 {
+    {
+        using namespace VaporView::Map3D;
+        using VaporView::Geo::HeatMetric;
+        Trajectory3DLayer layer;
+        layer.setHeatMetric(HeatMetric::ColumnWaterConcentration);
+        require(layer.columnCurtainActive() && layer.columnCurtainMode() == ColumnCurtainMode::Auto, "automatic column curtain");
+        auto sample = heatSample(0, 1.);
+        sample.heat.columnWaterConcentration = 100;
+        sample.heat.inSituWaterConcentration = 5;
+        sample.heat.lidarDistanceM = 10;
+        layer.appendRenderSample(sample);
+        const int rebuilds = layer.fullRebuildCount();
+        sample.navigation = heatSample(1, 1.).navigation;
+        layer.appendRenderSample(sample);
+        layer.setSelectedSampleIndex(0);
+        require(layer.curtainQuadCount() == 1 && layer.fullRebuildCount() == rebuilds
+            && layer.hasLiveColumnBeam() && layer.hasSelectedColumnHighlight(), "incremental curtain, beam and selected profile");
+        sample.navigation = heatSample(2, 1.).navigation;
+        sample.heat.lidarDistanceM = 0;
+        layer.appendRenderSample(sample);
+        require(layer.curtainQuadCount() == 1 && !layer.hasLiveColumnBeam(), "missing range interrupts curtain");
+        sample.navigation = heatSample(3, 1.).navigation;
+        sample.navigation.nedNM = 1e6;
+        sample.heat.lidarDistanceM = 10;
+        layer.appendRenderSample(sample);
+        require(layer.curtainQuadCount() == 1, "navigation jump breaks curtain");
+        layer.setHeatMetric(HeatMetric::InSituWaterConcentration);
+        require(!layer.columnCurtainActive(), "automatic curtain disabled for in-situ");
+        layer.setColumnCurtainMode(ColumnCurtainMode::ColumnTotal);
+        require(layer.columnCurtainHeatRange().maximum == 100 && layer.heatRange().maximum == 5, "dual wavelength ranges");
+        layer.setColumnCurtainMode(ColumnCurtainMode::PathMean);
+        require(layer.columnCurtainHeatRange().maximum == 5, "forced path mean");
+        layer.setColumnCurtainOpacity(0);
+        require(layer.columnCurtainOpacity() == .10f, "minimum opacity");
+        layer.setColumnCurtainOpacity(1);
+        require(layer.columnCurtainOpacity() == .85f, "maximum opacity");
+        layer.setColumnCurtainMode(ColumnCurtainMode::Off);
+        require(!layer.columnCurtainActive() && !layer.hasSelectedColumnHighlight(), "off clears overlays");
+    }
+    {
+        VaporView::Map3D::Trajectory3DLayer rolling;
+        rolling.setHeatMetric(VaporView::Geo::HeatMetric::ColumnWaterConcentration);
+        auto append = [&](int index) {
+            auto measurement = heatSample(index);
+            measurement.heat.columnWaterConcentration = index;
+            measurement.heat.lidarDistanceM = 10;
+            rolling.appendRenderSample(measurement);
+        };
+        for (int i = 0; i < 5; ++i) append(i);
+        rolling.setMaxVisibleSamples(2);
+        require(rolling.curtainQuadCount() == 1, "shrinking the window retires expired curtain edges");
+        for (int i = 5; i < rolling.segmentSize() + 8; ++i) {
+            append(i);
+            require(rolling.sampleCount() == 2 && rolling.curtainQuadCount() == 1,
+                    "two-sample window keeps exactly one edge across segment rollover");
+        }
+        rolling.setMaxVisibleSamples(1);
+        append(rolling.segmentSize() + 8);
+        require(rolling.curtainQuadCount() == 0, "single-sample rollover has no curtain edge");
+    }
     testRollingHeatSegments();
     testHeatCalibration();
 

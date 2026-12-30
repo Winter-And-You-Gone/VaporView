@@ -250,5 +250,20 @@ int main()
     require(!legacyRange.valid && legacyRange.validCount == 0,
             "legacy samples without environment data stay compatible");
 
+    const auto pathMean = HeatMetric::PathMeanWaterConcentration;
+    TrajectoryRenderSample pathSample;
+    pathSample.heat.columnWaterConcentration = 120;
+    pathSample.heat.lidarDistanceM = 3;
+    require(metricValueForEpoch(pathSample, pathMean, 0) == 20. && !metricValueForEpoch(pathSample, pathMean, 1), "path mean uses round trip and calibration epoch");
+    for (double distance : {0., .001, -1., std::numeric_limits<double>::infinity(), std::numeric_limits<double>::quiet_NaN()}) {
+        pathSample.heat.lidarDistanceM = distance;
+        require(!metricValue(pathSample, pathMean), "invalid path length");
+    }
+    require(heatMetricName(pathMean, true) == QStringLiteral("Path-Mean Water Vapor (CH1 · 816 nm / 2L)")
+        && heatMetricName(pathMean, false) == QStringLiteral("路径平均水汽浓度（CH1 · 816 nm / 2L）"), "bilingual path metric");
+    require(heatMetricUnit(pathMean, QStringLiteral(" ppmv·m ")) == QStringLiteral("ppmv")
+        && heatMetricUnit(pathMean, QStringLiteral("ppm*m")) == QStringLiteral("ppm")
+        && heatMetricUnit(pathMean, QStringLiteral("mg m")) == QStringLiteral("mg")
+        && heatMetricUnit(pathMean, QStringLiteral("unknown")) == QStringLiteral("ppmv"), "path units");
     return 0;
 }

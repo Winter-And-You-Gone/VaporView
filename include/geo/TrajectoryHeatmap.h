@@ -22,7 +22,8 @@ enum class HeatMetric
     Pressure = 3,
     ColumnWaterConcentration = 4, // 816 nm
     InSituWaterConcentration = 5, // 1368 nm
-    LidarDistance = 6             // SDFM300
+    LidarDistance = 6,            // SDFM300
+    PathMeanWaterConcentration = 7
 };
 
 enum class HeatPalette

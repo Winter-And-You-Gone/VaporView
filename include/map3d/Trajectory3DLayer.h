@@ -13,6 +13,7 @@
 #include <deque>
 #include <cstdint>
 #include <optional>
+#include <set>
 #include <vector>
 
 namespace osg {
@@ -42,6 +43,8 @@ struct TrajectoryPickResult {
     double screenDistancePx = 0.0;
 };
 
+enum class ColumnCurtainMode { Off = 0, Auto = 1, ColumnTotal = 2, PathMean = 3 };
+
 class Trajectory3DLayer {
 public:
     Trajectory3DLayer();
@@ -55,6 +58,11 @@ public:
     void setWorldOrigin(const osg::Vec3d& origin);
     void clearWorldOrigin();
     void setMaxVisibleSamples(int maxVisibleSamples);
+    void setColumnCurtainMode(ColumnCurtainMode mode);
+    ColumnCurtainMode columnCurtainMode() const;
+    void setColumnCurtainOpacity(float opacity);
+    float columnCurtainOpacity() const;
+    VaporView::Geo::HeatRange columnCurtainHeatRange() const;
     void setHeatMetric(VaporView::Geo::HeatMetric metric);
     VaporView::Geo::HeatMetric heatMetric() const;
     void setHeatCalibrationEpochFilter(std::optional<std::uint32_t> epoch);
@@ -73,6 +81,11 @@ public:
     void setTrackPointSize(float size);
     float trackPointSize() const;
 
+    bool columnCurtainActive() const;
+    std::optional<Geo::HeatMetric> activeColumnCurtainMetric() const;
+    int curtainQuadCount() const;
+    bool hasLiveColumnBeam() const;
+    bool hasSelectedColumnHighlight() const;
     int sampleCount() const;
     int visibleSampleCount() const;
     int maxVisibleSamples() const;
@@ -110,8 +123,21 @@ private:
         bool hasLineDiscontinuity = false;
         osg::ref_ptr<osg::Geometry> geometry;
         osg::ref_ptr<osg::Geometry> sphereGeometry;
+        osg::ref_ptr<osg::Geometry> curtainGeometry;
     };
 
+    ColumnCurtainMode curtain_mode_ = ColumnCurtainMode::Auto;
+    float curtain_opacity_ = 0.45f;
+    std::multiset<double> curtain_values_;
+    osg::ref_ptr<osg::StateSet> curtain_state_;
+    osg::ref_ptr<osg::Geometry> live_beam_geometry_;
+    osg::ref_ptr<osg::Geometry> selected_column_geometry_;
+    bool columnEndpoints(int index, osg::Vec3d& top, osg::Vec3d& bottom) const;
+    void rebuildCurtain(TrajectorySegment& segment);
+    void appendCurtainEdge(TrajectorySegment& segment, int index);
+    void updateColumnMarker(osg::ref_ptr<osg::Geometry>& geometry, int index, bool selected);
+    void refreshCurtainRange();
+    void updateCurtainUniforms();
     void appendSampleInternal(const VaporView::Geo::TrajectoryRenderSample& sample,
                               bool enableHeatRendering);
     void appendSamplesInternal(
