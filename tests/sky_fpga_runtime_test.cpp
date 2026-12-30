@@ -1356,9 +1356,28 @@ static void storageFailureContextTest(bool stale, bool writerFailure = false, bo
     runtime.stop();
 }
 
+static void usbSerialPortTest()
+{
+    using namespace VaporView::SkySerialPorts;
+    const QList<QPair<QString, QString>> devices = {
+        {"COM12", "USB"}, {"COM3", "FTDIBUS"}, {"COM1", "ACPI"}, {"COM7", "PCI"},
+        {"COM8", "F1709_ENUM"}, {"COM50", "ROOT"}, {"COM51", "COM0COM"}
+    };
+    QStringList ports;
+    for (const auto& [port, enumerator] : devices)
+        if (isUsbEnumerator(enumerator)) ports.append(port);
+    require(sortedUnique(ports) == QStringList{"COM3", "COM12"}, "only USB and FTDI ports are advertised");
+    require(isUsbEnumerator("usb") && isUsbEnumerator("FtdiBus"), "PnP enumerators are case insensitive");
+    require(sortedUnique({"COM12", "COM2", "COM10", "COM2"}) == QStringList{"COM2", "COM10", "COM12"},
+            "COM ports are unique and sorted numerically");
+    require(sortedUnique({"Zebra", "", "alpha", "COM3"}) == QStringList{"COM3", "alpha", "Zebra"},
+            "nonempty device paths follow COM ports in case insensitive order");
+}
+
 int main(int argc,char **argv)
 {
     QCoreApplication app(argc,argv);
+    usbSerialPortTest();
     ai8FaultStatusTest();
     if (app.arguments().contains("--ai8-fault-status")) return 0;
     if (app.arguments().contains("--storage-failure-context")) {

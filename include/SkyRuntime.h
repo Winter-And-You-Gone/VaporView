@@ -31,6 +31,11 @@
 namespace VaporView
 {
 
+namespace SkySerialPorts {
+bool isUsbEnumerator(const QString& enumerator);
+QStringList sortedUnique(QStringList ports);
+}
+
 struct SkyRuntimeOptions
 {
     TelemetryTransportType telemetry_transport = TelemetryTransportType::Tcp;

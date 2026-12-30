@@ -125,6 +125,10 @@ target_link_libraries(vaporview_sky_core PUBLIC
     Threads::Threads
 )
 
+if(WIN32)
+    target_link_libraries(vaporview_sky_core PRIVATE setupapi)
+endif()
+
 endif()
 
 if(VAPORVIEW_BUILD_SKY_TUI)

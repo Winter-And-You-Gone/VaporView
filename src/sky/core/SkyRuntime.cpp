@@ -1,4 +1,5 @@
 #include "SkyRuntime.h"
+#include "FpgaSensorAdapter.h"
 #include "shared/StorageCatalog.h"
 #include "shared/session/CalibrationWaves.h"
 #include "shared/session/CalibrationRuntime.h"
@@ -26,6 +27,7 @@
 #include <QProcess>
 #include <QPointer>
 #include <QRandomGenerator>
+#include <QRegularExpression>
 #include <QScopeGuard>
 #include <QStorageInfo>
 #include <QtGlobal>
@@ -37,13 +39,76 @@
 #include <memory>
 #include <system_error>
 
+#ifdef Q_OS_WIN
+#include <qt_windows.h>
+#include <devguid.h>
+#include <setupapi.h>
+#endif
+
 namespace VaporView
 {
+bool SkySerialPorts::isUsbEnumerator(const QString& enumerator)
+{
+    return enumerator.compare(QStringLiteral("USB"), Qt::CaseInsensitive) == 0 ||
+           enumerator.compare(QStringLiteral("FTDIBUS"), Qt::CaseInsensitive) == 0;
+}
+
+QStringList SkySerialPorts::sortedUnique(QStringList ports)
+{
+    ports.removeAll(QString());
+    ports.removeDuplicates();
+    static const QRegularExpression comPort(QStringLiteral("^COM0*([0-9]+)\\z"),
+                                            QRegularExpression::CaseInsensitiveOption);
+    std::sort(ports.begin(), ports.end(), [](const QString& a, const QString& b) {
+        const auto left = comPort.match(a).captured(1);
+        const auto right = comPort.match(b).captured(1);
+        if (left.isEmpty() != right.isEmpty()) return !left.isEmpty();
+        if (left.size() != right.size()) return left.size() < right.size();
+        if (left != right) return left < right;
+        return a.compare(b, Qt::CaseInsensitive) < 0;
+    });
+    return ports;
+}
+
 namespace
 {
+#ifdef Q_OS_WIN
+QSet<QString> presentUsbPortNames()
+{
+    QSet<QString> names;
+    const auto devices = SetupDiGetClassDevsW(&GUID_DEVCLASS_PORTS, nullptr, nullptr, DIGCF_PRESENT);
+    if (devices == INVALID_HANDLE_VALUE) return names;
+    const auto cleanup = qScopeGuard([devices] { SetupDiDestroyDeviceInfoList(devices); });
+    SP_DEVINFO_DATA device{};
+    device.cbSize = sizeof(device);
+    for (DWORD i = 0; SetupDiEnumDeviceInfo(devices, i, &device); ++i) {
+        // Qt also reports vendor/product IDs for PCI devices such as Intel AMT SOL.
+        wchar_t enumerator[256]{};
+        if (!SetupDiGetDeviceRegistryPropertyW(devices, &device, SPDRP_ENUMERATOR_NAME, nullptr,
+                reinterpret_cast<PBYTE>(enumerator), sizeof(enumerator), nullptr) ||
+            !SkySerialPorts::isUsbEnumerator(QString::fromWCharArray(enumerator))) continue;
+        const auto key = SetupDiOpenDevRegKey(devices, &device, DICS_FLAG_GLOBAL, 0, DIREG_DEV, KEY_READ);
+        if (key == INVALID_HANDLE_VALUE) continue;
+        const auto closeKey = qScopeGuard([key] { RegCloseKey(key); });
+        wchar_t port[256]{};
+        DWORD bytes = sizeof(port);
+        if (RegGetValueW(key, nullptr, L"PortName", RRF_RT_REG_SZ, nullptr, port, &bytes) == ERROR_SUCCESS)
+            names.insert(QString::fromWCharArray(port).toUpper());
+    }
+    return names;
+}
+#endif
+
 bool usesFpgaRelay(const SkyConfig& config)
 {
     return config.sensor_transport_path == SensorTransportPath::FpgaRelay && config.fpga.enabled;
+}
+
+quint64 ai8FreshnessUs(const SkyConfig& config)
+{
+    if (!usesFpgaRelay(config)) return 3'000'000ULL;
+    const auto& ai8 = config.fpga.configuration.ai8;
+    return FpgaSensor::ai8ScanWindowMs(ai8.pollIntervalMs, ai8.timeoutMs, ai8.retryLimit) * 1000ULL;
 }
 
 void logCommandContext(const CommandMessage& command, const QString& event, LogLevel level,
@@ -1134,7 +1199,7 @@ SkyDashboardSnapshot SkyRuntime::dashboardSnapshot() const
     snapshot.lidar_stale = deviceStale(SkyDeviceId::Lidar, nowUs, 2'000'000ULL);
     snapshot.temperature_controller_stale = deviceStale(SkyDeviceId::TemperatureController, nowUs, 3'000'000ULL) &&
         deviceStale(SkyDeviceId::Tec103Remote, nowUs, 3'000'000ULL);
-    snapshot.ai8_temperature_controller_stale = deviceStale(SkyDeviceId::Ai8TemperatureController, nowUs, 3'000'000ULL);
+    snapshot.ai8_temperature_controller_stale = deviceStale(SkyDeviceId::Ai8TemperatureController, nowUs, ai8FreshnessUs(config));
     snapshot.waveform_stale = deviceStale(SkyDeviceId::WaveTcp, nowUs, 3'000'000ULL);
     return snapshot;
 }
@@ -1539,8 +1604,7 @@ void SkyRuntime::sendAi8TemperatureControllerStatus()
     const DeviceStatusItem status = device_manager_.status(SkyDeviceId::Ai8TemperatureController);
     const quint64 nowUs = currentTimestampUs();
     const auto& config = device_manager_.config();
-    const quint64 maxAgeUs = usesFpgaRelay(config)
-        ? qMax<quint64>(5000000, 3000ULL * config.fpga.configuration.ai8.pollIntervalMs) : 3000000;
+    const quint64 maxAgeUs = ai8FreshnessUs(config);
     // This message also carries confirmed alarms when no PV is usable. Failed
     // polls retain their false validity flags so they can clear older metadata.
     if ((status.state != DeviceState::Connected && status.state != DeviceState::Error) ||
@@ -2956,10 +3020,22 @@ QJsonObject SkyRuntime::skyConfigWireJson() const
     auto object = currentConfig().toJson();
     QStringList ports;
     if (!options_.simulate_data && !options_.simulate_fpga) {
-        for (const auto& info : QSerialPortInfo::availablePorts())
-            ports.append(info.portName());
-        ports.removeDuplicates();
-        ports.sort();
+#ifdef Q_OS_WIN
+        const auto usbPorts = presentUsbPortNames();
+#endif
+        for (const auto& info : QSerialPortInfo::availablePorts()) {
+#ifdef Q_OS_WIN
+            const auto name = info.portName().toUpper();
+            if (usbPorts.contains(name)) ports.append(name);
+#else
+            static const QRegularExpression managementPort(QStringLiteral("AMT|SOL|PCI|virtual"),
+                                                           QRegularExpression::CaseInsensitiveOption);
+            if (info.hasVendorIdentifier() && info.hasProductIdentifier() &&
+                !info.description().contains(managementPort))
+                ports.append(info.systemLocation().isEmpty() ? info.portName() : info.systemLocation());
+#endif
+        }
+        ports = SkySerialPorts::sortedUnique(std::move(ports));
     }
     object.insert(QStringLiteral("available_serial_ports"), QJsonArray::fromStringList(ports));
     return object;
