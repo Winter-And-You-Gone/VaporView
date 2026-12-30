@@ -366,8 +366,6 @@ CombinationNavigationPage::CombinationNavigationPage(QWidget *differentialPage, 
     }
     navigation_selection_thumb_ = new Widgets::NavigationThumb(
         navigationTrack, QStringLiteral("combinationNavigationNavigation"));
-    // Keep the shared capsule structurally stable across all content pages.
-    // The EPSILON entries, including the merged advanced page, remain visible.
     epsilon_config_panel_->setSettingsNavigationVisible(true);
     epsilonContentLayout->addWidget(epsilon_config_panel_);
     epsilonContentLayout->addStretch(1);
@@ -434,8 +432,24 @@ EpsilonConfigPanel *CombinationNavigationPage::epsilonConfigPanel() const
     return epsilon_config_panel_;
 }
 
+void CombinationNavigationPage::setBt982Mode(bool enabled)
+{
+    if (bt982_mode_ == enabled) return;
+    bt982_mode_ = enabled;
+    satellite_button_->setVisible(!enabled);
+    epsilon_config_panel_->setSettingsNavigationVisible(!enabled);
+    status_panel_->setBt982Mode(enabled);
+    updateTexts();
+    if (enabled && (currentSection() == Section::Epsilon || currentSection() == Section::Satellites))
+        showStatusPage();
+    else
+        refreshStatus();
+}
+
 void CombinationNavigationPage::setCurrentSection(Section section)
 {
+    if (bt982_mode_ && (section == Section::Epsilon || section == Section::Satellites))
+        section = Section::Status;
     if (section == Section::Epsilon)
     {
         epsilon_button_->click();
@@ -446,6 +460,7 @@ void CombinationNavigationPage::setCurrentSection(Section section)
 
 void CombinationNavigationPage::activateNavigationPage(Section section, QPushButton *selection)
 {
+    if (bt982_mode_ && (section == Section::Epsilon || section == Section::Satellites)) return;
     const int index = static_cast<int>(section);
     if (!stack_ || index < 0 || index >= stack_->count())
     {
@@ -466,9 +481,7 @@ void CombinationNavigationPage::activateNavigationPage(Section section, QPushBut
     stack_->setCurrentIndex(index);
     if (epsilon_config_panel_)
     {
-        // The unified capsule always exposes the same primary entries;
-        // changing the content page must not resize or collapse the capsule.
-        epsilon_config_panel_->setSettingsNavigationVisible(true);
+        epsilon_config_panel_->setSettingsNavigationVisible(!bt982_mode_);
         if (section != Section::Epsilon)
         {
             epsilon_config_panel_->clearSettingsNavigationSelection();

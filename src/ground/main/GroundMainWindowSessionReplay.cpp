@@ -222,6 +222,7 @@ void MainWindow::openUiTestSourceWindow()
             nav.rollDeg = e.roll_deg;
             nav.pitchDeg = e.pitch_deg;
             nav.headingDeg = e.yaw_deg;
+            nav.trueHeadingAvailable = e.valid && e.heading_valid && e.yaw_deg >= 0 && e.yaw_deg < 360;
             nav.gnssFixText = QString::fromStdString(e.gnss_fix_text);
             nav.satelliteCount = e.gnss_satellites;
             nav.horizontalAccuracyM = e.hacc_m;

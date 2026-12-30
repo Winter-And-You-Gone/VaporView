@@ -222,6 +222,27 @@ void testStateVisibilityAndFormatting()
                 positionCard->isVisible() && attitudeCard->isVisible() && gnssCard->isVisible(),
             "stale snapshots never render cached navigation values");
 
+    panel.setBt982Mode(true);
+    NavigationStatusSnapshot heading;
+    heading.epsilonOnline = heading.epsilonDataFresh = heading.trueHeadingAvailable = true;
+    heading.headingDeg = 127.25;
+    heading.gnssUtc = QStringLiteral("2026-12-30 07:21:00.005");
+    panel.setSnapshot(heading);
+    require(!gnssCard->isVisible() && !differentialCard->isVisible() &&
+                !label(panel, "navigationStatusInsValue")->isVisible() &&
+                !label(panel, "navigationStatusPitchValue")->isVisible() &&
+                !label(panel, "navigationStatusSpeedValue")->isVisible() &&
+                label(panel, "navigationStatusHeadingValue")->text().endsWith(QStringLiteral("°")) &&
+                label(panel, "navigationStatusUtcValue")->text() == heading.gnssUtc &&
+                !emptyState->isVisible(),
+            "BT heading and RMC time need no INS, pitch, satellite or velocity packets");
+    heading.epsilonDataFresh = false;
+    panel.setSnapshot(heading);
+    require(emptyState->isVisible() && label(panel, "navigationStatusHeadingValue")->text() == "--" &&
+                label(panel, "navigationStatusUtcValue")->text() == "--", "stale BT values clear independently");
+    panel.setBt982Mode(false);
+    require(gnssCard->isVisible() && differentialCard->isVisible() && !label(panel, "navigationStatusUtcValue")->isVisible(),
+            "EPSILON status cards are restored without retaining BT-only fields");
     stale.epsilonConfigurationPaused = true;
     panel.setSnapshot(stale);
     require(label(panel, "navigationStatusEpsilonValue")->text().contains(QStringLiteral("导航暂停")) &&

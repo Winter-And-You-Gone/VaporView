@@ -1132,6 +1132,7 @@ public:
         summary_widget_ = new QWidget(this);
         summary_widget_->setObjectName(QStringLiteral("temperatureOverviewSummary"));
         summary_widget_->setFixedWidth(kOverviewControlWidth);
+        summary_widget_->setMaximumHeight(144);
         auto *summaryLayout = new QVBoxLayout(summary_widget_);
         summaryLayout->setContentsMargins(0, 0, 0, 0);
         summaryLayout->setSpacing(4);
@@ -1139,12 +1140,14 @@ public:
         output_percent_value_->setObjectName(QStringLiteral("temperatureOverviewOutputPercentPill"));
         output_percent_value_->setAlignment(Qt::AlignCenter);
         output_percent_value_->setWordWrap(false);
-        output_percent_value_->setFixedSize(kOverviewControlWidth, 72);
-        summaryLayout->addWidget(output_percent_value_);
+        output_percent_value_->setFixedWidth(kOverviewControlWidth);
+        output_percent_value_->setMinimumHeight(48);
+        summaryLayout->addWidget(output_percent_value_, 1);
 
         auto *outputCapsule = new QFrame(summary_widget_);
         outputCapsule->setObjectName(QStringLiteral("temperatureOverviewOutputCapsule"));
-        outputCapsule->setFixedSize(kOverviewControlWidth, 84);
+        outputCapsule->setFixedWidth(kOverviewControlWidth);
+        outputCapsule->setMinimumHeight(56);
         auto *outputLayout = new QGridLayout(outputCapsule);
         outputLayout->setContentsMargins(4, 3, 4, 3);
         outputLayout->setSpacing(2);
@@ -1174,8 +1177,7 @@ public:
             output_switch_buttons_[index] = button;
             outputLayout->addWidget(button, index + 1, 1);
         }
-        summaryLayout->addWidget(outputCapsule);
-        summaryLayout->addStretch(1);
+        summaryLayout->addWidget(outputCapsule, 1);
         layout->addWidget(summary_widget_);
         auto *divider = new QFrame(this);
         divider->setObjectName(QStringLiteral("homeOverviewDivider"));
@@ -1193,8 +1195,8 @@ public:
             plot->setCompactMode(true);
             plot->setOverviewTimeAxis(true);
             plot->setTimeAxisEnabled(true);
-            plot->setMinimumHeight(144);
-        plot->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
+            plot->setMinimumHeight(112);
+            plot->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
             plots_[index] = plot;
             plots->addWidget(plot, 1);
         }

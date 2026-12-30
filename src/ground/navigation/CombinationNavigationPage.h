@@ -48,6 +48,8 @@ public:
     EpsilonConfigPanel *epsilonConfigPanel() const;
     SatelliteSignalPanel *satellitePanel() const { return satellite_panel_; }
     void setCurrentSection(Section section);
+    void setBt982Mode(bool enabled);
+    bool bt982Mode() const { return bt982_mode_; }
     void showStatusPage();
     void showDifferentialPage();
     void setEnglish(bool english);
@@ -67,6 +69,7 @@ private:
     void applyAppearance();
     void activateNavigationPage(Section section, QPushButton *selection);
 
+    bool bt982_mode_ = false;
     bool is_english_ = false;
     QButtonGroup *section_group_ = nullptr;
     QPushButton *status_button_ = nullptr;

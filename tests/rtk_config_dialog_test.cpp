@@ -42,6 +42,7 @@
 #include <cstdlib>
 #include <functional>
 #include <iostream>
+#include <limits>
 
 class RtkStatusLogTestAccess
 {
@@ -415,6 +416,72 @@ int main(int argc, char **argv)
         require(fpga.isRunning() && !output->isEnabled() && !refresh->isEnabled(), "running output is locked");
         QMetaObject::invokeMethod(&fpga, "onStopClicked");
         require(output->isEnabled() && refresh->isEnabled(), "stopping unlocks FPGA output selection");
+
+        auto *apply = fpga.findChild<QPushButton *>(QStringLiteral("rtkApplyLeverArmButton"));
+        auto *start = fpga.findChild<QPushButton *>(QStringLiteral("rtkStartButton"));
+        auto *test = fpga.findChild<QPushButton *>(QStringLiteral("rtkTestConnectionButton"));
+        auto *lever = fpga.findChild<QLineEdit *>(QStringLiteral("rtkLeverXEdit"));
+        fpga.setTransportSupported(true);
+        output->setCurrentIndex(1);
+        start->click();
+        require(fpga.isRunning(), "simulated FPGA route started");
+        fpga.setBt982Mode(true);
+        fpga.setTransportSupported(false, QStringLiteral("EPSILON unavailable"));
+        require(!fpga.isRunning() && !start->isEnabled() && test->isEnabled() &&
+                    !apply->isVisibleTo(&fpga) && !lever->isVisibleTo(&fpga) && !gga->isVisibleTo(&fpga) &&
+                    output->count() == 2 && output->currentIndex() == 0 && fpga.fpgaRtcmTarget() == -1,
+                "BT stops the old route, hides EPSILON controls and requires explicit PC output");
+        output->setCurrentIndex(output->findData("UI-TEST-RTK"));
+        refresh->click();
+        fpga.setEnglish(false);
+        require(output->currentText() == "UI-TEST-RTK" && start->isEnabled(),
+                "BT PC selection survives refresh and translation");
+        require(fpga.findChild<QComboBox *>(QStringLiteral("rtkMountpointCombo"))->currentText() == "AUTO",
+                "translation preserves a manually typed NTRIP mountpoint over the prompt");
+        require(RtkStatusLogTestAccess::serialOutput(fpga, config) && config.mountpoint == "AUTO" &&
+                    config.outputPort == "UI-TEST-RTK" && config.relayBack == 0 && !config.sendNmeaGga,
+                "BT raw RTCM output needs neither an FPGA mailbox nor a fabricated position");
+
+        VaporView::EpsilonData fix;
+        fix.valid = true;
+        fix.hardware_name = "BT982-K2";
+        fix.timestamp = std::chrono::steady_clock::now();
+        fix.latitude_deg = 31.25;
+        fix.longitude_deg = 121.5;
+        fix.height_m = -3.25;
+        fpga.setEpsilonDataProvider([&fix]() { return fix; });
+        for (const int code : {3, 4, 5, 6})
+        {
+            fix.gnss_fix_code = code;
+            require(RtkStatusLogTestAccess::serialOutput(fpga, config) && config.sendNmeaGga &&
+                        config.nmeaLatitudeDeg == fix.latitude_deg && config.nmeaLongitudeDeg == fix.longitude_deg &&
+                        config.nmeaHeightM == fix.height_m, "BT GGA fixes retain coordinates and measured altitude");
+        }
+        fix.hardware_name.clear(); // Basic Sky telemetry may omit device metadata.
+        fix.height_m = 0.0;
+        require(RtkStatusLogTestAccess::serialOutput(fpga, config) && config.sendNmeaGga,
+                "measured sea level remains valid without optional Sky metadata");
+        const auto noGga = [&]() { return RtkStatusLogTestAccess::serialOutput(fpga, config) && !config.sendNmeaGga; };
+        fix.gnss_fix_code = 2;
+        require(noGga(), "RMC without a GGA fix is insufficient");
+        fix.gnss_fix_code = 6;
+        fix.height_m = std::numeric_limits<double>::quiet_NaN();
+        require(noGga(), "missing BT altitude must not become sea level");
+        fix.height_m = 42.0;
+        fix.timestamp -= std::chrono::seconds(5);
+        require(noGga(), "stale BT position cannot seed NTRIP on startup");
+        fix.timestamp = std::chrono::steady_clock::now();
+        fix.latitude_deg = fix.longitude_deg = 0.0;
+        require(noGga(), "empty BT coordinates cannot seed NTRIP");
+        fpga.setEpsilonDataProvider({});
+        start->click();
+        fpga.setBt982Mode(true);
+        require(fpga.isRunning() && !output->isEnabled(), "repeated BT updates retain the running PC route");
+        fpga.setBt982Mode(false);
+        fpga.setTransportSupported(true);
+        require(!fpga.isRunning() && apply->isVisibleTo(&fpga) && lever->isVisibleTo(&fpga) &&
+                    gga->isVisibleTo(&fpga) && output->findData(0) == 0 && output->findData(1) == 1 &&
+                    output->currentText() == "UI-TEST-RTK", "EPSILON controls return without rerouting the PC selection");
     }
 
     {

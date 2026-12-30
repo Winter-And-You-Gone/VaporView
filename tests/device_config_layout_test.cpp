@@ -537,6 +537,21 @@ void checkNavigation(MainWindow &window, QPushButton *deviceNav, int scale)
             auto *scroll = qobject_cast<QScrollArea *>(fpga->currentWidget());
             require(scroll && scroll->verticalScrollBar()->maximum() == 0,
                     "FPGA common and channel pages fit without vertical scrolling at 1280x800");
+            if (index == 2) {
+                auto *parameters = fpga->findChild<QTabWidget *>("fpgaParameterTabs");
+                require(parameters && parameters->count() == 2, "both parameter pages exist");
+                const int selected = parameters->currentIndex();
+                for (int subtab : {0, 1}) {
+                    parameters->setCurrentIndex(subtab);
+                    VaporViewTest::processEventsFor(180);
+                    auto *last = parameters->findChild<QWidget *>(subtab ? "fpgaRegister5050" : "fpga0MoreParameters");
+                    require(last && last->isVisibleTo(scroll) && !scroll->verticalScrollBar()->maximum()
+                                && !scroll->horizontalScrollBar()->maximum()
+                                && scroll->viewport()->rect().contains(rectInPage(last, scroll->viewport())),
+                            "WMS controls and DLIA readbacks fit the 1280x800 main window");
+                }
+                parameters->setCurrentIndex(selected);
+            }
         }
     }
     tabs(&window, "fpgaTabs");

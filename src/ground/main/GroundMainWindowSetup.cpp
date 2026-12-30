@@ -2925,8 +2925,34 @@ void MainWindow::setupCentralWidget()
         syncDeviceConfigEpsilonPanelFromSettings();
         updateDeviceConfigState();
     }
-    state_->combination_navigation_page_->setStatusProvider([this]() {
-        if (state_->session_replay_) return state_->replay_navigation_;
+    const auto updateBtSummary = [this](const CombinationNavigationPage::StatusSnapshot &snapshot) {
+        if (!state_->home_bt_summary_ || state_->home_bt_summary_->isHidden()) return;
+        const QStringList names = state_->is_english_
+            ? QStringList{"Latitude", "Longitude", "Altitude", "GNSS", "Heading", "UTC"}
+            : QStringList{"纬度", "经度", "海拔", "定位解", "真航向", "UTC"};
+        const auto position = [&](double number, int precision, const QString& unit) {
+            return snapshot.epsilonDataFresh && snapshot.positionAvailable && std::isfinite(number)
+                ? QString::number(number, 'f', precision) + unit : QString();
+        };
+        const QStringList values{position(snapshot.latitudeDeg, 8, "°"), position(snapshot.longitudeDeg, 8, "°"),
+            position(snapshot.heightM, 3, " m"),
+            snapshot.navigationDataAvailable ? snapshot.gnssFixText : QString(),
+            snapshot.trueHeadingAvailable ? QString::number(snapshot.headingDeg, 'f', 2) + "°" : QString(),
+            snapshot.gnssUtc.mid(11)};
+        for (int i = 0; i < values.size(); ++i)
+        {
+            state_->home_bt_names_[i]->setText(names[i]);
+            auto *label = state_->home_bt_values_[i];
+            label->setText(values[i].isEmpty() ? QStringLiteral("--") : values[i]);
+            label->setToolTip(i == 5 ? snapshot.gnssUtc : label->text());
+        }
+    };
+    state_->combination_navigation_page_->setStatusProvider([this, updateBtSummary]() {
+        if (state_->session_replay_)
+        {
+            updateBtSummary(state_->replay_navigation_);
+            return state_->replay_navigation_;
+        }
         CombinationNavigationPage::StatusSnapshot snapshot;
         const bool remoteStatusAvailable = !isRemoteSkyMode() || isUiTestMode() ||
             (state_->remote_sky_controller_ &&
@@ -3107,6 +3133,36 @@ void MainWindow::setupCentralWidget()
                                  .arg(VaporView::Session::rtcmHealthCode(snapshot.rtcm.health))
                                  .arg(record.navigationAvailable ? record.gnssFixCode : -1), fields);
             }
+        }
+        if (usesBt982Navigation())
+        {
+            // GGA and RMC can supply position without an INS status packet. A
+            // THS/HEADINGA heading does not imply valid roll or pitch.
+            const bool english = state_->is_english_;
+            snapshot.positionAvailable = snapshot.positionAvailable && epsilon.gnss_fix_code >= 2 &&
+                epsilon.gnss_fix_code <= 6 && std::abs(snapshot.latitudeDeg) <= 90 && std::abs(snapshot.longitudeDeg) <= 180;
+            snapshot.navigationDataAvailable = snapshot.positionAvailable;
+            snapshot.trueHeadingAvailable = epsilonDataFresh && epsilon.heading_valid &&
+                (!useRemoteFieldValidity || remoteHasFlag(VaporView::BasicHasAttitude)) &&
+                std::isfinite(epsilon.yaw_deg) && epsilon.yaw_deg >= 0 && epsilon.yaw_deg < 360;
+            snapshot.gnssFixText.clear();
+            if (snapshot.positionAvailable)
+            {
+                switch (snapshot.gnssFixCode)
+                {
+                case 6: snapshot.gnssFixText = english ? "RTK fixed" : "RTK 固定解"; break;
+                case 5: snapshot.gnssFixText = english ? "RTK float" : "RTK 浮点解"; break;
+                case 4: snapshot.gnssFixText = "DGPS"; break;
+                case 3: snapshot.gnssFixText = english ? "Standalone" : "单点定位"; break;
+                default: snapshot.gnssFixText = english ? "Valid fix" : "已定位"; break;
+                }
+            }
+            // The remote basic frame carries host time, not the receiver's RMC date.
+            if (!useRemoteFieldValidity && epsilonDataFresh && epsilon.gnss_time_valid && epsilon.utc_unix_s > 0)
+                snapshot.gnssUtc = QDateTime::fromSecsSinceEpoch(epsilon.utc_unix_s, QTimeZone::UTC)
+                    .addMSecs(epsilon.utc_microseconds / 1000).toString(QStringLiteral("yyyy-MM-dd HH:mm:ss.zzz"));
+            updateBtSummary(snapshot);
+            return snapshot;
         }
         // Apply the home panel's display-only fix after recording the strict navigation fields.
         if (!isRemoteSkyMode() && !isUiTestMode() && isFpgaRelayPath() && state_->fpga_ready_) {
@@ -4794,8 +4850,7 @@ void MainWindow::updateDeviceConfigState()
     {
         const bool operationPending = isUiTestMode()&&!fpgaRelay ? state_->ui_test_epsilon_operation_pending_
             : state_->epsilon_device_session_ && state_->epsilon_device_session_->operationPending();
-        const auto &fpga = remote ? state_->fpga_session_.remoteConfig : state_->fpga_config_;
-        const bool supported = !fpgaRelay || (fpga.navigationDevice() == 0 &&
+        const bool supported = !fpgaRelay || (!usesBt982Navigation() &&
             (homeFpgaExtensions() & VaporView::FpgaExtensions::EpsilonMailbox));
         state_->epsilon_config_panel_->setAvailable(epsilonConfigEnabled && !operationPending && supported);
         state_->epsilon_config_panel_->setToolTip(!supported
@@ -4878,7 +4933,7 @@ void MainWindow::updateDeviceConfigState()
     if (state_->device_config_.epsilon_rate_combo) state_->device_config_.epsilon_rate_combo->setVisible(false);
     if (state_->device_config_.epsilon_packet_rates_btn)
     {
-        state_->device_config_.epsilon_packet_rates_btn->setVisible(true);
+        state_->device_config_.epsilon_packet_rates_btn->setVisible(!usesBt982Navigation());
         state_->device_config_.epsilon_packet_rates_btn->setEnabled(epsilonConfigEnabled);
     }
     if (state_->device_config_.enabled_header_lbl) state_->device_config_.enabled_header_lbl->setVisible(true);
@@ -5655,6 +5710,30 @@ void MainWindow::setupDataPanels()
     epsilon_layout->addWidget(epsilonTitleBar);
     state_->epsilon_panel_ = new EpsilonPanel(epsilonRateTitleLabel, this);
     epsilon_layout->addWidget(state_->epsilon_panel_);
+    state_->home_bt_summary_ = new QFrame(state_->epsilon_group_);
+    state_->home_bt_summary_->setObjectName(QStringLiteral("homeBt982Summary"));
+    state_->home_bt_summary_->setProperty("epsilonSubcard", true);
+    auto *btGrid = new QGridLayout(state_->home_bt_summary_);
+    btGrid->setContentsMargins(8, 4, 8, 4);
+    btGrid->setHorizontalSpacing(12);
+    btGrid->setVerticalSpacing(3);
+    for (int i = 0; i < 6; ++i)
+    {
+        auto *name = state_->home_bt_names_[i] = new QLabel(state_->home_bt_summary_);
+        auto *value = state_->home_bt_values_[i] = new QLabel(QStringLiteral("--"), state_->home_bt_summary_);
+        name->setObjectName(QStringLiteral("fieldLabel"));
+        value->setObjectName(QStringLiteral("valueLabel"));
+        value->setTextInteractionFlags(Qt::TextSelectableByMouse);
+        value->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+        value->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
+        const int column = (i / 3) * 2;
+        btGrid->addWidget(name, i % 3, column);
+        btGrid->addWidget(value, i % 3, column + 1);
+    }
+    btGrid->setColumnStretch(1, 1);
+    btGrid->setColumnStretch(3, 1);
+    state_->home_bt_summary_->hide();
+    epsilon_layout->addWidget(state_->home_bt_summary_);
     sensorColumnLayout->addWidget(state_->epsilon_group_);
     state_->home_motion_card_ = new QGroupBox(state_->home_sensor_column_);
     state_->home_motion_card_->setObjectName(QStringLiteral("homeMotionCard"));
@@ -6023,7 +6102,8 @@ void MainWindow::setupDataPanels()
     state_->main_layout_->addWidget(state_->data_group_, 0);
     updateConfigCardHeightForSourceMode();
 
-    state_->main_layout_->addWidget(createMainCardResizeHandle(state_->data_group_, dataCardMinHeight, this), 0);
+    state_->home_data_resize_handle_ = createMainCardResizeHandle(state_->data_group_, dataCardMinHeight, this);
+    state_->main_layout_->addWidget(state_->home_data_resize_handle_, 0);
     state_->main_layout_->addSpacing(kTopLevelCardSpacerAfterResizeHandle);
 
     state_->temperature_controller_group_ = new QGroupBox(this);

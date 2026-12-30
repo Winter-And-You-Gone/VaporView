@@ -403,6 +403,7 @@ private:
     void connectNextHomeFpgaDevice();
     void handleHomeFpgaFailure(bool transportReady);
     QMap<quint32, quint32> homeFpgaRegisters() const;
+    bool usesBt982Navigation() const;
     quint32 homeFpgaExtensions() const;
     void submitFpgaInstrument(const QJsonObject& request,std::function<void(const QJsonObject&)> reply);
     void executeFpgaInstrument(const QJsonObject& request,std::function<void(const QJsonObject&)> reply);
@@ -450,6 +451,7 @@ private:
     void updateWindowControlButtons();
     void updateSidebarNavIcons();
     void updateAppSidebarButtonTexts();
+    void updateHomeOverviewTitles();
     void syncRtkConfigPageState();
     void updateAppSidebarForWidth(int width, bool snapToNearest);
     void finishAppSidebarResize();

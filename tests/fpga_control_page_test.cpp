@@ -950,6 +950,17 @@ int main(int argc,char **argv) {
     outerTabs->setCurrentIndex(2);parameterTabs->setCurrentIndex(0);app.processEvents();
     auto *channelRail=qobject_cast<QScrollArea*>(outerTabs->currentWidget())->verticalScrollBar();
     require(channelRail->maximum()==0 && !channelRail->isVisible(),"collapsed WMS has no vertical scroll range");
+    const auto verifyColumns = [&](const char *leftName, const char *rightName, bool wide) {
+        auto *left = page.findChild<QWidget *>(leftName);
+        auto *right = page.findChild<QWidget *>(rightName);
+        require(left && right && left->isVisibleTo(&page) && right->isVisibleTo(&page)
+                    && left->parentWidget() == right->parentWidget(), "parameter pair is visible in one container");
+        const auto a = left->geometry(), b = right->geometry();
+        require(wide ? a.right() < b.left() && a.top() <= b.bottom() && b.top() <= a.bottom()
+                     : a.bottom() < b.top(), "FPGA parameter groups reflow without overlap");
+    };
+    verifyColumns("fpga0Scan", "fpga0ScanAmplitude", true);
+    verifyColumns("fpgaRestoreDefaultsWms", "fpgaApplyWms", true);
     const int collapsedHeight=parameterTabs->height();
     parameterTabs->setCurrentIndex(1);
     for (auto *bar : {outerTabs->tabBar(), parameterTabs->tabBar()}) {
@@ -964,9 +975,20 @@ int main(int argc,char **argv) {
                     page.property(VaporView::kAppDarkThemeProperty).toBool()), "FPGA uses the raised selection surface");
     }
     app.processEvents();
-    require(parameterTabs->height()>collapsedHeight+20,"the parameter tabs follow the taller DLIA page");
+    verifyColumns("fpga0Reference", "fpgaRegister505c", true);
+    verifyColumns("fpgaRestoreDefaultsDlia", "fpgaApplyDlia", true);
+    require(channelRail->maximum()==0, "DLIA settings and status fit together without scrolling");
+    page.resize(720, 540);app.processEvents();app.processEvents();
+    verifyColumns("fpga0Cutoff", "fpgaRegister505c", false);
+    verifyColumns("fpgaRestoreDefaultsDlia", "fpgaApplyDlia", false);
+    page.resize(1280, 800);app.processEvents();app.processEvents();
+    verifyColumns("fpga0Reference", "fpgaRegister505c", true);
     parameterTabs->setCurrentIndex(0);app.processEvents();
-    require(parameterTabs->height()==collapsedHeight && channelRail->maximum()==0,"returning to WMS removes the DLIA scroll range");
+    require(parameterTabs->height()==collapsedHeight && channelRail->maximum()==0,"returning to WMS restores compact geometry");
+    auto *moreWms = page.findChild<QPushButton *>("fpga0MoreParameters");
+    moreWms->click();app.processEvents();
+    verifyColumns("fpga0Phase", "fpgaRegister3040", true);
+    moreWms->click();app.processEvents();
     require(outerTabs->count()==5, "FPGA has five device-control tabs");
     auto *navigationBar = outerTabs->tabBar();
     require(navigationBar->objectName() == "fpgaSectionNavigation", "outer tabs have a dedicated segmented style");

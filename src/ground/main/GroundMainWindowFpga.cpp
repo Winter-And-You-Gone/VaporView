@@ -84,17 +84,57 @@ void MainWindow::scheduleFpgaDeviceConfigUi()
     });
 }
 
+bool MainWindow::usesBt982Navigation() const
+{
+    if (!isFpgaRelayPath()) return false;
+    const auto &desired = isRemoteSkyMode() ? state_->fpga_session_.remoteConfig : state_->fpga_config_;
+    const int configured = isUiTestMode() && state_->fpga_page_
+        ? state_->fpga_page_->configuration().navigationDevice() : desired.navigationDevice();
+    return homeFpgaRegisters().value(0x6280, configured) == 1;
+}
+
 void MainWindow::syncFpgaDeviceConfigUi()
 {
     const bool relay = isFpgaRelayPath();
     updateTemperatureControllerTitleText();
     const auto extensions=homeFpgaExtensions();
     const auto values=homeFpgaRegisters();
-    const auto &desired = isRemoteSkyMode() ? state_->fpga_session_.remoteConfig : state_->fpga_config_;
-    const int navigationDefault = isUiTestMode() && state_->fpga_page_
-        ? state_->fpga_page_->configuration().navigationDevice() : desired.navigationDevice();
-    const auto navigation = values.value(0x6280, navigationDefault);
-    const QString navigationModel = relay && navigation == 1 ? QStringLiteral("BT982-K2") : QStringLiteral("EPSILON2-D4G");
+    const bool bt982 = usesBt982Navigation();
+    if (state_->home_bt_summary_ && state_->internal_environment_row_ && state_->home_bt_summary_->isHidden() == bt982)
+    {
+        state_->epsilon_panel_->setVisible(!bt982);
+        state_->home_bt_summary_->setVisible(bt982);
+        // In the narrow centre column identify the only motor in the title,
+        // not in an extra vertical strip alongside the controls.
+        if (auto *label = state_->home_motion_card_->findChild<QLabel *>("epsilonSectionLabel"))
+            label->setVisible(!bt982);
+        if (state_->home_motion_panel_)
+        {
+            const int inset = bt982 ? 4 : 8;
+            state_->home_motion_panel_->layout()->setContentsMargins(inset, 4, inset, 6);
+        }
+        updateHomeOverviewTitles();
+        // Share the environment column rather than reserving a separate header
+        // and a wide, one-line temperature footer for the three internal sensors.
+        auto *row = state_->internal_environment_row_;
+        static_cast<QBoxLayout *>(row->layout())->setDirection(bt982
+            ? QBoxLayout::TopToBottom : QBoxLayout::LeftToRight);
+        if (bt982)
+            static_cast<QVBoxLayout *>(state_->env_group_->layout())->insertWidget(1, row);
+        else
+            state_->internal_environment_group_->layout()->addWidget(row);
+        state_->internal_environment_group_->setVisible(!bt982);
+        row->show();
+        queueResponsiveHomeLayoutRefresh();
+    }
+    if (state_->combination_navigation_page_)
+        state_->combination_navigation_page_->setBt982Mode(bt982);
+    if (state_->device_config_.epsilon_packet_rates_btn)
+        state_->device_config_.epsilon_packet_rates_btn->setVisible(!bt982);
+    for (auto *action : {state_->epsilon_packet_rates_action_, state_->epsilon_rtcm_port_action_,
+                         state_->epsilon_reconfigure_action_})
+        if (action) action->setVisible(!bt982);
+    const QString navigationModel = bt982 ? QStringLiteral("BT982-K2") : QStringLiteral("EPSILON2-D4G");
     if (state_->epsilon_inline_title_lbl_)
         state_->epsilon_inline_title_lbl_->setText(navigationModel + (state_->is_english_
             ? QStringLiteral(" Navigation") : QStringLiteral(" 组合导航")));
@@ -107,7 +147,7 @@ void MainWindow::syncFpgaDeviceConfigUi()
         ? QStringLiteral("VLP1 does not expose EPSILON parameter commands or RTCM forwarding.")
         : QStringLiteral("当前 VLP1 不支持 EPSILON 参数命令或 RTCM 转发。");
     if (state_->epsilon_device_session_) {
-        const bool supportsEpsilon=(extensions&VaporView::FpgaExtensions::EpsilonMailbox) && navigation!=1;
+        const bool supportsEpsilon=(extensions&VaporView::FpgaExtensions::EpsilonMailbox) && !bt982;
         state_->epsilon_device_session_->setFpgaTransport(call,supportsEpsilon && (values.value(0x6204)&1));
         state_->epsilon_device_session_->setTransportSupported(!relay || supportsEpsilon,relay?epsilonUnsupported:QString());
     }
@@ -125,8 +165,8 @@ void MainWindow::syncFpgaDeviceConfigUi()
         read->setToolTip(state_->is_english_?QStringLiteral("Read TEC103 TC1 parameters")
             :QStringLiteral("读取原位 TEC103 TC1 参数"));
     }
-    if(state_->rtk_config_dialog_ && (state_->rtk_config_dialog_->property("fpgaExtensions").toUInt()!=extensions || state_->rtk_config_dialog_->property("fpgaRelay").toBool()!=relay || state_->rtk_config_dialog_->property("fpgaNavigationDevice").toUInt()!=navigation)) {
-        state_->rtk_config_dialog_->setProperty("fpgaNavigationDevice",navigation);
+    if(state_->rtk_config_dialog_ && (state_->rtk_config_dialog_->property("fpgaExtensions").toUInt()!=extensions || state_->rtk_config_dialog_->property("fpgaRelay").toBool()!=relay || state_->rtk_config_dialog_->property("fpgaNavigationDevice").toBool()!=bt982)) {
+        state_->rtk_config_dialog_->setProperty("fpgaNavigationDevice",bt982);
         state_->rtk_config_dialog_->setProperty("fpgaExtensions",extensions);state_->rtk_config_dialog_->setProperty("fpgaRelay",relay);syncRtkConfigPageState();
     }
     const auto enabledSelection = [&](QCheckBox *check, VaporView::SkyDeviceId device, bool supported = true) {
@@ -275,7 +315,7 @@ void MainWindow::syncFpgaDeviceConfigUi()
         (state_->is_english_ ? QStringLiteral("Barometer") : QStringLiteral("气压计")));
 
     if (state_->device_config_.epsilon_packet_rates_btn) {
-        const bool supported=(extensions&VaporView::FpgaExtensions::EpsilonMailbox) && navigation!=1;
+        const bool supported=(extensions&VaporView::FpgaExtensions::EpsilonMailbox) && !bt982;
         state_->device_config_.epsilon_packet_rates_btn->setEnabled(supported && state_->epsilon_device_session_ && state_->epsilon_device_session_->operationsAvailable());
         state_->device_config_.epsilon_packet_rates_btn->setToolTip(supported
             ? (state_->is_english_?QStringLiteral("Configure EPSILON packet rates through the FPGA mailbox, then verify readback."):QStringLiteral("通过 FPGA 邮箱设置 EPSILON 包频率并读回确认。"))
@@ -1720,7 +1760,9 @@ void MainWindow::refreshInternalEnvironment()
     const auto temperature = value(0x44,&VaporView::FpgaSensor::Reading::temperatureC,1);
     const auto humidity = value(0x44,&VaporView::FpgaSensor::Reading::humidityPct,1);
     const QStringList names = state_->is_english_
-        ? QStringList{QStringLiteral("Pressure"), QStringLiteral("Temperature"), QStringLiteral("Humidity")}
+        ? state_->internal_environment_group_->isHidden()
+            ? QStringList{QStringLiteral("Int. pressure"), QStringLiteral("Int. temp."), QStringLiteral("Int. humidity")}
+            : QStringList{QStringLiteral("Pressure"), QStringLiteral("Temperature"), QStringLiteral("Humidity")}
         : QStringList{QStringLiteral("内部气压"), QStringLiteral("内部温度"), QStringLiteral("内部湿度")};
     const QStringList values{pressure + QStringLiteral(" hPa"), temperature + QStringLiteral(" °C"), humidity + QStringLiteral(" %RH")};
     for (int index = 0; index < 3; ++index)

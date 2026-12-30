@@ -4624,6 +4624,73 @@ void requireHomeEpsilonHeightAfterMaximize()
     window.close();
 }
 
+void requireBt982OverviewLayout()
+{
+    using Page = VaporView::Ground::Navigation::CombinationNavigationPage;
+    MainWindow window;
+    window.resize(1280, 800);
+    window.show();
+    require(waitForWindowExposed(&window), "BT layout window is exposed");
+    auto *path = window.findChild<QComboBox *>("deviceSensorTransportPathCombo");
+    auto *model = window.findChild<QComboBox *>("fpgaNavigationDevice");
+    auto *nav = window.findChild<Page *>();
+    auto *overview = window.findChild<QSplitter *>("homeOverviewSplitter");
+    auto *summary = window.findChild<QFrame *>("homeBt982Summary");
+    auto *motion = window.findChild<QWidget *>("homeMotionCard");
+    auto *internal = window.findChild<QWidget *>("homeInternalEnvironment");
+    auto *pages = window.findChild<QStackedWidget *>("mainPageStack");
+    require(path && model && nav && overview && summary && motion && internal && pages, "BT layout controls exist");
+    require(QMetaObject::invokeMethod(&window, "onDataSourceModeChanged", Q_ARG(int, 0)),
+            "BT layout test selects local device configuration");
+    path->setCurrentIndex(path->findData("fpga_relay"));
+    pages->setCurrentIndex(0);
+    processEventsFor(450);
+    for (int width : {1280, 1500, 1280})
+    {
+        window.resize(width, width == 1280 ? 800 : 930);
+        processEventsFor(260);
+        auto *panel = overview->findChild<QWidget *>("temperatureOverviewPanel");
+        require(panel && summary->isVisible() && nav->bt982Mode(), "local relay selects BT navigation by default");
+        auto *laser = panel->parentWidget();
+        require(laser && laser->height() <= 215 && motion->isVisible() &&
+                    overview->count() == 3 && overview->widget(2)->isAncestorOf(internal) &&
+                    overview->widget(1)->isAncestorOf(summary) && overview->widget(1)->isAncestorOf(motion),
+                "single TEC shares the middle column with BT and motion; internal data joins environment");
+        require(laser->geometry().bottom() < summary->parentWidget()->y() &&
+                    summary->parentWidget()->geometry().bottom() < motion->y() &&
+                    motion->geometry().bottom() < overview->height() && overview->height() < 520,
+                "BT, TEC and motion fit in the first overview row without overlaps");
+    }
+    pages->setCurrentWidget(nav);
+    auto *signalsButton = nav->findChild<QPushButton *>("combinationNavigationSatelliteButton");
+    auto *packetRates = window.findChild<QPushButton *>("deviceEpsilonPacketRatesButton");
+    auto *lever = nav->findChild<QToolButton *>("rtkLeverHelpButton");
+    require(model->currentIndex() == 1 && nav->bt982Mode() && signalsButton && signalsButton->isHidden() &&
+                packetRates && packetRates->isHidden(),
+            "BT removes the EPSILON configuration shortcut and satellite-signal entry");
+    for (auto section : {Page::Section::Epsilon, Page::Section::Satellites})
+    {
+        nav->setCurrentSection(section);
+        require(nav->currentSection() == Page::Section::Status, "BT rejects an unsupported section request");
+    }
+    nav->showDifferentialPage();
+    require(nav->currentSection() == Page::Section::Differential && lever && !lever->isVisibleTo(nav),
+            "BT preserves the serial differential page without EPSILON antenna controls");
+    model->setCurrentIndex(0);
+    nav->setCurrentSection(Page::Section::Satellites);
+    require(!nav->bt982Mode() && signalsButton->isVisible() && nav->currentSection() == Page::Section::Satellites,
+            "explicit EPSILON selection restores the signal view");
+    model->setCurrentIndex(1);
+    require(nav->bt982Mode() && nav->currentSection() == Page::Section::Status, "switching to BT leaves the unsupported page");
+    path->setCurrentIndex(path->findData("direct_devices"));
+    pages->setCurrentIndex(0);
+    processEventsFor(350);
+    auto *epsilon = window.findChild<QWidget *>("epsilonPanel");
+    require(!nav->bt982Mode() && summary->isHidden() && epsilon && epsilon->isVisible() &&
+                internal->parentWidget()->property("homeInternalEnvironmentCard").toBool(),
+            "returning to Direct restores the existing EPSILON and internal environment cards");
+}
+
 void requireHomeThreeColumnLayout()
 {
     MainWindow window;
@@ -5935,6 +6002,7 @@ int main(int argc, char **argv)
     if (app.arguments().contains(QStringLiteral("--home-three-column-only")))
     {
         requireHomeThreeColumnLayout();
+        requireBt982OverviewLayout();
         std::cout << "home_three_column_layout_test passed\n";
         return 0;
     }

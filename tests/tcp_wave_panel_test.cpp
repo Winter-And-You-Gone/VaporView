@@ -1309,36 +1309,90 @@ void testFpgaWaveDisplaySelection()
         QApplication::processEvents();
     };
     require(!panel.findChild<QComboBox *>("fpgaMonitorChannelCombo"), "fixed CH0 has no selector");
+    const auto checkGrid = [&](bool paired) {
+        QList<QRect> cards;
+        for (int index : {0, 1, 2, 3, 4, 6, 5}) {
+            if (!plots[index]->isVisible()) continue;
+            const auto *card = plots[index]->parentWidget();
+            cards.append(QRect(card->mapTo(&panel, QPoint()), card->size()));
+        }
+        for (int i = 0; i < cards.size(); i += paired ? 2 : 1) {
+            const auto &left = cards[i];
+            require(left.left() == cards.first().left() && (!i || left.top() > cards[i - 1].bottom()),
+                    "visible CH0 graphs start each new row below the previous pair");
+            if (paired && i + 1 < cards.size()) {
+                const auto &right = cards[i + 1];
+                require(left.top() == right.top() && left.right() < right.left() &&
+                        qAbs(left.width() - right.width()) <= 1 && left.width() > panel.width() * 0.4,
+                        "consecutive visible graphs share a row at equal widths");
+            } else {
+                require(left.width() > panel.width() * 0.9, "odd tail or narrow graph spans both columns");
+            }
+        }
+    };
     const auto checkPlots = [&](int mask) {
+        panel.layout()->activate();
         for (int index = 0; index < 4; ++index) {
             auto *right = panel.findChild<QWidget *>(plots[index]->objectName() + QStringLiteral("1"));
-            const bool shown = panel.isFpgaMode() && (mask & (1 << index));
             require(!right, "no display selection can recreate CH1");
-            if (shown) require(plots[index]->parentWidget()->width() > panel.width() * 0.8, "CH0 fills the row");
         }
         for (int index = 0; index < plots.size(); ++index)
             require(plots[index] && plots[index]->isVisible() == (bool(mask & (1 << index))),
                     "selected waveform subset matches actual plot visibility");
+        if (panel.isFpgaMode()) checkGrid(true);
         require(panel.hasVisibleWaveDisplay() == (mask != 0), "empty selection reports no visible plots");
         require(panel.usesExpandedPanelHeight() == (panel.isFpgaMode() ? mask != 0 : bool(mask && (mask & (mask - 1)))),
                 "expanded height follows the number of selected graphs");
     };
+    // Direct TCP reuses two of the FPGA widgets, but not the FPGA packing rule.
+    const auto checkDirect = [&](bool compact) {
+        panel.setCompactLayout(compact);
+        checkPlots(13);
+        const auto raw = plots[0]->parentWidget()->geometry();
+        const auto normalized = plots[2]->parentWidget()->geometry();
+        const auto peak = plots[3]->parentWidget()->geometry();
+        require(compact ? (raw.bottom() < normalized.top() && raw.width() == normalized.width())
+                        : (raw.top() == normalized.top() && raw.right() < normalized.left()),
+                "Direct raw and normalized plots share a row unless compact");
+        require(peak.top() > normalized.bottom() && peak.width() > panel.width() * 0.9,
+                "Direct peak filter keeps a dedicated full-width row");
+    };
+    checkDirect(false);
+    checkDirect(true);
+    checkDirect(false);
     clickRow(actions[0]); // Remember a different selection for direct mode.
     panel.setFpgaMode(true);
     QApplication::processEvents();
     require(button->isVisible(), "FPGA keeps the wave display settings button visible");
     checkPlots(112);
-    const auto checkWaterRows = [&] {
-        require(plots[4]->parentWidget()->width() > panel.width() * 0.8 &&
-                plots[4]->parentWidget()->y() < plots[6]->parentWidget()->y() && plots[6]->parentWidget()->y() < plots[5]->parentWidget()->y(),
-                "full-width in-situ concentration, average and profile appear in order");
-    };
-    checkWaterRows();
+    const int pairedHeight = panel.preferredPanelHeight();
+    panel.resize(700, 900);
+    QApplication::processEvents();
+    checkGrid(false);
+    require(panel.preferredPanelHeight() > pairedHeight, "pairing the water trends saves one row on home");
+    panel.resize(900, 900);
+    for (bool english : {true, false}) {
+        panel.setEnglish(english);
+        require(waitUntil([&] {
+            for (int index : {4, 6}) {
+                auto *card = plots[index]->parentWidget();
+                auto *title = card->findChild<QLabel *>("sectionTitleLabel");
+                auto *rsd = card->findChild<QLabel *>(index == 4 ? "waterStability0" : "waterAverageStability0");
+                if (!title || !rsd || !title->wordWrap() || title->width() <= 0 ||
+                    title->heightForWidth(title->width()) > title->height() ||
+                    title->geometry().right() >= rsd->x() || !title->parentWidget()->rect().contains(title->geometry())) return false;
+            }
+            return true;
+        }), "both localized home titles wrap beside RSD without clipping at 900 pixels");
+        checkGrid(true);
+    }
+    panel.resize(1500, 900);
+    QApplication::processEvents();
+    checkGrid(true);
     const QString defaultView = QStringLiteral("fpgaWaveDisplayDefaultMenuAction");
     const QString showAll = QStringLiteral("tcpWaveDisplayShowAllMenuAction");
     clickRow(showAll);
     checkPlots(127);
-    checkWaterRows();
     const int allHeight = panel.preferredPanelHeight();
     int acquisitionRequests = 0;
     QObject::connect(&panel, &TcpWavePanel::fpgaAcquisitionRequested, &panel,
@@ -1383,6 +1437,11 @@ void testFpgaWaveDisplaySelection()
     checkPlots(12);
     panel.setFpgaMode(false);
     QApplication::processEvents();
+    checkPlots(1);
+    clickRow(actions[3]);
+    checkPlots(9);
+    checkGrid(false);
+    clickRow(actions[3]);
     checkPlots(1);
     require(!menu->findChild<VaporView::SingleLevelPopupMenuRow *>(actions[1])->defaultAction()->isVisible(),
             "direct mode hides the FPGA-only H2 menu item");
@@ -1748,17 +1807,53 @@ int main(int argc, char **argv)
         std::unique_ptr<QScrollArea> page(qobject_cast<QScrollArea *>(panel.createWaveformPage(nullptr)));
         page->resize(1280, 720);
         page->show();
+        const auto checkPairs = [&] {
+            const auto rows = page->findChildren<QWidget *>("waveformPageRow");
+            require(rows.size() == 8, "all eight graphs exist");
+            QList<QRect> previous;
+            require(waitUntil([&] {
+                QList<QRect> current;
+                for (auto *row : rows) current.append(row->geometry());
+                if (previous != current) {
+                    previous = current;
+                    return false;
+                }
+                if (page->horizontalScrollBar()->maximum() != 0) return false;
+                for (int i = 0; i < 8; i += 2) {
+                    const QRect left = current[i], right = current[i + 1];
+                    if (left.top() != right.top() || left.right() >= right.left() ||
+                        qAbs(left.width() - right.width()) > 1 || left.width() <= page->width() * 0.4) return false;
+                    if (i && left.top() <= std::max(current[i - 2].bottom(), current[i - 1].bottom())) return false;
+                }
+                return true;
+            }), "four stable equal-width pairs fit without overlapping the taller plot or its handle");
+        };
+        checkPairs();
+        const int pairedHeight = page->widget()->height();
+        auto *rawRow = page->findChild<QWidget *>("wavePageRawChannel0")->parentWidget()->parentWidget();
+        rawRow->setFixedHeight(250);
+        checkPairs();
         require(VaporViewTest::stableFirstFrame("wave headers", page->widget(),
                                                 [&] { page->resize(650, 720); }, [&] {
             const auto rows = page->findChildren<QWidget *>("waveformPageRow");
             require(rows.size() == 8, "all waveform rows exist");
             require(page->findChildren<QWidget *>("waveformRowResizeHandle").size() == 8, "every row retains its resize handle");
+            int bottom = -1;
             for (auto *row : rows) {
+                require(row->y() > bottom && row->width() > page->width() * 0.8, "narrow plots stack without overlap");
+                bottom = row->geometry().bottom();
                 const auto cards = row->findChildren<QWidget *>("waveformPageCard", Qt::FindDirectChildrenOnly);
                 require(cards.size() == 1 && cards.first()->width() > row->width() * 0.8, "one full-width card per row");
             }
             return VaporViewTest::cardGeometry(page.get(), {rows[5], rows[6], rows[7]});
         }), "wrapped wave rows must settle on resize");
+        require(page->widget()->height() > pairedHeight && page->horizontalScrollBar()->maximum() == 0,
+                "four rows shorten the scroll content relative to eight");
+        panel.setEnglish(true);
+        page->resize(900, 820);
+        QApplication::processEvents();
+        checkPairs();
+        require(rawRow->height() == 250, "a custom raw plot height survives both reflows and translation");
     }
     testLiveStabilityHeaders();
     testCycleTrendBatch();

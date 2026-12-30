@@ -71,6 +71,7 @@ public:
     QString rtcmCorrelationId() const;
     int fpgaRtcmTarget() const;
     int fpgaRtcmBaud() const;
+    void setBt982Mode(bool enabled);
     void setTransportSupported(bool supported, const QString& reason = QString());
 
 signals:
@@ -287,6 +288,8 @@ private:
     bool gga_monitor_enabled_;
     bool metrics_refresh_pending_;
     bool ui_test_mode_ = false;
+    QWidget *lever_row_ = nullptr;
+    bool bt982_mode_ = false;
     bool transport_supported_ = true;
     QString transport_unavailable_reason_;
     std::atomic<bool> fetch_mountpoints_in_progress_{false};

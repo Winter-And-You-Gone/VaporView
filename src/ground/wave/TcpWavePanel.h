@@ -122,6 +122,7 @@ public:
     using FloatEncoding = VaporView::TcpFloatEncoding;
 
 protected:
+    void resizeEvent(QResizeEvent *event) override;
     void changeEvent(QEvent *event) override;
     bool eventFilter(QObject *watched, QEvent *event) override;
 
@@ -183,6 +184,7 @@ private:
     void updateWaveDisplayModeTexts();
     void updateWaveDisplayModeIcon();
     void applyWaveDisplayMode();
+    void reflowHomePlots();
     void layoutPlots();
     struct WaterCards;
     struct CalibrationControls;
@@ -363,6 +365,7 @@ private:
     bool socket_error_logged_for_current_connection_;
     bool is_english_;
     bool compact_layout_;
+    bool paired_home_plots_ = false;
     bool remote_sky_mode_;
     bool remote_wave_tcp_connected_;
     bool ui_test_mode_ = false;

@@ -18,6 +18,7 @@ class H300ConfigPanel;
 #include "ground/session/GroundRecordingService.h"
 #include "ground/main/GatewaySettingsDialog.h"
 #include <QSet>
+#include <array>
 #include <atomic>
 #include <optional>
 #include <utility>
@@ -406,6 +407,10 @@ struct MainWindowState
     QGroupBox *data_group_;
     QWidget *sensor_row_widget_;
     QWidget *home_sensor_column_;
+    QFrame *home_bt_summary_ = nullptr;
+    std::array<QLabel *, 6> home_bt_names_{};
+    std::array<QLabel *, 6> home_bt_values_{};
+    QWidget *home_data_resize_handle_ = nullptr;
     QHBoxLayout *sensor_layout_;
     QSplitter *sensor_card_splitter_;
     QWidget *log_side_panel_;

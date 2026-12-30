@@ -138,6 +138,9 @@ static void fpgaGgaPosition()
     state.fpga_ready_ = true;
     state.fpga_extensions_ = VaporView::FpgaExtensions::EpsilonMailbox;
     state.fpga_registers_[0x6204] = 1;
+    require(!MainWindowRtcmTestAccess::enqueue(window, QByteArray::fromHex("d300033ed0007a79fe")) &&
+                state.fpga_rtcm_queue_.isEmpty(), "default BT cannot send RTCM into the EPSILON mailbox");
+    state.fpga_registers_[0x6280] = 0; // Explicit EPSILON readback enables the mailbox path.
     require(MainWindowRtcmTestAccess::enqueue(window, "\r\n") && state.fpga_rtcm_queue_.isEmpty(),
             "NTRIP header terminator is not a rejected RTCM frame");
     require(!MainWindowRtcmTestAccess::enqueue(window, "bad"), "non-RTCM bytes are still rejected");
@@ -361,6 +364,10 @@ static void rtcmAcquisitionDispatch()
     require(waitUntil([&] { return state.fpga_ready_ && !state.fpga_busy_; }, 10000), "RTCM simulator ready");
     QMetaObject::invokeMethod(controller, [controller] { controller->setSensorEnabled(0x42, true); }, Qt::QueuedConnection);
     require(waitUntil([&] { return (state.fpga_registers_.value(0x6204) & 1) && !state.fpga_busy_; }), "simulated EPSILON enabled");
+    auto *output = state.rtk_config_dialog_->findChild<QComboBox *>("rtkOutputPortCombo");
+    require(output && waitUntil([&] { return output->findData(0) >= 0; }), "EPSILON exposes the FPGA MAIN target");
+    output->setCurrentIndex(output->findData(0));
+    require(state.rtk_config_dialog_->fpgaRtcmTarget() == 0, "FPGA MAIN target selected");
     auto *acquire = page->findChild<QAbstractButton*>("fpgaAcquisitionStart");
     bool clicked = false;
     const auto observer = QObject::connect(controller, &VaporView::Ground::Devices::FpgaDeviceController::connectionChanged,
@@ -371,7 +378,8 @@ static void rtcmAcquisitionDispatch()
             clicked = true;
         }, Qt::QueuedConnection);
     require(MainWindowRtcmTestAccess::enqueue(window, QByteArray::fromHex("d300033ed0007a79fe")), "enqueue CRC-valid RTCM");
-    require(waitUntil([&] { return clicked && !state.fpga_rtcm_busy_ && acquire->isEnabled()
+    require(waitUntil([&] { return clicked; }), "simulator dispatches the EPSILON mailbox job");
+    require(waitUntil([&] { return !state.fpga_rtcm_busy_ && acquire->isEnabled()
                 && (state.fpga_registers_.value(0x5004) & 1) && !(state.fpga_registers_.value(0x5104) & 1); }, 10000),
             "only DLIA0 starts after a click during RTCM");
     QObject::disconnect(observer);
@@ -2376,8 +2384,34 @@ static void harmonicHomeGraphs()
                 auto *action = card->findChild<QPushButton *>("compactTcpButton");
                 // Measured at 100% with the previous 36 px headers and 6 px margins.
                 const int baseline = index == 4 ? 130 : index == 7 ? 95 : 93;
-                require(plot && action && plot->height() >= px(baseline + 15) && action->geometry().bottom() < plot->y(),
-                        "compact headers leave at least 15 extra pixels for the plot");
+                require(plot && action, "compact waveform has a plot and action");
+                int wrappedHeight = 0;
+                const bool fits = waitUntil([&] {
+                    wrappedHeight = 0;
+                    auto *header = card->layout()->itemAt(0)->layout();
+                    if (index == 4) {
+                        auto *trend = qobject_cast<QBoxLayout *>(header);
+                        if (trend && trend->direction() == QBoxLayout::TopToBottom)
+                            wrappedHeight = trend->itemAt(0)->geometry().height();
+                    } else if (index == 7) {
+                        // Both the profile title and the altitude/concentration summary
+                        // may wrap in a half-width card. Credit only extra text lines.
+                        auto *title = card->findChild<QLabel *>("sectionTitleLabel");
+                        auto *summary = card->findChild<QLabel *>("waterProfileSummary");
+                        if (!title || !summary) return false;
+                        for (auto *label : {title, summary}) {
+                            const int needed = label->heightForWidth(label->width());
+                            if (label->height() < needed) return false;
+                            const int single = label == title ? label->fontMetrics().height() : action->height();
+                            wrappedHeight += std::max(0, needed - single);
+                        }
+                    }
+                    return plot->height() >= plot->minimumHeight() && plot->height() + wrappedHeight >= px(baseline + 15)
+                        && action->geometry().bottom() < plot->y();
+                });
+                require(fits, qPrintable(QStringLiteral("compact header row %1 scale %2: plot %3 minimum %4, wrapped %5, target %6, action bottom %7 plot y %8")
+                    .arg(index).arg(scale).arg(plot->height()).arg(plot->minimumHeight()).arg(wrappedHeight)
+                    .arg(px(baseline + 15)).arg(action->geometry().bottom()).arg(plot->y())));
                 for (auto *control : card->findChildren<QWidget *>(QString(), Qt::FindDirectChildrenOnly)) {
                     if (!control->property("segmentedSwitchControl").toBool() && !qobject_cast<QComboBox *>(control)) continue;
                     require(control->height() == action->height() && control->y() == action->y() &&
@@ -2386,17 +2420,24 @@ static void harmonicHomeGraphs()
                 }
             }
         }
-        QFrame *previousCard = nullptr;
-        for (auto *row : rows) {
+        const int columns = rows[0]->y() == rows[1]->y() ? 2 : 1;
+        for (int i = 0; i < rows.size(); ++i) {
+            auto *row = rows[i];
             const auto cards = row->findChildren<QFrame *>("waveformPageCard", Qt::FindDirectChildrenOnly);
             require(cards.size() == 1 && cards[0]->isVisible() && !cards[0]->property("vaporViewTopLevelCard").toBool(),
-                    "each row contains one visible in-situ card");
-
-            if (previousCard)
-                require(cards[0]->mapTo(wavePage->widget(), QPoint()).y() -
-                        previousCard->mapTo(wavePage->widget(), QPoint(0, previousCard->height())).y() == qRound(6 * scale / 100.0),
-                        "vertical card gap is six pixels");
-            previousCard = cards[0];
+                    "each slot contains one visible in-situ card");
+            if (i % columns) {
+                require(row->y() == rows[i - 1]->y() && row->x() > rows[i - 1]->geometry().right(),
+                        "waveform partners are aligned side by side");
+            } else if (i) {
+                int bottom = -1;
+                for (int j = i - columns; j < i; ++j) {
+                    auto *previous = rows[j]->findChild<QFrame *>("waveformPageCard");
+                    bottom = std::max(bottom, previous->mapTo(wavePage->widget(), QPoint(0, previous->height())).y());
+                }
+                require(cards[0]->mapTo(wavePage->widget(), QPoint()).y() - bottom == px(6),
+                        "vertical gap after the taller partner is one resize handle");
+            }
             require(dynamic_cast<VaporView::Ground::Wave::VerticalRowLabel *>(row->findChild<QWidget *>("waveformRowLabel")) &&
                     dynamic_cast<VaporView::Ground::Wave::RowResizeHandle *>(row->findChild<QWidget *>("waveformRowResizeHandle")),
                     "each row has a vertical label and its own resize handle");
@@ -2473,18 +2514,29 @@ static void harmonicHomeGraphs()
                     require(combo->toolTip().contains(combo->currentData().toString()), "selector exposes the full path");
                 auto *peak = rows[4]->findChild<QWidget *>("peakStability0");
                 require(peak, "CH0 peak stability label exists");
-                auto *line = peak->parentWidget()->layout()->itemAt(0)->layout();
-                require(line && line->count() == 6 && line->itemAt(1)->widget()->objectName() == "traceBefore" &&
-                        line->itemAt(2)->widget()->objectName() == "traceAfter",
+                auto *header = peak->parentWidget()->layout()->itemAt(0)->layout();
+                require(header && header->count() == 2, "peak header has reading and action groups");
+                auto *line = header->itemAt(0)->layout();
+                auto *actions = header->itemAt(1)->layout();
+                require(line && actions && line->count() == 3 && actions->count() == 4 &&
+                        line->itemAt(1)->widget()->objectName() == "traceBefore" &&
+                        line->itemAt(2)->widget()->objectName() == "traceAfter" && actions->itemAt(1)->widget() == peak,
                         "peak header has reading, two trace swatches, RSD, mode and clear controls");
-                int end = -1;
-                for (int index = 0; index < line->count(); ++index) {
-                    auto *control = line->itemAt(index)->widget();
-                    if ((index == 1 || index == 2) && control->isHidden()) continue;
-                    require(fits(control) && control->parentWidget()->rect().contains(control->geometry()) && control->x() > end, "peak header controls fit in order");
-                    end = control->geometry().right();
+                QList<QRect> occupied;
+                for (auto *group : {line, actions}) {
+                    int end = -1;
+                    for (int index = 0; index < group->count(); ++index) {
+                        auto *control = group->itemAt(index)->widget();
+                        if (!control || (group == line && index > 0 && control->isHidden())) continue;
+                        require(fits(control) && control->parentWidget()->rect().contains(control->geometry()) && control->x() > end,
+                                "peak header controls fit in order");
+                        for (const auto &rect : occupied)
+                            require(!rect.intersects(control->geometry()), "peak reading and controls do not overlap");
+                        occupied.append(control->geometry());
+                        end = control->geometry().right();
+                    }
                 }
-                auto *clear = qobject_cast<QPushButton *>(line->itemAt(5)->widget());
+                auto *clear = qobject_cast<QPushButton *>(actions->itemAt(3)->widget());
                 require(clear && clear->text() == (english ? QStringLiteral("Clear Trend") : QStringLiteral("清空趋势")),
                         "peak clear action uses the current language");
                 QStyleOptionButton option;
@@ -2619,6 +2671,8 @@ static void harmonicHomeGraphs()
         const QSize originalWindowSize = window.size();
         window.resize(2000, window.height());
         QApplication::processEvents();
+        require(rows[0]->y() == rows[1]->y() && rows[0]->geometry().right() < rows[1]->x(),
+                "wide window keeps the raw and H1 plots in the first row");
         QVector<int> initialHeights;
         for (auto *row : rows) initialHeights.append(row->height());
         QVector<int> expectedHeights{136, 149, 136, 149, 186, 186, 186, 173};
@@ -2636,7 +2690,35 @@ static void harmonicHomeGraphs()
         }
 
         window.resize(originalWindowSize);
-        QApplication::processEvents();
+        // Returning from the wide tick check can wrap the trend and water headers.
+        // Compare drags at this viewport, not against the 2000 px layout.
+        const auto settledHeights = [&] {
+            QVector<int> heights;
+            QList<QRect> previous;
+            require(waitUntil([&] {
+                QList<QRect> current;
+                heights.clear();
+                for (auto *slot : rows) {
+                    if (slot->height() < slot->property("waveformRowMinHeight").toInt()) return false;
+                    current.append(slot->geometry());
+                    heights.append(slot->height());
+                }
+                if (current == previous) return true;
+                previous = current;
+                return false;
+            }), "waveform rows settle at the current viewport and font scale");
+            return heights;
+        };
+        const auto dragHeights = settledHeights();
+        const auto checkDragLayout = [&](QWidget *target, bool restored) {
+            const auto after = settledHeights();
+            for (int i = 0; i < rows.size(); ++i) {
+                if (!restored && rows[i] == target) continue;
+                require(after[i] == dragHeights[i], qPrintable(QStringLiteral("drag target %1, restored %2: row %3 changed %4 -> %5 (minimum %6, viewport %7)")
+                    .arg(rows.indexOf(target)).arg(int(restored)).arg(i).arg(dragHeights[i]).arg(after[i])
+                    .arg(rows[i]->property("waveformRowMinHeight").toInt()).arg(wavePage->viewport()->width())));
+            }
+        };
 
         const QStringList plotNames{"wavePageRawChannel0", "wavePageH1Channel0", "wavePageH2Channel0", "wavePageNormalizedChannel0",
                                     "wavePageTrendChannel0", "waterConcentrationPlot", "waterAveragePlot", "waterProfilePlot"};
@@ -2655,7 +2737,7 @@ static void harmonicHomeGraphs()
             QApplication::sendEvent(handle, &move);
             QMouseEvent release(QEvent::MouseButtonRelease, local, destination, Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
             QApplication::sendEvent(handle, &release);
-            QApplication::processEvents();
+            checkDragLayout(row, false);
             plot->grab();
             require(row->height() == handle->minimumHeightBound() && row->height() == row->property("waveformRowMinHeight").toInt(),
                     "drag clamps each row to its computed minimum");
@@ -2668,8 +2750,8 @@ static void harmonicHomeGraphs()
             require(plot->property("drawnYTickCount").toInt() < 4, "three pixels below minimum cannot paint all four ticks");
             plot->setMaximumHeight(previousMaximum);
             plot->setMinimumHeight(minimum);
-            row->setFixedHeight(initialHeights[i]);
-            QApplication::processEvents();
+            row->setFixedHeight(dragHeights[i]);
+            checkDragLayout(row, true);
         }
 
         // Exercise the drag and paint paths for all three plot widget types.
@@ -2692,14 +2774,12 @@ static void harmonicHomeGraphs()
             QApplication::sendEvent(handle, &move);
             QMouseEvent release(QEvent::MouseButtonRelease, local, destination, Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
             QApplication::sendEvent(handle, &release);
-            QApplication::processEvents();
+            checkDragLayout(row, false);
             plot->grab();
             require(row->height() == 420 && plot->height() > smallHeight && smallTicks >= 4 &&
                     plot->property("yTickCount").toInt() > smallTicks, "dragging increases plot height and adds vertical scale labels");
-            for (int i = 0; i < rows.size(); ++i)
-                if (rows[i] != row) require(rows[i]->height() == initialHeights[i], "drag keeps neighboring row heights stable");
             row->setFixedHeight(initialHeight);
-            QApplication::processEvents();
+            checkDragLayout(row, true);
         }
         auto *profileCard = wavePage->findChild<QWidget *>("waterProfilePlot")->parentWidget();
         auto *resolution = dynamic_cast<VaporView::SingleLevelPopupComboBox *>(profileCard->findChild<QComboBox *>("waterProfileResolution0"));
@@ -2763,6 +2843,9 @@ static void harmonicHomeGraphs()
         }
         nav->click();
         if (scale == 100) {
+            // Refill the profile cleared above: empty plots deliberately paint no numeric ticks.
+            monitor->appendWaterSample(0, "scaled-profile", 1002, 25, 20);
+            monitor->testFlushLiveDisplay();
             auto &state = MainWindowRtcmTestAccess::state(window);
             for (auto *action : {state.font_extra_large_action_, state.font_normal_action_}) {
                 action->trigger();
@@ -2772,11 +2855,27 @@ static void harmonicHomeGraphs()
                 for (int i = 0; i < rows.size(); ++i) {
                     auto *row = rows[i];
                     auto *plot = row->findChild<QWidget *>(plotNames[i]);
-                    const int minimum = row->property("waveformRowMinHeight").toInt();
-                    require(row->height() >= minimum, "live scaling preserves the waveform row minimum");
-                    row->setFixedHeight(minimum);
-                    QApplication::processEvents();
-                    require(plot->height() == plot->minimumHeight(), "live scaling updates the cached row minimum to match plot geometry");
+                    int settled = 0;
+                    const bool atMinimum = waitUntil([&] {
+                        const int minimum = row->property("waveformRowMinHeight").toInt();
+                        if (minimum <= 0 || row->height() < minimum) return false;
+                        if (row->maximumHeight() != minimum) {
+                            row->setFixedHeight(minimum);
+                            settled = 0;
+                            return false;
+                        }
+                        if (row->height() != minimum || plot->height() != plot->minimumHeight()) {
+                            settled = 0;
+                            return false;
+                        }
+                        return ++settled >= 2;
+                    });
+                    require(atMinimum, qPrintable(QStringLiteral("live scaling %1: row %2 (cached %3), plot %4 (minimum %5)")
+                        .arg(plotNames[i]).arg(row->height()).arg(row->property("waveformRowMinHeight").toInt())
+                        .arg(plot->height()).arg(plot->minimumHeight())));
+                    plot->grab();
+                    require(plot->property("yTickCount").toInt() == 4 && plot->property("drawnYTickCount").toInt() == 4,
+                            "scaled plot still paints four Y ticks at its cached minimum");
                 }
             }
         }
@@ -3263,7 +3362,10 @@ static void remoteTransportAndCapabilities()
     QMetaObject::invokeMethod(&window,"onRtkConfigClicked");
     auto *rtk=window.findChild<RtkConfigDialog*>();
     auto *start=rtk->findChild<QAbstractButton*>("rtkStartButton");
-    require(start&&!start->isEnabled()&&start->toolTip().contains("VLP1"),"FPGA RTK start is disabled with a protocol capability reason");
+    auto *output = rtk->findChild<QComboBox *>("rtkOutputPortCombo");
+    require(start && !start->isEnabled() && output && output->isEnabled() && output->currentIndex() == 0 &&
+                start->toolTip().contains("RTCM") && output->findData(0) < 0 && output->findData(1) < 0,
+            "BT requires an explicit PC serial output, never an FPGA mailbox target");
     QMetaObject::invokeMethod(rtk,"onStartClicked");
     require(!rtk->isRunning(),"direct slot invocation cannot start a bypass RTCM stream");
     require(sky.fpga.configuration.navigationDevice()==1,"default relay navigation is BT982-K2");

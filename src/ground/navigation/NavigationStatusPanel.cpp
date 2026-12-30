@@ -249,6 +249,9 @@ NavigationStatusPanel::NavigationStatusPanel(QWidget *parent)
         attitudeGrid, 1, 0, attitude_card_, QStringLiteral("navigationStatusPitchValue"));
     heading_ = addField(
         attitudeGrid, 2, 0, attitude_card_, QStringLiteral("navigationStatusHeadingValue"));
+    utc_ = addField(attitudeGrid, 3, 0, attitude_card_, QStringLiteral("navigationStatusUtcValue"));
+    utc_.name->hide();
+    utc_.value->hide();
     attitudeLayout->addLayout(attitudeGrid);
     details_layout_->addWidget(attitude_card_, 1);
     rootLayout->addWidget(details_row_);
@@ -336,6 +339,22 @@ NavigationStatusPanel::NavigationStatusPanel(QWidget *parent)
     updateTexts();
     applyAppearance();
     setSnapshot(NavigationStatusSnapshot{});
+}
+
+void NavigationStatusPanel::setBt982Mode(bool enabled)
+{
+    if (bt982_mode_ == enabled) return;
+    bt982_mode_ = enabled;
+    for (auto *field : {&ins_status_, &positioning_mode_, &speed_, &roll_, &pitch_})
+    {
+        field->name->setVisible(!enabled);
+        field->value->setVisible(!enabled);
+    }
+    utc_.name->setVisible(enabled);
+    utc_.value->setVisible(enabled);
+    quality_row_->setVisible(!enabled);
+    updateTexts();
+    setSnapshot(snapshot_);
 }
 
 void NavigationStatusPanel::setEnglish(bool english)
@@ -432,7 +451,10 @@ void NavigationStatusPanel::setSnapshot(const NavigationStatusSnapshot& snapshot
     applyValueLabel(pitch_.value, attitudeUsable
         ? QStringLiteral("%1°").arg(locale.toString(snapshot.pitchDeg, 'f', 2))
         : unavailableText());
-    applyValueLabel(heading_.value, attitudeUsable
+    const bool headingUsable = bt982_mode_ ? realtimeDataFresh && snapshot.trueHeadingAvailable &&
+        std::isfinite(snapshot.headingDeg) && snapshot.headingDeg >= 0 && snapshot.headingDeg < 360 : attitudeUsable;
+    applyValueLabel(utc_.value, realtimeDataFresh && !snapshot.gnssUtc.isEmpty() ? snapshot.gnssUtc : unavailableText());
+    applyValueLabel(heading_.value, headingUsable
         ? QStringLiteral("%1°").arg(locale.toString(snapshot.headingDeg, 'f', 2))
         : unavailableText());
 
@@ -504,8 +526,9 @@ void NavigationStatusPanel::setSnapshot(const NavigationStatusSnapshot& snapshot
         ? QStringLiteral("%1 s").arg(locale.toString(snapshot.differentialAgeS, 'f', 1))
         : unavailableText());
 
-    const bool anyFieldDataUsable = positionUsable || speedUsable || attitudeUsable ||
-        fixUsable || satellitesUsable || accuracyUsable || differentialUsable;
+    const bool anyFieldDataUsable = positionUsable || headingUsable || fixUsable ||
+        (bt982_mode_ ? realtimeDataFresh && !snapshot.gnssUtc.isEmpty()
+                     : speedUsable || satellitesUsable || accuracyUsable || differentialUsable);
     empty_state_->setVisible(!anyFieldDataUsable);
     scheduleShadowUpdate();
 }
@@ -636,10 +659,23 @@ void NavigationStatusPanel::updateTexts()
     rtcm_link_loss_.name->setText(is_english_ ? QStringLiteral("Link loss (10 s)") : QStringLiteral("天地链路丢失"));
     rtcm_sky_drops_.name->setText(is_english_ ? QStringLiteral("Sky local drops") : QStringLiteral("天空端丢弃"));
 
-    const std::array<FieldWidgets *, 23> fields{{
+    utc_.name->setText(QStringLiteral("UTC"));
+    if (bt982_mode_)
+    {
+        empty_state_title_->setText(is_english_ ? QStringLiteral("Waiting for BT982-K2 data")
+                                                : QStringLiteral("等待 BT982-K2 导航数据"));
+        epsilon_status_.name->setText(QStringLiteral("BT982-K2"));
+        gnss_status_.name->setText(is_english_ ? QStringLiteral("GNSS fix") : QStringLiteral("定位解"));
+        attitude_title_->setText(is_english_ ? QStringLiteral("Heading and time") : QStringLiteral("航向与时间"));
+        heading_.name->setText(is_english_ ? QStringLiteral("True heading") : QStringLiteral("双天线真航向"));
+        empty_state_detail_->setText(is_english_
+            ? QStringLiteral("Waiting for GGA / RMC position or THS / HEADINGA true heading.")
+            : QStringLiteral("等待 GGA / RMC 定位报文或 THS / HEADINGA 真航向报文。"));
+    }
+    const std::array<FieldWidgets *, 24> fields{{
         &epsilon_status_, &gnss_status_, &ins_status_, &positioning_mode_,
         &data_freshness_, &rtk_status_, &longitude_, &latitude_, &height_, &speed_,
-        &roll_, &pitch_, &heading_, &gnss_fix_, &satellites_, &horizontal_accuracy_,
+        &utc_, &roll_, &pitch_, &heading_, &gnss_fix_, &satellites_, &horizontal_accuracy_,
         &ntrip_status_, &rtcm_status_, &differential_age_,
         &rtcm_age_, &rtcm_rate_, &rtcm_link_loss_, &rtcm_sky_drops_,
     }};

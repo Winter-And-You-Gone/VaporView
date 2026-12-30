@@ -884,7 +884,22 @@ void MainWindow::updateHomeDeviceStatusCapsules()
                 ? QStringLiteral("disconnecting") : QStringLiteral("connecting");
         }
         setDynamicPropertyIfChanged(label, "connectionState", connectionState);
-        setLabelTextIfChanged(label, deviceName);
+        // Keep the BT three-column overview readable with the log pane open.
+        // The tooltip and accessible description retain the full sensor names.
+        QString caption = deviceName;
+        if (state_->is_english_ && state_->home_bt_summary_ && !state_->home_bt_summary_->isHidden())
+        {
+            using Id = VaporView::SkyDeviceId;
+            switch (device)
+            {
+            case Id::Ptb: caption = QStringLiteral("PTB210 Press."); break;
+            case Id::Bmp390: caption = QStringLiteral("BMP390 Press."); break;
+            case Id::Hc2a: caption = QStringLiteral("HC2A T/RH"); break;
+            case Id::Sht45: caption = QStringLiteral("SHT45 T/RH"); break;
+            default: break;
+            }
+        }
+        setLabelTextIfChanged(label, caption);
         bool labelStyleChanged = false;
         labelStyleChanged |= setDynamicPropertyIfChanged(label, "connected", displayConnected);
         labelStyleChanged |= setDynamicPropertyIfChanged(label, "state",

@@ -45,6 +45,9 @@ struct NavigationStatusSnapshot
     bool speedAvailable = false;
     double speedMps = std::numeric_limits<double>::quiet_NaN();
 
+    // The dual-antenna heading is independent of an INS attitude solution.
+    bool trueHeadingAvailable = false;
+    QString gnssUtc;
     bool attitudeAvailable = false;
     double rollDeg = std::numeric_limits<double>::quiet_NaN();
     double pitchDeg = std::numeric_limits<double>::quiet_NaN();
@@ -63,6 +66,7 @@ class NavigationStatusPanel final : public QWidget
 public:
     explicit NavigationStatusPanel(QWidget *parent = nullptr);
 
+    void setBt982Mode(bool enabled);
     void setEnglish(bool english);
     void setSnapshot(const NavigationStatusSnapshot& snapshot);
     const NavigationStatusSnapshot& snapshot() const;
@@ -97,6 +101,7 @@ private:
     void scheduleShadowUpdate();
     QString unavailableText() const;
 
+    bool bt982_mode_ = false;
     bool is_english_ = false;
     NavigationStatusSnapshot snapshot_;
 
@@ -130,6 +135,7 @@ private:
     FieldWidgets latitude_;
     FieldWidgets height_;
     FieldWidgets speed_;
+    FieldWidgets utc_;
     FieldWidgets roll_;
     FieldWidgets pitch_;
     FieldWidgets heading_;

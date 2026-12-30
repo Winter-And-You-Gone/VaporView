@@ -673,7 +673,9 @@ void MainWindow::syncRtkConfigPageState()
     });
     const bool fpga = isFpgaRelayPath() || (isRemoteSkyMode() && state_->remote_config_session_.applying &&
         state_->remote_config_session_.desired.sensor_transport_path == VaporView::SensorTransportPath::FpgaRelay);
-    state_->rtk_config_dialog_->setTransportSupported(!fpga || ((homeFpgaExtensions()&VaporView::FpgaExtensions::EpsilonMailbox) && homeFpgaRegisters().value(0x6280)!=1), fpga
+    const bool bt982 = usesBt982Navigation();
+    state_->rtk_config_dialog_->setBt982Mode(bt982);
+    state_->rtk_config_dialog_->setTransportSupported(!fpga || ((homeFpgaExtensions()&VaporView::FpgaExtensions::EpsilonMailbox) && !bt982), fpga
         ? (state_->is_english_ ? QStringLiteral("VLP1 does not support RTCM forwarding or EPSILON configuration. Select a PC serial port for raw RTCM.")
                               : QStringLiteral("当前 VLP1 不支持 RTCM 转发或 EPSILON 配置；可选择本机串口输出原始 RTCM。")) : QString());
     state_->rtk_config_dialog_->setEpsilonMainAntennaLeverArmApplier([this](
@@ -731,7 +733,7 @@ void MainWindow::syncRtkConfigPageState()
 
 bool MainWindow::enqueueFpgaRtcm(const QByteArray& bytes)
 {
-    if(!isFpgaRelayPath() || homeFpgaRegisters().value(0x6280)==1 || !(homeFpgaExtensions()&VaporView::FpgaExtensions::EpsilonMailbox) || !(homeFpgaRegisters().value(0x6204)&1))return false;
+    if(!isFpgaRelayPath() || usesBt982Navigation() || !(homeFpgaExtensions()&VaporView::FpgaExtensions::EpsilonMailbox) || !(homeFpgaRegisters().value(0x6204)&1))return false;
     if(bytes.size()+state_->fpga_rtcm_buffer_.size()>65536) {state_->fpga_rtcm_buffer_.clear();return false;}
     auto& buffer=state_->fpga_rtcm_buffer_;buffer.append(bytes);bool accepted=true;
     while(!buffer.isEmpty()) {
@@ -754,7 +756,7 @@ bool MainWindow::enqueueFpgaRtcm(const QByteArray& bytes)
 void MainWindow::drainFpgaRtcm()
 {
     if(state_->fpga_rtcm_busy_ || state_->fpga_rtcm_queue_.isEmpty())return;
-    if(!isFpgaRelayPath() || homeFpgaRegisters().value(0x6280)==1 || !(homeFpgaRegisters().value(0x6204)&1)) {state_->fpga_rtcm_queue_.clear();state_->fpga_rtcm_buffer_.clear();return;}
+    if(!isFpgaRelayPath() || usesBt982Navigation() || !(homeFpgaRegisters().value(0x6204)&1)) {state_->fpga_rtcm_queue_.clear();state_->fpga_rtcm_buffer_.clear();return;}
     const qint64 now=QDateTime::currentMSecsSinceEpoch();
     while(!state_->fpga_rtcm_queue_.isEmpty() && now-state_->fpga_rtcm_queue_.front().first>3000)state_->fpga_rtcm_queue_.removeFirst();
     if(state_->fpga_rtcm_queue_.isEmpty())return;
@@ -805,6 +807,7 @@ void MainWindow::onRtkConfigClicked()
 
 void MainWindow::onConfigureEpsilonRtcmPortClicked()
 {
+    if (usesBt982Navigation()) return;
     if(isFpgaRelayPath()) {
         VaporView::Ground::EpsilonDeviceOperation device;
         if(!prepareEpsilonSettingsOperation(device))return;
@@ -1215,6 +1218,7 @@ void MainWindow::onConfigureEpsilonRtcmPortClicked()
 
 void MainWindow::onConfigureEpsilonPacketRatesClicked()
 {
+    if (usesBt982Navigation()) return;
     if (state_->connection_attempt_in_progress_ || state_->port_detection_in_progress_ || state_->epsilon_reconfigure_in_progress_)
     {
         return;
@@ -1448,6 +1452,7 @@ void MainWindow::onConfigureEpsilonPacketRatesClicked()
 
 void MainWindow::onReconfigureEpsilonClicked()
 {
+    if (usesBt982Navigation()) return;
     if(isFpgaRelayPath()) {
         VaporView::Ground::EpsilonDeviceOperation device;
         if(!prepareEpsilonSettingsOperation(device))return;

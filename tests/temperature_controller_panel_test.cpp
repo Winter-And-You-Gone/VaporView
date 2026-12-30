@@ -335,8 +335,10 @@ int main(int argc, char **argv)
                 overviewPlot->width() > overview->width() / 2 &&
                 !overview->findChild<QWidget *>(QStringLiteral("temperatureOverviewChannelButton")),
             "home exposes a single full-width TC1 trend and switch");
-    require(overview->sizeHint().height() == 164 && overview->height() == 164,
-            "TC1 overview retains the original card height");
+    require(overview->sizeHint().height() <= 130 && overview->minimumSizeHint().height() <= 130,
+            "single-channel output and trend fit a compact overview");
+    overview->resize(640, overview->sizeHint().height());
+    QApplication::processEvents();
     require(overviewPlot->property("xAxisLabelsVisible").toBool(), "TC1 shows time-axis labels");
     for (bool english : {false, true})
     {
@@ -351,9 +353,9 @@ int main(int argc, char **argv)
                                       homePlot->property("plotAreaBottom").toDouble()));
             const QRectF badge = homePlot->property("cornerBadgeRect").toRectF();
             require(homePlot->property("cornerBadgeText").toString() == endpoint &&
-                        homePlot->height() >= 144 && !badge.isEmpty() && area.contains(badge) &&
+                        homePlot->height() >= 112 && !badge.isEmpty() && area.contains(badge) &&
                         badge.left() >= area.center().x() && badge.bottom() <= area.center().y(),
-                    "localized endpoint badge fits inside the full-height plot's upper-right quadrant");
+                    "localized endpoint badge fits inside the compact plot's upper-right quadrant");
         }
     }
     overview->setEnglish(false);

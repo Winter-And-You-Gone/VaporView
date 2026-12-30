@@ -485,10 +485,6 @@ void MainWindow::setEnglish(bool english)
     if (state_->imu_group_) state_->imu_group_->setTitle(QString());
     if (state_->env_group_) state_->env_group_->setTitle(QString());
 
-    if (state_->config_inline_title_lbl_)
-    {
-        state_->config_inline_title_lbl_->setText(english ? "Device Overview" : "设备概览");
-    }
     if (state_->source_mode_switch_) state_->source_mode_switch_->setEnglish(english);
     if (state_->data_source_mode_combo_)
     {
@@ -520,9 +516,7 @@ void MainWindow::setEnglish(bool english)
     {
         state_->log_side_panel_->setMinimumWidth(minimumLogSidePanelWidth());
     }
-    if (state_->home_motion_card_)
-        if (auto *title = state_->home_motion_card_->findChild<QLabel *>(QStringLiteral("sectionTitleLabel")))
-            title->setText(english ? QStringLiteral("Motion Control") : QStringLiteral("运动控制"));
+    updateHomeOverviewTitles();
     if (state_->gnss_inline_title_lbl_)
     {
         state_->gnss_inline_title_lbl_->setText(english ? "GNSS / RTK" : "GNSS / RTK");
@@ -665,6 +659,22 @@ void MainWindow::setEnglish(bool english)
     updateDeviceConfigTexts();
     updateSidebarNavIcons();
     updateRecordingStatusLabel();
+}
+
+void MainWindow::updateHomeOverviewTitles()
+{
+    const bool compact = state_->home_bt_summary_ && !state_->home_bt_summary_->isHidden();
+    if (state_->config_inline_title_lbl_)
+        state_->config_inline_title_lbl_->setText(state_->is_english_
+            ? (compact ? QStringLiteral("Devices") : QStringLiteral("Device Overview")) : QStringLiteral("设备概览"));
+    if (state_->data_telemetry_summary_source_pill_)
+        if (auto *label = state_->data_telemetry_summary_source_pill_->findChild<QLabel *>("telemetrySummarySourcePillNameLabel"))
+            label->setVisible(!compact || !state_->is_english_);
+    if (!state_->home_motion_card_) return;
+    if (auto *title = state_->home_motion_card_->findChild<QLabel *>(QStringLiteral("sectionTitleLabel")))
+        title->setText(compact
+            ? (state_->is_english_ ? QStringLiteral("EM-FWC3 Attenuator") : QStringLiteral("EM-FWC3 衰减片电机"))
+            : (state_->is_english_ ? QStringLiteral("Motion Control") : QStringLiteral("运动控制")));
 }
 
 SessionViewerWindow *MainWindow::ensureSessionViewerWindow()

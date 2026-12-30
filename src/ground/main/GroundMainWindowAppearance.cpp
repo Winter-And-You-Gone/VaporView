@@ -3,6 +3,7 @@
 #include "ground/widgets/SerialPortComboSupport.h"
 #include "BaudRateComboSupport.h"
 #include "ground/calibration/WaterCalibrationPage.h"
+#include <QPointer>
 
 void MainWindow::loadModernStyleSheet()
 {
@@ -1033,9 +1034,13 @@ void MainWindow::applyScaledUiMetrics()
     applyWidgetMetrics(this);
     // Keep the default desktop viewport available when users enlarge the text.
     setMinimumSize(minimumSize().boundedTo(QSize(kDefaultMainWindowWidth, kDefaultMainWindowHeight)));
-    for (QWidget *widget : findChildren<QWidget*>())
+    // Resizing a child can synchronously move cards between splitters and
+    // delete their old handles. Guard the whole snapshot before changing sizes.
+    const auto widgets = findChildren<QWidget *>();
+    const QList<QPointer<QWidget>> guardedWidgets(widgets.cbegin(), widgets.cend());
+    for (const auto &widget : guardedWidgets)
     {
-        applyWidgetMetrics(widget);
+        if (widget) applyWidgetMetrics(widget);
     }
 
     auto applyLayoutMetrics = [this](QLayout *layout) {
@@ -1096,7 +1101,8 @@ bool MainWindow::shouldUseCompactHomeLayout() const
 void MainWindow::updateResponsiveHomeLayout()
 {
     if (!state_->sensor_layout_ || !state_->sensor_row_widget_ ||
-        !state_->sensor_card_splitter_ || !state_->data_group_)
+        !state_->sensor_card_splitter_ || !state_->data_group_ || !state_->home_sensor_column_ ||
+        !state_->home_data_resize_handle_)
     {
         return;
     }
@@ -1123,6 +1129,7 @@ void MainWindow::updateResponsiveHomeLayout()
     };
 
     const bool compact = shouldUseCompactHomeLayout();
+    const bool bt982 = state_->home_bt_summary_ && !state_->home_bt_summary_->isHidden();
     bool environmentInOverview = state_->home_overview_splitter_ &&
         state_->home_overview_splitter_->indexOf(state_->env_group_) >= 0;
     bool environmentRowChanged = false;
@@ -1293,7 +1300,24 @@ void MainWindow::updateResponsiveHomeLayout()
                 state_->home_overview_splitter_->setProperty(kHomeOverviewSplitterInitializedProperty, true);
             }
         }
-        const bool temperatureContentGrew = state_->internal_environment_group_ &&
+        // On BT the three-row GNSS summary fits below the TEC. When environment
+        // also fits above, bring the wheel controls up and retire the empty row.
+        auto *middle = state_->home_temperature_overview_column_;
+        auto *sensors = static_cast<QBoxLayout *>(state_->home_sensor_column_->layout());
+        const bool moveMotion = bt982 && environmentInOverview;
+        const auto place = [&](QGroupBox *card, bool above, int index) {
+            if ((card->parentWidget() == middle) == above) return;
+            card->setMinimumWidth(0);
+            if (above) middle->layout()->addWidget(card);
+            else sensors->insertWidget(index, card, index);
+            card->show();
+            environmentRowChanged = true;
+        };
+        place(state_->epsilon_group_, bt982, 0);
+        place(state_->home_motion_card_, moveMotion, 1);
+        state_->data_group_->setVisible(!moveMotion);
+        state_->home_data_resize_handle_->setVisible(!moveMotion);
+        const bool temperatureContentGrew = !bt982 && state_->internal_environment_group_ &&
             state_->internal_environment_group_->minimumHeight() <
                 std::max(state_->internal_environment_group_->sizeHint().height(),
                          state_->internal_environment_group_->minimumSizeHint().height());
@@ -1306,10 +1330,10 @@ void MainWindow::updateResponsiveHomeLayout()
     const QMargins epsilonGroupMargins = state_->epsilon_group_ && state_->epsilon_group_->layout()
         ? state_->epsilon_group_->layout()->contentsMargins() + state_->epsilon_group_->contentsMargins()
         : QMargins();
-    const int compactEpsilonContentWidth = state_->epsilon_panel_
+    const int compactEpsilonContentWidth = bt982 ? 0 : state_->epsilon_panel_
         ? state_->epsilon_panel_->preferredWrappedWidth() + epsilonGroupMargins.left() + epsilonGroupMargins.right()
         : (state_->epsilon_group_ ? state_->epsilon_group_->minimumSizeHint().width() : 0);
-    const int epsilonMinimumWidth = state_->epsilon_group_ ? state_->epsilon_group_->minimumSizeHint().width() : 0;
+    const int epsilonMinimumWidth = !bt982 && state_->epsilon_group_ ? state_->epsilon_group_->minimumSizeHint().width() : 0;
     const int motionMinimumWidth = state_->home_motion_card_
         ? std::max(state_->home_motion_card_->minimumWidth(),
                    state_->home_motion_card_->minimumSizeHint().width()) : 0;
@@ -1344,7 +1368,7 @@ void MainWindow::updateResponsiveHomeLayout()
     auto *navigationMotionLayout = state_->home_sensor_column_
         ? qobject_cast<QBoxLayout *>(state_->home_sensor_column_->layout()) : nullptr;
     const int navigationMotionGap = navigationMotionLayout ? std::max(0, navigationMotionLayout->spacing()) : 0;
-    const bool navigationMotionSideBySide = environmentInOverview &&
+    const bool navigationMotionSideBySide = !bt982 && environmentInOverview &&
         sensorAvailableWidth >= state_->home_navigation_motion_content_width_ + navigationMotionGap;
     if (navigationMotionLayout) {
         // Reserve the two status panels' width before sharing the remaining
@@ -1457,12 +1481,13 @@ void MainWindow::updateResponsiveHomeLayout()
     VaporView::activateLayoutChain(state_->epsilon_panel_);
     if (state_->home_motion_panel_) state_->home_motion_panel_->updateControlsLayout();
     VaporView::activateLayoutChain(state_->home_motion_panel_);
-    const int epsilonHeight = contentHeightFor(state_->epsilon_group_);
+    if (bt982) updateConfigCardHeightForSourceMode();
+    const int epsilonHeight = bt982 ? 0 : contentHeightFor(state_->epsilon_group_);
     state_->epsilon_content_height_ = epsilonHeight;
     const int motionHeight = contentHeightFor(state_->home_motion_card_);
     if (state_->home_motion_card_)
         state_->home_motion_card_->setProperty("homeMotionContentHeight", motionHeight);
-    const int sensorColumnHeight = navigationMotionSideBySide ? std::max(epsilonHeight, motionHeight) : epsilonHeight + std::max(0, motionHeight) +
+    const int sensorColumnHeight = bt982 ? motionHeight : navigationMotionSideBySide ? std::max(epsilonHeight, motionHeight) : epsilonHeight + std::max(0, motionHeight) +
         (state_->home_sensor_column_ && state_->home_sensor_column_->layout()
              ? state_->home_sensor_column_->layout()->spacing() : 0);
     const int envHeight = !environmentInOverview && state_->env_group_

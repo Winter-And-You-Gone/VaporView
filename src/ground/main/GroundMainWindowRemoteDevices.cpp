@@ -816,11 +816,13 @@ void MainWindow::updateHomeDeviceOverviewMinimumWidth()
     {
         QLayout *layout = state_->temperature_overview_group_->layout();
         layout->invalidate();
-        const int minimumWidth = std::max(kHomeOverviewTemperatureMinWidth,
+        const bool compactBt = state_->home_bt_summary_ && !state_->home_bt_summary_->isHidden();
+        const int minimumWidth = std::max(compactBt ? state_->home_motion_card_->minimumSizeHint().width()
+                                                    : kHomeOverviewTemperatureMinWidth,
                                           layout->totalMinimumSize().width());
         state_->temperature_overview_group_->setMinimumWidth(minimumWidth);
         int columnMinimumWidth = minimumWidth;
-        if (state_->internal_environment_group_)
+        if (state_->internal_environment_group_ && !compactBt)
         {
             QLayout *environmentLayout = state_->internal_environment_group_->layout();
             environmentLayout->invalidate();
@@ -914,7 +916,8 @@ void MainWindow::updateHomeDeviceOverviewMinimumWidth()
 
 void MainWindow::updateConfigCardHeightForSourceMode()
 {
-    if (state_->updating_overview_height_ || !state_->config_group_)
+    if (state_->updating_overview_height_ || !state_->config_group_ || !state_->home_overview_splitter_ ||
+        !state_->home_temperature_overview_column_ || !state_->internal_environment_group_)
     {
         return;
     }
@@ -983,14 +986,23 @@ void MainWindow::updateConfigCardHeightForSourceMode()
         return card ? std::max(card->minimumSizeHint().height(), card->sizeHint().height()) : 0;
     };
     const int naturalLaserHeight = naturalCardHeight(state_->temperature_overview_group_);
-    const int internalEnvironmentHeight = naturalCardHeight(state_->internal_environment_group_);
-    const int overviewGap = naturalLaserHeight > 0 && internalEnvironmentHeight > 0
-        ? std::max(0, state_->home_temperature_overview_column_->layout()->spacing()) : 0;
-    // Match the complete temperature stack (including its gap) to the environment card.
-    const int overviewColumnMinimumHeight = std::max({minimumHeight,
-        naturalLaserHeight + overviewGap + internalEnvironmentHeight, naturalCardHeight(state_->env_group_)});
-    const int laserOverviewHeight = overviewColumnMinimumHeight - overviewGap - internalEnvironmentHeight;
-    minimumHeight = overviewColumnMinimumHeight;
+    const int internalEnvironmentHeight = state_->internal_environment_group_->isHidden()
+        ? 0 : naturalCardHeight(state_->internal_environment_group_);
+    const int overviewGap = std::max(0, state_->home_temperature_overview_column_->layout()->spacing());
+    const auto inMiddle = [this](QWidget *card) {
+        return card && card->parentWidget() == state_->home_temperature_overview_column_;
+    };
+    int otherCardsHeight = internalEnvironmentHeight > 0 ? overviewGap + internalEnvironmentHeight : 0;
+    for (auto *card : {state_->epsilon_group_, state_->home_motion_card_})
+        if (inMiddle(card)) otherCardsHeight += overviewGap + naturalCardHeight(card);
+    const bool compactBt = inMiddle(state_->epsilon_group_);
+    const bool separateEnvironment = compactBt && !inMiddle(state_->home_motion_card_);
+    const int environmentHeight = naturalCardHeight(state_->env_group_);
+    const bool stacked = state_->home_overview_splitter_->orientation() == Qt::Vertical;
+    const int overviewColumnMinimumHeight = std::max({compactBt && stacked ? 0 : minimumHeight,
+        naturalLaserHeight + otherCardsHeight, separateEnvironment ? 0 : environmentHeight});
+    const int laserOverviewHeight = overviewColumnMinimumHeight - otherCardsHeight;
+    if (!compactBt || !stacked) minimumHeight = overviewColumnMinimumHeight;
     state_->config_group_->setProperty(kMainCardMinimumHeightProperty, minimumHeight);
     state_->config_group_->setMinimumHeight(minimumHeight);
     if (state_->env_group_)
@@ -998,8 +1010,9 @@ void MainWindow::updateConfigCardHeightForSourceMode()
         const bool besideMotion = state_->sensor_card_splitter_ &&
             state_->sensor_card_splitter_->indexOf(state_->env_group_) >= 0 &&
             state_->sensor_card_splitter_->orientation() == Qt::Horizontal;
-        state_->env_group_->setMinimumHeight(minimumHeight);
-        state_->env_group_->setMaximumHeight(besideMotion ? QWIDGETSIZE_MAX : minimumHeight);
+        const int envMinimum = separateEnvironment ? environmentHeight : minimumHeight;
+        state_->env_group_->setMinimumHeight(envMinimum);
+        state_->env_group_->setMaximumHeight(besideMotion ? QWIDGETSIZE_MAX : envMinimum);
     }
     if (state_->home_overview_splitter_)
     {
@@ -1015,10 +1028,10 @@ void MainWindow::updateConfigCardHeightForSourceMode()
         }
         if (state_->home_temperature_overview_column_ &&
             (state_->home_temperature_overview_column_->minimumHeight() != overviewColumnMinimumHeight ||
-             state_->home_temperature_overview_column_->maximumHeight() != targetHeight))
+             state_->home_temperature_overview_column_->maximumHeight() != overviewColumnMinimumHeight))
         {
             state_->home_temperature_overview_column_->setMinimumHeight(overviewColumnMinimumHeight);
-            state_->home_temperature_overview_column_->setMaximumHeight(targetHeight);
+            state_->home_temperature_overview_column_->setMaximumHeight(overviewColumnMinimumHeight);
         }
         if (state_->temperature_overview_group_ &&
             (state_->temperature_overview_group_->minimumHeight() != laserOverviewHeight ||
@@ -1026,7 +1039,7 @@ void MainWindow::updateConfigCardHeightForSourceMode()
         {
             state_->temperature_overview_group_->setFixedHeight(laserOverviewHeight);
         }
-        if (state_->internal_environment_group_)
+        if (internalEnvironmentHeight > 0)
             state_->internal_environment_group_->setFixedHeight(internalEnvironmentHeight);
         const int splitterHeight = state_->home_overview_splitter_->orientation() == Qt::Vertical
             ? targetHeight + overviewColumnMinimumHeight + state_->home_overview_splitter_->handleWidth()

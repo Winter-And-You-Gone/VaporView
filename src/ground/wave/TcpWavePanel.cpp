@@ -31,6 +31,7 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QFontDatabase>
+#include <QFontInfo>
 #include <QFontMetrics>
 #include <QGridLayout>
 #include <QGroupBox>
@@ -2220,6 +2221,16 @@ private:
     QString empty_text_, axes_, unit_;
 };
 
+// The row height already includes its width-dependent header and drag handle.
+// Letting the outer grid measure the wrapped children a second time can give
+// a shorter grid track than the fixed row, overlapping the following pair.
+class WaveformRow final : public QWidget
+{
+public:
+    using QWidget::QWidget;
+    bool hasHeightForWidth() const override { return false; }
+};
+
 // The waveform page observes the same in-situ data as the home panel.
 // Only the ingestion path owns history and writes to the profile accumulator.
 struct TcpWavePanel::WaveformPage {
@@ -2238,6 +2249,9 @@ struct TcpWavePanel::WaveformPage {
     QLabel *titleLabel;
     QPushButton *raw, *harmonic;
     QScrollArea *scroll = nullptr;
+    QGridLayout *grid = nullptr;
+    int columns = 0;
+    QBoxLayout *trendHeader = nullptr;
     std::array<QWidget *, 8> rows{};
     VaporView::LayoutRefresh rowRefresh;
     std::array<int, 8> preferredRowHeights{};
@@ -3182,6 +3196,25 @@ void TcpWavePanel::refreshFpgaPeak()
     peakInfo->setToolTip(trendTip);
 }
 
+// Leave room for the localized trend controls and RSD next to the reading.
+static bool fitsWavePair(const QWidget *view)
+{
+    return view->width() >= std::max(864, 52 * view->fontInfo().pixelSize());
+}
+
+void TcpWavePanel::reflowHomePlots()
+{
+    if (!plots_layout_ || !fpga_mode_ || paired_home_plots_ == fitsWavePair(this)) return;
+    layoutPlots();
+    emit preferredPanelHeightChanged();
+}
+
+void TcpWavePanel::resizeEvent(QResizeEvent *event)
+{
+    QWidget::resizeEvent(event);
+    reflowHomePlots();
+}
+
 void TcpWavePanel::changeEvent(QEvent *event)
 {
     QWidget::changeEvent(event);
@@ -3200,15 +3233,26 @@ void TcpWavePanel::changeEvent(QEvent *event)
     {
         updateWaveDisplayModeIcon();
         updatePeakFilterButtonText();
+        reflowHomePlots();
         updatePeakHeaderLayout();
     }
 }
 
 bool TcpWavePanel::eventFilter(QObject *watched, QEvent *event)
 {
-    if (waveform_page_ && event->type() == QEvent::Resize &&
-        watched->property("waveformWrappedHeader").toBool() &&
-        static_cast<QResizeEvent *>(event)->size().width() != static_cast<QResizeEvent *>(event)->oldSize().width()) {
+    const bool widthChanged = event->type() == QEvent::Resize &&
+        static_cast<QResizeEvent *>(event)->size().width() != static_cast<QResizeEvent *>(event)->oldSize().width();
+    if ((widthChanged || event->type() == QEvent::LayoutRequest || event->type() == QEvent::Show) &&
+        watched->property("homeWaterHeader").toBool()) {
+        auto *bar = static_cast<QWidget *>(watched);
+        const int height = std::max(kTcpTitleBarHeight, bar->layout()->heightForWidth(bar->width()));
+        if (bar->maximumHeight() != height) {
+            bar->setFixedHeight(height);
+            emit preferredPanelHeightChanged();
+        }
+    }
+    if (waveform_page_ && ((widthChanged && watched == waveform_page_->scroll->viewport()) ||
+        ((widthChanged || event->type() == QEvent::LayoutRequest) && watched->property("waveformWrappedHeader").toBool()))) {
         waveform_page_->rowRefresh.run(waveform_page_->scroll, [this] {
             updateWaveformPageRowMinimumHeights();
             VaporView::activateLayoutChain(waveform_page_->rows[5]->parentWidget());
@@ -3568,18 +3612,23 @@ QWidget *TcpWavePanel::createWaveformPage(QWidget *parent)
     }
     contentLayout->addLayout(headings);
     contentLayout->addSpacing(6);
+    page.grid = new QGridLayout;
+    page.grid->setHorizontalSpacing(6);
+    page.grid->setVerticalSpacing(0); // Each resize handle already supplies the vertical gap.
+    page.grid->setColumnStretch(0, 1);
+    page.grid->setColumnStretch(1, 1);
+    contentLayout->addLayout(page.grid);
     const QStringList plotNames{"Raw", "H1", "H2", "Normalized"};
     // Preserve the previous four-tick row heights so compact headers give the space to the plots.
     constexpr int rowHeights[] = {136, 149, 136, 149, 186, 186, 186, 173};
     for (int index = 0; index < 8; ++index) {
-        auto *row = new QWidget(content);
+        auto *row = new WaveformRow(content);
         page.rows[index] = row;
         setSurface(row, QStringLiteral("waveformPageRow"));
         const int baseHeight = rowHeights[index];
         row->setProperty("_vv_base_min_height", baseHeight);
         row->setProperty("_vv_base_max_height", baseHeight);
         row->setFixedHeight(baseHeight);
-        contentLayout->addWidget(row);
         auto *rowLayout = new QVBoxLayout(row);
         rowLayout->setContentsMargins(0, 0, 0, 0);
         rowLayout->setSpacing(0);
@@ -3608,8 +3657,17 @@ QWidget *TcpWavePanel::createWaveformPage(QWidget *parent)
             createWaterPlots(lane.water, content);
         } else {
             auto *infoRow = new QHBoxLayout;
-            page.headerLayouts[index] = infoRow;
-            layout->addLayout(infoRow);
+            if (index == 4) {
+                cell->setProperty("waveformWrappedHeader", true);
+                cell->installEventFilter(this);
+                page.trendHeader = new QBoxLayout(QBoxLayout::LeftToRight);
+                page.trendHeader->addLayout(infoRow, 1);
+                layout->addLayout(page.trendHeader);
+                page.headerLayouts[index] = page.trendHeader;
+            } else {
+                page.headerLayouts[index] = infoRow;
+                layout->addLayout(infoRow);
+            }
             lane.info[index] = new QLabel(cell);
             lane.info[index]->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
             infoRow->addWidget(lane.info[index], 1);
@@ -3631,7 +3689,10 @@ QWidget *TcpWavePanel::createWaveformPage(QWidget *parent)
             } else {
                 lane.trend = new PeakTrendPlotWidget(cell, false);
                 lane.trend->attachLegend(infoRow, peak_plot_);
-                lane.stability = addStabilityLabel(infoRow, QStringLiteral("peakStability%1").arg(kInSituChannel));
+                auto *actions = new QHBoxLayout;
+                page.trendHeader->addLayout(actions);
+                actions->addStretch();
+                lane.stability = addStabilityLabel(actions, QStringLiteral("peakStability%1").arg(kInSituChannel));
                 lane.trend->setObjectName(QStringLiteral("wavePageTrendChannel%1").arg(kInSituChannel));
                 lane.trend->setProperty("styleSheetManagedHeight", true);
                 lane.trend->setMaximumHeight(QWIDGETSIZE_MAX);
@@ -3649,8 +3710,8 @@ QWidget *TcpWavePanel::createWaveformPage(QWidget *parent)
                 lane.clear->setProperty("styleSheetManagedHeight", true);
                 lane.clear->setFixedHeight(kWavePageCardControlHeight);
                 lane.clear->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
-                infoRow->addWidget(lane.mode);
-                infoRow->addWidget(lane.clear);
+                actions->addWidget(lane.mode);
+                actions->addWidget(lane.clear);
                 connect(lane.mode, &VaporView::Ground::Widgets::SegmentedSwitchButton::selectionRequested, cell, [&lane](bool scatter) {
                     lane.mode->setSwitchChecked(scatter, false);
                     lane.trend->setPlotMode(scatter ? PeakTrendPlotWidget::PlotMode::Scatter : PeakTrendPlotWidget::PlotMode::Polyline);
@@ -3659,7 +3720,10 @@ QWidget *TcpWavePanel::createWaveformPage(QWidget *parent)
             }
         }
         auto *handle = new RowResizeHandle(row, 0, 640, [this, index](int height) {
+            // The handle has already fixed the row to this height. Track it now:
+            // a restore to the pre-drag size can precede the next layout pass.
             waveform_page_->preferredRowHeights[index] = height;
+            waveform_page_->appliedRowHeights[index] = height;
         }, row);
         page.handles[index] = handle;
         handle->setMinHeightProvider([this, index, row] {
@@ -3674,6 +3738,7 @@ QWidget *TcpWavePanel::createWaveformPage(QWidget *parent)
     scroll->setWidget(body);
     setEnglish(is_english_);
     scroll->installEventFilter(this);
+    scroll->viewport()->installEventFilter(this);
     updateWaveformPageRowMinimumHeights();
     return scroll;
 }
@@ -3694,21 +3759,42 @@ int TcpWavePanel::waveformPageRowMinimumHeight(int index) const
     if (auto *header = page.headerLayouts[index]) {
         const auto margins = layout->contentsMargins();
         const int width = card->contentsRect().width() - margins.left() - margins.right();
-        const int headerHeight = header->hasHeightForWidth() ? header->heightForWidth(width)
-                                                             : header->sizeHint().height();
+        if (index == 4) {
+            const int required = lane.info[4]->fontMetrics().horizontalAdvance(QStringLiteral("Filtered: -0.0001234567"))
+                + page.trendHeader->itemAt(0)->minimumSize().width()
+                + page.trendHeader->itemAt(1)->sizeHint().width() + 12;
+            const auto direction = width < required ? QBoxLayout::TopToBottom : QBoxLayout::LeftToRight;
+            if (page.trendHeader->direction() != direction) {
+                page.trendHeader->setDirection(direction);
+                page.trendHeader->setSpacing(direction == QBoxLayout::TopToBottom ? 0 : 6);
+            }
+        }
+        // Use the layout's minimum at the actual card width, not the preferred
+        // height of a word-wrapped label from the previous column count.
+        const int headerHeight = header->hasHeightForWidth() ? header->minimumHeightForWidth(width)
+                                                             : header->minimumSize().height();
         height += std::max({headerHeight, header->minimumSize().height(),
                             index < 4 ? lane.info[index]->fontMetrics().height() : 0}) + layout->spacing();
     }
     const auto margins = card->contentsMargins() + layout->contentsMargins();
     const int cardHeight = height + margins.top() + margins.bottom();
     auto *handle = page.handles[index];
-    const int handleHeight = std::max(handle->height(), handle->minimumHeight());
+    const int handleHeight = handle->minimumHeight();
     return cardHeight + (handleHeight ? handleHeight : 6);
 }
 
 void TcpWavePanel::updateWaveformPageRowMinimumHeights()
 {
     if (!waveform_page_) return;
+    auto &page = *waveform_page_;
+    const int columns = fitsWavePair(page.scroll->viewport()) ? 2 : 1;
+    if (columns != page.columns) {
+        page.columns = columns;
+        while (auto *item = page.grid->takeAt(0)) delete item;
+        for (int i = 0; i < 8; ++i)
+            page.grid->addWidget(page.rows[i], i / columns, i % columns, 1, 2 / columns, Qt::AlignTop);
+        page.grid->parentWidget()->layout()->activate();
+    }
     for (int index = 0; index < 8; ++index) {
         auto *handle = waveform_page_->handles[index];
         if (!handle) continue;
@@ -3780,8 +3866,17 @@ void TcpWavePanel::createWaterPlots(WaterCards &cards, QWidget *parent)
         if (!listCell) {
             QGroupBox *group;
             auto *line = createWaveCard(parent, group, title);
+            auto *bar = line->parentWidget();
+            bar->setProperty("homeWaterHeader", true);
+            bar->setProperty("styleSheetManagedHeight", true);
+            bar->installEventFilter(this);
+            title->setMinimumHeight(0);
+            title->setMaximumHeight(QWIDGETSIZE_MAX);
+            title->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+            title->setWordWrap(true);
+            line->setAlignment(title, Qt::Alignment{});
+            line->setStretch(0, 1);
             if (row != 7) {
-                line->addStretch();
                 addRsd(line);
             }
             cell = group;
@@ -3832,7 +3927,10 @@ void TcpWavePanel::createWaterPlots(WaterCards &cards, QWidget *parent)
     cards.summary = new QLabel(cards.profile);
     cards.summary->setObjectName(QStringLiteral("waterProfileSummary"));
     cards.summary->setIndent(6);
-    cards.summary->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
+    // A fixed vertical policy reserves QLabel's preferred (often wrapped)
+    // height even when the current column fits the text on one line.
+    cards.summary->setSizePolicy(QSizePolicy::Ignored, listCell ? QSizePolicy::Preferred : QSizePolicy::Fixed);
+    cards.summary->setWordWrap(listCell);
     if (listCell) {
         cards.layers->setMaxXAxisIntervals(12);
         cards.layers->setProperty("styleSheetManagedHeight", true);
@@ -4078,27 +4176,34 @@ void TcpWavePanel::layoutPlots()
     plots_layout_->setColumnStretch(0, 1);
     plots_layout_->setColumnStretch(1, 1);
     int row = 0;
-    const auto addRow = [&](QWidget *left, QWidget *right = nullptr) {
-        if (left && left->isHidden()) left = nullptr;
-        if (right && right->isHidden()) right = nullptr;
-        if (left && right) {
-            plots_layout_->addWidget(left, row, 0);
-            plots_layout_->addWidget(right, row++, 1);
-        } else if (left || right) {
-            plots_layout_->addWidget(left ? left : right, row++, 0, 1, 2);
+    if (!fpga_mode_) {
+        // Direct TCP keeps its own arrangement: only raw and normalized can
+        // share a row. Peak search and its filter always take a full row.
+        if (!compact_layout_ && !wave1_group_->isHidden() && !wave4_group_->isHidden()) {
+            plots_layout_->addWidget(wave1_group_, row, 0);
+            plots_layout_->addWidget(wave4_group_, row++, 1);
+        } else {
+            if (!wave1_group_->isHidden()) plots_layout_->addWidget(wave1_group_, row++, 0, 1, 2);
+            if (!wave4_group_->isHidden()) plots_layout_->addWidget(wave4_group_, row++, 0, 1, 2);
         }
-    };
-    if (fpga_mode_) {
-        addRow(home_channel_label_);
-        for (auto *card : home_harmonics_.cards) addRow(card);
-        addRow(peak_group_);
-        addRow(home_water_.concentration);
-        addRow(home_water_.average);
-        addRow(home_water_.profile);
-    } else {
-        addRow(wave1_group_, compact_layout_ ? nullptr : wave4_group_);
-        if (compact_layout_) addRow(wave4_group_);
-        addRow(peak_group_);
+        if (!peak_group_->isHidden()) plots_layout_->addWidget(peak_group_, row, 0, 1, 2);
+        return;
+    }
+    if (!home_channel_label_->isHidden()) plots_layout_->addWidget(home_channel_label_, row++, 0, 1, 2);
+    // Pair by display order, not by source ID: deselecting a plot must not leave a hole.
+    paired_home_plots_ = fitsWavePair(this);
+    QList<QWidget *> visible;
+    for (auto *card : home_harmonics_.cards) visible.append(card);
+    visible << peak_group_ << home_water_.concentration << home_water_.average << home_water_.profile;
+    visible.removeIf([](QWidget *card) { return card->isHidden(); });
+    const int columns = paired_home_plots_ ? 2 : 1;
+    for (int i = 0; i < visible.size(); i += columns) {
+        if (paired_home_plots_ && i + 1 < visible.size()) {
+            plots_layout_->addWidget(visible[i], row, 0);
+            plots_layout_->addWidget(visible[i + 1], row++, 1);
+        } else {
+            plots_layout_->addWidget(visible[i], row++, 0, 1, 2);
+        }
     }
 }
 

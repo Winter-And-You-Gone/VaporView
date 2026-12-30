@@ -405,6 +405,9 @@ void refreshMountpointPromptText(QComboBox *combo, bool english)
         return;
     }
 
+    // Typing a mountpoint does not necessarily deselect the editable combo's prompt.
+    const QString mountpoint = selectedMountpointText(combo);
+    const QSignalBlocker blocker(combo);
     for (int index = 0; index < combo->count(); ++index)
     {
         const QString key = combo->itemData(index).toString();
@@ -417,6 +420,8 @@ void refreshMountpointPromptText(QComboBox *combo, bool english)
             combo->setItemText(index, mountpointSelectLabel(english));
         }
     }
+    if (!mountpoint.isEmpty() && combo->currentText() != mountpoint)
+        combo->setEditText(mountpoint);
 }
 
 QString findResourceFile(const QString& relativePath)
@@ -686,23 +691,31 @@ QString selectedSerialPortText(const QComboBox *combo)
         : text;
 }
 
-bool isUsableEpsilonNmeaPosition(const VaporView::EpsilonData &data, bool fpga)
+bool isUsableNmeaPosition(const VaporView::EpsilonData &data, bool fpga, bool bt982)
 {
+    if (!data.valid || !std::isfinite(data.latitude_deg) || !std::isfinite(data.longitude_deg) ||
+        !std::isfinite(data.height_m) || std::abs(data.latitude_deg) > 90.0 ||
+        std::abs(data.longitude_deg) > 180.0 || std::abs(data.height_m) > 20000.0 ||
+        (std::abs(data.latitude_deg) <= 1e-9 && std::abs(data.longitude_deg) <= 1e-9))
+        return false;
+
+    if (bt982)
+    {
+        // FpgaSensorAdapter maps GGA qualities 1..5 to 3,4,3,6,5. RMC alone gives 2.
+        // Sky may omit the hardware name. BT supplies no EPSILON 0x5A diagnostics.
+        const auto age = std::chrono::steady_clock::now() - data.timestamp;
+        return (data.hardware_name.empty() || data.hardware_name == "BT982-K2") &&
+            data.gnss_fix_code >= 3 && data.gnss_fix_code <= 6 &&
+            age >= std::chrono::steady_clock::duration::zero() && age <= std::chrono::seconds(3);
+    }
+
     // FPGA position packets can precede the independent 0x5A quality packet.
     const bool missingQuality = fpga && data.gnss_fix_code >= 3 && data.gnss_fix_code <= 9 &&
         data.gnss_satellites == 0 && data.hdop == 0.0 && data.satellite_packet_rate_hz == 0.0 &&
         data.last_packet_id != 0x5a;
-    return data.valid &&
-        std::isfinite(data.latitude_deg) &&
-        std::isfinite(data.longitude_deg) &&
-        std::isfinite(data.height_m) &&
-        std::isfinite(data.hdop) &&
-        std::abs(data.latitude_deg) <= 90.0 &&
-        std::abs(data.longitude_deg) <= 180.0 &&
-        std::abs(data.height_m) <= 20000.0 &&
+    return std::isfinite(data.hdop) &&
         (fpga ? data.gnss_fix_code >= 2 && data.gnss_fix_code <= 9 : data.gnss_fix_code > 0) &&
-        (missingQuality || (data.gnss_satellites >= 4 && data.hdop > 0.0 && data.hdop <= 50.0)) &&
-        (std::abs(data.latitude_deg) > 1e-9 || std::abs(data.longitude_deg) > 1e-9);
+        (missingQuality || (data.gnss_satellites >= 4 && data.hdop > 0.0 && data.hdop <= 50.0));
 }
 
 QString wrapNmeaSentence(const QString &body)
@@ -1798,7 +1811,7 @@ void RtkConfigDialog::setupUi()
     output_port_combo_->setObjectName(QStringLiteral("rtkOutputPortCombo"));
     output_port_combo_->setEditable(true);
     connect(output_port_combo_, &QComboBox::currentIndexChanged, this, [this]() {
-        if (rtcm_correction_sink_label_ == "FPGA") updateButtonStates();
+        if (bt982_mode_ || rtcm_correction_sink_label_ == "FPGA") updateButtonStates();
     });
     configureComboBoxPopup(output_port_combo_, isDarkThemeEnabled());
     VaporView::installSerialPortPopupDelegate(output_port_combo_);
@@ -1892,6 +1905,7 @@ void RtkConfigDialog::setupUi()
     connect(auto_detect_ports_btn_, &QPushButton::clicked, this, &RtkConfigDialog::onAutoDetectPortsClicked);
 
     auto leverOutputRow = createOutputRow();
+    lever_row_ = leverOutputRow.first;
     addOutputWidget(leverOutputRow.first, leverOutputRow.second, lever_label_widget);
     addOutputWidget(leverOutputRow.first, leverOutputRow.second, lever_edit_widget);
     leverOutputRow.second->addStretch(1);
@@ -2676,7 +2690,7 @@ void RtkConfigDialog::applyScaledUiMetrics()
         }
     }
     const QMargins outputMargins = output_layout_ ? output_layout_->contentsMargins() : QMargins();
-    const int outputRowCount = output_layout_ ? output_layout_->count() : 0;
+    const int outputRowCount = output_layout_->count() - (bt982_mode_ ? 1 : 0);
     const int outputNaturalHeight = cardTitleBarHeight
         + outputMargins.top()
         + outputMargins.bottom()
@@ -2691,7 +2705,7 @@ void RtkConfigDialog::applyScaledUiMetrics()
         + configRowCount * scalePixels(34)
         + std::max(0, configRowCount - 1) * (config_layout_ ? config_layout_->verticalSpacing() : 0)
         + scalePixels(4);
-    const int topCardHeight = std::max(configNaturalHeight, ggaNaturalHeight);
+    const int topCardHeight = bt982_mode_ ? configNaturalHeight : std::max(configNaturalHeight, ggaNaturalHeight);
     if (config_group_)
     {
         config_group_->setFixedHeight(topCardHeight);
@@ -3005,16 +3019,22 @@ void RtkConfigDialog::saveSettings()
     saved_mountpoint_ = savedMountpoint;
     VaporView::setPersistentSetting(settings, QStringLiteral("mountpoint"), savedMountpoint);
     VaporView::setPersistentSetting(settings, QStringLiteral("mountpoint_confirmed"), !savedMountpoint.isEmpty());
-    VaporView::setPersistentSetting(settings, QStringLiteral("main_antenna_lever_x_m"), main_antenna_lever_x_edit_->text());
-    VaporView::setPersistentSetting(settings, QStringLiteral("main_antenna_lever_y_m"), main_antenna_lever_y_edit_->text());
-    VaporView::setPersistentSetting(settings, QStringLiteral("main_antenna_lever_z_m"), main_antenna_lever_z_edit_->text());
+    if (!bt982_mode_)
+    {
+        VaporView::setPersistentSetting(settings, QStringLiteral("main_antenna_lever_x_m"), main_antenna_lever_x_edit_->text());
+        VaporView::setPersistentSetting(settings, QStringLiteral("main_antenna_lever_y_m"), main_antenna_lever_y_edit_->text());
+        VaporView::setPersistentSetting(settings, QStringLiteral("main_antenna_lever_z_m"), main_antenna_lever_z_edit_->text());
+    }
     const QString savedOutputPort = usesCorrectionSink() ? QString() : selectedSerialPortText(output_port_combo_);
     VaporView::rememberSerialPort(savedOutputPort);
     VaporView::setPersistentSetting(settings, QStringLiteral("output_port"), savedOutputPort);
-    VaporView::setPersistentSetting(settings, QStringLiteral("gga_source"), savedGgaSourceValue());
-    const QString savedGgaPort = isMainGgaSourceSelected() ? QString() : ggaPortName();
-    VaporView::rememberSerialPort(savedGgaPort);
-    VaporView::setPersistentSetting(settings, QStringLiteral("gga_port"), savedGgaPort);
+    if (!bt982_mode_)
+    {
+        VaporView::setPersistentSetting(settings, QStringLiteral("gga_source"), savedGgaSourceValue());
+        const QString savedGgaPort = isMainGgaSourceSelected() ? QString() : ggaPortName();
+        VaporView::rememberSerialPort(savedGgaPort);
+        VaporView::setPersistentSetting(settings, QStringLiteral("gga_port"), savedGgaPort);
+    }
     if (const QString baud = VaporView::normalizedSerialBaudRateText(
             baudrate_combo_->currentText());
         !baud.isEmpty())
@@ -3045,6 +3065,7 @@ void RtkConfigDialog::saveMountpointSetting(const QString& mountpoint)
 
 void RtkConfigDialog::setPreferredOutputPortAndBaud(const QString& portName, const QString& baudText)
 {
+    if (bt982_mode_ && (is_running_ || rtcm_starting_)) return;
     refreshPortCombos();
     if (output_port_combo_)
     {
@@ -3127,23 +3148,28 @@ QString RtkConfigDialog::rtcmCorrelationId() const
 int RtkConfigDialog::fpgaRtcmTarget() const
 {
     const QVariant target = output_port_combo_->currentData();
-    return rtcm_correction_sink_label_ == "FPGA" && target.typeId() == QMetaType::Int ? target.toInt() : -1;
+    return !bt982_mode_ && rtcm_correction_sink_label_ == "FPGA" && target.typeId() == QMetaType::Int ? target.toInt() : -1;
 }
 
 bool RtkConfigDialog::usesCorrectionSink() const
 {
-    return rtcm_correction_sink_ && (rtcm_correction_sink_label_ != "FPGA" || fpgaRtcmTarget() >= 0);
+    return !bt982_mode_ && rtcm_correction_sink_ && (rtcm_correction_sink_label_ != "FPGA" || fpgaRtcmTarget() >= 0);
 }
 
 bool RtkConfigDialog::outputSupported() const
 {
+    if (bt982_mode_)
+    {
+        return output_port_combo_->currentIndex() > 0 &&
+            output_port_combo_->currentData().toString() == selectedSerialPortText(output_port_combo_);
+    }
     return transport_supported_ || (rtcm_correction_sink_label_ == "FPGA" && !usesCorrectionSink());
 }
 
 void RtkConfigDialog::updateOutputWidth()
 {
     int width = scalePixels(132);
-    if (rtcm_correction_sink_label_ == "FPGA")
+    if (!bt982_mode_ && rtcm_correction_sink_label_ == "FPGA")
     {
         for (int i = 0; i < 2; ++i)
             width = qMax(width, output_port_combo_->fontMetrics().horizontalAdvance(output_port_combo_->itemText(i))
@@ -3157,7 +3183,7 @@ int RtkConfigDialog::fpgaRtcmBaud() const {return currentOutputBaudrate();}
 bool RtkConfigDialog::startRtcmCorrectionSinkServer(RtkStreamConfig *config, QString *errorMessage)
 {
     stopRtcmCorrectionSinkServer();
-    if (!rtcm_correction_sink_)
+    if (bt982_mode_ || !rtcm_correction_sink_)
     {
         return true;
     }
@@ -3183,7 +3209,7 @@ bool RtkConfigDialog::startRtcmCorrectionSinkServer(RtkStreamConfig *config, QSt
             socket->setParent(this);
             connect(socket, &QTcpSocket::readyRead, this, [this, socket]() {
                 const QByteArray payload = socket->readAll();
-                if (payload.isEmpty() || !rtcm_correction_sink_)
+                if (payload.isEmpty() || bt982_mode_ || !rtcm_correction_sink_)
                 {
                     return;
                 }
@@ -3236,7 +3262,7 @@ bool RtkConfigDialog::buildRtkStreamConfig(RtkStreamConfig *config,
     const VaporView::EpsilonData epsilonData = epsilon_data_provider_
         ? epsilon_data_provider_()
         : VaporView::EpsilonData();
-    const bool hasEpsilonPosition = isUsableEpsilonNmeaPosition(epsilonData, rtcm_correction_sink_label_ == "FPGA");
+    const bool hasEpsilonPosition = isUsableNmeaPosition(epsilonData, rtcm_correction_sink_label_ == "FPGA", bt982_mode_);
 
     if (mountpoint.isEmpty())
     {
@@ -3304,7 +3330,7 @@ bool RtkConfigDialog::buildRtkStreamConfig(RtkStreamConfig *config,
         config->baudrate = baudrate;
         config->timeoutMs = timeout;
         config->reconnectMs = reconnect;
-        config->relayBack = rtcm_correction_sink_label_ == "FPGA" ? 0 : 1;
+        config->relayBack = (bt982_mode_ || rtcm_correction_sink_label_ == "FPGA") ? 0 : 1;
         config->sendNmeaGga = hasEpsilonPosition;
         config->nmeaGgaCycleMs = kGgaSendCycleMs;
         config->nmeaLatitudeDeg = epsilonData.latitude_deg;
@@ -3337,7 +3363,9 @@ bool RtkConfigDialog::buildRtkStreamConfig(RtkStreamConfig *config,
             const QString serialUrl = QString("serial://%1:%2:8:n:1:off")
                 .arg(outputPort)
                 .arg(baudrate);
-            const QString ggaSource = rtcm_correction_sink_label_ == "FPGA"
+            const QString ggaSource = bt982_mode_
+                ? textFor("GGA source: BT982-K2 via FPGA", "GGA 来源: FPGA 中继的 BT982-K2 定位")
+                : rtcm_correction_sink_label_ == "FPGA"
                 ? textFor("GGA source: EPSILON via FPGA", "GGA 来源: FPGA 中继的 EPSILON 定位")
                 : hasEpsilonPosition
                 ? textFor("GGA source: EPSILON main-port position [%1, %2, %3 m] at 1 Hz",
@@ -3364,6 +3392,25 @@ bool RtkConfigDialog::buildRtkStreamConfig(RtkStreamConfig *config,
     return true;
 }
 
+void RtkConfigDialog::setBt982Mode(bool enabled)
+{
+    if (bt982_mode_ == enabled) return;
+    // Never redirect a live stream when the navigation receiver changes.
+    bt982_mode_ = enabled;
+    if (is_running_ || rtcm_starting_) onStopClicked();
+    if (gga_monitor_enabled_) stopGgaMonitor();
+    if (main_antenna_lever_help_popup_) main_antenna_lever_help_popup_->hide();
+    lever_row_->setVisible(!enabled);
+    apply_main_antenna_lever_btn_->setVisible(!enabled);
+    auto_detect_ports_btn_->setVisible(!enabled);
+    gga_group_->setVisible(!enabled);
+    if (auto *row = qobject_cast<QGridLayout *>(gga_group_->parentWidget()->layout()))
+        row->setColumnStretch(1, enabled ? 0 : 38);
+    refreshPortCombos();
+    applyScaledUiMetrics();
+    updateButtonStates();
+}
+
 void RtkConfigDialog::setTransportSupported(bool supported, const QString& reason)
 {
     transport_supported_ = supported; transport_unavailable_reason_ = reason;
@@ -3380,20 +3427,20 @@ void RtkConfigDialog::updateButtonStates()
     const bool busy = isBackgroundTaskRunning();
     const bool usingCorrectionSink = static_cast<bool>(rtcm_correction_sink_);
     const bool fpga = rtcm_correction_sink_label_ == "FPGA";
-    const bool canSelectOutput = !is_running_ && !busy && (fpga || !usingCorrectionSink);
-    output_port_combo_->setEnabled(canSelectOutput && (fpga || transport_supported_));
+    const bool canSelectOutput = !is_running_ && !busy && (bt982_mode_ || fpga || !usingCorrectionSink);
+    output_port_combo_->setEnabled(canSelectOutput && (bt982_mode_ || fpga || transport_supported_));
     start_btn_->setEnabled(outputSupported() && !is_running_ && !busy);
-    start_btn_->setToolTip(outputSupported() ? QString() : transport_unavailable_reason_);
+    start_btn_->setToolTip(outputSupported() ? QString() : bt982_mode_ ? output_port_combo_->toolTip() : transport_unavailable_reason_);
     stop_btn_->setEnabled(is_running_ && !busy);
-    test_btn_->setEnabled(transport_supported_ && !is_running_ && !busy);
-    apply_main_antenna_lever_btn_->setEnabled(transport_supported_ && !is_running_ && !busy);
-    test_btn_->setToolTip(transport_unavailable_reason_);
+    test_btn_->setEnabled((bt982_mode_ || transport_supported_) && !is_running_ && !busy);
+    apply_main_antenna_lever_btn_->setEnabled(!bt982_mode_ && transport_supported_ && !is_running_ && !busy);
+    test_btn_->setToolTip(bt982_mode_ ? QString() : transport_unavailable_reason_);
     apply_main_antenna_lever_btn_->setToolTip(transport_unavailable_reason_);
     fetch_mountpoints_btn_->setEnabled(!busy);
     refresh_ports_btn_->setEnabled(canSelectOutput);
-    auto_detect_ports_btn_->setEnabled(transport_supported_ && !busy && !usingCorrectionSink);
+    auto_detect_ports_btn_->setEnabled(!bt982_mode_ && transport_supported_ && !busy && !usingCorrectionSink);
     // FPGA generates GGA from EPSILON telemetry without opening a PC serial port.
-    gga_toggle_btn_->setEnabled(transport_supported_ && !busy &&
+    gga_toggle_btn_->setEnabled(!bt982_mode_ && transport_supported_ && !busy &&
                                 (!usingCorrectionSink || rtcm_correction_sink_label_ == "FPGA"));
     if (!is_running_)
     {
@@ -3499,7 +3546,7 @@ void RtkConfigDialog::onRtkStatusTimer()
         const VaporView::EpsilonData data = epsilon_data_provider_ ? epsilon_data_provider_() : VaporView::EpsilonData();
         const auto age = std::chrono::steady_clock::now() - data.timestamp;
         const bool fresh = age >= std::chrono::steady_clock::duration::zero() && age <= std::chrono::seconds(3);
-        rtk_service_->updateNmeaPosition(isUsableEpsilonNmeaPosition(data, rtcm_correction_sink_label_ == "FPGA") && fresh,
+        rtk_service_->updateNmeaPosition(isUsableNmeaPosition(data, rtcm_correction_sink_label_ == "FPGA", bt982_mode_) && fresh,
                                         data.latitude_deg, data.longitude_deg, data.height_m);
     }
     pollRtkServiceStatus();
@@ -3546,6 +3593,7 @@ void RtkConfigDialog::applySavedGgaSource(const QString& source)
     }
 
     const QString trimmed = source.trimmed();
+    if (bt982_mode_) return;
     if (rtcm_correction_sink_ || trimmed.isEmpty() ||
         trimmed == QString::fromLatin1(kEpsilonMainGgaSourceKey) ||
         trimmed == mainGgaSourceLabel() ||
@@ -3750,7 +3798,7 @@ void RtkConfigDialog::updateGgaMonitorText()
 
 void RtkConfigDialog::startGgaMonitor()
 {
-    if (!transport_supported_) return;
+    if (bt982_mode_ || !transport_supported_) return;
     if (!gga_poll_timer_)
     {
         return;
@@ -3884,7 +3932,7 @@ void RtkConfigDialog::pollMainGgaSource()
 
     const VaporView::EpsilonData epsilonData = epsilon_data_provider_();
     const bool fpga = rtcm_correction_sink_label_ == "FPGA";
-    if (!isUsableEpsilonNmeaPosition(epsilonData, fpga))
+    if (!isUsableNmeaPosition(epsilonData, fpga, false))
     {
         appendGgaWaitingLog(fpga
             ? textFor("Status: Waiting for a fresh, valid EPSILON position via FPGA", "状态: 正在等待 FPGA 中继的有效 EPSILON 定位")
@@ -3915,7 +3963,7 @@ void RtkConfigDialog::pollMainGgaSource()
 
 void RtkConfigDialog::onGgaToggleClicked()
 {
-    if (!transport_supported_) return;
+    if (bt982_mode_ || !transport_supported_) return;
     if (ui_test_mode_)
     {
         if (!gga_monitor_enabled_)
@@ -4141,7 +4189,7 @@ bool RtkConfigDialog::parseMainAntennaLeverArm(double *x, double *y, double *z, 
 
 void RtkConfigDialog::onApplyMainAntennaLeverArmClicked()
 {
-    if (!transport_supported_) return;
+    if (bt982_mode_ || !transport_supported_) return;
     if (is_running_)
     {
         QMessageBox::warning(
@@ -4475,7 +4523,7 @@ void RtkConfigDialog::onGgaPollTimer()
 
 void RtkConfigDialog::refreshPortCombos()
 {
-    const bool usingCorrectionSink = static_cast<bool>(rtcm_correction_sink_);
+    const bool usingCorrectionSink = !bt982_mode_ && static_cast<bool>(rtcm_correction_sink_);
     const bool fpga = usingCorrectionSink && rtcm_correction_sink_label_ == "FPGA";
     const QStringList ports = usingCorrectionSink && !fpga ? QStringList{} : getAvailablePorts();
     const int previousFpgaTarget = fpgaRtcmTarget();
@@ -4487,7 +4535,7 @@ void RtkConfigDialog::refreshPortCombos()
     {
         const QSignalBlocker blocker(output_port_combo_);
         output_port_combo_->clear();
-        output_port_combo_->lineEdit()->setReadOnly(usingCorrectionSink);
+        output_port_combo_->lineEdit()->setReadOnly(bt982_mode_ || usingCorrectionSink);
         if (usingCorrectionSink && !fpga)
         {
             const QString sinkLabel = rtcm_correction_sink_label_.isEmpty()
@@ -4516,7 +4564,9 @@ void RtkConfigDialog::refreshPortCombos()
             else
             {
                 output_port_combo_->addItem(textFor("-- Select --", "未选择"));
-                output_port_combo_->setToolTip(transport_unavailable_reason_);
+                output_port_combo_->setToolTip(bt982_mode_
+                    ? textFor("Select a PC serial port for raw RTCM output.", "请选择本机串口输出原始 RTCM。")
+                    : transport_unavailable_reason_);
             }
             output_port_combo_->setAccessibleDescription(output_port_combo_->toolTip());
             const int firstPort = output_port_combo_->count();
@@ -4535,7 +4585,7 @@ void RtkConfigDialog::refreshPortCombos()
                 }
             }
             if (selectedIndex < 0 && (VaporView::isRememberedSerialPort(currentOutput) ||
-                                      (fpga && is_running_ && !currentOutput.isEmpty())))
+                                      ((fpga || bt982_mode_) && is_running_ && !currentOutput.isEmpty())))
             {
                 selectedIndex = output_port_combo_->count();
                 output_port_combo_->addItem(currentOutput, currentOutput);
@@ -4553,6 +4603,7 @@ void RtkConfigDialog::refreshPortCombos()
     {
         const QSignalBlocker blocker(gga_port_combo_);
         gga_port_combo_->clear();
+        if (bt982_mode_) return;
         gga_port_combo_->addItem(mainGgaSourceLabel(), QString::fromLatin1(kEpsilonMainGgaSourceKey));
         if (!usingCorrectionSink)
         {
@@ -4568,6 +4619,7 @@ QStringList RtkConfigDialog::getAvailablePorts() const
 {
     if (ui_test_mode_ || VaporView::settingsWritesSuspended())
     {
+        if (bt982_mode_) return {QStringLiteral("UI-TEST-RTK")};
         return {QStringLiteral("UI-TEST-RTK"), QStringLiteral("UI-TEST-EPSILON")};
     }
     QStringList ports;
@@ -4596,7 +4648,7 @@ void RtkConfigDialog::onRefreshPortsClicked()
 
 void RtkConfigDialog::onAutoDetectPortsClicked()
 {
-    if (!transport_supported_) return;
+    if (bt982_mode_ || !transport_supported_) return;
     if (ui_test_mode_)
     {
         refreshPortCombos();
@@ -4688,7 +4740,7 @@ void RtkConfigDialog::onAutoDetectPortsClicked()
             }
 
             self->port_detection_in_progress_.store(false);
-            if (!detectedPort.isEmpty())
+            if (!self->bt982_mode_ && !detectedPort.isEmpty())
             {
                 self->applyDetectedOutputAndGgaPort(detectedPort, detectedBaud);
             }
@@ -4938,7 +4990,13 @@ void RtkConfigDialog::onStartClicked()
     if (cancelStart()) return;
     appendLog(description);
     if (cancelStart()) return;
-    if (rtcm_correction_sink_label_ == "FPGA")
+    if (bt982_mode_)
+    {
+        appendLog(config.sendNmeaGga
+            ? textFor("Generating NTRIP GGA from the BT982-K2 position.", "正在使用 BT982-K2 定位生成 NTRIP GGA。")
+            : textFor("Waiting for a valid BT982-K2 fix for NTRIP GGA.", "正在等待有效 BT982-K2 定位以生成 NTRIP GGA。"));
+    }
+    else if (rtcm_correction_sink_label_ == "FPGA")
     {
         appendLog(config.sendNmeaGga
             ? textFor("Generating NTRIP GGA from the FPGA EPSILON position.",
@@ -5052,7 +5110,7 @@ void RtkConfigDialog::onStopClicked()
 
 void RtkConfigDialog::onTestClicked()
 {
-    if (!transport_supported_) return;
+    if (!bt982_mode_ && !transport_supported_) return;
     if (isBackgroundTaskRunning())
     {
         return;
