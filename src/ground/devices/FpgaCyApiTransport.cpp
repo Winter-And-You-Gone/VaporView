@@ -211,9 +211,13 @@ FpgaUsbDiagnostic FpgaCyApiTransport::diagnostic() const
     const auto &t=stats.timing;
     if (t.retries) result.fields.insert(QStringLiteral("cancelled_read_retries"),t.retries);
     if(t.reads)result.fields.insert(QStringLiteral("bulk_in_timing"), QVariantMap{
-        {"queue_depth",FpgaCyReadQueue<CCyUSBEndPoint>::Depth},{"reads",t.reads},{"bytes",t.bytes},{"rearm_us",t.rearmNs/1000},{"pending_us",t.pendingNs/1000},
+        {"queue_depth",t.depth},{"queue_target_depth",FpgaCyReadQueue<CCyUSBEndPoint>::Depth},
+        {"queue_limit_error",uint(t.depthLimitError)},{"mean_completion_bytes",t.bytes/t.reads},
+        {"reads",t.reads},{"bytes",t.bytes},{"rearm_us",t.rearmNs/1000},{"pending_us",t.pendingNs/1000},
         {"max_rearm_us",t.maxRearmNs/1000},{"max_pending_us",t.maxPendingNs/1000},
-        {"recent_max_finish_gap_us",stats.recentFinishGapUs},{"buffer_capacity_bytes",impl_->pump.capacity},
+        {"recent_max_finish_gap_us",stats.recentFinishGap.peakUs},
+        {"recent_max_finish_gap_tail_ready",stats.recentFinishGap.tailReady},
+        {"buffer_capacity_bytes",impl_->pump.capacity},
         {"buffered_bytes",stats.buffered},{"buffer_peak_bytes",stats.highWater},{"buffer_full_waits",stats.fullWaits}});
 #endif
     return result;

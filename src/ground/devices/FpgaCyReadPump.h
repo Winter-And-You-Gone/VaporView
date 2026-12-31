@@ -20,7 +20,8 @@ public:
     static constexpr int capacity = 16 * 1024 * 1024;
     struct Stats {
         typename Queue::Timing timing;
-        qint64 recentFinishGapUs = 0, fullWaits = 0;
+        typename Queue::FinishGap recentFinishGap;
+        qint64 fullWaits = 0;
         int buffered = 0, highWater = 0;
     };
 
@@ -72,14 +73,21 @@ public:
     {
         std::unique_lock lock(mutex_);
         const int count = qMin(limit, stats_.buffered);
-        out.resize(count);
         if (!count) {
             error = error_;
+            lock.unlock();
+            out.resize(0);
             return error.isEmpty();
         }
+        // Single consumer: these bytes remain counted as buffered, so the
+        // producer can keep appending while we allocate and copy outside the lock.
+        const char* ring = ring_.constData();
         const int first = qMin(count, capacity - head_);
-        std::memcpy(out.data(), ring_.constData() + head_, first);
-        std::memcpy(out.data() + first, ring_.constData(), count - first);
+        lock.unlock();
+        out.resize(count);
+        std::memcpy(out.data(), ring + head_, first);
+        std::memcpy(out.data() + first, ring, count - first);
+        lock.lock();
         head_ = (head_ + count) % capacity;
         stats_.buffered -= count;
         // An error follows all previously completed bytes, never overtakes them.
@@ -93,9 +101,10 @@ private:
     void run(Endpoint& in)
     {
         preferPerformanceCoresForCurrentThread();
-        SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
+        SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
         Queue queue;
         QByteArray data;
+        data.reserve(transferSize);
         QString error;
         while (error.isEmpty()) {
             const HANDLE events[] = {cancel_, queue.pendingHeadEvent()};
@@ -111,7 +120,7 @@ private:
             if (!queue.read(in, data, transferSize, error) && data.isEmpty()) break;
             std::unique_lock lock(mutex_);
             stats_.timing = queue.timing;
-            stats_.recentFinishGapUs = queue.recentFinishGapUs();
+            stats_.recentFinishGap = queue.recentFinishGap();
             if (data.isEmpty()) continue;
             const int count = int(data.size());
             if (count > capacity - stats_.buffered) {
