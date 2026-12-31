@@ -270,6 +270,12 @@ void FpgaDeviceController::installSession(std::unique_ptr<FpgaUsbTransport> tran
     });
     connect(session_, &FpgaDeviceSession::frameReceived, this,
         [this](quint8 type,quint32 sequence,quint16 source,quint16 msg,quint64 tick,quint32,const QByteArray& payload) {
+            // The final register read of a successful drain is on the same FPGA
+            // clock as the RAW scan tags. Ignore unrelated or late replies.
+            if (!replaying_ && !drainingSources_.isEmpty() && type == 2 && source == 1 && msg == 2
+                && pendingSequence_ && sequence == pendingSequence_ && payload.size() >= 4
+                && qFromLittleEndian<quint32>(payload.constData()) == 0)
+                drainReplyTick_ = tick;
             if(!replaying_ && !connectionStartTick_ && type==2 && source==1 && msg==0xfe
                 && current_ && current_->kind==Kind::Ping && sequence==pendingSequence_
                 && payload.size()>=4 && qFromLittleEndian<quint32>(payload.constData())==0) {
@@ -330,13 +336,19 @@ void FpgaDeviceController::inspectWaveCycle(const FpgaWave::CompletedStream& str
     const bool dlia = source == 0x30 || source == 0x31;
     const int channel = source & 1;
     quint32 skipped = 0;
-    if (!replaying_) {
+    // A RAW bank may be released on a later scan, even without a DLIA stop
+    // tail. Exclude old scans from continuity only, never from fault reporting.
+    bool oldAdcBank = false;
+    if (!replaying_ && !dlia) {
+        auto& stop = adcStop_[channel];
+        // Fall back to the exact same-lane tail only without usable ticks.
+        oldAdcBank = stop.tick && stream.timestamp ? stream.timestamp < stop.tick : stop.tailCycle == cycle;
+        stop.tailCycle.reset();
+    }
+    if (!replaying_ && !oldAdcBank) {
         auto last = lastWaveCycle_.find(source);
         if (last == lastWaveCycle_.end()) {
-            // RAW can release its final bank on the next scan, after the drain.
-            // Only the matching pre-stop DLIA cycle is ineligible as a new baseline.
-            const bool oldTail = !dlia && std::exchange(stoppedAdcTail_[channel], std::nullopt) == cycle;
-            if (!oldTail) lastWaveCycle_.insert(source, cycle);
+            lastWaveCycle_.insert(source, cycle);
         } else {
             // A delayed expired group must not move the watermark backwards. Unsigned
             // subtraction also keeps ffffffff -> 0 contiguous across counter wrap.
@@ -354,10 +366,7 @@ void FpgaDeviceController::inspectWaveCycle(const FpgaWave::CompletedStream& str
     const bool draining = drainingSources_.contains(source);
     const bool tail = draining && !reportedTails_.contains(source) && (stream.flags & 0x20u)
         && stream.partial && !stream.overflow && !stream.continuityError && !skipped;
-    if (tail) {
-        reportedTails_.insert(source);
-        if (dlia) stoppedAdcTail_[channel] = cycle;
-    }
+    if (tail) reportedTails_.insert(source, cycle);
 
     // The assembler returns spans sorted by first point. Don't count overlaps twice.
     quint32 received = 0, end = 0;
@@ -801,7 +810,7 @@ QString FpgaDeviceController::disconnectForShutdown(const QString& logSource, bo
     emit transportConnectionChanged(false);
     steps_.clear(); current_.reset(); pendingSequence_ = 0;
     drainingSources_.clear(); reportedTails_.clear(); lastWaveCycle_.clear();
-    stoppedAdcTail_ = {};
+    drainReplyTick_ = 0; adcStop_ = {};
     ready_ = busy_ = replaying_ = backgroundRefresh_ = recoveringConnection_ = connectionRecoveryFailed_ = false;
     wmsApplied_ = false;
     registers_.clear();management_={};emit managementUpdated(management_); adapter_.reset(); latestReadings_.clear(); latestWaves_.clear(); lastReadingMs_.clear();
@@ -1185,7 +1194,7 @@ void FpgaDeviceController::fail(const QString& detail, bool operationScoped, boo
     if(recoveringConnection_) {ready_=false;recoveringConnection_=false;connectionRecoveryFailed_=true;}
     finishAi8BusPause();
     steps_.clear(); current_.reset(); pendingSequence_=0; busy_=false; backgroundRefresh_=false;
-    drainingSources_.clear(); reportedTails_.clear();
+    drainingSources_.clear(); reportedTails_.clear(); drainReplyTick_ = 0;
     // A confirmed MOVE rejection must not cancel the live owner's in-flight
     // heartbeat or lose its independent acknowledgement/timeout tracking.
     if (session_ && !preserveMotorOwner) session_->cancelQueuedCommands();
@@ -1677,10 +1686,22 @@ void FpgaDeviceController::startStatusRefresh(bool background)
 
 void FpgaDeviceController::finishWaveDrain()
 {
-    for (const auto source : std::as_const(drainingSources_)) {
+    for (const auto source : std::as_const(drainingSources_))
         session_->flushWaveforms(source);
-        lastWaveCycle_.remove(source);
+    for (const auto source : std::as_const(drainingSources_)) {
+        const bool hadCycles = lastWaveCycle_.remove(source) != 0;
+        if (source != 0x20 && source != 0x21) continue;
+        const int channel = source & 1;
+        auto& stop = adcStop_[channel];
+        // Start drains again while ADC is already off. Keep the real stop
+        // boundary: WMS may have begun the first new scan before this read.
+        const bool adcEnabled = registers_.value(0x4004 + channel * 0x100) & 1;
+        const auto tail = reportedTails_.constFind(0x30 + channel);
+        if (drainReplyTick_ && (!stop.tick || hadCycles || adcEnabled || tail != reportedTails_.cend()))
+            stop.tick = drainReplyTick_;
+        if (tail != reportedTails_.cend()) stop.tailCycle = *tail;
     }
+    drainReplyTick_ = 0;
     drainingSources_.clear();
     reportedTails_.clear();
     flushPresentation();

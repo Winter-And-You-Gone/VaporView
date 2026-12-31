@@ -308,9 +308,14 @@ private:
     const quint16 virtualTcpPort_;
     bool injected_ = false, ready_ = false, busy_ = false, replaying_ = false;
     bool wmsApplied_ = false;
-    QSet<quint16> drainingSources_, reportedTails_;
-    QMap<quint16, quint32> lastWaveCycle_;
-    std::array<std::optional<quint32>, 2> stoppedAdcTail_{};
+    QSet<quint16> drainingSources_;
+    QMap<quint16, quint32> reportedTails_, lastWaveCycle_;
+    quint64 drainReplyTick_ = 0;
+    struct AdcStopBoundary {
+        quint64 tick = 0;
+        std::optional<quint32> tailCycle;
+    };
+    std::array<AdcStopBoundary, 2> adcStop_{};
     bool backgroundRefresh_ = false, recoveringConnection_ = false, connectionRecoveryFailed_ = false;
     bool statusRefresh_ = false;
     QString operation_, detail_, installedBackend_;
