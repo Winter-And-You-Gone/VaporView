@@ -2992,13 +2992,14 @@ void SkyRuntime::sendFrame(MsgType type, const QByteArray& payload, const FpgaSe
 void SkyRuntime::resetLinkThrottleState()
 {
     tcp_sensor_states_.clear();
+    tcp_preview_congested_ms_.clear();
     tcp_backpressure_log_ms_ = -5000;
     tcp_backpressure_dropped_frames_ = 0;
     tcp_backpressure_dropped_bytes_ = 0;
     observation_preview_ms_.clear();
     fpga_link_status_timer_.stop();
     fpga_link_status_pending_.clear();
-    fpga_link_status_sent_ms_ = -1000;
+    fpga_link_status_sent_ms_ = -3000;
     fpga_link_control_state_ = {};
 }
 
@@ -3012,6 +3013,7 @@ void SkyRuntime::sendLinkFrame(MsgType type, const QByteArray& payload, const Fp
     auto* serial = qobject_cast<SerialTelemetryLink*>(link_.get());
     const qint64 now = command_clock_.elapsed();
     auto* tcp = qobject_cast<TcpTelemetryLink*>(link_.get());
+    quint16 congestedPreviewSource = 0;
     int sensorKey = -1;
     if (tcp) {
         if (type == MsgType::FpgaSensor && sensor) {
@@ -3050,7 +3052,17 @@ void SkyRuntime::sendLinkFrame(MsgType type, const QByteArray& payload, const Fp
         default:
             break;
         }
-        if (limit && projected > limit) {
+        if (type == MsgType::FpgaWaveformPreview && projected > limit && pending < 512 * 1024) {
+            quint16 source = 0;
+            const auto thinned = FpgaRemote::thinWaveformPreviewPayload(payload, 256, 1000, &source);
+            const auto last = tcp_preview_congested_ms_.constFind(source);
+            if (!thinned.isEmpty() && pending + thinned.size() + 21 <= 512 * 1024 &&
+                (last == tcp_preview_congested_ms_.cend() || now < *last || now - *last >= 1000)) {
+                physicalPayload = thinned;
+                congestedPreviewSource = source;
+            }
+        }
+        if (limit && projected > limit && !congestedPreviewSource) {
             ++tcp_backpressure_dropped_frames_;
             tcp_backpressure_dropped_bytes_ += payload.size() + 21;
             if (now - tcp_backpressure_log_ms_ >= 5000) {
@@ -3083,10 +3095,13 @@ void SkyRuntime::sendLinkFrame(MsgType type, const QByteArray& payload, const Fp
             if (!result.toObject().isEmpty() && result != fpga_link_control_state_.value("operation_result"))
                 priority = true;
         }
-        const qint64 remaining = 1000 - (now - fpga_link_status_sent_ms_);
+        const qint64 statusInterval = tcp && tcp->pendingBytes() > 512 * 1024 ? 3000 : 1000;
+        const qint64 remaining = statusInterval - (now - fpga_link_status_sent_ms_);
         if (!priority && remaining > 0) {
             fpga_link_status_pending_ = payload;
-            if (!fpga_link_status_timer_.isActive()) fpga_link_status_timer_.start(int(remaining));
+            const int scheduled = fpga_link_status_timer_.remainingTime();
+            if (!fpga_link_status_timer_.isActive() || (scheduled >= 0 && scheduled > remaining))
+                fpga_link_status_timer_.start(int(remaining));
             return;
         }
         fpga_link_status_timer_.stop();
@@ -3119,6 +3134,8 @@ void SkyRuntime::sendLinkFrame(MsgType type, const QByteArray& payload, const Fp
         }
     }
     const auto written = link_->writeBytes(codec_.encodeFrame(type, physicalPayload, next_frame_seq_++, currentTimestampUs()));
+    if (written > 0 && congestedPreviewSource)
+        tcp_preview_congested_ms_.insert(congestedPreviewSource, now);
     if (written > 0 && sensorKey >= 0)
         tcp_sensor_states_.insert(sensor->source, {now, sensorKey});
 }

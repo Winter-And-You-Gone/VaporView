@@ -57,6 +57,23 @@ public:
     static void send(SkyRuntime& runtime, MsgType type, const QByteArray& payload) {
         runtime.sendLinkFrame(type, payload);
     }
+    static void agePreview(SkyRuntime& runtime, quint16 source) {
+        runtime.tcp_preview_congested_ms_[source] = runtime.command_clock_.elapsed() - 1000;
+    }
+    static void stopPeriodicTimers(SkyRuntime& runtime) {
+        runtime.basic_timer_.stop();
+        runtime.feature_timer_.stop();
+        runtime.waveform_timer_.stop();
+        runtime.heartbeat_timer_.stop();
+        runtime.status_timer_.stop();
+        runtime.navigation_status_timer_.stop();
+    }
+    static void ageStatus(SkyRuntime& runtime, int ms) {
+        runtime.fpga_link_status_sent_ms_ = runtime.command_clock_.elapsed() - ms;
+    }
+    static int statusDelay(SkyRuntime& runtime) {
+        return runtime.fpga_link_status_timer_.remainingTime();
+    }
     static TcpTelemetryLink& tcp(SkyRuntime& runtime) {
         return *static_cast<TcpTelemetryLink*>(runtime.link_.get());
     }
@@ -271,6 +288,7 @@ static void tcpBackpressureTest()
     options.telemetry_tcp_port = 0;
     SkyRuntime runtime(options);
     require(runtime.start(), "start TCP backpressure runtime");
+    Access::stopPeriodicTimers(runtime);
     auto connectPeer = [&](QTcpSocket& peer) {
         auto& link = Access::tcp(runtime);
         peer.connectToHost(QHostAddress::LocalHost, link.localPort());
@@ -301,7 +319,55 @@ static void tcpBackpressureTest()
         Access::send(runtime, type, payload);
     };
     boundary(MsgType::FpgaWaveformPreview, 256 * 1024, "preview");
+    FpgaWave::CompletedStream wave;
+    wave.preview = wave.complete = true;
+    wave.source = 0x30; wave.message = 0x1001; wave.schema = 2; wave.format = 0;
+    wave.rate = 1997395; wave.totalPoints = 4096; wave.previewStride = 1; wave.bytesPerPoint = 8;
+    wave.pointBytes = QByteArray(4096 * 8, 0);
+    const auto first = FpgaRemote::encodeWaveformPreview(wave);
+    wave.source = 0x31;
+    const auto second = FpgaRemote::encodeWaveformPreview(wave);
+    const auto preview = MsgType::FpgaWaveformPreview;
+    // Each accepted write calls flush(), so restore congestion before the next probe.
+    fillTo(300 * 1024);
+    Access::send(runtime, preview, first);
+    fillTo(320 * 1024);
+    Access::send(runtime, preview, first);
+    Access::send(runtime, preview, second);
+    fillTo(340 * 1024);
+    Access::agePreview(runtime, 0x30);
+    Access::send(runtime, preview, first);
+    const auto temp = MsgType::TemperatureControllerStatus;
+    const auto ai8 = MsgType::Ai8TemperatureControllerStatus;
+    TemperatureControllerData disconnected;
+    disconnected.direct = true;
+    const auto invalidation = TelemetryCodec::serializeTemperatureControllerStatus(disconnected);
+    Ai8TemperatureControllerProtocol::LiveData alarm;
+    alarm.valid = alarm.alarmStatusValid = true;
+    alarm.alarmStatusRegisters[0] = 1;
+    const auto confirmedAlarm = TelemetryCodec::serializeAi8TemperatureControllerStatus(alarm);
+    require(!invalidation.isEmpty() && !confirmedAlarm.isEmpty(), "serialized temperature status frames");
     boundary(MsgType::FpgaSensor, 512 * 1024, "allowed");
+    fillTo(512 * 1024 + 64);
+    Access::agePreview(runtime, 0x30);
+    Access::send(runtime, preview, first);
+    const auto status = MsgType::FpgaStatus;
+    const QByteArray ready = R"({"ready":true})";
+    const QByteArray result = R"({"ready":true,"operation_result":{"ok":true}})";
+    Access::send(runtime, status, "{}"); // First routine status must bypass the initial delay.
+    fillTo(516 * 1024);
+    Access::send(runtime, status, ready);
+    fillTo(520 * 1024);
+    Access::ageStatus(runtime, 1500);
+    Access::send(runtime, status, ready);
+    Access::ageStatus(runtime, 3000);
+    Access::send(runtime, status, ready);
+    fillTo(530 * 1024);
+    Access::send(runtime, status, result);
+    fillTo(540 * 1024);
+    Access::send(runtime, temp, invalidation);
+    fillTo(550 * 1024);
+    Access::send(runtime, ai8, confirmedAlarm);
     boundary(MsgType::LogEvent, 1024 * 1024, "log");
     fillTo(1024 * 1024 + 64);
     Access::send(runtime, MsgType::LogEvent, "congested");
@@ -327,15 +393,49 @@ static void tcpBackpressureTest()
         return payloads.contains("alive");
     }, "TCP drains after peer resumes reading");
     waitUntil([&] { return Access::tcp(runtime).pendingBytes() == 0; }, "TCP output drains");
-    require(Access::tcp(runtime).isOpen() && types == QList<MsgType>{MsgType::FpgaWaveformPreview,
-            MsgType::FpgaSensor, MsgType::LogEvent, MsgType::FpgaCycleFeature,
+    const auto thin0 = FpgaRemote::thinWaveformPreviewPayload(first, 256, 1000);
+    const auto thin1 = FpgaRemote::thinWaveformPreviewPayload(second, 256, 1000);
+    require(Access::tcp(runtime).isOpen() && types == QList<MsgType>{preview, preview, preview, preview,
+            MsgType::FpgaSensor, status, status, status, status, temp, ai8, MsgType::LogEvent, MsgType::FpgaCycleFeature,
             MsgType::CommandAck, MsgType::TelemetryBasic, MsgType::Heartbeat} &&
-            payloads == QList<QByteArray>{"preview", "allowed", "log", "active", ack, basic, "alive"},
-            "TCP sheds diagnostics in tiers and preserves calibration, control and basic telemetry");
+            payloads == QList<QByteArray>{"preview", thin0, thin1, thin0, "allowed", "{}", ready, ready,
+                                          result, invalidation, confirmedAlarm, "log", "active", ack, basic, "alive"},
+            "TCP preserves temperature invalidation, alarms, calibration, control and basic telemetry");
+    for (int i = 1; i <= 3; ++i)
+        require(FpgaRemote::parseWaveformPreview(payloads[i], wave) && wave.dliaPoints.size() == 256 &&
+                wave.previewIntervalMs == 1000 && wave.source == (i == 2 ? 0x31 : 0x30),
+                "TCP delivers one reduced preview per source per second");
+
+    // Keep the three-second timer independent of the large calibration queue drain.
+    constexpr qint64 recoveryBytes = 520 * 1024;
+    fillTo(recoveryBytes);
+    Access::ageStatus(runtime, 0);
+    Access::send(runtime, status, result);
+    require(Access::statusDelay(runtime) > 2000, "congested routine status arms a three-second timer");
+    waitUntil([&] { return Access::tcp(runtime).pendingBytes() == 0 && peer.bytesAvailable() >= recoveryBytes; },
+              "recovery probe drains to the peer");
+    peer.read(recoveryBytes);
+    const int beforeShorten = Access::statusDelay(runtime);
+    require(beforeShorten > 1000, "congested status timer remains outstanding after drain");
+    Access::ageStatus(runtime, 500);
+    Access::send(runtime, status, result);
+    const int recoveredDelay = Access::statusDelay(runtime);
+    require(recoveredDelay >= 0 && recoveredDelay <= 550 && recoveredDelay < beforeShorten,
+            "drain shortens the outstanding status timer");
+    Access::ageStatus(runtime, 1000);
+    Access::send(runtime, status, result);
+    require(Access::statusDelay(runtime) == -1, "recovered link sends immediately at one second");
+    bool recovered = false;
+    waitUntil([&] {
+        for (const auto& frame : codec.feedBytes(peer.readAll()))
+            if (frame.type == status && frame.payload == result) recovered = true;
+        return recovered;
+    }, "recovered status reaches the peer", 500);
     runtime.stop();
     require(Access::calibrationCleared(runtime), "stop clears calibration after draining the tail");
     Access::beginCalibration(runtime); // Simulate stale state created while stopped.
     require(runtime.start() && Access::calibrationCleared(runtime), "restart clears stale calibration");
+    Access::stopPeriodicTimers(runtime);
     QTcpSocket restarted;
     connectPeer(restarted);
     boundary(MsgType::FpgaCycleFeature, 1024 * 1024, "normal");
@@ -781,6 +881,87 @@ static void fpgaAi8PageTest(FpgaSimulatorFirmware firmware, Ai8Startup startup =
     runtime.stop();
 }
 
+static void applySimulatedControl(SkyRuntime& runtime, int& sequence, const QJsonObject& control)
+{
+    DeviceOperationRequest request;
+    request.request_id = ++sequence;
+    request.device_id = SkyDeviceId::Fpga;
+    request.operation = DeviceOperation::FpgaControl;
+    request.payload = FpgaRemote::encodeControl(control);
+    CommandMessage command;
+    command.command_id = CommandId::DeviceOperation;
+    command.command_seq = sequence;
+    command.payload = TelemetryCodec::serializeDeviceOperationRequest(request);
+    bool complete = false;
+    runtime.submitCommand(command, [&](const SkyCommandResult& result) {
+        require(result.ack.error_code == CommandErrorCode::Ok, qPrintable(result.device_operation_response.error_message));
+        complete = true;
+    });
+    waitUntil([&] { return complete; }, "remote configuration operation completes");
+}
+
+static void skySimulationNativeAdc1To1Test()
+{
+    QTemporaryDir directory;
+    require(directory.isValid(), "isolated native simulator directory");
+    SkyRuntimeOptions options;
+    options.config_path = directory.filePath("sky.json");
+    options.recording_directory = directory.filePath("sessions");
+    options.telemetry_host = "127.0.0.1";
+    options.telemetry_tcp_port = 0;
+    options.simulate_fpga = true;
+    SkyRuntime runtime(options);
+    require(runtime.start(), "start native simulator");
+    QTcpSocket peer;
+    peer.connectToHost(QHostAddress::LocalHost, SkyRuntimeEpsilonContextTestAccess::tcp(runtime).localPort());
+    waitUntil([&] { return peer.state() == QAbstractSocket::ConnectedState; }, "connect native telemetry peer");
+    require(runtime.connectDevice(SkyDeviceId::Fpga), "connect native simulator");
+    waitUntil([&] { return runtime.currentFpgaStatus().value("ready").toBool(); }, "native simulator ready");
+    const auto status = runtime.currentFpgaStatus();
+    const auto bits = status.value("extensions").toInt();
+    const auto regs = status.value("registers").toObject();
+    const auto id = [&](int address) { return regs.value(QString::number(address)).toInt(); };
+    require((bits & FpgaExtensions::DliaNative) && (bits & FpgaExtensions::Ai8Parameters) &&
+            id(0x4000) == 0x00200102 && id(0x4100) == 0x00210102 &&
+            id(0x3000) == 0x00120106 && id(0x3100) == 0x00130106, "native simulator capabilities and IDs");
+    auto config = runtime.currentConfig().fpga.configuration;
+    config.adcRateHz = 2000000;
+    for (int ch : {0, 1}) {
+        config.dac[ch].spiClockHz = 24600000;
+        config.wms[ch].updateRateHz = 1000000;
+        config.dlia[ch].outputRateHz = 0;
+        config.dlia[ch].fragmentPoints = 256;
+    }
+    int sequence = 0;
+    applySimulatedControl(runtime, sequence, {{"op","configure"},{"section","all"},{"configuration",config.toJson()}});
+    applySimulatedControl(runtime, sequence, {{"op","acquisition"},{"enabled",true},{"enableDacs",true}});
+    applySimulatedControl(runtime, sequence, {{"op","raw"},{"enabled",true}});
+    TelemetryCodec codec;
+    QSet<quint16> sources;
+    bool feature = false;
+    waitUntil([&] {
+        for (const auto& frame : codec.feedBytes(peer.readAll())) {
+            FpgaWave::CompletedStream stream;
+            if (frame.type == MsgType::FpgaWaveformPreview) {
+                require(FpgaRemote::parseWaveformPreview(frame.payload, stream), "decode native preview");
+                require(stream.complete &&
+                        !stream.partial && !stream.overflow && !stream.continuityError && stream.rate == 1997395 &&
+                        (stream.totalPoints == 19973 || stream.totalPoints == 19974),
+                        qPrintable(QString("native preview source %1 rate %2 points %3 cycle %4")
+                            .arg(stream.source).arg(stream.rate).arg(stream.totalPoints).arg(stream.cycleId)));
+                sources.insert(stream.source);
+            } else if (frame.type == MsgType::FpgaCycleFeature) {
+                quint64 host = 0;
+                require(FpgaRemote::parseCycleFeature(frame.payload, host, stream) && stream.complete,
+                        "clean native cycle feature");
+                feature = true;
+            }
+        }
+        return sources.size() == 4 && feature;
+    }, "both native DLIA and RAW channels and cycle features reach TCP", 15000);
+    runtime.stop();
+}
+
 static void fpgaAutoSaveTest()
 {
     QTemporaryDir directory;
@@ -802,21 +983,7 @@ static void fpgaAutoSaveTest()
     };
     int sequence = 0;
     const auto apply = [&](SkyRuntime& runtime, const QJsonObject& control) {
-        DeviceOperationRequest request;
-        request.request_id = ++sequence;
-        request.device_id = SkyDeviceId::Fpga;
-        request.operation = DeviceOperation::FpgaControl;
-        request.payload = FpgaRemote::encodeControl(control);
-        CommandMessage command;
-        command.command_id = CommandId::DeviceOperation;
-        command.command_seq = sequence;
-        command.payload = TelemetryCodec::serializeDeviceOperationRequest(request);
-        bool complete = false;
-        runtime.submitCommand(command, [&](const SkyCommandResult& result) {
-            require(result.ack.error_code == CommandErrorCode::Ok, qPrintable(result.device_operation_response.error_message));
-            complete = true;
-        });
-        waitUntil([&] { return complete; }, "remote configuration operation completes");
+        applySimulatedControl(runtime, sequence, control);
         SkyConfig disk;
         require(SkyConfig::loadFromFile(options.config_path, disk), "SkyCore automatically saves into configured path");
         require(disk.fpga.configuration.toJson() == runtime.currentFpgaStatus().value("configuration").toObject(),
@@ -1677,6 +1844,7 @@ int main(int argc,char **argv)
         fpgaAi8PageTest(FpgaSimulatorFirmware::SkySimulation);
         fpgaAi8PageTest(FpgaSimulatorFirmware::SkySimulation, Ai8Startup::DirectSimulation);
         fpgaAi8PageTest(FpgaSimulatorFirmware::SkySimulation, Ai8Startup::SavedRelaySimulation);
+        skySimulationNativeAdc1To1Test();
         fpgaAutoSaveTest();
         firstStartFpgaTest();
         directStandbyTest();

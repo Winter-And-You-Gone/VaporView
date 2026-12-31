@@ -2,6 +2,7 @@
 #include "plot_axis_checks.h"
 #include "shared/theme/PlotAxis.h"
 #include "FpgaDeviceController.h"
+#include "FpgaExtensions.h"
 #include "FpgaVlp1.h"
 #include "FpgaHarmonics.h"
 #include <QtEndian>
@@ -1412,8 +1413,20 @@ int main(int argc,char **argv) {
         wait([&]{return !page.uiTestBusy()&&(request.value("op")!="connect"||page.uiTestReady());},"UI operation waits for actual command responses and readback");
         if(request.value("op")!="disconnect")require(wireCommands>before,"UI operation traverses real VLP1 wire commands");
     };
+    quint32 capabilities = 0;
+    QObject::connect(simulation, &VaporView::Ground::Devices::FpgaDeviceController::capabilitiesUpdated,
+                     &page, [&](quint32 bits) { capabilities = bits; });
     operation({{"op","connect"}});
     require(page.uiTestReady(),"UI test completes the real controller handshake");
+    const auto& ids = page.uiTestHardwareValues();
+    require((capabilities & VaporView::FpgaExtensions::DliaNative) && ids.value(0x4000) == 0x00200102 &&
+            ids.value(0x4100) == 0x00210102 && ids.value(0x3000) == 0x00120106 && ids.value(0x3100) == 0x00130106,
+            "UI simulator advertises native DLIA, independent ADC 1.2 and DAC 1.6");
+    FpgaControlConfig native;
+    native.dlia[0].outputRateHz = native.dlia[1].outputRateHz = 0;
+    operation({{"op","configure"},{"section","dlia"},{"configuration",native.toJson()}});
+    require(ids.contains(0x501c) && ids.contains(0x511c) && !ids.value(0x501c) && !ids.value(0x511c),
+            "UI simulator accepts ADC 1:1 on both DLIA channels");
     FpgaControlConfig wireConfig;wireConfig.backend="simulator";page.setConfiguration(wireConfig);
     operation({{"op","configure"},{"section","all"},{"configuration",wireConfig.toJson()}});
     for(quint32 base:{0x2000u,0x3000u,0x4000u,0x5000u,0x6000u,0x6100u,0x6200u,0x6300u,0x6400u,0x6500u,0x6600u})

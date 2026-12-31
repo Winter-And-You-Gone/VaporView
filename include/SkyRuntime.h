@@ -175,12 +175,13 @@ private:
     QTimer navigation_status_timer_;
     QTimer fpga_link_status_timer_;
     QByteArray fpga_link_status_pending_;
-    qint64 fpga_link_status_sent_ms_ = -1000;
+    qint64 fpga_link_status_sent_ms_ = -3000;
     QJsonObject fpga_link_control_state_;
     QHash<quint8, qint64> observation_preview_ms_;
     void resetLinkThrottleState();
     struct TcpSensorState { qint64 sentMs = 0; int validity = 0; };
     QHash<quint16, TcpSensorState> tcp_sensor_states_;
+    QHash<quint16, qint64> tcp_preview_congested_ms_;
     qint64 tcp_backpressure_log_ms_ = -5000;
     qint64 tcp_backpressure_dropped_frames_ = 0;
     qint64 tcp_backpressure_dropped_bytes_ = 0;

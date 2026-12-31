@@ -2536,7 +2536,7 @@ void FpgaControlPage::setUiTestState(bool enabled, bool dataStalled, bool partia
         simulation_.savedUsb=usbDiscovery_;simulation_.savedUsbRemote=usbRemote_;simulation_.savedUsbAvailable=usbHostAvailable_;
         const auto firmware=property("fpgaHistoricalExtensionsFixture").toBool()
             ? VaporView::Ground::Devices::FpgaSimulatorFirmware::HistoricalExtensions
-            : VaporView::Ground::Devices::FpgaSimulatorFirmware::SosPps;
+            : VaporView::Ground::Devices::FpgaSimulatorFirmware::IndependentAdc;
         auto transport=VaporView::Ground::Devices::makeFpgaUsbSimulator(nullptr,
             VaporView::Ground::Devices::FpgaSimulatorStartup::Idle,firmware);
         const auto discovery=transport->discoverDevices();

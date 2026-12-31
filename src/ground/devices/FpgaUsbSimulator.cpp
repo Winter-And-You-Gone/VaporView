@@ -168,7 +168,7 @@ class Simulator final : public FpgaUsbSimulator
 public:
     Simulator(QObject *parent, FpgaSimulatorStartup startup, FpgaSimulatorFirmware firmware, FpgaSimulatorDataMode mode)
         : FpgaUsbSimulator(parent), startup_(startup), mode_(mode), ai8Parameters_(firmware == FpgaSimulatorFirmware::HistoricalExtensions || firmware == FpgaSimulatorFirmware::SkySimulation),
-          independentAdc_(firmware==FpgaSimulatorFirmware::IndependentAdc),
+          independentAdc_(firmware == FpgaSimulatorFirmware::IndependentAdc || firmware == FpgaSimulatorFirmware::SkySimulation),
           hcd2Scan_(firmware == FpgaSimulatorFirmware::SkySimulation || firmware == FpgaSimulatorFirmware::Hcd2Ai8Scan || firmware == FpgaSimulatorFirmware::Rd105Integrated || firmware==FpgaSimulatorFirmware::SosPps || independentAdc_ || firmware==FpgaSimulatorFirmware::SerialDac),
           rd105_(ai8Parameters_ || firmware == FpgaSimulatorFirmware::Rd105Integrated || firmware==FpgaSimulatorFirmware::SosPps || independentAdc_ || firmware==FpgaSimulatorFirmware::SerialDac),
           sosPps_(firmware==FpgaSimulatorFirmware::SosPps || independentAdc_ || firmware==FpgaSimulatorFirmware::SerialDac || firmware==FpgaSimulatorFirmware::SkySimulation),
@@ -185,7 +185,7 @@ public:
     }
     void close() override
     {
-        opened_ = false; incoming_.clear(); parser_ = FpgaVlp1::StreamParser{};
+        opened_ = false; incoming_.clear(); incomingOffset_ = 0; parser_ = FpgaVlp1::StreamParser{};
         diagnostic_ = {}; publishState(FpgaUsbTransportState::Offline);
     }
     bool isOpen() const override { return opened_; }
@@ -223,12 +223,22 @@ public:
         const auto elapsed = clock_.elapsed();
         completeExtensions(elapsed);
         updateBoard(elapsed);
-        if (elapsed - lastCycleMs_ >= 100 && incoming_.size() < 1024 * 1024) {
+        if (elapsed - lastCycleMs_ >= 100 && incoming_.size() - incomingOffset_ < 1024 * 1024) {
             lastCycleMs_ = elapsed; generate(elapsed);
         }
         // Deliberately split both headers and payloads across read calls.
-        const auto count = std::min({maximum, qint64(incoming_.size()), qint64(503)});
-        out = incoming_.left(count); incoming_.remove(0, count); diagnostic_.bytesRead += count;
+        const qint64 available = incoming_.size() - incomingOffset_;
+        const auto count = std::min({maximum, available, qint64(503)});
+        out = QByteArray(incoming_.constData() + incomingOffset_, count);
+        incomingOffset_ += count;
+        if (incomingOffset_ >= incoming_.size()) {
+            incoming_.clear();
+            incomingOffset_ = 0;
+        } else if (incomingOffset_ >= 65536) {
+            incoming_.remove(0, incomingOffset_);
+            incomingOffset_ = 0;
+        }
+        diagnostic_.bytesRead += count;
         return count;
     }
     qint64 write(const QByteArray &bytes) override
@@ -1270,6 +1280,7 @@ private:
     QMap<quint32,quint32> regs_;
     QMap<quint16,qint64> lastSensorMs_;
     QByteArray incoming_;
+    qsizetype incomingOffset_ = 0;
     QElapsedTimer clock_;
     qint64 lastCycleMs_ = 0;
     double cabinC_=32.8;

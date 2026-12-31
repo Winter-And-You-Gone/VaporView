@@ -215,6 +215,60 @@ int main(int argc, char **argv)
         preview.unsigned32Samples.size()==63 && preview.unsigned32Samples[0]==0xffffffffu && preview.pointBytes.size()==63*4,
         "bounded preview preserves native unsigned codes and original coordinates");
     FpgaWave::CompletedStream encodedAgain;
+    {
+        FpgaWave::CompletedStream result;
+        const auto legacy = encodeWaveformPreview(wave);
+        require(parseWaveformPreview(thinWaveformPreviewPayload(legacy, 256), result) &&
+                result.previewStride == 4 && result.unsigned32Samples.size() == 250 &&
+                result.unsigned32Samples[1] == wave.unsigned32Samples[4], "thin legacy point arrays");
+        auto legacyAdc = QJsonDocument::fromJson(legacy).object();
+        legacyAdc["bytes_per_point"] = 8;
+        require(thinWaveformPreviewPayload(QJsonDocument(legacyAdc).toJson(), 256).isEmpty(),
+                "reject eight-byte legacy ADC samples");
+        const auto small = encodeWaveformPreview(preview);
+        require(thinWaveformPreviewPayload(small, 256) == small &&
+                parseWaveformPreview(thinWaveformPreviewPayload(small, 256, 1000), result) &&
+                result.pointBytes == preview.pointBytes && result.previewIntervalMs == 1000,
+                "small previews preserve bytes and allow interval-only changes");
+        auto packed = preview;
+        packed.totalPoints = 19974;
+        packed.previewStride = 5;
+        for (int source : {0x20, 0x30}) {
+            packed.source = source;
+            packed.message = source == 0x20 ? 0x1000 : 0x1001;
+            packed.format = 0;
+            packed.bytesPerPoint = source == 0x20 ? 4 : 8;
+            packed.pointBytes = QByteArray(4096 * packed.bytesPerPoint, 0);
+            require(thinWaveformPreviewPayload(encodeWaveformPreview(packed), 256).isEmpty(),
+                    "reject out-of-bounds samples before thinning");
+            packed.pointBytes.resize(3995 * packed.bytesPerPoint);
+            packed.pointBytes[16 * packed.bytesPerPoint] = 42;
+            quint16 actual = 0;
+            const auto thin = thinWaveformPreviewPayload(encodeWaveformPreview(packed), 256, 1000, &actual);
+            require(actual == source && parseWaveformPreview(thin, result) && result.previewStride == 80 &&
+                    result.previewIntervalMs == 1000 && result.pointBytes.at(packed.bytesPerPoint) == 42,
+                    "packed native preview retains source and every sixteenth sample");
+            const auto count = result.pointBytes.size() / result.bytesPerPoint;
+            require(count == 250 && (count - 1) * result.previewStride < result.totalPoints,
+                    "thinned samples stay within the original cycle");
+        }
+        packed.format = 1;
+        require(thinWaveformPreviewPayload(encodeWaveformPreview(packed), 256).isEmpty(),
+                "reject eight-byte packed DLIA format 1 samples");
+        packed.source = 0x20;
+        require(thinWaveformPreviewPayload(encodeWaveformPreview(packed), 256).isEmpty(), "reject eight-byte ADC samples");
+        auto bad = QJsonDocument::fromJson(small).object();
+        const auto invalid = [&] { return thinWaveformPreviewPayload(QJsonDocument(bad).toJson(), 2, 1000).isEmpty(); };
+        bad["interval_ms"] = 0; require(invalid(), "reject zero interval before applying minimum");
+        bad["interval_ms"] = "bad"; require(invalid(), "reject nonnumeric interval");
+        bad.remove("interval_ms");
+        require(thinWaveformPreviewPayload("bad", 1).isEmpty() && thinWaveformPreviewPayload(small, 0).isEmpty(),
+                "reject invalid JSON and point budgets");
+        bad["source"] = 1; require(invalid(), "reject invalid preview source");
+        bad["source"] = 0x20; bad["stride"] = 4294967295.0; require(invalid(), "reject stride overflow");
+        bad["stride"] = 1; bad["points"] = QJsonArray{1}; require(invalid(), "reject mixed point formats");
+        bad.remove("points"); bad["points_le"] = "!!!!"; require(invalid(), "reject malformed base64");
+    }
     require(parseWaveformPreview(encodeWaveformPreview(preview),encodedAgain) &&
         encodedAgain.previewStride==16 && encodedAgain.totalPoints==1000 &&
         encodedAgain.unsigned32Samples==preview.unsigned32Samples && encodedAgain.rate==preview.rate,

@@ -566,6 +566,63 @@ QByteArray encodeWaveformPreview(const FpgaWave::CompletedStream& stream)
     else object["points"] = waveformPreviewPoints(s);
     return bytes(object);
 }
+QByteArray thinWaveformPreviewPayload(const QByteArray& payload, int maxPoints, int minIntervalMs, quint16 *sourceOut)
+{
+    QJsonObject o;
+    if (maxPoints < 1 || !document(payload, o) || !integer(o.value("source"), 0, 65535) ||
+        !integer(o.value("format"), 0, 2) || !integer(o.value("bytes_per_point"), 4, 24) ||
+        !integer(o.value("stride"), 1) || !integer(o.value("original_points"), 1, 1 << 20) ||
+        (o.contains("interval_ms") && !integer(o.value("interval_ms"), 1, 10000))) return {};
+    const int source = o.value("source").toInt();
+    if (source != 0x20 && source != 0x21 && source != 0x30 && source != 0x31) return {};
+    const bool adc = source == 0x20 || source == 0x21;
+    const int format = o.value("format").toInt();
+    const int expectedWidth = adc ? (format <= 1 ? 4 : 0) : (format == 0 ? 8 : format == 1 ? 16 : format == 2 ? 24 : 0);
+    const int width = o.value("bytes_per_point").toInt();
+    if (!expectedWidth || width != expectedWidth) return {};
+    const bool packed = o.contains("points_le");
+    const auto points = o.value("points").toArray();
+    QByteArray raw;
+    int count = int(points.size());
+    if (packed) {
+        if (!o.value("points_le").isString() || o.contains("points")) return {};
+        const auto encoded = o.value("points_le").toString();
+        if (encoded.size() > ((kMaxPreviewPoints * width + 2) / 3) * 4) return {};
+        auto decoded = QByteArray::fromBase64Encoding(encoded.toLatin1(), QByteArray::AbortOnBase64DecodingErrors);
+        if (!decoded || decoded.decoded.size() % width) return {};
+        raw = std::move(decoded.decoded);
+        count = int(raw.size() / width);
+    } else if (!o.value("points").isArray()) return {};
+    if (count < 1 || count > kMaxPreviewPoints) return {};
+    const quint64 stride = o.value("stride").toInteger();
+    const quint64 total = o.value("original_points").toInt();
+    if (quint64(count - 1) * stride >= total) return {};
+    bool changed = count > maxPoints;
+    if (changed) {
+        const int step = (count + maxPoints - 1) / maxPoints;
+        if (stride * step > UINT32_MAX) return {};
+        QByteArray samples;
+        QJsonArray values;
+        for (int i = 0; i < count; i += step) {
+            if (packed) samples.append(raw.constData() + i * width, width);
+            else values.append(points.at(i));
+        }
+        o["stride"] = qint64(stride * step);
+        if (packed) o["points_le"] = QString::fromLatin1(samples.toBase64());
+        else o["points"] = values;
+    }
+    if (minIntervalMs > 0) {
+        const int existing = o.contains("interval_ms") ? o.value("interval_ms").toInt() : 0;
+        const int interval = qBound(1, qMax(existing, minIntervalMs), 10000);
+        if (!o.contains("interval_ms") || existing != interval) {
+            o["interval_ms"] = interval;
+            changed = true;
+        }
+    }
+    if (sourceOut) *sourceOut = quint16(source);
+    return changed ? bytes(o) : payload;
+}
+
 bool parseWaveformPreview(const QByteArray& payload, FpgaWave::CompletedStream& stream)
 {
     QJsonObject o; quint64 tick;
