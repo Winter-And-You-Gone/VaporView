@@ -8,7 +8,7 @@
 #  endif
 #  include <windows.h>
 #  include <CyAPI.h>
-#  include "FpgaCyReadQueue.h"
+#  include "FpgaCyReadPump.h"
 #  include <QWinEventNotifier>
 #endif
 
@@ -20,9 +20,8 @@ struct FpgaCyApiTransport::Impl
     std::unique_ptr<CCyUSBDevice> device;
     CCyUSBEndPoint *in = nullptr;
     CCyUSBEndPoint *out = nullptr;
-    FpgaCyReadQueue<CCyUSBEndPoint> reads;
+    FpgaCyReadPump<CCyUSBEndPoint> pump;
     std::unique_ptr<QWinEventNotifier> inputNotifier;
-    bool inputKickQueued = false;
 #endif
 };
 
@@ -97,7 +96,9 @@ bool FpgaCyApiTransport::open(const QString &locator)
     diagnostic_.fields.insert(QStringLiteral("diagnostic_b0"), QString::fromLatin1(b0.toHex()));
     diagnostic_.state = FpgaUsbTransportState::Open;
     diagnostic_.detail = QStringLiteral("GP01 FX3 Cypress CyAPI open");
-    impl_->inputNotifier = std::make_unique<QWinEventNotifier>();
+    QString error;
+    if (!impl_->pump.start(*impl_->in, error)) return fail(error);
+    impl_->inputNotifier = std::make_unique<QWinEventNotifier>(impl_->pump.readyEvent());
     connect(impl_->inputNotifier.get(), &QWinEventNotifier::activated, this, [this] {
         impl_->inputNotifier->setEnabled(false);
         emit inputReady();
@@ -114,8 +115,7 @@ void FpgaCyApiTransport::close()
 #if defined(Q_OS_WIN) && defined(VAPORVIEW_HAS_CYAPI)
     if (impl_->inputNotifier) impl_->inputNotifier->setEnabled(false);
     impl_->inputNotifier.reset();
-    impl_->inputKickQueued = false;
-    if (impl_->in) impl_->reads.close(*impl_->in);
+    impl_->pump.stop();
     if (impl_->device) impl_->device->Close();
     impl_->device.reset();
     impl_->in = nullptr;
@@ -142,7 +142,7 @@ bool FpgaCyApiTransport::supportsInputReadyNotification() const
 void FpgaCyApiTransport::waitForInput(int milliseconds)
 {
 #if defined(Q_OS_WIN) && defined(VAPORVIEW_HAS_CYAPI)
-    impl_->reads.waitForHead(DWORD(qMax(0, milliseconds)));
+    if (auto event = impl_->pump.readyEvent()) WaitForSingleObject(event, DWORD(qMax(0, milliseconds)));
 #else
     Q_UNUSED(milliseconds);
 #endif
@@ -157,7 +157,7 @@ qint64 FpgaCyApiTransport::read(QByteArray &destination, qint64 maxBytes)
     auto& notifier = *impl_->inputNotifier;
     if (notifier.isEnabled()) notifier.setEnabled(false);
     QString error;
-    if (!impl_->reads.read(*impl_->in, destination, LONG(maxBytes), error)) {
+    if (!impl_->pump.take(destination, int(maxBytes), error)) {
         fail(error);
         return -1;
     }
@@ -165,16 +165,10 @@ qint64 FpgaCyApiTransport::read(QByteArray &destination, qint64 maxBytes)
     diagnostic_.bytesRead += quint64(length);
     if (length) {
         emit bytesReceived(destination);
-    } else if (const auto event = impl_->reads.pendingHeadEvent()) {
-        if (notifier.handle() != event) notifier.setHandle(event);
+    } else {
+        // The session keeps draining until empty, including across its batch budget.
+        // The manual-reset event retains data arriving between take() and rearming.
         notifier.setEnabled(true);
-    } else if (!impl_->inputKickQueued) {
-        // A zero-length completion can leave a synchronously completed head.
-        impl_->inputKickQueued = true;
-        QMetaObject::invokeMethod(&notifier, [this] {
-            impl_->inputKickQueued = false;
-            emit inputReady();
-        }, Qt::QueuedConnection);
     }
     return length;
 #else
@@ -213,12 +207,14 @@ FpgaUsbDiagnostic FpgaCyApiTransport::diagnostic() const
 {
     auto result=diagnostic_;
 #if defined(Q_OS_WIN) && defined(VAPORVIEW_HAS_CYAPI)
-    const auto &t=impl_->reads.timing;
+    const auto stats = impl_->pump.stats();
+    const auto &t=stats.timing;
     if (t.retries) result.fields.insert(QStringLiteral("cancelled_read_retries"),t.retries);
     if(t.reads)result.fields.insert(QStringLiteral("bulk_in_timing"), QVariantMap{
-        {"queue_depth",impl_->reads.Depth},{"reads",t.reads},{"bytes",t.bytes},{"rearm_us",t.rearmNs/1000},{"pending_us",t.pendingNs/1000},
+        {"queue_depth",FpgaCyReadQueue<CCyUSBEndPoint>::Depth},{"reads",t.reads},{"bytes",t.bytes},{"rearm_us",t.rearmNs/1000},{"pending_us",t.pendingNs/1000},
         {"max_rearm_us",t.maxRearmNs/1000},{"max_pending_us",t.maxPendingNs/1000},
-        {"recent_max_finish_gap_us",impl_->reads.recentFinishGapUs()}});
+        {"recent_max_finish_gap_us",stats.recentFinishGapUs},{"buffer_capacity_bytes",impl_->pump.capacity},
+        {"buffered_bytes",stats.buffered},{"buffer_peak_bytes",stats.highWater},{"buffer_full_waits",stats.fullWaits}});
 #endif
     return result;
 }

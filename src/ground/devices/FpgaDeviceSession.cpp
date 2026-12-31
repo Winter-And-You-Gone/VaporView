@@ -189,6 +189,8 @@ QVariantMap FpgaDeviceSession::receiveTiming() const
             {"max_data_gap_us", qMax(total.gap, now - qMax<qint64>(lastDataUs_, 0))},
             {"max_ingest_us", total.ingest}};
     const auto bulk = transport_->diagnostic().fields.value("bulk_in_timing").toMap();
+    for (const auto key : {"buffer_capacity_bytes", "buffered_bytes", "buffer_peak_bytes", "buffer_full_waits"})
+        if (bulk.contains(key)) result[key] = bulk.value(key);
     if (bulk.contains("recent_max_finish_gap_us")) result["max_finish_gap_us"] = bulk.value("recent_max_finish_gap_us");
     return result;
 }

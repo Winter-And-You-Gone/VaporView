@@ -202,6 +202,8 @@ private:
     bool appendSensorEnable(quint16 source, bool enable);
     bool enableUpload();
     void stopAndDrain();
+    void finishWaveDrain();
+    void inspectWaveCycle(const FpgaWave::CompletedStream& stream);
     void resetAcquisition();
     void recoverConnection(std::optional<int> tec103StartupPorts);
     void flushDropSummary();
@@ -306,7 +308,9 @@ private:
     const quint16 virtualTcpPort_;
     bool injected_ = false, ready_ = false, busy_ = false, replaying_ = false;
     bool wmsApplied_ = false;
-    bool drainWaveforms_ = false, backgroundRefresh_ = false, recoveringConnection_ = false, connectionRecoveryFailed_ = false;
+    QSet<quint16> drainingSources_, reportedTails_;
+    QMap<quint16, quint32> lastWaveCycle_;
+    bool backgroundRefresh_ = false, recoveringConnection_ = false, connectionRecoveryFailed_ = false;
     bool statusRefresh_ = false;
     QString operation_, detail_, installedBackend_;
     bool recordingRawRequired_ = false, recordingOwnsRaw_ = false, recordingRawRetry_ = false;

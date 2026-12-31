@@ -1288,6 +1288,53 @@ void independentAndAcquisition(){
     require(fifoRead,"stop observes drained ADC FIFO before disabling DLIA");
     for(const auto &c:f.transport->writes())require(!inPage(c.address,0x2000)&&!inPage(c.address,0x3000)&&c.address!=4,"stop preserves WMS, DAC and global enable");
 }
+void waveCycleDiagnostics()
+{
+    Fixture f;
+    f.transport->regs[0x2010]=f.transport->regs[0x2110]=100000;
+    f.connect();
+    auto* session=f.controller.findChild<FpgaDeviceSession*>();
+    QVector<LogRecord> events;
+    QObject::connect(&f.controller,&FpgaDeviceController::logRecordGenerated,&f.controller,[&](const LogRecord& r){
+        if (r.fields.value("event")=="fpga_wave_cycle") events.append(r);
+    });
+    auto push=[&](quint16 source, quint32 cycle, quint32 flags, bool fragment=false){
+        std::vector<std::uint8_t> payload;
+        append16(payload,2); append16(payload,0); append32(payload,1000000);
+        append32(payload,fragment ? 10000 : 2); append16(payload,0); append16(payload,fragment ? 2 : 1);
+        for (auto value : {0,2,8,0,11,12,13,14}) append32(payload,value);
+        auto wire=FpgaVlp1::buildFrame(FpgaVlp1::FrameType::Data,cycle,source,0x1001,payload,true,flags,quint64(cycle)+1,cycle);
+        session->ingestReplayBytes(QByteArray(reinterpret_cast<const char*>(wire.data()),wire.size()));
+    };
+    push(0x30,0xffffffff,3); push(0x30,0,3); push(0x31,17,3);
+    require(events.isEmpty(),"cycle wrap and independent lanes do not report loss");
+    push(0x30,3,3);
+    require(events.size()==1 && events.last().level==LogLevel::Warning && events.last().fields.value("skipped_ids")==2
+            && events.last().fields.value("complete").toBool(),"jump warns without invalidating current good cycle");
+    f.controller.setAcquisition(false);
+    push(0x30,4,0x23);
+    const auto tail=events.last();
+    require(tail.level==LogLevel::Info && tail.fields.value("stop_tail").toBool() && !tail.fields.value("complete").toBool()
+            && tail.fields.value("declared_points")==2 && tail.fields.value("expected_points")==10000
+            && tail.fields.value("shortfall_points")==9998 && tail.fields.value("missing_points")==0,
+            "firmware stop tail reports nominal deficit separately from transport gaps");
+    push(0x31,18,0x2b);
+    require(events.last().level==LogLevel::Warning && events.last().fields.value("overflow").toBool(),
+            "overflow during stop is never downgraded");
+    push(0x31,19,0x23,true);
+    f.finish();
+    require(events.last().level==LogLevel::Warning && events.last().fields.value("continuity_error").toBool()
+            && events.last().fields.value("missing_points")==9998 && events.last().fields.value("received_points")==2,
+            "missing fragments at explicit drain remain warnings");
+    const auto before=events.size();
+    push(0x30,200,3);
+    require(events.size()==before,"restart resets continuity watermark");
+    f.controller.setRawEnabled(false);
+    push(0x30,201,0x23);
+    require(events.size()==before+1 && events.last().level==LogLevel::Warning && !events.last().fields.value("draining").toBool(),
+            "RAW-only stop does not mask DLIA faults");
+    f.finish();
+}
 void restartClearsDliaState(){
     Fixture f;f.connect();
     f.transport->regs[0x501c]=20000;f.transport->regs[0x511c]=10000;
@@ -1628,5 +1675,5 @@ int main(int argc,char **argv){
         }
         std::puts("hardware controller connect/idle/reconnect probe passed");return 0;
     }
-    localAcquisitionHandoff();guardedRangefinder();dliaFaultEvidence();connectionEventTimeFilter();currentFirmwareSafety();motorPresets();motorRejectionOwnership();advancedDataPaths();connectionResultLogs();sensorRates();ai8ScanPresentation();connectionAndVersions();connectionRecovery();automaticUtcAnchor();utcHoldover();backgroundRefresh();commandTimeoutAttribution();independentAndAcquisition();restartClearsDliaState();configurationAndFailure();scopedConfiguration();dacChannelParity();rawAndBusy();temperature();sensorUploadAndFailure();ai8DisabledConfiguration();ptbHistoricalErrorRecovery();threadCleanup();std::puts("FPGA controller tests passed");return 0;
+    localAcquisitionHandoff();guardedRangefinder();dliaFaultEvidence();connectionEventTimeFilter();currentFirmwareSafety();motorPresets();motorRejectionOwnership();advancedDataPaths();connectionResultLogs();sensorRates();ai8ScanPresentation();connectionAndVersions();connectionRecovery();automaticUtcAnchor();utcHoldover();backgroundRefresh();commandTimeoutAttribution();independentAndAcquisition();waveCycleDiagnostics();restartClearsDliaState();configurationAndFailure();scopedConfiguration();dacChannelParity();rawAndBusy();temperature();sensorUploadAndFailure();ai8DisabledConfiguration();ptbHistoricalErrorRecovery();threadCleanup();std::puts("FPGA controller tests passed");return 0;
 }

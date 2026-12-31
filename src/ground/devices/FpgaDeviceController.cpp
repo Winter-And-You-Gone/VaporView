@@ -307,9 +307,7 @@ void FpgaDeviceController::installSession(std::unique_ptr<FpgaUsbTransport> tran
             }
             if (!replaying_ && (stream.source == 0x20 || stream.source == 0x21)) emit adcCycleReady(nowUs(), completed);
             latestWaves_[stream.source] = std::move(completed);
-            if (!stream.complete) report(QStringLiteral("source %1 cycle %2：周期不完整，本周期特征标记为无效。")
-                .arg(hex(stream.source)).arg(stream.cycleId), LogLevel::Warning,
-                VAPORVIEW_LOG_FILE, VAPORVIEW_LOG_FUNCTION, VAPORVIEW_LOG_LINE, false);
+            inspectWaveCycle(stream);
         });
     connect(session_, &FpgaDeviceSession::rawFrameReceived, this,
         [this](quint32, quint16 source, quint16 msg, const QByteArray& bytes) {
@@ -323,6 +321,88 @@ void FpgaDeviceController::installSession(std::unique_ptr<FpgaUsbTransport> tran
         [this](const QByteArray& bytes) { if (!replaying_) emit rawUsbBytes(nowUs(), bytes); });
     connect(session_, &FpgaDeviceSession::commandSent, this,
         [this](const QByteArray& bytes) { if (!replaying_) emit rawCommand(nowUs(), bytes); });
+}
+
+void FpgaDeviceController::inspectWaveCycle(const FpgaWave::CompletedStream& stream)
+{
+    const auto source = stream.source;
+    const auto cycle = stream.cycleId;
+    quint32 skipped = 0;
+    if (!replaying_) {
+        auto last = lastWaveCycle_.find(source);
+        if (last == lastWaveCycle_.end()) lastWaveCycle_.insert(source, cycle);
+        else {
+            // A delayed expired group must not move the watermark backwards. Unsigned
+            // subtraction also keeps ffffffff -> 0 contiguous across counter wrap.
+            const quint32 delta = cycle - last.value();
+            if (delta && delta < 0x80000000u) {
+                skipped = delta - 1;
+                last.value() = cycle;
+            }
+        }
+    }
+    if (stream.complete && !skipped) return;
+
+    // Only downgrade an explicitly short, otherwise intact firmware tail. A missing
+    // fragment (including a host flush), overflow or jump is never a normal stop.
+    const bool draining = drainingSources_.contains(source);
+    const bool tail = draining && !reportedTails_.contains(source) && (stream.flags & 0x20u)
+        && stream.partial && !stream.overflow && !stream.continuityError && !skipped;
+    if (tail) reportedTails_.insert(source);
+
+    // The assembler returns spans sorted by first point. Don't count overlaps twice.
+    quint32 received = 0, end = 0;
+    for (qsizetype i = 0; i < stream.fragmentFirstPoints.size(); ++i) {
+        const auto start = stream.fragmentFirstPoints[i];
+        const auto next = start + stream.fragmentPointCounts[i];
+        if (next > end) received += next - qMax(end, start);
+        end = qMax(end, next);
+    }
+    const auto missing = stream.totalPoints - qMin(received, stream.totalPoints);
+    const bool dlia = source == 0x30 || source == 0x31;
+    const int channel = source & 1;
+    const auto offset = channel * 0x100;
+    const auto scan = registers_.value(0x2010 + offset);
+    const auto factor = dlia ? registers_.value(0x5050 + offset) : 1u;
+    const auto configured = registers_.value(0x401c + offset);
+    // The FPGA reports the emitted length, not necessarily a full scan. Keep a
+    // nominal length distinct from the exact coverage of this transfer.
+    const quint64 rate = quint64(stream.rate) * 1000;
+    const quint64 nominal = configured && factor ? configured / factor
+        : scan && rate % scan == 0 ? rate / scan : 0;
+    QStringList reasons;
+    if (tail) reasons << QStringLiteral("正常停采尾周期");
+    if (skipped) reasons << QStringLiteral("周期号跳变，跨过 %1 个周期号").arg(skipped);
+    if (stream.overflow) reasons << QStringLiteral("FPGA 溢出");
+    if (!tail && (stream.flags & 0x20u)) reasons << QStringLiteral("FPGA 标记部分周期");
+    if (missing) reasons << QStringLiteral("分片覆盖不全");
+    if (stream.continuityError) reasons << QStringLiteral("分片连续性异常");
+    LogRecord record;
+    record.source = QStringLiteral("Ground");
+    record.category = QStringLiteral("device.fpga");
+    record.level = tail ? LogLevel::Info : LogLevel::Warning;
+    record.message = QStringLiteral("%1 nm %2 source %3 cycle %4：%5；实收 %6 / 帧声明 %7 点，帧内缺 %8 点")
+        .arg(channel ? 816 : 1368).arg(dlia ? QStringLiteral("H1/H2") : QStringLiteral("ADC"))
+        .arg(hex(source)).arg(cycle).arg(reasons.join(QStringLiteral("、")))
+        .arg(received).arg(stream.totalPoints).arg(missing);
+    if (nominal) record.message += QStringLiteral("；整周期预计 %1 点，较预计少 %2 点")
+        .arg(nominal).arg(nominal > received ? nominal - received : 0);
+    record.message += QStringLiteral("；flags=%1").arg(hex(stream.flags));
+    if (!stream.complete) record.message += QStringLiteral("；周期不完整，本周期特征无效。");
+    record.fields = {{"event", "fpga_wave_cycle"}, {"source_id", source}, {"cycle_id", cycle},
+        {"tick", QString::number(stream.timestamp)}, {"flags", stream.flags}, {"complete", stream.complete},
+        {"stop_tail", tail}, {"draining", draining}, {"overflow", stream.overflow},
+        {"partial", stream.partial}, {"continuity_error", stream.continuityError}, {"skipped_ids", skipped},
+        {"declared_points", stream.totalPoints}, {"received_points", received}, {"missing_points", missing},
+        {"received_fragments", stream.fragmentFirstPoints.size()}, {"reasons", reasons},
+        {"ui_visibility", tail ? "details" : "attention"}};
+    if (nominal) {
+        record.fields["expected_points"] = nominal;
+        record.fields["shortfall_points"] = nominal > received ? nominal - received : 0;
+    }
+    if (!tail && !replaying_) record.fields["receive_timing"] = session_->receiveTiming();
+    LogService::addCallLocation(record, VAPORVIEW_LOG_FILE, VAPORVIEW_LOG_FUNCTION, VAPORVIEW_LOG_LINE);
+    emit logRecordGenerated(record);
 }
 
 void FpgaDeviceController::publishManagementEvent(const QJsonObject& event)
@@ -480,6 +560,10 @@ void FpgaDeviceController::flushDropSummary()
         const auto ms = [this](const char* key) { return QString::number(dropReceiveTiming_.value(key).toDouble()/1000, 'f', 2); };
         parts.append(QStringLiteral("首次检测前主机最大间隔/耗时(ms)：收数 %1，调度 %2，读取 %3，解析分发 %4")
             .arg(ms("max_data_gap_us"), ms("max_service_idle_us"), ms("max_read_us"), ms("max_ingest_us")));
+        if (dropReceiveTiming_.contains("buffer_peak_bytes"))
+            parts.last() += QStringLiteral("，USB 缓冲当前/峰值 %1/%2 字节，累计满缓冲等待 %3 次")
+                .arg(dropReceiveTiming_.value("buffered_bytes").toString(), dropReceiveTiming_.value("buffer_peak_bytes").toString(),
+                     dropReceiveTiming_.value("buffer_full_waits").toString());
         if (dropReceiveTiming_.contains("max_finish_gap_us"))
             parts.last() += QStringLiteral("，请求回收 %1").arg(ms("max_finish_gap_us"));
     }
@@ -709,7 +793,8 @@ QString FpgaDeviceController::disconnectForShutdown(const QString& logSource, bo
     flushPresentation();
     emit transportConnectionChanged(false);
     steps_.clear(); current_.reset(); pendingSequence_ = 0;
-    ready_ = busy_ = replaying_ = drainWaveforms_ = backgroundRefresh_ = recoveringConnection_ = connectionRecoveryFailed_ = false;
+    drainingSources_.clear(); reportedTails_.clear(); lastWaveCycle_.clear();
+    ready_ = busy_ = replaying_ = backgroundRefresh_ = recoveringConnection_ = connectionRecoveryFailed_ = false;
     wmsApplied_ = false;
     registers_.clear();management_={};emit managementUpdated(management_); adapter_.reset(); latestReadings_.clear(); latestWaves_.clear(); lastReadingMs_.clear();
     extensionRequest_={};extensionResult_={};tec103PollExchange_=false;emit capabilitiesUpdated(0);
@@ -831,7 +916,7 @@ void FpgaDeviceController::advance()
         const bool polling=std::exchange(tec103PollExchange_,false);
         const bool wasBackground=backgroundRefresh_;
         const bool statusRefresh=std::exchange(statusRefresh_,false);
-        if (drainWaveforms_) { session_->flushWaveforms(); flushPresentation(); drainWaveforms_ = false; }
+        if (!drainingSources_.isEmpty()) finishWaveDrain();
         if(recoveringConnection_) {
             finishDropBaseline();
             recoveringConnection_=false;
@@ -939,7 +1024,7 @@ void FpgaDeviceController::advance()
         current_.reset(); advance(); return;
     }
     if (s.kind==Kind::FinishRawStop) {
-        session_->flushWaveforms(0x20);session_->flushWaveforms(0x21);flushPresentation();
+        finishWaveDrain();
         report(QStringLiteral("RAW 已停止上传；实时波形显示已清空，ADC/DLIA 采集状态未改变。"),LogLevel::Info);
         current_.reset();advance();return;
     }
@@ -1091,7 +1176,8 @@ void FpgaDeviceController::fail(const QString& detail, bool operationScoped, boo
     operationConnections_.clear();
     if(recoveringConnection_) {ready_=false;recoveringConnection_=false;connectionRecoveryFailed_=true;}
     finishAi8BusPause();
-    steps_.clear(); current_.reset(); pendingSequence_=0; busy_=false; drainWaveforms_=false; backgroundRefresh_=false;
+    steps_.clear(); current_.reset(); pendingSequence_=0; busy_=false; backgroundRefresh_=false;
+    drainingSources_.clear(); reportedTails_.clear();
     // A confirmed MOVE rejection must not cancel the live owner's in-flight
     // heartbeat or lose its independent acknowledgement/timeout tracking.
     if (session_ && !preserveMotorOwner) session_->cancelQueuedCommands();
@@ -1581,9 +1667,20 @@ void FpgaDeviceController::startStatusRefresh(bool background)
     advance();
 }
 
+void FpgaDeviceController::finishWaveDrain()
+{
+    for (const auto source : std::as_const(drainingSources_)) {
+        session_->flushWaveforms(source);
+        lastWaveCycle_.remove(source);
+    }
+    drainingSources_.clear();
+    reportedTails_.clear();
+    flushPresentation();
+}
+
 void FpgaDeviceController::stopAndDrain()
 {
-    drainWaveforms_ = true;
+    callback([this] { drainingSources_ = {0x20, 0x21, 0x30, 0x31}; });
     // PPS must finish its DAC idle transaction and DLIA tail before stopping ADC.
     for(quint32 base:{0x2000u,0x2100u})if(registers_.value(base+0x84)==FpgaDliaSos::PpsApi && registers_.value(base+0x4c)==1) {
         write(base+4,0);verify(base+4,0);waitFor(base+0x54,2,0);
@@ -1592,6 +1689,8 @@ void FpgaDeviceController::stopAndDrain()
     for (quint32 b : {0x4000u,0x4100u}) { waitFor(b+8,0xd,0); waitFor(b+0x20,0xffffffff,0); }
     for (quint32 b : {0x5000u,0x5100u}) write(b+4,0);
     for (quint32 b : {0x5000u,0x5100u}) { waitFor(b+8,5,0); waitFor(b+0x3c,0xffffffff,0); }
+    // Finish the old stream before reset/restart, never flush a new live cycle.
+    callback([this] { finishWaveDrain(); });
 }
 
 void FpgaDeviceController::resetAcquisition()
@@ -2132,12 +2231,15 @@ bool FpgaDeviceController::transferAcquisition(bool restore, quint64 cookie)
     }
     const auto rawOther=registers_.value(0x50)&~3u;
     const auto stop=[&] {
+        drainingSources_ = {0x20, 0x21, 0x30, 0x31};
         bool ok=true;
         for (auto a:{0x403cu,0x413cu,0x50u,0x4004u,0x4104u}) ok=put(a,a==0x50?rawOther:0) && ok;
         for (auto b:{0x4000u,0x4100u}) ok=idle(b+8,13) && idle(b+0x20,~0u) && ok;
         for (auto a:{0x5004u,0x5104u}) ok=put(a,0) && ok;
         for (auto b:{0x5000u,0x5100u}) ok=idle(b+8,5) && idle(b+0x3c,~0u) && ok;
-        return ok && idle(0x7020,~0u) && idle(0x7024,~0u);
+        const bool drained = ok && idle(0x7020,~0u) && idle(0x7024,~0u);
+        finishWaveDrain();
+        return drained;
     };
     if (!restore) {
         QFile::remove(handoffPath_);
@@ -2721,7 +2823,8 @@ void FpgaDeviceController::executeOperation(const QJsonObject& request)
         const int channel=request.value("channel").toInt();const quint32 mask=1u<<(16+channel);
         if(request.value("enabled").toBool() && !enableUpload())return;
         command(request.value("enabled").toBool()?6:7,1,{0,mask,0,0});
-        if(!request.value("enabled").toBool())drainWaveforms_=true;
+        if (!request.value("enabled").toBool())
+            drainingSources_ = {quint16(0x20 + channel), quint16(0x30 + channel)};
     } else if(op=="sensor_action") {
         Step s;s.kind=Kind::Sensor;s.address=action;s.source=source;s.expected=value;steps_.push_back(s);
     } else if(op=="maintenance") {
@@ -2776,6 +2879,7 @@ void FpgaDeviceController::setRawEnabled(bool enable)
         return;
     }
     rawOperation_=enable;
+    if (!enable) drainingSources_ = {0x20, 0x21};
     if(enable) {write(0x0050,3);verify(0x0050,3);}
     for (quint32 b:{0x4000u,0x4100u}) { write(b+0x3c,enable?1:0); verify(b+0x3c,enable?1:0); }
     if(!enable) {

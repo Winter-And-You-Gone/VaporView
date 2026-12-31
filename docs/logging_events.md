@@ -16,6 +16,7 @@
 | Ground/SkyCore | device.fpga | sdfm300_shutdown | Info/Warning | 退出时核对 SDFM300 停止发送、接收关闭及新版 FPGA 停止待机状态；非测距仪物理停机应答。 | confirmed | | |
 | Ground/SkyCore | device.fpga | acquisition_shutdown | Info/Warning | 本地退出时停止采集并记录是否保存恢复标记。 | confirmed, saved |  |  |
 | Ground/SkyCore | device.fpga | fpga_connection_drop_baseline | Info | 连接前的生产丢弃累计及连接期间的增量。 | stream_drop_total, transition_management, transition_producer, source_deltas |  |  |
+| Ground/SkyCore | device.fpga | fpga_wave_cycle | Info/Warning | 停采尾周期仅作提示；溢出、分片异常及周期号跳变告警。帧内缺点与整周期预计差额分开统计。 | source_id, cycle_id, tick, flags, complete, stop_tail, draining, overflow, partial, continuity_error, skipped_ids, declared_points, received_points, missing_points, received_fragments, reasons | expected_points, shortfall_points, receive_timing, ui_visibility |  |
 | Ground/SkyCore | device.fpga | fpga_dlia_readback | Info | DLIA 告警后的饱和计数和周期丢弃回读。 | channel, error_tick, totals, deltas, frame_level, output_points | ui_visibility |  |
 | Ground/SkyCore | device.fpga | ai8_register_read_attempt | Info | AI-8 单次读取失败；write_verify 为真时仅补读确认，不重发写入。 | address, transport_error | operation, ready, busy, write_verify, ui_visibility |  |
 | AI-8 | device.fpga | ai8_write_verify_recovered | Info | 写入应答后验证通信异常，同一寄存器补读与目标原始值一致；整页结果另见参数操作日志。 | address, target_raw, actual_raw | ui_visibility |  |

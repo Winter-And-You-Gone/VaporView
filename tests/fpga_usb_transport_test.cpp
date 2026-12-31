@@ -15,7 +15,7 @@ static void require(bool v,const char *why) { if(!v) { std::cerr<<why<<'\n'; std
 #include <QTimer>
 #include <QWinEventNotifier>
 #include <qt_windows.h>
-#include "../src/ground/devices/FpgaCyReadQueue.h"
+#include "../src/ground/devices/FpgaCyReadPump.h"
 #include <algorithm>
 #include <cstring>
 #include <deque>
@@ -23,13 +23,14 @@ struct FakeIn {
     DWORD LastError=ERROR_IO_PENDING, TimeOut=5000, NtStatus=0, UsbdStatus=0;
     struct Transfer { PUCHAR data; OVERLAPPED* ov; LONG size; };
     std::deque<Transfer> posted;
-    int submitted=0, finished=0, aborted=0, reject=-1;
+    int submitted=0, finished=0, aborted=0, reject=-1, signalCount=0;
     bool cancel=false, zeroLength=false;
     PUCHAR BeginDataXfer(PUCHAR data,LONG size,OVERLAPPED* ov) {
         if (submitted==reject) return nullptr;
         require(WaitForSingleObject(ov->hEvent,0)==WAIT_TIMEOUT,"recycled event reset");
         posted.push_back({data,ov,size});
         memset(data,++submitted,size);
+        if (submitted<=signalCount) SetEvent(ov->hEvent);
         return data;
     }
     bool FinishDataXfer(PUCHAR data,LONG& length,OVERLAPPED* ov,PUCHAR context) {
@@ -108,6 +109,53 @@ static void pipelinedReads() {
     require(ep.aborted==1 && ep.finished==3 && ep.posted.empty(),"close after partial startup");
 }
 
+static void independentReadPump()
+{
+    FakeIn ep;
+    FpgaCyReadPump<FakeIn> pump;
+    QString error;
+    QByteArray data;
+    constexpr int packet = 16384;
+    ep.signalCount = pump.capacity / packet + 50;
+    require(pump.start(ep, error), "pump starts");
+    require(WaitForSingleObject(pump.readyEvent(), 3000)==WAIT_OBJECT_0, "pump signals without parser polling");
+    // Simulate a blocked parser: the producer can recycle far more than one USB queue.
+    QElapsedTimer timer; timer.start();
+    while (!pump.stats().fullWaits && timer.elapsed()<5000) Sleep(1);
+    const auto stats = pump.stats();
+    require(stats.buffered==pump.capacity && stats.fullWaits==1 && stats.timing.bytes==pump.capacity+packet,
+            "independent producer reaches bounded backpressure without a consumer");
+    QByteArray expected;
+    for (int i=1; i<=ep.signalCount; ++i) expected.append(QByteArray(packet, char(i)));
+    for (int offset=0; offset<expected.size(); offset+=int(data.size())) {
+        require(WaitForSingleObject(pump.readyEvent(), 2000)==WAIT_OBJECT_0, "buffer wakes consumer");
+        require(pump.take(data, 12123, error) && !data.isEmpty() && data==expected.mid(offset,data.size()),
+                "ring wraps and recovers all bytes exactly once after a stalled parser");
+    }
+    require(WaitForSingleObject(pump.readyEvent(), 0)==WAIT_TIMEOUT && pump.stats().buffered==0,
+            "drain rearms notification");
+    pump.stop();
+    require(ep.submitted==ep.finished && ep.posted.empty(), "shutdown cancels pending IN and joins worker");
+
+    ep={}; ep.signalCount=2; ep.reject=FpgaCyReadQueue<FakeIn>::Depth+1;
+    require(pump.start(ep,error), "restart before resubmit error");
+    require(WaitForSingleObject(pump.readyEvent(), 2000)==WAIT_OBJECT_0 && pump.take(data,packet,error)
+            && data==QByteArray(packet,1), "deliver preceding bytes before error");
+    require(WaitForSingleObject(pump.readyEvent(), 2000)==WAIT_OBJECT_0 && pump.take(data,packet,error)
+            && data==QByteArray(packet,2), "keep the successful completion even if its rearm fails");
+    require(WaitForSingleObject(pump.readyEvent(), 2000)==WAIT_OBJECT_0 && !pump.take(data,packet,error)
+            && error.contains("resubmit"), "propagate producer error and wake idle consumer");
+    pump.stop();
+    require(ep.submitted==ep.finished && ep.posted.empty(), "failed producer releases all requests");
+    ep={}; ep.signalCount=pump.capacity/packet+1;
+    require(pump.start(ep,error), "restart after error");
+    timer.restart();
+    while (!pump.stats().fullWaits && timer.elapsed()<5000) Sleep(1);
+    require(pump.stats().fullWaits==1, "producer waiting for space");
+    pump.stop();
+    require(ep.submitted==ep.finished && ep.posted.empty(), "stop wakes full queue without a consumer");
+}
+
 static void threadPowerPolicy()
 {
     using namespace VaporView::ThreadPowerPolicy;
@@ -176,6 +224,7 @@ int main(int argc,char **argv)
     }
 #ifdef Q_OS_WIN
     pipelinedReads();
+    independentReadPump();
     threadPowerPolicy();
 #endif
     auto replay=makeFpgaUsbReplayTransport(QByteArray::fromHex("0102030405060708"));
