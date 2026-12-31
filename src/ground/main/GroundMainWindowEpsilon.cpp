@@ -180,6 +180,12 @@ void MainWindow::onEpsilonSessionOperationFinished(
     }
 
     using Operation = VaporView::Ground::Devices::EpsilonOperation;
+    const bool ratesNeedRestart = result.operation == Operation::ConfigurePacketRates && result.success() &&
+        result.local_result.settings_snapshot.restart_required;
+    if (ratesNeedRestart)
+        statusText = state_->is_english_
+            ? QStringLiteral("EPSILON rates saved and verified. Restart the receiver outside acquisition and check live rates.")
+            : QStringLiteral("EPSILON 包频率已保存并读回。请在非采集期间重启接收机，核对【通信输出】中的实时频率。");
     const bool maintenanceOperation = result.operation == Operation::CalibrateLevel ||
         result.operation == Operation::CalibrateAccelerometer || result.operation == Operation::CalibrateGyroscope ||
         result.operation == Operation::CalibrateMagnetic2D || result.operation == Operation::CalibrateMagnetic3D;
@@ -294,7 +300,7 @@ void MainWindow::onEpsilonSessionOperationFinished(
                        {QStringLiteral("outcome"), outcomeName},
                        {QStringLiteral("command_error_code"),
                         commandErrorCodeIdentifier(result.error_code)},
-                       {QStringLiteral("ui_visibility"), result.success()
+                       {QStringLiteral("ui_visibility"), result.success() && !ratesNeedRestart
                             ? QStringLiteral("details") : QStringLiteral("attention")},
                        {QStringLiteral("details"), statusText}};
     if (!result.success())
@@ -307,7 +313,7 @@ void MainWindow::onEpsilonSessionOperationFinished(
                      QStringLiteral("device.navigation.command"),
                      result.success() ? QStringLiteral("epsilon_operation_completed")
                                       : QStringLiteral("epsilon_operation_failed"),
-                     result.success() ? (maintenanceOperation ? QStringLiteral("EPSILON 维护命令发送及保存阶段已结束，需重启验证实际校准效果。")
+                     ratesNeedRestart ? statusText : result.success() ? (maintenanceOperation ? QStringLiteral("EPSILON 维护命令发送及保存阶段已结束，需重启验证实际校准效果。")
                                                              : QStringLiteral("EPSILON 设备操作已完成。"))
                                       : QStringLiteral("EPSILON 设备操作失败。"),
                      fields);
@@ -725,7 +731,7 @@ void MainWindow::syncRtkConfigPageState()
                                              : QStringLiteral("无法发送天空端配置。"));
                     return;
                 }
-                state_->remote_rtcm_apply_completion_ = [this, draft, dirty, done = std::move(done)](QString error) {
+                state_->remote_config_apply_completion_ = [this, draft, dirty, done = std::move(done)](QString error) {
                     auto& current = state_->remote_config_session_;
                     current.desired = draft;
                     if (error.isEmpty()) current.desired.epsilon_rtcm = current.baseline.epsilon_rtcm;
@@ -1440,19 +1446,15 @@ void MainWindow::onConfigureEpsilonPacketRatesClicked()
         const int rateHz = combo ? combo->currentData().toInt() : defaultRates.at(option.packet_id);
         savedPacketRates[option.packet_id] = rateHz;
     }
-    const QString epsilonBaudText = isRemoteSkyMode()
-        ? QString::number(state_->remote_config_session_.desired.epsilon.baud_rate > 0
-              ? state_->remote_config_session_.desired.epsilon.baud_rate
-              : 921600)
-        : state_->local_device_config_.epsilon.baudText;
-    if (!validateEpsilonPacketBandwidth(savedPacketRates, epsilonBaudText, true))
-    {
-        return;
-    }
-    if (remoteTarget)
+    if (remoteTarget || isFpgaRelayPath())
     {
         setDeviceConfigEpsilonPacketRates(savedPacketRates);
         saveDeviceConfigEpsilonPacketRates(true);
+        return;
+    }
+    const QString epsilonBaudText = state_->local_device_config_.epsilon.baudText;
+    if (!validateEpsilonPacketBandwidth(savedPacketRates, epsilonBaudText, true))
+    {
         return;
     }
     for (const auto& entry : savedPacketRates)

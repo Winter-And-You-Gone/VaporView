@@ -1,6 +1,7 @@
 #include "FpgaSensorAdapter.h"
 #include "EpsilonProtocol.h"
 
+#include <algorithm>
 #include <cmath>
 
 namespace VaporView::FpgaSensor
@@ -63,6 +64,7 @@ void FpgaSensorAdapter::reset()
     navigationKind_=SensorKind::Unknown;
     btHeadingTick_.reset();btAltitudeTick_.reset();btUtcTick_.reset();btFixTick_.reset();
     rates_.clear();
+    observationRates_.clear();
     bmpCalibration_.clear();
     rawPosition_.reset();fusedPosition_.reset();
     epsilon_ = EpsilonData{};
@@ -76,21 +78,33 @@ double FpgaSensorAdapter::updateRate(const Reading &reading, quint16 key)
     // Count before presentation coalesces readings. FPGA ticks describe the
     // data cadence even when USB delivers a burst or a replay runs faster.
     if (!(reading.flags & 1)) return 0.0;
-    auto it = rates_.find(key);
-    if (it == rates_.end() || reading.timestamp < it->last
-        || reading.timestamp - it->last > 500000000) {
-        rates_[key] = {reading.timestamp, reading.timestamp, 0, 0.0};
+    return rates_[key].record(reading.timestamp);
+}
+
+double FpgaSensorAdapter::RateWindow::record(quint64 tick)
+{
+    if (tick < last || tick - last > 500000000) {
+        *this = {tick, tick, 0, 0.0};
         return 0.0;
     }
-    it->last = reading.timestamp;
-    ++it->count;
-    const quint64 elapsed = reading.timestamp - it->start;
+    last = tick;
+    ++count;
+    const quint64 elapsed = tick - start;
     if (elapsed >= 100000000) {
-        it->hz = double(it->count) * 100000000.0 / double(elapsed);
-        it->start = reading.timestamp;
-        it->count = 0;
+        hz = double(count) * 100000000.0 / double(elapsed);
+        start = tick;
+        count = 0;
     }
-    return it->hz;
+    return hz;
+}
+
+void FpgaSensorAdapter::recordObservationEpoch(const Reading& lastPacket, quint8 receiver)
+{
+    if (navigationKind_ != SensorKind::Epsilon) {
+        resetRate(0x42);
+        navigationKind_ = SensorKind::Epsilon;
+    }
+    if (lastPacket.flags & 1) observationRates_[receiver].record(lastPacket.timestamp);
 }
 
 AdaptedMeasurements FpgaSensorAdapter::accept(const Reading &input)
@@ -360,6 +374,16 @@ AdaptedMeasurements FpgaSensorAdapter::accept(const Reading &input)
         case 0x5d: epsilon_.ecef_packet_rate_hz=rate;break;
         case 0x63: epsilon_.euler_orien_packet_rate_hz=rate;break;
         case 0x64: epsilon_.quat_orien_packet_rate_hz=rate;break;
+        }
+        // One rate per receiver, never sum antennas or count individual fragments.
+        epsilon_.raw_satellite_epoch_rate_hz = 0;
+        for (auto it = observationRates_.begin(); it != observationRates_.end();) {
+            if (input.timestamp < it->last || input.timestamp - it->last > 300000000) {
+                it = observationRates_.erase(it);
+                continue;
+            }
+            epsilon_.raw_satellite_epoch_rate_hz = std::max(epsilon_.raw_satellite_epoch_rate_hz, it->hz);
+            ++it;
         }
         epsilon_.valid = true; // A decoded packet; the separate flags describe each measurement.
         epsilon_.last_packet_id = id;

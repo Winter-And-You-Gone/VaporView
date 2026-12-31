@@ -1990,8 +1990,13 @@ void EpsilonConfigPanel::updateSettingsTexts()
     QTimer::singleShot(0, this, [this]() { arrangeAdvancedFields(); });
 }
 
-void EpsilonConfigPanel::setAvailable(bool available)
+void EpsilonConfigPanel::setAvailable(bool available, bool fpgaRelay)
 {
+    if (fpga_relay_ != fpgaRelay)
+    {
+        fpga_relay_ = fpgaRelay;
+        updateOutputHint();
+    }
     is_available_ = available;
     updateSummaryTexts();
     setEnabled(available);
@@ -2520,14 +2525,25 @@ void EpsilonConfigPanel::updateSummaryTexts()
             : (is_english_ ? QStringLiteral("Unavailable") : QStringLiteral("不可用")));
     profile_value_label_->setText(
         is_english_ ? QStringLiteral("Per-packet") : QStringLiteral("逐项设置"));
-    packet_count_value_label_->setText(
-        is_english_ ? QStringLiteral("11 packet outputs") : QStringLiteral("11 项报文"));
+    packet_count_value_label_->setText((is_english_ ? QStringLiteral("%1 packet outputs") : QStringLiteral("%1 项报文"))
+        .arg(VaporView::Ground::DeviceRates::epsilonPacketConfigOptions().size()));
     availability_value_label_->setAccessibleName(
         QStringLiteral("%1 %2").arg(availability_name_label_->text(), availability_value_label_->text()));
     profile_value_label_->setAccessibleName(
         QStringLiteral("%1 %2").arg(profile_name_label_->text(), profile_value_label_->text()));
     packet_count_value_label_->setAccessibleName(
         QStringLiteral("%1 %2").arg(packet_count_name_label_->text(), packet_count_value_label_->text()));
+}
+
+void EpsilonConfigPanel::updateOutputHint()
+{
+    const QString text = fpga_relay_
+        ? (is_english_ ? QStringLiteral("Applying pauses navigation. Restart EPSILON after saving and check live rates.")
+                       : QStringLiteral("应用时会暂停导航。写入后请重启 EPSILON，核对实时频率。"))
+        : (is_english_ ? QStringLiteral("Packet rates are saved for future connect/reconfigure operations. Save applies the profile immediately when an EPSILON port is selected.")
+                       : QStringLiteral("包频率会用于后续连接和重配；已选择 EPSILON 串口时，保存后会立即应用。"));
+    hint_label_->setText(text);
+    hint_label_->setToolTip(text);
 }
 
 void EpsilonConfigPanel::updateTexts()
@@ -2549,11 +2565,7 @@ void EpsilonConfigPanel::updateTexts()
     {
         label->setAccessibleName(label->text());
     }
-    const QString hintText = is_english_
-        ? QStringLiteral("Packet rates are saved for future connect/reconfigure operations. Save applies the profile immediately when an EPSILON port is selected.")
-        : QStringLiteral("包频率会用于后续连接和重配；已选择 EPSILON 串口时，保存后会立即应用。");
-    hint_label_->setText(hintText);
-    hint_label_->setToolTip(hintText);
+    updateOutputHint();
     hint_label_->setAccessibleName(is_english_ ? QStringLiteral("EPSILON configuration hint") : QStringLiteral("EPSILON 配置提示"));
     rtcm_name_label_->setText(is_english_ ? QStringLiteral("RTCM Input") : QStringLiteral("RTCM 输入"));
     rtcm_description_label_->setText(

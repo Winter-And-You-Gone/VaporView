@@ -2833,8 +2833,10 @@ void FpgaDeviceController::acceptReading(const FpgaSensor::Reading& reading)
             emit logRecordGenerated(record);return;
         }
         packet.epoch.hostTimestampUs=nowUs();
-        if(auto epoch=observations_.accept(std::move(packet)))
+        if(auto epoch=observations_.accept(std::move(packet))) {
+            adapter_.recordObservationEpoch(reading, epoch->receiver);
             if(!replaying_)emit observationEpochReceived(Ppk::encodeEpoch(*epoch));
+        }
         return; // Observations must not replace coalesced navigation state.
     }
     const quint16 key=reading.ai8Channel?quint16(0x4600+*reading.ai8Channel)

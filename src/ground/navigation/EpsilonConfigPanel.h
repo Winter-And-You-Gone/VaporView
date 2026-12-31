@@ -39,7 +39,7 @@ public:
     QVector<QPushButton *> takeSettingsNavigationButtons(QWidget *newParent);
     void setSettingsNavigationVisible(bool visible);
     void clearSettingsNavigationSelection();
-    void setAvailable(bool available);
+    void setAvailable(bool available, bool fpgaRelay = false);
     void setPacketRates(const std::map<uint8_t, int>& packetRates);
     void setLivePacketRates(const VaporView::EpsilonData& epsilonData);
     std::map<uint8_t, int> packetRates() const;
@@ -90,6 +90,7 @@ private:
     void updateLivePacketRateTexts();
     void updateDeviceInfoTexts();
     void updateSummaryTexts();
+    void updateOutputHint();
     void updateTexts();
     void createSettingsPages();
     void setCurrentSettingsPage(int index);
@@ -177,6 +178,7 @@ private:
 
     bool is_english_ = false;
     bool is_available_ = true;
+    bool fpga_relay_ = false;
     int packet_column_count_ = 0;
     QGridLayout *packet_grid_ = nullptr;
     QGridLayout *overview_grid_ = nullptr;

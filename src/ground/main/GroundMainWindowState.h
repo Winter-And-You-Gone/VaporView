@@ -222,7 +222,7 @@ struct MainWindowState
     Navigation::SatelliteSignalFeed satellite_signals_;
     Devices::RemoteConfigSession remote_config_session_;
     QStringList remote_sky_serial_ports_;
-    std::function<void(QString)> remote_rtcm_apply_completion_;
+    std::function<void(QString)> remote_config_apply_completion_;
     quint16 virtual_fpga_port_ = 0;
     Devices::FpgaControlSession fpga_session_;
     quint32 fpga_extensions_=0;
@@ -391,6 +391,8 @@ struct MainWindowState
     bool fpgaUiBusy() const { return fpga_busy_ && !fpga_forwarding_rtcm_; }
     bool fpga_replaying_ = false;
     bool fpga_epsilon_config_paused_ = false;
+    QElapsedTimer fpga_ppk_missing_since_;
+    bool fpga_ppk_warned_ = false;
     bool fpga_epsilon_status_fresh_ = false;
     std::optional<VaporView::FpgaSensor::EpsilonDisplayPosition> fpga_display_position_;
     bool fpga_position_valid_ = false;

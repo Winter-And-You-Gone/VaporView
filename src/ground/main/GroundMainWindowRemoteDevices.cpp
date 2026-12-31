@@ -1168,7 +1168,7 @@ void MainWindow::markRemoteSkyLinkClosed()
     state_->remote_config_session_.earlyApplyResult.reset();
     state_->remote_config_session_.applyReadbackTarget.reset();
     state_->remote_sky_serial_ports_.clear();
-    state_->remote_rtcm_apply_completion_ = {};
+    state_->remote_config_apply_completion_ = {};
     syncRtkConfigPageState();
     if (state_->remote_config_session_.loaded)
     {
@@ -2421,7 +2421,8 @@ void MainWindow::saveDeviceConfigEpsilonPacketRates(bool applyAfterSave)
 
     const std::map<uint8_t, int> defaultRates = defaultEpsilonPacketRates();
     const std::map<uint8_t, int> savedPacketRates = deviceConfigEpsilonPacketRates();
-    const QString epsilonBaudText = isRemoteSkyMode()
+    const auto fpgaBaud = isFpgaRelayPath() ? homeFpgaRegisters().value(0x6210) : 0;
+    const QString epsilonBaudText = fpgaBaud ? QString::number(fpgaBaud) : isRemoteSkyMode()
         ? QString::number(state_->remote_config_session_.desired.epsilon.baud_rate > 0
               ? state_->remote_config_session_.desired.epsilon.baud_rate
               : 921600)
@@ -2434,6 +2435,9 @@ void MainWindow::saveDeviceConfigEpsilonPacketRates(bool applyAfterSave)
     const QString packetRateSummary = epsilonPacketRatesSummary(savedPacketRates);
     if (isRemoteSkyMode())
     {
+        auto& session = state_->remote_config_session_;
+        if (isFpgaRelayPath() && session.pending()) return;
+        const bool previousDirty = session.dirty;
         state_->remote_config_session_.desired.epsilon.packet_rates = savedPacketRates;
         setDeviceConfigEpsilonPacketRates(savedPacketRates);
         refreshRemoteSkyConfigRawFromVisual();
@@ -2474,7 +2478,47 @@ void MainWindow::saveDeviceConfigEpsilonPacketRates(bool applyAfterSave)
 
         const bool remoteLinkReady = state_->remote_sky_controller_ &&
             state_->remote_sky_controller_->isOpen();
-        if (applyAfterSave && !state_->recording_service_->isActive() && remoteLinkReady)
+        if (applyAfterSave && !scheduledRecordingSessionOpen() && remoteLinkReady && isFpgaRelayPath() && !isUiTestMode())
+        {
+            // SetSkyConfig stores the desired rates only. The receiver requires a
+            // separate verified mailbox transaction, even for an unchanged profile.
+            const auto generation = state_->remote_sky_controller_->linkGeneration();
+            if (session.loadedGeneration != generation ||
+                session.baseline.sensor_transport_path != VaporView::SensorTransportPath::FpgaRelay)
+            {
+                setRemoteSkyConfigStatus(state_->is_english_ ? QStringLiteral("Refresh the Sky configuration before applying EPSILON rates.")
+                    : QStringLiteral("请先刷新天空端配置，再应用 EPSILON 包频率。"), true);
+                return;
+            }
+            const auto draft = session.desired;
+            auto config = session.baseline;
+            if (config.epsilon.packet_rates == savedPacketRates)
+            {
+                session.dirty = previousDirty;
+                onReconfigureEpsilonClicked();
+                return;
+            }
+            config.epsilon.packet_rates = savedPacketRates;
+            if (!beginRemoteSkyConfigApply(config))
+            {
+                session.desired = draft;
+                setRemoteSkyConfigStatus(state_->is_english_ ? QStringLiteral("EPSILON rates were not sent.")
+                    : QStringLiteral("未发送 EPSILON 包频率配置。"), true);
+                return;
+            }
+            state_->remote_config_apply_completion_ = [this, generation, draft, previousDirty](const QString& error) {
+                auto& current = state_->remote_config_session_;
+                if (!isRemoteSkyMode() || !isFpgaRelayPath() || !state_->remote_sky_controller_ ||
+                    generation != state_->remote_sky_controller_->linkGeneration()) return;
+                current.desired = draft;
+                current.dirty = previousDirty || !error.isEmpty();
+                setRemoteSkyConfigUi(current.desired);
+                if (error.isEmpty() && current.loadedGeneration == generation &&
+                    current.baseline.epsilon.packet_rates == draft.epsilon.packet_rates)
+                    onReconfigureEpsilonClicked();
+            };
+        }
+        else if (applyAfterSave && !state_->recording_service_->isActive() && remoteLinkReady && !isFpgaRelayPath())
         {
             publishGroundLog(VaporView::LogLevel::Info,
                              QStringLiteral("configuration.apply"),
@@ -2523,8 +2567,9 @@ void MainWindow::saveDeviceConfigEpsilonPacketRates(bool applyAfterSave)
 
     const QString selectText = state_->is_english_ ? "-- Select --" : "未选择";
     const QString epsilonPort = state_->local_device_config_.epsilon.port;
-    const bool targetReadyForApply = isRemoteSkyMode() || isFpgaRelayPath() ||
-        (!epsilonPort.isEmpty() && epsilonPort != selectText);
+    const bool targetReadyForApply = isFpgaRelayPath()
+        ? state_->epsilon_device_session_ && state_->epsilon_device_session_->operationsAvailable()
+        : !epsilonPort.isEmpty() && epsilonPort != selectText;
     if (applyAfterSave &&
         !state_->recording_service_->isActive() &&
         targetReadyForApply)
@@ -2544,7 +2589,8 @@ void MainWindow::saveDeviceConfigEpsilonPacketRates(bool applyAfterSave)
         publishGroundLog(VaporView::LogLevel::Info,
                          QStringLiteral("configuration.apply"),
                          QStringLiteral("epsilon_packet_profile_saved_deferred"),
-                         QStringLiteral("EPSILON 包频率配置已保存，将在下次连接或重配时生效。"),
+                         isFpgaRelayPath() ? QStringLiteral("已保存软件配置。请在非采集期间连接 EPSILON 并应用已保存配置。")
+                                           : QStringLiteral("EPSILON 包频率配置已保存，将在下次连接或重配时生效。"),
                          {{QStringLiteral("device"), QStringLiteral("EPSILON")},
                           {QStringLiteral("packet_rate_summary"), packetRateSummary},
                           {QStringLiteral("ui_visibility"), QStringLiteral("details")}});

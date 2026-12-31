@@ -2825,6 +2825,37 @@ void MainWindow::onRefreshTimer()
         applyUiTestSnapshot();
         return;
     }
+    // A healthy navigation stream alone does not make an offline PPK recording usable.
+    const auto& nav = state_->current_epsilon_;
+    const bool missingObservations = isFpgaRelayPath() && !state_->session_replay_ && !state_->fpga_replaying_ &&
+        !state_->epsilon_reconfigure_in_progress_ && nav.valid && nav.raw_satellite_epoch_rate_hz <= 0 &&
+        std::chrono::steady_clock::now() - nav.timestamp < std::chrono::seconds(2) &&
+        homeFpgaRegisters().value(0x6280) != 1;
+    if (!missingObservations)
+    {
+        state_->fpga_ppk_missing_since_.invalidate();
+        state_->fpga_ppk_warned_ = false;
+    }
+    else if (!state_->fpga_ppk_missing_since_.isValid())
+        state_->fpga_ppk_missing_since_.start();
+    else if (!state_->fpga_ppk_warned_ && state_->fpga_ppk_missing_since_.elapsed() >= 5000)
+    {
+        state_->fpga_ppk_warned_ = true;
+        using Source = VaporView::Ground::Navigation::SatelliteSignalFeed::Source;
+        auto settings = VaporView::applicationConfigSettings();
+        settings.beginGroup(QStringLiteral("MainWindow"));
+        const auto rates = isRemoteSkyMode() ? state_->remote_config_session_.baseline.epsilon.packet_rates
+                                             : effectiveEpsilonPacketRates(settings);
+        const auto requested = rates.find(VaporView::Ppk::kMsgRawSatellite);
+        if (requested != rates.end() && requested->second > 0 &&
+            state_->satellite_signals_.recent(isRemoteSkyMode() ? Source::Remote : Source::Fpga).empty())
+            publishGroundLog(VaporView::LogLevel::Warning, QStringLiteral("device.navigation.ppk"),
+                             QStringLiteral("fpga_ppk_observations_missing"),
+                             QStringLiteral("PPK 设为 %1 Hz，尚未检测到完整观测。请核对【组合导航 → 通信输出】的实时频率，避免缺少离线解算数据。").arg(requested->second),
+                             {{QStringLiteral("device"), QStringLiteral("EPSILON")},
+                              {QStringLiteral("requested_hz"), requested->second},
+                              {QStringLiteral("ui_visibility"), QStringLiteral("attention")}});
+    }
     if (isRemoteSkyMode())
     {
         refreshRemoteSkyDataUi();

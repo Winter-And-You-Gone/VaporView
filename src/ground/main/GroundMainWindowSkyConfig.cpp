@@ -1232,7 +1232,7 @@ void MainWindow::invalidateRemoteSkyConfigRead(const QString& error)
     auto& session = state_->remote_config_session_;
     session.loadedGeneration = 0;
     session.applyReadbackTarget.reset();
-    if (auto done = std::exchange(state_->remote_rtcm_apply_completion_, {})) done(error);
+    if (auto done = std::exchange(state_->remote_config_apply_completion_, {})) done(error);
     state_->remote_connect_devices_pending_ = false;
     state_->remote_serial_detection_pending_ = false;
     clearPendingRemoteWaveTcpConnection();
@@ -1403,7 +1403,7 @@ void MainWindow::handleRemoteSkyConfigReceived(const QJsonObject& object, bool b
     syncRtkConfigPageState();
     if (readbackTarget)
     {
-        if (auto done = std::exchange(state_->remote_rtcm_apply_completion_, {}))
+        if (auto done = std::exchange(state_->remote_config_apply_completion_, {}))
             done(readbackMatches ? QString() : (state_->is_english_ ? QStringLiteral("Sky readback mismatch.") : QStringLiteral("天空端读回配置不一致。")));
         setRemoteSkyConfigStatus(readbackMatches
             ? (state_->is_english_ ? QStringLiteral("The configuration read from Sky matches the request.")
@@ -1467,7 +1467,7 @@ void MainWindow::onRemoteSkyConfigApplyResultReceived(const QJsonObject& result,
 void MainWindow::handleRemoteSkyConfigApplyTimeout(quint16 sequence)
 {
     if (!state_->remote_config_session_.timeout(VaporView::CommandId::SetSkyConfig, sequence)) return;
-    if (auto done = std::exchange(state_->remote_rtcm_apply_completion_, {}))
+    if (auto done = std::exchange(state_->remote_config_apply_completion_, {}))
         done(state_->is_english_ ? QStringLiteral("Sky configuration timed out.") : QStringLiteral("天空端配置超时。"));
     state_->remote_config_session_.ambiguousApplyResultGeneration = state_->remote_config_session_.applyGeneration;
     setRemoteSkyConfigStatus(state_->is_english_
@@ -1485,7 +1485,7 @@ void MainWindow::readBackRemoteSkyConfigAfterApply()
     requestRemoteSkyConfigIfAvailable(true);
     if (!state_->remote_config_session_.reading) {
         state_->remote_config_session_.applyReadbackTarget.reset();
-        if (auto done = std::exchange(state_->remote_rtcm_apply_completion_, {}))
+        if (auto done = std::exchange(state_->remote_config_apply_completion_, {}))
             done(state_->is_english_ ? QStringLiteral("Sky readback unavailable.") : QStringLiteral("无法读回天空端配置。"));
     }
     updateTelemetryLinkAction();
@@ -1565,7 +1565,7 @@ void MainWindow::handleRemoteSkyConfigApplyResultReceived(const QJsonObject& res
     updateDeviceConfigTexts();
     updateDeviceConfigState();
     updateFpgaPageBackend();
-    if (auto done = std::exchange(state_->remote_rtcm_apply_completion_, {}))
+    if (auto done = std::exchange(state_->remote_config_apply_completion_, {}))
         done(success ? QString() : (!error.isEmpty() ? error : (state_->is_english_
             ? QStringLiteral("Sky rejected the configuration.") : QStringLiteral("天空端拒绝配置。"))));
     syncRtkConfigPageState();

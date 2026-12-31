@@ -74,6 +74,7 @@ public:
     explicit FpgaSensorAdapter(quint64 epsilonStatusMaxAgeTicks = 200000000,
                                int ai8Channel = 1);
     AdaptedMeasurements accept(const Reading &reading);
+    void recordObservationEpoch(const Reading& lastPacket, quint8 receiver);
     void reset();
     void resetRate(quint16 source) {
         rates_.remove(source);
@@ -82,6 +83,7 @@ public:
             rawPosition_.reset();fusedPosition_.reset();
             epsilon_={};epsilonStatusTimestamp_.reset();epsilonPosition_={};epsilonVelocity_={};
             for(int id=0;id<256;++id)rates_.remove(quint16(0x4200+id));
+            observationRates_.clear();
         }
         if(source==0x46) {for(int i=1;i<=8;++i)rates_.remove(quint16(0x4600+i));ai8ScanSnapshots_={};ai8ScanTicks_={};ai8ScanConsecutiveFailures_={};}
         if(source==0x4a)for(int i=1;i<=2;++i)rates_.remove(quint16(0x4a00+i));
@@ -102,8 +104,9 @@ public:
 
 private:
     struct RateWindow {
-        quint64 start = 0, last = 0, count = 0;
+        quint64 start = 0, last = std::numeric_limits<quint64>::max(), count = 0;
         double hz = 0.0;
+        double record(quint64 tick);
     };
     double updateRate(const Reading &reading, quint16 key);
     struct NavigationSample {
@@ -113,6 +116,7 @@ private:
         bool requiresStatus = true;
     };
     QMap<quint16, RateWindow> rates_;
+    QMap<quint8, RateWindow> observationRates_;
     QByteArray bmpCalibration_;
     SensorKind navigationKind_ = SensorKind::Unknown;
     std::optional<quint64> btHeadingTick_, btAltitudeTick_, btUtcTick_, btFixTick_;

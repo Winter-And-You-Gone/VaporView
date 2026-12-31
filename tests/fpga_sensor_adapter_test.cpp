@@ -367,6 +367,28 @@ int main()
     require(fast.sampleRateHz==200.0,"EPSILON frequency counts raw packets before presentation coalescing");
     require(fast.epsilon->ahrs_packet_rate_hz==200.0 && fast.epsilon->imu_packet_rate_hz==0.0,
         "EPSILON packet-specific rates count their own IDs before presentation coalescing");
+
+    FpgaSensorAdapter observations;
+    Reading lastPacket;
+    lastPacket.flags=1;
+    for (int i=0; i<=5; ++i) {
+        lastPacket.timestamp=quint64(i)*20000000;
+        observations.recordObservationEpoch(lastPacket,0);
+        observations.recordObservationEpoch(lastPacket,1);
+    }
+    auto nav=eps(0x41,ahrs,100000001);
+    require(observations.accept(nav).epsilon->raw_satellite_epoch_rate_hz==5.0,
+        "dual FPGA receivers at 5 Hz report 5 complete epochs per second per receiver");
+    nav.timestamp+=300000000;
+    require(observations.accept(nav).epsilon->raw_satellite_epoch_rate_hz==0.0,
+        "continued navigation does not keep an expired PPK rate alive");
+    observations.recordObservationEpoch(lastPacket,0);
+    observations.resetRate(0x42);
+    lastPacket.timestamp+=100000000;
+    observations.recordObservationEpoch(lastPacket,0);
+    nav.timestamp=lastPacket.timestamp;
+    require(observations.accept(nav).epsilon->raw_satellite_epoch_rate_hz==0.0,
+        "reconnecting EPSILON starts a new observation window");
     // Several independent EPSILON packets may share a tick, as in a batched source.
     auto packet=eps(0x41,ahrs,origin+100000000);packet.flags=1;
     rates.accept(packet);

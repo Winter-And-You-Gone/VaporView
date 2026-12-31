@@ -377,8 +377,8 @@ void SatelliteSignalPanel::refresh()
     }
     sourceLabel_->setText(title);
     if (!epoch || epoch->observations.empty()) {
-        QString message = english_ ? "Waiting for a complete epoch. Check Output → PPK Raw Observations (0x77)."
-                                   : "等待完整观测。请检查【通信输出】中的【PPK原始观测】是否已开启。";
+        QString message = english_ ? "Waiting for a complete epoch. Check the live PPK rate (0x77) under Output. If zero, apply the profile and restart EPSILON outside acquisition."
+                                   : "等待完整观测。请核对【通信输出】中 PPK 原始观测的实时频率。若持续为零，请在非采集期间应用配置并重启 EPSILON。";
         if (source == Source::Offline) message = english_ ? "Connect EPSILON to view satellite signals." : "请连接 EPSILON 查看卫星信号。";
         if (source == Source::Remote) message += english_ ? " Check that SkyCore supports satellite details."
                                                         : "请确认天空端 SkyCore 支持逐星数据。";

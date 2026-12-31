@@ -20,6 +20,8 @@
 #include "ground/widgets/FpgaControlPage.h"
 #include "ground/widgets/Ai8TemperatureControllerPanel.h"
 #include "ground/devices/Ai8DeviceSession.h"
+#include "ground/devices/EpsilonDeviceSession.h"
+#include "ground/navigation/EpsilonConfigPanel.h"
 #include "ground/widgets/TelemetryPanels.h"
 #include "ground/navigation/CombinationNavigationPage.h"
 #include "ground/rtk/RtkConfigDialog.h"
@@ -105,6 +107,8 @@
 
 struct MainWindowRtcmTestAccess
 {
+    static void finishSkyApply(MainWindow& window, bool success)
+    { window.handleRemoteSkyConfigApplyResultReceived({{"success", success}}, false); }
     static bool enqueue(MainWindow& window, const QByteArray& bytes) { return window.enqueueFpgaRtcm(bytes); }
     static void applyExternalReading(MainWindow& window, const VaporView::FpgaSensor::Reading& reading)
     { window.applyExternalFpgaReading(reading); }
@@ -624,6 +628,67 @@ static void verifyCardMargins(MainWindow &window,FpgaControlPage *page,int scale
     page->setUiTestState(false);
     parameterTabs->setCurrentIndex(originalParameterTab); tabs->setCurrentIndex(originalTab); window.resize(originalSize); processFor(50);
 }
+static void fpgaObservationProfile(bool remoteMode)
+{
+    using namespace VaporView;
+    using namespace VaporView::Ground::Devices;
+    TcpTelemetryLink server;
+    std::atomic_int appliedHz{-1};
+    MainWindow window;
+    auto& state = MainWindowRtcmTestAccess::state(window);
+    auto& session = state.remote_config_session_;
+    if (remoteMode) {
+        require(server.listen("127.0.0.1", 0), "PPK Sky fixture listens");
+        QMetaObject::invokeMethod(&window, "onDataSourceModeChanged", Q_ARG(int, 1));
+        auto* remote = window.testRemoteSkyController();
+        require(remote->openTcp("127.0.0.1", server.localPort()) && waitUntil([&] { return remote->isOpen(); }),
+                "PPK Sky fixture connects");
+        auto sky = SkyConfig::defaults();
+        sky.sensor_transport_path = SensorTransportPath::FpgaRelay;
+        session.acceptRead(sky, remote->linkGeneration(), false);
+        state.fpga_session_.remoteStatus = {{"ready", true}, {"connected", true},
+            {"extensions", int(FpgaExtensions::EpsilonMailbox)},
+            {"registers", QJsonObject{{QString::number(0x6204),1},{QString::number(0x6210),921600}}}};
+        state.fpga_session_.statusTime = std::chrono::steady_clock::now();
+    } else {
+        state.local_device_config_.sensorTransportPath = SensorTransportPath::FpgaRelay;
+        state.fpga_ready_ = true;
+        state.fpga_extensions_ = FpgaExtensions::EpsilonMailbox;
+        state.fpga_registers_[0x6204] = 1;
+        state.fpga_registers_[0x6210] = 921600;
+    }
+    EpsilonDeviceSession::LocalAdapter adapter;
+    adapter.configurePacketRates = [&](const auto& rates, const auto& device) {
+        if (device.exchange) appliedHz = rates.packet_rates.at(Ppk::kMsgRawSatellite);
+        Ground::EpsilonConfigurationResult result;
+        result.command_succeeded = result.live_stream_restarted = true;
+        return result;
+    };
+    auto& device = state.epsilon_device_session_;
+    device = std::make_unique<EpsilonDeviceSession>(adapter, window.testRemoteSkyController());
+    device->setBackend(remoteMode ? EpsilonBackend::Remote : EpsilonBackend::Local);
+    device->setFpgaTransport([](const QJsonObject&) { return QJsonObject{}; }, true);
+    auto* panel = state.epsilon_config_panel_;
+    panel->setPacketRates(defaultSkyEpsilonPacketRates());
+    emit panel->saveRequested();
+    require(waitUntil([&] { return !device->operationPending(); }) && appliedHz == 5,
+            "saving unchanged default rates still sends 0x77=5 via the receiver mailbox");
+    if (!remoteMode) return;
+
+    auto disabled = defaultSkyEpsilonPacketRates();
+    disabled[Ppk::kMsgRawSatellite] = 0;
+    panel->setPacketRates(disabled);
+    emit panel->saveRequested();
+    require(session.applying && !device->operationPending(), "changed rates wait for Sky confirmation");
+    MainWindowRtcmTestAccess::finishSkyApply(window, false);
+    require(!device->operationPending() && appliedHz == 5, "Sky rejection does not write the receiver");
+    emit panel->saveRequested();
+    require(session.applying, "retry updates Sky");
+    MainWindowRtcmTestAccess::finishSkyApply(window, true);
+    require(waitUntil([&] { return !device->operationPending(); }) && appliedHz == 0,
+            "confirmed Sky profile reaches the receiver and honors explicit disable");
+}
+
 static void remoteFpgaRtcm()
 {
     using namespace VaporView;
@@ -5033,7 +5098,7 @@ int main(int argc,char **argv)
     native.setValue("font_scale_percent",100);
     native.setValue("app_sidebar_width",62);
     if(args.contains("--tec103-pid-layout")) { tec103PidLayout(); return 0; }
-    if(app.arguments().contains("--epsilon-packets")) {epsilonMixedPacketPresentation();return 0;}
+    if(app.arguments().contains("--epsilon-packets")) {epsilonMixedPacketPresentation();fpgaObservationProfile(false);fpgaObservationProfile(true);return 0;}
     if(app.arguments().contains("--internal-direct")) {directInternalEnvironmentRouting();return 0;}
     if(app.arguments().contains("--ai8-fault-status")) {remoteAi8FaultMetadata();return 0;}
     if(app.arguments().contains("--relay-configuration")) {
@@ -5071,6 +5136,7 @@ int main(int argc,char **argv)
     QElapsedTimer phases;phases.start();
     const auto phase=[&](const char *name) { std::cout<<"FPGA_TEST_PHASE elapsed_ms="<<phases.elapsed()<<" phase="<<name<<std::endl; };
     phase("remote_fpga_rtcm");remoteFpgaRtcm();
+    phase("fpga_observation_profile");fpgaObservationProfile(false);fpgaObservationProfile(true);
     phase("epsilon_packets");epsilonMixedPacketPresentation();
     phase("initial_window");
     const auto standardFont=app.font();
