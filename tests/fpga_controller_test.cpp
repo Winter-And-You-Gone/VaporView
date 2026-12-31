@@ -1334,6 +1334,44 @@ void waveCycleDiagnostics()
     require(events.size()==before+1 && events.last().level==LogLevel::Warning && !events.last().fields.value("draining").toBool(),
             "RAW-only stop does not mask DLIA faults");
     f.finish();
+
+    auto raw=[&](quint16 source, quint32 cycle, quint32 flags=7){
+        std::vector<std::uint8_t> payload;
+        append16(payload,1); append16(payload,24);
+        for (auto value : {1000000,2,0,0,11,12}) append32(payload,value);
+        auto wire=FpgaVlp1::buildFrame(FpgaVlp1::FrameType::Data,cycle,source,0x1000,payload,true,flags,quint64(cycle)+1,cycle);
+        session->ingestReplayBytes(QByteArray(reinterpret_cast<const char*>(wire.data()),wire.size()));
+    };
+    f.controller.setAcquisition(true);f.finish();
+    f.controller.setRawEnabled(true);f.finish();
+    raw(0x20,81021); raw(0x21,81020);
+    f.controller.setAcquisition(false);
+    push(0x30,81022,0x27); push(0x31,81021,0x37);
+    f.finish();
+    require(events.last().fields.value("stop_tail").toBool(),"stop captures the DLIA boundary");
+    f.controller.setAcquisition(true);f.finish();
+    f.controller.setRawEnabled(true);f.finish();
+    events.clear();
+    // A RAW framer can hold its last bank until it sees the next scan.
+    raw(0x20,81022); raw(0x21,81021);
+    raw(0x20,82615); raw(0x21,82614);
+    require(events.isEmpty(),"delayed ADC tails must not bridge the 1592 stopped scans on either lane");
+    raw(0x20,82617); raw(0x21,82617);
+    require(events.size()==2 && events[0].fields.value("skipped_ids")==1 && events[1].fields.value("skipped_ids")==2,
+            "the first new ADC cycle immediately anchors real gap detection");
+
+    f.controller.setAcquisition(false);
+    push(0x30,82618,0x27); push(0x31,82618,0x27);
+    f.finish();
+    f.controller.setAcquisition(true);f.finish();
+    f.controller.setRawEnabled(true);f.finish();
+    events.clear();
+    raw(0x20,82618,0x2f);
+    require(events.size()==1 && events.last().level==LogLevel::Warning && events.last().fields.value("overflow").toBool(),
+            "a delayed ADC tail still reports overflow");
+    raw(0x20,83000); raw(0x21,83000); raw(0x21,83002);
+    require(events.size()==2 && events.last().fields.value("source_id")==0x21 && events.last().fields.value("skipped_ids")==1,
+            "a lane with no delayed ADC tail still detects loss after its first new cycle");
 }
 void restartClearsDliaState(){
     Fixture f;f.connect();

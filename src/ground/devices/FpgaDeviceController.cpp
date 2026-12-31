@@ -327,11 +327,17 @@ void FpgaDeviceController::inspectWaveCycle(const FpgaWave::CompletedStream& str
 {
     const auto source = stream.source;
     const auto cycle = stream.cycleId;
+    const bool dlia = source == 0x30 || source == 0x31;
+    const int channel = source & 1;
     quint32 skipped = 0;
     if (!replaying_) {
         auto last = lastWaveCycle_.find(source);
-        if (last == lastWaveCycle_.end()) lastWaveCycle_.insert(source, cycle);
-        else {
+        if (last == lastWaveCycle_.end()) {
+            // RAW can release its final bank on the next scan, after the drain.
+            // Only the matching pre-stop DLIA cycle is ineligible as a new baseline.
+            const bool oldTail = !dlia && std::exchange(stoppedAdcTail_[channel], std::nullopt) == cycle;
+            if (!oldTail) lastWaveCycle_.insert(source, cycle);
+        } else {
             // A delayed expired group must not move the watermark backwards. Unsigned
             // subtraction also keeps ffffffff -> 0 contiguous across counter wrap.
             const quint32 delta = cycle - last.value();
@@ -348,7 +354,10 @@ void FpgaDeviceController::inspectWaveCycle(const FpgaWave::CompletedStream& str
     const bool draining = drainingSources_.contains(source);
     const bool tail = draining && !reportedTails_.contains(source) && (stream.flags & 0x20u)
         && stream.partial && !stream.overflow && !stream.continuityError && !skipped;
-    if (tail) reportedTails_.insert(source);
+    if (tail) {
+        reportedTails_.insert(source);
+        if (dlia) stoppedAdcTail_[channel] = cycle;
+    }
 
     // The assembler returns spans sorted by first point. Don't count overlaps twice.
     quint32 received = 0, end = 0;
@@ -359,8 +368,6 @@ void FpgaDeviceController::inspectWaveCycle(const FpgaWave::CompletedStream& str
         end = qMax(end, next);
     }
     const auto missing = stream.totalPoints - qMin(received, stream.totalPoints);
-    const bool dlia = source == 0x30 || source == 0x31;
-    const int channel = source & 1;
     const auto offset = channel * 0x100;
     const auto scan = registers_.value(0x2010 + offset);
     const auto factor = dlia ? registers_.value(0x5050 + offset) : 1u;
@@ -794,6 +801,7 @@ QString FpgaDeviceController::disconnectForShutdown(const QString& logSource, bo
     emit transportConnectionChanged(false);
     steps_.clear(); current_.reset(); pendingSequence_ = 0;
     drainingSources_.clear(); reportedTails_.clear(); lastWaveCycle_.clear();
+    stoppedAdcTail_ = {};
     ready_ = busy_ = replaying_ = backgroundRefresh_ = recoveringConnection_ = connectionRecoveryFailed_ = false;
     wmsApplied_ = false;
     registers_.clear();management_={};emit managementUpdated(management_); adapter_.reset(); latestReadings_.clear(); latestWaves_.clear(); lastReadingMs_.clear();

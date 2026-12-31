@@ -310,6 +310,7 @@ private:
     bool wmsApplied_ = false;
     QSet<quint16> drainingSources_, reportedTails_;
     QMap<quint16, quint32> lastWaveCycle_;
+    std::array<std::optional<quint32>, 2> stoppedAdcTail_{};
     bool backgroundRefresh_ = false, recoveringConnection_ = false, connectionRecoveryFailed_ = false;
     bool statusRefresh_ = false;
     QString operation_, detail_, installedBackend_;
