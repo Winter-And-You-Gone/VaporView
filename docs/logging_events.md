@@ -16,6 +16,7 @@
 | Ground/SkyCore | device.fpga | sdfm300_shutdown | Info/Warning | 退出时核对 SDFM300 停止发送、接收关闭及新版 FPGA 停止待机状态；非测距仪物理停机应答。 | confirmed | | |
 | Ground/SkyCore | device.fpga | acquisition_shutdown | Info/Warning | 本地退出时停止采集并记录是否保存恢复标记。 | confirmed, saved |  |  |
 | Ground/SkyCore | device.fpga | fpga_connection_drop_baseline | Info | 连接前的生产丢弃累计及连接期间的增量。 | stream_drop_total, transition_management, transition_producer, source_deltas |  |  |
+| Ground/SkyCore | device.fpga | fpga_wave_cycle | Info/Warning | 停采尾周期仅作提示；溢出、分片异常及周期号跳变告警。帧内缺点与整周期预计差额分开统计。 | source_id, cycle_id, tick, flags, complete, stop_tail, draining, overflow, partial, continuity_error, skipped_ids, declared_points, received_points, missing_points, received_fragments, reasons | expected_points, shortfall_points, receive_timing, ui_visibility |  |
 | Ground/SkyCore | device.fpga | fpga_dlia_readback | Info | DLIA 告警后的饱和计数和周期丢弃回读。 | channel, error_tick, totals, deltas, frame_level, output_points | ui_visibility |  |
 | Ground/SkyCore | device.fpga | ai8_register_read_attempt | Info | AI-8 单次读取失败；write_verify 为真时仅补读确认，不重发写入。 | address, transport_error | operation, ready, busy, write_verify, ui_visibility |  |
 | AI-8 | device.fpga | ai8_write_verify_recovered | Info | 写入应答后验证通信异常，同一寄存器补读与目标原始值一致；整页结果另见参数操作日志。 | address, target_raw, actual_raw | ui_visibility |  |
@@ -90,6 +91,7 @@
 | SkyCore | telemetry.serial | telemetry_serial_open_failed | Error | 无法打开天空端遥测串口。 | port, baud | system_error | TELEMETRY_SERIAL_OPEN_FAILED |
 | SkyCore | telemetry.tcp | telemetry_tcp_listen_failed | Error | 无法监听天空端 TCP 遥测端点。 | host, port | system_error | TELEMETRY_TCP_LISTEN_FAILED |
 | SkyCore | telemetry.link | telemetry_link_error | Warning | 天空端遥测链路异常。 | system_error |  | TELEMETRY_LINK_ERROR |
+| SkyCore | telemetry.link | telemetry_tcp_backpressure_dropped | Warning | 为限制待发送数据量，已丢弃部分 TCP 遥测。 | dropped_frames, dropped_bytes, pending_bytes, last_msg_type |  |  |
 | TelemetryLink | telemetry.link | telemetry_tcp_server_listening | Info | TCP 遥测服务端已开始监听：{host}:{local_port}。 | role, host, requested_port, local_port | ui_visibility |  |
 | TelemetryLink | telemetry.link | telemetry_tcp_connected | Info | TCP 遥测客户端已连接。 | role, host, port | ui_visibility |  |
 | TelemetryLink | telemetry.link | telemetry_tcp_client_replaced | Info | TCP 遥测客户端连接已被新连接替换。 | role, peer_host, peer_port | ui_visibility |  |

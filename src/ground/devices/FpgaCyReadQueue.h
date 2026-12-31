@@ -23,14 +23,14 @@ class FpgaCyReadQueue
         PUCHAR buffer() { return reinterpret_cast<PUCHAR>(data.data()); }
     };
 public:
-    static constexpr int Depth = 32;
+    static constexpr int Depth = 64;
     FpgaCyReadQueue() = default;
     FpgaCyReadQueue(const FpgaCyReadQueue&) = delete;
     FpgaCyReadQueue& operator=(const FpgaCyReadQueue&) = delete;
 
     // Pending = this slot's submit to finish (including time queued behind
     // other slots). Rearm = finish to resubmit of that slot, not a bus gap.
-    struct {
+    struct Timing {
         qint64 reads=0, bytes=0, rearmNs=0, pendingNs=0, maxRearmNs=0, maxPendingNs=0, retries=0;
     } timing;
 

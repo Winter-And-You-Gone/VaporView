@@ -3067,7 +3067,6 @@ void SkyRuntime::sendLinkFrame(MsgType type, const QByteArray& payload, const Fp
             tcp_backpressure_dropped_bytes_ += payload.size() + 21;
             if (now - tcp_backpressure_log_ms_ >= 5000) {
                 tcp_backpressure_log_ms_ = now;
-                const quint64 droppedFrames = tcp_backpressure_dropped_frames_;
                 const QVariantMap fields{{"dropped_frames", tcp_backpressure_dropped_frames_},
                                          {"dropped_bytes", tcp_backpressure_dropped_bytes_},
                                          {"pending_bytes", pending}, {"last_msg_type", int(type)}};
@@ -3075,8 +3074,7 @@ void SkyRuntime::sendLinkFrame(MsgType type, const QByteArray& payload, const Fp
                 tcp_backpressure_dropped_bytes_ = 0;
                 publishRuntimeLog(LogLevel::Warning, QStringLiteral("telemetry.link"),
                                   QStringLiteral("telemetry_tcp_backpressure_dropped"),
-                                  QStringLiteral("TCP 遥测发送队列积压，已限流/丢弃低优先级帧以保链路（待发 %1 KiB，已丢弃 %2 帧，最近类型 0x%3）。")
-                                      .arg(pending / 1024).arg(droppedFrames).arg(int(type), 2, 16, QLatin1Char('0')), fields);
+                                  QStringLiteral("为限制待发送数据量，已丢弃部分 TCP 遥测。"), fields);
             }
             return;
         }
