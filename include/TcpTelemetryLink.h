@@ -34,6 +34,7 @@ public:
     bool isOpen() const override;
     QString endpointDescription() const override;
     quint16 localPort() const;
+    qint64 pendingBytes() const;
     qint64 writeBytes(const QByteArray& bytes) override;
 
 private slots:

@@ -32,6 +32,43 @@ public:
         require(link->connectToHost("127.0.0.1", port), "connect TCP status link");
         runtime.link_ = std::move(link);
     }
+    static void deliverSensor(SkyRuntime& runtime, const FpgaSensor::Reading& reading) {
+        emit runtime.device_manager_.fpgaSensorUpdated(reading);
+    }
+    static void checkSensorBoundary(SkyRuntime& runtime, const FpgaSensor::Reading& reading,
+                                    int ageMs, bool shouldSend, QList<QByteArray>& expected) {
+        const auto payload = FpgaRemote::encodeSensor(reading, runtime.currentTimestampUs());
+        require(runtime.tcp_sensor_states_.contains(reading.source), "sensor has a previous send");
+        // Retry only if the millisecond tick changed during the probe.
+        for (int attempt = 0; attempt < 8; ++attempt) {
+            const auto seq = runtime.next_frame_seq_;
+            const auto now = runtime.command_clock_.elapsed();
+            runtime.tcp_sensor_states_[reading.source].sentMs = now - ageMs;
+            runtime.sendLinkFrame(MsgType::FpgaSensor, payload, &reading);
+            const bool exact = runtime.command_clock_.elapsed() == now;
+            const bool sent = runtime.next_frame_seq_ != seq;
+            if (sent) expected.append(payload);
+            if (!exact) continue;
+            require(sent == shouldSend, "TCP sensor respects the exact interval boundary");
+            return;
+        }
+        require(false, "sample TCP sensor boundary within a single clock tick");
+    }
+    static void send(SkyRuntime& runtime, MsgType type, const QByteArray& payload) {
+        runtime.sendLinkFrame(type, payload);
+    }
+    static TcpTelemetryLink& tcp(SkyRuntime& runtime) {
+        return *static_cast<TcpTelemetryLink*>(runtime.link_.get());
+    }
+    static void beginCalibration(SkyRuntime& runtime) {
+        std::lock_guard lock(runtime.fpga_feature_mutex_);
+        runtime.setCalibrationRun(QStringLiteral("test"));
+        runtime.calibration_lease_.start();
+    }
+    static bool calibrationCleared(SkyRuntime& runtime) {
+        std::lock_guard lock(runtime.fpga_feature_mutex_);
+        return runtime.calibration_run_.isEmpty() && !runtime.calibration_active_.load();
+    }
     static void sendStatus(SkyRuntime& runtime, const QJsonObject& status) {
         runtime.sendLinkFrame(MsgType::FpgaStatus, FpgaRemote::encodeStatus(status));
     }
@@ -152,6 +189,168 @@ public:
         return (event ? recorder.event_log_file_ : recorder.error_log_file_).open(QIODevice::WriteOnly | QIODevice::Append);
     }
 };
+}
+
+static void tcpSensorThrottleTest()
+{
+    using Access = SkyRuntimeEpsilonContextTestAccess;
+    QTemporaryDir directory;
+    require(directory.isValid(), "isolated TCP test directory");
+    SkyRuntimeOptions options;
+    options.recording_directory = directory.filePath("sessions");
+    options.config_path = directory.filePath("sky_config.json");
+    SkyRuntime runtime(options);
+    QTcpServer server;
+    require(server.listen(QHostAddress::LocalHost), "listen for TCP sensors");
+    Access::connectStatusLink(runtime, server.serverPort());
+    waitUntil([&] { return server.hasPendingConnections(); }, "accept TCP sensor peer");
+    auto* peer = server.nextPendingConnection();
+    QList<QByteArray> local, expected, received;
+    QObject::connect(&runtime, &SkyRuntime::telemetryFrameReady, peer, [&](MsgType type, const QByteArray& payload) {
+        if (type == MsgType::FpgaSensor) local.append(payload);
+    });
+    FpgaSensor::Reading r;
+    r.validity.structure = r.validity.measurement = true;
+    auto deliver = [&](int source, bool pass) {
+        r.source = source;
+        ++r.timestamp;
+        Access::deliverSensor(runtime, r);
+        require(local.size() == r.timestamp, "IPC receives every reading");
+        if (pass) expected.append(local.last());
+    };
+    for (int source : {0x42, 0x45, 0x40}) {
+        deliver(source, true);
+        deliver(source, false);
+        r.validity.deviceOnline = false;
+        deliver(source, true);
+        deliver(source, false);
+        r.validity.deviceOnline = true;
+        deliver(source, true);
+        r.validity.measurement = false;
+        deliver(source, true);
+        r.validity.measurement = true;
+        deliver(source, true);
+        r.validity.continuityLoss = true;
+        deliver(source, true);
+        deliver(source, false);
+        r.validity.continuityLoss = false;
+        deliver(source, true);
+    }
+    for (int channel : {1, 2, 3}) {
+        r.ai8Channel = channel;
+        deliver(0x46, true);
+    }
+    r.ai8Channel.reset();
+    deliver(0x41, true);
+    deliver(0x41, true);
+    for (int source : {0x45, 0x40, 0x42}) {
+        r.source = source;
+        const int interval = source == 0x42 ? 200 : 100;
+        ++r.timestamp;
+        Access::checkSensorBoundary(runtime, r, interval - 1, false, expected);
+        ++r.timestamp;
+        Access::checkSensorBoundary(runtime, r, interval, true, expected);
+    }
+    TelemetryCodec codec;
+    waitUntil([&] {
+        for (const auto& frame : codec.feedBytes(peer->readAll())) received.append(frame.payload);
+        return !received.empty() && received.last() == expected.last();
+    }, "receive final EPSILON sample");
+    require(received == expected, "TCP limits repeated states per source and preserves transitions and AI-8/HC2A");
+}
+
+static void tcpBackpressureTest()
+{
+    using Access = SkyRuntimeEpsilonContextTestAccess;
+    QTemporaryDir directory;
+    require(directory.isValid(), "isolated TCP test directory");
+    SkyRuntimeOptions options;
+    options.recording_directory = directory.filePath("sessions");
+    options.config_path = directory.filePath("sky_config.json");
+    options.telemetry_host = "127.0.0.1";
+    options.telemetry_tcp_port = 0;
+    SkyRuntime runtime(options);
+    require(runtime.start(), "start TCP backpressure runtime");
+    auto connectPeer = [&](QTcpSocket& peer) {
+        auto& link = Access::tcp(runtime);
+        peer.connectToHost(QHostAddress::LocalHost, link.localPort());
+        waitUntil([&] { return peer.state() == QAbstractSocket::ConnectedState && link.findChild<QTcpSocket*>(); },
+                  "accept paused TCP peer");
+    };
+    QTcpSocket peer;
+    connectPeer(peer);
+    TelemetryCodec codec;
+    // Use complete frames and no event pumping so pending output is exact on fast loopback links.
+    auto fillTo = [&](qint64 target) {
+        auto& link = Access::tcp(runtime);
+        auto* socket = link.findChild<QTcpSocket*>();
+        for (int attempt = 0; attempt < 8 && link.pendingBytes() < target; ++attempt) {
+            const auto before = link.pendingBytes();
+            const auto remaining = target - before;
+            const auto size = remaining > 1024 * 1024 ? 512 * 1024 : remaining;
+            require(size >= 21, "room for TCP filler header");
+            const auto block = codec.encodeFrame(MsgType::RtcmCorrectionData, QByteArray(size - 21, 'x'), 1, 1);
+            require(socket->write(block) == size, "queue TCP filler");
+            require(link.pendingBytes() > before, "each filler write increases pending TCP bytes");
+        }
+        require(link.pendingBytes() == target, "TCP queue reaches exact target");
+    };
+    auto boundary = [&](MsgType type, qint64 limit, const QByteArray& payload) {
+        fillTo(limit - 21 - payload.size());
+        Access::send(runtime, type, payload + '!'); // One byte beyond the projected limit.
+        Access::send(runtime, type, payload);
+    };
+    boundary(MsgType::FpgaWaveformPreview, 256 * 1024, "preview");
+    boundary(MsgType::FpgaSensor, 512 * 1024, "allowed");
+    boundary(MsgType::LogEvent, 1024 * 1024, "log");
+    fillTo(1024 * 1024 + 64);
+    Access::send(runtime, MsgType::LogEvent, "congested");
+    Access::send(runtime, MsgType::FpgaCycleFeature, "idle");
+    Access::beginCalibration(runtime);
+    boundary(MsgType::FpgaCycleFeature, 2 * 1024 * 1024, "active");
+    fillTo(2 * 1024 * 1024 + 64);
+    Access::send(runtime, MsgType::FpgaCycleFeature, "over limit");
+    const auto ack = TelemetryCodec::serializeCommandAck(CommandAck{});
+    const auto basic = TelemetryCodec::serializeBasicTelemetry(TelemetryBasic{});
+    Access::send(runtime, MsgType::CommandAck, ack);
+    Access::send(runtime, MsgType::TelemetryBasic, basic);
+    Access::send(runtime, MsgType::Heartbeat, "alive");
+    QList<MsgType> types;
+    QList<QByteArray> payloads;
+    waitUntil([&] {
+        for (const auto& frame : codec.feedBytes(peer.readAll())) {
+            if (frame.type == MsgType::RtcmCorrectionData) continue;
+            types.append(frame.type);
+            payloads.append(frame.payload);
+            if (frame.type == MsgType::Heartbeat && frame.payload == "alive") break;
+        }
+        return payloads.contains("alive");
+    }, "TCP drains after peer resumes reading");
+    waitUntil([&] { return Access::tcp(runtime).pendingBytes() == 0; }, "TCP output drains");
+    require(Access::tcp(runtime).isOpen() && types == QList<MsgType>{MsgType::FpgaWaveformPreview,
+            MsgType::FpgaSensor, MsgType::LogEvent, MsgType::FpgaCycleFeature,
+            MsgType::CommandAck, MsgType::TelemetryBasic, MsgType::Heartbeat} &&
+            payloads == QList<QByteArray>{"preview", "allowed", "log", "active", ack, basic, "alive"},
+            "TCP sheds diagnostics in tiers and preserves calibration, control and basic telemetry");
+    runtime.stop();
+    require(Access::calibrationCleared(runtime), "stop clears calibration after draining the tail");
+    Access::beginCalibration(runtime); // Simulate stale state created while stopped.
+    require(runtime.start() && Access::calibrationCleared(runtime), "restart clears stale calibration");
+    QTcpSocket restarted;
+    connectPeer(restarted);
+    boundary(MsgType::FpgaCycleFeature, 1024 * 1024, "normal");
+    Access::send(runtime, MsgType::Heartbeat, "done");
+    QList<QByteArray> cycles;
+    bool done = false;
+    waitUntil([&] {
+        for (const auto& frame : codec.feedBytes(restarted.readAll())) {
+            if (frame.type == MsgType::FpgaCycleFeature) cycles.append(frame.payload);
+            if (frame.type == MsgType::Heartbeat && frame.payload == "done") done = true;
+        }
+        return done;
+    }, "receive restart probe");
+    require(cycles == QList<QByteArray>{"normal"}, "restart restores the 1 MiB cycle feature limit");
+    runtime.stop();
 }
 
 static void tcpStatusThrottleTest()
@@ -1469,6 +1668,8 @@ int main(int argc,char **argv)
         relayFeatureTailTest();
         lazyTcpWaveformTest();
         airborneWaterPreviewTest();
+        tcpSensorThrottleTest();
+        tcpBackpressureTest();
         tcpStatusThrottleTest();
         bunchedWaveformPreviewsTest();
         fpgaAi8PageTest(FpgaSimulatorFirmware::HistoricalExtensions);

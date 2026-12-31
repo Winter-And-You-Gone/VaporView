@@ -5,6 +5,7 @@
 #include <QElapsedTimer>
 #include <QStringList>
 #include <QNetworkProxy>
+#include <QTcpSocket>
 #include <algorithm>
 #include <cstdlib>
 #include <iostream>
@@ -49,6 +50,7 @@ int main(int argc, char **argv)
     QNetworkProxy::setApplicationProxy(proxy);
 
     VaporView::TcpTelemetryLink server;
+    require(server.pendingBytes() == 0, "disconnected link has no pending bytes");
     VaporView::TelemetryCodec serverDecoder;
     int decodedAfterReset = 0;
     qint64 receivedByteCount = 0;
@@ -181,8 +183,18 @@ int main(int argc, char **argv)
         return replacementBytes.contains(QByteArrayLiteral("new"));
     }), "replacement receives bytes");
 
+    require(waitUntil([&] { return server.pendingBytes() == 0; }), "idle socket drains");
+    auto* sender = server.findChild<QTcpSocket*>();
+    require(sender, "server has a connected socket");
+    // Queue before the event loop can flush the socket, even on a fast loopback interface.
+    const QByteArray burst(1024 * 1024, 'b');
+    require(sender->write(burst) == burst.size() && server.pendingBytes() == burst.size(),
+            "unread TCP burst queues output");
+    require(waitUntil([&] { return server.pendingBytes() == 0 && replacementBytes.endsWith(burst); }),
+            "peer receives the full burst and pending output drains");
     require(server.writeBytes(QByteArray(4 * 1024 * 1024 + 1, 'x')) == -1,
             "oversized outbound payload disconnects instead of growing the write buffer");
+    require(server.pendingBytes() == 0, "aborted peer leaves no pending bytes");
     server.close();
     require(serverClosed, "server close signal");
     require(waitUntil([&]() { return !replacementOpen; }), "replacement close signal");

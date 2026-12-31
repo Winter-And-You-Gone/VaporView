@@ -140,6 +140,11 @@ quint16 TcpTelemetryLink::localPort() const
     return 0;
 }
 
+qint64 TcpTelemetryLink::pendingBytes() const
+{
+    return socket_ && socket_->state() == QAbstractSocket::ConnectedState ? socket_->bytesToWrite() : 0;
+}
+
 qint64 TcpTelemetryLink::writeBytes(const QByteArray& bytes)
 {
     if (!socket_ || socket_->state() != QAbstractSocket::ConnectedState)

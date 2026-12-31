@@ -139,8 +139,8 @@ private:
     void dispatchFrame(const TelemetryFrame& frame);
     void handleCommand(const CommandMessage& command);
     void sendCommandResultFrames(const SkyCommandResult& result);
-    void sendFrame(MsgType type, const QByteArray& payload);
-    void sendLinkFrame(MsgType type, const QByteArray& payload);
+    void sendFrame(MsgType type, const QByteArray& payload, const FpgaSensor::Reading* sensor = nullptr);
+    void sendLinkFrame(MsgType type, const QByteArray& payload, const FpgaSensor::Reading* sensor = nullptr);
     void sendAck(const CommandAck& ack);
     QJsonObject skyConfigWireJson() const;
     void sendSkyConfig();
@@ -178,7 +178,13 @@ private:
     qint64 fpga_link_status_sent_ms_ = -1000;
     QJsonObject fpga_link_control_state_;
     QHash<quint8, qint64> observation_preview_ms_;
-    void resetFpgaLinkStatus();
+    void resetLinkThrottleState();
+    struct TcpSensorState { qint64 sentMs = 0; int validity = 0; };
+    QHash<quint16, TcpSensorState> tcp_sensor_states_;
+    qint64 tcp_backpressure_log_ms_ = -5000;
+    qint64 tcp_backpressure_dropped_frames_ = 0;
+    qint64 tcp_backpressure_dropped_bytes_ = 0;
+    std::atomic_bool calibration_active_{false};
     FpgaSerialBudget fpga_serial_budget_;
     RtcmStatusModel navigation_rtcm_status_;
     Session::NavigationStatusChangeTracker navigation_status_changes_;
@@ -202,6 +208,7 @@ private:
     bool storage_deleting_ = false;
     Session::CalibrationWaves calibration_waves_;
     QElapsedTimer calibration_lease_;
+    void setCalibrationRun(const QString& run);
     QString calibration_run_;
     int calibration_channel_ = 0;
     QJsonObject preview_calibration_; // Protected by fpga_feature_mutex_.

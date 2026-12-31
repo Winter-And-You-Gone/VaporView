@@ -473,10 +473,17 @@ SkyRuntime::SkyRuntime(const SkyRuntimeOptions& options, QObject *parent)
     connect(&device_manager_, &SkyDeviceManager::fpgaAdcCycleReady, this, [this](quint64 t, const auto& stream) {
         if (fpga_relay_active_) session_recorder_.recordFpgaAdc(t, stream);
         std::lock_guard lock(fpga_feature_mutex_);
-        if (calibration_run_.isEmpty() || calibration_lease_.hasExpired(20000) || stream.source + 0x10 != calibration_channel_) return;
+        if (calibration_run_.isEmpty()) return;
+        if (calibration_lease_.hasExpired(20000)) {
+            setCalibrationRun({});
+            calibration_waves_.close();
+            emit device_manager_.recordingRawRequested(false);
+            return;
+        }
+        if (stream.source + 0x10 != calibration_channel_) return;
         QString error;
         if (!calibration_waves_.appendAdc(t, stream, error)) {
-            calibration_run_.clear(); calibration_waves_.close(); emit device_manager_.recordingRawRequested(false);
+            setCalibrationRun({}); calibration_waves_.close(); emit device_manager_.recordingRawRequested(false);
         }
     }, Qt::DirectConnection);
     fpga_feature_timer_.setInterval(coarseTimerInterval(20));
@@ -499,12 +506,12 @@ SkyRuntime::SkyRuntime(const SkyRuntimeOptions& options, QObject *parent)
             if(j.isEmpty())return;
             std::lock_guard lock(fpga_feature_mutex_);
             if (!calibration_run_.isEmpty() && calibration_lease_.hasExpired(20000)) {
-                calibration_run_.clear(); calibration_waves_.close(); emit device_manager_.recordingRawRequested(false);
+                setCalibrationRun({}); calibration_waves_.close(); emit device_manager_.recordingRawRequested(false);
             }
             if (!calibration_run_.isEmpty() && stream.source==calibration_channel_) {
                 QString error;
                 const auto reference=calibration_waves_.append(t,stream,error);
-                if(reference.isEmpty()){calibration_run_.clear();calibration_waves_.close(); emit device_manager_.recordingRawRequested(false);}
+                if(reference.isEmpty()){setCalibrationRun({});calibration_waves_.close(); emit device_manager_.recordingRawRequested(false);}
                 else j["raw_wave"]=reference;
             }
 
@@ -549,7 +556,7 @@ SkyRuntime::SkyRuntime(const SkyRuntimeOptions& options, QObject *parent)
         }
     });
     connect(&device_manager_, &SkyDeviceManager::fpgaSensorUpdated, this, [this](const FpgaSensor::Reading& r) {
-        sendFrame(MsgType::FpgaSensor, FpgaRemote::encodeSensor(r,r.hostSampleUs ? r.hostSampleUs : currentTimestampUs()));
+        sendFrame(MsgType::FpgaSensor, FpgaRemote::encodeSensor(r,r.hostSampleUs ? r.hostSampleUs : currentTimestampUs()), &r);
     });
     connect(&device_manager_,&SkyDeviceManager::internalEnvironmentUpdated,this,[this](const FpgaSensor::Reading& r) {
         sendFrame(MsgType::InternalEnvironment,FpgaRemote::encodeSensor(r,currentTimestampUs()));
@@ -557,6 +564,13 @@ SkyRuntime::SkyRuntime(const SkyRuntimeOptions& options, QObject *parent)
     connect(&device_manager_, &SkyDeviceManager::fpgaWaveformUpdated, this, [this](const FpgaWave::CompletedStream& stream) {
         sendFrame(MsgType::FpgaWaveformPreview, FpgaRemote::encodeWaveformPreview(stream));
     });
+}
+
+void SkyRuntime::setCalibrationRun(const QString& run)
+{
+    // Called with fpga_feature_mutex_ held. The link thread only needs the active flag.
+    calibration_run_ = run;
+    calibration_active_.store(!run.isEmpty());
 }
 
 QJsonObject SkyRuntime::currentFpgaStatus() const
@@ -688,11 +702,11 @@ bool SkyRuntime::start()
             if (maintenance_client_scope_ == QByteArrayLiteral("telemetry") && maintenance_cancel_) maintenance_cancel_->store(true);
             ++telemetry_stream_generation_;
             codec_.reset();
-            resetFpgaLinkStatus();
+            resetLinkThrottleState();
             rtcm_link_tracker_.reset();
         });
         connect(link, &TelemetryLink::openChanged, this, [this,link](bool open) {
-            resetFpgaLinkStatus();
+            resetLinkThrottleState();
             if (const auto serial=qobject_cast<SerialTelemetryLink*>(link))
                 fpga_serial_budget_.reset(serial->baudRate(),command_clock_.elapsed());
             if (!open && maintenance_client_scope_ == QByteArrayLiteral("telemetry") && maintenance_cancel_) maintenance_cancel_->store(true);
@@ -794,6 +808,8 @@ bool SkyRuntime::start()
     updateTimerIntervals();
     {
         std::lock_guard lock(fpga_feature_mutex_);
+        setCalibrationRun({});
+        calibration_waves_.close();
         latest_fpga_features_ = {};
         fpga_features_.clear();
     }
@@ -827,6 +843,8 @@ void SkyRuntime::stop()
     fpga_feature_timer_.stop();
     const auto clearFeatures = qScopeGuard([this] {
         std::lock_guard lock(fpga_feature_mutex_);
+        setCalibrationRun({});
+        calibration_waves_.close();
         latest_fpga_features_ = {};
         fpga_features_.clear();
         fpga_feature_timer_scheduled_.store(false, std::memory_order_relaxed);
@@ -886,7 +904,7 @@ void SkyRuntime::stop()
     heartbeat_timer_.stop();
     status_timer_.stop();
     navigation_status_timer_.stop();
-    resetFpgaLinkStatus();
+    resetLinkThrottleState();
 
     if (session_recorder_.isRecording() || session_recorder_.isPaused())
     {
@@ -1991,7 +2009,7 @@ void SkyRuntime::submitCommand(const CommandMessage& command,
             {
                 std::lock_guard lock(fpga_feature_mutex_);
                 if (!operation["enabled"].toBool()) {
-                    if(run==calibration_run_){calibration_run_.clear();calibration_waves_.close(); emit device_manager_.recordingRawRequested(false);}
+                    if(run==calibration_run_){setCalibrationRun({});calibration_waves_.close(); emit device_manager_.recordingRawRequested(false);}
                 } else if(storage_deleting_ && run != calibration_run_) {
                     error=QStringLiteral("正在清理存储，请稍后开始采集");
                 } else if(run==calibration_run_) {
@@ -2000,11 +2018,11 @@ void SkyRuntime::submitCommand(const CommandMessage& command,
                     error=QStringLiteral("已有定标波形采集");
                 } else {
                     const QString base=recordingDirectory();
-                    calibration_run_.clear();
+                    setCalibrationRun({});
                     if(calibration_waves_.open(QDir(base).filePath("calibration_evidence"),run,error)) {
                         calibration_channel_=operation["wavelength"]==816 ? 0x31 : 0x30;
                         latest_fpga_features_ = {};
-                        calibration_run_=run;calibration_lease_.start();
+                        setCalibrationRun(run);calibration_lease_.start();
                         emit device_manager_.recordingRawRequested(true);
                     }
                 }
@@ -2965,14 +2983,18 @@ void SkyRuntime::sendCommandResultFrames(const SkyCommandResult& result)
     }
 }
 
-void SkyRuntime::sendFrame(MsgType type, const QByteArray& payload)
+void SkyRuntime::sendFrame(MsgType type, const QByteArray& payload, const FpgaSensor::Reading* sensor)
 {
     emit telemetryFrameReady(type, payload);
-    sendLinkFrame(type,payload);
+    sendLinkFrame(type,payload,sensor);
 }
 
-void SkyRuntime::resetFpgaLinkStatus()
+void SkyRuntime::resetLinkThrottleState()
 {
+    tcp_sensor_states_.clear();
+    tcp_backpressure_log_ms_ = -5000;
+    tcp_backpressure_dropped_frames_ = 0;
+    tcp_backpressure_dropped_bytes_ = 0;
     observation_preview_ms_.clear();
     fpga_link_status_timer_.stop();
     fpga_link_status_pending_.clear();
@@ -2980,7 +3002,7 @@ void SkyRuntime::resetFpgaLinkStatus()
     fpga_link_control_state_ = {};
 }
 
-void SkyRuntime::sendLinkFrame(MsgType type, const QByteArray& payload)
+void SkyRuntime::sendLinkFrame(MsgType type, const QByteArray& payload, const FpgaSensor::Reading* sensor)
 {
     if (!link_ || !link_->isOpen())
     {
@@ -2989,7 +3011,63 @@ void SkyRuntime::sendLinkFrame(MsgType type, const QByteArray& payload)
     QByteArray physicalPayload=payload;
     auto* serial = qobject_cast<SerialTelemetryLink*>(link_.get());
     const qint64 now = command_clock_.elapsed();
-    if (type == MsgType::FpgaStatus && (serial || qobject_cast<TcpTelemetryLink*>(link_.get()))) {
+    auto* tcp = qobject_cast<TcpTelemetryLink*>(link_.get());
+    int sensorKey = -1;
+    if (tcp) {
+        if (type == MsgType::FpgaSensor && sensor) {
+            const auto source = sensor->source;
+            const int interval = source == 0x42 ? 200 : (source == 0x45 || source == 0x40) ? 100 : 0;
+            if (interval) {
+                const auto& v = sensor->validity;
+                sensorKey = int(v.structure) | (v.crc << 1) | (v.deviceOnline << 2)
+                          | (v.measurement << 3) | (v.continuityLoss << 4);
+                const auto last = tcp_sensor_states_.constFind(source);
+                if (last != tcp_sensor_states_.cend() && last->validity == sensorKey &&
+                    now >= last->sentMs && now - last->sentMs < interval)
+                    return;
+            }
+        }
+        const qint64 pending = tcp->pendingBytes();
+        const qint64 projected = pending + payload.size() + 21;
+        qint64 limit = 0;
+        switch (type) {
+        case MsgType::FpgaWaveformPreview:
+        case MsgType::WaveformDownsampled:
+        case MsgType::EpsilonObservationEpoch:
+            limit = 256 * 1024;
+            break;
+        case MsgType::FpgaSensor:
+        case MsgType::InternalEnvironment:
+        case MsgType::WaveformFeature:
+            limit = 512 * 1024;
+            break;
+        case MsgType::LogEvent:
+            limit = 1024 * 1024;
+            break;
+        case MsgType::FpgaCycleFeature:
+            limit = calibration_active_.load() ? 2 * 1024 * 1024 : 1024 * 1024;
+            break;
+        default:
+            break;
+        }
+        if (limit && projected > limit) {
+            ++tcp_backpressure_dropped_frames_;
+            tcp_backpressure_dropped_bytes_ += payload.size() + 21;
+            if (now - tcp_backpressure_log_ms_ >= 5000) {
+                tcp_backpressure_log_ms_ = now;
+                const QVariantMap fields{{"dropped_frames", tcp_backpressure_dropped_frames_},
+                                         {"dropped_bytes", tcp_backpressure_dropped_bytes_},
+                                         {"pending_bytes", pending}, {"last_msg_type", int(type)}};
+                tcp_backpressure_dropped_frames_ = 0;
+                tcp_backpressure_dropped_bytes_ = 0;
+                publishRuntimeLog(LogLevel::Warning, QStringLiteral("telemetry.link"),
+                                  QStringLiteral("telemetry_tcp_backpressure_dropped"),
+                                  QStringLiteral("Dropped TCP telemetry to limit pending output."), fields);
+            }
+            return;
+        }
+    }
+    if (type == MsgType::FpgaStatus && (serial || tcp)) {
         QJsonObject control;
         bool priority = false;
         if (!serial) {
@@ -3029,14 +3107,20 @@ void SkyRuntime::sendLinkFrame(MsgType type, const QByteArray& payload)
                 physicalPayload=fpga_serial_budget_.previewPayload(payload);
                 if (physicalPayload.isEmpty()) return;
             } else if(type==MsgType::FpgaSensor) {
-                const auto value=QJsonDocument::fromJson(payload).object().value("source");
-                if (!value.isDouble()) return;
-                source=value.toInt();
+                if (sensor) {
+                    source = sensor->source;
+                } else {
+                    const auto value = QJsonDocument::fromJson(payload).object().value("source");
+                    if (!value.isDouble()) return;
+                    source = value.toInt();
+                }
             }
             if (!fpga_serial_budget_.accept(physicalPayload.size()+21,now,source)) return;
         }
     }
-    link_->writeBytes(codec_.encodeFrame(type, physicalPayload, next_frame_seq_++, currentTimestampUs()));
+    const auto written = link_->writeBytes(codec_.encodeFrame(type, physicalPayload, next_frame_seq_++, currentTimestampUs()));
+    if (written > 0 && sensorKey >= 0)
+        tcp_sensor_states_.insert(sensor->source, {now, sensorKey});
 }
 
 void SkyRuntime::sendAck(const CommandAck& ack)
