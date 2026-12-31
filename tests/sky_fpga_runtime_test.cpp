@@ -60,6 +60,14 @@ public:
     static void agePreview(SkyRuntime& runtime, quint16 source) {
         runtime.tcp_preview_congested_ms_[source] = runtime.command_clock_.elapsed() - 1000;
     }
+    static void stopPeriodicTimers(SkyRuntime& runtime) {
+        runtime.basic_timer_.stop();
+        runtime.feature_timer_.stop();
+        runtime.waveform_timer_.stop();
+        runtime.heartbeat_timer_.stop();
+        runtime.status_timer_.stop();
+        runtime.navigation_status_timer_.stop();
+    }
     static void ageStatus(SkyRuntime& runtime, int ms) {
         runtime.fpga_link_status_sent_ms_ = runtime.command_clock_.elapsed() - ms;
     }
@@ -280,6 +288,7 @@ static void tcpBackpressureTest()
     options.telemetry_tcp_port = 0;
     SkyRuntime runtime(options);
     require(runtime.start(), "start TCP backpressure runtime");
+    Access::stopPeriodicTimers(runtime);
     auto connectPeer = [&](QTcpSocket& peer) {
         auto& link = Access::tcp(runtime);
         peer.connectToHost(QHostAddress::LocalHost, link.localPort());
@@ -367,9 +376,6 @@ static void tcpBackpressureTest()
     boundary(MsgType::FpgaCycleFeature, 2 * 1024 * 1024, "active");
     fillTo(2 * 1024 * 1024 + 64);
     Access::send(runtime, MsgType::FpgaCycleFeature, "over limit");
-    Access::ageStatus(runtime, 0);
-    Access::send(runtime, status, result);
-    require(Access::statusDelay(runtime) > 2000, "congested routine status arms a three-second timer");
     const auto ack = TelemetryCodec::serializeCommandAck(CommandAck{});
     const auto basic = TelemetryCodec::serializeBasicTelemetry(TelemetryBasic{});
     Access::send(runtime, MsgType::CommandAck, ack);
@@ -387,19 +393,6 @@ static void tcpBackpressureTest()
         return payloads.contains("alive");
     }, "TCP drains after peer resumes reading");
     waitUntil([&] { return Access::tcp(runtime).pendingBytes() == 0; }, "TCP output drains");
-    Access::ageStatus(runtime, 500);
-    Access::send(runtime, status, result);
-    const int recoveredDelay = Access::statusDelay(runtime);
-    require(recoveredDelay >= 0 && recoveredDelay < 1000, "drain shortens the outstanding status timer");
-    Access::ageStatus(runtime, 1000);
-    Access::send(runtime, status, result);
-    require(Access::statusDelay(runtime) == -1, "recovered link sends immediately at one second");
-    bool recovered = false;
-    waitUntil([&] {
-        for (const auto& frame : codec.feedBytes(peer.readAll()))
-            if (frame.type == status && frame.payload == result) recovered = true;
-        return recovered;
-    }, "recovered status reaches the peer", 500);
     const auto thin0 = FpgaRemote::thinWaveformPreviewPayload(first, 256, 1000);
     const auto thin1 = FpgaRemote::thinWaveformPreviewPayload(second, 256, 1000);
     require(Access::tcp(runtime).isOpen() && types == QList<MsgType>{preview, preview, preview, preview,
@@ -412,10 +405,37 @@ static void tcpBackpressureTest()
         require(FpgaRemote::parseWaveformPreview(payloads[i], wave) && wave.dliaPoints.size() == 256 &&
                 wave.previewIntervalMs == 1000 && wave.source == (i == 2 ? 0x31 : 0x30),
                 "TCP delivers one reduced preview per source per second");
+
+    // Keep the three-second timer independent of the large calibration queue drain.
+    constexpr qint64 recoveryBytes = 520 * 1024;
+    fillTo(recoveryBytes);
+    Access::ageStatus(runtime, 0);
+    Access::send(runtime, status, result);
+    require(Access::statusDelay(runtime) > 2000, "congested routine status arms a three-second timer");
+    waitUntil([&] { return Access::tcp(runtime).pendingBytes() == 0 && peer.bytesAvailable() >= recoveryBytes; },
+              "recovery probe drains to the peer");
+    peer.read(recoveryBytes);
+    const int beforeShorten = Access::statusDelay(runtime);
+    require(beforeShorten > 1000, "congested status timer remains outstanding after drain");
+    Access::ageStatus(runtime, 500);
+    Access::send(runtime, status, result);
+    const int recoveredDelay = Access::statusDelay(runtime);
+    require(recoveredDelay >= 0 && recoveredDelay <= 550 && recoveredDelay < beforeShorten,
+            "drain shortens the outstanding status timer");
+    Access::ageStatus(runtime, 1000);
+    Access::send(runtime, status, result);
+    require(Access::statusDelay(runtime) == -1, "recovered link sends immediately at one second");
+    bool recovered = false;
+    waitUntil([&] {
+        for (const auto& frame : codec.feedBytes(peer.readAll()))
+            if (frame.type == status && frame.payload == result) recovered = true;
+        return recovered;
+    }, "recovered status reaches the peer", 500);
     runtime.stop();
     require(Access::calibrationCleared(runtime), "stop clears calibration after draining the tail");
     Access::beginCalibration(runtime); // Simulate stale state created while stopped.
     require(runtime.start() && Access::calibrationCleared(runtime), "restart clears stale calibration");
+    Access::stopPeriodicTimers(runtime);
     QTcpSocket restarted;
     connectPeer(restarted);
     boundary(MsgType::FpgaCycleFeature, 1024 * 1024, "normal");
