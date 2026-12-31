@@ -9,7 +9,8 @@ namespace VaporView::Ground::Devices
 // No OS device is registered and no physical USB/serial endpoint is opened.
 using FpgaSimulatorDataMode = SimulatorDataMode;
 enum class FpgaSimulatorStartup { RunningDemo, Idle };
-// Rd105Integrated models the new firmware. The two HCD2 profiles retain older
+// IndependentAdc and SkySimulation model dual AD4630, DAC 1.6 and native 1:1 DLIA.
+// SkySimulation also provides AI8 parameter pages. The HCD2 profiles retain older
 // capability sets; HistoricalExtensions additionally exposes withdrawn AI8
 // parameter transactions for explicit compatibility tests. All profiles also
 // model two explicitly simulated TEC103 devices on the LC0/LC1 raw UARTs.

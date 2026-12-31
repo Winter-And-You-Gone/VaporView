@@ -25,6 +25,8 @@ constexpr int kMaxPreviewPoints = 4096;
 FpgaWave::CompletedStream makeWaveformPreview(const FpgaWave::CompletedStream& source, int downsampleRatio);
 QJsonArray waveformPreviewPoints(const FpgaWave::CompletedStream& stream);
 QByteArray encodeWaveformPreview(const FpgaWave::CompletedStream& stream);
+QByteArray thinWaveformPreviewPayload(const QByteArray& payload, int maxPoints,
+                                     int minIntervalMs = 0, quint16 *sourceOut = nullptr);
 QJsonObject encodeCycleFeatureObject(quint64 hostTimeUs, const FpgaWave::CompletedStream& stream);
 QByteArray encodeCycleFeature(quint64 hostTimeUs, const FpgaWave::CompletedStream& stream);
 bool parseCycleFeature(const QByteArray&, quint64& hostTimeUs, FpgaWave::CompletedStream&);
