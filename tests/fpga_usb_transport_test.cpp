@@ -24,21 +24,37 @@ struct FakeIn {
     struct Transfer { PUCHAR data; OVERLAPPED* ov; LONG size; };
     std::deque<Transfer> posted;
     int submitted=0, finished=0, aborted=0, reject=-1, signalCount=0;
+    LONG shortSize=0;
+    int maxPosted=-1, releasedErrors=0;
+    DWORD limitError=ERROR_NOT_ENOUGH_QUOTA;
+    PUCHAR rejectedContext=nullptr;
     bool cancel=false, zeroLength=false;
     PUCHAR BeginDataXfer(PUCHAR data,LONG size,OVERLAPPED* ov) {
         if (submitted==reject) return nullptr;
         require(WaitForSingleObject(ov->hEvent,0)==WAIT_TIMEOUT,"recycled event reset");
+        if (int(posted.size())==maxPosted) {
+            LastError=limitError;
+            return rejectedContext=data;
+        }
+        LastError=ERROR_IO_PENDING;
         posted.push_back({data,ov,size});
         memset(data,++submitted,size);
+        if (shortSize) std::memcpy(data, &submitted, sizeof(submitted));
         if (submitted<=signalCount) SetEvent(ov->hEvent);
         return data;
     }
     bool FinishDataXfer(PUCHAR data,LONG& length,OVERLAPPED* ov,PUCHAR context) {
+        if (context==rejectedContext) {
+            rejectedContext=nullptr;
+            ++releasedErrors;
+            return false;
+        }
         auto it=std::find_if(posted.begin(),posted.end(),[&](auto x){return x.ov==ov;});
         require(it!=posted.end() && data==it->data && context==data && length==it->size,"stable transfer ownership");
         require(aborted || it==posted.begin(),"finish in USB order");
         posted.erase(it);++finished;
         if (cancel) { length=0; NtStatus=0xc0000120UL; UsbdStatus=0xc0010000UL; return false; }
+        if (shortSize) length=shortSize;
         if (zeroLength) length=0;
         return true;
     }
@@ -74,7 +90,7 @@ static void pipelinedReads() {
     require(q.read(ep,data,5,error) && data==QByteArray(5,1) && ep.posted.size()==q.Depth,"armed before return");
     require(!q.pendingHeadEvent(), "buffered remainder takes precedence over an event wait");
     require(q.read(ep,data,12,error) && data==QByteArray(7,1),"smaller read retains remainder");
-    require(q.recentFinishGapUs()==0,"remainder does not count as a second completion");
+    require(q.recentFinishGap().peakUs==0,"remainder does not count as a second completion");
     Sleep(5);
     for(int i=2;i<=2*q.Depth+3;++i) {
         const HANDLE head = ep.posted.front().ov->hEvent;
@@ -84,7 +100,7 @@ static void pipelinedReads() {
         require(q.read(ep,data,12,error) && data==QByteArray(12,char(i)),"queued data in order across wrap");
         require(q.pendingHeadEvent() == next, "completion moves the wait to the next queued transfer");
     }
-    require(q.recentFinishGapUs()>=1000,"finish gap includes consumer delay between completions");
+    require(q.recentFinishGap().peakUs>=1000,"finish gap includes consumer delay between completions");
     const auto previousBytes = q.timing.bytes;
     const auto previousReads = q.timing.reads;
     const HANDLE next = ep.posted[1].ov->hEvent;
@@ -101,12 +117,74 @@ static void pipelinedReads() {
         require(q.read(ep,data,12,error)==(i<3) && data.isEmpty(),"bounded empty cancellation retries");
     }
     q.close(ep);
-    require(q.recentFinishGapUs()==0,"reconnect discards old completion gaps");
+    require(q.recentFinishGap().peakUs==0,"reconnect discards old completion gaps");
     require(ep.aborted==1 && ep.submitted==ep.finished && ep.posted.empty(),"close drains each outstanding request once");
     ep={};ep.reject=3;
     require(!q.read(ep,data,12,error),"partial queue startup fails");
     q.close(ep);
     require(ep.aborted==1 && ep.finished==3 && ep.posted.empty(),"close after partial startup");
+}
+
+static void stalledShortPacketReads()
+{
+    FakeIn ep;
+    FpgaCyReadQueue<FakeIn> q;
+    QByteArray data;
+    QString error;
+    constexpr int limit = 16 * 1024, packet = 2016;
+    ep.shortSize = packet;
+    require(q.read(ep,data,limit,error) && data.isEmpty(), "prepost before short packet burst");
+    // At 25 MB/s, allow 80 ms without any host finishes or resubmits. Only
+    // requests already owned by the driver can absorb this burst.
+    constexpr int burst = (25000 * 80 + packet - 1) / packet;
+    for (int batch=0; batch<3; ++batch) {
+        require(ep.posted.size() >= burst, "not enough posted short reads for an 80 ms host stall");
+        for (int i=0; i<burst; ++i) SetEvent(ep.posted[i].ov->hEvent);
+        for (int i=0; i<burst; ++i) {
+            const int sequence = batch*burst + i + 1;
+            QByteArray expected(packet, char(sequence));
+            std::memcpy(expected.data(), &sequence, sizeof(sequence));
+            require(q.read(ep,data,limit,error) && data==expected, "short completions survive stall and wrap in order");
+        }
+    }
+    require(q.timing.bytes==3*burst*packet && ep.finished==3*burst, "short transfers counted by actual bytes");
+    require(q.timing.depth==q.Depth && !q.timing.depthLimitError && !q.recentFinishGap().tailReady,
+            "full-size queue still has headroom at the peak gap");
+    q.close(ep);
+    require(ep.submitted==ep.finished && ep.posted.empty(), "deep queue releases all requests");
+}
+
+static void driverQueueLimits()
+{
+    FakeIn ep;
+    FpgaCyReadQueue<FakeIn> q;
+    QByteArray data;
+    QString error;
+    ep.maxPosted=73;
+    require(q.read(ep,data,12,error) && error.isEmpty() && q.timing.depth==ep.maxPosted
+            && q.timing.depthLimitError==ep.limitError && ep.releasedErrors==1 && !ep.aborted,
+            "driver quota keeps posted reads and releases only the rejected context");
+    SetEvent(q.pendingHeadEvent());
+    require(q.read(ep,data,12,error) && data==QByteArray(12,1), "first completion under driver quota");
+    for (const auto& transfer : ep.posted) SetEvent(transfer.ov->hEvent);
+    Sleep(5);
+    require(q.read(ep,data,12,error) && data==QByteArray(12,2) && q.recentFinishGap().tailReady,
+            "peak gap captures a signaled tail before the queue is replenished");
+    for (int i=3; i<=2*ep.maxPosted; ++i) {
+        SetEvent(q.pendingHeadEvent());
+        require(q.read(ep,data,12,error) && data==QByteArray(12,char(i)), "wrap uses actual driver depth");
+    }
+    q.close(ep);
+    require(ep.finished==ep.submitted && ep.posted.empty() && ep.releasedErrors==1 && !q.timing.depthLimitError,
+            "close drains reduced queue once and resets limit diagnostics");
+    for (const bool deviceFault : {false,true}) {
+        ep={}; ep.maxPosted=deviceFault ? 73 : 63;
+        if (deviceFault) ep.limitError=ERROR_DEVICE_NOT_CONNECTED;
+        require(!q.read(ep,data,12,error) && error.contains(QString::number(ep.limitError)),
+                "do not hide disconnects or permit a quota below the old depth");
+        q.close(ep);
+        require(ep.finished==ep.submitted && ep.posted.empty() && ep.releasedErrors==1, "failed startup drains contexts");
+    }
 }
 
 static void independentReadPump()
@@ -119,7 +197,7 @@ static void independentReadPump()
     ep.signalCount = pump.capacity / packet + 50;
     require(pump.start(ep, error), "pump starts");
     require(WaitForSingleObject(pump.readyEvent(), 3000)==WAIT_OBJECT_0, "pump signals without parser polling");
-    // Simulate a blocked parser: the producer can recycle far more than one USB queue.
+    // Simulate a blocked parser until the producer reaches the ring limit.
     QElapsedTimer timer; timer.start();
     while (!pump.stats().fullWaits && timer.elapsed()<5000) Sleep(1);
     const auto stats = pump.stats();
@@ -224,6 +302,8 @@ int main(int argc,char **argv)
     }
 #ifdef Q_OS_WIN
     pipelinedReads();
+    stalledShortPacketReads();
+    driverQueueLimits();
     independentReadPump();
     threadPowerPolicy();
 #endif
