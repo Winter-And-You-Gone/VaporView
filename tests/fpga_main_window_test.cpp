@@ -1490,6 +1490,8 @@ static void remoteHomeActions()
     const QStringList names{"EPSILON","PTB210","SDFM300","AI-8288",QStringLiteral("波形源")};
     const QList<quint16> sources{0x42,0x40,0x45,0x46,0};
     auto *waveEnabled=window.findChild<QCheckBox*>("deviceFpgaAcquisitionEnabledCheck");
+    auto *linkDacs=window.findChild<QCheckBox*>("fpgaLinkDacsOnStart");
+    require(linkDacs&&linkDacs->isChecked(),"H1/H2 starts with both DACs linked by default");
     require(waitUntil([&]{return window.findChild<QCheckBox*>("deviceInternalEnabledBMP390")->isChecked();}),
         "remote BMP enable readback arrives before indicator verification");
     require(waveEnabled&&waveEnabled->isEnabled()&&waveEnabled->isChecked(),"remote acquisition selection is editable independently of registers");
@@ -1523,6 +1525,8 @@ static void remoteHomeActions()
             require(control.value("enabled").toBool()==enabled && control.value("op")== (sources[index]?"sensor":"acquisition"),
                 "home connect/disconnect selects the expected FPGA operation");
             if(sources[index])require(control.value("source").toInt()==sources[index],"home pressure mapping stays PTB210");
+            else require(enabled ? control.value("enableDacs")==true : !control.contains("enableDacs"),
+                "home WaveTcp requests both DACs only on start");
             CommandAck ack;ack.command_id=CommandId::DeviceOperation;ack.command_seq=commandSequence;
             send(MsgType::CommandAck,TelemetryCodec::serializeCommandAck(ack));processFor(30);
             require(!button->isEnabled()&&button->property("state")=="connecting","ACK does not change confirmed device state");
@@ -1610,12 +1614,13 @@ static void remoteHomeActions()
     complete(CommandErrorCode::ConfigApplyFailed);
     require(waitUntil([&]{return epsilon->isEnabled()&&homeAction(window,"PTB210")->isEnabled();}),"failed operation cancels queued actions and releases controls");
     processFor(60);require(requests.size()==beforeFailedQueue+1,"failure never sends or retries the queued write");
-    const auto expectRequest=[&](QAbstractButton *button,const QString &op,bool enabled) {
+    const auto expectRequest=[&](QAbstractButton *button,const QString &op,bool enabled,bool enableDacs=false) {
         const int count=requests.size();button->click();
         require(waitUntil([&]{return requests.size()==count+1;}),"monitor sends one typed FPGA operation");
         QJsonObject control;require(FpgaRemote::parseControl(requests.last().payload,control)
             &&control.value("op")==op&&control.value("enabled").toBool()==enabled
-            && !control.contains("enableDacs"),"RAW and H1/H2 stop leave the DACs unchanged");
+            && (enableDacs ? control.value("enableDacs")==true : !control.contains("enableDacs")),
+            "only linked acquisition starts request both DACs");
         require(!raw->isEnabled()&&!harmonic->isEnabled()&&stack->currentIndex()==0,"monitor actions lock during commands and keep the home page");
     };
     expectRequest(raw,"raw",true);
@@ -1628,7 +1633,7 @@ static void remoteHomeActions()
     expectRequest(harmonic,"acquisition",false);
     for(quint32 address:{0x4004u,0x4104u,0x5004u,0x5104u})registers[QString::number(address)]=0;
     complete();require(waitUntil([&]{return raw->isEnabled()&&harmonic->text().contains(QStringLiteral("开始"));}),"shared acquisition stop updates both controls");
-    expectRequest(raw,"acquisition",true);
+    expectRequest(raw,"acquisition",true,true);
     const int acquisitionCount=requests.size();
     CommandAck ack;ack.command_id=CommandId::DeviceOperation;ack.command_seq=commandSequence;
     send(MsgType::CommandAck,TelemetryCodec::serializeCommandAck(ack));processFor(40);
@@ -1644,7 +1649,15 @@ static void remoteHomeActions()
     expectRequest(harmonic,"acquisition",false);
     for(quint32 address:{0x4004u,0x4104u,0x5004u,0x5104u,0x50u,0x403cu,0x413cu})registers[QString::number(address)]=0;
     complete();require(waitUntil([&]{return raw->isEnabled()&&raw->text().contains(QStringLiteral("开始"));}),"shared stop also disables RAW");
-    expectRequest(raw,"acquisition",true);
+    linkDacs->setChecked(false);
+    expectRequest(homeAction(window,names.last()),"acquisition",true);
+    for(quint32 address:{0x4004u,0x4104u,0x5004u,0x5104u})registers[QString::number(address)]=1;
+    complete();require(waitUntil([&]{return harmonic->isEnabled()&&harmonic->text().contains(QStringLiteral("停止"));}),"unlinked home acquisition starts");
+    expectRequest(harmonic,"acquisition",false);
+    for(quint32 address:{0x4004u,0x4104u,0x5004u,0x5104u})registers[QString::number(address)]=0;
+    complete();require(waitUntil([&]{return raw->isEnabled()&&harmonic->text().contains(QStringLiteral("开始"));}),"unlinked acquisition stops");
+    linkDacs->setChecked(true);
+    expectRequest(raw,"acquisition",true,true);
     const int failedCount=requests.size();complete(CommandErrorCode::InternalError);
     require(waitUntil([&]{return raw->isEnabled();}),"failed acquisition unlocks monitor");
     send(MsgType::FpgaStatus,FpgaRemote::encodeStatus(status));processFor(60);

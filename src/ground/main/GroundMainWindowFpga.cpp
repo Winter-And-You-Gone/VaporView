@@ -834,7 +834,7 @@ void MainWindow::executeHomeFpgaDeviceAction(VaporView::SkyDeviceId device, bool
             }
         },Qt::QueuedConnection);
     } else {
-        if (device == SkyDeviceId::WaveTcp) emit state_->fpga_page_->acquisitionRequested(enabled);
+        if (device == SkyDeviceId::WaveTcp) emit state_->fpga_page_->acquisitionRequested(enabled, enabled && state_->fpga_page_->linkDacsOnStart());
         else emit state_->fpga_page_->sensorEnableRequested(source,enabled);
         if (remote && !state_->fpga_session_.requestId) state_->fpga_home_action_device_ = SkyDeviceId::All;
     }
