@@ -3062,7 +3062,7 @@ void SkyRuntime::sendLinkFrame(MsgType type, const QByteArray& payload, const Fp
                 tcp_backpressure_dropped_bytes_ = 0;
                 publishRuntimeLog(LogLevel::Warning, QStringLiteral("telemetry.link"),
                                   QStringLiteral("telemetry_tcp_backpressure_dropped"),
-                                  QStringLiteral("Dropped TCP telemetry to limit pending output."), fields);
+                                  QStringLiteral("为限制待发送数据量，已丢弃部分 TCP 遥测。"), fields);
             }
             return;
         }
