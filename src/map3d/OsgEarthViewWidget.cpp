@@ -988,18 +988,13 @@ void updateAutomaticImagery(AutomaticSatelliteDetail& detail, osgEarth::MapNode*
     };
     GeoExtent extent(SpatialReference::get("wgs84"));
     // Include a guard band for elevated terrain in oblique views. A horizon or
-    // dateline view has no compact rectangle; keep the wide-area local source.
+    // dateline view has no compact rectangle. Keep the georeferenced image
+    // over its original area until a replacement can be prepared.
     for (double x : {-1.1, 0.0, 1.1})
     for (double y : {-1.1, 0.0, 1.1})
     {
         GeoPoint ground;
-        if (!point(x, y, ground))
-        {
-            detail.unpublish();
-            detail.selected = detail.local.back().get();
-            detail.showLocal(true);
-            return;
-        }
+        if (!point(x, y, ground)) return;
         extent.expandToInclude(ground.x(), ground.y());
     }
     GeoPoint center, adjacent;
@@ -2007,7 +2002,7 @@ QString OsgEarthViewWidget::activeSatelliteImagerySource() const
     if (auto* detail = dynamic_cast<const AutomaticSatelliteDetail*>(
             map_node_->getMap()->getLayerByName(AutomaticSatelliteDetail::layerName)))
     {
-        if (detail->surface.valid())
+        if (detail->publishedOnline)
             return detail->usesTianditu() ? QStringLiteral("online:tianditu") : Detail::kEoxSentinel2Source;
         return detail->selected ? QStringLiteral("local:") + QString::fromStdString(detail->selected->getURL().full())
                                 : QString();

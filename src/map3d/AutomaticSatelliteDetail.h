@@ -19,7 +19,7 @@
 namespace VaporView::Map3D::Detail {
 
 // Publish one draped texture for the whole view. Terrain pager completion order
-// cannot expose a partially downloaded online layer.
+// cannot expose a partial replacement when switching imagery sources.
 class AutomaticSatelliteDetail final : public osgEarth::ModelLayer
 {
 public:
@@ -42,6 +42,8 @@ public:
     const OnlineMapResource tianditu;
     const osg::ref_ptr<const osgEarth::Profile> profile;
     osgEarth::GDALImageLayer* selected = nullptr;
+    osgEarth::GDALImageLayer* pendingLocal = nullptr;
+    bool publishedOnline = false;
     osg::observer_ptr<osg::StateSet> surface;
     osgEarth::TextureImageUnitReservation unit;
     osgEarth::GeoExtent publishedExtent;
@@ -52,7 +54,14 @@ public:
     void publish(osgEarth::TerrainEngine* engine, osgEarth::GeoImage mosaic)
     {
         const bool replacing = surface.valid();
-        if (!engine || (!replacing && !engine->getResources()->reserveTextureImageUnit(unit, layerName))) return;
+        if (!mosaic.valid() || !engine) return;
+        if (!replacing && !engine->getResources()->reserveTextureImageUnit(unit, layerName)) return;
+        publishedOnline = !pendingLocal;
+        if (pendingLocal && selected != pendingLocal)
+        {
+            selected = pendingLocal;
+            showLocal(true);
+        }
         surface = engine->getSurfaceStateSet();
         const auto extent = mosaic.getExtent();
         publishedExtent = extent;
@@ -102,6 +111,7 @@ public:
             surface = nullptr;
         }
         unit.release();
+        publishedOnline = false;
     }
 
     void removedFromMap(const osgEarth::Map* map) override
@@ -129,6 +139,7 @@ public:
     {
         if (progress) progress->cancel();
         progress = nullptr;
+        pendingLocal = nullptr;
         settled.restart();
         delayMs = 500;
         planned = false;
@@ -145,7 +156,8 @@ public:
     // Bounded rectangular mosaic. Abandon the entire result on a missing,
     // transparent or placeholder tile, including cancellation during the last request.
     static osgEarth::GeoImage fetch(const osgEarth::TileKey& nw, const osgEarth::TileKey& se,
-                                    const OnlineMapResource& resource, osgEarth::ProgressCallback* cancel)
+                                    const OnlineMapResource& resource, osgEarth::ProgressCallback* cancel,
+                                    osgEarth::GDALImageLayer* source, const osgEarth::GeoExtent& viewport)
     {
         using namespace osgEarth;
         ScopedMapLoadTask task(MapLoadCategory::Imagery);
@@ -159,35 +171,43 @@ public:
         {
             if (cancel->isCanceled()) { task.cancel(); return GeoImage::INVALID; }
             TileKey key(nw.getLOD(), nw.getTileX()+col, nw.getTileY()+row, nw.getProfile());
-            auto tile = resource.credential.isEmpty()
-                ? readMapImageryTile(eoxSentinel2TileRequest(key), key, cancel)
-                : readCredentialedImageryTile(OnlineMapProvider::Tianditu, resource, key, cancel);
+            GeoImage tile;
+            if (source) tile = source->createImage(key, cancel);
+            else if (resource.credential.isEmpty()) tile = readMapImageryTile(eoxSentinel2TileRequest(key), key, cancel);
+            else tile = readCredentialedImageryTile(OnlineMapProvider::Tianditu, resource, key, cancel);
             auto* image = tile.getImage();
-            if (!image || image->s() != 256 || image->t() != 256 || image->isImageTranslucent()
-                || (!resource.credential.isEmpty() && isTiandituNoImageryTile(image)))
+            if (!image || image->s() != 256 || image->t() != 256
+                || (!source && image->isImageTranslucent())
+                || (!source && !resource.credential.isEmpty() && isTiandituNoImageryTile(image))
+                || !ImageUtils::copyAsSubImage(image, pixels, col*256, (rows-1-row)*256))
             {
                 if (cancel->isCanceled()) task.cancel(); else task.finish();
                 return GeoImage::INVALID;
             }
-            pixels->copySubImage(col*256, (rows-1-row)*256, 0, image);
         }
         if (cancel->isCanceled()) { task.cancel(); return GeoImage::INVALID; }
         task.finish();
         GeoImage mosaic(pixels, bounds);
+        // A local raster can end inside a tile. Only holes in the requested
+        // viewport should prevent the switch, not transparent outer margins.
+        if (source && pixels->isImageTranslucent())
+        {
+            mosaic = mosaic.crop(viewport);
+            if (!mosaic.valid() || mosaic.getImage()->isImageTranslucent()) return GeoImage::INVALID;
+        }
         return bounds.getSRS()->isGeographic() ? mosaic : mosaic.reproject(SpatialReference::get("wgs84"));
     }
 
     void plan(const osgEarth::GeoExtent& footprint, const osgEarth::GeoPoint& center, double pixelSize)
     {
         using namespace osgEarth;
-        selected = nullptr;
+        osg::ref_ptr<GDALImageLayer> candidate;
         for (const auto& source : local)
             if (source->getExtent().contains(footprint))
             {
-                selected = source.get();
+                candidate = source;
                 break;
             }
-        showLocal(true);
         const auto projected = footprint.transform(profile->getSRS());
         if (!projected.isValid() || projected.crossesAntimeridian() || !std::isfinite(pixelSize) || pixelSize <= 0.0) return;
         double tileWidth, tileHeight;
@@ -196,28 +216,44 @@ public:
                                              usesTianditu() ? 18L : 13L));
         for (; level > 0; --level)
         {
-            const auto nw = profile->createTileKey(projected.xMin(), projected.yMax(), level);
-            const auto se = profile->createTileKey(projected.xMax(), projected.yMin(), level);
+            auto nw = profile->createTileKey(projected.xMin(), projected.yMax(), level);
+            auto se = profile->createTileKey(projected.xMax(), projected.yMin(), level);
             if (!nw.valid() || !se.valid()) return;
             if (se.getTileX()-nw.getTileX() >= 8 || se.getTileY()-nw.getTileY() >= 8) continue;
-            if (selected)
+            // Availability metadata is not a guarantee that the terrain pager
+            // has drawn the local image. Prepare the replacement before swapping.
+            if (candidate)
             {
                 const auto target = profile->createTileKey(center, level);
-                const auto best = selected->getBestAvailableTileKey(target);
-                if (best.valid() && target.getLOD() <= best.getLOD()+1) {
-                    unpublish();
-                    return;
-                }
+                const auto best = candidate->getBestAvailableTileKey(target);
+                if (!best.valid() || level > best.getLOD()+1) candidate = nullptr;
+                else if (!surface.valid() && candidate.get() == selected) return;
+                else if (level > best.getLOD()) continue;
             }
-            if (surface.valid() && level == publishedLevel && publishedExtent.contains(footprint)) return;
+            const auto* publishedSource = publishedOnline ? nullptr : selected;
+            if (surface.valid() && candidate.get() == publishedSource && level == publishedLevel
+                && publishedExtent.contains(footprint)) return;
+            auto viewport = projected;
+            // Read geographic rasters directly on the terrain grid instead of
+            // converting each tile to web Mercator and then back to WGS84.
+            if (candidate && usesTianditu() && candidate->getProfile()->getSRS()->isGeographic())
+            {
+                static const osg::ref_ptr<const Profile> grid = Profile::create(Profile::GLOBAL_GEODETIC);
+                viewport = footprint.transform(grid->getSRS());
+                const auto lod = grid->getEquivalentLOD(profile, level);
+                nw = grid->createTileKey(viewport.xMin(), viewport.yMax(), lod);
+                se = grid->createTileKey(viewport.xMax(), viewport.yMin(), lod);
+                if (!nw.valid() || !se.valid()) return;
+                if (se.getTileX()-nw.getTileX() >= 8 || se.getTileY()-nw.getTileY() >= 8) continue;
+            }
+            pendingLocal = candidate.get();
             pendingLevel = level;
             progress = new ProgressCallback;
-            pending = QtConcurrent::run([nw, se, resource = tianditu, cancel = progress] {
-                return fetch(nw, se, resource, cancel);
+            pending = QtConcurrent::run([nw, se, resource = tianditu, cancel = progress, candidate, viewport] {
+                return fetch(nw, se, resource, cancel, candidate.get(), viewport);
             });
             return;
         }
-        unpublish();
     }
 };
 

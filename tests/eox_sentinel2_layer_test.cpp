@@ -3,6 +3,7 @@
 #include <QFile>
 #include <QImage>
 #include <QTemporaryDir>
+#include <osgEarth/MapNode>
 #include <osgEarth/Profile>
 #include <osgEarth/TileKey>
 #include <QCoreApplication>
@@ -70,11 +71,50 @@ void checkLocalFirstTiles()
     require(detail->progress.valid(), "two-level gap starts a complete online mosaic");
     require(detail->pending.result().valid(), "complete mosaic ready");
     require(!detail->surface.valid(), "worker never publishes partial overlays");
-    detail->reset();
+    osg::ref_ptr<MapNode> node = new MapNode;
+    require(node->open() && node->getTerrainEngine(), "open a terrain surface for imagery transitions");
+    auto* engine = node->getTerrainEngine();
+    detail->publish(engine, detail->pending.result());
+    const auto unit = detail->unit.unit();
+    auto texture = [&] { return engine->getSurfaceStateSet()->getTextureAttribute(unit, osg::StateAttribute::TEXTURE); };
+    osg::ref_ptr<osg::StateAttribute> original = texture();
+    detail->cameraChanged();
+    prepare(extent.height()/512);
+    require(original && texture() == original.get(), "zoom out keeps online pixels until local pixels are ready");
+    require(detail->progress && !detail->pending.result().valid(), "a half-transparent local view cannot replace the mosaic");
+    require(texture() == original.get(), "missing local pixels leave the online image intact");
+
+    // The left quarter is fully covered, even though the rest of the tile has holes.
+    const auto covered = GeoExtent(extent.getSRS(), extent.xMin()+extent.width()*0.1, extent.yMin()+extent.height()*0.2,
+                                   extent.xMin()+extent.width()*0.35, extent.yMax()-extent.height()*0.2);
+    detail->cameraChanged();
+    detail->plan(covered, covered.getCentroid(), extent.height()/512);
+    require(detail->progress && detail->pending.result().valid(), "prepare complete local pixels for the viewport");
+    detail->cameraChanged();
+    require(!detail->progress && texture() == original.get(), "motion supersedes a ready but unpublished local view");
+    detail->plan(covered, covered.getCentroid(), extent.height()/512);
+    require(detail->progress && detail->pending.result().valid(), "replan after motion");
+    detail->publish(engine, detail->pending.result());
+    require(texture() && texture() != original.get(), "local image replaces online texture in one step");
+    osg::ref_ptr<osg::StateAttribute> localTexture = texture();
+    detail->cameraChanged();
     QFile::remove(onlinePath);
     prepare(extent.height()/1024);
     require(!detail->pending.result().valid(), "missing tile discards whole replacement");
-    require(local->getVisible(), "local imagery stays visible after failure");
+    require(local->getVisible() && texture() == localTexture.get(), "local imagery stays visible after failure");
+    detail->reset();
+
+    osg::ref_ptr<GDALImageLayer> fallback = new GDALImageLayer;
+    fallback->setURL(local->getURL());
+    require(fallback->open().isOK(), "open a second local layer");
+    detail = new AutomaticSatelliteDetail({local, fallback}, detail->tianditu);
+    require(detail->open().isOK(), "open automatic imagery with two local sources");
+    detail->plan(covered, covered.getCentroid(), extent.height()/512);
+    require(fallback->getVisible() && !local->getVisible(), "keep the previous local layer while loading");
+    require(detail->progress && detail->pending.result().valid(), "prepare the preferred local layer");
+    detail->publish(engine, detail->pending.result());
+    require(!fallback->getVisible() && local->getVisible(), "change the local layer only with a complete mosaic");
+    detail->reset();
 }
 
 }

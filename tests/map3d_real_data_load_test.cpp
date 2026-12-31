@@ -3,6 +3,7 @@
 #include "../src/map3d/Map3DAssetLoader.h"
 #include "../src/map3d/CesiumTerrain.h"
 #include "../src/map3d/MapHttp.h"
+#include "../src/map3d/MapTileRetention.h"
 #include "../src/map3d/Map3DRuntime.h"
 #include "../src/map3d/OpenFreeMapBuildings.h"
 #include "../src/map3d/OnlineCopernicusLayer.h"
@@ -18,6 +19,7 @@
 #include <osgEarth/TerrainEngineNode>
 #include <osgEarth/TerrainTileNode>
 #include <osgViewer/View>
+#include <ogr_srs_api.h>
 
 #include <QApplication>
 #include <QDateTime>
@@ -87,6 +89,8 @@ void checkXihuImagery(const QDir& root)
     using namespace VaporView::Map3D;
     OsgEarthViewWidget widget;
     widget.resize(1000, 700);
+    widget.setAttribute(Qt::WA_ShowWithoutActivating);
+    widget.setWindowFlag(Qt::WindowDoesNotAcceptFocus);
     widget.show();
     widget.startRendering();
     require(widget.loadEarthFile(root.filePath("resources/maps/vaporview_with_dem.earth")), "load West Lake terrain");
@@ -105,9 +109,18 @@ void checkXihuImagery(const QDir& root)
     QStringList sources{local};
     const auto national = root.filePath("resources/maps/china2021/rgb.vrt");
     if (QFileInfo::exists(national)) sources << national;
-    const auto url = qEnvironmentVariable("VAPORVIEW_TEST_IMAGE_URL");
-    require(!url.isEmpty(), "provide a tile server for this opt-in viewport test");
-    manip->setViewpoint(osgEarth::Viewpoint("West Lake",120.143,30.252,15,70,-48,2600),0);
+    QTemporaryDir tiles;
+    auto url = qEnvironmentVariable("VAPORVIEW_TEST_IMAGE_URL");
+    const bool fixture = url.isEmpty();
+    if (fixture)
+    {
+        QImage tile(256, 256, QImage::Format_RGB32);
+        tile.fill(Qt::magenta);
+        const auto path = tiles.filePath("detail.png");
+        require(tile.save(path), "write a recognizable offline substitute for the online tiles");
+        url = QUrl::fromLocalFile(path).toString();
+    }
+    manip->setViewpoint(osgEarth::Viewpoint("West Lake",120.090,30.215,15,70,-48,2600),0);
     require(widget.applyAutomaticLocalImagery(sources, url, "fixture"), "install automatic imagery");
     require(waitUntil([&] { widget.update(); return widget.activeSatelliteImagerySource().endsWith("sentinel2.vrt"); }, 15000),
             "one local source selected across the West Lake viewport");
@@ -138,11 +151,37 @@ void checkXihuImagery(const QDir& root)
             require(difference > samples*5, "both near and far ground changed imagery");
         }
     std::cout << "West Lake local -> complete online viewport in " << clock.elapsed() << " ms" << std::endl;
-    manip->setViewpoint(osgEarth::Viewpoint("West Lake moved",120.148,30.253,15,70,-48,2600),0);
-    require(waitUntil([&] { widget.grabFramebuffer(); return widget.activeSatelliteImagerySource().startsWith("local:"); },5000),
-            "camera move retires prior online mosaic");
+    auto showsDetail = [](const QImage& image) {
+        const auto pixel = image.pixelColor(image.width()/2, image.height()/2);
+        return pixel.red() > pixel.green()+60 && pixel.blue() > pixel.green()+60;
+    };
+    manip->setViewpoint(osgEarth::Viewpoint("West Lake moved",120.095,30.216,15,70,-48,2600),0);
+    clock.restart();
+    do {
+        const auto image = widget.grabFramebuffer();
+        require(widget.activeSatelliteImagerySource() == "online:tianditu" && (!fixture || showsDetail(image)),
+                "pan preserves overlapping imagery while the replacement loads");
+        processEventsFor(20);
+    } while (clock.elapsed() < 1100);
+    manip->setViewpoint(osgEarth::Viewpoint("Wide local view",120.095,30.216,15,0,-90,12500),0);
+    require(waitUntil([&] {
+        const auto image = widget.grabFramebuffer();
+        if (widget.activeSatelliteImagerySource() == "online:tianditu")
+        {
+            require(!fixture || showsDetail(image), "previous pixels survive until local imagery is ready");
+            return false;
+        }
+        return widget.activeSatelliteImagerySource().endsWith("sentinel2.vrt") && (!fixture || !showsDetail(image));
+    }, 15000), "zoom out switches back to the complete local image");
     widget.shutdown();
+    widget.close();
+    // Clear the coordinate transformation cache while its worker threads'
+    // PROJ contexts are still alive.
+    OSRCleanup();
+    require(QThreadPool::globalInstance()->waitForDone(30000), "imagery workers finish before map shutdown");
     jobs::shutdown();
+    Detail::finishTileRetention();
+    std::cout << "West Lake pan and zoom back to local imagery passed" << std::endl;
 }
 void checkObliqueTerrainPaging()
 {
