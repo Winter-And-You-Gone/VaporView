@@ -44,14 +44,14 @@ int main(int argc,char** argv) {
             Ground::EpsilonDeviceOperation operation;
             operation.exchange = [&](const std::string& command, int interval) -> std::string {
                 sent.push_back(command);
-                check(interval == 1500, "packet rate command spacing");
+                check(interval == (command == "#fmsg\r\n" && reads == 0 ? 500 : 1500), "packet rate command spacing");
                 if (command == "#fmsg\r\n") return (reads++ ? readback : initial) + "*#OK\r\n";
                 if (fail && command == "#fmsg 5A 10\r\n") throw std::runtime_error("write timeout");
                 return "*#OK\r\n";
             };
             return Ground::EpsilonConfigurationService::configurePacketRates(operation, 50, 50, {{0x40, 50}, {0x5a, 10}}, {}, {});
         };
-        auto result = configure("", both);
+        auto result = configure("MSG_SIM [41] 1 Hz\r\n", both);
         check(result.succeeded() && result.settings_snapshot.saved && result.settings_snapshot.restart_required &&
               result.settings_snapshot.readback_verified && sent == std::vector<std::string>{"#fconfig\r\n", "#fmsg\r\n",
               "#fmsg 40 50\r\n", "#fmsg 5A 10\r\n", "#fsave\r\n", "#fmsg\r\n", "#fdeconfig\r\n"}, "write all missing rates");
@@ -68,6 +68,33 @@ int main(int argc,char** argv) {
         result = configure(first, both, true);
         check(!result.succeeded() && sent == std::vector<std::string>{"#fconfig\r\n", "#fmsg\r\n", "#fmsg 5A 10\r\n", "#fdeconfig\r\n"},
               "ambiguous write exits without replay or save");
+        result = configure("", "");
+        check(result.succeeded() && sent == std::vector<std::string>{"#fconfig\r\n", "#fmsg\r\n", "#fmsg 40 50\r\n",
+              "#fmsg 5A 10\r\n", "#fsave\r\n", "#fdeconfig\r\n"}, "empty list uses write acknowledgements without a second query");
+    }
+    {
+        std::vector<std::string> sent;
+        bool reject = false;
+        FpgaEpsilon device([&](const std::string& command, int interval) -> std::string {
+            sent.push_back(command);
+            check(interval == (command == "#fmsg\r\n" ? 500 : 1500), "only the optional query has a short timeout");
+            if (command == "#fmsg\r\n") throw std::runtime_error("mailbox timeout");
+            if (command == "#fmsg 40 250\r\n") return "IMU [40] 250.0Hz\r\n";
+            if (reject && command == "#fmsg 5A 10\r\n") return "*#ERROR\r\n";
+            return "*#OK\r\n";
+        });
+        const std::map<uint8_t, int> rates{{0x40, 250}, {0x5a, 10}};
+        auto result = device.configurePacketRates(rates);
+        check(result.succeeded() && result.settings_snapshot.saved && result.settings_snapshot.restart_required &&
+              result.settings_snapshot.readback_verified && sent == std::vector<std::string>{"#fconfig\r\n", "#fmsg\r\n",
+              "#fmsg 40 250\r\n", "#fmsg 5A 10\r\n", "#fsave\r\n", "#fdeconfig\r\n"},
+              "silent D4G query falls back to per-rate acknowledgements and saves without querying again");
+        sent.clear();
+        reject = true;
+        result = device.configurePacketRates(rates);
+        check(!result.succeeded() && !result.settings_snapshot.saved && !result.settings_snapshot.restart_required &&
+              sent == std::vector<std::string>{"#fconfig\r\n", "#fmsg\r\n", "#fmsg 40 250\r\n", "#fmsg 5A 10\r\n", "#fdeconfig\r\n"},
+              "rejected rate after silent query exits without saving");
     }
     {
         const auto words=FpgaDliaSos::design(3,1000000,1250);

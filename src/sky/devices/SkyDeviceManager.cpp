@@ -2641,7 +2641,7 @@ void SkyDeviceManager::submitFpgaEpsilonOperation(const DeviceOperationRequest& 
         backend->submit(command, [code, reply = std::move(reply)](CommandErrorCode error, QString detail, QJsonObject status) {
             if (error == CommandErrorCode::Ok) reply(status.value("operation_result").toObject());
             else {
-                if (*code == CommandErrorCode::Ok) *code = error;
+                *code = error;
                 reply({{"ok", false}, {"detail", detail}});
             }
         }, correlationId, sessionId);

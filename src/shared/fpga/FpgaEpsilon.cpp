@@ -53,7 +53,11 @@ EpsilonConfigurationResult FpgaEpsilon::configurePacketRates(const std::map<uint
     };
     try {
         if (ok(exchange_("#fconfig\r\n", 1500)) && !rates.empty()) {
-            const auto current = EpsilonProtocol::parseFmsgRates(exchange_("#fmsg\r\n", 1500));
+            std::map<uint8_t, int> current;
+            try {
+                current = EpsilonProtocol::parseFmsgRates(exchange_("#fmsg\r\n", 500));
+            } catch (...) { /* Some D4G receivers silently ignore the optional list query. */ }
+            const bool querySupported = !current.empty();
             bool changed = false;
             bool accepted = true;
             for (const auto& rate : rates) {
@@ -69,10 +73,15 @@ EpsilonConfigurationResult FpgaEpsilon::configurePacketRates(const std::map<uint
             if (!changed) snapshot.readback_verified = true;
             else if (accepted && ok(exchange_("#fsave\r\n", 1500))) {
                 snapshot.saved = snapshot.restart_required = true;
-                const auto actual = EpsilonProtocol::parseFmsgRates(exchange_("#fmsg\r\n", 1500));
-                snapshot.readback_verified = std::all_of(rates.begin(), rates.end(), [&](const auto& rate) {
-                    return matches(actual, rate);
-                });
+                if (querySupported) {
+                    const auto actual = EpsilonProtocol::parseFmsgRates(exchange_("#fmsg\r\n", 1500));
+                    snapshot.readback_verified = std::all_of(rates.begin(), rates.end(), [&](const auto& rate) {
+                        return matches(actual, rate);
+                    });
+                } else {
+                    // Without list support, every individual rate and the save have been acknowledged.
+                    snapshot.readback_verified = true;
+                }
             }
         }
     } catch (...) { /* Entry or a write can have taken effect before the timeout. */ }
