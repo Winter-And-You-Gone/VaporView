@@ -2623,7 +2623,11 @@ void SkyDeviceManager::submitFpgaEpsilonOperation(const DeviceOperationRequest& 
         break;
     }
     case DeviceOperation::RestartEpsilonDevice:
-        return completion(CommandErrorCode::UnknownCommand, FpgaEpsilon::rebootDevice().error_message, {});
+        if (!request.payload.isEmpty()) return invalid();
+        if (!(status.value("extensions").toInt() & FpgaExtensions::EpsilonExtendedMailbox))
+            return completion(CommandErrorCode::UnknownCommand, QStringLiteral("Update FPGA firmware for EPSILON restart."), {});
+        work = [](const auto& device) { return device.rebootDevice(); };
+        break;
     case DeviceOperation::CalibrateEpsilonMagnetic2D:
     case DeviceOperation::CalibrateEpsilonMagnetic3D:
         return completion(CommandErrorCode::UnknownCommand, FpgaEpsilon::magneticCalibrationUnsupported(), {});

@@ -516,7 +516,8 @@ quint64 EpsilonDeviceSession::beginOperation(PendingOperation pending)
             : CommandErrorCode::DeviceNotConnected;
         if (settingsUnsupported && pending.operation == EpsilonOperation::RestartDevice &&
             remote_controller_->telemetryService()->remoteFpgaRelay())
-            result.message = FpgaEpsilon::rebootDevice().error_message;
+            result.message = english_ ? QStringLiteral("Check SkyCore and FPGA firmware support for EPSILON restart.") :
+                QStringLiteral("请确认 SkyCore 和 FPGA 固件支持 EPSILON 软重启。");
         else result.message = settingsUnsupported ?
             (english_ ? QStringLiteral("Read EPSILON settings first to verify Sky support; this Sky version may not support settings.") :
                         QStringLiteral("请先读取 EPSILON 参数确认天空端能力；当前版本可能不支持参数操作。")) : unavailableReason();

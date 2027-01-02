@@ -270,7 +270,8 @@ bool validateControl(const QJsonObject& control, QString *error)
     } else if(op=="watchdog") {
         keys << "value";if(!integer(control.value("value"),0,3600000) || (control.value("value").toInt()!=0 && control.value("value").toInt()<30000))return fail();
     } else if(op=="uart_exchange") {
-        keys << "channel" << "data" << "timeout_ms" << "max_rx" << "quiet_ms";
+        keys << "channel" << "data" << "timeout_ms" << "max_rx" << "quiet_ms" << "tx_only";
+        if(control.contains("tx_only") && !control.value("tx_only").isBool())return fail();
         if(!integer(control.value("channel"),1,2) || !control.value("data").isString()
             || (control.contains("timeout_ms") && !integer(control.value("timeout_ms"),200,5000))
             || (control.contains("max_rx") && !integer(control.value("max_rx"),1,16384))
@@ -295,13 +296,20 @@ bool validateControl(const QJsonObject& control, QString *error)
         }
     } else if(op=="epsilon_mailbox") {
         keys << "kind" << "data" << "target" << "baud" << "timeout_ms";
-        if(!integer(control.value("kind"),0,1) || !control.value("data").isString()
+        const int kind=control.value("kind").toInt();
+        const int target=control.value("target").toInt();
+        if(!integer(control.value("kind"),0,FpgaExtensions::RawTransmit) || kind==2 || !control.value("data").isString()
             || (control.contains("target") && !integer(control.value("target"),0,1))
             || (control.contains("baud") && !integer(control.value("baud"),9600,6250000))
             || (control.contains("timeout_ms") && !integer(control.value("timeout_ms"),100,10000)))return fail();
         const auto encoded=control.value("data").toString().toLatin1(),data=QByteArray::fromBase64(encoded);
         if(data.toBase64()!=encoded || data.isEmpty() || data.size()>1029)return fail();
-        if(control.value("kind").toInt()==1) {if(!FpgaExtensions::rtcmFrame(data))return fail();}
+        if(kind==1) {if(!FpgaExtensions::rtcmFrame(data))return fail();}
+        else if(kind==FpgaExtensions::Reboot) {
+            if(target || data!="#freboot\r\n" || control.contains("baud") || control.contains("timeout_ms"))return fail();
+        } else if(kind==FpgaExtensions::RawExchange || kind==FpgaExtensions::RawTransmit) {
+            if((target && kind!=FpgaExtensions::RawTransmit) || (!target && control.contains("baud")))return fail();
+        }
         else if(control.value("target").toInt()!=0 || data[0]!='#' || !data.endsWith('\n') || data.contains('\0'))return fail();
     } else if(op=="ai8_cache") {
         keys << "channel";if(!integer(control.value("channel"),1,8))return fail();

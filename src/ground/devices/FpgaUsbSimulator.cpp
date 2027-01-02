@@ -197,7 +197,7 @@ public:
         else if(fault=="tec103_lc1_disconnected")tec103Lc1Disconnected_=true;
         else if(fault=="tec103_lc1_reconnected")tec103Lc1Disconnected_=false;
         else if(fault=="ai8_verify_timeout" || fault=="ai8_verify_crc" || fault=="ai8_verify_frame")fault_=fault;
-        else if(fault=="parameter_timeout" || fault=="parameter_mismatch" || fault=="epsilon_error" || fault=="epsilon_exit_stream" || fault=="epsilon_exit_timeout" ||
+        else if(fault=="parameter_timeout" || fault=="parameter_mismatch" || fault=="epsilon_error" || fault=="epsilon_reboot_timeout" || fault=="epsilon_exit_stream" || fault=="epsilon_exit_timeout" ||
                 fault=="epsilon_exit_overflow" || fault=="epsilon_exit_short" || fault=="epsilon_exit_silent" || fault=="epsilon_exit_twice" || fault=="tec103_timeout")fault_=fault;
         else if (fault == "missing_cycle") missingCycle_ = true;
         else if (fault == "latch_dlia") {
@@ -332,7 +332,7 @@ private:
         regs_.clear();
         uart_ = {};
         extensions_ = ai8Parameters_ ? 0x3f : rd105_ ? 0x3b : hcd2Scan_ ? 0x2b : 0x29;
-        if(independentAdc_)extensions_|=FpgaExtensions::DliaNative;
+        if(independentAdc_)extensions_|=FpgaExtensions::DliaNative|FpgaExtensions::EpsilonExtendedMailbox;
         regs_ = {{0x4000,0x00200101},{0x4100,0x00210101},{0x4018,0x00011800},{0x4118,0x00011800},
             {0x5000,0x00300101},{0x5100,0x00310101},{0x5024,0x00040101},{0x5124,0x00040101},
             {0x6600,0x00460200},{0x0004,0},{0x7000,0x00500102},{0x7004,1},{0x8004,1},{0x002c,0xffffffff},{0x0030,0xffffffff},
@@ -655,7 +655,18 @@ private:
             mailboxDue_=0;quint32 code=0;mailboxResponse_.clear();
             const auto data=mailbox_.left(int(regs_[0x6244]));
             if(!(regs_[0x6204]&1))code=4;
-            else if(regs_[0x6248]==1) {
+            else if(regs_[0x6248]==FpgaExtensions::Reboot) {
+                if(data!="#freboot\r\n")code=7;
+                else if(fault_=="epsilon_error") {regs_[0x6250]+=20;code=6;fault_.clear();}
+                else {
+                    regs_[0x6250]+=23;epsilonConfig_=false;
+                    if(fault_=="epsilon_reboot_timeout") {code=1;fault_.clear();}
+                    else ++regs_[0x6220];
+                }
+            } else if(regs_[0x6248]==FpgaExtensions::RawExchange || regs_[0x6248]==FpgaExtensions::RawTransmit) {
+                regs_[0x6250]+=quint32(data.size());
+                if(regs_[0x6248]==FpgaExtensions::RawExchange)mailboxResponse_=data; // Binary loopback fixture.
+            } else if(regs_[0x6248]==1) {
                 if(!FpgaExtensions::rtcmFrame(data))code=3;
                 else {regs_[0x627c]+=quint32(data.size());regs_[0x6250]+=quint32(data.size())+(regs_[0x6274]?0:8*quint32((data.size()+254)/255));}
             } else {
@@ -863,12 +874,13 @@ private:
             if(regs_.value(FpgaRemote::NavigationSelector)==1)return 6;
             if(regs_.value(0x624c)&0x10000)return 6;
             if(address==0x6244 && (value<1 || value>1029))return 7;
-            if(address==0x6248 && value>1)return 7;
+            if(address==0x6248 && value>1 && (value==2 || value>FpgaExtensions::RawTransmit ||
+                !(extensions_&FpgaExtensions::EpsilonExtendedMailbox)))return 7;
             if(address==0x6274 && value>1)return 7;
             if(address==0x6270 && (value<100 || value>10000))return 7;
             if(address==0x6278 && (value<9600 || value>6250000))return 7;
             if(address==0x6268 && regs_.value(0x626c)>=(regs_.value(0x6244)+3)/4)return 7;
-            if(address==0x6240 && (value!=1 || !enabled || regs_.value(0x626c)!=(regs_.value(0x6244)+3)/4 || (!regs_.value(0x6248) && regs_.value(0x6274))))return 7;
+            if(address==0x6240 && (value!=1 || !enabled || regs_.value(0x626c)!=(regs_.value(0x6244)+3)/4 || (regs_.value(0x6248)!=1 && regs_.value(0x6248)!=FpgaExtensions::RawTransmit && regs_.value(0x6274))))return 7;
         }
         if(address==0x6010 || address==0x6210 || address==0x6510) {
             const quint32 minimum=address==0x6010?1200:address==0x6210?9600:115200;

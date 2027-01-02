@@ -71,6 +71,7 @@ bool FpgaUartExchange::start(const QJsonObject& request, bool recoverLateReply)
         return false;
     channel_ = request.value(QStringLiteral("channel")).toInt();
     const int timeout = request.value(QStringLiteral("timeout_ms")).toInt(1500);
+    transmitOnly_ = request.value("tx_only").toBool();
     maxRx_ = request.value(QStringLiteral("max_rx")).toInt(4096);
     quietMs_ = request.value(QStringLiteral("quiet_ms")).toInt(20);
     const auto decoded = QByteArray::fromBase64Encoding(request.value(QStringLiteral("data")).toString().toLatin1(),
@@ -211,6 +212,10 @@ void FpgaUartExchange::completeRead()
             // Keep request and response bursts below the FPGA/FX3 buffering
             // capacity so synchronous Bulk OUT cannot stall behind pending IN.
             receiveBytes(quint16(qMin(remainingRx_, 32u)));
+            return;
+        }
+        if (transmitOnly_ && !readValues_[0] && !transmitterBusy_) {
+            finish(true, QStringLiteral("UART transmission complete; no device acknowledgement requested"));
             return;
         }
         if (!received_.isEmpty() && !readValues_[0] && !transmitterBusy_

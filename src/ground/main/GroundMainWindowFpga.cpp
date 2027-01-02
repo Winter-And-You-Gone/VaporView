@@ -1010,6 +1010,13 @@ void MainWindow::setupFpgaControlPage()
     });
     const auto motorOperationGeneration=std::make_shared<quint64>(0);
     connect(page,&FpgaControlPage::operationRequested,this,[this,dispatch,controller,page,motorOperationGeneration](const QJsonObject& request) {
+        if(request.value("op")=="epsilon_mailbox" || request.value("op")=="uart_exchange") {
+            if(scheduledRecordingSessionOpen() || state_->epsilon_reconfigure_in_progress_) {
+                page->finishRawMailbox({{"ok",false},{"detail",state_->is_english_ ? QStringLiteral("Finish recording or configuration first.") : QStringLiteral("请先结束记录或参数操作。")}});
+                return;
+            }
+            submitFpgaInstrument(request,[page](const QJsonObject& result){page->finishRawMailbox(result);});return;
+        }
         if(request.value("op")=="save_device_defaults" || request.value("op")=="restore_device_defaults") {
             submitFpgaInstrument(request,[page](const QJsonObject& result){page->finishDeviceDefaults(result);});return;
         }

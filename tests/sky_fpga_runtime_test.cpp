@@ -763,7 +763,7 @@ static void fpgaEpsilonTest(bool legacy)
     options.recording_directory = directory.filePath("sessions");
     options.telemetry_tcp_port = 0;
     SkyRuntime runtime(options);
-    auto simulator = makeFpgaUsbSimulator(nullptr, FpgaSimulatorStartup::Idle, FpgaSimulatorFirmware::Rd105Integrated);
+    auto simulator = makeFpgaUsbSimulator(nullptr, FpgaSimulatorStartup::Idle, FpgaSimulatorFirmware::SkySimulation);
     if (legacy) simulator->injectFault("legacy_extensions");
     runtime.setFpgaTransportForTesting(std::move(simulator));
     require(runtime.start() && runtime.connectDevice(SkyDeviceId::Fpga), "connect EPSILON simulator");
@@ -833,10 +833,20 @@ static void fpgaEpsilonTest(bool legacy)
             runtime.submitCommand(attempt, [&](const auto& result) { busy = result.ack.error_code == CommandErrorCode::DeviceOperationBusy; });
             require(busy, "recording and paused sessions reject EPSILON before hardware access");
         }
+        CommandMessage raw;
+        raw.command_id = CommandId::DeviceOperation;
+        raw.command_seq = ++sequence;
+        raw.payload = TelemetryCodec::serializeDeviceOperationRequest({sequence, SkyDeviceId::Fpga, DeviceOperation::FpgaControl,
+            FpgaRemote::encodeControl({{"op","epsilon_mailbox"},{"kind",5},{"data","eQ0K"}})});
+        bool rejected = false;
+        runtime.submitCommand(raw, [&](const auto& result) { rejected = result.ack.error_code == CommandErrorCode::DeviceOperationBusy; });
+        require(rejected, "manual mailbox cannot bypass recording guard");
     }
     record.command_id = CommandId::StopRecording;
     require(runtime.executeCommand(record).ack.error_code == CommandErrorCode::Ok, "stop recording guard fixture");
-    submit(DeviceOperation::RestartEpsilonDevice, {}, CommandErrorCode::UnknownCommand);
+    submit(DeviceOperation::FpgaControl, FpgaRemote::encodeControl({{"op","epsilon_mailbox"},{"kind",4},{"data","AHn/"}}));
+    submit(DeviceOperation::RestartEpsilonDevice, "y", CommandErrorCode::InvalidPayload);
+    submit(DeviceOperation::RestartEpsilonDevice, {}, CommandErrorCode::Ok);
     submit(DeviceOperation::CalibrateEpsilonMagnetic2D, TelemetryCodec::serializeEpsilonMaintenanceAction(EpsilonMaintenanceAction::Magnetic2D), CommandErrorCode::UnknownCommand);
     submit(DeviceOperation::CalibrateEpsilonMagnetic3D, TelemetryCodec::serializeEpsilonMaintenanceAction(EpsilonMaintenanceAction::Magnetic3D), CommandErrorCode::UnknownCommand);
     submit(DeviceOperation::ConfigureEpsilonPacketRates,

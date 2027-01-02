@@ -985,6 +985,11 @@ int main(int argc, char *argv[])
     panel.setSettingsAvailable(true);
     require(!editor->isEnabled() && editor->text() == QStringLiteral("--") && !restartButton->isEnabled(),
             "device invalidation clears current values and pending restart state");
+    panel.setAvailable(true, true, true);
+    require(restartButton->isEnabled(), "modern FPGA supports explicit restart without pending edits");
+    panel.setAvailable(true, true, false);
+    require(!restartButton->isEnabled(), "legacy FPGA does not offer restart");
+    panel.setAvailable(true);
     VaporView::EpsilonMaintenanceResult maintenanceResult;
     maintenanceResult.status = VaporView::EpsilonMaintenanceStatus::SentUnverified;
     maintenanceResult.saved = true;

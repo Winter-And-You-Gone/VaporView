@@ -137,17 +137,21 @@ void FpgaDeviceController::queueEpsilonMailbox(const QJsonObject& request, bool 
     if (kind == 0) {
         epsilonAttemptTimer_.start();
         extensionResult_.remove("status");
-        read(0x6250,3);
-    } else read(0x6254,2);
+    }
+    if (kind == 1) read(0x6254,2);
+    else read(0x6250,3);
     callback([this,kind,exiting] {
-        if (kind == 0) extensionResult_["tx_before"] = double(registers_.value(0x6250));
+        if (kind != 1) extensionResult_["tx_before"] = double(registers_.value(0x6250));
         if (exiting) extensionResult_["tx_before_exit"] = extensionResult_.value("tx_before");
         extensionResult_["baseline"]=double(registers_.value(0x6254));
         extensionResult_["failure_baseline"]=double(registers_.value(0x6258));
     });
-    write(0x6248,kind);write(0x6244,quint32(data.size()));
+    write(0x6248,kind);
+    if(kind>=FpgaExtensions::Reboot)verify(0x6248,kind);
+    write(0x6244,quint32(data.size()));
     write(0x6274,quint32(request.value("target").toInt()));
-    write(0x6270,quint32(request.value("timeout_ms").toInt(2000)));
+    if(kind>=FpgaExtensions::Reboot)verify(0x6274,quint32(request.value("target").toInt()));
+    write(0x6270,kind==FpgaExtensions::Reboot ? 8000u : quint32(request.value("timeout_ms").toInt(2000)));
     if(request.contains("baud"))write(0x6278,quint32(request.value("baud").toInt()));
     for(int i=0;i<(data.size()+3)/4;++i) {
         auto word=data.mid(i*4,4).leftJustified(4,'\0');write(0x6268,qFromLittleEndian<quint32>(word.constData()));
@@ -193,6 +197,12 @@ void FpgaDeviceController::queueEpsilonMailbox(const QJsonObject& request, bool 
                     return;
                 }
             }
+            if(kind==FpgaExtensions::Reboot) {
+                fail(state==0x20005 ? QStringLiteral("EPSILON 未确认进入配置模式，未发送重启命令。") :
+                     state==0x20006 ? QStringLiteral("EPSILON 未返回正确的重启提示，未发送 y。请检查设备配置模式。") :
+                     QStringLiteral("EPSILON 重启后未能确认导航恢复，设备状态未知，未重试。"));
+                return;
+            }
             if (kind == 0 && state == 0x20001) {
                 const auto stage = data == "#fdeconfig\r\n" ? QStringLiteral("退出配置模式") :
                     data == "#fconfig\r\n" ? QStringLiteral("进入配置模式") : QStringLiteral("命令");
@@ -207,6 +217,18 @@ void FpgaDeviceController::queueEpsilonMailbox(const QJsonObject& request, bool 
         extensionResult_["uart_bytes"]=double(registers_.value(0x6250));
         extensionResult_["rtcm_bytes"]=double(registers_.value(0x627c));
         if(kind==1) {extensionResult_["data"]=QString();extensionResult_["verified"]=false;return;}
+        if(kind>=FpgaExtensions::Reboot) {
+            const bool reboot=kind==FpgaExtensions::Reboot;
+            const auto sent=registers_.value(0x6250)-quint32(extensionResult_.value("tx_before").toDouble());
+            if(sent!=(reboot ? 23u : quint32(data.size()))) {
+                fail(QStringLiteral("邮箱发送计数不符，设备状态未知，未重试。"));return;
+            }
+            if(reboot || kind==FpgaExtensions::RawTransmit) {
+                extensionResult_["verified"]=reboot;
+                if(reboot)extensionResult_["navigation_resumed"]=true;
+                return;
+            }
+        }
         const quint32 size=registers_.value(0x625c);
         if(size>2048) {fail(QStringLiteral("EPSILON 响应长度超出协议范围。"));return;}
         auto response=std::make_shared<QByteArray>();
@@ -242,6 +264,9 @@ void FpgaDeviceController::executeExtension(const QJsonObject& request, bool pol
         source==0x4a?FpgaExtensions::Rd105:op=="instrument"?FpgaExtensions::Ai8Parameters:
         request.value("channel").toInt()?FpgaExtensions::Ai8Scan:0;
     if(required && !(extensions()&required)) {reject(QStringLiteral("当前固件未报告此扩展能力；请更新下位机后重新连接。"));return;}
+    if(op=="epsilon_mailbox" && request.value("kind").toInt()>=FpgaExtensions::Reboot && !(extensions()&FpgaExtensions::EpsilonExtendedMailbox)) {
+        reject(QStringLiteral("当前 FPGA 固件不支持软重启或原始邮箱，请更新 BIT 后重新连接。"));return;
+    }
     if(op=="epsilon_mailbox" && registers_.value(FpgaRemote::NavigationSelector)==1) {
         reject(QStringLiteral("当前组合导航设备为 BT982-K2。"));return;
     }

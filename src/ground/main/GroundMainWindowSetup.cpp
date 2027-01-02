@@ -4994,7 +4994,8 @@ void MainWindow::updateDeviceConfigState()
             : state_->epsilon_device_session_ && state_->epsilon_device_session_->operationPending();
         const bool supported=!fpgaRelay || (homeFpgaExtensions()&VaporView::FpgaExtensions::EpsilonMailbox);
         state_->epsilon_config_panel_->setAvailable(epsilonConfigEnabled && !operationPending && supported &&
-            !(fpgaRelay && remote && state_->remote_config_session_.pending()), fpgaRelay);
+            !(fpgaRelay && remote && state_->remote_config_session_.pending()), fpgaRelay,
+            fpgaRelay && (homeFpgaExtensions() & VaporView::FpgaExtensions::EpsilonExtendedMailbox));
         state_->epsilon_config_panel_->setToolTip(!supported
             ? (state_->is_english_ ? QStringLiteral("VLP1 does not support EPSILON parameter commands. Live navigation remains available.")
                                   : QStringLiteral("当前 VLP1 不支持 EPSILON 参数命令；导航数据显示不受影响。")) : QString());

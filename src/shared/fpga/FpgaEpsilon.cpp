@@ -1,5 +1,6 @@
 #include "shared/fpga/FpgaEpsilon.h"
 #include "EpsilonProtocol.h"
+#include "FpgaExtensions.h"
 #include "ground/devices/FpgaInstrumentService.h"
 
 #include <QElapsedTimer>
@@ -16,6 +17,13 @@ EpsilonSettingsExchange makeFpgaEpsilonExchange(FpgaInstrumentCall call)
 {
     return [call = std::move(call)](const std::string& command, int interval) {
         const auto data = QByteArray::fromStdString(command);
+        if (command == "#freboot\r\n") {
+            const auto result = call({{"op", "epsilon_mailbox"}, {"kind", FpgaExtensions::Reboot}, {"target", 0},
+                {"data", QString::fromLatin1(data.toBase64())}});
+            if (!result.value("ok").toBool()) throw std::runtime_error(result.value("detail").toString().toStdString());
+            return result.value("verified").toBool() && result.value("navigation_resumed").toBool()
+                ? std::string("navigation_resumed") : std::string();
+        }
         QElapsedTimer elapsed;
         elapsed.start();
         const auto result = call({{"op", "epsilon_mailbox"}, {"kind", 0}, {"target", 0},
@@ -132,11 +140,15 @@ EpsilonConfigurationResult FpgaEpsilon::applyDgnss(const EpsilonDgnssOperation& 
     return result;
 }
 
-EpsilonConfigurationResult FpgaEpsilon::rebootDevice()
+EpsilonConfigurationResult FpgaEpsilon::rebootDevice() const
 {
     EpsilonConfigurationResult result;
-    result.live_stream_restarted = true;
-    result.error_message = QStringLiteral("当前 FPGA ASCII 邮箱只接受 # 命令，无法发送厂商重启流程要求的 y 确认；请使用设备原生接口重启后重新连接。");
+    try {
+        result.command_succeeded = result.live_stream_restarted = exchange_("#freboot\r\n", 0) == "navigation_resumed";
+        if (!result.succeeded()) result.error_message = QStringLiteral("未确认 EPSILON 重启后的导航恢复，未重试。");
+    } catch (const std::exception& error) {
+        result.error_message = QString::fromUtf8(error.what());
+    }
     return result;
 }
 

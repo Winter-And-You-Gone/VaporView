@@ -414,6 +414,10 @@ void MainWindow::onEpsilonDeviceRestartRequested()
         state_->epsilon_config_panel_->setRestartResult(true);
         return QString();
     })) return;
+    if (isFpgaRelayPath() && !isUiTestMode() && QMessageBox::question(this, QStringLiteral("EPSILON"),
+            state_->is_english_ ? QStringLiteral("Restart EPSILON? Navigation will pause and unsaved settings will be lost. The GNSS module will keep running.")
+                                : QStringLiteral("重启 EPSILON？导航将短暂中断，未保存的设置会丢失。GNSS 模组将继续运行。"),
+            QMessageBox::Yes | QMessageBox::No, QMessageBox::No) != QMessageBox::Yes) return;
     VaporView::Ground::EpsilonDeviceOperation operation;
     if (prepareEpsilonSettingsOperation(operation))
     {

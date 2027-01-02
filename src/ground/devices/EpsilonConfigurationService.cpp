@@ -239,7 +239,7 @@ EpsilonConfigurationResult EpsilonConfigurationService::rebootDevice(
     const EpsilonDeviceOperation& operation, const LogCallback& log)
 {
     if (operation.exchange)
-        return FpgaEpsilon::rebootDevice();
+        return FpgaEpsilon(operation.exchange).rebootDevice();
     return performSettingsOperation(operation, QStringLiteral("reboot_device"),
         [](VaporView::EpsilonCollector& collector, EpsilonSettingsSnapshot&, std::string& error) {
             return collector.rebootDevice(error);

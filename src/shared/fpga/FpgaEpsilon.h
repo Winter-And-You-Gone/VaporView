@@ -30,7 +30,7 @@ public:
     EpsilonConfigurationResult configurePacketRates(const std::map<uint8_t, int>& rates) const;
     EpsilonConfigurationResult readSettings(EpsilonSettingsGroup group) const;
     EpsilonConfigurationResult applySettings(const EpsilonSettingsOperation& settings) const;
-    static EpsilonConfigurationResult rebootDevice();
+    EpsilonConfigurationResult rebootDevice() const;
     static QString magneticCalibrationUnsupported();
     EpsilonConfigurationResult calibrateMaintenance(EpsilonMaintenanceAction action,
         EpsilonMaintenanceProgress progress = {}, std::function<bool()> cancelled = {}) const;

@@ -562,6 +562,13 @@ static void verifyCardMargins(MainWindow &window,FpgaControlPage *page,int scale
     require(connectionRect.left()==homeRect.left() && liveRect.right()==homeRect.right() &&
         connectionRect.right()<liveRect.left() && connectionRect.top()==liveRect.top() && connectionRect.width()>liveRect.width(),
         "connection and live status share the home card margins");
+    auto *port=page->findChild<QComboBox*>("fpgaRawMailboxPort");
+    auto *txOnly=page->findChild<QCheckBox*>("fpgaRawMailboxTxOnly");
+    require(port && txOnly && port->count()==4,"raw mailbox offers four wired ports");
+    port->setCurrentIndex(1);
+    require(txOnly->isChecked() && !txOnly->isEnabled(),"RS422 has no receive path");
+    port->setCurrentIndex(0);
+    require(!txOnly->isChecked() && txOnly->isEnabled(),"MAIN supports replies");
     auto *tabs=page->findChild<QTabWidget*>("fpgaTabs");
     auto *parameterTabs=page->findChild<QTabWidget*>("fpgaParameterTabs");
     const int originalTab=tabs->currentIndex(),originalParameterTab=parameterTabs->currentIndex();

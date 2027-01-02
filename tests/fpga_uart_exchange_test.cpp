@@ -237,6 +237,13 @@ void failuresAndRecovery()
     historical.wire->newFramingError = true;
     require(!run(historical, request()).value("ok").toBool() && historical.wire->framingCount == 8,
         "a new framing error is rejected even when an older sticky flag was already set");
+    Fixture transmit;
+    transmit.wire->suppressResponse = true;
+    auto txOnly = request(1, 500);
+    txOnly["tx_only"] = true;
+    txOnly["data"] = QString::fromLatin1(QByteArray::fromHex("0079ff").toBase64());
+    require(run(transmit, txOnly).value("ok").toBool() && transmit.wire->txTransfers == 1,
+            "raw TX only completes after UART drain without a response");
     Fixture timeout;
     timeout.wire->suppressResponse = true;
     const auto failed = run(timeout, request(1, 200));

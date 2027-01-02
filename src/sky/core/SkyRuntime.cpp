@@ -5,6 +5,7 @@
 #include "shared/session/CalibrationWaves.h"
 #include "shared/session/CalibrationRuntime.h"
 #include "FpgaTelemetry.h"
+#include "FpgaExtensions.h"
 #include "LogService.h"
 #include "LogContext.h"
 #include "SerialBaudRate.h"
@@ -1995,6 +1996,12 @@ void SkyRuntime::submitCommand(const CommandMessage& command,
             result.send_device_operation_response=true;
             result.device_operation_response={request.request_id,request.device_id,request.operation,CommandErrorCode::InvalidPayload,error,{}};
             completion(result); return;
+        }
+        const bool manualMailbox = (operation.value("op")=="epsilon_mailbox" && operation.value("kind").toInt()>=FpgaExtensions::Reboot)
+            || (operation.value("op")=="uart_exchange" && operation.contains("tx_only"));
+        if (manualMailbox && (session_recorder_.isRecording() || session_recorder_.isPaused() || serial_port_detection_in_progress_.load())) {
+            busy();
+            return;
         }
         active_command_key_=key; active_command_log_contexts_.push_back(logContext); active_command_log_contexts_.back().payload.clear();
         active_command_callbacks_.push_back(std::move(completion));

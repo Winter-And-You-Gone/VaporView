@@ -1775,7 +1775,7 @@ void EpsilonConfigPanel::updateSettingsControls()
     settings_import_button_->setEnabled(settings_available_ && !busy);
     settings_read_button_->setEnabled(settings_available_ && !busy);
     device_restart_button_->setEnabled(settings_available_ && !busy &&
-        (settings_restart_required_ || maintenance_verification_pending_));
+        (fpga_relay_ ? fpga_restart_ : (settings_restart_required_ || maintenance_verification_pending_)));
     communication_page_->setEnabled(!busy);
     save_button_->setEnabled(!busy && (!settingsPage || (settings_available_ && (isDgnssPage() ? !editedDgnss().values.empty() : !editedSettings().values.empty()))));
     for (auto& field : dgnss_fields_)
@@ -1990,8 +1990,9 @@ void EpsilonConfigPanel::updateSettingsTexts()
     QTimer::singleShot(0, this, [this]() { arrangeAdvancedFields(); });
 }
 
-void EpsilonConfigPanel::setAvailable(bool available, bool fpgaRelay)
+void EpsilonConfigPanel::setAvailable(bool available, bool fpgaRelay, bool fpgaRestart)
 {
+    fpga_restart_ = fpgaRestart;
     if (fpga_relay_ != fpgaRelay)
     {
         fpga_relay_ = fpgaRelay;

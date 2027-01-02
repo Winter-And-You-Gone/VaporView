@@ -25,6 +25,7 @@ class QComboBox;
 class QDoubleSpinBox;
 class QFrame;
 class QLabel;
+class QLineEdit;
 class QTabWidget;
 class QThread;
 class QVBoxLayout;
@@ -58,6 +59,7 @@ public:
     void setHardwareValues(const QMap<quint32, quint32> &values);
     void setTemperatureConnectionState(bool connected, const QString& detail = {}, bool identifying = false);
     void setManagementState(const QJsonObject& state);
+    void finishRawMailbox(const QJsonObject& result);
     void finishDeviceDefaults(const QJsonObject& result);
     void finishMotorOperation(const QJsonObject& request, bool success);
     void updateSensor(const VaporView::FpgaSensor::Reading &reading);
@@ -113,6 +115,11 @@ private:
     };
     QString text(const char *zh, const char *en) const;
     void updateActions();
+    void addRawMailbox(QWidget* panel);
+    QComboBox* rawPort_ = nullptr;
+    QLineEdit* rawReply_ = nullptr;
+    QAbstractButton* rawSend_ = nullptr;
+    bool rawPending_ = false;
     void updateCaptureStatus();
     QString ppsFaults(quint32 errors) const;
     void updatePpsStatus();

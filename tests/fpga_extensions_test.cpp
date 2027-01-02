@@ -145,6 +145,42 @@ int main(int argc,char** argv) {
         check(result.value("ok").toBool() && modern.hardwareValues().value(0x5024)==0x00040101,"explicit builtin restoration at 1 MS/s");
         modern.disconnectDevice();
     }
+    {
+        auto bridge=makeFpgaUsbSimulator(nullptr,FpgaSimulatorStartup::Idle,FpgaSimulatorFirmware::SkySimulation);
+        auto* device=bridge.get();
+        FpgaDeviceController modern(std::move(bridge));
+        modern.connectDevice({},"simulator",FpgaDeviceController::ConnectMode::PreserveRunningModules);
+        check(waitFor([&]{return modern.ready()&&!modern.busy();}),"extended mailbox firmware");
+        modern.setSensorEnabled(0x42,true);
+        check(waitFor([&]{return !modern.busy();}),"enable extended mailbox");
+        const auto exchange=[&](QJsonObject command) {
+            QJsonObject reply;
+            command["ticket"]="183";
+            const auto observer=QObject::connect(&modern,&FpgaDeviceController::extensionCompleted,&app,[&](const auto& value){
+                if(value.value("ticket")=="183")reply=value;
+            });
+            modern.executeOperation(command);
+            check(waitFor([&]{return !reply.isEmpty();}),"extended mailbox completion");
+            QObject::disconnect(observer);
+            return reply;
+        };
+        Ground::EpsilonDeviceOperation reboot;reboot.exchange=makeFpgaEpsilonExchange(exchange);
+        check(Ground::EpsilonConfigurationService::rebootDevice(reboot,{}).succeeded(),"reboot verifies navigation recovery");
+        for(const auto& fault:{"epsilon_error","epsilon_reboot_timeout"}) {
+            device->injectFault(fault);
+            check(!Ground::EpsilonConfigurationService::rebootDevice(reboot,{}).succeeded(),"unverified restart fails without retry");
+        }
+        const auto payload=QString::fromLatin1(QByteArray::fromHex("000d79ff00").toBase64());
+        QJsonObject raw{{"op","epsilon_mailbox"},{"kind",4},{"data",payload}};
+        const auto received=exchange(raw);
+        check(received.value("ok").toBool() && !received.value("verified").toBool() && received.value("data")==payload,"binary loopback");
+        raw["target"]=1;check(!FpgaRemote::validateControl(raw),"no RX on RS422");
+        raw["kind"]=5;const auto sent=exchange(raw);
+        check(sent.value("ok").toBool() && !sent.value("verified").toBool() && sent.value("data").toString().isEmpty(),"TX only without ACK");
+        raw["target"]=0;
+        for(int kind:{0,1,2,3,6}) {raw["kind"]=kind;check(!FpgaRemote::validateControl(raw),"strict existing formats and reboot token");}
+        modern.disconnectDevice();
+    }
     for(bool independent:{false,true}) {
         FpgaDeviceController serial(makeFpgaUsbSimulator(nullptr,FpgaSimulatorStartup::Idle,
             independent?FpgaSimulatorFirmware::IndependentAdc:FpgaSimulatorFirmware::SerialDac));
@@ -453,6 +489,7 @@ int main(int argc,char** argv) {
         && std::isfinite(dualSnapshot.latestData.channels[1].target_temperature_c),"status query preserves both physical channels for either UI selection");
     check(waitFor([&]{return !controller.busy();}),"temperature polling yields before EPSILON action");
     controller.setSensorEnabled(0x42,true);check(waitFor([&]{return !controller.busy();}),"enable EPSILON");
+    check(!call({{"op","epsilon_mailbox"},{"kind",5},{"data","eQ0K"}}).value("ok").toBool(),"legacy firmware rejects raw mailbox");
     bool paused=false;int warnings=0;
     const auto pauseObserver=QObject::connect(&controller,&FpgaDeviceController::epsilonConfigurationPaused,&app,[&](bool active){paused=active;});
     const auto warningObserver=QObject::connect(&controller,&FpgaDeviceController::logRecordGenerated,&app,[&](const LogRecord& r){

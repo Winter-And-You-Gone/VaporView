@@ -63,6 +63,7 @@ private:
     int receiveTimerTimeoutCount_ = 0;
     bool active_ = false;
     bool transmitted_ = false;
+    bool transmitOnly_ = false;
     bool transmitterBusy_ = false;
 };
 }

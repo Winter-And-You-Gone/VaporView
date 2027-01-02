@@ -11,6 +11,10 @@ constexpr quint32 EpsilonMailbox = 8u;
 constexpr quint32 Rd105 = 16u;
 constexpr quint32 DliaCutoff = 32u;
 constexpr quint32 DliaNative = 64u;
+constexpr quint32 EpsilonExtendedMailbox = 128u;
+constexpr int Reboot = 3;
+constexpr int RawExchange = 4;
+constexpr int RawTransmit = 5;
 inline bool sensor(quint16 source) { return (source >= 0x40 && source <= 0x46) || source == 0x4a; }
 inline bool cutoff(quint32 hz) {
     return hz==100 || hz==250 || hz==500 || hz==1000 || hz==2000 || hz==5000 || hz==10000;

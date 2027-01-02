@@ -6,6 +6,8 @@
 #include "FpgaParameterStorage.h"
 #include "shared/WaterCalibrationUnits.h"
 #include <QMessageBox>
+#include <QLineEdit>
+#include <QRegularExpression>
 #include "FpgaVirtualTcpTransport.h"
 #include "FpgaDeviceController.h"
 #include "FpgaUsbSimulator.h"
@@ -1059,7 +1061,7 @@ FpgaControlPage::FpgaControlPage(QWidget *parent, QVBoxLayout *motionLayout, QVB
         QList<QPair<QWidget *, QByteArray>> editors;
         for (auto *widget : page->findChildren<QWidget *>()) {
             // This live preference changes polling immediately, even without Apply.
-            if (widget == tec103PollHz_ || !widget->objectName().startsWith("fpga")) continue;
+            if (widget == tec103PollHz_ || widget->objectName().startsWith("fpgaRawMailbox") || !widget->objectName().startsWith("fpga")) continue;
             if (qobject_cast<QDoubleSpinBox *>(widget)) editors.append({widget, "value"});
             else if (qobject_cast<QCheckBox *>(widget)) editors.append({widget, "checked"});
             else if (qobject_cast<QComboBox *>(widget)) editors.append({widget, "currentIndex"});
@@ -1340,6 +1342,7 @@ FpgaControlPage::FpgaControlPage(QWidget *parent, QVBoxLayout *motionLayout, QVB
     });
     compactReadbacks(lcGrid,2,{{0x6800,"LC0 模块 ID","LC0 module ID"},{0x6808,"LC0 UART 状态","LC0 UART status"},{0x6828,"LC0 完成发送字节数","LC0 transmitted byte count"},{0x682c,"LC0 接收字节数","LC0 received byte count"},
         {0x6900,"LC1 模块 ID","LC1 module ID"},{0x6908,"LC1 UART 状态","LC1 UART status"},{0x6928,"LC1 完成发送字节数","LC1 transmitted byte count"},{0x692c,"LC1 接收字节数","LC1 received byte count"}});
+    addRawMailbox(card(advanced,advancedLayout,QStringLiteral("原始命令邮箱"),QStringLiteral("Raw command mailbox"),QStringLiteral("cable")));
     auto *maintenance=card(advanced,advancedLayout,QStringLiteral("设备维护与上传"),QStringLiteral("Maintenance and upload"),QStringLiteral("wrench"));auto *maintenanceGrid=new QGridLayout(maintenance);
     auto *module=new VaporView::SingleLevelPopupComboBox(maintenance);module->setObjectName("fpgaMaintenanceModule");maintenanceGrid->addWidget(module,0,0,1,2);
     for(auto pair:{qMakePair("时间同步",2),qMakePair("WMS0 / DAC0",0x10),qMakePair("WMS1 / DAC1",0x11),qMakePair("ADC0",0x20),qMakePair("ADC1",0x21),qMakePair("DLIA0",0x30),qMakePair("DLIA1",0x31),qMakePair("PTB210",0x40),qMakePair("HC2A",0x41),qMakePair("EPSILON",0x42),qMakePair("BMP390",0x43),qMakePair("SHT45",0x44),qMakePair("SDFM300",0x45),qMakePair("AI8",0x46),qMakePair("步进电机",0x47)}){
@@ -1553,6 +1556,15 @@ void FpgaControlPage::updateActions(){
             || (hardwareValues_.value(0x6800)==0x00480100 && hardwareValues_.value(0x6900)==0x00490100);
         w->setEnabled((safety?connected_&&(ready_||hardwareValues_.value(0x6700)==0x00470200):ready_&&!busy_)&&(!bit || (extensions_&bit))&&tec103&&api);
     }refresh_->setEnabled(connected_&&!busy_);
+    if(rawSend_) {
+        const int port=rawPort_->currentIndex();
+        const bool supported=port<2 ? (extensions_&VaporView::FpgaExtensions::EpsilonExtendedMailbox) &&
+            hardwareValues_.value(0x6280)!=1 && (hardwareValues_.value(0x6204)&1) :
+            (hardwareValues_.value(port==2 ? 0x6804 : 0x6904)&1);
+        rawPort_->setEnabled(!rawPending_);
+        rawSend_->setEnabled(ready_ && !busy_ && supported && !rawPending_);
+        rawSend_->setToolTip(supported ? QString() : text("请确认固件能力并启用对应串口。","Check firmware support and enable the selected port."));
+    }
     if (!(extensions_ & VaporView::FpgaExtensions::Ai8Scan)) {
         const auto channel = hardwareValues_.value(0x661c);
         if (channel < 1 || channel > VaporView::Ground::kAi8DisplayChannels)
@@ -1747,6 +1759,65 @@ void FpgaControlPage::setConnectionState(bool ready,bool busy,const QString &det
 bool FpgaControlPage::linkDacsOnStart() const
 {
     return linkDacs_->isChecked();
+}
+
+void FpgaControlPage::addRawMailbox(QWidget* panel)
+{
+    auto* grid=new QGridLayout(panel);
+    rawPort_=new VaporView::SingleLevelPopupComboBox(panel);
+    rawPort_->setObjectName("fpgaRawMailboxPort");
+    rawPort_->addItems({"EPSILON MAIN / RS232", "RS422 TX", "LC0 / TTL 38400", "LC1 / TTL 38400"});
+    auto* txOnly=new FpgaCheckBox(panel);
+    txOnly->setObjectName("fpgaRawMailboxTxOnly");
+    label(txOnly,QStringLiteral("只发送"),QStringLiteral("TX only"));
+    auto* input=new QLineEdit(panel);
+    input->setObjectName("fpgaRawMailboxHex");
+    input->setPlaceholderText(QStringLiteral("HEX   79 0D 0A"));
+    rawSend_=new QPushButton(panel);
+    rawSend_->setObjectName("fpgaRawMailboxSend");
+    label(rawSend_,QStringLiteral("发送原始字节"),QStringLiteral("Send raw bytes"));
+    rawReply_=new QLineEdit(panel);
+    rawReply_->setObjectName("fpgaRawMailboxReply");
+    rawReply_->setReadOnly(true);
+    rawReply_->setMaxLength(65536);
+    auto* hint=new QLabel(panel);hint->setWordWrap(true);
+    label(hint,QStringLiteral("按十六进制原样发送，不追加换行。MAIN / RS422 最多 1029 字节，需要新版固件。LC 最多 256 字节。返回数据可能包含设备周期输出。"),
+          QStringLiteral("Hex bytes, no added line ending. MAIN / RS422 require updated firmware and allow 1029 bytes. LC allows 256 bytes. Replies may include periodic data."));
+    grid->addWidget(rawPort_,0,0);grid->addWidget(txOnly,0,1);grid->addWidget(rawSend_,0,2);
+    grid->addWidget(input,1,0,1,3);grid->addWidget(rawReply_,2,0,1,3);grid->addWidget(hint,3,0,1,3);
+    connect(rawPort_,&QComboBox::currentIndexChanged,this,[this,txOnly](int port){
+        txOnly->setChecked(port==1);txOnly->setEnabled(port!=1);rawReply_->clear();updateActions();
+    });
+    connect(rawSend_,&QAbstractButton::clicked,this,[this,input,txOnly]{
+        const int port=rawPort_->currentIndex();
+        const int limit=port<2 ? 1029 : 256;
+        const QString hex=input->text().simplified().remove(' ');
+        static const QRegularExpression bytes(QStringLiteral("^[0-9a-fA-F]+$"));
+        if(hex.size()>2*limit || hex.size()%2 || !bytes.match(hex).hasMatch()) {
+            rawReply_->setText(text("请输入 1 到 %1 个完整的十六进制字节。","Enter 1 to %1 complete hex bytes.").arg(limit));return;
+        }
+        const auto data=QByteArray::fromHex(hex.toLatin1());
+        const bool only=txOnly->isChecked();
+        if(QMessageBox::warning(this,rawSend_->text(),text("即将向 %1 发送 %2 字节，可能更改设备设置或中断输出。确认发送？",
+                "Send %2 bytes to %1? This can change device settings or interrupt output.").arg(rawPort_->currentText()).arg(data.size()),
+                QMessageBox::Yes|QMessageBox::No,QMessageBox::No)!=QMessageBox::Yes || !rawSend_->isEnabled())return;
+        QJsonObject request;
+        if(port<2) request={{"op","epsilon_mailbox"},{"target",port},{"kind",only ? VaporView::FpgaExtensions::RawTransmit : VaporView::FpgaExtensions::RawExchange}};
+        else request={{"op","uart_exchange"},{"channel",port-1},{"tx_only",only}};
+        request["data"]=QString::fromLatin1(data.toBase64());
+        rawPending_=true;updateActions();rawReply_->setText(text("正在发送…","Sending…"));
+        emit operationRequested(request);
+    });
+}
+
+void FpgaControlPage::finishRawMailbox(const QJsonObject& result)
+{
+    rawPending_=false;updateActions();
+    const auto bytes=QByteArray::fromBase64(result.value("data").toString().toLatin1());
+    if(!result.value("ok").toBool())rawReply_->setText(result.value("detail").toString());
+    else if(bytes.isEmpty())rawReply_->setText(text("已发送，未验证设备执行结果。","Sent. Device action unverified."));
+    else rawReply_->setText(QStringLiteral("RX (%1 B)  %2").arg(bytes.size()).arg(QString::fromLatin1(bytes.toHex(' ').toUpper())));
+    rawReply_->setCursorPosition(0);
 }
 
 void FpgaControlPage::finishDeviceDefaults(const QJsonObject& result) {
