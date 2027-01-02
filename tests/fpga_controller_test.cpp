@@ -1335,11 +1335,11 @@ void waveCycleDiagnostics()
             "RAW-only stop does not mask DLIA faults");
     f.finish();
 
-    auto raw=[&](quint16 source, quint32 cycle, quint32 flags=7){
+    auto raw=[&](quint16 source, quint32 cycle, quint32 flags=7, quint64 tick=0){
         std::vector<std::uint8_t> payload;
         append16(payload,1); append16(payload,24);
         for (auto value : {1000000,2,0,0,11,12}) append32(payload,value);
-        auto wire=FpgaVlp1::buildFrame(FpgaVlp1::FrameType::Data,cycle,source,0x1000,payload,true,flags,quint64(cycle)+1,cycle);
+        auto wire=FpgaVlp1::buildFrame(FpgaVlp1::FrameType::Data,cycle,source,0x1000,payload,true,flags,tick ? tick : quint64(cycle)+1,cycle);
         session->ingestReplayBytes(QByteArray(reinterpret_cast<const char*>(wire.data()),wire.size()));
     };
     f.controller.setAcquisition(true);f.finish();
@@ -1372,6 +1372,62 @@ void waveCycleDiagnostics()
     raw(0x20,83000); raw(0x21,83000); raw(0x21,83002);
     require(events.size()==2 && events.last().fields.value("source_id")==0x21 && events.last().fields.value("skipped_ids")==1,
             "a lane with no delayed ADC tail still detects loss after its first new cycle");
+
+    // Only DLIA1 sends a stop tail. ADC0's last bank is released on restart;
+    // the two lanes need not share cycle IDs or scan phase.
+    constexpr quint64 stop=quint64(180)<<32;
+    constexpr quint64 restart=stop+297000000;
+    f.transport->responseTick=stop;
+    f.controller.setAcquisition(false);
+    push(0x31,83003,0x27);
+    f.finish();
+    f.transport->responseTick=restart;
+    f.controller.setAcquisition(true);f.finish();
+    f.controller.setRawEnabled(true);f.finish();
+    events.clear();
+    int delivered=0;
+    QObject::connect(&f.controller,&FpgaDeviceController::adcCycleReady,&f.controller,[&]{ ++delivered; });
+    raw(0x20,83001,7,stop-500000);
+    raw(0x20,83298,7,restart+500000);
+    require(events.isEmpty() && delivered==2,"a delayed ADC bank without a DLIA tail is delivered but cannot bridge a stop");
+    // WMS keeps running: the first new scan may start before the redundant
+    // empty drain in the start transaction, but after the real stop.
+    raw(0x21,83300,7,restart-100000);
+    raw(0x21,83302,7,restart+1900000);
+    raw(0x20,83300,7,restart+2500000);
+    require(events.size()==2 && events[0].fields.value("source_id")==0x21 && events[0].fields.value("skipped_ids")==1
+            && events[1].fields.value("source_id")==0x20 && events[1].fields.value("skipped_ids")==1,
+            "both lanes detect loss immediately after their first new scan");
+
+    // A single-channel stop with no DLIA tails must not reset the peer.
+    f.transport->responseTick=restart+5000000;
+    f.controller.executeOperation({{"op","channel_acquisition"},{"channel",1},{"enabled",false}});f.finish();
+    f.controller.executeOperation({{"op","channel_acquisition"},{"channel",1},{"enabled",true}});f.finish();
+    events.clear();
+    raw(0x21,83303,0x2f,restart+2900000);
+    raw(0x21,83304,7,restart+3900000);
+    raw(0x21,83600,7,restart+299900000);
+    raw(0x20,83302,7,restart+4500000);
+    require(events.size()==2 && events[0].level==LogLevel::Warning && events[0].fields.value("overflow").toBool()
+            && events[1].fields.value("source_id")==0x20 && events[1].fields.value("skipped_ids")==1,
+            "old banks retain fault evidence without masking a live peer's gap");
+
+    f.transport->responseTick=restart+301000000;
+    f.controller.setRawEnabled(false);f.finish();
+    f.controller.setRawEnabled(true);f.finish();
+    events.clear();
+    raw(0x20,83598,7,restart+300500000);
+    raw(0x20,83900,7,restart+602500000);
+    raw(0x20,83902,7,restart+604500000);
+    require(events.size()==1 && events.last().fields.value("skipped_ids")==1,
+            "RAW-only restart separates old banks from the first live cycle");
+
+    f.controller.disconnectDevice();
+    f.transport->responseTick=0;f.connect();
+    events.clear();
+    raw(0x20,1); raw(0x20,3);
+    require(events.size()==1 && events.last().fields.value("skipped_ids")==1,
+            "a new connection cannot inherit the previous FPGA clock boundary");
 }
 void restartClearsDliaState(){
     Fixture f;f.connect();
