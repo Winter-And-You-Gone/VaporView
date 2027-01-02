@@ -210,7 +210,7 @@ QString epsilonPacketDialogRowLabel(const EpsilonPacketConfigOption& option, boo
 QString epsilonPacketRateDisplayText(int rateHz, bool english)
 {
     return rateHz == 0
-        ? (english ? QStringLiteral("No Output (0 Hz)") : QStringLiteral("不输出 (0 Hz)"))
+        ? (english ? QStringLiteral("Off") : QStringLiteral("关闭"))
         : QStringLiteral("%1 Hz").arg(rateHz);
 }
 

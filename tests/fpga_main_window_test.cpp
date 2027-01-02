@@ -706,25 +706,44 @@ static void fpgaObservationProfile(bool remoteMode)
     }
     MainWindowRtcmTestAccess::syncFpga(window);
     auto* panel = state.epsilon_config_panel_;
-    panel->setPacketRates(defaultSkyEpsilonPacketRates());
+    auto enabled = defaultSkyEpsilonPacketRates();
+    enabled[Ppk::kMsgRawSatellite] = 5;
+    panel->setPacketRates(enabled);
+    bool warned = false;
+    QTimer answer;
+    QObject::connect(&answer, &QTimer::timeout, &window, [&] {
+        if (auto* box = qobject_cast<QMessageBox*>(QApplication::activeModalWidget())) {
+            require(box->text().contains("0x77") && box->defaultButton() == box->button(QMessageBox::Cancel),
+                    "saving a nonzero PPK rate defaults to cancel");
+            box->button(warned ? QMessageBox::Yes : QMessageBox::Cancel)->click();
+            warned = true;
+        }
+    });
+    answer.start(10);
     emit panel->saveRequested();
-    require(waitUntil([&] { return !device->operationPending(); }) && appliedHz == 5,
-            "saving unchanged default rates still sends 0x77=5 via the receiver mailbox");
+    answer.stop();
+    require(warned && !session.applying && !device->operationPending() && appliedHz == -1,
+            "cancelling an old 5 Hz profile sends nothing to Sky or the receiver");
+    emit panel->recommendedProfileRequested();
+    require(panel->packetRates().at(Ppk::kMsgRawSatellite) == 0, "recommended profile clears PPK");
+    emit panel->saveRequested();
+    require(waitUntil([&] { return !device->operationPending(); }) && appliedHz == 0,
+            "saving recommended rates sends 0x77=0 via the receiver mailbox");
     if (!remoteMode) return;
     require(operations == 1 && !mailboxCalls, "remote profile uses one DeviceOperation without remote mailbox calls");
 
-    auto disabled = defaultSkyEpsilonPacketRates();
-    disabled[Ppk::kMsgRawSatellite] = 0;
-    panel->setPacketRates(disabled);
+    panel->setPacketRates(enabled);
+    answer.start(10);
     emit panel->saveRequested();
     require(session.applying && !device->operationPending(), "changed rates wait for Sky confirmation");
     MainWindowRtcmTestAccess::finishSkyApply(window, false);
-    require(!device->operationPending() && appliedHz == 5, "Sky rejection does not write the receiver");
+    require(!device->operationPending() && appliedHz == 0, "Sky rejection does not write the receiver");
     emit panel->saveRequested();
+    answer.stop();
     require(session.applying, "retry updates Sky");
     MainWindowRtcmTestAccess::finishSkyApply(window, true);
-    require(waitUntil([&] { return !device->operationPending(); }) && appliedHz == 0,
-            "confirmed Sky profile reaches the receiver and honors explicit disable");
+    require(waitUntil([&] { return !device->operationPending(); }) && appliedHz == 5,
+            "confirmed Sky profile reaches the receiver after explicit opt-in");
     require(operations == 2 && !mailboxCalls, "only a confirmed profile submits a second device operation");
 }
 

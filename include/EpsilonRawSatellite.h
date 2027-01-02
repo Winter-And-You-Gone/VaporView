@@ -11,7 +11,7 @@ namespace VaporView::Ppk
 {
 
 inline constexpr std::uint8_t kMsgRawSatellite = 0x77;
-inline constexpr int kDefaultObservationRateHz = 5;
+inline constexpr int kDefaultObservationRateHz = 0;
 
 struct RawSatelliteObservation
 {

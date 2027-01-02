@@ -2427,7 +2427,8 @@ void MainWindow::saveDeviceConfigEpsilonPacketRates(bool applyAfterSave)
               ? state_->remote_config_session_.desired.epsilon.baud_rate
               : 921600)
         : state_->local_device_config_.epsilon.baudText;
-    if (!validateEpsilonPacketBandwidth(savedPacketRates, epsilonBaudText, true))
+    if (!validateEpsilonPacketBandwidth(savedPacketRates, epsilonBaudText, true) ||
+        !confirmEpsilonPpkOutput(savedPacketRates))
     {
         return;
     }

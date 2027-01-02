@@ -35,7 +35,8 @@ int main()
     require(clampPtbSampleRate(200) == kPtbMaxSampleRateHz, "PTB rate is capped");
 
     const std::map<uint8_t, int> defaultRates = defaultEpsilonPacketRates();
-    require(defaultRates.at(0x40) == 250 && defaultRates.at(0x5A) == 1 && defaultRates.at(0x77) == 5,
+    require(defaultRates.at(0x40) == 250 && defaultRates.at(0x5A) == 1 &&
+                defaultRates.at(0x5D) == 10 && defaultRates.at(0x77) == 0,
             "recommended EPSILON packet-rate defaults are stable");
     require(epsilonPacketRatesMatchDefault(defaultRates),
             "recommended EPSILON packet-rate profile is recognized as default");
@@ -43,8 +44,8 @@ int main()
             "callback rate follows fastest configured packet");
 
     const EpsilonSerialBandwidth defaultBandwidth = epsilonSerialBandwidth(defaultRates);
-    require(defaultBandwidth.required_bits_per_second == 430370,
-            "recommended profile includes the minimum single-observation PPK frame");
+    require(defaultBandwidth.required_bits_per_second == 427570,
+            "disabled PPK adds no bandwidth to the recommended profile");
     require(defaultBandwidth.fits(), "recommended profile fits 921600 baud with headroom");
 
     std::map<uint8_t, int> maximumRates;
@@ -64,8 +65,10 @@ int main()
             "missing EPSILON packet-rate settings fall back to recommended defaults");
     settings.setValue(epsilonPacketRateSettingsKey(0x40), 500);
     const std::map<uint8_t, int> effective = effectiveEpsilonPacketRates(settings);
-    require(effective.at(0x40) == 500 && effective.at(0x41) == defaultRates.at(0x41),
+    require(effective.at(0x40) == 500 && effective.at(0x41) == defaultRates.at(0x41) && effective.at(0x77) == 0,
             "saved EPSILON packet rates override individual recommended defaults");
+    settings.setValue(epsilonPacketRateSettingsKey(0x77), 5);
+    require(effectiveEpsilonPacketRates(settings).at(0x77) == 5, "explicit PPK remains visible for review");
     require(!epsilonPacketRatesMatchDefault(effective),
             "custom EPSILON packet-rate profile is recognized as non-default");
     require(!epsilonPacketRatesSignature(effective).isEmpty(), "packet-rate signature is stable");

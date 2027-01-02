@@ -1,15 +1,18 @@
 # EPSILON2-D4G Session PPK
 
 VaporView records `MSG_RAW_SATELLITE` (`0x77`) as a formal navigation source.
-Its default rate is the shared `Ppk::kDefaultObservationRateHz` (5 Hz), independent
+Its default rate is the shared `Ppk::kDefaultObservationRateHz` (0 Hz, off), independent
 of the main EPSILON output rate. Local configuration, Remote operations,
 SkyConfig JSON, Ground settings and simulated devices support the same packet.
-Existing configurations without this packet inherit 5 Hz.
+Profiles without this packet inherit 0 Hz. Existing explicit rates remain visible.
+Saving an EPSILON packet profile with PPK enabled requires confirmation and
+defaults to Cancel. An EPSILON D4G stopped streaming after a restart with
+5 Hz PPK enabled. Disabling only `0x77` restored the navigation stream.
 
 The packet-rate bandwidth display includes the 0x77 single-observation minimum.
 Complete epochs have variable satellite/frequency counts and span multiple
 frames; their actual serial load must be measured rather than treating that
-minimum as a full-epoch estimate. The default remains enabled at 5 Hz.
+minimum as a full-epoch estimate.
 
 ## Device and protocol sources
 
@@ -212,11 +215,12 @@ yaw wrap. Fixtures and provenance are in `tests/fixtures/ppk`.
 
 `session_ppk_ui_test` runs the real solver through the UI worker and checks
 responsiveness, cancellation, readiness, languages and source selection.
-`sky_device_manager_simulation_test` covers Remote 0x77=5 Hz and old SkyConfig.
+`sky_device_manager_simulation_test` covers explicit 5 Hz in simulation and
+disabled PPK for older SkyConfig files without a PPK setting.
 
 This software validation uses published observations and simulated/fixture
 FDILink, without claiming a connected D4G field survey. Before field delivery,
 check actual receiver numbering, D4G firmware signal indices against the recorded
-mapping policy, tracking bits, measured 5 Hz complete epochs, `#fmsg` save/readback,
+mapping policy, tracking bits, complete epochs when enabled, `#fmsg` save/readback,
 GNSS UTC validity and surveyed main-antenna arm. Collect paired Base/NAV and
 compare known checkpoints. Keep credential-bearing recordings/logs outside Git.

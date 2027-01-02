@@ -2,6 +2,7 @@
 #include "ground/main/GroundMainWindowImplementation.h"
 #include "ground/devices/DeviceRatePolicy.h"
 #include "BaudRateComboSupport.h"
+#include "EpsilonRawSatellite.h"
 #include "SerialBaudRate.h"
 #include "FpgaExtensions.h"
 #include "ground/widgets/DeviceEnabledCheckBox.h"
@@ -53,6 +54,23 @@ QString epsilonOutcomeName(VaporView::Ground::Devices::EpsilonOperationOutcome o
 }
 
 } // namespace
+
+bool MainWindow::confirmEpsilonPpkOutput(const std::map<uint8_t, int>& packetRates)
+{
+    const auto ppk = packetRates.find(VaporView::Ppk::kMsgRawSatellite);
+    if (ppk == packetRates.end() || ppk->second == 0)
+        return true;
+
+    // Older profiles can contain 5 Hz even if the user never chose to enable PPK.
+    return QMessageBox::warning(this,
+        state_->is_english_ ? QStringLiteral("PPK output enabled") : QStringLiteral("PPK 原始观测已开启"),
+        (state_->is_english_
+            ? QStringLiteral("PPK (0x77) is set to %1 Hz. An EPSILON D4G stopped sending navigation data after a restart with PPK at 5 Hz. We recommend cancelling and selecting Off. Save with PPK enabled?")
+            : QStringLiteral("PPK 原始观测 (0x77) 当前设为 %1 Hz。现场一台 EPSILON D4G 在开启 5 Hz 后重启时停止了导航输出。建议取消并将 PPK 设为“关闭”。仍要保存吗？"))
+            .arg(ppk->second),
+        QMessageBox::Yes | QMessageBox::Cancel, QMessageBox::Cancel) == QMessageBox::Yes;
+}
+
 bool MainWindow::validateEpsilonPacketBandwidth(
     const std::map<uint8_t, int>& packetRates,
     const QString& baudText,
@@ -1463,7 +1481,8 @@ void MainWindow::onConfigureEpsilonPacketRatesClicked()
         return;
     }
     const QString epsilonBaudText = state_->local_device_config_.epsilon.baudText;
-    if (!validateEpsilonPacketBandwidth(savedPacketRates, epsilonBaudText, true))
+    if (!validateEpsilonPacketBandwidth(savedPacketRates, epsilonBaudText, true) ||
+        !confirmEpsilonPpkOutput(savedPacketRates))
     {
         return;
     }

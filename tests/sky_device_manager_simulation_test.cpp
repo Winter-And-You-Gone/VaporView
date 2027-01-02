@@ -7,6 +7,7 @@
 #include <QElapsedTimer>
 #include <QDateTime>
 #include <QEvent>
+#include <QJsonArray>
 #include <QPointer>
 #include <QThread>
 #include <QTcpServer>
@@ -733,7 +734,7 @@ int main(int argc, char **argv)
     epsilonPacketRates.output_rate_hz = 100;
     epsilonPacketRates.callback_rate_hz = 250;
     epsilonPacketRates.packet_rates = {{0x40, 250}, {0x50, 100}, {0x5C, 10}};
-    epsilonPacketRates.packet_rates[VaporView::Ppk::kMsgRawSatellite] = VaporView::Ppk::kDefaultObservationRateHz;
+    epsilonPacketRates.packet_rates[VaporView::Ppk::kMsgRawSatellite] = 5;
     epsilonPacketRates.packet_rate_signature = QStringLiteral("40=250;50=100;5C=10");
     QString operationMessage;
     require(manager.configureEpsilonPacketRates(epsilonPacketRates, &error, &operationMessage) &&
@@ -745,15 +746,22 @@ int main(int argc, char **argv)
     require(std::fabs(manager.latestEpsilon().imu_packet_rate_hz - 250.0) < 0.000001 &&
                 std::fabs(manager.latestEpsilon().sys_state_packet_rate_hz - 100.0) < 0.000001,
             "EPSILON simulated packet-rate operation updates packet profile rates");
-    require(manager.latestEpsilon().raw_satellite_epoch_rate_hz==VaporView::Ppk::kDefaultObservationRateHz,
+    require(manager.latestEpsilon().raw_satellite_epoch_rate_hz==5,
             "remote ConfigureEpsilonPacketRates sets independent 0x77=5Hz");
     auto legacyJson=manager.config().toJson();
     auto legacyEpsilon=legacyJson.value("epsilon").toObject();legacyEpsilon.remove("packet_rates");
     legacyEpsilon.remove("imu_to_main_antenna_body_m");legacyJson.insert("epsilon",legacyEpsilon);
     VaporView::SkyConfig legacyConfig;QString legacyError;
     require(VaporView::SkyConfig::fromJson(legacyJson,legacyConfig,&legacyError) &&
-        legacyConfig.epsilon.packet_rates.at(VaporView::Ppk::kMsgRawSatellite)==VaporView::Ppk::kDefaultObservationRateHz,
-        "old SkyConfig defaults PPK observations to 5Hz");
+        legacyConfig.epsilon.packet_rates.at(VaporView::Ppk::kMsgRawSatellite)==0,
+        "old SkyConfig without a packet profile defaults to PPK off");
+    legacyEpsilon["packet_rates"] = QJsonArray{QJsonObject{{"packet_id", 0x5D}, {"rate_hz", 10}}};
+    legacyJson["epsilon"] = legacyEpsilon;
+    require(VaporView::SkyConfig::fromJson(legacyJson, legacyConfig, &legacyError) &&
+            legacyConfig.epsilon.packet_rates.at(0x77) == 0 && legacyConfig.epsilon.packet_rates.at(0x5D) == 10,
+            "a partial packet profile inherits disabled PPK without changing ECEF");
+    require(VaporView::SkyConfig::fromJson(manager.config().toJson(), legacyConfig, &legacyError) &&
+            legacyConfig.epsilon.packet_rates.at(0x77) == 5, "explicit PPK rate survives SkyConfig round trip");
     auto invalidPacketRates = epsilonPacketRates;
     invalidPacketRates.packet_rates[0xFF] = 100;
     require(!manager.configureEpsilonPacketRates(invalidPacketRates, &error, &operationMessage) &&

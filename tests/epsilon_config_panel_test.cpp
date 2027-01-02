@@ -296,8 +296,8 @@ int main(int argc, char *argv[])
     const std::map<uint8_t, int> defaults = defaultEpsilonPacketRates();
     panel.setPacketRates(defaults);
     panel.setAvailable(true, true);
-    require(hintLabel->text().contains(QStringLiteral("重启 EPSILON")) && panel.packetRates().at(0x77) == 5,
-            "FPGA output defaults to 5 Hz with an explicit restart reminder");
+    require(hintLabel->text().contains(QStringLiteral("重启 EPSILON")) && panel.packetRates().at(0x77) == 0,
+            "FPGA output defaults to PPK off with an explicit restart reminder");
     panel.setAvailable(true);
     require(!hintLabel->text().contains(QStringLiteral("重启 EPSILON")), "direct mode restores its own apply instructions");
     require(panel.packetRates() == defaults, "semantic packet-rate setter and getter preserve all 12 values");
