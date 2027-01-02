@@ -8,6 +8,7 @@
 #include "shared/session/UnifiedRawDat.h"
 #include "FpgaExtensions.h"
 #include "ground/devices/FpgaInstrumentService.h"
+#include "shared/fpga/FpgaEpsilon.h"
 #include "TelemetryCodec.h"
 #include "ppk/ObservationStore.h"
 
@@ -485,6 +486,36 @@ bool supportedRemoteEpsilonPacketRate(uint8_t packetId, int rateHz)
 bool supportedEpsilonRtcmBaud(int baudRate)
 {
     return isBaudRateSupported(epsilonRtcmForwardBaudCapabilities(), baudRate);
+}
+
+CommandErrorCode parseEpsilonConfiguration(const DeviceOperationRequest& request, EpsilonPacketRatesOperation& rates,
+                                            EpsilonMainAntennaLeverArmOperation& lever, EpsilonRtcmInputOperation& rtcm)
+{
+    if (request.operation == DeviceOperation::ConfigureEpsilonPacketRates)
+    {
+        if (!TelemetryCodec::parseEpsilonPacketRatesOperation(request.payload, rates) ||
+            rates.output_rate_hz <= 0 || rates.output_rate_hz > 1000 ||
+            rates.callback_rate_hz <= 0 || rates.callback_rate_hz > 1000 || rates.packet_rates.empty())
+            return CommandErrorCode::InvalidPayload;
+        for (const auto& rate : rates.packet_rates)
+            if (!supportedRemoteEpsilonPacketRate(rate.first, rate.second))
+                return CommandErrorCode::ConfigInvalid;
+    }
+    else if (request.operation == DeviceOperation::ConfigureEpsilonMainAntennaLeverArm)
+    {
+        if (!TelemetryCodec::parseEpsilonMainAntennaLeverArmOperation(request.payload, lever) ||
+            !std::isfinite(lever.x_m) || !std::isfinite(lever.y_m) || !std::isfinite(lever.z_m) ||
+            std::abs(lever.x_m) > 100 || std::abs(lever.y_m) > 100 || std::abs(lever.z_m) > 100)
+            return CommandErrorCode::InvalidPayload;
+    }
+    else if (request.operation == DeviceOperation::ConfigureEpsilonRtcmInput)
+    {
+        if (!TelemetryCodec::parseEpsilonRtcmInputOperation(request.payload, rtcm) ||
+            rtcm.device_port_index < 2 || rtcm.device_port_index > 5 || !supportedEpsilonRtcmBaud(rtcm.forward_baud))
+            return CommandErrorCode::InvalidPayload;
+    }
+    else return CommandErrorCode::InvalidPayload;
+    return CommandErrorCode::Ok;
 }
 
 TemperatureControllerChannelData *simulatedTemperatureChannel(TemperatureControllerData& data, quint8 channel)
@@ -1097,6 +1128,11 @@ void SkyDeviceManager::reconnectAll(const QString& correlationId, const QString&
 
 void SkyDeviceManager::shutdown(bool publishLogs)
 {
+    if (epsilon_worker_) {
+        epsilon_worker_->requestInterruption();
+        epsilon_worker_->wait();
+        epsilon_worker_.reset();
+    }
     if (ai8_page_worker_) {
         ai8_page_worker_->requestInterruption();
         ai8_page_worker_->wait();
@@ -1371,7 +1407,7 @@ std::function<CommandErrorCode()> SkyDeviceManager::prepareEpsilonOperation(cons
 {
     auto rejected = [](CommandErrorCode error) { return [error]() { return error; }; };
     if (config_.sensor_transport_path == SensorTransportPath::FpgaRelay) {
-        if (message) *message = QStringLiteral("Unsupported: VLP1 has no EPSILON device downlink operation.");
+        if (message) *message = QStringLiteral("Use asynchronous EPSILON DeviceOperation for FPGA relay.");
         return rejected(CommandErrorCode::UnknownCommand);
     }
     if (request.operation == DeviceOperation::CalibrateEpsilonLevel ||
@@ -1459,28 +1495,12 @@ std::function<CommandErrorCode()> SkyDeviceManager::prepareEpsilonOperation(cons
     EpsilonPacketRatesOperation rates;
     EpsilonMainAntennaLeverArmOperation lever;
     EpsilonRtcmInputOperation rtcm;
-    if (request.operation == DeviceOperation::ConfigureEpsilonPacketRates)
+    if (request.operation == DeviceOperation::ConfigureEpsilonPacketRates ||
+        request.operation == DeviceOperation::ConfigureEpsilonMainAntennaLeverArm ||
+        request.operation == DeviceOperation::ConfigureEpsilonRtcmInput)
     {
-        if (!TelemetryCodec::parseEpsilonPacketRatesOperation(request.payload, rates) ||
-            rates.output_rate_hz <= 0 || rates.output_rate_hz > 1000 ||
-            rates.callback_rate_hz <= 0 || rates.callback_rate_hz > 1000 || rates.packet_rates.empty())
-            return rejected(CommandErrorCode::InvalidPayload);
-        for (const auto& rate : rates.packet_rates)
-            if (!supportedRemoteEpsilonPacketRate(rate.first, rate.second))
-                return rejected(CommandErrorCode::ConfigInvalid);
-    }
-    else if (request.operation == DeviceOperation::ConfigureEpsilonMainAntennaLeverArm)
-    {
-        if (!TelemetryCodec::parseEpsilonMainAntennaLeverArmOperation(request.payload, lever) ||
-            !std::isfinite(lever.x_m) || !std::isfinite(lever.y_m) || !std::isfinite(lever.z_m) ||
-            std::abs(lever.x_m) > 100 || std::abs(lever.y_m) > 100 || std::abs(lever.z_m) > 100)
-            return rejected(CommandErrorCode::InvalidPayload);
-    }
-    else if (request.operation == DeviceOperation::ConfigureEpsilonRtcmInput)
-    {
-        if (!TelemetryCodec::parseEpsilonRtcmInputOperation(request.payload, rtcm) ||
-            rtcm.device_port_index < 2 || rtcm.device_port_index > 5 || !supportedEpsilonRtcmBaud(rtcm.forward_baud))
-            return rejected(CommandErrorCode::InvalidPayload);
+        const auto code = parseEpsilonConfiguration(request, rates, lever, rtcm);
+        if (code != CommandErrorCode::Ok) return rejected(code);
     }
     else if (request.operation == DeviceOperation::ReadEpsilonSettings ||
              request.operation == DeviceOperation::ApplyEpsilonSettings ||
@@ -1605,7 +1625,7 @@ bool SkyDeviceManager::configureEpsilonPacketRates(
 {
     if (config_.sensor_transport_path == SensorTransportPath::FpgaRelay) {
         if (errorCode) *errorCode=CommandErrorCode::UnknownCommand;
-        if (errorMessage) *errorMessage=QStringLiteral("Unsupported: no VLP1 EPSILON downlink."); return false;
+        if (errorMessage) *errorMessage=QStringLiteral("Use asynchronous EPSILON DeviceOperation for FPGA relay."); return false;
     }
     if (operation.output_rate_hz <= 0 || operation.output_rate_hz > 1000 ||
         operation.callback_rate_hz <= 0 || operation.callback_rate_hz > 1000 ||
@@ -1662,7 +1682,7 @@ bool SkyDeviceManager::configureEpsilonMainAntennaLeverArm(
 {
     if (config_.sensor_transport_path == SensorTransportPath::FpgaRelay) {
         if (errorCode) *errorCode=CommandErrorCode::UnknownCommand;
-        if (errorMessage) *errorMessage=QStringLiteral("Unsupported: no VLP1 EPSILON downlink."); return false;
+        if (errorMessage) *errorMessage=QStringLiteral("Use asynchronous EPSILON DeviceOperation for FPGA relay."); return false;
     }
     if (!std::isfinite(operation.x_m) || !std::isfinite(operation.y_m) ||
         !std::isfinite(operation.z_m) || std::abs(operation.x_m) > 100.0 ||
@@ -1728,7 +1748,7 @@ bool SkyDeviceManager::configureEpsilonRtcmInput(
 {
     if (config_.sensor_transport_path == SensorTransportPath::FpgaRelay) {
         if (errorCode) *errorCode=CommandErrorCode::UnknownCommand;
-        if (errorMessage) *errorMessage=QStringLiteral("Unsupported: no VLP1 RTCM downlink."); return false;
+        if (errorMessage) *errorMessage=QStringLiteral("Use asynchronous EPSILON DeviceOperation for FPGA relay."); return false;
     }
     if (operation.device_port_index < 2 || operation.device_port_index > 5 ||
         !supportedEpsilonRtcmBaud(operation.forward_baud))
@@ -2527,6 +2547,126 @@ bool SkyDeviceManager::restoreTemperatureFactoryDefaults(CommandErrorCode *error
     }
     if (errorCode) *errorCode = ok ? CommandErrorCode::Ok : CommandErrorCode::ConfigApplyFailed;
     return ok;
+}
+
+void SkyDeviceManager::submitFpgaEpsilonOperation(const DeviceOperationRequest& request, EpsilonCompletion completion,
+                                                 const QString& correlationId, const QString& sessionId)
+{
+    using namespace Ground::Devices;
+    const auto status = fpgaStatus();
+    const auto registers = status.value("registers").toObject();
+    const auto reg = [&](int address) {
+        const auto decimal = registers.value(QString::number(address));
+        return decimal.isUndefined() ? registers.value(QStringLiteral("0x%1").arg(address, 0, 16)).toInt() : decimal.toInt();
+    };
+    if (!fpga_backend_ || !status.value("ready").toBool())
+        return completion(CommandErrorCode::DeviceNotConnected, QStringLiteral("FPGA is not ready."), {});
+    if (!(status.value("extensions").toInt() & FpgaExtensions::EpsilonMailbox) || reg(0x6280) == 1)
+        return completion(CommandErrorCode::UnknownCommand, QStringLiteral("EPSILON mailbox unavailable on this firmware or BT982-K2."), {});
+    if (!(reg(0x6204) & 1))
+        return completion(CommandErrorCode::DeviceNotConnected, QStringLiteral("FPGA EPSILON is disabled."), {});
+    if (epsilon_worker_ && epsilon_worker_->isRunning())
+        return completion(CommandErrorCode::DeviceOperationBusy, QStringLiteral("EPSILON operation in progress."), {});
+
+    const auto op = request.operation;
+    const auto invalid = [&] { completion(CommandErrorCode::InvalidPayload, QStringLiteral("Invalid EPSILON payload."), {}); };
+    std::function<EpsilonConfigurationResult(const FpgaEpsilon&)> work;
+    switch (op) {
+    case DeviceOperation::ConfigureEpsilonPacketRates:
+    case DeviceOperation::ConfigureEpsilonMainAntennaLeverArm:
+    case DeviceOperation::ConfigureEpsilonRtcmInput: {
+        EpsilonPacketRatesOperation rates;
+        EpsilonMainAntennaLeverArmOperation lever;
+        EpsilonRtcmInputOperation rtcm;
+        const auto code = parseEpsilonConfiguration(request, rates, lever, rtcm);
+        if (code != CommandErrorCode::Ok) return completion(code, QStringLiteral("Invalid EPSILON configuration."), {});
+        if (op == DeviceOperation::ConfigureEpsilonPacketRates)
+            work = [rates](const auto& device) { return device.configurePacketRates(rates.packet_rates); };
+        else if (op == DeviceOperation::ConfigureEpsilonMainAntennaLeverArm)
+            work = [lever](const auto& device) { return device.applyMainAntennaLeverArm(lever.x_m, lever.y_m, lever.z_m); };
+        else {
+            if (rtcm.device_port_index > 4) return invalid();
+            work = [rtcm](const auto& device) { return device.configureRtcmPort(rtcm.device_port_index, rtcm.forward_baud); };
+        }
+        break;
+    }
+    case DeviceOperation::ReadEpsilonSettings: {
+        EpsilonSettingsGroup group;
+        if (!TelemetryCodec::parseEpsilonSettingsRead(request.payload, group)) return invalid();
+        work = [group](const auto& device) { return device.readSettings(group); };
+        break;
+    }
+    case DeviceOperation::ApplyEpsilonSettings: {
+        EpsilonSettingsOperation settings;
+        if (!TelemetryCodec::parseEpsilonSettingsOperation(request.payload, settings)) return invalid();
+        work = [settings](const auto& device) { return device.applySettings(settings); };
+        break;
+    }
+    case DeviceOperation::ReadEpsilonDgnss:
+        if (!request.payload.isEmpty()) return invalid();
+        work = [](const auto& device) { return device.readDgnss(); };
+        break;
+    case DeviceOperation::ApplyEpsilonDgnss: {
+        EpsilonDgnssOperation settings;
+        if (!TelemetryCodec::parseEpsilonDgnssOperation(request.payload, settings)) return invalid();
+        work = [settings](const auto& device) { return device.applyDgnss(settings); };
+        break;
+    }
+    case DeviceOperation::CalibrateEpsilonLevel:
+    case DeviceOperation::CalibrateEpsilonAccelerometer:
+    case DeviceOperation::CalibrateEpsilonGyroscope: {
+        const auto expected = op == DeviceOperation::CalibrateEpsilonLevel ? EpsilonMaintenanceAction::Level :
+            op == DeviceOperation::CalibrateEpsilonAccelerometer ? EpsilonMaintenanceAction::Accelerometer : EpsilonMaintenanceAction::Gyroscope;
+        EpsilonMaintenanceAction action;
+        if (!TelemetryCodec::parseEpsilonMaintenanceAction(request.payload, action) || action != expected) return invalid();
+        work = [action](const auto& device) { return device.calibrateMaintenance(action); };
+        break;
+    }
+    case DeviceOperation::RestartEpsilonDevice:
+        return completion(CommandErrorCode::UnknownCommand, FpgaEpsilon::rebootDevice().error_message, {});
+    case DeviceOperation::CalibrateEpsilonMagnetic2D:
+    case DeviceOperation::CalibrateEpsilonMagnetic3D:
+        return completion(CommandErrorCode::UnknownCommand, FpgaEpsilon::magneticCalibrationUnsupported(), {});
+    default: return invalid();
+    }
+
+    auto code = std::make_shared<CommandErrorCode>(CommandErrorCode::Ok);
+    QPointer<SkyFpgaBackend> backend(fpga_backend_.get());
+    auto call = makeFpgaInstrumentCall(this, [backend, code, correlationId, sessionId](const QJsonObject& command, FpgaInstrumentReply reply) {
+        if (!backend) {
+            *code = CommandErrorCode::DeviceNotConnected;
+            reply({{"ok", false}, {"detail", "FPGA disconnected during EPSILON operation."}});
+            return;
+        }
+        backend->submit(command, [code, reply = std::move(reply)](CommandErrorCode error, QString detail, QJsonObject status) {
+            if (error == CommandErrorCode::Ok) reply(status.value("operation_result").toObject());
+            else {
+                if (*code == CommandErrorCode::Ok) *code = error;
+                reply({{"ok", false}, {"detail", detail}});
+            }
+        }, correlationId, sessionId);
+    });
+    auto result = std::make_shared<EpsilonConfigurationResult>();
+    epsilon_worker_.reset(QThread::create([call, work = std::move(work), result] {
+        try { *result = work(FpgaEpsilon(makeFpgaEpsilonExchange(call))); }
+        catch (...) { result->error_message = QStringLiteral("EPSILON mailbox failed. Check device state before retrying."); }
+    }));
+    // The QThread object lives on the manager thread. Resetting it at shutdown also drops stale completions.
+    connect(epsilon_worker_.get(), &QThread::finished, epsilon_worker_.get(), [this, request, result, code, done = std::move(completion)] {
+        const auto error = result->succeeded() ? CommandErrorCode::Ok :
+            (*code == CommandErrorCode::Ok ? CommandErrorCode::ConfigApplyFailed : *code);
+        completeEpsilonOperation(request, error, result->settings_snapshot);
+        QByteArray payload;
+        const auto op = request.operation;
+        if (op == DeviceOperation::ConfigureEpsilonPacketRates || op == DeviceOperation::ReadEpsilonSettings || op == DeviceOperation::ApplyEpsilonSettings)
+            payload = TelemetryCodec::serializeEpsilonSettingsSnapshot(result->settings_snapshot);
+        else if (op == DeviceOperation::ReadEpsilonDgnss || op == DeviceOperation::ApplyEpsilonDgnss)
+            payload = TelemetryCodec::serializeEpsilonDgnssSnapshot(result->dgnss_snapshot);
+        else if (op == DeviceOperation::CalibrateEpsilonLevel || op == DeviceOperation::CalibrateEpsilonAccelerometer || op == DeviceOperation::CalibrateEpsilonGyroscope)
+            payload = TelemetryCodec::serializeEpsilonMaintenanceResult(result->maintenance_result);
+        done(error, result->error_message, payload);
+    });
+    epsilon_worker_->start();
 }
 
 void SkyDeviceManager::submitFpgaAi8Page(const Ai8TemperatureControllerProtocol::PageData& page,

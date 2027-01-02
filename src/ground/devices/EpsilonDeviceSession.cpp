@@ -3,13 +3,11 @@
 #include "TelemetryCodec.h"
 #include "ground/devices/RemoteSkyController.h"
 
-#include <QElapsedTimer>
 #include <QMetaObject>
 #include <QPointer>
 
 #include <utility>
 #include <cmath>
-#include <stdexcept>
 
 namespace VaporView::Ground::Devices
 {
@@ -134,6 +132,14 @@ EpsilonDeviceSession::EpsilonDeviceSession(LocalAdapter localAdapter,
                     { ok = false; error = localResult.maintenance_result.status == EpsilonMaintenanceStatus::Unsupported ? CommandErrorCode::UnknownCommand : CommandErrorCode::InvalidPayload; }
                     localResult.command_succeeded = ok;
                     localResult.live_stream_restarted = ok;
+                }
+                if (pending.operation == EpsilonOperation::ConfigurePacketRates && !response.payload.isEmpty())
+                {
+                    auto& snapshot = localResult.settings_snapshot;
+                    const bool parsed = TelemetryCodec::parseEpsilonSettingsSnapshot(response.payload, snapshot);
+                    if (ok && (!parsed || snapshot.group != EpsilonSettingsGroup::Communication ||
+                               !snapshot.readback_verified || snapshot.saved != snapshot.restart_required))
+                    { ok = false; error = CommandErrorCode::InvalidPayload; }
                 }
                 if (pending.operation == EpsilonOperation::ReadSettings || pending.operation == EpsilonOperation::ApplySettings)
                 {
@@ -482,7 +488,7 @@ quint64 EpsilonDeviceSession::beginOperation(PendingOperation pending)
     if(fpga_call_ && (pending.operation==EpsilonOperation::CalibrateMagnetic2D || pending.operation==EpsilonOperation::CalibrateMagnetic3D)) {
         EpsilonSessionResult result;result.request_id=requestId;result.operation=pending.operation;
         result.outcome=EpsilonOperationOutcome::Unsupported;result.error_code=CommandErrorCode::UnknownCommand;
-        result.message=QStringLiteral("当前 FPGA 邮箱不支持磁标定所需的持续被动接收，请通过设备原生接口执行。");
+        result.message=FpgaEpsilon::magneticCalibrationUnsupported();
         emit operationFinished(result);return requestId;
     }
     const bool settingsUnsupported = !fpga_call_ && settingsOperation && backend_ == EpsilonBackend::Remote && remote_controller_ &&
@@ -508,7 +514,10 @@ quint64 EpsilonDeviceSession::beginOperation(PendingOperation pending)
         result.error_code = result.outcome == EpsilonOperationOutcome::Unsupported
             ? CommandErrorCode::UnknownCommand
             : CommandErrorCode::DeviceNotConnected;
-        result.message = settingsUnsupported ?
+        if (settingsUnsupported && pending.operation == EpsilonOperation::RestartDevice &&
+            remote_controller_->telemetryService()->remoteFpgaRelay())
+            result.message = FpgaEpsilon::rebootDevice().error_message;
+        else result.message = settingsUnsupported ?
             (english_ ? QStringLiteral("Read EPSILON settings first to verify Sky support; this Sky version may not support settings.") :
                         QStringLiteral("请先读取 EPSILON 参数确认天空端能力；当前版本可能不支持参数操作。")) : unavailableReason();
         emit operationFinished(result);
@@ -534,28 +543,7 @@ void EpsilonDeviceSession::dispatchLocal(PendingOperation pending)
     if(fpga_call_) {
         pending.local_device_operation.restart_live_stream=false;
         pending.local_device_operation.live_collector.reset();
-        pending.local_device_operation.exchange=[call=fpga_call_](const std::string& command,int interval) {
-            const auto data=QByteArray::fromStdString(command);
-            QElapsedTimer elapsed;
-            elapsed.start();
-            const auto result=call({{"op","epsilon_mailbox"},{"kind",0},{"target",0},
-                {"timeout_ms",qBound(100,interval+500,10000)},{"data",QString::fromLatin1(data.toBase64())}});
-            if(!result.value("ok").toBool())throw std::runtime_error(result.value("detail").toString().toStdString());
-            // The mailbox can finish after only 50 ms of UART silence. Keep the
-            // requested command interval on the EPSILON worker even on fast ACKs.
-            const auto remaining = interval - elapsed.elapsed();
-            if (remaining > 0 && command != "#fdeconfig\r\n")
-                QThread::msleep(static_cast<unsigned long>(remaining));
-            // Map verified stream recovery to the exchange's exit success token.
-            // No parameter or save acknowledgement may be inferred from navigation.
-            if (command == "#fdeconfig\r\n" && result.value("navigation_resumed").toBool())
-                return std::string("*#OK\r\n");
-            auto reply = QByteArray::fromBase64(result.value("data").toString().toLatin1());
-            // The last navigation packet can directly precede the ASCII entry ACK.
-            if (command == "#fconfig\r\n" && reply.trimmed().endsWith("\xfd*#OK") && !reply.contains("*#ERROR"))
-                return std::string("*#OK\r\n");
-            return reply.toStdString();
-        };
+        pending.local_device_operation.exchange = makeFpgaEpsilonExchange(fpga_call_);
     }
     if (pending.operation == EpsilonOperation::CalibrateMagnetic2D || pending.operation == EpsilonOperation::CalibrateMagnetic3D)
     {

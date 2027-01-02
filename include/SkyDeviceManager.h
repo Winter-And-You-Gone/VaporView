@@ -115,6 +115,9 @@ public:
     std::function<CommandErrorCode()> prepareTemperatureOperation(const CommandMessage& command);
     void completeTemperatureOperation(const CommandMessage& command, CommandErrorCode result);
     using Ai8PageCompletion = std::function<void(CommandErrorCode, QString, Ai8TemperatureControllerProtocol::PageData)>;
+    using EpsilonCompletion = std::function<void(CommandErrorCode, QString, QByteArray)>;
+    void submitFpgaEpsilonOperation(const DeviceOperationRequest& request, EpsilonCompletion completion,
+                                    const QString& correlationId, const QString& sessionId);
     void submitFpgaAi8Page(const Ai8TemperatureControllerProtocol::PageData& page, bool write, Ai8PageCompletion completion);
     bool readAi8Page(Ai8TemperatureControllerProtocol::Page page,
                      const Ai8TemperatureControllerProtocol::Selection& selection,
@@ -200,6 +203,7 @@ private:
     const TelemetryTransportType telemetry_transport_;
     std::unique_ptr<SkyFpgaBackend> fpga_backend_;
     std::unique_ptr<QThread> ai8_page_worker_;
+    std::unique_ptr<QThread> epsilon_worker_;
     std::unique_ptr<Ground::Devices::FpgaUsbTransport> fpga_test_transport_;
     bool simulate_fpga_ = false;
     DeviceStatusItem fpga_status_;

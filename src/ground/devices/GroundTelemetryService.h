@@ -53,6 +53,7 @@ public:
     quint16 sendRateCommand(CommandId commandId, quint16 hz);
     quint16 sendPeakSearchRangeCommand(quint32 startIndex, quint32 endIndex);
     void setRemoteSensorTransportPath(SensorTransportPath path);
+    bool remoteFpgaRelay() const { return remote_fpga_relay_; }
     quint16 setSkyConfig(const QJsonObject& config, QString* correlationId = nullptr);
     quint16 saveSkyConfig();
 

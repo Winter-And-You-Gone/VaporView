@@ -755,6 +755,131 @@ static void directStandbyTest()
 
 enum class Ai8Startup { Fpga, DirectSimulation, SavedRelaySimulation };
 
+static void fpgaEpsilonTest(bool legacy)
+{
+    QTemporaryDir directory;
+    SkyRuntimeOptions options;
+    options.config_path = directory.filePath("sky_config.json");
+    options.recording_directory = directory.filePath("sessions");
+    options.telemetry_tcp_port = 0;
+    SkyRuntime runtime(options);
+    auto simulator = makeFpgaUsbSimulator(nullptr, FpgaSimulatorStartup::Idle, FpgaSimulatorFirmware::Rd105Integrated);
+    if (legacy) simulator->injectFault("legacy_extensions");
+    runtime.setFpgaTransportForTesting(std::move(simulator));
+    require(runtime.start() && runtime.connectDevice(SkyDeviceId::Fpga), "connect EPSILON simulator");
+    waitUntil([&] { return runtime.currentFpgaStatus().value("ready").toBool(); }, "EPSILON FPGA ready");
+    quint16 sequence = 0;
+    const auto submit = [&](DeviceOperation operation, const QByteArray& payload,
+                            CommandErrorCode expected = CommandErrorCode::Ok) {
+        const bool control = operation == DeviceOperation::FpgaControl;
+        DeviceOperationRequest request{++sequence, control ? SkyDeviceId::Fpga : SkyDeviceId::Epsilon, operation, payload};
+        CommandMessage command;
+        command.command_seq = sequence;
+        command.command_id = CommandId::DeviceOperation;
+        command.payload = TelemetryCodec::serializeDeviceOperationRequest(request);
+        command.correlation_id = QUuid::createUuid().toString(QUuid::WithoutBraces);
+        std::optional<SkyCommandResult> reply;
+        runtime.submitCommand(command, [&](const SkyCommandResult& result) { reply = result; });
+        if (!control && expected == CommandErrorCode::Ok) {
+            require(!reply, "EPSILON hardware runs asynchronously");
+            CommandMessage competing;
+            competing.command_seq = sequence + 1000;
+            competing.command_id = CommandId::StartRecording;
+            bool busy = false;
+            runtime.submitCommand(competing, [&](const auto& result) { busy = result.ack.error_code == CommandErrorCode::DeviceOperationBusy; });
+            require(busy, "recording cannot start during an EPSILON transaction");
+        }
+        waitUntil([&] { return reply.has_value(); }, "single EPSILON operation completes", 45000);
+        const auto& response = reply->device_operation_response;
+        require(reply->send_device_operation_response && response.request_id == sequence && response.operation == operation &&
+                response.device_id == request.device_id && response.correlation_id == command.correlation_id,
+                "correlated EPSILON result");
+        require(reply->ack.error_code == expected && response.error_code == expected,
+                qPrintable(QString("operation %1 code %2: %3").arg(int(operation)).arg(int(response.error_code)).arg(response.error_message)));
+        if (!control && expected == CommandErrorCode::Ok) {
+            bool cached = false;
+            runtime.submitCommand(command, [&](const auto& result) { cached = result.device_operation_response.payload == response.payload; });
+            require(cached, "duplicate EPSILON request reuses the completed transaction");
+        }
+        return response.payload;
+    };
+    const auto read = TelemetryCodec::serializeEpsilonSettingsRead(EpsilonSettingsGroup::ReferencePoint);
+    if (legacy) {
+        submit(DeviceOperation::ReadEpsilonSettings, read, CommandErrorCode::UnknownCommand);
+        return;
+    }
+    submit(DeviceOperation::ReadEpsilonSettings, read, CommandErrorCode::DeviceNotConnected);
+    for (int selector : {1, 0}) {
+        submit(DeviceOperation::FpgaControl, FpgaRemote::encodeControl({{"op", "sensor"}, {"source", 0x42}, {"enabled", true},
+            {"parameters", QJsonObject{{"navigationDevice", selector}}}}));
+        if (selector == 1) submit(DeviceOperation::ReadEpsilonSettings, read, CommandErrorCode::UnknownCommand);
+    }
+    CommandMessage record;
+    record.command_id = CommandId::StartRecording;
+    record.payload = QJsonDocument(calibrationSnapshot()).toJson(QJsonDocument::Compact);
+    for (const auto state : {CommandId::StartRecording, CommandId::PauseRecording}) {
+        record.command_id = state;
+        require(runtime.executeCommand(record).ack.error_code == CommandErrorCode::Ok, "recording guard fixture");
+        record.payload.clear();
+        for (const auto operation : {DeviceOperation::ConfigureEpsilonPacketRates, DeviceOperation::ConfigureEpsilonMainAntennaLeverArm,
+                 DeviceOperation::ConfigureEpsilonRtcmInput, DeviceOperation::ReadEpsilonSettings, DeviceOperation::ApplyEpsilonSettings,
+                 DeviceOperation::ReadEpsilonDgnss, DeviceOperation::ApplyEpsilonDgnss, DeviceOperation::CalibrateEpsilonLevel,
+                 DeviceOperation::RestartEpsilonDevice}) {
+            CommandMessage attempt;
+            attempt.command_id = CommandId::DeviceOperation;
+            attempt.command_seq = ++sequence;
+            attempt.payload = TelemetryCodec::serializeDeviceOperationRequest({sequence, SkyDeviceId::Epsilon, operation, {}});
+            bool busy = false;
+            runtime.submitCommand(attempt, [&](const auto& result) { busy = result.ack.error_code == CommandErrorCode::DeviceOperationBusy; });
+            require(busy, "recording and paused sessions reject EPSILON before hardware access");
+        }
+    }
+    record.command_id = CommandId::StopRecording;
+    require(runtime.executeCommand(record).ack.error_code == CommandErrorCode::Ok, "stop recording guard fixture");
+    submit(DeviceOperation::RestartEpsilonDevice, {}, CommandErrorCode::UnknownCommand);
+    submit(DeviceOperation::CalibrateEpsilonMagnetic2D, TelemetryCodec::serializeEpsilonMaintenanceAction(EpsilonMaintenanceAction::Magnetic2D), CommandErrorCode::UnknownCommand);
+    submit(DeviceOperation::CalibrateEpsilonMagnetic3D, TelemetryCodec::serializeEpsilonMaintenanceAction(EpsilonMaintenanceAction::Magnetic3D), CommandErrorCode::UnknownCommand);
+    submit(DeviceOperation::ConfigureEpsilonPacketRates,
+           TelemetryCodec::serializeEpsilonPacketRatesOperation({50, 50, {{0x40, 37}}, {}}), CommandErrorCode::ConfigInvalid);
+    submit(DeviceOperation::ConfigureEpsilonMainAntennaLeverArm,
+           TelemetryCodec::serializeEpsilonMainAntennaLeverArmOperation({101, 0, 0}), CommandErrorCode::InvalidPayload);
+    submit(DeviceOperation::ConfigureEpsilonRtcmInput,
+           TelemetryCodec::serializeEpsilonRtcmInputOperation({5, "", 115200}), CommandErrorCode::InvalidPayload);
+    submit(DeviceOperation::ApplyEpsilonSettings, {}, CommandErrorCode::InvalidPayload);
+    submit(DeviceOperation::ApplyEpsilonDgnss, {}, CommandErrorCode::InvalidPayload);
+    EpsilonSettingsSnapshot snapshot;
+    const EpsilonPacketRatesOperation rates{50, 50, {{0x40, 50}}, {}};
+    for (bool changed : {true, false}) {
+        const auto result = submit(DeviceOperation::ConfigureEpsilonPacketRates, TelemetryCodec::serializeEpsilonPacketRatesOperation(rates));
+        require(TelemetryCodec::parseEpsilonSettingsSnapshot(result, snapshot) && snapshot.group == EpsilonSettingsGroup::Communication &&
+                snapshot.saved == changed && snapshot.restart_required == changed && snapshot.readback_verified &&
+                runtime.currentConfig().epsilon.packet_rates == rates.packet_rates, "EPSILON writes only changed rates");
+    }
+    require(TelemetryCodec::parseEpsilonSettingsSnapshot(submit(DeviceOperation::ReadEpsilonSettings, read), snapshot) &&
+            snapshot.values.size() == 3, "EPSILON settings read");
+    const EpsilonSettingsOperation settings{EpsilonSettingsGroup::ReferencePoint, {{"USER_DEFINE_L_IMU_POINT_X", 1.25}}};
+    require(TelemetryCodec::parseEpsilonSettingsSnapshot(submit(DeviceOperation::ApplyEpsilonSettings,
+            TelemetryCodec::serializeEpsilonSettingsOperation(settings)), snapshot) && snapshot.readback_verified &&
+            snapshot.values == settings.values, "EPSILON settings write and verification");
+    submit(DeviceOperation::ConfigureEpsilonMainAntennaLeverArm, TelemetryCodec::serializeEpsilonMainAntennaLeverArmOperation({1, 2, 3}));
+    require(runtime.currentConfig().epsilon.imu_to_main_antenna_body_m[2] == 3, "EPSILON lever arm committed");
+    submit(DeviceOperation::ConfigureEpsilonRtcmInput, TelemetryCodec::serializeEpsilonRtcmInputOperation({2, "", 115200}));
+    require(runtime.currentConfig().epsilon_rtcm.device_port_index == 2 && runtime.currentConfig().epsilon_rtcm.baud_rate == 115200,
+            "EPSILON RTCM port committed");
+    EpsilonDgnssSnapshot dgnss;
+    require(TelemetryCodec::parseEpsilonDgnssSnapshot(submit(DeviceOperation::ReadEpsilonDgnss, {}), dgnss) &&
+            !dgnss.values.empty(), "EPSILON DGNSS read");
+    const EpsilonDgnssOperation correction{{{"NTRIP_SVR_PORT", "2101"}}};
+    require(TelemetryCodec::parseEpsilonDgnssSnapshot(submit(DeviceOperation::ApplyEpsilonDgnss,
+            TelemetryCodec::serializeEpsilonDgnssOperation(correction)), dgnss) && dgnss.readback_verified &&
+            dgnss.values == correction.values, "EPSILON DGNSS write and verification");
+    EpsilonMaintenanceResult maintenance;
+    require(TelemetryCodec::parseEpsilonMaintenanceResult(submit(DeviceOperation::CalibrateEpsilonLevel,
+            TelemetryCodec::serializeEpsilonMaintenanceAction(EpsilonMaintenanceAction::Level)), maintenance) &&
+            maintenance.saved && maintenance.restart_required && maintenance.status == EpsilonMaintenanceStatus::Acknowledged,
+            "EPSILON level calibration acknowledged");
+}
+
 static void fpgaAi8PageTest(FpgaSimulatorFirmware firmware, Ai8Startup startup = Ai8Startup::Fpga)
 {
     using namespace Ai8TemperatureControllerProtocol;
@@ -1819,6 +1944,11 @@ static void usbSerialPortTest()
 int main(int argc,char **argv)
 {
     QCoreApplication app(argc,argv);
+    if (app.arguments().contains("--epsilon-mailbox")) {
+        fpgaEpsilonTest(true);
+        fpgaEpsilonTest(false);
+        return 0;
+    }
     usbSerialPortTest();
     ai8FaultStatusTest();
     if (app.arguments().contains("--ai8-fault-status")) return 0;

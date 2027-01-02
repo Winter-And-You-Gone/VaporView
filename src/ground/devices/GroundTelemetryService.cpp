@@ -364,6 +364,7 @@ quint16 GroundTelemetryService::sendCommand(CommandId commandId, const QByteArra
     }
     if (isDeviceOperation &&
         ((operation.device_id == SkyDeviceId::Fpga && operation.operation == DeviceOperation::FpgaControl) ||
+         (remote_fpga_relay_ && operation.device_id == SkyDeviceId::Epsilon) ||
          (remote_fpga_relay_ && operation.device_id == SkyDeviceId::Ai8TemperatureController && operation.operation != DeviceOperation::FactoryReset)))
     {
         pending.retry_interval_ms = 120000;
@@ -710,10 +711,12 @@ void GroundTelemetryService::dispatchFrame(const TelemetryFrame& frame)
                 hasAckLogContext = true;
             }
             DeviceOperationRequest operation;
-            const bool settingsReplyRequired = pending != pending_commands_.cend() &&
+            const bool parsedOperation = pending != pending_commands_.cend() &&
                 pending->command.command_id == CommandId::DeviceOperation &&
-                TelemetryCodec::parseDeviceOperationRequest(pending->command.payload, operation) &&
-                (operation.operation == DeviceOperation::FpgaControl || operation.operation == DeviceOperation::ReadEpsilonSettings || operation.operation == DeviceOperation::ApplyEpsilonSettings ||
+                TelemetryCodec::parseDeviceOperationRequest(pending->command.payload, operation);
+            const bool relayEpsilon = parsedOperation && remote_fpga_relay_ && operation.device_id == SkyDeviceId::Epsilon;
+            const bool settingsReplyRequired = parsedOperation &&
+                (relayEpsilon || operation.operation == DeviceOperation::FpgaControl || operation.operation == DeviceOperation::ReadEpsilonSettings || operation.operation == DeviceOperation::ApplyEpsilonSettings ||
                  operation.operation == DeviceOperation::RestartEpsilonDevice ||
                  operation.operation == DeviceOperation::CalibrateEpsilonLevel ||
                  operation.operation == DeviceOperation::CalibrateEpsilonAccelerometer ||
@@ -721,7 +724,7 @@ void GroundTelemetryService::dispatchFrame(const TelemetryFrame& frame)
                  operation.operation == DeviceOperation::ReadEpsilonDgnss || operation.operation == DeviceOperation::ApplyEpsilonDgnss ||
                  operation.operation == DeviceOperation::CalibrateEpsilonMagnetic2D || operation.operation == DeviceOperation::CalibrateEpsilonMagnetic3D);
             const bool typedFailureExpected = settingsReplyRequired && ack.error_code != CommandErrorCode::Ok &&
-                ack.error_code != CommandErrorCode::UnknownCommand && ack.error_code != CommandErrorCode::InvalidPayload &&
+                (relayEpsilon || (ack.error_code != CommandErrorCode::UnknownCommand && ack.error_code != CommandErrorCode::InvalidPayload)) &&
                 ack.error_code != CommandErrorCode::DeviceOperationBusy;
             CommandMessage evictedContext;
             quint32 evictedRequestId = 0;

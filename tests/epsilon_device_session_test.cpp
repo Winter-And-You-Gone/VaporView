@@ -363,6 +363,37 @@ int main(int argc, char **argv)
             timeoutResults.back().local_result.settings_snapshot.values == snapshot.values &&
             remoteController.epsilonSettingsSupport() == DeviceOperationSupport::Supported,
             "remote snapshot response confirms separate settings capability");
+    for (int mode : {0, 1, 2}) {
+        timeoutResults.clear();
+        remoteController.telemetryService()->setRemoteSensorTransportPath(mode == 2 ? SensorTransportPath::DirectDevices : SensorTransportPath::FpgaRelay);
+        remoteSession.configurePacketRates(packetRateOperation());
+        DeviceOperationRequest request;
+        requestTimer.restart();
+        while (!request.request_id && requestTimer.elapsed() < 1500) {
+            app.processEvents(QEventLoop::AllEvents, 20);
+            for (const auto& frame : commandCodec.feedBytes(timeoutSocket->readAll())) {
+                CommandMessage command;
+                if (frame.type == MsgType::Command && TelemetryCodec::parseCommand(frame.payload, command) &&
+                    command.command_id == CommandId::DeviceOperation)
+                    TelemetryCodec::parseDeviceOperationRequest(command.payload, request);
+            }
+        }
+        require(request.request_id && request.device_id == SkyDeviceId::Epsilon && request.operation == DeviceOperation::ConfigureEpsilonPacketRates,
+                "remote rates use the standard EPSILON operation");
+        EpsilonSettingsSnapshot rates;
+        rates.group = EpsilonSettingsGroup::Communication;
+        rates.saved = rates.restart_required = mode == 1;
+        rates.readback_verified = true;
+        DeviceOperationResponse response{request.request_id, request.device_id, request.operation, CommandErrorCode::Ok, {},
+            mode == 2 ? QByteArray{} : TelemetryCodec::serializeEpsilonSettingsSnapshot(rates)};
+        timeoutSocket->write(commandCodec.encodeFrame(MsgType::DeviceOperationResponse,
+            TelemetryCodec::serializeDeviceOperationResponse(response), 1, 0));
+        timeoutSocket->flush();
+        require(waitForResult(app, timeoutResults) && timeoutResults.back().success(), "remote packet rates completed");
+        const auto& parsed = timeoutResults.back().local_result.settings_snapshot;
+        require(parsed.saved == (mode == 1) && parsed.restart_required == (mode == 1) && parsed.readback_verified == (mode != 2),
+                "remote packet rates distinguish saved, unchanged and legacy results");
+    }
     int staleEpsilonResponses = 0;
     const auto staleConnection = QObject::connect(&remoteController, &RemoteSkyController::deviceOperationResponseReceived,
         [&](const DeviceOperationResponse&) { ++staleEpsilonResponses; });

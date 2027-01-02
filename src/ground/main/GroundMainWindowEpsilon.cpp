@@ -182,6 +182,12 @@ void MainWindow::onEpsilonSessionOperationFinished(
     using Operation = VaporView::Ground::Devices::EpsilonOperation;
     const bool ratesNeedRestart = result.operation == Operation::ConfigurePacketRates && result.success() &&
         result.local_result.settings_snapshot.restart_required;
+    const bool ratesUnchanged = result.operation == Operation::ConfigurePacketRates && result.success() &&
+        result.local_result.settings_snapshot.readback_verified && !result.local_result.settings_snapshot.saved;
+    if (ratesUnchanged)
+        statusText = state_->is_english_
+            ? QStringLiteral("EPSILON packet rates already match. No write or restart is needed.")
+            : QStringLiteral("当前包频率已与设备一致，无需写入或重启。");
     if (ratesNeedRestart)
         statusText = state_->is_english_
             ? QStringLiteral("EPSILON rates saved and verified. Restart the receiver outside acquisition and check live rates.")
@@ -202,7 +208,7 @@ void MainWindow::onEpsilonSessionOperationFinished(
                 : (state_->is_english_
                     ? QStringLiteral("Calibration command and Flash save acknowledged. Restart the device to apply; actual calibration remains unverified.")
                     : QStringLiteral("校准命令和 Flash 保存已确认；请重启设备使其生效，实际校准效果仍需实机验证。"));
-        else if (result.outcome == VaporView::Ground::Devices::EpsilonOperationOutcome::Unsupported)
+        else if (result.outcome == VaporView::Ground::Devices::EpsilonOperationOutcome::Unsupported && result.message.isEmpty())
             statusText = state_->is_english_
                 ? QStringLiteral("This device or Sky version does not support this maintenance command.")
                 : QStringLiteral("当前设备或天空端版本不支持此维护命令。");
@@ -313,7 +319,7 @@ void MainWindow::onEpsilonSessionOperationFinished(
                      QStringLiteral("device.navigation.command"),
                      result.success() ? QStringLiteral("epsilon_operation_completed")
                                       : QStringLiteral("epsilon_operation_failed"),
-                     ratesNeedRestart ? statusText : result.success() ? (maintenanceOperation ? QStringLiteral("EPSILON 维护命令发送及保存阶段已结束，需重启验证实际校准效果。")
+                     (ratesNeedRestart || ratesUnchanged) ? statusText : result.success() ? (maintenanceOperation ? QStringLiteral("EPSILON 维护命令发送及保存阶段已结束，需重启验证实际校准效果。")
                                                              : QStringLiteral("EPSILON 设备操作已完成。"))
                                       : QStringLiteral("EPSILON 设备操作失败。"),
                      fields);

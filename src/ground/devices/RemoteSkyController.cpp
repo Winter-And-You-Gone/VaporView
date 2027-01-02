@@ -253,13 +253,11 @@ RemoteSkyController::RemoteSkyController(QObject *parent)
                         }
                     }
                     device_operation_types_.remove(response.request_id);
-                    if (operation == DeviceOperation::ReadEpsilonSettings || operation == DeviceOperation::ApplyEpsilonSettings ||
-                        operation == DeviceOperation::RestartEpsilonDevice)
+                    if (operation == DeviceOperation::ReadEpsilonSettings || operation == DeviceOperation::ApplyEpsilonSettings)
                     {
                         EpsilonSettingsSnapshot snapshot;
                         const bool valid = response.device_id == SkyDeviceId::Epsilon && response.operation == operation &&
-                            (operation == DeviceOperation::RestartEpsilonDevice ||
-                             (TelemetryCodec::parseEpsilonSettingsSnapshot(response.payload, snapshot) && !snapshot.values.empty()));
+                            TelemetryCodec::parseEpsilonSettingsSnapshot(response.payload, snapshot) && !snapshot.values.empty();
                         const auto support = valid && response.error_code == CommandErrorCode::Ok ? DeviceOperationSupport::Supported :
                             (response.error_code == CommandErrorCode::UnknownCommand || response.error_code == CommandErrorCode::InvalidPayload ?
                              DeviceOperationSupport::Unsupported : epsilon_settings_support_);
@@ -306,7 +304,10 @@ RemoteSkyController::RemoteSkyController(QObject *parent)
                     if (ack.command_id == CommandId::DeviceOperation && ack.error_code != CommandErrorCode::Ok)
                     {
                         const auto requestOperation = device_operation_types_.value(device_operation_requests_.value(ack.command_seq));
-                        const bool settingsOperation = requestOperation == DeviceOperation::FpgaControl || requestOperation == DeviceOperation::ReadEpsilonSettings ||
+                        const bool relayEpsilon = service_.remoteFpgaRelay() &&
+                            requestOperation >= DeviceOperation::ConfigureEpsilonPacketRates &&
+                            requestOperation <= DeviceOperation::CancelEpsilonMagneticCalibration;
+                        const bool settingsOperation = relayEpsilon || requestOperation == DeviceOperation::FpgaControl || requestOperation == DeviceOperation::ReadEpsilonSettings ||
                             requestOperation == DeviceOperation::ApplyEpsilonSettings || requestOperation == DeviceOperation::RestartEpsilonDevice ||
                             requestOperation == DeviceOperation::CalibrateEpsilonLevel || requestOperation == DeviceOperation::CalibrateEpsilonAccelerometer ||
                             requestOperation == DeviceOperation::CalibrateEpsilonGyroscope ||
@@ -323,8 +324,8 @@ RemoteSkyController::RemoteSkyController(QObject *parent)
                         // and restart risk. Allow that response before falling back for old peers.
                         const quint32 acknowledgedRequest = device_operation_requests_.value(ack.command_seq);
                         if (settingsOperation && acknowledgedRequest != 0 &&
-                            ack.error_code != CommandErrorCode::UnknownCommand &&
-                            ack.error_code != CommandErrorCode::InvalidPayload &&
+                            (relayEpsilon || (ack.error_code != CommandErrorCode::UnknownCommand &&
+                                              ack.error_code != CommandErrorCode::InvalidPayload)) &&
                             ack.error_code != CommandErrorCode::DeviceOperationBusy)
                         {
                             QTimer::singleShot(30000, this, [this, generation, acknowledgedRequest, ack]() {
@@ -344,8 +345,7 @@ RemoteSkyController::RemoteSkyController(QObject *parent)
                             device_operation_commands_.remove(requestId);
                             const auto operation = device_operation_types_.take(requestId);
                             CommandAck rejection = ack;
-                            if ((operation == DeviceOperation::ReadEpsilonSettings || operation == DeviceOperation::ApplyEpsilonSettings ||
-                                 operation == DeviceOperation::RestartEpsilonDevice) &&
+                            if ((operation == DeviceOperation::ReadEpsilonSettings || operation == DeviceOperation::ApplyEpsilonSettings) &&
                                 (ack.error_code == CommandErrorCode::UnknownCommand || ack.error_code == CommandErrorCode::InvalidPayload))
                             {
                                 epsilon_settings_support_ = DeviceOperationSupport::Unsupported;

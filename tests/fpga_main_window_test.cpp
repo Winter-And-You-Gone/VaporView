@@ -107,6 +107,7 @@
 
 struct MainWindowRtcmTestAccess
 {
+    static void syncFpga(MainWindow& window) { window.syncFpgaDeviceConfigUi(); }
     static void finishSkyApply(MainWindow& window, bool success)
     { window.handleRemoteSkyConfigApplyResultReceived({{"success", success}}, false); }
     static bool enqueue(MainWindow& window, const QByteArray& bytes) { return window.enqueueFpgaRtcm(bytes); }
@@ -667,13 +668,43 @@ static void fpgaObservationProfile(bool remoteMode)
     auto& device = state.epsilon_device_session_;
     device = std::make_unique<EpsilonDeviceSession>(adapter, window.testRemoteSkyController());
     device->setBackend(remoteMode ? EpsilonBackend::Remote : EpsilonBackend::Local);
-    device->setFpgaTransport([](const QJsonObject&) { return QJsonObject{}; }, true);
+    TelemetryCodec codec;
+    int operations = 0, mailboxCalls = 0;
+    if (remoteMode) {
+        window.testRemoteSkyController()->telemetryService()->setRemoteSensorTransportPath(SensorTransportPath::FpgaRelay);
+        QObject::connect(&server, &TelemetryLink::bytesReceived, &window, [&](const QByteArray& bytes) {
+            for (const auto& frame : codec.feedBytes(bytes)) {
+                CommandMessage command;
+                DeviceOperationRequest request;
+                if (frame.type != MsgType::Command || !TelemetryCodec::parseCommand(frame.payload, command) ||
+                    command.command_id != CommandId::DeviceOperation || !TelemetryCodec::parseDeviceOperationRequest(command.payload, request)) continue;
+                if (request.operation == DeviceOperation::FpgaControl) {
+                    QJsonObject control;
+                    if (FpgaRemote::parseControl(request.payload, control) && control.value("op") == "epsilon_mailbox") ++mailboxCalls;
+                    continue;
+                }
+                EpsilonPacketRatesOperation rates;
+                require(request.device_id == SkyDeviceId::Epsilon && request.operation == DeviceOperation::ConfigureEpsilonPacketRates &&
+                        TelemetryCodec::parseEpsilonPacketRatesOperation(request.payload, rates), "single EPSILON packet profile on wire");
+                ++operations;
+                appliedHz = rates.packet_rates.at(Ppk::kMsgRawSatellite);
+                EpsilonSettingsSnapshot snapshot;
+                snapshot.group = EpsilonSettingsGroup::Communication;
+                snapshot.readback_verified = true;
+                DeviceOperationResponse response{request.request_id, request.device_id, request.operation, CommandErrorCode::Ok, {},
+                    TelemetryCodec::serializeEpsilonSettingsSnapshot(snapshot)};
+                server.writeBytes(codec.encodeFrame(MsgType::DeviceOperationResponse, TelemetryCodec::serializeDeviceOperationResponse(response), 1, 1));
+            }
+        });
+    }
+    MainWindowRtcmTestAccess::syncFpga(window);
     auto* panel = state.epsilon_config_panel_;
     panel->setPacketRates(defaultSkyEpsilonPacketRates());
     emit panel->saveRequested();
     require(waitUntil([&] { return !device->operationPending(); }) && appliedHz == 5,
             "saving unchanged default rates still sends 0x77=5 via the receiver mailbox");
     if (!remoteMode) return;
+    require(operations == 1 && !mailboxCalls, "remote profile uses one DeviceOperation without remote mailbox calls");
 
     auto disabled = defaultSkyEpsilonPacketRates();
     disabled[Ppk::kMsgRawSatellite] = 0;
@@ -687,6 +718,7 @@ static void fpgaObservationProfile(bool remoteMode)
     MainWindowRtcmTestAccess::finishSkyApply(window, true);
     require(waitUntil([&] { return !device->operationPending(); }) && appliedHz == 0,
             "confirmed Sky profile reaches the receiver and honors explicit disable");
+    require(operations == 2 && !mailboxCalls, "only a confirmed profile submits a second device operation");
 }
 
 static void remoteFpgaRtcm()

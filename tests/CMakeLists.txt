@@ -478,6 +478,8 @@ foreach(sky_fpga_test backend runtime recording)
     set_tests_properties(sky_fpga_${sky_fpga_test}_test PROPERTIES LABELS "fast;unit;fpga;sky" TIMEOUT 90)
 endforeach()
 
+vaporview_add_test(NAME sky_fpga_epsilon_test COMMAND sky_fpga_runtime_test --epsilon-mailbox)
+set_tests_properties(sky_fpga_epsilon_test PROPERTIES LABELS "integration;fpga;sky;epsilon" TIMEOUT 240)
 vaporview_add_test(NAME sky_fpga_usb_discovery_test COMMAND sky_fpga_runtime_test --discovery-only)
 set_tests_properties(sky_fpga_usb_discovery_test PROPERTIES LABELS "fast;unit;fpga;sky" TIMEOUT 30)
 vaporview_add_test(NAME sky_fpga_storage_failure_context_test COMMAND sky_fpga_runtime_test --storage-failure-context)
@@ -556,6 +558,8 @@ set_tests_properties(tec103_pid_layout_test PROPERTIES LABELS "gui;fpga;layout" 
 # Keep every existing scenario, with the same per-test deadline, without making
 # the window/layout case accumulate all of their asynchronous waits.
 vaporview_add_test(NAME fpga_relay_configuration_test COMMAND fpga_main_window_test --relay-configuration)
+vaporview_add_test(NAME fpga_epsilon_packets_test COMMAND fpga_main_window_test --epsilon-packets)
+set_tests_properties(fpga_epsilon_packets_test PROPERTIES LABELS "gui;fpga;epsilon" TIMEOUT 120 RUN_SERIAL TRUE)
 vaporview_add_test(NAME fpga_remote_page_routing_test COMMAND fpga_main_window_test --remote-page-routing)
 vaporview_add_test(NAME fpga_remote_home_actions_test COMMAND fpga_main_window_test --remote-home-actions)
 vaporview_add_test(NAME fpga_remote_ai8_fault_status_test COMMAND fpga_main_window_test --ai8-fault-status)

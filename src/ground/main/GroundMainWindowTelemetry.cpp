@@ -70,7 +70,7 @@ void MainWindow::onRemoteBasicTelemetryUpdated(const VaporView::TelemetryBasic& 
             state_->fpga_display_position_.reset();
         }
     }
-    if (state_->epsilon_device_session_)
+    if (!isFpgaRelayPath() && state_->epsilon_device_session_)
     {
         state_->epsilon_device_session_->setRemoteAvailable(
             remoteEpsilon.available,
@@ -495,7 +495,7 @@ void MainWindow::onRemoteTelemetryStatusUpdated(const VaporView::TelemetryStatus
             {
                 state_->current_epsilon_ = VaporView::EpsilonData();
                 state_->current_remote_epsilon_validity_flags_ = 0;
-                if (state_->epsilon_device_session_)
+                if (!isFpgaRelayPath() && state_->epsilon_device_session_)
                 {
                     state_->epsilon_device_session_->setRemoteAvailable(false);
                 }

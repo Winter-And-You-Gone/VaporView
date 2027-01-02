@@ -17,6 +17,7 @@
 #include <QtEndian>
 #include <cmath>
 #include <complex>
+#include <stdexcept>
 
 using namespace VaporView;
 using namespace VaporView::Ground::Devices;
@@ -33,6 +34,41 @@ QByteArray rtcm(int length) {
 int main(int argc,char** argv) {
     QCoreApplication app(argc,argv);int errors=0;
     const auto check=[&](bool ok,const char* text){if(!ok){std::cerr<<text<<std::endl;++errors;}};
+    {
+        const std::string first = "MSG_SIM [40] 50 Hz\r\n";
+        const std::string both = first + "MSG_SIM [5A] 10 Hz\r\n";
+        std::vector<std::string> sent;
+        const auto configure = [&](std::string initial, std::string readback, bool fail = false) {
+            sent.clear();
+            int reads = 0;
+            Ground::EpsilonDeviceOperation operation;
+            operation.exchange = [&](const std::string& command, int interval) -> std::string {
+                sent.push_back(command);
+                check(interval == 1500, "packet rate command spacing");
+                if (command == "#fmsg\r\n") return (reads++ ? readback : initial) + "*#OK\r\n";
+                if (fail && command == "#fmsg 5A 10\r\n") throw std::runtime_error("write timeout");
+                return "*#OK\r\n";
+            };
+            return Ground::EpsilonConfigurationService::configurePacketRates(operation, 50, 50, {{0x40, 50}, {0x5a, 10}}, {}, {});
+        };
+        auto result = configure("", both);
+        check(result.succeeded() && result.settings_snapshot.saved && result.settings_snapshot.restart_required &&
+              result.settings_snapshot.readback_verified && sent == std::vector<std::string>{"#fconfig\r\n", "#fmsg\r\n",
+              "#fmsg 40 50\r\n", "#fmsg 5A 10\r\n", "#fsave\r\n", "#fmsg\r\n", "#fdeconfig\r\n"}, "write all missing rates");
+        result = configure(first + "MSG_SIM [5A] 1 Hz\r\n", both);
+        check(result.succeeded() && sent == std::vector<std::string>{"#fconfig\r\n", "#fmsg\r\n", "#fmsg 5A 10\r\n",
+              "#fsave\r\n", "#fmsg\r\n", "#fdeconfig\r\n"}, "only changed rate written");
+        result = configure(both, "");
+        check(result.succeeded() && !result.settings_snapshot.saved && !result.settings_snapshot.restart_required &&
+              result.settings_snapshot.readback_verified && sent == std::vector<std::string>{"#fconfig\r\n", "#fmsg\r\n", "#fdeconfig\r\n"},
+              "identical rates require neither flash save nor restart");
+        result = configure(first, "MSG_SIM [5A] 10 Hz\r\n");
+        check(!result.succeeded() && !result.settings_snapshot.readback_verified && sent.back() == "#fdeconfig\r\n",
+              "readback also checks unchanged rates and exits on mismatch");
+        result = configure(first, both, true);
+        check(!result.succeeded() && sent == std::vector<std::string>{"#fconfig\r\n", "#fmsg\r\n", "#fmsg 5A 10\r\n", "#fdeconfig\r\n"},
+              "ambiguous write exits without replay or save");
+    }
     {
         const auto words=FpgaDliaSos::design(3,1000000,1250);
         check(words.size()==30 && words[0]==0x406d9806 && words[1]==0x300d0000 && words[2]==0x000080db,

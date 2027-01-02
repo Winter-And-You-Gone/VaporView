@@ -580,9 +580,27 @@ void fpgaCorrelationE2e(QVector<VaporView::LogRecord>& groundLogs, bool longSess
         return postSessionEvents.size() == 6;
     }, &sky, 8000) && postSessionEmpty, "post-session chain has no stale session identity");
 
-    // Batch a simulated asynchronous magnetic operation, its cancellation,
-    // and an independent status request on the actual cross-process IPC. The
-    // SkyCore handler dispatches all frames before its worker completion event.
+    controller.telemetryService()->setRemoteSensorTransportPath(SensorTransportPath::FpgaRelay);
+    const auto enable = controller.sendFpgaControl({{"op", "sensor"}, {"source", 0x42}, {"enabled", true}});
+    require(enable && waitUntil([&] { return results.contains(enable); }, &sky, 15000) &&
+            results.value(enable).error_code == CommandErrorCode::Ok, "enable simulated EPSILON");
+    const auto settings = controller.readEpsilonSettings(EpsilonSettingsGroup::ReferencePoint);
+    require(settings && waitUntil([&] { return results.contains(settings); }, &sky, 20000) &&
+            results.value(settings).error_code == CommandErrorCode::Ok &&
+            controller.epsilonSettingsSupport() == Ground::Devices::DeviceOperationSupport::Supported,
+            "real relay settings request learns EPSILON capability");
+    const auto settingsId = results.value(settings).correlation_id;
+    require(!settingsId.isEmpty() && waitUntil([&] {
+        int commands = 0, mailbox = 0;
+        for (const auto& record : skyLogs) if (record.correlation_id == settingsId) {
+            const auto event = record.fields.value("event").toString();
+            if (event == "sky_command_received") ++commands;
+            if (event == "fpga_operation_finished") ++mailbox;
+        }
+        return commands == 1 && mailbox == 5;
+    }, &sky), "one remote request correlates all five local EPSILON exchanges");
+
+    // The mailbox rejects magnetic calibration immediately. No worker remains to cancel.
     const QString magneticId = QUuid::createUuid().toString(QUuid::WithoutBraces);
     const QString cancelId = QUuid::createUuid().toString(QUuid::WithoutBraces);
     const QString independentId = QUuid::createUuid().toString(QUuid::WithoutBraces);
@@ -615,7 +633,7 @@ void fpgaCorrelationE2e(QVector<VaporView::LogRecord>& groundLogs, bool longSess
     require(waitUntil([&] { return ipcAcks.contains(62001) && ipcAcks.contains(62002) &&
                                   ipcAcks.contains(62003) && ipcAcks.contains(62004); }, &sky),
             "cancelled, independent, and legacy requests all return ACK");
-    require(ipcAcks.value(62002).error_code == CommandErrorCode::Ok &&
+    require(ipcAcks.value(62002).error_code == CommandErrorCode::UnknownCommand &&
             ipcAcks.value(62002).correlation_id == cancelId &&
             ipcAcks.value(62001).error_code == CommandErrorCode::UnknownCommand &&
             ipcAcks.value(62001).correlation_id == magneticId &&
@@ -623,9 +641,9 @@ void fpgaCorrelationE2e(QVector<VaporView::LogRecord>& groundLogs, bool longSess
             ipcAcks.value(62003).correlation_id == independentId &&
             ipcAcks.value(62004).error_code == CommandErrorCode::Ok &&
             ipcAcks.value(62004).correlation_id.isEmpty(),
-            "real IPC cancellation is accepted, unrelated request completes, and old message remains compatible");
+            "IPC rejects cancellation of unsupported relay calibration and preserves unrelated and legacy commands");
     std::cout << "IPC_CANCEL operation_id=" << magneticId.toStdString() << " cancel_id=" << cancelId.toStdString()
-              << " independent_id=" << independentId.toStdString() << " accepted=1 legacy=1\n";
+              << " independent_id=" << independentId.toStdString() << " accepted=0 legacy=1\n";
 
     // Two operations and a status query are concurrently outstanding. The
     // first operation and query ACKs are filtered while the second completes.

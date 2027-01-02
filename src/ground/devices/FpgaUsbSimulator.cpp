@@ -673,7 +673,8 @@ private:
                 }
                 else if(command=="#fdeconfig") {epsilonConfig_=false;mailboxResponse_="*#OK\r\n";}
                 else if(epsilonConfig_) {
-                    if(command=="#fsave")mailboxResponse_="*#OK\r\n";
+                    if (command == "#fsave" || command == "#fimucal_level" || command == "#fimucal_acce" ||
+                        command == "#fimucal_gyro") mailboxResponse_="*#OK\r\n";
                     else if(tokens.size()==3 && (tokens[0]=="#fparam" || tokens[0]=="#fdgnss") && tokens[1]=="get") {
                         const auto key=tokens[2];
                         auto& model=tokens[0]=="#fparam"?epsilonParameters_:epsilonDgnss_;

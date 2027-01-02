@@ -14,6 +14,10 @@
 namespace VaporView {
 class GroundTelemetryServiceTestAccess {
 public:
+    static bool relayPending(GroundTelemetryService& service, quint16 sequence) {
+        const auto it = service.pending_commands_.constFind(sequence);
+        return it != service.pending_commands_.cend() && it->retry_interval_ms == 120000 && it->retry_count == 3;
+    }
     static void nextSequence(GroundTelemetryService& service, quint16 sequence) { service.next_command_seq_ = sequence; }
     static void disableExtendedAck(GroundTelemetryService& service, quint16 sequence) {
         service.pending_commands_[sequence].command.extended_ack_context_requested = false;
@@ -290,6 +294,44 @@ int main(int argc,char **argv)
     require(controller.waveformPacketRate(1, true) == 0.4 && controller.waveformPacketRate(4, true) == 0.2,
             "five-second totals include both DLIA channels, exclude duplicate and invalid normalized events");
     auto service=controller.telemetryService();
+    service->setRemoteSensorTransportPath(SensorTransportPath::FpgaRelay);
+    const auto relayOperation = [&](quint32 requestId, DeviceOperation operation, CommandErrorCode code, QByteArray payload = {}) {
+        const int before = commands, beforeResponses = responses, beforeAcks = acknowledgments;
+        require(requestId && waitUntil([&] { return commands == before + 1; }) && received.request_id == requestId &&
+                received.device_id == SkyDeviceId::Epsilon && received.operation == operation,
+                "remote FPGA submits a single EPSILON operation");
+        require(GroundTelemetryServiceTestAccess::relayPending(*service, commandSeq), "relay timeout is 120 seconds without retries");
+        CommandAck operationAck;
+        operationAck.command_id = CommandId::DeviceOperation;
+        operationAck.command_seq = commandSeq;
+        operationAck.error_code = code;
+        operationAck.correlation_id = correlation;
+        write(MsgType::CommandAck, TelemetryCodec::serializeCommandAck(operationAck));
+        require(waitUntil([&] { return acknowledgments > beforeAcks; }) && GroundTelemetryServiceTestAccess::relayPending(*service, commandSeq),
+                "relay ACK preserves pending typed response");
+        DeviceOperationResponse result{requestId, SkyDeviceId::Epsilon, operation, code, {}, payload};
+        write(MsgType::DeviceOperationResponse, TelemetryCodec::serializeDeviceOperationResponse(result));
+        require(waitUntil([&] { return responses > beforeResponses; }) && commands == before + 1 &&
+                !GroundTelemetryServiceTestAccess::relayPending(*service, commandSeq), "typed result completes the relay transaction once");
+    };
+    EpsilonSettingsSnapshot settings;
+    settings.values = {{"GNSS_L_IMU_ANT1_X", 1.25}};
+    relayOperation(controller.readEpsilonSettings(settings.group), DeviceOperation::ReadEpsilonSettings,
+                   CommandErrorCode::Ok, TelemetryCodec::serializeEpsilonSettingsSnapshot(settings));
+    relayOperation(controller.restartEpsilonDevice(), DeviceOperation::RestartEpsilonDevice, CommandErrorCode::UnknownCommand);
+    require(controller.epsilonSettingsSupport() == DeviceOperationSupport::Supported, "unsupported restart keeps EPSILON settings available");
+    settings.readback_verified = true;
+    relayOperation(controller.applyEpsilonSettings({settings.group, settings.values}), DeviceOperation::ApplyEpsilonSettings,
+                   CommandErrorCode::Ok, TelemetryCodec::serializeEpsilonSettingsSnapshot(settings));
+    relayOperation(controller.configureEpsilonPacketRates({50, 50, {{0x40, 50}}, {}}),
+                   DeviceOperation::ConfigureEpsilonPacketRates, CommandErrorCode::ConfigApplyFailed);
+    relayOperation(controller.configureEpsilonMainAntennaLeverArm({1, 2, 3}),
+                   DeviceOperation::ConfigureEpsilonMainAntennaLeverArm, CommandErrorCode::InvalidPayload);
+    relayOperation(controller.configureEpsilonRtcmInput({2, {}, 115200}), DeviceOperation::ConfigureEpsilonRtcmInput, CommandErrorCode::Ok);
+    relayOperation(controller.calibrateEpsilon(EpsilonMaintenanceAction::Magnetic2D),
+                   DeviceOperation::CalibrateEpsilonMagnetic2D, CommandErrorCode::UnknownCommand);
+    require(controller.deviceOperationSupport() == DeviceOperationSupport::Supported, "relay rejection does not disable device operations");
+    service->setRemoteSensorTransportPath(SensorTransportPath::DirectDevices);
     DeviceOperationRequest duplicateRequest;
     duplicateRequest.request_id = 703;
     duplicateRequest.device_id = SkyDeviceId::Ai8TemperatureController;

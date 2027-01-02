@@ -1,8 +1,7 @@
 #pragma once
 
 #include "LogRecord.h"
-#include "EpsilonMaintenance.h"
-#include "EpsilonSettings.h"
+#include "shared/fpga/FpgaEpsilon.h"
 
 #include <QString>
 #include <QVariantMap>
@@ -34,20 +33,7 @@ struct EpsilonDeviceOperation
     VaporView::EpsilonSettingsExchange exchange;
 };
 
-struct EpsilonConfigurationResult
-{
-    bool command_succeeded = false;
-    bool live_stream_restarted = false;
-    QString error_message;
-    VaporView::EpsilonSettingsSnapshot settings_snapshot;
-    VaporView::EpsilonMaintenanceResult maintenance_result;
-    VaporView::EpsilonDgnssSnapshot dgnss_snapshot;
-
-    bool succeeded() const
-    {
-        return command_succeeded && live_stream_restarted;
-    }
-};
+using VaporView::EpsilonConfigurationResult;
 
 struct EpsilonConfigurationLogEntry
 {

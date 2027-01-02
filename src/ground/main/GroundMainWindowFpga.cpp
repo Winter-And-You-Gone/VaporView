@@ -111,10 +111,10 @@ void MainWindow::syncFpgaDeviceConfigUi()
     const QString epsilonUnsupported = state_->is_english_
         ? QStringLiteral("VLP1 does not expose EPSILON parameter commands or RTCM forwarding.")
         : QStringLiteral("当前 VLP1 不支持 EPSILON 参数命令或 RTCM 转发。");
+    const bool remoteRelay = relay && isRemoteSkyMode() && !isUiTestMode();
+    const bool bulkConnecting = !state_->fpga_home_connect_queue_.isEmpty()
+        || !state_->fpga_pending_home_actions_.isEmpty() || state_->fpga_home_action_device_ != VaporView::SkyDeviceId::All;
     if (state_->ai8_device_session_) {
-        const bool remoteRelay = relay && isRemoteSkyMode() && !isUiTestMode();
-        const bool bulkConnecting = !state_->fpga_home_connect_queue_.isEmpty()
-            || !state_->fpga_pending_home_actions_.isEmpty() || state_->fpga_home_action_device_ != VaporView::SkyDeviceId::All;
         const bool pageReady = !bulkConnecting && (extensions & VaporView::FpgaExtensions::Ai8Parameters) && (values.value(0x6604) & 1);
         state_->ai8_device_session_->setFpgaTransport(remoteRelay ? FpgaInstrumentCall{} : call, !remoteRelay && pageReady);
         if (remoteRelay && !(bulkConnecting && state_->ai8_device_session_->operationPending()))
@@ -123,7 +123,10 @@ void MainWindow::syncFpgaDeviceConfigUi()
     }
     if (state_->epsilon_device_session_) {
         const bool supportsEpsilon=(extensions&VaporView::FpgaExtensions::EpsilonMailbox) && values.value(0x6280)!=1;
-        state_->epsilon_device_session_->setFpgaTransport(call,supportsEpsilon && (values.value(0x6204)&1));
+        const bool epsilonReady = !bulkConnecting && supportsEpsilon && (values.value(0x6204) & 1);
+        state_->epsilon_device_session_->setFpgaTransport(remoteRelay ? FpgaInstrumentCall{} : call, !remoteRelay && epsilonReady);
+        if (remoteRelay && !(bulkConnecting && state_->epsilon_device_session_->operationPending()))
+            state_->epsilon_device_session_->setRemoteAvailable(epsilonReady);
         state_->epsilon_device_session_->setTransportSupported(!relay || supportsEpsilon,relay?epsilonUnsupported:QString());
     }
     if(state_->rd105_device_session_)state_->rd105_device_session_->setFpgaTransport(call,
@@ -564,10 +567,11 @@ void MainWindow::submitFpgaInstrument(const QJsonObject& request,std::function<v
     queueFpgaAction([this, request, reply] { executeFpgaInstrument(request, reply); },
         [reply](const QString &error) { reply({{"ok", false}, {"detail", error}}); },
         [this] {
-            // Remote AI-8 pages use a separate request on the same SkyCore command channel.
+            // Remote AI-8 and EPSILON operations use a separate request on the same SkyCore command channel.
             // Local FPGA instrument reads must still advance their own pending session.
-            return !isRemoteSkyMode() || isUiTestMode() || !state_->ai8_device_session_
-                || !state_->ai8_device_session_->operationPending();
+            return !isRemoteSkyMode() || isUiTestMode() ||
+                ((!state_->ai8_device_session_ || !state_->ai8_device_session_->operationPending()) &&
+                 (!state_->epsilon_device_session_ || !state_->epsilon_device_session_->operationPending()));
         });
 }
 

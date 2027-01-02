@@ -1971,15 +1971,22 @@ void SkyRuntime::submitCommand(const CommandMessage& command,
                (id == CommandId::ConnectAllDevices || id == CommandId::ReconnectAllDevices || id == CommandId::DisconnectAllDevices)) {
         connectionOperation["op"] = id == CommandId::DisconnectAllDevices ? "disconnect" : "connect";
     }
-    const bool fpgaDeviceOperation = command.command_id == CommandId::DeviceOperation &&
-        TelemetryCodec::parseDeviceOperationRequest(command.payload, request) &&
+    const bool parsedOperation = command.command_id == CommandId::DeviceOperation &&
+        TelemetryCodec::parseDeviceOperationRequest(command.payload, request);
+    const bool fpgaEpsilon = parsedOperation && fpgaRelay && request.device_id == SkyDeviceId::Epsilon;
+    if (fpgaEpsilon && (session_recorder_.isRecording() || session_recorder_.isPaused() || serial_port_detection_in_progress_.load())) {
+        busy();
+        return;
+    }
+    const bool fpgaDeviceOperation = parsedOperation &&
         request.device_id == SkyDeviceId::Fpga && request.operation == DeviceOperation::FpgaControl;
-    const bool fpgaAi8Page = command.command_id == CommandId::DeviceOperation &&
+    const bool fpgaAi8Page = parsedOperation &&
         request.device_id == SkyDeviceId::Ai8TemperatureController &&
         device_manager_.config().sensor_transport_path == SensorTransportPath::FpgaRelay &&
         (request.operation == DeviceOperation::ReadParameters || request.operation == DeviceOperation::WriteParameters ||
          request.operation == DeviceOperation::WriteAi8ParameterChanges);
-    if (fpgaDeviceOperation || fpgaAi8Page || !connectionOperation.isEmpty())
+    const bool fpgaOperation = fpgaDeviceOperation || fpgaAi8Page || fpgaEpsilon;
+    if (fpgaOperation || !connectionOperation.isEmpty())
     {
         QJsonObject operation=connectionOperation;
         QString error;
@@ -1993,10 +2000,11 @@ void SkyRuntime::submitCommand(const CommandMessage& command,
         active_command_callbacks_.push_back(std::move(completion));
         command_request_payloads_.insert(key,requestPayload);
         const quint64 generation=device_command_generation_;
-        auto finish = [this, command, request, key, generation, fpgaDeviceOperation, fpgaAi8Page](CommandErrorCode code, QString error, QByteArray payload) {
+        auto finish = [this, command, request, key, generation, fpgaOperation, fpgaEpsilon](CommandErrorCode code, QString error, QByteArray payload) {
             if (generation != device_command_generation_ || active_command_key_ != key) return;
             SkyCommandResult result; result.ack = makeAck(command, code); result.send_status = true;
-            result.send_device_operation_response = fpgaDeviceOperation || fpgaAi8Page;
+            if (fpgaEpsilon) epsilon_settings_operation_pending_ = false;
+            result.send_device_operation_response = fpgaOperation;
             result.device_operation_response = {request.request_id, request.device_id, request.operation, code, error, payload};
             command_results_.insert(key,qMakePair(command_clock_.elapsed(),result)); active_command_key_.clear();
             active_command_log_contexts_.clear();
@@ -2028,6 +2036,9 @@ void SkyRuntime::submitCommand(const CommandMessage& command,
                 }
             }
             finish(error.isEmpty()?CommandErrorCode::Ok:CommandErrorCode::ConfigSaveFailed,error,FpgaRemote::encodeStatus(currentFpgaStatus()));
+        } else if (fpgaEpsilon) {
+            epsilon_settings_operation_pending_ = true;
+            device_manager_.submitFpgaEpsilonOperation(request, finish, logContext.correlation_id, logContext.session_id);
         } else if (fpgaAi8Page) {
             Ai8TemperatureControllerProtocol::PageData page;
             if (!TelemetryCodec::parseAi8PageData(request.payload, page) ||

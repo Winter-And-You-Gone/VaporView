@@ -10,6 +10,7 @@ using FpgaInstrumentReply=std::function<void(const QJsonObject&)>;
 using FpgaInstrumentSubmit=std::function<void(const QJsonObject&,FpgaInstrumentReply)>;
 // Call only from an instrument worker. USB and the GUI keep their own event loops.
 FpgaInstrumentCall makeFpgaInstrumentCall(QObject* owner,FpgaInstrumentSubmit submit);
+EpsilonSettingsExchange makeFpgaEpsilonExchange(FpgaInstrumentCall call);
 LocalAi8OperationResult readFpgaAi8Page(const FpgaInstrumentCall& call,
     Ai8TemperatureControllerProtocol::Page page,const Ai8TemperatureControllerProtocol::Selection& selection);
 LocalAi8OperationResult writeFpgaAi8Page(const FpgaInstrumentCall& call,

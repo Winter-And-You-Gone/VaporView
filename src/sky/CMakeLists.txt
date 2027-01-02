@@ -42,6 +42,7 @@ add_library(vaporview_fpga_device_core STATIC
     ${CMAKE_SOURCE_DIR}/src/ground/devices/FpgaVirtualTcpTransport.cpp
     ${CMAKE_SOURCE_DIR}/src/ground/devices/FpgaUsbSimulator.cpp
     ${CMAKE_SOURCE_DIR}/src/ground/devices/FpgaCyApiTransport.cpp
+    ${CMAKE_SOURCE_DIR}/src/shared/fpga/FpgaEpsilon.cpp
     ${CMAKE_SOURCE_DIR}/src/shared/fpga/FpgaTelemetry.cpp
     ${CMAKE_SOURCE_DIR}/src/shared/fpga/FpgaSerialBudget.cpp
     ${CMAKE_SOURCE_DIR}/include/FpgaDeviceSession.h
